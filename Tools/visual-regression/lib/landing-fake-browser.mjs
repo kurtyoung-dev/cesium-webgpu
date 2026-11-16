@@ -1,7 +1,7 @@
 /**
  * The fake Playwright browser the landing probe's Node specs run its
  * descriptor against.
- * @purpose Spec support for probe-landing-cells: a fake browser whose pages answer every page function the landing probe evaluates (stage, startup, census, gate, pipeline cache, onmessage sentinel and its positive control, displacement readback at t = 0 and at the evolved clock, PF windows, the E-T device-loss steps, the bind-group-layout census, the device-limits reader and the fog dials) from canned records, logging what was asked, and the reconstruction timeline's page functions run for real in the page's reader world, plus a tiny PNG for its screenshots, and the console lines (and page errors) a spec asks a page to emit at load, so a spec can feed the probe more console lines than it keeps; no browser is launched.
+ * @purpose Spec support for probe-landing-cells: a fake browser whose pages answer every page function the landing probe evaluates (stage, startup, census, gate, pipeline cache, onmessage sentinel and its positive control, displacement readback at t = 0 and at the evolved clock, PF windows, the E-T device-loss steps, the bind-group-layout census, the device-limits reader, the fog dials and the water proof cells' page functions: synthetic terrain, water and scene dials, geoid receipt, FFT core, ocean skip capability, camera steps, lateral dive-gate steps) from canned records, logging what was asked, and the reconstruction timeline's page functions run for real in the page's reader world, plus a tiny PNG for its screenshots, and the console lines (and page errors) a spec asks a page to emit at load, so a spec can feed the probe more console lines than it keeps, the renderer each page's context reports (by default the one its URL asked for; a spec's `rendererOf` makes a page fall back) with the adapter a WebGPU page reads (`gpuAdapter` in the stage answer) and the scene's context-creation record a spec gives (`contextCreation`), the frustum-split reader's canned "nothing to read" answer, the dive-gate input reader's unread answer, and a logged wall-clock wait that never sleeps; no browser is launched.
  * @status ACTIVE
  *
  * WHY A PIECE. Lane TAR-ALDARION's round-2 spec for the landing probe needs the
@@ -9,6 +9,22 @@
  * lines; the fake moved here verbatim (exported) so both specs share one copy.
  * A page function is recognised by its name or by a marker in its source, so a
  * renamed page function falls through to the "unstubbed evaluate" throw.
+ *
+ * THE WATER PROOF PAGE FUNCTIONS. The fake also answers, by name, the page
+ * functions of the water proof cells: `pageInstallSyntheticTerrain`,
+ * `stageWaterSceneDialsInPage`, `pageGeoidReceipt`, `pageReadFftCore`,
+ * `pageReadOceanSkipCapability`, `pagePlaceCameraStep`,
+ * `pageRenderFramesWithOceanCensus`, `pageReadDiveStateNoLatch`,
+ * `pagePlaceLateralCamera`, `pageReadWaterPath` and `pageRenderSettleFrame`
+ * (lib/water-settle.mjs: one frame, 0 pending, the page clock 250 ms on per
+ * frame). Each answer is a record whose shape copies the
+ * real page function's return (the file:line is beside each default below), and
+ * each is configurable per spec through `waterProof` (see `makeFakeBrowser`):
+ * a value, or a function of `{pageIndex, arg}`. The defaults are what the real
+ * function returns on a page that has nothing to show for it (a tree without
+ * the feature, no ocean primitive), never a value that would make a verdict
+ * pass: a spec that wants a reading says so. Every evaluate is logged by name,
+ * in call order, to `log.evaluated` (`{pageIndex, name}`) when the log has it.
  *
  * @module Tools/visual-regression/lib/landing-fake-browser
  */
@@ -51,6 +67,214 @@ export function makeSmallPng(width = 8, height = 8, diffPixel = false) {
     pixels[3] = 255;
   }
   return Buffer.from(encodeRgbaPng(pixels, width, height));
+}
+
+// ---------------------------------------------------------------------------
+// The water proof page functions' canned answers. Each default copies the
+// SHAPE of the real page function's return and is what it returns on a page
+// with nothing to show for it; the file:line beside each is the return it
+// copies (at the base tree).
+// ---------------------------------------------------------------------------
+
+/** A canned answer: a value, or a function of the call that builds it. */
+const answerOf = (answer, context) =>
+  typeof answer === "function" ? answer(context) : answer;
+
+/** The water proof page functions the fake answers, by name. */
+export const WATER_PROOF_PAGE_FUNCTIONS = Object.freeze([
+  "pageInstallSyntheticTerrain",
+  "stageWaterSceneDialsInPage",
+  "pageGeoidReceipt",
+  "pageReadFftCore",
+  "pageReadOceanSkipCapability",
+  "pagePlaceCameraStep",
+  "pageRenderFramesWithOceanCensus",
+  "pageReadDiveStateNoLatch",
+  "pagePlaceLateralCamera",
+  "pageReadDiveGateInputs",
+  "pageReadWaterPath",
+  "pageRenderSettleFrame",
+  "pageReadDeviceFeatures",
+  "pageApplySequenceDials",
+]);
+
+// The property each water and scene dial assigns, for the reason a tree
+// without it reads (lib/water-scene-dials.mjs `put`:
+// "<property> is not a property here").
+const WATER_SCENE_DIAL_PROPERTY = Object.freeze({
+  logarithmicDepthBuffer: "logarithmicDepthBuffer",
+  globeDepthTestAgainstTerrain: "depthTestAgainstTerrain",
+  waterOceanVerticalDatum: "verticalDatum",
+  waterTideEnabled: "tideEnabled",
+  waterOceanSpectrumModel: "spectrumModel",
+  waterOceanCascadeLengths: "cascadeLengths",
+  waterDisableCollision: "disableWaterCollision",
+  waterDiveDepthMeters: "diveDepthMeters",
+  waterSubmersibleLight: "submersibleLightEnabled",
+  waterNearSurfaceTransparency: "nearSurfaceTransparency",
+  waterVesselWakeEmitters: "clearVesselWakeEmitters",
+});
+
+// lib/synthetic-terrain-provider.mjs:806-820 (the success record: `requested`
+// as :533-543, `provider.autoDatum` GEOID for any provider that is not an
+// EllipsoidTerrainProvider, Core/VerticalDatum.js:94-104).
+function defaultSyntheticTerrainAnswer(arg) {
+  const spec =
+    arg?.terrain !== null && typeof arg?.terrain === "object"
+      ? arg.terrain
+      : {};
+  const maxLevel = Number.isInteger(spec.maxLevel) ? spec.maxLevel : null;
+  const ownWaterMask = spec.ownWaterMask ?? false;
+  const hasWaterMask = ownWaterMask !== false;
+  return {
+    requested: {
+      kind: spec.kind ?? null,
+      base: spec.base ?? null,
+      heightMeters: spec.heightMeters ?? null,
+      plateaus: Array.isArray(spec.plateaus)
+        ? spec.plateaus.map((plateau) => ({ ...plateau }))
+        : [],
+      maxLevel: spec.maxLevel ?? null,
+      ownWaterMask,
+      heightmapSize: spec.heightmapSize ?? 65,
+    },
+    observed: {
+      constructor: "SyntheticTerrainProvider",
+      base: spec.base ?? null,
+      hasWaterMask,
+      maxLevel,
+    },
+    applied: true,
+    provider: { hasWaterMask, maxLevel, autoDatum: "GEOID" },
+  };
+}
+
+// lib/water-scene-dials.mjs:607-610 (`{dials, notApplied}`) and :295-301
+// (each entry `{requested, observed, applied, reason?}`). A dial
+// named in `unapplied` reads as a tree without the property does.
+function defaultWaterSceneAnswer(arg, unapplied) {
+  const dials = {};
+  for (const [key, requested] of Object.entries(arg?.dials ?? {})) {
+    dials[key] = unapplied.includes(key)
+      ? {
+          requested,
+          observed: undefined,
+          applied: false,
+          reason: `${WATER_SCENE_DIAL_PROPERTY[key] ?? key} is not a property here`,
+        }
+      : { requested, observed: requested, applied: true };
+  }
+  return {
+    dials,
+    notApplied: Object.keys(dials).filter((key) => dials[key].applied !== true),
+  };
+}
+
+// lib/synthetic-terrain-provider.mjs:855-864 (the receipt) and :918-926 (the
+// loaded-and-within-tolerance record): the engine's grid reads the baked N.
+function defaultGeoidReceiptAnswer(arg) {
+  const baked = Number.isFinite(arg?.bakedMeters) ? arg.bakedMeters : 0;
+  return {
+    available: true,
+    gridLoaded: true,
+    gridMeters: baked,
+    facadeMeters: null,
+    deltaGridM: 0,
+    deltaFacadeM: null,
+    withinTolerance: true,
+  };
+}
+
+// lib/fft-core-reader.mjs:96-105 (the record) and :113-117 (a tree without
+// frameState.oceanFftCoreRadiusM, the base tree's MAIN case).
+const DEFAULT_FFT_CORE_ANSWER = Object.freeze({
+  available: false,
+  coreRadiusM: null,
+  oceanFftActive: null,
+  seaHeightM: null,
+  boundaryRow: null,
+  horizonLimited: null,
+  projected: 0,
+  method: null,
+  reason: "tip-only: frameState.oceanFftCoreRadiusM absent on this tree",
+});
+
+// lib/frame-timing-steps.mjs:336-340 (no ocean primitive).
+const DEFAULT_OCEAN_SKIP_ANSWER = Object.freeze({
+  available: false,
+  hasSkip: false,
+  reason: "scene.globe._water._ocean._primitive is absent",
+});
+
+// lib/camera-steps.mjs:330-338 (`{ok: true, observed: {lon, lat, height}}`);
+// the fake does not compute the east-north-up offset, it reports the origin
+// raised by `offset.up`.
+function defaultPlaceCameraStepAnswer(arg) {
+  return {
+    ok: true,
+    observed: {
+      lon: arg?.origin?.lon ?? 0,
+      lat: arg?.origin?.lat ?? 0,
+      height: (arg?.origin?.height ?? 0) + (arg?.offset?.up ?? 0),
+    },
+  };
+}
+
+/**
+ * One census row as the page reads it (lib/camera-steps.mjs:437-451). The
+ * fields start as the page reads a frame with no ocean to show: not seen.
+ *
+ * @param {number} frame The row's frame index.
+ * @param {object} [overrides] Fields to set (`oceanFftActive`, ...).
+ * @returns {{frame: number, oceanFftActive: boolean|null,
+ *   oceanCommandListed: boolean|null, a0: number[]|null,
+ *   anchorChanged: boolean|null}}
+ */
+export function censusRow(frame, overrides = {}) {
+  return {
+    frame,
+    oceanFftActive: null,
+    oceanCommandListed: null,
+    a0: null,
+    anchorChanged: null,
+    ...overrides,
+  };
+}
+
+// lib/camera-steps.mjs:455-460: `{ok: true, census}`, plus `ocean` (null here:
+// no primitive) when the call asked `readOcean`.
+function defaultRenderCensusAnswer(arg) {
+  const census = [];
+  for (let frame = 0; frame < (arg?.frames ?? 0); frame++) {
+    census.push(censusRow(frame));
+  }
+  return arg?.readOcean === true
+    ? { ok: true, census, ocean: null }
+    : { ok: true, census };
+}
+
+// lib/globe-dive-gate-steps.mjs:229-242: the read on a page with no water
+// facade.
+const DEFAULT_DIVE_STATE_NO_LATCH_ANSWER = Object.freeze({
+  waterFacade: false,
+  disableWaterCollision: null,
+  cameraHeight: null,
+  globeHeight: null,
+  minimumZoomDistance: null,
+  gateAllows: null,
+  diveDepthMeters: null,
+  isDiveActive: null,
+});
+
+// lib/globe-dive-gate-steps.mjs:318 (`{ok: true, lon, lat, height}`); the fake
+// echoes the placement lon / lat and does not compute the east / north shift.
+function defaultPlaceLateralCameraAnswer(arg) {
+  return {
+    ok: true,
+    lon: arg?.lon ?? 0,
+    lat: arg?.lat ?? 0,
+    height: arg?.height ?? 0,
+  };
 }
 
 export function makeFakeBrowser(
@@ -113,6 +337,38 @@ export function makeFakeBrowser(
     // the rows by dial name. Left null every dial the page was asked for reads
     // back applied.
     fogRows = null,
+    // The water proof page functions' answers (WATER_PROOF_PAGE_FUNCTIONS).
+    // Each member is a value or a function of `{pageIndex, arg}` answering the
+    // call; left unset the member answers its default (the module's canned
+    // shapes). `unappliedDials` lists the water and scene dials a tree without
+    // them reads `applied: false` for (the default `waterScene` answer).
+    // `passCost`, above, may likewise be a function of `{pageIndex, arg}`.
+    waterProof = {},
+    // The renderer a page's graphics context reports, as the stage answer's
+    // `rendererType` and the pipeline-cache read's `rendererType` carry it:
+    // `rendererOf({pageIndex, url, payload})` returns "webgl" or "webgpu" for
+    // the page asked. Left null a page reports the renderer its URL asked for
+    // (`?renderer=`), so a run on the fake is a run on the requested renderer;
+    // a spec that wants a page to fall back answers the other one.
+    rendererOf = null,
+    // The adapter a WebGPU page reports in the stage answer's `gpuAdapter`
+    // (`{available: true, vendor, architecture, device, description}`): the
+    // four fields, or a function of `{pageIndex, url}` returning them. A WebGL
+    // page answers `{available: false, reason: "webgl"}`. Left null the fields
+    // are canned strings that name the fake.
+    gpuAdapter = null,
+    // What the frustum-split page function answers (any page function whose
+    // source names `pageReadFrustumSplits`): a value or a function of
+    // `{pageIndex, arg}`. Left null it answers the reader's own "nothing to
+    // read" shape, `{available: false, reason: "fake browser"}`, never a
+    // value that would make a verdict read.
+    frustumSplits = null,
+    // The scene's record of how its context was made, as the stage answer's
+    // `contextCreation` carries it (the renderer asked for and resolved, the
+    // attempts, the stage that fell back): a value or a function of
+    // `{pageIndex, url, renderer}`. Left null the answer is null, as on a
+    // build without the record.
+    contextCreation = null,
   } = {},
 ) {
   let displacementCalls = 0;
@@ -124,6 +380,8 @@ export function makeFakeBrowser(
   let evolvedCalls = 0;
   let lastT0 = null;
   let connected = true;
+  // The page clock the settle frames read (lib/water-settle.mjs).
+  let settleClockMs = 1000;
   const smallPng = makeSmallPng(8, 8);
   let pagesMade = 0;
 
@@ -137,8 +395,50 @@ export function makeFakeBrowser(
         ? gateDeviceLost({ pageIndex, gateReads: gateReads++ })
         : gateDeviceLost;
     let stagedPayload;
+    // The URL this page loaded: the renderer it asked for rides on it.
+    let pageUrl = null;
+    // The renderer this page's context reports (see `rendererOf`).
+    const rendererNow = () => {
+      const answered = rendererOf?.({
+        pageIndex,
+        url: pageUrl,
+        payload: stagedPayload,
+      });
+      if (typeof answered === "string") {
+        return answered;
+      }
+      try {
+        return new URL(pageUrl).searchParams.get("renderer") ?? "webgpu";
+      } catch {
+        return "webgpu";
+      }
+    };
+    // The stage answer's adapter read (see `gpuAdapter`).
+    const adapterNow = () => {
+      if (rendererNow() !== "webgpu") {
+        return { available: false, reason: "webgl" };
+      }
+      const fields =
+        typeof gpuAdapter === "function"
+          ? gpuAdapter({ pageIndex, url: pageUrl })
+          : gpuAdapter;
+      return {
+        available: true,
+        vendor: fields?.vendor ?? "fake-vendor",
+        architecture: fields?.architecture ?? "fake-architecture",
+        device: fields?.device ?? "fake-device",
+        description: fields?.description ?? "fake adapter",
+      };
+    };
+    // The screenshots this page has taken so far; the callback may answer a
+    // different frame per shot (the camera steps take several on one page).
+    let shotIndex = 0;
     const screenshotBytes = () =>
-      screenshotFor?.({ pageIndex, payload: stagedPayload }) ?? smallPng;
+      screenshotFor?.({
+        pageIndex,
+        payload: stagedPayload,
+        shotIndex: shotIndex++,
+      }) ?? smallPng;
     const sandbox = makeReaderSandbox(readerWorld);
     log.readerWorlds?.push(sandbox);
     // The listeners the probe attached, by event name.
@@ -186,12 +486,124 @@ export function makeFakeBrowser(
       },
       async goto(url) {
         log.urls.push(url);
+        pageUrl = url;
         await onPageLoad?.(sandbox);
         emitConsoleMessages(url);
       },
       async waitForFunction() {},
+      // A wall-clock wait (the dive-gate steps wait out the camera's zoom
+      // inertia with it): logged, never slept.
+      async waitForTimeout(ms) {
+        log.waits?.push({ pageIndex, ms });
+      },
       async evaluate(fn, arg) {
         const src = String(fn);
+        log.evaluated?.push({
+          pageIndex,
+          name: typeof fn === "function" ? fn.name : "<string>",
+          arg,
+        });
+        // The frustum-split reader, by the name its source carries and before
+        // any marker below (it reads the render pipeline and the depth).
+        if (src.includes("pageReadFrustumSplits")) {
+          return structuredClone(
+            answerOf(frustumSplits, { pageIndex, arg }) ?? {
+              available: false,
+              reason: "fake browser",
+            },
+          );
+        }
+        // The water proof page functions, by name and before any marker in a
+        // source (the census and skip readers mention `_webgpuCache`).
+        if (typeof fn === "function") {
+          const context = { pageIndex, arg };
+          // A copy, as the page boundary serialises an answer: the probe
+          // merges into what it is given.
+          const given = (member, build) =>
+            structuredClone(
+              Object.hasOwn(waterProof, member)
+                ? answerOf(waterProof[member], context)
+                : build(),
+            );
+          switch (fn.name) {
+            case "pageInstallSyntheticTerrain":
+              return given("syntheticTerrain", () =>
+                defaultSyntheticTerrainAnswer(arg),
+              );
+            case "stageWaterSceneDialsInPage":
+              return given("waterScene", () =>
+                defaultWaterSceneAnswer(arg, waterProof.unappliedDials ?? []),
+              );
+            case "pageGeoidReceipt":
+              return given("geoidReceipt", () =>
+                defaultGeoidReceiptAnswer(arg),
+              );
+            case "pageReadFftCore":
+              return given("fftCore", () => ({ ...DEFAULT_FFT_CORE_ANSWER }));
+            case "pageReadOceanSkipCapability":
+              return given("oceanSkip", () => ({
+                ...DEFAULT_OCEAN_SKIP_ANSWER,
+              }));
+            case "pagePlaceCameraStep":
+              return given("placeCameraStep", () =>
+                defaultPlaceCameraStepAnswer(arg),
+              );
+            case "pageRenderFramesWithOceanCensus":
+              return given("renderCensus", () =>
+                defaultRenderCensusAnswer(arg),
+              );
+            case "pageReadDiveStateNoLatch":
+              return given("diveStateNoLatch", () => ({
+                ...DEFAULT_DIVE_STATE_NO_LATCH_ANSWER,
+              }));
+            case "pagePlaceLateralCamera":
+              return given("placeLateralCamera", () =>
+                defaultPlaceLateralCameraAnswer(arg),
+              );
+            case "pageReadDiveGateInputs":
+              // lib/dive-gate-inputs.mjs: a page with no globe reads unread.
+              return given("diveGateInputs", () => ({
+                ok: false,
+                reason: "the page has no viewer.scene.globe",
+              }));
+            case "pageReadWaterPath":
+              // lib/water-settle.mjs: no enhanced ocean, so no settle frames.
+              return given("waterPath", () => ({
+                enhanced: false,
+                globeShow: true,
+              }));
+            case "pageApplySequenceDials":
+              // lib/frame-sequence-dials.mjs: every dial applied as asked.
+              return given("sequenceDials", () => ({
+                dials: Object.fromEntries(
+                  Object.entries(arg?.dials ?? {}).map(([key, value]) => [
+                    key,
+                    { requested: value, observed: value, applied: true },
+                  ]),
+                ),
+                notApplied: [],
+              }));
+            case "pageReadDeviceFeatures":
+              // lib/device-features-dial.mjs: the device has none of the names.
+              return given("deviceFeatures", () => ({
+                available: true,
+                has: Object.fromEntries(
+                  (arg?.names ?? []).map((name) => [name, false]),
+                ),
+                dial: { installed: true, requests: [] },
+              }));
+            case "pageRenderSettleFrame":
+              settleClockMs += 250;
+              return given("settleFrame", () => ({
+                pageTimeMs: settleClockMs,
+                pendingBefore: 0,
+                pendingAfter: 0,
+                available: true,
+              }));
+            default:
+              break;
+          }
+        }
         if (fn.name === ENGAGEMENT_PAGE_FUNCTION) {
           log.engagementReads?.push(arg);
           return runReaderPageFunction(
@@ -390,11 +802,26 @@ export function makeFakeBrowser(
           return record;
         }
         // Lane LINDISSE: the PF-1 / PF-2 window E-FFT-ifft runs without --perf.
+        // lib/frame-timing-steps.mjs:170-177 (result) and :310 (the pass window): both
+        // answers carry the `clockStepSeconds` the window rendered at. The
+        // window's arguments are logged (`log.frameTimeWindows`,
+        // `log.passCostWindows`) so a spec can read the step and the frame
+        // counts each window was asked for.
         if (fn.name === "pageSampleFrameTimes") {
-          return { frameMs: [10, 10], frames: arg?.frames ?? 0 };
+          log.frameTimeWindows?.push(arg);
+          return {
+            frameMs: [10, 10],
+            frames: arg?.frames ?? 0,
+            clockStepSeconds: arg?.clockStepSeconds ?? 0,
+          };
         }
         if (fn.name === "pageSampleGpuPassCost") {
-          return passCost ?? { available: false, reason: "fake browser" };
+          log.passCostWindows?.push(arg);
+          const canned = answerOf(passCost, { pageIndex, arg });
+          return {
+            ...(canned ?? { available: false, reason: "fake browser" }),
+            clockStepSeconds: arg?.clockStepSeconds ?? 0,
+          };
         }
         // Lead addition (Celos, round 5, K5-2): the pipeline-cache readers.
         if (src.includes("pageWaitForPendingPipelines")) {
@@ -414,7 +841,7 @@ export function makeFakeBrowser(
         if (src.includes("pageReadPendingPipelines")) {
           return {
             available: true,
-            rendererType: "webgpu",
+            rendererType: rendererNow(),
             pending: pipelines.pending,
             created: 9,
           };
@@ -428,6 +855,20 @@ export function makeFakeBrowser(
         if (src.includes("stageLandingCellInPage")) {
           stagedPayload = arg;
           return {
+            // What the page's graphics context reports (the real stage reads
+            // `context.rendererType` and `context.adapter?.info`).
+            rendererType: rendererNow(),
+            gpuAdapter: adapterNow(),
+            // The scene's record of how its context was made, as the real
+            // stage returns it (`contextCreation`); see the option.
+            contextCreation:
+              structuredClone(
+                answerOf(contextCreation, {
+                  pageIndex,
+                  url: pageUrl,
+                  renderer: rendererNow(),
+                }),
+              ) ?? null,
             dials: {
               cloudsEnabled: {
                 requested: true,
@@ -435,7 +876,8 @@ export function makeFakeBrowser(
                 applied: true,
               },
             },
-            notApplied,
+            // A copy: the stage extensions push into the list they are given.
+            notApplied: [...notApplied],
           };
         }
         if (src.includes("pageMeasureStartup")) {

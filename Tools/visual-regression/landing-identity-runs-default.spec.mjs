@@ -1,7 +1,7 @@
 // landing-identity-runs-default.spec.mjs — a landing run that includes an identity
 // cell defaults to two runs, through the real flag parser.
 //
-// @purpose Asserts that probe-landing-cells takes --runs 2 when --cells includes an identity cell (E-D, E-D-HDR, E-ID-2d, E-ID-cv) and --runs was not given, that an explicit --runs always wins, that cells with no identity flag keep one run, that the default cells (which include E-D) therefore take two, and that the lifecycle deadline and the planned work read the final run count.
+// @purpose Asserts that probe-landing-cells takes --runs 2 when --cells includes an identity cell (E-D, E-D-HDR, E-ID-2d, E-ID-cv, E-OWNMASK-id) and --runs was not given, that an explicit --runs always wins, that cells with no identity flag keep one run, that the default cells (which include E-D) therefore take two, and that the lifecycle deadline and the planned work read the final run count.
 // @status ACTIVE
 //
 // Written from the observable contract: `parseProbeArgs(argv, descriptor.args)`
@@ -25,12 +25,13 @@ const IDENTITY_CELLS = Object.entries(LANDING_CELLS)
   .filter(([, cell]) => cell.identity === true)
   .map(([name]) => name);
 
-test("I1: the identity cells are the four the brief names", () => {
+test("I1: the identity cells are the five the table names (the own-water-mask identity cell included)", () => {
   assert.deepEqual([...IDENTITY_CELLS].sort(), [
     "E-D",
     "E-D-HDR",
     "E-ID-2d",
     "E-ID-cv",
+    "E-OWNMASK-id",
   ]);
 });
 

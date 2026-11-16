@@ -52,6 +52,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { withLaneTmp } from "../lib/lane-tmp.mjs";
 import { DEFAULT_SERVED_BUILD_ARTIFACTS } from "./lib/served-build-preflight.mjs";
 import {
   EDGE_LAUNCH_ARGS,
@@ -1761,5 +1762,321 @@ test("I. descriptor.servedArtifacts may be a function of the parsed options", as
         rmSync(root2, { recursive: true, force: true });
       }
     },
+  );
+});
+
+// ---------------------------------------------------------------------------
+// S. Where the Edge slot's lock lives (--edge-slot-lock, CESIUM_EDGE_SLOT_LOCK)
+// ---------------------------------------------------------------------------
+//
+// Every run here passes `env: {}` (or an env of its own), so an ambient
+// CESIUM_EDGE_SLOT_LOCK in the shell that runs the spec cannot move a lock.
+// Every lock the group takes is under the lane temp root, whichever way it is
+// placed; the "repository root" of each run is a second temp directory, so a
+// lock written under it is seen as a lock written into the tree the run was
+// pointed at.
+
+/**
+ * A descriptor whose cell records, while the run holds the slot, which of the
+ * candidate lock paths exist.
+ *
+ * @param {string[]} candidates Absolute lock paths to look at.
+ * @param {object[]} seen Receives one `{path: exists}` map per run.
+ * @param {object} [extra] Extra descriptor fields (`workBudgetMs`).
+ * @returns {object} The descriptor.
+ */
+function lockObserver(candidates, seen, extra = {}) {
+  return {
+    name: "lock-probe",
+    receiptEnvelope: "probe-owned",
+    ...extra,
+    cells: async ({ run }) => {
+      seen.push(
+        Object.fromEntries(
+          candidates.map((candidate) => [candidate, existsSync(candidate)]),
+        ),
+      );
+      return [{ run }];
+    },
+    receipt: (cells) => ({ cells }),
+    verdicts: () => [{ id: "v", pass: true }],
+  };
+}
+
+/** The lifecycle path needs a browser that reports a connection. */
+const connectedBrowser = () => {
+  let connected = true;
+  return {
+    isConnected: () => connected,
+    close: async () => {
+      connected = false;
+    },
+  };
+};
+
+test("S. --edge-slot-lock and CESIUM_EDGE_SLOT_LOCK place the Edge-slot lock", async (t) => {
+  /**
+   * @param {string} prefix Lane temp prefix.
+   * @param {(dirs: {lockDir: string, repo: string, out: string}) => Promise<void>} body The test body.
+   * @returns {Promise<void>} Resolves when the body and the cleanup are done.
+   */
+  const inTempRoots = (prefix, body) =>
+    withLaneTmp(prefix, async (lockDir) =>
+      withLaneTmp(`${prefix}repo-`, async (repo) =>
+        body({ lockDir, repo, out: path.join(lockDir, "out") }),
+      ),
+    );
+  const defaultLock = (repo) =>
+    path.join(repo, "Tools", "visual-regression", "output", ".edge-slot.lock");
+  const launchNothing = async () => ({ close: async () => {} });
+  const baseArgv = (repo, out) => [
+    "--repository-root",
+    repo,
+    "--output",
+    out,
+    "--no-serve-built",
+  ];
+  const runtimeReceiptOf = (out) =>
+    JSON.parse(readFileSync(path.join(out, "lock-probe-runtime.json"), "utf8"));
+
+  await t.test(
+    "S0 the option parses, is absent by default, and needs a value",
+    () => {
+      assert.equal(
+        parseProbeArgs(["--edge-slot-lock", "somewhere/x.lock"]).edgeSlotLock,
+        "somewhere/x.lock",
+      );
+      assert.equal(
+        Object.hasOwn(parseProbeArgs([]), "edgeSlotLock"),
+        false,
+        "a run that does not set it keeps exactly the options it had",
+      );
+      assert.throws(
+        () => parseProbeArgs(["--edge-slot-lock"]),
+        /requires a value/,
+      );
+    },
+  );
+
+  await t.test("S0 --help lists the option for every probe", async () => {
+    const written = [];
+    const original = process.stdout.write;
+    process.stdout.write = (chunk) => {
+      written.push(String(chunk));
+      return true;
+    };
+    let code;
+    try {
+      code = await runProbe(fakeDescriptor(), { argv: ["--help"], env: {} });
+    } finally {
+      process.stdout.write = original;
+    }
+    assert.equal(code, PROBE_EXIT_CODES.ERROR);
+    assert.match(written.join(""), /--edge-slot-lock <string>/);
+  });
+
+  await t.test(
+    "S1 the option puts the lock at its path and writes nothing under the repository root",
+    () =>
+      inTempRoots("s1-option-", async ({ lockDir, repo, out }) => {
+        const lock = path.join(lockDir, "x.lock");
+        const seen = [];
+        const code = await runProbe(
+          lockObserver([lock, defaultLock(repo)], seen),
+          {
+            argv: [...baseArgv(repo, out), "--edge-slot-lock", lock],
+            env: {},
+            launch: launchNothing,
+          },
+        );
+        assert.equal(code, PROBE_EXIT_CODES.OK);
+        assert.deepEqual(seen, [{ [lock]: true, [defaultLock(repo)]: false }]);
+        assert.equal(existsSync(lock), false, "released when the run ends");
+        assert.equal(
+          existsSync(path.join(repo, "Tools")),
+          false,
+          "nothing was written under the repository root's Tools/visual-regression/output",
+        );
+        assert.equal(
+          runtimeReceiptOf(out).edgeSlot.lockPath,
+          path.resolve(lock),
+        );
+      }),
+  );
+
+  await t.test("S1 the environment variable does the same", () =>
+    inTempRoots("s1-env-", async ({ lockDir, repo, out }) => {
+      const lock = path.join(lockDir, "y.lock");
+      const seen = [];
+      const code = await runProbe(
+        lockObserver([lock, defaultLock(repo)], seen),
+        {
+          argv: baseArgv(repo, out),
+          env: { CESIUM_EDGE_SLOT_LOCK: lock },
+          launch: launchNothing,
+        },
+      );
+      assert.equal(code, PROBE_EXIT_CODES.OK);
+      assert.deepEqual(seen, [{ [lock]: true, [defaultLock(repo)]: false }]);
+      assert.equal(existsSync(path.join(repo, "Tools")), false);
+      assert.equal(runtimeReceiptOf(out).edgeSlot.lockPath, path.resolve(lock));
+    }),
+  );
+
+  await t.test("S1 the option wins over the environment variable", () =>
+    inTempRoots("s1-both-", async ({ lockDir, repo, out }) => {
+      const fromOption = path.join(lockDir, "option.lock");
+      const fromEnv = path.join(lockDir, "env.lock");
+      const seen = [];
+      const code = await runProbe(lockObserver([fromOption, fromEnv], seen), {
+        argv: [...baseArgv(repo, out), "--edge-slot-lock", fromOption],
+        env: { CESIUM_EDGE_SLOT_LOCK: fromEnv },
+        launch: launchNothing,
+      });
+      assert.equal(code, PROBE_EXIT_CODES.OK);
+      assert.deepEqual(seen, [{ [fromOption]: true, [fromEnv]: false }]);
+    }),
+  );
+
+  await t.test("S1 a probe on the lifecycle path takes the same lock", () =>
+    inTempRoots("s1-lifecycle-", async ({ lockDir, repo, out }) => {
+      const lock = path.join(lockDir, "lifecycle.lock");
+      const seen = [];
+      const code = await runProbe(
+        lockObserver([lock, defaultLock(repo)], seen, {
+          workBudgetMs: () => 5000,
+        }),
+        {
+          argv: [...baseArgv(repo, out), "--edge-slot-lock", lock],
+          env: {},
+          launch: async () => connectedBrowser(),
+        },
+      );
+      assert.equal(code, PROBE_EXIT_CODES.OK);
+      assert.deepEqual(seen, [{ [lock]: true, [defaultLock(repo)]: false }]);
+      assert.equal(existsSync(path.join(repo, "Tools")), false);
+    }),
+  );
+
+  await t.test(
+    "S2 with neither set the lock is where it has always been (under the repository root)",
+    () =>
+      inTempRoots("s2-default-", async ({ repo, out }) => {
+        for (const env of [{}, { CESIUM_EDGE_SLOT_LOCK: "" }]) {
+          const seen = [];
+          const code = await runProbe(lockObserver([defaultLock(repo)], seen), {
+            argv: baseArgv(repo, out),
+            env,
+            launch: launchNothing,
+          });
+          assert.equal(code, PROBE_EXIT_CODES.OK);
+          assert.deepEqual(seen, [{ [defaultLock(repo)]: true }]);
+          assert.equal(
+            runtimeReceiptOf(out).edgeSlot.lockPath,
+            defaultLock(repo),
+          );
+          assert.equal(existsSync(defaultLock(repo)), false);
+        }
+      }),
+  );
+
+  await t.test(
+    "S3 a busy lock at the option's path refuses the run; a busy default lock does not when the option points elsewhere",
+    () =>
+      inTempRoots("s3-busy-", async ({ lockDir, repo, out }) => {
+        const lock = path.join(lockDir, "busy.lock");
+        const held = acquireEdgeSlot({
+          lockPath: lock,
+          owner: "another-tranche",
+          isProcessAlive: () => true,
+        });
+        try {
+          const launches = [];
+          const code = await runProbe(fakeDescriptor(), {
+            argv: [...baseArgv(repo, out), "--edge-slot-lock", lock],
+            env: {},
+            launch: async () => {
+              launches.push("launched");
+              return { close: async () => {} };
+            },
+          });
+          assert.equal(code, PROBE_EXIT_CODES.REFUSAL);
+          assert.deepEqual(launches, []);
+          const record = JSON.parse(
+            readFileSync(path.join(out, "fake-probe-refusal.json"), "utf8"),
+          );
+          assert.equal(record.refusal.reason, "edge-slot-busy");
+          assert.equal(
+            JSON.parse(readFileSync(lock, "utf8")).owner,
+            "another-tranche",
+            "the other job's lock is untouched",
+          );
+          assert.equal(existsSync(path.join(repo, "Tools")), false);
+        } finally {
+          held.release();
+        }
+
+        // The other way: a lock held under the repository root is not this run's
+        // slot once the option moved it, so the run takes its own and measures.
+        const heldDefault = acquireEdgeSlot({
+          lockPath: defaultLock(repo),
+          owner: "another-tranche",
+          isProcessAlive: () => true,
+        });
+        try {
+          const code = await runProbe(fakeDescriptor(), {
+            argv: [...baseArgv(repo, out), "--edge-slot-lock", lock],
+            env: {},
+            launch: launchNothing,
+          });
+          assert.equal(code, PROBE_EXIT_CODES.OK);
+        } finally {
+          heldDefault.release();
+        }
+      }),
+  );
+});
+
+test("S1 the capture descriptor places its Edge-slot lock the same way: option, then environment, then under the repository root", async () => {
+  const { ORIGINS, viewerRig } =
+    await import("./fixtures/capture-seam/rigs.mjs");
+  const { buildCaptureDescriptor } =
+    await import("./lib/capture-descriptor.mjs");
+  // The descriptor does no I/O, so these are only names: nothing here is taken.
+  const root = path.resolve(tmpdir(), "cesium-lane", "brownlands", "cap-repo");
+  const elsewhere = path.resolve(tmpdir(), "cesium-lane", "brownlands", "cap");
+  const lockFor = (options) =>
+    buildCaptureDescriptor(viewerRig, ORIGINS, {
+      captureId: "s-lock",
+      repositoryRoot: root,
+      env: {},
+      ...options,
+    }).edgeSlotLockPath;
+
+  assert.equal(
+    lockFor({}),
+    path.join(root, "Tools", "visual-regression", "output", ".edge-slot.lock"),
+    "neither set: where it has always been",
+  );
+  assert.equal(
+    lockFor({ env: { CESIUM_EDGE_SLOT_LOCK: "" } }),
+    path.join(root, "Tools", "visual-regression", "output", ".edge-slot.lock"),
+    "an empty variable is not a path",
+  );
+  assert.equal(
+    lockFor({ edgeSlotLockPath: path.join(elsewhere, "x.lock") }),
+    path.join(elsewhere, "x.lock"),
+  );
+  assert.equal(
+    lockFor({ env: { CESIUM_EDGE_SLOT_LOCK: path.join(elsewhere, "y.lock") } }),
+    path.join(elsewhere, "y.lock"),
+  );
+  assert.equal(
+    lockFor({
+      edgeSlotLockPath: path.join(elsewhere, "x.lock"),
+      env: { CESIUM_EDGE_SLOT_LOCK: path.join(elsewhere, "y.lock") },
+    }),
+    path.join(elsewhere, "x.lock"),
+    "the option wins over the variable",
   );
 });

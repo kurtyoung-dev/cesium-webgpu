@@ -19,6 +19,11 @@ import { withLaneTmp } from "../lib/lane-tmp.mjs";
 import { encodeRgbaPng } from "../lib/png-rgba.mjs";
 import { parsePurposeHeader } from "../lib/purpose-header.mjs";
 import { scanImports } from "./lib/engine-stub-bundler.mjs";
+import {
+  PROBE_EXIT_CODES,
+  exitCodeForOutcome,
+  verdictResultLabel,
+} from "./lib/probe-refusal.mjs";
 import { STRIP_WIDGETS_SOURCE } from "./lib/strip-viewer-widgets.mjs";
 import * as bindGroupCache from "./probe-globe-bindgroup-cache.mjs";
 import * as clippoly from "./probe-globe-clippoly-geodetic.mjs";
@@ -248,8 +253,22 @@ test("pick-h44: every WebGPU and WebGL clause fails on its own", () => {
   );
 });
 
+/** A translucency frame record: every scene on both renderers at one non-black share. */
+const framesAt = (nonBlackPct, consoleErrors = 0) =>
+  Object.fromEntries(
+    ["off-default", "translucent-space", "translucent-terrain"].map((scene) => [
+      scene,
+      {
+        webgpu: { nonBlackPct, consoleErrors },
+        webgl: { nonBlackPct, consoleErrors },
+      },
+    ]),
+  );
+
 test("translucency: baseline guard 30 %, then baseline + 8 with a floor of 10, over the run median", () => {
-  const cells = (scenes) => [{ run: 0, scenes }];
+  // Frames well above the kit's 1 % first-frame bar: the limits below are
+  // judged exactly as before the blank-frame guard.
+  const cells = (scenes) => [{ run: 0, scenes, frames: framesAt(55) }];
   const byId = (scenes) =>
     passed(translucency.evaluateTranslucency(cells(scenes)));
   assert.deepEqual(
@@ -298,6 +317,7 @@ test("translucency: baseline guard 30 %, then baseline + 8 with a floor of 10, o
         "translucent-space": 40,
         "translucent-terrain": 1,
       },
+      frames: framesAt(55),
     },
     {
       run: 1,
@@ -306,6 +326,7 @@ test("translucency: baseline guard 30 %, then baseline + 8 with a floor of 10, o
         "translucent-space": 20,
         "translucent-terrain": 1,
       },
+      frames: framesAt(55),
     },
     {
       run: 2,
@@ -314,12 +335,207 @@ test("translucency: baseline guard 30 %, then baseline + 8 with a floor of 10, o
         "translucent-space": 21,
         "translucent-terrain": 1,
       },
+      frames: framesAt(55),
     },
   ];
   assert.equal(
     passed(translucency.evaluateTranslucency(three))[
       "mismatch/translucent-space"
     ],
+    true,
+  );
+});
+
+const BLANK_SCENES = Object.freeze({
+  "off-default": 0,
+  "translucent-space": 0,
+  "translucent-terrain": 0,
+});
+
+test("T1 translucency: a scene whose frame is under 1 % non-black on either renderer in any run is NOT RUN blank-frame, never a pass", () => {
+  // Black against black is a 0 % mismatch, which every bar passes: the shape
+  // of the frames that read as a pass before the guard.
+  const blankEverywhere = translucency.evaluateTranslucency([
+    { run: 0, scenes: BLANK_SCENES, frames: framesAt(0.0021, 3) },
+  ]);
+  assert.equal(blankEverywhere.length, 3);
+  for (const verdict of blankEverywhere) {
+    assert.equal(verdict.pass, false, verdict.id);
+    assert.equal(verdict.notRun, true, verdict.id);
+    assert.equal(verdict.reason, "blank-frame", verdict.id);
+    assert.equal(verdictResultLabel(verdict), "NOT RUN", verdict.id);
+    // Names the renderer, the run, the share and the console-error count.
+    assert.match(verdict.claim, /NOT RUN, blank-frame/);
+    assert.match(verdict.claim, /on webgpu, run 0: 0\.0021% non-black/);
+    assert.match(verdict.claim, /on webgl, run 0/);
+    assert.match(verdict.claim, /3 console error\(s\)/);
+  }
+  // The run's exit code is not a pass: an unmarked NOT RUN fails the run.
+  assert.equal(
+    exitCodeForOutcome({ verdicts: blankEverywhere }),
+    PROBE_EXIT_CODES.FAILURE,
+  );
+
+  // One renderer, one run of three, one scene: only that scene reads NOT RUN,
+  // and it names exactly that frame.
+  const blankRun = framesAt(55);
+  blankRun["translucent-terrain"].webgl = {
+    nonBlackPct: 0.077,
+    consoleErrors: 1,
+  };
+  const one = translucency.evaluateTranslucency(
+    [0, 1, 2].map((run) => ({
+      run,
+      scenes: {
+        "off-default": 20,
+        "translucent-space": 20,
+        "translucent-terrain": 1,
+      },
+      frames: run === 1 ? blankRun : framesAt(55),
+    })),
+  );
+  assert.deepEqual(
+    one.map((verdict) => [verdict.id, verdict.pass, verdict.notRun === true]),
+    [
+      ["mismatch/off-default", true, false],
+      ["mismatch/translucent-space", true, false],
+      ["mismatch/translucent-terrain", false, true],
+    ],
+  );
+  assert.deepEqual(one[2].detail.frames, [
+    {
+      scene: "translucent-terrain",
+      renderer: "webgl",
+      run: 1,
+      nonBlackPct: 0.077,
+      consoleErrors: 1,
+    },
+  ]);
+
+  // The bar is the kit's first-frame bar: 1 % reads, just under does not.
+  const atShare = (share) =>
+    translucency.evaluateTranslucency([
+      {
+        run: 0,
+        scenes: {
+          "off-default": 1,
+          "translucent-space": 1,
+          "translucent-terrain": 1,
+        },
+        frames: framesAt(share),
+      },
+    ]);
+  assert.equal(
+    atShare(1).every((verdict) => verdict.pass === true),
+    true,
+  );
+  assert.equal(
+    atShare(0.99).every((verdict) => verdict.notRun === true),
+    true,
+  );
+});
+
+test("T1 translucency: a blank baseline frame leaves the translucent scenes NOT RUN too, because their limit is built on it", () => {
+  const frames = framesAt(55);
+  frames["off-default"].webgpu = { nonBlackPct: 0, consoleErrors: 0 };
+  const verdicts = translucency.evaluateTranslucency([
+    {
+      run: 0,
+      scenes: {
+        "off-default": 20,
+        "translucent-space": 20,
+        "translucent-terrain": 1,
+      },
+      frames,
+    },
+  ]);
+  assert.deepEqual(
+    verdicts.map((verdict) => verdict.notRun === true),
+    [true, true, true],
+  );
+  assert.match(verdicts[1].claim, /off-default on webgpu, run 0/);
+});
+
+test("T2 translucency: a cell that recorded no share reads NOT RUN, never a pass", () => {
+  for (const cell of [
+    { run: 0, scenes: BLANK_SCENES },
+    { run: 0, scenes: BLANK_SCENES, frames: {} },
+    { run: 0, scenes: BLANK_SCENES, frames: framesAt(undefined) },
+    { run: 0, scenes: BLANK_SCENES, frames: framesAt(Number.NaN) },
+    { run: 0, scenes: BLANK_SCENES, frames: framesAt("55") },
+  ]) {
+    const verdicts = translucency.evaluateTranslucency([cell]);
+    assert.deepEqual(
+      verdicts.map((verdict) => [verdict.pass, verdict.notRun === true]),
+      [
+        [false, true],
+        [false, true],
+        [false, true],
+      ],
+      JSON.stringify(cell.frames ?? null),
+    );
+    assert.match(verdicts[0].claim, /no non-black share was recorded/);
+  }
+});
+
+test("T3 translucency: frames above the bar keep today's verdicts, limits and claim text (the off-default baseline rule unchanged)", () => {
+  const verdicts = translucency.evaluateTranslucency([
+    {
+      run: 0,
+      scenes: {
+        "off-default": 24.5,
+        "translucent-space": 32.5,
+        "translucent-terrain": 3.65,
+      },
+      frames: framesAt(1, 0),
+    },
+  ]);
+  assert.deepEqual(
+    verdicts.map((verdict) => [verdict.id, verdict.pass, verdict.detail.limit]),
+    [
+      ["mismatch/off-default", true, 30],
+      ["mismatch/translucent-space", true, 32.5],
+      ["mismatch/translucent-terrain", true, 32.5],
+    ],
+  );
+  assert.equal(
+    verdicts.every((verdict) => verdict.notRun === undefined),
+    true,
+  );
+  assert.match(
+    verdicts[0].claim,
+    /^off-default: mismatch median=24\.50% <= 30\.0% \(runs=\[24\.50\], spread=0\.00pp\)$/,
+  );
+});
+
+test("T1 translucency: the probe records each frame's non-black share and console errors per scene and renderer, and its verdicts read them", async () => {
+  // The recording browser answers every screenshot with an opaque black frame:
+  // the probe's own run must record that as a 0 % share on every frame and so
+  // read NOT RUN, through the same path the real browser takes.
+  const { cells, error } = await recordCells(translucency.descriptor, {
+    strip: CLEAN_STRIP,
+  });
+  assert.equal(error, null);
+  assert.equal(cells.length, 1);
+  for (const scene of [
+    "off-default",
+    "translucent-space",
+    "translucent-terrain",
+  ]) {
+    for (const renderer of ["webgpu", "webgl"]) {
+      assert.deepEqual(
+        cells[0].frames[scene][renderer],
+        { nonBlackPct: 0, consoleErrors: 0 },
+        `${scene} ${renderer}`,
+      );
+    }
+  }
+  const verdicts = translucency.descriptor.verdicts(cells);
+  assert.equal(verdicts.length, 3);
+  assert.equal(
+    verdicts.every(
+      (verdict) => verdict.pass === false && verdict.notRun === true,
+    ),
     true,
   );
 });

@@ -94,11 +94,23 @@
 //   they are grouped (`lib/metrics/merge-landing-reports.mjs`), so B0 A0 B1 A1
 //   (each `--runs 1`) gives B1 a two-run base report and A1, with
 //   `--merge-reports <A0> --base-report <B1>`, a two-run comparison.
-// - PIXEL BAND (F5). `comparison[arm].pixels.verdict`: a WebGPU arm is within
-//   only at 0 changed pixels; a WebGL arm at changedPx <= 2 x the same-build
-//   repeat floor, the larger of the two arms' run-0-against-run-k changed
-//   pixels (the L-08 convention). Reported, not a runtime verdict: which cells
-//   claim pixel identity is the wave's pre-registration.
+// - PIXEL BAND (F5). `comparison[arm].pixels.verdict`: an arm pair is within
+//   at changedPx <= 2 x the same-build repeat floor, the larger of the two
+//   arms' changed pixels between captures of separate invocations (the L-08
+//   convention), on either renderer; a WebGPU pair with no floor, or a floor of
+//   0, is within only at 0 changed pixels. A pair whose floor doubled reaches
+//   1 % of the frame's pixel count reads `not-repeatable`: no pass and no fail
+//   (the ceiling the maintainer's ruling of 2026-11-14 set for every identity
+//   cell). A verdict that passed under a floor above 0 says so in its record.
+//   Reported, not a runtime verdict: which cells claim pixel identity is the
+//   wave's pre-registration.
+// - RENDERER OBSERVED. A page's stage reads the renderer its graphics context
+//   reports; a page that asked for one renderer and ran on the other is NOT
+//   RUN (`renderer-mismatch: requested webgpu, observed webgl`, the verdict
+//   `:renderer`, the run's exit non-zero), carries what the page can say about
+//   why it fell back (`rendererCheck.why`), is judged by no other verdict, and
+//   contributes no capture to an arm's pair or floor. The same check is made
+//   again on every page a `--merge-reports` or `--base-report` file brings.
 // - TERMINAL (F1). The teardown comparison reads the terminal record through
 //   `lib/device-loss-steps.mjs`'s `terminalShape`, so a `viewer.destroy`
 //   that throws reads `threw: true` with its message.
@@ -176,6 +188,17 @@
 // (`lib/globe-dive-gate-steps.mjs`) on a page with streamed terrain: a cell
 // marked `online` opens its page without `offline=true`, which the page
 // record names.
+//
+// THE WATER PROOF CELLS (`lib/landing-water-proof-cells.mjs`, opt-in). Their
+// rigs may carry the water and scene dials and a synthetic terrain
+// (`lib/landing-stage-extensions.mjs`); kind `camera-steps` walks poses or a
+// drive (`lib/camera-steps.mjs`); after the capture a page reads the FFT core
+// boundary and the geoid receipt its cell names
+// (`lib/landing-water-proof-steps.mjs`); the PF windows of a cell with
+// `perfClockStepSeconds` step the scene clock and add a frozen pass window;
+// the verdicts and the receipt's `waterProof` readings come from
+// `lib/landing-water-proof-verdicts.mjs`. Every capture carries the
+// invocation that took it, for the WebGL repeat floor.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -223,6 +246,7 @@ import { runSkyCubeSteps } from "./lib/sky-cubemap-steps.mjs";
 import {
   measureLandingPerformance,
   pageMeasureStartup,
+  pageReadOceanSkipCapability,
   pageReadRendererStatistics,
 } from "./lib/frame-timing-steps.mjs";
 import {
@@ -272,8 +296,11 @@ import {
 import {
   compareArms,
   landingVerdicts,
+  markRendererMismatch,
   perfPassTimings,
   positiveControlCoverage,
+  rendererCheckOf,
+  rendererFallbackEvidence,
 } from "./lib/landing-verdicts.mjs";
 import {
   keepValuesOutOfReport,
@@ -306,11 +333,25 @@ import {
 } from "./lib/report-frame-paths.mjs";
 import { loadRigs } from "./lib/rig-registry.mjs";
 import { STRIP_WIDGETS_SOURCE } from "./lib/strip-viewer-widgets.mjs";
+import { WATER_SCENE_NON_BLOCKING } from "./lib/water-scene-dials.mjs";
+import { OCEAN_FIELD_READBACKS } from "./lib/landing-water-proof-cells.mjs";
+import {
+  runCameraStepsPage,
+  runWaterProofPageReads,
+  settleStagedPage,
+} from "./lib/landing-water-proof-steps.mjs";
+import {
+  featureDialStop,
+  installFeatureDialScript,
+} from "./lib/device-features-dial.mjs";
+import { withSecondCapture } from "./lib/water-settle.mjs";
+import { waterProofReadings } from "./lib/landing-water-proof-verdicts.mjs";
 
 // The arm grouping moved to the merge piece (round 4, F4), which reads it too.
 export { armKey, groupArms } from "./lib/metrics/merge-landing-reports.mjs";
 // The pixel band is its own metric piece (round 4, F5).
 export {
+  NOT_REPEATABLE,
   WEBGL_PIXEL_FLOOR_FACTOR,
   pixelBand,
 } from "./lib/metrics/landing-pixel-band.mjs";
@@ -333,9 +374,15 @@ export {
   NOT_APPLICABLE,
   compareArms,
   landingVerdicts,
+  markRendererMismatch,
+  rendererCheckOf,
+  rendererFallbackEvidence,
 } from "./lib/landing-verdicts.mjs";
 
 const CANVAS_SELECTOR = ".cesium-widget canvas";
+// Every capture names the invocation that took it, so a WebGL repeat floor can
+// be read across separate invocations (lib/metrics/landing-pixel-band.mjs).
+const INVOCATION_ID = `${process.pid}-${Date.now().toString(36)}`;
 const NAVIGATION_BUDGET_MS = 120_000;
 const STARTUP_BUDGET_MS = 120_000;
 const STARTUP_MAX_FRAMES = 1200;
@@ -361,7 +408,9 @@ const EVOLVED_READ = Object.freeze({
  */
 export function blockingDials(staged) {
   return (staged?.notApplied ?? []).filter(
-    (key) => !LANDING_WATER_DIALS.includes(key),
+    (key) =>
+      !LANDING_WATER_DIALS.includes(key) &&
+      !WATER_SCENE_NON_BLOCKING.includes(key),
   );
 }
 
@@ -378,6 +427,17 @@ function pageLinesFrom(diagnostics) {
       text: m.text,
     })),
   ].sort((a, b) => a.seq - b.seq);
+}
+
+/**
+ * What a page that is not on the renderer it asked for can say about it
+ * (`rendererFallbackEvidence`): the stage's context renderer and adapter, the
+ * device arming, the error gate's device errors and the console lines. The
+ * gate read is best effort: a page that cannot answer it leaves the rest.
+ */
+async function readRendererFallback({ page, staged, armed, lines }) {
+  const gate = await collectGateErrors(page).catch(() => null);
+  return rendererFallbackEvidence({ staged, armed, lines, gate });
 }
 
 /** One planned (cell, renderer, page) on one fresh browser context. */
@@ -416,6 +476,7 @@ export async function runLandingPage({
     try {
       const cell = LANDING_CELLS[entry.cell];
       await installLandingInitScripts(page, cell);
+      await installFeatureDialScript(page, rig); // lib/device-features-dial.mjs
       await installReaderInitScripts(page, options);
       if (cell.identity === true) {
         // Before any page script: the sentinel holds window.onmessage as the
@@ -477,12 +538,35 @@ export async function runLandingPage({
       });
       record.stage = staged;
       record.pipelines = pipelines;
+      // A page that asked for one renderer and ran on the other is NOT RUN,
+      // before any dial or reading of it counts: it keeps what the page can
+      // say about the fallback, and no capture, floor or pair ever sees it.
+      const rendererCheck = rendererCheckOf(record);
+      if (rendererCheck !== null) {
+        record.rendererCheck = rendererCheck;
+        if (!rendererCheck.match) {
+          record.notRun = rendererCheck.reason;
+          record.rendererCheck.why = await readRendererFallback({
+            page,
+            staged,
+            armed: record.armed,
+            lines: pageLinesFrom(diagnostics),
+          });
+          return record;
+        }
+      }
       const blocking = blockingDials(staged);
       if (blocking.length > 0) {
         record.notRun = `the stage did not apply ${blocking.join(", ")}`;
         // Staging runs between the two reads, so a late load there is caught.
         await rereadOnmessage();
         await runControl();
+        return record;
+      }
+      record.notRun =
+        (await featureDialStop({ page, rig, record })) ??
+        (await settleStagedPage({ page, rig, staged })); // lib/device-features-dial.mjs, lib/water-settle.mjs
+      if (record.notRun !== null) {
         return record;
       }
       const stagedAtMs = await page.evaluate(pageNow);
@@ -527,7 +611,7 @@ export async function runLandingPage({
           outputDirectory,
         });
       }
-      const capture = async (name) => {
+      const captureOnce = async (name) => {
         const widgets = await page.evaluate(`(${STRIP_WIDGETS_SOURCE})()`);
         if (
           !Array.isArray(widgets?.leftovers) ||
@@ -563,8 +647,16 @@ export async function runLandingPage({
           height: image.height,
           liveness: shot.liveness,
           pipelinesPending: pending,
+          invocation: INVOCATION_ID,
         };
       };
+      const capture = withSecondCapture({
+        page,
+        rig,
+        record,
+        kind: entry.kind,
+        capture: captureOnce,
+      }); // lib/water-settle.mjs
 
       if (
         entry.kind === "capture" ||
@@ -575,7 +667,7 @@ export async function runLandingPage({
         record.capture = await capture(
           entry.page === "scene" ? base : `${base}-${entry.page}`,
         );
-        if (cell.readback === "ocean-displacement") {
+        if (OCEAN_FIELD_READBACKS.includes(cell.readback)) {
           // With values, so a mismatch reports maxAbsDelta and how many
           // values differ; the values never reach the written report.
           record.displacement = keepValuesOutOfReport(
@@ -603,7 +695,26 @@ export async function runLandingPage({
         // The wheel steps first; the frame shows where the camera ended.
         Object.assign(record, await runDiveGateCellPage({ page, rig, settle }));
         record.capture = await capture(`${base}-${entry.page}`);
+      } else if (["camera-steps", "frame-sequence"].includes(entry.kind)) {
+        // The step captures carry the page name as the other kinds' do.
+        const stepsBase =
+          entry.page === "scene" ? base : `${base}-${entry.page}`;
+        Object.assign(
+          record,
+          await runCameraStepsPage({
+            page,
+            rig,
+            settle,
+            capture,
+            base: stepsBase,
+          }),
+        );
       }
+      // The water proof cells' reads after the capture (FFT core, geoid).
+      Object.assign(
+        record,
+        await runWaterProofPageReads({ page, cell, entry, staged }),
+      );
 
       if (entry.kind === "weather-state") {
         // After the capture, so the first read is of the captured frame's state.
@@ -622,7 +733,12 @@ export async function runLandingPage({
           frames: options.frames,
           warmupFrames: options.warmup,
           passFrames: options.passFrames,
+          clockStepSeconds: cell.perfClockStepSeconds ?? 0,
+          frozenPassFrames: cell.perfFrozenPassFrames ?? 0,
         });
+        if (cell.perfFrozenPassFrames > 0) {
+          record.oceanSkip = await page.evaluate(pageReadOceanSkipCapability);
+        }
       }
 
       Object.assign(record, await readCellInitRecords(page, cell));
@@ -706,7 +822,11 @@ export function readMergeReports(options) {
  * @returns {object[]}
  */
 export function pagesWithMergedRuns(cells, options, priors) {
-  return mergedPagesFor(cells, options, priors, descriptor.servedArtifacts);
+  // A merged page is checked again: a banked page that ran on the other
+  // renderer carries `notRun: null` and must not reach a pair or a floor.
+  return markRendererMismatch(
+    mergedPagesFor(cells, options, priors, descriptor.servedArtifacts),
+  );
 }
 
 /**
@@ -758,7 +878,11 @@ export function readComparisonInputs(options) {
     base = resolveFramePaths(base, path.resolve(options.baseReport));
     // Regrouped with this tree's grouping, so the arms carry every input the
     // comparison reads (the CPU samples, K5-6) from the pages the report holds.
+    // The base report's pages are checked for the renderer they ran on as
+    // this invocation's are, so a base page that fell back to the other
+    // renderer is NOT RUN and gives no capture to the pair or the floor.
     if (Array.isArray(base.pages)) {
+      base.pages = markRendererMismatch(base.pages);
       base.arms = groupArms(base.pages);
     }
   }
@@ -784,6 +908,12 @@ function plannedPageCount(options) {
 export function allWaited(byCell) {
   const values = Object.values(byCell ?? {});
   return values.length > 0 && values.every((waited) => waited === true);
+}
+
+/** The receipt field of the water proof readings, absent when there are none. */
+function waterProofReceiptField(pages) {
+  const readings = waterProofReadings(pages).readings;
+  return readings.length > 0 ? { waterProof: readings } : {};
 }
 
 /** The whole invocation's machine-CPU sampler (F3); stopped by the receipt. */
@@ -1046,6 +1176,9 @@ export const descriptor = {
       pipelineKeys: base
         ? pipelineKeyComparisons(pages, base.pages ?? [])
         : null,
+      // The water proof cells' measured numbers, judged or recorded (a run
+      // without a proof cell writes no such field).
+      ...waterProofReceiptField(pages),
       captureManifest,
     };
   },
@@ -1081,6 +1214,7 @@ export const descriptor = {
         crossRenderer: crossRendererComparisons(pages),
         kernelIdentity: kernelIdentityComparisons(pages),
       }),
+      ...waterProofReadings(pages).verdicts,
     ];
   },
 };

@@ -37218,3 +37218,24 @@ The census does not follow a temp root handed to a helper that builds under it, 
 change) or is deleted as a path that is never created, and the allow-list holds only the catalog generators with their reason. Next: the four gate specs above (61 sites), then
 `moon-globe-depth-routing.spec.mjs` and `build-source-identity.spec.mjs` (23 sites; not gates), then the karma pair together. **Source:** `Tools/lib/temp-root-allowlist.mjs`;
 `Tools/lib/temp-root-census.spec.mjs`; `Tools/lib/lane-tmp.mjs`.
+
+## 2026-11-16 — the row the maintainer ruled at the water landing (`NEW-GLOBE-DEBUG-VIEW-REFUSED-DRAWS-OPAQUE`)
+
+Filed by the seat with the water probe kit's patch, under the maintainer's ruling of 2026-11-16 on how `water-k`, `water-ab` and the kit land: the three land with six pages of the kit's
+debug-view leg red, and this row carries them until the repair lands. Measured in Edge on 2026-11-16 by the water sitting; no number here is derived.
+
+### NEW-GLOBE-DEBUG-VIEW-REFUSED-DRAWS-OPAQUE — a terrain debug view that the device refuses makes a translucent globe draw opaque, and under the enhanced ocean that opaque draw is lidded: six pages of the kit's cell `E-SEQ-F1` read FAIL on main — **OPEN** (engine; debug views only; closes with the patch that makes the terrain debug views draw)
+
+On main every terrain debug view (`scene.debugShowTriangulation`, `debugShowTerrainLOD`, `debugShowTerrainNormals`) is refused in Chromium: the three views share one shader module whose
+triangulation entry point takes `@builtin(primitive_index)`, and the engine sends neither the `enable primitive_index;` directive nor the `primitive-index` device feature, so the module does
+not compile and the views silently draw the production pipeline. That fallback drops the translucent blend (the debug branch of the tile loop in `WebGPUGlobeSurfaceRenderer.ts` passes the
+later-pass flag alone where production passes it together with the globe's translucency), so a translucent globe with a debug view requested draws opaque. With the enhanced ocean on, an opaque
+production draw runs the sea lid, so while the view is on the column shows the opaque globe's lid where the cell expects the translucent one (the settled frame with the view on equals the opaque lid reference, column mean |delta| 0.000, and differs from the translucent lid reference by 37.89).
+**Measured** on main with `water-k`, `water-ab` and the kit applied (the cell `E-SEQ-F1`, rig `water-proof-seq-column-seabed`, 46 pages, WebGPU): `seq-view` NOT RUN on 21 pages
+(`debug-view-not-drawn`: the six land controls differ on 0 pixels and the console names the debug module's compile error); `seq-order` PASS 9, **FAIL 6**, NOT RUN 6; `seq-pattern` PASS 27,
+**FAIL 6**; `seq-ocean` PASS 12. The six pages are the three `*-tl-b1-column` pages (one per view, a translucent globe with a front-face alpha of 0.5 and a back-face alpha of 1) and their three `-nopi` copies (the same
+pages on a device requested without the feature, which on main are the same bytes). On a build that also carries the repair as a candidate the same cell reads `seq-view` PASS 18 and NOT RUN
+3, `seq-order` PASS 20 and NOT RUN 1, `seq-pattern` PASS 33, `seq-ocean` PASS 12, and no FAIL.
+**Closes when:** the patch that makes the terrain debug views draw (and makes a refused view draw exactly what production draws) lands, and `E-SEQ-F1` reads no FAIL on main in an Edge
+sitting. **Source:** the banked reports `cesium-webgpu-worker-archive/lanes-2026-11-13/edge/water-final/bank/Q/E-SEQ-F1/AFTER/landing-cells-report.json` and
+`.../Q/E-SEQ-F1/AFTER-DBG/landing-cells-report.json`; the sitting's table `.../bank/TABLE_ALL_ROWS_R3.md`, rows Q1.

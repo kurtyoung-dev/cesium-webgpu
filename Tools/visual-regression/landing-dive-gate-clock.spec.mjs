@@ -1,5 +1,5 @@
-// landing-dive-gate-clock.spec.mjs - the five dive-gate rigs render a pinned daylight instant, not the wall clock at load.
-// @purpose Pins that each dive-gate rig names the daylight instant 2026-06-21T18:00:00Z, that the stage payload carries it, that the real in-page stage applies it and reads it back (requested equal to observed, clock frozen) for the dive and control page variants, and that a rig with no clock, or a stage whose clock application is unreachable, is caught by the same assertions; and that the dive-gate verdict entry carries `clockHeld` from that staged clock (true pinned, false on the wall clock, null with no stage clock).
+// landing-dive-gate-clock.spec.mjs - the nine dive-gate rigs render a pinned daylight instant, not the wall clock at load.
+// @purpose Pins that each dive-gate rig names its daylight instant (2026-06-21T18:00:00Z for the five streamed-terrain rigs, 2026-06-21T06:30:00Z for the four offline water-proof rigs), that the stage payload carries it, that the real in-page stage applies it and reads it back (requested equal to observed, clock frozen) for the dive and control page variants, and that a rig with no clock, or a stage whose clock application is unreachable, is caught by the same assertions; and that the dive-gate verdict entry carries `clockHeld` from that staged clock (true pinned, false on the wall clock, null with no stage clock).
 // @status ACTIVE
 //
 // THE FINDING. The Edge leg that first ran the dive-gate cells captured night frames: the five rigs carried `clock: null`, so the stage froze the wall clock
@@ -27,18 +27,55 @@ import {
 } from "./fixtures/landing-cell-stage-support.mjs";
 
 const PIN = "2026-06-21T18:00:00Z";
+// The four offline dive-gate rigs (rigs/water-proof-dg-*.mjs) pin local noon
+// at their longitude (78 E) instead, which is 06:30Z on the same day.
+const OFFLINE_PIN = "2026-06-21T06:30:00Z";
 const FAKE_START = "2026-06-21T00:00:00Z";
 
 const DIVE_CELLS = Object.entries(LANDING_CELLS).filter(
   ([, cell]) => cell.kind === "dive-gate",
 );
-const DIVE_RIG_IDS = [
-  "dive-gate-death-valley",
-  "dive-gate-ellipsoid-sea-level",
-  "dive-gate-geiranger-wall",
-  "dive-gate-lake-ontario-mask",
-  "dive-gate-upsampled-ocean",
-];
+// rig id -> the instant it pins and the sentence its description says so in.
+const DIVE_RIG_PINS = new Map([
+  [
+    "dive-gate-death-valley",
+    [PIN, /pinned to the daylight instant 2026-06-21T18:00:00Z/],
+  ],
+  [
+    "dive-gate-ellipsoid-sea-level",
+    [PIN, /pinned to the daylight instant 2026-06-21T18:00:00Z/],
+  ],
+  [
+    "dive-gate-geiranger-wall",
+    [PIN, /pinned to the daylight instant 2026-06-21T18:00:00Z/],
+  ],
+  [
+    "dive-gate-lake-ontario-mask",
+    [PIN, /pinned to the daylight instant 2026-06-21T18:00:00Z/],
+  ],
+  [
+    "dive-gate-upsampled-ocean",
+    [PIN, /pinned to the daylight instant 2026-06-21T18:00:00Z/],
+  ],
+  [
+    "water-proof-dg-bluff-diving",
+    [OFFLINE_PIN, /clock pinned to 06:30Z on the June solstice/],
+  ],
+  [
+    "water-proof-dg-bluff-idle",
+    [OFFLINE_PIN, /clock pinned to 06:30Z on the June solstice/],
+  ],
+  [
+    "water-proof-dg-geoid-sea",
+    [OFFLINE_PIN, /clock pinned to 06:30Z on the June solstice/],
+  ],
+  [
+    "water-proof-dg-upsampled",
+    [OFFLINE_PIN, /clock pinned to 06:30Z on the June solstice/],
+  ],
+]);
+const DIVE_RIG_IDS = [...DIVE_RIG_PINS.keys()].sort();
+const pinOf = (id) => DIVE_RIG_PINS.get(id)[0];
 
 test.afterEach(() => {
   delete globalThis.viewer;
@@ -51,16 +88,16 @@ test.afterEach(() => {
 function assertPayloadPinned(rig) {
   assert.equal(
     landingStagePayload(rig).clock,
-    PIN,
+    pinOf(rig.id),
     `rig ${rig.id}: the stage payload must carry the pinned clock`,
   );
 }
 
 /** The read-back case: what the page record's `stage.clock` shows. */
-function assertClockHeld(staged, label) {
+function assertClockHeld(staged, label, pin) {
   assert.deepEqual(
     staged.clock,
-    { requested: PIN, observed: PIN, frozen: true },
+    { requested: pin, observed: pin, frozen: true },
     `${label}: the page record's stage.clock`,
   );
 }
@@ -79,7 +116,7 @@ async function stageWith(stageModule, rig, startIso = FAKE_START) {
   };
 }
 
-test("the dive-gate cells map onto exactly the five dive-gate rigs", () => {
+test("the dive-gate cells map onto exactly the nine dive-gate rigs (five streamed-terrain, four offline)", () => {
   assert.deepEqual(DIVE_CELLS.map(([, cell]) => cell.rig).sort(), DIVE_RIG_IDS);
 });
 
@@ -88,11 +125,8 @@ test("each dive-gate rig pins the daylight instant and the stage payload carries
   for (const id of DIVE_RIG_IDS) {
     const rig = rigById(rigs, id);
     assert.ok(rig, `rig ${id} must load`);
-    assert.equal(rig.clock, PIN, `rig ${id}`);
-    assert.match(
-      rig.description,
-      /pinned to the daylight instant 2026-06-21T18:00:00Z/,
-    );
+    assert.equal(rig.clock, pinOf(id), `rig ${id}`);
+    assert.match(rig.description, DIVE_RIG_PINS.get(id)[1]);
     assertPayloadPinned(rig);
   }
 });
@@ -104,15 +138,15 @@ test("the real in-page stage applies the pin and reads it back frozen, on each r
       { stageLandingCellInPage },
       rigById(rigs, id),
     );
-    assertClockHeld(staged, id);
+    assertClockHeld(staged, id, pinOf(id));
     assert.equal(viewer.clock.shouldAnimate, false, id);
-    assert.equal(viewer.clock.currentTime.iso, PIN, id);
+    assert.equal(viewer.clock.currentTime.iso, pinOf(id), id);
   }
 });
 
 test("the pin survives the dive and control page variants of every dive-gate cell", async () => {
   const rigs = await loadRigs();
-  assert.equal(DIVE_CELLS.length, 5);
+  assert.equal(DIVE_CELLS.length, 9);
   for (const [cellName, cell] of DIVE_CELLS) {
     const rig = rigById(rigs, cell.rig);
     for (const page of ["dive", "control"]) {
@@ -129,7 +163,7 @@ test("the pin survives the dive and control page variants of every dive-gate cel
       );
       assertPayloadPinned(pageRig);
       const { staged } = await stageWith({ stageLandingCellInPage }, pageRig);
-      assertClockHeld(staged, `${cellName}/${page}`);
+      assertClockHeld(staged, `${cellName}/${page}`, pinOf(cell.rig));
     }
   }
 });
@@ -143,7 +177,7 @@ test("a dive-gate rig that leaves the clock null fails the pin case (the pre-cha
       (error) =>
         error instanceof assert.AssertionError &&
         error.actual === null &&
-        error.expected === PIN,
+        error.expected === pinOf(id),
       `rig ${id}`,
     );
   }
@@ -154,15 +188,20 @@ test("inertness: a stage whose clock application is unreachable fails the read-b
     ["if (payload.clock !== null) {", "if (false && payload.clock !== null) {"],
   ]);
   const rigs = await loadRigs();
-  const rig = rigById(rigs, DIVE_RIG_IDS[0]);
-  const { staged } = await stageWith(mutant, rig);
-  assert.equal(
-    staged.clock.requested,
-    PIN,
-    "the request still reaches the stage",
-  );
-  assert.equal(staged.clock.observed, FAKE_START, "the clock was never set");
-  assert.throws(() => assertClockHeld(staged, "mutant"), assert.AssertionError);
+  for (const id of [DIVE_RIG_IDS[0], "water-proof-dg-geoid-sea"]) {
+    const rig = rigById(rigs, id);
+    const { staged } = await stageWith(mutant, rig);
+    assert.equal(
+      staged.clock.requested,
+      pinOf(id),
+      `${id}: the request still reaches the stage`,
+    );
+    assert.equal(staged.clock.observed, FAKE_START, "the clock was never set");
+    assert.throws(
+      () => assertClockHeld(staged, "mutant", pinOf(id)),
+      assert.AssertionError,
+    );
+  }
 });
 
 // ---------------------------------------------------------------------------

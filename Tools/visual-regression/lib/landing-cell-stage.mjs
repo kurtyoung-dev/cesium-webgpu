@@ -1,7 +1,7 @@
 /**
  * Stages any landing-cell rig on a CesiumViewer page, on either renderer: its
  * clock, its camera and every dial it declares, each read back.
- * @purpose Stage piece for the landing program's Edge cells: turns a rig into a JSON-safe payload (Node side, refusing a dial it does not know before a browser is involved), and applies it in the page on WebGL or WebGPU - pinned clock, camera (or the page's own), scene and globe dials (including the globe material), the water flags and the water tier, clouds on or off - reading every dial back as {requested, observed, applied}, with the cloud* dials handed to the cloud probe harness so their round trip stays in one place; plus the ocean's pinned wave epoch, the opt-in FFT ocean (read back by its primitive), the globe's own show flag, the SSR scene switches, the WebGPU render pipeline cache's pending count, and an opt-in wait that drives frames until no pipeline is pending; plus the scene mode (3D, 2D, Columbus view, morphed with duration 0 and read back) and the FFT ocean's inverse-FFT kernel (stockham or pingpong, read back on the facade and on the primitive); plus the WebGPU globe's fragment-debug mode (its names in lib/globe-fragment-debug-dial.mjs), set before the first frame and read back against the registry; plus the opt-in cloud reconstruction step (a rig's top-level `reconstruction: true`, run through lib/landing-cloud-reconstruction.mjs before the pending-pipeline wait), or, for a cell that sets reconstructionTimeline, the per-frame start-up timeline of lib/cloud-reconstruction-timeline.mjs in its place; plus the volumetric-fog dials (volumetricFogEnabled, volumetricFogDensity, cloudShadowHiFi) applied on the globe fog block and read back, and enableVolumetric as the rig spelling of cloudsEnabled.
+ * @purpose Stage piece for the landing program's Edge cells: turns a rig into a JSON-safe payload (Node side, refusing a dial it does not know before a browser is involved), and applies it in the page on WebGL or WebGPU - pinned clock, camera (or the page's own), scene and globe dials (including the globe material), the water flags and the water tier, clouds on or off - reading every dial back as {requested, observed, applied}, with the cloud* dials handed to the cloud probe harness so their round trip stays in one place; plus the ocean's pinned wave epoch, the opt-in FFT ocean (read back by its primitive), the globe's own show flag, the SSR scene switches, the WebGPU render pipeline cache's pending count, and an opt-in wait that drives frames until no pipeline is pending; plus the scene mode (3D, 2D, Columbus view, morphed with duration 0 and read back) and the FFT ocean's inverse-FFT kernel (stockham or pingpong, read back on the facade and on the primitive); plus the WebGPU globe's fragment-debug mode (its names in lib/globe-fragment-debug-dial.mjs), set before the first frame and read back against the registry; plus the opt-in cloud reconstruction step (a rig's top-level `reconstruction: true`, run through lib/landing-cloud-reconstruction.mjs before the pending-pipeline wait), or, for a cell that sets reconstructionTimeline, the per-frame start-up timeline of lib/cloud-reconstruction-timeline.mjs in its place; plus the volumetric-fog dials (volumetricFogEnabled, volumetricFogDensity, cloudShadowHiFi) applied on the globe fog block and read back, and enableVolumetric as the rig spelling of cloudsEnabled; plus, through lib/landing-stage-extensions.mjs, the water and scene dials of lib/water-scene-dials.mjs (applied after the stage, before the reconstruction step and the wait) and an object-valued synthetic terrain of lib/synthetic-terrain-provider.mjs (installed before it), each read back into the same dials record; plus the scene's G-buffer normal overlay (debugShowGBufferNormals) and, in every answer, the GPU adapter's identity (gpuAdapter) and the scene's record of how its context was created (contextCreation); plus the refusal a WebGPU-only probe uses for a page that ran on another renderer (refuseRendererMismatch); the dial vocabulary and that refusal live in lib/landing-stage-contract.mjs and are re-exported here.
  * @status ACTIVE
  *
  * WHY A NEW STAGE AND NOT `lib/cloud-rig-stage.mjs`. The landing cells span a
@@ -102,6 +102,12 @@
  * and the page captures the plain frame (the reference of a cross-renderer
  * pair).
  *
+ * THE G-BUFFER NORMAL OVERLAY AND THE ADAPTER. `debugShowGBufferNormals` and
+ * the answer's `gpuAdapter` (with its `isFallbackAdapter`) and
+ * `contextCreation` are described in `lib/landing-stage-contract.mjs`, with
+ * the dial vocabulary and `refuseRendererMismatch`; the code that applies
+ * the dial and reads the two answers is below, in the page function.
+ *
  * PENDING PIPELINES (round 5, K5-2). A WebGPU page can draw nothing while the
  * pipelines a pass needs are still compiling, and a capture taken then
  * measures the compile, not the scene. `readPendingPipelines` reads the render
@@ -150,9 +156,28 @@ import {
   pageRunReconstructionTimeline,
 } from "./cloud-reconstruction-timeline.mjs";
 import {
+  applyAfterStage,
+  extensionPayload,
+  installBeforeStage,
+  splitExtensionDials,
+} from "./landing-stage-extensions.mjs";
+import {
   pageReadPendingPipelines,
   pageWaitForPendingPipelines,
 } from "./landing-pipeline-wait.mjs";
+import {
+  LANDING_GLOBE_DIALS,
+  LANDING_GLOBE_MATERIAL_VALUES,
+  LANDING_IFFT_KERNEL_VALUES,
+  LANDING_IMAGERY_VALUES,
+  LANDING_SCENE_DIALS,
+  LANDING_SCENE_MODE_VALUES,
+  LANDING_STEP_DIALS,
+  LANDING_TERRAIN_VALUES,
+  LANDING_WATER_DIALS,
+  PIPELINE_WAIT_DEFAULTS,
+  WATER_SIMULATION_EPOCH_RE,
+} from "./landing-stage-contract.mjs";
 
 // The pending-pipeline wait lives in `lib/landing-pipeline-wait.mjs`. These
 // re-exports serve callers in Node; a module that hands one of the page
@@ -164,108 +189,13 @@ export {
   readPendingPipelines,
 } from "./landing-pipeline-wait.mjs";
 
+// The dial vocabulary and `refuseRendererMismatch` live in
+// `lib/landing-stage-contract.mjs`; every name is re-exported here, so no
+// caller changed.
+export * from "./landing-stage-contract.mjs";
+
 /** Where the page imports the Cesium namespace from. */
 export const LANDING_STAGE_MODULE_URL = "/Build/CesiumUnminified/index.js";
-
-/** Dials this module applies on the scene. */
-export const LANDING_SCENE_DIALS = Object.freeze([
-  "highDynamicRange",
-  "msaaSamples",
-  "skyBoxShow",
-  "skyAtmosphereShow",
-  "skyAtmosphereMultipleScattering",
-  "sunShow",
-  "moonShow",
-  "backgroundColor",
-  "useDefaultRenderLoop",
-  "pinClock",
-  "cameraInputs",
-  "enableSSR",
-  "deferredLighting",
-  "ssrReflectionStrength",
-  "sceneMode",
-]);
-
-/** Dials this module applies on the globe and its imagery and terrain. */
-export const LANDING_GLOBE_DIALS = Object.freeze([
-  "globeEnableLighting",
-  "globeShow",
-  "globeBaseColor",
-  "globeShowWaterEffect",
-  "showGroundAtmosphere",
-  "removeImageryLayers",
-  "imagery",
-  "terrain",
-  "globeMaterial",
-  "globeFragmentDebug",
-]);
-
-/**
- * Dials this module applies on the water (globe flags, the water tier and the
- * ocean's pinned wave epoch).
- */
-export const LANDING_WATER_DIALS = Object.freeze([
-  "globalWaterMask",
-  "lakeWaterMask",
-  "riverWaterMask",
-  "enableEnhancedOcean",
-  "waterQualityPreset",
-  "waterSimulationEpoch",
-  "waterOceanEnabled",
-  "waterOceanIfftKernel",
-]);
-
-/** The instant form `waterSimulationEpoch` takes (the rig clock's form). */
-export const WATER_SIMULATION_EPOCH_RE =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
-
-/**
- * The defaults of the `waitForPendingPipelines` stage option (round 5, K5-2):
- * give up after `deadlineMs` of page time or `maxFrames` frames, and call the
- * cache drained only after `settleReads` consecutive reads of 0 pending with at
- * least one frame rendered (a cache that has not been asked for a pipeline yet
- * also reads 0).
- */
-export const PIPELINE_WAIT_DEFAULTS = Object.freeze({
-  deadlineMs: 60_000,
-  maxFrames: 3600,
-  settleReads: 3,
-});
-
-/** Dials step pieces consume; the stage passes over them. */
-export const LANDING_STEP_DIALS = Object.freeze([
-  "resizeLadder",
-  "settleFramesPerStep",
-  "swaps",
-  "clockSteps",
-  "tierSwitch",
-  "diveGateStep",
-  "diveCollisionDisabled",
-  "diveGateExpected",
-  "morphHold",
-  "skyCubeModel",
-]);
-
-/** The values `imagery` and `terrain` accept. */
-export const LANDING_IMAGERY_VALUES = Object.freeze(["naturalEarth", "none"]);
-export const LANDING_TERRAIN_VALUES = Object.freeze(["ellipsoid"]);
-/** The values `globeMaterial` accepts: a built-in material type, or none. */
-export const LANDING_GLOBE_MATERIAL_VALUES = Object.freeze([
-  "WaterMask",
-  "none",
-]);
-
-/** The values `waterOceanIfftKernel` accepts: the facade's own two kernels. */
-export const LANDING_IFFT_KERNEL_VALUES = Object.freeze([
-  "stockham",
-  "pingpong",
-]);
-/** The values `sceneMode` accepts: `SceneMode` names the dial can morph to. */
-export const LANDING_SCENE_MODE_VALUES = Object.freeze([
-  "SCENE3D",
-  "SCENE2D",
-  "COLUMBUS_VIEW",
-]);
 
 const CLOUD_DIAL_RE = /^cloud[A-Z]/;
 
@@ -308,8 +238,10 @@ export function landingStagePayload(rig) {
   let cloudsEnabled = null;
   let enableVolumetric = null;
   const stepDials = [];
-  const unsupported = [];
-  for (const [key, value] of Object.entries(rig?.dials ?? {})) {
+  // The water and scene dials and a synthetic terrain are the extensions'.
+  const extension = splitExtensionDials(rig);
+  const unsupported = [...extension.violations];
+  for (const [key, value] of Object.entries(extension.own)) {
     if (LANDING_SCENE_DIALS.includes(key)) {
       scene[key] = value;
     } else if (LANDING_GLOBE_DIALS.includes(key)) {
@@ -437,6 +369,7 @@ export function landingStagePayload(rig) {
     ...(Object.keys(fog).length === 0 ? {} : { fog }),
     ...(rig?.reconstruction === undefined ? {} : { reconstruction: true }),
     ...(experimental === undefined ? {} : { experimental }),
+    ...extensionPayload(extension, camera),
   };
 }
 
@@ -444,7 +377,11 @@ export function landingStagePayload(rig) {
  * PAGE SIDE. Apply a payload to `window.viewer`. Self-contained.
  *
  * @param {object} payload From {@link landingStagePayload}.
- * @returns {Promise<{rigId: string, rendererType: string, clock: object,
+ * @returns {Promise<{rigId: string, rendererType: string,
+ *   gpuAdapter: {available: boolean, vendor?: string, architecture?: string,
+ *   device?: string, description?: string, isFallbackAdapter?: boolean|null,
+ *   reason?: string},
+ *   contextCreation: object|null, clock: object,
  *   camera: object, dials: Record<string, {requested: unknown,
  *   observed: unknown, applied: boolean, reason?: string}>,
  *   notApplied: string[], cloud: object|null}>}
@@ -600,6 +537,11 @@ export async function stageLandingCellInPage(payload) {
         scene.ssrReflectionStrength,
         same(scene.ssrReflectionStrength, value),
       );
+    } else if (key === "debugShowGBufferNormals") {
+      // The scene's G-buffer normal overlay (WebGPUDebugGBufferOverlay.ts):
+      // the frame shows the normal-roughness target instead of the colour.
+      // Scene declares the property, so the shared assign reads it back.
+      assign(key, scene, "debugShowGBufferNormals", value);
     }
   }
 
@@ -870,9 +812,69 @@ export async function stageLandingCellInPage(payload) {
     };
   }
 
+  // The adapter the context was created on (vendor, architecture, device,
+  // description), read once per stage: a WebGL context has none, and a WebGPU
+  // context whose adapter exposes no info says so, never an invented value.
+  let gpuAdapter;
+  if (rendererType === "webgl") {
+    gpuAdapter = { available: false, reason: "webgl" };
+  } else {
+    let info;
+    try {
+      info = (context && context.adapter && context.adapter.info) || null;
+    } catch (error) {
+      info = null;
+    }
+    gpuAdapter = info
+      ? {
+          available: true,
+          vendor: String(info.vendor || ""),
+          architecture: String(info.architecture || ""),
+          device: String(info.device || ""),
+          description: String(info.description || ""),
+          // The adapter's own fallback (software) flag: the info's on current
+          // builds, the adapter's on older ones, null where neither has it.
+          isFallbackAdapter:
+            typeof info.isFallbackAdapter === "boolean"
+              ? info.isFallbackAdapter
+              : typeof context.adapter.isFallbackAdapter === "boolean"
+                ? context.adapter.isFallbackAdapter
+                : null,
+        }
+      : { available: false, reason: "the context exposes no adapter info" };
+  }
+
+  // How the context was created, for a page that ran on another renderer than
+  // the one asked for: the scene's own record of the attempts and of the
+  // fallback (the stage that failed and its message). null on a build without
+  // the record.
+  const creation = scene.contextCreationDiagnostics || null;
+  const contextCreation = creation
+    ? {
+        requestedRenderer: creation.requestedRenderer ?? null,
+        resolvedRenderer: creation.resolvedRenderer ?? null,
+        selectionReason: creation.selectionReason ?? null,
+        attempts: (creation.attempts || []).map((attempt) => ({
+          renderer: attempt.renderer ?? null,
+          status: attempt.status ?? null,
+          stage: attempt.stage ?? null,
+          message: attempt.message ?? null,
+        })),
+        fallback: creation.fallback
+          ? {
+              fromRenderer: creation.fallback.fromRenderer ?? null,
+              stage: creation.fallback.stage ?? null,
+              message: creation.fallback.message ?? null,
+            }
+          : null,
+      }
+    : null;
+
   return {
     rigId: payload.rigId,
     rendererType,
+    gpuAdapter,
+    contextCreation,
     defaultRenderLoopWas: loopWas,
     clock,
     camera: cameraRecord,
@@ -920,6 +922,7 @@ export async function stageLandingCell({
   reconstructionTimeline = false,
 }) {
   const payload = landingStagePayload(rig);
+  const terrainEntry = await installBeforeStage(page, payload);
   const staged = await page.evaluate(stageLandingCellInPage, payload);
   // The fog dials are applied right after the stage, on the globe's fog block,
   // and a dial that did not apply blocks the cell like any other.
@@ -934,6 +937,9 @@ export async function stageLandingCell({
     }
     staged.notApplied = notApplied;
   }
+  // The water and scene dials go on after the stage (the ocean primitive that
+  // `waterOceanEnabled` creates exists by then) and before the wait below.
+  await applyAfterStage(page, payload, staged, terrainEntry);
   // Reconstruction first: turning it on requests pipelines, and the wait below
   // must cover them. The timeline step turns it on itself, so it takes the
   // readiness step's place.

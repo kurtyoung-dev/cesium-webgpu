@@ -2,7 +2,7 @@
 // the coast camera the water lane's job sheet names, with the enhanced ocean and
 // the high water tier switched on so the water's GPU owners are alive.
 //
-// @purpose Rig record for the E11 teardown/device-loss cell: San Francisco's coast from 50 km (pitch -1.2) on the ellipsoid terrain at 16:00Z on the June solstice, with globalWaterMask, enableEnhancedOcean and waterQualityPreset HIGH on (the bathymetry tensor texture and the ocean-tier pipelines alive), a tier switch LOW then HIGH and a two-step resize ladder as the provoking steps, both renderers, 1280x720.
+// @purpose Rig record for the E11 teardown/device-loss cell: San Francisco's coast from 50 km (pitch -1.2) on the ellipsoid terrain at 16:00Z on the June solstice, with globalWaterMask, enableEnhancedOcean and waterQualityPreset HIGH on (the bathymetry tensor texture and the ocean-tier pipelines alive), the wave epoch pinned to the clock, a tier switch LOW then HIGH and a two-step resize ladder as the provoking steps, both renderers, 1280x720.
 // @status ACTIVE
 //
 // WHY THIS RIG EXISTS. The plan's E-T for the water landing runs "with
@@ -19,6 +19,11 @@
 // exist at a999954e2b; `enableEnhancedOcean` does), which is how the BEFORE
 // arm answers. The stage reports, it does not refuse: the BEFORE arm of E-T is
 // the teardown of the scene that tree can build.
+//
+// THE WAVE EPOCH IS PINNED. `waterSimulationEpoch` equals the clock, so the
+// enhanced ocean's wave phase is the same on every run; without it the capture
+// of this cell was not repeatable within one arm (the first water Edge job:
+// WebGPU 268-300k px and WebGL 360k px between two runs of one build).
 //
 // THE STEPS ARE DIALS, SO THEY ARE IN THE REPLAY KEY. `tierSwitch` moves
 // `globe.water.qualityPreset` through its values (rebuilding the tier's
@@ -48,6 +53,7 @@ export default Object.freeze({
   clock: "2026-06-21T16:00:00Z",
   dials: {
     pinClock: true,
+    waterSimulationEpoch: "2026-06-21T16:00:00Z",
     terrain: "ellipsoid",
     globalWaterMask: true,
     enableEnhancedOcean: true,

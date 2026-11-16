@@ -1,6 +1,6 @@
 // probe-runtime-receipts.mjs — the probe runtime's receipt serialisation, run outcomes and incident records.
 //
-// @purpose Companion of probe-runtime.mjs: sha256, reportFileNameFor, normalizeJson, assembleReceipt, buildRuntimeReceipt, RUN_OUTCOMES, INCIDENT_ARTIFACT_SUFFIX, outcomeOfRun, buildIncidentRecord and buildMarkdownSummary, the pure builders of everything a run writes to disk.
+// @purpose Companion of probe-runtime.mjs: sha256, reportFileNameFor, normalizeJson, assembleReceipt, buildGpuAdapters (the GPU adapter of each run, one entry per run), buildRuntimeReceipt, RUN_OUTCOMES, INCIDENT_ARTIFACT_SUFFIX, outcomeOfRun, buildIncidentRecord and buildMarkdownSummary, the pure builders of everything a run writes to disk.
 // @status ACTIVE
 //
 // WHY A PIECE. Every function here is pure (sha256 hashes the bytes it is
@@ -58,6 +58,143 @@ export function assembleReceipt({ envelope, fields, runtime }) {
   throw new TypeError(`unknown receipt envelope: ${envelope}`);
 }
 
+/** What an entry says when no cell of its run carried an adapter field. */
+export const GPU_ADAPTER_NOT_READ = "not read";
+
+const GPU_ADAPTER_FIELDS = Object.freeze([
+  "vendor",
+  "architecture",
+  "device",
+  "description",
+]);
+
+/**
+ * Every adapter record one cell carries, with where it was found: the cell's
+ * own `gpuAdapter`, its stage answer's, and each of its stages'. A record is an
+ * object; anything else is not a record and is skipped.
+ */
+function adapterRecordsOf(cell) {
+  const found = [];
+  const add = (record, source, renderer) => {
+    if (record !== null && typeof record === "object") {
+      found.push({ record, source, renderer: renderer ?? null });
+    }
+  };
+  add(cell.gpuAdapter, "cell.gpuAdapter", cell.renderer);
+  add(
+    cell.stage?.gpuAdapter,
+    "cell.stage.gpuAdapter",
+    cell.renderer ?? cell.stage?.rendererType,
+  );
+  if (Array.isArray(cell.stages)) {
+    cell.stages.forEach((stage, index) =>
+      add(
+        stage?.gpuAdapter,
+        `cell.stages[${index}].gpuAdapter`,
+        cell.renderer ?? stage?.rendererType,
+      ),
+    );
+  }
+  return found;
+}
+
+/**
+ * Whether a record names an adapter: `available: true`, or (for the plain
+ * `{vendor, architecture, device, description}` form other probes read) no
+ * `available` key and at least one of the four strings.
+ */
+function namesAdapter(record) {
+  if (record.available === false) {
+    return false;
+  }
+  if (record.available === true) {
+    return true;
+  }
+  return GPU_ADAPTER_FIELDS.some((field) => typeof record[field] === "string");
+}
+
+/**
+ * The GPU adapter each run measured on: ONE entry per run, so a reader of the
+ * receipt learns what hardware the numbers came from without re-running.
+ *
+ * A run's entry is taken from the first cell of that run (in cell order) that
+ * carries an adapter record naming an adapter; failing that, from the first
+ * record that says why there is none (a WebGL page: `{available: false,
+ * reason}`), so the entry is `adapter: null` with that reason; failing that,
+ * `adapter: null` with {@link GPU_ADAPTER_NOT_READ}. Nothing is ever filled in
+ * from outside the cells: a run that never read an adapter says so.
+ *
+ * The `adapter` object carries the four strings and `isFallbackAdapter`: `true`
+ * for a software or fallback adapter (a number measured on one is not a
+ * hardware number), `false` for hardware, `null` where the page did not say.
+ * The flag is the page's own answer, never guessed from the adapter's name.
+ *
+ * Cells that carry no numeric `run` are one run, keyed `null`.
+ *
+ * @param {Array<object>} cells The run's cells, in the order the runtime collected them.
+ * @returns {Array<{run: number|null, adapter: object|null, reason: string|null, source: string|null, renderer: string|null}>} One entry per run, in first-appearance order.
+ */
+export function buildGpuAdapters(cells) {
+  const byRun = new Map();
+  for (const cell of Array.isArray(cells) ? cells : []) {
+    if (cell === null || typeof cell !== "object") {
+      continue;
+    }
+    const run = Number.isInteger(cell.run) ? cell.run : null;
+    if (!byRun.has(run)) {
+      byRun.set(run, { named: null, unnamed: null });
+    }
+    const slot = byRun.get(run);
+    for (const found of adapterRecordsOf(cell)) {
+      if (namesAdapter(found.record)) {
+        slot.named ??= found;
+      } else {
+        slot.unnamed ??= found;
+      }
+    }
+  }
+  return [...byRun.entries()].map(([run, { named, unnamed }]) => {
+    if (named !== null) {
+      const adapter = {};
+      for (const field of GPU_ADAPTER_FIELDS) {
+        adapter[field] =
+          typeof named.record[field] === "string" ? named.record[field] : null;
+      }
+      adapter.isFallbackAdapter =
+        typeof named.record.isFallbackAdapter === "boolean"
+          ? named.record.isFallbackAdapter
+          : null;
+      return {
+        run,
+        adapter,
+        reason: null,
+        source: named.source,
+        renderer: named.renderer,
+      };
+    }
+    if (unnamed !== null) {
+      return {
+        run,
+        adapter: null,
+        reason:
+          typeof unnamed.record.reason === "string" &&
+          unnamed.record.reason.length > 0
+            ? unnamed.record.reason
+            : "the page reported no adapter",
+        source: unnamed.source,
+        renderer: unnamed.renderer,
+      };
+    }
+    return {
+      run,
+      adapter: null,
+      reason: GPU_ADAPTER_NOT_READ,
+      source: null,
+      renderer: null,
+    };
+  });
+}
+
 /**
  * The runtime's own record of a run: everything the runtime knew and the probe
  * did not have to restate.
@@ -72,6 +209,7 @@ export function assembleReceipt({ envelope, fields, runtime }) {
  * @param {object|null} options.preflight Preflight result, or `null` when waived.
  * @param {object} options.edgeSlot Slot record.
  * @param {string[]} [options.launchArgs] Edge flags the run was launched with.
+ * @param {Array<object>} [options.gpuAdapters] One entry per run ({@link buildGpuAdapters}); the field is left out of the receipt when not given.
  * @param {Array<object>} options.captures Capture records.
  * @param {Array<object>} options.verdicts Probe verdicts.
  * @param {number} options.exitCode Final exit code.
@@ -87,6 +225,7 @@ export function buildRuntimeReceipt({
   preflight,
   edgeSlot,
   launchArgs,
+  gpuAdapters,
   captures,
   verdicts,
   exitCode,
@@ -109,6 +248,7 @@ export function buildRuntimeReceipt({
     preflight,
     edgeSlot,
     launchArgs: launchArgs ?? null,
+    ...(gpuAdapters === undefined ? {} : { gpuAdapters }),
     captures,
     verdicts,
     exitCode,

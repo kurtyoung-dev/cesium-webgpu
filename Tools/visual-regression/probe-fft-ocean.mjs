@@ -16,7 +16,11 @@
 //       the same frame count match to within the OFF-vs-OFF noise floor -> the
 //       feature leaves nothing behind when off.
 //   (b) ISOLATED render: with the globe hidden, enabling paints a non-empty
-//       ocean patch (coverage well above the empty-scene baseline).
+//       ocean patch. Coverage is the fraction of crop pixels of the ON frame
+//       that differ from the same pixel of the isolated OFF frame by more than
+//       2 per channel (the ocean's footprint, however dark the sea); the
+//       luma-floor coverage is reported beside it (isoBrightCoverage*) but not
+//       judged.
 //   (c) ANIMATION: two isolated ON frames 2 s of scene time apart differ over
 //       the patch. The surface's phase is scene time since its simulation
 //       epoch (`OceanSurfacePrimitive.js` resolveOceanSimulationSeconds), so
@@ -26,9 +30,12 @@
 // "enabled then disabled": the rigs pin the wave epoch through
 // `globe.water.ocean`, which creates the facade on access, where main's
 // never-enabled session did not touch it. Kept from main: the crop, the luma
-// coefficients, the coverage luma floor 20 and the temporal floor 0.5. NEW
+// coefficients, the reported luma floor 20 and the temporal floor 0.5. NEW
 // (from the w5 rework): the verdict ids and the OFF-gate +0.5 and coverage
-// +0.1 bands, registered by the first Edge capture.
+// +0.1 bands, registered by the first Edge capture. Until then those two bands
+// are PROVISIONAL, and the verdicts that use them say so (`provisional: true`,
+// `provisionalBand`): the Edge job records the measured values, the seat
+// registers the bands afterwards.
 // The receipt also writes `capture-manifest.json` and its images beside the
 // report (`lib/water-capture-manifest.mjs`) so `contact-sheet.mjs --manifest`
 // can sheet the run: one entry per session capture on that session's last rig
@@ -37,11 +44,22 @@
 // A build where the stage cannot apply a rig's dials (no `water.ocean`) is a
 // REFUSAL, not a measured red. READ the emitted PNGs - numbers alone don't
 // prove waves look right.
+// A page that is not what the verdicts assume is a refusal too, never a pass:
+// a page that ran on WebGL (`renderer-mismatch`, with what the page can say
+// about the fallback), a session whose last rig was staged with pipelines still
+// compiling or whose wait ran out (`captured-while-pipelines-pending`: the
+// last rig of every session waits for the render pipeline cache to drain before
+// the settle frames, because without the wait whether a globe-shown capture
+// draws the globe at all is a race), and a globe-shown capture that is black
+// (`capture-black`, the first-frame bar of `lib/first-frame-guard.mjs`). The
+// globe-hidden captures are exempt from the black bar: the isolated OFF frame
+// is black by design and an ocean that paints nothing is the measured red the
+// coverage verdict reads.
 
 import fs from "node:fs";
 
 import { attachPageDiagnostics } from "../lib/attach-page-diagnostics.mjs";
-import { decodePng, readPng } from "../lib/png-decode.mjs";
+import { decodePng, frameStats, readPng } from "../lib/png-decode.mjs";
 import {
   armWebGPUDevices,
   collectGateErrors,
@@ -49,8 +67,12 @@ import {
 } from "../lib/webgpu-error-gate.mjs";
 import { captureUrlFor } from "./lib/capture.mjs";
 import { runClockSteps } from "./lib/clock-steps.mjs";
+import { FIRST_FRAME_MIN_NON_BLACK_PCT } from "./lib/first-frame-guard.mjs";
 import { diffImages } from "./lib/image-diff.mjs";
-import { stageLandingCell } from "./lib/landing-cell-stage.mjs";
+import {
+  refuseRendererMismatch,
+  stageLandingCell,
+} from "./lib/landing-cell-stage.mjs";
 import { buildPerformanceViewerUrl } from "./lib/performance-viewer-url.mjs";
 import {
   ProbeRefusal,
@@ -79,11 +101,16 @@ export const FFT_OCEAN_CROP = Object.freeze({
   x1: 980,
   y1: 600,
 });
+/** What a verdict that uses a band no Edge capture has registered says of it. */
+export const FFT_OCEAN_PROVISIONAL_BAND =
+  "provisional: no Edge capture has registered this band; the measured value is recorded and the seat registers the band afterwards";
+
 export const FFT_OCEAN_BANDS = Object.freeze({
   offGateExcessLumaMax: 0.5,
   minCoverageDelta: 0.1,
   minTemporalLumaDelta: 0.5,
   coverageLumaFloor: 20,
+  coverageDiffTolerance: 2,
 });
 
 /**
@@ -91,24 +118,43 @@ export const FFT_OCEAN_BANDS = Object.freeze({
  * then settles the last rig's readiness frames. `off2` stages the ON rig and
  * then the OFF rig, so the ocean is created and destroyed before any frame.
  * `temporal` walks the last rig's clock steps and captures again.
+ * `globeShown` says whether the last rig keeps the globe shown (its dial
+ * `globeShow` is not false): such a session's captures must show the globe, so
+ * a black one is a refusal. The globe-hidden sessions show only what the ocean
+ * draws, and a black frame there is a measurement.
  */
 export const FFT_OCEAN_SESSIONS = Object.freeze([
-  Object.freeze({ id: "off1", rigs: Object.freeze([FFT_OCEAN_RIGS.off]) }),
-  Object.freeze({ id: "off1b", rigs: Object.freeze([FFT_OCEAN_RIGS.off]) }),
+  Object.freeze({
+    id: "off1",
+    rigs: Object.freeze([FFT_OCEAN_RIGS.off]),
+    globeShown: true,
+  }),
+  Object.freeze({
+    id: "off1b",
+    rigs: Object.freeze([FFT_OCEAN_RIGS.off]),
+    globeShown: true,
+  }),
   Object.freeze({
     id: "off2",
     rigs: Object.freeze([FFT_OCEAN_RIGS.on, FFT_OCEAN_RIGS.off]),
+    globeShown: true,
   }),
   Object.freeze({
     id: "iso-off",
     rigs: Object.freeze([FFT_OCEAN_RIGS.isolatedOff]),
+    globeShown: false,
   }),
   Object.freeze({
     id: "iso-on",
     rigs: Object.freeze([FFT_OCEAN_RIGS.isolatedOn]),
     temporal: true,
+    globeShown: false,
   }),
-  Object.freeze({ id: "ctx-on", rigs: Object.freeze([FFT_OCEAN_RIGS.on]) }),
+  Object.freeze({
+    id: "ctx-on",
+    rigs: Object.freeze([FFT_OCEAN_RIGS.on]),
+    globeShown: true,
+  }),
 ]);
 
 const CANVAS_SELECTOR = "#cesiumContainer canvas";
@@ -173,6 +219,42 @@ function cropBrightCoverage(
   return Number((bright / total).toFixed(4));
 }
 
+/**
+ * The fraction of crop pixels of `image` that differ from the same pixel of
+ * `reference` by more than `tolerance` on any RGB channel: the footprint of
+ * what was drawn, independent of how bright it is.
+ */
+function cropDiffCoverage(
+  image,
+  reference,
+  crop,
+  tolerance = FFT_OCEAN_BANDS.coverageDiffTolerance,
+) {
+  if (image.width !== reference.width || image.height !== reference.height) {
+    throw new Error(
+      `image size mismatch: ${image.width}x${image.height} vs ${reference.width}x${reference.height}`,
+    );
+  }
+  const box = clampCrop(image, crop);
+  let differing = 0;
+  let total = 0;
+  for (let y = box.y0; y < box.y1; y += 1) {
+    for (let x = box.x0; x < box.x1; x += 1) {
+      const i = (y * image.width + x) * 4;
+      const channelDiff = Math.max(
+        Math.abs(image.data[i] - reference.data[i]),
+        Math.abs(image.data[i + 1] - reference.data[i + 1]),
+        Math.abs(image.data[i + 2] - reference.data[i + 2]),
+      );
+      if (channelDiff > tolerance) {
+        differing += 1;
+      }
+      total += 1;
+    }
+  }
+  return Number((differing / total).toFixed(4));
+}
+
 /** The metrics, from decoded captures (Node; no page). */
 export function analyzeFftOceanCaptures(images, crop = FFT_OCEAN_CROP) {
   const required = ["off1", "off1b", "off2", "isoOff", "isoOn", "isoOnT2"];
@@ -193,8 +275,10 @@ export function analyzeFftOceanCaptures(images, crop = FFT_OCEAN_CROP) {
     ),
     offGateDiffPct: Number((offGateFull.mismatchPct ?? 0).toFixed(4)),
     noiseFloorDiffPct: Number((noiseFloorFull.mismatchPct ?? 0).toFixed(4)),
-    isoCoverageOff: cropBrightCoverage(images.isoOff, crop),
-    isoCoverageOn: cropBrightCoverage(images.isoOn, crop),
+    isoCoverageOff: cropDiffCoverage(images.isoOff, images.isoOff, crop),
+    isoCoverageOn: cropDiffCoverage(images.isoOn, images.isoOff, crop),
+    isoBrightCoverageOff: cropBrightCoverage(images.isoOff, crop),
+    isoBrightCoverageOn: cropBrightCoverage(images.isoOn, crop),
     isoTemporal: Number(
       cropLumaMeanAbsDiff(images.isoOn, images.isoOnT2, crop).toFixed(3),
     ),
@@ -233,6 +317,17 @@ export function summarizeFftOceanCells(
   for (const [key, file] of Object.entries(wanted)) {
     images[key] = loadImage(file);
   }
+  // The OFF captures show the globe: a black one was taken before the globe was
+  // drawn, and the gate it feeds would pass or fail on the race.
+  for (const session of FFT_OCEAN_SESSIONS) {
+    if (session.globeShown === true && images[session.id]) {
+      refuseBlackCapture(
+        session.id,
+        byId.get(session.id).capture.name ?? wanted[session.id],
+        images[session.id],
+      );
+    }
+  }
   return { metrics: analyzeFftOceanCaptures(images, crop) };
 }
 
@@ -256,6 +351,128 @@ export function refuseUnappliedDials(sessionId, rigId, staged) {
         ),
       },
     );
+  }
+}
+
+/** The share of a decoded capture's pixels that are not black, in percent. */
+export function captureNonBlackPct(image) {
+  return Number(frameStats(image).nonBlackPct.toFixed(4));
+}
+
+/**
+ * Refuse a capture of a globe-shown session that is black: the frame was taken
+ * before the globe was drawn, so it measures a readiness race, not the scene.
+ * The bar is the kit's first-frame bar (`FIRST_FRAME_MIN_NON_BLACK_PCT`); a
+ * non-finite share counts as black. Returns the share when it clears the bar.
+ *
+ * @param {string} sessionId
+ * @param {string} captureName
+ * @param {{width: number, height: number, data: ArrayLike<number>}} image
+ * @param {number} [minNonBlackPct]
+ * @returns {number} The capture's non-black share, in percent.
+ * @throws {ProbeRefusal} `capture-black`, naming the session and the capture.
+ */
+export function refuseBlackCapture(
+  sessionId,
+  captureName,
+  image,
+  minNonBlackPct = FIRST_FRAME_MIN_NON_BLACK_PCT,
+) {
+  const nonBlackPct = captureNonBlackPct(image);
+  if (!(nonBlackPct >= minNonBlackPct)) {
+    throw new ProbeRefusal(
+      "capture-black",
+      `${sessionId}: capture ${captureName} is ${nonBlackPct} % non-black against a ${minNonBlackPct} % bar: the globe was not drawn when the frame was taken, which is a readiness gap and not a measurement`,
+      { sessionId, capture: captureName, nonBlackPct, minNonBlackPct },
+    );
+  }
+  return nonBlackPct;
+}
+
+/**
+ * Refuse a session whose last rig was staged without the render pipeline cache
+ * having drained: the wait timed out, ended with pipelines pending, could not
+ * read the cache, or left no record. A frame taken then measures the compile.
+ *
+ * @param {string} sessionId
+ * @param {{available?: boolean, timedOut?: boolean, pendingAtEnd?: number|null,
+ *   pendingAtStart?: number|null, framesWaited?: number,
+ *   reason?: string}|null|undefined} pipelines The stage's wait record.
+ * @throws {ProbeRefusal} `captured-while-pipelines-pending`.
+ */
+export function refuseCapturedWhilePipelinesPending(sessionId, pipelines) {
+  const drained =
+    pipelines?.available === true &&
+    pipelines.timedOut !== true &&
+    pipelines.pendingAtEnd === 0;
+  if (drained) {
+    return;
+  }
+  const why = !pipelines
+    ? "no wait was recorded"
+    : pipelines.available !== true
+      ? `the pipeline cache could not be read (${pipelines.reason ?? "no reason given"})`
+      : pipelines.timedOut === true
+        ? `the wait timed out after ${pipelines.framesWaited} frames with ${pipelines.pendingAtEnd} pending`
+        : `${pipelines.pendingAtEnd} pipelines were still pending`;
+  throw new ProbeRefusal(
+    "captured-while-pipelines-pending",
+    `${sessionId}: the last rig was staged but ${why}, so a capture would measure the pipeline compile`,
+    { sessionId, pipelines: pipelines ?? null },
+  );
+}
+
+/**
+ * Stage a session's rigs in order on its page. The last rig is staged with the
+ * wait for the render pipeline cache to drain (its record is kept as
+ * `record.pipelines`); every rig's stage is checked: the page must have run on
+ * WebGPU, every dial must have applied, and the last rig's wait must have
+ * drained the cache. Each stage record is pushed onto `record.stages` as it
+ * arrives, so a refusal leaves what was staged.
+ *
+ * @param {object} args
+ * @param {object} args.page The Playwright page.
+ * @param {{id: string}} args.session
+ * @param {object[]} args.sessionRigs The session's rigs, in order.
+ * @param {{stages: object[], pipelines?: object|null}} args.record
+ * @param {Function} [args.stage] The stage (injected by the spec).
+ * @param {object|null} [args.armed] The error gate's arming answer.
+ * @param {() => string[]} [args.pageErrors] The page's console error texts.
+ * @throws {ProbeRefusal} For any of the checks above.
+ */
+export async function stageFftOceanSession({
+  page,
+  session,
+  sessionRigs,
+  record,
+  stage = stageLandingCell,
+  armed = null,
+  pageErrors = () => [],
+}) {
+  const lastIndex = sessionRigs.length - 1;
+  for (let index = 0; index <= lastIndex; index += 1) {
+    const rig = sessionRigs[index];
+    const isLast = index === lastIndex;
+    // The last rig waits for the render pipeline cache to drain, so the globe
+    // has its pipelines before the settle frames.
+    const { staged, pipelines } = await stage({
+      page,
+      rig,
+      waitForPendingPipelines: isLast,
+    });
+    record.stages.push(staged);
+    refuseRendererMismatch({
+      label: `${session.id}:${rig.id}`,
+      requested: "webgpu",
+      staged,
+      armed,
+      pageErrors: pageErrors(),
+    });
+    refuseUnappliedDials(session.id, rig.id, staged);
+    if (isLast) {
+      record.pipelines = pipelines ?? null;
+      refuseCapturedWhilePipelinesPending(session.id, pipelines);
+    }
   }
 }
 
@@ -307,6 +524,8 @@ export function fftOceanVerdicts(cells, summary, bands = FFT_OCEAN_BANDS) {
   );
   verdicts.push({
     id: "off-gate-parity",
+    provisional: true,
+    provisionalBand: FFT_OCEAN_PROVISIONAL_BAND,
     pass: metrics.offGate <= offCeiling,
     measured: metrics.offGate,
     bound: offCeiling,
@@ -318,6 +537,8 @@ export function fftOceanVerdicts(cells, summary, bands = FFT_OCEAN_BANDS) {
   );
   verdicts.push({
     id: "isolated-coverage",
+    provisional: true,
+    provisionalBand: FFT_OCEAN_PROVISIONAL_BAND,
     pass: metrics.isoCoverageOn >= coverageFloor,
     measured: metrics.isoCoverageOn,
     bound: coverageFloor,
@@ -375,6 +596,7 @@ async function runFftOceanSession({
     id: session.id,
     rigs: [...session.rigs],
     stages: [],
+    pipelines: null,
     capture: null,
     temporalCapture: null,
   };
@@ -400,11 +622,17 @@ async function runFftOceanSession({
         timeout: NAVIGATION_BUDGET_MS,
       });
       record.armed = await armWebGPUDevices(page);
-      for (const rig of sessionRigs) {
-        const { staged } = await stageLandingCell({ page, rig });
-        record.stages.push(staged);
-        refuseUnappliedDials(session.id, rig.id, staged);
-      }
+      await stageFftOceanSession({
+        page,
+        session,
+        sessionRigs,
+        record,
+        armed: record.armed,
+        pageErrors: () =>
+          diagnostics.errors
+            .slice(0, 5)
+            .map(({ text }) => String(text).slice(0, 300)),
+      });
       const settle = (frames) => page.evaluate(pageRenderFrames, { frames });
       await settle(last.readiness.frames);
       const capture = async (name) => {
@@ -427,6 +655,10 @@ async function runFftOceanSession({
           captures,
         });
         const decoded = decodePng(shot.buffer);
+        // A globe-shown session must have drawn the globe by now.
+        const nonBlackPct = session.globeShown
+          ? refuseBlackCapture(session.id, shot.name, decoded)
+          : captureNonBlackPct(decoded);
         return {
           name: shot.name,
           path: shot.path,
@@ -436,6 +668,7 @@ async function runFftOceanSession({
           sha256: shot.sha256,
           width: decoded.width,
           height: decoded.height,
+          nonBlackPct,
         };
       };
       record.capture = await capture(`fft-ocean-${session.id}-run${run}`);

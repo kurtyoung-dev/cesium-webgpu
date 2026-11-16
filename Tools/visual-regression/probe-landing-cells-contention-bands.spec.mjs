@@ -192,12 +192,17 @@ test("P9: (ROUND 4, F3) every page record and the receipt carry the machine CPU 
 test("P11: (ROUND 4, F5) a WebGL arm is within at changedPx <= 2 x the larger same-build repeat floor", () => {
   const dir = path.join(TEMP_ROOT, "p11-band");
   fs.mkdirSync(dir, { recursive: true });
-  const arm = (name, changedRepeat) => ({
+  const arm = (name, changedRepeat, tags = ["inv-a", "inv-b"]) => ({
     captures: [
-      { name: `${name}0`, path: writePng(path.join(dir, `${name}0.png`), 0) },
+      {
+        name: `${name}0`,
+        path: writePng(path.join(dir, `${name}0.png`), 0),
+        invocation: tags[0],
+      },
       {
         name: `${name}1`,
         path: writePng(path.join(dir, `${name}1.png`), changedRepeat),
+        invocation: tags[1],
       },
     ],
   });
@@ -210,9 +215,18 @@ test("P11: (ROUND 4, F5) a WebGL arm is within at changedPx <= 2 x the larger sa
   assert.equal(at.verdict, "within");
   const over = pixelBand({ renderer: "webgl", changedPx: 7, baseArm, tipArm });
   assert.equal(over.verdict, "over");
+  // Both captures of each arm from ONE invocation: no floor, unmeasured.
+  const single = pixelBand({
+    renderer: "webgl",
+    changedPx: 6,
+    baseArm: arm("sbase", 3, ["inv-a", "inv-a"]),
+    tipArm: arm("stip", 2, ["inv-a", "inv-a"]),
+  });
+  assert.equal(single.floorPx, null);
+  assert.equal(single.verdict, "unmeasured");
 });
 
-test("P11: (ROUND 4, F5) a WebGPU arm keeps changedPx 0; a WebGL arm with no repeat is unmeasured unless identical", () => {
+test("P11: (ROUND 4, F5) a WebGPU arm without a repeat floor keeps changedPx 0; a WebGL arm with no repeat is unmeasured unless identical", () => {
   assert.equal(
     pixelBand({ renderer: "webgpu", changedPx: 1, baseArm: {}, tipArm: {} })
       .verdict,
@@ -239,9 +253,19 @@ test("P11: (ROUND 4, F5) a WebGPU arm keeps changedPx 0; a WebGL arm with no rep
 test("P11: (ROUND 4, F5) compareArms carries the band and its verdict on a WebGL arm's pixels", () => {
   const dir = path.join(TEMP_ROOT, "p11-compare");
   fs.mkdirSync(dir, { recursive: true });
+  // 32 x 32 frames: twice a floor of 2 px stays under 1 % of the frame
+  // (10.24 px), the not-repeatable ceiling, so the band itself is read.
   const shots = (name, a, b) => [
-    { name: `${name}0`, path: writePng(path.join(dir, `${name}0.png`), a) },
-    { name: `${name}1`, path: writePng(path.join(dir, `${name}1.png`), b) },
+    {
+      name: `${name}0`,
+      path: writePng(path.join(dir, `${name}0.png`), a, 32, 32),
+      invocation: "inv-a",
+    },
+    {
+      name: `${name}1`,
+      path: writePng(path.join(dir, `${name}1.png`), b, 32, 32),
+      invocation: "inv-b",
+    },
   ];
   const key = "E-H|webgl|scene";
   const make = (captures) => ({
@@ -261,6 +285,56 @@ test("P11: (ROUND 4, F5) compareArms carries the band and its verdict on a WebGL
   assert.equal(pixels.band.floorPx, 2);
   assert.equal(pixels.band.limitPx, 4);
   assert.equal(pixels.verdict, "within");
+});
+
+test("P11: a WebGPU arm pair reads 2 x the same-build repeat floor through compareArms, and keeps the band 0 when the repeats were identical", () => {
+  const dir = path.join(TEMP_ROOT, "p11-webgpu-floor");
+  fs.mkdirSync(dir, { recursive: true });
+  // 32 x 32 frames: twice a floor of 1 px stays under 1 % of the frame
+  // (10.24 px), the not-repeatable ceiling, so the band itself is read.
+  const shots = (name, a, b) => [
+    {
+      name: `${name}0`,
+      path: writePng(path.join(dir, `${name}0.png`), a, 32, 32),
+      invocation: "inv-a",
+    },
+    {
+      name: `${name}1`,
+      path: writePng(path.join(dir, `${name}1.png`), b, 32, 32),
+      invocation: "inv-b",
+    },
+  ];
+  const key = "E-D|webgpu|scene";
+  const make = (captures) => ({
+    renderer: "webgpu",
+    captures,
+    inputs: { pf1: [], pf2: [], pf3: [], pf4: [], cpu: [] },
+    deviceLoss: [],
+  });
+  // The I1 shape: the base arm's repeats differ by 1 px, the tip's are
+  // identical, the pair differs by 1 px.
+  const floored = compareArms(
+    { [key]: make(shots("tip", 1, 1)) },
+    { [key]: make(shots("base", 0, 1)) },
+    {},
+  )[key].pixels;
+  assert.equal(floored.changedPx, 1);
+  assert.equal(floored.band.rule, "webgpu-repeat-floor");
+  assert.equal(floored.band.floorPx, 1);
+  assert.equal(floored.band.limitPx, 2);
+  assert.equal(floored.band.floorApplied, true);
+  assert.equal(floored.band.passedUnderFloor, true);
+  assert.equal(floored.verdict, "within");
+  // Both arms repeat identically: the same 1 px pair is over a band of 0.
+  const identical = compareArms(
+    { [key]: make(shots("tip2", 1, 1)) },
+    { [key]: make(shots("base2", 0, 0)) },
+    {},
+  )[key].pixels;
+  assert.equal(identical.band.floorPx, 0);
+  assert.equal(identical.band.limitPx, 0);
+  assert.equal(identical.band.floorApplied, false);
+  assert.equal(identical.verdict, "over");
 });
 
 // P12 (F6) ------------------------------------------------------------------

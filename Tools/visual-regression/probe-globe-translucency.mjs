@@ -37,6 +37,13 @@
 // the `PROBE_RUNS` environment variable and the verdict takes the per-scene
 // median across runs, as `nRunMedian` did.
 //
+// A BLANK FRAME IS NOT A FRAME. Each capture records its non-black share
+// (`frameStats`, the kit's own reader) beside the mismatch, and a scene whose
+// frame on either renderer in any run is under the kit's first-frame bar
+// (`FIRST_FRAME_MIN_NON_BLACK_PCT`, 1 %), or whose share was not recorded, reads
+// NOT RUN `blank-frame` instead of a number: two black frames agree to 0 %,
+// which passes every bar.
+//
 // THE CHROME IS STRIPPED BEFORE EVERY FRAME. An element capture is a
 // screenshot of the canvas's rectangle, so it composites whatever the page
 // stacks over it. The in-page hide below is kept from before the harvest, but
@@ -54,7 +61,7 @@
 // Outputs: Tools/visual-regression/output/globe-translucency/
 // @runtime lib/probe-runtime.mjs
 
-import { decodePng } from "../lib/png-decode.mjs";
+import { decodePng, frameStats } from "../lib/png-decode.mjs";
 import { armWebGPUDevices, errorGateInit } from "../lib/webgpu-error-gate.mjs";
 import {
   DET_BROWSER_SETUP,
@@ -62,7 +69,9 @@ import {
   median,
   spread,
 } from "./lib/determinism-kit.mjs";
+import { FIRST_FRAME_MIN_NON_BLACK_PCT } from "./lib/first-frame-guard.mjs";
 import { rgbSumDiff } from "./lib/metrics/rgb-sum.mjs";
+import { verdictResultLabel } from "./lib/probe-refusal.mjs";
 import {
   ProbeRefusal,
   captureElement,
@@ -244,8 +253,12 @@ async function captureInContext(
     console.log(`  ${errs.length} console errors (${rendererArg}):`);
     errs.slice(0, 3).forEach((e) => console.log(`    ${e.t}: ${e.text}`));
   }
+  const image = decodePng(shot.buffer);
   return {
-    image: decodePng(shot.buffer),
+    image,
+    // The kit's own non-black share of the frame (`frameStats`): what the
+    // blank-frame guard of `evaluateTranslucency` reads.
+    nonBlackPct: frameStats(image).nonBlackPct,
     consoleErrors: errs.length,
     chromeRemoved: chrome.removed,
   };
@@ -263,6 +276,61 @@ export function scenarioMismatchPct(gpu, gl) {
   return rgbSumDiff(gpu, gl).mismatchPct;
 }
 
+/** The scene every other scene's limit is built on. */
+const BASELINE_SCENE = "off-default";
+
+const COMPARED_RENDERERS = Object.freeze(["webgpu", "webgl"]);
+
+/**
+ * Every frame of the named scenes, on either renderer in any run, that is not a
+ * frame a mismatch may be read from: its non-black share is below the kit's
+ * first-frame bar (`FIRST_FRAME_MIN_NON_BLACK_PCT`, 1 %, the bar of
+ * `lib/first-frame-guard.mjs`), or the cell did not record a share at all.
+ * Pure.
+ *
+ * @param {Array<{run: number, frames?: Record<string, Record<string, {nonBlackPct?: number, consoleErrors?: number}>>}>} cells The run's cells.
+ * @param {string[]} sceneNames The scenes whose frames count.
+ * @returns {Array<{scene: string, renderer: string, run: number, nonBlackPct: number|null, consoleErrors: number|null}>} The unreadable frames, in cell order.
+ */
+export function blankFrames(cells, sceneNames) {
+  const found = [];
+  for (const cell of cells) {
+    for (const scene of sceneNames) {
+      for (const renderer of COMPARED_RENDERERS) {
+        const frame = cell.frames?.[scene]?.[renderer];
+        const share = frame?.nonBlackPct;
+        const recorded = typeof share === "number" && Number.isFinite(share);
+        if (recorded && share >= FIRST_FRAME_MIN_NON_BLACK_PCT) {
+          continue;
+        }
+        found.push({
+          scene,
+          renderer,
+          run: cell.run,
+          nonBlackPct: recorded ? share : null,
+          consoleErrors:
+            typeof frame?.consoleErrors === "number"
+              ? frame.consoleErrors
+              : null,
+        });
+      }
+    }
+  }
+  return found;
+}
+
+function describeBlankFrame(frame) {
+  const share =
+    frame.nonBlackPct === null
+      ? "no non-black share was recorded"
+      : `${Number(frame.nonBlackPct.toFixed(4))}% non-black, under ${FIRST_FRAME_MIN_NON_BLACK_PCT}%`;
+  const errors =
+    frame.consoleErrors === null
+      ? "console errors not recorded"
+      : `${frame.consoleErrors} console error(s)`;
+  return `${frame.scene} on ${frame.renderer}, run ${frame.run}: ${share}, ${errors}`;
+}
+
 /**
  * Per scene, the median mismatch over the run's cells against the original
  * limits. The off-default scene measures the STANDING WebGL-vs-WebGPU residual
@@ -276,7 +344,12 @@ export function scenarioMismatchPct(gpu, gl) {
  *
  * Pure and exported so `globe-probe-verdicts.spec.mjs` can drive it.
  *
- * @param {Array<{run: number, scenes: Record<string, number>}>} cells
+ * A scene any of whose frames (the scene's own, and for a translucent scene the
+ * baseline's) is blank on either renderer in any run, or has no recorded share,
+ * is NOT RUN `blank-frame`, never a pass: the verdict names the renderer, the
+ * run, the share and the page's console-error count.
+ *
+ * @param {Array<{run: number, scenes: Record<string, number>, frames?: Record<string, Record<string, {nonBlackPct?: number, consoleErrors?: number}>>}>} cells
  * @returns {Array<object>} Verdicts in the runtime's shape.
  */
 export function evaluateTranslucency(cells) {
@@ -284,9 +357,37 @@ export function evaluateTranslucency(cells) {
   let baselinePct = null;
   for (const scenario of SCENARIOS) {
     const values = cells.map((cell) => cell.scenes[scenario.name]);
+    // A mismatch between two frames that are not frames reads nothing: black
+    // against black is 0 %, which passes every bar. The baseline scene's frames
+    // are read for every scene, because the limit of a translucent scene is
+    // built on the baseline's number.
+    const unreadable = blankFrames(
+      cells,
+      scenario.name === BASELINE_SCENE
+        ? [scenario.name]
+        : [scenario.name, BASELINE_SCENE],
+    );
+    if (unreadable.length > 0) {
+      verdicts.push({
+        id: `mismatch/${scenario.name}`,
+        claim: `${scenario.name}: NOT RUN, blank-frame: ${unreadable
+          .map(describeBlankFrame)
+          .join("; ")}`,
+        pass: false,
+        notRun: true,
+        reason: "blank-frame",
+        detail: {
+          reason: "blank-frame",
+          minNonBlackPct: FIRST_FRAME_MIN_NON_BLACK_PCT,
+          frames: unreadable,
+          values,
+        },
+      });
+      continue;
+    }
     const pct = median(values);
     let limit;
-    if (scenario.name === "off-default") {
+    if (scenario.name === BASELINE_SCENE) {
       baselinePct = pct;
       limit = 30.0;
     } else {
@@ -327,6 +428,7 @@ export const descriptor = {
     }
     const scenes = {};
     const chromeRemoved = {};
+    const frames = {};
     for (const scenario of SCENARIOS) {
       console.log(`[probe-globe-translucency] ${scenario.name} (run ${run})`);
       const shared = {
@@ -344,15 +446,25 @@ export const descriptor = {
         webgpu: gpu.chromeRemoved,
         webgl: gl.chromeRemoved,
       };
+      frames[scenario.name] = {
+        webgpu: {
+          nonBlackPct: gpu.nonBlackPct,
+          consoleErrors: gpu.consoleErrors,
+        },
+        webgl: {
+          nonBlackPct: gl.nonBlackPct,
+          consoleErrors: gl.consoleErrors,
+        },
+      };
     }
-    return [{ run, scenes, chromeRemoved }];
+    return [{ run, scenes, chromeRemoved, frames }];
   },
   verdicts(cells) {
     return evaluateTranslucency(cells);
   },
   receipt(cells, context) {
     for (const verdict of context.verdicts) {
-      console.log(`  [${verdict.pass ? "PASS" : "FAIL"}] ${verdict.claim}`);
+      console.log(`  [${verdictResultLabel(verdict)}] ${verdict.claim}`);
     }
     return { cells, verdicts: context.verdicts };
   },

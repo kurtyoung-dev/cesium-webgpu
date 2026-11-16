@@ -141,11 +141,26 @@ test("P1: planLandingCells plans the full table to one page per renderer a rig d
   // pages), the four E-ON-*-wx cells, E-LL-wx, E-BGL-shadow and E-SKY-cube one
   // WebGPU page each, E-T-wx, E-T-flight-keep and E-T-on-keep two device-loss
   // pages each, E-CLOUD-2d and E-CLOUD-morph one WebGPU page each, and
-  // E-RECON-medium (the opt-in cloud reconstruction cell) one WebGPU page, and
+  // E-RECON-medium (the opt-in cloud reconstruction cell) one WebGPU page;
   // twelve more for the opt-in cloud pipeline cells: E-ZC-underside four
   // WebGPU pages (clouds-off and three coverages), E-ZC-density two,
-  // E-ZC-skycube three, E-RECON-timeline two and E-A8-fog one.
-  assert.equal(plan.length, 134);
+  // E-ZC-skycube three, E-RECON-timeline two and E-A8-fog one; then the
+  // fourteen water proof cells (lib/landing-water-proof-cells.mjs) add 52
+  // pages: E-FFT-lid, -lid-geoid, -lid-seabed, -rebase and -spectrum two
+  // WebGPU pages each, E-FFT-column eight, E-FFT-drive one, E-FFT-nadir-globe
+  // seven WebGPU pages (the globe shown, hidden, red, the globe-drawn control,
+  // the two lid pages and the depth-test reading), E-DIVE-30 four pages per
+  // renderer (the scene and lamp-off pages at 30 m, the same two at 200 m),
+  // E-OWNMASK-id one page per renderer, and the four E-DG cells a dive and a
+  // control page per renderer; E-FFT-ifft-off (E-FFT-ifft's rig with the FFT
+  // ocean off, and with the enhanced ocean off too) adds two WebGPU pages;
+  // the five frame-sequence cells (lib/landing-water-sequence-cells.mjs) add
+  // 81 WebGPU pages: E-SEQ-F1 forty-six (with its three land controls, the
+  // translucent lidded reference, and the land controls and column pages
+  // once more without primitive-index), E-SEQ-E3 twelve, E-SEQ-F2 five,
+  // E-SEQ-F2-back four and E-SEQ-OVERLAY fourteen (both wireframe overlays
+  // and a land control per overlay and log mode).
+  assert.equal(plan.length, 269);
 });
 
 test("P1: E-M-water is a capture cell on both renderers and is not in the default cells", () => {

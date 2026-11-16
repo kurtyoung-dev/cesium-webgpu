@@ -96,7 +96,12 @@ function makeBrowser({ leftovers = () => [], size } = {}) {
       async evaluate(fn, arg) {
         if (fn === stageLandingCellInPage) {
           state.rigId = arg.rigId;
-          return { rigId: arg.rigId, dials: {}, notApplied: [] };
+          return {
+            rigId: arg.rigId,
+            rendererType: state.renderer,
+            dials: {},
+            notApplied: [],
+          };
         }
         if (typeof fn === "string") {
           return { removed: 0, leftovers: leftovers(state.rigId) };
@@ -137,6 +142,8 @@ function makeBrowser({ leftovers = () => [], size } = {}) {
             return { ok: true, observed: arg.iso };
           case "pageReadSunState":
             return {};
+          case "pageReadSsrState":
+            return { available: false, reason: "stub browser" };
           default:
         }
         const src = String(fn);
@@ -630,7 +637,9 @@ test("fft-ocean: one entry per session capture on the session's last rig, the te
 
 test("ssr-water: one entry per matrix cell on its own rig, BEFORE UNMEASURED", async () => {
   await withLaneTmp("water-manifest-", async (root) => {
-    const run = await driveProbe(ssrWater, root, "ssr");
+    const run = await driveProbe(ssrWater, root, "ssr", {
+      browser: makeBrowser({ size: [1280, 720] }),
+    });
     assert.equal(run.receipt.captureManifest.written, true);
     assert.deepEqual(run.receipt.captureManifest.violations, []);
     assertValid(run.manifest);
@@ -824,7 +833,7 @@ for (const [label, file, anchor, probe, driveOptions] of [
     SSR_WATER_FILE,
     "    if (context?.outputDirectory) {",
     ssrWater,
-    {},
+    { browser: makeBrowser({ size: [1280, 720] }) },
   ],
 ]) {
   test(`inertness mutant: ${label}'s manifest write made unreachable leaves no manifest, so the written check goes red`, async () => {

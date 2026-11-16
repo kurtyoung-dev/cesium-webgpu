@@ -3,7 +3,7 @@
  * at a lon/lat, set the water facade's `disableWaterCollision`, wheel-zoom in
  * through the real controller and record, per step, whether the gate allowed
  * the dive and whether the terrain clamp held the camera.
- * @purpose Globe-family dive-gate steps: place the camera, set `globe.water.disableWaterCollision`, wheel-zoom in N notches with Playwright's trusted mouse and settle after each, read the controller's gate (`canDiveAtSurfaceHeight`), `diveDepthMeters` and the camera's height against the terrain clamp floor per step, and turn that record into an allow/refuse receipt (or a reason the record cannot be read); also the landing probe's dive-gate cell page (`runDiveGateCellPage`, step data and the pre-registered gate read from the staged rig's dials) and its verdict (`diveGateVerdict`: the observed gate against the registered one, NOT RUN when unreadable).
+ * @purpose Globe-family dive-gate steps: place the camera, set `globe.water.disableWaterCollision`, wheel-zoom in N notches with Playwright's trusted mouse and settle after each, read the controller's gate (`canDiveAtSurfaceHeight`), `diveDepthMeters` and the camera's height against the terrain clamp floor per step, and turn that record into an allow/refuse receipt (or a reason the record cannot be read); also the landing probe's dive-gate cell page (`runDiveGateCellPage`, step data and the pre-registered gate read from the staged rig's dials) and its verdict (`diveGateVerdict`: the observed gate against the registered one, NOT RUN when unreadable); and a lateral path (`step.lateral`: move the camera across the placement by east / north offsets, read the gate per step with a read that writes nothing (and restores a round-1 facade's `_isDiveActive` latch where one exists), wheel N notches, read the depth again) with its verdict (`diveGatePathVerdict`: one registered allow / refuse per lateral step); each lateral step is placed only after the zoom inertia of the last wheel notch has run out (`waitOutZoomInertia`, `ZOOM_INERTIA_SETTLE_MS`), and a step whose dive depth moved during its idle settle makes the path NOT RUN (`zoom-inertia`).
  * @status ACTIVE
  *
  * WHY THE WHEEL IS NODE-SIDE. The dive is decided inside
@@ -44,11 +44,134 @@
  * (`lib/landing-page-frames.mjs`). A record whose camera never moved over the
  * wheel is not a measurement of the gate: it is unreadable (`wheel-unread`).
  *
+ * THE LATERAL PATH. After the wheel notches, `step.lateral` moves the camera
+ * sideways across the placement: each lateral step puts the camera at the
+ * placement lon/lat shifted by an east / north offset in metres (at `height`
+ * above the ellipsoid when given, else the camera's current height; the
+ * facade and its `disableWaterCollision` are not touched again), settles,
+ * reads the gate, then wheels `wheelNotches` (default 0, idle) and reads the
+ * dive depth again. The receipt's `lateral` lists, per step, the gate, the
+ * terrain height under the camera, the depth before and after the wheel and
+ * the latch flag (null on every current engine). A rig pre-registers one allow / refuse per step as
+ * `diveGatePathExpected`; {@link diveGatePathVerdict} compares them.
+ *
+ * THE ZOOM INERTIA. A wheel notch keeps moving the camera after it: the
+ * controller re-applies the last wheel movement scaled by `exp(-5 t)` (the
+ * default `inertiaZoom` 0.8) until it is under half a pixel, about 0.55 s
+ * after the notch. A lateral step placed inside that window can take the
+ * inertia's tail at the new pose, and over a pose where the gate allows it
+ * counts one more dive step (2.5 m), which moves the gate to its exit band.
+ * So no lateral step is placed until {@link ZOOM_INERTIA_SETTLE_MS} have passed
+ * since the last wheel notch (a wall-clock wait, `page.waitForTimeout`; each
+ * step records how long it waited and how long after the last notch it was
+ * placed), and a step whose dive depth changed during its idle settle (the
+ * depth read before the placement against the depth read after the settle)
+ * makes the path verdict NOT RUN naming the inertia: the gate was read at a
+ * depth the path did not set.
+ *
+ * THE GATE READ, AND WHY IT IS THE PLAIN ONE. Today's gate is stateless
+ * (`GlobeWaterDiveGate.js:314-320, 364-367, 409-411`): the 25 m exit band
+ * applies only while `diveDepthMeters > 0` or the camera is below local sea
+ * level, otherwise the 15 m enter band applies at every check, so a read
+ * writes nothing and the same place and state give the same answer however the
+ * camera got there. `canDiveAtSurfaceHeight` (`GlobeWater.js:862-864`) is a
+ * plain call. Where the gate sat on a facade that latched (a round-1 water
+ * engine kept the last answer in `water._isDiveActive` and picked the next
+ * read's band from it), a read taken to measure the gate changed the next
+ * step's answer; {@link pageReadDiveStateNoLatch} therefore still saves a
+ * `_isDiveActive` key before the gate call and restores it after, and
+ * records the saved value. On every engine of the Edge job's two arms (MAIN
+ * has neither `GlobeWaterDiveGate.js` nor the key, the water engine has the
+ * key no more) there is no such key: the read is the plain one and
+ * `isDiveActive` is `null`. A `null` is "no latch to guard", NOT a
+ * measurement that the engine does not latch; that property (the answer at a
+ * pose does not depend on the path to it) is the lateral spec's, measured on
+ * the real facade and gate, with a latching gate as its negative control. The
+ * wheel notches and the dive depth are the controller's own, and the
+ * controller's per-frame clamp read (`ScreenSpaceCameraController.js:552-553`)
+ * is a plain read of the stateless gate, so it changes nothing.
+ *
+ * WHICH EAST. `step.lateral` offsets are metres east and north in the ENU
+ * frame of the PLACEMENT point (`lon`, `lat`): the longitude moves by
+ * `east / ((N + h) cos(lat))` and the latitude by `north / (M + h)`, with
+ * WGS84 radii at the placement latitude, which is that point's true east and
+ * north to second order in the offset (about 0.6 m at 2 km at 62 N), and is
+ * held for every lateral step (no step is placed relative to the previous
+ * one). The camera's heading and pitch are `Camera.setView`'s, relative to the
+ * local ENU of the pose it is placed at. This path has nothing to do with the
+ * FFT ocean's patch frame (`OceanSurfacePrimitive` transports that frame's
+ * east at anchor rebases; the dive gate reads the camera's cartographic
+ * position and the tile under it, never a patch east).
+ *
+ * ENGINE FIELDS READ. `GlobeWater.js:862-864` (`canDiveAtSurfaceHeight`),
+ * `GlobeWater.js:1080-1086` (`diveDepthMeters`),
+ * `GlobeWaterDiveGate.js:314-320` (`isDiveInProgress`) and `:418-454`
+ * (`evaluateDiveAtSurfaceHeight`), the bands `GlobeWaterDiveGate.js:18-35`.
+ * MAIN has neither the file nor the key; there the lateral reads give
+ * `isDiveActive: null`.
+ *
  * @module Tools/visual-regression/lib/globe-dive-gate-steps
  */
 
+import {
+  diveGateBranchOf,
+  pageReadDiveGateInputs,
+} from "./dive-gate-inputs.mjs";
+
 /** Camera-height slack below the clamp floor that still counts as held, in metres. */
 export const CLAMP_TOLERANCE_METERS = 0.5;
+
+/**
+ * How long after the last wheel notch a lateral step may be placed, in
+ * milliseconds: the zoom inertia ends about 0.55 s after a notch (it decays as
+ * `exp(-5 t)` from about 7.9 px to under half a pixel); the third water sitting
+ * saw no inertia step at 1,123 ms or later.
+ */
+export const ZOOM_INERTIA_SETTLE_MS = 1000;
+
+/**
+ * Wait until `settleMs` have passed since the last wheel notch, by the page's
+ * own wall-clock wait. A page without `waitForTimeout` does not wait and says
+ * so (the depth check of {@link diveGatePathVerdict} still guards the read).
+ *
+ * @param {{page: object, lastWheelAt: (number|null), now: () => number,
+ *   settleMs: number}} input
+ * @returns {Promise<{sinceLastWheelMs: (number|null), waitedMs: number,
+ *   waited: boolean, reason?: string}>} `sinceLastWheelMs` is measured after
+ *   the wait, at the moment the step is placed.
+ */
+export async function waitOutZoomInertia({ page, lastWheelAt, now, settleMs }) {
+  if (!Number.isFinite(lastWheelAt)) {
+    return {
+      sinceLastWheelMs: null,
+      waitedMs: 0,
+      waited: false,
+      reason: "no wheel notch before this step",
+    };
+  }
+  const remaining = Math.ceil(settleMs - (now() - lastWheelAt));
+  if (remaining <= 0) {
+    return {
+      sinceLastWheelMs: now() - lastWheelAt,
+      waitedMs: 0,
+      waited: false,
+    };
+  }
+  if (typeof page.waitForTimeout !== "function") {
+    return {
+      sinceLastWheelMs: now() - lastWheelAt,
+      waitedMs: 0,
+      waited: false,
+      reason: "the page has no waitForTimeout",
+    };
+  }
+  await page.waitForTimeout(remaining);
+  return {
+    sinceLastWheelMs: now() - lastWheelAt,
+    waitedMs: remaining,
+    waited: true,
+  };
+}
 
 /**
  * An online page whose surface reads within this of 0 m read the bare
@@ -169,6 +292,130 @@ export function pageReadDiveState() {
 }
 
 /**
+ * {@link pageReadDiveState} without leaving a trace on a latching facade: where
+ * the facade carries a `water._isDiveActive` key (a round-1 water engine
+ * wrote it on every gate call) the flag is saved before the call and restored
+ * after it; today's gate is stateless and the facade has no such key, so the
+ * read is the plain one. Runs in the page. The body repeats `pageReadDiveState`'s
+ * because `page.evaluate` serialises one function with no module scope.
+ *
+ * @returns {{waterFacade: boolean, disableWaterCollision: (boolean|null),
+ *   cameraHeight: (number|null), globeHeight: (number|null),
+ *   minimumZoomDistance: (number|null), gateAllows: (boolean|null),
+ *   diveDepthMeters: (number|null), isDiveActive: (boolean|null)}}
+ *   `isDiveActive` is the flag as it stood before the read (`null` where the
+ *   facade has no such key: every engine of the Edge job's two arms).
+ */
+export function pageReadDiveStateNoLatch() {
+  const viewer = /** @type {any} */ (globalThis).viewer;
+  const scene = viewer?.scene;
+  const water = scene?.globe?._water;
+  const finiteOrNull = (value) => (Number.isFinite(value) ? value : null);
+  const globeHeight = finiteOrNull(scene?.globeHeight);
+  const gate = water?.canDiveAtSurfaceHeight;
+  const hasLatch = Boolean(water) && "_isDiveActive" in water;
+  const saved = hasLatch ? water._isDiveActive : null;
+  let gateAllows;
+  try {
+    gateAllows =
+      typeof gate === "function" ? gate.call(water, scene.globeHeight) : null;
+  } finally {
+    if (hasLatch) {
+      water._isDiveActive = saved;
+    }
+  }
+  return {
+    waterFacade: Boolean(water),
+    disableWaterCollision: water ? water.disableWaterCollision === true : null,
+    cameraHeight: finiteOrNull(scene?.camera?.positionCartographic?.height),
+    globeHeight,
+    minimumZoomDistance: finiteOrNull(
+      scene?.screenSpaceCameraController?.minimumZoomDistance,
+    ),
+    gateAllows,
+    diveDepthMeters: finiteOrNull(water?.diveDepthMeters),
+    isDiveActive: typeof saved === "boolean" ? saved : null,
+  };
+}
+
+/**
+ * Move the camera to the placement lon/lat shifted by an east / north offset
+ * (metres in the placement point's own east-north-up frame, on the WGS84
+ * ellipsoid) and leave one widget frame behind. Runs in
+ * the page. It does not touch the water facade, so the flag the placement set
+ * stands.
+ *
+ * @param {{lon: number, lat: number, east?: number, north?: number,
+ *   height?: (number|null), heading?: number, pitch?: number, roll?: number,
+ *   moduleUrl?: string}} args `height` is metres above the ellipsoid; absent,
+ *   the camera keeps its current one.
+ * @returns {Promise<{ok: boolean, reason?: string, lon?: number,
+ *   lat?: number, height?: number}>}
+ */
+export async function pagePlaceLateralCamera({
+  lon,
+  lat,
+  east = 0,
+  north = 0,
+  height = null,
+  heading = 0,
+  pitch = -0.2,
+  roll = 0,
+  moduleUrl = "/Build/CesiumUnminified/index.js",
+}) {
+  const viewer = /** @type {any} */ (globalThis).viewer;
+  const scene = viewer?.scene;
+  if (!scene) {
+    return { ok: false, reason: "the page has no viewer.scene" };
+  }
+  const loaded = await import(moduleUrl).then(
+    (module) => ({ module, error: null }),
+    (error) => ({
+      module: null,
+      error: error instanceof Error ? error.message : String(error),
+    }),
+  );
+  const Cesium = loaded.module;
+  if (!Cesium?.Cartesian3?.fromDegrees) {
+    return {
+      ok: false,
+      reason:
+        loaded.error === null
+          ? `the Cesium module at ${moduleUrl} has no Cartesian3.fromDegrees`
+          : `the Cesium module at ${moduleUrl} could not be imported: ${loaded.error}`,
+    };
+  }
+  const currentHeight = scene.camera?.positionCartographic?.height;
+  const targetHeight = height ?? currentHeight;
+  if (!Number.isFinite(targetHeight)) {
+    return { ok: false, reason: "the camera has no finite height to keep" };
+  }
+  // WGS84 radii of curvature at the placement latitude, at the target height.
+  const semiMajor = 6378137.0;
+  const eccentricitySquared = 0.0066943799901413165;
+  const latRad = (lat * Math.PI) / 180;
+  const sine = Math.sin(latRad);
+  const w = Math.sqrt(1 - eccentricitySquared * sine * sine);
+  const primeVertical = semiMajor / w;
+  const meridian = (semiMajor * (1 - eccentricitySquared)) / (w * w * w);
+  const lonDeg =
+    lon +
+    ((east / ((primeVertical + targetHeight) * Math.cos(latRad))) * 180) /
+      Math.PI;
+  const latDeg = lat + ((north / (meridian + targetHeight)) * 180) / Math.PI;
+  scene.camera.setView({
+    destination: Cesium.Cartesian3.fromDegrees(lonDeg, latDeg, targetHeight),
+    orientation: { heading, pitch, roll },
+  });
+  // One widget frame, so `globeHeight` follows the move (the render loop is
+  // stopped on the probe's page).
+  const widget = scene;
+  widget.initializeFrame();
+  widget.render(viewer.clock?.currentTime);
+  return { ok: true, lon: lonDeg, lat: latDeg, height: targetHeight };
+}
+
+/**
  * Drive one dive step and record it.
  *
  * @param {object} args
@@ -180,18 +427,23 @@ export function pageReadDiveState() {
  *   from; {@link DEFAULT_CESIUM_MODULE_URL}).
  * @param {(frames: number) => Promise<unknown>} args.settle Renders that many
  *   frames in the page.
+ * @param {() => number} [args.now] The wall clock in milliseconds (the zoom
+ *   inertia wait reads it); `Date.now` unless a spec injects one.
  * @returns {Promise<{record: object, outcome: object}>} The record and the
  *   receipt (or the reason it cannot be read) built from it.
  */
-export async function runDiveGateSteps({ page, step, settle }) {
+export async function runDiveGateSteps({ page, step, settle, now = Date.now }) {
   const {
     wheelNotches,
     wheelDeltaY = DEFAULT_WHEEL_DELTA_Y,
     settleFramesBeforeFirst = 60,
     settleFramesPerNotch = 20,
     moduleUrl = DEFAULT_CESIUM_MODULE_URL,
+    lateral = null,
     ...placement
   } = step;
+  // When the last wheel notch was given (the zoom inertia runs from it).
+  let lastWheelAt = null;
   const record = {
     placement: {
       lon: placement.lon,
@@ -212,17 +464,128 @@ export async function runDiveGateSteps({ page, step, settle }) {
     // means anything.
     await settle(settleFramesBeforeFirst);
     record.initial = await page.evaluate(pageReadDiveState);
+    // The gate's inputs (lib/dive-gate-inputs.mjs) before the wheel and at
+    // the last notch only, so the reads between notches keep their timing.
+    record.initialInputs = await page.evaluate(pageReadDiveGateInputs, {
+      moduleUrl,
+    });
     await page.mouse.move(record.placed.cursor.x, record.placed.cursor.y);
     for (let notch = 0; notch < wheelNotches; notch++) {
       await page.mouse.wheel(0, wheelDeltaY);
+      lastWheelAt = now();
       await settle(settleFramesPerNotch);
       record.steps.push({
         notch,
         ...(await page.evaluate(pageReadDiveState)),
       });
     }
+    if (wheelNotches > 0) {
+      record.lastNotchInputs = await page.evaluate(pageReadDiveGateInputs, {
+        moduleUrl,
+      });
+    }
+    if (lateral !== null) {
+      const lastRead = record.steps.at(-1) ?? record.initial;
+      record.lateral = await runLateralSteps({
+        page,
+        lateral,
+        placement,
+        cursor: record.placed.cursor,
+        wheelDeltaY,
+        settleFramesPerNotch,
+        moduleUrl,
+        settle,
+        now,
+        lastWheelAt,
+        depthBefore: lastRead?.diveDepthMeters,
+      });
+    }
   }
   return { record, outcome: buildDiveGateReceipt(record) };
+}
+
+/**
+ * The lateral steps of a dive step: for each, wait out the zoom inertia of
+ * the last wheel notch, place the camera at the placement shifted by the
+ * offset, settle, read the gate without latching, wheel the step's notches
+ * (none: idle) and read the depth again. Each step records the dive depth read
+ * before it was placed (`depthBeforeSettle`) and its inertia wait.
+ *
+ * @param {object} args
+ * @returns {Promise<Array<{label: string, offset: object, placed: object,
+ *   inertia: object, depthBeforeSettle: (number|null),
+ *   before: (object|null), afterWheel: (object|null)}>>}
+ */
+async function runLateralSteps({
+  page,
+  lateral,
+  placement,
+  cursor,
+  wheelDeltaY,
+  settleFramesPerNotch,
+  moduleUrl,
+  settle,
+  now,
+  lastWheelAt: wheelAtStart,
+  depthBefore,
+}) {
+  const settleFrames = lateral.settleFramesPerStep ?? 30;
+  const settleMs = lateral.inertiaSettleMs ?? ZOOM_INERTIA_SETTLE_MS;
+  let lastWheelAt = wheelAtStart;
+  let depth = Number.isFinite(depthBefore) ? depthBefore : null;
+  const entries = [];
+  for (const item of lateral.steps ?? []) {
+    const offset = {
+      east: item.east ?? 0,
+      north: item.north ?? 0,
+      height: item.height ?? null,
+    };
+    const inertia = await waitOutZoomInertia({
+      page,
+      lastWheelAt,
+      now,
+      settleMs,
+    });
+    const entry = {
+      label: item.label,
+      offset,
+      inertia,
+      depthBeforeSettle: depth,
+      placed: await page.evaluate(pagePlaceLateralCamera, {
+        lon: placement.lon,
+        lat: placement.lat,
+        ...offset,
+        heading: placement.heading,
+        pitch: placement.pitch,
+        roll: placement.roll,
+        moduleUrl,
+      }),
+      before: null,
+      afterWheel: null,
+    };
+    if (entry.placed.ok === true) {
+      await settle(settleFrames);
+      entry.before = await page.evaluate(pageReadDiveStateNoLatch);
+      entry.beforeInputs = await page.evaluate(pageReadDiveGateInputs, {
+        moduleUrl,
+      });
+      const notches = item.wheelNotches ?? 0;
+      if (notches > 0) {
+        await page.mouse.move(cursor.x, cursor.y);
+        for (let notch = 0; notch < notches; notch++) {
+          await page.mouse.wheel(0, wheelDeltaY);
+          lastWheelAt = now();
+          await settle(settleFramesPerNotch);
+        }
+      }
+      entry.afterWheel = await page.evaluate(pageReadDiveStateNoLatch);
+    }
+    // The next step's depth before its settle: the last depth read here.
+    const last = entry.afterWheel?.diveDepthMeters;
+    depth = Number.isFinite(last) ? last : null;
+    entries.push(entry);
+  }
+  return entries;
 }
 
 const unreadable = (reason, detail, cameraHeights = null) => ({
@@ -329,7 +692,49 @@ export function buildDiveGateReceipt(record) {
       // Depth counted while the gate refused is an engine inconsistency worth
       // a row of its own, so it is reported rather than folded into `gate`.
       depthWhileRefused: gate === "refuse" && diveDepthMax > 0,
+      ...(Array.isArray(record.lateral)
+        ? { lateral: record.lateral.map(lateralReceiptOf) }
+        : {}),
     },
+  };
+}
+
+/**
+ * One lateral step as the receipt lists it. A step that was not placed or
+ * read has `gate: null` and null numbers, never a guess.
+ *
+ * @param {{label?: string, before?: (object|null), afterWheel?: (object|null)}} entry
+ * @returns {{label: (string|undefined), gate: ("allow"|"refuse"|null),
+ *   globeHeight: (number|null), diveDepthBefore: (number|null),
+ *   diveDepthAfter: (number|null), isDiveActive: (boolean|null)}}
+ */
+function lateralReceiptOf(entry) {
+  const before = entry?.before ?? null;
+  const numberOrNull = (value) => (Number.isFinite(value) ? value : null);
+  return {
+    label: entry?.label,
+    gate:
+      before?.gateAllows === true
+        ? "allow"
+        : before?.gateAllows === false
+          ? "refuse"
+          : null,
+    globeHeight: numberOrNull(before?.globeHeight),
+    diveDepthBefore: numberOrNull(before?.diveDepthMeters),
+    diveDepthAfter: numberOrNull(entry?.afterWheel?.diveDepthMeters),
+    // The depth read before the step was placed (the last read of the step
+    // before it) and how long after the last wheel notch it was placed.
+    diveDepthAtPlacement: numberOrNull(entry?.depthBeforeSettle),
+    // The gate branch the step's inputs select (lib/dive-gate-inputs.mjs),
+    // null when the inputs were not read.
+    gateBranch:
+      entry?.beforeInputs === undefined || entry?.beforeInputs === null
+        ? null
+        : diveGateBranchOf(entry.beforeInputs).branch,
+    msSinceLastWheel: numberOrNull(entry?.inertia?.sinceLastWheelMs),
+    inertiaWaitedMs: numberOrNull(entry?.inertia?.waitedMs),
+    isDiveActive:
+      typeof before?.isDiveActive === "boolean" ? before.isDiveActive : null,
   };
 }
 
@@ -365,8 +770,10 @@ export function framesMarkOf(rig) {
 /**
  * One dive-gate cell page: the step data, the collision flag and the
  * pre-registered gate come from the staged rig's dials (`diveGateStep`,
- * `diveCollisionDisabled`, `diveGateExpected`; a cell's variant lays the
- * flag and the expectation over the rig's own), the wheel is driven through
+ * `diveCollisionDisabled`, `diveGateExpected`, `diveGatePathExpected` (one
+ * allow / refuse per lateral step, carried as `expectedPath`, null when the
+ * rig has none); a cell's variant lays the flag and the expectations over
+ * the rig's own), the wheel is driven through
  * {@link runDiveGateSteps}, and the receipt lands in the page record.
  *
  * A rig that carries no step data yields an unreadable outcome (a NOT RUN
@@ -379,13 +786,23 @@ export function framesMarkOf(rig) {
  * @param {{dials?: object}} input.rig The rig this page staged (variant dials
  *   already laid over it).
  * @param {(frames: number) => Promise<unknown>} input.settle
+ * @param {() => number} [input.now] The wall clock in milliseconds (see
+ *   {@link runDiveGateSteps}).
  * @returns {Promise<{diveGate: {step: (object|null), record: (object|null),
  *   outcome: object, expected: (string|null), frames: (object|null)}}>}
  */
-export async function runDiveGateCellPage({ page, rig, settle }) {
+export async function runDiveGateCellPage({
+  page,
+  rig,
+  settle,
+  now = Date.now,
+}) {
   const dials = rig?.dials ?? {};
   const expected = Object.hasOwn(dials, "diveGateExpected")
     ? dials.diveGateExpected
+    : null;
+  const expectedPath = Object.hasOwn(dials, "diveGatePathExpected")
+    ? dials.diveGatePathExpected
     : null;
   const data = dials.diveGateStep;
   const frames = framesMarkOf(rig);
@@ -395,6 +812,7 @@ export async function runDiveGateCellPage({ page, rig, settle }) {
         step: null,
         record: null,
         expected,
+        expectedPath,
         frames,
         outcome: unreadable(
           "step-missing",
@@ -407,8 +825,15 @@ export async function runDiveGateCellPage({ page, rig, settle }) {
     ...data,
     disableWaterCollision: dials.diveCollisionDisabled === true,
   };
-  const { record, outcome } = await runDiveGateSteps({ page, step, settle });
-  return { diveGate: { step, record, outcome, expected, frames } };
+  const { record, outcome } = await runDiveGateSteps({
+    page,
+    step,
+    settle,
+    now,
+  });
+  return {
+    diveGate: { step, record, outcome, expected, expectedPath, frames },
+  };
 }
 
 /**
@@ -534,5 +959,145 @@ function gateVerdictOf(id, record) {
     notches: receipt.notches,
     diveDepthMax: receipt.diveDepthMax,
     depthWhileRefused: receipt.depthWhileRefused,
+  };
+}
+
+/**
+ * A lateral step's `globeHeightWindow` as absolute metres above the
+ * ellipsoid. A geoid window is shifted by `geoidMeters`; with that unread it
+ * cannot be resolved.
+ *
+ * @param {{relativeTo?: string, min: number, max: number}} window
+ * @param {number|null} geoidMeters
+ * @returns {{ok: true, min: number, max: number}|{ok: false, reason: string}}
+ */
+function resolveGlobeHeightWindow(window, geoidMeters) {
+  if (window.relativeTo === "ellipsoid") {
+    return { ok: true, min: window.min, max: window.max };
+  }
+  if (window.relativeTo === "geoid") {
+    if (!Number.isFinite(geoidMeters)) {
+      return { ok: false, reason: "the geoid was not read" };
+    }
+    return {
+      ok: true,
+      min: geoidMeters + window.min,
+      max: geoidMeters + window.max,
+    };
+  }
+  return {
+    ok: false,
+    reason: `the window is relative to ${JSON.stringify(window.relativeTo)}, not "geoid" or "ellipsoid"`,
+  };
+}
+
+/**
+ * The verdict of a lateral dive-gate path: each lateral step's gate against
+ * the allow / refuse the rig registered for it (`diveGatePathExpected`,
+ * carried as `diveGate.expectedPath`). The id is the page's, suffixed
+ * `:dive-gate-path`.
+ *
+ * A page with no registered path has no verdict (null). It passes only when
+ * every step's gate equals its expectation. It is NOT RUN, which fails the
+ * run, when the outcome cannot be read, the registered path does not match
+ * the steps, a step's gate was not read, a step's dive depth moved during its
+ * idle settle (`zoom-inertia`), or a step's terrain height is
+ * outside its `globeHeightWindow` (a window relative to the geoid needs
+ * `geoidMeters`).
+ *
+ * @param {string} id The page's id.
+ * @param {{diveGate?: object}} record A page record.
+ * @param {{geoidMeters?: (number|null)}} [options] The geoid undulation at
+ *   the placement, in metres, when it was read.
+ * @returns {object|null}
+ */
+export function diveGatePathVerdict(id, record, { geoidMeters = null } = {}) {
+  const dive = record?.diveGate;
+  const expectedPath = dive?.expectedPath ?? null;
+  if (!dive || expectedPath === null) {
+    return null;
+  }
+  const verdictId = `${id}:dive-gate-path`;
+  const notRun = (reason, rows = null) => ({
+    id: verdictId,
+    pass: false,
+    notRun: true,
+    expected: expectedPath,
+    observed: null,
+    steps: rows,
+    reason,
+  });
+  const outcome = dive.outcome;
+  if (outcome?.readable !== true) {
+    return notRun(
+      `${outcome?.reason ?? "no-outcome"}: ${outcome?.detail ?? "the dive was not read"}`,
+    );
+  }
+  const lateral = outcome.receipt.lateral;
+  if (!Array.isArray(lateral) || lateral.length === 0) {
+    return notRun("lateral-missing: the receipt lists no lateral step");
+  }
+  if (
+    !Array.isArray(expectedPath) ||
+    expectedPath.length !== lateral.length ||
+    expectedPath.some((gate) => !DIVE_GATE_EXPECTATIONS.includes(gate))
+  ) {
+    return notRun(
+      `expected-path-malformed: the rig registered ${JSON.stringify(expectedPath)} for ${lateral.length} lateral steps; it needs one allow or refuse each`,
+    );
+  }
+  const windows = dive.step?.lateral?.steps ?? [];
+  const unread = [];
+  const rows = lateral.map((entry, index) => {
+    const label = entry.label ?? `step ${index}`;
+    const expected = expectedPath[index];
+    const window = windows[index]?.globeHeightWindow ?? null;
+    const row = {
+      label,
+      expected,
+      observed: entry.gate,
+      globeHeight: entry.globeHeight,
+      isDiveActive: entry.isDiveActive,
+      globeHeightWindow: window,
+      pass: entry.gate === expected,
+    };
+    if (entry.gate !== "allow" && entry.gate !== "refuse") {
+      unread.push(`step "${label}": the gate was not read`);
+    } else if (
+      Number.isFinite(entry.diveDepthAtPlacement) &&
+      Number.isFinite(entry.diveDepthBefore) &&
+      entry.diveDepthBefore !== entry.diveDepthAtPlacement
+    ) {
+      // No wheel is given during a step's settle, so a depth that moved there
+      // came from the zoom inertia (or another camera input): the gate was
+      // read at a depth the path did not set.
+      unread.push(
+        `zoom-inertia: step "${label}": the dive depth moved from ${entry.diveDepthAtPlacement} m to ${entry.diveDepthBefore} m during the idle settle (placed ${entry.msSinceLastWheel ?? "an unknown number of"} ms after the last wheel notch), so the gate was read at a depth the path did not set`,
+      );
+    } else if (window !== null) {
+      const resolved = resolveGlobeHeightWindow(window, geoidMeters);
+      if (!resolved.ok) {
+        unread.push(`step "${label}": ${resolved.reason}`);
+      } else if (
+        !Number.isFinite(entry.globeHeight) ||
+        entry.globeHeight < resolved.min ||
+        entry.globeHeight > resolved.max
+      ) {
+        unread.push(
+          `globe-height-off-window: step "${label}" globeHeight ${entry.globeHeight} m is outside [${resolved.min}, ${resolved.max}] m; a rig finding (a mislocated point), not the controller's`,
+        );
+      }
+    }
+    return row;
+  });
+  if (unread.length > 0) {
+    return notRun(unread.join("; "), rows);
+  }
+  return {
+    id: verdictId,
+    pass: rows.every((row) => row.pass),
+    expected: expectedPath,
+    observed: rows.map((row) => row.observed),
+    steps: rows,
   };
 }

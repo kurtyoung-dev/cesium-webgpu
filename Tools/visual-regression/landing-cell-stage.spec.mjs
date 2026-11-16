@@ -1,6 +1,6 @@
 // landing-cell-stage.spec.mjs - lane KT round 2 (Nurn). Pure Node: no browser, no GPU.
 //
-// @purpose Exercises landing-cell-stage.mjs in Node against real rigs and synthetic payloads, asserting payload construction, dial vocabulary and partition, the globeMaterial dial and the cloudsEnabled derivation; the dial-application, ocean, kernel and mode groups live in the sibling parts.
+// @purpose Exercises landing-cell-stage.mjs in Node against real rigs and synthetic payloads, asserting payload construction, dial vocabulary and partition, the globeMaterial dial and the cloudsEnabled derivation, the stage answer's gpuAdapter (with its isFallbackAdapter flag) and contextCreation, the debugShowGBufferNormals scene dial, the renderer-mismatch refusal and the stage's re-exports of what moved to lib/landing-stage-contract.mjs (S12, with inertness mutants of the adapter read, the fallback flag, the overlay dial and the re-export); the dial-application, ocean, kernel and mode groups live in the sibling parts.
 // @status ACTIVE
 //
 // Written from BEHAVIOUR_CELOS.md covering behaviours S1, S2, S3, S4, and S5.
@@ -20,16 +20,24 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { importMutated } from "./lib/import-mutated.mjs";
+import * as contract from "./lib/landing-stage-contract.mjs";
+import * as stageModule from "./lib/landing-cell-stage.mjs";
 import {
   landingStagePayload,
+  refuseRendererMismatch,
   stageLandingCellInPage,
 } from "./lib/landing-cell-stage.mjs";
 import { ProbeRefusal } from "./lib/probe-refusal.mjs";
 import { loadRigs, rigById } from "./lib/rig-registry.mjs";
 import { LANDING_CELLS } from "./probe-landing-cells.mjs";
+import { WATER_SCENE_DIALS } from "./lib/water-scene-dials.mjs";
+import { isSyntheticTerrainSpec } from "./lib/synthetic-terrain-provider.mjs";
 import {
   FAKE_CESIUM_MODULE_SOURCE,
   FAKE_CESIUM_URL,
+  STAGE_MODULE,
   createFakeViewer,
 } from "./fixtures/landing-cell-stage-support.mjs";
 
@@ -62,7 +70,7 @@ test("S1: landingStagePayload returns JSON-round-trippable payload for every LAN
   }
 });
 
-test("S1: every rig dial lands in exactly one of scene, globe, water, volumetric, stepDials, cloudsEnabled (or its spelling enableVolumetric) or fog", async () => {
+test("S1: every rig dial lands in exactly one of scene, globe, water, volumetric, stepDials, cloudsEnabled (or its spelling enableVolumetric), fog, the water and scene dials or the synthetic terrain", async () => {
   const rigs = await loadRigs();
   const testedRigIds = new Set();
   for (const cell of Object.values(LANDING_CELLS)) {
@@ -83,6 +91,17 @@ test("S1: every rig dial lands in exactly one of scene, globe, water, volumetric
         (dialKey === "cloudsEnabled" || dialKey === "enableVolumetric") &&
         payload.cloudsEnabled !== null;
       const inFog = dialKey in (payload.fog ?? {});
+      // The extensions of lib/landing-stage-extensions.mjs: the water and
+      // scene dials (payload.waterScene) and an object-valued synthetic
+      // terrain (payload.syntheticTerrain).
+      const inWaterScene =
+        WATER_SCENE_DIALS.includes(dialKey) &&
+        dialKey in (payload.waterScene ?? {});
+      const inSyntheticTerrain =
+        dialKey === "terrain" &&
+        isSyntheticTerrainSpec(rig.dials.terrain) &&
+        payload.syntheticTerrain !== null &&
+        payload.syntheticTerrain !== undefined;
       const categoryCount =
         Number(inScene) +
         Number(inGlobe) +
@@ -90,7 +109,9 @@ test("S1: every rig dial lands in exactly one of scene, globe, water, volumetric
         Number(inVolumetric) +
         Number(inStepDials) +
         Number(inCloudsEnabled) +
-        Number(inFog);
+        Number(inFog) +
+        Number(inWaterScene) +
+        Number(inSyntheticTerrain);
       assert.equal(
         categoryCount,
         1,
@@ -392,4 +413,390 @@ test("S3: explicit cloudsEnabled boolean overrides presence of cloud* dials", ()
   assert.equal(pOverride.cloudsEnabled, false);
   assert.equal(pOverride.needsCloudHarness, true);
   assert.equal(pOverride.volumetric.cloudCoverage, 0.6);
+});
+
+// -----------------------------------------------------------------------------
+// S12 (water-kit round 3, Coldfells): the adapter, the context's creation and
+// the G-buffer normal overlay dial.
+// -----------------------------------------------------------------------------
+
+const ADAPTER_INFO = Object.freeze({
+  vendor: "nvidia",
+  architecture: "ada",
+  device: "ad104",
+  description: "NVIDIA GeForce RTX 4070",
+});
+
+async function stageOn(viewer, dials = {}) {
+  globalThis.viewer = viewer;
+  return stageLandingCellInPage({
+    ...landingStagePayload({
+      id: "adapter-rig",
+      camera: null,
+      clock: null,
+      dials,
+    }),
+    moduleUrl: FAKE_CESIUM_URL,
+  });
+}
+
+// D1: the stage's answer carries the adapter the context was created on.
+async function assertAdapterRead(stage = stageOn) {
+  const viewer = createFakeViewer();
+  viewer.scene.context.adapter = { info: ADAPTER_INFO };
+  const staged = await stage(viewer);
+  assert.deepEqual(staged.gpuAdapter, {
+    available: true,
+    ...ADAPTER_INFO,
+    isFallbackAdapter: null,
+  });
+  // Fields the adapter does not expose read empty, never invented.
+  const partial = createFakeViewer();
+  partial.scene.context.adapter = { info: { vendor: "amd" } };
+  assert.deepEqual((await stage(partial)).gpuAdapter, {
+    available: true,
+    vendor: "amd",
+    architecture: "",
+    device: "",
+    description: "",
+    isFallbackAdapter: null,
+  });
+}
+
+test("D1: the stage answer carries gpuAdapter from the context's adapter info", async () => {
+  await assertAdapterRead();
+});
+
+test("D1: a WebGPU context without an adapter or without adapter info reads {available: false, reason}; a WebGL context reads reason webgl; a throwing getter never throws", async () => {
+  const none = createFakeViewer();
+  const noAdapter = (await stageOn(none)).gpuAdapter;
+  assert.equal(noAdapter.available, false);
+  assert.match(noAdapter.reason, /no adapter info/);
+  const noInfo = createFakeViewer();
+  noInfo.scene.context.adapter = {};
+  assert.equal((await stageOn(noInfo)).gpuAdapter.available, false);
+  const webgl = createFakeViewer();
+  webgl.scene.context = {
+    rendererType: "webgl",
+    isWebGPU: false,
+    adapter: { info: ADAPTER_INFO },
+  };
+  assert.deepEqual((await stageOn(webgl)).gpuAdapter, {
+    available: false,
+    reason: "webgl",
+  });
+  const throwing = createFakeViewer();
+  Object.defineProperty(throwing.scene.context, "adapter", {
+    get() {
+      throw new Error("adapter lost");
+    },
+  });
+  assert.equal((await stageOn(throwing)).gpuAdapter.available, false);
+});
+
+test("D1: the stage answer carries the scene's record of how the context was created, or null", async () => {
+  const bare = createFakeViewer();
+  assert.equal((await stageOn(bare)).contextCreation, null);
+  const fellBack = createFakeViewer();
+  fellBack.scene.contextCreationDiagnostics = {
+    requestedRenderer: "webgpu",
+    resolvedRenderer: "webgl",
+    selectionReason: "explicit",
+    attempts: [
+      {
+        renderer: "webgpu",
+        status: "failed",
+        stage: "requestDevice",
+        message: "lost",
+      },
+      { renderer: "webgl", status: "succeeded" },
+    ],
+    fallback: {
+      fromRenderer: "webgpu",
+      stage: "requestDevice",
+      message: "lost",
+    },
+  };
+  const creation = (await stageOn(fellBack)).contextCreation;
+  assert.equal(creation.resolvedRenderer, "webgl");
+  assert.equal(creation.fallback.stage, "requestDevice");
+  assert.equal(creation.attempts.length, 2);
+  assert.equal(creation.attempts[1].stage, null);
+});
+
+// R-3: the adapter read carries the adapter's own fallback flag.
+async function assertFallbackFlagRead(stage = stageOn) {
+  const flagOf = async (adapter) => {
+    const viewer = createFakeViewer();
+    viewer.scene.context.adapter = adapter;
+    return (await stage(viewer)).gpuAdapter.isFallbackAdapter;
+  };
+  // A fallback adapter and a hardware one, by the adapter's info (current builds).
+  assert.equal(
+    await flagOf({ info: { ...ADAPTER_INFO, isFallbackAdapter: true } }),
+    true,
+  );
+  assert.equal(
+    await flagOf({ info: { ...ADAPTER_INFO, isFallbackAdapter: false } }),
+    false,
+  );
+  // The same by the adapter itself (older builds).
+  assert.equal(
+    await flagOf({ info: ADAPTER_INFO, isFallbackAdapter: true }),
+    true,
+  );
+  assert.equal(
+    await flagOf({ info: ADAPTER_INFO, isFallbackAdapter: false }),
+    false,
+  );
+  // The info's flag wins where both are there.
+  assert.equal(
+    await flagOf({
+      info: { ...ADAPTER_INFO, isFallbackAdapter: false },
+      isFallbackAdapter: true,
+    }),
+    false,
+  );
+  // Neither, or not a boolean: null. It is never guessed from the name.
+  assert.equal(await flagOf({ info: ADAPTER_INFO }), null);
+  assert.equal(
+    await flagOf({
+      info: {
+        ...ADAPTER_INFO,
+        description: "Google SwiftShader",
+        isFallbackAdapter: "yes",
+      },
+    }),
+    null,
+  );
+}
+
+test("R-3: gpuAdapter carries isFallbackAdapter for a fallback adapter and for one that is not, null where the adapter does not say", async () => {
+  await assertFallbackFlagRead();
+  // A page with no adapter info has no flag to read.
+  const noInfo = createFakeViewer();
+  noInfo.scene.context.adapter = { isFallbackAdapter: true };
+  const read = (await stageOn(noInfo)).gpuAdapter;
+  assert.equal(read.available, false);
+  assert.equal(Object.hasOwn(read, "isFallbackAdapter"), false);
+});
+
+for (const [label, anchor] of [
+  ["the info's flag", 'typeof info.isFallbackAdapter === "boolean"'],
+  [
+    "the adapter's flag",
+    'typeof context.adapter.isFallbackAdapter === "boolean"',
+  ],
+]) {
+  test(`inertness mutant R3: ${label} made unreachable reads null, so R-3 goes red`, async () => {
+    const mutated = await importMutated(STAGE_MODULE, [
+      [anchor, `false && ${anchor}`],
+    ]);
+    const stageMutated = (viewer) => {
+      globalThis.viewer = viewer;
+      return mutated.stageLandingCellInPage({
+        ...landingStagePayload({
+          id: "adapter-rig",
+          camera: null,
+          clock: null,
+          dials: {},
+        }),
+        moduleUrl: FAKE_CESIUM_URL,
+      });
+    };
+    await assertFallbackFlagRead();
+    await assert.rejects(
+      () => assertFallbackFlagRead(stageMutated),
+      (error) => error instanceof assert.AssertionError,
+    );
+  });
+}
+
+// What moved to lib/landing-stage-contract.mjs stays importable from the stage.
+const CONTRACT_NAMES = [
+  "LANDING_GLOBE_DIALS",
+  "LANDING_GLOBE_MATERIAL_VALUES",
+  "LANDING_IFFT_KERNEL_VALUES",
+  "LANDING_IMAGERY_VALUES",
+  "LANDING_SCENE_DIALS",
+  "LANDING_SCENE_MODE_VALUES",
+  "LANDING_STEP_DIALS",
+  "LANDING_TERRAIN_VALUES",
+  "LANDING_WATER_DIALS",
+  "PIPELINE_WAIT_DEFAULTS",
+  "WATER_SIMULATION_EPOCH_RE",
+  "refuseRendererMismatch",
+];
+
+function assertStageReexports(stage) {
+  for (const name of CONTRACT_NAMES) {
+    assert.equal(stage[name], contract[name], `${name} is the contract's own`);
+  }
+}
+
+test("the stage re-exports every name of lib/landing-stage-contract.mjs, the same value, and the contract carries exactly those", () => {
+  assert.deepEqual(Object.keys(contract).sort(), [...CONTRACT_NAMES].sort());
+  assertStageReexports(stageModule);
+  assert.ok(contract.LANDING_SCENE_DIALS.includes("debugShowGBufferNormals"));
+});
+
+test("inertness mutant: the stage's star re-export removed leaves callers without the moved names, so the re-export case goes red", async () => {
+  const mutated = await importMutated(STAGE_MODULE, [
+    // (the loader has already turned the specifier into a file URL)
+    ["export * from ", "export {} from "],
+  ]);
+  assertStageReexports(stageModule);
+  assert.throws(
+    () => assertStageReexports(mutated),
+    (error) => error instanceof assert.AssertionError,
+  );
+});
+
+// D1: debugShowGBufferNormals is a scene dial, applied and read back.
+async function assertOverlayDialApplies(stage = stageOn) {
+  const viewer = createFakeViewer();
+  viewer.scene.debugShowGBufferNormals = false;
+  const payload = landingStagePayload({
+    id: "overlay-rig",
+    camera: null,
+    clock: null,
+    dials: { debugShowGBufferNormals: true },
+  });
+  assert.equal(payload.scene.debugShowGBufferNormals, true);
+  const staged = await stage(viewer, { debugShowGBufferNormals: true });
+  assert.equal(viewer.scene.debugShowGBufferNormals, true);
+  assert.deepEqual(staged.dials.debugShowGBufferNormals, {
+    requested: true,
+    observed: true,
+    applied: true,
+  });
+  assert.deepEqual(staged.notApplied, []);
+}
+
+test("D1: debugShowGBufferNormals is a scene dial, set on the scene and read back; a scene without the property reads applied: false with a reason", async () => {
+  await assertOverlayDialApplies();
+  const bare = createFakeViewer();
+  const staged = await stageOn(bare, { debugShowGBufferNormals: true });
+  assert.equal(staged.dials.debugShowGBufferNormals.applied, false);
+  assert.match(staged.dials.debugShowGBufferNormals.reason, /not a property/);
+  assert.deepEqual(staged.notApplied, ["debugShowGBufferNormals"]);
+});
+
+// The refusal lives in lib/landing-stage-contract.mjs; the stage re-exports it.
+function assertRendererRefusal(refuse = refuseRendererMismatch) {
+  const staged = {
+    rendererType: "webgl",
+    gpuAdapter: { available: false, reason: "webgl" },
+    contextCreation: {
+      fallback: {
+        fromRenderer: "webgpu",
+        stage: "requestAdapter",
+        message: "x",
+      },
+    },
+  };
+  assert.doesNotThrow(() =>
+    refuse({
+      label: "p",
+      staged: { rendererType: "webgpu" },
+    }),
+  );
+  assert.doesNotThrow(() =>
+    refuse({
+      label: "p",
+      requested: "webgl",
+      staged: { rendererType: "webgl" },
+    }),
+  );
+  assert.throws(
+    () =>
+      refuse({
+        label: "cell-1",
+        staged,
+        armed: { armed: 0 },
+        pageErrors: ["boom"],
+      }),
+    (error) =>
+      error instanceof ProbeRefusal &&
+      error.reason === "renderer-mismatch" &&
+      error.details.requested === "webgpu" &&
+      error.details.observed === "webgl" &&
+      error.details.gpuAdapter.reason === "webgl" &&
+      error.details.contextCreation.fallback.stage === "requestAdapter" &&
+      error.details.armed.armed === 0 &&
+      error.details.pageErrors[0] === "boom",
+  );
+}
+
+test("D1: refuseRendererMismatch passes the asked-for renderer and refuses any other, carrying the page's account of the fallback", () => {
+  assertRendererRefusal();
+});
+
+test("inertness mutant: the renderer refusal made unreachable passes every page, so D1's refusal case goes red", async () => {
+  const mutated = await importMutated(
+    fileURLToPath(new URL("./lib/landing-stage-contract.mjs", import.meta.url)),
+    [
+      [
+        "  if (observed === requested) {",
+        "  if (true || observed === requested) {",
+      ],
+    ],
+  );
+  assertRendererRefusal();
+  assert.throws(
+    () => assertRendererRefusal(mutated.refuseRendererMismatch),
+    (error) => error instanceof assert.AssertionError,
+  );
+});
+
+test("inertness mutant MD: the adapter read made unreachable reads no adapter, so D1 goes red", async () => {
+  const mutated = await importMutated(STAGE_MODULE, [
+    [
+      "      info = (context && context.adapter && context.adapter.info) || null;",
+      "      info = (false && context && context.adapter && context.adapter.info) || null;",
+    ],
+  ]);
+  const stageMutated = (viewer, dials = {}) => {
+    globalThis.viewer = viewer;
+    return mutated.stageLandingCellInPage({
+      ...landingStagePayload({
+        id: "adapter-rig",
+        camera: null,
+        clock: null,
+        dials,
+      }),
+      moduleUrl: FAKE_CESIUM_URL,
+    });
+  };
+  await assertAdapterRead();
+  await assert.rejects(
+    () => assertAdapterRead(stageMutated),
+    (error) => error instanceof assert.AssertionError,
+  );
+});
+
+test("inertness mutant: the overlay dial branch made unreachable leaves the dial unapplied, so D1 goes red", async () => {
+  const mutated = await importMutated(STAGE_MODULE, [
+    [
+      '    } else if (key === "debugShowGBufferNormals") {',
+      '    } else if (false && key === "debugShowGBufferNormals") {',
+    ],
+  ]);
+  const stageMutated = (viewer, dials = {}) => {
+    globalThis.viewer = viewer;
+    return mutated.stageLandingCellInPage({
+      ...landingStagePayload({
+        id: "overlay-rig",
+        camera: null,
+        clock: null,
+        dials,
+      }),
+      moduleUrl: FAKE_CESIUM_URL,
+    });
+  };
+  await assertOverlayDialApplies();
+  await assert.rejects(
+    () => assertOverlayDialApplies(stageMutated),
+    (error) => error instanceof assert.AssertionError,
+  );
 });

@@ -2,7 +2,7 @@
  * PF-4, GPU memory residency from the in-page device census, and its base-
  * against-tip reading: no more than the declared allocation, and no growth
  * across a steady-state window.
- * @purpose PF-4 for the R-2026-10-22-3 performance leg: reduces lib/gpu-device-census.mjs snapshots to live texture and buffer bytes, measures growth between the snapshots that open and close a settled window, and reads base vs tip (tip live bytes <= base + max(the unit's declared allocation, the provisional same-build floor RESIDENCY_PROVISIONAL_FLOOR, 40 000 B, flagged on the record and on the verdict, until a calibration leg measures it); every tip window's growth no larger than the largest base growth plus the base arm's growth spread, base growths clamped at 0 first, so one leaking repeat fails; a window with no census read makes the verdict unmeasured, never dropped).
+ * @purpose PF-4 for the R-2026-10-22-3 performance leg: reduces lib/gpu-device-census.mjs snapshots to live texture and buffer bytes, measures growth between the snapshots that open and close a settled window, and reads base vs tip (tip live bytes <= base + max(the unit's declared allocation, the provisional same-build floor RESIDENCY_PROVISIONAL_FLOOR, 40 000 B, flagged on the record and on the verdict, until a calibration leg measures it); every tip window's growth no larger than the largest base growth plus the base arm's growth spread, base growths clamped at 0 first, so one leaking repeat fails; a window with no census read makes the verdict unmeasured, never dropped); a cell that names a registered allocation in the cell table (E-FFT-ifft with the FFT ocean on: FFT_OCEAN_RESIDENCY_ALLOCATION, 15,204,336 B + 2 x width x height x 4 B + 1,936 B, 22,579,072 B at 1280 x 720, and that cell's own 86,660 B floor, as the maintainer's ruling of 2026-11-14 registered them) is within when tip <= base + the formula at its frame + its floor, unmeasured when the frame's size is unknown or differs between the arms.
  * @status ACTIVE
  *
  * WHAT THE BYTES ARE. The census estimates each texture from its descriptor
@@ -19,6 +19,15 @@
  * median, across same-build repeats, of the live bytes at the END of the
  * window; within when tip <= base + allocation. PF-4's arithmetic is additive,
  * not relative, so the repeat-spread band of PF-1/PF-2 does not apply.
+ *
+ * A CELL'S REGISTERED ALLOCATION. A cell whose feature's own resources are
+ * known registers them in the cell table (`residencyAllocation`): a formula of
+ * the frame's size and the cell's own measured floor
+ * ({@link FFT_OCEAN_RESIDENCY_ALLOCATION}, E-FFT-ifft's, as the maintainer's
+ * ruling of 2026-11-14 registered it). That cell is within when tip <= base +
+ * the formula at its frame + its floor, so it measures growth beyond its
+ * feature's cost; the wave's declared allocation and the provisional floor
+ * below are recorded and not read. Every other cell reads the rules below.
  *
  * THE PROVISIONAL FLOOR. The allocation actually used is max(declared,
  * RESIDENCY_ALLOWANCE_FLOOR_BYTES). The same build served twice moved its
@@ -75,6 +84,72 @@ export const RESIDENCY_PROVISIONAL_FLOOR = Object.freeze({
   source:
     "KIT6 phase-2 item-6 E-W-ground-hdr|webgpu base-pair spread of 37,140 B (346,667,833 vs 346,630,693 live bytes, 119 vs 113 live buffers), two repeats, one arm",
 });
+
+/**
+ * The PF-4 allocation the FFT ocean page (`E-FFT-ifft`, the ocean on) is
+ * judged against, and that cell's own floor, as the maintainer's ruling of
+ * 2026-11-14 on the water kit registered them. The allocation is the FFT
+ * ocean's own resources, measured by label in the device census at 1280 x 720
+ * with a 4-byte scene colour: 15,204,336 B of fixed-size three-cascade FFT
+ * fields (noise, h0, four field textures, the displacement and slope-variance
+ * mip chains, the foam ping-pong), two viewport-sized refraction textures (the
+ * globe-depth snapshot and the refraction capture, width x height x 4 B each)
+ * and 1,936 B of buffers: 22,579,072 B there. A frame of another size reads
+ * the formula at its own width and height, never the 1280 x 720 figure. The
+ * floor is that cell's measured same-build spread (terrain buffers between two
+ * invocations of one build), 86,660 B, and no larger: the cell is within when
+ * the tip holds at most allocation + floor more than the base. Only a cell
+ * that names this registration in the cell table reads it; every other cell
+ * keeps the declared allocation and {@link RESIDENCY_PROVISIONAL_FLOOR}.
+ */
+export const FFT_OCEAN_RESIDENCY_ALLOCATION = Object.freeze({
+  id: "fft-ocean",
+  fixedBytes: 15204336,
+  viewportTextures: 2,
+  bytesPerPixel: 4,
+  bufferBytes: 1936,
+  floorBytes: 86660,
+  formula: "15,204,336 B + 2 x width x height x 4 B + 1,936 B",
+  measuredAt: Object.freeze({
+    width: 1280,
+    height: 720,
+    allocationBytes: 22579072,
+  }),
+  source:
+    "the FFT ocean's own resources by census label on the water batch's engine, E-FFT-ifft at 1280 x 720 with a 4-byte scene colour (15,204,336 B fixed FFT fields, 2 x 1280 x 720 x 4 B refraction snapshot and capture, 1,936 B buffers); none of it is allocated with the ocean off (E-FFT-ifft-off)",
+  floorSource:
+    "E-FFT-ifft's largest same-build spread of live bytes between two invocations of one build, 86,660 B (terrain vertex and index buffers)",
+  ruling:
+    "the maintainer's ruling of 2026-11-14 on the water kit: register the FFT ocean's allocation with its formula and set this cell's floor to its measured same-build spread, 86,660 B, no larger",
+});
+
+/**
+ * A registered allocation's bytes at a frame: the formula's value at that
+ * width and height. Pure.
+ *
+ * @param {{fixedBytes: number, viewportTextures: number,
+ *   bytesPerPixel: number, bufferBytes: number}} registration
+ * @param {{width: number, height: number}} frame
+ * @returns {number}
+ */
+export function registeredAllocationBytes(registration, frame) {
+  return (
+    registration.fixedBytes +
+    registration.viewportTextures *
+      frame.width *
+      frame.height *
+      registration.bytesPerPixel +
+    registration.bufferBytes
+  );
+}
+
+/** A frame's `{width, height}` when both are positive whole numbers, else null. */
+function frameSize(frame) {
+  const whole = (value) => Number.isInteger(value) && value > 0;
+  return whole(frame?.width) && whole(frame?.height)
+    ? { width: frame.width, height: frame.height }
+    : null;
+}
 
 const isFiniteNumber = (value) =>
   typeof value === "number" && Number.isFinite(value);
@@ -148,6 +223,83 @@ export function residencyGrowth(start, end) {
 }
 
 /**
+ * liveBytes against a cell's registered allocation (see
+ * {@link FFT_OCEAN_RESIDENCY_ALLOCATION}): within when tip <= base + the
+ * formula's value at the frame + the registration's floor. Writes the verdict,
+ * the limit, the allowance used and the `registeredAllocation` record (the
+ * formula, the frame, the allocation there, the floor, the allowance and the
+ * residual beyond the allocation) onto `residency`. A frame whose size is
+ * unknown, or arms whose frames differ in size, leave the verdict `unmeasured`
+ * with the sizes named: the formula is read only at the frame it is judging.
+ *
+ * @param {object} residency The liveBytes record, its base and tip set.
+ * @param {object} registration The cell's registered allocation.
+ * @param {{base?: object|null, tip?: object|null}|null} frames
+ * @param {{allocationBytes: number}} resolved The wave's resolved bands.
+ */
+function judgeCellAllocation(residency, registration, frames, resolved) {
+  const tipFrame = frameSize(frames?.tip);
+  const baseFrame = frameSize(frames?.base);
+  const record = {
+    id: registration.id,
+    formula: registration.formula,
+    measuredAt: registration.measuredAt,
+    frame: tipFrame,
+    allocationBytes: null,
+    floorBytes: registration.floorBytes,
+    allowanceBytes: null,
+    residualBytes: null,
+    declaredAllocationBytes: resolved.allocationBytes,
+    source: registration.source,
+    floorSource: registration.floorSource,
+    ruling: registration.ruling,
+  };
+  residency.registeredAllocation = record;
+  // The general provisional floor stands in for a spread no one measured on
+  // the cell; this cell's floor was measured, so the general one is not read.
+  residency.provisionalFloor = {
+    flag: RESIDENCY_PROVISIONAL_FLOOR.flag,
+    floorBytes: RESIDENCY_PROVISIONAL_FLOOR.floorBytes,
+    source: RESIDENCY_PROVISIONAL_FLOOR.source,
+    registeredAllocationBytes: resolved.allocationBytes,
+    applied: false,
+    notApplicable: `the cell registers its own allocation and floor (${registration.id})`,
+  };
+  const size = (frame) => `${frame.width} x ${frame.height}`;
+  if (tipFrame === null) {
+    residency.reasons.push(
+      `NOT RUN: the frame's size is unknown, and the registered allocation (${registration.formula}) is read only at the frame it judges`,
+    );
+    return;
+  }
+  if (
+    baseFrame !== null &&
+    (baseFrame.width !== tipFrame.width || baseFrame.height !== tipFrame.height)
+  ) {
+    residency.reasons.push(
+      `NOT RUN: the arms' frames differ in size (base ${size(baseFrame)}, tip ${size(tipFrame)}), so the registered allocation (${registration.formula}) has no one frame to be read at`,
+    );
+    return;
+  }
+  const allocation = registeredAllocationBytes(registration, tipFrame);
+  const allowance = allocation + registration.floorBytes;
+  record.allocationBytes = allocation;
+  record.allowanceBytes = allowance;
+  record.residualBytes = residency.tip - residency.base - allocation;
+  residency.allocationBytes = allowance;
+  residency.limit = residency.base + allowance;
+  residency.verdict =
+    residency.tip <= residency.limit
+      ? PERF_VERDICTS.WITHIN
+      : PERF_VERDICTS.OVER;
+  if (residency.verdict === PERF_VERDICTS.OVER) {
+    residency.reasons.push(
+      `tip ${residency.tip} B exceeds base ${residency.base} B + the registered allocation ${allocation} B at ${size(tipFrame)} (${registration.formula}) + the registered floor ${registration.floorBytes} B: ${record.residualBytes} B beyond the allocation`,
+    );
+  }
+}
+
+/**
  * PF-4, base arm against tip arm.
  *
  * @param {object} input
@@ -157,13 +309,29 @@ export function residencyGrowth(start, end) {
  *   repeat.
  * @param {object} [input.bands] Pre-registered band overrides; PF-4 reads
  *   `allocationBytes`.
+ * @param {object|null} [input.cellAllocation] The allocation the cell
+ *   registers ({@link FFT_OCEAN_RESIDENCY_ALLOCATION}'s shape), or null. With
+ *   one, liveBytes is within when the tip holds at most the formula's value at
+ *   the frame plus the registration's floor more than the base; neither the
+ *   wave's declared allocation nor the provisional floor is read (both are
+ *   recorded). A frame whose size is unknown, or arms whose frames differ in
+ *   size, read `unmeasured` naming the sizes: the formula is never read at a
+ *   frame it was not given.
+ * @param {{base?: object|null, tip?: object|null}|null} [input.frames] The
+ *   arms' frame sizes (`{width, height}`), read only with a cell allocation.
  * @returns {{metric: "PF-4", verdict: string, residency: object,
  *   growth: object, runs: {base: object[], tip: object[]},
  *   provisionalFloor?: {flag: string, floorBytes: number,
  *   registeredAllocationBytes: number, decided: boolean}}} The mark is present
  *   only when the provisional floor was the larger allowance.
  */
-export function residencyVerdict({ baseRuns, tipRuns, bands }) {
+export function residencyVerdict({
+  baseRuns,
+  tipRuns,
+  bands,
+  cellAllocation = null,
+  frames = null,
+}) {
   const resolved = resolveBands(bands);
   const windows = (runs) =>
     (Array.isArray(runs) ? runs : []).map((run) =>
@@ -207,6 +375,8 @@ export function residencyVerdict({ baseRuns, tipRuns, bands }) {
     residency.reasons.push(
       "no installed census at the end of a window on one of the arms",
     );
+  } else if (cellAllocation !== null) {
+    judgeCellAllocation(residency, cellAllocation, frames, resolved);
   } else {
     const registered = resolved.allocationBytes;
     // The floor stands in for a spread the census measured, so it applies

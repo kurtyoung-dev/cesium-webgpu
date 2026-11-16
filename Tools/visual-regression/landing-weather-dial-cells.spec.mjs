@@ -285,8 +285,15 @@ function withRealStage(seen, makeVolumetric = () => new CloudVolumetrics()) {
         ...context,
         async newPage() {
           const page = await context.newPage();
+          // The renderer the page asked for rides on its URL; the fake
+          // context reports it, as a real page's context does.
+          let url = "";
           return {
             ...page,
+            async goto(next, ...rest) {
+              url = String(next);
+              return page.goto(next, ...rest);
+            },
             async evaluate(fn, arg) {
               if (fn.name === "pageReadSunState") {
                 return SUN_STATE;
@@ -296,7 +303,12 @@ function withRealStage(seen, makeVolumetric = () => new CloudVolumetrics()) {
               }
               const volumetric = makeVolumetric();
               seen.push({ payload: arg, volumetric });
-              return withRealHarness(cloudViewer(volumetric), () =>
+              const viewer = cloudViewer(volumetric);
+              const renderer =
+                new URL(url).searchParams.get("renderer") ?? "webgpu";
+              viewer.scene.context.rendererType = renderer;
+              viewer.scene.context.isWebGPU = renderer === "webgpu";
+              return withRealHarness(viewer, () =>
                 fn({ ...arg, moduleUrl: FAKE_CESIUM_URL }),
               );
             },

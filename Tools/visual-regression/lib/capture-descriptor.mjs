@@ -5,7 +5,9 @@
 //
 // WHY A PIECE. The descriptor and its refusals moved out of `capture.mjs` when
 // that module passed 1,000 lines (DX-KIT-CAPTURE-SEAM-OVER-SIZE).
-// `capture.mjs` re-exports every name, so importers are unchanged.
+// `capture.mjs` re-exports every name, so importers are unchanged. The one thing
+// the descriptor reads from outside its inputs is `CESIUM_EDGE_SLOT_LOCK` (the
+// Edge-slot lock's location, `options.env` to inject it); it does no I/O.
 
 import path from "node:path";
 
@@ -17,6 +19,7 @@ import {
   RESOURCE_CLOSE_DEADLINE_MS,
   RUN_SETTLEMENT_MARGIN_MS,
 } from "./probe-lifecycle-run.mjs";
+import { resolveEdgeSlotLockPath } from "./probe-edge-slot.mjs";
 import {
   ProbeRefusal,
   acceptedDecision,
@@ -102,6 +105,8 @@ function cellUrlFor(rig, page, renderer, origin) {
  * @param {number} [options.tolerance] Per-channel diff tolerance.
  * @param {string[]} [options.launchArgs] Edge flags instead of the runtime default.
  * @param {Function} [options.cellWork] The per-cell body; the injection seam.
+ * @param {string} [options.edgeSlotLockPath] Where the Edge-slot lock lives, instead of under `repositoryRoot`; the `CESIUM_EDGE_SLOT_LOCK` environment variable does the same when this is not set.
+ * @param {Record<string, string|undefined>} [options.env] The environment that variable is read from; defaults to `process.env`.
  * @returns {object} The frozen plan.
  */
 export function buildCaptureDescriptor(rig, origins, options = {}) {
@@ -297,13 +302,14 @@ export function buildCaptureDescriptor(rig, origins, options = {}) {
     slotOwner:
       options.slotOwner ??
       `capture:${options.captureId ?? path.posix.basename(captureRoot)}`,
-    edgeSlotLockPath: path.join(
+    // Where the lock lives: `options.edgeSlotLockPath`, then the environment
+    // (`CESIUM_EDGE_SLOT_LOCK`), then `Tools/visual-regression/output/` under
+    // the repository root, exactly as before.
+    edgeSlotLockPath: resolveEdgeSlotLockPath({
+      option: options.edgeSlotLockPath,
+      env: options.env ?? process.env,
       repositoryRoot,
-      "Tools",
-      "visual-regression",
-      "output",
-      ".edge-slot.lock",
-    ),
+    }).lockPath,
     manifestName: "capture-manifest.json",
     receiptPath: options.receiptPath ?? "capture-report.json",
   };

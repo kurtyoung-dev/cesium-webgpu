@@ -33,6 +33,54 @@ import { ProbeRefusal } from "./probe-refusal.mjs";
 export const DEFAULT_EDGE_SLOT_LOCK_PATH =
   "Tools/visual-regression/output/.edge-slot.lock";
 
+/** The environment variable that places the lock outside the repository root. */
+export const EDGE_SLOT_LOCK_ENV = "CESIUM_EDGE_SLOT_LOCK";
+
+/**
+ * The option that places the lock outside the repository root. Not in the core
+ * flag table: the runtime adds it to the table it parses and to the one it
+ * prints, so a probe needs no declaration of its own. No default is declared on
+ * purpose: a run that does not set it carries no `edgeSlotLock` option, and its
+ * receipt keeps exactly the options it had.
+ */
+export const EDGE_SLOT_LOCK_OPTION = Object.freeze({
+  flag: "--edge-slot-lock",
+  key: "edgeSlotLock",
+  kind: "string",
+});
+
+/**
+ * Where the Edge-slot lock lives for a run. An explicit path wins: the option,
+ * then the environment variable; with neither, the lock stays under the
+ * repository root exactly where it has always been (the runtime's specs isolate
+ * their lock by pointing `--repository-root` at a temporary directory, and a
+ * machine-wide default would make parallel runs collide on one real lock). An
+ * Edge job's protocol sets ONE explicit path per machine, so that every tree on
+ * it contends for the same slot instead of writing a lock into whichever tree
+ * it was pointed at.
+ *
+ * Pure: the environment is passed in, never read here.
+ *
+ * @param {object} inputs Inputs.
+ * @param {string|null|undefined} [inputs.option] The `--edge-slot-lock` value.
+ * @param {Record<string, string|undefined>} [inputs.env] The environment.
+ * @param {string} inputs.repositoryRoot The run's repository root.
+ * @returns {{lockPath: string, source: "option"|"env"|"default"}} The absolute lock path and what chose it.
+ */
+export function resolveEdgeSlotLockPath({ option, env = {}, repositoryRoot }) {
+  if (typeof option === "string" && option.length > 0) {
+    return { lockPath: path.resolve(option), source: "option" };
+  }
+  const fromEnv = env[EDGE_SLOT_LOCK_ENV];
+  if (typeof fromEnv === "string" && fromEnv.length > 0) {
+    return { lockPath: path.resolve(fromEnv), source: "env" };
+  }
+  return {
+    lockPath: path.join(repositoryRoot, DEFAULT_EDGE_SLOT_LOCK_PATH),
+    source: "default",
+  };
+}
+
 /**
  * A lock older than this is treated as abandoned even if some process still
  * holds its pid. Two hours is longer than any tranche leg on record and short

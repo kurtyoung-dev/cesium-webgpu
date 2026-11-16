@@ -52,7 +52,7 @@ const MERGE_MODULE = fileURLToPath(
   new URL("./lib/metrics/merge-landing-reports.mjs", import.meta.url),
 );
 
-test("P10: (ROUND 4, F4) merging two --runs 1 reports equals one --runs 2 report in every PF verdict and pixel band", () => {
+test("P10: (ROUND 4, F4) merging two --runs 1 reports equals one --runs 2 report in every PF verdict; the WebGL pixel band differs because merged reports cross invocations and one --runs 2 invocation has no floor", () => {
   const dir = path.join(TEMP_ROOT, "p10-merge");
   fs.mkdirSync(dir, { recursive: true });
   const shot = (name, changed) => ({
@@ -130,10 +130,34 @@ test("P10: (ROUND 4, F4) merging two --runs 1 reports equals one --runs 2 report
     ],
   ];
   const asRun = (pages, run) => pages.map((page) => ({ ...page, run }));
+  // The probe tags every capture with its process's invocation id: one tag
+  // for a --runs 2 invocation, one distinct tag per --runs 1 invocation.
+  const tagged = (pages, invocation) =>
+    pages.map((page) =>
+      page.capture
+        ? { ...page, capture: { ...page.capture, invocation } }
+        : page,
+    );
   const twoRun = (runs) =>
-    reportOf([...asRun(runs[0], 0), ...asRun(runs[1], 1)], { runs: 2 });
+    reportOf(
+      [
+        ...tagged(asRun(runs[0], 0), "inv-single"),
+        ...tagged(asRun(runs[1], 1), "inv-single"),
+      ],
+      { runs: 2 },
+    );
   const merged = (runs) =>
-    mergeLandingReports([reportOf(runs[0]), reportOf(runs[1])]);
+    mergeLandingReports([
+      reportOf(tagged(runs[0], "inv-0")),
+      reportOf(tagged(runs[1], "inv-1")),
+    ]);
+  const withoutPixels = (comparison) =>
+    Object.fromEntries(
+      Object.entries(comparison).map(([key, arm]) => {
+        const { pixels: _pixels, ...rest } = arm;
+        return [key, rest];
+      }),
+    );
 
   // Merged base against a two-run tip, and a merged tip against a two-run base.
   const reference = compareArms(
@@ -153,12 +177,22 @@ test("P10: (ROUND 4, F4) merging two --runs 1 reports equals one --runs 2 report
   );
   assert.deepEqual(pfVerdicts(mergedBase), pfVerdicts(reference));
   assert.deepEqual(pfVerdicts(mergedTip), pfVerdicts(reference));
-  // The whole comparison, statistics, floors and pixel bands included.
-  assert.deepEqual(mergedBase, reference);
-  assert.deepEqual(mergedTip, reference);
-  // Non-vacuous: the reference carries both PF and pixel readings.
-  const webgl = reference["E-D|webgl|scene"];
-  assert.equal(webgl.pixels.band.floorPx, 3);
+  // The whole comparison but the pixel band: statistics and floors included.
+  assert.deepEqual(withoutPixels(mergedBase), withoutPixels(reference));
+  assert.deepEqual(withoutPixels(mergedTip), withoutPixels(reference));
+  // Pixel band, merged: the two prior invocations give a cross-invocation floor.
+  const mergedBoth = compareArms(
+    merged(tipRuns).arms,
+    merged(baseRuns).arms,
+    {},
+  );
+  const mergedBand = mergedBoth["E-D|webgl|scene"].pixels.band;
+  assert.equal(mergedBand.floorPx, 3);
+  // Pixel band, one --runs 2 invocation: no cross-invocation pair, no floor.
+  const singleBand = reference["E-D|webgl|scene"].pixels;
+  assert.equal(singleBand.band.floorPx, null);
+  assert.equal(singleBand.verdict, "unmeasured");
+  assert.match(JSON.stringify(singleBand.band), /one invocation/);
   assert.equal(merged(baseRuns).arms["E-D|webgpu|scene"].runs, 2);
   assert.deepEqual(
     merged(baseRuns).pages.map((page) => page.run),

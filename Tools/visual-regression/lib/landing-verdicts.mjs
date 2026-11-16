@@ -1,13 +1,25 @@
 /**
  * The landing probe's base-vs-tip comparison and its verdicts, pure over the
  * page records.
- * @purpose Verdict piece for probe-landing-cells.mjs: the PF-1..PF-4 and first-capture pixel comparison of every arm a base report shares (compareArms), the per-page verdicts (stage, onmessage sentinel and its positive control, device loss, the weather-state identity claim of a weather-state cell, uncaught errors, teardown owners, the named GPU pass a cell expects in its PF-2 window, the morph-hold page's held mode, the sky-cube page's face read, and on a capture cell that names its owners whether each was seen in the GPU device census) and the per-arm PF and terminal verdicts (landingVerdicts) and the uncapped non-sentinel console error count (otherConsoleErrorCount), all pure except compareArms' PNG reads.
+ * @purpose Verdict piece for probe-landing-cells.mjs: the PF-1..PF-4 and first-capture pixel comparison of every arm a base report shares (compareArms), the per-page verdicts (stage, renderer - the renderer the page's stage observed against the one the page asked for, a page on the other renderer reading NOT RUN and judged by no other verdict, onmessage sentinel and its positive control, device loss, the weather-state identity claim of a weather-state cell, uncaught errors, teardown owners, the named GPU pass a cell expects in its PF-2 window, the morph-hold page's held mode, the sky-cube page's face read, and on a capture cell that names its owners whether each was seen in the GPU device census) and the per-arm PF and terminal verdicts (landingVerdicts) and the uncapped non-sentinel console error count (otherConsoleErrorCount), all pure except compareArms' PNG reads.
  * @status ACTIVE
  *
  * WHY A PIECE. Lane TAR-ALDARION moved these out of `probe-landing-cells.mjs`
  * when the sentinel's positive control, the evolved-epoch readback and the
  * ocean compute-pass timing would have taken the probe past 1,000 lines; the
  * probe re-exports every name, so its importers are unchanged.
+ *
+ * THE RENDERER A PAGE RAN ON. A page that asked for WebGPU can come up on
+ * WebGL (no adapter, a failed device request); every reading of it is then a
+ * reading of the other renderer. {@link rendererCheckOf} compares the renderer
+ * the stage observed (`stage.rendererType`) with the one the page requested
+ * (`record.renderer`); {@link markRendererMismatch} makes a page that differs
+ * NOT RUN (`renderer-mismatch: requested webgpu, observed webgl`), on the live
+ * page and on a page read back from a merged or base report alike, so the
+ * capture never reaches an arm's pair or its repeat floor, and
+ * {@link landingVerdicts} reads such a page's `stage` and `renderer` verdicts
+ * only. {@link rendererFallbackEvidence} keeps what the page can say about why
+ * it fell back.
  *
  * @module Tools/visual-regression/lib/landing-verdicts
  */
@@ -73,6 +85,192 @@ export function otherConsoleErrorCount(consoleErrors) {
     return Math.max(0, consoleErrors.errors - consoleErrors.sentinel);
   }
   return consoleErrors?.other?.length ?? 0;
+}
+
+/** A renderer name as a lowercase word, or null when it is not a name. */
+function rendererWord(value) {
+  return typeof value === "string" && value.trim() !== ""
+    ? value.trim().toLowerCase()
+    : null;
+}
+
+/**
+ * Whether a page ran on the renderer it asked for: the renderer its stage
+ * observed (`stage.rendererType`, read from the page's graphics context)
+ * against the one the record requested (`record.renderer`). `null` when the
+ * record has no stage (a page that never reached it, or a synthetic record)
+ * or names no requested renderer: nothing was observed, so nothing is judged.
+ * A stage that answered no renderer is not a match either (`observed: null`),
+ * because a page that never said which renderer it ran on is not shown to be
+ * the one asked for. Pure.
+ *
+ * @param {{renderer?: string, stage?: {rendererType?: string}|null,
+ *   rendererCheck?: {why?: object|null}}|null|undefined} record A page record.
+ * @returns {{requested: string, observed: string|null, match: boolean,
+ *   reason?: string, why?: object}|null}
+ */
+export function rendererCheckOf(record) {
+  const stage = record?.stage;
+  if (stage === null || typeof stage !== "object") {
+    return null;
+  }
+  const requested = rendererWord(record.renderer);
+  if (requested === null) {
+    return null;
+  }
+  const observed = rendererWord(stage.rendererType);
+  const why = record.rendererCheck?.why;
+  if (observed !== requested) {
+    return {
+      requested,
+      observed,
+      match: false,
+      reason:
+        observed === null
+          ? `renderer-unread: requested ${requested}, the stage reported no renderer`
+          : `renderer-mismatch: requested ${requested}, observed ${observed}`,
+      ...(why ? { why } : {}),
+    };
+  }
+  return { requested, observed, match: true, ...(why ? { why } : {}) };
+}
+
+/**
+ * The page records with every page that ran on another renderer than the one
+ * it asked for made NOT RUN (`notRun` = the check's reason) and every checked
+ * page carrying its `rendererCheck`. The records are not changed; a page
+ * with no check is returned as it is. A page already NOT RUN for another
+ * reason takes the renderer reason (it is the more basic one) and keeps the
+ * earlier one as `rendererCheck.alsoNotRun`. The frames of a NOT RUN page
+ * (`capture`, `captureStart`) move to `rendererCheck.rejectedFrames`, so no
+ * pair, floor or comparison reads them. Applied to this invocation's
+ * pages, to the earlier reports `--merge-reports` folds in and to the base
+ * report's pages, so a banked page whose record said `notRun: null` is read
+ * the same way as a live one. Marking is idempotent: a page already marked as
+ * a mismatch keeps the `alsoNotRun` reason and the `rejectedFrames` its
+ * first marking recorded, however many times it is marked again (a report that
+ * is merged into a second merge is marked once per merge). Pure.
+ *
+ * @param {object[]} records
+ * @returns {object[]}
+ */
+export function markRendererMismatch(records) {
+  return (records ?? []).map((record) => {
+    const check = rendererCheckOf(record);
+    if (check === null) {
+      return record;
+    }
+    if (check.match) {
+      return record.rendererCheck === undefined
+        ? { ...record, rendererCheck: check }
+        : record;
+    }
+    // A page this function already marked carries what the first marking
+    // recorded; a second marking finds the reason equal to its own and the
+    // frames gone from the page, so it takes both from that record.
+    const prior =
+      record.rendererCheck?.match === false ? record.rendererCheck : null;
+    const earlier =
+      (record.notRun && record.notRun !== check.reason
+        ? record.notRun
+        : null) ??
+      prior?.alsoNotRun ??
+      null;
+    // The page's frames are kept under the check, not on the page: every
+    // reader that pairs frames (an arm's pair, its repeat floor, the
+    // cross-renderer and variant comparisons, the capture manifest) reads
+    // `capture` and `captureStart`, and none of them may see a frame of the
+    // other renderer.
+    const { capture, captureStart, ...page } = record;
+    const rejected = {
+      ...(prior?.rejectedFrames ?? {}),
+      ...(capture === undefined ? {} : { capture }),
+      ...(captureStart === undefined ? {} : { captureStart }),
+    };
+    return {
+      ...page,
+      notRun: check.reason,
+      rendererCheck: {
+        ...check,
+        ...(earlier === null ? {} : { alsoNotRun: earlier }),
+        ...(Object.keys(rejected).length === 0
+          ? {}
+          : { rejectedFrames: rejected }),
+      },
+    };
+  });
+}
+
+/**
+ * What a page can say about why it is not on the renderer it asked for, kept
+ * on the page's record so a reader does not have to re-run it: the renderer
+ * the graphics context reports, the adapter the stage read, the scene's
+ * record of how its context was made, how many devices the arming found, the error gate's device errors, the page's console errors
+ * and the console lines that name the GPU, an adapter, a device or a fallback.
+ * Pure.
+ *
+ * @param {{staged?: object|null, armed?: object|null,
+ *   lines?: Array<{type: string, text: string}>, gate?: object|null}} input
+ * @returns {object}
+ */
+export function rendererFallbackEvidence({
+  staged = null,
+  armed = null,
+  lines = [],
+  gate = null,
+} = {}) {
+  const clip = (line) => `${line.type}: ${String(line.text).slice(0, 300)}`;
+  const errors = lines.filter(
+    (line) => line.type === "error" || line.type === "pageerror",
+  );
+  const mentions = lines.filter((line) =>
+    /webgpu|requestAdapter|requestDevice|navigator\.gpu|adapter|fall(?:ing)? ?back/i.test(
+      String(line.text),
+    ),
+  );
+  return {
+    contextRenderer: staged?.rendererType ?? null,
+    gpuAdapter: staged?.gpuAdapter ?? null,
+    // The scene's own record of how its context was made (the renderer asked
+    // for and resolved, each attempt, the stage that fell back and its
+    // message), as lib/landing-cell-stage.mjs reads it; null on a build
+    // without it.
+    contextCreation: staged?.contextCreation ?? null,
+    armedDevices: armed ?? null,
+    gate: gate
+      ? {
+          deviceLost: gate.deviceLost ?? null,
+          errorCount: gate.errors?.length ?? 0,
+          errors: (gate.errors ?? []).slice(0, 5),
+        }
+      : null,
+    consoleErrorCount: errors.length,
+    consoleErrors: errors.slice(0, 10).map(clip),
+    gpuLines: mentions.slice(0, 10).map(clip),
+  };
+}
+
+/**
+ * The PF-4 allocation a cell registers in the cell table
+ * (`residencyAllocation`), or null: only the cell that names one reads it.
+ * Pure.
+ *
+ * @param {string} cell
+ * @returns {object|null}
+ */
+export function residencyAllocationOf(cell) {
+  return Object.hasOwn(LANDING_CELLS, cell)
+    ? (LANDING_CELLS[cell].residencyAllocation ?? null)
+    : null;
+}
+
+/** An arm's frame size, from its first capture that records one, or null. */
+function frameOf(arm) {
+  const shot = (arm?.captures ?? []).find(
+    (capture) =>
+      Number.isInteger(capture?.width) && Number.isInteger(capture?.height),
+  );
+  return shot ? { width: shot.width, height: shot.height } : null;
 }
 
 /**
@@ -143,6 +341,8 @@ export function compareArms(tipArms, baseArms, bands, options = {}) {
         baseRuns: base.inputs.pf4,
         tipRuns: tip.inputs.pf4,
         bands,
+        cellAllocation: residencyAllocationOf(tip.cell ?? key.split("|")[0]),
+        frames: { base: frameOf(base), tip: frameOf(tip) },
       });
     }
     const baseShot = base.captures?.[0];
@@ -160,6 +360,7 @@ export function compareArms(tipArms, baseArms, bands, options = {}) {
           changedPx: diff.changedPx,
           baseArm: base,
           tipArm: tip,
+          framePx: diff.framePx,
         });
         comparison.pixels = {
           measured: true,
@@ -227,7 +428,7 @@ export function compareArms(tipArms, baseArms, bands, options = {}) {
  */
 export function landingVerdicts(records, comparison) {
   const verdicts = [];
-  for (const record of records) {
+  for (const record of markRendererMismatch(records)) {
     const id = `${record.cell}:${record.renderer}:${record.page}:run${record.run}`;
     verdicts.push({
       id: `${id}:stage`,
@@ -235,6 +436,24 @@ export function landingVerdicts(records, comparison) {
       notRun: record.notRun !== null,
       reason: record.notRun ?? undefined,
     });
+    // The renderer the page's stage observed against the one it asked for. A
+    // page on the other renderer is NOT RUN and is judged by no verdict
+    // below: every one of them would read the wrong renderer's page.
+    const renderer = record.rendererCheck ?? null;
+    if (renderer !== null) {
+      verdicts.push({
+        id: `${id}:renderer`,
+        pass: renderer.match,
+        notRun: !renderer.match,
+        requested: renderer.requested,
+        observed: renderer.observed,
+        reason: renderer.match ? undefined : renderer.reason,
+        ...(renderer.why ? { why: renderer.why } : {}),
+      });
+      if (!renderer.match) {
+        continue;
+      }
+    }
     // Read before the stage, so judged whether or not the stage applied.
     if (record.onmessage !== undefined) {
       verdicts.push(onmessageVerdict(id, record.onmessage));

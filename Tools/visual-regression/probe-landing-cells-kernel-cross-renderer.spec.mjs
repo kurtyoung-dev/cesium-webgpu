@@ -15,7 +15,10 @@ import { PROBE_EXIT_CODES } from "./lib/probe-runtime.mjs";
 import { loadRigs } from "./lib/rig-registry.mjs";
 import { importMutated } from "./lib/import-mutated.mjs";
 import { landingStagePayload } from "./lib/landing-cell-stage.mjs";
-import { rigForPage } from "./lib/landing-cell-table.mjs";
+import {
+  OCEAN_COMPUTE_PASS_LABEL,
+  rigForPage,
+} from "./lib/landing-cell-table.mjs";
 import { GLOBE_FRAGMENT_DEBUG_MODE_NAMES } from "./lib/globe-fragment-debug-dial.mjs";
 import {
   crossPageVerdicts,
@@ -49,6 +52,28 @@ after(() => {
 
 const { p14Run } = landingRunners(() => TEMP_ROOT);
 
+// What E-FFT-ifft's PF windows answer on a tree with the frozen-clock compute
+// skip: the stepped per-pass window lists the ocean compute pass, the frozen
+// one lists only other passes (the pass is opened only when scene time moved,
+// packages/engine/Source/Renderer/WebGPU/WebGPUOceanRenderer.ts:635-640 and
+// :739-760), and the capability read finds `hasValidBake` in the ocean cache
+// (lib/frame-timing-steps.mjs `pageReadOceanSkipCapability`).
+const profile = (names) => ({
+  enabled: true,
+  frameAvgMs: 38,
+  frameCount: 68,
+  passes: Object.fromEntries(
+    names.map((name, i) => [name, { avgMs: 0.5 + i, lastMs: 0.5 }]),
+  ),
+});
+const PF_WITH_SKIP = Object.freeze({
+  passCost: ({ arg }) =>
+    arg.clockStepSeconds > 0
+      ? profile([OCEAN_COMPUTE_PASS_LABEL, "Scene Framebuffer"])
+      : profile(["Scene Framebuffer"]),
+  waterProof: { oceanSkip: { available: true, hasSkip: true } },
+});
+
 const rigs = await loadRigs();
 const rigsById = new Map(rigs.map((r) => [r.id, r]));
 
@@ -60,12 +85,21 @@ const PROBE_MODULE = fileURLToPath(
 );
 
 test("P14: E-FFT-ifft reads the displacement back after each kernel's capture and passes when the two fields are identical", async () => {
-  const run = await p14Run(
-    "p14-kernels",
-    ["--cells", "E-FFT-ifft"],
-    SAME_FIELDS,
-  );
+  const run = await p14Run("p14-kernels", ["--cells", "E-FFT-ifft"], {
+    ...SAME_FIELDS,
+    ...PF_WITH_SKIP,
+  });
   assert.equal(run.code, PROBE_EXIT_CODES.OK);
+  for (const page of ["stockham", "pingpong"]) {
+    assert.equal(
+      verdictById(
+        run.verdicts,
+        `E-FFT-ifft:webgpu:${page}:run0:frozen-clock-no-ocean-pass`,
+      )?.pass,
+      true,
+      `${page}: the frozen window lists no ocean pass on a tree with the skip`,
+    );
+  }
   assert.deepEqual(
     run.log.readbacks.map((arg) => arg.frames),
     [8, 8],
@@ -438,9 +472,9 @@ test("P14: (mutants) each wiring clause made unreachable loses the behaviour its
     },
     {
       label: "readback skipped",
-      anchor: '        if (cell.readback === "ocean-displacement") {',
+      anchor: "        if (OCEAN_FIELD_READBACKS.includes(cell.readback)) {",
       replacement:
-        '        if (false && cell.readback === "ocean-displacement") {',
+        "        if (false && OCEAN_FIELD_READBACKS.includes(cell.readback)) {",
       cells: "E-FFT-ifft",
       lost: (run) => run.log.readbacks.length === 0,
     },
@@ -470,8 +504,8 @@ test("P14: (mutants) each wiring clause made unreachable loses the behaviour its
     const pairs = [[mutant.anchor, mutant.replacement]];
     if (mutant.close) {
       pairs.push([
-        "        kernelIdentity: kernelIdentityComparisons(pages),\n      }),\n    ];",
-        "        kernelIdentity: kernelIdentityComparisons(pages),\n      }) || []),\n    ];",
+        "        kernelIdentity: kernelIdentityComparisons(pages),\n      }),\n      ...waterProofReadings(pages).verdicts,\n    ];",
+        "        kernelIdentity: kernelIdentityComparisons(pages),\n      }) || []),\n      ...waterProofReadings(pages).verdicts,\n    ];",
       ]);
     }
     const mutated = await importMutated(PROBE_MODULE, pairs);

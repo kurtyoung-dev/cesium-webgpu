@@ -114,9 +114,11 @@ import { pathToFileURL } from "node:url";
 
 import {
   DEFAULT_EDGE_SLOT_LOCK_PATH,
+  EDGE_SLOT_LOCK_OPTION,
   EDGE_SLOT_STALE_AFTER_MS,
   acquireEdgeSlot,
   decideEdgeSlot,
+  resolveEdgeSlotLockPath,
   withEdgeSlot,
 } from "./probe-edge-slot.mjs";
 import {
@@ -179,6 +181,7 @@ import {
   INCIDENT_ARTIFACT_SUFFIX,
   RUN_OUTCOMES,
   assembleReceipt,
+  buildGpuAdapters,
   buildIncidentRecord,
   buildMarkdownSummary,
   buildRuntimeReceipt,
@@ -259,7 +262,11 @@ export {
  * @returns {object} Resolved options.
  */
 export function parseProbeArgs(argv, options = {}) {
-  const specs = [...CORE_OPTION_SPECS, ...(options.extraOptions ?? [])];
+  const specs = [
+    ...CORE_OPTION_SPECS,
+    EDGE_SLOT_LOCK_OPTION,
+    ...(options.extraOptions ?? []),
+  ];
   const byFlag = new Map(specs.map((spec) => [spec.flag, spec]));
   const parsed = { ...CORE_OPTION_DEFAULTS };
   for (const spec of options.extraOptions ?? []) {
@@ -710,6 +717,7 @@ function resolveServedArtifacts(descriptor, options) {
  * @param {object} [dependencies] Injection seams for tests.
  * @param {Function} [dependencies.lifecycle] Lifecycle implementation; lifecycle path only.
  * @param {object} [dependencies.lifecycleDependencies] Lifecycle timer/exit/slot seams; lifecycle path only.
+ * @param {Record<string, string|undefined>} [dependencies.env] The environment `CESIUM_EDGE_SLOT_LOCK` is read from; defaults to `process.env`.
  * @returns {Promise<number>} The exit code.
  */
 export async function runProbe(descriptor, dependencies = {}) {
@@ -723,6 +731,7 @@ export async function runProbe(descriptor, dependencies = {}) {
     repositoryRoot: repositoryRootOverride,
     lifecycle,
     lifecycleDependencies,
+    env = process.env,
   } = dependencies;
 
   // Read before argument parsing, so a run's recorded duration covers
@@ -733,7 +742,20 @@ export async function runProbe(descriptor, dependencies = {}) {
   // caller, so it exits with the caller-error code, and it answers before the
   // preflight, the slot, a browser or a receipt can be reached.
   if (wantsHelp(argv)) {
-    process.stdout.write(buildHelpText(descriptor));
+    // The lock option is parsed by `parseProbeArgs` for every probe, so the
+    // table the help prints lists it for every probe too.
+    process.stdout.write(
+      buildHelpText({
+        ...descriptor,
+        args: {
+          ...descriptor.args,
+          extraOptions: [
+            ...(descriptor.args?.extraOptions ?? []),
+            EDGE_SLOT_LOCK_OPTION,
+          ],
+        },
+      }),
+    );
     return PROBE_EXIT_CODES.ERROR;
   }
 
@@ -804,6 +826,13 @@ export async function runProbe(descriptor, dependencies = {}) {
       outputSubdirectory: descriptor.outputSubdirectory ?? descriptor.name,
     }));
     origin = `http://localhost:${options.port}`;
+    // The Edge slot's lock: `--edge-slot-lock`, then the environment, then the
+    // default under the repository root (`resolveEdgeSlotLockPath`).
+    const { lockPath: edgeSlotLockPath } = resolveEdgeSlotLockPath({
+      option: options.edgeSlotLock,
+      env,
+      repositoryRoot,
+    });
     // An explicit `--output` is the operator naming where this run may
     // write, so the shared-root frame guard (`probe-frame-write.mjs`) is
     // lifted for that one directory until the run ends. Without the flag, a
@@ -857,10 +886,7 @@ export async function runProbe(descriptor, dependencies = {}) {
         captures,
         cells,
         launchArgs,
-        edgeSlotLockPath: path.join(
-          repositoryRoot,
-          DEFAULT_EDGE_SLOT_LOCK_PATH,
-        ),
+        edgeSlotLockPath,
         preflight: runServedBuildPreflight,
         launch,
         chromium,
@@ -897,7 +923,7 @@ export async function runProbe(descriptor, dependencies = {}) {
       await runServedBuildPreflight();
 
       releasableSlot = acquireEdgeSlot({
-        lockPath: path.join(repositoryRoot, DEFAULT_EDGE_SLOT_LOCK_PATH),
+        lockPath: edgeSlotLockPath,
         owner: descriptor.name,
         now: now(),
       });
@@ -1046,6 +1072,7 @@ export async function runProbe(descriptor, dependencies = {}) {
           }
         : null,
       launchArgs,
+      gpuAdapters: buildGpuAdapters(cells),
       captures,
       verdicts,
       exitCode,

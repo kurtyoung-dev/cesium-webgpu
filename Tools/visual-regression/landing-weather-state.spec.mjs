@@ -482,7 +482,9 @@ function ewPage(overrides) {
     cell: "E-W-ground",
     rig: "w3-ew-ground",
     kind: "weather-state",
-    stage: { dials: {} },
+    // The stage names the renderer its context reports, which is the one
+    // the page asked for.
+    stage: { rendererType: overrides.pf?.renderer ?? "webgpu", dials: {} },
     ...overrides.page,
   };
 }

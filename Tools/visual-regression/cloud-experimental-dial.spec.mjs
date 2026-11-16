@@ -23,6 +23,7 @@ import {
   landingStagePayload,
   stageLandingCellInPage,
 } from "./lib/landing-cell-stage.mjs";
+import { splitExtensionDials } from "./lib/landing-stage-extensions.mjs";
 import { ProbeRefusal } from "./lib/probe-refusal.mjs";
 import { loadRigs, replayKeyFor, validateRig } from "./lib/rig-registry.mjs";
 
@@ -67,15 +68,23 @@ const FOG_DIAL_KEYS = [
 /**
  * The landing payload's key set for `rig`: the fixed set, plus `fog` exactly
  * for a rig that declares a fog dial, plus `reconstruction` exactly for a rig
- * that declares `reconstruction: true`.
+ * that declares `reconstruction: true`, plus the two stage-extension keys
+ * (lib/landing-stage-extensions.mjs) exactly for a rig with water/scene dials
+ * or a synthetic terrain; any other rig keeps exactly the keys it always had.
  */
-const landingPayloadKeysFor = (rig) => [
-  ...LANDING_PAYLOAD_KEYS,
-  ...(Object.keys(rig.dials ?? {}).some((key) => FOG_DIAL_KEYS.includes(key))
-    ? ["fog"]
-    : []),
-  ...(rig.reconstruction === true ? ["reconstruction"] : []),
-];
+const landingPayloadKeysFor = (rig) => {
+  const split = splitExtensionDials(rig);
+  const extended =
+    Object.keys(split.waterScene).length > 0 || split.terrain !== null;
+  return [
+    ...LANDING_PAYLOAD_KEYS,
+    ...(Object.keys(rig.dials ?? {}).some((key) => FOG_DIAL_KEYS.includes(key))
+      ? ["fog"]
+      : []),
+    ...(rig.reconstruction === true ? ["reconstruction"] : []),
+    ...(extended ? ["waterScene", "syntheticTerrain"] : []),
+  ];
+};
 
 /** Pin a landing payload's keys (its `experimental` key apart) to the set `rig` allows. */
 function assertLandingPayloadKeys(payload, rig) {

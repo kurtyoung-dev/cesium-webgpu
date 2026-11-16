@@ -41,7 +41,11 @@ import {
 const REGISTRY_CENSUS = {
   // The ten weather-dial rigs joined: three weather (cloud-wx-workers, -interpolation, -vertical) and seven cloud (cloud-wx-populations, cloud-wx-all-dials, the four cloud-eon-*-wx copies, the weather flight rig).
   // Four more: cloud-shadow-noon-cov055, cloud-2d-default and cloud-morph-default (cloud) and sky-cubemap-model (skybox).
-  total: 293,
+  // Eleven more: the water proof rigs (rigs/water-proof-*.mjs), all tagged water.
+  // One more: the SSR water probe's G-buffer normal overlay rig, tagged ssr.
+  // Two more: the river-mask-on twins of the coast and orbit-disc rigs, tagged water.
+  // One more: the frame-sequence cells' seabed rig (rigs/water-proof-seq-column-seabed.mjs), tagged water.
+  total: 308,
   byTag: {
     "wave-end": 10,
     // The seeded set DX-101 names had 15 cloud rigs. The cloud count reached 17
@@ -101,8 +105,9 @@ const REGISTRY_CENSUS = {
     // pass's coverage, screen frame and refinement as its Edge leg's scene.
     // The SSR water probe's four lake + wall cells (enableSSR x
     // deferredLighting), declared when probe-ssr-water.mjs moved onto the
-    // runtime (lane A salvage).
-    ssr: 6,
+    // runtime (lane A salvage). A fifth lake + wall rig joined them: cell B
+    // with the G-buffer normal overlay on (ssr-water-lake-wall-ssr-on-gbuffer-normals).
+    ssr: 7,
     // The label glyph atlas that grows in a later frame, for
     // `probe-stub-texture-uploads.mjs`.
     "texture-atlas": 1,
@@ -141,7 +146,15 @@ const REGISTRY_CENSUS = {
     // The dive-gate cells (E-DG-geiranger, -ontario, -deathvalley, -ellipsoid,
     // -upsampled) add five: one place each for the camera controller's water
     // dive gate.
-    water: 32,
+    // The water proof cells (lib/landing-water-proof-cells.mjs) add eleven:
+    // the lid on a geoid sea and on a seabed, the 30 m dive pan, the water
+    // column, the 12 km rebase and drive, four offline dive-gate rigs and the
+    // own-water-mask identity rig.
+    // The river-mask-on twins of the leg-2 coast and orbit-disc rigs add two
+    // (rigs/water-coast-50km-rivers.mjs, rigs/water-orbit-disc-rivers.mjs).
+    // The frame-sequence cells' seabed rig adds one
+    // (rigs/water-proof-seq-column-seabed.mjs).
+    water: 46,
   },
 };
 

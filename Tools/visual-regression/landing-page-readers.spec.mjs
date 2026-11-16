@@ -67,7 +67,8 @@ const { p14Run } = landingRunners(() => tempRoot);
 
 // Keys whose value legitimately differs between two runs of the same tree: the
 // run clock (generatedAt, acquiredAt, capturedAt, startedAt, endedAt, at), the
-// close timings and the machine CPU samples (cpu, cpuSeries, cpuSamples).
+// close timings, the machine CPU samples (cpu, cpuSeries, cpuSamples) and the
+// per-process invocation id each capture record carries (invocation).
 const CLOCK_KEYS = new Set([
   "generatedAt",
   "acquiredAt",
@@ -78,6 +79,7 @@ const CLOCK_KEYS = new Set([
   "closeMs",
   "browserCloseMs",
   "elapsedMs",
+  "invocation",
 ]);
 const CPU_KEYS = new Set(["cpu", "cpuSeries", "cpuSamples"]);
 const VARIES = "<varies>";

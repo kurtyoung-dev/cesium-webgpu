@@ -2,7 +2,7 @@
  * The landing program's cell table and the pure planning over it: which rig a
  * cell renders, on which renderers and pages, with which per-page dial
  * variants, and whether it waits for pending pipelines by default.
- * @purpose Cell table piece for probe-landing-cells.mjs: the LANDING_CELLS table (rig, kind, identity, per-cell pipeline-wait default, per-page dial variants, displacement readback and its evolved-clock second read, cross-renderer diff and its pre-registered band, forced performance leg and the GPU pass its PF-2 window must list, the control page the other pages of a variant cell are diffed against, the named console lines counted per page, and the per-frame reconstruction timeline opt-in), the (cell, renderer, page) plan, the rig a variant page stages, and the per-cell pending-pipeline wait resolved from --wait-pipelines / --no-wait-pipelines and read back from a report, the --runs default of a run that includes an identity cell (landingArgsFinalize), and the page of a plan that runs the onmessage sentinel's positive control (positiveControlPageIndex, refusing the switch with no identity cell), all pure.
+ * @purpose Cell table piece for probe-landing-cells.mjs: the LANDING_CELLS table (rig, kind, identity, per-cell pipeline-wait default, per-page dial variants, displacement readback and its evolved-clock second read, cross-renderer diff and its pre-registered band, forced performance leg and the GPU pass its PF-2 window must list, the PF-4 allocation a cell registers (E-FFT-ifft's FFT ocean), the control page the other pages of a variant cell are diffed against, the named console lines counted per page, and the per-frame reconstruction timeline opt-in), the (cell, renderer, page) plan, the rig a variant page stages, and the per-cell pending-pipeline wait resolved from --wait-pipelines / --no-wait-pipelines and read back from a report, the --runs default of a run that includes an identity cell (landingArgsFinalize), and the page of a plan that runs the onmessage sentinel's positive control (positiveControlPageIndex, refusing the switch with no identity cell), all pure.
  * @status ACTIVE
  *
  * WHY A PIECE. The table and its planning moved out of
@@ -35,6 +35,9 @@
 
 import { OCEAN_EVOLVED_ADVANCE_SECONDS } from "./ocean-displacement-readback.mjs";
 import { ProbeRefusal } from "./probe-refusal.mjs";
+import { WATER_PROOF_CELLS } from "./landing-water-proof-cells.mjs";
+import { WATER_SEQUENCE_CELLS } from "./landing-water-sequence-cells.mjs";
+import { FFT_OCEAN_RESIDENCY_ALLOCATION } from "./metrics/gpu-memory-residency.mjs";
 
 /**
  * The label of the FFT ocean's compute pass, the descriptor constant in
@@ -183,7 +186,7 @@ const ZERO_COVERAGE_VARIANTS = Object.freeze({
  * Fields beyond `rig` and `kind`: `identity` (a pixel-identity cell; the probe
  * wires the `window.onmessage` sentinel into it), `waitPipelines` (waits for
  * pending pipelines unless waived), `variants` (page name -> dials laid over
- * the rig), `readback` (`"ocean-displacement"`: the FFT ocean's displacement
+ * the rig; a variant's `camera` overlays the rig camera), `readback` (`"ocean-displacement"`: the FFT ocean's displacement
  * field is read back after the capture), `crossRenderer` (the WebGPU capture
  * is diffed against the same run's WebGL capture), `crossRendererBand` (the
  * pre-registered band that diff is judged against, see
@@ -200,6 +203,9 @@ const ZERO_COVERAGE_VARIANTS = Object.freeze({
  * `deviceLimits` (`"webgpu-default"`: the page's device is requested without
  * `requiredLimits`, `lib/device-limits-dial.mjs`). A cell without the last two
  * installs no script for them and its page record has no such field.
+ * `residencyAllocation`: the PF-4 allocation and floor the cell registers
+ * (`lib/metrics/gpu-memory-residency.mjs`); a cell without it reads the
+ * declared allocation and the provisional floor.
  *
  * Two fields belong to the weather-dial cells (E-WX-*). `transitionOwner` (a
  * list of GPU owner labels, {@link WEATHER_TRANSITION_OWNER_LABELS}): the cell
@@ -496,9 +502,41 @@ export const LANDING_CELLS = Object.freeze({
     // the chain under it once the pass carries timestamp writes (kit-PF
     // receipt, finding 1).
     perfPass: OCEAN_COMPUTE_PASS_LABEL,
+    // The PF windows step the scene clock by one 60 Hz frame, so a tree that
+    // skips the ocean compute at an unchanged scene time still dispatches every
+    // frame; a frozen pass window follows, where such a tree must list no
+    // ocean pass (lib/frame-timing-steps.mjs, lib/ocean-pass-clock-verdicts.mjs).
+    perfClockStepSeconds: 1 / 60,
+    perfFrozenPassFrames: 30,
+    // PF-4 against the FFT ocean's own resources (its formula at the page's
+    // frame) plus this cell's 86,660 B floor, as the maintainer's ruling of
+    // 2026-11-14 registered them; E-FFT-ifft-off does not carry it.
+    residencyAllocation: FFT_OCEAN_RESIDENCY_ALLOCATION,
     variants: Object.freeze({
       stockham: Object.freeze({ waterOceanIfftKernel: "stockham" }),
       pingpong: Object.freeze({ waterOceanIfftKernel: "pingpong" }),
+    }),
+  }),
+  // E-FFT-ifft's rig and PF windows with the FFT ocean off (`ocean-off`), and
+  // with the FFT ocean and the enhanced ocean both off (`ocean-enhanced-off`),
+  // so the page-end device census says which of E-FFT-ifft's GPU resources
+  // exist when their feature is off (none of the ocean's own, on the water
+  // batch's engine: its 22,579,072 B on an ocean page are the FFT ocean's
+  // fields and refraction backdrop). No readback and no pass label: the
+  // census and PF-4 against the base are the readings.
+  "E-FFT-ifft-off": Object.freeze({
+    rig: "ocean-fft-patch-rebase",
+    kind: "capture",
+    waitPipelines: true,
+    perf: true,
+    perfClockStepSeconds: 1 / 60,
+    perfFrozenPassFrames: 30,
+    variants: Object.freeze({
+      "ocean-off": Object.freeze({ waterOceanEnabled: false }),
+      "ocean-enhanced-off": Object.freeze({
+        waterOceanEnabled: false,
+        enableEnhancedOcean: false,
+      }),
     }),
   }),
   // Not in DEFAULT_CELLS: the four WebGPU-only weather dials of
@@ -727,6 +765,10 @@ export const LANDING_CELLS = Object.freeze({
     waitPipelines: true,
     consoleLines: CLOUD_PIPELINE_CONSOLE_LINES,
   }),
+  // Not in DEFAULT_CELLS: the water proof cells of the second water Edge job
+  // (lib/landing-water-proof-cells.mjs).
+  ...WATER_PROOF_CELLS,
+  ...WATER_SEQUENCE_CELLS,
 });
 
 /** The default `--cells`: the standard set's capture cells. */
@@ -871,12 +913,15 @@ export function rigForPage(rig, entry) {
   if (!variants || !Object.hasOwn(variants, entry.page)) {
     return rig;
   }
-  // A variant's `experimental` key overlays the rig's experimental block; every
-  // other key is a dial.
-  const { experimental, ...dials } = variants[entry.page];
+  // A variant's `experimental` key overlays the rig's experimental block, its
+  // `camera` key the rig's camera (field by field); every other key is a dial.
+  const { experimental, camera, ...dials } = variants[entry.page];
   const staged = { ...rig, dials: { ...rig.dials, ...dials } };
   if (experimental !== undefined) {
     staged.experimental = { ...rig.experimental, ...experimental };
+  }
+  if (camera !== undefined) {
+    staged.camera = { ...rig.camera, ...camera };
   }
   return staged;
 }

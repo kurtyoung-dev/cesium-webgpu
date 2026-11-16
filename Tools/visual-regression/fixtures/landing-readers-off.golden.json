@@ -39,6 +39,21 @@
   "launchArgs": [
    "--enable-unsafe-webgpu"
   ],
+  "gpuAdapters": [
+   {
+    "run": 0,
+    "adapter": {
+     "vendor": "fake-vendor",
+     "architecture": "fake-architecture",
+     "device": "fake-device",
+     "description": "fake adapter",
+     "isFallbackAdapter": null
+    },
+    "reason": null,
+    "source": "cell.stage.gpuAdapter",
+    "renderer": "webgpu"
+   }
+  ],
   "captures": [
    {
     "name": "E-D-webgl-run0",
@@ -113,6 +128,13 @@
     "notRun": false
    },
    {
+    "id": "E-D:webgl:scene:run0:renderer",
+    "pass": true,
+    "notRun": false,
+    "requested": "webgl",
+    "observed": "webgl"
+   },
+   {
     "id": "E-D:webgl:scene:run0:onmessage-unchanged",
     "pass": true,
     "before": null,
@@ -146,6 +168,13 @@
     "id": "E-D:webgpu:scene:run0:stage",
     "pass": true,
     "notRun": false
+   },
+   {
+    "id": "E-D:webgpu:scene:run0:renderer",
+    "pass": true,
+    "notRun": false,
+    "requested": "webgpu",
+    "observed": "webgpu"
    },
    {
     "id": "E-D:webgpu:scene:run0:onmessage-unchanged",
@@ -183,6 +212,13 @@
     "notRun": false
    },
    {
+    "id": "E-F:webgpu:scene:run0:renderer",
+    "pass": true,
+    "notRun": false,
+    "requested": "webgpu",
+    "observed": "webgpu"
+   },
+   {
     "id": "E-F:webgpu:scene:run0:no-unexpected-device-loss",
     "pass": true,
     "deviceLost": null
@@ -191,6 +227,13 @@
     "id": "E-T-flight:webgpu:teardown:run0:stage",
     "pass": true,
     "notRun": false
+   },
+   {
+    "id": "E-T-flight:webgpu:teardown:run0:renderer",
+    "pass": true,
+    "notRun": false,
+    "requested": "webgpu",
+    "observed": "webgpu"
    },
    {
     "id": "E-T-flight:webgpu:teardown:run0:no-unexpected-device-loss",
@@ -214,6 +257,13 @@
     "notRun": false
    },
    {
+    "id": "E-T-flight:webgpu:forced-loss:run0:renderer",
+    "pass": true,
+    "notRun": false,
+    "requested": "webgpu",
+    "observed": "webgpu"
+   },
+   {
     "id": "E-T-flight:webgpu:forced-loss:run0:no-unexpected-device-loss",
     "pass": true,
     "deviceLost": null
@@ -227,6 +277,13 @@
     "id": "E-BGL:webgpu:scene:run0:stage",
     "pass": true,
     "notRun": false
+   },
+   {
+    "id": "E-BGL:webgpu:scene:run0:renderer",
+    "pass": true,
+    "notRun": false,
+    "requested": "webgpu",
+    "observed": "webgpu"
    },
    {
     "id": "E-BGL:webgpu:scene:run0:no-unexpected-device-loss",
@@ -371,6 +428,12 @@
      "total": 1
     },
     "stage": {
+     "rendererType": "webgl",
+     "gpuAdapter": {
+      "available": false,
+      "reason": "webgl"
+     },
+     "contextCreation": null,
      "dials": {
       "cloudsEnabled": {
        "requested": true,
@@ -391,6 +454,11 @@
      "waitedMs": 70,
      "timedOut": false,
      "pendingAtCapture": 0
+    },
+    "rendererCheck": {
+     "requested": "webgl",
+     "observed": "webgl",
+     "match": true
     },
     "startup": 100,
     "compileAtStartup": {
@@ -415,7 +483,8 @@
       "state": "live",
       "frameNumber": 1
      },
-     "pipelinesPending": 0
+     "pipelinesPending": 0,
+     "invocation": "<varies>"
     },
     "census": {
      "textures": {
@@ -488,6 +557,15 @@
      "total": 1
     },
     "stage": {
+     "rendererType": "webgpu",
+     "gpuAdapter": {
+      "available": true,
+      "vendor": "fake-vendor",
+      "architecture": "fake-architecture",
+      "device": "fake-device",
+      "description": "fake adapter"
+     },
+     "contextCreation": null,
      "dials": {
       "cloudsEnabled": {
        "requested": true,
@@ -508,6 +586,11 @@
      "waitedMs": 70,
      "timedOut": false,
      "pendingAtCapture": 0
+    },
+    "rendererCheck": {
+     "requested": "webgpu",
+     "observed": "webgpu",
+     "match": true
     },
     "startup": 100,
     "compileAtStartup": {
@@ -532,7 +615,8 @@
       "state": "live",
       "frameNumber": 1
      },
-     "pipelinesPending": 0
+     "pipelinesPending": 0,
+     "invocation": "<varies>"
     },
     "census": {
      "textures": {
@@ -579,6 +663,15 @@
      "total": 1
     },
     "stage": {
+     "rendererType": "webgpu",
+     "gpuAdapter": {
+      "available": true,
+      "vendor": "fake-vendor",
+      "architecture": "fake-architecture",
+      "device": "fake-device",
+      "description": "fake adapter"
+     },
+     "contextCreation": null,
      "dials": {
       "cloudsEnabled": {
        "requested": true,
@@ -589,6 +682,11 @@
      "notApplied": []
     },
     "pipelines": null,
+    "rendererCheck": {
+     "requested": "webgpu",
+     "observed": "webgpu",
+     "match": true
+    },
     "startup": 100,
     "compileAtStartup": {
      "shaderModules": {
@@ -612,7 +710,8 @@
       "state": "live",
       "frameNumber": 1
      },
-     "pipelinesPending": 0
+     "pipelinesPending": 0,
+     "invocation": "<varies>"
     },
     "census": {
      "textures": {
@@ -659,6 +758,15 @@
      "total": 1
     },
     "stage": {
+     "rendererType": "webgpu",
+     "gpuAdapter": {
+      "available": true,
+      "vendor": "fake-vendor",
+      "architecture": "fake-architecture",
+      "device": "fake-device",
+      "description": "fake adapter"
+     },
+     "contextCreation": null,
      "dials": {
       "cloudsEnabled": {
        "requested": true,
@@ -669,6 +777,11 @@
      "notApplied": []
     },
     "pipelines": null,
+    "rendererCheck": {
+     "requested": "webgpu",
+     "observed": "webgpu",
+     "match": true
+    },
     "startup": 100,
     "compileAtStartup": {
      "shaderModules": {
@@ -692,7 +805,8 @@
       "state": "live",
       "frameNumber": 1
      },
-     "pipelinesPending": 0
+     "pipelinesPending": 0,
+     "invocation": "<varies>"
     },
     "deviceLoss": {
      "mode": "teardown",
@@ -747,6 +861,15 @@
      "total": 1
     },
     "stage": {
+     "rendererType": "webgpu",
+     "gpuAdapter": {
+      "available": true,
+      "vendor": "fake-vendor",
+      "architecture": "fake-architecture",
+      "device": "fake-device",
+      "description": "fake adapter"
+     },
+     "contextCreation": null,
      "dials": {
       "cloudsEnabled": {
        "requested": true,
@@ -757,6 +880,11 @@
      "notApplied": []
     },
     "pipelines": null,
+    "rendererCheck": {
+     "requested": "webgpu",
+     "observed": "webgpu",
+     "match": true
+    },
     "startup": 100,
     "compileAtStartup": {
      "shaderModules": {
@@ -833,6 +961,15 @@
      "total": 1
     },
     "stage": {
+     "rendererType": "webgpu",
+     "gpuAdapter": {
+      "available": true,
+      "vendor": "fake-vendor",
+      "architecture": "fake-architecture",
+      "device": "fake-device",
+      "description": "fake adapter"
+     },
+     "contextCreation": null,
      "dials": {
       "cloudsEnabled": {
        "requested": true,
@@ -843,6 +980,11 @@
      "notApplied": []
     },
     "pipelines": null,
+    "rendererCheck": {
+     "requested": "webgpu",
+     "observed": "webgpu",
+     "match": true
+    },
     "startup": 100,
     "compileAtStartup": {
      "shaderModules": {
@@ -866,7 +1008,8 @@
       "state": "live",
       "frameNumber": 1
      },
-     "pipelinesPending": 0
+     "pipelinesPending": 0,
+     "invocation": "<varies>"
     },
     "layoutCensus": {
      "installed": true,
@@ -993,7 +1136,8 @@
        "state": "live",
        "frameNumber": 1
       },
-      "pipelinesPending": 0
+      "pipelinesPending": 0,
+      "invocation": "<varies>"
      }
     ],
     "inputs": {
@@ -1037,7 +1181,8 @@
        "state": "live",
        "frameNumber": 1
       },
-      "pipelinesPending": 0
+      "pipelinesPending": 0,
+      "invocation": "<varies>"
      }
     ],
     "inputs": {
@@ -1081,7 +1226,8 @@
        "state": "live",
        "frameNumber": 1
       },
-      "pipelinesPending": 0
+      "pipelinesPending": 0,
+      "invocation": "<varies>"
      }
     ],
     "inputs": {
@@ -1125,7 +1271,8 @@
        "state": "live",
        "frameNumber": 1
       },
-      "pipelinesPending": 0
+      "pipelinesPending": 0,
+      "invocation": "<varies>"
      }
     ],
     "inputs": {
@@ -1222,7 +1369,8 @@
        "state": "live",
        "frameNumber": 1
       },
-      "pipelinesPending": 0
+      "pipelinesPending": 0,
+      "invocation": "<varies>"
      }
     ],
     "inputs": {
@@ -1258,7 +1406,7 @@
    "files": []
   }
  },
- "summary": "# Landing cells - <title>\n\nGenerated: <varies>\n\nOrigin: `http://localhost:8094`\n\nServed-build assertion: waived\n\nExit code: 0\n\n| Verdict | Result |\n| --- | --- |\n| E-D:webgl:scene:run0:stage | PASS |\n| E-D:webgl:scene:run0:onmessage-unchanged | PASS |\n| E-D:webgl:scene:run0:no-unexpected-device-loss | PASS |\n| E-D:webgpu:scene:run0:stage | PASS |\n| E-D:webgpu:scene:run0:onmessage-unchanged | PASS |\n| E-D:webgpu:scene:run0:no-unexpected-device-loss | PASS |\n| E-F:webgpu:scene:run0:stage | PASS |\n| E-F:webgpu:scene:run0:no-unexpected-device-loss | PASS |\n| E-T-flight:webgpu:teardown:run0:stage | PASS |\n| E-T-flight:webgpu:teardown:run0:no-unexpected-device-loss | PASS |\n| E-T-flight:webgpu:teardown:run0:no-uncaught-error | PASS |\n| E-T-flight:webgpu:teardown:run0:owners-destroyed | PASS |\n| E-T-flight:webgpu:forced-loss:run0:stage | PASS |\n| E-T-flight:webgpu:forced-loss:run0:no-unexpected-device-loss | PASS |\n| E-T-flight:webgpu:forced-loss:run0:no-uncaught-error | PASS |\n| E-BGL:webgpu:scene:run0:stage | PASS |\n| E-BGL:webgpu:scene:run0:no-unexpected-device-loss | PASS |\n\n## Bind group layouts and device limits\n\n- `E-BGL` webgpu scene (run 0):\n  - layout `ProceduralClouds BGL`: not created on the page\n  - layout `CloudShadow BGL`: not created on the page\n\nReceipt fields: <list>\n",
+ "summary": "# Landing cells - <title>\n\nGenerated: <varies>\n\nOrigin: `http://localhost:8094`\n\nServed-build assertion: waived\n\nExit code: 0\n\n| Verdict | Result |\n| --- | --- |\n| E-D:webgl:scene:run0:stage | PASS |\n| E-D:webgl:scene:run0:renderer | PASS |\n| E-D:webgl:scene:run0:onmessage-unchanged | PASS |\n| E-D:webgl:scene:run0:no-unexpected-device-loss | PASS |\n| E-D:webgpu:scene:run0:stage | PASS |\n| E-D:webgpu:scene:run0:renderer | PASS |\n| E-D:webgpu:scene:run0:onmessage-unchanged | PASS |\n| E-D:webgpu:scene:run0:no-unexpected-device-loss | PASS |\n| E-F:webgpu:scene:run0:stage | PASS |\n| E-F:webgpu:scene:run0:renderer | PASS |\n| E-F:webgpu:scene:run0:no-unexpected-device-loss | PASS |\n| E-T-flight:webgpu:teardown:run0:stage | PASS |\n| E-T-flight:webgpu:teardown:run0:renderer | PASS |\n| E-T-flight:webgpu:teardown:run0:no-unexpected-device-loss | PASS |\n| E-T-flight:webgpu:teardown:run0:no-uncaught-error | PASS |\n| E-T-flight:webgpu:teardown:run0:owners-destroyed | PASS |\n| E-T-flight:webgpu:forced-loss:run0:stage | PASS |\n| E-T-flight:webgpu:forced-loss:run0:renderer | PASS |\n| E-T-flight:webgpu:forced-loss:run0:no-unexpected-device-loss | PASS |\n| E-T-flight:webgpu:forced-loss:run0:no-uncaught-error | PASS |\n| E-BGL:webgpu:scene:run0:stage | PASS |\n| E-BGL:webgpu:scene:run0:renderer | PASS |\n| E-BGL:webgpu:scene:run0:no-unexpected-device-loss | PASS |\n\n## Bind group layouts and device limits\n\n- `E-BGL` webgpu scene (run 0):\n  - layout `ProceduralClouds BGL`: not created on the page\n  - layout `CloudShadow BGL`: not created on the page\n\nReceipt fields: <list>\n",
  "captureManifest": {
   "schemaVersion": 1,
   "kind": "capture-manifest",
