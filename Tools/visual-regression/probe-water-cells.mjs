@@ -146,6 +146,7 @@ import {
 import { captureUrlFor } from "./lib/capture.mjs";
 import { stageLandingCell } from "./lib/landing-cell-stage.mjs";
 import { buildPerformanceViewerUrl } from "./lib/performance-viewer-url.mjs";
+import { stagePolygonScene } from "./lib/polygon-primitive-scene.mjs";
 import {
   ProbeRefusal,
   captureElement,
@@ -374,8 +375,13 @@ async function runMaskPage({
       });
       record.armed = await armWebGPUDevices(page);
       const plan = waterStagePlan(rig);
-      const { staged } = await stageLandingCell({ page, rig: plan.rig });
+      const { staged, pipelines } = await stageLandingCell({
+        page,
+        rig: plan.rig,
+        waitForPendingPipelines: true,
+      });
       record.stage = staged;
+      record.pipelines = pipelines;
       record.waveEpoch = waveEpochReadback(plan.epoch, staged);
       const gaps = stageGaps(rig, staged);
       record.waterDialsAbsent = gaps.waterAbsent;
@@ -383,8 +389,18 @@ async function runMaskPage({
         record.notRun = `the stage did not apply ${gaps.blocking.join(", ")}`;
       } else if (options.arm === "after" && gaps.waterAbsent.length > 0) {
         record.notRun = `the AFTER tree did not take ${gaps.waterAbsent.join(", ")}`;
+      } else if (
+        pipelines?.timedOut === true ||
+        (pipelines?.pendingAtEnd ?? pipelines?.finalPending ?? 0) > 0
+      ) {
+        record.notRun = `the render pipeline cache did not drain (${JSON.stringify(pipelines)})`;
       }
       if (record.notRun === null) {
+        // A rig that declares polygons (a Water-material lake, say) has them
+        // built on the page before the settle; a rig without them stages none.
+        if (Array.isArray(rig.polygons) && rig.polygons.length > 0) {
+          record.polygons = await stagePolygonScene({ page, rig });
+        }
         record.settle = await page.evaluate(pageSettleWaterScene, {
           frames: rig.readiness.frames,
           stableFrames: STABLE_TILE_FRAMES,

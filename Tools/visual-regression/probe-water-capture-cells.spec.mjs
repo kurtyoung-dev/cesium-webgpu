@@ -1,5 +1,5 @@
 // probe-water-capture-cells.spec.mjs - the opt-in capture cells of probe-water-cells (the water bookmark rigs and the offline Kauai shelf pair), in Node on a stub browser.
-// @purpose Row DX-KIT-WATER-BOOKMARK-RIGS-UNCAPTURED: pins that --cells can name the seven water bookmark rigs and the offline Kauai shelf pair (pages, renderers and rig ids planned from each rig's own declaration), that the default cell list, plan, option default and served-build list are exactly what they were, that the stub-browser run captures each page through the shared stage and lists it in the receipt's captureCells without a band or a summary entry, that --no-ion makes the one Sandcastle 2 bookmark NOT RUN with its reason, that the capture manifest built from those records passes both validators with an entry per page, and that the cells vanish from the plan with an inertness mutant on the table lookup.
+// @purpose Row DX-KIT-WATER-BOOKMARK-RIGS-UNCAPTURED: pins that --cells can name the seven water bookmark rigs and the offline Kauai shelf pair (pages, renderers and rig ids planned from each rig's own declaration), that the default cell list, plan, option default and served-build list are exactly what they were, that the stub-browser run captures each page through the shared stage and lists it in the receipt's captureCells without a band or a summary entry, that --no-ion makes the one Sandcastle 2 bookmark NOT RUN with its reason, that the capture manifest built from those records passes both validators with an entry per page, that the cells vanish from the plan with an inertness mutant on the table lookup, and that a page whose rig declares polygons has them staged between the stage and the settle with the staging result in the receipt while a rig without polygons makes no polygon call (an inertness mutant makes the staging unreachable).
 // @status ACTIVE
 
 import assert from "node:assert/strict";
@@ -18,6 +18,10 @@ import {
   runtimeReportFileName,
 } from "./lib/landing-capture-manifest.mjs";
 import { stageLandingCellInPage } from "./lib/landing-cell-stage.mjs";
+import {
+  POLYGON_SCENE_MODULE_URL,
+  pagePolygonScene,
+} from "./lib/polygon-primitive-scene.mjs";
 import { loadRigs } from "./lib/rig-registry.mjs";
 import {
   WATER_CAPTURE_CELLS,
@@ -29,6 +33,7 @@ import { descriptor, servedArtifactsForCells } from "./probe-water-cells.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const TABLE_FILE = path.join(here, "lib/water-cell-table.mjs");
+const PROBE_FILE = path.join(here, "probe-water-cells.mjs");
 
 const ORIGIN = "http://localhost:8080";
 const GENERATED_AT = "2026-10-31T07:00:00.000Z";
@@ -74,7 +79,11 @@ function nextPng() {
 }
 
 /** A stub browser answering what a leg-2 style page asks (staged cleanly, settled at once). */
-function makeBrowser({ gate = () => null } = {}) {
+function makeBrowser({
+  gate = () => null,
+  events = [],
+  polygonCalls = [],
+} = {}) {
   const makePage = () => {
     const state = { renderer: null, rigId: null, armed: 0 };
     return {
@@ -87,12 +96,36 @@ function makeBrowser({ gate = () => null } = {}) {
       async evaluate(fn, arg) {
         if (fn === stageLandingCellInPage) {
           state.rigId = arg.rigId;
+          events.push([state.rigId, "stage"]);
           return { rigId: arg.rigId, dials: {}, notApplied: [] };
+        }
+        if (fn.name === "pageWaitForPendingPipelines") {
+          return {
+            requested: true,
+            available: state.renderer === "webgpu",
+            pendingAtStart: 0,
+            pendingAtEnd: 0,
+            pendingMax: 0,
+            createdAtEnd: 0,
+            framesWaited: state.renderer === "webgpu" ? 1 : 0,
+            waitedMs: 0,
+            timedOut: false,
+          };
         }
         if (typeof fn === "string") {
           return { removed: 0, leftovers: [] };
         }
+        if (fn === pagePolygonScene) {
+          polygonCalls.push(arg);
+          events.push([state.rigId, "polygons"]);
+          return {
+            rigId: arg.rigId,
+            added: arg.polygons.map((polygon) => polygon.id),
+            primitivesCount: arg.polygons.length,
+          };
+        }
         if (fn.name === "pageSettleWaterScene") {
+          events.push([state.rigId, "settle"]);
           return {
             tilesSettled: true,
             tileFrames: 40,
@@ -150,10 +183,16 @@ function makeBrowser({ gate = () => null } = {}) {
 }
 
 /** `descriptor.cells` then `descriptor.receipt`, the way the runtime drives a probe. */
-async function drive(root, name, options, browser = makeBrowser()) {
+async function drive(
+  root,
+  name,
+  options,
+  browser = makeBrowser(),
+  driven = descriptor,
+) {
   const outputDirectory = path.join(root, name);
   const merged = { arm: "before", renderers: BOTH, ...options };
-  const records = await descriptor.cells({
+  const records = await driven.cells({
     browser,
     run: 0,
     options: merged,
@@ -167,9 +206,9 @@ async function drive(root, name, options, browser = makeBrowser()) {
     outputDirectory,
     generatedAt: GENERATED_AT,
   };
-  const receipt = descriptor.receipt(records, context);
+  const receipt = driven.receipt(records, context);
   fs.writeFileSync(
-    path.join(outputDirectory, runtimeReportFileName(descriptor.name)),
+    path.join(outputDirectory, runtimeReportFileName(driven.name)),
     `${JSON.stringify({ origin: ORIGIN, generatedAt: GENERATED_AT, ...receipt })}\n`,
   );
   const manifestPath = path.join(outputDirectory, LANDING_MANIFEST_FILE);
@@ -442,4 +481,147 @@ test("a run of banded cells alone carries no captureCells, and a device fault on
       "no band reads a capture cell",
     );
   });
+});
+
+// ---------------------------------------------------------------------------
+// A rig's polygons are staged on a capture-single page
+// ---------------------------------------------------------------------------
+
+const POLYGON_RIG_ID = "water-bookmark-sunset-glint";
+const PLAIN_RIG_ID = "water-bookmark-cairo-nile";
+const SSR_LAKE_RIG = rigsById.get("ssr-water-lake-wall-ssr-on-deferred-on");
+
+/**
+ * The probe loaded from its source with the registry's one rig
+ * `POLYGON_RIG_ID` given the SSR lake rig's polygons (no capture-single rig of
+ * the registry declares any), so the real staging step has a rig with polygons
+ * to meet; `extra` are further anchor replacements.
+ */
+async function loadProbeWithPolygonRig(extra = []) {
+  globalThis.waterCellsPolygonRigId = POLYGON_RIG_ID;
+  globalThis.waterCellsPolygons = SSR_LAKE_RIG.polygons;
+  return await importMutated(PROBE_FILE, [
+    [
+      "    const rigs = await loadRigs();",
+      `    const rigs = (await loadRigs()).map((rig) =>
+      rig.id === globalThis.waterCellsPolygonRigId
+        ? { ...rig, polygons: globalThis.waterCellsPolygons }
+        : rig,
+    );`,
+    ],
+    ...extra,
+  ]);
+}
+
+/**
+ * Two capture-single cells on both renderers, one whose rig declares polygons
+ * and one whose rig does not, run through the probe's own cell driver on a
+ * stub page; then what the staging step did is asserted.
+ */
+async function assertPolygonsStagedOnCapturePages(probe) {
+  const polygonCalls = [];
+  const events = [];
+  const run = await withLaneTmp("water-capture-polygons-", (root) =>
+    drive(
+      root,
+      "polygons",
+      { cells: "bookmark-sunset-glint,bookmark-cairo-nile" },
+      makeBrowser({ events, polygonCalls }),
+      probe.descriptor,
+    ),
+  );
+  const staged = run.records.filter((record) => record.rig === POLYGON_RIG_ID);
+  const plain = run.records.filter((record) => record.rig === PLAIN_RIG_ID);
+  assert.deepEqual(
+    staged.map((record) => record.renderer),
+    BOTH,
+  );
+  assert.equal(plain.length, BOTH.length);
+
+  assert.equal(
+    polygonCalls.length,
+    staged.length,
+    "one polygon call per page of the rig that declares polygons, none for the other",
+  );
+  for (const call of polygonCalls) {
+    assert.equal(call.rigId, POLYGON_RIG_ID);
+    assert.equal(call.moduleUrl, POLYGON_SCENE_MODULE_URL);
+    assert.deepEqual(
+      call.polygons.map((polygon) => polygon.id),
+      ["lake", "wall"],
+    );
+    assert.equal(
+      call.polygons[0].material.uniforms.normalMap,
+      "Assets/Textures/waterNormals.jpg",
+      "the page function ran with the rig's payload, normal map included",
+    );
+  }
+
+  for (const record of staged) {
+    assert.deepEqual(record.polygons, {
+      rigId: POLYGON_RIG_ID,
+      added: ["lake", "wall"],
+      primitivesCount: 2,
+    });
+    assert.equal(record.notRun, null);
+    assert.match(
+      record.capture.sha256,
+      /^[0-9a-f]{64}$/,
+      "the page is still captured",
+    );
+  }
+  for (const record of plain) {
+    assert.ok(
+      !Object.hasOwn(record, "polygons"),
+      "a rig without polygons records no staging",
+    );
+    assert.equal(record.notRun, null);
+  }
+  const receiptPages = run.receipt.pages.filter(
+    (page) => page.rig === POLYGON_RIG_ID,
+  );
+  assert.deepEqual(
+    receiptPages.map((page) => page.polygons.added),
+    [
+      ["lake", "wall"],
+      ["lake", "wall"],
+    ],
+    "the receipt lists the staging result of each page",
+  );
+
+  const sequence = events
+    .filter(([rigId]) => rigId === POLYGON_RIG_ID)
+    .map(([, event]) => event);
+  assert.deepEqual(
+    sequence,
+    ["stage", "polygons", "settle", "stage", "polygons", "settle"],
+    "the polygons are staged after the stage and before the settle",
+  );
+  assert.deepEqual(
+    events
+      .filter(([rigId]) => rigId === PLAIN_RIG_ID)
+      .map(([, event]) => event),
+    ["stage", "settle", "stage", "settle"],
+    "a rig without polygons goes from stage to settle with no polygon call",
+  );
+}
+
+test("a capture-single page stages its rig's polygons between the stage and the settle and records the result, while a rig without polygons makes no polygon call", async () => {
+  await assertPolygonsStagedOnCapturePages(await loadProbeWithPolygonRig());
+});
+
+test("INERTNESS: with the capture page's polygon staging unreachable the staging check fails", async () => {
+  await assertPolygonsStagedOnCapturePages(await loadProbeWithPolygonRig());
+  const mutated = await loadProbeWithPolygonRig([
+    [
+      "        if (Array.isArray(rig.polygons) && rig.polygons.length > 0) {",
+      "        if (false && Array.isArray(rig.polygons) && rig.polygons.length > 0) {",
+    ],
+  ]);
+  await assert.rejects(
+    assertPolygonsStagedOnCapturePages(mutated),
+    (error) =>
+      error instanceof assert.AssertionError &&
+      /one polygon call per page/.test(error.message),
+  );
 });

@@ -10,11 +10,20 @@
 //
 // THE ANCHOR MUST OCCUR EXACTLY ONCE, as in lib/import-mutated.mjs: an anchor that
 // matched nothing would leave the source unchanged and the "mutant" would pass for
-// the wrong reason. The mutation is applied to a string in memory; no file is
-// written, so there is nothing to restore.
+// the wrong reason. `applyAnchors` and `stripUses` mutate a string in memory;
+// `withMutatedTreeFiles` writes its mutants only into a `withLaneTmp` sandbox
+// that it removes in `finally`, so no tracked file is written or restored.
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { withLaneTmp } from "../lib/lane-tmp.mjs";
+
+const REPO_ROOT = import.meta.url.startsWith("file:")
+  ? path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")
+  : process.cwd();
 
 /**
  * @param {string} source Source text; CRLF is read as LF.
@@ -163,5 +172,120 @@ export function assertCallSiteLive(source, name, what, options = {}) {
     blankComments(source),
     /\bfalse\s*&&/,
     `${what}: a constant-false guard makes a call site unreachable`,
+  );
+}
+
+function resolveRepoFile(file, rootDir = REPO_ROOT) {
+  return path.isAbsolute(file) ? file : path.join(rootDir, file);
+}
+
+function rewriteRelativeSpecifiers(source, originalFile) {
+  const base = pathToFileURL(originalFile);
+  return source.replace(
+    /from\s+(["'])(\.[^"']*)\1/g,
+    (_match, quote, specifier) =>
+      `from ${quote}${new URL(specifier, base).href}${quote}`,
+  );
+}
+
+/**
+ * Materialize one or more exact-once anchor mutations into an isolated
+ * `withLaneTmp` sandbox directory without touching the repository tree, run
+ * `fn` against the sandboxed files, and remove the sandbox in `finally`.
+ *
+ * @param {Array<{file: string, replacements: Array<[string, string]> | ((text: string) => string), rewriteRelativeImports?: boolean}>} mutations
+ * @param {(ctx: {tmpDir: string, readSource: (file: string) => string, importModule: (file: string) => Promise<object>, mutatedPath: (file: string) => string}) => Promise<unknown> | unknown} fn
+ * @param {{rootDir?: string, laneName?: string}} [options]
+ * @returns {Promise<unknown>}
+ */
+export async function withMutatedTreeFiles(mutations, fn, options = {}) {
+  const rootDir = options.rootDir ?? REPO_ROOT;
+  const laneOpts = options.laneName ? { laneName: options.laneName } : {};
+  let importSeq = 0;
+  return withLaneTmp(
+    "water-mutant-",
+    async (tmpDir) => {
+      const mapped = new Map();
+      for (const entry of mutations) {
+        const originalAbs = resolveRepoFile(entry.file, rootDir);
+        const originalText = readLf(originalAbs);
+        let mutatedText =
+          typeof entry.replacements === "function"
+            ? entry.replacements(originalText)
+            : applyAnchors(originalText, entry.replacements);
+        assert.notEqual(
+          mutatedText,
+          originalText,
+          `withMutatedTreeFiles: mutation on ${entry.file} produced identical text`,
+        );
+        if (entry.rewriteRelativeImports === true) {
+          mutatedText = rewriteRelativeSpecifiers(mutatedText, originalAbs);
+        }
+        const rel = path.relative(rootDir, originalAbs);
+        const safeRel = rel.startsWith("..") ? path.basename(originalAbs) : rel;
+        const outAbs = path.join(tmpDir, safeRel);
+        fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+        fs.writeFileSync(outAbs, mutatedText, "utf8");
+        mapped.set(path.normalize(originalAbs), outAbs);
+      }
+      const mutatedPath = (file) => {
+        const abs = path.normalize(resolveRepoFile(file, rootDir));
+        return mapped.get(abs) ?? abs;
+      };
+      const readSource = (file) => readLf(mutatedPath(file));
+      const importModule = (file) => {
+        const target = mutatedPath(file);
+        importSeq += 1;
+        return import(`${pathToFileURL(target).href}?mutant=${importSeq}`);
+      };
+      return fn({ tmpDir, readSource, importModule, mutatedPath });
+    },
+    laneOpts,
+  );
+}
+
+/**
+ * Run a behavioral gate (`gateFn`) against the unmutated tip tree (asserting it
+ * passes GREEN) and then against `mutations` materialized inside `withLaneTmp`
+ * (asserting the exact same `gateFn` rejects with `AssertionError` — never
+ * accepting `TypeError`, `SyntaxError`, or `ERR_MODULE_NOT_FOUND` as a kill).
+ *
+ * @param {string} name Mutant label.
+ * @param {Array<{file: string, replacements: Array<[string, string]> | ((text: string) => string), rewriteRelativeImports?: boolean}>} mutations
+ * @param {(ctx: {mutated: boolean, readSource: (file: string) => string, importModule: (file: string) => Promise<object>, mutatedPath: (file: string) => string}) => Promise<void> | void} gateFn
+ * @param {{rootDir?: string, laneName?: string}} [options]
+ * @returns {Promise<void>}
+ */
+export async function assertBehavioralMutantTurnsRed(
+  name,
+  mutations,
+  gateFn,
+  options = {},
+) {
+  const rootDir = options.rootDir ?? REPO_ROOT;
+  const resolveUnmutated = (file) => resolveRepoFile(file, rootDir);
+  await gateFn({
+    mutated: false,
+    readSource: (file) => readLf(resolveUnmutated(file)),
+    importModule: (file) => import(pathToFileURL(resolveUnmutated(file)).href),
+    mutatedPath: resolveUnmutated,
+  });
+  await withMutatedTreeFiles(
+    mutations,
+    async (ctx) => {
+      await assert.rejects(
+        async () =>
+          gateFn({
+            mutated: true,
+            readSource: ctx.readSource,
+            importModule: ctx.importModule,
+            mutatedPath: ctx.mutatedPath,
+          }),
+        (err) =>
+          err instanceof assert.AssertionError || err?.code === "ERR_ASSERTION",
+        `${name}: behavioral gate must turn RED with AssertionError on mutated source`,
+      );
+    },
+    options,
   );
 }

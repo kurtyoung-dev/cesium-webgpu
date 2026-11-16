@@ -1,6 +1,6 @@
 // probe-water-cells-e2e-cells.spec.mjs - lane KT-2 (Nardol). Pure Node: no browser, no GPU.
 //
-// @purpose Asserts, through descriptor.cells on the stub browser and a stub Sandcastle 2 run frame, that an unsettled leg-2 page, chrome left over the canvas and a demo-capture refusal are each a cell-level NOT RUN that leaves the arm's other pages, that a device fault or page error reaches 2e, and that an origin breach still ends the arm.
+// @purpose Asserts, through descriptor.cells on the stub browser and a stub Sandcastle 2 run frame, that a leg-2 page waits for the WebGPU pipeline cache to drain before it captures (and is NOT RUN while it stays pending), that an unsettled leg-2 page, chrome left over the canvas and a demo-capture refusal are each a cell-level NOT RUN that leaves the arm's other pages, that a device fault or page error reaches 2e, and that an origin breach still ends the arm.
 // @status ACTIVE
 //
 // One subject of the water-cells spec, split out of probe-water-cells.spec.mjs (row DX-KIT-WATER-CELLS-SPEC-OVERSIZE);
@@ -8,14 +8,31 @@
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
-import { OriginRewriteRefusal } from "./lib/sandcastle2-origin-rewrite.mjs";
-import { WATER_DEMO_ID, descriptor } from "./probe-water-cells.mjs";
+import { importMutated } from "./lib/import-mutated.mjs";
+import { pageWaitForPendingPipelines } from "./lib/landing-cell-stage.mjs";
 import {
+  PROBE_EXIT_CODES,
+  ProbeRefusal,
+  exitCodeForOutcome,
+  verdictResultLabel,
+} from "./lib/probe-refusal.mjs";
+import { OriginRewriteRefusal } from "./lib/sandcastle2-origin-rewrite.mjs";
+import {
+  WATER_DEMO_ID,
+  descriptor,
+  summarizeWaterRecords,
+  waterVerdicts,
+} from "./probe-water-cells.mjs";
+import {
+  TEMP_ROOT,
   byVariant,
-  runE,
+  makeFakeBrowser,
   pageVerdict,
+  runE,
 } from "./fixtures/probe-water-cells-support.mjs";
 
 // ---------------------------------------------------------------------------
@@ -325,4 +342,190 @@ test("E5: chrome the strip could not remove makes the page NOT RUN (capture-chro
   assert.equal(pageVerdict(verdicts, on, "stage").pass, false);
   assert.equal(off.notRun, null);
   assert.ok(off.capture);
+});
+
+// ---------------------------------------------------------------------------
+// P: the pending-pipeline settle - leg-2 pages wait through stageLandingCell({
+// waitForPendingPipelines: true }), capture once the WebGPU pipeline cache
+// drains, and are NOT RUN while it stays pending (W5-B3)
+// ---------------------------------------------------------------------------
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const PROBE_WATER_CELLS_FILE = path.join(HERE, "probe-water-cells.mjs");
+/**
+ * Execute the real `pageWaitForPendingPipelines` in Node against a scoped fake
+ * `viewer.scene.context.getRendererStatistics()` schedule.
+ */
+async function runRealPagePipelineWait(arg, { drain = true } = {}) {
+  const prevViewer = globalThis.viewer;
+  const prevRaf = globalThis.requestAnimationFrame;
+  let pending = 2;
+  let renderCalls = 0;
+  globalThis.requestAnimationFrame = (cb) => queueMicrotask(cb);
+  globalThis.viewer = {
+    clock: { currentTime: 0 },
+    scene: {
+      render() {
+        renderCalls += 1;
+        if (drain && pending > 0) {
+          pending -= 1;
+        }
+      },
+      context: {
+        isWebGPU: true,
+        rendererType: "webgpu",
+        getRendererStatistics() {
+          return {
+            pipelineCache: {
+              pending,
+              created: 4 + renderCalls,
+            },
+          };
+        },
+      },
+    },
+  };
+  try {
+    return await pageWaitForPendingPipelines({
+      ...arg,
+      maxFrames: 6,
+      settleReads: 2,
+    });
+  } finally {
+    if (prevViewer === undefined) {
+      delete globalThis.viewer;
+    } else {
+      globalThis.viewer = prevViewer;
+    }
+    if (prevRaf === undefined) {
+      delete globalThis.requestAnimationFrame;
+    } else {
+      globalThis.requestAnimationFrame = prevRaf;
+    }
+  }
+}
+
+async function runPendingPipelineGate(subject, outTag) {
+  const drainLog = { urls: [], contexts: 0 };
+  const drainedRecords = await subject.descriptor.cells({
+    browser: makeFakeBrowser(drainLog, {
+      pipelines: (_rigId, renderer, arg) =>
+        renderer === "webgpu"
+          ? runRealPagePipelineWait(arg, { drain: true })
+          : null,
+    }),
+    run: 0,
+    options: { arm: "before", cells: "coast-50km", renderers: ["webgpu"] },
+    origin: "http://localhost:8080",
+    outputDirectory: path.join(TEMP_ROOT, `${outTag}-drain`),
+    captures: [],
+  });
+  const drainedOn = byVariant(drainedRecords, "on");
+  assert.ok(drainedOn.pipelines, "record.pipelines must be recorded");
+  assert.equal(drainedOn.pipelines.requested, true);
+  assert.equal(drainedOn.pipelines.available, true);
+  assert.equal(drainedOn.pipelines.pendingAtStart, 2);
+  assert.equal(drainedOn.pipelines.pendingAtEnd, 0);
+  assert.equal(drainedOn.pipelines.timedOut, false);
+  assert.ok(drainedOn.pipelines.framesWaited >= 2);
+  assert.equal(drainedOn.notRun, null);
+  assert.ok(drainedOn.capture, "drained pipeline cache must allow capture");
+
+  const stuckLog = { urls: [], contexts: 0 };
+  const stuckRecords = await subject.descriptor.cells({
+    browser: makeFakeBrowser(stuckLog, {
+      pipelines: (rigId, renderer, arg) =>
+        renderer === "webgpu" && rigId === "water-coast-50km"
+          ? runRealPagePipelineWait(arg, { drain: false })
+          : renderer === "webgpu"
+            ? runRealPagePipelineWait(arg, { drain: true })
+            : null,
+    }),
+    run: 0,
+    options: { arm: "before", cells: "coast-50km", renderers: ["webgpu"] },
+    origin: "http://localhost:8080",
+    outputDirectory: path.join(TEMP_ROOT, `${outTag}-stuck`),
+    captures: [],
+  });
+  const stuckOn = byVariant(stuckRecords, "on");
+  const settledOff = byVariant(stuckRecords, "off");
+  assert.ok(stuckOn.pipelines, "timed-out page must still record pipelines");
+  assert.equal(stuckOn.pipelines.timedOut, true);
+  assert.equal(stuckOn.pipelines.pendingAtEnd, 2);
+  assert.equal(typeof stuckOn.notRun, "string");
+  assert.ok(
+    stuckOn.notRun.startsWith("the render pipeline cache did not drain ("),
+    `expected pending-pipeline NOT RUN reason, got ${stuckOn.notRun}`,
+  );
+  assert.equal(
+    stuckOn.capture,
+    undefined,
+    "a page with undrained pipelines must never capture",
+  );
+  assert.equal(settledOff.notRun, null);
+  assert.ok(settledOff.capture, "twin page with drained cache still captures");
+
+  const verdicts = subject.waterVerdicts(
+    stuckRecords,
+    subject.summarizeWaterRecords(stuckRecords),
+    null,
+    { arm: "before" },
+  );
+  const onStage = verdicts.find(
+    (v) => v.id === "coast-50km:on:webgpu:run0:stage",
+  );
+  assert.ok(onStage);
+  assert.equal(onStage.pass, false);
+  assert.equal(onStage.notRun, true);
+  assert.equal(verdictResultLabel(onStage), "NOT RUN");
+  assert.equal(
+    exitCodeForOutcome({ verdicts }),
+    PROBE_EXIT_CODES.FAILURE,
+    "with lib/probe-refusal.mjs untouched (W5-B1 / DEF B38), cell-level NOT RUN fails the run (exit 1, never 0)",
+  );
+  assert.equal(
+    exitCodeForOutcome({
+      refusal: new ProbeRefusal("pipelines-undrained", stuckOn.notRun),
+      verdicts,
+    }),
+    PROBE_EXIT_CODES.REFUSAL,
+    "run-level ProbeRefusal exits 3 (REFUSAL)",
+  );
+}
+
+test("W5-B3: probe-water-cells settles pending WebGPU pipelines (2 -> 1 -> 0) and marks undrained caches NOT RUN (REFUSAL exit 3)", async () => {
+  const source = fs.readFileSync(PROBE_WATER_CELLS_FILE, "utf8");
+  assert.ok(
+    !source.includes("pendingPipelineCount") &&
+      !source.includes("_pendingCount") &&
+      !source.includes("getRendererStatistics"),
+    "probe-water-cells.mjs must rely exclusively on stageLandingCell({ waitForPendingPipelines: true })",
+  );
+  await runPendingPipelineGate(
+    { descriptor, summarizeWaterRecords, waterVerdicts },
+    "real",
+  );
+});
+
+test("W5-B3 inertness mutant I2: disabling waitForPendingPipelines or bypassing the timedOut/pendingAtEnd guard fails with AssertionError", async () => {
+  const noWait = await importMutated(PROBE_WATER_CELLS_FILE, [
+    ["waitForPendingPipelines: true,", "waitForPendingPipelines: false,"],
+  ]);
+  await assert.rejects(
+    () => runPendingPipelineGate(noWait, "i2a"),
+    (err) => err instanceof assert.AssertionError,
+    "mutant I2a (waitForPendingPipelines: false) must fail with AssertionError",
+  );
+
+  const bypassGuard = await importMutated(PROBE_WATER_CELLS_FILE, [
+    [
+      "pipelines?.timedOut === true ||\n        (pipelines?.pendingAtEnd ?? pipelines?.finalPending ?? 0) > 0",
+      "false",
+    ],
+  ]);
+  await assert.rejects(
+    () => runPendingPipelineGate(bypassGuard, "i2b"),
+    (err) => err instanceof assert.AssertionError,
+    "mutant I2b (bypassing timedOut/pendingAtEnd guard) must fail with AssertionError",
+  );
 });

@@ -1,12 +1,15 @@
 // polygon-primitive-scene.spec.mjs - pure Node: no browser, no GPU.
 //
-// @purpose Exercises lib/polygon-primitive-scene.mjs: payload validation and refusal per invalid kind, a JSON round trip, the page-side primitives built against a fake Cesium module (heights, degrees, colour, TEXTURED vertex format, asynchronous false), the Node wrapper, and an inertness mutant that makes the scene add unreachable.
+// @purpose Exercises lib/polygon-primitive-scene.mjs: payload validation and refusal per invalid kind, a JSON round trip, the page-side primitives built against a fake Cesium module (heights, degrees, colour, TEXTURED vertex format, asynchronous false), a lake declared with the Water material beside a coloured wall (payload and page side, the four SSR water rigs, refusal per invalid material), the Water material's normalMap uniform (accepted from an allow-list of shipped asset paths, refused for any other path or a non-string, resolved on the page side against the Cesium module's directory, carried by the four SSR water rigs), the Node wrapper, and inertness mutants that make the scene add, the page-side material branch, the payload's material, the allowed normalMap and the page-side URL resolution unreachable.
 // @status ACTIVE
 
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { withLaneTmp } from "../lib/lane-tmp.mjs";
 import {
   POLYGON_SCENE_MODULE_URL,
   pagePolygonScene,
@@ -15,6 +18,7 @@ import {
 } from "./lib/polygon-primitive-scene.mjs";
 import { importMutated } from "./lib/import-mutated.mjs";
 import { ProbeRefusal } from "./lib/probe-refusal.mjs";
+import { loadRigs, rigById } from "./lib/rig-registry.mjs";
 
 const PIECE = fileURLToPath(
   new URL("./lib/polygon-primitive-scene.mjs", import.meta.url),
@@ -337,4 +341,430 @@ test("INERTNESS: with the scene add unreachable the two-primitives check fails",
     assertTwoPolygonsBuilt(mutated.pagePolygonScene),
     (error) => error instanceof assert.AssertionError,
   );
+});
+
+// ---------------------------------------------------------------------------
+// A polygon may declare a named material in place of a colour.
+// ---------------------------------------------------------------------------
+
+const WATER_UNIFORMS = Object.freeze({
+  baseWaterColor: [0.05, 0.1, 0.2, 1],
+  blendColor: [0.05, 0.1, 0.3, 1],
+  frequency: 10,
+  animationSpeed: 0.01,
+  amplitude: 1,
+  specularIntensity: 0.5,
+  fadeFactor: 1,
+});
+const WATER_LAKE = Object.freeze({
+  id: "lake",
+  degrees: LAKE.degrees,
+  height: LAKE.height,
+  material: Object.freeze({ type: "Water", uniforms: WATER_UNIFORMS }),
+});
+const WATER_RIG = Object.freeze({
+  id: "rig-water",
+  polygons: [WATER_LAKE, WALL],
+});
+
+/**
+ * The Water-lake and coloured-wall check, run against any build of the piece:
+ * the payload names the Water material for the lake and not for the wall, and
+ * the page side builds the lake from Material.fromType("Water") with the
+ * stated uniforms (colours as Colors) and the wall from the Color material.
+ * A build that throws is a failed check, not a different kind of error.
+ */
+async function assertWaterLakeAndColourWall(build) {
+  const added = installFakeViewer();
+  try {
+    let payload;
+    let result;
+    try {
+      payload = build.polygonScenePayload(WATER_RIG);
+      result = await build.pagePolygonScene({
+        ...payload,
+        moduleUrl: FAKE_CESIUM_URL,
+      });
+    } catch (error) {
+      assert.fail(`the water-lake scene did not build: ${error.message}`);
+    }
+    const [lakeEntry, wallEntry] = payload.polygons;
+    assert.deepEqual(lakeEntry.material, {
+      type: "Water",
+      uniforms: WATER_UNIFORMS,
+    });
+    assert.equal(lakeEntry.color, undefined, "the lake carries no colour");
+    assert.equal(wallEntry.material, undefined, "the wall names no material");
+    assert.deepEqual(wallEntry.color, WALL.color);
+    assert.deepEqual(JSON.parse(JSON.stringify(payload)), payload);
+
+    assert.deepEqual(result.added, ["lake", "wall"]);
+    const [lake, wall] = added;
+    const lakeMaterial = lake.options.appearance.options.material;
+    assert.equal(lakeMaterial.type, "Water");
+    assert.deepEqual(
+      { ...lakeMaterial.uniforms.baseWaterColor },
+      { r: 0.05, g: 0.1, b: 0.2, a: 1 },
+    );
+    assert.deepEqual(
+      { ...lakeMaterial.uniforms.blendColor },
+      { r: 0.05, g: 0.1, b: 0.3, a: 1 },
+    );
+    for (const key of [
+      "frequency",
+      "animationSpeed",
+      "amplitude",
+      "specularIntensity",
+      "fadeFactor",
+    ]) {
+      assert.equal(lakeMaterial.uniforms[key], WATER_UNIFORMS[key], key);
+    }
+    assert.equal(lakeMaterial.uniforms.color, undefined);
+    assert.equal(lake.options.appearance.options.translucent, false);
+    const wallMaterial = wall.options.appearance.options.material;
+    assert.equal(wallMaterial.type, "Color");
+    assert.deepEqual(
+      { ...wallMaterial.uniforms.color },
+      { r: 1, g: 0.7, b: 0.1, a: 1 },
+    );
+  } finally {
+    delete globalThis.viewer;
+  }
+}
+
+test('a lake declared with the Water material builds from Material.fromType("Water") and the wall keeps its colour', async () => {
+  await assertWaterLakeAndColourWall({
+    polygonScenePayload,
+    pagePolygonScene,
+  });
+});
+
+test("the four SSR water rigs declare the lake as a Water material and the wall as a colour", async () => {
+  const rigs = await loadRigs();
+  const ids = [
+    "ssr-water-lake-wall-ssr-off-deferred-off",
+    "ssr-water-lake-wall-ssr-on-deferred-off",
+    "ssr-water-lake-wall-ssr-on-deferred-on",
+    "ssr-water-lake-wall-ssr-off-deferred-on",
+  ];
+  for (const id of ids) {
+    const payload = polygonScenePayload(rigById(rigs, id));
+    const lake = payload.polygons.find((p) => p.id === "lake");
+    const wall = payload.polygons.find((p) => p.id === "wall");
+    assert.equal(lake.material?.type, "Water", id);
+    assert.equal(lake.color, undefined, id);
+    for (const key of Object.keys(lake.material.uniforms)) {
+      const value = lake.material.uniforms[key];
+      if (Array.isArray(value)) {
+        assert.equal(value[3], 1, `${id}: ${key} is opaque`);
+      }
+    }
+    assert.equal(wall.material, undefined, id);
+    assert.equal(wall.color.length, 4, id);
+  }
+});
+
+const MATERIAL_INVALID_CASES = [
+  [
+    "an unknown material type",
+    { ...WATER_LAKE, material: { type: "Mud", uniforms: {} } },
+    /material type Mud is not one of Water/,
+  ],
+  [
+    "a material that is not an object",
+    { ...WATER_LAKE, material: "Water" },
+    /material is not an object/,
+  ],
+  [
+    "an unknown uniform",
+    {
+      ...WATER_LAKE,
+      material: { type: "Water", uniforms: { shininess: 3 } },
+    },
+    /uniform shininess is not a Water uniform/,
+  ],
+  [
+    "a non-finite number uniform",
+    {
+      ...WATER_LAKE,
+      material: { type: "Water", uniforms: { frequency: Number.NaN } },
+    },
+    /uniform frequency is not a finite number/,
+  ],
+  [
+    "a colour uniform that is not four unit numbers",
+    {
+      ...WATER_LAKE,
+      material: { type: "Water", uniforms: { baseWaterColor: [0, 0, 2, 1] } },
+    },
+    /uniform baseWaterColor must be 4 numbers in \[0, 1\]/,
+  ],
+  [
+    "a translucent base water colour",
+    {
+      ...WATER_LAKE,
+      material: {
+        type: "Water",
+        uniforms: { baseWaterColor: [0.05, 0.1, 0.2, 0.5] },
+      },
+    },
+    /uniform baseWaterColor must be opaque/,
+  ],
+  [
+    "a translucent blend colour",
+    {
+      ...WATER_LAKE,
+      material: {
+        type: "Water",
+        uniforms: { blendColor: [0.05, 0.1, 0.2, 0.9] },
+      },
+    },
+    /uniform blendColor must be opaque/,
+  ],
+  [
+    "a colour declared beside a material",
+    { ...WATER_LAKE, color: [0, 0, 0, 1] },
+    /a color or a material, not both/,
+  ],
+];
+
+for (const [name, polygon, pattern] of MATERIAL_INVALID_CASES) {
+  test(`refuses ${name} with rig-polygons-invalid naming rig and polygon`, () => {
+    const error = refusalOf({ id: "rig-bad", polygons: [polygon] });
+    assert.equal(error.reason, "rig-polygons-invalid");
+    assert.match(error.message, /rig rig-bad/);
+    assert.match(error.message, /polygon lake/);
+    assert.match(error.message, pattern);
+  });
+}
+
+test("a polygon with neither a colour nor a material is still refused for its colour", () => {
+  const { color: _color, ...bare } = LAKE;
+  const error = refusalOf({ id: "rig-bare", polygons: [bare] });
+  assert.match(error.message, /color must be 4 numbers in \[0, 1\]/);
+});
+
+test("INERTNESS: with the page-side material branch unreachable the water-lake check fails", async () => {
+  const mutated = await importMutated(PIECE, [
+    [
+      "    if (polygon.material !== undefined) {",
+      "    if (false && polygon.material !== undefined) {",
+    ],
+  ]);
+  await assert.rejects(
+    assertWaterLakeAndColourWall(mutated),
+    (error) => error instanceof assert.AssertionError,
+  );
+});
+
+test("INERTNESS: with the payload's material dropped the water-lake check fails", async () => {
+  const mutated = await importMutated(PIECE, [
+    [
+      "        ...(polygon.material !== undefined\n          ? {\n              material: {",
+      "        ...(false && polygon.material !== undefined\n          ? {\n              material: {",
+    ],
+  ]);
+  await assert.rejects(
+    assertWaterLakeAndColourWall(mutated),
+    (error) => error instanceof assert.AssertionError,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// The Water material's image uniform: the stock normal map.
+// ---------------------------------------------------------------------------
+
+const NORMAL_MAP = "Assets/Textures/waterNormals.jpg";
+const NORMAL_LAKE = Object.freeze({
+  ...WATER_LAKE,
+  material: Object.freeze({
+    type: "Water",
+    uniforms: Object.freeze({ ...WATER_UNIFORMS, normalMap: NORMAL_MAP }),
+  }),
+});
+const NORMAL_RIG = Object.freeze({
+  id: "rig-normal",
+  polygons: [NORMAL_LAKE, WALL],
+});
+
+/**
+ * The normal-map acceptance check, run against any build of the piece: a lake
+ * that names the stock normal map stages, and its payload carries the path
+ * unchanged through JSON. A build that refuses it is a failed check.
+ */
+function assertNormalMapAccepted(build) {
+  let payload;
+  try {
+    payload = build.polygonScenePayload(NORMAL_RIG);
+  } catch (error) {
+    assert.fail(`the normal-map lake was refused: ${error.message}`);
+  }
+  const lake = payload.polygons.find((p) => p.id === "lake");
+  assert.equal(lake.material.uniforms.normalMap, NORMAL_MAP);
+  assert.deepEqual(JSON.parse(JSON.stringify(payload)), payload);
+}
+
+test("a Water lake may name the stock normal map, and the payload carries the path", () => {
+  assertNormalMapAccepted({ polygonScenePayload });
+});
+
+const NORMAL_MAP_INVALID_CASES = [
+  [
+    "a shipped asset outside the allow-list",
+    "Assets/Textures/waterNormalsSmall.jpg",
+  ],
+  ["a parent-directory path", "../index.html"],
+  ["a remote URL", "https://example.invalid/normals.jpg"],
+  [
+    "an absolute path",
+    "/Build/CesiumUnminified/Assets/Textures/waterNormals.jpg",
+  ],
+  ["the allowed path with a query string", `${NORMAL_MAP}?x=1`],
+  ["an empty string", ""],
+  ["a number", 42],
+  ["null", null],
+  ["an array holding the allowed path", [NORMAL_MAP]],
+  ["an object", { url: NORMAL_MAP }],
+];
+
+for (const [name, value] of NORMAL_MAP_INVALID_CASES) {
+  test(`refuses a normalMap that is ${name} with rig-polygons-invalid naming rig and polygon`, () => {
+    const error = refusalOf({
+      id: "rig-bad-normal",
+      polygons: [
+        {
+          ...NORMAL_LAKE,
+          material: {
+            type: "Water",
+            uniforms: { ...WATER_UNIFORMS, normalMap: value },
+          },
+        },
+      ],
+    });
+    assert.equal(error.reason, "rig-polygons-invalid");
+    assert.match(error.message, /rig rig-bad-normal/);
+    assert.match(error.message, /polygon lake/);
+    assert.match(
+      error.message,
+      /material uniform normalMap must be one of Assets\/Textures\/waterNormals\.jpg/,
+    );
+  });
+}
+
+/**
+ * The page-side check, run against any build of the piece, over a fake Cesium
+ * module served from a `Build/CesiumUnminified/` directory so the module URL
+ * has the directory the real one has: the lake's `normalMap` reaches
+ * `Material.fromType` as the asset path resolved against that directory, the
+ * colours become Colors, the numbers pass through, and the wall is untouched.
+ */
+async function assertNormalMapResolved(build, rig, moduleUrl, expectedUrl) {
+  const added = installFakeViewer();
+  try {
+    const payload = build.polygonScenePayload(rig);
+    await build.pagePolygonScene({ ...payload, moduleUrl });
+    const lakeMaterial = added[0].options.appearance.options.material;
+    assert.equal(lakeMaterial.type, "Water");
+    assert.equal(lakeMaterial.uniforms.normalMap, expectedUrl);
+    assert.equal(lakeMaterial.uniforms.frequency, 10);
+    assert.deepEqual(
+      { ...lakeMaterial.uniforms.baseWaterColor },
+      { r: 0.05, g: 0.1, b: 0.2, a: 1 },
+    );
+    const wallMaterial = added[1].options.appearance.options.material;
+    assert.equal(wallMaterial.type, "Color");
+    assert.equal(wallMaterial.uniforms.normalMap, undefined);
+  } finally {
+    delete globalThis.viewer;
+  }
+}
+
+/** Serve the fake Cesium module from `<root>/Build/CesiumUnminified/`. */
+function writeFakeBuild(root) {
+  const directory = path.join(root, "Build", "CesiumUnminified");
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, "index.mjs"), FAKE_CESIUM_SOURCE);
+  const directoryUrl = `${pathToFileURL(directory).href}/`;
+  return {
+    moduleUrl: `${directoryUrl}index.mjs`,
+    expectedUrl: `${directoryUrl}Assets/Textures/waterNormals.jpg`,
+  };
+}
+
+test("the page side hands Material.fromType the normal map resolved against the module's directory", async () => {
+  await withLaneTmp("polygon-normal-map-", async (root) => {
+    const { moduleUrl, expectedUrl } = writeFakeBuild(root);
+    assert.match(
+      expectedUrl,
+      /\/Build\/CesiumUnminified\/Assets\/Textures\/waterNormals\.jpg$/,
+    );
+    await assertNormalMapResolved(
+      { polygonScenePayload, pagePolygonScene },
+      NORMAL_RIG,
+      moduleUrl,
+      expectedUrl,
+    );
+  });
+});
+
+test("the four SSR water rigs give the lake the stock normal map and the page side resolves it", async () => {
+  const rigs = await loadRigs();
+  const ids = [
+    "ssr-water-lake-wall-ssr-off-deferred-off",
+    "ssr-water-lake-wall-ssr-on-deferred-off",
+    "ssr-water-lake-wall-ssr-on-deferred-on",
+    "ssr-water-lake-wall-ssr-off-deferred-on",
+  ];
+  await withLaneTmp("polygon-normal-map-rigs-", async (root) => {
+    const { moduleUrl, expectedUrl } = writeFakeBuild(root);
+    for (const id of ids) {
+      const rig = rigById(rigs, id);
+      const payload = polygonScenePayload(rig);
+      const lake = payload.polygons.find((p) => p.id === "lake");
+      const wall = payload.polygons.find((p) => p.id === "wall");
+      assert.equal(lake.material.uniforms.normalMap, NORMAL_MAP, id);
+      assert.equal(wall.material, undefined, id);
+      assert.deepEqual(wall.color, [1, 0.7, 0.1, 1], id);
+      const added = installFakeViewer();
+      try {
+        await pagePolygonScene({ ...payload, moduleUrl });
+        const material = added[0].options.appearance.options.material;
+        assert.equal(material.uniforms.normalMap, expectedUrl, id);
+      } finally {
+        delete globalThis.viewer;
+      }
+    }
+  });
+});
+
+test("INERTNESS: with normalMap dropped from the Water material's allowed uniforms the acceptance check fails", async () => {
+  assertNormalMapAccepted({ polygonScenePayload });
+  const mutated = await importMutated(PIECE, [
+    [
+      '      normalMap: Object.freeze(["Assets/Textures/waterNormals.jpg"]),',
+      '      normalMapDropped: Object.freeze(["Assets/Textures/waterNormals.jpg"]),',
+    ],
+  ]);
+  assert.throws(
+    () => assertNormalMapAccepted(mutated),
+    (error) =>
+      error instanceof assert.AssertionError &&
+      /the normal-map lake was refused/.test(error.message),
+  );
+});
+
+test("INERTNESS: with the page side passing the unresolved relative path the resolved-URL check fails", async () => {
+  const mutated = await importMutated(PIECE, [
+    [
+      "          uniforms[key] = assetBase + value;",
+      "          uniforms[key] = value;",
+    ],
+  ]);
+  await withLaneTmp("polygon-normal-map-mutant-", async (root) => {
+    const { moduleUrl, expectedUrl } = writeFakeBuild(root);
+    await assert.rejects(
+      assertNormalMapResolved(mutated, NORMAL_RIG, moduleUrl, expectedUrl),
+      (error) => error instanceof assert.AssertionError,
+    );
+  });
 });

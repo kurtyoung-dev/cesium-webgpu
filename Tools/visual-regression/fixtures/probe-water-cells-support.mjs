@@ -13,7 +13,10 @@ import path from "node:path";
 import { after } from "node:test";
 
 import { encodeRgbaPng } from "../../lib/png-rgba.mjs";
-import { stageLandingCellInPage } from "../lib/landing-cell-stage.mjs";
+import {
+  pageWaitForPendingPipelines,
+  stageLandingCellInPage,
+} from "../lib/landing-cell-stage.mjs";
 import { ProbeRefusal } from "../lib/probe-runtime.mjs";
 import { loadRigs } from "../lib/rig-registry.mjs";
 import { OriginRewriteRefusal } from "../lib/sandcastle2-origin-rewrite.mjs";
@@ -177,8 +180,11 @@ export function stubLocator() {
  * the page's arming call on a WebGPU page, so a page that never arms reads
  * `armedDevices: 0`. Each hook answers per rig (and renderer for `gate`):
  * `notApplied`, `settle` (an override of the settle's answer), `leftovers`
- * (what the chrome strip left), `gate` ({errors, deviceLost}) and `pageError`
- * (a message delivered as a `pageerror` when the rig is staged).
+ * (what the chrome strip left), `gate` ({errors, deviceLost}), `pageError`
+ * (a message delivered as a `pageerror` when the rig is staged) and
+ * `pipelines` (an override of the pending-pipeline wait's answer, given the
+ * rig, the renderer, the wait's argument and the function; the default answer
+ * is a drained cache on WebGPU and an unavailable one on WebGL).
  */
 export function makeFakeBrowser(
   log,
@@ -188,6 +194,7 @@ export function makeFakeBrowser(
     leftovers = () => [],
     gate = () => null,
     pageError = () => null,
+    pipelines = () => null,
   } = {},
 ) {
   const makePage = () => {
@@ -218,6 +225,21 @@ export function makeFakeBrowser(
         }
         if (typeof fn === "string") {
           return { removed: 0, leftovers: leftovers(state.rigId) };
+        }
+        if (fn === pageWaitForPendingPipelines) {
+          return (
+            pipelines(state.rigId, state.renderer, arg, fn) ?? {
+              requested: true,
+              available: state.renderer === "webgpu",
+              pendingAtStart: 0,
+              pendingAtEnd: 0,
+              pendingMax: 0,
+              createdAtEnd: 0,
+              framesWaited: state.renderer === "webgpu" ? 1 : 0,
+              waitedMs: 0,
+              timedOut: false,
+            }
+          );
         }
         const src = String(fn);
         if (src.includes("_globalWaterMaskLoadPending")) {

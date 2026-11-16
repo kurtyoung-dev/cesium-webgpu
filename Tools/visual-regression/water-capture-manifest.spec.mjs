@@ -102,6 +102,18 @@ function makeBrowser({ leftovers = () => [], size } = {}) {
           return { removed: 0, leftovers: leftovers(state.rigId) };
         }
         switch (fn.name) {
+          case "pageWaitForPendingPipelines":
+            return {
+              requested: true,
+              available: state.renderer === "webgpu",
+              pendingAtStart: 0,
+              pendingAtEnd: 0,
+              pendingMax: 0,
+              createdAtEnd: 0,
+              framesWaited: state.renderer === "webgpu" ? 1 : 0,
+              waitedMs: 0,
+              timedOut: false,
+            };
           case "pageSettleWaterScene":
             return {
               tilesSettled: true,
