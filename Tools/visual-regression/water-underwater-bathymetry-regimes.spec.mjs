@@ -10,6 +10,13 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import {
+  CARBONATE_COMPENSATION_DEPTH_M,
+  SNELL_CRITICAL_ANGLE_RAD,
+  evaluateBenthicMicroRelief,
+  evaluateSeabedSubstrateOptics,
+  evaluateSnellsWindowOptics,
+} from "./lib/water-optics-cpu-ref.mjs";
 import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
 import {
   assertCallSiteLive,
@@ -17,6 +24,14 @@ import {
   stripUses,
 } from "./water-spec-mutants.mjs";
 import { readEngineShader } from "./lib/engine-shader-source.mjs";
+import {
+  createRecordingDevice,
+  loadOceanRenderer,
+  makeOceanPrimitive,
+  runOceanFrames,
+} from "./lib/ocean-fft-device-harness.mjs";
+import { compileFunction, stripComments } from "./lib/wgsl-mini-eval.mjs";
+import { assertPhase13MultiBiomeRealism } from "./fixtures/water-underwater-bathymetry-support.mjs";
 
 enableEngineTsResolution();
 
@@ -27,17 +42,12 @@ const importEngine = async (p) =>
   await import(pathToFileURL(enginePath(p)).href);
 
 const {
-  CARBONATE_COMPENSATION_DEPTH_M,
   JerlovWaterType,
   PelagicZone,
-  SNELL_CRITICAL_ANGLE_RAD,
   SeabedSubstrateType,
   buildProceduralBathymetryTensor,
-  evaluateBenthicMicroRelief,
   evaluateCase2BioOpticalIOP,
   evaluateFetchLimitedWaveSpectrum,
-  evaluateSeabedSubstrateOptics,
-  evaluateSnellsWindowOptics,
   evaluateUnderwaterVerticalProfile,
   evaluateWaterlineMeniscusAndWetness,
 } = await importEngine("Scene/BathymetryTensorMap.ts");
@@ -451,8 +461,8 @@ test("Subnautica signature visuals: split-lens waterline meniscus & 1.5s emergen
   );
 });
 
-test("8. Single-pass FFT compute chain & auto-sleep, OceanSurface submerged Snell ceiling, BathymetryTensorMap landmarks & GPU upload, and WaterRegionCollection", () => {
-  // 1. Single-pass FFT compute chain + auto-sleep in WebGPUOceanRenderer.ts and OceanSurfacePrimitive.js
+test("8. Single-pass FFT compute chain & auto-sleep, OceanSurface submerged Snell ceiling, BathymetryTensorMap landmarks & GPU upload, and WaterRegionCollection", async () => {
+  // 1. Single-pass FFT compute chain (behaviorally verified on recording device) + auto-sleep
   const oceanRendererSrc = fs.readFileSync(
     enginePath("Renderer/WebGPU/WebGPUOceanRenderer.ts"),
     "utf8",
@@ -466,10 +476,16 @@ test("8. Single-pass FFT compute chain & auto-sleep, OceanSurface submerged Snel
     enginePath("Scene/OceanSurfacePrimitive.js"),
     "utf8",
   );
-  assert.ok(
-    oceanRendererSrc.includes("Ocean FFT single-pass compute chain"),
-    "WebGPUOceanRenderer.ts must execute the FFT ladder in a single compute pass",
+  const { device: recDevice, log: recLog } = createRecordingDevice();
+  const oceanMod = await loadOceanRenderer();
+  const recPrim = makeOceanPrimitive();
+  await runOceanFrames(oceanMod, recDevice, recLog, recPrim, 3);
+  assert.deepEqual(
+    recLog.computePasses.map((p) => p.frame),
+    [1, 2],
+    "WebGPUOceanRenderer must execute the entire FFT + foam ladder in a single beginComputePass per active frame",
   );
+  oceanMod.destroyWebGPUOceanResources(recPrim);
   // The sleep decision lives in one place, the primitive, against the height above
   // the sea surface; the renderer must not carry a second predicate.
   assert.ok(
@@ -593,18 +609,32 @@ test("9. Phase 8 Open-Source Realism & Water-Type Close-Range Transparency: cell
   assert.ok(
     oceanSurfaceWgsl.includes("waterTypeTurbidity") &&
       oceanSurfaceWgsl.includes("surfaceAlpha") &&
-      oceanSurfaceWgsl.includes("outc.color = vec4<f32>(color, surfaceAlpha);"),
+      oceanSurfaceWgsl.includes(
+        "shaded.color = vec4<f32>(color, surfaceAlpha);",
+      ),
     "OceanSurface.wgsl must compute water-type and Fresnel-dependent surfaceAlpha for close-range transparency",
+  );
+  const composeOceanSurfaceAlpha = compileFunction(
+    stripComments(oceanSurfaceWgsl),
+    "composeOceanSurfaceAlpha",
+    {},
+  );
+  assert.ok(
+    Math.abs(composeOceanSurfaceAlpha(0.1, 0.0, 1.0, false) - 0.28) < 1e-6,
+    "composeOceanSurfaceAlpha must preserve the 0.28 translucency floor when no refracted backdrop is valid",
+  );
+  assert.ok(
+    Math.abs(composeOceanSurfaceAlpha(0.45, 0.0, 0.9, true) - 0.9) < 1e-6,
+    "composeOceanSurfaceAlpha must switch to edgeAlpha when refracted backdrop radiance is already composited into color",
   );
 
   const oceanRendererTs = fs.readFileSync(
     enginePath("Renderer/WebGPU/WebGPUOceanRenderer.ts"),
     "utf8",
   );
-  assert.ok(
-    oceanRendererTs.includes(
-      "makeSceneFBTargets(sceneFormat, { translucent: true })",
-    ),
+  assert.match(
+    oceanRendererTs,
+    /makeSceneFBTargets\(sceneFormat,\s*\{\s*translucent:\s*true,\s*emitsGBuffer:\s*mrtActive,?\s*\}\)/,
     "WebGPUOceanRenderer.ts must enable hardware alpha blending ({ translucent: true }) on the ocean surface pipeline",
   );
 });
@@ -682,7 +712,7 @@ test("11. Phase 9.B (9.4-9.7): 2-phase flow-advected Voronoi lace & 3D whitewate
     "GlobeTerrain.wgsl must implement dual-focal-depth caustics and overhead foam shadowing (9.7)",
   );
   assert.ok(
-    globeWgsl.includes("spatialCoord: vec2<f32>") &&
+    globeWgsl.includes("seabedMeters: vec2<f32>") &&
       globeWgsl.includes("baySeaLevelGate") &&
       globeWgsl.includes("inFlightImageryKeep"),
     "GlobeTerrain.wgsl must drive submerged volume rendering from smooth spatial coordinates and preserve coastal bay/reef continuity",
@@ -783,212 +813,16 @@ test("14. Phase 12 (12.1-12.5): Subnautica 1/2 & Tidewater Second-Pass Realism â
 });
 
 test("15. Phase 13 (13.1-13.6): Multi-Biome Planetary Hydrosphere Realism â€” Case-2 CDOM/Chl-a/SPM Bio-Optics, Fetch-Limited JONSWAP & 2-Phase River Flow, Swamp Duckweed & Iridescence, Rift/Glacial/Hypersaline Lakes, and Horizon-Cone Reflection", () => {
-  // 13.1: Case-2 Bio-Optical IOP Model (CDOM + Chl-a + Mineral SPM + Brine Eta)
-  const swampOptics = evaluateCase2BioOpticalIOP({
-    cdomConcentration: 1.4,
-    chlorophyllConcentration: 1.2,
-    mineralSpmConcentration: 0.18,
-    stagnantMarginFactor: 0.85,
-  });
-  assert.ok(
-    swampOptics.sigmaA.b > swampOptics.sigmaA.g * 2.5 &&
-      swampOptics.sigmaA.b > swampOptics.sigmaA.r * 2.5 &&
-      swampOptics.gordonSubsurfaceAlbedo.r >
-        swampOptics.gordonSubsurfaceAlbedo.b,
-    "CDOM humic tannin absorption must extinguish blue far more strongly than green/red and shift Gordon albedo toward warm amber-brown",
-  );
-  assert.ok(
-    swampOptics.duckweedMatCoverage > 0.35 &&
-      swampOptics.biogenicIridescenceStrength > 0.4,
-    "Swamp/wetland IOP must activate duckweed mat coverage and biogenic thin-film iridescence",
-  );
-
-  const glacialOptics = evaluateCase2BioOpticalIOP({
-    cdomConcentration: 0.02,
-    chlorophyllConcentration: 0.04,
-    mineralSpmConcentration: 1.25,
-    glacialRockFlourFraction: 1.0,
-  });
-  assert.ok(
-    glacialOptics.sigmaBb.g > 0.14 &&
-      glacialOptics.sigmaBb.b > 0.14 &&
-      glacialOptics.gordonSubsurfaceAlbedo.g >
-        glacialOptics.gordonSubsurfaceAlbedo.r,
-    "Glacial rock-flour SPM must produce high cyan-turquoise backscattering albedo",
-  );
-
-  const hypersalineOptics = evaluateCase2BioOpticalIOP({
-    cdomConcentration: 0.08,
-    chlorophyllConcentration: 0.05,
-    mineralSpmConcentration: 0.35,
-    salinityPermil: 290.0,
-  });
-  assert.ok(
-    hypersalineOptics.refractiveIndex > 1.35 &&
-      hypersalineOptics.haliteSaltCrustFactor > 0.85,
-    `Hypersaline brine must elevate index of refraction above 1.35 (got ${hypersalineOptics.refractiveIndex}) and activate halite salt-crust rim`,
-  );
-
-  // 13.2: Fetch-Limited JONSWAP Wave Spectrum & 2-Phase Anisotropic River Flow Advection
-  const swampWave = evaluateFetchLimitedWaveSpectrum({
-    fetchMeters: 90.0,
-    windSpeedMetersPerSecond: 6.0,
-    vegetationCanopyDamping: 0.85,
-  });
-  const lakeWave = evaluateFetchLimitedWaveSpectrum({
-    fetchMeters: 4500.0,
-    windSpeedMetersPerSecond: 8.5,
-  });
-  const oceanWave = evaluateFetchLimitedWaveSpectrum({
-    fetchMeters: 500000.0,
-    windSpeedMetersPerSecond: 12.0,
-  });
-  const riverFlow = evaluateFetchLimitedWaveSpectrum({
-    fetchMeters: 320.0,
-    windSpeedMetersPerSecond: 4.0,
-    waterDepthMeters: 1.4,
-    flowSpeedMetersPerSecond: 2.4,
-    riverBedSlope: 0.025,
-    timeSeconds: 1.25,
-  });
-
-  assert.equal(
-    swampWave.octaveWeights.swell150m,
-    0.0,
-    "Short-fetch swamp (90 m) must suppress 150 m ocean swell to zero",
-  );
-  assert.ok(
-    swampWave.glassMirrorCalmFactor > 0.75,
-    "Sheltered canopy-damped swamp must exhibit high glass-mirror calm factor",
-  );
-  assert.ok(
-    lakeWave.octaveWeights.swell150m === 0.0 &&
-      lakeWave.octaveWeights.windWave15m > 0.45 &&
-      oceanWave.octaveWeights.swell150m === 1.0,
-    "Inland lake (4.5 km fetch) must retain 15 m wind chop while suppressing 150 m open-ocean swell",
-  );
-  assert.ok(
-    riverFlow.anisotropicFlowAdvection.riffleChevronIntensity > 0.25 &&
-      Math.abs(
-        riverFlow.anisotropicFlowAdvection.phaseBlendWeight0 +
-          riverFlow.anisotropicFlowAdvection.phaseBlendWeight1 -
-          1.0,
-      ) < 1e-6,
-    "River flow advection must synthesize V-chevron riffles and unit-sum 2-phase sawtooth weights",
-  );
-
-  // Extended WaterType, OsmWaterTypeAdapter, and GlobeWater.evaluateBiomeOptics
-  assert.equal(
-    OsmWaterTypeAdapter.classifyTags({ wetland: "swamp" }).waterType,
-    WaterType.SWAMP,
-  );
-  assert.equal(
-    OsmWaterTypeAdapter.classifyTags({ water: "glacial_lake" }).waterType,
-    WaterType.DEEP_GLACIAL_LAKE,
-  );
-  assert.equal(
-    OsmWaterTypeAdapter.classifyTags({ water: "rift_lake" }).waterType,
-    WaterType.ANCIENT_RIFT_LAKE,
-  );
-  assert.equal(
-    OsmWaterTypeAdapter.classifyTags({ water: "salt_lake" }).waterType,
-    WaterType.HYPERSALINE_LAKE,
-  );
-  assert.equal(
-    OsmWaterTypeAdapter.classifyTags({ water: "blackwater" }).waterType,
-    WaterType.BLACKWATER_RIVER,
-  );
-  assert.equal(
-    OsmWaterTypeAdapter.classifyTags({ water: "estuary" }).waterType,
-    WaterType.ESTUARY,
-  );
-
-  const mockScene = { primitives: { add() {}, remove() {} } };
-  const mockGlobe = {};
-  const water = new GlobeWater(mockScene, mockGlobe);
-  const baikalBiome = water.evaluateBiomeOptics(WaterType.ANCIENT_RIFT_LAKE);
-  assert.equal(baikalBiome.waterType, WaterType.ANCIENT_RIFT_LAKE);
-  assert.ok(baikalBiome.waveSpectrum.octaveWeights.chop50m > 0.8);
-
-  // Landmarks in BathymetryTensorMap (Lake Baikal, Dead Sea, Glacial Lake, Everglades)
-  const tensor = buildProceduralBathymetryTensor(360, 181);
-  const baikal = tensor.sample(
-    (108.0 * Math.PI) / 180.0,
-    (53.5 * Math.PI) / 180.0,
-  );
-  const glacial = tensor.sample(
-    (-116.2 * Math.PI) / 180.0,
-    (51.4 * Math.PI) / 180.0,
-  );
-  const everglades = tensor.sample(
-    (-80.8 * Math.PI) / 180.0,
-    (25.6 * Math.PI) / 180.0,
-  );
-  assert.ok(
-    baikal.depthMeters > 1000.0 && baikal.jerlovType === JerlovWaterType.TYPE_I,
-    `Lake Baikal landmark must resolve to >1000 m depth and Jerlov Type I clarity, got depth=${baikal.depthMeters}`,
-  );
-  assert.equal(
-    glacial.jerlovType,
-    JerlovWaterType.COASTAL_5,
-    "Canadian Rockies glacial lake landmark must resolve to Jerlov Coastal 5 rock-flour scattering",
-  );
-  assert.equal(
-    everglades.jerlovType,
-    JerlovWaterType.COASTAL_9,
-    "Florida Everglades swamp landmark must resolve to Jerlov Coastal 9 CDOM/peat",
-  );
-
-  // 13.3-13.6: WGSL shader symbols and Sandcastle2 multi-biome bookmarks
-  const globeWgsl = readEngineShader("Shaders/WebGPU/Globe/GlobeTerrain.wgsl", {
-    eol: "native",
-  });
-  assert.ok(
-    globeWgsl.includes("fn evaluateMultiBiomeHydroOptics(") &&
-      globeWgsl.includes("riftGrabenDropoff") &&
-      globeWgsl.includes("cdomTanninAbsorption") &&
-      globeWgsl.includes("glacialRockFlourGlow") &&
-      globeWgsl.includes("fetchWaveAttenuation") &&
-      globeWgsl.includes("riverFlowAdvection") &&
-      globeWgsl.includes("swampDuckweedMat") &&
-      globeWgsl.includes("biogenicIridescence") &&
-      globeWgsl.includes("haliteSaltCrustRim") &&
-      globeWgsl.includes("riftMethaneIce") &&
-      globeWgsl.includes("localHorizonReflection"),
-    "GlobeTerrain.wgsl must wire all Phase 13 multi-biome hydro-optical, fetch-wave, swamp, rift/glacial/hypersaline, and local horizon-cone reflection features",
-  );
-
-  const oceanSurfaceWgsl = fs.readFileSync(
-    enginePath("Shaders/WebGPU/Ocean/OceanSurface.wgsl"),
-    "utf8",
-  );
-  assert.ok(
-    oceanSurfaceWgsl.includes("horizonConeGate") &&
-      oceanSurfaceWgsl.includes("localHorizonReflection"),
-    "OceanSurface.wgsl must wire local terrain/cliff horizon-cone sky occlusion reflection (13.5)",
-  );
-
-  const galleryDir = path.resolve(
+  assertPhase13MultiBiomeRealism({
     root,
-    "packages/sandcastle/gallery/webgpu-global-water-weather",
-  );
-  const mainJs = fs.readFileSync(path.join(galleryDir, "main.js"), "utf8");
-  const indexHtml = fs.readFileSync(
-    path.join(galleryDir, "index.html"),
-    "utf8",
-  );
-  for (const biomeBookmark of [
-    "baikalRift",
-    "evergladesSwamp",
-    "rockiesGlacial",
-    "deadSeaBrine",
-  ]) {
-    assert.ok(
-      mainJs.includes(`${biomeBookmark}: {`) &&
-        indexHtml.includes(`flyToLocation('${biomeBookmark}')`),
-      `Sandcastle2 showcase must expose multi-biome bookmark '${biomeBookmark}'`,
-    );
-  }
+    GlobeWater,
+    JerlovWaterType,
+    OsmWaterTypeAdapter,
+    WaterType,
+    buildProceduralBathymetryTensor,
+    evaluateCase2BioOpticalIOP,
+    evaluateFetchLimitedWaveSpectrum,
+  });
 });
 
 // Test 8 pins the Snell ceiling by name, and a name keeps matching after its uses are

@@ -1307,6 +1307,15 @@ const CONVENTION_SCAN_CLASSIFICATION = Object.freeze([
   },
   {
     relativePath:
+      "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererFrustumLoop.ts",
+    identifier: "enabled",
+    count: 1,
+    scope: "non-celestial-alias",
+    reason:
+      "WebGPUDrawCommand.enabled command-list state (the deferred ocean surface commands)",
+  },
+  {
+    relativePath:
       "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessStageCollection.ts",
     identifier: "enabled",
     count: 1,

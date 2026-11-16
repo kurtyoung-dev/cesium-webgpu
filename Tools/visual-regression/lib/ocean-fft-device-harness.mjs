@@ -150,7 +150,12 @@ export async function loadOceanRenderer({
   };
 }
 
-const TEXEL_CHANNELS = { rgba32float: 4, rg32float: 2, r32float: 1 };
+const TEXEL_CHANNELS = {
+  rgba32float: 4,
+  rg32float: 2,
+  r32float: 1,
+  rgba16float: 4,
+};
 
 function toBytes(data, dataOffset = 0, size) {
   if (data instanceof ArrayBuffer) {
@@ -170,6 +175,7 @@ function resolveEntry(entry) {
   const resource = entry.resource;
   if (resource?.kind === "view") {
     out.texture = resource.texture;
+    out.view = resource;
   } else if (resource?.kind === "sampler") {
     out.sampler = resource;
   } else if (resource?.buffer) {
@@ -273,6 +279,7 @@ export function createRecordingDevice(options = {}) {
         }
         const width = size.width ?? size[0];
         const height = size.height ?? size[1] ?? 1;
+        const depthOrArrayLayers = size.depthOrArrayLayers ?? size[2] ?? 1;
         const bytes = toBytes(data);
         const floats = new Float32Array(
           bytes.buffer.slice(
@@ -281,15 +288,23 @@ export function createRecordingDevice(options = {}) {
           ),
         );
         const rowFloats = (layout.bytesPerRow ?? width * channels * 4) / 4;
+        const rowsPerImage = layout.rowsPerImage ?? height;
+        const imageFloats = rowsPerImage * rowFloats;
         const base = (layout.offset ?? 0) / 4;
         const originX = destination.origin?.x ?? 0;
         const originY = destination.origin?.y ?? 0;
-        for (let y = 0; y < height; y++) {
-          for (let x = 0; x < width; x++) {
-            const texel = (y + originY) * texture.width + x + originX;
-            for (let c = 0; c < channels; c++) {
-              texture.data[texel * 4 + c] =
-                floats[base + y * rowFloats + x * channels + c];
+        const originZ = destination.origin?.z ?? 0;
+        for (let z = 0; z < depthOrArrayLayers; z++) {
+          const zBase = base + z * imageFloats;
+          const layerOffset = (z + originZ) * texture.height * texture.width;
+          for (let y = 0; y < height; y++) {
+            for (let x = 0; x < width; x++) {
+              const texel =
+                layerOffset + (y + originY) * texture.width + x + originX;
+              for (let c = 0; c < channels; c++) {
+                texture.data[texel * 4 + c] =
+                  floats[zBase + y * rowFloats + x * channels + c];
+              }
             }
           }
         }
@@ -301,21 +316,41 @@ export function createRecordingDevice(options = {}) {
     createTexture(descriptor) {
       const width = descriptor.size.width ?? descriptor.size[0];
       const height = descriptor.size.height ?? descriptor.size[1] ?? 1;
+      const depthOrArrayLayers =
+        descriptor.size.depthOrArrayLayers ?? descriptor.size[2] ?? 1;
+      const mipLevelCount = descriptor.mipLevelCount ?? 1;
       const texture = {
         label: descriptor.label,
         width,
         height,
+        depthOrArrayLayers,
+        mipLevelCount,
         format: descriptor.format,
         usage: descriptor.usage,
         destroyed: false,
         data: TEXEL_CHANNELS[descriptor.format]
-          ? new Float32Array(width * height * 4)
+          ? new Float32Array(width * height * depthOrArrayLayers * 4)
           : null,
         destroy() {
           texture.destroyed = true;
         },
-        createView() {
-          return { kind: "view", texture };
+        createView(viewDescriptor = {}) {
+          const baseArrayLayer = viewDescriptor.baseArrayLayer ?? 0;
+          const baseMipLevel = viewDescriptor.baseMipLevel ?? 0;
+          return {
+            kind: "view",
+            texture,
+            dimension:
+              viewDescriptor.dimension ??
+              (depthOrArrayLayers > 1 ? "2d-array" : "2d"),
+            baseArrayLayer,
+            arrayLayerCount:
+              viewDescriptor.arrayLayerCount ??
+              depthOrArrayLayers - baseArrayLayer,
+            baseMipLevel,
+            mipLevelCount:
+              viewDescriptor.mipLevelCount ?? mipLevelCount - baseMipLevel,
+          };
         },
       };
       log.textures.push(texture);
@@ -504,6 +539,7 @@ export async function runOceanFrames(api, device, log, prim, frames) {
     );
     await new Promise((done) => setImmediate(done));
   }
+  log.frame = firstFrame + frames;
   const grouped = Array.from({ length: frames }, () => []);
   for (const dispatch of log.dispatches.slice(start)) {
     grouped[dispatch.frame - firstFrame].push(dispatch);

@@ -540,17 +540,24 @@ test("B2 the declared float count matches the packer's cursor", () => {
   const eyeWidth = /export const EYE_CARTOGRAPHIC_FLOATS = (\d+);/.exec(
     cameraUbTs,
   );
+  const waterTailWidth = /export const WATER_CAMERA_TAIL_FLOATS = (\d+);/.exec(
+    typesTs,
+  );
   assert.ok(
     eyeWidth !== null,
     "the eye cartographic tail width must be declared",
+  );
+  assert.ok(
+    waterTailWidth !== null,
+    "the water camera tail width must be declared",
   );
   // A tail appended AFTER this row's own moves none of its offsets, so the law
   // is "the 232 floats that preceded this row, plus its own width, plus every
   // width appended since" — not a frozen total.
   assert.equal(
     Number(declared[1]),
-    232 + Number(width[1]) + Number(eyeWidth[1]),
-    "232 pre-existing floats, the three celestial vec4 lanes, and the eye cartographic tail appended after them",
+    232 + Number(width[1]) + Number(eyeWidth[1]) + Number(waterTailWidth[1]),
+    "232 pre-existing floats, the three celestial vec4 lanes, and the eye cartographic + water tails appended after them",
   );
   assert.ok(
     width !== null,
@@ -2027,10 +2034,20 @@ function verdict(override) {
     // Tails appended after this row's own move none of its offsets, so the law
     // is "232 before it, its own width, and whatever has been appended since".
     const eyeWidth = /export const EYE_CARTOGRAPHIC_FLOATS = (\d+);/.exec(ub);
-    if (declared === null || width === null || eyeWidth === null) {
+    const waterTailWidth =
+      /export const WATER_CAMERA_TAIL_FLOATS = (\d+);/.exec(types);
+    if (
+      declared === null ||
+      width === null ||
+      eyeWidth === null ||
+      waterTailWidth === null
+    ) {
       return false;
     }
-    if (Number(declared[1]) !== 232 + Number(width[1]) + Number(eyeWidth[1])) {
+    if (
+      Number(declared[1]) !==
+      232 + Number(width[1]) + Number(eyeWidth[1]) + Number(waterTailWidth[1])
+    ) {
       return false;
     }
     return /surfaceShaderSetOptions\.applyCelestialWater =\s*celestialTail\.enable > 0\.0 && showReflectiveOcean;/.test(
@@ -2181,7 +2198,7 @@ test("G11 UNREACHABLE — the WebGL define emitted without its water", () => {
 test("G12 WIDTH — the declared float count left behind the tail", () => {
   withMutation(
     TYPES_PATH,
-    "export const CAMERA_UNIFORM_FLOATS = 264;",
+    "export const CAMERA_UNIFORM_FLOATS = 272;",
     "export const CAMERA_UNIFORM_FLOATS = 232;",
     false,
   );

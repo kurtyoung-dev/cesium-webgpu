@@ -256,10 +256,7 @@ struct CameraUniforms {
   // z = water detail bias: quality preset (LOW -0.35, HIGH +0.45) plus half the
   //     bathymetric relief boost. Read by the enhanced ocean only. The vessel
   //     wake does NOT ride here; it has `vesselWakeGate`.
-  // w = ONE sign-coded float, because no free lane exists: positive = ROV lamp
-  //     intensity, negative = minus the emergence wetness. The lamp wins, so
-  //     wetness reads 0 while the lamp is on (a known limitation).
-  //     Packed by `resolveWaterCameraControls`.
+  // w = reserved (0.0).
   // All-zero by default, which leaves `czm_gammaCorrect` an identity no-op
   // and the SDR render unchanged.
   hdrControl: vec4<f32>,
@@ -280,10 +277,7 @@ struct CameraUniforms {
   //     `worldToSunClip * translate(camera)`, so the fragment shader must
   //     project `v_positionRTE`. 0 keeps the absolute matrices and
   //     `v_positionMC` for the planar scene modes.
-  // z = near-surface water transparency in [0, 1]; w = dive depth in metres.
-  //     Both come from the water controls (`resolveWaterCameraControls`),
-  //     are written in both branches of the cascade tail, and are read by the
-  //     enhanced ocean only.
+  // z = reserved (0.0); w = reserved (0.0).
   cloudShadowCascadeParams: vec4<f32>,
   // Celestial water reflection: the microfacet Sun glint and the moonglade the
   // FFT ocean carries in `Ocean/OceanSurface.wgsl`, ported here so the same
@@ -329,7 +323,17 @@ struct CameraUniforms {
   oceanWaveSeconds: f32,
   eyeToEnu: mat3x3<f32>,
   eyeEllipsoidCurvature: vec2<f32>,
-  _padEyeCurvature: vec2<f32>,
+  rovSpotlightGain: f32,
+  emergenceWetness: f32,
+  // Enhanced-ocean camera lanes packed by WebGPUGlobeSurfaceWaterUB:
+  //   waterCameraControl.x = near-surface transparency in [0, 1]
+  //                     .y = manual dive depth in metres (>= 0)
+  //                     .z = active 3D FFT ocean core radius in metres (0 when inactive)
+  //                     .w = resident EGM2008 geoid undulation at eye in metres (0 on ellipsoid)
+  //   waterWaveGroupControl.xy = per-tile f64 fractional wave-group phase (33396 repeats)
+  //                        .zw = per-tile f64 fractional seabed-lattice phase (1000 repeats)
+  waterCameraControl: vec4<f32>,
+  waterWaveGroupControl: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: CameraUniforms;
@@ -3067,26 +3071,33 @@ fn computeCelestialWaterSpecular(
 
 //>>ifdef ENHANCED_OCEAN
 // Evaluates a zero-SFU (pure ALU triangle-quintic) multi-directional stochastic
-// wave field from tile-continuous wave coordinates:
+// wave field on the integer-periodic ~1.2 km wave-group lattice:
 //   .xy = 2D curl-like spatial domain warp in [-1, 1] that bends wave crests
 //   .z  = Longuet-Higgins wave-group amplitude envelope in [0.32, 1.36]
-//   .w  = Non-periodic sub-harmonic macro-swell slope perturbation in [-1, 1]
+//   .w  = Lattice-periodic sub-harmonic macro-swell slope perturbation in [-1, 1]
 fn evaluateStochasticWaveField(waveCoord: vec2<f32>, t: f32) -> vec4<f32> {
-  let p0 = waveCoord * 0.11803399 + vec2<f32>(t * 0.0071, -t * 0.0053);
+  let p0 = vec2<f32>(
+    waveCoord.x + waveCoord.y,
+    waveCoord.x - waveCoord.y,
+  ) + vec2<f32>(t * 0.0071, -t * 0.0053);
   let p1 = vec2<f32>(
-    waveCoord.x * 0.07294902 - waveCoord.y * 0.15450850,
-    waveCoord.x * 0.15450850 + waveCoord.y * 0.07294902,
-  ) + vec2<f32>(-t * 0.0063, t * 0.0089);
+    waveCoord.x * 2.0 - waveCoord.y,
+    waveCoord.x + waveCoord.y * 2.0,
+  ) + vec2<f32>(t * -0.0063, t * 0.0089);
   let p2 = vec2<f32>(
-    waveCoord.x * -0.13819660 + waveCoord.y * 0.09549150,
-    -waveCoord.x * 0.09549150 - waveCoord.y * 0.13819660,
+    -waveCoord.x + waveCoord.y * 2.0,
+    -waveCoord.x * 2.0 - waveCoord.y,
   ) + vec2<f32>(t * 0.0047, t * 0.0061);
 
   let f0 = abs(fract(vec4<f32>(p0, p1)) * 2.0 - 1.0);
   let q0 = f0 * f0 * (3.0 - 2.0 * f0) * 2.0 - 1.0;
 
   let warpedP2 = p2 + vec2<f32>(q0.x + q0.w, q0.y - q0.z) * 0.37;
-  let f1 = abs(fract(vec4<f32>(warpedP2, warpedP2 * 1.61803399 + vec2<f32>(0.29, 0.71))) * 2.0 - 1.0);
+  let p3 = vec2<f32>(
+    warpedP2.x * 2.0 + warpedP2.y,
+    warpedP2.x - warpedP2.y * 2.0,
+  ) + vec2<f32>(0.29, 0.71);
+  let f1 = abs(fract(vec4<f32>(warpedP2, p3)) * 2.0 - 1.0);
   let q1 = f1 * f1 * (3.0 - 2.0 * f1) * 2.0 - 1.0;
 
   let warpX = (q0.x * 0.52 + q0.z * 0.31 + q1.x * 0.17);
@@ -3095,6 +3106,21 @@ fn evaluateStochasticWaveField(waveCoord: vec2<f32>, t: f32) -> vec4<f32> {
   let groupEnvelope = mix(0.32, 1.36, clamp(groupRaw, 0.0, 1.0));
   let subHarmonicSwell = (q1.x * 0.46 + q1.z * 0.34 + (q0.x - q0.z) * 0.20) * groupEnvelope;
   return vec4<f32>(warpX, warpY, groupEnvelope, subHarmonicSwell);
+}
+
+const OCEAN_GROUP_REPEATS: f32 = 33396.0;
+
+// The seabed lattice: 1000 cells around the equator, so one cell is about
+// 40 km east by 20 km north there. The seabed layers of a dive read metres
+// within the cell, so their features keep metric sizes and never repeat inside
+// the detail fade; the only seam is on the cell lines.
+const OCEAN_SEABED_REPEATS: f32 = 1000.0;
+
+// 1.0 when the hydrography texel at `coord` is classified as a river channel
+// (type code 9 in the low nibble of G), else 0.0.
+fn waterMaskTexelIsRiver(coord: vec2<i32>) -> f32 {
+  let g = u32(textureLoad(waterMaskTexture, coord, 0).g * 255.0 + 0.5);
+  return select(0.0, 1.0, (g & 15u) == 9u);
 }
 
 // (a / b)^2 of the rendered ellipsoid, from its inverse radii: the factor that
@@ -3369,9 +3395,9 @@ fn computeEnhancedOcean(
     // reconstructs only tile-local quantities: euvLocal = geoUV × spanNorm, the
     // small tile-relative ellipsoid UV, and its per-pixel derivatives
     // euvD = spanNorm × geoUV-derivative, which are seam-free because they
-    // avoid the f32 east-west cancellation. Planar 2D and Columbus View modes
-    // pack a projected-metres span, so euvD blows up, the footprint fade
-    // collapses every octave, and the ocean renders flat.
+    // avoid the f32 east-west cancellation. The packer takes the span from the
+    // tile's geodetic rectangle in every scene mode, so 2D and Columbus View
+    // reconstruct the same coordinates as 3D.
     waveN = sampleOceanWaveNormals(
       euvLocal, euvDx, euvDy,
       tile.oceanWavePhaseA.xy, tile.oceanWavePhaseA.zw, tile.oceanWavePhaseB.xy,
@@ -3526,6 +3552,7 @@ fn computeEnhancedOcean(
   let wmMetaBilinear = textureSampleLevel(waterMaskTexture, waterMaskSampler, wmHydroUV, 0.0);
   let hasHydroRgba = wmMetaBilinear.a < 0.99;
   var packedHydroG: u32 = 0u;
+  var wmLoaded = vec4<f32>(0.0);
   if (hasHydroRgba) {
     let wmTexDim = textureDimensions(waterMaskTexture, 0);
     let wmTexCoord = clamp(
@@ -3533,14 +3560,17 @@ fn computeEnhancedOcean(
       vec2<i32>(0),
       vec2<i32>(wmTexDim) - vec2<i32>(1),
     );
-    let wmLoaded = textureLoad(waterMaskTexture, wmTexCoord, 0);
+    wmLoaded = textureLoad(waterMaskTexture, wmTexCoord, 0);
     packedHydroG = u32(wmLoaded.g * 255.0 + 0.5);
   }
   let hydroTypeCode = packedHydroG & 15u;
   let hydroUpperNibble = (packedHydroG >> 4u) & 15u;
   let isHydroRiver = hasHydroRgba && hydroTypeCode == 9u;
   let isHydroLake = hasHydroRgba && hydroTypeCode >= 1u && hydroTypeCode <= 7u;
-  let enuFromEyeEarly = (camera.eyeToEnu * positionEC).xy;
+  let worldRep1 = tile.oceanWavePhaseA.xy + euvLocal * OCEAN_OCTAVE_REPEATS_1;
+  let worldRep2 = tile.oceanWavePhaseA.zw + euvLocal * OCEAN_OCTAVE_REPEATS_2;
+  let worldRep3 = tile.oceanWavePhaseB.xy + euvLocal * OCEAN_OCTAVE_REPEATS_3;
+  let worldGroupRep = camera.waterWaveGroupControl.xy + euvLocal * OCEAN_GROUP_REPEATS;
 
   if (showOceanWaves && waveIntensityFade > 1.0e-5) {
     let rotLenDx = length(euvDx);
@@ -3554,11 +3584,11 @@ fn computeEnhancedOcean(
       rotMinRaw < rotMaxRaw * 0.02 || rotUvDet < rotMaxRaw * rotMaxRaw * 0.002,
     );
     let footMinRot = max(safeRotMin, rotMaxRaw / OCEAN_SAMPLER_MAX_ANISO);
-    // Sub-harmonic golden-ratio conjugate (scaleA = 0.618034, ~243 m) and
-    // macro-swell (scaleB = 0.2763932, ~543 m) octaves remain resolvable at
-    // medium and high zoom-out altitudes after the 15 m and 50 m chop fade,
-    // breaking up the 150 m base normal-map grid with stochastic domain warping
-    // and Longuet-Higgins wave-group modulation.
+    // Sub-harmonic (~240 m) and macro-swell (~537 m) octaves remain resolvable
+    // at medium and high zoom-out altitudes after the 15 m and 50 m chop fade,
+    // breaking up the 150 m base normal-map grid on the integer-periodic ~1.2 km
+    // wave-group lattice with stochastic domain warping and Longuet-Higgins
+    // wave-group modulation.
     let scaleA: f32 = 1.6180340;
     let scaleB: f32 = 2.4142136;
     let subScaleA: f32 = 1.0 / scaleA;
@@ -3579,22 +3609,21 @@ fn computeEnhancedOcean(
       isHydroRiver,
     );
     if (wRot1 + wRot2 > OCEAN_WAVE_MARCH_CUTOFF) {
-      let baseWaveCoord = enuFromEyeEarly * (1.0 / 150.0);
-      let stochasticWave = evaluateStochasticWaveField(baseWaveCoord, t);
+      let stochasticWave = evaluateStochasticWaveField(worldGroupRep, t);
       let domainWarp = stochasticWave.xy;
       let groupEnvelope = stochasticWave.z;
-      let g1x = euvDx * OCEAN_OCTAVE_REPEATS_1;
-      let g1y = euvDy * OCEAN_OCTAVE_REPEATS_1;
-      let cA: f32 = 0.9165151;
-      let sA: f32 = 0.4000000;
-      let rotAx = (baseWaveCoord.x * cA - baseWaveCoord.y * sA) * subScaleA;
-      let rotAy = (baseWaveCoord.x * sA + baseWaveCoord.y * cA) * subScaleA;
+      let gGroupX = euvDx * OCEAN_GROUP_REPEATS;
+      let gGroupY = euvDy * OCEAN_GROUP_REPEATS;
+      let cA: f32 = 0.6000000;
+      let sA: f32 = 0.8000000;
+      let rotAx = worldGroupRep.x * 3.0 - worldGroupRep.y * 4.0;
+      let rotAy = worldGroupRep.x * 4.0 + worldGroupRep.y * 3.0;
       let coordRotA =
         vec2<f32>(rotAx, rotAy) +
         domainWarp * 0.42 +
         fract(t * vec2<f32>(-0.019, 0.023));
-      let gradAx = vec2<f32>(g1x.x * cA - g1x.y * sA, g1x.x * sA + g1x.y * cA) * subScaleA;
-      let gradAy = vec2<f32>(g1y.x * cA - g1y.y * sA, g1y.x * sA + g1y.y * cA) * subScaleA;
+      let gradAx = vec2<f32>(gGroupX.x * 3.0 - gGroupX.y * 4.0, gGroupX.x * 4.0 + gGroupX.y * 3.0);
+      let gradAy = vec2<f32>(gGroupY.x * 3.0 - gGroupY.y * 4.0, gGroupY.x * 4.0 + gGroupY.y * 3.0);
       let rawRotA = textureSampleGrad(
         oceanNormalMap, oceanNormalSampler, coordRotA, gradAx, gradAy,
       ).xyz * 2.0 - 1.0;
@@ -3603,16 +3632,16 @@ fn computeEnhancedOcean(
         -rawRotA.x * sA + rawRotA.y * cA,
       );
 
-      let cB: f32 = 0.6180340;
-      let sB: f32 = -0.7861514;
-      let rotBx = (baseWaveCoord.x * cB - baseWaveCoord.y * sB) * subScaleB;
-      let rotBy = (baseWaveCoord.x * sB + baseWaveCoord.y * cB) * subScaleB;
+      let cB: f32 = 0.8944272;
+      let sB: f32 = -0.4472136;
+      let rotBx = worldGroupRep.x * 2.0 + worldGroupRep.y;
+      let rotBy = -worldGroupRep.x + worldGroupRep.y * 2.0;
       let coordRotB =
         vec2<f32>(rotBx, rotBy) -
         vec2<f32>(domainWarp.y, -domainWarp.x) * 0.36 +
         fract(t * vec2<f32>(0.014, -0.011));
-      let gradBx = vec2<f32>(g1x.x * cB - g1x.y * sB, g1x.x * sB + g1x.y * cB) * subScaleB;
-      let gradBy = vec2<f32>(g1y.x * cB - g1y.y * sB, g1y.x * sB + g1y.y * cB) * subScaleB;
+      let gradBx = vec2<f32>(gGroupX.x * 2.0 + gGroupX.y, -gGroupX.x + gGroupX.y * 2.0);
+      let gradBy = vec2<f32>(gGroupY.x * 2.0 + gGroupY.y, -gGroupY.x + gGroupY.y * 2.0);
       let rawRotB = textureSampleGrad(
         oceanNormalMap, oceanNormalSampler, coordRotB, gradBx, gradBy,
       ).xyz * 2.0 - 1.0;
@@ -3695,7 +3724,8 @@ fn computeEnhancedOcean(
   let highlightFade = 1.0 - clamp(lightingFade, 0.0, 1.0);
   let oceanTransition = 1.0 - clamp(camera.oceanTransitionDeficit, 0.0, 1.0);
   let flightToSurfaceHandover = 1.0 - smoothstep(3000.0, 12000.0, distance);
-  let allAltitudeCoastGate = 1.0 - smoothstep(800000.0, 2000000.0, camera.eyeCartographic.z);
+  let eyeWaterAltitude = camera.eyeCartographic.z - camera.waterCameraControl.w - tile.oceanTideHeight;
+  let allAltitudeCoastGate = 1.0 - smoothstep(800000.0, 2000000.0, eyeWaterAltitude);
   let coastalWashSuppress = max(
     flightToSurfaceHandover,
     allAltitudeCoastGate,
@@ -3714,11 +3744,12 @@ fn computeEnhancedOcean(
     smoothstep(-0.22, -0.10, (baseColor.b - baseColor.g) / max(baseColor.g, 0.004)) *
     smoothstep(0.006, 0.016, baseLumaEarly) *
     (1.0 - smoothstep(0.058, 0.082, baseLumaEarly));
+  let riverMask = select(0.0, smoothstep(0.20, 0.65, waterMaskValue), isHydroRiver);
   let riverAltitudeFade = select(
     1.0,
     (1.0 - smoothstep(18000.0, 75000.0, distance)) *
-      (1.0 - smoothstep(12000.0, 50000.0, camera.eyeCartographic.z)) *
-      mix(1.0, inlandRiverSpecGate, 1.0 - smoothstep(45000.0, 120000.0, distance)),
+      (1.0 - smoothstep(12000.0, 50000.0, eyeWaterAltitude)) *
+      riverMask,
     hasHydroRgba && hydroTypeCode == 9u,
   );
   let openWaterMask =
@@ -3728,12 +3759,15 @@ fn computeEnhancedOcean(
   // polygon chords from painting straight blue segments across curved sandy
   // beaches or coastal foliage across sea-level, in-flight, stratospheric, and orbital regimes (10.2).
   let seaLevelHillReject = max(
-    mix(
-      1.0 - smoothstep(1.5, 6.0, bedHeight),
-      1.0,
-      clamp(multiBiomeGate * 2.5, 0.0, 1.0),
+    max(
+      mix(
+        1.0 - smoothstep(1.5, 6.0, bedHeight),
+        1.0,
+        clamp(multiBiomeGate * 2.5, 0.0, 1.0),
+      ),
+      inlandRiverSpecGate,
     ),
-    inlandRiverSpecGate,
+    riverMask,
   );
   let greenCanopyExcess =
     ((baseColor.g - max(baseColor.r * 1.04, baseColor.b * 1.10)) /
@@ -3817,8 +3851,11 @@ fn computeEnhancedOcean(
       coastalWashSuppress * oceanTransition,
     ),
     max(
-      swampBiomeGate * greenCanopyReject,
-      max(inlandSpectralGate, verifiedCoastGate),
+      riverMask * greenCanopyReject,
+      max(
+        swampBiomeGate * greenCanopyReject,
+        max(inlandSpectralGate, verifiedCoastGate),
+      ),
     ),
   );
   let coastalEffectiveMask = openWaterMask * imageryWaterGate;
@@ -3828,12 +3865,7 @@ fn computeEnhancedOcean(
 
   var oceanContribution = diffuseHighlight;
 
-  let eyePlanarMetersEarly = vec2<f32>(positionEC.x, -positionEC.z);
-  let localEnuMeters = select(
-    eyePlanarMetersEarly,
-    enuFromEyeEarly,
-    dot(enuFromEyeEarly, enuFromEyeEarly) > 1.0e-2,
-  );
+  let localEnuMeters = worldRep1;
   var toksvigSpecScale: f32 = 1.0;
   var surfAerationBoost: f32 = 0.0;
   let trochoidGate = 1.0 - smoothstep(180.0, 2400.0, distance);
@@ -3988,10 +4020,12 @@ fn computeEnhancedOcean(
   );
   let moonPhase = clamp(camera.celestialMoonDirectionAndPhase.w, 0.0, 1.0);
   let moonAlt = dot(normalEC, moonDirEC);
+  let moonDaySuppress = 1.0 - smoothstep(-0.04, 0.12, rawSunAlt);
   let moonUpGate =
     smoothstep(0.0, CELESTIAL_MOON_RISE_SIN, moonAlt) *
     moonPhase *
-    nightBiolumGate;
+    nightBiolumGate *
+    moonDaySuppress;
   let nightDarkFloor = select(
     1.0,
     max(tile.hsbShift.w, 0.12),
@@ -4007,10 +4041,14 @@ fn computeEnhancedOcean(
     camera.enableLighting > 0.5,
   );
   let terminatorDayFade = clamp(rawSunAlt * 5.0, 0.0, 1.0);
-  let terminatorCompBoost = mix(
+  let terminatorCompBoost = select(
     1.0,
-    2.45,
-    (1.0 - terminatorDayFade) * max(sunHorizonWarmth, twilightBlueHourGate),
+    mix(
+      1.0,
+      2.45,
+      (1.0 - terminatorDayFade) * max(sunHorizonWarmth, twilightBlueHourGate),
+    ),
+    camera.enableLighting > 0.5,
   );
   let postOceanNightScale = max(
     mix(1.0, nightDarkFloor * nightLitDiffuse, nightBiolumGate),
@@ -4129,7 +4167,7 @@ fn computeEnhancedOcean(
       waveIntensity,
       coastalEffectiveMask);
   }
-  let camAlt = camera.eyeCartographic.z;
+  let camAlt = eyeWaterAltitude;
   if (moonUpGate > 1.0e-4) {
     let lunarCloseHandover = 1.0 - smoothstep(4000.0, 28000.0, camAlt);
     let toReflectedMoon = reflect(-moonDirEC, waterNormal);
@@ -4244,10 +4282,19 @@ fn computeEnhancedOcean(
     clamp((1.32 * backScatter) / max(sigmaA + backScatter, vec3<f32>(1.0e-4)), vec3<f32>(0.0), vec3<f32>(0.42));
   let transmittance = exp(-max(jerlovExtinction * bathyTensor.y, sigmaT * 0.65) * opticalPath);
 
-  // Tile-seamless relative-to-eye local East-North metric coordinates (meters from camera),
-  // eliminating quadtree LOD tile seams while preserving sub-millimeter f32 precision.
   let underwaterClock = t;
-  let spatialCoord = eyePlanarMetersEarly;
+  // World-pinned seabed coordinate in metres (east, north) within the seabed
+  // lattice cell: the per-tile f64 cell phase plus the tile-local offset, scaled
+  // by the cell size; east is scaled by cos(latitude) so it is metric there
+  // too. A fixed point of the seabed keeps its value under a camera pan, and
+  // adjacent tiles agree at their shared edge.
+  let seabedRep = camera.waterWaveGroupControl.zw + euvLocal * OCEAN_SEABED_REPEATS;
+  let seabedCellMeters =
+    vec2<f32>(6.2831853, 3.1415927) * ellipsoidMeanRadius() / OCEAN_SEABED_REPEATS;
+  // The half-cell offset keeps the cell lines off the antimeridian and the
+  // equator.
+  let seabedMeters =
+    fract(seabedRep + vec2<f32>(0.5)) * seabedCellMeters * vec2<f32>(length(sphereDir.xy), 1.0);
   // Fetch-limited JONSWAP wave attenuation and Strahler channel-tangent river/estuary flow advection.
   let fetchWaveAttenuation =
     mix(0.28, 1.0, smoothstep(0.42, 0.68, waterMaskValue)) *
@@ -4258,11 +4305,13 @@ fn computeEnhancedOcean(
   var catsPawGust: f32 = 0.5;
   var surfactantSlick: f32 = 0.0;
   if (microSurfaceGate > 1.0e-4) {
+    let microPhase = fract(worldRep2) * 6.2831853;
     var riverFlowAdvection = vec2<f32>(0.0);
     if (waterMaskValue < 0.78 || hydroTypeCode == 9u) {
+      let riverTangentSample = select(wmMetaBilinear, wmLoaded, hasHydroRgba);
       let decodedRiverTangent = vec2<f32>(
-        wmMetaBilinear.b * 2.0 - 1.0,
-        (wmMetaBilinear.a * 255.0 - 125.0) * 0.0080645,
+        riverTangentSample.b * 2.0 - 1.0,
+        (riverTangentSample.a * 255.0 - 125.0) * 0.0080645,
       );
       let fallbackRiverTangent =
         vec2<f32>(-waveTangentSlope.y, waveTangentSlope.x) + vec2<f32>(0.6, 0.8);
@@ -4280,26 +4329,29 @@ fn computeEnhancedOcean(
           smoothstep(0.20, 0.45, waterMaskValue),
         hasHydroRgba && hydroTypeCode == 9u,
       );
-      let riverFlowPhase = dot(localEnuMeters, riverChannelTangent) * 0.14 - underwaterClock * 2.1;
+      let riverFlowWave = sin(vec2<f32>(
+        microPhase.x * 6.0 - underwaterClock * 2.1,
+        microPhase.y * 6.0 - underwaterClock * 2.1,
+      ));
       riverFlowAdvection =
         riverChannelTangent *
-        sin(riverFlowPhase) *
+        dot(riverFlowWave, riverChannelTangent) *
         smoothstep(0.04, 0.45, bedHeight) *
         strahlerChannelGate;
     }
-    let microCoord = localEnuMeters * 0.022 + riverFlowAdvection * 0.25;
+    let microAdv = riverFlowAdvection * 0.25;
     let microTrigA = sin(vec4<f32>(
-      microCoord.y * 2.0 + underwaterClock * 0.11,
-      microCoord.x * 2.0 - underwaterClock * 0.09 + 1.5707963,
-      microCoord.y * 2.0,
-      microCoord.x * 3.0 + 1.5707963,
+      microPhase.y * 2.0 + microAdv.y + underwaterClock * 0.11,
+      microPhase.x * 2.0 + microAdv.x - underwaterClock * 0.09 + 1.5707963,
+      microPhase.y * 3.0 + microAdv.y,
+      microPhase.x * 3.0 + microAdv.x + 1.5707963,
     ));
-    let gustPhase = microCoord * 2.0 + microTrigA.xy * 1.35 + vec2<f32>(underwaterClock * 0.14, -underwaterClock * 0.09);
+    let gustPhase = microPhase * 2.0 + microTrigA.xy * 1.35 + vec2<f32>(underwaterClock * 0.14, -underwaterClock * 0.09);
     let microTrigB = sin(vec4<f32>(
       gustPhase.x + 0.8 * microTrigA.y,
       gustPhase.y * 2.0 - 0.7 * microTrigA.x + 1.5707963,
-      microCoord.x * 3.0 + 1.6 * microTrigA.z,
-      microCoord.y * 2.0 - 1.5 * microTrigA.w + 1.5707963,
+      microPhase.x * 5.0 + 1.6 * microTrigA.z,
+      microPhase.y * 4.0 - 1.5 * microTrigA.w + 1.5707963,
     ));
     catsPawGust = mix(
       0.5,
@@ -4320,20 +4372,21 @@ fn computeEnhancedOcean(
   var haliteSaltCrustRim = vec3<f32>(0.0);
   var riftMethaneIce = vec3<f32>(0.0);
   if (swampCdomWeight + hypersalineWeight + riftLakeWeight > 1.0e-4) {
-    let sp0 = localEnuMeters * 0.0032 + waveTangentSlope * 0.42;
+    let swampGroupPhase = fract(worldGroupRep) * 6.2831853;
+    let spWarp = waveTangentSlope * 0.42;
     let phaseVecA = vec4<f32>(
-      sp0.x * 1.15 + sp0.y * 0.78,
-      sp0.x * 1.42 - sp0.y * 1.18,
-      sp0.x * 2.15 - sp0.y * 1.85,
-      sp0.x * 1.90 + sp0.y * 2.35,
+      swampGroupPhase.x * 2.0 + swampGroupPhase.y + spWarp.x,
+      swampGroupPhase.x * 3.0 - swampGroupPhase.y * 2.0 + spWarp.y,
+      swampGroupPhase.x * 4.0 - swampGroupPhase.y * 3.0 - spWarp.x,
+      swampGroupPhase.x * 3.0 + swampGroupPhase.y * 4.0 + spWarp.y,
     );
     let trigA = sin(phaseVecA);
-    let sp1 = sp0 + trigA.xy * 0.92 + trigA.zw * 0.45;
+    let sp1 = trigA.xy * 0.92 + trigA.zw * 0.45;
     let phaseVecB = vec4<f32>(
-      sp1.x * 0.85 + sp1.y * 0.62,
-      sp1.x * 1.75 - sp1.y * 1.35 + trigA.w * 0.65,
-      sp1.x * 2.65 + sp1.y * 2.10 - trigA.z * 0.55,
-      sp1.x * 3.10 - sp1.y * 2.45 + trigA.x * 0.75,
+      swampGroupPhase.x + swampGroupPhase.y + sp1.x,
+      swampGroupPhase.x * 3.0 - swampGroupPhase.y * 2.0 + sp1.y + trigA.w * 0.65,
+      swampGroupPhase.x * 5.0 + swampGroupPhase.y * 4.0 + sp1.x - trigA.z * 0.55,
+      swampGroupPhase.x * 6.0 - swampGroupPhase.y * 5.0 + sp1.y + trigA.x * 0.75,
     );
     let trigB = cos(phaseVecB);
     let sloughMacro = 0.5 + 0.5 * trigB.x;
@@ -4390,7 +4443,6 @@ fn computeEnhancedOcean(
       0.34;
   }
 
-  let mesoMetric = vec2<f32>(mesoLon * cos(mesoLat), mesoLat) * ellipsoidMeanRadius();
   let closeTransparencyGate = 1.0 - smoothstep(1200.0, 18000.0, distance);
   let waterTypeClarity = clamp(1.55 - 0.62 * bathyTensor.y, 0.12, 1.0);
   let benthicVisibility =
@@ -4400,15 +4452,15 @@ fn computeEnhancedOcean(
     (1.0 - smoothstep(3.5, 28.0, waterDepth));
   var reefShoalPattern: f32 = 0.5;
   if (benthicVisibility > 1.0e-4) {
+    let reefPhase = fract(worldGroupRep) * 6.2831853;
     let reefWarp = vec2<f32>(
-      sin(mesoMetric.y * 0.0014 + cos(mesoMetric.x * 0.0011)),
-      cos(mesoMetric.x * 0.0013 - sin(mesoMetric.y * 0.0015)),
-    );
-    let reefCoord = mesoMetric + reefWarp * 180.0;
+      sin(reefPhase.y * 2.0 + cos(reefPhase.x * 2.0)),
+      cos(reefPhase.x * 2.0 - sin(reefPhase.y * 3.0)),
+    ) * 0.35;
     reefShoalPattern = clamp(
       0.5 +
-        0.30 * sin(reefCoord.x * 0.0022 + reefCoord.y * 0.0017) +
-        0.20 * cos(reefCoord.x * 0.0038 - reefCoord.y * 0.0029),
+        0.30 * sin(reefPhase.x * 3.0 + reefPhase.y * 2.0 + reefWarp.x) +
+        0.20 * cos(reefPhase.x * 5.0 - reefPhase.y * 4.0 + reefWarp.y),
       0.0,
       1.0,
     );
@@ -4462,7 +4514,7 @@ fn computeEnhancedOcean(
     swampTanninBody,
     swampCdomWeight * 0.92,
   );
-  let nearSurfaceTrans = clamp(camera.cloudShadowCascadeParams.z, 0.0, 1.0);
+  let nearSurfaceTrans = clamp(camera.waterCameraControl.x, 0.0, 1.0);
   let proximityTransparency = (1.0 - smoothstep(2.0, 480.0, camAlt)) * nearSurfaceTrans * (1.0 - 0.35 * surfaceFresnel);
   let seaLevelColumnPurity = (1.0 - smoothstep(18.0, 85.0, camAlt)) * smoothstep(0.50, 0.62, waterMaskValue) * nonVegetationGate * (1.0 - proximityTransparency * 0.92);
   // Wave-peak-to-trough subsurface thickness translucency:
@@ -4604,7 +4656,11 @@ fn computeEnhancedOcean(
     (1.0 - smoothstep(180000.0, 650000.0, camAlt));
   var mesoSurfaceMod = vec3<f32>(0.0);
   if (mesoBandWeight > 1.0e-4) {
-    let mesoStochastic = evaluateStochasticWaveField(mesoMetric * 0.0018, underwaterClock * 0.35);
+    let mesoStochastic = evaluateStochasticWaveField(worldGroupRep, underwaterClock * 0.35);
+    let mesoMetric = vec2<f32>(
+      (sphereDir.x - sphereDir.y) * 0.70710678,
+      sphereDir.z + (sphereDir.x + sphereDir.y) * 0.35,
+    ) * ellipsoidMeanRadius();
     let mesoWarp = vec2<f32>(
       sin(mesoMetric.y * 0.00025 + cos(mesoMetric.x * 0.00022)),
       cos(mesoMetric.x * 0.00024 - sin(mesoMetric.y * 0.00027)),
@@ -4633,12 +4689,13 @@ fn computeEnhancedOcean(
     shoreTransitionGate;
   var coastalSwellTrain: f32 = 0.0;
   if (coastalSwellBand > 1.0e-4) {
-    let swellStochastic = evaluateStochasticWaveField(localEnuMeters * 0.018, underwaterClock);
-    let warpedEnu = localEnuMeters + swellStochastic.xy * 32.0;
+    let swellStochastic = evaluateStochasticWaveField(worldGroupRep, underwaterClock);
+    let swellPhase = fract(worldRep1) * 6.2831853;
     coastalSwellTrain =
       sin(
-        warpedEnu.x * 0.028 +
-          warpedEnu.y * 0.020 +
+        swellPhase.x +
+          swellPhase.y +
+          (swellStochastic.x + swellStochastic.y) * 0.90 +
           (waveTangentSlope.x - waveTangentSlope.y) * 2.4 -
           underwaterClock * 1.15,
       ) *
@@ -4914,9 +4971,20 @@ fn computeEnhancedOcean(
     distance < 450.0 &&
     (waterDepth < 55.0 || camAlt > 15.5)
   ) {
+    let causticWorldPhase = fract(worldRep3) * 6.2831853;
     let periodicCausticUV =
-      vec2<f32>(sin(localEnuMeters.x * 0.35), cos(localEnuMeters.y * 0.35)) * 0.45 +
+      vec2<f32>(sin(causticWorldPhase.x), cos(causticWorldPhase.y)) * 0.45 +
       waveTangentSlope * 0.25;
+    // The lens waterline and droplets belong to the camera, so they read the
+    // fragment's offset from the eye (east/north, or eye-space (x, -z) when the
+    // ENU frame is unset), not the world-locked caustic phase.
+    let lensEnuFromEye = (camera.eyeToEnu * positionEC).xy;
+    let lensEnuMeters = select(
+      vec2<f32>(positionEC.x, -positionEC.z),
+      lensEnuFromEye,
+      dot(lensEnuFromEye, lensEnuFromEye) > 1.0e-2,
+    );
+    let lensUV = vec2<f32>(sin(lensEnuMeters.x * 0.35), cos(lensEnuMeters.y * 0.35)) * 0.45;
     benthicOptics =
       computeUnderwaterVerticalOpticsAndBenthic(
         waterDepth,
@@ -4924,6 +4992,7 @@ fn computeEnhancedOcean(
         viewDir,
         sunDirEC,
         periodicCausticUV,
+        lensUV,
         underwaterClock,
         distance,
       ) *
@@ -4946,8 +5015,9 @@ fn computeEnhancedOcean(
     oceanTransition;
   let dynamicWakeControl = clamp(camera.vesselWakeGate, 0.0, 1.0);
   if (microSurfaceGate > 1.0e-4 && waterMaskValue > 0.54 && dynamicWakeControl > 1.0e-3) {
+    let kelvinEnuFromEye = (camera.eyeToEnu * positionEC).xy;
     let kelvinWake = computeKelvinVesselWake(
-      localEnuMeters,
+      kelvinEnuFromEye,
       underwaterClock,
       waterMaskValue * coastalEffectiveMask * microSurfaceGate * dynamicWakeControl,
     );
@@ -4976,12 +5046,14 @@ fn computeEnhancedOcean(
   var color = baseColor + oceanContribution;
   color = mix(color, foamColor, foamFactor);
   let rawViewCosUp = clamp(dot(normalEC, viewDir), 0.0, 1.0);
+  let submergedEyePlanar = vec2<f32>(positionEC.x, -positionEC.z);
   color = computeSubmergedVolumeComposite(
     color,
     waterDepth,
     nDotVWater,
     waveTangentSlope,
-    spatialCoord,
+    seabedMeters,
+    submergedEyePlanar,
     rawViewCosUp,
     underwaterClock,
     distance,
@@ -5225,13 +5297,16 @@ fn computeShoreSurfRollersAndSwash(
   // phase integration so shoaling wave trains bend around headlands and never jump at tile seams.
   let shoalingRefraction = 1.0 - smoothstep(0.44, 0.78, waterMaskValue);
   let surfCoord = (1.0 - waterMaskValue) * 42.0;
-  let eikonalWorldPhase = dot(localEnuMeters, vec2<f32>(0.78, 0.62)) * 0.065;
-  let refractedCoord = surfCoord * 0.52 * (0.85 + 0.32 * shoalingRefraction) + eikonalWorldPhase;
+  let surfWorldPhase = fract(localEnuMeters) * 6.2831853;
+  let eikonalWorldPhase = surfWorldPhase.x + surfWorldPhase.y;
+  let alongShorePhase = surfWorldPhase.x * 2.0 - surfWorldPhase.y;
+  let baseRefracted = surfCoord * 0.52 * (0.85 + 0.32 * shoalingRefraction);
+  let refractedCoord = baseRefracted + eikonalWorldPhase;
   let peelingBreakerShoulder =
-    0.58 + 0.42 * sin(surfCoord * 0.65 + cos(distance * 0.012 - time * 0.65));
+    0.58 + 0.42 * sin(surfCoord * 0.65 + cos(alongShorePhase - time * 0.65));
   let phase1 = refractedCoord - time * 2.6 + peelingBreakerShoulder * 1.15;
-  let phase2 = refractedCoord * 1.85 - time * 3.7 + 1.3 - peelingBreakerShoulder * 0.85;
-  let phase3 = refractedCoord * 2.65 - time * 3.1 + 2.4 + peelingBreakerShoulder * 0.65;
+  let phase2 = baseRefracted * 1.85 + eikonalWorldPhase * 2.0 - time * 3.7 + 1.3 - peelingBreakerShoulder * 0.85;
+  let phase3 = baseRefracted * 2.65 + eikonalWorldPhase * 3.0 - time * 3.1 + 2.4 + peelingBreakerShoulder * 0.65;
   let s1 = max(0.0, sin(phase1 + 0.58 * sin(phase1)));
   let s2 = max(0.0, sin(phase2 + 0.45 * sin(phase2)));
   let s3 = max(0.0, sin(phase3));
@@ -5591,6 +5666,7 @@ fn computeUnderwaterVerticalOpticsAndBenthic(
   viewDir: vec3<f32>,
   sunDirEC: vec3<f32>,
   uv: vec2<f32>,
+  lensUV: vec2<f32>,
   time: f32,
   distance: f32,
 ) -> vec3<f32> {
@@ -5608,11 +5684,11 @@ fn computeUnderwaterVerticalOpticsAndBenthic(
     vec3<f32>(0.09 * snellRimR, 0.16 * snellRimG, 0.24 * snellRimB) * exp(-0.022 * waterDepth);
 
   // Split-lens wavy waterline meniscus & camera emergence lens-droplet rivulets (h_cam in [-2.5 m, +2.5 m])
-  let eyeHeight = camera.eyeCartographic.z;
-  let emergenceWetness = clamp(-camera.hdrControl.w, 0.0, 1.0);
+  let eyeHeight = camera.eyeCartographic.z - camera.waterCameraControl.w - tile.oceanTideHeight;
+  let emergenceWetness = clamp(camera.emergenceWetness, 0.0, 1.0);
   let meniscusBand = 1.0 - smoothstep(0.0, 2.5, abs(eyeHeight));
-  let meniscusWaveLine = 0.5 + 0.5 * sin(uv.x * 6.0 + time * 2.4);
-  let dropletStreak = clamp(sin(uv.x * 24.0 + uv.y * 12.0 + time * 1.9), 0.0, 1.0);
+  let meniscusWaveLine = 0.5 + 0.5 * sin(lensUV.x * 6.0 + time * 2.4);
+  let dropletStreak = clamp(sin(lensUV.x * 24.0 + lensUV.y * 12.0 + time * 1.9), 0.0, 1.0);
   let meniscusDropletRivulets =
     dropletStreak *
     dropletStreak *
@@ -5649,7 +5725,7 @@ fn computeUnderwaterVerticalOpticsAndBenthic(
     smoothstep(200.0, 1200.0, waterDepth);
 
   // Color-restoring ROV headlamp in deep water (< -200 m, smooth spotlight cone)
-  let rovSpotlightGain = mix(0.25, max(camera.hdrControl.w, 0.0), step(0.001, camera.hdrControl.w));
+  let rovSpotlightGain = select(0.25, camera.rovSpotlightGain, camera.rovSpotlightGain > 0.001);
   let rovRangeGate =
     smoothstep(180.0, 250.0, waterDepth) *
     deepInspectionGate *
@@ -5687,7 +5763,8 @@ fn computeSubmergedVolumeComposite(
   waterDepth: f32,
   nDotVWater: f32,
   waveTangentSlope: vec2<f32>,
-  spatialCoord: vec2<f32>,
+  seabedMeters: vec2<f32>,
+  eyePlanar: vec2<f32>,
   viewCosUp: f32,
   underwaterClock: f32,
   distance: f32,
@@ -5696,9 +5773,9 @@ fn computeSubmergedVolumeComposite(
 ) -> vec3<f32> {
 //>>ifdef UNDERWATER_OPTICS
   var color = surfaceColor;
-  let rawEyeH = camera.eyeCartographic.z;
-  let nearSurfaceTrans = clamp(camera.cloudShadowCascadeParams.z, 0.0, 1.0);
-  let diveDepth = max(camera.cloudShadowCascadeParams.w, select(0.0, -rawEyeH, rawEyeH < 0.0));
+  let rawEyeH = camera.eyeCartographic.z - camera.waterCameraControl.w - tile.oceanTideHeight;
+  let nearSurfaceTrans = clamp(camera.waterCameraControl.x, 0.0, 1.0);
+  let diveDepth = max(max(0.0, camera.waterCameraControl.y), select(0.0, -rawEyeH, rawEyeH < 0.0));
   let camEyeH = select(
     rawEyeH,
     18.0,
@@ -5707,10 +5784,17 @@ fn computeSubmergedVolumeComposite(
   if (camEyeH < 16.0 || camEyeH > 40.0) {
     return surfaceColor;
   }
-  let horizAngle = spatialCoord.x / max(distance, 14.0);
+  // Two coordinates drive this composite. The seabed layers (sand, coral,
+  // kelp, rock, colonies, spores) and the surface refraction of the floor read
+  // the world-pinned `seabedMeters`, at their metric sizes. The view-angle
+  // effects (god-ray fan, Snell window, marine snow, ROV beams) read the view
+  // ray: `eyePlanar` is the fragment's eye-space (x, -z), so `horizAngle` is its
+  // horizontal angle off the view axis and does not change when the camera
+  // pans.
+  let horizAngle = eyePlanar.x / max(distance, 14.0);
   let rteWaveRefract = vec2<f32>(
-    sin(spatialCoord.y * 0.18 + underwaterClock * 0.65),
-    cos(spatialCoord.x * 0.18 - underwaterClock * 0.55),
+    sin(seabedMeters.y * 0.18 + underwaterClock * 0.65),
+    cos(seabedMeters.x * 0.18 - underwaterClock * 0.55),
   ) * 0.12;
   let manualDiveGate = smoothstep(0.0, 2.5, diveDepth);
   let nearSurfaceSeeThrough =
@@ -5739,7 +5823,7 @@ fn computeSubmergedVolumeComposite(
     oceanTransition;
   if (photicDiveGate > 1.0e-3) {
     // Layer 1: Foreground carbonate sandbars, 3D coral mounds & wave-surge-swaying benthic kelp/seagrass fronds.
-    let sp = spatialCoord * 0.11 + rteWaveRefract;
+    let sp = seabedMeters * 0.11 + rteWaveRefract;
     let warpP = vec2<f32>(
       sin(sp.y * 1.8 + 0.7 * cos(sp.x * 1.5) + underwaterClock * 0.22),
       cos(sp.x * 1.8 - 0.7 * sin(sp.y * 1.5) - underwaterClock * 0.18),
@@ -5826,7 +5910,7 @@ fn computeSubmergedVolumeComposite(
     );
     let fanRayCoord = horizAngle * 7.5 + sin(viewCosUp * 4.5 + underwaterClock * 0.22) * 0.35;
     let fanShaftA = 0.5 + 0.5 * sin(fanRayCoord + 0.55 * cos(fanRayCoord * 1.7 - underwaterClock * 0.30));
-    let fanShaftB = 0.5 + 0.5 * cos(fanRayCoord * 2.3 - 0.45 * sin(spatialCoord.y * 0.04) + underwaterClock * 0.24);
+    let fanShaftB = 0.5 + 0.5 * cos(fanRayCoord * 2.3 - 0.45 * sin(eyePlanar.y * 0.04) + underwaterClock * 0.24);
     let fanShaftProd = fanShaftA * fanShaftB;
     let crepuscularGodRays =
       vec3<f32>(0.11, 0.44, 0.54) *
@@ -5837,6 +5921,17 @@ fn computeSubmergedVolumeComposite(
     // Layer 3: Upper-screen overhead Snell's Window sky dome, 48.6 deg RGB dispersion arc & TIR canopy.
     let canopyLook = 1.0 - smoothstep(0.04, 0.28, viewCosUp);
     let snellRadial = length(vec2<f32>(horizAngle * 1.15, (viewCosUp - 0.04) * 3.2));
+    // The window's brightness ripple is view-fixed: the floor warp above, taken
+    // along the eye-planar coordinate instead of the seabed one.
+    let snellRippleSp =
+      eyePlanar * 0.11 +
+      vec2<f32>(
+        sin(eyePlanar.y * 0.18 + underwaterClock * 0.65),
+        cos(eyePlanar.x * 0.18 - underwaterClock * 0.55),
+      ) * 0.12;
+    let snellRippleX =
+      snellRippleSp.x +
+      0.62 * sin(snellRippleSp.y * 1.8 + 0.7 * cos(snellRippleSp.x * 1.5) + underwaterClock * 0.22);
     let snellSkyDisc = (1.0 - smoothstep(0.28, 0.68, snellRadial)) * canopyLook;
     let snellArcR = smoothstep(0.46, 0.62, snellRadial) * (1.0 - smoothstep(0.62, 0.76, snellRadial));
     let snellArcG = smoothstep(0.50, 0.66, snellRadial) * (1.0 - smoothstep(0.66, 0.80, snellRadial));
@@ -5844,7 +5939,7 @@ fn computeSubmergedVolumeComposite(
     let snellWindowArc =
       (vec3<f32>(0.32, 0.82, 0.96) * snellSkyDisc * 0.55 +
        vec3<f32>(0.24 * snellArcR, 0.28 * snellArcG, 0.38 * snellArcB) * canopyLook) *
-      (0.75 + 0.25 * sin(wp.x * 2.5 + underwaterClock * 1.4));
+      (0.75 + 0.25 * sin(snellRippleX * 2.5 + underwaterClock * 1.4));
 
     // 3D velocity-advected multi-depth parallax marine snow & rising micro-bubbles.
     let hydrosolA = sin(horizAngle * 28.0 + viewCosUp * 22.0 - underwaterClock * 0.55);
@@ -5884,7 +5979,7 @@ fn computeSubmergedVolumeComposite(
   if (abyssalDiveGate > 1.0e-3) {
     // Pitch-black bathypelagic/abyssal void outside ROV artificial illumination and bioluminescence.
     let abyssalVoid = vec3<f32>(0.002, 0.006, 0.014);
-    let spAbyss = spatialCoord * 0.085 + rteWaveRefract * 0.25;
+    let spAbyss = seabedMeters * 0.085 + rteWaveRefract * 0.25;
     let abyssWarp = vec2<f32>(
       sin(spAbyss.y * 1.4 + cos(spAbyss.x * 1.2) + underwaterClock * 0.06),
       cos(spAbyss.x * 1.4 - sin(spAbyss.y * 1.2) - underwaterClock * 0.05),
@@ -5920,7 +6015,7 @@ fn computeSubmergedVolumeComposite(
     );
 
     // Directed dual-ROV volumetric headlamp cones (port & starboard booms aimed at foreground floor).
-    let rovSpotlightGain = mix(0.25, max(camera.hdrControl.w, 0.0), step(0.001, camera.hdrControl.w));
+    let rovSpotlightGain = select(0.25, camera.rovSpotlightGain, camera.rovSpotlightGain > 0.001);
     let leftBeamDist = length(vec2<f32>((horizAngle + 0.17) * 1.45, (viewCosUp - 0.46) * 1.75));
     let rightBeamDist = length(vec2<f32>((horizAngle - 0.17) * 1.45, (viewCosUp - 0.46) * 1.75));
     let leftCone = exp(-leftBeamDist * leftBeamDist * 3.6);
@@ -7557,6 +7652,13 @@ fn fragmentMain(
   // varying instead of geoUV.y, so its derivative is also needed.
   let webMercUV_dx = vec2<f32>(geoUV_dx.x, dpdx(webMercT));
   let webMercUV_dy = vec2<f32>(geoUV_dy.x, dpdy(webMercT));
+//>>ifdef ENHANCED_OCEAN
+  // Screen-space derivatives of the eye-space position, taken here while
+  // control flow is uniform. The FFT lid below reads the face orientation they
+  // give, to drop the vertical skirt walls of tiles under the FFT ocean.
+  let lidPositionDx = dpdx(input.v_positionEC);
+  let lidPositionDy = dpdy(input.v_positionEC);
+//>>endif
   // Screen-space Jacobian of the raw, unclamped tile UV, for the
   // draped vector-polyline width test near the end of this function.
   // GlobeFS.glsl passes `v_textureCoordinates.xy` unclamped to
@@ -8446,6 +8548,7 @@ fn fragmentMain(
       let wmSample0 = textureSampleLevel(waterMaskTexture, waterMaskSampler, waterUV, 0.0);
       var rawWaterMask = wmSample0.r;
       var isFragRiver = false;
+      var fragRiverFraction = 0.0;
       if (wmSample0.a < 0.99 && wmDim.x > 1.5) {
         let wmFragCoord = clamp(
           vec2<i32>(waterUV * wmDim),
@@ -8454,6 +8557,18 @@ fn fragmentMain(
         );
         let wmFragG = u32(textureLoad(waterMaskTexture, wmFragCoord, 0).g * 255.0 + 0.5);
         isFragRiver = (wmFragG & 15u) == 9u;
+        // The river share of the four texels around the sample, weighted as
+        // the bilinear mask sample is, so the river floor below fades across a
+        // river/land texel edge instead of switching at the nearest texel.
+        let riverTc = waterUV * wmDim - 0.5;
+        let riverF = riverTc - floor(riverTc);
+        let riverBase = vec2<i32>(floor(riverTc));
+        let riverMax = vec2<i32>(wmDim) - vec2<i32>(1);
+        let river00 = waterMaskTexelIsRiver(clamp(riverBase, vec2<i32>(0), riverMax));
+        let river10 = waterMaskTexelIsRiver(clamp(riverBase + vec2<i32>(1, 0), vec2<i32>(0), riverMax));
+        let river01 = waterMaskTexelIsRiver(clamp(riverBase + vec2<i32>(0, 1), vec2<i32>(0), riverMax));
+        let river11 = waterMaskTexelIsRiver(clamp(riverBase + vec2<i32>(1, 1), vec2<i32>(0), riverMax));
+        fragRiverFraction = mix(mix(river00, river10, riverF.x), mix(river01, river11, riverF.x), riverF.y);
       }
       var wideBoundaryMask = rawWaterMask;
       if (
@@ -8611,9 +8726,13 @@ fn fragmentMain(
         (1.0 - smoothstep(0.058, 0.082, fragLuma)) *
         fragNonVeg *
         warmDryLandReject;
+      let fragRiverMask = fragRiverFraction * smoothstep(0.20, 0.65, rawWaterMask);
       let verifiedRawWaterMask = select(
         rawWaterMask,
-        rawWaterMask * mix(1.0, max(inlandRiverImageryWater, strongBlueCyanWater), closeOrthoGate),
+        max(
+          fragRiverMask,
+          rawWaterMask * mix(1.0, max(inlandRiverImageryWater, strongBlueCyanWater), closeOrthoGate),
+        ),
         isFragRiver,
       );
       let lowElevationKeep = 1.0 - smoothstep(14.0, 36.0, safeFragHeight);
@@ -8632,7 +8751,7 @@ fn fragmentMain(
       let nonSwampDryReject = mix(
         warmDryLandReject,
         1.0,
-        clamp(fragBiome.x * 6.0, 0.0, 1.0),
+        clamp(max(fragBiome.x * 6.0, fragRiverMask), 0.0, 1.0),
       );
       let coastalKarstElevationReject =
         (1.0 -
@@ -8696,6 +8815,32 @@ fn fragmentMain(
       let afterLakeMask = mix(afterGlacialMask, fragIsRiftWater, fragBiome.z);
       let afterBrineMask = mix(afterLakeMask, fragIsBrineWater, fragBiome.w);
       let waterMask = mix(afterBrineMask, defaultWaterMask * fragIsSwampWater, fragBiome.x);
+//>>ifdef CAPTURE_MODE
+//>>else
+      // Inside the FFT ocean's core, on a water texel, the globe draws neither
+      // its own sea, which sits on the resolved sea-level datum
+      // (`waterCameraControl.w`: the EGM2008 undulation at the eye on geoid
+      // terrain, 0 on the ellipsoid), nor any tile skirt below it, at any
+      // depth. Skirts are exactly vertical walls (skirt vertices are the edge
+      // vertices lowered along the surface normal), so a face within about
+      // 3 degrees of vertical is a skirt; a real seabed below the datum keeps
+      // drawing for the FFT ocean to see through the water.
+      let lidHeightAboveDatum = input.v_height - camera.waterCameraControl.w;
+      let lidUpEC = vec3<f32>(camera.eyeToEnu[0].z, camera.eyeToEnu[1].z, camera.eyeToEnu[2].z);
+      let lidFaceNormal = normalize(cross(lidPositionDx, lidPositionDy));
+      let lidSkirtWall = abs(dot(lidFaceNormal, lidUpEC)) < 0.05;
+      if (
+        camera.waterCameraControl.z > 0.0 &&
+        waterMask > 0.5 &&
+        lidHeightAboveDatum < 2.0 &&
+        (lidHeightAboveDatum > -2.0 || lidSkirtWall)
+      ) {
+        let fftHorizontalEnu = (camera.eyeToEnu * input.v_positionEC).xy;
+        if (length(fftHorizontalEnu) < camera.waterCameraControl.z) {
+          discard;
+        }
+      }
+//>>endif
 //>>else
       let waterMask = textureSampleLevel(waterMaskTexture, waterMaskSampler, waterUV, 0.0).r;
 //>>endif
@@ -8808,10 +8953,12 @@ fn fragmentMain(
       // zero the daytime diffuseHighlight). See computeEnhancedOcean header.
       let oceanColor = computeEnhancedOcean(
         color, input.v_positionEC, input.v_positionMC, oceanNormalEC, sunDir,
-        geoUV, geoUV_dx, geoUV_dy, waterMask, tile.groundAtmosphereControl.y,
 //>>ifdef ENHANCED_OCEAN
+        geoUV, geoUV_dx, geoUV_dy, waterMask,
+        select(tile.groundAtmosphereControl.y, tile.lightingFade, camera.enableLighting > 0.5 && camera.lighting.z <= 0.5),
         input.v_distance, safeFragHeight
 //>>else
+        geoUV, geoUV_dx, geoUV_dy, waterMask, tile.groundAtmosphereControl.y,
         input.v_distance
 //>>endif
       );

@@ -74,10 +74,13 @@ const read = (relative) =>
 const GLSL = "packages/engine/Source/Shaders/GlobeFS.glsl";
 const CAMERA_UB =
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraUB.ts";
+const WATER_UB =
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceWaterUB.ts";
 
 const terrain = readEngineShader("Shaders/WebGPU/Globe/GlobeTerrain.wgsl");
 const glsl = read(GLSL);
 const cameraUb = read(CAMERA_UB);
+const waterUb = read(WATER_UB);
 
 const ENHANCED = ShaderDefineHi.ENHANCED_OCEAN;
 // The opt-in parity ocean (water round 6, seat ruling R-2026-10-23-S8): set only
@@ -974,7 +977,7 @@ function wakeGateFailures(source) {
 }
 
 test("D1: HIGH preset plus relief boost 2 with the wake off packs a wake gate of exactly 0", () => {
-  const resolve = liftResolver(cameraUb);
+  const resolve = liftResolver(waterUb);
   const c = resolve({
     waterQualityPreset: "HIGH",
     waterBathymetricReliefBoost: 2,
@@ -986,11 +989,11 @@ test("D1: HIGH preset plus relief boost 2 with the wake off packs a wake gate of
 });
 
 test("D2: no preset, relief or wake intensity raises the gate while no emitter is wired", () => {
-  assert.deepEqual(wakeGateFailures(cameraUb), []);
+  assert.deepEqual(wakeGateFailures(waterUb), []);
 });
 
 test("D3: the gate opens only for an enabled wake with a wired emitter", () => {
-  const resolve = liftResolver(cameraUb);
+  const resolve = liftResolver(waterUb);
   assert.equal(
     resolve({ waterVesselWakeIntensity: 1, waterVesselWakeEmittersWired: true })
       .vesselWakeGate,
@@ -1028,36 +1031,39 @@ test("D4: the wake gate the shader reads ignores hdrControl.z", () => {
 });
 
 test("D5 (mutant): a gate derived from the preset is DETECTED", () => {
-  const mutant = cameraUb.replace(
+  const mutant = waterUb.replace(
     /vesselWakeGate:\s*source\.waterVesselWakeEmittersWired === true\s*\? Math\.min\(1\.0, wakeIntensity \* 0\.5\)\s*: 0\.0,/,
     "vesselWakeGate: Math.max(0.0, presetDelta + reliefDelta),",
   );
-  assert.notEqual(mutant, cameraUb, "mutation precondition: the gate changed");
+  assert.notEqual(mutant, waterUb, "mutation precondition: the gate changed");
   assert.notEqual(wakeGateFailures(mutant).length, 0);
 });
 
 test("D6 (mutant): a wake gate that ignores the missing emitter wiring is DETECTED", () => {
-  const mutant = cameraUb.replace(
+  const mutant = waterUb.replace(
     "source.waterVesselWakeEmittersWired === true",
     "true",
   );
-  assert.notEqual(mutant, cameraUb);
+  assert.notEqual(mutant, waterUb);
   assert.notEqual(wakeGateFailures(mutant).length, 0);
 });
 
-// P3-N2 (pass-2 P10, BEHAVIOUR C2): `hdrControl.w` is ONE sign-coded float,
-// positive = the ROV lamp, negative = minus the emergence wetness. The packer and
-// the shader's two decoders are executed against each other.
+// Dedicated tail scalars (`rovSpotlightGain` at 262, `emergenceWetness` at 263):
+// ROV lamp and emergence wetness round-trip independently without sign-coding.
 const UNDERWATER = ShaderDefineHi.UNDERWATER_OPTICS;
 
-/** The shader's decode of `hdrControl.w`, executed out of the underwater variant. */
-function decodeLampOrWetness(w) {
+/** The shader's decode of `rovSpotlightGain` and `emergenceWetness`, executed out of the underwater variant. */
+function decodeLampOrWetness(rovSpotlightGain, emergenceWetness) {
   const code = stripComments(hiVariant(terrain, ENHANCED | UNDERWATER));
   const wet = /let emergenceWetness = ([^;]+);/.exec(code);
   const lamp = /let rovSpotlightGain = ([^;]+);/.exec(code);
   assert.ok(wet && lamp, "both decoders must exist in the underwater variant");
   const globals = {
-    camera: { hdrControl: { x: 0, y: 2.2, z: 0, w } },
+    camera: {
+      hdrControl: { x: 0, y: 2.2, z: 0, w: 0 },
+      rovSpotlightGain,
+      emergenceWetness,
+    },
     __functions: { mix, step: (edge, x) => (x < edge ? 0 : 1) },
   };
   return {
@@ -1066,20 +1072,19 @@ function decodeLampOrWetness(w) {
   };
 }
 
-/** Every round-trip disagreement of the C2 coding over lamp x wetness. */
+/** Every round-trip disagreement of lamp x wetness across the dedicated lanes. */
 function lampWetnessFailures(source) {
   const resolve = liftResolver(source);
   const out = [];
   for (const wetness of [0, 0.25, 0.6, 1]) {
     for (const lampOn of [false, true]) {
-      const w = resolve({
+      const c = resolve({
         waterEmergenceWetness: wetness,
         waterSubmersibleLightEnabled: lampOn,
         waterSubmersibleLightIntensity: 2,
-      }).lampOrWetness;
-      const got = decodeLampOrWetness(w);
-      // The lamp wins: wetness reads 0 while the lamp is on (known limitation).
-      const wantWet = lampOn ? 0 : wetness;
+      });
+      const got = decodeLampOrWetness(c.rovSpotlightGain, c.emergenceWetness);
+      const wantWet = wetness;
       const wantLamp = lampOn ? 2 : 0.25;
       if (Math.abs(got.wetness - wantWet) > 1e-9) {
         report(
@@ -1095,16 +1100,20 @@ function lampWetnessFailures(source) {
   return out;
 }
 
-test("D6b: P3-N2 the C2 sign coding round-trips: the packer's lamp and wetness are what the shader decodes", () => {
-  assert.deepEqual(lampWetnessFailures(cameraUb), []);
+test("D6b: P3-N2 the dedicated lamp and wetness lanes round-trip independently", () => {
+  assert.deepEqual(lampWetnessFailures(waterUb), []);
 });
 
-test("D6c (mutant Q11): the emergence wetness encoded with the lamp's sign is DETECTED", () => {
-  const mutant = cameraUb.replace(
-    "        ? -emergenceWet\n",
-    "        ? emergenceWet\n",
+test("D6c (mutant Q11): zeroing emergence wetness while the lamp is on is DETECTED", () => {
+  const mutant = waterUb.replace(
+    "    emergenceWetness: emergenceWet > 0.001 ? emergenceWet : 0.0,\n",
+    "    emergenceWetness: !rovActive && emergenceWet > 0.001 ? emergenceWet : 0.0,\n",
   );
-  assert.notEqual(mutant, cameraUb, "mutation precondition: the sign changed");
+  assert.notEqual(
+    mutant,
+    waterUb,
+    "mutation precondition: wetness gated on !rovActive",
+  );
   assert.notEqual(lampWetnessFailures(mutant).length, 0);
 });
 
@@ -1666,7 +1675,7 @@ test("I7 (B1-wrap): past the tile clock's 1777.8 s wrap the parity sea is still 
     "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTypes.ts",
   );
   assert.match(types, /export const OCEAN_WAVE_SECONDS_OFFSET = 247;/);
-  assert.match(types, /export const CAMERA_UNIFORM_FLOATS = 264;/);
+  assert.match(types, /export const CAMERA_UNIFORM_FLOATS = 272;/);
   assert.match(cameraUb, /export const EYE_CARTOGRAPHIC_FLOATS = 20;/);
   assert.match(
     cameraUb,

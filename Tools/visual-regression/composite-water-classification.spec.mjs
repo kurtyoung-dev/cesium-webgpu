@@ -1299,10 +1299,22 @@ const { bundle } = await import("./lib/engine-stub-bundler.mjs");
 function importWaterMaskTextures(overrides = []) {
   return bundle({
     path: path.join(RENDERER_WEBGPU_DIR, "__water-mask-label-spec.ts"),
-    source:
+    source: [
       'export { getOrCreateWaterMaskTexture } from "./WebGPUGlobeSurfaceTextures.js";',
-    real: ["WebGPUGlobeSurfaceTextures.ts"],
-    preseed: [path.join(RENDERER_WEBGPU_DIR, "WebGPUGlobeSurfaceTextures.ts")],
+      'export { TEXTURE_CONSTANTS, WebGLStubTextureRegistry, createTextureStubs } from "./Stubs/WebGLStubTexture.js";',
+    ].join("\n"),
+    real: [
+      "WebGPUGlobeSurfaceTextures.ts",
+      "WebGPUGlobeSurfaceWaterMasks.ts",
+      "WebGLStubTexture.ts",
+      "WebGLStateConverters.ts",
+    ],
+    preseed: [
+      path.join(RENDERER_WEBGPU_DIR, "WebGPUGlobeSurfaceTextures.ts"),
+      path.join(RENDERER_WEBGPU_DIR, "WebGPUGlobeSurfaceWaterMasks.ts"),
+      path.join(RENDERER_WEBGPU_DIR, "Stubs/WebGLStubTexture.ts"),
+      path.join(RENDERER_WEBGPU_DIR, "WebGLStateConverters.ts"),
+    ],
     overrides,
   });
 }
@@ -1400,7 +1412,7 @@ test("22. FND-7 a mask a water provider built gets its own texture under a stabl
 test("22b. FND-7 (mutant) the provider masks served from the stub's own texture (GLStub_Texture) again is DETECTED", async () => {
   const mutant = await importWaterMaskTextures([
     {
-      basename: "WebGPUGlobeSurfaceTextures.ts",
+      basename: "WebGPUGlobeSurfaceWaterMasks.ts",
       label: "fnd7-native",
       mutate: (source) => {
         const anchor =
@@ -1419,47 +1431,190 @@ test("22b. FND-7 (mutant) the provider masks served from the stub's own texture 
 const { webglToWebGPUTextureFormat, bytesPerTexel } = await import(
   pathToFileURL(path.join(RENDERER_WEBGPU_DIR, "WebGLStateConverters.ts")).href
 );
+const { default: PixelFormat } =
+  await import("../../packages/engine/Source/Core/PixelFormat.js");
+const { default: PixelDatatype } =
+  await import("../../packages/engine/Source/Renderer/PixelDatatype.js");
 
-/** GPU bytes the globe renderer allocates for one provider mask of side `size`. */
-function providerMaskRendererBytes(ns, size, rgba) {
-  const upload = uploadWaterMask(ns, {
-    width: size,
-    height: size,
-    arrayBufferView: new Uint8Array(size * size),
-    rgbaArrayBufferView: rgba ? new Uint8Array(size * size * 4) : undefined,
-    waterProviderMask: true,
-  });
-  return upload.created.reduce((bytes, t) => {
-    assert.equal(t.mipLevelCount, 1, `${t.label}: one mip`);
-    const [w, h] = t.size;
-    return bytes + w * h * bytesPerTexel(t.format);
-  }, 0);
+/**
+ * End-to-end GPU allocations across `Texture.create` + `createTextureStubs` +
+ * `getOrCreateWaterMaskTexture` for a `size x size` water mask.
+ */
+function measureFullWaterMaskGpuAllocation(
+  ns,
+  { size, rgba, waterProviderMask, deferStubAllocation },
+) {
+  const created = [];
+  const device = {
+    createTexture(descriptor) {
+      const texture = {
+        label: descriptor.label,
+        format: descriptor.format,
+        size: descriptor.size,
+        mipLevelCount: descriptor.mipLevelCount ?? 1,
+        createView: () => ({ of: descriptor.label }),
+        destroy() {},
+      };
+      created.push(texture);
+      return texture;
+    },
+    createSampler(descriptor) {
+      return { ...descriptor };
+    },
+    queue: { writeTexture() {}, copyExternalImageToTexture() {} },
+  };
+  const restore = [];
+  for (const name of [
+    "ImageBitmap",
+    "HTMLCanvasElement",
+    "HTMLImageElement",
+    "HTMLVideoElement",
+    "OffscreenCanvas",
+    "ImageData",
+    "GPUTextureUsage",
+  ]) {
+    if (!(name in globalThis)) {
+      globalThis[name] =
+        name === "GPUTextureUsage"
+          ? { TEXTURE_BINDING: 4, COPY_DST: 2, RENDER_ATTACHMENT: 16 }
+          : class {};
+      restore.push(name);
+    }
+  }
+  try {
+    const textureRegistry = new ns.WebGLStubTextureRegistry();
+    const stubState = {
+      device,
+      resourceGeneration: 1,
+      context: null,
+      currentCommandEncoder: null,
+      currentRenderPassEncoder: null,
+      activeTextureUnit: 0,
+      textureBindings: new Map(),
+      textureRegistry,
+      pixelStore: {
+        unpackFlipY: false,
+        unpackPremultiplyAlpha: false,
+        unpackAlignment: 4,
+      },
+      enqueueMipGeneration: () => false,
+      encodeMipGenerationInCurrentEncoder: () => false,
+      cancelMipGeneration() {},
+    };
+    const context = {
+      webgl2: true,
+      device,
+      limits: { maximumTextureSize: 8192 },
+      _gl: {
+        ...ns.TEXTURE_CONSTANTS,
+        ...ns.createTextureStubs(stubState, () => {}),
+      },
+    };
+    const maskBytes = new Uint8Array(size * size);
+    const rgbaBytes = rgba ? new Uint8Array(size * size * 4) : undefined;
+    const wm = Texture.create({
+      id: "wm_7",
+      context,
+      pixelFormat: PixelFormat.LUMINANCE,
+      pixelDatatype: PixelDatatype.UNSIGNED_BYTE,
+      source: {
+        width: size,
+        height: size,
+        arrayBufferView: maskBytes,
+      },
+      flipY: false,
+      deferStubAllocation,
+    });
+    wm._webgpuSource = {
+      width: size,
+      height: size,
+      arrayBufferView: maskBytes,
+      rgbaArrayBufferView: rgbaBytes,
+      waterProviderMask,
+    };
+    const view = ns.getOrCreateWaterMaskTexture(
+      { _device: device, _waterMaskTextureCache: new Map() },
+      wm,
+    );
+    const gpuBytes = created.reduce((bytes, t) => {
+      const [w, h] = Array.isArray(t.size)
+        ? t.size
+        : [t.size.width, t.size.height];
+      return bytes + w * h * bytesPerTexel(t.format);
+    }, 0);
+    return {
+      view,
+      logicalBytes: wm.sizeInBytes,
+      stubLiveCount: textureRegistry.getDiagnostics().liveTextureCount,
+      labels: created.map((t) => t.label),
+      gpuBytes,
+      created,
+    };
+  } finally {
+    restore.forEach((name) => delete globalThis[name]);
+  }
 }
 
-test("22d. N4 the cost of the labelled upload, pinned: one r8 copy of a provider mask beside the stub's, one rgba copy of a composite mask", async () => {
-  // Water round 6 (review pass 5, N4). `GlobeSurfaceTile` creates every water
-  // mask through `Texture.create` (LUMINANCE, UNSIGNED_BYTE, a LINEAR sampler
-  // with no mips), which the WebGPU compatibility stub realises as a
-  // `GLStub_Texture` of the format below. Since FND-7 the renderer draws a
-  // provider mask from its own labelled texture instead, so a 256 x 256 r8
-  // provider mask holds 64 KiB in the stub's copy and 64 KiB in the labelled
-  // one (128 KiB; round 4 drew the stub's and held 64 KiB). The stub's copy
-  // stays: dropping it means a backend branch in GlobeSurfaceTile.js (scene code
-  // stays backend-agnostic) or a stub-level deferred allocation, a Texture
-  // contract change recorded as NEW-WATER-MASK-STUB-COPY. This pins the cost so
-  // a third copy, a wider format or a mip chain cannot ride in unseen.
+test("22d. NEW-WATER-MASK-STUB-COPY stub-level deferral allocates a single GPU texture for provider and composite masks while keeping WebGL LUMINANCE at 64 KiB", async () => {
   const stubFormat = webglToWebGPUTextureFormat(0x1909, 0x1909, 0x1401);
-  assert.equal(stubFormat, "r8unorm", "the stub's copy of a LUMINANCE mask");
-  const stubBytes = 256 * 256 * bytesPerTexel(stubFormat);
-  assert.equal(stubBytes, 65536);
+  assert.equal(stubFormat, "r8unorm", "LUMINANCE maps to r8unorm");
+  assert.equal(256 * 256 * bytesPerTexel(stubFormat), 65536);
+
   const ns = await importWaterMaskTextures();
-  assert.equal(providerMaskRendererBytes(ns, 256, false), 65536);
-  assert.equal(stubBytes + providerMaskRendererBytes(ns, 256, false), 131072);
-  assert.equal(providerMaskRendererBytes(ns, 256, true), 262144);
-  // Mutant: the r8 provider mask uploaded as rgba is DETECTED.
+
+  // Provider r8 mask: 1 GPU texture (`Globe water mask wm_wm_7`, 64 KiB), 0 GLStub_Texture,
+  // and logical WebGL size remains 64 KiB LUMINANCE.
+  const providerR8 = measureFullWaterMaskGpuAllocation(ns, {
+    size: 256,
+    rgba: false,
+    waterProviderMask: true,
+    deferStubAllocation: true,
+  });
+  assert.equal(providerR8.logicalBytes, 65536);
+  assert.equal(providerR8.stubLiveCount, 0);
+  assert.deepEqual(providerR8.labels, ["Globe water mask wm_wm_7"]);
+  assert.equal(providerR8.created[0].mipLevelCount, 1);
+  assert.equal(providerR8.gpuBytes, 65536);
+
+  // Composite hydro mask: 1 GPU texture (`Globe water hydro mask wm_wm_7`, 256 KiB), 0 GLStub_Texture,
+  // and logical WebGL size still remains 64 KiB LUMINANCE (zero 4x WebGL bloat).
+  const compositeRgba = measureFullWaterMaskGpuAllocation(ns, {
+    size: 256,
+    rgba: true,
+    waterProviderMask: true,
+    deferStubAllocation: true,
+  });
+  assert.equal(compositeRgba.logicalBytes, 65536);
+  assert.equal(compositeRgba.stubLiveCount, 0);
+  assert.deepEqual(compositeRgba.labels, ["Globe water hydro mask wm_wm_7"]);
+  assert.equal(compositeRgba.created[0].mipLevelCount, 1);
+  assert.equal(compositeRgba.gpuBytes, 262144);
+
+  // Terrain-owned mask: 1 GPU texture (`GLStub_Texture`), borrowed directly.
+  const terrainOwn = measureFullWaterMaskGpuAllocation(ns, {
+    size: 256,
+    rgba: false,
+    waterProviderMask: false,
+    deferStubAllocation: false,
+  });
+  assert.equal(terrainOwn.stubLiveCount, 1);
+  assert.deepEqual(terrainOwn.labels, ["GLStub_Texture"]);
+  assert.equal(terrainOwn.gpuBytes, 65536);
+
+  // Control 1: without `deferStubAllocation`, the stub realizes a duplicate 64 KiB copy (128 KiB total).
+  const undeferred = measureFullWaterMaskGpuAllocation(ns, {
+    size: 256,
+    rgba: false,
+    waterProviderMask: true,
+    deferStubAllocation: false,
+  });
+  assert.equal(undeferred.created.length, 2);
+  assert.equal(undeferred.gpuBytes, 131072);
+
+  // Mutant 1: r8 provider mask widened to rgba8unorm is DETECTED.
   const wide = await importWaterMaskTextures([
     {
-      basename: "WebGPUGlobeSurfaceTextures.ts",
+      basename: "WebGPUGlobeSurfaceWaterMasks.ts",
       label: "n4-wide",
       mutate: (source) => {
         const anchor =
@@ -1474,7 +1629,43 @@ test("22d. N4 the cost of the labelled upload, pinned: one r8 copy of a provider
       },
     },
   ]);
-  assert.notEqual(providerMaskRendererBytes(wide, 256, false), 65536);
+  assert.notEqual(
+    measureFullWaterMaskGpuAllocation(wide, {
+      size: 256,
+      rgba: false,
+      waterProviderMask: true,
+      deferStubAllocation: true,
+    }).gpuBytes,
+    65536,
+  );
+
+  // Mutant 2: evaluating `wm._texture?._webgpuTexture` before the terrain-native guard
+  // lazily materializes `GLStub_Texture` and reintroduces the duplicate copy — DETECTED.
+  const eagerNative = await importWaterMaskTextures([
+    {
+      basename: "WebGPUGlobeSurfaceWaterMasks.ts",
+      label: "eager-native-getter",
+      mutate: (source) => {
+        const anchor =
+          "  if (\n    !hasRgbaHydroPayload &&\n    !isWaterProviderMask &&\n    device !== null &&\n    wm._context?.device === device\n  ) {\n    const native = wm._texture?._webgpuTexture;";
+        const text = source.replace(/\r\n/g, "\n");
+        assert.equal(text.split(anchor).length - 1, 1, "mutation anchor");
+        return text.replace(
+          anchor,
+          () =>
+            "  const native = wm._texture?._webgpuTexture;\n  if (\n    !hasRgbaHydroPayload &&\n    !isWaterProviderMask &&\n    device !== null &&\n    wm._context?.device === device\n  ) {",
+        );
+      },
+    },
+  ]);
+  const eagerAlloc = measureFullWaterMaskGpuAllocation(eagerNative, {
+    size: 256,
+    rgba: false,
+    waterProviderMask: true,
+    deferStubAllocation: true,
+  });
+  assert.equal(eagerAlloc.created.length, 2);
+  assert.equal(eagerAlloc.gpuBytes, 131072);
 });
 
 /** The `waterProviderMask` tag the scene side puts on a tile's mask, for one source and module. */
@@ -1519,6 +1710,90 @@ test("22c. FND-7 the scene side tags a provider-built mask, and only that, for t
     ],
   ]);
   assert.notDeepEqual(providerMaskTags(mutant), { built: true, own: false });
+});
+
+function importWaterClassificationProviderModule(overrides = []) {
+  return bundle({
+    path: path.join(SCENE_DIR, "__water-hydro-r-sync-spec.ts"),
+    source:
+      'export { CompositeWaterClassificationProvider } from "./WaterClassificationProvider.js";',
+    real: ["WaterClassificationProvider.ts"],
+    preseed: [path.join(SCENE_DIR, "WaterClassificationProvider.ts")],
+    overrides,
+  });
+}
+
+function checkHydroRedChannelLuminanceSync(ns) {
+  const coastBuf = fs.readFileSync(COAST_ASSET);
+  const lakeBuf = fs.readFileSync(LAKE_ASSET);
+  const coast = new GlobalCoastlineWaterClassificationProvider(
+    coastBuf.buffer.slice(
+      coastBuf.byteOffset,
+      coastBuf.byteOffset + coastBuf.byteLength,
+    ),
+  );
+  const lake = new LakeWaterClassificationProvider(
+    lakeBuf.buffer.slice(
+      lakeBuf.byteOffset,
+      lakeBuf.byteOffset + lakeBuf.byteLength,
+    ),
+  );
+  const tensorBytes = new Uint8Array(16 * 16 * 4);
+  for (let i = 0; i < 16 * 16; i++) {
+    tensorBytes[i * 4] = 140;
+    tensorBytes[i * 4 + 1] = 64;
+    tensorBytes[i * 4 + 2] = 128;
+    tensorBytes[i * 4 + 3] = 96;
+  }
+  const composite = new ns.CompositeWaterClassificationProvider([coast, lake], {
+    bathymetryTensor: {
+      width: 16,
+      height: 16,
+      bathymetryBytes: tensorBytes,
+    },
+    waterRegions: {
+      version: 1,
+      _regions: [regionAt(-159.5, 22.05)],
+    },
+  });
+  const mismatches = [];
+  for (const [label, rect] of [
+    ["kauai", KAUAI],
+    ["lake-michigan", LAKE_MICHIGAN_TILE],
+  ]) {
+    const mask = composite.generateWaterMask(rect, 64);
+    const rgba = mask._rgbaHydroData;
+    assert.ok(rgba && rgba.length === 64 * 64 * 4, `${label}: expected rgba`);
+    for (let i = 0; i < mask.length; i++) {
+      if (rgba[i * 4] !== mask[i]) {
+        mismatches.push(`${label}@${i}:${rgba[i * 4]}!=${mask[i]}`);
+        break;
+      }
+    }
+  }
+  return mismatches;
+}
+
+test("22e. DEF-B2 composite _rgbaHydroData R channel equals luminance water coverage across lakes, bathymetry and regions, and producer drift is DETECTED", async () => {
+  const live = await importWaterClassificationProviderModule();
+  assert.deepEqual(checkHydroRedChannelLuminanceSync(live), []);
+
+  const drifted = await importWaterClassificationProviderModule([
+    {
+      basename: "WaterClassificationProvider.ts",
+      label: "hydro-r-drift",
+      mutate: (source) => {
+        const anchor = "          rgba[o4] = waterVal;";
+        const text = source.replace(/\r\n/g, "\n");
+        assert.equal(text.split(anchor).length - 1, 1, "mutation anchor");
+        return text.replace(
+          anchor,
+          () => "          rgba[o4] = waterVal ^ 0xff;",
+        );
+      },
+    },
+  ]);
+  assert.notEqual(checkHydroRedChannelLuminanceSync(drifted).length, 0);
 });
 
 // ---------------------------------------------------------------------------

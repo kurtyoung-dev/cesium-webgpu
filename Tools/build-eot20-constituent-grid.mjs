@@ -125,6 +125,7 @@
 //   node Tools/build-eot20-constituent-grid.mjs --input <dir>
 //   node Tools/build-eot20-constituent-grid.mjs --input <dir> --step 1.0
 //   node Tools/build-eot20-constituent-grid.mjs --input <dir> --all   # +Mf,Mm
+//   node Tools/build-eot20-constituent-grid.mjs --input <dir> --eot20 # all 17
 //   node Tools/build-eot20-constituent-grid.mjs --input <dir> --out <file>
 //   node Tools/build-eot20-constituent-grid.mjs --input <dir> --imag-sign negative
 //   node Tools/build-eot20-constituent-grid.mjs --self-test           # no data
@@ -149,6 +150,12 @@ import { fileURLToPath } from "url";
 // exactly the mutations that produce a silently wrong atlas rather than a
 // crash, so the check has to go through this object and no other.
 import TideConstituentGrid from "../packages/engine/Source/Core/TideConstituentGrid.js";
+import {
+  readNetcdf3,
+  readVariable,
+  resolveGridOrder,
+  transposeToLatMajor,
+} from "./lib/eot20-netcdf3-reader.mjs";
 
 const MAGIC = 0x31474354; // "TCG1"
 const HEADER_BYTES = 32;
@@ -156,6 +163,25 @@ const UNITS_PER_METRE = 1000; // int16 millimetres -> +-32.767 m
 const NO_DATA = -32768;
 const PRIMARY = ["M2", "S2", "N2", "K2", "K1", "O1", "P1", "Q1"];
 const LONG_PERIOD = ["Mf", "Mm"];
+export const EOT20_17 = Object.freeze([
+  "M2",
+  "S2",
+  "N2",
+  "K2",
+  "2N2",
+  "T2",
+  "K1",
+  "O1",
+  "P1",
+  "Q1",
+  "S1",
+  "J1",
+  "M4",
+  "Mf",
+  "Mm",
+  "Ssa",
+  "Sa",
+]);
 const DEFAULT_OUT = path.join(
   "packages",
   "engine",
@@ -172,7 +198,7 @@ const ATTRIBUTION = [
   "modified derivative and is not the original dataset.",
 ].join("\n  ");
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const args = {
     input: null,
     out: null,
@@ -190,6 +216,8 @@ function parseArgs(argv) {
       args.stepDeg = Number(argv[++i]);
     } else if (argv[i] === "--all") {
       args.constituents = PRIMARY.concat(LONG_PERIOD);
+    } else if (argv[i] === "--eot20") {
+      args.constituents = EOT20_17.slice();
     } else if (argv[i] === "--self-test") {
       args.selfTest = true;
     } else if (argv[i] === "--imag-sign") {
@@ -219,275 +247,6 @@ function parseArgs(argv) {
     );
   }
   return args;
-}
-
-// ── Minimal NetCDF-3 (classic / 64-bit offset) reader ─────────────────────
-// XDR: everything big-endian, every field padded to a 4-byte boundary. Scoped
-// to what a tide atlas needs — numeric variables with at most two dimensions,
-// no record variables. NetCDF-4 is HDF5 and is rejected up front.
-const NC_BYTE = 1;
-const NC_CHAR = 2;
-const NC_SHORT = 3;
-const NC_INT = 4;
-const NC_FLOAT = 5;
-const NC_DOUBLE = 6;
-const TYPE_SIZE = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 4, 6: 8 };
-
-function readNetcdf3(buffer) {
-  if (
-    buffer[0] === 0x89 &&
-    buffer[1] === 0x48 &&
-    buffer[2] === 0x44 &&
-    buffer[3] === 0x46
-  ) {
-    throw new Error(
-      "this file is HDF5 (NetCDF-4), which this reader cannot parse.\n" +
-        "  Convert it once with either of:\n" +
-        "    nccopy -k classic in.nc out.nc\n" +
-        "    ncks -3 in.nc out.nc\n" +
-        "  then re-run with --input pointing at the converted directory.",
-    );
-  }
-  if (buffer[0] !== 0x43 || buffer[1] !== 0x44 || buffer[2] !== 0x46) {
-    throw new Error("not a NetCDF file (bad magic)");
-  }
-  const version = buffer[3];
-  if (version !== 1 && version !== 2) {
-    throw new Error(`unsupported NetCDF classic version ${version}`);
-  }
-  let p = 4;
-  const i32 = () => {
-    const v = buffer.readInt32BE(p);
-    p += 4;
-    return v;
-  };
-  const i64 = () => {
-    const v = Number(buffer.readBigInt64BE(p));
-    p += 8;
-    return v;
-  };
-  const name = () => {
-    const n = i32();
-    const s = buffer.toString("latin1", p, p + n);
-    p += n + ((4 - (n % 4)) % 4);
-    return s;
-  };
-  const skipValues = (type, n) => {
-    const bytes = TYPE_SIZE[type] * n;
-    p += bytes + ((4 - (bytes % 4)) % 4);
-  };
-  const attributes = () => {
-    const tag = i32();
-    const n = tag === 0 ? (i32(), 0) : i32();
-    for (let i = 0; i < n; i++) {
-      name();
-      const type = i32();
-      skipValues(type, i32());
-    }
-  };
-
-  i32(); // numrecs
-
-  const dims = [];
-  {
-    const tag = i32();
-    const n = tag === 0 ? (i32(), 0) : i32();
-    for (let i = 0; i < n; i++) {
-      dims.push({ name: name(), length: i32() });
-    }
-  }
-  attributes(); // global
-
-  const variables = new Map();
-  {
-    const tag = i32();
-    const n = tag === 0 ? (i32(), 0) : i32();
-    for (let i = 0; i < n; i++) {
-      const varName = name();
-      const rank = i32();
-      const shape = [];
-      // Dimension NAMES are kept, not just lengths: they are the only reliable
-      // way to tell a (lat, lon) grid from a (lon, lat) one, and a transposed
-      // grid is the failure mode that produces a plausible-looking atlas with
-      // the tide in the wrong place.
-      const dimensionNames = [];
-      for (let d = 0; d < rank; d++) {
-        const dimension = dims[i32()];
-        shape.push(dimension.length);
-        dimensionNames.push(dimension.name);
-      }
-      // Per-variable attributes: we need _FillValue / missing_value, so parse
-      // rather than skip.
-      const attrs = new Map();
-      const tagA = i32();
-      const nA = tagA === 0 ? (i32(), 0) : i32();
-      for (let a = 0; a < nA; a++) {
-        const attrName = name();
-        const attrType = i32();
-        const attrCount = i32();
-        const start = p;
-        let value;
-        if (attrType === NC_CHAR) {
-          value = buffer.toString("latin1", start, start + attrCount);
-        } else if (attrCount >= 1) {
-          value = readScalar(buffer, start, attrType);
-        }
-        const bytes = TYPE_SIZE[attrType] * attrCount;
-        p = start + bytes + ((4 - (bytes % 4)) % 4);
-        attrs.set(attrName, value);
-      }
-      const type = i32();
-      i32(); // vsize
-      const begin = version === 1 ? i32() : i64();
-      variables.set(varName, {
-        name: varName,
-        shape,
-        dimensionNames,
-        type,
-        begin,
-        attrs,
-      });
-    }
-  }
-  return { variables, dims };
-}
-
-function readScalar(buffer, offset, type) {
-  switch (type) {
-    case NC_BYTE:
-      return buffer.readInt8(offset);
-    case NC_SHORT:
-      return buffer.readInt16BE(offset);
-    case NC_INT:
-      return buffer.readInt32BE(offset);
-    case NC_FLOAT:
-      return buffer.readFloatBE(offset);
-    case NC_DOUBLE:
-      return buffer.readDoubleBE(offset);
-    default:
-      return undefined;
-  }
-}
-
-function readVariable(buffer, variable) {
-  const count = variable.shape.reduce((a, b) => a * b, 1);
-  const size = TYPE_SIZE[variable.type];
-  const out = new Float64Array(count);
-  for (let i = 0; i < count; i++) {
-    out[i] = readScalar(buffer, variable.begin + i * size, variable.type);
-  }
-  // _FillValue FIRST, on the RAW stored values — CF packs the sentinel in the
-  // stored type, so testing it after unpacking would compare a scaled fill
-  // against an unscaled constant and miss every land node.
-  const fill =
-    variable.attrs.get("_FillValue") ?? variable.attrs.get("missing_value");
-  if (typeof fill === "number") {
-    for (let i = 0; i < count; i++) {
-      if (out[i] === fill) {
-        out[i] = NaN;
-      }
-    }
-  }
-  // CF packing: `value = stored * scale_factor + add_offset`. This is COMMON in
-  // NetCDF — an int16-packed amplitude with scale_factor 0.1 is an ordinary way
-  // to ship a tide grid — and ignoring it is a silent order-of-magnitude data
-  // error, not a crash. Parsing the attributes and then not applying them is
-  // the worst of both worlds, so they are applied here.
-  const scale = variable.attrs.get("scale_factor");
-  const offset = variable.attrs.get("add_offset");
-  const hasScale = typeof scale === "number" && scale !== 1.0;
-  const hasOffset = typeof offset === "number" && offset !== 0.0;
-  if (hasScale || hasOffset) {
-    const s = hasScale ? scale : 1.0;
-    const o = hasOffset ? offset : 0.0;
-    for (let i = 0; i < count; i++) {
-      out[i] = out[i] * s + o;
-    }
-    console.log(
-      `    ${variable.name}: CF packing applied (scale_factor ${s}, add_offset ${o})`,
-    );
-  }
-  return out;
-}
-
-/**
- * The (lat, lon) element order of a 2-D data variable, with the singleton
- * dimensions (a degenerate time axis, say) squeezed out.
- *
- * Returns `{ rowsAreLatitude, rows, columns }`. Throws with the discovered
- * dimension names when the variable cannot be reconciled with the coordinate
- * variables — which is the whole point: the archive layout was never confirmed
- * against a real download, and unlike a wrong variable NAME (which fails
- * loudly at `pick`), a wrong dimension ORDER fails silently and bakes a
- * plausible atlas with the tide in the wrong place.
- */
-function resolveGridOrder(variable, lonName, latName, slon, slat, file) {
-  const axes = [];
-  for (let i = 0; i < variable.shape.length; i++) {
-    if (variable.shape[i] > 1) {
-      axes.push({
-        length: variable.shape[i],
-        name: variable.dimensionNames[i],
-      });
-    }
-  }
-  const describe = `${variable.name}${JSON.stringify(variable.shape)} dims [${variable.dimensionNames.join(", ")}]`;
-  const elements = variable.shape.reduce((a, b) => a * b, 1);
-  if (elements !== slon * slat) {
-    throw new Error(
-      `${file}: ${describe} has ${elements} elements but the coordinate ` +
-        `variables describe a ${slon} x ${slat} grid (${slon * slat} nodes).`,
-    );
-  }
-  if (axes.length !== 2) {
-    throw new Error(
-      `${file}: ${describe} does not reduce to two non-singleton axes.`,
-    );
-  }
-  const isLat = (n) => n === latName || /^(lat|latitude|y|nlat|j)$/i.test(n);
-  const isLon = (n) => n === lonName || /^(lon|longitude|x|nlon|i)$/i.test(n);
-  if (isLat(axes[0].name) && isLon(axes[1].name)) {
-    return { rowsAreLatitude: true, rows: slat, columns: slon };
-  }
-  if (isLon(axes[0].name) && isLat(axes[1].name)) {
-    console.warn(
-      `    NOTE: ${describe} is (lon, lat); transposing to (lat, lon).`,
-    );
-    return { rowsAreLatitude: false, rows: slon, columns: slat };
-  }
-  // Names did not resolve. Shape can still settle it on a non-square grid;
-  // on a square one there is genuinely no evidence, so refuse rather than
-  // guess — a 50/50 coin flip on the tide's geography is not a default.
-  if (slon !== slat) {
-    if (axes[0].length === slat && axes[1].length === slon) {
-      console.warn(
-        `    NOTE: ${describe} dimension names unrecognised; inferred (lat, lon) from shape.`,
-      );
-      return { rowsAreLatitude: true, rows: slat, columns: slon };
-    }
-    if (axes[0].length === slon && axes[1].length === slat) {
-      console.warn(
-        `    NOTE: ${describe} dimension names unrecognised; inferred (lon, lat) from shape and transposing.`,
-      );
-      return { rowsAreLatitude: false, rows: slon, columns: slat };
-    }
-  }
-  throw new Error(
-    `${file}: cannot determine the dimension order of ${describe} ` +
-      `against coordinate variables "${latName}" (${slat}) and "${lonName}" (${slon}). ` +
-      `Rename the dimensions or extend the recognised names in resolveGridOrder().`,
-  );
-}
-
-/** Reindex a (lon, lat) buffer into the (lat, lon) order `resample` expects. */
-function transposeToLatMajor(values, slon, slat) {
-  const out = new Float64Array(values.length);
-  for (let j = 0; j < slat; j++) {
-    for (let i = 0; i < slon; i++) {
-      out[j * slon + i] = values[i * slat + j];
-    }
-  }
-  return out;
 }
 
 // ── Source discovery ──────────────────────────────────────────────────────

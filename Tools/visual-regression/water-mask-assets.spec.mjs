@@ -15,16 +15,16 @@
 // refilter, the --input directory, the LWM2 ring-count guard, the lake quantisation and
 // the river width taper.
 //
-// Everything a test writes goes under a fresh os.tmpdir() directory that is removed at
-// the end; nothing is written under the repository tree.
+// Everything a test writes goes under a fresh lane temp directory (Tools/lib/lane-tmp.mjs)
+// that is removed at the end; nothing is written under the repository tree.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { mkLaneTmp, removeLaneTmp } from "../lib/lane-tmp.mjs";
 import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
 
 enableEngineTsResolution();
@@ -34,9 +34,9 @@ const ROOT = path.resolve(here, "../..");
 const MASK_DIR = path.join(ROOT, "packages/engine/Source/Assets/WaterMask");
 const RAD = Math.PI / 180.0;
 
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "cesium-water-mask-assets-"));
+const TMP = mkLaneTmp("cesium-water-mask-assets-");
 after(() => {
-  fs.rmSync(TMP, { recursive: true, force: true });
+  removeLaneTmp(TMP);
 });
 
 // Pinned record counts (BEHAVIOUR D3). 9,641 polygons came from the network build; the
@@ -45,7 +45,7 @@ const PINNED = {
   coastPolygons: 7897,
   lakePolygons: 4421,
   lakeReefPolygons: 1043,
-  riverPolylines: 1993,
+  riverPolylines: 1971,
   tensorWidth: 720,
   tensorHeight: 360,
   archiveCells: 648,
@@ -306,8 +306,9 @@ test("3. D1: every shipped .bin is named in both LICENSE files with its exact by
   }
 });
 
-test("4. D1: the lake determination line in LICENSE_DETERMINATIONS carries the on-disk size", () => {
-  const size = fs.statSync(path.join(MASK_DIR, "ne10mLakes.bin")).size;
+test("4. D1: the lake and river determination lines in LICENSE_DETERMINATIONS carry the on-disk sizes", () => {
+  const lakeSize = fs.statSync(path.join(MASK_DIR, "ne10mLakes.bin")).size;
+  const riverSize = fs.statSync(path.join(MASK_DIR, "ne10mRivers.bin")).size;
   const text = fs
     .readFileSync(
       path.join(ROOT, "migration_doc/LICENSE_DETERMINATIONS_2026-08-10.md"),
@@ -315,8 +316,12 @@ test("4. D1: the lake determination line in LICENSE_DETERMINATIONS carries the o
     )
     .replace(/\s+/g, " ");
   assert.ok(
-    text.includes(`${size.toLocaleString("en-US")} bytes of Natural Earth`),
-    `L-21 must say ${size.toLocaleString("en-US")} bytes`,
+    text.includes(`${lakeSize.toLocaleString("en-US")} bytes of Natural Earth`),
+    `L-21 must say ${lakeSize.toLocaleString("en-US")} bytes`,
+  );
+  assert.ok(
+    text.includes(`Rivers** (${riverSize.toLocaleString("en-US")} bytes)`),
+    `L-26 must say ${riverSize.toLocaleString("en-US")} bytes`,
   );
 });
 
@@ -501,7 +506,7 @@ test("10. D5: a failed download exits non-zero and writes no file", () => {
   assert.match(res.stderr, /failed/);
 });
 
-test("11. --input rebuilds the Natural Earth part offline; widths taper on authored trunks only", () => {
+test("11. --input rebuilds the pure Natural Earth part offline without prepended authored trunks; Natural Earth pieces keep constant width", () => {
   const input = tmpPath("rivers.geojson");
   fs.writeFileSync(input, JSON.stringify(RIVER_GEOJSON));
   const out = tmpPath("river-input.bin");
@@ -516,24 +521,18 @@ test("11. --input rebuilds the Natural Earth part offline; widths taper on autho
   const records = parseNe1rRecords(fs.readFileSync(out));
   assert.equal(
     records.length,
-    23,
-    "22 authored trunks plus the one input river",
+    1,
+    "pure Natural Earth input produces only the one input river",
   );
-  const ne = records[22];
+  const ne = records[0];
   assert.ok(ne.length >= 2);
   assert.ok(
     ne.every((w) => w === 65535),
     "a Natural Earth piece keeps one constant width",
   );
-  const trunk = records[0];
-  assert.ok(
-    trunk[0] < trunk[trunk.length - 1],
-    "an authored trunk widens downstream",
-  );
-  assert.ok(trunk[0] < 0.4 * 65535);
 });
 
-test("12. --fallback-canonical writes the 22 authored trunks and says so", () => {
+test("12. --fallback-canonical writes the 22 authored trunks with downstream taper and says so", () => {
   const out = tmpPath("river-canonical.bin");
   const res = run([
     "Tools/build-global-river-binary.mjs",
@@ -543,7 +542,14 @@ test("12. --fallback-canonical writes the 22 authored trunks and says so", () =>
   ]);
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stderr, /WARNING.*canonical/i);
-  assert.equal(parseNe1r(fs.readFileSync(out)).count, 22);
+  const records = parseNe1rRecords(fs.readFileSync(out));
+  assert.equal(records.length, 22);
+  const trunk = records[0];
+  assert.ok(
+    trunk[0] < trunk[trunk.length - 1],
+    "an authored trunk widens downstream",
+  );
+  assert.ok(trunk[0] < 0.4 * 65535);
 });
 
 // ---------------------------------------------------------------------------

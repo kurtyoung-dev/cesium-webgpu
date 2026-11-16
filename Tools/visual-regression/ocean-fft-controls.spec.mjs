@@ -134,21 +134,38 @@ test("GL-02d the renderer carries no second sleep predicate", () => {
   assert.ok(!/camHeight\s*[<>]/.test(renderer));
 });
 
-// ───────────────────── GL-03. no hard-coded vessel wake ─────────────────────
+// ───────────── GL-03. storage-buffer vessel wakes & foam (W6A) ─────────────
 
-const { evaluate, parseExpression, stripComments, tokenize, vec2, vec4 } =
-  await import("./lib/wgsl-mini-eval.mjs");
+const {
+  compileFunction,
+  evaluate,
+  parseExpression,
+  stripComments,
+  tokenize,
+  vec,
+  vec4,
+} = await import("./lib/wgsl-mini-eval.mjs");
 
 const oceanSurfaceWgsl = stripComments(
   readEngine("Shaders/WebGPU/Ocean/OceanSurface.wgsl"),
 );
 
-/**
- * The text of a WGSL function from its signature to the next top-level fn.
- *
- * @param {string} name The function name.
- * @returns {string} Its source.
- */
+const wgslWakeGlobals = {
+  __functions: {
+    u32: (x) => Math.trunc(x) >>> 0,
+    sin: Math.sin,
+    cos: Math.cos,
+    exp: Math.exp,
+    cross: (a, b) =>
+      vec(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x),
+  },
+};
+wgslWakeGlobals.__functions.computeKelvinVesselWake = compileFunction(
+  oceanSurfaceWgsl,
+  "computeKelvinVesselWake",
+  wgslWakeGlobals,
+);
+
 function wgslFunction(name) {
   const at = oceanSurfaceWgsl.indexOf(`fn ${name}(`);
   assert.ok(at >= 0, `fn ${name} must exist`);
@@ -156,66 +173,79 @@ function wgslFunction(name) {
   return oceanSurfaceWgsl.slice(at, next < 0 ? undefined : next);
 }
 
-/**
- * Evaluate the right-hand side of a `let NAME = ...;` binding in a function.
- *
- * @param {string} fn The function name.
- * @param {string} name The binding.
- * @param {object} env The local bindings.
- * @returns {number} The value.
- */
 function evalBinding(fn, name, env) {
   const m = new RegExp(`let ${name} =\s*([^;]*);`).exec(wgslFunction(fn));
   assert.ok(m !== null, `${fn} must bind ${name}`);
   return evaluate(parseExpression(tokenize(m[1]), 0).node, env);
 }
 
-test("GL-03a the vertex height is the FFT height and the curvature drop, with no wake term", () => {
+test("GL-03a vertex wake is zero with 0 emitters and responds when an emitter is active", () => {
+  const zeroEnv = {
+    ...wgslWakeGlobals,
+    ocean: { up: vec(0, 0, 1), vesselWakeParams: vec4(0, 1, 0, 0) },
+  };
+  const evalWakesZero = compileFunction(
+    oceanSurfaceWgsl,
+    "evaluateVesselWakes",
+    zeroEnv,
+  );
+  const zeroWake = evalWakesZero(vec(-35, 11, -20), 1.0);
+  assert.equal(zeroWake.x, 0.0);
+  assert.equal(zeroWake.y, 0.0);
   for (const [dispY, amp, drop] of [
     [1.7, 0.8, -0.002],
     [-0.4, 1.0, -3.5],
     [0.0, 0.25, 0.0],
   ]) {
-    // A wake value is offered in the environment; the law must ignore it.
     const up = evalBinding("vertexMain", "up", {
       disp: vec4(0.3, dispY, -0.2, 0.1),
+      wakeVertex: zeroWake,
       amp,
       drop,
-      kelvinWake: vec2(9.0, 9.0),
     });
-    assert.ok(
-      Math.abs(up - (dispY * amp + drop)) < 1e-12,
-      `vertex up ${up} must equal disp.y * amp + drop`,
-    );
+    assert.ok(Math.abs(up - (dispY * amp + drop)) < 1e-12);
   }
+  const activeEm = {
+    posRteAndSpeed: vec4(0, 0, -20, 10.0),
+    headingAndLength: vec4(1, 0, 0, 24.0),
+    params: vec4(1.0, 6.0, 1.25, 0.0),
+  };
+  const activeEnv = {
+    ...wgslWakeGlobals,
+    ocean: { up: vec(0, 0, 1), vesselWakeParams: vec4(1, 1, 0, 0) },
+  };
+  const evalEmitter = compileFunction(
+    oceanSurfaceWgsl,
+    "evaluateVesselWakeEmitter",
+    activeEnv,
+  );
+  const activeWake = evalEmitter(activeEm, 1, vec(-35, 11, -20), 1.0);
+  assert.ok(Math.abs(activeWake.x) > 1e-4 && activeWake.y > 1e-3);
 });
 
-test("GL-03b neither stage calls the wake, so nothing is drawn at a fixed offset", () => {
-  const calls = oceanSurfaceWgsl.match(/computeKelvinVesselWake\(/g) ?? [];
-  assert.equal(
-    calls.length,
-    1,
-    "the only mention is the definition; no stage calls it",
-  );
+test("GL-03b hard-coded (85, 140) Kelvin scaffold is removed in favor of storage-buffer emitters", () => {
   for (const token of ["kelvinWake", "kelvinWakeFrag", "wakeCrestBoost"]) {
     assert.ok(!oceanSurfaceWgsl.includes(token), `${token} must be gone`);
   }
-  assert.ok(
-    !/step\(400\.0/.test(oceanSurfaceWgsl),
-    "the fragment position hack must be gone",
+  assert.ok(!/85\.0,\s*140\.0|step\(400\.0/.test(oceanSurfaceWgsl));
+  assert.match(oceanSurfaceWgsl, /fn computeKelvinVesselWake\(\s*relWorld:/);
+  assert.match(
+    oceanSurfaceWgsl,
+    /@binding\(8\)\s*var<storage,\s*read>\s*vesselWakes:\s*OceanVesselWakeBuffer;/,
   );
 });
 
-test("GL-03c the fragment foam is the Jacobian channel only", () => {
-  const foam = evalBinding("fragmentMain", "foam", {
-    dispCenter: vec4(0, 0, 0, 0.5),
-    ocean: { foamStrength: 0.8 },
-    cascadeFoamLace: 1.0,
-    input: { fade: 1.0 },
-    altitudeHandover: 1.0,
-    kelvinWakeFrag: vec2(1.0, 1.0),
-  });
-  assert.ok(Math.abs(foam - 0.4) < 1e-12, `foam ${foam}`);
+test("GL-03c fragment foam combines advected persistentFoam, Jacobian folding, and wake foam", () => {
+  assert.match(
+    wgslFunction("shadeOceanFragment"),
+    /let foam = composeOceanFragmentFoam\(\s*persistentFoam,\s*dispCenter,\s*wakeFragment\.y,/,
+  );
+  const fn = compileFunction(oceanSurfaceWgsl, "composeOceanFragmentFoam", {});
+  const dc = vec4(0, 0, 0, 0.5);
+  const baseline = fn(0.0, dc, 0.0, 0.8, 1.0, 1.0, 1.0);
+  assert.ok(Math.abs(baseline - 0.4) < 1e-12, `baseline foam ${baseline}`);
+  assert.ok(fn(0.85, dc, 0.0, 0.8, 1.0, 1.0, 1.0) > baseline);
+  assert.ok(fn(0.0, dc, 0.25, 0.8, 1.0, 1.0, 1.0) > baseline);
 });
 
 // ──────────── GL-04. wind heading reaches the spectrum (C8) ────────────
@@ -369,6 +399,8 @@ test("GL-07e a pressure change moves the surge but does not regenerate the spect
 // source, stripped of types and run against a device whose creations reject.
 
 const rendererTs = readEngine("Renderer/WebGPU/WebGPUOceanRenderer.ts");
+const lifecycleTs = readEngine("Renderer/WebGPU/WebGPUOceanLifecycle.ts");
+const oceanPipelineLifecycleSrc = `${lifecycleTs}\n${rendererTs}`;
 
 /**
  * The full text of a top-level function declaration.
@@ -432,7 +464,8 @@ function makeLog() {
 
 function freshCache() {
   return {
-    pipelineGeneration: 1,
+    computeGeneration: 1,
+    renderPipelineGeneration: 1,
     paramsDirty: false,
     renderPipeline: null,
     renderPipelineDescriptor: { name: "Ocean pipeline [test]" },
@@ -442,7 +475,10 @@ function freshCache() {
 
 test("GL-05a a rejected compute creation logs one error naming the context and stays failed", async () => {
   const log = makeLog();
-  const { requestComputePipelines } = compileLifecycle(rendererTs, log.console);
+  const { requestComputePipelines } = compileLifecycle(
+    oceanPipelineLifecycleSrc,
+    log.console,
+  );
   let created = 0;
   const device = {
     createComputePipelineAsync: () => {
@@ -467,7 +503,7 @@ test("GL-05a a rejected compute creation logs one error naming the context and s
 test("GL-05b a rejected render creation logs once and is never re-requested", async () => {
   const log = makeLog();
   const { tryResolveRenderPipeline } = compileLifecycle(
-    rendererTs,
+    oceanPipelineLifecycleSrc,
     log.console,
   );
   let requests = 0;
@@ -497,7 +533,7 @@ test("GL-05b a rejected render creation logs once and is never re-requested", as
 test("GL-05c the same holds on the device's own async path", async () => {
   const log = makeLog();
   const { tryResolveRenderPipeline } = compileLifecycle(
-    rendererTs,
+    oceanPipelineLifecycleSrc,
     log.console,
   );
   let requests = 0;
@@ -519,7 +555,7 @@ test("GL-05c the same holds on the device's own async path", async () => {
 test("GL-05d a resolution from a superseded generation is ignored", async () => {
   const log = makeLog();
   const { tryResolveRenderPipeline } = compileLifecycle(
-    rendererTs,
+    oceanPipelineLifecycleSrc,
     log.console,
   );
   const pending = [];
@@ -533,8 +569,8 @@ test("GL-05d a resolution from a superseded generation is ignored", async () => 
   const cache = freshCache();
   tryResolveRenderPipeline({}, pipelineCache, cache, { id: "c" });
   assert.equal(cache.renderPipelineRequestPending, true);
-  // A re-initialisation supersedes the request and clears the pending flag.
-  cache.pipelineGeneration += 1;
+  // A render-state transition supersedes the request and clears the pending flag.
+  cache.renderPipelineGeneration += 1;
   cache.renderPipelineRequestPending = false;
   cache.renderPipelineDescriptor = { name: "second" };
   tryResolveRenderPipeline({}, pipelineCache, cache, { id: "c" });
@@ -557,7 +593,7 @@ test("GL-05d a resolution from a superseded generation is ignored", async () => 
 test("GL-05e a stale rejection logs nothing and does not mark the new generation failed", async () => {
   const log = makeLog();
   const { tryResolveRenderPipeline } = compileLifecycle(
-    rendererTs,
+    oceanPipelineLifecycleSrc,
     log.console,
   );
   let rej;
@@ -570,7 +606,7 @@ test("GL-05e a stale rejection logs nothing and does not mark the new generation
   };
   const cache = freshCache();
   tryResolveRenderPipeline({}, pipelineCache, cache, { id: "c" });
-  cache.pipelineGeneration += 1;
+  cache.renderPipelineGeneration += 1;
   rej(new Error("old descriptor"));
   await flush();
   assert.equal(log.calls.length, 0);
@@ -579,21 +615,31 @@ test("GL-05e a stale rejection logs nothing and does not mark the new generation
 
 test("GL-05f successful compute creation arms the spectrum and logs nothing", async () => {
   const log = makeLog();
-  const { requestComputePipelines } = compileLifecycle(rendererTs, log.console);
+  const { requestComputePipelines } = compileLifecycle(
+    oceanPipelineLifecycleSrc,
+    log.console,
+  );
   const device = {
     createComputePipelineAsync: (d) => Promise.resolve({ d }),
   };
   const cache = freshCache();
-  requestComputePipelines(device, [1, 2, 3, 4, 5, 6], cache, { id: "x" });
+  requestComputePipelines(device, [1, 2, 3, 4, 5, 6, 7, 8, 9], cache, {
+    id: "x",
+  });
   await flush();
   assert.equal(cache.computePipelinesReady, true);
   assert.equal(cache.paramsDirty, true);
   assert.deepEqual(cache.mergePipeline, { d: 6 });
+  assert.deepEqual(cache.stockhamHPipeline, { d: 7 });
+  assert.deepEqual(cache.stockhamVPipeline, { d: 8 });
+  assert.deepEqual(cache.foamAdvectPipeline, { d: 9 });
   assert.equal(log.calls.length, 0);
 });
 
 test("GL-05g the per-frame path stops on a terminal failure, and the dead flag is gone", () => {
   assert.ok(!rendererTs.includes("computePipelinesPending"));
+  assert.ok(!rendererTs.includes("pipelineGeneration"));
+  assert.ok(!lifecycleTs.includes("pipelineGeneration"));
   const update = extractTsFunction(rendererTs, "updateWebGPUOcean");
   const guardRe =
     /if \(cache\.computePipelinesFailed \|\| cache\.renderPipelineFailed\) \{\s*(?:\/\/[^\n]*\n\s*)*return;\s*\}/;
@@ -639,16 +685,25 @@ function readPairingDecisions(src) {
           y: compile(m[2]),
         };
   const hm =
-    /let hm = invSqrt2 \* (\w+)\.(xy|zw) \* sqrt\(phillips\(-k\)\);/.exec(src);
+    /let hm = invSqrt2 \* (\w+)\.(xy|zw) \* sqrt\((phillips\(-k\)|max\(sMinus, 0\.0\))\);/.exec(
+      src,
+    );
   assert.ok(hm !== null, "the partner term must be findable");
+  if (hm[3] === "max(sMinus, 0.0)") {
+    assert.match(
+      src,
+      /let sMinus = evaluateSpectrumMode\(-k,\s*layer,\s*lengthM,\s*(?:cascadeLimit|cCount)\);/,
+      "sMinus must evaluate the spectrum at negated wavenumber -k",
+    );
+  }
   const partnerVar = hm[1];
   const binding = new RegExp(
-    `let ${partnerVar} = textureLoad\\(Noise, ([^,]+), 0\\);`,
+    `let ${partnerVar} = textureLoad\\(Noise, ([^,]+), (?:layer, )?0\\);`,
   ).exec(src);
   assert.ok(binding !== null, "the partner noise must be a Noise load");
   const partnerFromMirror = binding[1].trim() === "mirrorCoord";
   const empty =
-    /if \(([^)]*)\) \{\s*textureStore\(H0, vec2<i32>\(id\.xy\), vec4<f32>\(0\.0, 0\.0, 0\.0, 0\.0\)\);\s*return;\s*\}/.exec(
+    /if \(([^)]*)\) \{\s*textureStore\(H0, (?:vec2<i32>\(id\.xy\)|coord, layer), vec4<f32>\(0\.0, 0\.0, 0\.0, 0\.0\)\);\s*return;\s*\}/.exec(
       src,
     );
   const isEmpty =
@@ -876,4 +931,160 @@ test("GL-08f the snapped anchor lies on the ellipsoid at every offset up to the 
     const h = worstHeight(offset);
     assert.ok(h < 1e-3, `anchor ${h} m off the ellipsoid at ${offset} m`);
   }
+});
+
+// ───────── GL-09: a standalone primitive and the globe's water facade ─────────
+
+/**
+ * A globe carrying the same water accessor as `Globe.js`: a read of `water`
+ * constructs the facade when a facade class is bound and none exists yet, and
+ * `_water` is the plain field that says whether one exists.
+ *
+ * @param {Function} Facade The facade class the accessor constructs.
+ * @returns {object} The globe.
+ */
+function makeGlobeWithLazyWater(Facade) {
+  const globe = {
+    ellipsoid: Ellipsoid.WGS84,
+    _water: undefined,
+    _WaterFacade: Facade,
+    _waterScene: {},
+  };
+  Object.defineProperty(globe, "water", {
+    get() {
+      if (this._water === undefined && this._WaterFacade !== undefined) {
+        this._water = new this._WaterFacade(this._waterScene, this);
+      }
+      return this._water;
+    },
+  });
+  return globe;
+}
+
+/**
+ * Run a standalone primitive on a globe that never opted in to water, with the
+ * camera in the awake band, and require that the facade is never built.
+ *
+ * @param {Function} PrimitiveClass The primitive class under test.
+ * @returns {{constructed: number, draws: number}} What the frames did.
+ */
+function assertStandaloneLeavesFacadeUnbuilt(PrimitiveClass) {
+  let constructed = 0;
+  class CountingFacade {
+    constructor() {
+      constructed += 1;
+      this.vesselWakeEnabled = false;
+      this.vesselWakeIntensity = 0.0;
+      this.vesselWakeEmitters = [];
+    }
+  }
+  const globe = makeGlobeWithLazyWater(CountingFacade);
+  const primitive = new PrimitiveClass({
+    globe,
+    tideEnabled: false,
+    verticalDatum: VerticalDatum.ELLIPSOID,
+  });
+  let draws = 0;
+  const frameAt = (seconds) => ({
+    context: {
+      isWebGPU: true,
+      uniformState: {},
+      getFeatureRenderer: (key) => {
+        assert.equal(key, FeatureRendererKey.FFT_OCEAN);
+        return {
+          update: () => {
+            draws += 1;
+          },
+        };
+      },
+    },
+    camera: {
+      positionWC: Cartesian3.fromRadians(
+        SITE.lonRad,
+        SITE.latRad,
+        85.0,
+        Ellipsoid.WGS84,
+      ),
+    },
+    time: JulianDate.addSeconds(
+      JulianDate.fromIso8601("2026-01-01T00:00:00Z"),
+      seconds,
+      new JulianDate(),
+    ),
+  });
+  for (let i = 0; i < 3; i++) {
+    primitive.update(frameAt(i * 0.5));
+  }
+  assert.equal(primitive._fftComputeActive, true, "the camera is awake");
+  assert.equal(draws, 3, "every awake frame reaches the feature renderer");
+  assert.equal(
+    globe._water,
+    undefined,
+    "a standalone primitive must not create the globe's water facade",
+  );
+  assert.equal(constructed, 0, "no facade was constructed");
+  return { constructed, draws };
+}
+
+test("GL-09a a standalone primitive in the awake band never creates the water facade of a globe that did not opt in", () => {
+  assertStandaloneLeavesFacadeUnbuilt(OceanSurfacePrimitive);
+});
+
+test("GL-09b once the globe's facade exists, the primitive still packs its vessel wakes", () => {
+  const facade = {
+    vesselWakeEnabled: true,
+    vesselWakeIntensity: 1.0,
+    vesselWakeEmitters: [
+      { x: 42.375, y: -18.625, vx: 9.0, vy: 0.0, lengthMeters: 40.0 },
+    ],
+  };
+  const globe = makeGlobeWithLazyWater(function Unused() {
+    throw new Error("the facade already exists");
+  });
+  globe._water = facade;
+  const primitive = new OceanSurfacePrimitive({
+    globe,
+    tideEnabled: false,
+    verticalDatum: VerticalDatum.ELLIPSOID,
+  });
+  primitive.update({
+    context: {
+      isWebGPU: true,
+      uniformState: {},
+      getFeatureRenderer: () => ({ update() {} }),
+    },
+    camera: {
+      positionWC: Cartesian3.fromRadians(
+        SITE.lonRad,
+        SITE.latRad,
+        85.0,
+        Ellipsoid.WGS84,
+      ),
+    },
+    time: JulianDate.fromIso8601("2026-01-01T00:00:00Z"),
+  });
+  assert.equal(
+    primitive._vesselWakeCount,
+    1,
+    "the existing facade's emitter packs",
+  );
+  assert.equal(primitive._vesselWakeIntensity, 1.0);
+});
+
+test("GL-09c MUTANT: reading the creating accessor builds the facade, and GL-09a turns red", async () => {
+  const { importMutated } = await import(
+    pathToFileURL(path.join(here, "lib/import-mutated.mjs")).href
+  );
+  const Mutated = (
+    await importMutated(enginePath("Scene/OceanSurfacePrimitive.js"), [
+      [
+        "const globeWater = defined(this._globe) ? this._globe._water : undefined;",
+        "const globeWater = defined(this._globe) ? this._globe.water : undefined;",
+      ],
+    ])
+  ).default;
+  assert.throws(() => assertStandaloneLeavesFacadeUnbuilt(Mutated), {
+    code: "ERR_ASSERTION",
+    message: /must not create the globe's water facade/,
+  });
 });

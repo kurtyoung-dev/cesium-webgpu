@@ -15,11 +15,11 @@
 // WebGPU guarantees. N is fixed at 256 to match the workgroup size; the
 // renderer's cascade is 256x256.
 
-@group(0) @binding(0) var Twiddle: texture_2d<f32>;    // (tw.re, tw.im, i0, i1)
-@group(0) @binding(1) var InputDyDx: texture_2d<f32>;  // rg32float complex
-@group(0) @binding(2) var InputDz: texture_2d<f32>;    // rg32float complex
-@group(0) @binding(3) var OutputDyDx: texture_storage_2d<rg32float, write>;
-@group(0) @binding(4) var OutputDz: texture_storage_2d<rg32float, write>;
+@group(0) @binding(0) var Twiddle: texture_2d<f32>;          // (tw.re, tw.im, i0, i1)
+@group(0) @binding(1) var InputDyDx: texture_2d_array<f32>;  // rg32float complex
+@group(0) @binding(2) var InputDz: texture_2d_array<f32>;    // rg32float complex
+@group(0) @binding(3) var OutputDyDx: texture_storage_2d_array<rg32float, write>;
+@group(0) @binding(4) var OutputDz: texture_storage_2d_array<rg32float, write>;
 
 const STOCKHAM_STAGE_PAIRS: u32 = 4u; // log2(N) / 2
 
@@ -60,16 +60,17 @@ fn horizontalStockham(
   @builtin(workgroup_id) wid: vec3<u32>,
 ) {
   let t = lid.x;
+  let layer = i32(wid.y);
   let coord = vec2<i32>(i32(t), i32(wid.x)); // lane = column, workgroup = row
   sPing[t] = vec4<f32>(
-    textureLoad(InputDyDx, coord, 0).xy,
-    textureLoad(InputDz, coord, 0).xy,
+    textureLoad(InputDyDx, coord, layer, 0).xy,
+    textureLoad(InputDz, coord, layer, 0).xy,
   );
   workgroupBarrier();
   runStockhamStages(t);
   let outv = sPing[t];
-  textureStore(OutputDyDx, coord, vec4<f32>(outv.xy, 0.0, 0.0));
-  textureStore(OutputDz, coord, vec4<f32>(outv.zw, 0.0, 0.0));
+  textureStore(OutputDyDx, coord, layer, vec4<f32>(outv.xy, 0.0, 0.0));
+  textureStore(OutputDz, coord, layer, vec4<f32>(outv.zw, 0.0, 0.0));
 }
 
 @compute @workgroup_size(256, 1, 1)
@@ -78,14 +79,15 @@ fn verticalStockham(
   @builtin(workgroup_id) wid: vec3<u32>,
 ) {
   let t = lid.x;
+  let layer = i32(wid.y);
   let coord = vec2<i32>(i32(wid.x), i32(t)); // lane = row, workgroup = column
   sPing[t] = vec4<f32>(
-    textureLoad(InputDyDx, coord, 0).xy,
-    textureLoad(InputDz, coord, 0).xy,
+    textureLoad(InputDyDx, coord, layer, 0).xy,
+    textureLoad(InputDz, coord, layer, 0).xy,
   );
   workgroupBarrier();
   runStockhamStages(t);
   let outv = sPing[t];
-  textureStore(OutputDyDx, coord, vec4<f32>(outv.xy, 0.0, 0.0));
-  textureStore(OutputDz, coord, vec4<f32>(outv.zw, 0.0, 0.0));
+  textureStore(OutputDyDx, coord, layer, vec4<f32>(outv.xy, 0.0, 0.0));
+  textureStore(OutputDz, coord, layer, vec4<f32>(outv.zw, 0.0, 0.0));
 }

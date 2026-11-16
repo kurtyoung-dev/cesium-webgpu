@@ -60,6 +60,13 @@ export interface WaterClassificationProvider {
   readonly ready: boolean;
 
   /**
+   * Optional monotonically increasing counter incremented whenever async
+   * tiles decode or regional overrides invalidate cached masks, allowing
+   * loaded globe tiles to upgrade pending or stale water masks.
+   */
+  readonly epoch?: number;
+
+  /**
    * Fast bounding-box test: does any supplementary water body intersect
    * the tile rectangle (radians)? Used to keep the all-land 1-byte
    * fast path for the (vast majority of) tiles with no lake.
@@ -89,12 +96,22 @@ export interface WaterClassificationProvider {
    *
    * @param rectangle Geographic tile bounds in radians.
    * @param size Mask dimension (width and height), default 256.
-   * @returns Generated 1-byte or size×size mask.
+   * @returns Generated 1-byte or size×size mask, or `undefined` when async tile data is still pending.
    */
-  generateWaterMask?(rectangle: GeographicRectangle, size?: number): Uint8Array;
+  generateWaterMask?(
+    rectangle: GeographicRectangle,
+    size?: number,
+  ): Uint8Array | undefined;
 }
 
 export interface WaterMaskWithHydroData extends Uint8Array {
+  /**
+   * Optional packed RGBA8 hydrography metadata (`size * size * 4` bytes).
+   * Every producer must maintain `rgbaHydroData[i * 4] === mask[i]` (red
+   * channel equals the luminance water-coverage byte) so WebGL's
+   * `PixelFormat.LUMINANCE` sampler and WebGPU's `rgba8unorm.r` / `r8unorm.r`
+   * samplers read identical water coverage at every texel.
+   */
   _rgbaHydroData?: Uint8Array;
   _hasOceanWater?: boolean;
 }
@@ -985,6 +1002,8 @@ export class CompositeWaterClassificationProvider implements WaterClassification
   private _bathymetryTensor?: BathymetryGridSource;
   private _waterRegions?: WaterRegionOverrideCollection;
   private _waterRegionsSignature = "";
+  private _epoch = 0;
+  private _lastSubProvidersEpoch = 0;
 
   constructor(
     providers: (WaterClassificationProvider | undefined)[],
@@ -1001,6 +1020,7 @@ export class CompositeWaterClassificationProvider implements WaterClassification
     this._waterRegionsSignature = computeWaterRegionsSignature(
       options?.waterRegions,
     );
+    this._lastSubProvidersEpoch = this._computeSubProvidersEpoch();
   }
 
   get providers(): WaterClassificationProvider[] {
@@ -1026,6 +1046,27 @@ export class CompositeWaterClassificationProvider implements WaterClassification
   private _clearTileCache(): void {
     this._tileCache.clear();
     this._tileCacheBytes = 0;
+    this._epoch++;
+  }
+
+  /**
+   * Aggregates the `epoch` counters of all sub-providers so async tile
+   * decodes invalidate stale composite cache entries and advance `epoch`.
+   */
+  private _computeSubProvidersEpoch(): number {
+    let sum = 0;
+    for (let i = 0; i < this._providers.length; i++) {
+      sum += this._providers[i].epoch ?? 0;
+    }
+    return sum;
+  }
+
+  private _syncSubProvidersEpoch(): void {
+    const subEpoch = this._computeSubProvidersEpoch();
+    if (subEpoch !== this._lastSubProvidersEpoch) {
+      this._lastSubProvidersEpoch = subEpoch;
+      this._clearTileCache();
+    }
   }
 
   /**
@@ -1066,6 +1107,12 @@ export class CompositeWaterClassificationProvider implements WaterClassification
 
   get ready(): boolean {
     return this._providers.length > 0 && this._providers.every((p) => p.ready);
+  }
+
+  get epoch(): number {
+    this._refreshRegionsSignature();
+    this._syncSubProvidersEpoch();
+    return this._epoch;
   }
 
   get cachedTileCount(): number {
@@ -1222,22 +1269,14 @@ export class CompositeWaterClassificationProvider implements WaterClassification
           const idx = rowOff + c;
           const waterVal = out[idx];
           const o4 = idx * 4;
+          // Keep red channel synchronized with the luminance mask (`rgba[i * 4] === out[i]`)
+          // so single-texture RGBA8 uploads preserve exact luminance water coverage.
           rgba[o4] = waterVal;
           if (waterVal > 0 && (rgba[o4 + 1] & 0x0f) === 0) {
             const tIdx = (tRowOff + colMap[c]) * 4;
             const depthByte = tBytes[tIdx];
             const jerlovByte = tBytes[tIdx + 1];
-            const substrateType = Math.min(
-              3,
-              Math.round((tBytes[tIdx + 2] / 255.0) * 4.0),
-            );
-            const tidalClass = Math.min(
-              3,
-              Math.round((tBytes[tIdx + 3] / 255.0) * 3.0),
-            );
-            const upperNibble =
-              (substrateType & 0x03) | ((tidalClass & 0x03) << 2);
-            rgba[o4 + 1] = (upperNibble << 4) | 0;
+            rgba[o4 + 1] = 0;
             rgba[o4 + 2] = depthByte;
             rgba[o4 + 3] = Math.max(
               1,
@@ -1252,7 +1291,10 @@ export class CompositeWaterClassificationProvider implements WaterClassification
     for (let i = 0; i < overlappingRegions.length; i++) {
       const reg = overlappingRegions[i];
       const code = mapWaterTypeStringToCode(reg.waterType);
-      const depthM = reg.maxDepthMeters ?? 45.0;
+      // A region without `maxDepthMeters` takes its type default (18 m for an
+      // estuary, 45 m otherwise); a depth the region supplies is used as given.
+      const isEstuary = String(reg.waterType ?? "").toUpperCase() === "ESTUARY";
+      const depthM = reg.maxDepthMeters ?? (isEstuary ? 18.0 : 45.0);
       const depthNibble = Math.max(
         1,
         Math.min(
@@ -1299,8 +1341,9 @@ export class CompositeWaterClassificationProvider implements WaterClassification
   generateWaterMask(
     rectangle: GeographicRectangle,
     size: number = DEFAULT_EXPANDED_SIZE,
-  ): Uint8Array {
+  ): Uint8Array | undefined {
     this._refreshRegionsSignature();
+    this._syncSubProvidersEpoch();
     const cacheKey = makeCompositeTileCacheKey(rectangle, size);
     const cached = this._tileCache.get(cacheKey);
     if (cached !== undefined) {
@@ -1318,6 +1361,9 @@ export class CompositeWaterClassificationProvider implements WaterClassification
         generatorIndex = i;
         break;
       }
+    }
+    if (generatorIndex >= 0 && mask === undefined) {
+      return undefined;
     }
     if (!mask) {
       mask = new Uint8Array([0]);
@@ -1346,6 +1392,7 @@ export class CompositeWaterClassificationProvider implements WaterClassification
     expandedSize?: number,
   ): Uint8Array | undefined {
     this._refreshRegionsSignature();
+    this._syncSubProvidersEpoch();
     let currentMask: Uint8Array | Uint8ClampedArray = providerMask;
     let anyChanged = false;
     for (let i = 0; i < this._providers.length; i++) {
@@ -1631,11 +1678,7 @@ function rasterizeRiverPolyline(
   const invCosLat = 1.0 / cosLat;
   const texelRad = Math.hypot(dLon * cosLat, dLat);
   const aaBandRad = Math.max(texelRad * 0.85, 1e-6);
-  const tileSpanRad = Math.max(
-    rectangle.east - rectangle.west,
-    rectangle.north - rectangle.south,
-  );
-  const isCoarseTile = tileSpanRad > 0.04;
+  const minKernelHw = texelRad * 0.65;
 
   const verts = river.vertices;
   const count = verts.length / 3;
@@ -1650,7 +1693,7 @@ function rasterizeRiverPolyline(
     const lat1 = verts[(i + 1) * 3 + 1];
     const hw1 = verts[(i + 1) * 3 + 2];
 
-    const maxHw = Math.max(hw0, hw1) + aaBandRad;
+    const maxHw = Math.max(hw0, hw1, minKernelHw) + aaBandRad;
     const padLon = maxHw * invCosLat;
     const segWest = Math.min(lon0, lon1) - padLon;
     const segEast = Math.max(lon0, lon1) + padLon;
@@ -1717,14 +1760,12 @@ function rasterizeRiverPolyline(
         const projY = dy * t;
         const distRad = Math.hypot(px - projX, py - projY);
         const rawHw = hw0 + (hw1 - hw0) * t;
-        const localHw = Math.max(
-          rawHw,
-          texelRad * (isCoarseTile ? 0.28 : 0.45),
-        );
+        const localHw = Math.max(rawHw, minKernelHw);
         if (distRad < localHw + aaBandRad) {
-          const subPixelAtten = isCoarseTile
-            ? Math.min(1.0, (rawHw / Math.max(texelRad * 0.35, 1e-7)) * 0.72)
-            : 1.0;
+          const subPixelAtten = Math.max(
+            0.0,
+            Math.min(1.0, rawHw / Math.max(minKernelHw, 1e-12)),
+          );
           const coverage =
             Math.max(
               0.0,
@@ -1787,6 +1828,7 @@ export class PMTilesWaterAndBathymetryProvider implements WaterClassificationPro
     | undefined;
   private _fallbackProvider?: WaterClassificationProvider;
   private _ready = true;
+  private _epoch = 0;
 
   constructor(options?: {
     tileSize?: number;
@@ -1815,6 +1857,10 @@ export class PMTilesWaterAndBathymetryProvider implements WaterClassificationPro
 
   get ready(): boolean {
     return this._ready && (this._fallbackProvider?.ready ?? true);
+  }
+
+  get epoch(): number {
+    return this._epoch + (this._fallbackProvider?.epoch ?? 0);
   }
 
   get cachedTileCount(): number {
@@ -1898,6 +1944,7 @@ export class PMTilesWaterAndBathymetryProvider implements WaterClassificationPro
       rgbaHydroData,
       upsampledFromParent: false,
     };
+    this._epoch++;
     return this._cacheSet(`L${level}_X${x}_Y${y}`, entry);
   }
 
@@ -1971,9 +2018,11 @@ export class PMTilesWaterAndBathymetryProvider implements WaterClassificationPro
         const sdfTop = srcRgba[i00] * (1.0 - wx) + srcRgba[i10] * wx;
         const sdfBot = srcRgba[i01] * (1.0 - wx) + srcRgba[i11] * wx;
         const sdf = Math.round(sdfTop * (1.0 - wy) + sdfBot * wy);
+        const nearX = wx >= 0.5 ? x1 : x0;
+        const nearY = wy >= 0.5 ? y1 : y0;
         dstMask[idx] = sdf;
         dstRgba[o4] = sdf;
-        dstRgba[o4 + 1] = srcRgba[i00 + 1];
+        dstRgba[o4 + 1] = srcRgba[(nearY * size + nearX) * 4 + 1];
         dstRgba[o4 + 2] = Math.round(
           (srcRgba[i00 + 2] * (1.0 - wx) + srcRgba[i10 + 2] * wx) * (1.0 - wy) +
             (srcRgba[i01 + 2] * (1.0 - wx) + srcRgba[i11 + 2] * wx) * wy,
@@ -2014,7 +2063,7 @@ export class PMTilesWaterAndBathymetryProvider implements WaterClassificationPro
   generateWaterMask(
     rectangle: GeographicRectangle,
     size: number = DEFAULT_EXPANDED_SIZE,
-  ): Uint8Array {
+  ): Uint8Array | undefined {
     const midLon = (rectangle.west + rectangle.east) * 0.5;
     const midLat = (rectangle.south + rectangle.north) * 0.5;
     const latSpan = Math.max(rectangle.north - rectangle.south, 1e-9);
@@ -2055,7 +2104,7 @@ export class PMTilesWaterAndBathymetryProvider implements WaterClassificationPro
     if (this._fallbackProvider?.generateWaterMask) {
       return this._fallbackProvider.generateWaterMask(rectangle, size);
     }
-    return new Uint8Array([255]);
+    return undefined;
   }
 
   augmentWaterMask(
@@ -2068,8 +2117,9 @@ export class PMTilesWaterAndBathymetryProvider implements WaterClassificationPro
       expandedSize ?? this._tileSize,
     );
     if (
-      generated.length > 1 ||
-      (generated as WaterMaskWithHydroData)._rgbaHydroData !== undefined
+      generated &&
+      (generated.length > 1 ||
+        (generated as WaterMaskWithHydroData)._rgbaHydroData !== undefined)
     ) {
       return generated;
     }
@@ -2135,6 +2185,7 @@ export class CloudTiledWaterAndBathymetryProvider implements WaterClassification
   private _frameTileCount = 0;
   private _waterRegions?: WaterRegionOverrideCollection;
   private _bytesStreamed = 0;
+  private _epoch = 0;
 
   constructor(options?: {
     directoryOrArchiveBuffer?: ArrayBuffer;
@@ -2219,10 +2270,15 @@ export class CloudTiledWaterAndBathymetryProvider implements WaterClassification
     if (buffer.byteLength >= maxEndOffset) {
       this._archiveBuffer = buffer;
     }
+    this._epoch++;
   }
 
   get ready(): boolean {
     return this._directory.length > 0;
+  }
+
+  get epoch(): number {
+    return this._epoch;
   }
 
   get gridCols(): number {
@@ -2274,6 +2330,7 @@ export class CloudTiledWaterAndBathymetryProvider implements WaterClassification
       cell.composite.setWaterRegions(regions);
     }
     this._tileCache.clear();
+    this._epoch++;
   }
 
   /**
@@ -2396,6 +2453,7 @@ export class CloudTiledWaterAndBathymetryProvider implements WaterClassification
     }
     this._decodedCells.set(cellIdx, decoded);
     this._bytesStreamed += cellBytes.byteLength;
+    this._epoch++;
     return decoded;
   }
 
@@ -2496,7 +2554,7 @@ export class CloudTiledWaterAndBathymetryProvider implements WaterClassification
   generateWaterMask(
     rectangle: GeographicRectangle,
     size: number = DEFAULT_EXPANDED_SIZE,
-  ): Uint8Array {
+  ): Uint8Array | undefined {
     if (!this.ready) {
       return new Uint8Array([0]);
     }
@@ -2513,7 +2571,7 @@ export class CloudTiledWaterAndBathymetryProvider implements WaterClassification
     const { col, row } = this.lonLatToCellCoord(midLon, midLat);
     const cell = this._getOrDecodeCellSync(col, row);
     if (!cell) {
-      return new Uint8Array([255]);
+      return undefined;
     }
 
     // Per-frame rasterization budget guard: if exceeded during fast camera motion,
@@ -2527,6 +2585,9 @@ export class CloudTiledWaterAndBathymetryProvider implements WaterClassification
     this._frameTileCount++;
 
     const mask = cell.composite.generateWaterMask(rectangle, size);
+    if (!mask) {
+      return undefined;
+    }
     if (this._tileCache.size >= this._maxCachedTiles) {
       const oldest = this._tileCache.keys().next().value;
       if (oldest !== undefined) {

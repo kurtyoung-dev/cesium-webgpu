@@ -62,8 +62,11 @@ struct CameraUniforms {
 
 // Material.WaterType fabric: baseWaterColor, blendColor, specularMap,
 // normalMap, frequency, animationSpeed, amplitude, specularIntensity,
-// fadeFactor. Wave phase is driven by `camera.time` (frameNumber) —
-// see writeRTEUniformsLit.
+// fadeFactor. `sunHorizonGate` reads float 13 of the 16-float
+// MaterialUniformBuffer allocation, a padding float the stock Water fabric does
+// not declare, so it stays zero and the default lighting path is taken unless a
+// custom Water fabric declares a `sunHorizonGate` uniform. Wave phase is driven
+// by `camera.time` (frameNumber) — see writeRTEUniformsLit.
 struct MaterialUniforms {
     baseWaterColor: vec4<f32>,
     blendColor: vec4<f32>,
@@ -72,6 +75,7 @@ struct MaterialUniforms {
     amplitude: f32,
     specularIntensity: f32,
     fadeFactor: f32,
+    sunHorizonGate: f32,
 }
 
 @group(0) @binding(0) var<uniform> camera: CameraUniforms;
@@ -277,77 +281,175 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
     return output;
 }
 
-// G-buffer MRT output: slot 0 is the lit color, slot 1 the eye-space normal
-// and roughness.
-struct FragOutput {
+struct WaterShadedFragment {
+    color: vec4<f32>,
+    normalRoughness: vec4<f32>,
+}
+
+struct FragOutputSingle {
+    @location(0) color: vec4<f32>,
+    //>>ifdef LOG_DEPTH
+    @builtin(frag_depth) depth: f32,
+    //>>endif
+}
+
+// G-buffer MRT output for opaque water when the scene MRT attachment is active:
+// slot 0 is the lit color, slot 1 the perturbed eye-space wave normal and
+// distance-attenuated roughness.
+struct FragOutputMrt {
     @location(0) color: vec4<f32>,
     @location(1) normalRoughness: vec4<f32>,
     //>>ifdef LOG_DEPTH
     @builtin(frag_depth) depth: f32,
     //>>endif
-};
+}
 
-@fragment
-fn fragmentMain(input: VertexOutput) -> FragOutput {
-    //>>ifdef LOG_DEPTH
-    g_fragLogDepth = input.v_logDepth;
-    //>>endif
+// Level-0 texel-center clamp matching WebGL's mip-less CLAMP_TO_EDGE Material
+// sampler so wrapped wave octaves and specular masks never bleed opposite edges
+// or coarse mip levels.
+fn clampWaterTexCoord(uv: vec2<f32>, texDims: vec2<f32>) -> vec2<f32> {
+    let safeDims = max(texDims, vec2<f32>(1.0));
+    let halfTexel = vec2<f32>(0.5) / safeDims;
+    return clamp(uv, halfTexel, vec2<f32>(1.0) - halfTexel);
+}
+
+fn classicWaterNoiseTap(uv: vec2<f32>) -> vec4<f32> {
+    let dims = vec2<f32>(textureDimensions(normalMapTexture, 0));
+    let clamped = clampWaterTexCoord(uv, dims);
+    return textureSampleLevel(normalMapTexture, textureSampler, clamped, 0.0);
+}
+
+fn classicWaterNoise(uv: vec2<f32>, time: f32) -> vec4<f32> {
+    let d2 = vec2<f32>(897.0, 983.0);
+    let d3 = vec2<f32>(991.0, 877.0);
+    let uv0 = fract(uv / 103.0 + time * vec2<f32>(1.0 / 17.0, 0.0));
+    let uv1 = fract(uv / 107.0 + time * vec2<f32>(-1.0 / 29.0, 0.0) + vec2<f32>(0.23));
+    let uv2 = fract(uv / d2 + time * vec2<f32>(1.0 / 101.0, 1.0 / 59.0) + vec2<f32>(0.51));
+    let uv3 = fract(uv / d3 + time * vec2<f32>(-1.0 / 109.0, -1.0 / 57.0) + vec2<f32>(0.71));
+    let noise =
+        classicWaterNoiseTap(uv0) +
+        classicWaterNoiseTap(uv1) +
+        classicWaterNoiseTap(uv2) +
+        classicWaterNoiseTap(uv3);
+    return ((noise / 4.0) - 0.5) * 2.0;
+}
+
+fn sampleWaterSpecularMask(uv: vec2<f32>) -> f32 {
+    let dims = vec2<f32>(textureDimensions(specularMapTexture, 0));
+    let clamped = clampWaterTexCoord(uv, dims);
+    return textureSampleLevel(specularMapTexture, textureSampler, clamped, 0.0).x;
+}
+
+fn computeWaterTangentNormal(
+    rawNoise: vec3<f32>,
+    amplitude: f32,
+    fade: f32,
+    specularMapValue: f32,
+) -> vec3<f32> {
+    if (amplitude <= 0.0) {
+        return vec3<f32>(0.0, 0.0, 1.0);
+    }
+    let safeFade = max(fade, 1.0);
+    let mask = clamp(specularMapValue, 0.0, 1.0);
+    let scaled = vec3<f32>(
+        rawNoise.x / safeFade,
+        rawNoise.y / safeFade,
+        rawNoise.z / amplitude
+    );
+    let masked = mix(vec3<f32>(0.0, 0.0, 50.0), scaled, mask);
+    return normalize(masked);
+}
+
+fn computeWaterLightingTerms(
+    geometricNormal: vec3<f32>,
+    perturbedNormal: vec3<f32>,
+    lightDir: vec3<f32>,
+    viewDir: vec3<f32>,
+    specularIntensity: f32,
+    sunHorizonGate: f32,
+) -> vec3<f32> {
+    let halfSum = lightDir + viewDir;
+    let halfDir = halfSum / max(length(halfSum), 1.0e-6);
+    let nDotH = max(dot(perturbedNormal, halfDir), 0.0);
+    let baseSpecular = pow(nDotH, 64.0) * specularIntensity;
+    let phongDiffuse = 0.5 * (
+        max(dot(perturbedNormal, vec3<f32>(0.0, 0.0, 1.0)), 0.0) +
+        max(dot(perturbedNormal, vec3<f32>(0.0, 1.0, 0.0)), 0.0)
+    );
+    let gateWeight = clamp(sunHorizonGate, 0.0, 1.0);
+    if (gateWeight <= 0.0) {
+        return vec3<f32>(0.5, phongDiffuse, baseSpecular);
+    }
+    let horizonVis = clamp(dot(geometricNormal, lightDir) * 4.0, 0.0, 1.0);
+    let sunDiffuse = 0.62 * max(dot(perturbedNormal, lightDir), 0.0) * horizonVis;
+    let sunSpecular = baseSpecular * horizonVis;
+    let ambient = mix(0.5, 0.38, gateWeight);
+    let diffuse = mix(phongDiffuse, sunDiffuse, gateWeight);
+    let specular = mix(baseSpecular, sunSpecular, gateWeight);
+    return vec3<f32>(ambient, diffuse, specular);
+}
+
+fn packWaterNormalRoughness(
+    perturbedNormal: vec3<f32>,
+    fade: f32,
+    waterMask: f32,
+) -> vec4<f32> {
+    let unitNormal = normalize(perturbedNormal);
+    let waveRoughness = clamp(
+        0.08 + (1.0 - 1.0 / max(fade, 1.0)) * 0.25,
+        0.08,
+        0.35
+    );
+    let roughness = mix(0.85, waveRoughness, clamp(waterMask, 0.0, 1.0));
+    return vec4<f32>(unitNormal.x, unitNormal.y, unitNormal.z, roughness);
+}
+
+fn shadeWaterLit(input: VertexOutput) -> WaterShadedFragment {
     // Wave phase from the per-frame camera `time` slot (frameNumber).
     // Matches upstream Water.glsl: `time = czm_frameNumber * animationSpeed`.
     let t = camera.time * material.animationSpeed;
     let freq = material.frequency;
     let viewDist = length(input.viewPosition);
 
-    // Distance-based fade: reduce wave perturbation at distance
+    // Distance-based fade and specular land/water mask at mip level 0.
     let fade = max(1.0, (viewDist / 10000000000.0) * freq * material.fadeFactor);
-
-    // Sample normal map at two slightly offset animated UVs for wave effect
-    let waveUV1 = fract(input.texCoord * freq + vec2<f32>(t * 0.3, t * 0.1));
-    let waveUV2 = fract(input.texCoord * freq * 0.7 + vec2<f32>(-t * 0.15, t * 0.25));
-    let noise1 = textureSample(normalMapTexture, textureSampler, waveUV1);
-    let noise2 = textureSample(normalMapTexture, textureSampler, waveUV2);
-
-    // Combine two noise samples for more natural wave pattern
-    let combinedNoise = (noise1.rgb + noise2.rgb) * 0.5;
-    var waveNormal = combinedNoise * 2.0 - 1.0;
-    waveNormal = vec3<f32>(
-        waveNormal.x / max(material.amplitude, 0.001),
-        waveNormal.y / max(material.amplitude, 0.001),
-        waveNormal.z
+    let waterMask = sampleWaterSpecularMask(input.texCoord);
+    let rawNoise = classicWaterNoise(input.texCoord * freq, t).xyz;
+    let waveNormal = computeWaterTangentNormal(
+        rawNoise,
+        material.amplitude,
+        fade,
+        waterMask,
     );
-    // Fade out normal perturbation at distance
-    waveNormal = mix(vec3<f32>(0.0, 0.0, 1.0), normalize(waveNormal), 1.0 / fade);
 
-    // Approximate tangent-to-eye: perturb the surface normal
+    // Perturb the geometric eye-space normal in the screen-derived tangent frame.
     let N = normalize(input.worldNormal);
     let dPdx = dpdx(input.viewPosition);
     let dPdy = dpdy(input.viewPosition);
-    let T = normalize(dPdx - N * dot(dPdx, N));
+    let tangentRaw = dPdx - N * dot(dPdx, N);
+    let tangentLen = length(tangentRaw);
+    let T = select(vec3<f32>(1.0, 0.0, 0.0), tangentRaw / max(tangentLen, 1.0e-6), tangentLen > 1.0e-6);
     let B = normalize(cross(N, T));
     let perturbedNormal = normalize(
         T * waveNormal.x + B * waveNormal.y + N * waveNormal.z
     );
 
-    // Lighting
     let V = normalize(-input.viewPosition);
     let L = normalize(camera.lightDirection.xyz);
-
-    let NdotL = max(dot(perturbedNormal, L), 0.0);
-    let H = normalize(L + V);
-    let NdotH = max(dot(perturbedNormal, H), 0.0);
-
-    // Fresnel approximation: more reflective at grazing angles
     let NdotV = max(dot(perturbedNormal, V), 0.0);
     let fresnel = pow(1.0 - NdotV, 5.0);
 
-    // Specular — enhanced by specularIntensity
-    let specular = pow(NdotH, 64.0) * material.specularIntensity;
-
-    let ambient = 0.5;
-    let ambientTerm = material.baseWaterColor.rgb * ambient;
-    let diffuse = 0.5 * (max(dot(perturbedNormal, vec3<f32>(0.0, 0.0, 1.0)), 0.0) + max(dot(perturbedNormal, vec3<f32>(0.0, 1.0, 0.0)), 0.0));
-    var directTerm = material.baseWaterColor.rgb * diffuse;
-    var spec = vec3<f32>(specular);
+    let lighting = computeWaterLightingTerms(
+        N,
+        perturbedNormal,
+        L,
+        V,
+        material.specularIntensity,
+        material.sunHorizonGate,
+    );
+    let ambientTerm = material.baseWaterColor.rgb * lighting.x;
+    var directTerm = material.baseWaterColor.rgb * lighting.y;
+    var spec = vec3<f32>(lighting.z);
 
     // Point-light cube shadows take precedence over the cascaded shadow map.
     if (effects.pointLightControl.x > 0.5) {
@@ -364,9 +466,8 @@ fn fragmentMain(input: VertexOutput) -> FragOutput {
     }
 
     let diffuseColor = ambientTerm + directTerm;
-
-    // Blend with blendColor using fresnel
     let waterColor = mix(diffuseColor, material.blendColor.rgb, fresnel * 0.6);
+
     // Additive Forward+ clustered lighting on the wave-perturbed eye-space
     // normal. Water carries no PBR material, so the base water color stands in
     // for albedo and F0/roughness are a synthesized neutral dielectric.
@@ -377,22 +478,37 @@ fn fragmentMain(input: VertexOutput) -> FragOutput {
     );
     let finalColor = waterColor + spec + clusteredContrib;
 
-    // Sample the specular mask to gate water extent.
-    let waterMask = textureSample(
-        specularMapTexture,
-        textureSampler,
-        input.texCoord,
-    ).r;
-    // normalRoughness carries the geometric eye-space normal — the vertex
-    // shader already writes worldNormal through camera.normalMatrix, so it is
-    // eye-space — and a fixed roughness of 0.5, because the Lit Mat UBOs carry
-    // no material roughness.
-    var mrtOut: FragOutput;
-    mrtOut.color = vec4<f32>(finalColor, material.baseWaterColor.a * waterMask);
-    mrtOut.normalRoughness = vec4<f32>(normalize(input.worldNormal), 0.5);
+    var shaded: WaterShadedFragment;
+    shaded.color = vec4<f32>(finalColor, material.baseWaterColor.a * waterMask);
+    shaded.normalRoughness = packWaterNormalRoughness(perturbedNormal, fade, waterMask);
+    return shaded;
+}
+
+@fragment
+fn fragmentMain(input: VertexOutput) -> FragOutputSingle {
     //>>ifdef LOG_DEPTH
-    // Write logarithmic frag depth. factor = camera.logDepth.z.
-    mrtOut.depth = csm_writeLogDepth(g_fragLogDepth, camera.logDepth.z);
+    g_fragLogDepth = input.v_logDepth;
     //>>endif
-    return mrtOut;
+    let shaded = shadeWaterLit(input);
+    var outSingle: FragOutputSingle;
+    outSingle.color = shaded.color;
+    //>>ifdef LOG_DEPTH
+    outSingle.depth = csm_writeLogDepth(g_fragLogDepth, camera.logDepth.z);
+    //>>endif
+    return outSingle;
+}
+
+@fragment
+fn fragmentMainMrt(input: VertexOutput) -> FragOutputMrt {
+    //>>ifdef LOG_DEPTH
+    g_fragLogDepth = input.v_logDepth;
+    //>>endif
+    let shaded = shadeWaterLit(input);
+    var outMrt: FragOutputMrt;
+    outMrt.color = shaded.color;
+    outMrt.normalRoughness = shaded.normalRoughness;
+    //>>ifdef LOG_DEPTH
+    outMrt.depth = csm_writeLogDepth(g_fragLogDepth, camera.logDepth.z);
+    //>>endif
+    return outMrt;
 }

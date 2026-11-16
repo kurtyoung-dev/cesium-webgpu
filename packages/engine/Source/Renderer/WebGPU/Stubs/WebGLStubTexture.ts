@@ -426,13 +426,25 @@ function mipGenerationOptionsFor(realization: StubGPUTexture) {
   };
 }
 
+/** Level-0 raw bytes a deferred handle holds until its first native read. */
+interface DeferredByteUpload {
+  bytes: Uint8Array;
+  bytesPerRow: number;
+  rowsPerImage: number;
+  width: number;
+  height: number;
+  layer: number;
+  level: number;
+}
+
 /**
  * A stable WebGL-shaped handle whose native realization is valid for exactly
- * one `(GPUDevice, resourceGeneration)` tuple. The compatibility layer never
- * retains decoded upload sources; recovery drops the stale native and leaves
+ * one `(GPUDevice, resourceGeneration)` tuple. The compatibility layer retains
+ * no decoded upload source, except the level-0 raw bytes of a handle that opted
+ * into deferred native allocation, held until the first native read, a
+ * generation change or destruction; recovery drops the stale native and leaves
  * re-creation to the higher-level resource owner.
  */
-
 class GenerationSafeStubTexture implements StubTexture {
   _isPlaceholder = true;
   _samplerDesc = createPendingSamplerDesc();
@@ -443,8 +455,38 @@ class GenerationSafeStubTexture implements StubTexture {
   private _nativeDevice: GPUDevice | null = null;
   private _nativeGeneration = -1;
   private _allocation: TextureAllocation | null = null;
+  private _deferNativeAllocation = false;
+  private _deferredByteUpload: DeferredByteUpload | null = null;
+  private _deferredGeneration = -1;
 
   constructor(private readonly _state: WebGLStubState) {}
+
+  _setDeferNativeAllocation(defer: boolean): void {
+    this._deferNativeAllocation = defer;
+  }
+
+  _isDeferringNativeAllocation(): boolean {
+    return this._deferNativeAllocation;
+  }
+
+  _hasLiveNativeForCurrentTuple(): boolean {
+    return (
+      !this._destroyed &&
+      this._native !== null &&
+      this._nativeDevice === this._state.device &&
+      this._nativeGeneration === this._state.resourceGeneration
+    );
+  }
+
+  _setDeferredByteUpload(
+    allocation: TextureAllocation,
+    upload: DeferredByteUpload,
+    resourceGeneration: number,
+  ): void {
+    this._allocation = allocation;
+    this._deferredByteUpload = upload;
+    this._deferredGeneration = resourceGeneration;
+  }
 
   get _webgpuTexture(): StubGPUTexture | null {
     const device = this._state.device;
@@ -475,6 +517,36 @@ class GenerationSafeStubTexture implements StubTexture {
     ) {
       return this._native;
     }
+    if (
+      this._deferredByteUpload !== null &&
+      this._allocation !== null &&
+      this._deferredGeneration === resourceGeneration
+    ) {
+      const pending = this._deferredByteUpload;
+      const allocation = this._allocation;
+      this._deferredByteUpload = null;
+      this._deferredGeneration = -1;
+      const candidate = createNativeTexture(device, this, allocation);
+      this._commitWebGPUTexture(device, resourceGeneration, candidate);
+      device.queue.writeTexture(
+        {
+          texture: candidate.texture,
+          mipLevel: pending.level,
+          origin: { x: 0, y: 0, z: pending.layer },
+        },
+        pending.bytes,
+        {
+          bytesPerRow: pending.bytesPerRow,
+          rowsPerImage: pending.rowsPerImage,
+        },
+        {
+          width: pending.width,
+          height: pending.height,
+          depthOrArrayLayers: 1,
+        },
+      );
+      return candidate;
+    }
     return null;
   }
 
@@ -484,6 +556,8 @@ class GenerationSafeStubTexture implements StubTexture {
     realization: StubGPUTexture,
   ): void {
     const previous = this._native;
+    this._deferredByteUpload = null;
+    this._deferredGeneration = -1;
     this._native = realization;
     this._nativeDevice = device;
     this._nativeGeneration = resourceGeneration;
@@ -516,6 +590,8 @@ class GenerationSafeStubTexture implements StubTexture {
     this._native = null;
     this._nativeDevice = null;
     this._nativeGeneration = -1;
+    this._deferredByteUpload = null;
+    this._deferredGeneration = -1;
     if (native) {
       let cancellationError: unknown;
       try {
@@ -538,6 +614,8 @@ class GenerationSafeStubTexture implements StubTexture {
     if (this._destroyed) return;
     this._destroyed = true;
     this._allocation = null;
+    this._deferredByteUpload = null;
+    this._deferredGeneration = -1;
     this._invalidateNative();
   }
 
@@ -940,6 +1018,66 @@ export function createTextureStubs(
       // guard, the level-7 upload destroys + recreates a 2x2/2-level
       // texture, then level-8 fails with "MipLevel (8) > number of mip
       // levels (1)".
+      // When a caller opted into deferred compatibility allocation (for
+      // example, composite hydrography or water-provider masks whose WebGPU
+      // renderer uploads a dedicated texture directly from `_webgpuSource`),
+      // record the logical allocation and retain the level-0 raw byte payload
+      // without creating a redundant `GLStub_Texture` on the device. Any later
+      // compatibility read (`_webgpuTexture`, `texSubImage2D`, `generateMipmap`
+      // or framebuffer attachment) lazily materializes and uploads it once.
+      if (
+        wrapper instanceof GenerationSafeStubTexture &&
+        wrapper._isDeferringNativeAllocation() &&
+        !wrapper._hasLiveNativeForCurrentTuple() &&
+        level === 0 &&
+        !wrapper._isCubeMap &&
+        pixels !== null &&
+        !isExternalImageSource(pixels)
+      ) {
+        const bpt = bytesPerTexel(gpuFormat);
+        const bytesPerRow = width * bpt;
+        let deferredBytes: Uint8Array | null = null;
+        if (pixels instanceof Uint8Array) {
+          deferredBytes = pixels;
+        } else if (pixels instanceof ArrayBuffer) {
+          deferredBytes = new Uint8Array(pixels);
+        } else if (ArrayBuffer.isView(pixels)) {
+          deferredBytes = new Uint8Array(
+            pixels.buffer,
+            pixels.byteOffset,
+            pixels.byteLength,
+          );
+        }
+        if (!deferredBytes) {
+          return;
+        }
+        if (state.pixelStore.unpackFlipY) {
+          deferredBytes = flipYBuffer(height, bytesPerRow, deferredBytes);
+        }
+        wrapper._setDeferredByteUpload(
+          {
+            width,
+            height,
+            format: gpuFormat,
+            mipLevelCount: wrapper._samplerDesc.wantsMipmaps
+              ? mipLevelsFor(width, height)
+              : 1,
+            depthOrArrayLayers: 1,
+          },
+          {
+            bytes: deferredBytes,
+            bytesPerRow,
+            rowsPerImage: height,
+            width,
+            height,
+            layer: faceLayer ?? 0,
+            level: 0,
+          },
+          state.resourceGeneration,
+        );
+        return;
+      }
+
       if (level === 0 || !wrapper._webgpuTexture) {
         ensureTextureAllocated(
           state,

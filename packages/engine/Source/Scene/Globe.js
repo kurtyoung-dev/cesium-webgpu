@@ -9,11 +9,13 @@ import DeveloperError from "../Core/DeveloperError.js";
 import Ellipsoid from "../Core/Ellipsoid.js";
 import EllipsoidTerrainProvider from "../Core/EllipsoidTerrainProvider.js";
 import Event from "../Core/Event.js";
+import GeoidUndulationGrid from "../Core/GeoidUndulationGrid.js";
 import IntersectionTests from "../Core/IntersectionTests.js";
 import NearFarScalar from "../Core/NearFarScalar.js";
 import Ray from "../Core/Ray.js";
 import Rectangle from "../Core/Rectangle.js";
 import Resource from "../Core/Resource.js";
+import VerticalDatum from "../Core/VerticalDatum.js";
 import ShaderSource from "../Renderer/ShaderSource.js";
 import Texture from "../Renderer/Texture.js";
 import GlobeFS from "../Shaders/GlobeFS.js";
@@ -58,6 +60,7 @@ import {
   advanceGlobeOceanWaveClock,
   createGlobeOceanWaveClock,
 } from "./GlobeOceanWaveClock.js";
+import findGlobeHeightTile from "./findGlobeHeightTile.js";
 import QuadtreePrimitive from "./QuadtreePrimitive.js";
 import SceneMode from "./SceneMode.js";
 import ShadowMode from "./ShadowMode.js";
@@ -755,6 +758,32 @@ class Globe {
   }
 
   /**
+   * Rendered surface tiles selected by the quadtree for the current frame,
+   * exposed so {@link GlobeWater} dive-gate checks do not reach through
+   * `this._surface._tilesToRender` directly.
+   *
+   * @type {QuadtreeTile[]|undefined}
+   * @readonly
+   * @private
+   */
+  get _renderedSurfaceTiles() {
+    return this._surface?._tilesToRender;
+  }
+
+  /**
+   * The tile {@link Globe#getHeight} reads the height at a position from, drawn
+   * this frame or not, exposed so the {@link GlobeWater} dive gate reads the
+   * water of the same tile without walking the quadtree itself.
+   *
+   * @param {Cartographic} cartographic The position.
+   * @returns {QuadtreeTile|undefined} The deepest tile with a rendered mesh on the position's quadtree path, or <code>undefined</code> when there is none.
+   * @private
+   */
+  _getHeightTile(cartographic) {
+    return findGlobeHeightTile(this._surface?._levelZeroTiles, cartographic);
+  }
+
+  /**
    * Gets the collection of image layers that will be rendered on this globe.
    * @type {ImageryLayerCollection}
    */
@@ -1404,57 +1433,13 @@ class Globe {
     }
     //>>includeEnd('debug');
 
-    const levelZeroTiles = this._surface._levelZeroTiles;
-    if (!defined(levelZeroTiles)) {
-      return;
-    }
-
-    let tile;
-    let i;
-
-    const length = levelZeroTiles.length;
-    for (i = 0; i < length; ++i) {
-      tile = levelZeroTiles[i];
-      if (Rectangle.contains(tile.rectangle, cartographic)) {
-        break;
-      }
-    }
-
-    if (i >= length) {
-      return undefined;
-    }
-
-    let tileWithMesh = tile;
-
-    while (defined(tile)) {
-      tile =
-        tileIfContainsCartographic(tile._southwestChild, cartographic) ||
-        tileIfContainsCartographic(tile._southeastChild, cartographic) ||
-        tileIfContainsCartographic(tile._northwestChild, cartographic) ||
-        tile._northeastChild;
-
-      if (
-        defined(tile) &&
-        defined(tile.data) &&
-        defined(tile.data.renderedMesh)
-      ) {
-        tileWithMesh = tile;
-      }
-    }
-
-    tile = tileWithMesh;
-
-    // This tile was either rendered or culled.
-    // It is sometimes useful to get a height from a culled tile,
-    // e.g. when we're getting a height in order to place a billboard
-    // on terrain, and the camera is looking at that same billboard.
-    // The culled tile must have a valid mesh, though.
-    if (
-      !defined(tile) ||
-      !defined(tile.data) ||
-      !defined(tile.data.renderedMesh)
-    ) {
-      // Tile was not rendered (culled).
+    // The deepest tile with a rendered mesh on the position's quadtree path,
+    // rendered or culled; the dive gate reads its water through _getHeightTile.
+    const tile = findGlobeHeightTile(
+      this._surface._levelZeroTiles,
+      cartographic,
+    );
+    if (!defined(tile)) {
       return undefined;
     }
 
@@ -1556,6 +1541,8 @@ class Globe {
    * @private
    */
   beginFrame(frameState) {
+    frameState.oceanFftActive = false;
+    frameState.oceanFftCoreRadiusM = 0.0;
     // The managed cloud deck is not a primitive, so no update() reaches it; the
     // WebGPU scene renderer reads its configuration directly. Tick its weather
     // here, before that read. Without a cloud feature renderer this is a no-op.
@@ -1838,6 +1825,16 @@ class Globe {
       if (defined(water)) {
         this._waterMirrorsWritten = true;
         const waterOcean = water.hasOcean ? water.ocean : undefined;
+        const rawDatum = waterOcean?.verticalDatum ?? VerticalDatum.AUTO;
+        tileProvider.oceanVerticalDatum = rawDatum;
+        if (
+          this.enableEnhancedOcean &&
+          VerticalDatum.resolve(rawDatum, terrainProvider) ===
+            VerticalDatum.GEOID &&
+          !defined(GeoidUndulationGrid.getEgm2008())
+        ) {
+          GeoidUndulationGrid.loadEgm2008Async();
+        }
         tileProvider.oceanTideEnabled = waterOcean?.tideEnabled ?? true;
         tileProvider.oceanTideExaggeration =
           waterOcean?.tideExaggeration ?? 1.0;
@@ -2097,11 +2094,5 @@ const scratchGetHeightCartesian = new Cartesian3();
 const scratchGetHeightIntersection = new Cartesian3();
 const scratchGetHeightCartographic = new Cartographic();
 const scratchGetHeightRay = new Ray();
-
-function tileIfContainsCartographic(tile, cartographic) {
-  return defined(tile) && Rectangle.contains(tile.rectangle, cartographic)
-    ? tile
-    : undefined;
-}
 
 export default Globe;

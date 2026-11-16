@@ -7,6 +7,7 @@ import {
   evaluateCase2BioOpticalIOP,
   evaluateFetchLimitedWaveSpectrum,
 } from "./BathymetryTensorMap.js";
+import { evaluateDiveAtSurfaceHeight } from "./GlobeWaterDiveGate.js";
 import GlobeWaterOcean from "./GlobeWaterOcean.js";
 
 /**
@@ -319,6 +320,9 @@ export class WaterRegionCollection {
       jerlovType: Number(region.jerlovType ?? 2),
       waveAmplitudeScale: Number(region.waveAmplitudeScale ?? 1.0),
       iceConcentration: Number(region.iceConcentration ?? 0.0),
+      ...(region.maxDepthMeters !== undefined
+        ? { maxDepthMeters: Number(region.maxDepthMeters) }
+        : {}),
     };
     this._regions.push(entry);
     this._version++;
@@ -387,13 +391,6 @@ const QUALITY_PRESET_DIALS = Object.freeze({
 });
 
 /**
- * Half-width, in metres, of the terrain-height band the globe treats as "the
- * surface under the camera is sea level" for the opt-in water dive. See
- * {@link GlobeWater#canDiveAtSurfaceHeight}.
- */
-const SEA_LEVEL_SURFACE_TOLERANCE_METERS = 110.0;
-
-/**
  * The water facade, accessed as <code>scene.globe.water</code>.
  *
  * Like {@link AtmosphericConditions} this class is a facade: its accessors read
@@ -444,6 +441,7 @@ class GlobeWater {
     this._wasSubmerged = false;
     this._timeSinceEmergenceSeconds = 10.0;
     this._emergenceWetness = 0.0;
+    this._geoidLoadRequested = false;
   }
 
   /**
@@ -848,18 +846,15 @@ class GlobeWater {
   /**
    * Whether the camera may dive below the water surface at a point whose
    * terrain surface is at <code>globeHeight</code>. True only when
-   * {@link GlobeWater#disableWaterCollision} is set AND that surface is at
-   * sea level; over land (a ridge, a plateau) the camera keeps the stock
-   * terrain collision, so the flag never lets it sink into the ground.
-   *
-   * <p>
-   * "At sea level" is a height band, not a measurement of the water mask:
-   * <code>|globeHeight| &lt;= 110 m</code>, which holds the whole range of the
-   * EGM2008 undulation (about -107 m to +86 m) because terrain baked against
-   * the geoid puts its sea surface there. Terrain deeper than that band is
-   * bathymetry, which the stock terrain clamp already lets the camera descend
-   * to, so it falls through to stock behaviour too.
-   * </p>
+   * {@link GlobeWater#disableWaterCollision} is set AND the water mask of the
+   * tile {@link Globe#getHeight} reads the terrain height under the camera
+   * from, drawn this frame or not (the finest drawn tile over the camera where
+   * the globe has none), permits a water dive: dry mask texels and coastal
+   * cliffs inside coarse ocean texels are refused, classified or
+   * terrain-masked inland water is allowed, ocean water is gated against local
+   * sea level (<code>geoidN + tide</code>) with enter/exit hysteresis, and
+   * scenes without water masks or an enabled ocean surface preserve the
+   * fallback <code>|globeHeight| &lt;= 110 m</code> band.
    *
    * @param {number|undefined} globeHeight Terrain surface height under the
    *   camera, in metres above the ellipsoid (<code>scene.globeHeight</code>).
@@ -867,11 +862,7 @@ class GlobeWater {
    * @private
    */
   canDiveAtSurfaceHeight(globeHeight) {
-    return (
-      this._disableWaterCollision === true &&
-      Number.isFinite(globeHeight) &&
-      Math.abs(globeHeight) <= SEA_LEVEL_SURFACE_TOLERANCE_METERS
-    );
+    return evaluateDiveAtSurfaceHeight(this, globeHeight);
   }
 
   /**
@@ -924,9 +915,10 @@ class GlobeWater {
    * stern propeller wash on the water surface.
    *
    * <p>
-   * The vessel wake is not yet consumed by any renderer: no shader places a
-   * wake from the registered emitters, so no wake is drawn whatever this is
-   * set to.
+   * The vessel wake is not yet consumed by any renderer of the globe's own
+   * water-mask ocean: no globe shader places a wake from the registered
+   * emitters. Only the opt-in WebGPU FFT ocean ({@link GlobeWaterOcean#enabled})
+   * draws them, up to 16 emitters.
    * </p>
    *
    * @type {boolean}
@@ -943,7 +935,8 @@ class GlobeWater {
 
   /**
    * Multiplier on dynamic Kelvin vessel wake height and stern foam (`[0.0, 2.0]`).
-   * Not yet consumed by any renderer, like {@link GlobeWater#vesselWakeEnabled}.
+   * Not yet consumed by any renderer of the globe's own water-mask ocean, like
+   * {@link GlobeWater#vesselWakeEnabled}; the opt-in WebGPU FFT ocean applies it.
    * @type {number}
    * @default 1.0
    * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
@@ -960,7 +953,13 @@ class GlobeWater {
 
   /**
    * Registered vessel wake emitters (`{ x, y, vx, vy, lengthMeters }`). Not yet
-   * consumed by any renderer.
+   * consumed by any renderer of the globe's own water-mask ocean. The opt-in
+   * WebGPU FFT ocean reads `x, y` as metres, and their `vx, vy` as metres per
+   * second, along the east and north axes of its camera-following anchor's
+   * patch frame (true east and north when the anchor is established, turning
+   * from them by the meridian convergence at each anchor rebase), or
+   * `longitudeRadians, latitudeRadians` as a fixed position, whose `vx, vy`
+   * are true east and north there.
    * @type {Array<object>}
    * @readonly
    * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
@@ -973,7 +972,8 @@ class GlobeWater {
    * Registers a dynamic vessel or seaplane wake emitter and enables vessel wakes.
    *
    * <p>
-   * The emitter is stored but not yet consumed by any renderer. Omitted
+   * The emitter is stored but not yet consumed by any renderer of the globe's
+   * own water-mask ocean; the opt-in WebGPU FFT ocean draws it. Omitted
    * fields default to <code>x = 95</code>, <code>y = 165</code>,
    * <code>vx = 6.4</code>, <code>vy = 4.8</code> and
    * <code>lengthMeters = 28</code>. Those are placeholder values; they are
@@ -1233,6 +1233,12 @@ class GlobeWater {
    * mineral SPM / glacial rock flour, hypersaline brine Fresnel) and JONSWAP
    * fetch-limited wave spectrum parameters for a hydrological biome.
    *
+   * The wave spectrum's water depth is, in order, <code>overrides.waterDepthMeters</code>, the
+   * <code>maxDepthMeters</code> of the {@link WaterRegionCollection} region at
+   * <code>overrides.longitudeRadians</code> / <code>latitudeRadians</code>, then a per-type
+   * default: 2000 m for <code>OCEAN</code>, 18 m for <code>ESTUARY</code>, 40 m for the rest.
+   * A depth the caller or a region supplies is passed to the spectrum unchanged.
+   *
    * @param {string} [waterType=WaterType.OCEAN] Canonical {@link WaterType} identifier.
    * @param {object} [overrides] Optional bio-optical and wave-fetch overrides.
    * @returns {object} Resolved bio-optical IOP and fetch-limited wave spectrum.
@@ -1294,7 +1300,12 @@ class GlobeWater {
       windSpeedMetersPerSecond: overrides.windSpeedMetersPerSecond ?? 8.0,
       waterDepthMeters:
         overrides.waterDepthMeters ??
-        (preset.waterType === WaterType.OCEAN ? 2000.0 : 40.0),
+        regionOverride?.maxDepthMeters ??
+        (preset.waterType === WaterType.OCEAN
+          ? 2000.0
+          : preset.waterType === WaterType.ESTUARY
+            ? 18.0
+            : 40.0),
       vegetationCanopyDamping:
         overrides.vegetationCanopyDamping ??
         (preset.waterType === WaterType.SWAMP ? 0.85 : 0.0),

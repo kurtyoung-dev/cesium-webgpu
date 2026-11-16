@@ -56,6 +56,7 @@ import TerrainState from "./TerrainState.js";
  * @ignore
  */
 function releaseWaterMaskTexture(surfaceTile) {
+  surfaceTile._resolvedWaterMask = undefined;
   const texture = surfaceTile.waterMaskTexture;
   if (!defined(texture)) {
     return;
@@ -87,6 +88,10 @@ class GlobeSurfaceTile {
     this._waterMaskEvaluated = false;
     this._waterMaskProviderReady = false;
     this._waterMaskProvider = undefined;
+    this._waterMaskProviderEpoch = 0;
+    this._waterMaskPendingAsync = false;
+    this._waterMaskFromProvider = false;
+    this._resolvedWaterMask = undefined;
     // The mask a water classification provider generated for this tile. Kept
     // here, never on terrainData: terrain data is shared Core state and must not
     // be mutated by the scene.
@@ -201,6 +206,10 @@ class GlobeSurfaceTile {
     this._waterMaskEvaluated = false;
     this._waterMaskProviderReady = false;
     this._waterMaskProvider = undefined;
+    this._waterMaskProviderEpoch = 0;
+    this._waterMaskPendingAsync = false;
+    this._waterMaskFromProvider = false;
+    this._resolvedWaterMask = undefined;
 
     if (defined(this.vectorData)) {
       VectorPipeline.freeResources(this.vectorData);
@@ -460,13 +469,15 @@ class GlobeSurfaceTile {
 
     const surfaceTile = tile.data;
     const wcp = quadtree?.tileProvider?.waterClassificationProvider;
+    const wcpEpoch = defined(wcp) && wcp.ready ? (wcp.epoch ?? 0) : 0;
     const needsWaterMaskUpgrade =
       defined(wcp) &&
       wcp.ready &&
       (!surfaceTile._waterMaskProviderReady ||
-        surfaceTile._waterMaskProvider !== wcp);
+        surfaceTile._waterMaskProvider !== wcp ||
+        surfaceTile._waterMaskProviderEpoch !== wcpEpoch);
 
-    if (tile.state === QuadtreeTileLoadState.LOADING || needsWaterMaskUpgrade) {
+    if (tile.state === QuadtreeTileLoadState.LOADING) {
       processTerrainStateMachine(
         tile,
         frameState,
@@ -476,6 +487,8 @@ class GlobeSurfaceTile {
         quadtree,
         vertexArraysToDestroy,
       );
+    } else if (needsWaterMaskUpgrade) {
+      updateTileWaterMask(tile, frameState, terrainProvider, quadtree);
     }
 
     // From here down we're loading imagery, not terrain. We don't want to load imagery until
@@ -792,6 +805,11 @@ function processTerrainStateMachine(
     surfaceTile.updateExaggeration(tile, frameState, quadtree);
   }
 
+  updateTileWaterMask(tile, frameState, terrainProvider, quadtree);
+}
+
+function updateTileWaterMask(tile, frameState, terrainProvider, quadtree) {
+  const surfaceTile = tile.data;
   const hasWaterMask =
     terrainProvider.hasWaterMask ||
     Boolean(quadtree?.tileProvider?.hasWaterMask) ||
@@ -801,17 +819,23 @@ function processTerrainStateMachine(
     quadtree?.tileProvider?.waterClassificationProvider;
   const providerReady =
     defined(waterClassificationProvider) && waterClassificationProvider.ready;
+  const providerEpoch = providerReady
+    ? (waterClassificationProvider.epoch ?? 0)
+    : 0;
   const needsProviderUpgrade =
     providerReady &&
     (!surfaceTile._waterMaskProviderReady ||
-      surfaceTile._waterMaskProvider !== waterClassificationProvider);
+      surfaceTile._waterMaskProvider !== waterClassificationProvider ||
+      surfaceTile._waterMaskProviderEpoch !== providerEpoch);
+  const canEvaluateInitial =
+    surfaceTile.waterMaskTexture === undefined &&
+    !surfaceTile._waterMaskEvaluated &&
+    !surfaceTile._waterMaskPendingAsync;
 
   if (
     surfaceTile.terrainState >= TerrainState.RECEIVED &&
     hasWaterMask &&
-    ((surfaceTile.waterMaskTexture === undefined &&
-      !surfaceTile._waterMaskEvaluated) ||
-      needsProviderUpgrade)
+    (canEvaluateInitial || needsProviderUpgrade)
   ) {
     const terrainData = surfaceTile.terrainData;
     const terrainHasOwnMask =
@@ -837,21 +861,49 @@ function processTerrainStateMachine(
     }
 
     if (terrainHasOwnMask || providerGenerates || defined(ancestorWaterMask)) {
-      releaseWaterMaskTexture(surfaceTile);
-      // When `globe.globalWaterMask` is on, or `globe.lakeWaterMask` / `globe.riverWaterMask` over a
-      // terrain water mask, the tile provider mirrors the loaded water classification provider here,
-      // and leaves it undefined otherwise (`Globe.beginFrame`).
-      // This is the single upload point both backends consume, so augmenting
-      // the mask bytes here keeps WebGL and WebGPU texel-identical by
-      // construction.
-      createWaterMaskTextureIfNeeded(
-        frameState.context,
+      const waterMask = resolveWaterMaskForTile(
         surfaceTile,
         tile.rectangle,
         waterClassificationProvider,
         ancestorWaterMask,
       );
-      surfaceTile._waterMaskEvaluated = true;
+      const isAllLandMask =
+        defined(waterMask) &&
+        !(
+          typeof ImageBitmap !== "undefined" && waterMask instanceof ImageBitmap
+        ) &&
+        waterMask.length === 1 &&
+        !defined(waterMask._rgbaHydroData) &&
+        waterMask[0] === 0;
+      const unchanged =
+        waterMask === surfaceTile._resolvedWaterMask &&
+        (!defined(waterMask)
+          ? !defined(surfaceTile.waterMaskTexture)
+          : isAllLandMask
+            ? !defined(surfaceTile.waterMaskTexture)
+            : defined(surfaceTile.waterMaskTexture));
+      if (!unchanged) {
+        releaseWaterMaskTexture(surfaceTile);
+        // When `globe.globalWaterMask` is on, or `globe.lakeWaterMask` / `globe.riverWaterMask` over a
+        // terrain water mask, the tile provider mirrors the loaded water classification provider here,
+        // and leaves it undefined otherwise (`Globe.beginFrame`).
+        // This is the single upload point both backends consume, so augmenting
+        // the mask bytes here keeps WebGL and WebGPU texel-identical by
+        // construction.
+        createWaterMaskTextureIfNeeded(
+          frameState.context,
+          surfaceTile,
+          tile.rectangle,
+          waterClassificationProvider,
+          ancestorWaterMask,
+          waterMask,
+        );
+        surfaceTile._resolvedWaterMask = waterMask;
+      }
+      surfaceTile._waterMaskPendingAsync = !defined(waterMask);
+      surfaceTile._waterMaskEvaluated = defined(waterMask);
+      surfaceTile._waterMaskFromProvider =
+        !terrainHasOwnMask && !defined(ancestorWaterMask) && defined(waterMask);
     } else if (!defined(surfaceTile.waterMaskTexture)) {
       const sourceTile = surfaceTile._findAncestorTileWithTerrainData(tile);
       if (defined(sourceTile) && defined(sourceTile?.data?.waterMaskTexture)) {
@@ -861,6 +913,9 @@ function processTerrainStateMachine(
           tile,
           sourceTile,
           surfaceTile.waterMaskTranslationAndScale,
+        );
+        surfaceTile._waterMaskFromProvider = Boolean(
+          sourceTile.data._waterMaskFromProvider,
         );
       }
     }
@@ -873,8 +928,11 @@ function processTerrainStateMachine(
     surfaceTile._waterMaskProvider = providerReady
       ? waterClassificationProvider
       : undefined;
+    surfaceTile._waterMaskProviderEpoch = providerEpoch;
   }
 }
+
+GlobeSurfaceTile._updateWaterMask = updateTileWaterMask;
 
 function upsample(surfaceTile, tile, frameState, terrainProvider, x, y, level) {
   const parent = tile.parent;
@@ -1292,13 +1350,17 @@ function createWaterMaskTextureIfNeeded(
   tileRectangle,
   waterClassificationProvider,
   ancestorWaterMask,
+  preResolvedWaterMask,
 ) {
-  const waterMask = resolveWaterMaskForTile(
-    surfaceTile,
-    tileRectangle,
-    waterClassificationProvider,
-    ancestorWaterMask,
-  );
+  const waterMask =
+    arguments.length >= 6
+      ? preResolvedWaterMask
+      : resolveWaterMaskForTile(
+          surfaceTile,
+          tileRectangle,
+          waterClassificationProvider,
+          ancestorWaterMask,
+        );
 
   if (!defined(waterMask)) {
     return;
@@ -1351,6 +1413,9 @@ function createWaterMaskTextureIfNeeded(
       },
       sampler: waterMaskData.sampler,
       flipY: false,
+      deferStubAllocation:
+        defined(waterMask._rgbaHydroData) ||
+        waterMask !== surfaceTile.terrainData?.waterMask,
     });
 
     texture.referenceCount = 0;

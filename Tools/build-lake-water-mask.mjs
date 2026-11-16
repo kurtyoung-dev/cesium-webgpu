@@ -41,14 +41,12 @@
 // Quantization error for the largest bboxes (Caspian ≈ 10°) is ≈ 17 m —
 // well inside the 1:10m dataset's own cartographic accuracy.
 //
-// Source pinning: the downloads read natural-earth-vector at the commit pinned in
+// Source pinning: the downloads read natural-earth-vector at commit `ca96624a`
+// (`ca96624a56bd078437bca8184e78163e5039ad19`) pinned in
 // `Tools/lib/natural-earth-pinned.mjs`, and a download whose SHA-256 differs from
-// the pinned one is refused. The bundled binary was baked from exactly those
-// sources by the previous revision of this tool (a rebuild with that revision is
-// byte-identical, checked 2026-10-22). This revision quantises against the
-// float32 bbox instead, so its output moves vertices by up to about 1.5 m; the
-// re-bake with this revision is a follow-up (DEFERRED_WORK
-// NEW-WATER-NATURAL-EARTH-SOURCES-UNPINNED).
+// the pinned one is refused. The bundled binary is baked directly from those
+// pinned sources by this tool, quantising vertices against the stored float32
+// bbox so decoded vertices carry zero bbox rounding error.
 //
 // Usage:
 //   node Tools/build-lake-water-mask.mjs                # download + convert

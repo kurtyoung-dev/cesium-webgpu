@@ -3,39 +3,40 @@
 // @purpose Generates the packed NE1R global river & delta centerlines binary (packages/engine/Source/Assets/WaterMask/ne10mRivers.bin) for RiverWaterClassificationProvider.
 // @status ACTIVE
 //
-// Converts the Natural Earth 1:10m rivers + lake centerlines (PUBLIC DOMAIN) plus
-// the 22 embedded CANONICAL_WORLD_RIVERS trunks into the compact NE1R binary
-// (`packages/engine/Source/Assets/WaterMask/ne10mRivers.bin`) consumed by
-// `RiverWaterClassificationProvider` (`globe.riverWaterMask`).
+// Converts the Natural Earth 1:10m rivers + lake centerlines (PUBLIC DOMAIN) into
+// the compact NE1R binary (`packages/engine/Source/Assets/WaterMask/ne10mRivers.bin`)
+// consumed by `RiverWaterClassificationProvider` (`globe.riverWaterMask`).
 //
-// The 22 canonical trunks are AUTHORED approximations: their coordinate tables and
-// mouth half-widths were typed in by hand in this repository and are not generated
-// from Natural Earth by this tool. Only the records added from the downloaded or
-// `--input` file are Natural Earth data.
+// By default (and under `--input`), ONLY public-domain Natural Earth polylines are
+// written, with Lake Centerline features excluded and physical half-widths calibrated
+// from `scalerank`, `min_zoom`, major trunk names, and delta/distributary branch
+// detection.
+//
+// The 22 embedded `CANONICAL_WORLD_RIVERS` trunks are AUTHORED approximations: their
+// coordinate tables and mouth half-widths were typed in by hand in this repository
+// and are written ONLY when `--fallback-canonical` is explicitly passed.
 //
 // Failure behaviour: the build never writes a silent canonical-only file. If the
 // Natural Earth download fails (or `--input` cannot be read) the tool prints the
 // error and exits non-zero without writing. A canonical-only file is written only
 // when `--fallback-canonical` is passed, and the tool prints a banner saying so.
 //
-// Source pinning: the download reads natural-earth-vector at the commit pinned in
+// Source pinning: the download reads natural-earth-vector at commit `ca96624a`
+// (`ca96624a56bd078437bca8184e78163e5039ad19`) pinned in
 // `Tools/lib/natural-earth-pinned.mjs`, and a download whose SHA-256 differs from
-// the pinned one is refused. The bundled binary was baked from exactly that
-// source by the previous revision of this tool (a rebuild with that revision is
-// byte-identical, checked 2026-10-22). This revision tapers the width of the
-// authored trunks only, so its output differs; the re-bake with this revision is
-// a follow-up (DEFERRED_WORK NEW-WATER-NATURAL-EARTH-SOURCES-UNPINNED). A local
-// --input that is not the pinned file is built with a warning.
+// the pinned one is refused. The bundled binary is baked directly from that pinned
+// source by this tool. A local `--input` that is not the pinned file is built with
+// a warning.
 //
 // Usage:
-//   node Tools/build-global-river-binary.mjs                      # download + convert
+//   node Tools/build-global-river-binary.mjs                      # download + convert (pure Natural Earth)
 //   node Tools/build-global-river-binary.mjs --input <file>       # a local
 //       ne_10m_rivers_lake_centerlines.geojson (offline rebuild)
 //   node Tools/build-global-river-binary.mjs --out <file>         # override output path
 //   node Tools/build-global-river-binary.mjs --fallback-canonical # 22 authored trunks only
 //
-// Width taper: the 0.3 -> 1.0 downstream width ramp is applied to the authored
-// trunks only (each runs headwater to mouth). A Natural Earth piece is a fragment
+// Width taper: the 0.3 -> 1.0 downstream width ramp is applied to the `--fallback-canonical`
+// authored trunks only (each runs headwater to mouth). A Natural Earth piece is a fragment
 // of a river with no known direction, so it keeps one constant width.
 //
 // Format (little-endian, magic "NE1R" = 0x5231454E):
@@ -124,7 +125,7 @@ const CANONICAL_WORLD_RIVERS = [
   },
   {
     name: "Nile Mainstem",
-    mouthHalfWidthMeters: 1800,
+    mouthHalfWidthMeters: 450,
     coords: [
       [32.88, 0.42],
       [32.3, 2.25],
@@ -145,7 +146,7 @@ const CANONICAL_WORLD_RIVERS = [
   },
   {
     name: "Nile Damietta Delta Branch",
-    mouthHalfWidthMeters: 1400,
+    mouthHalfWidthMeters: 220,
     coords: [
       [31.23, 30.05],
       [31.38, 30.72],
@@ -532,8 +533,10 @@ function dpSimplifyLine(pts, sqTol) {
   return out;
 }
 
-function buildRiverBinary(outPath = DEFAULT_OUT, extraRivers = []) {
-  const allRivers = [...CANONICAL_WORLD_RIVERS, ...extraRivers];
+function buildRiverBinary(outPath = DEFAULT_OUT, rivers = [], options = {}) {
+  const allRivers = options.includeCanonical
+    ? [...CANONICAL_WORLD_RIVERS, ...rivers]
+    : rivers;
   const records = allRivers.map(packRiverRecord).filter(Boolean);
   let totalBytes = 8; // magic + riverCount
   for (const rec of records) {
@@ -574,6 +577,86 @@ function buildRiverBinary(outPath = DEFAULT_OUT, extraRivers = []) {
 
 import { pathToFileURL } from "node:url";
 
+const BRANCH_RE = /\b(branch|distributary|arm|delta)\b/i;
+
+function normalizeRiverName(raw) {
+  return String(raw || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
+function calibrateNaturalEarthHalfWidthMeters(props, sr) {
+  const hasMinZoom =
+    props.min_zoom !== undefined &&
+    props.min_zoom !== null &&
+    Number.isFinite(Number(props.min_zoom));
+  const minZoom = hasMinZoom ? Number(props.min_zoom) : sr + 1;
+  const zoomRank =
+    minZoom <= 2.0
+      ? 1
+      : minZoom <= 2.2
+        ? 2
+        : minZoom <= 3.2
+          ? 3
+          : minZoom <= 4.2
+            ? 4
+            : minZoom <= 4.8
+              ? 5
+              : Math.min(9, Math.round(minZoom + 1));
+  const effectiveRank =
+    sr <= 0
+      ? zoomRank
+      : hasMinZoom
+        ? Math.max(sr, zoomRank - 1)
+        : Math.max(1, sr);
+
+  const labelBlob = `${props.name || ""} ${props.name_en || ""} ${props.name_alt || ""} ${props.note || ""}`;
+  const isDeltaOrBranch = BRANCH_RE.test(labelBlob);
+  const primaryName = normalizeRiverName(props.name || props.name_en);
+
+  let halfWidthMeters = Math.round(
+    500 * Math.pow(0.72, Math.max(0, effectiveRank - 1)),
+  );
+
+  if (!isDeltaOrBranch) {
+    if (
+      effectiveRank <= 2 &&
+      /\b(amazon|amazonas|solimoes)\b/.test(primaryName)
+    ) {
+      halfWidthMeters = 2600;
+    } else if (effectiveRank <= 3 && /\b(congo|negro)\b/.test(primaryName)) {
+      halfWidthMeters = 1800;
+    } else if (effectiveRank <= 2 && /\bparana\b/.test(primaryName)) {
+      halfWidthMeters = 1600;
+    } else if (
+      effectiveRank <= 2 &&
+      /\b(yangtze|chang jiang)\b/.test(primaryName)
+    ) {
+      halfWidthMeters = 1500;
+    } else if (
+      effectiveRank <= 3 &&
+      /\b(st\.?\s*lawrence|saint lawrence|brahmaputra|jamuna|orinoco|ganges|padma|meghna|lena|ob|yenisey|mekong)\b/.test(
+        primaryName,
+      )
+    ) {
+      halfWidthMeters = 1100;
+    } else if (effectiveRank === 1 && /\bmississippi\b/.test(primaryName)) {
+      halfWidthMeters = 750;
+    }
+  } else {
+    halfWidthMeters = Math.max(
+      25,
+      Math.min(260, Math.round(halfWidthMeters * 0.44)),
+    );
+  }
+
+  return {
+    mouthHalfWidthMeters: Math.max(25, Math.min(3200, halfWidthMeters)),
+    strahlerOrder: Math.max(2, Math.min(11, 11 - effectiveRank)),
+  };
+}
+
 // Converts a parsed ne_10m_rivers_lake_centerlines GeoJSON into river records.
 function naturalEarthRiversFromGeojson(data) {
   const extra = [];
@@ -593,19 +676,8 @@ function naturalEarthRiversFromGeojson(data) {
         : g.type === "MultiLineString"
           ? g.coordinates
           : [];
-    const strokeWeight = Number(p.strokeweig ?? 0.5);
-    const strahlerOrder = Math.max(2, Math.min(11, 11 - sr));
-    const mouthHalfWidthMeters = Math.max(
-      35,
-      Math.min(
-        3200,
-        Math.round(
-          1100 *
-            Math.pow(0.68, Math.max(0, sr - 1)) *
-            Math.max(0.65, Math.min(2.2, strokeWeight * 1.45)),
-        ),
-      ),
-    );
+    const { mouthHalfWidthMeters, strahlerOrder } =
+      calibrateNaturalEarthHalfWidthMeters(p, sr);
     for (const part of parts) {
       const simp = dpSimplifyLine(part, sqTol);
       if (simp.length >= 2) {
@@ -643,13 +715,13 @@ function parseArgs(argv) {
 
 async function main(argv) {
   const args = parseArgs(argv);
-  let extra = [];
+  let neRivers = [];
   if (args.fallbackCanonical) {
     console.warn(
       "WARNING: --fallback-canonical: writing the 22 authored canonical trunks ONLY. No Natural Earth data is included.",
     );
   } else if (args.input) {
-    extra = naturalEarthRiversFromGeojson(
+    neRivers = naturalEarthRiversFromGeojson(
       JSON.parse(
         Buffer.from(readNaturalEarthSource(args.input, RIVER_SOURCE)).toString(
           "utf8",
@@ -657,11 +729,13 @@ async function main(argv) {
       ),
     );
   } else {
-    extra = await fetchNaturalEarthRivers();
+    neRivers = await fetchNaturalEarthRivers();
   }
-  const result = buildRiverBinary(args.out, extra);
+  const result = buildRiverBinary(args.out, neRivers, {
+    includeCanonical: args.fallbackCanonical,
+  });
   console.log(
-    `Wrote ${result.outPath} (${result.riverCount} rivers, ${result.totalBytes} bytes; ${extra.length} from Natural Earth, ${result.riverCount - extra.length} authored/other)`,
+    `Wrote ${result.outPath} (${result.riverCount} rivers, ${result.totalBytes} bytes; ${neRivers.length} from Natural Earth, ${result.riverCount - neRivers.length} authored/other)`,
   );
 }
 
@@ -675,4 +749,10 @@ if (
   });
 }
 
-export { buildRiverBinary, MAGIC_NE1R };
+export {
+  buildRiverBinary,
+  calibrateNaturalEarthHalfWidthMeters,
+  CANONICAL_WORLD_RIVERS,
+  MAGIC_NE1R,
+  naturalEarthRiversFromGeojson,
+};

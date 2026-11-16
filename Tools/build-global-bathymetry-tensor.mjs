@@ -5,15 +5,15 @@
  *
  * Builds the bundled global depth-and-optics tensor asset
  * (`packages/engine/Source/Assets/WaterMask/globalBathymetryTensor.bin`) from:
- *   1. `Assets/WaterMask/ne50mCoastlines.bin` (7,897 land/island/ice-shelf polygons -> 2D Euclidean coastal distance)
+ *   1. `Assets/WaterMask/ne50mCoastlines.bin` (7,897 land/island/ice-shelf polygons -> cos(lat)-scaled 2D Euclidean coastal distance)
  *   2. `Assets/Geoid/egm2008-0p5deg.i16` (721x361 EGM2008 geoid undulation & its discrete Laplacian)
  *   3. `Assets/WaterMask/ne10mLakes.bin` (4,421 polygons including 1,043 coral reef tracts & inland basins)
- *   4. `Assets/WaterMask/ne10mRivers.bin` (1,993 rivers -> scalerank-weighted estuarine sediment plumes & delta fans)
+ *   4. `Assets/WaterMask/ne10mRivers.bin` (1,971 rivers -> scalerank-weighted estuarine sediment plumes & delta fans)
  *
  * WHAT THIS IS NOT. The output is a PROCEDURAL PRIOR, not survey data and not
- * GEBCO or ETOPO. Depth is a formula of distance-to-coast (in 0.5-degree grid
- * units, ignoring cos(lat)) plus the geoid Laplacian; tidal range, Jerlov water
- * type and substrate are rules of the same inputs. Trench and ridge depths are
+ * GEBCO or ETOPO. Depth is a formula of distance-to-coast (cos(lat)-scaled
+ * metric coastal distance on the 0.5-degree grid) plus the geoid Laplacian;
+ * tidal range, Jerlov water type and substrate are rules of the same inputs. Trench and ridge depths are
  * therefore approximate shapes, not measurements, and its land cells carry
  * shelf-start values, so a consumer must gate on the water mask. The only third-party inputs are Natural Earth and
  * EGM2008. The tool is deterministic: the shipped file equals this tool run on the
@@ -38,7 +38,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import GeoidUndulationGrid from "../packages/engine/Source/Core/GeoidUndulationGrid.js";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const __dirname = import.meta.url.startsWith("file:")
+  ? path.dirname(fileURLToPath(import.meta.url))
+  : path.resolve("Tools");
 const ROOT = path.resolve(__dirname, "..");
 
 const COAST_PATH = path.join(
@@ -255,54 +257,57 @@ function rasterizePolygonsToGrid(polys, grid, w, h, fillValueFn) {
   }
 }
 
-function edt1d(f, d, v, z, n) {
+function edt1d(f, d, v, z, n, stepSq = 1.0) {
   const INF = 1e12;
+  const invStepSq = 1.0 / stepSq;
   let k = 0;
   v[0] = 0;
-  z[0] = -INF;
-  z[1] = INF;
+  z[0] = -Infinity;
+  z[1] = Infinity;
   for (let q = 1; q < n; q++) {
-    const fq = f[q] + q * q;
+    const fq = f[q] * invStepSq + q * q;
     let vk = v[k];
-    let s = (fq - (f[vk] + vk * vk)) / (2 * (q - vk));
+    let s = (fq - (f[vk] * invStepSq + vk * vk)) / (2 * (q - vk));
     while (s <= z[k]) {
       k--;
       vk = v[k];
-      s = (fq - (f[vk] + vk * vk)) / (2 * (q - vk));
+      s = (fq - (f[vk] * invStepSq + vk * vk)) / (2 * (q - vk));
     }
     k++;
     v[k] = q;
     z[k] = s;
-    z[k + 1] = INF;
+    z[k + 1] = Infinity;
   }
   k = 0;
   for (let q = 0; q < n; q++) {
     while (z[k + 1] < q) k++;
     const vk = v[k];
     const dx = q - vk;
-    d[q] = dx * dx + f[vk];
+    d[q] = Math.min(INF, stepSq * dx * dx + f[vk]);
   }
 }
 
-function computeDistanceTransform2D(binaryMask, w, h) {
+export function computeDistanceTransform2D(binaryMask, w, h) {
   const INF = 1e12;
   const distSq = new Float32Array(w * h);
   for (let i = 0; i < w * h; i++) {
     distSq[i] = binaryMask[i] ? 0.0 : INF;
   }
   const maxDim = Math.max(w * 2, h);
-  const f = new Float32Array(maxDim);
-  const d = new Float32Array(maxDim);
+  const f = new Float64Array(maxDim);
+  const d = new Float64Array(maxDim);
   const v = new Int32Array(maxDim);
-  const z = new Float32Array(maxDim + 1);
+  const z = new Float64Array(maxDim + 1);
 
-  // Horizontal pass with periodic wrap across +-180 deg
+  // Horizontal pass with periodic wrap across +-180 deg and cos^2(lat) metric step scaling
   for (let y = 0; y < h; y++) {
     const rowOff = y * w;
+    const latRad = Math.PI * 0.5 - ((y + 0.5) / h) * Math.PI;
+    const cosLat = Math.max(Math.cos(latRad), 0.08);
     for (let x = 0; x < w * 2; x++) {
       f[x] = distSq[rowOff + (x % w)];
     }
-    edt1d(f, d, v, z, w * 2);
+    edt1d(f, d, v, z, w * 2, cosLat * cosLat);
     for (let x = 0; x < w; x++) {
       distSq[rowOff + x] = Math.min(d[x], d[x + w]);
     }
@@ -312,7 +317,7 @@ function computeDistanceTransform2D(binaryMask, w, h) {
     for (let y = 0; y < h; y++) {
       f[y] = distSq[y * w + x];
     }
-    edt1d(f, d, v, z, h);
+    edt1d(f, d, v, z, h, 1.0);
     for (let y = 0; y < h; y++) {
       distSq[y * w + x] = d[y];
     }
@@ -656,7 +661,7 @@ function main() {
 
 if (
   process.argv[1] &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
 ) {
   main();
 }

@@ -185,9 +185,40 @@ test("queue writes: writeBuffer lands at the offset, writeTexture lands in textu
     {},
     { width: 2, height: 2 },
   );
+
+  // rgba16float 2D array texture: 3 layers and view subresource descriptors.
+  const arr = device.createTexture({
+    size: { width: 2, height: 1, depthOrArrayLayers: 3 },
+    mipLevelCount: 4,
+    format: "rgba16float",
+    label: "arr",
+  });
+  assert.equal(arr.depthOrArrayLayers, 3);
+  assert.equal(arr.mipLevelCount, 4);
+  const arrVals = Float32Array.from({ length: 24 }, (_, i) => i + 10);
+  device.queue.writeTexture(
+    { texture: arr },
+    arrVals,
+    { bytesPerRow: 32, rowsPerImage: 1 },
+    { width: 2, height: 1, depthOrArrayLayers: 3 },
+  );
+  assert.deepEqual([...arr.data], [...arrVals]);
+  const subView = arr.createView({
+    dimension: "2d-array",
+    baseArrayLayer: 1,
+    arrayLayerCount: 2,
+    baseMipLevel: 2,
+    mipLevelCount: 1,
+  });
+  assert.equal(subView.texture, arr);
+  assert.equal(subView.dimension, "2d-array");
+  assert.equal(subView.baseArrayLayer, 1);
+  assert.equal(subView.arrayLayerCount, 2);
+  assert.equal(subView.baseMipLevel, 2);
+  assert.equal(subView.mipLevelCount, 1);
 });
 
-test("the real renderer: three frames, a steady frame of four dispatches, and destroy leaves nothing live", async () => {
+test("the real renderer: three frames, a steady frame of thirteen dispatches, and destroy leaves nothing live", async () => {
   const api = await harness.loadOceanRenderer();
   const { device, log } = harness.createRecordingDevice();
   const prim = harness.makeOceanPrimitive();
@@ -199,8 +230,30 @@ test("the real renderer: three frames, a steady frame of four dispatches, and de
   const steady = frames[2];
   assert.equal(
     steady.length,
-    4,
+    13,
     `the steady frame dispatches ${steady.map((x) => x.entryPoint)}`,
+  );
+  assert.deepEqual(
+    steady.map((x) => x.entryPoint),
+    [
+      "evolve",
+      "horizontalStockham",
+      "verticalStockham",
+      "merge",
+      "merge",
+      "merge",
+      "merge",
+      "merge",
+      "merge",
+      "merge",
+      "merge",
+      "merge",
+      "advectFoam",
+    ],
+  );
+  assert.deepEqual(
+    steady.map((x) => x.workgroups[0]),
+    [32, 256, 256, 32, 16, 8, 4, 2, 1, 1, 1, 1, 32],
   );
   for (const d of steady) {
     assert.equal(d.frame, 2);

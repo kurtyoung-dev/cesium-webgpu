@@ -25,8 +25,8 @@ struct IFFTParams {
 };
 
 @group(0) @binding(0) var Twiddle: texture_2d<f32>;   // (tw.re, tw.im, i0, i1)
-@group(0) @binding(1) var InputBuffer: texture_2d<f32>; // rg32float complex
-@group(0) @binding(2) var OutputBuffer: texture_storage_2d<rg32float, write>;
+@group(0) @binding(1) var InputBuffer: texture_2d_array<f32>; // rg32float complex
+@group(0) @binding(2) var OutputBuffer: texture_storage_2d_array<rg32float, write>;
 @group(0) @binding(3) var<uniform> params: IFFTParams;
 
 fn complexMult(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
@@ -37,27 +37,29 @@ fn complexMult(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
 fn horizontalStep(@builtin(global_invocation_id) id: vec3<u32>) {
   let x = i32(id.x);
   let y = i32(id.y);
+  let layer = i32(id.z);
   let data = textureLoad(Twiddle, vec2<i32>(i32(params.step), x), 0);
   let i0 = i32(data.b);
   let i1 = i32(data.a);
-  let in0 = textureLoad(InputBuffer, vec2<i32>(i0, y), 0).xy;
-  let in1 = textureLoad(InputBuffer, vec2<i32>(i1, y), 0).xy;
+  let in0 = textureLoad(InputBuffer, vec2<i32>(i0, y), layer, 0).xy;
+  let in1 = textureLoad(InputBuffer, vec2<i32>(i1, y), layer, 0).xy;
   // Inverse transform conjugates the twiddle (tw.re, -tw.im).
   let tw = vec2<f32>(data.r, -data.g);
   let outv = in0 + complexMult(tw, in1);
-  textureStore(OutputBuffer, vec2<i32>(x, y), vec4<f32>(outv, 0.0, 0.0));
+  textureStore(OutputBuffer, vec2<i32>(x, y), layer, vec4<f32>(outv, 0.0, 0.0));
 }
 
 @compute @workgroup_size(8, 8, 1)
 fn verticalStep(@builtin(global_invocation_id) id: vec3<u32>) {
   let x = i32(id.x);
   let y = i32(id.y);
+  let layer = i32(id.z);
   let data = textureLoad(Twiddle, vec2<i32>(i32(params.step), y), 0);
   let i0 = i32(data.b);
   let i1 = i32(data.a);
-  let in0 = textureLoad(InputBuffer, vec2<i32>(x, i0), 0).xy;
-  let in1 = textureLoad(InputBuffer, vec2<i32>(x, i1), 0).xy;
+  let in0 = textureLoad(InputBuffer, vec2<i32>(x, i0), layer, 0).xy;
+  let in1 = textureLoad(InputBuffer, vec2<i32>(x, i1), layer, 0).xy;
   let tw = vec2<f32>(data.r, -data.g);
   let outv = in0 + complexMult(tw, in1);
-  textureStore(OutputBuffer, vec2<i32>(x, y), vec4<f32>(outv, 0.0, 0.0));
+  textureStore(OutputBuffer, vec2<i32>(x, y), layer, vec4<f32>(outv, 0.0, 0.0));
 }

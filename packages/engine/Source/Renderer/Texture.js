@@ -232,6 +232,9 @@ class Texture {
     this._textureFilterAnisotropic = context._textureFilterAnisotropic;
     this._textureTarget = gl.TEXTURE_2D;
     this._texture = gl.createTexture();
+    if (options.deferStubAllocation) {
+      this._texture._setDeferNativeAllocation?.(true);
+    }
     this._internalFormat = internalFormat;
     this._pixelFormat = pixelFormat;
     this._pixelDatatype = pixelDatatype;

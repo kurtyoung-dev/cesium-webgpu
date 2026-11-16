@@ -221,6 +221,11 @@ const CAMERA_UNIFORM_FLOATS = constantFrom(
   "CAMERA_UNIFORM_FLOATS",
   TYPES_FILE,
 );
+const WATER_CAMERA_TAIL_FLOATS = constantFrom(
+  typesSource,
+  "WATER_CAMERA_TAIL_FLOATS",
+  TYPES_FILE,
+);
 const EYE_CARTOGRAPHIC_FLOATS = constantFrom(
   cameraUbSource,
   "EYE_CARTOGRAPHIC_FLOATS",
@@ -256,7 +261,8 @@ const identity = (value) => value;
 
 function packTail(state, mutation) {
   const data = new Float32Array(CAMERA_UNIFORM_FLOATS);
-  const base = CAMERA_UNIFORM_FLOATS - EYE_CARTOGRAPHIC_FLOATS;
+  const base =
+    CAMERA_UNIFORM_FLOATS - WATER_CAMERA_TAIL_FLOATS - EYE_CARTOGRAPHIC_FLOATS;
   liftTailPacker(mutation)(
     data,
     base,
@@ -914,7 +920,8 @@ test("C-21 the shader declares eyeToEnu as a mat3x3 and the struct leaves twelve
 
 test("the eye tail lands on the floats the packer's cursor reaches", () => {
   const { byName, size } = cameraLayout();
-  const base = CAMERA_UNIFORM_FLOATS - EYE_CARTOGRAPHIC_FLOATS;
+  const base =
+    CAMERA_UNIFORM_FLOATS - WATER_CAMERA_TAIL_FLOATS - EYE_CARTOGRAPHIC_FLOATS;
   assert.equal(
     byName.get("eyeCartographic").offset / 4,
     base,

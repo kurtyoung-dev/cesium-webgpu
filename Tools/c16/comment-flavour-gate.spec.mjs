@@ -649,6 +649,47 @@ const SOURCE_FIXTURES = [
     replacement: 'id: "bundler-magic-comment",\n    shape: "none",',
   },
   {
+    // The anchors of the four annotation cases below drop one kind from the
+    // rule's token alternation, so each case shows its own kind is covered.
+    id: "@__PURE__ deleted from a call on a continuation line",
+    path: TS,
+    before:
+      "export const SURVEYS: ReadonlyArray<string> =\n  /* @__PURE__ */ createLazy(() =>\n    build(),\n  );\n",
+    after:
+      "export const SURVEYS: ReadonlyArray<string> =\n  createLazy(() =>\n    build(),\n  );\n",
+    anchor: "[@#]__(?:PURE|NO_SIDE_EFFECTS)__$)",
+    replacement: "[@#]__(?:NO_SIDE_EFFECTS)__$)",
+  },
+  {
+    id: "inline @__PURE__ replaced by prose",
+    path: TS,
+    before: 'export const Zone = /* @__PURE__ */ Object.freeze({ A: "A" });\n',
+    after:
+      'export const Zone = /* a frozen table */ Object.freeze({ A: "A" });\n',
+    anchor: "[@#]__(?:PURE|NO_SIDE_EFFECTS)__$)",
+    replacement: "[@#]__(?:NO_SIDE_EFFECTS)__$)",
+  },
+  {
+    id: "own-line @__NO_SIDE_EFFECTS__ deleted before a function declaration",
+    path: TS,
+    before:
+      "/* @__NO_SIDE_EFFECTS__ */\nfunction createLazy<T>(factory: () => T): T {\n  return factory();\n}\n",
+    after:
+      "function createLazy<T>(factory: () => T): T {\n  return factory();\n}\n",
+    anchor: "[@#]__(?:PURE|NO_SIDE_EFFECTS)__$)",
+    replacement: "[@#]__(?:PURE)__$)",
+  },
+  {
+    id: "@__NO_SIDE_EFFECTS__ replaced by prose before a function declaration",
+    path: TS,
+    before:
+      "/* @__NO_SIDE_EFFECTS__ */\nfunction createLazy<T>(factory: () => T): T {\n  return factory();\n}\n",
+    after:
+      "/* builds the table lazily */\nfunction createLazy<T>(factory: () => T): T {\n  return factory();\n}\n",
+    anchor: "[@#]__(?:PURE|NO_SIDE_EFFECTS)__$)",
+    replacement: "[@#]__(?:PURE)__$)",
+  },
+  {
     id: "multi-line block comment after return collapsed onto one line",
     path: JS,
     before:
@@ -863,6 +904,25 @@ test("PASSES: prose after a reference tag and prose naming webpackIgnore", () =>
       "// Kept external (webpackIgnore) for bundler consumers.\nexport const p = import(/* webpackIgnore: true */ u());\n",
       "// External so bundlers do not inline the glue.\nexport const p = import(/* webpackIgnore: true */ u());\n",
       JS,
+    ),
+    { status: "comment-only" },
+  );
+});
+
+test("PASSES: prose beside the call and function annotations is reworded, the annotations kept", () => {
+  assert.deepEqual(
+    compareSources(
+      "// Lazy table.\n/* @__NO_SIDE_EFFECTS__ */\nfunction createLazy<T>(factory: () => T): T {\n  return factory();\n}\n",
+      "// Builds the table on first read.\n/* @__NO_SIDE_EFFECTS__ */\nfunction createLazy<T>(factory: () => T): T {\n  return factory();\n}\n",
+      TS,
+    ),
+    { status: "comment-only" },
+  );
+  assert.deepEqual(
+    compareSources(
+      '// Frozen once.\nexport const Zone = /* @__PURE__ */ Object.freeze({ A: "A" });\n',
+      '// Never mutated after load.\nexport const Zone = /* @__PURE__ */ Object.freeze({ A: "A" });\n',
+      TS,
     ),
     { status: "comment-only" },
   );
@@ -1325,7 +1385,7 @@ test("every bundler annotation in scope is retained, and the kinds are pinned", 
   assert.deepEqual(unprotected, []);
   assert.deepEqual(
     [...kinds].sort(),
-    ["@vite-ignore", "webpackIgnore"],
+    ["@__NO_SIDE_EFFECTS__", "@__PURE__", "@vite-ignore", "webpackIgnore"],
     "a new annotation kind appeared; confirm the rule covers what it means",
   );
   assert.ok(count >= 9, `expected the known annotations, found ${count}`);

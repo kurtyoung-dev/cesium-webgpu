@@ -15,8 +15,7 @@ struct VertexInput {
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) texCoord: vec2<f32>,
-    @location(1) viewDist: f32,
-    // Eye-space position, read by the aerial-perspective fog block in the FS.
+    // Eye-space position, read by wave-distance fade and aerial-perspective fog.
     @location(2) eyePosition: vec3<f32>,
     //>>ifdef LOG_DEPTH
     // Interpolated linear depthFromNearPlusOne; the FS converts it to frag_depth.
@@ -127,7 +126,6 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
     output.position = camera.mvpRelativeToEye * posRTE;
     output.eyePosition = posRTE.xyz;
     output.texCoord = input.texCoord;
-    output.viewDist = length(posRTE.xyz);
     //>>ifdef LOG_DEPTH
     // Renderer-wide log depth: interpolate linear depthFromNearPlusOne and clamp
     // clip-z so the FS-written log depth isn't pre-empted by clipping.
@@ -135,6 +133,74 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
     output.position = csm_updatePositionDepth(output.position);
     //>>endif
     return output;
+}
+
+// Level-0 texel-center clamp matching WebGL's mip-less CLAMP_TO_EDGE Material
+// sampler so wrapped wave octaves and specular masks never bleed opposite edges
+// or coarse mip levels.
+fn clampWaterTexCoord(uv: vec2<f32>, texDims: vec2<f32>) -> vec2<f32> {
+    let safeDims = max(texDims, vec2<f32>(1.0));
+    let halfTexel = vec2<f32>(0.5) / safeDims;
+    return clamp(uv, halfTexel, vec2<f32>(1.0) - halfTexel);
+}
+
+fn classicWaterNoiseTap(uv: vec2<f32>) -> vec4<f32> {
+    let dims = vec2<f32>(textureDimensions(normalMapTexture, 0));
+    let clamped = clampWaterTexCoord(uv, dims);
+    return textureSampleLevel(normalMapTexture, textureSampler, clamped, 0.0);
+}
+
+fn classicWaterNoise(uv: vec2<f32>, time: f32) -> vec4<f32> {
+    let d2 = vec2<f32>(897.0, 983.0);
+    let d3 = vec2<f32>(991.0, 877.0);
+    let uv0 = fract(uv / 103.0 + time * vec2<f32>(1.0 / 17.0, 0.0));
+    let uv1 = fract(uv / 107.0 + time * vec2<f32>(-1.0 / 29.0, 0.0) + vec2<f32>(0.23));
+    let uv2 = fract(uv / d2 + time * vec2<f32>(1.0 / 101.0, 1.0 / 59.0) + vec2<f32>(0.51));
+    let uv3 = fract(uv / d3 + time * vec2<f32>(-1.0 / 109.0, -1.0 / 57.0) + vec2<f32>(0.71));
+    let noise =
+        classicWaterNoiseTap(uv0) +
+        classicWaterNoiseTap(uv1) +
+        classicWaterNoiseTap(uv2) +
+        classicWaterNoiseTap(uv3);
+    return ((noise / 4.0) - 0.5) * 2.0;
+}
+
+fn sampleWaterSpecularMask(uv: vec2<f32>) -> f32 {
+    let dims = vec2<f32>(textureDimensions(specularMapTexture, 0));
+    let clamped = clampWaterTexCoord(uv, dims);
+    return textureSampleLevel(specularMapTexture, textureSampler, clamped, 0.0).x;
+}
+
+fn computeWaterTangentNormal(
+    rawNoise: vec3<f32>,
+    amplitude: f32,
+    fade: f32,
+    specularMapValue: f32,
+) -> vec3<f32> {
+    if (amplitude <= 0.0) {
+        return vec3<f32>(0.0, 0.0, 1.0);
+    }
+    let safeFade = max(fade, 1.0);
+    let mask = clamp(specularMapValue, 0.0, 1.0);
+    let scaled = vec3<f32>(
+        rawNoise.x / safeFade,
+        rawNoise.y / safeFade,
+        rawNoise.z / amplitude
+    );
+    let masked = mix(vec3<f32>(0.0, 0.0, 50.0), scaled, mask);
+    return normalize(masked);
+}
+
+fn computeCameraUpAndAltitude(
+    camHigh: vec3<f32>,
+    camLow: vec3<f32>,
+    innerRadius: f32,
+) -> vec4<f32> {
+    let cameraWC = camHigh + camLow;
+    let camLen = max(length(cameraWC), 1.0);
+    let upDir = cameraWC / camLen;
+    let cameraAltitude = max(0.0, camLen - innerRadius);
+    return vec4<f32>(upDir.x, upDir.y, upDir.z, cameraAltitude);
 }
 
 @fragment
@@ -150,25 +216,22 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
     // Matches upstream Water.glsl: `time = czm_frameNumber * animationSpeed`.
     let t = camera.time * material.animationSpeed;
     let freq = material.frequency;
+    let eyeDist = length(input.eyePosition);
 
-    // Animated UV for wave sampling
-    let waveUV = input.texCoord * freq + vec2<f32>(t * 0.3, t * 0.1);
-    let noise = textureSample(normalMapTexture, textureSampler, fract(waveUV));
+    // Distance-based fade and specular land/water mask at mip level 0.
+    let fade = max(1.0, (eyeDist / 10000000000.0) * freq * material.fadeFactor);
+    let waterMask = sampleWaterSpecularMask(input.texCoord);
+    let rawNoise = classicWaterNoise(input.texCoord * freq, t).xyz;
+    let waveNormal = computeWaterTangentNormal(
+        rawNoise,
+        material.amplitude,
+        fade,
+        waterMask,
+    );
 
-    // Distance-based fade
-    let fade = max(1.0, (input.viewDist / 10000000000.0) * freq * material.fadeFactor);
-    let waveIntensity = (noise.r * 2.0 - 1.0) / (fade * max(material.amplitude, 0.001));
-
-    // Blend base water color with blend color based on wave
-    let blendFactor = clamp(0.5 + waveIntensity * 0.5, 0.0, 1.0);
+    // Blend base water color with blend color from the attenuated wave slope.
+    let blendFactor = clamp(0.5 + waveNormal.x * 0.5, 0.0, 1.0);
     let waterColor = mix(material.baseWaterColor.rgb, material.blendColor.rgb, blendFactor);
-
-    // Gate alpha by the specular mask, as the Lit variant does.
-    let waterMask = textureSample(
-        specularMapTexture,
-        textureSampler,
-        input.texCoord,
-    ).r;
     var finalColor = vec4<f32>(waterColor, material.baseWaterColor.a * waterMask);
 
     // Aerial-perspective fog blend, mirroring
@@ -176,11 +239,15 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
     if (effects.atmosphereLutControl.x > 0.5) {
         let innerRadius = effects.atmosphereLutControl.y;
         let thickness = max(1.0, effects.atmosphereLutControl.z);
-        let cameraWC = camera.encodedCameraHigh + camera.encodedCameraLow;
+        let camUpAlt = computeCameraUpAndAltitude(
+            camera.encodedCameraHigh,
+            camera.encodedCameraLow,
+            innerRadius,
+        );
         let viewDirWS = normalize(input.eyePosition);
-        let upDir = normalize(cameraWC);
+        let upDir = camUpAlt.xyz;
         let cosViewZenith = clamp(dot(viewDirWS, upDir), -1.0, 1.0);
-        let cameraAltitude = max(0.0, length(cameraWC) - innerRadius);
+        let cameraAltitude = camUpAlt.w;
         let uCoord = clamp(cosViewZenith * 0.5 + 0.5, 0.0, 1.0);
         let vCoord = clamp(cameraAltitude / thickness, 0.0, 1.0);
 

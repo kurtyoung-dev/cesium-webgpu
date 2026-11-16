@@ -72,7 +72,11 @@ const STUBS = {
     }`,
   "../Core/buildModuleUrl.js":
     "export default function buildModuleUrl(p) { return p; }",
-  "../Core/GeoidUndulationGrid.js": "export default { loadEgm2008Async() {} };",
+  "../Core/GeoidUndulationGrid.js": `
+    export default {
+      loadEgm2008Async() {},
+      getEgm2008: () => globalThis.${HOOKS}?.geoidGrid,
+    };`,
   "./OceanSurfacePrimitive.js": `
     export default class OceanSurfacePrimitive {
       constructor(o) {
@@ -167,9 +171,13 @@ async function capturingConsoleError(run) {
 
 const REAL = [
   "GlobeWater",
+  "GlobeWaterDiveGate",
   "GlobeWaterOcean",
   "CelestialWaterReflection",
   "SceneMode",
+  // The walk Globe#_getHeightTile hands the dive gate its tile with: stubbed,
+  // the member returns a Proxy that the real gate reads as water.
+  "findGlobeHeightTile",
 ];
 
 function bundleScene(file, { append = "", mutate, overrides, label } = {}) {
@@ -428,6 +436,187 @@ function checkFacadeDiveBand(ns) {
       `${h} is not sea level`,
     );
   }
+}
+
+function checkFacadeDiveGeoidAndMaskGate(ns) {
+  resetHooks();
+  const rect = { west: 0.1, south: 0.1, east: 0.2, north: 0.2 };
+  const tiles = [];
+  const globe = {
+    enableEnhancedOcean: false,
+    oceanCelestialReflection: false,
+    oceanFoamThreshold: 0.35,
+    terrainProvider: { hasWaterMask: true },
+    get _renderedSurfaceTiles() {
+      return tiles;
+    },
+  };
+  const scene = {
+    camera: {
+      positionCartographic: { longitude: 0.15, latitude: 0.15, height: 10 },
+    },
+    primitives: { add() {}, remove() {} },
+  };
+  const water = new ns.GlobeWater(scene, globe);
+  water.disableWaterCollision = true;
+
+  // Sub-sea-level dry land texels (Death Valley -86 m; Netherlands polder -4 m
+  // orthometric / +39 m ellipsoidal over EGM2008 geoid +43 m) are refused.
+  globalThis[HOOKS].geoidGrid = { sample: () => 43.0 };
+  tiles.splice(0, tiles.length, {
+    level: 8,
+    rectangle: rect,
+    data: {
+      _waterMaskEvaluated: true,
+      _generatedWaterMask: new Uint8Array([0]),
+    },
+  });
+  assert.equal(
+    water.canDiveAtSurfaceHeight(-86),
+    false,
+    "Death Valley dry land refused",
+  );
+  assert.equal(
+    water.canDiveAtSurfaceHeight(39),
+    false,
+    "Netherlands polder dry land refused over +43 m EGM2008 geoid",
+  );
+
+  // Coarse ocean mask: refuses fjord wall (+600 m, geoid +40 m) and coastal cliff (+150 m),
+  // allows entry within 15 m of geoid (-104 m), and widens to 25 m only while a
+  // dive is in progress (the camera, 10 m ellipsoidal, is 114 m above that sea level).
+  globalThis[HOOKS].geoidGrid = { sample: () => 40.0 };
+  tiles.splice(0, tiles.length, {
+    level: 8,
+    rectangle: rect,
+    data: {
+      _waterMaskEvaluated: true,
+      _waterMaskFromProvider: true,
+      _generatedWaterMask: new Uint8Array([255]),
+    },
+  });
+  assert.equal(
+    water.canDiveAtSurfaceHeight(600),
+    false,
+    "fjord wall +600 m refused",
+  );
+  assert.equal(
+    water.canDiveAtSurfaceHeight(150),
+    false,
+    "coastal cliff +150 m refused",
+  );
+  globalThis[HOOKS].geoidGrid = { sample: () => -104.0 };
+  assert.equal(
+    water.canDiveAtSurfaceHeight(-82),
+    false,
+    "22 m from geoid refused before dive entry",
+  );
+  assert.equal(
+    water.canDiveAtSurfaceHeight(-94),
+    true,
+    "10 m from geoid is inside the 15 m enter band",
+  );
+  assert.equal(
+    water.canDiveAtSurfaceHeight(-82),
+    false,
+    "22 m from geoid is still refused after an allowed check while no dive is in progress",
+  );
+  water.diveDepthMeters = 5.0;
+  assert.equal(
+    water.canDiveAtSurfaceHeight(-82),
+    true,
+    "22 m from geoid is held within the 25 m exit band while a dive is in progress",
+  );
+  assert.equal(
+    water.canDiveAtSurfaceHeight(-70),
+    false,
+    "34 m from geoid is refused even while a dive is in progress",
+  );
+  water.diveDepthMeters = 0.0;
+
+  // Elevated alpine Lake Tahoe (+1897 m): requires explicit lake code (1), never height > 110 m.
+  water.disableWaterCollision = false;
+  water.disableWaterCollision = true;
+  assert.equal(
+    water.canDiveAtSurfaceHeight(1897),
+    false,
+    "unclassified [255] ocean mask refused at +1897 m",
+  );
+  const tahoeMask = new Uint8Array(4).fill(255);
+  const tahoeRgba = new Uint8Array(16);
+  for (let i = 0; i < 4; i++) {
+    tahoeRgba[i * 4] = 255;
+    tahoeRgba[i * 4 + 1] = 1 | (8 << 4);
+    tahoeRgba[i * 4 + 2] = 120;
+    tahoeRgba[i * 4 + 3] = 125;
+  }
+  tahoeMask._rgbaHydroData = tahoeRgba;
+  tiles.splice(0, tiles.length, {
+    level: 10,
+    rectangle: rect,
+    data: {
+      _waterMaskEvaluated: true,
+      _waterMaskFromProvider: true,
+      _generatedWaterMask: tahoeMask,
+      waterMaskTexture: {
+        _webgpuSource: {
+          width: 2,
+          height: 2,
+          arrayBufferView: tahoeMask,
+          rgbaArrayBufferView: tahoeRgba,
+          waterProviderMask: true,
+        },
+      },
+    },
+  });
+  assert.equal(
+    water.canDiveAtSurfaceHeight(1897),
+    true,
+    "Lake Tahoe hydro code 1 allowed at +1897 m",
+  );
+
+  // Upsampled child tile adopting ancestor 2x2 mask (only NE quadrant row=0,col=1 is water).
+  globalThis[HOOKS].geoidGrid = { sample: () => 0.0 };
+  const ancestorMask = new Uint8Array([0, 255, 0, 0]);
+  const ancestorTex = {
+    _webgpuSource: {
+      width: 2,
+      height: 2,
+      arrayBufferView: ancestorMask,
+      waterProviderMask: false,
+    },
+  };
+  scene.camera.positionCartographic = {
+    longitude: 0.125,
+    latitude: 0.125,
+    height: 5,
+  };
+  tiles.splice(0, tiles.length, {
+    level: 11,
+    rectangle: rect,
+    data: {
+      _waterMaskFromProvider: false,
+      waterMaskTexture: ancestorTex,
+      waterMaskTranslationAndScale: { x: 0.5, y: 0.5, z: 0.5, w: 0.5 },
+    },
+  });
+  assert.equal(
+    water.canDiveAtSurfaceHeight(0),
+    true,
+    "upsampled NE child quadrant maps into ancestor water texel",
+  );
+  tiles[0].data.waterMaskTranslationAndScale = {
+    x: 0.0,
+    y: 0.0,
+    z: 0.5,
+    w: 0.5,
+  };
+  assert.equal(
+    water.canDiveAtSurfaceHeight(0),
+    false,
+    "upsampled SW child quadrant maps into ancestor dry texel",
+  );
+  globalThis[HOOKS].geoidGrid = undefined;
 }
 
 function zoomFixture(ns, { globeHeight, flag, depth = 0, y = 200 }) {
@@ -1046,6 +1235,10 @@ test("EM-03: the facade allows a dive only over a sea-level surface", async () =
   checkFacadeDiveBand(await waterBundle());
 });
 
+test("EM-03: the facade gates dives against rendered water masks, EGM2008 geoid, hysteresis, lake codes, and ancestor UVs", async () => {
+  checkFacadeDiveGeoidAndMaskGate(await waterBundle());
+});
+
 test("EM-03: wheel zoom dives over water and zooms as stock over a ridge", async () => {
   const ns = await loadHelpers({ label: "base" });
   checkZoomDive(ns, ns.handleZoom);
@@ -1123,6 +1316,38 @@ test("EM-10: lakeWaterMask and riverWaterMask add to an existing mask and create
   checkWaterLayersNeedAMask(await globeBundle());
 });
 
+test("the bundled real Globe's _getHeightTile returns one of its quadtree's own tiles, so the dive gate in this bundle reads a real tile", async () => {
+  const ns = await globeBundle();
+  const { default: Globe } = ns;
+  const globe = new Globe(ns.Ellipsoid.WGS84);
+  const meshed = (west, south, east, north, level) => ({
+    level,
+    rectangle: { west, south, east, north },
+    data: { renderedMesh: {} },
+  });
+  const levelZeroTiles = [
+    meshed(-Math.PI, -Math.PI / 2, 0, Math.PI / 2, 0),
+    meshed(0, -Math.PI / 2, Math.PI, Math.PI / 2, 0),
+  ];
+  const northWest = meshed(0, 0, Math.PI / 2, Math.PI / 2, 1);
+  levelZeroTiles[1]._northwestChild = northWest;
+  globe._surface = { _levelZeroTiles: levelZeroTiles };
+  const tile = globe._getHeightTile({
+    longitude: 0.5,
+    latitude: 0.25,
+    height: 0,
+  });
+  assert.ok(
+    [...levelZeroTiles, northWest].includes(tile),
+    `Globe#_getHeightTile returns one of the tree's own tile objects (got ${typeof tile})`,
+  );
+  assert.equal(
+    tile,
+    northWest,
+    "the deepest tile with a mesh that contains the point",
+  );
+});
+
 // ---------------------------------------------------------------------------
 // Inertness mutants. Each makes one fix unreachable (or restores the old code)
 // in memory and requires the matching check to fail.
@@ -1190,14 +1415,87 @@ test("mutant EM-02: the sea-level SSE override is restored with its typo fixed",
 
 test("mutant EM-03a: the facade band always allows the dive when the flag is set", async () => {
   const ns = await loadWater({
-    label: "EM-03a",
-    mutate: (s) =>
-      s.replace(
-        "Math.abs(globeHeight) <= SEA_LEVEL_SURFACE_TOLERANCE_METERS",
-        "(true || Math.abs(globeHeight) <= SEA_LEVEL_SURFACE_TOLERANCE_METERS)",
-      ),
+    overrides: [
+      {
+        basename: "GlobeWaterDiveGate",
+        label: "EM-03a",
+        mutate: (s) =>
+          s.replaceAll(
+            "Math.abs(globeHeight) <= SEA_LEVEL_SURFACE_TOLERANCE_METERS",
+            "(true || Math.abs(globeHeight) <= SEA_LEVEL_SURFACE_TOLERANCE_METERS)",
+          ),
+      },
+    ],
   });
   await mustTurnRed(checkFacadeDiveBand, ns);
+});
+
+test("mutant EM-03e: dry-land rendered mask texel rejection is bypassed", async () => {
+  const ns = await loadWater({
+    overrides: [
+      {
+        basename: "GlobeWaterDiveGate",
+        label: "EM-03e",
+        mutate: (s) =>
+          s.replace(
+            "if (defined(tileSample) && tileSample.evaluated && !tileSample.hasWater) {",
+            "if (false && defined(tileSample) && tileSample.evaluated && !tileSample.hasWater) {",
+          ),
+      },
+    ],
+  });
+  await mustTurnRed(checkFacadeDiveGeoidAndMaskGate, ns);
+});
+
+test("mutant EM-03f: dive exit hysteresis collapses to the entry band", async () => {
+  const ns = await loadWater({
+    overrides: [
+      {
+        basename: "GlobeWaterDiveGate",
+        label: "EM-03f",
+        mutate: (s) =>
+          s.replace(
+            "const band = isDiveInProgress(waterFacade, cameraCarto, localSeaLevel)\n      ? DIVE_SURFACE_EXIT_BAND_METERS\n      : DIVE_SURFACE_ENTER_BAND_METERS;",
+            "const band = DIVE_SURFACE_ENTER_BAND_METERS;",
+          ),
+      },
+    ],
+  });
+  await mustTurnRed(checkFacadeDiveGeoidAndMaskGate, ns);
+});
+
+test("mutant EM-03g: restoring globeHeight > 110 as an inland-lake stand-in admits cliff dives", async () => {
+  const ns = await loadWater({
+    overrides: [
+      {
+        basename: "GlobeWaterDiveGate",
+        label: "EM-03g",
+        mutate: (s) =>
+          s.replace(
+            "if (isHydroInland || isInlandOnlyProvider || isTerrainMaskInBand) {",
+            "if (isHydroInland || isInlandOnlyProvider || isTerrainMaskInBand || globeHeight > SEA_LEVEL_SURFACE_TOLERANCE_METERS) {",
+          ),
+      },
+    ],
+  });
+  await mustTurnRed(checkFacadeDiveGeoidAndMaskGate, ns);
+});
+
+test("mutant EM-03h: ignoring ancestor waterMaskTranslationAndScale mis-indexes upsampled child tiles", async () => {
+  const ns = await loadWater({
+    overrides: [
+      {
+        basename: "GlobeWaterDiveGate",
+        label: "EM-03h",
+        mutate: (s) =>
+          s.replace(
+            "const ts = surfaceTile.waterMaskTranslationAndScale;",
+            "const ts = undefined;",
+          ),
+      },
+    ],
+  });
+  await mustTurnRed(checkFacadeDiveGeoidAndMaskGate, ns);
 });
 
 test("mutant EM-03b: wheel zoom ignores the surface and dives wherever the flag is set", async () => {
@@ -1353,7 +1651,7 @@ test("mutant EM-08: one experimental tag is removed", async () => {
     .map((line, i, all) =>
       line.includes("@experimental") &&
       all
-        .slice(Math.max(0, i - 4), i)
+        .slice(Math.max(0, i - 16), i)
         .some((l) => l.includes("Registered vessel wake emitters"))
         ? ""
         : line,

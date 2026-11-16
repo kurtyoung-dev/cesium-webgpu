@@ -11,6 +11,7 @@ import Intersect from "../Core/Intersect.js";
 import CesiumMath from "../Core/Math.js";
 import OrthographicFrustum from "../Core/OrthographicFrustum.js";
 import Rectangle from "../Core/Rectangle.js";
+import VerticalDatum from "../Core/VerticalDatum.js";
 import VerticalExaggeration from "../Core/VerticalExaggeration.js";
 import Visibility from "../Core/Visibility.js";
 import RenderState from "../Renderer/RenderState.js";
@@ -1312,8 +1313,26 @@ class GlobeSurfaceTileProvider {
    * @param {FrameState} frameState The state information of the current rendering frame.
    */
   showTileThisFrame(tile, frameState) {
+    const surfaceTile = tile.data;
+    const wcp = this.waterClassificationProvider;
+    if (
+      defined(surfaceTile) &&
+      defined(wcp) &&
+      wcp.ready &&
+      (!surfaceTile._waterMaskProviderReady ||
+        surfaceTile._waterMaskProvider !== wcp ||
+        surfaceTile._waterMaskProviderEpoch !== (wcp.epoch ?? 0))
+    ) {
+      GlobeSurfaceTile._updateWaterMask(
+        tile,
+        frameState,
+        this._terrainProvider,
+        this._quadtree,
+      );
+    }
+
     let readyTextureCount = 0;
-    const tileImageryCollection = tile.data.imagery;
+    const tileImageryCollection = surfaceTile.imagery;
     for (let i = 0, len = tileImageryCollection.length; i < len; ++i) {
       const tileImagery = tileImageryCollection[i];
       if (
@@ -1332,7 +1351,6 @@ class GlobeSurfaceTileProvider {
 
     tileSet.push(tile);
 
-    const surfaceTile = tile.data;
     const renderedMesh = surfaceTile.renderedMesh;
     if (!defined(renderedMesh) || renderedMesh !== surfaceTile.mesh) {
       this._hasFillTilesThisFrame = true;
@@ -1741,6 +1759,7 @@ const canRenderTraversalStack = [];
  * @private
  */
 function resetGlobeWaterMirrors(tileProvider) {
+  tileProvider.oceanVerticalDatum = VerticalDatum.AUTO;
   tileProvider.oceanTideEnabled = true;
   tileProvider.oceanTideExaggeration = 1.0;
   tileProvider.oceanTideCallback = undefined;

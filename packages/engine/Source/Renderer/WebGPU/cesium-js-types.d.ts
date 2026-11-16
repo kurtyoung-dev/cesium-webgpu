@@ -492,6 +492,8 @@ interface CesiumFrameState {
   // Gates the WebGPU G-buffer producer; the `scene.deferredLighting` flag
   // forwarded by `Scene.updateFrameState`.
   useDeferredLighting?: boolean;
+  oceanFftActive?: boolean;
+  oceanFftCoreRadiusM?: number;
   invertClassificationColor: CesiumColor | undefined;
   highDynamicRange: boolean;
   sunDirectionWC: CesiumCartesian3;
@@ -1520,6 +1522,8 @@ interface CesiumGlobeTileProvider {
     time: CesiumJulianDate,
   ) => number;
   oceanMeanSeaLevelPressure?: number;
+  oceanVerticalDatum?: string;
+  terrainProvider?: unknown;
   /**
    * The eight `water*` fields below are mirrored raw from `Globe.water` each
    * frame by `Globe.render` (`GlobeWater`'s quality preset, ROV lamp, relief

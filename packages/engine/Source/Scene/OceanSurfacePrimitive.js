@@ -19,6 +19,12 @@ import {
   CELESTIAL_DEFAULT_SUN_INTENSITY,
   resolveCelestialWaterTail,
 } from "./CelestialWaterReflection.js";
+import {
+  attachOceanPrimitiveExtendedApi,
+  initOceanExtendedState,
+} from "./OceanSpectrumProperties.js";
+import { sampleOceanTideAtlasHeight } from "./OceanTideAtlasHelper.js";
+import { packOceanVesselWakes } from "./OceanVesselWakePacker.ts";
 
 /**
  * An opt-in GPU FFT spectral ocean surface. A camera-anchored ENU grid patch is
@@ -67,7 +73,9 @@ import {
  * @param {number} [options.patchLength=250] FFT tile length L (meters).
  * @param {number} [options.patchExtent=3000] Rendered patch half-... full extent (meters).
  * @param {number} [options.windSpeed=12] Wind speed U (m/s) — sea maturity.
- * @param {number} [options.windDirection=0] Wind direction (radians, 0 = +east).
+ * @param {number} [options.windDirection=0] Wind direction (radians, 0 = +east
+ *   of the patch frame, which starts on true east and turns from it by the
+ *   meridian convergence at each anchor rebase).
  * @param {number} [options.detailScale=2] Gain on the small-scale detail bands.
  * @param {number} [options.foamStrength=1] Gain on the Jacobian foam.
  * @param {number} [options.bathymetryDepthMeters] Seabed depth at the patch, if
@@ -87,8 +95,9 @@ import {
  *   1.0 is true scale; above 1 is explicitly stylised.
  * @param {Function} [options.tideCallback] `(positionWC, time) => metres`,
  *   replacing the built-in {@link TideModel}.
- * @param {Globe} [options.globe] Owning globe, read only for its
- *   `terrainProvider` when the datum is `AUTO`.
+ * @param {Globe} [options.globe] Owning globe, read for its
+ *   `terrainProvider` when the datum is `AUTO` and, once the globe's water
+ *   facade exists, for its vessel wake emitters.
  * @param {boolean} [options.celestialReflection=false] Whether the water
  *   reflects the sky's light sources through a microfacet lobe instead of
  *   the historical Blinn-Phong highlight. Off writes a zeroed uniform tail
@@ -104,6 +113,14 @@ import {
  *   ramp. An appearance dial, not a photometric ratio.
  * @param {string} [options.ifftKernel="stockham"] The inverse-FFT kernel,
  *   `"stockham"` or `"pingpong"`. WebGPU only.
+ * @param {string} [options.spectrumModel="jonswap"] WebGPU only; experimental. Wave spectrum formulation (`"jonswap"` or `"phillips"`).
+ * @param {number[]} [options.cascadeLengths=[250,42,7]] WebGPU only; experimental. Three-cascade tile lengths in metres.
+ * @param {number} [options.foamDecayTau=2.75] WebGPU only; experimental. Temporal whitecap decay constant in seconds.
+ * @param {number} [options.jonswapGamma=3.3] WebGPU only; experimental. JONSWAP peak enhancement factor.
+ * @param {number} [options.jonswapFetchMeters=120000] WebGPU only; experimental. Wind fetch length in metres.
+ * @param {number} [options.directionalSpreadExponent=8.0] WebGPU only; experimental. Mitsuyasu directional spreading exponent.
+ * @param {object|ArrayBuffer} [options.tideAtlas] WebGPU only; experimental. Pre-loaded `TCG1` harmonic tide atlas or buffer.
+ * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
  */
 function OceanSurfacePrimitive(options) {
   options = options ?? Frozen.EMPTY_OBJECT;
@@ -118,6 +135,7 @@ function OceanSurfacePrimitive(options) {
   this._enabled = true;
   this._resolutionN = 256;
   this._patchLength = options.patchLength ?? 250.0;
+  initOceanExtendedState(this, options);
   this._patchExtent = options.patchExtent ?? 3000.0;
   this._gravity = 9.81;
   const windDir = options.windDirection ?? 0.0;
@@ -150,6 +168,14 @@ function OceanSurfacePrimitive(options) {
   this._up = new Cartesian3();
   this._uvOffsetX = 0.0;
   this._uvOffsetY = 0.0;
+  this._phaseOffsetX = 0.0;
+  this._phaseOffsetY = 0.0;
+  // The 42 m and 7 m cascades carry their own wrapped phase, in units of their
+  // own tile length, as [cascade 1 east, cascade 1 north, cascade 2 east,
+  // cascade 2 north]. A rebase drops whole tiles of each cascade separately,
+  // which a single cascade-0 phase cannot do for lengths that do not divide it.
+  this._cascadePhaseOffsets = new Float64Array(4);
+  this._cascadeUvOffsets = new Float64Array(4);
   this._sunDirection = new Cartesian3(0.0, 0.0, 1.0);
   this._invRadius = 1.0 / 6371000.0;
   this._celestialReflection = options.celestialReflection === true;
@@ -179,7 +205,7 @@ function OceanSurfacePrimitive(options) {
   this._tideEnabled = options.tideEnabled ?? true;
   this._tideExaggeration = options.tideExaggeration ?? 1.0;
   this._tideCallback = options.tideCallback;
-  /** Owning globe; read only for `terrainProvider` under `AUTO`. */
+  /** Owning globe; read for `terrainProvider` under `AUTO` and, once its water facade exists, its vessel wakes. */
   this._globe = options.globe;
   this._geoidRequested = false;
   // Published per-frame diagnostics — the acceptance probe reads these, and
@@ -199,6 +225,7 @@ function OceanSurfacePrimitive(options) {
   // capture that has to reproduce one surface across two pages does exactly
   // that — and clearing it re-adopts on the next frame.
   this._simulationEpoch = cloneSimulationEpoch(options.simulationEpoch);
+  this._epochPinned = defined(this._simulationEpoch);
 }
 
 /**
@@ -319,6 +346,8 @@ const scratchSubpoint = new Cartesian3();
 const scratchEnu = new Matrix4();
 const scratchDelta = new Cartesian3();
 const scratchTmp = new Cartesian3();
+const scratchEast = new Cartesian3();
+const scratchPreviousEast = new Cartesian3();
 const scratchCarto = new Cartographic();
 
 /**
@@ -370,9 +399,21 @@ function computeSeaLevelOffset(primitive, anchor, frameState, ellipsoid) {
   let tide = 0.0;
   if (primitive._tideEnabled === true) {
     const callback = primitive._tideCallback;
-    tide = defined(callback)
-      ? callback(anchor, frameState.time)
-      : TideModel.equilibriumHeight(frameState.time, anchor);
+    if (defined(callback)) {
+      tide = callback(anchor, frameState.time);
+    } else {
+      const atlasTide = sampleOceanTideAtlasHeight(
+        primitive,
+        anchor,
+        frameState.time,
+        ellipsoid,
+        frameState,
+      );
+      tide =
+        typeof atlasTide === "number" && Number.isFinite(atlasTide)
+          ? atlasTide
+          : TideModel.equilibriumHeight(frameState.time, anchor);
+    }
     if (!Number.isFinite(tide)) {
       tide = 0.0;
     }
@@ -403,12 +444,118 @@ function computeSeaLevelOffset(primitive, anchor, frameState, ellipsoid) {
   return height;
 }
 
+function wrapUnitPhase(value) {
+  const r = value % 1.0;
+  return r < 0.0 ? r + 1.0 : r;
+}
+
+// Tile length in metres of cascade 1 or 2, the length the cascade is
+// synthesised and sampled at, or undefined when the primitive carries no
+// usable length for it (the constructor and the setter always store three
+// positive lengths); such a cascade keeps a zero offset.
+function cascadeLengthOf(primitive, cascade) {
+  const length = primitive._cascadeLengths?.[cascade];
+  return typeof length === "number" && length > 0.0 ? length : undefined;
+}
+
+function resetCascadePhases(primitive) {
+  primitive._cascadePhaseOffsets.fill(0.0);
+  primitive._cascadeUvOffsets.fill(0.0);
+}
+
+// Folds the offset of the outgoing anchor into each detail cascade's phase,
+// modulo one of that cascade's own tiles.
+function carryCascadePhases(primitive, offE, offN) {
+  const phase = primitive._cascadePhaseOffsets;
+  for (let cascade = 1; cascade <= 2; cascade++) {
+    const length = cascadeLengthOf(primitive, cascade);
+    if (length === undefined) {
+      continue;
+    }
+    const i = 2 * (cascade - 1);
+    phase[i] = wrapUnitPhase(phase[i] + offE / length);
+    phase[i + 1] = wrapUnitPhase(phase[i + 1] + offN / length);
+  }
+}
+
+// The sampled offset of cascades 1 and 2. The textures repeat, so only the
+// offset modulo one tile matters; wrapping it keeps the f32 uniform exact to
+// about 1e-7 of a tile however far the camera is from the anchor.
+function resolveCascadeUvOffsets(primitive, offE, offN) {
+  const phase = primitive._cascadePhaseOffsets;
+  const uv = primitive._cascadeUvOffsets;
+  for (let cascade = 1; cascade <= 2; cascade++) {
+    const length = cascadeLengthOf(primitive, cascade);
+    if (length === undefined) {
+      continue;
+    }
+    const i = 2 * (cascade - 1);
+    uv[i] = wrapUnitPhase(phase[i] + offE / length);
+    uv[i + 1] = wrapUnitPhase(phase[i + 1] + offN / length);
+  }
+}
+
+function establishAnchorBasis(primitive, subpoint, ellipsoid) {
+  primitive._a0 = Cartesian3.clone(subpoint, primitive._a0 ?? new Cartesian3());
+  Transforms.eastNorthUpToFixedFrame(primitive._a0, ellipsoid, scratchEnu);
+  Matrix4.getColumn(scratchEnu, 0, primitive._a0East);
+  Matrix4.getColumn(scratchEnu, 1, primitive._a0North);
+  Matrix4.getColumn(scratchEnu, 2, primitive._a0Up);
+  Cartesian3.normalize(primitive._a0East, primitive._a0East);
+  Cartesian3.normalize(primitive._a0North, primitive._a0North);
+  Cartesian3.normalize(primitive._a0Up, primitive._a0Up);
+}
+
+// Carries the outgoing anchor's east axis `previousEast` into the frame just
+// established at the new anchor by parallel transport: the new east is the old
+// east projected into the new tangent plane and normalised, and north =
+// up x east; the up axis stays the true up of the new anchor. The true
+// east-north-up frame there is turned about the vertical by the meridian
+// convergence (dLon * sin(lat)), which would move every cascade at a sea point
+// by its distance from the camera's ground point times that angle; the
+// transported frame keeps every cascade in place at any latitude and stays
+// continuous over a pole. The patch frame, and with it the spectrum's wind
+// heading, then drifts from true east by that angle per rebase. The true frame
+// is kept when the old east is (nearly) normal to the new tangent plane.
+function transportAnchorEast(primitive, previousEast) {
+  const up = primitive._a0Up;
+  const east = Cartesian3.multiplyByScalar(
+    up,
+    Cartesian3.dot(previousEast, up),
+    scratchEast,
+  );
+  Cartesian3.subtract(previousEast, east, east);
+  const length = Cartesian3.magnitude(east);
+  if (!(length > 1.0e-6)) {
+    return;
+  }
+  Cartesian3.divideByScalar(east, length, primitive._a0East);
+  Cartesian3.cross(up, primitive._a0East, primitive._a0North);
+  Cartesian3.normalize(primitive._a0North, primitive._a0North);
+}
+
+/**
+ * Resets the ENU reference anchor and accumulated spectral UV phase.
+ *
+ * @private
+ */
+OceanSurfacePrimitive.prototype.resetAnchor = function () {
+  this._a0 = undefined;
+  this._phaseOffsetX = 0.0;
+  this._phaseOffsetY = 0.0;
+  this._uvOffsetX = 0.0;
+  this._uvOffsetY = 0.0;
+  resetCascadePhases(this);
+};
+
 /**
  * Called each frame by the scene's primitive collection. Computes the RTE
  * anchor + ENU frame + world-anchored UV offset, then dispatches to the WebGPU
  * feature renderer.
  */
 OceanSurfacePrimitive.prototype.update = function (frameState) {
+  frameState.oceanFftActive = false;
+  frameState.oceanFftCoreRadiusM = 0.0;
   if (!this.show) {
     return;
   }
@@ -428,47 +575,54 @@ OceanSurfacePrimitive.prototype.update = function (frameState) {
 
   // Establish (or reset) the fixed anchor reference A0 + its ENU basis.
   const patchExtent = this._patchExtent;
+  const L = this._patchLength;
   if (!defined(this._a0)) {
-    this._a0 = Cartesian3.clone(subpoint, new Cartesian3());
-    Transforms.eastNorthUpToFixedFrame(this._a0, ellipsoid, scratchEnu);
-    Matrix4.getColumn(scratchEnu, 0, this._a0East);
-    Matrix4.getColumn(scratchEnu, 1, this._a0North);
-    Matrix4.getColumn(scratchEnu, 2, this._a0Up);
-    Cartesian3.normalize(this._a0East, this._a0East);
-    Cartesian3.normalize(this._a0North, this._a0North);
-    Cartesian3.normalize(this._a0Up, this._a0Up);
+    establishAnchorBasis(this, subpoint, ellipsoid);
+    this._phaseOffsetX = 0.0;
+    this._phaseOffsetY = 0.0;
+    this._cascadePhaseOffsets.fill(0.0);
   }
 
   // Offset of the current subpoint from A0, projected onto A0's ENU plane.
   Cartesian3.subtract(subpoint, this._a0, scratchDelta);
-  const offE = Cartesian3.dot(scratchDelta, this._a0East);
-  const offN = Cartesian3.dot(scratchDelta, this._a0North);
-  // If the camera has flown far past the patch, rebase A0.
+  let offE = Cartesian3.dot(scratchDelta, this._a0East);
+  let offN = Cartesian3.dot(scratchDelta, this._a0North);
+  // Synchronously rebase A0 when the camera crosses 4 * patchExtent, wrapping
+  // the accumulated phase of every cascade modulo one of its own tiles so f32
+  // UV coordinates stay bounded over arbitrarily long flights without skipping
+  // a rendered frame. The frame is carried to the new anchor by parallel
+  // transport, so no cascade shifts at a fixed sea point at any latitude.
   if (
     Math.abs(offE) > patchExtent * 4.0 ||
     Math.abs(offN) > patchExtent * 4.0
   ) {
-    this._a0 = undefined;
-    return; // rebase next frame with the fresh reference.
+    let carried = false;
+    if (Math.abs(offE) <= L * 256.0 && Math.abs(offN) <= L * 256.0) {
+      this._phaseOffsetX = wrapUnitPhase(this._phaseOffsetX + offE / L);
+      this._phaseOffsetY = wrapUnitPhase(this._phaseOffsetY + offN / L);
+      carryCascadePhases(this, offE, offN);
+      carried = true;
+    } else {
+      // A jump beyond the carry keeps no phase, so it also keeps the true
+      // east-north-up frame of the new ground point, re-aligning the
+      // spectrum's wind heading with true east.
+      this._phaseOffsetX = 0.0;
+      this._phaseOffsetY = 0.0;
+      this._cascadePhaseOffsets.fill(0.0);
+    }
+    const previousEast = Cartesian3.clone(this._a0East, scratchPreviousEast);
+    establishAnchorBasis(this, subpoint, ellipsoid);
+    offE = 0.0;
+    offN = 0.0;
+    if (carried) {
+      transportAnchorEast(this, previousEast);
+    }
   }
 
-  const L = this._patchLength;
-  const snapE = Math.round(offE / L) * L;
-  const snapN = Math.round(offN / L) * L;
-  // anchor = A0 + east*snapE + north*snapN (snapped to the wave lattice).
-  Cartesian3.multiplyByScalar(this._a0East, snapE, scratchTmp);
-  Cartesian3.add(this._a0, scratchTmp, this._anchor);
-  Cartesian3.multiplyByScalar(this._a0North, snapN, scratchTmp);
-  Cartesian3.add(this._anchor, scratchTmp, this._anchor);
-  // Integer UV offset keeps waves world-locked (no swimming on rebase).
-  this._uvOffsetX = snapE / L;
-  this._uvOffsetY = snapN / L;
-  // Project the snapped lattice point back onto the ellipsoid. A0 + east + north
-  // lies on the tangent plane at A0, up to d^2 / 2R (about 9.5 m at the 11 km
-  // rebase distance) above the surface, while the vertex curvature drop assumes
-  // the anchor is on the sphere. The up axis stays A0's normal: the tilt that
-  // leaves is at most 1.9 mrad at that distance.
-  ellipsoid.scaleToGeodeticSurface(this._anchor, this._anchor);
+  Cartesian3.clone(subpoint, this._anchor);
+  this._uvOffsetX = this._phaseOffsetX + offE / L;
+  this._uvOffsetY = this._phaseOffsetY + offN / L;
+  resolveCascadeUvOffsets(this, offE, offN);
 
   // Sea-level datum + tide. Applied along `_a0Up` — the patch's own vertical
   // axis — so the whole cap translates rather than tilting. Evaluated at the
@@ -536,9 +690,41 @@ OceanSurfacePrimitive.prototype.update = function (frameState) {
     return;
   }
 
+  // The non-creating field: a standalone primitive must not build the water
+  // facade of a globe that never opted in to water.
+  const globeWater = defined(this._globe) ? this._globe._water : undefined;
+  const wakePhaseSeconds = resolveOceanSimulationSeconds(this, frameState);
+  const wakeCount = packOceanVesselWakes(
+    {
+      globeWater: globeWater,
+      anchor: this._anchor,
+      east: this._east,
+      north: this._north,
+      up: this._up,
+      seaLevelOffsetM: seaLevelOffset,
+      cameraWC: cameraPos,
+      ellipsoid: ellipsoid,
+      simulationSeconds: wakePhaseSeconds,
+    },
+    this._vesselWakeData,
+  );
+  this._vesselWakeCount = typeof wakeCount === "number" ? wakeCount : 0;
+  this._vesselWakeIntensity =
+    this._vesselWakeCount > 0 && defined(globeWater)
+      ? globeWater.vesselWakeIntensity
+      : 0.0;
+
+  const hasCommandList = Array.isArray(frameState.commandList);
+  const prevCommandCount = hasCommandList ? frameState.commandList.length : 0;
   const fr = context.getFeatureRenderer(FeatureRendererKey.FFT_OCEAN);
   if (defined(fr)) {
     fr.update(this, frameState);
+    frameState.oceanFftActive = hasCommandList
+      ? frameState.commandList.length > prevCommandCount
+      : true;
+    frameState.oceanFftCoreRadiusM = frameState.oceanFftActive
+      ? patchExtent * 0.7
+      : 0.0;
   }
 };
 
@@ -655,7 +841,9 @@ Object.defineProperties(OceanSurfacePrimitive.prototype, {
 
   /**
    * Wind direction in radians (0 = +east, counter-clockwise), the direction the
-   * wave spectrum is aligned to. Setting it regenerates the spectrum.
+   * wave spectrum is aligned to, in the patch frame: its east is true east when
+   * the anchor is established and turns from it by the meridian convergence at
+   * each anchor rebase. Setting it regenerates the spectrum.
    * @memberof OceanSurfacePrimitive.prototype
    * @type {number}
    * @default 0
@@ -749,6 +937,8 @@ Object.defineProperties(OceanSurfacePrimitive.prototype, {
     },
   },
 });
+
+attachOceanPrimitiveExtendedApi(OceanSurfacePrimitive);
 
 // Named side exports so node specs can execute three laws without standing up
 // a WebGPU context: the composition ORDER of the sea-level offset (geoid ->

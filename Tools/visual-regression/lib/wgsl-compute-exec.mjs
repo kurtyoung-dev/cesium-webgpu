@@ -33,7 +33,8 @@
 // FAIL CLOSED. Anything outside the subset throws at compile time: no
 // pointers, matrices, atomics, storage buffers, samplers, switch, while, loop,
 // compound assignment or component assignment. Supported texture formats are
-// rgba32float and rg32float.
+// rgba32float, rg32float and rgba16float; an rgba16float store keeps the f32
+// value (no half-precision rounding).
 //
 // API.
 //   const module = compileComputeModule(wgslSource);
@@ -99,38 +100,44 @@ const HELPERS = {
     }
     return out;
   },
-  texel(tex, coord) {
+  texel(tex, coord, layer = 0) {
     const [x, y] = coord;
+    const layers = tex.depthOrArrayLayers ?? 1;
     if (!(x >= 0 && x < tex.width && y >= 0 && y < tex.height)) {
       throw new RangeError(
         `wgsl-compute-exec: texel (${x}, ${y}) outside ${tex.label ?? "texture"} ${tex.width}x${tex.height}`,
       );
     }
-    return (y * tex.width + x) * 4;
+    if (!(layer >= 0 && layer < layers)) {
+      throw new RangeError(
+        `wgsl-compute-exec: layer ${layer} outside ${tex.label ?? "texture"} [0, ${layers})`,
+      );
+    }
+    return ((layer * tex.height + y) * tex.width + x) * 4;
   },
-  tload(tex, coord, level) {
+  tload(tex, coord, layer, level) {
     if (level !== 0) {
       throw new Error("wgsl-compute-exec: only mip level 0");
     }
-    const i = HELPERS.texel(tex, coord);
+    const i = HELPERS.texel(tex, coord, layer);
     const d = tex.data;
     return tex.format === "rg32float"
       ? [d[i], d[i + 1], 0, 1]
       : [d[i], d[i + 1], d[i + 2], d[i + 3]];
   },
-  tstore(tex, coord, value) {
-    const i = HELPERS.texel(tex, coord);
+  tstore(tex, coord, layer, value) {
+    const i = HELPERS.texel(tex, coord, layer);
     const d = tex.data;
     d[i] = value[0];
     d[i + 1] = value[1];
-    if (tex.format === "rgba32float") {
+    if (tex.format === "rgba32float" || tex.format === "rgba16float") {
       d[i + 2] = value[2];
       d[i + 3] = value[3];
     }
   },
 };
 
-const FORMATS = new Set(["rgba32float", "rg32float"]);
+const FORMATS = new Set(["rgba32float", "rg32float", "rgba16float"]);
 
 function decodeUniform(struct, bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -192,8 +199,9 @@ export function compileComputeModule(source) {
           `wgsl-compute-exec: ${resource.name} declared ${resource.format}, bound ${value.format}`,
         );
       }
+      const layers = value.depthOrArrayLayers ?? 1;
       if (value.data === null || value.data === undefined) {
-        value.data = new Float32Array(value.width * value.height * 4);
+        value.data = new Float32Array(value.width * value.height * layers * 4);
       }
       R[resource.name] = value;
     }

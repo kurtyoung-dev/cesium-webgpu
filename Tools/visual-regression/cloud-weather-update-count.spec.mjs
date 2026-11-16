@@ -109,6 +109,8 @@ const STUBBED = new Map(
     CelestialWaterReflection:
       "a water reflection input, unrelated to the cloud tick",
     GlobeOceanWaveClock: "the ocean wave clock, unrelated to the cloud tick",
+    findGlobeHeightTile:
+      "the quadtree walk Globe.getHeight and the dive gate read the height's tile with; no weather or cloud tick reads it",
     QuadtreePrimitive:
       "terrain quadtree traversal, driven by the stubbed tile provider",
     ShadowMode: "a constant table the globe's draw path reads",

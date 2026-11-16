@@ -66,6 +66,10 @@ export interface GlobePipelineEntry {
 //   180 - 191  globe translucency (front + back alphaByDistance + control)
 //   192 - 195  hdrControl (vec4)
 //   196 - 231  cloud-shadow cascades (2 × mat4 + params vec4)
+//   232 - 243  celestial water reflection (3 × vec4)
+//   244 - 263  eye cartographic frame + rovSpotlightGain + emergenceWetness
+//   264 - 267  waterCameraControl (vec4)
+//   268 - 271  waterWaveGroupControl (vec4)
 //
 // center3D is a high/low f32 pair (emulated f64) so the SCENE3D vertex shader
 // can combine it with the tile-local vertex position and the encoded camera
@@ -169,14 +173,16 @@ export interface GlobePipelineEntry {
 //
 // czm_gammaCorrect HDR gate:
 //   hdrControl (vec4, offsets 192-195) — x = 1.0 when the HDR canvas-output
-//     path is active; y = czm_gamma (uniformState.gamma, default 2.2); z/w
-//     reserved.
+//     path is active; y = czm_gamma (uniformState.gamma, default 2.2);
+//     z = water detail bias; w = 0.0 (reserved).
 // The gate is 0 unless HDR canvas output is engaged, so `czm_gammaCorrect`
 // stays an identity no-op and the default SDR render is byte-identical.
 //
 // Cloud-shadow cascades: cloudShadowVP1 (mat4, offsets 196-211) +
 // cloudShadowVP2 (mat4, offsets 212-227) + cloudShadowCascadeParams (vec4,
-// offsets 228-231). These carry the two far cascade forward-VP matrices;
+// offsets 228-231: x = cascade atlas tile count (3.0 when the cascade atlas
+// rendered, else 0.0), y = 1.0 when the sun-view matrices are eye-relative,
+// z/w reserved). These carry the two far cascade forward-VP matrices;
 // cascade 0 reuses the cloudShadowVP field above and the cascade count travels
 // in cloudShadowControl.w. All-zero unless the opt-in `cloudShadowCascades`
 // tier rendered the cascade atlas this frame, so the single-map path
@@ -207,15 +213,36 @@ export interface GlobePipelineEntry {
 //   eyeEllipsoidCurvature (vec2, offsets 260-261) — (prime-vertical,
 //     meridional) curvature of the ellipsoid below the eye: the reciprocals
 //     of the two radii `czm_eyeToCartographicDelta` divides by.
-//   _padEyeCurvature (vec2, offsets 262-263) — the struct's 16-byte round-up.
+//   rovSpotlightGain (f32, offset 262) — ROV headlamp spotlight gain when
+//     `waterSubmersibleLightEnabled` is true (`>= 0.05`), 0.0 otherwise.
+//   emergenceWetness (f32, offset 263) — camera emergence lens-wetness decay
+//     factor in [0, 1], independent of `rovSpotlightGain`.
 // Appended at the tail, so every offset above — `previousViewProjection` at
 // 100-115 included — is unmoved. Written every frame from the live
-// `UniformState`; see `writeEyeCartographicTail`.
-export const CAMERA_UNIFORM_FLOATS = 264;
+// `UniformState`; see `writeEyeCartographicTail` and `writeWaterCameraTail`.
+//
+// Water camera tail (`WATER_CAMERA_TAIL_FLOATS = 8`, offsets 264-271):
+//   waterCameraControl (vec4, offsets 264-267) — x = nearSurfaceTransparency
+//     in [0, 1], y = diveDepthMeters (>= 0), z = fftOceanCoreRadiusMeters
+//     (active 3D FFT ocean lid-discard radius in metres, 0 when inactive),
+//     w = geoidUndulationMeters (EGM2008 geoid height N above the ellipsoid
+//     at the camera when enhanced ocean resolves to `VerticalDatum.GEOID`,
+//     0 otherwise).
+//   waterWaveGroupControl (vec4, offsets 268-271) — xy = per-tile f64-folded
+//     `fractionalPart(originUV * 33396.0)` coarse wave-group phase (`~1.2 km`
+//     equatorial period), zw = per-tile f64-folded
+//     `fractionalPart(originUV * 1000.0)` seabed-lattice phase (`~40 km` east
+//     by `~20 km` north at the equator); all four are 0 off the enhanced ocean.
+export const CAMERA_UNIFORM_FLOATS = 272;
+export const WATER_CAMERA_TAIL_FLOATS = 8;
 // `CameraUniforms.oceanWaveSeconds`: GlobeFS.glsl's `u_oceanWaveSeconds`,
 // unwrapped. The tile clock (`TIME_OFFSET`) wraps every 1777.8 s at a period the
 // classic czm_getWaterNoise taps are not commensurate with.
 export const OCEAN_WAVE_SECONDS_OFFSET = 247;
+export const ROV_SPOTLIGHT_GAIN_OFFSET = 262;
+export const EMERGENCE_WETNESS_OFFSET = 263;
+export const WATER_CAMERA_CONTROL_OFFSET = 264;
+export const WATER_WAVE_GROUP_CONTROL_OFFSET = 268;
 export const CAMERA_UNIFORM_BYTES = CAMERA_UNIFORM_FLOATS * 4;
 
 // TileUniforms layout.

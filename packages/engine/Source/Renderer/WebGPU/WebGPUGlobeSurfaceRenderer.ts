@@ -18,10 +18,13 @@ import {
 } from "./WebGPUGlobeSurfaceLayouts.js";
 import {
   getOrCreateImageryTexture as getOrCreateImageryTextureHelper,
-  getOrCreateWaterMaskTexture as getOrCreateWaterMaskTextureHelper,
   uploadImageSource as uploadImageSourceHelper,
   type ImageryRealizationContext,
 } from "./WebGPUGlobeSurfaceTextures.js";
+import {
+  clearWaterMaskTextureCache as clearWaterMaskTextureCacheHelper,
+  getOrCreateWaterMaskTexture as getOrCreateWaterMaskTextureHelper,
+} from "./WebGPUGlobeSurfaceWaterMasks.js";
 import {
   VECTOR_TILE_PLACEHOLDER_BYTES,
   resolveVectorTileBuffer,
@@ -63,6 +66,7 @@ import {
   removeImageryTexture as removeImageryTextureHelper,
 } from "./WebGPUGlobeSurfaceTileBuffers.js";
 import { createCameraUniformBuffer as createCameraUniformBufferHelper } from "./WebGPUGlobeSurfaceCameraUB.js";
+import { shouldRetainSubmergedOceanSkirts } from "./WebGPUGlobeSurfaceWaterUB.js";
 import { WebGPUGlobeEclipseUniforms } from "./WebGPUGlobeEclipseUniforms.js";
 import { createTileUniformBuffer as createTileUniformBufferHelper } from "./WebGPUGlobeSurfaceTileUB.js";
 import { WebGPUGlobeBindGroupCache } from "./WebGPUGlobeBindGroupCache.js";
@@ -91,6 +95,8 @@ import {
 import {
   GlobeOceanTierTransition,
   GlobeUnderwaterWarmPlan,
+  markGlobePipelineLidsSea,
+  noteGlobeDepthPipeline,
   resolveUnderwaterTier,
   stashResolvedPipelinesAsFallback,
 } from "./WebGPUGlobeSurfaceOceanTiers.js";
@@ -252,13 +258,13 @@ export class WebGPUGlobeSurfaceRenderer {
   // before creating derived modules.
   // Public underscore: shared with the shader factory.
   public _shaderCode: string = "";
-  // Debug fragment augmented modules, keyed by active-defines bitmask. A
-  // `null` value means the device rejected the augmented source for that
-  // define-set during the one-shot validation probe — subsequent lookups
-  // return null and the caller falls back to the production fragment.
+  // Debug fragment augmented modules, keyed by `(defines, definesHi,
+  // definesExt)`. A `null` value means the device rejected the augmented source
+  // for that define-set during the one-shot validation probe — subsequent
+  // lookups return null and the caller falls back to the production fragment.
   // Public underscore: shared with the shader factory.
   public _debugFragmentShaderModules = new Map<
-    number,
+    string,
     GPUShaderModule | null
   >();
   // Public underscore: shared with the pipeline helpers.
@@ -826,10 +832,12 @@ export class WebGPUGlobeSurfaceRenderer {
    * provider each frame, to the renderer. On a flip, the enhanced ocean styling
    * branch of `computeEnhancedOcean` swaps in or out through the
    * `ShaderDefineHi.ENHANCED_OCEAN` hi-word define. The shader-module cache
-   * keys by `definesHi` and serves the correct module on its own, but the
-   * renderer-local pipeline caches key without the hi word — only the central
-   * cache keys on the descriptor name, which carries an `enhOcean` label — and
-   * the clip-distances module map keys by the lo defines only. A flip must
+   * keys by `definesHi` and serves the correct module on its own, while the
+   * renderer-local pipeline caches deliberately key without the hi word so
+   * `stashResolvedPipelinesAsFallback` preserves same-key fallbacks across
+   * tier flips (the central pipeline cache separates tiers via shader-module
+   * identity and the descriptor's `enhOcean` / `enhOceanUw` / `wpp` marker),
+   * and the clip-distances module map keys by the lo defines only. A flip must
    * therefore wipe those to force a keyed-miss rebuild that re-resolves the
    * module and pipeline without a reload. Idempotent: returns immediately when
    * the state is unchanged, which is the common per-frame case, so the wipe
@@ -862,8 +870,10 @@ export class WebGPUGlobeSurfaceRenderer {
     this._debugFragmentPipelineCache.clear();
     this._capturePipelineCache.clear();
     this._materialPipelineCache.clear();
-    // The clip-distances module map keys by the lo defines only; wipe it so the
-    // next lookup rebuilds its base against the new `definesHi`.
+    // The clip-distances module map keys by the lo defines only; wipe it (along
+    // with the debug-fragment module map) so the next lookup rebuilds against
+    // the new ocean define words.
+    this._debugFragmentShaderModules.clear();
     this._clipDistancesShaderModules.clear();
   }
 
@@ -894,6 +904,7 @@ export class WebGPUGlobeSurfaceRenderer {
     this._debugFragmentPipelineCache.clear();
     this._capturePipelineCache.clear();
     this._materialPipelineCache.clear();
+    this._debugFragmentShaderModules.clear();
     this._clipDistancesShaderModules.clear();
   }
 
@@ -920,6 +931,7 @@ export class WebGPUGlobeSurfaceRenderer {
     this._debugFragmentPipelineCache.clear();
     this._capturePipelineCache.clear();
     this._materialPipelineCache.clear();
+    this._debugFragmentShaderModules.clear();
     this._clipDistancesShaderModules.clear();
   }
 
@@ -973,6 +985,7 @@ export class WebGPUGlobeSurfaceRenderer {
   }
 
   public _noteEnhancedOceanPipelineResolved(entry: GlobePipelineEntry): void {
+    markGlobePipelineLidsSea(entry);
     this._oceanTier.noteResolved(entry);
   }
 
@@ -1763,6 +1776,21 @@ export class WebGPUGlobeSurfaceRenderer {
         deferredPasses++;
         continue;
       }
+      // Under the enhanced ocean the globe's sea stays out of the depth only
+      // when every pipeline that writes the depth carries the sea lid; a
+      // previous-tier fallback drawn while the enhanced pipeline compiles, a
+      // terrain debug view's fragment stage, and the `debugShowGlobeWireframe`
+      // overlay's line list, on which the lid cannot remove a skirt, do not.
+      // The first pass is recorded whatever it writes: a translucent globe's
+      // blend colour pass writes no depth, but a lid-less one styles its water
+      // texels as the sea in the scene colour the refraction samples over a
+      // seabed. A
+      // translucent globe's depth-only pre-pass is recorded below; imagery
+      // overdraw passes are not recorded. The frame loop reads this record
+      // before it chooses the depth the FFT ocean's refraction column ends on.
+      if (!isSubsequentPass && this._enhancedOceanEnabled) {
+        noteGlobeDepthPipeline(frameState, pipeline);
+      }
 
       // Material pipeline override. When `globe.material` is set — mirrored
       // onto `tileProvider.material` by `Globe.update` — build and cache a
@@ -1927,10 +1955,19 @@ export class WebGPUGlobeSurfaceRenderer {
       // underground views that WebGL never renders. Wireframe keeps its own
       // dedicated line-list index buffer, with no skirt split, matching its
       // debug-only intent.
+      // Under enhanced ocean, diving below sea level sets `cameraUnderground`
+      // even while the camera is in the water column above the seabed; keep
+      // skirts there so LOD boundaries do not crack underwater.
+      const retainSubmergedSkirts = shouldRetainSubmergedOceanSkirts(
+        this,
+        tileProvider,
+        uniformState,
+        frameState,
+      );
       const showSkirts =
         (tileProvider as unknown as { showSkirts?: boolean }).showSkirts !==
           false &&
-        !cameraUnderground &&
+        (!cameraUnderground || retainSubmergedSkirts) &&
         !globeTranslucent;
       if (!showSkirts && (!debugWireframe || isSubsequentPass)) {
         const noSkirtCount = mesh.indexCountWithoutSkirts;
@@ -2000,6 +2037,10 @@ export class WebGPUGlobeSurfaceRenderer {
           gpuResources.hasGeodeticSurfaceNormals,
         );
         if (depthOnlyPipeline) {
+          // This pre-pass writes the translucent globe's depth.
+          if (this._enhancedOceanEnabled) {
+            noteGlobeDepthPipeline(frameState, depthOnlyPipeline);
+          }
           // Reuse the regular tile bind groups — same pipeline layout,
           // same vertex transforms, same UBs. The fragment stage is
           // colorWriteMask: 0 so no fragment writes leak into the
@@ -2102,6 +2143,10 @@ export class WebGPUGlobeSurfaceRenderer {
           gpuResources.hasGeodeticSurfaceNormals,
         );
         if (depthOnlyFrontPipeline) {
+          // This pre-pass writes the translucent globe's depth.
+          if (this._enhancedOceanEnabled) {
+            noteGlobeDepthPipeline(frameState, depthOnlyFrontPipeline);
+          }
           // Reuse the regular tile bind groups — same pipeline layout,
           // same vertex transforms, same UBs. colorWriteMask: 0 → only
           // depth is written.
@@ -2681,6 +2726,11 @@ export class WebGPUGlobeSurfaceRenderer {
         ).webgpuPipelineCache ?? null;
     }
 
+    // The ocean tick `createTileCommands` and the capture path run: a flip of
+    // `enableEnhancedOcean` wipes the overlay's pipelines, and the overlay
+    // draws the new tier's pipeline once that has compiled.
+    this._tickOceanTier(tileProvider, frameState, uniformState);
+
     const device = this._device;
     const mesh = surfaceTile.renderedMesh || surfaceTile.mesh;
     if (!mesh) return null;
@@ -2707,6 +2757,12 @@ export class WebGPUGlobeSurfaceRenderer {
     // A null pipeline means it is still resolving in the central cache, so the
     // wireframe overlay is skipped this frame and picked up on the next.
     if (!pipeline) return null;
+    // The overlay is the tile's only pass and writes its depth, so it is
+    // recorded as `createTileCommands` records a first pass. The guard is the
+    // provider's flag, the one the frame loop reads.
+    if (tileProvider.enableEnhancedOcean === true) {
+      noteGlobeDepthPipeline(frameState, pipeline);
+    }
 
     // Wireframe parity with WebGL: WebGL's wireframe path only swaps the tile
     // command's vertexArray to the line vertex array and its primitiveType to
@@ -3158,13 +3214,7 @@ export class WebGPUGlobeSurfaceRenderer {
       this._sharedImageryRealizations = null;
     }
 
-    for (const [, cached] of this._waterMaskTextureCache) {
-      // An inline destroy is stamped so a same-frame pending mip job for this
-      // texture is skipped instead of encoding on a dead texture.
-      this._webgpuContext?.noteInlineTextureDestroy?.(cached.texture);
-      cached.texture.destroy();
-    }
-    this._waterMaskTextureCache.clear();
+    clearWaterMaskTextureCacheHelper(this, true);
 
     for (const [, cached] of this._oceanNormalMapCache) {
       // Ocean-normal uploads enqueue frame-owned mip jobs, so a mid-frame

@@ -9,6 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { evaluateShoreRefractionAndSwashOptics } from "./lib/water-optics-cpu-ref.mjs";
 import {
   preprocess,
   ShaderDefine,
@@ -111,16 +112,7 @@ describe("Phase 3 — In-Flight & Sea-Level Regimes: Handover, Surf Swash, Toksv
     });
   });
 
-  it("4. evaluateShoreRefractionAndSwashOptics bends waves along -grad(SDF), injects 4.5s jade-emerald bubble plumes, and models wet-sand mirror swash (roughness=0.04, 45% darkening)", async () => {
-    const { evaluateShoreRefractionAndSwashOptics } = await import(
-      pathToFileURL(
-        path.join(
-          repoRoot,
-          "packages/engine/Source/Scene/BathymetryTensorMap.ts",
-        ),
-      ).href
-    );
-
+  it("4. evaluateShoreRefractionAndSwashOptics bends waves along -grad(SDF), injects 4.5s jade-emerald bubble plumes, and models wet-sand mirror swash (roughness=0.04, 45% darkening)", () => {
     const offshore = evaluateShoreRefractionAndSwashOptics(0.9, 0.0, 1.2, 0.5);
     const shoaling = evaluateShoreRefractionAndSwashOptics(0.5, 0.0, 1.2, 0.5);
     assert.ok(

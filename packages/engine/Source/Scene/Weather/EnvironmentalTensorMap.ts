@@ -21,6 +21,7 @@
  * environmental data across the whole Earth while higher-resolution streaming
  * forecast feeds (e.g. NOAA HRRR, radar mosaics) load or compute.
  *
+ * @experimental Scaffolding for weather-ingest coupling; not yet consumed by any renderer.
  * @module Scene/Weather/EnvironmentalTensorMap
  */
 
@@ -35,28 +36,28 @@ import {
 /** Minimum and maximum wind vector component in m/s (-60 m/s to +60 m/s). */
 export const WIND_COMPONENT_MIN_MPS = -60.0;
 export const WIND_COMPONENT_MAX_MPS = 60.0;
-export const WIND_COMPONENT_RANGE_MPS =
+const WIND_COMPONENT_RANGE_MPS =
   WIND_COMPONENT_MAX_MPS - WIND_COMPONENT_MIN_MPS;
 
 /** Standard mean sea level atmospheric pressure in hPa. */
 export const STANDARD_MSLP_HPA = 1013.25;
 
 /** Barometric pressure anomaly range in hPa (-100 to +50 hPa). */
-export const PRESSURE_ANOMALY_MIN_HPA = -100.0;
-export const PRESSURE_ANOMALY_MAX_HPA = 50.0;
-export const PRESSURE_ANOMALY_RANGE_HPA =
+const PRESSURE_ANOMALY_MIN_HPA = -100.0;
+const PRESSURE_ANOMALY_MAX_HPA = 50.0;
+const PRESSURE_ANOMALY_RANGE_HPA =
   PRESSURE_ANOMALY_MAX_HPA - PRESSURE_ANOMALY_MIN_HPA;
 
 /** Surface air temperature range in Celsius (-60 to +50 deg C). */
-export const TEMPERATURE_MIN_C = -60.0;
-export const TEMPERATURE_MAX_C = 50.0;
-export const TEMPERATURE_RANGE_C = TEMPERATURE_MAX_C - TEMPERATURE_MIN_C;
+const TEMPERATURE_MIN_C = -60.0;
+const TEMPERATURE_MAX_C = 50.0;
+const TEMPERATURE_RANGE_C = TEMPERATURE_MAX_C - TEMPERATURE_MIN_C;
 
 /** Maximum significant wave height in metres for byte quantization (0 to 20 m). */
-export const MAX_SIGNIFICANT_WAVE_HEIGHT_M = 20.0;
+const MAX_SIGNIFICANT_WAVE_HEIGHT_M = 20.0;
 
 /** Maximum Beaufort scale number. */
-export const MAX_BEAUFORT_SCALE = 12.0;
+const MAX_BEAUFORT_SCALE = 12.0;
 
 /** Decoded local environmental state at a geographic position. */
 export interface DecodedEnvironmentalState {

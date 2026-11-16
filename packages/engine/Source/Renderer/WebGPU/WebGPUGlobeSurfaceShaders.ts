@@ -58,7 +58,7 @@ export interface ShaderFactoryHost {
   _device: GPUDevice | null;
   _shaderCode: string;
   _shaderModuleCache: WebGPUShaderModuleCache | null;
-  readonly _debugFragmentShaderModules: Map<number, GPUShaderModule | null>;
+  readonly _debugFragmentShaderModules: Map<string, GPUShaderModule | null>;
   readonly _clipDistancesShaderModules: Map<number, GPUShaderModule | null>;
   /**
    * True when the device's `maxSampledTexturesPerShaderStage` cannot fit the
@@ -96,6 +96,11 @@ export interface ShaderFactoryHost {
    * reads the bit, so it is not set alongside it.
    */
   readonly _waterProviderParityEnabled?: boolean;
+  /**
+   * Optional toroidal-clipmap ocean flag reserved for ext-word ocean module
+   * specialization; cleared on Tier-0 fallback descriptor clones.
+   */
+  readonly _toroidalClipmapEnabled?: boolean;
 }
 
 /**
@@ -134,6 +139,14 @@ export function oceanDefinesHi(host: ShaderFactoryHost): number {
     ShaderDefineHi.ENHANCED_OCEAN |
     (host._underwaterOpticsEnabled ? ShaderDefineHi.UNDERWATER_OPTICS : 0)
   );
+}
+
+// Ext-word define mask for ocean specialization. Zero while no ext-word globe
+// ocean define is active; threaded alongside `definesHi` through the
+// production, debug, clip-distance and fallback module paths (the material
+// module path takes `definesHi` only).
+export function oceanDefinesExt(host: ShaderFactoryHost): number {
+  return host._toroidalClipmapEnabled ? 0 : 0;
 }
 
 // The globe terrain shader flows through `WebGPUShaderModuleCache`, which
@@ -195,10 +208,13 @@ export function getProductionShaderModule(
   // classic ocean styling variants dedupe as distinct modules on a shared
   // device.
   const definesHi = oceanDefinesHi(host);
+  const definesExt = oceanDefinesExt(host);
   const label =
-    definesHi === 0
+    definesHi === 0 && definesExt === 0
       ? "GlobeTerrain shader"
-      : `GlobeTerrain shader (hi=0x${definesHi.toString(16)})`;
+      : definesExt === 0
+        ? `GlobeTerrain shader (hi=0x${definesHi.toString(16)})`
+        : `GlobeTerrain shader (hi=0x${definesHi.toString(16)}, ext=0x${definesExt.toString(16)})`;
   return host._shaderModuleCache!.getOrCreate(
     ShaderSourceId.GLOBE_TERRAIN,
     host._shaderCode,
@@ -206,6 +222,7 @@ export function getProductionShaderModule(
     label,
     0,
     definesHi,
+    definesExt,
   );
 }
 
@@ -256,17 +273,20 @@ export function getMaterialShaderModule(
  * entire debug path silently instead of crashing the frame.
  *
  * Returns null if the device fails to compile the augmented module.
- * Result is cached forever.
+ * Result is cached per `(defines, definesHi, definesExt)` tuple.
  */
 export function getDebugFragmentShaderModule(
   host: ShaderFactoryHost,
   defines: number,
 ): GPUShaderModule | null {
-  // Probe-and-cache per active-defines set. A `null` value means the
+  const definesHi = oceanDefinesHi(host);
+  const definesExt = oceanDefinesExt(host);
+  const moduleKey = `${defines >>> 0}|${definesHi >>> 0}|${definesExt >>> 0}`;
+  // Probe-and-cache per active define-word tuple. A `null` value means the
   // device rejected the augmented source for this define-set during
   // the one-shot validation probe; don't retry.
-  if (host._debugFragmentShaderModules.has(defines)) {
-    return host._debugFragmentShaderModules.get(defines) ?? null;
+  if (host._debugFragmentShaderModules.has(moduleKey)) {
+    return host._debugFragmentShaderModules.get(moduleKey) ?? null;
   }
   const device = host._device;
   if (!device || !host._shaderCode) {
@@ -277,7 +297,12 @@ export function getDebugFragmentShaderModule(
   // debug fragment entry points. Skipping it leaves the raw directive lines
   // as comments while both branches' body lines accumulate, producing invalid
   // WGSL like `f(a); g(b));`.
-  const preprocessedBase = preprocessShaderSource(host._shaderCode, defines);
+  const preprocessedBase = preprocessShaderSource(
+    host._shaderCode,
+    defines,
+    definesHi,
+    definesExt,
+  );
 
   // The three debug fragment entry points share the same vertex outputs
   // as the production fragment, so they can be appended to the existing
@@ -349,8 +374,14 @@ fn fragmentDebugNormal(input: VertexOutput) -> FragOutput {
 
   try {
     device.pushErrorScope("validation");
+    const hiLabel =
+      definesHi === 0 && definesExt === 0
+        ? ""
+        : definesExt === 0
+          ? `, hi=0x${definesHi.toString(16)}`
+          : `, hi=0x${definesHi.toString(16)}, ext=0x${definesExt.toString(16)}`;
     const mod = device.createShaderModule({
-      label: `GlobeTerrain shader (debug variants, defines=0x${defines.toString(16)})`,
+      label: `GlobeTerrain shader (debug variants, defines=0x${defines.toString(16)}${hiLabel})`,
       code: augmented,
     });
     // Drain the validation scope. A driver that rejected the builtin still
@@ -359,19 +390,19 @@ fn fragmentDebugNormal(input: VertexOutput) -> FragOutput {
     // define-set.
     device.popErrorScope().then((err) => {
       if (err) {
-        host._debugFragmentShaderModules.set(defines, null);
+        host._debugFragmentShaderModules.set(moduleKey, null);
         //>>includeStart('debug', pragmas.debug);
         console.warn(
           `[WebGPUGlobeSurfaceRenderer] debug fragment variants disabled ` +
-            `for defines=0x${defines.toString(16)}: ${err.message}`,
+            `for defines=0x${defines.toString(16)}${hiLabel}: ${err.message}`,
         );
         //>>includeEnd('debug');
       }
     });
-    host._debugFragmentShaderModules.set(defines, mod);
+    host._debugFragmentShaderModules.set(moduleKey, mod);
     return mod;
   } catch {
-    host._debugFragmentShaderModules.set(defines, null);
+    host._debugFragmentShaderModules.set(moduleKey, null);
     return null;
   }
 }
@@ -434,10 +465,12 @@ export function getClipDistancesShaderModule(
   // wipes it on an ocean-flag flip, so `definesHi` is constant within a map
   // epoch.
   const definesHi = oceanDefinesHi(host);
+  const definesExt = oceanDefinesExt(host);
   const preprocessedBase = preprocessShaderSource(
     host._shaderCode,
     defines,
     definesHi,
+    definesExt,
   );
   const augmented = buildClipDistancesShaderSource(preprocessedBase);
   if (augmented === null) {
@@ -560,14 +593,12 @@ export function buildClipDistancesShaderSource(source: string): string | null {
   }
   const cdInjection =
     "out.position.z = min(out.position.z, out.position.w);\n\n" +
-    "  // WGF-1: emit hardware clip distances. eyePosWC reconstructs the\n" +
-    "  // eye-relative position in the same coordinate frame the CPU used\n" +
-    "  // when precomputing `effects.clipPlaneEqHW`. We use position3DWC\n" +
-    "  // (the world-space terrain position) and subtract the unencoded\n" +
-    "  // camera (high+low). At Earth radius this is FP32 with ~0.6 m\n" +
-    "  // noise, which is comfortably below the meter-scale tolerance of\n" +
-    "  // any realistic clipping plane test.\n" +
-    "  let cdEyePos = position3DWC - (camera.encodedCameraHigh + camera.encodedCameraLow);\n" +
+    "  // WGF-1: emit hardware clip distances. Subtract encodedCameraHigh\n" +
+    "  // before encodedCameraLow so (encodedCameraHigh + encodedCameraLow)\n" +
+    "  // does not round sub-meter camera motion to ~0.5 m f32 ulps at Earth\n" +
+    "  // radius; cdEyePos itself remains bounded by the f32 world-space\n" +
+    "  // position3DWC (~0.6 m at Earth radius).\n" +
+    "  let cdEyePos = (position3DWC - camera.encodedCameraHigh) - camera.encodedCameraLow;\n" +
     "  for (var cdI: u32 = 0u; cdI < 8u; cdI = cdI + 1u) {\n" +
     "    let eq = effects.clipPlaneEqHW[cdI];\n" +
     "    out.clipDistances[cdI] = dot(eq.xyz, cdEyePos) + eq.w;\n" +

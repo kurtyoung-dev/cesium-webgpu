@@ -314,26 +314,130 @@ export function polarLowPassWidth(
 const ALL_CHANNELS: readonly number[] = [0, 1, 2, 3];
 const WIND_MAP_SCALAR_CHANNELS: readonly number[] = [2, 3];
 
+export interface EquirectPolarLowPassOptions {
+  /**
+   * Channel indices (`0..3`) holding discrete categorical byte codes (for
+   * example quantized Jerlov water type or seabed substrate class) that must
+   * be filtered by circular majority mode rather than arithmetic box-averaging,
+   * keeping polar rows single-valued without blending adjacent classes into
+   * synthetic intermediate categories.
+   */
+  categoricalChannels?: readonly number[];
+}
+
 /**
- * Pole-safe + wrap-aware low-pass of a packed rgba8 equirectangular weather map,
- * IN PLACE. All four channels are filtered: R (coverage), B (base) and A
- * (density bias) are continuous fields, and G is decoded by the shader as a
- * continuous SHAPE bias (`decodeWeatherChannels`), not as a hard genus index, so
- * averaging it is well defined.
+ * Pole-safe + wrap-aware low-pass of a packed rgba8 equirectangular weather or
+ * geophysical map, IN PLACE. By default all four channels are box-averaged as
+ * continuous fields; when `options.categoricalChannels` names discrete channels
+ * (such as Jerlov water type or seabed substrate class), those channels take a
+ * circular majority-mode filter over the exact same longitudinal widths while
+ * the remaining channels take the continuous box filter.
  *
  * The filter is circular in longitude, so it can neither create nor widen an
  * antimeridian seam, and it is an exact no-op wherever
  * {@link polarLowPassWidth} returns 1 — mid-latitude bytes are unchanged.
  *
  * @param rgba `texW * texH * 4` bytes, row 0 = north.
+ * @param options Optional channel classification overrides.
  * @returns the same array, filtered in place.
  */
 export function applyEquirectPolarLowPass(
   rgba: Uint8Array,
   texW: number,
   texH: number,
+  options?: EquirectPolarLowPassOptions,
 ): Uint8Array {
-  return filterScalarChannels(rgba, texW, texH, ALL_CHANNELS);
+  const cat = options?.categoricalChannels;
+  if (!cat || cat.length === 0) {
+    return filterScalarChannels(rgba, texW, texH, ALL_CHANNELS);
+  }
+  const scalarChannels = ALL_CHANNELS.filter((c) => !cat.includes(c));
+  if (scalarChannels.length > 0) {
+    filterScalarChannels(rgba, texW, texH, scalarChannels);
+  }
+  return filterCategoricalChannels(rgba, texW, texH, cat);
+}
+
+function filterCategoricalChannels(
+  rgba: Uint8Array,
+  texW: number,
+  texH: number,
+  channels: readonly number[],
+): Uint8Array {
+  if (texW < 2 || channels.length === 0) {
+    return rgba;
+  }
+  const rowSrc = new Uint8Array(texW);
+  const counts = new Uint32Array(256);
+  const touched = new Uint8Array(256);
+
+  for (let ty = 0; ty < texH; ty++) {
+    const width = polarLowPassWidth(ty, texH, texW);
+    if (width <= 1) {
+      continue;
+    }
+    const rowStart = ty * texW * 4;
+    for (const channel of channels) {
+      for (let tx = 0; tx < texW; tx++) {
+        rowSrc[tx] = rgba[rowStart + tx * 4 + channel];
+      }
+      if (width >= texW) {
+        let touchedCount = 0;
+        for (let tx = 0; tx < texW; tx++) {
+          const v = rowSrc[tx];
+          if (counts[v] === 0) {
+            touched[touchedCount++] = v;
+          }
+          counts[v]++;
+        }
+        let modeVal = rowSrc[0];
+        let bestCount = 0;
+        for (let i = 0; i < touchedCount; i++) {
+          const v = touched[i];
+          const c = counts[v];
+          if (c > bestCount || (c === bestCount && v < modeVal)) {
+            bestCount = c;
+            modeVal = v;
+          }
+          counts[v] = 0;
+        }
+        for (let tx = 0; tx < texW; tx++) {
+          rgba[rowStart + tx * 4 + channel] = modeVal;
+        }
+        continue;
+      }
+      const radius = (width - 1) / 2;
+      for (let tx = 0; tx < texW; tx++) {
+        let touchedCount = 0;
+        for (let k = -radius; k <= radius; k++) {
+          let sx = tx + k;
+          if (sx < 0) {
+            sx += texW;
+          } else if (sx >= texW) {
+            sx -= texW;
+          }
+          const v = rowSrc[sx];
+          if (counts[v] === 0) {
+            touched[touchedCount++] = v;
+          }
+          counts[v]++;
+        }
+        let modeVal = rowSrc[tx];
+        let bestCount = 0;
+        for (let i = 0; i < touchedCount; i++) {
+          const v = touched[i];
+          const c = counts[v];
+          if (c > bestCount || (c === bestCount && v < modeVal)) {
+            bestCount = c;
+            modeVal = v;
+          }
+          counts[v] = 0;
+        }
+        rgba[rowStart + tx * 4 + channel] = modeVal;
+      }
+    }
+  }
+  return rgba;
 }
 
 function filterScalarChannels(

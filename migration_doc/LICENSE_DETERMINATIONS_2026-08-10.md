@@ -557,7 +557,7 @@ names a row that must be present in the generated `ThirdParty.json`.
     { "id": "L-18", "heading": "Vello", "files": ["root", "engine"], "status": "RESOLVED" },
     { "id": "L-21", "heading": "Inland-lake polygon mask — Natural Earth 1:10m Lakes", "files": ["root", "engine"], "status": "RESOLVED" },
     { "id": "L-26a", "heading": "Global land-polygon coastline mask — Natural Earth 1:10m Land", "files": ["root", "engine"], "status": "RESOLVED" },
-    { "id": "L-26b", "heading": "Global river centerline mask — Natural Earth 1:10m Rivers and authored trunks", "files": ["root", "engine"], "status": "RESOLVED" },
+    { "id": "L-26b", "heading": "Global river centerline mask — Natural Earth 1:10m Rivers", "files": ["root", "engine"], "status": "RESOLVED" },
     { "id": "L-26c", "heading": "Global depth-and-optics prior — derived from Natural Earth and EGM2008", "files": ["root", "engine"], "status": "RESOLVED" },
     { "id": "L-22a", "heading": null, "files": [], "thirdPartyJson": "@spz-loader/core", "status": "RESOLVED" },
     { "id": "L-22b", "heading": null, "files": [], "thirdPartyJson": "@cesium/wasm-splats", "status": "RESOLVED" },
@@ -631,19 +631,18 @@ every shipped `.bin` in that folder to be named, with its exact byte count, in b
 - **Coastline** (1,869,180 bytes): Natural Earth 1:10m land, minor islands and
   Antarctic ice shelves, from the pinned commit `ca96624a`; the file keeps its
   historical `ne50m` name. Public domain.
-- **Rivers** (1,182,648 bytes): 1,971 Natural Earth polylines (public domain)
-  plus 22 river trunks **authored** in this repository, with no recorded source.
-  The entry says so.
+- **Rivers** (1,170,470 bytes): 1,971 Natural Earth 1:10m polylines (public
+  domain) from the pinned commit `ca96624a`; the 22 authored fallback trunks in
+  `Tools/build-global-river-binary.mjs` are excluded from the shipped binary and
+  written only under `--fallback-canonical`.
 - **Depth-and-optics tensor** (1,036,812 bytes): derived data made by
   `Tools/build-global-bathymetry-tensor.mjs` from the three Natural Earth assets
   and EGM2008 (a U.S. Government work). It is a **procedural prior, not survey
   data**, and the entry says so.
 
-The lake entry is refreshed (962,372 bytes, `LWM2`, five sources). Every
-Natural Earth source is now pinned to commit `ca96624a` with a SHA-256 per file
-(`Tools/lib/natural-earth-pinned.mjs`, added at the water landing freeze): the
-coast builder reproduces its binary byte for byte from them, and the previous
-revisions of the lake and river builders reproduce theirs; re-baking those two
-with the current builders is a follow-up. `globalHydrographyTileArchive.bin` is
-held out of the shipped set and has no entry; if it is kept, it needs one (it is a
-derivative of the other four).
+The lake entry is refreshed (962,372 bytes, `LWM2`, 4,421 polygons from five
+sources). Every Natural Earth source is pinned to commit `ca96624a` with a
+SHA-256 per file (`Tools/lib/natural-earth-pinned.mjs`), and the coast, lake and
+river builders all reproduce their bundled binaries directly from those pinned
+sources. `globalHydrographyTileArchive.bin` is held out of the shipped set and
+has no entry; if it is kept, it needs one (it is a derivative of the other four).

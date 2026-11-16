@@ -266,6 +266,12 @@ interface WebGPUDrawCommandOptions {
    * so a derived command can never alias a base command's offsets.
    */
   bindGroupDynamicOffsets?: Array<number[] | undefined>;
+  /**
+   * Marks FFT ocean surface commands so the per-frustum loop defers them after
+   * ordinary opaque commands, repacks pre-ocean opaque depth, captures the
+   * refraction backdrop for that frustum, and repacks post-ocean pick depth.
+   */
+  _isOceanSurface?: boolean;
 }
 
 /**
@@ -424,6 +430,7 @@ class WebGPUDrawCommand {
    * swaps the resource, never the dynamic-offset layout.
    */
   bindGroupDynamicOffsets?: Array<number[] | undefined>;
+  _isOceanSurface?: boolean;
 
   // Flag to identify this as a WebGPU draw command (for Scene.js type checking)
   readonly isWebGPUDrawCommand: boolean = true;
@@ -540,6 +547,7 @@ class WebGPUDrawCommand {
     this.classificationDepthPipeline = options.classificationDepthPipeline;
     this.bindGroupResolvers = options.bindGroupResolvers;
     this.bindGroupDynamicOffsets = options.bindGroupDynamicOffsets;
+    this._isOceanSurface = options._isOceanSurface;
   }
 
   /**
@@ -766,6 +774,7 @@ class WebGPUDrawCommand {
       visibilityMask: this.visibilityMask,
       isTransmissive: this.isTransmissive,
       renderState: this.renderState,
+      _isOceanSurface: this._isOceanSurface,
     });
   }
 }

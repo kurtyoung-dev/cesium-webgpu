@@ -1017,8 +1017,44 @@
       "status": "consumed"
     },
     {
+      "id": 64,
+      "name": "OCEAN_INITIAL_SPECTRUM",
+      "owner": "water-ocean",
+      "status": "consumed"
+    },
+    {
+      "id": 65,
+      "name": "OCEAN_TIME_SPECTRUM",
+      "owner": "water-ocean",
+      "status": "consumed"
+    },
+    {
+      "id": 66,
+      "name": "OCEAN_TWIDDLE",
+      "owner": "water-ocean",
+      "status": "consumed"
+    },
+    {
+      "id": 67,
+      "name": "OCEAN_IFFT",
+      "owner": "water-ocean",
+      "status": "consumed"
+    },
+    {
+      "id": 68,
+      "name": "OCEAN_MERGE",
+      "owner": "water-ocean",
+      "status": "consumed"
+    },
+    {
       "id": 69,
       "name": "OCEAN_STOCKHAM_IFFT",
+      "owner": "water-ocean",
+      "status": "consumed"
+    },
+    {
+      "id": 70,
+      "name": "OCEAN_FOAM_ADVECT",
       "owner": "water-ocean",
       "status": "consumed"
     }

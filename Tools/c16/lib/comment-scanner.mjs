@@ -339,9 +339,11 @@ export const SEMANTIC_COMMENT_RULES = Object.freeze([
       "/* @vite-ignore */",
       "/*#__PURE__*/",
       "/* @__PURE__ */",
+      "/* @__NO_SIDE_EFFECTS__ */",
     ],
     counterExamples: [
       "// import external (webpackIgnore) so esbuild does not inline the glue",
+      "// A @__NO_SIDE_EFFECTS__ function can be dropped when its call is unused.",
       "/**\n * external (via `webpackIgnore`) had `../../` resolve elsewhere\n */",
       "// The `/* @vite-ignore */` + `/* webpackIgnore: true */` magic",
     ],

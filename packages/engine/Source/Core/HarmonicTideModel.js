@@ -201,6 +201,8 @@ HarmonicTideModel.createResult = function () {
     diurnalM: 0.0,
     /** Long-period (species 0) part, metres. */
     longPeriodM: 0.0,
+    /** Quarter-diurnal overtide (species 4) part, metres. */
+    overtideM: 0.0,
     /** The nodal factor f applied to M2 at this instant — diagnostic. */
     m2NodalFactor: 1.0,
     /** East longitude of the MEAN sub-lunar point, radians — diagnostic. */
@@ -234,6 +236,7 @@ HarmonicTideModel.predict = function (
   out.semidiurnalM = 0.0;
   out.diurnalM = 0.0;
   out.longPeriodM = 0.0;
+  out.overtideM = 0.0;
   out.m2NodalFactor = 1.0;
   out.meanSubLunarLongitude = 0.0;
   out.valid = false;
@@ -265,6 +268,7 @@ HarmonicTideModel.predict = function (
   let semidiurnal = 0.0;
   let diurnal = 0.0;
   let longPeriod = 0.0;
+  let overtide = 0.0;
   let hasUsableConstituent = false;
 
   for (let i = 0; i < constituents.length; i++) {
@@ -294,6 +298,8 @@ HarmonicTideModel.predict = function (
       semidiurnal += term;
     } else if (c.species === TidalConstituents.SPECIES_DIURNAL) {
       diurnal += term;
+    } else if (c.species === TidalConstituents.SPECIES_QUARTER_DIURNAL) {
+      overtide += term;
     } else {
       longPeriod += term;
     }
@@ -309,7 +315,8 @@ HarmonicTideModel.predict = function (
   out.semidiurnalM = semidiurnal;
   out.diurnalM = diurnal;
   out.longPeriodM = longPeriod;
-  out.heightM = semidiurnal + diurnal + longPeriod;
+  out.overtideM = overtide;
+  out.heightM = semidiurnal + diurnal + longPeriod + overtide;
   out.meanSubLunarLongitude = TidalArguments.meanSubLunarLongitude(args);
   out.valid = true;
   return out;

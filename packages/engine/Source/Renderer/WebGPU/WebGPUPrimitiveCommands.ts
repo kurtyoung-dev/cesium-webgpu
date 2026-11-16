@@ -88,7 +88,14 @@ import PrimitiveDepthFailColorSource from "../../Shaders/WebGPU/Primitive/Primit
 // Scene-framebuffer targets are built centrally so primitive pipelines match the
 // active render-pass topology. Centralizing slot zero, normal-roughness, blend,
 // and write-mask options keeps descriptors and cache keys consistent.
-import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
+import {
+  isSceneFBMrtMode,
+  makeSceneFBTargets,
+} from "./WebGPUSceneFBTargetHelpers.js";
+import {
+  resolveMaterialWaterMrtConfig,
+  type MaterialWaterMrtContextLike,
+} from "./WebGPUPrimitiveWaterMrt.js";
 import {
   renderStateToBlendState,
   type CesiumRenderStateLike,
@@ -335,6 +342,8 @@ interface CacheLike extends PrimitiveShadowCastHost {
   primitiveTopology?: string;
   appearanceClosed?: boolean;
   logDepthEnabled?: boolean;
+  mrtEnabled?: boolean;
+  emitsGBuffer?: boolean;
   pipelineFormatGeneration?: number;
   cameraBindGroupLayout?: GPUBindGroupLayout;
   cameraBindGroups?: GPUBindGroup[];
@@ -376,6 +385,7 @@ interface CacheLike extends PrimitiveShadowCastHost {
   dfTranslucent?: boolean;
   dfPrimitiveTopology?: string;
   dfLogDepthEnabled?: boolean;
+  dfMrtEnabled?: boolean;
   dfPipelineFormatGeneration?: number;
   dfCullMode?: GPUCullMode;
   dfIsLit?: boolean;
@@ -4519,6 +4529,11 @@ function createMaterialPipelineAndCache(
   // color target is pipeline state.
   const sceneFormatGen = context._scenePipelineFormatGeneration ?? 0;
   const blendKey = blendCacheKey(blend);
+  const waterMrt = resolveMaterialWaterMrtConfig(
+    shaderInfo.type,
+    translucent,
+    context as unknown as MaterialWaterMrtContextLike,
+  );
   if (
     cache.shaderType === shaderInfo.type &&
     cache.translucent === translucent &&
@@ -4526,6 +4541,8 @@ function createMaterialPipelineAndCache(
     cache.primitiveTopology === topology &&
     cache.appearanceClosed === closedClosed &&
     cache.logDepthEnabled === logDepth &&
+    cache.mrtEnabled === waterMrt.mrtActive &&
+    cache.emitsGBuffer === waterMrt.emitsGBuffer &&
     cache.pipelineFormatGeneration === sceneFormatGen
   ) {
     return false;
@@ -4536,6 +4553,8 @@ function createMaterialPipelineAndCache(
   cache.primitiveTopology = topology;
   cache.appearanceClosed = closedClosed;
   cache.logDepthEnabled = logDepth;
+  cache.mrtEnabled = waterMrt.mrtActive;
+  cache.emitsGBuffer = waterMrt.emitsGBuffer;
   cache.pipelineFormatGeneration = sceneFormatGen;
 
   // Prepend clustered lighting only when the material shader calls
@@ -4620,8 +4639,12 @@ function createMaterialPipelineAndCache(
     },
     fragment: {
       module: cache.shaderModule.module,
-      entryPoint: "fragmentMain",
-      targets: makeSceneFBTargets(canvasFormat, { translucent, blend }),
+      entryPoint: waterMrt.fragmentEntryPoint,
+      targets: makeSceneFBTargets(canvasFormat, {
+        translucent,
+        blend,
+        emitsGBuffer: waterMrt.emitsGBuffer,
+      }),
     },
     primitive: {
       topology,
@@ -4688,12 +4711,14 @@ function createMaterialDepthFailPipeline(
   // generation change rebuilds it.
   const sceneFormatGen = context._scenePipelineFormatGeneration ?? 0;
   const blendKey = blendCacheKey(blend);
+  const dfMrtActive = isSceneFBMrtMode();
   if (
     cache.dfShaderType === shaderInfo.type &&
     cache.dfTranslucent === translucent &&
     cache.dfMaterialBlendKey === blendKey &&
     cache.dfPrimitiveTopology === topology &&
     cache.dfLogDepthEnabled === logDepth &&
+    cache.dfMrtEnabled === dfMrtActive &&
     cache.dfCullMode === cullMode &&
     cache.dfPipelineFormatGeneration === sceneFormatGen &&
     defined(cache.dfPipeline)
@@ -4705,6 +4730,7 @@ function createMaterialDepthFailPipeline(
   cache.dfMaterialBlendKey = blendKey;
   cache.dfPrimitiveTopology = topology;
   cache.dfLogDepthEnabled = logDepth;
+  cache.dfMrtEnabled = dfMrtActive;
   cache.dfCullMode = cullMode;
   cache.dfPipelineFormatGeneration = sceneFormatGen;
   cache.dfNeedsTexture = shaderInfo.needsTexture === true;
@@ -4781,7 +4807,11 @@ function createMaterialDepthFailPipeline(
     fragment: {
       module: cache.dfShaderModule.module,
       entryPoint: "fragmentMain",
-      targets: makeSceneFBTargets(canvasFormat, { translucent, blend }),
+      targets: makeSceneFBTargets(canvasFormat, {
+        translucent,
+        blend,
+        emitsGBuffer: false,
+      }),
     },
     primitive: {
       topology,

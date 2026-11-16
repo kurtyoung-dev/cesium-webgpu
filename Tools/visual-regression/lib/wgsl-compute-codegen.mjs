@@ -136,7 +136,7 @@ function scalarOp(op, type, a, b) {
 
 const SWIZZLE = { x: 0, y: 1, z: 2, w: 3, r: 0, g: 1, b: 2, a: 3 };
 const RESOURCE_TYPE =
-  /^(texture_2d<f32>|texture_storage_2d<(rgba32float|rg32float),write>)$/;
+  /^(texture_2d(_array)?<f32>|texture_storage_2d(_array)?<(rgba32float|rg32float|rgba16float),write>)$/;
 
 // ───────────────────────────── code generator ─────────────────────────────
 
@@ -245,15 +245,24 @@ class Generator {
           if (d.attrs.group?.[0] !== "0") {
             throw new Error("wgsl-compute-codegen: only bind group 0");
           }
+          const match = RESOURCE_TYPE.exec(d.type);
           const storage = d.type.startsWith("texture_storage");
+          const arrayed = d.type.includes("_array<");
           this.resources.set(Number(d.attrs.binding[0]), {
             name: d.name,
             kind: storage ? "storage" : "sampled",
-            format: storage ? RESOURCE_TYPE.exec(d.type)[2] : undefined,
+            arrayed,
+            format: storage ? match[4] : undefined,
           });
           this.scopes[0].set(d.name, {
             code: `R.${d.name}`,
-            type: storage ? "storageTexture" : "texture",
+            type: storage
+              ? arrayed
+                ? "storageTextureArray"
+                : "storageTexture"
+              : arrayed
+                ? "textureArray"
+                : "texture",
           });
         } else {
           throw new Error(
@@ -627,28 +636,70 @@ class Generator {
         }
         return { code: "(yield 0)", type: "void" };
       case "textureLoad": {
-        const [tex, coord, level] = args();
-        if (tex.type !== "texture" || coord.type !== "vec2<i32>") {
-          throw new Error("wgsl-compute-codegen: textureLoad signature");
+        const callArgs = args();
+        if (callArgs.length === 3) {
+          const [tex, coord, level] = callArgs;
+          if (
+            tex.type !== "texture" ||
+            coord.type !== "vec2<i32>" ||
+            !["i32", "u32", "AI"].includes(level.type)
+          ) {
+            throw new Error("wgsl-compute-codegen: textureLoad signature");
+          }
+          return {
+            code: `H.tload(${tex.code}, ${coord.code}, 0, ${level.code})`,
+            type: "vec4<f32>",
+          };
         }
-        return {
-          code: `H.tload(${tex.code}, ${coord.code}, ${level.code})`,
-          type: "vec4<f32>",
-        };
+        if (callArgs.length === 4) {
+          const [tex, coord, layer, level] = callArgs;
+          if (
+            tex.type !== "textureArray" ||
+            coord.type !== "vec2<i32>" ||
+            !["i32", "u32", "AI"].includes(layer.type) ||
+            !["i32", "u32", "AI"].includes(level.type)
+          ) {
+            throw new Error("wgsl-compute-codegen: textureLoad signature");
+          }
+          return {
+            code: `H.tload(${tex.code}, ${coord.code}, ${layer.code}, ${level.code})`,
+            type: "vec4<f32>",
+          };
+        }
+        throw new Error("wgsl-compute-codegen: textureLoad signature");
       }
       case "textureStore": {
-        const [tex, coord, value] = args();
-        if (
-          tex.type !== "storageTexture" ||
-          coord.type !== "vec2<i32>" ||
-          value.type !== "vec4<f32>"
-        ) {
-          throw new Error("wgsl-compute-codegen: textureStore signature");
+        const callArgs = args();
+        if (callArgs.length === 3) {
+          const [tex, coord, value] = callArgs;
+          if (
+            tex.type !== "storageTexture" ||
+            coord.type !== "vec2<i32>" ||
+            value.type !== "vec4<f32>"
+          ) {
+            throw new Error("wgsl-compute-codegen: textureStore signature");
+          }
+          return {
+            code: `H.tstore(${tex.code}, ${coord.code}, 0, ${value.code})`,
+            type: "void",
+          };
         }
-        return {
-          code: `H.tstore(${tex.code}, ${coord.code}, ${value.code})`,
-          type: "void",
-        };
+        if (callArgs.length === 4) {
+          const [tex, coord, layer, value] = callArgs;
+          if (
+            tex.type !== "storageTextureArray" ||
+            coord.type !== "vec2<i32>" ||
+            !["i32", "u32", "AI"].includes(layer.type) ||
+            value.type !== "vec4<f32>"
+          ) {
+            throw new Error("wgsl-compute-codegen: textureStore signature");
+          }
+          return {
+            code: `H.tstore(${tex.code}, ${coord.code}, ${layer.code}, ${value.code})`,
+            type: "void",
+          };
+        }
+        throw new Error("wgsl-compute-codegen: textureStore signature");
       }
     }
     const fn = this.functions.get(e.callee);

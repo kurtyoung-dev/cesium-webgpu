@@ -19,8 +19,8 @@ import defined from "./defined.js";
  *
  *     V = n1*tau + n2*s + n3*h + n4*p + n5*N' + n6*ps + phaseOffset
  *
- * with the six arguments from {@link TidalArguments}. `n1` is the SPECIES: 2 =
- * semidiurnal, 1 = diurnal, 0 = long period. The classic printed form adds 5 to
+ * with the six arguments from {@link TidalArguments}. `n1` is the SPECIES: 4 =
+ * quarter-diurnal, 2 = semidiurnal, 1 = diurnal, 0 = long period. The classic printed form adds 5 to
  * n2..n6 to keep the digits non-negative, so M2's `[2,0,0,0,0,0]` prints as
  * 255.555 — see {@link TidalConstituents.doodsonNumber}.
  *
@@ -78,6 +78,8 @@ import defined from "./defined.js";
  */
 const TidalConstituents = {};
 
+/** Quarter-diurnal overtide species (n1 = 4, e.g. M4). @type {number} */
+TidalConstituents.SPECIES_QUARTER_DIURNAL = 4;
 /** Semidiurnal species (n1 = 2). @type {number} */
 TidalConstituents.SPECIES_SEMIDIURNAL = 2;
 /** Diurnal species (n1 = 1). @type {number} */
@@ -285,10 +287,89 @@ TidalConstituents.Mm = makeConstituent(
   L,
   1.0,
 );
+/** Lunar elliptic second-order semidiurnal, 235.755. @type {object} */
+TidalConstituents.N2_2 = makeConstituent(
+  "2N2",
+  [2, -2, 0, 2, 0, 0],
+  0.006141,
+  0.0,
+  "M2",
+  L,
+  1.0,
+);
+/** Larger solar elliptic semidiurnal, 272.556. @type {object} */
+TidalConstituents.T2 = makeConstituent(
+  "T2",
+  [2, 2, -3, 0, 0, 1],
+  0.006608,
+  0.0,
+  "NONE",
+  S,
+  0.0,
+);
+/**
+ * Solar radiational diurnal, 164.555, 24.0000 h. Its argument is Doodson's and
+ * Schureman's, V = T = 15t + 180 deg, so the phase offset is 180 deg: that is the
+ * convention of FES-format atlases, which is how pyTMD's model database files
+ * EOT20 (format "FES-netcdf", argument row [1, 1, -1, 0, 0, 0, 2] in units of
+ * 90 deg). OTIS-format atlases use +90 deg for S1 instead. The amplitude is
+ * nominal: S1 is chiefly radiational, and the Cartwright-Tayler-Edden tables
+ * carry no gravitational line at 164.555, so an atlas supplies the real value.
+ * @type {object}
+ */
+TidalConstituents.S1 = makeConstituent(
+  "S1",
+  [1, 1, -1, 0, 0, 0],
+  0.002,
+  180.0,
+  "NONE",
+  S,
+  0.0,
+);
+/** Smaller lunar elliptic diurnal, 175.455. @type {object} */
+TidalConstituents.J1 = makeConstituent(
+  "J1",
+  [1, 2, 0, -1, 0, 0],
+  0.007915,
+  90.0,
+  "J1",
+  L,
+  1.0,
+);
+/** Shallow-water overtide of principal lunar (2 * M2), 455.555, 6.2103 h. @type {object} */
+TidalConstituents.M4 = makeConstituent(
+  "M4",
+  [4, 0, 0, 0, 0, 0],
+  0.0,
+  0.0,
+  "M4",
+  L,
+  1.0,
+);
+/** Solar semiannual, 057.555, 182.62 d. @type {object} */
+TidalConstituents.Ssa = makeConstituent(
+  "Ssa",
+  [0, 0, 2, 0, 0, 0],
+  0.019504,
+  0.0,
+  "NONE",
+  S,
+  0.0,
+);
+/** Solar annual, 056.554, 365.26 d. @type {object} */
+TidalConstituents.Sa = makeConstituent(
+  "Sa",
+  [0, 0, 1, 0, 0, -1],
+  0.003104,
+  0.0,
+  "NONE",
+  S,
+  0.0,
+);
 
 /**
  * The eight primary constituents every global atlas publishes, in descending
- * equilibrium amplitude. This is the EOT20 bake set.
+ * equilibrium amplitude. This is the default EOT20 bake set.
  * @type {ReadonlyArray<object>}
  */
 TidalConstituents.PRIMARY = Object.freeze([
@@ -312,14 +393,39 @@ TidalConstituents.ALL = Object.freeze([
   TidalConstituents.Mm,
 ]);
 
+/**
+ * Complete 17-constituent Hart-Davis et al. (2021) EOT20 global ocean tide
+ * atlas set (DOI 10.17882/79489): 6 semidiurnal, 6 diurnal, 1 quarter-diurnal
+ * overtide, and 4 long-period constituents.
+ * @type {ReadonlyArray<object>}
+ */
+TidalConstituents.EOT20 = Object.freeze([
+  TidalConstituents.M2,
+  TidalConstituents.S2,
+  TidalConstituents.N2,
+  TidalConstituents.K2,
+  TidalConstituents.N2_2,
+  TidalConstituents.T2,
+  TidalConstituents.K1,
+  TidalConstituents.O1,
+  TidalConstituents.P1,
+  TidalConstituents.Q1,
+  TidalConstituents.S1,
+  TidalConstituents.J1,
+  TidalConstituents.M4,
+  TidalConstituents.Mf,
+  TidalConstituents.Mm,
+  TidalConstituents.Ssa,
+  TidalConstituents.Sa,
+]);
+
 // KEYED UPPERCASE, because the lookup upper-cases its argument. The canonical
-// ids are mixed case ("Mf", "Mm"), so keying on `c.id` made those two
-// unreachable through fromId under EVERY casing — and the only consumer that
-// notices is TideConstituentGrid's constructor, which then throws
-// DeveloperError (outside the debug pragmas, so in release too) on any atlas
-// baked with `--all`. Every id must survive a round trip through fromId; the
-// spec asserts that for all three casings of every entry in ALL.
-const byId = new Map(TidalConstituents.ALL.map((c) => [c.id.toUpperCase(), c]));
+// ids include mixed-case names ("Mf", "Mm", "Ssa", "Sa"), so keying on `c.id`
+// would make them unreachable through fromId under every casing — and
+// TideConstituentGrid's constructor resolves every baked constituent id here.
+const byId = new Map(
+  TidalConstituents.EOT20.map((c) => [c.id.toUpperCase(), c]),
+);
 
 /**
  * Look a constituent up by id, case-insensitively.
@@ -417,6 +523,16 @@ function nodalInto(nodalId, node, result) {
       f = 1.0089 + 0.1871 * c1 - 0.0147 * c2 + 0.0014 * c3;
       uDegrees = 10.8 * s1 - 1.34 * s2 + 0.19 * s3;
       break;
+    case "J1":
+      f = 1.0129 + 0.1676 * c1 - 0.017 * c2 + 0.0016 * c3;
+      uDegrees = -12.94 * s1 + 1.34 * s2 - 0.19 * s3;
+      break;
+    case "M4": {
+      const fM2 = 1.0004 - 0.0373 * c1 + 0.0002 * c2;
+      f = fM2 * fM2;
+      uDegrees = 2.0 * (-2.14 * s1);
+      break;
+    }
     case "Mf":
       f = 1.0429 + 0.4135 * c1 - 0.004 * c2;
       uDegrees = -23.74 * s1 + 2.68 * s2 - 0.38 * s3;
@@ -488,6 +604,9 @@ TidalConstituents.nodalCorrection = function (constituent, node, result) {
  */
 TidalConstituents.speciesFactor = function (species, geocentricLatitude) {
   if (!isFinite(geocentricLatitude)) {
+    return 0.0;
+  }
+  if (species === TidalConstituents.SPECIES_QUARTER_DIURNAL) {
     return 0.0;
   }
   const sinLatitude = Math.sin(geocentricLatitude);

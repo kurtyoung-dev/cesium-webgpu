@@ -105,6 +105,28 @@ function loMask(combination) {
   return mask;
 }
 
+/** The CameraUniforms tail after `eyeEllipsoidCurvature` (floats 262-271), comments stripped. */
+const CAMERA_TAIL_MEMBERS = [
+  "rovSpotlightGain: f32,",
+  "emergenceWetness: f32,",
+  "waterCameraControl: vec4<f32>,",
+  "waterWaveGroupControl: vec4<f32>,",
+];
+
+/** Restore `_padEyeCurvature: vec2<f32>,` where the water camera tail ends the struct. */
+function dropCameraTail(lines) {
+  const end = lines.length - 1 - CAMERA_TAIL_MEMBERS.length;
+  const tail = lines.slice(end, lines.length - 1);
+  return tail.length === CAMERA_TAIL_MEMBERS.length &&
+    tail.every((line, k) => line === CAMERA_TAIL_MEMBERS[k])
+    ? [
+        ...lines.slice(0, end),
+        "_padEyeCurvature: vec2<f32>,",
+        lines[lines.length - 1],
+      ]
+    : lines;
+}
+
 /** The TileUniforms tail after `vectorMetersPerUv` (floats 496-499), comments stripped. */
 const TILE_TAIL_MEMBERS = [
   "hasRawWaterMask: f32,",
@@ -131,7 +153,9 @@ function normaliseStructs(text) {
         .split("\n")
         .map((line) => line.replace(/\/\/.*$/, "").trim())
         .filter((line) => line.length > 0 && line !== "oceanTideHeight: f32,");
-      return (name === "TileUniforms" ? dropTileTail(lines) : lines)
+      return (
+        name === "TileUniforms" ? dropTileTail(lines) : dropCameraTail(lines)
+      )
         .join("\n")
         .replace(/\bvesselWakeGate: f32,/, "_pad3: f32,")
         .replace(/\boceanTransitionDeficit: f32,/, "_pad4: f32,")
@@ -555,5 +579,36 @@ test("15 (mutant): a member appended after the tile tail is DETECTED", () => {
   const pad = "  _padTileTail1: vec2<f32>,\n";
   assert.equal(terrain.split(pad).length - 1, 1, "mutation anchor");
   const mutant = terrain.replace(pad, pad + "  extraTileTail: vec4<f32>,\n");
+  assert.equal(mismatches(mutant, 0).length, 32);
+});
+
+test("16 (mutant): the camera tail members moved ahead of eyeToEnu (a base offset moved) are DETECTED", () => {
+  const first = "  rovSpotlightGain: f32,\n";
+  const lastMember = "  waterWaveGroupControl: vec4<f32>,\n";
+  const start = terrain.indexOf(first);
+  const end = terrain.indexOf(lastMember) + lastMember.length;
+  assert.ok(start > 0 && end > start, "mutation anchor");
+  const tail = terrain.slice(start, end);
+  const anchor =
+    "  eyeToEnu: mat3x3<f32>,\n  eyeEllipsoidCurvature: vec2<f32>,\n";
+  assert.equal(terrain.split(anchor).length - 1, 1, "mutation anchor");
+  const mutant = terrain.replace(tail, "").replace(anchor, tail + anchor);
+  assert.equal(mismatches(mutant, 0).length, 32);
+});
+
+test("17 (mutant): a member appended after the camera tail is DETECTED", () => {
+  const last = "  waterWaveGroupControl: vec4<f32>,\n";
+  assert.equal(terrain.split(last).length - 1, 1, "mutation anchor");
+  const mutant = terrain.replace(
+    last,
+    last + "  extraCameraTail: vec4<f32>,\n",
+  );
+  assert.equal(mismatches(mutant, 0).length, 32);
+});
+
+test("18 (mutant): a camera tail member of another type is DETECTED", () => {
+  const retyped = "  emergenceWetness: f32,\n";
+  assert.equal(terrain.split(retyped).length - 1, 1, "mutation anchor");
+  const mutant = terrain.replace(retyped, "  emergenceWetness: vec2<f32>,\n");
   assert.equal(mismatches(mutant, 0).length, 32);
 });

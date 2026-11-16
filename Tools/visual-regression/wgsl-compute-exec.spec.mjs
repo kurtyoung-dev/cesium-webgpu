@@ -152,3 +152,86 @@ test("MUTANT: an unreachable divergent-barrier check goes red", async () => {
   ]);
   assert.throws(() => checkDivergent(exec), assert.AssertionError);
 });
+
+const ARRAY_EXEC = `
+@group(0) @binding(0) var Src: texture_2d_array<f32>;
+@group(0) @binding(1) var Dst: texture_storage_2d_array<rgba16float, write>;
+@compute @workgroup_size(1, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let c = vec2<i32>(i32(gid.x), i32(gid.y));
+  let layer = i32(gid.z);
+  let s = textureLoad(Src, c, layer, 0);
+  textureStore(Dst, c, layer, vec4<f32>(s.x * 2.0, s.y, s.z, s.w + f32(layer)));
+}
+`;
+
+const OOB_LAYER = `
+@group(0) @binding(0) var Dst: texture_storage_2d_array<rgba16float, write>;
+@compute @workgroup_size(1) fn main(@builtin(local_invocation_id) l: vec3<u32>) {
+  textureStore(Dst, vec2<i32>(0, 0), 3, vec4<f32>(1.0, 0.0, 0.0, 1.0));
+}
+`;
+
+function checkArrayRuntime(exec) {
+  const src = {
+    width: 2,
+    height: 2,
+    depthOrArrayLayers: 3,
+    format: "rgba16float",
+    data: Float32Array.from({ length: 48 }, (_, i) => i + 1),
+  };
+  const dst = {
+    width: 2,
+    height: 2,
+    depthOrArrayLayers: 3,
+    format: "rgba16float",
+    data: null,
+  };
+  exec
+    .compileComputeModule(ARRAY_EXEC)
+    .dispatch("main", { 0: src, 1: dst }, [2, 2, 3]);
+  assert.equal(dst.data.length, 48);
+  assert.deepEqual([...dst.data.slice(0, 4)], [2, 2, 3, 4]);
+  assert.deepEqual([...dst.data.slice(16, 20)], [34, 18, 19, 21]);
+  assert.deepEqual([...dst.data.slice(32, 36)], [66, 34, 35, 38]);
+}
+
+function checkOobLayer(exec) {
+  const dst = {
+    width: 2,
+    height: 2,
+    depthOrArrayLayers: 3,
+    format: "rgba16float",
+    data: null,
+  };
+  assert.throws(
+    () =>
+      exec.compileComputeModule(OOB_LAYER).dispatch("main", { 0: dst }, [1]),
+    /layer 3 outside/,
+  );
+}
+
+test("texture_2d_array and rgba16float address independent layers and reject out-of-bounds layers", () => {
+  checkArrayRuntime(REAL);
+  checkOobLayer(REAL);
+});
+
+test("MUTANT: collapsing array texture layer stride to 0 goes red", async () => {
+  const exec = await importMutated(EXEC, [
+    [
+      "return ((layer * tex.height + y) * tex.width + x) * 4;",
+      "return ((0 * tex.height + y) * tex.width + x) * 4;",
+    ],
+  ]);
+  assert.throws(() => checkArrayRuntime(exec), assert.AssertionError);
+});
+
+test("MUTANT: an unreachable array-layer bounds check goes red", async () => {
+  const exec = await importMutated(EXEC, [
+    [
+      "if (!(layer >= 0 && layer < layers)) {",
+      "if (false && !(layer >= 0 && layer < layers)) {",
+    ],
+  ]);
+  assert.throws(() => checkOobLayer(exec), assert.AssertionError);
+});

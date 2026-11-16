@@ -292,8 +292,8 @@ TideConstituentGrid.prototype.sampleInto = function (
   } else if (y0 > this._ny - 2) {
     y0 = this._ny - 2;
   }
-  const fx = x - x0;
-  const fy = y - y0;
+  const fx = Math.min(Math.max(x - x0, 0.0), 1.0);
+  const fy = Math.min(Math.max(y - y0, 0.0), 1.0);
   const w00 = (1.0 - fx) * (1.0 - fy);
   const w10 = fx * (1.0 - fy);
   const w01 = (1.0 - fx) * fy;

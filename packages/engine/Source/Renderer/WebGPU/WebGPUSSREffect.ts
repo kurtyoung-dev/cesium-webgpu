@@ -57,6 +57,9 @@ interface SSRBindGroupEntry {
 
 export interface SSRCache {
   pipeline: GPURenderPipeline | null;
+  pipelineLayout: GPUPipelineLayout | null;
+  pipelineFormat: GPUTextureFormat | null;
+  useShaderF16: boolean;
   uniformBuffer: GPUBuffer | null;
   bindGroupLayout: GPUBindGroupLayout | null;
   sampler: GPUSampler | null;
@@ -75,6 +78,9 @@ function ensureSSRCache(context: CesiumGraphicsContext): SSRCache {
   if (!context._ssrCache) {
     context._ssrCache = {
       pipeline: null,
+      pipelineLayout: null,
+      pipelineFormat: null,
+      useShaderF16: false,
       uniformBuffer: null,
       bindGroupLayout: null,
       sampler: null,
@@ -95,10 +101,34 @@ function ensureSSRCache(context: CesiumGraphicsContext): SSRCache {
 function initializeSSRPipeline(
   device: GPUDevice,
   cache: SSRCache,
-  canvasFormat: GPUTextureFormat,
+  targetFormat: GPUTextureFormat,
   useShaderF16: boolean = false,
 ): void {
-  if (cache.initialized) return;
+  if (
+    cache.initialized &&
+    cache.pipeline &&
+    cache.pipelineFormat === targetFormat &&
+    cache.useShaderF16 === useShaderF16
+  ) {
+    return;
+  }
+
+  if (!cache.bindGroupLayout) {
+    cache.bindGroupLayout = makeBindGroupLayout(device, "SSR BGL", [
+      texture(0, Stage.FRAGMENT),
+      texture(1, Stage.FRAGMENT),
+      texture(2, Stage.FRAGMENT),
+      sampler(3, Stage.FRAGMENT),
+      uniformBuffer(4, Stage.FRAGMENT),
+    ]);
+  }
+
+  if (!cache.pipelineLayout) {
+    cache.pipelineLayout = device.createPipelineLayout({
+      label: "SSR pipeline layout",
+      bindGroupLayouts: [cache.bindGroupLayout],
+    });
+  }
 
   // Pick the f16 variant only when the caller
   // confirmed both the opt-in flag and device support. The f16 SSR keeps
@@ -110,44 +140,37 @@ function initializeSSRPipeline(
     code: useShaderF16 ? SSRShaderF16WGSL : SSRShaderWGSL,
   });
 
-  cache.bindGroupLayout = makeBindGroupLayout(device, "SSR BGL", [
-    texture(0, Stage.FRAGMENT),
-    texture(1, Stage.FRAGMENT),
-    texture(2, Stage.FRAGMENT),
-    sampler(3, Stage.FRAGMENT),
-    uniformBuffer(4, Stage.FRAGMENT),
-  ]);
-
-  const pipelineLayout = device.createPipelineLayout({
-    label: "SSR pipeline layout",
-    bindGroupLayouts: [cache.bindGroupLayout],
-  });
-
   cache.pipeline = device.createRenderPipeline({
     label: "SSR pipeline",
-    layout: pipelineLayout,
+    layout: cache.pipelineLayout,
     vertex: { module: shaderModule, entryPoint: "vertexMain" },
     fragment: {
       module: shaderModule,
       entryPoint: "fragmentMain",
-      targets: [{ format: canvasFormat }],
+      targets: [{ format: targetFormat }],
     },
     primitive: { topology: "triangle-list" },
   });
 
-  cache.sampler = device.createSampler({
-    magFilter: "linear",
-    minFilter: "linear",
-    addressModeU: "clamp-to-edge",
-    addressModeV: "clamp-to-edge",
-  });
+  if (!cache.sampler) {
+    cache.sampler = device.createSampler({
+      magFilter: "linear",
+      minFilter: "linear",
+      addressModeU: "clamp-to-edge",
+      addressModeV: "clamp-to-edge",
+    });
+  }
 
-  cache.uniformBuffer = device.createBuffer({
-    label: "SSR UB",
-    size: Math.max(SSR_UNIFORM_BYTES, 256),
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  });
+  if (!cache.uniformBuffer) {
+    cache.uniformBuffer = device.createBuffer({
+      label: "SSR UB",
+      size: Math.max(SSR_UNIFORM_BYTES, 256),
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+  }
 
+  cache.pipelineFormat = targetFormat;
+  cache.useShaderF16 = useShaderF16;
   cache.initialized = true;
 }
 
@@ -190,13 +213,15 @@ export function executeSSR(
 
   const cache = ensureSSRCache(context);
   // Use f16 only when opted in and device-supported.
-  const useF16 = !!context.useShaderF16 && !!context.hasFeature?.("shader-f16");
-  initializeSSRPipeline(
-    device,
-    cache,
-    context._canvasFormat || "bgra8unorm",
-    useF16,
-  );
+  const hasF16 =
+    context.hasFeature?.("shader-f16") ??
+    device.features?.has?.("shader-f16" as GPUFeatureName) ??
+    false;
+  const useF16 = !!context.useShaderF16 && hasF16;
+  // SSR writes into the post-tonemap presentation or compositor ping target,
+  // never directly into the HDR scene framebuffer.
+  const targetFormat = context.presentationFormat ?? "bgra8unorm";
+  initializeSSRPipeline(device, cache, targetFormat, useF16);
 
   const canvas = context._canvas;
   const w = canvas?.width ?? 1920;
@@ -365,6 +390,9 @@ export function destroySSRResources(context: CesiumGraphicsContext): void {
     cache.uniformBuffer?.destroy();
     cache.normalTexture?.destroy();
     cache.pipeline = null;
+    cache.pipelineLayout = null;
+    cache.pipelineFormat = null;
+    cache.useShaderF16 = false;
     cache.uniformBuffer = null;
     cache.bindGroupLayout = null;
     cache.sampler = null;

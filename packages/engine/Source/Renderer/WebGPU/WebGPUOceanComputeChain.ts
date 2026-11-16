@@ -25,6 +25,7 @@ import OceanTimeSpectrumWGSL from "../../Shaders/WebGPU/Ocean/OceanTimeSpectrum.
 import OceanIFFTWGSL from "../../Shaders/WebGPU/Ocean/OceanIFFT.js";
 import OceanStockhamIFFTWGSL from "../../Shaders/WebGPU/Ocean/OceanStockhamIFFT.js";
 import OceanMergeWGSL from "../../Shaders/WebGPU/Ocean/OceanMerge.js";
+import OceanFoamAdvectWGSL from "../../Shaders/WebGPU/Ocean/OceanFoamAdvect.js";
 import {
   makeBindGroupLayout,
   uniformBuffer,
@@ -36,9 +37,14 @@ import { ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
 import type { WebGPURenderPipelineDescriptor } from "./WebGPURenderPipelineCache.js";
 import type WebGPUDrawCommand from "./WebGPUDrawCommand.js";
+import type { OceanSliceSlot } from "./WebGPUOceanDrawUniforms.js";
 
 export const N = 256; // cascade resolution (fits WebGPU default 256 workgroup limit)
 export const LOG2N = 8;
+export const CASCADE_COUNT = 3;
+export const DEFAULT_CASCADE_LENGTHS: readonly [number, number, number] = [
+  250.0, 42.0, 7.0,
+];
 const WG = 8; // workgroup size per axis
 const DISPATCH = N / WG; // 32
 
@@ -69,6 +75,7 @@ export function getOceanShaderModuleCache(
 }
 
 export interface OceanCache {
+  device: GPUDevice | null;
   initialized: boolean;
   paramsDirty: boolean;
   frameNumber: number;
@@ -78,6 +85,10 @@ export interface OceanCache {
    * left off instead of restarting on an unrelated origin.
    */
   simulationSeconds: number;
+  hasValidBake?: boolean;
+  lastDispatchedTime: number;
+  lastDispatchedKernel?: OceanIfftKernel;
+  activeFoamIndex: 0 | 1;
   // Simulation textures
   noiseTexture: GPUTexture | null;
   h0Texture: GPUTexture | null;
@@ -85,6 +96,12 @@ export interface OceanCache {
   field1: GPUTexture[]; // [A,B] rg32float ping-pong (Dy+iDx)
   field2: GPUTexture[]; // [A,B] rg32float ping-pong (Dz)
   displacementTexture: GPUTexture | null;
+  displacementSampleView?: GPUTextureView | null;
+  displacementFallback2DView?: GPUTextureView | null;
+  slopeTexture: GPUTexture | null;
+  slopeSampleView?: GPUTextureView | null;
+  foamHistory: GPUTexture[]; // [A,B] rgba16float 256x256x3 ping-pong
+  foamSampleViews: (GPUTextureView | null)[];
   displacementSampler: GPUSampler | null;
   // Compute pipelines
   initPipeline: GPUComputePipeline | null;
@@ -95,6 +112,7 @@ export interface OceanCache {
   stockhamHPipeline: GPUComputePipeline | null;
   stockhamVPipeline: GPUComputePipeline | null;
   mergePipeline: GPUComputePipeline | null;
+  foamAdvectPipeline: GPUComputePipeline | null;
   computePipelinesReady?: boolean;
   /**
    * Terminal: an async compute pipeline creation was rejected. Set once, after
@@ -104,12 +122,17 @@ export interface OceanCache {
   /** Terminal, like `computePipelinesFailed`, for the render pipeline. */
   renderPipelineFailed?: boolean;
   /**
-   * Bumped by every (re)initialisation. An async pipeline result carries the
-   * value it was requested under and is ignored when it no longer matches, so a
-   * result built for a superseded descriptor (format or log-depth change) can
-   * neither overwrite the new pipeline nor clear its pending flag.
+   * Bumped by every full compute resource (re)initialisation or teardown. An
+   * async compute pipeline result is ignored when it no longer matches.
    */
-  pipelineGeneration?: number;
+  computeGeneration: number;
+  /**
+   * Bumped by every render-state transition (target format, MSAA sample count,
+   * format generation, or log-depth toggle) as well as full initialisation or
+   * teardown. An async render pipeline result is ignored when it no longer
+   * matches, without invalidating in-flight compute pipeline compiles.
+   */
+  renderPipelineGeneration: number;
   readyFrames?: number;
   // Compute bind groups
   initBindGroup: GPUBindGroup | null;
@@ -121,21 +144,29 @@ export interface OceanCache {
   stockhamHBindGroup: GPUBindGroup | null;
   stockhamVBindGroup: GPUBindGroup | null;
   mergeBindGroup: GPUBindGroup | null;
+  mipBindGroups: GPUBindGroup[];
+  foamAdvectBindGroups: (GPUBindGroup | null)[];
   ifftBGL: GPUBindGroupLayout | null;
   // Compute uniform buffers
   initParamsBuffer: GPUBuffer | null;
   twiddleParamsBuffer: GPUBuffer | null;
   timeParamsBuffer: GPUBuffer | null;
   mergeParamsBuffer: GPUBuffer | null;
-  // Reused 32-byte CPU scratch for time parameters.
+  foamAdvectParamsBuffer: GPUBuffer | null;
+  // Reused 48-byte CPU scratch for time parameters.
   timeParamsScratch: ArrayBuffer | null;
   timeParamsU32?: Uint32Array;
   timeParamsF32?: Float32Array;
-  // Reused 32-byte CPU scratch for merge parameters.
+  // Reused 48-byte CPU scratch for merge parameters.
   mergeParamsScratch: ArrayBuffer | null;
   mergeParamsU32?: Uint32Array;
   mergeParamsF32?: Float32Array;
+  // Reused 48-byte CPU scratch for temporal foam advection parameters.
+  foamAdvectParamsScratch: ArrayBuffer | null;
+  foamAdvectParamsU32?: Uint32Array;
+  foamAdvectParamsF32?: Float32Array;
   stepBuffers: GPUBuffer[]; // [0..7]
+  mipStepBuffers: GPUBuffer[]; // [1..8]
   // Render side
   gridVertexBuffer: GPUBuffer | null;
   gridIndexBuffer: GPUBuffer | null;
@@ -144,20 +175,31 @@ export interface OceanCache {
   cameraUniformData: Float32Array;
   oceanUniformBuffer: GPUBuffer | null;
   oceanUniformData: Float32Array;
+  vesselEmitterBuffer: GPUBuffer | null;
   renderShaderModule: GPUShaderModule | null;
   renderBindGroupLayout: GPUBindGroupLayout | null;
+  renderPipelineLayout: GPUPipelineLayout | null;
   renderBindGroup: GPUBindGroup | null;
+  renderBindGroups: (GPUBindGroup | null)[];
   renderPipeline: GPURenderPipeline | null;
   renderPipelineDescriptor: WebGPURenderPipelineDescriptor | null;
   renderPipelineRequestPending: boolean;
   command: WebGPUDrawCommand | null;
+  _scenePipelineFormat?: GPUTextureFormat;
+  _msaaSamples?: number;
   _pipelineFormatGeneration?: number;
   _logDepthEnabled?: boolean;
+  _mrtActive?: boolean;
+  _lastRefractionView?: GPUTextureView | null;
+  _lastGlobeDepthView?: GPUTextureView | null;
+  sliceSlots?: Map<number, OceanSliceSlot>;
 }
 
-// Deterministic Box-Muller Gaussian noise (rgba32float, 4 gaussians/texel).
-function makeNoise(): Float32Array {
-  const data = new Float32Array(N * N * 4);
+// Deterministic Box-Muller Gaussian noise across all 3 cascade layers
+// (rgba32float, 4 gaussians/texel, independent draws per layer).
+function makeNoise(): Float32Array<ArrayBuffer> {
+  const texelCount = N * N * CASCADE_COUNT;
+  const data = new Float32Array(texelCount * 4);
   let seed = 0x9e3779b9 >>> 0;
   const rand = () => {
     // xorshift32
@@ -176,7 +218,7 @@ function makeNoise(): Float32Array {
     }
     return Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
   };
-  for (let i = 0; i < N * N; i++) {
+  for (let i = 0; i < texelCount; i++) {
     data[i * 4 + 0] = gauss();
     data[i * 4 + 1] = gauss();
     data[i * 4 + 2] = gauss();
@@ -192,7 +234,7 @@ function createComputeTexture(
 ): GPUTexture {
   return device.createTexture({
     label,
-    size: { width: N, height: N },
+    size: { width: N, height: N, depthOrArrayLayers: CASCADE_COUNT },
     format,
     usage:
       GPUTextureUsage.STORAGE_BINDING |
@@ -201,24 +243,22 @@ function createComputeTexture(
   });
 }
 
-function makeComputeModule(device: GPUDevice, code: string, label: string) {
-  return device.createShaderModule({ label, code });
-}
-
 /**
  * Create the compute textures, buffers, bind groups and pipeline descriptors.
  * Returns the descriptors in the order the renderer's
  * `requestComputePipelines` assigns them: init, twiddle, evolve, ping-pong
- * IFFT H and V, merge, Stockham H and V.
+ * IFFT H and V, merge, Stockham H and V, and temporal foam advection.
  */
 export function createOceanComputeResources(
   device: GPUDevice,
   cache: OceanCache,
 ): GPUComputePipelineDescriptor[] {
-  // ── Textures ──
+  const moduleCache = getOceanShaderModuleCache(device);
+
+  // ── Textures (256x256x3 array cascades; twiddle stays shared 2D) ──
   cache.noiseTexture = device.createTexture({
     label: "Ocean noise",
-    size: { width: N, height: N },
+    size: { width: N, height: N, depthOrArrayLayers: CASCADE_COUNT },
     format: "rgba32float",
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
   });
@@ -226,7 +266,7 @@ export function createOceanComputeResources(
     { texture: cache.noiseTexture },
     makeNoise(),
     { bytesPerRow: N * 16, rowsPerImage: N },
-    { width: N, height: N },
+    { width: N, height: N, depthOrArrayLayers: CASCADE_COUNT },
   );
   cache.h0Texture = createComputeTexture(device, "rgba32float", "Ocean h0");
   cache.twiddleTexture = device.createTexture({
@@ -243,15 +283,54 @@ export function createOceanComputeResources(
     createComputeTexture(device, "rg32float", "Ocean field2A"),
     createComputeTexture(device, "rg32float", "Ocean field2B"),
   ];
-  cache.displacementTexture = createComputeTexture(
-    device,
-    "rgba16float",
-    "Ocean displacement",
-  );
+  cache.displacementTexture = device.createTexture({
+    label: "Ocean displacement",
+    size: { width: N, height: N, depthOrArrayLayers: CASCADE_COUNT },
+    mipLevelCount: LOG2N + 1,
+    format: "rgba16float",
+    usage:
+      GPUTextureUsage.STORAGE_BINDING |
+      GPUTextureUsage.TEXTURE_BINDING |
+      GPUTextureUsage.COPY_DST |
+      GPUTextureUsage.COPY_SRC,
+  });
+  cache.slopeTexture = device.createTexture({
+    label: "Ocean slope-variance",
+    size: { width: N, height: N, depthOrArrayLayers: CASCADE_COUNT },
+    mipLevelCount: LOG2N + 1,
+    format: "rgba16float",
+    usage:
+      GPUTextureUsage.STORAGE_BINDING |
+      GPUTextureUsage.TEXTURE_BINDING |
+      GPUTextureUsage.COPY_SRC,
+  });
+  cache.foamHistory = [
+    createComputeTexture(device, "rgba16float", "Ocean foam A"),
+    createComputeTexture(device, "rgba16float", "Ocean foam B"),
+  ];
+  cache.activeFoamIndex = 0;
+  cache.displacementSampleView = cache.displacementTexture.createView({
+    dimension: "2d-array",
+  });
+  cache.displacementFallback2DView = cache.displacementTexture.createView({
+    dimension: "2d",
+    baseArrayLayer: 0,
+    arrayLayerCount: 1,
+    baseMipLevel: 0,
+    mipLevelCount: 1,
+  });
+  cache.slopeSampleView = cache.slopeTexture.createView({
+    dimension: "2d-array",
+  });
+  cache.foamSampleViews = [
+    cache.foamHistory[0].createView({ dimension: "2d-array" }),
+    cache.foamHistory[1].createView({ dimension: "2d-array" }),
+  ];
   cache.displacementSampler = device.createSampler({
     label: "Ocean disp sampler",
     magFilter: "linear",
     minFilter: "linear",
+    mipmapFilter: "linear",
     addressModeU: "repeat",
     addressModeV: "repeat",
   });
@@ -259,7 +338,7 @@ export function createOceanComputeResources(
   // ── Uniform buffers ──
   cache.initParamsBuffer = device.createBuffer({
     label: "Ocean init params",
-    size: 48,
+    size: 80,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
   cache.twiddleParamsBuffer = device.createBuffer({
@@ -269,12 +348,17 @@ export function createOceanComputeResources(
   });
   cache.timeParamsBuffer = device.createBuffer({
     label: "Ocean time params",
-    size: 32,
+    size: 48,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
   cache.mergeParamsBuffer = device.createBuffer({
     label: "Ocean merge params",
-    size: 32,
+    size: 48,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  cache.foamAdvectParamsBuffer = device.createBuffer({
+    label: "Ocean foam advect params",
+    size: 48,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
   cache.stepBuffers = [];
@@ -287,18 +371,62 @@ export function createOceanComputeResources(
     device.queue.writeBuffer(buf, 0, new Uint32Array([s, 0, 0, 0]));
     cache.stepBuffers.push(buf);
   }
+  cache.mipStepBuffers = [];
+  for (let s = 1; s <= LOG2N; s++) {
+    const dstSize = Math.max(1, N >> s);
+    const buf = device.createBuffer({
+      label: `Ocean slope mip ${s}`,
+      size: 48,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const mipInit = new ArrayBuffer(48);
+    const mipU32 = new Uint32Array(mipInit);
+    const mipF32 = new Float32Array(mipInit);
+    mipU32[0] = dstSize;
+    mipU32[1] = s;
+    mipF32[7] = CASCADE_COUNT;
+    device.queue.writeBuffer(buf, 0, mipInit);
+    cache.mipStepBuffers.push(buf);
+  }
 
   // ── Compute pipelines + bind groups ──
+  const arrayView = (tex: GPUTexture): GPUTextureView =>
+    tex.createView({ dimension: "2d-array" });
+  const mipView = (tex: GPUTexture, level: number): GPUTextureView =>
+    tex.createView({
+      dimension: "2d-array",
+      baseMipLevel: level,
+      mipLevelCount: 1,
+    });
+  const arrayInput = (binding: number): GPUBindGroupLayoutEntry =>
+    textureEntry(binding, Stage.COMPUTE, {
+      sampleType: "unfilterable-float",
+      viewDimension: "2d-array",
+    });
+  const arrayOutput = (
+    binding: number,
+    format: GPUTextureFormat,
+  ): GPUBindGroupLayoutEntry =>
+    storageTexture(binding, Stage.COMPUTE, format, {
+      access: "write-only",
+      viewDimension: "2d-array",
+    });
+
   const initBGL = makeBindGroupLayout(device, "Ocean init BGL", [
-    textureEntry(0, Stage.COMPUTE, { sampleType: "unfilterable-float" }),
-    storageTexture(1, Stage.COMPUTE, "rgba32float", { access: "write-only" }),
+    arrayInput(0),
+    arrayOutput(1, "rgba32float"),
     uniformBuffer(2, Stage.COMPUTE),
   ]);
   const initDesc: GPUComputePipelineDescriptor = {
     label: "Ocean init pipeline",
     layout: device.createPipelineLayout({ bindGroupLayouts: [initBGL] }),
     compute: {
-      module: makeComputeModule(device, OceanInitialSpectrumWGSL, "Ocean init"),
+      module: moduleCache.getOrCreate(
+        ShaderSourceId.OCEAN_INITIAL_SPECTRUM,
+        OceanInitialSpectrumWGSL,
+        0,
+        "Ocean init",
+      ),
       entryPoint: "initialSpectrum",
     },
   };
@@ -306,8 +434,8 @@ export function createOceanComputeResources(
     label: "Ocean init BG",
     layout: initBGL,
     entries: [
-      { binding: 0, resource: cache.noiseTexture.createView() },
-      { binding: 1, resource: cache.h0Texture.createView() },
+      { binding: 0, resource: arrayView(cache.noiseTexture) },
+      { binding: 1, resource: arrayView(cache.h0Texture) },
       { binding: 2, resource: { buffer: cache.initParamsBuffer } },
     ],
   });
@@ -320,7 +448,12 @@ export function createOceanComputeResources(
     label: "Ocean twiddle pipeline",
     layout: device.createPipelineLayout({ bindGroupLayouts: [twiddleBGL] }),
     compute: {
-      module: makeComputeModule(device, OceanTwiddleWGSL, "Ocean twiddle"),
+      module: moduleCache.getOrCreate(
+        ShaderSourceId.OCEAN_TWIDDLE,
+        OceanTwiddleWGSL,
+        0,
+        "Ocean twiddle",
+      ),
       entryPoint: "precompute",
     },
   };
@@ -334,16 +467,21 @@ export function createOceanComputeResources(
   });
 
   const evolveBGL = makeBindGroupLayout(device, "Ocean evolve BGL", [
-    textureEntry(0, Stage.COMPUTE, { sampleType: "unfilterable-float" }),
-    storageTexture(1, Stage.COMPUTE, "rg32float", { access: "write-only" }),
-    storageTexture(2, Stage.COMPUTE, "rg32float", { access: "write-only" }),
+    arrayInput(0),
+    arrayOutput(1, "rg32float"),
+    arrayOutput(2, "rg32float"),
     uniformBuffer(3, Stage.COMPUTE),
   ]);
   const evolveDesc: GPUComputePipelineDescriptor = {
     label: "Ocean evolve pipeline",
     layout: device.createPipelineLayout({ bindGroupLayouts: [evolveBGL] }),
     compute: {
-      module: makeComputeModule(device, OceanTimeSpectrumWGSL, "Ocean evolve"),
+      module: moduleCache.getOrCreate(
+        ShaderSourceId.OCEAN_TIME_SPECTRUM,
+        OceanTimeSpectrumWGSL,
+        0,
+        "Ocean evolve",
+      ),
       entryPoint: "evolve",
     },
   };
@@ -351,24 +489,29 @@ export function createOceanComputeResources(
     label: "Ocean evolve BG",
     layout: evolveBGL,
     entries: [
-      { binding: 0, resource: cache.h0Texture.createView() },
-      { binding: 1, resource: cache.field1[0].createView() }, // write field1A
-      { binding: 2, resource: cache.field2[0].createView() }, // write field2A
+      { binding: 0, resource: arrayView(cache.h0Texture) },
+      { binding: 1, resource: arrayView(cache.field1[0]) },
+      { binding: 2, resource: arrayView(cache.field2[0]) },
       { binding: 3, resource: { buffer: cache.timeParamsBuffer } },
     ],
   });
 
   const ifftBGL = makeBindGroupLayout(device, "Ocean ifft BGL", [
-    textureEntry(0, Stage.COMPUTE, { sampleType: "unfilterable-float" }), // twiddle
-    textureEntry(1, Stage.COMPUTE, { sampleType: "unfilterable-float" }), // input
-    storageTexture(2, Stage.COMPUTE, "rg32float", { access: "write-only" }),
+    textureEntry(0, Stage.COMPUTE, { sampleType: "unfilterable-float" }),
+    arrayInput(1),
+    arrayOutput(2, "rg32float"),
     uniformBuffer(3, Stage.COMPUTE),
   ]);
   cache.ifftBGL = ifftBGL;
   const ifftLayout = device.createPipelineLayout({
     bindGroupLayouts: [ifftBGL],
   });
-  const ifftModule = makeComputeModule(device, OceanIFFTWGSL, "Ocean ifft");
+  const ifftModule = moduleCache.getOrCreate(
+    ShaderSourceId.OCEAN_IFFT,
+    OceanIFFTWGSL,
+    0,
+    "Ocean ifft",
+  );
   const ifftHDesc: GPUComputePipelineDescriptor = {
     label: "Ocean ifft H",
     layout: ifftLayout,
@@ -391,8 +534,8 @@ export function createOceanComputeResources(
         layout: ifftBGL,
         entries: [
           { binding: 0, resource: cache.twiddleTexture.createView() },
-          { binding: 1, resource: cache.field1[inIdx].createView() },
-          { binding: 2, resource: cache.field1[outIdx].createView() },
+          { binding: 1, resource: arrayView(cache.field1[inIdx]) },
+          { binding: 2, resource: arrayView(cache.field1[outIdx]) },
           { binding: 3, resource: { buffer: cache.stepBuffers[s] } },
         ],
       }),
@@ -403,8 +546,8 @@ export function createOceanComputeResources(
         layout: ifftBGL,
         entries: [
           { binding: 0, resource: cache.twiddleTexture.createView() },
-          { binding: 1, resource: cache.field2[inIdx].createView() },
-          { binding: 2, resource: cache.field2[outIdx].createView() },
+          { binding: 1, resource: arrayView(cache.field2[inIdx]) },
+          { binding: 2, resource: arrayView(cache.field2[outIdx]) },
           { binding: 3, resource: { buffer: cache.stepBuffers[s] } },
         ],
       }),
@@ -412,18 +555,18 @@ export function createOceanComputeResources(
   }
 
   // Stockham IFFT: the same twiddle texture, both fields in one dispatch per
-  // axis, every stage in workgroup memory.
+  // axis across all 3 cascade layers, every stage in workgroup memory.
   const stockhamBGL = makeBindGroupLayout(device, "Ocean Stockham IFFT BGL", [
-    textureEntry(0, Stage.COMPUTE, { sampleType: "unfilterable-float" }), // twiddle
-    textureEntry(1, Stage.COMPUTE, { sampleType: "unfilterable-float" }), // Dy+iDx in
-    textureEntry(2, Stage.COMPUTE, { sampleType: "unfilterable-float" }), // Dz in
-    storageTexture(3, Stage.COMPUTE, "rg32float", { access: "write-only" }),
-    storageTexture(4, Stage.COMPUTE, "rg32float", { access: "write-only" }),
+    textureEntry(0, Stage.COMPUTE, { sampleType: "unfilterable-float" }),
+    arrayInput(1),
+    arrayInput(2),
+    arrayOutput(3, "rg32float"),
+    arrayOutput(4, "rg32float"),
   ]);
   const stockhamLayout = device.createPipelineLayout({
     bindGroupLayouts: [stockhamBGL],
   });
-  const stockhamModule = getOceanShaderModuleCache(device).getOrCreate(
+  const stockhamModule = moduleCache.getOrCreate(
     ShaderSourceId.OCEAN_STOCKHAM_IFFT,
     OceanStockhamIFFTWGSL,
     0,
@@ -449,39 +592,106 @@ export function createOceanComputeResources(
       layout: stockhamBGL,
       entries: [
         { binding: 0, resource: cache.twiddleTexture!.createView() },
-        { binding: 1, resource: cache.field1[from].createView() },
-        { binding: 2, resource: cache.field2[from].createView() },
-        { binding: 3, resource: cache.field1[to].createView() },
-        { binding: 4, resource: cache.field2[to].createView() },
+        { binding: 1, resource: arrayView(cache.field1[from]) },
+        { binding: 2, resource: arrayView(cache.field2[from]) },
+        { binding: 3, resource: arrayView(cache.field1[to]) },
+        { binding: 4, resource: arrayView(cache.field2[to]) },
       ],
     });
   cache.stockhamHBindGroup = stockhamBindGroup("Ocean Stockham H BG", 0, 1);
   cache.stockhamVBindGroup = stockhamBindGroup("Ocean Stockham V BG", 1, 0);
 
   const mergeBGL = makeBindGroupLayout(device, "Ocean merge BGL", [
-    textureEntry(0, Stage.COMPUTE, { sampleType: "unfilterable-float" }),
-    textureEntry(1, Stage.COMPUTE, { sampleType: "unfilterable-float" }),
-    storageTexture(2, Stage.COMPUTE, "rgba16float", { access: "write-only" }),
+    arrayInput(0),
+    arrayInput(1),
+    arrayOutput(2, "rgba16float"),
     uniformBuffer(3, Stage.COMPUTE),
+    arrayOutput(4, "rgba16float"),
   ]);
   const mergeDesc: GPUComputePipelineDescriptor = {
     label: "Ocean merge pipeline",
     layout: device.createPipelineLayout({ bindGroupLayouts: [mergeBGL] }),
     compute: {
-      module: makeComputeModule(device, OceanMergeWGSL, "Ocean merge"),
+      module: moduleCache.getOrCreate(
+        ShaderSourceId.OCEAN_MERGE,
+        OceanMergeWGSL,
+        0,
+        "Ocean merge",
+      ),
       entryPoint: "merge",
     },
   };
+  const dispMip0View = mipView(cache.displacementTexture, 0);
   cache.mergeBindGroup = device.createBindGroup({
     label: "Ocean merge BG",
     layout: mergeBGL,
     entries: [
-      { binding: 0, resource: cache.field1[0].createView() },
-      { binding: 1, resource: cache.field2[0].createView() },
-      { binding: 2, resource: cache.displacementTexture.createView() },
+      { binding: 0, resource: arrayView(cache.field1[0]) },
+      { binding: 1, resource: arrayView(cache.field2[0]) },
+      { binding: 2, resource: dispMip0View },
       { binding: 3, resource: { buffer: cache.mergeParamsBuffer } },
+      { binding: 4, resource: mipView(cache.slopeTexture, 0) },
     ],
   });
+  cache.mipBindGroups = [];
+  for (let s = 1; s <= LOG2N; s++) {
+    cache.mipBindGroups.push(
+      device.createBindGroup({
+        label: `Ocean slope mip BG ${s}`,
+        layout: mergeBGL,
+        entries: [
+          { binding: 0, resource: mipView(cache.slopeTexture, s - 1) },
+          { binding: 1, resource: mipView(cache.displacementTexture, s - 1) },
+          { binding: 2, resource: mipView(cache.displacementTexture, s) },
+          { binding: 3, resource: { buffer: cache.mipStepBuffers[s - 1] } },
+          { binding: 4, resource: mipView(cache.slopeTexture, s) },
+        ],
+      }),
+    );
+  }
+
+  // Ping-pong temporal foam advection (0 -> 1 and 1 -> 0; zero extra copy texture).
+  const foamAdvectBGL = makeBindGroupLayout(device, "Ocean foam advect BGL", [
+    arrayInput(0),
+    arrayInput(1),
+    arrayOutput(2, "rgba16float"),
+    uniformBuffer(3, Stage.COMPUTE),
+  ]);
+  const foamAdvectDesc: GPUComputePipelineDescriptor = {
+    label: "Ocean foam advect pipeline",
+    layout: device.createPipelineLayout({ bindGroupLayouts: [foamAdvectBGL] }),
+    compute: {
+      module: moduleCache.getOrCreate(
+        ShaderSourceId.OCEAN_FOAM_ADVECT,
+        OceanFoamAdvectWGSL,
+        0,
+        "Ocean foam advect",
+      ),
+      entryPoint: "advectFoam",
+    },
+  };
+  cache.foamAdvectBindGroups = [
+    device.createBindGroup({
+      label: "Ocean foam advect BG 0->1",
+      layout: foamAdvectBGL,
+      entries: [
+        { binding: 0, resource: cache.foamSampleViews[0]! },
+        { binding: 1, resource: dispMip0View },
+        { binding: 2, resource: cache.foamSampleViews[1]! },
+        { binding: 3, resource: { buffer: cache.foamAdvectParamsBuffer } },
+      ],
+    }),
+    device.createBindGroup({
+      label: "Ocean foam advect BG 1->0",
+      layout: foamAdvectBGL,
+      entries: [
+        { binding: 0, resource: cache.foamSampleViews[1]! },
+        { binding: 1, resource: dispMip0View },
+        { binding: 2, resource: cache.foamSampleViews[0]! },
+        { binding: 3, resource: { buffer: cache.foamAdvectParamsBuffer } },
+      ],
+    }),
+  ];
 
   return [
     initDesc,
@@ -492,13 +702,14 @@ export function createOceanComputeResources(
     mergeDesc,
     stockhamHDesc,
     stockhamVDesc,
+    foamAdvectDesc,
   ];
 }
 
 /**
  * Record one frame of the chain into an open compute pass: on a bake frame the
  * twiddle LUT and the initial spectrum, then evolve, the inverse FFT through
- * `kernel`, and merge.
+ * `kernel`, merge + displacement/slope mips, and temporal foam advection.
  */
 export function recordOceanComputeChain(
   computePass: GPUComputePassEncoder,
@@ -511,10 +722,11 @@ export function recordOceanComputeChain(
     bg: GPUBindGroup,
     gx: number,
     gy: number,
+    gz = 1,
   ) => {
     computePass.setPipeline(pipeline);
     computePass.setBindGroup(0, bg);
-    computePass.dispatchWorkgroups(gx, gy);
+    computePass.dispatchWorkgroups(gx, gy, gz);
   };
 
   if (bake) {
@@ -523,12 +735,14 @@ export function recordOceanComputeChain(
       cache.twiddleBindGroup!,
       LOG2N,
       Math.ceil(N / 64),
+      1,
     );
     dispatchStage(
       cache.initPipeline!,
       cache.initBindGroup!,
       DISPATCH,
       DISPATCH,
+      CASCADE_COUNT,
     );
   }
 
@@ -537,11 +751,24 @@ export function recordOceanComputeChain(
     cache.evolveBindGroup!,
     DISPATCH,
     DISPATCH,
+    CASCADE_COUNT,
   );
   if (kernel === "stockham") {
-    // One workgroup per row, then one per column; result lands in field A.
-    dispatchStage(cache.stockhamHPipeline!, cache.stockhamHBindGroup!, N, 1);
-    dispatchStage(cache.stockhamVPipeline!, cache.stockhamVBindGroup!, N, 1);
+    // One workgroup per row/column across all 3 layers; result lands in field A.
+    dispatchStage(
+      cache.stockhamHPipeline!,
+      cache.stockhamHBindGroup!,
+      N,
+      CASCADE_COUNT,
+      1,
+    );
+    dispatchStage(
+      cache.stockhamVPipeline!,
+      cache.stockhamVBindGroup!,
+      N,
+      CASCADE_COUNT,
+      1,
+    );
   } else {
     // IFFT field1: horizontal then vertical (result lands back in field1[0]=A).
     for (let s = 0; s < LOG2N; s++) {
@@ -550,6 +777,7 @@ export function recordOceanComputeChain(
         cache.ifftBindGroups1[s]!,
         DISPATCH,
         DISPATCH,
+        CASCADE_COUNT,
       );
     }
     for (let s = 0; s < LOG2N; s++) {
@@ -558,6 +786,7 @@ export function recordOceanComputeChain(
         cache.ifftBindGroups1[s]!,
         DISPATCH,
         DISPATCH,
+        CASCADE_COUNT,
       );
     }
     for (let s = 0; s < LOG2N; s++) {
@@ -566,6 +795,7 @@ export function recordOceanComputeChain(
         cache.ifftBindGroups2[s]!,
         DISPATCH,
         DISPATCH,
+        CASCADE_COUNT,
       );
     }
     for (let s = 0; s < LOG2N; s++) {
@@ -574,6 +804,7 @@ export function recordOceanComputeChain(
         cache.ifftBindGroups2[s]!,
         DISPATCH,
         DISPATCH,
+        CASCADE_COUNT,
       );
     }
   }
@@ -582,5 +813,30 @@ export function recordOceanComputeChain(
     cache.mergeBindGroup!,
     DISPATCH,
     DISPATCH,
+    CASCADE_COUNT,
   );
+  for (let s = 1; s <= LOG2N; s++) {
+    const mipSize = Math.max(1, N >> s);
+    const mipGroups = Math.max(1, Math.ceil(mipSize / WG));
+    dispatchStage(
+      cache.mergePipeline!,
+      cache.mipBindGroups[s - 1]!,
+      mipGroups,
+      mipGroups,
+      CASCADE_COUNT,
+    );
+  }
+
+  const inFoam = cache.activeFoamIndex ?? 0;
+  const foamBG = cache.foamAdvectBindGroups[inFoam];
+  if (cache.foamAdvectPipeline && foamBG) {
+    dispatchStage(
+      cache.foamAdvectPipeline,
+      foamBG,
+      DISPATCH,
+      DISPATCH,
+      CASCADE_COUNT,
+    );
+    cache.activeFoamIndex = (1 - inFoam) as 0 | 1;
+  }
 }

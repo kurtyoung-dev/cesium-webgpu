@@ -51,6 +51,13 @@ export interface StubTextureWrapper {
     device: GPUDevice,
     resourceGeneration: number,
   ): StubGPUTexture | null;
+  /**
+   * Defers native `GPUTexture` allocation during raw-byte `texImage2D` until a
+   * consumer explicitly queries the native handle. Used when a WebGPU feature
+   * renderer uploads its own specialized texture directly from the retained
+   * source payload and never binds the compatibility realization.
+   */
+  _setDeferNativeAllocation?(defer: boolean): void;
   /** The underlying GPUTexture, if allocated. Mirrors StubRenderbuffer._texture for uniform access via StubAttachment. */
   _texture?: GPUTexture | null;
 }

@@ -154,3 +154,80 @@ test("MUTANT: with the component-assignment refusal removed, the check goes red"
     assert.AssertionError,
   );
 });
+
+const ARRAY_COPY = `
+@group(0) @binding(0) var InArr: texture_2d_array<f32>;
+@group(0) @binding(1) var OutArr: texture_storage_2d_array<rgba16float, write>;
+@compute @workgroup_size(1, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let layer = i32(gid.z);
+  let v = textureLoad(InArr, vec2<i32>(i32(gid.x), i32(gid.y)), layer, 0);
+  textureStore(OutArr, vec2<i32>(i32(gid.x), i32(gid.y)), layer, v + vec4<f32>(f32(layer) * 10.0, 0.0, 0.0, 0.5));
+}
+`;
+
+function checkArrayCodegen(exec, codegen = generateComputeModule) {
+  const srcTex = {
+    width: 2,
+    height: 1,
+    depthOrArrayLayers: 3,
+    format: "rgba32float",
+    data: Float32Array.from({ length: 24 }, (_, i) => i + 1),
+  };
+  const dstTex = {
+    width: 2,
+    height: 1,
+    depthOrArrayLayers: 3,
+    format: "rgba16float",
+    data: new Float32Array(24),
+  };
+  exec
+    .compileComputeModule(ARRAY_COPY)
+    .dispatch("main", { 0: srcTex, 1: dstTex }, [2, 1, 3]);
+  assert.equal(dstTex.data[0], 1, "layer 0 texel 0.x");
+  assert.equal(dstTex.data[8], 19, "layer 1 texel 0.x = 9 + 10");
+  assert.equal(dstTex.data[16], 37, "layer 2 texel 0.x = 17 + 20");
+  assert.equal(dstTex.data[19], 20.5, "rgba16float preserves 4th channel");
+
+  assert.throws(
+    () =>
+      generate(
+        "@group(0) @binding(0) var A: texture_2d_array<f32>; @compute @workgroup_size(1) fn m() { let v = textureLoad(A, vec2<i32>(0, 0), 0); }",
+        codegen,
+      ),
+    /textureLoad signature/,
+  );
+  assert.throws(
+    () =>
+      generate(
+        "@group(0) @binding(0) var A: texture_storage_2d_array<rgba16float, write>; @compute @workgroup_size(1) fn m() { textureStore(A, vec2<i32>(0, 0), vec4<f32>(0.0)); }",
+        codegen,
+      ),
+    /textureStore signature/,
+  );
+}
+
+test("texture_2d_array and texture_storage_2d_array<rgba16float> codegen routes layer indices and enforces arity", () => {
+  checkArrayCodegen({ compileComputeModule });
+});
+
+test("MUTANT: dropping layer index in array textureStore codegen goes red", async () => {
+  const source = fs.readFileSync(CODEGEN, "utf8").replace(/\r\n/g, "\n");
+  const anchor =
+    "code: `H.tstore(${tex.code}, ${coord.code}, ${layer.code}, ${value.code})`,";
+  assert.equal(
+    source.split(anchor).length,
+    2,
+    "array tstore anchor occurs once",
+  );
+  const mutatedUrl = `data:text/javascript;base64,${Buffer.from(
+    source.replace(
+      anchor,
+      () => "code: `H.tstore(${tex.code}, ${coord.code}, 0, ${value.code})`,",
+    ),
+  ).toString("base64")}`;
+  const exec = await importMutated(EXEC, [
+    [`"${pathToFileURL(CODEGEN).href}"`, `"${mutatedUrl}"`],
+  ]);
+  assert.throws(() => checkArrayCodegen(exec), assert.AssertionError);
+});

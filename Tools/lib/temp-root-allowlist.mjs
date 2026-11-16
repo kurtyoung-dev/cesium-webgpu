@@ -398,11 +398,6 @@ export const TEMP_ROOT_ALLOWLIST = Object.freeze({
     reason:
       "2 mkdtemp sandboxes made directly in the temp root, not through Tools/lib/lane-tmp.mjs; row DX-TEMP-ROOT-SANDBOXES",
   },
-  "Tools/visual-regression/water-mask-assets.spec.mjs": {
-    sites: 1,
-    reason:
-      "held: the water-ab patch in flight touches this file, so it is migrated after that lands (that patch moves this sandbox to Tools/lib/lane-tmp.mjs: delete this row when it lands); row DX-TEMP-ROOT-SANDBOXES",
-  },
   "Tools/wave-end-contact-sheet-index.spec.mjs": {
     sites: 1,
     reason:

@@ -299,6 +299,25 @@ class FrameState {
     this.globeVisible = false;
 
     /**
+     * Whether an active FFT ocean surface command was queued on this frame.
+     *
+     * @type {boolean}
+     * @default false
+     * @private
+     */
+    this.oceanFftActive = false;
+
+    /**
+     * Horizontal core radius in meters inside which the active 3D FFT ocean
+     * patch supersedes the flat ellipsoidal globe ocean surface.
+     *
+     * @type {number}
+     * @default 0.0
+     * @private
+     */
+    this.oceanFftCoreRadiusM = 0.0;
+
+    /**
      * The {@link GlobeTranslucencyState} object used by the scene.
      *
      * @type {GlobeTranslucencyState}

@@ -1215,6 +1215,52 @@ class Scene {
 
     this._enableSSR = false;
 
+    /**
+     * Maximum ray-march distance in meters when {@link Scene#enableSSR} is
+     * <code>true</code>. WebGL ignores this option.
+     *
+     * @type {number}
+     * @default 200.0
+     */
+    this.ssrMaxDistance = 200.0;
+
+    /**
+     * Depth-crossing thickness tolerance in meters when {@link Scene#enableSSR}
+     * is <code>true</code>. WebGL ignores this option.
+     *
+     * @type {number}
+     * @default 0.5
+     */
+    this.ssrThickness = 0.5;
+
+    /**
+     * Maximum screen-space ray-march step count when {@link Scene#enableSSR} is
+     * <code>true</code>. WebGL ignores this option.
+     *
+     * @type {number}
+     * @default 96
+     */
+    this.ssrMaxSteps = 96;
+
+    /**
+     * Initial screen-space pixel stride per step when {@link Scene#enableSSR} is
+     * <code>true</code>. WebGL ignores this option.
+     *
+     * @type {number}
+     * @default 2.0
+     */
+    this.ssrStride = 2.0;
+
+    /**
+     * Blend weight in <code>[0.0, 1.0]</code> applied to screen-space
+     * reflections when {@link Scene#enableSSR} is <code>true</code>. WebGL
+     * ignores this option.
+     *
+     * @type {number}
+     * @default 0.5
+     */
+    this.ssrReflectionStrength = 0.5;
+
     // Requests the WebGPU outline pass, which uses scene depth and eye-space
     // normals to paint silhouette and crease edges. It is opt-in because hard
     // outlines conflict with the photorealistic globe presentation. WebGL
@@ -3317,6 +3363,10 @@ class Scene {
    * are composited after geometry rendering. Adds a full-screen ray-march pass.
    * Has no effect on the WebGL path.
    *
+   * Tunable via {@link Scene#ssrMaxDistance}, {@link Scene#ssrThickness},
+   * {@link Scene#ssrMaxSteps}, {@link Scene#ssrStride}, and
+   * {@link Scene#ssrReflectionStrength}.
+   *
    * @type {boolean}
    * @default false
    *
@@ -3764,6 +3814,7 @@ class Scene {
     // frame. Carrying it over would report a settled frame as incomplete
     // forever.
     frameState.commandsDeferred = 0;
+    frameState.oceanFftActive = false;
     frameState.brdfLutGenerator = this._brdfLutGenerator;
     frameState.environmentMap = this.skyBox && this.skyBox._cubeMap;
     frameState.mode = this._mode;

@@ -72,6 +72,10 @@ const OCEAN_TS_PATH = path.join(
   ROOT,
   "packages/engine/Source/Renderer/WebGPU/WebGPUOceanRenderer.ts",
 );
+const OCEAN_DRAW_UNIFORMS_PATH = path.join(
+  ROOT,
+  "packages/engine/Source/Renderer/WebGPU/WebGPUOceanDrawUniforms.ts",
+);
 const PRIMITIVE_PATH = path.join(
   ROOT,
   "packages/engine/Source/Scene/OceanSurfacePrimitive.js",
@@ -92,7 +96,7 @@ function read(file) {
 }
 
 const oceanWgsl = read(OCEAN_WGSL_PATH);
-const oceanTs = read(OCEAN_TS_PATH);
+const oceanTs = `${read(OCEAN_DRAW_UNIFORMS_PATH)}\n${read(OCEAN_TS_PATH)}`;
 const primitiveJs = read(PRIMITIVE_PATH);
 
 const wgslStripped = stripComments(oceanWgsl);
@@ -297,7 +301,7 @@ test("A8 the resolver does not mutate the primitive", () => {
 // ───────────────────────── B. the packing seam ─────────────────────────
 
 test("B1 the buffer size is derived, never written twice", () => {
-  assert.match(oceanTs, /const OCEAN_UNIFORM_FLOATS = 48;/);
+  assert.match(oceanTs, /const OCEAN_UNIFORM_FLOATS = 76;/);
   assert.match(oceanTs, /size: OCEAN_UNIFORM_FLOATS \* 4,/);
   assert.match(oceanTs, /new Float32Array\(OCEAN_UNIFORM_FLOATS\)/);
   // The staging array and the GPU buffer must be sized from the same
@@ -355,7 +359,7 @@ test("B3 the primitive publishes the resolved tail before dispatching", () => {
 
 // ───────────────────── C. the WGSL uniform tail's layout ─────────────────────
 
-test("C1 the struct tail matches the packing order, and the struct is 192 B", () => {
+test("C1 the struct tail matches the packing order, and the struct is 304 B", () => {
   const structText = /struct OceanUniforms \{([\s\S]*?)\n\};/.exec(
     stripComments(oceanWgsl),
   );
@@ -370,7 +374,7 @@ test("C1 the struct tail matches the packing order, and the struct is 192 B", ()
       return { name: m[1], type: m[2] };
     });
 
-  const tail = fields.slice(-9);
+  const tail = fields.slice(-16);
   assert.deepEqual(
     tail.map((f) => `${f.name}:${f.type}`),
     [
@@ -383,6 +387,13 @@ test("C1 the struct tail matches the packing order, and the struct is 192 B", ()
       "celestialMoonIntensity:f32",
       "celestialMoonSinAngularRadius:f32",
       "bathymetry:vec2<f32>",
+      "viewRow0:vec4<f32>",
+      "viewRow1:vec4<f32>",
+      "viewRow2:vec4<f32>",
+      "refractionParams:vec4<f32>",
+      "cascadeLengths:vec4<f32>",
+      "vesselWakeParams:vec4<f32>",
+      "cascadeUvOffsets:vec4<f32>",
     ],
     "the tail order is the packing order",
   );
@@ -390,11 +401,16 @@ test("C1 the struct tail matches the packing order, and the struct is 192 B", ()
   // The vec3 must land on a 16-byte boundary or every float after it slides,
   // which is the failure the pad at the end exists to keep visible.
   const moonAt = fields.findIndex((f) => f.name === "moonDirection");
-  assert.equal(moonAt, fields.length - 5);
+  assert.equal(moonAt, fields.length - 12);
 
   // WGSL layout: f32 is size 4 align 4, vec2<f32> size 8 align 8, vec3<f32>
-  // size 12 align 16. The struct's own alignment is its largest member's.
-  const SIZE = { f32: [4, 4], "vec2<f32>": [8, 8], "vec3<f32>": [12, 16] };
+  // size 12 align 16, vec4<f32> size 16 align 16.
+  const SIZE = {
+    f32: [4, 4],
+    "vec2<f32>": [8, 8],
+    "vec3<f32>": [12, 16],
+    "vec4<f32>": [16, 16],
+  };
   let offset = 0;
   let maxAlign = 1;
   for (const f of fields) {
@@ -406,7 +422,7 @@ test("C1 the struct tail matches the packing order, and the struct is 192 B", ()
     maxAlign = Math.max(maxAlign, align);
   }
   const total = Math.ceil(offset / maxAlign) * maxAlign;
-  assert.equal(total, 192, "the struct must be exactly 48 floats");
+  assert.equal(total, 304, "the struct must be exactly 76 floats");
   assert.match(
     oceanTs,
     new RegExp(`const OCEAN_UNIFORM_FLOATS = ${total / 4};`),

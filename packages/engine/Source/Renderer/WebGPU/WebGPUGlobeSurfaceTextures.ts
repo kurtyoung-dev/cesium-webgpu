@@ -6,14 +6,15 @@
  *     `GPUTextureView`. Fast-path for already-uploaded tiles, with a
  *     special branch for tiles that the WebGPU imagery reprojection
  *     pipeline pre-uploaded into a `GPUTexture`.
- *   - `getOrCreateWaterMaskTexture(host, waterMaskTex)` — borrows an
- *     already-realized compatibility-stub texture when it belongs to the
- *     renderer's device, otherwise caches a cross-device fallback upload.
  *   - `uploadImageSource(host, source, cacheKey, cache)` — the shared
  *     upload primitive: validates the source is a GPU-copyable type,
  *     allocates a `GPUTexture`, runs `copyExternalImageToTexture`, and
  *     records the result in the caller-supplied cache. Returns null on
  *     any error so the caller's cache miss path retries next frame.
+ *
+ * Water-mask texture resolution and retirement live in the companion module
+ * `WebGPUGlobeSurfaceWaterMasks.ts` and are re-exported here for callers that
+ * import the globe texture helpers from one module.
  *
  * The host fields and methods these helpers reach into are public on the
  * renderer, with the underscore prefix retained to mark them as not callable
@@ -29,6 +30,11 @@ import type {
 import { WebGPUMipmapGenerator } from "./WebGPUMipmapGenerator.js";
 import type { WebGPUSharedImageryRealizations } from "./WebGPUSharedImageryRealizations.js";
 import { getShareableImagerySourceIdentity } from "../ImagerySourceIdentity.js";
+export {
+  clearWaterMaskTextureCache,
+  getOrCreateWaterMaskTexture,
+  type WaterMaskTextureHost,
+} from "./WebGPUGlobeSurfaceWaterMasks.js";
 
 /**
  * The subset of `WebGPUContext` the texture helpers reach for frame-owned mip
@@ -130,18 +136,6 @@ export interface TextureCacheHost {
   _webgpuContext?: ImageryRealizationContext | null;
   _diagShouldLog(): boolean;
 }
-
-type StubBackedWaterMaskTexture = Omit<CesiumTextureWithSource, "_texture"> & {
-  _context?: {
-    device?: GPUDevice | null;
-  };
-  _texture?: {
-    _webgpuTexture?: {
-      texture: GPUTexture;
-      view: GPUTextureView;
-    } | null;
-  };
-};
 
 function incrementLogicalCounter(
   counters: WebGPUGlobeLogicalCounters | null | undefined,
@@ -541,187 +535,6 @@ export function getOrCreateImageryTexture(
   // what the tile skeleton flagged — report `isMercator: false` so the
   // shader matches.
   return { view: uploaded, isMercator: false };
-}
-
-/**
- * Resolve a `GPUTextureView` for a water-mask texture.
- *
- * On a WebGPU context, the Cesium `Texture` object's compatibility-stub
- * handle already owns the native `GPUTexture` populated by `Texture.create`.
- * Borrowing its stable view avoids a second allocation, upload, and destroy.
- * The nested device-identity check is load-bearing for multi-context scenes:
- * pooled contexts sharing one `GPUDevice` may borrow, while a texture
- * realized on another device must use the retained `_webgpuSource` fallback.
- *
- * The fallback payload has three source shapes (see
- * `createWaterMaskTextureIfNeeded`):
- *
- *   - `{width, height, arrayBufferView}` — LUMINANCE typed array (the
- *     quantized-mesh 256×256 mask and the shared 1×1 all-water texture).
- *     Uploaded unchanged as single-mip `r8unorm` via `writeTexture`.
- *   - `{width, height, arrayBufferView, rgbaArrayBufferView}` — the composite
- *     hydrography mask. The R channel still carries the luminance mask; G and B
- *     carry the water type and the depth/optics class. Uploaded as
- *     `rgba8unorm` from the RGBA payload instead of the luminance one, and
- *     never borrows the stub's `r8` texture, which holds only the luminance
- *     (so such a tile briefly holds both until the stub is released). WebGL
- *     builds only the LUMINANCE texture and ignores the RGBA payload.
- *   - `ImageBitmap` — uploaded via `copyExternalImageToTexture` with
- *     `flipY: false`, matching `Texture.create({ flipY: false })`.
- *
- * Both routes preserve WebGL's north-first texture row order.
- * `GlobeTerrain.wgsl` applies WebGL's post-translation `1.0 - y` coordinate
- * transform at sampling time, including inherited ancestor-mask transforms.
- * Only fallback uploads enter `_waterMaskTextureCache`; their registered
- * cleanup runs at refcount zero. Stub-native textures remain solely owned and
- * destroyed by `Texture`.
- */
-export function getOrCreateWaterMaskTexture(
-  host: TextureCacheHost,
-  waterMaskTex: CesiumOpaqueTexture,
-): GPUTextureView | null {
-  const wm = waterMaskTex as StubBackedWaterMaskTexture;
-  const device = host._device;
-  const native = wm._texture?._webgpuTexture;
-  const texelSource = wm._webgpuSource as
-    CesiumLuminanceTexelSource | undefined;
-  const hasRgbaHydroPayload = !!texelSource?.rgbaArrayBufferView;
-  // A mask a water provider built is never served from the stub's own texture
-  // (label `GLStub_Texture`): it gets one created here under a stable water
-  // label, so a device census that wraps `createTexture` sees every water
-  // mask by its label at creation (water round 5, FND-7). A terrain's own mask
-  // keeps the base path.
-  const isWaterProviderMask = texelSource?.waterProviderMask === true;
-  if (
-    !hasRgbaHydroPayload &&
-    !isWaterProviderMask &&
-    device !== null &&
-    wm._context?.device === device &&
-    native?.texture &&
-    native.view
-  ) {
-    return native.view;
-  }
-
-  const cacheKey = `wm_${wm._id || "default"}`;
-  const cached = host._waterMaskTextureCache.get(cacheKey);
-  if (cached) return cached.view;
-
-  const source = wm._webgpuSource ?? wm._source ?? wm.image;
-  if (!source) return null;
-
-  if (device === null) return null;
-  const cache = host._waterMaskTextureCache;
-  try {
-    let texture: GPUTexture;
-    let width: number;
-    let height: number;
-
-    if (
-      source instanceof ImageBitmap ||
-      source instanceof HTMLCanvasElement ||
-      source instanceof HTMLImageElement
-    ) {
-      if (source instanceof HTMLImageElement) {
-        // Same undecoded-image guard as `uploadImageSource`.
-        if (!source.complete || source.naturalWidth === 0) return null;
-        width = source.naturalWidth || source.width;
-        height = source.naturalHeight || source.height;
-      } else {
-        width = source.width;
-        height = source.height;
-      }
-      if (width === 0 || height === 0) return null;
-      texture = device.createTexture({
-        label: `Globe ${cacheKey}`,
-        size: [width, height],
-        format: "rgba8unorm",
-        usage:
-          GPUTextureUsage.TEXTURE_BINDING |
-          GPUTextureUsage.COPY_DST |
-          GPUTextureUsage.RENDER_ATTACHMENT,
-      });
-      device.queue.copyExternalImageToTexture(
-        { source, flipY: false },
-        { texture, colorSpace: "srgb" },
-        [width, height],
-      );
-    } else {
-      const texels = source as CesiumLuminanceTexelSource;
-      const data = texels.arrayBufferView;
-      const rgbaData = texels.rgbaArrayBufferView;
-      width = texels.width;
-      height = texels.height;
-      if (
-        !data ||
-        !(width > 0) ||
-        !(height > 0) ||
-        data.length < width * height
-      ) {
-        return null;
-      }
-      if (rgbaData && rgbaData.length >= width * height * 4) {
-        // A stable class prefix (W-A2): the device-loss census finds every
-        // composite hydrography mask by it; the r8 branch keeps base's label.
-        texture = device.createTexture({
-          label: `Globe water hydro mask ${cacheKey}`,
-          size: [width, height],
-          format: "rgba8unorm",
-          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-        });
-        device.queue.writeTexture(
-          { texture },
-          rgbaData,
-          { bytesPerRow: width * 4, rowsPerImage: height },
-          [width, height],
-        );
-      } else {
-        texture = device.createTexture({
-          label: isWaterProviderMask
-            ? `Globe water mask ${cacheKey}`
-            : `Globe ${cacheKey}`,
-          size: [width, height],
-          format: "r8unorm",
-          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-        });
-        device.queue.writeTexture(
-          { texture },
-          data,
-          { bytesPerRow: width, rowsPerImage: height },
-          [width, height],
-        );
-      }
-    }
-
-    const view = texture.createView();
-    cache.set(cacheKey, {
-      texture,
-      view,
-      sourceWidth: width,
-      sourceHeight: height,
-    });
-    // Release the GPU copy when the owning WebGL texture is destroyed
-    // (GlobeSurfaceTile.freeResources → refcount 0). Identity-guarded so
-    // a later re-upload under a reused `_id` is not clobbered.
-    const previousCleanup = wm._webgpuTextureCacheCleanup;
-    wm._webgpuTextureCacheCleanup = () => {
-      previousCleanup?.();
-      if (cache.get(cacheKey)?.texture === texture) {
-        cache.delete(cacheKey);
-        texture.destroy();
-      }
-    };
-    return view;
-  } catch (e) {
-    // Same rationale as `uploadImageSource`: a throw here is a real fault
-    // (OOM / lost device); surface it permanently and let the caller's
-    // cache-miss retry handle recoverable cases.
-    const message = e instanceof Error ? e.message : String(e);
-    console.error(
-      `[CesiumJS:webgpu] water-mask upload failed for "${cacheKey}": ${message}`,
-    );
-    return null;
-  }
 }
 
 /**

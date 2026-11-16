@@ -23896,3 +23896,214 @@ the same fade (`NEW-2D-WEBGPU-OCEAN-HIGHLIGHT-FADE`). Receipts:
 **Not covered.** The fix selects the emitting family only. It does not measure startup cost on a device. It adds no WebGL path (the volumetric cloud march is WebGPU only).
 
 **Files modified.** `packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts`, `WebGPUCloudMarchFeatures.ts`, `Tools/visual-regression/cloud-march-features.spec.mjs`, `cloud-density-domain.spec.mjs`, `cloud-march-emission.spec.mjs`, `webgpu-cloud-godray-current-mask-order.spec.mjs`.
+
+## Bug water-17 - with the logarithmic depth buffer off, the FFT ocean wrote and decoded depth on its frustum slice's range while the globe wrote the camera's, so the surface vanished over near seabed tiles and the refraction read the seabed in front of the water (Edge E-FFT-column, 40 m; 2026-11-14)
+
+*Source: the seat's Edge water legs of 2026-11-13 (diagnosis `DIAG_DAGORLAD.md`); repaired by the water-ab lane's round 4. Status: repaired in the engine and pinned in Node; Edge acceptance owed.*
+
+**Symptom.** Cell `E-FFT-column` at 40 m with log depth off: with `depthTestAgainstTerrain` rows 268-719 lost the ocean and the
+seabed tiles showed; on the default page the refraction read the seabed in front of the water (translucent fallback). After the
+candidate repair a band remained (rows 139-267) where the stage drew the opaque deep body over a shallow seabed.
+
+**Root cause.** The WebGPU globe packs `projection x view` once per frame (camera's whole range, `WebGPUGlobeSurfaceCameraUB.ts`) and
+is drawn unclipped in every frustum it is binned into; the FFT ocean is drawn per frustum with the slice's projection. An ocean
+at 80 m in [0.1, 100] wrote 0.99975, above a 120.8 m seabed's 0.999172 (`less-equal` failed); the same texel unprojected on the
+slice range read 54.7 m, in front of water at 80.6 m. The band: the refraction depth was per frustum and depth is cleared per
+frustum, so water drawn in the nearest frustum over seabed tiles binned only in the second frustum met an empty texel, which the
+stage reads as "nothing behind the water" (an absorbed column), although the seabed's colour was in the capture.
+
+**Fix.** `OceanSurface.wgsl` (non-log variant): `reconstructSceneEyeZ` unprojects on the camera range (camera floats 18/19);
+`oceanFragDepth` writes the slice raster depth re-expressed on the camera range where the frustum kept globe depth (ocean float 61
+= 1) and the raster depth where the frame loop cleared it (the attachment then holds the depth plane, slice range). The log variant
+is unchanged. `WebGPUOceanDrawUniforms.ts`: `setOceanGlobeDepthKept`, the float-61 pack, and `accumulateOceanRefractionDepth` (a whole
+copy in the frame's first ocean frustum, then one `loadOp: "load"` pass per nearer ocean frustum that writes only texels holding a
+surface). `WebGPUSceneRendererFrustumLoop.ts`: the flag per frustum, and the accumulation fed with the globe-pass depth in a
+cleared frame and with the pre-ocean repack in a kept frame. Specs `ocean-nolog-depth-scale.spec.mjs` (N1-N7, mutants M1-M5) and
+`ocean-refraction-mrt-and-frustum.spec.mjs` tests 1, 11, 11b, 11c (camera-range decode, flag per mode, band texel kept across
+frusta; mutants for a copy in every frustum, the kept accumulation unreachable, the flag unreachable).
+
+**What it leaves.** In a cleared no-log frustum the ocean meets the slice-range depth plane and camera-range models, primitives and
+3D Tiles on one scale; in a kept frustum slice-range collections and classification are tested and decoded on the wrong scale
+(main's mixed depth scale). Where both frusta hold a surface the nearer frustum's texel wins. Writing `frag_depth` costs the non-log
+ocean its early depth rejection.
+
+**Files modified.** `packages/engine/Source/Shaders/WebGPU/Ocean/OceanSurface.wgsl`,
+`packages/engine/Source/Renderer/WebGPU/WebGPUOceanDrawUniforms.ts`, `WebGPUSceneRendererFrustumLoop.ts`,
+`Tools/visual-regression/ocean-nolog-depth-scale.spec.mjs`, `Tools/visual-regression/ocean-refraction-mrt-and-frustum.spec.mjs`.
+
+## Bug water-18 - the FFT ocean's refraction stage took the globe's own sea surface for a seabed wherever the globe keeps its sea (Edge probe-fft-ocean, nadir; 2026-11-14)
+
+*Source: the seat's Edge water legs of 2026-11-13 (diagnosis `DIAG_SARNGEBIR.md`); repaired by the water-ab lane's round 4. Status: repaired in the engine and pinned in Node; Edge acceptance owed.*
+
+**Symptom.** On `probe-fft-ocean` at nadir, 600 m, classic globe: crests showed the globe through a near-clear column and troughs
+the translucent fallback, with hard edges on the h = 0 contour (46.58 % of the frame in the light class). The globe-hidden frame
+was the open-water body.
+
+**Root cause.** The stage reads whatever packed depth it is handed as the surface behind the water. The globe removes its sea from
+that depth only through the enhanced-ocean lid (`GlobeTerrain.wgsl`), which needs the enhanced ocean, a first-pass tile with a water
+mask and `showWaterEffect`, 3D with the FFT core active, a water texel near the datum and inside the core radius. The frame loop
+handed the ocean the globe-pass depth (cleared frames) or the pre-ocean repack (kept frames) whatever the lid's state.
+
+**Fix.** `WebGPUSceneRendererFrustumLoop.ts` decides once per frame whether a shown globe lids its sea (enhanced ocean, 3D, FFT core
+active, provider water mask, `showWaterEffect`; `CAPTURE_MODE` never runs in this loop) and, where it keeps it, hands the ocean a
+1x1 zero (no-surface) packed target in cleared and kept frames alike, with no copy and no pre-ocean repack for the ocean; the stage
+returns the open-water body with a valid backdrop, as over a lidded globe. Spec `ocean-refraction-mrt-and-frustum.spec.mjs` tests
+15-26 (the real loop, resolver and shipped stage; mutants A1-A9, each red on its own cases).
+
+The lid also needs the tile to be drawn with a pipeline built for the enhanced ocean. While the enhanced pipelines compile (the
+first frames of that setup, a runtime flip of `enableEnhancedOcean`, a new pipeline key) a tile draws its previous tier's or the
+Tier 0 pipeline, which has no lid, and after a failed compile it keeps doing so (review pass 7's K7). The ocean-tier fade state
+cannot stand in for that: its deficit is 0 after a failed or timed-out compile and for a new key once enhanced has resolved, and
+above 0 during the fade while every tile already lids. So the gate follows what the globe drew this frame:
+`WebGPUGlobeSurfaceRenderer` marks an entry's own pipeline as lidding the sea when an entry built with the enhanced ocean resolves,
+and while it builds a frame's tile commands (before the frame loop runs) records, per scene frame state, a frame in which a tile
+wrote its depth with a pipeline outside that set (`WebGPUGlobeSurfaceOceanTiers.ts`: `markGlobePipelineLidsSea`,
+`noteGlobeDepthPipeline`, `globeDrewSeaWithoutLid`); the loop's lid predicate ends with "no such draw this frame". Such a frame
+hands the ocean the no-surface target in every frustum; the next frame whose tiles all drew lidded pipelines hands it the
+accumulation again. Spec: tests 23 and 26 (cases C11c and C11k; mutant A10) and test 27, which runs the real globe renderer's
+`createTileCommands` and `_noteEnhancedOceanPipelineResolved` in the same bundle as the real loop across frames 7 to 12 (a Tier 0
+fallback, the resolved enhanced pipeline, that same object drawn again as a Tier 2 entry's Tier 1 fallback would draw it (no Tier 2
+entry is built), a failed compile beside a lidded tile, a classic entry's pipeline, another scene's fallback) with in-spec mutants
+A10, R1 (the draw record unreachable) and R2 (the mark removed), each red on its own frame. Test 28 pins float 61 = 1 under the
+depth debug view (mutant X3).
+
+The record must be true of what the globe drew (review passes 7c and 9). A pipeline is marked only when the lid, as the shader
+runs it, can remove the sea and its skirts for its primitives: the entry was built with the enhanced ocean on AND its
+descriptor's fragment entry point is `fragmentMain` (`GLOBE_SEA_LID_FRAGMENT_ENTRY`; any other entry point, known or not, stays
+out of the set) AND it draws triangles (`GLOBE_SEA_LID_TOPOLOGIES`: a triangle list or strip, an absent topology being WebGPU's
+triangle list; any other stays out). The lid drops a tile skirt below the datum by a face normal built from screen-space
+derivatives of the position, which a line does not have (S-1113-72, amending round 4g). The terrain debug views
+(`scene.debugShowTriangulation`, `debugShowTerrainLOD`, `debugShowTerrainNormals`) draw `fragmentDebugTri`, `fragmentDebugLod` or
+`fragmentDebugNormal`, which never reach the lid, so a frame drawn under one keeps the sea, on an opaque and on a translucent globe
+(there the debug pipeline is opaque, writes depth and draws no pre-pass); a view whose debug module the device refuses draws the
+production pipeline and lids. While the enhanced ocean is on, each tile records the pipeline its first pass draws, whatever that
+pass writes, and each depth-only pre-pass it draws. A translucent globe's production colour pass is the blend variant and writes no
+depth, but a classic one styles the water texels as the sea in the scene colour the stage refracts over a seabed; its depth comes
+from the depth-only pre-pass (front face with an opaque back face, back face with a translucent one). So after a runtime flip of
+`enableEnhancedOcean` the frame keeps while either the blend pass or the pre-pass draws its stashed classic pipeline, and lids
+once both resolved. Under the tile provider's wireframe overlay (`tileProvider._debug.wireframe`, CesiumInspector's "Wireframe")
+`createWireframeTileCommands` builds the tile's only pass: it runs the renderer's ocean tick, as `createTileCommands` and the
+capture path do, so a flip of `enableEnhancedOcean` while the overlay is on wipes the overlay's pipelines and it draws nothing until
+its enhanced pipeline has compiled (before, the renderer's tier was never refreshed there and the overlay kept drawing the classic
+line pipeline, which writes the sea's depth, while the frame lidded: review pass 9's B1, older than the record), and it records the
+pipeline it draws. Both wireframe overlays (that one and the scene's `debugShowGlobeWireframe`, recorded as a first pass) draw a
+line list, so neither lids: a frame in which either draws a tile keeps the sea, whatever tier its pipeline was built for. Round 4g
+had counted the enhanced wireframe pipeline as lidding; in Edge on those bytes with log depth off, skirt lines 9.0 to 9.8 m below
+the datum then showed through the water (16,128 line pixels, each within 3 px of a tile boundary). Not recorded: an imagery overdraw pass (blend; it returns imagery before the lid), the translucent back-face
+colour pass (no depth; the far side) and the globe material pipeline (built for the current tier, so it carries the lid); the
+record reads the production pipeline a globe material overrides, on an opaque and on a translucent globe. Spec, all through the
+real tile build, the real `WebGPUGlobeSurfacePipelines.ts` selection, `resolveGlobePipelineEntry` with the renderer's stamp and the
+real mark, and the real loop: test 29 (the three debug views; in-spec and on-disk mutant T3, round 4d's marking, red on the first
+view), test 30 (a translucent globe across a flip, opaque and translucent back face; P1 and P2, each pre-pass note unreachable, red
+at frame 32; E1, the blend first pass left out of the record, red at frame 35, where the pre-pass resolved and the blend pass is
+still classic), test 31 (a two-pass tile whose overdraw pass draws a Tier 0 blend fallback reads the accumulation; the reviewer's
+O1, every pass recorded, red), test 32 (a globe material over a resolved production pipeline reads the accumulation, over a Tier 0
+fallback the no-surface target; the reviewer's O3, the record after the override, red), test 33 (the provider's overlay through the
+real `createWireframeTileCommands` and the real wireframe module, across a flip, on from the start and steady, every frame it
+draws keeping the sea; W1, the overlay neither ticked nor recorded, red at frame 81; W2, not ticked, red at frame 82 on the tier
+it draws; T1, the mark's topology term unreachable, red at frame 82), test 34 (the scene's `debugShowGlobeWireframe` across a
+flip and steady; T1 red at frame 87), test 35 (each terrain debug view on a translucent globe, opaque and
+translucent back face; the reviewer's S5, that frame left out of the record, red) and test 36 (an entry built with the enhanced
+ocean whose fragment entry point is `fragmentPickMain` or one the engine does not know keeps the sea, `fragmentMain` lids; the
+reviewer's S4, the allow-list as a deny-list of the debug entry points, red). `ocean-sea-lid-domain.spec.mjs` takes the lidding
+set's whole domain (fragment entry point x topology x built tier) in one table and one loop through the real mark and record, and
+the globe's production, debug and wireframe entries through the real selectors in both tiers and both log modes (T1 red).
+
+**What it leaves.** Beyond the core radius (0.7 x patch extent) the ocean stays opaque to about 0.95 x extent while the lid is off,
+and a tile whose mask texture has not loaded is not lidded: both stay on the lidded path and can show the pattern. Per texel as
+well: the clipping-edge highlight returns before the lid (`GlobeTerrain.wgsl`), so inside the FFT core a sea fragment within
+`clippingEdgeWidth` pixels of a clipping plane is written to the depth and the stage can take it for a seabed, a strip along the
+edge (a shader change with its own proof, not made here). With `depthTestAgainstTerrain` the hardware depth test still hides
+troughs under the globe's sea. On a globe that keeps its sea no submerged object or seabed shows through the ocean. K7 is repaired
+as above, conservatively: a frame in which any tile drew a recorded pass with a lid-less pipeline keeps the sea for the whole ocean
+(no seabed or submerged object in that frame, the open-water body over open water), and that includes every frame drawn under a
+terrain debug view, for as long as the view is on, and every frame in which a wireframe overlay draws a tile. The wireframe
+module is built without `LOG_DEPTH` (main's code; a row): with the frame kept, the stage no longer reads its depth. Kept although the depth was lidded: a Tier 1 pipeline only warmed (never
+resolved for an entry) and drawn as a Tier 2 fallback; a globe material over a production pipeline still on its fallback, on an
+opaque or a translucent globe (the material pipeline itself carries the current tier); a translucent globe between its two
+compiles (the pre-pass resolved and the blend colour pass still classic: the depth is lidded, the backdrop colour is the classic
+sea's); a translucent back face's depth-only pre-pass on its stashed classic pipeline, which culls front faces and so never holds
+the near sea; a second view of the same scene in the same frame adds its draws. How many frames the compile window lasts in a
+browser is not measured.
+
+**Files modified.** `packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererFrustumLoop.ts`,
+`packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts`,
+`packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceOceanTiers.ts`,
+`Tools/visual-regression/ocean-refraction-mrt-and-frustum.spec.mjs`, `Tools/visual-regression/ocean-sea-lid-domain.spec.mjs`.
+
+## Bug water-19 - the dive gate read the water mask only from the tiles drawn this frame, so under a camera pitched forward it found no tile and answered by the 110 m band (Edge E-DG-bluff-idle and E-DG-bluff-diving, rows L10 and L11; 2026-11-14)
+
+*Source: the seat's third Edge water sitting of 2026-11-14 (diagnosis `DIAG_EMYNMUIL.md` D6); repaired by the water-ab lane's round 4b, and the tile it reads made the height's own by round 4d (review pass 7b, B1). Status: repaired in the engine and pinned in Node; Edge acceptance owed.*
+
+**Symptom.** Over a plateau 34 m above the geoid sea, global water mask on, FFT ocean off, the dive gate allowed what the batch's
+sea-level band refuses, on WebGL and WebGPU alike: bluff-idle allowed the dive over the plateau and read [allow, allow] on its
+lateral path, bluff-diving read [allow, allow] instead of [allow, refuse]. These are main's answers.
+
+**Root cause.** `GlobeWaterDiveGate.sampleRenderedTileWaterAtCamera` looked for the finest tile containing the camera only in
+`globe._renderedSurfaceTiles` (`_surface._tilesToRender`, the tiles drawn this frame). A camera pitched forward (-0.6 rad at
+1280 x 720) does not draw the ground beneath it: the quadtree culls that tile and keeps loading it only because it contains the
+camera (`QuadtreePrimitive` `visitIfVisible`, `CULLED_BUT_NEEDED`). On 24 of 24 dive reads no drawn tile contained the camera, the
+sample read "not evaluated", and with the FFT ocean off the gate fell to `|globeHeight| <= 110 m`. `scene.globeHeight` comes from
+that same culled tile (`Globe.getHeight` walks the quadtree to the deepest tile with a rendered mesh, rendered or culled), so the
+gate's height and its water came from different tile sets. The batch's specs fed only drawn lists that held the camera's tile.
+
+**Fix.** The gate reads the water of the tile the height is read from, through the walk `Globe.getHeight` uses. That walk (the
+first level-zero tile that contains the point, then the raw child fields in south-west, south-east, north-west, north-east order,
+keeping the deepest tile with a rendered mesh; no tile is created) moved unchanged out of `Globe.getHeight` into
+`Scene/findGlobeHeightTile.js`; `Globe.getHeight` calls it and returns what it returned before for every input, and
+`Globe#_getHeightTile(cartographic)` hands the same tile to the gate. `GlobeWaterDiveGate.sampleRenderedTileWaterAtCamera` reads
+that tile's mask wherever the globe has one, drawn this frame or culled, at every level and on every tile edge, so the gate's water
+and `scene.globeHeight` always describe the same tile; the tiles drawn this frame decide only where the globe has no such tile. The
+gate reads the globe only through `Globe`'s own members. Its mask is read as before, and a pending mask still gives the no-mask rule.
+Shared Scene code: one path for both backends.
+
+Why one walk: the first repair (round 4b) had the gate walk the quadtree itself and let the finer of its tile and the finest
+covering drawn tile decide. On an exact shared tile edge, which a camera placed by `Cartesian3.fromDegrees(0, lat, h)` reaches
+(its longitude is exactly 0), a drawn tile across the edge one level finer then supplied the water while the height came from the
+walked tile, and which tile won a tie between equal levels was not pinned (review pass 7b, B1). With one walk the gate cannot pick
+another tile than the height's.
+
+Specs: `water-dive-gate-culled-tile.spec.mjs` (the real gate, the real walk and the shipped EGM2008 grid: the plateau refused from
+the culled tile with and without drawn tiles; seven kinds of mask give the same answers drawn or culled, FFT ocean off and on; a
+coarse drawn tile does not outrank the finer tile under the camera; a deeper tile without a mesh does not decide; a camera exactly
+on the meridian and exactly on the equator is answered from the height's tile when a drawn tile across the edge holds the other
+mask, at the same level and one level finer; the walk's own pins: an edge goes to the first child in its order, the deepest tile
+with a mesh wins, no mesh or no containing level-zero tile gives `undefined`, no tile is created; mutants: the height's tile made
+unreachable, a covering drawn tile outranking it, the level comparison restored, and in the walk the mesh requirement dropped, the
+child order and the level-zero order changed, the final mesh check and the miss of every level-zero tile removed) and
+`water-dive-gate-and-epoch.spec.mjs` case (j) with its mutant. Both specs give their globe the member of the real
+`Globe.prototype` (`Globe.js` bundled with the walk kept real), and the culled spec pins the real `Globe` (a globe made from
+`Globe.prototype`, so the real `_renderedSurfaceTiles` getter reads the surface's drawn list; every tile's child getters record
+the read) on both edges, with the tile across at the same level and one level finer, in six globe shapes (no drawn list, an
+empty one, one holding the meshed tile across the edge, one holding a coarser tile over the camera on either side of the edge,
+every built tile carrying its `parent`), each crossed, where the pair is consistent, with the four decisions the member and
+`getHeight` take outside the walk
+(the globe has a surface or none; the walk gives a tile or none; the z-axis intersection of the surface normal is defined or not,
+a unit sphere entering the branch where `getHeight` reads the bounding region of the walk's tile, when it has one, for how deep
+the ray starts on the normal (every tile of the table has one); the pick on that tile hits or misses): `Globe#_getHeightTile` returns the walk's tile, one of the tree's own, or `undefined` (and does not throw without a
+surface), `Globe.getHeight` picks on that tile alone and returns its height (on a miss it returns `undefined` after one pick;
+with no walked tile it returns `undefined` and picks nothing; on a unit sphere it reads the bounding region from the walk's tile
+and from no other), and neither reads a creating child getter; mutants, by what they break: the member made unreachable, the
+member and `getHeight` each walking the level-zero tiles last to first, each preferring a covering drawn tile to the walk, each
+taking the walk's tile's parent, `getHeight` going through a creating child getter, `getHeight` reading a drawn tile or the
+parent when the pick misses and a drawn tile when the walk gives none, the member handing out a drawn tile when the walk gives
+none, `getHeight` reading the bounding region from a drawn tile, and the member unguarded against a globe with no surface; and
+the north-east fall-through the walk kept from `Globe.getHeight`
+(a lone north-east child that does not contain the point is still the tile; mutant: the fall-through tested), while
+`globe-water-facade.spec.mjs` and `water-globe-camera-tail-ub.spec.mjs` keep the walk real in their bundles and check that the
+member returns a tile of the tree.
+
+**What it leaves.** A culled tile under the camera receives a provider's mask upgrade only while the quadtree still queues it for
+loading (while it has no vertex array and is not DONE), whereas a drawn tile is upgraded in `showTileThisFrame`; with a streamed
+provider whose mask was pending when the tile's resources were made, the gate keeps the no-mask rule (110 m with the FFT ocean off)
+until the tile is drawn. Over a terrain-supplied mask at a pitched pose the terrain-mask arm now decides, as it does at nadir (with
+the FFT ocean on it was the sea-level band). The kit's idle lateral step can catch the controller's zoom inertia (a 2.5 m dive step
+within about 0.55 s of the last wheel notch), which puts the repaired gate in its 25 m band at that read. While the camera rests,
+`scene.globeHeight` is the value read when it last moved and the gate reads the current tree, so a tile-cache eviction or a
+deeper tile that gets a mesh in between can separate them until the camera moves again (a dive moves it at every step). With the
+globe hidden the gate still reads its tiles while `Scene.getHeight` skips it.
+
+**Files modified.** `packages/engine/Source/Scene/GlobeWaterDiveGate.js`, `packages/engine/Source/Scene/Globe.js`,
+`packages/engine/Source/Scene/findGlobeHeightTile.js` (new), `packages/engine/Source/Scene/GlobeWater.js` (JSDoc),
+`Tools/visual-regression/water-dive-gate-culled-tile.spec.mjs`, `Tools/visual-regression/water-dive-gate-and-epoch.spec.mjs`,
+`Tools/visual-regression/globe-water-facade.spec.mjs`, `Tools/visual-regression/water-globe-camera-tail-ub.spec.mjs`.

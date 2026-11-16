@@ -13,16 +13,22 @@
  * Switching tier wipes the renderer-local pipeline caches and rebuilds the new
  * pipelines asynchronously, so the previous tier's pipelines are kept as
  * fallbacks and the shader cross-fades over {@link OCEAN_TRANSITION_DURATION_MS}.
- * The state machine for that lives here, free of any GPU object, so a Node spec
- * can drive the real class instead of matching its source text.
+ * The state machine, tier-view host clones, prior-tier fallback lookup, Tier 2
+ * warm scheduler, and the per-frame record of whether a tile drew a recorded
+ * pass without the enhanced ocean's sea lid live here, free of GPU object
+ * construction, so Node specs can drive the real module directly.
  *
  * What is NOT here: the pipeline caches themselves (the renderer owns them) and
- * the descriptor builders (`WebGPUGlobeSurfacePipelines.ts`).
+ * the WebGPU descriptor builders (`WebGPUGlobeSurfacePipelines.ts`).
  *
  * @module WebGPUGlobeSurfaceOceanTiers
  */
 
 import type { GlobePipelineEntry } from "./WebGPUGlobeSurfaceTypes.js";
+import type {
+  WebGPURenderPipelineCache,
+  WebGPURenderPipelineDescriptor,
+} from "./WebGPURenderPipelineCache.js";
 
 /** Length of the classic-to-enhanced cross-fade once the enhanced pipelines are ready. */
 export const OCEAN_TRANSITION_DURATION_MS = 600;
@@ -347,4 +353,271 @@ export class GlobeUnderwaterWarmPlan {
     this._eligible = false;
     this._candidates.clear();
   }
+}
+
+/** Ocean-tier flags read by descriptor builders on a pipeline host. */
+export interface OceanTierHostSlice {
+  readonly _enhancedOceanEnabled?: boolean;
+  readonly _underwaterOpticsEnabled?: boolean;
+  readonly _waterProviderParityEnabled?: boolean;
+  readonly _toroidalClipmapEnabled?: boolean;
+}
+
+/** Host surface needed to look up a prior ocean tier's cached pipeline. */
+export interface OceanTierFallbackHost extends OceanTierHostSlice {
+  readonly _centralPipelineCache: WebGPURenderPipelineCache | null;
+  readonly _fallbackPipelineCache?: Map<string, GPURenderPipeline>;
+  _noteEnhancedOceanFallbackUsed?(): void;
+}
+
+/** Host surface needed to schedule speculative Tier 2 warms. */
+export interface OceanTierWarmHost extends OceanTierHostSlice {
+  readonly _device: GPUDevice | null;
+  readonly _centralPipelineCache: WebGPURenderPipelineCache | null;
+}
+
+/**
+ * Vertex stride of the quantized-mesh counterpart of an uncompressed key: the
+ * layout `TerrainEncoding._calculateStrideAndOffsets` produces for a quantized
+ * encoding across all eight flag combinations. Shared by the Tier 1 and Tier 2
+ * warms.
+ */
+export function quantizedStrideFor(
+  hasNormals: boolean,
+  hasWebMercatorT: boolean,
+  hasGeodeticSurfaceNormals: boolean,
+): number {
+  return (
+    (hasWebMercatorT || hasNormals ? 16 : 12) +
+    (hasWebMercatorT && hasNormals ? 4 : 0) +
+    (hasGeodeticSurfaceNormals ? 12 : 0)
+  );
+}
+
+/**
+ * A read-only view of `host` pinned to another ocean tier, for building the
+ * descriptor of a pipeline that tier owns. `buildPipelineDescriptor` only reads
+ * the host; a write made through this clone would land on the throwaway object
+ * and be lost, so it must stay read-only. Tier 0 (`!enhanced && !underwater &&
+ * !waterProviderParity`) also clears `_toroidalClipmapEnabled` so all hi-word
+ * and ext-word ocean defines evaluate to zero.
+ */
+export function withOceanTier<T extends OceanTierHostSlice>(
+  host: T,
+  enhanced: boolean,
+  underwater: boolean,
+  waterProviderParity: boolean = host._waterProviderParityEnabled ?? false,
+): T {
+  return Object.assign(Object.create(host) as T, {
+    _enhancedOceanEnabled: enhanced,
+    _underwaterOpticsEnabled: underwater,
+    _waterProviderParityEnabled: waterProviderParity,
+    ...(!enhanced && !underwater && !waterProviderParity
+      ? { _toroidalClipmapEnabled: false }
+      : null),
+  });
+}
+
+/**
+ * Probes the central pipeline cache synchronously for an already-compiled
+ * intermediate ocean tier (`Tier 1` when `Tier 2` is requested, or
+ * `WATER_PROVIDER_PARITY` when `Tier 1` is requested over a water provider).
+ * Never creates a pipeline, synchronously or asynchronously; building a probe
+ * descriptor can still create that tier's shader module on a module-cache
+ * miss. Returns `null` when no intermediate tier is warm so the caller can
+ * probe or bootstrap Tier 0.
+ */
+export function resolvePriorOceanTierSyncPipeline(
+  host: OceanTierFallbackHost,
+  cacheKey: string,
+  descriptorFor: (
+    enhanced: boolean,
+    underwater: boolean,
+    waterProviderParity: boolean,
+  ) => WebGPURenderPipelineDescriptor,
+): GPURenderPipeline | null {
+  const pipelineCache = host._centralPipelineCache;
+  if (!pipelineCache || !host._enhancedOceanEnabled) {
+    return null;
+  }
+  const wpp = host._waterProviderParityEnabled ?? false;
+  if (host._underwaterOpticsEnabled) {
+    const tier1Sync =
+      pipelineCache.getPipelineSync(descriptorFor(true, false, wpp)) ??
+      (wpp
+        ? pipelineCache.getPipelineSync(descriptorFor(true, false, false))
+        : null);
+    if (tier1Sync) {
+      host._fallbackPipelineCache?.set(cacheKey, tier1Sync);
+      return tier1Sync;
+    }
+  }
+  if (wpp) {
+    const paritySync = pipelineCache.getPipelineSync(
+      descriptorFor(false, false, true),
+    );
+    if (paritySync) {
+      host._fallbackPipelineCache?.set(cacheKey, paritySync);
+      host._noteEnhancedOceanFallbackUsed?.();
+      return paritySync;
+    }
+  }
+  return null;
+}
+
+/**
+ * Schedules the delayed background warm of uncompressed + quantized Tier 2
+ * (underwater optics) descriptors so shader-module compilation lands outside
+ * the requesting frame.
+ */
+export function scheduleOceanTier2WarmTask<T extends OceanTierWarmHost>(
+  tier2Host: T,
+  candidate: UnderwaterWarmCandidate,
+  buildWarmDescriptor: (
+    host: T,
+    isQuantized: boolean,
+    strideBytes: number,
+    candidate: UnderwaterWarmCandidate,
+  ) => WebGPURenderPipelineDescriptor,
+): void {
+  const warm = (): void => {
+    const cache = tier2Host._centralPipelineCache;
+    if (!tier2Host._device || !cache) {
+      return;
+    }
+    const quantizedStride = quantizedStrideFor(
+      candidate.hasNormals,
+      candidate.hasWebMercatorT,
+      candidate.hasGeodeticSurfaceNormals,
+    );
+    for (const isQuantized of [false, true]) {
+      cache.warm(
+        buildWarmDescriptor(
+          tier2Host,
+          isQuantized,
+          isQuantized ? quantizedStride : candidate.strideBytes,
+          candidate,
+        ),
+      );
+    }
+  };
+  if (typeof setTimeout === "function") {
+    setTimeout(warm, 180);
+  } else {
+    warm();
+  }
+}
+
+/** A scene's frame state, as far as the globe's sea-lid record reads it. */
+export interface GlobeSeaLidFrame {
+  readonly frameNumber?: number;
+}
+
+/**
+ * The globe terrain shader's fragment entry point that runs the sea lid. The
+ * terrain debug views' entry points (`fragmentDebugTri`, `fragmentDebugLod`,
+ * `fragmentDebugNormal`) and the pick entry point never reach it.
+ */
+export const GLOBE_SEA_LID_FRAGMENT_ENTRY = "fragmentMain";
+
+/**
+ * The primitive topologies on which the sea lid removes the globe's sea and
+ * its tile skirts. The lid drops a skirt below the datum by its face normal,
+ * which it builds from screen-space derivatives of the position; on a line or
+ * a point those derivatives are collinear, the normal vanishes and the test
+ * cannot hold, so a skirt drawn as a line survives the lid. Both wireframe
+ * overlays draw a line list. A descriptor that names no topology draws
+ * WebGPU's default, a triangle list.
+ */
+export const GLOBE_SEA_LID_TOPOLOGIES: ReadonlySet<GPUPrimitiveTopology> =
+  new Set<GPUPrimitiveTopology>(["triangle-list", "triangle-strip"]);
+
+/**
+ * Globe pipelines that carry the enhanced ocean's sea lid: each was resolved
+ * for a pipeline entry built with the enhanced ocean on whose fragment stage is
+ * {@link GLOBE_SEA_LID_FRAGMENT_ENTRY}, which discards the globe's own sea
+ * inside the FFT ocean's core, and which draws one of
+ * {@link GLOBE_SEA_LID_TOPOLOGIES}. A previous-tier fallback (Tier 0, or
+ * water-provider parity) is never in the set, unless the same pipeline object
+ * was itself resolved for an enhanced entry, as a Tier 1 pipeline kept drawing
+ * while Tier 2 compiles was; a wireframe overlay's pipeline never is.
+ */
+const globePipelinesThatLidTheSea = new WeakSet<GPURenderPipeline>();
+
+/**
+ * Per scene frame state, the last frame number in which a globe tile drew a
+ * recorded pass (see {@link noteGlobeDepthPipeline}) with a pipeline outside
+ * `globePipelinesThatLidTheSea`.
+ */
+const globeSeaUnliddedFrames = new WeakMap<
+  GlobeSeaLidFrame,
+  number | undefined
+>();
+
+/**
+ * Records that `entry`'s own pipeline carries the sea lid when the entry was
+ * built with the enhanced ocean on, draws with the fragment entry point that
+ * runs the lid, and draws triangles, on which the lid can remove the sea and
+ * its skirts. Called on every resolution of an entry. Any other fragment entry
+ * point or topology, including one this module does not know, leaves the
+ * pipeline out of the set, so the frames that draw it keep the globe's sea: a
+ * frame in which a wireframe overlay draws a tile keeps it whatever tier the
+ * overlay's pipeline was built for.
+ */
+export function markGlobePipelineLidsSea(
+  entry: Pick<GlobePipelineEntry, "pipeline" | "builtEnhanced" | "descriptor">,
+): void {
+  if (
+    entry.builtEnhanced === true &&
+    entry.pipeline &&
+    GLOBE_SEA_LID_TOPOLOGIES.has(
+      entry.descriptor?.primitive?.topology ?? "triangle-list",
+    ) &&
+    entry.descriptor?.fragment?.entryPoint === GLOBE_SEA_LID_FRAGMENT_ENTRY
+  ) {
+    globePipelinesThatLidTheSea.add(entry.pipeline);
+  }
+}
+
+/**
+ * Records a pipeline a globe tile draws in the current frame while the
+ * enhanced ocean is on. Recorded: the first pass's pipeline whatever it writes
+ * (a translucent globe's blend colour pass writes no depth, but a lid-less one
+ * styles its water texels as the sea in the scene colour the refraction
+ * samples over a seabed), each depth-only pre-pass of a translucent globe, and
+ * the tile provider's wireframe overlay, whose line list never lids (the
+ * scene's `debugShowGlobeWireframe` overlay is a first pass and is recorded as
+ * one). Not recorded: imagery overdraw
+ * passes, which return their imagery before the lid; a translucent back
+ * face's colour pass, which writes no depth and draws only the far side; and a
+ * globe material's pipeline, which is built for the current ocean tier and so
+ * carries the lid (the production pipeline it overrides is recorded). A
+ * recorded pipeline that does not carry the lid keeps the globe's sea for the
+ * whole frame.
+ */
+export function noteGlobeDepthPipeline(
+  frameState: GlobeSeaLidFrame,
+  pipeline: GPURenderPipeline,
+): void {
+  if (!globePipelinesThatLidTheSea.has(pipeline)) {
+    globeSeaUnliddedFrames.set(frameState, frameState.frameNumber);
+  }
+}
+
+/**
+ * Whether a globe tile drew a recorded pass without the sea lid in the frame
+ * `frameState` is on, so that the globe's sea can be in the depth, or in the
+ * scene colour, of that frame. Tile commands are built before the frame's
+ * passes run, so the answer is complete for the frame by the time its passes
+ * read it.
+ */
+export function globeDrewSeaWithoutLid(
+  frameState: GlobeSeaLidFrame | null | undefined,
+): boolean {
+  return (
+    frameState !== null &&
+    frameState !== undefined &&
+    globeSeaUnliddedFrames.has(frameState) &&
+    globeSeaUnliddedFrames.get(frameState) === frameState.frameNumber
+  );
 }

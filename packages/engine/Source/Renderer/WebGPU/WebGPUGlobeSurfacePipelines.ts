@@ -31,15 +31,21 @@ import {
   getProductionShaderModule as getProductionShaderModuleHelper,
   getDebugFragmentShaderModule as getDebugFragmentShaderModuleHelper,
   getClipDistancesShaderModule as getClipDistancesShaderModuleHelper,
+  oceanDefinesHi,
+  oceanDefinesExt,
   type ShaderFactoryHost,
 } from "./WebGPUGlobeSurfaceShaders.js";
 import {
   DebugFragmentMode,
   type GlobePipelineEntry,
 } from "./WebGPUGlobeSurfaceTypes.js";
-import type {
-  GlobeUnderwaterWarmPlan,
-  UnderwaterWarmCandidate,
+import {
+  quantizedStrideFor,
+  resolvePriorOceanTierSyncPipeline,
+  scheduleOceanTier2WarmTask,
+  withOceanTier,
+  type GlobeUnderwaterWarmPlan,
+  type UnderwaterWarmCandidate,
 } from "./WebGPUGlobeSurfaceOceanTiers.js";
 import { buildPickPipelineDescriptor } from "./WebGPUPickCommandHelpers.js";
 import type {
@@ -447,12 +453,12 @@ export function buildPipelineDescriptor(
   // CAPTURE_MODE define folded into `defines` above drops the `@location(1)`
   // output so the fragment stage matches the single target.
   const capLabel = isCapture ? `, capture ${captureFaceFormat}` : "";
-  // The enhanced-ocean styling variant compiles a different GlobeTerrain
-  // module — the `ENHANCED_OCEAN` hi-word branch, selected inside
-  // `getProductionShaderModule` from `host._enhancedOceanEnabled`. The
-  // renderer-local pipeline caches key without the hi word, so they are wiped
-  // on a flag flip instead; see
-  // `WebGPUGlobeSurfaceRenderer._applyEnhancedOceanState`.
+  // The enhanced-ocean and water-provider-parity variants compile distinct
+  // GlobeTerrain modules through `oceanDefinesHi(host)` inside
+  // `getProductionShaderModule`. The renderer-local pipeline caches key
+  // without the hi word, so they are wiped on a flag flip instead; see
+  // `WebGPUGlobeSurfaceRenderer._applyEnhancedOceanState` and
+  // `_applyWaterProviderParityState`.
   const oceanLabel = host._enhancedOceanEnabled
     ? host._underwaterOpticsEnabled
       ? ", enhOceanUw"
@@ -822,62 +828,15 @@ export function resolveCapturePipelineEntrySync(
   return entry.pipeline;
 }
 
-/**
- * Vertex stride of the quantized-mesh counterpart of an uncompressed key: the
- * layout `TerrainEncoding._calculateStrideAndOffsets` produces for a quantized
- * encoding (checked against all eight flag combinations). One copy, shared by
- * the Tier 1 and Tier 2 warms.
- */
-function quantizedStrideFor(
-  hasNormals: boolean,
-  hasWebMercatorT: boolean,
-  hasGeodeticSurfaceNormals: boolean,
-): number {
-  return (
-    (hasWebMercatorT || hasNormals ? 16 : 12) +
-    (hasWebMercatorT && hasNormals ? 4 : 0) +
-    (hasGeodeticSurfaceNormals ? 12 : 0)
-  );
-}
-
-/**
- * A read-only view of `host` pinned to another ocean tier, for building the
- * descriptor of a pipeline that tier owns. `buildPipelineDescriptor` only reads
- * the host; a write made through this clone would land on the throwaway object
- * and be lost, so it must stay that way.
- */
-function withOceanTier(
-  host: PipelineHost,
-  enhanced: boolean,
-  underwater: boolean,
-): PipelineHost {
-  return Object.assign(Object.create(host) as PipelineHost, {
-    _enhancedOceanEnabled: enhanced,
-    _underwaterOpticsEnabled: underwater,
-  });
-}
-
-// Finds a previous-tier pipeline to keep a new entry's tile drawing while its
-// own pipeline compiles. It only LOOKS: a pipeline the central cache does not
-// hold yet is never created here. The first request for an uncached key is
-// skipped for a frame or two, exactly as it is with enhanced ocean off, instead
-// of stalling the render thread on a ~6.6k-line shader (and, as it used to,
-// compiling the same descriptor a second time through `warm`).
-//
-// Clip-distance variants get no fallback. Their module comes from a map keyed
-// by the lo defines only and wiped on every tier flip, so another tier's module
-// would be a fresh shader compile on the render path, and the pipeline built
-// from it could never be served: module identity is part of the cache key.
-//
-// When neither the entry's own pipeline nor a previous tier's is cached (enhanced
-// ocean on from the first frame, or a key first requested under it, such as a
-// new MSAA count after a resize), nothing could draw the tile until the enhanced
-// shader compiled: the E-T capture was black at frame 158 with five enhanced
-// pipelines pending (water round 5, FND-4). The classic (Tier 0) pipeline of the
-// same key is then requested too, asynchronously, and becomes the entry's
-// fallback when it lands, so the tile draws what a classic globe draws until its
-// own tier is ready. The timeout of the fade only ends the fade; the fallback
-// stays until the entry's own pipeline resolves.
+// Finds a previous-tier pipeline in the central cache to keep a new entry's
+// tile drawing while its own ocean/parity variant compiles. Clip-distance
+// variants created fresh without a stashed renderer-local fallback skip the
+// probe because `_clipDistancesShaderModules` is keyed per epoch; transitions
+// from an already-resolved clip-distance or translucency pass still draw
+// seamlessly through `stashResolvedPipelinesAsFallback`. When no prior tier is
+// warm, Tier 0 (`definesHi = 0, definesExt = 0`) is bootstrapped asynchronously
+// so cold-start ocean or parity scenes adopt classic water as soon as Tier 0
+// resolves.
 function resolveCachedFallbackPipeline(
   host: PipelineHost,
   entry: GlobePipelineEntry,
@@ -903,9 +862,10 @@ function resolveCachedFallbackPipeline(
   const descriptorFor = (
     enhanced: boolean,
     underwater: boolean,
+    waterProviderParity: boolean,
   ): WebGPURenderPipelineDescriptor =>
     buildPipelineDescriptor(
-      withOceanTier(host, enhanced, underwater),
+      withOceanTier(host, enhanced, underwater, waterProviderParity),
       isQuantized,
       hasNormals,
       hasWebMercatorT,
@@ -916,14 +876,15 @@ function resolveCachedFallbackPipeline(
       hasGeodeticSurfaceNormals,
       disableCulling,
     );
-  if (host._underwaterOpticsEnabled) {
-    const tier1Sync = pipelineCache.getPipelineSync(descriptorFor(true, false));
-    if (tier1Sync) {
-      host._fallbackPipelineCache?.set(cacheKey, tier1Sync);
-      return tier1Sync;
-    }
+  const priorTierSync = resolvePriorOceanTierSyncPipeline(
+    host,
+    cacheKey,
+    descriptorFor,
+  );
+  if (priorTierSync) {
+    return priorTierSync;
   }
-  const tier0Descriptor = descriptorFor(false, false);
+  const tier0Descriptor = descriptorFor(false, false, false);
   const tier0Sync = pipelineCache.getPipelineSync(tier0Descriptor);
   if (tier0Sync) {
     host._fallbackPipelineCache?.set(cacheKey, tier0Sync);
@@ -933,9 +894,6 @@ function resolveCachedFallbackPipeline(
   pipelineCache
     .getPipeline(tier0Descriptor)
     .then((tier0) => {
-      // Adopted only while the entry still has nothing to draw with; an entry
-      // a later flip dropped from the cache is never drawn, so adopting there
-      // is harmless and needs no generation check.
       if (!entry.pipeline && !entry.fallbackPipeline) {
         entry.fallbackPipeline = tier0;
         host._noteEnhancedOceanFallbackUsed?.();
@@ -947,47 +905,30 @@ function resolveCachedFallbackPipeline(
   return null;
 }
 
-// Warms the two Tier 2 (underwater optics) pipelines of one uncompressed key a
-// beat after it is requested, so the shader-module build they trigger does not
-// land inside the frame that asked. Only reached once the eye has come within
-// `UNDERWATER_WARM_ELIGIBLE_M` of the sea (see `GlobeUnderwaterWarmPlan`).
+// Warms the two Tier 2 (underwater optics) pipelines of one uncompressed key
+// once the eye is within `UNDERWATER_WARM_ELIGIBLE_M` of the sea.
 export function scheduleUnderwaterTier2Warm(
   host: PipelineHost,
   candidate: UnderwaterWarmCandidate,
 ): void {
   const tier2Host = withOceanTier(host, true, true);
-  const warm = (): void => {
-    const cache = host._centralPipelineCache;
-    if (!host._device || !cache) {
-      return;
-    }
-    const quantizedStride = quantizedStrideFor(
-      candidate.hasNormals,
-      candidate.hasWebMercatorT,
-      candidate.hasGeodeticSurfaceNormals,
-    );
-    for (const isQuantized of [false, true]) {
-      cache.warm(
-        buildPipelineDescriptor(
-          tier2Host,
-          isQuantized,
-          candidate.hasNormals,
-          candidate.hasWebMercatorT,
-          false,
-          isQuantized ? quantizedStride : candidate.strideBytes,
-          DebugFragmentMode.NONE,
-          false,
-          candidate.hasGeodeticSurfaceNormals,
-          candidate.disableCulling,
-        ),
-      );
-    }
-  };
-  if (typeof setTimeout === "function") {
-    setTimeout(warm, 180);
-  } else {
-    warm();
-  }
+  scheduleOceanTier2WarmTask(
+    tier2Host,
+    candidate,
+    (warmHost, isQuantized, strideBytes, item) =>
+      buildPipelineDescriptor(
+        warmHost,
+        isQuantized,
+        item.hasNormals,
+        item.hasWebMercatorT,
+        false,
+        strideBytes,
+        DebugFragmentMode.NONE,
+        false,
+        item.hasGeodeticSurfaceNormals,
+        item.disableCulling,
+      ),
+  );
 }
 
 // Selects the production globe pipeline for one vertex / blend / cull
@@ -1054,7 +995,10 @@ export function selectPipeline(
       fallbackPipeline: host._fallbackPipelineCache?.get(cacheKey) ?? null,
       pending: false,
     };
-    if (!entry.fallbackPipeline && host._enhancedOceanEnabled) {
+    if (
+      !entry.fallbackPipeline &&
+      (oceanDefinesHi(host) !== 0 || oceanDefinesExt(host) !== 0)
+    ) {
       entry.fallbackPipeline = resolveCachedFallbackPipeline(
         host,
         entry,

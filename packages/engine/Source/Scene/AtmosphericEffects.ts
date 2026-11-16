@@ -745,6 +745,8 @@ function applyDataDrivenPrecip(
  * Applies local environmental tensor observations to scene atmospheric conditions,
  * weather knobs, wind speed/direction, and precipitation state.
  *
+ * @experimental Scaffolding for weather-ingest coupling; not yet consumed by any renderer.
+ *
  * @param scene The Cesium Scene or atmospheric scene-like object.
  * @param tensorState The decoded local environmental state.
  */

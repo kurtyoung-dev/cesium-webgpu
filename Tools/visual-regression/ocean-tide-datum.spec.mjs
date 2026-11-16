@@ -35,6 +35,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { importMutated } from "./lib/import-mutated.mjs";
 import {
   DATUM_FIX_SITE,
   GEOID_REFERENCE_SITES,
@@ -71,9 +72,8 @@ const { default: JulianDate } = await importEngine("Core/JulianDate.js");
 const { default: EllipsoidTerrainProvider } = await importEngine(
   "Core/EllipsoidTerrainProvider.js",
 );
-const { computeSeaLevelOffset } = await importEngine(
-  "Scene/OceanSurfacePrimitive.js",
-);
+const { default: OceanSurfacePrimitive, computeSeaLevelOffset } =
+  await importEngine("Scene/OceanSurfacePrimitive.js");
 
 // ── the bundled asset, loaded off disk (no network, no Resource) ──────────
 const ASSET = enginePath(GeoidUndulationGrid.ASSET_PATH);
@@ -828,24 +828,204 @@ test("the offset is JS-only: no WGSL or renderer change carries it", () => {
   }
 });
 
-test("the offset is applied after the lattice snap and before the curvature radius", () => {
+// Two real frames of a real primitive at a given tide: the camera moves
+// between them (well inside 4 x patchExtent, so no rebase), which makes the
+// second frame's world-anchored UV offsets non-zero. Returns that frame's
+// offsets, per-cascade offsets and curvature radius.
+const TIDE_GATE_CAMERAS = [
+  Cartographic.fromDegrees(-122.4, 37.8, 120.0),
+  Cartographic.fromDegrees(-122.399, 37.801, 120.0),
+];
+const measureTideFrames = (PrimitiveClass, tideMeters) => {
+  const prim = new PrimitiveClass({
+    enabled: true,
+    verticalDatum: VerticalDatum.ELLIPSOID,
+    tideEnabled: true,
+    tideCallback: () => tideMeters,
+  });
+  for (const cartographic of TIDE_GATE_CAMERAS) {
+    prim.update({
+      time: EPOCH,
+      camera: {
+        positionWC: ellipsoid.cartographicToCartesian(cartographic),
+        positionCartographic: cartographic,
+      },
+      context: {
+        isWebGPU: true,
+        getFeatureRenderer: () => ({ update() {} }),
+      },
+    });
+  }
+  return {
+    uvX: prim._uvOffsetX,
+    uvY: prim._uvOffsetY,
+    cascadeUv: Array.from(prim._cascadeUvOffsets),
+    invRadius: prim._invRadius,
+  };
+};
+
+// The tide offsets the anchor radially (so the curvature radius follows it)
+// and must leave every world-anchored UV offset untouched.
+const assertTideLeavesUvAndMovesRadius = (PrimitiveClass) => {
+  const low = measureTideFrames(PrimitiveClass, 0.0);
+  const high = measureTideFrames(PrimitiveClass, 4.5);
+  const UV_FLOOR = 0.1;
+  assert.ok(
+    Math.abs(low.uvX) > UV_FLOOR && Math.abs(low.uvY) > UV_FLOOR,
+    `the moved camera must give a non-zero UV offset, got (${low.uvX}, ${low.uvY})`,
+  );
+  assert.ok(
+    low.cascadeUv.every((value) => Number.isFinite(value) && value !== 0.0),
+    `every cascade UV offset must be non-zero, got ${low.cascadeUv}`,
+  );
+  assert.equal(high.uvX, low.uvX, "a tide changed the east UV offset");
+  assert.equal(high.uvY, low.uvY, "a tide changed the north UV offset");
+  assert.deepEqual(
+    high.cascadeUv,
+    low.cascadeUv,
+    "a tide changed a per-cascade UV offset",
+  );
+  assert.ok(
+    high.invRadius < low.invRadius,
+    "a +4.5 m tide offset must increase |anchor| and reduce _invRadius",
+  );
+};
+
+const SEA_LEVEL_UV_LINES = [
+  "  this._uvOffsetX = this._phaseOffsetX + offE / L;",
+  "  this._uvOffsetY = this._phaseOffsetY + offN / L;",
+  "  resolveCascadeUvOffsets(this, offE, offN);",
+].join("\n");
+const SEA_LEVEL_RADIUS_LINES = [
+  "  const anchorMag = Cartesian3.magnitude(this._anchor);",
+  "  this._invRadius = anchorMag > 1.0 ? 1.0 / anchorMag : 1.0 / 6371000.0;",
+].join("\n");
+const SEA_LEVEL_CALL = "  const seaLevelOffset = computeSeaLevelOffset(";
+const SEA_LEVEL_APPLY_ANCHOR = "  Cartesian3.clone(this._a0East, this._east);";
+const PRIMITIVE_PATH = enginePath("Scene/OceanSurfacePrimitive.js");
+
+test("the offset is applied after world-anchored UV offset and before the curvature radius", async () => {
+  // Landmarks in update's own order: the UV lines, the sea-level call, then
+  // the curvature radius.
   const src = readEngine("Scene/OceanSurfacePrimitive.js");
-  const snap = src.indexOf("this._uvOffsetY = snapN / L;");
+  const uvOffsetAt = src.indexOf(
+    "this._uvOffsetY = this._phaseOffsetY + offN / L;",
+  );
   const offset = src.indexOf("const seaLevelOffset = computeSeaLevelOffset(");
   const radius = src.indexOf(
     "const anchorMag = Cartesian3.magnitude(this._anchor);",
   );
   assert.ok(
-    snap > 0 && offset > 0 && radius > 0,
+    uvOffsetAt > 0 && offset > 0 && radius > 0,
     "all three landmarks present",
   );
   assert.ok(
-    snap < offset,
-    "the offset must not disturb the world-anchored UV lattice",
+    uvOffsetAt < offset,
+    "the offset must not disturb the world-anchored UV phase offset",
   );
   assert.ok(
     offset < radius,
     "the spherical cap radius must be taken from the OFFSET anchor",
+  );
+
+  // Behaviour: the real primitive, two frames, at two tides.
+  assertTideLeavesUvAndMovesRadius(OceanSurfacePrimitive);
+
+  // Inertness: each wrong ordering below is the real update with one clause
+  // rewritten, and the same gate must reject it on a measured difference.
+  const rejects = async (replacements) => {
+    const Mutated = (await importMutated(PRIMITIVE_PATH, replacements)).default;
+    assert.throws(() => assertTideLeavesUvAndMovesRadius(Mutated), {
+      code: "ERR_ASSERTION",
+    });
+    return {
+      low: measureTideFrames(Mutated, 0.0),
+      high: measureTideFrames(Mutated, 4.5),
+    };
+  };
+  const uvDifference = ({ low, high }) =>
+    Math.abs(high.uvX - low.uvX) + Math.abs(high.uvY - low.uvY);
+
+  // The sea-level height is added to the subpoint along the subpoint's own
+  // geodetic normal before the anchor and the delta are formed, so a moved
+  // camera's delta picks up height x (n2 - n1) . east.
+  const subpointFirst = await rejects([
+    [
+      "  // Establish (or reset) the fixed anchor reference A0 + its ENU basis.",
+      [
+        "  const earlyHeight = computeSeaLevelOffset(this, subpoint, frameState, ellipsoid);",
+        "  const earlyNormal = ellipsoid.geodeticSurfaceNormal(subpoint, new Cartesian3());",
+        "  Cartesian3.multiplyByScalar(earlyNormal, earlyHeight, earlyNormal);",
+        "  Cartesian3.add(subpoint, earlyNormal, subpoint);",
+        "  // Establish (or reset) the fixed anchor reference A0 + its ENU basis.",
+      ].join("\n"),
+    ],
+    [
+      "  if (seaLevelOffset !== 0.0) {",
+      "  if (false && seaLevelOffset !== 0.0) {",
+    ],
+  ]);
+  assert.ok(
+    uvDifference(subpointFirst) > 1e-9,
+    `the subpoint-first ordering must move the UV offset by far more than rounding, moved ${uvDifference(subpointFirst)}`,
+  );
+
+  // The UV lines moved after the sea-level block. They read offE / offN, which
+  // the block never writes, and the anchor is displaced along _a0Up, which is
+  // orthogonal to the east/north axes, so this move alone is output-equivalent:
+  // the gate stays green on it.
+  const movedUvLines = (
+    await importMutated(PRIMITIVE_PATH, [
+      [SEA_LEVEL_UV_LINES, ""],
+      [
+        SEA_LEVEL_APPLY_ANCHOR,
+        `${SEA_LEVEL_UV_LINES}\n${SEA_LEVEL_APPLY_ANCHOR}`,
+      ],
+    ])
+  ).default;
+  assert.doesNotThrow(() => assertTideLeavesUvAndMovesRadius(movedUvLines));
+
+  // The reorder that is not equivalent: the UV lines after the block, with the
+  // delta re-formed from the displaced anchor, and the displacement taken along
+  // the anchor's own geodetic normal instead of _a0Up.
+  const uvAfterAlongNormal = await rejects([
+    [SEA_LEVEL_UV_LINES, ""],
+    [
+      "    Cartesian3.multiplyByScalar(this._a0Up, seaLevelOffset, scratchTmp);",
+      [
+        "    Cartesian3.multiplyByScalar(",
+        "      ellipsoid.geodeticSurfaceNormal(this._anchor, new Cartesian3()),",
+        "      seaLevelOffset,",
+        "      scratchTmp,",
+        "    );",
+      ].join("\n"),
+    ],
+    [
+      SEA_LEVEL_APPLY_ANCHOR,
+      [
+        "  Cartesian3.subtract(this._anchor, this._a0, scratchDelta);",
+        "  offE = Cartesian3.dot(scratchDelta, this._a0East);",
+        "  offN = Cartesian3.dot(scratchDelta, this._a0North);",
+        SEA_LEVEL_UV_LINES,
+        SEA_LEVEL_APPLY_ANCHOR,
+      ].join("\n"),
+    ],
+  ]);
+  assert.ok(
+    uvDifference(uvAfterAlongNormal) > 1e-9,
+    `the local-normal reorder must move the UV offset by far more than rounding, moved ${uvDifference(uvAfterAlongNormal)}`,
+  );
+
+  // The curvature radius taken before the offset: the cap sits on the
+  // un-offset sphere, so a tide no longer changes _invRadius.
+  const radiusFirst = await rejects([
+    [SEA_LEVEL_RADIUS_LINES, ""],
+    [SEA_LEVEL_CALL, `${SEA_LEVEL_RADIUS_LINES}\n${SEA_LEVEL_CALL}`],
+  ]);
+  assert.equal(
+    radiusFirst.high.invRadius,
+    radiusFirst.low.invRadius,
+    "the radius-first ordering must make _invRadius ignore the tide",
   );
 });
 

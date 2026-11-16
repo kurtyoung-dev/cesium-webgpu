@@ -50,6 +50,8 @@ const WGSL = {
   merge: read(`${OCEAN}/OceanMerge.wgsl`),
 };
 const N = 256;
+const CASCADES = 3;
+const TOTAL_TEXELS = CASCADES * N * N;
 
 /**
  * A transform for `loadOceanRenderer` that replaces one exact, unique text in
@@ -72,21 +74,27 @@ function mutation(suffix, from, to) {
   return transform;
 }
 
-/** Two seeded spectra shaped like h(k, t): magnitude falling as 1/|k|. */
+/** Two 3-cascade seeded spectra shaped like h(k, t): magnitude falling as 1/|k|. */
 function seededSpectra() {
   let seed = 12345;
   const rnd = () => {
     seed = (seed * 1103515245 + 12345) & 0x7fffffff;
     return seed / 0x7fffffff - 0.5;
   };
-  const fields = [new Float32Array(N * N * 4), new Float32Array(N * N * 4)];
+  const fields = [
+    new Float32Array(TOTAL_TEXELS * 4),
+    new Float32Array(TOTAL_TEXELS * 4),
+  ];
   for (const field of fields) {
-    for (let y = 0; y < N; y++) {
-      for (let x = 0; x < N; x++) {
-        const k = Math.hypot(x - 128, y - 128) + 1;
-        const i = (y * N + x) * 4;
-        field[i] = Math.fround((rnd() * 0.05) / k);
-        field[i + 1] = Math.fround((rnd() * 0.05) / k);
+    for (let layer = 0; layer < CASCADES; layer++) {
+      const layerScale = 1 / (1 + layer * 0.35);
+      for (let y = 0; y < N; y++) {
+        for (let x = 0; x < N; x++) {
+          const k = Math.hypot(x - 128, y - 128) + 1;
+          const i = ((layer * N + y) * N + x) * 4;
+          field[i] = Math.fround(((rnd() * 0.05) / k) * layerScale);
+          field[i + 1] = Math.fround(((rnd() * 0.05) / k) * layerScale);
+        }
       }
     }
   }
@@ -167,7 +175,7 @@ async function replayBakeFrame({ ifftKernel, transform } = {}) {
 function compareFields(a, b) {
   let maxAbs = 0;
   let identical = 0;
-  for (let t = 0; t < N * N; t++) {
+  for (let t = 0; t < TOTAL_TEXELS; t++) {
     let same = true;
     for (const [fa, fb] of [
       [a[0], b[0]],
@@ -185,33 +193,36 @@ function compareFields(a, b) {
   return { maxAbs, identical };
 }
 
-/** Max abs error of a field pair against an f64 2D IDFT on a sparse grid. */
+/** Max abs error of a 3-layer field pair against an f64 2D IDFT on a sparse grid. */
 function errorVsIdft(fields) {
   let maxErr = 0;
   let maxRef = 0;
   for (let f = 0; f < 2; f++) {
     const spectrum = SPECTRA[f];
-    for (let yy = 0; yy < N; yy += 37) {
-      for (let xx = 0; xx < N; xx += 41) {
-        let re = 0;
-        let im = 0;
-        for (let y = 0; y < N; y++) {
-          for (let x = 0; x < N; x++) {
-            const a = (2 * Math.PI * ((x * xx + y * yy) % N)) / N;
-            const i = (y * N + x) * 4;
-            const c = Math.cos(a);
-            const s = Math.sin(a);
-            re += spectrum[i] * c - spectrum[i + 1] * s;
-            im += spectrum[i] * s + spectrum[i + 1] * c;
+    for (let layer = 0; layer < CASCADES; layer++) {
+      const layerBase = layer * N * N * 4;
+      for (let yy = 0; yy < N; yy += 51) {
+        for (let xx = 0; xx < N; xx += 53) {
+          let re = 0;
+          let im = 0;
+          for (let y = 0; y < N; y++) {
+            for (let x = 0; x < N; x++) {
+              const a = (2 * Math.PI * ((x * xx + y * yy) % N)) / N;
+              const i = layerBase + (y * N + x) * 4;
+              const c = Math.cos(a);
+              const s = Math.sin(a);
+              re += spectrum[i] * c - spectrum[i + 1] * s;
+              im += spectrum[i] * s + spectrum[i + 1] * c;
+            }
           }
+          const o = layerBase + (yy * N + xx) * 4;
+          maxRef = Math.max(maxRef, Math.abs(re), Math.abs(im));
+          maxErr = Math.max(
+            maxErr,
+            Math.abs(fields[f][o] - re),
+            Math.abs(fields[f][o + 1] - im),
+          );
         }
-        const o = (yy * N + xx) * 4;
-        maxRef = Math.max(maxRef, Math.abs(re), Math.abs(im));
-        maxErr = Math.max(
-          maxErr,
-          Math.abs(fields[f][o] - re),
-          Math.abs(fields[f][o + 1] - im),
-        );
       }
     }
   }
@@ -233,8 +244,8 @@ function assertParity(run, reference) {
   const { maxAbs, identical } = compareFields(run.output, reference.output);
   assert.equal(
     identical,
-    N * N,
-    `Stockham vs ping-pong: ${N * N - identical} texels differ (max ${maxAbs})`,
+    TOTAL_TEXELS,
+    `Stockham vs ping-pong: ${TOTAL_TEXELS - identical} texels differ (max ${maxAbs})`,
   );
   const { maxErr } = errorVsIdft(run.output);
   assert.ok(maxErr < 1e-6, `Stockham vs f64 IDFT: ${maxErr}`);
@@ -302,15 +313,15 @@ test("dispatches per frame: 2 inverse-FFT dispatches on Stockham, 32 on ping-pon
   const ifft = (frame) =>
     frame.filter((d) => /Step$|Stockham$/.test(d.entryPoint)).length;
   const steady = (run) => run.frames.at(-1);
-  // Measured: bake frame 6 vs 36, steady frame 4 vs 34.
-  assert.equal(st.bake.length, 6);
-  assert.equal(pp.bake.length, 36);
-  assert.equal(steady(st).length, 4);
-  assert.equal(steady(pp).length, 34);
+  // Measured: bake frame 15 vs 45, steady frame 13 vs 43 (+8 LEAN slope mip + 1 foamAdvect dispatches).
+  assert.equal(st.bake.length, 15);
+  assert.equal(pp.bake.length, 45);
+  assert.equal(steady(st).length, 13);
+  assert.equal(steady(pp).length, 43);
   assert.equal(ifft(steady(st)), 2);
   assert.equal(ifft(steady(pp)), 32);
   for (const d of steady(st).filter((x) => x.entryPoint.endsWith("Stockham"))) {
-    assert.deepEqual(d.workgroups, [N, 1, 1]);
+    assert.deepEqual(d.workgroups, [N, CASCADES, 1]);
   }
 });
 
@@ -319,10 +330,10 @@ test("the kernel switches at runtime without a re-bake or a new resource", async
   const { device, log } = createRecordingDevice();
   const prim = makeOceanPrimitive({ _ifftKernel: "pingpong" });
   await runOceanFrames(api, device, log, prim, 3);
-  // Both kernels' pipelines are requested at initialisation, so a switch
-  // needs no compile: eight compute pipelines, two of them Stockham.
+  // All compute pipelines are requested at initialisation, so a switch
+  // needs no compile: nine compute pipelines, two of them Stockham.
   const compute = log.pipelines.filter((p) => p.kind === "compute");
-  assert.equal(compute.length, 8);
+  assert.equal(compute.length, 9);
   assert.deepEqual(
     compute
       .map((p) => p.compute.entryPoint)
@@ -337,9 +348,15 @@ test("the kernel switches at runtime without a re-bake or a new resource", async
   const [back] = await runOceanFrames(api, device, log, prim, 1);
   assert.deepEqual(
     toStockham.map((d) => d.entryPoint),
-    ["evolve", "horizontalStockham", "verticalStockham", "merge"],
+    [
+      "evolve",
+      "horizontalStockham",
+      "verticalStockham",
+      ...Array(9).fill("merge"),
+      "advectFoam",
+    ],
   );
-  assert.equal(back.length, 34);
+  assert.equal(back.length, 43);
   assert.equal(log.textures.length, textures);
   assert.equal(log.buffers.length, buffers);
 });
@@ -470,9 +487,10 @@ test("MUTANT executor: without f32 rounding the executor no longer reproduces th
   const { stockhamRun: st } = await runs();
   const execPath = path.join(HERE, "lib/wgsl-compute-exec.mjs");
   const runStockham = (exec) => {
-    const tex = (format, width = N, data = null) => ({
+    const tex = (format, width = N, data = null, layers = CASCADES) => ({
       width,
       height: N,
+      depthOrArrayLayers: layers,
       format,
       data,
     });
@@ -481,7 +499,7 @@ test("MUTANT executor: without f32 rounding the executor no longer reproduces th
         new Uint32Array([...v, 0, 0, 0, 0].slice(0, 4)).buffer,
       ),
     });
-    const twiddle = tex("rgba32float", 8);
+    const twiddle = tex("rgba32float", 8, null, 1);
     exec
       .compileComputeModule(WGSL.twiddle)
       .dispatch("precompute", { 0: twiddle, 1: u32(N, 8) }, [8, N / 64, 1]);
@@ -493,24 +511,24 @@ test("MUTANT executor: without f32 rounding the executor no longer reproduces th
     stockham.dispatch(
       "horizontalStockham",
       { 0: twiddle, 1: a1, 2: a2, 3: b1, 4: b2 },
-      [N, 1, 1],
+      [N, CASCADES, 1],
     );
     stockham.dispatch(
       "verticalStockham",
       { 0: twiddle, 1: b1, 2: b2, 3: a1, 4: a2 },
-      [N, 1, 1],
+      [N, CASCADES, 1],
     );
     return [a1.data, a2.data];
   };
   const real = runStockham(await import(pathToFileURL(execPath).href));
-  assert.equal(compareFields(real, st.output).identical, N * N);
+  assert.equal(compareFields(real, st.output).identical, TOTAL_TEXELS);
   const unrounded = runStockham(
     await importMutated(execPath, [
       ["const F = Math.fround;", "const F = (x) => x;"],
     ]),
   );
   assert.ok(
-    compareFields(unrounded, st.output).identical < N * N,
+    compareFields(unrounded, st.output).identical < TOTAL_TEXELS,
     "an executor without f32 rounding must not reproduce the f32 result",
   );
 });

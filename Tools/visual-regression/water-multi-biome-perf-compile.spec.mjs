@@ -9,6 +9,8 @@ import { performance } from "node:perf_hooks";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { buildRiverBinary } from "../build-global-river-binary.mjs";
+import { withLaneTmp } from "../lib/lane-tmp.mjs";
 import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
 import {
   preprocess,
@@ -624,59 +626,105 @@ test("3. Littoral Euclidean SDF water-mask coverage across 28 global water subty
     );
   }
 
-  // Verify Blackwater River, River Area, and River Centerline mask coverage & SDF gradient
+  // Verify Blackwater River, River Area, and River Centerline mask coverage & SDF gradient.
+  // Bounds [minActive, maxActive] (~[0.75x, 1.35x] of physical channel area) are derived
+  // analytically from RiverWaterClassificationProvider.rasterizeRiverPolyline:
+  //   N_phys = L_in_tile * 2 * (hw + 0.745 * aaBand) / A_texel
+  // where aaBand = 0.85 * hypot(dLon * cos(lat), dLat) * R and byteVal > 32 covers
+  // dist <= hw + 0.745 * aaBand:
+  //   - rioNegroBlackwater: L=19.73 km, hw=1800 m, aaBand=334 m, texel=278x278 m -> N_phys=1046 (measured 1044; canonical bloat 2445)
+  //   - mississippiRiver:   L=13.26 km, hw=750 m,  aaBand=235 m, texel=181x209 m -> N_phys=650  (measured 649;  canonical bloat 2296)
+  //   - nileRiver:          L=13.48 km, hw=500 m,  aaBand=235 m, texel=181x209 m -> N_phys=483  (measured 481;  canonical bloat 792)
+  //   - danubeWetland:      L=14.22 km, hw=360 m,  aaBand=289 m, texel=196x278 m -> N_phys=300  (measured 298;  canonical bloat 897)
   const riverSubtypes = [
     {
       name: "Rio Negro Blackwater River (rioNegroBlackwater)",
       lon: -60.02,
       lat: -3.12,
       spanDeg: 0.08,
-      minActive: 800,
+      minActive: 780,
+      maxActive: 1400,
     },
     {
       name: "Mississippi River Meander (mississippiRiver)",
       lon: -90.06,
       lat: 29.94,
       spanDeg: 0.06,
-      minActive: 600,
+      minActive: 485,
+      maxActive: 880,
     },
     {
       name: "Nile River Corridor (nileRiver)",
       lon: 31.23,
       lat: 30.05,
       spanDeg: 0.06,
-      minActive: 600,
+      minActive: 360,
+      maxActive: 650,
     },
     {
       name: "Danube Delta Reed Wetland Channels (danubeWetland)",
       lon: 29.55,
       lat: 45.15,
       spanDeg: 0.08,
-      minActive: 500,
+      minActive: 220,
+      maxActive: 410,
     },
   ];
-  for (const rb of riverSubtypes) {
-    const rRect = {
-      west: (rb.lon - rb.spanDeg) * d2r,
-      south: (rb.lat - rb.spanDeg) * d2r,
-      east: (rb.lon + rb.spanDeg) * d2r,
-      north: (rb.lat + rb.spanDeg) * d2r,
-    };
-    const rMask = riverProvider.augmentWaterMask(
-      new Uint8Array([0]),
-      rRect,
-      64,
-    );
-    assert.ok(rMask, `Expected non-null river water mask at ${rb.name}`);
-    let rActive = 0;
-    for (let i = 0; i < rMask.length; i++) {
-      if (rMask[i] > 32) rActive++;
+  const assertRiverSubtypeBounds = (provider) => {
+    const failures = [];
+    for (const rb of riverSubtypes) {
+      const rRect = {
+        west: (rb.lon - rb.spanDeg) * d2r,
+        south: (rb.lat - rb.spanDeg) * d2r,
+        east: (rb.lon + rb.spanDeg) * d2r,
+        north: (rb.lat + rb.spanDeg) * d2r,
+      };
+      const rMask = provider.augmentWaterMask(new Uint8Array([0]), rRect, 64);
+      if (!rMask) {
+        failures.push(`Expected non-null river water mask at ${rb.name}`);
+        continue;
+      }
+      let rActive = 0;
+      for (let i = 0; i < rMask.length; i++) {
+        if (rMask[i] > 32) rActive++;
+      }
+      if (rActive < rb.minActive || rActive > rb.maxActive) {
+        failures.push(
+          `Expected [${rb.minActive}, ${rb.maxActive}] active river SDF texels at ${rb.name}, got ${rActive}`,
+        );
+      }
     }
-    assert.ok(
-      rActive >= rb.minActive,
-      `Expected >= ${rb.minActive} active river SDF texels at ${rb.name}, got ${rActive}`,
+    assert.deepEqual(failures, [], failures.join("\n"));
+  };
+  assertRiverSubtypeBounds(riverProvider);
+
+  // Negative control: re-injecting CANONICAL_WORLD_RIVERS synthetic chords exceeds maxActive.
+  withLaneTmp("river-canonical-bloat-", (dir) => {
+    const canonPath = path.join(dir, "canonical.bin");
+    buildRiverBinary(canonPath, [], { includeCanonical: true });
+    const canonBuf = fs.readFileSync(canonPath);
+    const combined = Buffer.alloc(
+      8 + (canonBuf.length - 8) + (riverBuf.length - 8),
     );
-  }
+    combined.writeUInt32LE(0x5231454e, 0);
+    combined.writeUInt32LE(
+      canonBuf.readUInt32LE(4) + riverBuf.readUInt32LE(4),
+      4,
+    );
+    canonBuf.copy(combined, 8, 8);
+    riverBuf.copy(combined, 8 + (canonBuf.length - 8), 8);
+    const bloatedProvider = new RiverWaterClassificationProvider(
+      combined.buffer.slice(
+        combined.byteOffset,
+        combined.byteOffset + combined.byteLength,
+      ),
+    );
+    assert.throws(
+      () => assertRiverSubtypeBounds(bloatedProvider),
+      assert.AssertionError,
+      "Re-injecting CANONICAL_WORLD_RIVERS must exceed maxActive upper bounds",
+    );
+  });
 });
 
 test("4. Quantitative multi-biome optical separation baselines across all 12 WaterType subtypes", () => {
@@ -890,8 +938,8 @@ test("7. Phases 15-17: 3-cascade OceanSurface.wgsl & radial CDLOD grid, Subnauti
   );
   assert.match(
     oceanRendererSrc,
-    /cdlodRadialX\s*=\s*Math\.sign\(tx\)\s*\*\s*\(0\.35\s*\*\s*Math\.abs\(tx\)\s*\+\s*0\.65\s*\*\s*tx\s*\*\s*tx\)\s*\*\s*0\.5/,
-    "WebGPUOceanRenderer.createGrid must apply radial quadratic CDLOD vertex grading",
+    /cdlodRadialX\s*=\s*Math\.sign\(tx\)\s*\*\s*\(0\.35\s*\*\s*Math\.abs\(tx\)\s*\+\s*0\.65\s*\*\s*tx\s*\*\s*tx\)\s*;/,
+    "WebGPUOceanRenderer.createGrid must apply [-1, 1] radial quadratic CDLOD vertex grading (6 km extent for patchExtent = 3000 m)",
   );
 
   const oceanSurfaceWgslPath = path.join(

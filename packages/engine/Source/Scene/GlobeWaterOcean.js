@@ -10,6 +10,13 @@ import {
 import OceanSurfacePrimitive, {
   cloneSimulationEpoch,
 } from "./OceanSurfacePrimitive.js";
+import {
+  DEFAULT_OCEAN_CASCADE_LENGTHS,
+  coerceOceanTideAtlas,
+  loadOceanTideAtlas,
+  normalizeOceanCascadeLengths,
+  normalizeOceanSpectrumModel,
+} from "./OceanTideAtlasHelper.js";
 
 /**
  * The opt-in FFT spectral ocean sub-facade, accessed as
@@ -26,9 +33,9 @@ import OceanSurfacePrimitive, {
  * @constructor
  *
  * @param {Scene} scene The owning Scene (source of `scene.primitives`).
- * @param {Globe} [globe] The owning Globe. Read only for its
+ * @param {Globe} [globe] The owning Globe. Read for its
  *   `terrainProvider`, to derive the sea-level vertical datum under
- *   {@link VerticalDatum.AUTO}.
+ *   {@link VerticalDatum.AUTO}, and for its water vessel wake emitters.
  */
 function GlobeWaterOcean(scene, globe) {
   this._scene = scene;
@@ -62,6 +69,13 @@ function GlobeWaterOcean(scene, globe) {
   this._simulationEpoch = undefined;
   this._meanSeaLevelPressure = 1013.25;
   this._ifftKernel = "stockham";
+  this._spectrumModel = "jonswap";
+  this._cascadeLengths = DEFAULT_OCEAN_CASCADE_LENGTHS;
+  this._foamDecayTau = 2.75;
+  this._jonswapGamma = 3.3;
+  this._jonswapFetchMeters = 120000.0;
+  this._directionalSpreadExponent = 8.0;
+  this._tideAtlas = undefined;
 }
 
 /**
@@ -125,6 +139,13 @@ Object.defineProperties(GlobeWaterOcean.prototype, {
           simulationEpoch: this._simulationEpoch,
           meanSeaLevelPressure: this._meanSeaLevelPressure,
           ifftKernel: this._ifftKernel,
+          spectrumModel: this._spectrumModel,
+          cascadeLengths: this._cascadeLengths,
+          foamDecayTau: this._foamDecayTau,
+          jonswapGamma: this._jonswapGamma,
+          jonswapFetchMeters: this._jonswapFetchMeters,
+          directionalSpreadExponent: this._directionalSpreadExponent,
+          tideAtlas: this._tideAtlas,
           globe: this._globe ?? this._scene?.globe,
         });
         prefetchGeoid(this);
@@ -167,7 +188,9 @@ Object.defineProperties(GlobeWaterOcean.prototype, {
   },
 
   /**
-   * Wind direction in radians (0 = +east, counter-clockwise). Applied on
+   * Wind direction in radians (0 = +east, counter-clockwise), in the FFT
+   * patch frame, whose east is true east when the anchor is established and
+   * turns from it by the meridian convergence at each anchor rebase. Applied on
    * enable and live; changing it regenerates the wave spectrum.
    * @memberof GlobeWaterOcean.prototype
    * @type {number}
@@ -473,6 +496,9 @@ Object.defineProperties(GlobeWaterOcean.prototype, {
       this._simulationEpoch = cloneSimulationEpoch(v);
       if (defined(this._primitive)) {
         this._primitive._simulationEpoch = cloneSimulationEpoch(v);
+        this._primitive._epochPinned = defined(
+          this._primitive._simulationEpoch,
+        );
       }
     },
   },
@@ -652,7 +678,172 @@ Object.defineProperties(GlobeWaterOcean.prototype, {
         : this._bathymetryJerlovType;
     },
   },
+
+  /**
+   * WebGPU only. Wave spectrum formulation (`"jonswap"` or `"phillips"`).
+   * @memberof GlobeWaterOcean.prototype
+   * @type {string}
+   * @default "jonswap"
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  spectrumModel: {
+    get: function () {
+      return this._spectrumModel;
+    },
+    set: function (v) {
+      const normalized = normalizeOceanSpectrumModel(v);
+      if (defined(normalized)) {
+        this._spectrumModel = normalized;
+        if (defined(this._primitive)) {
+          this._primitive.spectrumModel = normalized;
+        }
+      }
+    },
+  },
+
+  /**
+   * WebGPU only. Three-cascade spatial domain lengths in metres (`[L0, L1, L2]`).
+   * @memberof GlobeWaterOcean.prototype
+   * @type {ReadonlyArray<number>}
+   * @default [250, 42, 7]
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  cascadeLengths: {
+    get: function () {
+      return this._cascadeLengths;
+    },
+    set: function (v) {
+      const normalized = normalizeOceanCascadeLengths(v);
+      if (defined(normalized)) {
+        this._cascadeLengths = normalized;
+        if (defined(this._primitive)) {
+          this._primitive.cascadeLengths = normalized;
+        }
+      }
+    },
+  },
+
+  /**
+   * WebGPU only. Temporal whitecap dissipation time constant in seconds.
+   * @memberof GlobeWaterOcean.prototype
+   * @type {number}
+   * @default 2.75
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  foamDecayTau: {
+    get: function () {
+      return this._foamDecayTau;
+    },
+    set: function (v) {
+      if (typeof v === "number" && Number.isFinite(v) && v > 0.0) {
+        this._foamDecayTau = v;
+        if (defined(this._primitive)) {
+          this._primitive.foamDecayTau = v;
+        }
+      }
+    },
+  },
+
+  /**
+   * WebGPU only. Hasselmann JONSWAP peak enhancement factor.
+   * @memberof GlobeWaterOcean.prototype
+   * @type {number}
+   * @default 3.3
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  jonswapGamma: {
+    get: function () {
+      return this._jonswapGamma;
+    },
+    set: function (v) {
+      if (typeof v === "number" && Number.isFinite(v) && v > 0.0) {
+        this._jonswapGamma = v;
+        if (defined(this._primitive)) {
+          this._primitive.jonswapGamma = v;
+        }
+      }
+    },
+  },
+
+  /**
+   * WebGPU only. Wind fetch length in metres for JONSWAP peak frequency.
+   * @memberof GlobeWaterOcean.prototype
+   * @type {number}
+   * @default 120000
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  jonswapFetchMeters: {
+    get: function () {
+      return this._jonswapFetchMeters;
+    },
+    set: function (v) {
+      if (typeof v === "number" && Number.isFinite(v) && v > 0.0) {
+        this._jonswapFetchMeters = v;
+        if (defined(this._primitive)) {
+          this._primitive.jonswapFetchMeters = v;
+        }
+      }
+    },
+  },
+
+  /**
+   * WebGPU only. Mitsuyasu cosine-power directional spreading exponent.
+   * @memberof GlobeWaterOcean.prototype
+   * @type {number}
+   * @default 8.0
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  directionalSpreadExponent: {
+    get: function () {
+      return this._directionalSpreadExponent;
+    },
+    set: function (v) {
+      if (typeof v === "number" && Number.isFinite(v) && v > 0.0) {
+        this._directionalSpreadExponent = v;
+        if (defined(this._primitive)) {
+          this._primitive.directionalSpreadExponent = v;
+        }
+      }
+    },
+  },
+
+  /**
+   * WebGPU only. Active `TCG1` harmonic tide constituent grid, or `undefined`
+   * when falling back to {@link TideModel.equilibriumHeight}.
+   * @memberof GlobeWaterOcean.prototype
+   * @type {object|undefined}
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  tideAtlas: {
+    get: function () {
+      return this._tideAtlas;
+    },
+    set: function (v) {
+      this._tideAtlas = coerceOceanTideAtlas(v);
+      if (defined(this._primitive)) {
+        this._primitive.tideAtlas = this._tideAtlas;
+      }
+    },
+  },
 });
+
+/**
+ * WebGPU only. Fetches, optionally SHA-256-verifies, and activates a `TCG1`
+ * harmonic tide constituent grid on this ocean facade (and its active primitive).
+ *
+ * @param {Resource|string} urlOrResource Resource or URL of the `TCG1` binary.
+ * @param {object} [options] Optional integrity parameters.
+ * @param {string} [options.sha256] Expected hex-encoded SHA-256 digest.
+ * @returns {Promise<object>} Promise resolving to the parsed `TideConstituentGrid`.
+ * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+ */
+GlobeWaterOcean.prototype.loadTideAtlas = function (urlOrResource, options) {
+  const that = this;
+  return loadOceanTideAtlas(urlOrResource, options).then(function (grid) {
+    that.tideAtlas = grid;
+    return grid;
+  });
+};
 
 /**
  * Applies local atmospheric and marine environmental parameters sampled from an
