@@ -17,8 +17,10 @@
 //     return csm_debugFaceColor(primIndex);
 //   }
 //
-// `@builtin(primitive_index)` is supported on all WebGPU implementations as
-// of mid-2025; no `enable` directive is needed.
+// The helpers below take the index as a plain `u32` and need no extension. A
+// module whose entry point reads `@builtin(primitive_index)` must open with
+// `enable primitive_index;` (before every declaration, this chunk included)
+// and compiles only on a device created with the `primitive-index` feature.
 //
 // @chunk functions/csm_primitiveIndex
 

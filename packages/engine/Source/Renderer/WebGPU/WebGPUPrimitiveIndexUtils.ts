@@ -1,6 +1,6 @@
 /**
- * WGF-6 helper — `@builtin(primitive_index)` capability detection and
- * pipeline-augmentation utilities.
+ * `@builtin(primitive_index)` capability detection and pipeline-augmentation
+ * utilities.
  *
  * `@builtin(primitive_index)` is a WGSL fragment-shader builtin that gives the
  * triangle index (0..N-1) of the rasterized primitive within the current draw
@@ -11,14 +11,21 @@
  * WebGL has no equivalent — `gl_PrimitiveID` exists only in geometry shaders,
  * which WebGL doesn't expose. So this is a WebGPU-only capability.
  *
+ * The builtin belongs to an optional WebGPU feature. A module may use it only
+ * on a device created with the `primitive-index` feature, and only when the
+ * module opens with the `enable primitive_index;` directive, which like every
+ * WGSL directive must precede all declarations. On any other device, or
+ * without the directive, `createShaderModule` reports a validation error.
+ *
  * Companion WGSL chunk: `Shaders/WebGPU/chunks/functions/csm_primitiveIndex.wgsl`
  * provides `csm_debugFaceColor`, `csm_encodePrimitiveIndex`, and
  * `csm_isWireframeEdge` helpers.
  *
  * @example
  * if (WebGPUPrimitiveIndexUtils.isSupported(device)) {
- *   const wireframeFS = WebGPUPrimitiveIndexUtils.generateWireframeOverlayWGSL();
- *   // Plug into a debug post-process or as a fragment variant on terrain.
+ *   const faceColorFS = device.createShaderModule({
+ *     code: WebGPUPrimitiveIndexUtils.generateFaceColorWGSL(),
+ *   });
  * }
  * @module WebGPUPrimitiveIndexUtils
  */
@@ -26,55 +33,29 @@
 /// <reference types="@webgpu/types" />
 
 /**
+ * The WebGPU feature a device must be created with before any of its shader
+ * modules may read `@builtin(primitive_index)`.
+ */
+export const PRIMITIVE_INDEX_FEATURE = "primitive-index" as GPUFeatureName;
+
+/**
+ * The WGSL directive a module must open with to read
+ * `@builtin(primitive_index)`. It must come before every declaration.
+ */
+export const PRIMITIVE_INDEX_ENABLE_DIRECTIVE = "enable primitive_index;";
+
+/**
  * Utilities for the WebGPU `@builtin(primitive_index)` fragment input.
  */
 export class WebGPUPrimitiveIndexUtils {
   /**
-   * `primitive_index` is a core WGSL builtin in the current spec — no feature
-   * flag is needed on a compliant WebGPU implementation. This getter exists
-   * so callers can centralize feature gating in case a driver fails to
-   * compile shaders that use it (older Intel/Mali drivers have been flaky).
-   *
-   * Performs a tiny one-shot test compile and caches the result per device.
+   * Whether shader modules created on `device` may read
+   * `@builtin(primitive_index)`: true exactly when the device was created
+   * with the `primitive-index` feature. A device's feature set is fixed at
+   * creation, so the answer never changes for a given device.
    */
   static isSupported(device: GPUDevice): boolean {
-    const cached = WebGPUPrimitiveIndexUtils._supportCache.get(device);
-    if (cached !== undefined) {
-      return cached;
-    }
-    let supported = true;
-    try {
-      const probe = `
-        @vertex fn vs() -> @builtin(position) vec4<f32> {
-          return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-        }
-        @fragment fn fs(@builtin(primitive_index) p: u32)
-            -> @location(0) vec4<f32> {
-          return vec4<f32>(f32(p & 1u), 0.0, 0.0, 1.0);
-        }
-      `;
-      device.pushErrorScope("validation");
-      device.createShaderModule({
-        label: "PrimitiveIndex support probe",
-        code: probe,
-      });
-      // Drain the error scope synchronously (best-effort — if it queues, the
-      // failure will surface in console; we still cache true here).
-      device.popErrorScope().then((err) => {
-        if (err) {
-          WebGPUPrimitiveIndexUtils._supportCache.set(device, false);
-          //>>includeStart('debug', pragmas.debug);
-          console.warn(
-            `[WebGPUPrimitiveIndexUtils] @builtin(primitive_index) probe failed: ${err.message}`,
-          );
-          //>>includeEnd('debug');
-        }
-      });
-    } catch (e) {
-      supported = false;
-    }
-    WebGPUPrimitiveIndexUtils._supportCache.set(device, supported);
-    return supported;
+    return device.features.has(PRIMITIVE_INDEX_FEATURE);
   }
 
   /**
@@ -82,11 +63,17 @@ export class WebGPUPrimitiveIndexUtils {
    * distinct color, useful for visually inspecting tile triangulation,
    * polygon earcut output, or model mesh structure.
    *
-   * The shader expects `@builtin(position)` to be the only other vertex-stage
-   * varying — combine with any vertex shader that emits clip-space positions.
+   * The shader reads no vertex-stage varying, so its module can pair with any
+   * vertex module that emits clip-space positions. The text is a complete
+   * fragment module that opens with the `enable primitive_index;` directive:
+   * create it as a module of its own (concatenated after other declarations,
+   * the directive would no longer come first), on a device for which
+   * {@link WebGPUPrimitiveIndexUtils.isSupported} is true.
    */
   static generateFaceColorWGSL(): string {
     return `
+${PRIMITIVE_INDEX_ENABLE_DIRECTIVE}
+
 @fragment
 fn fragmentMain(@builtin(primitive_index) primIndex: u32)
     -> @location(0) vec4<f32> {
@@ -102,9 +89,13 @@ fn fragmentMain(@builtin(primitive_index) primIndex: u32)
    * Generates a fragment shader that encodes the triangle index as a 32-bit
    * RGBA8 color, suitable for readback through a pick framebuffer to perform
    * per-triangle picking without a separate pick render pass.
+   * Like {@link WebGPUPrimitiveIndexUtils.generateFaceColorWGSL}, the text is
+   * a complete fragment module that opens with `enable primitive_index;`.
    */
   static generatePrimitivePickWGSL(): string {
     return `
+${PRIMITIVE_INDEX_ENABLE_DIRECTIVE}
+
 @fragment
 fn fragmentMain(@builtin(primitive_index) primIndex: u32)
     -> @location(0) vec4<f32> {
@@ -130,8 +121,6 @@ fn fragmentMain(@builtin(primitive_index) primIndex: u32)
       (rgba[offset + 3] << 24)
     );
   }
-
-  private static _supportCache = new WeakMap<GPUDevice, boolean>();
 }
 
 export default WebGPUPrimitiveIndexUtils;

@@ -26,15 +26,16 @@ describe("Renderer/WebGPU/WebGPUFeatureFlags", function () {
         "indirect-first-instance",
         "subgroups",
         "bgra8unorm-storage",
+        "primitive-index",
         "texture-compression-bc",
         "texture-compression-etc2",
         "texture-compression-astc",
       ]);
     });
 
-    it("has exactly 14 entries with no duplicates", function () {
-      expect(DESIRED_FEATURES.length).toBe(14);
-      expect(new Set(DESIRED_FEATURES).size).toBe(14);
+    it("has exactly 15 entries with no duplicates", function () {
+      expect(DESIRED_FEATURES.length).toBe(15);
+      expect(new Set(DESIRED_FEATURES).size).toBe(15);
     });
 
     it("lists float32-filterable first (terrain heightmap filtering)", function () {

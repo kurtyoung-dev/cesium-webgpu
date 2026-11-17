@@ -221,7 +221,6 @@
 "packages/engine/Source/Renderer/WebGPU/WebGPUPrimitiveCommands.ts"	"@typescript-eslint/no-unused-vars"	4
 "packages/engine/Source/Renderer/WebGPU/WebGPUPrimitiveCommands.ts"	"no-duplicate-imports"	2
 "packages/engine/Source/Renderer/WebGPU/WebGPUPrimitiveCommands.ts"	"no-useless-assignment"	2
-"packages/engine/Source/Renderer/WebGPU/WebGPUPrimitiveIndexUtils.ts"	"@typescript-eslint/no-unused-vars"	1
 "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts"	"no-duplicate-imports"	5
 "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts"	"no-use-before-define"	6
 "packages/engine/Source/Renderer/WebGPU/WebGPURenderBundleManager.ts"	"@typescript-eslint/no-unused-vars"	2

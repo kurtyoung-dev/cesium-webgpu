@@ -4,9 +4,9 @@ describe("Renderer/WebGPU/WebGPUPrimitiveIndexUtils", function () {
   // The WGSL generators and the pick decoder are pure functions — no GPU
   // device, no Cesium scene context, no async setup. Those are exercised
   // unconditionally below. The single device-bound path (`isSupported`,
-  // which calls `device.createShaderModule`) is guarded behind a real
-  // adapter request and skipped via `pending()` when WebGPU is absent so
-  // the suite stays green in non-WebGPU CI.
+  // which reads `device.features`) is guarded behind a real adapter request
+  // and skipped via `pending()` when WebGPU is absent so the suite stays
+  // green in non-WebGPU CI.
 
   let device;
   const hasWebGPU =
@@ -72,10 +72,10 @@ describe("Renderer/WebGPU/WebGPUPrimitiveIndexUtils", function () {
       expect(wgsl).toContain("return vec4<f32>(r, g, b, 1.0);");
     });
 
-    it("is trimmed (no leading/trailing whitespace)", function () {
+    it("is trimmed and opens with the primitive_index enable directive", function () {
       const wgsl = WebGPUPrimitiveIndexUtils.generateFaceColorWGSL();
       expect(wgsl).toBe(wgsl.trim());
-      expect(wgsl.startsWith("@fragment")).toBe(true);
+      expect(wgsl.startsWith("enable primitive_index;")).toBe(true);
     });
 
     it("returns deterministic, identical output across calls", function () {
@@ -106,10 +106,10 @@ describe("Renderer/WebGPU/WebGPUPrimitiveIndexUtils", function () {
       expect(wgsl).toContain("return vec4<f32>(r, g, b, a);");
     });
 
-    it("is trimmed (no leading/trailing whitespace)", function () {
+    it("is trimmed and opens with the primitive_index enable directive", function () {
       const wgsl = WebGPUPrimitiveIndexUtils.generatePrimitivePickWGSL();
       expect(wgsl).toBe(wgsl.trim());
-      expect(wgsl.startsWith("@fragment")).toBe(true);
+      expect(wgsl.startsWith("enable primitive_index;")).toBe(true);
     });
 
     it("returns deterministic, identical output across calls", function () {
@@ -200,11 +200,11 @@ describe("Renderer/WebGPU/WebGPUPrimitiveIndexUtils", function () {
       }
     });
 
-    it("returns a boolean and caches the result per device", function () {
+    it("answers the device's primitive-index feature, the same on every read", function () {
       const first = WebGPUPrimitiveIndexUtils.isSupported(device);
       const second = WebGPUPrimitiveIndexUtils.isSupported(device);
       expect(typeof first).toBe("boolean");
-      // Second call must hit the WeakMap cache and return the same value.
+      expect(first).toBe(device.features.has("primitive-index"));
       expect(first).toBe(second);
     });
   });

@@ -53,6 +53,7 @@ import {
   scheduleUnderwaterTier2Warm as scheduleUnderwaterTier2WarmHelper,
 } from "./WebGPUGlobeSurfacePipelines.js";
 import { ShaderDefine } from "./WebGPUShaderDefines.js";
+import { WebGPUPrimitiveIndexUtils } from "./WebGPUPrimitiveIndexUtils.js";
 import {
   isWebGPULogDepthActive,
   isWebGPUPickLogDepthActive,
@@ -1603,9 +1604,16 @@ export class WebGPUGlobeSurfaceRenderer {
     // Wireframe is not a fragment mode — it is a topology plus index-buffer
     // swap — so it stays its own boolean and wins over the fragment modes,
     // being the more structural diagnostic.
+    //
+    // A view the device cannot draw counts as not requested: the triangulation
+    // view's entry point needs the `primitive-index` feature, so on a device
+    // without it a requested LOD or normals view is the one drawn.
     const debugWireframe = frameState.debugShowGlobeWireframe === true;
     let debugFragmentMode: DebugFragmentMode = DebugFragmentMode.NONE;
-    if (frameState.debugShowTriangulation === true) {
+    if (
+      frameState.debugShowTriangulation === true &&
+      WebGPUPrimitiveIndexUtils.isSupported(device)
+    ) {
       debugFragmentMode = DebugFragmentMode.TRIANGULATION;
     } else if (frameState.debugShowTerrainLOD === true) {
       debugFragmentMode = DebugFragmentMode.LOD;
@@ -1651,6 +1659,8 @@ export class WebGPUGlobeSurfaceRenderer {
     // carrier; only the camera and tile UBs remain per-pass.
     const eclipseUB = this._eclipseUniforms.prepare(device, frameState);
 
+    // Set when the first pass draws a terrain debug view's own pipeline.
+    let debugViewDrawn = false;
     for (let pass = 0; pass < passCount; pass++) {
       const isSubsequentPass = pass > 0;
       const layerStart = pass * imagerySlots;
@@ -1699,7 +1709,62 @@ export class WebGPUGlobeSurfaceRenderer {
       // Wireframe is a structural overlay — only the first pass renders it,
       // subsequent passes are the multi-imagery overdraw which would just
       // double-rasterize the same edges.
-      if (debugWireframe && !isSubsequentPass) {
+      const wireframePass = debugWireframe && !isSubsequentPass;
+      // Production's pipeline is selected on every pass but a wireframe one,
+      // whether or not a debug view draws the pass: the view replaces only
+      // what the pass draws, so production's pipelines compile, and drive the
+      // enhanced ocean's classic-to-enhanced fade, as they do without it.
+      //
+      // When the globe is translucent, the front-face color command takes the
+      // ALPHA-blend pipeline variant — blend src-alpha/one-minus-src-alpha,
+      // depth-write off — matching WebGL's
+      // `getTranslucentFrontFaceRenderState` (BlendingState.ALPHA_BLEND with
+      // depthMask false). Selecting the blend variant only for subsequent
+      // imagery passes would leave the first-pass translucent front face
+      // opaque, with the pipeline discarding the per-fragment alpha the
+      // fragment shader produced, so an enabled translucent globe would still
+      // composite fully opaque. The depth-only back-face pre-pass writes the
+      // far-side depth, so the blend pass has correct occlusion.
+      const productionPipeline = !wireframePass
+        ? selectPipelineHelper(
+            this,
+            gpuResources.isQuantized,
+            gpuResources.hasNormals,
+            gpuResources.hasWebMercatorT,
+            isSubsequentPass || globeTranslucent,
+            gpuResources.strideBytes,
+            useClipDistances,
+            gpuResources.hasGeodeticSurfaceNormals,
+            disableCulling,
+          )
+        : null;
+      // Cold path: a terrain debug view draws on the first pass only, and only
+      // with its own pipeline. Its colours are the tile's level, normal or
+      // triangle, never its imagery, so the first pass paints the whole
+      // picture: an imagery overdraw pass has nothing to add, and production's
+      // would paint imagery over the view. Without its pipeline (the device
+      // refused the augmented module, or the pipeline is still compiling) the
+      // view does not draw and every pass is production's: each decision
+      // below that would differ for a debug view (the blend variant of a
+      // translucent globe, hardware clip distances, culling, the material
+      // override, both translucency depth pre-passes and the record of what
+      // drew) reads `debugPipeline`.
+      const debugPipeline =
+        debugFragmentMode !== DebugFragmentMode.NONE &&
+        !isSubsequentPass &&
+        !wireframePass
+          ? selectDebugFragmentPipelineHelper(
+              this,
+              debugFragmentMode,
+              gpuResources.isQuantized,
+              gpuResources.hasNormals,
+              gpuResources.hasWebMercatorT,
+              false,
+              gpuResources.strideBytes,
+              gpuResources.hasGeodeticSurfaceNormals,
+            )
+          : null;
+      if (wireframePass) {
         pipeline = selectWireframePipelineHelper(
           this,
           gpuResources.isQuantized,
@@ -1708,57 +1773,16 @@ export class WebGPUGlobeSurfaceRenderer {
           gpuResources.strideBytes,
           gpuResources.hasGeodeticSurfaceNormals,
         );
-      } else if (debugFragmentMode !== DebugFragmentMode.NONE) {
-        // Cold path: try the debug fragment variant, falling back to the
-        // production pipeline when the device cannot compile the augmented
-        // module — a driver missing primitive_index, for instance. The debug
-        // fragment and clip-distances combination is deliberately unsupported,
-        // since the debug variants do not share the augmented VertexOutput, so
-        // it also falls through to the production module.
-        pipeline =
-          selectDebugFragmentPipelineHelper(
-            this,
-            debugFragmentMode,
-            gpuResources.isQuantized,
-            gpuResources.hasNormals,
-            gpuResources.hasWebMercatorT,
-            isSubsequentPass,
-            gpuResources.strideBytes,
-            gpuResources.hasGeodeticSurfaceNormals,
-          ) ??
-          selectPipelineHelper(
-            this,
-            gpuResources.isQuantized,
-            gpuResources.hasNormals,
-            gpuResources.hasWebMercatorT,
-            isSubsequentPass,
-            gpuResources.strideBytes,
-            false,
-            gpuResources.hasGeodeticSurfaceNormals,
-            disableCulling,
-          );
+      } else if (debugPipeline) {
+        // A drawing debug view takes no clip-distances variant: the debug
+        // entry points do not share the augmented VertexOutput.
+        pipeline = debugPipeline;
+        debugViewDrawn = true;
       } else {
-        // When the globe is translucent, the front-face color command takes the
-        // ALPHA-blend pipeline variant — blend src-alpha/one-minus-src-alpha,
-        // depth-write off — matching WebGL's
-        // `getTranslucentFrontFaceRenderState` (BlendingState.ALPHA_BLEND with
-        // depthMask false). Selecting the blend variant only for subsequent
-        // imagery passes would leave the first-pass translucent front face
-        // opaque, with the pipeline discarding the per-fragment alpha the
-        // fragment shader produced, so an enabled translucent globe would still
-        // composite fully opaque. The depth-only back-face pre-pass writes the
-        // far-side depth, so the blend pass has correct occlusion.
-        pipeline = selectPipelineHelper(
-          this,
-          gpuResources.isQuantized,
-          gpuResources.hasNormals,
-          gpuResources.hasWebMercatorT,
-          isSubsequentPass || globeTranslucent,
-          gpuResources.strideBytes,
-          useClipDistances,
-          gpuResources.hasGeodeticSurfaceNormals,
-          disableCulling,
-        );
+        pipeline = productionPipeline;
+      }
+      if (isSubsequentPass && debugViewDrawn) {
+        continue;
       }
       if (!pipeline) {
         deferredPasses++;
@@ -1798,7 +1822,7 @@ export class WebGPUGlobeSurfaceRenderer {
       if (
         !isSubsequentPass &&
         !debugWireframe &&
-        debugFragmentMode === DebugFragmentMode.NONE &&
+        debugPipeline === null &&
         tpMaterial &&
         tpMaterial.wgslShaderSource &&
         tpMaterial.wgslShaderSource.length > 0
@@ -1979,10 +2003,12 @@ export class WebGPUGlobeSurfaceRenderer {
       // - `!isSubsequentPass` — once per tile, not once per imagery-layer pass.
       //   Imagery layers blend over each other in subsequent passes; the depth
       //   pre-pass only needs to run for the first.
-      // - `!debugWireframe && debugFragmentMode === NONE` — the debug variants
-      //   own the pipeline entirely, so the pre-pass is suppressed and the
-      //   debug visualization renders its own depth without a pre-emptive write
-      //   affecting LOD or triangulation overlay visibility.
+      // - `!debugWireframe && productionPipeline !== null` — the pre-pass
+      //   pipelines are selected whenever production's colour pipeline is, as
+      //   production selects them. A drawing debug variant owns the pass
+      //   entirely, so it draws no pre-pass (`debugPipeline === null` below)
+      //   and the debug visualization renders its own depth without a
+      //   pre-emptive write affecting LOD or triangulation overlay visibility.
       // - `!cameraUnderground` — the three-pass technique is mutually exclusive
       //   with an underground camera. Underground, `disableCulling` above
       //   already forces cullMode: "none" on the regular color command, giving
@@ -2013,8 +2039,10 @@ export class WebGPUGlobeSurfaceRenderer {
         !cameraUnderground &&
         !isSubsequentPass &&
         !debugWireframe &&
-        debugFragmentMode === DebugFragmentMode.NONE
+        productionPipeline !== null
       ) {
+        // Both pre-pass pipelines are selected as production selects them; a
+        // drawing debug view draws neither.
         const depthOnlyPipeline = selectDepthOnlyBackFacePipelineHelper(
           this,
           gpuResources.isQuantized,
@@ -2024,7 +2052,7 @@ export class WebGPUGlobeSurfaceRenderer {
           useClipDistances,
           gpuResources.hasGeodeticSurfaceNormals,
         );
-        if (depthOnlyPipeline) {
+        if (depthOnlyPipeline && debugPipeline === null) {
           // This pre-pass writes the translucent globe's depth.
           if (this._enhancedOceanEnabled) {
             noteGlobeDepthPipeline(frameState, depthOnlyPipeline);
@@ -2075,7 +2103,7 @@ export class WebGPUGlobeSurfaceRenderer {
           useClipDistances,
           gpuResources.hasGeodeticSurfaceNormals,
         );
-        if (translucentBackPipeline) {
+        if (translucentBackPipeline && debugPipeline === null) {
           commands.push({
             pipeline: translucentBackPipeline,
             bindGroups: [bindGroup0, bindGroup1, bindGroup2, bindGroup3],
@@ -2119,8 +2147,10 @@ export class WebGPUGlobeSurfaceRenderer {
         !cameraUnderground &&
         !isSubsequentPass &&
         !debugWireframe &&
-        debugFragmentMode === DebugFragmentMode.NONE
+        productionPipeline !== null
       ) {
+        // Selected as production selects it; a drawing debug view does not
+        // draw it.
         const depthOnlyFrontPipeline = selectDepthOnlyFrontFacePipelineHelper(
           this,
           gpuResources.isQuantized,
@@ -2130,7 +2160,7 @@ export class WebGPUGlobeSurfaceRenderer {
           useClipDistances,
           gpuResources.hasGeodeticSurfaceNormals,
         );
-        if (depthOnlyFrontPipeline) {
+        if (depthOnlyFrontPipeline && debugPipeline === null) {
           // This pre-pass writes the translucent globe's depth.
           if (this._enhancedOceanEnabled) {
             noteGlobeDepthPipeline(frameState, depthOnlyFrontPipeline);

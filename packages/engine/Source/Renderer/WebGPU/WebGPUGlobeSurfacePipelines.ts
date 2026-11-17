@@ -19,7 +19,8 @@
  *     pipeline: color, blend, and the no-cull underground variant.
  *   - `selectDebugFragmentPipeline(host, mode, …)` — cold-path selector for
  *     the per-fragment debug variants (TRIANGULATION / LOD / NORMAL). Returns
- *     null when the device rejects the augmented module.
+ *     null when the device rejects the augmented module, or cannot host the
+ *     mode's entry point (TRIANGULATION without `primitive-index`).
  *
  * @module WebGPUGlobeSurfacePipelines
  */
@@ -41,6 +42,7 @@ import {
   type GlobePipelineEntry,
 } from "./WebGPUGlobeSurfaceTypes.js";
 import {
+  markGlobePipelineLidsSea,
   quantizedStrideFor,
   resolvePriorOceanTierSyncPipeline,
   scheduleOceanTier2WarmTask,
@@ -366,9 +368,16 @@ export function buildPipelineDescriptor(
   }
   let fragmentEntry: string = "fragmentMain";
   let debugLabel: string = "";
+  // The triangulation view is named so a device that cannot host its entry
+  // point (no `primitive-index` feature) gets no module, and the descriptor
+  // keeps the production fragment stage.
   const debugFragModule =
     debugFragmentMode !== DebugFragmentMode.NONE
-      ? getDebugFragmentShaderModuleHelper(host, defines)
+      ? getDebugFragmentShaderModuleHelper(
+          host,
+          defines,
+          debugFragmentMode === DebugFragmentMode.TRIANGULATION,
+        )
       : null;
   if (debugFragmentMode !== DebugFragmentMode.NONE && debugFragModule) {
     fragmentModule = debugFragModule;
@@ -623,6 +632,20 @@ export function descriptorToGPU(
 }
 
 /**
+ * What {@link resolveGlobePipelineEntry} reads of its host: the central cache,
+ * the device, and the ocean tier's three notes, which a host may leave out.
+ * @private
+ */
+export type GlobePipelineResolveHost = Pick<
+  PipelineHost,
+  | "_centralPipelineCache"
+  | "_device"
+  | "_stampOceanPipelineEntry"
+  | "_noteEnhancedOceanPipelineResolved"
+  | "_noteEnhancedOceanPipelineFailed"
+>;
+
+/**
  * Resolve a globe pipeline through the central pipeline cache. Returns
  * the existing GPU pipeline if cached; otherwise kicks off async
  * creation and returns null. Falls back to direct synchronous creation
@@ -632,7 +655,7 @@ export function descriptorToGPU(
  * @private
  */
 export function resolveGlobePipelineEntry(
-  host: PipelineHost,
+  host: GlobePipelineResolveHost,
   entry: GlobePipelineEntry,
 ): GPURenderPipeline | null {
   host._stampOceanPipelineEntry?.(entry);
@@ -1455,9 +1478,10 @@ export function selectDepthOnlyFrontFacePipeline(
  *
  * Returns null when:
  *   - the requested mode is NONE (caller should use the production path)
- *   - the device fails the augmented-module compile probe (driver
- *     missing primitive_index support, etc.) — caller should fall back
- *     to the production pipeline transparently
+ *   - the mode is TRIANGULATION and the device lacks the `primitive-index`
+ *     feature its entry point needs — caller should fall back to the
+ *     production pipeline transparently, as for the next case
+ *   - the device fails the augmented-module compile probe
  *
  * Cache key includes the mode integer so the four debug variants share
  * a single map without collision. Production cache is untouched.
@@ -1483,8 +1507,16 @@ export function selectDebugFragmentPipeline(
   // `null` cache entry short-circuits pipeline builds when the device rejected
   // the augmented source for this define-set. Passing the actual defines gives
   // the per-define cache the right key and keeps a compile probe with
-  // mismatched defines from blocking the cache of another set.
-  if (!getDebugFragmentShaderModuleHelper(host, defines)) {
+  // mismatched defines from blocking the cache of another set. Naming the
+  // triangulation view refuses it on a device without the `primitive-index`
+  // feature while the LOD and normal views still build.
+  if (
+    !getDebugFragmentShaderModuleHelper(
+      host,
+      defines,
+      mode === DebugFragmentMode.TRIANGULATION,
+    )
+  ) {
     return null;
   }
   const cacheKey = buildGlobePipelineCacheKey({
@@ -1513,5 +1545,20 @@ export function selectDebugFragmentPipeline(
     entry = { descriptor, pipeline: null, pending: false };
     host._debugFragmentPipelineCache.set(cacheKey, entry);
   }
-  return resolveGlobePipelineEntry(host, entry);
+  // A debug view's pipeline is not production's. It resolves through the same
+  // central cache, and is stamped and lid-marked as every globe entry is (the
+  // mark reads the stamp; a debug entry point never runs the lid), but the
+  // ocean tier's resolved and failed notes never hear of it, so neither its
+  // resolution nor its rejection starts, ends or abandons production's
+  // classic-to-enhanced fade.
+  return resolveGlobePipelineEntry(
+    {
+      _centralPipelineCache: host._centralPipelineCache,
+      _device: host._device,
+      _stampOceanPipelineEntry: (stamped) =>
+        host._stampOceanPipelineEntry?.(stamped),
+      _noteEnhancedOceanPipelineResolved: markGlobePipelineLidsSea,
+    },
+    entry,
+  );
 }

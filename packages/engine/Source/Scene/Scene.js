@@ -1043,16 +1043,17 @@ class Scene {
      * This property is for debugging only; it is not for production use.
      * <p>
      * When <code>true</code> and the active rendering context is WebGPU with
-     * `@builtin(primitive_index)` support, feature renderers that opt in
-     * (terrain, polygon collections, batched models) will switch their
-     * fragment shader to a per-triangle "rainbow" debug variant. This makes
-     * tile triangulation, polygon earcut output, and mesh structure visible
-     * without an extra debug pass.
+     * `@builtin(primitive_index)` support, the globe's terrain switches its
+     * fragment shader to a per-triangle "rainbow" debug variant, which makes
+     * tile triangulation visible without an extra debug pass. It takes
+     * precedence over {@link Scene#debugShowTerrainLOD} and
+     * {@link Scene#debugShowTerrainNormals} only where it can draw.
      * </p>
      * <p>
      * Has no effect on WebGL — `gl_PrimitiveID` requires a geometry shader,
-     * which WebGL2 doesn't expose. Has no effect on WebGPU implementations
-     * that fail the {@link WebGPUPrimitiveIndexUtils.isSupported} probe.
+     * which WebGL2 doesn't expose. Has no effect on a WebGPU device created
+     * without the <code>primitive-index</code> feature; read
+     * {@link Scene#triangulationDebugSupported} to know which applies.
      * </p>
      *
      * @type {boolean}
@@ -2020,7 +2021,7 @@ class Scene {
   /**
    * Whether the active rendering context can use the WGSL
    * `@builtin(primitive_index)` fragment input. True only on WebGPU contexts
-   * whose driver successfully compiles a probe shader using the builtin —
+   * whose device was created with the <code>primitive-index</code> feature —
    * always false on WebGL because `gl_PrimitiveID` requires a geometry shader.
    * Drives whether {@link Scene#debugShowTriangulation} has any effect.
    *
@@ -2029,7 +2030,7 @@ class Scene {
    */
   get triangulationDebugSupported() {
     // WebGL reports false because it does not expose the primitive-index
-    // utility. WebGPU reports true only after the device and utility are ready.
+    // builtin. WebGPU answers from its current device's feature set.
     return this._context?.supportsTriangulationDebug === true;
   }
 

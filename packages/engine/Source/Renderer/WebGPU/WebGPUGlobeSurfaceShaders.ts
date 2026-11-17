@@ -9,10 +9,12 @@
  *     define sets.
  *   - `getProductionShaderModule(host, defines)` — fetches/compiles the
  *     production GlobeTerrain module for a given defines bitmask.
- *   - `getDebugFragmentShaderModule(host, defines)` — lazily builds the
- *     augmented module that hosts the three debug fragment entry points
- *     (`fragmentDebugTri`, `fragmentDebugLod`, `fragmentDebugNormal`).
- *     Returns null if the device rejects the augmented source.
+ *   - `getDebugFragmentShaderModule(host, defines, triangulation?)` — lazily
+ *     builds the augmented module that hosts the debug fragment entry points
+ *     (`fragmentDebugLod`, `fragmentDebugNormal`, and `fragmentDebugTri` on a
+ *     device with the `primitive-index` feature). Returns null if the device
+ *     rejects the augmented source, or for the triangulation view on a device
+ *     without that feature.
  *   - `getClipDistancesShaderModule(host, defines)` — lazily builds the
  *     `@builtin(clip_distances)` variant for hardware-clipping pipelines.
  *     Returns null if the source's anchor strings can't be located or the
@@ -40,6 +42,10 @@ import {
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
 import { preprocess as preprocessShaderSource } from "./WebGPUShaderPreprocessor.js";
 import type { MaterialPipelineCacheEntry } from "./WebGPUGlobeMaterial.js";
+import {
+  PRIMITIVE_INDEX_ENABLE_DIRECTIVE,
+  PRIMITIVE_INDEX_FEATURE,
+} from "./WebGPUPrimitiveIndexUtils.js";
 
 /**
  * The renderer surface the shader factory reaches into. All five fields are
@@ -268,17 +274,35 @@ export function getMaterialShaderModule(
  *   - `fragmentDebugLod`     — tile depth-level color overlay (reads tile.tileLevel)
  *   - `fragmentDebugNormal`  — eye-space normal mapped into RGB
  *
- * Wrapped in `pushErrorScope("validation")` so a driver that rejects
- * `@builtin(primitive_index)` (older Mali/Intel paths) disables the
- * entire debug path silently instead of crashing the frame.
+ * `@builtin(primitive_index)` compiles only on a device created with the
+ * `primitive-index` feature, and only in a module that opens with
+ * `enable primitive_index;`. On such a device the module carries the
+ * directive and all three entry points. On any other device it carries
+ * neither the directive nor `fragmentDebugTri`, so the LOD and normal views
+ * still compile, and a request with `triangulation` set (the caller draws the
+ * triangulation view) returns null: the caller draws the production pipeline
+ * instead.
  *
- * Returns null if the device fails to compile the augmented module.
+ * Wrapped in `pushErrorScope("validation")` so a device that still rejects
+ * the augmented source disables the debug path for that define-set instead
+ * of crashing the frame.
+ *
+ * Returns null if the device fails to compile the augmented module, or when
+ * `triangulation` asks for `fragmentDebugTri` on a device that cannot host it.
  * Result is cached per `(defines, definesHi, definesExt)` tuple.
  */
 export function getDebugFragmentShaderModule(
   host: ShaderFactoryHost,
   defines: number,
+  triangulation: boolean = false,
 ): GPUShaderModule | null {
+  // A device's feature set is fixed when it is created, so the module this
+  // device gets for a define-set never changes.
+  const hostsTriangulation =
+    host._device?.features.has(PRIMITIVE_INDEX_FEATURE) === true;
+  if (triangulation && !hostsTriangulation) {
+    return null;
+  }
   const definesHi = oceanDefinesHi(host);
   const definesExt = oceanDefinesExt(host);
   const moduleKey = `${defines >>> 0}|${definesHi >>> 0}|${definesExt >>> 0}`;
@@ -314,17 +338,15 @@ export function getDebugFragmentShaderModule(
   // - fragmentDebugNormal: emits the interpolated eye-space normal as
   //   RGB after a [-1,1]→[0,1] remap, which verifies the normal-map
   //   shaders' orientation.
-  const augmented = `${preprocessedBase}
-
-// Debug fragment variants emit FragOutput too.
-// FragOutput + makeFragOutput are defined in the production source
-// (GlobeTerrain.wgsl, which is preprocessedBase above) — these debug
-// variants are appended to that source, so the struct + helper are
-// already in scope. Slot 1 carries v_normalEC for the Lod / Normal
-// variants (which have a VertexOutput); the Tri variant only has
-// primitive_index input and emits the sentinel (0,0,0) so consumers
-// fall back to depth reconstruction at debug-Tri-rendered pixels.
-@fragment
+  //
+  // fragmentDebugTri and the `enable primitive_index;` directive it needs are
+  // emitted only on a device with the `primitive-index` feature. The directive
+  // goes first: WGSL requires every directive to precede all declarations.
+  const directives = hostsTriangulation
+    ? `${PRIMITIVE_INDEX_ENABLE_DIRECTIVE}\n`
+    : "";
+  const triangulationEntry = hostsTriangulation
+    ? `@fragment
 fn fragmentDebugTri(@builtin(primitive_index) primIndex: u32) -> FragOutput {
   let r = f32((primIndex * 73u) & 255u) / 255.0;
   let g = f32((primIndex * 151u + 31u) & 255u) / 255.0;
@@ -334,7 +356,19 @@ fn fragmentDebugTri(@builtin(primitive_index) primIndex: u32) -> FragOutput {
   return makeFragOutput(vec4<f32>(r, g, b, 1.0), vec3<f32>(0.0));
 }
 
-@fragment
+`
+    : "";
+  const augmented = `${directives}${preprocessedBase}
+
+// Debug fragment variants emit FragOutput too.
+// FragOutput + makeFragOutput are defined in the production source
+// (GlobeTerrain.wgsl, which is preprocessedBase above) — these debug
+// variants are appended to that source, so the struct + helper are
+// already in scope. Slot 1 carries v_normalEC for the Lod / Normal
+// variants (which have a VertexOutput); the Tri variant only has
+// primitive_index input and emits the sentinel (0,0,0) so consumers
+// fall back to depth reconstruction at debug-Tri-rendered pixels.
+${triangulationEntry}@fragment
 fn fragmentDebugLod(input: VertexOutput) -> FragOutput {
   // Deterministic per-level palette: 12 hues cycle through the spectrum
   // so adjacent levels are visually distinct. Levels above 11 wrap.
@@ -380,11 +414,14 @@ fn fragmentDebugNormal(input: VertexOutput) -> FragOutput {
         : definesExt === 0
           ? `, hi=0x${definesHi.toString(16)}`
           : `, hi=0x${definesHi.toString(16)}, ext=0x${definesExt.toString(16)}`;
+    const variantsLabel = hostsTriangulation
+      ? "debug variants"
+      : "debug variants without triangulation";
     const mod = device.createShaderModule({
-      label: `GlobeTerrain shader (debug variants, defines=0x${defines.toString(16)}${hiLabel})`,
+      label: `GlobeTerrain shader (${variantsLabel}, defines=0x${defines.toString(16)}${hiLabel})`,
       code: augmented,
     });
-    // Drain the validation scope. A driver that rejected the builtin still
+    // Drain the validation scope. A device that rejected the source still
     // leaves a module reference behind, but the next pipeline build fails
     // noisily, so replace the entry with `null` and never retry this
     // define-set.

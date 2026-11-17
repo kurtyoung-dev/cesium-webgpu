@@ -62,6 +62,9 @@ export const DESIRED_FEATURES: GPUFeatureName[] = [
   "subgroups" as GPUFeatureName,
   // BGRA8 storage textures for compute-based post-processing.
   "bgra8unorm-storage" as GPUFeatureName,
+  // `@builtin(primitive_index)` in fragment shaders, read by the globe's
+  // triangulation debug view (`scene.debugShowTriangulation`).
+  "primitive-index" as GPUFeatureName,
   // Texture compression formats (requested if adapter supports them).
   "texture-compression-bc" as GPUFeatureName,
   "texture-compression-etc2" as GPUFeatureName,

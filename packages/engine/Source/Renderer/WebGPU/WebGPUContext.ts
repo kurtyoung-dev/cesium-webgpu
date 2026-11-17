@@ -2037,14 +2037,25 @@ export class WebGPUContext extends GraphicsContext {
   }
 
   /**
-   * WebGPU exposes the primitive index-utils compute module that drives
-   * `scene.triangulationDebug`. True when both the device and the utils
-   * module are ready; false during the pre-init window.
+   * Whether `scene.debugShowTriangulation` can draw on this context's device.
+   * The triangulation view's fragment stage reads `@builtin(primitive_index)`,
+   * which compiles only on a device created with the `primitive-index`
+   * feature, so this answers the current device's feature set: false during
+   * the pre-init window and while the device is lost or the context
+   * destroyed, and after a device replacement the answer of the replacement.
+   * A device's features are fixed at creation, so repeated reads on one live
+   * device agree.
    */
   override get supportsTriangulationDebug(): boolean {
-    const utils = this._primitiveIndexUtilsCache as
-      { isSupported?: (device: GPUDevice) => boolean } | undefined;
-    return this._device !== null && utils !== undefined && !!utils.isSupported;
+    const utils = this._primitiveIndexUtilsCache as {
+      isSupported(device: GPUDevice): boolean;
+    } | null;
+    return (
+      this._device !== null &&
+      !this._isDeviceUnavailable &&
+      utils !== null &&
+      utils.isSupported(this._device)
+    );
   }
 
   // ═══════════════════════════════════════════════════════════

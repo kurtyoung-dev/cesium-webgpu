@@ -142,6 +142,29 @@ const defaultRecoveryOperations: DeviceLossRecoveryOperations = {
   },
 };
 
+/**
+ * The features a directly requested replacement device asks for: the
+ * context's required features, plus every feature of the lost device that
+ * the new adapter still offers. The lost device carried what the pool's
+ * negotiator granted it (the `WebGPUFeatureFlags.DESIRED_FEATURES` its adapter
+ * supported, `primitive-index` among them), and the rebuilt caches assume the
+ * same set. A feature the new adapter lacks is left out, because asking for
+ * it would make `requestDevice` reject.
+ */
+function replacementDeviceFeatures(
+  adapter: GPUAdapter,
+  previousDevice: GPUDevice | null,
+  requiredFeatures: readonly GPUFeatureName[] | undefined,
+): GPUFeatureName[] {
+  const features = new Set<GPUFeatureName>(requiredFeatures ?? []);
+  for (const feature of previousDevice?.features ?? []) {
+    if (adapter.features.has(feature)) {
+      features.add(feature as GPUFeatureName);
+    }
+  }
+  return Array.from(features);
+}
+
 type RecoveryCandidateState = "owned" | "committed" | "released";
 
 /**
@@ -518,6 +541,7 @@ export class WebGPUDeviceLossRecovery {
         candidate = await this._acquireCandidate(
           attempt,
           previous.deviceFromPool,
+          previous.device,
         );
         if (!candidate) {
           if (this._shouldAbort()) {
@@ -602,6 +626,7 @@ export class WebGPUDeviceLossRecovery {
   private async _acquireCandidate(
     attempt: number,
     previousDeviceFromPool: boolean,
+    previousDevice: GPUDevice | null,
   ): Promise<RecoveryCandidateLease | null> {
     // Pool routing preserves cross-context sharing. Each successful acquire is
     // one refcount lease, even when another recovering context created the
@@ -656,7 +681,11 @@ export class WebGPUDeviceLossRecovery {
     }
 
     const device = await adapter.requestDevice({
-      requiredFeatures: this._host._options.requiredFeatures ?? [],
+      requiredFeatures: replacementDeviceFeatures(
+        adapter,
+        previousDevice,
+        this._host._options.requiredFeatures,
+      ),
       requiredLimits: this._host._options.requiredLimits ?? {},
     });
     return new RecoveryCandidateLease(adapter, device, false, this._operations);

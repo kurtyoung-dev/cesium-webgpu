@@ -24175,3 +24175,103 @@ globe hidden the gate still reads its tiles while `Scene.getHeight` skips it.
 **Proof.** `cloud-formed-current/root-tests/root.spec.mjs` (four new cases) and `root-tests/off-cost.spec.mjs` (three), each red on the pre-repair sources and under its mutant.
 
 **Files modified.** `Renderer/WebGPU/WebGPUCloudSpatialProxyRootAdapter.ts`, `WebGPUCloudFormedNodePlan.ts`, `WebGPUCloudDensityMoments.ts`, the root-tests specs and support.
+
+## Bug terrain-debug-1 - no terrain debug view ever drew in a Chromium browser: the debug module used `@builtin(primitive_index)` without its extension, and the device was never asked for the feature (the kit's Edge debug-view leg; 2026-11-15)
+
+*Source: the kit lane's first Edge run of the frame-by-frame leg under the terrain debug views (this machine, NVIDIA Pascal, on
+main's build and on the water batch's). Status: repaired in the engine and pinned in Node; Edge acceptance owed.*
+
+**Symptom.** With `scene.debugShowTerrainLOD`, `debugShowTriangulation` or `debugShowTerrainNormals` on, a land frame equalled the
+frame with the view off, and the console carried `Shader "GlobeTerrain shader (debug variants, defines=0x8000, hi=0x42)"
+compilation ERROR at line 9236:22: use of '@builtin(primitive_index)' requires enabling extension 'primitive_index'`. No debug
+pipeline was in the cache, and `scene.triangulationDebugSupported` read true.
+
+**Root cause.** `@builtin(primitive_index)` belongs to the optional WebGPU feature `primitive-index` (WGSL enable-extension
+`primitive_index`): a module may use it only on a device created with the feature and only after `enable primitive_index;`, which
+like every directive precedes all declarations. Chromium shipped it so in Chrome 142. The engine treated it as core WGSL:
+1. `WebGPUGlobeSurfaceShaders.ts` `getDebugFragmentShaderModule` built ONE module hosting all three debug entry points, with
+   `fragmentDebugTri` reading the builtin and no directive, so the module failed to compile on every Chromium device and took the
+   LOD and normal views down with it; the pipeline selector then fell back to the production pipeline.
+2. `WebGPUFeatureFlags.ts` `DESIRED_FEATURES` did not list `primitive-index`, so no device was ever created with it.
+3. `WebGPUContext.ts` `supportsTriangulationDebug` returned whether `isSupported` existed (`!!utils.isSupported`), not what it
+   answered; `WebGPUPrimitiveIndexUtils.isSupported` itself compiled a probe without the directive, cached `true` at once and
+   turned false only when the error scope settled.
+4. A replacement device requested directly after a loss (`WebGPUDeviceLossRecovery.ts`, an unpooled context or a failed pool
+   route) asked only for the context's user features, dropping every negotiated one.
+
+**Fix.** The negotiator lists `primitive-index` (`DESIRED_FEATURES`), so the pool's first, shared and replacement devices carry it
+wherever the adapter offers it; the direct replacement asks for the lost device's features that the new adapter still offers, plus
+the user's. `WebGPUPrimitiveIndexUtils` exports `PRIMITIVE_INDEX_FEATURE` and `PRIMITIVE_INDEX_ENABLE_DIRECTIVE`; `isSupported`
+reads `device.features` and compiles nothing; both generators open with the directive. The debug module opens with the directive
+and carries `fragmentDebugTri` only on a device with the feature; elsewhere it carries neither, and
+`getDebugFragmentShaderModule(host, defines, triangulation)` returns null when `triangulation` is set, so only that view is
+refused and the production pipeline draws for it; both call sites in `WebGPUGlobeSurfacePipelines.ts` set it for
+`DebugFragmentMode.TRIANGULATION` (a boolean, so the factory stays loadable by Node's strip-only TypeScript). The getter
+calls `isSupported(this._device)` and reads false while the device is lost or the context destroyed or terminally lost. The
+`csm_primitiveIndex.wgsl` comment that claimed no directive is needed is corrected. The
+sea-lid allow-list and record are untouched: the debug entry points still never lid.
+
+Specs: `Tools/visual-regression/globe-terrain-debug-views.spec.mjs` (the real renderer, selectors, factory, utilities, negotiator,
+pool, recovery manager and context getter against fake adapters and devices that apply the WebGPU rules; tables: every engine
+source that takes the builtin, with a scan that fails on a new one; the three views on devices with and without the feature,
+classic and enhanced ocean, with and without geodetic normals; the lid record under each view; the getter before and after the
+first read; six places a device is requested or shared, crossed with the adapters' offers; Naga validates each module with the
+directive swapped for `enable f16;`, Naga not yet parsing `primitive_index`). Mutants: `_lane-out/mutants-water-dbg.json` of the
+lane. The Jasmine specs follow: `WebGPUPrimitiveIndexUtilsSpec.js` the generators' new first line,
+`WebGPUFeatureFlagsSpec.js` the fifteen-entry `DESIRED_FEATURES`.
+
+**A refused view draws what production draws (round 2; the kit's Edge leg on a translucent globe, S-1113-75).** Once a view could be
+refused, the tile command builder's fallback showed: on a device that refused the debug module, a requested view on a translucent
+globe drew the opaque globe (mean difference 0.000 against the opaque reference). The fallback after the debug pipeline selection
+in `WebGPUGlobeSurfaceRenderer.createTileCommands` passed `isSubsequentPass` and `false` for clip distances where production passes
+`isSubsequentPass || globeTranslucent` and its own clip-distance choice, and the globe material and both translucency depth
+pre-passes were switched off by the requested mode, not by whether a debug pipeline drew. Now the view draws only when its own
+pipeline resolves, and every other decision (the pipeline variant, clip distances, culling, the material, both pre-passes, the
+record) reads that pipeline, so a refused or still-compiling view draws exactly what production draws. A view the device cannot
+draw counts as not requested: with triangulation and LOD both on and no `primitive-index`, LOD draws. Spec:
+`globe-terrain-debug-views.spec.mjs` B1 drives the renderer's real `createTileCommands` over 8 globes (one draws three passes) x 8
+view states x both oceans, each refused state against the same globe's own frame without a view; D1 pins the pool's
+renegotiation against the direct replacement's lost-device set (first adapter without the feature, replacement with it); D3 the
+context's own `requiredFeatures`. Mutants DBGR1 to DBGR8.
+
+**A debug view leaves production's fade alone, on every pass (round 3; the sign-off's B-1 and B-2, S-1113-80).** A debug entry
+went through `resolveGlobePipelineEntry`, which stamps every entry it is handed with the ocean tier and reports its resolution and
+its rejection to it: across an enhanced-ocean flip with the classic pipelines stashed, a view the pipeline cache rejected abandoned
+production's classic-to-enhanced fade (the enhanced ocean popped in and the fade's frame requests stopped), and a drawing view's own
+pipeline could start the fade before production's enhanced pipelines compiled (main has the same path). Now
+`selectDebugFragmentPipeline` resolves its entry through a host that stamps and lid-marks it as every globe entry is (the mark reads
+the stamp; a debug entry point never runs the lid, so the lid and its record are as they were) but carries neither of the tier's
+notes, so no debug entry reaches `noteResolved` or `noteFailed`; and the tile loop selects production's colour pipeline on every pass, and both
+translucency pre-pass pipelines whenever that pipeline is ready, whether or not a view draws, so production's pipelines compile,
+and drive the fade, as they do without the view. A view draws on a tile's first pass only: its colours are the tile's level,
+normal or triangle, never its imagery, so an imagery overdraw pass has nothing to add, and before this round a later pass whose
+own debug pipeline was not ready drew production's imagery over the view (and a refused first pass could have debug colours drawn
+over it). Switched off after the flip, the view leaves production's fade where production's own pipelines put it: still pending,
+running, or over, as on the same frames without the view. A drawn view's later passes are skipped, not deferred, so a frame it
+draws publishes no deferred pass (`frameState.commandsDeferred`, which `scene.renderReady` reads); a refused or compiling view
+defers what production defers. A debug pipeline still compiling holds a monitor token of the central cache, which keeps the
+context's `pendingResourceCount` busy (so `scene.renderReady`, and a request-render scene's wake-ups) where production's frame is
+idle: the view must appear when its pipeline arrives, and a frame must be asked for then. Spec: B3 drives the real tile loop, the real `WebGPURenderPipelineCache`
+and the real camera uniform packer (the deficit lane found from the packer) across the flip, 8 globes x 11 view states (refused by
+the feature, rejected by the cache, compiling, drawing, switched off while the fade pends and while it runs, drawing while the globe
+turns translucent, drawing while the tile gains imagery overdraw passes and switched off), every frame against the same globe's
+frames without a view (the commands, the deferred-pass count and the null return among them), plus a table of every effect a
+debug pipeline could leave behind (the stamp, the resolved and failed notes, the lid mark and record, its fallback and pending
+fields, failure memos, frame requests, shared keys), asserted in one loop. Mutants R3-*, T-* and R4-NULL.
+
+**What it leaves.** Whether this adapter reports `primitive-index` decides the triangulation view on Edge; the LOD and normal views
+do not depend on it. The WebGL backend has none of the three views. `WebGPUContext.hasFeature()` and the flags derived from it are
+set once at initialization and are not refreshed from a replacement device. A drawing debug view ignores `disableCulling` and its
+entry points carry no clipping discard; the getter answers the feature, not whether the module compiled (rows). The
+`debugShowGlobeWireframe` overlay, which is not one of the three views, still resolves its pipeline through
+`resolveGlobePipelineEntry` with the renderer's tier notes (`WebGPUGlobeSurfaceWireframe.ts`), and its first pass selects no
+production colour pipeline, so it can start or abandon production's fade as the debug views did (row).
+
+**Files modified.** `packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceShaders.ts`,
+`packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts` (round 2), `migration_doc/ES6_MODERNIZATION_STATUS.md` (round 2),
+`packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts`, `packages/engine/Source/Renderer/WebGPU/WebGPUPrimitiveIndexUtils.ts`,
+`packages/engine/Source/Renderer/WebGPU/WebGPUFeatureFlags.ts`, `packages/engine/Source/Renderer/WebGPU/WebGPUContext.ts`,
+`packages/engine/Source/Renderer/WebGPU/WebGPUDeviceLossRecovery.ts`, `packages/engine/Source/Scene/Scene.js` (JSDoc),
+`packages/engine/Source/Shaders/WebGPU/chunks/functions/csm_primitiveIndex.wgsl` (comment),
+`packages/engine/Specs/Renderer/WebGPU/WebGPUPrimitiveIndexUtilsSpec.js`, `packages/engine/Specs/Renderer/WebGPU/WebGPUFeatureFlagsSpec.js`,
+`Tools/visual-regression/globe-terrain-debug-views.spec.mjs` (new).
