@@ -37,6 +37,7 @@ import { OCEAN_EVOLVED_ADVANCE_SECONDS } from "./ocean-displacement-readback.mjs
 import { ProbeRefusal } from "./probe-refusal.mjs";
 import { WATER_PROOF_CELLS } from "./landing-water-proof-cells.mjs";
 import { WATER_SEQUENCE_CELLS } from "./landing-water-sequence-cells.mjs";
+import { CLOUD_LIFECYCLE_CELLS } from "./landing-cloud-lifecycle-cells.mjs";
 import { FFT_OCEAN_RESIDENCY_ALLOCATION } from "./metrics/gpu-memory-residency.mjs";
 
 /**
@@ -769,6 +770,7 @@ export const LANDING_CELLS = Object.freeze({
   // (lib/landing-water-proof-cells.mjs).
   ...WATER_PROOF_CELLS,
   ...WATER_SEQUENCE_CELLS,
+  ...CLOUD_LIFECYCLE_CELLS,
 });
 
 /** The default `--cells`: the standard set's capture cells. */

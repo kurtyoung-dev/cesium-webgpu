@@ -1,7 +1,7 @@
 /**
  * The page init scripts a landing cell's page needs, installed in one place,
  * and the records the opt-in ones leave to read back.
- * @purpose Installs the init scripts a landing cell's page runs before any page script (the WebGPU error gate, the GPU device census, the cloud probe harness, and for a cell that opts in the bind-group-layout census, the default-limits device dial, the engine engagement flags and the cloud reconstruction timeline) and reads the opt-in records back (readCellInitRecords), installs and reads the --readers page readers (installReaderInitScripts, readReaderRecords), so the probe holds no per-script branching and a cell without an opt-in field installs no new script and gets no new record field.
+ * @purpose Installs the init scripts a landing cell's page runs before any page script (the WebGPU error gate, the GPU device census, the cloud probe harness, and for a cell that opts in the bind-group-layout census, the default-limits device dial, the engine engagement flags, the cloud reconstruction timeline and the cloud lifecycle recorder of lib/cloud-lifecycle-steps.mjs) and reads the opt-in records back (readCellInitRecords, the cloud lifecycle step last, since its teardown destroys the viewer), installs and reads the --readers page readers (installReaderInitScripts, readReaderRecords), so the probe holds no per-script branching and a cell without an opt-in field installs no new script and gets no new record field.
  * @status ACTIVE
  *
  * OPT-INS ARE CELL TABLE FIELDS. `layoutCensus` (a non-empty list of bind
@@ -29,6 +29,10 @@ import {
   wantsEngagement,
 } from "./cloud-engagement-read.mjs";
 import { readReconstructionTimeline } from "./cloud-reconstruction-timeline.mjs";
+import {
+  installCloudLifecycleInit,
+  readCloudLifecycleRecords,
+} from "./cloud-lifecycle-steps.mjs";
 import { GPU_DEVICE_CENSUS_INIT_SOURCE } from "./gpu-device-census.mjs";
 import {
   readCaptureReaders,
@@ -85,6 +89,7 @@ export async function installLandingInitScripts(page, cell) {
   if (wantsDefaultLimits(cell)) {
     await page.addInitScript({ content: DEVICE_LIMITS_DIAL_INIT_SOURCE });
   }
+  await installCloudLifecycleInit(page, cell);
 }
 
 /**
@@ -133,6 +138,8 @@ export async function readCellInitRecords(page, cell) {
   if (wantsReconstructionTimeline(cell)) {
     records.reconstructionTimeline = await readReconstructionTimeline(page);
   }
+  // Last: the teardown step of a cloud lifecycle cell destroys the viewer.
+  Object.assign(records, await readCloudLifecycleRecords(page, cell));
   return records;
 }
 

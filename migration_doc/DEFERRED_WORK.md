@@ -37604,3 +37604,51 @@ frame-difference reader exist as kit pieces and have run on main.
 `probe-landing-cells.mjs` records `gate.errorCount` on every page, and only the cloud lifecycle cells that the batch's probe-kit patch adds judge it; on every other cell an executor reads it by hand from the report. A
 sitting that forgets to read it passes a page with validation errors. **Closes when:** a verdict of every WebGPU landing cell fails a page whose error count is not zero (or not at
 most the base arm's), with a NOT RUN when the gate was not armed.
+
+## 2026-11-16 — rows filed by the seat after the cloud integration batch's browser leg (the maintainer's rulings on its performance lines)
+
+The batch's browser leg read every functional verdict PASS and the WebGPU identity cells 0 px. Of its startup and compile lines, four read `over` and eight
+`unmeasured-contended`. An independent reading of the banked records traced none of the four to the batch. The maintainer ruled on 2026-11-16: the three distinct `over`
+lines are accepted as not caused by the batch; the batch's later first cloud frame on a cold page is accepted up to 700 ms; a performance improvement round follows
+(fix these issues, keep visual quality, improve render performance, reduce shader compile time; WASM, WebGPU shaders, WebGPU compute and web workers as means; shaders
+loaded asynchronously in stages so that quality improves while the scene already runs). The ruling is entered in the rulings file by
+the next records batch. The five rows below are what those rulings leave open. Numbers are from the leg's receipt and reports.
+
+### NEW-KIT-PF3-WEBGL-STARTUP-CEILING — the startup line's 2,500 ms ceiling sits inside main's own run-to-run range on WebGL — **OPEN** (probe kit)
+
+On the plain-globe landing cell (`E-D`) on WebGL, main's own first frame read 2,317 to 3,027 ms over five separate runs (two of five over the ceiling) and 2,706 to
+3,541 ms over ten runs on a busier machine. In the alternating five- and ten-run holds the candidate's runs overlapped main's (ten-run medians 3,184 and 3,224 ms, read `unmeasured-contended`); in the two-run hold both lay above main's two; and the line read `over` twice on the ceiling clause alone with the
+band met (`lib/metrics/perf-band.mjs`, `startupCeilingMs`, rule `ceiling-and-band`). A ceiling that the base arm itself crosses from run to run passes or fails by chance.
+**Closes when:** the ceiling is sized per renderer from measured same-build spread, or applies only where the base arm is clearly under it, and the cell reads the same
+word on repeated same-build pairs.
+
+### NEW-KIT-PF3-COMPILE-LINE-CUT — the compile line sums what had settled at an early cut, so finishing sooner reads as compiling more — **OPEN** (probe kit)
+
+`compileTotalMs` (`lib/metrics/startup-compile.mjs`) adds the synchronous create-call times and the summed request-to-settle times of the asynchronous pipelines that had
+settled when the startup record was cut. On the weather cell `E-LL-wx` the base arm had 6 of 11 asynchronous render pipelines settled and the candidate 8 of 11; three
+compute pipelines that the candidate creates asynchronously are charged from request to settle, where the base's synchronous create calls return before the compile runs
+and read 0 ms. The line read 6,589 against 12,742 ms (`over`). The page-end census of the same page, with all 20 asynchronous render pipelines settled on both arms,
+read about 50,020 against 48,818 ms. Summed settle times also count overlapping queue latency, not compile work. **Closes when:** the line compares like for like
+(settled totals at a common point, or the span from the first create to the last settle) and a synchronous create is not read as free.
+
+### NEW-KIT-PF3-STARTUP-NEEDS-INTERLEAVED-REPEATS — one run per arm, or one invocation per arm, lets machine drift decide a startup line — **OPEN** (probe kit, protocol)
+
+In the batch's leg a startup line read `over` on one weather page by 12.4 % against the 10 % floor from one run per arm; 191 ms of its 199 ms lay before the viewer
+existed, and four sibling pages of the same hold read between -6 % and +2 %. In an identity hold whose arms each came from one invocation, both candidate WebGL runs were slower than both of main's (ratio 1.095); holds that alternated the arms read 1.050 (five runs) and 1.013 (ten runs), with the arms' runs overlapping. **Closes when:** a startup line is judged only from at least three invocations per arm run alternately
+(B0 A0 B1 A1 ...), and a line measured with fewer reads NOT RUN.
+
+### NEW-KIT-CONTENTION-GUARD-COUNTS-OWN-BROWSER — the contention guard reads the whole machine's CPU, the probe's own browser included, so a page that loads the machine by itself is always turned down — **OPEN** (probe kit; an instrument that refuses every run of a cell)
+
+`lib/cpu-sampler.mjs` samples all logical CPUs over the page's own window, and `lib/metrics/perf-band.mjs` marks a line `unmeasured-contended` above 60 % or when the arms
+differ by more than 20 points. On the cold cloud cells all 18 page readings, on both arms, were over 60 % (64 to 99 %) with the machine at 19.5 % just before the hold:
+the guard cannot tell another process from the page's own compile threads. The cold hold's three startup lines were turned down this way. Five other startup lines of the leg also read `unmeasured-contended` (four on a run over 60 %, one on the 20-point arm gap); their cause is not traced. The maintainer accepted the batch's later first cloud frame on a cold page up to 700 ms on the raw readings (first cloud frame after clouds are switched on,
+three alternating pairs: 3,548, 3,616 and 3,563 ms on main; 3,470, 3,806 and 3,940 ms with the batch). **Closes when:** the guard reads the machine's load apart from the
+probe's own browser, and the cold page and the other turned-down lines have been measured with it. A cold-page delay over 700 ms goes back to the maintainer.
+
+### NEW-CLOUD-NOISE-BAKE-START-AT-SCENE-CREATION — the cloud noise bake is requested by the first cloud frame, so a cold page's first cloud frame waits for all of it — **OPEN** (engine, startup)
+
+The batch bakes the cloud noise volumes without blocking a frame and draws no cloud until they are resident (there is no fallback noise texture). The bake is requested
+from the cloud renderer's own frame preparation (`WebGPUProceduralCloudRenderer.ts`, the call of `ensureNoiseBaked`; `WebGPUCloudNoisePreparation.ts`,
+`ensureCloudNoiseBaked`), so its pipelines compile and its volumes bake only after clouds are first asked for. Requested when the scene that will draw clouds is created,
+the bake would overlap the globe's own startup. The delay as read today, unjudged: medians of 3,563 and 3,806 ms (243 ms apart; pair differences -78, +190 and +377 ms) over three alternating pairs, all contended. **Closes when:** the bake is requested
+ahead of the first cloud frame and the cold cell's first cloud frame, measured with the repaired guard, is no later than main's.
