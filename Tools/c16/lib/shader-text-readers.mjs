@@ -57,10 +57,13 @@
 
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 import { tokenize } from "./comment-scanner.mjs";
 import { inOitReach, oitReachGaps } from "./oit-reach.mjs";
+
+const ts = createRequire(import.meta.url)("typescript");
 
 /** The engine source tree the harvest paths are relative to. */
 const SOURCE_ROOT = fileURLToPath(
@@ -91,11 +94,21 @@ const CONST_END = /^[ \t]*(?:[;,)\]]|\n(?![ \t]*[-+.?:|&*/%]))/;
 /** A call that builds a regular expression at runtime. */
 const REGEX_CONSTRUCTION = /(?<![\w$.])(?:new\s+)?RegExp\s*\(/g;
 
+const WGSL_RESOURCE_DECLARATION =
+  /@group\((\d+)\)\s*@binding\((\d+)\)\s*var(?:<([^>]+)>)?\s+(\w+)\s*:\s*([^;]+);/g;
+
 /**
  * How each harvested reader that matches tracked shader text uses it. Keys are
  * the harvest's `file|literal` keys; see the header for the three uses.
  */
 const READER_TABLE = [
+  [
+    "Renderer/WebGPU/WebGPUCloudSpatialProxyConsumerProgram.ts",
+    "fn ",
+    "decides",
+    "raw",
+    "wgsl",
+  ],
   [
     "Renderer/ShaderProgram.js",
     "gl_",
@@ -211,6 +224,48 @@ const READER_TABLE = [
   ["Renderer/WebGPU/WebGPUClusteredLightingBGL.ts", "__CL_GROUP__", "rewrites"],
   ["Renderer/WebGPU/WebGPUContext.ts", "@fragment", "decides"],
   ["Renderer/WebGPU/WebGPUContext.ts", "@vertex", "decides"],
+  [
+    "Renderer/WebGPU/WebGPUCloudSpatialProxyConsumerProgram.ts",
+    "2d_array",
+    "exempt",
+    "the WGSL type token captured from a resource declaration, not the shader body",
+  ],
+  [
+    "Renderer/WebGPU/WebGPUCloudSpatialProxyConsumerProgram.ts",
+    /@group\((\d+)\)\s*@binding\((\d+)\)\s*var(?:<([^>]+)>)?\s+(\w+)\s*:\s*([^;]+);/g,
+    "decides",
+  ],
+  [
+    "Renderer/WebGPU/WebGPUCloudSpatialProxyConsumerProgram.ts",
+    /\bfn\s+integrateCloudView\s*\(/,
+    "decides",
+  ],
+  [
+    "Renderer/WebGPU/WebGPUCloudSpatialProxyConsumerProgram.ts",
+    /\bfn\s+integrateCloudView\s*\(/g,
+    "decides",
+  ],
+  [
+    "Renderer/WebGPU/WebGPUCloudSpatialProxyConsumerProgram.ts",
+    "cloudPopulationAmbientColors",
+    "decides",
+  ],
+  [
+    "Renderer/WebGPU/WebGPUCloudSpatialProxyConsumerProgram.ts",
+    "fn cloudSpatialProxyView(",
+    "decides",
+  ],
+  [
+    "Renderer/WebGPU/WebGPUCloudSpatialProxyProgram.ts",
+    /@group\((\d+)\)\s*@binding\((\d+)\)\s*var(?:<([^>]+)>)?\s+(\w+)\s*:\s*([^;]+);/g,
+    "decides",
+  ],
+  [
+    "Renderer/WebGPU/WebGPUCloudSpatialProxyProgram.ts",
+    "texture_storage_2d_array<rgba32float",
+    "exempt",
+    "the WGSL type token captured from a resource declaration, not the shader body",
+  ],
   [
     "Renderer/WebGPU/WebGPUContext.ts",
     "eac",
@@ -695,12 +750,12 @@ export function readerKey(file, literal) {
 /** The classification, keyed by harvest key. */
 export const READER_USES = Object.freeze(
   Object.fromEntries(
-    READER_TABLE.map(([file, literal, use, detail]) => [
+    READER_TABLE.map(([file, literal, use, detail, language]) => [
       readerKey(file, literal),
       Object.freeze(
         use === "exempt"
           ? { use, reason: detail }
-          : { use, view: detail ?? "raw" },
+          : { use, view: detail ?? "raw", ...(language ? { language } : {}) },
       ),
     ]),
   ),
@@ -970,6 +1025,72 @@ export function runtimeRegexSitesInSource(file, source) {
  */
 const UNHARVESTED_READERS = [
   {
+    id: "cloud-spatial-consumer-formed-function-count",
+    file: "Renderer/WebGPU/WebGPUCloudSpatialProxyConsumerProgram.ts",
+    reads:
+      "the raw occurrence count before renaming four formed regional functions",
+    matcher:
+      /\bfn\s+(?:cloudSpatialProxyMoments|cloudSpatialProxyPixel|cloudSpatialProxyCellAtLatitude|cloudSpatialProxyForRay)\s*\(/g,
+    language: "wgsl",
+    activeLoopAst: {
+      functionName: "cloudSpatialProxyConsumerSource",
+      owner:
+        'export function cloudSpatialProxyConsumerSource(\n  source: string,\n  formed = false,\n): string | null {\n  const original = source.match(/\\bfn\\s+integrateCloudView\\s*\\(/g);\n  const ambient = functionRange(source, "cloudPopulationAmbientColors");\n  if (\n    original?.length !== 1 ||\n    !ambient ||\n    source.includes("fn cloudSpatialProxyView(") ||\n    source.includes("fn integrateCloudViewDetailed(")\n  ) {\n    return null;\n  }\n  // Derive the shared hemisphere law from the detailed renderer\'s source.\n  const sharedAmbient = source\n    .slice(...ambient)\n    .replace("cloudPopulationAmbientColors", "cloudSpatialProxyAmbientColors");\n  let composed = [\n    source.replace(\n      /\\bfn\\s+integrateCloudView\\s*\\(/,\n      "fn integrateCloudViewDetailed(",\n    ),\n    Proxy,\n    Access,\n    Sampling,\n    FootprintMath,\n    Footprint,\n    Joint,\n    sharedAmbient,\n    Transport,\n  ].join("\\n");\n  if (!formed) {\n    return composed;\n  }\n  // Keep the detailed transport owners and adapt only regional access.\n  for (const name of [\n    "cloudSpatialProxyMoments",\n    "cloudSpatialProxyPixel",\n    "cloudSpatialProxyCellAtLatitude",\n    "cloudSpatialProxyForRay",\n  ]) {\n    if (composed.includes("fn ".concat(name, "Global("))) {\n      return null;\n    }\n    const range = functionRange(composed, name);\n    if (\n      !range ||\n      (composed.match(new RegExp("\\\\bfn\\\\s+".concat(name, "\\\\s*\\\\("), "g"))\n        ?.length ?? 0) !== 1\n    ) {\n      return null;\n    }\n    const original = composed.slice(...range);\n    const adapted = original.replace(\n      "fn ".concat(name, "("),\n      "fn ".concat(name, "Global("),\n    );\n    if (adapted === original) {\n      return null;\n    }\n    composed = composed.slice(0, range[0]) + adapted + composed.slice(range[1]);\n  }\n  return `${composed}\\n${FormedQuery}`;\n}',
+      loop: 'for (const name of [\n    "cloudSpatialProxyMoments",\n    "cloudSpatialProxyPixel",\n    "cloudSpatialProxyCellAtLatitude",\n    "cloudSpatialProxyForRay",\n  ]) {\n    if (composed.includes("fn ".concat(name, "Global("))) {\n      return null;\n    }\n    const range = functionRange(composed, name);\n    if (\n      !range ||\n      (composed.match(new RegExp("\\\\bfn\\\\s+".concat(name, "\\\\s*\\\\("), "g"))\n        ?.length ?? 0) !== 1\n    ) {\n      return null;\n    }\n    const original = composed.slice(...range);\n    const adapted = original.replace(\n      "fn ".concat(name, "("),\n      "fn ".concat(name, "Global("),\n    );\n    if (adapted === original) {\n      return null;\n    }\n    composed = composed.slice(0, range[0]) + adapted + composed.slice(range[1]);\n  }',
+      site: 'new RegExp("\\\\bfn\\\\s+".concat(name, "\\\\s*\\\\("), "g")',
+    },
+    pins: [
+      'for (const name of [\n    "cloudSpatialProxyMoments",\n    "cloudSpatialProxyPixel",\n    "cloudSpatialProxyCellAtLatitude",\n    "cloudSpatialProxyForRay",\n  ]) {',
+      'new RegExp("\\\\bfn\\\\s+".concat(name, "\\\\s*\\\\("), "g")',
+    ],
+  },
+  {
+    id: "cloud-spatial-consumer-function",
+    file: "Renderer/WebGPU/WebGPUCloudSpatialProxyConsumerProgram.ts",
+    reads: "the first named function declaration copied from raw shader text",
+    matcher: /(?:@\w+(?:\([^)]*\))?\s*)*fn\s+\w+\s*\(/g,
+    language: "wgsl",
+  },
+  {
+    id: "cloud-spatial-consumer-function-braces",
+    file: "Renderer/WebGPU/WebGPUCloudSpatialProxyConsumerProgram.ts",
+    reads: "the raw braces that delimit the copied function body",
+    matcher: /[{}]/g,
+    language: "wgsl",
+    pins: [
+      'source.indexOf("{", match.index)',
+      'if (source[end] === "{") {',
+      'if (source[end] === "}") {',
+    ],
+  },
+  {
+    id: "cloud-spatial-consumer-resource-use",
+    file: "Renderer/WebGPU/WebGPUCloudSpatialProxyConsumerProgram.ts",
+    reads: "declared binding names tested in the declaration-free shader body",
+    matcher: /\b\w+\b/g,
+    language: "wgsl",
+    resourceReferences: true,
+    pins: [
+      WGSL_RESOURCE_DECLARATION.toString(),
+      'body = source.replace(expression, "");',
+      ".test(body)",
+    ],
+  },
+  {
+    id: "cloud-spatial-producer-resource-use",
+    file: "Renderer/WebGPU/WebGPUCloudSpatialProxyProgram.ts",
+    reads:
+      "declared binding names tested in the declaration-free compute or mip body",
+    matcher: /\b\w+\b/g,
+    language: "wgsl",
+    resourceReferences: true,
+    pins: [
+      WGSL_RESOURCE_DECLARATION.toString(),
+      'const body = source.replace(declaration, "");',
+      ".test(body)",
+    ],
+  },
+  {
     id: "material-uniform-declaration",
     file: "Scene/MaterialHelpers.js",
     reads:
@@ -1088,6 +1209,30 @@ const UNHARVESTED_READERS = [
  * shader).
  */
 const RUNTIME_REGEX_TABLE = [
+  [
+    "Renderer/WebGPU/WebGPUCloudSpatialProxyConsumerProgram.ts",
+    'RegExp("\\\\bfn\\\\s+".concat(name, "\\\\s*\\\\("), "g")',
+    "modelled",
+    "cloud-spatial-consumer-formed-function-count",
+  ],
+  [
+    "Renderer/WebGPU/WebGPUCloudSpatialProxyConsumerProgram.ts",
+    "RegExp(`(?:@\\\\w+(?:\\\\([^)]*\\\\))?\\\\s*)*fn\\\\s+${name}\\\\s*\\\\(`,)",
+    "modelled",
+    "cloud-spatial-consumer-function",
+  ],
+  [
+    "Renderer/WebGPU/WebGPUCloudSpatialProxyConsumerProgram.ts",
+    "RegExp(`\\\\b${name}\\\\b`)",
+    "modelled",
+    "cloud-spatial-consumer-resource-use",
+  ],
+  [
+    "Renderer/WebGPU/WebGPUCloudSpatialProxyProgram.ts",
+    "RegExp(`\\\\b${name}\\\\b`)",
+    "modelled",
+    "cloud-spatial-producer-resource-use",
+  ],
   [
     "Renderer/ShaderProgram.js",
     'RegExp(`${uniformName}\\\\b`, "g")',
@@ -1223,6 +1368,7 @@ export const UNHARVESTED_READER_IDS = Object.freeze(
 let harvested;
 let harvestedSites;
 let missingPins;
+let missingActiveLoops;
 
 /**
  * Every `RegExp(...)` site under `READER_ROOTS`, merged by key, with its
@@ -1252,6 +1398,13 @@ export function readerModelGaps() {
         (site) =>
           `an unclassified runtime-built reader ${site.key} (${site.wheres[0]}); classify it in shader-text-readers.mjs RUNTIME_REGEX_TABLE`,
       ),
+    ...missingActiveLoops.map(
+      (reader) =>
+        "the hand-written reader " +
+        reader.id +
+        " no longer binds its active code loop in " +
+        reader.file,
+    ),
     ...missingPins.map(
       (pin) =>
         `the hand-written reader ${pin.id} no longer finds its source text in ${pin.file}: ${JSON.stringify(pin.text)}`,
@@ -1341,6 +1494,14 @@ export function shaderTextReaders() {
       )
       .map((text) => ({ id: reader.id, file: reader.file, text })),
   );
+  missingActiveLoops = UNHARVESTED_READERS.filter(
+    (reader) =>
+      reader.activeLoopAst &&
+      !activeLoopAstMatches(
+        sources.get(reader.file) ?? "",
+        reader.activeLoopAst,
+      ),
+  );
   harvested = [
     ...[...byKey.values()].sort((a, b) => (a.key < b.key ? -1 : 1)),
     ...UNHARVESTED_READERS.map((reader) => ({
@@ -1352,6 +1513,8 @@ export function shaderTextReaders() {
       view: "raw",
       language: reader.language,
       scope: reader.scope,
+      resourceReferences: reader.resourceReferences,
+      ...(reader.activeLoopAst ? { activeLoopAst: reader.activeLoopAst } : {}),
       unharvested: true,
       pinned: (reader.pins ?? []).length > 0,
     })),
@@ -1360,15 +1523,166 @@ export function shaderTextReaders() {
 }
 
 /**
+ * Binding-name matches in the declaration-free body, mapped back to the source.
+ * Deletion can join name fragments across a declaration, including one quoted
+ * in prose, so whitespace masking would miss a match the real reader sees.
+ *
+ * @param {string} text Text, with LF line endings.
+ * @returns {Array<[number, number]>} `[start, end)` spans, in order.
+ */
+/**
+ * Binds a finite reader to its unique code function, loop and RegExp site.
+ * Parsed TypeScript printed without comments gives inactive prose no authority.
+ */
+function activeLoopAstMatches(source, binding) {
+  const parsed = ts.createSourceFile(
+    "reader-owner.ts",
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const expected = ts.createSourceFile(
+    "reader-pin.ts",
+    binding.owner,
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  if (parsed.parseDiagnostics.length || expected.parseDiagnostics.length)
+    return false;
+  const functions = parsed.statements.filter(
+    (node) =>
+      ts.isFunctionDeclaration(node) &&
+      node.name?.text === binding.functionName &&
+      node.body,
+  );
+  const pins = expected.statements.filter(
+    (node) => ts.isFunctionDeclaration(node) && node.body,
+  );
+  if (functions.length !== 1 || pins.length !== 1) return false;
+  const owner = functions[0];
+  const printer = ts.createPrinter({
+    removeComments: true,
+    newLine: ts.NewLineKind.LineFeed,
+  });
+  const print = (node, file) =>
+    printer.printNode(ts.EmitHint.Unspecified, node, file).trim();
+  if (print(owner, parsed) !== print(pins[0], expected)) return false;
+  const sites = [];
+  const visit = (node) => {
+    if (node !== owner.body && ts.isFunctionLike(node)) return;
+    if (
+      (ts.isNewExpression(node) || ts.isCallExpression(node)) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "RegExp"
+    )
+      sites.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(owner.body);
+  if (sites.length !== 1) return false;
+  const signature = (node) =>
+    (node.arguments ?? [])
+      .map((argument) => print(argument, parsed))
+      .join("\n");
+  const expectedSignature = signature(sites[0]);
+  const moduleSites = [];
+  const visitModule = (node) => {
+    if (
+      (ts.isNewExpression(node) || ts.isCallExpression(node)) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "RegExp" &&
+      signature(node) === expectedSignature
+    )
+      moduleSites.push(node);
+    ts.forEachChild(node, visitModule);
+  };
+  visitModule(parsed);
+  if (moduleSites.length !== 1 || moduleSites[0] !== sites[0]) return false;
+  let loop = sites[0].parent;
+  while (loop && loop !== owner && !ts.isForOfStatement(loop))
+    loop = loop.parent;
+  if (!loop || !ts.isForOfStatement(loop) || loop.parent !== owner.body)
+    return false;
+  const loopPin = ts.createSourceFile(
+    "reader-loop.ts",
+    binding.loop,
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const sitePin = ts.createSourceFile(
+    "reader-site.ts",
+    binding.site + ";",
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  if (
+    loopPin.parseDiagnostics.length ||
+    sitePin.parseDiagnostics.length ||
+    loopPin.statements.length !== 1 ||
+    sitePin.statements.length !== 1 ||
+    !ts.isForOfStatement(loopPin.statements[0]) ||
+    !ts.isExpressionStatement(sitePin.statements[0])
+  )
+    return false;
+  return (
+    print(loop, parsed) === print(loopPin.statements[0], loopPin) &&
+    print(sites[0], parsed) === print(sitePin.statements[0].expression, sitePin)
+  );
+}
+
+function resourceReferenceSpans(text) {
+  const declarations = [...text.matchAll(WGSL_RESOURCE_DECLARATION)];
+  const names = new Set(declarations.map((match) => match[4]));
+  if (names.size === 0) {
+    return [];
+  }
+  const pieces = [],
+    offsets = [];
+  let previous = 0,
+    length = 0;
+  const append = (start, end) => {
+    if (end === start) return;
+    pieces.push(text.slice(start, end));
+    offsets.push({ body: length, original: start, length: end - start });
+    length += end - start;
+  };
+  for (const match of declarations) {
+    append(previous, match.index);
+    previous = match.index + match[0].length;
+  }
+  append(previous, text.length);
+  const body = pieces.join("");
+  const originalOffset = (at) => {
+    const piece = offsets.find(
+      (part) => at >= part.body && at < part.body + part.length,
+    );
+    return piece.original + at - piece.body;
+  };
+  const spans = [];
+  for (const name of names) {
+    for (const match of body.matchAll(new RegExp("\\b" + name + "\\b", "g"))) {
+      spans.push([
+        originalOffset(match.index),
+        originalOffset(match.index + match[0].length - 1) + 1,
+      ]);
+    }
+  }
+  return spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+}
+
+/**
  * The spans a reader matches in a text, as its caller applies it: over the
  * whole text, or line by line (and on each trimmed line) for a per-line
  * pattern.
  *
- * @param {{matcher: RegExp, perLine: boolean}} reader Reader.
+ * @param {{matcher: RegExp, perLine: boolean, resourceReferences?: boolean}} reader Reader.
  * @param {string} text Text, with LF line endings.
  * @returns {Array<[number, number]>} `[start, end)` spans, in order.
  */
 export function readerSpans(reader, text) {
+  if (reader.resourceReferences) {
+    return resourceReferenceSpans(text);
+  }
   const spans = [];
   if (reader.perLine) {
     const single = new RegExp(

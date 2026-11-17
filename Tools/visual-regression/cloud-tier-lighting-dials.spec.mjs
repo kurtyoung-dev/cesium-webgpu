@@ -78,6 +78,9 @@
 // asserted directly and are the same functions the mutants are run against. The
 // residue — someone rewriting the octave recurrence itself — is covered by the
 // row's browser acceptance, not here.
+// Variant directives are resolved before parsing the current call. The optional
+// fifth material-phase argument and the loop's forwardG expression are executed
+// from their selected source; they are not replaced by the legacy genus value.
 //
 // WHAT IS NOT ASSERTED. Rendered luminance, the A4 threshold, the renderer's
 // packing site, and the non-CUMULUS `genusForwardG` branch (C13-N21's row; the
@@ -95,7 +98,13 @@ import {
   compileFunction,
   readConstants,
   stripComments,
+  vec,
 } from "./lib/wgsl-mini-eval.mjs";
+import {
+  preprocess,
+  shaderDefines,
+  ShaderDefineHi,
+} from "./lib/wgsl-variant.mjs";
 
 import {
   CLOUD_QF_PROFILE_ON,
@@ -270,17 +279,51 @@ function classifyFloor(body, uniform, apply) {
  * code it replaced (`powder = 0.5`), so a reader that kept the comments would
  * report the historical wiring as if it still shipped.
  *
- * @param {string} source WGSL source text.
+ * @param {string} source Selected WGSL source text.
  * @returns {{powderArgument: string, phaseMutable: boolean, ambientMutable: boolean, isotropic: string, ambient: string, callSites: number}} The wiring.
  */
+function scatterCall(source) {
+  const calls = [...source.matchAll(/\bmultiScatterLight\s*\(/g)];
+  assert.equal(
+    calls.length,
+    1,
+    "one selected multiScatterLight call in this consumer",
+  );
+  const at = calls[0].index;
+  const open = source.indexOf("(", at);
+  const args = [];
+  let depth = 1,
+    start = open + 1;
+  for (let end = start; end < source.length; end++) {
+    if (source[end] === "(") depth++;
+    if (source[end] === ")") depth--;
+    if ((source[end] === "," && depth === 1) || depth === 0) {
+      const argument = source.slice(start, end).trim();
+      if (argument) args.push(argument);
+      start = end + 1;
+    }
+    if (depth === 0) return { args, at, end: end + 1 };
+  }
+  assert.fail("unterminated selected multiScatterLight call");
+}
+
 function parseWiring(source) {
   const stripped = stripComments(source);
   const march = functionSource(stripped, "marchDeck");
   const octaves = functionSource(stripped, "multiScatterLight");
-  const call = march.match(
-    /multiScatterLight\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*,\s*([^,()]+?)\s*,\s*([^,()]+?)\s*\)/,
+  const call = scatterCall(march);
+  assert.ok(
+    call.args.length === 4 || call.args.length === 5,
+    "the selected march passes four or five arguments",
   );
-  assert.notEqual(call, null, "no multiScatterLight call site in marchDeck");
+  const prefix = march.slice(0, call.at);
+  const callReachesLight = /\blet\s+msLight\s*=\s*$/.test(prefix);
+  assert.ok(
+    callReachesLight || /if\s*\(false\)\s*\{\s*msLight\s*=\s*$/.test(prefix),
+    "the selected call's msLight consumer must be modeled explicitly",
+  );
+  const forward = octaves.match(/\blet\s+forwardG\s*=\s*([^;]+);/);
+  assert.ok(forward, "the actual octave forward-phase consumer exists");
   // The CONSUMER, not merely the call site. ADDED 2026-09-13 after adversarial
   // verification (Saradoc) landed a mutant this file could not see: leave the
   // call site passing `cloud.powderStrength` and neuter the use INSIDE the
@@ -297,7 +340,10 @@ function parseWiring(source) {
     "the beer-powder mix inside multiScatterLight could not be located — this spec is stale",
   );
   return {
-    powderArgument: call[3],
+    powderArgument: call.args[2],
+    phaseArgument: call.args[4],
+    forwardConsumer: forward[1].trim(),
+    callReachesLight,
     powderConsumer: consumer[1],
     // The `fn` declaration is not a call site, and `cloudPhase` is not a second
     // entry point — the march's radiance comes entirely from this one call.
@@ -328,6 +374,11 @@ function parseWiring(source) {
  * @returns {void}
  */
 function assertPowderCallSite(wiring) {
+  assert.equal(
+    wiring.callReachesLight,
+    true,
+    "the actual call must contribute to msLight",
+  );
   assert.equal(
     wiring.powderArgument,
     "cloud.powderStrength",
@@ -391,7 +442,7 @@ function mutate(source, pattern, replacement) {
 }
 
 const POWDER_CALL_PATTERN =
-  /multiScatterLight\(\s*lightOpticalDepth,\s*cosTheta,\s*cloud\.powderStrength,\s*msOctaves\s*\)/;
+  /multiScatterLight\(\s*lightOpticalDepth,\s*cosTheta,\s*cloud\.powderStrength,\s*msOctaves(?=\s*[,\)])/;
 const ISOTROPIC_GUARD_PATTERN =
   /if \(cloud\.isotropicFloor > 0\.0\) \{\s*ph = max\(ph, cloud\.isotropicFloor\);\s*\}/;
 const AMBIENT_GUARD_PATTERN =
@@ -466,17 +517,56 @@ const mix = (x, y, s) => x * (1 - s) + y * s;
  * @returns {object} The model: a mutable `cloud` uniform bag, the compiled
  *   shader functions, and the wiring parsed from the same text.
  */
-function buildModel(source) {
-  const stripped = stripComments(source);
+function buildModel(source, { material = false } = {}) {
+  const selected = preprocess(
+    source,
+    0,
+    0,
+    material ? shaderDefines.ShaderDefineExt.CLOUD_WEATHER_MATERIAL : 0,
+  );
+  const stripped = stripComments(selected);
   const constants = readConstants(stripped);
   const cloud = { ...CANONICAL_UNIFORMS };
-  const globals = { ...constants, cloud, __functions: { exp: Math.exp } };
+  const materialPhase = { value: 0.85, calls: [] };
+  const globals = {
+    ...constants,
+    cloud,
+    __functions: {
+      exp: Math.exp,
+      cloudWeatherMaterialAt: (...args) => {
+        materialPhase.calls.push(args);
+        return { fibrePhase: { w: materialPhase.value } };
+      },
+    },
+  };
+  const wiring = parseWiring(selected);
+  const genusForwardG = compileFunction(stripped, "genusForwardG", globals);
+  globals.__functions.genusForwardG = genusForwardG;
+  const phaseArgument =
+    wiring.phaseArgument === undefined
+      ? undefined
+      : compileFunction(
+          "fn selectedMaterialPhase(samplePos: vec3<f32>) -> f32 { return " +
+            wiring.phaseArgument +
+            "; }",
+          "selectedMaterialPhase",
+          globals,
+        );
+  const phaseConsumer = compileFunction(
+    "fn selectedForwardPhase(materialForwardG: f32) -> f32 { return " +
+      wiring.forwardConsumer +
+      "; }",
+    "selectedForwardPhase",
+    globals,
+  );
   return {
     cloud,
     constants,
-    wiring: parseWiring(source),
+    wiring,
+    materialPhase,
+    resolveForwardG: () => phaseConsumer(phaseArgument?.(vec(7, 11, 13)) ?? 0),
     hgPhase: compileFunction(stripped, "hgPhase", globals),
-    genusForwardG: compileFunction(stripped, "genusForwardG", globals),
+    genusForwardG,
     effectiveAbsorption: compileFunction(
       stripped,
       "effectiveAbsorption",
@@ -527,7 +617,7 @@ function accumulateOctaves(model, opticalDepth, cosTheta, powder, octaves) {
   const c = cloud.msDecayC;
   const n = Math.max(octaves, 1);
   const absorb = model.effectiveAbsorption();
-  const forwardG = model.genusForwardG();
+  const forwardG = model.resolveForwardG();
   let luminance = 0;
   let total = 0;
   let scat = 1;
@@ -580,6 +670,7 @@ function accumulateOctaves(model, opticalDepth, cosTheta, powder, octaves) {
  */
 function lightAt(model, station, dials = {}) {
   Object.assign(model.cloud, CANONICAL_UNIFORMS, station.uniforms ?? {}, dials);
+  if (!model.wiring.callReachesLight) return 0;
   return accumulateOctaves(
     model,
     station.opticalDepth,
@@ -600,7 +691,7 @@ function lightAt(model, station, dials = {}) {
 function octavePhases(model, station) {
   Object.assign(model.cloud, CANONICAL_UNIFORMS, station.uniforms ?? {});
   const { cloud } = model;
-  const forwardG = model.genusForwardG();
+  const forwardG = model.resolveForwardG();
   const out = [];
   let ecc = 1;
   for (let i = 0; i < Math.max(station.octaves, 1); i += 1) {
@@ -651,7 +742,7 @@ const historicalSource = mutate(
     mutate(
       shippedSource,
       POWDER_CALL_PATTERN,
-      "multiScatterLight(lightOpticalDepth, cosTheta, 0.5, msOctaves)",
+      "multiScatterLight(lightOpticalDepth, cosTheta, 0.5, msOctaves",
     ),
     ISOTROPIC_GUARD_PATTERN,
     "",
@@ -1154,7 +1245,7 @@ test("MUTANT 1 — the call site reverted to the literal kills the dial", () => 
     mutate(
       shippedSource,
       POWDER_CALL_PATTERN,
-      "multiScatterLight(lightOpticalDepth, cosTheta, 0.5, msOctaves)",
+      "multiScatterLight(lightOpticalDepth, cosTheta, 0.5, msOctaves",
     ),
   );
   // The structural predicate rejects it...
@@ -1344,4 +1435,157 @@ test("META-MUTANT — the predicates are not vacuous", () => {
     () => parseCloudUniforms("fn nothing() {}"),
     /struct CloudUniforms not found/,
   );
+});
+
+function assertMaterialPhase(source) {
+  const model = buildModel(source, { material: true });
+  assertPowderCallSite(model.wiring);
+  assertGuardedFloor(model.wiring, "isotropic");
+  assertGuardedFloor(model.wiring, "ambient");
+  for (const phase of [0.2, 0.55, 0.9]) {
+    model.materialPhase.value = phase;
+    assert.equal(
+      model.resolveForwardG(),
+      phase,
+      "the actual material argument must reach the octave phase consumer",
+    );
+    const [position, population, footprint] = model.materialPhase.calls.at(-1);
+    assert.deepEqual(position, vec(7, 11, 13));
+    assert.equal(population, -1);
+    assert.equal(footprint.x, 0);
+    assert.equal(footprint.y, 0);
+  }
+  return model;
+}
+
+test("the selected material march passes its actual regional phase to the octave consumer", () => {
+  const model = assertMaterialPhase(shippedSource);
+  const station = { opticalDepth: 0.6, cosTheta: 0.9, octaves: 3 };
+  const values = [0.2, 0.55, 0.9].map((phase) => {
+    model.materialPhase.value = phase;
+    return lightAt(model, station, { powderStrength: 0.5 });
+  });
+  assert.equal(
+    new Set(values).size,
+    3,
+    "material phase has numerical authority",
+  );
+  model.materialPhase.value = CANONICAL_UNIFORMS.phaseG1;
+  assert.equal(
+    lightAt(model, station, { powderStrength: 0.5 }),
+    lightAt(shipped, station, { powderStrength: 0.5 }),
+  );
+});
+
+test("the material variant retains powder authority and mutable guarded floors", () => {
+  const model = assertMaterialPhase(shippedSource);
+  const station = { opticalDepth: 0.6, cosTheta: -0.6, octaves: 3 };
+  for (const phase of [0.2, 0.7]) {
+    model.materialPhase.value = phase;
+    assert.ok(
+      lightAt(model, station, { powderStrength: 1 }) <
+        lightAt(model, station, { powderStrength: 0 }),
+    );
+    const above = Math.max(...octavePhases(model, station)) * 2;
+    const base = lightAt(model, station, { powderStrength: 0.5 });
+    assert.ok(
+      lightAt(model, station, { powderStrength: 0.5, isotropicFloor: above }) >
+        base,
+    );
+  }
+  model.cloud.ambientFloor = 0.08;
+  assert.deepEqual(
+    ambientFill(model, [0, 0, 0], [0, 0, 0], 0.5),
+    [0.08, 0.08, 0.08],
+  );
+});
+
+test("population material phases follow the actual per-population assignment and fifth argument", () => {
+  const source = stripComments(
+    preprocess(
+      read(
+        "packages/engine/Source/Shaders/WebGPU/Environment/CloudPopulationMarch.wgsl",
+      ),
+      0,
+      ShaderDefineHi.CLOUD_WEATHER_POPULATIONS,
+      shaderDefines.ShaderDefineExt.CLOUD_WEATHER_MATERIAL,
+    ),
+  );
+  const march = functionSource(source, "marchPopulationClouds");
+  const call = scatterCall(march);
+  assert.equal(call.args.length, 5);
+  assert.equal(call.args[2], "cloud.powderStrength");
+  const assignment = /populationPhase\[population\]\s*=\s*([^;]+);/.exec(march);
+  assert.ok(assignment, "the actual material phase is stored per population");
+  const publish = compileFunction(
+    "fn currentPopulationPhase(macroSample: MacroSample) -> f32 { return " +
+      assignment[1] +
+      "; }",
+    "currentPopulationPhase",
+    {},
+  );
+  const expected = [0.25, 0.6, 0.88];
+  const phases = expected.map((phase) =>
+    publish({ material: { fibrePhase: { w: phase } } }),
+  );
+  assert.deepEqual(
+    phases,
+    expected,
+    "the actual per-population assignment retains each distinct material phase",
+  );
+  const argument = compileFunction(
+    "fn currentPopulationArgument(population: i32) -> f32 { return " +
+      call.args[4] +
+      "; }",
+    "currentPopulationArgument",
+    { populationPhase: vec(...phases) },
+  );
+  const model = assertMaterialPhase(shippedSource);
+  phases.forEach((phase, index) => {
+    assert.equal(argument(index), phase);
+    model.materialPhase.value = argument(index);
+    assert.equal(model.resolveForwardG(), phase);
+  });
+});
+
+test("source mutants that discard the material phase at either end are detected", () => {
+  for (const [pattern, replacement] of [
+    [
+      /cloudWeatherMaterialAt\(samplePos,\s*-1,\s*vec2<f32>\(0\.0\)\)\.fibrePhase\.w/,
+      "0.0",
+    ],
+    [/let forwardG = materialForwardG;/, "let forwardG = genusForwardG();"],
+  ]) {
+    const source = mutate(shippedSource, pattern, replacement);
+    assert.throws(
+      () => assertMaterialPhase(source),
+      /actual material argument must reach/,
+    );
+  }
+});
+
+test("the actual multi-scatter call made unreachable loses dial authority", () => {
+  const source = stripComments(preprocess(shippedSource, 0, 0));
+  const march = functionSource(source, "marchDeck");
+  const call = scatterCall(march);
+  const binding = /\blet\s+msLight\s*=\s*$/.exec(march.slice(0, call.at));
+  assert.ok(
+    binding,
+    "the actual returned lighting call has its msLight binding",
+  );
+  const statementEnd = march.indexOf(";", call.end);
+  assert.notEqual(statementEnd, -1);
+  const unreachable =
+    march.slice(0, binding.index) +
+    "var msLight = 0.0; if (false) { msLight = " +
+    march.slice(call.at, call.end) +
+    "; }" +
+    march.slice(statementEnd + 1);
+  const model = buildModel(source.replace(march, unreachable));
+  assert.throws(
+    () => assertPowderCallSite(model.wiring),
+    /actual call must contribute/,
+  );
+  assert.equal(lightAt(model, STATIONS[0], { powderStrength: 0 }), 0);
+  assert.equal(lightAt(model, STATIONS[0], { powderStrength: 1 }), 0);
 });

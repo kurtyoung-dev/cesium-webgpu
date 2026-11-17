@@ -6,7 +6,6 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import CloudVolumetrics from "../../packages/engine/Source/Scene/CloudVolumetrics.js";
 import {
   FAKE_CESIUM_URL,
   createFakeViewer,
@@ -26,6 +25,12 @@ import {
 import { splitExtensionDials } from "./lib/landing-stage-extensions.mjs";
 import { ProbeRefusal } from "./lib/probe-refusal.mjs";
 import { loadRigs, replayKeyFor, validateRig } from "./lib/rig-registry.mjs";
+import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
+
+// The resolver is registered before the engine import so Node follows the engine's `.js` specifiers to sibling `.ts` modules.
+enableEngineTsResolution();
+const { default: CloudVolumetrics } =
+  await import("../../packages/engine/Source/Scene/CloudVolumetrics.js");
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const lib = (name) => path.join(here, "lib", name);

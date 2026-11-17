@@ -12,6 +12,7 @@ export default class CloudWeatherState {
     this._frameState = undefined;
     this._time = undefined;
     this._timeMs = undefined;
+    this._materialsProvider = undefined;
   }
 
   get provider() {
@@ -31,6 +32,7 @@ export default class CloudWeatherState {
         independentLayers !== this._independentLayers
       ) {
         this._unbind();
+        this._releaseMaterials(this._owned, true);
         this._owned?.setSource(null);
         this._owned = new WeatherProvider(new SynopticWeatherSource(seed), {
           independentCloudLayers: independentLayers,
@@ -44,10 +46,16 @@ export default class CloudWeatherState {
       provider = this._owned;
     } else if (this._owned) {
       this._unbind();
+      this._releaseMaterials(this._owned, true);
       this._owned.setSource(null);
       this._owned = undefined;
       this._seed = undefined;
     }
+    this._requestMaterials(
+      provider,
+      (config.experimental?.cloudWeatherMaterials ??
+        config.cloudWeatherMaterials) === true,
+    );
     this._bind(provider, frameState);
     const time = frameState.time;
     if (
@@ -63,6 +71,30 @@ export default class CloudWeatherState {
       this._timeMs = JulianDate.toDate(time).getTime();
     }
     provider.tickSceneTime(this._timeMs);
+  }
+
+  // The provider packs typed materials only for a state whose dial asks for
+  // them, and only a state that asked releases the request.
+  _requestMaterials(provider, requested) {
+    const held = this._materialsProvider;
+    if (held && (held !== provider || !requested)) {
+      this._releaseMaterials(held);
+    }
+    if (requested && provider && !this._materialsProvider) {
+      if ("typedMaterials" in provider) {
+        provider.typedMaterials = true;
+        this._materialsProvider = provider;
+      }
+    }
+  }
+
+  _releaseMaterials(provider, discarded = false) {
+    if (provider && provider === this._materialsProvider) {
+      this._materialsProvider = undefined;
+      if (!discarded) {
+        provider.typedMaterials = false;
+      }
+    }
   }
 
   _bind(provider, frameState) {
@@ -98,6 +130,10 @@ export default class CloudWeatherState {
 
   destroy() {
     this._unbind();
+    this._releaseMaterials(
+      this._materialsProvider,
+      this._materialsProvider === this._owned,
+    );
     this._owned?.setSource(null);
     this._owned = undefined;
     this._seed = undefined;

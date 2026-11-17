@@ -137,6 +137,8 @@ const ENTRY_SOURCE = [
 // silently replace the very value under test.
 const REAL = [
   "WebGPUGlobeSurfacePipelines.ts",
+  "WebGPUGlobeSurfaceWarmup.ts",
+  "GlobeSurfacePipelineWarmup.ts",
   "WebGPUGlobeSurfacePipelineKey.ts",
   "WebGPUGlobeSurfaceShaders.ts",
   "WebGPUGlobeSurfaceTypes.ts",

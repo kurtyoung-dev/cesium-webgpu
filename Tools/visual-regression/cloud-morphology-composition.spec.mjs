@@ -18,7 +18,11 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { defaultVariant } from "./lib/wgsl-variant.mjs";
+import {
+  defaultVariant,
+  preprocess,
+  shaderDefines,
+} from "./lib/wgsl-variant.mjs";
 
 import CloudType from "../../packages/engine/Source/Scene/CloudType.js";
 import CloudTypeProfile from "../../packages/engine/Source/Scene/CloudTypeProfile.js";
@@ -34,17 +38,28 @@ const shaderPath = path.join(
   root,
   "packages/engine/Source/Shaders/WebGPU/Environment/ProceduralClouds.wgsl",
 );
-const shaderSource = defaultVariant(
-  [
-    fs.readFileSync(shaderPath, "utf8"),
-    fs.readFileSync(
-      path.join(path.dirname(shaderPath), "CloudLightMarch.wgsl"),
-      "utf8",
-    ),
-  ].join("\n"),
-).replace(
-  new RegExp(String.fromCharCode(13) + String.fromCharCode(10), "g"),
-  String.fromCharCode(10),
+const rawShaderSource = [
+  fs.readFileSync(shaderPath, "utf8"),
+  fs.readFileSync(
+    path.join(path.dirname(shaderPath), "CloudLightMarch.wgsl"),
+    "utf8",
+  ),
+  fs.readFileSync(
+    path.join(path.dirname(shaderPath), "CloudWeatherMaterial.wgsl"),
+    "utf8",
+  ),
+]
+  .join("\n")
+  .replace(
+    new RegExp(String.fromCharCode(13) + String.fromCharCode(10), "g"),
+    String.fromCharCode(10),
+  );
+const shaderSource = defaultVariant(rawShaderSource);
+const typedShaderSource = preprocess(
+  rawShaderSource,
+  0,
+  0,
+  shaderDefines.ShaderDefineExt.CLOUD_WEATHER_MATERIAL,
 );
 
 function functionSource(source, name) {
@@ -145,7 +160,12 @@ function assertHelperComposition(source) {
   );
 }
 
-function assertEvaluatorComposition(source) {
+function assertEvaluatorComposition(source, typed = false) {
+  const budget = typed
+    ? "cloudWeatherVarianceBudget"
+    : "applyGenusBaseVarianceBudget";
+  const budgetArguments = typed ? ", wch.material" : "";
+  const fibre = typed ? "cloudWeatherFibreFactor" : "genusFibreFactor";
   const sites = [
     {
       name: "legacyCloudDensity",
@@ -162,34 +182,43 @@ function assertEvaluatorComposition(source) {
     {
       name: "cloudMacroSampleAt",
       coordinate: "morphologyCoordinate",
-      height: "density *= heightGradientFor(",
+      height: "density *= cloudChannelsGradient(",
       erosionBoundary: "let factor =",
     },
   ];
   for (const site of sites) {
     const body = functionSource(source, site.name);
     assert.equal(
-      countMatches(body, /applyGenusBaseVarianceBudget\(/g),
+      countMatches(body, new RegExp(budget + "\\(", "g")),
       1,
       `${site.name} must apply the budget exactly once`,
     );
     assert.equal(
       countMatches(
         body,
-        /density\s*=\s*applyGenusBaseVarianceBudget\(density,\s*coverageThreshold\);/g,
+        new RegExp(
+          "density\\s*=\\s*" +
+            budget +
+            "\\(density,\\s*coverageThreshold" +
+            (typed ? ",\\s*wch\\.material" : "") +
+            "\\);",
+          "g",
+        ),
       ),
       1,
       `${site.name} must assign the budget result back to density`,
     );
     assert.equal(
-      countMatches(body, /genusFibreFactor\(/g),
+      countMatches(body, new RegExp(fibre + "\\(", "g")),
       1,
       `${site.name} must apply the carve exactly once`,
     );
     assert.match(
       body,
       new RegExp(
-        `let\\s+genusFibre\\s*=\\s*genusFibreFactor\\(${site.coordinate},\\s*heightFraction\\);\\s*` +
+        `let\\s+genusFibre\\s*=\\s*${fibre}\\(${site.coordinate},\\s*heightFraction` +
+          (typed ? ",\\s*wch\\.material,\\s*0\\.0,\\s*worldPos" : "") +
+          "\\);\\s*" +
           "density\\s*\\*=\\s*genusFibre;",
       ),
       `${site.name} must multiply the carve into pre-erosion density`,
@@ -202,7 +231,7 @@ function assertEvaluatorComposition(source) {
     );
     const budgetAt = orderedIndex(
       body,
-      "density = applyGenusBaseVarianceBudget(density, coverageThreshold);",
+      `density = ${budget}(density, coverageThreshold${budgetArguments});`,
       gateAt,
       `${site.name} must apply budget after the coverage gate`,
     );
@@ -224,6 +253,34 @@ function assertEvaluatorComposition(source) {
       carveAt,
       `${site.name} must apply carve before erosion/factor completion`,
     );
+  }
+}
+
+function assertSelectedErosion(source, typed = false) {
+  const legacy = functionSource(source, "legacyCloudDensity");
+  const macroFull = functionSource(source, "cloudDensityFromMacro");
+  if (typed) {
+    assert.equal(
+      countMatches(
+        legacy,
+        /cloudWeatherErosionWeightFor\(wch, heightFraction\)/g,
+      ),
+      2,
+    );
+    assert.equal(
+      countMatches(
+        macroFull,
+        /cloudWeatherErosionWeight\(heightFraction, sample\.material\)/g,
+      ),
+      1,
+    );
+    assert.match(
+      functionSource(source, "cloudWeatherErosionWeightFor"),
+      /return cloudWeatherErosionWeight\(height, channels\.material\);/,
+    );
+  } else {
+    assert.equal(countMatches(legacy, /genusErosionDepthScale\(\)/g), 2);
+    assert.equal(countMatches(macroFull, /genusErosionDepthScale\(\)/g), 1);
   }
 }
 
@@ -371,10 +428,44 @@ test("all three density evaluators share budget -> height -> carve -> erosion or
   assertEvaluatorComposition(shaderSource);
   assertCallGraph(shaderSource);
 
-  const legacy = functionSource(shaderSource, "legacyCloudDensity");
-  assert.equal(countMatches(legacy, /genusErosionDepthScale\(\)/g), 2);
-  const macroFull = functionSource(shaderSource, "cloudDensityFromMacro");
-  assert.equal(countMatches(macroFull, /genusErosionDepthScale\(\)/g), 1);
+  assertSelectedErosion(shaderSource);
+  assertEvaluatorComposition(typedShaderSource, true);
+  assertSelectedErosion(typedShaderSource, true);
+});
+
+test("typed density consumers reject unhooked variance, fibre and erosion controls", () => {
+  for (const name of [
+    "legacyCloudDensity",
+    "legacyCloudBaseDensity",
+    "cloudMacroSampleAt",
+  ]) {
+    const body = functionSource(typedShaderSource, name);
+    for (const call of [
+      "density = cloudWeatherVarianceBudget(density, coverageThreshold, wch.material);",
+      "density *= genusFibre;",
+    ]) {
+      const changed = mustReplace(body, call, "density = density;");
+      const mutated = mustReplace(typedShaderSource, body, changed);
+      assert.throws(
+        () => assertEvaluatorComposition(mutated, true),
+        assert.AssertionError,
+      );
+    }
+  }
+  const macro = functionSource(typedShaderSource, "cloudDensityFromMacro");
+  const changed = mustReplace(
+    macro,
+    "cloudWeatherErosionWeight(heightFraction, sample.material)",
+    "0.0",
+  );
+  assert.throws(
+    () =>
+      assertSelectedErosion(
+        mustReplace(typedShaderSource, macro, changed),
+        true,
+      ),
+    assert.AssertionError,
+  );
 });
 
 test("CUMULUS takes exact identity returns and the uniform layout does not grow", () => {

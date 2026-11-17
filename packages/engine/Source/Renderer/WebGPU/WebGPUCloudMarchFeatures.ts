@@ -1,4 +1,4 @@
-import { ShaderDefineHi } from "./WebGPUShaderDefines.js";
+import { ShaderDefineExt, ShaderDefineHi } from "./WebGPUShaderDefines.js";
 
 /**
  * The variant of the cloud march a pipeline request compiles. Each optional
@@ -16,6 +16,8 @@ export interface CloudMarchFeatures {
    * `primaryReuseDefinesHi` or `selectedDefinesHi` takes priority over it.
    */
   preview?: boolean;
+  materials?: boolean;
+  primaryReuseDefinesExt?: number;
   /**
    * Reuses the primary integral of the march variant whose high-word defines
    * this carries. The reuse pipeline compiles exactly those defines.
@@ -29,6 +31,11 @@ export interface CloudMarchFeatures {
    * priority over it.
    */
   selectedDefinesHi?: number;
+  /**
+   * Extended-word recipe of the selected ordinary march, read with
+   * `selectedDefinesHi`. `primaryReuseDefinesExt` takes priority over it.
+   */
+  selectedDefinesExt?: number;
   /** Samples the density moments (`CLOUD_DENSITY_MOMENTS`). */
   moments?: boolean;
   /** Skips empty space with the occupancy grid (`CLOUD_SPATIAL_OCCUPANCY`). */
@@ -57,43 +64,13 @@ export interface CloudMarchFeatures {
 }
 
 /**
- * The resource-independent shader recipe surrounding the optional features.
- *
- * @private
- */
-export interface CloudMarchRecipe {
-  preview: boolean;
-  baseMorphology: boolean;
-  bakedOnly: boolean;
-  geographicWindRequested?: boolean;
-  featureDefinesHi: number;
-}
-
-/**
- * Combines the noise, morphology, lighting and wind recipe around the features.
- *
- * @private
- */
-export function cloudMarchRecipeDefines(recipe: CloudMarchRecipe): number {
-  return (
-    (recipe.baseMorphology ? ShaderDefineHi.CLOUD_MORPHOLOGY_BASE_ONLY : 0) |
-    (recipe.bakedOnly ? ShaderDefineHi.CLOUD_NOISE_BAKED_ONLY : 0) |
-    (recipe.preview
-      ? ShaderDefineHi.CLOUD_LIGHTING_PREVIEW
-      : recipe.featureDefinesHi) |
-    (recipe.geographicWindRequested && !recipe.preview
-      ? ShaderDefineHi.CLOUD_GEOGRAPHIC_WIND
-      : 0)
-  );
-}
-
-/**
  * The cloud cache state that decides which optional march features are live.
  *
  * @private
  */
 export interface CloudMarchResourceState {
   densityMomentsEnabled?: boolean;
+  weatherMaterialsRequested?: boolean;
   spatialOccupancyActive?: boolean;
   weatherBoundsActive?: boolean;
   densityCacheActive?: boolean;
@@ -115,6 +92,7 @@ export function cloudMarchActiveFeatures(
   cache: CloudMarchResourceState,
 ): CloudMarchFeatures {
   return {
+    materials: cache.weatherMaterialsRequested ?? false,
     moments: cache.densityMomentsEnabled ?? false,
     spatial: cache.spatialOccupancyActive ?? false,
     bounds: cache.weatherBoundsActive ?? false,
@@ -153,5 +131,19 @@ export function cloudMarchFeatureDefines(features: CloudMarchFeatures): number {
     (features.transition ? ShaderDefineHi.CLOUD_WEATHER_TRANSITION : 0) |
     (features.vertical ? ShaderDefineHi.CLOUD_WEATHER_VERTICAL : 0) |
     (features.populations ? ShaderDefineHi.CLOUD_WEATHER_POPULATIONS : 0)
+  );
+}
+
+export function cloudMarchFeatureDefinesExt(
+  features: CloudMarchFeatures,
+): number {
+  return (
+    features.primaryReuseDefinesExt ??
+    (features.primaryReuseDefinesHi === undefined
+      ? features.selectedDefinesExt
+      : undefined) ??
+    (features.materials && !features.preview
+      ? ShaderDefineExt.CLOUD_WEATHER_MATERIAL
+      : 0)
   );
 }

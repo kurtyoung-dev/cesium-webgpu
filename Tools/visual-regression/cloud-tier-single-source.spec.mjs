@@ -1,6 +1,6 @@
 // cloud-tier-single-source.spec.mjs — the cloud tier table is the ONLY
 // producer of every preset-derived cloud uniform.
-// @purpose Executes the real preset→uniform seam from Node to prove a tier-table edit reaches the packed float, derives each float's flat index by walking the renderer's packer and cross-checking it against the WGSL struct, and pins every current default byte-identical to the deleted second resolver.
+// @purpose Executes the real preset→uniform seam, derives float indices from the packer and WGSL struct, and retains the deleted resolver's oracle except the named aerial-promotion and realized-history jitter changes.
 // @status ACTIVE
 //
 // WHY THIS EXISTS
@@ -45,8 +45,8 @@
 //     transcribed below as a reference implementation out of
 //     `git show 9f3723b0b32be87348553c3535893acdec37aeb3:…` (the file's own last
 //     commit there is b7d7d1f5e9f2e5aa1308eb3bedbd07bbb6659210). A wide input
-//     sweep asserts the live path reproduces them EXACTLY, with `Object.is` so
-//     `NaN` and `-0` compare honestly.
+//     sweep asserts the live path reproduces them exactly except the deliberate
+//     differences in item 6, with `Object.is` so `NaN` and `-0` compare honestly.
 //  4. ONE SPELLING of the `"auto"` altitude bands survives under
 //     `packages/engine/Source/Renderer/WebGPU/`, asserted both as a census and
 //     as the behavioural coupling between the tier bands and the aerial
@@ -57,12 +57,15 @@
 //     inclusive — pinned with a NON-default band edge so it is the threshold
 //     that is asserted and not the number 100000. "Unset" is two spellings: a
 //     config that declares no dial, and the public `"auto"` default.
-//  6. THE ONE DELIBERATE NON-IDENTITY. Item 3's sweep has exactly one
-//     exception: with `cloudAerialMode` unset and the predicate firing, float
+//  6. DELIBERATE NON-IDENTITIES. With `cloudAerialMode` unset and the predicate
+//     firing, float
 //     108 and bit 8 of float 74 now turn on where HEAD left them clear. The
 //     exception set is derived from the live predicate rather than restated, so
 //     the assertion holds whichever form that predicate takes — and it must be
-//     non-empty, so it cannot pass vacuously.
+//     non-empty, so it cannot pass vacuously. Lower tiers also clear jitter when
+//     half-resolution rendering or temporal accumulation is inactive; cinematic
+//     keeps its requested spatial jitter. cloud-temporal-jitter.spec.mjs executes
+//     that allocation policy and its inertness mutants independently.
 //  7. INERTNESS MUTANTS. Seven, each making a fix unreachable in a COPY of the
 //     engine module under `os.tmpdir()`, then asserting the property the real
 //     module satisfies goes red on the copy.
@@ -83,6 +86,9 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
+
+enableEngineTsResolution();
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..");
@@ -246,7 +252,8 @@ function evalConstant(name, seen = new Set()) {
 // the statements in order:
 //
 //   • `data[offset++] = <expr>;`            advances 1
-//   • `for (let i = 0; i < N; i++) data[offset++] = …`  advances N
+//   • `for (let i = 0; i < N; i++) data[offset++] = …`  advances N, as does
+//     the same loop with a braced body on the following lines
 //   • `offset += <named constant>;`         advances that constant
 //   • `if (…) { … } else { … }`             advances ONCE — both arms are
 //     required to advance equally, which is the whole point of the `else`
@@ -292,6 +299,8 @@ function walkPacker(source) {
   const blockEntryOffset = new Map();
   /** @type {Map<number, number>} */
   const pendingArmAdvance = new Map();
+  /** @type {Map<number, number>} Repeat count of each braced `for (let i = 0; i < N; i++) {` block, by depth. */
+  const blockRepeats = new Map();
   let elseContinuation = false;
   const writes = [];
 
@@ -301,6 +310,10 @@ function walkPacker(source) {
     const opens = (code.match(/\{/g) ?? []).length;
     const closes = (code.match(/\}/g) ?? []).length;
     const isElse = /^\}\s*else\b/.test(trimmed);
+    const blockLoop =
+      /^for\s*\(\s*let\s+\w+\s*=\s*0;\s*\w+\s*<\s*(\d+);[^)]*\)\s*\{$/.exec(
+        trimmed,
+      );
 
     if (isElse) {
       // Close of an arm: bank how far it advanced and rewind for the next one.
@@ -320,7 +333,10 @@ function walkPacker(source) {
       const loop = /for\s*\(\s*let\s+\w+\s*=\s*0;\s*\w+\s*<\s*(\d+);/.exec(
         code,
       );
-      const repeats = loop ? Number(loop[1]) : 1;
+      let repeats = loop ? Number(loop[1]) : 1;
+      for (const blockRepeat of blockRepeats.values()) {
+        repeats *= blockRepeat;
+      }
       // A multi-line statement carries its slot comment on the line that ends
       // it, so the statement's terminator is what is read for the cross-check.
       let end = i;
@@ -357,6 +373,7 @@ function walkPacker(source) {
     for (let k = 0; k < closes - (isElse ? 1 : 0); k++) {
       const closing = depth;
       depth--;
+      blockRepeats.delete(closing);
       if (pendingArmAdvance.has(closing)) {
         const elseAdvance = offset - (blockEntryOffset.get(closing) ?? 0);
         assert.equal(
@@ -373,6 +390,9 @@ function walkPacker(source) {
         pendingArmAdvance.delete(depth);
       }
       blockEntryOffset.set(depth, offset);
+      if (blockLoop) {
+        blockRepeats.set(depth, Number(blockLoop[1]));
+      }
       elseContinuation = false;
     }
     if (isElse && opens > 0) {
@@ -1185,7 +1205,8 @@ test("lightSampleScale reproduces the deleted inline derivation exactly", () => 
   }
 });
 
-test("qualityFlags and erosionStrength reproduce their deleted assembly exactly", () => {
+test("qualityFlags and erosionStrength retain the deleted assembly except lower-tier fallback jitter", () => {
+  let changedJitterCases = 0;
   for (const point of SWEEP) {
     for (const facts of RUNTIME_FACTS) {
       for (const override of [undefined, 0.42]) {
@@ -1205,9 +1226,16 @@ test("qualityFlags and erosionStrength reproduce their deleted assembly exactly"
         }
         const block = live.buildCloudQualityBlock(point.preset, runtime);
         const referenceFlags = headQualityFlags(point.preset, facts);
-        if (!Object.is(block.qualityFlags, referenceFlags)) {
+        const lowerTierFallback =
+          point.preset.tier < 3 &&
+          (!facts.halfResActive || !facts.temporalActive);
+        const expectedFlags = lowerTierFallback
+          ? referenceFlags & ~live.CLOUD_QF_JITTER
+          : referenceFlags;
+        if (referenceFlags !== expectedFlags) changedJitterCases++;
+        if (!Object.is(block.qualityFlags, expectedFlags)) {
           assert.fail(
-            `${point.label}: qualityFlags ${block.qualityFlags} ≠ HEAD ${referenceFlags}`,
+            `${point.label}: qualityFlags ${block.qualityFlags} ≠ historical flags with realized jitter ${expectedFlags}`,
           );
         }
         const referenceErosion = headErosionStrength(config, point.preset);
@@ -1219,6 +1247,10 @@ test("qualityFlags and erosionStrength reproduce their deleted assembly exactly"
       }
     }
   }
+  assert.ok(
+    changedJitterCases > 0,
+    "the historical jitter exception is exercised",
+  );
 });
 
 // ── 5. One spelling of the altitude bands ──────────────────────────────────
@@ -2028,6 +2060,14 @@ async function withApiMutant(mutate, check) {
     // `DeveloperError.js` with it.
     for (const [from, to] of [
       ["packages/engine/Source/Scene/CloudType.js", "Scene/CloudType.js"],
+      [
+        "packages/engine/Source/Scene/CloudVolumetricCacheControls.ts",
+        "Scene/CloudVolumetricCacheControls.ts",
+      ],
+      [
+        "packages/engine/Source/Scene/CloudSpatialProxyControls.ts",
+        "Scene/CloudSpatialProxyControls.ts",
+      ],
       ["packages/engine/Source/Core/Frozen.js", "Core/Frozen.js"],
       ["packages/engine/Source/Core/Check.js", "Core/Check.js"],
       ["packages/engine/Source/Core/defined.js", "Core/defined.js"],
@@ -2333,6 +2373,9 @@ async function loadStartupSelection(renderer) {
   const { transform } = await import("esbuild");
   const { runInNewContext } = await import("node:vm");
   const { shaderDefines } = await import("./lib/wgsl-variant.mjs");
+  const { CLOUD_QF_NOISE_BAKED, CLOUD_QF_MULTI_DECK } = await import(
+    pathToFileURL(path.join(root, WEBGPU_DIR, "WebGPUCloudTierPresets.ts")).href
+  );
   const { WebGPUPipelineRequestGuard } = await import(
     pathToFileURL(path.join(root, WEBGPU_DIR, "WebGPUPipelineRequestGuard.ts"))
       .href
@@ -2340,10 +2383,38 @@ async function loadStartupSelection(renderer) {
   const begin = renderer.indexOf("function requestCloudMarchPipeline(");
   const end = renderer.indexOf("function initializeCloudPipeline(", begin);
   assert.ok(begin > 0 && end > begin, "the selection slice moved");
-  const transformed = await transform(renderer.slice(begin, end), {
-    loader: "ts",
-    format: "cjs",
-  });
+  // Execute the extracted production helpers in the same sandbox as the
+  // renderer slice; the preset assertions and mutable pipeline fake stay intact.
+  const helpers = [
+    ["WebGPUCloudMarchRecipe.ts", "cloudMarchDefines"],
+    ["WebGPUCloudMarchRecipe.ts", "cloudMarchDefinesExt"],
+    ["WebGPUCloudMarchPipelines.ts", "prepareCloudMarchVariant"],
+  ]
+    .map(([owner, name]) => {
+      const source = read(path.join(WEBGPU_DIR, owner));
+      const declarations = [
+        ...source.matchAll(
+          new RegExp("^export function " + name + "(?=\\s*[<(])", "gm"),
+        ),
+      ];
+      assert.equal(
+        declarations.length,
+        1,
+        owner + ": exact declaration " + name,
+      );
+      const start = declarations[0].index;
+      const finish = source.indexOf("\n}", start);
+      assert.ok(finish > start, owner + ": whole exported helper " + name);
+      return source.slice(start, finish + 2).replace(/^export /, "");
+    })
+    .join("\n");
+  const transformed = await transform(
+    helpers + "\n" + renderer.slice(begin, end),
+    {
+      loader: "ts",
+      format: "cjs",
+    },
+  );
   const fns = runInNewContext(
     `${transformed.code}
 ({
@@ -2364,7 +2435,9 @@ async function loadStartupSelection(renderer) {
       performance: globalThis.performance,
       ShaderDefineHi: shaderDefines.ShaderDefineHi,
       ShaderSourceId: shaderDefines.ShaderSourceId,
-      CLOUD_QF_NOISE_BAKED: 1,
+      ShaderDefineExt: shaderDefines.ShaderDefineExt,
+      CLOUD_QF_NOISE_BAKED,
+      CLOUD_QF_MULTI_DECK,
       CLOUD_MARCH_EMIT_DEFINES_HI:
         shaderDefines.ShaderDefineHi.CLOUD_MARCH_EMIT_RECONSTRUCTION,
       CLOUD_MARCH_EMITTED_FORMAT: "rg32float",

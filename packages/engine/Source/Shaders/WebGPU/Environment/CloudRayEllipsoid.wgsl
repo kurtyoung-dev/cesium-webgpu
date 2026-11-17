@@ -18,6 +18,25 @@ fn rayEllipsoidIntersect(
   return vec2<f32>(tClosest - halfChord, tClosest + halfChord);
 }
 
+// Homogeneous ellipsoid-normal coordinates for geographic weather grids.
+// Keep radial coordinates separately when computing shell altitude.
+fn cloudWeatherNormalCoordinates(radial: vec3<f32>, axes: vec3<f32>) -> vec3<f32> {
+  let ratio = vec3<f32>(axes.x) / max(axes, vec3<f32>(1e-6));
+  return radial * ratio * ratio;
+}
+
+// The inverse direction map preserves weather-node latitude at any radius.
+fn cloudWeatherRadialCoordinates(normal: vec3<f32>, axes: vec3<f32>) -> vec3<f32> {
+  let ratio = axes / max(axes.x, 1e-6);
+  return normal * ratio * ratio;
+}
+
+fn cloudWeatherLatitudeStretch(axes: vec3<f32>) -> f32 {
+  let ratio = axes.x / max(axes.z, 1e-6);
+  let squared = ratio * ratio;
+  return max(squared, 1.0 / max(squared, 1e-12)) * 1.000001 + 1e-6;
+}
+
 // Camera-relative counterpart. Scale high and low independently, then cancel the
 // large high component before applying the low refinement.
 fn rayEllipsoidIntersectRTE(

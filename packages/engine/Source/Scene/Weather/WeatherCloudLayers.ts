@@ -1,5 +1,9 @@
 import type { WeatherField } from "./WeatherTypes.js";
 import type { PackedWeatherVertical } from "./WeatherVerticalField.js";
+import {
+  validPackedWeatherCloudMaterial,
+  type PackedWeatherCloudMaterial,
+} from "./WeatherCloudMaterialCodec.js";
 import { polarLowPassWidth } from "./WeatherMapSeam.js";
 
 export interface WeatherCloudLayer {
@@ -8,12 +12,15 @@ export interface WeatherCloudLayer {
   baseMeters: Float32Array;
   topMeters: Float32Array;
   densityBias?: Float32Array;
+  material?: Float32Array;
+  opticalDepth?: Float32Array;
 }
 
 export interface PackedWeatherCloudLayers {
   // Each population occupies control, physical-height and observation-support
   // planes. Control uses the same genus/10 encoding as ordinary weather.
   readonly bytes: Uint8Array;
+  readonly materials?: readonly (PackedWeatherCloudMaterial | undefined)[];
   readonly bounds: readonly (
     { readonly minimumBase: number; readonly maximumTop: number } | undefined
   )[];
@@ -45,7 +52,10 @@ export function validateWeatherCloudLayers(field: WeatherField): void {
         ![layer.coverage, layer.baseMeters, layer.topMeters].every(
           (v) => v instanceof Float32Array && v.length === count,
         ) ||
-        [layer.type, layer.densityBias].some(
+        (layer.material !== undefined &&
+          (!(layer.material instanceof Float32Array) ||
+            layer.material.length !== count * 9)) ||
+        [layer.type, layer.densityBias, layer.opticalDepth].some(
           (v) =>
             v !== undefined &&
             (!(v instanceof Float32Array) || v.length !== count),
@@ -69,6 +79,8 @@ export function cloneWeatherCloudLayers(
     topMeters: layer.topMeters.slice(),
     ...(layer.type ? { type: layer.type.slice() } : {}),
     ...(layer.densityBias ? { densityBias: layer.densityBias.slice() } : {}),
+    ...(layer.material ? { material: layer.material.slice() } : {}),
+    ...(layer.opticalDepth ? { opticalDepth: layer.opticalDepth.slice() } : {}),
   }));
 }
 
@@ -78,7 +90,12 @@ export function packedWeatherCloudLayerFrame(
   width: number,
   height: number,
 ):
-  | { bytes: Uint8Array; support: Uint8Array; vertical?: PackedWeatherVertical }
+  | {
+      bytes: Uint8Array;
+      support: Uint8Array;
+      vertical?: PackedWeatherVertical;
+      material?: PackedWeatherCloudMaterial;
+    }
   | undefined {
   if (
     !validPackedWeatherCloudLayers(value, width, height) ||
@@ -94,6 +111,7 @@ export function packedWeatherCloudLayerFrame(
   return {
     bytes: value.bytes.subarray(start, start + plane),
     support: value.bytes.subarray(start + plane * 2, start + plane * 3),
+    ...(value.materials?.[layer] ? { material: value.materials[layer] } : {}),
     ...(bounds
       ? {
           vertical: {
@@ -121,6 +139,14 @@ export function validPackedWeatherCloudLayers(
     value.bytes.length === width * height * 36 &&
     Array.isArray(value.bounds) &&
     value.bounds.length === 3 &&
+    (value.materials === undefined ||
+      (Array.isArray(value.materials) &&
+        value.materials.length === 3 &&
+        value.materials.every(
+          (material) =>
+            material === undefined ||
+            validPackedWeatherCloudMaterial(material, width, height),
+        ))) &&
     value.bounds.every(
       (bounds) =>
         bounds === undefined ||

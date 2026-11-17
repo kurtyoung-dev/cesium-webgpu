@@ -1,4 +1,9 @@
 /// <reference types="@webgpu/types" />
+import {
+  adoptGlobePipelineWarmup,
+  type GlobePrewarmContext,
+  type GlobePipelinePrewarmOptions,
+} from "./WebGPUGlobeSurfaceWarmup.js";
 import ShadowMode from "../../Scene/ShadowMode.js";
 import { createEffectsBindGroup } from "./WebGPUEffectsBindGroup.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
@@ -156,19 +161,6 @@ interface GlobeEffectsHandleSnapshot {
 type GlobeEffectsMemoContext = {
   _globeEffectsHandle?: GlobeEffectsHandleSnapshot | null;
 };
-
-/**
- * The pieces of the context's scene-target state the globe pipeline prewarm
- * reads. Structural rather than the whole context type, so the prewarm names
- * exactly what it depends on and stays callable from the scene-side helper
- * that has only a `GraphicsContext` in hand.
- */
-interface GlobePrewarmContext {
-  readonly _logDepthWriteEnabled?: boolean;
-  readonly _msaaSamples?: number;
-  readonly scenePipelineFormat?: GPUTextureFormat;
-  readonly webgpuPipelineCache?: WebGPURenderPipelineCache | null;
-}
 
 /**
  * WebGPU Globe Surface Renderer
@@ -786,21 +778,17 @@ export class WebGPUGlobeSurfaceRenderer {
   prewarmDefaultPipelines(
     context: GlobePrewarmContext | null | undefined,
     frameState: { readonly useLogDepth?: boolean } | null | undefined,
-    options?: { readonly enhancedOcean?: boolean },
+    options?: GlobePipelinePrewarmOptions,
   ): number {
-    if (!this._isInitialized || !this._device || !context) {
-      return 0;
-    }
-    const cache = context.webgpuPipelineCache ?? null;
-    if (!cache) {
-      return 0;
-    }
-    this._centralPipelineCache = cache;
-    this._canvasFormat = context.scenePipelineFormat ?? this._canvasFormat;
-    this._sampleCount = context._msaaSamples ?? 1;
-    this._logDepthEnabled = isWebGPULogDepthActive(context, frameState);
-    this._applyEnhancedOceanState(options?.enhancedOcean === true);
-    return warmDefaultPipelinesHelper(this, cache);
+    const cache = adoptGlobePipelineWarmup(
+      this,
+      context,
+      frameState,
+      options,
+      (enabled) => this._applyEnhancedOceanState(enabled),
+      isWebGPULogDepthActive,
+    );
+    return cache ? warmDefaultPipelinesHelper(this, cache) : 0;
   }
 
   // Shader-module cache accessors. The bodies live in

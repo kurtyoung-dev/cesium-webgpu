@@ -24,6 +24,7 @@
  * @module Scene/Weather/WeatherProvider
  */
 import Event from "../../Core/Event.js";
+import { retainWeatherWorker } from "./WeatherTaskProcessor.js";
 import {
   cloneCloudMaterialFlow,
   type CloudMaterialFlowField,
@@ -34,6 +35,7 @@ import {
   type WeatherPackResult,
 } from "./WeatherTexPacker.js";
 import type { PackedWeatherVertical } from "./WeatherVerticalField.js";
+import type { PackedWeatherCloudMaterial } from "./WeatherCloudMaterialCodec.js";
 import type { PackedWeatherCloudLayers } from "./WeatherCloudLayers.js";
 import type { WeatherNoDataFill } from "./WeatherFieldGrid.js";
 import type { WeatherSource } from "./WeatherSource.js";
@@ -51,7 +53,7 @@ import type {
 /** What the last successful pack did — bounds and no-data evidence for probes. */
 export type WeatherPackStats = Omit<
   WeatherPackResult,
-  "bytes" | "vertical" | "layers"
+  "bytes" | "vertical" | "layers" | "material"
 >;
 
 // Snapshot buffers belong to the provider; consumers must not modify them.
@@ -62,6 +64,7 @@ export interface PackedWeatherSnapshot {
   readonly timeMs: number | undefined;
   readonly bytes: Uint8Array;
   readonly vertical?: PackedWeatherVertical;
+  readonly material?: PackedWeatherCloudMaterial;
   readonly layers?: PackedWeatherCloudLayers;
   readonly validTime: string | undefined;
   readonly presentWeather: WeatherPresentWeather | null;
@@ -83,6 +86,8 @@ export class WeatherProvider {
   readonly changed = new Event<() => void>();
   private _source: WeatherSource | null;
   private _useWorkers = false;
+  private _typedMaterials = false;
+  private _releaseWorker: (() => void) | undefined;
   private _request: WeatherFieldRequest;
   private _packed: Uint8Array | null = null;
   private _snapshot: PackedWeatherSnapshot | null = null;
@@ -147,6 +152,42 @@ export class WeatherProvider {
   set useWorkers(value: boolean) {
     // Execution policy affects new work; completed slices describe the same weather.
     this._useWorkers = value === true;
+    this._syncWorkerOwner();
+  }
+  /**
+   * Packs and publishes the typed physical material and optics moments beside
+   * the control planes, and lets a slice that repeats an earlier slice's
+   * content keep that slice's content version. Off by default: a slice then
+   * carries no typed material and every slice change is a new content version.
+   *
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  get typedMaterials(): boolean {
+    return this._typedMaterials;
+  }
+  set typedMaterials(value: boolean) {
+    const next = value === true;
+    if (next === this._typedMaterials) {
+      return;
+    }
+    this._typedMaterials = next;
+    // Cached slices and an in-flight pack were made for the other setting.
+    this._invalidation++;
+    if (this._snapshot || this._cache.size > 0) {
+      this._clearActiveSlice();
+      this._cache.clear();
+      this._effectiveKey = null;
+      this._publishVersion();
+      this._refreshSlice();
+    }
+  }
+  private _syncWorkerOwner(): void {
+    if (this._source && this._useWorkers) {
+      this._releaseWorker ??= retainWeatherWorker();
+    } else {
+      this._releaseWorker?.();
+      this._releaseWorker = undefined;
+    }
   }
   get hasData(): boolean {
     return this._packed !== null;
@@ -221,6 +262,7 @@ export class WeatherProvider {
   /** Swap the active source (runtime source-switch). Drops the cache. */
   setSource(source: WeatherSource | null): void {
     this._source = source;
+    this._syncWorkerOwner();
     this._clearActiveSlice();
     this._lastError = null;
     this._cache.clear();
@@ -451,6 +493,7 @@ export class WeatherProvider {
       ? { ...this._request, time: this._effectiveTime }
       : this._request;
     const useWorkers = this._useWorkers && request.useWorkers !== false;
+    const typedMaterials = this._typedMaterials;
     const cancelled = () =>
       this._invalidation !== gen ||
       this._timeMode !== mode ||
@@ -476,7 +519,11 @@ export class WeatherProvider {
         field,
         texW,
         texH,
-        { noDataFill: this._noDataFill, useWorkers },
+        {
+          noDataFill: this._noDataFill,
+          useWorkers,
+          ...(typedMaterials ? { typedMaterials } : {}),
+        },
         cancelled,
       );
       if (!result || cancelled()) {
@@ -496,8 +543,22 @@ export class WeatherProvider {
       if (cancelled()) {
         return;
       }
+      // Only typed publication keeps a slice's content version across equal
+      // content; otherwise a slice change is a new version and a new upload.
+      const matching = typedMaterials
+        ? [this._snapshot, ...this._cache.values()].find(
+            (candidate) =>
+              candidate &&
+              candidate.width === texW &&
+              candidate.height === texH &&
+              sameWeatherPhysicalContent(candidate, result),
+          )
+        : undefined;
+      const material =
+        matching?.material ??
+        (result.material ? Object.freeze(result.material) : undefined);
       const slice: CachedWeatherSlice = Object.freeze({
-        contentVersion: ++nextWeatherContentVersion,
+        contentVersion: matching?.contentVersion ?? ++nextWeatherContentVersion,
         width: texW,
         height: texH,
         timeMs:
@@ -506,18 +567,32 @@ export class WeatherProvider {
             : Number.isFinite(flowTime)
               ? flowTime
               : undefined,
-        bytes: result.bytes,
-        vertical: result.vertical ? Object.freeze(result.vertical) : undefined,
-        layers: result.layers
-          ? Object.freeze({
-              bytes: result.layers.bytes,
-              bounds: Object.freeze(
-                result.layers.bounds.map((bounds) =>
-                  bounds ? Object.freeze({ ...bounds }) : undefined,
+        bytes: matching?.bytes ?? result.bytes,
+        vertical:
+          matching?.vertical ??
+          (result.vertical ? Object.freeze(result.vertical) : undefined),
+        ...(material ? { material } : {}),
+        layers:
+          matching?.layers ??
+          (result.layers
+            ? Object.freeze({
+                bytes: result.layers.bytes,
+                bounds: Object.freeze(
+                  result.layers.bounds.map((bounds) =>
+                    bounds ? Object.freeze({ ...bounds }) : undefined,
+                  ),
                 ),
-              ),
-            })
-          : undefined,
+                ...(result.layers.materials
+                  ? {
+                      materials: Object.freeze(
+                        result.layers.materials.map((material) =>
+                          material ? Object.freeze(material) : undefined,
+                        ),
+                      ),
+                    }
+                  : {}),
+              })
+            : undefined),
         validTime:
           validTime ??
           (request.time instanceof Date
@@ -602,6 +677,94 @@ export class WeatherProvider {
     this._presentWeather = slice.presentWeather;
     this._packStats = slice.packStats;
   }
+}
+
+// Compares four bytes per step when both views are word aligned; a per-element
+// callback over a whole weather plane would stall the main thread.
+function sameWeatherBytes(left: Uint8Array, right: Uint8Array): boolean {
+  if (left === right) {
+    return true;
+  }
+  if (left.length !== right.length) {
+    return false;
+  }
+  let start = 0;
+  if (left.byteOffset % 4 === 0 && right.byteOffset % 4 === 0) {
+    const words = left.length >>> 2;
+    const a = new Uint32Array(left.buffer, left.byteOffset, words);
+    const b = new Uint32Array(right.buffer, right.byteOffset, words);
+    for (let i = 0; i < words; i++) {
+      if (a[i] !== b[i]) {
+        return false;
+      }
+    }
+    start = words * 4;
+  }
+  for (let i = start; i < left.length; i++) {
+    if (left[i] !== right[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameWeatherMaterial(
+  left: PackedWeatherCloudMaterial | undefined,
+  right: PackedWeatherCloudMaterial | undefined,
+): boolean {
+  return (
+    left === right ||
+    Boolean(
+      left &&
+      right &&
+      left.width === right.width &&
+      left.height === right.height &&
+      sameWeatherBytes(left.bytes, right.bytes),
+    )
+  );
+}
+
+function sameWeatherPhysicalContent(
+  previous: PackedWeatherSnapshot,
+  next: WeatherPackResult,
+): boolean {
+  const a = previous.vertical,
+    b = next.vertical,
+    x = previous.layers,
+    y = next.layers;
+  return (
+    sameWeatherBytes(previous.bytes, next.bytes) &&
+    sameWeatherMaterial(previous.material, next.material) &&
+    (a === b ||
+      Boolean(
+        a &&
+        b &&
+        a.minimumBase === b.minimumBase &&
+        a.maximumTop === b.maximumTop &&
+        sameWeatherBytes(a.bytes, b.bytes),
+      )) &&
+    (x === y ||
+      Boolean(
+        x &&
+        y &&
+        sameWeatherBytes(x.bytes, y.bytes) &&
+        x.bounds.every((bounds, index) => {
+          const other = y.bounds[index];
+          return (
+            bounds === other ||
+            Boolean(
+              bounds &&
+              other &&
+              bounds.minimumBase === other.minimumBase &&
+              bounds.maximumTop === other.maximumTop,
+            )
+          );
+        }) &&
+        [0, 1, 2].every((index) =>
+          sameWeatherMaterial(x.materials?.[index], y.materials?.[index]),
+        ),
+      ))
+  );
 }
 
 /**

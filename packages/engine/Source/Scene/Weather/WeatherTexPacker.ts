@@ -27,6 +27,17 @@
  */
 import { scheduleWeatherTask } from "./WeatherTaskProcessor.js";
 import {
+  createWeatherCloudMaterial,
+  sampleWeatherCloudMaterial,
+  finishWeatherCloudMaterial,
+  weatherCloudMaterialGridSize,
+  type PackedWeatherCloudMaterial,
+} from "./WeatherCloudMaterial.js";
+import {
+  createWeatherCloudOptics,
+  sampleWeatherCloudOptics,
+} from "./WeatherCloudOptics.js";
+import {
   cloneWeatherCloudLayers,
   validateWeatherCloudLayers,
   filterWeatherCloudLayer,
@@ -75,6 +86,14 @@ export interface WeatherPackOptions {
    * option > field > {@link PROCEDURAL_NO_DATA_FILL}.
    */
   noDataFill?: WeatherNoDataFill;
+  /**
+   * Packs the typed physical material and optics moments, per cloud population
+   * where the field carries populations. A pack without it does the control
+   * planes' work and returns none of them.
+   *
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  typedMaterials?: boolean;
 }
 
 /** What {@link packWeatherFieldDetailed} reports about a pack. */
@@ -83,6 +102,7 @@ export interface WeatherPackResult {
   bytes: Uint8Array;
   vertical?: PackedWeatherVertical;
   layers?: PackedWeatherCloudLayers;
+  material?: PackedWeatherCloudMaterial;
   /** Texels written from at least one observation. */
   observedTexels: number;
   /** Texels written from the no-data fill. */
@@ -385,10 +405,15 @@ export async function packWeatherFieldDetailedAsync(
   }
   // Sources may reuse their arrays on later fetches; each pack owns its input.
   validateWeatherCloudLayers(field);
+  const typed = options?.typedMaterials === true;
   const snapshot: WeatherField = {
     ...field,
     coverage: field.coverage.slice(),
     ...(field.type ? { type: field.type.slice() } : {}),
+    ...(typed && field.material ? { material: field.material.slice() } : {}),
+    ...(typed && field.opticalDepth
+      ? { opticalDepth: field.opticalDepth.slice() }
+      : {}),
     ...(field.baseMeters ? { baseMeters: field.baseMeters.slice() } : {}),
     ...(field.topMeters ? { topMeters: field.topMeters.slice() } : {}),
     ...(field.layers ? { layers: cloneWeatherCloudLayers(field.layers) } : {}),
@@ -397,7 +422,10 @@ export async function packWeatherFieldDetailedAsync(
     ...(field.noDataFill ? { noDataFill: { ...field.noDataFill } } : {}),
   };
   const settings = options?.noDataFill
-    ? { noDataFill: { ...options.noDataFill } }
+    ? {
+        noDataFill: { ...options.noDataFill },
+        ...(typed ? { typedMaterials: true } : {}),
+      }
     : options;
   const prepared =
     options?.useWorkers !== true
@@ -412,6 +440,12 @@ export async function packWeatherFieldDetailedAsync(
             gridHeight: snapshot.gridHeight,
             coverage: snapshot.coverage,
             type: snapshot.type,
+            ...(typed
+              ? {
+                  material: snapshot.material,
+                  opticalDepth: snapshot.opticalDepth,
+                }
+              : {}),
             baseMeters: snapshot.baseMeters,
             topMeters: snapshot.topMeters,
             layers: snapshot.layers,
@@ -469,12 +503,29 @@ function* packWeatherFieldSteps(
   texH: number,
   options?: WeatherPackOptions,
   observationSupport?: Uint8Array,
+  materialOnly = false,
 ): Generator<"rows" | "fill", WeatherPackResult, Uint8Array | undefined> {
   validateWeatherCloudLayers(field);
   const out = new Uint8Array(texW * texH * 4);
   const gw = field.gridWidth;
   const gh = field.gridHeight;
-  const vertical = createWeatherVertical(field, texW, texH);
+  const vertical = materialOnly
+    ? undefined
+    : createWeatherVertical(field, texW, texH);
+  const materialSize =
+    options?.typedMaterials === true &&
+    (field.material || field.type?.length === gw * gh)
+      ? weatherCloudMaterialGridSize(field, texW, texH)
+      : undefined;
+  const separateMaterial =
+    materialSize && (materialSize[0] !== texW || materialSize[1] !== texH);
+  const material =
+    materialSize && !separateMaterial
+      ? createWeatherCloudMaterial(field, texW, texH)
+      : undefined;
+  const optics = material
+    ? createWeatherCloudOptics(field, texW, texH)
+    : undefined;
   const verticalCoverage = vertical ? new Float32Array(texW * texH) : undefined;
   const hasType = field.type !== undefined && field.type.length === gw * gh;
   const hasBase =
@@ -544,6 +595,9 @@ function* packWeatherFieldSteps(
       if (taps.valid === 0) {
         // Outside the field's bounds, or every contributing cell is no-data.
         filledTexels++;
+        if (materialOnly) {
+          continue;
+        }
         filledMask = filledMask ?? new Uint8Array(texW * texH);
         filledMask[ty * texW + tx] = 1;
         if (constantQuad !== null) {
@@ -562,6 +616,12 @@ function* packWeatherFieldSteps(
       }
 
       observedTexels++;
+      if (material) {
+        sampleWeatherCloudMaterial(field, taps, material, i / 4);
+      }
+      if (optics) {
+        sampleWeatherCloudOptics(field, taps, optics, i / 4);
+      }
       if (observationSupport) {
         observationSupport[i] = Math.round(Math.min(1, taps.weightSum) * 255);
       }
@@ -578,6 +638,9 @@ function* packWeatherFieldSteps(
         }
       }
       out[i] = encodeChannel(evaluateTaps(field.coverage, taps), 0);
+      if (materialOnly) {
+        continue;
+      }
       // G: cloud-type index (CloudType 0..10) packed as index/10 → 0..255, so the
       // shader recovers the genus via round(G/255 * 10). Scaffolding until the
       // shader reads G; default 128 (mid) when no type is provided (matches the
@@ -604,6 +667,18 @@ function* packWeatherFieldSteps(
     }
   }
 
+  const packedMaterial = material
+    ? finishWeatherCloudMaterial(material, texW, texH, out, optics)
+    : separateMaterial
+      ? (yield* packWeatherFieldSteps(
+          { ...field, layers: undefined },
+          materialSize[0],
+          materialSize[1],
+          options,
+          undefined,
+          true,
+        )).material
+      : undefined;
   // Pole-safe: collapse the polar-cap rows to a single longitude value and taper
   // the longitudinal over-sampling below them, so a straight-down polar camera
   // does not read a different cell per azimuth. An exact no-op below ~59 deg.
@@ -624,11 +699,13 @@ function* packWeatherFieldSteps(
   // provider — METAR emits no-data for most of the planet — would visibly
   // re-blur high-latitude cloud structure where nothing was observed.
   restoreProceduralNoDataFill(out, filledMask, texW, texH, fillMap);
-  const layers = field.layers
-    ? yield* packWeatherCloudLayerSteps(field, texW, texH, options)
-    : undefined;
+  const layers =
+    !materialOnly && field.layers
+      ? yield* packWeatherCloudLayerSteps(field, texW, texH, options)
+      : undefined;
   return {
     bytes: out,
+    ...(packedMaterial ? { material: packedMaterial } : {}),
     ...(layers ? { layers } : {}),
     ...(vertical
       ? {
@@ -684,6 +761,7 @@ function* packWeatherCloudLayerSteps(
   const plane = width * height * 4,
     bytes = new Uint8Array(plane * 9);
   const bounds: PackedWeatherCloudLayers["bounds"][number][] = [];
+  const materials: (PackedWeatherCloudMaterial | undefined)[] = [];
   for (let layer = 0; layer < 3; layer++) {
     const population = field.layers![layer],
       start = layer * 3 * plane;
@@ -696,6 +774,8 @@ function* packWeatherCloudLayerSteps(
         ...population,
         layers: undefined,
         type: population.type,
+        material: population.material,
+        opticalDepth: population.opticalDepth,
         densityBias: population.densityBias,
       },
       width,
@@ -704,6 +784,7 @@ function* packWeatherCloudLayerSteps(
       support,
     );
     bytes.set(packed.bytes, start);
+    materials.push(packed.material);
     if (packed.vertical) {
       bytes.set(packed.vertical.bytes, start + plane);
       bounds.push(
@@ -716,5 +797,9 @@ function* packWeatherCloudLayerSteps(
       bounds.push(undefined);
     }
   }
-  return Object.freeze({ bytes, bounds: Object.freeze(bounds) });
+  return Object.freeze({
+    bytes,
+    bounds: Object.freeze(bounds),
+    ...(materials.some(Boolean) ? { materials: Object.freeze(materials) } : {}),
+  });
 }

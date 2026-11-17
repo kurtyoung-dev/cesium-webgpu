@@ -34,11 +34,25 @@ function sectorBounds(
 ) {
   const { equatorialRadius: a, polarRadius: b, bottom, top } = options;
   // Include bilinear support and one additional texel for the shader's angular
-  // coordinate rounding, including asin's reduced precision near the poles.
+  // coordinate rounding near the poles.
   const lon0 = ((x0 - 1.5) / width) * Math.PI * 2 - Math.PI;
   const lon1 = ((x1 + 1.5) / width) * Math.PI * 2 - Math.PI;
-  const lat0 = Math.max(-Math.PI * 0.5, Math.PI * (0.5 - (y1 + 1.5) / height));
-  const lat1 = Math.min(Math.PI * 0.5, Math.PI * (0.5 - (y0 - 1.5) / height));
+  const normalLat0 = Math.max(
+    -Math.PI * 0.5,
+    Math.PI * (0.5 - (y1 + 1.5) / height),
+  );
+  const normalLat1 = Math.min(
+    Math.PI * 0.5,
+    Math.PI * (0.5 - (y0 - 1.5) / height),
+  );
+  const lat0 = Math.atan2(
+    b * b * Math.sin(normalLat0),
+    a * a * Math.cos(normalLat0),
+  );
+  const lat1 = Math.atan2(
+    b * b * Math.sin(normalLat1),
+    a * a * Math.cos(normalLat1),
+  );
   const sinLat = sineRange(lat0, lat1);
   const cosLat = sineRange(lat0 + Math.PI * 0.5, lat1 + Math.PI * 0.5);
   const nearPole = Math.max(Math.abs(lat0), Math.abs(lat1));

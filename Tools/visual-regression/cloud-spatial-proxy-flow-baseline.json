@@ -1,0 +1,27 @@
+{
+  "baselineSource": "packages/engine/Source/Renderer/WebGPU/WebGPUCloudMaterialFlow.ts",
+  "baselineSourceSha256": "0c1434d7a3ecbfc436fd06ed90a74e837c0ad95a625d667022c9e5846fe78132",
+  "cases": [
+    {
+      "name": "neutral",
+      "levels": 0,
+      "bytes": 48,
+      "sha256": "17b0761f87b081d5cf10757ccc89f12be355c70e2e29df288b65b30710dcbcd1",
+      "header": [0, 0, 0, 0]
+    },
+    {
+      "name": "single",
+      "levels": 1,
+      "bytes": 1104,
+      "sha256": "771e852d4b7a1fed9e7293cd2fd1829db88f8eddb7338452693580e3035b97e8",
+      "header": [8, 4, 32, 0]
+    },
+    {
+      "name": "three-level",
+      "levels": 3,
+      "bytes": 3280,
+      "sha256": "e16dc9c932f77efa676301da2871144f1a637c0105c9883a64032eebf4bbfbd7",
+      "header": [8, 4, 32, 3]
+    }
+  ]
+}

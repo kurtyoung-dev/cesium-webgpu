@@ -264,7 +264,37 @@ const REAL_PATHS = [
   "CloudTypeProfile.js",
   "CloudType.js",
   "EclipseCloudResponse.js",
+  // The first frame also builds the typed-weather material, the realized
+  // preview and the march recipe, accounts its allocations against the work
+  // budgets and reads the baked noise through the noise preparation. Each of
+  // these answers with a value the frame then uses: a stub there throws when
+  // the value is read as a string or a number, and answers silently otherwise.
+  "CloudWeatherMaterial.js",
+  "CloudRealizedPreviewDensity.js",
+  "CloudRealizedPreviewShadow.js",
+  "CloudRealizedPreviewView.js",
+  "WebGPUCloudCommandLedger.ts",
+  "WebGPUCloudMainLayout.ts",
+  "WebGPUCloudMarchPipelines.ts",
+  "WebGPUCloudMarchRecipe.ts",
+  "WebGPUCloudNoisePreparation.ts",
+  "WebGPUCloudRealizedPreview.ts",
+  "WebGPUCloudTypedWeather.ts",
+  "WebGPUCloudWeatherMaterial.ts",
+  "WebGPUCloudWeatherMaterialLayout.ts",
+  "WebGPUCloudInputMemory.ts",
+  "WebGPUCloudMemoryUsage.ts",
+  "WebGPUCloudWorkBudgets.ts",
+  "WeatherCloudMaterialCodec.ts",
+  "Queue.js",
 ];
+
+// The real renderer-side modules, whose imports are folded into the stub map
+// before the build starts so no stub is materialised ahead of an importer that
+// takes more bindings from it.
+const REAL_WEBGPU_SOURCES = REAL_PATHS.filter((name) => name.endsWith(".ts"))
+  .map((name) => resolve(WEBGPU, name))
+  .filter((path) => existsSync(path));
 
 const RENDERER_ENTRY = [
   'import { beginCloudFrameAttempt, prepareCloudFrameAndEncodeMask, executePreparedCloudFrame, completePreparedCloudMask, cancelPreparedCloudFrame, ensureCloudCache } from "./WebGPUProceduralCloudRenderer.js";',
@@ -290,7 +320,7 @@ function loadRenderer(key, overrides = []) {
         path: resolve(WEBGPU, "CloudMarchBudgetRefusalEntry.ts"),
         source: RENDERER_ENTRY,
         real: REAL_PATHS,
-        preseed: [RENDERER],
+        preseed: [RENDERER, ...REAL_WEBGPU_SOURCES],
         overrides,
       }),
     );

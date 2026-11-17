@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import ts from "typescript";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
 // CLOUD_WEATHER_MODELS_CAPTURE=<key> turns this file into a recorder: it
@@ -74,6 +75,68 @@ const taskProcessorMock = {
     }));
   },
 };
+const actualWeatherTaskProcessor = {
+  name: "actual-weather-task-processor-owner",
+  setup(b) {
+    b.onLoad({ filter: /WeatherTaskProcessor\.ts$/ }, (args) => {
+      const subject = path.join(
+        root,
+        "packages/engine/Source/Scene/Weather/WeatherTaskProcessor.ts",
+      );
+      assert.equal(path.resolve(args.path), subject);
+      const source = fs.readFileSync(subject, "utf8");
+      const parsed = ts.createSourceFile(
+        subject,
+        source,
+        ts.ScriptTarget.Latest,
+        true,
+      );
+      assert.equal(parsed.parseDiagnostics.length, 0);
+      const dependencies = [];
+      function inspect(node) {
+        if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+          if (node.moduleSpecifier) {
+            assert(ts.isStringLiteral(node.moduleSpecifier));
+            dependencies.push(node.moduleSpecifier.text);
+          }
+        } else if (
+          ts.isImportEqualsDeclaration(node) ||
+          (ts.isCallExpression(node) &&
+            (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+              (ts.isIdentifier(node.expression) &&
+                node.expression.text === "require")))
+        ) {
+          assert.fail("WeatherTaskProcessor: undeclared module-loading form");
+        }
+        ts.forEachChild(node, inspect);
+      }
+      inspect(parsed);
+      assert.deepEqual(
+        dependencies,
+        ["../../Core/TaskProcessor.js"],
+        "the actual ownership module import census must remain explicit",
+      );
+      assert.deepEqual(
+        parsed.statements
+          .filter(
+            (node) =>
+              ts.isFunctionDeclaration(node) &&
+              node.modifiers?.some(
+                (modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword,
+              ),
+          )
+          .map((node) => node.name?.text),
+        ["retainWeatherWorker", "scheduleWeatherTask"],
+        "the fixture exports the actual ownership API",
+      );
+      return {
+        contents: source,
+        loader: "ts",
+        resolveDir: path.dirname(subject),
+      };
+    });
+  },
+};
 async function fixture(t) {
   const previous = ["window", "Worker", "__cloudWeatherTasks"].map((name) => [
     name,
@@ -114,6 +177,7 @@ async function fixture(t) {
     }
   });
   const apiExtras = [
+    'export { retainWeatherWorker } from "./packages/engine/Source/Scene/Weather/WeatherTaskProcessor.ts";',
     'export * from "./packages/engine/Source/Scene/Weather/WeatherProvider.ts";',
     'export { default as CloudWeatherState } from "./packages/engine/Source/Scene/CloudWeatherState.js";',
   ];
@@ -136,7 +200,9 @@ async function fixture(t) {
         .join("\n"),
       resolveDir: root,
     },
-    plugins: [taskProcessorMock],
+    plugins: captureKey
+      ? [taskProcessorMock]
+      : [taskProcessorMock, actualWeatherTaskProcessor],
   });
   return { api, record };
 }
@@ -239,10 +305,95 @@ capture("capture the main-thread weather digests", async (t) => {
   );
 });
 
+const sourceIdCases = [
+  { seed: 7, expected: "procedural:synoptic:7" },
+  { seed: 11, expected: "procedural:synoptic:11" },
+];
+async function assertSynopticSourceIds(api) {
+  for (const { seed, expected } of sourceIdCases) {
+    const source = new api.SynopticWeatherSource(seed, 4, 3);
+    assert.equal(source.getCapabilities().id, expected);
+    const field = await api.generateSynopticWeatherField(
+      seed,
+      4,
+      3,
+      time.getTime(),
+      () => false,
+      false,
+    );
+    assert.equal(field.source, expected, `generated field for seed ${seed}`);
+    assert.equal(
+      (await source.fetchField({ time, useWorkers: false })).source,
+      expected,
+      `published field for seed ${seed}`,
+    );
+  }
+}
+
+spec(
+  "synoptic source IDs retain the literal seed in generated and published fields",
+  async (t) => {
+    const { api } = await fixture(t);
+    await assertSynopticSourceIds(api);
+  },
+);
+
+spec(
+  "source ID assertions reject the actual generator dropping its seed",
+  async () => {
+    const subject = path.join(
+      root,
+      "packages/engine/Source/Scene/Weather/SynopticWeatherField.ts",
+    );
+    const anchor = 'source: ["procedural", "synoptic", seed].join(":"),';
+    let mutated = 0;
+    const api = await importBundle({
+      stdin: {
+        contents: [
+          'export * from "./packages/engine/Source/Scene/Weather/SynopticWeatherField.ts";',
+          'export * from "./packages/engine/Source/Scene/Weather/SynopticWeatherSource.ts";',
+        ].join("\n"),
+        resolveDir: root,
+      },
+      plugins: [
+        taskProcessorMock,
+        {
+          name: "source-id-seed-mutant",
+          setup(b) {
+            b.onLoad({ filter: /SynopticWeatherField\.ts$/ }, (args) => {
+              assert.equal(path.resolve(args.path), subject);
+              const source = fs.readFileSync(subject, "utf8");
+              assert.equal(source.split(anchor).length - 1, 1);
+              mutated++;
+              return {
+                contents: source.replace(
+                  anchor,
+                  'source: ["procedural", "synoptic"].join(":"),',
+                ),
+                loader: "ts",
+                resolveDir: path.dirname(subject),
+              };
+            });
+          },
+        },
+      ],
+    });
+    assert.equal(mutated, 1, "the real generator source must be mutated once");
+    await assert.rejects(() => assertSynopticSourceIds(api), {
+      code: "ERR_ASSERTION",
+      actual: "procedural:synoptic",
+      expected: "procedural:synoptic:7",
+      operator: "strictEqual",
+    });
+  },
+);
+
 spec(
   "one lazy bounded TaskProcessor handles cloneable synoptic,packing and geographic flow jobs",
   async (t) => {
     const { api, record } = await fixture(t);
+    const release = api.retainWeatherWorker();
+    t.after(release);
     const source = new api.SynopticWeatherSource("cloud-key", 32, 17);
     assert.equal(record.created, 0);
     const field = await source.fetchField({ time, useWorkers: true });
@@ -287,6 +438,17 @@ spec(
       field.environmentalTensors.atmosphericBytes.byteLength,
       32 * 17 * 4,
     );
+    assert.equal(
+      record.destroyed,
+      0,
+      "the explicit owner keeps the worker shared",
+    );
+    release();
+    assert.equal(
+      record.destroyed,
+      1,
+      "the last owner releases the idle worker",
+    );
   },
 );
 
@@ -295,6 +457,8 @@ spec(
   async (t) => {
     for (const c of CASES) {
       const { api, record } = await fixture(t);
+      const release = api.retainWeatherWorker();
+      t.after(release);
       const remote = await generate(api, c, true);
       assert.deepEqual(
         record.calls.map((p) => p.kind),
@@ -315,6 +479,9 @@ spec(
       assert.deepEqual(remote.pack, local.pack, caseKey(c));
       assert.deepEqual(remote.flow, local.flow, caseKey(c));
       assert.deepEqual(digests(remote), digests(local), caseKey(c));
+      assert.equal(record.destroyed, 0);
+      release();
+      assert.equal(record.destroyed, 1);
     }
   },
 );
@@ -511,9 +678,12 @@ spec(
 spec(
   "absent,busy or failed workers preserve the cooperative source,packer and wind fallback",
   async (t) => {
+    const warnings = t.mock.method(console, "warn", () => {});
     const { api, record } = await fixture(t),
       source = new api.SynopticWeatherSource(3, 16, 9),
       request = { time, useWorkers: true };
+    const release = api.retainWeatherWorker();
+    t.after(release);
     delete globalThis.Worker;
     const absent = await source.fetchField(request);
     assert.equal(record.created, 0);
@@ -536,14 +706,79 @@ spec(
         true,
       ),
     );
+    assert.equal(record.created, 1, "one live owner shares the busy processor");
+    assert.equal(
+      record.destroyed,
+      0,
+      "busy fallback preserves the owned processor",
+    );
     record.busy = false;
     record.fail = true;
     const failed = await source.fetchField(request);
     arrays(absent).forEach((a, i) => assert.deepEqual(a, arrays(failed)[i]));
     assert.equal(record.destroyed, 1);
+    assert.equal(warnings.mock.calls.length, 1);
+    assert.match(
+      warnings.mock.calls[0].arguments[0],
+      /Cloud weather worker unavailable; using cooperative preparation/,
+    );
     const calls = record.calls.length;
     await source.fetchField(request);
     assert.equal(record.calls.length, calls);
+    release();
+    assert.equal(
+      record.destroyed,
+      1,
+      "release cannot destroy the failed worker twice",
+    );
+    assert.equal(
+      record.created,
+      1,
+      "sticky fallback cannot create another worker",
+    );
+  },
+);
+
+spec(
+  "standalone weather jobs after the last owner closes get separate task-scoped lifetimes",
+  async (t) => {
+    const { api, record } = await fixture(t);
+    const release = api.retainWeatherWorker();
+    t.after(release);
+    const source = new api.SynopticWeatherSource(3, 16, 9);
+    const request = { time, useWorkers: true };
+    const owned = await source.fetchField(request);
+    assert.equal(record.created, 1);
+    assert.equal(record.destroyed, 0);
+    release();
+    release();
+    assert.equal(record.destroyed, 1, "the final release is idempotent");
+    const standalone = await source.fetchField(request);
+    arrays(owned).forEach((array, index) =>
+      assert.deepEqual(array, arrays(standalone)[index]),
+    );
+    assert.equal(
+      record.created,
+      2,
+      "healthy standalone work re-creates lazily",
+    );
+    assert.equal(
+      record.destroyed,
+      2,
+      "standalone generation closes after settling",
+    );
+    assert.deepEqual(
+      await api.packWeatherFieldDetailedAsync(standalone, 32, 17, {
+        useWorkers: true,
+      }),
+      api.packWeatherFieldDetailed(standalone, 32, 17),
+    );
+    assert.equal(record.created, 3);
+    assert.equal(
+      record.destroyed,
+      3,
+      "the standalone pack owns only its own task",
+    );
   },
 );
 
@@ -756,53 +991,80 @@ spec(
 // reaches them. The frame's context decides whether a cloud feature renderer
 // exists.
 let collectionSource;
-async function collectionApi() {
-  collectionSource ??= (
-    await build({
-      bundle: true,
-      write: false,
-      platform: "node",
-      format: "esm",
-      stdin: {
-        contents: [
-          'export { default as CloudCollection } from "./packages/engine/Source/Scene/CloudCollection.js";',
-          'export { default as FeatureRendererKey } from "./packages/engine/Source/Renderer/FeatureRendererKey.js";',
-        ].join("\n"),
-        resolveDir: root,
-      },
-      plugins: [
-        taskProcessorMock,
-        {
-          name: "generated-shaders",
-          setup(b) {
-            b.onResolve({ filter: /\/Shaders\/.*\.js$/ }, (args) =>
-              fs.existsSync(path.resolve(args.resolveDir, args.path))
-                ? undefined
-                : { path: args.path, namespace: "stub" },
-            );
-            b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
-              contents: "export default {};",
-            }));
-          },
+async function collectionApi({ mutateVolumetrics } = {}) {
+  const source =
+    (!mutateVolumetrics && collectionSource) ||
+    (
+      await build({
+        bundle: true,
+        write: false,
+        platform: "node",
+        format: "esm",
+        stdin: {
+          contents: [
+            'export { default as CloudCollection } from "./packages/engine/Source/Scene/CloudCollection.js";',
+            'export { default as FeatureRendererKey } from "./packages/engine/Source/Renderer/FeatureRendererKey.js";',
+          ].join("\n"),
+          resolveDir: root,
         },
-      ],
-    })
-  ).outputFiles[0].text;
+        plugins: [
+          taskProcessorMock,
+          {
+            name: "public-weather-dial-mutant",
+            setup(b) {
+              if (!mutateVolumetrics) return;
+              b.onLoad({ filter: /[\\/]CloudVolumetrics\.js$/ }, (args) => ({
+                contents: mutateVolumetrics(
+                  fs.readFileSync(args.path, "utf8").replace(/\r\n/g, "\n"),
+                ),
+                loader: "js",
+                resolveDir: path.dirname(args.path),
+              }));
+            },
+          },
+          {
+            name: "generated-shaders",
+            setup(b) {
+              b.onResolve({ filter: /\/Shaders\/.*\.js$/ }, (args) =>
+                fs.existsSync(path.resolve(args.resolveDir, args.path))
+                  ? undefined
+                  : { path: args.path, namespace: "stub" },
+              );
+              b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
+                contents: "export default {};",
+              }));
+            },
+          },
+        ],
+      })
+    ).outputFiles[0].text;
+  if (!mutateVolumetrics) collectionSource = source;
   return import(
     "data:text/javascript;base64," +
-      Buffer.from(collectionSource + "\n// " + serial++).toString("base64")
+      Buffer.from(source + "\n// " + serial++).toString("base64")
   );
 }
 // Ticks a volumetric collection for two frames on a context that does or does
 // not carry the cloud feature renderer, and reports what it published.
 // `constructorOption` hands the dial to the CloudVolumetrics constructor
-// (through the collection's `volumetric` options) instead of its setter.
+// (through the collection's `volumetric` options) instead of its setter;
+// `workerOption` hands only the worker dial to the constructor and leaves the
+// weather map to the setter; `mutateVolumetrics` rewrites the CloudVolumetrics
+// source the collection is built from.
 async function tickCollection(
   t,
-  { renderer, workers, constructorOption = false },
+  {
+    renderer,
+    workers,
+    constructorOption = false,
+    workerOption,
+    mutateVolumetrics,
+  },
 ) {
   const { record } = await fixture(t);
-  const { CloudCollection, FeatureRendererKey } = await collectionApi();
+  const { CloudCollection, FeatureRendererKey } = await collectionApi({
+    mutateVolumetrics,
+  });
   const requests = [];
   const featureRenderer = { update() {} };
   const context = {
@@ -819,7 +1081,9 @@ async function tickCollection(
           cloudWeatherMap: true,
           ...(workers === undefined ? {} : { cloudWeatherWorkers: workers }),
         }
-      : undefined,
+      : workerOption === undefined
+        ? undefined
+        : { cloudWeatherWorkers: workerOption },
   });
   t.after(() => collection._weatherState?.destroy());
   if (!constructorOption) {
@@ -903,6 +1167,76 @@ spec(
     assert.equal(explicitProvider.useWorkers, false);
     assert.deepEqual(await published(explicitProvider), offBytes);
     assert.equal(explicitOff.record.created, 0);
+  },
+);
+
+async function assertWorkerConstructor(t, mutateVolumetrics) {
+  const on = await tickCollection(t, {
+    renderer: true,
+    workerOption: true,
+    mutateVolumetrics,
+  });
+  assert.equal(
+    on.collection.volumetric.cloudWeatherWorkers,
+    true,
+    "constructor option reaches the real public accessor",
+  );
+  assert.equal(on.requests.length, 2);
+  const provider = on.requests[1].weatherProvider;
+  assert.ok(provider, "the collection publishes its owned provider");
+  assert.equal(
+    provider.useWorkers,
+    true,
+    "flattened constructor dial reaches provider policy",
+  );
+  await published(provider);
+  assert.equal(on.record.created, 1);
+  assert(
+    on.record.calls.some(({ kind }) => kind === "synoptic"),
+    "constructor true schedules the actual weather job",
+  );
+}
+
+spec(
+  "worker constructor true reaches the owned provider and schedules weather, with false and no-consumer controls",
+  async (t) => {
+    await assertWorkerConstructor(t);
+    const off = await tickCollection(t, {
+      renderer: true,
+      workerOption: false,
+    });
+    assert.equal(off.requests[1].weatherProvider.useWorkers, false);
+    await published(off.requests[1].weatherProvider);
+    assert.equal(off.record.created, 0);
+    assert.equal(off.record.calls.length, 0);
+    const noConsumer = await tickCollection(t, {
+      renderer: false,
+      workerOption: true,
+    });
+    assert.equal(noConsumer.collection.volumetric.cloudWeatherWorkers, true);
+    assert.equal(noConsumer.collection._weatherState, undefined);
+    assert.equal(noConsumer.record.created, 0);
+    assert.equal(noConsumer.record.calls.length, 0);
+  },
+);
+
+spec(
+  "the public worker constructor assertion rejects the actual ignored-option mutant",
+  async (t) => {
+    const before =
+      "this.cloudWeatherWorkers = options.cloudWeatherWorkers ?? false;";
+    await assert.rejects(
+      () =>
+        assertWorkerConstructor(t, (source) => {
+          assert.equal(
+            source.split(before).length - 1,
+            1,
+            "unique public worker constructor subject",
+          );
+          return source.replace(before, "this.cloudWeatherWorkers = false;");
+        }),
+      assert.AssertionError,
+    );
   },
 );
 

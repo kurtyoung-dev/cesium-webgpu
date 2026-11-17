@@ -16,6 +16,8 @@ const read = (relative) => fs.readFileSync(path.join(root, relative), "utf8");
 const rendererPath =
   "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts";
 const renderer = read(rendererPath);
+const { CLOUD_QF_NOISE_BAKED, CLOUD_QF_MULTI_DECK } =
+  await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudTierPresets.ts");
 const directory = "packages/engine/Source/Shaders/WebGPU/Environment/";
 const vertical = read(directory + "CloudWeatherVertical.wgsl");
 function block(source, name) {
@@ -74,10 +76,33 @@ async function marchRequest() {
   const begin = renderer.indexOf("function requestCloudMarchPipeline(");
   const end = renderer.indexOf("\n}", begin);
   assert.ok(begin >= 0 && end > begin, "march request not found");
-  const { code } = await transform(renderer.slice(begin, end + 2), {
-    loader: "ts",
-    format: "cjs",
-  });
+  const actualHelper = (file, name) => {
+    const source = read(
+      "packages/engine/Source/Renderer/WebGPU/" + file,
+    ).replace(/\r\n/g, "\n");
+    const declarations = [
+      ...source.matchAll(
+        new RegExp("^export function " + name + "(?=\\s*[<(])", "gm"),
+      ),
+    ];
+    assert.equal(declarations.length, 1, file + ": unique " + name);
+    const start = declarations[0].index,
+      finish = source.indexOf("\n}", start);
+    assert.ok(finish > start, file + ": whole " + name);
+    return source.slice(start, finish + 2).replace(/^export /, "");
+  };
+  const helpers = [
+    actualHelper("WebGPUCloudMarchRecipe.ts", "cloudMarchDefines"),
+    actualHelper("WebGPUCloudMarchRecipe.ts", "cloudMarchDefinesExt"),
+    actualHelper("WebGPUCloudMarchPipelines.ts", "prepareCloudMarchVariant"),
+  ].join("\n");
+  const { code } = await transform(
+    helpers + "\n" + renderer.slice(begin, end + 2),
+    {
+      loader: "ts",
+      format: "cjs",
+    },
+  );
   const compiled = [];
   class RecordingModules {
     getOrCreate(sourceId, source, bits, label, extra, definesHi) {
@@ -89,8 +114,10 @@ async function marchRequest() {
     ...features,
     WebGPUShaderModuleCache: RecordingModules,
     ShaderDefineHi: shaderDefines.ShaderDefineHi,
+    ShaderDefineExt: shaderDefines.ShaderDefineExt,
     ShaderSourceId: shaderDefines.ShaderSourceId,
-    CLOUD_QF_NOISE_BAKED: 1,
+    CLOUD_QF_NOISE_BAKED,
+    CLOUD_QF_MULTI_DECK,
     CLOUD_MARCH_EMIT_DEFINES_HI:
       shaderDefines.ShaderDefineHi.CLOUD_MARCH_EMIT_RECONSTRUCTION,
     CLOUD_MARCH_EMITTED_FORMAT: "rg32float",
@@ -102,7 +129,7 @@ async function marchRequest() {
   // (or leaves off) the regional heights.
   return (cacheState, requestFeatures) => {
     const uniformData = new Float32Array(176);
-    uniformData[74] = 1;
+    uniformData[74] = CLOUD_QF_NOISE_BAKED;
     const cache = {
       uniformData,
       bindGroupLayout: {},
@@ -149,12 +176,13 @@ const uniformStructs = (program) =>
     return body[0].replace(/\/\/[^\n]*/g, "").replace(/\s+/g, "");
   });
 
-test("regional profile executes shipped height math for local, missing and partially supported intervals", () => {
+function regionalProfile(extended = 0, mutate = (source) => source) {
   const source = math.stripComments(
     preprocess(
       vertical,
       0,
       shaderDefines.ShaderDefineHi.CLOUD_WEATHER_VERTICAL,
+      extended,
     ),
   );
   const globals = {
@@ -167,17 +195,54 @@ test("regional profile executes shipped height math for local, missing and parti
           : math.vec2(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t),
     },
   };
+  const main = math.stripComments(
+    preprocess(
+      mutate(read(directory + "ProceduralClouds.wgsl")),
+      0,
+      0,
+      extended,
+    ),
+  );
+  const gradient = block(main, "heightGradientFor");
+  assert.equal(gradient.split("} else if (").length - 1, 1);
+  globals.__functions.heightGradientFor = math.compileFunction(
+    gradient.replace("} else if (", "} if ("),
+    "heightGradientFor",
+    globals,
+  );
+  if (extended) {
+    const material = math.stripComments(
+      preprocess(read(directory + "CloudWeatherMaterial.wgsl"), 0, 0, extended),
+    );
+    for (const name of [
+      "cloudWeatherProfileGradient",
+      "cloudWeatherVerticalGradient",
+    ])
+      globals.__functions[name] = math.compileFunction(material, name, globals);
+  }
+  globals.__functions.cloudChannelsGradient = math.compileFunction(
+    main,
+    "cloudChannelsGradient",
+    globals,
+  );
   globals.__functions.cloudVerticalGradient = math.compileFunction(
     source,
     "cloudVerticalGradient",
     globals,
   );
-  const profile = math.compileFunction(
+  return math.compileFunction(
     source,
     "cloudRegionalProfileFromMoments",
     globals,
   );
-  const channels = { baseShiftFrac: 0, perGenusShape: 0 };
+}
+
+function assertRegionalProfile(profile) {
+  const channels = {
+    baseShiftFrac: 0,
+    perGenusShape: 0,
+    material: { shape: math.vec4(0, 0, 1, 0) },
+  };
   const moments = (base, top, support) =>
     Object.assign(math.vec(base, top, support), { xy: math.vec2(base, top) });
   const unknown = moments(0, 0, 0),
@@ -192,6 +257,46 @@ test("regional profile executes shipped height math for local, missing and parti
   const partial = profile(5000, channels, moments(500, 4500, 0.5));
   assert.equal(partial.x, 0.75);
   assert.equal(partial.y, 0.5);
+}
+
+test("regional profile executes shipped height math for local, missing and partially supported intervals", () => {
+  assertRegionalProfile(regionalProfile());
+  assertRegionalProfile(
+    regionalProfile(shaderDefines.ShaderDefineExt.CLOUD_WEATHER_MATERIAL),
+  );
+});
+
+test("regional profile uses selected typed gradients and rejects unreachable channel callbacks", () => {
+  const extended = shaderDefines.ShaderDefineExt.CLOUD_WEATHER_MATERIAL;
+  const channels = {
+    baseShiftFrac: 0,
+    perGenusShape: 0,
+    material: { shape: math.vec4(0, 1, 1, 1) },
+  };
+  const moments = Object.assign(math.vec(1000, 9000, 1), {
+    xy: math.vec2(1000, 9000),
+  });
+  assert.equal(regionalProfile()(7400, channels, moments).y, 1);
+  assert(
+    Math.abs(regionalProfile(extended)(7400, channels, moments).y - 0.5) <
+      1e-12,
+  );
+  for (const [ext, before] of [
+    [
+      0,
+      "return heightGradientFor(height, channels.perGenusShape, cloud.anvilBias);",
+    ],
+    [
+      extended,
+      "return cloudWeatherVerticalGradient(height, channels.material);",
+    ],
+  ]) {
+    const mutant = regionalProfile(ext, (source) => {
+      assert.equal(source.split(before).length - 1, 1);
+      return source.replace(before, "return 0.0;");
+    });
+    assert.throws(() => assertRegionalProfile(mutant), assert.AssertionError);
+  }
 });
 
 test("vertical define adds its functions without changing the bindings or uniform structs; selected variants validate", async () => {
@@ -258,6 +363,14 @@ test("vertical define adds its functions without changing the bindings or unifor
   ]) {
     naga.validate_wgsl(
       preprocess(program, 0, selected | flags.CLOUD_WEATHER_VERTICAL),
+    );
+    naga.validate_wgsl(
+      preprocess(
+        program,
+        0,
+        selected | flags.CLOUD_WEATHER_VERTICAL,
+        shaderDefines.ShaderDefineExt.CLOUD_WEATHER_MATERIAL,
+      ),
     );
   }
   const bit = flags.CLOUD_WEATHER_VERTICAL;

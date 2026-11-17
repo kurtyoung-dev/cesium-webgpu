@@ -1,10 +1,17 @@
+// @purpose Executes layered-weather consumers, including the production straight-color publication and view-opacity seam.
+// @status ACTIVE
+
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
-import { preprocess, ShaderDefineHi as H } from "./lib/wgsl-variant.mjs";
+import {
+  preprocess,
+  shaderDefines,
+  ShaderDefineHi as H,
+} from "./lib/wgsl-variant.mjs";
 import * as math from "./lib/wgsl-mini-eval.mjs";
 
 const root = path.resolve(
@@ -146,6 +153,14 @@ test("population define adds its functions without changing bindings or uniform 
       H.CLOUD_VELOCITY_ONLY_WIND,
   ]) {
     naga.validate_wgsl(preprocess(program, 0, flags | recipe));
+    naga.validate_wgsl(
+      preprocess(
+        program,
+        0,
+        flags | recipe,
+        shaderDefines.ShaderDefineExt.CLOUD_WEATHER_MATERIAL,
+      ),
+    );
   }
 });
 
@@ -225,9 +240,22 @@ test("shipped medium integration conserves overlapping colored extinction and sp
   );
 });
 
-test("shipped population profile preserves regional and partially unknown physical heights", () => {
+function populationProfile(extended = 0, mutate = (source) => source) {
   const source = math.stripComments(
-    preprocess(read(shaders + "CloudPopulationWeather.wgsl"), 0, flags),
+    preprocess(
+      read(shaders + "CloudPopulationWeather.wgsl"),
+      0,
+      flags,
+      extended,
+    ),
+  );
+  const main = math.stripComments(
+    preprocess(
+      mutate(read(shaders + "ProceduralClouds.wgsl")),
+      0,
+      flags,
+      extended,
+    ),
   );
   const globals = {
     cloud: { anvilBias: 0 },
@@ -240,17 +268,50 @@ test("shipped population profile preserves regional and partially unknown physic
           : math.vec2(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t),
     },
   };
+  const gradient = block(main, "heightGradientFor");
+  // Both branches return, so spelling else-if as a second guard is identical
+  // and keeps the evaluator's restricted grammar without transcribing math.
+  assert.equal(gradient.split("} else if (").length - 1, 1);
+  globals.__functions.heightGradientFor = math.compileFunction(
+    gradient.replace("} else if (", "} if ("),
+    "heightGradientFor",
+    globals,
+  );
+  if (extended) {
+    const material = math.stripComments(
+      preprocess(
+        read(shaders + "CloudWeatherMaterial.wgsl"),
+        0,
+        flags,
+        extended,
+      ),
+    );
+    for (const name of [
+      "cloudWeatherProfileGradient",
+      "cloudWeatherVerticalGradient",
+    ]) {
+      globals.__functions[name] = math.compileFunction(material, name, globals);
+    }
+  }
+  globals.__functions.cloudChannelsGradient = math.compileFunction(
+    main,
+    "cloudChannelsGradient",
+    globals,
+  );
   globals.__functions.cloudPopulationFallbackBounds = math.compileFunction(
     source,
     "cloudPopulationFallbackBounds",
     globals,
   );
-  const profile = math.compileFunction(
-    source,
-    "cloudPopulationProfile",
-    globals,
-  );
-  const channels = { baseShiftFrac: 0, perGenusShape: 0 };
+  return math.compileFunction(source, "cloudPopulationProfile", globals);
+}
+
+function assertPopulationProfile(profile) {
+  const channels = {
+    baseShiftFrac: 0,
+    perGenusShape: 0,
+    material: { shape: math.vec4(0, 0, 1, 0) },
+  };
   const weather = (base, top, support) => ({
     heights: Object.assign(math.vec(base, top, support), {
       xy: math.vec2(base, top),
@@ -264,6 +325,46 @@ test("shipped population profile preserves regional and partially unknown physic
   assert.equal(partial.y, 0.25);
   assert.equal(partial.x, 0.875);
   assert.equal(profile(4500, channels, weather(0, 0, 0), 1).x, 0.5);
+}
+
+test("shipped population profile preserves regional and partially unknown physical heights", () => {
+  assertPopulationProfile(populationProfile());
+  assertPopulationProfile(
+    populationProfile(shaderDefines.ShaderDefineExt.CLOUD_WEATHER_MATERIAL),
+  );
+});
+
+test("population profile executes the selected typed gradient and rejects unreachable channel callbacks", () => {
+  const extended = shaderDefines.ShaderDefineExt.CLOUD_WEATHER_MATERIAL;
+  const channels = {
+    baseShiftFrac: 0,
+    perGenusShape: 0,
+    material: { shape: math.vec4(0, 1, 1, 1) },
+  };
+  const weather = {
+    heights: Object.assign(math.vec(0, 2000, 1), { xy: math.vec2(0, 2000) }),
+  };
+  assert.equal(populationProfile()(1600, channels, weather, 0).y, 1);
+  assert(
+    Math.abs(populationProfile(extended)(1600, channels, weather, 0).y - 0.5) <
+      1e-12,
+  );
+  for (const [ext, before] of [
+    [
+      0,
+      "return heightGradientFor(height, channels.perGenusShape, cloud.anvilBias);",
+    ],
+    [
+      extended,
+      "return cloudWeatherVerticalGradient(height, channels.material);",
+    ],
+  ]) {
+    const mutant = populationProfile(ext, (source) => {
+      assert.equal(source.split(before).length - 1, 1);
+      return source.replace(before, "return 0.0;");
+    });
+    assert.throws(() => assertPopulationProfile(mutant), assert.AssertionError);
+  }
 });
 
 // The top-level statements of a function body: each ends at a `;` or at the
@@ -713,4 +814,250 @@ test("only the scene-owned procedural source changes its layer request policy", 
   );
   assert.equal(state.provider, external);
   state.destroy();
+});
+
+// The evaluator deliberately has no mutable structs. Lower the selected
+// straight-line publication into immutable field bindings without changing any
+// right-hand-side arithmetic. Unsupported control flow fails closed. The view
+// function is evaluated in full; the loop-heavy population march contributes
+// its unconditional post-resolve publication tail.
+function compilePublishedStruct(source, name, fields, functions = {}) {
+  const selected = block(math.stripComments(source), name);
+  const { body } = math.extractFunction(selected, name);
+  const aliases = new Map();
+  const statements = body
+    .split(";")
+    .map((value) => value.trim())
+    .filter(Boolean);
+  const lowered = [];
+  let returned = false;
+  for (const [index, statement] of statements.entries()) {
+    assert.equal(returned, false, name + ": no statements after publication");
+    if (/^var\s+result\s*:\s*\w+$/.test(statement)) continue;
+    const assignment = /^result\.(\w+)\s*=\s*([\s\S]+)$/.exec(statement);
+    if (assignment) {
+      const [, field, expression] = assignment;
+      assert.ok(fields.includes(field), name + ": known result field " + field);
+      const rhs = expression.replace(/\bresult\.(\w+)\b/g, (_, previous) => {
+        assert.ok(aliases.has(previous), name + ": initialized " + previous);
+        return aliases.get(previous);
+      });
+      const alias = "published_" + field + "_" + index;
+      lowered.push("let " + alias + " = " + rhs + ";");
+      aliases.set(field, alias);
+    } else if (/^let\s+\w+\s*=/.test(statement)) {
+      lowered.push(statement + ";");
+    } else if (statement === "return result") {
+      for (const field of fields)
+        assert.ok(aliases.has(field), name + ": publishes " + field);
+      lowered.push(
+        "return publish(" +
+          fields.map((field) => aliases.get(field)).join(", ") +
+          ");",
+      );
+      returned = true;
+    } else {
+      assert.fail(name + ": unsupported publication statement " + statement);
+    }
+  }
+  assert.equal(returned, true, name + ": the actual result is returned");
+  const header = selected.slice(0, selected.indexOf("{") + 1);
+  return math.compileFunction(header + lowered.join("\n") + "}", name, {
+    __functions: {
+      ...functions,
+      publish: (...values) =>
+        Object.fromEntries(
+          fields.map((field, index) => [field, values[index]]),
+        ),
+    },
+  });
+}
+
+function populationColorSubject(
+  populationSource = read(shaders + "CloudPopulationMarch.wgsl"),
+  emitted = false,
+) {
+  const defines = flags | (emitted ? H.CLOUD_MARCH_EMIT_RECONSTRUCTION : 0);
+  const march = math.stripComments(preprocess(populationSource, 0, defines));
+  const { body } = math.extractFunction(march, "marchPopulationClouds");
+  const resolveCalls = [
+    ...body.matchAll(/\blet\s+resolved\s*=\s*cloudResolveDeck\([^;]*\);/g),
+  ];
+  assert.equal(
+    resolveCalls.length,
+    1,
+    "CloudPopulationMarch.wgsl: one final deck resolve",
+  );
+  const resolveCall = resolveCalls[0];
+  const tail = body.slice(resolveCall.index + resolveCall[0].length);
+  assert.match(
+    tail,
+    /^\s*result\.alpha\s*=\s*[^;]+;\s*result\.hazed\s*=\s*[^;]+;\s*return result;\s*$/,
+    "CloudPopulationMarch.wgsl: alpha and hazed are unconditionally published after resolve",
+  );
+  const population = compilePublishedStruct(
+    "fn populationPublication(resolved: vec4<f32>) -> DeckResult {" +
+      tail +
+      "}",
+    "populationPublication",
+    ["alpha", "hazed"],
+  );
+  const resolve = math.stripComments(read(shaders + "CloudDeckResolve.wgsl"));
+  const resolveBody = math.extractFunction(resolve, "cloudResolveDeck").body;
+  const empty =
+    /^\s*if\s*\(transmittance >= 1\.0\)\s*\{\s*return vec4<f32>\(0\.0\);\s*\}/.exec(
+      resolveBody,
+    );
+  const opacity = /\blet\s+opacity\s*=\s*[^;]+;/.exec(resolveBody);
+  const finalColor = /return\s+([^;]+);\s*$/.exec(resolveBody);
+  assert.ok(empty, "CloudDeckResolve.wgsl: actual empty-deck return");
+  assert.ok(opacity, "CloudDeckResolve.wgsl: actual opacity declaration");
+  assert.ok(finalColor, "CloudDeckResolve.wgsl: final color return");
+  const resolvedColor = math.compileFunction(
+    "fn resolvedPublication(hazed: vec3<f32>, transmittance: f32) -> vec4<f32> {" +
+      empty[0] +
+      opacity[0] +
+      "return " +
+      finalColor[1] +
+      ";}",
+    "resolvedPublication",
+    {},
+  );
+  const viewSource = preprocess(
+    read(shaders + "CloudViewIntegration.wgsl"),
+    0,
+    defines,
+  );
+  const viewFields = ["radiance", "alpha"];
+  if (emitted) viewFields.push("frontDistance", "weightedDistanceSum");
+  let deck, calls;
+  const view = compilePublishedStruct(
+    viewSource,
+    "integrateCloudView",
+    viewFields,
+    {
+      marchPopulationClouds: () => {
+        calls++;
+        return deck;
+      },
+      marchDeck: () =>
+        assert.fail(
+          "the selected population view must not march an ordinary deck",
+        ),
+    },
+  );
+  return (color, alpha) => {
+    const resolved = resolvedColor(math.vec(...color), 1 - alpha);
+    Object.assign(resolved, {
+      rgb: math.vec(resolved.x, resolved.y, resolved.z),
+      a: resolved.w,
+    });
+    deck = Object.assign(population(resolved), {
+      frontDistance: 321,
+      weightedDistanceSum: 654,
+    });
+    calls = 0;
+    const output = view(
+      math.vec(0, 0, 0),
+      math.vec(0, 0, 1),
+      1,
+      math.vec(0, 0, 0),
+      math.vec(0, 0, 0),
+      0.5,
+    );
+    assert.equal(
+      calls,
+      1,
+      "the actual view calls the selected population exactly once",
+    );
+    return { deck, output };
+  };
+}
+
+function assertPopulationStraightColor(populationSource) {
+  const close = (actual, expected, label) => {
+    assert.ok(Number.isFinite(actual), label + ": finite");
+    assert.ok(
+      Math.abs(actual - expected) < 1e-12,
+      label + ": " + actual + " != " + expected,
+    );
+  };
+  for (const emitted of [false, true]) {
+    const evaluate = populationColorSubject(populationSource, emitted);
+    for (const color of [
+      [0.2, 0.5, 0.8],
+      [0.9, 0.3, 0.05],
+    ]) {
+      for (const alpha of [0, 0.001, 0.01, 0.1, 0.25, 0.5, 0.9, 1]) {
+        const { deck, output } = evaluate(color, alpha);
+        close(deck.alpha, alpha, "published alpha");
+        close(output.alpha, alpha, "view alpha");
+        math
+          .laneValues(deck.hazed)
+          .forEach((value, lane) =>
+            close(
+              value,
+              alpha === 0 ? 0 : color[lane],
+              "published straight hazed",
+            ),
+          );
+        math
+          .laneValues(output.radiance)
+          .forEach((value, lane) =>
+            close(
+              value,
+              color[lane] * alpha,
+              "view radiance applies opacity once",
+            ),
+          );
+        if (emitted) {
+          assert.equal(output.frontDistance, 321);
+          assert.equal(output.weightedDistanceSum, 654);
+        }
+      }
+    }
+    const tenth = evaluate([0.2, 0.5, 0.8], 0.1);
+    math
+      .laneValues(tenth.output.radiance)
+      .forEach((value, lane) =>
+        close(value, [0.02, 0.05, 0.08][lane], "literal translucent radiance"),
+      );
+  }
+}
+
+function populationDivisionMutant(unreachableCorrect = false) {
+  const source = read(shaders + "CloudPopulationMarch.wgsl");
+  const anchor = "result.hazed = resolved.rgb;";
+  assert.equal(
+    source.split(anchor).length,
+    2,
+    "one actual production hazed assignment is mutated",
+  );
+  const old = "resolved.rgb / select(1.0, resolved.a, resolved.a > 0.0)";
+  const expression = unreachableCorrect
+    ? "select(" + old + ", resolved.rgb, false)"
+    : old;
+  return source.replace(anchor, "result.hazed = " + expression + ";");
+}
+
+test("production population publication retains straight hazed color and the view applies opacity once", () => {
+  const source =
+    process.env.CLOUD_POPULATION_COLOR_MUTANT === "old-division"
+      ? populationDivisionMutant()
+      : undefined;
+  assertPopulationStraightColor(source);
+});
+
+test("the old division in actual population source fails the same color oracle", () => {
+  assert.throws(
+    () => assertPopulationStraightColor(populationDivisionMutant()),
+    /published straight hazed/,
+  );
+});
+
+test("the actual straight-color expression made unreachable fails the same color oracle", () => {
+  assert.throws(
+    () => assertPopulationStraightColor(populationDivisionMutant(true)),
+    /published straight hazed/,
+  );
 });

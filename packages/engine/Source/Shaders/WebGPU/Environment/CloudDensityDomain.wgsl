@@ -85,11 +85,12 @@ fn cloudDensityCoordinatesFromWorldNoise(
     wrapCloudDensityDomain(shape + CLOUD_DENSITY_SHAPE_OFFSET),
     wrapCloudDensityDomain(warp + CLOUD_DENSITY_WARP_OFFSET),
     wrapCloudDensityDomain(detail + CLOUD_DENSITY_DETAIL_OFFSET),
+
 //>>ifdef CLOUD_WEATHER_POPULATIONS
-    0,
+0,
 //>>else
 //>>endif
-  );
+);
 }
 
 // Reconstruct periodic domains from CPU-f64 origin phases plus a small
@@ -118,11 +119,12 @@ fn cloudDensityCoordinatesFromOriginPhases(
     wrapCloudDensityDomain(shapeOriginPhase + shapeDelta),
     wrapCloudDensityDomain(warpOriginPhase + warpDelta),
     wrapCloudDensityDomain(detailOriginPhase + detailDelta),
+
 //>>ifdef CLOUD_WEATHER_POPULATIONS
-    0,
+0,
 //>>else
 //>>endif
-  );
+);
 }
 
 // Advance an existing coordinate bundle by a relative delta in canonical noise
@@ -147,11 +149,12 @@ fn advanceCloudDensityCoordinates(
     wrapCloudDensityDomain(coordinates.shape + shapeDelta),
     wrapCloudDensityDomain(coordinates.warp + warpDelta),
     wrapCloudDensityDomain(coordinates.detail + detailDelta),
+
 //>>ifdef CLOUD_WEATHER_POPULATIONS
-    coordinates.population,
+coordinates.population,
 //>>else
 //>>endif
-  );
+);
 }
 
 // Coverage to density-gate threshold.

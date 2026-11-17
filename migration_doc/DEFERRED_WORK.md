@@ -37247,3 +37247,360 @@ pages on a device requested without the feature, which on main are the same byte
 **Closes when:** the patch that makes the terrain debug views draw (and makes a refused view draw exactly what production draws) lands, and `E-SEQ-F1` reads no FAIL on main in an Edge
 sitting. **Source:** the banked reports `cesium-webgpu-worker-archive/lanes-2026-11-13/edge/water-final/bank/Q/E-SEQ-F1/AFTER/landing-cells-report.json` and
 `.../Q/E-SEQ-F1/AFTER-DBG/landing-cells-report.json`; the sitting's table `.../bank/TABLE_ALL_ROWS_R3.md`, rows Q1.
+
+## 2026-11-14 — the cloud integration batch (B3, re-cut on the landing base): its four repairs and the rows it leaves open
+
+The batch integrates the early-November cloud work in three parts: (a) the default path and lifecycle (asynchronous noise bake,
+destroy drain and acknowledgement, work budgets, the tier jitter rule, geographic registration, the decomposition of the renderer's
+recipe, noise and layout code); (b) experimental routes behind dials that default off (the previews, the View bridge, typed weather
+materials; the View bridge's release on `View.destroy` runs with default dials); (c) a default-off library, the regional spatial proxy with formed moments. Its first review refused it on four blocking
+items, which this round repairs; the review's other residual rows are taken or left as listed here. Owner of every row: the cloud
+owner unless the row says otherwise. Source: the batch's review and the re-cut lane's plan and hand-back.
+
+### NEW-CLOUD-B3-REPAIRS — the four blocking items of the first review are repaired, each with a homed spec and an inertness mutant — **RECORD**
+
+- **Globe warm-up (part a).** The warm-up had stopped offering the 32-byte normals layout to a terrain provider that reports no
+  vertex normals, although the fill meshes of every provider use it from level 4 down. The skip, its option and its scene hint are
+  removed; every provider is offered both layouts. `globe-demand-prewarm.spec.mjs` asserts two offers and two device pipelines
+  (strides 28 and 32) for four provider kinds and that the first 32-byte demand finds the warmed pipeline; a mutant that re-inserts
+  the skip goes red.
+- **Weather slice change (part b).** With default dials a slice change packed typed material nothing consumed and kept an equal
+  slice's content version through a per-element compare of the whole plane on the main thread. The material pass and the content
+  reuse now sit behind `WeatherPackOptions.typedMaterials` and `WeatherProvider.typedMaterials`, which only
+  `experimental.cloudWeatherMaterials` sets (through `CloudWeatherState.js`); the remaining compare is by 32-bit words.
+  `cloud-weather-pack-typed-gate.spec.mjs` compares the unrequested pack with digests of the landing base's packer and asserts a new
+  content version per slice change, and that one state with the dial on that binds application provider P, then Q, then its own
+  weather map and P again leaves each provider it switches away from reading `typedMaterials` false and the one it binds reading
+  true; ten mutants go red, among them a switch that keeps the provider it left requesting.
+- **Neutral binding 31 (part b).** The always-bound 160-byte neutral material buffer was admitted through the refusable producer
+  budget, so a capped pooled-device budget left binding 31 null. It is now a required reservation (`requiredCloudReservation`),
+  tracked but never refused or charged: with room under the cap the device's reserved bytes do not move when the neutral set is
+  built or its destroy is acknowledged, while its owner tracks 160 bytes and then 0; typed materials stay refusable.
+  `cloud-typed-weather-neutral-budget.spec.mjs`, four mutants (the fourth charges the neutral set while the cap has room).
+- **Formed route (part c).** The adapter acquired its input copies before the formed refusals and a deactivate with no reader
+  never released them. One predicate (`cloudFormedNodeRequestSupported`) now refuses before acquisition, and the no-reader deactivate
+  releases the inputs. `cloud-formed-current/root-tests/root.spec.mjs` four new cases, each with an inert control.
+
+Residual rows taken with them: R-1 (the density-cache focus reads the ellipsoid-normal latitude, `cloud-weather-vertical-focus`),
+R-3 (the ray-phase comment), R-10 (the march pipeline failure log goes through `context.log` and carries the rejection's `reason`
+when it has one, `cloud-march-pipeline-failure-log`),
+R-17 (the ES6 counts), R-19 (the shadow bind group requires the material buffer and refuses an undefined or a null one,
+`webgpu-cloud-shadow-bind-group-cache`), R-21 (the
+worker transfer check names each buffer, `cloud-weather-layers`), R-29 (the formed helpers compile into the cloud march only with the typed material),
+R-30 (no formed module is evaluated while the spatial dials are off, `root-tests/off-cost.spec.mjs`, which reads the evaluated
+modules only after the jobs they queued have run, keeps an eager dynamic import of the root bridge as an inert control and names
+part c's five other optional modules), R-35 (these rows and the inventory entries).
+
+The batch's second review found three of these repairs unpinned (a reviewer's mutant stayed green in every spec that loads the
+file): the provider-switch release of the weather slice repair, "never charged" for the neutral set, and R-30 against an eager
+dynamic import. The batch's second round pins each with the case and the mutant named above, puts the rejection's reason into the
+R-10 line (`NEW-CLOUD-MARCH-FAILURE-LOG-ERROR-OBJECT` keeps what is left), and takes two of that review's rows the same way: the
+null buffer of R-19 (`NEW-CLOUD-SHADOW-BIND-GROUP-NULL-CASE`) and part c's optional modules by name
+(`NEW-CLOUD-OFF-COST-SPEC-SCOPE`).
+
+### NEW-CLOUD-RENDERER-DECOMPOSITION-REMAINDER — the cloud renderer is 7,179 lines and is not decomposed by this batch — **OPEN** (size rule; the follow-on cloud batch)
+
+`Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts` goes from 6,999 lines at the landing base to 7,179. The seat ruled the
+decomposition out of this batch because the follow-on cloud batch has more than forty hunks in the same file; that batch owns it.
+Recorded in `ES6_MODERNIZATION_STATUS.md` with the context classes, the march shader and the type declarations this batch grows.
+
+### NEW-CLOUD-FORMED-POST-ACQUIRE-REFUSAL-CHURN — formed requests the plan refuses only after acquisition now allocate and release their inputs every frame — **OPEN** (part c; accepted for this batch)
+
+The shared predicate decides what the request and options decide. Four plan refusals need the acquired source (a null source
+snapshot, the weights, the mip-domain representability, fewer than 8 tile columns) and a fifth appears only after the f32 rounding of
+the domain (the whole sky). Such a request acquires, is refused and now releases its inputs, so a frame that stays in that state
+allocates and releases every frame (before the repair the inputs stayed charged); each frame's acquisition enables the device work budget again and it is released only when that frame's retirement is acknowledged, so in that state the cross-context admission effect of the first review's B-4 continues (R-9), now with an upload per frame. Experimental only and rare. The f32 case could join
+the predicate cheaply; the geometry cases need a second plan capture per frame.
+
+Decision (the seat, 2026-11-14): the churn is accepted for this batch and the row stays open. Part c lands as default-off
+scaffolding (maintainer ruling R-2026-11-14-M2) and the churn exists only with the formed dial on, so no engine change is made for
+it here. What it costs, each frame in that state: the inputs are acquired, uploaded and released, and the device work budget is
+enabled again until that frame's retirement is acknowledged. The three ways out: join the f32 whole-sky refusal to the shared
+predicate; take one extra CPU snapshot per frame while the formed route is on, so that the plan refusals that depend only on CPU
+state (the weights, the mip-domain representability, the tile columns) are decided before acquisition; or cache the predicate's
+verdict by domain, width and publication identity.
+
+### NEW-CLOUD-WEATHER-TYPED-MATERIALS-SHARED-PROVIDER — a weather provider shared by two cloud collections ends its typed-material request on the first release — **OPEN** (part b; small decision)
+
+`CloudWeatherState` sets `provider.typedMaterials = true` for an application-supplied provider while its collection's dial is on and
+releases only what it asked for; two collections sharing one provider keep it on while either asked, but one release ends it for
+both. While one collection holds the request, a second collection bound to the same provider with its dial off receives slices that carry typed material and keep an equal slice's content version (its renderer uploads no typed material, and neither re-uploads nor resets temporal history on an equal slice). The alternative is a request count in the provider.
+Until it is decided, the JSDoc of `experimental.cloudWeatherMaterials` (`CloudVolumetrics.js:650-659`, "When false, a weather
+slice change does the work it does without typed materials") and the commit message's "with the dial off a weather slice change
+does exactly the work it did before" hold only for a provider no collection with the dial on shares; the decision keeps them true.
+
+### NEW-CLOUD-SHADOW-BIND-GROUP-THROW-NO-CONTEXT-ID — the shadow bind group refuses a missing material buffer with a TypeError that carries no context id — **OPEN** (part b; minor; decision)
+
+`getOrCreateCloudShadowBindGroup` has the device only, so the refusal of a missing binding-31 buffer is a thrown programming error,
+not a context-tagged log line. Both renderer callers always pass the buffer.
+
+### NEW-B3-NPM-PACK-READER-IDENTITY — main's npm pack reader replaced the batch's own; the extra checks of the batch's reader are not carried — **OPEN** (Tools; build infrastructure)
+
+Main's `packEntryFromJson` (`Tools/build-infra/verify-package-smoke.spec.mjs`) is taken whole and the batch's reader with its two
+fixtures is dropped. The batch's reader also checked: the pack record's `name`, `version` and `id` equal the manifest's; an `error`
+record is rejected; an object result has exactly one key and it is the package name; the file list is a non-empty array of records
+with non-empty string paths and no duplicate path; and two captured npm 11 / npm 12 output fixtures.
+
+### NEW-CLOUD-NOISE-FALLBACK-FIELDS-UNFILLED — the cloud cache still declares `noiseFallback*` fields the asynchronous noise path never fills — **OPEN** (Principle 7 checks owed)
+
+A frame without baked noise is not drawn, so the fallback view is never bound. Scaffolding or dead: the four Principle 7 checks are
+owed before anything is removed.
+
+### NEW-SPEC-CRLF-SOURCE-HASHING — specs that hash or anchor on raw engine text go red on a CRLF checkout — **OPEN** (DX; census owed)
+
+Several were repaired by the batch (they normalise line endings before hashing or anchoring); a census of the rest is owed.
+
+### NEW-CLOUD-B3-ENGINE-TS-RESOLUTION — plain-node specs that import `CloudVolumetrics.js` or `GlobeSurfaceTileProviderRendering.js` need the engine `.ts` resolver — **RECORD** (DX)
+
+The batch makes `Scene/CloudVolumetrics.js` import two TypeScript modules (`CloudVolumetricCacheControls`, `CloudSpatialProxyControls`)
+and `Scene/GlobeSurfaceTileProviderRendering.js` import `GlobeSurfacePipelineWarmup`, through `.js` specifiers. A spec that imports
+them with plain Node fails with `ERR_MODULE_NOT_FOUND` unless it registers `lib/engine-ts-resolver.mjs` first, as the batch's cloud
+specs and now `landing-weather-dial-cells.spec.mjs` do.
+
+### NEW-B3-EDGE-CELLS-OWED — what a browser must show for the batch's default moves and repairs — **OPEN** (Edge leg; not the lane's)
+
+Cells that exist (rows of `Tools/visual-regression/lib/landing-cell-table.mjs`), to run again on the batch's bytes: E-F, E-G,
+E-G-night, E-D and E-O (a settled cloud frame's pixels equal the base's, 0 validation errors), E-WX-workers (the weather worker
+across provider removal and re-add), E-CLOUD-morph and E-CLOUD-2d (no frame-to-frame shimmer at a fixed camera; the cinematic tier's
+pixels unchanged), the E-ON-*-wx and E-WX-* weather cells (weather-map-on frames shift by at most about a weather row at
+mid-latitudes; which of them shows the ellipsoid-normal registration is not confirmed), E-RECON-medium and E-RECON-timeline
+(emitted frames coherent with the selected family) and E-ZC-underside, E-ZC-density and E-ZC-skycube (zero coverage renders no
+cloud).
+
+Cells that are missing, each with what it must show:
+
+- **First cloud frame on a cold page** — no white or flat-noise cloud frame; clouds appear once the noise bake settles, a few
+  frames later than on the base. No reader counts the first cloud frame yet.
+- **Teardown** — removing the cloud collection and destroying the viewer give 0 validation errors (no destroyed texture used in a
+  submit) and 0 console errors, and the cloud memory counters return to 0.
+- **A second View destroyed** — its cloud resources are released, 0 errors.
+- **Two contexts on one pooled device near the producer cap** — an experimental producer near the cap in one context and a default
+  cloud scene in the other: clouds drawn, no validation error at binding 31.
+- **Ellipsoid-globe cold start (the globe warm-up)** — zoomed in or flying in: no pipeline compile stall when the first deep fill
+  tile with vertex normals appears; deferred tiles settle as on the base. The kit's cold-start probe has terrain rigs only.
+- **Weather slice change with default dials** — a METAR or synthetic weather source across an hour-slice change: a new content
+  version, an upload and a temporal reset at each change; the longest main-thread task in the base's band.
+- **Typed weather materials on** — materials bound, 0 validation errors, equal slices keep their content version.
+- **Progressive previews on** — the realized and single-deck startup previews with their dials on: 0 validation errors.
+- **Spatial proxy on, with its two formed-route arms** — a formed domain the plan refuses: no input memory held while nothing
+  draws; one arm a refusal the predicate sees (typed materials off: nothing acquired), the other one it does not (acquired and
+  released each frame, `NEW-CLOUD-FORMED-POST-ACQUIRE-REFUSAL-CHURN`); proxy off: no spatial module evaluated, no extra GPU memory.
+  Its readers and preconditions are `NEW-B3-EDGE-PARTC-CELL-READERS`; it also needs the kit's experimental-dial block
+  (`Tools/visual-regression/lib/cloud-experimental-dial.mjs:48-52`, booleans and finite numbers only) to take the four-number
+  `experimental.cloudSpatialProxyFormedDomain`.
+
+The new cells wait for the split of the landing-cell table, and a reconstruction cell with typed materials on waits for
+`NEW-CLOUD-RECON-TIMELINE-EXT-KEY`.
+
+### Residual rows of the first review left open by this batch
+
+Each keeps the number and the substance of the batch's first review (`REVIEW_ELROND_P1.md`, a lane record that is not in the
+repository, so each row states its defect here); owner the cloud owner unless named.
+
+- **NEW-CLOUD-HALF-RES-BAYER-WITHOUT-HISTORY** (R-2) — the half-resolution Bayer offset still cycles on `frameCounter` in tier 1-2
+  frames with half resolution but no temporal history; gate it on `QF_TEMPORAL` and measure on the mid-morph cell. **OPEN**
+- **NEW-CLOUD-PUBLIC-CONTROLS-BASELINE-PROVENANCE** (R-4) — the "legacy" baseline of cloud-spatial-proxy-public-controls was recorded
+  from the integrated tree's pre-decomposition `CloudVolumetrics.js`, not from main; re-label it or split out the one part-b key
+  (`cloudWeatherMaterials`, which sits in five of the fixture's sections). The case hashes each descriptor together with its JSDoc,
+  and the batch's second review added that dial's JSDoc, so the fixture's hash for that key was recorded again, once and on
+  purpose: for that key the baseline pins the batch's own text. The fixture's `baselineSourceSha256` (read by no spec) still names
+  the legacy source although that one hash no longer derives from it, and the case's title ("all original experimental descriptor
+  bodies and JSDoc") is not true of that key's JSDoc; the re-label or the split settles both. **OPEN**
+- **NEW-CLOUD-NOISE-MORPHOLOGY-SWITCH-BLANK** (R-5) — switching `cloudNoiseMorphology` on a running scene refuses frames until the new
+  pipelines compile although the old volumes are resident. Experimental dial. **OPEN**
+- **NEW-CLOUD-NOISE-COMPILE-FAILURE-STICKY** (R-6) — `CloudNoisePreparation` keeps a rejected noise-pipeline request for the cache's
+  life and logs every frame; decide a bounded retry or one sticky logged failure. **OPEN**
+- **NEW-CLOUD-NOISE-RETIRE-LEASE-CAPTURE** (R-7) — the noise retire closure captures the first frame's lease, and noise retirement
+  bypasses the deferred destroy and acknowledgement. **OPEN**
+- **NEW-CLOUD-ACK-ERROR-DIAGNOSTIC** (R-8) — the destroy-acknowledgement failure log and the context cleanup log drop the thrown error
+  object. **OPEN**
+- **NEW-CLOUD-WORK-BUDGET-DEVICE-SCOPE** (R-9) — work budgets and the producer cap are keyed by `GPUDevice`, so one context's
+  experimental owner changes admission for every context on a pooled device; after the neutral-buffer repair it can cost a sibling
+  its typed materials, never binding 31. **OPEN**
+- **NEW-CLOUD-DESTROY-MASKED-GUARDS** (R-11) — two destroy guards survive their own spec as equivalent mutants. **OPEN**
+- **NEW-REFUSAL-FIXTURE-PROVENANCE** (R-12) — the march-budget refusal fixture names a base tree (`f03d28c5`) no clone holds; the
+  first review re-derived it as main plus this batch with the three Batch 1671 refusal hunks reversed (tree
+  `dd73c5ca5472b709b9a9089818c6a502e788d085`, 84 of 84 frames identical); record that recipe beside the fixture. **OPEN**
+- **R-13** — `maskCommentsAndStrings` in celestial-gate-class-audit has no direct case for an unterminated block or string. **OPEN**
+- **NEW-QUARANTINE-F1-DRIFT** (R-14) — the cloud-reconstruction-attachments quarantine pins carry the march shader's growth: F1a
+  reads 3368 against its pin 3156 (3189 at the landing base) and F1b 1611 against its pin 1845 (1604 at the landing base); both titles
+  are red on main as well. Re-derive the pins when the quarantine is worked. **OPEN**
+- **R-15** (DX) — about thirty environment hooks let the cloud spec harnesses load stand-in sources; make each runner refuse to start
+  when one is set. **OPEN**
+- **R-16** (DX) — a lane runner script split package.json scripts on whitespace; counts produced through it are unverified. **OPEN**
+- **NEW-CLOUD-TYPED-WEATHER-ORPHANS** (R-18) — `WebGPUCloudMaterialRecipe.ts`, `WeatherCloudTypeMassMaterial.ts` and
+  `Shaders/CloudWeatherMaterial.glsl` need a consumer or a Principle 7 audit; the WebGL typed-material gap is in the inventory. **OPEN**
+- **NEW-MARCH-FEATURES-PRIMARY-REUSE-MUTANT** (R-20) — no mutant reaches the `CLOUD_PRIMARY_REUSE` branch of `cloudMarchDefines`. **OPEN**
+- **R-22** — a default-path shader identity check that lists every default recipe whose bytes move between main and the tip. The
+  three hash fixtures are now re-recorded on the merged tree with their recipes beside them. **OPEN**
+- **NEW-CLOUD-PIN-DRIVEN-WGSL-FORMAT** (R-23) — realized-preview pins preprocessed WGSL bytes; pin a normalised form. **OPEN**
+- **NEW-CLOUD-SPATIAL-PROXY-LIBRARY** (R-24) — the default-off regional spatial proxy lands as scaffolding; files with no Source
+  importer (`WebGPUCloudSpatialHeightSupport.ts`, `WebGPUCloudSpatialProxyTemporal.ts`) and those reachable only through them (`WebGPUCloudSpatialProxyRegion.ts`, `WebGPUCloudSpatialProxyDemand.ts`, `WebGPUCloudDensityCacheRay.ts`, `Scene/Weather/CloudSpatialPageDependencies.ts`, `Scene/Weather/CloudSpatialRegion.ts`; none is dead code, so run the four Principle 7 checks before any removal) await
+  their consumer. Inventory section C. **OPEN** (part c)
+- **NEW-CLOUD-SPATIAL-PROXY-JOINT-DECKS** (R-25) — the root bridge refuses joint decks and the spatial-proxy query refuses every
+  extended bit but `CLOUD_WEATHER_MATERIAL`, so `CloudSpatialJointProxy.wgsl`, the `CLOUD_JOINT_SPATIAL_PROXY` producer branches and the
+  `CLOUD_WEATHER_FORMATIONS` (extended bit 2) ifdefs are unreachable while the registry marks that bit consumed; establish the
+  producer or return the bit to reserved. **OPEN** (part c)
+- **NEW-CLOUD-SPATIAL-PROXY-TEMPORAL-RESET** (R-26) — when the spatial family appears, changes or disappears at a temporal tier, set
+  `CLOUD_TEMPORAL_RESET_RESOURCE` as `selectCloudMarchPipeline` does for a march pipeline change, or refuse admission while temporal
+  accumulation is active; pin it. Experimental only (a few frames of ghosting). **OPEN** (part c)
+- **NEW-CLOUD-SPATIAL-PROXY-UNIT-CHURN** (R-27) — each unit retirement (any non-coherent frame) builds a new
+  `WebGPUShaderModuleCache` (`WebGPUCloudSpatialProxyPipelines.ts`), recompiles the consumer modules and adds entries to the shared
+  1024-entry pipeline LRU; keep the module cache per device and retire the unit only on a device or generation change. **OPEN** (part c)
+- **NEW-CLOUD-POPULATION-ZERO-FACTOR-CLASSIFY** (R-28) — the population `densityFactor == 0.0` early-outs and the moved outside-shell
+  test (`CloudPopulationMarch.wgsl`, `CloudPopulationWeather.wgsl`) are classed with the spatial proxy but compile unguarded into the
+  `CLOUD_WEATHER_POPULATIONS` route whatever the spatial dials; output-equivalent for finite inputs. Reclassify them, and note that a
+  later cut of part c would move the population recipes' pinned hashes. **OPEN** (part c)
+- **R-31** — a consumer.spec case compares two loads of the same files in its home; pin it to fixture values or rename it. **OPEN**
+- **NEW-CLOUD-SCALAR-MOMENTS-BUDGET-OWNER** (R-32) — `CloudDensityMomentsResources`, the scalar distant moments of
+  `experimental.cloudDistantDensityMoments`, reserves its texture's memory through the producer budget (`CloudInputMemory.allocate`,
+  `reserveCloudMemory`) and enables the device work budget (`configureCloudWorkBudgets`) for its texture's life; document it as an
+  owner of the device work budget (the first review asked for it under its family F6, budgets, acknowledgements, cleanup, worker and
+  memory, a partition kept in lane records that are not in the repository), or drop the owner call from the scalar path. **OPEN** (part c)
+- **NEW-CLOUD-SCALAR-MOMENTS-RETRY-ORPHAN** (R-33) — a failed native destroy of the distant-moments resources leaves the owner (and its
+  device) in the module-level `retiringScalarOwners`; the static `CloudDensityMomentsResources.retryRetired` has no engine caller.
+  **OPEN** (part c)
+- **NEW-CLOUD-FORMED-FIXTURE-DEAD-FIELD** (R-34) — `rendererRaw` in
+  `Tools/visual-regression/cloud-formed-current/producer-tests/fixtures/cloud-r6-current-off-hashes.json` is read by no spec, still
+  after the re-record; read it or drop the field. **OPEN** (part c)
+
+### Rows of the batch's second review left open
+
+The batch's second review (a lane record that is not in the repository, so each row states its defect here) filed the rows below,
+each cited at the batch's tree; owner the cloud owner unless named. Its second round took two of that review's rows instead of
+filing them (`NEW-CLOUD-SHADOW-BIND-GROUP-NULL-CASE` and `NEW-CLOUD-OFF-COST-SPEC-SCOPE`, recorded in `NEW-CLOUD-B3-REPAIRS`),
+and the JSDoc of `experimental.cloudWeatherMaterials`, `WeatherProvider.typedMaterials` and `WeatherPackOptions.typedMaterials`
+took a third (`NEW-CLOUD-WEATHER-DIAL-PUBLIC-DOCS`).
+
+- **NEW-CLOUD-MARCH-FAILURE-LOG-ERROR-OBJECT** (part a; DX; minor) — the cloud march pipeline failure line
+  (`WebGPUCloudMarchPipelines.ts:102-117`) goes through `context.log` with the context id and carries the rejection's `reason`
+  ("validation" or "internal" for a `GPUPipelineError`) and its message (`cloud-march-pipeline-failure-log.spec.mjs`); the error
+  object itself, with its stack, is still dropped, because `GraphicsContext.log` takes a string (`GraphicsContext.ts:1986`). Give
+  `context.log` an optional error argument and use it here and in the two logs of `NEW-CLOUD-ACK-ERROR-DIAGNOSTIC`. **OPEN**
+- **NEW-CLOUD-PIPELINE-FAILURE-LOGS-NO-CONTEXT-ID** (part a; Principle 3; base code, not the batch's lines) — two cloud
+  pipeline-creation failure logs still go through a bare `console.error` with no context id: `WebGPUCloudDensityMoments.ts:474-475`
+  ("Cloud density statistics pipeline creation failed."; `:180-181` at the landing base) and `WebGPUCloudPrimaryReuse.ts:72-73`
+  ("Cloud primary composition pipeline creation failed."). Route both through `context.log("error", ...)` as the march line now
+  is, each with a spec that rejects the pipeline promise and reads the context's log. **OPEN**
+- **NEW-CLOUD-WEATHER-LAYER-MATERIAL-INPUTS-WHEN-OFF** (part b; minor) — with `experimental.cloudWeatherMaterials` off,
+  `cloneWeatherCloudLayers` (`Scene/Weather/WeatherCloudLayers.ts:73-85`, `:82-83`) still copies a population's `material` and
+  `opticalDepth` when the source supplies them, and the worker request carries them inside `layers`; the pack ignores them (no
+  material packed or published). `validateWeatherCloudLayers` (`:55-57`, `:65`) also throws a `RangeError` for a malformed
+  population `material` whatever the dial. No built-in source supplies them. The case "the worker is not sent the physical arrays
+  it would not use" (`cloud-weather-pack-typed-gate.spec.mjs:255-260`) checks the field's top level only. Gate the two population
+  arrays on the request in the clone and the worker field, or record that the inputs travel unused. **OPEN**
+- **NEW-CLOUD-WEATHER-WORD-COMPARE-COST-PIN** (part b; spec; minor) — `cloud-weather-pack-typed-gate.spec.mjs`
+  (`assertWordCompare`, `:384-401`) asserts that no `%TypedArray%.prototype.every` callback runs during content reuse; any other
+  per-element loop would pass. If the dial's main-thread cost matters, bound it (a full 1440x721x4 compare under a measured budget
+  on the runner) or record the spy as the intended pin. **OPEN**
+- **NEW-B3-EDGE-PARTC-CELL-READERS** (part c; the kit lane that builds the batch's Edge cells) — an Edge cell with the spatial proxy
+  on needs, beyond the four-number dial, the rig and cell row after the landing-cell table's split, and
+  `NEW-CLOUD-RECON-TIMELINE-EXT-KEY`: (1) a page-side reader of the cloud memory owners (`SpatialProxyInputs`, `SpatialProxy`,
+  `SpatialProxyView`, `FormedNodeColumns`) and of the device work-budget state: `snapshotCloudGpuMemory`
+  (`WebGPUCloudMemoryUsage.ts:194`) has no engine caller (only specs call it) and `WebGPUCloudObservability.ts` has no
+  spatial-proxy or formed counter, so a page can read neither "no input memory held while nothing draws" nor whether the proxy
+  family was selected; (2) a decision on "proxy off: no spatial module evaluated", which has no browser observable in the served
+  `Build/CesiumUnminified/index.js` (`Tools/visual-regression/lib/landing-cell-stage.mjs:168`; the part-c modules are inline lazy
+  initialisers there): a debug hook, or the cell table cites `root-tests/off-cost.spec.mjs` and the bundle reading instead; (3) the
+  preconditions of an ON frame written into the rig: a tier whose flags carry baked noise, high precision and planet density
+  (`captureCloudSpatialProxyRequest`, `WebGPUCloudSpatialProxyRequest.ts:256-257`, `:313`), reconstruction off and
+  `cloudReusePrimaryIntegral` off (`WebGPUProceduralCloudRenderer.ts:5398-5401`), populations for a multi-deck scene, and for
+  the formed route `experimental.cloudWeatherMaterials` on, populations and vertical weather, a whole-globe weather frame and no
+  slice transition (`cloudFormedNodeRequestSupported`, `WebGPUCloudFormedNodePlan.ts:44`); (4) two B-4 arms, a refusal the
+  predicate sees (typed materials off: nothing acquired) and one it does not (a domain that rounds to the whole sky in f32:
+  acquired and released each frame, `NEW-CLOUD-FORMED-POST-ACQUIRE-REFUSAL-CHURN`). **OPEN**
+- **NEW-CLOUD-SPATIAL-PROXY-PUBLIC-SURFACE** (part c) — the JSDoc of `experimental.cloudSpatialProxyFormedDomain`
+  (`Scene/CloudSpatialProxyControls.ts:89-95`) does not say WebGPU only; neither formed dial (`:70-76`, `:89-95`) says that it
+  needs `experimental.cloudSpatialHlod` or `experimental.cloudSpatialImpostor`, `experimental.cloudWeatherMaterials`, populations
+  and vertical weather and a whole-globe weather frame; `CloudVolumetricsConfig` (`Renderer/WebGPU/cesium-js-types.d.ts:1348`)
+  lacks the two formed dials, which the renderer reaches through a cast to `CloudSpatialProxyReaderOptions`
+  (`WebGPUProceduralCloudRenderer.ts:3825-3826`). Fix when the formed route leaves scaffolding, or with the next part-c round.
+  **OPEN**
+- **NEW-CLOUD-STATISTICS-BAKE-RAW-COMPOSITION** (part c; shader pipeline) — `WebGPUCloudDensityMoments.ts:450-453` creates the
+  "Cloud density statistics" module from `CloudDensityDomain`, `CloudDensityFormation` and `CloudDensityMomentsBake` with
+  `createShaderModule` directly, so the `//>>ifdef` blocks of both included files compile unconditionally there (the base already
+  did this for the four population blocks of `CloudDensityDomain.wgsl`; the batch adds the formed helpers' block of
+  `CloudDensityFormation.wgsl:57-68`). Route it through `preprocess` with its defines (0), or record that it is deliberately raw.
+  Output-inert; `experimental.cloudDistantDensityMoments` only. **OPEN**
+
+### Row of the batch's third review left open
+
+- **NEW-CLOUD-OFF-COST-TIMER-DEFERRED-IMPORT** (part c; spec; minor) — the evaluation case of
+  `cloud-formed-current/root-tests/off-cost.spec.mjs` reads the evaluated-module list once it has stayed the same for five
+  macrotasks (`root-tests/support.mjs` `evaluatedModules`, cap 200), a few milliseconds after the load, so an `import()` that the
+  density moments or the root bridge put behind a timer at load (an idle prefetch such as
+  `setTimeout(() => void loadModules(), 50)` at the bridge's top level) evaluates the optional modules after the read and the case
+  stays green; the batch's third review measured it (a 50 ms bridge prefetch and a 500 ms moments import: exit 0, 4/4; both loads
+  ran after the read). Give the harness a timer shim that runs every timer the entries set at load before the list is read, and
+  keep the 50 ms prefetch as an inert control. **OPEN**
+
+### Units of the later cloud program held out of this batch (part c)
+
+The program cross-check of the cloud work placed two later units beside part c; neither is in this batch, and both wait for part c's
+next round on a moved base.
+
+- **NEW-CLOUD-SPATIAL-PROXY-POPULATION-DELTA-HELD** (U13) — the later spatial proxy and population delta (nine spatial-proxy and
+  height-support files, `CloudPopulationProfileSupport.ts`, five WGSL files, about forty-five specs, supports and fixtures, four
+  diagnostic libraries). It lands only after the joint-deck route draws, its own root and bridge specs are green on the moved base, and
+  its main-thread refresh frames (about 700 ms measured) are gone or bounded. It pulls the next row with it. **OPEN** (part c; held)
+- **NEW-WASM-BYTE-COMPARISON-HELD** (U10) — the later WASM byte comparison and the shared WASM loader (the Rust kernel, its glue and
+  `.wasm`, `WasmArenaSlots.js`, seven bridges, `loadWasmModule.ts`, `WasmByteComparisonBridge.ts`, four specs). Its only consumers are
+  the spatial-proxy inputs and request of the row above, and the shared loader changes how every WASM bridge initialises. Whichever of
+  it and the water WASM stack lands second renumbers the arena slot and the WASM version and rebuilds the glue. **OPEN** (part c; held;
+  WASM)
+
+### NEW-CLOUD-RECON-TIMELINE-EXT-KEY — the reconstruction timeline reads no march key that carries an extended word — **OPEN** (Tools; probe kit; experimental dial only)
+
+The march pipelines module keys a variant `<format>:<definesHi>` and appends `:ext=<word>` when the extended define word is non-zero,
+which only a typed weather material sets (`experimental.cloudWeatherMaterials`). `Tools/visual-regression/lib/cloud-reconstruction-timeline.mjs`
+parses `<format>:<definesHi>` only and compares the high word with the selected family, so with typed materials on it can read no
+emitting key and would count the frame incoherent. Default-dial keys are unchanged (`cloud-reconstruction-timeline.spec.mjs` 4.7-9
+evaluates the shipped key expression). Owed: parse the suffix and compare the extended word with `cache.selectedMarchDefinesExt`, with
+a case and a mutant, before a reconstruction cell runs with typed materials on.
+
+## 2026-11-16 — rows filed by the seat with the cloud integration batch (review pass 4 of the batch, and the scout of its browser leg)
+
+Filed with the batch's commit as a seat-owned hunk. The first four come from the batch's fourth review pass, which read the experimental spatial proxy's request and reflection
+code (the proxy is default-off scaffolding); the last two from the read-only scout that prepared the batch's browser leg. Where a row says "a lead" nothing was measured.
+
+### NEW-CLOUD-SPATIAL-WIND-REKEY — with the experimental spatial proxy on and geographic wind off, the wind is in the proxy's request key, so an animating clock may recapture and restart the producer every frame — **OPEN** (engine; experimental, default off; a lead from review, unmeasured)
+
+`cloudGeographicWind` is off by default (`Scene/CloudVolumetrics.js`), so the proxy's wind is direction times speed times the scene's seconds (`WebGPUProceduralCloudRenderer.ts`, the
+`wind` of the spatial proxy request), and that vector is part of the root epoch's key and of the request's key (`WebGPUCloudSpatialProxyRootEpoch.ts`, `WebGPUCloudSpatialProxyRequest.ts`). With
+the clock animating, the key then changes every frame (unless the geographic flow is live, which needs the dial, the weather map, planet density and baked noise: the origin wind is then zero): a new capture of the publication, new input textures, a full weather upload and a restart of the producer, where the batch's round-3 owner report says the
+proxy's capture is paid on change only. **Not measured**: no page reader counts recaptures a frame, so the browser leg could not read it. **Closes when:** a reading (a counter of captures
+per frame on a proxy-on page with the clock animating) shows one capture per change of the weather or the camera domain, or the key stops carrying the animated wind.
+
+### NEW-WEATHER-SNAPSHOT-CONTRACT-DOC — the rule that a published weather buffer is never written in place is a line comment, while public getters hand out the live arrays — **OPEN** (documentation of a public contract)
+
+The weather provider's no-write contract is stated in a `//` comment of `WeatherProvider.ts`; `getPackedTexture`, `getPackedPublication` and `getFlowField` return the live arrays, a
+duck-typed provider is accepted, and the flow object is not frozen. The engine itself never writes a published buffer in place (review pass 4 searched every writer), and every consumer
+trusts identity and the content version. **Closes when:** the getters' JSDoc states the contract (a published array is replaced, never written), and the flow object is frozen or its
+replacement is documented.
+
+### NEW-CLOUD-SPATIAL-SAMPLE-ALIASING — the spatial proxy's currency check samples at most 1,024 byte positions of a published buffer, so an in-place write against the contract can go unseen — **OPEN** (engine; experimental, default off; matters only for a writer that breaks the contract above)
+
+`current()` of the proxy request compares a buffer of up to 1,024 bytes whole and a larger one at 1,024 fixed positions. Measured by review pass 4 on the real module: on the default
+weather map a one-texel write is caught 8 times in 4,000, a full row 721 in 721, a 10 by 10 region 103 in 1,000, a 50 by 50 region of all four channels always and of one channel 589 in 1,000; a 64 by 32 float flow field is read in 9 or 10
+of its 32 rows per float lane, and a sampled byte can miss a float's change (0 to 1.0 changes two of its four bytes). Before the batch's repair the proxy compared every byte, which the
+frame could not afford. **Closes when:** the contract row above is closed, or the check covers every row of a flow field.
+
+### NEW-CLOUD-SPATIAL-REFLECTION-CACHE-RETENTION — the spatial proxy's reflected-consumer cache keeps up to eight entries for the page's life — **OPEN** (engine; experimental, default off)
+
+The module-level cache of reflected consumer programs (`WebGPUCloudSpatialProxyConsumerProgram.ts`, eight entries) is kept after the dials go off and across a device loss, and a hit does
+not move its entry, so a ninth variant evicts the oldest rather than the least used. **Closes when:** the cache is released with the last proxy consumer, or its retention is stated
+as intended with its size in bytes.
+
+### NEW-B3-EDGE-READERS-OWED — two of the cloud batch's default moves have no verdict in the probe kit — **OPEN** (probe kit; adds to `NEW-B3-EDGE-CELLS-OWED`)
+
+The batch's browser leg is the landing cells that exist plus three new ones. Two of the batch's intended moves are read by no verdict of an existing cell: (1) weather and flow read
+along the ellipsoid normal move cloud pixels on every weather-map-on page, by design by at most about a weather row (derived, not measured): the kit reports the changed fraction and has no verdict that bounds
+the shift; (2) the ray phase no longer animates where half resolution and temporal history cannot absorb it (2D and morph views): the kit reads the quality flag that carries the move and
+has no reader of frame-to-frame shimmer at a fixed camera. The kit reports numbers for both and judges neither. **Closes when:** a bounded-shift verdict and a fixed-camera
+frame-difference reader exist as kit pieces and have run on main.
+
+### NEW-KIT-LANDING-CELLS-ERROR-GATE-VERDICT — no runtime verdict of an existing landing cell reads the WebGPU validation-error count — **OPEN** (probe kit)
+
+`probe-landing-cells.mjs` records `gate.errorCount` on every page, and only the cloud lifecycle cells that the batch's probe-kit patch adds judge it; on every other cell an executor reads it by hand from the report. A
+sitting that forgets to read it passes a page with validation errors. **Closes when:** a verdict of every WebGPU landing cell fails a page whose error count is not zero (or not at
+most the base arm's), with a NOT RUN when the gate was not armed.

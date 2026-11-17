@@ -19,6 +19,13 @@ const shaderPath = path.join(
 );
 const resourceSource = fs.readFileSync(resourcePath, "utf8");
 const shaderSource = fs.readFileSync(shaderPath, "utf8");
+const pipelineSource = fs.readFileSync(
+  path.join(
+    root,
+    "packages/engine/Source/Renderer/WebGPU/WebGPUCloudNoisePipelines.ts",
+  ),
+  "utf8",
+);
 
 function mipDimensions(baseResolution) {
   // Guard the condition-less loop below: only a positive integer base halves
@@ -98,7 +105,7 @@ test("3D mip shader is a pure validated eight-voxel box downsample", async () =>
 
 test("all cloud-noise textures allocate and expose complete mip chains", () => {
   assert.match(
-    resourceSource,
+    pipelineSource,
     /import CloudNoiseMipmapSource from .*CloudNoiseMipmap\.js/,
   );
   assert.match(
@@ -112,7 +119,7 @@ test("all cloud-noise textures allocate and expose complete mip chains", () => {
 
   const allocationSection = resourceSource.slice(
     resourceSource.indexOf("export function buildCloudNoiseResources("),
-    resourceSource.indexOf("const module = device.createShaderModule"),
+    resourceSource.indexOf("const bakeBindGroup = device.createBindGroup"),
   );
   assert.match(
     allocationSection,

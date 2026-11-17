@@ -1,0 +1,133 @@
+/// <reference types="@webgpu/types" />
+
+export interface DeferredDestroyResource {
+  destroy(): void;
+}
+
+class CloudResourceDestroyRequest {
+  submitted = false;
+  settled = false;
+
+  constructor(
+    readonly resource: DeferredDestroyResource,
+    private readonly acknowledge: (success: boolean) => void,
+    private readonly callbackFailed: () => void,
+  ) {}
+
+  destroy(): void {
+    if (this.settled) {
+      return;
+    }
+    // Settle before foreign code runs: destroy and acknowledgement may reenter.
+    this.settled = true;
+    let success = false;
+    try {
+      this.resource.destroy();
+      success = true;
+    } catch {
+      // A failed native destroy does not prove that its allocation is gone.
+    }
+    try {
+      this.acknowledge(success);
+    } catch {
+      try {
+        this.callbackFailed();
+      } catch {
+        // Diagnostics must not interrupt the remaining destruction requests.
+      }
+    }
+  }
+}
+
+export type DeferredDestroyEntry = GPUTexture | CloudResourceDestroyRequest;
+
+export function scheduleCloudResourceDestroy(
+  pending: DeferredDestroyEntry[],
+  resource: DeferredDestroyResource,
+  acknowledge: (success: boolean) => void,
+  unavailable: boolean,
+  callbackFailed: () => void,
+): void {
+  const request = new CloudResourceDestroyRequest(
+    resource,
+    acknowledge,
+    callbackFailed,
+  );
+  if (unavailable) {
+    request.destroy();
+  } else {
+    pending.push(request);
+  }
+}
+
+export function submitDeferredResourceDestroys(
+  pending: DeferredDestroyEntry[],
+  queue: Pick<GPUQueue, "onSubmittedWorkDone">,
+): void {
+  const batch: DeferredDestroyEntry[] = [];
+  // Texture entries leave the queue at submit. Cloud requests stay
+  // here until acknowledged so synchronous teardown can find submitted work.
+  let retained = 0;
+  for (const entry of pending) {
+    if (entry instanceof CloudResourceDestroyRequest) {
+      if (entry.settled) {
+        continue;
+      }
+      pending[retained++] = entry;
+      if (entry.submitted) {
+        continue;
+      }
+      entry.submitted = true;
+    }
+    batch.push(entry);
+  }
+  pending.length = retained;
+  if (batch.length === 0) {
+    return;
+  }
+  const complete = (queueFailed: boolean): void => {
+    for (const entry of batch) {
+      // A queue rejection drops a texture entry; device teardown reclaims it.
+      if (queueFailed && !(entry instanceof CloudResourceDestroyRequest)) {
+        continue;
+      }
+      try {
+        entry.destroy();
+      } catch {
+        // Texture destruction is best effort.
+      }
+    }
+    for (let i = pending.length - 1; i >= 0; --i) {
+      const entry = pending[i];
+      if (entry instanceof CloudResourceDestroyRequest && entry.settled) {
+        pending.splice(i, 1);
+      }
+    }
+  };
+  try {
+    void queue.onSubmittedWorkDone().then(
+      () => complete(false),
+      () => complete(true),
+    );
+  } catch {
+    complete(true);
+  }
+}
+
+export function destroyDeferredResources(
+  pending: DeferredDestroyEntry[] | undefined,
+  cleanup: (destroy: () => void) => void,
+  cloudOnly = false,
+): void {
+  if (!pending) {
+    return;
+  }
+  const batch = pending.splice(0);
+  for (const entry of batch) {
+    if (cloudOnly && !(entry instanceof CloudResourceDestroyRequest)) {
+      pending.push(entry);
+      continue;
+    }
+    cleanup(() => entry.destroy());
+  }
+}

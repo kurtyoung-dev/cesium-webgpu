@@ -66,6 +66,20 @@ fn integrateCloudView(
 //>>endif
   return result;
 //>>else
+//>>ifdef CLOUD_SINGLE_DECK_PREVIEW
+  // The packed-frame recipe proves the historical loop has one deck.
+  let msOctaves = i32((u32(cloud.qualityFlags) >> QF_OCTAVES_SHIFT) & 7u);
+  var transmittance = 1.0;
+  let deck = marchDeck(
+    rayOrigin, rayDir, sceneDepth, cloud.cloudLayerBottom, cloud.cloudLayerTop,
+    msOctaves, centerHigh, centerLow, marchSamplePhase,
+  );
+  if (deck.alpha <= 0.0) { return result; }
+  result.radiance += transmittance * deck.alpha * deck.hazed;
+  result.alpha += transmittance * deck.alpha;
+  transmittance *= 1.0 - deck.alpha;
+  return result;
+//>>else
 //>>ifdef CLOUD_WEATHER_VERTICAL
   var bottoms = array<f32, 3>(cloud.deckBoundsLow.x, 0.0, 0.0);
   var tops = array<f32, 3>(cloud.deckBoundsLow.y, 0.0, 0.0);
@@ -135,6 +149,7 @@ fn integrateCloudView(
     transmittance *= 1.0 - deck.alpha;
   }
   return result;
+//>>endif
 //>>endif
 }
 

@@ -39,7 +39,11 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { defaultVariant } from "./lib/wgsl-variant.mjs";
+import {
+  defaultVariant,
+  preprocess,
+  shaderDefines,
+} from "./lib/wgsl-variant.mjs";
 
 import CloudType from "../../packages/engine/Source/Scene/CloudType.js";
 import CloudTypeProfile from "../../packages/engine/Source/Scene/CloudTypeProfile.js";
@@ -74,6 +78,22 @@ const domainSource = defaultVariant(
   read(
     "packages/engine/Source/Shaders/WebGPU/Environment/CloudDensityDomain.wgsl",
   ),
+);
+const typedCloudShaderSource = preprocess(
+  [
+    read(
+      "packages/engine/Source/Shaders/WebGPU/Environment/ProceduralClouds.wgsl",
+    ),
+    read(
+      "packages/engine/Source/Shaders/WebGPU/Environment/CloudViewIntegration.wgsl",
+    ),
+    read(
+      "packages/engine/Source/Shaders/WebGPU/Environment/CloudWeatherMaterial.wgsl",
+    ),
+  ].join("\n"),
+  0,
+  0,
+  shaderDefines.ShaderDefineExt.CLOUD_WEATHER_MATERIAL,
 );
 const rendererSource = read(
   "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
@@ -419,7 +439,7 @@ test("MUTATION: removing the carve strength is rejected", () => {
   );
 });
 
-test("MUTATION: the shader wiring cannot be silently unhooked", () => {
+function assertFibreWiring(source, typed = false) {
   // Every density evaluation must carry the factor; dropping it from ANY of the
   // three breaks the base-vs-full skip invariant or the shadow/visible match.
   const chainSites = [
@@ -428,22 +448,21 @@ test("MUTATION: the shader wiring cannot be silently unhooked", () => {
     "cloudMacroSampleAt",
   ];
   for (const name of chainSites) {
-    const body = functionSource(cloudShaderSource, name);
-    assert.match(
-      body,
-      /genusFibreFactor\((samplePos|morphologyCoordinate), heightFraction\)/,
-      `${name} must apply the genus fibre factor`,
-    );
+    const body = functionSource(source, name);
+    const call = typed
+      ? /cloudWeatherFibreFactor\((samplePos|morphologyCoordinate), heightFraction, wch\.material, 0\.0, worldPos\)/
+      : /genusFibreFactor\((samplePos|morphologyCoordinate), heightFraction\)/;
+    assert.match(body, call, `${name} must apply the genus fibre factor`);
     // MUTATION: strip the call and the same check must fail.
-    const mutated = body.replace(
-      /genusFibreFactor\((samplePos|morphologyCoordinate), heightFraction\)/,
-      "1.0",
-    );
-    assert.doesNotMatch(
-      mutated,
-      /genusFibreFactor\((samplePos|morphologyCoordinate), heightFraction\)/,
-    );
+    const mutated = body.replace(call, "1.0");
+    assert.doesNotMatch(mutated, call);
+    assert.throws(() => assert.match(mutated, call), assert.AssertionError);
   }
+}
+
+test("MUTATION: the shader wiring cannot be silently unhooked", () => {
+  assertFibreWiring(cloudShaderSource);
+  assertFibreWiring(typedCloudShaderSource, true);
 
   // The anisotropic division IS the streak signature. Strip it and the contract
   // must fail rather than quietly rendering isotropic cells.
@@ -459,6 +478,22 @@ test("MUTATION: the shader wiring cannot be silently unhooked", () => {
     const body = functionSource(cloudShaderSource, name);
     assert.match(body, /genusErosionHeightWeight\(heightFraction\)/, name);
   }
+  const typedWrapper = functionSource(
+    typedCloudShaderSource,
+    "cloudWeatherErosionWeightFor",
+  );
+  assert.match(
+    typedWrapper,
+    /return cloudWeatherErosionWeight\(height, channels\.material\);/,
+  );
+  assert.match(
+    functionSource(typedCloudShaderSource, "legacyCloudDensity"),
+    /cloudWeatherErosionWeightFor\(wch, heightFraction\)/,
+  );
+  assert.match(
+    functionSource(typedCloudShaderSource, "cloudDensityFromMacro"),
+    /cloudWeatherErosionWeight\(heightFraction, sample\.material\)/,
+  );
   // The historical literal must be GONE from those erosion expressions, or the
   // helper would be dead code sitting beside the old behaviour.
   assert.doesNotMatch(

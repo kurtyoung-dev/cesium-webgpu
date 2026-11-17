@@ -658,12 +658,12 @@ nodeTest(
     );
     uniqueMatch(
       renderer,
-      /for\s*\(\s*let\s+i\s*=\s*0\s*;\s*i\s*<\s*16\s*;\s*i\+\+\s*\)\s*data\s*\[\s*offset\+\+\s*\]\s*=\s*invProj\s*\[\s*i\s*\]\s*;/gu,
+      /for\s*\(\s*let\s+i\s*=\s*0\s*;\s*i\s*<\s*16\s*;\s*i\+\+\s*\)\s*\{\s*data\s*\[\s*offset\+\+\s*\]\s*=\s*invProj\s*\[\s*i\s*\]\s*;\s*\}/gu,
       "inverseProjection uniform copy",
     );
     uniqueMatch(
       renderer,
-      /for\s*\(\s*let\s+i\s*=\s*0\s*;\s*i\s*<\s*16\s*;\s*i\+\+\s*\)\s*data\s*\[\s*offset\+\+\s*\]\s*=\s*invView\s*\[\s*i\s*\]\s*;/gu,
+      /for\s*\(\s*let\s+i\s*=\s*0\s*;\s*i\s*<\s*16\s*;\s*i\+\+\s*\)\s*\{\s*data\s*\[\s*offset\+\+\s*\]\s*=\s*invView\s*\[\s*i\s*\]\s*;\s*\}/gu,
       "inverseView uniform copy",
     );
   },

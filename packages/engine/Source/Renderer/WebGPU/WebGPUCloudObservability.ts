@@ -51,6 +51,7 @@
 import type { DebugStatsObject } from "../GraphicsContext.js";
 import { summarizeFrameCoverage } from "./WebGPUTimestampAccounting.js";
 import type { TimedPassSample } from "./WebGPUTimestampAccounting.js";
+import type { CloudCommandLedger } from "./WebGPUCloudCommandLedger.js";
 // The attachment contract is published alongside the counters so a reader of
 // the debug surface can see what each target is for without opening the
 // renderer. Pure data: this module still touches no WGSL and no device.
@@ -82,6 +83,9 @@ export const CLOUD_TIMED_PASS_NAMES: readonly string[] = Object.freeze([
   "Cloud density cache refresh",
   "Cloud deep-shadow density snapshot",
   "Cloud deep-shadow refresh",
+  "Cloud texture copy",
+  "Cloud buffer copy",
+  "Cloud buffer clear",
 ]);
 
 /**
@@ -122,6 +126,8 @@ export const CLOUD_CPU_STAGE_COUNT = CLOUD_CPU_STAGE_NAMES.length;
  * folded in at snapshot time, not duplicated here.
  */
 export interface CloudFrameCounters {
+  /** Context-owned transfer ledger; not reset with per-execute numeric fields. */
+  commandLedger?: CloudCommandLedger;
   /** Cloud executes entered since the context was created. */
   frames: number;
   /** Executes that returned before encoding any pass (frustum cull, no device). */
@@ -722,6 +728,9 @@ export function snapshotCloudObservability(
   const acceptance = c.historyAccepted + c.historyRejected;
   return {
     frames: c.frames,
+    //>>includeStart('debug', pragmas.debug);
+    commands: c.commandLedger?.getStatistics() ?? null,
+    //>>includeEnd('debug');
     culledFrames: c.culledFrames,
     raymarch: {
       width: c.marchWidth,

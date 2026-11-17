@@ -51,4 +51,18 @@ fn cloudDistantDensityWeight(footprint: f32, tilePeriod: f32, viewCosine: f32) -
     smoothstep(0.25, 0.5, abs(viewCosine));
 }
 
+// The two formed-material helpers compile only with the typed weather material
+// that calls them. cloudCoverageGate is declared in CloudDensityDomain.wgsl,
+// which every module that includes this file also includes.
+//>>ifdef CLOUD_WEATHER_MATERIAL
+fn cloudFormedVarianceBudget(density: f32, threshold: f32, budget: f32) -> f32 {
+  if (budget <= 0.0) { return density; }
+  let pivot = cloudCoverageGate(0.484375, threshold);
+  return density + (pivot - density) * select(budget, budget * 0.25, pivot < density);
+}
 
+fn cloudFormedFibreFactor(streak: f32, strength: f32) -> f32 {
+  return clamp(1.0 - smoothstep(0.12, 0.72, streak) * strength, 0.0, 1.0);
+}
+//>>else
+//>>endif

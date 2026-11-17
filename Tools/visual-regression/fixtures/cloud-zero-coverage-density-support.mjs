@@ -289,6 +289,8 @@ export function fixture({
   ))
     g[m[1]] = f(Number(m[2]));
   const names = [
+    "makeWeatherChannels",
+    "cloudChannelsGradient",
     "cloudEffectiveCoverage",
     "cloudCoverageGate",
     "applyGenusBaseVarianceBudget",

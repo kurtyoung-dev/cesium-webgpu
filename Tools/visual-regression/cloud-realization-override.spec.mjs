@@ -31,11 +31,13 @@
 //     `null` override is the same state as none. The reference is a
 //     transcription of the resolver as it stood before the override existed;
 //     when the repository still holds that commit, the module is also read out
-//     of git and all three are required to agree. The march budget is the one
-//     deliberate change since: an ask inside it still agrees exactly, and an
+//     of git and all three are required to agree. The march budget deliberately
+//     changes step counts: an ask inside it still agrees exactly, and an
 //     ask outside it (at the reference viewport, raw 256 and raw NaN in this
 //     sweep) resolves budgeted with the reference as its reported ask, which
-//     cloud-march-budget.spec.mjs pins in full.
+//     cloud-march-budget.spec.mjs pins in full. Lower-tier full-resolution frames
+//     without active temporal history also clear only the jitter bit; cinematic
+//     keeps its requested spatial jitter, as cloud-temporal-jitter.spec.mjs pins.
 //  D. ASKED VERSUS RAN. The report's `requested*` equal the ask, its realised
 //     values equal what the resolver and the flag gate produced, and the two
 //     differ in exactly the cases where a clamp, a restricted bit or an absent
@@ -499,7 +501,7 @@ test("C1 with no override the resolver reproduces the reference for every tier a
   );
 });
 
-test("C2 the pre-override module read out of git agrees with the live resolver", async (t) => {
+test("C2 the pre-override module agrees except the march budget and realized-history jitter", async (t) => {
   let source;
   try {
     source = execFileSync(
@@ -533,16 +535,19 @@ test("C2 the pre-override module read out of git agrees with the live resolver",
         live.resolveCloudPreset(inputs),
         pre.resolveCloudPreset(inputs),
       );
+      const preset = live.resolveCloudPreset(inputs);
+      const historicalFlags = pre.buildCloudQualityBlock(
+        pre.resolveCloudPreset(inputs),
+        FULL_RES_BAKED,
+      ).qualityFlags;
+      const expectedFlags =
+        preset.tier < 3
+          ? historicalFlags & ~live.CLOUD_QF_JITTER
+          : historicalFlags;
       assert.equal(
-        live.buildCloudQualityBlock(
-          live.resolveCloudPreset(inputs),
-          FULL_RES_BAKED,
-        ).qualityFlags,
-        pre.buildCloudQualityBlock(
-          pre.resolveCloudPreset(inputs),
-          FULL_RES_BAKED,
-        ).qualityFlags,
-        "flag word",
+        live.buildCloudQualityBlock(preset, FULL_RES_BAKED).qualityFlags,
+        expectedFlags,
+        "flag word except the lower-tier realized-history jitter policy",
       );
     }
   } finally {

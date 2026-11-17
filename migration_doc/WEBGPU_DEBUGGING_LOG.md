@@ -24107,3 +24107,71 @@ globe hidden the gate still reads its tiles while `Scene.getHeight` skips it.
 `packages/engine/Source/Scene/findGlobeHeightTile.js` (new), `packages/engine/Source/Scene/GlobeWater.js` (JSDoc),
 `Tools/visual-regression/water-dive-gate-culled-tile.spec.mjs`, `Tools/visual-regression/water-dive-gate-and-epoch.spec.mjs`,
 `Tools/visual-regression/globe-water-facade.spec.mjs`, `Tools/visual-regression/water-globe-camera-tail-ub.spec.mjs`.
+
+## Bug irilde.1 — asynchronous noise readiness serialized the first cloud march request (2026-11-05)
+
+**Root cause.** The local async-noise candidate returned while noise pipelines were pending, so its required cloud march pipeline was requested only after the bake became resident. Ordinary-pacing traces measured a +1.84 s request start, then a further +2.34 s async request in the first sample. This is a regression relative to main's overlapping request schedule, not evidence that main had the same dependency.
+
+**Fix.** Prepare the neutral initial material's exact recipe while noise is pending, through the shared tier resolver. The ordinary packed-uniform path remains the sole selection authority. No shader, quality preset or resource residency fact changes. Extract request ownership and recipe resolution from the oversized renderer into WebGPUCloudMarchPipelines.ts and WebGPUCloudMarchRecipe.ts. The selected-recipe rule of `cloud-emit-family-1` lives in the recipe module: `cloudMarchDefines` gives `primaryReuseDefinesHi`, then `selectedDefinesHi`, priority over the packed material and the feature fields, and `cloudMarchFeatureDefinesExt` does the same for the extended word with `selectedDefinesExt`, so the emitting half march is requested with the selected recipe's two define words; `cloudMarchRecipeDefines` is retired, its rule being `cloudMarchDefines`.
+
+**Verification.** Two first-useful GPU-completion samples per arm at 1080p on GTX 1080 Ti / Edge156: async-noise mean 3.916 s → overlapping mean 3.095 s; main mean 3.097 s. No demonstrated gain over main; under 2 s remains open. Four day/night Value/PW ready-state controls are byte-identical to preserved main captures. Behavior/inertness specs exercise the real renderer; source, raw outcomes and review are in _lane-out/cloud-startup-profile-20261105. WebGL has no async WebGPU pipeline API and is unaffected.
+
+**Files.** WebGPUProceduralCloudRenderer.ts; new WebGPUCloudMarchPipelines.ts and WebGPUCloudMarchRecipe.ts; cloud-march-startup-overlap.spec.mjs/support; existing feature/domain/current-mask harnesses retargeted to the extracted source.
+
+## Bug irilde.2 — regional cloud reader identity and View lifecycle (2026-11-05)
+
+**Root cause.** Camera-keyed readers alias distinct Views and retain leases after View removal. A staged liveness helper also admitted a View destroyed or context-swapped during a successful effective-context getter, recreating a reader after release. The initial staged OFF-cancel caller could strand its accepted frame lease when a foreign cancel callback threw. These are experimental integration findings, not claims about landed main.
+
+**Fix.** Capture the actual View in the immutable frame plan, use a generic ready-only per-View release on context swap/destruction, and revalidate lifecycle/override identity after context lookup. Keep physical-source identity independent of any one View; bind query/field holds to exact native encoder disposition and retirement ACK. Place OFF-cancel under the existing frame error settlement. Isolate optional coordination in WebGPUCloudSpatialProxyRootBridge; preserve detailed fallback and default-OFF controls.
+
+**Verification.** Separate Source reviews approve the frozen Bridge, R2 caller and View R1 helper. Actual-owner Node tests preserve another same-camera reader, reject stale recreation, retain query holds through disposition/ACK and detect postcheck bypasses; all 147 prior R2 assertions remain. Installed build/full-suite and Native View lifecycle/contribution acceptance are pending. No visual or performance gain is inferred. Shared View release is backend-agnostic; regional compute remains WebGPU-specific.
+
+**Files.** View.js; ViewFeatureResources.js; GraphicsContext.ts; WebGPUFeatureRenderers.ts; WebGPUSceneRendererEnvironmentalEffects.ts; WebGPUProceduralCloudRenderer.ts; WebGPUCloudSpatialProxyRootBridge.ts; matching ambient interface and portable cloud lifecycle/bridge/caller specs.
+
+## Bug cloud-b3-warmup-normals - the globe warm-up stopped pre-compiling the 32-byte normals layout for a terrain provider that reports no vertex normals (review of the cloud integration batch; 2026-11-14)
+
+*Status: fixed in source and pinned in Node. No browser run here; the first-frame readiness cell is owed.*
+
+**Root cause.** `warmDefaultGlobePipelines` skipped every normals variant when the scene's `terrainProvider.hasVertexNormals` was false (the default `EllipsoidTerrainProvider` included), but `TerrainFillMesh` builds the normals encoding for the fill tiles of every provider from level 4 down, so a zoomed-in first view or a fly-in compiled that pipeline on demand and held `renderReady` false.
+
+**Fix.** The skip, its `terrainVertexNormals` option and the scene hint are removed; every provider is offered both the 28-byte and the 32-byte layouts, as before the batch.
+
+**Proof.** `Tools/visual-regression/globe-demand-prewarm.spec.mjs` (home `test-cloud-c13`): two offers and two device pipelines (strides 28 and 32) for a provider without normals, one with them, an absent one and the real `EllipsoidTerrainProvider`; the first 32-byte demand finds the warmed pipeline. A mutant that re-inserts the hinted skip and one that skips the normals layout for every provider go red.
+
+**Files modified.** `Renderer/WebGPU/WebGPUGlobeSurfaceWarmup.ts`, `WebGPUGlobeSurfacePipelines.ts`, `WebGPUGlobeSurfaceRenderer.ts`, `Scene/GlobeSurfacePipelineWarmup.ts`, the spec.
+
+## Bug cloud-b3-weather-slice-cost - with default dials a weather slice change packed typed material and compared the whole plane per element on the main thread (review of the cloud integration batch; 2026-11-14)
+
+*Status: fixed in source and pinned in Node. The slice-change Edge cell is owed (no kit reader exists for it).*
+
+**Root cause.** The packer ran the typed-material pass for every field that carries a cloud type, and `WeatherProvider` searched its slices for equal content with `Uint8Array.every` over the whole plane, keeping the old content version on a match. The review measured 61-86 ms per slice change against 13.5-27 ms at the base, and no upload or temporal reset on an equal slice.
+
+**Fix.** `WeatherPackOptions.typedMaterials` gates the material pass and the physical arrays sent to the worker; `WeatherProvider.typedMaterials` gates the content reuse and is set only by `experimental.cloudWeatherMaterials` through `CloudWeatherState.js`. The reuse compare is a 32-bit word loop.
+
+**Proof.** `Tools/visual-regression/cloud-weather-pack-typed-gate.spec.mjs` (home `test-cloud-c13`): with no request the pack equals digests recorded from the landing base's packer, the worker request has the base's shape, and three equal slices take three content versions and three byte arrays; nine mutants go red, each on its own assertion.
+
+**Files modified.** `Scene/Weather/WeatherTexPacker.ts`, `Scene/Weather/WeatherProvider.ts`, `Scene/CloudWeatherState.js`, the spec, `cloud-weather-material-publication.spec.mjs` and its support, `cloud-weather-layers.spec.mjs`.
+
+## Bug cloud-b3-binding31-budget - a capped pooled-device budget left the cloud material binding 31 null (review of the cloud integration batch; 2026-11-14)
+
+*Status: fixed in source and pinned in Node; the two-context Edge cell is owed.*
+
+**Root cause.** The 160-byte neutral material buffer that binding 31 always holds was reserved through the refusable producer budget; when a budget owner had filled the cap the reservation was refused, the buffer stayed null and the renderer bound null at 31 for the cache's life, although every dial of that context was default.
+
+**Fix.** The neutral set takes a required reservation (`requiredCloudReservation`), tracked for destruction and accounting but never refused or charged against the cap; typed materials stay refusable and fall back to the neutral buffer. `getOrCreateCloudShadowBindGroup` requires the material buffer and always binds 31. Separately (a residual of the same review, not part of this bug), the density-cache focus samples the vertical weather at the ellipsoid-normal latitude the shader reads (`cloud-weather-vertical-focus.spec.mjs`).
+
+**Proof.** `cloud-typed-weather-neutral-budget.spec.mjs`, `cloud-work-budget-integration.spec.mjs`, `webgpu-cloud-shadow-bind-group-cache.spec.mjs`, `cloud-weather-vertical-focus.spec.mjs`, each with inertness mutants.
+
+**Files modified.** `Renderer/WebGPU/WebGPUCloudTypedWeather.ts`, `WebGPUCloudWeatherMaterial.ts`, `WebGPUCloudWorkBudgets.ts`, `WebGPUCloudShadowBindGroupCache.ts`, `WebGPUCloudDensityCache.ts`, the specs.
+
+## Bug cloud-b3-formed-route-inputs - the formed spatial-proxy route kept its input copies charged after a refusal (review of the cloud integration batch; 2026-11-14)
+
+*Status: fixed in source and pinned in Node. Default-off library (part c).*
+
+**Root cause.** `CloudSpatialProxyRootAdapter.prepareCurrent` acquired the proxy input copies (and enabled the device work budget) before the formed refusals, and `deactivateCurrent` returned early when no frame had been selected and no reader remained, skipping `inputs.deactivate()`. A formed request the plan could not serve drew nothing while its inputs stayed charged. Separately, the renderer's static import of the density moments evaluated the formed owner and its chain in every WebGPU session.
+
+**Fix.** One predicate, `cloudFormedNodeRequestSupported`, decides the request refusals; the adapter refuses before acquisition, and the no-reader deactivate releases the inputs and the formed owner. The adapter injects the formed owner class into the density moments, so the renderer's import closure holds no formed module (180 modules before, 171 after).
+
+**Proof.** `cloud-formed-current/root-tests/root.spec.mjs` (four new cases) and `root-tests/off-cost.spec.mjs` (three), each red on the pre-repair sources and under its mutant.
+
+**Files modified.** `Renderer/WebGPU/WebGPUCloudSpatialProxyRootAdapter.ts`, `WebGPUCloudFormedNodePlan.ts`, `WebGPUCloudDensityMoments.ts`, the root-tests specs and support.

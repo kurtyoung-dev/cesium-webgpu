@@ -46,10 +46,16 @@ fn marchPopulationClouds(
     var silverSource = vec3<f32>(0.0);
     var ambientSource = vec3<f32>(0.0);
     var sigma = 0.0;
+//>>ifdef CLOUD_WEATHER_MATERIAL
+    var populationSolar: array<vec3<f32>, 3>;
+    var populationPhase: array<f32, 3>;
+//>>else
+//>>endif
     let sampleAltitude = mix(bounds.x, bounds.y, ellipsoidShellHeightFractionRTE(relative, centerHigh, centerLow,
       vec3<f32>(1.0) / cloudShellAxes(bounds.x), vec3<f32>(1.0) / cloudShellAxes(bounds.y)));
     for (var population = 0; population < 3; population++) {
       let macroSample = cloudPopulationMacro(relative, population, footprint);
+      if (macroSample.densityFactor == 0.0) { continue; }
       let density = cloudDensityFromMacro(macroSample, macroSample.profileHeight);
       if (density <= 0.001) { continue; }
       if (sigma <= 0.0) { ambientColors = cloudPopulationAmbientColors(worldPos, sunDir); }
@@ -61,6 +67,11 @@ fn marchPopulationClouds(
         vec3<f32>(max(cloud.ambientFloor, 0.0)));
       let silver = cloud.silverLiningIntensity * pow(clamp(1.0 - density * 3.0, 0.0, 1.0), 2.0);
       solarSource += albedo * tint * extinction;
+//>>ifdef CLOUD_WEATHER_MATERIAL
+      populationSolar[population] = albedo * tint * extinction;
+      populationPhase[population] = macroSample.material.fibrePhase.w;
+//>>else
+//>>endif
       silverSource += albedo * tint * (extinction * silver);
       ambientSource += ambient * tint * extinction;
       sigma += extinction;
@@ -70,8 +81,17 @@ fn marchPopulationClouds(
     let sunlight = cloudLocalSunlight(worldPos, sunDir);
     var lightDepth = 0.0;
     if (dot(sunlight, sunlight) > 0.0) { lightDepth = cloudPopulationLightDepth(relative, sunDir); }
+//>>ifdef CLOUD_WEATHER_MATERIAL
+    var scatteredSolar = vec3<f32>(0.0);
+    for (var population = 0; population < 3; population++) {
+      scatteredSolar += populationSolar[population] * multiScatterLight(lightDepth, cosTheta,
+        cloud.powderStrength, i32((u32(cloud.qualityFlags) >> QF_OCTAVES_SHIFT) & 7u), populationPhase[population]);
+    }
+//>>else
     let scatter = multiScatterLight(lightDepth, cosTheta, cloud.powderStrength, i32((u32(cloud.qualityFlags) >> QF_OCTAVES_SHIFT) & 7u));
-    let medium = vec4<f32>((solarSource * scatter + silverSource) * sunlight * cloud.sunIntensity +
+    let scatteredSolar = solarSource * scatter;
+//>>endif
+    let medium = vec4<f32>((scatteredSolar + silverSource) * sunlight * cloud.sunIntensity +
       ambientSource * cloudLocalDaylight(worldPos, sunDir), sigma);
     let integrated = cloudIntegratePopulationMedium(medium, b - a, transmission);
     color += integrated.rgb;

@@ -176,6 +176,7 @@ function makeContext({ device, generation = 1, mipmapGenerator } = {}) {
   // post-submit notifications, so the state is entered through the real
   // accessor rather than by poking the backing field.
   ctx._afterFrameSubmitCallbacks = [];
+  ctx._afterCommandEncoderSubmitCallbacks = new Map();
   ctx._currentCommandEncoder = null;
   ctx._currentRenderPassEncoder = null;
   ctx._activePassTarget = null;

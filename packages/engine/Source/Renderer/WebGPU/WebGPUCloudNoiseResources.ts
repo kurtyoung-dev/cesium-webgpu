@@ -18,16 +18,14 @@
  * in the quality flags). Otherwise the live `fbmNoise` and `worleyF1` march
  * produces every pixel and these textures are resident but unread.
  *
- * Modeled on `WebGPUVolumetricFogResources.ts`: a 3D `texture_storage_3d` write
- * target filled by a compute bake. `device.createComputePipeline` is called
- * directly because the bake is a per-context singleton, so routing it through
- * the central pipeline cache would buy nothing.
+ * Pipeline preparation completes before this allocator runs. The synchronous
+ * bake only records commands with those pipelines and submits them before the
+ * cloud draw that samples the resulting textures.
  *
  * @module WebGPUCloudNoiseResources
  */
 
-import CloudNoiseBakeSource from "../../Shaders/WebGPU/Compute/CloudNoiseBake.js";
-import CloudNoiseMipmapSource from "../../Shaders/WebGPU/Compute/CloudNoiseMipmap.js";
+import type { CloudNoisePipelines } from "./WebGPUCloudNoisePipelines.js";
 
 export interface CloudNoiseResources {
   shapeTexture: GPUTexture;
@@ -110,9 +108,8 @@ function encodeCloudNoiseMipChain(
 /**
  * Allocate the two 3D textures, bake level 0 once, then build their complete mip
  * chains in the same command encoder. `shapeRes`/`detailRes` are the cube edge
- * lengths (full = 128 / 32; low band = 64 / 16). Returns null if the device can't
- * be used (caller falls back to the 1×1×1 white view + keeps the live-noise
- * march).
+ * lengths (full = 128 / 32; low band = 64 / 16). The prepared pipelines must
+ * belong to this device and include the requested shape variant.
  *
  * When `perlinWorley` is true, a second shape texture is allocated and baked
  * through the `bakeShapePW` entry point, which applies the Perlin-Worley remap.
@@ -126,7 +123,21 @@ export function buildCloudNoiseResources(
   shapeRes: number = 128,
   detailRes: number = 32,
   perlinWorley: boolean = false,
+  pipelines: CloudNoisePipelines,
 ): CloudNoiseResources | null {
+  if (pipelines.device !== device) {
+    throw new Error("Cloud noise pipelines belong to a different device.");
+  }
+  if (perlinWorley && !pipelines.shapePWPipeline) {
+    throw new Error("Cloud noise Perlin-Worley pipeline is not prepared.");
+  }
+  const {
+    bakeBindGroupLayout: bakeBGL,
+    mipBindGroupLayout: mipBGL,
+    shapePipeline,
+    detailPipeline,
+    mipPipeline,
+  } = pipelines;
   const usage =
     GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING;
   const shapeMipLevelCount = cloudNoiseMipLevelCount(shapeRes);
@@ -178,40 +189,6 @@ export function buildCloudNoiseResources(
     mipLevelCount: detailMipLevelCount,
   });
 
-  const module = device.createShaderModule({
-    label: "CloudNoiseBake",
-    code: CloudNoiseBakeSource,
-  });
-
-  // One BGL with both write targets; each pipeline uses one (the other is an
-  // unused-by-entry-point layout entry, which is valid under an explicit layout).
-  const bakeBGL = device.createBindGroupLayout({
-    label: "CloudNoise_BakeBGL",
-    entries: [
-      {
-        binding: 0,
-        visibility: GPUShaderStage.COMPUTE,
-        storageTexture: {
-          access: "write-only",
-          format: "rgba8unorm",
-          viewDimension: "3d",
-        },
-      },
-      {
-        binding: 1,
-        visibility: GPUShaderStage.COMPUTE,
-        storageTexture: {
-          access: "write-only",
-          format: "rgba8unorm",
-          viewDimension: "3d",
-        },
-      },
-    ],
-  });
-  const bakeLayout = device.createPipelineLayout({
-    label: "CloudNoise_BakeLayout",
-    bindGroupLayouts: [bakeBGL],
-  });
   const bakeBindGroup = device.createBindGroup({
     label: "CloudNoise_BakeBindGroup",
     layout: bakeBGL,
@@ -221,66 +198,13 @@ export function buildCloudNoiseResources(
     ],
   });
 
-  const shapePipeline = device.createComputePipeline({
-    label: "CloudNoise_BakeShapePipeline",
-    layout: bakeLayout,
-    compute: { module, entryPoint: "bakeShape" },
-  });
-  const detailPipeline = device.createComputePipeline({
-    label: "CloudNoise_BakeDetailPipeline",
-    layout: bakeLayout,
-    compute: { module, entryPoint: "bakeDetail" },
-  });
-
-  // One format-specialized pipeline downsamples every shape, detail and
-  // optional Perlin-Worley level. It uses `textureLoad`, so no transient
-  // sampler or per-mip parameter buffer is needed.
-  const mipModule = device.createShaderModule({
-    label: "CloudNoiseMipmap",
-    code: CloudNoiseMipmapSource,
-  });
-  const mipBGL = device.createBindGroupLayout({
-    label: "CloudNoise_MipmapBGL",
-    entries: [
-      {
-        binding: 0,
-        visibility: GPUShaderStage.COMPUTE,
-        texture: {
-          sampleType: "float",
-          viewDimension: "3d",
-        },
-      },
-      {
-        binding: 1,
-        visibility: GPUShaderStage.COMPUTE,
-        storageTexture: {
-          access: "write-only",
-          format: "rgba8unorm",
-          viewDimension: "3d",
-        },
-      },
-    ],
-  });
-  const mipLayout = device.createPipelineLayout({
-    label: "CloudNoise_MipmapLayout",
-    bindGroupLayouts: [mipBGL],
-  });
-  const mipPipeline = device.createComputePipeline({
-    label: "CloudNoise_MipmapPipeline",
-    layout: mipLayout,
-    compute: {
-      module: mipModule,
-      entryPoint: "downsampleCloudNoiseMip",
-    },
-  });
-
   // Allocate and bake the Perlin-Worley shape variant into its own texture,
   // only when requested. It reuses the same bind-group layout: binding 0 is its
   // own storage view, and binding 1 keeps the detail target that the entry
   // point ignores. The value bake above is untouched either way.
   let shapePWTexture: GPUTexture | null = null;
   let shapePWSampleView: GPUTextureView | null = null;
-  let shapePWPipeline: GPUComputePipeline | null = null;
+  const shapePWPipeline = perlinWorley ? pipelines.shapePWPipeline : null;
   let shapePWBindGroup: GPUBindGroup | null = null;
   if (perlinWorley) {
     shapePWTexture = device.createTexture({
@@ -310,11 +234,6 @@ export function buildCloudNoiseResources(
         { binding: 0, resource: shapePWStorageView },
         { binding: 1, resource: detailStorageView }, // ignored by bakeShapePW
       ],
-    });
-    shapePWPipeline = device.createComputePipeline({
-      label: "CloudNoise_BakeShapePWPipeline",
-      layout: bakeLayout,
-      compute: { module, entryPoint: "bakeShapePW" },
     });
   }
 

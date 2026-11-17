@@ -50,6 +50,7 @@ import type { WebGPURenderFrameConfig } from "./WebGPUSceneRenderer.js";
 
 export interface ResolvedCloudFramePlan {
   readonly frameNumber: number;
+  readonly view: object | null;
   readonly request: VolumetricCloudRequest | null;
   readonly config: CloudVolumetricsConfig | undefined;
   readonly active: boolean;
@@ -133,6 +134,7 @@ export function resolveCloudFramePlan(
 ): ResolvedCloudFramePlan {
   const { scene, context } = config;
   const frameState = scene._frameState;
+  const view = scene._view ?? null;
   const request = context.consumeVolumetricCloudRequest();
   let chosenRequest: VolumetricCloudRequest | null = null;
   let cloudConfig: CloudVolumetricsConfig | undefined;
@@ -177,6 +179,7 @@ export function resolveCloudFramePlan(
   }
   return Object.freeze({
     frameNumber: frameState.frameNumber,
+    view,
     request: chosenRequest,
     config: cloudConfig,
     active,

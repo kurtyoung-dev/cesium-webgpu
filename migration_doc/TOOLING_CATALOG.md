@@ -222,13 +222,13 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 
 | Metric | Value |
 |---|---|
-| Files in census | 2189 |
-| ACTIVE | 1919 |
+| Files in census | 2280 |
+| ACTIVE | 1979 |
 | ARCHIVED-CANDIDATE | 39 |
 | INVESTIGATION | 162 |
-| NO @purpose HEADER | 65 |
-| NO @status HEADER | 4 |
-| Classes | probe 683, spec 675, other 451, lib 313, fixture 26, gate-lib 21, bake-tool 13, runner 7 |
+| NO @purpose HEADER | 93 |
+| NO @status HEADER | 7 |
+| Classes | spec 730, probe 683, other 486, lib 313, fixture 27, gate-lib 21, bake-tool 13, runner 7 |
 
 ### Tools/ (74)
 
@@ -497,7 +497,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 |---|---|---|---|---|---|
 | pack-compat.mjs | other | NO @purpose HEADER | 2026-09-11 | 4 | — |
 
-### Tools/visual-regression/ (1302)
+### Tools/visual-regression/ (1361)
 
 | File | Class | Status | Touched | Refs | Purpose |
 |---|---|---|---|---|---|
@@ -585,6 +585,14 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | cloud-aerial-path-length.spec.mjs | spec | ACTIVE | 2026-11-06 | 9 | C13-N20: executes cloudAirColumnMeters/cloudAerialFraction straight out of ProceduralClouds.wgsl; pins the legacy calibration point, the orbital non-saturation that bar O3 is about, monotonicity, the near-horizontal guard, the reach-the-image assertion on the composited output, and six mutants. |
 | cloud-air-light-anchor.spec.mjs | spec | ACTIVE | 2026-10-31 | 5 | Executes the shipped physical cloud air light against an independent single-scatter integral: the orbital disc without a seam, the night limb without air light, the flight cell's sky colour, and a representative point the march's sample phase cannot move. |
 | cloud-api-enum-reachability.spec.mjs | spec | NO @purpose HEADER | 2026-09-17 | 6 | — |
+| cloud-b3-guard-geographic-registration.spec.mjs | spec | ACTIVE | — | 1 | Executes the shipped material-flow noise-offset entry and shows it maps a world position through the ellipsoid-normal registration (not the geocentric direction), with an inertness mutant that drops the mapping. |
+| cloud-b3-guard-memory.spec.mjs | spec | ACTIVE | — | 1 | Pins what the cloud GPU memory accounting counts and retains, through the real WebGPUCloudMemoryUsage and WebGPUCloudInputMemory modules run from Node, with in-file inertness mutants for every predicate the work-budget spec leaves unobserved. |
+| cloud-b3-guard-previews.spec.mjs | spec | ACTIVE | — | 1 | Executes the real public cloud configuration and the real initial march recipe to show the startup, single-deck and realized previews are off for a default-configured viewer and on only when cloudProgressiveStartup is set, with an inertness mutant that flips the shipped default. |
+| cloud-b3-guard-tier-jitter.spec.mjs | spec | ACTIVE | — | 1 | Executes the real cloud renderer's quality-block derivation for a half-resolution tier and the cinematic tier in 3D and in a morphing scene, and shows the per-pixel jitter bit follows the realized half-resolution plus temporal history, with an inertness mutant that lets a morphing frame keep temporal accumulation. |
+| cloud-command-support-test-support.mjs | other | ACTIVE | — | 1 | Loads installed cloud command subjects and executes real context methods for component tests. |
+| cloud-command-support.spec.mjs | spec | ACTIVE | — | 1 | Exercises installed cloud command modules, observability and actual context segment methods. |
+| cloud-context-feature-cleanup.spec.mjs | spec | NO @purpose HEADER | — | 1 | — |
+| cloud-context-feature-cleanup.support.mjs | other | NO @purpose HEADER | — | 4 | — |
 | cloud-coverage-response.spec.mjs | spec | ACTIVE | 2026-11-14 | 10 | Pins the CLOUD-LOW-COVERAGE-CUTOFF fix: baked base-field support, monotone coverage response on the CPU twin, exact high-anchor preservation. |
 | cloud-curved-air-transport.spec.mjs | spec | ACTIVE | 2026-11-06 | 3 | Executes finite cloud air columns and observer sky-view domain admission. |
 | cloud-deep-shadow-cache.spec.mjs | spec | NO @purpose HEADER | 2026-11-02 | 1 | — |
@@ -596,26 +604,38 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | cloud-experimental-dial.spec.mjs | spec | ACTIVE | 2026-11-16 | 1 | Pins the rig `experimental` block end to end without a browser: the real harness configure against a real CloudVolumetrics, both real page-side stagers against a fake Cesium module, the validation and replay-key identity over every registered rig, and inertness mutants for the payload routing, the read-back check and the unknown-key check. |
 | cloud-finite-air-light.spec.mjs | spec | ACTIVE | 2026-11-06 | 5 | Verifies finite spectral cloud air transport and its append-only atmosphere inputs. |
 | cloud-genus-morphology.spec.mjs | spec | ACTIVE | 2026-11-06 | 11 | C13-16 cirrus row: add-only uniform layout, exact CUMULUS byte-neutrality, structural fibre anisotropy/shear metrics, mutation-rejected predicates. |
+| cloud-geographic-registration.spec.mjs | spec | ACTIVE | — | 2 | Executes geographic weather registration against an analytic ellipsoid oracle. |
 | cloud-harvest-routing.spec.mjs | spec | ACTIVE | 2026-10-09 | 2 | Drives the six harvested cloud probes (phase, ambient, tod, aerial, special, features) through runProbe on a stub browser whose canvas reads and element screenshots are hand-painted PNGs, so each descriptor is known to stage its rigs, take its origin from the runtime, measure the canvas in Node with the kit metrics and bind every clause to the exit code before an Edge slot is spent on it; the demo probes' own page functions run against a stub window, so their dials are seen to reach the cloud collection. |
 | cloud-ibl-revision.spec.mjs | spec | ACTIVE | 2026-09-16 | 6 | Source-anchored guard that WebGPUDynamicEnvironmentMapManager and the procedural cloud renderer keep the IBL revision handshake wired (CRLF-safe). |
 | cloud-image-analysis.spec.mjs | spec | ACTIVE | 2026-08-16 | 2 | node:test guard for lib/cloud-image-analysis.mjs: analyze/compare/periodicity-factorial classification on deterministic synthetic noise images. |
 | cloud-lighting-budget.spec.mjs | spec | NO @purpose HEADER | 2026-11-02 | 1 | — |
+| cloud-main-layout.spec.mjs | spec | ACTIVE | — | 1 | Pins detailed cloud layout extraction against the original initializer descriptor. |
 | cloud-march-budget-refusal.spec.mjs | spec | ACTIVE | 2026-11-06 | 1 | Executes the real cloud resolver and the real cloud frame preparation under a recording fake device to prove that a frame past the budget's floor resolves to zero primary steps and is refused as "march-budget-exceeded" before it uploads, allocates history or encodes a pass; that the refusal does not stick; that every frame whose floor fits resolves, counts and encodes exactly as the renderer did before the refusal existed; and that each of the two gates made unreachable turns the matching assertion red. |
 | cloud-march-budget.spec.mjs | spec | ACTIVE | 2026-10-29 | 6 | Executes the pure cloud resolver from Node to prove that every input path (the tier dial, raw cloudQuality and the debug realization override) resolves to a march whose cost, counted over the shader's real interval sentinel, never exceeds the budget; that an ask inside the budget resolves byte-identical to the resolver as it stood before the budget; that an ask outside it keeps every field but the step counts, loses primary steps before light steps, and reports the ask; that the measured completions and hangs fall on the stated sides; and that each gate made unreachable turns the matching assertion red. |
 | cloud-march-emission.spec.mjs | spec | ACTIVE | 2026-11-14 | 10 | C13-10: march-emitted reconstruction depth behind one compile-time bit, four sibling pipelines compile verbatim, CPU-twin cross-validation, mutants. |
-| cloud-march-features.spec.mjs | spec | ACTIVE | 2026-11-14 | 5 | Pins that the cloud march pipeline request built from a CloudMarchFeatures object is observably identical to the positional-argument request it replaced: same pipeline-cache key, definesHi for the module cache and the pipeline descriptor, fragment entry point and colour-target formats, and the same variant sequence from selectCloudMarchPipeline, over a sweep of emit, preview, moments, primary reuse, cache state and format; the base answers are captured from the base revision, never typed. |
+| cloud-march-features.spec.mjs | spec | ACTIVE | 2026-11-14 | 6 | Pins that the cloud march pipeline request built from a CloudMarchFeatures object is observably identical to the positional-argument request it replaced: same pipeline-cache key, definesHi for the module cache and the pipeline descriptor, fragment entry point and colour-target formats, and the same variant sequence from selectCloudMarchPipeline, over a sweep of emit, preview, moments, primary reuse, cache state and format; the base answers are captured from the base revision, never typed. |
 | cloud-march-kernels.spec.mjs | spec | ACTIVE | 2026-11-02 | 1 | Every module-scope WGSL function is defined exactly once in the composed, preprocessed text each cloud pipeline hands to the compiler (the march template under every flag conjunction the enumeration reaches, the compute producers that join the march, the other cloud templates, the standalone cloud modules), so a kernel shared between modules cannot be pasted into two of them; also pins that no cloud reflection field or proxy arrives. |
+| cloud-march-pipeline-failure-log.spec.mjs | spec | ACTIVE | — | 2 | Pins that a rejected cloud march pipeline request is logged through the owning context (the line carries the context id) with the rejection's reason and message. |
+| cloud-march-startup-overlap.spec.mjs | spec | ACTIVE | — | 2 | Pins overlapping cloud march preparation to the requested real first-frame recipe while noise remains pending. |
+| cloud-march-startup-test-support.mjs | other | ACTIVE | — | 6 | Executes the production cloud renderer over the existing current-mask GPU recorder with independently deferred noise and march requests. |
 | cloud-march-transfer.spec.mjs | spec | ACTIVE | 2026-08-21 | 8 | Permanent home of the R3 march-transfer model: predicts the integrated image against 2026-08-06 tour ground truth; mutation group rebuilt non-vacuous. |
 | cloud-morphology-composition.spec.mjs | spec | ACTIVE | 2026-11-14 | 4 | C13-16 U2 candidate contract: genus-conditioned variance budget + fibre carve before erosion; WGSL wiring invariants and carve-after-erosion mutants. |
-| cloud-noise-mipmaps.spec.mjs | spec | ACTIVE | 2026-08-16 | 3 | Pins WebGPUCloudNoiseResources + CloudNoiseMipmap.wgsl mip-chain agreement, with a loud guard on the halve-to-1 loop's integer precondition. |
+| cloud-noise-async-test-support.mjs | other | ACTIVE | — | 3 | Runs cloud-noise production modules over a deferred fake GPU and derives a bake trace from the unchanged dispatch base. |
+| cloud-noise-async.spec.mjs | spec | ACTIVE | — | 1 | Exercises async cloud-noise preparation with deferred GPU promises and compares ready bake output to the unchanged dispatch base. |
+| cloud-noise-mipmaps.spec.mjs | spec | ACTIVE | 2026-08-16 | 4 | Pins WebGPUCloudNoiseResources + CloudNoiseMipmap.wgsl mip-chain agreement, with a loud guard on the halve-to-1 loop's integer precondition. |
 | cloud-observability-counters.spec.mjs | spec | ACTIVE | 2026-11-06 | 6 | C13-02 Gate-A: cloud GPU total is a union not a sum, Sky Fill excluded, per-frame counters reset, pass counts tied to encode sites. |
 | cloud-orbital-ladder-contract.spec.mjs | spec | ACTIVE | 2026-09-26 | 10 | Unit-checks the orbital ladder's four statistics against geometry the plan states independently, then drives the REAL descriptor through runProbe with a stubbed browser so the instrument is known to reach a verdict before an Edge slot is spent on it. |
 | cloud-photometry-rule.spec.mjs | spec | ACTIVE | 2026-10-30 | 7 | Asserts the photometric path measures linear PRE-Reinhard radiance with the sun disc masked, that measuring after the tonemapper gives a different answer, and that the harness capture path supplies the live exposure rather than a default. |
+| cloud-population-zero-factor-source.mjs | other | ACTIVE | — | 2 | Derives the comparison shader by narrowly reversing the population zero-factor optimization. |
+| cloud-population-zero-factor-support.mjs | other | ACTIVE | — | 1 | Supplies actual shader functions and finite resource inputs to population zero-factor behavior tests. |
+| cloud-population-zero-factor.spec.mjs | spec | ACTIVE | — | 1 | Executes population zero-factor guards and shell height ordering from actual current shader sources. |
 | cloud-primary-density.spec.mjs | spec | NO @purpose HEADER | 2026-11-02 | 2 | — |
 | cloud-primary-ray.spec.mjs | spec | ACTIVE | 2026-10-29 | 5 | Validates that primary procedural-cloud rays preserve framebuffer UV row order through inverse projection. |
 | cloud-primary-shell.spec.mjs | spec | ACTIVE | 2026-10-30 | 7 | Validates CloudVolumetrics WGS84 shell ray-root math at orbital heights with f32-conditioning-aware tolerances (nadir / near-horizon / grazing). |
 | cloud-probe-harness-readiness.spec.mjs | spec | ACTIVE | 2026-10-31 | 3 | Pins awaitProceduralReady's two waits (render pipeline cache drained first, then moving frames counted against a budget derived from the measured frame period) with a fake scene and a fake clock, plus the distinct pipeline-timeout refusal and the receipt figures. |
 | cloud-probe-harness.spec.mjs | spec | ACTIVE | 2026-10-31 | 12 | Guards lib/cloud-probe-harness.mjs + cloud-perf-evidence pass resolution: config round-trip through the collection contract across six cloud probes. |
+| cloud-progressive-startup-test-support.mjs | other | ACTIVE | — | 1 | Loads the production cloud renderer for progressive-startup tests and can restore the previous forecast skip in memory. |
+| cloud-progressive-startup.spec.mjs | spec | ACTIVE | — | 1 | Executes progressive cloud startup through the production renderer, from deferred noise and preview through the requested final-quality pipeline. |
 | cloud-radiance-transport.spec.mjs | spec | NO @purpose HEADER | 2026-11-06 | 2 | — |
 | cloud-ray-jitter.spec.mjs | spec | ACTIVE | 2026-10-30 | 6 | Pins the cloud ray-jitter contract across ProceduralClouds.wgsl, CloudDensityDomain.wgsl, the renderer and tier presets via source reads. |
 | cloud-realization-override.spec.mjs | spec | ACTIVE | 2026-10-29 | 5 | Executes the pure cloud resolver and the renderer's realization publisher from Node to prove the debug realization override moves exactly the axis it names on the tier path (steps, or one qualityFlags bit) while the escape hatch cannot, that the resolver is byte-identical to its reference with no override, that the ask and the realised value differ exactly when a clamp, a restricted bit or an absent resource moved the ask, that a release strip leaves no working override, and that each of those properties goes red when the override is made unreachable. |
@@ -623,28 +643,65 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | cloud-reconstruction-consume-probe.spec.mjs | spec | ACTIVE | 2026-08-16 | 4 | Pins the C13-10 Edge consume-probe's own instrument properties: real interleave schedule, null-not-zero pass timing, the 3-vs-2 producer-target move. |
 | cloud-reconstruction-timeline.spec.mjs | spec | ACTIVE | 2026-11-14 | 3 | Pins lib/cloud-reconstruction-timeline.mjs: the page step turns reconstruction on from the first frame of a cold page (retrying, never throwing), records one row per frame from scene.postRender, reads which family the half-resolution emit pipeline was built for from the cache's pipeline map (label as a cross-check), derives "coherent on N of M emitted frames" and the keys requested against the frame's selected family, and reports what it cannot read; the stage runs it in place of the readiness step before the pending-pipeline wait; each rule has an inertness mutant that turns its case red. |
 | cloud-refresh-skip.spec.mjs | spec | ACTIVE | 2026-08-16 | 6 | Pins the repair of the requestRenderMode frozen-frame defect that made both cloud-reconstruction probes count render calls as frames; mutant-checked. |
+| cloud-resource-destroy-ack.spec.mjs | spec | ACTIVE | — | 1 | Verifies cloud destruction acknowledgements on the context's existing deferred queue. |
+| cloud-resource-destroy-ack.support.mjs | other | ACTIVE | — | 1 | Bundles real context destruction methods with shader imports stubbed. |
 | cloud-rig-stage.spec.mjs | spec | ACTIVE | 2026-11-02 | 2 | Drives lib/cloud-rig-stage.mjs: the Node payload builder over the real rigs the migrated W-series gates stage (and its refusals), the two page-side functions against a stub viewer and a stub Cesium namespace (dials, clock, camera, sun-relative heading, and a canvas read in the task of the final render), the one-arm capture's acceptance, refusals and record, and the demo-leg read at the viewer's own clock. |
+| cloud-root-central.spec.mjs | spec | ACTIVE | — | 1 | Exercises actual renderer optional-family preparation and paired mask/visible selection. |
+| cloud-root-central.support.mjs | other | ACTIVE | — | 2 | Loads actual central cloud hooks with a deterministic optional-family contract fake. |
 | cloud-scenes-contract.spec.mjs | spec | ACTIVE | 2026-09-12 | 11 | Checked contract for the two cloud scenes added to scenes.json: existence, setupFile resolution, threshold-override honesty, expectedMismatch legality, and — the highest-value assertion — that the setup file never sets an unknown CloudVolumetrics property. |
 | cloud-shadow-rte.spec.mjs | spec | ACTIVE | 2026-10-30 | 8 | C13-06 cloud shadow/mask/env-capture/atmosphere RTE contract: f64 frame-owner math, f32 WGS84-vs-spherical oracle, source ownership, naga validation. |
+| cloud-spatial-helpers.spec.mjs | spec | NO @purpose HEADER | — | 1 | — |
 | cloud-spatial-occupancy.spec.mjs | spec | NO @purpose HEADER | 2026-11-02 | 1 | — |
+| cloud-spatial-proxy-base.spec.mjs | spec | ACTIVE | — | 1 | Verifies basic cloud spatial source snapshots, bounded allocation and acknowledgement-owned leases. |
+| cloud-spatial-proxy-consumer-shader-support.mjs | other | NO @purpose HEADER | — | 1 | — |
+| cloud-spatial-proxy-consumer-shader.spec.mjs | spec | NO @purpose HEADER | — | 2 | — |
+| cloud-spatial-proxy-consumer-view-support.mjs | other | NO @purpose HEADER | — | 2 | — |
+| cloud-spatial-proxy-consumer-view.spec.mjs | spec | NO @purpose HEADER | — | 1 | — |
+| cloud-spatial-proxy-consumer-wgsl-eval.mjs | other | NO @purpose HEADER | — | 6 | — |
+| cloud-spatial-proxy-inputs-support.mjs | other | NO @purpose HEADER | — | 1 | — |
+| cloud-spatial-proxy-inputs.spec.mjs | spec | NO @purpose HEADER | — | 1 | — |
+| cloud-spatial-proxy-producer.spec.mjs | spec | ACTIVE | — | 4 | Verifies bounded cloud proxy publication, source cancellation and encoder-owned resource leases. |
+| cloud-spatial-proxy-public-controls-support.mjs | other | NO @purpose HEADER | — | 3 | — |
+| cloud-spatial-proxy-public-controls.spec.mjs | spec | NO @purpose HEADER | — | 1 | — |
+| cloud-spatial-proxy-request-cost.spec.mjs | spec | ACTIVE | — | 1 | Node spec for the spatial proxy's request currency check (WebGPUCloudSpatialProxyRequest.ts captureCloudSpatialProxyRequest / current) and the consumer program's reflection (WebGPUCloudSpatialProxyConsumerProgram.ts), driven as real engine code through the kit's engine-stub bundler: on a frozen publication of the default weather map's size (1440 x 721 x 4 bytes) current() makes no typed-array scan and as many script callbacks as on a 2 x 1 publication (counted, never timed); it reads a bounded set of byte positions (an exhaustive in-place flip over an 8192-byte publication changes the answer at exactly 1024 positions, the first and last among them; a buffer of up to 1024 bytes is compared whole, and one of 1028 bytes at 1024 positions); every change an engine path can make between capture and a later current() still reads false (the class table: a new publication object, a new content version, a replaced buffer, a new previous publication, a reference, a generation, a dial, the wind, the request's own material, a replaced witness and the same witness answering false), and an in-place write at a sampled position of either the live buffer or the request's own copy reads false; the consumer program's reflection is built once per source, formed route and defines, a repeat costing no regular-expression or string-replace work, and a change of any one of the four (the source, the formed route, the high defines, the extra defines) building a new entry. |
+| cloud-spatial-proxy-root-admission.spec.mjs | spec | NO @purpose HEADER | — | 1 | — |
+| cloud-spatial-proxy-root-bridge-support.mjs | other | NO @purpose HEADER | — | 2 | — |
+| cloud-spatial-proxy-root-bridge.spec.mjs | spec | NO @purpose HEADER | — | 2 | — |
+| cloud-spatial-proxy-root-support.mjs | other | NO @purpose HEADER | — | 3 | — |
+| cloud-spatial-proxy-root.spec.mjs | spec | NO @purpose HEADER | — | 1 | — |
 | cloud-spectrum.spec.mjs | spec | ACTIVE | 2026-09-12 | 6 | node:test guard for lib/cloud-spectrum.mjs (C13-N04, O5 Structure): |
+| cloud-temporal-jitter.spec.mjs | spec | ACTIVE | — | 5 | Executes the real cloud quality block and shader phase branch to pin realized-history jitter without changing requested cinematic spatial noise. |
 | cloud-temporal-rte.spec.mjs | spec | ACTIVE | 2026-09-16 | 6 | Pins WebGPUCloudTemporalHistory reset classification (teleport, morph, deck bounds, scene mode...) and commit semantics vs the engine module. |
 | cloud-temporal-source-view.spec.mjs | spec | ACTIVE | 2026-08-28 | 1 | Pins that both cloud temporal bind-group pairs rebuild when the half-res target is replaced at an unchanged size, and that the check is live rather than inert. |
 | cloud-tier-lighting-dials.spec.mjs | spec | ACTIVE | 2026-11-02 | 7 | C13-N11: pins the 172-175 tail slots and the 176-float block, the conditional powder byte-identity at 0.5, the guarded floors' neutrality at 0, each dial's authority and direction, the byte-identity equivalence (identical IFF powder 0.5 and both floors 0) with the per-tier delta reported, the consumer-side parse that makes a neutered powder use observable, and QF_PROFILE_ON deprecated in place. |
-| cloud-tier-single-source.spec.mjs | spec | ACTIVE | 2026-11-02 | 12 | Executes the real preset→uniform seam from Node to prove a tier-table edit reaches the packed float, derives each float's flat index by walking the renderer's packer and cross-checking it against the WGSL struct, and pins every current default byte-identical to the deleted second resolver. |
+| cloud-tier-single-source.spec.mjs | spec | ACTIVE | 2026-11-02 | 12 | Executes the real preset→uniform seam, derives float indices from the packer and WGSL struct, and retains the deleted resolver's oracle except the named aerial-promotion and realized-history jitter changes. |
 | cloud-tour-sequences.spec.mjs | spec | ACTIVE | 2026-09-12 | 11 | C13-01 tour contract: fixture/sequence coverage per the queue row, pinned derived clocks, engine-export constants, probe capture discipline. |
+| cloud-typed-material-integration.spec.mjs | spec | NO @purpose HEADER | — | 1 | — |
+| cloud-typed-weather-neutral-budget.spec.mjs | spec | ACTIVE | — | 3 | The neutral layout buffer behind binding 31 is bound on every cloud frame, so a capped producer budget never leaves it null; typed materials stay refusable. |
+| cloud-typed-weather-rendering.spec.mjs | spec | NO @purpose HEADER | — | 1 | — |
 | cloud-u2-perf-evidence.spec.mjs | spec | ACTIVE | 2026-08-21 | 2 | Guards lib/cloud-u2-perf-evidence.mjs manifest assessment for C13-16 U2 perf evidence (no-regression / unchanged pass expectations, lane shapes). |
 | cloud-uniform-layout.spec.mjs | spec | ACTIVE | 2026-11-06 | 4 | Pins the cloud main uniform block's named slot layout (the R-2026-09-26-12 slot rule, restated for this layout) against the WGSL struct's computed offsets and the renderer's allocation, and executes the tail writers' reserved pads. |
-| cloud-weather-layer-consumers.spec.mjs | spec | NO @purpose HEADER | 2026-11-06 | 2 | — |
-| cloud-weather-layers.spec.mjs | spec | NO @purpose HEADER | 2026-11-06 | 2 | — |
+| cloud-view-resource-lifecycle-caller.spec.mjs | spec | NO @purpose HEADER | — | 1 | — |
+| cloud-view-resource-lifecycle-caller.support.mjs | other | ACTIVE | — | 1 | Loads actual central cloud hooks with a deterministic optional-family contract fake. |
+| cloud-view-resource-lifecycle.spec.mjs | spec | NO @purpose HEADER | — | 1 | — |
+| cloud-view-resource-lifecycle.support.mjs | other | NO @purpose HEADER | — | 2 | — |
+| cloud-weather-layer-consumers.spec.mjs | spec | ACTIVE | 2026-11-06 | 2 | Executes layered-weather consumers, including the production straight-color publication and view-opacity seam. |
+| cloud-weather-layers.spec.mjs | spec | NO @purpose HEADER | 2026-11-06 | 3 | — |
 | cloud-weather-march-features.spec.mjs | spec | ACTIVE | 2026-11-06 | 1 | Pins the path from the cloud cache's weather-family flags to the high-word defines of the march pipeline request: each family's flag alone sets exactly its own define in the features object and in the defines it yields, the request compiles that define when the noise is baked, and the weather transition define is dropped from the request when it is not. |
-| cloud-weather-update-count.spec.mjs | spec | ACTIVE | 2026-11-16 | 2 | Pins that each cloud collection's scene-clock weather is ticked exactly once per frame on the real per-frame update order, with a census that fails closed when the frame path gains an import this spec does not account for. |
+| cloud-weather-material-publication-support.mjs | other | NO @purpose HEADER | — | 2 | — |
+| cloud-weather-material-publication.spec.mjs | spec | ACTIVE | — | 2 | Actual cooperative/worker typed cloud material and atomic publication contracts. |
+| cloud-weather-pack-typed-gate.spec.mjs | spec | ACTIVE | — | 3 | With typed materials not requested, the weather pack and the provider's slice publication do the base's work and no more. |
+| cloud-weather-update-count.spec.mjs | spec | ACTIVE | 2026-11-16 | 2 | Pins that each cloud collection's scene-clock weather is ticked exactly once per frame on the real per-frame update order, on a context with a cloud feature renderer (WebGPU) and on one without (WebGL), with a census that fails closed when the frame path gains an import this spec does not account for. |
 | cloud-weather-vertical-cache.spec.mjs | spec | NO @purpose HEADER | 2026-11-06 | 1 | — |
-| cloud-weather-vertical-focus.spec.mjs | spec | NO @purpose HEADER | 2026-11-06 | 1 | — |
+| cloud-weather-vertical-focus.spec.mjs | spec | NO @purpose HEADER | 2026-11-06 | 2 | — |
 | cloud-weather-vertical-rendering.spec.mjs | spec | NO @purpose HEADER | 2026-11-06 | 1 | — |
 | cloud-weather-vertical.spec.mjs | spec | NO @purpose HEADER | 2026-11-06 | 2 | — |
 | cloud-weather-volume-bounds.spec.mjs | spec | NO @purpose HEADER | 2026-11-02 | 1 | — |
+| cloud-weather-worker-lifecycle-support.mjs | other | NO @purpose HEADER | — | 1 | — |
+| cloud-weather-worker-lifecycle.spec.mjs | spec | ACTIVE | — | 1 | Actual provider leases and Core TaskProcessor/worker-envelope drain behavior. |
 | cloud-weather-worker.spec.mjs | spec | NO @purpose HEADER | 2026-11-06 | 4 | — |
+| cloud-work-budget-integration-support.mjs | other | NO @purpose HEADER | — | 6 | — |
+| cloud-work-budget-integration.spec.mjs | spec | ACTIVE | — | 3 | Current shared cloud reservations, admission and resource-owner ACK contracts. |
 | cloud-zero-coverage-density.spec.mjs | spec | NO @status HEADER | 2026-11-14 | 4 | Pin the zero-coverage stage in actual main cloud callers without prototype-only helpers. @status ACTIVE |
 | clustered-light-upload-invalidation.spec.mjs | spec | NO @purpose HEADER | 2026-11-14 | 2 | — |
 | clustered-probe-chrome.spec.mjs | spec | ACTIVE | 2026-10-09 | 2 | Drives each clustered-lighting probe that captures the CesiumViewer canvas against a fake page whose widget strip leaves an element over the canvas at one capture at a time, and requires a viewer-chrome-over-canvas refusal at exactly that capture, a strip taken after the scene step and directly before every capture, and a record-only disposition for the lights-resize record frame that no verdict reads. |
@@ -742,6 +799,8 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | globe-daynight-alpha-gate.spec.mjs | spec | ACTIVE | 2026-10-30 | 3 | Pins that the imagery day/night alpha is gated on the per-tile alpha condition alone on BOTH backends, with the WebGPU flag derived from the same resolved values as the WebGL define, and mutants for absence and inertness. |
 | globe-daynight-normal-source.spec.mjs | spec | ACTIVE | 2026-10-30 | 4 | Pins that every WGSL globe day/night term reads the analytic geocentric normal, not the mesh v_normalEC whose constant decode flattened lighting. |
 | globe-daynight-ramp-law.spec.mjs | spec | ACTIVE | 2026-10-30 | 8 | Pins that GlobeTerrain.wgsl's day/night ramp and diffuse express GlobeFS.glsl's two laws, coefficients captured from both sources, with mutant tests. |
+| globe-demand-prewarm.spec.mjs | spec | NO @purpose HEADER | — | 3 | — |
+| globe-demand-prewarm.support.mjs | other | NO @purpose HEADER | — | 1 | — |
 | globe-dive-gate-lateral.spec.mjs | spec | ACTIVE | 2026-11-16 | 2 | Pins the lateral path of lib/globe-dive-gate-steps.mjs: the camera is moved sideways over a synthetic coast (sea, a +20 m plateau, a +34 m plateau, all under a global water mask and a geoid of -30 m), the engine's REAL water facade and dive gate (Scene/GlobeWater.js, Scene/GlobeWaterDiveGate.js, stateless: the 25 m exit band only while a dive is in progress) are read per step by a read that writes nothing, and `diveGatePathVerdict` compares each step with its registered allow / refuse (NOT RUN off the geoid window, red on a wrong path). The round-1 latching gate is an engine MUTANT here, the negative control of the stateless rule. |
 | globe-dive-gate-steps.spec.mjs | spec | ACTIVE | 2026-11-01 | 3 | Pins lib/globe-dive-gate-steps.mjs: against a fake viewer the step places the camera and the flag, wheels in through the page's mouse, reads the gate, the dive depth and the clamp per notch from `_water` (never the creating accessor), and the receipt says allow / refuse / mixed with the clamp and depth facts, or a named reason when the record cannot be read. |
 | globe-ground-atmosphere-scene-mode-gate.spec.mjs | spec | ACTIVE | 2026-11-14 | 4 | Pins that the WebGPU globe's ground-atmosphere drape is on in SCENE3D only, as WebGL's GROUND_ATMOSPHERE define is: executes the real tile and camera uniform packers with a fake frame state per scene mode and reads the packed groundAtmosphereControl.xy and atmosphereParams.w, which read their pre-gate values in SCENE3D and 0 in 2D, Columbus view and mid-morph; carries one executed inertness mutant per packer. |
@@ -829,7 +888,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | landing-water-proof-sequence.spec.mjs | spec | ACTIVE | 2026-11-16 | 2 | Pin lib/landing-water-proof-sequence.mjs through the verdict entry (`waterProofReadings`, lib/landing-water-proof-verdicts.mjs, with a test cell and frames made in memory by fixtures/water-sequence-frames-support.mjs): a clean sequence PASSES; the D2 pattern in one frame FAILS; a frame lidded while pipelines were pending FAILS; a sequence whose every frame after the change is unclassified is NOT RUN; a kept frame after a lidded one, a sequence never lidded, a strict kept phase with a debug-coloured column and the ocean off the globe-hidden frame FAIL, the ocean judged on the settled frames by default; references that do not separate, a change that did not apply and an unreadable frame are NOT RUN; and lib/landing-water-sequence-cells.mjs (every E-SEQ page plans on its rig and stages, every page a proof reads is a page of its cell, every reference carries the direct check, the overlay cell runs both wireframe overlays and allows no line pixel, F1 names its console line and its land controls, E3's cold page reads its head). The settle, the debug-view paths, the line verdict and the head: landing-water-sequence-paths.spec.mjs. |
 | landing-water-proof-verdicts.spec.mjs | spec | ACTIVE | 2026-11-16 | 1 | Asserts lib/landing-water-proof-verdicts.mjs against page records shaped as probe-landing-cells.mjs `runLandingPage` writes them and small PNG captures read back with the real decoder: per proof kind a pass case shaped as the repaired water engine writes it and a negative control shaped as an unrepaired tree writes it (a red lattice below the lid boundary, red across a frame on the geoid sea, a force-red seabed frame equal to the plain one, a lamp whose contribution follows the pose, a depth-test disagreement at 600 m outside the round-2 region and a no-log frame that differs from its log-depth twin outside or only inside the round-2 region, a globe frame that differs from the hidden one, a rebase cascade residual of 0.286, identical wave heights, a refused bluff read as allow, an ocean pass in the frozen window on a tree with the skip); a missing page, a page that did not run, a missing or unreadable capture and a tree without the feature are NOT RUN, never a pass, and so are a lamp that is not drawn, a lamp over a floor that moves under the pan and a globe cell whose force-red control shows no globe; the rebase jump, the column's per-frustum row bands, the lamp pages' own means and the globe cell's displacement field are readings with no verdict; and inertness mutants that make the FFT-core availability guard, the page-not-run guard, the margin, the geoid gate of the red verdict, the seabed threshold and tolerance, the foam layer comparison and the baked-N pass-through unreachable. |
 | landing-water-sequence-paths.spec.mjs | spec | ACTIVE | 2026-11-16 | 3 | Pin lib/landing-water-proof-sequence.mjs on made sequences through the verdict entry (fixtures/water-sequence-frames-support.mjs): the window (the frames between a change and the water path's settle) is a class of its own, never classified, still checked for the D2 pattern, and the order reads kept, then the window, then lidded; a reference whose second capture differs beyond the repeat band (lib/water-settle.mjs) is NOT RUN `reference-not-settled`; the land control decides a debug view's path (drawn: the leg as written, whatever the console says; not drawn: "kept" NOT RUN `debug-view-not-drawn` with the console line as the reason, the production frames judged lidded, NOT RUN where they cannot be classified); under a wireframe overlay a line pixel over open water fails `seq-ocean-line-free` in any frame and either log mode, the line census kept as data, and the line pixels are left out of the ocean's comparison and the pattern's census while a wide patch is not; the cold page's head is a reading; and the pure masks (lib/water-frame-masks.mjs) and land decision. |
-| landing-weather-dial-cells.spec.mjs | spec | ACTIVE | 2026-11-16 | 3 | Node spec for the landing cells E-WX-workers, E-WX-interpolation, E-WX-vertical, E-WX-populations, E-ON-<family>-wx, E-T-wx and E-LL-wx: each rig is its dial-off twin plus exactly its dial (and what its header says), the cells plan onto their rigs and pages, a fake-browser run of the real probe stages every page through the REAL page stager, harness and CloudVolumetrics so each dial reads back from the instance, an instance lacking a dial makes the stage report the key and the cell NOT RUN with no capture, the stage payload of every base rig is byte-identical to the banked fixture, the populations-on frame is judged against the populations-off frame by the pre-registered coverage rule as a cross-page verdict (FAIL on a black deck, PASS on a bright one, UNMEASURED on an empty single layer), the transition owner is read in the page census, and the E-T clock step runs before the terminal action; with inertness mutants for the payload identity, the variant overlay, the verdict wiring, the FAIL branch, the owner check and the clock step. |
+| landing-weather-dial-cells.spec.mjs | spec | ACTIVE | 2026-11-16 | 4 | Node spec for the landing cells E-WX-workers, E-WX-interpolation, E-WX-vertical, E-WX-populations, E-ON-<family>-wx, E-T-wx and E-LL-wx: each rig is its dial-off twin plus exactly its dial (and what its header says), the cells plan onto their rigs and pages, a fake-browser run of the real probe stages every page through the REAL page stager, harness and CloudVolumetrics so each dial reads back from the instance, an instance lacking a dial makes the stage report the key and the cell NOT RUN with no capture, the stage payload of every base rig is byte-identical to the banked fixture, the populations-on frame is judged against the populations-off frame by the pre-registered coverage rule as a cross-page verdict (FAIL on a black deck, PASS on a bright one, UNMEASURED on an empty single layer), the transition owner is read in the page census, and the E-T clock step runs before the terminal action; with inertness mutants for the payload identity, the variant overlay, the verdict wiring, the FAIL branch, the owner check and the clock step. |
 | landing-weather-state.spec.mjs | spec | ACTIVE | 2026-11-16 | 3 | Asserts that the four E-W landing cells resolve to rigs that carry the camera, clock, cloud dials and viewport the W3-DAYLIGHT Edge leg's banked stage records requested, that the weather-state page steps read the managed collection before and after the deck is switched off, that the E-W identity verdict reads the pre-registered claim (WebGPU state and provider defined with the deck on and undefined after, WebGL undefined throughout, an old tree absent, a missing read NOT RUN) on synthetic reads and on the banked TIP report's numbers, and that a PF-3 reading kept unmeasured by contention from an E-W cell carries the unmeasured marker and does not fail the run while a measured over still does. |
 | landing-zero-coverage-cells.spec.mjs | spec | ACTIVE | 2026-11-14 | 2 | Node spec for the landing cells E-ZC-underside, E-ZC-density and E-ZC-skycube and lib/metrics/landing-variant-control.mjs: each cell rides its rig and stages one page per variant with exactly the variant's dial over the rig's (the real payload builder carries the coverage unchanged, including 0, 1e-30 and -0.5), is off by default, and declares its control page; the pixel comparison reads each page against the control page of the same run and the control's own run-to-run band (equal, within the band, no band on one run, NOT MEASURED naming the page for a page with no capture); the sky-cube comparison reads per-face sha256 through compareSkyCubeRecords and names the faces that differ; the verdicts say only that the comparison was made; the real probe on the fake browser writes the receipt's variantControl and the :measured verdicts and writes each variant page's cube faces under its own file names, leaving E-SKY-cube's names as they were; with inertness mutants for the control lookup, the band, the measured guard, the verdict, the cube branch, the probe's face names and the table's variants. |
 | logdepth-zfight-probe-contract.spec.mjs | spec | ACTIVE | 2026-08-16 | 1 | Browser-free contract pinning probe-logdepth-zfight's deterministic offline scene and retained terrain-depth policy. |
@@ -1765,8 +1824,8 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | webgpu-blend-table-parity.spec.mjs | spec | ACTIVE | 2026-08-29 | 3 | Runs the real lifted WebGPU blend translation from RenderStateToPipelineVariant.ts over every named Scene/BlendingState.js state and compares it against an independently written WebGL-enum-to-GPU oracle, so a blend factor or equation that translates differently on WebGPU than the WebGL state declares fails here. |
 | webgpu-classification-instance-color.spec.mjs | spec | ACTIVE | 2026-09-02 | 1 | Drives the real WebGPU ground-primitive colour packer over a real BatchTable and a real ColorGeometryInstanceAttribute, and requires the four uniform floats the classification fragment shader returns to quantize to the instance colour rather than to the uniform's untouched fallback. |
 | webgpu-cloud-frame-error-context.spec.mjs | spec | ACTIVE | 2026-09-11 | 2 | Pins that cloud-frame failures in the post-frustum chain and the environmental stage are reported through the context-carrying reporter, so a multi-context session can tell which context failed. |
-| webgpu-cloud-godray-current-mask-order.spec.mjs | spec | NO @purpose HEADER | 2026-11-14 | 6 | — |
-| webgpu-cloud-shadow-bind-group-cache.spec.mjs | spec | ACTIVE | 2026-11-06 | 3 | Drives the real WebGPUCloudShadowBindGroupCache on a fake device: per-slot dedupe, descriptor identity, invalidation on resource change. |
+| webgpu-cloud-godray-current-mask-order.spec.mjs | spec | NO @purpose HEADER | 2026-11-14 | 11 | — |
+| webgpu-cloud-shadow-bind-group-cache.spec.mjs | spec | ACTIVE | 2026-11-06 | 4 | Drives the real WebGPUCloudShadowBindGroupCache on a fake device: per-slot dedupe, descriptor identity, invalidation on resource change. |
 | webgpu-clustered-zero-light-dispatch.spec.mjs | spec | ACTIVE | 2026-08-21 | 1 | Proves settled zero-light frames avoid redundant params writes and compute passes. |
 | webgpu-dynamic-environment-recovery.spec.mjs | spec | ACTIVE | 2026-08-16 | 2 | Source-anchored pins that dynamic environment-map caches are owned by one device generation and recover across manager/capture/Scene wiring. |
 | webgpu-frame-accounting-policy.spec.mjs | spec | ACTIVE | 2026-08-16 | 3 | Guard for the frame-breakdown probe's accounting: phase names match the engine profiler, coverage/overlap validity, request-render suppression. |
@@ -1864,11 +1923,73 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | split-screen-debug.mjs | other | INVESTIGATION | 2026-08-16 | 1 | Quick diagnostic: opens the split-screen page, clicks Launch, logs all console/page errors while both viewers render. |
 | temp-pbr.mjs | other | INVESTIGATION | 2026-08-16 | 3 | One-shot Edge screenshot + cubemap/texture console-error dump of the glTF PBR Extensions demo on WebGPU (KTX2 load check). |
 
-### Tools/visual-regression/fixtures/ (20)
+### Tools/visual-regression/cloud-formed-current/consumer-tests/ (4)
+
+| File | Class | Status | Touched | Refs | Purpose |
+|---|---|---|---|---|---|
+| consumer.spec.mjs | spec | ACTIVE | — | 1 | Executes current regional policy, exact-source composition and per-view query ownership. |
+| naga.spec.mjs | spec | ACTIVE | — | 1 | Validates complete actual regional consumer source and its unchanged binding ABI. |
+| shader.spec.mjs | spec | ACTIVE | — | 1 | Executes regional WGSL containment, coordinate remapping and load-bearing guards from the proposed shader. |
+| support.mjs | other | ACTIVE | — | 10 | Loads exact consumer proposal or live Source and reuses the existing GPU fixture for regional consumer checks. |
+
+### Tools/visual-regression/cloud-formed-current/law-tests/ (4)
+
+| File | Class | Status | Touched | Refs | Purpose |
+|---|---|---|---|---|---|
+| actual-law.spec.mjs | spec | ACTIVE | — | 1 | Tests the actual selected detailed formed-column law over explicit external GPU resource seams. |
+| law-witness.mjs | other | ACTIVE | — | 1 | Executes the actual detailed material/population/column/formed/mip functions over explicit GPU resource seams. |
+| runtime-support.mjs | other | ACTIVE | — | 3 | Extends the existing source-executing WGSL runtime only for the actual formed density-law witness. |
+| source-support.mjs | other | ACTIVE | — | 4 | Reads actual formed-law Source with explicit portable overrides and executes production TS selectors in memory. |
+
+### Tools/visual-regression/cloud-formed-current/producer-tests/ (3)
+
+| File | Class | Status | Touched | Refs | Purpose |
+|---|---|---|---|---|---|
+| cloud-spatial-proxy-formed-producer-support.mjs | other | ACTIVE | — | 2 | Loads exact engine source and supplies focused typed formed producer fixtures. |
+| cloud-spatial-proxy-formed-producer.spec.mjs | spec | ACTIVE | — | 1 | Verifies typed formed cloud producer publication, bounded work and bank lifetimes. |
+| naga.spec.mjs | spec | ACTIVE | — | 1 | Validates current formed cloud producer WGSL, complete reflection and exact buffer layouts with Naga. |
+
+### Tools/visual-regression/cloud-formed-current/root-tests/ (7)
+
+| File | Class | Status | Touched | Refs | Purpose |
+|---|---|---|---|---|---|
+| bridge-support.mjs | other | ACTIVE | — | 1 | Reuses the existing bridge GPU fixture while loading exact current engine Source through the common portable override map. |
+| bridge.spec.mjs | spec | ACTIVE | — | 1 | Executes actual bridge configuration, cancellation, recreation, and detached native-retirement predicates. |
+| off-cost.spec.mjs | spec | ACTIVE | — | 3 | Pins that no formed-moments module is evaluated while the spatial dials are off, and that the root adapter supplies the formed owner. |
+| renderer-transport-support.mjs | other | ACTIVE | — | 2 | Executes actual staged renderer and RootBridge in the existing startup GPU recorder. |
+| renderer-transport.spec.mjs | spec | ACTIVE | — | 1 | Proves actual Renderer-to-RootBridge formed mode/domain transport without the central capability patch. |
+| root.spec.mjs | spec | ACTIVE | — | 3 | Exercises actual typed-owner/Root orchestration, default-OFF transport and retirement instead of a scalar-LUT stand-in. |
+| support.mjs | other | ACTIVE | — | 4 | Reuses actual engine loading and existing GPU fixtures for the combined Root/owner boundary. |
+
+### Tools/visual-regression/cloud-realized-preview/ (8)
+
+| File | Class | Status | Touched | Refs | Purpose |
+|---|---|---|---|---|---|
+| forecast-loader.spec.mjs | spec | ACTIVE | — | 1 | Keeps the progressive startup fixture on the actual resolved source-intent helper and kills an inert real helper. |
+| numeric-runtime.mjs | other | NO @status HEADER | — | 1 | Adds brace-block statements to the installed actual-law evaluator for selected production shader scopes. |
+| numeric-support.mjs | other | NO @status HEADER | — | 1 | Executes actual preview density and coordinate functions with controlled texture seams. |
+| numeric.spec.mjs | spec | NO @status HEADER | — | 1 | Pins numeric equality of actual realized-preview density and ordinary packed weather-OFF density. |
+| recipe.spec.mjs | spec | ACTIVE | — | 1 | Pins explicit weather-source intent, packed realization identity, forecast and actual caller cache invalidation. |
+| renderer.spec.mjs | spec | ACTIVE | — | 1 | Executes the actual split renderer's intent packing, preview selection and pending-provider invalidation. |
+| source.spec.mjs | spec | ACTIVE | — | 1 | Proves historical generic source bytes and the selected view/mask/shadow realization and ABI. |
+| support.mjs | other | ACTIVE | — | 7 | Loads the actual realized preview proposal or installed live Source through existing cloud test readers. |
+
+### Tools/visual-regression/cloud-single-deck-preview/ (5)
+
+| File | Class | Status | Touched | Refs | Purpose |
+|---|---|---|---|---|---|
+| cloud-single-deck-preview-test-support.mjs | other | ACTIVE | — | 3 | Execute actual compiled cloud-view integration against a recorded detailed-march boundary. |
+| cloud-single-deck-preview.spec.mjs | spec | NO @purpose HEADER | — | 1 | — |
+| naga.spec.mjs | spec | ACTIVE | — | 1 | Validates actual composed WGSL and unchanged OFF bytes/layout for the single-deck preview proposal. |
+| recipe-runtime.mjs | other | ACTIVE | — | 3 | Executes actual engine recipe/cache/caller functions with explicit source overrides for the single-deck preview tests. |
+| recipe.spec.mjs | spec | ACTIVE | — | 1 | Pins packed/forecast eligibility, actual caller selection and module/cache identity for single-deck startup previews. |
+
+### Tools/visual-regression/fixtures/ (21)
 
 | File | Class | Status | Touched | Refs | Purpose |
 |---|---|---|---|---|---|
 | camera-steps-engine-barrel.mjs | fixture | ACTIVE | 2026-11-16 | 2 | Barrel for camera-steps.spec.mjs: Cartesian3, Cartographic, Transforms, Matrix4, Ellipsoid and Math from packages/engine/Source/Core, standing in for the Cesium namespace a page imports. |
+| cloud-weather-update-count-3490b-hook.mjs | fixture | NO @purpose HEADER | — | 1 | — |
 | cloud-zero-coverage-density-support.mjs | fixture | NO @status HEADER | 2026-11-14 | 3 | Spec support for cloud-zero-coverage-density: the engine shader subjects, the zero-coverage oracles and the arithmetic-evaluator adapter calibration the spec drives. @status ACTIVE |
 | dive-gate-fake-world.mjs | fixture | ACTIVE | 2026-11-01 | 7 | Spec support for the dive gate: a fake viewer whose scene holds `globeHeight` undefined until `initializeFrame()` runs, whose wheel input moves the camera only when `initializeFrame()` runs the controller update (clamped at the surface plus `minimumZoomDistance`, or at the dive floor where the water facade's gate allows), whose `render()` changes neither, and a fake page that runs the real page functions (`pagePlaceDiveCamera`, `pageReadDiveState`, `pageRenderFrames`) with `globalThis.viewer` and `requestAnimationFrame` provided and restored afterwards. |
 | dive-gate-globe.mjs | fixture | ACTIVE | 2026-11-16 | 2 | Give Node specs the globe the dive gate (`Scene/GlobeWaterDiveGate.js` `sampleRenderedTileWaterAtCamera`) reads on a page: `_getHeightTile` and the `_renderedSurfaceTiles` getter are the members of the real `Globe.prototype` (Globe.js bundled with the real `findGlobeHeightTile` walk, `SceneMode` and `Core/`, every other import stubbed), over a `_surface` that holds level-zero tiles and the path down to the tiles the spec names, and this frame's drawn list. |
@@ -1999,9 +2120,9 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | dive-gate-inputs.mjs | lib | ACTIVE | 2026-11-16 | 6 | Dive-gate input reader for the landing probe's dive-gate pages: a page function (`pageReadDiveGateInputs`) that records the camera, `scene.globeHeight`, the facade's collision flag and dive depth, the rendered tile the gate samples and the engine's own tile sample (`GlobeWaterDiveGate.sampleRenderedTileWaterAtCamera`, absent on main), the vertical datum (raw and resolved against the terrain provider), the EGM2008 grid state and its sample at the camera, the tide offset the gate would add, and the ocean facade's enabled flag; and a pure function (`diveGateBranchOf`) that names the gate's deciding branch and band from that record. |
 | eclipse-cloud-response-gate.mjs | gate-lib | ACTIVE | 2026-09-19 | 20 | C13-41 Edge-acceptance predicates with derived-never-fitted bands for deck lighting, cloud-shadow invariance, IBL bucket fills, and submitted-refresh cost. |
 | eclipse-fixture-constraints.mjs | lib | ACTIVE | 2026-08-16 | 6 | All-lane constraint set for eclipse-sky vantage selection: per-candidate predicates with named rejections after headline-only selection failed. |
-| engine-shader-source.mjs | lib | ACTIVE | 2026-11-02 | 58 | Resolves and reads engine shader sources (packages/engine/Source/Shaders/**) for specs, so a move or decomposition of a shader changes one module instead of every spec that reads it. |
-| engine-stub-bundler.mjs | lib | ACTIVE | 2026-09-11 | 65 | Bundles an engine entry module through esbuild with a named allowlist kept real and every other import stubbed, so specs can execute real engine code under fakes. |
-| engine-ts-resolver.mjs | lib | ACTIVE | 2026-08-16 | 82 | Node resolve hook rewriting engine-internal ./x.js specifiers to sibling .ts so specs can execute non-leaf engine TypeScript directly. |
+| engine-shader-source.mjs | lib | ACTIVE | 2026-11-02 | 79 | Resolves and reads engine shader sources (packages/engine/Source/Shaders/**) for specs, so a move or decomposition of a shader changes one module instead of every spec that reads it. |
+| engine-stub-bundler.mjs | lib | ACTIVE | 2026-09-11 | 72 | Bundles an engine entry module through esbuild with a named allowlist kept real and every other import stubbed, so specs can execute real engine code under fakes. |
+| engine-ts-resolver.mjs | lib | ACTIVE | 2026-08-16 | 89 | Node resolve hook rewriting engine-internal ./x.js specifiers to sibling .ts so specs can execute non-leaf engine TypeScript directly. |
 | engine-ts-transform.mjs | lib | ACTIVE | 2026-11-14 | 7 | Transpile engine TypeScript source to ES module JavaScript through esbuild (the compiler the shipped build uses), so a spec's load hook can run files that hold syntax Node's strip-only type stripping cannot erase, on every Node version. |
 | fft-core-reader.mjs | lib | ACTIVE | 2026-11-16 | 8 | Boundary reader for the FFT ocean core: reads frameState.oceanFftCoreRadiusM and oceanFftActive after the last frame (`pageReadFftCore`, page side, never throws), projects the core's edge on the flat local sea with the engine's own SceneTransforms and returns the lowest on-screen row of that edge (`boundaryRow`), so a metric can count pixels only inside the core; `readFftCore` is the Node-side caller and CORE_ROW_MARGIN_PX the margin a cell keeps below the boundary. |
 | first-frame-guard.mjs | lib | ACTIVE | 2026-10-31 | 7 | Decides, from a decoded capture's non-black share, whether a probe's first frame is a frame at all, re-settles a bounded number of times when it is not, and REFUSES (first-frame-black, exit 3) when it stays black, so an undrawn globe is never scored as a product FAIL. |
@@ -2089,7 +2210,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | probe-lifecycle-diagnostics.mjs | lib | ACTIVE | 2026-09-12 | 7 | Bounded, hostile-value-safe description of a probe failure: what the rejected value was, which lifecycle occurrences contributed, and whether a refusal is hiding inside an aggregate. |
 | probe-lifecycle-run.mjs | lib | ACTIVE | 2026-11-02 | 17 | Derives a probe's orderly deadline from its declared work budget and drives preflight, Edge slot, per-run browser and descriptor cells inside one bounded lifecycle. |
 | probe-lifecycle.mjs | lib | ACTIVE | 2026-11-02 | 10 | Coordinates a probe deadline, tracked browser resources, and the Edge lease so a probe cannot report completion while owned work remains live. |
-| probe-output-location.mjs | lib | ACTIVE | 2026-10-30 | 6 | Resolves a probe's repository root and output directory from the kit's own location instead of process.cwd(), and refuses an output directory outside that root unless the caller named a repository root explicitly. |
+| probe-output-location.mjs | lib | ACTIVE | 2026-10-30 | 7 | Resolves a probe's repository root and output directory from the kit's own location instead of process.cwd(), and refuses an output directory outside that root unless the caller named a repository root explicitly. |
 | probe-refusal.mjs | lib | ACTIVE | 2026-11-01 | 66 | Frozen OK/FAILURE/ERROR/REFUSAL exit codes plus the ProbeRefusal error, the accepted/refused decision shape every probe-runtime guard returns, and the unmeasured-verdict marker (UNMEASURED_REASONS) the exit fold and the summary label read. |
 | probe-runtime-args.mjs | lib | ACTIVE | 2026-11-14 | 8 | Companion of probe-runtime.mjs: the REQUIRED_SERVED_ARTIFACTS and RENDERERS constants, the core flag table (CORE_OPTION_SPECS), its defaults (CORE_OPTION_DEFAULTS) and the five value parsers parseProbeArgs applies (optionValue, positiveInteger, nonNegativeNumber, rendererList, isoInstant), the ProbeUsageError a malformed command line raises, parseOutputOnlyArgs (the argv grammar of a probe that takes only --output), and the --help option table (HELP_FLAGS, wantsHelp, buildHelpText, usageFailureLine). |
 | probe-runtime-browser.mjs | lib | ACTIVE | 2026-10-31 | 4 | Companion of probe-runtime.mjs: EDGE_LAUNCH_ARGS (the one launch flag the fleet shares), launchEdge (Edge per run through Playwright's msedge channel) and installSandcastle2OriginRewrite (the lazily imported origin rewrite for probes that open the built app). |
@@ -2164,10 +2285,10 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | wgsl-compute-exec.mjs | lib | ACTIVE | 2026-11-16 | 11 | Transpiles the compute subset of WGSL (statements, loops, integer and float arithmetic, workgroup arrays, barriers, textureLoad/textureStore) to JavaScript and runs dispatches over in-memory textures, so a spec can execute a shipped kernel instead of a transcription of it. |
 | wgsl-compute-parser.mjs | lib | ACTIVE | 2026-10-30 | 6 | Tokenizes and parses the compute subset of WGSL (structs, consts, module vars, functions, let/var, assignment, if/else, for, return, expressions with templates) into a plain declaration tree, throwing on every construct outside that subset. |
 | wgsl-derivative-uniformity.mjs | lib | ACTIVE | 2026-09-01 | 9 | Reports implicit-derivative calls reached through non-uniform control flow without requiring a browser, GPU, or WGSL compiler. |
-| wgsl-function-body.mjs | lib | ACTIVE | 2026-10-09 | 3 | Builds an inertness mutant of a shader helper by swapping the whole body of a named WGSL function, so a mutant does not depend on the helper's current wording. |
-| wgsl-mini-eval.mjs | lib | ACTIVE | 2026-09-19 | 57 | Parses and evaluates the arithmetic subset of WGSL (let bindings, one guarded return, scalar and vec3 arithmetic, a fixed builtin set) so specs can run a shader function straight from the shipped source. |
+| wgsl-function-body.mjs | lib | ACTIVE | 2026-10-09 | 4 | Builds an inertness mutant of a shader helper by swapping the whole body of a named WGSL function, so a mutant does not depend on the helper's current wording. |
+| wgsl-mini-eval.mjs | lib | ACTIVE | 2026-09-19 | 65 | Parses and evaluates the arithmetic subset of WGSL (let bindings, one guarded return, scalar and vec3 arithmetic, a fixed builtin set) so specs can run a shader function straight from the shipped source. |
 | wgsl-struct-layout.mjs | lib | ACTIVE | 2026-11-16 | 4 | Parses WGSL struct declarations with WebGPU std140-compatible uniform alignment (including vec3 16-byte alignment / 12-byte size, mat3x3 column padding, nested struct arrays, and 16-byte tail round-up) and unpacks Float32Array uniform buffers into named WGSL values for Node shader execution. |
-| wgsl-variant.mjs | lib | ACTIVE | 2026-10-30 | 51 | Exposes the engine's real WGSL preprocessor and define registry so specs validate the exact variant text pipelines compile, not raw ifdef source. |
+| wgsl-variant.mjs | lib | ACTIVE | 2026-10-30 | 57 | Exposes the engine's real WGSL preprocessor and define registry so specs validate the exact variant text pipelines compile, not raw ifdef source. |
 
 ### Tools/visual-regression/lib/metrics/ (58)
 
@@ -2559,7 +2680,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 |---|---|---|---|---|---|
 | bundleVariantPlugin.spec.mjs | spec | ACTIVE | 2026-08-21 | 10 | Exercises the build-variant alias plugin's onResolve decision matrix, compat exemption allowlist, re-entry guard and decision cache, no esbuild. |
 | bundleWorkersPragmas.spec.mjs | spec | ACTIVE | 2026-09-18 | 4 | Prove a release worker bundle carries no debug-only assertion text while a debug worker bundle keeps it. |
-| createIndexJs.spec.mjs | spec | ACTIVE | 2026-08-16 | 4 | Regression that the generated engine index omits private named-export temporal-history helpers yet still esbuild-bundles cleanly. |
+| createIndexJs.spec.mjs | spec | ACTIVE | 2026-08-16 | 5 | Regression that the generated engine index omits private named-export View helpers yet still esbuild-bundles cleanly. |
 | engineTypeCheck.spec.mjs | spec | ACTIVE | 2026-08-28 | 2 | Proves the engine type check runs only in a built tree, propagates failure, announces every skip, and stays tied to the build artifact and the hook. |
 | ensureCesiumTypeDefinitions.spec.mjs | spec | ACTIVE | 2026-08-29 | 2 | Coverage for the missing-type-defs decision logic AND the gulpfile.apps.js |
 | karmaTestRun.spec.mjs | spec | ACTIVE | 2026-08-29 | 6 | Static coverage of the Gulp/Karma completion bridge via a fake Karma server: strict result config, retries, disconnect/error exit codes. |

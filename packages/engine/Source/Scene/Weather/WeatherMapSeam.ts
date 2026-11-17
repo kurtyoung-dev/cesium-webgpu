@@ -86,9 +86,10 @@ export const WEATHER_MAP_TEX_WIDTH = 1440;
 export const WEATHER_MAP_TEX_HEIGHT = 721;
 
 /**
- * The CPU twin of `worldToWeatherUV` in `ProceduralClouds.wgsl`: geodetic-ish
+ * The CPU twin of `worldToWeatherUV` in `ProceduralClouds.wgsl`: geographic
  * lon/lat (radians) to weather-map UV. `v` is flipped so row 0 is the north pole.
- * Kept expression-for-expression identical to the WGSL so the two cannot drift;
+ * The shader obtains latitude from the radial ellipsoid projection's normal.
+ * The lon/lat-to-UV expressions stay identical so texture registration agrees;
  * `Tools/visual-regression/weather-map-seam.spec.mjs` pins both.
  */
 export function weatherUVFromLonLat(

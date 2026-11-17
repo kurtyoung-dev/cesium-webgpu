@@ -13,7 +13,6 @@ import path from "node:path";
 import test, { after, before } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import CloudVolumetrics from "../../packages/engine/Source/Scene/CloudVolumetrics.js";
 import { mkLaneTmp, removeLaneTmp } from "../lib/lane-tmp.mjs";
 import {
   FAKE_CESIUM_URL,
@@ -30,6 +29,12 @@ import {
   planLandingCells,
 } from "./lib/landing-cell-table.mjs";
 import { loadRigs, rigById, validateRig } from "./lib/rig-registry.mjs";
+import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
+
+// The resolver is registered before the engine import so Node follows the engine's `.js` specifiers to sibling `.ts` modules.
+enableEngineTsResolution();
+const { default: CloudVolumetrics } =
+  await import("../../packages/engine/Source/Scene/CloudVolumetrics.js");
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const STAGE_MODULE = path.join(here, "lib", "landing-cell-stage.mjs");

@@ -9,6 +9,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   defaultVariant,
   hiVariant,
+  preprocess,
+  shaderDefines,
   ShaderDefineHi,
 } from "./lib/wgsl-variant.mjs";
 
@@ -31,7 +33,7 @@ const tiers = fs.readFileSync(tierPath, "utf8");
 // `.wgsl` behind the generated module it imports. The view entry points live
 // in `CloudViewIntegration.wgsl` and the interval lattice in
 // `CloudMarchSampling.wgsl`, so a pin on one module alone reads the wrong text.
-function rendererMarchSource(rendererText) {
+function rendererMarchSource(rendererText, onlyModule) {
   const text = rendererText.replace(/\r\n/g, "\n");
   const template = text.match(/const PROCEDURAL_CLOUDS_SOURCE = `([^`]*)`;/);
   assert.ok(template, "the renderer's PROCEDURAL_CLOUDS_SOURCE composition");
@@ -42,7 +44,14 @@ function rendererMarchSource(rendererText) {
     names.map((name) => `\${${name}}`).join("\\n"),
     "the composition joins whole modules with newlines only",
   );
+  if (onlyModule !== undefined) {
+    assert.ok(
+      names.includes(onlyModule),
+      "the renderer includes " + onlyModule,
+    );
+  }
   return names
+    .filter((name) => onlyModule === undefined || name === onlyModule)
     .map((name) => {
       const imported = text.match(
         new RegExp(
@@ -223,10 +232,10 @@ test("tier intent and renderer wiring carry QF_JITTER without changing the escap
 
   // C13-N10 (2026-09-12) moved the `qualityFlags` assembly out of the renderer
   // into `buildCloudQualityBlock` in the preset module, so the tier table is the
-  // single producer of every preset-derived uniform. The three assertions below
-  // are unchanged in intent — the tier's `jitterEnabled`, and nothing else, must
-  // reach bit 3 of uniform float 74 — and now read the file the producer lives
-  // in; the renderer's half of the path is pinned by the fourth.
+  // single producer of every preset-derived uniform. The requested jitter bit
+  // now follows the realized-history policy exercised by
+  // cloud-temporal-jitter.spec.mjs; these assertions pin the producer and its
+  // renderer packing seam.
   assert.match(
     tiers,
     /CLOUD_QF_JITTER/,
@@ -234,8 +243,8 @@ test("tier intent and renderer wiring carry QF_JITTER without changing the escap
   );
   assert.match(
     tiers,
-    /const\s+jitterBit\s*=\s*preset\.jitterEnabled\s*\?\s*CLOUD_QF_JITTER\s*:\s*0/,
-    "QF_JITTER must be derived solely from the resolved preset",
+    /const\s+jitterBit\s*=\s*preset\.jitterEnabled\s*&&[\s\S]*?\?\s*CLOUD_QF_JITTER\s*:\s*0/,
+    "QF_JITTER must honor the resolved preset's jitter request",
   );
   const qualityFlagPack = sourceSection(
     tiers,
@@ -361,56 +370,101 @@ test("the shared frame counter keeps 64 IGN phases while preserving Bayer's 16-p
 });
 
 test("jitter changes only the sample phase, preserving adaptive control intervals and the shared base/full position", () => {
-  const march = sourceSection(shader, "fn marchDeck(", "fn multiDeckEnabled()");
-
-  assert.match(
-    march,
-    /marchSamplePhase:\s*f32/,
-    "marchDeck must receive one phase computed outside the loop",
-  );
-  assert.match(march, /var t:\s*f32\s*=\s*tStart;/);
-  assert.match(march, /var tProcessed:\s*f32\s*=\s*tStart;/);
-  assert.match(
-    march,
-    /let sampleDistance\s*=\s*t\s*\+\s*marchSamplePhase\s*\*\s*curStep;[\s\S]*let sampleOffset\s*=\s*rayDir\s*\*\s*sampleDistance;/,
-  );
-  assert.match(march, /macroSample\s*=\s*cloudMacroSampleAt\(/);
-  assert.match(march, /base\s*=\s*cloudBaseFromMacro\(macroSample\);/);
-  assert.match(
-    march,
-    /density\s*=\s*cloudDensityFromMacro\(macroSample,\s*heightFraction\);/,
-  );
-  assert.equal(
-    march.match(/cloudMacroSampleAt\(/g)?.length,
-    1,
-    "base/full density must share one macro evaluation at the jittered sample",
-  );
-  assertCoarseBacktrackClamped(march);
-  // Inertness: either clamp removed turns the backtrack pin red.
-  for (const [label, from, to] of [
-    [
-      "interval clamp removed",
-      "interval = max(interval - 4.0, processedInterval);",
-      "interval = interval - 4.0;",
-    ],
-    [
-      "distance clamp removed",
-      "growthExponent), tProcessed);",
-      "growthExponent), tStart);",
-    ],
+  const previewHi =
+    ShaderDefineHi.CLOUD_NOISE_BAKED_ONLY |
+    ShaderDefineHi.CLOUD_MORPHOLOGY_BASE_ONLY |
+    ShaderDefineHi.CLOUD_LIGHTING_PREVIEW;
+  const previewExt =
+    shaderDefines.ShaderDefineExt.CLOUD_SINGLE_DECK_PREVIEW |
+    shaderDefines.ShaderDefineExt.CLOUD_REALIZED_PREVIEW;
+  for (const [name, definesHi, definesExt, owner] of [
+    ["generic", 0, 0, "ProceduralCloudsWGSL"],
+    ["realized preview", previewHi, previewExt, "CloudRealizedPreviewViewWGSL"],
   ]) {
-    assert.equal(march.split(from).length, 2, `mutant anchor: ${label}`);
-    assert.throws(
-      () => assertCoarseBacktrackClamped(march.replace(from, to)),
-      assert.AssertionError,
-      `the backtrack pin survived: ${label}`,
+    const selected = preprocess(shader, 0, definesHi, definesExt);
+    assert.equal(
+      selected.split("fn marchDeck(").length,
+      2,
+      name + " selects one march",
+    );
+    const march = sourceSection(selected, "fn marchDeck(", "\n}");
+    const authored = sourceSection(
+      preprocess(
+        rendererMarchSource(renderer, owner),
+        0,
+        definesHi,
+        definesExt,
+      ),
+      "fn marchDeck(",
+      "\n}",
+    );
+    assert.equal(
+      march,
+      authored,
+      name + " selects its actual authored function",
+    );
+    if (definesExt !== 0) {
+      const inert = sourceSection(
+        defaultVariant(shader),
+        "fn marchDeck(",
+        "\n}",
+      );
+      assert.throws(
+        () => assert.equal(inert, authored),
+        assert.AssertionError,
+        "the preview owner pin must reject an inert selector",
+      );
+    }
+
+    assert.match(
+      march,
+      /marchSamplePhase:\s*f32/,
+      "marchDeck must receive one phase computed outside the loop",
+    );
+    assert.match(march, /var t:\s*f32\s*=\s*tStart;/);
+    assert.match(march, /var tProcessed:\s*f32\s*=\s*tStart;/);
+    assert.match(
+      march,
+      /let sampleDistance\s*=\s*t\s*\+\s*marchSamplePhase\s*\*\s*curStep;[\s\S]*let sampleOffset\s*=\s*rayDir\s*\*\s*sampleDistance;/,
+    );
+    assert.match(march, /macroSample\s*=\s*cloudMacroSampleAt\(/);
+    assert.match(march, /base\s*=\s*cloudBaseFromMacro\(macroSample\);/);
+    assert.match(
+      march,
+      /density\s*=\s*cloudDensityFromMacro\(macroSample,\s*heightFraction\);/,
+    );
+    assert.equal(
+      march.match(/cloudMacroSampleAt\(/g)?.length,
+      1,
+      "base/full density must share one macro evaluation at the jittered sample",
+    );
+    assertCoarseBacktrackClamped(march);
+    // Inertness: either clamp removed turns the backtrack pin red.
+    for (const [label, from, to] of [
+      [
+        "interval clamp removed",
+        "interval = max(interval - 4.0, processedInterval);",
+        "interval = interval - 4.0;",
+      ],
+      [
+        "distance clamp removed",
+        "growthExponent), tProcessed);",
+        "growthExponent), tStart);",
+      ],
+    ]) {
+      assert.equal(march.split(from).length, 2, `mutant anchor: ${label}`);
+      assert.throws(
+        () => assertCoarseBacktrackClamped(march.replace(from, to)),
+        assert.AssertionError,
+        `the backtrack pin survived: ${label}`,
+      );
+    }
+    assert.doesNotMatch(
+      march,
+      /var t:\s*f32\s*=\s*tStart\s*[+-].*(?:jitter|phase)/i,
+      "jitter must not skip the beginning of the shell or move tProcessed",
     );
   }
-  assert.doesNotMatch(
-    march,
-    /var t:\s*f32\s*=\s*tStart\s*[+-].*(?:jitter|phase)/i,
-    "jitter must not skip the beginning of the shell or move tProcessed",
-  );
 
   // `t + phase * curStep` is evaluated as f32 in WGSL. At horizon/orbit
   // distances a phase below 1 can round onto the same representable value as

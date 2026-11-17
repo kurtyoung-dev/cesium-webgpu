@@ -78,6 +78,83 @@ const decode = (bytes, i = 0) => [
   (bytes[i * 4 + 2] + bytes[i * 4 + 3] * 256) * 0.5,
 ];
 
+function assertMiddleLayerHeights(sample) {
+  const input = {
+    coverage: 0.5,
+    cloudType: 4,
+    baseMeters: 1500,
+    topMeters: 7000,
+    densityBias: 0.5,
+    front: 0,
+    head: 1,
+    tropical: 0,
+    suppression: 0,
+    regional: 0,
+    cellular: 0,
+    latitude: 0,
+  };
+  const middle = sample(input)[1];
+  assert.equal(middle.baseMeters, 4000);
+  assert.equal(
+    middle.topMeters,
+    5750,
+    "the middle population includes the head height",
+  );
+  const withoutHead = sample({ ...input, head: 0 })[1];
+  assert.equal(withoutHead.baseMeters, 4000);
+  assert.equal(withoutHead.topMeters, 4750);
+  const combined = sample({ ...input, front: 1, head: 0.5, regional: 0.25 })[1];
+  assert.equal(combined.baseMeters, 4250);
+  assert.equal(combined.topMeters, 7500);
+}
+
+test("middle population heights retain the literal head, front and regional contributions", () => {
+  assertMiddleLayerHeights(api.sampleSynopticCloudLayers);
+});
+
+test("middle population height assertions reject removing the real head term", async () => {
+  const subject = path.join(
+    root,
+    "packages/engine/Source/Scene/Weather/SynopticCloudLayers.ts",
+  );
+  const anchor = "topMeters: middleBase + 750 + front * 2000 + head * 1000,";
+  let mutated = 0;
+  const mutant = await bundled(
+    'export * from "./packages/engine/Source/Scene/Weather/SynopticCloudLayers.ts";',
+    [
+      {
+        name: "middle-population-head-mutant",
+        setup(b) {
+          b.onLoad({ filter: /SynopticCloudLayers\.ts$/ }, (args) => {
+            assert.equal(path.resolve(args.path), subject);
+            const source = fs.readFileSync(subject, "utf8");
+            assert.equal(source.split(anchor).length - 1, 1);
+            mutated++;
+            return {
+              contents: source.replace(
+                anchor,
+                "topMeters: middleBase + 750 + front * 2000,",
+              ),
+              loader: "ts",
+              resolveDir: path.dirname(subject),
+            };
+          });
+        },
+      },
+    ],
+  );
+  assert.equal(mutated, 1, "the real population source must be mutated once");
+  assert.throws(
+    () => assertMiddleLayerHeights(mutant.sampleSynopticCloudLayers),
+    {
+      code: "ERR_ASSERTION",
+      actual: 4750,
+      expected: 5750,
+      operator: "strictEqual",
+    },
+  );
+});
+
 test("authored populations preserve independent coverage, genus, heights and historical input", () => {
   const input = field(),
     ordinary = api.packWeatherFieldDetailed(
@@ -511,16 +588,68 @@ test("actual worker handlers transfer every new array and preserve cooperative p
   const packedTransfers = [],
     input = field();
   const packed = await worker(
-    { kind: "pack", field: input, width: 32, height: 17 },
+    {
+      kind: "pack",
+      field: input,
+      width: 32,
+      height: 17,
+      options: { typedMaterials: true },
+    },
     packedTransfers,
   );
-  assert.equal(packedTransfers.length, 3);
+  assert.equal(packed.layers.materials.length, 3);
+  assert(
+    packed.layers.materials.every(Boolean),
+    "each typed population publishes material",
+  );
+  const packedArrays = [
+    packed.bytes,
+    packed.vertical?.bytes,
+    packed.layers?.bytes,
+    packed.material?.bytes,
+    ...packed.layers.materials.map((material) => material?.bytes),
+  ].filter(Boolean);
+  const expectedBuffers = new Set(packedArrays.map((bytes) => bytes.buffer));
+  // The bytes, vertical and layers buffers are always transferred; the typed
+  // material buffers add to them.
+  for (const [name, bytes] of [
+    ["bytes", packed.bytes],
+    ["vertical", packed.vertical?.bytes],
+    ["layers", packed.layers.bytes],
+    ...(packed.material ? [["aggregate material", packed.material.bytes]] : []),
+    ...packed.layers.materials.map((material, index) => [
+      `population ${index} material`,
+      material.bytes,
+    ]),
+  ]) {
+    assert(
+      bytes && packedTransfers.includes(bytes.buffer),
+      `the ${name} buffer is transferred`,
+    );
+  }
+  assert.equal(packedTransfers.length, expectedBuffers.size);
+  assert.equal(new Set(packedTransfers).size, packedTransfers.length);
+  assert.deepEqual(new Set(packedTransfers), expectedBuffers);
+  const inputArrays = [input, ...input.layers].flatMap((value) =>
+    Object.values(value).filter((entry) => ArrayBuffer.isView(entry)),
+  );
+  const inputSizes = inputArrays.map((array) => array.byteLength);
   const packedMoved = structuredClone(packed, { transfer: packedTransfers });
   assert.equal(packed.layers.bytes.byteLength, 0);
+  assert(packedArrays.every((bytes) => bytes.byteLength === 0));
+  assert.deepEqual(
+    inputArrays.map((array) => array.byteLength),
+    inputSizes,
+  );
+  assert(
+    inputSizes.every((size) => size > 0),
+    "packing never detaches the live field inputs",
+  );
   assert.deepEqual(
     packedMoved,
     await api.packWeatherFieldDetailedAsync(input, 32, 17, {
       useWorkers: false,
+      typedMaterials: true,
     }),
   );
 });

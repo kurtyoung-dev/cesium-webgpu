@@ -1476,7 +1476,12 @@ function maskCommentsAndStrings(source) {
       }
     }
   }
-  assert.equal(state, "code", "unterminated comment or string in source");
+  // A line comment that ends at end of file (no final newline) is complete; an
+  // open block comment or string is not.
+  assert.ok(
+    state === "code" || state === "line-comment",
+    "unterminated comment or string in source",
+  );
   return chars.join("");
 }
 

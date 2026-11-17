@@ -13,6 +13,7 @@ export interface CloudShadowBindGroupCacheEntry {
   shadowUniformSize: number;
   materialFlowBuffer?: GPUBuffer;
   weatherTransition?: CloudWeatherTransitionBindings;
+  weatherMaterialBuffer: GPUBuffer;
   occupancyView?: GPUTextureView;
   occupancyUniformBuffer?: GPUBuffer;
   densityCacheView?: GPUTextureView;
@@ -47,15 +48,22 @@ export function getOrCreateCloudShadowBindGroup(
   shadowUniformBuffer: GPUBuffer,
   shadowUniformOffset: number,
   shadowUniformSize: number,
-  materialFlowBuffer?: GPUBuffer,
-  occupancyView?: GPUTextureView,
-  occupancyUniformBuffer?: GPUBuffer,
-  densityCacheView?: GPUTextureView,
-  densityCacheUniform?: GPUBuffer,
-  deepShadowView?: GPUTextureView,
-  deepShadowUniform?: GPUBuffer,
-  weatherTransition?: CloudWeatherTransitionBindings,
+  materialFlowBuffer: GPUBuffer | undefined,
+  occupancyView: GPUTextureView | undefined,
+  occupancyUniformBuffer: GPUBuffer | undefined,
+  densityCacheView: GPUTextureView | undefined,
+  densityCacheUniform: GPUBuffer | undefined,
+  deepShadowView: GPUTextureView | undefined,
+  deepShadowUniform: GPUBuffer | undefined,
+  weatherTransition: CloudWeatherTransitionBindings | undefined,
+  weatherMaterialBuffer: GPUBuffer,
 ): GPUBindGroup {
+  // Binding 31 is mandatory in the CloudShadow layout; a group without it is invalid.
+  if (!weatherMaterialBuffer) {
+    throw new TypeError(
+      "Cloud shadow bind group requires the weather material buffer for binding 31.",
+    );
+  }
   const entry = cache[slot];
   if (
     entry?.layout === layout &&
@@ -70,6 +78,7 @@ export function getOrCreateCloudShadowBindGroup(
     entry.shadowUniformSize === shadowUniformSize &&
     entry.materialFlowBuffer === materialFlowBuffer &&
     entry.weatherTransition === weatherTransition &&
+    entry.weatherMaterialBuffer === weatherMaterialBuffer &&
     entry.occupancyView === occupancyView &&
     entry.occupancyUniformBuffer === occupancyUniformBuffer &&
     entry.densityCacheView === densityCacheView &&
@@ -89,6 +98,7 @@ export function getOrCreateCloudShadowBindGroup(
       { binding: 6, resource: shapeView },
       { binding: 7, resource: detailView },
       { binding: 8, resource: noiseSampler },
+      { binding: 31, resource: { buffer: weatherMaterialBuffer } },
       ...(materialFlowBuffer
         ? [
             { binding: 15, resource: { buffer: materialFlowBuffer } },
@@ -152,6 +162,7 @@ export function getOrCreateCloudShadowBindGroup(
     shadowUniformSize,
     materialFlowBuffer,
     weatherTransition,
+    weatherMaterialBuffer,
     occupancyView,
     occupancyUniformBuffer,
     densityCacheView,

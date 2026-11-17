@@ -1,4 +1,4 @@
-// @purpose Pins that each cloud collection's scene-clock weather is ticked exactly once per frame on the real per-frame update order, with a census that fails closed when the frame path gains an import this spec does not account for.
+// @purpose Pins that each cloud collection's scene-clock weather is ticked exactly once per frame on the real per-frame update order, on a context with a cloud feature renderer (WebGPU) and on one without (WebGL), with a census that fails closed when the frame path gains an import this spec does not account for.
 // @status ACTIVE
 
 // A collection's `_updateWeather` advances the weather state it publishes with
@@ -41,6 +41,12 @@
 // The cloud collections' option that asks for the WebGL fallback is set on in
 // every drive, so a frame-path hook gated on it is exercised whenever it exists.
 //
+// The imported-helper controls load the exact banked weather-fallback helper
+// (fixtures/cloud-weather-update-count-3490b-hook.mjs, pinned by hash) into the
+// real frame path and require the managed-deck count, not a missing context
+// API, to reject it; a synthetic hook module checks the same count with the
+// option on and off.
+//
 // Behaviour measured: how many times `_updateWeather` runs per collection per
 // frame, and how many times the collection's weather state is ticked.
 //
@@ -49,11 +55,12 @@
 // expectations to fail.
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { bundle, stem } from "./lib/engine-stub-bundler.mjs";
+import { bundle, scanImports, stem } from "./lib/engine-stub-bundler.mjs";
 
 const sceneDirectory = fileURLToPath(
   new URL("../../packages/engine/Source/Scene/", import.meta.url),
@@ -65,6 +72,8 @@ const FRAMES = 3;
 const REAL = [
   "CloudCollection",
   "CloudVolumetrics",
+  "CloudVolumetricCacheControls",
+  "CloudSpatialProxyControls",
   "CloudRenderMode",
   "CloudType",
   "CloudWeatherFallback",
@@ -211,26 +220,205 @@ function unclassifiedFrameImports(sources = {}) {
   return unclassified;
 }
 
+const engineSourceDirectory = path.resolve(sceneDirectory, "..");
+const hookPath = fileURLToPath(
+  new URL(
+    "./fixtures/cloud-weather-update-count-3490b-hook.mjs",
+    import.meta.url,
+  ),
+);
+const HOOK_STEM = "cloud-weather-update-count-3490b-hook";
+const HOOK_IMPORT =
+  "../../../../Tools/visual-regression/fixtures/cloud-weather-update-count-3490b-hook.mjs";
+const BANKED_SOURCE_SHA256 =
+  "6087d08a8216af1442efb3aa681f5a003dedbeafcf7a9086201c65ac5bce59b3";
+const hookSource = readFileSync(hookPath, "utf8").replaceAll("\r\n", "\n");
+// The formatter sentinel is outside the verbatim function body. The final
+// LF belongs to the relocated ESM file; the banked patch has no trailing LF.
+const canonicalHookSource = hookSource
+  .replace("// prettier-ignore\n", "")
+  .replace(/\n$/, "")
+  .replace(
+    '"../../../packages/engine/Source/Renderer/FeatureRendererKey.js"',
+    '"../Renderer/FeatureRendererKey.js"',
+  )
+  .replace(
+    '"../../../packages/engine/Source/Scene/SceneMode.js"',
+    '"./SceneMode.js"',
+  );
+assert.equal(
+  createHash("sha256").update(canonicalHookSource).digest("hex"),
+  BANKED_SOURCE_SHA256,
+  "3490b fixture must retain the exact banked source apart from its two relocated import paths",
+);
+
+// Every Scene/cloud import reachable through the real frame modules is either
+// real or named here. Reasons apply only to this update-count fixture, never to
+// general scene/render correctness. An unclassified new helper fails before build.
+const FRAME_STUB_REASONS = {
+  "Scene/GlobeSurfaceShaderSet.js":
+    "No shader compilation; globe rendering is outside the update-count assertion.",
+  "Scene/WaterClassificationProvider.js":
+    "Water providers are constructor placeholders; no water data is requested.",
+  "Scene/GlobalCoastlineWaterClassificationProvider.js":
+    "No coastline data is requested by these cloud frames.",
+  "Scene/BathymetryTensorMap.js":
+    "No bathymetry load or water classification is driven.",
+  "Scene/GlobeSurfaceTileProvider.js":
+    "Terrain tile work is excluded; managed-cloud beginFrame remains real.",
+  "Scene/GlobeTranslucency.js": "No globe draw or translucency is executed.",
+  "Scene/ImageryLayer.js": "No imagery rendering is executed.",
+  "Scene/ImageryLayerCollection.js":
+    "Globe constructor placeholder; no imagery collection behavior is asserted.",
+  "Scene/TileMapServiceImageryProvider.js":
+    "No imagery service or network is requested.",
+  "Scene/GlobeNightImagery.js":
+    "Night-imagery reconciliation is outside cloud-weather ownership.",
+  "Scene/CelestialWaterReflection.js":
+    "Only unrelated water-default constants are consumed.",
+  "Scene/GlobeOceanWaveClock.js":
+    "Ocean clock behavior is independent of cloud weather ticks.",
+  "Scene/findGlobeHeightTile.js":
+    "The height-tile quadtree walk of Globe.getHeight is not reached by a weather tick.",
+  "Scene/QuadtreePrimitive.js":
+    "Terrain traversal/rendering is excluded from this fixture.",
+  "Scene/ShadowMode.js": "Only unrelated globe shadow defaults are consumed.",
+  "Scene/SceneRenderer.js":
+    "Command execution is outside the primitive update phase being counted.",
+  "Scene/SceneDebug.js": "Debug-frustum drawing is excluded.",
+  "Scene/BlendingState.js":
+    "Only billboard draw setup would consume this state.",
+  "Scene/Weather/WeatherProvider.js":
+    "No weather generation is requested; actual CloudWeatherState.update entries are counted.",
+  "Scene/Weather/SynopticWeatherSource.js":
+    "Field generation is outside the once-per-frame ownership assertion.",
+  "Shaders/CloudCollectionFS.js":
+    "Billboard shader text is not compiled by this update-count fixture.",
+  "Shaders/CloudCollectionVS.js":
+    "Billboard shader text is not compiled by this update-count fixture.",
+  "Shaders/CloudNoiseFS.js": "No WebGL cloud noise draw is executed.",
+  "Shaders/CloudNoiseVS.js": "No WebGL cloud noise draw is executed.",
+};
+
+function assertFrameImports({
+  entryPath,
+  entrySource,
+  real,
+  overrides = [],
+  allowHookStub = false,
+  stubSources = {},
+}) {
+  const realStems = new Set(real.map(stem));
+  const visited = new Set(),
+    pending = [[entryPath, entrySource]];
+  while (pending.length) {
+    const [modulePath, provided] = pending.pop();
+    if (visited.has(modulePath)) continue;
+    visited.add(modulePath);
+    let source =
+      provided ?? readFileSync(modulePath, "utf8").replaceAll("\r\n", "\n");
+    for (const override of overrides) {
+      if (stem(override.basename) === stem(modulePath))
+        source = override.mutate(source);
+    }
+    const imports = new Set(scanImports(source).keys());
+    for (const match of source.matchAll(/^import\s*["']([^"']+)["']/gm))
+      imports.add(match[1]);
+    for (const match of source.matchAll(
+      /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
+    ))
+      imports.add(match[1]);
+    for (const specifier of imports) {
+      if (!specifier.startsWith(".")) continue;
+      // A module whose source this spec supplies inline is classified by that source.
+      if (Object.hasOwn(stubSources, specifier)) continue;
+      let target = path.resolve(path.dirname(modulePath), specifier);
+      const base = stem(target);
+      if (base === HOOK_STEM && allowHookStub) continue; // Only the explicit old-blindness diagnostic uses this.
+      const relative = path
+        .relative(engineSourceDirectory, target)
+        .replaceAll("\\", "/");
+      const governed =
+        relative.startsWith("Scene/") ||
+        /^Cloud/.test(base) ||
+        base === HOOK_STEM;
+      const isReal = realStems.has(base);
+      if (governed && !isReal) {
+        assert.ok(
+          FRAME_STUB_REASONS[relative],
+          "unclassified frame import: " +
+            path.basename(modulePath) +
+            " -> " +
+            specifier,
+        );
+      }
+      if (isReal && !visited.has(target)) {
+        if (!existsSync(target) && target.endsWith(".js"))
+          target = target.slice(0, -3) + ".ts";
+        pending.push([target, undefined]);
+      }
+    }
+  }
+}
+
+function injectBankedHook(source) {
+  source = replaceOnce(
+    source,
+    'import SceneMode from "./SceneMode.js";',
+    'import SceneMode from "./SceneMode.js";\nimport updateCloudWeatherFallback from "' +
+      HOOK_IMPORT +
+      '";',
+  );
+  return replaceOnce(
+    source,
+    "    scene._globe.render(frameState);\n  }\n}\n\nfunction executeWebVRCommands(",
+    "    scene._globe.render(frameState);\n  }\n  updateCloudWeatherFallback(scene, frameState);\n}\n\nfunction executeWebVRCommands(",
+  );
+}
+
 async function loadFramePath({
   globeMutate,
   label,
   overrides = [],
   stubSources,
+  importedHook = false,
+  hideImportedHook = false,
+  allowHookStub = false,
 } = {}) {
   const globePath = path.join(sceneDirectory, "Globe.js");
-  const source = readFileSync(globePath, "utf8").replaceAll("\r\n", "\n");
+  const source =
+    readFileSync(globePath, "utf8").replaceAll("\r\n", "\n") +
+    "\n" +
+    'import FrameCloudCollection from "./CloudCollection.js";\n' +
+    'import FrameCloudRenderMode from "./CloudRenderMode.js";\n' +
+    'import FramePrimitiveCollection from "./PrimitiveCollection.js";\n' +
+    'import FrameSceneMode from "./SceneMode.js";\n' +
+    'import FrameFeatureRendererKey from "../Renderer/FeatureRendererKey.js";\n' +
+    'import { updateAndRenderPrimitives as frameUpdateAndRenderPrimitives } from "./ViewportExecutor.js";\n' +
+    "export { FrameCloudCollection as CloudCollection, FrameCloudRenderMode as CloudRenderMode, FramePrimitiveCollection as PrimitiveCollection, FrameSceneMode as SceneMode, FrameFeatureRendererKey as FeatureRendererKey, frameUpdateAndRenderPrimitives as updateAndRenderPrimitives };\n";
+  const frameOverrides = [...overrides];
+  if (importedHook)
+    frameOverrides.unshift({
+      basename: "ViewportExecutor.js",
+      mutate: injectBankedHook,
+      label: "verbatim imported 3490b hook",
+    });
+  const real = [
+    ...REAL,
+    ...(importedHook && !hideImportedHook ? [HOOK_STEM] : []),
+  ];
+  assertFrameImports({
+    entryPath: globePath,
+    entrySource: globeMutate ? globeMutate(source) : source,
+    real,
+    overrides: frameOverrides,
+    allowHookStub,
+    stubSources,
+  });
   return bundle({
     path: globePath,
-    source:
-      `${source}\n` +
-      'import FrameCloudCollection from "./CloudCollection.js";\n' +
-      'import FrameCloudRenderMode from "./CloudRenderMode.js";\n' +
-      'import FramePrimitiveCollection from "./PrimitiveCollection.js";\n' +
-      'import FrameSceneMode from "./SceneMode.js";\n' +
-      'import FrameFeatureRendererKey from "../Renderer/FeatureRendererKey.js";\n' +
-      'import { updateAndRenderPrimitives as frameUpdateAndRenderPrimitives } from "./ViewportExecutor.js";\n' +
-      "export { FrameCloudCollection as CloudCollection, FrameCloudRenderMode as CloudRenderMode, FramePrimitiveCollection as PrimitiveCollection, FrameSceneMode as SceneMode, FrameFeatureRendererKey as FeatureRendererKey, frameUpdateAndRenderPrimitives as updateAndRenderPrimitives };\n",
-    real: REAL,
+    source,
+    real,
     preseed: [
       "CloudCollection.js",
       "CloudWeatherState.js",
@@ -240,7 +428,7 @@ async function loadFramePath({
     ].map((name) => path.join(sceneDirectory, name)),
     mutate: globeMutate,
     label,
-    overrides,
+    overrides: frameOverrides,
     stubSources,
   });
 }
@@ -349,6 +537,92 @@ test("census: an import of a real module is accepted", () => {
   );
 });
 
+function assertRealControlCompanions(api) {
+  const collection = new api.CloudCollection();
+  const experimental = collection.volumetric.experimental;
+  for (const key of ["cloudDensityCacheSize", "cloudSpatialHlod"]) {
+    const descriptor = Object.getOwnPropertyDescriptor(experimental, key);
+    assert.equal(
+      typeof descriptor?.get,
+      "function",
+      key + " actual helper getter",
+    );
+    assert.equal(
+      typeof descriptor?.set,
+      "function",
+      key + " actual helper setter",
+    );
+    assert.equal(
+      descriptor.enumerable,
+      true,
+      key + " must reach collection flattening",
+    );
+  }
+  assert.equal(experimental.cloudDensityCacheSize, 32);
+  assert.equal(experimental.cloudSpatialHlod, false);
+  experimental.cloudDensityCacheSize = 64;
+  experimental.cloudSpatialHlod = true;
+  const config = collection._resolveVolumetricConfig();
+  assert.equal(config.cloudDensityCacheSize, 64);
+  assert.equal(config.cloudSpatialHlod, true);
+}
+
+test("frame bootstrap executes both real Scene control companions", async () => {
+  assertRealControlCompanions(await loadBaseline());
+});
+
+for (const [name, before, after] of [
+  [
+    "cache descriptors",
+    "...createCloudVolumetricCacheDescriptors(),",
+    "...(false ? createCloudVolumetricCacheDescriptors() : {}),",
+  ],
+  [
+    "spatial controls",
+    "    installCloudSpatialProxyControls(experimental, options.experimental);",
+    "    if (false) installCloudSpatialProxyControls(experimental, options.experimental);",
+  ],
+]) {
+  test(
+    "unreachable " + name + " fail the same actual companion predicate",
+    async () => {
+      const api = await loadFramePath({
+        overrides: [
+          {
+            basename: "CloudVolumetrics.js",
+            label: "inert " + name,
+            mutate: (source) => replaceOnce(source, before, after),
+          },
+        ],
+      });
+      assert.throws(() => assertRealControlCompanions(api), {
+        name: "AssertionError",
+        message: /actual helper getter/,
+      });
+    },
+  );
+}
+
+test("real Scene companions also reject an inert unexpected helper import", async () => {
+  await assert.rejects(
+    loadFramePath({
+      overrides: [
+        {
+          basename: "CloudSpatialProxyControls.ts",
+          label: "unclassified companion dependency",
+          mutate: (source) =>
+            'import "./CloudControlsUnclassified.js";\n' + source,
+        },
+      ],
+    }),
+    {
+      name: "AssertionError",
+      message:
+        /unclassified frame import: CloudSpatialProxyControls.ts -> .*CloudControlsUnclassified/,
+    },
+  );
+});
+
 // ---------------------------------------------------------------------------
 // The drive.
 // ---------------------------------------------------------------------------
@@ -394,45 +668,84 @@ function instrument(collection) {
 
 /**
  * A context with the surface the frame path reads. WebGPU carries the cloud
- * collection feature renderer; both backends carry the procedural-cloud
- * fallback renderer, its status and readiness, and a volumetric-cloud request
- * slot that a request fills and a consume empties.
+ * collection feature renderer (unless noConsumer withholds it) and a
+ * volumetric-cloud request slot that a request fills and a consume empties;
+ * every status, readiness and lookup call is recorded. The procedural-cloud
+ * fallback renderer is ready on both backends when fallbackRenderer is set,
+ * and counts the frames it is driven.
  */
-function makeContext(webgpu, FeatureRendererKey, counts) {
-  const cloudCollectionRenderer = { update() {} };
-  const proceduralRenderer = {
-    updateFallback() {
-      counts.fallbackRendererCalls++;
-    },
+function makeContext(
+  webgpu,
+  FeatureRendererKey,
+  { noConsumer = false, fallbackRenderer = false } = {},
+) {
+  const calls = {
+    status: [],
+    readiness: [],
+    lookups: [],
+    requests: 0,
+    consumed: 0,
+    fallbackRenderer: 0,
   };
-  let request;
-  const getFeatureRenderer = (key) => {
-    if (webgpu && key === FeatureRendererKey.CLOUD_COLLECTION) {
-      return cloudCollectionRenderer;
-    }
-    return key === FeatureRendererKey.PROCEDURAL_CLOUDS
-      ? proceduralRenderer
-      : undefined;
-  };
-  return {
-    getFeatureRenderer,
-    getFeatureRendererStatus: (key) => ({ renderer: getFeatureRenderer(key) }),
-    getFeatureRendererReadiness: () => ({ kind: "ready" }),
-    get hasVolumetricCloudRequest() {
-      return request !== undefined;
-    },
-    requestVolumetricClouds: webgpu
-      ? (config) => {
-          request ??= config;
+  const collectionRenderer = { update() {} },
+    proceduralRenderer = fallbackRenderer
+      ? {
+          updateFallback() {
+            calls.fallbackRenderer++;
+          },
         }
-      : undefined,
-    consumeVolumetricCloudRequest: () => {
-      const taken = request;
-      request = undefined;
-      return taken;
-    },
-    instancedArrays: true,
+      : {};
+  const states = new Map([
+    [
+      FeatureRendererKey.CLOUD_COLLECTION,
+      webgpu && !noConsumer
+        ? { kind: "ready", renderer: collectionRenderer, generation: 0 }
+        : { kind: "unsupported", generation: 0 },
+    ],
+    [
+      FeatureRendererKey.PROCEDURAL_CLOUDS,
+      webgpu || fallbackRenderer
+        ? { kind: "ready", renderer: proceduralRenderer, generation: 0 }
+        : { kind: "unsupported", generation: 0 },
+    ],
+  ]);
+  const state = (key) => {
+    assert.ok(states.has(key), "fixture must classify feature key " + key);
+    return states.get(key);
   };
+  const context = {
+    calls,
+    instancedArrays: true,
+    _volumetricCloudRequest: undefined,
+    getFeatureRendererStatus(key) {
+      calls.status.push(key);
+      return state(key);
+    },
+    getFeatureRendererReadiness(key) {
+      calls.readiness.push(key);
+      return state(key);
+    },
+    getFeatureRenderer(key) {
+      calls.lookups.push(key);
+      const readiness = state(key);
+      return readiness.kind === "ready" ? readiness.renderer : undefined;
+    },
+    get hasVolumetricCloudRequest() {
+      return this._volumetricCloudRequest?.enabled === true;
+    },
+    consumeVolumetricCloudRequest() {
+      calls.consumed++;
+      const request = this._volumetricCloudRequest;
+      this._volumetricCloudRequest = undefined;
+      return request;
+    },
+  };
+  if (webgpu)
+    context.requestVolumetricClouds = (config) => {
+      calls.requests++;
+      context._volumetricCloudRequest = config;
+    };
+  return context;
 }
 
 /**
@@ -442,23 +755,37 @@ function makeContext(webgpu, FeatureRendererKey, counts) {
  */
 function driveFrames(
   api,
-  { webgpu, managedOn, userOn, fallbackOption = true, frames = FRAMES },
+  {
+    webgpu,
+    managedOn,
+    userOn,
+    frames = FRAMES,
+    fallbackOn = true,
+    noConsumer = false,
+    managedShow = true,
+    fallbackRenderer = false,
+  },
 ) {
   const { default: Globe, CloudCollection, PrimitiveCollection } = api;
-  const counts = { fallbackRendererCalls: 0 };
-  const context = makeContext(webgpu, api.FeatureRendererKey, counts);
+  const context = makeContext(webgpu, api.FeatureRendererKey, {
+    noConsumer,
+    fallbackRenderer,
+  });
   const globe = new Globe({ maximumRadius: 6378137, minimumRadius: 6356752 });
   globe.render = () => {};
   const managed = globe.defaultCloudCollection;
   managed.enableVolumetric = managedOn;
   managed.volumetric.cloudWeatherMap = true;
-  managed.volumetric.cloudWeatherFallback = fallbackOption;
+  // This excluded dial exists only in the banked hook fixture and the synthetic
+  // hook module, not the engine.
+  managed.volumetric.cloudWeatherFallback = fallbackOn;
+  managed.show = managedShow;
   const managedCounters = instrument(managed);
 
   const primitives = new PrimitiveCollection();
   const user = new CloudCollection({ enableVolumetric: userOn });
   user.volumetric.cloudWeatherMap = true;
-  user.volumetric.cloudWeatherFallback = fallbackOption;
+  user.volumetric.cloudWeatherFallback = fallbackOn;
   const userCounters = instrument(user);
   primitives.add(user);
 
@@ -478,7 +805,9 @@ function driveFrames(
     frameState,
     mode: frameState.mode,
     _globe: globe,
-    globe,
+    get globe() {
+      return this._globe;
+    },
     _groundPrimitives: new PrimitiveCollection(),
     _primitives: primitives,
   };
@@ -513,7 +842,10 @@ function driveFrames(
       perFrame,
       managedState: managed._weatherState !== undefined,
       userState: user._weatherState !== undefined,
-      fallbackRendererCalls: counts.fallbackRendererCalls,
+      fallbackRendererCalls: context.calls.fallbackRenderer,
+      contextCalls: context.calls,
+      fallbackOn,
+      publicGlobeMatches: scene.globe === globe,
     };
   } finally {
     managed._weatherState?.destroy();
@@ -818,7 +1150,8 @@ for (const webgpu of [true, false]) {
       webgpu,
       managedOn: true,
       userOn: true,
-      fallbackOption: false,
+      fallbackOn: false,
+      fallbackRenderer: true,
     };
     const run = driveFrames(api, options);
     assertWeatherTickedOncePerFrame(run, options);
@@ -829,3 +1162,220 @@ for (const webgpu of [true, false]) {
     );
   });
 }
+
+// Imported-helper proof controls for the excluded banked fallback.
+
+function assertBankedHookCounts(run, webgpu, { noConsumer = false } = {}) {
+  assert.equal(
+    run.publicGlobeMatches,
+    true,
+    "the imported hook sees public scene.globe",
+  );
+  assert.equal(run.fallbackOn, true, "the fallback option is live");
+  run.perFrame.forEach((frame, i) => {
+    assert.equal(
+      frame.managed.updates,
+      2,
+      "banked hook frame " + (i + 1) + ": managed updates must reach two",
+    );
+    assert.equal(
+      frame.managed.ticks,
+      webgpu && !noConsumer ? 2 : 0,
+      "banked hook: actual weather-state ticks",
+    );
+    assert.equal(
+      frame.user.updates,
+      webgpu && !noConsumer ? 1 : 0,
+      "banked hook reaches only the managed collection",
+    );
+    assert.equal(
+      frame.user.ticks,
+      webgpu && !noConsumer ? 1 : 0,
+      "user weather is not duplicated",
+    );
+  });
+  assert.ok(
+    run.contextCalls.readiness.length + run.contextCalls.status.length >=
+      FRAMES,
+    "the imported hook must reach a concrete feature status/readiness API",
+  );
+}
+
+test("frame import census rejects a new inert Scene/cloud helper before it can become a no-op stub", async () => {
+  await assert.rejects(
+    loadFramePath({
+      overrides: [
+        {
+          basename: "ViewportExecutor.js",
+          label: "unclassified imported helper",
+          mutate: (source) =>
+            'import neverCalledCloudHelper from "./CloudWeatherUnclassified.js";\n' +
+            source,
+        },
+      ],
+    }),
+    {
+      name: "AssertionError",
+      message: /unclassified frame import.*CloudWeatherUnclassified/,
+    },
+  );
+});
+
+test("frame import census also rejects an inert side-effect Scene import", async () => {
+  await assert.rejects(
+    loadFramePath({
+      overrides: [
+        {
+          basename: "ViewportExecutor.js",
+          label: "unclassified side-effect helper",
+          mutate: (source) =>
+            'import "./CloudWeatherUnclassified.js";\n' + source,
+        },
+      ],
+    }),
+    {
+      name: "AssertionError",
+      message: /unclassified frame import.*CloudWeatherUnclassified/,
+    },
+  );
+});
+
+for (const webgpu of [true, false]) {
+  test(
+    (webgpu ? "WebGPU" : "WebGL") +
+      ": exact imported 3490b hook is rejected specifically by managed update count",
+    async (t) => {
+      const api = await loadFramePath({ importedHook: true });
+      const scenario = {
+        webgpu,
+        managedOn: true,
+        userOn: true,
+        fallbackOn: true,
+      };
+      const run = driveFrames(api, scenario);
+      assertBankedHookCounts(run, webgpu);
+      let countFailure;
+      assert.throws(
+        () => assertWeatherTickedOncePerFrame(run, scenario),
+        (error) => {
+          countFailure = { name: error.name, message: error.message };
+          return (
+            error.name === "AssertionError" &&
+            /frame 1: the managed deck is updated once/.test(error.message)
+          );
+        },
+        "the banked helper must fail by count, never by a missing context API",
+      );
+      t.diagnostic(
+        "B2_COUNTEREXAMPLE " +
+          JSON.stringify({ webgpu, scenario, run, countFailure }),
+      );
+    },
+  );
+}
+
+test("imported-hook control catches the old permissive-stubber blindness", async () => {
+  await assert.rejects(
+    loadFramePath({ importedHook: true, hideImportedHook: true }),
+    {
+      name: "AssertionError",
+      message:
+        /unclassified frame import.*cloud-weather-update-count-3490b-hook/,
+    },
+  );
+  // Explicitly reproduce the old allowlist mistake only as an adversary. The
+  // ordinary once-per-frame assertion passes, but the imported control fails.
+  const api = await loadFramePath({
+    importedHook: true,
+    hideImportedHook: true,
+    allowHookStub: true,
+  });
+  const scenario = {
+    webgpu: true,
+    managedOn: true,
+    userOn: true,
+    fallbackOn: true,
+  };
+  const blind = driveFrames(api, scenario);
+  assertWeatherTickedOncePerFrame(blind, scenario);
+  assert.throws(() => assertBankedHookCounts(blind, true), {
+    name: "AssertionError",
+    message: /managed updates must reach two/,
+  });
+});
+
+test("imported-hook count control rejects an unreachable banked weather call", async () => {
+  const api = await loadFramePath({
+    importedHook: true,
+    overrides: [
+      {
+        basename: HOOK_STEM,
+        label: "banked call made inert",
+        mutate: (source) =>
+          replaceOnce(
+            source,
+            "  if (managedFallback) { collection?._updateWeather?.(frameState); }",
+            "  if (false && managedFallback) { collection?._updateWeather?.(frameState); }",
+          ),
+      },
+    ],
+  });
+  const scenario = {
+    webgpu: true,
+    managedOn: true,
+    userOn: true,
+    fallbackOn: true,
+  };
+  const inert = driveFrames(api, scenario);
+  assertWeatherTickedOncePerFrame(inert, scenario);
+  assert.throws(() => assertBankedHookCounts(inert, true), {
+    name: "AssertionError",
+    message: /managed updates must reach two/,
+  });
+});
+
+for (const control of [
+  { name: "fallback off", managedOn: true, userOn: false, fallbackOn: false },
+  {
+    name: "managed volumetric deck disabled",
+    managedOn: false,
+    fallbackOn: true,
+  },
+]) {
+  test(
+    "imported-hook control: " + control.name + " preserves one managed update",
+    async () => {
+      const api = await loadFramePath({ importedHook: true });
+      const scenario = { webgpu: true, userOn: true, ...control };
+      const run = driveFrames(api, scenario);
+      assertWeatherTickedOncePerFrame(run, scenario);
+      assert.ok(
+        run.contextCalls.status.length + run.contextCalls.readiness.length >=
+          FRAMES,
+        "the off/disabled control still executes the imported helper",
+      );
+    },
+  );
+}
+
+test("no cloud consumer creates no weather state; imported fallback still exposes duplicate managed calls", async () => {
+  const scenario = {
+    webgpu: true,
+    managedOn: true,
+    userOn: true,
+    noConsumer: true,
+    fallbackOn: true,
+  };
+  const normal = driveFrames(await loadBaseline(), scenario);
+  assertWeatherTickedOncePerFrame(normal, { ...scenario, webgpu: false });
+  const banked = driveFrames(
+    await loadFramePath({ importedHook: true }),
+    scenario,
+  );
+  assertBankedHookCounts(banked, true, { noConsumer: true });
+  assert.throws(
+    () =>
+      assertWeatherTickedOncePerFrame(banked, { ...scenario, webgpu: false }),
+    { name: "AssertionError", message: /the managed deck is updated once/ },
+  );
+});

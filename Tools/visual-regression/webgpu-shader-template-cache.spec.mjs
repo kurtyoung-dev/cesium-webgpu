@@ -247,20 +247,42 @@ test("real WGSL corpus retains exact emitted bytes and zero-ext water behavior",
   const files = shaderFiles(
     path.join(root, "packages/engine/Source/Shaders/WebGPU"),
   );
-  let comparisons = 0;
+  const extDefines = E;
+  let comparisons = 0,
+    extBearing = 0;
   for (const file of files) {
     const source = fs.readFileSync(file, "utf8");
+    // The main implementation predates the ext word and refuses ext-word names,
+    // so a source with an ext-word directive is compared against the line-oriented
+    // implementation at zero ext, and main must still refuse it.
+    const usesExt = [...source.matchAll(/^\s*\/\/>>ifdef\s+(\w+)/gm)].some(
+      (match) => Object.hasOwn(extDefines, match[1]),
+    );
+    if (usesExt) extBearing++;
     for (const flags of words) {
       same(
         current.preprocess(source, ...flags),
         legacy.preprocess(source, ...flags),
         path.relative(root, file),
       );
-      same(
-        current.preprocess(source, flags[0], flags[1], 0),
-        main.preprocess(source, flags[0], flags[1]),
-        path.relative(root, file) + " water default path",
-      );
+      if (usesExt) {
+        same(
+          current.preprocess(source, flags[0], flags[1], 0),
+          legacy.preprocess(source, flags[0], flags[1], 0),
+          path.relative(root, file) + " zero-ext path",
+        );
+        assert.match(
+          message(() => main.preprocess(source, flags[0], flags[1])),
+          /EXT-word define/,
+          path.relative(root, file) + " pre-ext main refuses ext-word names",
+        );
+      } else {
+        same(
+          current.preprocess(source, flags[0], flags[1], 0),
+          main.preprocess(source, flags[0], flags[1]),
+          path.relative(root, file) + " water default path",
+        );
+      }
       comparisons++;
     }
   }
@@ -270,6 +292,7 @@ test("real WGSL corpus retains exact emitted bytes and zero-ext water behavior",
     JSON.stringify({
       shaderFiles: files.length,
       maskRecipes: words.length,
+      extBearing,
       comparisons,
     }),
   );

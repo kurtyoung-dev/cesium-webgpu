@@ -513,6 +513,15 @@ test("D1 the pass registry and the encode sites agree in BOTH directions", () =>
       encodeLabels.push(m[1] ?? m[2]);
     }
   }
+  // Copy and clear commands are timed by the cloud command wrappers in their
+  // own file: a `beginCommandTiming(encoder, context, "<label>", ...)` there is
+  // an encode site of that label.
+  const commands = readEngine("Renderer/WebGPU/WebGPUCloudCommands.ts");
+  for (const m of commands.matchAll(
+    /\bbeginCommandTiming\(encoder, context, "([^"]+)"/g,
+  )) {
+    encodeLabels.push(m[1]);
+  }
   assert.equal(
     encodeLabels.length,
     CLOUD_TIMED_PASS_NAMES.length,

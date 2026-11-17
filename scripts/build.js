@@ -364,6 +364,7 @@ const workspaceSourceFiles = {
     // Internal named-export helpers; not part of the public engine barrel.
     "!packages/engine/Source/Scene/ClippingPolygonSdfPack.js",
     "!packages/engine/Source/Scene/ViewTemporalHistory.js",
+    "!packages/engine/Source/Scene/ViewFeatureResources.js",
     "!packages/engine/Source/Scene/GlobeNightImagery.js",
     "!packages/engine/Source/Scene/CelestialWaterReflection.js",
     "!packages/engine/Source/Scene/GlobeOceanWaveClock.js",

@@ -354,8 +354,8 @@ const STANDALONE_ENVIRONMENT = [
  * renderer file that imports each. Only those present in the tree are live.
  */
 const STANDALONE_COMPUTE = [
-  { module: "CloudNoiseBake", owner: "WebGPUCloudNoiseResources.ts" },
-  { module: "CloudNoiseMipmap", owner: "WebGPUCloudNoiseResources.ts" },
+  { module: "CloudNoiseBake", owner: "WebGPUCloudNoisePipelines.ts" },
+  { module: "CloudNoiseMipmap", owner: "WebGPUCloudNoisePipelines.ts" },
   { module: "CloudNoiseBounds", owner: "WebGPUCloudNoiseBounds.ts" },
   { module: "CloudDensitySnapshot", owner: "WebGPUCloudDeepShadowCache.ts" },
 ]
@@ -501,6 +501,192 @@ const PRODUCERS = [
   },
 ].filter(({ kernel }) => exists(kernel));
 
+// The spatial producer owns a different assembler and typed/Hi/Ext recipes.
+// Capture its actual preprocess inputs for the census, rather than appending
+// unchecked raw modules solely to make the census pass.
+const SPATIAL_OWNER = RENDERER_DIR + "/WebGPUCloudSpatialProxyProgram.ts";
+const SPATIAL_MODULES = [
+  "CloudSpatialProxyColumns",
+  "CloudSpatialProxyMaterial",
+  "CloudPopulationProxyColumns",
+  "CloudSpatialProxyMips",
+].map((name) => COMPUTE + "/" + name);
+const SPATIAL_RECIPES = [
+  { name: "base", hi: 0, ext: 0, populations: false },
+  {
+    name: "typed",
+    hi: 0,
+    ext: shaderDefines.ShaderDefineExt.CLOUD_WEATHER_MATERIAL,
+    populations: false,
+  },
+  {
+    name: "population",
+    hi:
+      shaderDefines.ShaderDefineHi.CLOUD_WEATHER_POPULATIONS |
+      shaderDefines.ShaderDefineHi.CLOUD_WEATHER_VERTICAL,
+    ext: shaderDefines.ShaderDefineExt.CLOUD_WEATHER_MATERIAL,
+    populations: true,
+  },
+  {
+    name: "joint",
+    hi: shaderDefines.ShaderDefineHi.CLOUD_JOINT_SPATIAL_PROXY,
+    ext: 0,
+    populations: false,
+  },
+  {
+    name: "wind",
+    hi:
+      shaderDefines.ShaderDefineHi.CLOUD_GEOGRAPHIC_WIND |
+      shaderDefines.ShaderDefineHi.CLOUD_WEATHER_POPULATIONS |
+      shaderDefines.ShaderDefineHi.CLOUD_WEATHER_VERTICAL,
+    ext: shaderDefines.ShaderDefineExt.CLOUD_WEATHER_MATERIAL,
+    populations: true,
+  },
+];
+function spatialPins(readText = read) {
+  const producer = readText(RENDERER_DIR + "/WebGPUCloudSpatialProxy.ts");
+  assert.match(
+    producer,
+    /requestCloudSpatialProxyProgram\(request.inputs\)/,
+    "bounded producer requests its actual Program",
+  );
+  assert.ok(
+    producer.includes('from "./WebGPUCloudSpatialProxyProgram.js"'),
+    "bounded producer imports its Program owner",
+  );
+  const owner = readText(SPATIAL_OWNER);
+  for (const [index, name] of [
+    "Columns",
+    "Material",
+    "Population",
+    "Mips",
+  ].entries()) {
+    assert.ok(
+      owner.includes(
+        "import " + name + ' from "../../' + SPATIAL_MODULES[index] + '.js";',
+      ),
+      "spatial producer imports " + name,
+    );
+  }
+  assert.match(
+    owner,
+    /\[inputs.source, Columns, Material, Population\]\.join\("\\n"\)/,
+    "spatial producer joins its three column kernels",
+  );
+  assert.match(
+    owner,
+    /preprocess\(Mips, 0, flags, 0\)/,
+    "spatial producer preprocesses its mip kernel",
+  );
+  for (const entry of [
+    "cloudSpatialProxyBuildMain",
+    "cloudSpatialProxyMipMain",
+  ])
+    assert.ok(owner.includes('"' + entry + '"'), "spatial entry " + entry);
+  for (const define of [
+    "CLOUD_WEATHER_MATERIAL",
+    "CLOUD_GEOGRAPHIC_WIND",
+    "CLOUD_WEATHER_POPULATIONS",
+    "CLOUD_WEATHER_VERTICAL",
+    "CLOUD_JOINT_SPATIAL_PROXY",
+    "CLOUD_NOISE_BAKED_ONLY",
+  ])
+    assert.match(
+      owner,
+      new RegExp("\\." + define + "\\b"),
+      "spatial selected define " + define,
+    );
+  assert.match(owner, /inputs.definesHi/);
+  assert.match(owner, /inputs.definesExt/);
+}
+async function spatialSources(recipe, readText = read, census = []) {
+  spatialPins(readText);
+  const density = await loadProducerProgram(readText);
+  const { code } = await transform(readText(SPATIAL_OWNER), {
+    loader: "ts",
+    format: "cjs",
+  });
+  const formedCode = (
+    await transform(
+      readText(`${RENDERER_DIR}/WebGPUCloudFormedNodeProgram.ts`),
+      { loader: "ts", format: "cjs" },
+    )
+  ).code;
+  const module = { exports: {} };
+  const requireSpatial = (specifier) => {
+    if (specifier === "./WebGPUCloudSpatialProxyProgram.js")
+      return module.exports;
+    if (specifier === "./WebGPUCloudFormedNodeProgram.js") {
+      const formed = { exports: {} };
+      runInNewContext(formedCode, {
+        module: formed,
+        exports: formed.exports,
+        require: requireSpatial,
+      });
+      return formed.exports;
+    }
+    if (specifier === "./WebGPUShaderPreprocessor.js")
+      return {
+        preprocess: (...args) => {
+          census.push(args[0]);
+          return preprocess(...args);
+        },
+      };
+    if (specifier === "./WebGPUShaderDefines.js") return shaderDefines;
+    if (specifier === "./WebGPUCloudDensityCacheProgram.js") return density;
+    const kernel = /^\.\.\/\.\.\/(Shaders\/.+)\.js$/.exec(specifier);
+    assert.ok(kernel, "unexpected formed import " + specifier);
+    return { __esModule: true, default: readText(kernel[1] + ".wgsl") };
+  };
+  runInNewContext(code, {
+    module,
+    exports: module.exports,
+    GPUShaderStage: { COMPUTE: 4 },
+    require: (specifier) => {
+      if (specifier === "./WebGPUShaderPreprocessor.js")
+        return {
+          preprocess: (...args) => {
+            census.push(args[0]);
+            return preprocess(...args);
+          },
+        };
+      if (specifier === "./WebGPUShaderDefines.js") return shaderDefines;
+      if (specifier === "./WebGPUCloudDensityCacheProgram.js") return density;
+      if (specifier === "./WebGPUCloudFormedNodeProgram.js")
+        return requireSpatial(specifier);
+      if (specifier === "./WebGPUShaderModuleCache.js") return {};
+      if (specifier === "./WebGPUCloudWorkBudgets.js") return {};
+      const kernel = /^\.\.\/\.\.\/(Shaders\/.+)\.js$/.exec(specifier);
+      assert.ok(kernel, "unexpected spatial import " + specifier);
+      return { __esModule: true, default: readText(kernel[1] + ".wgsl") };
+    },
+  });
+  const inputs = {
+    source: marchOf(readText),
+    definesHi: recipe.hi,
+    definesExt: recipe.ext,
+    populations: recipe.populations,
+    transition: false,
+    device: {
+      limits: {
+        maxSampledTexturesPerShaderStage: 16,
+        maxStorageBuffersPerShaderStage: 8,
+        maxStorageTexturesPerShaderStage: 4,
+        maxUniformBuffersPerShaderStage: 12,
+        maxSamplersPerShaderStage: 16,
+      },
+    },
+  };
+  if (recipe.formed)
+    inputs.formedMoments = {
+      current: () => true,
+      plan: { current: () => true, source: { inputs } },
+    };
+  const result = module.exports.cloudSpatialProxyProgramSources(inputs);
+  assert.ok(result, "actual spatial assembler admits " + recipe.name);
+  return result;
+}
+
 const marchOf = (readText = read) =>
   composeRendererTemplate(MARCH_RENDERER, "PROCEDURAL_CLOUDS_SOURCE", readText);
 
@@ -531,6 +717,151 @@ async function producerFindings(producer, readText = read) {
 const producerCensus = (producer) =>
   [marchOf(), read(producer.kernel)].join("\n");
 
+const spatialCensusSources = [];
+const spatialSourcesByRecipe = SPATIAL_MODULES.some((module) =>
+  exists(module + ".wgsl"),
+)
+  ? await Promise.all(
+      SPATIAL_RECIPES.map(async (recipe) => ({
+        recipe,
+        result: await spatialSources(recipe, read, spatialCensusSources),
+      })),
+    )
+  : [];
+
+const CONSUMER_OWNER =
+  RENDERER_DIR + "/WebGPUCloudSpatialProxyConsumerProgram.ts";
+const CONSUMER_MODULES = [
+  "CloudSpatialProxy",
+  "CloudSpatialProxyAccess",
+  "CloudSpatialProxySampling",
+  "CloudSpatialProxyFootprintMath",
+  "CloudSpatialProxyFootprint",
+  "CloudSpatialJointProxy",
+  "CloudSpatialProxyTransport",
+].map((name) => ENVIRONMENT + "/" + name);
+function consumerPins(readText = read) {
+  const source = readText(CONSUMER_OWNER);
+  for (const [index, name] of [
+    "Proxy",
+    "Access",
+    "Sampling",
+    "FootprintMath",
+    "Footprint",
+    "Joint",
+    "Transport",
+  ].entries())
+    assert.ok(
+      source.includes(
+        "import " + name + ' from "../../' + CONSUMER_MODULES[index] + '.js";',
+      ),
+    );
+  for (const entry of ["vertexMain", "fragmentMain", "fragmentCloudMaskMain"])
+    assert.ok(source.includes('"' + entry + '"'));
+  assert.match(source, /cloudSpatialProxyConsumerPolicy\(request, options\)/);
+  assert.match(
+    source,
+    /cloudSpatialProxyConsumerSource\(\s*request.inputs.source,\s*policy.formedMoments === true,?\s*\)/,
+  );
+  assert.match(source, /cloudSpatialProxyConsumerReflection\(selected\)/);
+  assert.match(
+    source,
+    /preprocess\(composed, 0, policy.definesHi, policy.definesExt\)/,
+  );
+  assert.ok(source.includes('"fn integrateCloudViewDetailed("'));
+  assert.ok(source.includes('"cloudSpatialProxyAmbientColors"'));
+}
+async function consumerSources(recipe, readText = read, witness = []) {
+  consumerPins(readText);
+  const loaded = {};
+  for (const name of [
+    "WebGPUCloudTierPresets",
+    "WebGPUCloudSpatialProxyQuery",
+    "WebGPUCloudSpatialProxyConsumerProgram",
+  ]) {
+    const { code } = await transform(
+      readText(RENDERER_DIR + "/" + name + ".ts"),
+      { loader: "ts", format: "cjs" },
+    );
+    const module = { exports: {} };
+    runInNewContext(code, {
+      module,
+      exports: module.exports,
+      GPUShaderStage: { FRAGMENT: 2 },
+      require: (specifier) => {
+        if (specifier === "./WebGPUShaderPreprocessor.js")
+          return { preprocess };
+        if (specifier === "./WebGPUShaderDefines.js") return shaderDefines;
+        const imported = specifier.replace(/^\.\//, "").replace(/\.js$/, "");
+        if (loaded[imported]) return loaded[imported];
+        const kernel = /^\.\.\/\.\.\/(Shaders\/.+)\.js$/.exec(specifier);
+        assert.ok(kernel, "unexpected consumer import " + specifier);
+        return { __esModule: true, default: readText(kernel[1] + ".wgsl") };
+      },
+    });
+    loaded[name] = module.exports;
+  }
+  const tier = loaded.WebGPUCloudTierPresets,
+    data = new Float32Array(196);
+  data[74] =
+    tier.CLOUD_QF_NOISE_BAKED |
+    tier.CLOUD_QF_HIGH_PRECISION |
+    tier.CLOUD_QF_PLANET_DENSITY;
+  if (recipe.name === "joint") data[74] |= tier.CLOUD_QF_MULTI_DECK;
+  data[177] = Number(recipe.name === "wind");
+  const request = {
+    data,
+    wind: [0, 0, 0],
+    options: {
+      cloudSpatialHlod: true,
+      cloudSpatialProxyJointDecks: recipe.name === "joint",
+    },
+    inputs: {
+      source: marchOf(readText),
+      definesHi: recipe.hi,
+      definesExt: recipe.ext,
+      typedMaterials: recipe.ext !== 0,
+      populations: recipe.populations,
+      vertical: recipe.populations,
+      geographic: recipe.name === "wind",
+      transition: false,
+      sampledTextures: 13,
+      storageBuffers: 4,
+      device: {
+        limits: {
+          maxSampledTexturesPerShaderStage: 16,
+          maxStorageBuffersPerShaderStage: 8,
+          maxUniformBuffersPerShaderStage: 12,
+          maxSamplersPerShaderStage: 16,
+          maxUniformBufferBindingSize: 65536,
+          maxBufferSize: 2 ** 28,
+        },
+      },
+    },
+  };
+  const owner = loaded.WebGPUCloudSpatialProxyConsumerProgram,
+    raw = owner.cloudSpatialProxyConsumerSource(request.inputs.source),
+    program = owner.cloudSpatialProxyConsumerProgram(request);
+  if (raw)
+    witness.push(
+      preprocess(
+        raw,
+        0,
+        recipe.hi | shaderDefines.ShaderDefineHi.CLOUD_SPATIAL_PROXY,
+        recipe.ext,
+      ),
+    );
+  assert.ok(raw, "actual consumer raw join " + recipe.name);
+  assert.ok(program, "actual consumer recipe " + recipe.name);
+  return { raw, program };
+}
+const consumerSourcesByRecipe = await Promise.all(
+  SPATIAL_RECIPES.map(async (recipe) => ({
+    recipe,
+    ...(await consumerSources(recipe)),
+  })),
+);
+
 const templates = cloudTemplates();
 const composed = templates.map(({ file, constant }) => ({
   label: `${constant} (${file})`,
@@ -551,11 +882,53 @@ const standalone = [
   })),
 ];
 
+// Formed recipes are separate from the original five basic recipes. Both
+// assembler paths must actually run; their preprocess witnesses feed K0.
+const formedRecipe = {
+  ...SPATIAL_RECIPES.find((value) => value.name === "population"),
+  name: "formed-population",
+  formed: true,
+};
+const formedResult = await spatialSources(
+  formedRecipe,
+  read,
+  spatialCensusSources,
+);
+const formedConsumerRaw = await (async () => {
+  const { engine, gpu } =
+    await import("./cloud-formed-current/consumer-tests/support.mjs");
+  return engine()
+    .load(gpu + "WebGPUCloudSpatialProxyConsumerProgram.ts")
+    .cloudSpatialProxyConsumerSource(marchOf(), true);
+})();
+test("formed dependencies assemble through actual producer and regional consumer owners", () => {
+  assert.equal(formedResult.buildBytes, 48);
+  assert.equal(formedResult.mipDomainBytes, 32);
+  assert.deepEqual(duplicateFunctions(formedResult.source), []);
+  assert.deepEqual(duplicateFunctions(formedResult.mipSource), []);
+  assert.ok(formedConsumerRaw);
+  for (const name of ["CloudFormedNodeColumns", "CloudFormedNodeMips"]) {
+    const text = read(COMPUTE + "/" + name + ".wgsl");
+    assert.ok(
+      spatialCensusSources.some((source) => source.includes(text)),
+      name,
+    );
+  }
+  const query = readEngineShader(`${ENVIRONMENT}/CloudFormedNodeQuery.wgsl`);
+  assert.ok(formedConsumerRaw.includes(query));
+  assert.ok(
+    !consumerSourcesByRecipe.some((value) => value.raw.includes(query)),
+  );
+});
+
 /** The texts the K0 census searches for a module's text. */
 const censusTexts = () => [
   ...composed.map((entry) => entry.source),
   ...standalone.map((entry) => entry.source),
   ...PRODUCERS.map(producerCensus),
+  ...spatialCensusSources,
+  ...consumerSourcesByRecipe.map((value) => value.raw),
+  formedConsumerRaw,
 ];
 
 /** The cloud module files below `directory` (`Environment/` or `Compute/`), as paths below the engine source. */
@@ -1035,4 +1408,317 @@ test("K10 inertness: a Compute cloud module left out of every source turns the c
       `${file} left out of every source is reported`,
     );
   }
+});
+
+// The closure parser reports duplicate declarations and malformed brace bodies
+// with the same boundary diagnostic. Require an independent duplicate witness
+// in the actual preprocessed input; a parser/import/assertion failure is not one.
+function spatialDuplicateDiagnostic(error, census, recipe) {
+  return (
+    error?.message === "Invalid cloud density function boundary." &&
+    census.some(
+      (text) =>
+        duplicateFunctions(
+          preprocess(
+            text,
+            0,
+            recipe.hi | shaderDefines.ShaderDefineHi.CLOUD_NOISE_BAKED_ONLY,
+            recipe.ext,
+          ),
+        ).length > 0,
+    )
+  );
+}
+async function spatialDuplicateRejected(
+  recipe,
+  readText = read,
+  classify = spatialDuplicateDiagnostic,
+) {
+  const census = [];
+  try {
+    const result = await spatialSources(recipe, readText, census);
+    return (
+      duplicateFunctions(result.source).length > 0 ||
+      duplicateFunctions(result.mipSource).length > 0
+    );
+  } catch (error) {
+    if (!classify(error, census, recipe)) throw error;
+    return true;
+  }
+}
+
+for (const { recipe, result } of spatialSourcesByRecipe) {
+  test(
+    "K9 spatial " +
+      recipe.name +
+      " actual columns and mip entries have unique functions",
+    () => {
+      for (const [text, entry] of [
+        [result.source, "cloudSpatialProxyBuildMain"],
+        [result.mipSource, "cloudSpatialProxyMipMain"],
+      ]) {
+        assert.ok(text.includes("fn " + entry + "("));
+        assert.deepEqual(duplicateFunctions(text), []);
+        assert.ok(
+          definedFunctions(text).length >
+            (entry === "cloudSpatialProxyMipMain" ? 1 : 3),
+        );
+      }
+    },
+  );
+}
+
+test("K10 spatial actual owner/import/entry/define and duplicate-function mutations fail", async () => {
+  if (!spatialSourcesByRecipe.length) return;
+  for (const from of [
+    ...SPATIAL_MODULES.map((name) => name + ".js"),
+    '"cloudSpatialProxyBuildMain"',
+    '"cloudSpatialProxyMipMain"',
+    ...[
+      "CLOUD_WEATHER_MATERIAL",
+      "CLOUD_GEOGRAPHIC_WIND",
+      "CLOUD_WEATHER_POPULATIONS",
+      "CLOUD_WEATHER_VERTICAL",
+      "CLOUD_JOINT_SPATIAL_PROXY",
+      "CLOUD_NOISE_BAKED_ONLY",
+    ].map((name) => "." + name),
+    "[inputs.source, Columns, Material, Population]",
+  ]) {
+    const to = from.endsWith('"')
+      ? from.slice(0, -1) + 'Renamed"'
+      : from.startsWith("[")
+        ? from.replace("Population", "PopulationRenamed")
+        : from + "Renamed";
+    const reader = (file) => read(file).split(from).join(to);
+    assert.notEqual(reader(SPATIAL_OWNER), read(SPATIAL_OWNER));
+    assert.throws(() => spatialPins(reader));
+  }
+  for (const from of [
+    "requestCloudSpatialProxyProgram(request.inputs)",
+    "./WebGPUCloudSpatialProxyProgram.js",
+  ]) {
+    const reader = (file) =>
+      read(file).split(from).join("removedProducerOwner");
+    assert.throws(() => spatialPins(reader));
+  }
+  for (const kernel of SPATIAL_MODULES) {
+    const file = kernel + ".wgsl",
+      target = definedFunctions(read(file))[0];
+    assert.ok(target);
+    const reader = (relative) =>
+      relative === file
+        ? read(relative) + "\nfn " + target + "() {}\n"
+        : read(relative);
+    let rejected = false;
+    for (const recipe of SPATIAL_RECIPES) {
+      rejected = (await spatialDuplicateRejected(recipe, reader)) || rejected;
+    }
+    assert.ok(rejected, file + " duplicate reaches actual assembler");
+  }
+});
+async function assertSpatialUnexpectedErrors(
+  classify = spatialDuplicateDiagnostic,
+) {
+  for (const error of [
+    new Error("unexpected kernel import failure"),
+    new Error("Cloud density function body is missing."),
+    new Error("Invalid cloud density function boundary."),
+    new assert.AssertionError({ message: "unexpected owner assertion" }),
+  ]) {
+    const reader = (file) => {
+      if (file === SPATIAL_OWNER) throw error;
+      return read(file);
+    };
+    await assert.rejects(
+      spatialDuplicateRejected(SPATIAL_RECIPES[0], reader, classify),
+      (actual) => actual === error,
+    );
+  }
+}
+test("K10 spatial unexpected parser import and assertion errors propagate; unconditional-catch mutant fails", async () => {
+  if (!spatialSourcesByRecipe.length) return;
+  await assertSpatialUnexpectedErrors();
+  await assert.rejects(
+    assertSpatialUnexpectedErrors(() => true),
+    assert.AssertionError,
+  );
+});
+
+for (const { recipe, program } of consumerSourcesByRecipe)
+  test(
+    "K9 consumer " + recipe.name + " actual selected entries are unique",
+    () => {
+      for (const entry of [
+        "vertexMain",
+        "fragmentMain",
+        "fragmentCloudMaskMain",
+      ])
+        assert.equal(
+          definedFunctions(program.source).filter((name) => name === entry)
+            .length,
+          1,
+        );
+      assert.deepEqual(duplicateFunctions(program.source), []);
+      assert.ok(program.bindings.some((v) => v.binding === 27));
+      assert.ok(program.bindings.some((v) => v.binding === 28));
+      assert.ok(program.sampledTextures <= 16 && program.storageBuffers <= 8);
+    },
+  );
+
+function consumerDuplicateDiagnostic(error, witness) {
+  return (
+    error instanceof assert.AssertionError &&
+    error.message.startsWith("actual consumer recipe ") &&
+    witness.some((source) => duplicateFunctions(source).length > 0)
+  );
+}
+async function consumerDuplicateRejected(
+  recipe,
+  readText = read,
+  classify = consumerDuplicateDiagnostic,
+) {
+  const witness = [];
+  try {
+    const result = await consumerSources(recipe, readText, witness);
+    return duplicateFunctions(result.program.source).length > 0;
+  } catch (error) {
+    if (!classify(error, witness)) throw error;
+    return true;
+  }
+}
+
+test("K10 consumer owner import overlay reflection entry and module omission controls", async () => {
+  for (const from of [
+    ...CONSUMER_MODULES.map((name) => name + ".js"),
+    '"vertexMain"',
+    '"fragmentMain"',
+    '"fragmentCloudMaskMain"',
+    "cloudSpatialProxyConsumerPolicy(request, options)",
+    "cloudSpatialProxyConsumerSource(\n      request.inputs.source,\n      policy.formedMoments === true,\n    )",
+    "cloudSpatialProxyConsumerReflection(selected)",
+    '"fn integrateCloudViewDetailed("',
+    '"cloudSpatialProxyAmbientColors"',
+  ]) {
+    const to = from.endsWith('"')
+      ? from.slice(0, -1) + 'Renamed"'
+      : "removedConsumerHook";
+    const reader = (file) => read(file).split(from).join(to);
+    assert.notEqual(reader(CONSUMER_OWNER), read(CONSUMER_OWNER));
+    assert.throws(() => consumerPins(reader));
+  }
+  const wrongReflection = (file) =>
+    read(file).replace("v.binding === 27 &&", "v.binding === 26 &&");
+  await assert.rejects(
+    consumerSources(SPATIAL_RECIPES[0], wrongReflection),
+    (error) =>
+      error instanceof assert.AssertionError &&
+      error.message.startsWith("actual consumer recipe "),
+  );
+  for (const file of CONSUMER_MODULES.map((module) => module + ".wgsl")) {
+    const text = read(file),
+      texts = consumerSourcesByRecipe.map((value) => value.raw);
+    assert.ok(texts.some((source) => source.includes(text)));
+    const without = texts.filter((source) => !source.includes(text));
+    const uncovered = (candidates) =>
+      CONSUMER_MODULES.map((module) => module + ".wgsl").filter(
+        (module) => !candidates.some((source) => source.includes(read(module))),
+      );
+    assert.deepEqual(uncovered(texts), []);
+    assert.ok(uncovered(without).includes(file));
+    const target = definedFunctions(text)[0];
+    assert.ok(target);
+    const reader = (relative) =>
+      relative === file ? text + "\nfn " + target + "() {}\n" : read(relative);
+    let rejected = false;
+    for (const recipe of SPATIAL_RECIPES) {
+      rejected = (await consumerDuplicateRejected(recipe, reader)) || rejected;
+    }
+    assert.ok(
+      rejected,
+      file + " duplicate rejected by selected consumer recipe",
+    );
+  }
+});
+
+async function assertConsumerRefusalsPropagate(
+  classify = consumerDuplicateDiagnostic,
+) {
+  for (const reader of [
+    (file) =>
+      file.endsWith("WebGPUCloudSpatialProxyQuery.ts")
+        ? read(file).replace("const allowed =", "return null; const allowed =")
+        : read(file),
+    (file) => read(file).replace("v.binding === 27 &&", "v.binding === 26 &&"),
+  ]) {
+    let original;
+    try {
+      await consumerSources(SPATIAL_RECIPES[0], reader);
+    } catch (error) {
+      original = error;
+    }
+    assert.ok(original instanceof assert.AssertionError);
+    assert.ok(original.message.startsWith("actual consumer recipe "));
+    // The same reader deterministically yields a new Error object; capture that
+    // exact object at the classifier boundary and require it to be rethrown.
+    let observed;
+    await assert.rejects(
+      consumerDuplicateRejected(
+        SPATIAL_RECIPES[0],
+        reader,
+        (error, witness) => {
+          observed = error;
+          return classify(error, witness);
+        },
+      ),
+      (error) => error === observed,
+    );
+  }
+}
+test("K10 consumer same-prefix policy and reflection refusals propagate; unconditional classifier fails", async () => {
+  await assertConsumerRefusalsPropagate();
+  await assert.rejects(
+    assertConsumerRefusalsPropagate(() => true),
+    assert.AssertionError,
+  );
+});
+
+test("formed loader and census cannot ignore imports or omit actual assembled modules", async () => {
+  const owner = RENDERER_DIR + "/WebGPUCloudFormedNodeProgram.ts";
+  const wrongImport = (file) =>
+    file === owner
+      ? read(file).replace(
+          "CloudFormedNodeColumns.js",
+          "MissingFormedColumns.js",
+        )
+      : read(file);
+  await assert.rejects(
+    () => spatialSources(formedRecipe, wrongImport),
+    /ENOENT/,
+  );
+  const modules = [
+    // Joined from the folder and the file name; `read` is the kit reader.
+    [COMPUTE, "CloudFormedNodeColumns.wgsl"].join("/"),
+    [COMPUTE, "CloudFormedNodeMips.wgsl"].join("/"),
+    [ENVIRONMENT, "CloudFormedNodeQuery.wgsl"].join("/"),
+  ];
+  for (const file of modules) {
+    const text = read(file);
+    const texts = censusTexts();
+    assert.ok(!uncoveredModules(texts).includes(file));
+    assert.ok(
+      uncoveredModules(
+        texts.filter((source) => !source.includes(text)),
+      ).includes(file),
+    );
+  }
+  const failed = (file) =>
+    file === owner
+      ? read(file).replace("if (!plan.current())", "if (true)")
+      : read(file);
+  await assert.rejects(
+    () => spatialSources(formedRecipe, failed),
+    (error) =>
+      error instanceof assert.AssertionError &&
+      error.message.startsWith("actual spatial assembler admits "),
+  );
 });

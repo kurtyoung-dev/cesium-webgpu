@@ -956,12 +956,15 @@ export function buildCloudQualityBlock(
   // branch; the bit exists so the flags stay consistent with the tier presets
   // and with what any reader of the field would expect.
   const temporalBit = runtime.temporalActive ? CLOUD_QF_TEMPORAL : 0;
-  // Bit 3 carries the tier's jitter contract: the lower tiers animate the
-  // per-pixel interleaved-gradient-noise phase only while temporal accumulation
-  // is active, the cinematic tier gets deterministic frame-zero spatial noise,
-  // and the hand-tuned escape preset leaves jitter off and keeps exact midpoint
-  // sampling.
-  const jitterBit = preset.jitterEnabled ? CLOUD_QF_JITTER : 0;
+  // Bit 3 carries the tier's jitter contract: lower tiers animate the per-pixel
+  // phase only while half-resolution rendering and temporal accumulation are
+  // active. The cinematic tier keeps deterministic frame-zero spatial noise,
+  // and the hand-tuned escape preset keeps exact midpoint sampling.
+  const jitterBit =
+    preset.jitterEnabled &&
+    (preset.tier >= 3 || (runtime.halfResActive && runtime.temporalActive))
+      ? CLOUD_QF_JITTER
+      : 0;
   // Bit 10 selects the cone-sampled light march, which the lower tiers use. The
   // cinematic tier and the escape hatch leave it clear and take the straight
   // light march.

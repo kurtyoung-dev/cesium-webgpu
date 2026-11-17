@@ -13,14 +13,32 @@ const sourcePath = path.resolve(
   here,
   "../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudShadowBindGroupCache.ts",
 );
-const { code } = await transform(fs.readFileSync(sourcePath, "utf8"), {
-  loader: "ts",
-  format: "esm",
-  target: "es2022",
-});
-const moduleUrl = `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`;
+const sourceText = fs.readFileSync(sourcePath, "utf8").replaceAll("\r\n", "\n");
+let serial = 0;
+// Loads the shipped cache module; a mutation edits it as it loads and must
+// reach its anchor exactly once.
+async function loadSubject(mutations = []) {
+  let source = sourceText;
+  for (const [before, after] of mutations) {
+    assert.equal(
+      source.split(before).length - 1,
+      1,
+      "mutation anchor is unique in the shipped module",
+    );
+    source = source.replace(before, () => after);
+  }
+  const { code } = await transform(source, {
+    loader: "ts",
+    format: "esm",
+    target: "es2022",
+  });
+  const unique = `${code}\n// ${serial++}`;
+  return import(
+    `data:text/javascript;base64,${Buffer.from(unique).toString("base64")}`
+  );
+}
 const { createCloudShadowBindGroupCache, getOrCreateCloudShadowBindGroup } =
-  await import(moduleUrl);
+  await loadSubject();
 
 function createHarness() {
   const descriptors = [];
@@ -40,6 +58,7 @@ function createHarness() {
     detailView: {},
     noiseSampler: {},
     shadowUniformBuffer: {},
+    weatherMaterialBuffer: {},
   };
   return {
     cache: createCloudShadowBindGroupCache(),
@@ -66,6 +85,14 @@ function resolve(harness, slot = 0, offset = 0, size = 80) {
     offset,
     size,
     r.materialFlowBuffer,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    r.weatherMaterialBuffer,
   );
 }
 
@@ -162,6 +189,7 @@ test("shadow maps retain exact previous-weather bindings and invalidate only the
       undefined,
       undefined,
       pair,
+      r.weatherMaterialBuffer,
     );
   const first = resolvePair(current);
   assert.equal(
@@ -200,6 +228,7 @@ function createFullInputs() {
       weatherView: { label: "transition weather" },
       materialFlowBuffer: { label: "transition material flow" },
     },
+    weatherMaterialBuffer: { label: "weather material" },
   };
 }
 
@@ -226,6 +255,7 @@ function resolveFull(harness, inputs, slot = 0) {
     inputs.deepShadowView,
     inputs.deepShadowUniform,
     inputs.weatherTransition,
+    inputs.weatherMaterialBuffer,
   );
 }
 
@@ -285,6 +315,10 @@ const GUARD_CASES = {
       [29, asView, (pair) => pair.weatherView],
       [30, asBuffer, (pair) => pair.materialFlowBuffer],
     ],
+  },
+  weatherMaterialBuffer: {
+    make: () => ({ label: "new weather material" }),
+    carry: [[31, asBuffer, whole]],
   },
   occupancyView: {
     make: () => ({ label: "new occupancy view" }),
@@ -405,3 +439,109 @@ test("every field the cache entry stores and every binding created has a guardin
     `guarding cases for bindings the descriptor no longer creates: ${staleBindings.join(", ")}`,
   );
 });
+
+// Binding 31 is mandatory in the CloudShadow layout, so a group is never built
+// without the weather material buffer.
+function assertWeatherMaterialBufferRequired(api) {
+  const harness = createHarness();
+  const inputs = createFullInputs();
+  const resolveWith = (weatherMaterialBuffer) =>
+    api.getOrCreateCloudShadowBindGroup(
+      harness.device,
+      harness.cache,
+      0,
+      inputs.layout,
+      inputs.cloudUniformBuffer,
+      inputs.weatherView,
+      inputs.weatherSampler,
+      inputs.shapeView,
+      inputs.detailView,
+      inputs.noiseSampler,
+      inputs.shadowUniformBuffer,
+      inputs.shadowUniformOffset,
+      inputs.shadowUniformSize,
+      inputs.materialFlowBuffer,
+      inputs.occupancyView,
+      inputs.occupancyUniformBuffer,
+      inputs.densityCacheView,
+      inputs.densityCacheUniform,
+      inputs.deepShadowView,
+      inputs.deepShadowUniform,
+      inputs.weatherTransition,
+      weatherMaterialBuffer,
+    );
+  assert.throws(
+    () => resolveWith(undefined),
+    /binding 31/,
+    "a missing weather material buffer is refused",
+  );
+  // The failure B-3 repaired produced a null buffer, not an undefined one.
+  assert.throws(
+    () => resolveWith(null),
+    /binding 31/,
+    "a null weather material buffer is refused",
+  );
+  assert.equal(
+    harness.descriptors.length,
+    0,
+    "no bind group is created without the weather material buffer",
+  );
+  assert.equal(harness.cache[0], null, "the refused call stores nothing");
+  const bound = resolveWith(inputs.weatherMaterialBuffer);
+  assert.equal(
+    resourceAt(bound, 31).buffer,
+    inputs.weatherMaterialBuffer,
+    "the supplied buffer is bound at 31",
+  );
+}
+
+test("every group binds the weather material buffer at 31 and refuses a missing one", () => {
+  assertWeatherMaterialBufferRequired({
+    getOrCreateCloudShadowBindGroup,
+  });
+  const harness = createHarness();
+  assert.equal(
+    resourceAt(resolve(harness), 31).buffer,
+    harness.resources.weatherMaterialBuffer,
+    "the ordinary single-map group binds it as well",
+  );
+});
+
+const REQUIRED_GUARD = "  if (!weatherMaterialBuffer) {";
+const UNREACHABLE_GUARD = "  if (false && !weatherMaterialBuffer) {";
+const UNDEFINED_ONLY_GUARD = "  if (weatherMaterialBuffer === undefined) {";
+const MANDATORY_BINDING =
+  "      { binding: 31, resource: { buffer: weatherMaterialBuffer } },";
+const OPTIONAL_BINDING =
+  "      ...(weatherMaterialBuffer ? [{ binding: 31, resource: { buffer: weatherMaterialBuffer } }] : []),";
+const MUTANTS = [
+  {
+    name: "the missing-buffer refusal is unreachable",
+    message: /a missing weather material buffer is refused/,
+    mutations: [[REQUIRED_GUARD, UNREACHABLE_GUARD]],
+  },
+  {
+    name: "binding 31 is optional again",
+    message: /a missing weather material buffer is refused/,
+    mutations: [
+      [REQUIRED_GUARD, UNREACHABLE_GUARD],
+      [MANDATORY_BINDING, OPTIONAL_BINDING],
+    ],
+  },
+  {
+    name: "the guard refuses only an undefined buffer",
+    message: /a null weather material buffer is refused/,
+    mutations: [[REQUIRED_GUARD, UNDEFINED_ONLY_GUARD]],
+  },
+];
+for (const mutant of MUTANTS) {
+  test(`mutant goes red: ${mutant.name}`, async () => {
+    const api = await loadSubject(mutant.mutations);
+    assert.throws(
+      () => assertWeatherMaterialBufferRequired(api),
+      (error) =>
+        error instanceof assert.AssertionError &&
+        mutant.message.test(error.message),
+    );
+  });
+}

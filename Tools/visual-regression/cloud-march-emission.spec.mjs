@@ -54,7 +54,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { transform } from "esbuild";
+import { transform, build } from "esbuild";
 // C13-10 — ONE loader for "what does a pipeline actually compile". Every spec
 // in the cloud lane that hands WGSL to naga now goes through this, instead of
 // each rolling its own approximation of the preprocessor.
@@ -221,17 +221,11 @@ test("A1-MUTATION removing either rationale sentence makes A1 fail", () => {
   }
 });
 
-test("A2 only the requested emitting half march selects the emission axis", () => {
-  const helper = cloudRenderer.slice(
-    cloudRenderer.indexOf("function requestCloudMarchPipeline("),
-    cloudRenderer.indexOf("function initializeCloudPipeline("),
-  );
-  const gate = /\(emit \? CLOUD_MARCH_EMIT_DEFINES_HI : 0\)/;
-  assert.match(helper, gate);
+test("A2 only the requested emitting half march selects the emission axis", async () => {
   assert.equal(
     (
       cloudRenderer.match(
-        /requestCloudMarchPipeline\(context, cache, CLOUD_HALF_FORMAT, true, \{\s*selectedDefinesHi: cache\.selectedMarchDefinesHi,\s*\}\)/g,
+        /requestCloudMarchPipeline\(context, cache, CLOUD_HALF_FORMAT, true, \{\s*selectedDefinesHi: cache\.selectedMarchDefinesHi,\s*selectedDefinesExt: cache\.selectedMarchDefinesExt,\s*\}\)/g,
       ) ?? []
     ).length,
     1,
@@ -259,24 +253,20 @@ test("A2 only the requested emitting half march selects the emission axis", () =
     cloudRenderer,
     /selectCloudMarchPipeline\(\s*context,\s*cache,\s*marchFormat,\s*cloudProgressiveStartupRequested\(config\),/,
   );
-  assert.match(
-    helper,
-    /targets: emit\s*\? \[\{ format \}, \{ format: CLOUD_MARCH_EMITTED_FORMAT \}\]\s*: \[\{ format \}\]/,
-  );
-  assert.doesNotMatch(
-    helper.replace(
-      "(emit ? CLOUD_MARCH_EMIT_DEFINES_HI : 0)",
-      "CLOUD_MARCH_EMIT_DEFINES_HI",
-    ),
-    gate,
-  );
-  assert.match(
-    helper,
-    /getOrCreate\(\s*ShaderSourceId\.PROCEDURAL_CLOUDS,\s*PROCEDURAL_CLOUDS_SOURCE,\s*0,[\s\S]*?definesHi,\s*\)/,
-  );
+  assertEmissionGate(await loadMarchEmissionOwners());
+  const inert = await loadMarchEmissionOwners({
+    renderer: (source) =>
+      replaceEmissionAnchor(
+        source,
+        // The first occurrence feeds the high define word; the second feeds the extension word.
+        "emit ? CLOUD_MARCH_EMIT_DEFINES_HI : 0,\n  );\n  const definesExt",
+        "false && emit ? CLOUD_MARCH_EMIT_DEFINES_HI : 0,\n  );\n  const definesExt",
+      ),
+  });
+  assert.throws(() => assertEmissionGate(inert), assert.AssertionError);
 });
 
-test("A3 the emitting pipelines are SEPARATE objects, never a rebuild of the shipped ones", () => {
+test("A3 the emitting pipelines are SEPARATE objects, never a rebuild of the shipped ones", async () => {
   // A flag flip must not destroy or rebuild a historical pipeline: that would
   // make toggling the row a frame hitch, and would mean the shipped pipeline
   // is no longer the same GPU object it would have been without this row.
@@ -301,11 +291,17 @@ test("A3 the emitting pipelines are SEPARATE objects, never a rebuild of the shi
   assert.match(destroy, /cache\.halfEmitPipeline = null;/);
   assert.match(destroy, /cache\.attachmentEmitPipeline = null;/);
   assert.match(destroy, /cache\.temporalConsumePipeline = null;/);
-  // Format and the complete define word retain each base and emitting handle.
-  assert.ok(cloudRenderer.includes("const key = `${format}:${definesHi}`;"));
-  assert.match(cloudRenderer, /cache\.marchPipelines\.has\(key\)/);
-  assert.match(cloudRenderer, /cache\.marchPipelines\.get\(key\)/);
-  assert.match(cloudRenderer, /cache\.marchPipelines\.set\(key, pipeline\)/);
+  assertEmissionIdentity(await loadMarchEmissionOwners());
+  for (const [anchor, replacement] of [
+    ["${format}:${definesHi}${definesExt ?", "${format}:0${definesExt ?"],
+    ['${definesExt ? `:ext=${definesExt}` : ""}', ""],
+  ]) {
+    const mutant = await loadMarchEmissionOwners({
+      "WebGPUCloudMarchPipelines.ts": (source) =>
+        replaceEmissionAnchor(source, anchor, replacement),
+    });
+    assert.throws(() => assertEmissionIdentity(mutant), assert.AssertionError);
+  }
 });
 
 test("A4 the resolve compiles the CONSUMPTION axis, not the emission one", () => {
@@ -1240,7 +1236,7 @@ test("F2 bounded loops — the emission adds no unbounded traversal", async () =
 // killed temporal history). Every compile of an ifdef-bearing cloud source
 // must route through preprocess(); defines=0 emits the //>>else branch,
 // byte-identical to the pre-C13-10 module (F1b), so this is free.
-test("G1: no createShaderModule site compiles PROCEDURAL_CLOUDS_SOURCE or CloudTemporalResolveWGSL raw", () => {
+test("G1: no createShaderModule site compiles PROCEDURAL_CLOUDS_SOURCE or CloudTemporalResolveWGSL raw", async () => {
   assert.ok(
     !/code:\s*PROCEDURAL_CLOUDS_SOURCE\s*,/.test(cloudRenderer),
     "a shader-module site compiles the march RAW — route it through preprocess(source, defines, definesHi)",
@@ -1253,13 +1249,225 @@ test("G1: no createShaderModule site compiles PROCEDURAL_CLOUDS_SOURCE or CloudT
     !/code:\s*CloudReconstructionAttachmentsWGSL\s*,/.test(cloudRenderer),
     "a shader-module site compiles the attachment producer RAW — route it through preprocess(source, defines, definesHi)",
   );
-  // The march module cache resolves directives before GPU module creation.
-  assert.match(
-    cloudRenderer,
-    /cache\.marchModules\.getOrCreate\(\s*ShaderSourceId\.PROCEDURAL_CLOUDS,\s*PROCEDURAL_CLOUDS_SOURCE,/,
+  assertProcessedEmissionModules(await loadMarchEmissionOwners());
+  const raw = await loadMarchEmissionOwners({
+    "WebGPUShaderModuleCache.ts": (source) =>
+      replaceEmissionAnchor(
+        source,
+        "const processed = preprocess(source, defines, definesHi, definesExt);",
+        "const processed = source;",
+      ),
+  });
+  assert.throws(
+    () => assertProcessedEmissionModules(raw),
+    assert.AssertionError,
   );
+  const bypass = await loadMarchEmissionOwners({
+    "WebGPUCloudMarchPipelines.ts": (source) => {
+      const pattern =
+        /const module = cache\.marchModules\.getOrCreate\([\s\S]*?\n {2}\);/;
+      assert.equal(
+        (source.match(new RegExp(pattern.source, "g")) ?? []).length,
+        1,
+      );
+      return source.replace(
+        pattern,
+        "const module = device.createShaderModule({ code: source });",
+      );
+    },
+  });
+  assert.throws(
+    () => assertProcessedEmissionModules(bypass),
+    assert.AssertionError,
+  );
+
   assert.match(
     cloudRenderer,
     /code: preprocess\(\s*CloudTemporalResolveWGSL,\s*0,\s*0,?\s*\)/,
   );
 });
+
+async function loadMarchEmissionOwners(overrides = {}) {
+  const start = cloudRenderer.indexOf("function requestCloudMarchPipeline(");
+  const end = cloudRenderer.indexOf("\n// Progressive startup", start);
+  assert.ok(start >= 0 && end > start);
+  let request = cloudRenderer.slice(start, end);
+  if (overrides.renderer) request = overrides.renderer(request);
+  const source = [
+    'import { cloudMarchDefines, cloudMarchDefinesExt } from "./WebGPUCloudMarchRecipe.js";',
+    'import { prepareCloudMarchVariant } from "./WebGPUCloudMarchPipelines.js";',
+    'import { cloudMarchActiveFeatures, cloudMarchFeatureDefinesExt } from "./WebGPUCloudMarchFeatures.js";',
+    'import { WebGPUPipelineRequestGuard } from "./WebGPUPipelineRequestGuard.js";',
+    'import { ShaderDefineHi } from "./WebGPUShaderDefines.js";',
+    'import { CLOUD_OWNED_ATTACHMENTS, CLOUD_MARCH_EMITTED_SLOT } from "./WebGPUCloudReconstructionAttachments.js";',
+    "const CLOUD_MARCH_EMIT_DEFINES_HI = ShaderDefineHi.CLOUD_MARCH_EMIT_RECONSTRUCTION;",
+    "const CLOUD_MARCH_EMITTED_FORMAT = CLOUD_OWNED_ATTACHMENTS[CLOUD_MARCH_EMITTED_SLOT - 1].format;",
+    "const PROCEDURAL_CLOUDS_SOURCE = " +
+      JSON.stringify(
+        composeRendererTemplate(
+          "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
+          "PROCEDURAL_CLOUDS_SOURCE",
+        ),
+      ) +
+      ";",
+    request,
+    "export { requestCloudMarchPipeline, WebGPUPipelineRequestGuard };",
+  ].join("\n");
+  const result = await build({
+    stdin: {
+      contents: source,
+      loader: "ts",
+      sourcefile: "EmissionOwnersHarness.ts",
+      resolveDir: enginePath("Renderer/WebGPU"),
+    },
+    bundle: true,
+    write: false,
+    platform: "node",
+    format: "esm",
+    plugins: [
+      {
+        name: "mutate-actual-emission-owner",
+        setup(api) {
+          api.onLoad(
+            {
+              filter:
+                /WebGPUCloudMarchPipelines\.ts$|WebGPUShaderModuleCache\.ts$/,
+            },
+            (args) => {
+              const original = fs
+                .readFileSync(args.path, "utf8")
+                .replace(/\r\n/g, "\n");
+              const mutate = overrides[path.basename(args.path)];
+              return {
+                contents: mutate ? mutate(original) : original,
+                loader: "ts",
+              };
+            },
+          );
+        },
+      },
+    ],
+  });
+  return import(toDataUrl(result.outputFiles[0].text));
+}
+function emissionRecorder(engine) {
+  const modules = [],
+    descriptors = [];
+  const device = {
+    createShaderModule(descriptor) {
+      const module = { descriptor };
+      modules.push(module);
+      return module;
+    },
+    createPipelineLayout(descriptor) {
+      return { descriptor };
+    },
+  };
+  const cache = {
+    uniformData: new Float32Array(196),
+    bindGroupLayout: {},
+    marchModules: null,
+    marchPipelineLayout: null,
+    marchPipelines: new Map(),
+    marchRequestGuard: new engine.WebGPUPipelineRequestGuard(),
+    maskPipeline: {},
+    shadowPipeline: {},
+    geographicWindRequested: false,
+  };
+  cache.uniformData[74] = 1;
+  const context = {
+    _device: device,
+    _cloudCache: cache,
+    webgpuPipelineCache: {
+      getPipelineSync(descriptor) {
+        const pipeline = { descriptor };
+        descriptors.push(descriptor);
+        return pipeline;
+      },
+    },
+  };
+  return {
+    cache,
+    context,
+    modules,
+    descriptors,
+    request: (format, emit, features = {}) =>
+      engine.requestCloudMarchPipeline(context, cache, format, emit, features),
+  };
+}
+function replaceEmissionAnchor(source, anchor, replacement) {
+  assert.equal(
+    source.split(anchor).length - 1,
+    1,
+    "emission mutation anchor must remain unique",
+  );
+  return source.replace(anchor, replacement);
+}
+function assertEmissionGate(engine) {
+  for (const materials of [false, true]) {
+    const recorder = emissionRecorder(engine);
+    const ordinary = recorder.request("rgba16float", false, { materials });
+    const emitting = recorder.request("rgba16float", true, { materials });
+    assert.equal(ordinary.descriptor.definesHi & EMIT, 0);
+    assert.equal(emitting.descriptor.definesHi & EMIT, EMIT);
+    assert.deepEqual(ordinary.descriptor.fragment.targets, [
+      { format: "rgba16float" },
+    ]);
+    assert.deepEqual(emitting.descriptor.fragment.targets, [
+      { format: "rgba16float" },
+      { format: CLOUD_OWNED_ATTACHMENTS[CLOUD_MARCH_EMITTED_SLOT - 1].format },
+    ]);
+    assert.equal(
+      emitting.descriptor.definesExt,
+      materials ? shaderDefines.ShaderDefineExt.CLOUD_WEATHER_MATERIAL : 0,
+    );
+  }
+}
+function assertEmissionIdentity(engine) {
+  const recorder = emissionRecorder(engine),
+    seen = [];
+  for (const format of ["rgba16float", "bgra8unorm"])
+    for (const moments of [false, true])
+      for (const materials of [false, true])
+        for (const emit of [false, true]) {
+          const pipeline = recorder.request(format, emit, {
+            moments,
+            materials,
+          });
+          assert.equal(
+            recorder.request(format, emit, { moments, materials }),
+            pipeline,
+          );
+          assert.ok(
+            !seen.includes(pipeline),
+            "format/Hi/Ext/emission recipes retain separate handles",
+          );
+          seen.push(pipeline);
+        }
+  assert.equal(seen.length, 16);
+  assert.equal(recorder.cache.marchPipelines.size, 16);
+  assert.equal(
+    new Set(seen.map((pipeline) => pipeline.descriptor.fragment.module)).size,
+    8,
+    "formats share exact modules while Hi/Ext/emission module axes remain distinct",
+  );
+}
+function assertProcessedEmissionModules(engine) {
+  const recorder = emissionRecorder(engine);
+  for (const emit of [false, true])
+    for (const materials of [false, true]) {
+      const pipeline = recorder.request("rgba16float", emit, { materials });
+      const code = pipeline.descriptor.fragment.module.descriptor.code;
+      assert.equal(
+        /^\s*\/\/>>(?:ifdef|else|endif)\b/m.test(code),
+        false,
+        "actual module cache must resolve every conditional directive",
+      );
+      assert.equal(code.includes("@group(0) @binding(31)"), materials);
+      const result = code.slice(
+        code.indexOf("struct DeckResult"),
+        code.indexOf("};", code.indexOf("struct DeckResult")),
+      );
+      assert.equal(/^\s*weightedDistanceSum: f32,/m.test(result), emit);
+    }
+}

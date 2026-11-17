@@ -548,8 +548,28 @@ test("4.7-9: the constants and cache fields the page reads are the engine's, and
     "bit 4 of the define word",
   );
   assert.equal(timeline.RECONSTRUCTION_TIMELINE_CONSTANTS.reuseBit, 1 << 11);
-  assert.ok(cloud.includes("name: `ProceduralClouds ${key}`"));
-  assert.ok(cloud.includes("const key = `${format}:${definesHi}`"));
+  // The renderer builds every march pipeline through the march pipelines module, which
+  // names the pipeline after its key and spells the key.
+  const marchPipelines = fs.readFileSync(
+    path.join(ENGINE, "WebGPUCloudMarchPipelines.ts"),
+    "utf8",
+  );
+  assert.match(
+    cloud,
+    /import \{ prepareCloudMarchVariant \} from "\.\/WebGPUCloudMarchPipelines\.js";/,
+  );
+  assert.ok(cloud.includes("prepareCloudMarchVariant("));
+  assert.ok(marchPipelines.includes("name: `ProceduralClouds ${key}`"));
+  // The key the page parses: `<format>:<definesHi>` whenever the extended word is 0
+  // (every default-dial request); a non-zero extended word appends `:ext=<word>`.
+  const keyExpression = /^\s*const key = (`[^\n]*`);\s*$/m.exec(marchPipelines);
+  assert.ok(keyExpression, "the march pipelines module spells the key");
+  const marchKey = vm.runInNewContext(
+    `(format, definesHi, definesExt) => ${keyExpression[1]}`,
+  );
+  assert.equal(marchKey("rgba16float", 2064, 0), "rgba16float:2064");
+  assert.equal(marchKey("rgba16float", 16, 0), key(16));
+  assert.equal(marchKey("rgba16float", 16, 4), "rgba16float:16:ext=4");
   assert.ok(
     cloud.includes('const CLOUD_HALF_FORMAT: GPUTextureFormat = "rgba16float"'),
   );

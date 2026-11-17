@@ -37,14 +37,14 @@ import { fileURLToPath } from "node:url";
 // these two classes rather than from a reading of them; the section-D header
 // says why round two returned this file twice for the same defect.
 // `CloudVolumetrics` and `CloudRenderMode` are plain data modules that load
-// under `node --test` with no build step (`CloudVolumetrics.js` imports only
-// `CloudType` and `Frozen`), the way `aurora-geomagnetic-oval.spec.mjs`
+// under `node --test` with no build step (`CloudVolumetrics.js` imports
+// `CloudType`, `Frozen` and its two TypeScript control modules, which load
+// through the kit's engine-ts resolver registered below), the way `aurora-geomagnetic-oval.spec.mjs`
 // already imports `Cartesian3`. `CloudCollection` itself cannot: it pulls in
 // `Shaders/CloudCollectionFS.js`, a generated module that exists only after a
 // build — so its one accessor pair is EXTRACTED from the tracked source in
 // section D rather than retyped.
 import CloudRenderMode from "../../packages/engine/Source/Scene/CloudRenderMode.js";
-import CloudVolumetrics from "../../packages/engine/Source/Scene/CloudVolumetrics.js";
 import { encodeRgbaPng } from "../lib/png-rgba.mjs";
 import {
   ALTITUDE_LADDER_METRES,
@@ -86,6 +86,12 @@ import {
   descriptor as ladderDescriptor,
 } from "./probe-cloud-orbital-ladder.mjs";
 import MECHANISM_RIG from "./rigs/orbital-fulldisc-6608km.mjs";
+import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
+
+// The resolver is registered before the engine import so Node follows the engine's `.js` specifiers to sibling `.ts` modules.
+enableEngineTsResolution();
+const { default: CloudVolumetrics } =
+  await import("../../packages/engine/Source/Scene/CloudVolumetrics.js");
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PROBE_PATH = path.join(HERE, "probe-cloud-orbital-ladder.mjs");

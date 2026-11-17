@@ -53,6 +53,7 @@ import GraphicsCapabilities, {
   type GraphicsCapabilitiesRecord,
 } from "./GraphicsCapabilities.js";
 import RendererType from "./RendererType.js";
+import { destroyContextFeatureRenderers } from "./FeatureRendererContextCleanup.js";
 
 // ═══════════════════════════════════════════════════════════
 // Shared rendering contracts
@@ -312,6 +313,12 @@ export interface FeatureRenderer {
    * @param collection - The scene collection being destroyed
    */
   destroy?(collection?: unknown): void;
+
+  // Releases only resources owned by the registering context, without a scene owner.
+  destroyContext?(): void;
+
+  // Releases only the resources selected by this logical View.
+  releaseView?(view: object): void;
 
   /**
    * Optional: name for debugging/diagnostics.
@@ -800,6 +807,8 @@ export abstract class GraphicsContext {
   /** Completion listeners (Scene uses this to wake requestRenderMode). */
   private _featureRendererReadinessListeners =
     new Set<FeatureRendererReadinessListener>();
+
+  private _featureRenderersDestroyed = false;
 
   private _featureRenderers: (FeatureRenderer | undefined)[] = new Array(
     FeatureRendererKey.COUNT,
@@ -2040,6 +2049,9 @@ export abstract class GraphicsContext {
     key: number,
     renderer: CollectionRenderer | PrimitiveCommandRenderer | SystemRenderer,
   ): void {
+    if (this._featureRenderersDestroyed) {
+      return;
+    }
     const generation = this._advanceFeatureRendererGeneration(key);
     this._featureRenderers[key] = renderer;
     this._featureRendererLoaders[key] = undefined;
@@ -2067,6 +2079,9 @@ export abstract class GraphicsContext {
     key: number,
     loader: () => Promise<FeatureRenderer>,
   ): void {
+    if (this._featureRenderersDestroyed) {
+      return;
+    }
     // Don't overwrite an already-resolved entry — the renderer wins.
     if (this._featureRenderers[key] !== undefined) return;
     const generation = this._advanceFeatureRendererGeneration(key);
@@ -2363,22 +2378,29 @@ export abstract class GraphicsContext {
    * @protected
    */
   protected _destroyFeatureRenderers(): void {
-    // Invalidate before clearing so every pending loader observes a stale
-    // generation when its microtask eventually settles.
+    if (this._featureRenderersDestroyed) {
+      return;
+    }
+    this._featureRenderersDestroyed = true;
     this._invalidatePendingFeatureRenderers();
-    // Feature renderer destroy() functions are designed for scene-side cleanup
-    // and expect their owning scene object as the first argument (e.g.,
-    // destroyBillboardResources(collection)). During context destruction the
-    // GPU device is being torn down, which releases all GPU resources
-    // automatically. We just null out references here.
     const renderers = this._featureRenderers;
-    for (let i = 0; i < renderers.length; i++) {
-      renderers[i] = undefined;
-      this._featureRendererLoaders[i] = undefined;
-      const generation = this._advanceFeatureRendererGeneration(i);
-      this._featureRendererStatus[i] = { kind: "unsupported", generation };
+    const count = Math.max(
+      renderers.length,
+      this._featureRendererLoaders.length,
+    );
+    this._featureRenderers = new Array(count);
+    this._featureRendererLoaders = new Array(count);
+    for (let key = 0; key < count; key++) {
+      const generation = this._advanceFeatureRendererGeneration(key);
+      this._featureRendererStatus[key] = { kind: "unsupported", generation };
     }
     this._featureRendererReadinessListeners.clear();
+    destroyContextFeatureRenderers(renderers, (error) => {
+      this.log(
+        "error",
+        `Context feature renderer cleanup failed: ${String(error)}`,
+      );
+    });
   }
 }
 

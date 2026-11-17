@@ -1,0 +1,40 @@
+{
+  "source": "NOAA Aviation Weather Center METAR Data API",
+  "documentation": "https://aviationweather.gov/data/api/",
+  "url": "https://aviationweather.gov/api/data/metar?ids=KDEN,KJFK,KSEA,KORD,KLAX,KATL,KBOS,KSFO,KDFW,KMSP,EGLL,EDDF,CYVR&format=json",
+  "retrievedAt": "2026-11-05T07:27:29.720Z",
+  "rawBytes": 6280,
+  "sha256": "413ca0883fb69e4aab9f4a7718006a8e9b3175ccfc8b3841186792fe184d0bbf",
+  "recordCount": 13,
+  "stationIds": [
+    "CYVR",
+    "EDDF",
+    "EGLL",
+    "KATL",
+    "KBOS",
+    "KDEN",
+    "KDFW",
+    "KJFK",
+    "KLAX",
+    "KMSP",
+    "KORD",
+    "KSEA",
+    "KSFO"
+  ],
+  "observationTimes": [
+    1793862000,
+    1793863200,
+    1793863200,
+    1793862360,
+    1793861640,
+    1793861580,
+    1793861580,
+    1793863260,
+    1793861580,
+    1793862360,
+    1793862120,
+    1793861580,
+    1793861760
+  ],
+  "scope": "Frozen station observations only. Coverage/base are observed; inferred genus/material and interpolation are engine models, not observed global volumetric truth."
+}

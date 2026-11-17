@@ -81,6 +81,11 @@ function nodes(packed) {
   });
 }
 function position(lon, lat, altitude) {
+  // A weather row names the surface normal, while shell altitude stays radial.
+  lat = Math.atan2(
+    domain.polarRadius ** 2 * Math.sin(lat),
+    domain.equatorialRadius ** 2 * Math.cos(lat),
+  );
   const c = Math.cos(lat),
     s = Math.sin(lat);
   const radius =

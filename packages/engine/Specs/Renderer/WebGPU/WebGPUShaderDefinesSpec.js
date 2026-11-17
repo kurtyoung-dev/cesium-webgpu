@@ -137,8 +137,11 @@ describe("Renderer/WebGPU/WebGPUShaderDefines", function () {
       expect(ShaderSourceId.EDGE_EMITTER).toBe(42);
       expect(ShaderSourceId.PROCEDURAL_CLOUDS).toBe(43);
       expect(ShaderSourceId.CLOUD_PRIMARY_COMPOSITE).toBe(44);
+      expect(ShaderSourceId.CLOUD_SPATIAL_PROXY_COLUMNS).toBe(45);
+      expect(ShaderSourceId.CLOUD_SPATIAL_PROXY_MIPS).toBe(46);
+      expect(ShaderSourceId.CLOUD_SPATIAL_PROXY_VIEW).toBe(47);
       // The FFT ocean compute modules sit in their own block, 64..70, above
-      // the 1..44 run.
+      // the 1..47 run.
       expect(ShaderSourceId.OCEAN_INITIAL_SPECTRUM).toBe(64);
       expect(ShaderSourceId.OCEAN_TIME_SPECTRUM).toBe(65);
       expect(ShaderSourceId.OCEAN_TWIDDLE).toBe(66);
@@ -150,9 +153,9 @@ describe("Renderer/WebGPU/WebGPUShaderDefines", function () {
 
     it("pins every declared source ID (no unpinned additions)", function () {
       // As with the defines, this count guard forces a newly-added source
-      // ID to come with its own explicit pin above. IDs 1..44 and 64..70,
-      // with 0 reserved => 51 entries.
-      expect(Object.keys(ShaderSourceId).length).toBe(51);
+      // ID to come with its own explicit pin above. IDs 1..47 and 64..70,
+      // with 0 reserved => 54 entries.
+      expect(Object.keys(ShaderSourceId).length).toBe(54);
     });
 
     it("reserves source ID 0 (no entry uses it)", function () {
@@ -364,6 +367,8 @@ describe("Renderer/WebGPU/WebGPUShaderDefines", function () {
       expect(ShaderDefineExt.CLOUD_REGIONAL_HEIGHT_SUPPORT).toBe(1 << 11);
       expect(ShaderDefineExt.CLOUD_FILTERED_HEIGHT_PROFILES).toBe(1 << 12);
       expect(ShaderDefineExt.CLOUD_SPATIAL_PROXY_PAGES).toBe(1 << 13);
+      expect(ShaderDefineExt.CLOUD_SINGLE_DECK_PREVIEW).toBe(1 << 19);
+      expect(ShaderDefineExt.CLOUD_REALIZED_PREVIEW).toBe(1 << 20);
       expect(Object.keys(ShaderDefineExt)).toEqual([
         "CLOUD_WEATHER_MATERIAL",
         "CLOUD_GEOGRAPHIC_FIBRES",
@@ -379,11 +384,13 @@ describe("Renderer/WebGPU/WebGPUShaderDefines", function () {
         "CLOUD_REGIONAL_HEIGHT_SUPPORT",
         "CLOUD_FILTERED_HEIGHT_PROFILES",
         "CLOUD_SPATIAL_PROXY_PAGES",
+        "CLOUD_SINGLE_DECK_PREVIEW",
+        "CLOUD_REALIZED_PREVIEW",
       ]);
     });
 
     it("pins every declared ext define (no unpinned additions)", function () {
-      expect(Object.keys(ShaderDefineExt).length).toBe(14);
+      expect(Object.keys(ShaderDefineExt).length).toBe(16);
     });
 
     it("uses unique powers of two within the cloud cache packing bound", function () {

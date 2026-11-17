@@ -186,7 +186,14 @@ export function cloudDensityCacheFocus(
       camera[0] * camera[0] + camera[1] * camera[1] > 1e-12
         ? Math.atan2(camera[1], camera[0])
         : 0;
-    const latitude = Math.asin(Math.max(-1, Math.min(1, unit[2])));
+    // Ellipsoid-normal latitude, as worldToWeatherUV derives it: the radial
+    // vector scaled by (equatorial / axis)^2 per component is the surface
+    // normal direction, so only z is stretched.
+    const polarRatio = data[42] / Math.max(data[62], 1e-6);
+    const latitude = Math.atan2(
+      camera[2] * polarRatio * polarRatio,
+      Math.hypot(camera[0], camera[1]),
+    );
     const sample = samplePackedWeatherVertical(
       metadata,
       weatherSize.width,

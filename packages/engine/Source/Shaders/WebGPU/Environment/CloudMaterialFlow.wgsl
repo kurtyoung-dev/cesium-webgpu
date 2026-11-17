@@ -237,20 +237,22 @@ fn cloudMaterialOffset(direction: vec3<f32>, age: f32) -> vec3<f32> {
 }
 
 fn cloudMaterialDirection(relative: vec3<f32>, high: vec3<f32>, low: vec3<f32>) -> vec3<f32> {
-  return high / 6371008.8 + (low / 6371008.8 + relative / 6371008.8);
+  let radial = high / 6371008.8 + (low / 6371008.8 + relative / 6371008.8);
+  return cloudWeatherNormalCoordinates(radial, cloudShellAxes(0.0));
 }
 
 fn cloudMaterialNoiseOffset(worldPosition: vec3<f32>) -> vec3<f32> {
 //>>ifdef CLOUD_WEATHER_TRANSITION
   if (cloud.materialFlowEnabled < 0.5) { return vec3<f32>(0.0); }
-  let direction = worldPosition / 6371008.8;
+  let radial = worldPosition / 6371008.8;
+  let direction = cloudWeatherNormalCoordinates(radial, cloudShellAxes(0.0));
   let weight = clamp(cloud.weatherTransitionWeight, 0.0, 1.0);
   var offset = vec3<f32>(0.0);
   // Each snapshot keeps its own grid, altitude levels and UTC material age.
   for (var bank = 0u; bank < 2u; bank++) {
     if ((bank == 0u && weight <= 0.0) || (bank > 0u && weight >= 1.0)) { continue; }
     cloudMaterialFlowBank = bank;
-    let altitude = select(0.0, cloudMaterialAltitude(direction), cloudMaterialFlowGrid().w > 1u);
+    let altitude = select(0.0, cloudMaterialAltitude(radial), cloudMaterialFlowGrid().w > 1u);
     let age = select(cloud.materialFlowAge, cloud.previousMaterialFlowAge, bank > 0u);
     let value = cloudMaterialOffsetAt(direction, age, altitude);
     offset += value * select(weight, 1.0 - weight, bank > 0u);
@@ -259,8 +261,9 @@ fn cloudMaterialNoiseOffset(worldPosition: vec3<f32>) -> vec3<f32> {
   return offset * CLOUD_DENSITY_WORLD_TO_NOISE;
 //>>else
   if (cloud.materialFlowEnabled < 0.5) { return vec3<f32>(0.0); }
-  let direction = worldPosition / 6371008.8;
-  let altitude = select(0.0, cloudMaterialAltitude(direction), cloudMaterialFlow.grid.w > 1u);
+  let radial = worldPosition / 6371008.8;
+  let direction = cloudWeatherNormalCoordinates(radial, cloudShellAxes(0.0));
+  let altitude = select(0.0, cloudMaterialAltitude(radial), cloudMaterialFlow.grid.w > 1u);
   return cloudMaterialOffsetAt(direction, cloud.materialFlowAge, altitude) * CLOUD_DENSITY_WORLD_TO_NOISE;
 //>>endif
 }

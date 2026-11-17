@@ -53,6 +53,10 @@ export interface WeatherField {
   gridHeight: number;
   /** `coverage[y*gridWidth + x]` in [0,1]. */
   coverage: Float32Array;
+  // Supported physical mixture moments, nine channels per source cell.
+  material?: Float32Array;
+  // Observed vertical optical depth, paired with physical base/top heights.
+  opticalDepth?: Float32Array;
   // Matching pressure, temperature and wind for the same geographic/time slice.
   environmentalTensors?: EnvironmentalTensorSet;
   flow?: CloudMaterialFlowField;

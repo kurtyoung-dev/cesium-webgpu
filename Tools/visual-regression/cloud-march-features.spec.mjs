@@ -6,8 +6,9 @@
 //
 // HOW IT WORKS. The base revision's requestCloudMarchPipeline /
 // selectCloudMarchPipeline (positional arguments) and the worktree's (features
-// object) are each sliced out of WebGPUProceduralCloudRenderer.ts, transformed
-// with esbuild and run in node:vm with fakes. Both are driven over the same
+// object) are sliced from the renderer, with the worktree request helpers read
+// from their current recipe and pipeline owners. They run together through
+// esbuild in one node:vm sandbox with fakes. Both are driven over the same
 // enumerated cases and every observable request is recorded as a string.
 //
 // CAPTURE MODE. `CLOUD_MARCH_FEATURES_CAPTURE=1 node --test <this spec>` reads
@@ -52,6 +53,8 @@ const featuresModule =
   await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudMarchFeatures.ts");
 const { WebGPUPipelineRequestGuard } =
   await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUPipelineRequestGuard.ts");
+const { CLOUD_QF_NOISE_BAKED, CLOUD_QF_MULTI_DECK } =
+  await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudTierPresets.ts");
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..");
@@ -60,9 +63,22 @@ const RENDERER_PATH =
   "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts";
 const FEATURES_PATH =
   "packages/engine/Source/Renderer/WebGPU/WebGPUCloudMarchFeatures.ts";
+const RECIPE_PATH =
+  "packages/engine/Source/Renderer/WebGPU/WebGPUCloudMarchRecipe.ts";
+const PIPELINES_PATH =
+  "packages/engine/Source/Renderer/WebGPU/WebGPUCloudMarchPipelines.ts";
 const FIXTURE = path.join(here, "fixtures", "cloud-march-features-base.json");
 const CAPTURE = process.env.CLOUD_MARCH_FEATURES_CAPTURE === "1";
-const { ShaderDefineHi, ShaderSourceId } = shaderDefines;
+const { ShaderDefineHi, ShaderDefineExt, ShaderSourceId } = shaderDefines;
+const EXT_SCALE = 0x100000000;
+const variantWord = (variant, word) =>
+  word === "Ext" ? Math.floor(variant / EXT_SCALE) : variant % EXT_SCALE;
+const variantIntersects = (variant, mask) =>
+  (variantWord(variant, "Hi") & variantWord(mask, "Hi")) !== 0 ||
+  (variantWord(variant, "Ext") & variantWord(mask, "Ext")) !== 0;
+const removeVariantMask = (variant, mask) =>
+  (variantWord(variant, "Hi") & ~variantWord(mask, "Hi")) +
+  (variantWord(variant, "Ext") & ~variantWord(mask, "Ext")) * EXT_SCALE;
 
 const FORMATS = ["rgba16float", "bgra8unorm"];
 const MODES = ["pending", "sync", "async"];
@@ -117,7 +133,7 @@ async function mutatedFeatures(replacements) {
     module,
     require: (specifier) => {
       assert.equal(specifier, "./WebGPUShaderDefines.js");
-      return { ShaderDefineHi };
+      return { ShaderDefineHi, ShaderDefineExt };
     },
   });
   return { ...module.exports };
@@ -126,20 +142,54 @@ async function mutatedFeatures(replacements) {
 const state = { log: null, modules: null };
 
 class FakeModules {
-  getOrCreate(sourceId, source, bits, label, extra, hi) {
-    state.log.modules.push(hi);
-    if (!state.modules.has(hi)) {
-      state.modules.set(hi, {});
+  getOrCreate(sourceId, source, bits, label, extra, hi, ext = 0) {
+    const variant = hi + ext * EXT_SCALE;
+    state.log.modules.push(variant);
+    if (!state.modules.has(variant)) {
+      state.modules.set(variant, {});
     }
-    return state.modules.get(hi);
+    return state.modules.get(variant);
   }
 }
 
 // Builds the two entry points from a renderer's march functions. `features` is
 // the features module's exports spread into the sandbox (absent for the base,
 // which has none).
-async function buildHarness(marchSource, features) {
-  const { code } = await transform(marchSource, {
+function currentHelper(relativePath, name, sources) {
+  const source = lf(
+    sources[relativePath] ??
+      fs.readFileSync(path.join(root, relativePath), "utf8"),
+  );
+  const declarations = [
+    ...source.matchAll(
+      new RegExp("^export function " + name + "(?=\\s*[<(])", "gm"),
+    ),
+  ];
+  assert.equal(declarations.length, 1, relativePath + ": " + name);
+  const begin = declarations[0].index;
+  const end = source.indexOf("\n}", begin);
+  assert.ok(
+    end > begin,
+    relativePath + ": " + name + " has a whole function body",
+  );
+  return source.slice(begin, end + 2).replace(/^export /, "");
+}
+
+// Actual production helpers share the renderer sandbox, including mutated
+// feature exports and FakeModules. The independent base keeps its inline code.
+async function buildHarness(marchSource, features, helperSources = {}) {
+  const helpers = features
+    ? [
+        currentHelper(RECIPE_PATH, "cloudMarchDefines", helperSources),
+        currentHelper(RECIPE_PATH, "cloudMarchDefinesExt", helperSources),
+        currentHelper(
+          PIPELINES_PATH,
+          "prepareCloudMarchVariant",
+          helperSources,
+        ),
+      ].join("\n")
+    : "";
+  const { code } = await transform(helpers + "\n" + marchSource, {
     loader: "ts",
     format: "cjs",
   });
@@ -148,8 +198,10 @@ async function buildHarness(marchSource, features) {
     WebGPUShaderModuleCache: FakeModules,
     performance: globalThis.performance,
     ShaderDefineHi,
+    ShaderDefineExt,
     ShaderSourceId,
-    CLOUD_QF_NOISE_BAKED: 1,
+    CLOUD_QF_NOISE_BAKED,
+    CLOUD_QF_MULTI_DECK,
     CLOUD_MARCH_EMIT_DEFINES_HI: ShaderDefineHi.CLOUD_MARCH_EMIT_RECONSTRUCTION,
     CLOUD_MARCH_EMITTED_FORMAT: "rg32float",
     PROCEDURAL_CLOUDS_SOURCE: "fixture",
@@ -332,7 +384,7 @@ function caseId(c) {
 
 function makeCache(spec, previewDrawn = false) {
   const data = new Float32Array(176);
-  data[74] = spec.bake ? 1 : 0;
+  data[74] = spec.bake ? CLOUD_QF_NOISE_BAKED : 0;
   for (const [index, value] of spec.slots) {
     data[index] = value;
   }
@@ -358,6 +410,7 @@ function describeDescriptor(d, cache) {
   return {
     name: d.name,
     definesHi: d.definesHi,
+    ...(d.definesExt ? { definesExt: d.definesExt } : {}),
     vertex: d.vertex.entryPoint,
     entry: d.fragment.entryPoint,
     targets: d.fragment.targets.map((t) => t.format),
@@ -378,12 +431,18 @@ function makeContext(cache, log, readyFor, resolves) {
     webgpuPipelineCache: {
       getPipelineSync: (d) => {
         log.sync.push(describeDescriptor(d, cache));
-        return readyFor(d.definesHi) ? { id: d.definesHi } : undefined;
+        return readyFor(d.definesHi + (d.definesExt ?? 0) * EXT_SCALE)
+          ? { id: d.definesHi + (d.definesExt ?? 0) * EXT_SCALE }
+          : undefined;
       },
       getPipeline: (d) => {
         log.async.push(describeDescriptor(d, cache));
         return resolves
-          ? Promise.resolve({ id: `async${d.definesHi}` })
+          ? Promise.resolve({
+              id:
+                `async${d.definesHi}` +
+                (d.definesExt ? `:ext=${d.definesExt}` : ""),
+            })
           : new Promise(() => {});
       },
     },
@@ -412,7 +471,10 @@ function cacheSnapshot(cache) {
     maskIsSelectedModule:
       cache.maskShaderModule !== undefined &&
       cache.maskShaderModule ===
-        state.modules.get(cache.selectedMarchDefinesHi),
+        state.modules.get(
+          cache.selectedMarchDefinesHi +
+            (cache.selectedMarchDefinesExt ?? 0) * EXT_SCALE,
+        ),
     maskPipelineReset: cache.maskPipeline === null,
     shadowPipelineReset: cache.shadowPipeline === null,
   };
@@ -545,12 +607,199 @@ function mismatches(fixture, observations) {
   return found;
 }
 
-async function worktreeObservations(featuresExports, rendererSource) {
+// This historical fixture predates the single-deck identity. Eligibility uses
+// only its case inputs and its recorded neutral-preview Hi word.
+const SINGLE_DECK_PREVIEW_EXT = ShaderDefineExt.CLOUD_SINGLE_DECK_PREVIEW;
+const NEUTRAL_PREVIEW_HI =
+  ShaderDefineHi.CLOUD_NOISE_BAKED_ONLY |
+  ShaderDefineHi.CLOUD_MORPHOLOGY_BASE_ONLY |
+  ShaderDefineHi.CLOUD_LIGHTING_PREVIEW;
+
+function ordinaryPreviewCase(c) {
+  if (!c.cacheState.bake || c.cacheState.wind) return false;
+  if (Object.values(c.cacheState.flags ?? {}).some(Boolean)) return false;
+  if (c.kind === "request") {
+    const moments = c.args.moments ?? c.cacheState.dme ?? false;
+    return (
+      c.args.preview === true &&
+      !c.emit &&
+      c.args.primary === undefined &&
+      !moments
+    );
+  }
+  return c.progressive === true && !(c.cacheState.dme ?? false);
+}
+
+function previewIdentity(value, direction) {
+  const ordinary = NEUTRAL_PREVIEW_HI;
+  const specialized = ordinary + SINGLE_DECK_PREVIEW_EXT * EXT_SCALE;
+  const pairs = [
+    [ordinary, specialized],
+    [
+      "async" + ordinary,
+      "async" + ordinary + ":ext=" + SINGLE_DECK_PREVIEW_EXT,
+    ],
+  ];
+  for (const format of FORMATS) {
+    const key = format + ":" + ordinary;
+    pairs.push([key, key + ":ext=" + SINGLE_DECK_PREVIEW_EXT]);
+    pairs.push([
+      "ProceduralClouds " + key,
+      "ProceduralClouds " + key + ":ext=" + SINGLE_DECK_PREVIEW_EXT,
+    ]);
+  }
+  for (const [plain, special] of pairs) {
+    if (value === (direction === "specialized" ? plain : special)) {
+      return direction === "specialized" ? special : plain;
+    }
+  }
+  return value;
+}
+
+function previewObservation(text, c, direction) {
+  if (!ordinaryPreviewCase(c)) return text;
+  const observation = JSON.parse(text);
+  const descriptor = (value) => {
+    const changes =
+      value.definesHi === NEUTRAL_PREVIEW_HI &&
+      (direction === "specialized"
+        ? value.definesExt === undefined
+        : value.definesExt === SINGLE_DECK_PREVIEW_EXT);
+    if (!changes) return value;
+    const mapped = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (key === "definesExt" && direction === "ordinary") continue;
+      mapped[key] = key === "name" ? previewIdentity(entry, direction) : entry;
+      if (key === "definesHi" && direction === "specialized") {
+        mapped.definesExt = SINGLE_DECK_PREVIEW_EXT;
+      }
+    }
+    return mapped;
+  };
+  const cache = (value) => ({
+    ...value,
+    entries: value.entries.map(([key, entry]) => [
+      previewIdentity(key, direction),
+      previewIdentity(entry, direction),
+    ]),
+  });
+  if (observation.steps) {
+    observation.steps = observation.steps.map((step) => ({
+      ...step,
+      returned: previewIdentity(step.returned, direction),
+      variants: step.variants.map((value) => previewIdentity(value, direction)),
+      sync: step.sync.map(descriptor),
+      async: step.async.map(descriptor),
+      cache: cache(step.cache),
+    }));
+  } else {
+    observation.first = previewIdentity(observation.first, direction);
+    observation.second = previewIdentity(observation.second, direction);
+    observation.log = {
+      ...observation.log,
+      modules: observation.log.modules.map((value) =>
+        previewIdentity(value, direction),
+      ),
+      sync: observation.log.sync.map(descriptor),
+      async: observation.log.async.map(descriptor),
+    };
+    observation.cache = cache(observation.cache);
+  }
+  return JSON.stringify(observation);
+}
+
+function specializedFixtureExpectations(fixture, cases) {
+  const expected = [];
+  const counts = {
+    cases: cases.length,
+    eligible: 0,
+    ineligible: 0,
+    eligibleRequests: 0,
+    eligibleSelections: 0,
+    eligibleIdentities: 0,
+    primary: 0,
+    emitted: 0,
+    wind: 0,
+    moments: 0,
+    morphology: 0,
+  };
+  for (let i = 0; i < cases.length; i++) {
+    const c = cases[i];
+    const historical = fixture.observations[fixture.outcomes[i]];
+    const identities = requestedVariants(historical).filter(
+      (hi) => hi === NEUTRAL_PREVIEW_HI,
+    ).length;
+    if (ordinaryPreviewCase(c) && identities > 0) {
+      counts.eligible++;
+      counts[
+        c.kind === "request" ? "eligibleRequests" : "eligibleSelections"
+      ]++;
+      counts.eligibleIdentities += identities;
+    } else {
+      counts.ineligible++;
+    }
+    if (c.kind === "request" && c.args.primary !== undefined) counts.primary++;
+    if (c.kind === "request" && c.emit) counts.emitted++;
+    if (c.cacheState.wind) counts.wind++;
+    if (
+      (c.kind === "request" ? c.args.moments : undefined) ??
+      c.cacheState.dme ??
+      false
+    )
+      counts.moments++;
+    if (c.cacheState.slots.length > 0) counts.morphology++;
+    expected.push(previewObservation(historical, c, "specialized"));
+  }
+  return { expected, counts };
+}
+
+function assertSpecializedFixture(fixture, cases, observations) {
+  const { expected, counts } = specializedFixtureExpectations(fixture, cases);
+  const bad = [];
+  for (let i = 0; i < expected.length; i++) {
+    if (expected[i] !== observations[i]) bad.push(i);
+  }
+  assert.deepEqual(
+    bad.slice(0, 3).map((i) => ({
+      case: caseId(cases[i]),
+      expected: expected[i],
+      now: observations[i],
+    })),
+    [],
+    bad.length + " raw identities differ from the historical prediction",
+  );
+  return counts;
+}
+
+async function worktreeObservationsRaw(
+  featuresExports,
+  rendererSource,
+  helperSources = {},
+) {
   const fns = await buildHarness(
     sliceMarchFunctions(rendererSource ?? worktreeRenderer()),
     featuresExports,
+    helperSources,
   );
   return observeAll(fns, featuresCaller(featuresExports));
+}
+
+async function worktreeObservations(
+  featuresExports,
+  rendererSource,
+  helperSources = {},
+) {
+  const { cases, observations } = await worktreeObservationsRaw(
+    featuresExports,
+    rendererSource,
+    helperSources,
+  );
+  return {
+    cases,
+    observations: observations.map((text, i) =>
+      previewObservation(text, cases[i], "ordinary"),
+    ),
+  };
 }
 
 function requestedVariants(observation) {
@@ -638,6 +887,44 @@ test("the features-object request matches the base's positional request over the
   );
 });
 
+test("raw single-deck preview identities match independent historical-fixture predictions", async (t) => {
+  const fixture = readFixture();
+  const { cases, observations } = await worktreeObservationsRaw(featuresModule);
+  const counts = assertSpecializedFixture(fixture, cases, observations);
+  for (const name of [
+    "eligible",
+    "ineligible",
+    "eligibleRequests",
+    "eligibleSelections",
+    "primary",
+    "emitted",
+    "wind",
+    "moments",
+    "morphology",
+  ]) {
+    assert(counts[name] > 0, "nondegenerate specialization cases: " + name);
+  }
+  t.diagnostic("single-deck-specialization-counts " + JSON.stringify(counts));
+});
+
+test("an unreachable actual Ext specialization fails the raw historical-fixture oracle", async () => {
+  const fixture = readFixture();
+  const source = replaceOnce(
+    lf(fs.readFileSync(path.join(root, RECIPE_PATH), "utf8")),
+    "    features.preview === true &&",
+    "    false && features.preview === true &&",
+  );
+  const { cases, observations } = await worktreeObservationsRaw(
+    featuresModule,
+    undefined,
+    { [RECIPE_PATH]: source },
+  );
+  assert.throws(
+    () => assertSpecializedFixture(fixture, cases, observations),
+    assert.AssertionError,
+  );
+});
+
 test("mutant: the moments bit made unreachable in cloudMarchFeatureDefines is detected", async () => {
   const fixture = readFixture();
   const mutated = await mutatedFeatures([
@@ -662,21 +949,22 @@ test("mutant: the cache's active features made unreachable is detected", async (
   assert(mismatches(fixture, observations).length > 0);
 });
 
-const RENDERER_MUTANTS = [
+const REQUEST_MUTANTS = [
   [
     "the preview flag",
-    "const preview = features.preview === true;",
-    "const preview = false && features.preview === true;",
+    "(features.preview\n",
+    "(false && features.preview\n",
+    RECIPE_PATH,
   ],
   [
     "the primary-reuse request",
-    "const primaryReuse = primaryReuseDefinesHi !== undefined;",
-    "const primaryReuse = false && primaryReuseDefinesHi !== undefined;",
+    "const primaryReuse = features.primaryReuseDefinesHi !== undefined;",
+    "const primaryReuse = false && features.primaryReuseDefinesHi !== undefined;",
   ],
   [
     "the emit defines",
-    "(emit ? CLOUD_MARCH_EMIT_DEFINES_HI : 0)",
-    "(false && emit ? CLOUD_MARCH_EMIT_DEFINES_HI : 0)",
+    "  const definesHi = cloudMarchDefines(\n    cache.uniformData,\n    features,\n    cache.geographicWindRequested,\n    emit ? CLOUD_MARCH_EMIT_DEFINES_HI : 0,\n  );",
+    "  const definesHi = cloudMarchDefines(\n    cache.uniformData,\n    features,\n    cache.geographicWindRequested,\n    false && emit ? CLOUD_MARCH_EMIT_DEFINES_HI : 0,\n  );",
   ],
   [
     "the moments-off fallback of the progressive ladder",
@@ -690,11 +978,24 @@ const RENDERER_MUTANTS = [
   ],
 ];
 
-for (const [name, anchor, replacement] of RENDERER_MUTANTS) {
-  test(`mutant: ${name} made unreachable in the renderer is detected`, async () => {
+for (const [
+  name,
+  anchor,
+  replacement,
+  owner = RENDERER_PATH,
+] of REQUEST_MUTANTS) {
+  test(`mutant: ${name} made unreachable in its request owner is detected`, async () => {
     const fixture = readFixture();
-    const source = replaceOnce(worktreeRenderer(), anchor, replacement);
-    const { observations } = await worktreeObservations(featuresModule, source);
+    const source = replaceOnce(
+      lf(fs.readFileSync(path.join(root, owner), "utf8")),
+      anchor,
+      replacement,
+    );
+    const { observations } = await worktreeObservations(
+      featuresModule,
+      owner === RENDERER_PATH ? source : undefined,
+      owner === RENDERER_PATH ? {} : { [owner]: source },
+    );
     assert(
       mismatches(fixture, observations).length > 0,
       `the comparison did not notice ${name} made unreachable`,
@@ -707,6 +1008,7 @@ for (const [name, anchor, replacement] of RENDERER_MUTANTS) {
 // module itself (`cloudMarchActiveFeatures`), so a feature added later is
 // checked as soon as it exists; one this table does not name fails the test.
 const FEATURE_DEFINES = {
+  materials: { define: "CLOUD_WEATHER_MATERIAL", word: "Ext", needs: [] },
   moments: { define: "CLOUD_DENSITY_MOMENTS", needs: [] },
   spatial: { define: "CLOUD_SPATIAL_OCCUPANCY", needs: [] },
   bounds: { define: "CLOUD_WEATHER_VOLUME_BOUNDS", needs: ["spatial"] },
@@ -733,7 +1035,24 @@ async function featureBits(featuresExports) {
     const context = makeContext(cache, log, () => true, false);
     fns.request(context, cache, "rgba16float", false, features);
     await settle();
-    return log.sync.at(-1).definesHi;
+    const selected = log.sync.at(-1);
+    // These calls fix baked neutral morphology, no wind, no emit and no multi-deck.
+    const expectedSingleDeck =
+      features.preview === true &&
+      features.primaryReuseDefinesHi === undefined &&
+      features.primaryReuseDefinesExt === undefined &&
+      Object.keys(FEATURE_DEFINES).every((field) => !features[field])
+        ? SINGLE_DECK_PREVIEW_EXT
+        : 0;
+    assert.equal(
+      (selected.definesExt ?? 0) & SINGLE_DECK_PREVIEW_EXT,
+      expectedSingleDeck,
+      "fixed neutral feature probe has exact specialization identity",
+    );
+    const variant = selected.definesHi + (selected.definesExt ?? 0) * EXT_SCALE;
+    return expectedSingleDeck
+      ? removeVariantMask(variant, SINGLE_DECK_PREVIEW_EXT * EXT_SCALE)
+      : variant;
   };
   const bits = {};
   for (const field of Object.keys(
@@ -751,8 +1070,10 @@ async function featureBits(featuresExports) {
     });
     const previewWithout = await definesOf({ ...base, preview: true });
     bits[field] = {
-      added: withIt ^ without,
-      preview: previewWith ^ previewWithout,
+      added: variantWord(withIt, entry.word) ^ variantWord(without, entry.word),
+      preview:
+        variantWord(previewWith, entry.word) ^
+        variantWord(previewWithout, entry.word),
     };
   }
   return bits;
@@ -764,7 +1085,9 @@ test("every live march feature adds exactly its own define, and none under the p
   for (const [field, { added, preview }] of Object.entries(bits)) {
     assert.equal(
       added,
-      ShaderDefineHi[FEATURE_DEFINES[field].define],
+      (FEATURE_DEFINES[field].word === "Ext"
+        ? ShaderDefineExt
+        : ShaderDefineHi)[FEATURE_DEFINES[field].define],
       `${field} adds ${FEATURE_DEFINES[field].define}`,
     );
     assert.equal(preview, 0, `${field} compiles nothing into the preview`);
@@ -775,11 +1098,14 @@ test("mutant: each live feature's define dropped from cloudMarchFeatureDefines i
   const live = Object.keys(featuresModule.cloudMarchActiveFeatures({}));
   for (const field of live) {
     const name = FEATURE_DEFINES[field].define;
-    const mutated = await mutatedFeatures([[`ShaderDefineHi.${name}`, "0"]]);
+    const word = FEATURE_DEFINES[field].word ?? "Hi";
+    const mutated = await mutatedFeatures([
+      [`ShaderDefine${word}.${name}`, "0"],
+    ]);
     const bits = await featureBits(mutated);
     assert.notEqual(
       bits[field].added,
-      ShaderDefineHi[name],
+      (word === "Ext" ? ShaderDefineExt : ShaderDefineHi)[name],
       `dropping ${name} went unnoticed`,
     );
   }
@@ -788,6 +1114,10 @@ test("mutant: each live feature's define dropped from cloudMarchFeatureDefines i
 // The cache flag that reports each optional feature live, as the frame sets it
 // after the feature's owner prepared.
 const FEATURE_CACHE_FLAGS = {
+  materials: "weatherMaterialsRequested",
+  transition: "weatherTransitionRequested",
+  vertical: "weatherVerticalRequested",
+  populations: "weatherPopulationsRequested",
   moments: "densityMomentsEnabled",
   spatial: "spatialOccupancyActive",
   bounds: "weatherBoundsActive",
@@ -796,9 +1126,6 @@ const FEATURE_CACHE_FLAGS = {
   deep: "deepShadowActive",
   directional: "directionalLightingRequested",
   contribution: "contributionLightingActive",
-  transition: "weatherTransitionRequested",
-  vertical: "weatherVerticalRequested",
-  populations: "weatherPopulationsRequested",
 };
 
 function liveFields(featuresExports) {
@@ -852,7 +1179,9 @@ async function cacheFlagBits(featuresExports, rendererSource) {
       false,
     );
     await settle();
-    const request = log.sync.at(-1).definesHi;
+    const descriptor = log.sync.at(-1);
+    const request =
+      descriptor.definesHi + (descriptor.definesExt ?? 0) * EXT_SCALE;
     const selectCache = makeCache({
       ...PLAIN_CACHE,
       flags: cacheFlags(fields),
@@ -873,11 +1202,14 @@ async function cacheFlagBits(featuresExports, rendererSource) {
     const without = await observe(needs);
     const withIt = await observe([...needs, field]);
     bits[field] = {
-      request: withIt.request ^ without.request,
+      request:
+        variantWord(withIt.request, FEATURE_DEFINES[field].word) ^
+        variantWord(without.request, FEATURE_DEFINES[field].word),
       select:
         withIt.select === null || without.select === null
           ? null
-          : withIt.select ^ without.select,
+          : variantWord(withIt.select, FEATURE_DEFINES[field].word) ^
+            variantWord(without.select, FEATURE_DEFINES[field].word),
     };
   }
   return bits;
@@ -886,7 +1218,9 @@ async function cacheFlagBits(featuresExports, rendererSource) {
 function cacheFlagMismatches(bits) {
   const wrong = [];
   for (const [field, { request, select }] of Object.entries(bits)) {
-    const expected = ShaderDefineHi[FEATURE_DEFINES[field].define];
+    const expected = (
+      FEATURE_DEFINES[field].word === "Ext" ? ShaderDefineExt : ShaderDefineHi
+    )[FEATURE_DEFINES[field].define];
     if (request !== expected || select !== expected) {
       wrong.push(
         `${field}: request ${request}, select ${select}, want ${expected}`,
@@ -935,6 +1269,7 @@ const LADDER = [
     drops: ["spatial", "moments", "density", "deep"],
     anchor: "if (!pipeline && active.moments) {",
   },
+  { when: ["materials"], drops: ["materials"] },
 ];
 
 function rungAnchor(rung) {
@@ -946,14 +1281,19 @@ function rungAnchor(rung) {
 // The definesHi a request for `features` compiles, built from the expected
 // define table rather than from cloudMarchFeatureDefines.
 function expectedDefines(base, live, features) {
-  let hi = base;
+  let hi = variantWord(base, "Hi");
+  let ext = variantWord(base, "Ext");
   for (const field of live) {
-    const { define, needs } = FEATURE_DEFINES[field];
+    const { define, needs, word } = FEATURE_DEFINES[field];
     if (features[field] && needs.every((need) => features[need])) {
-      hi |= ShaderDefineHi[define];
+      if (word === "Ext") {
+        ext |= ShaderDefineExt[define];
+      } else {
+        hi |= ShaderDefineHi[define];
+      }
     }
   }
-  return hi;
+  return hi + ext * EXT_SCALE;
 }
 
 // The requests the documented ladder makes for `active`, stopping at the first
@@ -999,7 +1339,7 @@ async function ladderDifferences(fns, live, fields, ready) {
     false,
   );
   await settle();
-  const base = log.modules[0] & ~featureMask(live);
+  const base = removeVariantMask(log.modules[0], featureMask(live));
   const active = Object.fromEntries(fields.map((field) => [field, true]));
   const expected = expectedLadder(base, live, active, ready);
   const observed = {
@@ -1012,10 +1352,17 @@ async function ladderDifferences(fns, live, fields, ready) {
 }
 
 function featureMask(live) {
-  return live.reduce(
-    (mask, field) => mask | ShaderDefineHi[FEATURE_DEFINES[field].define],
-    0,
-  );
+  let hi = 0,
+    ext = 0;
+  for (const field of live) {
+    const { define, word } = FEATURE_DEFINES[field];
+    if (word === "Ext") {
+      ext |= ShaderDefineExt[define];
+    } else {
+      hi |= ShaderDefineHi[define];
+    }
+  }
+  return hi + ext * EXT_SCALE;
 }
 
 // Per rung: only variants without the rung's features are ready, so the ladder
@@ -1034,7 +1381,7 @@ async function rungDifferences(rendererSource) {
       fns,
       live,
       fields,
-      (hi) => (hi & without) === 0,
+      (variant) => !variantIntersects(variant, without),
     );
     if (difference) {
       found[rung.when.join("+")] = difference;
@@ -1081,6 +1428,7 @@ test("mutant: each live rung made unreachable in selectCloudMarchPipeline is det
     );
   }
 });
+
 // Execute the real preparation and late-draw caller slices in the existing VM.
 function selectedEmissionBlock(source, marker, from = 0) {
   const start = source.indexOf(marker, from);
@@ -1101,7 +1449,11 @@ function selectedEmissionStatement(source, marker, from = 0) {
   assert(start >= 0 && end > start, marker);
   return source.slice(start, end + 1);
 }
-async function selectedEmissionHarness(renderer = worktreeRenderer()) {
+async function selectedEmissionHarness(
+  renderer = worktreeRenderer(),
+  helpers = {},
+  features = featuresModule,
+) {
   const start = renderer.indexOf("    const marchFormat = halfResActive");
   const end = renderer.indexOf("    if (!marchPipeline) {", start);
   assert(start >= 0 && end > start);
@@ -1160,13 +1512,14 @@ const CLOUD_OWNED_ATTACHMENTS = [{clearValue:{r:-1,g:0,b:0,a:0}}];
 const timedCloudPass = (_context,descriptor) => descriptor;
 requestCloudMarchPipeline.frameCalls = {
   prepare(context,cache,halfResActive,config) { ${preparation} return marchPipeline; },
-  draw(context,cache,attachmentsReady,reusedPrimary,encoder,bindGroup) { ${gate} ${draw} return emitReconstruction; },
+  draw(context,cache,attachmentsReady,reusedPrimary,encoder,bindGroup,spatialDraw = undefined) { ${gate} ${draw} return emitReconstruction; },
   nonColor(cache,device,requireMaskPipeline) { ${maskBlock} ${shadowBlock} return {mask:cache.maskPipeline,shadow:cache.shadowPipeline}; },
   primary(context,cache,reuseRequested,reuseEmitDepth) { ${selectedEmissionStatement(renderer, "    const reuseMarchPipeline =")} return reuseMarchPipeline; },
 };`;
   const fns = await buildHarness(
     sliceMarchFunctions(renderer) + "\n" + extension,
-    featuresModule,
+    features,
+    helpers,
   );
   return { ...fns, frame: fns.request.frameCalls };
 }
@@ -1176,9 +1529,13 @@ async function selectedEmissionFixture({
   progressive = false,
   preview = false,
   readyActive = false,
+  materials = false,
+  readyExt,
   renderer,
+  helpers,
+  features,
 } = {}) {
-  const fns = await selectedEmissionHarness(renderer),
+  const fns = await selectedEmissionHarness(renderer, helpers, features),
     cache = makeCache({
       bake,
       slots: [],
@@ -1186,6 +1543,7 @@ async function selectedEmissionFixture({
       flags: {
         deepShadowActive: true,
         directionalLightingRequested: retained,
+        weatherMaterialsRequested: materials,
         maskPipeline: null,
         shadowPipeline: null,
       },
@@ -1200,21 +1558,24 @@ async function selectedEmissionFixture({
   const active = base | ShaderDefineHi.CLOUD_DEEP_SHADOW_CACHE,
     emit = ShaderDefineHi.CLOUD_MARCH_EMIT_RECONSTRUCTION,
     primary = ShaderDefineHi.CLOUD_PRIMARY_REUSE,
+    ext = readyExt ?? (materials ? ShaderDefineExt.CLOUD_WEATHER_MATERIAL : 0),
     gates = new Map();
   const context = makeContext(
     cache,
     log,
     (hi) =>
-      hi === (readyActive ? active : base) ||
+      hi === (readyActive ? active : base) + ext * EXT_SCALE ||
       (preview && (hi & ShaderDefineHi.CLOUD_LIGHTING_PREVIEW) !== 0) ||
       (hi & primary) !== 0,
     false,
   );
   context.webgpuPipelineCache.getPipeline = (d) => {
     log.async.push(describeDescriptor(d, cache));
+    // Pending compiles are keyed by the whole variant, both define words.
+    const variant = d.definesHi + (d.definesExt ?? 0) * EXT_SCALE;
     return new Promise((resolve) => {
-      assert(!gates.has(d.definesHi), "one pending request per variant");
-      gates.set(d.definesHi, resolve);
+      assert(!gates.has(variant), "one pending request per variant");
+      gates.set(variant, resolve);
     });
   };
   context._device.createRenderPipeline = (descriptor) => ({ descriptor });
@@ -1288,12 +1649,24 @@ async function selectedEmissionFixture({
     active,
     emit,
     primary,
+    ext,
     release,
+    pending: () => [...gates.keys()],
     frame,
   };
 }
-async function selectedEmissionTrace(bake, renderer, retained = false) {
-  const f = await selectedEmissionFixture({ bake, renderer, retained });
+async function selectedEmissionTrace(
+  bake,
+  renderer,
+  retained = false,
+  helpers = undefined,
+) {
+  const f = await selectedEmissionFixture({
+    bake,
+    renderer,
+    retained,
+    helpers,
+  });
   if (retained) {
     f.fns.request(f.context, f.cache, "rgba16float", true, {});
     f.release(f.plain | f.emit);
@@ -1437,13 +1810,19 @@ test("selected emission callsite and selector override inerts lose the same fami
     selectedEmissionStatement(renderer, "    cache.halfEmitPipeline ="),
     oldCall,
   );
-  const override = replaceOnce(
-    renderer,
-    "features.selectedDefinesHi ??",
-    "(false ? features.selectedDefinesHi : undefined) ??",
-  );
-  for (const source of [callsite, override]) {
-    const trace = await selectedEmissionTrace(true, source, true);
+  // The selected-recipe rule lives in the recipe module's cloudMarchDefines.
+  const override = {
+    [RECIPE_PATH]: replaceOnce(
+      lf(fs.readFileSync(path.join(root, RECIPE_PATH), "utf8")),
+      "  if (features.selectedDefinesHi !== undefined) {",
+      "  if (false && features.selectedDefinesHi !== undefined) {",
+    ),
+  };
+  for (const [source, helpers] of [
+    [callsite, undefined],
+    [renderer, override],
+  ]) {
+    const trace = await selectedEmissionTrace(true, source, true, helpers);
     assert.throws(
       () => assertSelectedEmissionFamily(trace.independentlyReady, trace.emit),
       /visible march must use selected ordinary feature family/,
@@ -1455,6 +1834,126 @@ test("selected emission callsite and selector override inerts lose the same fami
     );
     assert.equal(trace.upgraded.maskModule, trace.upgraded.selectedModule);
     assert.equal(trace.upgraded.shadowModule, trace.upgraded.selectedModule);
+  }
+});
+
+// The bound emitting half march carries the selected recipe's extended word,
+// executed through the real preparation slice with typed materials requested.
+// A typed selection binds the typed emitting family; an ordinary fallback
+// selected while typed materials are requested binds the ordinary emitting
+// family, whose high word equals the active recipe's.
+async function selectedEmissionExtTrace(typedSelected, options = {}) {
+  const f = await selectedEmissionFixture({
+    bake: true,
+    materials: true,
+    readyActive: !typedSelected,
+    readyExt: typedSelected ? ShaderDefineExt.CLOUD_WEATHER_MATERIAL : 0,
+    ...options,
+  });
+  const config = { cloudProgressiveStartup: false };
+  f.fns.frame.prepare(f.context, f.cache, true, config);
+  for (const variant of f.pending()) {
+    if ((variantWord(variant, "Hi") & f.emit) !== 0) {
+      f.release(variant);
+    }
+  }
+  await settle();
+  f.fns.frame.prepare(f.context, f.cache, true, config);
+  return {
+    selectedHi: f.cache.selectedMarchDefinesHi,
+    selectedExt: f.cache.selectedMarchDefinesExt,
+    bound: f.cache.halfEmitPipeline?.id ?? null,
+    active: f.active,
+    base: f.base,
+    emit: f.emit,
+  };
+}
+function assertSelectedEmissionExt(trace) {
+  assert.equal(
+    trace.bound,
+    (trace.selectedHi | trace.emit) + trace.selectedExt * EXT_SCALE,
+    "the bound emitting pipeline is the selected recipe's, both define words",
+  );
+}
+const SELECTED_EXT_CASES = [
+  {
+    name: "typed selection",
+    typed: true,
+    expect: (t) =>
+      t.selectedHi === t.base &&
+      t.selectedExt === ShaderDefineExt.CLOUD_WEATHER_MATERIAL,
+  },
+  {
+    name: "ordinary fallback while typed materials are requested",
+    typed: false,
+    expect: (t) => t.selectedHi === t.active && t.selectedExt === 0,
+  },
+];
+async function selectedEmissionExtVerdicts(options) {
+  const verdicts = [];
+  for (const { name, typed, expect } of SELECTED_EXT_CASES) {
+    const trace = await selectedEmissionExtTrace(typed, options);
+    assert.ok(expect(trace), name + ": the ladder selected the case's recipe");
+    try {
+      assertSelectedEmissionExt(trace);
+      verdicts.push("green");
+    } catch (error) {
+      assert.match(error.message, /the selected recipe's, both define words/);
+      verdicts.push("red");
+    }
+  }
+  return verdicts;
+}
+
+test("selected emission binds the selected recipe's extended word for a typed selection and for an ordinary fallback", async () => {
+  assert.deepEqual(await selectedEmissionExtVerdicts(), ["green", "green"]);
+});
+
+test("selected emission Ext mutants: each is red on its own case", async () => {
+  const renderer = worktreeRenderer();
+  const extLine =
+    "          selectedDefinesExt: cache.selectedMarchDefinesExt,\n";
+  const callsite = replaceOnce(
+    renderer,
+    "          selectedDefinesHi: cache.selectedMarchDefinesHi,\n" + extLine,
+    "          selectedDefinesHi: cache.selectedMarchDefinesHi,\n",
+  );
+  const reselected = replaceOnce(
+    renderer,
+    "? requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true, {\n          selectedDefinesHi: cache.selectedMarchDefinesHi,\n" +
+      extLine +
+      "        })",
+    "? requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true)",
+  );
+  const inertFeatures = await mutatedFeatures([
+    [
+      "    (features.primaryReuseDefinesHi === undefined\n      ? features.selectedDefinesExt\n      : undefined) ??",
+      "    (false && features.primaryReuseDefinesHi === undefined\n      ? features.selectedDefinesExt\n      : undefined) ??",
+    ],
+  ]);
+  const mutants = [
+    {
+      name: "the call site passes no selected Ext word",
+      options: { renderer: callsite },
+      verdicts: ["red", "green"],
+    },
+    {
+      name: "the selected Ext word made unreachable in the features module",
+      options: { features: inertFeatures },
+      verdicts: ["red", "green"],
+    },
+    {
+      name: "the emitting request reselected from the active features",
+      options: { renderer: reselected },
+      verdicts: ["red", "red"],
+    },
+  ];
+  for (const { name, options, verdicts } of mutants) {
+    assert.deepEqual(
+      await selectedEmissionExtVerdicts(options),
+      verdicts,
+      name,
+    );
   }
 });
 
@@ -1608,7 +2107,7 @@ test("warm emission mutants: each is red on its own case", async () => {
   const warm =
     "      requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true);\n";
   const bound =
-    "? requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true, {\n          selectedDefinesHi: cache.selectedMarchDefinesHi,\n        })";
+    "? requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true, {\n          selectedDefinesHi: cache.selectedMarchDefinesHi,\n          selectedDefinesExt: cache.selectedMarchDefinesExt,\n        })";
   const mutants = [
     {
       name: "the warm request removed",
@@ -1698,4 +2197,145 @@ test("selected emission mask and shadow invalidation made unreachable loses the 
       name + ": the emitting variant still follows the selection",
     );
   }
+});
+
+async function assertExtendedRequests({
+  features = featuresModule,
+  renderer = worktreeRenderer(),
+  helpers = {},
+} = {}) {
+  const fns = await buildHarness(
+    sliceMarchFunctions(renderer),
+    features,
+    helpers,
+  );
+  const materialBit = ShaderDefineExt.CLOUD_WEATHER_MATERIAL;
+  const pendingCache = makeCache({
+    ...PLAIN_CACHE,
+    flags: { weatherMaterialsRequested: true },
+  });
+  let log = freshLog();
+  const fallback = fns.select(
+    makeContext(
+      pendingCache,
+      log,
+      (variant) => variantWord(variant, "Ext") === 0,
+      false,
+    ),
+    pendingCache,
+    "rgba16float",
+    false,
+  );
+  assert.ok(
+    fallback,
+    "pending typed recipe must retain the complete zero-Ext detailed fallback",
+  );
+  assert.deepEqual(
+    log.modules.map((variant) => variantWord(variant, "Ext")),
+    [materialBit, 0],
+    "module cache observes typed request followed by ordinary fallback",
+  );
+  assert.equal(log.sync[0].definesExt, materialBit);
+  assert.equal(
+    log.sync[1].definesExt,
+    undefined,
+    "zero-Ext descriptor fixture remains unchanged",
+  );
+  assert.equal(pendingCache.selectedMarchDefinesExt, 0);
+  assert.equal(
+    pendingCache.marchPipelines.size,
+    2,
+    "typed and ordinary variants occupy different pipeline keys",
+  );
+  assert.notEqual(
+    state.modules.get(log.modules[0]),
+    state.modules.get(log.modules[1]),
+    "typed and ordinary module objects do not alias",
+  );
+
+  const readyCache = makeCache({
+    ...PLAIN_CACHE,
+    flags: { weatherMaterialsRequested: true },
+  });
+  log = freshLog();
+  const context = makeContext(readyCache, log, () => true, false);
+  const selected = fns.select(context, readyCache, "rgba16float", false);
+  assert.ok(selected);
+  assert.equal(readyCache.selectedMarchDefinesExt, materialBit);
+  assert.equal(readyCache.maskShaderModule, state.modules.get(selected.id));
+  fns.request(context, readyCache, "rgba16float", false, {
+    primaryReuseDefinesHi: readyCache.selectedMarchDefinesHi,
+    primaryReuseDefinesExt: readyCache.selectedMarchDefinesExt,
+  });
+  assert.equal(
+    log.sync.at(-1).definesExt,
+    materialBit,
+    "primary reuse retains the selected Ext word",
+  );
+  assert.equal(variantWord(log.modules.at(-1), "Ext"), materialBit);
+  fns.request(context, readyCache, "rgba16float", false, {
+    materials: true,
+    preview: true,
+  });
+  assert.equal(
+    variantWord(log.modules.at(-1), "Ext"),
+    0,
+    "preview excludes typed material",
+  );
+}
+test("extended material requests retain module identity, cache separation, exact reuse and ordinary fallback", async () => {
+  await assertExtendedRequests();
+});
+test("mutant: Ext forwarding, cache key, material fallback and primary reuse made inert are detected", async () => {
+  const renderer = worktreeRenderer();
+  await assert.rejects(
+    () =>
+      assertExtendedRequests({
+        renderer: replaceOnce(
+          renderer,
+          "if (!pipeline && !preview && active.materials) {",
+          "if (false && !pipeline && !preview && active.materials) {",
+        ),
+      }),
+    assert.AssertionError,
+  );
+  const pipelines = lf(
+    fs.readFileSync(path.join(root, PIPELINES_PATH), "utf8"),
+  );
+  await assert.rejects(
+    () =>
+      assertExtendedRequests({
+        helpers: {
+          [PIPELINES_PATH]: replaceOnce(
+            pipelines,
+            "    definesHi,\n    definesExt,\n  );",
+            "    definesHi,\n    0,\n  );",
+          ),
+        },
+      }),
+    assert.AssertionError,
+  );
+  await assert.rejects(
+    () =>
+      assertExtendedRequests({
+        helpers: {
+          [PIPELINES_PATH]: replaceOnce(
+            pipelines,
+            '${definesExt ? `:ext=${definesExt}` : ""}',
+            "",
+          ),
+        },
+      }),
+    assert.AssertionError,
+  );
+  const muted = await mutatedFeatures([
+    [
+      "features.primaryReuseDefinesExt ??",
+      "(features.primaryReuseDefinesExt !== undefined ? 0 : undefined) ??",
+    ],
+  ]);
+  await assert.rejects(
+    () => assertExtendedRequests({ features: muted }),
+    assert.AssertionError,
+  );
 });

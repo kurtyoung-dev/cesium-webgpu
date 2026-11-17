@@ -5,8 +5,8 @@
 // @status ACTIVE
 //
 // HOW IT WORKS. The features module is imported as it stands. The renderer's
-// requestCloudMarchPipeline is sliced out of WebGPUProceduralCloudRenderer.ts,
-// transformed with esbuild and run in node:vm against a fake pipeline cache,
+// requestCloudMarchPipeline and its actual extracted recipe/preparation owners
+// are transformed with esbuild and run in node:vm against a fake pipeline cache,
 // so the request is the renderer's own code reading the cache flag and the
 // uniform quality bits. Each family is one row of FAMILIES; a family that
 // stops reaching its define (the cache flag unread, the features field
@@ -34,8 +34,27 @@ const RENDERER_PATH = path.resolve(
   here,
   "../../packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
 );
-const { ShaderDefineHi, ShaderSourceId } = shaderDefines;
+const { ShaderDefineHi, ShaderDefineExt, ShaderSourceId } = shaderDefines;
 const { cloudMarchActiveFeatures, cloudMarchFeatureDefines } = featuresModule;
+const { CLOUD_QF_NOISE_BAKED, CLOUD_QF_MULTI_DECK } =
+  await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudTierPresets.ts");
+const WEBGPU = path.dirname(RENDERER_PATH);
+
+function actualHelper(file, name, mutate = (source) => source) {
+  const source = mutate(
+    fs.readFileSync(path.join(WEBGPU, file), "utf8").replace(/\r\n/g, "\n"),
+  );
+  const declarations = [
+    ...source.matchAll(
+      new RegExp("^export function " + name + "(?=\\s*[<(])", "gm"),
+    ),
+  ];
+  assert.equal(declarations.length, 1, `${file}: unique ${name}`);
+  const begin = declarations[0].index;
+  const end = source.indexOf("\n}", begin);
+  assert(end > begin, `${file}: complete ${name}`);
+  return source.slice(begin, end + 2).replace(/^export /, "");
+}
 
 // One row per weather family: the cache flag the renderer sets, the field of
 // the features object it becomes, and the define it compiles.
@@ -110,12 +129,25 @@ function renderer() {
   return fs.readFileSync(RENDERER_PATH, "utf8").split("\r\n").join("\n");
 }
 
-async function buildRequest() {
+async function buildRequest({ mutateRecipe } = {}) {
   const source = renderer();
   const begin = source.indexOf("function requestCloudMarchPipeline(");
   const end = source.indexOf("function initializeCloudPipeline(", begin);
   assert(begin >= 0 && end > begin, "march request not found in the renderer");
-  const { code } = await transform(source.slice(begin, end), {
+  const helpers = [
+    actualHelper(
+      "WebGPUCloudMarchRecipe.ts",
+      "cloudMarchDefines",
+      mutateRecipe,
+    ),
+    actualHelper(
+      "WebGPUCloudMarchRecipe.ts",
+      "cloudMarchDefinesExt",
+      mutateRecipe,
+    ),
+    actualHelper("WebGPUCloudMarchPipelines.ts", "prepareCloudMarchVariant"),
+  ].join("\n");
+  const { code } = await transform(helpers + "\n" + source.slice(begin, end), {
     loader: "ts",
     format: "cjs",
   });
@@ -129,8 +161,10 @@ async function buildRequest() {
     WebGPUShaderModuleCache: FakeModules,
     performance: globalThis.performance,
     ShaderDefineHi,
+    ShaderDefineExt,
     ShaderSourceId,
-    CLOUD_QF_NOISE_BAKED: 1,
+    CLOUD_QF_NOISE_BAKED,
+    CLOUD_QF_MULTI_DECK,
     CLOUD_MARCH_EMIT_DEFINES_HI: ShaderDefineHi.CLOUD_MARCH_EMIT_RECONSTRUCTION,
     CLOUD_MARCH_EMITTED_FORMAT: "rg32float",
     PROCEDURAL_CLOUDS_SOURCE: "fixture",
@@ -141,10 +175,13 @@ async function buildRequest() {
 
 // The high-word defines of the march pipeline the renderer requests for a cache
 // that carries the given flags, with the noise baked or not.
-async function requestedDefinesHi(cacheFlags, { baked }) {
-  const request = await buildRequest();
+async function requestedDefinesHi(
+  cacheFlags,
+  { baked, preview = false, emit = false, primaryReuseDefinesHi, mutateRecipe },
+) {
+  const request = await buildRequest({ mutateRecipe });
   const data = new Float32Array(176);
-  data[74] = baked ? 1 : 0;
+  data[74] = baked ? CLOUD_QF_NOISE_BAKED : 0;
   const cache = {
     uniformData: data,
     bindGroupLayout: {},
@@ -168,7 +205,11 @@ async function requestedDefinesHi(cacheFlags, { baked }) {
       },
     },
   };
-  request(context, cache, "rgba16float", false);
+  request(context, cache, "rgba16float", emit, {
+    ...cloudMarchActiveFeatures(cache),
+    preview,
+    primaryReuseDefinesHi,
+  });
   assert.equal(asked.length, 1, "one march pipeline request per call");
   return asked[0];
 }
@@ -211,4 +252,48 @@ test("the march request drops the weather transition define when the noise is no
       `${family.name}: kept without baked noise`,
     );
   }
+});
+
+test("actual recipe preserves preview, emitted and primary-reuse weather variant rules", async () => {
+  const flags = Object.fromEntries(
+    FAMILIES.map((family) => [family.cacheFlag, true]),
+  );
+  const bits = FAMILIES.reduce((value, family) => value | familyBit(family), 0);
+  const preview = await requestedDefinesHi(flags, {
+    baked: true,
+    preview: true,
+  });
+  assert.equal(preview & bits, 0);
+  assert.notEqual(preview & ShaderDefineHi.CLOUD_LIGHTING_PREVIEW, 0);
+  const emitted = await requestedDefinesHi(flags, { baked: true, emit: true });
+  assert.equal(emitted & bits, bits);
+  assert.notEqual(emitted & ShaderDefineHi.CLOUD_MARCH_EMIT_RECONSTRUCTION, 0);
+  const reuse = await requestedDefinesHi(flags, {
+    baked: false,
+    primaryReuseDefinesHi: ShaderDefineHi.CLOUD_WEATHER_VERTICAL,
+  });
+  assert.equal(reuse & bits, ShaderDefineHi.CLOUD_WEATHER_VERTICAL);
+  assert.notEqual(reuse & ShaderDefineHi.CLOUD_PRIMARY_REUSE, 0);
+});
+
+test("the non-baked transition assertion rejects an inert actual recipe mask", async () => {
+  const anchor = "(bakedOnly ? ~0 : ~ShaderDefineHi.CLOUD_WEATHER_TRANSITION)";
+  const asked = await requestedDefinesHi(
+    { weatherTransitionRequested: true },
+    {
+      baked: false,
+      mutateRecipe(source) {
+        assert.equal(
+          source.split(anchor).length - 1,
+          1,
+          "unique baked mask subject",
+        );
+        return source.replace(anchor, "(~0)");
+      },
+    },
+  );
+  assert.throws(
+    () => assert.equal(asked & ShaderDefineHi.CLOUD_WEATHER_TRANSITION, 0),
+    assert.AssertionError,
+  );
 });

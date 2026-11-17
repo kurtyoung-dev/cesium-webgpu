@@ -882,6 +882,9 @@ export function registerWebGPUFeatureRenderers(context: WebGPUContext): void {
         executePreparedCloudFrame: mod.executePreparedCloudFrame,
         cancelPreparedCloudFrame: mod.cancelPreparedCloudFrame,
         destroy: mod.destroyProceduralCloudResources,
+        destroyContext: () => mod.destroyCloudContextResources(context),
+        releaseView: (view: object) =>
+          mod.releaseCloudViewResources(context, view),
       };
     },
   );

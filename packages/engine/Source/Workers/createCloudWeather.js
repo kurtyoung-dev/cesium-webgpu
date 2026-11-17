@@ -22,8 +22,12 @@ async function createCloudWeather(parameters, transferableObjects) {
       "baseMeters",
       "topMeters",
       "densityBias",
+      "material",
+      "opticalDepth",
     ]) {
-      buffers.push(result[name].buffer);
+      if (result[name]) {
+        buffers.push(result[name].buffer);
+      }
     }
     for (const layer of result.layers ?? []) {
       for (const name of [
@@ -32,6 +36,8 @@ async function createCloudWeather(parameters, transferableObjects) {
         "baseMeters",
         "topMeters",
         "densityBias",
+        "material",
+        "opticalDepth",
       ]) {
         if (layer[name]) {
           buffers.push(layer[name].buffer);
@@ -50,11 +56,19 @@ async function createCloudWeather(parameters, transferableObjects) {
       parameters.options,
     );
     buffers.push(result.bytes.buffer);
+    if (result.material) {
+      buffers.push(result.material.bytes.buffer);
+    }
     if (result.vertical) {
       buffers.push(result.vertical.bytes.buffer);
     }
     if (result.layers) {
       buffers.push(result.layers.bytes.buffer);
+      for (const material of result.layers.materials ?? []) {
+        if (material) {
+          buffers.push(material.bytes.buffer);
+        }
+      }
     }
   } else if (parameters.kind === "flow") {
     result = await tensorCloudMaterialFlow(

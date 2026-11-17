@@ -55,12 +55,12 @@ fn cloudRegionalProfileFromMoments(
     max(cloud.cloudLayerTop - cloud.cloudLayerBottom, 1.0);
   let shiftedHeight = clamp((fallbackHeight - channels.baseShiftFrac) /
     max(1.0 - channels.baseShiftFrac, 1e-3), 0.0, 1.0);
-  let fallbackGradient = cloudVerticalGradient(shiftedHeight, channels.perGenusShape, cloud.anvilBias) *
+  let fallbackGradient = cloudChannelsGradient(shiftedHeight, channels) *
     select(0.0, 1.0, fallbackHeight >= 0.0 && fallbackHeight <= 1.0);
   if (moments.z <= 0.0) { return vec2<f32>(clamp(fallbackHeight, 0.0, 1.0), fallbackGradient); }
   let heights = moments.xy / moments.z;
   let localHeight = (altitude - heights.x) / max(heights.y - heights.x, 1.0);
-  let localGradient = cloudVerticalGradient(localHeight, channels.perGenusShape, cloud.anvilBias);
+  let localGradient = cloudChannelsGradient(localHeight, channels);
   return mix(vec2<f32>(clamp(fallbackHeight, 0.0, 1.0), fallbackGradient),
     vec2<f32>(clamp(localHeight, 0.0, 1.0), localGradient), clamp(moments.z, 0.0, 1.0));
 }

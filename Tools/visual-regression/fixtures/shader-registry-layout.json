@@ -599,21 +599,21 @@
       "bit": 29,
       "name": "CLOUD_SPATIAL_PROXY",
       "owner": "cloud-spatial",
-      "status": "reserved"
+      "status": "consumed"
     },
     {
       "word": "hi",
       "bit": 30,
       "name": "CLOUD_JOINT_SPATIAL_PROXY",
       "owner": "cloud-spatial",
-      "status": "reserved"
+      "status": "consumed"
     },
     {
       "word": "ext",
       "bit": 0,
       "name": "CLOUD_WEATHER_MATERIAL",
       "owner": "cloud-weather",
-      "status": "reserved"
+      "status": "consumed"
     },
     {
       "word": "ext",
@@ -627,7 +627,7 @@
       "bit": 2,
       "name": "CLOUD_WEATHER_FORMATIONS",
       "owner": "cloud-weather",
-      "status": "reserved"
+      "status": "consumed"
     },
     {
       "word": "ext",
@@ -705,6 +705,20 @@
       "name": "CLOUD_SPATIAL_PROXY_PAGES",
       "owner": "cloud-spatial",
       "status": "reserved"
+    },
+    {
+      "word": "ext",
+      "bit": 19,
+      "name": "CLOUD_SINGLE_DECK_PREVIEW",
+      "owner": "cloud-expansion",
+      "status": "consumed"
+    },
+    {
+      "word": "ext",
+      "bit": 20,
+      "name": "CLOUD_REALIZED_PREVIEW",
+      "owner": "cloud-expansion",
+      "status": "consumed"
     }
   ],
   "sourceRanges": [
@@ -1056,6 +1070,24 @@
       "id": 70,
       "name": "OCEAN_FOAM_ADVECT",
       "owner": "water-ocean",
+      "status": "consumed"
+    },
+    {
+      "id": 45,
+      "name": "CLOUD_SPATIAL_PROXY_COLUMNS",
+      "owner": "cloud",
+      "status": "consumed"
+    },
+    {
+      "id": 46,
+      "name": "CLOUD_SPATIAL_PROXY_MIPS",
+      "owner": "cloud",
+      "status": "consumed"
+    },
+    {
+      "id": 47,
+      "name": "CLOUD_SPATIAL_PROXY_VIEW",
+      "owner": "cloud",
       "status": "consumed"
     }
   ]

@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "baseline": "Re-recorded on the merged cloud integration tree with every proposal override absent, as a measured identity of shader text.",
+  "canonicalization": "UTF-8 JSON with recursively sorted object keys and array order retained; source digests are UTF-8 source strings",
+  "recipes": {
+    "population": {
+      "policy": "ad8748e6a7cbd0147e84514f18649bb06a1c054672bc31fc7058338074354845",
+      "program": "ea177e6a4e724441055e60fd6ed4d35c50606d440a3ffc968b5da3067eccbd39",
+      "source": "a54421d807b3ac6cf56a2bcf89bcb41e106dedaf7c4534d514a5f86d1ac2d610",
+      "inputSource": "5fa6fcc14df34f32b0ad2f85d2314e50d31465fc64d1ea95ac59d788125a1f08",
+      "definesHi": 549453824,
+      "definesExt": 1,
+      "bindings": 16
+    },
+    "wind": {
+      "policy": "387f7852e2fce358a8213ca1492a876f216d7e9d3979f003ae577807982edaec",
+      "program": "2f95e91c09147f480283d61742533088269a9f1f7f62ffecdcdc58f8644751b5",
+      "source": "4fcf087f68a3ce8d5aefc187fd28e1f50de8c8c491cb3c502627b2620c55e9b0",
+      "inputSource": "5fa6fcc14df34f32b0ad2f85d2314e50d31465fc64d1ea95ac59d788125a1f08",
+      "definesHi": 566231040,
+      "definesExt": 1,
+      "bindings": 17
+    }
+  },
+  "recipe": {
+    "shader": "the spatial-proxy consumer program of consumer-tests/support.mjs fixture(api, variant) for the population and wind variants",
+    "defines": "definesHi and definesExt as written per variant (the fixture's ordinary request)",
+    "hash": "sha256 hex of the UTF-8 string for `source`; of JSON.stringify of the recursively key-sorted value for `policy` and `program`"
+  }
+}

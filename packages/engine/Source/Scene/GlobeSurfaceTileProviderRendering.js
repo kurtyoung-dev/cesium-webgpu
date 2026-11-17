@@ -1,3 +1,4 @@
+import { warmUpGlobePipelineVariants } from "./GlobeSurfacePipelineWarmup.js";
 import BoundingSphere from "../Core/BoundingSphere.js";
 import BoxOutlineGeometry from "../Core/BoxOutlineGeometry.js";
 import Cartesian2 from "../Core/Cartesian2.js";
@@ -1215,22 +1216,7 @@ function warmUpGlobeRenderer(context) {
  * @private
  */
 function warmUpGlobePipelines(context, scene) {
-  const device = context && context.device;
-  if (!device || !defined(scene) || !defined(scene.globe)) {
-    return 0;
-  }
-  const renderer = _webgpuGlobeRenderers.get(device);
-  if (
-    !defined(renderer) ||
-    renderer.isDestroyed() ||
-    !renderer.isInitialized ||
-    typeof renderer.prewarmDefaultPipelines !== "function"
-  ) {
-    return 0;
-  }
-  return renderer.prewarmDefaultPipelines(context, scene.frameState, {
-    enhancedOcean: scene.globe.enableEnhancedOcean === true,
-  });
+  return warmUpGlobePipelineVariants(_webgpuGlobeRenderers, context, scene);
 }
 
 /**

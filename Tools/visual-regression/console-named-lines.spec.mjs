@@ -187,7 +187,7 @@ test("a malformed spec list is a violation list and the counter throws a TypeErr
 
 test("every text of CLOUD_PIPELINE_CONSOLE_LINES is logged by the engine file it is read from, and every declaring cell's list is valid", () => {
   const sources = {
-    "cloud-march-pipeline-failed": "WebGPUProceduralCloudRenderer.ts",
+    "cloud-march-pipeline-failed": "WebGPUCloudMarchPipelines.ts",
     "pipeline-creation-failed": "WebGPURenderPipelineCache.ts",
     "lost-device-pipeline-refusal": "WebGPURenderPipelineCache.ts",
   };

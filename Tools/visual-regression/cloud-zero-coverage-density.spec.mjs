@@ -9,7 +9,13 @@ import {
   inertGuard,
   bypassCaller,
   adapterCalibration,
+  subjects,
 } from "./fixtures/cloud-zero-coverage-density-support.mjs";
+import {
+  preprocess,
+  readEngineShader,
+  shaderDefines,
+} from "./lib/wgsl-variant.mjs";
 test(
   "main arithmetic adapter is calibrated and rejects unsupported control flow",
   adapterCalibration,
@@ -122,6 +128,39 @@ for (const [name, mutate] of [
       );
     },
   );
+// The realized preview declares its own macro evaluator; composed ahead of the
+// ordinary march, its evaluator is the one the fixture runs as "macro".
+function realizedSources() {
+  const sources = subjects();
+  const H = shaderDefines.ShaderDefineHi,
+    E = shaderDefines.ShaderDefineExt;
+  const realized = preprocess(
+    readEngineShader(
+      "Shaders/WebGPU/Environment/CloudRealizedPreviewDensity.wgsl",
+    ),
+    0,
+    H.CLOUD_NOISE_BAKED_ONLY,
+    E.CLOUD_REALIZED_PREVIEW,
+  );
+  assert(
+    realized.includes("fn cloudMacroSampleAt("),
+    "the realized preview declares its macro evaluator",
+  );
+  return { ...sources, clouds: realized + "\n" + sources.clouds };
+}
+test("the realized preview's macro evaluator has defined zero coverage and keeps the positive expression", () => {
+  const sources = realizedSources();
+  for (const coverage of [-1, 0, f(2 ** -149)])
+    for (const noise of [-3, 0, 0.5, 1, f(3.4e38)])
+      zeroOracle(fixture({ coverage, noise, sources }), "macro");
+  const positive = fixture({ coverage: 0.55, noise: 0.75, sources });
+  assert.equal(positive.run("macro"), smooth(positive.threshold(), 1, f(0.75)));
+});
+test("the realized preview's caller-bypass loses the same zero oracle", () => {
+  const mutant = fixture({ sources: realizedSources(), mutate: bypassCaller });
+  assert.throws(() => zeroOracle(mutant, "macro"), /structural-zero law/);
+  assert.equal(mutant.calls.filter((c) => c.equal).length, 1);
+});
 test("ordinary positive macro remains live in every tested moments, population, noise and weather route", () => {
   const variants = [
     { moments: false },

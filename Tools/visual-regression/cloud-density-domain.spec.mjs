@@ -13,7 +13,15 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { defaultVariant } from "./lib/wgsl-variant.mjs";
+import {
+  defaultVariant,
+  preprocess,
+  shaderDefines,
+} from "./lib/wgsl-variant.mjs";
+const cloudRecipe =
+  await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudMarchRecipe.ts");
+const { CLOUD_QF_NOISE_BAKED, CLOUD_QF_MULTI_DECK } =
+  await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudTierPresets.ts");
 
 import {
   CLOUD_DENSITY_DETAIL_OFFSET,
@@ -95,8 +103,38 @@ function functionSource(source, name) {
   assert.fail(`unterminated function ${name}`);
 }
 
+function cloudMarchRuntimeSource(renderer, begin, end) {
+  const directory = path.join(root, "packages/engine/Source/Renderer/WebGPU");
+  function currentHelper(file, name) {
+    const source = fs
+      .readFileSync(path.join(directory, file), "utf8")
+      .replace(/\r\n/g, "\n");
+    const declarations = [
+      ...source.matchAll(
+        new RegExp("^export function " + name + "(?=\\s*[<(])", "gm"),
+      ),
+    ];
+    assert.equal(declarations.length, 1, file + ": exact declaration " + name);
+    const first = declarations[0].index;
+    const last = source.indexOf("\n}", first);
+    assert(last > first, file + ": " + name + " has a whole function body");
+    return source.slice(first, last + 2).replace(/^export /, "");
+  }
+  return [
+    currentHelper("WebGPUCloudMarchRecipe.ts", "cloudMarchDefines"),
+    currentHelper("WebGPUCloudMarchRecipe.ts", "cloudMarchDefinesExt"),
+    currentHelper("WebGPUCloudMarchPipelines.ts", "prepareCloudMarchVariant"),
+    renderer.slice(begin, end),
+  ].join("\n");
+}
+
 function normalizedLegacyHash(source) {
   const normalized = defaultVariant(source)
+    .replace(/makeWeatherChannels\(/g, "WeatherChannels(")
+    .replace(
+      /cloudChannelsGradient\(hForGradient,\s*wch\)/g,
+      "heightGradientFor(hForGradient, wch.perGenusShape, cloud.anvilBias)",
+    )
     .replace(/\/\/.*$/gm, "")
     .replace(/\s+/g, "")
     .replace(/legacyCloudDensity/g, "cloudDensity")
@@ -104,6 +142,34 @@ function normalizedLegacyHash(source) {
     .replace(/legacyBakedBase/g, "bakedBase")
     .replace(/,\)/g, ")");
   return createHash("sha256").update(normalized).digest("hex");
+}
+
+function assertLegacyAdapters(source) {
+  const off = defaultVariant(source);
+  const body = (name) => {
+    const fn = functionSource(off, name);
+    return fn
+      .slice(fn.indexOf("{") + 1, fn.lastIndexOf("}"))
+      .replace(/\/\/.*$/gm, "")
+      .replace(/\s+/g, "")
+      .replace(/,\)/g, ")");
+  };
+  assert.equal(
+    body("makeWeatherChannels"),
+    "returnWeatherChannels(density,shift,shape);",
+  );
+  assert.equal(
+    body("cloudChannelsGradient"),
+    "if(height<0.0||height>1.0){return0.0;}returnheightGradientFor(height,channels.perGenusShape,cloud.anvilBias);",
+  );
+  for (const name of ["legacyCloudDensity", "legacyCloudBaseDensity"]) {
+    assert.match(
+      functionSource(off, name),
+      /let hForGradient\s*=\s*clamp\([\s\S]*?0\.0,\s*1\.0,?\s*\);/,
+      name +
+        ": the adapter's range guard is identity on the actual clamped argument",
+    );
+  }
 }
 
 const domains = [
@@ -687,6 +753,12 @@ test("primary morphology stays in the unwrapped canonical RTE wind plane", () =>
 });
 
 test("LIVE and bit-13-off preserve the literal legacy density route", () => {
+  // Typed material extends every density consumer together. With Ext0 selected,
+  // the constructor/gradient adapters below are source-proved identities; their
+  // spelling is expanded before comparison to the unchanged approved hashes.
+  // Erosion is deliberately not normalized: its f32 multiplication order must
+  // remain the approved left-associated OFF expression.
+  assertLegacyAdapters(cloudShaderSource);
   // These hashes freeze the C13-37 A/B oracle: the LIVE and bit-13-off routes
   // must stay a LITERAL copy of the pre-C13-37 density evaluation, so the A/B
   // lane can attribute a difference to the new domain helpers rather than to a
@@ -784,6 +856,25 @@ test("LIVE and bit-13-off preserve the literal legacy density route", () => {
       /if \(!planetDensityEnabled\(\) \|\| !noiseBakedEnabled\(\)\)/,
     );
     assert.match(wrapper, new RegExp(`return ${fallback}\\(`));
+  }
+});
+
+test("legacy adapter proof rejects changed constructor or gradient behavior", () => {
+  for (const [before, after] of [
+    [
+      "return WeatherChannels(density, shift, shape,",
+      "return WeatherChannels(shift, density, shape,",
+    ],
+    [
+      "return heightGradientFor(height, channels.perGenusShape, cloud.anvilBias);",
+      "return 0.0;",
+    ],
+  ]) {
+    assert.equal(cloudShaderSource.split(before).length - 1, 1);
+    assert.throws(
+      () => assertLegacyAdapters(cloudShaderSource.replace(before, after)),
+      assert.AssertionError,
+    );
   }
 });
 
@@ -1074,10 +1165,10 @@ test("cloud async march requests deduplicate pending variants and discard late p
   const begin = renderer.indexOf("function requestCloudMarchPipeline(");
   const end = renderer.indexOf("function initializeCloudPipeline(", begin);
   assert(begin >= 0 && end > begin);
-  const transformed = await transform(renderer.slice(begin, end), {
-    loader: "ts",
-    format: "cjs",
-  });
+  const transformed = await transform(
+    cloudMarchRuntimeSource(renderer, begin, end),
+    { loader: "ts", format: "cjs" },
+  );
   let moduleCreates = 0,
     requests = 0,
     finish;
@@ -1096,7 +1187,9 @@ test("cloud async march requests deduplicate pending variants and discard late p
     performance: globalThis.performance,
     ShaderDefineHi: shaderDefines.ShaderDefineHi,
     ShaderSourceId: shaderDefines.ShaderSourceId,
-    CLOUD_QF_NOISE_BAKED: 1,
+    ShaderDefineExt: shaderDefines.ShaderDefineExt,
+    CLOUD_QF_NOISE_BAKED,
+    CLOUD_QF_MULTI_DECK,
     CLOUD_MARCH_EMIT_DEFINES_HI:
       shaderDefines.ShaderDefineHi.CLOUD_MARCH_EMIT_RECONSTRUCTION,
     CLOUD_MARCH_EMITTED_FORMAT: "rg32float",
@@ -1314,23 +1407,10 @@ test("moment producer and all selected detailed/preview/emission shaders validat
 });
 
 test("density statistics prepare asynchronously, reuse material data, rebake on changes and reject late publication", async () => {
-  const { transform } = await import("esbuild");
-  const source = fs
-    .readFileSync(
-      path.join(
-        root,
-        "packages/engine/Source/Renderer/WebGPU/WebGPUCloudDensityMoments.ts",
-      ),
-      "utf8",
-    )
-    .replace(
-      /^import .+ from .+;\r?\n/gm,
-      (match) => "const " + match.match(/^import (\w+)/)[1] + ' = "fixture";\n',
-    );
-  const transformed = await transform(source, { loader: "ts", format: "esm" });
-  const { CloudDensityMomentsResources } = await import(
-    "data:text/javascript;base64," +
-      Buffer.from(transformed.code).toString("base64")
+  const { engine, gpu } =
+    await import("./cloud-formed-current/consumer-tests/support.mjs");
+  const { CloudDensityMomentsResources } = engine().load(
+    gpu + "WebGPUCloudDensityMoments.ts",
   );
   const previous = [
     globalThis.GPUShaderStage,
@@ -1562,20 +1642,33 @@ test("geographic material work is omitted from disabled recipes and shared by pr
     renderer.indexOf("const geographicFlow =") >
       renderer.indexOf("    publishCloudRealization("),
   );
-  // The features module holds the rule (the wind define is off under the
-  // preview); the renderer hands the cache's request over to it.
-  const marchFeatures = fs.readFileSync(
-    path.join(
-      root,
-      "packages/engine/Source/Renderer/WebGPU/WebGPUCloudMarchFeatures.ts",
-    ),
-    "utf8",
+  const { transform } = await import("esbuild");
+  const { runInNewContext } = await import("node:vm");
+  const runtimeBegin = renderer.indexOf("function requestCloudMarchPipeline(");
+  const runtimeEnd = renderer.indexOf(
+    "function initializeCloudPipeline(",
+    runtimeBegin,
   );
-  assert.ok(
-    marchFeatures.includes("recipe.geographicWindRequested && !recipe.preview"),
+  assert(runtimeBegin >= 0 && runtimeEnd > runtimeBegin);
+  const transformed = await transform(
+    cloudMarchRuntimeSource(renderer, runtimeBegin, runtimeEnd),
+    { loader: "ts", format: "cjs" },
   );
-  assert.ok(
-    renderer.includes("geographicWindRequested: cache.geographicWindRequested"),
+  const defines = runInNewContext(transformed.code + "\ncloudMarchDefines;", {
+    ...(await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudMarchFeatures.ts")),
+    ShaderDefineHi,
+    ShaderDefineExt: shaderDefines.ShaderDefineExt,
+    CLOUD_QF_NOISE_BAKED,
+    CLOUD_QF_MULTI_DECK,
+  });
+  const neutral = new Float32Array(176);
+  const geographicBit = ShaderDefineHi.CLOUD_GEOGRAPHIC_WIND;
+  assert.equal(defines(neutral, {}, false, 0) & geographicBit, 0);
+  assert.equal(defines(neutral, {}, true, 0) & geographicBit, geographicBit);
+  assert.equal(
+    defines(neutral, { preview: true }, true, 0) & geographicBit,
+    0,
+    "preview recipes omit geographic material work even when requested",
   );
   const start = renderer.indexOf(
     "    writeCloudDensityAdvectedOriginPhases(",
@@ -1668,12 +1761,20 @@ test("geographic material work is omitted from disabled recipes and shared by pr
 });
 
 test("cloud deck ordering uses ray entry below, within and above the layer", () => {
-  const source = fs.readFileSync(
+  const rawSource = fs.readFileSync(
     path.join(
       root,
       "packages/engine/Source/Shaders/WebGPU/Environment/CloudViewIntegration.wgsl",
     ),
     "utf8",
+  );
+  const packed = new Float32Array(196);
+  const emit = shaderDefines.ShaderDefineHi.CLOUD_MARCH_EMIT_RECONSTRUCTION;
+  const source = preprocess(
+    rawSource,
+    0,
+    cloudRecipe.cloudMarchDefines(packed, {}, false, emit),
+    cloudRecipe.cloudMarchDefinesExt(packed, {}, false, emit),
   );
   const entry = cloudMath.compileFunction(
     cloudMath.stripComments(source),
@@ -1812,10 +1913,10 @@ test("cloud progressive selection draws preview before requesting final and reta
   );
   const begin = renderer.indexOf("function requestCloudMarchPipeline(");
   const end = renderer.indexOf("function initializeCloudPipeline(", begin);
-  const transformed = await transform(renderer.slice(begin, end), {
-    loader: "ts",
-    format: "cjs",
-  });
+  const transformed = await transform(
+    cloudMarchRuntimeSource(renderer, begin, end),
+    { loader: "ts", format: "cjs" },
+  );
   const modules = new Map(),
     pending = new Map(),
     requested = [];
@@ -1836,7 +1937,9 @@ test("cloud progressive selection draws preview before requesting final and reta
       performance: globalThis.performance,
       ShaderDefineHi: shaderDefines.ShaderDefineHi,
       ShaderSourceId: shaderDefines.ShaderSourceId,
-      CLOUD_QF_NOISE_BAKED: 1,
+      ShaderDefineExt: shaderDefines.ShaderDefineExt,
+      CLOUD_QF_NOISE_BAKED,
+      CLOUD_QF_MULTI_DECK,
       CLOUD_MARCH_EMIT_DEFINES_HI:
         shaderDefines.ShaderDefineHi.CLOUD_MARCH_EMIT_RECONSTRUCTION,
       CLOUD_MARCH_EMITTED_FORMAT: "rg32float",

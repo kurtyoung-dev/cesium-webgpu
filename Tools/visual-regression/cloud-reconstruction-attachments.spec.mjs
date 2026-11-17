@@ -833,7 +833,7 @@ test("E7 a culled frame cannot hand a consumer a stale attachment set", () => {
   );
   assert.match(
     cloudRenderer,
-    /if \(!cache \|\| !cache\.attachmentRenderedThisFrame\) return null;/,
+    /if \(!cache \|\| !cache\.attachmentRenderedThisFrame\) \{\s*return null;\s*\}/,
     "the accessor must refuse to publish a set this frame did not produce",
   );
 });

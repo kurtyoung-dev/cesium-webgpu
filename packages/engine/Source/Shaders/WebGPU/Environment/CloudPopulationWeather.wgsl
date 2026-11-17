@@ -74,13 +74,13 @@ fn cloudPopulationProfile(
   let fallbackHeight = (altitude - bounds.x) / max(bounds.y - bounds.x, 1.0);
   let shifted = clamp((fallbackHeight - channels.baseShiftFrac) / max(1.0 - channels.baseShiftFrac, 1e-3), 0.0, 1.0);
   let fallback = vec2<f32>(clamp(fallbackHeight, 0.0, 1.0),
-    cloudVerticalGradient(shifted, channels.perGenusShape, cloud.anvilBias) *
+    cloudChannelsGradient(shifted, channels) *
     select(0.0, 1.0, fallbackHeight >= 0.0 && fallbackHeight <= 1.0));
   if (weather.heights.z <= 0.0) { return fallback; }
   let heights = weather.heights.xy / weather.heights.z;
   let localHeight = (altitude - heights.x) / max(heights.y - heights.x, 1.0);
   let local = vec2<f32>(clamp(localHeight, 0.0, 1.0),
-    cloudVerticalGradient(localHeight, channels.perGenusShape, cloud.anvilBias));
+    cloudChannelsGradient(localHeight, channels));
   return mix(fallback, local, clamp(weather.heights.z, 0.0, 1.0));
 }
 
@@ -95,6 +95,17 @@ fn cloudPopulationMacro(relative: vec3<f32>, population: i32, footprint: f32) ->
   let centerHigh = -cloud.encodedCameraHigh;
   let centerLow = -cloud.encodedCameraLow;
   let worldPos = (relative - centerHigh) - centerLow;
+  let innerScaled = worldPos / cloudShellAxes(bounds.x);
+  let outerScaled = worldPos / cloudShellAxes(bounds.y);
+  if (dot(innerScaled, innerScaled) < 1.0 || dot(outerScaled, outerScaled) > 1.0) {
+    return CloudMacroSample(
+//>>ifdef CLOUD_WEATHER_MATERIAL
+      cloudDefaultWeatherMaterial(),
+//>>else
+//>>endif
+      0.0, 0.0, cloudCoordinatesForPopulation(cloudDensityCoordinatesAtRelative(relative), population),
+      vec3<f32>(0.0), 0.0, 0.0);
+  }
   var height: f32;
   if (highPrecisionEnabled()) {
     height = ellipsoidShellHeightFractionRTE(relative, centerHigh, centerLow,
@@ -102,12 +113,6 @@ fn cloudPopulationMacro(relative: vec3<f32>, population: i32, footprint: f32) ->
   } else {
     height = ellipsoidShellHeightFraction(worldPos, vec3<f32>(1.0) / cloudShellAxes(bounds.x),
       vec3<f32>(1.0) / cloudShellAxes(bounds.y));
-  }
-  let innerScaled = worldPos / cloudShellAxes(bounds.x);
-  let outerScaled = worldPos / cloudShellAxes(bounds.y);
-  if (dot(innerScaled, innerScaled) < 1.0 || dot(outerScaled, outerScaled) > 1.0) {
-    return CloudMacroSample(0.0, 0.0, cloudCoordinatesForPopulation(cloudDensityCoordinatesAtRelative(relative), population),
-      vec3<f32>(0.0), 0.0, 0.0);
   }
   var coordinates = cloudDensityCoordinatesAtRelative(relative);
   var morphology = cloudMorphologyCoordinateAtRelative(relative);
@@ -123,6 +128,7 @@ fn cloudPopulationMacro(relative: vec3<f32>, population: i32, footprint: f32) ->
 
 fn cloudPopulationDensity(relative: vec3<f32>, population: i32, footprint: f32) -> f32 {
   let macroSample = cloudPopulationMacro(relative, population, footprint);
+  if (macroSample.densityFactor == 0.0) { return 0.0; }
   return cloudDensityFromMacro(macroSample, macroSample.profileHeight);
 }
 

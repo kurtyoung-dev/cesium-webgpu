@@ -110,6 +110,7 @@ describe("Renderer/WebGPU environmental-effects bind-group caches", function () 
       weatherSampler: { label: "weather sampler" },
       lutSampler: { label: "lut sampler" },
       materialFlow: { buffer: { label: "material flow" } },
+      typedWeather: { buffer: { label: "weather material" } },
       mainBindGroups: [null, null],
       mainBindGroupNextSlot: 0,
     });
@@ -180,6 +181,12 @@ describe("Renderer/WebGPU environmental-effects bind-group caches", function () 
         true,
         (c, i, r) => (c.materialFlow.buffer = r),
       ],
+      [
+        "cache.typedWeather.buffer",
+        31,
+        true,
+        (c, i, r) => (c.typedWeather.buffer = r),
+      ],
     ];
     for (const [name, binding, isBuffer, replace] of cases) {
       const device = makeDevice();
@@ -212,6 +219,7 @@ describe("Renderer/WebGPU environmental-effects bind-group caches", function () 
       weatherSampler: {},
       lutSampler: {},
       materialFlow: { buffer: {} },
+      typedWeather: { buffer: {} },
       mainBindGroups: [null, null],
       mainBindGroupNextSlot: 0,
     });
@@ -230,6 +238,7 @@ describe("Renderer/WebGPU environmental-effects bind-group caches", function () 
       lutSampler: view("lut sampler"),
       densityMomentsView: view("density moments"),
       materialFlowBuffer: view("material flow"),
+      weatherMaterialBuffer: view("weather material"),
       occupancyView: view("occupancy"),
       occupancyUniformBuffer: view("occupancy uniform"),
       weatherBoundsBuffer: view("weather bounds"),
@@ -285,6 +294,7 @@ describe("Renderer/WebGPU environmental-effects bind-group caches", function () 
       ["lutSampler", 12, false],
       ["densityMomentsView", 14, false],
       ["materialFlowBuffer", 15, true],
+      ["weatherMaterialBuffer", 31, true],
       ["occupancyView", 17, false],
       ["occupancyUniformBuffer", 18, true],
       ["weatherBoundsBuffer", 19, true],
@@ -374,6 +384,7 @@ describe("Renderer/WebGPU environmental-effects bind-group caches: cloud main ke
       weatherSampler: view("weather sampler"),
       lutSampler: view("lut sampler"),
       materialFlow: { buffer: view("material flow") },
+      typedWeather: { buffer: view("weather material") },
       mainBindGroups: [null, null],
       mainBindGroupNextSlot: 0,
     },
@@ -405,6 +416,7 @@ describe("Renderer/WebGPU environmental-effects bind-group caches: cloud main ke
       lutSampler: view("lut sampler"),
       densityMomentsView: view("density moments"),
       materialFlowBuffer: view("material flow"),
+      weatherMaterialBuffer: view("weather material"),
       occupancyView: view("occupancy"),
       occupancyUniformBuffer: view("occupancy uniform"),
       weatherBoundsBuffer: view("weather bounds"),
@@ -504,6 +516,7 @@ describe("Renderer/WebGPU environmental-effects bind-group caches: cloud main ke
         [30, true, (r) => r.materialFlowBuffer],
       ],
     },
+    exactCase("weatherMaterialBuffer", "weatherMaterialBuffer", [[31, true]]),
     exactCase("occupancyView", "occupancyView", [[17, false]]),
     exactCase("occupancyUniformBuffer", "occupancyUniformBuffer", [[18, true]]),
     exactCase("weatherBoundsBuffer", "weatherBoundsBuffer", [[19, true]]),

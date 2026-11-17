@@ -609,6 +609,7 @@ const GLOBE_PIPELINES_EXPORT =
   'export { GlobeOceanTierTransition, GlobeUnderwaterWarmPlan } from "./WebGPUGlobeSurfaceOceanTiers.js";\n';
 const GLOBE_PIPELINES_REAL = [
   "WebGPUGlobeSurfacePipelines.ts",
+  "WebGPUGlobeSurfaceWarmup.ts",
   "WebGPUGlobeSurfaceWireframe.ts",
   "WebGPUShaderDefines.ts",
   "WebGPUGlobeSurfacePipelineKey.ts",

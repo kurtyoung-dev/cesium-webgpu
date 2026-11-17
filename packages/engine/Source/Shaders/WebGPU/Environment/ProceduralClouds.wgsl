@@ -422,9 +422,9 @@ fn cloudRaySamplePhase(pixelCoord: vec2<f32>) -> f32 {
   }
 
   // Animate only where a temporal history exists to filter the variation. The
-  // full-resolution path, and the fallback taken when the temporal targets
-  // cannot be allocated, use a deterministic spatial phase instead, so the ray
-  // phase never introduces unfiltered frame-to-frame sparkle.
+  // full-resolution cinematic tier uses a deterministic spatial phase instead,
+  // and a lower tier without temporal history clears the jitter flag and takes
+  // the midpoint, so the ray phase never introduces unfiltered sparkle.
   var frameIndex = 0.0;
   if ((flags & QF_TEMPORAL) != 0u) {
     frameIndex = cloud.frameCounter;
@@ -587,10 +587,10 @@ fn curlNoise3(p: vec3<f32>) -> vec3<f32> {
 //>>endif
 
 // ECEF world position to weather-map UV.
-// Equirectangular geodetic lon/lat under a spherical approximation, since a
-// coarse weather field does not need ellipsoidal exactness. lon = atan2(y, x)
-// ∈ [-PI, PI]; lat = asin(z / r). Mapped onto [0,1]² through weatherTexBounds; v
-// is flipped so texture row 0, the top, is the north pole.
+// Equirectangular longitude and ellipsoid surface-normal latitude. The radial
+// projection is homogeneous, so direction-only footprint queries share the
+// weather grid's coordinates. It approximates geodetic latitude above the
+// surface; v is flipped so texture row 0 is north.
 //
 // The seam contract has two halves: the CPU twin is `weatherUVFromLonLat` in
 // Scene/Weather/WeatherMapSeam.ts, and the producers write texel centres,
@@ -600,8 +600,11 @@ fn curlNoise3(p: vec3<f32>) -> vec3<f32> {
 // is seam-free only because the producers are periodic in longitude. At the
 // poles the sampler is addressModeV="clamp-to-edge" and the producers collapse
 // the polar-cap rows to one longitude value, so the pole is single-valued.
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
 fn worldToWeatherUV(worldPos: vec3<f32>) -> vec2<f32> {
-  let r = max(length(worldPos), 1.0);
+  let geographic = cloudWeatherNormalCoordinates(worldPos, cloudShellAxes(0.0));
+  let r = max(length(vec2<f32>(geographic.x, geographic.y)), 1e-20);
   // Pole guard: on the spin axis (x = y = 0) atan2 is indeterminate in WGSL and
   // may yield NaN, and a NaN texture coordinate propagates into coverage and
   // then into density for a straight-down polar view. The polar rows are
@@ -609,12 +612,13 @@ fn worldToWeatherUV(worldPos: vec3<f32>) -> vec2<f32> {
   // is a safe substitute.
   let axial = worldPos.x * worldPos.x + worldPos.y * worldPos.y;
   let lon = select(0.0, atan2(worldPos.y, worldPos.x), axial > 1e-12);
-  let lat = asin(clamp(worldPos.z / r, -1.0, 1.0));
+  let lat = atan2(geographic.z, r);
   let b = cloud.weatherTexBounds;
   let u = (lon - b.x) / b.z;
   let v = 1.0 - (lat - b.y) / b.w;
   return vec2<f32>(u, v);
 }
+//>>endif
 
 // Cloud density at a world-space point
 fn remap(v: f32, lo: f32, hi: f32, a: f32, b: f32) -> f32 {
@@ -630,9 +634,12 @@ fn noiseBakedEnabled() -> bool {
 //>>endif
 }
 
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
 fn planetDensityEnabled() -> bool {
   return (u32(cloud.qualityFlags) & QF_PLANET_DENSITY) != 0u;
 }
+//>>endif
 
 // Is the half-res render path active? (qualityFlags bit 1). When set, the
 // raymarch renders into a 0.5× rgba16float offscreen target and emits
@@ -678,6 +685,8 @@ struct CloudNoiseMipLevels {
   detail: f32,
 }
 
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
 fn cloudDensityMipLevels(footprintMeters: f32) -> CloudNoiseMipLevels {
   if (!planetDensityEnabled() || !noiseBakedEnabled()) {
     return CloudNoiseMipLevels(0.0, 0.0, 0.0);
@@ -712,6 +721,7 @@ fn cloudDensityMipLevels(footprintMeters: f32) -> CloudNoiseMipLevels {
     ),
   );
 }
+//>>endif
 
 // Baked cloud base shape: one trilinear fetch of the shape texture's R channel,
 // the contrast-stretched Perlin fBm the bake wrote. It stands in for the live
@@ -756,6 +766,8 @@ fn bakedBase(
 // live-noise path and the bit-13-off baked path. Keeping it separate from
 // `bakedBase` guarantees those never observe a generated mip or a rotated
 // domain, which is also what makes them a usable same-build oracle.
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
 fn legacyBakedBase(samplePos: vec3<f32>) -> f32 {
   let SHAPE_SCALE = cloud.puffSize;
   let s = samplePos * SHAPE_SCALE;
@@ -767,10 +779,13 @@ fn legacyBakedBase(samplePos: vec3<f32>) -> f32 {
     cloudShapeTex, cloudNoiseSampler, uvw, 0.0
   ).r;
 }
+//>>endif
 
 // The unrotated harmonic coordinate construction, used by the same-build oracle
 // and the live-noise fallback. It is kept separate from CloudDensityDomain.wgsl
 // so the bit-13-off route stays exact.
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
 fn legacyCloudDensityCoordinates(worldNoise: vec3<f32>) -> CloudDensityCoordinates {
   let shape = worldNoise * cloud.puffSize;
   return CloudDensityCoordinates(
@@ -778,13 +793,17 @@ fn legacyCloudDensityCoordinates(worldNoise: vec3<f32>) -> CloudDensityCoordinat
     shape,
     shape * 0.32,
     worldNoise * 5.0,
+
 //>>ifdef CLOUD_WEATHER_POPULATIONS
-    0,
+0,
 //>>else
 //>>endif
-  );
+);
 }
+//>>endif
 
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
 fn cloudDensityCoordinatesAtWorld(
   worldPos: vec3<f32>,
   windOffset: vec3<f32>,
@@ -796,6 +815,7 @@ fn cloudDensityCoordinatesAtWorld(
   }
   return legacyCloudDensityCoordinates(worldNoise);
 }
+//>>endif
 
 // Primary-view relative-to-eye path: the CPU-f64 phases already include the
 // camera origin and the wind, so the shader adds only the small camera-relative
@@ -815,6 +835,8 @@ fn cloudDensityCoordinatesAtRelative(
   );
 }
 
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
 fn advanceDensityCoordinates(
   coordinates: CloudDensityCoordinates,
   worldDelta: vec3<f32>,
@@ -830,12 +852,14 @@ fn advanceDensityCoordinates(
     coordinates.shape + noiseDelta * cloud.puffSize,
     coordinates.warp + noiseDelta * cloud.puffSize * 0.32,
     coordinates.detail + noiseDelta * 5.0,
+
 //>>ifdef CLOUD_WEATHER_POPULATIONS
-    0,
+0,
 //>>else
 //>>endif
-  );
+);
 }
+//>>endif
 
 // Camera-relative morphology origin, paired with
 // cloudDensityCoordinatesAtRelative above.
@@ -1351,7 +1375,37 @@ struct WeatherChannels {
   densityScale: f32,
   baseShiftFrac: f32,
   perGenusShape: f32,
+//>>ifdef CLOUD_WEATHER_MATERIAL
+  material: CloudWeatherMaterial,
+//>>else
+//>>endif
 };
+fn makeWeatherChannels(density: f32, shift: f32, shape: f32) -> WeatherChannels {
+  return WeatherChannels(density, shift, shape,
+//>>ifdef CLOUD_WEATHER_MATERIAL
+    cloudDefaultWeatherMaterial(),
+//>>else
+//>>endif
+  );
+}
+fn cloudChannelsGradient(height: f32, channels: WeatherChannels) -> f32 {
+  if (height < 0.0 || height > 1.0) { return 0.0; }
+//>>ifdef CLOUD_WEATHER_MATERIAL
+  return cloudWeatherVerticalGradient(height, channels.material);
+//>>else
+  return heightGradientFor(height, channels.perGenusShape, cloud.anvilBias);
+//>>endif
+}
+
+fn cloudWeatherErosionWeightFor(channels: WeatherChannels, height: f32) -> f32 {
+//>>ifdef CLOUD_WEATHER_MATERIAL
+  return cloudWeatherErosionWeight(height, channels.material);
+//>>else
+  return genusErosionDepthScale() * genusErosionHeightWeight(height);
+//>>endif
+}
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
 fn decodeWeatherChannels(gba: vec3<f32>, deckThickness: f32) -> WeatherChannels {
   let s = cloud.weatherChannelStrength;
   // A — density bias (0.5 neutral). Remap to a multiplier around 1.0: A=0.5→1.0,
@@ -1378,13 +1432,16 @@ fn decodeWeatherChannels(gba: vec3<f32>, deckThickness: f32) -> WeatherChannels 
   let gDev = (gba.x - 0.5) * 2.0 * s; // -s..+s, 0 at neutral
   let genusTarget = select(0.0, 2.0, gDev > 0.0); // SLAB below mid, TOWER above
   let perGenusShape = mix(cloud.profileShape, genusTarget, clamp(abs(gDev), 0.0, 1.0));
-  return WeatherChannels(densityScale, baseShiftFrac, perGenusShape);
+  return makeWeatherChannels(densityScale, baseShiftFrac, perGenusShape);
 }
+//>>endif
 
 // Same-build control. These two functions carry the density evaluation for the
 // live-noise and bit-13-off baked routes in full, and are not routed through the
 // macro and domain helpers, so comparing against them detects a regression in
 // those helpers as well as in the rotated texture coordinates.
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
 fn legacyCloudDensity(
   worldPos: vec3<f32>,
 //>>ifdef CLOUD_WEATHER_VERTICAL
@@ -1402,7 +1459,7 @@ fn legacyCloudDensity(
   let samplePos = (worldPos + windOffset) * 0.0003;
 
   var effectiveCoverage = cloud.coverage;
-  var wch = WeatherChannels(1.0, 0.0, cloud.profileShape);
+  var wch = makeWeatherChannels(1.0, 0.0, cloud.profileShape);
   if (cloud.weatherMapEnabled > 0.5) {
     let wuv = worldToWeatherUV(worldPos);
     let wsample = textureSampleLevel(
@@ -1414,6 +1471,11 @@ fn legacyCloudDensity(
     wch = decodeWeatherChannels(wsample.gba, deckTop - deckBottom);
   }
 
+//>>ifdef CLOUD_WEATHER_MATERIAL
+  wch.material = cloudWeatherMaterialAt(worldPos, -1, vec2<f32>(0.0));
+  wch.densityScale *= wch.material.shape.z;
+//>>else
+//>>endif
   var density: f32;
 //>>ifdef CLOUD_NOISE_BAKED_ONLY
   density = legacyBakedBase(samplePos);
@@ -1426,7 +1488,11 @@ fn legacyCloudDensity(
 //>>endif
   let coverageThreshold = 1.0 - cloudEffectiveCoverage(effectiveCoverage);
   density = cloudCoverageGate(density, coverageThreshold);
+//>>ifdef CLOUD_WEATHER_MATERIAL
+  density = cloudWeatherVarianceBudget(density, coverageThreshold, wch.material);
+//>>else
   density = applyGenusBaseVarianceBudget(density, coverageThreshold);
+//>>endif
 
 //>>ifdef CLOUD_WEATHER_VERTICAL
   let profile = cloudRegionalProfile(worldPos, mix(deckBottom, deckTop, shellHeightFraction), wch);
@@ -1439,12 +1505,14 @@ fn legacyCloudDensity(
     0.0,
     1.0,
   );
-  let heightGradient = heightGradientFor(
-    hForGradient, wch.perGenusShape, cloud.anvilBias
-  );
+  let heightGradient = cloudChannelsGradient(hForGradient, wch);
   density *= heightGradient;
 //>>endif
+//>>ifdef CLOUD_WEATHER_MATERIAL
+  let genusFibre = cloudWeatherFibreFactor(samplePos, heightFraction, wch.material, 0.0, worldPos);
+//>>else
   let genusFibre = genusFibreFactor(samplePos, heightFraction);
+//>>endif
   density *= genusFibre;
 
 //>>ifdef CLOUD_NOISE_BAKED_ONLY
@@ -1460,10 +1528,16 @@ fn legacyCloudDensity(
       cloudDetailTex, cloudNoiseSampler, detailPos, 0.0
     );
     let worleyDetail = 1.0 - detail.r;
+//>>ifdef CLOUD_WEATHER_MATERIAL
+    let erosionLo =
+      worleyDetail * cloud.erosionStrength *
+      cloudWeatherErosionWeightFor(wch, heightFraction);
+//>>else
     let erosionLo =
       worleyDetail * cloud.erosionStrength *
       genusErosionDepthScale() *
       genusErosionHeightWeight(heightFraction);
+//>>endif
     density = clamp(
       remap(density, erosionLo, 1.0, 0.0, 1.0), 0.0, 1.0
     );
@@ -1481,10 +1555,16 @@ fn legacyCloudDensity(
       cloudDetailTex, cloudNoiseSampler, detailPos, 0.0
     );
     let worleyDetail = 1.0 - detail.r;
+//>>ifdef CLOUD_WEATHER_MATERIAL
+    let erosionLo =
+      worleyDetail * cloud.erosionStrength *
+      cloudWeatherErosionWeightFor(wch, heightFraction);
+//>>else
     let erosionLo =
       worleyDetail * cloud.erosionStrength *
       genusErosionDepthScale() *
       genusErosionHeightWeight(heightFraction);
+//>>endif
     density = clamp(
       remap(density, erosionLo, 1.0, 0.0, 1.0), 0.0, 1.0
     );
@@ -1492,8 +1572,12 @@ fn legacyCloudDensity(
     let worleyDetail = worleyF1(
       samplePos * 5.0 + windOffset * 0.001
     );
+//>>ifdef CLOUD_WEATHER_MATERIAL
+    density -= worleyDetail * 0.18 * cloudWeatherErosionWeightFor(wch, heightFraction);
+//>>else
     density -= worleyDetail * 0.18 * genusErosionDepthScale() *
       genusErosionHeightWeight(heightFraction);
+//>>endif
     density = max(density, 0.0);
   }
 //>>endif
@@ -1506,7 +1590,10 @@ fn legacyCloudDensity(
     speciesFactor(samplePos, heightFraction) *
     featureFactor(samplePos, heightFraction);
 }
+//>>endif
 
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
 fn legacyCloudBaseDensity(
   worldPos: vec3<f32>,
 //>>ifdef CLOUD_WEATHER_VERTICAL
@@ -1524,7 +1611,7 @@ fn legacyCloudBaseDensity(
   let samplePos = (worldPos + windOffset) * 0.0003;
 
   var effectiveCoverage = cloud.coverage;
-  var wch = WeatherChannels(1.0, 0.0, cloud.profileShape);
+  var wch = makeWeatherChannels(1.0, 0.0, cloud.profileShape);
   if (cloud.weatherMapEnabled > 0.5) {
     let wuv = worldToWeatherUV(worldPos);
     let wsample = textureSampleLevel(
@@ -1536,6 +1623,11 @@ fn legacyCloudBaseDensity(
     wch = decodeWeatherChannels(wsample.gba, deckTop - deckBottom);
   }
 
+//>>ifdef CLOUD_WEATHER_MATERIAL
+  wch.material = cloudWeatherMaterialAt(worldPos, -1, vec2<f32>(0.0));
+  wch.densityScale *= wch.material.shape.z;
+//>>else
+//>>endif
   var density: f32;
 //>>ifdef CLOUD_NOISE_BAKED_ONLY
   density = legacyBakedBase(samplePos);
@@ -1548,7 +1640,11 @@ fn legacyCloudBaseDensity(
 //>>endif
   let coverageThreshold = 1.0 - cloudEffectiveCoverage(effectiveCoverage);
   density = cloudCoverageGate(density, coverageThreshold);
+//>>ifdef CLOUD_WEATHER_MATERIAL
+  density = cloudWeatherVarianceBudget(density, coverageThreshold, wch.material);
+//>>else
   density = applyGenusBaseVarianceBudget(density, coverageThreshold);
+//>>endif
 //>>ifdef CLOUD_WEATHER_VERTICAL
   let profile = cloudRegionalProfile(worldPos, mix(deckBottom, deckTop, shellHeightFraction), wch);
   let heightFraction = profile.x;
@@ -1560,12 +1656,14 @@ fn legacyCloudBaseDensity(
     0.0,
     1.0,
   );
-  let heightGradient = heightGradientFor(
-    hForGradient, wch.perGenusShape, cloud.anvilBias
-  );
+  let heightGradient = cloudChannelsGradient(hForGradient, wch);
   density *= heightGradient;
 //>>endif
+//>>ifdef CLOUD_WEATHER_MATERIAL
+  let genusFibre = cloudWeatherFibreFactor(samplePos, heightFraction, wch.material, 0.0, worldPos);
+//>>else
   let genusFibre = genusFibreFactor(samplePos, heightFraction);
+//>>endif
   density *= genusFibre;
   return density *
     cloud.densityMultiplier *
@@ -1575,6 +1673,7 @@ fn legacyCloudBaseDensity(
     speciesFactor(samplePos, heightFraction) *
     featureFactor(samplePos, heightFraction);
 }
+//>>endif
 
 // One evaluation of coverage, base noise, vertical profile and every morphology
 // factor. The adaptive fine path reuses this same macro sample for both the
@@ -1582,6 +1681,10 @@ fn legacyCloudBaseDensity(
 // and morphology work is paid once rather than twice, and `base >= full` becomes
 // structural instead of a convention two call sites have to keep.
 struct CloudMacroSample {
+//>>ifdef CLOUD_WEATHER_MATERIAL
+  material: CloudWeatherMaterial,
+//>>else
+//>>endif
   preErosion: f32,
   densityFactor: f32,
   coordinates: CloudDensityCoordinates,
@@ -1602,6 +1705,8 @@ fn cloudWindOffset() -> vec3<f32> {
        * cloud.windSpeed * cloud.time;
 }
 
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
 fn cloudMacroSampleAt(
   worldPos: vec3<f32>,
   inputCoordinates: CloudDensityCoordinates,
@@ -1631,7 +1736,7 @@ fn cloudMacroSampleAt(
 //>>else
 //>>endif
   var effectiveCoverage = cloud.coverage;
-  var wch = WeatherChannels(1.0, 0.0, cloud.profileShape);
+  var wch = makeWeatherChannels(1.0, 0.0, cloud.profileShape);
   if (cloud.weatherMapEnabled > 0.5) {
 //>>ifdef CLOUD_WEATHER_POPULATIONS
     let wsample = populationWeather.control;
@@ -1649,7 +1754,12 @@ fn cloudMacroSampleAt(
 
 //>>ifdef CLOUD_SPATIAL_OCCUPANCY
   if (cloudSpatialSampleEmpty(coordinates.canonical, footprintMeters, effectiveCoverage)) {
-    return CloudMacroSample(0.0, 0.0, coordinates, morphologyCoordinate, 0.0,
+    return CloudMacroSample(
+//>>ifdef CLOUD_WEATHER_MATERIAL
+      cloudDefaultWeatherMaterial(),
+//>>else
+//>>endif
+      0.0, 0.0, coordinates, morphologyCoordinate, 0.0,
 //>>ifdef CLOUD_WEATHER_VERTICAL
       0.0,
 //>>else
@@ -1659,6 +1769,16 @@ fn cloudMacroSampleAt(
 //>>else
 //>>endif
   var mipLevels = CloudNoiseMipLevels(0.0, 0.0, 0.0);
+//>>ifdef CLOUD_WEATHER_MATERIAL
+  var materialPopulation = -1;
+//>>ifdef CLOUD_WEATHER_POPULATIONS
+  materialPopulation = inputCoordinates.population;
+//>>else
+//>>endif
+  wch.material = cloudWeatherMaterialAt(worldPos, materialPopulation, cloudWeatherMaterialCoverage(worldPos, materialPopulation));
+  wch.densityScale *= wch.material.shape.z;
+//>>else
+//>>endif
   var density: f32;
 //>>ifdef CLOUD_NOISE_BAKED_ONLY
   mipLevels = cloudDensityMipLevels(footprintMeters);
@@ -1673,7 +1793,11 @@ fn cloudMacroSampleAt(
 //>>endif
   let coverageThreshold = 1.0 - cloudEffectiveCoverage(effectiveCoverage);
   density = cloudCoverageGate(density, coverageThreshold);
+//>>ifdef CLOUD_WEATHER_MATERIAL
+  density = cloudWeatherVarianceBudget(density, coverageThreshold, wch.material);
+//>>else
   density = applyGenusBaseVarianceBudget(density, coverageThreshold);
+//>>endif
 
 //>>ifdef CLOUD_WEATHER_VERTICAL
 //>>ifdef CLOUD_WEATHER_POPULATIONS
@@ -1690,11 +1814,13 @@ fn cloudMacroSampleAt(
     0.0,
     1.0,
   );
-  density *= heightGradientFor(
-    hForGradient, wch.perGenusShape, cloud.anvilBias
-  );
+  density *= cloudChannelsGradient(hForGradient, wch);
 //>>endif
+//>>ifdef CLOUD_WEATHER_MATERIAL
+  let genusFibre = cloudWeatherFibreFactor(morphologyCoordinate, heightFraction, wch.material, 0.0, worldPos);
+//>>else
   let genusFibre = genusFibreFactor(morphologyCoordinate, heightFraction);
+//>>endif
   density *= genusFibre;
 
   let factor =
@@ -1705,6 +1831,10 @@ fn cloudMacroSampleAt(
     speciesFactor(morphologyCoordinate, heightFraction) *
     featureFactor(morphologyCoordinate, heightFraction);
   return CloudMacroSample(
+//>>ifdef CLOUD_WEATHER_MATERIAL
+    wch.material,
+//>>else
+//>>endif
     density,
     factor,
     coordinates,
@@ -1716,6 +1846,7 @@ fn cloudMacroSampleAt(
 //>>endif
   );
 }
+//>>endif
 
 fn cloudBaseFromMacro(sample: CloudMacroSample) -> f32 {
   return sample.preErosion * sample.densityFactor;
@@ -1752,10 +1883,14 @@ fn cloudDensityFromMacro(
     sample.detailMipLevel,
   );
   let worleyDetail = 1.0 - detail.r;
+//>>ifdef CLOUD_WEATHER_MATERIAL
+  let erosionLo = worleyDetail * cloud.erosionStrength * cloudWeatherErosionWeight(heightFraction, sample.material);
+//>>else
   let erosionLo =
     worleyDetail * cloud.erosionStrength *
     genusErosionDepthScale() *
     genusErosionHeightWeight(heightFraction);
+//>>endif
 //>>ifdef CLOUD_DENSITY_MOMENTS
   density = cloudErodedDensity(density, erosionLo);
 //>>else
@@ -1797,6 +1932,8 @@ fn cloudDensityAtCoordinates(
 // `cloudDensityWithFootprint` is the one the escape path reaches — and is kept
 // as the zero-footprint entry point of that pair; the shader compiler strips an
 // uncalled function, so it costs nothing at runtime.
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
 fn cloudDensity(
   worldPos: vec3<f32>,
   heightFraction: f32,
@@ -1817,7 +1954,10 @@ fn cloudDensity(
     heightFraction, deckBottom, deckTop, 0.0
   );
 }
+//>>endif
 
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
 fn cloudDensityWithFootprint(
   worldPos: vec3<f32>,
   heightFraction: f32,
@@ -1839,6 +1979,7 @@ fn cloudDensityWithFootprint(
     heightFraction, deckBottom, deckTop, footprintMeters
   );
 }
+//>>endif
 
 // The camera-relative twin of cloudDensityWithFootprint, and the density entry
 // point the beer-shadow-map producer uses.
@@ -1854,6 +1995,8 @@ fn cloudDensityWithFootprint(
 // `encodedCameraHigh/Low` and the origin phases are anchored at. The world
 // position is reconstructed in high-then-low order for the geographic weather
 // lookup alone.
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
 fn cloudDensityRelativeWithFootprint(
   relativePos: vec3<f32>,
   centerHigh: vec3<f32>,
@@ -1876,12 +2019,15 @@ fn cloudDensityRelativeWithFootprint(
     heightFraction, deckBottom, deckTop, footprintMeters
   );
 }
+//>>endif
 
 // The cheap no-erosion base oracle in standalone form, for empty-space skipping
 // in a shadow march. It has no caller: the visible march reaches the same
 // quantity through `cloudBaseFromMacro`, and the shadow map does not yet skip
 // empty space. It is kept because that skipping needs this shape rather than the
 // macro-sample one, and the shader compiler strips an uncalled function.
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
 fn cloudBaseDensity(
   worldPos: vec3<f32>,
   heightFraction: f32,
@@ -1903,6 +2049,7 @@ fn cloudBaseDensity(
   );
   return cloudBaseFromMacro(macroSample);
 }
+//>>endif
 
 // Ray-sphere intersection, sphere centred at the planet origin.
 // The naive form `c = dot(ro,ro) - radius*radius` subtracts two ~4e13 f32
@@ -1943,9 +2090,12 @@ fn raySphereIntersect(ro: vec3<f32>, rd: vec3<f32>, radius: f32) -> vec2<f32> {
 // Is the camera-relative high-precision march active? (qualityFlags bit 12).
 // This is the automatic path; explicit cloudHighPrecision=false selects the
 // closest-point f32 route instead.
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
 fn highPrecisionEnabled() -> bool {
   return (u32(cloud.qualityFlags) & QF_HIGH_PRECISION) != 0u;
 }
+//>>endif
 
 // WGS84 oblate shell helpers. A cloud boundary at height h is represented by
 // axes (a+h, a+h, b+h). Treating the shell as an equatorial-radius sphere at
@@ -2055,6 +2205,8 @@ fn coneJitter(pos: vec3<f32>) -> vec3<f32> {
 // beer-powder, multi-scatter and Henyey-Greenstein lighting model unchanged, and
 // only the sampling pattern differs. Six taps, five full and one cheap, against
 // the straight march's `lightSteps` full taps per cone radius.
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
 fn lightMarchCone(
 //>>ifdef CLOUD_CONTRIBUTION_LIGHTING
   lightingWeight: f32,
@@ -2180,6 +2332,7 @@ fn lightMarchCone(
 
   return opticalDepth;
 }
+//>>endif
 
 
 
@@ -2217,7 +2370,12 @@ fn beerPowder(opticalDepth: f32, powder: f32) -> f32 {
 // a thin cloud, where every octave is ≈ 1, returns ≈ the phase: this can only
 // lift the dark deep-cloud tail, never over-brighten. `octaves` comes from
 // qualityFlags bits 4-6.
-fn multiScatterLight(opticalDepth: f32, cosTheta: f32, powder: f32, octaves: i32) -> f32 {
+fn multiScatterLight(opticalDepth: f32, cosTheta: f32, powder: f32, octaves: i32,
+//>>ifdef CLOUD_WEATHER_MATERIAL
+  materialForwardG: f32,
+//>>else
+//>>endif
+) -> f32 {
   let a = cloud.msDecayA; // contribution per octave (default 0.5)
   let b = cloud.msDecayB; // extinction per octave (default 0.5)
   let c = cloud.msDecayC; // eccentricity per octave (default 0.85, a gentle relax)
@@ -2234,7 +2392,11 @@ fn multiScatterLight(opticalDepth: f32, cosTheta: f32, powder: f32, octaves: i32
   // CUMULUS genus `genusPhaseDelta` is exactly 0 and `genusForwardG` early-
   // returns `cloud.phaseG1`, which makes the expression below byte-identical to
   // the `cloud.phaseG1 * ecc` it replaces.
+//>>ifdef CLOUD_WEATHER_MATERIAL
+  let forwardG = materialForwardG;
+//>>else
   let forwardG = genusForwardG();
+//>>endif
   var luminance: f32 = 0.0;
   var total: f32 = 0.0;
   var scat: f32 = 1.0;
@@ -2391,6 +2553,8 @@ struct DeckResult {
 // a spatial or temporal phase instead. A ray that misses the shell, or whose
 // layer is fully occluded by depth, returns alpha 0 and contributes nothing to
 // the composite.
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
 fn marchDeck(
   rayOrigin: vec3<f32>,
   rayDir: vec3<f32>,
@@ -2607,13 +2771,18 @@ fn marchDeck(
       vec3<f32>(0.0),
       vec3<f32>(0.0),
       vec3<f32>(0.0),
+
 //>>ifdef CLOUD_WEATHER_POPULATIONS
-      0,
+0,
 //>>else
 //>>endif
-    );
+);
     var morphologyCoordinate = vec3<f32>(0.0);
     var macroSample = CloudMacroSample(
+//>>ifdef CLOUD_WEATHER_MATERIAL
+      cloudDefaultWeatherMaterial(),
+//>>else
+//>>endif
       0.0,
       0.0,
       densityCoordinates,
@@ -2652,11 +2821,12 @@ fn marchDeck(
             warpRayPhasePerMeter * sampleDistance
           ),
           vec3<f32>(0.0),
+
 //>>ifdef CLOUD_WEATHER_POPULATIONS
-          0,
+0,
 //>>else
 //>>endif
-        );
+);
         morphologyCoordinate =
           cloud.densityMorphologyOriginHigh +
           (cloud.densityMorphologyOriginLow + relativeNoise);
@@ -2840,7 +3010,11 @@ fn marchDeck(
       // image. The slot declaration at 172 carries why the neutral value is left
       // to the preset table rather than defaulted here.
       let msLight = multiScatterLight(
-        lightOpticalDepth, cosTheta, cloud.powderStrength, msOctaves
+        lightOpticalDepth, cosTheta, cloud.powderStrength, msOctaves,
+//>>ifdef CLOUD_WEATHER_MATERIAL
+        cloudWeatherMaterialAt(samplePos, -1, vec2<f32>(0.0)).fibrePhase.w,
+//>>else
+//>>endif
       );
 
       // Silver lining: enhanced scattering at cloud edges
@@ -2854,7 +3028,7 @@ fn marchDeck(
       var shadingHeight = macroSample.profileHeight;
       if (usePlanetDensity == false) {
         shadingHeight = cloudRegionalProfile(samplePos, mix(deckBottom, deckTop, heightFraction),
-          WeatherChannels(1.0, 0.0, cloud.profileShape)).x;
+          makeWeatherChannels(1.0, 0.0, cloud.profileShape)).x;
       }
       let cloudColor = mix(cloud.cloudBaseColor, cloud.cloudTopColor, shadingHeight);
 //>>else
@@ -3004,6 +3178,7 @@ fn marchDeck(
   result.alpha = resolved.a;
   return result;
 }
+//>>endif
 
 // Is the multi-deck shell march active? (qualityFlags bit 11). When clear, which
 // is the default, fragmentMain marches exactly one shell from
@@ -3072,11 +3247,14 @@ const CLOUD_EMIT_MIN_ALPHA: f32 = 1.0e-6;
 // The accumulated optical depth is clamped for an f16 target: well under 65504
 // and inside a range exp() resolves. Absorption is applied by the consumers, so
 // what is stored is the raw density-times-length integral.
+//>>ifdef CLOUD_REALIZED_PREVIEW
+//>>else
 @fragment
 fn cloudShadowMain(input: VertexOutput) -> @location(0) f32 {
 //>>ifdef CLOUD_WEATHER_POPULATIONS
   return cloudPopulationShadowDepth(input);
 //>>else
+
 //>>ifdef CLOUD_WEATHER_VERTICAL
   let deckBottom = cloud.deckBoundsLow.x;
   let deckTop = cloud.deckBoundsLow.y;
@@ -3186,3 +3364,4 @@ fn cloudShadowMain(input: VertexOutput) -> @location(0) f32 {
 //>>endif
 //>>endif
 }
+//>>endif

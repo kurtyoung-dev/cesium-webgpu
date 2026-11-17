@@ -1495,6 +1495,15 @@ export const ShaderSourceId = Object.freeze({
    * cache by `WebGPUOceanComputeChain.ts`. Add-only.
    */
   OCEAN_FOAM_ADVECT: 70,
+  /** CloudSpatialProxyColumns.wgsl in WebGPUCloudSpatialProxyProgram.ts. */
+  CLOUD_SPATIAL_PROXY_COLUMNS: 45,
+  /** CloudSpatialProxyMips.wgsl in WebGPUCloudSpatialProxyProgram.ts. */
+  CLOUD_SPATIAL_PROXY_MIPS: 46,
+  /**
+   * Composed visible and current-mask spatial proxy consumer in
+   * WebGPUCloudSpatialProxyPipelines.ts; detailed shadows retain their source.
+   */
+  CLOUD_SPATIAL_PROXY_VIEW: 47,
 } as const);
 
 /**
@@ -1622,6 +1631,18 @@ export const ShaderDefineExt = Object.freeze({
    * `CloudSpatialProxyColumns.wgsl` and `CloudSpatialProxyMips.wgsl`.
    */
   CLOUD_SPATIAL_PROXY_PAGES: extDefineBit(13),
+  /**
+   * Compiles the eligible startup preview's one-deck view integration without
+   * the runtime multi-deck arrays, ordering and loop. Consumed by
+   * CloudViewIntegration.wgsl; the final march keeps its ordinary recipe.
+   */
+  CLOUD_SINGLE_DECK_PREVIEW: extDefineBit(19),
+  /**
+   * Selects the proven baked planet-domain RTE startup preview with no requested
+   * weather source. CloudRealizedPreviewDensity/View/Shadow.wgsl retain its
+   * view, mask and cast-shadow equations; other recipes remain ordinary.
+   */
+  CLOUD_REALIZED_PREVIEW: extDefineBit(20),
 } as const);
 
 for (const name of Object.keys(ShaderDefineExt)) {

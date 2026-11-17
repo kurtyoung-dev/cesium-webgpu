@@ -65,8 +65,6 @@ export const HOMELESS_SPEC_ALLOWLIST = Object.freeze({
     "red at HEAD (unbuilt tree): no tool depends on the gated chrome existing; row DX-HOMELESS-SPECS-RED-AT-HEAD",
   "Tools/visual-regression/sun-orbital-limb-extinction.spec.mjs":
     "red at HEAD (unbuilt tree): atmospheric alpha publishes before the backend branch and packs at off; atmospheric alpha pack fallback is identity for both absence forms; row DX-HOMELESS-SPECS-RED-AT-HEAD",
-  "Tools/visual-regression/texture-mip-queue-safety.spec.mjs":
-    "fails to import on an unbuilt clone (Build failed with 3 errors); home it once a built-tree run says green; row DX-HOMELESS-SPECS-RED-AT-HEAD",
   "Tools/visual-regression/voxel-inside-camera-policy.spec.mjs":
     "fails to import on an unbuilt clone (Build failed with 85 errors); home it once a built-tree run says green; row DX-HOMELESS-SPECS-RED-AT-HEAD",
   "Tools/visual-regression/webgpu-dynamic-environment-recovery.spec.mjs":

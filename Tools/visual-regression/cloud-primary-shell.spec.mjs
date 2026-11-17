@@ -7,7 +7,11 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import CloudVolumetrics from "../../packages/engine/Source/Scene/CloudVolumetrics.js";
+import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
+
+enableEngineTsResolution();
+const { default: CloudVolumetrics } =
+  await import("../../packages/engine/Source/Scene/CloudVolumetrics.js");
 
 const WGS84_A = 6378137.0;
 const WGS84_B = 6356752.314245179;

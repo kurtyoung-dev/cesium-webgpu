@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "baseline": "Re-recorded on the merged cloud integration tree with the formed dials off, as a measured identity of shader text.",
+  "rendererRaw": "4da8948c75419efe658ed5cfaac58fb47e6a80307a3d79ab7e8500294a5c0596",
+  "recipes": {
+    "base": {
+      "source": "629017493785c907ee9a2178957c5010d7d28799db0bd7d21bc47b55a5d2ce8e",
+      "mipSource": "8cad0037de7a50ce3b35668099220a95be8751d51ae72a0c63a115bf54600b9d",
+      "bindings": "2e925f431bde0be80d9af71ee0cdef53d480e4c2225c793971392464390b4992",
+      "mipBindings": "87820ec410708a8d4ede0afc31217c44465ca7d47d3dc705abd0ebaa34405bcb"
+    },
+    "typed": {
+      "source": "20bec1798d861c469ffc75375db8d2123c8d129ef02e944ea63cd36e4c645189",
+      "mipSource": "8cad0037de7a50ce3b35668099220a95be8751d51ae72a0c63a115bf54600b9d",
+      "bindings": "a41bc1a705eb41724b0de64c670a00aed68d1cf84f32b3474047b968ae7dc862",
+      "mipBindings": "87820ec410708a8d4ede0afc31217c44465ca7d47d3dc705abd0ebaa34405bcb"
+    },
+    "population": {
+      "source": "e43cc5b05fb12fbb2c79579842c315f542a4e58e4e7f68d5be072c03e5a13852",
+      "mipSource": "8cad0037de7a50ce3b35668099220a95be8751d51ae72a0c63a115bf54600b9d",
+      "bindings": "a41bc1a705eb41724b0de64c670a00aed68d1cf84f32b3474047b968ae7dc862",
+      "mipBindings": "87820ec410708a8d4ede0afc31217c44465ca7d47d3dc705abd0ebaa34405bcb"
+    },
+    "wind": {
+      "source": "e44fadf7a052210d7e8002c40a913747ebf8bb728284e609e9d56d491456aa8e",
+      "mipSource": "ed512bc95e93bbb1c271574725a8c065008d1f795a94e48e2236956569bb4625",
+      "bindings": "e722e0b4b2926f6619034be2d7868f7ba02e3d80eab714b75109459cd76864b1",
+      "mipBindings": "87820ec410708a8d4ede0afc31217c44465ca7d47d3dc705abd0ebaa34405bcb"
+    },
+    "joint": {
+      "source": "98ebba6cf064e663ae9022df065d7a62058546e6b86308f1f6a9518281c68a5c",
+      "mipSource": "8cad0037de7a50ce3b35668099220a95be8751d51ae72a0c63a115bf54600b9d",
+      "bindings": "a41bc1a705eb41724b0de64c670a00aed68d1cf84f32b3474047b968ae7dc862",
+      "mipBindings": "87820ec410708a8d4ede0afc31217c44465ca7d47d3dc705abd0ebaa34405bcb"
+    }
+  },
+  "material": "317ef6b276926f9a07a58079a26fcac4a0577e17dce0b679d3ad1192bf4e5510",
+  "recipe": {
+    "shader": "cloudSpatialProxyProgramSources(request.inputs) for the producer-support fixture(api, variant) of each variant",
+    "defines": "the fixture's ordinary request for each variant (formed moments off)",
+    "hash": "sha256 hex of the UTF-8 source strings; of JSON.stringify(bindings) for the two binding lists"
+  }
+}

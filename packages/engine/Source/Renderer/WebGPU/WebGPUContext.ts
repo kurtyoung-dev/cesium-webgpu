@@ -14,6 +14,13 @@
 
 import RendererType, { RendererInitializationError } from "../RendererType.js";
 import WebGPUSync from "./WebGPUSync.js";
+import {
+  destroyDeferredResources,
+  scheduleCloudResourceDestroy,
+  submitDeferredResourceDestroys,
+  type DeferredDestroyEntry,
+  type DeferredDestroyResource,
+} from "./WebGPUDeferredResourceDestroy.js";
 import { snapshotCloudObservability } from "./WebGPUCloudObservability.js";
 import type {
   CloudCpuStageAccumulator,
@@ -557,6 +564,11 @@ export class WebGPUContext extends GraphicsContext {
       this._drainAfterCommandEncoderSubmitCallbacks(false);
       this._currentCommandEncoder = null;
       this._drainAfterFrameSubmitCallbacks(false);
+      destroyDeferredResources(
+        this._pendingTextureDestroys,
+        (destroy) => destroy(),
+        true,
+      );
     }
   }
   // Public underscore: shared with the device-loss host-adapter.
@@ -570,7 +582,7 @@ export class WebGPUContext extends GraphicsContext {
   // "Destroyed texture used in a submit". Scene code calls
   // `scheduleTextureDestroy()` instead; `endFrame()` frees the batch only
   // after the just-submitted GPU work completes (`onSubmittedWorkDone`).
-  private _pendingTextureDestroys: GPUTexture[] = [];
+  private _pendingTextureDestroys: DeferredDestroyEntry[] = [];
 
   // Native shadow rendering consumes a unique command set, not the
   // per-cascade/per-cube-face lists flattened with duplicates. Both
@@ -3008,6 +3020,20 @@ export class WebGPUContext extends GraphicsContext {
     this._pendingTextureDestroys.push(texture);
   }
 
+  scheduleCloudResourceDestroy(
+    resource: DeferredDestroyResource,
+    onDestroyed: (success: boolean) => void,
+  ): void {
+    scheduleCloudResourceDestroy(
+      this._pendingTextureDestroys,
+      resource,
+      onDestroyed,
+      !this._device || this._isDeviceUnavailable,
+      () =>
+        this.log("error", "Cloud resource destruction acknowledgement failed."),
+    );
+  }
+
   /**
    * Enqueue mip-chain generation for a freshly uploaded texture. The job is
    * encoded into the context's shared frame-owned preparation encoder in
@@ -3439,25 +3465,10 @@ export class WebGPUContext extends GraphicsContext {
       // frame is now safe to free once the work just submitted (which may bind
       // it) finishes on the GPU. Captured-then-cleared so a destroy enqueued
       // after this point rides the next frame's drain instead of this one's.
-      if (this._pendingTextureDestroys.length > 0) {
-        const toDestroy = this._pendingTextureDestroys;
-        this._pendingTextureDestroys = [];
-        this._device.queue.onSubmittedWorkDone().then(
-          () => {
-            for (let i = 0; i < toDestroy.length; ++i) {
-              try {
-                toDestroy[i].destroy();
-              } catch {
-                // Device lost / already destroyed — destroy() is a safe no-op.
-              }
-            }
-          },
-          () => {
-            // onSubmittedWorkDone rejected (device lost) — the device teardown
-            // reclaims these textures; just drop our references.
-          },
-        );
-      }
+      submitDeferredResourceDestroys(
+        this._pendingTextureDestroys,
+        this._device.queue,
+      );
 
       // Finalize ring buffer frame
       if (this._uniformAllocator) {
@@ -5481,11 +5492,10 @@ export class WebGPUContext extends GraphicsContext {
     const defaultCubeMap = this._defaultCubeMap;
     this._defaultCubeMap = undefined;
     continueFinalCleanupAfter(() => defaultCubeMap?.destroy());
-    const pendingTextureDestroys = this._pendingTextureDestroys;
-    this._pendingTextureDestroys = [];
-    for (const texture of pendingTextureDestroys) {
-      continueFinalCleanupAfter(() => texture.destroy());
-    }
+    destroyDeferredResources(
+      this._pendingTextureDestroys,
+      continueFinalCleanupAfter,
+    );
     continueFinalCleanupAfter(() =>
       this._environmentDemandRegistry.reset(this._deviceResourceGeneration),
     );
@@ -7771,6 +7781,11 @@ export class WebGPUContext extends GraphicsContext {
     this._currentTextureView = null;
 
     // Per-cache try/catch and named error logs live inside the registry.
+    destroyDeferredResources(
+      this._pendingTextureDestroys,
+      (destroy) => destroy(),
+      true,
+    );
     // What stays inline:
     //   - effects-cache lease transfer — moves this context from the lost
     //     physical device generation to the recovered one.

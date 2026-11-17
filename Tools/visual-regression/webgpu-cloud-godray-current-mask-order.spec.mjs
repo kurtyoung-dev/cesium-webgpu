@@ -25,7 +25,7 @@
  */
 
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import nodeTest from "node:test";
 import { fileURLToPath } from "node:url";
@@ -37,6 +37,32 @@ Error.stackTraceLimit = 0;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ENGINE_SOURCE = resolve(HERE, "../../packages/engine/Source");
+const TYPED_SHADER_SOURCES = Object.fromEntries(
+  [
+    ...readFileSync(
+      resolve(
+        ENGINE_SOURCE,
+        "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
+      ),
+      "utf8",
+    ).matchAll(
+      /^import \w+ from "(\.\.\/\.\.\/Shaders\/WebGPU\/Environment\/\w+\.js)";/gm,
+    ),
+  ].map(([, specifier]) => [
+    specifier,
+    "export default " +
+      JSON.stringify(
+        readFileSync(
+          resolve(
+            ENGINE_SOURCE,
+            specifier.replace("../../", "").replace(/\.js$/, ".wgsl"),
+          ),
+          "utf8",
+        ),
+      ) +
+      ";",
+  ]),
+);
 const missingGeneratedShaders = ["CloudDensityDomain.js", "ProceduralClouds.js"]
   .map((name) => resolve(ENGINE_SOURCE, "Shaders/WebGPU/Environment", name))
   .filter((shader) => !existsSync(shader));
@@ -75,6 +101,17 @@ const HARNESS = resolve(WEBGPU, "CurrentMaskCharacterizationHarness.ts");
 // than bundler stubs. The list follows the executed cloud/GodRay paths; only
 // the two shader wrappers concatenated at cloud module scope stay real.
 const REAL_MASK_PATHS = [
+  "WebGPUCloudTypedWeather.ts",
+  "WebGPUCloudWeatherMaterial.ts",
+  "WebGPUCloudWeatherMaterialLayout.ts",
+  "WebGPUCloudMaterialFootprint.ts",
+  "WeatherCloudMaterialCodec.ts",
+  "WeatherCloudOptics.ts",
+  "WebGPUCloudInputMemory.ts",
+  "WebGPUCloudWorkBudgets.ts",
+  "WebGPUCloudMemoryUsage.ts",
+  "Queue.js",
+  "WebGPUDeferredResourceDestroy.ts",
   "WebGPUSceneRendererPostFrustumChain.ts",
   "WebGPUSceneRendererEnvironmentDemand.ts",
   "WebGPUSceneRendererEnvironmentalEffects.ts",
@@ -89,6 +126,8 @@ const REAL_MASK_PATHS = [
   "WebGPUCloudTierPresets.ts",
   "WebGPUCloudDensityDomain.ts",
   "WebGPUCloudNoiseResources.ts",
+  "WebGPUCloudNoisePipelines.ts",
+  "WebGPUCloudNoisePreparation.ts",
   "WebGPUDeviceInvalidationBus.ts",
   "WebGPUShaderDefines.ts",
   "WebGPUShaderPreprocessor.ts",
@@ -101,19 +140,19 @@ const REAL_MASK_PATHS = [
   "WebGPUCloudWeatherTransition.ts",
   "CloudWeatherTransition.ts",
   "CloudWeatherTransition.js",
-  "JulianDate.js",
-  "binarySearch.js",
-  "GregorianDate.js",
-  "isLeapYear.js",
-  "LeapSecond.js",
-  "TimeConstants.js",
-  "TimeStandard.js",
   "WeatherVerticalField.ts",
   "CloudWeatherVertical.js",
   "WeatherCloudLayers.ts",
   "CloudVolumetrics.js",
   "Check.js",
   "DeveloperError.js",
+  "JulianDate.js",
+  "GregorianDate.js",
+  "LeapSecond.js",
+  "TimeConstants.js",
+  "TimeStandard.js",
+  "binarySearch.js",
+  "isLeapYear.js",
   "Frozen.js",
   "CloudPopulationWeather.js",
   "CloudPopulationLighting.js",
@@ -130,6 +169,9 @@ const REAL_MASK_PATHS = [
   "WebGPUCloudAirLight.ts",
   "WebGPUCloudPrimaryReuse.ts",
   "WebGPUCloudMarchFeatures.ts",
+  "WebGPUCloudMarchRecipe.ts",
+  "WebGPUCloudRealizedPreview.ts",
+  "WebGPUCloudMarchPipelines.ts",
   "WebGPUCloudSpatialOccupancy.ts",
   "WebGPUCloudNoiseBounds.ts",
   "WebGPUCloudWeatherBounds.ts",
@@ -364,9 +406,17 @@ function makeRecordingDevice() {
   };
   const device = {
     queue,
-    limits: { maxTextureDimension2D: 8192 },
+    limits: {
+      maxTextureDimension2D: 8192,
+      maxStorageBuffersPerShaderStage: 8,
+      maxStorageBufferBindingSize: 134217728,
+      maxBufferSize: 268435456,
+    },
     features: new Set(),
-    createBuffer: (descriptor) => makeDeviceToken("buffer", descriptor),
+    createBuffer: (descriptor) =>
+      Object.assign(makeDeviceToken("buffer", descriptor), {
+        size: descriptor.size,
+      }),
     createTexture: (descriptor) => {
       if (controls.failCreateTexturePredicate?.(descriptor)) {
         throw controls.failCreateTextureError;
@@ -461,6 +511,20 @@ function makeCloudFixture() {
     uniformState,
     withRenderPassTimestamps: (descriptor) => descriptor,
     endCurrentRenderPass: () => {},
+    scheduleCloudResourceDestroy(resource, acknowledged) {
+      const target = context._currentCommandEncoder;
+      const destroy = () => {
+        try {
+          resource.destroy();
+          acknowledged(true);
+        } catch {
+          acknowledged(false);
+        }
+      };
+      if (!context.enqueueAfterCommandEncoderSubmit(target, destroy)) {
+        destroy();
+      }
+    },
     enqueueAfterCommandEncoderSubmit(targetEncoder, callback) {
       if (targetEncoder !== context._currentCommandEncoder) return false;
       const callbacks = submitCallbacks.get(targetEncoder) ?? [];
@@ -600,6 +664,7 @@ async function loadHarness({ overrides = [], extraReal = [] } = {}) {
     path: HARNESS,
     source: entry,
     real: [...REAL_MASK_PATHS, ...extraReal],
+    stubSources: TYPED_SHADER_SOURCES,
     preseed: [
       POST_CHAIN,
       CLOUD,
@@ -647,7 +712,8 @@ async function loadIntegrationHarness({
     'import CloudVolumetrics from "../../Scene/CloudVolumetrics.js";',
     'import JulianDate from "../../Core/JulianDate.js";',
     'import CloudTypeProfile from "../../Scene/CloudTypeProfile.js";',
-    "export { ShaderDefineHi, CloudVolumetrics, JulianDate, CloudTypeProfile,executePostFrustumChain, executeEnvironmentalEffects, beginCloudFrameAttempt, finishNegativeCloudFrameAttempt, prepareCloudFrameAndEncodeMask, isPreparedCloudFrame, completePreparedCloudMask, executePreparedCloudFrame, cancelPreparedCloudFrame, ensureCloudCache, executeProceduralClouds, getCloudTransmittanceView, setCloudTransmittanceCapture, GodRayEffect, configureWebGPUPostProcessPipeline, WebGPUSceneRenderer, WebGPUPostProcessPipeline, WebGPUContext, CloudCollection };",
+    'import DeveloperError from "../../Core/DeveloperError.js";',
+    "export { ShaderDefineHi, CloudVolumetrics, JulianDate, CloudTypeProfile, DeveloperError,executePostFrustumChain, executeEnvironmentalEffects, beginCloudFrameAttempt, finishNegativeCloudFrameAttempt, prepareCloudFrameAndEncodeMask, isPreparedCloudFrame, completePreparedCloudMask, executePreparedCloudFrame, cancelPreparedCloudFrame, ensureCloudCache, executeProceduralClouds, getCloudTransmittanceView, setCloudTransmittanceCapture, GodRayEffect, configureWebGPUPostProcessPipeline, WebGPUSceneRenderer, WebGPUPostProcessPipeline, WebGPUContext, CloudCollection };",
   ].join("\n");
   return bundle({
     path: HARNESS,
@@ -667,7 +733,7 @@ async function loadIntegrationHarness({
       CLOUD_COLLECTION,
     ],
     overrides,
-    stubSources,
+    stubSources: { ...stubSources, ...TYPED_SHADER_SOURCES },
   });
 }
 
@@ -703,10 +769,24 @@ async function runCapturedCloud(
   return { ran, current: engine.getCloudTransmittanceView(fixture.context) };
 }
 
-// Whether any march request in `recordMarchRequests`' list compiled `bit`.
-function marchRequestHas(requested, bit) {
+// Records the descriptor of every march pipeline the renderer asks the
+// pipeline cache for, so a test reads the high-word defines a frame compiled.
+function recordMarchRequests(fixture) {
+  const pipelines = fixture.context.webgpuPipelineCache;
+  const requests = [];
+  const inner = pipelines.getPipelineSync;
+  pipelines.getPipelineSync = (descriptor) => {
+    if (/^ProceduralClouds /.test(descriptor.name ?? "")) {
+      requests.push(descriptor);
+    }
+    return inner(descriptor);
+  };
+  return requests;
+}
+
+function marchRequestHas(requests, bit) {
   assert(Number.isInteger(Math.log2(bit)), "a define bit is a single bit");
-  return requested.some((definesHi) => (definesHi & bit) !== 0);
+  return requests.some((request) => (request.definesHi & bit) !== 0);
 }
 
 function seedBakedNoise(fixture) {
@@ -1827,8 +1907,8 @@ async function assertFailedEncoderDispositionSettles(engine, failureKind) {
     `${failureKind} failure must retain the original thrown value`,
   );
   assert.equal(
-    fixture.context._cloudCache.openPreparationLease,
-    null,
+    fixture.context._cloudCache.openPreparationLease === null,
+    true,
     `${failureKind} failure must false-drain and retire before recovery code`,
   );
   engine.completePreparedCloudMask(outcome);
@@ -1865,8 +1945,8 @@ async function assertUnusedFuturesCancelExactlyOnce(engine) {
   );
   settleCurrentEncoderWithActualContext(fixture);
   assert.equal(
-    fixture.context._cloudCache.openPreparationLease,
-    null,
+    fixture.context._cloudCache.openPreparationLease === null,
+    true,
     "cancellation must close both unused futures and retire after submit",
   );
   const timing = fixture.context._cloudCache.cpuStages.snapshot();
@@ -2787,8 +2867,8 @@ test("copy fallback, duplicate mask, early retirement, and fabricated dispositio
         mutate: (source) =>
           replaceExactlyOnce(
             source,
-            "    recorded = prepared.executeLate(\n      colorTextureView,",
-            "    context._device!.queue.writeBuffer(prepared.lease.cache!.uniformBuffer!, 0, prepared.lease.cache!.uniformData);\n    recorded = prepared.executeLate(\n      colorTextureView,",
+            "    return prepared.executeLate(\n      colorTextureView,",
+            "    context._device!.queue.writeBuffer(prepared.lease.cache!.uniformBuffer!, 0, prepared.lease.cache!.uniformData);\n    return prepared.executeLate(\n      colorTextureView,",
             "rewrite cloud uniforms during late execution",
           ),
         label: "rewrite uniforms during late execution",
@@ -2922,7 +3002,7 @@ test("the primary-reuse request compiles the selected march's defines with the r
         mutate: (source) =>
           replaceExactlyOnce(
             source,
-            "{ primaryReuseDefinesHi: cache.selectedMarchDefinesHi }",
+            "{\n            primaryReuseDefinesHi: cache.selectedMarchDefinesHi,\n            primaryReuseDefinesExt: cache.selectedMarchDefinesExt,\n          }",
             "{ primaryReuseDefinesHi: 0 }",
             "drop the selected defines from the primary-reuse request",
           ),
@@ -2976,7 +3056,7 @@ function addComputeRecording(fixture) {
 }
 
 // The high-word defines of every cloud march pipeline the frame requests.
-function recordMarchRequests(fixture) {
+function recordFamilyMarchDefines(fixture) {
   const requested = [];
   const cache = fixture.context.webgpuPipelineCache;
   const getPipelineSync = cache.getPipelineSync;
@@ -3023,7 +3103,7 @@ const FAMILY_BASE_CONFIG = { cloudQuality: 64, cloudVolumetricQuality: "high" };
 async function runFamilyFrames(engine, family, dials, frames) {
   const fixture = makeCloudFixture();
   addComputeRecording(fixture);
-  const requested = recordMarchRequests(fixture);
+  const requested = recordFamilyMarchDefines(fixture);
   if (family.sun) {
     fixture.context.uniformState.sunDirectionWC = family.sun;
   }
@@ -3168,13 +3248,19 @@ test("the half-resolution emission request compiles the selected march's live fe
     overrides: [
       {
         basename: "WebGPUProceduralCloudRenderer.ts",
-        mutate: (source) =>
-          replaceExactlyOnce(
+        // The anchor names the emitting request's call, so the spatial
+        // bridge's own selectedDefinesHi field is not the one removed.
+        mutate: (source) => {
+          const eol = source.includes("\r\n") ? "\r\n" : "\n";
+          return replaceExactlyOnce(
             source,
-            "selectedDefinesHi: cache.selectedMarchDefinesHi,",
-            "",
+            "CLOUD_HALF_FORMAT, true, {" +
+              eol +
+              "          selectedDefinesHi: cache.selectedMarchDefinesHi,",
+            "CLOUD_HALF_FORMAT, true, {",
             "emission request without the selected march's recipe",
-          ),
+          );
+        },
         label: "emission request without the selected march's recipe",
       },
     ],
@@ -3708,7 +3794,7 @@ test("same cloud-pass pipeline predicate must fail under unique-anchor in-memory
         mutate: (source) =>
           replaceExactlyOnce(
             source,
-            "maskPass.setPipeline(\n          reuseReady ? reuseMarchPipeline! : cache.maskPipeline!,\n        );",
+            "maskPass.setPipeline(\n          reuseReady\n            ? reuseMarchPipeline!\n            : (spatialFamily?.maskPipeline ?? cache.maskPipeline!),\n        );",
             "maskPass.setPipeline(cache.pipeline!);",
             "replace the mask pass pipeline with the visible cloud pipeline",
           ),
@@ -3731,8 +3817,8 @@ test("same cloud-pass pipeline predicate must fail under unique-anchor in-memory
         mutate: (source) =>
           replaceExactlyOnce(
             source,
-            "maskPass.setPipeline(\n          reuseReady ? reuseMarchPipeline! : cache.maskPipeline!,\n        );\n        maskPass.setBindGroup(0, earlyMaskGroup);",
-            "maskPass.setPipeline(\n          reuseReady ? reuseMarchPipeline! : cache.maskPipeline!,\n        );\n        maskPass.setPipeline(cache.pipeline!);\n        maskPass.setBindGroup(0, earlyMaskGroup);",
+            "maskPass.setPipeline(\n          reuseReady\n            ? reuseMarchPipeline!\n            : (spatialFamily?.maskPipeline ?? cache.maskPipeline!),\n        );\n        maskPass.setBindGroup(\n          0,\n          spatialFamily ? spatialEarlyDraw!.bindGroup : earlyMaskGroup,\n        );",
+            "maskPass.setPipeline(\n          reuseReady\n            ? reuseMarchPipeline!\n            : (spatialFamily?.maskPipeline ?? cache.maskPipeline!),\n        );\n        maskPass.setPipeline(cache.pipeline!);\n        maskPass.setBindGroup(\n          0,\n          spatialFamily ? spatialEarlyDraw!.bindGroup : earlyMaskGroup,\n        );",
             "override the mask pipeline before its binding and draw",
           ),
         label: "override mask pipeline with visible cloud pipeline",
@@ -4055,6 +4141,21 @@ const BAKED_NOISE_CONFIG = {
   cloudVolumetricQuality: "medium",
 };
 
+// Exercise the public accessor and the real enumerable collection snapshot.
+// No weather field is restored after this spread: dropped dials stay dropped.
+function publicWeatherConfig(engine, options = {}, setters = {}) {
+  const volumetric = new engine.CloudVolumetrics({
+    ...BAKED_NOISE_CONFIG,
+    ...options,
+  });
+  Object.assign(volumetric, setters);
+  return engine.CloudCollection.prototype._resolveVolumetricConfig.call({
+    volumetric,
+    _weatherState: undefined,
+    _cloudType: undefined,
+  });
+}
+
 async function observeMarchRequests(engine, config, publish) {
   const fixture = makeCloudFixture();
   Object.assign(fixture.config, BAKED_NOISE_CONFIG, config);
@@ -4322,6 +4423,281 @@ test("the vertical weather dial set on a real CloudVolumetrics reaches the march
       `${route}: a snapshot without a cloud-top plane keeps the single layer bounds`,
     );
   }
+});
+
+async function assertPublicTransitionPath(engine, mode) {
+  const bit = engine.ShaderDefineHi.CLOUD_WEATHER_TRANSITION;
+  const options =
+    mode === "constructor" ? { cloudWeatherInterpolation: true } : {};
+  const setters = mode === "setter" ? { cloudWeatherInterpolation: true } : {};
+  const on = await observeMarchRequests(
+    engine,
+    publicWeatherConfig(engine, options, setters),
+    publishSnapshotPair,
+  );
+  assert.equal(on.cache.weatherTransitionRequested, true);
+  assert(
+    marchRequestHas(on.requests, bit),
+    "the march compiles the transition with the dial on and a snapshot pair",
+  );
+  for (const options of [{}, { cloudWeatherInterpolation: false }]) {
+    const off = await observeMarchRequests(
+      engine,
+      publicWeatherConfig(engine, options),
+      publishSnapshotPair,
+    );
+    assert.equal(off.cache.weatherTransitionRequested, false);
+    assert.equal(marchRequestHas(off.requests, bit), false);
+  }
+  const unpublished = await observeMarchRequests(
+    engine,
+    publicWeatherConfig(engine, options, setters),
+    (fixture) => {
+      fixture.config.weatherProvider = {
+        version: 1,
+        getPackedTexture: () => packedMap(90),
+      };
+    },
+  );
+  assert.equal(unpublished.cache.weatherTransitionRequested, false);
+  assert.equal(
+    marchRequestHas(unpublished.requests, bit),
+    false,
+    "a provider with no atomic publication has no snapshot to fade from",
+  );
+}
+
+test("the public weather transition constructor and setter reach actual march preparation", async () => {
+  const engine = await loadIntegrationHarness();
+  await assertPublicTransitionPath(engine, "constructor");
+  await assertPublicTransitionPath(engine, "setter");
+});
+
+async function assertPublicVerticalPath(engine, mode) {
+  const bit = engine.ShaderDefineHi.CLOUD_WEATHER_VERTICAL;
+  const options = mode === "constructor" ? { cloudVerticalWeather: true } : {};
+  const setters = mode === "setter" ? { cloudVerticalWeather: true } : {};
+  const withPlane = (fixture) =>
+    publishSnapshotPair(fixture, { vertical: verticalPlane() });
+  const on = await observeMarchRequests(
+    engine,
+    publicWeatherConfig(engine, options, setters),
+    withPlane,
+  );
+  assert.equal(on.cache.weatherVerticalRequested, true);
+  assert(
+    marchRequestHas(on.requests, bit),
+    "the march reads the vertical plane with the dial on and a plane published",
+  );
+  for (const options of [{}, { cloudVerticalWeather: false }]) {
+    const off = await observeMarchRequests(
+      engine,
+      publicWeatherConfig(engine, options),
+      withPlane,
+    );
+    assert.equal(off.cache.weatherVerticalRequested, false);
+    assert.equal(marchRequestHas(off.requests, bit), false);
+  }
+  const noPlane = await observeMarchRequests(
+    engine,
+    publicWeatherConfig(engine, options, setters),
+    (fixture) => publishSnapshotPair(fixture),
+  );
+  assert.equal(noPlane.cache.weatherVerticalRequested, false);
+  assert.equal(
+    marchRequestHas(noPlane.requests, bit),
+    false,
+    "a snapshot without a cloud-top plane keeps the single layer bounds",
+  );
+  const multiDeck = await observeMarchRequests(
+    engine,
+    publicWeatherConfig(engine, { ...options, cloudMultiDeck: true }, setters),
+    withPlane,
+  );
+  assert.equal(multiDeck.cache.weatherVerticalRequested, false);
+  assert.equal(marchRequestHas(multiDeck.requests, bit), false);
+}
+
+test("the public vertical weather constructor and setter reach actual march preparation", async () => {
+  const engine = await loadIntegrationHarness();
+  await assertPublicVerticalPath(engine, "constructor");
+  await assertPublicVerticalPath(engine, "setter");
+});
+
+async function assertPublicTransitionDuration(engine) {
+  const defaultConfig = publicWeatherConfig(engine);
+  assert.equal(defaultConfig.cloudWeatherTransitionSeconds, 30);
+  for (const seconds of [1, 300]) {
+    assert.equal(
+      publicWeatherConfig(engine, { cloudWeatherTransitionSeconds: seconds })
+        .cloudWeatherTransitionSeconds,
+      seconds,
+    );
+    assert.equal(
+      publicWeatherConfig(
+        engine,
+        {},
+        { cloudWeatherTransitionSeconds: seconds },
+      ).cloudWeatherTransitionSeconds,
+      seconds,
+    );
+  }
+  for (const seconds of [0, 301, "30", undefined]) {
+    assert.throws(
+      () =>
+        publicWeatherConfig(
+          engine,
+          {},
+          { cloudWeatherTransitionSeconds: seconds },
+        ),
+      engine.DeveloperError,
+      "actual Check/DeveloperError rejects invalid transition seconds",
+    );
+    if (seconds !== undefined) {
+      assert.throws(
+        () =>
+          publicWeatherConfig(engine, {
+            cloudWeatherTransitionSeconds: seconds,
+          }),
+        engine.DeveloperError,
+      );
+    }
+  }
+  const epoch = Date.UTC(2026, 0, 1);
+  for (const [options, setters, expected] of [
+    [{ cloudWeatherTransitionSeconds: 40 }, {}, 0.5],
+    [{}, { cloudWeatherTransitionSeconds: 80 }, 0.15625],
+  ]) {
+    const { cache, requests } = await observeMarchRequests(
+      engine,
+      publicWeatherConfig(
+        engine,
+        { cloudWeatherInterpolation: true, ...options },
+        setters,
+      ),
+      (fixture) => {
+        const previous = {
+          width: 1440,
+          height: 721,
+          bytes: packedMap(0),
+          contentVersion: 1,
+          timeMs: epoch - 600_000,
+        };
+        const current = {
+          ...previous,
+          bytes: packedMap(255),
+          contentVersion: 2,
+          timeMs: epoch,
+        };
+        fixture.config.weatherProvider = {
+          version: 2,
+          getPackedPublication: () => ({ version: 2, current, previous }),
+        };
+        fixture.frameState.time = engine.JulianDate.fromDate(
+          new Date(epoch + 20_000),
+        );
+      },
+    );
+    assert.equal(
+      cache.weatherTransitionActive,
+      true,
+      "an interior fade reaches actual preparation",
+    );
+    assert.equal(
+      cache.uniformData[178],
+      expected,
+      "public duration controls the real resolver's interior weight",
+    );
+    assert(
+      marchRequestHas(requests, engine.ShaderDefineHi.CLOUD_WEATHER_TRANSITION),
+    );
+    const pair = cache.weatherTransition.bindings;
+    assert(pair && pair.weatherView !== cache.weatherView);
+    assert(
+      cache.mainBindGroups
+        .filter(Boolean)
+        .every((entry) => entry.weatherTransition === pair),
+    );
+  }
+}
+
+test("public transition seconds validate and control the real renderer's interior fade weight", async () => {
+  await assertPublicTransitionDuration(await loadIntegrationHarness());
+});
+
+test("public weather proof rejects ignored constructors, nonenumerable vertical dial and inert setters", async () => {
+  const cases = [
+    [
+      "this.cloudWeatherInterpolation = options.cloudWeatherInterpolation ?? false;",
+      "this.cloudWeatherInterpolation = false;",
+      (engine) => assertPublicTransitionPath(engine, "constructor"),
+    ],
+    [
+      "cloudVerticalWeather: {\n        enumerable: true,",
+      "cloudVerticalWeather: {\n        enumerable: false,",
+      (engine) => assertPublicVerticalPath(engine, "constructor"),
+    ],
+    [
+      "weatherInterpolation = value;",
+      "if (false) weatherInterpolation = value;",
+      (engine) => assertPublicTransitionPath(engine, "setter"),
+    ],
+    [
+      "verticalWeather = value;",
+      "if (false) verticalWeather = value;",
+      (engine) => assertPublicVerticalPath(engine, "setter"),
+    ],
+    [
+      "this.cloudWeatherTransitionSeconds =\n      options.cloudWeatherTransitionSeconds ?? 30;",
+      "this.cloudWeatherTransitionSeconds = 30;",
+      assertPublicTransitionDuration,
+    ],
+    [
+      "weatherTransitionSeconds = value;",
+      "if (false) weatherTransitionSeconds = value;",
+      assertPublicTransitionDuration,
+    ],
+  ];
+  for (const [before, after, verify] of cases) {
+    const mutant = await loadIntegrationHarness({
+      overrides: [
+        {
+          basename: "CloudVolumetrics.js",
+          label: `public weather inertness: ${before}`,
+          mutate: (source) =>
+            replaceExactlyOnce(
+              source,
+              before,
+              after,
+              "public weather production subject",
+            ),
+        },
+      ],
+    });
+    await assert.rejects(() => verify(mutant), assert.AssertionError);
+  }
+});
+
+test("public duration proof rejects an ignored renderer duration argument", async () => {
+  const mutant = await loadIntegrationHarness({
+    overrides: [
+      {
+        basename: "WebGPUProceduralCloudRenderer.ts",
+        label: "ignore the public transition duration",
+        mutate: (source) =>
+          replaceExactlyOnce(
+            source,
+            "      config.cloudWeatherTransitionSeconds,",
+            "      undefined,",
+            "actual duration argument",
+          ),
+      },
+    ],
+  });
+  await assert.rejects(
+    () => assertPublicTransitionDuration(mutant),
+    assert.AssertionError,
+  );
 });
 
 // The three independent cloud populations a weather provider publishes with a
@@ -4651,5 +5027,127 @@ test("the population cull check fails when the shell radius falls back to the la
     (error) =>
       error instanceof assert.AssertionError &&
       /populations are kept/.test(error.message),
+  );
+});
+
+async function assertTypedDetailedDraw(engine) {
+  const fixture = makeCloudFixture();
+  const controls = new engine.CloudVolumetrics({
+    experimental: { cloudWeatherMaterials: true },
+  });
+  assert.equal(controls.experimental.cloudWeatherMaterials, true);
+  const material = Object.freeze({
+    width: 1,
+    height: 1,
+    bytes: new Uint8Array([255, 255, 127, 255, 127, 127, 0, 255, 127, 0, 0, 0]),
+  });
+  const previous = Object.freeze({
+    width: 1440,
+    height: 721,
+    bytes: new Uint8Array(1440 * 721 * 4).fill(128),
+    contentVersion: 1,
+    timeMs: Date.UTC(2026, 0, 1),
+    material,
+  });
+  const current = Object.freeze({
+    ...previous,
+    bytes: previous.bytes.slice(),
+    contentVersion: 2,
+    timeMs: previous.timeMs + 60000,
+    material: Object.freeze({ ...material, bytes: material.bytes.slice() }),
+  });
+  const publication = Object.freeze({ version: 2, current, previous });
+  Object.assign(fixture.config, {
+    ...controls.experimental,
+    cloudQuality: 64,
+    cloudWeatherInterpolation: true,
+    cloudCastShadows: true,
+    cloudDistantDensityMoments: true,
+    cloudSpatialOccupancy: true,
+    cloudDensityCache: true,
+    cloudDeepShadowCache: true,
+    weatherProvider: { getPackedPublication: () => publication, version: 2 },
+  });
+  fixture.frameState.time = engine.JulianDate.fromDate(
+    new Date(current.timeMs + 15000),
+  );
+  const requests = recordMarchRequests(fixture);
+  assert.equal((await runCapturedCloud(engine, fixture)).ran, true);
+  const cache = fixture.context._cloudCache;
+  assert.equal(cache.weatherMaterialsRequested, true);
+  assert.equal(
+    cache.selectedMarchDefinesExt,
+    shaderDefines.ShaderDefineExt.CLOUD_WEATHER_MATERIAL,
+  );
+  assert.equal(cache.typedWeather.materials.current, current);
+  assert.equal(cache.typedWeather.materials.previous, previous);
+  assert.equal(cache.densityMomentsEnabled, false);
+  assert.equal(cache.spatialOccupancyActive, false);
+  assert.equal(cache.densityCacheActive, false);
+  assert.equal(cache.deepShadowActive, false);
+  const selected = requests.find(
+    (request) =>
+      request.definesExt ===
+      shaderDefines.ShaderDefineExt.CLOUD_WEATHER_MATERIAL,
+  );
+  assert.ok(selected);
+  const code = selected.fragment.module.descriptor.code;
+  const macro = code.slice(
+    code.indexOf("fn cloudMacroSampleAt("),
+    code.indexOf("fn cloudBaseFromMacro("),
+  );
+  assert.match(macro, /wch\.material = cloudWeatherMaterialAt/);
+  assert.match(macro, /cloudChannelsGradient\(hForGradient, wch\)/);
+  assert.match(macro, /wch\.densityScale \*= wch\.material\.shape\.z/);
+  const mainGroups = cache.mainBindGroups.filter(Boolean);
+  assert.ok(mainGroups.length > 0);
+  const buffer = cache.typedWeather.buffer;
+  assert.ok(
+    mainGroups.every((entry) => entry.weatherMaterialBuffer === buffer),
+  );
+  const bound = fixture.receipts.bindGroups.filter((group) =>
+    group.descriptor.entries?.some((entry) => entry.binding === 31),
+  );
+  assert.ok(
+    bound.length >= 2,
+    "main/mask and cast shadow groups bind material storage",
+  );
+  assert.ok(
+    bound.every(
+      (group) =>
+        group.descriptor.entries.find((entry) => entry.binding === 31).resource
+          .buffer === buffer,
+    ),
+  );
+  const shadow = bound.find((group) =>
+    group.descriptor.entries.some((entry) => entry.binding === 13),
+  );
+  assert.ok(shadow, "cast-shadow draw uses the same typed material buffer");
+  const layout = shadow.descriptor.layout.descriptor.entries.find(
+    (entry) => entry.binding === 31,
+  );
+  assert.equal(layout.buffer.minBindingSize, 160);
+}
+
+test("typed public material reaches the selected detailed draw, current mask and cast shadow", async () => {
+  await assertTypedDetailedDraw(await loadIntegrationHarness());
+  const inert = await loadIntegrationHarness({
+    overrides: [
+      {
+        basename: "WebGPUCloudTypedWeather.ts",
+        label: "inert typed material eligibility",
+        mutate: (source) =>
+          replaceExactlyOnce(
+            source,
+            "const enabled =\n      requested &&",
+            "const enabled = false && requested &&",
+            "inert typed publication",
+          ),
+      },
+    ],
+  });
+  await assert.rejects(
+    () => assertTypedDetailedDraw(inert),
+    assert.AssertionError,
   );
 });

@@ -703,6 +703,10 @@ interface CesiumUniformState {
 // ─── GraphicsContext (base) ──────────────────────────────────────────────
 
 interface CesiumGraphicsContext {
+  scheduleCloudResourceDestroy?(
+    resource: { destroy(): void },
+    onDestroyed: (success: boolean) => void,
+  ): void;
   readonly id: string;
   readonly rendererType: string;
   readonly isWebGPU: boolean;
@@ -867,6 +871,7 @@ interface CesiumGraphicsContext {
 // ─── FeatureRenderer ────────────────────────────────────────────────────
 
 interface CesiumFeatureRenderer {
+  releaseView?(view: object): void;
   update?(...args: unknown[]): void;
   execute?(...args: unknown[]): void;
   render?(...args: unknown[]): void;
@@ -1349,6 +1354,24 @@ interface CloudVolumetricsConfig {
   /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
   cloudReusePrimaryIntegral?: boolean;
   /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
+  cloudSpatialHlod?: boolean;
+  /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
+  cloudSpatialImpostor?: boolean;
+  /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
+  cloudSpatialProxyJointDecks?: boolean;
+  /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
+  cloudSpatialProxyWidth?: number;
+  /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
+  cloudSpatialProxyHeightSamples?: number;
+  /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
+  cloudSpatialProxyRowsPerFrame?: number;
+  /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
+  cloudSpatialProxyHlodSteps?: number;
+  /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
+  cloudSpatialProxyMinDistance?: number;
+  /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
+  cloudSpatialProxyImpostorRatio?: number;
+  /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
   cloudSpatialOccupancy?: boolean;
   /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
   cloudSpatialOccupancyRefreshPages?: number;
@@ -1410,6 +1433,7 @@ interface CloudVolumetricsConfig {
   cloudWeatherChannelStrength?: number;
   cloudVerticalWeather?: boolean;
   cloudIndependentWeatherLayers?: boolean;
+  cloudWeatherMaterials?: boolean;
   cloudPhaseForwardG?: number;
   cloudPhaseBackG?: number;
   cloudPhaseBlend?: number;

@@ -27,6 +27,10 @@ import SceneMode from "./SceneMode.js";
 import ShadowMap from "./ShadowMap.js";
 import TranslucentTileClassification from "./TranslucentTileClassification.js";
 import { createViewTemporalHistory } from "./ViewTemporalHistory.js";
+import {
+  releaseViewFeatureResources,
+  captureViewFeatureContext,
+} from "./ViewFeatureResources.js";
 
 // Pass-indexed shadow-caster eligibility. Missing entries are false, giving the
 // PVS walk an O(1) pass test. Eligibility is combined with the frame shadow
@@ -74,6 +78,10 @@ class View {
      * @private
      */
     this._graphicsContext = options.graphicsContext ?? undefined;
+    this._destroying = false;
+    this._featureResourcesReleased = false;
+    this._releasingFeatureResources = false;
+    this._changingGraphicsContext = false;
 
     // Resolve effective context: per-view override or scene default
     const context = this._graphicsContext ?? scene.context;
@@ -170,7 +178,18 @@ class View {
   }
 
   set graphicsContext(value) {
-    this._graphicsContext = value;
+    const changing = this._changingGraphicsContext;
+    this._changingGraphicsContext = true;
+    try {
+      const previous = captureViewFeatureContext(this);
+      this._graphicsContext = value;
+      const next = value ?? captureViewFeatureContext(this);
+      if (previous !== undefined && previous !== next) {
+        releaseViewFeatureResources(this, previous);
+      }
+    } finally {
+      this._changingGraphicsContext = changing;
+    }
   }
 
   /**
@@ -482,32 +501,44 @@ class View {
   }
 
   destroy() {
-    this.pickFramebuffer =
-      this.pickFramebuffer && this.pickFramebuffer.destroy();
-    this.snapFramebuffer =
-      this.snapFramebuffer && this.snapFramebuffer.destroy();
-    this.pickDepthFramebuffer =
-      this.pickDepthFramebuffer && this.pickDepthFramebuffer.destroy();
-    this.sceneFramebuffer =
-      this.sceneFramebuffer && this.sceneFramebuffer.destroy();
-    this.edgeFramebuffer =
-      this.edgeFramebuffer && this.edgeFramebuffer.destroy();
-    this.planarFillIdFramebuffer =
-      this.planarFillIdFramebuffer && this.planarFillIdFramebuffer.destroy();
-    this.gBufferFramebuffer =
-      this.gBufferFramebuffer && this.gBufferFramebuffer.destroy();
-    this.globeDepth = this.globeDepth && this.globeDepth.destroy();
-    this.oit = this.oit && this.oit.destroy();
-    this.translucentTileClassification =
-      this.translucentTileClassification &&
-      this.translucentTileClassification.destroy();
-    this.globeTranslucencyFramebuffer =
-      this.globeTranslucencyFramebuffer &&
-      this.globeTranslucencyFramebuffer.destroy();
+    if (this._destroying) {
+      return;
+    }
+    this._destroying = true;
+    try {
+      if (!this._featureResourcesReleased) {
+        this._featureResourcesReleased = true;
+        releaseViewFeatureResources(this);
+      }
+      this.pickFramebuffer =
+        this.pickFramebuffer && this.pickFramebuffer.destroy();
+      this.snapFramebuffer =
+        this.snapFramebuffer && this.snapFramebuffer.destroy();
+      this.pickDepthFramebuffer =
+        this.pickDepthFramebuffer && this.pickDepthFramebuffer.destroy();
+      this.sceneFramebuffer =
+        this.sceneFramebuffer && this.sceneFramebuffer.destroy();
+      this.edgeFramebuffer =
+        this.edgeFramebuffer && this.edgeFramebuffer.destroy();
+      this.planarFillIdFramebuffer =
+        this.planarFillIdFramebuffer && this.planarFillIdFramebuffer.destroy();
+      this.gBufferFramebuffer =
+        this.gBufferFramebuffer && this.gBufferFramebuffer.destroy();
+      this.globeDepth = this.globeDepth && this.globeDepth.destroy();
+      this.oit = this.oit && this.oit.destroy();
+      this.translucentTileClassification =
+        this.translucentTileClassification &&
+        this.translucentTileClassification.destroy();
+      this.globeTranslucencyFramebuffer =
+        this.globeTranslucencyFramebuffer &&
+        this.globeTranslucencyFramebuffer.destroy();
 
-    const pickDepths = this.pickDepths;
-    for (let i = 0; i < pickDepths.length; ++i) {
-      pickDepths[i].destroy();
+      const pickDepths = this.pickDepths;
+      for (let i = 0; i < pickDepths.length; ++i) {
+        pickDepths[i].destroy();
+      }
+    } finally {
+      this._destroying = false;
     }
   }
 }
