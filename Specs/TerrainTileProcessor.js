@@ -1,11 +1,24 @@
 import {
   clone,
   ImageryLayer,
+  ImageryState,
   GlobeSurfaceTile,
   TerrainState,
   Texture,
   VectorProvider,
 } from "@cesium/engine";
+
+// An imagery request (or a texture creation) in flight leaves every observed
+// state unchanged until it settles, as a terrain request in flight does; both
+// keep the processing going, as a render loop keeps processing a tile that is
+// still loading.
+function isImageryInFlight(tile) {
+  const tileImageryCollection = tile.data?.imagery ?? [];
+  return tileImageryCollection.some(
+    (tileImagery) =>
+      tileImagery.loadingImagery?.state === ImageryState.TRANSITIONING,
+  );
+}
 
 function TerrainTileProcessor(
   frameState,
@@ -82,6 +95,7 @@ TerrainTileProcessor.prototype.process = function (tiles, maxIterations) {
           changed ||
           tile.data.terrainState === TerrainState.RECEIVING ||
           tile.data.terrainState === TerrainState.TRANSFORMING ||
+          isImageryInFlight(tile) ||
           !statesAreSame(beforeState, afterState);
       });
 
