@@ -8,6 +8,7 @@ import {
 } from "../../index.js";
 
 import createScene from "../../../../Specs/createScene.js";
+import pinSceneTime from "../pinSceneTime.js";
 
 describe(
   "Scene/SkyAtmosphere",
@@ -16,6 +17,7 @@ describe(
 
     beforeAll(function () {
       scene = createScene();
+      pinSceneTime(scene);
     });
 
     afterAll(function () {

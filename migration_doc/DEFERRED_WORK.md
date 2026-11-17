@@ -31254,7 +31254,7 @@ lane.
 **Source:** the W3 bank's `diag-moments-lod/evalout.md:17-21`, `cut/APPENDS_BY_BATCH.txt:13-15` and `REVIEW_AMROTHOS_P4.md:112`
 (N-4). The dial landed default-off in Batch 1608.
 
-### DX-KARMA-SPECS-CLOCK-DEPENDENT — three Karma specs render at the wall clock and go red when the sun is down at their cameras — **OPEN** (DX row, test infrastructure)
+### DX-KARMA-SPECS-CLOCK-DEPENDENT — three Karma specs render at the wall clock and go red when the sun is down at their cameras — **CLOSED** (DX row, test infrastructure; closed by the batch that adds `packages/engine/Specs/pinSceneTime.js`)
 
 `Scene.render(time)` defaults to `JulianDate.now()` (`packages/engine/Source/Scene/Scene.js:4553`), and three specs set no
 scene time: `SkyAtmosphereSpec.js:100` ("draws sky with color correction active"), `GlobeSurfaceTileProviderSpec.js:676`
@@ -31271,6 +31271,14 @@ any wall-clock time on main. **Suggested owner:** an upstream-shaped spec lane.
 **Source:** the W3 bank's `REVIEW_AMROTHOS_P2.md:20-54`, `:148-152` (N-11) and `REVIEW_AMROTHOS_P4.md:92-104` (N-1);
 `cesium-webgpu-worker-archive/lanes-2026-10-21/karma-clock-bisect-20261026/BISECT_KARMA.md:3-31`; the sunlit-window receipt
 at the W3 tip, `lanes-2026-10-21/w3-cloud/edge-identity-20261029/KARMA_SUNLIT_KHELED.md:1-9` (09:05-09:07 EDT, green).
+
+**Closed:** the lit-pixel specs of Scene/Globe and Scene/SkyAtmosphere render at a fixed sunlit scene time
+(`packages/engine/Specs/pinSceneTime.js`, 2026-06-21T14:30:00Z; sun 47 to 54 degrees at their cameras); every render of
+the three files that render goes through the pin. Both suites are green at night (143 of 143, 12 of 12); the pin made a
+no-op turns `can change baseColor` and `draws sky with color correction active` red at night, and the limit-rectangle
+spec pinned at 18:00Z (sun 0 to +1 degree) is red. Not claimed: that the limit-rectangle spec was red at a wall-clock
+twilight (it was red at a twilight scene time, the same input to `Scene.render`); any suite outside these two; WebGPU.
+The Karma gates of these two suites no longer need the sunlit window.
 
 ### DX-NODE-TEST-REPORTER-DEFAULT — Node 23 and later default `node --test` to the spec reporter, so tools that parse a child's TAP read nothing — **OPEN** (DX row; one instance fixed by Batch 1603)
 

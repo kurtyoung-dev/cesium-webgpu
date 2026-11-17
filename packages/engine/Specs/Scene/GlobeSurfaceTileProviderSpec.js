@@ -33,6 +33,7 @@ import {
 } from "../../index.js";
 
 import createScene from "../../../../Specs/createScene.js";
+import pinSceneTime from "../pinSceneTime.js";
 import pollToPromise from "../../../../Specs/pollToPromise.js";
 
 describe(
@@ -90,6 +91,7 @@ describe(
 
     beforeAll(function () {
       scene = createScene();
+      pinSceneTime(scene);
       scene.frameState.scene3DOnly = false;
     });
 
