@@ -4,7 +4,7 @@
  * `lib/synthetic-terrain-provider.mjs` and the frame-sequence stage dials of
  * `lib/frame-sequence-dials.mjs`, split out of a rig in Node and applied
  * around the stage's own page function.
- * @purpose Stage-extension piece for lib/landing-cell-stage.mjs: splits a rig's dials into the stage's own and the extension dials (the water and scene dials, the frame-sequence stage dials, and an object-valued synthetic `terrain`), returns their refusals for the stage's `rig-dial-unsupported` (and the `frameSequence` step dial's, which stays with the stage's own), builds the JSON-safe extension payload (the synthetic terrain baked against the rig camera), installs the synthetic terrain in the page BEFORE the stage applies its dials and the camera, applies the water and scene dials AFTER the stage (so the ocean primitive `waterOceanEnabled` creates exists) and the frame-sequence stage dials after them, and merges every extension read-back into the stage's `dials` / `notApplied`.
+ * @purpose Stage-extension piece for lib/landing-cell-stage.mjs: splits a rig's dials into the stage's own and the extension dials (the water and scene dials, the frame-sequence stage dials, and an object-valued synthetic `terrain`), returns their refusals for the stage's `rig-dial-unsupported` (and the `frameSequence` step dial's, which stays with the stage's own), builds the JSON-safe extension payload (the synthetic terrain baked against the rig camera), installs the synthetic terrain in the page BEFORE the stage applies its dials and the camera, applies the water and scene dials AFTER the stage (so the ocean primitive `waterOceanEnabled` creates exists) and the frame-sequence stage dials after them, then a rig's `polylines` (lib/landing-polyline-dial.mjs), its `flatQuads` (lib/landing-quad-dial.mjs) and its TAA dials (lib/taa-dials.mjs), and merges every extension read-back into the stage's `dials` / `notApplied`.
  * @status ACTIVE
  *
  * WHY A SIBLING. `lib/landing-cell-stage.mjs` sits at 989 lines, its dial
@@ -46,6 +46,21 @@ import {
   syntheticTerrainPayload,
   syntheticTerrainViolations,
 } from "./synthetic-terrain-provider.mjs";
+import {
+  TAA_STAGE_DIALS,
+  pageApplyTaaDials,
+  taaDialViolations,
+} from "./taa-dials.mjs";
+import {
+  POLYLINE_DIAL,
+  applyPolylineDial,
+  polylineDialViolations,
+} from "./landing-polyline-dial.mjs";
+import {
+  QUAD_DIAL,
+  applyQuadDial,
+  quadDialViolations,
+} from "./landing-quad-dial.mjs";
 
 /**
  * Split a rig's dials into the stage's own and the extension dials. Pure.
@@ -58,12 +73,21 @@ export function splitExtensionDials(rig) {
   const own = {};
   const waterScene = {};
   const sequence = {};
+  const taa = {};
+  let polylines = null;
+  let flatQuads = null;
   let terrain = null;
   for (const [key, value] of Object.entries(rig?.dials ?? {})) {
     if (WATER_SCENE_DIALS.includes(key)) {
       waterScene[key] = value;
     } else if (FRAME_SEQUENCE_STAGE_DIALS.includes(key)) {
       sequence[key] = value;
+    } else if (TAA_STAGE_DIALS.includes(key)) {
+      taa[key] = value;
+    } else if (key === POLYLINE_DIAL) {
+      polylines = value;
+    } else if (key === QUAD_DIAL) {
+      flatQuads = value;
     } else if (key === "terrain" && isSyntheticTerrainSpec(value)) {
       terrain = value;
     } else {
@@ -88,8 +112,20 @@ export function splitExtensionDials(rig) {
       : syntheticTerrainViolations(terrain).map(
           (reason) => `terrain (${reason})`,
         )),
+    ...taaDialViolations(taa, { rigId: rig?.id }),
+    ...(polylines === null ? [] : polylineDialViolations(polylines)),
+    ...(flatQuads === null ? [] : quadDialViolations(flatQuads)),
   ];
-  return { own, waterScene, sequence, terrain, violations };
+  return {
+    own,
+    waterScene,
+    sequence,
+    taa,
+    polylines,
+    flatQuads,
+    terrain,
+    violations,
+  };
 }
 
 /**
@@ -103,10 +139,22 @@ export function splitExtensionDials(rig) {
  */
 export function extensionPayload(split, camera) {
   const sequence = split.sequence ?? {};
-  const sequenceDials =
-    Object.keys(sequence).length === 0
+  const taa = split.taa ?? {};
+  const sequenceDials = {
+    ...(Object.keys(sequence).length === 0
       ? {}
-      : { sequenceDials: { ...sequence } };
+      : { sequenceDials: { ...sequence } }),
+    // The polylines, the flat quads and the TAA dials
+    // (lib/landing-polyline-dial.mjs, lib/landing-quad-dial.mjs,
+    // lib/taa-dials.mjs), only when a rig declares them.
+    ...(split.polylines === null || split.polylines === undefined
+      ? {}
+      : { polylines: split.polylines }),
+    ...(split.flatQuads === null || split.flatQuads === undefined
+      ? {}
+      : { flatQuads: split.flatQuads }),
+    ...(Object.keys(taa).length === 0 ? {} : { taaDials: { ...taa } }),
+  };
   // A rig without extension dials keeps the stage payload it always had.
   if (Object.keys(split.waterScene).length === 0 && split.terrain === null) {
     return sequenceDials;
@@ -184,6 +232,29 @@ export async function applyAfterStage(page, payload, staged, terrainEntry) {
   if (payload?.sequenceDials && Object.keys(payload.sequenceDials).length > 0) {
     const answer = await page.evaluate(pageApplySequenceDials, {
       dials: payload.sequenceDials,
+    });
+    mergeEntries(staged, answer?.dials ?? {});
+  }
+  // The rig's polylines and flat quads, then the TAA dials (the
+  // negative-control dial may draw the frame that creates the TAA effect, with
+  // the polylines and the quads in it).
+  if (Array.isArray(payload?.polylines)) {
+    const entry = await applyPolylineDial(page, {
+      moduleUrl: payload.moduleUrl,
+      polylines: payload.polylines,
+    });
+    mergeEntries(staged, { [POLYLINE_DIAL]: entry });
+  }
+  if (Array.isArray(payload?.flatQuads)) {
+    const entry = await applyQuadDial(page, {
+      moduleUrl: payload.moduleUrl,
+      flatQuads: payload.flatQuads,
+    });
+    mergeEntries(staged, { [QUAD_DIAL]: entry });
+  }
+  if (payload?.taaDials && Object.keys(payload.taaDials).length > 0) {
+    const answer = await page.evaluate(pageApplyTaaDials, {
+      dials: payload.taaDials,
     });
     mergeEntries(staged, answer?.dials ?? {});
   }

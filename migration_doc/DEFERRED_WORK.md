@@ -37652,3 +37652,71 @@ from the cloud renderer's own frame preparation (`WebGPUProceduralCloudRenderer.
 `ensureCloudNoiseBaked`), so its pipelines compile and its volumes bake only after clouds are first asked for. Requested when the scene that will draw clouds is created,
 the bake would overlap the globe's own startup. The delay as read today, unjudged: medians of 3,563 and 3,806 ms (243 ms apart; pair differences -78, +190 and +377 ms) over three alternating pairs, all contended. **Closes when:** the bake is requested
 ahead of the first cloud frame and the cold cell's first cloud frame, measured with the repaired guard, is no later than main's.
+## 2026-11-17 — rows filed by the seat with the TAA resolve cells of the landing probe (what the cells measured on the engine as it stands)
+
+Filed by the seat with the TAA cells' patch (`E-TAA-yaw`, `E-TAA-pan`, `E-TAA-control`). The patch is the instrument and changes no engine
+file, so none of the rows below is repaired by it. Each number was read by the lane's owner on the judging run (start frame numbers 603, 609
+and 615, WebGPU, TAA blend weight 0.1 unless said) and read or derived again by the lane's reviewer from the banked frames. The engine files
+named did not change between the lane's base and the main these rows land on. Paths are under `packages/engine/Source/` unless they say
+otherwise.
+
+### NEW-TAA-YAW-LAG — under a pure yaw the TAA-on edges sit about half a pixel behind the TAA-off edges, in both directions — **OPEN** (engine, WebGPU; TAA quality, measured)
+
+With a constant yaw of 0.004 rad a frame, both edges of every bar sit behind the same bar's TAA-off edges, and they do so for the opposite
+yaw as well (which moves the bars the other way at a higher pixel speed: an integer shift of +4 against -3 px a frame), so it is a lag and
+not a screen-fixed offset. Paired phase by phase the lag is 0.458 / 0.444 / 0.447 px on the leading edge and 0.552 / 0.538 / 0.557 px on the
+trailing edge; the screen-fixed part is -0.11 / -0.07 / +0.08 px. With the history off (blend weight 1) it is gone.
+
+- **Where:** the resolve's reprojection, `Shaders/WebGPU/PostProcess/TAA.wgsl:174-350` (`reprojectUV`), and the resolve itself from `:354`.
+- **Closes when:** the cause is named in the resolve and a change makes `E-TAA-yaw` read `better` on the leading and the trailing shift
+  against a base report of this main, with no score `worse`.
+- **Source:** the TAA cells' judging run (lane report round 3; review pass 3 scored all six yaw pages again and found the same values).
+
+### NEW-TAA-STILL-EDGE-FLICKER — with the history off, a still camera's edges follow the sub-pixel jitter frame for frame — **OPEN** (engine, WebGPU; cause untraced)
+
+With the camera still and the history off, the bars' edges sit at +0.999 times (`ignJitter(frameNumber, 0)` - 0.5) px, with a residual of
+about 0.001 px over 100 frames at each start phase (one frame off, the gain falls to 0.65 to 0.71): the frame that reaches the screen
+carries the whole jitter. The sky box's stars move with it too (centroid gain about 0.5 over seven or eight stars). With the history on,
+over two periods of the jitter's ramp, the edges drift together over about 2.0 px.
+
+- **Where (candidates, none shown to be the cause):** `Renderer/WebGPU/WebGPUTAAEffect.ts:629-630` (the resolve's jitter uniform),
+  `Shaders/WebGPU/PostProcess/TAA.wgsl:359-363`, `Renderer/WebGPU/WebGPUSceneRenderer.ts:1950-2001`, `Renderer/UniformState.js:810-813`.
+- **Closes when:** it is shown where the jitter should be removed from the presented frame and is not, and the history-off pages of
+  `E-TAA-control` read a still-window swing (`displacement.still.swing`, 0.96 to 0.97 px today) that is `better` against a base report of
+  this main at every start phase, under a threshold registered before that run.
+- **Source:** the TAA cells' judging run and the reviewer's own measurement in its second pass.
+
+### NEW-TAA-JITTER-RAMP — the TAA jitter, fed consecutive frame numbers, is a ramp with a period of about 18 frames, not the patternless noise its comment describes — **OPEN** (engine, WebGPU; TAA quality)
+
+`ignJitter` (`Renderer/WebGPU/WebGPUTAAEffect.ts:280-295`) is interleaved gradient noise evaluated along one line of its domain: on
+consecutive frame numbers it advances 0.0561 of its range a frame (0.0732 at the inner wrap, every 13.1 frames) and wraps every 17.8
+frames, X and Y at one rate, so the sample point walks a diagonal. The comment at `:781-783` says the sequence has no pattern period. With
+the history off the edges follow the ramp frame for frame (the row above). The same file exports a Halton evaluator (`:236`) for debug
+views only.
+
+- **Closes when:** a sequence is chosen by measurement (the candidates run through `E-TAA-yaw` and `E-TAA-control` against a base report of
+  this main: M2, M3 and the still displacement must not read `worse`, and the still window's swing must fall), and the comment says what the
+  code does. Not to be swapped unmeasured: the present sequence was chosen on purpose (the function's comment gives the decorrelation of X
+  and Y as its reason, `:283-290`); what the lane derived from it is X and Y advancing at one rate.
+- **Source:** the TAA cells' lane (derived from the function's constants and seen in the still pages).
+
+### NEW-GA-P0-173 (evidence added) — the TAA cells' translation reads more net growth than their yaw — **OPEN** (see the row of 2026-10-09)
+
+Evidence for the open row `NEW-GA-P0-173` (G-Buffer Compute Reconstruction), not a new defect: on the calibration run a translation of the
+camera read a net M1 growth of 0.218 / 0.165 / 0.186 px against the yaw's 0.132 / 0.094 / 0.091 px (measured; the pan's verdict reads NOT
+RUN while that row is open, and the pan was not run again on the judging run). The reprojection lines concerned are
+`Shaders/WebGPU/PostProcess/TAA.wgsl:199-249` (199, 222, 232-233, 248-249).
+
+- **Closes when:** with `NEW-GA-P0-173`; `E-TAA-pan`'s verdict is then registered and judged.
+- **Source:** the TAA cells' calibration run (`r2-pan`, `r2-yaw`).
+
+### NEW-KIT-TAA-RASTER — a polyline's rasterised width is not a known answer, so the TAA control measures against quads — **RECORDED** (probe kit; a limit of the rig, not a defect of the cells)
+
+A 2 px polyline rasterises as two or three whole pixels by phase (mass 1.976 to 3.001) and a 10 px one as 9.86 to 9.95, with edge pixels
+below full coverage (131 and 90 of 255 for one pixel), so no polyline width can serve as a control whose answer is known before a run. The
+control of `E-TAA-control` therefore draws flat, opaque, unlit quads (`Tools/visual-regression/lib/landing-quad-dial.mjs`), whose mean
+screen width follows from the rig's geometry: 2.9785 px expected, 2.989 px read.
+
+- **Where:** `Tools/visual-regression/rigs/taa-sky-bars-control.mjs`.
+- **Closes when:** nothing is owed; the row stands so that the next cell that needs a known width uses quads.
+- **Source:** the TAA cells' lane, rounds 2 and 3.

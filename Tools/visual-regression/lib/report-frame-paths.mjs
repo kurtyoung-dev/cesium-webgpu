@@ -1,6 +1,6 @@
 /**
  * Where a landing report's frame paths are written and how a reader finds them again.
- * @purpose Path piece for probe-landing-cells.mjs and its report readers: the writer's relativizeFramePaths (every page record's capture and captureStart path made relative to the report's own directory, POSIX-separated, when the frame sits inside it), the readers' resolveFramePaths (a loaded report's page and arm frame paths resolved against THAT report's directory, an absolute path left as written while it is on disk, and one that is gone replaced by the single same-named file beside the report or one folder down, marked frameSource sibling-fallback with its recordedPath kept: siblingFramePath) and baseFrameMissing (a base frame that is not on disk classified as the not-run reason base-frames-missing, with the path and the original error kept, instead of an ENOENT message); relativizeFramePaths is pure, the readers read the disk.
+ * @purpose Path piece for probe-landing-cells.mjs and its report readers: the writer's relativizeFramePaths (every page record's capture and captureStart path, and the frame paths a frame sequence's capture lists in sequencePaths, made relative to the report's own directory, POSIX-separated, when the frame sits inside it), the readers' resolveFramePaths (a loaded report's page and arm frame paths resolved against THAT report's directory, an absolute path left as written while it is on disk, and one that is gone replaced by the single same-named file beside the report or one folder down, marked frameSource sibling-fallback with its recordedPath kept: siblingFramePath) and baseFrameMissing (a base frame that is not on disk classified as the not-run reason base-frames-missing, with the path and the original error kept, instead of an ENOENT message); relativizeFramePaths is pure, the readers read the disk.
  * @status ACTIVE
  *
  * WHY. A report that names its frames absolutely cannot be read once the
@@ -145,16 +145,32 @@ function mapFrame(frame, convert, fallback) {
     return frame;
   }
   const sibling = fallback ? fallback(frame.path) : null;
+  const converted = sibling ? frame.path : convert(frame.path);
+  let out = frame;
   if (sibling) {
-    return {
+    out = {
       ...frame,
       path: sibling,
       frameSource: SIBLING_FALLBACK,
       recordedPath: frame.path,
     };
+  } else if (converted !== frame.path) {
+    out = { ...frame, path: converted };
   }
-  const converted = convert(frame.path);
-  return converted === frame.path ? frame : { ...frame, path: converted };
+  // A frame sequence's capture lists every frame's path (`sequencePaths`,
+  // lib/frame-sequence-steps.mjs `digest`): each is written and read the same
+  // way, so a banked report still finds the frames it lists.
+  if (Array.isArray(frame.sequencePaths)) {
+    const sequencePaths = frame.sequencePaths.map((file) =>
+      typeof file === "string"
+        ? ((fallback ? fallback(file) : null) ?? convert(file))
+        : file,
+    );
+    if (sequencePaths.some((file, i) => file !== frame.sequencePaths[i])) {
+      out = { ...out, sequencePaths };
+    }
+  }
+  return out;
 }
 
 function mapPages(pages, convert, fallback) {

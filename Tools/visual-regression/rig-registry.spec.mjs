@@ -45,7 +45,8 @@ const REGISTRY_CENSUS = {
   // One more: the SSR water probe's G-buffer normal overlay rig, tagged ssr.
   // Two more: the river-mask-on twins of the coast and orbit-disc rigs, tagged water.
   // One more: the frame-sequence cells' seabed rig (rigs/water-proof-seq-column-seabed.mjs), tagged water.
-  total: 308,
+  // Two more: the TAA cells' sky-and-bars rig (rigs/taa-sky-bars.mjs) and the same scene for the TAA negative control (rigs/taa-sky-bars-control.mjs), tagged taa.
+  total: 310,
   byTag: {
     "wave-end": 10,
     // The seeded set DX-101 names had 15 cloud rigs. The cloud count reached 17
@@ -155,6 +156,8 @@ const REGISTRY_CENSUS = {
     // The frame-sequence cells' seabed rig adds one
     // (rigs/water-proof-seq-column-seabed.mjs).
     water: 46,
+    // The TAA cells' rig, six green bars over the sky box, and the control's own copy of it (lib/landing-taa-cells.mjs).
+    taa: 2,
   },
 };
 

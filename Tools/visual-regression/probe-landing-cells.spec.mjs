@@ -161,8 +161,13 @@ test("P1: planLandingCells plans the full table to one page per renderer a rig d
   // E-SEQ-F2-back four and E-SEQ-OVERLAY fourteen (both wireframe overlays
   // and a land control per overlay and log mode); the cloud lifecycle cells
   // add eight: E-CLOUD-teardown and E-CLOUD-cold one WebGPU page each,
-  // E-ON-spatial three variant pages on each of its rig's two renderers.
-  assert.equal(plan.length, 277);
+  // E-ON-spatial three variant pages on each of its rig's two renderers; the
+  // three TAA cells (lib/landing-taa-cells.mjs) add 54 pages, 27 on each
+  // renderer: E-TAA-yaw ten (a forward and an opposite yaw, each two TAA-off
+  // pages and the resolve at three start phases), E-TAA-pan five,
+  // E-TAA-control twelve (two TAA-off pages, the flat quads and three blend
+  // weights at three phases).
+  assert.equal(plan.length, 331);
 });
 
 test("P1: E-M-water is a capture cell on both renderers and is not in the default cells", () => {

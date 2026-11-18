@@ -3,7 +3,7 @@
  * changes at named moments (a frame number, or "the pipelines have resolved"),
  * and records and captures every frame until the pipelines have resolved after
  * the last change and a set number of frames more have passed, or a maximum.
- * @purpose Step piece for probe-landing-cells.mjs's `frame-sequence` kind: `frameSequenceViolations` (the `frameSequence` step dial's validator, refused in Node before a browser through the stage extension), `pageRenderSequenceFrame` (one widget frame at the frozen clock with the render pipeline cache's pending count read before and after it, and the page time), and `runFrameSequence` (the Node-side driver: applies each change through lib/frame-sequence-dials.mjs between two frames, captures every frame through the probe's own capture, and returns a record whose every frame carries its number, the page time, the changes applied so far and the pending pipeline counts).
+ * @purpose Step piece for probe-landing-cells.mjs's `frame-sequence` kind: `frameSequenceViolations` (the `frameSequence` step dial's validator, refused in Node before a browser through the stage extension), `pageRenderSequenceFrame` (one widget frame at the frozen clock with the render pipeline cache's pending count read before and after it, and the page time), and `runFrameSequence` (the Node-side driver: applies each change through lib/frame-sequence-dials.mjs between two frames, captures every frame through the probe's own capture, and returns a record whose every frame carries its number, the page time, the changes applied so far and the pending pipeline counts); optionally a camera step placed before every frame (lib/camera-motion-steps.mjs), the scene frame number of the first frame pinned (lib/frame-number-pin.mjs), capture from a frame index, and the captured frames' sha256 list on the page's capture (`digest`).
  * @status ACTIVE
  *
  * THE DIAL. `frameSequence` on a rig or a variant:
@@ -21,12 +21,25 @@
  *      renders,
  *    settleReads?: integer >= 1 (default 1): consecutive frames reading 0
  *      pending after them that count as "resolved",
- *    captureFrom?: "start" | "first-change" | "last" (default "start"; "last"
- *      captures only the frame the sequence stops on: a reference page),
+ *    captureFrom?: "start" | "first-change" | "last" | {frame: integer >= 0}
+ *      (default "start"; "last" captures only the frame the sequence stops on:
+ *      a reference page; {frame: k} captures every frame from k on),
  *    stability?: boolean (with "last" only: frames for
  *      lib/water-settle.mjs `WATER_STABILITY.gapMs` of page time after that
  *      capture, then a second capture, `record.stability`, the direct check of
- *      a pinned-epoch reference)}.
+ *      a pinned-epoch reference),
+ *    cameraMotion?: a camera step applied every frame (lib/camera-motion-steps.mjs:
+ *      a constant yaw or translation from `fromFrame` for `frames` frames); the
+ *      pose of each frame is placed before it renders, the frames before the
+ *      motion at the origin, and the sequence does not stop before the motion's
+ *      last frame,
+ *    startFrameNumber?: integer (lib/frame-number-pin.mjs: before the first
+ *      frame the page renders frames until the first frame of the sequence
+ *      draws under this scene frame number; `record.frameNumber`),
+ *    digest?: boolean (the page's capture, the last captured frame, carries
+ *      `sequence` and `sequencePaths`: the sha256 and the path of every
+ *      captured frame in order, so a base-versus-tip comparison reads the whole
+ *      sequence)}.
  *
  * "RESOLVED" IS "SETTLED". The water path's settle rule (lib/water-settle.mjs,
  * the one place it lives): the render pipeline cache's pending count read
@@ -65,6 +78,18 @@
  */
 
 import {
+  CAMERA_MOTION_FIELD,
+  cameraMotionViolations,
+  placeCameraMotionPose,
+} from "./camera-motion-steps.mjs";
+import {
+  FRAME_NUMBER_PIN_MAX_FRAMES,
+  START_FRAME_NUMBER_FIELD,
+  pageReadFrameNumber,
+  pageRenderFramesToFrameNumber,
+  startFrameNumberViolations,
+} from "./frame-number-pin.mjs";
+import {
   FRAME_SEQUENCE_CHANGE_DIALS,
   frameSequenceDialViolations,
   pageApplySequenceDials,
@@ -100,6 +125,9 @@ const SPEC_KEYS = Object.freeze([
   "settleReads",
   "captureFrom",
   "stability",
+  CAMERA_MOTION_FIELD,
+  START_FRAME_NUMBER_FIELD,
+  "digest",
 ]);
 const CHANGE_KEYS = Object.freeze(["label", "at", "afterFrames", "dials"]);
 
@@ -149,11 +177,37 @@ export function frameSequenceViolations(spec) {
   ) {
     out.push("settleReads must be an integer >= 1");
   }
-  if (
+  const maxFramesOf = s.maxFrames ?? FRAME_SEQUENCE_DEFAULTS.maxFrames;
+  if (isPlainObject(s.captureFrom)) {
+    if (
+      Object.keys(s.captureFrom).length !== 1 ||
+      !isCount(s.captureFrom.frame) ||
+      s.captureFrom.frame >= maxFramesOf
+    ) {
+      out.push(
+        `captureFrom {frame} takes only "frame", an integer below maxFrames ${maxFramesOf}`,
+      );
+    }
+  } else if (
     s.captureFrom !== undefined &&
     !["start", "first-change", "last"].includes(s.captureFrom)
   ) {
-    out.push('captureFrom must be "start", "first-change" or "last"');
+    out.push(
+      'captureFrom must be "start", "first-change", "last" or {frame: integer >= 0}',
+    );
+  }
+  if (s[CAMERA_MOTION_FIELD] !== undefined) {
+    out.push(
+      ...cameraMotionViolations(s[CAMERA_MOTION_FIELD], {
+        maxFrames: maxFramesOf,
+      }),
+    );
+  }
+  if (s[START_FRAME_NUMBER_FIELD] !== undefined) {
+    out.push(...startFrameNumberViolations(s[START_FRAME_NUMBER_FIELD]));
+  }
+  if (s.digest !== undefined && typeof s.digest !== "boolean") {
+    out.push("digest must be a boolean");
   }
   if (s.stability !== undefined) {
     if (typeof s.stability !== "boolean") {
@@ -242,6 +296,38 @@ export function frameSequenceViolations(spec) {
 }
 
 /**
+ * PURE. The frame-by-frame identity of two `digest` lists (the `sequence` of a
+ * base page's capture and of a tip page's), or null when either has none. A
+ * frame is identical when both lists hold the same sha256 at its index.
+ *
+ * @param {unknown} base
+ * @param {unknown} tip
+ * @returns {{identical: boolean, baseFrames: number, tipFrames: number,
+ *   differentFrames: number, firstDifferent: number|null}|null}
+ */
+export function frameSequenceDigestIdentity(base, tip) {
+  if (!Array.isArray(base) || !Array.isArray(tip)) {
+    return null;
+  }
+  const frames = Math.max(base.length, tip.length);
+  let differentFrames = 0;
+  let firstDifferent = null;
+  for (let i = 0; i < frames; i++) {
+    if (!(typeof base[i] === "string" && base[i] === tip[i])) {
+      differentFrames++;
+      firstDifferent ??= i;
+    }
+  }
+  return {
+    identical: base.length === tip.length && differentFrames === 0,
+    baseFrames: base.length,
+    tipFrames: tip.length,
+    differentFrames,
+    firstDifferent,
+  };
+}
+
+/**
  * The dial with its defaults filled in. Pure; call after the validator.
  *
  * @param {object} spec
@@ -273,11 +359,19 @@ export { pageRenderSettleFrame as pageRenderSequenceFrame } from "./water-settle
  * @param {object} input.rig The staged rig (variant laid over).
  * @param {(name: string) => Promise<object>} input.capture The probe's capture.
  * @param {string} input.base The capture name stem of the page.
+ * @param {string} [input.moduleUrl] Where the page imports Cesium from for a
+ *   `cameraMotion` placement (lib/camera-motion-steps.mjs's default when absent).
  * @returns {Promise<object>} The `frameSequence` record.
  * @throws {TypeError} For a dial the validator refuses (the stage extension
  *   refuses it first on the probe's path).
  */
-export async function runFrameSequence({ page, rig, capture, base }) {
+export async function runFrameSequence({
+  page,
+  rig,
+  capture,
+  base,
+  moduleUrl,
+}) {
   const raw = rig?.dials?.[FRAME_SEQUENCE_DIAL];
   const violations = frameSequenceViolations(raw);
   if (violations.length > 0) {
@@ -303,6 +397,38 @@ export async function runFrameSequence({ page, rig, capture, base }) {
   let zeroRun = 0; // consecutive frames reading 0 pending since the latest change
   let resolvedAt = null; // the frame the latest settle was reached at
   let capturing = spec.captureFrom === "start";
+  // {frame: k}: every frame from k on is captured, whatever the changes do.
+  const captureFromFrame = isPlainObject(spec.captureFrom)
+    ? spec.captureFrom.frame
+    : null;
+  // The camera step of every frame (lib/camera-motion-steps.mjs); the
+  // sequence does not stop before its last frame.
+  const motion = spec[CAMERA_MOTION_FIELD] ?? null;
+  const motionDone = (index) =>
+    motion === null || index >= motion.fromFrame + motion.frames - 1;
+  if (motion !== null) {
+    record.cameraMotion = { spec: motion, failure: null };
+    // The origin through the same placement as every later frame.
+    const placed = await placeCameraMotionPose({
+      page,
+      spec: motion,
+      rig,
+      index: -1,
+      moduleUrl,
+    });
+    if (!placed.ok) {
+      record.cameraMotion.failure = { frame: -1, reason: placed.reason };
+    }
+  }
+  // The scene frame number the first frame draws under (lib/frame-number-pin.mjs).
+  if (spec[START_FRAME_NUMBER_FIELD] !== undefined) {
+    record.frameNumber = await page.evaluate(pageRenderFramesToFrameNumber, {
+      target: spec[START_FRAME_NUMBER_FIELD],
+      maxFrames: FRAME_NUMBER_PIN_MAX_FRAMES,
+    });
+    record.frameNumber.start =
+      record.frameNumber.after === null ? null : record.frameNumber.after + 1;
+  }
   const resolvedSinceLatest = () => resolvedAt !== null;
   const dueNow = (index) => {
     const change = spec.changes[next];
@@ -339,7 +465,33 @@ export async function runFrameSequence({ page, rig, capture, base }) {
       zeroRun = 0;
       resolvedAt = null;
       tracker.restart();
-      capturing = spec.captureFrom !== "last";
+      if (captureFromFrame === null) {
+        capturing = spec.captureFrom !== "last";
+      }
+    }
+    // The camera step of this frame, placed before it renders; a placement
+    // the page refuses ends the sequence.
+    let motionStep;
+    if (motion !== null) {
+      const placed =
+        record.cameraMotion.failure === null
+          ? await placeCameraMotionPose({
+              page,
+              spec: motion,
+              rig,
+              index,
+              moduleUrl,
+            })
+          : null;
+      if (placed === null || !placed.ok) {
+        record.cameraMotion.failure ??= {
+          frame: index,
+          reason: placed?.reason ?? "the page returned no answer",
+        };
+        record.stop = { reason: "camera-motion-refused", frames: index };
+        break;
+      }
+      motionStep = placed.step;
     }
     const frame = await page.evaluate(pageRenderSettleFrame, {
       readerSource,
@@ -359,7 +511,11 @@ export async function runFrameSequence({ page, rig, capture, base }) {
       settled: settled && zeroRun >= spec.settleReads,
       capture: null,
       ...(frame.error === undefined ? {} : { renderError: frame.error }),
+      ...(motionStep === undefined ? {} : { motionStep }),
     };
+    if (captureFromFrame !== null) {
+      capturing = index >= captureFromFrame;
+    }
     if (capturing) {
       entry.capture = await capture(
         `${base}-f${String(index).padStart(4, "0")}`,
@@ -370,7 +526,7 @@ export async function runFrameSequence({ page, rig, capture, base }) {
       if (record.resolvedAtFrame === null) {
         record.resolvedAtFrame = resolvedAt;
       }
-      if (index >= resolvedAt + spec.afterResolvedFrames) {
+      if (index >= resolvedAt + spec.afterResolvedFrames && motionDone(index)) {
         record.stop = { reason: "resolved", frames: index + 1 };
         break;
       }
@@ -378,6 +534,12 @@ export async function runFrameSequence({ page, rig, capture, base }) {
   }
   if (record.stop === null) {
     record.stop = { reason: "max-frames", frames: record.frames.length };
+  }
+  // The scene frame number after the last frame: a pinned sequence of N frames
+  // from `start` reads `start + N - 1` here.
+  if (record.frameNumber !== undefined) {
+    const after = await page.evaluate(pageReadFrameNumber);
+    record.frameNumber.end = after?.available ? after.frameNumber : null;
   }
   // "last": only the frame the sequence stopped on is captured (a reference page).
   const lastFrame = record.frames.at(-1);
@@ -418,6 +580,21 @@ export async function runFrameSequence({ page, rig, capture, base }) {
   }
   if (next < spec.changes.length) {
     record.stop.reason = "unapplied-change";
+  }
+  // `digest`: the page's capture (the last captured frame) carries every
+  // captured frame's sha256 and path in order, for a base-versus-tip comparison.
+  if (spec.digest === true) {
+    const shots = record.frames
+      .filter((f) => f.capture !== null && f.capture !== undefined)
+      .map((f) => f.capture);
+    if (
+      shots.length > 0 &&
+      shots.at(-1) !== null &&
+      typeof shots.at(-1) === "object"
+    ) {
+      shots.at(-1).sequence = shots.map((shot) => shot?.sha256 ?? null);
+      shots.at(-1).sequencePaths = shots.map((shot) => shot?.path ?? null);
+    }
   }
   return record;
 }

@@ -38,6 +38,7 @@ import { ProbeRefusal } from "./probe-refusal.mjs";
 import { WATER_PROOF_CELLS } from "./landing-water-proof-cells.mjs";
 import { WATER_SEQUENCE_CELLS } from "./landing-water-sequence-cells.mjs";
 import { CLOUD_LIFECYCLE_CELLS } from "./landing-cloud-lifecycle-cells.mjs";
+import { TAA_CELLS } from "./landing-taa-cells.mjs";
 import { FFT_OCEAN_RESIDENCY_ALLOCATION } from "./metrics/gpu-memory-residency.mjs";
 
 /**
@@ -771,6 +772,7 @@ export const LANDING_CELLS = Object.freeze({
   ...WATER_PROOF_CELLS,
   ...WATER_SEQUENCE_CELLS,
   ...CLOUD_LIFECYCLE_CELLS,
+  ...TAA_CELLS,
 });
 
 /** The default `--cells`: the standard set's capture cells. */

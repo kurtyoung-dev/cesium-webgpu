@@ -75,7 +75,10 @@ const FOG_DIAL_KEYS = [
  * for a rig that declares a fog dial, plus `reconstruction` exactly for a rig
  * that declares `reconstruction: true`, plus the two stage-extension keys
  * (lib/landing-stage-extensions.mjs) exactly for a rig with water/scene dials
- * or a synthetic terrain; any other rig keeps exactly the keys it always had.
+ * or a synthetic terrain, plus `polylines` exactly for a rig with a polylines
+ * dial, `flatQuads` exactly for a rig with a flat-quad dial and `taaDials`
+ * exactly for a rig with a TAA dial (the same extensions);
+ * any other rig keeps exactly the keys it always had.
  */
 const landingPayloadKeysFor = (rig) => {
   const split = splitExtensionDials(rig);
@@ -88,6 +91,9 @@ const landingPayloadKeysFor = (rig) => {
       : []),
     ...(rig.reconstruction === true ? ["reconstruction"] : []),
     ...(extended ? ["waterScene", "syntheticTerrain"] : []),
+    ...(split.polylines !== null ? ["polylines"] : []),
+    ...(split.flatQuads !== null ? ["flatQuads"] : []),
+    ...(Object.keys(split.taa).length > 0 ? ["taaDials"] : []),
   ];
 };
 

@@ -102,6 +102,14 @@ test("S1: every rig dial lands in exactly one of scene, globe, water, volumetric
         isSyntheticTerrainSpec(rig.dials.terrain) &&
         payload.syntheticTerrain !== null &&
         payload.syntheticTerrain !== undefined;
+      // The same extensions' TAA dials (payload.taaDials, lib/taa-dials.mjs),
+      // polylines (payload.polylines, lib/landing-polyline-dial.mjs) and flat
+      // quads (payload.flatQuads, lib/landing-quad-dial.mjs).
+      const inTaa = dialKey in (payload.taaDials ?? {});
+      const inPolylines =
+        dialKey === "polylines" && Array.isArray(payload.polylines);
+      const inQuads =
+        dialKey === "flatQuads" && Array.isArray(payload.flatQuads);
       const categoryCount =
         Number(inScene) +
         Number(inGlobe) +
@@ -111,7 +119,10 @@ test("S1: every rig dial lands in exactly one of scene, globe, water, volumetric
         Number(inCloudsEnabled) +
         Number(inFog) +
         Number(inWaterScene) +
-        Number(inSyntheticTerrain);
+        Number(inSyntheticTerrain) +
+        Number(inTaa) +
+        Number(inPolylines) +
+        Number(inQuads);
       assert.equal(
         categoryCount,
         1,
