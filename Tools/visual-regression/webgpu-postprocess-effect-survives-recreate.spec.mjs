@@ -97,6 +97,21 @@ const BRIDGE_PATH = resolve(
   "WebGPUPostProcessStageCollection.ts",
 );
 const PIPELINE_PATH = resolve(engineWebGPU, "WebGPUPostProcessPipeline.ts");
+// The modules `WebGPUPostProcessPipeline.ts` and
+// `WebGPUPostProcessStageCollection.ts` were split into. They are kept real and
+// preseeded with the two files, so the moved code runs here and no stub's
+// bindings depend on esbuild's resolve order.
+const SPLIT_MODULES = [
+  "WebGPUPostProcessTonemapMode",
+  "WebGPUPostProcessTonemapStage",
+  "WebGPUPostProcessSinglePassStages",
+  "WebGPUPostProcessEffectRegistration",
+  "WebGPUPostProcessFrameChain",
+  "WebGPUPostProcessLifecycle",
+  "WebGPUPostProcessCache",
+  "WebGPUPostProcessUserStages",
+  "WebGPUPostProcessFrameData",
+];
 
 // Read only by the INSTRUMENT GUARDS at the end of this file.
 const PROBE_PATH = resolve(directory, "probe-postprocess-resize-survival.mjs");
@@ -320,7 +335,7 @@ async function makeHarness({
   }
   if (mutatePipeline) {
     overrides.push({
-      basename: "WebGPUPostProcessPipeline.ts",
+      basename: "WebGPUPostProcessLifecycle.ts",
       mutate: mutatePipeline,
       label,
     });
@@ -339,8 +354,13 @@ async function makeHarness({
       "WebGPUPostProcessStageCollection",
       "WebGPUPostProcessPipeline",
       "WebGPUPostProcessConfigSync",
+      ...SPLIT_MODULES,
     ],
-    preseed: [BRIDGE_PATH, PIPELINE_PATH],
+    preseed: [
+      BRIDGE_PATH,
+      PIPELINE_PATH,
+      ...SPLIT_MODULES.map((name) => resolve(engineWebGPU, `${name}.ts`)),
+    ],
     overrides,
   });
 
@@ -644,8 +664,8 @@ test("an enabled WebGPU post-process effect survives a recreate", async (t) => {
             source,
             (text) =>
               text.replace(
-                "    this.initialize(this._device, width, height, this._canvasFormat, this._hdr);",
-                "    if (false) { this.initialize(this._device, width, height, this._canvasFormat, this._hdr); }",
+                "  host.initialize(host._device, width, height, host._canvasFormat, host._hdr);",
+                "  if (false) { host.initialize(host._device, width, height, host._canvasFormat, host._hdr); }",
               ),
             "pipeline recreate inertness",
           ),

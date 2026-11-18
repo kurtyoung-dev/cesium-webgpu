@@ -63,6 +63,17 @@ const COLLECTION = read(
 const PIPELINE = read(
   "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessPipeline.ts",
 );
+// The frame-state pushes, the frame chain and the recreate and teardown
+// protocol live in the modules the collection and the pipeline call.
+const FRAME_DATA = read(
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameData.ts",
+);
+const FRAME_CHAIN = read(
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameChain.ts",
+);
+const LIFECYCLE = read(
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessLifecycle.ts",
+);
 const FRAMEBUFFERS = read(
   "packages/engine/Source/Scene/FramebufferOrchestrator.js",
 );
@@ -88,9 +99,9 @@ test("the WebGPU push reads the PUBLISHED bright-pass pair, and never a literal"
   // consumers must read those two fields by name.
   assert.match(SUN_HALO_APPEARANCE, /result\.brightPassThreshold = /);
   assert.match(SUN_POST_PROCESS, /halo\.brightPassThreshold/);
-  assert.match(COLLECTION, /brightPassThreshold:\s*$/m);
-  assert.match(COLLECTION, /halo\.brightPassThreshold/);
-  assert.match(COLLECTION, /halo\.brightPassOffset/);
+  assert.match(FRAME_DATA, /brightPassThreshold:\s*$/m);
+  assert.match(FRAME_DATA, /halo\.brightPassThreshold/);
+  assert.match(FRAME_DATA, /halo\.brightPassOffset/);
 
   // MUTANT SHAPE — a dialled pair in the WebGPU effect. The only numeric
   // literals allowed in the effect's tuning are the two legacy constants, and
@@ -226,7 +237,7 @@ test("the WebGPU effect states no shape literal of its own", () => {
   assert.match(BLOOM_EFFECT, /SUN_BLOOM_BLUR_DELTA/);
   assert.match(BLOOM_EFFECT, /SUN_BLOOM_BLUR_SIGMA/);
   assert.match(BLOOM_EFFECT, /solarBloomBlurBufferSize/);
-  assert.match(COLLECTION, /solarBloomCompositeRadiusPx/);
+  assert.match(FRAME_DATA, /solarBloomCompositeRadiusPx/);
   // The two numbers a copy-paste mirror would inevitably carry.
   assert.doesNotMatch(BLOOM_EFFECT, /0\.125/);
   assert.doesNotMatch(BLOOM_EFFECT, /\b30\.0\b/);
@@ -265,14 +276,14 @@ test("the glow is NOT gated on the screen-halo toggle", () => {
     SUN_HALO_APPEARANCE,
     /result\.visible = screenHalo && geometryOk;/,
   );
-  assert.match(COLLECTION, /halo\.geometryValid !== true/);
+  assert.match(FRAME_DATA, /halo\.geometryValid !== true/);
   // And the halo's own push still reads `visible` — the two gates are distinct.
-  assert.match(COLLECTION, /halo\.visible !== true/);
+  assert.match(FRAME_DATA, /halo\.visible !== true/);
 });
 
 test("the glow runs BEFORE the halo, so the halo is never bright-passed", () => {
-  const bloomAt = PIPELINE.indexOf("this._sunBloomEffect.execute(");
-  const haloAt = PIPELINE.indexOf("this._sunHaloEffect.execute(");
+  const bloomAt = FRAME_CHAIN.indexOf("host._sunBloomEffect.execute(");
+  const haloAt = FRAME_CHAIN.indexOf("host._sunHaloEffect.execute(");
   assert.ok(bloomAt > 0, "the glow is never executed");
   assert.ok(haloAt > 0, "the halo is never executed");
   assert.ok(
@@ -417,7 +428,7 @@ test("both new WGSL shaders compile", async () => {
 test("the disabled glow returns its input view and encodes no pass", () => {
   // Two independent off switches, both checked before any encoding: the
   // pipeline's `enabled` gate and the effect's own `inert` gate.
-  assert.match(PIPELINE, /if \(this\._sunBloomEffect\?\.enabled\) \{/);
+  assert.match(FRAME_CHAIN, /if \(host\._sunBloomEffect\?\.enabled\) \{/);
   assert.match(
     BLOOM_EFFECT,
     /if \(!this\._device \|\| !this\._brightPipeline \|\| this\.inert\) \{\n\s*return sourceView;/,
@@ -441,14 +452,14 @@ test("the glow is torn down and resized on every path the halo is", () => {
   // A texture sized against the intermediate format must be dropped on a
   // resize / dynamic-range flip, and re-added by the live-slot gate.
   assert.equal(
-    (PIPELINE.match(/this\._sunBloomEffect\?\.destroy\(\);/g) ?? []).length,
-    (PIPELINE.match(/this\._sunHaloEffect\?\.destroy\(\);/g) ?? []).length,
+    (LIFECYCLE.match(/host\._sunBloomEffect\?\.destroy\(\);/g) ?? []).length,
+    (LIFECYCLE.match(/host\._sunHaloEffect\?\.destroy\(\);/g) ?? []).length,
   );
   assert.equal(
-    (PIPELINE.match(/this\._sunBloomEffect = null;/g) ?? []).length,
-    (PIPELINE.match(/this\._sunHaloEffect = null;/g) ?? []).length,
+    (LIFECYCLE.match(/host\._sunBloomEffect = null;/g) ?? []).length,
+    (LIFECYCLE.match(/host\._sunHaloEffect = null;/g) ?? []).length,
   );
-  assert.match(PIPELINE, /this\._sunBloomEffect\?\.resize\(width, height\);/);
+  assert.match(LIFECYCLE, /host\._sunBloomEffect\?\.resize\(width, height\);/);
   assert.match(
     COLLECTION,
     /cache\.sunBloomEnabled && !pipeline\.sunBloomEffect/,

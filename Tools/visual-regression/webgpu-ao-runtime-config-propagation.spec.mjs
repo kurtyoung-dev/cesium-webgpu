@@ -229,7 +229,16 @@ async function makeHarness({
   const bridge = await bundle({
     path: BRIDGE_PATH,
     source: await readSource(BRIDGE_PATH),
-    real: ["WebGPUPostProcessConfigSync", "WebGPUAmbientOcclusionEffect"],
+    // The bridge's own split modules stay real, as they were when they were
+    // part of the entry file.
+    real: [
+      "WebGPUPostProcessConfigSync",
+      "WebGPUAmbientOcclusionEffect",
+      "WebGPUPostProcessCache",
+      "WebGPUPostProcessUserStages",
+      "WebGPUPostProcessFrameData",
+      "WebGPUPostProcessTonemapMode",
+    ],
     mutate: mutateBridge,
     label,
     overrides: mutateConfigSync

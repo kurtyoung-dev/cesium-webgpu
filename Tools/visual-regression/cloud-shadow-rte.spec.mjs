@@ -72,7 +72,7 @@ const aerialShaderSource = read(
   "packages/engine/Source/Shaders/WebGPU/PostProcess/AerialPerspective.wgsl",
 );
 const postProcessSource = read(
-  "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessStageCollection.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameData.ts",
 );
 const fogShaderSource = read(
   "packages/engine/Source/Shaders/WebGPU/Compute/VolumetricFog.wgsl",

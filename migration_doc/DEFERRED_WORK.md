@@ -37720,3 +37720,190 @@ screen width follows from the rig's geometry: 2.9785 px expected, 2.989 px read.
 - **Where:** `Tools/visual-regression/rigs/taa-sky-bars-control.mjs`.
 - **Closes when:** nothing is owed; the row stands so that the next cell that needs a known width uses quads.
 - **Source:** the TAA cells' lane, rounds 2 and 3.
+
+## 2026-11-17 — rows filed by the seat with the post-process split (the defects the split carried, its review's rows, and the limit of its browser leg)
+
+Filed by the seat with the post-process split's patch. The split decomposes `WebGPUPostProcessPipeline.ts` and `WebGPUPostProcessStageCollection.ts`
+into nine modules. It moves code and changes no behaviour, so none of the rows below is repaired by it. Each is pinned to the tree of main
+`9cbbf30d45` plus the patch, and review pass 3 of the split confirmed each one at the lines named. Where a row says "by reading", nothing was
+measured. Paths are under `packages/engine/Source/Renderer/WebGPU/` unless they say otherwise.
+
+### NEW-WEBGPU-PP-DESTROY-LEAKS — destroying the post-process pipeline leaves the colour-grading stage and the user WGSL stages alive — **OPEN** (engine; GPU memory held after destroy)
+
+After `WebGPUPostProcessPipeline.destroy()` the colour-grading stage still holds its uniform buffer and its slot is not cleared, and every user WGSL
+stage still holds its intermediate textures and uniform buffer. The Tonemap, FXAA and custom stages are released, and so are the library stages.
+**Where:** `WebGPUPostProcessLifecycle.ts:311-360` (`destroyPipeline`):
+
+- the Tonemap and FXAA buffers are destroyed at :315-316 and their slots nulled at :351-352, with no line for `_colorGradingStage`;
+- library stages are cleared at :337 (`host.clearLibraryStages()`), and nothing calls `clearUserWGSLStages`.
+
+**Closes when:** destroy releases the colour-grading buffer and slot and the user stages, and a Node spec on a recording device shows every
+buffer and texture the pipeline created destroyed. **Source:** the split's defect row D1, by reading.
+
+### NEW-WEBGPU-PP-F16-ERROR-SCOPE-EMPTY — a device that rejects an f16 post-process shader gives no error, because the error scope that should catch it wraps nothing — **OPEN** (engine; f16 opt-in only)
+
+When `useShaderF16` is on and the device rejects a Tonemap, ColorGrading or FXAA f16 module, nothing is reported. The validation scope opens
+after the module has been compiled and is popped at once, so the "f16 variant rejected" error can never fire.
+
+- **Where:** `WebGPUPostProcessSinglePassStages.ts:465-488` (`compileSinglePassStage`): `createShaderModule` at :465, `pushErrorScope` at :471, `popErrorScope` at :472, the unreachable `console.error` at :481. The same compile bypasses the shader module cache.
+- **Knock-on:** `Tools/visual-regression/probe-postprocess-f16.mjs:353` counts that message, so the probe's "no rejection" check is vacuous.
+- **Closes when:** the scope wraps the compile (or `getCompilationInfo` is read), and a device that rejects the module shows the error.
+- **Source:** the split's defect row D2, by reading.
+
+### NEW-WEBGPU-PP-STALE-ORDER-DOCS — four doc comments describe an order of post-process passes that the code does not run — **OPEN** (comments; the comment-only round)
+
+- **The wrong text:**
+  - The docs of `addUserWGSLStage` and `addLibraryStage` say user and library stages run before TAA and tonemap; the frame chain runs them after tonemap.
+  - The doc of `execute` lists an order with no TAA and no user or library stage.
+  - The identity blit's doc calls it "the tonemap pipeline".
+- **Where:**
+  - `WebGPUPostProcessEffectRegistration.ts:307-311` and `:374-376` (the two add docs);
+  - `WebGPUPostProcessFrameChain.ts:331-348` (where the user and library stages actually run);
+  - `WebGPUPostProcessPipeline.ts:714` (the `execute` doc);
+  - `WebGPUPostProcessSinglePassStages.ts:386` (the blit doc).
+- **Closes when:** a comment-only change states the order the code runs.
+- **Source:** the split's defect row D3; the split moved these comments verbatim, by ruling.
+
+### NEW-WEBGPU-PP-WORK-IDS-IN-COMMENTS — eleven engine comments carry work-history ids that the strict marker grammar does not catch — **OPEN** (comments and the C16 grammar; the comment-only round)
+
+The fork's comment standard says comments describe the code, not the work that produced it. Eleven comments in the split's files carry such ids
+and still pass `lint-comment-markers --strict`, so the grammar misses them:
+
+- "Phase 4": `WebGPUPostProcessPipeline.ts:205, 464`.
+- "Phase 5 WGF-3": `WebGPUPostProcessTonemapStage.ts:109`; `WebGPUPostProcessSinglePassStages.ts:444`.
+- "AR-009" and "LIGHT-6": `WebGPUPostProcessLifecycle.ts:147, 245`; `WebGPUPostProcessStageCollection.ts:429`.
+- "Track V-A2": `WebGPUPostProcessFrameData.ts:30, 52`.
+- "417a": `WebGPUPostProcessFrameData.ts:601, 670`.
+
+**Closes when:** the comments are rewritten to describe the code, and the grammar learns the phase, track and short-batch forms.
+**Source:** the split's defect row D4; measured as passing the strict guard in the split's gates.
+
+### NEW-WEBGPU-PP-TONEMAP-SYNC-FALLBACK-TRUE — a post-process collection without a tonemapping stage reads tone mapping as on in its WebGPU cache, against the cache's own default and comment — **OPEN** (engine; latent: the configure pass overwrites it every frame)
+
+The first sync of a collection that has no `_tonemapping` stage writes `tonemappingEnabled = true`. The default cache says `false`, and its
+comment says that an untouched collection keeps that default. Between the sync and the configure pass, `hasActiveWebGPUPostProcessStages` reads
+tone mapping as active.
+
+- **Where:** `WebGPUPostProcessStageCollection.ts:160` (`?? true`); `WebGPUPostProcessCache.ts:155`, with its comment at :138-154.
+- **Pinned as today's** by `Tools/visual-regression/webgpu-postprocess-cache-defaults.spec.mjs`, the case named "D5 pinned".
+- **Closes when:** the fallback and the comment agree, and that case is re-pinned to the chosen value.
+- **Source:** the split's defect row D5, measured by that spec.
+
+### NEW-WEBGPU-PP-ACTIVE-STAGES-OMITS-SUN-TAA — the collection's "any stage active" check ignores the sun halo, the sun glow, TAA and motion blur, which the pipeline's own check counts — **OPEN** (engine; a lead, no consumer harm measured)
+
+`hasActiveWebGPUPostProcessStages` can return false for a scene whose only post-process work is the sun halo, the sun glow, TAA or motion blur,
+while the pipeline's `hasActiveStages` returns true for the same scene.
+
+- **Where:** `WebGPUPostProcessStageCollection.ts:740-759` against `WebGPUPostProcessPipeline.ts:300-323` (the halo at :313, the glow at :314, TAA at :304, motion blur at :305).
+- **Closes when:** the two checks agree, or the collection's check is shown to have no caller that the difference misleads.
+- **Source:** the split's defect row D6, by reading.
+
+### NEW-WEBGPU-PP-GODRAY-SCRATCH-WRITE — the god-ray sun projection writes a scratch array every frame that nothing reads — **OPEN** (engine; dead write)
+
+The god-ray sun projection writes one value of a module-level `Float64Array(4)` every frame. Nothing reads the array; the write exists only to
+keep the bundler from tree-shaking an allocation that "future versions may use".
+
+- **Where:** `WebGPUPostProcessFrameData.ts:337` (the array) and `:488-490` (the write).
+- **Closes when:** the array and the write are removed, or something reads them.
+- **Source:** the split's defect row D7, by reading.
+
+### NEW-SUN-BLOOM-MIRROR-RESIZE-ASSERTION-RED — the sun-glow mirror spec is red on one assertion of a call the engine removed on purpose — **OPEN** (Tools; a spec red at HEAD, in no npm key)
+
+`Tools/visual-regression/webgpu-sun-bloom-mirror.spec.mjs` reads 18 of 19, both at the split's base and on the split. Its test 16 ("the glow is
+torn down and resized on every path the halo is") requires a `_sunBloomEffect?.resize(width, height)` call in the resize path.
+
+- **Where:** the assertion at `webgpu-sun-bloom-mirror.spec.mjs:462` (test 16 is :451-467). `WebGPUPostProcessLifecycle.ts:242-254` records why that call was removed: the recreate drops and re-adds every effect.
+- **Related:** no npm key runs the spec; `DX-HOMELESS-SPECS-RED-AT-HEAD` lists it.
+- **Closes when:** the assertion pins the re-add that replaced the call, and the spec has a runner home.
+- **Source:** the split's defect row D8, measured (the same red before and after the split).
+
+### NEW-WEBGPU-PP-EMPTY-LIST-CLEAR-CHURN — with an empty stage list, the configure pass clears the user and library stages every second frame — **OPEN** (engine; no GPU work, wasted calls)
+
+With `scene.postProcessStages` holding no stage, every second frame sends `clearUserWGSLStages` and `clearLibraryStages` to the pipeline.
+The empty-list branch clears the "built" flag that the build branch set on the frame before, so the two branches take turns.
+
+- **Where:** `WebGPUPostProcessUserStages.ts:91` (the build branch) and `:170` (it sets `_userStagesBuilt`); `:195-205` (the empty-list branch clears both stage lists and the flag).
+- **Pinned as today's** by `Tools/visual-regression/webgpu-postprocess-user-stage-rebuild.spec.mjs`, the case named "D9 pinned".
+- **Closes when:** an empty list stays quiet after its first frame, and that case is re-pinned.
+- **Source:** the split's defect row D9, measured by that spec.
+
+### NEW-WEBGPU-PP-LOCATIVE-POINTERS — comments and prose that point "above", "below" or at a file by name now point to the wrong place — **OPEN** (comments and docs; the comment-only round)
+
+The split moved comments verbatim, so pointers written for the old layout now point to the wrong place.
+
+**In the split's files:**
+
+- `WebGPUPostProcessFrameChain.ts:229-230` says "the module docstring carries the full argument"; that docstring is `WebGPUPostProcessPipeline.ts:8-38`.
+- `WebGPUPostProcessCache.ts:148, 154` say "below"; the sync is `WebGPUPostProcessStageCollection.ts:160`.
+- `WebGPUPostProcessUserStages.ts:100` says "`pipeline.addDepthOfField` above"; that call is in the collection's configure pass.
+- `WebGPUPostProcessUserStages.ts:332` says "AP_WGS84_MAX_RADIUS below"; the constant is `WebGPUPostProcessFrameData.ts:49`.
+
+**Elsewhere**, each naming the old file for code that moved:
+
+- `Scene/AtmosphereDerivedLighting.js:43` (the AP_* constants, now in FrameData);
+- `Shaders/WebGPU/PostProcess/Tonemapping_f16.wgsl:37` (the uniforms packer, now in TonemapStage);
+- `LensFlare.wgsl:10` (`computeLensFlareFrameContext`, now in UserStages);
+- `GodRayGenerate.wgsl:67` and `WebGPUGodRayEffect.ts:226` ("step 2.5 of `WebGPUPostProcessPipeline.execute`", now `executeLinearChain`);
+- `Scene/SolarDiscModel.js:488` (the tone-mapper map, now in TonemapMode);
+- `migration_doc/FEATURE_INVENTORY.md:866-867, 913, 1224`.
+
+**Already stale before the split:**
+
+- `Tools/visual-regression/lib/cloud-march-mechanism.mjs:148, 529, 862` and `cloud-orbital-ladder-contract.spec.mjs:1657, 1731` cite `WebGPUPostProcessStageCollection.ts:456-457`.
+
+**Closes when:** a comment-only change re-points each one. **Source:** the split's defect row D10 (from the plan's refuters), re-pointed by review pass 3.
+
+### NEW-SUN-BLOOM-MIRROR-TITLE-IS-ALLOWLIST-KEY — renaming the sun-glow mirror's red test would break the homeless-spec allow-list, which quotes the title — **OPEN** (Tools; a coupling to keep in mind)
+
+The allow-list's reason for the sun-glow mirror spec quotes its red test's title word for word. A change that renames that test, including the
+repair of `NEW-SUN-BLOOM-MIRROR-RESIZE-ASSERTION-RED`, must change the allow-list in the same patch.
+
+- **Where:** `Tools/visual-regression/lib/homeless-spec-allowlist.mjs:80-81`.
+- **Closes when:** the mirror spec is green with a runner home and its allow-list row is dropped, or the allow-list keys on the path alone.
+- **Source:** the split's defect row D11 (from the plan's refuters).
+
+### NEW-WEBGPU-AUTO-EXPOSURE-SKIPPED-AFTER-EFFECTS — auto exposure never reduces after any effect that returns its own view, so it stops adapting once bloom, ambient occlusion, depth of field or any other earlier effect is on — **OPEN** (engine; behaviour)
+
+The auto-exposure dispatch picks the texture it reduces by comparing the chain's current view with three views: the frame's source view, the
+ping view and the pong view. Any earlier effect in the chain returns a view it owns, which matches none of the three. So with any such effect on
+(aerial perspective, the sun glow or halo, ambient occlusion, bloom, god rays, depth of field) no reduction runs, and the tonemap exposure keeps
+its last adapted value.
+
+- **Where:** `WebGPUPostProcessTonemapStage.ts:231-239`.
+- **Found by reading:** at that point in the chain the ping-pong views have not been written yet (only the display tail writes them), so the two ping-pong arms cannot match. The reduction therefore runs only when no earlier effect drew.
+- **History:** an older row, `B198-D2` (`DEFERRED_WORK.md:9179`), records the intent that the dispatch find "the post-DoF ping/pong texture".
+- **Pinned as today's** by `Tools/visual-regression/webgpu-postprocess-frame-composition.spec.mjs`, scenario 2 ("after bloom the auto-exposure reduction does not run").
+- **Closes when:** the dispatch reduces the texture behind whatever view the chain holds, and that scenario is re-pinned to a reduction of bloom's output.
+- **Source:** review pass 2 of the split; measured by that spec at the base and on the split.
+
+### NEW-PP-SPLIT-SIZE-ROW-WORDING — two sentences of the split's row in the size document claim more than the code shows — **OPEN** (documentation; the comment-only round)
+
+The split's row in the size document says every field, getter and public method stays on the class "as a delegate". In fact `execute`,
+`setStageEnabled`, `getBindGroupCacheStats` and the accessors keep their bodies. The row's touch set for a new effect slot also leaves out the
+member that slot needs in the three host interfaces (`EffectRegistrationHost`, `LifecycleHost`, `FrameChainHost`), which the type check demands.
+
+- **Where:** `migration_doc/ES6_MODERNIZATION_STATUS.md:195`, the split's row.
+- **Ruled:** the seat carried this to the comment-only round rather than re-cutting the patch for two sentences (`SEAT_FIXES_PP-SPLIT_P3.md`, ruling 1).
+- **Closes when:** the row names the methods that keep their bodies and adds the host-interface member to the touch set.
+- **Source:** review pass 3 of the split.
+
+### NEW-KIT-PP-EFFECT-CELLS — no landing cell turns on FXAA, a canvas-format change, auto exposure, user or library stages, ambient occlusion, depth of field, TAA or motion blur, so the split's browser leg could not exercise them — **OPEN** (probe kit)
+
+The cells the split's Edge identity leg sheet names cover:
+
+- the default chain, its HDR form, resize, teardown and forced loss;
+- flight, orbit and the god-ray pages;
+- 2D and Columbus view.
+
+None of the cells in `Tools/visual-regression/lib/landing-cell-table.mjs` enables:
+
+- FXAA, or a canvas-format change (the HDR canvas toggle);
+- auto exposure;
+- a user WGSL stage or a library stage;
+- ambient occlusion, depth of field, TAA or motion blur.
+
+For those responsibilities the split's proof is node-only: the token identity of the moved code, and the device trace (auto exposure, bloom, TAA,
+the library depth view, the user-stage rebuild, the format following the HDR canvas toggle), which reads the same at the base and on the split.
+
+- **Closes when:** a post-process dial piece on the landing stage turns each of these on and a cell captures it in Edge, so the next engine lane that edits these files has a browser leg for them.
+- **Source:** the split's Edge sheet (`_lane-out/EDGE_SHEET_PP-SPLIT.md`, the paragraph "Not measured in a browser by any cell"), stated to the maintainer as a limit of the leg.

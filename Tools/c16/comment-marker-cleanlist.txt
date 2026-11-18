@@ -258,6 +258,15 @@ packages/engine/Source/Renderer/WebGPU/WebGPUNPROutlineEffect.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessEffects.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessPipeline.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessStageCollection.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessCache.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessEffectRegistration.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameChain.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameData.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessLifecycle.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessSinglePassStages.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessTonemapMode.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessTonemapStage.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessUserStages.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUSSREffect.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUTAAEffect.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUVolumetricFogRenderer.ts

@@ -69,7 +69,7 @@ function liftConfigureFunction(source) {
   const start = source.indexOf("function configureWebGPUPostProcessPipeline(");
   assert.notEqual(start, -1, `configure function missing from ${BRIDGE_FILE}`);
 
-  const endMarker = "\n}\n\n// Minimal structural view";
+  const endMarker = "\n}\n\n/**\n * Destroy WebGPU post-process resources.";
   const end = source.indexOf(endMarker, start);
   assert.notEqual(
     end,
@@ -110,7 +110,7 @@ function compileBridge(source, configSync) {
       AMBIENT_OCCLUSION_CONFIG_KEYS: configSync.AMBIENT_OCCLUSION_CONFIG_KEYS,
       DEPTH_OF_FIELD_CONFIG_KEYS: configSync.DEPTH_OF_FIELD_CONFIG_KEYS,
       oneTimeWarning() {},
-      syncInterceptedLibraryStages() {},
+      syncUserPostProcessStages() {},
       updateAmbientOcclusionFrameData() {},
     },
     { filename: BRIDGE_FILE },

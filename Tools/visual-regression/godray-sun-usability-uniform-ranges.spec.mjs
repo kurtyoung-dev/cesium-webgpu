@@ -207,10 +207,11 @@ const SUN_BEHIND = { x: 0.2, y: 0.1, z: 10 };
 // carries no per-pixel information at all.
 const SUN_GRAZING = { x: 1e9, y: 0, z: -1e-9 };
 
+// The sun determination lives in the bridge's frame-data module, kept real.
 const bridge = await bundle({
   path: bridgePath,
   source: bridgeSource,
-  real: [],
+  real: ["WebGPUPostProcessFrameData"],
 });
 const effectModule = await bundle({
   path: effectPath,
@@ -421,15 +422,18 @@ test("C3: a genuinely different array is still a change", () => {
  *
  * @param {Function} mutate The source rewrite.
  * @param {string} label The mutation's name.
+ * @param {string} [basename] A real module the rewrite applies to instead of
+ *   the bridge file itself.
  * @returns {Promise<Function>} A `configureFrame`-shaped driver.
  */
-async function mutatedBridge(mutate, label) {
+async function mutatedBridge(mutate, label, basename) {
   const mod = await bundle({
     path: bridgePath,
     source: bridgeSource,
-    real: [],
-    mutate,
-    label,
+    real: ["WebGPUPostProcessFrameData"],
+    ...(basename
+      ? { overrides: [{ basename, mutate, label }] }
+      : { mutate, label }),
   });
   return (sun, sceneExtra) => configureFrame(mod, sun, sceneExtra);
 }
@@ -459,6 +463,7 @@ test("E2: with the usable argument dropped, A2 fails", async () => {
         "    fx.setSunScreenUV(u, v);",
       ),
     "usable argument dropped",
+    "WebGPUPostProcessFrameData.ts",
   );
   const frame = drive(SUN_BEHIND);
   assert.notEqual(
@@ -476,6 +481,7 @@ test("E3: with the grazing guard dead, A5 fails", async () => {
         "  if (false && Math.abs(cw) <= cwEpsilon) {",
       ),
     "dead grazing guard",
+    "WebGPUPostProcessFrameData.ts",
   );
   const frame = drive(SUN_GRAZING);
   assert.equal(

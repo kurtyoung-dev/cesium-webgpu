@@ -51,6 +51,10 @@ export default [
       // .claude/ is harness scratch (agent worktrees, workflow scripts).
       ".claude/",
       ".cache/",
+      // .comment-archive/ holds local snapshots of source files and a ledger
+      // of removed comments; it is untracked and exists only in a working
+      // tree that keeps one.
+      ".comment-archive/",
       "graphify-out/",
       "_lane-out/",
       "_review/",

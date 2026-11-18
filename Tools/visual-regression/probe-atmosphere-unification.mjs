@@ -72,7 +72,7 @@ const envRenderer = read(
   join("Renderer", "WebGPU", "WebGPUDynamicEnvironmentMapManager.ts"),
 );
 const ppCollection = read(
-  join("Renderer", "WebGPU", "WebGPUPostProcessStageCollection.ts"),
+  join("Renderer", "WebGPU", "WebGPUPostProcessFrameData.ts"),
 );
 const cloudRenderer = read(
   join("Renderer", "WebGPU", "WebGPUProceduralCloudRenderer.ts"),

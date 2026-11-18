@@ -93,6 +93,21 @@ const BRIDGE_PATH = resolve(
   "WebGPUPostProcessStageCollection.ts",
 );
 const PIPELINE_PATH = resolve(engineWebGPU, "WebGPUPostProcessPipeline.ts");
+// The modules `WebGPUPostProcessPipeline.ts` and
+// `WebGPUPostProcessStageCollection.ts` were split into. They are kept real and
+// preseeded with the two files, so the moved code runs here and no stub's
+// bindings depend on esbuild's resolve order.
+const SPLIT_MODULES = [
+  "WebGPUPostProcessTonemapMode",
+  "WebGPUPostProcessTonemapStage",
+  "WebGPUPostProcessSinglePassStages",
+  "WebGPUPostProcessEffectRegistration",
+  "WebGPUPostProcessFrameChain",
+  "WebGPUPostProcessLifecycle",
+  "WebGPUPostProcessCache",
+  "WebGPUPostProcessUserStages",
+  "WebGPUPostProcessFrameData",
+];
 const FORMAT_PATH = resolve(
   engineWebGPU,
   "WebGPUPostProcessFormatPipelines.ts",
@@ -264,7 +279,7 @@ async function load({ mutateBridge, mutatePipeline, label = "mutation" } = {}) {
   }
   if (mutatePipeline) {
     overrides.push({
-      basename: "WebGPUPostProcessPipeline.ts",
+      basename: "WebGPUPostProcessLifecycle.ts",
       mutate: mutatePipeline,
       label,
     });
@@ -280,8 +295,14 @@ async function load({ mutateBridge, mutatePipeline, label = "mutation" } = {}) {
       "WebGPUPostProcessPipeline",
       "WebGPUPostProcessConfigSync",
       "WebGPUPostProcessFormatPipelines",
+      ...SPLIT_MODULES,
     ],
-    preseed: [BRIDGE_PATH, PIPELINE_PATH, FORMAT_PATH],
+    preseed: [
+      BRIDGE_PATH,
+      PIPELINE_PATH,
+      FORMAT_PATH,
+      ...SPLIT_MODULES.map((name) => resolve(engineWebGPU, `${name}.ts`)),
+    ],
     overrides,
   });
 }
@@ -902,7 +923,7 @@ for (const stage of ["_tonemapStage", "_colorGradingStage", "_fxaaStage"]) {
           source,
           (text) =>
             text.replace(
-              `          this.${stage},
+              `        host.${stage},
 `,
               "",
             ),
@@ -950,7 +971,7 @@ test("mutant G4: rebuilding the blit on every initialize turns group 4 RED", asy
         source,
         (text) =>
           text.replace(
-            "this._device !== device || this._canvasFormat !== canvasFormat;",
+            "host._device !== device || host._canvasFormat !== canvasFormat;",
             "true;",
           ),
         "G4",

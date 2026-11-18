@@ -96,6 +96,20 @@ const WEBGPU_CONTEXT = resolve(WEBGPU, "WebGPUContext.ts");
 const GRAPHICS_CONTEXT = resolve(ENGINE_SOURCE, "Renderer/GraphicsContext.ts");
 const CLOUD_COLLECTION = resolve(ENGINE_SOURCE, "Scene/CloudCollection.js");
 const HARNESS = resolve(WEBGPU, "CurrentMaskCharacterizationHarness.ts");
+// The two post-process files' split modules, preseeded with them.
+const BRIDGE_SPLIT = [
+  resolve(WEBGPU, "WebGPUPostProcessCache.ts"),
+  resolve(WEBGPU, "WebGPUPostProcessUserStages.ts"),
+  resolve(WEBGPU, "WebGPUPostProcessFrameData.ts"),
+  resolve(WEBGPU, "WebGPUPostProcessTonemapMode.ts"),
+];
+const PIPELINE_SPLIT = [
+  resolve(WEBGPU, "WebGPUPostProcessTonemapStage.ts"),
+  resolve(WEBGPU, "WebGPUPostProcessSinglePassStages.ts"),
+  resolve(WEBGPU, "WebGPUPostProcessEffectRegistration.ts"),
+  resolve(WEBGPU, "WebGPUPostProcessFrameChain.ts"),
+  resolve(WEBGPU, "WebGPUPostProcessLifecycle.ts"),
+];
 
 // These are the only current engine modules resolved as implementation rather
 // than bundler stubs. The list follows the executed cloud/GodRay paths; only
@@ -214,12 +228,23 @@ const REAL_MASK_PATHS = [
   "CloudTypeProfile.js",
   "CloudType.js",
   "EclipseCloudResponse.js",
+  // The collection's split modules: the god-ray sun determination among them.
+  "WebGPUPostProcessCache.ts",
+  "WebGPUPostProcessUserStages.ts",
+  "WebGPUPostProcessFrameData.ts",
+  "WebGPUPostProcessTonemapMode.ts",
 ];
 
 const REAL_INTEGRATION_PATHS = [
   ...REAL_MASK_PATHS,
   "WebGPUSceneRenderer.ts",
   "WebGPUPostProcessPipeline.ts",
+  // The pipeline's split modules: the frame chain among them.
+  "WebGPUPostProcessTonemapStage.ts",
+  "WebGPUPostProcessSinglePassStages.ts",
+  "WebGPUPostProcessEffectRegistration.ts",
+  "WebGPUPostProcessFrameChain.ts",
+  "WebGPUPostProcessLifecycle.ts",
   "WebGPUContext.ts",
   "GraphicsContext.ts",
   "CloudCollection.js",
@@ -670,6 +695,7 @@ async function loadHarness({ overrides = [], extraReal = [] } = {}) {
       CLOUD,
       GOD_RAY,
       STAGE_COLLECTION,
+      ...BRIDGE_SPLIT,
       ENVIRONMENTAL,
       COMPOSITOR,
     ],
@@ -724,10 +750,12 @@ async function loadIntegrationHarness({
       CLOUD,
       GOD_RAY,
       STAGE_COLLECTION,
+      ...BRIDGE_SPLIT,
       ENVIRONMENTAL,
       COMPOSITOR,
       SCENE_RENDERER,
       POST_PROCESS_PIPELINE,
+      ...PIPELINE_SPLIT,
       WEBGPU_CONTEXT,
       GRAPHICS_CONTEXT,
       CLOUD_COLLECTION,
@@ -2613,11 +2641,11 @@ test("the authoritative post-process predicate rejects a disabled real pipeline 
   const engine = await loadIntegrationHarness({
     overrides: [
       {
-        basename: "WebGPUPostProcessPipeline.ts",
+        basename: "WebGPUPostProcessFrameChain.ts",
         mutate: (source) =>
           replaceExactlyOnce(
             source,
-            "    if (this._godRayEffect?.enabled && depth) {",
+            "  if (host._godRayEffect?.enabled && depth) {",
             "    if (false) {",
             "disable the actual pipeline GodRay gate",
           ),

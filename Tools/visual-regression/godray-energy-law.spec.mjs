@@ -103,7 +103,7 @@ const EFFECT_TS_PATH = path.join(
 );
 const PIPELINE_TS_PATH = path.join(
   ROOT,
-  "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessPipeline.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameChain.ts",
 );
 
 /**

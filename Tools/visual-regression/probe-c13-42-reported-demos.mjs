@@ -111,6 +111,15 @@ const BUILD_SOURCE_FILES = Object.freeze([
   "packages/engine/Source/Scene/Scene.js",
   "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessStageCollection.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessPipeline.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessTonemapMode.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessTonemapStage.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessSinglePassStages.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessEffectRegistration.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameChain.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessLifecycle.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessCache.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessUserStages.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameData.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGodRayEffect.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererPostFrustumChain.ts",
@@ -192,6 +201,24 @@ const EVIDENCE_FILES = Object.freeze({
     "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessPipeline.ts",
   postProcessStages:
     "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessStageCollection.ts",
+  postProcessTonemapMode:
+    "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessTonemapMode.ts",
+  postProcessTonemapStage:
+    "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessTonemapStage.ts",
+  postProcessSinglePassStages:
+    "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessSinglePassStages.ts",
+  postProcessEffectRegistration:
+    "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessEffectRegistration.ts",
+  postProcessFrameChain:
+    "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameChain.ts",
+  postProcessLifecycle:
+    "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessLifecycle.ts",
+  postProcessCache:
+    "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessCache.ts",
+  postProcessUserStages:
+    "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessUserStages.ts",
+  postProcessFrameData:
+    "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameData.ts",
   sceneRenderer:
     "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts",
   postFrustumChain:

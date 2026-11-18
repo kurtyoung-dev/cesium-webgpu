@@ -88,7 +88,7 @@ const fogRenderer = readEngine(
   "Renderer/WebGPU/WebGPUVolumetricFogRenderer.ts",
 );
 const ppCollection = readEngine(
-  "Renderer/WebGPU/WebGPUPostProcessStageCollection.ts",
+  "Renderer/WebGPU/WebGPUPostProcessFrameData.ts",
 );
 const responseModule = readEngine("Scene/EclipseCloudResponse.js");
 const cloudCollectionFs = readEngine("Shaders/CloudCollectionFS.glsl");

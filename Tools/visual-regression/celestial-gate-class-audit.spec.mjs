@@ -854,7 +854,7 @@ const AUDIT_GATES = Object.freeze([
             "result.haloIntensity = result.visible",
           ),
           evidence(
-            "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessStageCollection.ts",
+            "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameData.ts",
             "intensity: halo.haloIntensity ?? 0,",
           ),
           evidence(
@@ -1316,7 +1316,7 @@ const CONVENTION_SCAN_CLASSIFICATION = Object.freeze([
   },
   {
     relativePath:
-      "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessStageCollection.ts",
+      "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessUserStages.ts",
     identifier: "enabled",
     count: 1,
     scope: "non-celestial-alias",

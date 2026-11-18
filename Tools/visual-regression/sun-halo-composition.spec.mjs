@@ -575,8 +575,13 @@ test("C11-160: scene.sunBloom now has a WebGPU consumer", () => {
     enginePath("Renderer/WebGPU/WebGPUPostProcessPipeline.ts"),
     "utf8",
   );
-  const haloAt = pipeline.indexOf("this._sunHaloEffect.execute(");
-  const bloomAt = pipeline.indexOf("this._bloomEffect.execute(");
+  // The chain itself lives in the frame-chain module the pipeline calls.
+  const chain = fs.readFileSync(
+    enginePath("Renderer/WebGPU/WebGPUPostProcessFrameChain.ts"),
+    "utf8",
+  );
+  const haloAt = chain.indexOf("host._sunHaloEffect.execute(");
+  const bloomAt = chain.indexOf("host._bloomEffect.execute(");
   assert.ok(haloAt > 0, "SunHalo must be executed in the chain");
   assert.ok(bloomAt > 0);
   assert.ok(haloAt < bloomAt, "SunHalo must run before Bloom");
