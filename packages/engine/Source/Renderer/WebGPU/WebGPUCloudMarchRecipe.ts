@@ -10,6 +10,7 @@ import {
   buildCloudQualityInputs,
   CloudNoiseSource,
   CLOUD_QF_NOISE_BAKED,
+  CLOUD_QF_LIGHT_CONE,
   CLOUD_QF_MULTI_DECK,
   CLOUD_QF_HIGH_PRECISION,
   CLOUD_QF_PLANET_DENSITY,
@@ -71,8 +72,12 @@ export function cloudMarchDefines(
 }
 
 /**
- * Keeps the preview single-deck specialization tied to this packed frame.
- * Other recipes retain their ordinary Ext axes and cannot inherit this bit.
+ * Resolves the packed frame's specialization or continues a selected full
+ * march family for reconstruction emission and primary reuse. Only a request
+ * that passes `singleDeckSpecialization` can resolve
+ * `CLOUD_SINGLE_DECK_FULL`; without it every request resolves its ordinary or
+ * preview extension, and a family that carries the bit falls back to its
+ * ordinary extension.
  * @private
  */
 export function cloudMarchDefinesExt(
@@ -81,17 +86,57 @@ export function cloudMarchDefinesExt(
   geographicWind: boolean,
   emitDefinesHi: number,
   realizedSourceOff = false,
+  singleDeckSpecialization = false,
 ): number {
+  const requestedExt = cloudMarchFeatureDefinesExt(features);
   const ordinary =
-    cloudMarchFeatureDefinesExt(features) &
+    requestedExt &
     ~(
       ShaderDefineExt.CLOUD_SINGLE_DECK_PREVIEW |
-      ShaderDefineExt.CLOUD_REALIZED_PREVIEW
+      ShaderDefineExt.CLOUD_REALIZED_PREVIEW |
+      ShaderDefineExt.CLOUD_SINGLE_DECK_FULL
     );
-  const neutralPreviewHi =
+  const neutralFullHi =
     ShaderDefineHi.CLOUD_NOISE_BAKED_ONLY |
-    ShaderDefineHi.CLOUD_MORPHOLOGY_BASE_ONLY |
-    ShaderDefineHi.CLOUD_LIGHTING_PREVIEW;
+    ShaderDefineHi.CLOUD_MORPHOLOGY_BASE_ONLY;
+  const exactHi = features.primaryReuseDefinesHi ?? features.selectedDefinesHi;
+  if (exactHi !== undefined) {
+    const exactExt =
+      features.primaryReuseDefinesHi !== undefined
+        ? features.primaryReuseDefinesExt
+        : features.selectedDefinesExt;
+    // Only the winning, complete pair identifies the full-quality family.
+    if (
+      singleDeckSpecialization &&
+      exactHi === neutralFullHi &&
+      exactExt === ShaderDefineExt.CLOUD_SINGLE_DECK_FULL &&
+      requestedExt === exactExt
+    ) {
+      return exactExt;
+    }
+    return ordinary;
+  }
+  const neutralPreviewHi =
+    neutralFullHi | ShaderDefineHi.CLOUD_LIGHTING_PREVIEW;
+  // A preview request cannot match: its packed defines carry the preview
+  // lighting, which the neutral material does not.
+  if (
+    singleDeckSpecialization &&
+    realizedSourceOff &&
+    features.selectedDefinesExt === undefined &&
+    features.primaryReuseDefinesExt === undefined &&
+    emitDefinesHi === 0 &&
+    ordinary === 0 &&
+    Number.isInteger(data[74]) &&
+    data[74] >= 0 &&
+    data[74] <= 0x7fffffff &&
+    (data[74] & (CLOUD_QF_MULTI_DECK | CLOUD_QF_LIGHT_CONE)) === 0 &&
+    (data[74] & CLOUD_QF_HIGH_PRECISION) !== 0 &&
+    (data[74] & CLOUD_QF_PLANET_DENSITY) !== 0 &&
+    cloudMarchDefines(data, features, geographicWind, 0) === neutralFullHi
+  ) {
+    return ShaderDefineExt.CLOUD_SINGLE_DECK_FULL;
+  }
   if (
     features.preview === true &&
     features.primaryReuseDefinesHi === undefined &&
@@ -139,10 +184,12 @@ export function cloudMarchDefinesExt(
   }
   return ordinary;
 }
+
 /** Configuration whose initial material can be prepared before noise is resident. @private */
 interface CloudInitialMarchConfig extends CloudQualityConfigLike {
   cloudType?: number;
   cloudProgressiveStartup?: boolean;
+  cloudSingleDeckSpecialization?: boolean;
   cloudMultiDeck?: boolean;
   cloudGeographicWind?: boolean;
   cloudDirectionalLighting?: boolean;
@@ -200,6 +247,14 @@ export function initialCloudMarchRecipe(
   );
   const baked = preset.noiseSource === CloudNoiseSource.BAKED;
   const realizedSourceOff = cloudRealizedPreviewSourceOff(config);
+  // A progressive single-deck config forecasts its preview below, and a
+  // multi-deck config is never source-off, so progressive startup needs no
+  // test of its own here.
+  const singleDeckFull =
+    config.cloudSingleDeckSpecialization === true &&
+    realizedSourceOff &&
+    baked &&
+    !preset.lightConeSampling;
   return {
     format:
       preset.renderResScale > 0 && preset.renderResScale < 1
@@ -221,6 +276,8 @@ export function initialCloudMarchRecipe(
             ShaderDefineExt.CLOUD_SINGLE_DECK_PREVIEW |
             (realizedSourceOff ? ShaderDefineExt.CLOUD_REALIZED_PREVIEW : 0),
         }
-      : {}),
+      : singleDeckFull
+        ? { definesExt: ShaderDefineExt.CLOUD_SINGLE_DECK_FULL }
+        : {}),
   };
 }

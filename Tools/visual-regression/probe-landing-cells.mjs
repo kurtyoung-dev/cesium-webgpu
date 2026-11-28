@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Probe: the landing program's Edge cells on the shared runtime - one command
 // per cell for the seat's executor, base arm and tip arm.
-// @purpose Runs the cloud and water landing program's Edge cells (E-D, E-D-HDR, E-O, E-F, E-G day and night, E-H, R-14, the opt-in E-M-water globe-material capture, the opt-in 2D and Columbus-view identity cells E-ID-2d / E-ID-cv, the Chukotka cross-renderer cell E-C-chukotka, the FFT-ocean kernel-identity cell E-FFT-ifft, the opt-in W3 weather-state cells E-W-ground / E-W-ground-hdr / E-W-30km / E-W-30km-hdr, the opt-in water dive-gate cells E-DG-geiranger / E-DG-ontario / E-DG-deathvalley / E-DG-ellipsoid / E-DG-upsampled (a dive page and a collision-on control each, streamed terrain where marked online), the opt-in E-O-msaa1 single-sample orbital capture, the opt-in E-BGL (bind-group-layout census) and E-LL (default-limits device) cells, the opt-in E-ON-occupancy / E-ON-density / E-ON-shadow / E-ON-lighting cells (one experimental cloud cache family on each, set through the rig's experimental block), and the E-T teardown/device-loss cells incl. the opt-in E-T-orbital and E-T-on; the opt-in weather-dial cells E-WX-workers / E-WX-interpolation / E-WX-vertical / E-WX-populations (the engine's population request read on both pages, then the populations deck measured against the single-layer page of the same view; the vertical and worker cells read whether their dial engaged), the weather-map-on E-ON-*-wx cells, E-T-wx and E-LL-wx, the keep-device teardown cells E-T-flight-keep / E-T-on-keep (a second CesiumWidget.createAsync holds the pooled device), and E-BGL-shadow, E-CLOUD-2d, E-CLOUD-morph (held in MORPHING) and E-SKY-cube (the dynamic environment cube's six faces read back), the zero-coverage cells E-ZC-underside / E-ZC-density / E-ZC-skycube (the cloud march at coverage 0, 1e-30 and -0.5, each page's frame or cube faces compared with the clouds-off page of the same run against that page's own run-to-run band), the reconstruction start-up timeline E-RECON-timeline (one record per frame, primary reuse off and on) and the fog parity cell E-A8-fog) from rigs alone on the shared runtime, staging each through lib/landing-cell-stage.mjs with a per-cell pending-pipeline wait, recording the startup timeline, an element capture, the WebGPU error gate and the GPU device census, the window.onmessage sentinel on identity cells (with an opt-in in-run positive control), the ocean displacement readback per kernel at wave time 0 and at an evolved clock, the ocean compute pass a PF-2 window must list, optionally the PF-1..PF-4 performance windows after a machine-CPU warm-up, a Markdown summary that marks provisional floors and contended or not-run lines, a capture-seam manifest for contact-sheet.mjs, the opt-in live-page readers of --readers (lib/landing-page-readers.mjs: cloud statistics, the per-frame weather tick count, the weather worker before and after teardown, the occupancy read with the refresh counters, which read NOT AVAILABLE until the engine publishes a lifetime refresh count, the auto-layout pipelines, the pipeline cache's variant keys and counters), the named console-line counts a cell declares (`consoleLines`, counted over every console line of the page), and, given a base arm's report and pre-registered bands, the base-vs-tip pixel diff and PF verdicts.
+// @purpose Runs the cloud and water landing program's Edge cells (E-D, E-D-HDR, E-O, E-F, E-G day and night, E-H, R-14, the opt-in E-M-water globe-material capture, the opt-in 2D and Columbus-view identity cells E-ID-2d / E-ID-cv, the Chukotka cross-renderer cell E-C-chukotka, the FFT-ocean kernel-identity cell E-FFT-ifft, the opt-in W3 weather-state cells E-W-ground / E-W-ground-hdr / E-W-30km / E-W-30km-hdr, the opt-in water dive-gate cells E-DG-geiranger / E-DG-ontario / E-DG-deathvalley / E-DG-ellipsoid / E-DG-upsampled (a dive page and a collision-on control each, streamed terrain where marked online), the opt-in E-O-msaa1 single-sample orbital capture, the opt-in E-BGL (bind-group-layout census) and E-LL (default-limits device) cells, the opt-in E-ON-occupancy / E-ON-density / E-ON-shadow / E-ON-lighting cells (one experimental cloud cache family on each, set through the rig's experimental block), the opt-in E-ON-full / E-ON-full-night / E-ON-full-orbit cells (the E-G, E-G-night and E-O scenes with the single-deck march specialisation on), and the E-T teardown/device-loss cells incl. the opt-in E-T-orbital and E-T-on; the opt-in weather-dial cells E-WX-workers / E-WX-interpolation / E-WX-vertical / E-WX-populations (the engine's population request read on both pages, then the populations deck measured against the single-layer page of the same view; the vertical and worker cells read whether their dial engaged), the weather-map-on E-ON-*-wx cells, E-T-wx and E-LL-wx, the keep-device teardown cells E-T-flight-keep / E-T-on-keep (a second CesiumWidget.createAsync holds the pooled device), and E-BGL-shadow, E-CLOUD-2d, E-CLOUD-morph (held in MORPHING) and E-SKY-cube (the dynamic environment cube's six faces read back), the zero-coverage cells E-ZC-underside / E-ZC-density / E-ZC-skycube (the cloud march at coverage 0, 1e-30 and -0.5, each page's frame or cube faces compared with the clouds-off page of the same run against that page's own run-to-run band), the reconstruction start-up timeline E-RECON-timeline (one record per frame, primary reuse off and on) and the fog parity cell E-A8-fog) from rigs alone on the shared runtime, staging each through lib/landing-cell-stage.mjs with a per-cell pending-pipeline wait, recording the startup timeline, an element capture, the WebGPU error gate and the GPU device census, the window.onmessage sentinel on identity cells (with an opt-in in-run positive control), the ocean displacement readback per kernel at wave time 0 and at an evolved clock, the ocean compute pass a PF-2 window must list, optionally the PF-1..PF-4 performance windows after a machine-CPU warm-up, a Markdown summary that marks provisional floors and contended or not-run lines, a capture-seam manifest for contact-sheet.mjs, the opt-in live-page readers of --readers (lib/landing-page-readers.mjs: cloud statistics, the per-frame weather tick count, the weather worker before and after teardown, the occupancy read with the refresh counters, which read NOT AVAILABLE until the engine publishes a lifetime refresh count, the auto-layout pipelines, the pipeline cache's variant keys and counters), the named console-line counts a cell declares (`consoleLines`, counted over every console line of the page), and, given a base arm's report and pre-registered bands, the base-vs-tip pixel diff and PF verdicts.
 // @status ACTIVE
 // @runtime lib/probe-runtime.mjs
 //
@@ -50,6 +50,14 @@
 //   E-A8-fog   cloud-shadows-parity-fog (off by default; volumetric fog on, clouds off) WebGPU
 // A cell runs on each renderer its rig declares that `--renderer` keeps. The
 // table and its planning live in `lib/landing-cell-table.mjs`.
+//
+// With --cloud-startup-trace, every cold-start cell (E-CLOUD-cold,
+// E-WX-cold-map-on and E-WX-cold-map-off) banks the first composited cloud
+// frame and records native cloud pipeline intervals on the navigation clock.
+// Run each with its settled peer (E-G, E-WX-map-on-peer, E-WX-map-off-peer)
+// for the settled comparison. The same switch on E-ZC-underside
+// banks a clouds-off canvas read for measuring the first image's contribution.
+// The post-render timestamp precedes synchronous PNG readback.
 //
 // ONE ARM PER INVOCATION. The probe measures the tree its origin serves. The
 // base-vs-tip reading is made on the tip run by handing it the base run's
@@ -212,6 +220,12 @@ import {
 } from "../lib/webgpu-error-gate.mjs";
 import { captureUrlFor } from "./lib/capture.mjs";
 import { runClockSteps } from "./lib/clock-steps.mjs";
+import {
+  pageTakeFirstCloudImage,
+  pageTakeFirstWeatherImage,
+} from "./lib/cloud-lifecycle-steps.mjs";
+import { CLOUD_LIFECYCLE_STEPS } from "./lib/landing-cloud-lifecycle-cells.mjs";
+import { captureViewerCanvas } from "./lib/cloud-rig-stage.mjs";
 import { startCpuSampler } from "./lib/cpu-sampler.mjs";
 import {
   WARM_UP_DEFAULTS,
@@ -321,6 +335,7 @@ import {
 import { resolveBands, startupFloorOf } from "./lib/metrics/perf-band.mjs";
 import {
   ProbeRefusal,
+  bankPngCapture,
   captureElement,
   isEntryPoint,
   runProbe,
@@ -475,7 +490,11 @@ export async function runLandingPage({
     const diagnostics = attachPageDiagnostics(page);
     try {
       const cell = LANDING_CELLS[entry.cell];
-      await installLandingInitScripts(page, cell);
+      const traceCold =
+        options.cloudStartupTrace === true &&
+        cell.cloudLifecycle === CLOUD_LIFECYCLE_STEPS.COLD_START;
+      const initCell = traceCold ? { ...cell, cloudStartupTrace: true } : cell;
+      await installLandingInitScripts(page, initCell);
       await installFeatureDialScript(page, rig); // lib/device-features-dial.mjs
       await installReaderInitScripts(page, options);
       if (cell.identity === true) {
@@ -741,6 +760,68 @@ export async function runLandingPage({
         }
       }
 
+      if (traceCold) {
+        const bankWitness = (image, suffix, unavailable) => {
+          if (!image?.dataUrl) return { error: image?.error ?? unavailable };
+          const { dataUrl, ...witness } = image;
+          const shot = bankPngCapture(dataUrl, `${base}-${suffix}`, {
+            outputDirectory,
+            captures,
+            url: url.href,
+            liveness: witness.liveness,
+          });
+          return {
+            ...witness,
+            file: path.basename(shot.path),
+            sha256: shot.sha256,
+          };
+        };
+        record.firstCloudImage = bankWitness(
+          await page.evaluate(pageTakeFirstCloudImage),
+          "first-cloud",
+          "A completed cloud draw supplied no image",
+        );
+        if (record.stage?.cloud?.truth?.config?.cloudWeatherMap === true) {
+          const weather = await page.evaluate(pageTakeFirstWeatherImage);
+          if (weather?.sharesFirstCloudImage === true) {
+            const first = record.firstCloudImage;
+            record.firstWeatherImage =
+              first.file &&
+              !weather.error &&
+              weather.row.frameNumber === first.row.frameNumber &&
+              weather.row.atMs === first.row.atMs
+                ? { ...weather, file: first.file, sha256: first.sha256 }
+                : {
+                    error:
+                      weather.error ??
+                      "First weather frame has no matching banked cloud image",
+                  };
+          } else {
+            record.firstWeatherImage = bankWitness(
+              weather,
+              "first-weather",
+              "No completed draw with a current requested weather publication supplied an image",
+            );
+          }
+        }
+      }
+      if (
+        options.cloudStartupTrace === true &&
+        entry.cell === "E-ZC-underside" &&
+        entry.page === "clouds-off"
+      ) {
+        const { capture: clear } = await captureViewerCanvas({
+          page,
+          name: `${base}-clouds-off-canvas`,
+          rigId: rig.id,
+          outputDirectory,
+          captures,
+        });
+        record.clearCloudImage = {
+          file: path.basename(clear.path),
+          sha256: clear.sha256,
+        };
+      }
       Object.assign(record, await readCellInitRecords(page, cell));
       Object.assign(record, await readReaderRecords(page, options));
       if (entry.kind === "device-loss") {
@@ -955,6 +1036,11 @@ export const descriptor = {
         default: DEFAULT_CELLS.join(","),
       },
       { flag: "--perf", key: "perf", kind: "boolean" },
+      {
+        flag: "--cloud-startup-trace",
+        key: "cloudStartupTrace",
+        kind: "boolean",
+      },
       { flag: "--no-warm-up", key: "noWarmUp", kind: "boolean" },
       { flag: "--wait-pipelines", key: "waitPipelines", kind: "boolean" },
       { flag: "--no-wait-pipelines", key: "noWaitPipelines", kind: "boolean" },

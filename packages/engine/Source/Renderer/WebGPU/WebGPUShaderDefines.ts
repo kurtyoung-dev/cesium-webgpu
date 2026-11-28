@@ -1643,6 +1643,8 @@ export const ShaderDefineExt = Object.freeze({
    * view, mask and cast-shadow equations; other recipes remain ordinary.
    */
   CLOUD_REALIZED_PREVIEW: extDefineBit(20),
+  /** Selects the baked planet-domain, single-deck RTE march with straight light sampling in ProceduralClouds.wgsl. */
+  CLOUD_SINGLE_DECK_FULL: extDefineBit(14),
 } as const);
 
 for (const name of Object.keys(ShaderDefineExt)) {

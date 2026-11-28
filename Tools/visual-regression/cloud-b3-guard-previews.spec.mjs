@@ -123,3 +123,55 @@ test("inertness mutant: a shipped default of true is detected by the default con
   ]);
   assert.throws(() => assertPreviewOffByDefault(mutant), assert.AssertionError);
 });
+
+const SPECIALIZATION_LINE =
+  "experimental.cloudSingleDeckSpecialization =\n      options.experimental?.cloudSingleDeckSpecialization ?? false;";
+
+// The opt-in contract: the dial reads false end to end, a default viewer
+// forecasts no full-quality single-deck march, and setting the dial through
+// the public object forecasts it for the same neutral scene.
+function assertSpecializationOptIn(subjectApi) {
+  const off = projected(subjectApi);
+  assert.equal(
+    off.volumetric.experimental.cloudSingleDeckSpecialization,
+    false,
+  );
+  assert.equal(off.config.cloudSingleDeckSpecialization, false);
+  const offRecipe = engine.initialCloudMarchRecipe(
+    off.config,
+    HEIGHT_METERS,
+    FORMAT,
+  );
+  assert.equal(
+    offRecipe.definesExt ?? 0,
+    0,
+    "a default viewer forecasts no full-quality single-deck march",
+  );
+  const on = projected(subjectApi);
+  on.volumetric.experimental.cloudSingleDeckSpecialization = true;
+  const onConfig = on.collection._resolveVolumetricConfig();
+  assert.equal(onConfig.cloudSingleDeckSpecialization, true);
+  assert.equal(
+    engine.initialCloudMarchRecipe(onConfig, HEIGHT_METERS, FORMAT).definesExt,
+    ShaderDefineExt.CLOUD_SINGLE_DECK_FULL,
+    "the dial forecasts the full-quality single-deck march",
+  );
+  assert.throws(() => {
+    on.volumetric.experimental.cloudSingleDeckSpecialization = 1;
+  }, subjectApi.DeveloperError);
+}
+
+test("the full-quality single-deck march is opt-in through its experimental dial", () => {
+  assertSpecializationOptIn(api);
+});
+
+test("inertness mutant: a shipped specialization default of true is detected", async () => {
+  const { api: mutant } = await loadControls([
+    {
+      file: "Scene/CloudVolumetrics.js",
+      before: SPECIALIZATION_LINE,
+      after: SPECIALIZATION_LINE.replace("?? false", "?? true"),
+    },
+  ]);
+  assert.throws(() => assertSpecializationOptIn(mutant), assert.AssertionError);
+});

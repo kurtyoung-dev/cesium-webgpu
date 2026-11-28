@@ -46,7 +46,8 @@ const REGISTRY_CENSUS = {
   // Two more: the river-mask-on twins of the coast and orbit-disc rigs, tagged water.
   // One more: the frame-sequence cells' seabed rig (rigs/water-proof-seq-column-seabed.mjs), tagged water.
   // Two more: the TAA cells' sky-and-bars rig (rigs/taa-sky-bars.mjs) and the same scene for the TAA negative control (rigs/taa-sky-bars-control.mjs), tagged taa.
-  total: 310,
+  // Three more: the single-deck specialisation rigs of landing cells E-ON-full, E-ON-full-night and E-ON-full-orbit (cloud).
+  total: 313,
   byTag: {
     "wave-end": 10,
     // The seeded set DX-101 names had 15 cloud rigs. The cloud count reached 17
@@ -69,7 +70,7 @@ const REGISTRY_CENSUS = {
     // -shadow and -lighting, one per cache family) and the flight rig with every
     // family on (cloud-flight-multideck-hdr-1080p-eon), each adding an
     // experimental block and nothing else.
-    cloud: 60,
+    cloud: 63,
     // The polar family's harvest re-declared every scene its probes captured
     // or measured, for the kept probe and the archived ones alike, so a
     // retired probe's scene stays on record: one rig per capture, with the

@@ -33,7 +33,10 @@ import {
   installCloudLifecycleInit,
   readCloudLifecycleRecords,
 } from "./cloud-lifecycle-steps.mjs";
-import { GPU_DEVICE_CENSUS_INIT_SOURCE } from "./gpu-device-census.mjs";
+import {
+  GPU_DEVICE_CENSUS_INIT_SOURCE,
+  GPU_DEVICE_CLOUD_COMPILE_TRACE_INIT_SOURCE,
+} from "./gpu-device-census.mjs";
 import {
   readCaptureReaders,
   readerInitSources,
@@ -71,6 +74,17 @@ export function wantsReconstructionTimeline(cell) {
 }
 
 /**
+ * Whether a cell records the cloud startup trace: the interval of each cloud
+ * shader and pipeline call, kept beside the device census.
+ *
+ * @param {object} cell A landing cell table entry.
+ * @returns {boolean}
+ */
+export function wantsCloudStartupTrace(cell) {
+  return cell?.cloudStartupTrace === true;
+}
+
+/**
  * Install what a cell's page needs, before the page loads: the always-on
  * scripts, then the opt-in ones. The identity cell's window.onmessage sentinel
  * stays with the probe, which also reads it.
@@ -82,6 +96,11 @@ export function wantsReconstructionTimeline(cell) {
 export async function installLandingInitScripts(page, cell) {
   await page.addInitScript(errorGateInit);
   await page.addInitScript({ content: GPU_DEVICE_CENSUS_INIT_SOURCE });
+  if (wantsCloudStartupTrace(cell)) {
+    await page.addInitScript({
+      content: GPU_DEVICE_CLOUD_COMPILE_TRACE_INIT_SOURCE,
+    });
+  }
   await page.addInitScript(installCloudProbeHarness);
   if (wantsLayoutCensus(cell)) {
     await page.addInitScript({ content: BIND_GROUP_LAYOUT_CENSUS_INIT_SOURCE });

@@ -331,6 +331,19 @@ export const LANDING_CELLS = Object.freeze({
     kind: "capture",
     layoutCensus: CLOUD_LAYOUT_LABELS,
   }),
+  // Not in DEFAULT_CELLS: the scene of E-G, E-G-night and E-O, each with
+  // experimental.cloudSingleDeckSpecialization on. The dial is off by default,
+  // so each pair of pages (E-G and E-ON-full, and so on) differs in nothing but
+  // the dial. The night rig settles 200 frames (see its rig file).
+  "E-ON-full": Object.freeze({ rig: "cloud-eon-full", kind: "capture" }),
+  "E-ON-full-night": Object.freeze({
+    rig: "cloud-eon-full-night",
+    kind: "capture",
+  }),
+  "E-ON-full-orbit": Object.freeze({
+    rig: "cloud-eon-full-orbit",
+    kind: "capture",
+  }),
   "E-H": Object.freeze({ rig: "globe-horizon-viewer", kind: "capture" }),
   "R-14": Object.freeze({ rig: "sky-only-sun-change", kind: "clock-steps" }),
   "E-T-water": Object.freeze({

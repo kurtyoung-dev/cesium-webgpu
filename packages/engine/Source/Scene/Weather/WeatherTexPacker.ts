@@ -462,6 +462,11 @@ export async function packWeatherFieldDetailedAsync(
   if (cancelled()) {
     return null;
   }
+  let rowGroup = 0;
+  let rowScheduler =
+    typeof globalThis.scheduler?.yield === "function"
+      ? globalThis.scheduler
+      : undefined;
   const steps = packWeatherFieldSteps(snapshot, texW, texH, settings);
   let result = steps.next();
   while (!result.done) {
@@ -487,7 +492,21 @@ export async function packWeatherFieldDetailedAsync(
         fill = bytes;
       }
     } else {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      // Scheduler continuations can outrun regular timers. Give timer work a
+      // turn at the first boundary and after each three scheduler continuations.
+      const timerTurn = rowGroup % 4 === 0;
+      rowGroup++;
+      if (rowScheduler && !timerTurn) {
+        try {
+          await rowScheduler.yield();
+        } catch {
+          // An aborted enclosing scheduler task does not own this pack.
+          rowScheduler = undefined;
+        }
+      }
+      if (timerTurn || !rowScheduler) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
     }
     if (cancelled()) {
       return null;

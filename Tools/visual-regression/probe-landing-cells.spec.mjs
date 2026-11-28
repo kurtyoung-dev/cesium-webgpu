@@ -22,7 +22,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ProbeRefusal } from "./lib/probe-runtime.mjs";
-import { pagesOfCell } from "./lib/landing-cell-table.mjs";
+import { pagesOfCell, rigForPage } from "./lib/landing-cell-table.mjs";
+import { landingStagePayload } from "./lib/landing-cell-stage.mjs";
 import { loadRigs } from "./lib/rig-registry.mjs";
 import {
   DEFAULT_CELLS,
@@ -166,8 +167,111 @@ test("P1: planLandingCells plans the full table to one page per renderer a rig d
   // renderer: E-TAA-yaw ten (a forward and an opposite yaw, each two TAA-off
   // pages and the resolve at three start phases), E-TAA-pan five,
   // E-TAA-control twelve (two TAA-off pages, the flat quads and three blend
-  // weights at three phases).
-  assert.equal(plan.length, 331);
+  // weights at three phases). The two opt-in cold weather-map pages and their
+  // two settled peers each add one WebGPU scene, and the three single-deck
+  // specialisation cells (E-ON-full, E-ON-full-night, E-ON-full-orbit) one each.
+  assert.equal(plan.length, 338);
+});
+
+// Each single-deck specialisation cell, the cell whose scene it repeats and
+// the frames its rig settles. The rig is the base rig's value for value but
+// for its identity, its experimental block and, for the night, the settle.
+const SINGLE_DECK_CELLS = [
+  ["E-ON-full", "E-G", 200],
+  ["E-ON-full-night", "E-G-night", 200],
+  ["E-ON-full-orbit", "E-O", 60],
+];
+
+test("P1: the opt-in single-deck specialisation cells repeat their base scene with the one dial on", () => {
+  const defaults = planLandingCells({}, rigsById);
+  for (const [name, baseName, frames] of SINGLE_DECK_CELLS) {
+    assert.ok(!DEFAULT_CELLS.includes(name), `${name} is opt-in`);
+    assert.ok(
+      defaults.every(({ cell }) => cell !== name),
+      name,
+    );
+    const plan = planLandingCells({ cells: name }, rigsById);
+    assert.deepEqual(
+      plan.map(({ cell, renderer, page }) => [cell, renderer, page]),
+      [[name, "webgpu", "scene"]],
+    );
+    const rig = rigsById.get(LANDING_CELLS[name].rig);
+    const base = rigsById.get(LANDING_CELLS[baseName].rig);
+    assert.equal(LANDING_CELLS[name].kind, LANDING_CELLS[baseName].kind);
+    assert.deepEqual(rig.experimental, { cloudSingleDeckSpecialization: true });
+    assert.equal(base.experimental, undefined, baseName);
+    // The rig differs from its base in its identity, its block and, for the
+    // night, its settle, and in nothing else.
+    const keys = new Set([...Object.keys(rig), ...Object.keys(base)]);
+    const differing = [...keys].filter(
+      (key) => JSON.stringify(rig[key]) !== JSON.stringify(base[key]),
+    );
+    assert.deepEqual(
+      differing.sort(),
+      [
+        "declaredBy",
+        "description",
+        "experimental",
+        "id",
+        ...(frames === base.readiness.frames ? [] : ["readiness"]),
+      ].sort(),
+      name,
+    );
+    assert.deepEqual(rig.readiness, { kind: "settleFrames", frames }, name);
+    const payload = landingStagePayload(rigForPage(rig, plan[0]));
+    assert.deepEqual(payload.experimental, {
+      cloudSingleDeckSpecialization: true,
+    });
+    // The staged payload is the base's but for the rig it names and the block.
+    const withoutIdentity = (staged) => ({
+      ...staged,
+      rigId: undefined,
+      experimental: undefined,
+    });
+    assert.deepEqual(
+      withoutIdentity(payload),
+      withoutIdentity(landingStagePayload(rigForPage(base, plan[0]))),
+      name,
+    );
+  }
+});
+
+test("P1: the opt-in cold weather cells stage matched map-on and map-off scenes and settled peers", () => {
+  const cases = [
+    ["E-WX-cold-map-on", "E-WX-map-on-peer", true],
+    ["E-WX-cold-map-off", "E-WX-map-off-peer", false],
+  ];
+  const names = cases.flatMap(([cold, peer]) => [cold, peer]);
+  const defaults = planLandingCells({}, rigsById);
+  assert.ok(defaults.every(({ cell }) => !names.includes(cell)));
+  const plan = planLandingCells({ cells: names.join(",") }, rigsById);
+  assert.deepEqual(
+    plan.map(({ cell, renderer, page }) => [cell, renderer, page]),
+    names.map((name) => [name, "webgpu", "scene"]),
+  );
+  const payloads = new Map(
+    plan.map((entry) => [
+      entry.cell,
+      landingStagePayload(rigForPage(rigsById.get(entry.rigId), entry)),
+    ]),
+  );
+  for (const [cold, peer, mapOn] of cases) {
+    assert.equal(LANDING_CELLS[cold].settledPeer, peer);
+    assert.equal(LANDING_CELLS[cold].cloudLifecycle, "cold-start");
+    assert.equal(LANDING_CELLS[peer].cloudLifecycle, undefined);
+    assert.deepEqual(payloads.get(cold), payloads.get(peer));
+    const dials = payloads.get(cold).volumetric;
+    assert.equal(dials.cloudWeatherMap, mapOn);
+    assert.equal(dials.cloudProgressiveStartup, true);
+    assert.equal(dials.cloudWeatherSeed, 13);
+    assert.equal(dials.cloudWindSpeed, 0);
+  }
+  const on = payloads.get("E-WX-cold-map-on");
+  const off = payloads.get("E-WX-cold-map-off");
+  assert.deepEqual(on, {
+    ...off,
+    volumetric: { ...off.volumetric, cloudWeatherMap: true },
+  });
 });
 
 test("P1: E-M-water is a capture cell on both renderers and is not in the default cells", () => {

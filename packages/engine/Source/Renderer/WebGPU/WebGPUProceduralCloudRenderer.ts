@@ -184,6 +184,7 @@ import {
 import {
   CLOUD_DENSITY_ORIGIN_PHASE_FLOATS,
   CLOUD_DENSITY_PRIMARY_ORIGIN_FLOATS,
+  cloudEffectiveCoverage,
   writeCloudDensityAdvectedOriginPhases,
   writeCloudMorphologyOriginHighLow,
 } from "./WebGPUCloudDensityDomain.js";
@@ -676,12 +677,16 @@ export interface CloudCache {
   startupPreviewDrawn: boolean;
   usingStartupPreview: boolean;
   selectedMarchPipeline: GPURenderPipeline | null;
+  /** Color format of the selected ordinary march. */
+  selectedMarchFormat: GPUTextureFormat | null;
   selectedMarchDefinesHi: number;
   selectedMarchDefinesExt: number;
   typedWeather: CloudTypedWeather | null;
   spatialRootBridge: CloudSpatialProxyRootBridge | null;
   weatherMaterialsRequested: boolean;
   realizedPreviewSourceOff: boolean;
+  /** The frame permits the full-quality single-deck march (`cloudSingleDeckSpecialization`). */
+  singleDeckSpecialization: boolean;
   spatialOccupancy: CloudSpatialOccupancy | null;
   spatialOccupancyActive: boolean;
   weatherBounds: CloudWeatherBounds | null;
@@ -1495,12 +1500,14 @@ export function ensureCloudCache(
       startupPreviewDrawn: false,
       usingStartupPreview: false,
       selectedMarchPipeline: null,
+      selectedMarchFormat: null,
       selectedMarchDefinesHi: 0,
       selectedMarchDefinesExt: 0,
       typedWeather: null,
       spatialRootBridge: null,
       weatherMaterialsRequested: false,
       realizedPreviewSourceOff: false,
+      singleDeckSpecialization: false,
       spatialOccupancy: null,
       spatialOccupancyActive: false,
       weatherBounds: null,
@@ -3354,6 +3361,7 @@ function requestCloudMarchPipeline(
     cache.geographicWindRequested,
     emit ? CLOUD_MARCH_EMIT_DEFINES_HI : 0,
     cache.realizedPreviewSourceOff,
+    cache.singleDeckSpecialization,
   );
   const prepared = prepareCloudMarchVariant(
     context,
@@ -3367,11 +3375,78 @@ function requestCloudMarchPipeline(
   if (!prepared) {
     return null;
   }
-  const { pipeline: ready, module } = prepared;
+  let { pipeline: ready, module } = prepared;
+  let readyExt = definesExt;
+  if (
+    !ready &&
+    !emit &&
+    !primaryReuse &&
+    cache.selectedMarchPipeline &&
+    cache.selectedMarchFormat === format &&
+    cache.selectedMarchDefinesHi === definesHi &&
+    cache.selectedMarchDefinesExt !== definesExt
+  ) {
+    // Leaving the single-deck specialization: while this ordinary recipe
+    // compiles, the specialized march already drawing stands in when this
+    // recipe is its ordinary form, so leaving never blanks a frame. The
+    // full-quality march folds four frame decisions to constants; while the
+    // frame's decisions equal them the image is the same. Nothing compiles for
+    // the stand-in.
+    const family = (ext: number, specialization: boolean): number =>
+      cloudMarchDefinesExt(
+        cache.uniformData,
+        { selectedDefinesHi: definesHi, selectedDefinesExt: ext },
+        cache.geographicWindRequested,
+        0,
+        cache.realizedPreviewSourceOff,
+        specialization,
+      );
+    const specialized = (ext: number): boolean =>
+      family(ext, true) === ext && family(ext, false) !== ext;
+    const drawnExt = cache.selectedMarchDefinesExt;
+    if (
+      family(drawnExt, false) === family(definesExt, false) &&
+      specialized(drawnExt)
+    ) {
+      return cache.selectedMarchPipeline;
+    }
+  }
+  if (!ready && !emit && !primaryReuse) {
+    // While the specialization compiles, the frame's ordinary counterpart (the
+    // same request resolved without it) draws in its place if it is already
+    // compiled, whatever march drew before. Nothing compiles for it, so a cold
+    // start still waits for the one march it requested.
+    const ordinaryExt = cloudMarchDefinesExt(
+      cache.uniformData,
+      features,
+      cache.geographicWindRequested,
+      0,
+      cache.realizedPreviewSourceOff,
+      false,
+    );
+    if (ordinaryExt !== definesExt) {
+      const counterpart = prepareCloudMarchVariant(
+        context,
+        cache,
+        PROCEDURAL_CLOUDS_SOURCE,
+        { format, definesHi, definesExt: ordinaryExt },
+        CLOUD_MARCH_EMITTED_FORMAT,
+        false,
+        false,
+        true,
+      );
+      if (counterpart) {
+        ready = counterpart.pipeline;
+        module = counterpart.module;
+        readyExt = ordinaryExt;
+      }
+    }
+  }
   // Pending recipes must not invalidate the selected mask and shadow modules.
   if (ready && !emit && !primaryReuse) {
+    cache.selectedMarchFormat = format;
     cache.selectedMarchDefinesHi = definesHi;
-    cache.selectedMarchDefinesExt = definesExt;
+    cache.selectedMarchDefinesExt = readyExt;
   }
   if (ready && !emit && !primaryReuse && cache.maskShaderModule !== module) {
     cache.maskShaderModule = module;
@@ -3946,6 +4021,24 @@ export function prepareCloudFrameAndEncodeMask(
           );
         }
       }
+      if (
+        config.prefetchManagedWeather &&
+        config.cloudWeatherMap === true &&
+        Math.fround(config.cloudDensity ?? 0.3) > 0 &&
+        Math.fround(
+          1 - cloudEffectiveCoverage((config.cloudCoverage ?? 0.5) * 2),
+        ) < 1
+      ) {
+        const generation = cloudResourceGeneration(context);
+        config.prefetchManagedWeather(
+          WEATHER_TEX_W,
+          WEATHER_TEX_H,
+          () =>
+            context._cloudCache === cache &&
+            context._device === device &&
+            cloudResourceGeneration(context) === generation,
+        );
+      }
       frameState.commandsDeferred = (frameState.commandsDeferred ?? 0) + 1;
       stages.endStage(CloudCpuStage.PACK);
       packStageOpen = false;
@@ -4265,6 +4358,8 @@ export function prepareCloudFrameAndEncodeMask(
     // procedural map is kept until then, which avoids an overcast-everywhere flash.
     const weatherProvider = config.weatherProvider;
     cache.realizedPreviewSourceOff = cloudRealizedPreviewSourceOff(config);
+    cache.singleDeckSpecialization =
+      config.cloudSingleDeckSpecialization === true;
     const usesPublication =
       typeof weatherProvider?.getPackedPublication === "function";
     const publication = usesPublication

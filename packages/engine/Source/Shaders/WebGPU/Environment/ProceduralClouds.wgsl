@@ -637,7 +637,11 @@ fn noiseBakedEnabled() -> bool {
 //>>ifdef CLOUD_REALIZED_PREVIEW
 //>>else
 fn planetDensityEnabled() -> bool {
+//>>ifdef CLOUD_SINGLE_DECK_FULL
+  return true;
+//>>else
   return (u32(cloud.qualityFlags) & QF_PLANET_DENSITY) != 0u;
+//>>endif
 }
 //>>endif
 
@@ -2093,7 +2097,11 @@ fn raySphereIntersect(ro: vec3<f32>, rd: vec3<f32>, radius: f32) -> vec2<f32> {
 //>>ifdef CLOUD_REALIZED_PREVIEW
 //>>else
 fn highPrecisionEnabled() -> bool {
+//>>ifdef CLOUD_SINGLE_DECK_FULL
+  return true;
+//>>else
   return (u32(cloud.qualityFlags) & QF_HIGH_PRECISION) != 0u;
+//>>endif
 }
 //>>endif
 
@@ -2164,7 +2172,11 @@ fn cloudPhase(cosTheta: f32) -> f32 {
 // The lower quality tiers set it; the cinematic full-resolution tier and the
 // escape hatch leave it clear, so the straight march below runs instead.
 fn lightConeEnabled() -> bool {
+//>>ifdef CLOUD_SINGLE_DECK_FULL
+  return false;
+//>>else
   return (u32(cloud.qualityFlags) & QF_LIGHT_CONE) != 0u;
+//>>endif
 }
 
 // Fixed 6-tap cone kernel (Schneider, "Real-Time Volumetric Cloudscapes of
@@ -3184,7 +3196,11 @@ fn marchDeck(
 // is the default, fragmentMain marches exactly one shell from
 // cloud.cloudLayerBottom/Top and composites it over the scene directly.
 fn multiDeckEnabled() -> bool {
+//>>ifdef CLOUD_SINGLE_DECK_FULL
+  return false;
+//>>else
   return (u32(cloud.qualityFlags) & QF_MULTI_DECK) != 0u;
+//>>endif
 }
 
 //>>ifdef CLOUD_MARCH_EMIT_RECONSTRUCTION

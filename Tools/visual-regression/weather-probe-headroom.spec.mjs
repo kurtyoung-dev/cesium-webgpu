@@ -751,6 +751,7 @@ test("capture doctrine traverses the shared helper and every direct probe consum
     "Tools/visual-regression/probe-weather-edr-mock.mjs",
     "Tools/visual-regression/probe-weather-ingest.mjs",
     "Tools/visual-regression/probe-weather-metar.mjs",
+    "Tools/visual-regression/probe-weather-regional-tails.mjs",
     "Tools/visual-regression/probe-weather-seam-poles.mjs",
   ]);
   assert.deepEqual(weatherCaptureDoctrineFailures(), []);

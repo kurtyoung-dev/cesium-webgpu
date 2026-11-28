@@ -193,7 +193,7 @@ export const CLOUD_LIFECYCLE_DEFAULTS = Object.freeze({
  *
  * @param {{maxRows: number, tailRows: number, pollMs: number,
  *   attachDeadlineMs: number, marchPassLabels: string[],
- *   moduleLabels?: string[]}} config `moduleLabels` are the shader-module
+ *   moduleLabels?: string[], captureFirstDraw?: boolean}} config `moduleLabels` are the shader-module
  *   labels whose creations the recorder counts.
  */
 export function installCloudLifecycleRecorder(config) {
@@ -290,7 +290,146 @@ export function installCloudLifecycleRecorder(config) {
       );
     }
   };
+  // Read only after a march and its composite advanced this frame. The two
+  // main bind-group slots may retain an older view, so only a consensus among
+  // entries for this uniform buffer can identify binding 4. Never query a
+  // provider for packed bytes here: even its publication accessor can fetch.
+  const weatherAtComposite = (collection, cache) => {
+    const config = collection?._volumetric;
+    const managed = collection?._weatherState;
+    const provider = config?.weatherProvider ?? managed?._provider;
+    const publicationField =
+      provider && Object.getOwnPropertyDescriptor(provider, "_publication");
+    const publication = publicationField?.value;
+    const published = publication?.current;
+    const applied = cache.uniformData?.[64];
+    const version = cache.weatherProviderVersion;
+    const contentVersion = cache.weatherContentVersion;
+    const views = cache.mainBindGroups
+      ?.filter(
+        (entry) =>
+          entry &&
+          cache.uniformBuffer &&
+          entry.uniformBuffer === cache.uniformBuffer,
+      )
+      .map((entry) => entry.weatherView);
+    const boundView =
+      views?.length && views[0] && views.every((view) => view === views[0])
+        ? views[0]
+        : null;
+    const view = !boundView
+      ? "unknown"
+      : boundView === cache.weatherFallbackView
+        ? "fallback"
+        : boundView === cache.weatherView
+          ? "map"
+          : "unknown";
+    let source = "unknown";
+    if (view === "fallback" && applied === 0) {
+      source = "fallback";
+    } else if (view === "map" && applied === 1) {
+      if (
+        version === -1 &&
+        contentVersion === -1 &&
+        cache.proceduralWeatherBytes &&
+        cache.weatherProviderBytes === null
+      ) {
+        source = "procedural";
+      } else if (
+        Number.isSafeInteger(version) &&
+        version >= 0 &&
+        Number.isSafeInteger(contentVersion) &&
+        contentVersion >= 0 &&
+        cache.weatherProviderBytes?.byteLength > 0
+      ) {
+        if (publicationField && "value" in publicationField) {
+          source =
+            published &&
+            published.bytes === cache.weatherProviderBytes &&
+            publication.version === version &&
+            published.contentVersion === contentVersion
+              ? "current-provider"
+              : "retained-provider";
+        } else {
+          source = "provider-unverified";
+        }
+      }
+    }
+    return {
+      requestedMap: config ? config.cloudWeatherMap === true : null,
+      providerPresent: config || managed ? !!provider : null,
+      appliedMap: applied === 0 || applied === 1 ? applied === 1 : null,
+      view,
+      source,
+      uploadedVersion: Number.isSafeInteger(version) ? version : null,
+      uploadedContentVersion: Number.isSafeInteger(contentVersion)
+        ? contentVersion
+        : null,
+      publishedVersion: publication?.version ?? null,
+      publishedContentVersion: published?.contentVersion ?? null,
+      publishedTimeMs: published?.timeMs ?? null,
+      publishedValidTime: published?.validTime ?? null,
+      managedSeed:
+        provider && provider === managed?._owned
+          ? (managed._seed ?? null)
+          : null,
+    };
+  };
   let pendingStartMs = null;
+  let priorCache;
+  let priorExecuteSerial;
+  let firstCloudImage = null;
+  let firstWeatherImage = null;
+  if (config.captureFirstDraw) {
+    root.__takeFirstCloudImage = (weather = false) => {
+      if (weather) {
+        const captured = firstWeatherImage;
+        firstWeatherImage = null;
+        return captured;
+      }
+      const captured = firstCloudImage;
+      firstCloudImage = null;
+      return captured;
+    };
+  }
+  // postRender runs synchronously after context.endFrame. A second render
+  // would replace the first march with the next frame.
+  const captureFirstDraw = (scene, row) => {
+    const canvas = scene.canvas;
+    const gate = root.__webgpuGate;
+    const liveness = {
+      frameNumber: row.frameNumber,
+      gateArmed: gate?.armedDevices > 0,
+      deviceLost: gate?.deviceLost ?? null,
+    };
+    const image = {
+      row,
+      width: canvas?.width ?? null,
+      height: canvas?.height ?? null,
+      liveness,
+      capturedAtMs: null,
+      dataUrl: null,
+      error: null,
+    };
+    if (
+      root.viewer?.scene !== scene ||
+      !Number.isSafeInteger(row.frameNumber)
+    ) {
+      image.error = "No current cloud march and composite on this scene";
+      return image;
+    }
+    if (!liveness.gateArmed || liveness.deviceLost || gate.errors?.length) {
+      image.error = "WebGPU error gate is unarmed or reports an error";
+      return image;
+    }
+    try {
+      image.dataUrl = canvas.toDataURL("image/png");
+      image.capturedAtMs = performance.now();
+    } catch (error) {
+      image.error = String(error);
+    }
+    return image;
+  };
   // With heartbeat on, each clouds-on frame prints a begin and an end line;
   // console lines reach the probe as they are printed, so the lines before a
   // frame that never ends are kept even when the page no longer answers.
@@ -301,6 +440,10 @@ export function installCloudLifecycleRecorder(config) {
   };
   const onPreRender = (scene) => {
     pendingStartMs = performance.now();
+    if (config.captureFirstDraw) {
+      priorCache = scene.context?._cloudCache;
+      priorExecuteSerial = priorCache?.executeSerial;
+    }
     const collection =
       scene && scene.globe && scene.globe.defaultCloudCollection;
     if (collection && collection.enableVolumetric === true) {
@@ -369,6 +512,66 @@ export function installCloudLifecycleRecorder(config) {
         noiseResident,
         qualityFlags,
       };
+      if (config.captureFirstDraw) {
+        row.compositeEncoded =
+          cloudsOn &&
+          drawn &&
+          Number.isSafeInteger(cache?.executeSerial) &&
+          (cache === priorCache
+            ? cache.executeSerial > priorExecuteSerial
+            : cache.executeSerial === 1);
+        priorCache = undefined;
+        row.selectedMarchDefinesHi = cache?.selectedMarchDefinesHi ?? null;
+        row.selectedMarchDefinesExt = cache?.selectedMarchDefinesExt ?? null;
+        row.selectedMarchPipelineLabel =
+          cache?.selectedMarchPipeline?.label ?? null;
+        row.usingStartupPreview = cache?.usingStartupPreview ?? null;
+        if (noiseResident) {
+          state.firstNoiseResident ??= row;
+        }
+        if (row.compositeEncoded) {
+          row.weather = weatherAtComposite(collection, cache);
+          if (
+            row.weather.source === "current-provider" ||
+            (row.weather.source === "procedural" &&
+              row.weather.providerPresent === false)
+          ) {
+            state.firstCurrentWeatherComposite ??= row;
+            if (row.usingStartupPreview === false) {
+              state.firstNonPreviewCurrentWeatherComposite ??= row;
+            }
+          }
+        }
+        if (row.compositeEncoded && !state.firstCompletedMarch) {
+          state.firstCompletedMarch = row;
+          firstCloudImage = captureFirstDraw(scene, row);
+        }
+        if (
+          row.compositeEncoded &&
+          row.weather.requestedMap === true &&
+          row.weather.source === "current-provider"
+        ) {
+          if (!state.firstProviderWeatherComposite) {
+            state.firstProviderWeatherComposite = row;
+            if (state.firstCompletedMarch === row) {
+              // The first cloud PNG already owns the bytes for this exact render.
+              firstWeatherImage = {
+                ...firstCloudImage,
+                sharesFirstCloudImage: true,
+              };
+              delete firstWeatherImage.dataUrl;
+            } else {
+              firstWeatherImage = captureFirstDraw(scene, row);
+            }
+          }
+          if (row.usingStartupPreview === false) {
+            state.firstNonPreviewProviderWeatherComposite ??= row;
+          }
+        }
+        if (row.compositeEncoded && row.usingStartupPreview === false) {
+          state.firstNonPreviewDraw ??= row;
+        }
+      }
       state.lastFrameDrawn = drawn;
       if (config.heartbeat === true) {
         const bridge = cache ? cache.spatialRootBridge : null;
@@ -443,7 +646,7 @@ export function installCloudLifecycleRecorder(config) {
 }
 
 /** The init script's configuration, with the default limits. */
-const recorderConfig = (heartbeat) =>
+const recorderConfig = (heartbeat, captureFirstDraw = false) =>
   JSON.stringify({
     maxRows: CLOUD_LIFECYCLE_DEFAULTS.maxRows,
     tailRows: CLOUD_LIFECYCLE_DEFAULTS.tailRows,
@@ -452,10 +655,24 @@ const recorderConfig = (heartbeat) =>
     marchPassLabels: CLOUD_MARCH_PASS_LABELS,
     moduleLabels: SPATIAL_PROXY_MODULE_LABELS,
     heartbeat,
+    captureFirstDraw,
   });
 
 /** The init script, as source text, with the default limits. */
 export const CLOUD_LIFECYCLE_INIT_SOURCE = `(${installCloudLifecycleRecorder.toString()})(${recorderConfig(false)});`;
+
+/** The cold cell additionally retains the first encoded cloud image. */
+export const CLOUD_LIFECYCLE_COLD_INIT_SOURCE = `(${installCloudLifecycleRecorder.toString()})(${recorderConfig(false, true)});`;
+
+/** PAGE SIDE. Take the first cloud image once, apart from the JSON recorder. */
+export function pageTakeFirstCloudImage() {
+  return /** @type {any} */ (globalThis).__takeFirstCloudImage?.() ?? null;
+}
+
+/** PAGE SIDE. Take the map-on image, or its reference to the same first cloud frame. */
+export function pageTakeFirstWeatherImage() {
+  return /** @type {any} */ (globalThis).__takeFirstCloudImage?.(true) ?? null;
+}
 
 /** The same script with the per-frame heartbeat lines, for the spatial cell. */
 export const CLOUD_LIFECYCLE_HEARTBEAT_INIT_SOURCE = `(${installCloudLifecycleRecorder.toString()})(${recorderConfig(true)});`;
@@ -752,12 +969,15 @@ export function wantsCloudLifecycle(cell) {
  */
 export async function installCloudLifecycleInit(page, cell) {
   if (wantsCloudLifecycle(cell)) {
-    await page.addInitScript({
-      content:
-        cell.cloudLifecycle === CLOUD_LIFECYCLE_STEPS.SPATIAL
-          ? CLOUD_LIFECYCLE_HEARTBEAT_INIT_SOURCE
+    const sources = {
+      [CLOUD_LIFECYCLE_STEPS.SPATIAL]: CLOUD_LIFECYCLE_HEARTBEAT_INIT_SOURCE,
+      [CLOUD_LIFECYCLE_STEPS.COLD_START]:
+        cell.cloudStartupTrace === true
+          ? CLOUD_LIFECYCLE_COLD_INIT_SOURCE
           : CLOUD_LIFECYCLE_INIT_SOURCE,
-    });
+      [CLOUD_LIFECYCLE_STEPS.TEARDOWN]: CLOUD_LIFECYCLE_INIT_SOURCE,
+    };
+    await page.addInitScript({ content: sources[cell.cloudLifecycle] });
   }
 }
 

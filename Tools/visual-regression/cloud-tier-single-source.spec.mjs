@@ -86,6 +86,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import defined from "../../packages/engine/Source/Core/defined.js";
 import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
 
 enableEngineTsResolution();
@@ -2195,7 +2196,13 @@ function collectionResolver(mutate = (text) => text) {
   const close = source.indexOf("\n  }\n", at);
   assert.ok(close > at, "_resolveVolumetricConfig has no method-depth close");
   // eslint-disable-next-line no-new-func -- the collection's own method body, executed as written
-  return new Function(source.slice(at + header.length, close));
+  const resolve = new Function(
+    "defined",
+    source.slice(at + header.length, close),
+  );
+  return function () {
+    return resolve.call(this, defined);
+  };
 }
 
 /** Every dial the class declares: each `this.x = options.x` it assigns. */

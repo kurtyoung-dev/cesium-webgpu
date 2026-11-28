@@ -88,3 +88,27 @@ test("actual selected shader validates and retains every ordinary entrypoint and
   assert(b.bindings.some((x) => x.binding === 4));
   assert(b.bindings.some((x) => x.binding === 5));
 });
+
+test("the full-quality single deck changes only four uniform reads to their proven values", () => {
+  const hi =
+    engine.defines.ShaderDefineHi.CLOUD_NOISE_BAKED_ONLY |
+    engine.defines.ShaderDefineHi.CLOUD_MORPHOLOGY_BASE_ONLY;
+  const ordinary = engine.preprocess(source, 0, hi, 0);
+  let expected = ordinary;
+  for (const [flag, value] of [
+    ["QF_PLANET_DENSITY", true],
+    ["QF_HIGH_PRECISION", true],
+    ["QF_LIGHT_CONE", false],
+    ["QF_MULTI_DECK", false],
+  ]) {
+    const read = `return (u32(cloud.qualityFlags) & ${flag}) != 0u;`;
+    assert.equal(expected.split(read).length, 2, flag);
+    expected = expected.replace(read, `return ${value};`);
+  }
+  const chosen = engine.preprocess(source, 0, hi, E.CLOUD_SINGLE_DECK_FULL);
+  assert.equal(chosen, expected);
+  const reference = JSON.parse(naga.validate_wgsl(ordinary));
+  const specialized = JSON.parse(naga.validate_wgsl(chosen));
+  assert.deepEqual(specialized.entryPoints, reference.entryPoints);
+  assert.deepEqual(specialized.bindings, reference.bindings);
+});

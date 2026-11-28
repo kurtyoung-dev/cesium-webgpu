@@ -38,6 +38,25 @@ export const SPATIAL_PROXY_DIALS = Object.freeze([
   "cloudSpatialImpostor",
 ]);
 
+// Both pages view the same fixed sky. Seed 13 puts a high-coverage synoptic
+// system east of the camera. The control uses uniform coverage in that sky.
+function startupWeatherScene(cloudWeatherMap) {
+  return Object.freeze({
+    rig: "cloud-underside-noon-cov055",
+    kind: "capture",
+    variants: Object.freeze({
+      scene: Object.freeze({
+        cloudWeatherMap,
+        cloudWeatherSeed: 13,
+        cloudWindSpeed: 0,
+        cloudProgressiveStartup: true,
+      }),
+    }),
+  });
+}
+
+const mapOn = startupWeatherScene(true);
+const mapOff = startupWeatherScene(false);
 export const CLOUD_LIFECYCLE_CELLS = Object.freeze({
   // Not in DEFAULT_CELLS: the E-G scene captured, then the managed cloud
   // collection switched off (it is configuration on the globe, never a scene
@@ -71,6 +90,21 @@ export const CLOUD_LIFECYCLE_CELLS = Object.freeze({
     kind: "capture",
     cloudLifecycle: CLOUD_LIFECYCLE_STEPS.COLD_START,
     settledPeer: "E-G",
+  }),
+  // Each first composited frame is banked with --cloud-startup-trace. The
+  // same-run peer scores its settled image. Map-on versus map-off first
+  // images compare the weather response with identical camera and clock.
+  "E-WX-map-on-peer": mapOn,
+  "E-WX-map-off-peer": mapOff,
+  "E-WX-cold-map-on": Object.freeze({
+    ...mapOn,
+    cloudLifecycle: CLOUD_LIFECYCLE_STEPS.COLD_START,
+    settledPeer: "E-WX-map-on-peer",
+  }),
+  "E-WX-cold-map-off": Object.freeze({
+    ...mapOff,
+    cloudLifecycle: CLOUD_LIFECYCLE_STEPS.COLD_START,
+    settledPeer: "E-WX-map-off-peer",
   }),
   // Not in DEFAULT_CELLS: the weather-map scene of E-W-ground (the spatial
   // proxy reads the published weather) once with both spatial dials set off,

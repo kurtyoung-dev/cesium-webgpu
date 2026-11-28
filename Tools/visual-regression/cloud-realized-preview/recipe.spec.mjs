@@ -16,6 +16,7 @@ import {
   sourceOff,
   packed,
   ext,
+  extOn,
   family,
   tick,
   read,
@@ -330,7 +331,7 @@ test("append-only bit20 ledger and actual registry preserve every previous ident
       assert.equal(engine.defines[table][key], value, key);
   assert.deepEqual(
     Object.keys(E).filter((k) => !(k in before.ShaderDefineExt)),
-    ["CLOUD_REALIZED_PREVIEW"],
+    ["CLOUD_REALIZED_PREVIEW", "CLOUD_SINGLE_DECK_FULL"],
   );
   const ledger = JSON.parse(
     read("Tools/visual-regression/fixtures/shader-registry-layout.json"),
@@ -347,4 +348,111 @@ test("append-only bit20 ledger and actual registry preserve every previous ident
       },
     ],
   );
+});
+
+test("the full-quality specialization requires the four packed decisions and explicit source intent", () => {
+  const full = E.CLOUD_SINGLE_DECK_FULL;
+  assert.equal(full, 2 ** 14);
+  const config = {
+    cloudVolumetricQuality: "cinematic",
+    cloudWeatherMap: false,
+    cloudSingleDeckSpecialization: true,
+  };
+  const forecast = (options) =>
+    engine.recipe.initialCloudMarchRecipe(
+      { ...config, ...options },
+      800,
+      "bgra8unorm",
+    );
+  assert.equal(forecast({}).definesExt, full);
+  assert.equal(extOn(packed(), {}), full);
+  for (const flag of [
+    P.CLOUD_QF_NOISE_BAKED,
+    P.CLOUD_QF_PLANET_DENSITY,
+    P.CLOUD_QF_HIGH_PRECISION,
+    P.CLOUD_QF_LIGHT_CONE,
+    P.CLOUD_QF_MULTI_DECK,
+  ]) {
+    const data = packed();
+    data[74] ^= flag;
+    assert.equal(extOn(data, {}), 0);
+  }
+  for (const options of [
+    { cloudMultiDeck: true },
+    { cloudWeatherMap: true },
+    { weatherProvider: {} },
+    { cloudHighPrecision: false },
+    { cloudVolumetricQuality: "medium" },
+  ]) {
+    assert.equal(forecast(options).definesExt ?? 0, 0);
+  }
+  assert.equal(extOn(packed(), {}, false), 0);
+  assert.equal(extOn(packed(), { vertical: true }), 0);
+  assert.equal(extOn(packed(), { populations: true }), 0);
+  assert.equal(extOn(packed(), { materials: true }), E.CLOUD_WEATHER_MATERIAL);
+  const mutant = kit.makeEngine({
+    mutations: {
+      [gpu + "WebGPUCloudMarchRecipe.ts"]: (s) =>
+        s.replace(
+          "return ShaderDefineExt.CLOUD_SINGLE_DECK_FULL;",
+          "return ordinary;",
+        ),
+    },
+  });
+  assert.equal(
+    mutant.recipe.cloudMarchDefinesExt(packed(), {}, false, 0, true, true),
+    0,
+  );
+});
+
+test("emission and primary reuse preserve the selected full-quality shader family", () => {
+  const full = E.CLOUD_SINGLE_DECK_FULL;
+  const baseHi = H.CLOUD_NOISE_BAKED_ONLY | H.CLOUD_MORPHOLOGY_BASE_ONLY;
+  const material = E.CLOUD_WEATHER_MATERIAL;
+  const selected = { selectedDefinesHi: baseHi, selectedDefinesExt: full };
+  const primary = {
+    primaryReuseDefinesHi: baseHi,
+    primaryReuseDefinesExt: full,
+  };
+  const c = kit.caller(engine);
+  for (const emit of [false, true]) {
+    for (const [exact, wanted] of [
+      [selected, full],
+      [primary, full],
+      [{ ...selected, ...primary, selectedDefinesExt: material }, full],
+      [{ ...selected, ...primary, primaryReuseDefinesExt: material }, material],
+      [{ ...selected, primaryReuseDefinesHi: baseHi }, 0],
+      [{ ...selected, selectedDefinesHi: H.CLOUD_LIGHTING_PREVIEW }, 0],
+      [{ ...primary, primaryReuseDefinesExt: material | full }, material],
+      [{ ...selected, selectedDefinesExt: 0 }, 0],
+      [{ selectedDefinesExt: full }, 0],
+      [{ primaryReuseDefinesExt: full }, 0],
+      [{ selectedDefinesHi: baseHi, primaryReuseDefinesExt: full }, 0],
+    ]) {
+      const f = kit.fixture(engine);
+      f.cache.uniformData = packed();
+      f.cache.realizedPreviewSourceOff = true;
+      f.cache.singleDeckSpecialization = true;
+      const expectedHi =
+        (exact.primaryReuseDefinesHi ?? exact.selectedDefinesHi ?? baseHi) |
+        (exact.primaryReuseDefinesHi !== undefined
+          ? H.CLOUD_PRIMARY_REUSE
+          : 0) |
+        (emit ? H.CLOUD_MARCH_EMIT_RECONSTRUCTION : 0);
+      c.requestCloudMarchPipeline(
+        f.context,
+        f.cache,
+        "rgba16float",
+        emit,
+        exact,
+      );
+      assert.equal(f.descriptors[0].definesHi, expectedHi);
+      assert.equal(f.descriptors[0].definesExt, wanted);
+      assert(
+        f.cache.marchPipelines.has(
+          `rgba16float:${expectedHi}${wanted ? `:ext=${wanted}` : ""}`,
+        ),
+      );
+    }
+  }
 });

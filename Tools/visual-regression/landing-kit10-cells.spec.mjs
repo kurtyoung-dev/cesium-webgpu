@@ -445,8 +445,8 @@ test("inertness: the probe's two calls made unreachable lose the E-LL scripts an
 
   const noInstall = await importMutated(PROBE_MODULE, [
     [
-      "await installLandingInitScripts(page, cell);",
-      "false && (await installLandingInitScripts(page, cell));",
+      "await installLandingInitScripts(page, initCell);",
+      "false && (await installLandingInitScripts(page, initCell));",
     ],
   ]);
   const a = await p14Run(

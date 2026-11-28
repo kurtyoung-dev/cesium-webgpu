@@ -375,6 +375,9 @@ class CloudCollection {
       ...this.volumetric.experimental,
       weatherProvider:
         this.volumetric.weatherProvider ?? this._weatherState?.provider,
+      prefetchManagedWeather: defined(this.volumetric.weatherProvider)
+        ? undefined
+        : this._weatherState?.prefetchPublication,
       showProceduralClouds: true,
       cloudType: this.volumetric.cloudType ?? this._cloudType,
     };

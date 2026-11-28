@@ -13,6 +13,8 @@ import vm from "node:vm";
 
 import {
   GPU_DEVICE_CENSUS_INIT_SOURCE,
+  GPU_DEVICE_CLOUD_COMPILE_TRACE_INIT_SOURCE,
+  installGpuDeviceCensus,
   PIPELINE_ROW_KINDS,
   emptyGpuDeviceCensus,
   liveRowsForLabels,
@@ -474,6 +476,158 @@ test("C3: firstCreateAtMs and lastSettleAtMs bound compile timing", async () => 
   const last = census.compile.lastSettleAtMs;
   assert.ok(last !== null && last >= 0);
   assert.ok(last >= first);
+});
+
+// The cloud startup trace is its own init script, run after the census's.
+function installCensusAndCloudTrace(realm) {
+  vm.runInNewContext(GPU_DEVICE_CENSUS_INIT_SOURCE, realm);
+  vm.runInNewContext(GPU_DEVICE_CLOUD_COMPILE_TRACE_INIT_SOURCE, realm);
+}
+
+test("C3: cold cloud intervals use the page clock and preserve overlapping native promises", async () => {
+  const { FakeGPUDevice, FakeGPUTexture, FakeGPUBuffer } = createFakeWebGPU();
+  let at = 10;
+  const realm = {
+    GPUDevice: FakeGPUDevice,
+    GPUTexture: FakeGPUTexture,
+    GPUBuffer: FakeGPUBuffer,
+    Promise,
+    performance: { now: () => at },
+  };
+  const device = new FakeGPUDevice();
+  const requests = new Map();
+  const failure = new Error("compile failed");
+  const deferred = (descriptor) => {
+    const request = Promise.withResolvers();
+    requests.set(descriptor.label, request);
+    return request.promise;
+  };
+  FakeGPUDevice.prototype.createRenderPipelineAsync = function (descriptor) {
+    assert.equal(this, device);
+    return deferred(descriptor);
+  };
+  FakeGPUDevice.prototype.createComputePipelineAsync = function (descriptor) {
+    if (descriptor.invalid) {
+      throw failure;
+    }
+    return deferred(descriptor);
+  };
+  FakeGPUDevice.prototype.createShaderModule = function (descriptor) {
+    at++;
+    if (descriptor.invalid) {
+      throw failure;
+    }
+    return { descriptor };
+  };
+  installCensusAndCloudTrace(realm);
+  device.createShaderModule({ label: "PointCloud LOD" });
+  device.createShaderModule({ label: "CloudNoiseBake" });
+  const firstLabel = "ProceduralClouds bgra8unorm:42";
+  const first = device.createRenderPipelineAsync({ label: firstLabel });
+  assert.equal(first, requests.get(firstLabel).promise);
+  at = 13;
+  const secondLabel = "CloudNoise_BakeDetailPipeline";
+  const second = device.createComputePipelineAsync({ label: secondLabel });
+  const { rows, dropped } = realm.__gpuDeviceCensus.compile.cloudTimeline;
+  assert.equal(dropped, 0);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].method, "createShaderModule");
+  assert.equal(rows[0].label, "CloudNoiseBake");
+  assert.equal(rows[0].requestedAtMs, 11);
+  assert.equal(rows[0].settledAtMs, 12);
+  assert.equal(rows[0].outcome, "returned");
+  assert.equal(rows[1].outcome, "pending");
+  assert.equal(rows[1].settledAtMs, null);
+  assert.equal(rows[1].requestedAtMs, 12);
+  assert.equal(rows[2].requestedAtMs, 13);
+  at = 20;
+  requests.get(secondLabel).reject(failure);
+  await assert.rejects(second, (error) => error === failure);
+  at = 24;
+  requests.get(firstLabel).resolve({});
+  await first;
+  assert.equal(rows[1].label, firstLabel);
+  assert.equal(rows[1].settledAtMs, 24);
+  assert.equal(rows[1].outcome, "fulfilled");
+  assert.equal(rows[2].label, secondLabel);
+  assert.equal(rows[2].settledAtMs, 20);
+  assert.equal(rows[2].outcome, "rejected");
+  assert.throws(
+    () =>
+      device.createComputePipelineAsync({ label: secondLabel, invalid: true }),
+    (error) => error === failure,
+  );
+  assert.equal(rows[3].outcome, "threw");
+  assert.throws(
+    () => device.createShaderModule({ label: "CloudNoiseBake", invalid: true }),
+    (error) => error === failure,
+  );
+  assert.equal(rows[4].outcome, "threw");
+  assert.equal(rows[4].settledAtMs, 25);
+});
+
+test("C3: cloud tracing is opt-in and bounds retained requests", () => {
+  const { census } = installCensusWithFakes();
+  assert.equal(Object.hasOwn(census.compile, "cloudTimeline"), false);
+  const { FakeGPUDevice, FakeGPUTexture, FakeGPUBuffer } = createFakeWebGPU();
+  const realm = {
+    GPUDevice: FakeGPUDevice,
+    GPUTexture: FakeGPUTexture,
+    GPUBuffer: FakeGPUBuffer,
+    performance: { now: () => 0 },
+  };
+  installCensusAndCloudTrace(realm);
+  const device = new FakeGPUDevice();
+  for (let index = 0; index < 260; index++) {
+    device.createShaderModule({ label: "CloudNoiseBake" });
+  }
+  const compile = realm.__gpuDeviceCensus.compile;
+  assert.equal(compile.cloudTimeline.rows.length, 256);
+  assert.equal(compile.cloudTimeline.dropped, 4);
+  assert.equal(compile.shaderModules.count, 260);
+});
+
+test("C3: the trace is its own installer: the census script carries none of it, and the trace needs the census", () => {
+  // The census installer takes the texture sizer alone, and its script is that
+  // one call: a page without the trace receives these bytes.
+  assert.equal(installGpuDeviceCensus.length, 1);
+  assert.ok(
+    GPU_DEVICE_CENSUS_INIT_SOURCE ===
+      `(${installGpuDeviceCensus.toString()})(${textureByteSize.toString()});`,
+    "the census script is the installer called with the sizer alone",
+  );
+  assert.doesNotMatch(GPU_DEVICE_CENSUS_INIT_SOURCE, /cloudTimeline/u);
+  assert.match(GPU_DEVICE_CLOUD_COMPILE_TRACE_INIT_SOURCE, /cloudTimeline/u);
+  const { FakeGPUDevice, FakeGPUTexture, FakeGPUBuffer } = createFakeWebGPU();
+  const realm = {
+    GPUDevice: FakeGPUDevice,
+    GPUTexture: FakeGPUTexture,
+    GPUBuffer: FakeGPUBuffer,
+    performance: { now: () => 0 },
+  };
+  const before = FakeGPUDevice.prototype.createShaderModule;
+  vm.runInNewContext(GPU_DEVICE_CLOUD_COMPILE_TRACE_INIT_SOURCE, realm);
+  assert.equal(realm.__gpuDeviceCensus, undefined);
+  assert.equal(FakeGPUDevice.prototype.createShaderModule, before);
+  installCensusAndCloudTrace(realm);
+  const wrapped = FakeGPUDevice.prototype.createShaderModule;
+  vm.runInNewContext(GPU_DEVICE_CLOUD_COMPILE_TRACE_INIT_SOURCE, realm);
+  assert.equal(FakeGPUDevice.prototype.createShaderModule, wrapped);
+  // A census that did not install (a page with no GPUBuffer) leaves it alone.
+  const partial = createFakeWebGPU();
+  const partialRealm = {
+    GPUDevice: partial.FakeGPUDevice,
+    GPUTexture: partial.FakeGPUTexture,
+    performance: { now: () => 0 },
+  };
+  const original = partial.FakeGPUDevice.prototype.createShaderModule;
+  installCensusAndCloudTrace(partialRealm);
+  assert.equal(partialRealm.__gpuDeviceCensus.installed, false);
+  assert.equal(partial.FakeGPUDevice.prototype.createShaderModule, original);
+  assert.equal(
+    Object.hasOwn(partialRealm.__gpuDeviceCensus.compile, "cloudTimeline"),
+    false,
+  );
 });
 
 // C4: Live rows by label, freedByDevice deduction, and unseen label zeroes

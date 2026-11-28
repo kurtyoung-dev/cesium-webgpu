@@ -58,6 +58,9 @@ export const sourceOff = engine.load(
 ).cloudRealizedPreviewSourceOff;
 export const ext = (d = packed(), f = { preview: true }, knownOff = true) =>
   engine.recipe.cloudMarchDefinesExt(d, f, false, 0, knownOff);
+/** The same request with `cloudSingleDeckSpecialization` set. */
+export const extOn = (d = packed(), f = {}, knownOff = true) =>
+  engine.recipe.cloudMarchDefinesExt(d, f, false, 0, knownOff, true);
 export const tick = async () => {
   await Promise.resolve();
   await Promise.resolve();

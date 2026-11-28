@@ -20,6 +20,10 @@ const formedDefaults = {
   cloudSpatialProxyFormedDomain: undefined,
 };
 const formedKeys = Object.keys(formedDefaults);
+// Boolean dials added after the legacy baseline, admitted by name; each is
+// pinned by its own spec (cloud-b3-guard-previews.spec.mjs,
+// cloud-march-variant-ladder.spec.mjs).
+const laterKeys = ["cloudSingleDeckSpecialization"];
 const currentDefaults = { ...defaults, ...formedDefaults };
 const fixture = JSON.parse(
   fs.readFileSync(
@@ -143,16 +147,30 @@ test("nine original and two formed keys are isolated; legacy core and experiment
   const legacyKeys = Object.keys(fixture.experimentalDefaults);
   assert.deepEqual(
     Object.keys(experimental).filter(
-      (key) => !keys.includes(key) && !formedKeys.includes(key),
+      (key) =>
+        !keys.includes(key) &&
+        !formedKeys.includes(key) &&
+        !laterKeys.includes(key),
     ),
     legacyKeys,
+    "the legacy experimental keys, in order, and no unlisted key",
   );
   assert.deepEqual(
     Object.keys(experimental).filter(
-      (key) => !legacyKeys.includes(key) && !formedKeys.includes(key),
+      (key) =>
+        !legacyKeys.includes(key) &&
+        !formedKeys.includes(key) &&
+        !laterKeys.includes(key),
     ),
     keys,
+    "the spatial-proxy experimental keys, in order, and no unlisted key",
   );
+  // A name on the later list must be a real dial: present, boolean, off.
+  for (const key of laterKeys) {
+    assert.ok(Object.keys(experimental).includes(key), key + ": present");
+    assert.equal(typeof experimental[key], "boolean", key + ": boolean");
+    assert.equal(experimental[key], false, key + ": defaults to false");
+  }
   for (const key of legacyKeys) {
     assert.equal(experimental[key], fixture.experimentalDefaults[key], key);
     const descriptor = Object.getOwnPropertyDescriptor(experimental, key);
@@ -250,7 +268,14 @@ test("all 89 original constructor assignments survive unchanged", () => {
         node.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken,
     )
     .map((node) => node.getText(parsed).replace(/\s/g, ""));
-  assert.deepEqual(assignments, fixture.constructorAssignments);
+  const legacy = assignments.filter(
+    (text) => !laterKeys.some((key) => text.startsWith(`experimental.${key}=`)),
+  );
+  assert.deepEqual(
+    legacy,
+    fixture.constructorAssignments,
+    "the 89 legacy constructor assignments, and no unlisted one",
+  );
 });
 
 test("actual query and producer budgets receive the validated public controls", () => {

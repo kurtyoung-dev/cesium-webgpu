@@ -845,6 +845,121 @@ spec(
 );
 
 spec(
+  "cooperative weather packing gives timers regular turns and preserves complete results",
+  async (t) => {
+    const { api } = await fixture(t);
+    const field = await api.generateSynopticWeatherField(
+      13,
+      32,
+      17,
+      Date.UTC(2026, 5, 21, 18),
+      () => false,
+      false,
+    );
+    const missing = {
+      ...field,
+      coverage: field.coverage.slice(),
+      noDataFill: { kind: "constant", coverage: 0.17 },
+    };
+    missing.coverage.fill(Number.NaN, 0, 128);
+    const width = 257,
+      height = 257;
+    const reference = [field, missing].map((sample) =>
+      api.packWeatherFieldDetailed(sample, width, height),
+    );
+    assert.equal(reference[0].observedTexels, width * height);
+    assert.ok(reference[1].filledTexels > 0);
+    assert.ok(reference[0].vertical?.bytes.length === width * height * 4);
+    const count = Math.ceil(height / 8);
+    const expectedTimerTurns = Array.from(
+      { length: Math.ceil(count / 4) },
+      (_, index) => 1 + index * 4,
+    );
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "scheduler");
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, "scheduler", previous);
+      else delete globalThis.scheduler;
+    });
+    let schedulerCalls = 0,
+      timerCalls = 0,
+      turns = 0,
+      stopAt = Infinity;
+    let cancel = false;
+    const timerTurns = [];
+    function advance(resolve, fromTimer = false) {
+      setImmediate(() => {
+        turns++;
+        if (fromTimer) timerTurns.push(turns);
+        if (turns === stopAt) cancel = true;
+        resolve();
+      });
+    }
+    const scheduler = {
+      yield() {
+        assert.equal(this, scheduler);
+        schedulerCalls++;
+        return new Promise((resolve) => advance(resolve));
+      },
+    };
+    t.mock.method(globalThis, "setTimeout", (resolve, delay) => {
+      assert.equal(delay, 0);
+      timerCalls++;
+      advance(resolve, true);
+    });
+    async function run(host, sample, interrupt = Infinity) {
+      Object.defineProperty(globalThis, "scheduler", {
+        configurable: true,
+        value: host,
+      });
+      schedulerCalls = timerCalls = turns = 0;
+      timerTurns.length = 0;
+      stopAt = interrupt;
+      cancel = false;
+      return api.packWeatherFieldDetailedAsync(
+        sample,
+        width,
+        height,
+        { useWorkers: false },
+        () => cancel,
+      );
+    }
+    for (const [i, sample] of [field, missing].entries()) {
+      assert.deepEqual(await run(scheduler, sample), reference[i]);
+      assert.deepEqual(timerTurns, expectedTimerTurns);
+      assert.deepEqual(
+        [schedulerCalls, timerCalls, turns],
+        [count - expectedTimerTurns.length, expectedTimerTurns.length, count],
+      );
+    }
+    for (const host of [undefined, {}]) {
+      assert.deepEqual(await run(host, field), reference[0]);
+      assert.deepEqual([schedulerCalls, timerCalls, turns], [0, count, count]);
+    }
+    const rejected = {
+      yield() {
+        schedulerCalls++;
+        return Promise.reject(new Error("task aborted"));
+      },
+    };
+    assert.deepEqual(await run(rejected, field), reference[0]);
+    assert.deepEqual([schedulerCalls, timerCalls, turns], [1, count, count]);
+    for (const host of [scheduler, undefined]) {
+      for (const stop of [3, 5]) {
+        assert.equal(await run(host, field, stop), null);
+        assert.equal(turns, stop);
+        assert.equal(schedulerCalls + timerCalls, stop);
+        if (host) {
+          assert.deepEqual(
+            timerTurns,
+            expectedTimerTurns.filter((turn) => turn <= stop),
+          );
+        }
+      }
+    }
+  },
+);
+
+spec(
   "explicit source,packing and wind controls retain cooperative output without creating a worker",
   async (t) => {
     const { api, record } = await fixture(t);

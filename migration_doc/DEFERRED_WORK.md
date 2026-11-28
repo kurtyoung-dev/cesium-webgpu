@@ -37907,3 +37907,180 @@ the library depth view, the user-stage rebuild, the format following the HDR can
 
 - **Closes when:** a post-process dial piece on the landing stage turns each of these on and a cell captures it in Edge, so the next engine lane that edits these files has a browser leg for them.
 - **Source:** the split's Edge sheet (`_lane-out/EDGE_SHEET_PP-SPLIT.md`, the paragraph "Not measured in a browser by any cell"), stated to the maintainer as a limit of the leg.
+
+## 2026-11-27 — rows filed by the seat with the cloud weather-playback batch (what its audit and its browser review left open)
+
+Filed by the seat with the batch that brings the opt-in full-quality single-deck cloud march, the managed-weather
+prefetch and the cold-start landing cells. The batch repairs none of the rows below. Line numbers are read on the tree
+the batch lands; paths are under `packages/engine/Source/` unless they say otherwise. "Contended" marks a number read
+while the machine's CPU stood above the landing probe's contention guard: a lead to be measured again, not a result.
+
+### NEW-CLOUD-SINGLE-DECK-VARIANT-DEFAULT — the full-quality single-deck march is opt-in until its cost is measured on a quiet machine — **OPEN** (engine, WebGPU; a default, by the maintainer's rule)
+
+`CloudVolumetrics.experimental.cloudSingleDeckSpecialization` (`Scene/CloudVolumetrics.js:915`) selects a march variant
+whose image equals the ordinary march's (0 changed pixels at orbit and near the ground at noon and at night: the three
+opt-in cells against the ordinary cells of the same build, each pair captured after the surface has settled). It is
+off by default because the maintainer's rule lets a cloud path be the default only if it passes a browser review for
+performance, and every frame-time, pass-cost and startup line of that review read `unmeasured-contended`. Contended
+readings, on the build in which the variant was the default: the first cloud frame arrived 1.3 to 3.1 s sooner on the
+three cells that take the variant and not on the multi-deck flight cell.
+
+- **Where:** `Renderer/WebGPU/WebGPUCloudMarchRecipe.ts` (`cloudMarchDefinesExt`, `initialCloudMarchRecipe`).
+- **Closes when:** a sitting whose PF-1, PF-2 and PF-3 lines are measured (not contended) reads no `over` for the
+  variant on `E-ON-full`, `E-ON-full-night` and `E-ON-full-orbit` against `E-G`, `E-G-night` and `E-O`, and the default
+  is changed with the specs that pin it, or the maintainer rules otherwise.
+
+### NEW-CLOUD-VARIANT-STRIP-FOLDED-BRANCHES — the variant folds four predicates but keeps every branch they guard in the shader text — **OPEN** (engine, WebGPU; startup cost)
+
+The four `//>>ifdef CLOUD_SINGLE_DECK_FULL` blocks (`Shaders/WebGPU/Environment/ProceduralClouds.wgsl:640, 2100, 2175,
+3199`) replace four flag reads by constants. The preprocessed variant is 178 bytes smaller than the ordinary source
+of 156,695 bytes, with the same functions: the light-cone march, the multi-deck loop and the low-precision paths are
+all still there, and the driver's compiler does the removal.
+
+- **Closes when:** the guarded branches leave the variant's text, the variant stays valid WGSL with the same bindings,
+  its image stays equal to the ordinary march's on the three `E-ON-full` cells, and the startup trace shows what the
+  change bought.
+
+### NEW-CLOUD-LIGHT-CONE-TIER-SPECIALIZATION — the two light-cone tiers that `auto` uses at orbit and in between have no specialization — **OPEN** (engine, WebGPU; startup cost)
+
+The variant requires the light cone off (`Renderer/WebGPU/WebGPUCloudMarchRecipe.ts:133`); tiers 1 and 2 set
+`lightConeSampling: true` (`Renderer/WebGPU/WebGPUCloudTierPresets.ts:218, 240`). A scene on `auto` therefore gets the
+specialization only near the ground.
+
+- **Closes when:** a second specialization (cone on, one deck, high precision, planet density) exists behind its own
+  define bit inside the cloud range, or a measurement shows it buys nothing.
+
+### NEW-CLOUD-VARIANT-TOGGLE-EDGE-CELL — no browser cell toggles into or out of the variant and counts the frames until clouds draw — **OPEN** (probe kit)
+
+That a frame which can be drawn is drawn while the other recipe compiles (the ordinary counterpart when entering the
+variant, the variant when leaving it) is pinned in Node (`Tools/visual-regression/cloud-march-variant-ladder.spec.mjs`,
+the tables TOGGLES and ELIGIBLE). No landing cell switches the weather map, multi-deck or the dial during a run and
+reads, frame by frame, whether clouds were drawn.
+
+- **Closes when:** a step piece does the switch on a running page and a cell reports zero undrawn frames across it.
+
+### NEW-CLOUD-WEATHER-PREFETCH-WEBGL — the managed-weather prefetch has no WebGL caller — **OPEN** (parity)
+
+While the WebGPU cloud noise is not ready, `prepareCloudFrameAndEncodeMask`
+(`Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts:4025-4033`) calls `config.prefetchManagedWeather`, the hook
+`CloudCollection` forwards (`Scene/CloudCollection.js:378`) from `CloudWeatherState` (`Scene/CloudWeatherState.js:47-63`),
+so the collection's first synoptic publication starts one microtask after the render. No WebGL path calls the hook.
+
+- **Closes when:** a WebGL caller exists at the equivalent not-ready point, or it is ruled that WebGL has no such
+  window.
+
+### NEW-CLOUD-SPATIAL-BRIDGE-EXT-EXCLUSION — the spatial root bridge and the single-deck variant exclude each other only by their preconditions — **OPEN** (engine, WebGPU; latent)
+
+The bridge is handed the selected extension word (`Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts:5532`) and requires
+it to equal an extension requested from features alone (`Renderer/WebGPU/WebGPUCloudSpatialProxyRootBridge.ts:210`). It
+never meets the variant's bit only because the variant needs the weather map off and the bridge needs a publication. A
+change to either precondition would make them meet.
+
+- **Closes when:** the comparison names the bits it means, with a case for the variant's bit.
+
+### NEW-NIGHT-SURFACE-LATE-SETTLE — near the ground the nearest sea surface is not settled until some 160 to 190 frames after the page starts — **OPEN** (engine, WebGPU; cause not established)
+
+On the night underside scene (`Tools/visual-regression/rigs/cloud-underside-night-cov055.mjs`: 800 m, local midnight,
+sky hidden) a capture at frame 150 or 171 of the page shows the lowest rows of the frame as one frozen colour and then
+pure black, where a capture at frame 189 or later shows the dark sea surface with its gradient. On the noon sibling a
+capture at frame 155 differs from later ones in the same rows (48,727 pixels) and a capture at frame 164 or later does
+not. Cloud pipelines were not pending at any of these captures, and the terrain tiles alive at the end are the same
+levels in every run. What is still settling was not found.
+
+- **Closes when:** the cause is named with its file and line and either repaired or shown to be the intended
+  progressive behaviour.
+
+### NEW-KIT-SETTLE-AFTER-FIRST-CLOUD-FRAME — a rig's settle is counted in frames after the first cloud frame, so a faster cloud start moves the capture earlier — **OPEN** (probe kit)
+
+`cloud-underside-night-cov055` settles 90 frames (`Tools/visual-regression/rigs/cloud-underside-night-cov055.mjs:51`).
+When the clouds are ready 68 frames sooner the capture falls 68 frames sooner, into the window of the row above, and an
+identity cell reads red for a build whose image is the same. The two opt-in ground rigs settle 200 frames
+(`Tools/visual-regression/rigs/cloud-eon-full.mjs:66`, `Tools/visual-regression/rigs/cloud-eon-full-night.mjs:64`) as a
+stop-gap.
+
+- **Closes when:** the landing stage can wait on a readiness signal of the surface (or on a frame of the page, not of
+  the clouds), and the ground cells use it.
+
+### NEW-CLOUD-HIGH-PRESET-COST — at the `high` preset the cloud pass reads far over a frame at orbit and in flight — **OPEN** (engine, WebGPU; performance, contended readings)
+
+On an NVIDIA 10-series card, contended: the cloud pass alone read about 490 ms on `E-O` (6,608 km, 2048 x 2048, MSAA 4,
+one deck) and about 121 ms on `E-F` (2,500 m, 1080p HDR, multi-deck); near the ground on `auto` it read 14 to 18 ms
+at 1024 x 768. Volumetric clouds stay off in a default viewer on these numbers.
+
+- **Closes when:** a measured sitting gives the three heights' cost per tier, and the tier a default would use holds a
+  16.7 ms frame at 1080p, or the gap is ruled.
+
+### NEW-CLOUD-GATE-CAPTURES-REALISM — the three landing captures of the clouds fail a plain realism reading — **OPEN** (engine, WebGPU; quality, a lead)
+
+Read by the seat on main's own captures (the gate rigs hide the sky and the imagery and switch the weather map off, so
+this is a lead): from orbit an even fine speckle over the whole disc with concentric ring patterns and no clear and
+covered regions; in flight a soft fog with no lit and shaded sides and a hard line at the horizon; near the ground
+real volume, with holes of a few black pixels along the lower cloud edge and a visible dither at soft edges.
+
+- **Closes when:** a realism row on scenes meant for it (sky, atmosphere, imagery and weather map on) at orbit, in
+  flight and on the ground is registered and read, and each item is repaired or ruled.
+
+### NEW-WEATHER-CAPTURE-DOCTRINE-INSTALLER — the capture doctrine does not notice a consumer that never installs the pin harness — **OPEN** (probe kit)
+
+A consumer of `lib/weather-probe-pinning.mjs` with the call to `installWeatherPinHarnessOnPage` removed still passes
+the doctrine's census: `CANONICAL_INSTALLER_MISSING` (`Tools/visual-regression/lib/weather-capture-doctrine.mjs:12`)
+does not fire for it. The regional probe's own spec catches it for that probe only.
+
+- **Closes when:** the census fails a consumer without the installer, with an inertness mutant.
+
+### NEW-KIT-SPEC-SOURCE-SLICE-SANDBOXES — specs that copy a slice of the cloud renderer's source into their own sandbox limit which identifiers that slice may use — **OPEN** (probe kit; developer experience)
+
+Seven files under `Tools/visual-regression/` (six specs and one test support) extract `requestCloudMarchPipeline` and
+its neighbours as text and evaluate them with a fixed set of identifiers. A change that needs one more identifier inside the slice turns them red for no behavioural reason; the
+stand-in of this batch is written through `cloudMarchDefinesExt` alone for that reason
+(`Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts:3409, 3419`).
+
+- **Closes when:** those specs import the functions they exercise, or share one sandbox builder that derives its
+  identifiers from the slice.
+
+### NEW-KIT-PF4-FLOOR-BELOW-REPEAT-SPREAD — the landing probe's allocation line reads `over` on the night underside cell inside that cell's own run-to-run spread — **OPEN** (probe kit; a measured red, reported as measured)
+
+PF-4 compares the arms' mean live bytes against a provisional floor of 40,000 B taken from another cell. On
+`E-G-night` the same build's two runs differ by more than that: main's own two runs read 262,476,273 and 262,550,553 B
+(74,280 B apart), the candidate's 262,587,693 and 262,525,793 B, the ranges overlapping, and the line read `over` at
++43,330 B (and at +86,660 B in the sitting before). The bytes are terrain tile buffers: 59 to 66 tiles are alive at the
+end of the page on main and 64 to 70 on the candidate, textures equal. Six alternating runs an arm of that cell alone
+then read `within`: main 262,550,553 to 262,575,313 B (66 to 68 tiles, mean 262,560,870), the candidate 262,513,413 to
+262,600,073 B (63 to 70 tiles, mean 262,548,490). The two `over` readings were the cell's own spread at two runs.
+
+- **Closes when:** the allocation line takes its floor from the cell's own repeat spread, as the pixel line does (or
+  asks for enough repeats to have one), so that a two-run pair cannot read `over` inside the spread.
+
+### NEW-CLOUD-VARIANT-LEAVE-WINDOW — leaving the single-deck variant draws its folded constants until the ordinary march has compiled — **OPEN** (engine, WebGPU; opt-in path)
+
+With the dial on, a change of one of the four folded decisions (multi-deck switched on, say) asks for the ordinary
+march; if that march was never compiled the variant keeps drawing, with its constants, for the length of one compile,
+so the new setting shows late. The fork's feature ladder behaves the same way for any feature it drops while a march
+compiles, and the public documentation of the dial says it; the reviewer's proposal is to prepare the ordinary
+counterpart once the variant draws, as the emitting path prepares its twin, so that leaving is immediate.
+
+- **Where:** `Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts`, `requestCloudMarchPipeline` (the stand-in).
+- **Closes when:** the counterpart is prepared after the variant's first drawn frame without delaying that frame, and
+  a row of the ladder spec's tables shows a leave with no stale frame; or the window is ruled acceptable for good.
+
+### NEW-CLOUD-MARCH-FAILED-COMPILE-STAND-IN — a march whose compile failed stays unready for good, so a stand-in for it draws for good — **OPEN** (engine, WebGPU; latent)
+
+A failed pipeline compile is logged and its entry in the march pipeline map stays null
+(`Renderer/WebGPU/WebGPUCloudMarchPipelines.ts`, `prepareCloudMarchVariant`). A request for that recipe is then never
+ready, and whatever stands in for it (the variant when leaving, the ordinary counterpart when entering) is drawn
+indefinitely with no further signal.
+
+- **Closes when:** a failed recipe is distinguishable from a pending one where the stand-in is chosen, with a case.
+
+### NEW-CLOUD-STAND-IN-GUARDS-WITHOUT-A-CASE — two conditions of the cloud march stand-in can be removed without any spec noticing — **OPEN** (engine, WebGPU; tidy-up)
+
+In `requestCloudMarchPipeline` the stand-in for leaving the single-deck variant asks that the drawn march have the
+request's high word (`Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts:3386`) and that both resolve to the same
+ordinary extension (`:3408`). Made unreachable one at a time, neither turns a spec red. The first is implied: the
+specialization test that follows resolves the drawn extension with the request's high word, and only a neutral high
+word carries the variant's bit. The second changes only the route: without it a typed-material request is answered by
+the stand-in directly instead of through the ladder's material rung, which reaches the same stand-in, so the same
+march is drawn, but the ordinary march is then not requested as a fallback.
+
+- **Closes when:** the implied condition is removed, and the second either has a case that reads the compile
+  requests (the ordinary march is requested when a typed-material frame leaves the variant) or is removed too.

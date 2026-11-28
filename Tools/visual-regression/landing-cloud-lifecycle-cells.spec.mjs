@@ -14,9 +14,13 @@ import { fileURLToPath } from "node:url";
 import test, { after, before } from "node:test";
 
 import { mkLaneTmp, removeLaneTmp } from "../lib/lane-tmp.mjs";
-import { landingRunners } from "./fixtures/probe-landing-cells-support.mjs";
+import {
+  landingRunners,
+  writePng,
+} from "./fixtures/probe-landing-cells-support.mjs";
 
 import {
+  CLOUD_LIFECYCLE_COLD_INIT_SOURCE,
   CLOUD_LIFECYCLE_DEFAULTS,
   CLOUD_LIFECYCLE_HEARTBEAT_INIT_SOURCE,
   CLOUD_LIFECYCLE_INIT_SOURCE,
@@ -25,6 +29,8 @@ import {
   installCloudLifecycleRecorder,
   pageAwaitHeldDevice,
   pageReadCloudLifecycleRecorder,
+  pageTakeFirstCloudImage,
+  pageTakeFirstWeatherImage,
   pageReadSpatialEvidence,
   pageSwitchCloudsOff,
   runCloudTeardownSteps,
@@ -43,7 +49,10 @@ import {
   pageHoldDevice,
   pageReleaseDeviceHolder,
 } from "./lib/device-loss-steps.mjs";
-import { landingStagePayload } from "./lib/landing-cell-stage.mjs";
+import {
+  landingStagePayload,
+  stageLandingCellInPage,
+} from "./lib/landing-cell-stage.mjs";
 import {
   DEFAULT_CELLS,
   LANDING_CELLS,
@@ -56,6 +65,10 @@ import {
   readCellInitRecords,
 } from "./lib/landing-init-scripts.mjs";
 import {
+  GPU_DEVICE_CENSUS_INIT_SOURCE,
+  GPU_DEVICE_CLOUD_COMPILE_TRACE_INIT_SOURCE,
+} from "./lib/gpu-device-census.mjs";
+import {
   landingVerdicts,
   markRendererMismatch,
 } from "./lib/landing-verdicts.mjs";
@@ -63,7 +76,21 @@ import { loadRigs } from "./lib/rig-registry.mjs";
 
 const rigs = await loadRigs();
 const rigsById = new Map(rigs.map((rig) => [rig.id, rig]));
-const LIFECYCLE_CELLS = ["E-CLOUD-teardown", "E-CLOUD-cold", "E-ON-spatial"];
+// Every cell of the table that names a cloud lifecycle step, read from the
+// table so a cell added there is covered by the wiring cases below. The field
+// is read as written, so a step the recorder does not know is listed too.
+const LIFECYCLE_CELLS = Object.keys(LANDING_CELLS).filter(
+  (name) => LANDING_CELLS[name].cloudLifecycle !== undefined,
+);
+const COLD_START_CELLS = LIFECYCLE_CELLS.filter(
+  (name) => LANDING_CELLS[name].cloudLifecycle === "cold-start",
+);
+// The three cells that run the E-G and E-W-ground scenes, with their peers.
+const PEERED_LIFECYCLE_CELLS = [
+  "E-CLOUD-teardown",
+  "E-CLOUD-cold",
+  "E-ON-spatial",
+];
 
 // ---------------------------------------------------------------------------
 // Page globals, set for one case and restored after it
@@ -82,6 +109,8 @@ const PAGE_GLOBALS = [
   "viewer",
   "__cloudLifecycle",
   "__cloudLifecycleDetach",
+  "__takeFirstCloudImage",
+  "__webgpuGate",
   "__gpuDeviceCensus",
   "__landingDeviceHolder",
   "requestAnimationFrame",
@@ -198,6 +227,23 @@ async function installRecorder(config = RECORDER_CONFIG) {
 // The cells in the table
 // ---------------------------------------------------------------------------
 
+test("cells: every lifecycle cell names a step the recorder knows, and the table has the cells of each step", () => {
+  const steps = Object.values(CLOUD_LIFECYCLE_STEPS);
+  for (const name of LIFECYCLE_CELLS) {
+    assert.ok(
+      steps.includes(LANDING_CELLS[name].cloudLifecycle),
+      `${name} names a known step`,
+    );
+  }
+  for (const name of PEERED_LIFECYCLE_CELLS) {
+    assert.ok(LIFECYCLE_CELLS.includes(name), name);
+  }
+  for (const name of ["E-WX-cold-map-on", "E-WX-cold-map-off"]) {
+    assert.ok(COLD_START_CELLS.includes(name), name);
+  }
+  assert.ok(COLD_START_CELLS.length >= 3);
+});
+
 test("cells: the three cells are in the landing table, off by default, each on its peer's rig", () => {
   for (const name of LIFECYCLE_CELLS) {
     assert.ok(Object.hasOwn(LANDING_CELLS, name), `${name} in the table`);
@@ -217,7 +263,7 @@ test("cells: the three cells are in the landing table, off by default, each on i
   );
   assert.equal(LANDING_CELLS["E-ON-spatial"].settledPeer, "E-W-ground");
   assert.deepEqual(
-    LIFECYCLE_CELLS.map((name) => LANDING_CELLS[name].cloudLifecycle),
+    PEERED_LIFECYCLE_CELLS.map((name) => LANDING_CELLS[name].cloudLifecycle),
     [
       CLOUD_LIFECYCLE_STEPS.TEARDOWN,
       CLOUD_LIFECYCLE_STEPS.COLD_START,
@@ -226,8 +272,24 @@ test("cells: the three cells are in the landing table, off by default, each on i
   );
 });
 
-test("cells: every page of the three cells stages through the real payload builder with the clouds on", () => {
-  const plan = planLandingCells({ cells: LIFECYCLE_CELLS.join(",") }, rigsById);
+test("cells: every page of every lifecycle cell stages through the real payload builder with the clouds on", () => {
+  const all = planLandingCells({ cells: LIFECYCLE_CELLS.join(",") }, rigsById);
+  assert.deepEqual(
+    [...new Set(all.map((entry) => entry.cell))].sort(),
+    [...LIFECYCLE_CELLS].sort(),
+  );
+  for (const entry of all) {
+    const payload = landingStagePayload(
+      rigForPage(rigsById.get(entry.rigId), entry),
+    );
+    assert.equal(payload.cloudsEnabled, true, `${entry.cell}:${entry.page}`);
+    const want = LANDING_CELLS[entry.cell].variants?.[entry.page]?.experimental;
+    assert.deepEqual(payload.experimental, want, `${entry.cell}:${entry.page}`);
+  }
+  const plan = planLandingCells(
+    { cells: PEERED_LIFECYCLE_CELLS.join(",") },
+    rigsById,
+  );
   assert.deepEqual(
     plan.map((entry) => `${entry.cell}:${entry.renderer}:${entry.page}`),
     [
@@ -291,10 +353,66 @@ test("wiring: a lifecycle cell's page gets the recorder init script and no other
     const beating = page.calls.some(
       (call) => call.init?.content === CLOUD_LIFECYCLE_HEARTBEAT_INIT_SOURCE,
     );
-    assert.equal(plain || beating, LIFECYCLE_CELLS.includes(name), name);
-    // The spatial cell's pages print the per-frame heartbeat; the other two do not.
-    assert.equal(beating, name === "E-ON-spatial", name);
+    const cold = page.calls.some(
+      (call) => call.init?.content === CLOUD_LIFECYCLE_COLD_INIT_SOURCE,
+    );
+    assert.equal(cold, false, name);
+    assert.equal(
+      plain || beating || cold,
+      LIFECYCLE_CELLS.includes(name),
+      name,
+    );
+    // Only the spatial cells' pages print the per-frame heartbeat.
+    assert.equal(
+      beating,
+      LANDING_CELLS[name].cloudLifecycle === CLOUD_LIFECYCLE_STEPS.SPATIAL,
+      name,
+    );
+    // The page's own census is the one a page without the trace gets.
+    assert.ok(
+      page.calls.some(
+        (call) => call.init?.content === GPU_DEVICE_CENSUS_INIT_SOURCE,
+      ),
+      name,
+    );
+    assert.ok(
+      !page.calls.some(
+        (call) =>
+          call.init?.content === GPU_DEVICE_CLOUD_COMPILE_TRACE_INIT_SOURCE,
+      ),
+      name,
+    );
+    const tracedPage = recordingPage();
+    await installLandingInitScripts(tracedPage, {
+      ...LANDING_CELLS[name],
+      cloudStartupTrace: true,
+    });
+    const traced = tracedPage.calls.map((call) => call.init?.content);
+    // Every cold-start cell takes the cold recorder when traced; no other does.
+    assert.equal(
+      traced.includes(CLOUD_LIFECYCLE_COLD_INIT_SOURCE),
+      COLD_START_CELLS.includes(name),
+      name,
+    );
+    // The trace follows the census, which it needs to be installed first.
+    const census = traced.indexOf(GPU_DEVICE_CENSUS_INIT_SOURCE);
+    const trace = traced.indexOf(GPU_DEVICE_CLOUD_COMPILE_TRACE_INIT_SOURCE);
+    assert.ok(census >= 0 && trace > census, name);
   }
+});
+
+test("wiring: a traced page of a cell that is not a lifecycle cell still gets the trace after the census, and no cold recorder", async () => {
+  const page = recordingPage();
+  await installLandingInitScripts(page, {
+    ...LANDING_CELLS["E-G"],
+    cloudStartupTrace: true,
+  });
+  const scripts = page.calls.map((call) => call.init?.content);
+  assert.ok(
+    scripts.indexOf(GPU_DEVICE_CLOUD_COMPILE_TRACE_INIT_SOURCE) >
+      scripts.indexOf(GPU_DEVICE_CENSUS_INIT_SOURCE),
+  );
+  assert.ok(!scripts.includes(CLOUD_LIFECYCLE_COLD_INIT_SOURCE));
 });
 
 test("wiring: readCellInitRecords carries the recorder record of a lifecycle cell and nothing for E-G", async () => {
@@ -305,8 +423,14 @@ test("wiring: readCellInitRecords carries the recorder record of a lifecycle cel
       [pageReadSpatialEvidence, { bridge: { constructed: false } }],
     ]),
   );
-  const cold = await readCellInitRecords(page, LANDING_CELLS["E-CLOUD-cold"]);
-  assert.deepEqual(cold.cloudLifecycle, { step: "cold-start", recorder });
+  for (const name of COLD_START_CELLS) {
+    const cold = await readCellInitRecords(page, LANDING_CELLS[name]);
+    assert.deepEqual(
+      cold.cloudLifecycle,
+      { step: "cold-start", recorder },
+      name,
+    );
+  }
   const spatial = await readCellInitRecords(
     page,
     LANDING_CELLS["E-ON-spatial"],
@@ -434,6 +558,7 @@ test("recorder: attached before the clouds, it counts the clouds-on frames, the 
       assert.equal(record.framesWithCloudsOn, 9);
       assert.equal(record.firstCloudsOnFrameNumber, 103);
       assert.equal(record.firstDrawn.cloudFrame, 3);
+      assert.equal("weather" in record.firstDrawn, false);
       assert.equal(record.firstDrawn.frameNumber, 105);
       assert.equal(record.drawnFrames, 7);
       assert.equal(record.lastFrameDrawn, true);
@@ -444,6 +569,358 @@ test("recorder: attached before the clouds, it counts the clouds-on frames, the 
       // Reading detaches both listeners.
       assert.equal(scene.listeners.pre.length, 0);
       assert.equal(scene.listeners.post.length, 0);
+    },
+  );
+});
+
+test("cold recorder takes a single PNG in the first current march and composite", async () => {
+  const scene = fakeScene();
+  let reads = 0;
+  let composite = false;
+  let preview = true;
+  scene.canvas = {
+    width: 1024,
+    height: 768,
+    toDataURL(mime) {
+      assert.equal(mime, "image/png");
+      reads++;
+      return "data:image/png;base64,frame" + scene.frameState.frameNumber;
+    },
+  };
+  scene.listeners.pre.push(() => {
+    scene.context._cloudCache.executeSerial = 0;
+  });
+  scene.listeners.post.push(() => {
+    const cache = scene.context._cloudCache;
+    cache.executeSerial = composite ? 1 : 0;
+    cache.usingStartupPreview = preview;
+    cache.selectedMarchDefinesHi = preview ? 2 : 4;
+    cache.selectedMarchDefinesExt = 0;
+    cache.selectedMarchPipeline = { label: preview ? "preview" : "rich" };
+  });
+  await withPageGlobals(
+    {
+      viewer: { scene },
+      __webgpuGate: { armedDevices: 1, deviceLost: null, errors: [] },
+    },
+    async () => {
+      vm.runInThisContext(CLOUD_LIFECYCLE_COLD_INIT_SOURCE);
+      scene.frame({ clouds: true, marchPixels: 64 });
+      assert.equal(reads, 0, "old pass counts do not witness this composite");
+      composite = true;
+      scene.frame({ clouds: true, marchPixels: 64, marchPass: false });
+      assert.equal(reads, 0, "a serial without a march cannot capture");
+      scene.frame({
+        clouds: true,
+        marchPixels: 64,
+        noiseBaked: true,
+        noise: {},
+      });
+      assert.equal(reads, 1, "the bytes are frozen before the frame returns");
+      preview = false;
+      scene.frame({
+        clouds: true,
+        marchPixels: 64,
+        noiseBaked: true,
+        noise: {},
+      });
+      const image = pageTakeFirstCloudImage();
+      const record = pageReadCloudLifecycleRecorder();
+      assert.equal(image.error, null);
+      assert.deepEqual(image.row, record.firstCompletedMarch);
+      assert.equal(image.row.selectedMarchDefinesHi, 2);
+      assert.equal(image.row.usingStartupPreview, true);
+      assert.equal(record.firstNoiseResident.frameNumber, 103);
+      assert.equal(record.firstNonPreviewDraw.frameNumber, 104);
+      assert.equal(
+        record.firstNonPreviewDraw.selectedMarchPipelineLabel,
+        "rich",
+      );
+      assert.deepEqual(image.liveness, {
+        frameNumber: 103,
+        gateArmed: true,
+        deviceLost: null,
+      });
+      assert.equal(image.dataUrl, "data:image/png;base64,frame103");
+      assert.equal(image.width, 1024);
+      assert.equal(image.height, 768);
+      assert.ok(image.capturedAtMs >= image.row.atMs);
+      assert.equal(pageTakeFirstCloudImage(), null);
+      assert.equal(reads, 1);
+      assert.equal(JSON.stringify(record).includes("base64"), false);
+    },
+  );
+});
+
+test("weather provenance matches a completed composite and the published bytes, without fetching", async () => {
+  const scene = fakeScene();
+  const map = {},
+    fallback = {},
+    uniform = {};
+  const bytes = new Uint8Array([10, 20, 30, 40]);
+  const generated = new Uint8Array([1, 2, 3, 4]);
+  let fetchCalls = 0;
+  const provider = {
+    _publication: {
+      version: 5,
+      current: { bytes, contentVersion: 4, timeMs: 1000, validTime: "test" },
+    },
+    getPackedTexture() {
+      fetchCalls++;
+    },
+    getPackedPublication() {
+      fetchCalls++;
+    },
+  };
+  const deck = scene.globe.defaultCloudCollection;
+  deck._volumetric = { cloudWeatherMap: true };
+  deck._weatherState = {
+    _provider: provider,
+    _owned: provider,
+    _seed: "trial",
+  };
+  scene.canvas = {
+    width: 1,
+    height: 1,
+    toDataURL: () =>
+      "data:image/png;base64,frame" + scene.frameState.frameNumber,
+  };
+  scene.listeners.pre.push(() => {
+    scene.context._cloudCache.executeSerial = 5;
+  });
+  let bound = fallback,
+    applied = 0,
+    composite = true,
+    version = 5,
+    contentVersion = 4,
+    upload = bytes,
+    preview = true,
+    mixed = false;
+  scene.listeners.post.push(() => {
+    const cache = scene.context._cloudCache;
+    Object.assign(cache, {
+      uniformBuffer: uniform,
+      weatherView: map,
+      weatherFallbackView: fallback,
+      mainBindGroups: [
+        { uniformBuffer: uniform, weatherView: bound },
+        mixed ? { uniformBuffer: uniform, weatherView: fallback } : null,
+      ],
+      uniformData: Object.assign(new Float32Array(65), { 64: applied }),
+      weatherProviderVersion: version,
+      weatherContentVersion: contentVersion,
+      weatherProviderBytes: upload,
+      proceduralWeatherBytes: generated,
+      usingStartupPreview: preview,
+    });
+    if (composite) cache.executeSerial++;
+  });
+  await withPageGlobals(
+    {
+      viewer: { scene },
+      __webgpuGate: { armedDevices: 1, errors: [], deviceLost: null },
+    },
+    async () => {
+      installCloudLifecycleRecorder({
+        ...RECORDER_CONFIG,
+        captureFirstDraw: true,
+        tailRows: 4,
+      });
+      const frame = () => scene.frame({ clouds: true, marchPixels: 4 });
+      frame();
+      assert.equal(
+        globalThis.__cloudLifecycle.firstCompletedMarch.weather.source,
+        "fallback",
+      );
+      bound = map;
+      applied = 1;
+      upload = bytes.slice();
+      frame();
+      assert.equal(
+        globalThis.__cloudLifecycle.firstCurrentWeatherComposite,
+        undefined,
+        "equal bytes are not the same publication",
+      );
+      assert.equal(
+        globalThis.__cloudLifecycle.rows.at(-1).weather.source,
+        "retained-provider",
+      );
+      upload = bytes;
+      mixed = true;
+      frame();
+      assert.equal(
+        globalThis.__cloudLifecycle.firstCurrentWeatherComposite,
+        undefined,
+        "cached bindings disagree",
+      );
+      assert.equal(
+        globalThis.__cloudLifecycle.rows.at(-1).weather.view,
+        "unknown",
+      );
+      mixed = false;
+      composite = false;
+      frame();
+      assert.equal(
+        globalThis.__cloudLifecycle.firstCurrentWeatherComposite,
+        undefined,
+        "stale counters cannot witness a weather frame",
+      );
+      composite = true;
+      frame();
+      assert.equal(
+        globalThis.__cloudLifecycle.firstCurrentWeatherComposite.frameNumber,
+        105,
+      );
+      assert.deepEqual(
+        globalThis.__cloudLifecycle.firstCurrentWeatherComposite.weather,
+        {
+          requestedMap: true,
+          providerPresent: true,
+          appliedMap: true,
+          view: "map",
+          source: "current-provider",
+          uploadedVersion: 5,
+          uploadedContentVersion: 4,
+          publishedVersion: 5,
+          publishedContentVersion: 4,
+          publishedTimeMs: 1000,
+          publishedValidTime: "test",
+          managedSeed: "trial",
+        },
+      );
+      assert.equal(
+        globalThis.__cloudLifecycle.firstNonPreviewCurrentWeatherComposite,
+        undefined,
+      );
+      preview = false;
+      version = -1;
+      contentVersion = -1;
+      upload = null;
+      frame();
+      assert.equal(
+        globalThis.__cloudLifecycle.firstNonPreviewCurrentWeatherComposite,
+        undefined,
+        "a procedural fallback cannot satisfy the provider request",
+      );
+      deck._weatherState._provider = undefined;
+      frame();
+      const record = pageReadCloudLifecycleRecorder();
+      assert.equal(
+        record.firstNonPreviewCurrentWeatherComposite.frameNumber,
+        107,
+      );
+      assert.equal(
+        record.firstNonPreviewCurrentWeatherComposite.weather.source,
+        "procedural",
+      );
+      const firstImage = pageTakeFirstCloudImage();
+      const weatherImage = pageTakeFirstWeatherImage();
+      assert.equal(firstImage.dataUrl, "data:image/png;base64,frame101");
+      assert.equal(weatherImage.dataUrl, "data:image/png;base64,frame105");
+      assert.equal(
+        weatherImage.row.frameNumber,
+        record.firstProviderWeatherComposite.frameNumber,
+      );
+      assert.equal(weatherImage.row.weather.source, "current-provider");
+      assert.equal(pageTakeFirstWeatherImage(), null);
+      assert.equal(fetchCalls, 0);
+    },
+  );
+});
+
+test("first cloud and first provider share exactly one read when they reach the same frame", async () => {
+  const scene = fakeScene();
+  const bytes = Uint8Array.of(1);
+  const view = {},
+    uniformBuffer = {};
+  const publication = { version: 1, current: { bytes, contentVersion: 1 } };
+  const collection = scene.globe.defaultCloudCollection;
+  collection._volumetric = {
+    cloudWeatherMap: true,
+    weatherProvider: { _publication: publication },
+  };
+  let reads = 0;
+  scene.canvas = {
+    width: 1,
+    height: 1,
+    toDataURL() {
+      reads++;
+      return "data:image/png;base64,first";
+    },
+  };
+  scene.listeners.pre.push(() => {
+    scene.context._cloudCache.executeSerial = 0;
+  });
+  scene.listeners.post.push(() => {
+    Object.assign(scene.context._cloudCache, {
+      uniformBuffer,
+      weatherView: view,
+      mainBindGroups: [{ uniformBuffer, weatherView: view }],
+      uniformData: Object.assign(new Float32Array(65), { 64: 1 }),
+      weatherProviderVersion: 1,
+      weatherContentVersion: 1,
+      weatherProviderBytes: bytes,
+      executeSerial: 1,
+      usingStartupPreview: false,
+    });
+  });
+  await withPageGlobals(
+    {
+      viewer: { scene },
+      __webgpuGate: { armedDevices: 1, deviceLost: null, errors: [] },
+    },
+    async () => {
+      installCloudLifecycleRecorder({
+        ...RECORDER_CONFIG,
+        captureFirstDraw: true,
+      });
+      scene.frame({ clouds: true, marchPixels: 4 });
+      scene.frame({ clouds: true, marchPixels: 4 });
+      const first = pageTakeFirstCloudImage(),
+        weather = pageTakeFirstWeatherImage();
+      const record = pageReadCloudLifecycleRecorder();
+      assert.equal(reads, 1);
+      assert.equal(first.dataUrl, "data:image/png;base64,first");
+      assert.equal(weather.dataUrl, undefined);
+      assert.equal(weather.sharesFirstCloudImage, true);
+      assert.equal(weather.capturedAtMs, first.capturedAtMs);
+      assert.equal(weather.row.frameNumber, first.row.frameNumber);
+      assert.equal(
+        record.firstNonPreviewProviderWeatherComposite.frameNumber,
+        first.row.frameNumber,
+      );
+    },
+  );
+});
+
+test("cold recorder refuses image readback after device loss", async () => {
+  const scene = fakeScene();
+  let canvasReads = 0;
+  scene.canvas = {
+    toDataURL() {
+      canvasReads++;
+    },
+  };
+  scene.listeners.pre.push(() => {
+    scene.context._cloudCache.executeSerial = 0;
+  });
+  scene.listeners.post.push(() => {
+    scene.context._cloudCache.executeSerial++;
+  });
+  await withPageGlobals(
+    {
+      viewer: { scene },
+      __webgpuGate: { armedDevices: 1, deviceLost: "lost", errors: [] },
+    },
+    async () => {
+      vm.runInThisContext(CLOUD_LIFECYCLE_COLD_INIT_SOURCE);
+      scene.frame({ clouds: true, marchPixels: 64 });
+      const image = pageTakeFirstCloudImage();
+      assert.equal(canvasReads, 0);
+      assert.equal(image.dataUrl, null);
+      assert.match(image.error, /WebGPU error gate/);
+      assert.equal(image.liveness.deviceLost, "lost");
+      pageReadCloudLifecycleRecorder();
     },
   );
 });
@@ -1545,6 +2022,77 @@ const drawnRecorder = () => ({
   baseline: censusOf([]),
 });
 
+test("map-on report banks a later provider PNG or refers to its first cloud PNG", async () => {
+  for (const shared of [false, true]) {
+    const name = "provider-image-" + shared;
+    const initial = path.join(tempRoot, name + "-initial.png");
+    const fixture = shared
+      ? initial
+      : path.join(tempRoot, name + "-mapped.png");
+    writePng(initial, 1);
+    if (!shared) writePng(fixture, 2);
+    const initialPng =
+      "data:image/png;base64," + fs.readFileSync(initial).toString("base64");
+    const png =
+      "data:image/png;base64," + fs.readFileSync(fixture).toString("base64");
+    const witness = (frameNumber) => ({
+      row: { frameNumber, atMs: frameNumber },
+      error: null,
+      liveness: { gateArmed: true, deviceLost: null, frameNumber },
+    });
+    const answers = new Map([
+      [
+        stageLandingCellInPage,
+        () => ({
+          rendererType: "webgpu",
+          dials: { cloudsEnabled: { observed: true } },
+          notApplied: [],
+          cloud: { truth: { config: { cloudWeatherMap: true } } },
+        }),
+      ],
+      [pageTakeFirstCloudImage, () => ({ ...witness(3), dataUrl: initialPng })],
+      [
+        pageTakeFirstWeatherImage,
+        () =>
+          shared
+            ? { ...witness(3), sharesFirstCloudImage: true }
+            : { ...witness(6), dataUrl: png },
+      ],
+      [pageReadCloudLifecycleRecorder, () => drawnRecorder()],
+    ]);
+    const { report } = await p14Run(
+      name,
+      [
+        "--cells",
+        "E-CLOUD-cold,E-G",
+        "--renderer",
+        "webgpu",
+        "--cloud-startup-trace",
+      ],
+      {},
+      undefined,
+      answering(answers),
+    );
+    const cold = report.pages.find((p) => p.cell === "E-CLOUD-cold");
+    assert.equal(
+      cold.firstWeatherImage.file === cold.firstCloudImage.file,
+      shared,
+    );
+    assert.equal(
+      cold.firstWeatherImage.sha256 === cold.firstCloudImage.sha256,
+      shared,
+    );
+    assert.equal(cold.firstWeatherImage.row.frameNumber, shared ? 3 : 6);
+    assert.deepEqual(
+      fs.readFileSync(
+        path.join(tempRoot, name, "out", cold.firstWeatherImage.file),
+      ),
+      fs.readFileSync(fixture),
+    );
+    assert.equal(JSON.stringify(cold).includes("base64"), false);
+  }
+});
+
 test("end to end: E-G beside E-CLOUD-cold and E-CLOUD-teardown reports every lifecycle verdict of both pages", async () => {
   const answers = new Map([
     [pageReadCloudLifecycleRecorder, () => drawnRecorder()],
@@ -1582,6 +2130,52 @@ test("end to end: E-G beside E-CLOUD-cold and E-CLOUD-teardown reports every lif
   );
   assert.equal(teardownPage.cloudLifecycle.step, "teardown");
   assert.equal(teardownPage.cloudLifecycle.teardown.destroy.destroyed, true);
+});
+
+test("probe: --cloud-startup-trace installs the trace and the cold recorder on every cold-start page and on no other page", async () => {
+  const cells = ["E-G", ...COLD_START_CELLS];
+  const count = (log, content) =>
+    log.scripts.filter((script) => script?.content === content).length;
+  const traced = await p14Run(
+    "trace-on",
+    [
+      "--cells",
+      cells.join(","),
+      "--renderer",
+      "webgpu",
+      "--cloud-startup-trace",
+    ],
+    {},
+    undefined,
+    answering(
+      new Map([
+        [pageReadCloudLifecycleRecorder, () => drawnRecorder()],
+        [pageTakeFirstCloudImage, () => ({ error: "no image in this fake" })],
+      ]),
+    ),
+  );
+  assert.equal(
+    count(traced.log, GPU_DEVICE_CLOUD_COMPILE_TRACE_INIT_SOURCE),
+    COLD_START_CELLS.length,
+  );
+  assert.equal(
+    count(traced.log, CLOUD_LIFECYCLE_COLD_INIT_SOURCE),
+    COLD_START_CELLS.length,
+  );
+  // Every page, traced or not, takes the census itself unchanged.
+  assert.equal(count(traced.log, GPU_DEVICE_CENSUS_INIT_SOURCE), cells.length);
+  const plain = await p14Run(
+    "trace-off",
+    ["--cells", cells.join(","), "--renderer", "webgpu"],
+    {},
+    undefined,
+    answering(
+      new Map([[pageReadCloudLifecycleRecorder, () => drawnRecorder()]]),
+    ),
+  );
+  assert.equal(count(plain.log, GPU_DEVICE_CLOUD_COMPILE_TRACE_INIT_SOURCE), 0);
+  assert.equal(count(plain.log, CLOUD_LIFECYCLE_COLD_INIT_SOURCE), 0);
+  assert.equal(count(plain.log, GPU_DEVICE_CENSUS_INIT_SOURCE), cells.length);
 });
 
 test("recorder: with the heartbeat on, each clouds-on frame prints a begin and an end line; off, none", async () => {

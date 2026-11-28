@@ -1354,6 +1354,8 @@ interface CloudVolumetricsConfig {
   /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
   cloudReusePrimaryIntegral?: boolean;
   /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
+  cloudSingleDeckSpecialization?: boolean;
+  /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
   cloudSpatialHlod?: boolean;
   /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
   cloudSpatialImpostor?: boolean;
@@ -1450,6 +1452,11 @@ interface CloudVolumetricsConfig {
   cloudType?: number;
   cloudCastShadows?: boolean;
   cloudShadowCascades?: boolean;
+  prefetchManagedWeather?(
+    width: number,
+    height: number,
+    isCurrent: () => boolean,
+  ): void;
   weatherProvider?: {
     getPackedTexture(texW: number, texH: number): Uint8Array | null;
     readonly version: number;

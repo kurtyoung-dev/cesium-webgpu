@@ -646,6 +646,7 @@ class CloudVolumetrics {
     let lightingMinSamples = 2;
     let lightingThinOpticalDepth = 0.02;
     let independentWeatherLayers = false;
+    let singleDeckSpecialization = false;
     Object.defineProperties(experimental, {
       /**
        * When <code>true</code>, the weather provider this collection binds packs
@@ -895,6 +896,37 @@ class CloudVolumetrics {
           independentWeatherLayers = value;
         },
       },
+      /**
+       * When <code>true</code>, a frame with the weather map explicitly off
+       * (<code>cloudWeatherMap</code> is <code>false</code>) and no weather
+       * source, whose material is the neutral baked one, with a single deck,
+       * no light cone, high precision and the planet density domain, draws a
+       * march compiled with those four decisions folded to constants. While
+       * the frame's decisions equal the folded ones the image is the ordinary
+       * march's; only the compiled shader differs. While the specialized march
+       * compiles, the frame's ordinary march draws if it is already compiled.
+       * After a change of one of the four decisions, the specialized march
+       * keeps drawing until the ordinary march is ready. When
+       * <code>false</code>, every frame draws the ordinary march. WebGPU only.
+       * @type {boolean}
+       * @default false
+       * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+       */
+      cloudSingleDeckSpecialization: {
+        enumerable: true,
+        get: function () {
+          return singleDeckSpecialization;
+        },
+        set: function (value) {
+          //>>includeStart('debug', pragmas.debug);
+          Check.typeOf.bool(
+            "experimental.cloudSingleDeckSpecialization",
+            value,
+          );
+          //>>includeEnd('debug');
+          singleDeckSpecialization = value;
+        },
+      },
     });
     experimental.cloudWeatherMaterials =
       options.experimental?.cloudWeatherMaterials ?? false;
@@ -948,6 +980,8 @@ class CloudVolumetrics {
       options.experimental?.cloudLightingThinOpticalDepth ?? 0.02;
     experimental.cloudIndependentWeatherLayers =
       options.experimental?.cloudIndependentWeatherLayers ?? false;
+    experimental.cloudSingleDeckSpecialization =
+      options.experimental?.cloudSingleDeckSpecialization ?? false;
     installCloudSpatialProxyControls(experimental, options.experimental);
     /**
      * Experimental volumetric cloud dials, grouped apart from the core dials on

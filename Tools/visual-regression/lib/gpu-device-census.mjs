@@ -28,7 +28,9 @@
  * promise. `firstCreateAtMs` and `lastSettleAtMs` bound them in page time
  * (milliseconds since navigation start). A browser compiles shader modules
  * lazily, so most of the compile cost lands in the pipeline calls; both are
- * kept so a reader can see where it went.
+ * kept so a reader can see where it went. The cloud startup trace
+ * ({@link installCloudCompileTrace}) is a separate installer that also keeps the
+ * request and completion times of individual cloud-labelled calls.
  *
  * DEVICE DESTRUCTION FREES WHAT THE DEVICE OWNED. `GPUDevice.destroy()`
  * releases every texture and buffer the device still holds, whether or not
@@ -527,6 +529,105 @@ export function installGpuDeviceCensus(sizeOfTexture) {
  * as `page.addInitScript({ content: GPU_DEVICE_CENSUS_INIT_SOURCE })`.
  */
 export const GPU_DEVICE_CENSUS_INIT_SOURCE = `(${installGpuDeviceCensus.toString()})(${textureByteSize.toString()});`;
+
+/**
+ * Page-context installer of the cloud startup trace: a second wrapper over the
+ * census's own, so the census installer's source stays what a page without the
+ * trace receives. It keeps, in `compile.cloudTimeline`, one row per
+ * cloud-labelled shader-module or pipeline call (at most 256 rows, the rest
+ * counted in `dropped`) with the request time, the settle time on the page
+ * clock and the outcome (`pending`, `returned`, `fulfilled`, `rejected` or
+ * `threw`). The rows are page-observed intervals, and calls pending at the same
+ * time overlap. It does nothing unless the census is installed on the page, so
+ * it runs after {@link GPU_DEVICE_CENSUS_INIT_SOURCE}, and installing twice is
+ * a no-op.
+ */
+export function installCloudCompileTrace() {
+  const w = /** @type {any} */ (globalThis);
+  const census = w.__gpuDeviceCensus;
+  const DeviceProto = w.GPUDevice && w.GPUDevice.prototype;
+  if (
+    !census ||
+    census.installed !== true ||
+    !DeviceProto ||
+    census.compile.cloudTimeline
+  ) {
+    return;
+  }
+  const timeline = { rows: [], dropped: 0 };
+  census.compile.cloudTimeline = timeline;
+  const now = () => performance.now();
+  const startInterval = (method, label, requestedAtMs) => {
+    if (!/^(?:procedural\s*)?cloud/i.test(label)) {
+      return null;
+    }
+    if (timeline.rows.length >= 256) {
+      timeline.dropped++;
+      return null;
+    }
+    const row = {
+      method,
+      label,
+      requestedAtMs,
+      settledAtMs: null,
+      outcome: "pending",
+    };
+    timeline.rows.push(row);
+    return row;
+  };
+  const finishInterval = (row, at, outcome) => {
+    if (row) {
+      row.settledAtMs = at;
+      row.outcome = outcome;
+    }
+  };
+  // Native WebIDL conversion owns descriptor access. Read only ordinary data
+  // labels, without invoking a getter a second time.
+  const labelOf = (descriptor) => {
+    try {
+      const label = Object.getOwnPropertyDescriptor(descriptor, "label")?.value;
+      return typeof label === "string" ? label : "";
+    } catch {
+      return "";
+    }
+  };
+  const wrap = (name, settlesLater) => {
+    const original = DeviceProto[name];
+    if (typeof original !== "function") {
+      return;
+    }
+    DeviceProto[name] = function (...args) {
+      const row = startInterval(name, labelOf(args[0]), now());
+      let result;
+      try {
+        result = original.apply(this, args);
+      } catch (error) {
+        finishInterval(row, now(), "threw");
+        throw error;
+      }
+      if (!settlesLater) {
+        finishInterval(row, now(), "returned");
+      } else if (row) {
+        Promise.resolve(result).then(
+          () => finishInterval(row, now(), "fulfilled"),
+          () => finishInterval(row, now(), "rejected"),
+        );
+      }
+      return result;
+    };
+  };
+  wrap("createShaderModule", false);
+  wrap("createRenderPipeline", false);
+  wrap("createComputePipeline", false);
+  wrap("createRenderPipelineAsync", true);
+  wrap("createComputePipelineAsync", true);
+}
+
+/**
+ * The cloud startup trace's init script, as source text. It follows
+ * {@link GPU_DEVICE_CENSUS_INIT_SOURCE}, which installs first.
+ */
+export const GPU_DEVICE_CLOUD_COMPILE_TRACE_INIT_SOURCE = `(${installCloudCompileTrace.toString()})();`;
 
 /**
  * The shape an uninstalled census reads as, so a reader on a page without the

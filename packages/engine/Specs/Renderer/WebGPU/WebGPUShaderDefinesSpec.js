@@ -369,6 +369,7 @@ describe("Renderer/WebGPU/WebGPUShaderDefines", function () {
       expect(ShaderDefineExt.CLOUD_SPATIAL_PROXY_PAGES).toBe(1 << 13);
       expect(ShaderDefineExt.CLOUD_SINGLE_DECK_PREVIEW).toBe(1 << 19);
       expect(ShaderDefineExt.CLOUD_REALIZED_PREVIEW).toBe(1 << 20);
+      expect(ShaderDefineExt.CLOUD_SINGLE_DECK_FULL).toBe(1 << 14);
       expect(Object.keys(ShaderDefineExt)).toEqual([
         "CLOUD_WEATHER_MATERIAL",
         "CLOUD_GEOGRAPHIC_FIBRES",
@@ -386,11 +387,12 @@ describe("Renderer/WebGPU/WebGPUShaderDefines", function () {
         "CLOUD_SPATIAL_PROXY_PAGES",
         "CLOUD_SINGLE_DECK_PREVIEW",
         "CLOUD_REALIZED_PREVIEW",
+        "CLOUD_SINGLE_DECK_FULL",
       ]);
     });
 
     it("pins every declared ext define (no unpinned additions)", function () {
-      expect(Object.keys(ShaderDefineExt).length).toBe(16);
+      expect(Object.keys(ShaderDefineExt).length).toBe(17);
     });
 
     it("uses unique powers of two within the cloud cache packing bound", function () {

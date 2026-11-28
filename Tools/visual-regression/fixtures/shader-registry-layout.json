@@ -719,6 +719,13 @@
       "name": "CLOUD_REALIZED_PREVIEW",
       "owner": "cloud-expansion",
       "status": "consumed"
+    },
+    {
+      "word": "ext",
+      "bit": 14,
+      "name": "CLOUD_SINGLE_DECK_FULL",
+      "owner": "cloud-expansion",
+      "status": "consumed"
     }
   ],
   "sourceRanges": [

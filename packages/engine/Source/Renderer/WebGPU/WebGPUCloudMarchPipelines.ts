@@ -15,7 +15,9 @@ interface CloudMarchPipelineState<Owner extends object> {
 
 /**
  * Prepares a recipe without selecting it or requiring noise textures. A later
- * drawable frame selects only its own resolved recipe.
+ * drawable frame selects only its own resolved recipe. With `residentOnly`, it
+ * returns the recipe only when this cache already holds its compiled pipeline,
+ * and otherwise creates no module, pipeline or request.
  * @private
  */
 export function prepareCloudMarchVariant<
@@ -28,6 +30,7 @@ export function prepareCloudMarchVariant<
   emittedFormat: GPUTextureFormat,
   emit = false,
   primaryReuse = false,
+  residentOnly = false,
 ): { pipeline: GPURenderPipeline | null; module: GPUShaderModule } | null {
   const device = context._device;
   const pipelines = context.webgpuPipelineCache;
@@ -37,6 +40,9 @@ export function prepareCloudMarchVariant<
   const { format, definesHi } = recipe;
   const definesExt = recipe.definesExt ?? 0;
   const key = `${format}:${definesHi}${definesExt ? `:ext=${definesExt}` : ""}`;
+  if (residentOnly && !cache.marchPipelines.get(key)) {
+    return null;
+  }
   //>>includeStart('debug', pragmas.debug);
   const requestStartedAt = performance.now();
   //>>includeEnd('debug');

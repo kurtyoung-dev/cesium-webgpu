@@ -40,6 +40,22 @@ export default Object.freeze({
     fog: false,
     sky: false,
   },
+  // Opposite sides of the regional field trade cloud cover at the next forecast.
+  // Every camera looks along the local vertical through the same cloud column.
+  altitudeSweep: {
+    times: ["2026-06-01T00:00:00.000Z", "2026-06-01T01:00:00.000Z"],
+    sites: [
+      { id: "east", lon: 175, lat: -5 },
+      { id: "west", lon: -175, lat: -5 },
+    ],
+    poses: [
+      { id: "ground", height: 800, pitch: 90 },
+      { id: "flight", height: 10000, pitch: -90 },
+      { id: "orbit", height: 250000, pitch: -90 },
+    ],
+    targetHeight: 2750,
+    regionHalfWidthPixels: 20,
+  },
   viewport: {
     width: 1024,
     height: 768,

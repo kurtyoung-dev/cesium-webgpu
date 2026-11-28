@@ -6,6 +6,7 @@ import {
   flush,
   lifecycleFixture,
   loadLifecycleApi,
+  tinyField,
 } from "./cloud-weather-worker-lifecycle-support.mjs";
 
 Error.stackTraceLimit = 0;
@@ -61,6 +62,220 @@ test("destroying borrowed viewers does not end an external provider's worker lif
   assert.equal(f.workers.length, 1);
   external.setSource(null);
   assert.equal(f.workers[0].terminations, 1);
+});
+
+async function assertManagedPrefetch(f) {
+  const state = f.state();
+  const provider = state.provider;
+  try {
+    const request = state.prefetchPublication;
+    request(4, 3, () => true);
+    request(4, 3, () => true);
+    assert.equal(
+      provider.isPreparing,
+      false,
+      "no provider work in the calling render",
+    );
+    await flush();
+    assert.equal(
+      provider.isPreparing,
+      true,
+      "the first eligible request starts the real provider",
+    );
+    assert.equal(f.workers.length, 1);
+    assert.equal(f.workers[0].queue.length, 1, "one shared source fetch");
+    const publication = await f.pump(provider);
+    assert.equal(
+      provider.getPackedPublication(4, 3).current,
+      publication.current,
+    );
+  } finally {
+    state.destroy();
+  }
+}
+
+test("the first managed weather request starts once after the render", async (t) => {
+  await assertManagedPrefetch(await lifecycleFixture(t));
+});
+
+test("stale and borrowed weather owners do no prefetch work", async (t) => {
+  const f = await lifecycleFixture(t);
+  const stale = f.state();
+  stale.prefetchPublication(4, 3, () => false);
+  const retired = f.state();
+  retired.prefetchPublication(4, 3, () => true);
+  retired.destroy();
+  const external = f.provider();
+  const borrowed = f.state(external);
+  assert.equal(borrowed.prefetchPublication, undefined);
+  await flush();
+  assert.equal(f.workers.length, 0);
+  borrowed.destroy();
+  external.setSource(null);
+  stale.destroy();
+});
+
+const SCENE_TIME = new Date("2026-01-01T00:00:00Z");
+function sceneFrame(f) {
+  return { time: f.api.JulianDate.fromDate(SCENE_TIME), afterRender: [] };
+}
+// A source whose fetches are counted, so a row observes whether the prefetch
+// started provider work.
+function countedSource(fail = false) {
+  const source = {
+    fetches: 0,
+    async fetchField() {
+      source.fetches++;
+      if (fail) throw new Error("injected source failure");
+      return tinyField();
+    },
+  };
+  return source;
+}
+
+// Each row is the one case in which its check alone stands between the request
+// and the wrong outcome.
+const PREFETCH_STATE_ROWS = [
+  [
+    "a stale render leaves the hook armed and the next eligible request starts the provider once",
+    async (f, name) => {
+      const state = f.state();
+      const source = countedSource();
+      state.provider.setSource(source);
+      const hook = state.prefetchPublication;
+      hook(4, 3, () => false);
+      await flush();
+      assert.equal(source.fetches, 0, name + ": a stale render starts nothing");
+      assert.equal(state.prefetchPublication, hook, name + ": still armed");
+      hook(4, 3, () => true);
+      hook(4, 3, () => true);
+      await flush();
+      assert.equal(source.fetches, 1, name + ": one start");
+      assert.equal(state.prefetchPublication, undefined, name + ": withdrawn");
+      hook(4, 3, () => true);
+      await flush();
+      assert.equal(
+        source.fetches,
+        1,
+        name + ": a started request is not repeated",
+      );
+      state.destroy();
+    },
+  ],
+  [
+    "a request queued before the owner was replaced leaves the new owner's hook armed",
+    async (f, name) => {
+      const state = f.state();
+      const first = state.provider;
+      state.prefetchPublication(4, 3, () => true);
+      state.update(
+        {
+          cloudWeatherMap: true,
+          cloudWeatherWorkers: true,
+          cloudWeatherSeed: 2,
+        },
+        sceneFrame(f),
+      );
+      const next = state.prefetchPublication;
+      assert.notEqual(state.provider, first, name);
+      await flush();
+      assert.equal(state.prefetchPublication, next, name + ": new hook armed");
+      const source = countedSource();
+      state.provider.setSource(source);
+      next(4, 3, () => true);
+      await flush();
+      assert.equal(source.fetches, 1, name + ": the new owner starts");
+      assert.equal(first.isPreparing, false, name + ": the old owner does not");
+      state.destroy();
+    },
+  ],
+  [
+    "the weather map off withdraws the hook",
+    async (f, name) => {
+      const state = f.state();
+      state.update({ cloudWeatherMap: false }, sceneFrame(f));
+      assert.equal(state.prefetchPublication, undefined, name);
+      state.destroy();
+    },
+  ],
+  [
+    "an external provider withdraws the hook",
+    async (f, name) => {
+      const state = f.state();
+      const external = f.provider();
+      state.update(
+        { cloudWeatherMap: true, weatherProvider: external },
+        sceneFrame(f),
+      );
+      assert.equal(state.prefetchPublication, undefined, name);
+      state.destroy();
+      external.setSource(null);
+    },
+  ],
+  [
+    "destroy withdraws the hook",
+    async (f, name) => {
+      const state = f.state();
+      state.destroy();
+      assert.equal(state.prefetchPublication, undefined, name);
+    },
+  ],
+  [
+    "a provider already preparing starts no second fetch",
+    async (f, name) => {
+      const state = f.state();
+      const provider = state.provider;
+      const source = countedSource();
+      provider.setSource(source);
+      provider.getPackedPublication(4, 3);
+      assert.equal(
+        provider.isPreparing,
+        true,
+        name + ": the render started it",
+      );
+      state.prefetchPublication(4, 3, () => true);
+      await flush();
+      assert.equal(source.fetches, 1, name + ": one fetch");
+      state.destroy();
+    },
+  ],
+  [
+    "a provider that already holds data is left to the render path",
+    async (f, name) => {
+      const state = f.state();
+      const provider = state.provider;
+      const source = countedSource();
+      provider.setSource(source);
+      await f.pump(provider);
+      provider.tickSceneTime(SCENE_TIME.getTime() + 3600000);
+      const fetches = source.fetches;
+      state.prefetchPublication(4, 3, () => true);
+      await flush();
+      assert.equal(source.fetches, fetches, name + ": no slice fetch");
+      state.destroy();
+    },
+  ],
+  [
+    "a provider whose fetch failed is not retried by the prefetch",
+    async (f, name) => {
+      const state = f.state();
+      const provider = state.provider;
+      const source = countedSource(true);
+      provider.setSource(source);
+      provider.getPackedPublication(4, 3);
+      await flush();
+      assert.ok(provider.lastError, name + ": the render path failed");
+      state.prefetchPublication(4, 3, () => true);
+      await flush();
+      assert.equal(source.fetches, 1, name + ": no retry");
+      state.destroy();
+    },
+  ],
+];
+
+test("the managed weather prefetch asks again after a stale check and never starts withdrawn, filled or failed work", async (t) => {
+  const f = await lifecycleFixture(t);
+  for (const [name, run] of PREFETCH_STATE_ROWS) await run(f, name);
 });
 
 async function assertInFlightDrain(f) {
@@ -286,6 +501,13 @@ test("unknown real helper imports fail the census before behavior can be substit
 });
 
 const mutants = [
+  [
+    "unreachable managed publication request",
+    "Scene/CloudWeatherState.js",
+    "owned.getPackedPublication(width, height);",
+    "if (false) owned.getPackedPublication(width, height);",
+    assertManagedPrefetch,
+  ],
   [
     "unreachable provider admission",
     "Scene/Weather/WeatherProvider.ts",

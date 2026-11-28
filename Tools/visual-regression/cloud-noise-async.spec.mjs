@@ -10,8 +10,15 @@ import {
   flushPromises,
   loadCloudModules,
   rendererNoiseFrame,
+  replaceOnce,
   sceneRenderReady,
 } from "./cloud-noise-async-test-support.mjs";
+import { makeCleanupFixture } from "./cloud-context-feature-cleanup.support.mjs";
+import { loadControls } from "./cloud-spatial-proxy-public-controls-support.mjs";
+import {
+  loadCentral,
+  prepare,
+} from "./cloud-view-resource-lifecycle-caller.support.mjs";
 
 test("pipeline preparation deduplicates in-flight and ready requests without a synchronous compile", async () => {
   const { prepareCloudNoisePipelines } = loadCloudModules().pipelines();
@@ -382,6 +389,228 @@ test("mutant: making the renderer's pending readiness gate inert is detected", (
   }, /pending noise must not pack/);
   assertNoBake(gpu);
   cache.noisePreparation.destroy();
+});
+
+// Submits the frame's encoder, which retires its preparation, so the next
+// frame prepares instead of finding the preparation busy.
+function nextFrame(f) {
+  f.context._drainAfterCommandEncoderSubmitCallbacks(true);
+  f.frameState.frameNumber++;
+}
+
+// Each replaces what the requesting render's check compares between the
+// request and its microtask, and returns the restore for the next frame.
+const STALE_RENDERS = {
+  "stale-device"(f) {
+    const device = f.context._device;
+    f.context._device = {};
+    return () => {
+      f.context._device = device;
+    };
+  },
+  "stale-cache"(f) {
+    const cache = f.context._cloudCache;
+    f.context._cloudCache = null;
+    return () => {
+      f.context._cloudCache = cache;
+    };
+  },
+  "stale-generation"(f) {
+    const own = Object.getOwnPropertyDescriptor(
+      f.context,
+      "resourceGeneration",
+    );
+    const generation = f.context.resourceGeneration ?? 0;
+    Object.defineProperty(f.context, "resourceGeneration", {
+      value: generation + 1,
+      configurable: true,
+    });
+    return () => {
+      if (own) Object.defineProperty(f.context, "resourceGeneration", own);
+      else delete f.context.resourceGeneration;
+    };
+  },
+};
+
+async function checkWeatherDuringNoise(engine, CloudCollection, mode) {
+  const f = makeCleanupFixture(engine);
+  const collection = new CloudCollection({
+    enableVolumetric: mode !== "disabled",
+  });
+  const reads = [];
+  const readPublication = (width, height) => {
+    reads.push([width, height]);
+    return null;
+  };
+  Object.assign(collection.volumetric, {
+    cloudWeatherMap: mode !== "map-off",
+    cloudCoverage: mode === "empty" ? 0 : 0.5,
+    cloudDensity: mode === "zero-density" ? 0 : 0.3,
+    weatherProvider:
+      mode === "borrowed"
+        ? { getPackedPublication: readPublication }
+        : undefined,
+  });
+  let config;
+  const collectionContext = {
+    getFeatureRenderer: () => ({ update() {}, destroy() {} }),
+    requestVolumetricClouds(request) {
+      config = request;
+    },
+  };
+  let noiseRequests = 0;
+  const device = f.context._device;
+  device.createComputePipelineAsync = () => {
+    noiseRequests++;
+    return new Promise(() => {});
+  };
+  try {
+    collection.update({
+      ...f.frameState,
+      context: collectionContext,
+      afterRender: [],
+    });
+    if (mode === "disabled") {
+      assert.equal(config, undefined);
+      return;
+    }
+    assert.ok(config);
+    if (config.weatherProvider && mode !== "borrowed") {
+      config.weatherProvider.getPackedPublication = readPublication;
+    }
+    // An external provider set, or the weather map turned off, after the
+    // weather state's update and before the configuration is resolved.
+    if (mode === "borrowed-late") {
+      collection.volumetric.weatherProvider = {
+        getPackedPublication: () => null,
+      };
+      config = collection._resolveVolumetricConfig();
+    }
+    if (mode === "map-off-late") {
+      collection.volumetric.cloudWeatherMap = false;
+      config = collection._resolveVolumetricConfig();
+    }
+    if (mode === "culled") {
+      f.frameState.cullingVolume = { planes: [{ w: -7_000_000 }] };
+    }
+    f.frameState.afterRender = [];
+    f.config = config;
+    if (mode === "noise-ready") {
+      // Resident noise: the frame packs and reads the publication itself, and
+      // the prefetch is never asked.
+      let requests = 0;
+      const hook = config.prefetchManagedWeather;
+      assert.equal(typeof hook, "function", mode);
+      f.config = {
+        ...config,
+        prefetchManagedWeather: (...values) => {
+          requests++;
+          return hook(...values);
+        },
+      };
+      // A drawable frame binds the weather texture, which needs the device
+      // invalidation subscription the cleanup fixture leaves out.
+      f.context._deviceInvalidationBus.subscribe = () => () => {};
+      const cache = engine.ensureCloudCache(f.context);
+      cache.noiseBaked = true;
+      cache.noise = {
+        shapeSampleView: { noise: "shape" },
+        detailSampleView: { noise: "detail" },
+        sampler3d: { noise: "sampler" },
+        shapePWSampleView: null,
+      };
+      assert.notEqual(prepare(engine, f).reason, "resource-not-ready", mode);
+      await flushPromises();
+      assert.equal(requests, 0, "ready noise makes no prefetch request");
+      assert.equal(noiseRequests, 0, mode);
+      return;
+    }
+    const outcome = prepare(engine, f);
+    assert.equal(
+      outcome.reason,
+      mode === "culled" ? "culled" : "resource-not-ready",
+    );
+    const cache = f.context._cloudCache;
+    const restore = STALE_RENDERS[mode]?.(f);
+    await flushPromises();
+    assert.equal(noiseRequests > 0, mode !== "culled");
+    assert.equal(cache.noiseBaked, false);
+    if (restore) {
+      assert.deepEqual(reads, [], mode);
+      restore();
+      nextFrame(f);
+      assert.equal(prepare(engine, f).reason, "resource-not-ready", mode);
+      await flushPromises();
+      assert.equal(
+        reads.length,
+        1,
+        `${mode}: the next eligible frame asks again`,
+      );
+      nextFrame(f);
+      assert.equal(prepare(engine, f).reason, "resource-not-ready", mode);
+      await flushPromises();
+      assert.equal(
+        reads.length,
+        1,
+        `${mode}: a started request is not repeated`,
+      );
+    } else if (mode === "visible") {
+      assert.equal(
+        reads.length,
+        1,
+        "owned weather should start while native noise remains pending",
+      );
+      assert(reads[0].every((size) => Number.isInteger(size) && size > 1));
+      nextFrame(f);
+      assert.equal(prepare(engine, f).reason, "resource-not-ready", mode);
+      await flushPromises();
+      assert.equal(reads.length, 1, "pending frames share one weather request");
+    } else {
+      assert.deepEqual(reads, [], mode);
+    }
+  } finally {
+    f.context._device = device;
+    collection.destroy();
+    f.context.destroy();
+  }
+}
+
+test("first visible cloud starts owned weather while native noise remains pending", async () => {
+  const [{ api }, engine] = await Promise.all([loadControls(), loadCentral()]);
+  for (const mode of [
+    "visible",
+    "disabled",
+    "map-off",
+    "empty",
+    "zero-density",
+    "culled",
+    "borrowed",
+    "borrowed-late",
+    "map-off-late",
+    "stale-device",
+    "stale-cache",
+    "stale-generation",
+    "noise-ready",
+  ]) {
+    await checkWeatherDuringNoise(engine, api.CloudCollection, mode);
+  }
+});
+
+test("mutant: unreachable weather request loses the pending-noise overlap", async () => {
+  const { api } = await loadControls();
+  const engine = await loadCentral((source, name) =>
+    name === "WebGPUProceduralCloudRenderer.ts"
+      ? replaceOnce(
+          source,
+          "config.prefetchManagedWeather &&",
+          "false && config.prefetchManagedWeather &&",
+        )
+      : source,
+  );
+  await assert.rejects(
+    checkWeatherDuringNoise(engine, api.CloudCollection, "visible"),
+    /owned weather should start while native noise remains pending/,
+  );
 });
 
 async function assertWarmMorphologyReadiness(modules, prepareFrame) {

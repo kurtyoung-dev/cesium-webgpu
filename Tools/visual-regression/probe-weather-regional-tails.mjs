@@ -37,8 +37,34 @@ import {
   createAntimeridianCoverageJson,
 } from "./lib/weather-regional-tail-evidence.mjs";
 
+import eastRig from "./rigs/weather-regional-east.mjs";
+import farRig from "./rigs/weather-regional-far.mjs";
+import {
+  runAltitudeSweep,
+  assessAltitudes,
+  assessRegionalFill,
+} from "./lib/weather-forecast-views.mjs";
+import {
+  installWeatherPinHarnessOnPage,
+  PINNED_CLOUD_QUALITY,
+} from "./lib/weather-probe-pinning.mjs";
+
+const altitudeMode = process.argv.includes("--altitude-weather");
+const fillMode = process.argv.includes("--regional-fill-control");
+if (fillMode && altitudeMode)
+  throw new Error("Choose one weather diagnostic per invocation.");
+const fillSweep = {
+  times: [new Date(farRig.clock).toISOString()],
+  sites: [{ id: "far", lon: farRig.camera.lon, lat: farRig.camera.lat }],
+  poses: [eastRig.altitudeSweep.poses.find((pose) => pose.id === "orbit")],
+  targetHeight: eastRig.altitudeSweep.targetHeight,
+};
 const BASE = process.env.PROBE_BASE || "http://localhost:8080";
-const OUT = "Tools/visual-regression/output/weather-regional-tails";
+const OUT = fillMode
+  ? "Tools/visual-regression/output/weather-regional-fill-control"
+  : altitudeMode
+    ? "Tools/visual-regression/output/weather-regional-altitudes"
+    : "Tools/visual-regression/output/weather-regional-tails";
 const EDR_PATH = "/__c13-antimeridian-edr";
 const COVERAGE = createAntimeridianCoverageJson();
 const WATCHDOG_MS = 300_000;
@@ -54,67 +80,20 @@ const RUN_LANE = async ({ renderer, edrBase }) => {
     window.Cesium || (await import("/Build/CesiumUnminified/index.js")));
   const viewer = window.viewer;
   const scene = viewer.scene;
-  const canvas = scene.canvas;
   viewer.useDefaultRenderLoop = false;
   scene.requestRenderMode = false;
   viewer.clock.shouldAnimate = false;
 
   let frameTime = C.JulianDate.fromIso8601("2026-06-01T00:00:00Z");
 
-  // ==BEGIN same-task-capture==
-  const makeSameTaskCapture = (scene, canvas, timeFn) => {
-    const renderNow = () => scene.render(timeFn());
-    const tmp = document.createElement("canvas");
-    const ctx = tmp.getContext("2d", { willReadFrequently: true });
-    const decodeSnapshot = async (snapshot) => {
-      const image = new Image();
-      const loaded = new Promise((resolve, reject) => {
-        const decodeFailed = "same-task PNG decode failed";
-        image.onload = resolve;
-        image.onerror = () => reject(new Error(decodeFailed));
-      });
-      image.src = snapshot;
-      await loaded;
-      tmp.width = image.naturalWidth;
-      tmp.height = image.naturalHeight;
-      ctx.drawImage(image, 0, 0);
-      return ctx.getImageData(0, 0, tmp.width, tmp.height);
-    };
-    const snapshotNow = () => {
-      renderNow();
-      return canvas.toDataURL("image/png");
-    };
-    const captureNow = () => {
-      const snapshot = snapshotNow();
-      return decodeSnapshot(snapshot);
-    };
-    const grabNow = snapshotNow;
-    const settleThen = async (maxFrames, done, capture) => {
-      let settled = false;
-      for (let k = 0; k < maxFrames; k++) {
-        if (typeof done === "function" && done() === true) {
-          settled = true;
-          break;
-        }
-        renderNow();
-        await new Promise((r) => requestAnimationFrame(r));
-      }
-      if (!settled && typeof done === "function") {
-        settled = done() === true;
-      }
-      const hasCapture = typeof capture === "function";
-      const result = hasCapture ? await capture() : undefined;
-      return { settled, result };
-    };
-    return { renderNow, captureNow, grabNow, settleThen };
-  };
-  // ==END same-task-capture==
-
-  const capture = makeSameTaskCapture(scene, canvas, () => frameTime);
+  // Every render and every capture goes through the shared pin harness: it owns
+  // the one render driver and the canonical render-and-snapshot capture.
+  const pin = globalThis.__weatherPin;
+  const renderNow = () => pin.renderAt(frameTime);
 
   const settle = async (frames) => {
     for (let i = 0; i < frames; i++) {
-      capture.renderNow();
+      renderNow();
       await new Promise((resolve) => requestAnimationFrame(resolve));
     }
   };
@@ -259,8 +238,7 @@ const RUN_LANE = async ({ renderer, edrBase }) => {
   const waitForProvider = async (provider, framesAlsoRender) => {
     const deadline = performance.now() + 12_000;
     while (performance.now() < deadline) {
-      provider.getPackedTexture(256, 128);
-      capture.renderNow();
+      renderNow();
       if (provider.hasData && provider.getPackStats()) {
         await settle(framesAlsoRender);
         return true;
@@ -324,8 +302,8 @@ const RUN_LANE = async ({ renderer, edrBase }) => {
     const captureAt = async (longitudeDegrees, provider, settleFrames = 28) => {
       positionView(longitudeDegrees);
       await settle(settleFrames);
-      const image = await capture.captureNow();
-      const png = capture.grabNow();
+      const image = await pin.capture(frameTime, true);
+      const png = image.png;
       return {
         image,
         png,
@@ -451,19 +429,27 @@ const RUN_LANE = async ({ renderer, edrBase }) => {
     });
   }
 
-  const billboardReady = await capture.settleThen(
-    180,
-    () => collection._ready === true,
-  );
-  if (!billboardReady.settled) {
+  let billboardReady = false;
+  for (let k = 0; k < 180 && !billboardReady; k++) {
+    if (collection._ready === true) {
+      billboardReady = true;
+      break;
+    }
+    renderNow();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+  billboardReady = billboardReady || collection._ready === true;
+  if (!billboardReady) {
     throw new Error("WebGL CloudCollection noise texture did not become ready");
   }
   await settle(12);
-  const controlImage = await capture.captureNow();
-  const controlPng = capture.grabNow();
+  const controlImage = await pin.capture(frameTime, true);
+  const controlPng = controlImage.png;
   const control = summarizeImage(controlImage);
 
   const provider = new C.WeatherProvider(source);
+  // The WebGL billboard path has no volumetric consumer to request a pack.
+  provider.getPackedTexture(256, 128);
   const providerReady = await waitForProvider(provider, 12);
   if (!providerReady) {
     throw new Error(
@@ -473,8 +459,8 @@ const RUN_LANE = async ({ renderer, edrBase }) => {
   collection.volumetric.weatherProvider = provider;
   collection.volumetric.cloudWeatherMap = true;
   await settle(32);
-  const regionalImage = await capture.captureNow();
-  const regionalPng = capture.grabNow();
+  const regionalImage = await pin.capture(frameTime, true);
+  const regionalPng = regionalImage.png;
   const regional = summarizeImage(regionalImage);
   regional.packStats = clonePackStats(provider);
 
@@ -517,19 +503,38 @@ function filteredErrors(errors) {
   );
 }
 
-async function runBackend(browser, renderer) {
+async function runBackend(browser, renderer, fillArm) {
   const page = await browser.newPage({ viewport: { width: 900, height: 650 } });
   const pageErrors = attachPageErrors(page);
   await page.addInitScript(errorGateInit);
   await installCloudProbeHarnessOnPage(page);
+  await installWeatherPinHarnessOnPage(page);
 
   let routeRequests = 0;
   await page.route(`**${EDR_PATH}/**`, async (route) => {
     routeRequests++;
+    const field =
+      altitudeMode || fillMode ? createAntimeridianCoverageJson() : COVERAGE;
+    if (fillArm === "missing") field.ranges.TCDC.values.fill(null);
+    if (altitudeMode) {
+      const when = new URL(route.request().url()).searchParams.get("datetime");
+      const epoch = eastRig.altitudeSweep.times.indexOf(when);
+      if (epoch < 0) {
+        await route.fulfill({ status: 400, body: "Missing forecast epoch" });
+        return;
+      }
+      const xs = Array.from({ length: 21 }, (_, i) => 170 + i);
+      field.domain.axes.x.values = xs.map((x) => (x > 180 ? x - 360 : x));
+      const ys = field.domain.axes.y.values;
+      field.ranges.TCDC.shape = [ys.length, xs.length];
+      field.ranges.TCDC.values = ys.flatMap(() =>
+        xs.map((x) => ((epoch === 0 ? x < 180 : x > 180) ? 100 : 0)),
+      );
+    }
     await route.fulfill({
       status: 200,
       contentType: "application/prs.coverage+json",
-      body: JSON.stringify(COVERAGE),
+      body: JSON.stringify(field),
     });
   });
 
@@ -544,10 +549,20 @@ async function runBackend(browser, renderer) {
     if (renderer === "webgpu") {
       await armWebGPUDevices(page);
     }
-    const result = await page.evaluate(RUN_LANE, {
-      renderer,
-      edrBase: `${BASE}${EDR_PATH}`,
-    });
+    const result =
+      altitudeMode || fillMode
+        ? await page.evaluate(runAltitudeSweep, {
+            sweep: fillMode ? fillSweep : eastRig.altitudeSweep,
+            fillControl: fillMode,
+            edrBase: `${BASE}${EDR_PATH}`,
+            quality: fillMode
+              ? farRig.dials.cloudQuality
+              : PINNED_CLOUD_QUALITY,
+          })
+        : await page.evaluate(RUN_LANE, {
+            renderer,
+            edrBase: `${BASE}${EDR_PATH}`,
+          });
     const gate = await collectGateErrors(page);
     const errors = filteredErrors([
       ...pageErrors,
@@ -585,6 +600,43 @@ function printAssessment(label, assessment) {
   }
 }
 
+async function runFillControl(browser) {
+  const records = {};
+  const evidence = {};
+  for (const arm of ["observed", "missing"]) {
+    const record = await runBackend(browser, "webgpu", arm);
+    records[arm] = record;
+    evidence[arm] = withoutPngs(record);
+    writePngs({
+      pngs: Object.fromEntries(
+        Object.entries(record.pngs).map(([key, value]) => [
+          arm + "-" + key,
+          value,
+        ]),
+      ),
+    });
+  }
+  const quality = farRig.dials.cloudQuality;
+  const assessment = await assessRegionalFill(records, fillSweep, quality);
+  fs.writeFileSync(
+    path.join(OUT, "manifest.json"),
+    JSON.stringify(
+      {
+        base: BASE,
+        browserVersion: browser.version(),
+        sweep: fillSweep,
+        quality,
+        evidence,
+        assessment,
+      },
+      null,
+      2,
+    ),
+  );
+  console.log(JSON.stringify(assessment));
+  process.exitCode = assessment.structural.length ? 3 : assessment.ok ? 0 : 1;
+}
+
 async function main() {
   fs.mkdirSync(OUT, { recursive: true });
   const browser = await chromium.launch({
@@ -593,7 +645,36 @@ async function main() {
     args: ["--enable-unsafe-webgpu"],
   });
   try {
+    if (fillMode) {
+      await runFillControl(browser);
+      return;
+    }
     const webgpu = await runBackend(browser, "webgpu");
+    if (altitudeMode) {
+      writePngs(webgpu);
+      const assessment = await assessAltitudes(webgpu, eastRig.altitudeSweep);
+      fs.writeFileSync(
+        path.join(OUT, "manifest.json"),
+        JSON.stringify(
+          {
+            base: BASE,
+            browserVersion: browser.version(),
+            sweep: eastRig.altitudeSweep,
+            evidence: withoutPngs(webgpu),
+            assessment,
+          },
+          null,
+          2,
+        ),
+      );
+      console.log(JSON.stringify(assessment));
+      process.exitCode = assessment.structural.length
+        ? 3
+        : assessment.ok
+          ? 0
+          : 1;
+      return;
+    }
     const webgl = await runBackend(browser, "webgl");
     writePngs(webgpu);
     writePngs(webgl);

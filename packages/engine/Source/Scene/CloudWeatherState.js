@@ -6,6 +6,7 @@ export default class CloudWeatherState {
   constructor() {
     this._provider = undefined;
     this._owned = undefined;
+    this.prefetchPublication = undefined;
     this._seed = undefined;
     this._independentLayers = undefined;
     this._removeChanged = undefined;
@@ -34,9 +35,32 @@ export default class CloudWeatherState {
         this._unbind();
         this._releaseMaterials(this._owned, true);
         this._owned?.setSource(null);
-        this._owned = new WeatherProvider(new SynopticWeatherSource(seed), {
+        const owned = new WeatherProvider(new SynopticWeatherSource(seed), {
           independentCloudLayers: independentLayers,
         });
+        this._owned = owned;
+        // The hook stays published until a request starts the provider, so a
+        // request whose render went stale before its check is asked again by
+        // the next eligible frame. Replacing, releasing or destroying the
+        // owner withdraws it. A provider that already holds data or has failed
+        // is left to the render path; one already preparing ignores the call.
+        const prefetch = (width, height, isCurrent) => {
+          // Creating the synoptic field allocates its grids before its first yield.
+          // Start after the requesting render has finished its synchronous work.
+          queueMicrotask(() => {
+            if (
+              this.prefetchPublication !== prefetch ||
+              !isCurrent() ||
+              owned.hasData ||
+              owned.lastError
+            ) {
+              return;
+            }
+            this.prefetchPublication = undefined;
+            owned.getPackedPublication(width, height);
+          });
+        };
+        this.prefetchPublication = prefetch;
         this._independentLayers = independentLayers;
         this._owned.setQuantizeHours(1 / 6);
         this._owned.setTimeMode("scene");
@@ -49,6 +73,7 @@ export default class CloudWeatherState {
       this._releaseMaterials(this._owned, true);
       this._owned.setSource(null);
       this._owned = undefined;
+      this.prefetchPublication = undefined;
       this._seed = undefined;
     }
     this._requestMaterials(
@@ -136,6 +161,7 @@ export default class CloudWeatherState {
     );
     this._owned?.setSource(null);
     this._owned = undefined;
+    this.prefetchPublication = undefined;
     this._seed = undefined;
     this._time = undefined;
     this._timeMs = undefined;
