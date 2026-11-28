@@ -38084,3 +38084,45 @@ march is drawn, but the ordinary march is then not requested as a fallback.
 
 - **Closes when:** the implied condition is removed, and the second either has a case that reads the compile
   requests (the ordinary march is requested when a typed-material frame leaves the variant) or is removed too.
+
+## 2026-11-28 — rows filed by the seat with the retry of a cancelled WebAssembly module download (what its review left open)
+
+Filed by the seat with the batch that makes a task processor start a cancelled module download again. That batch
+repairs none of the rows below. Line numbers are read on the tree the batch lands; paths are under
+`packages/engine/Source/` unless they say otherwise.
+
+### NEW-TASKPROCESSOR-RETRY-OUTLIVES-ITS-PROCESSOR — the retry of a cancelled module download does not know which task processor it serves — **OPEN** (engine; reachable from specs only today)
+
+The loop that starts a cancelled download again (`Core/TaskProcessor.js:185-198`, `fetchWebAssemblyBinary`) takes
+only the module's address. After a cancellation it therefore downloads again for a task processor that was destroyed
+in the meantime, where main stopped, and for an initialization that a worker error has already rejected; that
+initialization then ends later, with the worker's error. Nothing outside the specs can cancel this request today, so
+no application reaches either case.
+
+- **Closes when:** a destroyed task processor, or one whose initialization has already ended, starts no further
+  download, with a case for each in the node spec that pins the retry.
+
+### NEW-WASM-RETRY-IMMEDIATE-REQUEST-AFTER-CLEAR — a module download cancelled by `RequestScheduler.clearForSpecs()` is active again at once, in the next test's context — **OPEN** (specs; latent, no suite reads it today)
+
+The retry is issued in the canceller's own microtasks. A suite that clears every request and then counts the
+scheduler's requests, takes per-server slots or installs a request fake would read one more request if it ran right
+after a module's first use. The reviewer checked every suite that calls `clearForSpecs()` (23 spec files) against
+every point at which a module download can begin, in the full order and in the usual subsets: today a download can
+be in flight at a clear only in the three splat suites, which assert no scheduler state and install no fake. The
+suites that would read it if the order changed: `packages/engine/Specs/Core/RequestSchedulerSpec.js`, the per-server
+tests of `packages/engine/Specs/Scene/Cesium3DTilesetSpec.js`, the terrain provider suites and
+`ArcGISTiledElevationTerrainProviderSpec.js`.
+
+- **Closes when:** a suite that needs the scheduler empty can have it empty (the module downloads awaited before the
+  suite's first clear, or a helper that waits for them), or the retry is deferred without changing the five modules
+  that use a task processor.
+
+### NEW-APPROXIMATE-TERRAIN-HEIGHTS-CANCELLED-FETCH-KEPT — `ApproximateTerrainHeights` keeps a cancelled download for the life of the page — **OPEN** (engine, upstream code; a lead read in the source, not run)
+
+`ApproximateTerrainHeights.initialize` (`Core/ApproximateTerrainHeights.js:40-53`) caches the promise of its one
+download of `Assets/approximateTerrainHeights.json`. When that download is cancelled the cached promise stays
+rejected, and every later caller gets the cancellation: the same class as the WebAssembly modules, outside the task
+processor.
+
+- **Closes when:** a cancelled download of the heights is requested again on the next call (a failed one behaves as
+  today), with a spec.

@@ -5,6 +5,8 @@ import DeveloperError from "./DeveloperError.js";
 import Event from "./Event.js";
 import FeatureDetection from "./FeatureDetection.js";
 import isCrossOriginUrl from "./isCrossOriginUrl.js";
+import Request from "./Request.js";
+import RequestState from "./RequestState.js";
 import Resource from "./Resource.js";
 import RuntimeError from "./RuntimeError.js";
 
@@ -170,13 +172,30 @@ async function getWebAssemblyLoaderConfig(processor, wasmOptions) {
   }
 
   config.wasmBinaryFile = buildModuleUrl(wasmOptions.wasmBinaryFile);
-
-  const arrayBuffer = await Resource.fetchArrayBuffer({
-    url: config.wasmBinaryFile,
-  });
-
-  config.wasmBinary = arrayBuffer;
+  config.wasmBinary = await fetchWebAssemblyBinary(config.wasmBinaryFile);
   return config;
+}
+
+// The init promise is cached for the lifetime of the processor, so a download
+// that was cancelled, which says nothing about the module, is started again
+// until it ends in another way. The download's own request tells the two
+// apart: the scheduler marks a request it cancels CANCELLED before rejecting
+// it, and a cancelled request never becomes FAILED. Any other ending is the
+// init's failure and is not retried.
+async function fetchWebAssemblyBinary(url) {
+  for (;;) {
+    const request = new Request();
+    try {
+      return await Resource.fetchArrayBuffer({
+        url: url,
+        request: request,
+      });
+    } catch (error) {
+      if (request.state !== RequestState.CANCELLED) {
+        throw error;
+      }
+    }
+  }
 }
 
 function workerErrorMessage(workerPath, event) {
