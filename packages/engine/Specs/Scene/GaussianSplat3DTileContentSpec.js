@@ -228,7 +228,7 @@ describe(
       expect(sourceScales[0]).toBe(originalScale);
     });
 
-    it("geometryByteLength returns 0 and is never NaN", async function () {
+    it("geometryByteLength reports the bytes of the arrays the content holds and is never NaN", async function () {
       const tileset = await Cesium3DTilesTester.loadTileset(
         scene,
         tilesetUrl,
@@ -244,8 +244,48 @@ describe(
       );
       const content = tile.content;
 
-      expect(content.geometryByteLength).toBe(0);
+      // Every distinct array the content holds for its splats, each once.
+      const heldArrays = new Set(
+        [
+          ...content.gltfPrimitive.attributes.map(
+            (attribute) => attribute.typedArray,
+          ),
+          content.positions,
+          content.rotations,
+          content.scales,
+          content.packedSphericalHarmonicsData,
+        ].filter((array) => array !== undefined),
+      );
+      let heldBytes = 0;
+      for (const array of heldArrays) {
+        heldBytes += array.byteLength;
+      }
+
+      // The bytes one splat costs at each spherical-harmonics degree: the
+      // position, rotation, scale and color attributes (44), the transformed
+      // copies of position, rotation and scale (40), one f32 vec3 attribute per
+      // coefficient triple (0, 36, 96, 180) and the packed coefficients
+      // (0, 24, 64, 120).
+      const bytesPerSplatByDegree = [84, 144, 244, 384];
+
+      expect(content.geometryByteLength).toBeGreaterThan(0);
+      expect(content.geometryByteLength).toBe(heldBytes);
+      expect(content.geometryByteLength).toBe(
+        content.pointsLength *
+          bytesPerSplatByDegree[content.sphericalHarmonicsDegree],
+      );
       expect(isNaN(content.geometryByteLength)).toBe(false);
+
+      // The root is the only tile with content, so while it is loaded the
+      // tileset's geometry statistic is exactly its count, and the total the
+      // tile cache compares with cacheBytes includes it.
+      expect(tile.contentReady).toBe(true);
+      expect(tileset.statistics.geometryByteLength).toBe(
+        content.geometryByteLength,
+      );
+      expect(tileset.totalMemoryUsageInBytes).toBeGreaterThanOrEqual(
+        content.geometryByteLength,
+      );
     });
 
     it("texturesByteLength returns 0 when gaussianSplatPrimitive is undefined", async function () {

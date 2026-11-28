@@ -222,13 +222,13 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 
 | Metric | Value |
 |---|---|
-| Files in census | 2312 |
-| ACTIVE | 2011 |
+| Files in census | 2313 |
+| ACTIVE | 2012 |
 | ARCHIVED-CANDIDATE | 39 |
 | INVESTIGATION | 162 |
 | NO @purpose HEADER | 93 |
 | NO @status HEADER | 7 |
-| Classes | spec 742, probe 684, other 491, lib 327, fixture 27, gate-lib 21, bake-tool 13, runner 7 |
+| Classes | spec 743, probe 684, other 491, lib 327, fixture 27, gate-lib 21, bake-tool 13, runner 7 |
 
 ### Tools/ (74)
 
@@ -497,7 +497,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 |---|---|---|---|---|---|
 | pack-compat.mjs | other | NO @purpose HEADER | 2026-09-11 | 4 | — |
 
-### Tools/visual-regression/ (1374)
+### Tools/visual-regression/ (1375)
 
 | File | Class | Status | Touched | Refs | Purpose |
 |---|---|---|---|---|---|
@@ -835,6 +835,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | ground-fog-band.spec.mjs | spec | ACTIVE | 2026-08-16 | 8 | Pins the inscribed-sphere altitude bug that made ground fog arithmetically absent, the Koschmieder-derived fix, four mutants, and byte-neutrality. |
 | ground-polyline-smoke.mjs | other | ACTIVE | 2026-08-16 | 5 | Early smoke probe loading the WebGPU viewer and checking GroundPolylinePrimitive classifier presence plus console health. |
 | gsplat-campaign15-instruments.spec.mjs | spec | ACTIVE | 2026-08-25 | 5 | Extract and execute the real gsplat classification predicates and View frustum binning, mutant-test both, and pin the C15-G7/G6 pure instrument models. |
+| gsplat-content-byte-accounting.spec.mjs | spec | ACTIVE | — | 1 | Runs the real GaussianSplat3DTileContent (fed a glTF primitive of known sizes), Cesium3DTilesetStatistics, Cesium3DTilesetCache and Cesium3DTileset#totalMemoryUsageInBytes over one table of content shapes and between-load-and-unload changes, and asserts the reported bytes, the load/unload balance and the cache trim. |
 | gsplat-frame-variance.spec.mjs | spec | ACTIVE | 2026-08-21 | 3 | Certifies the C15-G9 D1-D5 frame-variance model, probe contract, source predicate, and loud mutants. |
 | gsplat-harness.spec.mjs | spec | ACTIVE | 2026-08-16 | 13 | Mutation-tests the C15-G1 dual-mode gsplat gate so the absence/presence flip and blank-canvas parity can never go green vacuously. |
 | gsplat-tower-framing.spec.mjs | spec | ACTIVE | 2026-09-02 | 2 | Behaviour-pin the tower/terrain range formula, the real evaluator's live cross-check that the page actually used it, and the pre-registered mask-pixel floor decision; then mutate both of the real evaluator's guards for inertness to prove each is load-bearing rather than vacuous. |
@@ -1776,7 +1777,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | voxel-inside-camera-policy.spec.mjs | spec | ACTIVE | 2026-08-16 | 4 | Device-free gate for camera-inside voxel proxy rendering: executes real WebGPUVoxelRenderer index helpers via esbuild bundle + structural pins. |
 | voxel-megatexture-reupload-policy.spec.mjs | spec | ACTIVE | 2026-08-16 | 2 | Mutant gate for the voxel megatexture reupload evidence policy: valid resident/eviction/return evidence passes, each corruption must go red. |
 | voxel-probe-routing.spec.mjs | spec | ACTIVE | 2026-10-09 | 3 | Drives the eleven migrated voxel probes through runProbe against a stub browser, so each is known to take its origin from the runtime, open every page in one order (error gate installed, viewer and loading indicator waited for with a real timeout, widget chrome stripped, device armed) before any capture, capture only the widget canvas under its banked frame names, reach a receipt with every clause green on a passing fixture, carry exit 1 on a failing one, refuse a run missing a backend it measures or a page with anything left over the canvas, count every injected console, page and gate error in its error clauses, and fail closed on corner or far frames that cannot be compared. |
-| wasm-module-cancelled-download.spec.mjs | spec | ACTIVE | — | 1 | Runs TaskProcessor.initWebAssemblyModule and every entry point of the five static web assembly task-processor holders (the Gaussian splat texture generator, the Gaussian splat sorter, the Draco loader, the KTX2 transcoder, the I3S decoder) with the network and the worker stood in for, and pins that a module download the request scheduler cancels in flight is started again by the task processor, as often as it is cancelled, while every call waits or answers "not ready" and then works once a download succeeds, whereas a download that ends any other way (its request FAILED, or a request function that throws) is kept, reported on every later call and never requested again; each case counts the requests issued. |
+| wasm-module-cancelled-download.spec.mjs | spec | ACTIVE | 2026-11-28 | 1 | Runs TaskProcessor.initWebAssemblyModule and every entry point of the five static web assembly task-processor holders (the Gaussian splat texture generator, the Gaussian splat sorter, the Draco loader, the KTX2 transcoder, the I3S decoder) with the network and the worker stood in for, and pins that a module download the request scheduler cancels in flight is started again by the task processor, as often as it is cancelled, while every call waits or answers "not ready" and then works once a download succeeds, whereas a download that ends any other way (its request FAILED, or a request function that throws) is kept, reported on every later call and never requested again; each case counts the requests issued. |
 | water-adversarial-mutants-globe.spec.mjs | spec | ACTIVE | 2026-11-16 | 2 | Executes GlobeTerrain.wgsl ENHANCED_OCEAN / UNDERWATER_OPTICS wave-coordinate, evaluateStochasticWaveField, micro-surface, coastal-swell, and computeSubmergedVolumeComposite logic fed by real bundled CameraUB (272 floats) and TileUB (500 floats) plus probe-water-cells W5-B1/W5-B3 refusal laws, killing ADV-3a (MB1), ADV-3b, MX1 (MB2), MX2, ADV-5, and I2 with AssertionError. |
 | water-adversarial-mutants-ocean.spec.mjs | spec | ACTIVE | 2026-11-16 | 1 | Executes the real 5-shader Stockham FFT ocean pipeline (OceanInitialSpectrum -> OceanTwiddle -> OceanTimeSpectrum -> OceanStockhamIFFT -> OceanMerge) via compileComputeModule and the real WebGPUOceanRenderer / WebGPUGlobeSurfaceTextures lifecycle over createRecordingDevice, killing ADV-1a, ADV-1b, ADV-2a, ADV-2b (W6A-X6), ADV-4a, ADV-4b, and ADV-4c with AssertionError. |
 | water-async-pipeline-transition.spec.mjs | spec | ACTIVE | 2026-10-30 | 2 | Verifies non-blocking asynchronous compute and render pipeline compilation for OceanRenderer, fallback pipeline retention during ENHANCED_OCEAN toggles in GlobeSurfaceRenderer, and smooth transition ramps. The globe material's water mask (MATERIAL_APPLY) is executed and pinned in globe-classic-ocean-default-parity.spec.mjs section H. |
@@ -2138,7 +2139,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | eclipse-fixture-constraints.mjs | lib | ACTIVE | 2026-08-16 | 6 | All-lane constraint set for eclipse-sky vantage selection: per-candidate predicates with named rejections after headline-only selection failed. |
 | engine-shader-source.mjs | lib | ACTIVE | 2026-11-02 | 80 | Resolves and reads engine shader sources (packages/engine/Source/Shaders/**) for specs, so a move or decomposition of a shader changes one module instead of every spec that reads it. |
 | engine-stub-bundler.mjs | lib | ACTIVE | 2026-09-11 | 78 | Bundles an engine entry module through esbuild with a named allowlist kept real and every other import stubbed, so specs can execute real engine code under fakes. |
-| engine-ts-resolver.mjs | lib | ACTIVE | 2026-08-16 | 90 | Node resolve hook rewriting engine-internal ./x.js specifiers to sibling .ts so specs can execute non-leaf engine TypeScript directly. |
+| engine-ts-resolver.mjs | lib | ACTIVE | 2026-08-16 | 91 | Node resolve hook rewriting engine-internal ./x.js specifiers to sibling .ts so specs can execute non-leaf engine TypeScript directly. |
 | engine-ts-transform.mjs | lib | ACTIVE | 2026-11-14 | 7 | Transpile engine TypeScript source to ES module JavaScript through esbuild (the compiler the shipped build uses), so a spec's load hook can run files that hold syntax Node's strip-only type stripping cannot erase, on every Node version. |
 | fft-core-reader.mjs | lib | ACTIVE | 2026-11-16 | 8 | Boundary reader for the FFT ocean core: reads frameState.oceanFftCoreRadiusM and oceanFftActive after the last frame (`pageReadFftCore`, page side, never throws), projects the core's edge on the flat local sea with the engine's own SceneTransforms and returns the lowest on-screen row of that edge (`boundaryRow`), so a metric can count pixels only inside the core; `readFftCore` is the Node-side caller and CORE_ROW_MARGIN_PX the margin a cell keeps below the boundary. |
 | first-frame-guard.mjs | lib | ACTIVE | 2026-10-31 | 7 | Decides, from a decoded capture's non-black share, whether a probe's first frame is a frame at all, re-settles a bounded number of times when it is not, and REFUSES (first-frame-black, exit 3) when it stays black, so an undrawn globe is never scored as a product FAIL. |

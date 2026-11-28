@@ -18,6 +18,10 @@
 - Added `FrameState#commandsDeferred`, the per-frame count of draw commands a producer wanted to emit and could not because a resource was not ready. Reset each frame alongside `commandList`; stays `0` for the whole of a WebGL frame.
 - Explicit `renderer: 'webgpu'` graceful fallback to WebGL has been RESTORED per the fork charter (warn + fall back when WebGPU is unavailable). The strict hard-fail behavior is available via the new opt-in `strictRenderer: true` context option; invalid renderer strings throw only in debug builds (release warns and resolves to AUTO).
 
+#### Fixes :wrench:
+
+- Gaussian splat tiles now count toward a tileset's memory statistics and its tile cache, on both renderers. `GaussianSplat3DTileContent#geometryByteLength` reports the bytes of the splat arrays the tile holds instead of `0`: 84 bytes per splat without spherical harmonics, and 144, 244 and 384 bytes per splat at degrees 1, 2 and 3. These bytes are part of `Cesium3DTileset#totalMemoryUsageInBytes`, so with the default `cacheBytes` of 512 MiB, splat tiles the current view does not use start to unload once about 6.4 million splats are loaded (about 3.7, 2.2 and 1.4 million at degrees 1, 2 and 3); on WebGL the total also includes each splat tile's share of the splat texture, so the count at which they start to unload differs there. A view that needs more than `cacheBytes` plus `maximumCacheOverflowBytes` is drawn at a larger screen space error. Raise `cacheBytes` and `maximumCacheOverflowBytes` to keep more splats loaded.
+
 ## 1.146 - 2026-10-01
 
 ### @cesium/engine

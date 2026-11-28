@@ -27759,6 +27759,7 @@ The 184 rows below are the confirmed defects of the 2026-10-08 Gemini audit tria
 - **Repair:** No repair is drafted by the triage; the owner lane designs it. Seat diff: no hunk in the seat diff touches this defect.
 - **Acceptance:** Class: engine. **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg); Edge leg: a WebGL-vs-WebGPU BEFORE/AFTER pair through lib/capture.mjs on a rig that exercises the path. **Suggested owner:** tier-2 Opus lead (one lead per owner group).
 - **Source:** `GEMINI_AUDIT_P0_TRIAGE_2026-10-08.md` revision 2, section 2.2, draft NEW-GA-P0-022. Findings: P34.C-228. Blueprint C-228 (EPIC-08). Adjudication: ADJUDICATION-13-18 (Meneltarma-a03, chunk 16): P34.C-228.
+- **Update 2026-11-28 (the batch that makes `GaussianSplat3DTileContent#geometryByteLength` report the held bytes): the geometry half is repaired on both renderers; the row stays OPEN for the rest.** `geometryByteLength` now reports the bytes of the splat arrays a tile holds (84 to 384 bytes a splat by spherical-harmonics degree), counted once when the content builds them, so the tileset's statistics and tile cache see splat tiles; a node spec runs the real content, statistics and cache, and a browser test on each renderer reads the count on the repository's tower tileset (110,157,312 bytes; on a hardware WebGPU adapter too). **Still open here:** the texture share (`texturesByteLength`) is 0 on the native WebGPU path and drifts between load and unload on WebGL (rows NEW-GSPLAT-TEXTURE-TERM-ZERO-ON-WEBGPU and NEW-GSPLAT-TEXTURE-SHARE-DRIFTS, filed with that batch); the GPU memory the WebGPU splat renderer holds (its storage buffers, the spherical-harmonics data) is not counted; no browser evidence yet of a splat tile being evicted from a live tileset (wanted: small `cacheBytes`, look away, the unload event, the statistic back to its start, the splats still drawing, on both renderers); and the capture pair this row's Acceptance names.
 
 ## 2026-10-09 — NEW-GA-P0-023 — ReprojectWebMercator.wgsl writes alpha 1.0 where the GLSL twin keeps the sampled alpha — **OPEN** (P1, NEW)
 
@@ -37917,6 +37918,19 @@ while the machine's CPU stood above the landing probe's contention guard: a lead
 
 ### NEW-CLOUD-SINGLE-DECK-VARIANT-DEFAULT — the full-quality single-deck march is opt-in until its cost is measured on a quiet machine — **OPEN** (engine, WebGPU; a default, by the maintainer's rule)
 
+**Update 2026-11-28 (the quiet-machine sitting, rows T1 and T2 of the landing probe; the paragraphs below this update are the row as first filed).** Where the variant is selected (three runs an arm, medians, ordinary march to variant): GPU frame time 505.7 to
+485.8 ms at orbit (-3.9 %), 44.9 to 36.0 ms near the ground at noon (-19.8 %), 24.6 to 22.7 ms at night (-8.0 %);
+the first cloud frame arrives about 1 s sooner on each of the three cells; the shader compile total is roughly halved;
+0 changed pixels on four cells; the variant's module is present in every run of the variant arm on those three cells
+and in no run of the other arm. Wall-clock frame time near the ground at noon is not a clean gain (ordinary 34.4,
+53.3, 52.8 ms; variant 44.0, 44.1, 45.1 ms).
+
+It stays opt-in because the flight line of the review is not resolved: see NEW-CLOUD-FLIGHT-CELL-RUN-SPREAD and
+NEW-CLOUD-SINGLE-DECK-FLIGHT-CELL-MISSING, filed the same day.
+
+- **Closes when (as updated):** those two rows close with no cost shown for the variant in flight, and the default is changed
+  with the specs that pin it, or the maintainer rules otherwise.
+
 `CloudVolumetrics.experimental.cloudSingleDeckSpecialization` (`Scene/CloudVolumetrics.js:915`) selects a march variant
 whose image equals the ordinary march's (0 changed pixels at orbit and near the ground at noon and at night: the three
 opt-in cells against the ordinary cells of the same build, each pair captured after the surface has settled). It is
@@ -38126,3 +38140,126 @@ processor.
 
 - **Closes when:** a cancelled download of the heights is requested again on the next call (a failed one behaves as
   today), with a spec.
+
+## 2026-11-28 — rows filed by the seat with the splat memory count (what the lane found and did not repair)
+
+Filed by the seat with the batch that makes a Gaussian splat tile's content report the bytes it holds. That batch
+repairs none of the rows below. Line numbers are read on the tree the batch lands; paths are under
+`packages/engine/Source/` unless they say otherwise.
+
+### NEW-GSPLAT-TEXTURE-SHARE-DRIFTS — a splat tile's texture share is read live at load and again at unload, so the tileset's texture statistic drifts — **OPEN** (engine, WebGL; memory accounting)
+
+`GaussianSplat3DTileContent#texturesByteLength` (`Scene/GaussianSplat3DTileContent.js`, the getter after
+`geometryByteLength`) returns `texture.sizeInBytes / selectedTileLength` of the tileset's one splat texture at the
+moment it is read. `Cesium3DTilesetStatistics` adds it when the tile loads (`Scene/Cesium3DTilesetStatistics.js:94`)
+and subtracts it when the tile unloads (`:140`), and the two readings differ whenever the texture or the number of
+selected tiles changed in between. Two smallest cases, reproduced on the class in Node: a tile that is ready before
+the texture exists adds 0 and gives back a 1 MiB texture with one tile selected, leaving -1,048,576 bytes; a tile
+loaded with one tile selected and unloaded with two leaves +524,288 bytes behind.
+
+- **Closes when:** what the statistics add for a splat tile's texture share at load they give back exactly at unload
+  (a count taken once, as the geometry count is, or the texture counted once for the tileset), with a spec that runs
+  load and unload cycles across a change of the texture and of the selection.
+
+### NEW-GSPLAT-TEXTURE-TERM-ZERO-ON-WEBGPU — the splat texture term of the memory statistics is always 0 on the native WebGPU path — **OPEN** (engine, parity; memory accounting)
+
+The native WebGPU splat path creates no `gaussianSplatTexture` (`Scene/GaussianSplatPrimitive.js:781-796`: the
+feature renderer is handed the packed buffer and owns its GPU resources), so `texturesByteLength` is 0 there while on
+WebGL it is a share of the texture. The same tileset therefore reports different totals on the two renderers, and the
+GPU memory the WebGPU renderer holds for splats is not counted at all.
+
+- **Closes when:** the bytes the WebGPU splat renderer holds for a tileset are reported through the same statistic,
+  both renderers agree within what their storage really differs by, and a browser test on each lane reads it.
+
+### NEW-3DTILES-EXPIRED-CONTENT-SUBTRACTED-TWICE — an expired tile content is taken out of the memory statistics twice when its re-request is cancelled or the cache trims the tile mid-reload — **OPEN** (engine, upstream code; read in the source by the reviewer and the seat, not run)
+
+When a tile's content expires, the tileset subtracts its bytes (`Scene/Cesium3DTileset.js:3183-3190`) and requests the
+new content. If that request is cancelled for low priority, the tile's content state is put back to what it was
+before the request (`Scene/Cesium3DTile.js:1779-1798`, `:1820-1825`), which is the expired state, so the next frame
+subtracts the same content again. The cache's `unloadTile` (`Scene/Cesium3DTileset.js:3796-3801`) subtracts once more
+when it trims the tile while the new content is loading or after it failed. The statistic then goes negative and
+`totalMemoryUsageInBytes` reads low. The code is upstream's and applies to every content type whose byte getters are
+not 0; it became reachable for Gaussian splat tiles with the batch that counts their bytes.
+
+- **Closes when:** a content's bytes are subtracted exactly once per load across expiry, a cancelled re-request and a
+  trim during the reload, with a spec that runs those sequences on the real tile, tileset and statistics; and
+  upstream is told.
+
+### NEW-GSPLAT-GLB-PAYLOAD-RESIDENT-UNCOUNTED — a splat tile keeps its compressed glTF payload in memory, and no statistic counts it — **OPEN** (engine; a lead read in the source by the reviewer, not measured)
+
+The splat content creates its loader with `releaseGltfJson: false` (`Scene/GaussianSplat3DTileContent.js`, in
+`fromGltf`), which keeps the glb's embedded buffer alive through the JSON loader
+(`Scene/GltfJsonLoader.js:121-129`, `:234-250`). By the reviewer's reading that is 7,499,156 bytes for the
+repository's tower tileset, beside the 110,157,312 bytes the content now reports.
+
+- **Closes when:** it is measured whether the payload stays resident after the content is ready; if it does, it is
+  either released or counted, with a test on the real tileset.
+
+### NEW-GSPLAT-CONTENT-ISDESTROYED-RETURNS-FUNCTION — `GaussianSplat3DTileContent#isDestroyed()` returns the function itself, so an expired splat content is never destroyed on the tile's own path — **OPEN** (engine, upstream code; a lead read in the source, not run)
+
+`isDestroyed()` is `return this.isDestroyed;` (`Scene/GaussianSplat3DTileContent.js`, the method before `destroy()`):
+it returns the method, which is truthy. `Cesium3DTile#destroy` destroys an expired content only when
+`!this._expiredContent.isDestroyed()` (`Scene/Cesium3DTile.js:1281-1284`), which is then always false.
+
+- **Closes when:** `isDestroyed()` answers `false` for a live content, with a test that an expired splat content is
+  destroyed with its tile; and upstream is told, since the line is upstream's.
+
+## 2026-11-28 — rows filed by the seat after the quiet-machine sitting of the single-deck cloud march
+
+Filed by the seat with the first landing after the cloud weather-playback batch. The sitting is two rows of the
+landing probe on a quiet machine (the contention guard read `clear` and the quiet gate opened before every
+invocation), with the thresholds written down before each row ran. Both served trees are the same build; they differ
+only in the default of `CloudVolumetrics.experimental.cloudSingleDeckSpecialization`. Paths are under
+`packages/engine/Source/` unless they say otherwise; cell names are the landing probe's
+(`Tools/visual-regression/probe-landing-cells.mjs`).
+
+### NEW-CLOUD-FLIGHT-CELL-RUN-SPREAD — the flight cell reads one shader 134 to 214 ms from run to run on a quiet machine — **OPEN** (tools, landing probe; engine cause not excluded)
+
+`E-F` flies over two cloud decks, where the single-deck variant is never selected: both arms run the same shader
+module and their pixels are equal. Six runs an arm, cloud pass time: ordinary default 185.3, 186.6, 184.4, 191.4,
+134.3, 186.3 ms; variant default 185.7, 137.2, 137.1, 214.4, 158.2, 164.1 ms. A three-run row before it read the
+variant arm 17 % slower; the six-run row reads it 13 % faster. The sign follows the cell's spread, not the setting.
+None of the fields the probe records separates the runs under 150 ms from the runs over 180 ms.
+
+- **Lead, not a finding:** cloud quality `auto` follows frame time, so a run may settle on a different tier; the probe
+  does not record the tier a run settled on.
+- **Closes when:** the probe records what separates a fast run from a slow one (the settled quality tier, the march
+  step counts or the render scale at the measured frames), and either the cell is pinned so that one shader reads
+  within 5 % from run to run on a quiet machine, or the engine cause is named in a row of its own.
+
+### NEW-CLOUD-SINGLE-DECK-FLIGHT-CELL-MISSING — no landing cell flies over a single deck at `high`, the only flight case that selects the variant — **OPEN** (tools, landing probe)
+
+The variant is selected only for a single deck at full quality. The probe's flight cell has two decks, so no sitting
+can read the variant's cost in flight: the review's flight line is NOT RUN for the variant, which supports no claim
+either way.
+
+- **Closes when:** a flight cell over one deck at `high` exists beside `E-F`, with an opt-in twin as the ground and
+  orbit cells have, and a quiet-machine sitting registered beforehand reads it for both defaults.
+
+### NEW-EDGE-QUIET-GATE-10PCT-NEVER-OPENS — the 10 % quiet gate of a timing sitting refuses every run on the maintainer's machine as it is used — **OPEN** (tools, the seat's sitting protocol; not an engine defect)
+
+A sitting gated on "under 10 % busy" waited unattended on two nights and never began: 1,066 readings on the second
+night, none under 10 %, lowest 11.5 %, hourly medians 22 to 24 %, with the editor open and, by the maintainer's
+account, nothing else running. The same sitting ran at once behind a 35 % gate (52 opening readings of 18.8 to
+35.0 %) and every one of its 26 pairs was then labelled "read under load", so none of its rows counts as measured.
+
+- **Closes when:** the protocol names a gate this machine can meet and what a pair read at that level may support
+  (ruled by the maintainer), or the idle load is identified and removed; and a wait that has not opened within 30
+  minutes is reported instead of waited out.
+
+### NEW-LANDING-CELL-CHUKOTKA-WATER-VARIANT-OUTLIVES-PAGE — on a loaded machine the start-up cell's page ends before the water pipeline settles — **OPEN** (tools, landing probe)
+
+`E-C-chukotka` with `--runs 1 --compile-timeline --no-wait-pipelines`: the water variant of the globe pipeline was
+requested in all ten runs of a five-pair row and settled before the page ended in one of them (the slowest run), so
+the registered start-up line for the water variant could not be computed for either build: NOT RUN, not a pass.
+
+- **Closes when:** the cell (or its reader) keeps the page until the pipeline it is registered to time has settled,
+  or reports plainly that it did not, with a verdict line that reads NOT RUN.
+
+### NEW-VOID-PAIRS-NEXT-GATE-READING-NOT-FOUND — the seat's void-rule tool finds no "next gate" reading for most invocations — **OPEN** (tools, seat kit, not tracked)
+
+`void-pairs.mjs` printed "no machine reading within 60 s after it" for most of 52 invocations although the gate log
+holds a reading before every one of them. The labels did not depend on it this time (every gate reading was over
+the threshold), but a missing reading voids a pair by the tool's own rule.
+
+- **Closes when:** the tool matches the gate log's lines for any gate level, with a case that shows it.

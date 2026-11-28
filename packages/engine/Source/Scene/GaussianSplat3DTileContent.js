@@ -115,6 +115,14 @@ class GaussianSplat3DTileContent {
     this._packedSphericalHarmonicsData = undefined;
 
     /**
+     * The bytes of the arrays this content holds for its splats, counted once
+     * when the content builds them.
+     * @type {number}
+     * @private
+     */
+    this._geometryByteLength = 0;
+
+    /**
      * Cached local-space-to-root transform used for the last splat bake.
      * When unchanged, the transformed buffers can be reused directly.
      * @type {undefined|Matrix4}
@@ -190,13 +198,19 @@ class GaussianSplat3DTileContent {
   }
 
   /**
-   * The number of bytes used by the geometry attributes of this content.
+   * The number of bytes used by the geometry attributes of this content: the
+   * arrays it holds for its splats, which are the glTF primitive's attribute
+   * arrays, the transformed copies of the positions, rotations and scales, and
+   * the packed spherical harmonics. An array held under two names is counted
+   * once. The count is taken when the content builds these arrays and does not
+   * change afterwards, so the tileset statistics subtract at unload exactly
+   * what they added at load. It is 0 until the content holds its arrays.
    * <p>
    * @type {number}
    * @readonly
    */
   get geometryByteLength() {
-    return 0;
+    return this._geometryByteLength;
   }
 
   /**
@@ -508,6 +522,8 @@ class GaussianSplat3DTileContent {
 
       this._packedSphericalHarmonicsData = packSphericalHarmonicsData(this);
 
+      this._geometryByteLength = countHeldByteLength(this);
+
       return;
     }
 
@@ -773,6 +789,35 @@ function packSphericalHarmonicsData(tileContent) {
     }
   }
   return packedData;
+}
+
+/**
+ * Sums the byte lengths of the distinct arrays a tile content holds for its
+ * splats. An array referenced from more than one place is counted once.
+ * @param {GaussianSplat3DTileContent} tileContent - The tile content whose arrays are counted.
+ * @returns {number} The number of bytes held.
+ * @private
+ */
+function countHeldByteLength(tileContent) {
+  const counted = new Set();
+  let byteLength = 0;
+  const count = (array) => {
+    if (defined(array) && !counted.has(array)) {
+      counted.add(array);
+      byteLength += array.byteLength;
+    }
+  };
+  const attributes = tileContent.gltfPrimitive?.attributes;
+  if (defined(attributes)) {
+    for (let i = 0; i < attributes.length; i++) {
+      count(attributes[i].typedArray);
+    }
+  }
+  count(tileContent._positions);
+  count(tileContent._rotations);
+  count(tileContent._scales);
+  count(tileContent._packedSphericalHarmonicsData);
+  return byteLength;
 }
 
 export default GaussianSplat3DTileContent;
