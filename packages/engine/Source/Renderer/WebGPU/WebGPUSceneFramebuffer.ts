@@ -18,6 +18,50 @@ const HDR_FORMAT_PREFERRED = "rgba16float" as GPUTextureFormat;
 const HDR_FORMAT_FALLBACK = "rg11b10ufloat" as GPUTextureFormat;
 const LDR_FORMAT = "rgba8unorm" as GPUTextureFormat;
 
+/** The most samples the scene target is allocated with. */
+const MAX_SCENE_SAMPLES = 4;
+
+/**
+ * The sample count the scene target is allocated with for a scene's request.
+ * Temporal anti-aliasing renders single-sampled whatever the scene asked for;
+ * otherwise the request is held to 1..4.
+ *
+ * @param taaActive Whether temporal anti-aliasing is on.
+ * @param msaaSamples The scene's requested sample count.
+ * @returns The sample count of the scene target.
+ */
+export function sceneTargetSampleCount(
+  taaActive: boolean,
+  msaaSamples: number | undefined,
+): number {
+  return taaActive
+    ? 1
+    : Math.max(1, Math.min(MAX_SCENE_SAMPLES, msaaSamples ?? 1));
+}
+
+/**
+ * The colour format of the scene target: the canvas format, or under HDR the
+ * float format the device renders best. `rg11b10ufloat` is the more compact
+ * (4 bytes a pixel against 8) and is chosen when the device can render to it.
+ *
+ * @param device The device the target is allocated on.
+ * @param hdr Whether the scene renders in high dynamic range.
+ * @param canvasFormat The canvas presentation format.
+ * @returns The scene target's colour format.
+ */
+export function sceneTargetColorFormat(
+  device: GPUDevice,
+  hdr: boolean,
+  canvasFormat: GPUTextureFormat,
+): GPUTextureFormat {
+  if (!hdr) {
+    return canvasFormat;
+  }
+  return device.features.has("rg11b10ufloat-renderable")
+    ? HDR_FORMAT_FALLBACK
+    : HDR_FORMAT_PREFERRED;
+}
+
 export class WebGPUSceneFramebuffer {
   private _device: GPUDevice | null = null;
   private _colorTarget: WebGPURenderTarget | null = null;
@@ -282,7 +326,7 @@ export class WebGPUSceneFramebuffer {
   ): void {
     if (width <= 0 || height <= 0) return;
 
-    const colorFormat = hdr ? this._pickHDRFormat(device) : canvasFormat;
+    const colorFormat = sceneTargetColorFormat(device, hdr, canvasFormat);
 
     const needsRecreate =
       this._device !== device ||
@@ -370,18 +414,6 @@ export class WebGPUSceneFramebuffer {
     // No setup is required here. Render-pass descriptors either attach a
     // `resolveTarget` or deliberately defer resolution to an explicit
     // demand-resolve pass.
-  }
-
-  /**
-   * Pick the best HDR format supported by the device.
-   */
-  private _pickHDRFormat(device: GPUDevice): GPUTextureFormat {
-    // rg11b10ufloat is more compact (4 bytes/pixel vs 8) but needs the renderable feature
-    const features = device.features;
-    if (features.has("rg11b10ufloat-renderable")) {
-      return HDR_FORMAT_FALLBACK; // Actually preferred due to bandwidth
-    }
-    return HDR_FORMAT_PREFERRED;
   }
 
   /**

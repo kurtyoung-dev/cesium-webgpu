@@ -1,9 +1,16 @@
 /// <reference types="@webgpu/types" />
 import {
   adoptGlobePipelineWarmup,
+  withExpectedSceneTarget,
+  type GlobeExpectedContext,
+  type GlobeExpectedSceneTarget,
   type GlobePrewarmContext,
   type GlobePipelinePrewarmOptions,
 } from "./WebGPUGlobeSurfaceWarmup.js";
+import {
+  sceneTargetColorFormat,
+  sceneTargetSampleCount,
+} from "./WebGPUSceneFramebuffer.js";
 import ShadowMode from "../../Scene/ShadowMode.js";
 import { createEffectsBindGroup } from "./WebGPUEffectsBindGroup.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
@@ -790,6 +797,55 @@ export class WebGPUGlobeSurfaceRenderer {
       isWebGPULogDepthActive,
     );
     return cache ? warmDefaultPipelinesHelper(this, cache) : 0;
+  }
+
+  /**
+   * Pre-cook the same variants before the scene's first frame, against the
+   * target state the scene's own requests will make that frame settle on.
+   *
+   * A globe is attached to its scene well before the first frame is drawn,
+   * and the pipelines take longer to compile than anything else the first
+   * globe frame waits for, so asking for them at the attach starts that
+   * compile earlier by the time the rest of the application's construction
+   * takes. The colour format, the sample count and the depth encoding are
+   * derived by the functions the first frame uses, so the pipelines land under
+   * the key that frame asks for whenever the scene's requests have not changed
+   * in between; the frame's own offer is unchanged and covers the case in
+   * which they have.
+   *
+   * Nothing is adopted: the descriptors are built against a view of this
+   * renderer ({@link withExpectedSceneTarget}), and the renderer's own target
+   * state stays the one its frames settled on.
+   *
+   * @param context The context this globe will draw into.
+   * @param expected What the scene asks its target for.
+   * @returns The number of variants offered to the central cache.
+   */
+  prewarmExpectedPipelines(
+    context: GlobeExpectedContext | null | undefined,
+    expected: GlobeExpectedSceneTarget,
+  ): number {
+    const device = this._device;
+    const cache = context?.webgpuPipelineCache ?? null;
+    if (!this._isInitialized || !device || !context || !cache) {
+      return 0;
+    }
+    return warmDefaultPipelinesHelper(
+      withExpectedSceneTarget(this, {
+        colorFormat: sceneTargetColorFormat(
+          device,
+          expected.highDynamicRange === true,
+          context.presentationFormat ?? "bgra8unorm",
+        ),
+        sampleCount: sceneTargetSampleCount(
+          expected.taaEnabled === true,
+          expected.msaaSamples,
+        ),
+        logDepth: isWebGPULogDepthActive(context, expected),
+        enhancedOcean: expected.enhancedOcean === true,
+      }),
+      cache,
+    );
   }
 
   // Shader-module cache accessors. The bodies live in

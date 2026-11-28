@@ -1,4 +1,7 @@
-import { warmUpGlobePipelineVariants } from "./GlobeSurfacePipelineWarmup.js";
+import {
+  warmUpExpectedGlobePipelineVariants,
+  warmUpGlobePipelineVariants,
+} from "./GlobeSurfacePipelineWarmup.js";
 import BoundingSphere from "../Core/BoundingSphere.js";
 import BoxOutlineGeometry from "../Core/BoxOutlineGeometry.js";
 import Cartesian2 from "../Core/Cartesian2.js";
@@ -1217,6 +1220,42 @@ function warmUpGlobeRenderer(context) {
  */
 function warmUpGlobePipelines(context, scene) {
   return warmUpGlobePipelineVariants(_webgpuGlobeRenderers, context, scene);
+}
+
+/**
+ * Ask for the same pipeline variants when a globe is attached to a scene,
+ * ahead of the scene's first frame, from what the scene itself asks its
+ * target for.
+ *
+ * The globe's pipelines take longer to compile than anything else its first
+ * frame waits for, and a globe is attached while the rest of the application
+ * is still being constructed, so asking here starts that compile earlier.
+ * <code>warmUpGlobePipelines</code> still runs on the first frame: it offers
+ * the variants again from the state that frame settled on, which adds nothing
+ * when the scene's requests did not change in between.
+ *
+ * A no-op on WebGL (no <code>device</code>), on a scene with no globe, and
+ * while the device-keyed renderer does not exist. Like the first frame's
+ * offer it never throws: if it fails, that frame builds every pipeline it
+ * needs, and the assignment of the globe that reached this goes on.
+ *
+ * @param {GraphicsContext} context The context the scene renders into.
+ * @param {Scene} scene The scene the globe was attached to.
+ * @returns {number} How many variants were offered to the pipeline cache.
+ * @private
+ */
+function warmUpGlobePipelinesAhead(context, scene) {
+  try {
+    return warmUpExpectedGlobePipelineVariants(
+      _webgpuGlobeRenderers,
+      context,
+      scene,
+    );
+  } catch {
+    // Speculative: the first frame makes its own offer, and the render path
+    // builds every variant it needs anyway.
+    return 0;
+  }
 }
 
 /**
@@ -2743,6 +2782,7 @@ export {
   clipRectangleAntimeridian,
   warmUpGlobeRenderer,
   warmUpGlobePipelines,
+  warmUpGlobePipelinesAhead,
 };
 
 // Namespace default export for build system barrel compatibility
@@ -2762,5 +2802,6 @@ const GlobeSurfaceTileProviderRendering = {
   clipRectangleAntimeridian,
   warmUpGlobeRenderer,
   warmUpGlobePipelines,
+  warmUpGlobePipelinesAhead,
 };
 export default GlobeSurfaceTileProviderRendering;

@@ -53,7 +53,10 @@ import {
 import { applySceneAtmosphereDerivedLighting } from "../../Scene/AtmosphereDerivedLighting.js";
 import FeatureRendererKey from "../FeatureRendererKey.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
-import { WebGPUSceneFramebuffer } from "./WebGPUSceneFramebuffer.js";
+import {
+  WebGPUSceneFramebuffer,
+  sceneTargetSampleCount,
+} from "./WebGPUSceneFramebuffer.js";
 import { WebGPUEdgeFramebuffer } from "./WebGPUEdgeFramebuffer.js";
 import { WebGPUTranslucentTileClassification } from "./WebGPUTranslucentTileClassification.js";
 // Model edges composite inline inside `ModelPBRComplete.wgsl` through
@@ -1473,15 +1476,10 @@ export class WebGPUSceneRenderer {
     // MSAA setting via the existing sample-count drift detection below.
     const scene = config.scene;
     const taaActive = scene.taaEnabled === true;
-    const requestedSamples = taaActive
-      ? 1
-      : Math.max(
-          1,
-          Math.min(
-            4,
-            (scene as unknown as { msaaSamples?: number }).msaaSamples ?? 1,
-          ),
-        );
+    const requestedSamples = sceneTargetSampleCount(
+      taaActive,
+      (scene as unknown as { msaaSamples?: number }).msaaSamples,
+    );
     if (context._msaaSamples !== requestedSamples) {
       context._msaaSamples = requestedSamples;
     }
@@ -1554,7 +1552,10 @@ export class WebGPUSceneRenderer {
     // the work starts once this frame's synchronous half has unwound - it is
     // ahead of the first tile that asks for a pipeline because a cold globe
     // publishes no tile commands for many frames, not because it runs earlier
-    // inside this one.
+    // inside this one. A globe asked for the same variants when it was
+    // attached to the scene, from what the scene requested then; this offer is
+    // made from the state the frame settled on and adds only what that one did
+    // not already ask for.
     this._warmGlobePipelines(scene, context);
   }
 

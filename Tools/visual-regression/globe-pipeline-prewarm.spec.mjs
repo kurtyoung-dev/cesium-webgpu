@@ -126,6 +126,7 @@ const ENTRY_SOURCE = [
   "export {",
   "  warmUpGlobeRenderer,",
   "  warmUpGlobePipelines,",
+  "  warmUpGlobePipelinesAhead,",
   '} from "../../Scene/GlobeSurfaceTileProviderRendering.js";',
   'export { default as FeatureRendererKey } from "../FeatureRendererKey.js";',
   "",
@@ -153,11 +154,18 @@ const REAL = [
   "WebGPUContext.ts",
   "GraphicsContext.ts",
   "WebGPUSceneRenderer.ts",
+  // The sample count and the colour format of the scene target: the first
+  // frame and the warm at globe attach both take them from here.
+  "WebGPUSceneFramebuffer.ts",
   "GlobeSurfaceTileProviderRendering.js",
   "FeatureRendererKey.js",
   "Pass.js",
   "SceneMode.js",
   "defined.js",
+  // The attach-time warm asks whether the camera's frustum is one of these; a
+  // stubbed class would answer for every object.
+  "OrthographicFrustum.js",
+  "OrthographicOffCenterFrustum.js",
 ];
 
 // esbuild resolves in parallel, so a stub can be materialised before the real
@@ -940,4 +948,573 @@ test("E5b the mirrored first-frame adoption still matches the renderer", () => {
     "the renderer no longer resolves log depth through the shared gate each " +
       "frame; the mirror in this spec is stale",
   );
+});
+
+// ─────────── E6: the warm at globe attach, ahead of the first frame ─────────
+//
+// A globe is attached to its scene while the rest of the application is still
+// being constructed, well before the first frame. E2 shows why a warm at
+// context init is useless: it keys at the context's own default. The warm at
+// the attach does not read the context's sample count at all: it is handed
+// what the SCENE asks for, and derives the target state with the functions the
+// first frame calls. These tests replay that order — attach, then the first
+// frame — on the same real context, and require the frame's requests to be
+// served by what the attach started.
+
+/**
+ * A scene-shaped object as it stands when a globe is attached to it: no frame
+ * has run, so the frame state has decided nothing yet, and the warm reads the
+ * scene's own requests.
+ *
+ * @param {number} msaaSamples The scene's requested sample count.
+ * @returns {object} The scene-shaped object.
+ */
+function makeAttachedScene(msaaSamples) {
+  return {
+    ...makeScene(msaaSamples),
+    highDynamicRange: false,
+    logarithmicDepthBuffer: true,
+    // A default camera's frustum is perspective: any object that is not an
+    // orthographic frustum.
+    camera: { frustum: {} },
+    frameState: { useLogDepth: false },
+  };
+}
+
+/**
+ * The scene's own update, as far as this spec reads it: the frame decides the
+ * depth encoding before the scene renderer prepares the frame.
+ *
+ * @param {object} scene The scene-shaped object.
+ */
+function beginFirstFrame(scene) {
+  scene.frameState.useLogDepth = true;
+}
+
+// What the CONTEXT gives the scene target beside what the scene asks for: the
+// canvas format the target takes without HDR, and the master switch of
+// logarithmic depth. The first frame reads both, so the warm at the attach
+// must read both as well, or it builds under keys no frame asks for.
+const ATTACH_CONTEXTS = [
+  {
+    name: "a canvas that presents bgra8unorm, logarithmic depth on",
+    presentationFormat: "bgra8unorm",
+    logDepthWrite: true,
+  },
+  {
+    name: "a canvas that presents rgba8unorm",
+    presentationFormat: "rgba8unorm",
+    logDepthWrite: true,
+  },
+  {
+    name: "a context whose logarithmic depth is switched off",
+    presentationFormat: "bgra8unorm",
+    logDepthWrite: false,
+  },
+];
+
+for (const target of ATTACH_CONTEXTS) {
+  test(`E6 a warm at globe attach, from the scene's own requests, serves the first frame: ${target.name}`, async () => {
+    const namespace = await importPrewarmGraph();
+    const { context, renderer, sceneRenderer } = boot(namespace);
+    context._presentationFormat = target.presentationFormat;
+    context._logDepthWriteEnabled = target.logDepthWrite;
+    // The scene framebuffer of a scene without HDR settles on the canvas
+    // format: the stand-in reports what the real one would.
+    sceneRenderer._sceneFramebuffer.colorFormat = target.presentationFormat;
+    const cache = context.webgpuPipelineCache;
+    const sceneSamples = sceneMsaaSamplesDefault();
+    const count = namespace.DEFAULT_GLOBE_PIPELINE_PREWARM.length;
+    const scene = makeAttachedScene(sceneSamples);
+
+    // The attach: the context still holds its own default, and must keep it.
+    assert.equal(context._msaaSamples, 1);
+    const offered = namespace.warmUpGlobePipelinesAhead(context, scene);
+    assert.equal(
+      offered,
+      count,
+      "every first-frame variant must be offered when the globe is attached",
+    );
+    assert.equal(
+      context._msaaSamples,
+      1,
+      "the sample count on the context is the first frame's to write; the " +
+        "attach-time warm reads the scene's request and must leave it alone",
+    );
+    await settle(cache, count, "E6 attach");
+    const warmed = cache.listPipelineVariants();
+    assert.equal(warmed.length, count);
+    for (const row of warmed) {
+      assert.match(
+        row.key,
+        new RegExp(`samples=${sceneSamples}\\b`),
+        "a pipeline warmed at the attach must carry the sample count the scene " +
+          `asks for, not the context's init default — got ${row.key}`,
+      );
+      assert.ok(
+        row.key.includes(`|tg:0:${target.presentationFormat}:`),
+        `a pipeline warmed at the attach must target the canvas format — got ${row.key}`,
+      );
+      assert.equal(
+        row.key.includes(", ld=1"),
+        target.logDepthWrite,
+        `a pipeline warmed at the attach must follow the context's logarithmic depth switch — got ${row.key}`,
+      );
+    }
+    const warmedPipelines = new Set(warmed.map((row) => row.pipeline));
+
+    // The first frame: it writes the scene's request and makes its own offer.
+    beginFirstFrame(scene);
+    sceneRenderer.prepareFrame({ scene, context, useHDR: false });
+    assert.equal(context._msaaSamples, sceneSamples);
+    await drain();
+    assert.equal(
+      cache.getStats().created,
+      count,
+      "the frame's own offer must add nothing: every variant it asks for was " +
+        "asked for at the attach, under the same key",
+    );
+
+    adoptSceneTargetAsATileWould(
+      namespace,
+      renderer,
+      context,
+      scene.frameState,
+      undefined,
+    );
+    assert.equal(renderer._logDepthEnabled, target.logDepthWrite);
+    assert.equal(renderer._canvasFormat, target.presentationFormat);
+    const { served, hitDelta } = requestFirstFrameVariants(
+      namespace,
+      renderer,
+      cache,
+    );
+    assert.deepEqual(
+      served.map(([label, hit]) => [label, hit]),
+      namespace.DEFAULT_GLOBE_PIPELINE_PREWARM.map((variant) => [
+        variant.label,
+        true,
+      ]),
+      "every first-frame variant must be served",
+    );
+    assert.equal(hitDelta, count, "each request must be a cache HIT");
+    for (const [label, , pipeline] of served) {
+      assert.ok(
+        warmedPipelines.has(pipeline),
+        `${label} was served a pipeline the attach-time warm did not build`,
+      );
+    }
+    assert.equal(cache.getStats().wrongModuleHits, 0);
+  });
+}
+
+test("E6b when the scene's request changes between the attach and the first frame, the frame's own offer serves it", async () => {
+  const namespace = await importPrewarmGraph();
+  const { context, renderer, sceneRenderer } = boot(namespace);
+  const cache = context.webgpuPipelineCache;
+  const sceneSamples = sceneMsaaSamplesDefault();
+  const count = namespace.DEFAULT_GLOBE_PIPELINE_PREWARM.length;
+  const scene = makeAttachedScene(sceneSamples);
+
+  namespace.warmUpGlobePipelinesAhead(context, scene);
+  await settle(cache, count, "E6b attach");
+  const atAttach = new Set(
+    cache.listPipelineVariants().map((row) => row.pipeline),
+  );
+
+  // The application switches MSAA off before the first frame is drawn.
+  scene.msaaSamples = 1;
+  beginFirstFrame(scene);
+  sceneRenderer.prepareFrame({ scene, context, useHDR: false });
+  assert.equal(context._msaaSamples, 1);
+  await settle(cache, 2 * count, "E6b frame");
+
+  adoptSceneTargetAsATileWould(
+    namespace,
+    renderer,
+    context,
+    scene.frameState,
+    undefined,
+  );
+  const { served, hitDelta } = requestFirstFrameVariants(
+    namespace,
+    renderer,
+    cache,
+  );
+  assert.equal(
+    served.filter(([, hit]) => hit).length,
+    count,
+    "the frame's own offer must serve the changed request",
+  );
+  assert.equal(hitDelta, count);
+  for (const [label, , pipeline] of served) {
+    assert.ok(
+      !atAttach.has(pipeline),
+      `${label} was served a pipeline built for the request the scene no longer makes`,
+    );
+  }
+});
+
+test("E6c mutant: the attach-time warm must use the scene's sample count, not a fixed one", async () => {
+  const namespace = await importPrewarmGraph([
+    {
+      basename: "WebGPUGlobeSurfaceRenderer.ts",
+      label: "expected-sample-count-fixed-at-one",
+      mutate: (source) =>
+        source.replace(
+          "        sampleCount: sceneTargetSampleCount(\n          expected.taaEnabled === true,\n          expected.msaaSamples,\n        ),",
+          "        sampleCount: sceneTargetSampleCount(\n          expected.taaEnabled === true,\n          1,\n        ),",
+        ),
+    },
+  ]);
+  const { context, renderer, sceneRenderer } = boot(namespace);
+  const cache = context.webgpuPipelineCache;
+  const sceneSamples = sceneMsaaSamplesDefault();
+  const count = namespace.DEFAULT_GLOBE_PIPELINE_PREWARM.length;
+  const scene = makeAttachedScene(sceneSamples);
+
+  assert.equal(namespace.warmUpGlobePipelinesAhead(context, scene), count);
+  await settle(cache, count, "E6c attach");
+  const atAttach = new Set(
+    cache.listPipelineVariants().map((row) => row.pipeline),
+  );
+  for (const row of cache.listPipelineVariants()) {
+    assert.match(
+      row.key,
+      /samples=1\b/,
+      "vacuity check: the mutation must have moved the warmed key",
+    );
+  }
+
+  beginFirstFrame(scene);
+  sceneRenderer.prepareFrame({ scene, context, useHDR: false });
+  await settle(cache, 2 * count, "E6c frame");
+  adoptSceneTargetAsATileWould(
+    namespace,
+    renderer,
+    context,
+    scene.frameState,
+    undefined,
+  );
+  const { served } = requestFirstFrameVariants(namespace, renderer, cache);
+  assert.equal(
+    served.filter(([, , pipeline]) => atAttach.has(pipeline)).length,
+    0,
+    "with the scene's count ignored, nothing the attach built may be what the " +
+      "first frame is served: E6's last assertion would be red",
+  );
+});
+
+test("E6d mutant: the attach-time warm must be live, not merely present", async () => {
+  const namespace = await importPrewarmGraph([
+    {
+      basename: "GlobeSurfaceTileProviderRendering.js",
+      label: "attach-warm-unreachable",
+      mutate: (source) =>
+        source.replace(
+          "    return warmUpExpectedGlobePipelineVariants(\n      _webgpuGlobeRenderers,\n      context,\n      scene,\n    );",
+          "    if (false && scene !== undefined) {\n      return warmUpExpectedGlobePipelineVariants(\n        _webgpuGlobeRenderers,\n        context,\n        scene,\n      );\n    }\n    return 0;",
+        ),
+    },
+  ]);
+  const { context } = boot(namespace);
+  const cache = context.webgpuPipelineCache;
+  const scene = makeAttachedScene(sceneMsaaSamplesDefault());
+
+  assert.equal(namespace.warmUpGlobePipelinesAhead(context, scene), 0);
+  await drain();
+  assert.equal(
+    cache.getStats().created,
+    0,
+    "with the attach-time warm unreachable nothing is built before the first " +
+      "frame: E6's first assertion would be red",
+  );
+});
+
+// ───── E6g/E6h: a warm at globe attach that fails fails nothing else ─────
+//
+// The warm is an offer, reached from inside the assignment of a scene's globe,
+// which a viewer makes while it is being constructed. The first frame's own
+// offer swallows its failure; this one must as well, or a failed offer would
+// fail the construction of the viewer.
+
+/**
+ * The attach-time warm on a renderer whose request throws, with the console's
+ * warnings collected.
+ *
+ * @param {Record<string, unknown>} namespace The bundled namespace.
+ * @returns {{offered: number|null, thrown: unknown, lines: string[],
+ *   context: object}} What the warm returned or threw.
+ */
+function attachWithAFailingWarm(namespace) {
+  const { context, renderer } = boot(namespace);
+  const scene = makeAttachedScene(sceneMsaaSamplesDefault());
+  renderer.prewarmExpectedPipelines = () => {
+    throw new Error("the warm failed");
+  };
+  const lines = [];
+  const warn = console.warn;
+  console.warn = (...args) => lines.push(args.map(String).join(" "));
+  let offered = null;
+  let thrown = null;
+  try {
+    offered = namespace.warmUpGlobePipelinesAhead(context, scene);
+  } catch (error) {
+    thrown = error;
+  } finally {
+    console.warn = warn;
+  }
+  return { offered, thrown, lines, context };
+}
+
+test("E6g a warm at globe attach that fails offers nothing and does not throw into the assignment", async () => {
+  const run = attachWithAFailingWarm(await importPrewarmGraph());
+  assert.equal(run.thrown, null);
+  assert.equal(run.offered, 0);
+  await drain();
+  assert.equal(run.context.webgpuPipelineCache.getStats().created, 0);
+  // Silent, as the first frame's offer is: nothing in the guard can fail.
+  assert.deepEqual(run.lines, []);
+});
+
+test("E6h mutant: without the guard the failure leaves the assignment", async () => {
+  const run = attachWithAFailingWarm(
+    await importPrewarmGraph([
+      {
+        basename: "GlobeSurfaceTileProviderRendering.js",
+        label: "attach-warm-failure-rethrown",
+        mutate: (source) =>
+          source.replace(
+            "  } catch {\n    // Speculative: the first frame makes its own offer, and the render path\n    // builds every variant it needs anyway.\n    return 0;\n  }",
+            "  } finally {\n    // The guard removed: a failure leaves the function.\n  }",
+          ),
+      },
+    ]),
+  );
+  assert.equal(run.offered, null);
+  assert.match(
+    String(run.thrown),
+    /the warm failed/,
+    "E6g's first assertion would be red",
+  );
+});
+
+// ───── E6e/E6f: a warm at globe attach writes nothing onto the renderer ─────
+//
+// A globe can be attached at any time, not only before the first frame, and
+// the tile path adopts the context's colour format and sample count only when
+// the context reports a new scene-format generation. A warm that wrote the
+// target it derived onto the renderer would therefore leave a state behind
+// that no frame corrects, whenever the scene takes its request back before
+// the next frame: the next pipeline the globe asked for would be built for a
+// target the frame does not draw into.
+
+/**
+ * The scene-target state a globe renderer builds its pipelines from.
+ *
+ * @param {object} renderer The globe renderer.
+ * @returns {object} The state, by value.
+ */
+function targetStateOf(renderer) {
+  return {
+    canvasFormat: renderer._canvasFormat,
+    sampleCount: renderer._sampleCount,
+    logDepth: renderer._logDepthEnabled,
+    enhancedOcean: renderer._enhancedOceanEnabled,
+    underwaterOptics: renderer._underwaterOpticsEnabled,
+    localPipelines: renderer._pipelineCache.size,
+  };
+}
+
+/**
+ * One frame, then a globe attached under requests the scene takes back before
+ * its next frame, then that frame and the first request for a vertex layout
+ * the globe has not drawn yet.
+ *
+ * @param {Record<string, unknown>} namespace The bundled namespace.
+ * @returns {Promise<object>} What the renderer held and what was built.
+ */
+async function attachBetweenFramesUnderAWithdrawnRequest(namespace) {
+  const { context, renderer, sceneRenderer } = boot(namespace);
+  const cache = context.webgpuPipelineCache;
+  const sceneSamples = sceneMsaaSamplesDefault();
+  const count = namespace.DEFAULT_GLOBE_PIPELINE_PREWARM.length;
+  const scene = makeAttachedScene(sceneSamples);
+  const keys = () => cache.listPipelineVariants().map((row) => row.key);
+
+  // A frame has run: the context holds the scene's request and the renderer
+  // has adopted it, as its first tile does.
+  beginFirstFrame(scene);
+  sceneRenderer.prepareFrame({ scene, context, useHDR: false });
+  await settle(cache, count, "the first frame");
+  adoptSceneTargetAsATileWould(
+    namespace,
+    renderer,
+    context,
+    scene.frameState,
+    undefined,
+  );
+  requestFirstFrameVariants(namespace, renderer, cache);
+  // The first opaque request of a layout warms its blend counterpart.
+  await drain();
+  const settled = targetStateOf(renderer);
+  const generation = context._scenePipelineFormatGeneration;
+  const beforeAttach = new Set(keys());
+  const createdBeforeAttach = cache.getStats().created;
+
+  // The application asks for another target and swaps the globe ...
+  scene.taaEnabled = true;
+  scene.highDynamicRange = true;
+  scene.logarithmicDepthBuffer = false;
+  scene.globe = { enableEnhancedOcean: true };
+  const offered = namespace.warmUpGlobePipelinesAhead(context, scene);
+  await settle(cache, createdBeforeAttach + count, "the attach between frames");
+  const attachKeys = keys().filter((key) => !beforeAttach.has(key));
+  // ... and takes the requests back before the next frame.
+  scene.taaEnabled = false;
+  scene.highDynamicRange = false;
+  scene.logarithmicDepthBuffer = true;
+  scene.globe = { enableEnhancedOcean: false };
+  const afterAttach = targetStateOf(renderer);
+
+  // The next frame sees the requests it saw before, so no generation moves
+  // and no tile adopts anything.
+  sceneRenderer.prepareFrame({ scene, context, useHDR: false });
+  await drain();
+  const generationMoved = context._scenePipelineFormatGeneration !== generation;
+  // Quantized terrain: a layout this globe has not asked for yet.
+  const beforeRequest = new Set(keys());
+  const created = cache.getStats().created;
+  namespace.selectPipeline(
+    renderer,
+    true,
+    false,
+    true,
+    false,
+    16,
+    false,
+    false,
+    false,
+  );
+  await settle(cache, created + 1, "the new layout's pipeline");
+  await drain();
+  const requestKeys = keys().filter((key) => !beforeRequest.has(key));
+
+  return {
+    sceneSamples,
+    count,
+    offered,
+    settled,
+    afterAttach,
+    attachKeys,
+    generationMoved,
+    requestKeys,
+  };
+}
+
+test("E6e a globe attached between frames, under requests the scene takes back before its next frame, leaves the renderer on the state its frames settled on", async () => {
+  const run = await attachBetweenFramesUnderAWithdrawnRequest(
+    await importPrewarmGraph(),
+  );
+
+  assert.equal(run.offered, run.count);
+  assert.equal(
+    run.attachKeys.length,
+    run.count,
+    "vacuity check: the attach must have warmed pipelines of its own, for " +
+      "the target the scene asked for at that moment",
+  );
+  for (const key of run.attachKeys) {
+    // Temporal anti-aliasing renders single-sampled whatever the scene's
+    // sample count asks for.
+    assert.match(key, /, samples=1\)/, key);
+    assert.match(key, /, enhOcean/, key);
+    assert.doesNotMatch(key, /, ld=1/, key);
+    assert.match(key, /\|tg:0:rgba16float:/, key);
+  }
+
+  assert.equal(run.settled.sampleCount, run.sceneSamples);
+  assert.deepEqual(
+    run.afterAttach,
+    run.settled,
+    "the attach-time warm must write nothing onto the renderer: its target " +
+      "state is its frames' to adopt",
+  );
+  assert.equal(
+    run.generationMoved,
+    false,
+    "the frame after the attach sees the requests the frame before it saw",
+  );
+  assert.ok(
+    run.requestKeys.length > 0,
+    "the new layout must have been asked for",
+  );
+  for (const key of run.requestKeys) {
+    assert.match(
+      key,
+      new RegExp(`, samples=${run.sceneSamples}\\)`),
+      "a pipeline asked for after the attach must be built for the target " +
+        `the frames draw into — got ${key}`,
+    );
+    assert.match(key, /, ld=1/, key);
+    assert.match(key, /\|tg:0:bgra8unorm:/, key);
+    assert.doesNotMatch(key, /enhOcean/, key);
+  }
+});
+
+test("E6f mutant: a warm that writes its target onto the renderer leaves the next pipeline built for a target no frame draws into", async () => {
+  const run = await attachBetweenFramesUnderAWithdrawnRequest(
+    await importPrewarmGraph([
+      {
+        basename: "WebGPUGlobeSurfaceWarmup.ts",
+        label: "expected-target-written-onto-the-renderer",
+        mutate: (source) =>
+          source.replace(
+            "  return Object.assign(Object.create(host) as T, {\n    _canvasFormat: state.colorFormat,",
+            "  return Object.assign(host, {\n    _canvasFormat: state.colorFormat,",
+          ),
+      },
+    ]),
+  );
+
+  assert.equal(run.attachKeys.length, run.count);
+  assert.notDeepEqual(
+    run.afterAttach,
+    run.settled,
+    "E6e's state assertion would be red",
+  );
+  assert.equal(run.afterAttach.sampleCount, 1);
+  assert.equal(run.generationMoved, false);
+  assert.ok(run.requestKeys.length > 0);
+  for (const key of run.requestKeys) {
+    assert.match(
+      key,
+      /, samples=1\)/,
+      "E6e's last assertions would be red: with the withdrawn request left " +
+        `on the renderer the new layout is built single-sampled — got ${key}`,
+    );
+  }
+});
+
+// ───── E7: the count the frame writes is the count the attach derives ─────
+
+test("E7 a frame writes the sample count the scene asks for, held to four, and one under temporal anti-aliasing", async () => {
+  const namespace = await importPrewarmGraph();
+  for (const [msaaSamples, taaEnabled, written] of [
+    [4, false, 4],
+    [8, false, 4],
+    [2, false, 2],
+    [undefined, false, 1],
+    [4, true, 1],
+  ]) {
+    const { context, sceneRenderer } = boot(namespace);
+    const scene = { ...makeScene(msaaSamples), taaEnabled };
+    sceneRenderer.prepareFrame({ scene, context, useHDR: false });
+    assert.equal(
+      context._msaaSamples,
+      written,
+      `a scene asking for ${msaaSamples} samples, temporal anti-aliasing ${taaEnabled}`,
+    );
+    await drain();
+  }
 });

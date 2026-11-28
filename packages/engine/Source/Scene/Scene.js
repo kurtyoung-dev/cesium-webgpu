@@ -2072,6 +2072,11 @@ class Scene {
     }
 
     updateGlobeListeners(this, globe);
+
+    // The pipelines a globe draws its first tiles with take longer to compile
+    // than anything else its first frame waits for, so they are asked for as
+    // soon as the globe is here. Optional for the same reason as above.
+    globe?._warmSurfacePipelines?.(this);
   }
 
   /**

@@ -5,7 +5,11 @@ function change(source, from, to) {
   assert.equal(source.split(from).length, 2, "live mutation anchor");
   return source.replace(from, to);
 }
+// The options object of the first-frame warm. The warm at globe attach hands
+// the renderer the same globe flag in an object of its own, so the anchor
+// carries the call it belongs to.
 const HINT_ANCHOR =
+  "  return renderer!.prewarmDefaultPipelines(context!, scene!.frameState, {\n" +
   "    enhancedOcean: scene!.globe!.enableEnhancedOcean === true,\n";
 const LOOP_ANCHOR =
   "  for (const variant of DEFAULT_GLOBE_PIPELINE_PREWARM) {\n";

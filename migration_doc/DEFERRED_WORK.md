@@ -38263,3 +38263,135 @@ holds a reading before every one of them. The labels did not depend on it this t
 the threshold), but a missing reading voids a pair by the tool's own rule.
 
 - **Closes when:** the tool matches the gate log's lines for any gate level, with a case that shows it.
+
+## 2026-11-17 — rows filed by the seat with the performance round's first patch (the pipeline cache's fragment-stage rule, the globe's pipeline warm at globe attach)
+
+The performance round the maintainer ordered on 2026-11-16 measured where a cold WebGPU page spends its time before its first tiles and its first cloud
+frame, with a compile timeline added to the landing cells (Edge, the reference machine, the unminified build, medians over five alternating pairs behind
+a quiet gate). Two readings carry this patch. A pipeline whose fragment stage is being compiled for another pipeline pays the whole compile again when
+both are sent together (2.2 to 3.6 s each for the globe's pipelines), and is ready in under 300 ms when it is sent after the other has settled. And the
+globe's first pipelines were asked for on the first frame, behind the construction of the viewer's widgets. The patch makes the central render pipeline
+cache send such a pipeline after the one it would duplicate (by default only in a Chromium browser on Windows, where the reuse was measured), and asks
+for the globe's first pipelines when the globe is attached to its scene, about 170 to 240 ms sooner on the three pages measured. Together, against main: the globe pipeline a default viewer's first tiles wait for (cell `E-D`) settles a
+median 1,119 ms sooner, the first cloud frame of the cloud cell `E-G` 725 ms sooner, the water-provider variant of the cell `E-C-chukotka` 466 ms sooner
+(5 of 5 pairs each; two earlier holds on earlier forms of the same change read 1,134 and 1,086, 745 and 768, 422 and 490). Those gains count from
+the moment the page's viewer is ready, a mark the patch itself moves by some tens of milliseconds; counted from navigation the same pairs read 1,137,
+674 and 453 ms. The four rows below are what the patch leaves open. The round's other readings (the globe and cloud shaders' compile cost by
+part, the cloud tiers' frame cost, the steady frame's CPU) are filed by the round's rows batch.
+
+### NEW-WEBGPU-FRAGMENT-STAGE-RULE-SCOPE — the fragment-stage rule covers render pipelines created through the central cache; vertex stages, compute pipelines, creations outside the caches and other browsers are unmeasured — **OPEN** (engine, startup)
+
+`WebGPURenderPipelineCache.createPipelineAsync` sends a creation whose fragment stage (shader module and entry point) another creation of the same cache
+is still compiling only after that one has settled. The measurement behind it is of one fragment stage, the globe's (the cloud march's own compile
+is shorter with the rule because the globe's no longer runs twice beside it). Not measured, and outside the rule: (1) vertex stages: two pipelines that share only a vertex module and entry point are still sent together;
+(2) compute pipelines: `WebGPUComputePipelineCache.ts` creates through `createComputePipelineAsync` and `createComputePipeline` with no such rule; (3)
+pipelines created outside the two caches (the post-process effect pipelines, `FEATURE_INVENTORY.md` §C.7, "Every post-process effect pipeline is built
+through `createFullscreenPipeline`"); (4) every browser and system but Chromium on Windows: the rule rests on a behaviour of the browser's shader
+compiler that was read there only, so it is off by default everywhere else (Chromium on macOS, Linux, Android and ChromeOS; Firefox; Safari), and
+whatever those would gain from it is not had; (5) where the rule is on by default and was not read: the reading is of Edge on one machine's
+Direct3D 12 adapter, and the default (`fragmentStageReuseExpected`, a user agent that names both `Windows NT` and `Chrome/`) also turns the rule on
+in Chrome and every other Chromium browser, on a software adapter or one that is not Direct3D 12 (a headless run without a GPU, a Direct3D 11
+compatibility adapter) and on Windows on ARM; a page under a user-agent override has it off. And inside the rule but never looked at with it: (6)
+every other renderer that asks this cache for pipelines asynchronously. A search of `Renderer/WebGPU` for the cache's `getPipeline` and `warm`
+calls finds some thirty files, among them the model pipeline cache (the colour pipelines of models and 3D Tiles), the ground primitive and ground
+polyline renderers, the vector tile renderers, the point cloud, voxel and splat renderers, billboards, labels and the environment. The pages banked
+show the rule on the globe's pipelines, the sky's and the depth plane's (the cloud march asks for one pipeline, which has nothing to wait for); the
+kit has no cell with a model or a tileset that carries the compile timeline.
+
+Where the rule is on, the cache's own check stops sequencing a fragment stage, for the cache's life, when a creation that waited for it still took
+half of its leader's time or more for itself (leaders of 500 ms or more are judged). It ends the rule for that one stage and for no other, on
+purpose: the same reading comes from a creation that was merely held up. Seen on the flight cloud page with HDR switched on after the viewer, on a
+loaded machine (a look at four pages, not a measurement; `perf-round/runs/bank/x5e` in the worker archive): the star field's and the sun's HDR
+pipelines, each sent when its SDR twin settled, were reported 0.7 to 1.1 s and 0.4 to 0.7 s later, within 60 ms of each other and of the depth
+plane's pick pipeline, at 0.57 to 0.87 and 0.25 to 0.55 of their leaders' time: shaders of 13,000 and 5,000 characters, waiting on a device that
+was starting the clouds. A first form of the check, which ended the whole cache's rule on one such reading, did so on all four pages, and on each
+of them two to four of the globe's later pipelines (its HDR pair, its quantized pair) then reached the device while their leader was still
+compiling, as on main. With the stage-wise check the same page was looked at again (four pages, `x5g`, the machine at 40 to 74 % CPU): a sky stage
+ended on three of the four (the star field's follower at 0.65 to 0.95 of its leader's time, on two of them the sun's as well, at 0.54 and 0.56),
+and on all four every one of the globe's five later pipelines was sent when its leader had settled and was ready 14 to 354 ms after that. On
+main's two pages of that hold all five were sent beside their leader, and four of them had not settled when the page ended.
+
+The stage-wise check has four limits. (a) Where a compiled stage is really not reused, every stage with a leader of 500 ms or more costs the
+followers that wait before its first follower is judged their leader's time: one batch, and a second where a creation that arrived
+while the first batch compiled led and others queued behind it; a stage with a shorter leader is never ended, so its followers wait that long every time. Nothing ends the
+rule for the whole cache, and an application has no switch for it. (b) A stage that was ended on a held-up creation has lost the rule for good.
+Where the browser reuses compiled stages that costs little: an end follows the settling of the stage's first compile, so the stage's later
+pipelines, sent together, each find it compiled (the first cut's check ended stages whose first compile had not settled). And for the globe's stage
+it takes a follower held up for a second or more (half of a 2 to 3.9 s leader), where its followers take 8 to 354 ms. (c)
+It reads a follower's time when the follower's continuation runs on the main thread, so a long task there adds to it. (d) Its share is above
+break-even, which depends on how much twins that are sent together slow each other. The
+globe's do, heavily: on the `E-D` pages banked, twins sent together took a median 2,927 ms each and the leader sent alone 2,019 ms, so a follower
+pays for itself up to about 0.45 of its leader (the globe's followers sit at 0.12 or less), and one between 0.45 and 0.5 would lose time in a row
+while the rule stays on. The depth plane's hardly do (on the fifteen pages banked a median 752 ms each together, 723 ms for the leader alone), so
+its pick pipeline, sent when its twin settles and ready 17 to 240 ms after that (up to 0.32 of the twin's time), settles that much later than on
+main, where the two settle together. Nothing draws with a pick pipeline at start-up, and a smaller share would end more stages on a held-up
+follower; the share is left where it is, and the case is recorded here. **Closes when:** each of (1) to (3) is measured with the kit's compile
+timeline and either given the rule or recorded as not needing it; (4) has a reading, with the rule forced on through the cache's
+`sequenceSharedFragmentStages` option, on each other backend a machine is available for; (5) has a reading in Chrome and on a software adapter, or
+the default is narrowed to what was read; (6) has a look, with the compile timeline, at a page of each family that has twins (a model with
+several primitives first); and the check is read in a browser that does not reuse a compiled stage, if one can be had (whether a
+browser switch turns the WebGPU shader cache off was not tried), with limit (a) either closed (a weight that tells a heavy stage from a light one,
+such as the shader's size where the module is made, or a switch an application can reach) or recorded as the accepted cost.
+
+### NEW-GLOBE-ATTACH-WARM-CHANGED-REQUEST — a scene whose target request changes between the globe's attach and the first frame has two pipelines created that no frame draws with — **OPEN** (engine, startup; low)
+
+The warm at globe attach offers the two default variants for the target the scene asks for at that moment
+(`WebGPUGlobeSurfaceRenderer.prewarmExpectedPipelines`). An application that changes `scene.highDynamicRange`, `scene.msaaSamples`,
+`scene.taaEnabled` or `scene.logarithmicDepthBuffer`, or the globe's `enableEnhancedOcean`, on the lines after it constructs its viewer gets those
+two under a key no frame asks for; so does a viewer that starts in 2D, whose scene is attached to its globe under a perspective frustum and takes
+its orthographic one, which has no logarithmic depth, afterwards. The first frame's own offer adds the ones it needs
+(`globe-pipeline-prewarm.spec.mjs`, E6b). Measured where the pipeline cache's fragment-stage rule is on (Edge on the reference machine, the default
+globe, one request made when the page publishes its viewer and before its first frame, three alternating pairs a request against main), it is no
+loss in any of the five requests read.
+
+A changed colour format or sample count keeps the fragment module. The pipeline asked for at the attach leads the fragment stage, the browser reuses
+the compiled stage across colour formats and sample counts, and the frame's pipeline is ready 8 to 13 ms after it: the pipeline the first tiles wait
+for settles a median 1,092 ms sooner with HDR switched on, 1,156 ms with one sample, 1,086 ms with temporal anti-aliasing.
+
+A changed ocean tier or depth encoding is another fragment module, which nothing asked for at the attach serves: the frame's pipelines compile
+beside the earlier pair. With the enhanced ocean switched on, the classic pipeline the globe draws with first settles 1,781 ms sooner (the attach
+asks for exactly the pipeline main asks for only when the first tile wants it) and the enhanced one, a leader of its own at 3,928 to 4,047 ms,
+510 ms sooner. With logarithmic depth switched off (`scene.logarithmicDepthBuffer = false`), the pipeline the first tiles wait for settles 2,783,
+2,782 and 2,786 ms after the viewer where main's settles after 3,263, 2,896 and 3,049: sooner by 480, 114 and 263 ms, median 263, against a rule
+written before the run (worse than 150 ms later a loss, within 150 ms neither). Counted from navigation, as the headline gains are (the patch's
+viewer marks came 435, 252 and 33 ms after main's), the same pairs read 45, -138 and 230 ms, median 45: neither. What gain there is, is the
+fragment-stage rule's: the frame's two layouts are no longer compiled twice at once. The warm at the attach gives that page nothing and costs it time: the frame's leader compiles beside
+the earlier pair's and takes about 2,860 ms, where the default page's leader takes about 2,020. The 2D start itself was not read; it makes the same
+change of module.
+
+What stays: the two pipelines of the earlier target are created and kept. Where only the colour format or the sample count changed, that is the
+32-byte one's 150 to 240 ms in the background, since the 28-byte one's compile is the one the frame reuses; where the module changed, it is a whole
+compile on a compiler thread for pipelines no frame draws with. And where the rule is off (every browser but Chromium on Windows) the earlier
+target's pair compiles beside the frame's own, unmeasured. **Closes when:** the same pages are measured with the rule off, the 2D start is read,
+and the two unused pipelines are either not created (the warm reads the requests later, at the price of its head start) or recorded as the accepted
+cost.
+
+### NEW-GLOBE-ATTACH-WARM-FIRST-FRAME-LATER — with the warm at globe attach the page's first frame comes about 25 ms later — **OPEN** (engine, startup; low)
+
+Read off the page marks of the three holds that measured the warm at the attach (Edge on the reference machine, 45 alternating pairs against main;
+`x5` and `x5v` on earlier forms of the patch, `x5w` on this one, whose medians alone read 5 ms sooner, 35 and 22 ms later): the page's
+first frame comes later with the patch in 34 of the 45, by a median 30 ms on the default page `E-D`, 29 ms on the cloud page `E-G` and 22 ms on the
+water page `E-C-chukotka`. The viewer's own mark comes a median 11 to 54 ms later on the cloud page and 6 to 13 ms on the water page, and has no
+direction on the default page. A hold of the pipeline cache's fragment-stage rule alone shows neither (five pairs; the first frame's median
+difference on the three pages: 100 ms sooner, 24 ms sooner, 17 ms later). So it comes with the warm at the attach. The attach does work the first
+frame did before (the two default descriptors and their shader modules), which moves the viewer's mark and should not by itself move the frame's.
+A first reading of where it goes: two alternating pairs of CPU profiles of the cloud page, navigation to first frame (the kit's `--cpu-profile`,
+not on main yet; taken on a loaded machine, so for attribution only), show no function new to the patch. In both of the patch's profiles the first
+frame comes after a main-thread task that main's two run after it: the upload of the sky box's six faces when their images have loaded
+(`WebGPUCubeMapPanoramaRenderer`, about 90 ms). The page does the same work in both; the frame slips behind that task when the few milliseconds the
+attach adds before it change which of the two is ready first, which fits a median of 25 ms with single pairs at 100 to 330. Not established: how
+often the order flips on a quiet machine, and whether the first frame's own offer, which builds the same two descriptors again before the cache
+tells it they are in flight, adds to it. **Closes when:** the profiles are repeated on a quiet machine over enough pairs to count the flips, and
+the cost is removed (the frame's offer skipped when the attach already made it, the upload split or deferred) or recorded as the accepted price of
+pipelines that settle a second sooner.
+
+### NEW-KIT-STUB-BUNDLER-STUB-SOURCE-IMPORTS — a module handed to the engine stub bundler as a stub source is not scanned for its imports, and the failure names the stub, not the cause — **OPEN** (probe kit, DX)
+
+`Tools/visual-regression/lib/engine-stub-bundler.mjs` declares on each generated stub the bindings its importers take, collected from the entry, the
+preseeded files and the real files it loads (`scanImports`, `mergeImports`). A module handed over as a stub source (`stubSources`) is not scanned, and
+an import out of it has no directory to resolve from. When such a module gains a value import of a stubbed module, the bundle fails with `No matching
+export in "stub:./X.js" for import "name"` unless another scanned importer happens to take the same binding; when it gains one of a module on the `real`
+list, it fails with `Could not resolve "./X.js"`. Met on 2026-11-17: `globe-demand-prewarm.support.mjs` hands `WebGPUGlobeSurfaceWarmup.ts` over as a
+stub source, and a first form of the attach-time warm imported two functions there (13 of 13 red; the landed form keeps that module free of value
+imports). **Closes when:** the bundler scans named stub sources and resolves their imports from their importer's directory, or refuses a stub source
+that has a value import with a message that says so; with a spec.

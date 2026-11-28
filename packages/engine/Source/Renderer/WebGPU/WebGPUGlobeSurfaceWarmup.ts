@@ -57,6 +57,87 @@ export function adoptGlobePipelineWarmup(
 }
 
 /**
+ * What a scene asks its target for, read off the scene itself before its
+ * first frame has written any of it onto the context.
+ */
+export interface GlobeExpectedSceneTarget {
+  /** The scene's requested MSAA sample count. */
+  readonly msaaSamples?: number;
+  /** Whether the scene has temporal anti-aliasing on. */
+  readonly taaEnabled?: boolean;
+  /** Whether the scene asks for a high-dynamic-range target. */
+  readonly highDynamicRange?: boolean;
+  /** Whether the scene's first frame will use logarithmic depth. */
+  readonly useLogDepth?: boolean;
+  /** Whether the globe has the enhanced ocean on. */
+  readonly enhancedOcean?: boolean;
+}
+
+/** The context state a warm at globe attach reads. */
+export interface GlobeExpectedContext {
+  readonly _logDepthWriteEnabled?: boolean;
+  readonly presentationFormat?: GPUTextureFormat;
+  readonly webgpuPipelineCache?: WebGPURenderPipelineCache | null;
+}
+
+/**
+ * The scene-target state a globe pipeline bakes, resolved from what a scene
+ * asks its target for by the functions the scene's first frame calls.
+ */
+export interface GlobeSceneTargetState {
+  /** The colour format of the scene target. */
+  readonly colorFormat: GPUTextureFormat;
+  /** The sample count of the scene target. */
+  readonly sampleCount: number;
+  /** Whether the globe writes logarithmic depth. */
+  readonly logDepth: boolean;
+  /** Whether the globe has the enhanced ocean on. */
+  readonly enhancedOcean: boolean;
+}
+
+/** The scene-target state of a pipeline host, as descriptor builders read it. */
+interface GlobeSceneTargetHost {
+  readonly _canvasFormat: GPUTextureFormat;
+  readonly _sampleCount?: number;
+  readonly _logDepthEnabled?: boolean;
+  readonly _enhancedOceanEnabled?: boolean;
+  readonly _underwaterOpticsEnabled?: boolean;
+}
+
+/**
+ * A read-only view of `host` pinned to the scene-target state a scene's first
+ * frame will settle on, for building the descriptors of the pipelines that
+ * frame will ask for. A pipeline warmed through this view sits under the key
+ * the frame asks for whenever the scene's requests have not changed in
+ * between. When they have, the frame's own offer adds the pipeline it needs,
+ * and that one finds the fragment stage this one compiled.
+ *
+ * The host itself is not written. Its target state is the frame's to adopt:
+ * the tile path takes the context's colour format and sample count only when
+ * the context reports a new scene-format generation, so a state written here
+ * from a request the scene takes back before its next frame would stay on the
+ * host with nothing to correct it. Descriptor builders only read their host; a
+ * write made through the view would land on the throwaway object and be lost.
+ *
+ * @param host The globe renderer.
+ * @param state The scene-target state to pin the view to.
+ * @returns The view to build descriptors against.
+ */
+export function withExpectedSceneTarget<T extends GlobeSceneTargetHost>(
+  host: T,
+  state: GlobeSceneTargetState,
+): T {
+  return Object.assign(Object.create(host) as T, {
+    _canvasFormat: state.colorFormat,
+    _sampleCount: state.sampleCount,
+    _logDepthEnabled: state.logDepth,
+    _enhancedOceanEnabled: state.enhancedOcean,
+    // The classic ocean has no underwater tier, on the host or on a view.
+    ...(state.enhancedOcean ? null : { _underwaterOpticsEnabled: false }),
+  });
+}
+
+/**
  * One entry of {@link DEFAULT_GLOBE_PIPELINE_PREWARM}: the vertex-layout axes
  * of a globe pipeline, as `TerrainEncoding` reports them for the meshes a
  * globe draws before any of its own terrain has arrived.

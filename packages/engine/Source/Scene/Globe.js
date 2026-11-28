@@ -36,6 +36,7 @@ import {
 import GlobeSurfaceTileProvider, {
   resetGlobeWaterMirrors,
 } from "./GlobeSurfaceTileProvider.js";
+import { warmUpGlobePipelinesAhead } from "./GlobeSurfaceTileProviderRendering.js";
 import GlobeTranslucency from "./GlobeTranslucency.js";
 import ImageryLayer from "./ImageryLayer.js";
 import ImageryLayerCollection from "./ImageryLayerCollection.js";
@@ -755,6 +756,19 @@ class Globe {
     this._waterScene = scene;
     this._WaterFacade = WaterFacade;
     this._water = undefined;
+  }
+
+  /**
+   * Asks the scene's renderer for the pipelines this globe draws its first
+   * tiles with, at the moment the globe is attached and ahead of the scene's
+   * first frame. A renderer that compiles nothing ahead of drawing ignores
+   * the request.
+   *
+   * @param {Scene} scene The scene this globe was attached to.
+   * @private
+   */
+  _warmSurfacePipelines(scene) {
+    warmUpGlobePipelinesAhead(scene.context, scene);
   }
 
   /**
