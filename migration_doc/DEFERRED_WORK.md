@@ -38610,3 +38610,108 @@ its specs in six passes, the last four on the spec's checks of itself; the batch
   call; and `false &&` inside the last test's filter `[...REACHED.keys()].filter((key) => !written.has(key))`.
 - **Closes when:** each check the last test runs has a doctored record that it alone refuses, the three mutants
   die, and the gate asserts the runner's count of tests for this file (17 today), which is what sees a deleted test.
+
+## 2026-11-29 — rows filed with the first batch of another assistant's handed-over work (the WebGPU context's new options)
+
+The handed-over work is one body of 860 paths on top of main. An audit of it by three read-only scouts listed 97
+places where it changes what an existing page does without the page asking (22 of them on every page, 77 with no
+switch); each entry cites main's own line and is a lead until its batch reads it. A pixel comparison of the whole
+body against main at default settings read WebGL identical, WebGPU identical in 2D and Columbus view, and 34 to
+3,561 changed pixels in each of seven 3D cells where two runs of main were identical. The body therefore lands in
+batches in which every new behaviour is an option that defaults to main's, proven by the gates and by pixel
+identity; a batch that would change a default goes through the full proof bar. The rows below are what the first
+batch leaves open.
+
+### NEW-REVERSE-Z-SWITCH-HAS-NO-FOLLOWERS — the WebGPU context can resolve reverse-Z depth, and nothing else in the engine can follow it yet — **OPEN** (engine, WebGPU renderer; functionality not landed)
+
+`useReverseZ` (a context option, default false) selects together the depth format `depth32float-stencil8`, a clear
+depth of 0, the flipped depth compare and `ClipSpaceConvention.WEBGPU_REVERSE_Z`, and only when the device granted
+that format and the context's uniform state can change its clip-space convention
+(`resolveSceneDepthConfig`, `Renderer/WebGPU/WebGPUDeviceInvalidationBus.ts`). The engine's feature list does not
+request the format (a page can, through `requiredFeatures`), and `UniformState` fixes its convention when it is
+constructed, so the last condition never holds: the option changes nothing today, and a page that sets it is told
+why in a debug build. The missing setter is the ONLY thing that keeps reverse-Z off. What is missing, all of it in
+the handed-over work: the uniform state's convention setter and the reverse projections (`Matrix4`, the viewport
+transformation, the scene's depth-to-world paths), the request for the depth format, and the pipelines, shaders and
+passes that read the device's depth configuration. At Batch 1703, 55 files under `Renderer/WebGPU` write the format
+`depth24plus-stencil8` as a quoted literal, 99 times (97 in 54 files with double quotes, two more with single
+quotes): a setter that lands before they read the context's format turns the option into a format mismatch.
+`recordSceneDepthConfig` keeps one record per device: a forward-Z context that shares a device with a reverse-Z one
+overwrites the record while the other context keeps its own reverse values. Whether the WebGL context should follow
+(`EXT_clip_control`) is not recorded anywhere.
+
+- **Closes when:** the setter, the projections and every reader of the depth format land together, with the option
+  still off by default and an identity run at default settings reading 0 changed pixels; the record is per context,
+  or a shared device with mixed conventions is refused; a page with the option on draws the landing cells as
+  forward-Z does, to a registered band; the WebGL question is ruled; and the option has been reviewed in the
+  browser.
+
+### NEW-RUNTIME-CAPABILITY-PROBE-HAS-NO-CONSUMER — the start-up capability probe is an option, and nothing reads its result — **OPEN** (engine, WebGPU renderer)
+
+`probeRuntimeCapabilities` (a context option, default false) makes initialization wait for a one-time probe, under
+validation error scopes, of three capabilities that have no feature flag: the transient-attachment texture usage,
+`snorm10-10-10-2` vertex attributes and block-compressed textures whose size is not a multiple of the block
+(`Renderer/WebGPU/WebGPUDeviceRuntimeCapabilities.ts`). Without the option no probe resource is created, nothing is
+awaited and the three read as unsupported. Nothing in the engine reads the result yet: its consumers in the
+handed-over work (transient attachments in the framebuffer manager, a packed normal format for models, compressed
+textures of odd size) are not landed. A lead, not a measurement of the probe: in the comparison above, where the
+probe ran on every page, the first frame read about 2 s later on several WebGPU cells.
+
+- **Closes when:** each consumer lands behind the option with its own identity check, and what the probe costs
+  before the first frame is measured.
+
+### NEW-HDR-CANVAS-LINEAR-COLOR-SPACES-UNREVIEWED — `setHDRCanvasColorSpace` offers two linear colour spaces that no capture has looked at — **OPEN** (engine, WebGPU renderer; HDR output)
+
+The HDR canvas keeps main's `display-p3`. `setHDRCanvasColorSpace` on the WebGPU context also takes `srgb-linear` and
+`display-p3-linear`, asks the canvas for that space and falls back to `display-p3` when the browser refuses it
+(`Renderer/WebGPU/WebGPUContextCanvasConfig.ts`). No landing cell sets it, and nothing was captured with it.
+
+- **Closes when:** a probe cell captures HDR output in each space on a display that has it, and it has been
+  reviewed in the browser.
+
+### NEW-IDENTITY-FLOOR-FROM-ONE-PAIR-OF-RUNS — the landing probe takes an identity cell's run-to-run floor from one pair of runs, and on the default globe that floor read 0 where five runs read 1 — **OPEN** (tools, probe kit; identity cells)
+
+An identity cell takes two runs of each tree, and the kit's pixel verdict uses the larger same-build difference as
+the floor; a WebGPU pair with a floor of 0 is within only at 0 changed pixels. On the cell `E-D` (the default
+globe), WebGPU, two runs of main were identical, two runs of this batch's tree were identical, and the two trees
+differed by one pixel, at (452, 517): the verdict read over. Three more runs of each build, nothing rebuilt: main's
+five captures differ from one another by that same pixel in six of ten pairs, and the batch's five in six of ten.
+One pixel of that frame takes one of two values from run to run on a single build (decoded from the ten banked
+captures: 102, 155, 220 or 101, 155, 219, three captures of one and two of the other on each build); with the
+five-run floor of 1 the verdict reads within. A floor from one pair of runs is a lower bound, and a reading of 0
+from it has been taken as "bit-exact" in earlier sittings. Why that pixel varies was not looked for.
+
+- **Closes when:** the cause of the varying pixel is named (or the cell's capture is made deterministic), the kit's
+  identity reading says how many runs its floor rests on and refuses to call a floor of 0 from one pair identity
+  on a cell where more runs have shown a difference, and a case in the probe's spec holds it.
+
+### NEW-CONTEXT-DEFAULTS-SPEC-LISTS-THE-CONTEXT-MEMBERS-BY-HAND — the spec that pins a default WebGPU context takes its list of module exports from the code, and its list of the context's own members from a hand-kept table — **OPEN** (tools; WebGPU context)
+
+`Tools/visual-regression/webgpu-context-default-config.spec.mjs` reads, at run time, every name the context's
+companion modules export and every key of the objects they export, and fails by name when one has neither a row nor
+a stated reason. The members of the `WebGPUContext` class itself that the batch added (three options, a flag, the
+colour-space setter and getters) are named in a table written by hand: a member a later batch adds to the class is
+read only if someone lists it. The class has no list of its members on main to compare with.
+
+- **Closes when:** the spec compares the context's own properties and its prototype's names with a recorded list and
+  fails by name when one appears that the list does not hold, so that a new member cannot land without a row or a
+  stated reason.
+
+### NEW-CONTEXT-OPTION-ON-BRANCHES-NOT-PINNED — the new WebGPU context options are pinned at their defaults, and the branches that only run with an option switched on are not pinned one by one — **OPEN** (engine and tools; WebGPU context; owed before any of the options is switched on)
+
+`Tools/visual-regression/webgpu-context-default-config.spec.mjs` pins everything a page that sets nothing can run or
+read in the batch's six engine files, and calls every function the batch adds or changes. It does not reach every
+branch those functions gained. Five mutants of the review survive with the spec green, each in a branch that only
+an option switched on reaches and that nothing in the engine consumes yet: `resolveSceneDepthCompare` for `greater`
+under reverse-Z and `resolveSceneDepthStencil` keeping the sign of the depth-bias slope under reverse-Z
+(`Renderer/WebGPU/WebGPUDeviceInvalidationBus.ts`); `getTransientAttachmentUsageBit` on a probed device and the
+probe's `snorm10-10-10-2` result (`Renderer/WebGPU/WebGPUDeviceRuntimeCapabilities.ts`); and `setHDRCanvasColorSpace`
+not re-applying the canvas while HDR output is active (`Renderer/WebGPU/WebGPUContextCanvasConfig.ts`). Measured
+before the batch's last spec round, with the spec run alone, the runner's branch coverage read 81.8 % for the first
+file, 37.5 % for the second and 69.7 % for the third (part of the uncovered code was there before the batch). The
+batch landed so by ruling: its features are off by default and were proven by the gates and pixel identity; the full
+proof bar is owed where a default changes.
+
+- **Closes when:** the batch that switches one of these options on, or gives one of these branches a consumer,
+  brings rows that reach each branch the option adds (the runner's branch coverage of the lines this batch added at
+  100 %), the five mutants die, and the option has been reviewed in the browser.

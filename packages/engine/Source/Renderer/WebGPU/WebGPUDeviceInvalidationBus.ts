@@ -150,6 +150,249 @@ export function isDeviceFailureSignal(error: unknown): boolean {
   return reason !== "validation";
 }
 
+/**
+ * The scene depth configuration of a `GPUDevice`: its depth-stencil format and
+ * whether depth is reversed (near = 1, far = 0). A device that never had a
+ * configuration registered reads as forward-Z with `depth24plus-stencil8`.
+ */
+export interface WebGPUDeviceDepthConfig {
+  depthFormat: GPUTextureFormat;
+  reverseZ: boolean;
+}
+
+/**
+ * The scene depth configuration a context resolves at initialization.
+ */
+export interface ResolvedSceneDepthConfig extends WebGPUDeviceDepthConfig {
+  clearDepth: number;
+  depthCompare: GPUCompareFunction;
+  /**
+   * When reverse-Z was asked for and not selected, a message naming the
+   * condition that was missing; otherwise `undefined`.
+   */
+  notSelectedReason: string | undefined;
+}
+
+const DEFAULT_DEVICE_DEPTH_CONFIG: Readonly<WebGPUDeviceDepthConfig> =
+  Object.freeze({
+    depthFormat: "depth24plus-stencil8",
+    reverseZ: false,
+  });
+
+/**
+ * Resolves a context's scene depth configuration from its `useReverseZ`
+ * option, the device's grant of `depth32float-stencil8` and whether the
+ * context's uniform state can change its clip-space convention. Reverse-Z is
+ * used only when all three hold; the format, clear depth and depth compare
+ * then switch together. Otherwise every field is the forward-Z default:
+ * `depth24plus-stencil8`, clear 1.0 and `less-equal`.
+ */
+export function resolveSceneDepthConfig(
+  useReverseZ: boolean | undefined,
+  deviceGrantsDepth32Stencil8: boolean,
+  uniformStateCanFollow: boolean,
+): ResolvedSceneDepthConfig {
+  const reverseZ =
+    useReverseZ === true &&
+    deviceGrantsDepth32Stencil8 &&
+    uniformStateCanFollow;
+  let notSelectedReason: string | undefined;
+  if (useReverseZ === true && !reverseZ) {
+    notSelectedReason = `useReverseZ is set but reverse-Z was not selected: ${
+      !deviceGrantsDepth32Stencil8
+        ? "the device did not grant depth32float-stencil8"
+        : "the uniform state cannot change its clip-space convention"
+    }`;
+  }
+  return {
+    reverseZ,
+    notSelectedReason,
+    depthFormat: reverseZ
+      ? "depth32float-stencil8"
+      : DEFAULT_DEVICE_DEPTH_CONFIG.depthFormat,
+    clearDepth: reverseZ ? 0.0 : 1.0,
+    depthCompare: resolveSceneDepthCompare("less-equal", reverseZ),
+  };
+}
+
+/**
+ * Maps a forward-Z depth value (a clear command's depth, 1.0 = far) to the
+ * value the scene depth buffer stores: unchanged under forward-Z, `1 - depth`
+ * under reverse-Z.
+ */
+export function sceneDepthFromForward(
+  depth: number,
+  reverseZ: boolean,
+): number {
+  return reverseZ ? 1.0 - depth : depth;
+}
+
+// The per-device table lives on a global symbol so that two copies of this
+// module (two bundles on one page) share it. It is created on the first
+// registration, so a page that never registers a configuration adds nothing
+// to the global object.
+const DEPTH_CONFIGS_KEY = Symbol.for("cesium.webgpu.deviceDepthConfigs");
+const globalSymbolStore = globalThis as Record<PropertyKey, unknown>;
+
+function deviceDepthConfigs(
+  create: boolean,
+): WeakMap<GPUDevice, WebGPUDeviceDepthConfig> | undefined {
+  let store = globalSymbolStore[DEPTH_CONFIGS_KEY] as
+    WeakMap<GPUDevice, WebGPUDeviceDepthConfig> | undefined;
+  if (!store && create) {
+    store = new WeakMap<GPUDevice, WebGPUDeviceDepthConfig>();
+    globalSymbolStore[DEPTH_CONFIGS_KEY] = store;
+  }
+  return store;
+}
+
+const RESOLVED_SCENE_DEPTH_STENCIL = Symbol.for(
+  "cesium.webgpu.resolvedSceneDepthStencil",
+);
+
+export function registerDeviceDepthConfig(
+  device: GPUDevice,
+  config: WebGPUDeviceDepthConfig,
+): void {
+  deviceDepthConfigs(true)!.set(device, {
+    depthFormat: config.depthFormat,
+    reverseZ: config.reverseZ,
+  });
+  try {
+    (device as unknown as Record<string, unknown>).__cesiumReverseZ =
+      config.reverseZ === true;
+  } catch {
+    // Frozen mock devices remain tracked via deviceDepthConfigs WeakMap.
+  }
+}
+
+/**
+ * Records a context's resolved scene depth configuration for its device. A
+ * shared device keeps the last configuration recorded for it, so a forward-Z
+ * context overwrites a reverse-Z entry, but a forward-Z context records
+ * nothing on a device that has no entry.
+ */
+export function recordSceneDepthConfig(
+  device: GPUDevice | null | undefined,
+  config: WebGPUDeviceDepthConfig,
+): void {
+  if (device && (config.reverseZ || isDeviceReverseZ(device))) {
+    registerDeviceDepthConfig(device, config);
+  }
+}
+
+export function getDeviceDepthConfig(
+  device: GPUDevice | null | undefined,
+): Readonly<WebGPUDeviceDepthConfig> {
+  if (!device) {
+    return DEFAULT_DEVICE_DEPTH_CONFIG;
+  }
+  return deviceDepthConfigs(false)?.get(device) ?? DEFAULT_DEVICE_DEPTH_CONFIG;
+}
+
+export function getSceneDepthFormat(
+  device: GPUDevice | null | undefined,
+): GPUTextureFormat {
+  return getDeviceDepthConfig(device).depthFormat;
+}
+
+export function isDeviceReverseZ(
+  device: GPUDevice | null | undefined,
+): boolean {
+  return getDeviceDepthConfig(device).reverseZ;
+}
+
+export function getSceneClearDepth(
+  device: GPUDevice | null | undefined,
+): number {
+  return isDeviceReverseZ(device) ? 0.0 : 1.0;
+}
+
+export function getSceneNearDepth(
+  device: GPUDevice | null | undefined,
+): number {
+  return isDeviceReverseZ(device) ? 1.0 : 0.0;
+}
+
+export function getSceneFarDepth(device: GPUDevice | null | undefined): number {
+  return isDeviceReverseZ(device) ? 0.0 : 1.0;
+}
+
+export function resolveSceneDepthCompare(
+  compare: GPUCompareFunction | undefined,
+  reverseZ: boolean,
+): GPUCompareFunction {
+  const fn: GPUCompareFunction = compare ?? "less-equal";
+  if (!reverseZ) {
+    return fn;
+  }
+  switch (fn) {
+    case "less":
+      return "greater";
+    case "less-equal":
+      return "greater-equal";
+    case "greater":
+      return "less";
+    case "greater-equal":
+      return "less-equal";
+    default:
+      return fn;
+  }
+}
+
+export function isSceneDepthStencilResolved(
+  depthStencil: GPUDepthStencilState | null | undefined,
+): boolean {
+  return Boolean(
+    depthStencil &&
+    (depthStencil as unknown as Record<PropertyKey, unknown>)[
+      RESOLVED_SCENE_DEPTH_STENCIL
+    ],
+  );
+}
+
+export function resolveSceneDepthStencil<
+  T extends GPUDepthStencilState | undefined,
+>(device: GPUDevice | null | undefined, depthStencil: T): T {
+  if (
+    !depthStencil ||
+    (depthStencil as unknown as Record<PropertyKey, unknown>)[
+      RESOLVED_SCENE_DEPTH_STENCIL
+    ]
+  ) {
+    return depthStencil;
+  }
+  const fmt = depthStencil.format;
+  if (fmt !== "depth24plus-stencil8" && fmt !== "depth32float-stencil8") {
+    return depthStencil;
+  }
+  const cfg = getDeviceDepthConfig(device);
+  const nextFormat = cfg.depthFormat;
+  if (!cfg.reverseZ && nextFormat === fmt) {
+    return depthStencil;
+  }
+  const negateBias = (v: number | undefined): number | undefined =>
+    v === undefined || v === 0 ? v : -v;
+  return {
+    ...depthStencil,
+    format: nextFormat,
+    depthCompare: resolveSceneDepthCompare(
+      depthStencil.depthCompare,
+      cfg.reverseZ,
+    ),
+    depthBias: cfg.reverseZ
+      ? negateBias(depthStencil.depthBias)
+      : depthStencil.depthBias,
+    depthBiasSlopeScale: cfg.reverseZ
+      ? negateBias(depthStencil.depthBiasSlopeScale)
+      : depthStencil.depthBiasSlopeScale,
+    depthBiasClamp: cfg.reverseZ
+      ? negateBias(depthStencil.depthBiasClamp)
+      : depthStencil.depthBiasClamp,
+    [RESOLVED_SCENE_DEPTH_STENCIL]: true,
+  } as T;
+}
+
 export class WebGPUDeviceInvalidationBus {
   private listeners = new Set<() => void>();
   private contextIdProvider: () => string | undefined;

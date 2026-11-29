@@ -14,6 +14,7 @@ import DeveloperError from "./DeveloperError.js";
  * @property {number} nearDepth Normalized-device-coordinate depth at the near plane.
  * @property {number} farDepth Normalized-device-coordinate depth at the far plane.
  * @property {boolean} depthRangeZeroToOne Whether depth is in the 0-to-1 range.
+ * @property {boolean} reverseZ Whether near maps to 1 and far maps to 0.
  */
 
 const webgl = Object.freeze({
@@ -22,6 +23,7 @@ const webgl = Object.freeze({
   nearDepth: -1.0,
   farDepth: 1.0,
   depthRangeZeroToOne: false,
+  reverseZ: false,
 });
 
 const webgpu = Object.freeze({
@@ -30,6 +32,16 @@ const webgpu = Object.freeze({
   nearDepth: 0.0,
   farDepth: 1.0,
   depthRangeZeroToOne: true,
+  reverseZ: false,
+});
+
+const webgpuReverseZ = Object.freeze({
+  id: 2,
+  name: "webgpu-reverse-z",
+  nearDepth: 1.0,
+  farDepth: 0.0,
+  depthRangeZeroToOne: true,
+  reverseZ: true,
 });
 
 /**
@@ -41,15 +53,20 @@ const webgpu = Object.freeze({
 const ClipSpaceConvention = Object.freeze({
   WEBGL: webgl,
   WEBGPU: webgpu,
+  WEBGPU_REVERSE_Z: webgpuReverseZ,
 
   /**
    * Returns the canonical convention for a depth-range capability.
    *
    * @param {boolean} depthRangeZeroToOne Whether the context uses 0-to-1 depth.
+   * @param {boolean} [reverseZ=false] Whether near maps to 1 and far maps to 0.
    * @returns {ClipSpaceConventionRecord} The canonical immutable record.
    */
-  fromDepthRangeZeroToOne: function (depthRangeZeroToOne) {
-    return depthRangeZeroToOne ? webgpu : webgl;
+  fromDepthRangeZeroToOne: function (depthRangeZeroToOne, reverseZ) {
+    if (!depthRangeZeroToOne) {
+      return webgl;
+    }
+    return reverseZ ? webgpuReverseZ : webgpu;
   },
 
   /**
@@ -67,9 +84,12 @@ const ClipSpaceConvention = Object.freeze({
     if (convention === webgpu) {
       return webgpu;
     }
+    if (convention === webgpuReverseZ) {
+      return webgpuReverseZ;
+    }
 
     throw new DeveloperError(
-      "clipSpaceConvention must be ClipSpaceConvention.WEBGL or ClipSpaceConvention.WEBGPU.",
+      "clipSpaceConvention must be ClipSpaceConvention.WEBGL, ClipSpaceConvention.WEBGPU, or ClipSpaceConvention.WEBGPU_REVERSE_Z.",
     );
   },
 });

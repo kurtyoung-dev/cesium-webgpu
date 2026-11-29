@@ -120,6 +120,9 @@ import { createWebGLCompatibilityStub } from "./WebGLCompatibilityStub.js";
 import { buildWebGLCompatibilityStubFor } from "./WebGPUContextWebGLStubInit.js";
 import {
   isDeviceLost,
+  recordSceneDepthConfig,
+  resolveSceneDepthConfig,
+  sceneDepthFromForward,
   WebGPUDeviceInvalidationBus,
 } from "./WebGPUDeviceInvalidationBus.js";
 import { WebGPUResourceCacheRegistry } from "./WebGPUResourceCacheRegistry.js";
@@ -166,9 +169,13 @@ import {
   applyCanvasConfig as applyCanvasConfigExt,
   reconfigureCanvas as reconfigureCanvasExt,
   setHDRCanvasOutput as setHDRCanvasOutputExt,
+  setHDRCanvasColorSpace as setHDRCanvasColorSpaceExt,
   setHDRFallbackListener as setHDRFallbackListenerExt,
   clearAllHDRFallbackListeners as clearAllHDRFallbackListenersExt,
+  type HdrCanvasColorSpace,
+  type NegotiatedCanvasColorSpace,
 } from "./WebGPUContextCanvasConfig.js";
+import { probeRuntimeCapabilitiesIfRequested } from "./WebGPUDeviceRuntimeCapabilities.js";
 import type { GPUCullerInstance } from "./WebGPUContextCullerPool.js";
 import {
   getGpuCuller as getGpuCullerExt,
@@ -459,6 +466,32 @@ export interface WebGPUContextOptions extends GraphicsContextOptions {
    * @default true
    */
   prewarmGlobeRenderer?: boolean;
+
+  /**
+   * When true, the scene uses reverse-Z depth: `depth32float-stencil8`, clear
+   * depth 0.0, a flipped depth compare and
+   * `ClipSpaceConvention.WEBGPU_REVERSE_Z`, all together. It takes effect
+   * only when the device was granted `depth32float-stencil8` and the
+   * context's uniform state can change its clip-space convention; otherwise
+   * every depth value stays forward-Z.
+   * @default false
+   */
+  useReverseZ?: boolean;
+
+  /**
+   * When true, and when the device grants `clip-distances`, initialization
+   * sets the `useHardwareClipDistances` property.
+   * @default false
+   */
+  useHardwareClipDistances?: boolean;
+
+  /**
+   * When true, initialization waits for a one-time probe, under validation
+   * error scopes, of capabilities that have no feature flag (see
+   * `WebGPUDeviceRuntimeCapabilities`). Without it they read as unsupported.
+   * @default false
+   */
+  probeRuntimeCapabilities?: boolean;
 }
 
 interface ShadowPassCommandList {
@@ -536,6 +569,8 @@ export class WebGPUContext extends GraphicsContext {
   // Public underscore: shared with the canvas-config helper
   // (`WebGPUContextCanvasConfig.ts`).
   public _hdrCanvasOutput: boolean = false;
+  public _hdrCanvasColorSpace: HdrCanvasColorSpace = "display-p3";
+  public _negotiatedCanvasColorSpace: NegotiatedCanvasColorSpace = "srgb";
   // Scene-installed listeners called when the context's HDR fallback chain
   // trips and demotes `_hdrCanvasOutput` from true to false. Each Scene.js
   // instance attached to this context registers its own listener so its
@@ -547,6 +582,7 @@ export class WebGPUContext extends GraphicsContext {
   // (`WebGPUContextCanvasConfig.ts`).
   public _hdrFallbackListeners: Set<(newValue: boolean) => void> = new Set();
   private _depthFormat: GPUTextureFormat = "depth24plus-stencil8";
+  public _reverseZ: boolean = false;
   // Public underscore: shared with the device-loss host-adapter.
   public _isDestroyed: boolean = false;
   private _terminallyLost: boolean = false;
@@ -1015,12 +1051,12 @@ export class WebGPUContext extends GraphicsContext {
   public textureHalfFloatLinear: boolean = true; // WebGPU always supports half-float filtering
 
   /**
-   * Phase 5 WGF-1: when `true`, render pipelines that participate in the
+   * When `true`, render pipelines that participate in the
    * ClippingPlaneCollection use a `@builtin(clip_distances)` vertex output
-   * instead of the legacy fragment-discard path. Auto-set to `true` by
-   * `_updateFeatureFlags()` when the device grants the `clip-distances`
-   * feature; consumers can flip it back off for visual diffing against
-   * the legacy path. Currently consumed only by the globe terrain
+   * instead of the legacy fragment-discard path. Opt-in: it stays `false`
+   * when the device grants the `clip-distances` feature, unless the
+   * `useHardwareClipDistances` context option asks for it at initialization
+   * or a consumer sets it. Currently consumed only by the globe terrain
    * pipeline; the model pipeline doesn't yet have clipping plane support
    * to migrate.
    */
@@ -1372,6 +1408,13 @@ export class WebGPUContext extends GraphicsContext {
 
       // Record which features were actually enabled.
       this._featureFlags.markEnabled(this._device.features);
+      const runtimeProbe = probeRuntimeCapabilitiesIfRequested(
+        this._device,
+        this._options.probeRuntimeCapabilities,
+      );
+      if (runtimeProbe) {
+        await runtimeProbe;
+      }
 
       // Log enabled optional features for debugging. The list comes from
       // the device's own `features` set so the message reflects what the
@@ -3661,34 +3704,65 @@ export class WebGPUContext extends GraphicsContext {
    * @private
    */
   private _updateFeatureFlags(): void {
-    // C1: float32-filterable — update the textureFloatLinear flag
-    // Without this feature, float32 textures require nearest-only sampling
+    // Scene depth: reverse-Z only when asked for, granted, and followed by the
+    // uniform state's projections (`resolveSceneDepthConfig`); else forward-Z.
+    const uniformState = this._uniformState as unknown as {
+      setClipSpaceConvention?: (c: typeof ClipSpaceConvention.WEBGPU) => void;
+    };
+    const depth = resolveSceneDepthConfig(
+      this._options.useReverseZ,
+      this._featureFlags.has("depth32float-stencil8"),
+      typeof uniformState?.setClipSpaceConvention === "function",
+    );
+    this._reverseZ = depth.reverseZ;
+    this._depthFormat = depth.depthFormat;
+    this._clearDepth = depth.clearDepth;
+    this._depthCompare = depth.depthCompare;
+    this._clipSpaceConvention = depth.reverseZ
+      ? ClipSpaceConvention.WEBGPU_REVERSE_Z
+      : ClipSpaceConvention.WEBGPU;
+    if (depth.reverseZ) {
+      uniformState?.setClipSpaceConvention?.(this._clipSpaceConvention);
+    }
+    //>>includeStart('debug', pragmas.debug);
+    if (depth.notSelectedReason) {
+      this.log("info", depth.notSelectedReason);
+    }
+    //>>includeEnd('debug');
+    recordSceneDepthConfig(this._device, depth);
+
+    // `float32-filterable`: without it, float32 textures require
+    // nearest-only sampling.
     if (this._featureFlags.has("float32-filterable")) {
       this.textureFloatLinear = true;
       this._textureFloatLinear = true;
     }
 
-    // C3 (Phase 5 WGF-1) + I5 (Phase 5 WGF-3): both flags stay OPT-IN
-    // even when the device grants the underlying feature. Reasons:
+    // Hardware clip distances and f16 shaders stay opt-in even when the
+    // device grants `clip-distances` or `shader-f16`:
     //
-    // - WGF-1 (`clip-distances`): the hardware path requires SCENE3D mode
-    //   AND union-mode clipping; the gating in WebGPUGlobeSurfaceRenderer
-    //   covers correctness, but until the visual-regression harness is
-    //   wired we don't want to silently change rendering on every fork
-    //   user that happens to enable clipping planes.
+    // - `clip-distances`: the hardware path requires SCENE3D mode and
+    //   union-mode clipping. The gating in WebGPUGlobeSurfaceRenderer covers
+    //   correctness, but turning it on changes the rendering of every scene
+    //   with clipping planes, so it is asked for with the
+    //   `useHardwareClipDistances` context option or property.
     //
-    // - WGF-3 (`shader-f16`): a small fraction of adapters report
-    //   shader-f16 support but trip on specific operators. The fallback
-    //   path is async-only (popErrorScope is a promise) so a failed
-    //   compile produces a black post-process output until the user
-    //   manually disables the flag. Opt-in until the validation harness
-    //   can probe per-shader-variant compilation at init.
+    // - `shader-f16`: a small fraction of adapters report shader-f16
+    //   support but trip on specific operators. The fallback path is
+    //   async-only (popErrorScope is a promise), so a failed compile
+    //   produces a black post-process output until the flag is disabled.
     //
     // Consumers enable either flag with:
     //   scene.context.useHardwareClipDistances = true;
     //   scene.context.useShaderF16 = true;
     // The capability flags `hasClipDistances` / `hasShaderF16` on the
     // debug snapshot expose what the adapter actually granted.
+    if (
+      this._options.useHardwareClipDistances === true &&
+      this._featureFlags.has("clip-distances")
+    ) {
+      this.useHardwareClipDistances = true;
+    }
 
     // Texture compression formats
     if (this._featureFlags.has("texture-compression-bc")) {
@@ -4623,7 +4697,10 @@ export class WebGPUContext extends GraphicsContext {
       Color.clone(clearStateUpdate.color as CesiumColor, this._clearColor);
     }
     if (clearStateUpdate.depth !== null) {
-      this._clearDepth = clearStateUpdate.depth;
+      this._clearDepth = sceneDepthFromForward(
+        clearStateUpdate.depth,
+        this._reverseZ,
+      );
     }
     if (clearStateUpdate.stencil !== null) {
       this._clearStencil = clearStateUpdate.stencil;
@@ -4669,6 +4746,7 @@ export class WebGPUContext extends GraphicsContext {
             a: cc.alpha ?? 1.0,
           }
         : { r: 0, g: 0, b: 0, a: 0 };
+    const clearDepth = wantDepth ? (cmd.depth as number) : 1.0;
 
     const renderPassDescriptor: GPURenderPassDescriptor = {
       label: "ClearCommand Render Pass",
@@ -4683,7 +4761,7 @@ export class WebGPUContext extends GraphicsContext {
       depthStencilAttachment: depthStencilView
         ? {
             view: depthStencilView,
-            depthClearValue: wantDepth ? (cmd.depth as number) : 1.0,
+            depthClearValue: sceneDepthFromForward(clearDepth, this._reverseZ),
             depthLoadOp: depthLoadOp,
             depthStoreOp: "store",
             stencilClearValue: wantStencil ? (cmd.stencil as number) : 0,
@@ -7618,6 +7696,21 @@ export class WebGPUContext extends GraphicsContext {
   /** Current canvas-output HDR state. */
   public get hdrCanvasOutput(): boolean {
     return this._hdrCanvasOutput;
+  }
+
+  /** Set the swapchain color space for HDR canvas output: `"display-p3"` (the default), `"srgb-linear"` or `"display-p3-linear"`. */
+  public setHDRCanvasColorSpace(colorSpace: HdrCanvasColorSpace): void {
+    setHDRCanvasColorSpaceExt(this, colorSpace);
+  }
+
+  /** Requested swapchain color space for HDR canvas output. */
+  public get hdrCanvasColorSpace(): HdrCanvasColorSpace {
+    return this._hdrCanvasColorSpace;
+  }
+
+  /** Actual swapchain color space negotiated with the browser canvas context. */
+  public get negotiatedCanvasColorSpace(): NegotiatedCanvasColorSpace {
+    return this._negotiatedCanvasColorSpace;
   }
 
   /**

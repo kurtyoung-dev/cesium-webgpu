@@ -13,18 +13,35 @@
  *   - `reconfigureCanvas(host)` — device-loss-recovery re-configure entry.
  *   - `setHDRCanvasOutput(host, enabled)` — toggle HDR output + invalidate
  *     the format-keyed pipeline / effects-placeholder caches.
+ *   - `setHDRCanvasColorSpace(host, colorSpace)` — select the HDR swapchain
+ *     color space (`display-p3` by default, or a linear one).
  *   - `setHDRFallbackListener(host, listener)` /
  *     `clearAllHDRFallbackListeners(host)` — the fallback-listener registry.
  *
- * The extraction is behavior-preserving: the `WebGPUContext` methods of
- * the same names become one-line delegators; the moved bodies are
- * byte-for-byte equivalent (identical branches, identical debug pragmas,
- * identical fallback ordering). No default-scene behavior changes — HDR
- * output is opt-in (`_hdrCanvasOutput` defaults false), so the SDR path
- * through `buildCanvasConfig` is byte-identical to before.
+ * The `WebGPUContext` methods of the same names are one-line delegators. HDR
+ * output is opt-in (`_hdrCanvasOutput` defaults false), so a scene that never
+ * enables it only takes the SDR path of `buildCanvasConfig`. With HDR output
+ * and the default `display-p3` color space the fallback ladder has three
+ * rungs (extended `display-p3`, bare `rgba16float`, SDR); a linear color
+ * space selected with `setHDRCanvasColorSpace` adds an extended `display-p3`
+ * rung after its own.
  *
  * @module WebGPUContextCanvasConfig
  */
+
+/**
+ * The swapchain color space requested for HDR canvas output. `display-p3` is
+ * the default; `srgb-linear` and `display-p3-linear` select a linear
+ * swapchain.
+ */
+export type HdrCanvasColorSpace =
+  "display-p3" | "srgb-linear" | "display-p3-linear";
+
+/**
+ * The swapchain color space the canvas was actually configured with.
+ */
+export type NegotiatedCanvasColorSpace =
+  "srgb" | "srgb-linear" | "display-p3-linear" | "display-p3";
 
 /**
  * The `WebGPUContext` surface the canvas-config helpers reach into.
@@ -37,6 +54,8 @@ export interface CanvasConfigHost {
   _device: GPUDevice | null;
   _isDestroyed: boolean;
   _hdrCanvasOutput: boolean;
+  _hdrCanvasColorSpace?: HdrCanvasColorSpace;
+  _negotiatedCanvasColorSpace?: NegotiatedCanvasColorSpace;
   _presentationFormat: GPUTextureFormat;
   readonly _hdrFallbackListeners: Set<(newValue: boolean) => void>;
   readonly _webgpuPipelineCache: { clear(): void } | null;
@@ -51,9 +70,11 @@ export interface CanvasConfigHost {
  *
  * When HDR is on:
  *   - format: `rgba16float` (stores the full HDR range)
- *   - colorSpace: `display-p3` (wide-gamut color space)
+ *   - colorSpace: `display-p3` (wide-gamut color space) by default, or the
+ *     linear `srgb-linear` / `display-p3-linear` swapchain selected with
+ *     `setHDRCanvasColorSpace`
  *   - toneMapping: `{ mode: "extended" }` (HDR values >1.0 are intentional;
- *     gated by browser support — silently ignored where unrecognized)
+ *     gated by browser support — falls back cleanly where unrecognized)
  */
 export function buildCanvasConfig(
   host: CanvasConfigHost,
@@ -65,7 +86,7 @@ export function buildCanvasConfig(
       format: "rgba16float",
       alphaMode: "opaque",
       usage,
-      colorSpace: "display-p3",
+      colorSpace: requestedHdrColorSpace(host) as PredefinedColorSpace,
       toneMapping: { mode: "extended" },
     } as GPUCanvasConfiguration;
   }
@@ -78,14 +99,33 @@ export function buildCanvasConfig(
 }
 
 /**
- * Apply the canvas config with a fallback path for a browser that rejects the
- * HDR-only fields. `toneMapping: { mode: "extended" }` and
- * `colorSpace: "display-p3"` are Chrome 129+ additions; older Chrome, Safari
- * and Firefox builds either throw a TypeError or fail validation. On failure
- * the HDR-only fields are stripped and the configure retried with just
- * `format: "rgba16float"`, so HDR storage still works. If that fallback also
- * fails, the canvas drops back to SDR and the fallback listeners fire so every
- * attached Scene syncs its flag.
+ * The HDR swapchain color space the host asks for; `display-p3` unless a
+ * linear one was selected.
+ */
+function requestedHdrColorSpace(host: CanvasConfigHost): HdrCanvasColorSpace {
+  return normalizeHdrColorSpace(host._hdrCanvasColorSpace);
+}
+
+function normalizeHdrColorSpace(
+  space: HdrCanvasColorSpace | undefined,
+): HdrCanvasColorSpace {
+  return space === "srgb-linear" || space === "display-p3-linear"
+    ? space
+    : "display-p3";
+}
+
+/**
+ * Apply the canvas config with a fallback cascade for browsers that reject
+ * the HDR-only fields. `toneMapping: { mode: "extended" }` and the
+ * `display-p3` / linear color spaces are Chrome 129+ additions; older Chrome,
+ * Safari and Firefox builds either throw a TypeError or fail validation:
+ *   1. The requested color space + `toneMapping: { mode: "extended" }`.
+ *   2. When a linear color space was requested: `display-p3` +
+ *      `toneMapping: { mode: "extended" }`, which keeps the extended HDR
+ *      headroom on browsers without linear swapchain color spaces.
+ *   3. Bare `rgba16float`, so HDR storage still works.
+ *   4. The SDR preferred canvas format, and the fallback listeners fire so
+ *      every attached Scene syncs its flag.
  */
 export function applyCanvasConfig(host: CanvasConfigHost): void {
   if (!host._context || !host._device) {
@@ -94,8 +134,31 @@ export function applyCanvasConfig(host: CanvasConfigHost): void {
   const cfg = buildCanvasConfig(host);
   try {
     host._context.configure(cfg);
+    host._negotiatedCanvasColorSpace = host._hdrCanvasOutput
+      ? requestedHdrColorSpace(host)
+      : "srgb";
+    return;
   } catch (e) {
     if (host._hdrCanvasOutput) {
+      const usage =
+        GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC;
+      if (requestedHdrColorSpace(host) !== "display-p3") {
+        try {
+          host._context.configure({
+            device: host._device,
+            format: "rgba16float",
+            alphaMode: "opaque",
+            usage,
+            colorSpace: "display-p3",
+            toneMapping: { mode: "extended" },
+          } as GPUCanvasConfiguration);
+          host._negotiatedCanvasColorSpace = "display-p3";
+          return;
+        } catch {
+          // Fall through to `rgba16float` without the extended fields.
+        }
+      }
+
       //>>includeStart('debug', pragmas.debug);
       host.log(
         "warn",
@@ -107,8 +170,9 @@ export function applyCanvasConfig(host: CanvasConfigHost): void {
           device: host._device,
           format: "rgba16float",
           alphaMode: "opaque",
-          usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+          usage,
         });
+        host._negotiatedCanvasColorSpace = "srgb";
         return;
       } catch (e2) {
         //>>includeStart('debug', pragmas.debug);
@@ -118,6 +182,7 @@ export function applyCanvasConfig(host: CanvasConfigHost): void {
         );
         //>>includeEnd('debug');
         host._hdrCanvasOutput = false;
+        host._negotiatedCanvasColorSpace = "srgb";
         host._presentationFormat = navigator.gpu.getPreferredCanvasFormat();
         host._context.configure(buildCanvasConfig(host));
         // Fan out to every listener so a multi-Scene-per-context setup —
@@ -181,6 +246,9 @@ export function setHDRCanvasOutput(
   host._presentationFormat = enabled
     ? "rgba16float"
     : navigator.gpu.getPreferredCanvasFormat();
+  if (!enabled) {
+    host._negotiatedCanvasColorSpace = "srgb";
+  }
   if (host._context && host._device && !host._isDestroyed) {
     // If extended toneMapping fails, `applyCanvasConfig` flips
     // `_hdrCanvasOutput` back to false, which is correct: the canvas could not
@@ -191,6 +259,31 @@ export function setHDRCanvasOutput(
     // contain no presentation-format resources and are physical-device scoped,
     // so one context must not invalidate them for other pooled contexts.
     host._webgpuPipelineCache?.clear();
+  }
+}
+
+/**
+ * Select the swapchain color space used when HDR canvas output is enabled:
+ * `"display-p3"` (the default), or the linear `"srgb-linear"` or
+ * `"display-p3-linear"`. Any other value selects `"display-p3"`. Re-applies
+ * canvas configuration immediately when HDR canvas output is already active.
+ */
+export function setHDRCanvasColorSpace(
+  host: CanvasConfigHost,
+  colorSpace: HdrCanvasColorSpace,
+): void {
+  const normalized = normalizeHdrColorSpace(colorSpace);
+  if (requestedHdrColorSpace(host) === normalized) {
+    return;
+  }
+  host._hdrCanvasColorSpace = normalized;
+  if (
+    host._hdrCanvasOutput &&
+    host._context &&
+    host._device &&
+    !host._isDestroyed
+  ) {
+    applyCanvasConfig(host);
   }
 }
 

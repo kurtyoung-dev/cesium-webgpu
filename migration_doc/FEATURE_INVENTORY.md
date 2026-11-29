@@ -1364,6 +1364,7 @@ Partially shipped features with known gaps. Working code exists but the feature 
 - Phase 0 toggle audit prep PR for `scene.globe.atmosphericConditions.*` canonical home pending (CELESTIAL §12)
 - Water Phase 1+ (entire WaterClassificationProvider + Gerstner waves + bathymetry + per-type taxonomy) — design only (WATER §1)
 - NEW-9 upstream PR to formally reserve quantized-mesh extension ID 0x05 for water classification (NEW-9)
+- **WebGPU context options that default to the context's earlier behaviour; reverse-Z depth has its switch and no followers** `(WIP, 2026-11-29)` — the WebGPU context takes `useReverseZ`, `useHardwareClipDistances` and `probeRuntimeCapabilities` (each default false) and `setHDRCanvasColorSpace` (default `display-p3`); a context created with no option resolves every value as before, pinned by `Tools/visual-regression/webgpu-context-default-config.spec.mjs` against a stand-in device that grants every feature. Reverse-Z is selected only when the device granted `depth32float-stencil8` and the uniform state can change its clip-space convention; the uniform state cannot yet, so the option changes nothing. Open: NEW-REVERSE-Z-SWITCH-HAS-NO-FOLLOWERS, NEW-RUNTIME-CAPABILITY-PROBE-HAS-NO-CONSUMER, NEW-HDR-CANVAS-LINEAR-COLOR-SPACES-UNREVIEWED (the 2026-11-29 section of DEFERRED_WORK). Subsystem: Architecture / Build.
 
 ### C.10 Campaign 12 celestial appearance — acceptance open / blocked (2026-08-21)
 
