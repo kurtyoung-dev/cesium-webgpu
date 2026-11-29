@@ -73,7 +73,9 @@
 // answer, any other one makes the cell NOT RUN), the startup timeline (PF-3),
 // the capture, the gate's errors and unexpected losses, the GPU device census
 // at the end, and with `--perf` the frame-time window (PF-1), the census
-// snapshots around it (PF-4) and the per-pass window (PF-2). E-T cells run two
+// snapshots around it (PF-4) and the per-pass window (PF-2); with
+// `--pass-frame-window N` as well, N frames' GPU pass times one frame at a time
+// (`perf.passFrameWindow`, recorded, read by no verdict). E-T cells run two
 // pages: the scene staged, provoked and torn down (`viewer.destroy`), then the
 // scene staged, provoked and its device forced lost
 // (`lib/device-loss-steps.mjs`); `--owner-labels` names the GPU owners whose
@@ -258,6 +260,7 @@ import { runWeatherStateSteps } from "./lib/weather-state-steps.mjs";
 import { runMorphHold } from "./lib/morph-steps.mjs";
 import { runSkyCubeSteps } from "./lib/sky-cubemap-steps.mjs";
 import {
+  PASS_FRAME_WINDOW_MAX_FRAMES,
   measureLandingPerformance,
   pageMeasureStartup,
   pageReadOceanSkipCapability,
@@ -346,6 +349,7 @@ import {
   relativizeFramePaths,
   resolveFramePaths,
 } from "./lib/report-frame-paths.mjs";
+import { ProbeUsageError } from "./lib/probe-runtime-args.mjs";
 import { loadRigs } from "./lib/rig-registry.mjs";
 import { STRIP_WIDGETS_SOURCE } from "./lib/strip-viewer-widgets.mjs";
 import { WATER_SCENE_NON_BLOCKING } from "./lib/water-scene-dials.mjs";
@@ -480,7 +484,7 @@ export async function runLandingPage({
     notRun: null,
   };
   // The machine CPU over this page, whatever way it ends (F3).
-  const cpuSampler = startCpuSampler();
+  const cpuSampler = (descriptor.cpuSampler ?? startCpuSampler)();
   const context = await browser.newContext({
     viewport: { ...rig.viewport },
     deviceScaleFactor: 1,
@@ -754,6 +758,9 @@ export async function runLandingPage({
           passFrames: options.passFrames,
           clockStepSeconds: cell.perfClockStepSeconds ?? 0,
           frozenPassFrames: cell.perfFrozenPassFrames ?? 0,
+          passFrameWindow: options.passFrameWindow ?? 0,
+          // The per-frame window's time is left out of both CPU series.
+          seriesToPause: [cpuSampler, invocationCpu].filter(Boolean),
         });
         if (cell.perfFrozenPassFrames > 0) {
           record.oceanSkip = await page.evaluate(pageReadOceanSkipCapability);
@@ -1009,6 +1016,36 @@ let invocationRigs = null;
 /** The manifest writer, its throw (a page whose rig is gone) reported. */
 const landingManifestOrError = writeLandingCaptureManifestOrViolations;
 
+/**
+ * `--pass-frame-window` is read only by a performance leg, and is capped at
+ * {@link PASS_FRAME_WINDOW_MAX_FRAMES}: a run that asks for it without one
+ * (no `--perf`, and no requested cell that forces its PF window, or
+ * `--no-cell-perf`), or for more frames, is a caller error.
+ *
+ * @param {object} parsed The parsed options.
+ * @throws {ProbeUsageError}
+ */
+export function refusePassFrameWindowMisuse(parsed) {
+  if (parsed.passFrameWindow === undefined) {
+    return;
+  }
+  if (parsed.passFrameWindow > PASS_FRAME_WINDOW_MAX_FRAMES) {
+    throw new ProbeUsageError(
+      `--pass-frame-window must be at most ${PASS_FRAME_WINDOW_MAX_FRAMES}, got ${parsed.passFrameWindow}`,
+    );
+  }
+  const forced =
+    parsed.noCellPerf !== true &&
+    splitList(parsed.cells ?? DEFAULT_CELLS.join(",")).some(
+      (name) => LANDING_CELLS[name]?.perf === true,
+    );
+  if (parsed.perf !== true && !forced) {
+    throw new ProbeUsageError(
+      "--pass-frame-window needs --perf (or a requested cell that forces its PF window, without --no-cell-perf): no page of this run has a performance leg",
+    );
+  }
+}
+
 const PAGE_BUDGET_MS =
   NAVIGATION_BUDGET_MS + STARTUP_BUDGET_MS + STEPS_BUDGET_MS + PERF_BUDGET_MS;
 
@@ -1026,6 +1063,7 @@ export const descriptor = {
     finalize: (parsed, context) => {
       // An unknown reader name is refused here, before any browser.
       parseReaders(parsed.readers);
+      refusePassFrameWindowMisuse(parsed);
       return landingArgsFinalize(parsed, context);
     },
     extraOptions: [
@@ -1074,6 +1112,17 @@ export const descriptor = {
         key: "passFrames",
         kind: "positive-integer",
         default: 60,
+      },
+      // Opt-in, no default: a PF window also renders this many frames one at a
+      // time and records each frame's GPU pass times as `perf.passFrameWindow`
+      // (lib/frame-timing-steps.mjs `pageSampleGpuPassFrames`). No verdict
+      // reads it; a run without the flag records no such option or field.
+      // Refused without a performance leg or above the cap
+      // (`refusePassFrameWindowMisuse`).
+      {
+        flag: "--pass-frame-window",
+        key: "passFrameWindow",
+        kind: "positive-integer",
       },
       {
         flag: "--owner-labels",
@@ -1157,7 +1206,7 @@ export const descriptor = {
         deps: descriptor.warmUpDeps?.prime ?? browser?.[WARM_UP_SEAM]?.prime,
         runPage: (entry) => runPage({ ...pageInputs(entry), prime: true }),
       });
-      invocationCpu = startCpuSampler();
+      invocationCpu = (descriptor.cpuSampler ?? startCpuSampler)();
     }
     const records = [];
     for (const [index, entry] of plan.entries()) {

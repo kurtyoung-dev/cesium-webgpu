@@ -1,7 +1,7 @@
 /**
  * Machine CPU sampled while a probe runs, so a performance reading can say
  * whether the machine was busy with something else when it was taken.
- * @purpose Node-only machine-CPU sampler for a probe run: reads os.cpus() time counters at 1 Hz (no PowerShell, no child process), turns each interval's busy share across every logical CPU into a percentage, and on stop returns {samples, mean, p95, max, startedAt, endedAt, intervalMs}; plus the pure busy-share arithmetic, the summary and a merge of several series.
+ * @purpose Node-only machine-CPU sampler for a probe run: reads os.cpus() time counters at 1 Hz (no PowerShell, no child process), turns each interval's busy share across every logical CPU into a percentage, can leave a stretch out (pause, resume), and on stop returns {samples, mean, p95, max, startedAt, endedAt, intervalMs}; plus the pure busy-share arithmetic, the summary and a merge of several series.
  * @status ACTIVE
  *
  * WHAT A SAMPLE IS. `os.cpus()` gives each logical CPU's cumulative time in
@@ -102,10 +102,13 @@ export function summarizeCpuSamples(samples) {
  *   {@link readCpuTimes} over `os.cpus()`.
  * @param {() => number} [options.now] Epoch milliseconds; default `Date.now`.
  * @param {{setInterval: Function, clearInterval: Function}} [options.timers]
- * @returns {{stop: () => {samples: Array<{at: string, pct: number}>,
+ * @returns {{pause: () => void, resume: () => void,
+ *   stop: () => {samples: Array<{at: string, pct: number}>,
  *   n: number, mean: number|null, p95: number|null, max: number|null,
  *   startedAt: string, endedAt: string, intervalMs: number}}} `stop()` is
- *   idempotent: a second call returns the first result.
+ *   idempotent: a second call returns the first result. `pause()` and
+ *   `resume()` leave a stretch out of the samples; the result's shape is the
+ *   same either way.
  */
 export function startCpuSampler({
   intervalMs = DEFAULT_CPU_SAMPLE_INTERVAL_MS,
@@ -127,18 +130,47 @@ export function startCpuSampler({
       });
     }
   };
-  const handle = timers.setInterval(take, intervalMs);
-  if (handle && typeof handle.unref === "function") {
-    handle.unref();
-  }
+  const begin = () => {
+    const started = timers.setInterval(take, intervalMs);
+    if (started && typeof started.unref === "function") {
+      started.unref();
+    }
+    return started;
+  };
+  let handle = begin();
+  let paused = false;
   let result = null;
   return {
+    /**
+     * Leave a stretch out of the series: no sample covers any of the time
+     * from here to `resume()`. The partial interval since the last sample is
+     * dropped with it, so every sample stays one whole interval long (or the
+     * final one, up to `stop()`). A no-op when paused or stopped.
+     */
+    pause() {
+      if (result || paused) {
+        return;
+      }
+      timers.clearInterval(handle);
+      paused = true;
+    },
+    /** Sample again from now on. A no-op unless paused. */
+    resume() {
+      if (result || !paused) {
+        return;
+      }
+      previous = readTimes();
+      handle = begin();
+      paused = false;
+    },
     stop() {
       if (result) {
         return result;
       }
-      timers.clearInterval(handle);
-      take();
+      if (!paused) {
+        timers.clearInterval(handle);
+        take();
+      }
       result = {
         samples,
         ...summarizeCpuSamples(samples),

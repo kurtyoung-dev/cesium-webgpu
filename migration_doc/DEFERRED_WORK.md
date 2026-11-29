@@ -38221,6 +38221,30 @@ module and their pixels are equal. Six runs an arm, cloud pass time: ordinary de
 variant arm 17 % slower; the six-run row reads it 13 % faster. The sign follows the cell's spread, not the setting.
 None of the fields the probe records separates the runs under 150 ms from the runs over 180 ms.
 
+**What the per-frame window read here (two runs that agree; a reading, no finding).** `--perf --pass-frame-window 30` on
+`E-F` reads the cloud pass of 30 frames, one frame at a time: 118.2 to 123.8 ms, median 121.0, in one run, and 118.1 to
+123.7 ms, median 121.1, in the run before it (the aggregate sampler's average on the same pages: 121.2 and 121.3).
+Both runs lie below every run above, which were read on other trees and other days, so they say nothing about what
+makes a run slow. What they add is the instrument: a sitting of several runs can now compare the frames of a fast run
+with the frames of a slow one. The window does not record the quality tier a run settled on.
+
+**A third run caught every pass slowing together (one run; a lead, no finding).** In a later sitting on the same
+machine (2026-11-29, after midnight, nobody at the machine) the run without the flag read the aggregate cloud pass at
+111.2 ms. In the run with the flag a minute later the frame-time window still read as before (median 128.6 ms a frame
+against 126.2); then, inside the aggregate sampler's window, the cloud pass went from 110.3 ms (its minimum) to 235.9
+(its last frame), and the per-frame window after it read all 30 frames at 233.8 to 236.2 ms. Every other pass slowed
+with it: the scene framebuffer pass 3.22 to 6.88 ms, the globe depth copy 0.165 to 1.085, the tone map 0.037 to 0.119,
+the identity blit 0.025 to 0.143, the scene main pass 0.022 to 0.121. The six passes share one time profile: each
+aggregate average lies the same part of the way between the two levels (0.196 to 0.227 of it from the later one), which
+any common profile gives, a step or a ramp. It was not one clean step: three aggregate maxima lie above the later level
+(the cloud pass 249.3 ms against at most 236.2, the globe depth copy 1.479 against 1.110, the identity blit 0.169
+against 0.148). The page's settings were the same in both runs (a canvas of 1920 by 1080, cloud quality high) and the
+machine's CPU series read 14 % in both. So in this run every GPU pass was slow together, and not the cloud pass alone.
+The cause was not recorded: the report holds neither the session's lock state nor the display's power state nor the
+GPU's clock, and another client of the GPU is not excluded. This run's slow level (235 ms) lies outside the 134 to
+214 ms of the runs above, so it does not explain them: whether one of those states slows a page's GPU work on this
+machine is the next thing to measure, and the runs above are to be read again with it in mind.
+
 - **Lead, not a finding:** cloud quality `auto` follows frame time, so a run may settle on a different tier; the probe
   does not record the tier a run settled on.
 - **Closes when:** the probe records what separates a fast run from a slow one (the settled quality tier, the march
@@ -38488,3 +38512,101 @@ in `.spec.mjs`. A file added to the key under another suffix would run in the ke
 key names `.spec.mjs` files only.
 
 - **Closes when:** the guard fails on a token of the key's command that names a file it does not run.
+
+## 2026-11-28 — rows filed by the seat with the probe kit's per-frame GPU pass window
+
+Filed by the seat with the batch that adds the per-frame GPU pass window to the probe kit and makes the packaging
+smoke spec read exactly one `npm pack` entry. That batch repairs none of the rows below. Paths are under
+`Tools/visual-regression/` unless they say otherwise.
+
+### NEW-PASS-COST-WORK-TIMEOUTS — the aggregate GPU pass sampler does not say when a wait for submitted work ran out — **OPEN** (tools, landing probe)
+
+`pageSampleGpuPassCost` (`lib/frame-timing-steps.mjs`) waits for each frame's submitted work behind a bound and goes on
+when the bound runs out, without counting it: a window in which a frame was rendered before the device had finished
+the one before reads like any other. The per-frame window beside it lists every bound that ran out (`bounds.ranOut`).
+Counting them in the aggregate result adds a field to every report that carries one.
+
+- **Closes when:** the aggregate result carries the number of work waits that ran out, with a case in its spec, and
+  the readers that compare two reports' pass costs read the new field or are shown not to be changed by it.
+
+### NEW-KIT-FRAME-TIMING-STEPS-OVER-1000 — `lib/frame-timing-steps.mjs` is 1,082 lines — **OPEN** (tools, probe kit)
+
+The performance leg's page side holds the start-up timeline, the frame-time window, the aggregate pass sampler, the
+per-frame pass window and the leg that calls them. The per-frame window was added to it, not beside it, because a
+second piece would have been a second sampler with its own consumer, fake and homes; a page function is serialized
+alone, so the samplers share no code that a split would have to keep together.
+
+- **Closes when:** the piece is split along what a page function needs (the samplers each in a piece of their own,
+  the leg that calls them in another), its specs and the guide's inventory follow, and no report changes.
+
+### NEW-PASS-FRAME-WINDOW-SILENT-ON-CELLS-WITHOUT-A-WINDOW — `--perf --pass-frame-window` is accepted when no requested page runs a performance leg — **OPEN** (tools, landing probe)
+
+`refusePassFrameWindowMisuse` (`probe-landing-cells.mjs`) refuses the flag when the run has neither `--perf` nor a
+requested cell that forces its own performance window. With `--perf` it accepts any list of cells. A device-loss page
+and a dive-gate page never run the performance leg, so a run that asks only for such cells (`E-T-*`, `E-DG-*`) is
+accepted, runs no window and writes no `perf.passFrameWindow`; the report shows it only by the key's absence.
+
+- **Closes when:** the refusal and the leg read one shared answer to "does this page run a performance leg", a run in
+  which no page can run the window is a usage error that names the cells, and a case in the probe's spec holds it.
+
+### NEW-CPU-SERIES-PAUSE-UNMARKED — a CPU series that was paused does not say so — **OPEN** (tools, probe kit)
+
+`startCpuSampler` (`lib/cpu-sampler.mjs`) has `pause()` and `resume()`, which the landing probe uses to leave the
+per-frame pass window out of a page's and a run's CPU series. The result keeps the shape it had: nothing in it says
+that a stretch was left out, where it was or how long. A reader of the series sees a pause only as a longer step
+between two samples' `at` times, which a timer that stalled would leave as well.
+
+- **Closes when:** the sampler's result lists the stretches it left out (their start and end), the merged series of a
+  run carries them, and a case in the sampler's spec holds both.
+
+### NEW-PASS-FRAME-WINDOW-NODE-SIDE-FAILURE-PATHS — a per-frame window whose page call fails reads as an unavailable one, and a CPU sampler that throws is handled unevenly — **OPEN** (tools, landing probe)
+
+`measureLandingPerformance` (`lib/frame-timing-steps.mjs`) turns a page call of the per-frame window that rejects
+into a window that is `available: false` with the reason `the per-frame window failed: <text>`, so that the other
+windows of the page are kept. A defect of the page function itself (one the browser refuses to run) takes the same
+path as a closed page: the run stays green and only the reason's text tells the two from a page that cannot time. The
+two CPU series are resumed in a `finally`; a `pause()` that throws there still rejects the whole leg, and a `resume()`
+that throws leaves the series after it paused. Only a sampler that is itself broken does either.
+
+- **Closes when:** a failed window carries a mark of its own that a reader can tell from "this page cannot time", a
+  throwing `pause()` keeps the page's other windows, every series is resumed whatever one `resume()` does, and the
+  window's spec holds the three.
+
+### NEW-PACKAGE-SMOKE-SPEC-TOOK-MINUTES-FOR-TWENTY-MINUTES — `Tools/build-infra/verify-package-smoke.spec.mjs` took 4.5 to 5 minutes a run, four runs in a row, where it takes 11 s — **OPEN** (tools, build-infra; cause not known)
+
+The spec starts child processes: `npm pack --dry-run` on a fixture and on the packages, and
+`scripts/verify-package.sh` under bash with stand-ins for `node` and `npm`. In one run of the lane's mutant list on
+2026-11-29 (the seat's, on a quiet machine, one heavy job at a time) the file took 11 s in every run before 06:42
+and after 07:02, and between them four runs
+in a row took minutes: two finished in 271 s and 275 s, and two ran out the list's bound of 300 s without a verdict.
+The time was not in one place: in one slow run a single test (the shell script) took 247 s, in the other every test
+took its usual time and the file still took 275 s. No test asserts a time, so nothing went red; the two mutant rows
+without a verdict were run again alone afterwards. What was slow was not found: nothing in the spec records how long
+each child process took to start.
+
+- **Closes when:** the spec records the start and end of each child process it runs, a slow run names the one that
+  was slow, and the mutant lists that include this file size their bound from the measured worst case.
+
+### NEW-PASS-FRAME-WINDOW-SPEC-CHECKS-NOT-ALL-CONTROLLED — three checks of the per-frame window spec's last test can be switched off with the spec green — **OPEN** (tools, probe kit; recorded for repair by the maintainer's ruling of 2026-11-29)
+
+`Tools/visual-regression/gpu-pass-frame-window.spec.mjs` runs its loop of fault cases, records what happened, and
+judges the records in its last test against a written account. A negative-control test feeds the judge doctored
+records to show that its checks can fail. Three of the checks are not reached by any doctored record, so switching
+one off leaves all 17 tests green (three mutants of the review survive): the judge's call of `checkRecording` (a
+recorder that loses places while keeping every member would pass), its call of `checkMembers` (one that loses a
+member while keeping the totals would pass), and the last test's own check that every member a window reached is
+named in the account. The four doctored records the control uses (empty records, a run removed, a place asked to
+reject and failed by a throw, a scenario dropped) are all caught by the two other checks. Nothing about the probe's
+page function depends on this: it is the spec's proof that its own checks are live. The review refuted the patch on
+its specs in six passes, the last four on the spec's checks of itself; the batch landed with it open by the maintainer's ruling.
+
+- **What to repair:** in the negative-control test, add a doctored record that only `checkRecording` refuses (one
+  access removed from a scenario's clean recording together with its places and its runs, every member kept) and
+  one that only `checkMembers` refuses (one member's key renamed to another member's in every recording and run, the
+  totals kept), each asserted with the message of the check it aims at; move the last test's check of the members a
+  window reached (`REACHED` against `ACCOUNT_MEMBERS`) into a function and have the control feed it a member the
+  account does not name. The three mutants (Z21 to Z23 of the lane's reviewer list): `if (false)` before the call
+  `checkRecording(name, clean.events, clean.places)` in `judgeRecords`; `if (false)` before its `checkMembers(`
+  call; and `false &&` inside the last test's filter `[...REACHED.keys()].filter((key) => !written.has(key))`.
+- **Closes when:** each check the last test runs has a doctored record that it alone refuses, the three mutants
+  die, and the gate asserts the runner's count of tests for this file (17 today), which is what sees a deleted test.

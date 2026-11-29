@@ -3,7 +3,7 @@
  * timeline, a window of per-frame times, and a window of per-pass GPU cost,
  * each sampled from a staged CesiumViewer page that the probe renders frame by
  * frame.
- * @purpose Step piece for the R-2026-10-22-3 performance leg (PF-1..PF-4 inputs): in-page samplers for the startup timeline (first frame, first frame with clouds drawn, tiles loaded, in navigation-relative page time), per-frame times from scene.render to the device reporting the work done, CesiumDebug.gpuPassCost over its own window, and the renderer's cache statistics; plus the Node-side sequence that renders the warm-up first and then brackets exactly the measured frame window with two GPU device census snapshots.
+ * @purpose Step piece for the R-2026-10-22-3 performance leg (PF-1..PF-4 inputs): in-page samplers for the startup timeline (first frame, first frame with clouds drawn, tiles loaded, in navigation-relative page time), per-frame times from scene.render to the device reporting the work done, CesiumDebug.gpuPassCost over its own window, each timed GPU pass of single isolated frames (an opt-in per-frame pass window that reports a frame it could not read, and every bound that ran out, and leaves the profiler, the render loop and the clock as it found them), and the renderer's cache statistics; plus the Node-side sequence that renders the warm-up first and then brackets exactly the measured frame window with two GPU device census snapshots.
  * @status ACTIVE
  *
  * THE PAGE RENDERS ONLY WHEN ASKED. `lib/landing-cell-stage.mjs` stops the
@@ -23,6 +23,35 @@
  * `CesiumDebug.gpuPassCost(true)` is switched on only after the frame-time
  * window, for a second window, and switched off again; PF-1's frames never
  * carry the profiler.
+ *
+ * A PER-FRAME PASS WINDOW is the opt-in third window
+ * (`pageSampleGpuPassFrames`, `passFrameWindow` below). The aggregate window
+ * reports the profiler's rolling averages, which cannot show a spread; this
+ * one renders one frame at a time and keeps each frame's own pass intervals.
+ * A frame is credited only with its own samples: the profiler is reset before
+ * it (a reset bumps the profiler's generation, so a readback of an earlier
+ * frame that resolves late is discarded, `WebGPUTimestampProfiler.ts:642`),
+ * and the frame counts as read only when, after its submitted work and its
+ * readback drain, the profiler's ledger holds exactly one attempted and one
+ * sampled frame; `latestFrameSamples` is then that frame's. Any other ledger
+ * is a frame reported as not read, with the reason, and the window goes on.
+ * A frame costs the report about 1.5 KB with eleven timed intervals (an Edge
+ * run measured 44,303 bytes for 30 frames), so a window is capped at
+ * `PASS_FRAME_WINDOW_MAX_FRAMES` frames (about 450 KB per page; at the 143 ms
+ * a cloud frame took in that run, 300 frames also end inside the window's
+ * 60 s bound).
+ *
+ * THE WINDOW CHANGES NO INPUT OF AN EXISTING VERDICT. It is the last of the
+ * performance windows, so the frame, pass and census windows before it render
+ * what they render without it, and its time is left out of the machine-CPU
+ * series the contention guard reads (`seriesToPause`: the page's and the
+ * invocation's series are paused for it, `lib/cpu-sampler.mjs`). A report
+ * with the window and one without it can therefore be merged or used as each
+ * other's base. On the stand-in browser of the spec the two differ exactly by
+ * `perf.passFrameWindow` and the option. On a machine they also differ in the
+ * CPU series by what the pause leaves out besides the window: the partial
+ * sampling interval before it (up to one `intervalMs`, 1 s), which a run
+ * without the flag samples; the samples on either side stay whole intervals.
  *
  * THE STARTUP TIMELINE is read in page time: `performance.now()` is measured
  * from the document's navigation start, so `firstCloudFrameAtMs` is already
@@ -224,7 +253,9 @@ export async function pageSampleFrameTimes({
  * PAGE SIDE. Switch the per-pass GPU profiler on (which resets it), render
  * `frames` frames waiting for each frame's work, render `drainFrames` more so
  * the last readbacks resolve, read `CesiumDebug.gpuPassCost()` and switch the
- * profiler off.
+ * profiler off again, unless it was on before the window
+ * (`performanceManager.config.timestampProfiling`), in which case it is left
+ * on.
  *
  * With `clockStepSeconds > 0`, frame `i` (drain frames included) renders at
  * the clock's entry time plus `i * clockStepSeconds` seconds and the clock is
@@ -265,6 +296,9 @@ export async function pageSampleGpuPassCost({
   const quiet = console.log;
   const JD = step > 0 ? viewer.clock.currentTime.constructor : null;
   const start = JD ? JD.clone(viewer.clock.currentTime, new JD()) : null;
+  // A profiler that was on before the window is left on after it.
+  const manager = scene.context.performanceManager;
+  const wasOn = manager?.config?.timestampProfiling === true;
   let results;
   try {
     debug.gpuPassCost(true);
@@ -291,7 +325,11 @@ export async function pageSampleGpuPassCost({
   } finally {
     console.log = quiet;
     try {
-      debug.gpuPassCost(false);
+      if (wasOn) {
+        manager.config.timestampProfiling = true;
+      } else {
+        debug.gpuPassCost(false);
+      }
     } catch {
       // Switching off a profiler that never switched on is not a measurement.
     }
@@ -308,6 +346,500 @@ export async function pageSampleGpuPassCost({
     };
   }
   return { ...JSON.parse(JSON.stringify(results)), clockStepSeconds: step };
+}
+
+/**
+ * PAGE SIDE. Render `frames` frames one at a time and return, for EACH frame,
+ * the GPU time of every pass the timestamp profiler timed in that frame.
+ *
+ * Per frame: drain the readbacks still in flight (bounded), reset the
+ * profiler, render once, read that the render armed exactly one profiled
+ * frame, wait for the device's submitted work (bounded), drain this frame's
+ * readback (bounded), and read the profiler's ledger. Exactly one attempted
+ * and one sampled frame, both right after the render and at the read, is a
+ * frame `read`, carrying `latestFrameSamples`; any other ledger is a frame
+ * `not-read` with its reason, and the window goes on to the next frame. A
+ * bounded animation frame separates two frames, as in the kit's other frame
+ * drivers.
+ *
+ * The function never throws. A read before the window that throws returns
+ * `available: false` with the error's text, the page untouched. An exception
+ * inside the window (a switch, `profiler.reset`, `getResults`, the clock
+ * step) and a drain or animation frame that settles with an error end the
+ * frames with `outcome: "error"` and the text in `result.error` (and in the
+ * reason of the frame it stopped, if one was open); a render that throws ends
+ * them with `outcome: "render-error"`. Every way out then runs the exit below.
+ *
+ * Every wait is bounded twice: by its own bound and by what is left of
+ * `windowTimeoutMs`. Each bound that runs out is listed in `bounds.ranOut`
+ * (`work-done`, `pre-drain`, `readback-drain`, `animation-frame`, `window`,
+ * `exit-drain`); the window running out ends the frames with
+ * `outcome: "window-ran-out"`.
+ *
+ * The profiler is switched through `performanceManager.config
+ * .timestampProfiling`, not `CesiumDebug` (which prints, and resets outside
+ * the window), and the viewer's own render loop is stopped for the window
+ * when it ran, so that no other frame lands between two of these. On every
+ * way out a last bounded drain runs (the readbacks still pending after it are
+ * counted in `exit.pendingReadbacks`), then the switch, the render loop and
+ * the clock are put back as found. The profiler's rolling aggregate cannot be
+ * put back: it is reset before every frame (`exit.aggregateReset`).
+ *
+ * With `clockStepSeconds > 0` frame `i` renders at the clock's entry time plus
+ * `i * clockStepSeconds` seconds; with 0 every frame renders the entry time.
+ *
+ * @param {{frames: number, workDoneTimeoutMs?: number,
+ *   drainTimeoutMs?: number, windowTimeoutMs?: number,
+ *   clockStepSeconds?: number}} args
+ * @returns {Promise<object>} JSON-safe. `{available: true, meaning, outcome,
+ *   framesRequested, framesRead, frames, bounds, exit, clockStepSeconds,
+ *   elapsedMs}`, each frame `{index, status, reason, cpuMs, workDoneMs,
+ *   spanMs, passes: [{name, ms, intervals}], intervals: [{name, beginNs,
+ *   endNs}], invertedIntervals, ledger}` (`spanMs` is the frame's first timed
+ *   pass begin to its last end); or `{available: false, reason, meaning,
+ *   frames: [], clockStepSeconds}` on a page that is not WebGPU (the reason
+ *   names its renderer), without `timestamp-query`, or with a profiler that
+ *   lacks the per-frame members.
+ */
+export async function pageSampleGpuPassFrames({
+  frames,
+  workDoneTimeoutMs = 10000,
+  drainTimeoutMs = 1000,
+  windowTimeoutMs = 120000,
+  clockStepSeconds = 0,
+}) {
+  const meaning =
+    "GPU time of each pass the timestamp profiler timed, per frame, in " +
+    "frames rendered one at a time: each frame's submitted work was awaited " +
+    "and its timestamp readback resolved before the next frame was rendered. " +
+    "Not throughput (no two frames overlap on the GPU), not start-up time (the " +
+    "page was staged and settled first), and not an average (no number is " +
+    "folded across frames). Interval times are nanoseconds from the frame's " +
+    "first timed pass; pass times are milliseconds, summed over a pass's " +
+    "intervals in that frame.";
+  const step = clockStepSeconds > 0 ? clockStepSeconds : 0;
+  const unavailable = (reason) => ({
+    available: false,
+    reason,
+    meaning,
+    frames: [],
+    clockStepSeconds: step,
+  });
+  const text = (error) =>
+    String(error && error.message ? error.message : error);
+  // The profiler's drain times itself out; the outer bound gives it this long
+  // to report what it could not drain before the race gives up on it.
+  const DRAIN_SLACK_MS = 25;
+
+  // Everything read before the window changes the page; a read that throws
+  // here leaves the page untouched and is reported as a window that could not
+  // start, so the page function never throws.
+  let viewer, scene, device, config, profiler, clock, JD, canClone, start;
+  let started, wasOn, loopWasOn;
+  try {
+    started = performance.now();
+    viewer = /** @type {any} */ (globalThis).viewer;
+    scene = viewer && viewer.scene;
+    const context = scene && scene.context;
+    if (!context) {
+      return unavailable("window.viewer.scene.context is absent");
+    }
+    device = context._device;
+    if (!device) {
+      const named =
+        typeof context.rendererType === "string" && context.rendererType
+          ? context.rendererType
+          : context._gl
+            ? "webgl"
+            : "an unknown renderer";
+      return unavailable(
+        `the page renders with ${named}, not WebGPU: no GPU timestamp profiler`,
+      );
+    }
+    if (!Number.isInteger(frames) || frames < 1) {
+      return unavailable("frames must be a positive integer");
+    }
+    for (const [name, value] of [
+      ["workDoneTimeoutMs", workDoneTimeoutMs],
+      ["drainTimeoutMs", drainTimeoutMs],
+      ["windowTimeoutMs", windowTimeoutMs],
+    ]) {
+      if (!(Number.isFinite(value) && value > 0)) {
+        return unavailable(`${name} must be a positive finite number`);
+      }
+    }
+    const manager = context.performanceManager;
+    config = manager && manager.config;
+    if (!config || typeof config.timestampProfiling !== "boolean") {
+      return unavailable(
+        "the context has no profiler switch (performanceManager.config.timestampProfiling)",
+      );
+    }
+    profiler = context.timestampProfiler;
+    if (!profiler || profiler.enabled !== true) {
+      return unavailable(
+        "no timestamp-query on this device (context.timestampProfiler is absent or disabled)",
+      );
+    }
+    const missing = ["reset", "getResults", "drainPendingReadbacks"].filter(
+      (name) => typeof profiler[name] !== "function",
+    );
+    if (!("latestFrameSamples" in profiler)) {
+      missing.push("latestFrameSamples");
+    }
+    if (missing.length > 0) {
+      return unavailable(`the profiler lacks ${missing.join(", ")}`);
+    }
+
+    clock = viewer.clock;
+    JD = clock && clock.currentTime && clock.currentTime.constructor;
+    canClone = !!JD && typeof JD.clone === "function";
+    if (step > 0 && (!canClone || typeof JD.addSeconds !== "function")) {
+      return unavailable("the clock's time cannot be stepped");
+    }
+    start = canClone ? JD.clone(clock.currentTime, new JD()) : null;
+    wasOn = config.timestampProfiling === true;
+    loopWasOn = viewer.useDefaultRenderLoop === true;
+  } catch (error) {
+    return unavailable(`the window could not start: ${text(error)}`);
+  }
+  const deadline = started + windowTimeoutMs;
+  const left = () => deadline - performance.now();
+  const ranOut = [];
+  const rows = [];
+  const result = {
+    available: true,
+    meaning,
+    renderer: "webgpu",
+    outcome: "done",
+    framesRequested: frames,
+    framesRead: 0,
+    frames: rows,
+    bounds: { workDoneTimeoutMs, drainTimeoutMs, windowTimeoutMs, ranOut },
+    exit: null,
+    clockStepSeconds: step,
+    elapsedMs: null,
+  };
+
+  // `{settled: true, value}` or `{settled: true, error}` when `begin()`'s
+  // promise settles within `ms`, else `{settled: false}`.
+  const within = (begin, ms) => {
+    let timer;
+    return Promise.race([
+      Promise.resolve()
+        .then(begin)
+        .then(
+          (value) => ({ settled: true, value }),
+          (error) => ({ settled: true, error: text(error) }),
+        ),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ settled: false }), Math.max(0, ms));
+      }),
+    ]).finally(() => clearTimeout(timer));
+  };
+  // One wait inside the window. A drain that reports `timedOut` ran out too.
+  const wait = async (bound, limitMs, frame, begin, slackMs = 0) => {
+    const leftMs = left();
+    const windowBound = leftMs <= limitMs;
+    const ms = Math.min(limitMs, leftMs);
+    if (ms <= 0) {
+      ranOut.push({ bound: "window", frame, limitMs: windowTimeoutMs });
+      return { settled: false, ranOut: true, windowRanOut: true };
+    }
+    const answer = await within(() => begin(ms), ms + slackMs);
+    const drainTimedOut =
+      answer.settled && !!answer.value && answer.value.timedOut === true;
+    if (!answer.settled || drainTimedOut) {
+      ranOut.push(
+        windowBound
+          ? { bound: "window", frame, limitMs: windowTimeoutMs }
+          : { bound, frame, limitMs },
+      );
+      return { ...answer, ranOut: true, windowRanOut: windowBound };
+    }
+    return answer;
+  };
+  const drain = (bound, frame) =>
+    wait(
+      bound,
+      drainTimeoutMs,
+      frame,
+      (ms) => profiler.drainPendingReadbacks(ms),
+      DRAIN_SLACK_MS,
+    );
+  // Fills `row` from the profiler when the ledger is exactly this one frame;
+  // otherwise returns why the frame is not read.
+  const readFrame = (row, drained) => {
+    const ledger = profiler.getResults();
+    row.ledger = {
+      attempted: ledger.attemptedFrameCount,
+      sampled: ledger.frameCount,
+      skipped: ledger.readbackSkipCount,
+      empty: ledger.emptyFrameCount,
+      failed: ledger.failedReadbackCount,
+      lost: ledger.lostSampleCount,
+      pending: ledger.pendingReadbackCount,
+    };
+    // The render made exactly one profiled frame (checked right after it), so
+    // a second attempt was armed from outside the render during the waits.
+    if (ledger.attemptedFrameCount !== 1) {
+      return `the profiler was armed outside the render (${ledger.attemptedFrameCount} attempted by the read, 1 right after the render)`;
+    }
+    if (ledger.frameCount !== 1) {
+      if (ledger.readbackSkipCount > 0) {
+        return "the readback ring had no free slot (an earlier frame's readback still held it)";
+      }
+      if (ledger.emptyFrameCount > 0) {
+        return "the frame was armed but no timed pass ran";
+      }
+      if (ledger.failedReadbackCount > 0) {
+        return "the frame's timestamp readback failed";
+      }
+      if (ledger.lostSampleCount > 0) {
+        return "the frame's readback was lost before it could be read";
+      }
+      return drained.ranOut
+        ? "the readback drain ran out before the frame's readback resolved"
+        : "the frame's readback had not resolved";
+    }
+    const samples = profiler.latestFrameSamples;
+    if (!Array.isArray(samples) || samples.length === 0) {
+      return "the profiler sampled the frame but holds no intervals";
+    }
+    const intervals = [];
+    const passes = [];
+    let first = Infinity;
+    let last = -Infinity;
+    let inverted = 0;
+    for (const sample of samples) {
+      const name = String(sample && sample.name);
+      const beginNs = Number(sample && sample.beginNs);
+      const endNs = Number(sample && sample.endNs);
+      if (!Number.isFinite(beginNs) || !Number.isFinite(endNs)) {
+        return `the interval of ${name} is not a finite number`;
+      }
+      if (endNs < beginNs) {
+        inverted++;
+      }
+      intervals.push({ name, beginNs, endNs });
+      let pass = passes.find((entry) => entry.name === name);
+      if (!pass) {
+        pass = { name, ms: 0, intervals: 0 };
+        passes.push(pass);
+      }
+      pass.ms += (endNs - beginNs) / 1e6;
+      pass.intervals++;
+      first = Math.min(first, beginNs);
+      last = Math.max(last, endNs);
+    }
+    row.intervals = intervals;
+    row.passes = passes;
+    row.spanMs = (last - first) / 1e6;
+    row.invertedIntervals = inverted;
+    return null;
+  };
+
+  let loopStopped = false;
+  let resets = 0;
+  try {
+    if (loopWasOn) {
+      viewer.useDefaultRenderLoop = false;
+      loopStopped = true;
+    }
+    if (!wasOn) {
+      config.timestampProfiling = true;
+    }
+    for (let index = 0; index < frames; index++) {
+      if (left() <= 0) {
+        ranOut.push({
+          bound: "window",
+          frame: index,
+          limitMs: windowTimeoutMs,
+        });
+        result.outcome = "window-ran-out";
+        break;
+      }
+      // Readbacks of earlier frames out of the way; one that stays in flight
+      // is discarded by the reset below if it resolves later.
+      const earlier = await drain("pre-drain", index);
+      if (earlier.error !== undefined) {
+        throw new Error(`the pre-drain failed: ${earlier.error}`);
+      }
+      if (earlier.windowRanOut) {
+        result.outcome = "window-ran-out";
+        break;
+      }
+      profiler.reset();
+      resets++;
+      const row = {
+        index,
+        status: "not-read",
+        reason: null,
+        cpuMs: null,
+        workDoneMs: null,
+        spanMs: null,
+        passes: [],
+        intervals: [],
+        invertedIntervals: 0,
+        ledger: null,
+      };
+      rows.push(row);
+      const time = !canClone
+        ? clock.currentTime
+        : step > 0
+          ? JD.addSeconds(start, index * step, new JD())
+          : JD.clone(start, new JD());
+      const t0 = performance.now();
+      try {
+        scene.render(time);
+      } catch (error) {
+        row.status = "render-error";
+        row.reason = text(error);
+        result.outcome = "render-error";
+        result.error = text(error);
+        break;
+      }
+      row.cpuMs = performance.now() - t0;
+      // The render itself must have armed exactly one profiled frame: read
+      // now, before any wait lets something else arm the profiler.
+      const armed = profiler.getResults().attemptedFrameCount;
+      let armedReason = null;
+      if (armed !== 1) {
+        armedReason =
+          armed === 0
+            ? "the render armed no profiled frame"
+            : `the render made ${armed} profiled frames, whose samples cannot be told apart`;
+      }
+      const work = await wait("work-done", workDoneTimeoutMs, index, () =>
+        device.queue.onSubmittedWorkDone(),
+      );
+      if (work.settled && work.error !== undefined) {
+        row.reason = `the submitted-work wait failed: ${work.error}`;
+      } else if (!work.settled) {
+        row.reason = "the submitted-work wait ran out";
+      } else if (armedReason !== null) {
+        row.workDoneMs = performance.now() - t0;
+        row.reason = armedReason;
+      } else {
+        row.workDoneMs = performance.now() - t0;
+        const drained = await drain("readback-drain", index);
+        if (drained.error !== undefined) {
+          throw new Error(`the readback drain failed: ${drained.error}`);
+        }
+        row.reason = readFrame(row, drained);
+        if (row.reason === null) {
+          row.status = "read";
+          result.framesRead++;
+        }
+      }
+      if (work.windowRanOut || left() <= 0) {
+        result.outcome = "window-ran-out";
+        break;
+      }
+      if (index + 1 < frames) {
+        const next = await wait(
+          "animation-frame",
+          workDoneTimeoutMs,
+          index,
+          () => new Promise((resolve) => requestAnimationFrame(resolve)),
+        );
+        if (next.error !== undefined) {
+          throw new Error(`the animation frame failed: ${next.error}`);
+        }
+        if (next.windowRanOut) {
+          result.outcome = "window-ran-out";
+          break;
+        }
+      }
+    }
+  } catch (error) {
+    result.outcome = "error";
+    result.error = text(error);
+    const open = rows[rows.length - 1];
+    if (open && open.status === "not-read" && open.reason === null) {
+      open.reason = `the window stopped at an error: ${text(error)}`;
+    }
+  } finally {
+    const exit = {
+      profilerWasOn: wasOn,
+      profilerOnAfter: null,
+      renderLoopWasOn: loopWasOn,
+      renderLoopOnAfter: null,
+      clockRestored: null,
+      aggregateReset: resets > 0,
+      drain: null,
+      pendingReadbacks: null,
+      errors: [],
+    };
+    // Five exit steps, each in its own `try`: the exit drain, the pending
+    // read, the profiler switch, the render loop and the clock. A step that
+    // fails is named in `exit.errors` and the steps after it still run.
+    let last;
+    try {
+      last = await within(
+        () => profiler.drainPendingReadbacks(drainTimeoutMs),
+        drainTimeoutMs + DRAIN_SLACK_MS,
+      );
+    } catch (error) {
+      last = { settled: true, error: text(error) };
+    }
+    if (!last.settled || (last.value && last.value.timedOut === true)) {
+      ranOut.push({
+        bound: "exit-drain",
+        frame: null,
+        limitMs: drainTimeoutMs,
+      });
+    }
+    if (last.settled && last.value && typeof last.value === "object") {
+      exit.drain = {
+        drained: last.value.drained ?? null,
+        undrained: last.value.undrained ?? null,
+        abandoned: last.value.abandoned ?? null,
+        timedOut: last.value.timedOut === true,
+      };
+    } else if (last.error !== undefined) {
+      exit.errors.push(`exit drain: ${last.error}`);
+    }
+    try {
+      exit.pendingReadbacks = profiler.getResults().pendingReadbackCount;
+    } catch (error) {
+      exit.errors.push(`pending read: ${text(error)}`);
+    }
+    try {
+      if (config.timestampProfiling !== wasOn) {
+        config.timestampProfiling = wasOn;
+      }
+      exit.profilerOnAfter = config.timestampProfiling;
+    } catch (error) {
+      exit.errors.push(`profiler switch: ${text(error)}`);
+    }
+    try {
+      if (loopStopped) {
+        viewer.useDefaultRenderLoop = true;
+      }
+      exit.renderLoopOnAfter = viewer.useDefaultRenderLoop === true;
+    } catch (error) {
+      exit.errors.push(`render loop: ${text(error)}`);
+    }
+    try {
+      if (canClone) {
+        clock.currentTime = JD.clone(start, new JD());
+        exit.clockRestored =
+          typeof JD.equals === "function"
+            ? JD.equals(clock.currentTime, start)
+            : null;
+      }
+    } catch (error) {
+      exit.errors.push(`clock: ${text(error)}`);
+    }
+    result.exit = exit;
+    try {
+      result.elapsedMs = performance.now() - started;
+    } catch (error) {
+      exit.errors.push(`elapsed time: ${text(error)}`);
+    }
+  }
+  return result;
 }
 
 /**
@@ -390,6 +922,20 @@ export function pageReadRendererStatistics() {
 export const FROZEN_PRIME_FRAMES = 2;
 
 /**
+ * The whole per-frame pass window's bound in the landing performance leg: a
+ * third of the probe's per-page performance budget, so that a window whose
+ * every frame runs into its own bounds still ends inside the page's budget.
+ */
+export const PASS_FRAME_WINDOW_TIMEOUT_MS = 60000;
+
+/**
+ * The most frames a per-frame pass window may ask for (see the module header:
+ * about 450 KB of report per page, and inside the 60 s bound at 143 ms a
+ * frame). The landing probe refuses a larger `--pass-frame-window`.
+ */
+export const PASS_FRAME_WINDOW_MAX_FRAMES = 300;
+
+/**
  * NODE SIDE. One performance window on a staged, settled page: the warm-up
  * frames, a census snapshot, the measured frame-time window, a second census
  * snapshot, then the per-pass window. The warm-up renders BEFORE the first
@@ -402,6 +948,11 @@ export const FROZEN_PRIME_FRAMES = 2;
  * With `frozenPassFrames > 0` a second per-pass window follows the first at
  * the frozen clock (step 0), after `FROZEN_PRIME_FRAMES` unmeasured frozen
  * frames, as `frozenPassCost`.
+ * With `passFrameWindow > 0` a per-frame pass window of that many frames
+ * (`pageSampleGpuPassFrames`, at the window's clock step) follows the other
+ * windows, as `passFrameWindow`; with 0 (the default) no such call is made and
+ * the result has no `passFrameWindow` key, so a record without the opt-in is
+ * the record it was before the window existed. No verdict reads it.
  *
  * @param {object} args
  * @param {{evaluate: Function}} args.page
@@ -417,9 +968,17 @@ export const FROZEN_PRIME_FRAMES = 2;
  *   a window; 0 (default) renders every frame at the frozen clock.
  * @param {number} [args.frozenPassFrames] Frames of the extra frozen per-pass
  *   window; 0 (default) adds none.
+ * @param {number} [args.passFrameWindow] Frames of the per-frame pass window;
+ *   0 (default) adds none.
+ * @param {number} [args.passFrameWindowTimeoutMs] The whole per-frame window's
+ *   bound (default {@link PASS_FRAME_WINDOW_TIMEOUT_MS}).
+ * @param {Array<{pause: Function, resume: Function}>} [args.seriesToPause]
+ *   Machine-CPU series (`lib/cpu-sampler.mjs`) paused for the per-frame window
+ *   and resumed after it, so the window's time is in none of them.
  * @returns {Promise<{warmup: object|null, frameTimes: object,
  *   census: {start: object, end: object}, passCost: object,
- *   frozenPassCost: object, clockStepSeconds: number}>}
+ *   frozenPassCost: object, clockStepSeconds: number,
+ *   passFrameWindow?: object}>}
  */
 export async function measureLandingPerformance({
   page,
@@ -431,6 +990,9 @@ export async function measureLandingPerformance({
   workDoneTimeoutMs = 10000,
   clockStepSeconds = 0,
   frozenPassFrames = 0,
+  passFrameWindow = 0,
+  passFrameWindowTimeoutMs = PASS_FRAME_WINDOW_TIMEOUT_MS,
+  seriesToPause = [],
 }) {
   const step = clockStepSeconds > 0 ? clockStepSeconds : 0;
   const warmup =
@@ -477,7 +1039,7 @@ export async function measureLandingPerformance({
       clockStepSeconds: 0,
     });
   }
-  return {
+  const result = {
     warmup,
     frameTimes,
     census: { start, end },
@@ -485,4 +1047,36 @@ export async function measureLandingPerformance({
     frozenPassCost,
     clockStepSeconds: step,
   };
+  if (passFrameWindow > 0) {
+    // A page call that rejects or throws (a closed or crashed page) is the
+    // window's result, unavailable with the error's text; the other windows
+    // are kept.
+    const windowOf = (fn, arg) =>
+      Promise.resolve()
+        .then(() => page.evaluate(fn, arg))
+        .catch((error) => ({
+          available: false,
+          reason: `the per-frame window failed: ${String(error && error.message ? error.message : error)}`,
+          frames: [],
+          clockStepSeconds: step,
+        }));
+    // The pause sits inside the `try`, so every series is resumed on every way
+    // out, a pause that throws included.
+    try {
+      for (const series of seriesToPause) {
+        series.pause();
+      }
+      result.passFrameWindow = await windowOf(pageSampleGpuPassFrames, {
+        frames: passFrameWindow,
+        workDoneTimeoutMs,
+        windowTimeoutMs: passFrameWindowTimeoutMs,
+        clockStepSeconds: step,
+      });
+    } finally {
+      for (const series of seriesToPause) {
+        series.resume();
+      }
+    }
+  }
+  return result;
 }

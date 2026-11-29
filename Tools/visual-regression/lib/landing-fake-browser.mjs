@@ -287,6 +287,7 @@ export function makeFakeBrowser(
     evolvedDisplacements = null,
     controlRecord = null,
     passCost = null,
+    passFrames = null,
     layoutCensus = null,
     deviceLimits = null,
     // The globals a reader's page sees (an object, or a function returning one
@@ -820,6 +821,22 @@ export function makeFakeBrowser(
           const canned = answerOf(passCost, { pageIndex, arg });
           return {
             ...(canned ?? { available: false, reason: "fake browser" }),
+            clockStepSeconds: arg?.clockStepSeconds ?? 0,
+          };
+        }
+        // The opt-in per-frame pass window: its arguments are logged
+        // (`log.passFrameWindows`) and `passFrames` answers it (a value or a
+        // function of `{pageIndex, arg}`), else the window's own unavailable
+        // shape.
+        if (fn.name === "pageSampleGpuPassFrames") {
+          log.passFrameWindows?.push(arg);
+          const canned = answerOf(passFrames, { pageIndex, arg });
+          return {
+            ...(canned ?? {
+              available: false,
+              reason: "fake browser",
+              frames: [],
+            }),
             clockStepSeconds: arg?.clockStepSeconds ?? 0,
           };
         }

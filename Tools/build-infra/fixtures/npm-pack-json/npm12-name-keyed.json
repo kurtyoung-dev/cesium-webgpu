@@ -1,0 +1,31 @@
+{
+  "x": {
+    "id": "x@1.0.0",
+    "name": "x",
+    "version": "1.0.0",
+    "size": 200,
+    "unpackedSize": 60,
+    "shasum": "7136d6e8dcff3ec826c17caeb8f96196d7fbe706",
+    "integrity": "sha512-5jrKQl4xPX2vvxV7JTXnW/WNjLcbquIvkea23V27R5/iO8RUmgqu4ca3HNtRT50a4WZ1LMbyhC0esFJxR2O0sQ==",
+    "filename": "x-1.0.0.tgz",
+    "files": [
+      {
+        "path": "Source/placeholder.js",
+        "size": 0,
+        "mode": 420
+      },
+      {
+        "path": "index.js",
+        "size": 0,
+        "mode": 420
+      },
+      {
+        "path": "package.json",
+        "size": 60,
+        "mode": 420
+      }
+    ],
+    "entryCount": 3,
+    "bundled": []
+  }
+}
