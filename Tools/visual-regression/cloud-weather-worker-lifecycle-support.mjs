@@ -43,6 +43,8 @@ const imports = {
     "./Event.js",
     "./FeatureDetection.js",
     "./isCrossOriginUrl.js",
+    "./Request.js",
+    "./RequestState.js",
     "./Resource.js",
     "./RuntimeError.js",
   ],

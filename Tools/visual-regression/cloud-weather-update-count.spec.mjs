@@ -108,6 +108,8 @@ const STUBBED = new Map(
       "a bathymetry data map the globe constructs; no weather or cloud tick reads it",
     GlobeSurfaceTileProvider:
       "the terrain tile provider; beginFrame's tile work runs against its stub and the cloud tick does not read it",
+    GlobeSurfaceTileProviderRendering:
+      "the tile provider's draw helpers; Globe reads only its pipeline warm, which Scene's globe setter calls and this spec's scene bag never runs, and the cloud tick does not read it",
     GlobeTranslucency:
       "the globe's translucency state, unrelated to the cloud tick",
     ImageryLayer: "imagery, unrelated to the cloud tick",
@@ -266,6 +268,8 @@ const FRAME_STUB_REASONS = {
     "No bathymetry load or water classification is driven.",
   "Scene/GlobeSurfaceTileProvider.js":
     "Terrain tile work is excluded; managed-cloud beginFrame remains real.",
+  "Scene/GlobeSurfaceTileProviderRendering.js":
+    "No tile draw or pipeline warm runs; only Scene's globe setter, not run here, calls the warm.",
   "Scene/GlobeTranslucency.js": "No globe draw or translucency is executed.",
   "Scene/ImageryLayer.js": "No imagery rendering is executed.",
   "Scene/ImageryLayerCollection.js":
