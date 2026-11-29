@@ -152,6 +152,40 @@ function createWorker(url) {
   return new Worker(workerPath, options);
 }
 
+function hasWasmMagic(arrayBuffer) {
+  if (!(arrayBuffer instanceof ArrayBuffer) || arrayBuffer.byteLength < 8) {
+    return false;
+  }
+  const header = new Uint8Array(arrayBuffer, 0, 4);
+  return (
+    header[0] === 0x00 &&
+    header[1] === 0x61 &&
+    header[2] === 0x73 &&
+    header[3] === 0x6d
+  );
+}
+
+async function compileWasmModuleCached(binaryUrl, arrayBuffer) {
+  const cached = TaskProcessor._wasmModuleCache.get(binaryUrl);
+  if (defined(cached)) {
+    return cached;
+  }
+  if (
+    typeof WebAssembly !== "object" ||
+    typeof WebAssembly.compile !== "function" ||
+    !hasWasmMagic(arrayBuffer)
+  ) {
+    return undefined;
+  }
+  try {
+    const compiled = await WebAssembly.compile(arrayBuffer);
+    TaskProcessor._wasmModuleCache.set(binaryUrl, compiled);
+    return compiled;
+  } catch {
+    return undefined;
+  }
+}
+
 async function getWebAssemblyLoaderConfig(processor, wasmOptions) {
   const config = {
     modulePath: undefined,
@@ -172,7 +206,40 @@ async function getWebAssemblyLoaderConfig(processor, wasmOptions) {
   }
 
   config.wasmBinaryFile = buildModuleUrl(wasmOptions.wasmBinaryFile);
+
+  if (
+    wasmOptions.compileStreaming === true &&
+    typeof WebAssembly === "object" &&
+    typeof WebAssembly.compileStreaming === "function" &&
+    typeof fetch === "function"
+  ) {
+    const cached = TaskProcessor._wasmModuleCache.get(config.wasmBinaryFile);
+    if (defined(cached)) {
+      config.wasmModule = cached;
+      return config;
+    }
+    try {
+      const compiled = await WebAssembly.compileStreaming(
+        fetch(config.wasmBinaryFile),
+      );
+      TaskProcessor._wasmModuleCache.set(config.wasmBinaryFile, compiled);
+      config.wasmModule = compiled;
+      return config;
+    } catch {
+      // Fall back to ArrayBuffer fetch + compile when streaming MIME or scheme is unsupported.
+    }
+  }
+
   config.wasmBinary = await fetchWebAssemblyBinary(config.wasmBinaryFile);
+  if (processor._compileOnMainThread) {
+    const compiledModule = await compileWasmModuleCached(
+      config.wasmBinaryFile,
+      config.wasmBinary,
+    );
+    if (defined(compiledModule)) {
+      config.wasmModule = compiledModule;
+    }
+  }
   return config;
 }
 
@@ -223,14 +290,33 @@ function workerMessageErrorMessage(workerPath) {
  * @param {number} [maximumActiveTasks=Number.POSITIVE_INFINITY] The maximum number of active tasks.  Once exceeded,
  *                                        scheduleTask will not queue any more tasks, allowing
  *                                        work to be rescheduled in future frames.
+ * @param {number} [maximumWorkers=1] The maximum number of workers. A task is given to an idle worker, and a
+ *                                        new worker is started while every worker is busy and fewer than this
+ *                                        many exist. A processor with more than one worker rejects the tasks in
+ *                                        flight when it is destroyed.
  */
 class TaskProcessor {
-  constructor(workerPath, maximumActiveTasks) {
+  constructor(workerPath, maximumActiveTasks, maximumWorkers) {
     this._workerPath = workerPath;
     this._maximumActiveTasks = maximumActiveTasks ?? Number.POSITIVE_INFINITY;
+    this._maximumWorkers = Math.max(1, Math.floor(maximumWorkers ?? 1));
+    this._workers = [];
+    this._workerActiveCounts = new WeakMap();
+    this._workerInitPromises = new WeakMap();
+    this._secondaryWasmConfig = undefined;
+    this._inFlightRejectors = new Set();
+    this._compileOnMainThread = false;
     this._activeTasks = 0;
     this._nextID = 0;
     this._webAssemblyPromise = undefined;
+  }
+
+  get _worker() {
+    return this._workers[0];
+  }
+
+  set _worker(worker) {
+    this._workers = defined(worker) ? [worker] : [];
   }
 
   /**
@@ -268,7 +354,16 @@ class TaskProcessor {
       return undefined;
     }
 
-    return scheduleTask(this, parameters, transferableObjects);
+    const worker = selectWorkerForTask(this);
+    const state = { outerPromise: undefined };
+    state.outerPromise = scheduleTask(
+      this,
+      worker,
+      parameters,
+      transferableObjects,
+      state,
+    );
+    return state.outerPromise;
   }
 
   /**
@@ -280,6 +375,7 @@ class TaskProcessor {
    * @param {string} [webAssemblyOptions.modulePath] The path of the web assembly JavaScript wrapper module.
    * @param {string} [webAssemblyOptions.wasmBinaryFile] The path of the web assembly binary file.
    * @param {string} [webAssemblyOptions.fallbackModulePath] The path of the fallback JavaScript module to use if web assembly is not supported.
+   * @param {boolean} [webAssemblyOptions.compileOnMainThread=false] If true, the binary is also compiled on the main thread, once per binary file, and the compiled module is posted to the worker with the binary.
    * @returns {Promise<*>} A promise that resolves to the result when the web worker has loaded and compiled the web assembly module and is ready to process tasks.
    *
    * @exception {RuntimeError} This browser does not support Web Assembly, and no backup module was provided
@@ -288,6 +384,8 @@ class TaskProcessor {
     if (defined(this._webAssemblyPromise)) {
       return this._webAssemblyPromise;
     }
+    this._compileOnMainThread =
+      webAssemblyOptions?.compileOnMainThread === true;
 
     const init = async () => {
       const worker = (this._worker = createWorker(this._workerPath));
@@ -338,6 +436,12 @@ class TaskProcessor {
       if (settledAs === "rejected") {
         return promise;
       }
+      this._secondaryWasmConfig = {
+        modulePath: wasmConfig.modulePath,
+        wasmBinaryFile: wasmConfig.wasmBinaryFile,
+        wasmBinary: undefined,
+        wasmModule: wasmConfig.wasmModule,
+      };
       let transferableObjects;
       const binary = wasmConfig.wasmBinary;
       if (defined(binary) && canTransfer) {
@@ -380,8 +484,17 @@ class TaskProcessor {
    * <code>isDestroyed</code> will result in a {@link DeveloperError} exception.
    */
   destroy() {
-    if (defined(this._worker)) {
-      this._worker.terminate();
+    for (let i = 0; i < this._workers.length; ++i) {
+      this._workers[i].terminate();
+    }
+    if (this._maximumWorkers > 1 && this._inFlightRejectors.size > 0) {
+      const destroyError = new RuntimeError(
+        `TaskProcessor for ${this._workerPath} was destroyed while a task was in flight.`,
+      );
+      for (const rejectInFlight of [...this._inFlightRejectors]) {
+        rejectInFlight(destroyError);
+      }
+      this._inFlightRejectors.clear();
     }
     return destroyObject(this);
   }
@@ -457,34 +570,157 @@ const createTaskListeners = (worker, workerPath, id, resolve, reject) => {
 };
 
 const emptyTransferableObjectArray = [];
-function runTask(processor, parameters, transferableObjects) {
+
+function initializeSecondaryWorker(processor, worker) {
+  const secondaryConfig = processor._secondaryWasmConfig;
+  if (!defined(secondaryConfig)) {
+    return undefined;
+  }
+  const initPromise = (async () => {
+    if (defined(processor._webAssemblyPromise)) {
+      await processor._webAssemblyPromise;
+    }
+    let wasmConfigToSend = secondaryConfig;
+    if (
+      !defined(secondaryConfig.wasmModule) &&
+      defined(secondaryConfig.wasmBinaryFile)
+    ) {
+      const arrayBuffer = await Resource.fetchArrayBuffer({
+        url: secondaryConfig.wasmBinaryFile,
+      });
+      const compiledModule = processor._compileOnMainThread
+        ? await compileWasmModuleCached(
+            secondaryConfig.wasmBinaryFile,
+            arrayBuffer,
+          )
+        : undefined;
+      if (defined(compiledModule)) {
+        secondaryConfig.wasmModule = compiledModule;
+        wasmConfigToSend = secondaryConfig;
+      } else {
+        wasmConfigToSend = {
+          ...secondaryConfig,
+          wasmBinary: arrayBuffer,
+        };
+      }
+    }
+    const initTransfers = defined(wasmConfigToSend.wasmBinary)
+      ? [wasmConfigToSend.wasmBinary]
+      : undefined;
+    await runTaskOnWorker(
+      processor,
+      worker,
+      { webAssemblyConfig: wasmConfigToSend },
+      initTransfers,
+      true,
+    );
+  })().catch((err) => {
+    const idx = processor._workers?.indexOf(worker) ?? -1;
+    if (idx > 0) {
+      processor._workers.splice(idx, 1);
+    }
+    processor._workerActiveCounts?.delete(worker);
+    processor._workerInitPromises?.delete(worker);
+    if (typeof worker?.terminate === "function") {
+      worker.terminate();
+    }
+    throw err;
+  });
+  processor._workerInitPromises.set(worker, initPromise);
+  return initPromise;
+}
+
+function selectWorkerForTask(processor) {
+  const workers = processor._workers;
+  let leastLoaded = workers[0];
+  let minLoad = processor._workerActiveCounts.get(leastLoaded) ?? 0;
+  if (minLoad === 0) {
+    return leastLoaded;
+  }
+  for (let i = 1; i < workers.length; ++i) {
+    const candidate = workers[i];
+    const load = processor._workerActiveCounts.get(candidate) ?? 0;
+    if (load === 0) {
+      return candidate;
+    }
+    if (load < minLoad) {
+      leastLoaded = candidate;
+      minLoad = load;
+    }
+  }
+  if (workers.length < processor._maximumWorkers) {
+    const extraWorker = createWorker(processor._workerPath);
+    workers.push(extraWorker);
+    initializeSecondaryWorker(processor, extraWorker);
+    return extraWorker;
+  }
+  return leastLoaded;
+}
+
+function runTaskOnWorker(
+  processor,
+  worker,
+  parameters,
+  transferableObjects,
+  isInternalInit = false,
+  outerState = undefined,
+) {
   // The worker was built synchronously by the caller and its `error` event is
   // one-shot, so the task subscribes before anything asynchronous happens.
   const id = processor._nextID++;
   let rejectTask;
   let taskListeners;
+  let onDestroyed;
   const promise = new Promise((resolve, reject) => {
-    rejectTask = reject;
+    const cleanupDestroyHook = () => {
+      if (defined(onDestroyed)) {
+        processor._inFlightRejectors.delete(onDestroyed);
+      }
+    };
+    const wrappedResolve = (value) => {
+      cleanupDestroyHook();
+      resolve(value);
+    };
+    const wrappedReject = (error) => {
+      cleanupDestroyHook();
+      reject(error);
+    };
+    rejectTask = wrappedReject;
     taskListeners = createTaskListeners(
-      processor._worker,
+      worker,
       processor._workerPath,
       id,
-      resolve,
-      reject,
+      wrappedResolve,
+      wrappedReject,
     );
-    processor._worker.addEventListener("message", taskListeners.message);
-    processor._worker.addEventListener("error", taskListeners.error);
-    processor._worker.addEventListener(
-      "messageerror",
-      taskListeners.messageerror,
-    );
+    onDestroyed = (destroyError) => {
+      if (!taskListeners.isSettled()) {
+        outerState?.outerPromise?.catch(() => {});
+        taskListeners.remove();
+        wrappedReject(destroyError);
+      }
+    };
+    processor._inFlightRejectors.add(onDestroyed);
+    worker.addEventListener("message", taskListeners.message);
+    worker.addEventListener("error", taskListeners.error);
+    worker.addEventListener("messageerror", taskListeners.messageerror);
   });
+
+  const secondaryInit = isInternalInit
+    ? undefined
+    : processor._workerInitPromises.get(worker);
+  const readyPromise = defined(secondaryInit)
+    ? Promise.all([
+        Promise.resolve(canTransferArrayBuffer()),
+        secondaryInit,
+      ]).then(([canTransfer]) => canTransfer)
+    : Promise.resolve(canTransferArrayBuffer());
 
   // The message is posted once the transferable-array capability is known, but
   // the promise is returned without waiting for it: that probe is a worker
   // round trip of its own, and a task whose worker is already failing must be
   // able to reject whatever the probe does.
-  Promise.resolve(canTransferArrayBuffer())
+  readyPromise
     .then((canTransfer) => {
       // A worker failure can settle the task while capability detection waits.
       // Posting afterward would execute rejected work and detach its input.
@@ -497,7 +733,12 @@ function runTask(processor, parameters, transferableObjects) {
         transferableObjects.length = 0;
       }
 
-      processor._worker.postMessage(
+      // A one-worker processor posts to its worker as it is now, which
+      // initWebAssemblyModule may have replaced since the task was scheduled;
+      // a pool posts to the worker it chose.
+      const target =
+        processor._maximumWorkers === 1 ? processor._worker : worker;
+      target.postMessage(
         {
           id: id,
           baseUrl: buildModuleUrl.getCesiumBaseUrl().url,
@@ -518,16 +759,32 @@ function runTask(processor, parameters, transferableObjects) {
   return promise;
 }
 
-async function scheduleTask(processor, parameters, transferableObjects) {
+async function scheduleTask(
+  processor,
+  worker,
+  parameters,
+  transferableObjects,
+  outerState,
+) {
   ++processor._activeTasks;
+  processor._workerActiveCounts.set(
+    worker,
+    (processor._workerActiveCounts.get(worker) ?? 0) + 1,
+  );
 
   try {
-    const result = await runTask(processor, parameters, transferableObjects);
+    return await runTaskOnWorker(
+      processor,
+      worker,
+      parameters,
+      transferableObjects,
+      false,
+      outerState,
+    );
+  } finally {
     --processor._activeTasks;
-    return result;
-  } catch (error) {
-    --processor._activeTasks;
-    throw error;
+    const remaining = (processor._workerActiveCounts.get(worker) ?? 1) - 1;
+    processor._workerActiveCounts.set(worker, Math.max(0, remaining));
   }
 }
 
@@ -545,4 +802,5 @@ TaskProcessor.taskCompletedEvent = taskCompletedEvent;
 TaskProcessor._defaultWorkerModulePrefix = "Workers/";
 TaskProcessor._workerModulePrefix = TaskProcessor._defaultWorkerModulePrefix;
 TaskProcessor._canTransferArrayBuffer = undefined;
+TaskProcessor._wasmModuleCache = new Map();
 export default TaskProcessor;

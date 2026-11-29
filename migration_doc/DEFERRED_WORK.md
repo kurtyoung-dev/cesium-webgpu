@@ -38715,3 +38715,73 @@ proof bar is owed where a default changes.
 - **Closes when:** the batch that switches one of these options on, or gives one of these branches a consumer,
   brings rows that reach each branch the option adds (the runner's branch coverage of the lines this batch added at
   100 %), the five mutants die, and the option has been reviewed in the browser.
+
+## 2026-11-29 — rows filed with the second batch of another assistant's handed-over work (the `Resource` split, the fetch transport and the task processor's options, each off by default)
+
+The second batch of the handed-over body (see the section above this one for what the body is and how it lands).
+`Core/Resource.js` is split, a fetch transport and three task-processor options arrive switched off, and a page that
+sets nothing loads its assets and starts its workers as before. Reading every hunk against main found eleven
+differences for such a page beyond the four the audit listed, and the batch's one review pass found a twelfth
+(which worker a task is posted to when a page schedules it and then sets up WebAssembly); each is main's again.
+The rows below are what the batch leaves open.
+
+### NEW-RESOURCE-FETCH-TRANSPORT-OFF-AND-UNREVIEWED — `Resource.useFetchTransport` sends requests through `fetch`; it is off, experimental, and has not been reviewed in a browser — **OPEN** (engine, Core; asset loading)
+
+`Resource.useFetchTransport` (a static property, default false, turned on only by `true`, documented as
+experimental). With it on, a request that `Resource` would send with XMLHttpRequest is sent with `fetch`, with an
+`AbortController` for cancellation, credentials decided by `TrustedServers`, and the priority hint `"low"` for a
+throttled request whose priority is 25,000 or more (`Core/ResourceFetchTransport.js`; `resource.fetch()` also takes
+an explicit `fetchPriority`). A request for an XML document, with an overridden MIME type or for a `file:` url stays
+on XMLHttpRequest. With it off, the only code of that file a load runs is the read of the switch and the wrapper
+that records which request is being loaded, and every counter of `Resource.getTransportTelemetry` stays 0. What is
+open:
+
+- No landing cell sets the option, and the Karma suite `Core/Resource` has not been run with it on. How each
+  response type, status and failure of the fetch path maps onto what the XMLHttpRequest loader resolves or rejects
+  has not been compared case by case.
+- The engine file knows about specs: `isXhrOverriddenByTest` leaves a request to XMLHttpRequest when
+  `window.XMLHttpRequest` is not the constructor the module saw at load, or carries a Jasmine spy's `and`. A page
+  whose XMLHttpRequest is wrapped for its own reasons (a zone library, a monitoring agent) silently loses the
+  transport by the same test. It may land while the option is off, since nothing reaches it; it goes before the
+  option goes on.
+- In a context without XMLHttpRequest (Node, some workers) the option sends every request through `fetch`, an XML
+  document, an overridden MIME type and a `file:` url included. A `file:` page is recognised by
+  `location.origin === "file://"`; the review's reading is that Firefox reports `"null"` there (not checked in a
+  browser).
+- The threshold of the low hint is a constant that nothing measured; the static `Resource.fetch` cannot pass
+  `fetchPriority` (the instance method can); the counters have no consumer.
+- The branches only the option reaches are not pinned one by one. With the batch's spec run alone
+  (`Tools/visual-regression/core-resource-default-config.spec.mjs`, which switches the option on in some rows to
+  compare the two paths) the runner's branch coverage reads 80.00 % for `ResourceFetchTransport.js` and 70.90 % for
+  `Resource.js`. One mutant in the transport survives by the seat's ruling (the context is not restored after a
+  load: read only with the option on).
+
+- **Closes when:** specs stand in for `fetch` and the engine no longer looks for a stand-in; the Karma suite passes
+  with the option on; the landing cells are captured with it on against the cells with it off, to a registered
+  band, with requests cancelled under camera motion; the hint's threshold is measured or removed; and the option
+  has been reviewed in the browser.
+
+### NEW-TASK-PROCESSOR-POOL-AND-COMPILE-OPTIONS-HAVE-NO-CONSUMER — the task processor takes a worker pool and two ways to compile WebAssembly ahead of the worker, and nothing in the engine asks for them — **OPEN** (engine, Core; workers)
+
+`new TaskProcessor(workerPath, maximumActiveTasks, maximumWorkers)` (default 1) starts a further worker while every
+worker is busy, up to that many; `initWebAssemblyModule({ compileOnMainThread: true })` (default false) also
+compiles the binary on the main thread, once per binary file (`TaskProcessor._wasmModuleCache`), and posts the
+compiled module with the binary; `compileStreaming: true` compiles from the response stream and posts no binary.
+No caller in the engine passes any of them. What is open:
+
+- No worker in this tree reads a posted module (`wasmModule` does not occur under `Source/Workers`: the Draco and
+  KTX2 workers hand the configuration to their module factories as before), so the two compile options buy nothing
+  yet. `compileStreaming` is left undocumented because it posts no binary: a worker that is set up from the bytes
+  (`Workers/gaussianSplatSorter.js` calls `initSync` only when `wasmBinary` is there) would never be set up.
+- A pool's further worker fetches the binary again for its own set-up. A pool whose tasks are scheduled before the
+  WebAssembly set-up has posted starts further workers with no set-up, and a later `initWebAssemblyModule` drops
+  the pool's workers without terminating them. A processor with more than one worker rejects its tasks in flight
+  when it is destroyed; a processor with one leaves them pending, as before the batch: the two behaviours differ on
+  purpose, to keep the default, and nobody has ruled which one a pool should have.
+- One mutant survives by the seat's ruling (the per-worker count is not counted down): the count is read only to
+  choose among several workers. With the batch's spec run alone the runner's branch coverage of `TaskProcessor.js`
+  read 70.10 % at the first cut.
+
+- **Closes when:** a consumer lands for each option with what it saves measured (worker start-up, memory, the
+  main thread's time); the workers start from a posted module; the pool's destroy behaviour is ruled and pinned in
+  the Karma suite; and each surviving mutant has its row.
