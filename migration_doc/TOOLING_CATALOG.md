@@ -222,13 +222,13 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 
 | Metric | Value |
 |---|---|
-| Files in census | 2315 |
-| ACTIVE | 2014 |
+| Files in census | 2317 |
+| ACTIVE | 2016 |
 | ARCHIVED-CANDIDATE | 39 |
 | INVESTIGATION | 162 |
 | NO @purpose HEADER | 93 |
 | NO @status HEADER | 7 |
-| Classes | spec 745, probe 684, other 491, lib 327, fixture 27, gate-lib 21, bake-tool 13, runner 7 |
+| Classes | spec 746, probe 684, other 491, lib 328, fixture 27, gate-lib 21, bake-tool 13, runner 7 |
 
 ### Tools/ (74)
 
@@ -402,7 +402,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | rebase-shared.mjs | other | ACTIVE | 2026-10-09 | 5 | Rebase a frozen probe-family lane patch's hunks on the shared rig census, RIG_TAGS and shrink-only allowlists onto the current tip as their semantic union, refusing by name anything it cannot reproduce as row operations, so two families landing in sequence stop conflicting textually. |
 | rebase-shared.spec.mjs | spec | ACTIVE | 2026-10-09 | 4 | Behaviour spec for the landing-time shared-hunk rebaser: semantic union, kept-as-is pass-through and every refusal, over synthetic git repos under os.tmpdir(). |
 
-### Tools/lib/ (26)
+### Tools/lib/ (27)
 
 | File | Class | Status | Touched | Refs | Purpose |
 |---|---|---|---|---|---|
@@ -412,13 +412,14 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | bounded-command.spec.mjs | spec | NO @purpose HEADER | 2026-09-06 | 2 | — |
 | browser-orphan-preflight.mjs | lib | ACTIVE | 2026-09-16 | 4 | Lists parent-dead msedge/chrome/chromium/firefox/webkit/playwright roots, their descendant trees, each tree's memory and the machine's free memory. Reports only; it never kills a process. |
 | browser-orphan-preflight.spec.mjs | spec | ACTIVE | 2026-09-16 | 2 | Verifies parent-dead browser classification and memory totals without reading live processes. |
+| build-write-tripwire.mjs | lib | ACTIVE | — | 2 | A preload module (`node --import`) that refuses, and records, every `node:fs` call that would write, create, rename, remove or re-time anything under one guarded directory; the guard spec of `test-s5` loads it into the key's spec processes through NODE_OPTIONS so that a spec writing under the tree's `Build/` is caught before the write lands. |
 | compare-declarations.mjs | lib | NO @purpose HEADER | 2026-09-11 | 2 | — |
 | compare-declarations.spec.mjs | spec | NO @purpose HEADER | 2026-09-11 | 1 | — |
 | compare-doc-anchors.mjs | lib | NO @purpose HEADER | 2026-09-11 | 3 | — |
 | compare-doc-anchors.spec.mjs | spec | NO @purpose HEADER | 2026-09-11 | 1 | — |
 | eot20-netcdf3-reader.mjs | lib | ACTIVE | 2026-11-16 | 1 | Minimal dependency-free NetCDF-3 (classic / 64-bit offset) variable reader, CF _FillValue / scale_factor / add_offset unpacker, and (lat, lon) vs (lon, lat) axis-order resolver used by Tools/build-eot20-constituent-grid.mjs. |
 | json-duplicate-keys.mjs | lib | ACTIVE | 2026-09-19 | 3 | Reports every key a JSON document repeats within the same object, per object and string-aware, so a manifest whose duplicate `JSON.parse` silently resolves last-key-wins can be refused with the first and the repeating line. |
-| lane-tmp.mjs | lib | ACTIVE | 2026-09-11 | 127 | The one way a spec, probe or tool takes scratch space: a single per-lane root under os.tmpdir() with removal in `finally`, so a throwing or killed run leaves one sweepable root instead of loose mkdtemp sandboxes at the Temp root. |
+| lane-tmp.mjs | lib | ACTIVE | 2026-09-11 | 129 | The one way a spec, probe or tool takes scratch space: a single per-lane root under os.tmpdir() with removal in `finally`, so a throwing or killed run leaves one sweepable root instead of loose mkdtemp sandboxes at the Temp root. |
 | lane-tmp.spec.mjs | spec | ACTIVE | 2026-09-11 | 6 | Behaviour coverage for Tools/lib/lane-tmp.mjs — the directory is created under the lane root, removed on success AND on throw AND on rejection, refused outside tmpdir, and an inert `finally` is caught by the mutant. |
 | natural-earth-pinned.mjs | lib | ACTIVE | 2026-10-23 | 6 | One table of the natural-earth-vector commit and the SHA-256 of every GeoJSON source the water-mask builders read, so a network rebuild is reproducible and a changed source fails loudly. |
 | npm-override-rules.mjs | lib | ACTIVE | 2026-09-18 | 3 | Decides, from manifest objects alone, which root `overrides` entries npm rejects as conflicting with a direct dependency or as an unresolvable `$` reference. |
@@ -497,7 +498,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 |---|---|---|---|---|---|
 | pack-compat.mjs | other | NO @purpose HEADER | 2026-09-11 | 4 | — |
 
-### Tools/visual-regression/ (1377)
+### Tools/visual-regression/ (1378)
 
 | File | Class | Status | Touched | Refs | Purpose |
 |---|---|---|---|---|---|
@@ -545,7 +546,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | c12-29-s5-dense-cost-gate.spec.mjs | spec | ACTIVE | 2026-08-16 | 6 | Gate spec for the C12-29 S5 dense-cost certification: schedule/workload validation, long-task selection, legacy + superseded schema folds, sentinels. |
 | c12-29-s5-dense-cost-structural-refusal.spec.mjs | spec | ACTIVE | 2026-09-02 | 3 | Q-96 — regression coverage for the dense-cost probe's structural |
 | c12-29-s5-multiview-gate.spec.mjs | spec | ACTIVE | 2026-09-19 | 6 | Gate spec for the C12-29 S5 multiview certification: phases, renderer set, WebGPU VR error contract, evidence lifecycle and lock/watchdog wiring. |
-| c12-29-s5-multiview-source-preflight.spec.mjs | spec | ACTIVE | 2026-08-29 | 2 | Q-99 — regression coverage for the multiview probe's new |
+| c12-29-s5-multiview-source-preflight.spec.mjs | spec | ACTIVE | 2026-08-29 | 3 | Q-99 — regression coverage for the multiview probe's new |
 | c12-29-s5-replacement-device-gate.spec.mjs | spec | ACTIVE | 2026-09-19 | 7 | Certifies the S5 eclipse-shadow replacement-device evidence pipeline: schemas, phases, ledger/provenance validators, gate fold of its probe+lib pair. |
 | c12-29-s5-replacement-device-preflight-refusal.spec.mjs | spec | ACTIVE | 2026-08-29 | 2 | Q-116 — regression coverage for the replacement-device S5 probe's |
 | c12-29-s5-svs-footprint-gate.spec.mjs | spec | ACTIVE | 2026-11-15 | 9 | node:test half of the NASA/SVS umbra-footprint certification triple (probe + gate-lib + spec) for the S5 eclipse globe shadow. |
@@ -692,13 +693,13 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | cloud-weather-material-publication-support.mjs | other | NO @purpose HEADER | 2026-11-16 | 2 | — |
 | cloud-weather-material-publication.spec.mjs | spec | ACTIVE | 2026-11-16 | 2 | Actual cooperative/worker typed cloud material and atomic publication contracts. |
 | cloud-weather-pack-typed-gate.spec.mjs | spec | ACTIVE | 2026-11-16 | 3 | With typed materials not requested, the weather pack and the provider's slice publication do the base's work and no more. |
-| cloud-weather-update-count.spec.mjs | spec | ACTIVE | 2026-11-16 | 2 | Pins that each cloud collection's scene-clock weather is ticked exactly once per frame on the real per-frame update order, on a context with a cloud feature renderer (WebGPU) and on one without (WebGL), with a census that fails closed when the frame path gains an import this spec does not account for. |
+| cloud-weather-update-count.spec.mjs | spec | ACTIVE | 2026-11-28 | 2 | Pins that each cloud collection's scene-clock weather is ticked exactly once per frame on the real per-frame update order, on a context with a cloud feature renderer (WebGPU) and on one without (WebGL), with a census that fails closed when the frame path gains an import this spec does not account for. |
 | cloud-weather-vertical-cache.spec.mjs | spec | NO @purpose HEADER | 2026-11-06 | 1 | — |
 | cloud-weather-vertical-focus.spec.mjs | spec | NO @purpose HEADER | 2026-11-16 | 2 | — |
 | cloud-weather-vertical-rendering.spec.mjs | spec | NO @purpose HEADER | 2026-11-16 | 1 | — |
 | cloud-weather-vertical.spec.mjs | spec | NO @purpose HEADER | 2026-11-06 | 2 | — |
 | cloud-weather-volume-bounds.spec.mjs | spec | NO @purpose HEADER | 2026-11-16 | 1 | — |
-| cloud-weather-worker-lifecycle-support.mjs | other | NO @purpose HEADER | 2026-11-16 | 1 | — |
+| cloud-weather-worker-lifecycle-support.mjs | other | NO @purpose HEADER | 2026-11-28 | 1 | — |
 | cloud-weather-worker-lifecycle.spec.mjs | spec | ACTIVE | 2026-11-27 | 1 | Actual provider leases and Core TaskProcessor/worker-envelope drain behavior. |
 | cloud-weather-worker.spec.mjs | spec | NO @purpose HEADER | 2026-11-27 | 4 | — |
 | cloud-work-budget-integration-support.mjs | other | NO @purpose HEADER | 2026-11-16 | 6 | — |
@@ -1688,6 +1689,7 @@ Columns: file (basename), class, status, last git touch, inbound refs, purpose. 
 | run-source-check.spec.mjs | spec | ACTIVE | 2026-09-06 | 2 | Verifies source-check identity and result folding with fake commands and storage. |
 | runner-homes-new-key.spec.mjs | spec | ACTIVE | 2026-11-01 | 2 | Pins lib/runner-homes.mjs's `SCRIPT NEW: <key>=<value>` line kind over a synthetic package.json: the new key is added, a `SCRIPT:` replacement can shorten the old key it takes specs from, a home line can target the new key, and the census then reads every spec homed exactly once; a NEW line on an existing key, a SCRIPT line on an unknown key, parentheses, an empty value and a malformed line are refused; mutants make the NEW application, the existing-key refusal, the application order and the parser inert and each must turn its case red. |
 | runtime-residency-contract.spec.mjs | spec | ACTIVE | 2026-09-03 | 11 | Contract spec for DX-02: a probe that declares @runtime residency on lib/probe-runtime.mjs must not re-implement the four concerns that module already owns. |
+| s5-build-untouched.spec.mjs | spec | ACTIVE | — | 2 | Pins that no spec of `test-s5` writes, creates, renames, removes or re-times anything under the tree's `Build/`: the key's other spec files run in one child `node --test` with the build-write tripwire preloaded (NODE_OPTIONS), every refused write is recorded, and `Build/` must read the same before and after (absent stays absent); a control table shows the tripwire refuses each write spelling it claims to, and that each spelling really writes without it. |
 | s5-runner-home.spec.mjs | spec | ACTIVE | 2026-09-19 | 4 | Pins the C12-29 S5 gate specs to their ratified runner home: every s5 spec is reachable from `test-s5`, only the two slow ones shelter in `test-s5-quarantine`, and no runner names a file that is not there. |
 | sandcastle-batch-66-end-of-session-runner.mjs | other | INVESTIGATION | 2026-08-16 | 3 | End-of-session rerun of the Batch-66 Sandcastle sweep (direct scene.pick, pointer-error filtering) writing per-demo screenshots + report. |
 | sandcastle-batch-66-final-runner.mjs | other | INVESTIGATION | 2026-08-16 | 11 | Post-F1/F2/F3 rerun of the Batch-66 WebGPU Sandcastle sweep: every 'WebGPU *.html' demo headless, known artifacts filtered, JSON report. |

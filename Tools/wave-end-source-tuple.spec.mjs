@@ -30,6 +30,27 @@ import { decideArgumentRefusal, parseArgs } from "./wave-end-gate-binding.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TOOL_PATH = path.join(HERE, "wave-end-source-tuple.mjs");
+const SPEC_PATH = fileURLToPath(import.meta.url);
+
+/**
+ * Removes every `GIT_*` variable from `env`. The caller's git environment
+ * changes what git does in the throwaway repositories: `GIT_OPTIONAL_LOCKS=0`
+ * stops git refreshing the index whatever the tool passes, which hides the
+ * read-only mutant, and `GIT_DIR`, `GIT_WORK_TREE` or `GIT_INDEX_FILE` point
+ * git at another repository altogether. Every git child of this spec and of
+ * the tool under test inherits `process.env`, so this runs on it before any
+ * test does.
+ *
+ * @param {NodeJS.ProcessEnv} env
+ */
+function scrubCallerGitEnvironment(env) {
+  for (const name of Object.keys(env)) {
+    if (/^GIT_/iu.test(name)) {
+      delete env[name];
+    }
+  }
+}
+scrubCallerGitEnvironment(process.env);
 
 // ---------------------------------------------------------------------------
 // Throwaway repository helpers
@@ -514,3 +535,82 @@ mutant(
   [['["--no-optional-locks", "-C", cwd, ...args]', '["-C", cwd, ...args]']],
   readOnlyGroup,
 );
+
+// ---------------------------------------------------------------------------
+// The caller's git environment
+// ---------------------------------------------------------------------------
+
+// Each row is an environment the PARENT of this spec may have. In every one,
+// the read-only live test must pass and its mutant must still be killed. Run
+// in a child `node --test` of this same file, selecting those two tests only.
+const READ_ONLY_TESTS = Object.freeze([
+  "d. a call is read-only",
+  "mutant: git run without --no-optional-locks turns the group RED",
+]);
+const CALLER_GIT_ENVIRONMENTS = Object.freeze([
+  ["GIT_OPTIONAL_LOCKS unset", () => ({})],
+  ["GIT_OPTIONAL_LOCKS=0", () => ({ GIT_OPTIONAL_LOCKS: "0" })],
+  ["GIT_OPTIONAL_LOCKS=1", () => ({ GIT_OPTIONAL_LOCKS: "1" })],
+  [
+    "GIT_DIR elsewhere",
+    (root) => ({ GIT_DIR: path.join(root, "elsewhere.git") }),
+  ],
+  [
+    "GIT_WORK_TREE elsewhere",
+    (root) => ({ GIT_WORK_TREE: path.join(root, "elsewhere") }),
+  ],
+  [
+    "GIT_INDEX_FILE elsewhere",
+    (root) => ({ GIT_INDEX_FILE: path.join(root, "elsewhere.index") }),
+  ],
+]);
+
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+test("the read-only test and its mutant read the same whatever git environment the caller exports", () =>
+  withLaneTmp("source-tuple-caller-env-", (root) => {
+    const pattern = `^(${READ_ONLY_TESTS.map(escapeRegExp).join("|")})$`;
+    const outcomes = [];
+    for (const [label, variables] of CALLER_GIT_ENVIRONMENTS) {
+      const env = { ...process.env, ...variables(root) };
+      delete env.NODE_TEST_CONTEXT;
+      let code = 0;
+      let output;
+      try {
+        output = execFileSync(
+          process.execPath,
+          [
+            "--test",
+            "--test-reporter=tap",
+            `--test-name-pattern=${pattern}`,
+            SPEC_PATH,
+          ],
+          { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+        );
+      } catch (error) {
+        code = error.status;
+        output = `${error.stdout ?? ""}${error.stderr ?? ""}`;
+      }
+      const count = (name) =>
+        Number(new RegExp(`^# ${name} (\\d+)$`, "mu").exec(output)?.[1]);
+      outcomes.push({
+        label,
+        code,
+        pass: count("pass"),
+        fail: count("fail"),
+        failing: output
+          .split(/\r?\n/u)
+          .filter((line) => line.startsWith("not ok")),
+      });
+    }
+    assert.deepEqual(
+      outcomes.filter(
+        (outcome) =>
+          outcome.code !== 0 ||
+          outcome.pass !== READ_ONLY_TESTS.length ||
+          outcome.fail !== 0,
+      ),
+      [],
+      "a caller's git environment changed the read-only test or its mutant",
+    );
+  }));

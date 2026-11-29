@@ -38395,3 +38395,96 @@ list, it fails with `Could not resolve "./X.js"`. Met on 2026-11-17: `globe-dema
 stub source, and a first form of the attach-time warm imported two functions there (13 of 13 red; the landed form keeps that module free of value
 imports). **Closes when:** the bundler scans named stub sources and resolves their imports from their importer's directory, or refuses a stub source
 that has a value import with a message that says so; with a spec.
+
+## 2026-11-29 — rows filed by the seat from a run of every Node test key on main
+
+The seat ran 40 Node test keys and verifiers of `package.json` on main's built tree (2026-11-28). The two import
+censuses it found red were repaired in Batch 1702. The rows below are what else it read; each was re-run alone to
+find its cause. None is a defect of the engine. Two were closed by the batch that files them. Paths are under
+`Tools/visual-regression/` unless they say otherwise.
+
+### NEW-S5-KEY-RED-ON-A-BUILT-TREE — `npm run test-s5` was red on a built tree: one of its specs wrote a fixture over the real build source map while others read it — CLOSED (Batch 1703)
+
+`c12-29-s5-multiview-source-preflight.spec.mjs` staged a fixture at the real `Build/CesiumUnminified/index.js.map` and
+put the real file back in a `finally`. Two specs of the same key read that file ("built source-map closure rejects a
+product-byte mutant" in `c12-29-s5-replacement-device-gate.spec.mjs`, and "source map proves every frozen production
+entry byte-for-byte" in `c12-29-s5-custom-ellipsoid-gate.spec.mjs`), and the key runs its files side by side. Measured on main's built
+tree at Batch 1702: the first reader alone, 39 of 39 twice; the whole key, red in that one test three times of three,
+the map's modification time moving with every run. On a tree without a build the readers skip, so no gate saw it, and
+a run killed between the write and the restore left the fixture as the build's source map.
+
+- **Closed by:** the preflight spec stages its maps under the lane's temp root and hands them to the probe through
+  the path the probe already takes (`buildSourceMapPath`), with an in-memory stand-in at the build's own path, so
+  nothing is written under `Build/`. `s5-build-untouched.spec.mjs`, homed in the key, runs every spec the key names
+  with `Tools/lib/build-write-tripwire.mjs` preloaded and fails when one of them writes, creates, renames, removes or
+  re-times anything under `Build/` through `node:fs` in a process that loads the tripwire, or when `Build/` differs
+  afterwards (a write made and fully undone, times included, by a worker thread or a child without it is not seen).
+
+### NEW-S5-REPLACEMENT-GATE-RED-IN-A-WORKER-CLONE — the replacement-device source-map test is red in a built worker clone: 129 map entries resolve outside the clone — **OPEN** (tools, S5 gates, worker clones)
+
+In a provisioned worker clone that is built, 129 of the build source map's entries resolve under the main worktree's
+`node_modules`, outside the clone (a clone's packages are links into the main worktree). The probe's
+`collectC1229S5ReplacementSourceBoundary` (`probe-c12-29-s5-replacement-device.mjs`) counts them as entries that
+resolve to no repository path, and "built source-map closure rejects a product-byte mutant" fails on its integrity
+assertion. Measured twice: alone, three times of three, in a built clone at Batch 1701's tree; and alone and inside
+the key, twice, in a built clone at Batch 1702's tree with Batch 1703's change (the one red of 389). The same spec is
+green on the main worktree, where no entry resolves outside the tree.
+
+- **A lead:** another assistant's unlanded work carries a repair in the probe (an entry that leaves the tree through
+  a linked package is mapped back to the clone's own `node_modules` path when both are the same real package), and
+  the key read green in a built clone that held it. It changes what a gate accepts, so it lands as a unit of its own
+  with a spec for the new branch and a mutant.
+- **Closes when:** it is ruled what the gate means in a worker clone, the spec does that, and until then the capsule
+  of a clone names the red as not the lane's.
+
+### NEW-SOURCE-TUPLE-SPEC-READS-THE-CALLERS-GIT-ENVIRONMENT — `Tools/wave-end-source-tuple.spec.mjs` went red when the caller's environment set `GIT_OPTIONAL_LOCKS=0` — CLOSED (Batch 1703)
+
+The spec's read-only group sees a git call that refreshes the index, and its mutant "git run without
+--no-optional-locks" must turn that group red. With `GIT_OPTIONAL_LOCKS=0` in the environment git takes no optional
+lock whatever the tool passes, the mutant left the repository untouched, and the test failed. Lane rules tell agents
+to set the variable on their git commands, so a shell that exported it reddened `npm run test-landing-rules`.
+
+- **Closed by:** the spec removes every `GIT_*` variable from its environment before any test runs (the class also
+  holds `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`, which point git at another repository), and one test runs the
+  read-only case and its mutant under six parent environments and requires the same result in each.
+
+### NEW-S5-GUARD-RUNS-THE-KEY-TWICE — the guard that keeps `test-s5` out of `Build/` runs every spec of the key a second time — **OPEN** (tools, S5 gates; cost only)
+
+`s5-build-untouched.spec.mjs` starts one child `node --test` over every spec the key names, with the write tripwire
+preloaded, so each spec runs once in the key and once under the guard. Measured on two different built trees: the key took
+58, 64 and 96 s in three runs before the guard (main at Batch 1702) and 75, 87 and 102 s in three runs with it (a
+built clone). `s5-runner-home.spec.mjs` pins the key's
+command to begin with `node --test`, which is why the key cannot preload the tripwire itself.
+
+- **Closes when:** the key preloads the tripwire for its own run (the runner-home pin allowing the `--import`), the
+  guard reads that run's refusal log instead of starting a second one, and the key's time is back near 60 s.
+
+### NEW-S5-TRIPWIRE-OPEN-ROUTES-UNPINNED — the build-write tripwire refuses an `open` for writing by four routes, and the guard's table pins one — **OPEN** (tools, S5 gates)
+
+`Tools/lib/build-write-tripwire.mjs` refuses an `open` whose flags can write: a string holding `w`, `a` or `+`, a
+number with a write bit, the promise form and the callback form. The table of write spellings in
+`s5-build-untouched.spec.mjs` holds `openSync` with `"w"` only. Three mutants of the review (the `+` dropped from the
+string test, `fs.promises.open` let through, numeric flags never counted as a write) each left the guard 5 of 5. The
+behaviour is right today (measured: `openSync` with `r+`, `openSync` with `O_RDWR`, `promises.open` with `r+` and a
+callback `open` with `a` are refused), and a write through any of them still changes the times under `Build/`, which
+the guard's snapshot sees.
+
+- **Closes when:** the table holds those four spellings and the three mutants die.
+
+### NEW-S5-TRIPWIRE-LIMITS-UNDERSTATED — the tripwire's stated limits leave out three routes that write past it — **OPEN** (tools, S5 gates; comments)
+
+The comments of `Tools/lib/build-write-tripwire.mjs` and of the guard say what the tripwire cannot see. The review
+measured three more routes that write under the guarded root without a refusal: a worker thread, a path given with
+the Windows long-path prefix, and a Node child process that drops `NODE_OPTIONS`. The guard's before-and-after
+snapshot still sees what such a write leaves behind, unless it is undone with its times.
+
+- **Closes when:** both comments name the three routes (or the tripwire closes them), and the table holds a case for
+  each that says which of the two checks sees it.
+
+### NEW-S5-GUARD-SPEC-TOKENS — the guard reads only the `.spec.mjs` tokens of the key's command — **OPEN** (tools, S5 gates)
+
+`keySpecFiles` (`s5-build-untouched.spec.mjs`) takes the files of `test-s5` from the tokens of its command that end
+in `.spec.mjs`. A file added to the key under another suffix would run in the key and not under the guard. Today the
+key names `.spec.mjs` files only.
+
+- **Closes when:** the guard fails on a token of the key's command that names a file it does not run.

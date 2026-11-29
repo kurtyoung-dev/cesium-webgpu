@@ -206,11 +206,6 @@ export const TEMP_ROOT_ALLOWLIST = Object.freeze({
     reason:
       "21 mkdtemp sandboxes made directly in the temp root, not through Tools/lib/lane-tmp.mjs; row DX-TEMP-ROOT-SANDBOXES",
   },
-  "Tools/visual-regression/c12-29-s5-multiview-source-preflight.spec.mjs": {
-    sites: 3,
-    reason:
-      "3 mkdtemp sandboxes made directly in the temp root, not through Tools/lib/lane-tmp.mjs; row DX-TEMP-ROOT-SANDBOXES",
-  },
   "Tools/visual-regression/c12-29-s5-replacement-device-gate.spec.mjs": {
     sites: 16,
     reason:
