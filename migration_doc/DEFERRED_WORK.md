@@ -39026,3 +39026,65 @@ it is.
 - **Closes when:** the statement renumbers the cloud, pinned by a behaviour spec that removes a cloud that is not
   the last and then removes a second by reference and changes a property of a survivor (with an inertness mutant),
   checked on both renderers, and the defect is reported upstream.
+
+## 2026-11-30 — rows filed with the repair of Batch 1707's member check, and two follow-ups a closure recheck found unfiled
+
+### UPDATE to NEW-SPLIT-MEMBER-CHECK-READS-HEAD — the check was red on main from the landing of Batch 1707 until this batch — **OPEN** (tools)
+
+The row above this section's date names the hazard as the review saw it: after the landing, `HEAD` holds the split
+and the check compares the tree with itself. It was worse. For the two members whose moved bodies drop an unused
+local (`executeCommands`, `_executeGlobePass`), "main" became the wrapper and the stated difference stopped
+applying: `Tools/visual-regression/webgpu-scene-renderer-split-default-config.spec.mjs` read 60 tests, 59 pass, 1
+fail on main at `82831182d4`, and `npm run test-engine-node` was red there. The landing's gates ran before the
+commit, when `git show HEAD:` was still the file before the split, and could not see it. This batch makes the
+check read the commit before the split (`3903ccb404`) and skip, with the reason, where that commit cannot be read.
+Still open: the pinned check fails any later intended change of a member of the two classes until it is updated
+or retired (the maintainer's to rule), and fields' initializers and wrappers' arguments are still not in it. A mistyped
+base commit skips the two member tests with exit 0, as a shallow clone does (git answers both the same way), and
+the tests' own skip and fail wiring has no case of its own (the review's delta pass).
+
+- **Also owed, tools:** a landing gate that runs AFTER the commit and BEFORE the push for a batch whose specs read
+  git (`HEAD`, `git ls-files`): the seat's landing chain judged the tree before the commit and pushed.
+
+### NEW-GATES-THAT-BUILD-GIT-REPOSITORIES-READ-THE-CALLERS-GIT-INDEX — a gate that makes its own git repository goes red when the caller's environment sets `GIT_INDEX_FILE` — **OPEN** (tools; found unfiled by the closure recheck of the post-process split's lane)
+
+The lane that split the post-process pipeline (Batch 1697) ran its gates with a throwaway index
+(`GIT_INDEX_FILE`) and reported three gates red by it, with 75, 1 and 1 failing tests, and re-ran them on the clone's
+real index: "the throwaway index breaks gates that build their own git repositories: GIT_INDEX_FILE leaks into
+them" (that lane's round 3 report; the report does not name the three). The class was closed for ONE spec:
+`Tools/wave-end-source-tuple.spec.mjs` removes every `GIT_*` variable from its environment
+(`NEW-SOURCE-TUPLE-SPEC-READS-THE-CALLERS-GIT-ENVIRONMENT`, closed in Batch 1703). Whether every other spec and
+tool that creates a repository does the same has not been checked; the seat's tools use throwaway indexes daily.
+
+- **Closes when:** every spec and tool under `Tools` and `scripts` that runs `git init` (or clones) strips the
+  caller's `GIT_*` variables, shown by running each with `GIT_INDEX_FILE` set to a scratch index.
+
+### NEW-KARMA-MODEL3DTILECONTENT-PICKS-BY-BATCHID-RED-ONCE-UNATTRIBUTED — the Karma spec "picks based on batchId" was red once in a whole-suite WebGPU run and has no cause — **OPEN** (tests, 3D Tiles; a measured red, not attributed)
+
+In the whole-suite Karma run (`--webgpu`, Edge) of the post-process split's lane on 2026-11-16, 18 specs were red
+where main's own run that morning had 16: the two extra were `GlobeSurfaceTileProvider` "can change baseColor"
+(the clock: repaired in Batch 1692) and `Model3DTileContent` "picks based on batchId". The second passed 3 of 3 alone
+on main and 3 of 3 alone on the lane's tree, and the seat ruled it "not the move's" on that; nothing says what made
+it red in the whole-suite run. A red that passes alone and fails in the suite is an order or timing dependence
+until shown otherwise.
+
+- **Closes when:** it is reproduced and attributed (the spec that runs before it, or a time-out), or five
+  whole-suite WebGPU runs in a row read it green.
+
+### NEW-BUILD-WATCH-OVERLAP-CASE-INTERMITTENT — the overlapping-rebuild case of the build-freshness spec failed in three of five runs in one lane clone and passed on main — **OPEN** (tools, build infrastructure; a measured intermittent red, cause not known)
+
+`scripts/__tests__/specBundleFreshnessBuilds.spec.mjs:1037`, the test "builds: in one long watch, every rewrite of
+every handler, however many came before and whether or not one failed or another is running, removes the records a
+build stamped just before it", fails at call 14 (`rebuildSources` started twice in overlap): the two outcomes read
+`ok` and `threw` where the spec requires `ok` and `ok`. Measured on Mon 2026-11-30 in the lane clone of this batch
+at `82831182d4`, each run in the machine's one heavy slot: the whole key (`npm run test-build-infra`) 323 of 324
+at 00:44 and at 00:54, the spec file alone 31 of 32 at 01:01, the whole key 324 of 324 at 01:09 and at 01:39. On main at the same
+commit the file alone read 32 of 32 (00:58), and the key read 324 of 324 in the landing's gates of Batch 1707 and
+in that same clone at 22:44 on the previous tip. So it is intermittent, three of five in that clone that night, and
+not yet seen on main. This batch changes one Node spec of the WebGPU renderer and nothing the build or this spec
+reads. What the second call throws is not in the log (the spec records the outcome only). The lane's gates named
+the red after the comparison with main, and the landing ran the key in the seat's tree.
+
+- **Closes when:** the throw is named (the spec keeps the error's text for an outcome that is not `ok`) and the
+  overlap is repaired, or the case is made independent of timing; until then a red of this test is a measured red
+  and is not re-run until it reads green.

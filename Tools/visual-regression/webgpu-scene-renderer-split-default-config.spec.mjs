@@ -19,14 +19,15 @@
 // webgpu-shadow-receive-contract, model-camera-arena) and the pixel check do.
 // `WebGPURenderPipelineTypes.ts` declares types only and has no runtime export.
 //
-// The member check reads main's two host classes from git and compares every
-// member with the working tree's; the hook test runs the real host class
+// The member check reads the two host classes as they were on main before the
+// split (a pinned commit, from git) and compares every member with the working
+// tree's; it is skipped where that commit is not in the repository; the hook test runs the real host class
 // through the bundler with the 3D Tiles pass module replaced by a recorder.
 //
 // Run: node --test Tools/visual-regression/webgpu-scene-renderer-split-default-config.spec.mjs
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -305,10 +306,11 @@ registerExportCompleteness({
   },
 });
 
-// ── The host members against main ───────────────────────────────────────────
+// ── The host members against main before the split ─────────────────────────
 //
-// For EVERY member main's two host classes have (main's file read with
-// `git show HEAD:<path>`, so a member nobody listed is checked by name), the
+// For EVERY member main's two host classes had before the split (main's file
+// read with `git show <SPLIT_BASE_COMMIT>:<path>`, so a member nobody listed is
+// checked by name), the
 // working-tree member keeps main's parameter list (names, order, optional
 // marks, types and defaults as written) and hands on every parameter main's
 // body uses. Its body is main's body token for token (comments, braces,
@@ -321,9 +323,92 @@ const execFileText = (file, args) =>
     cwd: root,
     env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
     maxBuffer: 1 << 28,
+    stdio: ["ignore", "pipe", "pipe"],
   }).toString("utf8");
 
 const HOST_CLASSES = ["WebGPUSceneRenderer", "WebGPURenderPipelineCache"];
+
+/**
+ * The commit whose two host classes the member check compares the tree with:
+ * main's tip before the scene renderer and the render-pipeline cache were
+ * split into companions.
+ */
+const DEFAULT_SPLIT_BASE = "3903ccb404902239f1779294c68b8d60372e4bb7";
+
+/**
+ * The base commit: the environment variable `CESIUM_SPLIT_CHECK_BASE` names
+ * another one; an unset, empty or blank value means the default.
+ */
+function resolveSplitBase(value) {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  return trimmed.length > 0 ? trimmed : DEFAULT_SPLIT_BASE;
+}
+
+const SPLIT_BASE_COMMIT = resolveSplitBase(process.env.CESIUM_SPLIT_CHECK_BASE);
+
+/** Runs git in the repository and returns spawnSync's result. */
+const runGit = (args) =>
+  spawnSync("git", args, {
+    cwd: root,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+    encoding: "utf8",
+  });
+
+/**
+ * Whether the base commit can be read, by what git reports:
+ * `{ state: "readable" }`; `{ state: "skip", reason }` only where the commit
+ * truly cannot be read (`rev-parse --verify --quiet` exits 1 without a word:
+ * the repository does not hold the object; or git says there is no
+ * repository); `{ state: "fail", reason }` for every other failure, with
+ * git's own message (git missing, a permission or ownership refusal, any
+ * other exit).
+ *
+ * @param {string} commit The base commit.
+ * @param {(args: string[]) => {status: number|null, stderr?: string, error?: Error}} run
+ *   The git runner (injectable, so each case runs without touching the
+ *   repository's objects).
+ */
+function classifySplitBase(commit, run = runGit) {
+  const result = run([
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    `${commit}^{commit}`,
+  ]);
+  const stderr = String(result.stderr ?? "").trim();
+  if (result.error) {
+    return {
+      state: "fail",
+      reason: `git could not be run to read the pre-split commit ${commit}: ${result.error.message}`,
+    };
+  }
+  if (result.status === 0) {
+    return { state: "readable" };
+  }
+  if (result.status === 1 && stderr === "") {
+    return {
+      state: "skip",
+      reason:
+        `the repository does not hold the pre-split commit ${commit} ` +
+        "(a shallow clone, or a commit that does not exist), so the host " +
+        "classes as they were before the split cannot be read",
+    };
+  }
+  if (result.status === 128 && /not a git repository/.test(stderr)) {
+    return {
+      state: "skip",
+      reason:
+        "there is no git repository here (an archive without history), so " +
+        `the pre-split commit ${commit} cannot be read`,
+    };
+  }
+  return {
+    state: "fail",
+    reason: `git refused to read the pre-split commit ${commit} (exit ${result.status}): ${stderr}`,
+  };
+}
+
+const SPLIT_BASE_STATE = classifySplitBase(SPLIT_BASE_COMMIT);
 
 /**
  * Members whose moved body differs from main's, each by the token runs named
@@ -435,10 +520,10 @@ function withoutRuns(tokens, runs) {
 }
 
 /** Every finding of the member check for one host class, as text. */
-function memberFindings(className) {
+function memberFindings(className, base = SPLIT_BASE_COMMIT) {
   const relative = `packages/engine/Source/Renderer/WebGPU/${className}.ts`;
   const mainMembers = classMembers(
-    parseTs(execFileText("git", ["show", `HEAD:${relative}`])),
+    parseTs(execFileText("git", ["show", `${base}:${relative}`])),
     className,
   );
   const laneMembers = classMembers(
@@ -514,11 +599,20 @@ function memberFindings(className) {
 }
 
 for (const className of HOST_CLASSES) {
-  test(`every member ${className} has on main keeps main's parameter list, hands each parameter on and keeps main's body`, () => {
-    const { count, findings } = memberFindings(className);
-    assert.ok(count > 0, `${className}: no member read from main`);
-    assert.deepEqual(findings, [], `${className}: members unlike main's`);
-  });
+  test(
+    `every member ${className} had on main before the split keeps main's parameter list, hands each parameter on and keeps main's body`,
+    {
+      skip: SPLIT_BASE_STATE.state === "skip" ? SPLIT_BASE_STATE.reason : false,
+    },
+    () => {
+      if (SPLIT_BASE_STATE.state === "fail") {
+        assert.fail(SPLIT_BASE_STATE.reason);
+      }
+      const { count, findings } = memberFindings(className);
+      assert.ok(count > 0, `${className}: no member read from main`);
+      assert.deepEqual(findings, [], `${className}: members unlike main's`);
+    },
+  );
 }
 
 test("the stated body differences each name a reason", () => {
@@ -598,3 +692,108 @@ test("the C12-29 build-source roots name the scene renderer's host and every com
       .sort(),
   );
 });
+
+// ── The base commit's cases ──────────────────────────────────────────────────
+//
+// One row a case, each with the outcome the member check must have: "pass",
+// "fail" (the member tests fail) or "skip" (the member tests skip with the
+// reason). Rows with `run` drive classifySplitBase through a stand-in git
+// runner; the others use the real repository without touching its objects.
+
+const notThere = () => ({ status: 1, stdout: "", stderr: "" });
+const BASE_CASES = [
+  { name: "the default base", value: undefined, outcome: "pass" },
+  {
+    name: "HEAD as the base (the split itself: main's red)",
+    value: "HEAD",
+    outcome: "fail",
+  },
+  {
+    name: "a commit the repository does not hold",
+    value: "0000000000000000000000000000000000000000",
+    outcome: "skip",
+    reason: /does not hold the pre-split commit 0{40}/,
+  },
+  { name: "an empty value, read as the default", value: "", outcome: "pass" },
+  { name: "a blank value, read as the default", value: "  ", outcome: "pass" },
+  {
+    name: "no git repository (an archive)",
+    value: DEFAULT_SPLIT_BASE,
+    run: () => ({
+      status: 128,
+      stderr:
+        "fatal: not a git repository (or any of the parent directories): .git",
+    }),
+    outcome: "skip",
+    reason: /no git repository here/,
+  },
+  {
+    name: "git unavailable",
+    value: DEFAULT_SPLIT_BASE,
+    run: () => ({
+      status: null,
+      error: Object.assign(new Error("spawnSync git ENOENT"), {
+        code: "ENOENT",
+      }),
+    }),
+    outcome: "fail",
+    reason: /git could not be run .*spawnSync git ENOENT/,
+  },
+  {
+    name: "a git error that is not a missing object",
+    value: DEFAULT_SPLIT_BASE,
+    run: () => ({
+      status: 128,
+      stderr: "fatal: detected dubious ownership in repository at '/repo'",
+    }),
+    outcome: "fail",
+    reason: /exit 128\): fatal: detected dubious ownership/,
+  },
+  {
+    name: "an object git reports missing on a runner that says so",
+    value: DEFAULT_SPLIT_BASE,
+    run: notThere,
+    outcome: "skip",
+    reason: /does not hold the pre-split commit/,
+  },
+];
+
+/** The member check's outcome for one case. */
+function baseCaseOutcome(row) {
+  const base = resolveSplitBase(row.value);
+  const state = classifySplitBase(base, row.run);
+  if (state.state !== "readable") {
+    return { outcome: state.state, reason: state.reason, base };
+  }
+  const findings = HOST_CLASSES.flatMap(
+    (className) => memberFindings(className, base).findings,
+  );
+  return { outcome: findings.length === 0 ? "pass" : "fail", base, findings };
+}
+
+for (const row of BASE_CASES) {
+  test(
+    `the member check's base, ${row.name}: ${row.outcome}`,
+    {
+      // A row that reads the real repository needs the base commit there.
+      skip:
+        !row.run && SPLIT_BASE_STATE.state === "skip"
+          ? SPLIT_BASE_STATE.reason
+          : false,
+    },
+    () => {
+      const got = baseCaseOutcome(row);
+      assert.equal(got.outcome, row.outcome, JSON.stringify(got));
+      if (row.reason) {
+        assert.match(got.reason, row.reason);
+      }
+      if (row.value !== undefined && row.value.trim() === "") {
+        assert.equal(
+          got.base,
+          DEFAULT_SPLIT_BASE,
+          "an empty value is the default",
+        );
+      }
+    },
+  );
+}
