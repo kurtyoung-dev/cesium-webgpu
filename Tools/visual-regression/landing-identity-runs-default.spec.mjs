@@ -1,7 +1,7 @@
 // landing-identity-runs-default.spec.mjs — a landing run that includes an identity
 // cell defaults to two runs, through the real flag parser.
 //
-// @purpose Asserts that probe-landing-cells takes --runs 2 when --cells includes an identity cell (E-D, E-D-HDR, E-ID-2d, E-ID-cv, E-OWNMASK-id) and --runs was not given, that an explicit --runs always wins, that cells with no identity flag keep one run, that the default cells (which include E-D) therefore take two, and that the lifecycle deadline and the planned work read the final run count.
+// @purpose Asserts that probe-landing-cells takes --runs 2 when --cells includes an identity cell (E-D, E-D-HDR, E-ID-2d, E-ID-cv, E-OWNMASK-id and the five subject cells E-ID-model, E-ID-tileset, E-ID-cumulus, E-ID-fog, E-ID-classification) and --runs was not given, that an explicit --runs always wins, that cells with no identity flag keep one run, that the default cells (which include E-D) therefore take two, and that the lifecycle deadline and the planned work read the final run count; and that each subject cell is an identity cell, off by default, on a rig the registry holds, with its control page first.
 // @status ACTIVE
 //
 // Written from the observable contract: `parseProbeArgs(argv, descriptor.args)`
@@ -14,7 +14,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { LANDING_CELLS } from "./lib/landing-cell-table.mjs";
+import {
+  DEFAULT_CELLS,
+  LANDING_CELLS,
+  SUBJECT_IDENTITY_CELL_NAMES,
+} from "./lib/landing-cell-table.mjs";
+import { loadRigs } from "./lib/rig-registry.mjs";
 import { deriveLifecycleDeadline } from "./lib/probe-lifecycle-run.mjs";
 import { parseProbeArgs } from "./lib/probe-runtime.mjs";
 import { descriptor } from "./probe-landing-cells.mjs";
@@ -25,14 +30,45 @@ const IDENTITY_CELLS = Object.entries(LANDING_CELLS)
   .filter(([, cell]) => cell.identity === true)
   .map(([name]) => name);
 
-test("I1: the identity cells are the five the table names (the own-water-mask identity cell included)", () => {
+test("I1: the identity cells are the ten the table names (the own-water-mask identity cell and the five subject cells included)", () => {
   assert.deepEqual([...IDENTITY_CELLS].sort(), [
     "E-D",
     "E-D-HDR",
     "E-ID-2d",
+    "E-ID-classification",
+    "E-ID-cumulus",
     "E-ID-cv",
+    "E-ID-fog",
+    "E-ID-model",
+    "E-ID-tileset",
     "E-OWNMASK-id",
   ]);
+});
+
+test("I1b: each subject cell is an identity cell, off by default, on a rig the registry holds, its control page first", async () => {
+  const rigs = new Map((await loadRigs()).map((rig) => [rig.id, rig]));
+  assert.deepEqual(
+    [...SUBJECT_IDENTITY_CELL_NAMES],
+    [
+      "E-ID-model",
+      "E-ID-tileset",
+      "E-ID-cumulus",
+      "E-ID-fog",
+      "E-ID-classification",
+    ],
+  );
+  for (const name of SUBJECT_IDENTITY_CELL_NAMES) {
+    const cell = LANDING_CELLS[name];
+    assert.equal(cell.identity, true, name);
+    assert.equal(cell.waitPipelines, true, name);
+    assert.equal(DEFAULT_CELLS.includes(name), false, name);
+    assert.ok(
+      rigs.has(cell.rig),
+      `${name}: rig ${cell.rig} is in the registry`,
+    );
+    assert.equal(cell.controlPage, "control", name);
+    assert.deepEqual(Object.keys(cell.variants), ["control", "subject"], name);
+  }
 });
 
 test("I2: each identity cell alone, without --runs, takes two runs", () => {

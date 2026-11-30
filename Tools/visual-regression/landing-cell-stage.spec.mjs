@@ -34,6 +34,7 @@ import { loadRigs, rigById } from "./lib/rig-registry.mjs";
 import { LANDING_CELLS } from "./probe-landing-cells.mjs";
 import { WATER_SCENE_DIALS } from "./lib/water-scene-dials.mjs";
 import { isSyntheticTerrainSpec } from "./lib/synthetic-terrain-provider.mjs";
+import { SUBJECT_DIALS } from "./lib/landing-subject-dials.mjs";
 import {
   FAKE_CESIUM_MODULE_SOURCE,
   FAKE_CESIUM_URL,
@@ -70,7 +71,7 @@ test("S1: landingStagePayload returns JSON-round-trippable payload for every LAN
   }
 });
 
-test("S1: every rig dial lands in exactly one of scene, globe, water, volumetric, stepDials, cloudsEnabled (or its spelling enableVolumetric), fog, the water and scene dials or the synthetic terrain", async () => {
+test("S1: every rig dial lands in exactly one of scene, globe, water, volumetric, stepDials, cloudsEnabled (or its spelling enableVolumetric), fog, the water and scene dials, the synthetic terrain or the subjects", async () => {
   const rigs = await loadRigs();
   const testedRigIds = new Set();
   for (const cell of Object.values(LANDING_CELLS)) {
@@ -110,6 +111,9 @@ test("S1: every rig dial lands in exactly one of scene, globe, water, volumetric
         dialKey === "polylines" && Array.isArray(payload.polylines);
       const inQuads =
         dialKey === "flatQuads" && Array.isArray(payload.flatQuads);
+      // And the subjects (payload.subjects, lib/landing-subject-dials.mjs).
+      const inSubjects =
+        SUBJECT_DIALS.includes(dialKey) && dialKey in (payload.subjects ?? {});
       const categoryCount =
         Number(inScene) +
         Number(inGlobe) +
@@ -122,7 +126,8 @@ test("S1: every rig dial lands in exactly one of scene, globe, water, volumetric
         Number(inSyntheticTerrain) +
         Number(inTaa) +
         Number(inPolylines) +
-        Number(inQuads);
+        Number(inQuads) +
+        Number(inSubjects);
       assert.equal(
         categoryCount,
         1,

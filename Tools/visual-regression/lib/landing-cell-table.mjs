@@ -183,6 +183,99 @@ const ZERO_COVERAGE_VARIANTS = Object.freeze({
 });
 
 /**
+ * The subject identity cells: one subject each (a glTF model, a 3D tileset,
+ * cumulus billboards of a CloudCollection, the WebGPU volumetric fog, a
+ * classification primitive over the tileset), identity cells like E-D, on
+ * every renderer the rig declares. Each runs two pages: `control`, the rig
+ * with the subject switched off (a subject dial of
+ * `lib/landing-subject-dials.mjs` set to null, or the fog off), then
+ * `subject`, the rig as declared; the probe diffs `subject` against `control`
+ * per renderer and run (`controlPage`, receipt `variantControl`), which is how
+ * a report shows the subject in the frame. A subject that is not ready or not
+ * in the frame after the stage reads `applied: false` and the page is NOT RUN.
+ */
+/**
+ * The fog density of E-ID-fog's pages. The rig's own 0.0008 makes the fog
+ * opaque over the view (the frame reads as one dark grey, the terrain gone), so
+ * the cell thins it until the lit terrain shows through the fog.
+ */
+const SUBJECT_FOG_DENSITY = 0.00005;
+
+const SUBJECT_IDENTITY_CELLS = Object.freeze({
+  // The model renderer: the Wood Tower glTF on the bare ellipsoid.
+  "E-ID-model": Object.freeze({
+    rig: "ssr-off-model-over-plane",
+    kind: "capture",
+    identity: true,
+    waitPipelines: true,
+    controlPage: "control",
+    variants: Object.freeze({
+      control: Object.freeze({ model: null }),
+      subject: Object.freeze({}),
+    }),
+  }),
+  // The 3D tiles pass: the sample tileset, without the classification box.
+  "E-ID-tileset": Object.freeze({
+    rig: "tileset-classification-pinned",
+    kind: "capture",
+    identity: true,
+    waitPipelines: true,
+    controlPage: "control",
+    variants: Object.freeze({
+      control: Object.freeze({ tileset: null, classification: null }),
+      subject: Object.freeze({ classification: null }),
+    }),
+  }),
+  // The cumulus billboard renderer: four clouds of one CloudCollection.
+  "E-ID-cumulus": Object.freeze({
+    rig: "cumulus-billboards-pinned",
+    kind: "capture",
+    identity: true,
+    waitPipelines: true,
+    controlPage: "control",
+    variants: Object.freeze({
+      control: Object.freeze({ cumulusClouds: null }),
+      subject: Object.freeze({}),
+    }),
+  }),
+  // The volumetric fog renderer, switched on by the globe's volumetric fog
+  // block (`volumetricFogEnabled`); the scene of E-A8-fog.
+  "E-ID-fog": Object.freeze({
+    rig: "cloud-shadows-parity-fog",
+    kind: "capture",
+    identity: true,
+    waitPipelines: true,
+    controlPage: "control",
+    consoleLines: CLOUD_PIPELINE_CONSOLE_LINES,
+    variants: Object.freeze({
+      control: Object.freeze({
+        volumetricFogEnabled: false,
+        volumetricFogDensity: SUBJECT_FOG_DENSITY,
+      }),
+      subject: Object.freeze({ volumetricFogDensity: SUBJECT_FOG_DENSITY }),
+    }),
+  }),
+  // The classification of 3D tiles: the box over the tileset, against the
+  // tileset alone.
+  "E-ID-classification": Object.freeze({
+    rig: "tileset-classification-pinned",
+    kind: "capture",
+    identity: true,
+    waitPipelines: true,
+    controlPage: "control",
+    variants: Object.freeze({
+      control: Object.freeze({ classification: null }),
+      subject: Object.freeze({}),
+    }),
+  }),
+});
+
+/** The names of the subject identity cells, in table order. */
+export const SUBJECT_IDENTITY_CELL_NAMES = Object.freeze(
+  Object.keys(SUBJECT_IDENTITY_CELLS),
+);
+
+/**
  * The cell table: cell name -> rig id and what the cell does on it.
  *
  * Fields beyond `rig` and `kind`: `identity` (a pixel-identity cell; the probe
@@ -780,6 +873,9 @@ export const LANDING_CELLS = Object.freeze({
     waitPipelines: true,
     consoleLines: CLOUD_PIPELINE_CONSOLE_LINES,
   }),
+  // Not in DEFAULT_CELLS: the subject identity cells, asked for by name by a
+  // batch that moves the renderer of their subject.
+  ...SUBJECT_IDENTITY_CELLS,
   // Not in DEFAULT_CELLS: the water proof cells of the second water Edge job
   // (lib/landing-water-proof-cells.mjs).
   ...WATER_PROOF_CELLS,

@@ -4,7 +4,7 @@
  * `lib/synthetic-terrain-provider.mjs` and the frame-sequence stage dials of
  * `lib/frame-sequence-dials.mjs`, split out of a rig in Node and applied
  * around the stage's own page function.
- * @purpose Stage-extension piece for lib/landing-cell-stage.mjs: splits a rig's dials into the stage's own and the extension dials (the water and scene dials, the frame-sequence stage dials, and an object-valued synthetic `terrain`), returns their refusals for the stage's `rig-dial-unsupported` (and the `frameSequence` step dial's, which stays with the stage's own), builds the JSON-safe extension payload (the synthetic terrain baked against the rig camera), installs the synthetic terrain in the page BEFORE the stage applies its dials and the camera, applies the water and scene dials AFTER the stage (so the ocean primitive `waterOceanEnabled` creates exists) and the frame-sequence stage dials after them, then a rig's `polylines` (lib/landing-polyline-dial.mjs), its `flatQuads` (lib/landing-quad-dial.mjs) and its TAA dials (lib/taa-dials.mjs), and merges every extension read-back into the stage's `dials` / `notApplied`.
+ * @purpose Stage-extension piece for lib/landing-cell-stage.mjs: splits a rig's dials into the stage's own and the extension dials (the water and scene dials, the frame-sequence stage dials, and an object-valued synthetic `terrain`), returns their refusals for the stage's `rig-dial-unsupported` (and the `frameSequence` step dial's, which stays with the stage's own), builds the JSON-safe extension payload (the synthetic terrain baked against the rig camera), installs the synthetic terrain in the page BEFORE the stage applies its dials and the camera, applies the water and scene dials AFTER the stage (so the ocean primitive `waterOceanEnabled` creates exists) and the frame-sequence stage dials after them, then a rig's `polylines` (lib/landing-polyline-dial.mjs), its `flatQuads` (lib/landing-quad-dial.mjs), its model, tileset, cumulus and classification subjects awaited until ready and in the frame (lib/landing-subject-dials.mjs) and its TAA dials (lib/taa-dials.mjs), and merges every extension read-back into the stage's `dials` / `notApplied`.
  * @status ACTIVE
  *
  * WHY A SIBLING. `lib/landing-cell-stage.mjs` sits at 989 lines, its dial
@@ -61,6 +61,12 @@ import {
   applyQuadDial,
   quadDialViolations,
 } from "./landing-quad-dial.mjs";
+import {
+  SUBJECT_DIALS,
+  applySubjectDials,
+  subjectDialViolations,
+  subjectPayload,
+} from "./landing-subject-dials.mjs";
 
 /**
  * Split a rig's dials into the stage's own and the extension dials. Pure.
@@ -77,8 +83,11 @@ export function splitExtensionDials(rig) {
   let polylines = null;
   let flatQuads = null;
   let terrain = null;
+  const subjectDials = {};
   for (const [key, value] of Object.entries(rig?.dials ?? {})) {
-    if (WATER_SCENE_DIALS.includes(key)) {
+    if (SUBJECT_DIALS.includes(key)) {
+      subjectDials[key] = value;
+    } else if (WATER_SCENE_DIALS.includes(key)) {
       waterScene[key] = value;
     } else if (FRAME_SEQUENCE_STAGE_DIALS.includes(key)) {
       sequence[key] = value;
@@ -115,6 +124,7 @@ export function splitExtensionDials(rig) {
     ...taaDialViolations(taa, { rigId: rig?.id }),
     ...(polylines === null ? [] : polylineDialViolations(polylines)),
     ...(flatQuads === null ? [] : quadDialViolations(flatQuads)),
+    ...subjectDialViolations(subjectDials, rig),
   ];
   return {
     own,
@@ -123,6 +133,7 @@ export function splitExtensionDials(rig) {
     taa,
     polylines,
     flatQuads,
+    subjects: subjectPayload(subjectDials, rig),
     terrain,
     violations,
   };
@@ -153,6 +164,11 @@ export function extensionPayload(split, camera) {
     ...(split.flatQuads === null || split.flatQuads === undefined
       ? {}
       : { flatQuads: split.flatQuads }),
+    // The model, tileset, cumulus and classification subjects
+    // (lib/landing-subject-dials.mjs), only when a rig declares one.
+    ...(split.subjects === null || split.subjects === undefined
+      ? {}
+      : { subjects: split.subjects }),
     ...(Object.keys(taa).length === 0 ? {} : { taaDials: { ...taa } }),
   };
   // A rig without extension dials keeps the stage payload it always had.
@@ -251,6 +267,16 @@ export async function applyAfterStage(page, payload, staged, terrainEntry) {
       flatQuads: payload.flatQuads,
     });
     mergeEntries(staged, { [QUAD_DIAL]: entry });
+  }
+  // The subjects are awaited here, before the stage's pending-pipeline wait,
+  // so the wait covers the pipelines they request.
+  if (payload?.subjects) {
+    const answer = await applySubjectDials(page, {
+      moduleUrl: payload.moduleUrl,
+      subjects: payload.subjects,
+    });
+    mergeEntries(staged, answer?.dials ?? {});
+    staged.subjectFrames = answer?.frames ?? null;
   }
   if (payload?.taaDials && Object.keys(payload.taaDials).length > 0) {
     const answer = await page.evaluate(pageApplyTaaDials, {

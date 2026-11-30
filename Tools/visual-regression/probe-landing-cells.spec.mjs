@@ -170,7 +170,10 @@ test("P1: planLandingCells plans the full table to one page per renderer a rig d
   // weights at three phases). The two opt-in cold weather-map pages and their
   // two settled peers each add one WebGPU scene, and the three single-deck
   // specialisation cells (E-ON-full, E-ON-full-night, E-ON-full-orbit) one each.
-  assert.equal(plan.length, 338);
+  // The five subject identity cells add a control and a subject page per
+  // renderer each: E-ID-model and E-ID-fog two WebGPU pages, E-ID-tileset,
+  // E-ID-cumulus and E-ID-classification four pages (two renderers).
+  assert.equal(plan.length, 354);
 });
 
 // Each single-deck specialisation cell, the cell whose scene it repeats and

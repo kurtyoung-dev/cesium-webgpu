@@ -39088,3 +39088,82 @@ the red after the comparison with main, and the landing ran the key in the seat'
 - **Closes when:** the throw is named (the spec keeps the error's text for an outcome that is not `ok`) and the
   overlap is repaired, or the case is made independent of timing; until then a red of this test is a measured red
   and is not re-run until it reads green.
+
+## 2026-11-30 — rows filed with the landing program's identity cells for a model, a tileset, cumulus billboards, volumetric fog and classification
+
+The landing program's pixel check had no cell that draws a glTF model, a 3D tileset, a `CloudCollection` or
+volumetric fog, and a batch that broke the depth hand-over of the 3D-tiles pass passed it unseen
+(`NEW-LANDING-CELLS-HAVE-NO-CLASSIFIED-TILESET`, filed with Batch 1707). This batch adds five identity cells, asked
+for by name and off by default: `E-ID-model`, `E-ID-tileset`, `E-ID-cumulus`, `E-ID-fog`, `E-ID-classification`. Each
+runs a control page and a subject page a renderer, so the subject's presence is a number of the run. The first of
+them to be read found a defect on main, below.
+
+### UPDATE to NEW-GA-P0-032 — measured in Edge: on WebGPU a classification primitive over a 3D tileset is painted as its whole volume, not on the tile surfaces inside it — **OPEN** (engine, classification, WebGPU; the row's named Edge leg, read on the new cell)
+
+The cell `E-ID-classification` (rig `tileset-classification-pinned`: the sample tileset of batched buildings with a
+red classification box over part of it) on main's tree: against the same view without the box, WebGL changes 6,535
+pixels, the surfaces of the buildings inside the box; WebGPU changes 68,626 pixels: the box's whole silhouette is
+drawn solid over the scene, the globe behind it included. Both read the same on every one of four invocations (the
+cell's run-to-run floor is 0 on both renderers), and the seat read the frames. Classification is meant to tint only
+what the classified geometry covers: the WebGPU path does not confine it to the tiles. The cause is the
+tracked NEW-GA-P0-032: the WebGPU depth-sample classifier's flat-colour path
+(`WebGPUGroundPrimitiveRenderer.js:1103-1118`) discards only where the sampled depth is 0 and has no containment
+test, so every pixel of the box's silhouette that has depth is painted, the ground included, whatever the
+classification type. This reading is that row's oblique Edge leg (68,626 against 6,535, 10.5 times) and is filed
+there; the classification type not confining the paint to the tiles is named there as a second part. While it
+stands, the cell's WebGPU leg cannot see the 3D-tiles depth hand-over (NEW-KIT-CLASSIFICATION-CELL-BLIND-TO-TILE-DEPTH-HANDOVER,
+below), so NEW-LANDING-CELLS-HAVE-NO-CLASSIFIED-TILESET stays OPEN. The cell
+pins main's pixels as they are, the defect included, so it guards a change, not correctness.
+
+- **Closes when:** the cause is named and repaired on WebGPU with a behaviour spec and an Edge reading, and the
+  cell's WebGPU capture matches its WebGL capture within a band registered for the cell.
+
+### NEW-KIT-CLASSIFICATION-CELL-BLIND-TO-TILE-DEPTH-HANDOVER — the classification cell's WebGPU leg does not depend on the depth hand-over of the 3D-tiles pass — **OPEN** (tools, probe kit; by source reading, not measured)
+
+The hook `WebGPUSceneRendererFrustumLoop.ts` hands to `_execute3DTilePasses` copies the tile-augmented depth into the
+depth the classifier samples. The classifier's flat-colour path reads that depth only to discard where it is 0, and
+in `tileset-classification-pinned` the ellipsoid fills every pixel, so the frame should be the same without the hook.
+
+- **Closes when:** with the hook made unreachable on a built tree, the cell's WebGPU frame moves (for example a variant
+  with the globe hidden, or the tiles seen against the sky).
+
+### NEW-WEBGPU-TILESET-STATISTICS-COUNT-NO-COMMANDS — a 3D tileset's `statistics.numberOfCommands` reads 0 on WebGPU while its tiles draw — **OPEN** (engine, 3D Tiles, WebGPU; a statistic, measured)
+
+`Scene/Cesium3DTileset.js:3729-3730` sets `statistics.numberOfCommands` to the growth of the frame's command list
+during the tileset's update. On WebGPU the tiles are drawn (the cell `E-ID-tileset` changes 45,657 pixels against
+its control page) and the growth reads 0 (the cell's owner reads it as the WebGPU model path not pushing its draws
+onto that list; not traced further). The kit's subject check therefore records the count and does not require it. Anything that reads the statistic to
+decide (a debug panel, a test that waits for commands) is wrong on WebGPU.
+
+- **Closes when:** the WebGPU tile draws are counted into the statistic, or the statistic's documentation says
+  what it counts on each renderer, with a test on both.
+
+### NEW-KIT-MODEL-IDENTITY-CELL-HAS-NO-WEBGL-LEG — the model identity cell runs on WebGPU only — **OPEN** (tools, probe kit)
+
+`E-ID-model` takes the rig `ssr-off-model-over-plane`, which is declared for WebGPU alone, so the cell cannot read
+the two renderers against each other, and a change to the WebGL model path is not seen by it. `E-ID-fog` is WebGPU
+only by nature (the volumetric fog renderer exists only there).
+
+- **Closes when:** a model rig is declared as data for both renderers and the cell takes it.
+
+### NEW-KIT-SUBJECT-NOT-RUN-PATH-UNPINNED — no spec and no run exercises the subject piece's "not applied" outcome — **OPEN** (tools, probe kit; read by the batch's reviewer, not run)
+
+`Tools/visual-regression/lib/landing-subject-dials.mjs` reports a page whose subject is not ready, not in the
+camera's view or not on the canvas as not applied (near line 428), and the stage then scores the page NOT RUN. Every
+run so far applied its subject, and no spec imports the page function, so an edit that made the outcome always
+"applied" would pass every gate the batch has (the reviewer's proposed mutant, `const applied = true;`, was not
+run: it had no slot).
+
+- **Closes when:** a Node test drives the not-applied outcome through the stage (a subject outside the view) and
+  the mutant above dies.
+
+### NEW-KIT-SUBJECT-DRAWN-FIGURE-NOT-REQUIRED — the identity cells record how many pixels the subject changes and require nothing of it — **OPEN** (tools, probe kit; read by the batch's reviewer)
+
+Each subject cell measures its subject page against its control page
+(`Tools/visual-regression/lib/metrics/landing-variant-control.mjs:238-257`), and the verdict that carries the figure
+passes at 0 pixels. The stage's own check (the subject is ready and in view) stands in front of it, but a subject
+that is staged and draws nothing would still read as measured, and a comparison of two trees that both draw nothing
+would read `within`. The kit has the form already: `controlMinFraction` in `landing-water-proof-globe-lamp.mjs`.
+
+- **Closes when:** each subject cell declares the least share of the frame its subject must change, and a run
+  below it fails.

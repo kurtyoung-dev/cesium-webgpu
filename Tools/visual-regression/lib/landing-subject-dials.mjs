@@ -1,0 +1,468 @@
+/**
+ * The landing stage's subject dials: a glTF model, a 3D tileset, cumulus
+ * billboards of a CloudCollection and a classification primitive over the
+ * tileset, built on the staged page from repository data, awaited until each
+ * is ready and read back with what the camera sees of it.
+ * @purpose Dial piece for the landing stage (through lib/landing-stage-extensions.mjs): `SUBJECT_DIALS` (model, tileset, cumulusClouds, classification), the Node-side check `subjectDialViolations` (shapes, finite numbers, local /Apps/SampleData/ URLs only, a classification only over a tileset), `subjectPayload` (the JSON-safe payload, a model's URL defaulting to the rig's `asset`) and `applySubjectDials`, which adds every subject in the page, renders frames at the pinned clock until each is ready or the frame cap, and records one {requested, observed, applied, reason?} row per dial: the model's and the tileset's readiness, the tileset's selected tiles and commands, the cloud collection's length and readiness, the classification primitive's readiness, and for each whether its bounding sphere is inside the view frustum with its centre on the canvas.
+ * @status ACTIVE
+ *
+ * THE DIALS. On a rig or a variant, each optional; `null` declares the subject
+ * absent, so a control page of the same rig is a variant that sets it to null.
+ * - `model`: `{url?, lon, lat, height, heading?, scale?}` (degrees, metres;
+ *   `heading` in degrees about the local up axis, default 0; `url` defaults to
+ *   the rig's `asset`). One `Model.fromGltfAsync` at that pose.
+ * - `tileset`: `{url, maximumScreenSpaceError?}`. One `Cesium3DTileset.fromUrl`.
+ * - `cumulusClouds`: `{clouds: [{lon, lat, height, scale: [x, y],
+ *   maximumSize: [x, y, z], slice, brightness}], noiseDetail?}`. One
+ *   `CloudCollection` (billboard mode, the default) holding those clouds.
+ * - `classification`: `{boxes: [{lon, lat, height, dimensions: [x, y, z],
+ *   color: [r, g, b, a]}]}`. One `ClassificationPrimitive` of boxes with
+ *   `ClassificationType.CESIUM_3D_TILE`, so it colours only the tileset; it
+ *   needs a `tileset` on the same page.
+ *
+ * NO NETWORK ASSET. A URL must name a file under `/Apps/SampleData/` (with or
+ * without the leading slash); it is resolved against the page's origin, so
+ * the page reads what the build serves and nothing that can change.
+ *
+ * READY, THEN IN THE FRAME. Each subject is awaited (model `ready`, tileset
+ * `tilesLoaded` with content ready, the collection's noise texture on WebGL or
+ * its feature renderer on WebGPU, the classification primitive `ready`) over
+ * at most `SUBJECT_READY_MAX_FRAMES` frames; then the subject's bounding
+ * sphere is tested against the camera's culling volume and its centre
+ * projected to the canvas. A row is applied only when its subject is ready and
+ * in the frame (the tileset also with a selected tile), so
+ * a subject that never loads, or sits behind the camera, makes the cell NOT
+ * RUN instead of capturing a frame without it.
+ *
+ * @module Tools/visual-regression/lib/landing-subject-dials
+ */
+
+/** The dial names this piece owns, in the order the page adds them. */
+export const SUBJECT_DIALS = Object.freeze([
+  "model",
+  "tileset",
+  "cumulusClouds",
+  "classification",
+]);
+
+/** The frame cap of the readiness loop (about ten seconds at 60 Hz). */
+export const SUBJECT_READY_MAX_FRAMES = 600;
+
+const isNumber = (v) => typeof v === "number" && Number.isFinite(v);
+const isVector = (v, n) =>
+  Array.isArray(v) && v.length === n && v.every(isNumber);
+const isObject = (v) =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
+const isLocalAsset = (v) =>
+  typeof v === "string" && /^\/?Apps\/SampleData\/[^?#:]+$/.test(v);
+
+function positionViolations(at, p) {
+  const out = [];
+  if (!isNumber(p.lon) || Math.abs(p.lon) > 180) {
+    out.push(`${at}.lon must be a finite longitude in degrees`);
+  }
+  if (!isNumber(p.lat) || Math.abs(p.lat) > 90) {
+    out.push(`${at}.lat must be a finite latitude in degrees`);
+  }
+  if (!isNumber(p.height)) {
+    out.push(`${at}.height must be a finite height in metres`);
+  }
+  return out;
+}
+
+function listViolations(at, list, check) {
+  if (!Array.isArray(list) || list.length === 0) {
+    return [`${at} must be a non-empty list`];
+  }
+  return list.flatMap((entry, i) =>
+    isObject(entry)
+      ? check(`${at}[${i}]`, entry)
+      : [`${at}[${i}] must be an object`],
+  );
+}
+
+/**
+ * PURE. What is wrong with a rig's subject dials; empty when nothing is.
+ *
+ * @param {Record<string, unknown>} subjects The subject dials by name (a null
+ *   value is an absent subject).
+ * @param {{asset?: string}} [rig] The rig, for the model's default URL.
+ * @returns {string[]} One `<dial> (<reason>)` string per problem.
+ */
+export function subjectDialViolations(subjects, rig = {}) {
+  const out = [];
+  const present = Object.fromEntries(
+    Object.entries(subjects ?? {}).filter(([, v]) => v !== null),
+  );
+  for (const key of Object.keys(present)) {
+    if (!SUBJECT_DIALS.includes(key)) {
+      out.push(`${key} (not a subject dial)`);
+    } else if (!isObject(present[key])) {
+      out.push(`${key} (must be an object or null)`);
+    }
+  }
+  if (out.length > 0) {
+    return out;
+  }
+  const { model, tileset, cumulusClouds, classification } = present;
+  if (model) {
+    const reasons = positionViolations("model", model);
+    const url = model.url ?? rig?.asset;
+    if (!isLocalAsset(url)) {
+      reasons.push(
+        "model.url (or the rig's asset) must name a file under /Apps/SampleData/",
+      );
+    }
+    if (model.heading !== undefined && !isNumber(model.heading)) {
+      reasons.push("model.heading must be finite degrees");
+    }
+    if (
+      model.scale !== undefined &&
+      !(isNumber(model.scale) && model.scale > 0)
+    ) {
+      reasons.push("model.scale must be a positive number");
+    }
+    out.push(...reasons.map((r) => `model (${r})`));
+  }
+  if (tileset) {
+    const reasons = [];
+    if (!isLocalAsset(tileset.url)) {
+      reasons.push("tileset.url must name a file under /Apps/SampleData/");
+    }
+    if (
+      tileset.maximumScreenSpaceError !== undefined &&
+      !(
+        isNumber(tileset.maximumScreenSpaceError) &&
+        tileset.maximumScreenSpaceError > 0
+      )
+    ) {
+      reasons.push("tileset.maximumScreenSpaceError must be a positive number");
+    }
+    out.push(...reasons.map((r) => `tileset (${r})`));
+  }
+  if (cumulusClouds) {
+    const reasons = listViolations(
+      "cumulusClouds.clouds",
+      cumulusClouds.clouds,
+      (at, c) => [
+        ...positionViolations(at, c),
+        ...(isVector(c.scale, 2) && c.scale.every((v) => v > 0)
+          ? []
+          : [`${at}.scale must be two positive numbers`]),
+        ...(isVector(c.maximumSize, 3) && c.maximumSize.every((v) => v > 0)
+          ? []
+          : [`${at}.maximumSize must be three positive numbers`]),
+        ...(isNumber(c.slice) && c.slice >= 0 && c.slice <= 1
+          ? []
+          : [`${at}.slice must be a number in [0, 1]`]),
+        ...(isNumber(c.brightness) && c.brightness >= 0
+          ? []
+          : [`${at}.brightness must be a non-negative number`]),
+      ],
+    );
+    if (
+      cumulusClouds.noiseDetail !== undefined &&
+      !(isNumber(cumulusClouds.noiseDetail) && cumulusClouds.noiseDetail > 0)
+    ) {
+      reasons.push("cumulusClouds.noiseDetail must be a positive number");
+    }
+    out.push(...reasons.map((r) => `cumulusClouds (${r})`));
+  }
+  if (classification) {
+    const reasons = listViolations(
+      "classification.boxes",
+      classification.boxes,
+      (at, b) => [
+        ...positionViolations(at, b),
+        ...(isVector(b.dimensions, 3) && b.dimensions.every((v) => v > 0)
+          ? []
+          : [`${at}.dimensions must be three positive numbers`]),
+        ...(isVector(b.color, 4) && b.color.every((v) => v >= 0 && v <= 1)
+          ? []
+          : [`${at}.color must be four numbers in [0, 1]`]),
+      ],
+    );
+    if (!tileset) {
+      reasons.push(
+        "a classification primitive classifies 3D tiles: the page needs a tileset dial",
+      );
+    }
+    out.push(...reasons.map((r) => `classification (${r})`));
+  }
+  return out;
+}
+
+/**
+ * PURE. The JSON-safe payload of the present subjects, or null when the rig
+ * declares none. Call only after {@link subjectDialViolations} is empty.
+ *
+ * @param {Record<string, unknown>} subjects
+ * @param {{asset?: string}} [rig]
+ * @returns {object|null}
+ */
+export function subjectPayload(subjects, rig = {}) {
+  const present = Object.fromEntries(
+    Object.entries(subjects ?? {}).filter(([, v]) => v !== null),
+  );
+  if (Object.keys(present).length === 0) {
+    return null;
+  }
+  const payload = JSON.parse(JSON.stringify(present));
+  if (payload.model && payload.model.url === undefined) {
+    payload.model.url = rig?.asset;
+  }
+  return payload;
+}
+
+/**
+ * PAGE SIDE. Add the subjects, await them and read them back. Self-contained:
+ * everything it uses arrives in its argument.
+ *
+ * @param {{moduleUrl: string, subjects: object, maxFrames: number}} input
+ * @returns {Promise<{dials: Record<string, object>, frames: number}>}
+ */
+export async function pageApplySubjectDials(input) {
+  const C = await import(input.moduleUrl);
+  const viewer = globalThis.viewer;
+  const scene = viewer.scene;
+  const subjects = input.subjects;
+  const message = (e) => String(e && e.message ? e.message : e);
+  const assetUrl = (url) =>
+    new URL(`/${String(url).replace(/^\/+/, "")}`, location.origin).href;
+  const built = {};
+  const failed = {};
+  const at = (s) => C.Cartesian3.fromDegrees(s.lon, s.lat, s.height);
+
+  if (subjects.model) {
+    const m = subjects.model;
+    try {
+      const position = at(m);
+      const hpr = new C.HeadingPitchRoll(
+        C.Math.toRadians(m.heading ?? 0),
+        0,
+        0,
+      );
+      built.model = scene.primitives.add(
+        await C.Model.fromGltfAsync({
+          url: assetUrl(m.url),
+          modelMatrix: C.Transforms.headingPitchRollToFixedFrame(position, hpr),
+          scale: m.scale ?? 1,
+        }),
+      );
+    } catch (e) {
+      failed.model = `the model was not created: ${message(e)}`;
+    }
+  }
+  if (subjects.tileset) {
+    const t = subjects.tileset;
+    try {
+      built.tileset = scene.primitives.add(
+        await C.Cesium3DTileset.fromUrl(assetUrl(t.url), {
+          ...(t.maximumScreenSpaceError === undefined
+            ? {}
+            : { maximumScreenSpaceError: t.maximumScreenSpaceError }),
+        }),
+      );
+    } catch (e) {
+      failed.tileset = `the tileset was not created: ${message(e)}`;
+    }
+  }
+  if (subjects.cumulusClouds) {
+    const k = subjects.cumulusClouds;
+    try {
+      const collection = new C.CloudCollection({
+        ...(k.noiseDetail === undefined ? {} : { noiseDetail: k.noiseDetail }),
+      });
+      for (const c of k.clouds) {
+        collection.add({
+          position: at(c),
+          scale: new C.Cartesian2(c.scale[0], c.scale[1]),
+          maximumSize: new C.Cartesian3(...c.maximumSize),
+          slice: c.slice,
+          brightness: c.brightness,
+        });
+      }
+      built.cumulusClouds = scene.primitives.add(collection);
+    } catch (e) {
+      failed.cumulusClouds = `the cloud collection was not created: ${message(e)}`;
+    }
+  }
+  if (subjects.classification) {
+    try {
+      const instances = subjects.classification.boxes.map(
+        (b, i) =>
+          new C.GeometryInstance({
+            id: `classification-box-${i}`,
+            geometry: C.BoxGeometry.fromDimensions({
+              vertexFormat: C.PerInstanceColorAppearance.VERTEX_FORMAT,
+              dimensions: new C.Cartesian3(...b.dimensions),
+            }),
+            modelMatrix: C.Transforms.eastNorthUpToFixedFrame(at(b)),
+            attributes: {
+              color: C.ColorGeometryInstanceAttribute.fromColor(
+                new C.Color(...b.color),
+              ),
+            },
+          }),
+      );
+      built.classification = scene.primitives.add(
+        new C.ClassificationPrimitive({
+          geometryInstances: instances,
+          classificationType: C.ClassificationType.CESIUM_3D_TILE,
+        }),
+      );
+    } catch (e) {
+      failed.classification = `the classification primitive was not created: ${message(e)}`;
+    }
+  }
+
+  const readiness = {
+    model: (p) => p.ready === true,
+    tileset: (p) =>
+      p.tilesLoaded === true && p.statistics.numberOfTilesWithContentReady > 0,
+    // WebGL bakes the noise texture in a compute command and sets `_ready`;
+    // WebGPU bakes it on the CPU and hands the collection to its renderer.
+    cumulusClouds: (p) => p._ready === true || p._featureRenderer !== undefined,
+    classification: (p) => p.ready === true,
+  };
+  const allReady = () =>
+    Object.entries(built).every(([key, p]) => readiness[key](p));
+  let frames = 0;
+  while (frames < input.maxFrames && !allReady()) {
+    scene.initializeFrame();
+    scene.render(viewer.clock.currentTime);
+    frames += 1;
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+
+  const camera = scene.camera;
+  const culling = camera.frustum.computeCullingVolume(
+    camera.positionWC,
+    camera.directionWC,
+    camera.upWC,
+  );
+  const width = scene.canvas.clientWidth;
+  const height = scene.canvas.clientHeight;
+  const inFrame = (sphere) => {
+    if (!sphere) {
+      return { inFrustum: false, onCanvas: false, window: null };
+    }
+    const inFrustum = culling.computeVisibility(sphere) !== C.Intersect.OUTSIDE;
+    const w = C.SceneTransforms.worldToWindowCoordinates(scene, sphere.center);
+    const onCanvas =
+      !!w && w.x >= 0 && w.y >= 0 && w.x <= width && w.y <= height;
+    return {
+      inFrustum,
+      onCanvas,
+      window: w ? [Math.round(w.x), Math.round(w.y)] : null,
+      radius: sphere.radius,
+    };
+  };
+  const sphereOf = (s, extent) =>
+    new C.BoundingSphere(at(s), 0.5 * Math.hypot(...extent));
+  const spheresIn = (list, extentOf) =>
+    list.map((s) => inFrame(sphereOf(s, extentOf(s))));
+
+  const dials = {};
+  for (const key of Object.keys(subjects)) {
+    const requested = subjects[key];
+    const p = built[key];
+    if (!p) {
+      dials[key] = {
+        requested,
+        observed: undefined,
+        applied: false,
+        reason: failed[key] ?? "not created",
+      };
+      continue;
+    }
+    const ready = readiness[key](p);
+    let observed;
+    let visible;
+    if (key === "model") {
+      const view = ready ? inFrame(p.boundingSphere) : inFrame(null);
+      observed = { ready, ...view };
+      visible = view.inFrustum && view.onCanvas;
+    } else if (key === "tileset") {
+      const s = p.statistics;
+      const view = inFrame(p.boundingSphere);
+      observed = {
+        ready,
+        tilesLoaded: p.tilesLoaded,
+        tilesWithContentReady: s.numberOfTilesWithContentReady,
+        selected: s.selected,
+        commands: s.numberOfCommands,
+        ...view,
+      };
+      // `commands` is recorded, never required: the count is the growth of
+      // the frame's command list, and the WebGPU tile pass draws its content
+      // outside that list (it reads 0 there while the tiles draw).
+      visible = view.inFrustum && view.onCanvas && s.selected > 0;
+    } else if (key === "cumulusClouds") {
+      const views = spheresIn(requested.clouds, (c) => [
+        c.scale[0],
+        c.scale[1],
+        c.scale[0],
+      ]);
+      observed = {
+        ready,
+        length: p.length,
+        inFrame: views.filter((v) => v.inFrustum && v.onCanvas).length,
+        windows: views.map((v) => v.window),
+      };
+      visible =
+        p.length === requested.clouds.length &&
+        observed.inFrame === requested.clouds.length;
+    } else {
+      const views = spheresIn(requested.boxes, (b) => b.dimensions);
+      observed = {
+        ready,
+        boxes: requested.boxes.length,
+        inFrame: views.filter((v) => v.inFrustum && v.onCanvas).length,
+        windows: views.map((v) => v.window),
+      };
+      visible =
+        observed.inFrame === requested.boxes.length &&
+        built.tileset !== undefined;
+    }
+    const applied = ready && visible;
+    dials[key] = {
+      requested,
+      observed,
+      applied,
+      ...(applied
+        ? {}
+        : {
+            reason: ready
+              ? "the subject is ready but not in the frame"
+              : `the subject was not ready after ${frames} frames`,
+          }),
+    };
+  }
+  return { dials, frames };
+}
+
+/**
+ * NODE SIDE. Add a payload's subjects on the page; the answer's `dials` are
+ * the read-back rows the stage merges.
+ *
+ * @param {{evaluate: Function}} page
+ * @param {{moduleUrl: string, subjects: object}} input
+ * @returns {Promise<{dials: Record<string, object>, frames: number}>}
+ */
+export function applySubjectDials(page, { moduleUrl, subjects }) {
+  return page.evaluate(pageApplySubjectDials, {
+    moduleUrl,
+    subjects,
+    maxFrames: SUBJECT_READY_MAX_FRAMES,
+  });
+}
+
+export default {
+  SUBJECT_DIALS,
+  SUBJECT_READY_MAX_FRAMES,
+  applySubjectDials,
+  pageApplySubjectDials,
+  subjectDialViolations,
+  subjectPayload,
+};

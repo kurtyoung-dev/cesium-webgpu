@@ -47,7 +47,8 @@ const REGISTRY_CENSUS = {
   // One more: the frame-sequence cells' seabed rig (rigs/water-proof-seq-column-seabed.mjs), tagged water.
   // Two more: the TAA cells' sky-and-bars rig (rigs/taa-sky-bars.mjs) and the same scene for the TAA negative control (rigs/taa-sky-bars-control.mjs), tagged taa.
   // Three more: the single-deck specialisation rigs of landing cells E-ON-full, E-ON-full-night and E-ON-full-orbit (cloud).
-  total: 313,
+  // Two more: the subject identity cells' tileset-and-classification rig and cumulus rig, tagged saved-view.
+  total: 315,
   byTag: {
     "wave-end": 10,
     // The seeded set DX-101 names had 15 cloud rigs. The cloud count reached 17
@@ -80,7 +81,7 @@ const REGISTRY_CENSUS = {
     "orbital-ladder": 4,
     // default-2d-pinned and default-columbus-pinned (the identity rigs for
     // landing cells E-ID-2d and E-ID-cv) joined the three default views.
-    "saved-view": 7,
+    "saved-view": 9,
     // The Sandcastle2 Video demo joined the three legacy-gallery demos for
     // `probe-stub-texture-uploads.mjs`.
     // The Sandcastle2 global water and weather demo (lane A salvage of the
