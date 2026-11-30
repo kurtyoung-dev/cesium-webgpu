@@ -122,7 +122,12 @@ test("frozen registry and water-baseline oracles retain their normalized identit
 test("infrastructure imports close without cloud renderers or generated shaders", () => {
   assert.deepEqual(
     inputs.map((input) => path.basename(input)).sort(),
-    ["WebGPUDeviceInvalidationBus.ts", ...frozen.keys()].sort(),
+    [
+      "WebGPUDeviceInvalidationBus.ts",
+      // The render-pipeline cache's descriptor builder, split out of the cache.
+      "WebGPURenderPipelineDescriptorBuilder.ts",
+      ...frozen.keys(),
+    ].sort(),
   );
 });
 test("published flag values, source IDs and existing-entry order remain intact", () => {

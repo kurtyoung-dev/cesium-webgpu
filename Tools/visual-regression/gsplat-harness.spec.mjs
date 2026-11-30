@@ -4330,8 +4330,11 @@ for (const mutant of G6E_MUTANTS) {
 // than a restatement of the current code.
 // ────────────────────────────────────────────────────────────────────────────
 
-const SCENE_RENDERER_PATH =
-  "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts";
+// The scene renderer's (`WebGPUSceneRenderer.ts`) `_resumeScenePass` and
+// `_clearDepthStencil` delegate to
+// `resumeSceneRendererPass` and `clearSceneDepthStencil` in this companion.
+const SCENE_PASSES_PATH =
+  "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererFrustumAndOpaquePasses.ts";
 const FRUSTUM_LOOP_PATH =
   "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererFrustumLoop.ts";
 const GLOBE_DEPTH_PATH =
@@ -4361,38 +4364,35 @@ const codeOnly = (block) =>
     .map((line) => line.replace(/^\s*\/\/.*$/, "").replace(/^\s*\*.*$/, ""))
     .join("\n");
 
-function assertResumeLoadsDepth(sceneRendererSource) {
+function assertResumeLoadsDepth(scenePassesSource) {
   const body = codeOnly(
-    tsBlock(
-      sceneRendererSource,
-      "public _resumeScenePass(context: WebGPUContext)",
-    ),
+    tsBlock(scenePassesSource, "export function resumeSceneRendererPass("),
   );
   assert.match(
     body,
     /depthLoadOp: "load"/,
-    `${SCENE_RENDERER_PATH}: _resumeScenePass no longer re-opens with depthLoadOp "load" — every intra-frustum end/resume now wipes depth`,
+    `${SCENE_PASSES_PATH}: resumeSceneRendererPass (the host's _resumeScenePass) no longer re-opens with depthLoadOp "load" — every intra-frustum end/resume now wipes depth`,
   );
   assert.match(
     body,
     /stencilLoadOp: "load"/,
-    `${SCENE_RENDERER_PATH}: _resumeScenePass no longer preserves stencil across the re-open`,
+    `${SCENE_PASSES_PATH}: resumeSceneRendererPass (the host's _resumeScenePass) no longer preserves stencil across the re-open`,
   );
   assert.doesNotMatch(
     body,
     /depthLoadOp: "clear"/,
-    `${SCENE_RENDERER_PATH}: _resumeScenePass clears depth`,
+    `${SCENE_PASSES_PATH}: resumeSceneRendererPass (the host's _resumeScenePass) clears depth`,
   );
 }
 
 test("G6f: _resumeScenePass re-opens the scene pass with depthLoadOp load", () => {
-  assertResumeLoadsDepth(readNormalized(SCENE_RENDERER_PATH));
+  assertResumeLoadsDepth(readNormalized(SCENE_PASSES_PATH));
 });
 
 test("G6f: _clearDepthStencil is the only depth-CLEARING re-open", () => {
-  const source = readNormalized(SCENE_RENDERER_PATH);
+  const source = readNormalized(SCENE_PASSES_PATH);
   const clearBody = codeOnly(
-    tsBlock(source, "public _clearDepthStencil(context: WebGPUContext)"),
+    tsBlock(source, "export function clearSceneDepthStencil("),
   );
   // It clears by FORWARDING the attachment unmodified — `getDepthStencilAttachment`
   // defaults to depthLoadOp "clear". That is the whole mechanism, and it is what
@@ -4400,7 +4400,7 @@ test("G6f: _clearDepthStencil is the only depth-CLEARING re-open", () => {
   assert.match(
     clearBody,
     /const depthStencilAttachment = colorTarget\.getDepthStencilAttachment\?\.\(\);/,
-    `${SCENE_RENDERER_PATH}: _clearDepthStencil no longer forwards the default (clearing) depth attachment`,
+    `${SCENE_PASSES_PATH}: clearSceneDepthStencil (the host's _clearDepthStencil) no longer forwards the default (clearing) depth attachment`,
   );
   // ...and the default really is "clear", at the producer.
   const targetSource = readNormalized(
@@ -4503,11 +4503,11 @@ test("G6f: the depth-repack's own pass cannot touch scene depth", () => {
 const G6F_MUTANTS = [
   {
     name: "_resumeScenePass re-opens with depthLoadOp clear",
-    path: SCENE_RENDERER_PATH,
+    path: SCENE_PASSES_PATH,
     mutate: (source) =>
       source.replace(
-        `          depthLoadOp: "load" as GPULoadOp,`,
-        `          depthLoadOp: "clear" as GPULoadOp,`,
+        `        depthLoadOp: "load" as GPULoadOp,`,
+        `        depthLoadOp: "clear" as GPULoadOp,`,
       ),
     check: assertResumeLoadsDepth,
     because: /no longer re-opens with depthLoadOp "load"|clears depth/,

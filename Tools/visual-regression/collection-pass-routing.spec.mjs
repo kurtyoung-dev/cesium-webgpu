@@ -67,6 +67,8 @@ import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { SPLIT_COMPANIONS } from "./lib/engine-stub-bundler.mjs";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..", "..");
 const readNormalized = (relative) =>
@@ -303,6 +305,8 @@ test("Pass slot 8 is dispatched ONLY by the 3D-Tile classification chain, so it 
   // 3D-Tile classification chain, and by NOTHING in a scene without it.
   for (const file of [
     "WebGPUSceneRenderer.ts",
+    // The code split out of the host lives in its companions.
+    ...SPLIT_COMPANIONS.get("WebGPUSceneRenderer").map((name) => `${name}.ts`),
     "WebGPUSceneRendererFrustumLoop.ts",
     "WebGPUSceneRendererTranslucentPass.ts",
     "WebGPUSceneRendererGlobePass.ts",

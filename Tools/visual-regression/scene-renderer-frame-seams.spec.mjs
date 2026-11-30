@@ -1,5 +1,6 @@
 // scene-renderer-frame-seams.spec.mjs — browser-free guards for three
-// frame-entry seams in `WebGPUSceneRenderer.ts`. Pure Node: no browser, no GPU,
+// frame-entry seams of the WebGPU scene renderer (`WebGPUSceneRenderer.ts` and
+// its split companions). Pure Node: no browser, no GPU,
 // no build.
 //
 // @purpose Guards the opaque-pass frame-start bookkeeping hoist, the viewport clamp's live-canvas bound, and the indirect run-of-one error report.
@@ -48,8 +49,8 @@
 // live. Every mutation goes through a vacuity check that fails loudly if its
 // anchor text has moved.
 //
-// CRLF: this repo checks out with `core.autocrlf=true`; the mutation anchors
-// below are matched against the source's own line terminators.
+// CRLF: this repo checks out with `core.autocrlf=true`; the bundler reads every
+// source with LF line terminators, so the mutation anchors below use LF.
 //
 // Run: node --test Tools/visual-regression/scene-renderer-frame-seams.spec.mjs
 
@@ -58,7 +59,7 @@ import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { bundle } from "./lib/engine-stub-bundler.mjs";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const engineWebGPU = resolve(
@@ -66,7 +67,9 @@ const engineWebGPU = resolve(
   "../../packages/engine/Source/Renderer/WebGPU",
 );
 const RENDERER_PATH = resolve(engineWebGPU, "WebGPUSceneRenderer.ts");
-const RENDERER_SOURCE = await readFile(RENDERER_PATH, "utf8");
+const RENDERER_SOURCE = (await readFile(RENDERER_PATH, "utf8"))
+  .split("\r\n")
+  .join("\n");
 
 // The real pass indices. `Pass.js` is a dependency-free enum object, so it
 // imports directly; the bundle below resolves the same file for real rather
@@ -78,151 +81,46 @@ const { default: Pass } = await import(
 // Two dependencies are bundled for real rather than stubbed: `Pass.js` for the
 // pass indices, and `WebGPUDeviceInvalidationBus.js` for the device-liveness
 // registry the frame entry points consult. Both are dependency-free. The
-// liveness one has to be real because the stub below answers every call with a
+// liveness one has to be real because the stub answers every call with a
 // truthy Proxy, which would make `isDeviceLost(context._device)` true for a
 // context that never had a device - the renderer would decline every frame in
 // this file and the behavioural assertions would be measuring the stub.
 //
-// Each stubbed dependency is generated as a REAL ES module exporting exactly
-// the names the renderer imports from it. A CommonJS proxy is not usable here:
-// esbuild's interop materialises the namespace by copying the module's OWN
-// property names, and a proxy has none to copy, so every named import would
-// arrive undefined. Scanning the import statements instead keeps the stub
-// honest — a dependency the renderer stops importing stops being stubbed.
-const MAKE = [
-  "const make = () =>",
-  "  new Proxy(function () {}, {",
-  "    get: (t, k) => (typeof k === 'symbol' ? undefined : make()),",
-  "    apply: () => make(),",
-  "    construct: () => make(),",
-  "  });",
-].join("\n");
+// The shared bundler (`lib/engine-stub-bundler.mjs`) also keeps the renderer's
+// split companions real: the opaque pass, the frame entry and the indirect batch
+// executor under test live in `WebGPUSceneRendererFrustumAndOpaquePasses.ts`,
+// `WebGPUSceneRendererExecuteCommands.ts` and `WebGPUSceneRendererCommandBatch.ts`.
+// Every other dependency is a generated ES module exporting a Proxy per name its
+// importers take, so a dependency the renderer stops importing stops being
+// stubbed.
+const REAL = ["Pass.js", "WebGPUDeviceInvalidationBus.js"];
 
 /**
- * Maps each imported specifier to the binding names taken from it.
- *
- * @param {string} source The renderer source.
- * @returns {Map<string, {names: Set<string>, hasDefault: boolean}>} The map.
- */
-function scanImports(source) {
-  const imports = new Map();
-  const pattern = /import\b([\s\S]*?)from\s*"([^"]+)"\s*;/g;
-  let match;
-  while ((match = pattern.exec(source)) !== null) {
-    const [, rawClause, specifier] = match;
-    const clause = rawClause.replace(/^\s*type\s+/, "").trim();
-    const entry = imports.get(specifier) ?? {
-      names: new Set(),
-      hasDefault: false,
-    };
-    const braced = clause.match(/\{([\s\S]*)\}/);
-    if (braced) {
-      for (const part of braced[1].split(",")) {
-        const name = part.replace(/^\s*type\s+/, "").trim();
-        if (name.length === 0) {
-          continue;
-        }
-        // `{ backToFront as _localName }` exports `backToFront`; the alias is
-        // only the local binding, so the stub must declare the ORIGINAL name.
-        const exported = name.split(/\s+as\s+/)[0].trim();
-        if (exported === "default") {
-          entry.hasDefault = true;
-        } else {
-          entry.names.add(exported);
-        }
-      }
-    }
-    const defaultBinding = clause.split("{")[0].replace(/,\s*$/, "").trim();
-    if (defaultBinding.length > 0) {
-      entry.hasDefault = true;
-    }
-    imports.set(specifier, entry);
-  }
-  return imports;
-}
-
-const IMPORTS = scanImports(RENDERER_SOURCE);
-
-/**
- * Generates the stub module text for one specifier.
- *
- * @param {string} specifier The import specifier being stubbed.
- * @returns {string} ES module source.
- */
-function stubFor(specifier) {
-  const entry = IMPORTS.get(specifier) ?? {
-    names: new Set(),
-    hasDefault: true,
-  };
-  const lines = [MAKE];
-  for (const name of entry.names) {
-    lines.push(`export const ${name} = make();`);
-  }
-  lines.push("export default make();");
-  return lines.join("\n");
-}
-
-/**
- * Bundles the renderer with every dependency stubbed except the real `Pass`
- * and the real device-liveness registry, optionally through a source mutation,
- * and imports the result.
+ * Bundles the renderer with every dependency stubbed except `Pass`, the
+ * device-liveness registry and the renderer's split companions, optionally
+ * through a source mutation of the host or of one companion, and imports the
+ * result.
  *
  * @param {(source: string) => string} [mutate] Source rewrite.
  * @param {string} [label] Name used in the did-it-change assertion.
+ * @param {string} [basename] The file the rewrite applies to: the host
+ *   `WebGPUSceneRenderer.ts` (the default) or one of its companions.
  * @returns {Promise<Record<string, unknown>>} The module namespace.
  */
-async function importRenderer(mutate, label) {
-  let source = RENDERER_SOURCE;
-  if (mutate) {
-    source = mutate(RENDERER_SOURCE);
-    assert.notEqual(
-      source,
-      RENDERER_SOURCE,
-      `the ${label} mutation changed nothing — its anchor text has moved, so ` +
-        `this mutation test would pass vacuously and the result it exists to ` +
-        `falsify would be unfalsifiable`,
-    );
-  }
-  const result = await build({
-    stdin: {
-      contents: source,
-      resolveDir: engineWebGPU,
-      sourcefile: "WebGPUSceneRenderer.ts",
-      loader: "ts",
-    },
-    bundle: true,
-    write: false,
-    format: "esm",
-    target: "es2022",
-    logLevel: "silent",
-    plugins: [
-      {
-        name: "stub-dependencies",
-        setup(pluginBuild) {
-          pluginBuild.onResolve({ filter: /.*/ }, (args) => {
-            if (args.kind === "entry-point") {
-              return undefined;
-            }
-            if (args.path.endsWith("/Pass.js")) {
-              return undefined;
-            }
-            if (args.path.endsWith("/WebGPUDeviceInvalidationBus.js")) {
-              return undefined;
-            }
-            return { path: args.path, namespace: "stub" };
-          });
-          pluginBuild.onLoad({ filter: /.*/, namespace: "stub" }, (args) => ({
-            contents: stubFor(args.path),
-            loader: "js",
-          }));
-        },
-      },
-    ],
+async function importRenderer(
+  mutate,
+  label,
+  basename = "WebGPUSceneRenderer.ts",
+) {
+  const onHost = basename === "WebGPUSceneRenderer.ts";
+  return bundle({
+    path: RENDERER_PATH,
+    source: RENDERER_SOURCE,
+    real: REAL,
+    mutate: onHost ? mutate : undefined,
+    label,
+    overrides: !onHost && mutate ? [{ basename, mutate, label }] : [],
   });
-  const code = result.outputFiles[0].text;
-  return import(
-    `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`
-  );
 }
 
 const baseline = await importRenderer();
@@ -358,22 +256,26 @@ test("1c picking and non-zero frustum indices still skip the bookkeeping", () =>
 });
 
 const BOOKKEEPING_GATE =
-  "    if (!config.picking && this._currentFrustumIndex === 0) {";
+  "  if (!config.picking && host._currentFrustumIndex === 0) {";
 
 test("1d mutation (absence): deleting the hoisted block turns 1a red", async () => {
-  const module = await importRenderer((source) => {
-    const start = source.indexOf(
-      "    // Run frame-start bookkeeping at the top of every opaque pass",
-    );
-    const gate = source.indexOf(BOOKKEEPING_GATE, start);
-    const last = source.indexOf(
-      "      trimMap(this._lastCullResultsByFrustum);",
-      gate,
-    );
-    assert.ok(start > 0 && gate > start && last > gate, "anchors moved");
-    const close = source.indexOf("    }", last) + "    }".length;
-    return source.slice(0, start) + source.slice(close);
-  }, "bookkeeping-absence");
+  const module = await importRenderer(
+    (source) => {
+      const start = source.indexOf(
+        "  // Run frame-start bookkeeping at the top of every opaque pass",
+      );
+      const gate = source.indexOf(BOOKKEEPING_GATE, start);
+      const last = source.indexOf(
+        "    trimMap(host._lastCullResultsByFrustum);",
+        gate,
+      );
+      assert.ok(start > 0 && gate > start && last > gate, "anchors moved");
+      const close = source.indexOf("  }", last) + "  }".length;
+      return source.slice(0, start) + source.slice(close);
+    },
+    "bookkeeping-absence",
+    "WebGPUSceneRendererFrustumAndOpaquePasses.ts",
+  );
   assert.throws(
     () => {
       const observed = runEmptyFrustumZeroFrame(module);
@@ -390,9 +292,10 @@ test("1e mutation (inertness): an unreachable hoisted block turns 1a red", async
     (source) =>
       source.replace(
         BOOKKEEPING_GATE,
-        "    if (false && !config.picking && this._currentFrustumIndex === 0) {",
+        "  if (false && !config.picking && host._currentFrustumIndex === 0) {",
       ),
     "bookkeeping-inertness",
+    "WebGPUSceneRendererFrustumAndOpaquePasses.ts",
   );
   assert.throws(
     () => {
@@ -464,14 +367,15 @@ test("2c mutation (inertness): computing the bound but not using it turns 2a red
     (source) =>
       source
         .replace(
-          "        Math.min(clampWidth - this._viewportX, vp.width | 0),",
-          "        Math.min(this._width - this._viewportX, vp.width | 0),",
+          "      Math.min(clampWidth - host._viewportX, vp.width | 0),",
+          "      Math.min(host._width - host._viewportX, vp.width | 0),",
         )
         .replace(
-          "        Math.min(clampHeight - this._viewportY, vp.height | 0),",
-          "        Math.min(this._height - this._viewportY, vp.height | 0),",
+          "      Math.min(clampHeight - host._viewportY, vp.height | 0),",
+          "      Math.min(host._height - host._viewportY, vp.height | 0),",
         ),
     "clamp-inertness",
+    "WebGPUSceneRendererExecuteCommands.ts",
   );
   assert.throws(
     () =>
@@ -494,14 +398,15 @@ test("2d mutation (absence): the fallback branch reverted turns 2b red", async (
     (source) =>
       source
         .replace(
-          "      this._viewportWidth = clampWidth;",
-          "      this._viewportWidth = this._width;",
+          "    host._viewportWidth = clampWidth;",
+          "    host._viewportWidth = host._width;",
         )
         .replace(
-          "      this._viewportHeight = clampHeight;",
-          "      this._viewportHeight = this._height;",
+          "    host._viewportHeight = clampHeight;",
+          "    host._viewportHeight = host._height;",
         ),
     "clamp-fallback-absence",
+    "WebGPUSceneRendererExecuteCommands.ts",
   );
   assert.throws(
     () =>
@@ -587,15 +492,19 @@ test("3b a different failure is still reported", () => {
 });
 
 test("3c mutation (absence): restoring the silent catch turns 3a red", async () => {
-  const module = await importRenderer((source) => {
-    const start = source.indexOf(
-      "        // A run of one still failed to draw, so report it through",
-    );
-    assert.ok(start > 0, "anchor moved");
-    const tail = source.indexOf("        }\r\n      }\r\n", start);
-    assert.ok(tail > start, "catch-body tail anchor moved");
-    return `${source.slice(0, start)}        void e;\r\n${source.slice(tail + "        }\r\n".length)}`;
-  }, "report-absence");
+  const module = await importRenderer(
+    (source) => {
+      const start = source.indexOf(
+        "        // A run of one still failed to draw, so report it through",
+      );
+      assert.ok(start > 0, "anchor moved");
+      const tail = source.indexOf("        }\n      }\n", start);
+      assert.ok(tail > start, "catch-body tail anchor moved");
+      return `${source.slice(0, start)}        void e;\n${source.slice(tail + "        }\n".length)}`;
+    },
+    "report-absence",
+    "WebGPUSceneRendererCommandBatch.ts",
+  );
   assert.equal(
     runFailingSingletonDraws(module, ["pipeline is not bound"]).length,
     0,
@@ -604,19 +513,23 @@ test("3c mutation (absence): restoring the silent catch turns 3a red", async () 
 });
 
 test("3d mutation (inertness): an unreachable report turns 3a red", async () => {
-  const module = await importRenderer((source) => {
-    // Four sites in this file share this shape. Anchor to the run-of-one
-    // report's own comment first, or the mutation lands on an unrelated one
-    // and the test passes while proving nothing.
-    const start = source.indexOf(
-      "        // A run of one still failed to draw, so report it through",
-    );
-    assert.ok(start > 0, "run-of-one report anchor moved");
-    const anchor = "        if (!warned.has(key)) {";
-    const at = source.indexOf(anchor, start);
-    assert.ok(at > start, "dedupe gate anchor moved");
-    return `${source.slice(0, at)}        if (false && !warned.has(key)) {${source.slice(at + anchor.length)}`;
-  }, "report-inertness");
+  const module = await importRenderer(
+    (source) => {
+      // Four sites in this file share this shape. Anchor to the run-of-one
+      // report's own comment first, or the mutation lands on an unrelated one
+      // and the test passes while proving nothing.
+      const start = source.indexOf(
+        "        // A run of one still failed to draw, so report it through",
+      );
+      assert.ok(start > 0, "run-of-one report anchor moved");
+      const anchor = "        if (!warned.has(key)) {";
+      const at = source.indexOf(anchor, start);
+      assert.ok(at > start, "dedupe gate anchor moved");
+      return `${source.slice(0, at)}        if (false && !warned.has(key)) {${source.slice(at + anchor.length)}`;
+    },
+    "report-inertness",
+    "WebGPUSceneRendererCommandBatch.ts",
+  );
   assert.equal(
     runFailingSingletonDraws(module, ["pipeline is not bound"]).length,
     0,

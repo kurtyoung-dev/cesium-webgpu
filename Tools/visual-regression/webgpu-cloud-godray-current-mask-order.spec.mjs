@@ -2667,12 +2667,12 @@ test("the scene-boundary predicates reject per-frustum and first-half compositio
     stubSources: SCENE_FRAME_STUB_SOURCES,
     overrides: [
       {
-        basename: "WebGPUSceneRenderer.ts",
+        basename: "WebGPUSceneRendererExecuteCommands.ts",
         mutate: (source) =>
           replaceExactlyOnce(
             source,
-            "        executePostFrustumChain(this, context, config, frustumCommandsList);",
-            "        for (let mutantIndex = 0; mutantIndex < frustumCommandsList.length; mutantIndex++) executePostFrustumChain(this, context, config, frustumCommandsList);",
+            "      executePostFrustumChain(host, context, config, frustumCommandsList);",
+            "      for (let mutantIndex = 0; mutantIndex < frustumCommandsList.length; mutantIndex++) executePostFrustumChain(host, context, config, frustumCommandsList);",
             "run the post-frustum chain once per frustum",
           ),
         label: "run post-frustum chain per frustum",
@@ -2694,12 +2694,12 @@ test("the scene-boundary predicates reject per-frustum and first-half compositio
     stubSources: SCENE_FRAME_STUB_SOURCES,
     overrides: [
       {
-        basename: "WebGPUSceneRenderer.ts",
+        basename: "WebGPUSceneRendererExecuteCommands.ts",
         mutate: (source) =>
           replaceExactlyOnce(
             source,
-            "    if (!config.deferComposite) {",
-            "    if (true) {",
+            "  if (!config.deferComposite) {",
+            "  if (true) {",
             "compose the first Scene2D half",
           ),
         label: "compose first Scene2D half",

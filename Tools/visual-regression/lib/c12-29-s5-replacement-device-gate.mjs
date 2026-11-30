@@ -271,7 +271,19 @@ export const C12_29_S5_REPLACEMENT_SOURCE_FILES = Object.freeze([
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceLayouts.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPURingBufferAllocator.ts",
+  // The scene renderer: its host and every companion of its split, as
+  // `SPLIT_COMPANIONS` in lib/engine-stub-bundler.mjs lists them (this file's
+  // import closure is a fixed policy set, so the list is written out and the
+  // scene-renderer split spec checks it against the table).
   "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererCommandBatch.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererDiagnostics.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererExecuteCommands.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererFrustumAndOpaquePasses.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererGBufferAndVelocity.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererGpuCulling.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererHiZAndGpuSort.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererPostAndDebugPasses.ts",
   "packages/engine/Source/Shaders/GlobeFS.js",
   "packages/engine/Source/Shaders/WebGPU/Globe/GlobeTerrain.js",
 ]);

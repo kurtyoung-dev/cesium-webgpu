@@ -18,6 +18,23 @@ import {
   isDeviceSuspect,
   markDeviceSuspect,
 } from "./WebGPUDeviceInvalidationBus.js";
+import {
+  blendStateSignature,
+  buildRenderPipelineGpuDescriptor,
+  stencilFaceSignature,
+} from "./WebGPURenderPipelineDescriptorBuilder.js";
+import type {
+  PipelineCacheEntry,
+  PipelineCacheVariantInfo,
+  PipelineVariant,
+  WebGPURenderPipelineDescriptor,
+} from "./WebGPURenderPipelineTypes.js";
+
+export type {
+  PipelineCacheVariantInfo,
+  PipelineVariant,
+  WebGPURenderPipelineDescriptor,
+};
 
 /**
  * Stable integer identity for GPU objects that participate in pipeline
@@ -60,262 +77,6 @@ export function webgpuObjectIdentity(obj: object | undefined | null): number {
     gpuObjectIdentity.set(obj, id);
   }
   return id;
-}
-
-/**
- * Compact signature for one stencil face state. Hand-serialized instead of
- * `JSON.stringify` because `generateCacheKey` runs on every cache lookup and
- * a four-field template beats a serializer walk; the four fields are the
- * complete `GPUStencilFaceState` surface.
- *
- * @param face the stencil face state, or undefined
- * @returns the signature, or the empty string when absent
- */
-function stencilFaceSignature(face: GPUStencilFaceState | undefined): string {
-  if (face === undefined) {
-    return "";
-  }
-  return `${face.compare ?? ""}.${face.failOp ?? ""}.${face.depthFailOp ?? ""}.${face.passOp ?? ""}`;
-}
-
-/**
- * Compact, default-normalized signature for one blend component. WebGPU's
- * dictionary defaults are part of pipeline identity even when a caller omits
- * them, so `{}` and the explicitly-spelled replacement component deliberately
- * produce the same signature.
- */
-function blendComponentSignature(component: GPUBlendComponent): string {
-  return `${component.operation ?? "add"}.${component.srcFactor ?? "one"}.${component.dstFactor ?? "zero"}`;
-}
-
-/**
- * Complete signature for a color target's blend state. An absent blend block
- * stays distinct from an explicitly enabled replacement blend: the latter is
- * still a blend-enabled pipeline state and is invalid for non-blendable target
- * formats even though its arithmetic happens to replace the destination.
- */
-function blendStateSignature(blend: GPUBlendState | undefined): string {
-  if (blend === undefined) {
-    return "-";
-  }
-  return `${blendComponentSignature(blend.color)}/${blendComponentSignature(blend.alpha)}`;
-}
-
-/**
- * Resolve the target state the pipeline builder will actually submit. A
- * descriptor target is the explicit contract, so variant blend/write-mask
- * fields only fill omitted target fields. The input descriptor is never
- * mutated, and the original array is retained when the variant changes
- * nothing.
- */
-function resolveColorTargets(
-  targets: Array<GPUColorTargetState | null>,
-  variant?: PipelineVariant,
-): Array<GPUColorTargetState | null> {
-  const variantBlend = variant?.blend;
-  const variantWriteMask =
-    variant?.colorWriteMask === undefined
-      ? undefined
-      : variant.colorWriteMask & 0xf;
-  if (variantBlend === undefined && variantWriteMask === undefined) {
-    return targets;
-  }
-
-  let changed = false;
-  const resolved = targets.map((target) => {
-    if (target === null) {
-      return target;
-    }
-    const blend = target.blend ?? variantBlend;
-    const writeMask = target.writeMask ?? variantWriteMask;
-    if (blend === target.blend && writeMask === target.writeMask) {
-      return target;
-    }
-    changed = true;
-    return {
-      ...target,
-      ...(blend === undefined ? {} : { blend }),
-      ...(writeMask === undefined ? {} : { writeMask }),
-    };
-  });
-  return changed ? resolved : targets;
-}
-
-/**
- * Pipeline descriptor for creating render pipelines
- */
-export interface WebGPURenderPipelineDescriptor {
-  /**
-   * Unique name/identifier for this pipeline
-   */
-  name: string;
-
-  /**
-   * Vertex shader module and entry point
-   */
-  vertex: {
-    module: GPUShaderModule;
-    entryPoint: string;
-    buffers?: GPUVertexBufferLayout[];
-  };
-
-  /**
-   * Fragment shader module and entry point (optional for depth-only passes)
-   */
-  fragment?: {
-    module: GPUShaderModule;
-    entryPoint: string;
-    targets: Array<GPUColorTargetState | null>;
-  };
-
-  /**
-   * Pipeline layout (bind group layouts)
-   */
-  layout?: GPUPipelineLayout | "auto";
-
-  /**
-   * Primitive topology and culling
-   */
-  primitive?: GPUPrimitiveState;
-
-  /**
-   * Depth and stencil state
-   */
-  depthStencil?: GPUDepthStencilState;
-
-  /**
-   * Multisample state
-   */
-  multisample?: GPUMultisampleState;
-
-  /**
-   * Optional explicit `ShaderDefine` bitmask (lo word) the shader modules were
-   * compiled with.
-   *
-   * Folding it into the cache key is defence in depth, not the primary
-   * mechanism: `generateCacheKey` already folds shader-module identity, and
-   * `WebGPUShaderModuleCache` hands out a distinct `GPUShaderModule` per
-   * `(sourceId, defines, definesHi, keySalt)`, so a define flip moves the key
-   * with or without this field.
-   *
-   * Set it when the producer has the mask to hand and wants the key to say so,
-   * as the globe does: it makes the axis legible in `describeCacheKey()`
-   * output and in `listPipelineVariants()` rows, and it keeps the key honest
-   * for a producer that composes a module from define-dependent source text
-   * outside the module cache, where two logically different variants could in
-   * principle be handed to one `createShaderModule` call.
-   */
-  defines?: number;
-
-  /**
-   * Companion hi word for {@link WebGPURenderPipelineDescriptor.defines}
-   * (`ShaderDefineHi`). Same optional, defence-in-depth status.
-   */
-  definesHi?: number;
-  definesExt?: number;
-}
-
-/**
- * Pipeline variant configuration
- */
-export interface PipelineVariant {
-  /**
-   * Depth test enabled. `false` removes depth state unless effective stencil
-   * operations require the attachment; that stencil-only form forces
-   * `depthCompare = "always"` and disables depth writes.
-   */
-  depthTest?: boolean;
-
-  /**
-   * Depth write enabled
-   */
-  depthWrite?: boolean;
-
-  /**
-   * Depth compare function
-   */
-  depthCompare?: GPUCompareFunction;
-
-  /**
-   * Cull mode
-   */
-  cullMode?: GPUCullMode;
-
-  /**
-   * Front face winding
-   */
-  frontFace?: GPUFrontFace;
-
-  /**
-   * Blend mode used for fragment targets that do not declare their own
-   * `blend` block. An explicit per-target descriptor block wins.
-   */
-  blend?: GPUBlendState;
-
-  /**
-   * Topology
-   */
-  topology?: GPUPrimitiveTopology;
-
-  /**
-   * Stencil front face operations
-   */
-  stencilFront?: GPUStencilFaceState;
-
-  /**
-   * Stencil back face operations
-   */
-  stencilBack?: GPUStencilFaceState;
-
-  /**
-   * Stencil read mask (0-255)
-   */
-  stencilReadMask?: number;
-
-  /**
-   * Stencil write mask (0-255)
-   */
-  stencilWriteMask?: number;
-
-  /**
-   * Color write mask applied to every color target in the descriptor's
-   * `fragment.targets`. WebGPU places `writeMask` on each
-   * `GPUColorTargetState` (not on the overall pipeline), but most
-   * callers want the same mask across all targets — the WebGL
-   * `gl.colorMask(r,g,b,a)` convention that the Proton-style stub
-   * tracks. The cache applies this override at pipeline build time
-   * via `Object.assign` onto each target.
-   *
-   * Valid values are 0 (no writes) through 0xF (RGBA all on). Matches
-   * `GPUColorWriteFlags` (RED=0x1, GREEN=0x2, BLUE=0x4, ALPHA=0x8).
-   */
-  colorWriteMask?: GPUColorWriteFlags;
-
-  /**
-   * Polygon-offset / depth-bias state. WebGL sets this via
-   * `gl.polygonOffset(factor, units)`; WebGPU bakes it into the
-   * pipeline's `depthStencil` descriptor as
-   * `depthBias`, `depthBiasSlopeScale`, `depthBiasClamp`. When a
-   * variant needs different depthBias (e.g. decals vs. shadow cast),
-   * the cache must materialize a separate pipeline — WebGPU has no
-   * per-draw override. Missing values default to 0 (no bias).
-   *
-   * Corresponds to WebGL `renderState.polygonOffset.{factor, units}`.
-   */
-  depthBias?: number;
-  depthBiasSlopeScale?: number;
-  depthBiasClamp?: number;
-
-  /**
-   * Constant blend color used with `src/dst-factor = constant` or
-   * `constant-alpha`. WebGPU exposes this as a per-encoder
-   * `setBlendConstant()` call; the pipeline itself doesn't bake the
-   * value. This field lives on the variant only so callers can carry
-   * the intended value from `command.renderState.blendConstant` through
-   * to `WebGPUDrawCommand.execute()` where the per-encoder call fires.
-   * Not used by `buildPipeline()`.
-   */
-  blendConstant?: GPUColor;
 }
 
 /**
@@ -383,39 +144,6 @@ export interface PipelineCacheStats {
    * evicted on insertion in least-recently-used order.
    */
   maxSize: number;
-}
-
-/**
- * One row of {@link WebGPURenderPipelineCache.listPipelineVariants}.
- */
-export interface PipelineCacheVariantInfo {
-  /** The full cache key, as produced by the cache's own key generator. */
-  key: string;
-  /**
-   * `descriptor.name` — the leading segment of `key`. Two rows sharing a
-   * `name` are distinguished by the descriptor and variant markers that follow
-   * it, and by the trailing `sh:<vsId>.<vsEntry>/<fsId>.<fsEntry>`
-   * shader-identity segment. Two rows with the same name and different `sh:`
-   * ids are the normal, correct shape for a shader-variant pair whose producer
-   * did not spell the axis into its name.
-   */
-  name: string;
-  pipeline: GPURenderPipeline;
-  /** Creation timestamp (`Date.now()`). */
-  created: number;
-  /** Most recent hit (`Date.now()`). */
-  lastAccessed: number;
-}
-
-/**
- * Pipeline cache entry
- */
-interface PipelineCacheEntry {
-  pipeline: GPURenderPipeline;
-  descriptor: WebGPURenderPipelineDescriptor;
-  variant: PipelineVariant;
-  created: number; // creation timestamp (Date.now())
-  lastAccessed: number; // most recent get / has hit (Date.now())
 }
 
 /**
@@ -1048,119 +776,7 @@ export class WebGPURenderPipelineCache {
     descriptor: WebGPURenderPipelineDescriptor,
     variant?: PipelineVariant,
   ): GPURenderPipelineDescriptor {
-    const result: GPURenderPipelineDescriptor = {
-      label: descriptor.name,
-      layout: descriptor.layout || "auto",
-      vertex: {
-        module: descriptor.vertex.module,
-        entryPoint: descriptor.vertex.entryPoint,
-        buffers: descriptor.vertex.buffers,
-      },
-    };
-
-    // Fragment shader (optional). Variant blend and colorWriteMask state fills
-    // only fields omitted by an individual target. Targets that spell either
-    // field explicitly keep it: pipeline descriptors are the explicit
-    // contract, while variants carry compatibility state for otherwise-bare
-    // descriptors. resolveColorTargets shallow-clones only changed targets and
-    // never mutates the caller's descriptor.
-    if (descriptor.fragment) {
-      result.fragment = {
-        module: descriptor.fragment.module,
-        entryPoint: descriptor.fragment.entryPoint,
-        targets: resolveColorTargets(descriptor.fragment.targets, variant),
-      };
-    }
-
-    // Primitive state with variant overrides
-    result.primitive = {
-      topology:
-        variant?.topology || descriptor.primitive?.topology || "triangle-list",
-      cullMode:
-        variant?.cullMode !== undefined
-          ? variant.cullMode
-          : descriptor.primitive?.cullMode || "back",
-      frontFace: variant?.frontFace || descriptor.primitive?.frontFace || "ccw",
-      stripIndexFormat: descriptor.primitive?.stripIndexFormat,
-      unclippedDepth: descriptor.primitive?.unclippedDepth,
-    };
-
-    // Depth stencil state with variant overrides. A false depthTest disables
-    // depth COMPARISON and depth WRITES — comparison becomes `always` and
-    // writes are off, because retaining the descriptor's compare or write flag
-    // would silently leave depth testing active. It does not remove the
-    // attachment: a descriptor that declares a depthStencil block is rendering
-    // into a pass that has a depth attachment, and a pipeline built without the
-    // block is incompatible with that pass ("Attachment state is not
-    // compatible"), so the depth-disabled pipeline keeps the block with the
-    // descriptor's own format. Only a color-only descriptor — no depthStencil
-    // and no stencil ops — still produces no depth state.
-    //
-    // When the variant
-    // introduces stencil ops and the descriptor's format is
-    // depth-only, auto-upgrade to `depth24plus-stencil8` — otherwise
-    // WebGPU validation errors on "stencil ops present but format has
-    // no stencil aspect". Matches the behavior of
-    // WebGPUPipelineDescriptorBuilder._ensureDepthStencil.
-    const stencilFront =
-      variant?.stencilFront ?? descriptor.depthStencil?.stencilFront;
-    const stencilBack =
-      variant?.stencilBack ?? descriptor.depthStencil?.stencilBack;
-    const hasStencilOps =
-      stencilFront !== undefined || stencilBack !== undefined;
-    const depthDisabled = variant?.depthTest === false;
-
-    // Write/compare/bias fields modify a selected depth state; they do not
-    // independently require a depth attachment on a color-only pipeline.
-    const needsDepthStencil =
-      descriptor.depthStencil !== undefined ||
-      variant?.depthTest === true ||
-      hasStencilOps;
-    if (needsDepthStencil) {
-      let format = descriptor.depthStencil?.format || "depth24plus";
-      if (
-        hasStencilOps &&
-        (format === "depth24plus" || format === "depth32float")
-      ) {
-        format = "depth24plus-stencil8";
-      }
-      result.depthStencil = {
-        format,
-        depthWriteEnabled: depthDisabled
-          ? false
-          : variant?.depthWrite !== undefined
-            ? variant.depthWrite
-            : (descriptor.depthStencil?.depthWriteEnabled ?? true),
-        depthCompare: depthDisabled
-          ? "always"
-          : variant?.depthCompare ||
-            descriptor.depthStencil?.depthCompare ||
-            // Default to `less-equal` (not `less`) — at planetary scale,
-            // FP32 can project Z to exactly the far plane and `less`
-            // would discard those fragments. See WebGPUContext.
-            "less-equal",
-        stencilFront,
-        stencilBack,
-        stencilReadMask:
-          variant?.stencilReadMask ?? descriptor.depthStencil?.stencilReadMask,
-        stencilWriteMask:
-          variant?.stencilWriteMask ??
-          descriptor.depthStencil?.stencilWriteMask,
-        depthBias: variant?.depthBias ?? descriptor.depthStencil?.depthBias,
-        depthBiasSlopeScale:
-          variant?.depthBiasSlopeScale ??
-          descriptor.depthStencil?.depthBiasSlopeScale,
-        depthBiasClamp:
-          variant?.depthBiasClamp ?? descriptor.depthStencil?.depthBiasClamp,
-      };
-    }
-
-    // Multisample state
-    if (descriptor.multisample) {
-      result.multisample = descriptor.multisample;
-    }
-
-    return result;
+    return buildRenderPipelineGpuDescriptor(descriptor, variant);
   }
 
   /**

@@ -1465,7 +1465,8 @@ test("derived policy closure rejects an omitted helper import", () => {
   // edited, never as a side effect of unrelated work elsewhere in the tree.
   assert.equal(
     C12_29_S5_REPLACEMENT_SOURCE_FILES.length,
-    27,
+    // 27 roots, plus the eight companions of the scene renderer's split.
+    35,
     "the replacement-device root file list changed size — update this pin deliberately",
   );
 });
@@ -3613,13 +3614,14 @@ test("current engine source contains the production recovery and S5 invalidation
     ),
     "utf8",
   );
-  const sceneRenderer = fs.readFileSync(
-    path.join(
-      repositoryRoot,
-      "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts",
-    ),
-    "utf8",
-  );
+  // The scene renderer is its host file and the companion that re-opens the
+  // scene framebuffer pass for each frustum.
+  const sceneRenderer = [
+    "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts",
+    "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererFrustumAndOpaquePasses.ts",
+  ]
+    .map((file) => fs.readFileSync(path.join(repositoryRoot, file), "utf8"))
+    .join("\n");
   const capture = fs.readFileSync(
     path.join(
       repositoryRoot,

@@ -28,6 +28,10 @@
 // spec is never comparable with a key from the other. A spec that needs its
 // warm and its request to share one module cache gets that by bundling both
 // through a single entry, not from this file.
+//
+// A host that was split into companion modules (`SPLIT_COMPANIONS`) keeps its
+// companions real whenever the host itself is real, as the entry or through
+// `real`, so code that moved out of the host is still the code under test.
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -128,6 +132,51 @@ function mergeImports(into, scanned) {
 }
 
 /**
+ * Engine files split into a host and companion modules, keyed by the host's
+ * stem. The companions hold code that lived in the host, so a bundle that keeps
+ * a host real (as its entry or through `real`) keeps its companions real too;
+ * otherwise a spec that drives the host would reach Proxy stubs where the moved
+ * code now lives. Each companion is listed by stem, beside the host.
+ */
+export const SPLIT_COMPANIONS = new Map([
+  [
+    "WebGPUSceneRenderer",
+    [
+      "WebGPUSceneRendererCommandBatch",
+      "WebGPUSceneRendererDiagnostics",
+      "WebGPUSceneRendererExecuteCommands",
+      "WebGPUSceneRendererFrustumAndOpaquePasses",
+      "WebGPUSceneRendererGBufferAndVelocity",
+      "WebGPUSceneRendererGpuCulling",
+      "WebGPUSceneRendererHiZAndGpuSort",
+      "WebGPUSceneRendererPostAndDebugPasses",
+    ],
+  ],
+  [
+    "WebGPURenderPipelineCache",
+    ["WebGPURenderPipelineTypes", "WebGPURenderPipelineDescriptorBuilder"],
+  ],
+]);
+
+/**
+ * The stems a bundle keeps real: the allowlist, plus the split companions of
+ * the entry and of every allowlisted host.
+ *
+ * @param {string} entryStem The entry module's stem.
+ * @param {string[]} real The allowlist.
+ * @returns {Set<string>} The stems kept real.
+ */
+export function realStems(entryStem, real) {
+  const stems = new Set(real.map((entry) => stem(entry)));
+  for (const host of [entryStem, ...stems]) {
+    for (const companion of SPLIT_COMPANIONS.get(host) ?? []) {
+      stems.add(companion);
+    }
+  }
+  return stems;
+}
+
+/**
  * Applies a rewrite and refuses to continue if it changed nothing.
  *
  * @param {string} original The source to rewrite.
@@ -203,16 +252,50 @@ export async function bundle({
   const resolveDir = dirname(path);
   const sourcefile = path.split(/[\\/]/).pop();
   const loader = sourcefile.endsWith(".ts") ? "ts" : "js";
+  const entryStem = stem(sourcefile);
+  const keptReal = realStems(entryStem, real);
+  // A split host's companions import the host back. They must reach the
+  // entry itself (mutated or not), not a second copy read from disk, so the
+  // entry is served from its own namespace and stdin only re-exports it.
+  const entryIsSplitHost = SPLIT_COMPANIONS.has(entryStem);
+  const ENTRY_ID = `entry:${sourcefile}`;
   // Collected per bundle so a stub declares the bindings ITS importer asked
   // for, not only the entry module's. Seeded from the entry text, which
   // arrives through stdin and so never reaches the loader below.
   const importsBySpecifier = scanImports(text);
-  for (const seed of preseed) {
-    const seedSource = await readFile(seed, "utf8");
-    mergeImports(importsBySpecifier, scanImports(seedSource));
+  // The companions are seeded too: esbuild loads in parallel, and a stub the
+  // host's imports and a companion's imports share must declare both.
+  const companionSeeds = [];
+  for (const host of [entryStem, ...real.map((entry) => stem(entry))]) {
+    for (const companion of SPLIT_COMPANIONS.get(host) ?? []) {
+      companionSeeds.push(resolve(resolveDir, `${companion}.ts`));
+    }
   }
+  for (const seed of [...preseed, ...companionSeeds]) {
+    let seedSource;
+    try {
+      seedSource = await readFile(seed, "utf8");
+    } catch (error) {
+      if (preseed.includes(seed)) {
+        throw error;
+      }
+      // A companion of a host that lives in another directory is seeded by
+      // the loader when it is reached.
+      continue;
+    }
+    mergeImports(
+      importsBySpecifier,
+      scanImports(seedSource.split("\r\n").join("\n")),
+    );
+  }
+  const stdinContents = entryIsSplitHost
+    ? `export * from ${JSON.stringify(ENTRY_ID)};\n` +
+      (/^export default\b/m.test(text)
+        ? `export { default } from ${JSON.stringify(ENTRY_ID)};\n`
+        : "")
+    : text;
   const result = await build({
-    stdin: { contents: text, resolveDir, sourcefile, loader },
+    stdin: { contents: stdinContents, resolveDir, sourcefile, loader },
     bundle: true,
     write: false,
     format: "esm",
@@ -226,6 +309,9 @@ export async function bundle({
             if (args.kind === "entry-point") {
               return undefined;
             }
+            if (entryIsSplitHost && args.path === ENTRY_ID) {
+              return { path: ENTRY_ID, namespace: "entry" };
+            }
             if (namedStubSources.has(args.path)) {
               return { path: args.path, namespace: "stub" };
             }
@@ -234,7 +320,15 @@ export async function bundle({
             // allowlist written against the real filenames would never match
             // and every "real" dependency would silently be stubbed.
             const base = stem(args.path);
-            if (real.some((entry) => stem(entry) === base)) {
+            if (
+              entryIsSplitHost &&
+              base === entryStem &&
+              resolve(args.resolveDir, args.path).replace(/\.js$/, "") ===
+                resolve(resolveDir, sourcefile).replace(/\.(ts|js)$/, "")
+            ) {
+              return { path: ENTRY_ID, namespace: "entry" };
+            }
+            if (keptReal.has(base)) {
               return undefined;
             }
             if (
@@ -246,7 +340,7 @@ export async function bundle({
             return { path: args.path, namespace: "stub" };
           });
           pluginBuild.onLoad({ filter: /.*/ }, async (args) => {
-            if (args.namespace === "stub") {
+            if (args.namespace === "stub" || args.namespace === "entry") {
               return undefined;
             }
             let contents = (await readFile(args.path, "utf8"))
@@ -268,6 +362,11 @@ export async function bundle({
               loader: args.path.endsWith(".ts") ? "ts" : "js",
             };
           });
+          pluginBuild.onLoad({ filter: /.*/, namespace: "entry" }, () => ({
+            contents: text,
+            loader,
+            resolveDir,
+          }));
           pluginBuild.onLoad({ filter: /.*/, namespace: "stub" }, (args) => {
             const namedStubSource = namedStubSources.get(args.path);
             if (namedStubSource !== undefined) {

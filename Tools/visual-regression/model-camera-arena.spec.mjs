@@ -26,6 +26,7 @@ import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { SPLIT_COMPANIONS } from "./lib/engine-stub-bundler.mjs";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const engineRoot = resolve(directory, "../../packages/engine/Source");
@@ -133,9 +134,15 @@ const drawCommandSource = await readSource(
 const captureSource = await readSource(
   "Renderer/WebGPU/WebGPUDynamicEnvironmentMapCapture.ts",
 );
-const sceneRendererSource = await readSource(
-  "Renderer/WebGPU/WebGPUSceneRenderer.ts",
-);
+// The scene renderer is its host file and the companions that hold the code
+// split out of it (the indirect batch executor is in the command-batch one).
+const sceneRendererSource = (
+  await Promise.all(
+    ["WebGPUSceneRenderer", ...SPLIT_COMPANIONS.get("WebGPUSceneRenderer")].map(
+      (name) => readSource(`Renderer/WebGPU/${name}.ts`),
+    ),
+  )
+).join("\n");
 const translucentPassSource = await readSource(
   "Renderer/WebGPU/WebGPUSceneRendererTranslucentPass.ts",
 );
@@ -1152,7 +1159,11 @@ test("the indirect-merge run cannot span two different camera offsets", () => {
     sceneRendererSource.indexOf("function sameDynamicOffsetArray("),
     sceneRendererSource.indexOf("function sameVertexBufferArray("),
   );
-  assert.match(comparator, /if \(ai\[j\] !== bi\[j\]\) return false;/);
+  // The element test returns false on the first differing offset, braced or not.
+  assert.match(
+    comparator,
+    /if \(ai\[j\] !== bi\[j\]\) (?:\{\s*)?return false;/,
+  );
 });
 
 test("the OIT accumulation pass forwards dynamic offsets", () => {

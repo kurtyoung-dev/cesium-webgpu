@@ -31,27 +31,16 @@
  *   - Render depth plane (if enabled)
  *   - Run post-processing pipeline (if enabled)
  *
+ * The command batching and sorting, the per-frustum passes, the G-buffer and
+ * velocity passes, post-processing and debug overlays, GPU culling, Hi-Z and
+ * GPU sort-key dispatch, and the diagnostics live in the
+ * `WebGPUSceneRenderer*` companion modules; the class keeps the state and
+ * delegates to them.
+ *
  * @private
  */
 
-import Pass from "../../Renderer/Pass.js";
-import {
-  DEFAULT_COMMAND_MATERIAL_SORT_ID,
-  DEFAULT_COMMAND_SORT_LAYER,
-  DEFAULT_COMMAND_SORT_PRIORITY,
-  getCommandDistanceSquaredForSort,
-  isCommandOrderingGPUEncodable,
-  normalizeCommandOrderingList,
-  normalizeCommandMaterialSortId,
-  normalizeCommandSortByte,
-} from "../../Renderer/CommandOrdering.js";
-import {
-  backToFront as _commandSorterBackToFront,
-  backToFrontSplats as _commandSorterBackToFrontSplats,
-  frontToBack as _commandSorterFrontToBack,
-} from "../../Scene/CommandSorter.js";
 import { applySceneAtmosphereDerivedLighting } from "../../Scene/AtmosphereDerivedLighting.js";
-import FeatureRendererKey from "../FeatureRendererKey.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
 import {
   WebGPUSceneFramebuffer,
@@ -72,40 +61,24 @@ import {
   type WebGPUDepthPlanePassKind,
 } from "./WebGPUDepthPlane.js";
 import { WebGPUPostProcessPipeline } from "./WebGPUPostProcessPipeline.js";
-import { applyProjectionJitterToScratch } from "./WebGPUTAAEffect.js";
-import { dispatchGBufferNormalsFromDepth } from "./WebGPUGBufferRenderer.js";
-import type { GBufferComputeHost } from "./WebGPUGBufferRenderer.js";
 import { WebGPUDebugDepthOverlay } from "./WebGPUDebugDepthOverlay.js";
 import { WebGPUDebugGBufferOverlay } from "./WebGPUDebugGBufferOverlay.js";
 import { WebGPUDebugFrustumOverlay } from "./WebGPUDebugFrustumOverlay.js";
 import { WebGPUBoundingVolumeDebugPass } from "./WebGPUBoundingVolumeDebugPass.js";
-import { configureWebGPUPostProcessPipeline } from "./WebGPUPostProcessStageCollection.js";
 import { executePickPass } from "./WebGPUSceneRendererPickPass.js";
-import {
-  executeEnvironmentalEffects,
-  type EnvironmentalCloudFrameOutcome,
-} from "./WebGPUSceneRendererEnvironmentalEffects.js";
-import { shouldExecuteWebGPUSceneFrame } from "./WebGPUSceneRendererEnvironmentDemand.js";
+import type { EnvironmentalCloudFrameOutcome } from "./WebGPUSceneRendererEnvironmentalEffects.js";
 import {
   dispatchClusteredLighting,
   getClusteredLightingBuffers,
   type ClusteredLightingBuffers,
 } from "./WebGPUSceneRendererClusteredLighting.js";
-import { executeGlobeDispatch } from "./WebGPUSceneRendererGlobePass.js";
-import { executeTranslucentPass } from "./WebGPUSceneRendererTranslucentPass.js";
 import {
   execute3DTilePasses,
   type TileIndirectStatus,
 } from "./WebGPUSceneRenderer3DTilePasses.js";
-import {
-  setupSceneFramebufferRenderPass,
-  buildMrtSlot1Attachment,
-} from "./WebGPUSceneRendererPassRedirect.js";
+import { executeTranslucentPass } from "./WebGPUSceneRendererTranslucentPass.js";
 import { isDeviceLost } from "./WebGPUDeviceInvalidationBus.js";
-import { isSceneFBMrtMode } from "./WebGPUSceneFBTargetHelpers.js";
-import { resetPerFrameState } from "./WebGPUSceneRendererFrameReset.js";
-import { executeFrustumLoop } from "./WebGPUSceneRendererFrustumLoop.js";
-import { executePostFrustumChain } from "./WebGPUSceneRendererPostFrustumChain.js";
+import { executeSceneCommands } from "./WebGPUSceneRendererExecuteCommands.js";
 import {
   ensureDepthPlane,
   ensureResources,
@@ -116,52 +89,70 @@ import {
   type CpuScenePhaseName,
 } from "./WebGPUCpuPassProfiler.js";
 import {
-  buildInvertClassificationColorAttachment,
-  buildInvertClassificationDepthStencilAttachment,
-  isInvertClassificationReady,
-  executeInvertClassificationComposite,
-  getInvertClassificationSampleCount,
-  getInvertClassificationDepthTexture,
-} from "./WebGPUInvertClassification.js";
+  executeBatch,
+  executeBatchIndirect,
+  executeBatchTranslucent,
+  selectCommandVariant,
+  sortCommandsBackToFront,
+  sortCommandsFrontToBack,
+  sortGaussianSplatsBackToFront,
+  type GpuSortDebugCapture,
+  type WebGPURenderFrameConfig,
+} from "./WebGPUSceneRendererCommandBatch.js";
+import {
+  beginSceneDepthPlanePass,
+  clearSceneDepthStencil,
+  ensureSceneRendererColorResolved,
+  executeSceneEnvironmentalEffects,
+  executeSceneGlobePass,
+  executeSceneOpaquePass,
+  executeSceneOverlayPass,
+  renderSceneDepthPlane,
+  resumeSceneRendererPass,
+  updateSceneFrustumUniforms,
+} from "./WebGPUSceneRendererFrustumAndOpaquePasses.js";
+import {
+  captureSceneRefraction,
+  executeSceneGBufferProducer,
+  runSceneInvertClassificationComposite,
+  runSceneVelocityPass,
+} from "./WebGPUSceneRendererGBufferAndVelocity.js";
+import {
+  executeSceneBoundingVolumeDebugPass,
+  executeSceneDebugDepthOverlay,
+  executeSceneDebugFrustumOverlay,
+  executeSceneDebugGBufferOverlay,
+  executeScenePassCommands,
+  runScenePostProcessing,
+} from "./WebGPUSceneRendererPostAndDebugPasses.js";
+import {
+  applySceneSortedOrder,
+  destroySceneRendererResources,
+  filterSceneByHiZVisibility,
+  getSceneGpuSortConsumeSnapshot,
+  gpuCullSceneCommands,
+  gpuCullSceneCommandsForTranslucent,
+} from "./WebGPUSceneRendererGpuCulling.js";
+import {
+  dispatchSceneGPUSortKeys,
+  dispatchSceneHiZForNextFrame,
+} from "./WebGPUSceneRendererHiZAndGpuSort.js";
+import {
+  buildSceneShadowCascadeCullStats,
+  getSceneContainmentStats,
+  getSceneHighDensityCullStats,
+} from "./WebGPUSceneRendererDiagnostics.js";
 
-/**
- * Configuration for a single frame's rendering.
- */
-export interface WebGPURenderFrameConfig {
-  scene: CesiumScene;
-  context: WebGPUContext;
-  passState: CesiumPassState;
-  backgroundColor: { red: number; green: number; blue: number; alpha: number };
-  picking: boolean;
-  useGlobeDepthFramebuffer: boolean;
-  clearGlobeDepth: boolean;
-  useOIT: boolean;
-  useDepthPlane: boolean;
-  useInvertClassification: boolean;
-  usePostProcess?: boolean;
-  useHDR?: boolean;
-  shadowState?: CesiumFrameState["shadowState"];
-  // Scene 2D infinite-scroll wrapping.
-  // `execute2DViewportCommands` (ViewportExecutor.js) renders the 2D map in
-  // two viewport halves through two `executeCommands` calls per frame, each with
-  // its own off-center frustum + `passState.viewport` sub-rect. WebGL
-  // accumulates both halves into one framebuffer (clear on the first half
-  // only). The WebGPU renderer mirrors that by accumulating both halves into
-  // the scene framebuffer and blitting once:
-  //   - `sceneFbLoad`: when true, open the scene-FB pass with color
-  //     loadOp="load" (preserve the first half) instead of "clear". Set on the
-  //     second half. Undefined/false means clear for a single-pass frame.
-  //   - `deferComposite`: when true, skip the post-frustum chain (env effects,
-  //     composite, velocity, post-process blit) and the performance-manager
-  //     endFrame so the first half just accumulates into the scene FB. Set on
-  //     the first half of a split. The second (or single) pass runs the chain,
-  //     which blits the fully-accumulated scene FB once.
-  // The performance-manager beginFrame is correspondingly skipped on the
-  // second half. CPU pass accounting is owned by the outer Scene frame, so
-  // both viewport halves naturally accumulate into one logical sample.
-  sceneFbLoad?: boolean;
-  deferComposite?: boolean;
-}
+export {
+  selectCommandVariant,
+  sortCommandsBackToFront,
+  sortCommandsFrontToBack,
+  sortGaussianSplatsBackToFront,
+  executeBatch,
+  executeBatchIndirect,
+  executeBatchTranslucent,
+};
+export type { WebGPURenderFrameConfig };
 
 // --------------- Module-level helpers ---------------
 // How many frames the globe pipeline prewarm keeps trying for. The context's
@@ -170,757 +161,23 @@ export interface WebGPURenderFrameConfig {
 // globe, or a WebGL context — stops asking after this many.
 const GLOBE_PIPELINE_WARM_MAX_ATTEMPTS = 8;
 
-// A module-level weak map keeps warning state per context without adding
-// ad-hoc properties or `as any` casts to the context itself.
-const _warnedCommandsMap = new WeakMap<WebGPUContext, Set<string>>();
-function _getWarnedCommands(context: WebGPUContext): Set<string> {
-  let set = _warnedCommandsMap.get(context);
-  if (!set) {
-    set = new Set();
-    _warnedCommandsMap.set(context, set);
-  }
-  return set;
-}
-
-/**
- * Backend-agnostic derived-command dispatcher that mirrors the
- * polymorphic selection in {@link Scene/SceneRenderer.js#executeCommand}
- * so WebGPU honours `logDepth` / `hdr` / `picking` / `pickingMetadata` /
- * `depth-only` / `shadows.receive` variants when a feature renderer has
- * populated them on the command.
- *
- * Empty `derivedCommands` (the common case for WebGPU-native feature
- * renderers that handle variants internally) falls through to the base
- * command, keeping their execute path unchanged.
- *
- * `isPickPass = true` is how `_executePickBatch` signals that it is
- * rendering to the pick FBO; the WebGL path infers this from
- * `frameState.passes.pick`, but the WebGPU pick pass runs as a separate
- * branch so we pass the signal explicitly to keep the dispatcher a pure
- * function.
- */
-// The pick-pass module and `executeWebGPUCommand` share this dispatcher so
-// both paths select derived commands identically.
-export function selectCommandVariant(
-  command: CesiumAnyDrawCommand,
-  scene: CesiumScene,
-  isPickPass: boolean,
-  /**
-   * Select the snapping variant instead of the
-   * pick variant. Deliberately a caller-supplied axis rather than a read of
-   * `frameState.passes.snap`: a snapping mini-frame runs two phases over the
-   * same frame state, and the occluder phase must keep selecting the ordinary
-   * pick variants (that is what writes the depth the payload phase tests
-   * against). Only the payload phase passes `true`, so every non-snap caller
-   * and the occluder phase keep selecting their ordinary variants.
-   */
-  snapVariant: boolean = false,
-): CesiumAnyDrawCommand {
-  const derived = command.derivedCommands;
-  if (!derived) {
-    return command;
-  }
-
-  const frameState = scene.frameState;
-  const passes = frameState.passes;
-  const isPicking = isPickPass || passes.pick || passes.pickVoxel;
-  const isDepth = passes.depth;
-  let cmd: CesiumAnyDrawCommand = command;
-
-  // Log depth is a depth-write variant — swap before the other gates so
-  // downstream reads see the log-depth command's own `derivedCommands` chain
-  // (matching SceneRenderer.executeCommand line 49-51). During a pick pass,
-  // the pick command is attached to the base command's
-  // `derivedCommands.picking.pickCommand` (attachPickToColorCommand), not to
-  // the log-depth variant. Swapping first hides it, so the pick check below
-  // falls through and returns the log-depth color command — whose MRT
-  // scene-framebuffer attachments are incompatible with the single-target
-  // pick render pass, so WebGPU drops every pick draw and the pick FBO stays
-  // empty, making every pick return undefined. The pick pass renders its
-  // own self-consistent depth in the pick FBO, so it doesn't need the
-  // log-depth variant.
-  if (frameState.useLogDepth && !isPicking && derived.logDepth?.command) {
-    cmd = derived.logDepth.command;
-  }
-
-  // HDR variant — only swap when rendering to an HDR framebuffer, which
-  // never happens during pick/depth/pickVoxel passes.
-  const hdrVariant = cmd.derivedCommands?.hdr?.command;
-  if (!isPicking && !isDepth && scene.highDynamicRange && hdrVariant) {
-    cmd = hdrVariant;
-  }
-
-  // Pick / depth passes short-circuit: if the command has the right
-  // variant, use it; otherwise fall through to the base command so the
-  // dispatcher never silently drops a command (same as WebGL).
-  if (isPicking || isDepth) {
-    const d = cmd.derivedCommands;
-    if (isPicking && !isDepth) {
-      // Snapping payload phase. A command with a
-      // snap variant renders it (writing the RGBA32F snap payload); a command
-      // without one returns unchanged, which the pass executor reads as "skip"
-      // — its occlusion contribution was already made in the occluder phase,
-      // and its pick pipeline targets an incompatible attachment format. This
-      // short-circuits ahead of the metadata/pick slots so a snapping pass can
-      // never accidentally dispatch an RGBA8 pick pipeline into the RGBA32F
-      // payload pass.
-      if (snapVariant) {
-        const snapCommand = d?.snapping?.snapCommand;
-        return snapCommand ?? cmd;
-      }
-      if (
-        frameState.pickingMetadata &&
-        d?.pickingMetadata?.pickMetadataCommand
-      ) {
-        return d.pickingMetadata.pickMetadataCommand;
-      }
-      // Route to the hover or precise pick variant when the scene-level mode
-      // flag is set.
-      // Falls through to default pickCommand if the requested variant
-      // isn't materialized (e.g., precise pass 1 fallback for
-      // OPAQUE/MASK alphaMode where there's no separate pass 2).
-      //
-      // For 'precise' mode the dispatcher returns pass 1 here. The
-      // pick-pass executor (WebGPUSceneRendererPickPass) detects
-      // `precisePass2Command` after the dispatch and emits it as a
-      // follow-up draw within the same render pass — see
-      // `executePickPassCommand` for the 2-pass coordination.
-      const pickMode = frameState.passes.pickMode;
-      if (!frameState.pickingMetadata && d?.picking) {
-        const picking = d.picking;
-        // A pickVoxel pass routes to the per-cell
-        // pick variant (packs {megatextureIndex, sampleIndex} like WebGL's
-        // VoxelFS.glsl PICKING_VOXEL branch) ahead of the object-pick color.
-        // Additive: only voxel commands populate the slot; every other
-        // command keeps falling through to its regular pickCommand —
-        // mirroring WebGL, where the pickVoxel pass renders non-voxel
-        // commands' regular pick IDs (SceneRenderer executeIdCommand).
-        if (passes.pickVoxel && picking.pickVoxelCommand) {
-          return picking.pickVoxelCommand;
-        }
-        if (pickMode === "hover" && picking.pickHoverCommand) {
-          return picking.pickHoverCommand;
-        }
-        if (pickMode === "precise" && picking.pickPrecisePass1Command) {
-          return picking.pickPrecisePass1Command;
-        }
-        if (picking.pickCommand) {
-          return picking.pickCommand;
-        }
-      }
-    } else if (d?.depth?.depthOnlyCommand) {
-      return d.depth.depthOnlyCommand;
-    }
-    return cmd;
-  }
-
-  // Shadow receive variant — only on render passes when shadows are
-  // enabled and the command opts in via `receiveShadows`.
-  const shadowState = frameState.shadowState;
-  const shadowReceive = cmd.derivedCommands?.shadows?.receiveCommand;
-  if (shadowState?.lightShadowsEnabled && cmd.receiveShadows && shadowReceive) {
-    return shadowReceive;
-  }
-
-  return cmd;
-}
-
-function executeWebGPUCommand(
-  command: CesiumAnyDrawCommand,
-  scene: CesiumScene,
-  context: WebGPUContext,
-  passState: CesiumPassState,
-): void {
-  if (scene.debugCommandFilter && !scene.debugCommandFilter(command)) {
-    return;
-  }
-
-  // Run the base command through the derived-command dispatcher so
-  // WebGPU inherits WebGL's logDepth/hdr/shadows-receive variant selection.
-  const dispatched = selectCommandVariant(command, scene, false);
-
-  // Detect command type via duck-typing:
-  // - WebGPU commands have `pipeline` or `_pipeline` -> execute(renderPass, context)
-  // - WebGL commands have `shaderProgram` -> execute(context, passState)
-  // - isWebGPUDrawCommand also supported for backwards compat
-  const isGPU =
-    dispatched.isWebGPUDrawCommand === true ||
-    dispatched.pipeline !== undefined ||
-    dispatched._pipeline !== undefined;
-
-  if (isGPU) {
-    const renderPass = context.currentRenderPassEncoder;
-    if (renderPass) {
-      dispatched.execute(renderPass, context);
-    }
-    return;
-  }
-  if (dispatched.execute) {
-    dispatched.execute(context, passState);
-    return;
-  }
-}
-
-/**
- * Back-to-front comparator delegating to `Scene/CommandSorter.js#backToFront`
- * for WebGL-parity semantics: sortLayer → sortKey → sortPriority →
- * eye-distance-squared. CommandSorter preserves the ordering prefix and safely
- * returns zero for the distance term when a WebGPU command lacks a sphere.
- */
-function _backToFrontComparator(
-  a: CesiumAnyDrawCommand,
-  b: CesiumAnyDrawCommand,
-  position: { x: number; y: number; z: number },
-): number {
-  return _commandSorterBackToFront(a, b, position);
-}
-
-/**
- * Gaussian splat comparator delegating to
- * `Scene/CommandSorter.js#backToFrontSplats`. Splats sort on raw center
- * rather than `distanceSquaredTo(sphere)` because their bounding volume
- * is usually an oriented box whose center better reflects draw depth
- * than a conservative sphere radius would.
- */
-function _backToFrontSplatsComparator(
-  a: CesiumAnyDrawCommand,
-  b: CesiumAnyDrawCommand,
-  position: { x: number; y: number; z: number },
-): number {
-  return _commandSorterBackToFrontSplats(a, b, position);
-}
-
-function _frontToBackComparator(
-  a: CesiumAnyDrawCommand,
-  b: CesiumAnyDrawCommand,
-  position: { x: number; y: number; z: number },
-): number {
-  return _commandSorterFrontToBack(a, b, position);
-}
-
-type ActiveCommandComparator = (
-  a: CesiumAnyDrawCommand,
-  b: CesiumAnyDrawCommand,
-  position: { x: number; y: number; z: number },
-) => number;
-
-const activeSortScratch = new WeakMap<
-  CesiumAnyDrawCommand[],
-  CesiumAnyDrawCommand[]
->();
-
-function sortActiveCommandRange(
-  commands: CesiumAnyDrawCommand[],
-  count: number,
-  comparator: ActiveCommandComparator,
-  position: { x: number; y: number; z: number },
-): void {
-  normalizeCommandOrderingList(commands, count);
-  let scratch = activeSortScratch.get(commands);
-  if (!scratch) {
-    scratch = [];
-    activeSortScratch.set(commands, scratch);
-  }
-  if (scratch.length < count) {
-    scratch.length = count;
-  }
-
-  let source = commands;
-  let target = scratch;
-  for (let width = 1; width < count; width *= 2) {
-    for (let left = 0; left < count; left += width * 2) {
-      const middle = Math.min(left + width, count);
-      const right = Math.min(left + width * 2, count);
-      let leftIndex = left;
-      let rightIndex = middle;
-      for (let output = left; output < right; output++) {
-        if (
-          rightIndex >= right ||
-          (leftIndex < middle &&
-            comparator(source[leftIndex], source[rightIndex], position) <= 0)
-        ) {
-          target[output] = source[leftIndex++];
-        } else {
-          target[output] = source[rightIndex++];
-        }
-      }
-    }
-    const previousSource = source;
-    source = target;
-    target = previousSource;
-  }
-  if (source !== commands) {
-    for (let i = 0; i < count; i++) {
-      commands[i] = source[i];
-    }
-  }
-}
-
-/**
- * Sort the first `count` entries of `commands` back-to-front by eye distance.
- * Slots at [count, length) are preserved for next-frame command reuse.
- * Without OIT, alpha compositing is order-dependent — overlapping translucent
- * geometry renders wrong in command-push order.
- */
-// The translucent-pass module and the in-file alpha-blend fallback share this
-// sorter so their back-to-front ordering cannot diverge.
-export function sortCommandsBackToFront(
-  commands: CesiumAnyDrawCommand[],
-  count: number,
-  scene: CesiumScene,
-): void {
-  if (count <= 1 || !scene?.camera?.positionWC) {
-    return;
-  }
-  sortActiveCommandRange(
-    commands,
-    count,
-    _backToFrontComparator,
-    scene.camera.positionWC,
-  );
-}
-
-/** Sort active pick/depth commands front-to-back for early-Z and nearest wins. */
-export function sortCommandsFrontToBack(
-  commands: CesiumAnyDrawCommand[],
-  count: number,
-  scene: CesiumScene,
-): void {
-  if (count <= 1 || !scene?.camera?.positionWC) {
-    return;
-  }
-  sortActiveCommandRange(
-    commands,
-    count,
-    _frontToBackComparator,
-    scene.camera.positionWC,
-  );
-}
-
-/**
- * Gaussian-splat-specific back-to-front sort — uses `backToFrontSplats` so
- * the camera-distance metric comes from the box center, not the sphere's
- * conservative `distanceSquaredTo`.
- */
-// The per-frustum loop and the inline path share this splat-distance sorter.
-export function sortGaussianSplatsBackToFront(
-  commands: CesiumAnyDrawCommand[],
-  count: number,
-  scene: CesiumScene,
-): void {
-  if (count <= 1 || !scene?.camera?.positionWC) {
-    return;
-  }
-  sortActiveCommandRange(
-    commands,
-    count,
-    _backToFrontSplatsComparator,
-    scene.camera.positionWC,
-  );
-}
-
-// The globe-pass module uses the same dispatcher as the other scene passes.
-export function executeBatch(
-  commands: CesiumAnyDrawCommand[],
-  count: number,
-  scene: CesiumScene,
-  context: WebGPUContext,
-  passState: CesiumPassState,
-): void {
-  for (let i = 0; i < count; i++) {
-    try {
-      executeWebGPUCommand(commands[i], scene, context, passState);
-    } catch (e: unknown) {
-      // Log once per command type rather than flooding — the command might
-      // fail every frame, but we don't want to stop all rendering.
-      const cmd = commands[i];
-      const label =
-        cmd?.owner?.constructor?.name ?? cmd?.constructor?.name ?? "unknown";
-      const warned = _getWarnedCommands(context);
-      const msg = (e as Error).message;
-      const key = `${label}:${msg?.substring(0, 60)}`;
-      if (!warned.has(key)) {
-        warned.add(key);
-        context.log?.("warn", `Command execution failed (${label}): ${msg}`);
-      }
-    }
-  }
-}
-
-/**
- * Indirect-draw fast path for tile passes.
- *
- * Walks the command list and groups consecutive commands that share the
- * same pipeline and bind group identity and that already have an attached
- * indexed vertex/index buffer pair. Each homogeneous run is submitted to
- * `WebGPUIndirectDrawManager.submitBatch()` and executed via a single
- * `executeBatchIndexed()` call on the active render pass — collapsing N
- * setPipeline/setBindGroup/draw calls into 1 setPipeline + 1 setBindGroup
- * + N drawIndexedIndirect.
- *
- * Anything that doesn't fit (heterogeneous neighbour, missing index
- * buffer, command without `instanceCount`/`indexCount` fields, or a
- * one-element "run") falls back to the per-command executeBatch path.
- *
- * Activation is resolved by the contained tile policy before this function is
- * called. The legacy context boolean maps `false -> never` and
- * `true -> always`; an internal `auto` value remains available for threshold
- * characterization. The existing per-command path is the default.
- */
-// The 3D Tiles pass module shares this fast path with the in-file pass runner.
-export function executeBatchIndirect(
-  commands: CesiumAnyDrawCommand[],
-  count: number,
-  scene: CesiumScene,
-  context: WebGPUContext,
-  passState: CesiumPassState,
-): void {
-  const renderPass = context.currentRenderPassEncoder;
-  const manager = context.indirectDrawManager;
-  if (!renderPass || !manager) {
-    executeBatch(commands, count, scene, context, passState);
-    return;
-  }
-
-  // Reset the manager once per pass invocation. The manager owns its
-  // staging buffer + GPU indirect buffer, so the cost is a counter reset.
-  manager.beginFrame();
-
-  let runStart = 0;
-  while (runStart < count) {
-    const head = commands[runStart];
-    if (
-      !head ||
-      !head.isWebGPUDrawCommand ||
-      !head.indexBuffer ||
-      head.indexCount === undefined ||
-      !(head.pipeline || head._pipeline)
-    ) {
-      try {
-        executeWebGPUCommand(head, scene, context, passState);
-      } catch (e: unknown) {
-        const warned = _getWarnedCommands(context);
-        const label =
-          head?.owner?.constructor?.name ??
-          head?.constructor?.name ??
-          "unknown";
-        const msg = (e as Error).message;
-        const key = `${label}:${msg?.substring(0, 60)}`;
-        if (!warned.has(key)) {
-          warned.add(key);
-          context.log?.(
-            "warn",
-            `Indirect path command failed (${label}): ${msg}`,
-          );
-        }
-      }
-      runStart++;
-      continue;
-    }
-
-    // Greedily extend the run while neighbours share pipeline + bind
-    // groups + index buffer (the three things that drawIndexedIndirect
-    // pulls from the bound state rather than the per-call params).
-    const headPipeline = head.pipeline ?? head._pipeline;
-    const headBindGroups = head.bindGroups;
-    const headDynamicOffsets = head.bindGroupDynamicOffsets;
-    const headVertexBuffers = head.vertexBuffers;
-    const headIndexBuffer = head.indexBuffer;
-    const headIndexFormat = head.indexFormat ?? "uint16";
-
-    let runEnd = runStart + 1;
-    while (runEnd < count) {
-      const next = commands[runEnd];
-      if (!next || !next.isWebGPUDrawCommand) break;
-      const nextPipeline = next.pipeline ?? next._pipeline;
-      if (nextPipeline !== headPipeline) break;
-      if (next.indexBuffer !== headIndexBuffer) break;
-      // Cheap structural check on bind groups: same length, same refs.
-      if (!sameBindGroupArray(next.bindGroups, headBindGroups)) break;
-      // Bind-group identity alone is insufficient. Under a
-      // dynamic-offset arena two different models on the same ring page share
-      // one group-0 bind group and differ only in their byte offset, so
-      // merging them into one run would draw the second with the first's
-      // camera block. The offsets are part of the bound state a
-      // `drawIndexedIndirect` inherits, so they must match to merge.
-      if (
-        !sameDynamicOffsetArray(
-          next.bindGroupDynamicOffsets,
-          headDynamicOffsets,
-        )
-      ) {
-        break;
-      }
-      if (!sameVertexBufferArray(next.vertexBuffers, headVertexBuffers)) break;
-      if ((next.indexFormat ?? "uint16") !== headIndexFormat) break;
-      runEnd++;
-    }
-
-    const runLen = runEnd - runStart;
-    if (runLen < 2) {
-      // No batching benefit — execute as a normal draw and continue.
-      try {
-        executeWebGPUCommand(head, scene, context, passState);
-      } catch (e: unknown) {
-        // A run of one still failed to draw, so report it through the same
-        // deduped channel as the non-batchable head above. Swallowing it here
-        // made an identical throw silent at every log level purely because
-        // the command happened not to merge with a neighbour.
-        const warned = _getWarnedCommands(context);
-        const label =
-          head?.owner?.constructor?.name ??
-          head?.constructor?.name ??
-          "unknown";
-        const msg = (e as Error).message;
-        const key = `${label}:${msg?.substring(0, 60)}`;
-        if (!warned.has(key)) {
-          warned.add(key);
-          context.log?.(
-            "warn",
-            `Indirect path command failed (${label}): ${msg}`,
-          );
-        }
-      }
-      runStart = runEnd;
-      continue;
-    }
-
-    // Submit the homogeneous slice to the indirect manager and execute it.
-    const slice = commands.slice(runStart, runEnd);
-    const firstIndex = manager.submitBatch(slice);
-    if (firstIndex < 0) {
-      // Overflow — fall back to per-command for this run only.
-      for (let i = runStart; i < runEnd; i++) {
-        executeWebGPUCommand(commands[i], scene, context, passState);
-      }
-      runStart = runEnd;
-      continue;
-    }
-    manager.flush();
-
-    // Bind the shared state once and emit the indirect draws.
-    renderPass.setPipeline(headPipeline);
-    if (headBindGroups) {
-      for (let g = 0; g < headBindGroups.length; g++) {
-        // Every command in this run carries identical
-        // dynamic offsets above, so binding the head's is binding all of them.
-        const offsets = headDynamicOffsets?.[g];
-        if (offsets !== undefined) {
-          renderPass.setBindGroup(g, headBindGroups[g], offsets);
-        } else {
-          renderPass.setBindGroup(g, headBindGroups[g]);
-        }
-      }
-    }
-    if (headVertexBuffers) {
-      for (let v = 0; v < headVertexBuffers.length; v++) {
-        renderPass.setVertexBuffer(
-          v,
-          (headVertexBuffers[v] as { buffer: GPUBuffer }).buffer,
-        );
-      }
-    }
-    renderPass.setIndexBuffer(
-      (headIndexBuffer as { buffer: GPUBuffer }).buffer,
-      headIndexFormat,
-    );
-    manager.executeBatchIndexed(renderPass, firstIndex, runLen);
-
-    runStart = runEnd;
-  }
-}
-
-function sameBindGroupArray(
-  a: ReadonlyArray<unknown> | undefined,
-  b: ReadonlyArray<unknown> | undefined,
-): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
-/**
- * Structural equality for per-group dynamic-offset arrays. Compares by value,
- * not by reference: two commands built from the same arena slice
- * legitimately hold different array instances holding the same offset, and
- * refusing to merge those would silently undo the indirect batching win.
- */
-function sameDynamicOffsetArray(
-  a: ReadonlyArray<number[] | undefined> | undefined,
-  b: ReadonlyArray<number[] | undefined> | undefined,
-): boolean {
-  if (a === b) return true;
-  const aLength = a?.length ?? 0;
-  const bLength = b?.length ?? 0;
-  if (aLength !== bLength) return false;
-  for (let i = 0; i < aLength; i++) {
-    const ai = a![i];
-    const bi = b![i];
-    if (ai === bi) continue;
-    if (ai === undefined || bi === undefined) return false;
-    if (ai.length !== bi.length) return false;
-    for (let j = 0; j < ai.length; j++) {
-      if (ai[j] !== bi[j]) return false;
-    }
-  }
-  return true;
-}
-
-function sameVertexBufferArray(
-  a: ReadonlyArray<unknown> | undefined,
-  b: ReadonlyArray<unknown> | undefined,
-): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
-/**
- * Execute commands as depth-only derived variants.
- * Used for globe depth pass — renders only to depth buffer (no color writes).
- */
-function executeBatchDepthOnly(
-  commands: CesiumAnyDrawCommand[],
-  count: number,
-  scene: CesiumScene,
-  context: WebGPUContext,
-  passState: CesiumPassState,
-): void {
-  for (let i = 0; i < count; i++) {
-    const cmd = commands[i];
-    if (!cmd) continue;
-    // Mark command for depth-only pipeline variant selection
-    const savedDepthOnly = cmd._depthOnly;
-    const savedColorWrite = cmd._colorWriteMask;
-    cmd._depthOnly = true;
-    cmd._colorWriteMask = 0;
-    executeWebGPUCommand(cmd, scene, context, passState);
-    cmd._depthOnly = savedDepthOnly;
-    cmd._colorWriteMask = savedColorWrite;
-  }
-}
-
-/**
- * Execute commands with translucency-derived blend state.
- * Used for globe translucency — selects blend/cull/depth based on
- * the _webgpuTranslucencyDerived type marker.
- */
-// The globe-pass module shares this executor with the in-file path.
-export function executeBatchTranslucent(
-  commands: CesiumAnyDrawCommand[],
-  count: number,
-  scene: CesiumScene,
-  context: WebGPUContext,
-  passState: CesiumPassState,
-): void {
-  for (let i = 0; i < count; i++) {
-    const cmd = commands[i];
-    if (!cmd) continue;
-    // `WebGPUGlobeTranslucencyState.update*()` populates
-    // `_webgpuTranslucencyDerived[0..N-1]` with one derived
-    // descriptor per pass (front-faces, back-faces, depth-only, etc.).
-    // Iterate the full count because globe translucency commonly needs several
-    // derived passes. Omitting any entry loses its blend or depth contribution.
-    if (cmd._webgpuTranslucencyDerived) {
-      const derivedCount =
-        cmd._webgpuTranslucencyDerivedCount ??
-        cmd._webgpuTranslucencyDerived.length ??
-        0;
-      if (derivedCount === 0) {
-        executeWebGPUCommand(cmd, scene, context, passState);
-        continue;
-      }
-      const saved = {
-        blend: cmd._blendEnabled,
-        depthWrite: cmd._depthWriteEnabled,
-        cullMode: cmd._cullMode,
-      };
-      try {
-        for (let d = 0; d < derivedCount; d++) {
-          const derived = cmd._webgpuTranslucencyDerived[d];
-          if (!derived) continue;
-          cmd._blendEnabled = derived.blendEnabled ?? saved.blend;
-          cmd._depthWriteEnabled =
-            derived.depthWriteEnabled ?? saved.depthWrite;
-          cmd._cullMode = derived.cullMode ?? saved.cullMode;
-          executeWebGPUCommand(cmd, scene, context, passState);
-        }
-      } finally {
-        cmd._blendEnabled = saved.blend;
-        cmd._depthWriteEnabled = saved.depthWrite;
-        cmd._cullMode = saved.cullMode;
-      }
-    } else {
-      executeWebGPUCommand(cmd, scene, context, passState);
-    }
-  }
-}
-
-// Debug capture returned by `getGpuSortConsumeSnapshot()` for the
-// acceptance probe. Only populated under the debug pragma.
-interface GpuSortDebugCapture {
-  validCount: number;
-  originalCount: number;
-  sortMode: number;
-  cameraPosition: { x: number; y: number; z: number };
-  distanceSquared: number[];
-  renderLayers: number[];
-  sortPriorities: number[];
-  materialSortIds: number[];
-  sortedCompactedIndices: number[];
-  compactedToOriginal: number[];
-  skipped: number[];
-  appliedOrderLength: number;
-  consumeEnabled: boolean;
-}
-
-// An opaque tag travels through the dispatcher's readback ring so the decoded
-// compacted sorted indices
-// stay paired with the exact compaction map from the dispatch that
-// produced them, even though the ring surfaces the decode 1-2 frames
-// later. `debug` is populated only under the debug pragma.
-interface GpuSortReadbackTag {
-  validCount: number;
-  originalCount: number;
-  compactedToOriginal: Uint32Array;
-  skipped: number[];
-  debug?: GpuSortDebugCapture;
-}
-
-interface UnsafePathStatus {
-  requested: boolean;
-  capable: boolean;
-  active: boolean;
-  fallbackReason: string | null;
-}
-
-interface ModeUnsafePathStatus<Mode extends string> extends UnsafePathStatus {
-  requestedMode: Mode;
-}
-
 // --------------- Main class ---------------
 
 export class WebGPUSceneRenderer {
-  private _isDestroyed: boolean = false;
+  _isDestroyed: boolean = false;
   // Reused clone of the camera frustum for per-slice near/far and TAA jitter.
   // The persistent camera frustum is renderer-shared state; mutating its
   // cached projection made freeze/reset correctness depend on cache misses.
-  private _frustumScratch: object | null = null;
-  private _projectionJitterRestore: Float64Array | null = null;
-  private _infiniteProjectionJitterRestore: Float64Array | null = null;
+  _frustumScratch: object | null = null;
+  _projectionJitterRestore: Float64Array | null = null;
+  _infiniteProjectionJitterRestore: Float64Array | null = null;
 
   // Cache the context during `_executeOpaquePass` so
   // diagnostic surfaces (`getHighDensityCullStats`) can read CSM
   // renderer state without threading the context through every
   // call. The renderer is owned by a single Scene tied to a single
   // Context, so caching here is safe.
-  private _lastContext: WebGPUContext | null = null;
+  _lastContext: WebGPUContext | null = null;
 
   // The per-frame scene reference lets `_resumeScenePass` and
   // `_clearDepthStencil` reach `scene._view.gBufferFramebuffer`
@@ -968,12 +225,12 @@ export class WebGPUSceneRenderer {
   // on first request so production frames pay nothing.
   // Public underscore shared with the resource-ensure helper.
   public _debugDepthOverlay: WebGPUDebugDepthOverlay | null = null;
-  private _depthOverlayWarningLogged: boolean = false;
+  _depthOverlayWarningLogged: boolean = false;
   // Debug overlay that visualizes the G-buffer normal texture as a fullscreen
   // blit. Constructed lazily on
   // first invocation; null when `scene.debugShowGBufferNormals` is off.
   public _debugGBufferOverlay: WebGPUDebugGBufferOverlay | null = null;
-  private _gbufferProducerWarnedNoDepth: boolean = false;
+  _gbufferProducerWarnedNoDepth: boolean = false;
   // Frustum and command tint overlay, equivalent to WebGL's
   // `debugShowFrustums` / `debugShowCommands`). Lazy.
   // Public underscore shared with the resource-ensure helper.
@@ -1071,8 +328,8 @@ export class WebGPUSceneRenderer {
   public _lastMsaaSamples: number = 1;
   // Frames the globe pipeline prewarm has been attempted on. Bounded so a
   // scene that never produces a warmable globe stops asking.
-  private _globePipelineWarmAttempts: number = 0;
-  private _depthPlaneWarned: boolean = false;
+  _globePipelineWarmAttempts: number = 0;
+  _depthPlaneWarned: boolean = false;
 
   // ── Debug log-once guards (pragma-stripped in production) ──
   // `_renderPassRedirectLogged` is public so the render-pass-redirect module
@@ -1082,19 +339,20 @@ export class WebGPUSceneRenderer {
   // inside their own pragma blocks, so production never touches the
   // field. Visibility is TS-only — no runtime cost difference.
   //>>includeStart('debug', pragmas.debug);
-  private _execDebugLogged: boolean = false;
-  private _debugLogged: boolean = false;
-  private _postInitDebugLogged: boolean = false;
+  _execDebugLogged: boolean = false;
+  _debugLogged: boolean = false;
+  _postInitDebugLogged: boolean = false;
   public _renderPassRedirectLogged: boolean = false;
   // Public so the post-frustum chain can read and write through the host
   // interface. The field declaration stays inside
   // the surrounding pragma block.
   public _ppDebugLogged: boolean = false;
-  private _globeValidationDone: boolean = false;
-  private _globePassRPLogged: boolean = false;
-  private _globeCountLogged: boolean = false;
-  private _globeCountLogFrame: number = -1;
-  private _globePassLastLog: number = 0;
+  _globeValidationDone: boolean = false;
+  _globePassRPLogged: boolean = false;
+  _globeCountLogged: boolean = false;
+  _globeCountLogFrame: number = -1;
+  _globePassLastLog: number = 0;
+
   //>>includeEnd('debug');
 
   // Runtime state shared with the frustum-loop helper through public
@@ -1119,20 +377,20 @@ export class WebGPUSceneRenderer {
   // culler instance and stores its readback under its own frustum
   // index, so multi-frustum scenes (typical with log-depth) get full
   // GPU cull benefit without sibling frustums overwriting one another.
-  private _lastCullResultsByFrustum: Map<number, GPUCullResults> = new Map();
+  _lastCullResultsByFrustum: Map<number, GPUCullResults> = new Map();
   // Guard each frustum's in-flight readback. The GPU culler's staging buffer is
   // mapped with `mapAsync` while `readResults`
   // resolves; re-running `prepareReadback` (copyBufferToBuffer into that
   // staging buffer) on the next frame while it is still mapped raises
   // "[Buffer] used in submit while mapped", invalidating the whole command
   // buffer → dense-scene black screen. Mirrors `_hiZReadbackInFlight`.
-  private _gpuCullReadbackInFlight: Set<number> = new Set();
+  _gpuCullReadbackInFlight: Set<number> = new Set();
   // A separate readback slot for the translucent pass ensures
   // its readback (keyed on the translucent command count) doesn't
   // race / mismatch with the opaque pass's. Same 1-frame latency
   // contract.
-  private _lastCullResultsTranslucent: GPUCullResults | null = null;
-  private _gpuCullFilterPoolTranslucent: CesiumAnyDrawCommand[] = [];
+  _lastCullResultsTranslucent: GPUCullResults | null = null;
+  _gpuCullFilterPoolTranslucent: CesiumAnyDrawCommand[] = [];
   // Reusable filter output array for
   // `gpuCullCommands`. Allocating a fresh `[]` every frame at high
   // density (10K+ commands) creates GC pressure; the consumer
@@ -1142,8 +400,8 @@ export class WebGPUSceneRenderer {
   // frustum filter, _hiZFilterPool below for the occlusion filter —
   // because both can be active in the same frame and the second's
   // input is the first's output.
-  private _gpuCullFilterPool: CesiumAnyDrawCommand[] = [];
-  private _gpuCullingRequestedMode: "auto" | "always" | "never" = "never";
+  _gpuCullFilterPool: CesiumAnyDrawCommand[] = [];
+  _gpuCullingRequestedMode: "auto" | "always" | "never" = "never";
 
   // Threshold-gated HiZ occlusion state.
   //
@@ -1160,9 +418,9 @@ export class WebGPUSceneRenderer {
   //
   // SOA scratch is allocated lazily at first use sized to the largest
   // count seen so far; GC churn matters when this runs every frame.
-  private static readonly HI_Z_THRESHOLD = 2000;
-  private static readonly HI_Z_THRESHOLD_HI = 2400;
-  private static readonly HI_Z_THRESHOLD_LO = 1600;
+  public static readonly HI_Z_THRESHOLD = 2000;
+  public static readonly HI_Z_THRESHOLD_HI = 2400;
+  public static readonly HI_Z_THRESHOLD_LO = 1600;
   // Renderer-owned consumer activation flag, disabled by default. Keeping
   // this per instance prevents one scene's diagnostic toggle from changing
   // another scene/context and makes visibility consumption an explicit opt-in.
@@ -1192,7 +450,7 @@ export class WebGPUSceneRenderer {
   // `probe-fork41-occlusion.mjs` checks that the conservative case does not
   // false-cull. Toggle the consumer for A/B comparisons through
   // `setHiZConsumeEnabled` / `CesiumDebug.hiZConsume`.
-  private _hiZConsumeEnabled: boolean = false;
+  _hiZConsumeEnabled: boolean = false;
 
   /**
    * Enable or disable consumer-side application of Hi-Z occlusion visibility.
@@ -1261,17 +519,17 @@ export class WebGPUSceneRenderer {
     return this._webgpuOITEnabled;
   }
   // Per-frustum gate state.
-  private _hiZActiveByFrustum: Map<number, boolean> = new Map();
+  _hiZActiveByFrustum: Map<number, boolean> = new Map();
   // HiZ effectiveness counters.
-  private _hiZDispatchCount: number = 0;
-  private _hiZLastInput: number = 0;
-  private _hiZLastFiltered: number = 0;
+  _hiZDispatchCount: number = 0;
+  _hiZLastInput: number = 0;
+  _hiZLastFiltered: number = 0;
   // Public by the file's underscore convention because the device-invalidation
   // callback in WebGPUSceneRendererEnsureResources resets them through the
   // EnsureResourcesHost shape.
   public _hiZAllocated: boolean = false;
   public _hiZAllocatedFor = { width: 0, height: 0, capacity: 0 };
-  private _hiZSphereSoA: {
+  _hiZSphereSoA: {
     centerX: Float32Array;
     centerY: Float32Array;
     centerZ: Float32Array;
@@ -1282,16 +540,15 @@ export class WebGPUSceneRenderer {
   // this frame's opaque count matches — order shifts can mis-classify
   // a few commands but for the dense-static-scene target the prior
   // frame is a good predictor.
-  private _lastHiZVisibility: { flags: Uint32Array; count: number } | null =
-    null;
+  _lastHiZVisibility: { flags: Uint32Array; count: number } | null = null;
   // True while a readback Promise is in flight; prevents stacking
   // duplicate readback calls per frame.
-  private _hiZReadbackInFlight: boolean = false;
-  private _hiZConsumedThisFrame: boolean = false;
+  _hiZReadbackInFlight: boolean = false;
+  _hiZConsumedThisFrame: boolean = false;
   // Reusable filter output for
   // `_filterByHiZVisibility`. Same lifetime model as
   // `_gpuCullFilterPool` above.
-  private _hiZFilterPool: CesiumAnyDrawCommand[] = [];
+  _hiZFilterPool: CesiumAnyDrawCommand[] = [];
 
   // Threshold-gated GPU sort-key generation. It produces packed 64-bit keys
   // (`sortKeysHigh`, `sortKeysLow`, and command indices), feeds the bitonic
@@ -1300,21 +557,21 @@ export class WebGPUSceneRenderer {
   // Threshold is intentionally high (5000) — JS sort is faster than
   // dispatch+readback round-trip below this density. SOA scratch is
   // allocated lazily, sized to the largest count seen.
-  private static readonly GPU_SORT_KEYS_THRESHOLD = 5000;
-  private static readonly GPU_SORT_KEYS_THRESHOLD_HI = 6000;
-  private static readonly GPU_SORT_KEYS_THRESHOLD_LO = 4000;
+  public static readonly GPU_SORT_KEYS_THRESHOLD = 5000;
+  public static readonly GPU_SORT_KEYS_THRESHOLD_HI = 6000;
+  public static readonly GPU_SORT_KEYS_THRESHOLD_LO = 4000;
   // Per-frustum gate state.
-  private _gpuSortActiveByFrustum: Map<number, boolean> = new Map();
+  _gpuSortActiveByFrustum: Map<number, boolean> = new Map();
   // Public for the same reason as the Hi-Z allocation epoch above.
   public _sortKeysAllocatedFor: number = 0;
-  private _sortKeysSoA: {
+  _sortKeysSoA: {
     distanceSquared: Float32Array;
     renderLayers: Uint32Array;
     sortPriorities: Uint32Array;
     materialSortIds: Uint32Array;
     capacity: number;
   } | null = null;
-  private _sortKeysDispatches: number = 0;
+  _sortKeysDispatches: number = 0;
   // Sorted-indices readback state.
   // `_lastSortedIndices` is the most-recent decoded readback; the
   // consumer reorders the opaque command list using it (1-2 frame
@@ -1327,7 +584,7 @@ export class WebGPUSceneRenderer {
   // tags self-describing and backwards-compatible with existing probes.
   // `originalCount` gates staleness (only apply when this frame's opaque
   // count matches, same 1-frame-latency contract as HiZ/gpuCull).
-  private _lastSortedIndices: {
+  _lastSortedIndices: {
     indices: Uint32Array;
     count: number;
     originalCount: number;
@@ -1337,11 +594,11 @@ export class WebGPUSceneRenderer {
   // Reusable output for `_applySortedOrder` — same pooled-lifetime model
   // as `_hiZFilterPool` / `_gpuCullFilterPool` (consumed synchronously
   // inside executeBatch, never retained across frames).
-  private _sortOrderPool: CesiumAnyDrawCommand[] = [];
+  _sortOrderPool: CesiumAnyDrawCommand[] = [];
   // Reusable compaction scratch (grown on demand). Rebuilt every
   // dispatch; the valid slice + skipped list are copied into the
   // readback's `_lastSortedIndices` so this can be reused next frame.
-  private _sortCompactionScratch: {
+  _sortCompactionScratch: {
     compactedToOriginal: Uint32Array;
     skipped: number[];
   } | null = null;
@@ -1363,15 +620,15 @@ export class WebGPUSceneRenderer {
   // is also explicitly opt-in while identity hazards remain.
   // Toggle via `setGpuSortConsumeMode` / `setGpuSortConsumeEnabled` /
   // `CesiumDebug.gpuSortConsume`.
-  private _gpuSortConsumeMode: "auto" | "always" | "never" = "never";
+  _gpuSortConsumeMode: "auto" | "always" | "never" = "never";
   // Consumer diagnostic counters surfaced through `getHighDensityCullStats`.
-  private _sortConsumeApplied: number = 0;
-  private _sortConsumeSkipped: number = 0;
-  private _sortConsumeAppliedThisFrame: boolean = false;
+  _sortConsumeApplied: number = 0;
+  _sortConsumeSkipped: number = 0;
+  _sortConsumeAppliedThisFrame: boolean = false;
   // Debug-only capture of the last dispatched compacted SOA + readback,
   // for the acceptance probe to verify the GPU order matches the CPU
   // comparator. Populated only under the debug pragma.
-  private _gpuSortDebugCapture: GpuSortDebugCapture | null = null;
+  _gpuSortDebugCapture: GpuSortDebugCapture | null = null;
 
   // Track the device-invalidation unsubscribe so
   // re-calls to `_ensureResources` don't stack duplicate subscribers.
@@ -1431,6 +688,45 @@ export class WebGPUSceneRenderer {
   ): void {
     applySceneAtmosphereDerivedLighting(scene, frameState);
   }
+
+  // ─── GPU Frustum Culling ───
+
+  // Each dispatcher uses high and low hysteresis thresholds plus a state flag.
+  // Activation requires the high threshold; deactivation requires a count
+  // below the low threshold. Between them the previous state holds. This prevents
+  // dispatch flap when the command count oscillates around a single
+  // threshold (typical with LOD / tile streaming at the boundary).
+  // The previous single thresholds are kept as `_THRESHOLD` aliases
+  // so external diagnostics that read them keep working.
+  /** Minimum command count before GPU culling is worth the overhead */
+  public static readonly GPU_CULL_THRESHOLD = 256;
+  public static readonly GPU_CULL_THRESHOLD_HI = 384;
+  public static readonly GPU_CULL_THRESHOLD_LO = 192;
+  // Each frustum's gate evolves from its own previous-frame state instead of
+  // racing with sibling frustums. Map keyed by frustum index. Stays
+  // small (typical 1-4 entries).
+  // The translucent path has its own gate based on translucent command count,
+  // not opaque count. A particle-heavy scene with 50
+  // opaque and 5000 translucent commands therefore activates translucent GPU
+  // culling even when the opaque count is below the high threshold.
+  _gpuCullActiveByFrustum: Map<number, boolean> = new Map();
+  _gpuCullTranslucentActiveByFrustum: Map<number, boolean> = new Map();
+  // Effectiveness counters include cumulative dispatch count and last-frame
+  // totals. `_lastFrameInput` and `_lastFrameFiltered` accumulate across
+  // frustums within a frame so multi-frustum scenes
+  // see the cumulative cull effect, not just the last frustum's slice.
+  // `_translucentDispatchCount` separately tracks translucent path.
+  _gpuCullDispatchCount: number = 0;
+  _gpuCullTranslucentDispatchCount: number = 0;
+  _gpuCullLastInput: number = 0;
+  _gpuCullLastFiltered: number = 0;
+  _gpuCullLastTranslucentInput: number = 0;
+  _gpuCullLastTranslucentFiltered: number = 0;
+  // Frame counter to detect frame transitions and reset per-frame
+  // accumulators (the existing per-frustum counters need to clear
+  // when a new frame starts so multi-frustum sums don't accumulate
+  // across frames).
+  _statsLastFrameId: number = -1;
 
   prepareFrame(config: {
     scene: CesiumScene;
@@ -1602,255 +898,14 @@ export class WebGPUSceneRenderer {
    * Ensure scene-level resources are created and sized.
    * Called once per frame before the frustum loop.
    */
-  private _ensureResources(config: WebGPURenderFrameConfig): void {
+  _ensureResources(config: WebGPURenderFrameConfig): void {
     // Keep this wrapper because `executeCommands` calls the resource-ensure
     // helper through `this._ensureResources(config)`.
     ensureResources(this, config);
   }
   executeCommands(config: WebGPURenderFrameConfig): void {
-    const { scene, context, passState, picking } = config;
-    // The context declines every encoder, clear and draw while its device is
-    // lost, so the whole pass chain below would record into nothing. Decline
-    // the frame as a unit instead: one guard is auditable where a hundred
-    // downstream null checks are not, and no pass can raise out of a render
-    // loop that has to survive to deliver the recovered frame.
-    if (isDeviceLost(context._device)) {
-      return;
-    }
-    this._lastContext = context;
-    this._lastOITRequested = config.useOIT === true;
-    this._webgpuOITActiveThisFrame = false;
-    this._gpuCullingRequestedMode =
-      (scene as { gpuCullingHint?: "auto" | "always" | "never" })
-        .gpuCullingHint ?? "never";
-
-    // Stash the scene for `_resumeScenePass` and
-    // `_clearDepthStencil` so they can read `scene._view.gBufferFramebuffer`
-    // when MRT mode is on. Cleared in the picking-early-return below
-    // and at the natural end of this method.
-    this._scene = scene;
-
-    // Snapshot the requested viewport once
-    // per frame. `passState.viewport` is the BoundingRectangle the
-    // caller (Scene / pick / OIT) requested; falls back to full canvas
-    // when undefined. Bound + clamp to canvas so a stale rectangle
-    // from a previous resize doesn't blow past the texture extents.
-    const vp = (
-      passState as unknown as {
-        viewport?: { x: number; y: number; width: number; height: number };
-      }
-    ).viewport;
-    // Bound against the LIVE canvas, not the cached resource pair. The cache
-    // is republished by `_ensureResources`, which runs later in this same
-    // method, so on the first frame after a resize it still holds the
-    // previous extent — too large after a shrink, which is precisely the
-    // overrun this clamp exists to prevent. `prepareFrame` has already
-    // rebuilt the scene framebuffer at the current canvas size by this point.
-    const clampCanvas: HTMLCanvasElement | OffscreenCanvas | undefined =
-      context._canvas;
-    const clampWidth = clampCanvas?.width ?? this._width;
-    const clampHeight = clampCanvas?.height ?? this._height;
-    if (vp) {
-      this._viewportX = Math.max(0, vp.x | 0);
-      this._viewportY = Math.max(0, vp.y | 0);
-      // The `Math.max(0, ...)` outer clamp
-      // prevents negative width/height when a stale split-screen rect
-      // has its origin past the just-shrunk canvas. Negative
-      // dimensions trip a WebGPU validation error and drop the frame;
-      // clamping to 0 produces a degenerate-but-valid pass that
-      // writes nothing this frame and recovers next.
-      this._viewportWidth = Math.max(
-        0,
-        Math.min(clampWidth - this._viewportX, vp.width | 0),
-      );
-      this._viewportHeight = Math.max(
-        0,
-        Math.min(clampHeight - this._viewportY, vp.height | 0),
-      );
-    } else {
-      this._viewportX = 0;
-      this._viewportY = 0;
-      this._viewportWidth = clampWidth;
-      this._viewportHeight = clampHeight;
-    }
-
-    // --- PICK PASS: Render to pick framebuffer ---
-    if (picking) {
-      this._cpuPassProfiler.beginFrame();
-      this._cpuPassProfiler.beginPass("pick");
-      try {
-        this._executePickPass(config);
-      } finally {
-        this._cpuPassProfiler.endPass("pick");
-        this._cpuPassProfiler.endFrame();
-      }
-      // Pick frames also call
-      // `modelFr.update`, which sets `_sceneHasTransmission` when a
-      // transmissive primitive is in view. The pick branch doesn't run
-      // the regular capture step and exits before the end-of-frame
-      // reset, so the flag would leak into the next regular frame and
-      // trigger an unnecessary capture there. Reset here to keep the
-      // flag scoped to the frame that set it.
-      context._sceneHasTransmission = false;
-      // Clear the stashed scene reference on a pick
-      // early-return so a regular frame that follows doesn't see a
-      // stale scene ref if it somehow skips the executeCommands entry.
-      this._scene = null;
-      return;
-    }
-
-    const view = scene._view;
-    const { frustumCommandsList } = view;
-    const numFrustums: number = frustumCommandsList.length;
-    const { uniformState } = context;
-
-    // One-time diagnostic: confirm executeCommands is reached and show
-    // the frustum count + usePostProcess value. If this never appears in
-    // the console, the WebGPU scene renderer isn't being invoked at all.
-    //>>includeStart('debug', pragmas.debug);
-    if (!this._execDebugLogged) {
-      this._execDebugLogged = true;
-      console.log(
-        `[WebGPU:SceneRenderer] executeCommands called — ` +
-          `numFrustums=${numFrustums} ` +
-          `usePostProcess=${config.usePostProcess} ` +
-          `_postProcess=${!!this._postProcess} ` +
-          `picking=${config.picking} ` +
-          `sceneFramebuffer=${!!this._sceneFramebuffer}`,
-      );
-    }
-    //>>includeEnd('debug');
-
-    // A command-empty view can still contain screen-space environmental
-    // content (most importantly a volumetric cloud deck while looking wholly
-    // above the globe). Keep the original zero-work fast path only when no
-    // environmental consumer is active. Demanded empty frames continue below:
-    // the scene framebuffer is cleared, post-process reaches the canvas, and
-    // the environmental chain composites over that valid empty scene.
-    if (!shouldExecuteWebGPUSceneFrame(numFrustums, scene, context)) {
-      return;
-    }
-
-    //>>includeStart('debug', pragmas.debug);
-    // Temporary debug: log command counts once on first frame
-    if (!this._debugLogged) {
-      this._debugLogged = true;
-      const passNames: Record<number, string> = {
-        0: "ENVIRONMENT",
-        2: "GLOBE",
-        3: "TERRAIN_CLASS",
-        8: "OPAQUE",
-        9: "TRANSLUCENT",
-      };
-      for (let f = 0; f < numFrustums; f++) {
-        const fc = frustumCommandsList[f];
-        const counts: string[] = [];
-        for (const [idx, name] of Object.entries(passNames)) {
-          const cnt = fc.indices[Number(idx)] ?? 0;
-          if (cnt > 0) counts.push(`${name}=${cnt}`);
-        }
-        if (counts.length > 0) {
-          console.log(`[WebGPU] Frustum ${f}: ${counts.join(", ")}`);
-        }
-      }
-    }
-    //>>includeEnd('debug');
-
-    // Ensure rendering resources are created/sized
-    this._ensureResources(config);
-
-    // Post-init diagnostic: log the ACTUAL resource state after
-    // _ensureResources has had a chance to create everything. This is the
-    // diagnostic that matters — the earlier one fires before init.
-    //>>includeStart('debug', pragmas.debug);
-    if (!this._postInitDebugLogged) {
-      this._postInitDebugLogged = true;
-      const sf = this._sceneFramebuffer;
-      const pp = this._postProcess;
-      console.log(
-        `[WebGPU:SceneRenderer] POST-INIT state — ` +
-          `_postProcess=${!!pp} hasActiveStages=${pp?.hasActiveStages} ` +
-          `sceneFramebuffer=${!!sf} colorTarget=${!!sf?.colorTarget} ` +
-          `depthStencilTexture=${!!sf?.depthStencilTexture} ` +
-          `canvasTextureView=${!!context.currentTextureView} ` +
-          `encoder=${!!context._currentCommandEncoder} ` +
-          `oit=${!!this._oit} globeDepth=${!!this._globeDepth} ` +
-          `depthPlane=${!!this._depthPlane}`,
-      );
-    }
-    //>>includeEnd('debug');
-
-    // Performance infrastructure: begin frame for render bundles, indirect draws, profiling
-    //
-    // In the Scene 2D two-pass wrap, `beginFrame` runs only on the
-    // first pass (`sceneFbLoad` false) and `endFrame` only on the last pass
-    // (`deferComposite` false), so the begin/end pair stays balanced across
-    // the two `executeCommands` calls that render one frame.
-    const perfManager = context.performanceManager;
-    if (perfManager && !config.sceneFbLoad) {
-      perfManager.beginFrame();
-    }
-
-    // Dispatch clustered-lighting compute passes once per frame before any
-    // material draws. The dispatcher
-    // internally checks scene.clusteredLightingEnabled + light count
-    // and skips both compute passes when disabled or empty. Output
-    // storage buffers + params uniform are bound by consumer
-    // pipelines at @group(4) through the chunk in ClusteredLighting.wgsl.
-    this._dispatchClusteredLighting(config);
-
-    // Shadow casting is not dispatched here.
-    // `SceneRenderer.executeShadowMapCastCommands` is the canonical,
-    // backend-neutral site and the only place that populates
-    // `ShadowMap.passes[j].commandList` (light-frustum + per-cascade culling of
-    // `shadowState.casterCommands`), and it delegates to
-    // `context.executeShadowMapCastCommands` immediately afterwards, before
-    // `executeCommands` is ever reached.
-    //
-    // `WebGPUContext.executeShadowMapCastCommands` empties the per-pass command
-    // lists when it finishes. Dispatching again here would collect no casters,
-    // take the caster-less transition-clear branch, and wipe the depth written
-    // by the canonical dispatch on the same command encoder before the color
-    // pass samples it. Every receiver would then read an all-far depth map and
-    // report fully lit.
-    //
-    // The `shadow` CPU-pass-profiler bucket goes with it: the dispatch no longer
-    // happens inside the renderer's frame. `shouldClearShadowCastTarget` also
-    // prevents a caster-less re-entry from wiping same-frame content.
-
-    // Bias the opaque near plane to avoid cracks between adjacent frustums.
-    const opaqueFrustumNearOffset: number =
-      scene.opaqueFrustumNearOffset ?? 0.9999;
-
-    // Redirect rendering from the canvas to the scene framebuffer.
-    setupSceneFramebufferRenderPass(this, context, config);
-
-    // Reset per-frame state before entering the frustum loop.
-    resetPerFrameState(this, context);
-
-    // The multi-frustum helper also owns 2D jitter because the jitter feeds
-    // only that loop.
-    this._beginDepthPlanePass(config, numFrustums);
-    executeFrustumLoop(this, config, opaqueFrustumNearOffset);
-
-    // The post-frustum chain owns overlays, the depth plane, environmental
-    // effects, the invert composite, velocity, post-process, and teardown.
-    //
-    // On the first half of the Scene 2D wrap (`deferComposite`), skip
-    // the chain entirely: the half just accumulates its draws into the scene
-    // framebuffer. The pass it left open is closed + reopened with
-    // loadOp="load" by the second half's `setupSceneFramebufferRenderPass`,
-    // and the second half runs the chain once over the fully-accumulated FB.
-    if (!config.deferComposite) {
-      this._cpuPassProfiler.beginPass("postFrustumChain");
-      try {
-        executePostFrustumChain(this, context, config, frustumCommandsList);
-      } finally {
-        this._cpuPassProfiler.endPass("postFrustumChain");
-      }
-    }
+    executeSceneCommands(this, config);
   }
-
   // --- Pick pass: render to offscreen pick framebuffer ---
 
   /**
@@ -1865,7 +920,7 @@ export class WebGPUSceneRenderer {
    * Environment commands (sky, sun, moon, atmosphere) are skipped since
    * they do not generate pick IDs.
    */
-  private _executePickPass(config: WebGPURenderFrameConfig): void {
+  _executePickPass(config: WebGPURenderFrameConfig): void {
     // Keep this wrapper because `executeCommands` calls the pick-pass helper as
     // `this._executePickPass(config)`.
     // A pick can be the first work after recovery. Rebuild only this resource
@@ -1886,142 +941,7 @@ export class WebGPUSceneRenderer {
     far: number,
     scene: CesiumScene,
   ): void {
-    // Create a working frustum from the camera and update uniform state
-    // This mirrors the WebGL path which creates a clone and sets near/far on it
-    const camera = scene._frameState.camera;
-    const cameraFrustum = camera.frustum;
-    type CloneableFrustum = typeof cameraFrustum & {
-      clone?: (result?: object) => CloneableFrustum;
-      _near?: number;
-      _far?: number;
-      getProjectionMatrix?: (
-        convention: WebGPUContext["clipSpaceConvention"],
-      ) => CesiumMatrix4;
-      getInfiniteProjectionMatrix?: (
-        convention: WebGPUContext["clipSpaceConvention"],
-      ) => CesiumMatrix4;
-    };
-    const sourceFrustum = cameraFrustum as CloneableFrustum;
-    if (sourceFrustum && sourceFrustum.near !== undefined) {
-      // Every built-in Cesium frustum implements clone(result). Reusing one
-      // same-prototype clone keeps the per-frustum hot path allocation-free
-      // while isolating near/far and projection-cache mutations from Camera.
-      const existingScratch = this._frustumScratch as CloneableFrustum | null;
-      const compatibleScratch =
-        existingScratch !== null &&
-        Object.getPrototypeOf(existingScratch) ===
-          Object.getPrototypeOf(sourceFrustum)
-          ? existingScratch
-          : undefined;
-      const frustum =
-        typeof sourceFrustum.clone === "function"
-          ? sourceFrustum.clone(compatibleScratch)
-          : sourceFrustum;
-      const usingScratch = frustum !== sourceFrustum;
-      if (usingScratch) {
-        this._frustumScratch = frustum;
-      }
-      const origNear = sourceFrustum.near;
-      const origFar = sourceFrustum.far;
-      frustum.near = near;
-      frustum.far = far;
-      // Force a near/far cache miss for this frustum band. The projection
-      // query below and UniformState both receive the context convention
-      // explicitly, so construction order cannot change clip-z semantics.
-      frustum._near = NaN;
-      frustum._far = NaN;
-
-      // Apply the raster-space NDC jitter to the cloned frustum only.
-      // UniformState clones both projections before the `finally` block
-      // restores their exact cached values. The homogeneous-row translation
-      // works for perspective and orthographic matrices and includes the
-      // WebGPU framebuffer-Y conversion used by the resolve shader.
-      const taaScene = scene as unknown as {
-        taaEnabled?: boolean;
-        _snapshotMode?: { isFrozen?: boolean };
-        _alternateSceneRenderer?: {
-          _postProcess?: {
-            taaEffect?: {
-              projectionJitterNdcX: number;
-              projectionJitterNdcY: number;
-            };
-          };
-        };
-      };
-      const taaEffect =
-        taaScene._alternateSceneRenderer?._postProcess?.taaEffect;
-      const jitterActive =
-        taaScene.taaEnabled === true &&
-        taaEffect !== undefined &&
-        scene._frameState?.passes?.render === true &&
-        taaScene._snapshotMode?.isFrozen !== true;
-      let projection: CesiumMatrix4 | undefined;
-      let infiniteProjection: CesiumMatrix4 | undefined;
-      try {
-        if (jitterActive) {
-          const context = scene._frameState.context as unknown as WebGPUContext;
-          projection = frustum.getProjectionMatrix?.(
-            context.clipSpaceConvention,
-          );
-          if (projection === undefined) {
-            throw new Error(
-              "WebGPU frustum must support explicit clip-space projection",
-            );
-          }
-
-          const projectionRestore =
-            this._projectionJitterRestore ?? new Float64Array(16);
-          this._projectionJitterRestore = projectionRestore;
-          for (let i = 0; i < 16; i++) {
-            projectionRestore[i] = projection[i];
-          }
-          applyProjectionJitterToScratch(
-            projection,
-            taaEffect.projectionJitterNdcX,
-            taaEffect.projectionJitterNdcY,
-          );
-
-          if (typeof frustum.getInfiniteProjectionMatrix === "function") {
-            infiniteProjection = frustum.getInfiniteProjectionMatrix(
-              context.clipSpaceConvention,
-            );
-            const infiniteRestore =
-              this._infiniteProjectionJitterRestore ?? new Float64Array(16);
-            this._infiniteProjectionJitterRestore = infiniteRestore;
-            for (let i = 0; i < 16; i++) {
-              infiniteRestore[i] = infiniteProjection[i];
-            }
-            applyProjectionJitterToScratch(
-              infiniteProjection,
-              taaEffect.projectionJitterNdcX,
-              taaEffect.projectionJitterNdcY,
-            );
-          }
-        }
-
-        uniformState.updateFrustum(frustum);
-      } finally {
-        if (projection !== undefined && this._projectionJitterRestore) {
-          for (let i = 0; i < 16; i++) {
-            projection[i] = this._projectionJitterRestore[i];
-          }
-        }
-        if (
-          infiniteProjection !== undefined &&
-          this._infiniteProjectionJitterRestore
-        ) {
-          for (let i = 0; i < 16; i++) {
-            infiniteProjection[i] = this._infiniteProjectionJitterRestore[i];
-          }
-        }
-        // Custom frustum implementations may not provide clone(). Retain the
-        // historical fallback but restore their public near/far in all cases.
-        if (!usingScratch) {
-          sourceFrustum.near = origNear;
-          sourceFrustum.far = origFar;
-        }
-      }
-    }
+    updateSceneFrustumUniforms(this, uniformState, near, far, scene);
   }
 
   /**
@@ -2039,73 +959,7 @@ export class WebGPUSceneRenderer {
    */
   // Public underscore shared with the 3D Tiles pass module and in-file callers.
   public _resumeScenePass(context: WebGPUContext): void {
-    const colorTarget = this._sceneFramebuffer?.colorTarget;
-    if (!colorTarget || !context._currentCommandEncoder) {
-      // No scene FB yet, or no encoder — fall back to the canvas pass.
-      context.resumeDefaultRenderPass?.();
-      return;
-    }
-    // Open the resumed scene segment without an eager color resolve
-    // (`resolve:false`); scene color resolves on demand via
-    // `_ensureSceneColorResolved`. With no resolveTarget upstream the spread
-    // below copies none through (I1), so no map-time deletion is needed.
-    const rawColor: GPURenderPassColorAttachment[] | undefined =
-      colorTarget.getColorAttachments?.(undefined, {
-        resolve: context._sceneColorResolveElisionEnabled !== true,
-      });
-    let colorAttachments = rawColor?.map((a) => ({
-      ...a,
-      loadOp: "load" as GPULoadOp,
-    }));
-    const rawDepth = colorTarget.getDepthStencilAttachment?.();
-    const depthStencilAttachment = rawDepth
-      ? ({
-          ...rawDepth,
-          depthLoadOp: "load" as GPULoadOp,
-          stencilLoadOp: "load" as GPULoadOp,
-        } as GPURenderPassDepthStencilAttachment)
-      : undefined;
-    if (!colorAttachments?.length) {
-      context.resumeDefaultRenderPass?.();
-      return;
-    }
-    // Append the MRT slot-1 G-buffer attachment when
-    // MRT mode is on. loadOp="load" preserves writes accumulated in the
-    // pass that was just ended.
-    const slot1 = buildMrtSlot1Attachment(this._scene, "load");
-    if (slot1) {
-      colorAttachments = [...colorAttachments, slot1];
-    }
-    // End through the context helper so the tracked pass target is
-    // nulled alongside the encoder (a raw inline end would leave it stale).
-    context.endCurrentRenderPass?.();
-    const passDesc: GPURenderPassDescriptor = {
-      label: "Scene Framebuffer Render Pass",
-      colorAttachments,
-      depthStencilAttachment,
-    };
-    const passEncoder = context.beginRenderPass(passDesc, "scene-framebuffer");
-    if (!passEncoder) {
-      return;
-    }
-    // Use the per-frame cached viewport so
-    // split-screen and sub-viewport callers see their requested
-    // rectangle. Falls through to full canvas via the snapshot in
-    // `executeCommands`.
-    passEncoder.setViewport(
-      this._viewportX,
-      this._viewportY,
-      this._viewportWidth,
-      this._viewportHeight,
-      0,
-      1,
-    );
-    passEncoder.setScissorRect(
-      this._viewportX,
-      this._viewportY,
-      this._viewportWidth,
-      this._viewportHeight,
-    );
+    resumeSceneRendererPass(this, context);
   }
 
   /**
@@ -2136,122 +990,12 @@ export class WebGPUSceneRenderer {
    * @param context - The active WebGPU context.
    */
   public _ensureSceneColorResolved(context: WebGPUContext): void {
-    if (context._sceneColorResolveElisionEnabled !== true) {
-      // Kill switch off — the open sites baked eager resolveTargets, so the
-      // resolve view is already current; the demand pass is inert.
-      return;
-    }
-    if ((context._msaaSamples ?? 1) <= 1) {
-      return;
-    }
-    if (context._sceneColorResolvePending !== true) {
-      return;
-    }
-    const colorTarget = this._sceneFramebuffer?.colorTarget;
-    const desc = colorTarget?.createColorResolvePassDescriptor?.();
-    if (!desc) {
-      // No resolve target (single-sample) or non-single-color target —
-      // leave the flag set (conservative) and skip.
-      return;
-    }
-    // Consumers already end their pass before reading; keep the call
-    // idempotent so a stray active pass can't leak into the resolve.
-    context.endCurrentRenderPass?.();
-    const encoder: GPUCommandEncoder | undefined =
-      context._currentCommandEncoder;
-    if (!encoder) {
-      // No encoder (e.g. truncated frame) — leave dirty so a later
-      // consumer with a valid encoder resolves.
-      return;
-    }
-    const pass = encoder.beginRenderPass(desc);
-    pass.end();
-    context._sceneColorResolvePending = false;
-    const actual = context._attachmentDemandActual;
-    if (actual) {
-      actual.sceneColorResolveOpens += 1;
-    }
+    ensureSceneRendererColorResolved(this, context);
   }
 
   // Public underscore shared with the frustum-loop helper.
   public _clearDepthStencil(context: WebGPUContext): void {
-    // ── Multi-frustum depth clear — CRITICAL for correct rendering ──
-    //
-    // Cesium splits the scene into multiple depth-range frustums to preserve
-    // depth precision across ~10^7 meters of view distance. Between frustums
-    // WebGL calls `gl.clear(DEPTH_BUFFER_BIT)` — depth is wiped while color
-    // accumulates. This MUST happen or frustum N's depth values will
-    // stomp the depth test in frustum N+1, producing black wedges across
-    // the globe where far-frustum tiles occlude near-frustum tiles through
-    // a corrupted depth buffer.
-    //
-    // WebGPU forbids mid-pass clears, so we end the active scene-framebuffer
-    // pass and open a new one with `colorLoadOp: "load"` (preserve accumulated
-    // color) + `depthLoadOp: "clear"` (reset depth). `getDepthStencilAttachment`
-    // already defaults to depthLoadOp="clear", so we only override color.
-    //
-    // Decide from scene-framebuffer availability rather than the active pass
-    // label. Per-frustum globe-depth copies, tile-depth updates, and translucent
-    // depth capture can resume under the generic scene-pass label. A label gate
-    // would then route the clear and subsequent draws to the canvas, leave the
-    // scene framebuffer empty, and produce a black post-process blit.
-    const colorTarget = this._sceneFramebuffer?.colorTarget;
-    if (colorTarget && context._currentCommandEncoder) {
-      // A depth-clear re-open preserves accumulated color (`loadOp:"load"`)
-      // but must not eagerly resolve it; scene color resolves
-      // on demand (`resolve:false`).
-      const rawColor: GPURenderPassColorAttachment[] | undefined =
-        colorTarget.getColorAttachments?.(undefined, {
-          resolve: context._sceneColorResolveElisionEnabled !== true,
-        });
-      let colorAttachments = rawColor?.map((a) => ({
-        ...a,
-        loadOp: "load" as GPULoadOp,
-      }));
-      const depthStencilAttachment = colorTarget.getDepthStencilAttachment?.();
-
-      if (colorAttachments?.length) {
-        // Append the MRT slot-1 G-buffer attachment
-        // (loadOp="load" preserves accumulated writes from the prior
-        // frustum's globe pass).
-        const slot1 = buildMrtSlot1Attachment(this._scene, "load");
-        if (slot1) {
-          colorAttachments = [...colorAttachments, slot1];
-        }
-        context.endCurrentRenderPass?.();
-        const passDesc: GPURenderPassDescriptor = {
-          label: "Scene Framebuffer Render Pass",
-          colorAttachments,
-          depthStencilAttachment,
-        };
-        const passEncoder = context.beginRenderPass(
-          passDesc,
-          "scene-framebuffer",
-        );
-        if (!passEncoder) {
-          return;
-        }
-        // Use the per-frame viewport.
-        passEncoder.setViewport(
-          this._viewportX,
-          this._viewportY,
-          this._viewportWidth,
-          this._viewportHeight,
-          0,
-          1,
-        );
-        passEncoder.setScissorRect(
-          this._viewportX,
-          this._viewportY,
-          this._viewportWidth,
-          this._viewportHeight,
-        );
-        return;
-      }
-    }
-
-    // Fallback for non-scene-FB passes (canvas direct, pick buffer, etc.)
-    context.clear?.({ depth: 1.0, stencil: 0, color: false });
+    clearSceneDepthStencil(this, context);
   }
 
   // Globe pass with GlobeDepth integration.
@@ -2261,70 +1005,7 @@ export class WebGPUSceneRenderer {
     frustumCommands: CesiumFrustumCommands,
     config: WebGPURenderFrameConfig,
   ): void {
-    const { scene, context, passState } = config;
-    const commands = frustumCommands.commands[Pass.GLOBE];
-    const count: number = frustumCommands.indices[Pass.GLOBE];
-    if (count === 0) {
-      return;
-    }
-
-    // One-time GPU validation error scope on first globe pass
-    const device: GPUDevice | undefined = context._device;
-    if (device && !this._globeValidationDone) {
-      this._globeValidationDone = true;
-      device.pushErrorScope("validation");
-      // Pop after frame to check for silent errors
-      Promise.resolve().then(() => {
-        device.popErrorScope().then((error: GPUError | null) => {
-          if (error) {
-            console.error(
-              `[WebGPU:GlobePass] GPU VALIDATION ERROR: ${error.message}`,
-            );
-          } else {
-            //>>includeStart('debug', pragmas.debug);
-            console.log("[WebGPU:GlobePass] No GPU validation errors");
-            //>>includeEnd('debug');
-          }
-        });
-      });
-    }
-
-    context.uniformState?.updatePass(Pass.GLOBE);
-
-    //>>includeStart('debug', pragmas.debug);
-    // Diagnostic: is the render pass pointing at the scene framebuffer?
-    if (!this._globePassRPLogged) {
-      this._globePassRPLogged = true;
-      const rp = context.currentRenderPassEncoder;
-      console.warn(
-        `[WebGPU:GlobePass] RENDER PASS CHECK — ` +
-          `hasRenderPass=${!!rp} label="${rp?.label ?? "none"}" ` +
-          `count=${count}`,
-      );
-    }
-
-    // Diagnostic: log globe command count periodically
-    if (
-      !this._globeCountLogged ||
-      this._globeCountLogFrame !== context._frameCount
-    ) {
-      // Throttle GlobePass log to once per 3 seconds
-      const _now = performance.now();
-      if (!this._globePassLastLog || _now - this._globePassLastLog > 3000) {
-        this._globePassLastLog = _now;
-        const hasPass = !!context.currentRenderPassEncoder;
-        console.log(
-          `[WebGPU:GlobePass] ${count} globe commands, ` +
-            `renderPass=${hasPass}, frustumIdx=${this._currentFrustumIndex ?? "?"}`,
-        );
-      }
-    }
-    //>>includeEnd('debug');
-
-    // Keep the diagnostic prelude here because its fields are stripped from
-    // production builds. Updating the globe uniform pass at the end of the
-    // prelude is required before the delegated dispatch begins.
-    executeGlobeDispatch(commands, count, config);
+    executeSceneGlobePass(this, frustumCommands, config);
   }
 
   // --- 3D Tiles passes ---
@@ -2346,232 +1027,7 @@ export class WebGPUSceneRenderer {
     frustumCommands: CesiumFrustumCommands,
     config: WebGPURenderFrameConfig,
   ): void {
-    const { scene, context, passState } = config;
-    // Update this every frame so shadow-cascade diagnostics use the current
-    // context rather than a context retained from an earlier frame.
-    this._lastContext = context as WebGPUContext;
-    const commands = frustumCommands.commands[Pass.OPAQUE];
-    const count: number = frustumCommands.indices[Pass.OPAQUE];
-
-    // Run frame-start bookkeeping at the top of every opaque pass, even when
-    // the GPU cull gate is closed. This serves two purposes:
-    //   1. Reset stats accumulators when frustum 0 starts a new
-    //      frame, regardless of whether the GPU cull gate fires
-    //      (the prior `_statsTickFrameIfNeeded` only ticked on
-    //      successful filter calls — frustums where the gate was
-    //      off skipped the reset and stats grew forever).
-    //   2. Detect frustum-count changes (typical when the user
-    //      toggles log-depth) and clear stale per-frustum gate
-    //      Maps. Without this the Maps grow over a session and
-    //      the cleared-frustum slots hold stale gate states.
-    if (!config.picking && this._currentFrustumIndex === 0) {
-      this._gpuCullLastInput = 0;
-      this._gpuCullLastFiltered = 0;
-      this._hiZLastInput = 0;
-      this._hiZLastFiltered = 0;
-      this._hiZConsumedThisFrame = false;
-      this._gpuCullLastTranslucentInput = 0;
-      this._gpuCullLastTranslucentFiltered = 0;
-      this._sortConsumeAppliedThisFrame = false;
-      this._statsLastFrameId++;
-
-      const numFrustums =
-        (scene as { _view?: { frustumCommandsList?: { length?: number } } })
-          ?._view?.frustumCommandsList?.length ?? 0;
-      const trimMap = (m: Map<number, unknown>): void => {
-        for (const k of m.keys()) {
-          if (k >= numFrustums) m.delete(k);
-        }
-      };
-      trimMap(this._gpuCullActiveByFrustum);
-      trimMap(this._gpuCullTranslucentActiveByFrustum);
-      trimMap(this._hiZActiveByFrustum);
-      trimMap(this._gpuSortActiveByFrustum);
-      trimMap(this._lastCullResultsByFrustum);
-    }
-
-    if (count === 0) {
-      return;
-    }
-    context.uniformState?.updatePass(Pass.OPAQUE);
-
-    // Threshold-gated GPU culling is reserved for very large opaque batches.
-    // CPU culling already runs upstream in `Scene.updateFrameState`,
-    // but at the 10K-instance scale the GPU-side fine-grained re-test
-    // (frustum from gpuCuller, occlusion from HiZ) still cuts draw-
-    // call dispatch. The 1-frame readback latency is acceptable at
-    // high densities — visibility doesn't flip frame-to-frame fast
-    // enough for popping to be visible. Below the gpuCuller threshold
-    // (count < 256) every helper returns the input array untouched,
-    // so this path is a no-op for typical scenes.
-    //
-    // Pick passes skip GPU culling and hierarchical-Z filtering. Picking must
-    // test every command the CPU
-    // pass produced, including ones GPU culling would mark as
-    // occluded — users can pick objects that are visually behind
-    // others (e.g., through transparent overlays). Mismatching the
-    // filter sets between render and pick produces ghost picks where
-    // a visually-clicked pixel maps to the wrong (or no) feature.
-    let activeCommands = commands as CesiumAnyDrawCommand[];
-    let activeCount = count;
-
-    // Each frustum keeps its own hysteresis state so
-    // a 3-frustum scene with (2400, 500, 800) commands no longer
-    // collapses through a single shared `_*Active` flag (which would
-    // flip T→F→F within one frame, defeating the purpose of
-    // hysteresis).
-    //
-    // `Scene.gpuCullingHint = "never"` short-circuits all three gates.
-    //
-    // Picking always bypasses these gates, and does not update them, because
-    // the gates from pick passes either, since pick framerate is on-
-    // demand and would skew hysteresis on the render path.
-    const fIdx = this._currentFrustumIndex;
-    const hint =
-      (scene as { gpuCullingHint?: "auto" | "always" | "never" })
-        .gpuCullingHint ?? "never";
-    this._gpuCullingRequestedMode = hint;
-    const forceOff = hint === "never";
-    const gpuSortProducerRequested = this._gpuSortConsumeMode !== "never";
-
-    let gpuCullActive = false;
-    let hiZActive = false;
-    let gpuSortActive = false;
-    if (!config.picking && !forceOff) {
-      gpuCullActive = this._updateActivationGate(
-        this._gpuCullActiveByFrustum.get(fIdx) ?? false,
-        count,
-        WebGPUSceneRenderer.GPU_CULL_THRESHOLD_HI,
-        WebGPUSceneRenderer.GPU_CULL_THRESHOLD_LO,
-      );
-      hiZActive = this._updateActivationGate(
-        this._hiZActiveByFrustum.get(fIdx) ?? false,
-        count,
-        WebGPUSceneRenderer.HI_Z_THRESHOLD_HI,
-        WebGPUSceneRenderer.HI_Z_THRESHOLD_LO,
-      );
-      if (gpuSortProducerRequested) {
-        gpuSortActive = this._updateActivationGate(
-          this._gpuSortActiveByFrustum.get(fIdx) ?? false,
-          count,
-          WebGPUSceneRenderer.GPU_SORT_KEYS_THRESHOLD_HI,
-          WebGPUSceneRenderer.GPU_SORT_KEYS_THRESHOLD_LO,
-        );
-      }
-    }
-    this._gpuCullActiveByFrustum.set(fIdx, gpuCullActive);
-    this._hiZActiveByFrustum.set(fIdx, hiZActive);
-    this._gpuSortActiveByFrustum.set(fIdx, gpuSortActive);
-
-    if (gpuCullActive) {
-      const cv = (scene as { _frameState?: { cullingVolume?: unknown } })
-        ?._frameState?.cullingVolume as
-        | { planes: Array<{ x: number; y: number; z: number; w: number }> }
-        | undefined;
-      if (cv && cv.planes && cv.planes.length > 0) {
-        // `gpuCullCommands` records a `beginComputePass`
-        // ("frustum-N Compute Pass") on the frame encoder; like HiZ/sort it
-        // must NOT run while the scene render pass is open (invalidates the
-        // whole command buffer → dense-scene black screen). It is
-        // asynchronous-latency work that consumes the prior frame's readback
-        // synchronously, so bracketing the compute dispatch is sufficient;
-        // resume restores the scene pass (loadOp:load) for executeBatch below.
-        const wgpuCtx = context as WebGPUContext;
-        wgpuCtx.endCurrentRenderPass?.();
-        const culled = this.gpuCullCommands(
-          activeCommands,
-          wgpuCtx,
-          cv,
-          activeCount,
-        );
-        this._resumeScenePass(wgpuCtx);
-        if (culled !== activeCommands) {
-          activeCommands = culled;
-          activeCount = culled.length;
-        }
-      }
-    }
-    // Apply HiZ visibility on top of the (already CPU + gpuCuller)
-    // filtered list. This is a no-op when the per-frustum gate is closed,
-    // picking or when no readback is available yet.
-    if (hiZActive) {
-      const occluded = this._filterByHiZVisibility(activeCommands, activeCount);
-      if (occluded !== activeCommands) {
-        activeCommands = occluded;
-        activeCount = occluded.length;
-      }
-    }
-
-    // Apply the GPU-produced front-to-back order to the opaque list only when
-    // no cull/HiZ filtering dropped commands this frame (`activeCount ===
-    // count`): the permutation indexes the ORIGINAL raw `commands` array,
-    // so it can only be applied when the executed set is still the full
-    // raw set (just possibly copied by the cull/HiZ passes, which
-    // preserve order). When filtering dropped commands, cull/HiZ take
-    // precedence and the CPU order stands (opaque order is a pure early-Z
-    // optimization, so this is correct either way). The consumer defaults to
-    // "never"; "auto" remains an explicit threshold probe. See
-    // `_applySortedOrder` / `setGpuSortConsumeMode`.
-    if (gpuSortActive && activeCount === count) {
-      const reordered = this._applySortedOrder(
-        commands as CesiumAnyDrawCommand[],
-        count,
-      );
-      if (reordered !== commands && reordered.length === count) {
-        activeCommands = reordered;
-        activeCount = count;
-      }
-    }
-
-    executeBatch(
-      activeCommands as typeof commands,
-      activeCount,
-      scene,
-      context,
-      passState,
-    );
-
-    // After this frame's opaque pass writes depth, dispatch the
-    // build-pyramid + occlusion test for the NEXT frame using the
-    // pre-cull command list so the SOA aligns with what next frame
-    // will receive. Below threshold this is a fast no-op.
-    //
-    // Pick passes skip dispatch because their separate depth target would feed
-    // misleading visibility into the next render frame's HiZ
-    // filtering. Pick passes also typically run on demand (mouse
-    // events) — dispatching there wastes GPU time on a buffer that
-    // never feeds a render frame.
-    // The producer uses the same per-frustum hysteresis as the consumer.
-    // Both hierarchical-Z and GPU-sort-key dispatches record
-    // `beginComputePass` on the frame encoder. Doing that while the scene
-    // framebuffer render pass is still open is a "CommandEncoder is locked
-    // while RenderPassEncoder is open" validation error that invalidates the
-    // entire command buffer, black-screening dense WebGPU scenes with at
-    // least 2400 opaque commands. Bracket the compute dispatches with
-    // endCurrentRenderPass / resumeDefaultRenderPass exactly like the
-    // clustered-lighting + velocity compute dispatches do (resume preserves
-    // scene-FB contents via loadOp:load, so the frustum loop continues
-    // seamlessly). Only pay the pass end/resume when a dispatch will fire.
-    if (hiZActive || gpuSortActive) {
-      const wgpuCtx = context as WebGPUContext;
-      wgpuCtx.endCurrentRenderPass?.();
-      if (hiZActive) {
-        this._dispatchHiZForNextFrame(
-          wgpuCtx,
-          commands as CesiumAnyDrawCommand[],
-          count,
-          frustumCommands,
-        );
-      }
-      if (gpuSortActive) {
-        this._dispatchGPUSortKeys(
-          wgpuCtx,
-          commands as CesiumAnyDrawCommand[],
-          count,
-        );
-      }
-      this._resumeScenePass(wgpuCtx);
-    }
+    executeSceneOpaquePass(this, frustumCommands, config);
   }
 
   // --- Translucent pass (with OIT integration) ---
@@ -2595,50 +1051,17 @@ export class WebGPUSceneRenderer {
     frustumCommandsList: CesiumFrustumCommands[],
     config: WebGPURenderFrameConfig,
   ): void {
-    const { scene, context, passState } = config;
-    // Overlay commands are in the nearest frustum (index 0)
-    const nearestFrustum = frustumCommandsList[0];
-    if (!nearestFrustum) {
-      return;
-    }
-    const commands = nearestFrustum.commands[Pass.OVERLAY];
-    const count: number = nearestFrustum.indices[Pass.OVERLAY];
-    if (count === 0) {
-      return;
-    }
-    context.uniformState?.updatePass(Pass.OVERLAY);
-    executeBatch(commands, count, scene, context, passState);
+    executeSceneOverlayPass(this, frustumCommandsList, config);
   }
 
   // --- Depth plane ---
 
   /** Reserve exact per-frustum uniform slices before encoding any draw. */
-  private _beginDepthPlanePass(
+  _beginDepthPlanePass(
     config: WebGPURenderFrameConfig,
     maximumDraws: number,
   ): void {
-    if (!this._depthPlane || !config.useDepthPlane) {
-      return;
-    }
-    const device: GPUDevice | undefined = config.context._device;
-    if (!device) {
-      return;
-    }
-    try {
-      this._depthPlane.beginPass(
-        config.scene._frameState,
-        device,
-        Math.max(1, maximumDraws),
-      );
-    } catch (e: unknown) {
-      if (!this._depthPlaneWarned) {
-        config.context.log(
-          "warn",
-          `DepthPlane preparation error (suppressed): ${(e as Error).message}`,
-        );
-        this._depthPlaneWarned = true;
-      }
-    }
+    beginSceneDepthPlanePass(this, config, maximumDraws);
   }
 
   // Public because the frustum loop delegates this pass through the renderer.
@@ -2646,35 +1069,7 @@ export class WebGPUSceneRenderer {
     config: WebGPURenderFrameConfig,
     passKind: WebGPUDepthPlanePassKind,
   ): void {
-    if (!this._depthPlane || !config.useDepthPlane) {
-      return;
-    }
-    const { scene, context } = config;
-    const device: GPUDevice | undefined = context._device;
-    if (!device) {
-      return;
-    }
-
-    try {
-      // Update depth plane geometry based on camera
-      this._depthPlane.update(scene._frameState, device);
-
-      // Execute depth plane draw into the active render pass
-      const renderPass: GPURenderPassEncoder | undefined =
-        context.currentRenderPassEncoder;
-      if (renderPass) {
-        this._depthPlane.execute(renderPass, passKind);
-      }
-    } catch (e: unknown) {
-      // Depth plane is non-essential — log warning but don't crash rendering
-      if (!this._depthPlaneWarned) {
-        context.log(
-          "warn",
-          `DepthPlane error (suppressed): ${(e as Error).message}`,
-        );
-        this._depthPlaneWarned = true;
-      }
-    }
+    renderSceneDepthPlane(this, config, passKind);
   }
 
   // --- Environmental effects (clouds, SSR, weather) ---
@@ -2694,9 +1089,7 @@ export class WebGPUSceneRenderer {
     config: WebGPURenderFrameConfig,
     cloudFrame: EnvironmentalCloudFrameOutcome,
   ): void {
-    // The implementation has no renderer state dependencies, so it remains a
-    // free function behind this stable renderer entry point.
-    executeEnvironmentalEffects(config, cloudFrame);
+    executeSceneEnvironmentalEffects(this, config, cloudFrame);
   }
 
   /**
@@ -2723,112 +1116,7 @@ export class WebGPUSceneRenderer {
    * before invert classification, velocity, and post-processing.
    */
   public _executeGBufferProducer(config: WebGPURenderFrameConfig): void {
-    const frameState = config.scene.frameState as
-      { useDeferredLighting?: boolean } | undefined;
-    if (!frameState || frameState.useDeferredLighting !== true) {
-      return;
-    }
-    // Skip the compute producer in multiple-render-target mode. Converted
-    // primitives' `@location(1)` outputs are the source
-    // of truth; non-emitting primitives leave the loadOp=clear
-    // sentinel (0,0,0,1) and consumers fall back to depth-derived for
-    // those pixels via the existing length(xyz) < 0.01 check.
-    if (isSceneFBMrtMode()) {
-      return;
-    }
-    const context = config.context as unknown as {
-      _currentCommandEncoder: GPUCommandEncoder | null;
-      device: GPUDevice | null;
-      drawingBufferWidth: number;
-      drawingBufferHeight: number;
-      uniformState?: { inverseProjection?: ArrayLike<number> };
-      endCurrentRenderPass?: () => void;
-      resumeDefaultRenderPass?: () => void;
-    };
-    // Close any render pass still open on the shared command encoder before
-    // starting a
-    // compute pass. WebGPU forbids `beginComputePass` while a render
-    // pass is recording on the same encoder. The post-frustum chain
-    // calls us right after `_executeEnvironmentalEffects`, which may
-    // leave the scene render pass open if it didn't enter
-    // post-process mode yet.
-    context.endCurrentRenderPass?.();
-    const encoder = context._currentCommandEncoder;
-    const device = context.device;
-    // Read the depth written by the scene framebuffer, which is also the
-    // source used by the depth debug overlay. `context.depthOnlyTextureView`
-    // belongs to a separate attachment; binding it here produces zero-depth
-    // samples, degenerate unprojected positions, and an all-sentinel G-buffer.
-    const depthView = this._sceneFramebuffer?.depthSampleableView ?? null;
-    if (!encoder || !device || !depthView) {
-      // Surface a missing command encoder, device, or sampleable scene-depth
-      // view instead of silently omitting the G-buffer producer. Multisampled
-      // depth is converted to a sampleable single-sample view when resources
-      // are available.
-      if (!this._gbufferProducerWarnedNoDepth) {
-        this._gbufferProducerWarnedNoDepth = true;
-        //>>includeStart('debug', pragmas.debug);
-        console.warn(
-          "[Phase8a] G-buffer producer skipped: scene depth not sampleable. " +
-            "Set `msaaSamples: 1` on the Viewer/Scene to enable. " +
-            "MSAA support is tracked as Slice 2d.",
-        );
-        //>>includeEnd('debug');
-      }
-      return;
-    }
-
-    const scene = config.scene as unknown as {
-      _view?: {
-        gBufferFramebuffer?: {
-          framebuffer?: unknown;
-          normalRoughnessTexture: GPUTextureView | null;
-        };
-      };
-    };
-    const gBuffer = scene._view?.gBufferFramebuffer;
-    const outputView = gBuffer?.normalRoughnessTexture ?? null;
-    if (!outputView) return;
-
-    const invProj = context.uniformState?.inverseProjection;
-    if (!invProj) return;
-
-    const w = context.drawingBufferWidth || 1;
-    const h = context.drawingBufferHeight || 1;
-    const invProjArr =
-      invProj instanceof Float32Array ? invProj : new Float32Array(invProj);
-
-    // The dispatcher host is the `WebGPUPerformanceManager`, not the
-    // SceneRenderer — the PerfMgr owns the compute pipeline cache, the
-    // `dispatchCompute` method, and the `_context.supportsComputeShaders`
-    // capability flag. The cache slot for G-buffer resources also lives
-    // on the PerfMgr (parallel to `_atmosphereLutResources`).
-    const ctxWithPerfMgr = config.context as unknown as {
-      performanceManager?: GBufferComputeHost;
-    };
-    const perfMgr = ctxWithPerfMgr.performanceManager;
-    if (!perfMgr) return;
-
-    // Pass the scene's sample count so the dispatcher selects the matching
-    // depth pipeline. Read from `scene.msaaSamples`
-    // directly; this is the same value `SceneFramebuffer.update` uses
-    // to build the depth attachment, so the dispatcher's choice of
-    // pipeline matches the actual texture's sample count.
-    const depthSampleCount =
-      (config.scene as unknown as { msaaSamples?: number }).msaaSamples ?? 1;
-    dispatchGBufferNormalsFromDepth(perfMgr, encoder, device, {
-      inverseProjection: invProjArr,
-      viewportWidth: w,
-      viewportHeight: h,
-      depthView,
-      outputView,
-      depthSampleCount,
-    });
-    // Resume the scene render pass for downstream stages (invert
-    // classification composite, velocity pass, post-process). Matches
-    // the pattern used by `_executeDebugDepthOverlay` /
-    // `executeEnvironmentalEffects`.
-    context.resumeDefaultRenderPass?.();
+    executeSceneGBufferProducer(this, config);
   }
 
   // Models consume edges in their inline fragment stage; primitive shaders do
@@ -2863,83 +1151,7 @@ export class WebGPUSceneRenderer {
   public _runInvertClassificationComposite(
     config: WebGPURenderFrameConfig,
   ): void {
-    if (!config.useInvertClassification) {
-      return;
-    }
-    const { scene, context } = config;
-    const invertOwner = (
-      scene as unknown as {
-        _invertClassification?: CesiumObjectWithWebGPUCache;
-      }
-    )._invertClassification;
-    if (!invertOwner || !isInvertClassificationReady(invertOwner)) {
-      return;
-    }
-
-    // Each ground and vector-tile classifier renderer emits a dedicated
-    // `IGNORE_SHOW` stencil-write command alongside its color
-    // command for 3D-Tile classification. The dispatcher in
-    // `WebGPUSceneRenderer3DTilePasses.ts` runs those commands inside the
-    // invert FBO and flips `invertHasStencilData = true` once the
-    // CLASSIFICATION_IGNORE_SHOW pass ran with > 0 commands, which makes
-    // the stencil-gated composite branch in `runInvertCompositeFromTracker`
-    // active.
-
-    // End the current scene pass so the composite can run outside a render
-    // pass, then resolve multisampled color into the single-sample view on
-    // demand. Both the stencil-gated path
-    // (writes MSAA + auto-resolves at its own pass end) and the fallback path
-    // (writes the resolved view directly) require the resolved view to already
-    // hold the accumulated scene color. The ensure is inert without MSAA.
-    context.endCurrentRenderPass?.();
-    this._ensureSceneColorResolved(context);
-
-    const encoder: GPUCommandEncoder | undefined =
-      context._currentCommandEncoder;
-    const colorTarget = this._sceneFramebuffer?.colorTarget;
-    const resolveView: GPUTextureView | undefined =
-      colorTarget?.getColorTextureView?.(0);
-
-    // When the stencil-ready flag is set, the
-    // `CLASSIFICATION_IGNORE_SHOW` pass has written stencil
-    // bits into the invert FBO), pass the MSAA scene-color attachment
-    // view so the composite can run at MSAA sample count alongside
-    // the MSAA invert depth-stencil. Otherwise fall back to the
-    // single-sample, single-pass composite.
-    //
-    // `GPURenderPassColorAttachment.view` is typed `GPUTexture | GPUTextureView`
-    // by `@webgpu/types`, but our `WebGPURenderTarget` always stores a
-    // `GPUTextureView` in its `RenderTargetAttachment.view` field. Narrow
-    // here so the composite call site sees the precise type it requires.
-    const rawAttachmentView =
-      this._invertClassStencilReady && colorTarget?.getColorAttachments
-        ? colorTarget.getColorAttachments()[0]?.view
-        : undefined;
-    const sceneAttachmentView: GPUTextureView | undefined =
-      rawAttachmentView !== undefined && "createView" in rawAttachmentView
-        ? rawAttachmentView.createView()
-        : (rawAttachmentView as GPUTextureView | undefined);
-
-    if (encoder && resolveView) {
-      executeInvertClassificationComposite(
-        invertOwner,
-        encoder,
-        resolveView,
-        sceneAttachmentView,
-        this._invertClassStencilReady,
-      );
-    } else {
-      //>>includeStart('debug', pragmas.debug);
-      console.warn(
-        `[WebGPU:SceneRenderer] InvertClassification composite skipped ` +
-          `— encoder=${!!encoder} resolveView=${!!resolveView}`,
-      );
-      //>>includeEnd('debug');
-    }
-
-    // Resume default scene pass for any remaining work (post-process
-    // starts by ending the pass itself, so the resume here is cheap).
-    context.resumeDefaultRenderPass?.();
+    runSceneInvertClassificationComposite(this, config);
   }
 
   // --- KHR_materials_transmission refraction capture ---
@@ -2971,40 +1183,7 @@ export class WebGPUSceneRenderer {
    */
   // Public because the frustum loop delegates this pass through the renderer.
   public _captureRefractionScene(config: WebGPURenderFrameConfig): void {
-    const { context } = config;
-    if (!context._sceneHasTransmission || !this._sceneFramebuffer) {
-      return;
-    }
-    const device: GPUDevice | undefined = context._device;
-    if (!device) {
-      return;
-    }
-
-    // End the scene pass for the copy, then resolve multisampled color on
-    // demand. The refraction source is the resolved color texture returned by
-    // `colorTarget.getColorTexture()`. The ensure is inert without MSAA.
-    context.endCurrentRenderPass?.();
-    this._ensureSceneColorResolved(context);
-    const encoder: GPUCommandEncoder | undefined =
-      context._currentCommandEncoder;
-    if (!encoder) {
-      // Without an encoder we can't issue the copy — resume the scene
-      // pass anyway so subsequent work doesn't run into a half-closed
-      // pass.
-      this._resumeScenePass(context);
-      return;
-    }
-
-    const captured = this._sceneFramebuffer.captureRefraction(
-      device,
-      encoder,
-      this._width,
-      this._height,
-    );
-    if (captured) {
-      context._refractionSceneView = this._sceneFramebuffer.refractionView;
-    }
-    this._resumeScenePass(context);
+    captureSceneRefraction(this, config);
   }
 
   // --- TAA velocity pass ---
@@ -3059,7 +1238,7 @@ export class WebGPUSceneRenderer {
    *
    * @private
    */
-  private _dispatchClusteredLighting(config: WebGPURenderFrameConfig): void {
+  _dispatchClusteredLighting(config: WebGPURenderFrameConfig): void {
     // The helper needs only the dispatcher and viewport dimensions exposed by
     // the minimal `ClusteredLightingHost` surface.
     dispatchClusteredLighting(this, config);
@@ -3079,304 +1258,14 @@ export class WebGPUSceneRenderer {
   }
 
   public _runVelocityPass(config: WebGPURenderFrameConfig): void {
-    const { context, scene } = config;
-    if (!scene?.taaEnabled || !this._sceneFramebuffer) {
-      return;
-    }
-    const view = scene._view;
-    const frustumCommandsList = view?.frustumCommandsList;
-    if (!frustumCommandsList || frustumCommandsList.length === 0) {
-      return;
-    }
-
-    let anyVelocity = false;
-    for (let f = 0; f < frustumCommandsList.length && !anyVelocity; f++) {
-      const fc = frustumCommandsList[f];
-      if (!fc) continue;
-      const passes = fc.commands;
-      const indices = fc.indices;
-      for (let p = 0; p < passes.length && !anyVelocity; p++) {
-        const arr = passes[p] as Array<{ velocityCommand?: unknown }>;
-        const cnt = indices[p] ?? 0;
-        for (let i = 0; i < cnt; i++) {
-          if (arr[i]?.velocityCommand) {
-            anyVelocity = true;
-            break;
-          }
-        }
-      }
-    }
-    if (!anyVelocity) {
-      return;
-    }
-
-    const device: GPUDevice | undefined = context._device;
-    if (!device) {
-      return;
-    }
-    const width = this._width;
-    const height = this._height;
-    const velocityView = this._sceneFramebuffer.ensureVelocityTexture(
-      device,
-      width,
-      height,
-    );
-    const colorTarget = this._sceneFramebuffer.colorTarget;
-    const depthView = colorTarget?.getDepthTextureView?.();
-    if (!velocityView || !depthView) {
-      return;
-    }
-
-    context.endCurrentRenderPass?.();
-    const encoder: GPUCommandEncoder | undefined =
-      context._currentCommandEncoder;
-    if (!encoder) {
-      return;
-    }
-
-    // Read-only depth + stencil so the same depth-stencil attachment
-    // the main scene pass just wrote is reusable here without a copy.
-    // The velocity pipeline declares `depthWriteEnabled: false`, so
-    // there's nothing to commit on store.
-    const passDesc: GPURenderPassDescriptor = {
-      label: "TAA Velocity Pass",
-      colorAttachments: [
-        {
-          view: velocityView,
-          clearValue: { r: 0, g: 0, b: 0, a: 0 },
-          loadOp: "clear",
-          storeOp: "store",
-        },
-      ],
-      depthStencilAttachment: {
-        view: depthView,
-        depthReadOnly: true,
-        stencilReadOnly: true,
-      },
-    };
-
-    const passEncoder = encoder.beginRenderPass(
-      context.withRenderPassTimestamps(passDesc, "TAA Velocity Pass"),
-    );
-    // Use the per-frame viewport rather than the full canvas so the velocity
-    // pass writes only into the requested
-    // sub-rectangle (matches the main color pass).
-    passEncoder.setViewport(
-      this._viewportX,
-      this._viewportY,
-      this._viewportWidth,
-      this._viewportHeight,
-      0,
-      1,
-    );
-    passEncoder.setScissorRect(
-      this._viewportX,
-      this._viewportY,
-      this._viewportWidth,
-      this._viewportHeight,
-    );
-
-    context._currentRenderPassEncoder = passEncoder;
-
-    for (let f = 0; f < frustumCommandsList.length; f++) {
-      const fc = frustumCommandsList[f];
-      if (!fc) continue;
-      const passes = fc.commands;
-      const indices = fc.indices;
-      for (let p = 0; p < passes.length; p++) {
-        const arr = passes[p] as Array<{
-          velocityCommand?: { execute?: (e: GPURenderPassEncoder) => void };
-        }>;
-        const cnt = indices[p] ?? 0;
-        for (let i = 0; i < cnt; i++) {
-          const velocityCmd = arr[i]?.velocityCommand;
-          if (velocityCmd?.execute) {
-            try {
-              velocityCmd.execute(passEncoder);
-            } catch (e: unknown) {
-              const warned = _getWarnedCommands(context);
-              const key = `velocity:${(e as Error).message?.substring(0, 80)}`;
-              if (!warned.has(key)) {
-                warned.add(key);
-                context.log?.(
-                  "warn",
-                  `[TAA Velocity] Command failed: ${(e as Error).message}`,
-                );
-              }
-            }
-          }
-        }
-      }
-    }
-
-    passEncoder.end();
-    context._currentRenderPassEncoder = null;
+    runSceneVelocityPass(this, config);
   }
 
   // --- Post-processing ---
 
   // Public because the post-frustum chain delegates this pass through the renderer.
   public _runPostProcessing(config: WebGPURenderFrameConfig): void {
-    const { context, scene } = config;
-    const frameState = scene?._frameState;
-    const device: GPUDevice | undefined = context._device;
-    if (!device) {
-      return;
-    }
-
-    // Tier 2 debug — depth-as-color override. When the flag is on we
-    // skip the entire production post-process chain and replace it with
-    // a single fullscreen depth visualization pass. The check happens
-    // *before* the early-out so the debug pass works even when
-    // post-process is otherwise disabled.
-    if (frameState?.debugShowDepthAsColor === true) {
-      this._executeDebugDepthOverlay(config);
-      return;
-    }
-
-    // G-buffer normal visualization replaces the production post-process
-    // chain with a fullscreen blit
-    // of `view.gBufferFramebuffer.normalRoughnessTexture`. Requires the
-    // G-buffer to be populated; the `CesiumDebug.showGBufferNormals()`
-    // command forces `scene.deferredLighting = true` to guarantee that.
-    if (
-      (frameState as { debugShowGBufferNormals?: boolean })
-        ?.debugShowGBufferNormals === true
-    ) {
-      this._executeDebugGBufferOverlay(config);
-      return;
-    }
-
-    // Tier 2 debug — frustum / command tint override. Same pattern as
-    // depth-as-color: replaces the production post-process chain with a
-    // single fullscreen tint pass that samples scene color + depth and
-    // multiplies by a per-frustum or per-depth-bucket palette. See
-    // `WebGPUDebugFrustumOverlay` for the rationale on why this is a
-    // post-process instead of a DebugInspector-style per-command shader
-    // clone. `debugShowFrustums` takes priority over `debugShowCommands`
-    // when both are on, matching the WebGL ordering.
-    if (
-      frameState?.debugShowFrustums === true ||
-      frameState?.debugShowCommands === true
-    ) {
-      const mode = frameState.debugShowFrustums === true ? 0 : 1;
-      this._executeDebugFrustumOverlay(config, mode);
-      return;
-    }
-
-    if (!this._postProcess || !config.usePostProcess) {
-      // This is a CRITICAL error on WebGPU: without the post-process
-      // pipeline the scene framebuffer never gets blitted to the visible
-      // canvas, resulting in an all-black output. Log as error (not warn)
-      // so it's impossible to miss in the console.
-      context.log(
-        "error",
-        `[PostProcess] CRITICAL — post-process pipeline not active! ` +
-          `postProcess=${!!this._postProcess} usePostProcess=${config.usePostProcess}. ` +
-          `The WebGPU canvas will be BLACK. Ensure FramebufferOrchestrator sets ` +
-          `usePostProcess=true for WebGPU (context.isWebGPU must be true).`,
-      );
-      return;
-    }
-
-    // End the current render pass so we can read the scene texture
-    context.endCurrentRenderPass?.();
-
-    const encoder: GPUCommandEncoder | undefined =
-      context._currentCommandEncoder;
-    const colorTarget = this._sceneFramebuffer?.colorTarget;
-    const sourceView: GPUTextureView | undefined =
-      colorTarget?.getColorTextureView?.(0);
-    const targetView: GPUTextureView | undefined = context.currentTextureView;
-
-    // Get depth texture view for depth-dependent effects (AO, DoF)
-    const depthView: GPUTextureView | undefined = context._depthStencilView;
-
-    if (encoder && sourceView && targetView) {
-      // Pass the scene color texture for auto-exposure compute dispatch.
-      const sceneColorTexture = colorTarget?.getColorTexture?.(0) ?? null;
-      // Forward the velocity texture populated by the model velocity pass.
-      // When no command produced velocity, the TAA effect binds its 1×1 zero
-      // placeholder and falls back to depth reprojection.
-      const motionView = this._sceneFramebuffer?.velocityView ?? null;
-      // Bloom intensity fades from 1.0 at ground level to 0.0 above one Earth
-      // radius of
-      // altitude. Real orbital photography shows essentially zero
-      // bloom on the Earth disk; treating bloom as a camera-lens
-      // effect (Frostbite GDC 2016 convention) and gating by
-      // altitude matches that without disrupting ground-level
-      // bloom for cityscape / atmospheric demos. Always called
-      // per-frame; the `enableAltitudeGate` flag on `BloomConfig`
-      // controls whether the gate actually fires.
-      const bloomEffect = (
-        this._postProcess as unknown as {
-          bloomEffect?: { applyAltitudeGate?: (h: number) => void };
-        }
-      ).bloomEffect;
-      const heightMeters =
-        frameState?.camera?.positionCartographic?.height ?? 0;
-      if (bloomEffect?.applyAltitudeGate) {
-        bloomEffect.applyAltitudeGate(heightMeters);
-      }
-      // The auto-exposure altitude gate is paired with bloom. Its inexpensive
-      // compute reduction still runs,
-      // but its multiplier blends toward neutral 1.0 as the camera rises
-      // above the gate range, so the bright atmosphere limb doesn't pull
-      // exposure down and darken the visible disk at orbit. Ground-level
-      // demos (cityscape, atmospheric photography) keep full eye
-      // adaptation. Real-camera fixed-exposure parity for orbit views.
-      const autoExposure = (
-        this._postProcess as unknown as {
-          autoExposure?: { applyAltitudeGate?: (h: number) => void };
-        }
-      ).autoExposure;
-      if (autoExposure?.applyAltitudeGate) {
-        autoExposure.applyAltitudeGate(heightMeters);
-      }
-      // When deferred lighting populated the G-buffer this frame, forward the
-      // normal texture view so ambient occlusion and other consumers
-      // can read it. Null otherwise → effects fall back to depth-only
-      // reconstruction.
-      const view = (
-        config.scene as unknown as {
-          _view?: {
-            gBufferFramebuffer?: {
-              normalRoughnessTexture: GPUTextureView | null;
-            };
-          };
-        }
-      )._view;
-      const useDeferred =
-        (config.scene.frameState as { useDeferredLighting?: boolean })
-          .useDeferredLighting === true;
-      const gBufferNormalView = useDeferred
-        ? (view?.gBufferFramebuffer?.normalRoughnessTexture ?? null)
-        : null;
-      this._postProcess.execute(
-        encoder,
-        sourceView,
-        targetView,
-        depthView,
-        sceneColorTexture,
-        motionView,
-        gBufferNormalView,
-      );
-      // The post-process pipeline writes the canvas `targetView` through raw
-      // `encoder.beginRenderPass` calls that the context
-      // cannot observe. Mark the canvas written so no later default-pass
-      // open clears the blit and the endFrame present fallback stays off.
-      context.markCanvasContentWritten();
-    } else {
-      context.log(
-        "warn",
-        `[PostProcess] MISSING: encoder=${!!encoder} sourceView=${!!sourceView} targetView=${!!targetView}`,
-      );
-    }
-
-    // Do not open an unconditional canvas pass here. Downstream consumers
-    // manage their own passes: the snapshot copy ends passes, environmental effects
-    // end+resume around themselves, and legacy overlay commands demand-open
-    // the canvas pass in `WebGPUContext.executeDrawCommand`.
+    runScenePostProcessing(this, config);
   }
 
   /**
@@ -3386,77 +1275,8 @@ export class WebGPUSceneRenderer {
    * Reads camera near/far from the scene's uniform state for depth
    * linearization.
    */
-  private _executeDebugDepthOverlay(config: WebGPURenderFrameConfig): void {
-    const { context, scene } = config;
-    const device: GPUDevice | undefined = context._device;
-    if (!device) {
-      return;
-    }
-
-    context.endCurrentRenderPass?.();
-
-    const encoder: GPUCommandEncoder | undefined =
-      context._currentCommandEncoder;
-    const targetView: GPUTextureView | undefined = context.currentTextureView;
-    // This overlay binds `texture_depth_2d`, so it can use only the direct
-    // single-sample depth view. An MSAA framebuffer exposes converted depth as
-    // `r16float`, which requires a different shader binding contract.
-    const depthView: GPUTextureView | undefined =
-      this._sceneFramebuffer?.depthSampleableView;
-
-    if (!encoder || !targetView || !depthView) {
-      if (!this._depthOverlayWarningLogged) {
-        context.log?.(
-          "warn",
-          "[WebGPU:DepthOverlay] depth-as-color requires a single-sample (non-MSAA) scene framebuffer; overlay skipped",
-        );
-        this._depthOverlayWarningLogged = true;
-      }
-      context.resumeDefaultRenderPass?.();
-      return;
-    }
-
-    if (!this._debugDepthOverlay) {
-      this._debugDepthOverlay = new WebGPUDebugDepthOverlay();
-    }
-    this._debugDepthOverlay.initialize(
-      device,
-      context._presentationFormat ?? "bgra8unorm",
-    );
-
-    const camera = scene?.camera;
-    const frustum = camera?.frustum;
-    const near = frustum?.near ?? 1;
-    const far = frustum?.far ?? 1e9;
-    const fs = scene?._frameState;
-    let mode = (fs?.debugDepthAsColorMode as number) | 0 || 0;
-    // Windowed band (meters of eye-space distance). When max > min, force the
-    // windowed overlay mode (3 = turbo, 4 = grayscale) so a tight depth band
-    // gets the full color range — discriminates near-identical depths the
-    // log-normalized modes 0-2 collapse to one shade.
-    const windowMin = (fs?.debugDepthWindowMin as number) || 0;
-    const windowMax = (fs?.debugDepthWindowMax as number) || 0;
-    const useTurbo = fs?.debugDepthWindowTurbo !== false;
-    if (windowMax > windowMin) {
-      mode = useTurbo ? 3 : 4;
-    }
-
-    this._debugDepthOverlay.execute(
-      encoder,
-      depthView,
-      targetView,
-      near,
-      far,
-      mode,
-      windowMin,
-      windowMax,
-      useTurbo,
-    );
-    // The overlay wrote the canvas through its own pass. Mark it written so
-    // the resume below cannot clear the output on its first context-managed open.
-    context.markCanvasContentWritten();
-
-    context.resumeDefaultRenderPass?.();
+  _executeDebugDepthOverlay(config: WebGPURenderFrameConfig): void {
+    executeSceneDebugDepthOverlay(this, config);
   }
 
   /**
@@ -3470,68 +1290,8 @@ export class WebGPUSceneRenderer {
    * Lazy-constructs the overlay on first invocation so production frames
    * pay zero cost.
    */
-  private _executeDebugGBufferOverlay(config: WebGPURenderFrameConfig): void {
-    const { context, scene } = config;
-    const device: GPUDevice | undefined = context._device;
-    if (!device) return;
-
-    context.endCurrentRenderPass?.();
-
-    const encoder: GPUCommandEncoder | undefined =
-      context._currentCommandEncoder;
-    const targetView: GPUTextureView | undefined = context.currentTextureView;
-    const view = (
-      scene as unknown as {
-        _view?: {
-          gBufferFramebuffer?: {
-            normalRoughnessTexture: GPUTextureView | null;
-          };
-        };
-      }
-    )._view;
-    const gBufferView =
-      view?.gBufferFramebuffer?.normalRoughnessTexture ?? null;
-
-    if (!encoder || !targetView || !gBufferView) {
-      // Without a G-buffer the overlay can't run. Clear to magenta so
-      // the user knows "you turned the toggle on but the producer
-      // didn't populate the target this frame — likely
-      // scene.deferredLighting needs to be true too."
-      if (encoder && targetView) {
-        const passEncoder = encoder.beginRenderPass(
-          context.withRenderPassTimestamps({
-            label: "DebugGBufferOverlay clear (no g-buffer)",
-            colorAttachments: [
-              {
-                view: targetView,
-                loadOp: "clear",
-                storeOp: "store",
-                clearValue: { r: 0.5, g: 0, b: 0.5, a: 1 },
-              },
-            ],
-          }),
-        );
-        passEncoder.end();
-        // Record the sentinel clear so a later pass does not clear it again.
-        context.markCanvasContentWritten();
-      }
-      context.resumeDefaultRenderPass?.();
-      return;
-    }
-
-    if (!this._debugGBufferOverlay) {
-      this._debugGBufferOverlay = new WebGPUDebugGBufferOverlay();
-    }
-    this._debugGBufferOverlay.initialize(
-      device,
-      context._presentationFormat ?? "bgra8unorm",
-    );
-
-    this._debugGBufferOverlay.execute(encoder, gBufferView, targetView);
-    // Record that the overlay wrote the canvas through its own pass.
-    context.markCanvasContentWritten();
-
-    context.resumeDefaultRenderPass?.();
+  _executeDebugGBufferOverlay(config: WebGPURenderFrameConfig): void {
+    executeSceneDebugGBufferOverlay(this, config);
   }
 
   /**
@@ -3544,75 +1304,11 @@ export class WebGPUSceneRenderer {
    * single-sample depth view. The `r16float` conversion used for MSAA requires
    * a different binding contract.
    */
-  private _executeDebugFrustumOverlay(
+  _executeDebugFrustumOverlay(
     config: WebGPURenderFrameConfig,
     mode: number,
   ): void {
-    const { context, scene } = config;
-    const device: GPUDevice | undefined = context._device;
-    if (!device) {
-      return;
-    }
-
-    context.endCurrentRenderPass?.();
-
-    const encoder: GPUCommandEncoder | undefined =
-      context._currentCommandEncoder;
-    const targetView: GPUTextureView | undefined = context.currentTextureView;
-    const colorTarget = this._sceneFramebuffer?.colorTarget;
-    const sceneColorView: GPUTextureView | undefined =
-      colorTarget?.getColorTextureView?.(0);
-    const sceneDepthView: GPUTextureView | undefined =
-      this._sceneFramebuffer?.depthSampleableView;
-
-    if (!encoder || !targetView || !sceneColorView || !sceneDepthView) {
-      if (!this._depthOverlayWarningLogged) {
-        context.log?.(
-          "warn",
-          "[WebGPU:FrustumOverlay] requires a single-sample (non-MSAA) " +
-            "scene framebuffer with depthSampleableView; overlay skipped",
-        );
-        this._depthOverlayWarningLogged = true;
-      }
-      context.resumeDefaultRenderPass?.();
-      return;
-    }
-
-    if (!this._debugFrustumOverlay) {
-      this._debugFrustumOverlay = new WebGPUDebugFrustumOverlay();
-    }
-    this._debugFrustumOverlay.initialize(
-      device,
-      context._presentationFormat ?? "bgra8unorm",
-    );
-
-    const camera = scene?.camera;
-    const frustum = camera?.frustum;
-    const globalNear = frustum?.near ?? 1;
-    const globalFar = frustum?.far ?? 1e9;
-
-    // Captured during the multi-frustum loop. Fall back to the camera
-    // near/far as a single range if the loop didn't populate anything —
-    // happens when `numFrustums === 0` (no drawn commands this frame).
-    const ranges =
-      this._capturedFrustumRanges.length > 0
-        ? this._capturedFrustumRanges
-        : [{ near: globalNear, far: globalFar }];
-
-    this._debugFrustumOverlay.execute(
-      encoder,
-      sceneColorView,
-      sceneDepthView,
-      targetView,
-      globalNear,
-      globalFar,
-      mode,
-      ranges,
-    );
-    // Record that the overlay wrote the canvas through its own pass.
-    context.markCanvasContentWritten();
-
-    context.resumeDefaultRenderPass?.();
+    executeSceneDebugFrustumOverlay(this, config, mode);
   }
 
   /**
@@ -3636,80 +1332,7 @@ export class WebGPUSceneRenderer {
   public _executeBoundingVolumeDebugPass(
     config: WebGPURenderFrameConfig,
   ): void {
-    const { context, scene } = config;
-    const device: GPUDevice | undefined = context._device;
-    const frameState = scene?._frameState;
-    if (!device || !frameState) {
-      return;
-    }
-
-    // Collect flagged commands. Default-off: an empty list means no pass.
-    const commandList = frameState.commandList as
-      | Array<{
-          debugShowBoundingVolume?: boolean;
-          boundingVolume?: unknown;
-        }>
-      | undefined;
-    if (!commandList || commandList.length === 0) {
-      return;
-    }
-    const items = [];
-    for (let i = 0; i < commandList.length; i++) {
-      const cmd = commandList[i];
-      if (cmd.debugShowBoundingVolume !== true || !cmd.boundingVolume) {
-        continue;
-      }
-      const item = WebGPUBoundingVolumeDebugPass.makeItem(cmd.boundingVolume);
-      if (item) {
-        items.push(item);
-      }
-    }
-    if (items.length === 0) {
-      return;
-    }
-
-    const colorTarget = this._sceneFramebuffer?.colorTarget;
-    const targetView: GPUTextureView | undefined =
-      colorTarget?.getColorTextureView?.(0);
-    if (!targetView) {
-      return;
-    }
-
-    // The wireframe draws into the resolved color view, so first ensure that it
-    // contains accumulated scene color. This is reached only for a flagged
-    // command and is inert without MSAA, leaving ordinary frames unchanged.
-    this._ensureSceneColorResolved(context);
-
-    // Close the scene pass so we can open our own single-attachment pass on
-    // the resolved color view.
-    context.endCurrentRenderPass?.();
-    const encoder: GPUCommandEncoder | undefined =
-      context._currentCommandEncoder;
-    if (!encoder) {
-      return;
-    }
-
-    if (!this._boundingVolumeDebugPass) {
-      this._boundingVolumeDebugPass = new WebGPUBoundingVolumeDebugPass();
-    }
-    this._boundingVolumeDebugPass.initialize(
-      device,
-      context.scenePipelineFormat ??
-        context._presentationFormat ??
-        "bgra8unorm",
-    );
-
-    const uniformState = context.uniformState as unknown as {
-      view: import("../../Core/Matrix4.js").default;
-      projection: import("../../Core/Matrix4.js").default;
-      cameraPosition: { x: number; y: number; z: number };
-    };
-    this._boundingVolumeDebugPass.execute(
-      encoder,
-      targetView,
-      items,
-      uniformState,
-    );
+    executeSceneBoundingVolumeDebugPass(this, config);
   }
 
   // --- Pass helper ---
@@ -3722,13 +1345,14 @@ export class WebGPUSceneRenderer {
     context: WebGPUContext,
     passState: CesiumPassState,
   ): void {
-    const commands = frustumCommands.commands[passIndex];
-    const count: number = frustumCommands.indices[passIndex];
-    if (count === 0) {
-      return;
-    }
-    context.uniformState?.updatePass(passIndex);
-    executeBatch(commands, count, scene, context, passState);
+    executeScenePassCommands(
+      this,
+      frustumCommands,
+      passIndex,
+      scene,
+      context,
+      passState,
+    );
   }
 
   // --- Accessors for scene-level resources ---
@@ -3757,90 +1381,12 @@ export class WebGPUSceneRenderer {
   // --- Lifecycle ---
 
   destroy(): void {
-    if (this._sceneFramebuffer) {
-      this._sceneFramebuffer.destroy();
-      this._sceneFramebuffer = null;
-    }
-    if (this._edgeFramebuffer) {
-      this._edgeFramebuffer.destroy();
-      this._edgeFramebuffer = null;
-    }
-    if (this._translucentTileClassification) {
-      this._translucentTileClassification.destroy();
-      this._translucentTileClassification = null;
-    }
-    if (this._oit) {
-      this._oit.destroy();
-      this._oit = null;
-    }
-    if (this._globeDepth) {
-      this._globeDepth.destroy();
-      this._globeDepth = null;
-    }
-    if (this._depthPlane) {
-      this._depthPlane.destroy();
-      this._depthPlane = null;
-    }
-    if (this._postProcess) {
-      this._postProcess.destroy();
-      this._postProcess = null;
-    }
-    if (this._boundingVolumeDebugPass) {
-      this._boundingVolumeDebugPass.destroy();
-      this._boundingVolumeDebugPass = null;
-    }
-    // Release the context's invalidation subscriber so it does not outlive this
-    // renderer and retain a dead closure
-    // captured on the context's listener set.
-    if (this._deviceInvalidationUnsub) {
-      this._deviceInvalidationUnsub();
-      this._deviceInvalidationUnsub = null;
-    }
-    this._isDestroyed = true;
+    destroySceneRendererResources(this);
   }
 
   get isDestroyed(): boolean {
     return this._isDestroyed;
   }
-
-  // ─── GPU Frustum Culling ───
-
-  // Each dispatcher uses high and low hysteresis thresholds plus a state flag.
-  // Activation requires the high threshold; deactivation requires a count
-  // below the low threshold. Between them the previous state holds. This prevents
-  // dispatch flap when the command count oscillates around a single
-  // threshold (typical with LOD / tile streaming at the boundary).
-  // The previous single thresholds are kept as `_THRESHOLD` aliases
-  // so external diagnostics that read them keep working.
-  /** Minimum command count before GPU culling is worth the overhead */
-  private static readonly GPU_CULL_THRESHOLD = 256;
-  private static readonly GPU_CULL_THRESHOLD_HI = 384;
-  private static readonly GPU_CULL_THRESHOLD_LO = 192;
-  // Each frustum's gate evolves from its own previous-frame state instead of
-  // racing with sibling frustums. Map keyed by frustum index. Stays
-  // small (typical 1-4 entries).
-  // The translucent path has its own gate based on translucent command count,
-  // not opaque count. A particle-heavy scene with 50
-  // opaque and 5000 translucent commands therefore activates translucent GPU
-  // culling even when the opaque count is below the high threshold.
-  private _gpuCullActiveByFrustum: Map<number, boolean> = new Map();
-  private _gpuCullTranslucentActiveByFrustum: Map<number, boolean> = new Map();
-  // Effectiveness counters include cumulative dispatch count and last-frame
-  // totals. `_lastFrameInput` and `_lastFrameFiltered` accumulate across
-  // frustums within a frame so multi-frustum scenes
-  // see the cumulative cull effect, not just the last frustum's slice.
-  // `_translucentDispatchCount` separately tracks translucent path.
-  private _gpuCullDispatchCount: number = 0;
-  private _gpuCullTranslucentDispatchCount: number = 0;
-  private _gpuCullLastInput: number = 0;
-  private _gpuCullLastFiltered: number = 0;
-  private _gpuCullLastTranslucentInput: number = 0;
-  private _gpuCullLastTranslucentFiltered: number = 0;
-  // Frame counter to detect frame transitions and reset per-frame
-  // accumulators (the existing per-frustum counters need to clear
-  // when a new frame starts so multi-frustum sums don't accumulate
-  // across frames).
-  private _statsLastFrameId: number = -1;
 
   /**
    * GPU-cull an array of commands using compute shader frustum testing.
@@ -3869,114 +1415,13 @@ export class WebGPUSceneRenderer {
     },
     effectiveCount?: number,
   ): CesiumAnyDrawCommand[] {
-    const count =
-      typeof effectiveCount === "number"
-        ? effectiveCount
-        : (commands?.length ?? 0);
-    // The caller enforces activation hysteresis. This method still guards
-    // against zero or negative counts and
-    // missing inputs but the threshold check itself moved upstream.
-    if (!commands || count <= 0) {
-      return commands;
-    }
-
-    // Use a per-frustum culler instance so multiple frustums in the same frame
-    // don't clobber each other's staging buffers. Frustum 0 reuses
-    // the legacy `gpuCuller` (no extra VRAM for single-frustum
-    // scenes); frustums 1..N use lazy-allocated instances.
-    const fIdx = this._currentFrustumIndex;
-    const culler = context.getGPUCullerForOpaqueFrustum(fIdx);
-    if (!culler || !culler.initialized) {
-      return commands;
-    }
-
-    // Extract bounding spheres
-    const sphereData = new Float32Array(count * 4);
-    let hasSpheres = false;
-    for (let i = 0; i < count; i++) {
-      const bv = commands[i].boundingVolume;
-      if (bv && bv.center) {
-        const off = i * 4;
-        sphereData[off] = bv.center.x;
-        sphereData[off + 1] = bv.center.y;
-        sphereData[off + 2] = bv.center.z;
-        sphereData[off + 3] = bv.radius ?? bv.boundingSphere?.radius ?? 0;
-        hasSpheres = true;
-      }
-    }
-
-    if (!hasSpheres || !cullingVolume?.planes) {
-      return commands;
-    }
-
-    // Pack frustum planes (6 × vec4)
-    const planes = cullingVolume.planes;
-    const planeData = new Float32Array(24);
-    for (let i = 0; i < Math.min(planes.length, 6); i++) {
-      const p = planes[i];
-      planeData[i * 4] = p.x;
-      planeData[i * 4 + 1] = p.y;
-      planeData[i * 4 + 2] = p.z;
-      planeData[i * 4 + 3] = p.w;
-    }
-
-    // Upload and dispatch
-    culler.uploadBoundingSpheres(sphereData);
-    culler.uploadFrustumPlanes(planeData);
-
-    const encoder = context._currentCommandEncoder;
-    if (!encoder) {
-      return commands;
-    }
-
-    // Skip redispatch and readback while this frustum's prior readback is
-    // mapping. `prepareReadback` copies into the
-    // readback staging buffer; doing that while a prior `readResults`
-    // mapAsync is still pending raises "[Buffer] used in submit while
-    // mapped" and invalidates the entire command buffer (dense-scene black
-    // screen). The filter below falls through to the prior frame's cached
-    // results — 1-frame-staler visibility is imperceptible at the densities
-    // this gate activates. Mirrors the HiZ `_hiZReadbackInFlight` guard.
-    if (!this._gpuCullReadbackInFlight.has(fIdx)) {
-      culler.dispatch(encoder, count, 0 /* CullMode.VISIBILITY */);
-      this._gpuCullDispatchCount++;
-
-      // Results become available next frame and are keyed per frustum so each
-      // frustum's filter consumes its own
-      // readback instead of racing the others.
-      culler.prepareReadback(encoder, count);
-      this._gpuCullReadbackInFlight.add(fIdx);
-      culler
-        .readResults(count)
-        .then((results: GPUCullResults) => {
-          this._lastCullResultsByFrustum.set(fIdx, results);
-          this._gpuCullReadbackInFlight.delete(fIdx);
-        })
-        .catch(() => {
-          this._gpuCullReadbackInFlight.delete(fIdx);
-        });
-    }
-
-    // Use previous frame's results if available. Output array is
-    // pooled because the call site reads `filtered.length`
-    // synchronously inside `executeBatch`, never retains the ref.
-    const prev = this._lastCullResultsByFrustum.get(fIdx);
-    if (prev && prev.visibilityFlags && prev.objectCount === count) {
-      const filtered = this._gpuCullFilterPool;
-      filtered.length = 0;
-      const flags = prev.visibilityFlags;
-      for (let i = 0; i < count; i++) {
-        if (flags[i] === 1) filtered.push(commands[i]);
-      }
-      // Accumulate across frustums in the same frame. Reset is unconditional at
-      // the top of `_executeOpaquePass` (frustum 0 entry) so this
-      // path no longer needs to gate on a frustum-tick check.
-      this._gpuCullLastInput += count;
-      this._gpuCullLastFiltered += filtered.length;
-      return filtered;
-    }
-
-    return commands;
+    return gpuCullSceneCommands(
+      this,
+      commands,
+      context,
+      cullingVolume,
+      effectiveCount,
+    );
   }
 
   /**
@@ -4071,71 +1516,13 @@ export class WebGPUSceneRenderer {
     },
     effectiveCount: number,
   ): CesiumAnyDrawCommand[] {
-    if (!commands || effectiveCount <= 0) return commands;
-
-    // Use the dedicated translucent culler so this pass's `prepareReadback`
-    // does not
-    // clobber the opaque pass's pending readback in the same encoder.
-    const culler = context.gpuCullerTranslucent;
-    if (!culler || !culler.initialized) return commands;
-
-    const count = effectiveCount;
-    const sphereData = new Float32Array(count * 4);
-    let hasSpheres = false;
-    for (let i = 0; i < count; i++) {
-      const bv = commands[i].boundingVolume;
-      if (bv && bv.center) {
-        const off = i * 4;
-        sphereData[off] = bv.center.x;
-        sphereData[off + 1] = bv.center.y;
-        sphereData[off + 2] = bv.center.z;
-        sphereData[off + 3] = bv.radius ?? bv.boundingSphere?.radius ?? 0;
-        hasSpheres = true;
-      }
-    }
-    if (!hasSpheres || !cullingVolume?.planes) return commands;
-
-    const planes = cullingVolume.planes;
-    const planeData = new Float32Array(24);
-    for (let i = 0; i < Math.min(planes.length, 6); i++) {
-      const p = planes[i];
-      planeData[i * 4] = p.x;
-      planeData[i * 4 + 1] = p.y;
-      planeData[i * 4 + 2] = p.z;
-      planeData[i * 4 + 3] = p.w;
-    }
-
-    culler.uploadBoundingSpheres(sphereData);
-    culler.uploadFrustumPlanes(planeData);
-
-    const encoder = context._currentCommandEncoder;
-    if (!encoder) return commands;
-
-    culler.dispatch(encoder, count, 0 /* CullMode.VISIBILITY */);
-    this._gpuCullTranslucentDispatchCount++;
-    culler.prepareReadback(encoder, count);
-    culler
-      .readResults(count)
-      .then((results: GPUCullResults) => {
-        this._lastCullResultsTranslucent = results;
-      })
-      .catch(() => {});
-
-    const prev = this._lastCullResultsTranslucent;
-    if (prev && prev.visibilityFlags && prev.objectCount === count) {
-      const filtered = this._gpuCullFilterPoolTranslucent;
-      filtered.length = 0;
-      const flags = prev.visibilityFlags;
-      for (let i = 0; i < count; i++) {
-        if (flags[i] === 1) filtered.push(commands[i]);
-      }
-      // Translucent statistics accumulate across frustums separately from
-      // opaque statistics and reset at the frustum-zero opaque-pass entry.
-      this._gpuCullLastTranslucentInput += count;
-      this._gpuCullLastTranslucentFiltered += filtered.length;
-      return filtered;
-    }
-    return commands;
+    return gpuCullSceneCommandsForTranslucent(
+      this,
+      commands,
+      context,
+      cullingVolume,
+      effectiveCount,
+    );
   }
 
   // ─── Threshold hysteresis helper ───────────────────────────────────────
@@ -4154,7 +1541,7 @@ export class WebGPUSceneRenderer {
    * The dispatchers themselves stay warm in either state — only
    * filter/dispatch decisions change with the gate.
    */
-  private _updateActivationGate(
+  _updateActivationGate(
     active: boolean,
     count: number,
     hi: number,
@@ -4172,39 +1559,11 @@ export class WebGPUSceneRenderer {
    * doesn't match, or when the count is below threshold. Returns the
    * original `commands` reference unchanged in those cases.
    */
-  private _filterByHiZVisibility(
+  _filterByHiZVisibility(
     commands: CesiumAnyDrawCommand[],
     count: number,
   ): CesiumAnyDrawCommand[] {
-    // The caller enforces the `_hiZActive` gate.
-    if (count <= 0) return commands;
-    const prev = this._lastHiZVisibility;
-    if (!prev || prev.count !== count) return commands;
-    // The pooled output has the same lifetime contract as
-    // `gpuCullCommands`: caller consumes synchronously inside
-    // `executeBatch`, doesn't retain the ref across frames.
-    const flags = prev.flags;
-    const filtered = this._hiZFilterPool;
-    filtered.length = 0;
-    for (let i = 0; i < count; i++) {
-      // Preserve explicitly non-occludable commands such as celestial bodies.
-      // Keep them in the producer arrays so result count and
-      // index identity do not drift; only override the consumer decision.
-      if (commands[i].occlude === false || flags[i] === 1) {
-        filtered.push(commands[i]);
-      }
-    }
-    // Accumulate across frustums and reset at the frustum-zero opaque-pass
-    // entry. Statistics reflect what the test would drop even when consumption is off,
-    // so CesiumDebug.highDensityCull surfaces the (currently inert) hit ratio.
-    this._hiZLastInput += count;
-    this._hiZLastFiltered += filtered.length;
-    // Do not drop commands by default until each result identifies its producing
-    // frustum, frame, and command generation. The toggle
-    // remains for A/B regression probes (`CesiumDebug.hiZConsume`).
-    if (!this._hiZConsumeEnabled) return commands;
-    this._hiZConsumedThisFrame = true;
-    return filtered;
+    return filterSceneByHiZVisibility(this, commands, count);
   }
 
   /**
@@ -4227,67 +1586,11 @@ export class WebGPUSceneRenderer {
    * Reordering opaque commands is output-invariant (depth test resolves
    * overlap), so a stale-but-valid order is harmless.
    */
-  private _applySortedOrder(
+  _applySortedOrder(
     commands: CesiumAnyDrawCommand[],
     count: number,
   ): CesiumAnyDrawCommand[] {
-    if (count <= 0) return commands;
-    if (this._gpuSortConsumeMode === "never") {
-      // The off gate never reorders. Explicit "auto" and "always" fall through
-      // and apply; this
-      // method is only reached when the opaque-count gate is already active.
-      return commands;
-    }
-    // The packed 64-bit GPU key has no lossless field for Cesium's legacy
-    // sortKey. Even the explicit "always" debug mode must stay on the CPU
-    // path for such lists; otherwise it would silently violate the canonical
-    // sortLayer -> sortKey -> sortPriority precedence.
-    for (let i = 0; i < count; i++) {
-      if (!isCommandOrderingGPUEncodable(commands[i])) {
-        this._sortConsumeSkipped++;
-        return commands;
-      }
-    }
-    const prev = this._lastSortedIndices;
-    if (!prev || prev.originalCount !== count) {
-      this._sortConsumeSkipped++;
-      return commands;
-    }
-    const indices = prev.indices;
-    const c2o = prev.compactedToOriginal;
-    const validCount = prev.count;
-    if (c2o.length !== validCount) {
-      this._sortConsumeSkipped++;
-      return commands;
-    }
-    const out = this._sortOrderPool;
-    out.length = 0;
-    for (let i = 0; i < validCount; i++) {
-      const compactedIdx = indices[i];
-      // Guard the bitonic sentinel padding (0xFFFFFFFF) + any OOB.
-      if (compactedIdx >= validCount) continue;
-      const origIdx = c2o[compactedIdx];
-      if (origIdx < count) out.push(commands[origIdx]);
-    }
-    // Preserve any skipped entries carried by an older/in-flight protocol tag.
-    const skipped = prev.skipped;
-    for (let i = 0; i < skipped.length; i++) {
-      const s = skipped[i];
-      if (s < count) out.push(commands[s]);
-    }
-    // Only apply a clean full-set permutation; otherwise fall back.
-    if (out.length !== count) {
-      this._sortConsumeSkipped++;
-      return commands;
-    }
-    this._sortConsumeApplied++;
-    this._sortConsumeAppliedThisFrame = true;
-    //>>includeStart('debug', pragmas.debug);
-    if (this._gpuSortDebugCapture) {
-      this._gpuSortDebugCapture.appliedOrderLength = out.length;
-    }
-    //>>includeEnd('debug');
-    return out;
+    return applySceneSortedOrder(this, commands, count);
   }
 
   /**
@@ -4297,7 +1600,7 @@ export class WebGPUSceneRenderer {
    * capture is pragma-stripped) or before the first readback.
    */
   getGpuSortConsumeSnapshot(): GpuSortDebugCapture | null {
-    return this._gpuSortDebugCapture;
+    return getSceneGpuSortConsumeSnapshot(this);
   }
 
   /**
@@ -4306,209 +1609,19 @@ export class WebGPUSceneRenderer {
    * commands. The visibility result is read back asynchronously and
    * applied next frame via `_filterByHiZVisibility`.
    */
-  private _dispatchHiZForNextFrame(
+  _dispatchHiZForNextFrame(
     context: WebGPUContext,
     commands: CesiumAnyDrawCommand[],
     count: number,
     frustumCommands?: CesiumFrustumCommands,
   ): void {
-    // The caller enforces the `_hiZActive` gate.
-    if (count <= 0) return;
-    if (this._hiZReadbackInFlight) return;
-
-    const fr = context.getFeatureRenderer?.(
-      FeatureRendererKey.HI_Z_OCCLUSION,
-    ) as
-      | {
-          init?: (w: number, h: number, max: number) => boolean;
-          dispatch?: (
-            encoder: GPUCommandEncoder,
-            depthView: GPUTextureView,
-            soa: {
-              centerX: Float32Array;
-              centerY: Float32Array;
-              centerZ: Float32Array;
-              radius: Float32Array;
-              count: number;
-            },
-            params: {
-              viewProjection: ArrayLike<number>;
-              screenWidth: number;
-              screenHeight: number;
-              nearPlane: number;
-              farPlane: number;
-              logDepthEnabled?: boolean;
-              logDepthFactor?: number;
-              mip0IsDepthFormat?: boolean;
-            },
-            frameId?: number,
-          ) => boolean;
-          readback?: (count: number) => Promise<Uint32Array | null>;
-        }
-      | null
-      | undefined;
-    if (!fr || !fr.dispatch || !fr.readback) return;
-
-    const ctxAny = context as unknown as {
-      drawingBufferWidth: number;
-      drawingBufferHeight: number;
-      _currentCommandEncoder: GPUCommandEncoder | null;
-      depthOnlyTextureView: GPUTextureView | null;
-      _msaaSamples?: number;
-      uniformState?: {
-        viewProjection?: ArrayLike<number>;
-        currentFrustumNear?: number;
-        currentFrustumFar?: number;
-        oneOverLog2FarDepthFromNearPlusOne?: number;
-        frameState?: { frameNumber?: number; useLogDepth?: boolean };
-      };
-    };
-    const encoder = ctxAny._currentCommandEncoder;
-    // The hierarchical-Z pyramid must read the depth written by the scene
-    // opaque pass. The WebGPU renderer renders into
-    // `_sceneFramebuffer` (post-process is mandatory), so the opaque depth
-    // lands in the scene framebuffer's depth attachment, not the context's
-    // default `_depthTexture`. Reading `context.depthOnlyTextureView` (the
-    // default depth) supplies an unwritten, clear-value 1.0 texture, making the
-    // pyramid entirely far depth. Then `sphereNearZ > maxHiZ` never holds and
-    // the hit ratio remains zero
-    // regardless of how correct the OcclusionTest math was. Source the same
-    // sampleable depth the velocity / AO / DoF compute passes bind
-    // (`_sceneFramebuffer.depthSampleableView`, MSAA-resolved to sampleCount 1
-    // when needed). Fall back to the context default only if the framebuffer
-    // isn't up yet.
-    const depthView =
-      this._sceneFramebuffer?.depthSampleableView ??
-      ctxAny.depthOnlyTextureView;
-    if (!encoder || !depthView) return;
-    const w = ctxAny.drawingBufferWidth || 1;
-    const h = ctxAny.drawingBufferHeight || 1;
-
-    if (
-      !this._hiZAllocated ||
-      this._hiZAllocatedFor.width !== w ||
-      this._hiZAllocatedFor.height !== h ||
-      this._hiZAllocatedFor.capacity < count
-    ) {
-      const cap = Math.max(count, this._hiZAllocatedFor.capacity);
-      const ok = fr.init?.(w, h, cap) ?? false;
-      if (!ok) return;
-      this._hiZAllocated = true;
-      this._hiZAllocatedFor = { width: w, height: h, capacity: cap };
-    }
-
-    let soa = this._hiZSphereSoA;
-    if (!soa || soa.capacity < count) {
-      const cap = Math.max(count, soa?.capacity ?? 0);
-      soa = {
-        centerX: new Float32Array(cap),
-        centerY: new Float32Array(cap),
-        centerZ: new Float32Array(cap),
-        radius: new Float32Array(cap),
-        capacity: cap,
-      };
-      this._hiZSphereSoA = soa;
-    }
-    let valid = 0;
-    for (let i = 0; i < count; i++) {
-      const bv = commands[i].boundingVolume as
-        | {
-            center?: { x: number; y: number; z: number };
-            radius?: number;
-            boundingSphere?: { radius?: number };
-          }
-        | undefined;
-      const c = bv?.center;
-      if (!c) continue;
-      soa.centerX[valid] = c.x;
-      soa.centerY[valid] = c.y;
-      soa.centerZ[valid] = c.z;
-      soa.radius[valid] = bv?.radius ?? bv?.boundingSphere?.radius ?? 0;
-      valid++;
-    }
-    if (valid === 0) return;
-
-    const us = ctxAny.uniformState;
-    const vp = us?.viewProjection;
-    if (!vp) return;
-
-    // Prefer the per-frustum near and far values forwarded through
-    // `frustumCommands` over the uniform-state
-    // values, which `Scene.executeCommands` overwrites after the
-    // last frustum iteration. Tighter bounds = more aggressive
-    // occlusion test. Fallback chain: per-frustum → uniformState →
-    // loose default. The loose default still produces correct
-    // visibility (just less aggressive culling).
-    // The hierarchical-Z pyramid is built from the depth attachment, which the
-    // renderer-wide logarithmic-depth
-    // buffer writes in log space. Forward `useLogDepth` + the precomputed
-    // `czm_oneOverLog2FarDepthFromNearPlusOne` value so the occlusion-test WGSL
-    // encodes the sphere's nearest depth into the same space. Without this
-    // the comparison is linear-vs-log and collapses to all-visible
-    // and produces a zero hit ratio. `nearPlane` must be the frustum
-    // near used by the depth write so the log encoding matches; we already
-    // forward the per-frustum near above.
-    const logDepthEnabled = us?.frameState?.useLogDepth === true;
-    const nearPlane = frustumCommands?.near ?? us?.currentFrustumNear ?? 1.0;
-    const farPlane = frustumCommands?.far ?? us?.currentFrustumFar ?? 1e9;
-    // Derive the log-depth factor (czm_oneOverLog2FarDepthFromNearPlusOne)
-    // from THIS frustum's near/far rather than reading the shared
-    // uniformState scalar. `Scene.executeCommands` advances uniformState to
-    // the last frustum after the split loop, so the cached scalar can be
-    // stale relative to `frustumCommands`. `UniformState.updateFrustum`
-    // computes exactly `1 / log2((far - near) + 1)`, so we match it here.
-    let logDepthFactor = 0.0;
-    if (logDepthEnabled && farPlane > nearPlane) {
-      const log2Far = Math.log2(farPlane - nearPlane + 1.0);
-      logDepthFactor = log2Far > 0.0 ? 1.0 / log2Far : 0.0;
-    }
-    // With MSAA, `depthView` is the resolved `r16float` color view, a
-    // `texture_2d<f32>` rather than a depth
-    // texture. Tell the dispatcher so mip 0 uses the texture_2d pipeline.
-    const mip0IsDepthFormat =
-      depthView !== this._sceneFramebuffer?.depthSampleableView ||
-      (ctxAny._msaaSamples ?? 1) <= 1;
-    const params = {
-      viewProjection: vp,
-      screenWidth: w,
-      screenHeight: h,
-      nearPlane,
-      farPlane,
-      logDepthEnabled,
-      logDepthFactor,
-      mip0IsDepthFormat,
-    };
-
-    // Pass the frame counter so per-frustum dispatches in the same frame share
-    // one pyramid build.
-    const frameId = us?.frameState?.frameNumber ?? -1;
-    const ok = fr.dispatch(
-      encoder,
-      depthView,
-      {
-        centerX: soa.centerX,
-        centerY: soa.centerY,
-        centerZ: soa.centerZ,
-        radius: soa.radius,
-        count: valid,
-      },
-      params,
-      frameId,
+    dispatchSceneHiZForNextFrame(
+      this,
+      context,
+      commands,
+      count,
+      frustumCommands,
     );
-    if (!ok) return;
-
-    this._hiZDispatchCount++;
-    this._hiZReadbackInFlight = true;
-    fr.readback(valid)
-      .then((flags: Uint32Array | null) => {
-        this._hiZReadbackInFlight = false;
-        if (flags) {
-          this._lastHiZVisibility = { flags, count: valid };
-        }
-      })
-      .catch(() => {
-        this._hiZReadbackInFlight = false;
-      });
   }
 
   // ─── GPU sort keys ─────────────────────────────────────────────────────
@@ -4522,222 +1635,12 @@ export class WebGPUSceneRenderer {
    * Returns true if a dispatch was issued, false otherwise (below
    * threshold, missing FR, no encoder, no camera state).
    */
-  private _dispatchGPUSortKeys(
+  _dispatchGPUSortKeys(
     context: WebGPUContext,
     commands: CesiumAnyDrawCommand[],
     count: number,
   ): boolean {
-    // The caller enforces the `_gpuSortActive` gate.
-    if (count <= 0) return false;
-    for (let i = 0; i < count; i++) {
-      if (!isCommandOrderingGPUEncodable(commands[i])) {
-        return false;
-      }
-    }
-
-    const fr = context.getFeatureRenderer?.(
-      FeatureRendererKey.GPU_SORT_KEYS,
-    ) as
-      | {
-          init?: (max: number) => boolean;
-          dispatch?: (
-            encoder: GPUCommandEncoder,
-            soa: {
-              distanceSquared: Float32Array;
-              renderLayers: Uint32Array;
-              sortPriorities: Uint32Array;
-              materialSortIds: Uint32Array;
-              count: number;
-            },
-            params: {
-              sortMode: number;
-            },
-          ) => boolean;
-          // The sort and readback chain uses a tag-paired ring.
-          runBitonicSort?: (
-            encoder: GPUCommandEncoder,
-            count: number,
-          ) => boolean;
-          prepareIndicesReadback?: (
-            encoder: GPUCommandEncoder,
-            count: number,
-            tag?: unknown,
-          ) => void;
-          latestSortedIndices?: () => {
-            indices: Uint32Array;
-            count: number;
-            tag: unknown;
-          } | null;
-        }
-      | null
-      | undefined;
-    if (!fr || !fr.dispatch) return false;
-
-    const ctxAny = context as unknown as {
-      _currentCommandEncoder: GPUCommandEncoder | null;
-      uniformState?: {
-        cameraPosition?: { x: number; y: number; z: number };
-        camera?: { positionWC?: { x: number; y: number; z: number } };
-      };
-    };
-    const encoder = ctxAny._currentCommandEncoder;
-    if (!encoder) return false;
-    const camPos =
-      ctxAny.uniformState?.cameraPosition ??
-      ctxAny.uniformState?.camera?.positionWC;
-    if (!camPos) return false;
-
-    // Lazy alloc — the dispatcher's `init(maxCommands)` only needs to
-    // run once per peak count. We grow on demand to track the largest
-    // batch encountered in the session.
-    if (this._sortKeysAllocatedFor < count) {
-      const ok = fr.init?.(count) ?? false;
-      if (!ok) return false;
-      this._sortKeysAllocatedFor = count;
-    }
-
-    let soa = this._sortKeysSoA;
-    if (!soa || soa.capacity < count) {
-      const cap = Math.max(count, soa?.capacity ?? 0);
-      soa = {
-        distanceSquared: new Float32Array(cap),
-        renderLayers: new Uint32Array(cap),
-        sortPriorities: new Uint32Array(cap),
-        materialSortIds: new Uint32Array(cap),
-        capacity: cap,
-      };
-      this._sortKeysSoA = soa;
-    }
-    // Build the compaction map alongside the structure-of-arrays inputs. The
-    // live GPU path requires every command to
-    // expose the same finite `boundingVolume.distanceSquaredTo(camera)` term
-    // the CPU comparator uses. A list containing an unsortable command stays
-    // entirely on the CPU; no center-distance approximation or partial-list
-    // reconstruction is permitted. The compaction map remains paired with
-    // readback tags for protocol compatibility, but is identity for live
-    // dispatches. Record `compactedToOriginal[slot] = original` explicitly so
-    // the delayed readback remains paired with the command generation that
-    // produced it even if this protocol gains compaction again later.
-    let compaction = this._sortCompactionScratch;
-    if (!compaction || compaction.compactedToOriginal.length < count) {
-      compaction = {
-        compactedToOriginal: new Uint32Array(count),
-        skipped: [] as number[],
-      };
-      this._sortCompactionScratch = compaction;
-    }
-    const compactedToOriginal = compaction.compactedToOriginal;
-    const skipped = compaction.skipped;
-    skipped.length = 0;
-    let valid = 0;
-    for (let i = 0; i < count; i++) {
-      const cmd = commands[i];
-      const distanceSquared = getCommandDistanceSquaredForSort(cmd, camPos);
-      if (distanceSquared === undefined) {
-        return false;
-      }
-      soa.distanceSquared[valid] = distanceSquared;
-      soa.renderLayers[valid] = normalizeCommandSortByte(
-        cmd.sortLayer,
-        DEFAULT_COMMAND_SORT_LAYER,
-      );
-      soa.sortPriorities[valid] = normalizeCommandSortByte(
-        cmd.sortPriority,
-        DEFAULT_COMMAND_SORT_PRIORITY,
-      );
-      soa.materialSortIds[valid] = normalizeCommandMaterialSortId(
-        cmd.materialSortId ?? DEFAULT_COMMAND_MATERIAL_SORT_ID,
-      );
-      compactedToOriginal[valid] = i;
-      valid++;
-    }
-    if (valid === 0) return false;
-
-    const ok = fr.dispatch(
-      encoder,
-      {
-        distanceSquared: soa.distanceSquared,
-        renderLayers: soa.renderLayers,
-        sortPriorities: soa.sortPriorities,
-        materialSortIds: soa.materialSortIds,
-        count: valid,
-      },
-      {
-        sortMode: 0 /* SORT_MODE_FRONT_TO_BACK — opaque early-Z */,
-      },
-    );
-    if (!ok) return false;
-    this._sortKeysDispatches++;
-
-    // Chain the bitonic sort and deferred-ring readback. Snapshot this
-    // dispatch's compaction map and pass it as the readback `tag` so
-    // the decoded indices (surfaced 1-2 frames later by the ring) stay
-    // paired with the exact compaction that produced them. Each frame we
-    // then pull the latest decoded pair and store it in
-    // `_lastSortedIndices` for `_applySortedOrder` to consume.
-    if (
-      fr.runBitonicSort &&
-      fr.prepareIndicesReadback &&
-      fr.latestSortedIndices
-    ) {
-      const sortOk = fr.runBitonicSort(encoder, valid);
-      if (sortOk) {
-        // Snapshot the compaction map for this dispatch. The scratch
-        // arrays are reused next frame, so copy the valid slice + the
-        // skipped list; the ring surfaces this decode on a later frame.
-        const c2oSnapshot = compactedToOriginal.slice(0, valid);
-        const skippedSnapshot = skipped.slice();
-        const tag: GpuSortReadbackTag = {
-          validCount: valid,
-          originalCount: count,
-          compactedToOriginal: c2oSnapshot,
-          skipped: skippedSnapshot,
-        };
-        // Debug-only capture of the compacted SOA inputs for the probe,
-        // carried on the tag so it stays paired with these indices.
-        //>>includeStart('debug', pragmas.debug);
-        tag.debug = {
-          validCount: valid,
-          originalCount: count,
-          sortMode: 0,
-          cameraPosition: { x: camPos.x, y: camPos.y, z: camPos.z },
-          distanceSquared: Array.from(soa.distanceSquared.subarray(0, valid)),
-          renderLayers: Array.from(soa.renderLayers.subarray(0, valid)),
-          sortPriorities: Array.from(soa.sortPriorities.subarray(0, valid)),
-          materialSortIds: Array.from(soa.materialSortIds.subarray(0, valid)),
-          sortedCompactedIndices: [],
-          compactedToOriginal: Array.from(c2oSnapshot),
-          skipped: skippedSnapshot.slice(),
-          appliedOrderLength: 0,
-          consumeEnabled: this.gpuSortConsumeEnabled,
-        };
-        //>>includeEnd('debug');
-        fr.prepareIndicesReadback(encoder, valid, tag);
-
-        // Pull the latest decoded pair (may be from a prior frame). The
-        // ring guarantees the indices and tag come from the same dispatch.
-        const latest = fr.latestSortedIndices();
-        if (latest && latest.indices) {
-          const t = latest.tag as GpuSortReadbackTag | null;
-          if (t && latest.indices.length === t.validCount) {
-            this._lastSortedIndices = {
-              indices: latest.indices,
-              count: t.validCount,
-              originalCount: t.originalCount,
-              compactedToOriginal: t.compactedToOriginal,
-              skipped: t.skipped,
-            };
-            //>>includeStart('debug', pragmas.debug);
-            if (t.debug) {
-              t.debug.sortedCompactedIndices = Array.from(latest.indices);
-              this._gpuSortDebugCapture = t.debug;
-            }
-            //>>includeEnd('debug');
-          }
-        }
-      }
-    }
-    return true;
+    return dispatchSceneGPUSortKeys(this, context, commands, count);
   }
 
   // ─── High-density cull diagnostic surface ──────────────────────────────
@@ -4747,158 +1650,8 @@ export class WebGPUSceneRenderer {
    * and context state. Diagnostics must not trigger lazy feature-renderer,
    * culler, indirect-manager, or OIT allocation.
    */
-  getContainmentStats(): {
-    gpuCullerOpaque: ModeUnsafePathStatus<"auto" | "always" | "never">;
-    gpuCullerTranslucent: ModeUnsafePathStatus<"auto" | "always" | "never">;
-    hiZ: UnsafePathStatus & {
-      producerMode: "auto" | "always" | "never";
-      consumeEnabled: boolean;
-    };
-    gpuSortKeys: ModeUnsafePathStatus<"auto" | "always" | "never"> & {
-      producerMode: "auto" | "always" | "never";
-    };
-    tileIndirect: ModeUnsafePathStatus<"auto" | "always" | "never">;
-    webgpuOIT: UnsafePathStatus & {
-      safetyGateEnabled: boolean;
-    };
-  } {
-    const anyTrue = (m: Map<number, boolean>): boolean => {
-      for (const value of m.values()) {
-        if (value) return true;
-      }
-      return false;
-    };
-    const fallbackFor = (
-      requested: boolean,
-      capable: boolean,
-      active: boolean,
-      inactiveReason: string,
-    ): string | null => {
-      if (!requested) return "not-requested";
-      if (!capable) return "unsupported";
-      return active ? null : inactiveReason;
-    };
-
-    const producerMode = this._gpuCullingRequestedMode;
-    const producerRequested = producerMode !== "never";
-    const computeCapable = this._lastContext?.supportsComputeShaders === true;
-
-    const opaqueGateActive =
-      producerRequested && anyTrue(this._gpuCullActiveByFrustum);
-    const opaqueActive = producerRequested && this._gpuCullLastInput > 0;
-    const translucentRequested = producerMode === "always";
-    const translucentGateActive =
-      translucentRequested && anyTrue(this._gpuCullTranslucentActiveByFrustum);
-    const translucentActive =
-      translucentRequested && this._gpuCullLastTranslucentInput > 0;
-
-    const hiZRequested = this._hiZConsumeEnabled;
-    const hiZActive =
-      hiZRequested && producerRequested && this._hiZConsumedThisFrame;
-    let hiZFallback = fallbackFor(
-      hiZRequested,
-      computeCapable,
-      hiZActive,
-      "producer-inactive-or-result-not-ready",
-    );
-    if (hiZRequested && !producerRequested) {
-      hiZFallback = "producer-disabled";
-    }
-
-    const sortRequested = this._gpuSortConsumeMode !== "never";
-    const sortActive =
-      sortRequested && producerRequested && this._sortConsumeAppliedThisFrame;
-    let sortFallback = fallbackFor(
-      sortRequested,
-      computeCapable,
-      sortActive,
-      "producer-inactive-or-result-not-ready",
-    );
-    if (sortRequested && !producerRequested) {
-      sortFallback = "producer-disabled";
-    }
-
-    const oitRequested = this._lastOITRequested;
-    const oitCapable = !!(
-      this._lastContext as unknown as { _device?: GPUDevice | null }
-    )?._device;
-    const oitActive =
-      oitRequested && this._webgpuOITEnabled && this._webgpuOITActiveThisFrame;
-    let oitFallback: string | null;
-    if (!oitRequested) {
-      oitFallback = "not-requested";
-    } else if (!this._webgpuOITEnabled) {
-      oitFallback = "contained-unsafe-path";
-    } else if (!oitCapable || (this._oit && !this._oit.isSupported)) {
-      oitFallback = "unsupported";
-    } else {
-      oitFallback = oitActive ? null : "inactive-or-resources-not-ready";
-    }
-
-    const tile = this._tileIndirectStatus;
-    return {
-      gpuCullerOpaque: {
-        requestedMode: producerMode,
-        requested: producerRequested,
-        capable: computeCapable,
-        active: opaqueActive,
-        fallbackReason: fallbackFor(
-          producerRequested,
-          computeCapable,
-          opaqueActive,
-          opaqueGateActive
-            ? "result-not-ready-or-not-applied"
-            : "below-threshold",
-        ),
-      },
-      gpuCullerTranslucent: {
-        requestedMode: producerMode,
-        requested: translucentRequested,
-        capable: computeCapable,
-        active: translucentActive,
-        fallbackReason:
-          producerMode === "auto"
-            ? "requires-always-opt-in"
-            : fallbackFor(
-                translucentRequested,
-                computeCapable,
-                translucentActive,
-                translucentGateActive
-                  ? "result-not-ready-or-not-applied"
-                  : "below-threshold",
-              ),
-      },
-      hiZ: {
-        producerMode,
-        consumeEnabled: hiZRequested,
-        requested: hiZRequested,
-        capable: computeCapable,
-        active: hiZActive,
-        fallbackReason: hiZFallback,
-      },
-      gpuSortKeys: {
-        requestedMode: this._gpuSortConsumeMode,
-        producerMode,
-        requested: sortRequested,
-        capable: computeCapable,
-        active: sortActive,
-        fallbackReason: sortFallback,
-      },
-      tileIndirect: {
-        requestedMode: tile.requestedMode,
-        requested: tile.requested,
-        capable: tile.capable,
-        active: tile.active,
-        fallbackReason: tile.fallbackReason,
-      },
-      webgpuOIT: {
-        safetyGateEnabled: this._webgpuOITEnabled,
-        requested: oitRequested,
-        capable: oitCapable,
-        active: oitActive,
-        fallbackReason: oitFallback,
-      },
-    };
+  getContainmentStats(): ReturnType<typeof getSceneContainmentStats> {
+    return getSceneContainmentStats(this);
   }
 
   /**
@@ -4913,118 +1666,8 @@ export class WebGPUSceneRenderer {
    * itself; near 0 means the gate fired but the cull found nothing
    * to drop (likely the CPU cull was already tight).
    */
-  getHighDensityCullStats(): {
-    gpuCullerOpaque: ModeUnsafePathStatus<"auto" | "always" | "never"> & {
-      activeAnyFrustum: boolean;
-      thresholdHi: number;
-      thresholdLo: number;
-      dispatches: number;
-      lastFrameInput: number;
-      lastFrameFiltered: number;
-      hitRatio: number;
-    };
-    gpuCullerTranslucent: ModeUnsafePathStatus<"auto" | "always" | "never"> & {
-      activeAnyFrustum: boolean;
-      thresholdHi: number;
-      thresholdLo: number;
-      dispatches: number;
-      lastFrameInput: number;
-      lastFrameFiltered: number;
-      hitRatio: number;
-    };
-    hiZ: UnsafePathStatus & {
-      producerMode: "auto" | "always" | "never";
-      consumeEnabled: boolean;
-      activeAnyFrustum: boolean;
-      thresholdHi: number;
-      thresholdLo: number;
-      dispatches: number;
-      buildsSkipped: number | null;
-      lastFrameInput: number;
-      lastFrameFiltered: number;
-      hitRatio: number;
-    };
-    gpuSortKeys: ModeUnsafePathStatus<"auto" | "always" | "never"> & {
-      producerMode: "auto" | "always" | "never";
-      activeAnyFrustum: boolean;
-      thresholdHi: number;
-      thresholdLo: number;
-      dispatches: number;
-      consumeMode: "auto" | "always" | "never";
-      consumeEnabled: boolean;
-      consumeApplied: number;
-      consumeSkipped: number;
-      hasReadback: boolean;
-    };
-    shadowCascadeCull: {
-      activeAnyCascade: boolean;
-      cascadeCount: number;
-      thresholdHi: number;
-      thresholdLo: number;
-      dispatches: number;
-      lastFrameInputPerCascade: number[];
-      lastFrameFilteredPerCascade: number[];
-    };
-  } {
-    const ratio = (input: number, filtered: number): number =>
-      input > 0 ? (input - filtered) / input : 0;
-    const anyTrue = (m: Map<number, boolean>): boolean => {
-      for (const v of m.values()) if (v) return true;
-      return false;
-    };
-    const containment = this.getContainmentStats();
-    return {
-      gpuCullerOpaque: {
-        ...containment.gpuCullerOpaque,
-        activeAnyFrustum: anyTrue(this._gpuCullActiveByFrustum),
-        thresholdHi: WebGPUSceneRenderer.GPU_CULL_THRESHOLD_HI,
-        thresholdLo: WebGPUSceneRenderer.GPU_CULL_THRESHOLD_LO,
-        dispatches: this._gpuCullDispatchCount,
-        lastFrameInput: this._gpuCullLastInput,
-        lastFrameFiltered: this._gpuCullLastFiltered,
-        hitRatio: ratio(this._gpuCullLastInput, this._gpuCullLastFiltered),
-      },
-      gpuCullerTranslucent: {
-        ...containment.gpuCullerTranslucent,
-        activeAnyFrustum: anyTrue(this._gpuCullTranslucentActiveByFrustum),
-        thresholdHi: WebGPUSceneRenderer.GPU_CULL_THRESHOLD_HI,
-        thresholdLo: WebGPUSceneRenderer.GPU_CULL_THRESHOLD_LO,
-        dispatches: this._gpuCullTranslucentDispatchCount,
-        lastFrameInput: this._gpuCullLastTranslucentInput,
-        lastFrameFiltered: this._gpuCullLastTranslucentFiltered,
-        hitRatio: ratio(
-          this._gpuCullLastTranslucentInput,
-          this._gpuCullLastTranslucentFiltered,
-        ),
-      },
-      hiZ: {
-        ...containment.hiZ,
-        activeAnyFrustum: anyTrue(this._hiZActiveByFrustum),
-        thresholdHi: WebGPUSceneRenderer.HI_Z_THRESHOLD_HI,
-        thresholdLo: WebGPUSceneRenderer.HI_Z_THRESHOLD_LO,
-        dispatches: this._hiZDispatchCount,
-        buildsSkipped:
-          null /* dispatcher-side counter, surfaced via FR getStatistics() */,
-        lastFrameInput: this._hiZLastInput,
-        lastFrameFiltered: this._hiZLastFiltered,
-        hitRatio: ratio(this._hiZLastInput, this._hiZLastFiltered),
-      },
-      gpuSortKeys: {
-        ...containment.gpuSortKeys,
-        activeAnyFrustum: anyTrue(this._gpuSortActiveByFrustum),
-        thresholdHi: WebGPUSceneRenderer.GPU_SORT_KEYS_THRESHOLD_HI,
-        thresholdLo: WebGPUSceneRenderer.GPU_SORT_KEYS_THRESHOLD_LO,
-        dispatches: this._sortKeysDispatches,
-        // `consumeMode` surfaces the explicit consumer policy;
-        // `consumeEnabled` stays true whenever the mode is not "never".
-        consumeMode: this._gpuSortConsumeMode,
-        consumeEnabled: this.gpuSortConsumeEnabled,
-        consumeApplied: this._sortConsumeApplied,
-        consumeSkipped: this._sortConsumeSkipped,
-        hasReadback: !!this._lastSortedIndices,
-      },
-      shadowCascadeCull: this._buildShadowCascadeCullStats(),
-    };
+  getHighDensityCullStats(): ReturnType<typeof getSceneHighDensityCullStats> {
+    return getSceneHighDensityCullStats(this);
   }
 
   /**
@@ -5035,55 +1678,10 @@ export class WebGPUSceneRenderer {
    * `useCascadedShadowMaps`), so consumers can read the field
    * unconditionally.
    */
-  private _buildShadowCascadeCullStats(): {
-    activeAnyCascade: boolean;
-    cascadeCount: number;
-    thresholdHi: number;
-    thresholdLo: number;
-    dispatches: number;
-    lastFrameInputPerCascade: number[];
-    lastFrameFilteredPerCascade: number[];
-  } {
-    // Read the CSM renderer state through a duck-typed shape so we
-    // don't pull in a hard dependency on the CSM module here.
-    // `_lastContext` cached per-frame in `_executeOpaquePass`.
-    const ctx = this._lastContext as unknown as {
-      _csmRenderer?: {
-        _cascadeCount: number;
-        _cascadeCullActive: boolean[];
-        _cascadeCullDispatches: number;
-        _cascadeCullLastInput: number[];
-        _cascadeCullLastFiltered: number[];
-      } | null;
-    } | null;
-    const csm = ctx?._csmRenderer ?? null;
-    if (!csm) {
-      return {
-        activeAnyCascade: false,
-        cascadeCount: 0,
-        thresholdHi: 2400,
-        thresholdLo: 1600,
-        dispatches: 0,
-        lastFrameInputPerCascade: [],
-        lastFrameFilteredPerCascade: [],
-      };
-    }
-    let any = false;
-    for (const a of csm._cascadeCullActive) {
-      if (a) {
-        any = true;
-        break;
-      }
-    }
-    return {
-      activeAnyCascade: any,
-      cascadeCount: csm._cascadeCount,
-      thresholdHi: 2400,
-      thresholdLo: 1600,
-      dispatches: csm._cascadeCullDispatches,
-      lastFrameInputPerCascade: csm._cascadeCullLastInput.slice(),
-      lastFrameFilteredPerCascade: csm._cascadeCullLastFiltered.slice(),
-    };
+  _buildShadowCascadeCullStats(): ReturnType<
+    typeof buildSceneShadowCascadeCullStats
+  > {
+    return buildSceneShadowCascadeCullStats(this);
   }
 
   // CPU pass profiler accessors.

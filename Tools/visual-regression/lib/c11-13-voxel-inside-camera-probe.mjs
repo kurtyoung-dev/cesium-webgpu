@@ -15,6 +15,7 @@ import {
 import { ProbeRefusal } from "./probe-refusal.mjs";
 import { decodePngDataUrl, throwIfProbeBaseRefused } from "./probe-runtime.mjs";
 import { exitCodeForS5Status } from "./verdict-exit-gate.mjs";
+import { SPLIT_COMPANIONS } from "./engine-stub-bundler.mjs";
 
 export const OUTER_WATCHDOG_GRACE_MS = 30_000;
 const MAX_TIMER_MS = 2_147_483_647;
@@ -311,6 +312,19 @@ export function bindRunEntry({
   return { base, ...bindOutputLayout(outputDirectory) };
 }
 
+/**
+ * The provenance key and path of each companion of the scene renderer's split
+ * (`WebGPUSceneRendererExecuteCommands` is `sceneRendererExecuteCommandsSource`).
+ */
+export const SCENE_RENDERER_COMPANION_PATHS = Object.freeze(
+  Object.fromEntries(
+    SPLIT_COMPANIONS.get("WebGPUSceneRenderer").map((name) => [
+      `${name.replace(/^WebGPUS/, "s")}Source`,
+      path.resolve(`packages/engine/Source/Renderer/WebGPU/${name}.ts`),
+    ]),
+  ),
+);
+
 const LOCAL_PATHS = Object.freeze({
   harnessHtml: path.resolve(
     "Tools/visual-regression/c11-13-voxel-inside-camera-harness.html",
@@ -345,6 +359,9 @@ const LOCAL_PATHS = Object.freeze({
   sceneRendererSource: path.resolve(
     "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts",
   ),
+  // Every companion of the scene renderer's split, keyed
+  // `sceneRenderer<Part>Source` (the host is `sceneRendererSource`).
+  ...SCENE_RENDERER_COMPANION_PATHS,
   scenePassRedirectSource: path.resolve(
     "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererPassRedirect.ts",
   ),
@@ -565,6 +582,9 @@ export function assessBuildProvenance(provenance, sourceText, bundleText) {
     ![
       provenance?.rendererSource?.mtimeMs,
       provenance?.sceneRendererSource?.mtimeMs,
+      ...Object.keys(SCENE_RENDERER_COMPANION_PATHS).map(
+        (key) => provenance?.[key]?.mtimeMs,
+      ),
       provenance?.scenePassRedirectSource?.mtimeMs,
     ].every((sourceMtime) => provenance?.runtimeEntry?.mtimeMs >= sourceMtime)
   ) {

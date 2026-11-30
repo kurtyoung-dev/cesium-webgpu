@@ -34,8 +34,10 @@ function read(rel) {
   return readFileSync(join(ENGINE, rel), "utf8");
 }
 
-const sceneRenderer = read(
-  join("Renderer", "WebGPU", "WebGPUSceneRenderer.ts"),
+// The opaque pass of the scene renderer lives in its per-frustum companion:
+// `WebGPUSceneRenderer._executeOpaquePass` delegates to `executeSceneOpaquePass`.
+const scenePasses = read(
+  join("Renderer", "WebGPU", "WebGPUSceneRendererFrustumAndOpaquePasses.ts"),
 );
 const pcBridge = read(join("Scene", "WasmPointCloudBridge.js"));
 const timeDynamic = read(join("Scene", "TimeDynamicPointCloud.js"));
@@ -48,44 +50,44 @@ const timeDynamic = read(join("Scene", "TimeDynamicPointCloud.js"));
 const checks = [
   {
     name: "gpuCull — opaque consumer",
-    file: "WebGPUSceneRenderer.ts",
-    src: sceneRenderer,
-    needle: "this.gpuCullCommands(",
+    file: "WebGPUSceneRendererFrustumAndOpaquePasses.ts",
+    src: scenePasses,
+    needle: "host.gpuCullCommands(",
   },
   {
     name: "gpuCull — activation gate",
-    file: "WebGPUSceneRenderer.ts",
-    src: sceneRenderer,
+    file: "WebGPUSceneRendererFrustumAndOpaquePasses.ts",
+    src: scenePasses,
     needle: "if (gpuCullActive)",
   },
   {
     name: "HiZ — consumer (previous-frame visibility filter)",
-    file: "WebGPUSceneRenderer.ts",
-    src: sceneRenderer,
-    needle: "this._filterByHiZVisibility(",
+    file: "WebGPUSceneRendererFrustumAndOpaquePasses.ts",
+    src: scenePasses,
+    needle: "host._filterByHiZVisibility(",
   },
   {
     name: "HiZ — producer (dispatch for next frame)",
-    file: "WebGPUSceneRenderer.ts",
-    src: sceneRenderer,
-    needle: "this._dispatchHiZForNextFrame(",
+    file: "WebGPUSceneRendererFrustumAndOpaquePasses.ts",
+    src: scenePasses,
+    needle: "host._dispatchHiZForNextFrame(",
   },
   {
     name: "GPUSortKeys — consumer (apply sorted order)",
-    file: "WebGPUSceneRenderer.ts",
-    src: sceneRenderer,
-    needle: "this._applySortedOrder(",
+    file: "WebGPUSceneRendererFrustumAndOpaquePasses.ts",
+    src: scenePasses,
+    needle: "host._applySortedOrder(",
   },
   {
     name: "GPUSortKeys — producer (dispatch sort keys)",
-    file: "WebGPUSceneRenderer.ts",
-    src: sceneRenderer,
-    needle: "this._dispatchGPUSortKeys(",
+    file: "WebGPUSceneRendererFrustumAndOpaquePasses.ts",
+    src: scenePasses,
+    needle: "host._dispatchGPUSortKeys(",
   },
   {
     name: "HiZ/GPUSort — shared activation gate",
-    file: "WebGPUSceneRenderer.ts",
-    src: sceneRenderer,
+    file: "WebGPUSceneRendererFrustumAndOpaquePasses.ts",
+    src: scenePasses,
     needle: "if (hiZActive || gpuSortActive)",
   },
   {

@@ -48,6 +48,7 @@ import OrthographicOffCenterFrustum from "../../packages/engine/Source/Core/Orth
 import { shouldClearShadowCastTarget } from "../../packages/engine/Source/Renderer/WebGPU/WebGPUShadowCastTargetState.ts";
 import { toWebGPUShadowReceiveMatrix } from "../../packages/engine/Source/Renderer/WebGPU/WebGPUShadowReceiveTransform.ts";
 import { readEngineShader } from "./lib/engine-shader-source.mjs";
+import { SPLIT_COMPANIONS } from "./lib/engine-stub-bundler.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..");
@@ -59,9 +60,14 @@ function read(relative) {
 const ENGINE = "packages/engine/Source";
 const shadowMapSource = read(`${ENGINE}/Scene/ShadowMap.js`);
 const sceneRendererSource = read(`${ENGINE}/Scene/SceneRenderer.js`);
-const webgpuSceneRendererSource = read(
-  `${ENGINE}/Renderer/WebGPU/WebGPUSceneRenderer.ts`,
-);
+// The WebGPU scene renderer is its host file and the companions that hold the
+// code split out of it; a dispatch in any of them is a dispatch of the renderer.
+const webgpuSceneRendererSource = [
+  "WebGPUSceneRenderer",
+  ...SPLIT_COMPANIONS.get("WebGPUSceneRenderer"),
+]
+  .map((name) => read(`${ENGINE}/Renderer/WebGPU/${name}.ts`))
+  .join("\n");
 const webgpuContextSource = read(`${ENGINE}/Renderer/WebGPU/WebGPUContext.ts`);
 const shadowMapRendererSource = read(
   `${ENGINE}/Renderer/WebGPU/WebGPUShadowMapRenderer.js`,
@@ -205,7 +211,8 @@ test("B1: the WebGPU scene renderer no longer dispatches the shadow cast pass", 
 });
 
 test("B2 MUTATION: re-adding the second dispatch fails the B1 check", () => {
-  const insertionAnchor = "    const opaqueFrustumNearOffset: number =";
+  // The anchor is in `executeSceneCommands` (WebGPUSceneRendererExecuteCommands.ts).
+  const insertionAnchor = "  const opaqueFrustumNearOffset: number =";
   const mutant = webgpuSceneRendererSource.replace(
     insertionAnchor,
     "if (!config.picking) { context.executeShadowMapCastCommands(scene); }\n" +

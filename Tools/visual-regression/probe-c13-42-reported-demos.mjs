@@ -56,6 +56,7 @@ import {
   sha256,
 } from "./lib/probe-runtime.mjs";
 import { openSandcastle2Url } from "./lib/sandcastle2-renderer-gate.mjs";
+import { SPLIT_COMPANIONS } from "./lib/engine-stub-bundler.mjs";
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const NAVIGATION_BUDGET_MS = 60_000;
@@ -122,6 +123,10 @@ const BUILD_SOURCE_FILES = Object.freeze([
   "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameData.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGodRayEffect.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts",
+  // Every companion of the scene renderer's split.
+  ...SPLIT_COMPANIONS.get("WebGPUSceneRenderer").map(
+    (name) => `packages/engine/Source/Renderer/WebGPU/${name}.ts`,
+  ),
   "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererPostFrustumChain.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
   "packages/engine/Source/Shaders/WebGPU/Environment/ProceduralClouds.js",
@@ -221,6 +226,13 @@ const EVIDENCE_FILES = Object.freeze({
     "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessFrameData.ts",
   sceneRenderer:
     "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts",
+  // Every companion of the scene renderer's split, keyed `sceneRenderer<Part>`.
+  ...Object.fromEntries(
+    SPLIT_COMPANIONS.get("WebGPUSceneRenderer").map((name) => [
+      name.replace(/^WebGPUS/, "s"),
+      `packages/engine/Source/Renderer/WebGPU/${name}.ts`,
+    ]),
+  ),
   postFrustumChain:
     "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererPostFrustumChain.ts",
   packageBuildEntry: "packages/engine/Build/Unminified/index.js",

@@ -48,11 +48,35 @@ export interface IndirectDrawIndexedParams {
 }
 
 /**
+ * The draw fields `submitBatch` reads from a command, under either their
+ * public or their underscored name.
+ */
+export interface IndirectBatchCommandLike {
+  indexCount?: number;
+  _indexCount?: number;
+  vertexCount?: number;
+  _vertexCount?: number;
+  instanceCount?: number;
+  _instanceCount?: number;
+  firstIndex?: number;
+  baseVertex?: number;
+  firstVertex?: number;
+  firstInstance?: number;
+}
+
+/**
  * Options for the indirect draw manager.
  */
 export interface IndirectDrawManagerOptions {
   /** Maximum number of draw calls in a single indirect buffer (default: 4096) */
   maxDrawCalls?: number;
+  /**
+   * Whether a draw that does not fit grows the capacity, in powers of two up
+   * to maxAutoGrowDrawCalls, instead of being dropped (default: false)
+   */
+  autoGrow?: boolean;
+  /** Upper bound for automatic power-of-two growth (default: 262144) */
+  maxAutoGrowDrawCalls?: number;
   /** Whether to use indexed draw calls (default: true) */
   indexed?: boolean;
   /** Label prefix for debug (default: 'IndirectDraw') */
@@ -84,6 +108,8 @@ export interface IndirectDrawStats {
 export class WebGPUIndirectDrawManager {
   private _device: GPUDevice;
   private _maxDrawCalls: number;
+  private _autoGrow: boolean;
+  private _maxAutoGrowDrawCalls: number;
   private _indexed: boolean;
   private _label: string;
 
@@ -112,6 +138,11 @@ export class WebGPUIndirectDrawManager {
   constructor(device: GPUDevice, options: IndirectDrawManagerOptions = {}) {
     this._device = device;
     this._maxDrawCalls = options.maxDrawCalls ?? 4096;
+    this._autoGrow = options.autoGrow === true;
+    this._maxAutoGrowDrawCalls = Math.max(
+      this._maxDrawCalls,
+      options.maxAutoGrowDrawCalls ?? 262144,
+    );
     this._indexed = options.indexed ?? true;
     this._label = options.label ?? "IndirectDraw";
 
@@ -154,6 +185,51 @@ export class WebGPUIndirectDrawManager {
   }
 
   /**
+   * Grow the CPU staging and GPU indirect buffer capacity in power-of-two
+   * increments, up to maxAutoGrowDrawCalls, so a frame with more draw commands
+   * than the current capacity keeps them. Preserves the draw calls already
+   * queued in the current frame. Returns false when the capacity cannot cover
+   * `requiredDrawCalls`. Called on overflow only when `autoGrow` is set.
+   */
+  ensureCapacity(requiredDrawCalls: number): boolean {
+    if (requiredDrawCalls <= this._maxDrawCalls) {
+      return true;
+    }
+    if (requiredDrawCalls > this._maxAutoGrowDrawCalls) {
+      return false;
+    }
+    let nextMax = Math.max(1, this._maxDrawCalls);
+    while (nextMax < requiredDrawCalls) {
+      nextMax = Math.min(this._maxAutoGrowDrawCalls, nextMax * 2);
+      if (nextMax >= this._maxAutoGrowDrawCalls) {
+        break;
+      }
+    }
+    if (nextMax < requiredDrawCalls) {
+      return false;
+    }
+
+    const nextUint32s = nextMax * this._strideInUint32s;
+    const nextCpu = new Uint32Array(nextUint32s);
+    nextCpu.set(
+      this._cpuBuffer.subarray(0, this._drawCount * this._strideInUint32s),
+    );
+    this._cpuBuffer = nextCpu;
+
+    this._indirectBuffer.destroy();
+    this._indirectBuffer = this._device.createBuffer({
+      size: nextUint32s * 4,
+      usage:
+        GPUBufferUsage.INDIRECT |
+        GPUBufferUsage.STORAGE |
+        GPUBufferUsage.COPY_DST,
+      label: `${this._label} Indirect Buffer (${nextMax} draws)`,
+    });
+    this._maxDrawCalls = nextMax;
+    return true;
+  }
+
+  /**
    * Add a non-indexed draw call to the batch.
    *
    * @param params - Draw parameters
@@ -161,13 +237,15 @@ export class WebGPUIndirectDrawManager {
    */
   addDrawCall(params: IndirectDrawParams): number {
     if (this._drawCount >= this._maxDrawCalls) {
-      // Permanent overflow sentinel (CLAUDE.md): the draw is dropped (return -1),
-      // so this must reach the console in production — debug-stripping it would
-      // hide silently-missing geometry.
-      console.error(
-        `[${this._label}] Max draw calls (${this._maxDrawCalls}) exceeded — draw dropped`,
-      );
-      return -1;
+      if (!this._autoGrow || !this.ensureCapacity(this._drawCount + 1)) {
+        // Permanent overflow sentinel (CLAUDE.md): the draw is dropped (return -1),
+        // so this must reach the console in production — debug-stripping it would
+        // hide silently-missing geometry.
+        console.error(
+          `[${this._label}] Max draw calls (${this._maxDrawCalls}) exceeded — draw dropped`,
+        );
+        return -1;
+      }
     }
 
     const offset = this._drawCount * this._strideInUint32s;
@@ -190,13 +268,15 @@ export class WebGPUIndirectDrawManager {
    */
   addIndexedDrawCall(params: IndirectDrawIndexedParams): number {
     if (this._drawCount >= this._maxDrawCalls) {
-      // Permanent overflow sentinel (CLAUDE.md): the draw is dropped (return -1),
-      // so this must reach the console in production — debug-stripping it would
-      // hide silently-missing geometry.
-      console.error(
-        `[${this._label}] Max draw calls (${this._maxDrawCalls}) exceeded — draw dropped`,
-      );
-      return -1;
+      if (!this._autoGrow || !this.ensureCapacity(this._drawCount + 1)) {
+        // Permanent overflow sentinel (CLAUDE.md): the draw is dropped (return -1),
+        // so this must reach the console in production — debug-stripping it would
+        // hide silently-missing geometry.
+        console.error(
+          `[${this._label}] Max draw calls (${this._maxDrawCalls}) exceeded — draw dropped`,
+        );
+        return -1;
+      }
     }
 
     const offset = this._drawCount * this._strideInUint32s;
@@ -331,16 +411,21 @@ export class WebGPUIndirectDrawManager {
    * @param commands Array of compatible WebGPUDrawCommand-like objects
    * @returns First draw index, or -1 if the batch did not fit
    */
-  submitBatch(commands: ReadonlyArray<any>): number {
+  submitBatch(commands: ReadonlyArray<IndirectBatchCommandLike>): number {
     if (commands.length === 0) return this._drawCount;
     if (this._drawCount + commands.length > this._maxDrawCalls) {
-      // Permanent overflow sentinel (CLAUDE.md): batch dropped (return -1) — must
-      // reach the console in production.
-      console.error(
-        `[${this._label}] submitBatch overflow: have=${this._drawCount} ` +
-          `incoming=${commands.length} max=${this._maxDrawCalls}`,
-      );
-      return -1;
+      if (
+        !this._autoGrow ||
+        !this.ensureCapacity(this._drawCount + commands.length)
+      ) {
+        // Permanent overflow sentinel (CLAUDE.md): batch dropped (return -1) — must
+        // reach the console in production.
+        console.error(
+          `[${this._label}] submitBatch overflow: have=${this._drawCount} ` +
+            `incoming=${commands.length} max=${this._maxDrawCalls}`,
+        );
+        return -1;
+      }
     }
     const firstIndex = this._drawCount;
     if (this._indexed) {

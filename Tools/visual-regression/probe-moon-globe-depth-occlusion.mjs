@@ -38,6 +38,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { inflateSync } from "node:zlib";
 import { chromium } from "playwright";
+import { SPLIT_COMPANIONS } from "./lib/engine-stub-bundler.mjs";
 import {
   assertEvidenceReadableOrAbsent,
   atomicReplaceEvidence,
@@ -280,6 +281,10 @@ export const C12_37_PACKET_RELATIVE_FILES = Object.freeze([
   "packages/engine/Source/Shaders/WebGPU/Environment/Moon.wgsl",
   "packages/engine/Source/Scene/Scene.js",
   "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts",
+  // Every companion of the scene renderer's split.
+  ...SPLIT_COMPANIONS.get("WebGPUSceneRenderer").map(
+    (name) => `packages/engine/Source/Renderer/WebGPU/${name}.ts`,
+  ),
   "packages/engine/Source/Scene/SceneRenderer.js",
   "packages/engine/Specs/Scene/ShadowCasterFilteringSpec.js",
   "packages/engine/Specs/Scene/MoonDepthRouteSpec.js",
@@ -296,6 +301,10 @@ const buildSourceRelativeFiles = Object.freeze([
   "packages/engine/Source/Renderer/WebGPU/WebGPUEnvironmentRenderer.js",
   "packages/engine/Source/Scene/Scene.js",
   "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts",
+  // Every companion of the scene renderer's split.
+  ...SPLIT_COMPANIONS.get("WebGPUSceneRenderer").map(
+    (name) => `packages/engine/Source/Renderer/WebGPU/${name}.ts`,
+  ),
   "packages/engine/Source/Scene/SceneRenderer.js",
   // Raw shader files are generated into these modules before bundling. Their
   // raw/generated equality is certified separately below, and the generated

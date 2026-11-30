@@ -46,6 +46,7 @@ import {
   readTextBoundToFingerprint,
   recordConsoleWarning,
   redactOutputPayload,
+  SCENE_RENDERER_COMPANION_PATHS,
   withWatchdog,
 } from "./lib/c11-13-voxel-inside-camera-probe.mjs";
 
@@ -73,6 +74,16 @@ const sources = {
     .readFileSync(
       path.resolve(
         "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts",
+      ),
+      "utf8",
+    )
+    .replaceAll("\r\n", "\n"),
+  // The frame entry split out of the scene renderer holds its executeCommands
+  // and POST-INIT diagnostics.
+  sceneRendererExecuteCommands: fs
+    .readFileSync(
+      path.resolve(
+        "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererExecuteCommands.ts",
       ),
       "utf8",
     )
@@ -359,13 +370,13 @@ function assessPhysicalProbePolicy(candidate) {
   for (const [name, text, token] of [
     [
       "executeCommands diagnostic must stay informational",
-      candidate.sceneRenderer,
-      "console.log(\n        `[WebGPU:SceneRenderer] executeCommands called — `",
+      candidate.sceneRendererExecuteCommands,
+      "console.log(\n      `[WebGPU:SceneRenderer] executeCommands called — `",
     ],
     [
       "post-init diagnostic must stay informational",
-      candidate.sceneRenderer,
-      "console.log(\n        `[WebGPU:SceneRenderer] POST-INIT state — `",
+      candidate.sceneRendererExecuteCommands,
+      "console.log(\n      `[WebGPU:SceneRenderer] POST-INIT state — `",
     ],
     [
       "successful render-pass redirect must stay informational",
@@ -624,14 +635,14 @@ test("physical probe source policy is complete and static mutants are rejected",
     ["entry", 'channel: "msedge"', 'channel: "chromium"'],
     ["entry", '"--use-vulkan"', '"--disable-vulkan"'],
     [
-      "sceneRenderer",
-      "console.log(\n        `[WebGPU:SceneRenderer] executeCommands called — `",
-      "console.warn(\n        `[WebGPU:SceneRenderer] executeCommands called — `",
+      "sceneRendererExecuteCommands",
+      "console.log(\n      `[WebGPU:SceneRenderer] executeCommands called — `",
+      "console.warn(\n      `[WebGPU:SceneRenderer] executeCommands called — `",
     ],
     [
-      "sceneRenderer",
-      "console.log(\n        `[WebGPU:SceneRenderer] POST-INIT state — `",
-      "console.warn(\n        `[WebGPU:SceneRenderer] POST-INIT state — `",
+      "sceneRendererExecuteCommands",
+      "console.log(\n      `[WebGPU:SceneRenderer] POST-INIT state — `",
+      "console.warn(\n      `[WebGPU:SceneRenderer] POST-INIT state — `",
     ],
     [
       "scenePassRedirect",
@@ -934,6 +945,12 @@ test("source/build/probe/provider provenance is exact, stable, and fresh", () =>
       sha256: "E".repeat(64),
       mtimeMs: 10,
     },
+    ...Object.fromEntries(
+      Object.keys(SCENE_RENDERER_COMPANION_PATHS).map((key) => [
+        key,
+        { exists: true, bytes: 10, sha256: "F".repeat(64), mtimeMs: 10 },
+      ]),
+    ),
     runtimeEntry: {
       exists: true,
       bytes: 10,
@@ -955,6 +972,12 @@ test("source/build/probe/provider provenance is exact, stable, and fresh", () =>
   const stale = structuredClone(provenance);
   stale.scenePassRedirectSource.mtimeMs = 12;
   assert.equal(assessBuildProvenance(stale, sentinels, sentinels).pass, false);
+  const staleFrameEntry = structuredClone(provenance);
+  staleFrameEntry.sceneRendererExecuteCommandsSource.mtimeMs = 12;
+  assert.equal(
+    assessBuildProvenance(staleFrameEntry, sentinels, sentinels).pass,
+    false,
+  );
   const staleSceneRenderer = structuredClone(provenance);
   staleSceneRenderer.sceneRendererSource.mtimeMs = 12;
   assert.equal(

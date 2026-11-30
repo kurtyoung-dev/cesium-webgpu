@@ -38785,3 +38785,244 @@ No caller in the engine passes any of them. What is open:
 - **Closes when:** a consumer lands for each option with what it saves measured (worker start-up, memory, the
   main thread's time); the workers start from a posted module; the pool's destroy behaviour is ruled and pinned in
   the Karma suite; and each surviving mutant has its row.
+
+## 2026-11-29 — rows filed with the third batch of another assistant's handed-over work (the WebGPU scene renderer's and the render pipeline cache's splits, as moves)
+
+The third batch of the handed-over body was first taken as 54 renderer files. Reading every hunk against main
+found twenty-three changes to what a page that sets nothing gets (the five an audit had listed and eighteen it had
+not), belonging to about a dozen features that each reach into files outside the batch. So the batch lands only
+what is a move: `WebGPUSceneRenderer.ts` split into eight companion files and `WebGPURenderPipelineCache.ts` into
+its types and its descriptor builder, each moved declaration being main's own text, plus one switch that is off.
+Every other change is main's code again. From here the handed-over splits land first, as moves, and the features
+after them, one switch a batch. The rows below are what this batch leaves open.
+
+### NEW-INDIRECT-DRAW-AUTOGROW-OFF-AND-UNCONSUMED — the indirect-draw manager can grow its buffers, and nothing asks it to — **OPEN** (engine, WebGPU renderer)
+
+`IndirectDrawManagerOptions.autoGrow` (default false, with `maxAutoGrowDrawCalls` 262,144) in
+`Renderer/WebGPU/WebGPUIndirectDrawManager.ts`. With it off, a draw past `maxDrawCalls` is refused with the
+permanent overflow error, as before the batch; with it on, the manager's CPU and GPU indirect buffers grow by
+powers of two. Nothing in the engine sets it (the handed-over form switched it on whenever `maxDrawCalls` was left
+out). The batch's spec walks one growth; no test runs the cap, a growth that is refused, the copy of a frame that
+is not empty, or the overflow branches of `addDrawCall` and `submitBatch`.
+
+- **Closes when:** a consumer sets the option with those branches pinned, and it has been reviewed in the browser.
+
+### NEW-SCENE-RENDERER-BATCH-DEFERRED-FEATURES — nine features of the handed-over renderer work were put back to main's code in these files and wait for their own batches — **OPEN** (engine, WebGPU renderer; functionality not landed)
+
+Forty-one of the 54 files first taken went back to main's content, and the moved code was regenerated from main's
+text, because each change in them belongs to a feature that has to land whole. Recorded here so that none is lost;
+all of it is still in the handed-over body:
+
+- **reverse-Z plumbing** (the depth configuration module, the render target, the scene framebuffer, the MSAA depth
+  resolve, the pick pass, the post-frustum chain, the shader module, the derived command, the pipeline descriptor
+  builder; the `rz:1` part of the pipeline key): with `NEW-REVERSE-Z-SWITCH-HAS-NO-FOLLOWERS`;
+- **device features and limits requested** (nine optional features; the storage-binding and immediate-size limits)
+  and the immediate-constants helper, which nothing imports;
+- **the capability probe's consumers** (transient attachments, compressed level-0 extents that are not a multiple
+  of four, the probe awaited on every device recovery), and the split of `Stubs/WebGLStubTexture.ts`, whose
+  handed-over form dropped 112 of main's comment lines: with `NEW-RUNTIME-CAPABILITY-PROBE-HAS-NO-CONSUMER`;
+- **pipeline warm-up** (the async warm-up module, a latent warm-up queue and compile-latency tracking in both
+  pipeline caches, preprocessed WGSL kept for every module, pipeline constants and format guards in the key);
+- **two-phase occlusion** in GPU culling (its dispatcher and compaction shader, indirect runs replayed from a
+  GPU-filtered buffer, Hi-Z sphere centres made camera-relative);
+- **water passes** wired into the frame (the underwater volume pass, the ocean slope pass, the coastal
+  shallow-water solver), with shader-source and define registry additions that have no consumer yet;
+- **the f16 post-process auto mode**;
+- **smaller renderer changes**: weather tuning read from the scene, order-independent transparency drawn indirect,
+  `clone()` copying the indirect-draw buffer, the render-bundle key folding formats, four feature-renderer keys
+  (particle system, volumetric plume, ambient probe volume, HTML billboard collection);
+- **a frame uniform buffer for WebGL** (`Renderer/WebGLFrameUniformBuffer.js`, read by `ShaderCache.js`).
+
+- **Closes when:** each feature has landed behind its own switch, off by default, or the maintainer has ruled it
+  out; the list is struck item by item in the batch that lands each.
+
+### NEW-LANDING-CELLS-HAVE-NO-CLASSIFIED-TILESET — no landing cell draws a 3D tileset with a classification primitive, so a change to the tile passes' depth hand-over passes the identity sheet unseen — **OPEN** (tools, probe kit; a test gap this batch met)
+
+The one review pass of this batch found that the split had dropped the third parameter of the scene renderer's
+`_execute3DTilePasses`: the hook through which the frustum loop updates the globe depth between the tile pass and
+classification (`WebGPUSceneRendererFrustumLoop.ts`, the call that hands the hook on). The type check accepts a
+two-parameter method there, no spec drove the hook, and the identity sitting read `within` on all fourteen arms,
+because none of the nine cells it ran (the default globe, HDR, the ocean, clouds, 2D, Columbus view, the water
+material) holds a 3D tileset: `probe-landing-cells.mjs` has no cell with one, and of the seven rigs under
+`Tools/visual-regression/rigs` that name a tileset none has a classification primitive. The member is main's text again
+and the batch's spec now compares every wrapper's parameter list with main's and drives the hook once in Node; what
+a classified tileset DRAWS is still checked by no cell.
+
+- **Closes when:** the landing program has a cell with a 3D tileset and a classification primitive on both
+  renderers (a rig declared as data, kit first), read by the identity sheets of the batches that touch the frame's
+  passes; until then such a batch names the gap in its sheet.
+
+### NEW-SPLIT-MEMBER-CHECK-READS-HEAD — the check that every member of the two split renderer classes is main's compares the tree with HEAD, and does not read fields' initializers or a wrapper's arguments — **OPEN** (tools; the spec this batch adds)
+
+`Tools/visual-regression/webgpu-scene-renderer-split-default-config.spec.mjs` takes the members of
+`WebGPUSceneRenderer` and `WebGPURenderPipelineCache` from `git show HEAD:` and compares each method, accessor and
+constructor with the working tree (the parameter list as written, the body). It was added for what the batch's
+review found, a wrapper that had dropped a parameter, and on the batch's cuts it catches that, an added default and
+a narrowed type. The review's delta pass named three limits: (1) once the batch is on main, HEAD holds the split,
+so the check compares a clean checkout with itself, and fails any uncommitted edit of a host member; (2) the 116
+fields are checked for presence only (a member without a body is skipped), so a changed initializer would pass, and
+an initializer is a default; (3) a wrapper's call arguments are not compared with its callee's parameters, so two
+swapped arguments of one type pass both this check and the type check. The seat's split tool compares signatures
+and arguments at gate time; it is not tracked.
+
+- **Closes when:** the check is pinned to the commit before the split (which needs history) or replaced by a
+  tracked form of the split comparison, with field initializers and wrapper arguments in it.
+
+## 2026-11-29 — rows owed by earlier lanes, found by the recheck made before their clones were retired
+
+The maintainer ruled that a finished lane's clone is retired only after a double check that its work is fully on
+main. Three reviewers, each told to refute that, opened every round's reports, reviews and rulings of eleven
+finished lanes. The code of all eleven is on main. What they found is follow-ups that had been written in a lane's
+files and never filed. The improvement candidates among them went to the post-landing plan; the defects, the checks
+that were not run and one measured red are the rows below, each re-read at main's tip by the seat before it was
+written.
+
+### NEW-FRAGMENT-STAGE-LEADER-SPEC-KEEPS-ITS-PATCHES-AFTER-A-TIMEOUT — a test of the fragment-stage spec that times out leaves the console and the clock patched for the tests after it — **OPEN** (tools; the spec of Batch 1701)
+
+`Tools/visual-regression/pipeline-cache-fragment-stage-leader.spec.mjs`: `clockedRun` (`:639`) replaces
+`console.log`, `console.warn` and `console.error` and, for the runtime-clock case, sets `performance.now` (`:659`).
+Each test puts them back from its own `finally` (`run.restore()`, `:672-680`), and each test carries a timeout. A
+test that times out on a promise that never settles does not reach its `finally`: the rest of the file then runs
+with a silent console and, in that one case, a clock that does not move. Found by the second review pass of that
+batch (Low) and not filed then.
+
+- **Closes when:** the restore is registered with the runner before anything is awaited, and a case that hangs
+  shows that the next test sees the real console and the real clock.
+
+### NEW-PP-EFFECT-SLOT-TOUCHES-FIVE-PLACES — adding a post-process effect slot means edits in five places of the split pipeline — **OPEN** (engine, WebGPU post-process; streamlining)
+
+The decomposition of the post-process pipeline (Batch 1697) accepted, by the seat's ruling at the time, that a new
+effect slot touches the class (`WebGPUPostProcessPipeline.ts`: a field, a getter, its term in `hasActiveStages`,
+its switch in `setStageEnabled`, the add delegate), the registration (`WebGPUPostProcessEffectRegistration.ts`),
+the lifecycle (`WebGPUPostProcessLifecycle.ts`: the recreate-reset list and the destroy list), the frame chain
+(`WebGPUPostProcessFrameChain.ts`: the call) and the collection's configure gate
+(`WebGPUPostProcessStageCollection.ts`). The ruling called a slot table that would make it one entry "a row, not
+this patch"; the row was not filed.
+
+- **Closes when:** a slot table makes a new slot one entry, with the split's specs unchanged in what they pin; or
+  the maintainer rules that the five edits are the accepted cost.
+
+### NEW-PACKAGE-SMOKE-READER-NOT-RUN-ON-NPM-10 — the packaging smoke test's reader of `npm pack --json` was not run under npm 10 — **OPEN** (tools; a check that was not run)
+
+`packEntryFromJson` (`Tools/build-infra/verify-package-smoke.spec.mjs:92`, Batch 1704) reads the output of
+`npm pack --json` in both shapes: the array older npm versions print and the map keyed by package name that npm 12
+prints. It was run with the npm of this machine only. npm 10, the version of the continuous-integration job on
+Node 22, is not installed here; the reviewer expected the array shape from npm's source and could not run it.
+
+- **Closes when:** the spec has run green under npm 10, here or in the continuous-integration job, and the run is
+  recorded.
+
+### NEW-WEBGPU-CONTEXT-STRICT-COMMENT-MARKERS — three work labels remain in the comments of `WebGPUContext.ts` — **OPEN** (engine; the fork comment standard)
+
+`node Tools/c16/comment-marker-guard.mjs --strict packages/engine/Source/Renderer/WebGPU/WebGPUContext.ts` reads
+three errors on main: `:1066` (`PARITY-F16-POSTPROCESS`, in a comment that begins "Phase 5 WGF-3") and `:5074`
+(`PARITY-RTE-ELLIPSOID-AWARE` and `FEAT-3DT2-03`). They are labels of the work that produced the code, which the
+comment standard keeps out of engine comments. They were main's lines before Batch 1705 touched the file, and that
+batch's owner reported them without filing a row.
+
+- **Closes when:** the three comments say what the code does, and the strict guard reads no error for the file.
+
+### NEW-CLOUD-VARIANT-LADDER-SPEC-ELIGIBLE-TABLE-INCOMPLETE — the single-deck variant's ladder spec does not list every way into the variant — **OPEN** (tools, clouds; the spec of Batch 1698)
+
+`Tools/visual-regression/cloud-march-variant-ladder.spec.mjs`, the table `ELIGIBLE` (`:414`), has the weather map,
+the dial and several decks as ways into and out of the variant, and four optional features. The fifth review pass
+of that batch found it lacks three ways in (the precision tier, the light cone, the planet-domain density) and
+three features (contribution, density, primary reuse); the reviewer's own driver (thirteen drawn families by six
+ways in, with the dial on beside a twin with it off) found that the engine behaves as expected for them. The gap
+is in the spec's table, and it was not filed.
+
+- **Closes when:** the table carries the three ways in and the three features, or is generated from the recipe's
+  own predicate.
+
+### NEW-REGIONAL-TAILS-PROBE-LAUNCHES-ITS-OWN-BROWSER — the regional weather probe starts a browser of its own — **OPEN** (tools, probe kit; kit first)
+
+`Tools/visual-regression/probe-weather-regional-tails.mjs:642` calls `chromium.launch` itself instead of running on
+the probe kit's runtime, against the kit-first rule. It predates Batch 1698, whose auditor noted it; the fleet row
+`DX-107` covers the class and names no probe.
+
+- **Closes when:** the probe runs on the kit's runtime, with its scenes as rigs.
+
+### NEW-REGIONAL-TAILS-FAR-VIEW-COMPARISON-RED-IN-THE-HANDED-OVER-TREE — the regional probe's far-view comparison read red in the tree its author handed over, and nothing on main says so — **OPEN** (tools and clouds; a measured red, not re-measured on main)
+
+The report that came with the cloud weather work of Batch 1698 says of the regional probe: "Its historical
+far-view comparison remains red (39.28% of pixels above its threshold)". It was measured on 2026-11-21 in the
+handed-over tree (the author's own clone, which is kept; folder `cloud-weather-startup-20261121/regional-passive`).
+Batch 1698 landed the probe's corrected wait and its new modes; nobody ran the far-view comparison on main, before
+or after. A measured red is not set aside by not looking at it again.
+
+- **Closes when:** the comparison is run on main and reads within its threshold, or its red is explained with
+  the frames and ruled on by the maintainer.
+
+### NEW-LANDING-RUNS-NO-DOCUMENT-CITATION-GUARD — a landing that moves a cited line turns the citation guard red on main and no landing step sees it — **OPEN** (tools, landing)
+
+`npm run verify-doc-citations` and `npm run verify-tracked-references` exist, and no step of a landing runs them:
+the seat's record of 2026-11-17 notes that Batch 1689 moved a cited symbol, the guard read red on main, and four
+landings followed before anyone looked. It was written there as a row that was owed and was not filed.
+
+- **Closes when:** the citation and reference guards run as a step of every landing, after the patch is applied
+  and before the commit, and a red refuses the landing.
+
+### NEW-KIT-NOT-RUN-EXITS-AS-A-RED — a probe that cannot score its subject exits with the code a measured red takes — **OPEN** (tools, probe kit)
+
+The kit's runtime folds every plain NOT RUN into exit 1 (`Tools/visual-regression/lib/probe-refusal.mjs`), so the
+TAA cell's pan and its WebGL invocations exit 1 "not because anything failed", as the guide says in one sentence
+(`migration_doc/PROBE_KIT_GUIDE.md:258-259`). The seat's ruling in that lane promised a kit row and a lane for it;
+an earlier row closed only the part where a timing verdict is unmeasured under load.
+
+- **Closes when:** it is ruled which exit code and which verdict word a requested measurement that cannot be
+  scored takes, the kit does that, and a sheet can tell "could not score" from "scored and failed" by the exit
+  code alone.
+
+### NEW-CONTEXT-BATCH-ROWS-DID-NOT-NAME-FOUR-UNLANDED-PIECES — four pieces of the handed-over context work are on no row of Batch 1705 — **OPEN** (engine, WebGPU renderer; functionality not landed)
+
+Batch 1705 landed the WebGPU context's options switched off and filed rows for what is missing. Comparing the
+handed-over work's own landing notes with main found four pieces those rows do not name. All four are still in
+the handed-over body, not on main:
+
+- the capability probe is run again after a device is lost and replaced (in its form of
+  `WebGPUDeviceLossRecovery.ts`): belongs with `NEW-RUNTIME-CAPABILITY-PROBE-HAS-NO-CONSUMER`, as does the consumer
+  of the texture-swizzle result (`WebGPUTextureSwizzle.ts`);
+- the blit that encodes for the swapchain's colour space (`IdentityBlitColorMode`, in five post-process files of
+  the body; the name does not occur on main): until it lands, a page that selects `srgb-linear` or
+  `display-p3-linear` through `setHDRCanvasColorSpace` gets main's blit, which was written for `display-p3`. This
+  sharpens `NEW-HDR-CANVAS-LINEAR-COLOR-SPACES-UNREVIEWED`: the two linear spaces are not only uncaptured, their
+  output path is incomplete;
+- the render and compute pipeline caches are destroyed when a device is invalidated, and share a warm-up queue;
+- from that batch's last review pass: the per-device depth record made under reverse-Z is shared and writable, and
+  the probe's result has no test that a write to it is refused. It is in the class of
+  `NEW-CONTEXT-OPTION-ON-BRANCHES-NOT-PINNED`, which does not name it.
+
+- **Closes when:** each piece lands with the feature it belongs to (the probe's consumers, HDR output, pipeline
+  warm-up), behind that feature's switch, and the two reverse-Z notes are pinned in the batch that switches
+  reverse-Z on.
+
+### NEW-RESOURCE-SPLIT-DTS-AND-DOCS-UNREAD — the type definitions and the generated documentation of Batch 1706's new public members have not been read — **OPEN** (build, documentation; found by the same recheck on a twelfth lane, the same evening)
+
+Batch 1706 added public members: `Resource.useFetchTransport` (documented as experimental), the third parameter
+`maximumWorkers` of the `TaskProcessor` constructor and the option `compileOnMainThread` of `initWebAssemblyModule`.
+Its one review pass listed the generated `Cesium.d.ts` and the `build-docs` output as not read, and the landing's
+runner list held neither `build-ts` nor `build-docs`, so no one has seen how the three read in the type
+definitions or in the reference documentation. Whether `CHANGES.md` should carry the additions is open with it.
+
+- **Closes when:** `npm run build-ts` and `npm run build-docs` have been run on main at or after `3903ccb404` and
+  the three members read in their output, and `CHANGES.md` carries the additions if the fork lists additions there.
+
+## 2026-11-29 — a defect on main found while reading a later batch of the handed-over work (the cumulus cloud collection)
+
+### NEW-CLOUD-COLLECTION-REMOVE-WRITES-INDEX-ON-THE-ARRAY — after a removal the surviving cumulus clouds keep their old slot index — **OPEN** (engine, Scene, both renderers; the line is upstream's)
+
+`removeClouds` in `Scene/CloudCollection.js` (line 791 at `3903ccb404`) compacts the collection's array after a
+removal and is meant to renumber the survivors, but it writes `clouds._index = j++`: the property goes on the ARRAY,
+and each surviving `CumulusCloud` keeps the `_index` it had before. The sibling collections write the same statement
+on the element (`BillboardCollection.js:1346`, `billboard._index = j++`; `PointPrimitiveCollection.js:920`). A
+cloud's `_index` is read as its slot by `remove` (`:462`, which clears `_clouds[cloud._index]`) and by the four
+attribute writers and the sub-commit (`:967` to `:1033`, `:1195`). So after a removal of any cloud but the last, a
+later `remove` clears another cloud's slot or none, and a survivor's attributes are written to a slot it does not
+occupy. The line dates from the file's first commit (2021-07-22) and reads the same on upstream's `main` as fetched
+here (`95021cbc66`, 2026-11-13, line 385). NOT MEASURED: no probe or test has shown what a page sees; the owner of
+the cloud-collection split found it by reading and the seat re-read it at the tip. The split lands main's line as
+it is.
+
+- **Closes when:** the statement renumbers the cloud, pinned by a behaviour spec that removes a cloud that is not
+  the last and then removes a second by reference and changes a property of a survivor (with an inertness mutant),
+  checked on both renderers, and the defect is reported upstream.

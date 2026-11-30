@@ -10,6 +10,8 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { deflateSync } from "node:zlib";
 
+import { SPLIT_COMPANIONS } from "./lib/engine-stub-bundler.mjs";
+
 import {
   computeMoonPhysicalDepthGap,
   shouldPrewarmMoonPhysicalDepth,
@@ -66,9 +68,14 @@ const octreeSource = read("packages/engine/Source/Scene/SceneOctree.js");
 const occlusionSource = read(
   "packages/engine/Source/Scene/OcclusionCulling.js",
 );
-const webgpuSceneRenderer = read(
-  "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts",
-);
+// The scene renderer is its host file and the companions that hold the code
+// split out of it (the occlusion filters are in the GPU-culling one).
+const webgpuSceneRenderer = [
+  "WebGPUSceneRenderer",
+  ...SPLIT_COMPANIONS.get("WebGPUSceneRenderer"),
+]
+  .map((name) => read(`packages/engine/Source/Renderer/WebGPU/${name}.ts`))
+  .join("\n");
 // A real 193x193 RGBA canvas capture from C12-37 run
 // 5557e434-7617-4c53-9504-38e0b99b0a92 (SHA-256 59D365A5...5522A9).
 // Keeping the same-task bytes here makes the container oracle independent of

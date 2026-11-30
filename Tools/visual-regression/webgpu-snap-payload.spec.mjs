@@ -89,6 +89,7 @@ import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { SPLIT_COMPANIONS } from "./lib/engine-stub-bundler.mjs";
 import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
 
 const directory = dirname(fileURLToPath(import.meta.url));
@@ -138,7 +139,14 @@ const modelPipelineCacheSrc = read(
   resolve(engineWebGPU, "WebGPUModelPipelineCache.ts"),
 );
 const modelRendererSrc = read(resolve(engineWebGPU, "WebGPUModelRenderer.ts"));
-const sceneRendererSrc = read(resolve(engineWebGPU, "WebGPUSceneRenderer.ts"));
+// The scene renderer is its host file and the companions that hold the code
+// split out of it (`selectCommandVariant` is in the command-batch one).
+const sceneRendererSrc = [
+  "WebGPUSceneRenderer",
+  ...SPLIT_COMPANIONS.get("WebGPUSceneRenderer"),
+]
+  .map((name) => read(resolve(engineWebGPU, `${name}.ts`)))
+  .join("\n");
 const pickPassSrc = read(
   resolve(engineWebGPU, "WebGPUSceneRendererPickPass.ts"),
 );
