@@ -162,12 +162,15 @@ const BUILD_RELEASE = [
 // - ["handlers"]: prints the names of the rebuilds the watch returns, as
 //   "FRESHNESS-HANDLERS [json]";
 // - ["watchTogether", [rebuildName, ...]]: starts those rebuilds in the same
-//   tick and awaits them together; prints "FRESHNESS-TOGETHER [outcomes]";
+//   tick and awaits them together; prints "FRESHNESS-TOGETHER {outcomes,
+//   thrown}": each outcome is "ok" or "threw", and `thrown` holds the text of
+//   what each one threw (null for "ok");
 // - ["watchOverlap", first, second, records, directory, flavour]: starts one
 //   rebuild; once it has removed the records and still runs, a stamping build
 //   writes them again (the stamping build vouches for `directory`, of that
 //   `flavour`) and then the second rebuild starts; both are awaited together.
-//   Prints "FRESHNESS-OVERLAP {removed, inFlight, placed, outcomes}";
+//   Prints "FRESHNESS-OVERLAP {removed, inFlight, placed, outcomes, thrown}",
+//   with outcomes and `thrown` as for "watchTogether";
 // - ["records", tag, [path, ...]]: prints which of those record files exist,
 //   as "FRESHNESS-RECORDS tag [json]";
 // - ["contains", path, text]: prints "FRESHNESS-CONTAINS path true|false", or
@@ -186,7 +189,23 @@ const { planSpecTestLane } = await import(process.env.FRESHNESS_PLAN_MODULE);
 const { checkSpecLaneFreshness, outputRecord, runStampedBuild, specRecord, testWorkersRecord } =
   await import(process.env.FRESHNESS_MODULE);
 let watch = null;
-const settle = (promise) => promise.then(() => "ok", () => "threw");
+// The text of a rejection, its stack included, on one line.
+const thrownText = (error) =>
+  String((error && (error.stack || error.message)) || error)
+    .split("\\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(" | ")
+    .slice(0, 1500);
+// Settles a rebuild as the word "ok" or "threw", and keeps the text of what
+// was thrown (null for "ok") beside it.
+const settle = (promise) =>
+  promise.then(
+    () => ({ outcome: "ok", thrown: null }),
+    (error) => ({ outcome: "threw", thrown: thrownText(error) }),
+  );
+const outcomesOf = (settled) => settled.map((entry) => entry.outcome);
+const thrownOf = (settled) => settled.map((entry) => entry.thrown);
 // A build that stamps while the watch runs and writes only its records.
 const stampRecords = (directory, flavour) =>
   runStampedBuild(
@@ -225,8 +244,11 @@ for (const [name, ...args] of JSON.parse(process.env.FRESHNESS_STEPS)) {
     continue;
   }
   if (name === "watchTogether") {
-    const outcomes = await Promise.all(args[0].map((rebuild) => settle(watch[rebuild]())));
-    console.log("FRESHNESS-TOGETHER " + JSON.stringify(outcomes));
+    const settled = await Promise.all(args[0].map((rebuild) => settle(watch[rebuild]())));
+    console.log(
+      "FRESHNESS-TOGETHER " +
+        JSON.stringify({ outcomes: outcomesOf(settled), thrown: thrownOf(settled) }),
+    );
     continue;
   }
   if (name === "watchOverlap") {
@@ -234,9 +256,9 @@ for (const [name, ...args] of JSON.parse(process.env.FRESHNESS_STEPS)) {
     // running, a build stamps them again, and then the second rewrite starts.
     const [first, second, records, directory, flavour] = args;
     let firstDone = false;
-    const firstOutcome = settle(watch[first]()).then((outcome) => {
+    const firstOutcome = settle(watch[first]()).then((settled) => {
       firstDone = true;
-      return outcome;
+      return settled;
     });
     const deadline = Date.now() + 30000;
     while (records.some((file) => existsSync(file)) && Date.now() < deadline) {
@@ -246,10 +268,16 @@ for (const [name, ...args] of JSON.parse(process.env.FRESHNESS_STEPS)) {
     const inFlight = !firstDone;
     await stampRecords(directory, flavour);
     const placed = records.every((file) => existsSync(file));
-    const outcomes = await Promise.all([firstOutcome, settle(watch[second]())]);
+    const settled = await Promise.all([firstOutcome, settle(watch[second]())]);
     console.log(
       "FRESHNESS-OVERLAP " +
-        JSON.stringify({ removed, inFlight, placed, outcomes }),
+        JSON.stringify({
+          removed,
+          inFlight,
+          placed,
+          outcomes: outcomesOf(settled),
+          thrown: thrownOf(settled),
+        }),
     );
     continue;
   }
@@ -306,19 +334,27 @@ console.log("FRESHNESS-STEPS-DONE");
 process.exit(0);
 `;
 
+/** The time a child running build steps gets unless a test asks for more. */
+const STEP_LIMIT_MS = 180000;
+
 /**
+ * Runs the steps in a child. A child killed at its time limit fails with a
+ * message that says it timed out and names the limit, whether or not the
+ * steps were expected to fail: a killed child is never a failure of a build.
+ *
  * @param {string} root
  * @param {Array<[string, ...unknown[]]>} steps
  * @param {{expectFailure?: boolean, timeout?: number}} [options]
  */
 function runSteps(root, steps, options = {}) {
+  const limit = options.timeout ?? STEP_LIMIT_MS;
   const child = spawnSync(
     process.execPath,
     ["--input-type=module", "-e", DRIVER],
     {
       cwd: root,
       encoding: "utf8",
-      timeout: options.timeout ?? 180000,
+      timeout: limit,
       env: {
         ...process.env,
         FRESHNESS_BUILD_MODULE: BUILD_MODULE,
@@ -327,6 +363,13 @@ function runSteps(root, steps, options = {}) {
         FRESHNESS_STEPS: JSON.stringify(steps),
       },
     },
+  );
+  const timedOut =
+    /** @type {NodeJS.ErrnoException|undefined} */ (child.error)?.code ===
+    "ETIMEDOUT";
+  assert.ok(
+    !timedOut,
+    `steps ${JSON.stringify(steps)} timed out: killed (${child.signal ?? "no signal"}) at the step limit of ${limit} ms (${limit / 1000} s); a loaded machine can take longer than that\n${(child.stderr ?? "").slice(-3000)}`,
   );
   const done =
     child.status === 0 && child.stdout.includes("FRESHNESS-STEPS-DONE");
@@ -1086,13 +1129,14 @@ describe("builds", { concurrency: 3 }, () => {
           add(["write", edit.file, edit.edited]);
         }
         if (entry.how === "together") {
-          add(["watchTogether", entry.calls], (take) =>
+          add(["watchTogether", entry.calls], (take) => {
+            const { thrown, ...together } = JSON.parse(take("TOGETHER", label));
             assert.deepEqual(
-              JSON.parse(take("TOGETHER", label)),
-              ["ok", "ok"],
-              `${label}: outcomes`,
-            ),
-          );
+              together,
+              { outcomes: ["ok", "ok"] },
+              `${label}: outcomes; thrown: ${JSON.stringify(thrown)}`,
+            );
+          });
         } else if (entry.how === "overlap") {
           add(
             [
@@ -1103,17 +1147,19 @@ describe("builds", { concurrency: 3 }, () => {
               OUT_DEFAULT,
               DEVELOPMENT,
             ],
-            (take) =>
+            (take) => {
+              const { thrown, ...overlap } = JSON.parse(take("OVERLAP", label));
               assert.deepEqual(
-                JSON.parse(take("OVERLAP", label)),
+                overlap,
                 {
                   removed: true,
                   inFlight: true,
                   placed: true,
                   outcomes: ["ok", "ok"],
                 },
-                `${label}: the first rewrite removed the records and was still running when they were stamped again, and both succeeded`,
-              ),
+                `${label}: the first rewrite removed the records and was still running when they were stamped again, and both succeeded; thrown: ${JSON.stringify(thrown)}`,
+              );
+            },
           );
         } else {
           add(["watch", entry.calls[0]], (take) => {
@@ -1618,4 +1664,39 @@ describe("builds", { concurrency: 3 }, () => {
         "the combined record is fresh",
       );
     }));
+});
+
+describe("step limit", () => {
+  // A child that outlasts its limit fails as timed out, naming the limit,
+  // whether the steps were expected to succeed or to fail.
+  const KILLED = [
+    { name: "steps expected to succeed", expectFailure: false },
+    { name: "steps expected to fail", expectFailure: true },
+  ];
+  test("a child killed at its step limit fails with a message that says it timed out and names the limit", () => {
+    const root = mkLaneTmp("freshness-step-limit-");
+    try {
+      for (const { name, expectFailure } of KILLED) {
+        assert.throws(
+          () =>
+            runSteps(root, [["settle", 60000]], {
+              timeout: 1000,
+              expectFailure,
+            }),
+          (error) => {
+            assert.ok(error instanceof assert.AssertionError, name);
+            assert.match(
+              error.message,
+              /timed out: killed \(\S+\) at the step limit of 1000 ms \(1 s\)/,
+              name,
+            );
+            return true;
+          },
+          `${name}: a child that outlasts its limit fails`,
+        );
+      }
+    } finally {
+      removeLaneTmp(root);
+    }
+  });
 });

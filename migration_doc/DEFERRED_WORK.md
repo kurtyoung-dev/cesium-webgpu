@@ -39378,3 +39378,87 @@ usual (the last two read green on main first).
 
 - **Closes when:** each is attributed and repaired. For the second, the fork targets WebGL2 only, so a ruling may
   retire the WebGL1 case instead.
+
+## 2026-12-01 — rows updated with the build-freshness spec's two diagnostics (the overlap case is NOT repaired)
+
+The maintainer ruled that the intermittent overlap case may be red in a landing gate by name until it is fixed, and
+that its fix follows in the next batches. The lane that was to fix it could not make the test go red, so it made no
+repair; this batch lands what needs none: the spec says what was thrown, and a step killed at its time limit says
+so. Both rows stay open.
+
+### UPDATE to NEW-BUILD-WATCH-OVERLAP-CASE-INTERMITTENT — not reproduced in 41 further runs; the next red will say what was thrown — **OPEN** (tools, build watch; the allowance of the landing gate stays)
+
+After the red of Mon 2026-11-30 in a landing tree, the test was run 41 more times that night and read green every
+time: on a clean main 6 (the spec alone 3, the whole key 3); in a fresh lane clone that was not built, with the
+spec changed, 20 (the case alone 12, the whole file 8); and in the built lane clone where it had gone red three
+times of five the night before, 15 (the case alone 10, the whole file 5; the changed spec in place of the clone's,
+its own bytes put back afterwards). So the pattern "red only in trees with uncommitted changes" is not enough to
+make it red, and the cause is still not known; the machine's load at the moments it went red was not recorded.
+Since this batch the driver keeps the text of every outcome that is not `ok` (the thrown error's stack, up to
+1,500 characters) and the failing assertion prints it, for the overlapping and the simultaneous calls alike; the
+values the test compares are unchanged. It is not repaired, and nothing in `scripts/build.js` changed. The
+allowance by name in the seat's landing kit stays (maintainer ruling R-2026-11-30-M5) until the row closes.
+
+- **Closes when:** as before; the first red after this batch names the throw, and the repair follows from it.
+
+### UPDATE to NEW-BUILD-FRESHNESS-STEP-LIMIT-KILLS-A-STEP-UNDER-LOAD — a step killed at its limit now fails as timed out and names the limit; the limit is still a constant — **OPEN** (tools; half done)
+
+Since this batch `runSteps` in `scripts/__tests__/specBundleFreshnessBuilds.spec.mjs` fails a child that was killed
+at its limit with "timed out: killed (SIGTERM) at the step limit of N ms", and it checks that before it asks
+whether a failure was expected: until now a child killed at 180 seconds counted as the expected failure for the two
+callers that expect one, so their later checks could pass on a half-finished build. A new case with two legs pins
+the message with a limit of one second (about 2 seconds added to the suite; a control that makes the check
+unreachable turns it red). Left open: the limit is the constant 180,000 ms and is not set from a measured baseline
+of the machine, so a loaded machine still turns a slow step into a red, now one that says why.
+
+- **Closes when:** the limit is set from a measured baseline, or the maintainer rules the constant enough.
+
+## 2026-12-01 — rows found by the closure check of four landed lane clones (not about the batch that carries them)
+
+Before four lane clones whose batches are on main (Batches 1707 to 1710) were retired, a refuter read every
+follow-up their owners' and reviewers' reports name and looked for each on main. Their code is on main and nothing
+would be lost; these items were filed nowhere.
+
+### NEW-MODEL-CAMERA-ARENA-DEVICE-LOST-ARM-UNPINNED — no spec asserts what the model camera arena's owner check does on a lost device — **OPEN** (tools; a test gap measured by a negative control)
+
+`Tools/visual-regression/model-camera-arena.spec.mjs` pins the destroyed and the terminal arms of the owner check
+of the model camera arena, not the arm for a lost device. The only spec that reaches that arm is
+`device-loss-recovery-render-loop.spec.mjs`, and it reaches it through a resolver that throws: a negative control
+that makes the arm unreachable reads as an error there and not as a failed assertion (the model split's lane ran
+it twice with that outcome, on its own cut and on the train's tree).
+
+- **Closes when:** a spec asserts the lost-device outcome, and the same negative control is killed by an assertion.
+
+### NEW-TRAIN-1710-BARREL-AND-DTS-UNREAD — the generated engine index and the type definitions were not read with the 27 modules Batch 1710 adds — **OPEN** (build output; a check not run)
+
+Batch 1710 adds twenty-seven modules under `packages/engine/Source`. The build writes each module with a default
+export into the engine's generated index, so `MetadataWGSLCodegenHelpers` and `CloudCollectionHelpers` become names
+of the public index (the second is a single function, `createDrawCommands`; see
+`NEW-CLOUD-SPLIT-MOVED-CODE-NO-NODE-TEST-RUNS`). Neither review of the batch read the generated index or
+`Cesium.d.ts`, and the type-definition build was not run for it. The like for Batch 1706:
+`NEW-RESOURCE-SPLIT-DTS-AND-DOCS-UNREAD`.
+
+- **Closes when:** `build-ts` has run at or after `30f4550f65`, the new names have been read in the index and in
+  the type definitions, and each is ruled public or internal.
+
+### NEW-KIT-BUNDLER-SEEDS-ONLY-TS-COMPANIONS — the stub bundler pre-reads a split host's companions as `.ts` files only — **OPEN** (tools, probe kit; read from source, not measured)
+
+`Tools/visual-regression/lib/engine-stub-bundler.mjs` reads each companion of a split host before it bundles, so
+that a stub the host and a companion both import declares what both ask for; it builds each companion's path as
+`<name>.ts` (the loop over `SPLIT_COMPANIONS`), and a file that is not there is skipped without a word. Two
+companions of Batch 1710 are `.js` files (`Scene/CloudCollectionHelpers.js`,
+`Scene/Model/MetadataWGSLCodegenHelpers.js`), so a bundle of `CloudCollection` or of the metadata stage with a
+stubbed module both sides import would be built from the host's imports alone. No spec bundles those two hosts
+with stubs today.
+
+- **Closes when:** the bundler finds a companion by the extension it has, a companion that cannot be found is an
+  error, and a spec bundles a `.js` host with a stub its companion imports.
+
+### UPDATE to NEW-CLOUD-RENDERER-BATCH-DEFERRED-FEATURES — three more changes of the handed-over cloud work that were put back to main's code — **OPEN** (engine, WebGPU clouds and fog; the row's list, completed)
+
+The row filed with Batch 1710 left out three changes its review had sent to it. They are not moves and wait with
+the rest: the eight lazy producer-source getters folded into one provider function; the fog pipeline's copied
+descriptor with a guard on the identity of an asynchronous pipeline; and the cloud collection's helpers taking the
+attribute locations, the index buffer and the noise texture's dimensions as parameters.
+
+- **Closes when:** as the row says.
