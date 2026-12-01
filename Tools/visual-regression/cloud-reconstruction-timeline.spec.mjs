@@ -528,10 +528,19 @@ test("4.7-10: the row cap stops recording and counts what it dropped", async () 
 });
 
 test("4.7-9: the constants and cache fields the page reads are the engine's, and the page's restated constants equal the module's", async () => {
-  const cloud = fs.readFileSync(
-    path.join(ENGINE, "WebGPUProceduralCloudRenderer.ts"),
-    "utf8",
-  );
+  const cloud = [
+    "WebGPUProceduralCloudRenderer.ts",
+    // The renderer's moved declarations live in these companions.
+    "WebGPUCloudCacheTypes.ts",
+    "WebGPUCloudBindGroupFactory.ts",
+    "WebGPUCloudDestroyLifecycle.ts",
+    "WebGPUCloudTemporalAndAttachments.ts",
+    "WebGPUCloudRegionalAndWeatherTextures.ts",
+    "WebGPUCloudShadowDispatch.ts",
+    "WebGPUCloudCompositeAndMaskPass.ts",
+  ]
+    .map((file) => fs.readFileSync(path.join(ENGINE, file), "utf8"))
+    .join("\n");
   const defines = fs.readFileSync(
     path.join(ENGINE, "WebGPUShaderDefines.ts"),
     "utf8",

@@ -393,7 +393,8 @@ const OWNER = WEATHER_TRANSITION_OWNER_LABELS[0];
 const ET_WX_OWNERS = Object.freeze([
   [OWNER, "WebGPUCloudWeatherTransition.ts"],
   ["Cloud geographic material flow", "WebGPUCloudMaterialFlow.ts"],
-  ["WeatherMap", "WebGPUProceduralCloudRenderer.ts"],
+  // The weather map's texture is allocated in the cloud renderer's companion.
+  ["WeatherMap", "WebGPUCloudRegionalAndWeatherTextures.ts"],
 ]);
 const ET_WX_OWNER_LABELS = ET_WX_OWNERS.map(([label]) => label);
 

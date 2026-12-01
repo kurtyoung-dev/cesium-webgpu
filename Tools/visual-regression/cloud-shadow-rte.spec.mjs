@@ -52,9 +52,19 @@ function read(relative) {
 const _ownerSource = read(
   "packages/engine/Source/Renderer/WebGPU/WebGPUCloudShadowFrame.ts",
 );
-const rendererSource = read(
-  "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
-);
+const rendererSource = [
+  "WebGPUProceduralCloudRenderer.ts",
+  // The renderer's moved declarations live in these companions.
+  "WebGPUCloudCacheTypes.ts",
+  "WebGPUCloudBindGroupFactory.ts",
+  "WebGPUCloudDestroyLifecycle.ts",
+  "WebGPUCloudTemporalAndAttachments.ts",
+  "WebGPUCloudRegionalAndWeatherTextures.ts",
+  "WebGPUCloudShadowDispatch.ts",
+  "WebGPUCloudCompositeAndMaskPass.ts",
+]
+  .map((file) => read(`packages/engine/Source/Renderer/WebGPU/${file}`))
+  .join("\n");
 const cloudShaderSource = read(
   "packages/engine/Source/Shaders/WebGPU/Environment/ProceduralClouds.wgsl",
 );

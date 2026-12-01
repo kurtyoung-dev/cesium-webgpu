@@ -39167,3 +39167,214 @@ would read `within`. The kit has the form already: `controlMinFraction` in `land
 
 - **Closes when:** each subject cell declares the least share of the frame its subject must change, and a run
   below it fails.
+
+## 2026-11-30 — rows filed with the fourth batch of another assistant's handed-over work (the model renderers' and the cloud renderers' splits, as moves; the first landing train)
+
+The batch is a train of two lanes that were reviewed apart and gated together on one tree. The handed-over body
+split seven hosts into companion files and, in the same files, changed what a page that sets nothing gets. The
+batch lands only what is a move. The model lane: `Renderer/WebGPU/WebGPUModelRenderer.ts` gives its helpers to
+twelve companions, `Renderer/WebGPU/WebGPUModelPipelineCache.ts` its variant state and pipeline builders to four,
+and `Scene/Model/MetadataWGSLPipelineStage.js` its code generation to one. The cloud lane: the procedural cloud
+renderer, the cloud renderer, the volumetric fog renderer and the cloud collection give code to ten. Each moved
+declaration is main's own text, save two lines for the lint budget in `WebGPUModelBuffersAndCustomShaders.ts`
+(`catch {` where main had `catch (_e)` in `createGPUTextureFromReader`, and one `eslint-disable-next-line` on
+`ensureModelCustomShaderResources`); there is no switch and no new behaviour, and every other change in those
+files is main's code again. The rows below are what the batch leaves open.
+
+### NEW-MODEL-RENDERER-BATCH-DEFERRED-FEATURES — ten features of the handed-over model-renderer work were put back to main's code in these files and wait for their own batches — **OPEN** (engine, WebGPU models; functionality not landed)
+
+Each change below reaches into files outside the batch and belongs to a feature that has to land whole, so the
+moved code was rebuilt from main's text without it. Recorded here so that none is lost; all of it is still in the
+handed-over body:
+
+- **declarative 3D Tiles styling in WGSL**: a style struct and a pass-through function in every metadata chunk
+  (which changes the shader text and the module key of every model with metadata), a style uniform pack per
+  primitive per frame, and a translucent twin forced by a material slot;
+- **the water-scene-volume pipeline variant** (a flip check each frame and an axis in the pipeline name): with the
+  water passes of `NEW-SCENE-RENDERER-BATCH-DEFERRED-FEATURES`;
+- **scene spherical-harmonics image-based lighting** as a shader specialization (a define that, when a scene
+  harmonic becomes active, clears every model pipeline);
+- **discard-guard specialization**: pipelines built with override constants that switch the clipping, batch-discard,
+  alpha-mask and blend-discard tests off for models that use none of them, with the scan that decides it each
+  frame;
+- **reverse-Z depth state** for the model pipelines: with `NEW-REVERSE-Z-SWITCH-HAS-NO-FOLLOWERS`;
+- **packed 10-10-10-2 normals and tangents** (a second vertex layout on devices that report the format): with
+  `NEW-RUNTIME-CAPABILITY-PROBE-HAS-NO-CONSUMER`;
+- **GPU compute deformation** of skinned and morphed primitives (`WebGPUModelDeformDispatcher.ts`, not in the
+  batch);
+- **photogrammetry relighting**: three material flags and the delighting schedule;
+- **four changes of shape that are not moves**: the shader-composition split (`WebGPUModelShaderComposition.ts`,
+  not in the batch: the log-depth bit threaded through it, default aliases for the pool, the error pipeline), one
+  helper that clears every on-screen pipeline map on a flip where main clears a list per member (the two sets were
+  not shown equal), a wall-time callback for the pick counters, and delegates for samplers and property entries;
+- **the model update function cut into phases**: with `NEW-MODEL-UPDATE-FUNCTION-STAYS-WHOLE`.
+
+- **Closes when:** each feature has landed behind its own switch, off by default, or the maintainer has ruled it
+  out; the list is struck item by item in the batch that lands each.
+
+### NEW-MODEL-UPDATE-FUNCTION-STAYS-WHOLE — the model renderer's update function is one function of about 3,560 lines, and its host and the model pipeline cache are still over the size limit — **OPEN** (engine, WebGPU models; a decomposition not landed)
+
+`updateWebGPUModel` in `Renderer/WebGPU/WebGPUModelRenderer.ts` runs for every model every frame. The handed-over
+form cut it by statement into six phase functions that hand a state object from one to the next: about 45 fields
+allocated per model per frame, about 22 per node and about 22 per primitive, where main keeps locals. That is a
+rewrite of the model path that runs most, not a move, and no test measures what a model frame allocates or costs.
+So the function is main's text, whole, in the host, which is why the host is still far over the limit after the
+split; the pipeline cache is over it too, with its class body.
+
+- **Closes when:** the function is decomposed in its own batch on the full bar: the model frame's allocation and
+  time measured before and after in one sitting on one machine, the phases' state kept in locals or scratch
+  objects, not allocated per frame, and the model and tileset identity cells unchanged.
+
+### NEW-MODEL-SPLIT-MOVED-CODE-NO-NODE-TEST-RUNS — parts of the moved model code are run by no Node test — **OPEN** (tools; test gaps this batch met)
+
+What the batch's gates do not run, said so that a later change to this code is not taken as covered:
+
+- of the sixteen pipeline-cache functions that the companions hand back to the class through the prototype, six
+  (the per-frame `maybeUpdateFor…` members) run in Node: `webgpu-pick-emission-counters.spec.mjs` drives the model
+  update on a cache made from the real prototype, its steady path only. The ten pipeline getters are stubbed there
+  or not reached; one browser spec calls `getDepthWritePipeline` on a cache. Which of the sixteen the model and
+  tileset identity cells reach was not measured;
+- no Node spec generates WGSL through the split metadata stage (its helpers are read structurally); a browser spec
+  of the model metadata cache reaches the stage (read from source, not measured), and no identity cell draws a
+  model with property textures or feature metadata;
+- the batch's spec does not compare the moved members with the text they had before the split: that comparison
+  was made when the batch was cut, by a tool that is not tracked, and a tracked check against a fixed older commit
+  would forbid the members ever changing;
+- the WebGL-only and WebGPU-only builds were not built with the new files for this batch (the wave-end gate
+  builds them);
+- two browser probes that read the moved code (`probe-eclipse-scene-dimming.mjs` and
+  `probe-c11-202-batchtexture-pick-demand.mjs`) were not run for this batch: only their source sentinels are
+  checked.
+
+- **Closes when:** a Node spec calls one moved pipeline getter on a cache built on a stand-in device; a Node spec
+  generates a metadata chunk through the stage and compares it with the text the unsplit stage produced; and the
+  landing program has a cell that draws feature metadata.
+
+### NEW-MODEL-SPLIT-REVIEW-LEFTOVERS — four small things the batch's review read in the split model files — **OPEN** (engine and tools; none changes what a page gets)
+
+- **the only inline lint exemption in the engine's TypeScript**: the split emptied the lint budget's unused-variable
+  row for the model renderer, and one of its entries came back as an `eslint-disable-next-line` on
+  `ensureModelCustomShaderResources` in `WebGPUModelBuffersAndCustomShaders.ts` (the parameter is main's; it is
+  unused);
+- **`interface TextureReaderLike` is declared twice**, in `WebGPUModelMaterialBGLAndSamplers.ts` and in
+  `WebGPUModelTypes.ts` (main had one in each host);
+- **a spec's file hook changed meaning**: `model-previous-frame-rte.spec.mjs` reads the path in its
+  `MODEL_RTE_RENDERER` variable as the camera-and-capture companion now, so a mutant list that points it at a copy
+  of the host would be read as that companion;
+- **the family lists are copied by hand** in seven specs of the model family and twenty of the cloud family, where
+  one helper built on the bundler's companion table would hold each once.
+
+- **Closes when:** the unused parameter is dealt with in the code (and the exemption is gone), the interface is
+  declared once, the hook names the file it reads, and the specs take their family lists from the table.
+
+### NEW-CLOUD-RENDERER-BATCH-DEFERRED-FEATURES — the features of the handed-over cloud and fog work were put back to main's code in these files and wait for their own batches — **OPEN** (engine, WebGPU clouds and fog; functionality not landed)
+
+The cloud lane of the same train: `Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts` gives code to seven companions,
+`WebGPUCloudRenderer.ts`, `WebGPUVolumetricFogRenderer.ts` and `Scene/CloudCollection.js` to one each, every moved
+declaration being main's own text. Each change below belongs to a feature that has to land whole, so the moved code
+was rebuilt from main's text without it. All of it is still in the handed-over body:
+
+- **regional cloud coverage** (a fallback rung of the march, a regional step in the frame, its cache fields and
+  teardown);
+- **the single-deck specialization request** in the cloud cache;
+- **reverse-Z depth** in the cloud frame, the billboard clouds and the fog composite (its depth mode gains two
+  values): with `NEW-REVERSE-Z-SWITCH-HAS-NO-FOLLOWERS`;
+- **orthographic clouds** (the inverse projection of an orthographic frustum);
+- **work moved off the first frames**: the temporal pipelines warmed asynchronously, the weather field fetched
+  while the noise compiles, the fog composite prewarmed, the billboard clouds' pipeline created asynchronously (the
+  first frames then draw nothing until it is ready);
+- **a density-cache uniform of variable size** and **a sampler added to the cloud shadow pass's layout**;
+- **billboard clouds**: the instance stream compacted for a static frame, draw commands culled by a bounding
+  volume, a spatial index over the collection, and weather column coupling behind an experimental option;
+- **a particle-system renderer** (`WebGPUParticleSystemRenderer.ts`, not wired to anything);
+- **two functions cut into phases with a state object**, which are rewrites and stay whole in their hosts: the
+  cloud frame (with `NEW-CLOUD-RENDERER-DECOMPOSITION-REMAINDER`, updated below) and the fog renderer's update.
+
+The moved cloud-collection helper keeps main's defect of `NEW-CLOUD-COLLECTION-REMOVE-WRITES-INDEX-ON-THE-ARRAY`
+as it is (the handed-over form had corrected it); after this batch the line is `Scene/CloudCollectionHelpers.js:87`,
+and the fix stays that row's.
+
+- **Closes when:** each feature has landed behind its own switch, off by default, or the maintainer has ruled it
+  out; the list is struck item by item in the batch that lands each.
+
+### UPDATE to NEW-CLOUD-RENDERER-DECOMPOSITION-REMAINDER — the procedural cloud renderer is split into seven companions and is 3,541 lines; what is left is its frame function, one function of about 2,500 lines — **OPEN** (engine, WebGPU clouds; the row's decomposition, half done)
+
+`prepareCloudFrameAndEncodeMask` in `Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts` builds the cloud frame every
+frame. The handed-over form decomposed it into fifteen functions in seven files with a frame uniform packer: of
+main's lines about a quarter were not carried and about as many were new, so it is a rewrite, not a move, and it
+carried the features above with it. The function is main's text, whole, in the host, which is why the host is
+still about half its former length and over the limit; the cloud renderer, the fog renderer and the cloud
+collection are over it too.
+
+- **Closes when:** the function is decomposed in its own batch on the full bar, with the cloud frame's time and
+  allocation measured before and after in one sitting, and the cloud cells of the landing program unchanged.
+
+### NEW-CLOUD-SPLIT-MOVED-CODE-NO-NODE-TEST-RUNS — the moved cloud and fog code is driven by no Node test — **OPEN** (tools; test gaps this batch met)
+
+- no spec checks that the split is a move: the batch's spec checks each new module's exports and who uses them,
+  and the comparison with the text before the split was made when the batch was cut and reviewed, by tools that
+  are not tracked;
+- no Node spec drives the moved functions of `WebGPUCloudResourcesAndVelocity.ts`, `WebGPUVolumetricFogBindGroups.ts`
+  or `Scene/CloudCollectionHelpers.js` with stand-ins: they are read structurally and by text; their behaviour is
+  checked by the browser suites and the pixel cells only;
+- the additions to two browser probes' lists of source files (the eclipse probe's and the temporal fingerprint's)
+  run only inside those probes, which were not run for this batch;
+- `Scene/CloudCollectionHelpers.js` joins the generated engine index with a default export, like every module
+  under `Source`: its default export is one function (`createDrawCommands`), where the other helper modules export
+  an object of their functions, so the index gains the name `CloudCollectionHelpers` for that function. A naming
+  point, not behaviour; no test reads the index for it;
+- the WebGL-only and WebGPU-only builds were not built with the new files for this batch (the wave-end gate builds
+  them).
+
+- **Closes when:** a Node spec calls one moved function of each of the three files on stand-ins, and the two
+  probes have been run once on a build that holds the split.
+
+### NEW-BUILD-FRESHNESS-STEP-LIMIT-KILLS-A-STEP-UNDER-LOAD — the build-freshness suite gives each build step 180 seconds, and a loaded machine turned that into a red landing gate — **OPEN** (tools; an intermittent red, attributed; not about this batch)
+
+`scripts/__tests__/specBundleFreshnessBuilds.spec.mjs` runs real builds as child steps, each with a limit of 180
+seconds unless a test asks for more. In the first landing run of this batch the suite `builds` took 804 seconds
+where it takes 200 to 210, and one test ("a default-lane build never vouches for the release lane's Build/Cesium,
+and a Build/Cesium of another flavour is refused") failed with `steps [["planFull",{}]] exited null SIGTERM`: a
+step killed at its limit, not an assertion about a build. Minutes later, on a machine reading 11 to 13 % load, the
+same suite passed on main in 210 seconds; that morning it had passed in the batch's model lane in 199 seconds, 324
+of 324. The landing was then run again, and the run that committed this row read the key green. The message of
+the failure says nothing of time, so a slow machine reads like a broken build. Another test of the same file is
+intermittent for a different reason (`NEW-BUILD-WATCH-OVERLAP-CASE-INTERMITTENT`).
+
+- **Closes when:** a step that is killed at its limit fails with a message that says so and names the limit, and
+  the limit is set from a measured baseline of the machine and not a constant.
+
+### UPDATE to NEW-BUILD-WATCH-OVERLAP-CASE-INTERMITTENT — seen in the seat's own tree during a landing; allowed by name in the landing gate by the maintainer until it is fixed, which is the next work — **OPEN** (tools, build watch; an intermittent red, measured again)
+
+On Mon 2026-11-30 the second landing run of this batch stopped on this test (`outcomes` read `threw`, `ok`; the
+suite at its usual 209 seconds): the first sighting in the seat's tree, with the batch's patch applied. On a clean
+main afterwards the spec alone read green three times of three and the whole key three times of three. With the
+earlier readings: green on a clean main at every reading (eight: one on Sunday, seven that evening), red three
+times of five in a lane clone that held none of this batch, green in the landing gates of Batches 1707 and 1708,
+red in one of this batch's two runs. So it has gone red only in trees that hold uncommitted changes; why is not
+known, nor what is thrown (the spec keeps the outcome only). What it exercises: two `rebuildSources` of the build
+script's watch mode that overlap; one throws; in every red reading the freshness records were removed and stamped
+as the test requires. It is developer tooling: no build that ships and no other test's result depends on it.
+
+The maintainer ruled (R-2026-11-30-M5) that a red of exactly this test does not stop a landing while this row is
+open, that any other red still does, and that its fix follows in the next batches. This batch's landing gate ran
+under that allowance (by spec file and full test name, in the seat's landing kit).
+
+- **Closes when:** as before (the throw is named and the overlap repaired, or the case made independent of
+  timing); the batch that closes the row removes the allowance.
+
+### NEW-KARMA-SCENE-MODEL-TWO-SPECS-RED-ON-MAIN — two specs of the browser suite `Scene/Model/Model` are red on main in Edge — **OPEN** (tests; found by this batch's landing, not caused by it)
+
+Measured Mon 2026-11-30 on main at the tip before this batch, with no patch
+(`npx gulp test --browsers=EdgeHeadlessCI --includeName=Scene/Model/Model`): 2 failed, 753 passed. The two:
+`Model3DTileContent` pnts, "Supports back face culling when there are per-point normals" (`Expected 4 to be greater
+than 4`, `Model3DTileContentSpec.js:1073`); and `Model` debugWireframe, "debugWireframe does nothing in WebGL1 if
+enableDebugWireframe is false", whose fragment shader does not compile in a WebGL1 context (`Index expression can
+only contain const or loop symbols`, `'varying' : only allowed at global scope`). The landing tree of this batch
+had read the same two and no other, three minutes earlier. Neither was tracked. So this landing's gate for the
+suite is "no failed title that main does not fail", against main's two as measured in the same sitting; the suites
+`Renderer/WebGPU/WebGPUModel`, `Scene/CloudCollection` and `Renderer/WebGPU/WebGPUVolumetricFog` are gated green as
+usual (the last two read green on main first).
+
+- **Closes when:** each is attributed and repaired. For the second, the fork targets WebGL2 only, so a ruling may
+  retire the WebGL1 case instead.

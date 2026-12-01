@@ -55,9 +55,11 @@ const generator = read(
 const stub = read(
   "packages/engine/Source/Renderer/WebGPU/Stubs/WebGLStubTexture.ts",
 );
-const model = read(
-  "packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts",
-);
+// The renderer wires the queue sink; its rebuild teardown lives in the
+// renderer's cache-cleanup companion.
+const model = ["WebGPUModelRenderer.ts", "WebGPUModelCacheCleanup.ts"]
+  .map((name) => read(`packages/engine/Source/Renderer/WebGPU/${name}`))
+  .join("\n");
 const globe = read(
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTextures.ts",
 );

@@ -24,7 +24,21 @@ const cloudRendererPath = path.join(
 const readNormalized = (file) =>
   fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
 const manager = readNormalized(managerPath);
-const cloudRenderer = readNormalized(cloudRendererPath);
+const cloudRenderer = [
+  "WebGPUProceduralCloudRenderer.ts",
+  // The renderer's moved declarations live in these companions.
+  "WebGPUCloudCacheTypes.ts",
+  "WebGPUCloudBindGroupFactory.ts",
+  "WebGPUCloudDestroyLifecycle.ts",
+  "WebGPUCloudTemporalAndAttachments.ts",
+  "WebGPUCloudRegionalAndWeatherTextures.ts",
+  "WebGPUCloudShadowDispatch.ts",
+  "WebGPUCloudCompositeAndMaskPass.ts",
+]
+  .map((file) =>
+    readNormalized(path.join(path.dirname(cloudRendererPath), file)),
+  )
+  .join("\n");
 
 function sourceSection(source, start, end) {
   const startIndex = source.indexOf(start);
@@ -202,7 +216,9 @@ test("one revision covers every reflected-density input without per-frame fills"
   const publisher = sourceSection(
     cloudRenderer,
     "export function publishCloudIblCoverage(",
-    "\nfunction clampUnit(",
+    // The publisher ends at its own closing brace: in its companion the helper
+    // that followed it on the host now sits above it.
+    "\n}\n",
   );
   // Continuous inputs are compared through their snapped (quantized) values so
   // sub-step jitter cannot bump the revision; discrete flags compare exactly.

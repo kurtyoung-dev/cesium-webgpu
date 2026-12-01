@@ -871,7 +871,21 @@ test("E2 the flag gate made unreachable turns B and D red", async () => {
 
 const RENDERER_TS =
   "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts";
-const rendererSource = readSource(RENDERER_TS);
+const rendererSource = [
+  "WebGPUProceduralCloudRenderer.ts",
+  // The renderer's moved declarations live in these companions.
+  "WebGPUCloudCacheTypes.ts",
+  "WebGPUCloudBindGroupFactory.ts",
+  "WebGPUCloudDestroyLifecycle.ts",
+  "WebGPUCloudTemporalAndAttachments.ts",
+  "WebGPUCloudRegionalAndWeatherTextures.ts",
+  "WebGPUCloudShadowDispatch.ts",
+  "WebGPUCloudCompositeAndMaskPass.ts",
+]
+  .map((file) =>
+    readSource(path.posix.join(path.posix.dirname(RENDERER_TS), file)),
+  )
+  .join("\n");
 
 // The release strip itself, not a re-typed copy of it, loaded only by the tests
 // that need it.

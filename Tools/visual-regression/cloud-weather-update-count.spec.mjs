@@ -71,6 +71,8 @@ const FRAMES = 3;
 // bundle read this one list.
 const REAL = [
   "CloudCollection",
+  // The collection's moved helpers, real with it.
+  "CloudCollectionHelpers",
   "CloudVolumetrics",
   "CloudVolumetricCacheControls",
   "CloudSpatialProxyControls",

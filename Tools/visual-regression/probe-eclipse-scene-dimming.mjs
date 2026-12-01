@@ -15,9 +15,9 @@
 //      mirror in Globe.js, read by both backends),
 //   4. `frameState.skyBrightness`          (inert at defaults),
 //   5. WebGPU MODEL direct lighting + its sky-irradiance ambient
-//      (`WebGPUModelRenderer.packLightUniforms`) — the ONE site that does not
-//      share a uniform source with WebGL, because `ModelPBRComplete.wgsl`
-//      reads no `csm_lightColor*` at all.
+//      (`WebGPUModelMaterialAndLightPack.packLightUniforms`) — the ONE site that
+//      does not share a uniform source with WebGL, because
+//      `ModelPBRComplete.wgsl` reads no `csm_lightColor*` at all.
 // The factor is linear in the limb-darkened flux fraction, floored on the
 // documented ~5-lux twilight constant, and carried through the eye's
 // adaptation exponent unless `eclipseAutoExposure` is on (ruling E2).
@@ -327,7 +327,7 @@ const SOURCE_FILES = [
   "packages/engine/Source/Scene/AtmosphericConditions.js",
   "packages/engine/Source/Renderer/UniformState.js",
   "packages/engine/Source/Renderer/WebGPU/WebGPUSkyAtmosphereRenderer.js",
-  "packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelMaterialAndLightPack.ts",
 ];
 
 // NUMERAL-FREE substrings on purpose: esbuild normalises float literals
@@ -362,11 +362,11 @@ const VERBATIM_SLICES = [
   {
     // Injection site 5 — WebGPU model direct lighting, the one site that does
     // NOT share a uniform source with WebGL.
-    file: "packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts",
+    file: "packages/engine/Source/Renderer/WebGPU/WebGPUModelMaterialAndLightPack.ts",
     marker: "lightColor.red * eclipseFactor",
   },
   {
-    file: "packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts",
+    file: "packages/engine/Source/Renderer/WebGPU/WebGPUModelMaterialAndLightPack.ts",
     marker: "skyIrradiance.x * eclipseFactor",
   },
 ];

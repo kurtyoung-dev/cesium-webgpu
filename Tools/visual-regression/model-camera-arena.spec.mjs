@@ -35,9 +35,10 @@ const arenaTsPath = resolve(
   "Renderer/WebGPU/WebGPUModelCameraArena.ts",
 );
 
+// The resolver lives in the renderer's camera-and-capture companion.
 const rendererTsPath = resolve(
   engineRoot,
-  "Renderer/WebGPU/WebGPUModelRenderer.ts",
+  "Renderer/WebGPU/WebGPUModelCameraAndCapturePack.ts",
 );
 
 const bundle = await build({
@@ -96,14 +97,23 @@ const exposeResolverPlugin = {
   name: "expose-model-camera-arena-resolver",
   setup(pluginBuild) {
     pluginBuild.onLoad(
-      { filter: /WebGPUModelRenderer\.ts$/ },
-      async (args) => ({
-        contents: `${await readFile(args.path, "utf8")}
+      { filter: /WebGPUModelCameraAndCapturePack\.ts$/ },
+      async (args) => {
+        const text = await readFile(args.path, "utf8");
+        // The companion exports the resolver itself; append the re-export
+        // only when it does not.
+        const exported =
+          /\nexport function resolveModelCameraArenaOwner\(/.test(text);
+        return {
+          contents: exported
+            ? text
+            : `${text}
 export { resolveModelCameraArenaOwner };
 `,
-        loader: "ts",
-        resolveDir: dirname(args.path),
-      }),
+          loader: "ts",
+          resolveDir: dirname(args.path),
+        };
+      },
     );
   },
 };
@@ -122,9 +132,26 @@ const { resolveModelCameraArenaOwner } = await import(
   ).toString("base64")}`
 );
 
-const rendererSource = await readSource(
-  "Renderer/WebGPU/WebGPUModelRenderer.ts",
-);
+// The model renderer is a host file plus companion files, read as one text.
+const rendererSource = (
+  await Promise.all(
+    [
+      "WebGPUModelRenderer.ts",
+      "WebGPUModelPrimitiveDerivedAndEdges.ts",
+      "WebGPUModelCameraAndCapturePack.ts",
+      "WebGPUModelBuffersAndCustomShaders.ts",
+      "WebGPUModelCacheCleanup.ts",
+      "WebGPUModelIBLAndInstanceBindGroups.ts",
+      "WebGPUModelLightUniformPack.ts",
+      "WebGPUModelMaterialAndLightPack.ts",
+      "WebGPUModelMaterialTextures.ts",
+      "WebGPUModelPrimitiveCacheBuilder.ts",
+      "WebGPUModelShadowAndCaptureHelpers.ts",
+      "WebGPUModelStageTypesAndConstants.ts",
+      "WebGPUModelTypes.ts",
+    ].map((name) => readSource(`Renderer/WebGPU/${name}`)),
+  )
+).join("\n");
 const deviceResourcesSource = await readSource(
   "Renderer/WebGPU/WebGPUModelDeviceResources.ts",
 );
@@ -943,7 +970,10 @@ test("posture: the resolver is the hoisted declaration the bundle re-exports", (
   // resolver ever became a `const` arrow below its call sites, or moved into a
   // class, the appended export would stop resolving to the tested body — and
   // the posture tests would quietly test nothing.
-  assert.match(rendererSource, /\nfunction resolveModelCameraArenaOwner\(/);
+  assert.match(
+    rendererSource,
+    /\n(?:export )?function resolveModelCameraArenaOwner\(/,
+  );
   assert.equal(
     /resolveModelCameraArenaOwner\s*=/.test(rendererSource),
     false,

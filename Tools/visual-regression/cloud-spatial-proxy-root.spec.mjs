@@ -508,8 +508,9 @@ test("pipeline owner preserves target/blend/sample contract captured from actual
     "r32float",
   );
   assert(main);
+  // The mask pipeline is created in the cloud renderer's mask-pass companion.
   const file = fs.readFileSync(
-    path.join(engine, "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts"),
+    path.join(engine, "Renderer/WebGPU/WebGPUCloudCompositeAndMaskPass.ts"),
     "utf8",
   );
   const parsed = ts.createSourceFile(

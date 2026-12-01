@@ -221,6 +221,8 @@ test("the layout names every slot without a gap, on the WGSL struct's computed f
 test("the renderer allocates exactly the layout's float count", () => {
   const sources = [
     "WebGPUProceduralCloudRenderer.ts",
+    // The renderer's moved constants live in its companion.
+    "WebGPUCloudCacheTypes.ts",
     "WebGPUCloudDensityDomain.ts",
     "WebGPUCloudUniformLayout.ts",
     "WebGPUCloudAirLight.ts",

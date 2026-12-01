@@ -135,10 +135,34 @@ const snapFramebufferSrc = read(
 const pickFramebufferSrc = read(
   resolve(engineWebGPU, "WebGPUPickFramebuffer.ts"),
 );
-const modelPipelineCacheSrc = read(
-  resolve(engineWebGPU, "WebGPUModelPipelineCache.ts"),
-);
-const modelRendererSrc = read(resolve(engineWebGPU, "WebGPUModelRenderer.ts"));
+// The model pipeline cache and the model renderer are each a host file plus
+// companion files, read as one text each.
+const modelPipelineCacheSrc = [
+  "WebGPUModelPipelineCache.ts",
+  "WebGPUModelVariantStateAndGetters.ts",
+  "WebGPUModelDerivedPipelineBuilders.ts",
+  "WebGPUModelMaterialBGLAndSamplers.ts",
+  "WebGPUModelVertexAndColorBuilders.ts",
+]
+  .map((name) => read(resolve(engineWebGPU, name)))
+  .join("\n");
+const modelRendererSrc = [
+  "WebGPUModelRenderer.ts",
+  "WebGPUModelPrimitiveDerivedAndEdges.ts",
+  "WebGPUModelBuffersAndCustomShaders.ts",
+  "WebGPUModelCacheCleanup.ts",
+  "WebGPUModelCameraAndCapturePack.ts",
+  "WebGPUModelIBLAndInstanceBindGroups.ts",
+  "WebGPUModelLightUniformPack.ts",
+  "WebGPUModelMaterialAndLightPack.ts",
+  "WebGPUModelMaterialTextures.ts",
+  "WebGPUModelPrimitiveCacheBuilder.ts",
+  "WebGPUModelShadowAndCaptureHelpers.ts",
+  "WebGPUModelStageTypesAndConstants.ts",
+  "WebGPUModelTypes.ts",
+]
+  .map((name) => read(resolve(engineWebGPU, name)))
+  .join("\n");
 // The scene renderer is its host file and the companions that hold the code
 // split out of it (`selectCommandVariant` is in the command-batch one).
 const sceneRendererSrc = [

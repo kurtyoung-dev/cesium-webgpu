@@ -2543,9 +2543,19 @@ test("D11. every engine member the page-side code drives EXISTS in the engine", 
 
   // (e) THE CACHE FIELD NAMES. `observability` is the published surface; the
   // probe used to read `counters`, which is the per-attempt local.
-  const cloudRenderer = engineSource(
-    "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
-  );
+  const cloudRenderer = [
+    "WebGPUProceduralCloudRenderer.ts",
+    // The renderer's moved declarations live in these companions.
+    "WebGPUCloudCacheTypes.ts",
+    "WebGPUCloudBindGroupFactory.ts",
+    "WebGPUCloudDestroyLifecycle.ts",
+    "WebGPUCloudTemporalAndAttachments.ts",
+    "WebGPUCloudRegionalAndWeatherTextures.ts",
+    "WebGPUCloudShadowDispatch.ts",
+    "WebGPUCloudCompositeAndMaskPass.ts",
+  ]
+    .map((file) => engineSource(`Renderer/WebGPU/${file}`))
+    .join("\n");
   assert.match(
     cloudRenderer,
     /\n {2}observability: CloudFrameCounters;\n/,

@@ -57,9 +57,32 @@ const readSource = async (relative) =>
     "\n",
   );
 
-const rendererSource = await readSource(
-  "Renderer/WebGPU/WebGPUModelRenderer.ts",
-);
+// The model renderer and the model pipeline cache are each a host file plus
+// companion files, read here as one text each. The order keeps the region
+// slices below bounded by the declarations that follow them: the capture
+// replay's companion is followed by the material pack, and the bind-group
+// companion by the material textures.
+const readFamily = async (names) =>
+  (
+    await Promise.all(
+      names.map((name) => readSource(`Renderer/WebGPU/${name}`)),
+    )
+  ).join("\n");
+const rendererSource = await readFamily([
+  "WebGPUModelRenderer.ts",
+  "WebGPUModelPrimitiveDerivedAndEdges.ts",
+  "WebGPUModelCameraAndCapturePack.ts",
+  "WebGPUModelMaterialAndLightPack.ts",
+  "WebGPUModelIBLAndInstanceBindGroups.ts",
+  "WebGPUModelMaterialTextures.ts",
+  "WebGPUModelBuffersAndCustomShaders.ts",
+  "WebGPUModelCacheCleanup.ts",
+  "WebGPUModelLightUniformPack.ts",
+  "WebGPUModelPrimitiveCacheBuilder.ts",
+  "WebGPUModelShadowAndCaptureHelpers.ts",
+  "WebGPUModelStageTypesAndConstants.ts",
+  "WebGPUModelTypes.ts",
+]);
 
 // This spec's own text, so the anchor-shape control below can assert on it.
 const specSource = await readFile(fileURLToPath(import.meta.url), "utf8");
@@ -87,9 +110,13 @@ const sliceBetween = (source, open, close) => {
 const deviceResourcesSource = await readSource(
   "Renderer/WebGPU/WebGPUModelDeviceResources.ts",
 );
-const pipelineCacheSource = await readSource(
-  "Renderer/WebGPU/WebGPUModelPipelineCache.ts",
-);
+const pipelineCacheSource = await readFamily([
+  "WebGPUModelPipelineCache.ts",
+  "WebGPUModelVariantStateAndGetters.ts",
+  "WebGPUModelDerivedPipelineBuilders.ts",
+  "WebGPUModelMaterialBGLAndSamplers.ts",
+  "WebGPUModelVertexAndColorBuilders.ts",
+]);
 const modelWgslSource = await readSource(
   "Shaders/WebGPU/Model/ModelPBRComplete.wgsl",
 );

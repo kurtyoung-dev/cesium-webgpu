@@ -28,7 +28,13 @@ const [
   modelFeatureTableSource,
   batchTextureSource,
 ] = await Promise.all([
-  readSource("Renderer/WebGPU/WebGPUModelRenderer.ts"),
+  // The renderer and its shadow-and-capture companion, which holds the capture
+  // upsert, read as one text.
+  Promise.all(
+    ["WebGPUModelRenderer.ts", "WebGPUModelShadowAndCaptureHelpers.ts"].map(
+      (name) => readSource(`Renderer/WebGPU/${name}`),
+    ),
+  ).then((sources) => sources.join("\n")),
   readSource("Renderer/WebGPU/WebGPUModelFeatureId.js"),
   readSource("Scene/Model/Model.js"),
   readSource("Scene/Model/ModelFeatureTable.js"),

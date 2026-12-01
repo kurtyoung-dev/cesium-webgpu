@@ -74,9 +74,19 @@ const envRenderer = read(
 const ppCollection = read(
   join("Renderer", "WebGPU", "WebGPUPostProcessFrameData.ts"),
 );
-const cloudRenderer = read(
-  join("Renderer", "WebGPU", "WebGPUProceduralCloudRenderer.ts"),
-);
+const cloudRenderer = [
+  "WebGPUProceduralCloudRenderer.ts",
+  // The renderer's moved declarations live in these companions.
+  "WebGPUCloudCacheTypes.ts",
+  "WebGPUCloudBindGroupFactory.ts",
+  "WebGPUCloudDestroyLifecycle.ts",
+  "WebGPUCloudTemporalAndAttachments.ts",
+  "WebGPUCloudRegionalAndWeatherTextures.ts",
+  "WebGPUCloudShadowDispatch.ts",
+  "WebGPUCloudCompositeAndMaskPass.ts",
+]
+  .map((file) => read(join("Renderer", "WebGPU", file)))
+  .join("\n");
 
 /**
  * Each check is a plain-substring assertion (not regex) against LIVE SOURCE, so

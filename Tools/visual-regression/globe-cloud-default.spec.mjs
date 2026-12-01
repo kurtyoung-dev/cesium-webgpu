@@ -42,6 +42,8 @@ async function loadCloudDefaults(mutate, label, overrides = []) {
     source: `${source}\nimport AtmosphericConditions from "./AtmosphericConditions.js";\nexport { CloudCollection, AtmosphericConditions };\n`,
     real: [
       "CloudCollection",
+      // The collection's moved helpers, real with it.
+      "CloudCollectionHelpers",
       "CloudVolumetrics",
       "CloudRenderMode",
       "CloudType",

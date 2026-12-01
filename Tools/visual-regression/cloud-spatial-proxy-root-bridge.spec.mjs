@@ -148,8 +148,9 @@ async function fixture(options = {}, mutations = []) {
   );
   assert(ordinary?.pipeline);
   const actualMain = ordinary.pipeline.descriptor;
+  // The mask pipeline is created in the cloud renderer's mask-pass companion.
   const rendererSource = fs.readFileSync(
-    path.join(engine, "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts"),
+    path.join(engine, "Renderer/WebGPU/WebGPUCloudCompositeAndMaskPass.ts"),
     "utf8",
   );
   const parsed = ts.createSourceFile(

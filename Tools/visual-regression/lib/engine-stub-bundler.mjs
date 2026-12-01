@@ -156,6 +156,48 @@ export const SPLIT_COMPANIONS = new Map([
     "WebGPURenderPipelineCache",
     ["WebGPURenderPipelineTypes", "WebGPURenderPipelineDescriptorBuilder"],
   ],
+  [
+    "WebGPUModelRenderer",
+    [
+      "WebGPUModelBuffersAndCustomShaders",
+      "WebGPUModelCacheCleanup",
+      "WebGPUModelCameraAndCapturePack",
+      "WebGPUModelIBLAndInstanceBindGroups",
+      "WebGPUModelLightUniformPack",
+      "WebGPUModelMaterialAndLightPack",
+      "WebGPUModelMaterialTextures",
+      "WebGPUModelPrimitiveCacheBuilder",
+      "WebGPUModelPrimitiveDerivedAndEdges",
+      "WebGPUModelShadowAndCaptureHelpers",
+      "WebGPUModelStageTypesAndConstants",
+      "WebGPUModelTypes",
+    ],
+  ],
+  [
+    "WebGPUModelPipelineCache",
+    [
+      "WebGPUModelVariantStateAndGetters",
+      "WebGPUModelDerivedPipelineBuilders",
+      "WebGPUModelMaterialBGLAndSamplers",
+      "WebGPUModelVertexAndColorBuilders",
+    ],
+  ],
+  ["MetadataWGSLPipelineStage", ["MetadataWGSLCodegenHelpers"]],
+  [
+    "WebGPUProceduralCloudRenderer",
+    [
+      "WebGPUCloudBindGroupFactory",
+      "WebGPUCloudCacheTypes",
+      "WebGPUCloudCompositeAndMaskPass",
+      "WebGPUCloudDestroyLifecycle",
+      "WebGPUCloudRegionalAndWeatherTextures",
+      "WebGPUCloudShadowDispatch",
+      "WebGPUCloudTemporalAndAttachments",
+    ],
+  ],
+  ["WebGPUCloudRenderer", ["WebGPUCloudResourcesAndVelocity"]],
+  ["WebGPUVolumetricFogRenderer", ["WebGPUVolumetricFogBindGroups"]],
+  ["CloudCollection", ["CloudCollectionHelpers"]],
 ]);
 
 /**

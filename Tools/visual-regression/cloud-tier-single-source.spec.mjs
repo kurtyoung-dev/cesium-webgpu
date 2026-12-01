@@ -210,7 +210,16 @@ const rendererCode = stripComments(rendererSource, { keepStrings: true });
 
 /** @type {Record<string, string>} */
 const constantExpressions = {};
-for (const file of [RENDERER_TS, DENSITY_TS, LAYOUT_TS, AIR_LIGHT_TS]) {
+// The renderer's moved constants live in its companion.
+const RENDERER_CACHE_TYPES_TS =
+  "packages/engine/Source/Renderer/WebGPU/WebGPUCloudCacheTypes.ts";
+for (const file of [
+  RENDERER_TS,
+  RENDERER_CACHE_TYPES_TS,
+  DENSITY_TS,
+  LAYOUT_TS,
+  AIR_LIGHT_TS,
+]) {
   const text = stripComments(read(file));
   for (const m of text.matchAll(
     /(?:export\s+)?const\s+([A-Z][A-Z0-9_]*)\s*=\s*([^;]+);/g,

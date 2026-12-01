@@ -103,7 +103,7 @@ const MUTANTS = {
    * throw on the first model frame of a recovery window.
    */
   "model-liveness-inert": {
-    file: "WebGPUModelRenderer.ts",
+    file: "WebGPUModelCameraAndCapturePack.ts",
     from: "      isDeviceLost(context.device)",
     to: "      (false && isDeviceLost(context.device))",
   },
@@ -165,7 +165,10 @@ registerHooks({
       // `resolveModelCameraArenaOwner` is module-private. Appending the export
       // is how `model-camera-arena.spec.mjs` already reaches it; the function
       // body itself is untouched.
-      source += "\nexport { resolveModelCameraArenaOwner };\n";
+      // The renderer's camera-and-capture companion exports it already.
+      if (!/\nexport function resolveModelCameraArenaOwner\(/.test(source)) {
+        source += "\nexport { resolveModelCameraArenaOwner };\n";
+      }
     }
     return {
       format: "module",
@@ -206,8 +209,9 @@ globalThis.GPUShaderStage ??= Object.freeze({
 const contextUrl = pathToFileURL(
   path.resolve(engineWebGPU, "WebGPUContext.ts"),
 ).href;
+// The model-arena resolver lives in the renderer's camera-and-capture companion.
 const modelRendererUrl = pathToFileURL(
-  path.resolve(engineWebGPU, "WebGPUModelRenderer.ts"),
+  path.resolve(engineWebGPU, "WebGPUModelCameraAndCapturePack.ts"),
 ).href;
 
 const { default: WebGPUContext } = await import(contextUrl);

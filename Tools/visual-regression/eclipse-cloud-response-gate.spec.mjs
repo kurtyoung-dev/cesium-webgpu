@@ -4379,9 +4379,19 @@ test("F3 the probe establishes the deck ISOLATION and the lane-B shadow geometry
     probe,
     /aimCamera\(julian, cfg\.groundPitchDegrees, cfg\.groundCameraHeight\)/,
   );
-  const engineCloud = readEngine(
-    "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
-  );
+  const engineCloud = [
+    "WebGPUProceduralCloudRenderer.ts",
+    // The renderer's moved declarations live in these companions.
+    "WebGPUCloudCacheTypes.ts",
+    "WebGPUCloudBindGroupFactory.ts",
+    "WebGPUCloudDestroyLifecycle.ts",
+    "WebGPUCloudTemporalAndAttachments.ts",
+    "WebGPUCloudRegionalAndWeatherTextures.ts",
+    "WebGPUCloudShadowDispatch.ts",
+    "WebGPUCloudCompositeAndMaskPass.ts",
+  ]
+    .map((file) => readEngine(`Renderer/WebGPU/${file}`))
+    .join("\n");
   assert.match(engineCloud, /const CLOUD_SHADOW_SIZE = 512;/);
   assert.match(engineCloud, /const CLOUD_SHADOW_FOOTPRINT_M = 60000\.0;/);
 

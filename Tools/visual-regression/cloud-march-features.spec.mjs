@@ -104,7 +104,21 @@ function sliceMarchFunctions(renderer) {
 }
 
 function worktreeRenderer() {
-  return lf(fs.readFileSync(path.join(root, RENDERER_PATH), "utf8"));
+  return [
+    RENDERER_PATH,
+    // The renderer's moved declarations live in these companions.
+    ...[
+      "WebGPUCloudCacheTypes.ts",
+      "WebGPUCloudBindGroupFactory.ts",
+      "WebGPUCloudDestroyLifecycle.ts",
+      "WebGPUCloudTemporalAndAttachments.ts",
+      "WebGPUCloudRegionalAndWeatherTextures.ts",
+      "WebGPUCloudShadowDispatch.ts",
+      "WebGPUCloudCompositeAndMaskPass.ts",
+    ].map((file) => path.posix.join(path.posix.dirname(RENDERER_PATH), file)),
+  ]
+    .map((file) => lf(fs.readFileSync(path.join(root, file), "utf8")))
+    .join("\n");
 }
 
 function baseRenderer() {

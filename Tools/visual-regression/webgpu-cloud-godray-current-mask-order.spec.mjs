@@ -131,6 +131,14 @@ const REAL_MASK_PATHS = [
   "WebGPUSceneRendererEnvironmentalEffects.ts",
   "WebGPUEnvironmentalEffectsCompositor.ts",
   "WebGPUProceduralCloudRenderer.ts",
+  // The renderer's moved declarations live in these companions.
+  "WebGPUCloudCacheTypes.ts",
+  "WebGPUCloudBindGroupFactory.ts",
+  "WebGPUCloudDestroyLifecycle.ts",
+  "WebGPUCloudTemporalAndAttachments.ts",
+  "WebGPUCloudRegionalAndWeatherTextures.ts",
+  "WebGPUCloudShadowDispatch.ts",
+  "WebGPUCloudCompositeAndMaskPass.ts",
   "WebGPUGodRayEffect.ts",
   "WebGPUPostProcessStageCollection.ts",
   "WebGPUBindGroupLayoutHelpers.ts",
@@ -248,6 +256,7 @@ const REAL_INTEGRATION_PATHS = [
   "WebGPUContext.ts",
   "GraphicsContext.ts",
   "CloudCollection.js",
+  "CloudCollectionHelpers.js",
   "CloudRenderMode.js",
 ];
 
@@ -2826,7 +2835,8 @@ test("copy fallback, duplicate mask, early retirement, and fabricated dispositio
   const earlyRetirement = await loadIntegrationHarness({
     overrides: [
       {
-        basename: "WebGPUProceduralCloudRenderer.ts",
+        // The lease retirement lives in the renderer's lifecycle companion.
+        basename: "WebGPUCloudDestroyLifecycle.ts",
         mutate: (source) =>
           replaceExactlyOnce(
             source,
@@ -2871,12 +2881,14 @@ test("copy fallback, duplicate mask, early retirement, and fabricated dispositio
   const omittedFutureCancellation = await loadIntegrationHarness({
     overrides: [
       {
-        basename: "WebGPUProceduralCloudRenderer.ts",
+        // The lease cancellation lives in the renderer's lifecycle companion,
+        // where its exported signature wraps.
+        basename: "WebGPUCloudDestroyLifecycle.ts",
         mutate: (source) =>
           replaceExactlyOnce(
             source,
-            "function cancelCloudPreparationLease(lease: CloudPreparationLease): void {\n  lease.godRayFutureOpen = false;\n  lease.lateVisibleFutureOpen = false;",
-            "function cancelCloudPreparationLease(lease: CloudPreparationLease): void {",
+            "): void {\n  lease.godRayFutureOpen = false;\n  lease.lateVisibleFutureOpen = false;",
+            "): void {",
             "omit cancellation of unused cloud futures",
           ),
         label: "omit unused cloud future cancellation",
@@ -2891,7 +2903,8 @@ test("copy fallback, duplicate mask, early retirement, and fabricated dispositio
   const lateUniformRewrite = await loadIntegrationHarness({
     overrides: [
       {
-        basename: "WebGPUProceduralCloudRenderer.ts",
+        // The late execution lives in the renderer's mask-pass companion.
+        basename: "WebGPUCloudCompositeAndMaskPass.ts",
         mutate: (source) =>
           replaceExactlyOnce(
             source,
@@ -4142,7 +4155,8 @@ test("binding 11 of the cloud march bind group is the exact transmittance view t
   const mutant = await loadIntegrationHarness({
     overrides: [
       {
-        basename: "WebGPUProceduralCloudRenderer.ts",
+        // The march bind group is built in the renderer's bind-group companion.
+        basename: "WebGPUCloudBindGroupFactory.ts",
         mutate: (source) =>
           replaceExactlyOnce(
             source,

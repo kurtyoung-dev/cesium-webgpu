@@ -490,7 +490,7 @@ test("the WebGPU globe and model packers take the scene light direction, not the
     /const lightDir = uniformState[.]lightDirectionEC;/,
   );
   assert.match(
-    read(engine("Renderer/WebGPU/WebGPUModelRenderer.ts")),
+    read(engine("Renderer/WebGPU/WebGPUModelMaterialAndLightPack.ts")),
     /const sunDir =[\n][\s]*frameState[.]context[?][.]uniformState[?][.]lightDirectionEC [|][|]/,
   );
   assert.match(

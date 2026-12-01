@@ -64,9 +64,17 @@ const readSource = (p) => fs.readFileSync(p, "utf8").replace(/\r\n/g, "\n");
 const leafSource = readSource(
   path.join(engineWebGPU, "WebGPUModelMetadataVariantKey.ts"),
 );
-const cacheSource = readSource(
-  path.join(engineWebGPU, "WebGPUModelPipelineCache.ts"),
-);
+// The model pipeline cache is a host file plus companion files; its variant
+// getters live in the variant-state companion.
+const cacheSource = [
+  "WebGPUModelPipelineCache.ts",
+  "WebGPUModelVariantStateAndGetters.ts",
+  "WebGPUModelDerivedPipelineBuilders.ts",
+  "WebGPUModelMaterialBGLAndSamplers.ts",
+  "WebGPUModelVertexAndColorBuilders.ts",
+]
+  .map((name) => readSource(path.join(engineWebGPU, name)))
+  .join("\n");
 
 // The leaf imports the real define registry. Rewiring that ONE specifier to an
 // absolute URL lets a mutated copy be imported from a data: URL while still

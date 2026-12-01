@@ -9,9 +9,17 @@ import { readFile } from "node:fs/promises";
 import test, { before } from "node:test";
 import { transform } from "esbuild";
 
-const rendererUrl = new URL(
-  "../../packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts",
-  import.meta.url,
+// The packer lives in the renderer's material-and-light companion; its two
+// call sites stay in the renderer.
+const rendererUrls = [
+  "WebGPUModelRenderer.ts",
+  "WebGPUModelMaterialAndLightPack.ts",
+].map(
+  (name) =>
+    new URL(
+      `../../packages/engine/Source/Renderer/WebGPU/${name}`,
+      import.meta.url,
+    ),
 );
 
 let packMaterialUniforms;
@@ -149,7 +157,11 @@ ${callSource}`,
 }
 
 before(async () => {
-  const source = (await readFile(rendererUrl, "utf8")).replaceAll("\r\n", "\n");
+  const source = (
+    await Promise.all(rendererUrls.map((url) => readFile(url, "utf8")))
+  )
+    .join("\n")
+    .replaceAll("\r\n", "\n");
   packMaterialUniforms = await compilePacker(
     extractFunction(source, "function packMaterialUniforms("),
   );

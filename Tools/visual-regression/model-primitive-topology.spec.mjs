@@ -101,6 +101,34 @@ const PrimitiveType = (
 
 const readSource = (path) => readFileSync(path, "utf8");
 
+// The model renderer and the model pipeline cache are each a host file plus
+// companion files; a contract on either reads the host and its companions as
+// one text.
+const MODEL_RENDERER_FILES = [
+  "WebGPUModelRenderer.ts",
+  "WebGPUModelBuffersAndCustomShaders.ts",
+  "WebGPUModelCacheCleanup.ts",
+  "WebGPUModelCameraAndCapturePack.ts",
+  "WebGPUModelIBLAndInstanceBindGroups.ts",
+  "WebGPUModelLightUniformPack.ts",
+  "WebGPUModelMaterialAndLightPack.ts",
+  "WebGPUModelMaterialTextures.ts",
+  "WebGPUModelPrimitiveCacheBuilder.ts",
+  "WebGPUModelPrimitiveDerivedAndEdges.ts",
+  "WebGPUModelShadowAndCaptureHelpers.ts",
+  "WebGPUModelStageTypesAndConstants.ts",
+  "WebGPUModelTypes.ts",
+];
+const MODEL_PIPELINE_CACHE_FILES = [
+  "WebGPUModelPipelineCache.ts",
+  "WebGPUModelVariantStateAndGetters.ts",
+  "WebGPUModelDerivedPipelineBuilders.ts",
+  "WebGPUModelMaterialBGLAndSamplers.ts",
+  "WebGPUModelVertexAndColorBuilders.ts",
+];
+const readFamily = (names) =>
+  names.map((name) => readSource(resolve(engineWebGPU, name))).join("\n");
+
 // ─── Fixtures read from the real upstream KHR_mesh_primitive_restart assets ──
 
 /**
@@ -661,8 +689,7 @@ test("F5: the primitive state emits both fields together or neither", () => {
 // ─── G. Preparation, not draw ────────────────────────────────────────────────
 
 test("G1: the realization runs exactly once in the renderer, inside ensurePrimitiveCache", () => {
-  const path = resolve(engineWebGPU, "WebGPUModelRenderer.ts");
-  const source = readSource(path);
+  const source = readFamily(MODEL_RENDERER_FILES);
   assert.match(
     source,
     /import \{ realizeModelPrimitiveTopology \} from "\.\/WebGPUModelTopology\.js";/,
@@ -677,7 +704,7 @@ test("G1: the realization runs exactly once in the renderer, inside ensurePrimit
   // per-primitive preparation builder. If the call ever migrates into a
   // per-frame command builder, this fails.
   const before = source.slice(0, callIndex);
-  const declarations = [...before.matchAll(/\nfunction (\w+)/g)];
+  const declarations = [...before.matchAll(/\n(?:export )?function (\w+)/g)];
   const enclosing = declarations[declarations.length - 1][1];
   assert.equal(
     enclosing,
@@ -687,7 +714,7 @@ test("G1: the realization runs exactly once in the renderer, inside ensurePrimit
 });
 
 test("G2: no draw-time conversion — the renderer reads the realized list, never rebuilds it", () => {
-  const source = readSource(resolve(engineWebGPU, "WebGPUModelRenderer.ts"));
+  const source = readFamily(MODEL_RENDERER_FILES);
   // The conversion helpers are preparation-only and must not be reachable from
   // this file at all; the renderer consumes `topologyRealization.indexData`.
   assert.ok(!source.includes("expandLineLoopToLineList"));
@@ -702,9 +729,7 @@ test("G2: no draw-time conversion — the renderer reads the realized list, neve
 // ─── H. One enforceable home ─────────────────────────────────────────────────
 
 test("H1: the model pipeline cache never spells the topology axis inline", () => {
-  const source = readSource(
-    resolve(engineWebGPU, "WebGPUModelPipelineCache.ts"),
-  );
+  const source = readFamily(MODEL_PIPELINE_CACHE_FILES);
   const primitiveBlocks = [...source.matchAll(/^ *primitive: (.*)$/gm)].map(
     (match) => match[1].trim(),
   );
@@ -745,7 +770,7 @@ test("H2: the shadow cast pipeline uses the same builder and the same key axis",
 });
 
 test("H3: the model renderer carries both halves of the axis on every consumer", () => {
-  const source = readSource(resolve(engineWebGPU, "WebGPUModelRenderer.ts"));
+  const source = readFamily(MODEL_RENDERER_FILES);
   // Shadow caster, env-capture record, and the sticky pipeline-cache state.
   assert.match(
     source,

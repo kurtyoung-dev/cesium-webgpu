@@ -32,12 +32,36 @@ const readSource = async (relative) =>
     "\n",
   );
 
-const rendererSource = await readSource(
-  "Renderer/WebGPU/WebGPUModelRenderer.ts",
-);
-const pipelineSource = await readSource(
-  "Renderer/WebGPU/WebGPUModelPipelineCache.ts",
-);
+// The model renderer and the model pipeline cache are each a host file plus
+// companion files, read here as one text each.
+const readFamily = async (names) =>
+  (
+    await Promise.all(
+      names.map((name) => readSource(`Renderer/WebGPU/${name}`)),
+    )
+  ).join("\n");
+const rendererSource = await readFamily([
+  "WebGPUModelRenderer.ts",
+  "WebGPUModelPrimitiveDerivedAndEdges.ts",
+  "WebGPUModelBuffersAndCustomShaders.ts",
+  "WebGPUModelCacheCleanup.ts",
+  "WebGPUModelCameraAndCapturePack.ts",
+  "WebGPUModelIBLAndInstanceBindGroups.ts",
+  "WebGPUModelLightUniformPack.ts",
+  "WebGPUModelMaterialAndLightPack.ts",
+  "WebGPUModelMaterialTextures.ts",
+  "WebGPUModelPrimitiveCacheBuilder.ts",
+  "WebGPUModelShadowAndCaptureHelpers.ts",
+  "WebGPUModelStageTypesAndConstants.ts",
+  "WebGPUModelTypes.ts",
+]);
+const pipelineSource = await readFamily([
+  "WebGPUModelPipelineCache.ts",
+  "WebGPUModelVariantStateAndGetters.ts",
+  "WebGPUModelDerivedPipelineBuilders.ts",
+  "WebGPUModelMaterialBGLAndSamplers.ts",
+  "WebGPUModelVertexAndColorBuilders.ts",
+]);
 const deviceResourcesSource = await readSource(
   "Renderer/WebGPU/WebGPUModelDeviceResources.ts",
 );
@@ -168,11 +192,15 @@ function makeDevice() {
   };
 }
 
+// A companion's functions are exported, so a slice also ends at the next
+// exported declaration or export list.
 function functionSlice(source, name) {
   const start = source.indexOf(`function ${name}(`);
   assert.notEqual(start, -1, `missing function ${name}`);
-  const next = source.indexOf("\nfunction ", start + 1);
-  return source.slice(start, next === -1 ? source.length : next);
+  const ends = ["\nfunction ", "\nexport function ", "\nexport {"]
+    .map((marker) => source.indexOf(marker, start + 1))
+    .filter((index) => index !== -1);
+  return source.slice(start, ends.length ? Math.min(...ends) : source.length);
 }
 
 function makeStubHarness(device, resourceGeneration = 0) {

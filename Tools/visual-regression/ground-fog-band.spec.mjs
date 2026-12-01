@@ -101,12 +101,15 @@ const DOMAIN_WGSL =
   "packages/engine/Source/Shaders/WebGPU/Environment/CloudDensityDomain.wgsl";
 const RENDERER_TS =
   "packages/engine/Source/Renderer/WebGPU/WebGPUVolumetricFogRenderer.ts";
+// The renderer's module-level layout constants and types live in this companion.
+const RENDERER_BIND_GROUPS_TS =
+  "packages/engine/Source/Renderer/WebGPU/WebGPUVolumetricFogBindGroups.ts";
 const BAND_TS = "packages/engine/Source/Renderer/WebGPU/WebGPUGroundFogBand.ts";
 const PROBE_MJS = "Tools/visual-regression/probe-ground-fog.mjs";
 const CONDITIONS_JS = "packages/engine/Source/Scene/AtmosphericConditions.js";
 
 const fogSource = read(FOG_WGSL);
-const rendererSource = read(RENDERER_TS);
+const rendererSource = `${read(RENDERER_TS)}\n${read(RENDERER_BIND_GROUPS_TS)}`;
 const probeSource = read(PROBE_MJS);
 const conditionsSource = read(CONDITIONS_JS);
 

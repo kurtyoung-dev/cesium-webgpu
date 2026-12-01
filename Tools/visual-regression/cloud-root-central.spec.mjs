@@ -270,14 +270,15 @@ async function assertCleanup(type) {
 }
 test("unreachable bridge cleanup fails actual context teardown predicate", async () => {
   await assertCleanup(engine);
-  const mutant = await loadCentral((text, name) =>
-    name === "WebGPUProceduralCloudRenderer.ts"
-      ? text.replace(
-          "spatialRootBridge?.destroy();",
-          "false && spatialRootBridge?.destroy();",
-        )
-      : text,
-  );
+  // The context teardown lives in the renderer's lifecycle companion.
+  const mutant = await loadCentral((text, name) => {
+    if (name !== "WebGPUCloudDestroyLifecycle.ts") return text;
+    assert.ok(text.includes("spatialRootBridge?.destroy();"));
+    return text.replace(
+      "spatialRootBridge?.destroy();",
+      "false && spatialRootBridge?.destroy();",
+    );
+  });
   await assert.rejects(assertCleanup(mutant), assert.AssertionError);
 });
 

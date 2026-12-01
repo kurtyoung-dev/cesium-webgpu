@@ -95,9 +95,19 @@ const typedCloudShaderSource = preprocess(
   0,
   shaderDefines.ShaderDefineExt.CLOUD_WEATHER_MATERIAL,
 );
-const rendererSource = read(
-  "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
-);
+const rendererSource = [
+  "WebGPUProceduralCloudRenderer.ts",
+  // The renderer's moved declarations live in these companions.
+  "WebGPUCloudCacheTypes.ts",
+  "WebGPUCloudBindGroupFactory.ts",
+  "WebGPUCloudDestroyLifecycle.ts",
+  "WebGPUCloudTemporalAndAttachments.ts",
+  "WebGPUCloudRegionalAndWeatherTextures.ts",
+  "WebGPUCloudShadowDispatch.ts",
+  "WebGPUCloudCompositeAndMaskPass.ts",
+]
+  .map((file) => read(`packages/engine/Source/Renderer/WebGPU/${file}`))
+  .join("\n");
 const profileSource = read("packages/engine/Source/Scene/CloudTypeProfile.js");
 
 function functionSource(source, name) {

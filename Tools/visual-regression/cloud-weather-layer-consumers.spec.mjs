@@ -23,7 +23,19 @@ const gpu = "packages/engine/Source/Renderer/WebGPU/";
 const scene = "packages/engine/Source/Scene/";
 const shaders = "packages/engine/Source/Shaders/WebGPU/Environment/";
 const rendererPath = gpu + "WebGPUProceduralCloudRenderer.ts";
-const renderer = read(rendererPath);
+const renderer = [
+  "WebGPUProceduralCloudRenderer.ts",
+  // The renderer's moved declarations live in these companions.
+  "WebGPUCloudCacheTypes.ts",
+  "WebGPUCloudBindGroupFactory.ts",
+  "WebGPUCloudDestroyLifecycle.ts",
+  "WebGPUCloudTemporalAndAttachments.ts",
+  "WebGPUCloudRegionalAndWeatherTextures.ts",
+  "WebGPUCloudShadowDispatch.ts",
+  "WebGPUCloudCompositeAndMaskPass.ts",
+]
+  .map((file) => read(gpu + file))
+  .join("\n");
 function block(source, name) {
   const start = source.indexOf("fn " + name + "("),
     body = source.indexOf("{", start);

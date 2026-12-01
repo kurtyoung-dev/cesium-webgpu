@@ -122,6 +122,8 @@ function sourceProvenance() {
   const sourceMap = JSON.parse(fs.readFileSync(sourceMapPath, "utf8"));
   const typescriptPaths = [
     "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
+    // The temporal resources and resolve bind groups live in this companion.
+    "packages/engine/Source/Renderer/WebGPU/WebGPUCloudTemporalAndAttachments.ts",
     "packages/engine/Source/Renderer/WebGPU/WebGPUCloudTemporalHistory.ts",
   ];
   const sourceMapPairs = typescriptPaths.map((sourcePath) => {

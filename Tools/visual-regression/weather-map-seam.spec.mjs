@@ -62,13 +62,28 @@ const wgslSource = fs.readFileSync(
   ),
   "utf8",
 );
-const rendererSource = fs.readFileSync(
-  path.join(
-    root,
-    "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
-  ),
-  "utf8",
-);
+const rendererSource = [
+  "WebGPUProceduralCloudRenderer.ts",
+  // The renderer's moved declarations live in these companions.
+  "WebGPUCloudCacheTypes.ts",
+  "WebGPUCloudBindGroupFactory.ts",
+  "WebGPUCloudDestroyLifecycle.ts",
+  "WebGPUCloudTemporalAndAttachments.ts",
+  "WebGPUCloudRegionalAndWeatherTextures.ts",
+  "WebGPUCloudShadowDispatch.ts",
+  "WebGPUCloudCompositeAndMaskPass.ts",
+]
+  .map((file) =>
+    fs
+      .readFileSync(
+        path.join(root, "packages/engine/Source/Renderer/WebGPU", file),
+        "utf8",
+      )
+      // A companion exports what the host imports; the slices below cut
+      // declaration to declaration, so the keyword is read as main has it.
+      .replace(/^export (?=function )/gm, ""),
+  )
+  .join("\n");
 
 // The ONE definition of the weather-texture size, imported rather than
 // hand-copied. The renderer's `WEATHER_TEX_W` / `WEATHER_TEX_H` literals are a

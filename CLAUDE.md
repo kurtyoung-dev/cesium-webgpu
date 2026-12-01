@@ -126,7 +126,7 @@ the full bar (behaviour spec + inertness mutant + separate review + the named Ed
 carry a spec only where there is logic worth pinning AND an npm runner home. Docs, comments and demo
 text carry review plus one capture where visual - no spec. A spec with no runner home is a review
 blocker. Where a probe can measure the feature directly, the probe is the acceptance.
-The optional adversarial verifier: `/seat-duties`; the wave-end gate: `/build-and-variants`.
+Landing trains, off-by-default bar, verifier: `/seat-duties`; wave-end gate: `/build-and-variants`.
 
 ## Probe Kit - Kit First (maintainer rule, 2026-10-08)
 

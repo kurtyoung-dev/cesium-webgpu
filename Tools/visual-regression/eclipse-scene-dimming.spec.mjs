@@ -484,7 +484,14 @@ const globeJs = readEngine("Scene/Globe.js");
 const skyAtmosphereJs = readEngine("Scene/SkyAtmosphere.js");
 const webgpuSky = readEngine("Renderer/WebGPU/WebGPUSkyAtmosphereRenderer.js");
 const conditions = readEngine("Scene/AtmosphericConditions.js");
-const webgpuModel = readEngine("Renderer/WebGPU/WebGPUModelRenderer.ts");
+// The model renderer's light pack lives in its material-and-light companion
+// and the frame-state shape it reads in the shadow-and-capture companion.
+const webgpuModel = [
+  "Renderer/WebGPU/WebGPUModelMaterialAndLightPack.ts",
+  "Renderer/WebGPU/WebGPUModelShadowAndCaptureHelpers.ts",
+]
+  .map(readEngine)
+  .join("\n");
 const modelPbrWgsl = readEngine("Shaders/WebGPU/Model/ModelPBRComplete.wgsl");
 const lightingStageGlsl = readEngine("Shaders/Model/LightingStageFS.glsl");
 

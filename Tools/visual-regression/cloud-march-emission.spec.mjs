@@ -75,9 +75,19 @@ const enginePath = (p) => path.join(root, "packages/engine/Source", p);
 const readEngine = (p) =>
   fs.readFileSync(enginePath(p), "utf8").replace(/\r\n/g, "\n");
 
-const cloudRenderer = readEngine(
-  "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
-);
+const cloudRenderer = [
+  "WebGPUProceduralCloudRenderer.ts",
+  // The renderer's moved declarations live in these companions.
+  "WebGPUCloudCacheTypes.ts",
+  "WebGPUCloudBindGroupFactory.ts",
+  "WebGPUCloudDestroyLifecycle.ts",
+  "WebGPUCloudTemporalAndAttachments.ts",
+  "WebGPUCloudRegionalAndWeatherTextures.ts",
+  "WebGPUCloudShadowDispatch.ts",
+  "WebGPUCloudCompositeAndMaskPass.ts",
+]
+  .map((file) => readEngine(`Renderer/WebGPU/${file}`))
+  .join("\n");
 const attachmentModuleSource = readEngine(
   "Renderer/WebGPU/WebGPUCloudReconstructionAttachments.ts",
 );

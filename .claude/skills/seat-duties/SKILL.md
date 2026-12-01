@@ -54,6 +54,17 @@ from before the Batch-977 attestation are not precedent. Rules and specs:
 An optional second, adversarial Opus verifier (R-2026-09-11-1, `ORCHESTRATION_HANDBOOK.md` §7) may be added by the seat for
 batches flagged as important; it is briefed to refute the packet, and a REFUTED verdict returns the lane before landing.
 
+**Landing trains (R-2026-11-30-M1).** Ready lanes land as a train, not one by one. Each lane's own patch is frozen and
+gets its one review pass; the patches are then put on one tree, where the gates, the browser suites and the pixel
+sitting run once; the train lands as one commit, or as one commit a lane where the lanes share no file. A red is
+bisected (each lane's frozen patch alone on main), and a lane that fails leaves the train without holding the others.
+The suites run once, on the landing tree: a lane is not gated on its own first.
+
+**The bar for a feature that is off by default (R-2026-11-30-M1).** Whoever built it, a feature that a page has to
+switch on lands on the suites, pixel identity for a page that sets nothing, and one review pass. The full bar of
+`CLAUDE.md` ("Proof Bar and Wave-End Gate") applies when its default flips, and no default flips before the seat's own
+browser review of the feature.
+
 **Shared files at landing.** Every family edits the rig census in `rig-registry.spec.mjs`, `RIG_TAGS` and the
 shrink-only `lib/*-allowlist.mjs` files; the seat rebases a frozen lane patch's hunks on those files onto the tip with
 `Tools/landing/rebase-shared.mjs` instead of resolving the conflicts by hand.

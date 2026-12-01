@@ -56,7 +56,22 @@ const tierPresetsPath = path.join(
   "packages/engine/Source/Renderer/WebGPU/WebGPUCloudTierPresets.ts",
 );
 
-const rendererSource = fs.readFileSync(rendererPath, "utf8");
+// The renderer's moved declarations live in these companions, read ahead of
+// the host so a declaration still precedes the frame code that uses it.
+const rendererSource = [
+  "WebGPUCloudCacheTypes.ts",
+  "WebGPUCloudBindGroupFactory.ts",
+  "WebGPUCloudDestroyLifecycle.ts",
+  "WebGPUCloudTemporalAndAttachments.ts",
+  "WebGPUCloudRegionalAndWeatherTextures.ts",
+  "WebGPUCloudShadowDispatch.ts",
+  "WebGPUCloudCompositeAndMaskPass.ts",
+  "WebGPUProceduralCloudRenderer.ts",
+]
+  .map((file) =>
+    fs.readFileSync(path.join(path.dirname(rendererPath), file), "utf8"),
+  )
+  .join("\n");
 const shaderSource = fs.readFileSync(shaderPath, "utf8");
 const helperSource = fs.readFileSync(helperPath, "utf8");
 const tierPresetsSource = fs.readFileSync(tierPresetsPath, "utf8");

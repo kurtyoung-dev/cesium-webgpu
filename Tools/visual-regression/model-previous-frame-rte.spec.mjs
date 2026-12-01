@@ -57,7 +57,7 @@ const root = path.resolve(here, "..", "..");
 const OVERRIDES = {
   "packages/engine/Source/Shaders/WebGPU/Model/ModelPBRComplete.wgsl":
     process.env.MODEL_RTE_SHADER,
-  "packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts":
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelCameraAndCapturePack.ts":
     process.env.MODEL_RTE_RENDERER,
 };
 
@@ -69,8 +69,9 @@ const read = (relativePath) =>
     "utf8",
   );
 
+// The model renderer's camera packer lives in its camera-and-capture companion.
 const RENDERER_TS =
-  "packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts";
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelCameraAndCapturePack.ts";
 const ARENA_TS =
   "packages/engine/Source/Renderer/WebGPU/WebGPUModelCameraArena.ts";
 const LOG_DEPTH_TS = "packages/engine/Source/Renderer/WebGPU/WebGPULogDepth.ts";

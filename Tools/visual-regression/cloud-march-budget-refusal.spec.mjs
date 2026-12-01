@@ -175,6 +175,14 @@ function loadResolver(mutant) {
 // ones the cloud frame preparation reaches. Everything else is a Proxy stub.
 const REAL_PATHS = [
   "WebGPUProceduralCloudRenderer.ts",
+  // The renderer's moved declarations live in these companions.
+  "WebGPUCloudCacheTypes.ts",
+  "WebGPUCloudBindGroupFactory.ts",
+  "WebGPUCloudDestroyLifecycle.ts",
+  "WebGPUCloudTemporalAndAttachments.ts",
+  "WebGPUCloudRegionalAndWeatherTextures.ts",
+  "WebGPUCloudShadowDispatch.ts",
+  "WebGPUCloudCompositeAndMaskPass.ts",
   "WebGPUBindGroupLayoutHelpers.ts",
   "WebGPUBindGroupCache.ts",
   "WebGPUCloudObservability.ts",
