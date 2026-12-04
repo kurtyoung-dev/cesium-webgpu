@@ -117,6 +117,10 @@ const PRESEED = [
     "GlobeWater",
     "GlobeSurfaceTileProvider",
     "OceanSurfacePrimitive",
+    // The primitive's companion: a stub it shares with the host must declare
+    // what both import, and a companion outside the entry's directory is not
+    // seeded by the bundler.
+    "OceanSurfacePrimitiveHelpers",
   ].map((s) => path.join(engine, "Scene", `${s}.js`)),
 ];
 

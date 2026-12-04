@@ -225,6 +225,22 @@ export const C12_29_S5_BUILD_SOURCE_FILES = Object.freeze(
   ),
 );
 
+/**
+ * Companion modules of split hosts in the boundary above. The boundary is also
+ * the identity of evidence already published, from before the split, so it
+ * stays as it is; the probe proves these files against the build source map
+ * too, and refuses the run when one differs, as it would refuse for its host.
+ */
+export const C12_29_S5_SPLIT_COMPANION_SOURCE_FILES = Object.freeze([
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTileBlocksUB.ts",
+]);
+
+/** The live source boundary: the evidence boundary and the companions. */
+export const C12_29_S5_LIVE_SOURCE_FILES = Object.freeze([
+  ...C12_29_S5_SOURCE_FILES,
+  ...C12_29_S5_SPLIT_COMPANION_SOURCE_FILES,
+]);
+
 export const C12_29_S5_BUILD_SOURCE_MAP = "Build/CesiumUnminified/index.js.map";
 
 const FINAL_STATUSES = new Set(["PASS", "FAIL", "STRUCTURAL", "ERROR"]);

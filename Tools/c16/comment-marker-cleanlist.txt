@@ -137,14 +137,17 @@ packages/engine/Source/Renderer/WebGPU/WebGPUGlobeFragmentDebug.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUGlobeLightingFade.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUGlobeMaterial.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraUB.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraBlocksUB.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceLayouts.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelineKey.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUGlobeDerivedPassPipelines.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceShaders.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTextures.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTileBuffers.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTileUB.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTileBlocksUB.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTypes.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceWireframe.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTranslucencyState.ts
@@ -184,6 +187,7 @@ packages/engine/Source/Scene/IonWorldImageryStyle.js
 packages/engine/Source/Scene/MapboxImageryProvider.js
 packages/engine/Source/Scene/MapboxStyleImageryProvider.js
 packages/engine/Source/Scene/OceanSurfacePrimitive.js
+packages/engine/Source/Scene/OceanSurfacePrimitiveHelpers.js
 packages/engine/Source/Scene/OpenStreetMapImageryProvider.js
 packages/engine/Source/Scene/SingleTileImageryProvider.js
 packages/engine/Source/Scene/TileCoordinatesImageryProvider.js
@@ -192,6 +196,12 @@ packages/engine/Source/Scene/TileMapServiceImageryProvider.js
 packages/engine/Source/Scene/TimeDynamicImagery.js
 packages/engine/Source/Scene/UrlTemplateImageryProvider.js
 packages/engine/Source/Scene/WaterClassificationProvider.ts
+packages/engine/Source/Scene/LakeWaterClassificationProvider.ts
+packages/engine/Source/Scene/CloudTiledWaterAndBathymetryProvider.ts
+packages/engine/Source/Scene/RiverWaterClassificationProvider.ts
+packages/engine/Source/Scene/PMTilesWaterAndBathymetryProvider.ts
+packages/engine/Source/Scene/GlobalCoastlinePolygonRaster.ts
+packages/engine/Source/Scene/GlobalCoastlineEdtShelter.ts
 packages/engine/Source/Scene/WebMapServiceImageryProvider.js
 packages/engine/Source/Scene/WebMapTileServiceImageryProvider.js
 packages/engine/Source/Scene/createWorldImageryAsync.js
@@ -278,6 +288,7 @@ packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessTonemapStage.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessUserStages.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUSSREffect.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUTAAEffect.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUTAAMath.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUVolumetricFogBindGroups.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUVolumetricFogRenderer.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUVolumetricFogResources.ts
@@ -621,6 +632,9 @@ packages/engine/Source/Shaders/WebGPU/Primitive/PrimitivePickMatLit.wgsl
 packages/engine/Source/Shaders/WebGPU/Primitive/PrimitivePickPhong.wgsl
 packages/engine/Source/Shaders/WebGPU/Primitive/PrimitivePickPhongTextured.wgsl
 packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatRenderer.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatDataAndSort.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatPipelines.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatShader.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUVoxelRenderer.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUVoxelDataUpload.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUVoxelCustomShaderCodegen.ts
@@ -633,6 +647,7 @@ packages/engine/Source/Renderer/WebGPU/WebGPUBufferPrimitiveRenderer.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUInvertClassification.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUTranslucentTileClassification.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUPrimitiveShaders.js
+packages/engine/Source/Renderer/WebGPU/WebGPUPrimitiveVertexLayouts.js
 packages/engine/Source/Renderer/WebGPU/WebGPUBufferPolygonRenderer.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUBufferPolylineRenderer.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUResidentInstanceBuffer.ts
@@ -647,6 +662,8 @@ packages/engine/Source/Renderer/WebGPU/WebGPUCSMRenderer.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUCubeMapPanoramaRenderer.js
 packages/engine/Source/Renderer/WebGPU/WebGPUShadowCastTargetState.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUShadowMapRenderer.js
+packages/engine/Source/Renderer/WebGPU/WebGPUShadowCastVariants.js
+packages/engine/Source/Renderer/WebGPU/WebGPUShadowCastPipelines.js
 packages/engine/Source/Renderer/WebGPU/WebGPUShadowReceiveTransform.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUSkyAtmosphereRenderer.js
 packages/engine/Source/Renderer/WebGPU/WebGPUWeatherRenderer.ts
@@ -699,6 +716,7 @@ packages/engine/Source/Scene/GBufferFramebuffer.js
 # constraints remain beside the code.
 packages/engine/Source/Scene/Scene.js
 packages/engine/Source/Scene/CesiumDebug.js
+packages/engine/Source/Scene/CesiumDebugSubsystems.js
 # WebGPU scene-frustum, image-based-lighting, and classification routing family.
 packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererFrustumLoop.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUImageBasedLighting.ts
@@ -718,6 +736,9 @@ packages/engine/Source/Renderer/WebGPU/WebGPUGPUSortKeysDispatcher.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUBufferPointRenderer.ts
 packages/engine/Source/Shaders/WebGPU/Compute/VolumetricFog.wgsl
 packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudRenderer.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudLodAndVelocity.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudPipelinesAndBuffers.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudShaders.ts
 
 # Renderer/WebGPU long-tail comment remediation (lane Frea). Feature-renderer
 # registry, 3D-tile pass orchestration, Hi-Z occlusion, model pipeline cache,
@@ -730,6 +751,7 @@ packages/engine/Source/Renderer/WebGPU/AsyncResourceMonitor.ts
 packages/engine/Source/Renderer/WebGPU/AsyncResourceTelemetry.ts
 packages/engine/Source/Renderer/WebGPU/RenderStateToPipelineVariant.ts
 packages/engine/Source/Renderer/WebGPU/Stubs/WebGLStubTexture.ts
+packages/engine/Source/Renderer/WebGPU/Stubs/WebGLStubTextureUploadHelpers.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUBoundingVolumeDebugPass.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUCanvasClearState.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUClipDistancePrecompute.ts

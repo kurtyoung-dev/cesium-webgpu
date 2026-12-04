@@ -1639,10 +1639,11 @@ test("F8 the WebGPU packer asks for the Moon in the frame its shader shades in",
     !call[1].includes("moonDirectionWC"),
     "a world-space bearing here would steer the glint into the wrong hemisphere",
   );
-  // The FFT surface, which shades in world space, asks for the other one.
-  const ocean = read(
-    path.join(ROOT, "packages/engine/Source/Scene/OceanSurfacePrimitive.js"),
-  );
+  // The FFT surface, which shades in world space, asks for the other one. The
+  // primitive is a host file plus a helpers companion, read as one text.
+  const ocean = ["OceanSurfacePrimitive.js", "OceanSurfacePrimitiveHelpers.js"]
+    .map((name) => read(path.join(ROOT, "packages/engine/Source/Scene", name)))
+    .join("\n");
   assert.match(
     ocean,
     /frameState\?\.moonDirectionWC/,

@@ -126,6 +126,11 @@ const MODEL_PIPELINE_CACHE_FILES = [
   "WebGPUModelMaterialBGLAndSamplers.ts",
   "WebGPUModelVertexAndColorBuilders.ts",
 ];
+const SHADOW_MAP_RENDERER_FILES = [
+  "WebGPUShadowMapRenderer.js",
+  "WebGPUShadowCastVariants.js",
+  "WebGPUShadowCastPipelines.js",
+];
 const readFamily = (names) =>
   names.map((name) => readSource(resolve(engineWebGPU, name))).join("\n");
 
@@ -526,9 +531,7 @@ test("E2: the same aliasing distinction reaches the shadow cast key", () => {
   // producer calls. Pinning the verbatim body is what stops this from being a
   // re-derivation that agrees with itself: if the producer's formula moves,
   // this assertion fails even though the arithmetic below would still pass.
-  const source = readSource(
-    resolve(engineWebGPU, "WebGPUShadowMapRenderer.js"),
-  );
+  const source = readFamily(SHADOW_MAP_RENDERER_FILES);
   const body = source.slice(
     source.indexOf("function getShadowCastPipelineCacheKey("),
   );
@@ -753,9 +756,7 @@ test("H1: the model pipeline cache never spells the topology axis inline", () =>
 });
 
 test("H2: the shadow cast pipeline uses the same builder and the same key axis", () => {
-  const source = readSource(
-    resolve(engineWebGPU, "WebGPUShadowMapRenderer.js"),
-  );
+  const source = readFamily(SHADOW_MAP_RENDERER_FILES);
   const primitiveBlocks = [...source.matchAll(/^ *primitive: (.*)$/gm)].map(
     (match) => match[1].trim(),
   );

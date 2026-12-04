@@ -240,7 +240,9 @@ const AT_RISK = [
   "WebGPUCloudRenderer.ts",
   "WebGPUFlowFieldRenderer.ts",
   "WebGPUComputeInstanceRenderer.ts",
-  "WebGPUGaussianSplatRenderer.ts",
+  // The splat renderer's pipeline descriptors live in this companion of
+  // WebGPUGaussianSplatRenderer.ts.
+  "WebGPUGaussianSplatPipelines.ts",
   // Gates LOG_DEPTH on the PICK fleet only; its pick names carry `[ld]`.
   "WebGPUVoxelRenderer.ts",
 ];
@@ -353,6 +355,10 @@ const EXEMPT = new Map([
     "the shader-module factory: compiles modules and names none of the pipelines that consume them; its LOG_DEPTH mention is the init-time module prewarm list, whose masks must match what WebGPUGlobeSurfacePipelines.ts later requests",
   ],
   ["cesium-js-types.d.ts", "ambient type declarations only"],
+  [
+    "WebGPUGlobeDerivedPassPipelines.ts",
+    "the globe pipeline host surface, descriptor conversion and the synchronous capture resolve; names are built in WebGPUGlobeSurfacePipelines.ts",
+  ],
 ]);
 
 // ─── lexical helpers ─────────────────────────────────────────────────────────

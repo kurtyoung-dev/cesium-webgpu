@@ -28,7 +28,20 @@ const WEBGPU_DIR = resolve(
 );
 const GUARD_FILE = join(WEBGPU_DIR, "WebGPUPipelineRequestGuard.ts");
 const RENDERER_FILE = join(WEBGPU_DIR, "WebGPUGaussianSplatRenderer.ts");
+// `tryResolveSplatPipelines` and `attachSplatVelocityCommand` live in this
+// companion of the renderer; the wiring scan reads the two files as one source.
+const RENDERER_PIPELINES_FILE = join(
+  WEBGPU_DIR,
+  "WebGPUGaussianSplatPipelines.ts",
+);
 const CRLF = "\r\n";
+
+async function readRendererSource() {
+  return (
+    (await readFile(RENDERER_FILE, "utf8")) +
+    (await readFile(RENDERER_PIPELINES_FILE, "utf8"))
+  );
+}
 
 enableEngineTsResolution();
 
@@ -1026,10 +1039,18 @@ function assertRendererWiring(source) {
 
 async function expectRendererWiringFailure(mutate, label) {
   await assert.rejects(
-    () =>
-      withMutatedCopy(RENDERER_FILE, mutate, label, async (copy) =>
-        assertRendererWiring(await readFile(copy, "utf8")),
-      ),
+    async () => {
+      const original = await readRendererSource();
+      assertCrLfOnly(original, "renderer source");
+      const mutated = mutate(original);
+      assert.notEqual(
+        mutated,
+        original,
+        `the ${label} mutation did not change the renderer source; its target text moved`,
+      );
+      assertCrLfOnly(mutated, `${label} mutant`);
+      assertRendererWiring(mutated);
+    },
     (error) =>
       error?.code === "ERR_ASSERTION" && /WIRING/.test(String(error.message)),
     `the wiring scanner must reject the ${label} mutant`,
@@ -1037,7 +1058,7 @@ async function expectRendererWiringFailure(mutate, label) {
 }
 
 test("WIRING — defense-in-depth: every pipeline-slot completion is guarded", async () => {
-  assertRendererWiring(await readFile(RENDERER_FILE, "utf8"));
+  assertRendererWiring(await readRendererSource());
 });
 
 test("WIRING MUTATION ABSENCE — fulfilled publication cannot lose its guard", async () => {

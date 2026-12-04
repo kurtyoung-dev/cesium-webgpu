@@ -57,8 +57,19 @@ import {
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..", "..");
-const readNormalized = (relative) =>
+// The splat renderer is split into a host and companion modules; a read of the
+// host's path reads the host followed by its companions, as one source.
+const SPLIT_SOURCES = {
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatRenderer.ts": [
+    "packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatShader.ts",
+    "packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatDataAndSort.ts",
+    "packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatPipelines.ts",
+  ],
+};
+const readOne = (relative) =>
   readFileSync(resolve(ROOT, relative), "utf8").replaceAll("\r\n", "\n");
+const readNormalized = (relative) =>
+  [relative, ...(SPLIT_SOURCES[relative] ?? [])].map(readOne).join("");
 
 const PROBE_PATH = "Tools/visual-regression/probe-gsplat-parity.mjs";
 const PROBE = readNormalized(PROBE_PATH);

@@ -50,24 +50,14 @@ import {
   FOG_DENSITY_OFFSET,
   FOG_OFFSET_OFFSET,
   FOG_MIN_BRIGHTNESS_OFFSET,
-  WATER_MASK_TS_OFFSET,
-  CART_LIMIT_RECT_OFFSET,
-  NIGHT_FADE_OUT_OFFSET,
-  NIGHT_FADE_IN_OFFSET,
-  VERT_EXAG_OFFSET,
-  VERT_EXAG_REL_HEIGHT_OFFSET,
   FLAGS_OFFSET,
   OCEAN_PARAMS_OFFSET,
   NIGHT_OCEAN_PARAMS_OFFSET,
   TIME_OFFSET,
-  FOG_VIS_DENSITY_OFFSET,
-  SPLIT_POSITION_OFFSET,
   LIGHTING_FADE_OFFSET,
   TILE_CONTROLS_OFFSET,
   HSB_SHIFT_OFFSET,
   GROUND_ATMOSPHERE_CONTROL_OFFSET,
-  INITIAL_COLOR_OFFSET,
-  LOCALIZED_TRANSLUCENCY_RECT_OFFSET,
   OCEAN_WAVE_PHASE_A_OFFSET,
   OCEAN_WAVE_PHASE_B_OFFSET,
   OCEAN_OCTAVE_REPEATS,
@@ -89,10 +79,16 @@ import { vectorTileMetersPerUv } from "./WebGPUVectorTileResources.js";
 // own leaf so the CPU packer, the WGSL getters and the Node spec that
 // cross-checks them all read one contract.
 import { GLOBE_UB_UNSET, resolveGlobeTunable } from "./WebGPUGlobeTunables.js";
-// Reuse the exact WebGL antimeridian-clip helper for the translucency
-// rectangle rather than replicating the split logic here, which would drift.
-// Backend-neutral pure function.
-import { clipRectangleAntimeridian } from "../../Scene/GlobeSurfaceTileProviderRendering.js";
+import {
+  logDebugTileFog,
+  logDebugTileFogMissing,
+  logDebugTileLayerCount,
+  packImageryLayerParameters,
+  packTileFogVisualDensityAndSplit,
+  packTileHsbShiftRgb,
+  packTileInitialColorAndTranslucencyRect,
+  packTileWaterMaskClipNightFadeExaggeration,
+} from "./WebGPUGlobeSurfaceTileBlocksUB.js";
 // The night layer's resolution fade is one law for both backends, so it lives
 // in the Scene leaf the WebGL packer reads and is imported here rather than
 // restated. Backend-neutral pure function.
@@ -273,159 +269,15 @@ export function createTileUniformBuffer(
     // misses the cache and fall-through cases.
     const effectiveUseWebMercatorT =
       resolveImageryProjection(host, tileImagery)?.isMercator ?? false;
-
-    // translationAndScale (vec4) — cached value, matches the bound
-    // texture's coordinate space.
-    const ts = tileImagery.textureTranslationAndScale;
-    if (ts) {
-      data[baseOffset + 0] = ts.x;
-      data[baseOffset + 1] = ts.y;
-      data[baseOffset + 2] = ts.z;
-      data[baseOffset + 3] = ts.w;
-    } else {
-      data[baseOffset + 2] = 1;
-      data[baseOffset + 3] = 1;
-    }
-
-    // texCoordsRectangle (vec4) — cached value, matches the bound
-    // texture's coordinate space (including the base-layer south-edge
-    // fixup applied by `createTileImagerySkeletons`).
-    const rect = tileImagery.textureCoordinateRectangle;
-    if (rect) {
-      data[baseOffset + 4] = rect.x;
-      data[baseOffset + 5] = rect.y;
-      data[baseOffset + 6] = rect.z;
-      data[baseOffset + 7] = rect.w;
-    } else {
-      data[baseOffset + 6] = 1;
-      data[baseOffset + 7] = 1;
-    }
-
     const layer = imagery.imageryLayer;
-
-    // colorToAlpha (vec4: rgb + threshold). Default sentinel (.a < 0)
-    // disables the effect — the shader skips the key-color compare for
-    // layers with `colorToAlpha.a < 0`. Mirrors WebGL's CPU-side default
-    // in GlobeSurfaceTileProviderRendering.js where `colorToAlpha.w = -1`
-    // when `imageryLayer.colorToAlpha` is undefined.
-    const cta = (
-      layer as unknown as {
-        colorToAlpha?: { red: number; green: number; blue: number };
-        colorToAlphaThreshold?: number;
-      }
-    ).colorToAlpha;
-    const ctaThreshold = (
-      layer as unknown as { colorToAlphaThreshold?: number }
-    ).colorToAlphaThreshold;
-    if (cta && typeof ctaThreshold === "number" && ctaThreshold > 0.0) {
-      data[baseOffset + 8] = cta.red ?? 0;
-      data[baseOffset + 9] = cta.green ?? 0;
-      data[baseOffset + 10] = cta.blue ?? 0;
-      data[baseOffset + 11] = ctaThreshold;
-    } else {
-      // Disable: threshold < 0 is the WebGL convention.
-      data[baseOffset + 8] = 0;
-      data[baseOffset + 9] = 0;
-      data[baseOffset + 10] = 0;
-      data[baseOffset + 11] = -1.0;
-    }
-
-    // cutoutRectangle (vec4 in tile-UV space). Packed as
-    // (west_uv, south_uv, east_uv, north_uv) — see WebGL CPU code in
-    // GlobeSurfaceTileProviderRendering.js. When `imageryLayer.cutoutRectangle`
-    // is undefined the WebGL path writes Cartesian4.ZERO which the shader
-    // detects as "zero area → disabled".
-    const cutoutRect = (
-      layer as unknown as {
-        cutoutRectangle?: {
-          west: number;
-          south: number;
-          east: number;
-          north: number;
-        };
-      }
-    ).cutoutRectangle;
-    if (cutoutRect && tile.rectangle) {
-      const tw = tile.rectangle.width || 1.0;
-      const th = tile.rectangle.height || 1.0;
-      const invW = 1.0 / tw;
-      const invH = 1.0 / th;
-      // Convert from cartographic radians to tile-UV [0..1].
-      data[baseOffset + 12] = (cutoutRect.west - tile.rectangle.west) * invW;
-      data[baseOffset + 13] = (cutoutRect.south - tile.rectangle.south) * invH;
-      data[baseOffset + 14] = (cutoutRect.east - tile.rectangle.west) * invW;
-      data[baseOffset + 15] = (cutoutRect.north - tile.rectangle.south) * invH;
-    } else {
-      data[baseOffset + 12] = 0;
-      data[baseOffset + 13] = 0;
-      data[baseOffset + 14] = 0;
-      data[baseOffset + 15] = 0;
-    }
-
-    // Several of these properties are documented as scalar-OR-callback
-    // (ImageryLayer JSDoc). Writing a Function into a Float32Array yields
-    // NaN, which propagates through the imagery blend and makes the entire
-    // layer disappear. Resolve callbacks against the tile rectangle so
-    // dynamic-alpha use cases (hover-fade, time-of-day fade) work on WebGPU.
-    data[baseOffset + 16] = resolveImageryLayerValue(
-      layer.alpha,
-      1.0,
-      frameState,
+    packImageryLayerParameters(
+      data,
+      baseOffset,
+      tileImagery,
       layer,
+      frameState,
       tile,
     );
-    data[baseOffset + 17] = resolveImageryLayerValue(
-      layer.brightness,
-      1.0,
-      frameState,
-      layer,
-      tile,
-    );
-    data[baseOffset + 18] = resolveImageryLayerValue(
-      layer.contrast,
-      1.0,
-      frameState,
-      layer,
-      tile,
-    );
-    data[baseOffset + 19] = resolveImageryLayerValue(
-      layer.saturation,
-      1.0,
-      frameState,
-      layer,
-      tile,
-    );
-
-    // Per-layer scalars: hue (radians), oneOverGamma (pre-divided so the
-    // shader avoids a divide), split (-1/0/+1 from the SplitDirection enum),
-    // and a trailing pad that keeps the layer struct 16-byte aligned for the
-    // WGSL uniform-address-space rules.
-    const hueResolved = resolveImageryLayerValue(
-      (layer as unknown as { hue?: unknown }).hue,
-      0.0,
-      frameState,
-      layer,
-      tile,
-    );
-    const gammaResolved = resolveImageryLayerValue(
-      (layer as unknown as { gamma?: unknown }).gamma,
-      1.0,
-      frameState,
-      layer,
-      tile,
-    );
-    const splitResolved = resolveImageryLayerValue(
-      (layer as unknown as { splitDirection?: unknown }).splitDirection,
-      0.0,
-      frameState,
-      layer,
-      tile,
-    );
-    data[baseOffset + 20] = hueResolved;
-    // Guard against 1/0 if a caller sets gamma=0; the shader skips the
-    // pow when |oneOverGamma - 1| < 1e-4 so default fast-path is free.
-    data[baseOffset + 21] = gammaResolved !== 0 ? 1.0 / gammaResolved : 1.0;
-    data[baseOffset + 22] = splitResolved;
     // The tile size the layer's magnification fade is measured against. Zero
     // for every layer the globe did not attach itself, which is the sentinel
     // that leaves the shader's weight at exactly 1.0 for them.
@@ -481,29 +333,14 @@ export function createTileUniformBuffer(
   data[LAYER_COUNT_OFFSET] = layerCount;
 
   //>>includeStart('debug', pragmas.debug);
-  // Logs every frame, throttled to 1/sec, even when layerCount is 0 — that is
-  // exactly the failure mode this catches. It fires independently of the
-  // shared `_diagShouldLog` counter so center3D logging cannot starve it.
-
-  const nowMs3 =
-    typeof performance !== "undefined" ? performance.now() : Date.now();
-  if (
-    host._diagLastLayerCountLogMs === undefined ||
-    nowMs3 - host._diagLastLayerCountLogMs >= 1000
-  ) {
-    host._diagLastLayerCountLogMs = nowMs3;
-    const readyCount = passLayers.filter(
-      (l: CesiumTileImagery) => l?.readyImagery?.imageryLayer,
-    ).length;
-    const level = tile?.level ?? -1;
-    const tileImageryCount = surfaceTile.imagery?.length ?? -1;
-    console.log(
-      `[WebGPU:GlobeTile] LAYERS tile=${level}_${tile?.x}_${tile?.y} ` +
-        `layerCount=${layerCount} passLayersLen=${passLayers.length} ` +
-        `readyInPass=${readyCount} surfaceTileImagery=${tileImageryCount} ` +
-        `isSubsequentPass=${isSubsequentPass}`,
-    );
-  }
+  logDebugTileLayerCount(
+    host,
+    surfaceTile,
+    tile,
+    passLayers,
+    layerCount,
+    isSubsequentPass,
+  );
   //>>includeEnd('debug');
 
   // Fog parameters. `frameState.atmosphericConditions.weather.humidity`
@@ -546,95 +383,23 @@ export function createTileUniformBuffer(
     data[FOG_OFFSET_OFFSET] = fogEnabled ? (frameState.fog.offset ?? 0.0) : 0.0;
     data[FOG_MIN_BRIGHTNESS_OFFSET] = frameState.fog.minimumBrightness ?? 0.03;
     //>>includeStart('debug', pragmas.debug);
-    // A throttle independent of the tile-center3D log, so fog state stays
-    // visible at camera-altitude transitions. Logs once per second regardless
-    // of what other diagnostics are firing.
-    const nowMs =
-      typeof performance !== "undefined" ? performance.now() : Date.now();
-
-    if (
-      host._diagLastFogLogMs === undefined ||
-      nowMs - host._diagLastFogLogMs >= 1000
-    ) {
-      host._diagLastFogLogMs = nowMs;
-      const cameraHeight =
-        frameState.camera?.positionCartographic?.height ?? -1;
-      console.log(
-        `[WebGPU:GlobeTile] fog density=${density.toExponential(3)} ` +
-          `rawDensity=${(frameState.fog.density ?? 0).toExponential(3)} ` +
-          `offset=${(data[FOG_OFFSET_OFFSET] ?? 0).toExponential(3)} ` +
-          `minBrightness=${(frameState.fog.minimumBrightness ?? 0.03).toFixed(3)} ` +
-          `enabled=${frameState.fog.enabled} gated=${fogEnabled} ` +
-          `cameraHeight=${(cameraHeight / 1000).toFixed(0)}km`,
-      );
-    }
+    logDebugTileFog(host, data, frameState, density, fogEnabled);
     //>>includeEnd('debug');
   } else {
     data[FOG_MIN_BRIGHTNESS_OFFSET] = 0.03;
     //>>includeStart('debug', pragmas.debug);
-    // Fires once. `frameState.fog` missing entirely means Scene.fog.update()
-    // never ran for this frame, which leaves the density at whatever it was
-    // last set to with no zeroing path — the globe then renders black at
-    // orbit.
-
-    if (!host._diagFogMissingLogged) {
-      host._diagFogMissingLogged = true;
-      console.error(
-        `[WebGPU:GlobeTile] frameState.fog is UNDEFINED — ` +
-          `Scene.fog.update() probably not running for this render path. ` +
-          `Fog density will be stale from initialization.`,
-      );
-    }
+    logDebugTileFogMissing(host);
     //>>includeEnd('debug');
   }
 
-  // Water mask translation and scale (vec4).
-  if (!isSubsequentPass) {
-    const wmTS = surfaceTile.waterMaskTranslationAndScale;
-    if (wmTS) {
-      data[WATER_MASK_TS_OFFSET + 0] = wmTS.x;
-      data[WATER_MASK_TS_OFFSET + 1] = wmTS.y;
-      data[WATER_MASK_TS_OFFSET + 2] = wmTS.z;
-      data[WATER_MASK_TS_OFFSET + 3] = wmTS.w;
-    }
-  }
-
-  // Cartographic limit rectangle (vec4).
-  if (tileProvider && tileProvider.cartographicLimitRectangle) {
-    const limitRect = tileProvider.cartographicLimitRectangle;
-    const tileRect = tile.rectangle;
-    if (tileRect) {
-      const invW = 1.0 / tileRect.width;
-      const invH = 1.0 / tileRect.height;
-      data[CART_LIMIT_RECT_OFFSET + 0] =
-        (limitRect.west - tileRect.west) * invW;
-      data[CART_LIMIT_RECT_OFFSET + 1] =
-        (limitRect.south - tileRect.south) * invH;
-      data[CART_LIMIT_RECT_OFFSET + 2] =
-        (limitRect.east - tileRect.west) * invW;
-      data[CART_LIMIT_RECT_OFFSET + 3] =
-        (limitRect.north - tileRect.south) * invH;
-    }
-  } else {
-    // No clipping — full tile visible
-    data[CART_LIMIT_RECT_OFFSET + 2] = 1.0;
-    data[CART_LIMIT_RECT_OFFSET + 3] = 1.0;
-  }
-
-  // Night fade distances (two scalars).
-  if (tileProvider) {
-    data[NIGHT_FADE_OUT_OFFSET] =
-      tileProvider.nightFadeOutDistance ?? 10000000.0;
-    data[NIGHT_FADE_IN_OFFSET] = tileProvider.nightFadeInDistance ?? 50000000.0;
-  } else {
-    data[NIGHT_FADE_OUT_OFFSET] = 10000000.0;
-    data[NIGHT_FADE_IN_OFFSET] = 50000000.0;
-  }
-
-  // Vertical exaggeration (two scalars).
-  data[VERT_EXAG_OFFSET] = frameState?.verticalExaggeration ?? 1.0;
-  data[VERT_EXAG_REL_HEIGHT_OFFSET] =
-    frameState?.verticalExaggerationRelativeHeight ?? 0.0;
+  packTileWaterMaskClipNightFadeExaggeration(
+    data,
+    surfaceTile,
+    tileProvider,
+    frameState,
+    tile,
+    isSubsequentPass,
+  );
 
   // dayNightAlpha[8] vec4 array already set above during layer iteration.
   // useWebMercatorTLayer[4] vec4 array also set during layer iteration.
@@ -742,22 +507,7 @@ export function createTileUniformBuffer(
     data[TIME_OFFSET] = debugSentinel;
   }
   //>>includeEnd('debug');
-  // fogVisualDensityScalar matches WebGL's `czm_fogVisualDensityScalar`
-  // automatic uniform (default 0.15 from UniformState). Without it the fog
-  // formula is ~6.7x stronger than WebGL at horizontal viewing angles.
-  data[FOG_VIS_DENSITY_OFFSET] =
-    frameState?.context?.uniformState?.fogVisualDensityScalar ?? 0.15;
-  // splitPosition in framebuffer pixels, matching gl_FragCoord and
-  // `czm_splitPosition`. Sourced from `frameState.splitPosition`, a 0..1
-  // fraction where 0.5 is the canvas centre, times the drawing buffer width.
-  const splitFrac =
-    typeof frameState?.splitPosition === "number"
-      ? frameState.splitPosition
-      : 0.5;
-  const drawWidth =
-    (frameState?.context as { drawingBufferWidth?: number } | undefined)
-      ?.drawingBufferWidth ?? 0;
-  data[SPLIT_POSITION_OFFSET] = splitFrac * drawWidth;
+  packTileFogVisualDensityAndSplit(data, frameState);
 
   // WebGL's day/night camera-distance fade. The DAYNIGHT_SHADING arm consumes
   // it as `mix(1.0, diffuseIntensity, fade)` (GlobeFS.glsl:852), so 0 is
@@ -845,21 +595,7 @@ export function createTileUniformBuffer(
   data[TILE_CONTROLS_OFFSET + 2] = tileProvider.terminatorGlowStrength ?? 0.0;
   data[TILE_CONTROLS_OFFSET + 3] = dayNightAlphaActive ? 1.0 : 0.0;
 
-  // HSB shift. Mirrors WebGL GlobeFS.glsl `u_hsbShift`. `Globe.update()` copies
-  // `Globe.atmosphereHueShift/Saturation/Brightness` onto the tile
-  // provider each frame, so tileProvider is authoritative here.
-  // The shader gates the HSB round-trip on |any| > 0.001, so writing
-  // zeros (the default) carries no GPU cost.
-  data[HSB_SHIFT_OFFSET + 0] =
-    typeof tileProvider.hueShift === "number" ? tileProvider.hueShift : 0;
-  data[HSB_SHIFT_OFFSET + 1] =
-    typeof tileProvider.saturationShift === "number"
-      ? tileProvider.saturationShift
-      : 0;
-  data[HSB_SHIFT_OFFSET + 2] =
-    typeof tileProvider.brightnessShift === "number"
-      ? tileProvider.brightnessShift
-      : 0;
+  packTileHsbShiftRgb(data, tileProvider);
   // The fourth HSB slot is alignment padding on a vec3 payload, not an HSB
   // channel; it carries the procedural night-darkening multiplier. 1.0 is the
   // multiplicative identity, which is also what a tile provider that never
@@ -950,64 +686,13 @@ export function createTileUniformBuffer(
   const hdrEnabled = (frameState as { useHDR?: boolean }).useHDR === true;
   data[GROUND_ATMOSPHERE_CONTROL_OFFSET + 3] = hdrEnabled ? 1.0 : 0.0;
 
-  // initialColor mirrors WebGL's `u_initialColor`: `globe.baseColor` on the
-  // first pass, which is the color rendered where no imagery is available, and
-  // transparent black (`otherPassesInitialColor`) on subsequent multi-pass
-  // imagery passes. The zeroed scratch already covers the subsequent-pass
-  // case.
-  if (!isSubsequentPass) {
-    const baseColor = tileProvider?.baseColor;
-    if (baseColor) {
-      data[INITIAL_COLOR_OFFSET + 0] = baseColor.red ?? 0.0;
-      data[INITIAL_COLOR_OFFSET + 1] = baseColor.green ?? 0.0;
-      data[INITIAL_COLOR_OFFSET + 2] = baseColor.blue ?? 0.0;
-      data[INITIAL_COLOR_OFFSET + 3] = baseColor.alpha ?? 1.0;
-    } else {
-      // GlobeSurfaceTileProvider's constructor default: Color(0, 0, 0.5, 1).
-      data[INITIAL_COLOR_OFFSET + 2] = 0.5;
-      data[INITIAL_COLOR_OFFSET + 3] = 1.0;
-    }
-  }
-
-  // localizedTranslucencyRectangle mirrors WebGL's `u_translucencyRectangle`
-  // packing
-  // (GlobeSurfaceTileProviderRendering.js:1555-1607): antimeridian-clip
-  // `globe.translucency.rectangle` against the tile rectangle, then localize
-  // to tile-UV space (west, south, east, north). Only packed when the globe
-  // is actually translucent — the scratch's zero default is inert because
-  // the FS only reads this field inside the `camera.translucencyControl.x`
-  // gate, which is closed unless `globeTranslucencyState.translucent`.
-  const translucencyState = (
-    frameState as
-      | {
-          globeTranslucencyState?: {
-            translucent?: boolean;
-            rectangle?: CesiumRectangle;
-          };
-        }
-      | undefined
-  )?.globeTranslucencyState;
-  const translucencyRectangle = translucencyState?.rectangle;
-  if (
-    translucencyState?.translucent === true &&
-    translucencyRectangle &&
-    tile.rectangle
-  ) {
-    const clippedTranslucencyRectangle = clipRectangleAntimeridian(
-      tile.rectangle,
-      translucencyRectangle,
-    ) as CesiumRectangle;
-    const invW = 1.0 / tile.rectangle.width;
-    const invH = 1.0 / tile.rectangle.height;
-    data[LOCALIZED_TRANSLUCENCY_RECT_OFFSET + 0] =
-      (clippedTranslucencyRectangle.west - tile.rectangle.west) * invW;
-    data[LOCALIZED_TRANSLUCENCY_RECT_OFFSET + 1] =
-      (clippedTranslucencyRectangle.south - tile.rectangle.south) * invH;
-    data[LOCALIZED_TRANSLUCENCY_RECT_OFFSET + 2] =
-      (clippedTranslucencyRectangle.east - tile.rectangle.west) * invW;
-    data[LOCALIZED_TRANSLUCENCY_RECT_OFFSET + 3] =
-      (clippedTranslucencyRectangle.north - tile.rectangle.south) * invH;
-  }
+  packTileInitialColorAndTranslucencyRect(
+    data,
+    tileProvider,
+    frameState,
+    tile,
+    isSubsequentPass,
+  );
 
   // Ocean-wave phase offsets and normalized span. The WGSL march samples 3
   // octaves in a global ellipsoid (lon/lat) UV at integer normal-map

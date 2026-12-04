@@ -302,7 +302,7 @@ test("Group C mutants: forcing !tensor RGBA on coastal tiles, clamping ESTUARY m
 
   const mTopLeftUpsample = await loadWcpBundle([
     {
-      basename: "WaterClassificationProvider.ts",
+      basename: "PMTilesWaterAndBathymetryProvider.ts",
       label: "C-m3-topleft-upsample",
       mutate: (s) =>
         s.replace(
@@ -315,7 +315,7 @@ test("Group C mutants: forcing !tensor RGBA on coastal tiles, clamping ESTUARY m
 
   const mUnattenuatedRiver = await loadWcpBundle([
     {
-      basename: "WaterClassificationProvider.ts",
+      basename: "RiverWaterClassificationProvider.ts",
       label: "C-m4-step-river-atten",
       mutate: (s) =>
         s.replace(

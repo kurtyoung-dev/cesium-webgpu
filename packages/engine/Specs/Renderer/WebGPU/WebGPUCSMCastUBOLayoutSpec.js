@@ -6,7 +6,7 @@ import {
 
 // Pure-constant specs locking the CSM cast-side UBO layout. The byte
 // offsets here are a contract between `WebGPUCSMRenderer.renderCastPass`
-// (packs the UBO) and the `rte24` cast VS in `WebGPUShadowMapRenderer.js`
+// (packs the UBO) and the `rte24` cast VS in `WebGPUShadowCastVariants.js`
 // (reads it). Slice 2 cast variants (p12, quantized12, modelP12,
 // modelInstancedSB, modelSkinned) MUST preserve this shape — each variant
 // differs only in how it produces `rte` before multiplying by u.lightVP.
@@ -21,7 +21,7 @@ import {
 //   offset100 (float 25):     normalBias    (f32 — reserved, always 0 in Slice 1)
 //   offset104 (float 26..31): _pad (6 floats)
 // Only floats 0..27 (112 bytes) carry data; the buffer is rounded up to
-// 128 bytes (floats 28..31, the final 16) to match WebGPUShadowMapRenderer's
+// 128 bytes (floats 28..31, the final 16) to match WebGPUShadowCastPipelines'
 // SHADOW_UNIFORM_SIZE so CSM reuses the existing cast pipelines'
 // bind-group layout without a second compile (WebGPUCSMRenderer.ts:62-68).
 //
@@ -42,7 +42,7 @@ describe("Renderer/WebGPU/WebGPUCSMRenderer cast UBO layout", function () {
     // Floats 26..31 are trailing pad: 4 bytes round the bias block up to a
     // 16-byte stride boundary, plus a final 16-byte (4-float) chunk that
     // bumps the buffer from 112 to 128 so its bind-group layout matches
-    // WebGPUShadowMapRenderer's SHADOW_UNIFORM_SIZE (WebGPUCSMRenderer.ts:62-68,
+    // WebGPUShadowCastPipelines' SHADOW_UNIFORM_SIZE (WebGPUCSMRenderer.ts:62-68,
     // WebGPUCSMCastPass.ts:206-217). The pack loop writes data[0..27] and
     // leaves data[28..31] zero.
     const trailingPad = 6 * 4; // 24
@@ -54,7 +54,7 @@ describe("Renderer/WebGPU/WebGPUCSMRenderer cast UBO layout", function () {
   it("ShadowCast rte24 VS struct order matches the packed float offsets", function () {
     // These constants aren't exported (they're layout-derived in the
     // renderer + shader), but we document them here as the contract the
-    // `rte24` WGSL in WebGPUShadowMapRenderer.js depends on. Changing any
+    // `rte24` WGSL in WebGPUShadowCastVariants.js depends on. Changing any
     // of these requires editing BOTH the renderer pack code AND every
     // cast-variant WGSL `u` struct.
     const LIGHT_VP_FLOAT_OFFSET = 0;

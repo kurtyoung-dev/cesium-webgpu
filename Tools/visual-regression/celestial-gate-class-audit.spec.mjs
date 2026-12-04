@@ -1257,11 +1257,12 @@ const AUDIT_GATES = Object.freeze([
 const CONVENTION_SCAN_CLASSIFICATION = Object.freeze([
   {
     relativePath:
-      "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraUB.ts",
+      "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraBlocksUB.ts",
     identifier: "enabled",
     count: 1,
     scope: "non-celestial-alias",
-    reason: "fog.enabled",
+    reason:
+      "fog.enabled, in the camera packer's ground-atmosphere lanes (a companion of WebGPUGlobeSurfaceCameraUB.ts)",
   },
   {
     relativePath:

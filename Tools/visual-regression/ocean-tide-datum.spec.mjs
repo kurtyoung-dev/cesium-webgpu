@@ -259,7 +259,11 @@ test("geoid loader: a failed load latches, but an explicit retry clears it", () 
     /loadEgm2008Async\(true\)/.test(ocean),
     "GlobeWaterOcean must request the bounded retry on enable / datum change",
   );
-  const primitive = readEngine("Scene/OceanSurfacePrimitive.js");
+  // The per-frame sea-level path lives in the primitive's helpers companion.
+  const primitive = [
+    readEngine("Scene/OceanSurfacePrimitive.js"),
+    readEngine("Scene/OceanSurfacePrimitiveHelpers.js"),
+  ].join("\n");
   assert.ok(
     /GeoidUndulationGrid\.loadEgm2008Async\(\);/.test(primitive),
     "the per-frame path must NOT pass allowRetry",

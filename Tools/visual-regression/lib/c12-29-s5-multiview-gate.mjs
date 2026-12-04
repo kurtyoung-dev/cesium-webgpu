@@ -118,6 +118,7 @@ export const C12_29_S5_MULTIVIEW_SOURCE_FILES = Object.freeze([
   "packages/engine/Source/Renderer/WebGPU/WebGPUContext.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeEclipseUniforms.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraUB.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraBlocksUB.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPURingBufferAllocator.ts",
   "packages/engine/Source/Scene/Camera.js",

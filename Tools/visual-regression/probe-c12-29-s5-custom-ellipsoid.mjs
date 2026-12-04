@@ -37,6 +37,10 @@ import {
   C12_29_S5_CUSTOM_SCHEMA,
   C12_29_S5_CUSTOM_SOURCE_FILES,
   C12_29_S5_CUSTOM_STABILITY_METHOD,
+  C12_29_S5_CUSTOM_V4_BUILD_SOURCE_FILES,
+  C12_29_S5_CUSTOM_V4_SOURCE_FILES,
+  C12_29_S5_CUSTOM_V6_BUILD_SOURCE_FILES,
+  C12_29_S5_CUSTOM_V6_SOURCE_FILES,
   C12_29_S5_CUSTOM_WEBGPU_CAMERA_INDICES,
   C12_29_S5_CUSTOM_WEBGPU_ECLIPSE_BINDING,
   c1229S5CustomGeometryTolerance,
@@ -349,19 +353,12 @@ export function boundedC1229S5CustomErrorText(error) {
   return `${text.slice(0, Math.max(0, ERROR_TEXT_MAXIMUM_CHARACTERS - suffix.length))}${suffix}`;
 }
 
-const C1229_S5_CUSTOM_V5_SOURCE_ADDITIONS = new Set([
-  "packages/engine/Source/Core/CelestialEphemerisProvider.js",
-  "packages/engine/Source/Core/Simon1994EphemerisProvider.js",
-  "packages/engine/Source/Renderer/UniformStateComputations.js",
-  "packages/engine/Source/Scene/Moon.js",
-]);
 const C1229_S5_CUSTOM_V6_SCHEMA = "c12-29-s5-custom-ellipsoid-evidence-v6";
 const C1229_S5_CUSTOM_V6_DIAGNOSTICS_SCHEMA =
   "c12-29-s5-custom-ellipsoid-runtime-diagnostics-v6";
-const C1229_S5_CUSTOM_V6_SOURCE_FILES = C12_29_S5_CUSTOM_SOURCE_FILES.filter(
-  (file) =>
-    file !== "Tools/visual-regression/c12-29-s5-custom-ellipsoid-harness.html",
-);
+// The frozen v6 and v4 boundaries come from the gate library, which derives
+// them from the live boundary; the probe keeps no copy of that derivation.
+const C1229_S5_CUSTOM_V6_SOURCE_FILES = C12_29_S5_CUSTOM_V6_SOURCE_FILES;
 const C1229_S5_CUSTOM_V5_SCHEMA = "c12-29-s5-custom-ellipsoid-evidence-v5";
 const C1229_S5_CUSTOM_V5_DIAGNOSTICS_SCHEMA =
   "c12-29-s5-custom-ellipsoid-runtime-diagnostics-v5";
@@ -415,12 +412,8 @@ function exactC1229S5CustomPriorDiagnosticsSchemas(value, expectedSchema) {
 }
 
 function upgradeC1229S5CustomPriorBoundary(upgraded) {
-  const v4SourceFiles = C1229_S5_CUSTOM_V6_SOURCE_FILES.filter(
-    (file) => !C1229_S5_CUSTOM_V5_SOURCE_ADDITIONS.has(file),
-  );
-  const v4BuildFiles = C12_29_S5_CUSTOM_BUILD_SOURCE_FILES.filter(
-    (file) => !C1229_S5_CUSTOM_V5_SOURCE_ADDITIONS.has(file),
-  );
+  const v4SourceFiles = C12_29_S5_CUSTOM_V4_SOURCE_FILES;
+  const v4BuildFiles = C12_29_S5_CUSTOM_V4_BUILD_SOURCE_FILES;
   const boundary = upgraded?.provenance?.sourceBoundary;
   if (
     boundary?.count === C1229_S5_CUSTOM_V6_SOURCE_FILES.length &&
@@ -461,7 +454,7 @@ function upgradeC1229S5CustomPriorBoundary(upgraded) {
     const identity = upgraded.provenance.buildSourceIdentity?.[endpoint];
     const entryByFile = new Map(
       (identity?.entries ?? []).map((entry) => [
-        C12_29_S5_CUSTOM_BUILD_SOURCE_FILES.find(
+        C12_29_S5_CUSTOM_V6_BUILD_SOURCE_FILES.find(
           (file) => entry?.file === file || entry?.file?.endsWith(`/${file}`),
         ),
         entry,
@@ -476,7 +469,7 @@ function upgradeC1229S5CustomPriorBoundary(upgraded) {
     const template = entryByFile.get(v4BuildFiles[0]);
     const templateSuffix = v4BuildFiles[0];
     const prefix = template.file.slice(0, -templateSuffix.length);
-    identity.entries = C12_29_S5_CUSTOM_BUILD_SOURCE_FILES.map((file) =>
+    identity.entries = C12_29_S5_CUSTOM_V6_BUILD_SOURCE_FILES.map((file) =>
       entryByFile.has(file)
         ? entryByFile.get(file)
         : {
@@ -493,7 +486,7 @@ function upgradeC1229S5CustomPriorBoundary(upgraded) {
   };
   upgraded.checks.sourceBoundaryCount = C1229_S5_CUSTOM_V6_SOURCE_FILES.length;
   upgraded.checks.buildSourceBoundaryCount =
-    C12_29_S5_CUSTOM_BUILD_SOURCE_FILES.length;
+    C12_29_S5_CUSTOM_V6_BUILD_SOURCE_FILES.length;
   return true;
 }
 

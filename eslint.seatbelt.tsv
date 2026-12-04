@@ -71,7 +71,7 @@
 "packages/engine/Source/Renderer/WebGPU/Stubs/WebGLStubShader.ts"	"@typescript-eslint/no-unused-vars"	2
 "packages/engine/Source/Renderer/WebGPU/Stubs/WebGLStubShader.ts"	"curly"	15
 "packages/engine/Source/Renderer/WebGPU/Stubs/WebGLStubTexture.ts"	"@typescript-eslint/no-unused-vars"	3
-"packages/engine/Source/Renderer/WebGPU/Stubs/WebGLStubTexture.ts"	"curly"	25
+"packages/engine/Source/Renderer/WebGPU/Stubs/WebGLStubTexture.ts"	"curly"	21
 "packages/engine/Source/Renderer/WebGPU/WGSLShaderPreprocessor.ts"	"curly"	3
 "packages/engine/Source/Renderer/WebGPU/WGSLShaderPreprocessor.ts"	"no-irregular-whitespace"	1
 "packages/engine/Source/Renderer/WebGPU/WGSLShaderPreprocessor.ts"	"no-use-before-define"	3
@@ -161,13 +161,10 @@
 "packages/engine/Source/Renderer/WebGPU/WebGPUGPUCuller.ts"	"curly"	10
 "packages/engine/Source/Renderer/WebGPU/WebGPUGPUSortKeysDispatcher.ts"	"@typescript-eslint/no-unused-vars"	1
 "packages/engine/Source/Renderer/WebGPU/WebGPUGPUSortKeysDispatcher.ts"	"curly"	29
-"packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatRenderer.ts"	"@typescript-eslint/no-unused-vars"	1
-"packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatRenderer.ts"	"curly"	6
-"packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatRenderer.ts"	"no-duplicate-imports"	1
 "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeDepth.ts"	"curly"	7
 "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeFragmentDebug.ts"	"curly"	2
 "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeMaterial.ts"	"curly"	18
-"packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraUB.ts"	"curly"	14
+"packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraUB.ts"	"curly"	8
 "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts"	"curly"	24
 "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTextures.ts"	"curly"	17
 "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTileBuffers.ts"	"curly"	11
@@ -205,7 +202,6 @@
 "packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudEyeDomeLighting.ts"	"no-loop-func"	1
 "packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudEyeDomeLighting.ts"	"no-useless-assignment"	2
 "packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts"	"curly"	7
-"packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudRenderer.ts"	"eqeqeq"	1
 "packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudSortDispatcher.ts"	"@typescript-eslint/no-unused-vars"	2
 "packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudSortDispatcher.ts"	"curly"	5
 "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessEffectRegistration.ts"	"curly"	11

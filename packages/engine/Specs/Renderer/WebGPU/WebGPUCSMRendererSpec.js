@@ -384,7 +384,7 @@ describe("Renderer/WebGPU/WebGPUCSMRenderer", function () {
     // ─── Cast-VS math contract (Slice 2 prerequisite) ─────────────────
     //
     // `computeCastClipPosition` is the CPU reference for the `rte24`
-    // shadow cast vertex shader in WebGPUShadowMapRenderer.js. If any
+    // shadow cast vertex shader in WebGPUShadowCastVariants.js. If any
     // Slice 2 cast variant (p12 / quantized12 / model*) is added,
     // the RTE subtract + lightVP_RTE multiply MUST match this math.
     // Variant-specific vertex decompression happens BEFORE these steps.

@@ -82,6 +82,15 @@ import {
   validateC1229S5CustomPriorFinal,
   withC1229S5CustomWatchdog,
 } from "./probe-c12-29-s5-custom-ellipsoid.mjs";
+import { SPLIT_COMPANIONS } from "./lib/engine-stub-bundler.mjs";
+
+// The companion modules split hosts gained; a file of the live boundary that is
+// one was not in any boundary published before the split.
+const SPLIT_COMPANION_STEMS = new Set([...SPLIT_COMPANIONS.values()].flat());
+function isSplitCompanion(file) {
+  const base = String(file).split(/[\\/]/u).pop() ?? "";
+  return SPLIT_COMPANION_STEMS.has(base.replace(/\.(?:ts|js)$/u, ""));
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "../..");
@@ -1476,18 +1485,30 @@ function legacyV6Final(artifact) {
         "c12-29-s5-custom-ellipsoid-runtime-diagnostics-v6";
     }
   } else {
+    // A v6 final has main's v6 shape: the live boundary without the harness
+    // and without the companion modules split hosts gained after v6 (read
+    // from the stub bundler's table, not from the library's derivation).
     const harness =
       "Tools/visual-regression/c12-29-s5-custom-ellipsoid-harness.html";
+    const isV6 = (file) => file !== harness && !isSplitCompanion(file);
     legacy.provenance.sourceBoundary.files =
-      legacy.provenance.sourceBoundary.files.filter((file) => file !== harness);
+      legacy.provenance.sourceBoundary.files.filter(isV6);
     legacy.provenance.sourceBoundary.count =
       legacy.provenance.sourceBoundary.files.length;
     legacy.provenance.localFiles = legacy.provenance.localFiles.filter(
-      (entry) => entry.file !== harness,
+      (entry) => isV6(entry.file),
     );
+    for (const endpoint of ["start", "end"]) {
+      const identity = legacy.provenance.buildSourceIdentity[endpoint];
+      identity.entries = identity.entries.filter(
+        (entry) => !isSplitCompanion(entry.file),
+      );
+    }
     delete legacy.provenance.servedHarnessIdentity;
     legacy.checks.sourceBoundaryCount =
       legacy.provenance.sourceBoundary.files.length;
+    legacy.checks.buildSourceBoundaryCount =
+      legacy.provenance.buildSourceIdentity.start.entries.length;
     for (const entry of legacy.provenance.xys) {
       delete entry.epochId;
       delete entry.requestOrdinal;
@@ -2068,8 +2089,8 @@ test("source boundary is complete, ordered, unique, readable, and build-derived"
   if (skipWithoutBuild(t)) {
     return;
   }
-  assert.equal(C12_29_S5_CUSTOM_SOURCE_FILES.length, 54);
-  assert.equal(C12_29_S5_CUSTOM_BUILD_SOURCE_FILES.length, 46);
+  assert.equal(C12_29_S5_CUSTOM_SOURCE_FILES.length, 55);
+  assert.equal(C12_29_S5_CUSTOM_BUILD_SOURCE_FILES.length, 47);
   assert.equal(
     new Set(C12_29_S5_CUSTOM_SOURCE_FILES).size,
     C12_29_S5_CUSTOM_SOURCE_FILES.length,
@@ -3390,6 +3411,19 @@ test("ERROR diagnostics and prior-version finals are exact and fail closed", () 
   assert.equal(toJsonReads, 0);
 });
 
+test("frozen v6 finals of main's shape keep their verdicts under the v6 fold", () => {
+  // The v6 identity is frozen: a v6 final carries the boundary and build list
+  // published before any split companion, and the v6 fold must give it the
+  // verdict it was published with, not STRUCTURAL.
+  const frozenV6 = legacyV6Final(passingArtifact());
+  assert.equal(frozenV6.status, "PASS", JSON.stringify(frozenV6.reasons));
+  assert.equal(
+    frozenV6.provenance.buildSourceIdentity.start.entries.length,
+    frozenV6.checks.buildSourceBoundaryCount,
+  );
+  assert.equal(validateC1229S5CustomPriorFinal(frozenV6), true);
+});
+
 test("frozen v5 finals migrate to v6 without repairing malformed v5 evidence", () => {
   const failReport = passingReport();
   failReport.sessions[0].phases["behavioral-pick"].directUpdateForPickCall =
@@ -3468,10 +3502,10 @@ test("frozen v5 finals migrate to v6 without repairing malformed v5 evidence", (
     "packages/engine/Source/Scene/Moon.js",
   ]);
   const v4SourceFiles = C12_29_S5_CUSTOM_SOURCE_FILES.filter(
-    (file) => !v5SourceAdditions.has(file),
+    (file) => !v5SourceAdditions.has(file) && !isSplitCompanion(file),
   );
   const v4BuildFiles = C12_29_S5_CUSTOM_BUILD_SOURCE_FILES.filter(
-    (file) => !v5SourceAdditions.has(file),
+    (file) => !v5SourceAdditions.has(file) && !isSplitCompanion(file),
   );
   v5BoundaryMutant.provenance.sourceBoundary.count = v4SourceFiles.length;
   v5BoundaryMutant.provenance.sourceBoundary.files = v4SourceFiles;

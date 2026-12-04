@@ -95,7 +95,11 @@ const observabilitySource = readEngine(
   "Renderer/WebGPU/WebGPUCloudObservability.ts",
 );
 const definesSource = readEngine("Renderer/WebGPU/WebGPUShaderDefines.ts");
-const debugSource = readEngine("Scene/CesiumDebug.js");
+// CesiumDebug is a host file plus a companion of commands, read as one text.
+const debugSource = [
+  readEngine("Scene/CesiumDebug.js"),
+  readEngine("Scene/CesiumDebugSubsystems.js"),
+].join("\n");
 const marchWgsl =
   readEngine("Shaders/WebGPU/Environment/ProceduralClouds.wgsl") +
   "\n" +

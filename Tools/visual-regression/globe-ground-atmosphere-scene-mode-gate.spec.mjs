@@ -43,6 +43,9 @@ const webgpu = path.join(engine, "Renderer/WebGPU");
 
 const TILE_FILE = "WebGPUGlobeSurfaceTileUB.ts";
 const CAMERA_FILE = "WebGPUGlobeSurfaceCameraUB.ts";
+// The camera packer's ground-atmosphere lanes, gate included, live in this
+// companion of CAMERA_FILE, which imports it.
+const CAMERA_BLOCKS_FILE = "WebGPUGlobeSurfaceCameraBlocksUB.ts";
 
 // SceneMode values (`Scene/SceneMode.js`).
 const MODES = Object.freeze({
@@ -65,7 +68,7 @@ const MUTANTS = {
   },
   // The camera packer's gate made unreachable.
   "camera-gate-unreachable": {
-    [CAMERA_FILE]: [
+    [CAMERA_BLOCKS_FILE]: [
       [
         "    sceneMode === 3 /* SCENE3D */ &&\n    !aerialPerspectiveActive &&\n",
         "    (true || sceneMode === 3) &&\n    !aerialPerspectiveActive &&\n",
@@ -108,7 +111,17 @@ registerHooks({
       if (!fs.existsSync(candidatePath)) {
         const tsPath = candidatePath.replace(/\.js$/, ".ts");
         if (fs.existsSync(tsPath)) {
-          return { url: pathToFileURL(tsPath).href, shortCircuit: true };
+          // A mutant loaded under `?mutant=<id>` hands its id on to an
+          // imported module the same mutant edits, so a substitution in a
+          // companion reaches the packer that imports it.
+          const tsUrl = pathToFileURL(tsPath);
+          const mutantId = new URL(context.parentURL).searchParams.get(
+            "mutant",
+          );
+          if (mutantId && MUTANTS[mutantId]?.[path.basename(tsPath)]) {
+            tsUrl.search = `?mutant=${mutantId}`;
+          }
+          return { url: tsUrl.href, shortCircuit: true };
         }
         if (
           candidatePath

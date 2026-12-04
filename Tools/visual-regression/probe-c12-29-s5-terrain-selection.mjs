@@ -55,6 +55,7 @@ import {
   C12_29_S5_SCENE,
   C12_29_S5_SCHEMA,
   C12_29_S5_SOURCE_FILES,
+  C12_29_S5_SPLIT_COMPANION_SOURCE_FILES,
   C12_29_S5_WEBGPU_ECLIPSE_BINDING,
   C12_29_S5_WEBGPU_LAYOUT_FILE,
   C12_29_S5_WEBGPU_PREWARM_MAX_FRAMES,
@@ -77,6 +78,10 @@ import {
   snapshotEvidenceFiles,
   validateServedEntryIdentities,
 } from "./lib/build-source-identity.mjs";
+import {
+  splitCompanionIdentityErrorReason,
+  splitCompanionIdentityReasons,
+} from "./lib/s5-split-companion-identity.mjs";
 
 const toolDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(toolDirectory, "../..");
@@ -2370,6 +2375,16 @@ const sourceEvidenceFiles = Object.freeze(
     ]),
   ),
 );
+// Companion modules of split hosts: snapshotted beside the boundary, so a
+// change during the run is seen, and proved against the build source map.
+const splitCompanionEvidenceFiles = Object.freeze(
+  Object.fromEntries(
+    C12_29_S5_SPLIT_COMPANION_SOURCE_FILES.map((file, index) => [
+      `splitCompanion${String(index).padStart(2, "0")}`,
+      path.join(repositoryRoot, file),
+    ]),
+  ),
+);
 const harnessEvidenceFiles = Object.freeze({
   gateHelper: gateHelperPath,
   focusedSpec: specPath,
@@ -2382,6 +2397,7 @@ const harnessEvidenceFiles = Object.freeze({
 async function collectS5ProvenanceSnapshot() {
   const localIdentity = snapshotEvidenceFiles({
     ...sourceEvidenceFiles,
+    ...splitCompanionEvidenceFiles,
     ...harnessEvidenceFiles,
     fixtureLayer: path.join(repositoryRoot, C12_29_S5_FIXTURE.layer.file),
     fixtureTile: path.join(repositoryRoot, C12_29_S5_FIXTURE.tile.file),
@@ -2413,6 +2429,22 @@ async function collectS5ProvenanceSnapshot() {
     };
   }
   reasons.push(...(buildSourceIdentity.reasons ?? []));
+  // The companions are proved like the boundary's files; only the verdict is
+  // kept, so the evidence keeps the shape of the published boundary.
+  try {
+    reasons.push(
+      ...splitCompanionIdentityReasons(
+        inspectBuildSourceIdentity({
+          sourceMapPath: buildSourceMapPath,
+          sourceFiles: C12_29_S5_SPLIT_COMPANION_SOURCE_FILES.map((file) =>
+            path.join(repositoryRoot, file),
+          ),
+        }),
+      ),
+    );
+  } catch (error) {
+    reasons.push(splitCompanionIdentityErrorReason(error));
+  }
   let generatedShaders;
   try {
     generatedShaders = {

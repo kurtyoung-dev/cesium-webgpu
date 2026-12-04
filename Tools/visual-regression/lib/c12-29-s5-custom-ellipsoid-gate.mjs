@@ -224,6 +224,7 @@ export const C12_29_S5_CUSTOM_SOURCE_FILES = Object.freeze([
   "packages/engine/Source/Renderer/WebGPU/WebGPUContext.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUFeatureRenderers.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraUB.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraBlocksUB.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceLayouts.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTypes.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts",
@@ -262,11 +263,19 @@ export const C12_29_S5_CUSTOM_SOURCE_FILES = Object.freeze([
   "Tools/visual-regression/c12-29-s5-custom-ellipsoid-harness.html",
 ]);
 
+// Companion modules of split hosts, added to the live boundary after the v6
+// evidence was published: the code they hold was host code then, so the v6
+// identity is the live boundary without them.
+const C1229_S5_CUSTOM_SPLIT_COMPANION_ADDITIONS = new Set([
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraBlocksUB.ts",
+]);
+
 const C1229_S5_CUSTOM_V6_SOURCE_FILES = Object.freeze(
   C12_29_S5_CUSTOM_SOURCE_FILES.filter(
     (file) =>
       file !==
-      "Tools/visual-regression/c12-29-s5-custom-ellipsoid-harness.html",
+        "Tools/visual-regression/c12-29-s5-custom-ellipsoid-harness.html" &&
+      !C1229_S5_CUSTOM_SPLIT_COMPANION_ADDITIONS.has(file),
   ),
 );
 
@@ -276,6 +285,39 @@ export const C12_29_S5_CUSTOM_BUILD_SOURCE_FILES = Object.freeze(
       !file.startsWith("Tools/") &&
       !file.endsWith(".glsl") &&
       !file.endsWith(".wgsl"),
+  ),
+);
+
+const C1229_S5_CUSTOM_V6_BUILD_SOURCE_FILES = Object.freeze(
+  C12_29_S5_CUSTOM_BUILD_SOURCE_FILES.filter(
+    (file) => !C1229_S5_CUSTOM_SPLIT_COMPANION_ADDITIONS.has(file),
+  ),
+);
+
+// The files the v5 contract added to the v4 boundary; a v3/v4 prior final is
+// upgraded from the v4 lists below.
+const C1229_S5_CUSTOM_V5_SOURCE_ADDITIONS = new Set([
+  "packages/engine/Source/Core/CelestialEphemerisProvider.js",
+  "packages/engine/Source/Core/Simon1994EphemerisProvider.js",
+  "packages/engine/Source/Renderer/UniformStateComputations.js",
+  "packages/engine/Source/Scene/Moon.js",
+]);
+
+/**
+ * The frozen v6 and v4 boundaries of published evidence, the one source the
+ * probe's prior-final upgrade reads.
+ */
+export const C12_29_S5_CUSTOM_V6_SOURCE_FILES = C1229_S5_CUSTOM_V6_SOURCE_FILES;
+export const C12_29_S5_CUSTOM_V6_BUILD_SOURCE_FILES =
+  C1229_S5_CUSTOM_V6_BUILD_SOURCE_FILES;
+export const C12_29_S5_CUSTOM_V4_SOURCE_FILES = Object.freeze(
+  C1229_S5_CUSTOM_V6_SOURCE_FILES.filter(
+    (file) => !C1229_S5_CUSTOM_V5_SOURCE_ADDITIONS.has(file),
+  ),
+);
+export const C12_29_S5_CUSTOM_V4_BUILD_SOURCE_FILES = Object.freeze(
+  C1229_S5_CUSTOM_V6_BUILD_SOURCE_FILES.filter(
+    (file) => !C1229_S5_CUSTOM_V5_SOURCE_ADDITIONS.has(file),
   ),
 );
 
@@ -725,11 +767,14 @@ function hasIdentitySuffix(value, suffix) {
   return normalized === suffix || normalized?.endsWith(`/${suffix}`) === true;
 }
 
-function validBuildSourceIdentity(value) {
+function validBuildSourceIdentity(
+  value,
+  buildSourceFiles = C12_29_S5_CUSTOM_BUILD_SOURCE_FILES,
+) {
   if (
     value?.ok !== true ||
     !Array.isArray(value?.entries) ||
-    value.entries.length !== C12_29_S5_CUSTOM_BUILD_SOURCE_FILES.length ||
+    value.entries.length !== buildSourceFiles.length ||
     !Array.isArray(value?.reasons) ||
     value.reasons.length !== 0 ||
     !Number.isInteger(value?.sourceMapByteLength) ||
@@ -738,7 +783,7 @@ function validBuildSourceIdentity(value) {
   ) {
     return false;
   }
-  return C12_29_S5_CUSTOM_BUILD_SOURCE_FILES.every((file, index) => {
+  return buildSourceFiles.every((file, index) => {
     const entry = value.entries[index];
     return (
       hasIdentitySuffix(entry?.file, file) &&
@@ -3740,6 +3785,9 @@ function validateProvenance(provenance, structural, legacyV6 = false) {
   const sourceFiles = legacyV6
     ? C1229_S5_CUSTOM_V6_SOURCE_FILES
     : C12_29_S5_CUSTOM_SOURCE_FILES;
+  const buildSourceFiles = legacyV6
+    ? C1229_S5_CUSTOM_V6_BUILD_SOURCE_FILES
+    : C12_29_S5_CUSTOM_BUILD_SOURCE_FILES;
   if (
     !exactKeys(provenance, [
       "ok",
@@ -3798,8 +3846,14 @@ function validateProvenance(provenance, structural, legacyV6 = false) {
   }
   if (
     !exactKeys(provenance?.buildSourceIdentity, ["start", "end", "stable"]) ||
-    !validBuildSourceIdentity(provenance?.buildSourceIdentity?.start) ||
-    !validBuildSourceIdentity(provenance?.buildSourceIdentity?.end) ||
+    !validBuildSourceIdentity(
+      provenance?.buildSourceIdentity?.start,
+      buildSourceFiles,
+    ) ||
+    !validBuildSourceIdentity(
+      provenance?.buildSourceIdentity?.end,
+      buildSourceFiles,
+    ) ||
     provenance.buildSourceIdentity?.stable !== true ||
     provenance.buildSourceIdentity?.start?.sourceMapSha256 !==
       provenance.buildSourceIdentity?.end?.sourceMapSha256
@@ -4215,7 +4269,9 @@ function foldC1229S5CustomEllipsoidGateVersion(report, legacyV6 = false) {
     failureReasons,
     checks: {
       sourceBoundaryCount: sourceFiles.length,
-      buildSourceBoundaryCount: C12_29_S5_CUSTOM_BUILD_SOURCE_FILES.length,
+      buildSourceBoundaryCount: legacyV6
+        ? C1229_S5_CUSTOM_V6_BUILD_SOURCE_FILES.length
+        : C12_29_S5_CUSTOM_BUILD_SOURCE_FILES.length,
       rendererCount: Array.isArray(sessions) ? sessions.length : 0,
       phaseCountPerRenderer: C12_29_S5_CUSTOM_PHASES.length,
       captureCountPerRenderer: C12_29_S5_CUSTOM_CAPTURE_LABELS.length,

@@ -69,9 +69,13 @@ const webgpuSceneRendererSource = [
   .map((name) => read(`${ENGINE}/Renderer/WebGPU/${name}.ts`))
   .join("\n");
 const webgpuContextSource = read(`${ENGINE}/Renderer/WebGPU/WebGPUContext.ts`);
-const shadowMapRendererSource = read(
-  `${ENGINE}/Renderer/WebGPU/WebGPUShadowMapRenderer.js`,
-);
+// The shadow map renderer is likewise a host file plus its companions.
+const shadowMapRendererSource = [
+  "WebGPUShadowMapRenderer",
+  ...SPLIT_COMPANIONS.get("WebGPUShadowMapRenderer"),
+]
+  .map((name) => read(`${ENGINE}/Renderer/WebGPU/${name}.js`))
+  .join("\n");
 const csmCastPassSource = read(
   `${ENGINE}/Renderer/WebGPU/WebGPUCSMCastPass.ts`,
 );

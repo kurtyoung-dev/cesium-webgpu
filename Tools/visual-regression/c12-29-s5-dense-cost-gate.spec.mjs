@@ -27,6 +27,7 @@ import {
   C12_29_S5_DENSE_SUPERSEDED_LOCAL_FILES,
   C12_29_S5_DENSE_SUPERSEDED_SCHEMA,
   C12_29_S5_DENSE_SUPERSEDED_SOURCE_FILES,
+  DENSE_TIMING_SPLIT_COMPANION_FILES,
   createC1229S5DenseWaterMask,
   deriveC1229S5DenseSentinel,
   exitCodeForC1229S5DenseStatus,
@@ -1197,15 +1198,40 @@ test("24 static packet pins new namespace, source closure, wrapper finally, fres
   // AtmosphericConditions, Camera, CameraHelpers, CameraInternals, and
   // WebGPUGlobeSurfacePipelines to derive the frozen camera and footprint —
   // a strict superset, so the dense closure only widened).
-  assert.equal(C12_29_S5_DENSE_NASA_V5_SOURCE_FILES.length, 62);
+  // Each count of the live closure below carries two more files: the
+  // companions WebGPUGlobeDerivedPassPipelines and WebGPUGlobeSurfaceTileBlocksUB
+  // of the split pipelines and tile packer. The superseded closure does not.
+  assert.equal(C12_29_S5_DENSE_NASA_V5_SOURCE_FILES.length, 64);
   // 70 = union(62 NASA, DENSE_TIMING_SEMANTIC); five of the six added files are
-  // new to the union and one was already carried by the timing set (65 + 5).
-  assert.equal(C12_29_S5_DENSE_SOURCE_FILES.length, 70);
-  // 68 = 70 minus the two raw shader sources (.glsl/.wgsl), which do not occur
+  // new to the union and one was already carried by the timing set (65 + 5),
+  // plus the two companions named above and CesiumDebug.js's split companion,
+  // which holds the timing commands the probe calls (73).
+  assert.equal(C12_29_S5_DENSE_SOURCE_FILES.length, 73);
+  // 71 = 73 minus the two raw shader sources (.glsl/.wgsl), which do not occur
   // in the bundle's sourcesContent and are proved by raw/generated equality.
-  assert.equal(C12_29_S5_DENSE_BUILD_SOURCE_FILES.length, 68);
+  assert.equal(C12_29_S5_DENSE_BUILD_SOURCE_FILES.length, 71);
   assert.equal(C12_29_S5_DENSE_SUPERSEDED_SOURCE_FILES.length, 46);
   assert.equal(C12_29_S5_DENSE_SUPERSEDED_BUILD_SOURCE_FILES.length, 44);
+  // The current contract carries the companion; reports recorded under the
+  // superseded and legacy contracts keep their own source set.
+  for (const file of DENSE_TIMING_SPLIT_COMPANION_FILES) {
+    assert.ok(C12_29_S5_DENSE_BUILD_SOURCE_FILES.includes(file), file);
+    assert.ok(C12_29_S5_DENSE_LOCAL_FILES.includes(file), file);
+    assert.ok(!C12_29_S5_DENSE_SUPERSEDED_BUILD_SOURCE_FILES.includes(file));
+  }
+  assert.match(
+    fs.readFileSync(
+      fileURLToPath(
+        new URL(
+          "../../packages/engine/Source/Scene/CesiumDebugSubsystems.js",
+          import.meta.url,
+        ),
+      ),
+      "utf8",
+    ),
+    /^ {4}gpuPassCost\(/m,
+    "the probe's timing command lives in the companion the contract carries",
+  );
   assert.ok(
     C12_29_S5_DENSE_RAW_GENERATED_PAIRS.every(
       ({ raw, generated }) =>

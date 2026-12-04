@@ -39462,3 +39462,279 @@ descriptor with a guard on the identity of an asynchronous pipeline; and the clo
 attribute locations, the index buffer and the noise texture's dimensions as parameters.
 
 - **Closes when:** as the row says.
+
+### NEW-GLOBE-RENDERER-BATCH-DEFERRED-FEATURES — the features of the handed-over globe, splat and point cloud work were put back to main's code in these files and wait for their own batches — **OPEN** (engine, WebGPU globe, splats and point clouds; functionality not landed)
+
+The globe lane of the second landing train: `Renderer/WebGPU/WebGPUGlobeSurfaceCameraUB.ts` gives code to
+`WebGPUGlobeSurfaceCameraBlocksUB.ts`, `WebGPUGlobeSurfaceTileUB.ts` to `WebGPUGlobeSurfaceTileBlocksUB.ts`,
+`WebGPUGlobeSurfacePipelines.ts` to `WebGPUGlobeDerivedPassPipelines.ts`, the Gaussian splat renderer to three
+companions and the point cloud renderer to three. Each moved declaration is main's own text, save two lint
+adaptations in moved text (`catch (e)` to `catch` in `WebGPUGaussianSplatPipelines.ts:230`; `colorAttr != null` to
+the explicit null and undefined test in `WebGPUPointCloudPipelinesAndBuffers.ts:639`). The handed-over form changed
+twenty things beyond the split; each belongs to a feature that has to land whole, so the moved code was rebuilt from
+main's text without it. All of it is still in the handed-over body. By the lane's table, seven of the changes, in
+five of the features below, change what a page that sets nothing gets; they come first:
+
+- **GPU radix sort of splats** (a radix-sort dispatcher, `GaussianSplatPreprocess.wgsl`, `RadixSortSubgroup.wgsl`,
+  an indirect draw from the sort, a culled-splat sentinel in two WGSL entry points): on for every primitive with
+  1,024 splats or more (`enableGpuRadixSort !== false`). **Changes the default.**
+- **splat culling and level of detail**: the spherical-harmonics uniform tail at byte 320 is packed by
+  `packSplatShUniformTail` (`WebGPUGaussianSplatCullingAndLod`) with a world bounding sphere and the camera
+  position, and the two scratch rotations are gone. **Changes the default**: the uniform tail of every splat page.
+- **scene depth configuration and reverse-Z depth**: the point cloud and splat pipeline descriptors resolve their
+  depth state through `WebGPUDepthConfig`; every globe pipeline gains an `OVR_REVERSE_Z` override constant and a
+  depth state resolved through `resolveSceneDepthStencil`. **Changes the default** by the table: every point cloud,
+  splat and globe pipeline's depth state. With `NEW-REVERSE-Z-SWITCH-HAS-NO-FOLLOWERS`.
+- **the globe allow-discard switch**: an `OVR_GLOBE_ALLOW_DISCARD` override constant (default 1) on `fragmentMain`
+  and `fragmentPickMain`. **Changes the default**: every globe colour and pick pipeline carries it.
+- **MSAA pipeline naming**: the single-sample variant is found by a `, samples=N)` name pattern in place of
+  comparing the derived name. **Changes the default**: the pipeline names and keys of MSAA variants.
+- **pipeline override constants passed through** (the point cloud, splat and derived-pass descriptor converters):
+  nothing unless a descriptor carries constants; with the two globe constants above it reaches every globe pipeline.
+- **point cloud atomic splatting** (a splat compute dispatcher, `PointCloudAtomicSplat.wgsl`, cache fields, readiness
+  counting the composite): opt-in, `pointCloud.enableAtomicSplatting`.
+- **the toroidal water clipmap**: a pipeline layout and a label suffix, and a selector that returns null with the
+  clipmap on; nothing unless `_toroidalClipmapEnabled`. Its renderer members wait with the globe renderer's split
+  (`NEW-GLOBE-SURFACE-RENDERER-SPLIT-IS-NOT-A-MOVE`).
+- **unified tide**: the tide comes from `evaluateUnifiedTideMeters` (tide atlas, harmonic model, credits) before the
+  callback or equilibrium value; nothing without `showWaterEffect` and the enhanced ocean.
+- **surface weathering** (`GlobeSurfaceWeathering`, `NoaaImsSnowProvider`): wetness and rainbow strength written into
+  the reserved z and w lanes of the camera block's cascade tail; the default effect was not verified (the comments
+  say 0.0 at default).
+- **a derived-pass selector refactor**: capture and debug-fragment selectors routed through new `*WithDefines`
+  helpers with injected builders; new code, not claimed as a move.
+- **not features**: main's comments and JSDoc dropped or shortened (about 460 lines of the pipelines host, and in the
+  tile and camera block companions and the splat and point cloud companions; restored); renames and `fog?.` in
+  debug logs in the tile block packer (main's text restored); a hoist of the fog and ground-atmosphere gating out
+  of the lighting packer with a planar state object (equivalent by reading, not carried).
+
+The renderer's own share of the toroidal clipmap, the weathering state, `_allowGlobeDiscard` and `_currentFrameState`
+stays in the handed-over body with the globe renderer's form.
+
+- **Closes when:** each feature has landed behind its own switch, off by default, or the maintainer has ruled it
+  out, and for the five that change a default an identity run at default settings reads 0 changed pixels; the list
+  is struck item by item in the batch that lands each.
+
+### NEW-EFFECTS-RENDERER-BATCH-DEFERRED-FEATURES — the features of the handed-over shadow, TAA, water and debug work were put back to main's code in these files, three hosts and one function were left whole, and each waits for its own batch — **OPEN** (engine, WebGPU effects and water; functionality not landed)
+
+The effects lane of the same train: `Renderer/WebGPU/WebGPUShadowMapRenderer.js` gives code to two companions,
+`WebGPUPrimitiveShaders.js`, `Stubs/WebGLStubTexture.ts`, `WebGPUTAAEffect.ts`, `Scene/CesiumDebug.js` and
+`Scene/OceanSurfacePrimitive.js` to one each, `Scene/WaterClassificationProvider.ts` to four and
+`GlobalCoastlineWaterClassificationProvider.ts` to two. Each moved declaration is main's own text. Four changes stay
+because the split needs them: two constants declared once in a leaf companion and imported by the others, one
+key of `window.CesiumDebug` that changes place, and one export added to the water host
+(`NEW-GLOBE-EFFECTS-SPLIT-MOVED-CODE-NO-TEST-RUNS`). The handed-over form made 37 changes beyond the split; 24 are
+behaviour or API, and each belongs to a feature that has to land whole, so the moved code was rebuilt from main's
+text without it. All of it is still in the handed-over body. Only the first feature below reaches a page that sets
+nothing; the console commands reach a developer's console; every other one needs its feature switched on (TAA, the
+ocean, water regions, a provider):
+
+- **async pipeline warm-up**: every shadow map initialisation starts `createRenderPipelineAsync` for the `rte24`
+  cast pipeline (an extra pipeline compile and cache entry before first use) and the cast pipeline factory is
+  refactored onto two helpers with a new export `warmShadowCastPipelineAsync`. **Changes the default** for any page
+  whose shadow map initialises. The TAA effect's initialisation likewise creates its pipeline asynchronously with
+  a pipeline epoch, so with TAA on (off by default) it resolves nothing until the pipeline lands.
+- **TAA depth modes and temporal super-resolution**: with TAA on, the effect binds depth as "unfilterable-float",
+  writes a depth mode (log depth 1, reverse-Z device 2), near, far and the log2 range into the parameter slots
+  60 to 63, and runs a super-resolution compute (`WebGPUTSRCompute`, not in the batch); the effect gains the public
+  fields `tsrEnabled` (false) and `sharpness` (0.25), `setLogDepth`, and history textures with copy-destination usage.
+- **Hi-Z occlusion with subgroups, immediates, reverse-Z and RTE centres**: on a device with `subgroups` or
+  immediates the Hi-Z build takes a subgroup entry point and immediate parameters, `getStatistics` gains
+  `useSubgroups` and `reverseZ`, dispatch takes float64 RTE centres, and allocation moves into a configuration
+  driven function (`WebGPUHiZOcclusionResources.ts`). With the two-phase occlusion of
+  `NEW-SCENE-RENDERER-BATCH-DEFERRED-FEATURES`.
+- **primitive shader templates** (`WebGPUPrimitiveShaderTemplates.ts`, not in the batch): `selectMaterialShader` and
+  `isMaterialTexturedShader` delegate to table lookups and `getMaterialVertexLayout` to a builder; by reading the
+  same choices, main's code back because the table file is a feature file. **Unified primitive material WGSL**:
+  `getUnifiedColorMaterialSource`, a new member of the default export using the `PRIMITIVE_LIT_SHADING` define; no
+  caller in the batch.
+- **stub texture sampler fallback**: an undefined sampler descriptor builds a default linear and clamp sampler where
+  main throws.
+- **the WASM hydrography bridge** (`WasmHydroBridge`): an optional `loadWasm?(glueUrl)` on the provider interface and
+  a lazy `wasmBridge` with `loadWasm` on the coastline provider; nothing constructs it by default.
+- **lake antimeridian wrap**: lakes within 17 texels of the antimeridian are rasterised across the seam, and
+  `intersectsRectangle` is true for more tiles; with `globe.lakeWaterMask` on (off by default).
+- **water regions** (`WaterRegionCollection.ts`): a `preserveLandMask` field that adds `:0` or `:1` to the region
+  signature string, so the signature changes for every region set (cache keys); a spatially indexed collection
+  queried in place of a scan, and regions with west greater than east wrapped across the antimeridian in the
+  composite provider; an octree index, elevation-aware evaluation and biome optics through
+  `evaluateWaterBiomeOptics` in the collection, which is why the `GlobeWater.js` split is left out below.
+- **the PMTiles hydrography archive** (`PMTilesHydroArchive`, `PMTilesHydroCodec`): an experimental provider, not
+  constructed by default, with archive-backed fetching, WASM decode and an `onTileLoaded` callback; `prefetchTile`
+  is no longer `async`, so a synchronous fetcher throw becomes a rejection. **The cloud-tiled provider's promise
+  rework**: the same results, with a synchronous throw surfacing as a rejection.
+- **coastal headland shelter** (a Euclidean distance transform in `GlobalCoastlineEdtShelter.ts`,
+  `sampleDirectionalHeadlandShelter` on the provider): new API, no caller in the batch.
+- **console commands**: `CesiumDebug.waterStatus`, `pipelineWarmupStats` and `vramBudgetReport`, three more lines in
+  `help()`, and a `frameGraph` field in the `postProcess()` report (the frame graph's texture pool and aliasing).
+- **vessel wake emitter parameters**: `beamMeters`, `intensity`, `phaseSeconds` and `positionWC` stored on the
+  emitter, only for a page that adds wake emitters.
+- **the whole-Earth ocean** (an ocean quadtree, hull exclusions, synoptic coupling, a coastal shallow-water solver):
+  with the ocean on, `OceanSurfacePrimitive.update` publishes the primitive and frame to the frame state, skips
+  below `OCEAN_SLEEP_MIN_HEIGHT_M` and above a new `OCEAN_ORBITAL_MAX_HEIGHT_M` (1e8 m), resolves the celestial state
+  after the gate (so gated frames no longer refresh it) and does CDLOD and shallow-water work every frame; every
+  primitive gains CDLOD state and API. **Unified tide and storm surge**: `computeSeaLevelOffset` gains a
+  barometric surge term through `evaluateUnifiedTideMeters`, with tide on.
+
+Left whole in their hosts, the splits being rewrites and not moves:
+
+- `WebGPUHiZOcclusionDispatcher.ts` (1,156 lines) with `WebGPUHiZOcclusionResources.ts`: about 80 lines would move,
+  the rest is the Hi-Z feature above. Waits for the Hi-Z batch.
+- `Scene/GlobeWater.js` with `WaterRegionCollection.ts`: the companion is mostly new TypeScript, and main's JavaScript
+  does not move into it unchanged; the handed-over host also stores the vessel wake fields and delegates biome
+  optics to the collection. Waits for the water-region batch.
+- `Scene/GlobeWaterOcean.js` with `OceanSpectrumFacadeApi.js` and `OceanCdlodHelper.js`: about 30 lines would move;
+  the host wires CDLOD, synoptic coupling and the shallow-water solver, with state forwarded to the primitive on
+  create. Waits for the ocean CDLOD batch.
+- `createTextureStubs` in `WebGLStubTexture.ts`: it stays whole (`NEW-GLOBE-SURFACE-RENDERER-SPLIT-IS-NOT-A-MOVE`).
+  No feature waits on it; it waits for a split by hand.
+
+Five more changes are comments, types or layout, and main's text is back: dropped comment blocks in the shadow map
+host, a parameter renamed and JSDoc dropped in the vertex layouts, typing and comments of the stub texture, named
+temporaries in the coastline raster, and a reworded warning in `attachmentDemand`.
+
+- **Closes when:** each feature has landed behind its own switch, off by default, or the maintainer has ruled it
+  out; the list is struck item by item in the batch that lands each.
+
+### NEW-GLOBE-SURFACE-RENDERER-SPLIT-IS-NOT-A-MOVE — the globe surface renderer's split needs an extraction by hand from main's text, and two hosts stay near 1,400 lines each for their own reason — **OPEN** (engine, WebGPU globe and stub texture; size rule; a decomposition not landed)
+
+`Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts` stays at 3,369 lines, main's bytes. The handed-over form gave code to
+four companions (a tile pass batcher, frame-effects bind groups, water and material bind groups, capture and
+wireframe commands). The split tool counted on that form: 54 new helpers it could not match to a main member, 16 new
+members, 13 members changed, 5 gone, and one changed argument list (`initialize` hands an extra shader-cache
+callback). The batcher's lines are `createTileCommands` cut into new helpers with new interfaces, with the toroidal
+clipmap, weathering and allow-discard wired through; the lane's table counts 13 new members for the clipmap's
+members and state and does not assess the rest member by member. It is a rewrite, not a move, and it carried the
+features of `NEW-GLOBE-RENDERER-BATCH-DEFERRED-FEATURES` with it. The split of the camera uniform-block host was made
+by hand from main's line ranges (each helper body a range of main's, returning the buffer cursor), and the renderer
+needs the same; it was not started.
+
+Two other hosts of the train are over the size limit and stay so:
+
+- `Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts` is 1,406 lines (main: 1,564). What moved to
+  `WebGPUGlobeDerivedPassPipelines.ts` (183 lines) is the host interface, `descriptorToGPU` and
+  `resolveCapturePipelineEntrySync`. The handed-over form's 990 lines came from cutting about 460 lines of main's
+  comments and from features; moving the derived-pass selectors as well would make the companion import the host
+  back.
+- `Renderer/WebGPU/Stubs/WebGLStubTexture.ts` is 1,397 lines (main: 1,654), because `createTextureStubs` stays whole.
+  The handed-over form lifted five bodies out of its object literal (`uploadTexImage2DImmediate`,
+  `executeTexSubImage2D`, `executeCompressedTexImage2D`, `executeCompressedTexSubImage2D`, `executeGenerateMipmap`)
+  and turned the closures over `allocateBase`, `mipOptionsFor` and `commandEncodedBaseCopies` into parameters: not a
+  move of a declaration, and equivalence was not established.
+
+- **Closes when:** the renderer is split by hand from main's text, each helper body a range of main's checked as a
+  statement set against the host before and after, with the toroidal clipmap, weathering and allow-discard still
+  behind their own switches and the globe identity cells unchanged; the derived-pass selectors move without a back
+  import and `createTextureStubs` is split with its captures shown equal, or each host is ruled to stay.
+
+### NEW-GLOBE-EFFECTS-SPLIT-MOVED-CODE-NO-TEST-RUNS — parts of the moved code of both lanes are run by no Node test, and some citations point at the old places — **OPEN** (tools; test gaps this train met)
+
+What the train's gates do not run, said so that a later change to this code is not taken as covered.
+
+The globe lane:
+
+- the batch's spec `Tools/visual-regression/globe-splat-pointcloud-split-exports.spec.mjs` (85 tests, key
+  `test-visual-regression-node-b`) lists the nine companions' exports, read with the TypeScript parser, and who
+  imports each; it does not run the moved code, because unbuilt Node cannot load their const enums. The splat and
+  point cloud companions execute in no Node spec, and no landing cell draws a splat or a point cloud
+  (`NEW-KIT-LANDING-CELLS-HAVE-NO-SPLAT-POINT-CLOUD-OR-SUN-SHADOW-CELL`);
+- the tile block packers' values (layer scalars, cutout, colour-to-alpha, water-mask scale, limit rectangle, night
+  fade, exaggeration, fog density scalar, split position, HSB rgb, initial colour, translucency rectangle): no Node
+  spec reads those slots, on main or here; nor the camera block packers beyond the ground-atmosphere gate. Only the
+  debug float count (`WebGPUGlobeSurfaceCameraUB.ts:774`) and the pixel sitting test the offsets of the hand split;
+- `splat-pipeline-request-guard.spec.mjs` requires its renderer sources to contain CRLF and stops on LF files (17
+  of 17 on a CRLF checkout);
+- the S5 gates' split-companion repair (`Tools/visual-regression/s5-split-companion-closure.spec.mjs`, 6 tests): the
+  closure spec's classification of each gate library's list as live or frozen is a hand table (`CLASSIFICATION`), so a
+  live list that is labelled frozen and lacks its companions passes, and only review pins the label; the terrain probe's
+  refusal of a drifted companion is pinned by a regex over the probe's source (a text-shape pin) beside two behaviour
+  tests; a sixth gate library that names a split host is caught only because the spec reads every
+  `lib/c12-29-s5-*-gate.mjs` on disk; the library's snapshot reason folding the terrain run STRUCTURAL is the library's
+  check, traced by the reviewer and shown by one mutant; no v6 FAIL fixture exists (the builder erases the fault, on
+  main too);
+
+The effects lane:
+
+- none of `CesiumDebug`'s 12 moved commands is executed by a Node spec (they are read as text); the moved shadow
+  cast pipelines and variants, the primitive vertex layouts and the TAA math run only on a WebGPU page and in Karma;
+  the seven Karma specs that touch the shadow, cascaded shadow and primitive hosts, and pixel identity on the
+  landing cells, were not run for the lane (they read only names the hosts still export); the train's own gates ran
+  the Karma suite `Renderer/WebGPU/` and the identity sitting: 1,918 of 1,918 on main and on the train, nothing new or gone, and 24 arms of the twelve cells, every pixel verdict within its band (Thu 2026-12-03);
+- the batch's spec `Tools/visual-regression/effects-water-split-companion-exports.spec.mjs` (91 tests, key
+  `test-engine-node`) lists the 13 companions' runtime exports and who imports each, and pins the two constants as
+  declared once and imported; it does not re-test moved code, and the PMTiles and cloud-tiled providers run only in
+  bundles;
+- nothing tests the key order of `window.CesiumDebug`: one key, `pick`, changes place (it now follows `cacheStats`
+  and precedes `cloudStats`), and nothing enumerates the keys;
+- nothing tests the load order of the water host and the cloud-tiled companion, or that the two files that own the
+  once-declared constants import no values: `DEFAULT_EXPANDED_SIZE` in `RiverWaterClassificationProvider.ts` (imported
+  by the water host, the lake, PMTiles and cloud-tiled companions; not the lake file, because the lake imports the
+  river and the owner would close a cycle) and `DEFAULT_COASTAL_SDF_RADIUS_TEXELS` in
+  `GlobalCoastlineEdtShelter.ts`. Their safety is argued (both owners are leaves, every use is a parameter default
+  or inside a function), not exercised;
+- the water host gains the named export `computeWaterRegionsSignature` (main did not export it; the cloud-tiled
+  companion calls it, and the lane's first build failed with TS2614 without it);
+- five `.js` companions join the generated engine index (`WebGPUShadowCastVariants.js`,
+  `WebGPUShadowCastPipelines.js`, `WebGPUPrimitiveVertexLayouts.js`, `CesiumDebugSubsystems.js`,
+  `OceanSurfacePrimitiveHelpers.js`);
+- stale citations: `Tools/visual-regression/ocean-pass-clock.spec.mjs` line 8 (`OceanSurfacePrimitive.js:284-296`)
+  and line 24 (`CesiumDebug.js:500-545`) and `Tools/visual-regression/lib/metrics/gpu-pass-cost.mjs` line 8
+  (`Scene/CesiumDebug.js`) point at code that moved; the lane's report adds `gpu-pass-frame-window` and
+  `probe-sun-shadow-gate` as carrying citations of the same kind (`CesiumDebug.js:500-545`,
+  `WebGPUShadowMapRenderer.js:1310`).
+
+- **Closes when:** a Node spec calls one moved function of each splat and point cloud companion on stand-ins, one
+  packer of each uniform block companion is read slot by slot, a spec enumerates the keys of `window.CesiumDebug`
+  and a load of the water host and the cloud-tiled companion in both orders is run, the two constants' owners are
+  checked to import no values, the new names of the engine index are read and each ruled public or internal, the
+  citations are repointed, the S5 closure spec derives its live and frozen labels instead of listing them, and a v6
+  FAIL fixture exists.
+
+### UPDATE to DX-HOMELESS-SPECS-RED-AT-HEAD — two of its specs read red on main at the same counts as on this train's globe tree, and the allow-list hides one of the five failing tests of the first — **OPEN** (DX row; read in this train's runs)
+
+`Tools/visual-regression/gsplat-harness.spec.mjs` reads 262 tests with 5 failed, on main and on the globe lane's tree:
+"HEAD: the buffer commit sits ABOVE the pipeline gate", "C15-G5: the SH commit cannot serve stale coefficients", "G4
+mutant rejected: the cache records residency before the write succeeds", "G6f mutant rejected: a depth clear is
+inserted between OPAQUE and GAUSSIAN_SPLATS" and "CO-12: the classifier pass-slot drift is recorded, marked, and
+still exactly one slot low". The allow-list's reason (`lib/homeless-spec-allowlist.mjs:42-43`) names the first four and
+"+1 more". `pointcloud-voxel-public-correctness.spec.mjs` reads 27 tests with 1 failed on both, "WebGPU EDL composites
+at pass-local hooks and remains fail-open" (the allow-list, `:60-61`). No npm key runs either spec. This train's
+split moved code both read; both now read a host's path as the host and its companions as one source, with no anchor
+or assertion changed, and the counts did not move.
+
+- **Closes when:** as the row says.
+
+### NEW-KIT-LANDING-CELLS-HAVE-NO-SPLAT-POINT-CLOUD-OR-SUN-SHADOW-CELL — the landing program has no pixel-identity cell for Gaussian splats, a point cloud or a sun shadow map, so this train's moves in those three renderers were checked by comparing existing probes' captures on both trees — **OPEN** (tools, probe kit; a test gap this train met)
+
+`Tools/visual-regression/lib/landing-cell-table.mjs` declares the subject identity cells `E-ID-model`, `E-ID-tileset`,
+`E-ID-classification`, `E-ID-cumulus` and `E-ID-fog`, the 2D and Columbus-view identity cells `E-ID-2d` and `E-ID-cv`,
+and the default globe cells `E-D` and `E-D-HDR`; none stages a splat, a point cloud or a sun shadow map (the file
+names no rig, dial or label for them). The train moved code of the Gaussian splat renderer (three companions), the
+point cloud renderer (three) and the shadow map renderer (two), so the identity sheet has no cell that would show a
+change to any of them, and the train's own check was the captures of existing probes compared on both trees, not a
+control and subject pair. The model and tileset cells are the pattern: a control page with the subject off and a
+subject page, diffed per renderer and run.
+
+- **Closes when:** three subject cells exist, one each for splats, a point cloud and a sun shadow map, each with a
+  control page and a subject page on the renderers its rig declares and a least share of the frame its subject must
+  change (`NEW-KIT-SUBJECT-DRAWN-FIGURE-NOT-REQUIRED`), and the identity sheets of batches that touch these renderers
+  read them.
+
+### UPDATE to NEW-KIT-BUNDLER-SEEDS-ONLY-TS-COMPANIONS — this train adds four `.js` hosts with five `.js` companions to the table, and one spec works around the gap with a hand preseed — **OPEN** (tools, probe kit; read from source, not measured)
+
+The effects lane's block of `SPLIT_COMPANIONS` in `Tools/visual-regression/lib/engine-stub-bundler.mjs` names eight
+hosts, four of them `.js` files with `.js` companions: `WebGPUShadowMapRenderer.js` (`WebGPUShadowCastVariants.js`,
+`WebGPUShadowCastPipelines.js`), `WebGPUPrimitiveShaders.js` (`WebGPUPrimitiveVertexLayouts.js`), `CesiumDebug.js`
+(`CesiumDebugSubsystems.js`) and `OceanSurfacePrimitive.js` (`OceanSurfacePrimitiveHelpers.js`); seven `.js`
+companions in the table with the two of the first train. The loop that seeds companions still builds each path as
+`<name>.ts` in the entry's directory, so for these hosts the file is not found and is skipped without a word. The one
+spec that bundles such a host with a stub its companion shares, `Tools/visual-regression/water-globe-camera-tail-ub.spec.mjs`,
+names the companion in its `PRESEED` list (`:123`, `Scene/OceanSurfacePrimitiveHelpers.js`) by hand. That entry is
+also why the row's repair needs one more condition: the spec bundles from `Renderer/WebGPU` a host that lives under
+`Scene`, so a lookup that errors on a missing companion in the entry's directory would turn the spec into an error.
+Three more specs hand-list a host's companions, `gsplat-harness.spec.mjs:62`,
+`pointcloud-voxel-public-correctness.spec.mjs:50` and `splat-pipeline-request-guard.spec.mjs:39`, where the table
+would give the list, as with the family lists of `NEW-MODEL-SPLIT-REVIEW-LEFTOVERS`.
+
+- **Closes when:** as the row says, with the companion looked up in its host's own directory, the hand preseed
+  removed from `water-globe-camera-tail-ub.spec.mjs`, and the three hand lists taken from the table.

@@ -683,10 +683,15 @@ test("16. DE-09/DE-10 the bathymetry prior is labelled procedural and the uncons
     path.join(SCENE_DIR, "BathymetryTensorMap.ts"),
     "utf8",
   );
-  const wcpSrc = fs.readFileSync(
-    path.join(SCENE_DIR, "WaterClassificationProvider.ts"),
-    "utf8",
-  );
+  // The water classification provider is a host file plus companion files
+  // (one per streaming provider); the labels are read from all of them.
+  const wcpSrc = [
+    "WaterClassificationProvider.ts",
+    "PMTilesWaterAndBathymetryProvider.ts",
+    "CloudTiledWaterAndBathymetryProvider.ts",
+  ]
+    .map((name) => fs.readFileSync(path.join(SCENE_DIR, name), "utf8"))
+    .join("\n");
   // Text tripwires (the labels are documentation, not behaviour).
   assert.equal(/authoritative/i.test(bathySrc), false);
   assert.match(bathySrc, /PROCEDURAL depth and optics prior, not survey data/);

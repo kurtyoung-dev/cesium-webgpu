@@ -1480,7 +1480,7 @@ test(
 
     const wcpFlood = await loadWcpBundle([
       {
-        basename: "WaterClassificationProvider.ts",
+        basename: "PMTilesWaterAndBathymetryProvider.ts",
         label: "B-m2-restore-255-flood",
         mutate: (s) =>
           s
@@ -1499,7 +1499,7 @@ test(
 
     const wcpNoEpoch = await loadWcpBundle([
       {
-        basename: "WaterClassificationProvider.ts",
+        basename: "PMTilesWaterAndBathymetryProvider.ts",
         label: "B-m3-omit-epoch-bump",
         mutate: (s) =>
           s

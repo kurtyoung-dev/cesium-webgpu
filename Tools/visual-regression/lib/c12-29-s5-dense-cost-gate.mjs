@@ -281,11 +281,13 @@ export const C12_29_S5_DENSE_NASA_V5_SOURCE_FILES = Object.freeze([
   "packages/engine/Source/Renderer/WebGPU/WebGPUDynamicEnvironmentMapCapture.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeDerivedPassPipelines.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceLayouts.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeEclipseUniforms.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTypes.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceShaders.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTileUB.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTileBlocksUB.ts",
   "packages/engine/Source/Shaders/GlobeFS.glsl",
   "packages/engine/Source/Shaders/GlobeFS.js",
   "packages/engine/Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl",
@@ -309,6 +311,14 @@ const DENSE_TIMING_SEMANTIC_SOURCE_FILES = Object.freeze([
   "packages/engine/Source/Renderer/WebGPU/WebGPUTimestampProfiler.ts",
 ]);
 
+// The timing commands the probe calls (`CesiumDebug.gpuPassCost`,
+// `cpuPassCost`) live in CesiumDebug.js's split companion, so the current
+// contract carries it too. The superseded and legacy contracts keep the source
+// set their reports were recorded with.
+export const DENSE_TIMING_SPLIT_COMPANION_FILES = Object.freeze([
+  "packages/engine/Source/Scene/CesiumDebugSubsystems.js",
+]);
+
 export const C12_29_S5_DENSE_RAW_GENERATED_PAIRS = Object.freeze([
   Object.freeze({
     raw: "packages/engine/Source/Shaders/GlobeFS.glsl",
@@ -324,6 +334,7 @@ export const C12_29_S5_DENSE_SOURCE_FILES = Object.freeze([
   ...new Set([
     ...C12_29_S5_DENSE_NASA_V5_SOURCE_FILES,
     ...DENSE_TIMING_SEMANTIC_SOURCE_FILES,
+    ...DENSE_TIMING_SPLIT_COMPANION_FILES,
   ]),
 ]);
 

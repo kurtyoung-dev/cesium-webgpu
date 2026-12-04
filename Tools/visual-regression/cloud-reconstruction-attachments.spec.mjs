@@ -92,7 +92,11 @@ const attachmentModuleSource = readEngine(
 const observabilitySource = readEngine(
   "Renderer/WebGPU/WebGPUCloudObservability.ts",
 );
-const debugSource = readEngine("Scene/CesiumDebug.js");
+// CesiumDebug is a host file plus a companion of commands, read as one text.
+const debugSource = [
+  readEngine("Scene/CesiumDebug.js"),
+  readEngine("Scene/CesiumDebugSubsystems.js"),
+].join("\n");
 const producerWgsl = readEngine(
   "Shaders/WebGPU/Environment/CloudReconstructionAttachments.wgsl",
 );

@@ -198,6 +198,47 @@ export const SPLIT_COMPANIONS = new Map([
   ["WebGPUCloudRenderer", ["WebGPUCloudResourcesAndVelocity"]],
   ["WebGPUVolumetricFogRenderer", ["WebGPUVolumetricFogBindGroups"]],
   ["CloudCollection", ["CloudCollectionHelpers"]],
+  [
+    "WebGPUShadowMapRenderer",
+    ["WebGPUShadowCastVariants", "WebGPUShadowCastPipelines"],
+  ],
+  ["WebGPUPrimitiveShaders", ["WebGPUPrimitiveVertexLayouts"]],
+  ["WebGLStubTexture", ["WebGLStubTextureUploadHelpers"]],
+  ["WebGPUTAAEffect", ["WebGPUTAAMath"]],
+  [
+    "WaterClassificationProvider",
+    [
+      "LakeWaterClassificationProvider",
+      "CloudTiledWaterAndBathymetryProvider",
+      "RiverWaterClassificationProvider",
+      "PMTilesWaterAndBathymetryProvider",
+    ],
+  ],
+  [
+    "GlobalCoastlineWaterClassificationProvider",
+    ["GlobalCoastlinePolygonRaster", "GlobalCoastlineEdtShelter"],
+  ],
+  ["CesiumDebug", ["CesiumDebugSubsystems"]],
+  ["OceanSurfacePrimitive", ["OceanSurfacePrimitiveHelpers"]],
+  ["WebGPUGlobeSurfaceCameraUB", ["WebGPUGlobeSurfaceCameraBlocksUB"]],
+  ["WebGPUGlobeSurfacePipelines", ["WebGPUGlobeDerivedPassPipelines"]],
+  ["WebGPUGlobeSurfaceTileUB", ["WebGPUGlobeSurfaceTileBlocksUB"]],
+  [
+    "WebGPUGaussianSplatRenderer",
+    [
+      "WebGPUGaussianSplatDataAndSort",
+      "WebGPUGaussianSplatPipelines",
+      "WebGPUGaussianSplatShader",
+    ],
+  ],
+  [
+    "WebGPUPointCloudRenderer",
+    [
+      "WebGPUPointCloudLodAndVelocity",
+      "WebGPUPointCloudPipelinesAndBuffers",
+      "WebGPUPointCloudShaders",
+    ],
+  ],
 ]);
 
 /**

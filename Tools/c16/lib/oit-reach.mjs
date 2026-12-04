@@ -46,7 +46,8 @@
 // writer takes tracked WGSL from a parameter and no command is copied onto a
 // globe command: the collection writers read `WebGPUCollectionShaders.js`, the
 // primitive writer `WebGPUPrimitiveShaders.js`, the model writer composes in
-// `WebGPUModelPipelineCache.ts` and the splat source is inline. A new writer
+// `WebGPUModelPipelineCache.ts` and the splat source is the inline template of
+// `WebGPUGaussianSplatShader.ts`. A new writer
 // is caught by the census; a change of data flow inside a classified writer is
 // not, which is why a row's key holds the statement's text, so editing the
 // statement asks for a new classification.
@@ -104,10 +105,10 @@ const OIT_REACH_TABLE = [
     "the splat command, text from the inline SPLAT_WGSL template",
   ],
   [
-    "Renderer/WebGPU/WebGPUGaussianSplatRenderer.ts",
+    "Renderer/WebGPU/WebGPUGaussianSplatPipelines.ts",
     'WebGPUOIT.injectOITOutput(baseCode, "fragmentMain")',
     "oit-transform",
-    "the direct caller; baseCode is the inline splat template",
+    "the direct caller, in the splat renderer's pipeline companion; baseCode is the inline SPLAT_WGSL template",
   ],
   [
     "Renderer/WebGPU/WebGPUModelRenderer.ts",

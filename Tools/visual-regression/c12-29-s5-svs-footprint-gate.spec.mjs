@@ -356,6 +356,9 @@ const V5_SOURCE_ADDITIONS = new Set([
   "packages/engine/Source/Scene/CameraHelpers.js",
   "packages/engine/Source/Scene/CameraInternals.js",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts",
+  // Companions of split hosts, in the live list and not in the v4 contract.
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeDerivedPassPipelines.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTileBlocksUB.ts",
 ]);
 
 function spatialPrimitives(row, measurementKind = "event") {
@@ -4019,8 +4022,8 @@ test("30 probe embeds canonical same-task capture and forbids fallback/recenteri
 });
 
 test("31 semantic source boundary is complete and raw shaders are map-excluded", () => {
-  assert.equal(C12_29_S5_SVS_SOURCE_FILES.length, 62);
-  assert.equal(C12_29_S5_SVS_BUILD_SOURCE_FILES.length, 60);
+  assert.equal(C12_29_S5_SVS_SOURCE_FILES.length, 64);
+  assert.equal(C12_29_S5_SVS_BUILD_SOURCE_FILES.length, 62);
   assert.equal(C12_29_S5_SVS_V4_SOURCE_FILES.length, 56);
   assert.equal(C12_29_S5_SVS_V4_BUILD_SOURCE_FILES.length, 54);
   assert.equal(

@@ -530,11 +530,13 @@ export const C12_29_S5_SVS_SOURCE_FILES = Object.freeze([
   "packages/engine/Source/Renderer/WebGPU/WebGPUDynamicEnvironmentMapCapture.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeDerivedPassPipelines.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceLayouts.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeEclipseUniforms.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTypes.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceShaders.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTileUB.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTileBlocksUB.ts",
   "packages/engine/Source/Shaders/GlobeFS.glsl",
   "packages/engine/Source/Shaders/GlobeFS.js",
   "packages/engine/Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl",
@@ -561,9 +563,18 @@ const C12_29_S5_SVS_V5_SOURCE_ADDITIONS = new Set([
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts",
 ]);
 
+// Companion modules of split hosts, added to the live v5 boundary after the v4
+// evidence was published: the code they hold was host code then.
+const C12_29_S5_SVS_SPLIT_COMPANION_ADDITIONS = new Set([
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeDerivedPassPipelines.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTileBlocksUB.ts",
+]);
+
 export const C12_29_S5_SVS_V4_SOURCE_FILES = Object.freeze(
   C12_29_S5_SVS_SOURCE_FILES.filter(
-    (file) => !C12_29_S5_SVS_V5_SOURCE_ADDITIONS.has(file),
+    (file) =>
+      !C12_29_S5_SVS_V5_SOURCE_ADDITIONS.has(file) &&
+      !C12_29_S5_SVS_SPLIT_COMPANION_ADDITIONS.has(file),
   ),
 );
 

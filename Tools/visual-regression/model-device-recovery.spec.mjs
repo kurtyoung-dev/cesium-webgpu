@@ -65,9 +65,11 @@ const pipelineSource = await readFamily([
 const deviceResourcesSource = await readSource(
   "Renderer/WebGPU/WebGPUModelDeviceResources.ts",
 );
-const stubTextureSource = await readSource(
-  "Renderer/WebGPU/Stubs/WebGLStubTexture.ts",
-);
+// The stub texture is a host file plus its upload-helpers companion.
+const stubTextureSource = await readFamily([
+  "Stubs/WebGLStubTexture.ts",
+  "Stubs/WebGLStubTextureUploadHelpers.ts",
+]);
 const contextSource = await readSource("Renderer/WebGPU/WebGPUContext.ts");
 const textureSource = await readSource("Renderer/Texture.js");
 const gltfTextureLoaderSource = await readSource("Scene/GltfTextureLoader.js");

@@ -50,6 +50,11 @@ const PRIMITIVE_PATH = path.join(
   ROOT,
   "packages/engine/Source/Scene/OceanSurfacePrimitive.js",
 );
+// The primitive's helpers companion holds the clock law.
+const HELPERS_PATH = path.join(
+  ROOT,
+  "packages/engine/Source/Scene/OceanSurfacePrimitiveHelpers.js",
+);
 const RENDERER_PATH = path.join(
   ROOT,
   "packages/engine/Source/Renderer/WebGPU/WebGPUOceanRenderer.ts",
@@ -70,6 +75,7 @@ function read(file) {
 }
 
 const primitiveJs = read(PRIMITIVE_PATH);
+const helpersJs = read(HELPERS_PATH);
 const rendererTs = read(RENDERER_PATH);
 const facadeJs = read(FACADE_PATH);
 
@@ -447,19 +453,19 @@ test("C3 the facade forwards the pin, live and at construction", () => {
 // to disk; D7 checks it.
 
 const LAW_SOURCE = (() => {
-  const at = primitiveJs.indexOf("function resolveOceanSimulationSeconds(");
+  const at = helpersJs.indexOf("function resolveOceanSimulationSeconds(");
   assert.ok(at >= 0, "the law must exist");
-  const open = primitiveJs.indexOf("{", at);
+  const open = helpersJs.indexOf("{", at);
   let depth = 0;
   let i = open;
-  for (; i < primitiveJs.length; i += 1) {
-    if (primitiveJs[i] === "{") depth += 1;
-    else if (primitiveJs[i] === "}") {
+  for (; i < helpersJs.length; i += 1) {
+    if (helpersJs[i] === "{") depth += 1;
+    else if (helpersJs[i] === "}") {
       depth -= 1;
       if (depth === 0) break;
     }
   }
-  return primitiveJs.slice(open + 1, i);
+  return helpersJs.slice(open + 1, i);
 })();
 
 /**
@@ -612,6 +618,7 @@ test("D6 the mutants are discriminating, not merely destructive", async () => {
 
 test("D8 no source file was written — every mutation was a substitution", () => {
   assert.equal(read(PRIMITIVE_PATH), primitiveJs);
+  assert.equal(read(HELPERS_PATH), helpersJs);
   assert.equal(read(RENDERER_PATH), rendererTs);
   assert.equal(read(FACADE_PATH), facadeJs);
 });
