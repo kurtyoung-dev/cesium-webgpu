@@ -1411,7 +1411,7 @@ Shipping that table as the live source would have retuned the image inside a plu
 
 ### C13-N18 — Planetary terminator and Earth shadow <!-- source: CAMPAIGN_13_V2 §3 WS-D -->
 
-**Status:** OPEN (Wave W3, Priority P1).
+**Status:** PARTIAL - Batch 1596 (`7f92e7bcb6`) gives the march per-sample sun visibility (WebGPU only); the shadow-pass feed, `probe-cloud-terminator.mjs` and `cloud-terminator.spec.mjs` are not built; as filed: OPEN (Wave W3, Priority P1).
 
 **Delivers:** Per-sample sun visibility: intersect the light ray with the WGS84 ellipsoid, penumbra softening over the solar angular diameter; night-side clouds go to ambient-only; feeds both the direct term and the shadow pass, and both the shell and the march
 
@@ -1427,7 +1427,7 @@ Shipping that table as the live source would have retuned the image inside a plu
 
 ### C13-N19 — Per-sample sun colour and elevation <!-- source: CAMPAIGN_13_V2 §3 WS-D -->
 
-**Status:** OPEN (Wave W3, Priority P1).
+**Status:** PARTIAL - Batch 1596 (`7f92e7bcb6`) colours each sample from its local sun elevation (WebGPU only), not through `cloudTransmittanceLut`; the acceptance is not measured; as filed: OPEN (Wave W3, Priority P1).
 
 **Delivers:** Replace the once-per-frame camera-keyed ramp (`:3772-3783`, slots written `:3786-3788`) with a per-sample evaluation through the already-bound `cloudTransmittanceLut` (`ProceduralClouds.wgsl:281-284`)
 
@@ -1915,7 +1915,7 @@ scope; the generated type definitions carry it; behaviour byte-identical (absent
 
 ### DX-WAVE-END-GATE-DECOMPOSITION — `wave-end-gate.mjs` is 2,364 lines and was functionally touched <!-- filed 2026-09-12 by lane L8 fix round, Ilmarë F3 -->
 
-**Status:** OPEN. Filed 2026-09-12 in the `C13-N48` fix round, on the reviewer's F3. **This is a debt
+**Status:** SHIPPED Batch 1490 (`e774ad70d3`; `wave-end-gate.mjs` is 651 lines with binding and receipt companions; the `ES6_MODERNIZATION_STATUS.md` record its Acceptance asks for is not made); as filed: OPEN. Filed 2026-09-12 in the `C13-N48` fix round, on the reviewer's F3. **This is a debt
 note the lane is recording against itself**, not a defect found in someone else's code.
 
 **The rule, and how this batch stands against it.** `CLAUDE.md` "File Size & Code Organization" (since Batch 1643 in
@@ -1988,7 +1988,7 @@ it by removing the second measurement.**
 
 ### GODRAY-SUN-USABILITY-RANGE-CONTRACT-RED — a homed cloud spec is RED on main <!-- filed 2026-09-12 by lane L8 -->
 
-**Status:** OPEN — **failing on `main` now**, not a new regression. Found by lane L8 on 2026-09-12
+**Status:** SHIPPED Batch 1489 (`04606d9d10`; the spec passes at HEAD); as filed: OPEN — **failing on `main` now**, not a new regression. Found by lane L8 on 2026-09-12
 while running `test-cloud-c13` for `C13-N34`, then **reproduced on the seat's own tree at Batch 1477
 with no lane changes applied**, so it is neither this lane's nor an artifact of an unbuilt clone.
 
@@ -2025,7 +2025,7 @@ generated-shader class.
 
 ### C13-N37 — `iblRevision` epsilon debounce <!-- source: CAMPAIGN_13_V2 §3 WS-H -->
 
-**Status:** OPEN (Wave W2, Priority P1).
+**Status:** SHIPPED Batch 743 (`47a940eed9`, its IBL leg: the compare is on quantised inputs, spec `cloud-ibl-revision.spec.mjs`); as filed: OPEN (Wave W2, Priority P1).
 
 **Delivers:** `publishCloudIblCoverage` bumps `iblRevision` on any exact float change with no epsilon debounce, so once weather animates coverage it triggers a full cube fill + prefilter + SH **every frame**
 
@@ -2621,7 +2621,7 @@ Read-out, as measured: **at unchanged 96/8 the tip's family is PRESENT with bits
 
 ### DX-82 — The provisioner leaves a clone's tracked governance files modified <!-- source: CAMPAIGN_13_V2_SOLO_ROWS_2026-09-12.md §3.8; DX id allocated 2026-09-12 after the then-highest DX-81 -->
 
-**Status:** OPEN. Filed in `QUEUE_2026-07-23_CAMPAIGN13.md` §1 and mirrored here; a `### DX-82` section in `QUEUE_2026-08-29_RESEARCH_DISPATCH.md` is **owed by the seat**, because that file is the DX queue's own home and this pass did not edit it. *[discharged 2026-09-13 by the record lane: `### `DX-82`` now exists in that queue. The row itself stays OPEN — only the missing section is closed. See also `DX-85`, which REFUTES a second, separately-reported defect in the same tool.]*
+**Status:** SHIPPED Batch 1490 (`e774ad70d3`; `provision-worker-clone.mjs` restores identical governance files); as filed: OPEN. Filed in `QUEUE_2026-07-23_CAMPAIGN13.md` §1 and mirrored here; a `### DX-82` section in `QUEUE_2026-08-29_RESEARCH_DISPATCH.md` is **owed by the seat**, because that file is the DX queue's own home and this pass did not edit it. *[discharged 2026-09-13 by the record lane: `### `DX-82`` now exists in that queue. The row itself stays OPEN — only the missing section is closed. See also `DX-85`, which REFUTES a second, separately-reported defect in the same tool.]*
 
 **Delivers:** `Tools/provision-worker-clone.mjs` stops leaving a fresh worker clone dirty. **All four** `PROVISION` destinations are tracked — `CLAUDE.md` since Batch 1434 (`33416b6036`), `AGENTS.md` since Batch 1058 (`54ead62ee5`) — so copying the seat's worktree copy over one leaves `git status` reporting ` M` while `git diff --numstat` prints nothing at all: the seat's copy is LF where a Windows checkout is CRLF. Measured across four live lane clones for `migration_doc/MAINTAINER_RULINGS_2026-08-17.md`; every lane packet that wave had to list the path as an exclusion and the seat restored it by hand. A new exported `restoreUnchangedProvisionedFile()` tests `git diff --quiet -- <dest>` and restores the checked-out form when the copy delivered nothing, or returns a NOTE the caller declares when the seat genuinely carries content git does not. Three measured docstring corrections come with it: the file says `CLAUDE.md` is gitignored in three places, and it is not.
 
@@ -2653,7 +2653,7 @@ Read-out, as measured: **at unchanged 96/8 the tip's family is PRESENT with bits
 
 ### DX-84 — No preflight reports parent-dead browser process trees before a sweep <!-- source: CAMPAIGN_13_V2_SOLO_ROWS_2026-09-12.md §3.12; DX id allocated 2026-09-12 -->
 
-**Status:** OPEN. Mirrored here; a `### DX-84` section in `QUEUE_2026-08-29_RESEARCH_DISPATCH.md` is **owed by the seat**. *[discharged 2026-09-13 by the record lane: the section exists and records the demotion to SOLO-AFTER-TEMPLATE under `R-HANDOFF-10`. The row stays OPEN. Its runner-side counterpart — a runner that takes its browser down with it, so there is less to report — is filed separately as `DX-88`.]*
+**Status:** SHIPPED Batch 1490 (`e774ad70d3`; `Tools/lib/browser-orphan-preflight.mjs`); as filed: OPEN. Mirrored here; a `### DX-84` section in `QUEUE_2026-08-29_RESEARCH_DISPATCH.md` is **owed by the seat**. *[discharged 2026-09-13 by the record lane: the section exists and records the demotion to SOLO-AFTER-TEMPLATE under `R-HANDOFF-10`. The row stays OPEN. Its runner-side counterpart — a runner that takes its browser down with it, so there is less to report — is filed separately as `DX-88`.]*
 
 **Delivers:** `Tools/lib/browser-orphan-preflight.mjs` — a report-only preflight naming the `msedge`/`chrome`/`chromium`/`firefox`/`webkit`/`playwright` processes whose launcher has already exited, their transitive descendant trees, the memory each tree holds, and the machine's free memory, so a sweep operator can see that confound before trusting a timing or flake number. **It never kills**: no kill flag, no `taskkill`, no `process.kill`; ending someone else's process is a human call and belongs to a separate, maintainer-approved row. `git grep -l -i "freemem\|ParentProcessId\|tasklist" -- Tools` returns zero files, so nothing like it exists. It shells PowerShell once for `Get-CimInstance Win32_Process` because a parent pid is not reachable from node alone on Windows — the "strictly required" exception in `CLAUDE.md` Principle 12 — and reads free/total from `os.freemem()`/`os.totalmem()`, which are **not** the same definition as `Win32_OperatingSystem FreePhysicalMemory` (2.06 GiB vs 4.01 GB at the same moment) and must not be mixed.
 
@@ -3059,7 +3059,7 @@ stay green. The Edge acceptance is
 
 ### NEW-WEBGPU-AO-LENGTHCAP-PIXELS-VS-METRES
 
-**Status:** OPEN / HIGH — filed 2026-09-02, surfaced while reframing
+**Status:** SHIPPED Batch 1398 (`dc6032920a`; as filed: OPEN / HIGH) — filed 2026-09-02, surfaced while reframing
 `Tools/visual-regression/probe-ao-runtime-config.mjs`. It is the reason that
 probe's WebGPU numeric leg reads exactly 0% and why that zero cannot be read as
 a propagation result.
@@ -5064,11 +5064,11 @@ This inventory is add-only; ship items mark `(SHIPPED in Batch N)` next to the h
 
 ## 2026-08-07 — OPEN, CONDITIONAL: unexplained frame-to-frame variance on `tower`
 
-### C15-GSPLAT-TOWER-FRAME-VARIANCE **NEW READINGS 2026-08-07 (extended-lanes run, tip `25adfbd27d`): the class now measures on BOTH backends — capture-determinism 431 px (WebGPU) / 389 px (WebGL neg-ctrl leg), ~0.055% vs the pinned 0.050% bar — and it ALSO blocks the new SH-off/covariance control RESTORATION checks (0.062%/0.056%). The earlier "WebGPU is now more deterministic" note no longer holds; whatever the mechanism is, it is shared or environmental. Bar unchanged.**
+### C15-GSPLAT-TOWER-FRAME-VARIANCE — CLOSED as NOT REPRODUCED (R-2026-08-24-5) — **NEW READINGS 2026-08-07 (extended-lanes run, tip `25adfbd27d`): the class now measures on BOTH backends — capture-determinism 431 px (WebGPU) / 389 px (WebGL neg-ctrl leg), ~0.055% vs the pinned 0.050% bar — and it ALSO blocks the new SH-off/covariance control RESTORATION checks (0.062%/0.056%). The earlier "WebGPU is now more deterministic" note no longer holds; whatever the mechanism is, it is shared or environmental. Bar unchanged.**
 
 **BRANCH B CONFIRMED 2026-08-07 (Batch 891 discriminator run, tip `e7f1252642`) - status CONDITIONAL-OPEN -> OPEN.** With `sortQuiesced=true` on both legs (signatures held stable, nothing in flight) and the determinism pair taken BACK-TO-BACK IN ONE TASK (no yield between captures, so no async resolution can interleave by the JS execution model), the WebGL reference leg still measured **0.053% (416 px)** against the 0.050% bar - two consecutive `scene.render()` calls of a byte-identical scene disagree. WebGPU's leg is INSIDE the bar. Every G4 counter held (comparatorSorts 0, providedUploads 1, superseded 0). The variance is INTRA-FRAME on the WebGL leg at 286,868-splat scale (~±1 LSB texture-class deltas over ~0.05% of pixels; at 27-splat scale the same instrument reads 0.000%). Candidate mechanisms for the investigation lane, NONE verified: ANGLE/D3D translation nondeterminism under extreme blended overdraw (GL invariance rules notwithstanding); the reference leg's capture path interacting with compositing (`preserveDrawingBuffer` semantics on readback timing); driver-level shader scheduling. Do NOT widen the 0.050% bar (mutant-pinned); the tower parity certification stays exit-3 STRUCTURAL until this class is understood or the reference is stabilized by mechanism, not tolerance.
 
-**Status: OPEN pending one run — may self-close.** The Batch-890 `tower`
+**Status:** CLOSED as NOT REPRODUCED (obsolete) by R-2026-08-24-5 (`MAINTAINER_RULINGS_2026-08-24.md:387`), the instrument stays armed; as filed: OPEN pending one run — may self-close. The Batch-890 `tower`
 acceptance exited 3 on `reference:capture-determinism`: two captures of a
 nominally identical scene differed by **410 px (0.052%) on the WebGL leg** and
 329 px (0.042%) on WebGPU, against a 0.050% bar. `sh_unit_cube` read 0.000%, so
@@ -5329,7 +5329,7 @@ regressions — it certifies their absence.
 
 **RESOLVED 2026-08-07 (Batch 866).** Reading B confirmed end-to-end, reading A refuted. Batch 864 proved the blindness arithmetically (old band effective coverage 0.90..1.00) and refuted the no-consumer hypothesis at source; the Batch-866 Edge run then measured the re-aimed gate 4 at **0.1469 vs the unchanged 0.04 bar** with scored-leg headroom structurally proven. No engine defect existed; the instrument was blind from authoring. Gate B closed on this result.
 
-**Status:** OPEN / BLOCKING `C13-GATE-B`. **Do NOT record this as an engine defect
+**Status:** SHIPPED Batch 866 (`58af0d1819`; as filed: OPEN / BLOCKING `C13-GATE-B`). **Do NOT record this as an engine defect
 yet, and do NOT record it as an instrument defect either** - two readings survive the
 evidence and separating them is the next concrete work.
 
@@ -5389,7 +5389,7 @@ that cannot fail.
   susceptibility was real; the verdict survived it.
 - `metar`'s previously logged absolute numbers are not baselines.
 
-### UPDATE 2026-08-06 (Batch 861) - READING B CONFIRMED FROM SOURCE; READING A REFUTED FROM SOURCE; discriminator AUTHORED, Edge run OWED
+### UPDATE 2026-08-06 (Batch 861) - READING B CONFIRMED FROM SOURCE; READING A REFUTED FROM SOURCE; discriminator AUTHORED, Edge run TAKEN Batch 866 (`58af0d1819`; was OWED)
 
 **Reading B is confirmed arithmetically, not just plausibly.** The old band
 `[-60,-40,-20,0,20,40,60]` lies entirely between the fixture's lat-35 BKN040
@@ -5833,7 +5833,7 @@ those numbers were never a baseline, exactly as the fix predicted.
 other six Gate-B legs run on the same unpinned instrument class, so their GREENs
 rest on the same footing the `channels` flip came from.
 
-**Status:** OPEN / BLOCKING `C13-GATE-B`. This is an INSTRUMENT defect, not a
+**Status:** SHIPPED Batch 853 (`a8f9fd70b2`; as filed: OPEN / BLOCKING `C13-GATE-B`). This is an INSTRUMENT defect, not a
 product regression - and it is equally not evidence of correctness.
 
 **Measured: five runs, one build, no rebuild between them.**
@@ -7036,7 +7036,7 @@ the round 3.0 - the recorded 3.60 clears it.
 **Consequence for the follow-ups:** the per-column datum below is no longer a
 refinement. It is the fix for the magnitude, and it now has a number: 307 m.
 
-**Status:** ROOT-CAUSED + FIXED IN TREE; browser acceptance OWED. Found by running
+**Status:** SHIPPED Batch 844 (`2e209bbd62`, acceptance passed, all six gates; as filed: ROOT-CAUSED + FIXED IN TREE; browser acceptance OWED). Found by running
 `probe-ground-fog.mjs` as the smoke lane for Batch 832. Batch 832 is EXONERATED by
 direct measurement (below).
 
@@ -8106,7 +8106,7 @@ Source of record: [audits/2026-06-11_ULTRA_REVIEW.md](audits/2026-06-11_ULTRA_RE
 - **NEW-UPSTREAM-PANORAMA-LIGHTING-13369** — ✅ SHIPPED (Batch 299). Ported upstream #13369: `EquirectangularPanorama.js`'s `MaterialAppearance` now sets `flat: true` (verified `MaterialAppearance` supports it: `_flat = options.flat ?? false`, FS uses it to skip lighting). Without it, scene lighting darkened the equirectangular image. Evidence: new spec "uses flat shading so lighting does not affect the panorama" in `EquirectangularPanoramaSpec` (8/8 pass) + `upstream-regression-check.mjs` [8].
 - **BUG-GLOBE-TILE-SEAM-LINES** (surfaced 2026-07-02 during GLOBE-POLAR-STRETCH) — ✅ FIXED (GLOBE-POLAR-STRETCH-POLISH, 2026-07-03). WebGPU-only faint blue/dark dashed tile-seam lines on the globe at orbit/far zoom. Root cause: `GlobeTerrain.wgsl::fragmentMain` used the RAW interpolated tile UV; rasterizer overshoot at shared tile edges puts UVs epsilon-outside [0,1], failing the `texCoordsRect` step-mask → all imagery layers zeroed → dark-navy `initialColor` (0, 0, 0.5) exposed. The suspected clamp/alpha-mask-edge theory was right in mechanism; WebGL never shows it because `GlobeFS.glsl:396` clamps `v_textureCoordinates` into `computeDayColor` (upstream's workaround for exactly this overshoot). Fix: clamp `geoUV`/`webMercT` at WGSL fragment entry (lockstep, documented in `IMAGERY_PROJECTION.md`). Was 62% of the mid-zoom residual; the extended `probe-globe-polar-stretch.mjs` now gates a dark-navy seam-fingerprint count ≈ 0 (measured 0/0/8 px across mid/far/extreme; mid-zoom mismatch 0.27% → 0.00%).
 - **BUG-GLOBE-FARZOOM-RESIDUAL-FLOOR** (measured 2026-07-03, GLOBE-POLAR-STRETCH-POLISH) — the honest far-zoom (25 Mm, default viewer) WebGL↔WebGPU floor after the seam-clamp + ocean-glint + anisotropy fixes is **2.25%** of the crop (was 5.46%), decomposed by `probe-globe-polar-stretch.mjs`'s bucket analysis: (a) **space/star-field noise 31.5%** of mismatch (0.71% of crop, meanΔ ≈ ±1 — ~~stochastic star AA~~ **ROOT-CAUSED Q9-STARFIELD-SPACE-BUCKET, 2026-07-04: this was NOT stochastic AA — it was clock nondeterminism.** The probe fired two SEPARATE browser launches (webgl then webgpu) seconds apart, each at wall-clock "now", so the star-field TEME rotation + skybox cubemap orientation differed a fraction of a degree between captures, speckling the whole background with >30 mismatch pixels — the meanΔ≈0 is the giveaway (positional shift, not a brightness/HDR bias). Decisive diagnostic (`diag-starfield-pinned-tmp`, far view): cross-backend space mismatch **6600px→102px** when the clock is pinned to a fixed epoch, and within-backend WebGPU **→0px**. The star renderers are at parity (identical `StarField.wgsl`/`StarFieldVS+FS.glsl`, shared `Scene/StarFieldMath`); the 102 residual px (meanΔ ≈ +55, GPU-brighter sprites) are the separately-tracked, LOW-VALUE `NEW-WEBGPU-STARFIELD-TUNE` item. **Fixed by adopting the Q7 `pinClock` determinism kit in `probe-globe-polar-stretch.mjs`** — both launches now render the identical sky. That collapsed the FULL far mismatch 2.25%(→3.63% on a fresh run)→**0.72%** and extreme 4.59%→**0.58%**, so the far/extreme ceilings drop 3.5/4.5→**1.5**); (b) **interior "GPU brighter" blobs 32.2%** (0.72% of crop, meanΔ ≈ +25 — concentrated over high-latitude snowy terrain viewed obliquely (Alaska/arctic at this camera) — **ROOT-CAUSED FARZOOM-INTERIOR-BLOBS / Q23, 2026-07-05: it is the GROUND-ATMOSPHERE DRAPE, not imagery mip/LOD-bias.** The `showGroundAtmosphere` toggle re-bucket (`probe-globe-farzoom.mjs`) collapses bucket (b) by **94.6%** — 149px→8px — when the drape is disabled on both backends; the pure-imagery residual with the drape off is a negligible 8px, ruling out the mip/LOD-bias suspect. Both backends apply the drape at the same footprint (36.6% of crop changed on each) but the WGSL drape lands ~2 lum brighter (self-diff mean lum Δ on−off webgpu 52.1 vs webgl 49.8; the ON blob's meanΔ(gpu−gl) is a warm +21/+17/+12 R/G/B over the arctic). The residual is sub-perceptual (0.033% of the crop) so a fix is low-payoff shader tuning against a *documented intentional* WGSL/GLSL divergence — see follow-up `NEW-GLOBE-FARZOOM-DRAPE-BRIGHTNESS-TUNE` below. (c) **thin ice-edge AA 27.5%** (0.62% of crop — subpixel edge noise on fractal ice boundaries, not systematic); (d) **atmosphere limb ring 7.5%** (0.17% of crop, meanΔ ≈ +10 GPU-brighter — the known atmosphere/sky parity gap, tracked separately). Fixing (b) is the only remaining lever with real payoff; (a)/(c) are noise-floor, (d) is the atmosphere epic.
-- **NEW-SG-SCAN-ADOPT** — DEFERRED (evaluated Batch 299). Upstream #13377's `npm run sg-scan` JSDoc/type lint (the tool that would catch the JSDoc loss in NEW-CAMERA-JSDOC-RESTORE). Adoption requires: add `@ast-grep/cli ^0.43` devDependency + install the ast-grep binary, port `sgconfig.yml` + 7 rule files (`no-jsdoc-class-declaration-params`, `no-jsdoc-constructor`, `no-jsdoc-memberof`, `require-jsdoc-memberof`, `require-jsdoc-readonly-and-constant`, `no-export-object-freeze`, `no-public-static-fields`) + their test fixtures. The rules encode upstream's class-conversion conventions; several would flag our intentionally-diverged modernized files, so wiring it into CI is NOT low-risk for a drift stage. Revisit alongside the eventual upstream merge (when the rule set is reconciled with our class forms) or as a standalone tooling task.
+- **NEW-SG-SCAN-ADOPT** — SHIPPED (upstream merge `d06742a2ac`, 2026-06-19; was DEFERRED, evaluated Batch 299). Upstream #13377's `npm run sg-scan` JSDoc/type lint (the tool that would catch the JSDoc loss in NEW-CAMERA-JSDOC-RESTORE). Adoption requires: add `@ast-grep/cli ^0.43` devDependency + install the ast-grep binary, port `sgconfig.yml` + 7 rule files (`no-jsdoc-class-declaration-params`, `no-jsdoc-constructor`, `no-jsdoc-memberof`, `require-jsdoc-memberof`, `require-jsdoc-readonly-and-constant`, `no-export-object-freeze`, `no-public-static-fields`) + their test fixtures. The rules encode upstream's class-conversion conventions; several would flag our intentionally-diverged modernized files, so wiring it into CI is NOT low-risk for a drift stage. Revisit alongside the eventual upstream merge (when the rule set is reconciled with our class forms) or as a standalone tooling task.
 
 ### MEDIUM / LOW (23)
 
@@ -13054,9 +13054,9 @@ These are areas the webgpu-morph-review audit did NOT examine — flagged as lik
 
 **Files:** `Shaders/WebGPU/Environment/ProceduralClouds.wgsl` (fragmentMain + struct), `Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts` (pack near + log2Far). **Risk:** wrong reconstruction clips clouds badly — verify against AerialPerspective's working math + a probe before claiming. **Trace:** 2026-06-26 cloud-coverage/RTE workflow.
 
-## NEW-WEBGPU-CLOUD-RTE — cloud raymarch runs in absolute ECEF, not RTE — ⚠️ PARTIAL (Batch 412, 442901f890, 2026-06-26)
+## NEW-WEBGPU-CLOUD-RTE — cloud raymarch runs in absolute ECEF, not RTE — SHIPPED (Batch 445, `a910cfce07`, opt-in; on by default since Batch 735, `6801790b8c`, unless `CloudVolumetrics#cloudHighPrecision` is false; was PARTIAL Batch 412, 442901f890, 2026-06-26)
 
-**PARTIAL.** Batch 412 replaced the naive `raySphereIntersect` with the Haines stable closest-point form (build the perpendicular vector FIRST, square THAT; roots as `tClosest ± halfChord`) — every grazing ray gains precision, roots identical, no view regresses (probe-cloud-diagonal + -genus stay GREEN). **STILL OPEN:** the residual near-RADIAL cancellation (`radius - |ro|`, a ~1e3 m difference of ~6.4e6 m magnitudes) needs full RTE high/low camera (DP emulation in WGSL + encodedCameraHigh/Low struct growth). The residual is ~1 m and **not visibly observed**, so the full DP path stays deferred until a shimmer artifact is actually seen — not worth the struct growth for an unobserved ~1 m wobble. Original entry below.
+**PARTIAL.** Batch 412 replaced the naive `raySphereIntersect` with the Haines stable closest-point form (build the perpendicular vector FIRST, square THAT; roots as `tClosest ± halfChord`) — every grazing ray gains precision, roots identical, no view regresses (probe-cloud-diagonal + -genus stay GREEN). **WAS STILL OPEN, SHIPPED Batch 445 (`a910cfce07`):** the residual near-RADIAL cancellation (`radius - |ro|`, a ~1e3 m difference of ~6.4e6 m magnitudes) needs full RTE high/low camera (DP emulation in WGSL + encodedCameraHigh/Low struct growth). The residual is ~1 m and **not visibly observed**, so the full DP path stays deferred until a shimmer artifact is actually seen — not worth the struct growth for an unobserved ~1 m wobble. Original entry below.
 
 **Surfaced** same investigation. `ProceduralClouds.wgsl:463` `rayOrigin = cloud.cameraPosition` (absolute ~6.378e6 m) and `raySphereIntersect` computes `c = dot(ro,ro) - radius*radius` — subtracting two ~4.07e13 f32 values (catastrophic cancellation; ~5-7 sig-digits lost vs a 1.5 km shell). Also `samplePos = rayOrigin + rayDir*t` at absolute scale. **NOT the diagonal cause** (that was Batch 406's triangle), but it produces a shimmering/ragged cloud-layer edge + precision wobble at altitude/grazing. **Fix:** do the intersection + march in **camera-relative (RTE)** coords (sphere center = `-cameraPos`), pack camera as `encodedCameraHigh/Low` (EncodedCartesian3) per the project RTE rule, and reformulate `c` as the cancellation-safe `(length(center)-r)*(length(center)+r)`. **Priority:** medium (visible at altitude/grazing, not the headline). **Trace:** 2026-06-26.
 
@@ -13716,7 +13716,7 @@ The 10 concurrent read-only research lanes that fed Campaign 7's later briefs ar
 
 ## NEW-CLUSTERED-ENABLED-ZERO-LIGHT-FRAME-ZERO-WORK (surfaced by C9-16 certification, 2026-07-16)
 
-**Status:** deferred optimization, NOT on any default render path (Forward+ clustered lighting is default-off, `Scene.js` `_clusteredLightingEnabled=false`).
+**Status:** PARTIAL - Batch 1124 (`501ddc2e22`) landed the fix; browser leg owed; as filed: deferred optimization, NOT on any default render path (Forward+ clustered lighting is default-off, `Scene.js` `_clusteredLightingEnabled=false`).
 
 **Context.** `C9-16-CLUSTERED-LIGHT-ZERO-WORK-CONTRACT` was certified COMPLETE for the disabled/defaults path: with clustered lighting OFF the dispatcher allocates, uploads, dispatches, and submits ZERO clustered work per frame (proven by the new unit spec + the new `probe-clustered-zero-work-route.mjs` API-counter gate over the moving multi-altitude route). The enabled→disabled transition writes exactly one zero-count params update; settled disabled frames are no-ops.
 
@@ -15084,7 +15084,7 @@ the remaining gate is a genuine browser replacement-device run.
 
 ### WEBGPU-CENTRAL-RENDER-PIPELINE-SEMANTIC-KEY
 
-**Status (2026-07-26): OPEN / CORRECTNESS; parked a68 caller-name patch is
+**Status (2026-07-26): SHIPPED Batches 825 (`cff2d90c52`), 828 and 1021 (`aaf9cbe00f`) (as filed: OPEN / CORRECTNESS); parked a68 caller-name patch is
 DO-NOT-LAND.**
 
 > ⛔ **UPDATE 2026-08-07 (close-out docs reconciliation) — THE HEADLINE BELOW IS SUPERSEDED.**
@@ -16700,7 +16700,7 @@ insufficient-fix prose above is retained only as incident history.
 
 ## 2026-08-02 — scene sun-shadow verification needs a real probe (and found an anomaly)
 
-### SUN-SHADOW-GATE-PROBE-NEEDED — cascadesEnabled fix still unverified at pixels
+### SUN-SHADOW-GATE-PROBE-NEEDED — cascadesEnabled fix still unverified at pixels - SHIPPED Batch 850 (`c178510469`)
 
 > **RESOLVED 2026-08-06 (annotated 2026-08-07, docs-reconciliation pass).** The
 > "It has NOT been run" line below is STALE. `probe-sun-shadow-gate.mjs` ran at
@@ -17173,14 +17173,14 @@ acceptance lane is the gating cost, not the edit.
 
 ### SANDCASTLE2-EDITOR-DTS-404 — every Sandcastle2 page 404s on `Source/Cesium.d.ts` (FILED 2026-08-07)
 
-**Status: OPEN / LOW (app shell).** The Sandcastle2 editor (Monaco IntelliSense) requests `/Source/Cesium.d.ts` and the dev server does not serve it — one console error + one 404 on every demo page, harmless to demo runtime but it pollutes every console-clean gate (the wave-1 verification had to allow-list it). Fix shape: serve the built d.ts at that path (or point the editor at the built types location); the verification contract used — "no failing resources beyond the app-shell Cesium.d.ts 404" — tightens to zero once fixed.
+**Status: SHIPPED Batch 1292 (`ef1fb526cf`; as filed: OPEN / LOW, app shell).** The Sandcastle2 editor (Monaco IntelliSense) requests `/Source/Cesium.d.ts` and the dev server does not serve it — one console error + one 404 on every demo page, harmless to demo runtime but it pollutes every console-clean gate (the wave-1 verification had to allow-list it). Fix shape: serve the built d.ts at that path (or point the editor at the built types location); the verification contract used — "no failing resources beyond the app-shell Cesium.d.ts 404" — tightens to zero once fixed.
 
 
 ---
 
 ### TWILIGHT-STAR-REACHABILITY-BLACK-BOX — the positional star-reachability control found a completely black box at the projected catalogue-star position (FILED 2026-08-07)
 
-**Status: OPEN / MEDIUM (instrument gap, NOT a product verdict — the probe correctly exited 3 STRUCTURAL).** First run of the re-scoped `probe-sky-twilight-range.mjs` (tip `c810dbace2`): at sun −20 deg (full night, star factor exactly 1.0), the brightest in-frame catalogue star (vmag 2.14, projected to (370,203)) censused **0 resolved sources** with **box peak luma 0.0** — the search box is entirely black — IDENTICALLY on both backends. The engine leg of the same run is exact, so the sky-brightness chain is healthy; what is unknown is whether (a) the star field is simply not drawn in this probe's scene configuration (skyBox/star-sprite pass not scheduled — check command counts), (b) the probe's projection math places the star wrong (frame/aberration/time mismatch — plausible since BOTH backends agree on black, i.e., the disagreement is probe-vs-world, not backend-vs-backend), or (c) the star field genuinely does not reach this framing (camera looks at the zenith column, star may be elsewhere). Next step: one instrumented Edge session dumping the star-pass command/draw counts plus a full-frame brightest-pixel census to locate where (if anywhere) stars actually rendered, then either fix the projection or re-aim the control. Do NOT lower the positional tolerance or widen the box to make it green.
+**Status: SHIPPED Batches 1278 (`a592c6887c`) and 1285 (`cffca3b01e`); as filed: OPEN / MEDIUM (instrument gap, NOT a product verdict — the probe correctly exited 3 STRUCTURAL).** First run of the re-scoped `probe-sky-twilight-range.mjs` (tip `c810dbace2`): at sun −20 deg (full night, star factor exactly 1.0), the brightest in-frame catalogue star (vmag 2.14, projected to (370,203)) censused **0 resolved sources** with **box peak luma 0.0** — the search box is entirely black — IDENTICALLY on both backends. The engine leg of the same run is exact, so the sky-brightness chain is healthy; what is unknown is whether (a) the star field is simply not drawn in this probe's scene configuration (skyBox/star-sprite pass not scheduled — check command counts), (b) the probe's projection math places the star wrong (frame/aberration/time mismatch — plausible since BOTH backends agree on black, i.e., the disagreement is probe-vs-world, not backend-vs-backend), or (c) the star field genuinely does not reach this framing (camera looks at the zenith column, star may be elsewhere). Next step: one instrumented Edge session dumping the star-pass command/draw counts plus a full-frame brightest-pixel census to locate where (if anywhere) stars actually rendered, then either fix the projection or re-aim the control. Do NOT lower the positional tolerance or widen the box to make it green.
 ---
 
 ### C13-41-CLOUD-DECK-TONEMAP-SWALLOWS-THE-DIM — the deck's private Reinhard at exposure 0.22 flattens every light change including the eclipse (FILED 2026-08-07, Batch 912 / CO-11 — measured, NOT fixed) **REFUTED AND CLOSED 2026-08-07 (CO-17, fifth pass): e RE-DERIVED FROM THE CLEAN RUN IS 1.01, NOT 7.7. NO MAINTAINER RULING IS OWED.**
@@ -18193,7 +18193,7 @@ Files: `packages/engine/Source/Scene/GlobeSurfaceTileProviderRendering.js`,
 
 ## 2026-09-04 — NEW-WEBGPU-PICK-KEY-WIDTH-DISAGREEMENT (lane Gorlim, row `AR-751`, wave P0-1) — **CLOSED in the filing patch**
 
-## 2026-09-04 — NEW-WEBGPU-PICK-KEY-WIDTH-DISAGREEMENT (lane Gorlim, row `AR-751`, wave P0-1) — **DECODE FIX LANDED (Batch 1416); ROW `AR-751` OPEN — PENDING EDGE (job 7)**
+## 2026-09-04 — NEW-WEBGPU-PICK-KEY-WIDTH-DISAGREEMENT (lane Gorlim, row `AR-751`, wave P0-1) — **DECODE FIX LANDED (Batch 1416); ROW `AR-751` CLOSED, LANDED-MET (Edge job 7, 2026-09-05, Batch 1426 `9a313b0cf2`; queue row `AR-751`; was OPEN, PENDING EDGE)**
 
 > **AMENDED 2026-09-05.** This entry originally read "CLOSED in the filing
 > patch". That was wrong: the decode widening below is correct and required,
@@ -18497,7 +18497,7 @@ format and layout are unchanged, so those would be cache hits and only the textu
 reallocate. Not attempted in this lane: it touches every effect class and needs its own measurement.
 `AR-M06` already reports the per-resize build count, so the row has its instrument.
 
-## 2026-09-04 - NEW-WEBGPU-POSTPROCESS-FIXED-STAGES-STALE-FORMAT-AFTER-HDR-TOGGLE (filed by lane Emeldir at the AR-009 review, Dagnir finding §7) — **OPEN, premise verified at source, deliberately NOT fixed in the filing lane.**
+## 2026-09-04 - NEW-WEBGPU-POSTPROCESS-FIXED-STAGES-STALE-FORMAT-AFTER-HDR-TOGGLE (filed by lane Emeldir at the AR-009 review, Dagnir finding §7) — **SHIPPED Batch 1580 (`0552e242fc`); as filed: OPEN, premise verified at source, deliberately NOT fixed in the filing lane.**
 
 Sibling of `AR-009` and the same family, but a different mechanism: **stale, not dropped.**
 
@@ -18529,7 +18529,7 @@ stages reports a pipeline built against the CURRENT `_intermediateFormat` — ob
 recorded `createRenderPipeline` target format, or via a probe capture that shows no format-mismatch
 validation error on the first post-toggle frame.
 
-## 2026-09-05 — NEW-WEBGPU-FEATUREID-RECOLOR-HASH-TRUNCATION (lane Gorlim, row AR-751 follow-up, wave P0-1) — **OPEN — PENDING EDGE (job 7)**
+## 2026-09-05 — NEW-WEBGPU-FEATUREID-RECOLOR-HASH-TRUNCATION (lane Gorlim, row AR-751 follow-up, wave P0-1) — **CLOSED, LANDED-MET (Edge job 7, 2026-09-05, Batch 1426 `9a313b0cf2`; queue row `AR-751`; was OPEN, PENDING EDGE)**
 
 **Status (ruled by the lead, 2026-09-05): the engine fix is proven by spec and
 mutant; the ROW closes on Éowyn's job-7 receipt with its verdicts, not on this
@@ -20832,7 +20832,7 @@ rebake) and 11 (C-18, provenance sweep) are pass B's and NOT touched here. All t
 re-verified at this lane's HEAD (`e95f39684b`, Batch 1443) before any edit, per CLAUDE.md Principle 10 —
 none were refuted; all three matched the census exactly.
 
-### C-13 / `-07` item 3 — `requestRectangleData` built unused WebGL clipping textures on WebGPU
+### C-13 / `-07` item 3 — `requestRectangleData` built unused WebGL clipping textures on WebGPU - SHIPPED Batch 1472 (`5be896fe3a`)
 
 Verified `Scene/ClippingPolygonCollection.js:473-504`: `requestRectangleData` called
 `VectorPipeline.packPolygonTextures(context, vectorTileData)` with no backend gate, unlike
@@ -24394,7 +24394,7 @@ is in scope today and nothing is broken, but a future guard of that shape placed
 sentinel-carrying shader would fail on correct code. Either widen the vocabulary assertion to the two
 non-directive families or scope it explicitly. Recorded by Rufus in his consumer table.
 
-### `DX-TOOLS-SHADOW-RECEIVE-CONTRACT-SPEC-HAS-NO-RUNNER` — OPEN (DX row)
+### `DX-TOOLS-SHADOW-RECEIVE-CONTRACT-SPEC-HAS-NO-RUNNER` — SHIPPED Batch 1623 (`c2d6e501fd`; runner `package.json:232`; was OPEN, DX row)
 
 `Tools/visual-regression/webgpu-shadow-receive-contract.spec.mjs` — 20 Node tests, naga-validated, the
 authority for the shadow-receive contract — appears in **no** `package.json` script and in no workflow;
@@ -24627,7 +24627,7 @@ reports `refreshCostMeasured` **true**, `structuralReasons` `[]` and `unscoredPr
 but not fixed snapshot/live-set counting defect in `drainPendingReadbacks` (lane packet §9) is S3-L3's row
 and is not closed by this one.
 
-### `DX-TOOLS-GPU-TIMESTAMP-ACCOUNTING-SPEC-HAS-NO-RUNNER` — OPEN (DX row)
+### `DX-TOOLS-GPU-TIMESTAMP-ACCOUNTING-SPEC-HAS-NO-RUNNER` — SHIPPED Batch 1623 (`c2d6e501fd`; runner `package.json:213`; was OPEN, DX row)
 
 `Tools/visual-regression/gpu-timestamp-unique-sample-accounting.spec.mjs` has no npm runner home:
 `grep -c gpu-timestamp-unique-sample-accounting package.json` was **0** at `c46483d8f7` (the lane) and is
@@ -24818,7 +24818,7 @@ containing a line terminator canonicalises to a newline.
 comment into a newline. Source: `cesium-webgpu-worker-archive/lanes-2026-09-26/c16-b0-tools/hilda-v4/LANDING_PACKET_HILDA.md`
 §8 ("DX rows closed by this lane: DX-1, DX-8, DX-9").]*
 
-### `DX-TOOLS-SKY-LIGHT-DIRECTION-SPEC-HAS-NO-RUNNER` — a 1,017-line spec with no npm runner pins comment text inside a sky GLSL doc block — OPEN (DX row, WAVE DX spec homes)
+### `DX-TOOLS-SKY-LIGHT-DIRECTION-SPEC-HAS-NO-RUNNER` — a 1,017-line spec with no npm runner pins comment text inside a sky GLSL doc block — SHIPPED Batch 1623 (`c2d6e501fd`; runner `package.json:213`; was OPEN, DX row, WAVE DX spec homes)
 
 `Tools/visual-regression/sky-light-direction.spec.mjs` (1,017 lines at `37c0f8767e`; `ACTIVE` in
 `TOOLING_CATALOG.md`) appears in no `package.json` script. It pins **comment text**: the Mie forward-peak
@@ -24831,7 +24831,7 @@ homed. Not measured by record round 7 — the spec imports `acorn` through `lib/
 round's clone is unprovisioned by rule; measure it on a provisioned tree, and home it if green. Astra's
 cloud stack also edits the spec, so whichever of the two lands second composes the runner line.
 
-### `DX-TOOLS-PROHIBITED-READER-ALLOWLIST-CONTROL-RED` — the allowlist spec's CONTROL case is red at the tip and has no runner — OPEN (DX row)
+### `DX-TOOLS-PROHIBITED-READER-ALLOWLIST-CONTROL-RED` — the allowlist spec's CONTROL case is red at the tip and has no runner — SHIPPED Batch 1675 (`1e9ca08e9b`; runner `package.json:208`; was OPEN, DX row)
 
 `node --test Tools/visual-regression/prohibited-reader-allowlist.spec.mjs` at `37c0f8767e` (record round 7):
 `# tests 8 / # pass 7 / # fail 1` — `not ok 3 - CONTROL: sanctioned live-canvas toDataURL sources stay
@@ -24976,7 +24976,7 @@ has been released. Ground/orbit and default promotion stay separate work. The sa
 `R-2026-09-16-6` only after conditions (5) and both A/Bs recorded in its packet — still landing code that
 failed both of its pre-registered A/Bs.
 
-### `SHADERDEFINEHI-BIT-7-RESERVED-FOR-SPARSE-CLOUD-UPDATES` — hi-word bit 7 is reserved in writing, with no entry and no consumer — OPEN until the comment lands (`R-2026-09-26-3`)
+### `SHADERDEFINEHI-BIT-7-RESERVED-FOR-SPARSE-CLOUD-UPDATES` — hi-word bit 7 is reserved in writing, with no entry and no consumer — CLOSED, OBSOLETE (bit 7 is now the live entry `WATER_PROVIDER_PARITY`, Batch 1586 `156509c929`; was OPEN until the comment lands, `R-2026-09-26-3`)
 
 `ShaderDefineHi` bit 7 (`hiDefineBit(7)`, value 128) is **reserved** for a revived sparse cloud-update attempt
 (previous row). It has never landed on `main`; no module built from `main` was ever keyed on it; the
@@ -25693,7 +25693,7 @@ acknowledges it. Source: as above, item 3.
 
 **Evidence, 2026-10-09 Gemini audit triage:** TaskProcessor keeps a dead worker after a fatal worker error. **Findings:** P19.115, P31.209 (one defect; the later ids are duplicates). Blueprint C-115 (EPIC-01). **Where (a5b71fc17b):** `packages/engine/Source/Core/TaskProcessor.js:243-253, 363-368, 414-432, 502-513` **Code:** `this._worker` ... `responseMessage.error` **Verified:** Reproduced in part: TaskProcessor._worker is assigned at :245/:274 and never cleared, and scheduleTask reuses it. The first half of the mechanism is stale (listeners.error at :414-425 now rejects and scheduleTask decrements _activeTasks). Already tracked as NEW-TASKPROCESSOR-KEEPS-A-DEAD-WORKER (this row, in DEFERRED_WORK.md). **Severity as rated by the triage:** P1 (adjudicators split 1x P1, 1x P2; rule: majority, ties to the higher) - After a fatal worker load failure, later tasks on that processor never settle and hold slots; requires a prior worker failure, so not the default path. **Class / acceptance:** engine. **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg); Edge leg: a WebGL-vs-WebGPU BEFORE/AFTER pair through lib/capture.mjs on a rig that exercises the path. **Suggested owner:** the existing row's owner. **Triage ledger note:** TRACKED - NEW-TASKPROCESSOR-KEEPS-A-DEAD-WORKER (OPEN). **Seat diff:** no hunk in the seat diff touches this defect. **Source:** `GEMINI_AUDIT_P0_TRIAGE_2026-10-08.md` revision 2, section 2.4. Findings: P19.115, P31.209 (one defect; the later ids are duplicates). Blueprint C-115 (EPIC-01). Adjudication: ADJUDICATION-07-12 (Meneltarma-a02, chunk 08): P19.115; ADJUDICATION-13-18 (Meneltarma-a03, chunk 14): P31.209.
 
-### `NEW-TASKPROCESSOR-DESTROY-LEAVES-TASK-PENDING` — OPEN (Core, base defect)
+### `NEW-TASKPROCESSOR-DESTROY-LEAVES-TASK-PENDING` — OPEN (Core, base defect; Batch 1706 `3903ccb404` rejects tasks in flight on `destroy()` only for a processor with more than one worker, and the default has one)
 
 `destroy()` with a task in flight leaves that task's promise pending forever. Source: as above, item 4. Related base
 behaviour the packet records and does not change: a rejected init does not terminate its worker, and an init whose
@@ -25946,7 +25946,7 @@ Deterministic, one small object per frame on a path that already builds `quality
 calls would move I-5's pinned resolver line, so it was not changed. Source: `…/rumble/LANDING_PACKET_RUMBLE.md` §v2
 (Nibs N3).
 
-### `DX-WEBGPU-PROCEDURAL-CLOUD-RENDERER-OVER-5000-LINES` — the cloud renderer took two functional touches today without a decomposition slice — OPEN (DX row, WAVE DX)
+### `DX-WEBGPU-PROCEDURAL-CLOUD-RENDERER-OVER-5000-LINES` — the cloud renderer took two functional touches today without a decomposition slice — SHIPPED Batch 1710 (`30f4550f65`; the slice was cut, 3,541 lines remain, tracked by `NEW-CLOUD-RENDERER-DECOMPOSITION-REMAINDER`; was OPEN, DX row, WAVE DX)
 
 `WebGPUProceduralCloudRenderer.ts` is over 5,000 lines; Batches 1543 and 1546 each touched it functionally (~80 and
 ~64 lines, hand-off and counters) and neither cut a decomposition slice, because both kept their logic in the pure
@@ -26961,7 +26961,7 @@ Read by this record from GitHub Actions, workflow `dev`, and quoted from the job
   `36270034583`, `36270677248`).
 - **CI wave 2 is therefore closed to within those two specs and the maintainer's questions.**
 
-### `NEW-BULK-VISUALIZER-CLUSTER-TOGGLE` — enabling clustering after static entities are classified never clusters them — OPEN (engine, REAL-ENGINE-DEFECT; **owner needed** — a maintainer question)
+### `NEW-BULK-VISUALIZER-CLUSTER-TOGGLE` — enabling clustering after static entities are classified never clusters them — SHIPPED Batch 1587 (`90b98d9132`); was OPEN (engine, REAL-ENGINE-DEFECT; **owner needed** — a maintainer question)
 
 *Row A of W2-L4, copied (`cesium-webgpu-worker-archive/lanes-2026-09-26/tranche2-leaflock/LANDING_PACKET_LEAFLOCK.md` §5;
 the finding confirmed by reading in review). Measured on hosted CI above: the only red left in `release-tests`, and one
@@ -27018,7 +27018,7 @@ is empty outside the module. Open decision: keep it as an upstream-sync compatib
 getters forward to a context. Principle 7 checked: its successor states the write is intentionally gone, so this is
 not scaffolding awaiting a fill-in.
 
-### `W2-L11-OPAQUE-ORIGIN-SPEC-RED-ON-FIREFOX` — the round-6 opaque-origin credentials spec is red on Firefox only — OPEN (Core, spec behaviour on a second engine; a W2-L11 follow-up)
+### `W2-L11-OPAQUE-ORIGIN-SPEC-RED-ON-FIREFOX` — the round-6 opaque-origin credentials spec is red on Firefox only — SHIPPED Batch 1587 (`90b98d9132`, moved by Batch 1706 `3903ccb404`); was OPEN (Core, spec behaviour on a second engine; a W2-L11 follow-up)
 
 *Measured on hosted CI (above), run `36272051552`, job `coverage` (Firefox): `Core/Resource` "keeps a parent's credentials
 to its own server when the origin is opaque" fails with `Expected '***' to equal undefined.` at `ResourceSpec.js:173`
@@ -27321,7 +27321,7 @@ failure that separated W2-L4's measured debug counts from its prediction, and it
 in debug on an unpatched tree, repeatedly, and time the frame it waits for; then either raise its own timeout with a
 reason or fix what it waits for. No mechanism is claimed here.
 
-### `DX-KARMA-GLOBESURFACETILE-WHOLE-SUITE-COUNTS-VARY` — whole-suite `GlobeSurfaceTile` counts vary between runs on both trees — OPEN (DX row; isolate)
+### `DX-KARMA-GLOBESURFACETILE-WHOLE-SUITE-COUNTS-VARY` — whole-suite `GlobeSurfaceTile` counts vary between runs on both trees — SHIPPED Batch 1691 (`72b4a37e08`; was OPEN, DX row; isolate)
 
 Measured by the same job (the `L13-longholes/` legs; the receipt names no mechanism, and none is claimed here). On the
 clean re-runs the whole `GlobeSurfaceTile` selection reads 22 executed / 2 failed in release (`12`) and 22 / 3 in debug
@@ -27480,9 +27480,9 @@ The 184 rows below are the confirmed defects of the 2026-10-08 Gemini audit tria
 - **Acceptance:** Class: engine+shader. **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg); Edge leg: BEFORE/AFTER pair through lib/capture.mjs on the globe-horizon and orbital-ladder rigs (low altitude, below half the shell) with lib/metrics/region-means.mjs over the ground-atmosphere band. **Suggested owner:** tier-2 Opus lead with a tier-3 Opus worker.
 - **Source:** `GEMINI_AUDIT_P0_TRIAGE_2026-10-08.md` revision 2, section 2.1, draft NEW-GA-P0-002. Findings: P28.171, P37.C-281 (one defect; the later ids are duplicates). Blueprint C-171 (EPIC-07). Adjudication: ADJUDICATION-07-12 (Meneltarma-a02, chunk 12): P28.171; ADJUDICATION-19-24 (Meneltarma-a04, chunk 19): P37.C-281.
 
-## 2026-10-09 — NEW-GA-P0-003 — TextureAtlas resize copy is skipped on WebGPU because the afterRender update runs after endFrame has cleared the command encoder — **OPEN** (P0, NEW)
+## 2026-10-09 — NEW-GA-P0-003 — TextureAtlas resize copy is skipped on WebGPU because the afterRender update runs after endFrame has cleared the command encoder — **SHIPPED** (P0, NEW)
 
-**Status: OPEN.** NEW.
+**Status: SHIPPED Batches 1572 (`ce46d44657`) and 1573 (`4cfc159ed6`).** NEW.
 
 **Owner:** audit fix wave 1, lane FW-02.
 
@@ -27508,9 +27508,9 @@ The 184 rows below are the confirmed defects of the 2026-10-08 Gemini audit tria
 - **Acceptance:** Class: engine. **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg); Edge leg: a metadata tileset with negative INT8/INT16 values styled by value, captured on both renderers and compared with the authored values (both backends are wrong today, so WebGL is not the reference). **Suggested owner:** tier-2 Opus lead (one lead per owner group).
 - **Source:** `GEMINI_AUDIT_P0_TRIAGE_2026-10-08.md` revision 2, section 2.2, draft NEW-GA-P0-004. Findings: P7.30. Blueprint C-30 (EPIC-05). Adjudication: ADJUDICATION-01-06 (Meneltarma-a01, chunk 02): P7.30.
 
-## 2026-10-09 — NEW-GA-P0-005 — WebGPU polyline shaders divide by clip w with no near-plane clip (PolylineCollection, BufferPolylineMaterial) — **OPEN** (P1, NEW)
+## 2026-10-09 — NEW-GA-P0-005 — WebGPU polyline shaders divide by clip w with no near-plane clip (PolylineCollection, BufferPolylineMaterial) — **SHIPPED** (P1, NEW)
 
-**Status: OPEN.** NEW.
+**Status: SHIPPED Batch 1583 (`5847413f03`).** NEW.
 
 **Owner:** audit fix wave 1, lane FW-03.
 
@@ -27578,9 +27578,9 @@ The 184 rows below are the confirmed defects of the 2026-10-08 Gemini audit tria
 - **Acceptance:** Class: engine. **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg); Edge leg: no render path: the behaviour spec run under the karma Edge runner (see maintainer question 7). **Suggested owner:** tier-2 Opus lead (one lead per owner group).
 - **Source:** `GEMINI_AUDIT_P0_TRIAGE_2026-10-08.md` revision 2, section 2.2, draft NEW-GA-P0-009. Findings: P16.72. Blueprint C-72 (EPIC-05). Adjudication: ADJUDICATION-01-06 (Meneltarma-a01, chunk 05): P16.72.
 
-## 2026-10-09 — NEW-GA-P0-010 — Globe clipping planes are packed in eye space but tested against ECEF positions in GlobeTerrain.wgsl — **OPEN** (P1, NEW)
+## 2026-10-09 — NEW-GA-P0-010 — Globe clipping planes are packed in eye space but tested against ECEF positions in GlobeTerrain.wgsl — **SHIPPED** (P1, NEW)
 
-**Status: OPEN.** NEW.
+**Status: SHIPPED Batch 1582 (`7eeae0fbaa`).** NEW.
 
 **Owner:** audit fix wave 1, lane FW-04.
 
@@ -27676,9 +27676,9 @@ The 184 rows below are the confirmed defects of the 2026-10-08 Gemini audit tria
 - **Acceptance:** Class: shader. **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg); Edge leg: a WebGL-vs-WebGPU BEFORE/AFTER pair through lib/capture.mjs on a rig that exercises the path. **Suggested owner:** tier-2 Opus lead (one lead per owner group).
 - **Source:** `GEMINI_AUDIT_P0_TRIAGE_2026-10-08.md` revision 2, section 2.2, draft NEW-GA-P0-016. Findings: P25.164. Blueprint C-164 (EPIC-09). Adjudication: ADJUDICATION-07-12 (Meneltarma-a02, chunk 11): P25.164.
 
-## 2026-10-09 — NEW-GA-P0-017 — WebGPUCubeMapPanoramaRenderer replaces cubeMapTexture without destroying the previous texture — **OPEN** (P1, NEW)
+## 2026-10-09 — NEW-GA-P0-017 — WebGPUCubeMapPanoramaRenderer replaces cubeMapTexture without destroying the previous texture — **SHIPPED** (P1, NEW)
 
-**Status: OPEN.** NEW.
+**Status: SHIPPED Batch 1578 (`49c2cbbcee`).** NEW.
 
 **Owner:** audit fix wave 1, lane FW-06.
 
@@ -27746,9 +27746,9 @@ The 184 rows below are the confirmed defects of the 2026-10-08 Gemini audit tria
 - **Acceptance:** Class: engine. **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg); Edge leg: a WebGL-vs-WebGPU BEFORE/AFTER pair through lib/capture.mjs on a rig that exercises the path. **Suggested owner:** tier-2 Opus lead (one lead per owner group).
 - **Source:** `GEMINI_AUDIT_P0_TRIAGE_2026-10-08.md` revision 2, section 2.2, draft NEW-GA-P0-021. Findings: P31.225. Blueprint C-225 (EPIC-05). Adjudication: ADJUDICATION-13-18 (Meneltarma-a03, chunk 15): P31.225.
 
-## 2026-10-09 — NEW-GA-P0-022 — GaussianSplat3DTileContent reports 0 bytes on the native WebGPU path, so the tileset cache cannot trim splat tiles — **OPEN** (P1, NEW)
+## 2026-10-09 — NEW-GA-P0-022 — GaussianSplat3DTileContent reports 0 bytes on the native WebGPU path, so the tileset cache cannot trim splat tiles — **PARTIAL** (P1, NEW)
 
-**Status: OPEN.** NEW.
+**Status: PARTIAL - Batch 1700 (`134c7300b4`) repairs the geometry half; the rest stays open (the Update below).** NEW.
 
 **Owner:** none assigned (the suggested owner is on the Acceptance line).
 
@@ -27845,9 +27845,9 @@ The 184 rows below are the confirmed defects of the 2026-10-08 Gemini audit tria
 - **Acceptance:** Class: engine. **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg); Edge leg: a WebGL-vs-WebGPU BEFORE/AFTER pair through lib/capture.mjs on a rig that exercises the path. **Suggested owner:** tier-2 Opus lead (one lead per owner group).
 - **Source:** `GEMINI_AUDIT_P0_TRIAGE_2026-10-08.md` revision 2, section 2.2, draft NEW-GA-P0-028. Findings: P40.C-307, P46.C-349, P55.C-428 (one defect; the later ids are duplicates). Blueprint C-307 (EPIC-05). Adjudication: ADJUDICATION-19-24 (Meneltarma-a04, chunk 21): P40.C-307; ADJUDICATION-19-24 (Meneltarma-a04, chunk 24): P46.C-349; ADJUDICATION-25-30 (Meneltarma-a05, chunk 29): P55.C-428.
 
-## 2026-10-09 — NEW-GA-P0-029 — The MSAA depth-resolve texture is never destroyed on resize or teardown — **OPEN** (P1, NEW)
+## 2026-10-09 — NEW-GA-P0-029 — The MSAA depth-resolve texture is never destroyed on resize or teardown — **SHIPPED** (P1, NEW)
 
-**Status: OPEN.** NEW.
+**Status: SHIPPED Batch 1578 (`49c2cbbcee`).** NEW.
 
 **Owner:** audit fix wave 1, lane FW-06.
 
@@ -27859,9 +27859,9 @@ The 184 rows below are the confirmed defects of the 2026-10-08 Gemini audit tria
 - **Acceptance:** Class: engine. **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg); Edge leg: a WebGL-vs-WebGPU BEFORE/AFTER pair through lib/capture.mjs on a rig that exercises the path. **Suggested owner:** tier-2 Opus lead (one lead per owner group).
 - **Source:** `GEMINI_AUDIT_P0_TRIAGE_2026-10-08.md` revision 2, section 2.2, draft NEW-GA-P0-029. Findings: P46.C-354. Blueprint C-354 (EPIC-05). Adjudication: ADJUDICATION-19-24 (Meneltarma-a04, chunk 24): P46.C-354.
 
-## 2026-10-09 — NEW-GA-P0-030 — Draped MVT polygons are not pickable on WebGPU (no pick index is written) — **OPEN** (P1, RE-OPEN)
+## 2026-10-09 — NEW-GA-P0-030 — Draped MVT polygons are not pickable on WebGPU (no pick index is written) — **SHIPPED** (P1, RE-OPEN)
 
-**Status: OPEN.** RE-OPEN - UP144-VECTOR-LAYER-WGSL / C-05, the draped-vector pick twin. Its "Still open under this row" note (:19860-19863 as of 9457bc6bd4, before this intake) expects draped polygons to read their pick word from the shared record "with no further work here". At HEAD no WGSL polygon path writes `vectorPickPrimitiveIndex` (the only writer is GlobeTerrain.wgsl:4495, polylines), so that expectation does not hold and the polygon half needs its own pick write.
+**Status: SHIPPED Batch 1582 (`7eeae0fbaa`).** RE-OPEN - UP144-VECTOR-LAYER-WGSL / C-05, the draped-vector pick twin. Its "Still open under this row" note (:19860-19863 as of 9457bc6bd4, before this intake) expects draped polygons to read their pick word from the shared record "with no further work here". At HEAD no WGSL polygon path writes `vectorPickPrimitiveIndex` (the only writer is GlobeTerrain.wgsl:4495, polylines), so that expectation does not hold and the polygon half needs its own pick write.
 
 **Owner:** audit fix wave 1, lane FW-04.
 
@@ -27873,9 +27873,9 @@ The 184 rows below are the confirmed defects of the 2026-10-08 Gemini audit tria
 - **Acceptance:** Class: shader. **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg); Edge leg: a WebGL-vs-WebGPU BEFORE/AFTER pair through lib/capture.mjs on a rig that exercises the path. **Suggested owner:** tier-2 Opus lead (one lead per owner group).
 - **Source:** `GEMINI_AUDIT_P0_TRIAGE_2026-10-08.md` revision 2, section 2.2, draft NEW-GA-P0-030. Findings: P49.C-375. Blueprint C-375 (EPIC-05). Adjudication: ADJUDICATION-25-30 (Meneltarma-a05, chunk 25): P49.C-375.
 
-## 2026-10-09 — NEW-GA-P0-031 — An HTMLVideoElement with no width attribute uploads as 0x0 on WebGPU (?? keeps the 0) — **OPEN** (P1, NEW)
+## 2026-10-09 — NEW-GA-P0-031 — An HTMLVideoElement with no width attribute uploads as 0x0 on WebGPU (?? keeps the 0) — **SHIPPED** (P1, NEW)
 
-**Status: OPEN.** NEW.
+**Status: SHIPPED Batch 1572 (`ce46d44657`).** NEW.
 
 **Owner:** audit fix wave 1, lane FW-02.
 
@@ -27915,9 +27915,9 @@ The 184 rows below are the confirmed defects of the 2026-10-08 Gemini audit tria
 - **Acceptance:** Class: shader. **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg); Edge leg: a WebGL-vs-WebGPU BEFORE/AFTER pair through lib/capture.mjs on a rig that exercises the path. **Suggested owner:** tier-2 Opus lead (one lead per owner group).
 - **Source:** `GEMINI_AUDIT_P0_TRIAGE_2026-10-08.md` revision 2, section 2.2, draft NEW-GA-P0-033. Findings: P55.C-412. Blueprint C-412 (EPIC-03). Adjudication: ADJUDICATION-25-30 (Meneltarma-a05, chunk 28): P55.C-412.
 
-## 2026-10-09 — NEW-GA-P0-034 — The identity blit pipeline is not rebuilt when useHDRCanvasOutput changes the canvas format — **OPEN** (P1, ADJACENT)
+## 2026-10-09 — NEW-GA-P0-034 — The identity blit pipeline is not rebuilt when useHDRCanvasOutput changes the canvas format — **SHIPPED** (P1, ADJACENT)
 
-**Status: OPEN.** ADJACENT - NEW-WEBGPU-POSTPROCESS-FIXED-STAGES-STALE-FORMAT-AFTER-HDR-TOGGLE (OPEN). That row is the same stale-format class in the same file, for the tonemap, colour-grading and FXAA stages after a `highDynamicRange` toggle; this row is the identity blit after a `useHDRCanvasOutput` toggle. One owner for both.
+**Status: SHIPPED Batch 1580 (`0552e242fc`).** ADJACENT - NEW-WEBGPU-POSTPROCESS-FIXED-STAGES-STALE-FORMAT-AFTER-HDR-TOGGLE (OPEN). That row is the same stale-format class in the same file, for the tonemap, colour-grading and FXAA stages after a `highDynamicRange` toggle; this row is the identity blit after a `useHDRCanvasOutput` toggle. One owner for both.
 
 **Owner:** audit fix wave 1, lane FW-08.
 
@@ -28111,9 +28111,9 @@ The 184 rows below are the confirmed defects of the 2026-10-08 Gemini audit tria
 - **Acceptance:** Class: engine+shader. **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg); Edge leg: a WebGL-vs-WebGPU BEFORE/AFTER pair through lib/capture.mjs on a rig that exercises the path. **Suggested owner:** tier-3 Opus under the owner group's lead.
 - **Source:** `GEMINI_AUDIT_P0_TRIAGE_2026-10-08.md` revision 2, section 2.3, draft NEW-GA-P0-047. Findings: P7.32. Blueprint C-32 (EPIC-09). Adjudication: ADJUDICATION-01-06 (Meneltarma-a01, chunk 03): P7.32. Title note: (audit title, intensifiers removed; the Verified line is the authority)
 
-## 2026-10-09 — NEW-GA-P0-048 — Vector Polylines: 180° Anti-Parallel Miter Join NaN Vector Corruption — **OPEN** (P2, NEW)
+## 2026-10-09 — NEW-GA-P0-048 — Vector Polylines: 180° Anti-Parallel Miter Join NaN Vector Corruption — **SHIPPED** (P2, NEW)
 
-**Status: OPEN.** NEW.
+**Status: SHIPPED Batch 1567 (`d45ada8125`).** NEW.
 
 **Owner:** audit fix wave 1, lane FW-03.
 
@@ -28406,9 +28406,9 @@ The 184 rows below are the confirmed defects of the 2026-10-08 Gemini audit tria
 - **Acceptance:** Class: engine. **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg); Edge leg: a WebGL-vs-WebGPU BEFORE/AFTER pair through lib/capture.mjs on a rig that exercises the path. **Suggested owner:** tier-3 Opus under the owner group's lead.
 - **Source:** `GEMINI_AUDIT_P0_TRIAGE_2026-10-08.md` revision 2, section 2.3, draft NEW-GA-P0-068. Findings: P19.94. Blueprint C-94 (EPIC-05). Adjudication: ADJUDICATION-07-12 (Meneltarma-a02, chunk 07): P19.94. Title note: (audit title, intensifiers removed; the Verified line is the authority)
 
-## 2026-10-09 — NEW-GA-P0-069 — Ocean Tides: Geometric Tangent Plane Drift & Abrupt Elevation Pop in Ocean Surface Patch — **OPEN** (P2, NEW)
+## 2026-10-09 — NEW-GA-P0-069 — Ocean Tides: Geometric Tangent Plane Drift & Abrupt Elevation Pop in Ocean Surface Patch — **SHIPPED** (P2, NEW)
 
-**Status: OPEN.** NEW.
+**Status: SHIPPED Batch 1689 (`da4d7f8300`).** NEW.
 
 **Owner:** none assigned (the suggested owner is on the Acceptance line).
 
@@ -29639,9 +29639,9 @@ The 184 rows below are the confirmed defects of the 2026-10-08 Gemini audit tria
 - **Acceptance:** Class: engine. **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg); Edge leg: a WebGL-vs-WebGPU BEFORE/AFTER pair through lib/capture.mjs on a rig that exercises the path. **Suggested owner:** tier-3 Opus under the owner group's lead.
 - **Source:** `GEMINI_AUDIT_P0_TRIAGE_2026-10-08.md` revision 2, section 2.3, draft NEW-GA-P0-156. Findings: P49.C-368. Blueprint C-368 (EPIC-10). Adjudication: ADJUDICATION-25-30 (Meneltarma-a05, chunk 25): P49.C-368. Title note: (audit title, intensifiers removed; the Verified line is the authority)
 
-## 2026-10-09 — NEW-GA-P0-157 — Step Growth Over-Leaping in Empty-Space Skipping — **OPEN** (P2, ADJACENT)
+## 2026-10-09 — NEW-GA-P0-157 — Step Growth Over-Leaping in Empty-Space Skipping — **SHIPPED** (P2, ADJACENT)
 
-**Status: OPEN.** ADJACENT - C13-N13 (marchStepGrowth becomes rung-driven).
+**Status: SHIPPED Batch 1596 (`7f92e7bcb6`).** ADJACENT - C13-N13 (marchStepGrowth becomes rung-driven).
 
 **Owner:** none assigned (the suggested owner is on the Acceptance line).
 
@@ -29653,9 +29653,9 @@ The 184 rows below are the confirmed defects of the 2026-10-08 Gemini audit tria
 - **Acceptance:** Class: engine+shader. **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg); Edge leg: a WebGL-vs-WebGPU BEFORE/AFTER pair through lib/capture.mjs on a rig that exercises the path. **Suggested owner:** tier-3 Opus under the owner group's lead.
 - **Source:** `GEMINI_AUDIT_P0_TRIAGE_2026-10-08.md` revision 2, section 2.3, draft NEW-GA-P0-157. Findings: P49.C-378. Blueprint C-378 (EPIC-07). Adjudication: ADJUDICATION-25-30 (Meneltarma-a05, chunk 26): P49.C-378. Title note: (audit title, intensifiers removed; the Verified line is the authority)
 
-## 2026-10-09 — NEW-GA-P0-158 — 3D VRAM Texture Memory Leak on Teardown — **OPEN** (P2, NEW)
+## 2026-10-09 — NEW-GA-P0-158 — 3D VRAM Texture Memory Leak on Teardown — **SHIPPED** (P2, NEW)
 
-**Status: OPEN.** NEW.
+**Status: SHIPPED Batch 1693 (`d808b0c1f1`).** NEW.
 
 **Owner:** none assigned (the suggested owner is on the Acceptance line).
 
@@ -29667,9 +29667,9 @@ The 184 rows below are the confirmed defects of the 2026-10-08 Gemini audit tria
 - **Acceptance:** Class: engine. **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg); Edge leg: a WebGL-vs-WebGPU BEFORE/AFTER pair through lib/capture.mjs on a rig that exercises the path. **Suggested owner:** tier-3 Opus under the owner group's lead.
 - **Source:** `GEMINI_AUDIT_P0_TRIAGE_2026-10-08.md` revision 2, section 2.3, draft NEW-GA-P0-158. Findings: P49.C-379. Blueprint C-379 (EPIC-07). Adjudication: ADJUDICATION-25-30 (Meneltarma-a05, chunk 26): P49.C-379. Title note: (audit title, intensifiers removed; the Verified line is the authority)
 
-## 2026-10-09 — NEW-GA-P0-159 — FFT Ocean Spectrum Violates Hermitian Symmetry in Frequency Domain (Imaginary Crosstalk Destroys Wave Height & Choppiness) — **OPEN** (P2, NEW)
+## 2026-10-09 — NEW-GA-P0-159 — FFT Ocean Spectrum Violates Hermitian Symmetry in Frequency Domain (Imaginary Crosstalk Destroys Wave Height & Choppiness) — **SHIPPED** (P2, NEW)
 
-**Status: OPEN.** NEW.
+**Status: SHIPPED Batch 1586 (`156509c929`).** NEW.
 
 **Owner:** none assigned (the suggested owner is on the Acceptance line).
 
@@ -30031,9 +30031,9 @@ The 184 rows below are the confirmed defects of the 2026-10-08 Gemini audit tria
 - **Acceptance:** Class: shader. **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg); Edge leg: a WebGL-vs-WebGPU BEFORE/AFTER pair through lib/capture.mjs on a rig that exercises the path. **Suggested owner:** tier-3 Opus under the owner group's lead.
 - **Source:** `GEMINI_AUDIT_P0_TRIAGE_2026-10-08.md` revision 2, section 2.3, draft NEW-GA-P0-184. Findings: P58.C-460. Blueprint C-460 (EPIC-09). Adjudication: ADJUDICATION-31-31 (Meneltarma-a06, chunk 31): P58.C-460. Title note: (audit title, intensifiers removed; the Verified line is the authority)
 
-## 2026-10-09 — NEW-CLOUD-MARCH-BUDGET-UNFIT-MINIMUM — When not even one primary march step fits the budget, the resolver returns one step anyway, so the frame is encoded over the budget — **OPEN** (P2, ADJACENT)
+## 2026-10-09 — NEW-CLOUD-MARCH-BUDGET-UNFIT-MINIMUM — When not even one primary march step fits the budget, the resolver returns one step anyway, so the frame is encoded over the budget — **SHIPPED** (P2, ADJACENT)
 
-**Status: OPEN.** ADJACENT - C13-N69 (the cloud march budget; this is the case its fitting does not cover).
+**Status: SHIPPED Batch 1671 (`3f5f55c556`).** ADJACENT - C13-N69 (the cloud march budget; this is the case its fitting does not cover).
 
 **Owner:** audit fix wave 1, lane FW-10.
 
@@ -30131,9 +30131,9 @@ The 184 rows below are the confirmed defects of the 2026-10-08 Gemini audit tria
 - **Acceptance:** Edge acceptance per HOLD unit 24: draped GroundPrimitive and ClassificationPrimitive over terrain and a tileset, plus `invertClassification`, WebGL against WebGPU. Class: engine (parity, Principle 5). **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg). **Suggested owner:** none assigned.
 - **Source:** Seat-diff review `SEAT_DIFF_REVIEW_2026-10-08.md` section 6 ("Pre-existing and unchanged"), section 5 (HOLD unit 24) and section 7 ("The WebGPU-only ground-polyline IGNORE_SHOW: a ledger row").
 
-## 2026-10-09 — NEW-C16-OIT-ENTRY-PARAMETERS-READER-SCOPE — The comment-only gate's `oit-entry-parameters` reader refuses a comment edit inside `GlobeTerrain.wgsl`'s fragment-entry parameter list — **OPEN** (unrated, ADJACENT)
+## 2026-10-09 — NEW-C16-OIT-ENTRY-PARAMETERS-READER-SCOPE — The comment-only gate's `oit-entry-parameters` reader refuses a comment edit inside `GlobeTerrain.wgsl`'s fragment-entry parameter list — **SHIPPED** (unrated, ADJACENT)
 
-**Status: OPEN.** ADJACENT - C16-COMMENT-GATE-UNMODELLED-SHADER-TEXT-READERS item 3 ("Precision": readers applied too widely, with the repair "scope each harvested reader to its backend by directory"). That item records the over-refusal in general (about 22% of real shader comment rewrites refused with no reader affected); this row is the one site the seat-diff review measured, `GlobeTerrain.wgsl:4713`, and the one that stops a named grandfather row from retiring. No other ledger row names this site (the seat-diff review's critic found none by targeted grep of `migration_doc`).
+**Status: SHIPPED Batch 1568 (`5769b7615a`).** ADJACENT - C16-COMMENT-GATE-UNMODELLED-SHADER-TEXT-READERS item 3 ("Precision": readers applied too widely, with the repair "scope each harvested reader to its backend by directory"). That item records the over-refusal in general (about 22% of real shader comment rewrites refused with no reader affected); this row is the one site the seat-diff review measured, `GlobeTerrain.wgsl:4713`, and the one that stops a named grandfather row from retiring. No other ledger row names this site (the seat-diff review's critic found none by targeted grep of `migration_doc`).
 
 **Owner:** audit fix wave 1, lane FW-09.
 
@@ -30490,9 +30490,9 @@ Seat ruling S-R2b recorded: Chromium's localhost `file:` host behaviour is left 
   - Verification: `Tools/visual-regression/output/wave-end/water-landing/VERIFY_CALENHAD.md` Checks that HOLD / PNGs opened ("E-T webgpu on both trees: non-black fraction 0").
 - **Acceptance:** At base, the E-T-water WebGPU capture draws the uniform navy globe on every repeat, as WebGL does (the round-2 measurement, `Tools/visual-regression/output/wave-end/water-landing-r2/SUMMARY_NIMRAIS.txt:74`), and the round-1 all-black frame does not recur; the mask-enabled WebGPU frame is accepted under FND-4 by the water lane.
 
-### BUG-VIEWER-DESTROY-THROWS-REMOVECHILD-PROBE-PAGE — `viewer.destroy()` throws `removeChild` on probe teardown page — **OPEN** (not rated by the source, base `a999954e2b`)
+### BUG-VIEWER-DESTROY-THROWS-REMOVECHILD-PROBE-PAGE — `viewer.destroy()` throws `removeChild` on probe teardown page — **PARTIAL** (not rated by the source, base `a999954e2b`)
 
-**Status:** OPEN. Pre-existing defect on both backends (WebGL and WebGPU) and both trees (base `a999954e2b` and water candidate); a fix is under review (lane Halifirien). Severity: not rated by the source.
+**Status:** PARTIAL - Batch 1590 (`e4698f0767`) landed the fix; the Edge teardown is not re-run; as filed: OPEN. Pre-existing defect on both backends (WebGL and WebGPU) and both trees (base `a999954e2b` and water candidate); a fix is under review (lane Halifirien). Severity: not rated by the source.
 
 **Owner:** unassigned; after the water landing.
 
@@ -30677,7 +30677,7 @@ opt-in.
 refusal and carries R4c (`:213`); `npm run -s test-webgpu-shader-infrastructure` at Batch 1622: 127/127, that test green.
 The text below is the row as opened.
 
-**Status:** OPEN. Severity: latent; the hi word is full (bits 0-30 assigned, `WebGPUShaderDefines.ts:950-1300`), so a later
+**Status:** CLOSED Batch 1607 (`a46ed8feeb`); as filed: OPEN. Severity: latent; the hi word is full (bits 0-30 assigned, `WebGPUShaderDefines.ts:950-1300`), so a later
 edit writing `hiDefineBit(31)` is the only way the guard is reached.
 
 - **Evidence:** the W1 review's mutant R4c (`hiDefineBit` guard `> 30` -> `> 31`) stays GREEN, 0 of 123 cases fail
@@ -30732,7 +30732,7 @@ Batch 1607, their specs `cpu-profile-step.spec.mjs` and `cpu-profile-delta.spec.
 and `lib/metrics/cpu-profile-delta.mjs`). The first consumer named below (the ten-run follow-up of `NEW-WATER-STARTUP-COST`)
 has not run. The text below is the row as opened.
 
-**Status:** OPEN; the pieces exist only as banked candidates (`@status EXPERIMENTAL`), absent from `Tools/visual-regression/lib/`
+**Status:** CLOSED Batch 1607 (`a46ed8feeb`); as filed: OPEN; the pieces exist only as banked candidates (`@status EXPERIMENTAL`), absent from `Tools/visual-regression/lib/`
 at Batch 1594. They extend the kit lanes KIT-1…KIT-5 (`PROBE_KIT_GUIDE.md` §5).
 
 - **What they are:** a step piece that runs the V8 sampling profiler over CDP from before navigation to the return of a named
@@ -30805,7 +30805,7 @@ hi entries are consumed" (`:524-549`) flips every hi entry to consumed and requi
 must survive (`:666-672`). The runner `test-webgpu-shader-infrastructure` is 127/127 at Batch 1622. The text below is the
 row as opened.
 
-**Status:** OPEN, latent: both controls are green at Batch 1594 (its message reads the spec 12/12 at the landing candidate).
+**Status:** CLOSED Batch 1607 (`a46ed8feeb`); as filed: OPEN, latent: both controls are green at Batch 1594 (its message reads the spec 12/12 at the landing candidate).
 Recorded by the S11 landing for a later lane.
 
 - **Evidence:** the Batch 1594 message (`git show -s --format=%B b7d4af5889`) records: "Two weak points are recorded for a
@@ -31322,7 +31322,7 @@ the reviewer's surviving minor mutant (the `finally` restore removed stays green
 Tools/visual-regression/fixtures/metrics-cloud-extraction.golden.json` (citation strings only); `git show -s ce8b170c93`;
 the seat's decision B47 in `cesium-webgpu-worker-archive/lanes-2026-10-30/salvage-night/DECISIONS_FOR_MAINTAINER_2026-10-29.md:147`.
 
-### DX-CI-NODE-PIN — CI runs Node "22" while the machine runs 24.22.1, and the context spine's runner is in no workflow — **APPLIED** (records round 15; the CI acceptance is OWED: no CI run has been seen)
+### DX-CI-NODE-PIN — CI runs Node "22" while the machine runs 24.22.1, and the context spine's runner is in no workflow — **APPLIED** Batch 1672 (`136fcea9e4`, records round 15; the CI acceptance is OWED: no CI run has been seen)
 
 Every CI job that sets up Node, except `dev.yml`'s `node-smoke-test`, sets `node-version: '22'` or `"22"` (`cla-rotation-reminder.yml`
 runs `actions/github-script` and sets up no Node) (for example `.github/workflows/dev.yml:19`
@@ -31467,7 +31467,7 @@ cloned copy, unless I override") is recorded in `MAINTAINER_RULINGS_2026-10-22.m
 nothing technical keeps a non-seat agent out of the seat worktree, and the seat's session scratchpad got its own rule the
 same night (seat note B51, recorded in the records-round-4 section).
 
-### NEW-WATER-W1A-GLOBE-PIPELINE-FALLBACK — the Antigravity lane water-w1a needs rework: its pipeline-cache key removes main's previous-tier fallback — **OPEN** (REWORK; decisions B1-B3 resolved through the per-wave fix list, R-2026-10-30-M1)
+### NEW-WATER-W1A-GLOBE-PIPELINE-FALLBACK — the Antigravity lane water-w1a needs rework: its pipeline-cache key removes main's previous-tier fallback — **SHIPPED** Batch 1689 (`da4d7f8300`; was OPEN, REWORK; decisions B1-B3 resolved through the per-wave fix list, R-2026-10-30-M1)
 
 Lane water-w1a (2026-10-29) carries real value: a globe fed by a water classification provider draws Base tiles from
 frame 1 instead of holes, each provider water mask holds one GPU copy instead of two (`NEW-WATER-MASK-STUB-COPY`), the debug
@@ -31484,7 +31484,7 @@ rework round that closes F1-F5 under review. **Suggested owner:** the seat's wat
 **Source:** `cesium-webgpu-worker-archive/lanes-2026-10-29/water-w1-inventory/REVIEW_POROS_W1A.md:1`, `:43-145`,
 `:266-282`; `lanes-2026-10-29/DECISIONS_FOR_MAINTAINER_2026-10-29.md:18-21`.
 
-### NEW-WATER-W1B-OCEAN-LIFECYCLE — the Antigravity lane water-w1b fixes two real FFT-ocean defects but needs rework — **OPEN** (REWORK; decisions B1 and B4 resolved through the per-wave fix list, R-2026-10-30-M1)
+### NEW-WATER-W1B-OCEAN-LIFECYCLE — the Antigravity lane water-w1b fixes two real FFT-ocean defects but needs rework — **SHIPPED** Batch 1689 (`da4d7f8300`; was OPEN, REWORK; decisions B1 and B4 resolved through the per-wave fix list, R-2026-10-30-M1)
 
 Lane water-w1b fixes two real FFT-ocean defects that no ledger row covered (WebGPU only; the opt-in
 `scene.globe.water.ocean.enabled`; defaults unchanged). (1) An HDR toggle, an MSAA change or a log-depth flip re-runs
@@ -31501,7 +31501,7 @@ that turns the FFT ocean on. **Suggested owner:** the seat's water rework lane, 
 **Source:** `cesium-webgpu-worker-archive/lanes-2026-10-29/water-w1-inventory/REVIEW_MITHEITHEL_W1B.md:1-10`, `:147-166`,
 `:184-205`; `lanes-2026-10-29/DECISIONS_FOR_MAINTAINER_2026-10-29.md:22-24`.
 
-### NEW-WATER-W1C-PRIMITIVE-WATER-SSR — the Antigravity lane water-w1c (SSR on opaque primitive water) is refuted — **OPEN** (REFUTED; needs a narrowed rework; decisions B5 and B6 resolved through the per-wave fix list, R-2026-10-30-M1)
+### NEW-WATER-W1C-PRIMITIVE-WATER-SSR — the Antigravity lane water-w1c (SSR on opaque primitive water) is refuted — **SHIPPED** Batch 1689 (`da4d7f8300`, the narrowed unit; was OPEN, REFUTED; needs a narrowed rework; decisions B5 and B6 resolved through the per-wave fix list, R-2026-10-30-M1)
 
 Lane water-w1c's value (SSR on opaque primitive water, and a pipeline rebuild on a format change) is real, but two of its
 headline premises are false and each turns into a regression that its own spec certifies. SSR builds its pipeline for the
@@ -31697,7 +31697,7 @@ against -19.17/21.53 at t0; the clock restored to 16:00:00Z before the PF window
 **Source:** `cesium-webgpu-worker-archive/lanes-2026-10-30/kit-pieces/EDGE_RECEIPT_EOWYN_KITPF.md:12-13`, `:30-49` and
 `kit-pieces/EDGE_RECEIPT_EOWYN_KIT2.md:13`, `:20-47`.
 
-### NEW-FFT-OCEAN-REINIT-LEAK — an FFT-ocean re-initialisation re-creates its textures and buffers without destroying the old set — **OPEN** (engine, opt-in FFT ocean)
+### NEW-FFT-OCEAN-REINIT-LEAK — an FFT-ocean re-initialisation re-creates its textures and buffers without destroying the old set — **SHIPPED** Batch 1689 (`da4d7f8300`; same fix as `NEW-WATER-W1B-OCEAN-LIFECYCLE`; was OPEN, engine, opt-in FFT ocean)
 
 Measured on 2026-10-30 at `a46ed8feeb` with `lib/ocean-fft-device-harness.mjs` (lane E; numbers confirmed by its reviewer
 Dolbaran): a log-depth or scene-format re-initialisation re-creates the FFT ocean's 8 textures and 16 buffers without
@@ -31907,7 +31907,7 @@ behaviour (an executed check) or says in its output that it is a text lead. **So
 imports (in-file use reads as dead), so a tag stands in for a consumer. **Acceptance:** an exemption that names its consumer
 or its row, and in-file use counted. **Source:** `REVIEW_GABILGATHOL_W2C.md` (G2).
 
-### NEW-WATER-ATCHAFALAYA-COVERAGE — Natural Earth 10m rivers carry no Atchafalaya — **OPEN** (data; maintainer decision B9)
+### NEW-WATER-ATCHAFALAYA-COVERAGE — Natural Earth 10m rivers carry no Atchafalaya — **CLOSED, OBSOLETE** (decision B9 resolved as accept-the-loss through the fix list, `R-2026-10-30-M1`; was OPEN, data; maintainer decision B9)
 
 Removing the authored river trunks loses the Atchafalaya, because the Natural Earth 10m rivers carry none. Whether to keep an
 authored trunk, take another source, or accept the loss is the maintainer's decision B9. **Source:**
@@ -31938,7 +31938,7 @@ consumer is a read that reaches a module-creation path (`getOrCreate` / `createS
 ledger gains a `deprecated` status under CLAUDE.md's comment-marker rule. **Source:** `REVIEW_RERIR_W6A.md`;
 `salvage-night/PLAN_LANDING_NIGHT_2026-10-30.md` ("Decisions resolved by conservative default").
 
-### NEW-WATER-ADV-GATES-OWED — the adversarial water gates ADV-1..5 wait for the water rework they gate — **OPEN** (WIP, tools)
+### NEW-WATER-ADV-GATES-OWED — the adversarial water gates ADV-1..5 wait for the water rework they gate — **SHIPPED** Batch 1689 (`da4d7f8300`; was OPEN, WIP, tools)
 
 Lane A rewired ADV-1/2/4 and staged them, with four held kit pieces (`lib/wgsl-block-executor.mjs`,
 `lib/wgsl-texture-emulation.mjs`, `lib/wgsl-struct-layout.mjs`, `lib/tracking-gpu-device.mjs` and their specs) moved out of its
@@ -31953,7 +31953,7 @@ clock to see the ocean move sees nothing; any such check is void. Lane A's FFT p
 rule in the kit guide and every FFT-ocean temporal check stepping scene time. **Source:** the salvage bank's
 `andustar/round2/LANDING_PACKET_ANDUSTAR.md:79`.
 
-### NEW-SCENE-SSR-TUNABLES-UNDECLARED — Scene declares none of the five SSR tunables — **DEFERRED** (engine, WebGPU only)
+### NEW-SCENE-SSR-TUNABLES-UNDECLARED — Scene declares none of the five SSR tunables — **SHIPPED** Batch 1689 (`da4d7f8300`; was DEFERRED, engine, WebGPU only)
 
 `ssrMaxDistance`, `ssrThickness`, `ssrMaxSteps`, `ssrStride` and `ssrReflectionStrength` are read by `WebGPUSSREffect.ts` and
 written by the SSR gallery demos and the kit's `ssrReflectionStrength` dial, but `Scene.js` declares none of them (no
@@ -34981,7 +34981,7 @@ cell's dive and control frames carry a real reference; page code, measured on an
 `cesium-webgpu-worker-archive/lanes-2026-10-31/round3/herubrand/LANDING_PACKET_HERUBRAND.md` (W4 "Kit First result" and "Open";
 "Records rows"); `round3/herubrand/REVIEW_FASTRED_P1.md` (N6).
 
-### DX-KIT-HELP-TITLE-STALE-CELLS — the landing probe's title, printed as the `--help` title and the summary's H1, omits the E-W and E-DG cells the probe runs — **OPEN** (probe kit, small, cosmetic)
+### DX-KIT-HELP-TITLE-STALE-CELLS — the landing probe's title, printed as the `--help` title and the summary's H1, omits the E-W and E-DG cells the probe runs — **SHIPPED** Batch 1666 (`6c2ed96b54`; was OPEN, probe kit, small, cosmetic)
 
 The descriptor's `title` (`Tools/visual-regression/probe-landing-cells.mjs:723-724`) reads "Landing cells - the cloud and water
 landing program's Edge cells (E-D, E-D-HDR, E-O, E-F, E-G, E-H, R-14, E-T, E-M-water, E-ID-2d, E-ID-cv, E-C-chukotka, E-FFT-ifft)
@@ -35134,7 +35134,7 @@ none is a GPU measurement.
 **Owner:** the whole-product campaign. **Source:** `cut/APPENDS_BY_BATCH.txt` (row `NEW-CLOUD-W4-PF-DEBT`, the seven rows as data);
 `PF_DEBT_W4.md` (the lane's working copy); `EDGE_RECEIPT_EOWYN_W4.md` and `SUMMARY_EOWYN_W4.txt` (finding F1).
 
-### NEW-CLOUD-W4-3652-DEFERRED-DEFAULT-MOVE — Codex unit 3652 (cloud history jitter) moves the default march phase, so it left the W4 cut — **DEFERRED** (seat decision a, 2026-11-01; re-enters as its own batch)
+### NEW-CLOUD-W4-3652-DEFERRED-DEFAULT-MOVE — Codex unit 3652 (cloud history jitter) moves the default march phase, so it left the W4 cut — **PARTIAL** Batch 1693 (`d808b0c1f1` carries the unit; its measured E-D Edge cell is owed; was DEFERRED, seat decision a, 2026-11-01; re-enters as its own batch)
 
 As written, `buildCloudQualityBlock` (`WebGPUCloudTierPresets.ts`) sets `CLOUD_QF_JITTER` only with half resolution AND temporal
 accumulation, so the tier-3 preset (temporal off, jitter on), the full-resolution tiers 1-2 and any temporal-allocation fallback
@@ -36377,7 +36377,7 @@ R6 (line 113) and section 4.2 (lines 115-127); the seat's ruling in
 `cesium-webgpu-worker-archive/lanes-2026-11-06/landing-logs/records16-facts.md:963-965` ("first item of kit round 12, together with
 the no-receipt row").
 
-### DX-KIT-LANDING-REPORTS-NO-GPU-ADAPTER — the landing probe's reports and runtime receipts do not record which GPU adapter they were measured on — **OPEN** (probe-kit records; the seat's find of 2026-11-14)
+### DX-KIT-LANDING-REPORTS-NO-GPU-ADAPTER — the landing probe's reports and runtime receipts do not record which GPU adapter they were measured on — **SHIPPED** Batch 1690 (`f5139276b6`; was OPEN, probe-kit records; the seat's find of 2026-11-14)
 
 The seat's record lists it among the kit and protocol rows of the water Edge job (`SEAT_RECORD_2026-11-13.md:188`: "the kit
 reports carry no GPU adapter field"). At the tip nothing on the landing probe's path reads the adapter's identity: a search for `adapter` finds only comments in
@@ -37233,7 +37233,7 @@ change) or is deleted as a path that is never created, and the allow-list holds 
 Filed by the seat with the water probe kit's patch, under the maintainer's ruling of 2026-11-16 on how `water-k`, `water-ab` and the kit land: the three land with six pages of the kit's
 debug-view leg red, and this row carries them until the repair lands. Measured in Edge on 2026-11-16 by the water sitting; no number here is derived.
 
-### NEW-GLOBE-DEBUG-VIEW-REFUSED-DRAWS-OPAQUE — a terrain debug view that the device refuses makes a translucent globe draw opaque, and under the enhanced ocean that opaque draw is lidded: six pages of the kit's cell `E-SEQ-F1` read FAIL on main — **OPEN** (engine; debug views only; closes with the patch that makes the terrain debug views draw)
+### NEW-GLOBE-DEBUG-VIEW-REFUSED-DRAWS-OPAQUE — a terrain debug view that the device refuses makes a translucent globe draw opaque, and under the enhanced ocean that opaque draw is lidded: six pages of the kit's cell `E-SEQ-F1` read FAIL on main — **PARTIAL** Batch 1695 (`9cbbf30d45` landed the patch; Edge cell `E-SEQ-F1` owed; was OPEN, engine; debug views only; closes with the patch that makes the terrain debug views draw)
 
 On main every terrain debug view (`scene.debugShowTriangulation`, `debugShowTerrainLOD`, `debugShowTerrainNormals`) is refused in Chromium: the three views share one shader module whose
 triangulation entry point takes `@builtin(primitive_index)`, and the engine sends neither the `enable primitive_index;` directive nor the `primitive-index` device feature, so the module does
@@ -37335,7 +37335,7 @@ does exactly the work it did before" hold only for a provider no collection with
 `getOrCreateCloudShadowBindGroup` has the device only, so the refusal of a missing binding-31 buffer is a thrown programming error,
 not a context-tagged log line. Both renderer callers always pass the buffer.
 
-### NEW-B3-NPM-PACK-READER-IDENTITY — main's npm pack reader replaced the batch's own; the extra checks of the batch's reader are not carried — **OPEN** (Tools; build infrastructure)
+### NEW-B3-NPM-PACK-READER-IDENTITY — main's npm pack reader replaced the batch's own; the extra checks of the batch's reader are not carried — **SHIPPED** Batch 1704 (`aa6e8d7fda`; was OPEN, Tools; build infrastructure)
 
 Main's `packEntryFromJson` (`Tools/build-infra/verify-package-smoke.spec.mjs`) is taken whole and the batch's reader with its two
 fixtures is dropped. The batch's reader also checked: the pack record's `name`, `version` and `id` equal the manifest's; an `error`

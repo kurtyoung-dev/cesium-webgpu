@@ -112,8 +112,8 @@ the ordinary path.
 
 **P-4 · Pick is hostage to colour-pipeline compile (HIGH — the dominant cost).**
 [`WebGPUGlobeSurfaceRenderer.ts:1518`](../packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts#L1518)
-and [`WebGPUModelRenderer.ts:7080`](../packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts#L7080)
-both `continue` on a null **colour** pipeline, deleting the **pick** command alongside it. Pick then
+and [`WebGPUModelRenderer.ts:2121-2129`](../packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts#L2121-L2129)
+both `continue` on a null **colour** pipeline, deleting the **pick** command alongside it (as of this snapshot: since Batch 1338, `73f85cde46`, the model gate keeps a demanded pick). Pick then
 inherits a `createRenderPipelineAsync` compile measured at **2674 ms / 44 frames** cold
 (`DEFERRED_WORK.md:12675`) versus WebGL's 771 ms / 13 frames — even though **every pick pipeline in
 the fork is created synchronously** (`WebGPUGlobeSurfacePipelines.ts:951`,

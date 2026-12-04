@@ -1404,14 +1404,14 @@ glTF models now receive cascaded shadows. This closes the largest remaining gap 
 
 ### Pipeline layout extension (7 → 8 bind groups)
 
-[WebGPUModelPipelineCache.ts:2281-2322](../packages/engine/Source/Renderer/WebGPU/WebGPUModelPipelineCache.ts#L2281-L2322):
+[WebGPUModelPipelineCache.ts:567-570](../packages/engine/Source/Renderer/WebGPU/WebGPUModelPipelineCache.ts#L567-L570) and [:841-849](../packages/engine/Source/Renderer/WebGPU/WebGPUModelPipelineCache.ts#L841-L849):
 
 - Added `this._effectsBGL = getEffectsBindGroupLayout(device)` alongside the six existing BGLs (camera, material, texture, skinning, morph, instancing, featureId). Same factory every CSM-aware path uses, so the 272-byte EffectsUniforms layout stays in lockstep across every consumer.
 - Extended `createPipelineLayout`'s bindGroupLayouts array to 8 slots with effects at index 7. Backward-safe: no other model-rendering code references group 7, so the addition doesn't break cached pipelines or DrawCommand bind-group indexing.
 
 ### Per-frame effects bind group
 
-[WebGPUModelRenderer.ts:5960-6097](../packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts#L5960-L6097):
+[WebGPUModelRenderer.ts:784-893](../packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts#L784-L893):
 
 - `updateWebGPUModel` now calls `createEffectsBindGroup(device, frameState, { shadowMap, csm, cameraInPlaneSpace })` per model per frame. Mirrors the globe renderer's pattern. CSM binding resolved by reading `frameState.context.csmRenderer` and gating on `.enabled === true` plus valid `cascadeParamsBuffer` + `cascadeArrayView`.
 - Result stored on `cache.effectsBG` and pushed into each primitive's `WebGPUDrawCommand.bindGroups[]` at index 7.

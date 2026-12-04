@@ -94,12 +94,12 @@ Shadow texels were drifting continuously against world-space as the camera moved
 
 The glTF PBR shader now receives cascaded shadows. Scope was larger than the primitive receivers because the Model pipeline had 7 bind groups pre-CSM (camera, material, texture, skinning, morph, instancing, featureId); effects had to be added as a new `@group(7)` without disturbing the existing layout.
 
-**Pipeline layout extension** ([WebGPUModelPipelineCache.ts:2281-2322](../packages/engine/Source/Renderer/WebGPU/WebGPUModelPipelineCache.ts#L2281-L2322)):
+**Pipeline layout extension** ([WebGPUModelPipelineCache.ts:567-570](../packages/engine/Source/Renderer/WebGPU/WebGPUModelPipelineCache.ts#L567-L570) and [:841-849](../packages/engine/Source/Renderer/WebGPU/WebGPUModelPipelineCache.ts#L841-L849)):
 
 - Added `this._effectsBGL = getEffectsBindGroupLayout(device)` alongside the other BGLs. Same factory the globe + primitive paths use, so the EffectsUniforms layout stays in lockstep across every consumer (272 bytes at the time of this 2026-04-18 entry; **480 bytes** at HEAD per `WebGPUEffectsBindGroup.js:198`).
 - Extended `createPipelineLayout` bindGroupLayouts array from 7 to 8 slots: `[camera, material, texture, skinning, morph, instancing, featureId, effects]`. Existing pipelines don't break — no other model-rendering code binds group 7, so the addition is backward-compatible.
 
-**Per-frame effects bind group** ([WebGPUModelRenderer.ts:5960-6097](../packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts#L5960-L6097)):
+**Per-frame effects bind group** ([WebGPUModelRenderer.ts:784-893](../packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts#L784-L893)):
 
 - Per-model call to `createEffectsBindGroup(device, frameState, { shadowMap, csm, cameraInPlaneSpace })` inside `updateWebGPUModel`. Mirrors the pattern in `WebGPUGlobeSurfaceRenderer.ts:1554`. CSM binding resolved the same way: read `frameState.context.csmRenderer`, gate on `.enabled === true` plus valid `cascadeParamsBuffer` + `cascadeArrayView`.
 - Bind group stored on `cache.effectsBG` and pushed into each primitive's `WebGPUDrawCommand.bindGroups[]` at index 7.
