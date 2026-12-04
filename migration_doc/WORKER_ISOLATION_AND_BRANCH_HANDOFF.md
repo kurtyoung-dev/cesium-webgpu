@@ -1,7 +1,9 @@
 # Worker isolation and the branch-based handoff
 
-**Date:** 2026-08-17 · **Status:** operating procedure — proposed. Six decisions in §9 need a
-maintainer ruling before first dispatch. **Read this before creating any worker branch, worktree, or
+**Date:** 2026-08-17 · **Status:** operating procedure — in force (`CLAUDE.md` "Branch Transparency"
+routes every agent here). The §9 decisions were put to the maintainer on 2026-08-17: §9.1 (the three sibling worktrees) was left pending a harvest audit and no ruling on §9.5 (the B1039 salvage) is recorded; the others are ruled in
+`MAINTAINER_RULINGS_2026-08-17.md` (among others `R-2026-08-17-13`, commit authority, and
+`R-2026-08-17-20`, the landing clone and the refused probe-worker lane). **Read this before creating any worker branch, worktree, or
 clone**, whether you are the orchestrator, a Claude worker, or a Codex worker.
 
 **Audience:** all three. The orchestrator owns §4–§6. Workers own §5 steps 6–7 and §7. Codex workers
@@ -182,8 +184,9 @@ the patch flow failed precisely because nothing asserted that the staged set mat
 | 11 | orchestrator | In the landing clone, after explicit landing authority and the clean-clone smoke, stage and commit exactly the reviewed candidate materialized from the frozen worker tuple. Do not stage a path or byte outside that tuple | the staged path set and bytes equal the frozen authored tuple; `date` is outside quiet hours; `npm run verify-landing -- --last 1` is green (**an explicit range is required** — a bare invocation currently verifies 0 commits) |
 | 12 | orchestrator | When the current task explicitly authorizes the tag and push, push from the landing tree; tag `safety-worker-<row>-<sha10>` at the orchestrator-authored landing commit; close the ledger row to REAPED | `git rev-list --count --merges` is 0; the tag resolves to the landing commit; branch-inventory assertions are recorded manually until `verify-branch-inventory` exists |
 
-**Landing tree.** Main carries 140 dirty paths, so `git merge --squash` there aborts on any
-overlapping path (B1041 overlapped 5 of 5). Land in a separate clean clone with hooks pinned:
+**Landing tree.** On 2026-08-17 main carried 144 dirty paths (`R-2026-08-17-20`'s count), so
+`git merge --squash` there aborted on any overlapping path (B1041 overlapped 2 of 2, by the same
+ruling). Land in a separate clean clone with hooks pinned (`R-2026-08-17-20`):
 
 ```
 git clone --no-hardlinks F:/Dev/GH/cesium-webgpu F:/Dev/GH/cesium-landing
@@ -302,9 +305,9 @@ rule here and to its digest line lands in the same commit.
   `sandbox_mode="read-only"`. The launcher resolves the CLI across `$CODEX_CLI_PATH` → PATH → newest
   `%LOCALAPPDATA%\OpenAI\Codex\bin\<hash>\codex.exe`, because that hash directory changes on every
   desktop-app update.
-- **Governance must be tracked to reach a clone.** `AGENTS.md` and `.agents/skills/**` are currently
-  **untracked** while all four documents `AGENTS.md` routes to are tracked. Until they land, a worker
-  clone contains **zero** governance.
+- **Governance must be tracked to reach a clone.** `AGENTS.md` is tracked since Batch 1058 and
+  `.agents/skills/**` since Batch 1146 (`R-2026-08-17-2`), as are `CLAUDE.md`, `GEMINI.md`, `.clinerules` and
+  `.claude/skills/**`, so a worker clone carries the governance at its base commit.
 - **Two instruction conflicts must be fixed before first dispatch** (§9 is not required for these —
   they are plain corrections): `run-cesium-campaign-lane/SKILL.md:22-23` forbids inspecting branch
   state, which is exactly the hygiene a branch-resident worker owes; and `AGENTS.md:52`
@@ -713,6 +716,10 @@ directly, the probe is the acceptance. Separately, every multi-batch wave closes
 wave-end gate (variant smoke test + Sandcastle2 sweep on both renderers + visual-regression
 capture-and-diff against deliberately refreshed baselines), run by an Edge executor and banked
 under `Tools/visual-regression/output/wave-end/<wave>/`; it is not run per batch.
+
+A feature that a page has to switch on lands on a lighter bar, whoever built it, and the full bar
+above applies when its default flips (`R-2026-11-30-M1`): the text is in
+[`/seat-duties`](../.claude/skills/seat-duties/SKILL.md) "Landing", beside the landing trains.
 
 
 **Stable citations (DX-11, 2026-08-29).** Briefs, queue cards and reviews cite `file` plus the

@@ -43,7 +43,7 @@ What belongs **before** the branch (shared): entity cleanup, the `show` early-ou
 
 ### RenderCommand (Backend-Agnostic commandList)
 
-`RenderCommand.js` provides a backend-agnostic command abstraction. New scene features SHOULD use `RenderCommand` instead of importing backend-specific commands directly (ruling D5). Adoption is **not yet complete** and is a queued epic: `buildRenderCommand` must be implemented on both backends (today the abstract base throws), `RenderCommand` must be added to `WEBGPU_COMPAT_EXEMPTIONS` (it lives under `Renderer/WebGPU/`, so the first real Scene consumer would otherwise break the webgl-only variant), and one migrated feature must ship as proof.
+`Renderer/WebGPU/RenderCommand.js` is a backend-agnostic command abstraction that nothing imports yet. New scene features build the shared `DrawCommand` (`Renderer/DrawCommand.js`) and never import a backend command such as `WebGPUDrawCommand`; the context (`GraphicsContext.executeDrawCommand`) dispatches it to the active backend. Moving scene features onto `RenderCommand` (ruling D5) is a queued epic: `buildRenderCommand` must be implemented on both backends (today the abstract base throws), `RenderCommand` must be added to `WEBGPU_COMPAT_EXEMPTIONS` (it lives under `Renderer/WebGPU/`, so the first real Scene consumer would otherwise break the webgl-only variant), and one migrated feature must ship as proof.
 
 ---
 
@@ -170,6 +170,7 @@ Principle 5's other rules stay in `CLAUDE.md`; these are its remaining bullets a
 
 - **When fixing an upstream issue** for WebGPU, check if the fix can also improve WebGL
 - **Scene-level wiring** (`scene.lights`, View.js sort steps, collection `renderOrder`) is backend-agnostic and benefits both paths — implement it once in shared code
+- **The WebGL side may be a quick, reduced port** (R-2026-12-03-M4, the maintainer's words: "quick port, it doesn't need to be perfect or as feature rich. WebGPU is allowed to exceed WebGL in quality of functionality."): a new renderer-agnostic feature owes WebGL2 a quick, reduced port, and WebGPU may exceed WebGL; a feature that cannot run without compute gets the cheapest WebGL2 stand-in that draws something sensible, and only where none exists a one-time warning with a documented reason. A port that changes what a WebGL page draws by default is a default change and keeps the full bar. Item 2 below is met by such a port, stand-in or warning, with the gap recorded
 
 Run this checklist before calling a feature or fix complete:
 

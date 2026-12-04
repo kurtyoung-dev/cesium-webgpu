@@ -380,11 +380,719 @@ Seat reading: the maintainer granted five ruling requests of the water kit by ch
 
 The source's last section, "What the ruling does NOT cover", copied: It covers these five readings and, for RR-2, the ceiling for every identity cell. It does not cover any other measured red: the L5 region red, the twin group's new red on main's banked frames and every other row keep the reading the sittings measured. A later change that makes any measured red read differently needs its own request.
 
+## Maintainer rulings of 2026-11-14 and 2026-11-15 (R-2026-11-14-M4, R-2026-11-15-M1 … -M3)
+
+Copied word for word from the seat's record `SEAT_RECORD_2026-11-13.md` under
+`cesium-webgpu-worker-archive/lanes-2026-11-13/` (lines 379-380, 431-439, 527-529 and 626-627), where the ids were the
+seat's proposals; this record enters them. Each `###` heading is this record's; the text under it is the source's, its
+list items kept as the source writes them and nothing changed. The source keeps the maintainer's words in quotation marks and the
+seat's reading after them; for `R-2026-11-15-M1` the source quotes the maintainer's two questions and the words "Lets
+implement all of these:", and gives the eight proposals they adopt in the seat's summary ("with the eight quoted
+back"), followed by what the seat implemented. Paths of the form `x/...` in the text are under
+`cesium-webgpu-worker-archive/lanes-2026-11-13/` or the seat's git-ignored `_lane-out/seat/`.
+
+### R-2026-11-14-M4 (maintainer, 2026-11-14 about 23:56 EST, quoted): temp files, the seat's tooling beside the code, retiring a reviewed clone
+
+- **MAINTAINER RULING, Sat 2026-11-14 about 23:56 (proposed id R-2026-11-14-M4), in answer to the seat's three questions of 23:5x (does a temp cleaner run on this machine; may the landing kit and the slot tool move into the repository as tracked tools; the retirement of the nargil clone and the reach of RR-1), verbatim:** "1. Yes I have started too because you, Codex, and AGY leave too many files just chilling in temp for days. If it needs to last a long time why do you use the temp folder?" "2. Doesn't need to be tracked, maybe it should actually be co-located and git ignored?" "3. If you've reviewed it and made sure it was clean of anything that needed harvested then retire it"
+  Seat reading: (1) The cleanup of 23:25 was the maintainer's own cleaner, started because the three LLM systems leave files in temp for days. Standing: nothing that has to last lives in the temp directory, and what a lane or the seat puts there is removed when its step is done. (2) The seat's tooling moves beside the code into a folder git ignores; it is not tracked. Done at 00:02 (below). (3) The retirement of `cesium-lane-nargil-20261114` is ratified: it had been rechecked three times and every lane file, its patch and its loose blobs were banked and verified before it went. The seat reads the sentence as the condition for retiring a finished clone from now on: reviewed, and everything that needs harvesting banked and verified; it tells the maintainer that this is how it reads it, so that a narrower meaning can be said. RR-1's reach was not answered: the chosen option's own words stand ("WebGPU gets the rule WebGL already has"), and only I1 is affected today.
+
+### R-2026-11-15-M1 (maintainer, 2026-11-15 about 11:25 and 11:50 EST, quoted): the lean loop
+
+- **MAINTAINER RULING, Sun 2026-11-15 about 11:25 and 11:50 EST (proposed id R-2026-11-15-M1), verbatim.** First: "Hey Fable, our usage reset. Before we get back to work quick. Our three tiered orchestration, is it the most optimal way for us to work right now? Are we spending too much on context for each worker? are we reusing workers?" and "How could we tweak our orchestration to both produce better results but also burn less tokens?" The seat answered with measurements (the last five runs: 14 agents, about 4.6 million subagent tokens as the harness reports them, about 330k each; about 140 KB of lane history, 26 to 37 KB of skills and 20 KB of `CLAUDE.md` read by each agent before any code, and two 150 KB files for anyone on the ocean code; no agent ever reused; ten rounds on the water engine batch; 52 hand-written mutant drivers in two lanes in one night) and eight proposals. Then: "Lets implement all of these:" with the eight quoted back: keep agents alive within a lane (the owner continues across rounds, the reviewer who refuted confirms its own findings, a fresh reviewer only for the final sign-off); close the whole class per finding (a table-driven spec over every case, the reviewer's mutants added, and for engine work the reviewer writes the acceptance cases before the owner starts); one shared mutant-runner tool; a lane capsule of 150 lines or less, and briefs that name the skill sections that apply; short fixed-form reports; serial, not side by side, when a review can move the base; right-sized model and effort (Opus at top effort for engine owners and reviewers only); split the two 150 KB files. And: "Then Antigravity has something new called swarm, what is this? Would this work well in our orchestration?"
+- **Implemented by the seat, 11:55 to 12:10** (the seat's own hands, by the maintainer's direction; no engine or spec code):
+    - **Continuing an agent is verified.** A probe agent started with the Agent tool was continued with a message and answered from its first turn's context. Measured: 41,051 subagent tokens for a cold agent that reads nothing and answers one word; 333 more for the continuation. Workflow agents are not addressable afterwards, so lane agents are now started with the Agent tool; their ids are in `_lane-out/seat/AGENTS.md`.
+    - **`_lane-out/seat/tools/mutants.mjs`**, the one mutant runner (a lane's JSON list in; a baseline, then per mutant one edit, each spec alone, restore by sha256, a lock and a journal; a table out). First run 12:02 to 12:03 in the water lane (`_lane-out/mutants-globe-walk.json`): in 56 seconds it reproduced passes 8 and 10a: Y1, Y4, Y2, W5 killed as expected, E1 killed but not on the pin, **E2 SURVIVED**; every file restored equal.
+    - **`_lane-out/seat/templates/`**: `RULES_LANE.md` (41 lines: the rules every lane agent reads once), `CAPSULE.md` (the form), `REPORT_OWNER.md` (at most 80 lines), `REPORT_REVIEW.md` (at most 120 lines).
+    - **Capsules**: `cesium-lane-vingilot-20261106/_lane-out/CAPSULE.md` (104 lines) and `cesium-lane-littledelf-20261114/_lane-out/CAPSULE.md` (80 lines). A new agent now reads about 200 lines (rules, capsule, brief) instead of about 140 KB of history.
+    - **Dispatched 12:08, serially per lane, one owner each, both Sonnet at high effort and continuable:** Khand (water round 4h: the real-`Globe` pin over its class; `BRIEF_WATER-AB-R4H.md`, 41 lines) and Silverlode (tools 17a round 2: both findings and three small rows; `BRIEF_TOOLS-17A-R2.md`, 57 lines). After each: the seat runs the gates and the mutant list, cuts, and ONE fresh Opus reviewer signs off (water: rounds 4g and 4h together).
+    - **Point 8 is scheduled, not done:** the ocean spec (3,993 lines) is split in its own lane right after `water-ab` lands; the renderer (3,292 lines) after B3, whose patch also touches it. Splitting either now would rewrite files that are under review.
+    - **Owed to a records batch:** the tracked rules that describe dispatch (`ORCHESTRATION_HANDBOOK.md`, the handoff document's section 8, the worker-rules and seat-duties skills) still describe the old loop; they get the lean loop with the ruling's entry, together with R-2026-11-14-M4.
+
+### R-2026-11-15-M2 (maintainer, 2026-11-15 about 15:55 EST, quoted, in a dialog): build the frame-sequence probe piece before the water patches land
+
+- **MAINTAINER RULING, Sun 2026-11-15, asked 14:29 and answered about 15:55 EST in a dialog (proposed id R-2026-11-15-M2).** The seat's question, verbatim: "The water engine patch is now signed off by its reviewer, but five of the Edge checks I ruled for it cannot be run yet: they need a probe-kit piece that flips a setting mid-run and captures every frame (across an enhanced-ocean flip, under the terrain debug views, on a translucent globe, and with the inspector's wireframe), and the kit has no such piece. The steady-state Edge checks (including the 40 m seabed column that failed before the fix) can run today, and the frame-by-frame behaviour is pinned in Node tests through the real render loop. The piece costs the same whether it is built before or after landing (about 2-3 hours and roughly 1M tokens). How should the water patches land?" Options: "Build the piece first (Recommended)" and "Land on steady-state checks". **Answer: "Build the piece first (Recommended)".**
+    - The dialog held the seat for 85 minutes while the kit gates and round 6 waited, and every agent's cache lapsed. A question of this kind goes into the status message with the strict path as the default, or is asked when nothing is pending.
+    - Also asked by the maintainer at 14:27 and answered in the same turn: what compacting a conversation keeps and when to clear instead (compact while a lane is in flight; clear at a park point when the state memory and the record are current).
+
+### R-2026-11-15-M3 (maintainer, 2026-11-15 about 21:27 EST, quoted): B3's Edge leg
+
+- **MAINTAINER RULING, Sun 2026-11-15 about 21:27 EST (proposed id R-2026-11-15-M3), verbatim:** "For B3 lets do option 1" and "Give me the other decisions that need made along with good options and the recommendation". Together with the words of about 20:13 ("Okay, but why Monday evening landing? We can finish up water tonight and land B3 tonight as well").
+  Seat reading: B3's Edge leg is the thirteen cloud cells that exist, run on both builds, plus three new cells (teardown with no validation errors; the first cloud frame on a cold page; the experimental spatial proxy on); the other five missing pieces (two contexts on one pooled device, a View destroy, the cold-start stall of repair B-1, the long task of repair B-2, typed materials and previews on) stay owed in the row `NEW-B3-EDGE-CELLS-OWED` of B3's patch. S-1113-34 item 7 is amended to that. The wish to land both batches tonight lifts neither the quiet hours nor the proof bar. Written into the B3 capsule and the standing-directions memory.
+
+## Maintainer rulings of 2026-11-16 and 2026-11-17 (R-2026-11-16-M1 … -M3, R-2026-11-17-M1 … -M5)
+
+Copied word for word from the seat's decisions files `MAINTAINER_DECISIONS_2026-11-16.md` and
+`MAINTAINER_DECISIONS_2026-11-17.md` under `cesium-webgpu-worker-archive/lanes-2026-11-13/`, where the ids were the
+seat's proposals; this record enters them. Each `###` heading is this record's; the text under it is the source's, its
+headings moved down to `####` and nothing else changed. The 2026-11-16 rulings were answers chosen in question dialogs:
+each table row gives the question as shown, the options and the answer word for word. The full text of dialog 1
+(`R-2026-11-16-M1`) is `lanes/cesium-lane-belegost-20261114/MAINTAINER_RULING_WATER-2026-11-16.md` in the same folder
+(the source's own pointer names that clone's `_lane-out/`); the seat's reading of dialogs 1 to 5 is the section "What the
+seat takes from them" under `R-2026-11-16-M2`.
+
+### R-2026-11-16-M1 (maintainer, 2026-11-16 about 00:58 EST, chosen in a question dialog): the water landing
+
+The maintainer asked (about 00:08): "Prompt me with all the decisions that need to be made, only good options, and give
+a recommendation". Seventeen questions followed in five dialogs. Each row: the question as shown (shortened only where
+marked), the options by label, and the answer word for word. Proposed ids: **R-2026-11-16-M1** for dialog 1 (the water
+landing; its full text is in `cesium-lane-belegost-20261114/_lane-out/MAINTAINER_RULING_WATER-2026-11-16.md`) and
+**R-2026-11-16-M2** for dialogs 2 to 5. The ids are the seat's proposals until a records round enters them in a tracked
+rulings file.
+
+#### Dialog 1 (answered about 00:58): the water landing
+
+| # | question (short) | options | answer |
+| --- | --- | --- | --- |
+| 1 | How the three ready water patches land, with the debug-view fix refuted and six pages of its leg red on the landing bytes | "Land three tonight (Recommended)" / "Keep all four together" | **"Land three tonight (Recommended)"**: as soon as the sitting is complete with no unexpected red and the kit's reviewer has signed; the six pages stay red with a tracked row that closes when the fix lands |
+| 2 | RR-6, the FFT ocean's memory budget after the third full-frame texture | "Register three, add a row (Recommended)" / "Register three only" | **"Register three, add a row (Recommended)"**: 26.3 MB at 1280 x 720, floor unchanged, only if the census attributes the whole difference to that one texture; a row to try folding it into the depth snapshot |
+| 3 | If the chains cannot all finish before 07:00 | "Stop at 06:55 (Recommended)" / "Lift for these chains" | **"Stop at 06:55 (Recommended)"**: quiet hours are not lifted |
+| 4 | The Edge checks of the debug-view fix when it lands later | "Its own leg (Recommended)" / "The whole sheet again" | **"Its own leg (Recommended)"**: the debug-view leg on both paths, the identity cells on both renderers, the Karma row with its two suites |
+
+### R-2026-11-16-M2 (maintainer, 2026-11-16 about 01:01 to 01:06 EST, chosen in question dialogs): the batch, how the seat works, the ion token, the post-process wave
+
+#### Dialog 2 (answered about 01:01): the batch
+
+| # | question | options | answer |
+| --- | --- | --- | --- |
+| 5 | "Cold start: the new frame-by-frame kit cannot capture the first ~50 frames (about 4 seconds) of a cold page load; it starts watching inside the shader-compile window. The flip and new-key pages do watch a full window from the change itself. How should that gap be handled?" | "Tracked row (Recommended)" / "Row now, build it next" | **"Tracked row (Recommended)"** |
+| 6 | "Wireframe overlay over the new FFT ocean: after tonight's repair, with the Inspector's wireframe overlay on, the ocean near the camera shows as plain ocean, with no wireframe mesh and no seabed through it. ... Is that acceptable for this batch?" | "Accept, tracked row (Recommended)" / "Accept, fix as next lane" | **"Accept, tracked row (Recommended)"** |
+| 7 | "Codex's default-path weather changes (packer geometry, concurrent fetches), found in Saturday's audit, are not part of the reviewed B3 cloud batch. Where do they go?" | "Own lane later (Recommended)" / "Fold into B3" | **"Own lane later (Recommended)"**: their own lane after B3 lands, with their own review and Edge cell |
+| 8 | "Reach of the identity-band rule you granted Saturday (RR-1, 'WebGPU gets the rule WebGL already has': the pixel band is twice the same-build repeat floor instead of 0). It was asked for cell I1; the kit implements it for every WebGPU identity cell. Which reach do you mean?" | "Every WebGPU cell (Recommended)" / "Cell I1 only" | **"Every WebGPU cell (Recommended)"** |
+
+#### Dialog 3 (answered about 01:03): how the seat works
+
+| # | question | options | answer |
+| --- | --- | --- | --- |
+| 9 | "Ultracode (multi-agent workflows): how should I use it from here on?" | "As run now (Recommended)" / "Fully on" / "Off unless asked" | **"As run now (Recommended)"**: lane owners and reviewers are continued agents; workflows only for independent one-shot fan-outs |
+| 10 | "Retiring or reusing a finished lane clone (your Saturday answer: 'If you've reviewed it and made sure it was clean of anything that needed harvested then retire it'). Is that a standing condition or a one-time approval? Either way it never covers Codex's clone, the Gemini clones or anything in flight." | "Standing condition (Recommended)" / "Ask per clone" | **"Standing condition (Recommended)"**: once a clone's code and rows are on main and its lane files and evidence are banked and verified, the seat may retire or reuse it and report afterwards, from a positive list, never recursively through a link |
+| 11 | "The Gemini-stack clones (the Gemini family and gemini-base) hold the water waves that have not landed yet. What happens to them now?" | "Leave until waves land (Recommended)" / "Bank and retire now" | **"Leave until waves land (Recommended)"** |
+| 12 | "Node version: CI runs Node 22 ..., this machine runs Node 26, and package.json promises '>=22'. ... What should CI do?" | "Pin CI to 22.x (Recommended)" / "CI matrix: 22 and 26" | **"Pin CI to 22.x (Recommended)"**: one explicit 22.x at or above 22.13 for the guard and test jobs, and the context-spine test added to the guards job, in one small batch |
+
+#### Dialog 4 (answered about 01:05): the ion token and the fableflight plan
+
+| # | question | options | answer |
+| --- | --- | --- | --- |
+| 13 | "Cesium ion token for local probes: the build's default token answers HTTP 401, so every Edge row that streams real terrain or imagery reads NOT RUN ... How should those rows get coverage?" | "Local probe token (Recommended)" / "Offline rigs only" | **the maintainer's own words: "We can get the latest ion token from upstream"** (neither listed option). The seat's reading: refresh the build's default ion token from upstream CesiumGS (its `Ion.js` default), as its own small batch; no private token on this machine |
+| 14 | "fableflight side quest: Google's Map Tiles terms on altering imagery decide whether two candidates (relit photogrammetry, and water drawn through photogrammetry) may be built at all. How do we settle the terms question?" | "I fetch the clauses (Recommended)" / "You read them yourself" / "Drop both candidates" | **"I fetch the clauses (Recommended)"**: nothing in that wave starts before the maintainer's decision |
+| 15 | "fableflight side quest: city skyglow (light pollution brightening the night sky near cities). The star field's own text currently rules light pollution out of scope. Should the plan include it?" | "Keep out for now (Recommended)" / "Rule it in scope" | **"Rule it in scope"** (not the seat's recommendation): one lane of the lighting wave, and the star field's text that rules it out is changed |
+| 16 | "fableflight side quest: AgX tonemapping. Adding it as a selectable tonemapper is a small public API difference from upstream CesiumJS. How should it be exposed?" | "Opt-in public value (Recommended)" / "Experimental only" / "Do not add it" | **"Opt-in public value (Recommended)"**: default unchanged, both renderers |
+
+#### Dialog 5 (answered about 01:06): fableflight's first wave
+
+| # | question | options | answer |
+| --- | --- | --- | --- |
+| 17 | "Last one. fableflight side quest: when and how wide should its first wave (the post-process chain: a TAA probe cell, TAA resolve, sharpening, AgX, a shader sweep, an ambient-occlusion radius) start? ..." | "First two lanes (Recommended)" / "Whole post-process wave" / "Not yet" | **"Whole post-process wave"** (not the seat's recommendation): all six lanes of the first wave start after tonight's landings |
+
+#### What the seat takes from them
+
+- The landing: `water-k`, `water-ab`, then the kit, tonight if the sitting is complete with no unexpected red and the
+  kit is signed before the chains run out of window at 06:55; `karma-pin` after them if the window allows; the rest
+  Monday after 19:00. `water-dbg` lands on its own leg when signed.
+- Rows to write (the rows batch): the six red pages of the debug-view leg (closes with `water-dbg`); the third texture
+  folded into the depth snapshot; the cold start's unobserved head; the wireframe overlay drawn on top of the ocean.
+- Lanes to open after tonight: fableflight wave 1, all six lanes (file overlap with B5, B6 and the Gemini waves checked
+  first); the CI Node pin with the context-spine test; the default ion token refreshed from upstream; Codex's weather
+  changes after B3; city skyglow in the lighting wave; AgX as an opt-in public tonemapper value.
+- The seat fetches Google's Map Tiles clauses on altering imagery and puts them to the maintainer.
+- RR-1 reaches every WebGPU identity cell; the clone rule is a standing condition; the Gemini clones stay untouched.
+
+### R-2026-11-16-M3 (maintainer, 2026-11-16 about 20:57 EST, chosen and typed in a question dialog): B3's performance lines; a performance round
+
+#### The maintainer's rulings of Mon 2026-11-16, about 20:57 EST (one dialog, two questions; recorded by the seat, Gandalf)
+
+Proposed id: **R-2026-11-16-M3**. The maintainer asked at 20:55 "Did we get B3 landed?"; the seat answered no and put the
+two rulings that held it (`cesium-lane-dorcuarthol-20261114/_lane-out/RULING_REQUEST_B3-PERF.md`, RR-10 and RR-11) in a dialog.
+Each row: the question as shown, the options by label, the answer word for word.
+
+| # | question | options | answer |
+| --- | --- | --- | --- |
+| RR-10 | "RR-10: B3's browser leg read three performance lines 'over', and an independent check traced none of them to B3 (WebGL globe startup: main itself exceeds the 2,500 ms ceiling in 2 of 5 runs; one page's compile total: 50.0 s on main vs 48.8 s with B3 once everything has finished; one page's startup: +199 ms before the viewer exists, on one run, siblings -6% to +2%). What do you rule?" | "Accept, land (Recommended)" / "Hold B3" / "Land with lines red" | **"Accept, land, then queue a performance improvement round to fix the issues, maintain visual quality, improve render performance, and reduce shader compile time. Remember we have options to use WASM, WebGPU Shaders, WebGPU Compute, or web workers to help us out with the performance improvements. Shaders can also be loaded async in stages to improve quality while already running."** (the maintainer's own text, typed in place of an option) |
+| RR-11 | "RR-11: The cold cloud page's startup could not be measured (the kit's contention guard counts the probe's own browser, so it rejected every run on both builds). Raw readings, three alternating pairs, first cloud frame after clouds on: main 3,548 / 3,616 / 3,563 ms; B3 3,470 / 3,806 / 3,940 ms (median +243 ms, the direction B3 intends; size not established). What do you rule?" | "Accept up to 700 ms (Recommended)" / "Hold B3" | **"Accept up to 700 ms (Recommended)"** |
+
+#### What the seat takes from them
+
+- **`b3` lands** (chain 3 started 20:59), then `b3-kit`, then the debug-view patch on its own leg.
+- **The three `over` lines are accepted as not caused by B3**; the rows the recommendation named are filed (the WebGL
+  startup ceiling has no headroom above main on this machine; the compile line must compare settled totals; a startup
+  line needs interleaved repeats before it judges).
+- **B3's later first cloud frame on a cold page is accepted up to 700 ms.** Rows: start the noise bake at the scene's
+  creation; repair the contention guard and then measure the cold page (and the other lines the guard turned down)
+  properly. A measurement over 700 ms goes back to the maintainer.
+- **A performance improvement round is queued, by the maintainer's own words:** fix the issues, maintain visual
+  quality, improve render performance, reduce shader compile time; the means named: WASM, WebGPU shaders, WebGPU compute,
+  web workers; shaders loaded asynchronously in stages so that quality improves while the scene already runs. The seat
+  scopes it (a preflight first: where the startup and compile time goes, and an instrument that can measure it) and
+  brings the plan back before lanes open.
+
+### R-2026-11-17-M1 (maintainer, 2026-11-17 about 01:36 EST, quoted): the performance round is run by the seat itself
+
+At about 01:35 the seat put its plan for the performance improvement round before the maintainer
+(`perf-round/PLAN_PERF_ROUND_2026-11-17.md`: an instrument wave of three kit lanes, a measuring leg, engine lanes, staged
+visuals, frame time; three questions). The maintainer's answer, at about 01:36, in their own words:
+
+> Fable I want you to run the performance round directly and make the performance fixes directly as well
+
+**The seat's reading (the seat's words, not the maintainer's):** the seat itself builds the measuring pieces, runs the
+measurements and writes the engine fixes, instead of dispatching kit lanes and engine lanes to other agents. It works in
+a clone of its own, so that main stays clean for the landings. The answer starts the round (question 1). It does not
+speak to the proof bar or the landing gates: they stand (a separate reviewer reads what the seat writes; every landing
+goes through the same gates and its own browser leg). Questions 2 and 3 of the plan are not answered: the seat measures
+both the development and the release bundle, and brings captures before any staged visual becomes a default.
+
+### R-2026-11-17-M2 (maintainer, 2026-11-17 answered by 01:47 EST, in a dialog, quoted): the debug-view fix and the two WebGL cells that read `not-repeatable`
+
+Asked by the seat in a dialog at about 01:37 and answered by 01:47, because the maintainer was present and the seat had registered (S-1113-123)
+that this outcome needs their word:
+
+> The debug-view fix (water-dbg) passed its browser leg on WebGPU (0 px, no FAIL). On WebGL, two identity cells (E-D,
+> E-D-HDR) read 'not-repeatable' on BOTH arms: the default view shows two render states that do not depend on the build
+> (frames of the two arms are byte-identical within each state, and the fix changes no line WebGL runs). A quiet
+> re-measure is queued. If it reads 'not-repeatable' again, how should water-dbg proceed?
+
+Options offered: "Land on the frame evidence (Recommended)": land water-dbg tonight if everything else holds; file a row
+for the second WebGL render state on main (it may date from the cloud batch: 3 of 25 frames with it, 0 of about 25
+without) and trace it as the first item of the seat's performance round. "Hold water-dbg". "Hold water-dbg and the push".
+
+The maintainer's answer: **"Land on the frame evidence (Recommended)"**.
+
+**What it covers:** the landing of `water-dbg` if hold D3w reads `not-repeatable` again on the two WebGL cells, every
+other condition of the landing holding. **What it does not cover:** a cross-arm change outside the band (a measured red);
+any other patch; the cause of the second render state, which is owed as the first item of the performance round, with a
+row on main.
+
+### R-2026-11-17-M3 (maintainer, 2026-11-17 about 01:52 EST, quoted): the scope and the order of the performance round
+
+Sent by the maintainer at about 01:52 while the seat was setting the round up, in their own words:
+
+> Lets work on both WebGL and WebGPU performance, with Clouds & Water being the newest tech lets start with those features but if any obvious other performance improvements become clear lets make those too
+
+**The seat's reading (the seat's words):** both renderers are in scope; the first measurements and the first fixes are on
+the cloud and the water features (startup, compile and frame time of their pages); an improvement elsewhere that the
+measurements make obvious is made too, without a new ruling. It changes the order of the seat's plan, not its proof
+bar: every fix still shows its gain by a probe reading and keeps the settled frame.
+
+### R-2026-11-17-M4 (maintainer, 2026-11-17 about 11:27 EST, quoted): a queue of further performance work, performance bugs and easy visual fixes
+
+Sent by the maintainer at about 11:27, while the second cut of the round's first patch was in its gate run, in their own
+words:
+
+> Are there other obvious performance improvements across the code base we should be looking at? Are there known bugs that effect performance? Are the obvious visual issues that we could easily fix with clouds, water, or other features? We can queue this up as part of our current work to do while we continue to land tech from AGY & Codex and our other performance improve + additional work
+>
+> Work on this after we get out current performance fixes into a good spot that we can continue
+
+**The seat's reading (the seat's words):** three ranked lists, each item with its evidence and a size, for the maintainer
+to pick from, worked beside the landings and the performance round; after the current patch is cut, frozen and with its
+reviewer and its browser leg. No rule changes. Done 11:59: `survey-1117/LISTS_2026-11-17.md` (record S-1113-157, -158).
+
+### R-2026-11-17-M5 (maintainer, 2026-11-17 about 12:25 EST, quoted): two decisions on that queue
+
+The seat put the lists to the maintainer at 12:00 with two questions: whether cloud quality `auto` should follow frame
+time rather than altitude (the seat's recommendation: yes; changing only the altitude rule is the small version), and
+whether a lane for the small fixes should be dispatched and to which agent. The maintainer, at about 12:25, in their own
+words:
+
+> Recommend for cloud auto, for the quick fixes you can decide what fits the task
+
+**The seat's reading (the seat's words):** (1) cloud `auto`: the recommended option, that is, `auto` follows frame time
+and not altitude alone. It is built as a patch of the performance round, the seat's own work, with its gain shown by a
+probe reading and captures of every tier brought before a default changes what a user sees. (2) The small fixes: the
+seat chooses the agent and the shape of the lane. Neither answer changes a rule: the proof bar, the quiet hours and the
+landing gates stand.
+
+## Maintainer rulings of 2026-11-26 to 2026-11-29 (R-2026-11-26-M1 … R-2026-11-29-M9)
+
+Copied word for word from the seat's decisions file `MAINTAINER_DECISIONS_2026-11-26.md` under
+`cesium-webgpu-worker-archive/lanes-2026-11-13/` (lines 6-492), where the ids were the seat's proposals; this record
+enters them. Each `###` heading is this record's (the source's heading with "(proposed id)" dropped); the text under
+it is the source's, unchanged: what the seat had asked, the maintainer's words, then the seat's reading. Paths of the
+form `x/...` in the text are under that folder or the seat's git-ignored `_lane-out/seat/`.
+
+### R-2026-11-26-M1 (maintainer, 2026-11-26 about 23:25 EST, quoted): land Codex's work first; the default of the new cloud variant
+
+At about 19:20 the seat (then Opus 5.5) reported the four read-only reviews and put four decisions before the
+maintainer: (1) "Is Codex's new cloud variant allowed to be on by default? That is the expectation change in `astra`.";
+(2) "Should Antigravity freeze at Wave 10 and hand over per-wave patches? I recommend yes."; (3) "The SSR water probe
+ruling Antigravity asks for (the measured value is 0.245 % against a provisional 1.0 % bound)."; (4) "Still open from
+before: the push, `.comment-archive/`, and splat memory." The maintainer's answer, at about 23:25, in their own words:
+
+> Hey Fable, lets pick up landing this work. Antigravity is still going so lets land the codex work first. It is okay
+> for clouds to be on by default if they pass your review for performance and realistic quality in orbit, in flight,
+> and on the ground. If they don't meet those quality standard then off by default.
+>
+> Wait on 2 & 3, also explain 4 better
+
+**The seat's reading (the seat's words, not the maintainer's).**
+
+- Order: Codex's work lands before Antigravity's: first the `astra` delta (31 paths on the tip), then the remainder
+  of the `irilde` stack, unit by unit.
+- The default: the seat reviews, in a browser, performance and realism at three camera heights (orbit, flight,
+  ground). What passes may be on by default; what does not pass is off by default. The seat applies this to the thing
+  it asked about, the new march variant `CLOUD_SINGLE_DECK_FULL` (it engages only when a scene has turned the
+  volumetric clouds on, on the full-resolution tier, with one deck and no weather map).
+- A correction the seat owes the maintainer: its question said "every default viewer" compiles the new pipeline. That
+  was wrong. Volumetric clouds are off in a default viewer (`CloudVolumetrics.js:56`, `enabled ?? false`); the variant
+  is the default only for a scene that enables them. Whether the clouds THEMSELVES become on in a default viewer is a
+  larger change of default; the same review measures what that decision needs, and the seat brings the result back
+  rather than flipping `enabled` on a sentence that answered a mis-stated question.
+- Decisions 2 and 3 (Antigravity's freeze and per-wave patches; the `SSR-WATER-PROVISIONAL-BAND` ruling) WAIT.
+- Decision 4 is to be explained again in plainer terms: the push, `.comment-archive/`, the splat memory count.
+- Quiet hours, the proof bar and the account rule are not changed by any of this.
+
+### R-2026-11-26-M2 (maintainer, 2026-11-26 about 23:44 EST, quoted): review, audit, fix and improve before landing
+
+At about 23:44, while the seat's browser review of Codex's `astra` delta was measuring, the maintainer wrote, in their own words:
+
+> Review audit fix and improve the tech before it lands
+
+**The seat's reading (the seat's words, not the maintainer's).** Codex's work is not carried through as it came. Each piece is audited by a reviewer that runs it (specs, gates, mutants), what is wrong is repaired by an owner in the seat's lane clone, and what can be made better inside the piece's own purpose is made better, each improvement measured; then a fresh sign-off and the landing. It applies to `astra` and to every unit of the `irilde` remainder. The proof bar, quiet hours and the account rule are unchanged; a larger idea that the audit turns up becomes a row or a lane of its own, not a silent widening of the patch.
+
+### R-2026-11-27-M1 (maintainer, 2026-11-27 about 15:50 EST, quoted): quiet time, the account, two decisions asked for
+
+On Friday 2026-11-27 at about 15:50 the maintainer wrote, in their own words:
+
+> okay we have some quiet time with nothing else running.
+> You can switch the account
+> Give me the comment-archive decision with the recommendation, pros and cons
+> Give me the splat memory count decision with the recommendation, pros and cons
+
+**The seat's reading (the seat's words, not the maintainer's).** The machine is free for the cost measurements that
+needed it. The seat may switch the gh account to the origin owner: one switch, on these words, done at about 15:52
+(the check reads MATCH); it is not a standing permission to switch again. Quiet hours are unchanged, so the push goes
+with the landing after 19:00. The two decisions were set out with options, pros and cons.
+
+### R-2026-11-27-M2 (maintainer, 2026-11-27 about 16:05 EST, quoted): the two decisions answered
+
+At about 16:05 the maintainer wrote, in their own words:
+
+> 1. A - but... does this actually need landed after it is updated? Shouldn't we be improving our comments to meet the upstream standards?
+> 2. A
+>
+> okay the machine should be quieter now
+
+**The seat's reading (the seat's words, not the maintainer's).**
+
+- Decision 2, the splat memory count: A, count it. The parked repair lands as its own small lane after `astra`, and
+  upstream's test that pins 0 is changed under this ruling.
+- Decision 1, `.comment-archive/`: A was chosen together with a doubt about landing it at all. The seat answered that
+  it does not need to land (the ledger is a receipt for comment work that already landed) and now recommends moving
+  the whole folder to the archive folder beside the repo, with nothing landed. The seat tried that move; the session's
+  permission check refused it and the seat did not work around it. The folder is untouched and stays protected until
+  the maintainer says to move it or moves it themselves.
+- The comments themselves: the standard and its guard are in force; the guard's whole-tree scan of 16:55 finds 176
+  markers left in 82 files (from 6,450 in 556), none on the enforced paths. The seat queues that tail as a small lane
+  after Codex's landings.
+
+### R-2026-11-28-M1 (maintainer, 2026-11-28 about 01:55 to 02:20 EST, quoted): run the timing work now
+
+The maintainer's words, in order, verbatim:
+
+1. (about 01:55) "I see 0 agents running are we just waiting on me?"
+2. (about 02:03) "The machine was doing absolutely nothing for the past 6 hours.... I just started antigravity to do more
+   work, it shouldn't eat a ton of performance so please run anything that needs quiet time ASAP"
+3. (about 02:19) "Just run it now...."
+
+The seat's reading (not the maintainer's words): the timing sitting that waited behind a 10 % quiet gate is to run at
+once, with the other assistant working on the machine. Done under amendment 1 of the sitting's sheet (the 35 % gate;
+every pair labelled from the logs; read-out rules written before the run): seat record S-1113-189 and S-1113-190. The
+seat did not read these words as a ruling on what under-load readings may support: that question was put to the
+maintainer on Sat 03:05 and is open.
+
+### R-2026-11-28-M2 (maintainer, 2026-11-28 about 07:17 EST, quoted): move the comment archive; the other programs retire their own clones
+
+The maintainer's words, verbatim:
+
+"\"move it\" for .comment-archive
+Then for the codex and antigravity clones, just tell me the names of the clones and I will have codex and antigravity do these themselves"
+
+Done by the seat at 07:19: `F:/Dev/GH/cesium-webgpu/.comment-archive` moved whole to
+`F:/Dev/GH/cesium-webgpu-worker-archive/comment-archive-c16-2026-10` (104 files, 2,907,091 bytes; an md5 manifest
+taken before the move equals the one taken after, file by file; the manifest is kept beside the folder as
+`comment-archive-c16-2026-10.manifest.md5.txt`). The `eslint.config.js` ignore entry for the folder is now stale and
+is dropped in a later landing.
+
+The seat's reading (not the maintainer's words): the seat names the clones that belong to Codex and to Antigravity
+and says for each whether its work is on main; it retires none of them. Named to the maintainer at 07:25: Codex's
+`cesium-astra-20261120` (its 31 changed paths are the change landed as Batch 1698: may be retired) and
+`cesium-lane-irilde-20261104` (121 files of its work are not on main: keep); Antigravity's
+`cesium-lane-eldacar-20261122` (live, nothing of it on main: keep). The seat's own finished lane clones stay the
+seat's to retire under the standing condition.
+
+### R-2026-11-28-M3 (maintainer, 2026-11-28 about 07:45 and 07:55 EST, quoted): Antigravity hands over after Wave 15; the 1 % floor stays
+
+At about 07:45 the maintainer asked, in their own words: "So what are the antigravity decisions that need to be
+made?" The seat restated the two decisions of 2026-11-26 as they stand today: (2) should Antigravity stop adding
+waves and hand over per-wave patches (the seat recommended a freeze at its last certified wave; its clone had grown
+from 790 changed files at Wave 10 to 860, with Wave 14 and 15 files present); (3) the water reflection probe ruling
+(`SSR-WATER-PROVISIONAL-BAND`: 0.245 % measured against a provisional floor of 1.0 %; Antigravity's own packet now says
+Wave 13 repaired the shader and the probe reads 3.97 % with the floor unchanged; the seat recommended no ruling and
+the floor kept). The maintainer's answer, at about 07:55, verbatim:
+
+"Antigravity is almost done with Wave 15 of water improvements then we can hand over. I will update you when it is ready.
+Then yes 1% is fine"
+
+The seat's reading (not the maintainer's words): Antigravity finishes its Wave 15 and then hands over; the maintainer
+says when. The seat starts no Antigravity lane before that word and asks, at the handover, for one patch per wave
+with each wave's packet. The floor of the water reflection probe stays 1.0 %: nothing is relaxed, and the claimed
+repair is verified when its wave is reviewed. Codex's `irilde` remainder still lands before Antigravity's work.
+
+### R-2026-11-28-M4 (maintainer, 2026-11-28 13:50 EST, quoted): `perf-1` lands on the under-load readings
+
+The seat had asked since Sat 03:05 whether the timing readings of `perf-1`'s part B, all taken behind the 35 % gate
+and all labelled READ UNDER LOAD (26 of 26 pairs; every readable line agrees by two to three times its threshold; E4
+NOT RUN), are enough to land the patch, and recommended yes. The maintainer's answer, verbatim:
+
+"Yes land it
+AGY is likely done, when was the last update to the branch?"
+
+The seat's reading (not the maintainer's words): the under-load readings are accepted as the timing evidence of
+`perf-1` and the patch lands; the commit message says that the readings were taken under load, against the patch's own
+base, and that E4 did not run. The ruling covers this patch and its sheet (`EDGE_SHEET_PERF-1_S2.md`, sections 5 and
+6); it is not a standing acceptance of under-load readings for other lanes. The second line is a question, not the
+handover word of R-2026-11-28-M3: the seat answered it (the last write in Antigravity's clone was at 09:29 that
+morning: the Wave 15 landing packet, an audit and the Wave 15 patches) and still starts no Antigravity lane until the
+maintainer says the handover is ready.
+
+### R-2026-11-28-M5 (maintainer, 2026-11-28 between 15:48 and 16:14 EST, quoted): Antigravity's handover is ready
+
+The seat had reported that Antigravity's clone `cesium-lane-eldacar-20261122` was last written at 09:29 that morning
+(a Wave 15 landing packet, a Wave 15 audit, the Wave 15 patches; an incremental patch for every wave from 5 to 15)
+and that it would start nothing on Antigravity's work until the maintainer said the handover was ready
+(R-2026-11-28-M3). The maintainer's answer, verbatim:
+
+"Yup it is ready"
+
+The seat's reading (not the maintainer's words): Antigravity has stopped at its Wave 15 and its work is handed over
+for landing. The clone is no longer live; it stays Antigravity's (read only for the seat, and Antigravity's to
+retire, R-2026-11-28-M2), so the seat first banks what the landing needs from it (the per-wave patches, packets,
+audits and visual evidence) and takes every lane from those banked files, in clones of its own. The order of
+R-2026-11-26-M2 binds every lane: "Review audit fix and improve the tech before it lands"; the water reflection
+probe's floor stays 1.0 % (R-2026-11-28-M3) and the claimed repair is verified when its wave is reviewed. The handover
+does not change the order between the two streams by itself: Codex's remainder continues, and the seat says which
+lane runs when.
+
+### R-2026-11-28-M6 (maintainer, 2026-11-28 between 17:31 and 17:39 EST, quoted): the seat rebases Antigravity's work and makes the repairs; ask questions directly
+
+The seat had asked two questions about Antigravity's work: who brings it onto the current main (the seat's merge
+lane, or Antigravity rebasing and handing over again), and which proof bar applies to about 180,000 lines (the full
+bar everywhere, or the full bar only where default behaviour changes). The maintainer's answer, verbatim:
+
+"Give me the questions more directly instead of vague questions. I get you want to know who rebases? Well that one is you Fable. Then if the second one is who needs to make the improvements to pass the proof bar? Then that is also you Fable
+
+Are there other questions?"
+
+The seat's reading (not the maintainer's words): (1) the seat rebases Antigravity's work onto main and owns the merged
+tree; (2) the seat makes the repairs and improvements each batch needs to pass the proof bar; neither goes back to
+Antigravity. (3) The proof-bar question itself was not understood as asked and is NOT answered: the standing ruling
+R-2026-08-29-1 (the full bar for every engine change) therefore still binds every Antigravity landing until the
+maintainer says otherwise. (4) A direction on form: a question to the maintainer is asked directly: one question, the
+options named, what each costs, the seat's recommendation, and a word to answer with. The seat asked again in that
+form at 17:39: A or B for the amount of checking per landing; whether Antigravity's new features land switched off by
+default; whether Antigravity's work goes ahead of the rest of Codex's.
+
+### R-2026-11-28-M7 (maintainer, 2026-11-28 between 18:32 and 18:33 EST, quoted): the three recommendations are taken; compare Antigravity's and Codex's work
+
+The seat had asked three direct questions about landing Antigravity's work (about 180,000 lines), each with a
+recommendation: (1) how much checking per landing: A, the full rule (spec, mutants, a separate reviewer and an Edge
+run for every engine change) on all of it, about 30 to 60 landings and 40 to 90 million tokens, or B, the full rule
+only where default behaviour changes, with code that only moves between files and features that are switched off by
+default landing on the test suites plus a check that no pixel changes, about 12 to 15 landings and 10 to 20 million
+tokens (recommended B); (2) Antigravity's new features land switched off by default until the seat has reviewed each
+in the browser (recommended yes); (3) Antigravity's work goes ahead of the rest of Codex's (recommended yes). The
+maintainer's answer, verbatim:
+
+"Go with the recommendations on the questions. Compare antigravity's and codex's work for how to cleanly land both and if one has better approaches than the other. Most of antigravity's work should be water and most of codex's should be clouds"
+
+The seat's reading (not the maintainer's words): (1) B: for Antigravity's work the full proof bar of R-2026-08-29-1
+applies where a batch changes default behaviour; a batch that only moves code between files lands on export parity,
+every gate and a zero-pixel identity check, and a new feature lands switched off by default on its specs, the gates
+and the same identity check. This is a ruling about Antigravity's handed-over work; it does not change the bar for
+other lanes. (2) Yes: every new Antigravity feature is off by default until the seat's own browser review passes for
+it (the rule of R-2026-11-26-M2 for clouds, extended). (3) Yes: Antigravity's work lands ahead of the rest of Codex's
+remainder. (4) A new task: compare the two bodies of work, for how to land both cleanly and for which has the better
+approach where they overlap. The maintainer expects Antigravity's work to be mostly water and Codex's mostly clouds:
+an expectation the comparison checks against the files, not a premise.
+
+### R-2026-11-28-M8 (maintainer, 2026-11-28 between 18:38 and 18:43 EST, quoted): keep a post-landing improvement plan
+
+The maintainer, verbatim:
+
+"As we are landing everything can we keep track of any duplication or obvious deduplication, performance improvements, or streamlining we can do? Lets start working on a post landing plan for what we can improve"
+
+The seat's reading (not the maintainer's words): while Antigravity's and Codex's work lands, the seat keeps a living
+plan of what can be improved afterwards, in three kinds: duplication (and what could be shared), performance, and
+streamlining. It started the plan the same hour: `_lane-out/seat/POST_LANDING_PLAN.md` (git-ignored; to enter the
+repository as a `migration_doc` plan in a docs batch of its own). Every owner report and review report now carries a
+section "Improvement candidates" (the seat's report forms; lane rule 14), which the seat moves into the plan after
+each lane, with an evidence grade. Nothing in the plan blocks a landing or is fixed in passing; the improvement work
+is picked from it when the landing program is through.
+
+### R-2026-11-28-M9 (maintainer, 2026-11-28 between 18:57 and 19:11 EST, quoted): every duplicate gets a deep comparison and the best of both lands
+
+The seat had reported the comparison of Antigravity's and Codex's work: where both (or one of them and main) built
+the same thing, which form reads as the better one, and that it would keep main's landed forms, drop Antigravity's
+duplicates, and not port two pieces of Codex's. The maintainer's answer, verbatim:
+
+"For each duplicate feature or improvement run a deep comparision and take the best parts of either, be it all of one or combined. We want to land the best overall tech and features."
+
+The seat's reading (not the maintainer's words): (1) no duplicate is settled by "main's form wins" or by a
+recommendation to drop: each duplicated feature or improvement is compared in depth (the code read on every side,
+and measured where reading cannot decide: pixels, frame time, start-up time, results against a fallback), and what
+lands is the best of the candidates: all of one, or a combination of parts of each. (2) This overrides the seat's two
+recommendations not to port (Codex's byte-comparison kernel; its cloud proof) and its plan to drop Antigravity's
+single-deck march, prefetch and yield: each is now a comparison with a recorded verdict. (3) It does not change the
+merge that brings Antigravity's work onto the tip, which keeps main's reviewed behaviour as the baseline and lists
+every place where Antigravity's form differs: that list feeds the comparisons. (4) The proof bar for what the
+comparison produces is the one of R-2026-11-28-M7: a combination that changes a default goes to the full bar, and a
+new default stays off until the seat's browser review.
+
+### R-2026-11-28-M10 (maintainer, 2026-11-28 between 20:41 and 21:05 EST (four messages while the seat worked), quoted): the quality programme, queued after the landing; an upstream sync to be planned
+
+The maintainer, verbatim, in the order sent:
+
+"SO one thing to queue onto the end of the landing is that we are aiming for Flight Simulator 2024 / Star Citizen level quality clouds and Red Dead 2 / Sea of Thieves level water, globally. On top of those we want variety in weather, cloud type, and water type. With different behaviors depending on the weather, cloud type, and water type.
+
+We need to do an architectural review of all of these features and our full architecture to see how we are progressing and what is still TODO. We should also look at the performance of our architecture and see where we can improve. As part of this we need to run visual quality comparisons and reviews.
+
+Queue this task on post landing."
+
+"We should also look at even more recent games like Subnautica 2, Crimson Desert, GTA 6, AC Blackflag Resync, Halo 2026, and Death Stranding 2
+
+We have the huge restriction that we need to run in a browsers, with only WebGPU, WASM, and Service workers to aid us. So performant versions of the latest tech will need to be how we conquer this."
+
+"Add Horizon Forbidden West to the list of games for visual comparison and to look at what techniques were used"
+
+"We really need to work on a plan of how to our our visual tech and performance forward. We also need to plan a rebase or pull from upstream at some point as well."
+
+The seat's reading (not the maintainer's words): (1) the quality TARGETS of the fork's sky and water: clouds at the
+level of Flight Simulator 2024 and Star Citizen; water at the level of Red Dead Redemption 2 and Sea of Thieves; both
+GLOBALLY (a whole planet, every altitude), with VARIETY (kinds of weather, kinds of cloud, kinds of water) and
+behaviour that depends on the kind. (2) Reference titles for the visual comparison and for a study of the techniques
+used: those four, and Subnautica 2, Crimson Desert, GTA 6, the Black Flag remake, the 2026 Halo, Death Stranding 2
+and Horizon Forbidden West. (3) The hard constraint: a browser, with WebGPU, WebAssembly and service workers only:
+the answer has to be performant versions of current techniques. (4) QUEUED AFTER THE LANDING PROGRAMME, as one task:
+an architectural review of these features and of the whole architecture (how far it is, what is still to do), a
+performance review of the architecture (where it can improve), and visual quality comparisons and reviews; out of
+it, a plan for moving the visual technology and the performance forward. (5) A rebase onto, or a pull from, upstream
+CesiumJS is to be PLANNED (not started). The reference titles are studied for technique and compared by eye; nothing
+of theirs is copied.
+
+### R-2026-11-29-M1 (maintainer, 2026-11-29 about 05:28 EST, quoted): the pause is lifted
+
+The session had been paused on the maintainer's word of Sun 00:46 ("Lets find a spot to pause for a bit"). The
+maintainer's message, verbatim:
+
+"Machine is quiet again, lets pick this back up and keep going"
+
+The seat's reading (not the maintainer's words): work resumes; the machine is not in use by the maintainer, so
+browser sittings may run. The question the seat had asked about the lane gpu-window before the pause (one more
+repair round, or land with the gap as a row) was not answered by this message; the seat took its own recommendation
+(one more round) and said so.
+
+### R-2026-11-29-M2 (maintainer, 2026-11-29 between 11:15 and 11:18 EST, quoted): the two lanes the seat had stopped on its own rule
+
+The seat had stopped two lanes after repeated refutations by their reviewers and asked one question for each, with
+options, their cost and a recommendation: (1) the lane ag-context (the first batch of Antigravity's handed-over work):
+`ctx-repair` (one more spec-only round, then a sixth review pass and the landing; recommended), `ctx-land` (land the
+fourth cut with three surviving mutants in an open row), `ctx-park`; (2) the lane gpu-window (a Tools-only probe
+flag, six review passes, three checks of its spec's last test not covered by the spec's negative control):
+`gpu-land` (land the sixth cut with the gap as an open row; recommended), `gpu-round` (one more round and a seventh
+pass), `gpu-park`. The maintainer's answer, verbatim:
+
+"Ctx repair
+Gpu-land but record what needs repaired for later"
+
+The seat's reading (not the maintainer's words): (1) ag-context gets one more spec-only repair round and then goes
+on to review and landing. (2) gpu-window LANDS as its sixth cut although its reviewer's last verdict reads REFUTED:
+the maintainer rules that the remaining gap in the spec's checks on itself does not hold the landing. What is not
+repaired is to be RECORDED so that it can be repaired later: an open row that names the three checks, the three
+surviving mutants and the repair the reviewer named, and the commit message says the same. This ruling is about that
+one lane and that one gap; it does not change the bar for other lanes.
+
+### R-2026-11-29-M3 (maintainer, 2026-11-29 between 12:53 and 13:00 EST, quoted): work goes on; a side quest is queued
+
+After Batch 1705 landed the maintainer wrote, verbatim:
+
+"Lets get working again, do any decisions need to be made before we continue?"
+
+The seat answered that none blocks the next batch, named one optional yes or no (retiring eleven finished lane
+clones; not answered) and two decisions that come up with later batches (the WebAssembly floor; third-party
+licences), and started the second batch of Antigravity's work. While the seat worked the maintainer added, verbatim:
+
+"Also quick side quest - For clouds, water, or any other system we simulate across the globe would Monte Carlo Geometry Processing be useful?
+
+Queue this once we are at a good spot to run check"
+
+The seat's reading (not the maintainer's words): (1) work resumes with no new ruling. (2) A side quest, queued and
+to be run at the next natural pause, not at once: a CHECK (a research answer with sources, not an implementation)
+of whether Monte Carlo geometry processing (the grid-free walk-on-spheres family of estimators for Laplace, Poisson
+and related equations on geometry) would be useful for the fork's clouds, water or any other system simulated
+across the globe, under the fork's constraint (a browser, with WebGPU, WebAssembly and service workers only). The
+answer is given to the maintainer and its outcome is added to the post-landing plan beside the quality programme of
+R-2026-11-28-M10.
+
+### R-2026-11-29-M4 (maintainer, 2026-11-29 about 13:48 EST, quoted): a second side quest, what the three Monte Carlo candidates would cost
+
+While the seat ran its gates on the second batch of Antigravity's work, the maintainer wrote, verbatim (the three
+quoted paragraphs are the seat's own candidates of plan item Q-MC, quoted back):
+
+"Side Quest - What would be the performance overhead of adding these?
+"Coastal exposure for swell and shelter: how much open ocean a water point "sees", as a Laplace problem on the sea surface with the coast as boundary. This could sit beside or replace the distance-based shelter heuristic in Antigravity's water work.
+Infill and seam blending of gapped or sparse fields (bathymetry, hydro masks, weather stations), evaluated per tile.
+Steady wind around terrain for fog, snow drift or cloud advection, baked per tile in a worker.""
+
+The seat's reading (not the maintainer's words): an ESTIMATE of the cost of each candidate is asked for, not an
+implementation and not a decision to build one. Answered in the same turn as arithmetic from a stated cost model
+(no measurement was taken), and added to plan item Q-MC as Q-MC-COST.
+
+### R-2026-11-29-M5 (maintainer, 2026-11-29 about 14:26 EST, quoted): is the landing too slow and too restrictive; how big is the fork beside upstream; a debloat pass to queue after the landing
+
+While the seat's chain ran on the second batch of Antigravity's work, the maintainer wrote, verbatim:
+
+"Are we landing batches from codex & antigravity too slowly? Are we too restrictive in landing the new tech?
+
+Also the line counts on both are MASSIVE. How many lines of code is the upstream compared to our WebGPU port as it is today?
+
+We likely need to queue up a debloat, streamline, harmonized, unify, optimized post landing pass."
+
+The seat's reading (not the maintainer's words): (1) two QUESTIONS about pace and about the bar, asking for the
+seat's own judgement, not yet a ruling that changes the bar: the seat answers with its measurements and ONE direct
+question (keep the present bar, or return to R-2026-11-28-M7 as it was written, with larger batches), and changes
+nothing about the bar until the maintainer answers. (2) A MEASUREMENT asked for: upstream at the fork's last sync
+against the fork's tip, in lines; taken the same hour with `seat/s/loc-compare.mjs` and given in the reply. (3) A
+DIRECTION ("likely need to queue up"): a post-landing pass to debloat, streamline, harmonize, unify and optimize
+is QUEUED in the post-landing plan (section G), beside the quality programme of R-2026-11-28-M10 and the upstream
+sync; its order among them is the maintainer's to say when the landing is done. Nothing of it starts now.
+
+### R-2026-11-29-M6 (maintainer, 2026-11-29 about 14:37 EST, quoted): the faster bar for the handed-over work
+
+The seat had answered R-2026-11-29-M5 with its measurements and one direct question, a table of two options
+("Faster", recommended, and "Keep"), to be answered with one word. The maintainer answered, verbatim:
+
+"Lets go with the faster recommendations."
+
+What "Faster" was in the seat's table (the seat's own words, as the maintainer read them):
+
+| | Faster (recommended) |
+| --- | --- |
+| Bar | M7 as you wrote it: hunk read with everything off, my build/suites/Karma, pixel identity, one review pass on "does a default page behave differently" |
+| Tests | Switch table plus the generated export list; unpinned code goes in one row per batch |
+| Batch size | One subsystem, 30 to 60 files |
+| Risk | A default change with no pixel effect (transport, start-up, memory) can slip through inside rewritten code |
+
+The seat's reading (not the maintainer's words), which is how the handed-over work lands from here:
+
+1. SCOPE: Antigravity's handed-over work only, as R-2026-11-28-M7 is. Every other lane keeps the full bar.
+2. A batch is ONE SUBSYSTEM of 30 to 60 files (fewer where a subsystem is smaller), not a handful of files.
+3. THE OWNER reads every hunk against main and makes every new behaviour an option that defaults to main's (or
+   leaves the piece OUT); it lists every default difference it found.
+4. THE SPEC is the table of switches (each off: main's value) and the generated list of exports through the kit
+   helper. NO row and NO mutant per rewritten default-path statement. What is not pinned is named in ONE row a batch.
+5. THE SEAT'S GATES as before: the build, the engine type check, the Node suites, the Karma suites of what the batch
+   touches, and PIXEL IDENTITY against main on the landing cells.
+6. ONE REVIEW PASS, briefed to refute one claim: a page that sets nothing behaves as on main. An engine default it
+   finds wrong is fixed and re-gated (the review is not repeated for it unless the fix is more than the finding);
+   a gap in the tests goes into the batch's row. No later pass on the spec's own coverage.
+7. UNCHANGED: a new feature stays OFF by default until the seat's own browser review (M7); a measured red is never
+   de-scored; quiet hours; the dead-code checks; the rows and the inventory entry with every batch.
+8. The batch in flight when the ruling came (`ag-resource`, cut and gated under the earlier bar) keeps what it has;
+   its review, not yet dispatched, is the ONE pass of item 6.
+
+The risk the maintainer accepted with it, as the table stated: a default change with no pixel effect (transport,
+start-up, memory) can slip through inside rewritten code. It is to be looked for again in the debloat pass and the
+quality programme (plan sections G and E).
+
+### R-2026-11-29-M7 (maintainer, 2026-11-29 about 16:14 EST, quoted): finished clones may be retired, AFTER a double check
+
+The seat had asked twice, as one direct question ("Retire" or "Keep"), about eleven finished lane clones still on
+the drive (18 GB free; a built clone is about 2.7 GB), naming what "Retire" meant: "I delete those eleven now, and
+from here on each lane clone once its batch is on main and banked. I report what was removed each time." The
+maintainer answered, verbatim:
+
+"Double check the branches and work to makes sure they are fully integrated and ready to harvest. If so then we can retire them, just make sure to double check and compare against what Antigravity or Codex said would be in the branch or code to make sure it landed and was wired"
+
+The seat's reading (not the maintainer's words):
+
+1. A CONDITIONAL YES for the clones the question named, the eleven that were finished when it was asked
+   (`lugdush`, `duinhir`, `damrod`, `anborn`, `ingold`, `khazaddum`, `minasanor`, `ethring`, `othrod`, `grishnakh`,
+   `limlaith`): each is retired only after it passes the double check; a clone that does not pass stays, and the
+   seat says why.
+2. THE DOUBLE CHECK, per clone: (a) fully integrated: everything the clone holds beyond its HEAD is on main (the
+   retirement kit's read-only integration audit), and the follow-up rows of every round's reviews are filed on main
+   (the seat's ruling S-1113-32); (b) ready to harvest: its lane files and its evidence are banked in the archive
+   and verified there; (c) NEW IN THIS RULING: where the lane carried Codex's or Antigravity's work, what THEY said
+   the branch or the code would contain (their own hand-over notes, reports, commit texts and documentation) is
+   compared with what landed, and that what landed is WIRED (reached by the engine, not only present).
+3. "The branches": the repository has one local branch, `main`, and one on origin; the check says so with the
+   command's output.
+4. It does NOT cover: a clone made or finished after the question (`felakgundu`, `dairuin`, any later lane: each
+   needs the maintainer's new yes, as the seat's standing rule says); Codex's and Antigravity's own clones
+   (`cesium-astra-20261120`, `cesium-lane-irilde-20261104`, `cesium-lane-eldacar-20261122`: theirs to retire); the
+   merged tree `tauremornalome` (in use); the older clones on the drive that the question did not name; the seat's
+   `gandalf-20261117`. The seat reports those separately and asks.
+5. The act itself follows the standing procedure: a positive list read back, the harvest banked and verified
+   first, a dry run read before the execute, link entries unlinked and never recursed through.
+
+### R-2026-11-29-M8 (maintainer, 2026-11-29 about 18:46 EST, quoted): `felakgundu` may be retired after the same check; the ten older clones are CHECKED and REPORTED, not retired
+
+The seat had asked two direct questions, each with a word to answer with: "1. Retire `felakgundu` after the same
+check? Yes / No" and "2. The ten older clones: Check / Leave" (the ten: `ascar`, `belegost`, `dorcuarthol`,
+`ecthelion`, `elendil`, `ilbereth`, `littledelf`, `nenuial`, `palisor`, `vingilot`). The maintainer answered,
+verbatim:
+
+"1. yes after the same check
+2. Check these to see if there is anything useful that should be harvested, also give me a rundown of what is in them and from when before I decide"
+
+The seat's reading (not the maintainer's words):
+
+1. `cesium-lane-felakgundu-20261129` (the lane `ag-resource`, Batch 1706): A CONDITIONAL YES. It is retired only
+   after the double check of R-2026-11-29-M7 passes for it (the integration audit, the harvest banked and
+   verified, a refuter's reading of every round's follow-ups and of what the handed-over work said it would
+   contain against what landed and is wired), and then by the standing procedure (a positive list read back, a dry
+   run read before the execute). If it does not pass it stays, and the seat says why.
+2. The ten older clones: NO YES TO RETIRE. The seat checks each for anything useful that is not on main or banked
+   (code, patches, reports, rows never filed, evidence), harvests what is worth keeping into the archive (a copy;
+   nothing is deleted or changed in a clone), and reports to the maintainer what each holds and from when. The
+   maintainer decides after that report; until they do, all ten stay.
+3. It does not cover any other clone: the lanes in flight (`dairuin`, `saelon`, `berelach`), the merged tree
+   `tauremornalome`, `shagrat`, the seat's `gandalf-20261117`, the four `cesium-review-*` clones, or Codex's and
+   Antigravity's own clones. The seat lists the four review clones in the same report so that the picture of the
+   drive is whole, and deletes none of them.
+
+### R-2026-11-29-M9 (maintainer, 2026-11-29 about 20:08 EST, quoted): the thirteen older clones may be retired, as the seat recommended
+
+The seat had reported what each of fourteen older clones holds and from when (two scouts' rundowns,
+`clone-check-1129b/RUNDOWN_GORMADOC.md` and `RUNDOWN_ORGULAS.md`, and the seat's audit), and had asked one direct
+question: "Retire the thirteen once their copies are verified? Retire / Keep", with "Retire (recommended): I delete
+the thirteen (all but `nenuial`) only after each copy replays to the same tree and the audit agrees with the scouts.
+The unlanded work survives as archived patches plus plan entries; the unfiled rows stay owed in the plan rather than
+on main." The maintainer answered, verbatim:
+
+"Go with the recommendations for the 13 older clones"
+
+The seat's reading (not the maintainer's words):
+
+1. A YES, ON THE RECOMMENDATION'S OWN CONDITIONS, for exactly these thirteen: `cesium-lane-ascar-20261113`,
+   `cesium-lane-belegost-20261114`, `cesium-lane-dorcuarthol-20261114`, `cesium-lane-ecthelion-20261106`,
+   `cesium-lane-elendil-20261106`, `cesium-lane-ilbereth-20261106`, `cesium-lane-littledelf-20261114`,
+   `cesium-lane-palisor-20261106`, `cesium-lane-vingilot-20261106`, `cesium-review-b3-20261106`,
+   `cesium-review-bp-20261106`, `cesium-review-cx-20261113`, `cesium-review-cxstack-20261113`.
+2. The conditions, each checked before the act: (a) the clone's copy is in the archive and its replay gave the same
+   tree (the harvest's manifest), its `_lane-out` and `_review` copied whole, `belegost`'s probe files included;
+   (b) the audit agrees with the scouts' account of that clone; (c) the unlanded work (the model-continuity fix,
+   Codex's B5, the two probe-kit lanes) and the unfiled rows are entries of the post-landing plan that name where the
+   banked files are (done: U-1 to U-8). A clone that fails a condition stays, and the seat says why.
+3. `cesium-lane-nenuial-20261128` STAYS (the seat's comparison tree). `dorcuarthol` and the two clones that lend it
+   git objects go in the same act.
+4. The act follows the standing procedure: a positive list read back, a dry run read before the execute, the
+   execute as its own command with the list file only, link entries unlinked and never recursed through. It does not
+   cover any other clone: `felakgundu` has its own conditional yes (R-2026-11-29-M8), the six of the morning's
+   recheck wait for their rows to land.
+
 ## Maintainer rulings of 2026-11-30 (R-2026-11-30-M1 … -M6)
 
 Recorded by the seat with the batch that carries them, copied word for word from the seat's decisions file
 (`MAINTAINER_DECISIONS_2026-11-26.md` under `cesium-webgpu-worker-archive/lanes-2026-11-13/`). The maintainer
-rulings between `R-2026-11-14-M3` and these are in that file and have not been copied here yet.
+rulings between `R-2026-11-14-M3` and these are in the three sections above, and the later ones in the section below.
 
 ### R-2026-11-30-M1 (maintainer, 2026-11-30 about 05:50 EST, quoted, on four proposals and three questions of the seat about landing faster): "1. "A delivery contract for Codex and Antigravity. " - Too limiting 2. Yes, please add this as a rule and lets do this from now on 3. Yes 4. Yes" and "1. Free 2. Extend 3. I already started code, land them now and I will have codex rebase again"
 
@@ -409,3 +1117,125 @@ Seat reading: two full landing runs of the train had stopped at one key, each on
 ### R-2026-11-30-M6 (maintainer, 2026-11-30 about 23:00 EST, quoted, on a browser suite that is red on main): "Compare, I really just want this landed more so if there is only 1 regression compared to main"
 
 Seat reading: the fourth landing run read every Node key green and stopped at the browser suite `Scene/Model/Model`, 2 of 755 specs failed; main with no patch failed the same two, measured at once (`NEW-KARMA-SCENE-MODEL-TWO-SPECS-RED-ON-MAIN`). The seat had offered Compare, Drop or Fix first. The ruling: a browser suite in which main itself fails specs is gated in a landing as "no failed spec title that main does not fail", against main's failed titles measured in the same sitting and kept by name; main's reds get a tracked row and stay red; a suite that is green on main is gated green as before. The second half of the sentence is read as urgency to land and not as permission to land a failure main does not have: the seat said so at once and stops on one.
+
+## Maintainer rulings of 2026-12-01 and 2026-12-03 (R-2026-12-01-M1, -M2, R-2026-12-03-M1 … -M4)
+
+Copied word for word from the seat's decisions file `MAINTAINER_DECISIONS_2026-11-26.md` under
+`cesium-webgpu-worker-archive/lanes-2026-11-13/` (lines 634-715), where the ids were the seat's proposals; this record
+enters them. Each `###` heading is this record's. The four rulings of 2026-12-03 were one message answering four
+questions; the source's question, the maintainer's whole message and the seat's reading are copied under
+`R-2026-12-03-M1`, and each of the other three carries its own question, its line of the answer and its reading,
+copied from the same lines.
+
+### R-2026-12-01-M1 (maintainer, 2026-12-01 about 01:15 EST, quoted): the four landed lane clones may be retired, after a double check
+
+Batch 1710 was on origin (`30f4550f65`) and the pixel sitting after it had read no change. The seat asked: "Retire
+the four landed clones (`dairuin`, `wilcome`, `saelon`, `berelach`)? All four are landed and banked. Yes or No." and
+"The pinned member check from Batches 1707/1708: Keep or Retire. I recommend Retire." The maintainer answered,
+verbatim:
+
+"1. yes double check then retire them
+2. Pinned member check? What was this?"
+
+The seat's reading (not the maintainer's words):
+
+1. A YES for exactly these four clones: `cesium-lane-dairuin-20261129` (Batches 1707 and 1708),
+   `cesium-lane-wilcome-20261129` (Batch 1709; it also served as the base tree of the pixel sitting after 1710),
+   `cesium-lane-saelon-20261129` and `cesium-lane-berelach-20261129` (Batch 1710), AFTER the double check of the
+   standing procedure (R-2026-11-29-M7): the audit, the harvest with its replay, the byte check of the archive
+   copies, the blobs found only in the clone banked, and a closure refuter who reads that every follow-up of the
+   clones' reports is on main; a positive list read back, a dry run read, the execute as its own command. A clone
+   that fails a check stays, and the seat says why. It covers no other clone (not `cotman`, which is in flight, nor
+   `nenuial`, `tauremornalome`, `shagrat`, `gandalf-20261117`, nor Codex's or Antigravity's own).
+2. The pinned member check is NOT decided: the maintainer asked what it is; the seat explained it and asked again
+   (Keep / Retire).
+
+### R-2026-12-01-M2 (maintainer, 2026-12-01 about 01:25 EST, quoted): the pinned member check stays a few days and is retired on the weekend
+
+The seat had explained the pinned member check (the comparison of the 207 members of the two split scene-renderer
+classes with their text at a fixed commit before the split, in
+`Tools/visual-regression/webgpu-scene-renderer-split-default-config.spec.mjs`, added by Batch 1707 and pinned by
+Batch 1708; it fails any later intended edit of those members) and had asked Keep or Retire, recommending Retire.
+The maintainer answered, verbatim:
+
+"Lets hold onto it for a few days and then retire it this weekend. It is pretty small right?"
+
+The seat's reading (not the maintainer's words): KEEP the check as it is until the weekend of Sat 2026-12-05 and
+Sun 2026-12-06, then RETIRE it in a small Tools batch (about 400 of the spec's 799 lines; the rest of the spec
+stays; the comparison keeps running at cut time in the seat's split tool). The seat answered that it is small, and
+said that if a batch which intentionally changes one of those members comes up before the weekend, it will say so
+and retire the check in that batch.
+
+### R-2026-12-03-M1 (maintainer, 2026-12-03 about 18:10 EST, quoted): train 2 goes on
+
+The seat (Opus 5.5 this session) put four questions after the review round (summary
+`F:/Dev/GH/cesium-webgpu/_lane-out/seat/reviews-1203/SUMMARY_REVIEWS-1203.md`), each with a recommendation:
+(1) fix the CRLF-leg kit defect, re-run train 2 and land Batch 1712 after 19:00 ("land" / "wait"); (2) the doc hold:
+lift it for phase 1 only (the no-blocker archives, after a tools batch) and approve the recreate list, or keep it and
+fix only the wrong-instruction docs ("lift" / "hold"); (3) Antigravity's new clone `voronwe`: the seat lands it in
+subsystem batches after train 2 once Antigravity fixes its rows, or Antigravity re-cuts it ("seat" / "agy");
+(4) the fork's WebGPU-only features: reduced WebGL ports owed, or WebGPU-only with a one-time WebGL warning
+("warn" / "port"). The maintainer answered, verbatim:
+
+"1. Yes, keep going
+2. Lift
+3. Just run the reviews for now and if there is feedback for antigravity I can share it
+4. quick port, it doesn't need to be perfect or as feature rich. WebGPU is allowed to exceed WebGL in quality of functionality.
+
+Do these 4 make sense?"
+
+The seat's reading (not the maintainer's words):
+
+1. **M1:** train 2 (`ag-moves-train2`, Batch 1712) goes on: the kit defect is fixed (`seat/s/crlf-leg.mjs`
+   removes an empty backup folder; `lanex-chain.sh` prints the line the gates log holds), the gate chain re-runs
+   (run 3 from 18:19), then the sitting, Karma, the probe comparisons and the landing in a window, under the usual
+   bar. It changes no rule.
+
+### R-2026-12-03-M2 (maintainer, 2026-12-03 about 18:10 EST, quoted): the doc archival hold of 2026-06-30 is lifted for phase 1 only
+
+The seat's question (2), verbatim from the same source: "the doc hold: lift it for phase 1 only (the no-blocker
+archives, after a tools batch) and approve the recreate list, or keep it and fix only the wrong-instruction docs
+("lift" / "hold")". The maintainer's answer to it, verbatim: "2. Lift".
+
+The seat's reading (not the maintainer's words):
+
+2. **M2: THE DOC ARCHIVAL HOLD OF 2026-06-30 IS LIFTED** in the form the seat proposed: phase 1 first (the
+   archives that break nothing but their README row), after a small tools batch for the docs that tools read by
+   path; the recreate list (generated open-items list, rulings index, parity ledger, branch/clone inventory,
+   CAMPAIGN_STATE in place, an orchestration doc, a live debugging log, the overview and feature guide) is
+   approved. Limits that stay: rulings files and the live queues stay in the root (the spine reads them there);
+   archive means move under `migration_doc/archive/`, never delete; each phase is a reviewed docs batch. The
+   tracked text that names the hold (`CLAUDE.md` "Rules Files and Routing", CAMPAIGN_STATE §0) is updated in the
+   records batch that records this ruling.
+   Correction by the seat (2026-12-03, before landing): the option the maintainer answered "Lift" to read "lift it
+   for phase 1 only"; a later phase goes back to the maintainer before it runs.
+
+### R-2026-12-03-M3 (maintainer, 2026-12-03 about 18:10 EST, quoted): no intake of Antigravity's new clone; reviews only
+
+The seat's question (3), verbatim from the same source: "Antigravity's new clone `voronwe`: the seat lands it in
+subsystem batches after train 2 once Antigravity fixes its rows, or Antigravity re-cuts it ("seat" / "agy")". The
+maintainer's answer to it, verbatim: "3. Just run the reviews for now and if there is feedback for antigravity I can
+share it".
+
+The seat's reading (not the maintainer's words):
+
+3. **M3:** NO intake of `voronwe` now. The seat reviews; the feedback goes to the maintainer, who shares it with
+   Antigravity: `reviews-1203/FEEDBACK_FOR_ANTIGRAVITY_2026-12-03.md`. The handed-over body (eldacar) keeps its
+   landing program (R-2026-11-28-M5 to -M7) unchanged.
+
+### R-2026-12-03-M4 (maintainer, 2026-12-03 about 18:10 EST, quoted): Principle 5 refined: a quick, reduced WebGL port
+
+The seat's question (4), verbatim from the same source: "the fork's WebGPU-only features: reduced WebGL ports owed,
+or WebGPU-only with a one-time WebGL warning ("warn" / "port")". The maintainer's answer to it, verbatim: "4. quick
+port, it doesn't need to be perfect or as feature rich. WebGPU is allowed to exceed WebGL in quality of
+functionality."
+
+The seat's reading (not the maintainer's words):
+
+4. **M4: PRINCIPLE 5 REFINED.** A renderer-agnostic feature owes WebGL2 a path, but a QUICK, REDUCED one: it need
+   not match WebGPU in quality or features, and WebGPU may exceed WebGL. The seat's reading of the edges: a feature
+   that cannot run without compute still gets the cheapest WebGL2 stand-in that draws something sensible, or, where
+   none exists, a one-time warning and a documented reason; a port that changes what a WebGL page draws by default
+   (the managed default clouds, the default ocean) is a default change and keeps the full bar. The tracked
+   principle text is updated in a records batch (governance; `CLAUDE.md` has about 3 bytes of headroom, so the
+   wording goes to `/engine-code-standards`' parity checklist with a pointer).

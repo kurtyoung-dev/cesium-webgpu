@@ -22,6 +22,10 @@ Dispatch plans (e.g. `CLOSEOUT_PLAN_2026-08-07.md`) are grouping only — same r
 
 ---
 
+> **Sections 0-2 predate the current dispatch loop.** The loop in use (lane rules, brief, lane
+> capsule and report forms) is kept in the seat's git-ignored `_lane-out/seat/templates/` and is not
+> yet described in a tracked procedure document; the ruling that set it up, with what the seat built, is `R-2026-11-15-M1` in [`MAINTAINER_RULINGS_2026-10-22.md`](MAINTAINER_RULINGS_2026-10-22.md).
+
 ## 0. First hour — orientation reading order [CADENCE]
 
 1. This handbook, in full.
@@ -68,23 +72,24 @@ Dispatch plans (e.g. `CLOSEOUT_PLAN_2026-08-07.md`) are grouping only — same r
 
 ### Worker constraints [HARD]
 
-- Workers implement ONLY in orchestrator-created worktrees under `.claude/worktrees/*`.
+- Workers implement ONLY in their own clone, never in a worktree and never in the seat worktree
+  (`CLAUDE.md` "Branch Transparency"; `R-2026-10-30-M3`).
 - Workers NEVER run git writes — no commit, stash, checkout, restore, reset. Negative controls use
   file copies, never `git checkout --`.
 - Workers NEVER launch Edge or any browser. All browser lanes run on the orchestrator's machine
   lane, ONE Edge instance at a time, with 5-minute watchdogs.
-- **Gemini tier-3 workers and seat worktree isolation (maintainer rulings R4/R3, 2026-09-10).**
-  Gemini 3.8 Flash High operates as a tier-3 worker for documentation, ledger accounting, and
-  bounded tasks. Mechanism: the seat or a lane lead invokes it strictly through an external CLI
-  wrapper (`agy`), never as an autonomous orchestrator or background `Agent`; its binding rules
-  are defined in `GEMINI.md`; it is forbidden all git write commands (no commit, push, checkout,
-  reset, restore, stash, clean, branch, or rebase); and every deliverable undergoes mandatory
-  independent station-3 review by an Opus reviewer before landing. Furthermore, **no agent ever
-  works in the seat worktree**: following the 2026-09-08 incident where Astra's in-seat worktree
-  edits led to index corruption, uncommitted churn, and a forced relocation
-  (`F:/Dev/GH/cesium-astra-20260910`), all workers must operate strictly within dedicated, isolated
-  worker clones (`F:/Dev/GH/cesium-lane-<name>`). The root seat repository remains strictly
-  read-only for dispatched workers.
+- **Codex and Antigravity (Gemini) as tier-3 workers, and seat worktree isolation.** The
+  2026-09-10 docs-only Gemini role (`R-2026-09-10-4`) is widened by `R-2026-10-23-M2`
+  (`MAINTAINER_RULINGS_2026-10-22.md`): Codex and Antigravity may run bounded lanes as tier-3
+  workers in their own clones, with an Opus reviewer behind every batch, never the seat, never Edge
+  and never a git write. An LLM that does not hold the seat works in a clone unless the maintainer
+  overrides, and the maintainer may hand the seat to another LLM (`R-2026-10-30-M3`). No delivery
+  contract binds their work, and a feature that is off by default lands on the lighter bar whoever
+  built it (`R-2026-11-30-M1`). `GEMINI.md` and `AGENTS.md` are pointers to `CLAUDE.md`
+  (`R-2026-10-30-M2`). **No agent other than the seat works in the seat worktree**: after the
+  2026-09-08 incident where Astra's in-seat worktree edits led to index corruption, uncommitted
+  churn, and a forced relocation (`F:/Dev/GH/cesium-astra-20260910`), workers operate in their own
+  clones (`F:/Dev/GH/cesium-lane-<name>-<date>`), and the seat repository is read-only to them.
 - Workers report state only from their own tree; a refuter must state when its counter-evidence
   disproves a _narrower_ claim than the one filed.
 - **Evidence capture and exit codes.** Capture command output under the worker's own `_lane-out/`,
@@ -136,6 +141,10 @@ Dispatch plans (e.g. `CLOSEOUT_PLAN_2026-08-07.md`) are grouping only — same r
 ---
 
 ## 2. Landing procedure — per batch [HARD]
+
+> **Landing trains (`R-2026-11-30-M1`).** Ready lanes now land as trains, not one by one; the
+> procedure is in [`/seat-duties`](../.claude/skills/seat-duties/SKILL.md) "Landing". Where it and
+> the steps below differ, it wins.
 
 > ⚠ **SUPERSEDED FOR WORKER HANDOFFS (2026-08-17).** The patch-export / selective-staging
 > flow below is the mechanism that produced Batches 1039 and 1041 — two commits whose bodies
@@ -325,6 +334,9 @@ paragraph governs.
   homes); and prefer probes that measure the feature over specs that certify the brief." Binding
   detail (the ENGINE/PARITY/SHADER vs TOOLS vs DOCS/COMMENTS/DEMO-TEXT split, and that a spec with
   no runner home is a review blocker) is in the ruling itself — do not re-derive it here.
+- **Off-by-default bar** (`R-2026-11-30-M1`): a feature that a page has to switch on lands on a
+  lighter bar whoever built it, and the full bar applies when its default flips; the text is in
+  [`/seat-duties`](../.claude/skills/seat-duties/SKILL.md) "Landing".
 
 **Optional adversarial verifier (R-2026-09-11-1).** For a batch the maintainer or the seat flags as
 important, the seat may dispatch a second independent Opus agent after the station-3 review and

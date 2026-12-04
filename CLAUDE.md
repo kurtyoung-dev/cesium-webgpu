@@ -1,6 +1,6 @@
 # CLAUDE.md — CesiumJS WebGPU Project Rules
 
-This file is the fork's one rules file for every agent — Claude, Codex, Gemini and Cline alike (see "Rules Files and Routing"). Task-specific rules live in on-demand skills (see "On-demand Skills"): they bind exactly as this file does, and work their task covers starts by reading them.
+This file is the fork's one rules file for every agent — Claude, Codex, Gemini and Cline alike. Task-specific rules live in on-demand skills (see "On-demand Skills"): they bind exactly as this file does, and work their task covers starts by reading them.
 
 ## Load by role
 
@@ -109,7 +109,7 @@ This principle applies whether or not a subagent is involved; dispatch mechanics
 
 ### 13. Context Spine — Scope With It, Verify at HEAD
 
-The context spine (`Tools/query-context.mjs`, MCP server `cesium-context-spine`; [guide](migration_doc/CONTEXT_SPINE_GUIDE.md), whose reader note gives the line ranges) is a preferred first step
+The context spine (`Tools/query-context.mjs`, MCP server `cesium-context-spine`; [guide](migration_doc/CONTEXT_SPINE_GUIDE.md)) is a preferred first step
 for scoping a change. It is not an authority, and it never replaces Principle 10.
 
 - **Prefer a pack to a cold read.** Before reading a multi-thousand-line hotspot whole, run `node Tools/query-context.mjs impact <file|symbol|key>` (MCP `cesium_impact_pack`).
@@ -207,7 +207,7 @@ claims) and §8i (temp hygiene). In addition:
   open ruling" without first checking the rulings record (the queue's `AR-D*` rows and every
   `MAINTAINER_RULINGS_*.md`). Numbered principles are appended, never inserted mid-list; a duplicate
   heading number is a review blocker.
-- Archival and doc moves are maintainer-held (hold of 2026-06-30) until lifted in writing.
+- Archival hold lifted for phase 1 only (R-2026-12-03-M2): move under `migration_doc/archive/`, never delete; `QUEUE_*` and `MAINTAINER_RULINGS_*` stay in root.
 
 **Where governed questions are answered.** Do not begin campaign work, and do not commit, build, run a
 browser, publish evidence or change external state, until you have read the document that governs

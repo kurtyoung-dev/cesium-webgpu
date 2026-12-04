@@ -16,8 +16,8 @@ ruling within it: `CLAUDE.md` "Rules Files and Routing").
 | C11 parity, correctness reds, scale | launched | exit gate C11-137, its certification held by the maintainer's ruling of 2026-07-23 until the W2-W8 body executes | 2026-07-23 | line 79 |
 | C12 celestial appearance | launched; exit gate maximal | open until every C12-29 slice lands, S3 included (owned by C13-41) | R-2026-08-10-1, R-2026-08-14-1 | line 96 |
 | C13 clouds, RTE, weather | executing; Gate B closed; Gates A, C, D open | v2.1 plan of 2026-09-12 | RULING-2026-08-06 R2 | line 139 |
-| C14 ocean and wind | not launched | held by R1 until C12 completes | RULING-2026-08-06 R1 | line 361 |
-| C15 Aurora / GSPLAT | Aurora planned, held; GSPLAT active | Aurora C15-01..08 held by R4 until C12 closes | R4, R6 | lines 374, 402 |
+| C14 ocean and wind | not launched as a campaign; much of its ocean scope (FFT spectrum, foam, vessel wakes, tides) landed through the water program on 2026-11-16 | the launch is held by R1 until C12 completes; what of its plan remains is not re-derived here | RULING-2026-08-06 R1 | line 361 |
+| C15 Aurora / GSPLAT | Aurora planned, partly released; GSPLAT active | Aurora C15-03, -04, -07, -08 (and -06P, -07H) held by R4 until C12 closes; C15-01/02 released by R-2026-09-17-9, C15-05/06 by R-2026-09-18-1 | R4, R6, R-2026-09-17-9, R-2026-09-18-1 | lines 374, 402 |
 | C16 comment remediation | launched; shards C16-09..12 partial | none | directive 2026-08-10 | line 489 |
 | C17 celestial light transport | proposed, not launched | identity held | R-2026-08-10-7 | line 521 |
 | C18 voxel, point cloud, splat | launched; waves V, P, A, S | wave S gated after C15-G8 | directive 2026-08-09 | line 529 |
@@ -25,17 +25,17 @@ ruling within it: `CLAUDE.md` "Rules Files and Routing").
 | Gemini-audit fix plan | launched 2026-09-17, waves 0-6 | its own critical path | R-2026-09-17-1 … -8 | line 570 |
 | Research dispatch queue | a dispatch order, not a status authority | meshlet track MS-00..26 held by gate M6 | queue §"Authority" | line 598 |
 | Upstream sync, CesiumJS 1.145 | landed | legs 1b and 2 owed | — | line 757 |
-| Cloud + water re-landing (W-waves) | launched 2026-10-21; critical path the integration program, feature batches B1-B7 | per-change PF legs deferred to a whole-product campaign | R-2026-10-22-1 … -15, R-2026-10-23-M1 … -M4, R-2026-10-24-M5, R-2026-11-06-M1 | lines 797, 984, 998 |
-| Antigravity water program | outside the W-waves; its Wave 6.5 stack is batch B2 of the integration program | reviewed in that batch | R-2026-10-30-M1, R-2026-11-06-M1 | line 1013 |
+| Cloud + water re-landing (W-waves) | launched 2026-10-21; the block's critical-path paragraph (line 984) is as of 2026-11-06 | landed since (`git log`): the water program, Codex's cloud weather playback, and the first batches of the handed-over Antigravity body (moves and off-by-default options) from 2026-11-29, in landing trains since 2026-12-01; the current order is the seat's git-ignored `_lane-out/seat/POST_LANDING_PLAN.md`; per-change PF legs deferred to a whole-product campaign | R-2026-10-22-1 … -15, R-2026-10-23-M1 … -M4, R-2026-10-24-M5, R-2026-11-06-M1, R-2026-11-30-M1 | lines 797, 984, 998 |
+| Antigravity water program | its Wave 6.5 water landed on 2026-11-16; Antigravity has since handed over its remaining work, which the seat lands in off-by-default batches | the handed-over body's landing program | R-2026-10-30-M1, R-2026-11-06-M1, R-2026-11-30-M1; R-2026-11-28-M5 … -M7 | line 1013 |
 
-**Holds that bind every lane:** quiet hours and branch transparency (`CLAUDE.md`; §2, §3 here); doc archival and moves, held by
-the maintainer since 2026-06-30 (`CLAUDE.md` "Rules Files and Routing"); the housekeeping ASK list (R-2026-10-30-M4, lifted for
+**Holds that bind every lane:** quiet hours and branch transparency (`CLAUDE.md`; §2, §3 here). The doc archival hold of 2026-06-30 is
+LIFTED for phase 1 only by R-2026-12-03-M2 (a later phase goes back to the maintainer), archive means a move under `archive/`, never a delete, and the rulings files and live queues stay in the root. Also binding: the housekeeping ASK list (R-2026-10-30-M4, lifted for
 the seat's evidence output folder only by R-2026-10-31-M1); the standing principles that block work (line 1071: no performance win by removing, default-disabling, bypassing or degrading a feature, `SR-1`; no idle-soak FPS under request-render mode, `SR-9`).
 
 **Open maintainer decisions:** the parked list of 2026-11-02 (line 1049): the old Gemini clone, the compile-floor calibration, the
 PF-2 split (a ruling request; until ruled it fails), the PF-4 residency floor, the stopped-loop widget-frame audit, the account-synced plugins and the curation's hold set;
 the integration plan's M-1 … M-6, a commit-subject cap and the proposed Principle 14 (same list); and the open asks of §3a (line 1147, "Still OPEN"): the 2026-08-02 stash decision and ask R-d.
-Live branch, worktree and clone state: `branches/ACTIVE_WORKFLOW_WAVE_2026-08-29.md` (§3a, line 1135).
+Live branch, worktree and clone state: `git branch -a`, `git worktree list` and the clones `F:/Dev/GH/cesium-lane-*` (`/seat-duties` "Branch transparency"); `branches/ACTIVE_WORKFLOW_WAVE_2026-08-29.md` (§3a, line 1135) is the inventory as of 2026-09-02.
 
 **Where next:** the seat reads this section and the W-waves block (lines 797-1070); a lane briefed on one campaign reads its block;
 the records lead reads the whole file. Sections: §1 campaign status, lines 77-1088; corrections appendix, lines 1089-1117;
