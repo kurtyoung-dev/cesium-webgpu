@@ -618,7 +618,7 @@ class GaussianSplat3DTileContent {
    * @private
    */
   isDestroyed() {
-    return this.isDestroyed;
+    return false;
   }
 
   /**

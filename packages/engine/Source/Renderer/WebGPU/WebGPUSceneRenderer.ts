@@ -751,8 +751,10 @@ export class WebGPUSceneRenderer {
     // `context._msaaSamples` and bakes the matching `multisample.count`
     // into its pipeline).
     //
-    // `scene.msaaSamples` (default 4 from `Scene.js:405`) is
-    // capped at 4 and propagated into `context._msaaSamples`. Triggers
+    // `scene.msaaSamples` (default 4) is mapped to 1 or 4, the counts
+    // WebGPU accepts (`webgpuSampleCount`), and propagated into
+    // `context._msaaSamples`, the one value every scene-pass pipeline and
+    // target reads. Triggers
     // - Scene framebuffer recreation at the new sample count through
     //   `_lastMsaaSamples` drift detection
     // - Render bundle cache invalidation through the `msaaChanged` branch

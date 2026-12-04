@@ -39738,3 +39738,275 @@ would give the list, as with the family lists of `NEW-MODEL-SPLIT-REVIEW-LEFTOVE
 
 - **Closes when:** as the row says, with the companion looked up in its host's own directory, the hand preseed
   removed from `water-globe-camera-tail-ub.spec.mjs`, and the three hand lists taken from the table.
+
+## 2026-12-04 — rows filed with Batch 1715, the third landing train
+
+Filed with the third landing train. Two lanes were frozen and reviewed apart and then put on one tree: the placement
+lane (billboard and label quad placement made WebGL's, WebGPU sample counts mapped to one or four, the G-buffer's depth
+view) and the quick-fix lane (the splat content's `isDestroyed`, the cloud and the other slot-index writers, the f16
+screen-space-reflections frame). Paths are under `packages/engine/Source/` unless they say otherwise; every
+`file:line` was read at the train's staged tree, the index of the train's clone, which holds both lanes. The rows the
+lanes close are filed as UPDATE rows that say what shipped and what is still owed, and none is flipped to closed here: the
+browser legs they name belong to the seat.
+
+### NEW-WEBGPU-LABEL-BACKGROUND-OVER-GLYPHS — on WebGPU a label with `showBackground` draws its background over its glyphs, so the text is hidden — **OPEN** (engine, WebGPU labels; found by the seat's browser review of the placement lane; quick fix, size S)
+
+`Renderer/WebGPU/WebGPULabelRenderer.js` pushes the SDF glyph command first (`commandList.push(sdfCommand)`, `:1369`)
+and then routes the background billboards through the billboard feature renderer (`billboardFR.update(backgroundCollection, ...)`,
+`:1379`). Both commands are `Pass.OPAQUE` and neither writes depth (the label pipeline's `depthWriteEnabled: false` at `:727`,
+the billboard pipeline's at `WebGPUBillboardRenderer.js:523`), and the frustum loop sorts only the voxel pass before it
+runs the opaque commands in push order, so the later push covers the earlier. WebGL updates the background collection
+first and the glyph collection second (`Scene/LabelCollection.js:1018-1019`), and both are `Pass.OPAQUE` there too
+(`Scene/BillboardCollection.js:1204-1207`, because a background makes the label's blend option translucent, not
+opaque-and-translucent, `Scene/LabelCollection.js:981-985`), so the glyphs land over the background. Main has the same push order (`WebGPULabelRenderer.js:1338`
+and `:1348` at `de226de7b2`); the placement lane moves neither push. The seat's browser review read it in cell 30 of the
+lane's placement rig (`Tools/visual-regression/rigs/billboard-label-placement-grid.mjs:149-153`, a label with `showBackground`):
+the grey background drew and the text did not. The rig's verdict is a union box of lit pixels, which cannot see glyphs
+inside a background.
+
+- **Closes when:** the background is routed before the glyph command is pushed, the pick path's order is read and
+  unchanged, cell 30 of the placement rig shows its glyphs on WebGPU, and a kit verdict reads the glyph pixels inside the
+  background box (a pixel count of the glyph colour inside the box, on both renderers, with a control page that draws the
+  background alone).
+
+### NEW-WEBGPU-INVERT-CLASSIFICATION-NEVER-UPDATES — the WebGPU invert-classification update has no reachable caller — **OPEN** (engine, WebGPU classification; read from source; runtime effect unadjudicated)
+
+`InvertClassification.update` has one caller, `Scene/FramebufferOrchestrator.js:229`, and it sits after
+`if (context.updateAndClearFramebuffers(scene, passState, clearColor)) {` at `:30`, which returns for a WebGPU context. So
+`updateWebGPUInvertClassification`, registered at `Renderer/WebGPU/WebGPUFeatureRenderers.ts:757-760`, is never called
+from this path. What a page sees is NOT MEASURED: the WebGPU invert-classification resources may be updated elsewhere
+(the 3D tile pass reads their readiness at `Renderer/WebGPU/WebGPUSceneRenderer3DTilePasses.ts`), and only an Edge cell
+decides it. Found by the placement lane's owner while it read the sample-count readers (Principle 9: possibly missing
+functionality, named here and not routed around).
+
+- **Closes when:** an invert-classification cell on both renderers (a tileset classified by a polygon with
+  `invertClassification` on, a camera that sees both the classified and the unclassified side) says whether the update
+  runs on WebGPU, and either the call is made reachable or the row records why it is not needed.
+
+### UPDATE to C9-10-CONSUMER-DRIVEN-MRT — the G-buffer compute producer now binds the depth attachment's own depth view at the attachment's own sample count; it is reachable only when MRT mode is off, and nothing turns MRT mode on or off — **DEFERRED / BLOCKED** (unchanged; engine, WebGPU; Batch 1715 shipped the producer's half)
+
+Before Batch 1715 the producer (`executeSceneGBufferProducer`, `Renderer/WebGPU/WebGPUSceneRendererGBufferAndVelocity.ts`)
+chose its pipeline from the raw `scene.msaaSamples` and bound the scene framebuffer's `depthSampleableView`, which under
+MSAA is the single-sample `r16float` conversion that neither `texture_depth_2d` nor `texture_depth_multisampled_2d` binds.
+It now binds `WebGPURenderTarget.getDepthAspectView()` (`Renderer/WebGPU/WebGPURenderTarget.ts:551-553`, bound at
+`WebGPUSceneRendererGBufferAndVelocity.ts:90-91`) and picks its pipeline from the attachment's own `getSampleCount()`, so
+temporal anti-aliasing (a single-sample attachment under a request of 4) is right too. The producer runs only when
+`frameState.useDeferredLighting === true` (`:52`) and MRT mode is off (`:60`), and `setSceneFBMrtMode`
+(`Renderer/WebGPU/WebGPUSceneFBTargetHelpers.ts:49`) has no caller in Source, so no page reaches it today and the fix is
+pinned by a Node spec on a recording device and not seen in a browser.
+
+- **Closes when:** `C9-10-CONSUMER-DRIVEN-MRT` lands, with this cell in its acceptance: `useDeferredLighting` on with MRT
+  mode off, at `msaaSamples` 1, 2 and 4 and with temporal anti-aliasing on, and no WebGPU validation error.
+
+### NEW-WEBGPU-BILLBOARD-PLACEMENT-REMAINING-DIFFERENCES — seven places where WebGPU billboards and labels still differ from WebGL's placement, none pinned by the placement spec — **OPEN** (engine, WebGPU collections; read from source by the lane's owner and its reviewer, not measured in a browser)
+
+Batch 1715 makes the quad placement WebGL's for the inputs below its line; these are what it leaves, each read at the
+lane's tree:
+
+- `alignedAxis` is packed (`Renderer/WebGPU/WebGPUBillboardRenderer.js:287-291`) and read by no billboard WGSL (the
+  colour, pick and velocity passes of `Shaders/WebGPU/Collections/BillboardCollection.wgsl` and `BillboardCollectionPick.wgsl`
+  never read `compressedAttr0.zw`; the glyph pass reads it as the glyph translate), so an aligned billboard draws
+  unrotated, where WebGL aligns it to the world-space axis; the comment at `:281-285` describes an orientation that never
+  happens.
+- The label depth check sizes its three points by the glyph, not by `_labelDimensions`, and WebGL's below-ellipsoid
+  `enableDepthCheck` case is not represented (`Renderer/WebGPU/WebGPULabelRenderer.js:322-324`).
+- The three-point depth check feeds pixels to `addScreenSpaceOffsetClip` (`BillboardCollection.wgsl:559-566`); WebGL passes
+  `sizeInMeters` to the same call (`Shaders/BillboardCollectionVS.glsl:304`).
+- The along-ray term of the eye offset divides by the length in the model frame (`BillboardCollection.wgsl:297`,
+  `BillboardCollectionPick.wgsl:175`, `BillboardCollectionSDF.wgsl:214`) where WebGL divides by the eye-frame length; the two are equal
+  for a rigid collection `modelMatrix` and differ for a scaled one (both of the spec's matrices are rigid).
+- The velocity quads size with `baseScale` and an unscaled translate and pixel offset (`BillboardCollection.wgsl:810`,
+  `BillboardCollectionSDF.wgsl:675`), so under `scaleByDistance` or `pixelOffsetScaleByDistance` the velocity quad and the
+  colour quad differ; the previous and current centres of the velocity stage leave out the eye offset
+  (`BillboardCollection.wgsl:796-800`).
+- WebGL's distance gates read `czm_eyeHeight2D.y` in 2D (`Shaders/BillboardCollectionVS.glsl:220`); every WebGPU billboard
+  stage uses the 3D distance.
+- The placement spec runs each vertex stage in its no-define variant, so `EYE_DISTANCE_SCALING`, `EYE_DISTANCE_PIXEL_OFFSET`,
+  `DISTANCE_DISPLAY_CONDITION`, `LOG_DEPTH` and the depth-disable writes of `clipPos.z` are not pinned by it; the eye offset is
+  zero in the stage tests (the anchor tests cover it on all five paths).
+
+- **Closes when:** each item is repaired or ruled out with a case in the spec's table, and the stage tests run the
+  define variants the shipped pipelines use.
+
+### NEW-KIT-BILLBOARD-PLACEMENT-SPEC-SIZE-AND-MSAA-LADDER-GAPS — the placement spec is 1,467 lines, and the sample-count ladder and its neighbours carry five small gaps — **OPEN** (tools and specs; read from source by the lane's reviewer)
+
+- `Specs/Renderer/WebGPU/WebGPUBillboardPlacementSpec.mjs` is 1,467 lines (a spec, not Source; the size rule is written for
+  source modules). Its generic stage runner (`parseStatements` at `:511`, `runStatements` at `:636`, `stagePosition` at
+  `:688`, about 250 lines with their helpers) belongs beside `Tools/visual-regression/lib/wgsl-mini-eval.mjs`, so that other
+  shader specs can run a stage to its output; moving it brings the spec back near 1,200 lines. A Tools move with no
+  behaviour change.
+- The ladder's rung 8 never reaches the mapping: the `Scene.msaaSamples` setter clamps to `context.limits.maximumSamples`
+  first (`Scene/Scene.js:3354`), which the WebGPU capabilities report as 4 (`Renderer/GraphicsCapabilities.js:122`); only
+  the constructor option can hand `webgpuSampleCount` an 8.
+- `probe-texture-lifetime.mjs --scene msaa --renderer webgl` plans no cell (`Tools/visual-regression/probe-texture-lifetime.mjs:218-223`)
+  and exits 0 with no verdict; a requested scene that measured nothing should read NOT RUN.
+- `Tools/visual-regression/probe-collections-msaa.mjs:15-23` still launches its own browser and carries the collection set
+  that now lives in `lib/msaa-request-steps.mjs`; the kit rule is one copy, so the probe should run on the shared step.
+- `Tools/visual-regression/probe-billboard-partial-write.mjs:42` reads `STRIDE = 176` (44 floats), and a billboard record is
+  now 52 floats (208 bytes); its write window still holds, its constant is stale.
+- The G-buffer test in `WebGPUSampleCountSpec.mjs` repeats one assertion (the bound view's sample count reads the same object
+  as the depth texture's) and carries a format fallback for `aspect === "all"` that cannot be reached once the aspect
+  assertion passes; cleanup only.
+
+- **Closes when:** the stage runner has its own module and spec home, the ladder reports NOT RUN for a renderer it cannot
+  measure, the collection probe runs on the shared step, the stride constant reads the packer's, and the spec's two
+  redundant lines are gone.
+
+### NEW-WEBGPU-BILLBOARD-SIZEINMETERS-DREW-PIXELS-ON-MAIN — main drew a `sizeInMeters` billboard as that many pixels wide, and the placement lane's labels and billboards change default WebGPU output toward WebGL — **SHIPPED** Batch 1715 (record row; the seat's browser review of the placement lane's two rigs: every verdict PASS)
+
+On main no billboard WGSL reads `miscFlags.y`, the `sizeInMeters` flag the renderer packs (`WebGPUBillboardRenderer.js:277` at
+`de226de7b2`), so a billboard of `sizeInMeters: true` and 28,880 by 14,440 was drawn as a quad of that many device
+pixels, which fills the frame: the white WebGPU frame of the placement rig's sprite 14 on main. Batch 1715 reads the flag
+(the image part becomes an eye-space offset in meters, as WebGL's `addScreenSpaceOffset` does, `Shaders/BillboardCollectionVS.glsl:51-86`).
+The lane's own reports did not name the change in plain words; the inventory entry of the batch does. Who sees it:
+every WebGPU page that shows a label (the default origin is LEFT and BASELINE, and glyph quads were centred, with
+`pixelOffset` and `translate` summed and the offset's y unflipped), and every WebGPU billboard with a non-centre origin, a
+pixel offset, an eye offset, a translate, a rotation of a non-square image, scale 0 or `sizeInMeters`; a billboard at
+CENTER and CENTER with none of those is unchanged, and a page with no billboards or labels is unchanged. No hunk touches
+the clear colour, the background or the alpha mode. The edges of the placement rig sit within 1 px of WebGL against a bar of
+3 px, and `msaaSamples` requests of 2, 3 and 8 take effect with no WebGPU error.
+
+- **Closes when:** as shipped; the row is a record for the inventory entry and the commit message.
+
+### UPDATE to NEW-GSPLAT-CONTENT-ISDESTROYED-RETURNS-FUNCTION — `isDestroyed()` answers a boolean and an expired splat content is destroyed with its tile; the row stays open for its browser leg and for upstream — **OPEN** (engine, upstream code; Batch 1715 shipped the code and a Node spec)
+
+`Scene/GaussianSplat3DTileContent.js:620-622` returns `false`, and `destroyObject` makes it `true`. The path it repairs is
+`Cesium3DTile#destroy` (`Scene/Cesium3DTile.js:1278-1294`, the guard at `:1283`; the only caller of a tile content's
+`isDestroyed` in Source, besides the voxel lifecycle's read at `Renderer/WebGPU/WebGPUVoxelResourceLifecycle.js:138-139`),
+reached from `Cesium3DTileset#destroy` (`Scene/Cesium3DTileset.js:1566`) and from `destroySubtree` and `destroyTile`
+(`:3182-3185`, `:3773-3811`). Before, an expired splat content was skipped, so its `GltfLoader` was never destroyed when the
+tile went away between the content's expiry (`Cesium3DTile.js:670-671`) and the new content's first update (`:2409-2411`,
+which destroys unconditionally). A scan of the engine found 193 `isDestroyed` implementations and this the only one that
+returned a non-boolean (148 return `false`, 37 a field, five an expression, all boolean); a Node spec pins eleven content
+classes and the real tile path.
+
+- **Closes when:** the browser cell `E-ID-tileset` holds identity on both renderers and the wave-end `gsplat-sh-unit-cube`
+  cell keeps its 0.000% mismatch, and upstream is told, since the line is upstream's.
+
+### UPDATE to NEW-CLOUD-COLLECTION-REMOVE-WRITES-INDEX-ON-THE-ARRAY — `removeClouds` writes the slot onto the cloud, and the class is pinned at ten members; the row stays open for its browser leg and for upstream — **OPEN** (engine, Scene, both renderers; Batch 1715 shipped the code and a Node spec)
+
+`Scene/CloudCollectionHelpers.js:87` now writes `cloud._index = j++`. The shared `remove()` clears `_clouds[cloud._index]`
+(`Scene/CloudCollection.js:439-446`) and WebGL writes its vertex attributes at `cloud._index`; the WebGPU instance buffer walks
+`_clouds` by position (`Renderer/WebGPU/WebGPUCloudResourcesAndVelocity.ts:233-250`) and does not read `_index`. Who sees it:
+a page that removes a cumulus cloud that is not the last and then removes or edits a survivor, on either renderer. The class
+(a loop that writes a running slot index onto each element left after a removal) was found by its write and not by its loop
+shape, over 1,670 files: ten members, each pinned by `CollectionRemovalIndexSpec.mjs` (billboards, clouds, point primitives,
+polylines, post-process stages on WebGL and on a WebGPU frame, clipping planes, voxel bounds, imagery layers, clipping
+polygons); three hits are outside it (a vertex-cache timestamp in `Core/Tipsify.js:294`, an instance count onto a draw
+command, an offset into a batch's index buffer). Only the cloud was wrong at HEAD.
+
+- **Closes when:** the cell `E-ID-cumulus` holds identity on both renderers (the rig removes no cloud, so this is a
+  regression leg only; the removal leg is `NEW-KIT-CUMULUS-REMOVAL-DIAL`), and upstream is told.
+
+### UPDATE to NEW-GA-P0-033, NEW-GA-P0-172 and NEW-WEBGPU-SSR-FULLSCREEN-TRIANGLE-HALF-VIEWPORT — the f16 twin of the SSR shader carries the f32 frame (the Y flip, the bisection direction, the full-screen triangle, the log-depth reverse); the f32 shader is unchanged — **OPEN** (engine, WebGPU; Batch 1715 shipped the f16 half, off by default)
+
+`Shaders/WebGPU/PostProcess/ScreenSpaceReflections_f16.wgsl` now defines `ssrFullScreenCorner`, `ssrNdcToUV`, `ssrUVToNdc`,
+`ssrNdcDepth` and `ssrBisectStep` as the f32 shader does, so the three rows' defects (`DEFERRED_WORK.md:27904`, `:29852`,
+`:30078`) no longer read in the f16 text. It is off by default: `scene.enableSSR` is false (`Scene/Scene.js:1217`), `context.useShaderF16`
+is false (`Renderer/WebGPU/WebGPUContext.ts:1080`), and the device must grant `shader-f16`. A Node spec compiles six helpers
+in both text variants with the kit's evaluator and runs the f32 spec over the f16 text. Not ported from the banked salvage
+patch: its four-argument `logDepthReverse` and its debug-mode block with `SSRUniforms.debug`, which the f32 shader and
+`WebGPUSSREffect.ts` do not have (the uniform buffer is 256 bytes and bound whole, `WebGPUSSREffect.ts:167`, `:343`, so a
+208-byte struct would validate and read zeros for `debug`).
+
+- **Closes when:** the f16 leg of `NEW-KIT-SSR-F16-DIAL` runs `ssr-model-over-plane` on a `shader-f16` adapter with the f16
+  path on (`ssrUsesShaderF16` true), which also closes the `traceRay` cadence and `vertexMain` wiring that no spec runs.
+
+### UPDATE to NEW-WEBGPU-TILESET-STATISTICS-COUNT-NO-COMMANDS — the premise that a WebGPU submit path skips the count is not borne out by the source; a candidate cause is the same on both renderers and an Edge read decides it — **OPEN** (engine, 3D Tiles, WebGPU; re-derived from source, not measured)
+
+`updateWebGPUModel` pushes onto `frameState.commandList` (`Renderer/WebGPU/WebGPUModelRenderer.ts:321` and the later submit sites of the same function)
+inside the window `updateTiles` measures (`Scene/Cesium3DTileset.js:3631`, `:3729-3730`), and `Model.update` reaches it through
+`submitDrawCommands` (`Scene/Model/Model.js:3125-3165`). Candidate cause: `update()` clears `_statistics` on every pass
+(`Cesium3DTileset.js:3926-3927`); the request-render mode's defer-check pass (`Scene/Scene.js:4717-4718`; `Scene/Cesium3DTilePass.js:56-61`:
+`isRender` false, `ignoreCommands` true) selects tiles, and pushes no commands only while `frameState.passes.render` and
+`.pick` are both false (`Model.js:3148-3150`). The passes are reset only by `updateFrameState` (`Scene.js:3978`, from `render`
+at `:6491` and from the picks, for example `pickPosition` at `Scene/Picking.js:670`), so after a plain render `passes.render`
+stays true (`Scene.js:6499`) and the defer pass's models submit, counted at `Cesium3DTileset.js:3729-3730` before the
+truncation at `:1485-1487`. The cause is conditional on a call that clears the passes. The rig's page runs
+`requestRenderMode: true` (`Apps/CesiumViewer/CesiumViewerStartupOptions.js:24`, `:41`).
+
+- **Closes when:** an Edge read in `E-ID-tileset` on both renderers logs `tileset._statisticsPerPass[0].numberOfCommands` (the
+  render pass's clone, `Cesium3DTileset.js:3954`) beside `tileset.statistics.numberOfCommands` after settle and in a
+  `scene.postRender` listener, and `frameState.passes.render` and `.pick` inside the defer pass; if the render pass's count is
+  non-zero and equal on both, the defect is the statistic's semantics, not WebGPU, and the row is repointed.
+
+### UPDATE to NEW-GSPLAT-TEXTURE-TERM-ZERO-ON-WEBGPU — cause re-derived; one design repairs it together with NEW-GSPLAT-TEXTURE-SHARE-DRIFTS: count the splat GPU storage once per tileset — **OPEN** (engine, parity; memory accounting; not fixed by Batch 1715)
+
+The native branch makes no texture (`Scene/GaussianSplatPrimitive.js:781-796`), so `texturesByteLength`
+(`Scene/GaussianSplat3DTileContent.js:222-233`) is 0 on WebGPU. A per-content share on WebGPU would carry
+`NEW-GSPLAT-TEXTURE-SHARE-DRIFTS` onto it (the share is read at load, `Scene/Cesium3DTilesetStatistics.js:94`, and again at unload,
+`:140`), where WebGPU today balances at 0 in and 0 out; and a per-content count cannot equal the bytes the renderer allocates
+(the splat, sorted-index, previous-splat and spherical-harmonics storage buffers,
+`Renderer/WebGPU/WebGPUGaussianSplatRenderer.ts:274-304`, `:382-388`, `:498-500`). So the design is one count per tileset, with the
+WebGPU renderer reporting its buffer bytes to the primitive. It reaches `Scene/Cesium3DTileset.js` (4,110 lines), whose
+decomposition comes with it.
+
+- **Closes when:** as the row says, with the per-tileset design decided and built.
+
+### NEW-WGSL-DEFERREDLIGHTING-HALF-SCREEN-CORNERS — `DeferredLighting.wgsl` emits the half-screen corners the f16 SSR shader had; no importer found, so it is dormant — **OPEN** (engine, WebGPU; read from source)
+
+`Shaders/WebGPU/PostProcess/DeferredLighting.wgsl:93-96` computes the corners as `(vid & 1u) * 2 - 1` and
+`(vid >> 1u) * 2 - 1`, which cover half of clip space with three vertices, the defect of
+`NEW-WEBGPU-SSR-FULLSCREEN-TRIANGLE-HALF-VIEWPORT` in another shader. No importer was found in Source.
+
+- **Closes when:** the corners are the full-screen triangle's, fixed with the shader's first consumer.
+
+### NEW-KIT-CUMULUS-REMOVAL-DIAL — the cumulus rig declares four clouds and removes none, so the cloud slot-index repair has no browser leg — **OPEN** (tools, probe kit; read from source)
+
+`Tools/visual-regression/rigs/cumulus-billboards-pinned.mjs` declares four clouds and a dial that removes none; a removal
+dial (remove a cloud that is not the last, then remove or edit a survivor) is the browser leg that
+`NEW-CLOUD-COLLECTION-REMOVE-WRITES-INDEX-ON-THE-ARRAY` lacks. At HEAD the Node spec measured the second removal taking the
+fifth cloud when asked for the fourth; on WebGL the source also suggests the last cloud's attributes land past the end of the
+rebuilt buffer after one removal (`Scene/CloudCollection.js:965-967` writes by `_index`), not measured.
+
+- **Closes when:** a removal dial exists and the cell reads identity on both renderers after a removal.
+
+### NEW-KIT-SSR-F16-DIAL — no rig dial sets `context.useShaderF16`, so the f16 SSR shader has no browser leg, and two mutants of its `traceRay` survive — **OPEN** (tools, probe kit; read from source)
+
+No rig dial sets `context.useShaderF16`; `Tools/visual-regression/rigs/ssr-model-over-plane.mjs` with that dial on a
+`shader-f16` adapter is the f16 SSR leg (`Tools/visual-regression/lib/ssr-state-reader.mjs:60` already reads `ssrUsesShaderF16`).
+The f16 spec cannot reach the `traceRay` walk's cadence or `vertexMain`'s wiring, which are outside the kit's evaluator, and two
+mutants of the f16 `traceRay` survived the lane's runs and were accepted for that reason: `HAL-C5-F16-STALE-REFINED-DIFF`
+(the walk never refreshes its depth difference, the one-sided walk again, in f16 alone) and `HAL-C5-F16-NO-FINAL-STEP`.
+
+- **Closes when:** the dial exists, the f16 cell runs on a `shader-f16` adapter, and both survivors are killed by it.
+
+### NEW-KIT-SLOT-INDEX-SPEC-GROUPS-SEE-ONLY-SHOWN-LAYERS-AND-EQUAL-SLOTS — two groups of the slot-index spec pass where any reader would pass, and two aimed mutants of the quick-fix lane's third review survived — **OPEN** (tools and specs; non-blocking findings of the quick-fix lane's third review, which held)
+
+The imagery group cannot see a fault confined to hidden layers: `Scene/ImageryLayerCollection.js` branches on `layer.show` in the
+same loop as the write (`:514-553`, the write `layer._layerIndex = i` at `:523`), and every layer the spec adds is shown, so the
+mutant `HAL3-C2-IMAGERY-INDEX-ONLY-WHEN-SHOWN`, which moves the write into the shown branch, survived 20 of 20 runs. It does not
+block: the readers the repair is named for read `_layerIndex` through tile imagery, which exists only for shown layers; what a
+hidden layer would carry wrong is the index the public `layerShownOrHidden` event passes (`:117`, `:546-550`). Group B of
+`Specs/Scene/CollectionRemovalIndexSpec.mjs` removes polygon 2 and then polygon 4, and both times the list slot equals
+`bufferIndex`, so the mutant `HAL3-C2-CLIPPING-POLYGON-REMOVE-HIDES-LIST-SLOT`, which hides the buffer polygon at the list slot,
+survived 20 of 20 runs. It does not block either: the class's write is pinned by `QFB-C2-CLIPPING-POLYGON-BUFFER-INDEX-ON-ARRAY`
+(killed), and `assertBufferIndices` asserts, after every step, what the hide step needs; but the spec header's claim that the next
+removal reads `bufferIndex` is shown only where any reader would pass. The lane's own rows file also says that no earlier scan
+saw `ImageryLayerCollection.js:523`; the reviewer's second-pass scan printed it twice and the review named only nine, so that
+sentence is wrong and is not carried here.
+
+- **Closes when:** the imagery group hides the layer added third (`layer.show = i !== 2` before `add`), which survives every
+  removal in the imagery steps and moves a slot in each, and the mutant `HAL3-C2-IMAGERY-INDEX-ONLY-WHEN-SHOWN` dies; and group
+  B ends by removing the fifth polygon, which then sits at list slot 2 with `bufferIndex` 3, and calls `assertBufferIndices`, and
+  the mutant `HAL3-C2-CLIPPING-POLYGON-REMOVE-HIDES-LIST-SLOT` dies.
+
+### NEW-WEBGPU-PICK-FROM-RAY-ASYNC-TAKES-PREVIOUS-RAYS-OBJECT — on WebGPU `pickFromRayAsync` and `drillPickFromRayAsync` take the picked object from the previous ray's cached readback, so `sampleHeightMostDetailed` and `clampToHeightMostDetailed` with `objectsToExclude` can return an excluded object's height — **OPEN** (engine defect, WebGPU; found by the review of a separate lane, the height-query lane, and shown on a fake framebuffer, not run in a browser)
+
+`executeRayIntersectionAsync` (`Scene/PickingRayHelpers.js:519-551`) takes the ray's object from the offscreen view's
+synchronous `pickFramebuffer.end(...)[0]` (`:422`), and only the depth from the awaited readback (`:544`). `begin` passes no
+provenance (`:398-401`), so every ray's readback region carries an undefined `viewProvenance`
+(`Renderer/WebGPU/WebGPUPickFramebuffer.ts:868-872`, `:1041`); regions compare equal without the arm stamp (`:1046-1066`); so
+`end()` returns the previous ray's published readback (`:1257-1273`), or an empty list when cold (`:1298-1315`). An
+undefined object with a defined position is accepted as the hit (`PickingRayHelpers.js:571-574`), so exclusion is decided
+on another render's object. The two callers that pass exclusions are `sampleHeightMostDetailed` and
+`clampToHeightMostDetailed` (`PickingRayHelpers.js:912`, `:962`, on a context without synchronous readback). A fake
+framebuffer that serves the previous ray, driving the real `PickingHeightQueries.js` and `PickingRayHelpers.js`, gave the
+first defined height as 300.0 m against WebGL's 0 for a 300 m billboard in `objectsToExclude` over ground at 0 m, with the
+served answers alternating after that. Who sees it: any WebGPU page that asks a height with exclusions every frame (the
+clamp-to-3D-model Sandcastle's shape).
+
+- **Closes when:** an async ray decides exclusion on the object of its own render (an awaited readback of that render, or a
+  per-ray provenance the cache cannot match), a Node spec drives the real `pickFromRayAsync` and drill loop over a
+  framebuffer that serves the previous ray and asserts the first answer already excludes, and a cell that asks a height with a 300 m billboard in `objectsToExclude`
+  every frame reads 0 on both renderers.

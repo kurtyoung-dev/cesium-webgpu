@@ -1498,22 +1498,50 @@ test("E6f mutant: a warm that writes its target onto the renderer leaves the nex
 
 // ───── E7: the count the frame writes is the count the attach derives ─────
 
-test("E7 a frame writes the sample count the scene asks for, held to four, and one under temporal anti-aliasing", async () => {
+test("E7 a frame writes the sample count the scene asks for, mapped to 1 or 4, and one under temporal anti-aliasing", async () => {
   const namespace = await importPrewarmGraph();
+  // Every kind of value `scene.msaaSamples` can hold. WebGPU textures and
+  // pipelines accept 1 and 4 samples only: a request above 1 is given 4, and
+  // anything else 1. Every scene-pass pipeline and target reads the count
+  // written here.
   for (const [msaaSamples, taaEnabled, written] of [
+    [1, false, 1],
+    [2, false, 4],
+    [3, false, 4],
     [4, false, 4],
+    [5, false, 4],
+    [6, false, 4],
+    [7, false, 4],
     [8, false, 4],
-    [2, false, 2],
     [undefined, false, 1],
+    [0, false, 1],
+    [-1, false, 1],
+    [-4, false, 1],
+    [0.5, false, 1],
+    [1.5, false, 4],
+    [2.5, false, 4],
+    [Number.NaN, false, 1],
+    [2, true, 1],
     [4, true, 1],
+    [8, true, 1],
+    [undefined, true, 1],
   ]) {
     const { context, sceneRenderer } = boot(namespace);
+    const allocated = [];
+    sceneRenderer._sceneFramebuffer = {
+      update(device, width, height, hdr, numSamples) {
+        allocated.push(numSamples);
+      },
+      colorFormat: "bgra8unorm",
+    };
     const scene = { ...makeScene(msaaSamples), taaEnabled };
     sceneRenderer.prepareFrame({ scene, context, useHDR: false });
-    assert.equal(
-      context._msaaSamples,
-      written,
-      `a scene asking for ${msaaSamples} samples, temporal anti-aliasing ${taaEnabled}`,
+    const label = `a scene asking for ${msaaSamples} samples, temporal anti-aliasing ${taaEnabled}`;
+    assert.equal(context._msaaSamples, written, label);
+    assert.deepEqual(
+      allocated,
+      [written],
+      `${label}: the scene target is allocated at that count`,
     );
     await drain();
   }

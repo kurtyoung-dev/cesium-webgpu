@@ -27,6 +27,7 @@ import type {
   StubTextureWrapper,
 } from "./WebGLStubTypes.js";
 import { recordStubTextureTrace } from "./WebGLStubTextureTrace.js";
+import { webgpuSampleCount } from "../WebGPUSampleCount.js";
 
 // WebGL framebuffer target, attachment and status constants
 const GL_FRAMEBUFFER = 0x8d40;
@@ -360,12 +361,14 @@ export function createFramebufferStubs(
         state.boundRenderbuffer._texture.destroy();
       }
       const gpuFormat = resolveRenderbufferFormat(internalformat);
+      // WebGPU accepts 1 or 4 samples; a WebGL request is mapped to one.
+      const sampleCount = webgpuSampleCount(samples);
       state.boundRenderbuffer._texture = state.device.createTexture({
         size: { width, height },
         format: gpuFormat,
         usage: GPUTextureUsage.RENDER_ATTACHMENT,
-        sampleCount: samples,
-        label: `Renderbuffer Storage (${samples}x MSAA)`,
+        sampleCount,
+        label: `Renderbuffer Storage (${sampleCount}x MSAA)`,
       });
       state.boundRenderbuffer._format = gpuFormat;
       state.boundRenderbuffer._width = width;

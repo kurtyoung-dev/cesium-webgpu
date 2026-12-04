@@ -84,7 +84,7 @@ export function removeClouds(cloudCollection) {
     for (let i = 0, j = 0; i < length; ++i) {
       const cloud = clouds[i];
       if (defined(cloud)) {
-        clouds._index = j++;
+        cloud._index = j++;
         newClouds.push(cloud);
       }
     }

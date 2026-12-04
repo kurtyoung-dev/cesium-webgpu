@@ -2,15 +2,18 @@
 // Extends BillboardCollection.wgsl with signed distance field rendering
 // for antialiased text with outlines (used by LabelCollection).
 //
-// Instance data layout (192 bytes per billboard, 12 x vec4):
+// Instance data layout (224 bytes per glyph, 14 x vec4):
 //   @location(0)  posHighAndScale:           vec4<f32>
 //   @location(1)  posLowAndRotation:         vec4<f32>
-//   @location(2)  compressedAttr0:           vec4<f32> — pixelOffset.xy, alignedAxis.xy
+//   @location(2)  compressedAttr0:           vec4<f32> — pixelOffset.xy (y down, as the API
+//                                              takes it), translate.xy (glyph layout, y up)
 //   @location(3)  compressedAttr1:           vec4<f32> — imageRect (x,y,w,h normalized)
 //   @location(4)  color:                     vec4<f32> — fill color rgba
 //   @location(5)  miscFlags:                 vec4<f32> — show, sizeInMeters, width, height
 //   @location(6)  outlineColor:              vec4<f32> — outline color rgba
-//   @location(7)  sdfParams:                 vec4<f32> — outlineWidth, sdfEdge, 0, 0
+//   @location(7)  sdfParams:                 vec4<f32> — outlineWidth, sdfEdge,
+//                                              horizontalOrigin, verticalOrigin (BASELINE
+//                                              packed as BOTTOM)
 //   @location(8)  perInstanceFlags:          vec4<f32> — disableDepthTestDistance,
 //                                              splitDirection,
 //                                              distanceDisplayConditionNearSq,
@@ -18,6 +21,8 @@
 //   @location(9)  translucencyByDistance:    vec4<f32> — near, nearAlpha, far, farAlpha
 //   @location(10) pixelOffsetScaleByDistance: vec4<f32> — near, nearScale, far, farScale
 //   @location(11) scaleByDistance:           vec4<f32> — near, nearScale, far, farScale
+//   @location(12) threePointAttribs:         vec4<f32> — depth-check origin.xy, enable, reserved
+//   @location(13) eyeOffset:                 vec4<f32> — eyeOffset.xyz in meters, .w reserved
 //
 // `perInstanceFlags` carries disable-depth, split, and DDC values at
 // location 8; three NearFarScalars occupy locations 9/10/11. Gates are read
@@ -25,7 +30,8 @@
 
 struct CameraUniforms {
   mvpRelativeToEye: mat4x4<f32>,
-  viewRotation: mat4x4<f32>,
+  // Inverse of the relative-to-eye model-view matrix; see BillboardCollection.wgsl.
+  eyeToModel: mat4x4<f32>,
   encodedCameraHigh: vec3<f32>,
   // Former `_pad0` / `_pad1` lanes carry the log-depth near/far values, while
   // formerly implicit float 46 carries the factor. This preserves the base
@@ -94,6 +100,7 @@ struct VertexInput {
   @location(11) scaleByDistance: vec4<f32>,
   // Depth origin and enable flag for the three-point depth check.
   @location(12) threePointAttribs: vec4<f32>,
+  @location(13) eyeOffset: vec4<f32>,
 };
 
 // `czm_nearFarScalar` for the SDF/label path. Its implementation matches the
@@ -165,8 +172,50 @@ fn candidateGlobeCompareDepth(clipPos: vec4<f32>) -> f32 {
   //>>endif
 }
 
-// Match the WebGL origin translation without negating `originScale`; see
-// BillboardCollection.wgsl for the full parity math.
+// The quad placement helpers match BillboardCollection.wgsl, which documents
+// them; WGSL files do not share helpers, so they are repeated here.
+fn billboardImageOffset(
+  direction: vec2<f32>,
+  origin: vec2<f32>,
+  size: vec2<f32>,
+  rotation: f32,
+) -> vec2<f32> {
+  let halfSize = size * 0.5;
+  let corner = halfSize * (direction * 2.0 - 1.0);
+  let originTranslate = origin * abs(halfSize);
+  if (abs(rotation) <= 0.001) {
+    return corner + originTranslate;
+  }
+  let cosR = cos(rotation);
+  let sinR = sin(rotation);
+  return vec2<f32>(
+    corner.x * cosR - corner.y * sinR,
+    corner.x * sinR + corner.y * cosR
+  ) + originTranslate;
+}
+
+fn billboardMetersToClip(
+  offsetMeters: vec2<f32>,
+  mvpRelativeToEye: mat4x4<f32>,
+  eyeToModel: mat4x4<f32>,
+) -> vec4<f32> {
+  return mvpRelativeToEye * (eyeToModel * vec4<f32>(offsetMeters.x, offsetMeters.y, 0.0, 0.0));
+}
+
+fn billboardEyeOffset(
+  positionRTE: vec3<f32>,
+  eyeOffset: vec3<f32>,
+  eyeToModel: mat4x4<f32>,
+) -> vec3<f32> {
+  if (eyeOffset.x == 0.0 && eyeOffset.y == 0.0 && eyeOffset.z == 0.0) {
+    return positionRTE;
+  }
+  let lateral = eyeToModel * vec4<f32>(eyeOffset.x, eyeOffset.y, 0.0, 0.0);
+  let along = eyeOffset.z / sqrt(dot(positionRTE, positionRTE) + 1.0);
+  return positionRTE + vec3<f32>(lateral.x, lateral.y, lateral.z) + positionRTE * along;
+}
+
+// Three-point depth-check sample point; see BillboardCollection.wgsl.
 fn addScreenSpaceOffsetClip(
   anchorClip: vec4<f32>,
   direction: vec2<f32>,
@@ -176,37 +225,15 @@ fn addScreenSpaceOffsetClip(
   rotation: f32,
   pixelToClip: vec2<f32>,
 ) -> vec4<f32> {
-  let halfSize = size * 0.5;
-  var halfSizeOffset = halfSize * (direction * 2.0 - 1.0);
-  let originTranslate = origin * abs(halfSize);
-  // 4th-pass audit fix — only halfSizeOffset rotates; originTranslate
-  // and pixelOffset stay un-rotated, matching WebGL
-  // `BillboardCollectionVS.glsl:73-84`.
-  if (abs(rotation) > 0.001) {
-    let cosR = cos(rotation);
-    let sinR = sin(rotation);
-    halfSizeOffset = vec2<f32>(
-      halfSizeOffset.x * cosR - halfSizeOffset.y * sinR,
-      halfSizeOffset.x * sinR + halfSizeOffset.y * cosR,
-    );
-  }
-  let totalOffset = halfSizeOffset + originTranslate + pixelOffset;
+  let totalOffset = billboardImageOffset(direction, origin, size, rotation) + pixelOffset;
   var clipPos = anchorClip;
   clipPos.x = clipPos.x + totalOffset.x * pixelToClip.x * clipPos.w;
   clipPos.y = clipPos.y + totalOffset.y * pixelToClip.y * clipPos.w;
   return clipPos;
 }
 
-const QUAD_OFFSETS = array<vec2<f32>, 6>(
-  vec2<f32>(-0.5, -0.5),
-  vec2<f32>( 0.5, -0.5),
-  vec2<f32>( 0.5,  0.5),
-  vec2<f32>(-0.5, -0.5),
-  vec2<f32>( 0.5,  0.5),
-  vec2<f32>(-0.5,  0.5),
-);
-
-// The SDF glyph atlas uses the same `flipY=true` upload and WebGL bottom-left
+// The quad vertices as WebGL's `direction` attribute (corner and texture
+// coordinate selector). The SDF glyph atlas uses the same `flipY=true` upload and WebGL bottom-left
 // texture-coordinate convention as image billboards, so screen-bottom must
 // sample minimum v. Reversing the mapping renders glyphs upside down; see
 // `BillboardCollection.wgsl` for the coordinate derivation.
@@ -242,12 +269,14 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   let posLow = input.posLowAndRotation.xyz;
   let baseScale = input.posHighAndScale.w;
   let rotation = input.posLowAndRotation.w;
-  let basePixelOffset = input.compressedAttr0.xy;
+  // The pixel offset is packed y down; flip it to clip-space y up as
+  // BillboardCollectionVS.glsl does.
+  let basePixelOffset = vec2<f32>(input.compressedAttr0.x, -input.compressedAttr0.y);
   let imageRect = input.compressedAttr1;
   let billboardWidth = input.miscFlags.z;
   let billboardHeight = input.miscFlags.w;
 
-  let positionRTE = translateRelativeToEye(posHigh, posLow, camera.encodedCameraHigh, camera.encodedCameraLow);
+  let positionRTE = billboardEyeOffset(translateRelativeToEye(posHigh, posLow, camera.encodedCameraHigh, camera.encodedCameraLow), input.eyeOffset.xyz, camera.eyeToModel);
   var clipPos = camera.mvpRelativeToEye * vec4<f32>(positionRTE, 1.0);
 
   // Hoist the squared eye distance because the distance-aware gates below
@@ -257,10 +286,14 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   // Apply EYE_DISTANCE_SCALING before the corner expansion so the label glyph
   // collapses cleanly when the user's `label.scaleByDistance.farValue=0`.
   // This mirrors the base BillboardCollection.wgsl path.
+  // The glyph's translate (its place in the label) scales with the glyph,
+  // as in WebGL.
   var effectiveScale: f32 = baseScale;
+  var translate = input.compressedAttr0.zw;
   //>>ifdef EYE_DISTANCE_SCALING
   let distScale = czm_nearFarScalar(input.scaleByDistance, camDistSq);
   effectiveScale = effectiveScale * distScale;
+  translate = translate * distScale;
   if (distScale == 0.0) {
     clipPos = vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
@@ -274,25 +307,26 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   effectivePixelOffset = effectivePixelOffset * pxScale;
   //>>endif
 
-  let cornerIndex = input.vertexIndex % 6u;
-  var corner = QUAD_OFFSETS[cornerIndex];
-
-  if (abs(rotation) > 0.001) {
-    let cosR = cos(rotation);
-    let sinR = sin(rotation);
-    corner = vec2<f32>(
-      corner.x * cosR - corner.y * sinR,
-      corner.x * sinR + corner.y * cosR
-    );
-  }
-
   let size = vec2<f32>(billboardWidth, billboardHeight) * effectiveScale;
+  // Corner offset: the glyph image shifted by its origin, plus its translate
+  // and the label's pixel offset (BillboardCollectionVS.glsl
+  // addScreenSpaceOffset).
+  let cornerIndex = input.vertexIndex % 6u;
+  let direction = QUAD_UVS[cornerIndex];
+  let imageOffset = billboardImageOffset(direction, input.sdfParams.zw, size, rotation);
+  let screenOffset = translate + effectivePixelOffset;
   // Include pixelRatio (highResMultiplier) in the CSS-px to device-px
   // conversion; see BillboardCollection.wgsl for the
   // full rationale.
   let pixelToClip = (2.0 * camera.highResMultiplier) / camera.viewportSize;
-  clipPos.x += (corner.x * size.x + effectivePixelOffset.x) * pixelToClip.x * clipPos.w;
-  clipPos.y += (corner.y * size.y + effectivePixelOffset.y) * pixelToClip.y * clipPos.w;
+  if (input.miscFlags.y > 0.5) {
+    clipPos = clipPos + billboardMetersToClip(imageOffset, camera.mvpRelativeToEye, camera.eyeToModel);
+    clipPos.x += screenOffset.x * pixelToClip.x * clipPos.w;
+    clipPos.y += screenOffset.y * pixelToClip.y * clipPos.w;
+  } else {
+    clipPos.x += (imageOffset.x + screenOffset.x) * pixelToClip.x * clipPos.w;
+    clipPos.y += (imageOffset.y + screenOffset.y) * pixelToClip.y * clipPos.w;
+  }
 
   //>>ifdef DISTANCE_DISPLAY_CONDITION
   // Out-of-window labels collapse to a degenerate clip position so KML labels
@@ -384,7 +418,7 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
     let ndcBias = 0.0001;
 
     // Sample-point directions: BL / TL / TR. depthOrigin is the
-    // label-side anchor (LEFT/CENTER/RIGHT × TOP/CENTER/BOTTOM).
+    // label's horizontal origin and the glyph's vertical origin.
     let pClip1 = addScreenSpaceOffsetClip(
       anchorClipLabel,
       vec2<f32>(0.0, 0.0),
@@ -558,8 +592,8 @@ fn fragmentMain(input: VertexOutput) -> FragOutput {
 // for the full design notes (center-only delta, prev-instance VB at
 // slot 1, w<=0 fallback).
 //
-// Label SDF instance buffer uses locations 0-12 for current data, so
-// prev-position locations start at 13 / 14.
+// Label SDF instance buffer uses locations 0-13 for current data, so
+// prev-position locations start at 14 / 15.
 
 struct VelocityVertexInput {
   @builtin(vertex_index) vertexIndex: u32,
@@ -577,11 +611,12 @@ struct VelocityVertexInput {
   @location(10) pixelOffsetScaleByDistance: vec4<f32>,
   @location(11) scaleByDistance: vec4<f32>,
   @location(12) threePointAttribs: vec4<f32>,
+  @location(13) eyeOffset: vec4<f32>,
   // Slot 1: prev-frame instance data — only positions matter for
   // center-delta velocity. The renderer binds the prev-instance buffer
   // (one frame of lag on the same SDF instance stride) at this slot.
-  @location(13) prevPosHighAndScale: vec4<f32>,
-  @location(14) prevPosLowAndRotation: vec4<f32>,
+  @location(14) prevPosHighAndScale: vec4<f32>,
+  @location(15) prevPosLowAndRotation: vec4<f32>,
 };
 
 struct VelocityVertexOutput {
@@ -610,7 +645,7 @@ fn vertexVelocityMain(input: VelocityVertexInput) -> VelocityVertexOutput {
   let posLow = input.posLowAndRotation.xyz;
   let baseScale = input.posHighAndScale.w;
   let rotation = input.posLowAndRotation.w;
-  let basePixelOffset = input.compressedAttr0.xy;
+  let basePixelOffset = vec2<f32>(input.compressedAttr0.x, -input.compressedAttr0.y);
   let glyphWidth = input.miscFlags.z;
   let glyphHeight = input.miscFlags.w;
 
@@ -630,26 +665,27 @@ fn vertexVelocityMain(input: VelocityVertexInput) -> VelocityVertexOutput {
   let prevCenterClip =
     camera.previousMvpRelativeToEye * vec4<f32>(prevPositionRTE, 1.0);
 
-  // Rasterize the glyph quad at the CURRENT-frame position so the
-  // velocity texture covers the same pixels the color pass touched.
-  var clipPos = currentCenterClip;
+  // Rasterize the glyph quad at the CURRENT-frame position, moved by the
+  // eye offset, so the velocity texture covers the same pixels the color
+  // pass touched.
+  var clipPos = camera.mvpRelativeToEye * vec4<f32>(billboardEyeOffset(positionRTE, input.eyeOffset.xyz, camera.eyeToModel), 1.0);
 
   let cornerIndex = input.vertexIndex % 6u;
-  var corner = QUAD_OFFSETS[cornerIndex];
-  if (abs(rotation) > 0.001) {
-    let cosR = cos(rotation);
-    let sinR = sin(rotation);
-    corner = vec2<f32>(
-      corner.x * cosR - corner.y * sinR,
-      corner.x * sinR + corner.y * cosR
-    );
-  }
+  let direction = QUAD_UVS[cornerIndex];
   let size = vec2<f32>(glyphWidth, glyphHeight) * baseScale;
+  let imageOffset = billboardImageOffset(direction, input.sdfParams.zw, size, rotation);
+  let screenOffset = input.compressedAttr0.zw + basePixelOffset;
   // Include pixelRatio (highResMultiplier) in the CSS-px to device-px
   // conversion; see BillboardCollection.wgsl.
   let pixelToClip = (2.0 * camera.highResMultiplier) / camera.viewportSize;
-  clipPos.x += (corner.x * size.x + basePixelOffset.x) * pixelToClip.x * clipPos.w;
-  clipPos.y += (corner.y * size.y + basePixelOffset.y) * pixelToClip.y * clipPos.w;
+  if (input.miscFlags.y > 0.5) {
+    clipPos = clipPos + billboardMetersToClip(imageOffset, camera.mvpRelativeToEye, camera.eyeToModel);
+    clipPos.x += screenOffset.x * pixelToClip.x * clipPos.w;
+    clipPos.y += screenOffset.y * pixelToClip.y * clipPos.w;
+  } else {
+    clipPos.x += (imageOffset.x + screenOffset.x) * pixelToClip.x * clipPos.w;
+    clipPos.y += (imageOffset.y + screenOffset.y) * pixelToClip.y * clipPos.w;
+  }
 
   output.position = clipPos;
   output.currentCenterClip = currentCenterClip;

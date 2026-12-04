@@ -1,10 +1,11 @@
 // BillboardCollection.wgsl — Instanced billboard rendering for CesiumJS WebGPU
 // Each billboard is an instanced screen-aligned quad with texture atlas support.
 //
-// Instance data layout (176 bytes per billboard, 11 x vec4):
+// Instance data layout (208 bytes per billboard, 13 x vec4):
 //   @location(0)  posHighAndScale:           vec4<f32> — encodedPosition.high.xyz, uniformScale
 //   @location(1)  posLowAndRotation:         vec4<f32> — encodedPosition.low.xyz, rotation
-//   @location(2)  compressedAttr0:           vec4<f32> — pixelOffset.xy, alignedAxis.xy
+//   @location(2)  compressedAttr0:           vec4<f32> — pixelOffset.xy (y down, as the API
+//                                              takes it), alignedAxis.xy
 //   @location(3)  compressedAttr1:           vec4<f32> — imageRect (x,y,w,h in atlas, normalized)
 //   @location(4)  color:                     vec4<f32> — rgba
 //   @location(5)  miscFlags:                 vec4<f32> — show, sizeInMeters, width, height
@@ -21,6 +22,10 @@
 //                                              .y = depthOrigin.y (-1 / 0 / +1 vertical anchor)
 //                                              .z = enableDepthCheck (1.0 if not below ellipsoid; 0 → skip)
 //                                              .w = reserved
+//   @location(11) originAndTranslate:        vec4<f32> — horizontalOrigin, verticalOrigin
+//                                              (BASELINE packed as BOTTOM), translate.xy in
+//                                              pixels with y up (label glyph and background layout)
+//   @location(12) eyeOffset:                 vec4<f32> — eyeOffset.xyz in meters, .w reserved
 //
 // Trailing slots (perInstanceFlags + 3 NearFarScalars + threePointAttribs)
 // are only consumed by the DISABLE_DEPTH_DISTANCE, SPLIT_ENABLED,
@@ -32,7 +37,10 @@
 
 struct CameraUniforms {
   mvpRelativeToEye: mat4x4<f32>,
-  viewRotation: mat4x4<f32>,
+  // Inverse of the relative-to-eye model-view matrix: maps an eye-space
+  // direction (an eye offset, or a quad offset in meters) into the model frame
+  // the instance positions are encoded in.
+  eyeToModel: mat4x4<f32>,
   encodedCameraHigh: vec3<f32>,
   // Former `_pad0` / `_pad1` lanes carry the log-depth frustum near/far, and
   // formerly implicit float 46 carries oneOverLog2FarDepthFromNearPlusOne.
@@ -131,6 +139,8 @@ struct VertexInput {
   @location(9) scaleByDistance: vec4<f32>,
   // Depth origin and enable flag for the three-point depth check.
   @location(10) threePointAttribs: vec4<f32>,
+  @location(11) originAndTranslate: vec4<f32>,
+  @location(12) eyeOffset: vec4<f32>,
 };
 
 struct VertexOutput {
@@ -228,26 +238,70 @@ fn candidateGlobeCompareDepth(clipPos: vec4<f32>) -> f32 {
   //>>endif
 }
 
-// WGSL port of WebGL's `addScreenSpaceOffset` helper. Computes the clip position
-// of a corner of a billboard given the anchor's clipPos, a direction
-// in {(0,0), (0,1), (1,1)} for the WebGL 3-point sample-point set,
-// the label origin in {-1, 0, +1}², the billboard size in pixels,
-// the pixelOffset, the rotation, and the pixel→clip scale.
-//
-// `originScale` follows the WebGL expression without negation:
-// `originTranslate = origin * abs(halfSize)`.
-//   halfSize = size * 0.5
-//   halfSizeOffset = halfSize * (direction * 2 - 1)   // [-half, +half]
-//   originScale = origin * abs(halfSize)              // shift along origin
-//   total = rotate(halfSizeOffset + originScale) + pixelOffset
-// `direction = (0,0)` → BL corner; `(0,1)` → TL; `(1,1)` → TR. These
-// are the three sample points the WebGL 3-point check uses.
-// `origin` uses Cesium's HorizontalOrigin / VerticalOrigin enums —
-// HorizontalOrigin: CENTER=0, LEFT=+1, RIGHT=-1; VerticalOrigin:
-// CENTER=0, BOTTOM=+1, TOP=-1. With `origin.x = +1` (LEFT), the
-// label is anchored at its left edge → label center sits +halfSize.x
-// to the right of the anchor → `originTranslate = +1 * abs(half) =
-// +abs(half)`. No negation.
+// Offset of one quad corner from the billboard's anchor, before the pixel
+// offset: the image part of WebGL's `addScreenSpaceOffset`
+// (BillboardCollectionVS.glsl). `direction` is the corner in {0, 1}^2
+// (0 = left / bottom), `size` the scaled image size, `rotation` radians
+// counter-clockwise. Only the half-size corner is rotated; the origin shift
+// `origin * abs(halfSize)` is added unrotated. `origin` holds the
+// HorizontalOrigin / VerticalOrigin values: LEFT and BOTTOM are +1, which puts
+// the image to the right of and above the anchor; RIGHT and TOP are -1. The
+// result is in pixels, or in eye-space meters for a `sizeInMeters` billboard,
+// with y up.
+fn billboardImageOffset(
+  direction: vec2<f32>,
+  origin: vec2<f32>,
+  size: vec2<f32>,
+  rotation: f32,
+) -> vec2<f32> {
+  let halfSize = size * 0.5;
+  let corner = halfSize * (direction * 2.0 - 1.0);
+  let originTranslate = origin * abs(halfSize);
+  if (abs(rotation) <= 0.001) {
+    return corner + originTranslate;
+  }
+  let cosR = cos(rotation);
+  let sinR = sin(rotation);
+  return vec2<f32>(
+    corner.x * cosR - corner.y * sinR,
+    corner.x * sinR + corner.y * cosR
+  ) + originTranslate;
+}
+
+// Clip-space displacement of an eye-space offset given in meters, for the
+// image part of a `sizeInMeters` billboard. `eyeToModel` takes the eye-space
+// offset into the model frame and `mvpRelativeToEye` projects it, which is the
+// projection applied to the eye-space offset; w is unchanged.
+fn billboardMetersToClip(
+  offsetMeters: vec2<f32>,
+  mvpRelativeToEye: mat4x4<f32>,
+  eyeToModel: mat4x4<f32>,
+) -> vec4<f32> {
+  return mvpRelativeToEye * (eyeToModel * vec4<f32>(offsetMeters.x, offsetMeters.y, 0.0, 0.0));
+}
+
+// `czm_eyeOffset` (Builtin/Functions/eyeOffset.glsl) applied to a
+// relative-to-eye position in the model frame: x and y move the anchor along
+// the eye's right and up axes; z moves it along the view ray, scaled the way
+// WebGL normalizes the homogeneous eye position (w = 1). A zero offset returns
+// the position untouched.
+fn billboardEyeOffset(
+  positionRTE: vec3<f32>,
+  eyeOffset: vec3<f32>,
+  eyeToModel: mat4x4<f32>,
+) -> vec3<f32> {
+  if (eyeOffset.x == 0.0 && eyeOffset.y == 0.0 && eyeOffset.z == 0.0) {
+    return positionRTE;
+  }
+  let lateral = eyeToModel * vec4<f32>(eyeOffset.x, eyeOffset.y, 0.0, 0.0);
+  let along = eyeOffset.z / sqrt(dot(positionRTE, positionRTE) + 1.0);
+  return positionRTE + vec3<f32>(lateral.x, lateral.y, lateral.z) + positionRTE * along;
+}
+
+// WGSL port of WebGL's `addScreenSpaceOffset` for the three-point depth check:
+// the clip position of the sample point `direction` ((0,0) bottom left,
+// (0,1) top left, (1,1) top right) of a quad anchored at `anchorClip` with
+// the depth-check `origin`. `pixelOffset` is in pixels with y up.
 fn addScreenSpaceOffsetClip(
   anchorClip: vec4<f32>,
   direction: vec2<f32>,
@@ -257,48 +311,23 @@ fn addScreenSpaceOffsetClip(
   rotation: f32,
   pixelToClip: vec2<f32>,
 ) -> vec4<f32> {
-  let halfSize = size * 0.5;
-  var halfSizeOffset = halfSize * (direction * 2.0 - 1.0);
-  let originTranslate = origin * abs(halfSize);
-  // 4th-pass audit fix — WebGL `BillboardCollectionVS.glsl:73-74`
-  // rotates ONLY the direction-adjusted `halfSize`. Lines 83-84 then
-  // add `originTranslate` and `pixelOffset` UN-rotated. Earlier
-  // attempts rotated the whole sum, which produced wrong sample
-  // points when both rotation and origin (or pixelOffset) were
-  // simultaneously non-zero.
-  if (abs(rotation) > 0.001) {
-    let cosR = cos(rotation);
-    let sinR = sin(rotation);
-    halfSizeOffset = vec2<f32>(
-      halfSizeOffset.x * cosR - halfSizeOffset.y * sinR,
-      halfSizeOffset.x * sinR + halfSizeOffset.y * cosR,
-    );
-  }
-  let totalOffset = halfSizeOffset + originTranslate + pixelOffset;
+  let totalOffset = billboardImageOffset(direction, origin, size, rotation) + pixelOffset;
   var clipPos = anchorClip;
   clipPos.x = clipPos.x + totalOffset.x * pixelToClip.x * clipPos.w;
   clipPos.y = clipPos.y + totalOffset.y * pixelToClip.y * clipPos.w;
   return clipPos;
 }
 
-// Quad corner offsets (2 triangles = 6 vertices)
-const QUAD_OFFSETS = array<vec2<f32>, 6>(
-  vec2<f32>(-0.5, -0.5),
-  vec2<f32>( 0.5, -0.5),
-  vec2<f32>( 0.5,  0.5),
-  vec2<f32>(-0.5, -0.5),
-  vec2<f32>( 0.5,  0.5),
-  vec2<f32>(-0.5,  0.5),
-);
-
-// WebGL's `BillboardCollectionVS.glsl` computes
+// The six quad vertices (two triangles) as WebGL's `direction` attribute:
+// each is both the corner in {0, 1}^2 for `billboardImageOffset` and the
+// texture-coordinate selector. WebGL's `BillboardCollectionVS.glsl` computes
 // `textureCoordinatesBottomLeft + direction * range`, mapping the
 // screen-bottom quad corner to the atlas rectangle's minimum v and the
 // screen-top corner to its maximum v. Both backends upload the atlas with
 // `flipY=true`, placing the image bottom at v=0, so reversing this mapping
-// vertically flips asymmetric images and label glyphs. `QUAD_OFFSETS.y`
-// increases upward after the positive `pixelToClip.y` transform; therefore
-// corner.y=-0.5 maps to v=0 and corner.y=+0.5 maps to v=1.
+// vertically flips asymmetric images and label glyphs. Clip-space y increases
+// upward after the positive `pixelToClip.y` transform, so direction.y = 0 is
+// the bottom edge and maps to v = 0.
 const QUAD_UVS = array<vec2<f32>, 6>(
   vec2<f32>(0.0, 0.0),
   vec2<f32>(1.0, 0.0),
@@ -325,13 +354,15 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   let posLow = input.posLowAndRotation.xyz;
   let baseScale = input.posHighAndScale.w;
   let rotation = input.posLowAndRotation.w;
-  let basePixelOffset = input.compressedAttr0.xy;
+  // The pixel offset is packed as the API takes it, y down the screen; flip it
+  // to clip-space y up as BillboardCollectionVS.glsl does when it unpacks it.
+  let basePixelOffset = vec2<f32>(input.compressedAttr0.x, -input.compressedAttr0.y);
   let imageRect = input.compressedAttr1; // x,y,w,h in atlas (normalized)
   let billboardWidth = input.miscFlags.z;
   let billboardHeight = input.miscFlags.w;
 
-  // RTE position to clip space
-  let positionRTE = translateRelativeToEye(posHigh, posLow, camera.encodedCameraHigh, camera.encodedCameraLow);
+  // RTE position, moved by the eye offset, to clip space.
+  let positionRTE = billboardEyeOffset(translateRelativeToEye(posHigh, posLow, camera.encodedCameraHigh, camera.encodedCameraLow), input.eyeOffset.xyz, camera.eyeToModel);
   var clipPos = camera.mvpRelativeToEye * vec4<f32>(positionRTE, 1.0);
 
   // Squared eye distance is hoisted because five distance-aware gates (DDC,
@@ -345,11 +376,14 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   // before the corner expansion. WebGL's `BillboardCollectionVS.glsl:228-236`
   // multiplies `scale *= distanceScale` and pushes the vertex behind
   // the near plane when the result is exactly 0 (matching that path).
-  // `effectiveScale` is the post-gate value used downstream.
+  // `effectiveScale` is the post-gate value used downstream. The translate
+  // (label glyph and background layout) scales with it, as in WebGL.
   var effectiveScale: f32 = baseScale;
+  var translate = input.originAndTranslate.zw;
   //>>ifdef EYE_DISTANCE_SCALING
   let distScale = czm_nearFarScalar(input.scaleByDistance, camDistSq);
   effectiveScale = effectiveScale * distScale;
+  translate = translate * distScale;
   if (distScale == 0.0) {
     clipPos = vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
@@ -365,22 +399,16 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   effectivePixelOffset = effectivePixelOffset * pxScale;
   //>>endif
 
-  // Corner offset
-  let cornerIndex = input.vertexIndex % 6u;
-  var corner = QUAD_OFFSETS[cornerIndex];
-
-  // Apply rotation
-  if (abs(rotation) > 0.001) {
-    let cosR = cos(rotation);
-    let sinR = sin(rotation);
-    corner = vec2<f32>(
-      corner.x * cosR - corner.y * sinR,
-      corner.x * sinR + corner.y * cosR
-    );
-  }
-
-  // Billboard size in pixels (post-distance-scaling)
+  // Billboard size in pixels, or meters for `sizeInMeters` (post-distance-scaling)
   let size = vec2<f32>(billboardWidth, billboardHeight) * effectiveScale;
+
+  // Corner offset: the scaled, rotated image corner shifted by the origin,
+  // plus the translate and the pixel offset (BillboardCollectionVS.glsl
+  // addScreenSpaceOffset).
+  let cornerIndex = input.vertexIndex % 6u;
+  let direction = QUAD_UVS[cornerIndex];
+  let imageOffset = billboardImageOffset(direction, input.originAndTranslate.xy, size, rotation);
+  let screenOffset = translate + effectivePixelOffset;
 
   // Convert CSS-pixel offsets to clip space.
   // `viewportSize` is the device-pixel drawing buffer (canvas.width =
@@ -391,9 +419,17 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   // (= frameState.pixelRatio) into the pixel→clip factor. Omitting it would
   // render billboards and labels at 1/pixelRatio the linear size (1/4 area at
   // DPR 2). Matches BufferPointMaterial.wgsl's `outerRadius * pixelRatio`.
+  // A `sizeInMeters` image part is an eye-space offset in meters; the
+  // translate and pixel offset stay in pixels, as in WebGL.
   let pixelToClip = (2.0 * camera.highResMultiplier) / camera.viewportSize;
-  clipPos.x += (corner.x * size.x + effectivePixelOffset.x) * pixelToClip.x * clipPos.w;
-  clipPos.y += (corner.y * size.y + effectivePixelOffset.y) * pixelToClip.y * clipPos.w;
+  if (input.miscFlags.y > 0.5) {
+    clipPos = clipPos + billboardMetersToClip(imageOffset, camera.mvpRelativeToEye, camera.eyeToModel);
+    clipPos.x += screenOffset.x * pixelToClip.x * clipPos.w;
+    clipPos.y += screenOffset.y * pixelToClip.y * clipPos.w;
+  } else {
+    clipPos.x += (imageOffset.x + screenOffset.x) * pixelToClip.x * clipPos.w;
+    clipPos.y += (imageOffset.y + screenOffset.y) * pixelToClip.y * clipPos.w;
+  }
 
   //>>ifdef DISTANCE_DISPLAY_CONDITION
   // Gate visibility by the squared camera-to-billboard distance against the per-instance
@@ -503,10 +539,10 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   ) {
     // Three sample points: anchor (depthOrigin), top (depthOrigin +
     // vec2(0,1)), top-right (depthOrigin + vec2(1,1)). depthOrigin
-    // comes from `threePointAttribs.xy` (label-only — billboards
-    // default to 0,0 which is "inherit base origin"). The WebGL flow
-    // resolves the "inherit" case in JS; we accept the JS-side value
-    // here as-is.
+    // comes from `threePointAttribs.xy`: the billboard's own origin, with
+    // a label's horizontal origin in x for label billboards. WebGL
+    // resolves the same choice in its vertex shader; the packer resolves
+    // it here.
     let depthOrigin = input.threePointAttribs.xy;
     let anchorClip = camera.mvpRelativeToEye * vec4<f32>(positionRTE, 1.0);
     let labelSize3PD = vec2<f32>(billboardWidth, billboardHeight) * effectiveScale;
@@ -687,7 +723,7 @@ fn fragmentMain(input: VertexOutput) -> FragOutput {
 // correct velocity for every fragment.
 //
 // Prev-instance VB (slot 1 on the velocity pipeline) carries
-// `(prevPosHigh, _, prevPosLow, _)` at locations 11-12. The renderer
+// `(prevPosHigh, _, prevPosLow, _)` at locations 13-14. The renderer
 // maintains it as a CPU-side mirror of the previous frame's instance
 // buffer; on the first frame it's zero-initialized and `prevPosHigh ==
 // prevPosLow == 0`, so velocity emerges as `currentNdc - 0` — equivalent
@@ -707,11 +743,13 @@ struct VelocityVertexInput {
   @location(8) pixelOffsetScaleByDistance: vec4<f32>,
   @location(9) scaleByDistance: vec4<f32>,
   @location(10) threePointAttribs: vec4<f32>,
+  @location(11) originAndTranslate: vec4<f32>,
+  @location(12) eyeOffset: vec4<f32>,
   // Slot 1: prev-frame instance data — only positions matter for
   // center-delta velocity. The renderer binds the same per-instance
   // buffer as slot 1 with one frame of lag.
-  @location(11) prevPosHighAndScale: vec4<f32>,
-  @location(12) prevPosLowAndRotation: vec4<f32>,
+  @location(13) prevPosHighAndScale: vec4<f32>,
+  @location(14) prevPosLowAndRotation: vec4<f32>,
 };
 
 struct VelocityVertexOutput {
@@ -741,7 +779,7 @@ fn vertexVelocityMain(input: VelocityVertexInput) -> VelocityVertexOutput {
   let posLow = input.posLowAndRotation.xyz;
   let baseScale = input.posHighAndScale.w;
   let rotation = input.posLowAndRotation.w;
-  let basePixelOffset = input.compressedAttr0.xy;
+  let basePixelOffset = vec2<f32>(input.compressedAttr0.x, -input.compressedAttr0.y);
   let billboardWidth = input.miscFlags.z;
   let billboardHeight = input.miscFlags.w;
 
@@ -761,28 +799,29 @@ fn vertexVelocityMain(input: VelocityVertexInput) -> VelocityVertexOutput {
   let prevCenterClip =
     camera.previousMvpRelativeToEye * vec4<f32>(prevPositionRTE, 1.0);
 
-  // Rasterize the quad at the CURRENT-frame position so the velocity
-  // texture covers the same pixels the color pass touched. (Sampling
-  // velocity at the current pixel returns this fragment's NDC delta.)
-  var clipPos = currentCenterClip;
+  // Rasterize the quad at the CURRENT-frame position, moved by the eye
+  // offset as the color pass moves it, so the velocity texture covers the
+  // same pixels the color pass touched. (Sampling velocity at the current
+  // pixel returns this fragment's NDC delta.)
+  var clipPos = camera.mvpRelativeToEye * vec4<f32>(billboardEyeOffset(positionRTE, input.eyeOffset.xyz, camera.eyeToModel), 1.0);
 
   let cornerIndex = input.vertexIndex % 6u;
-  var corner = QUAD_OFFSETS[cornerIndex];
-  if (abs(rotation) > 0.001) {
-    let cosR = cos(rotation);
-    let sinR = sin(rotation);
-    corner = vec2<f32>(
-      corner.x * cosR - corner.y * sinR,
-      corner.x * sinR + corner.y * cosR
-    );
-  }
+  let direction = QUAD_UVS[cornerIndex];
   let size = vec2<f32>(billboardWidth, billboardHeight) * baseScale;
-  // Use the same CSS-px to device-px conversion as the color VS so the
-  // velocity quad covers exactly the pixels the color pass
+  let imageOffset = billboardImageOffset(direction, input.originAndTranslate.xy, size, rotation);
+  let screenOffset = input.originAndTranslate.zw + basePixelOffset;
+  // Use the same CSS-px to device-px conversion and corner placement as the
+  // color VS so the velocity quad covers exactly the pixels the color pass
   // rasterized.
   let pixelToClip = (2.0 * camera.highResMultiplier) / camera.viewportSize;
-  clipPos.x += (corner.x * size.x + basePixelOffset.x) * pixelToClip.x * clipPos.w;
-  clipPos.y += (corner.y * size.y + basePixelOffset.y) * pixelToClip.y * clipPos.w;
+  if (input.miscFlags.y > 0.5) {
+    clipPos = clipPos + billboardMetersToClip(imageOffset, camera.mvpRelativeToEye, camera.eyeToModel);
+    clipPos.x += screenOffset.x * pixelToClip.x * clipPos.w;
+    clipPos.y += screenOffset.y * pixelToClip.y * clipPos.w;
+  } else {
+    clipPos.x += (imageOffset.x + screenOffset.x) * pixelToClip.x * clipPos.w;
+    clipPos.y += (imageOffset.y + screenOffset.y) * pixelToClip.y * clipPos.w;
+  }
 
   output.position = clipPos;
   output.currentCenterClip = currentCenterClip;

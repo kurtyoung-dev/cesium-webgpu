@@ -1,10 +1,11 @@
 // BillboardCollectionPick.wgsl — Pick shader for instanced billboard rendering
 // Same vertex logic as BillboardCollection.wgsl but outputs pick color instead of texture.
 //
-// Instance data layout (160 bytes per billboard, 10 x vec4):
+// Instance data layout (208 bytes per billboard, 13 x vec4; the pick stage
+// reads the ten below and the two placement slots at 11 and 12):
 //   @location(0) posHighAndScale:           vec4<f32> — encodedPosition.high.xyz, uniformScale
 //   @location(1) posLowAndRotation:         vec4<f32> — encodedPosition.low.xyz, rotation
-//   @location(2) compressedAttr0:           vec4<f32> — pixelOffset.xy, alignedAxis.xy
+//   @location(2) compressedAttr0:           vec4<f32> — pixelOffset.xy (y down), alignedAxis.xy
 //   @location(3) compressedAttr1:           vec4<f32> — imageRect (x,y,w,h in atlas, normalized)
 //   @location(4) pickColor:                 vec4<f32> — pick ID rgba
 //   @location(5) miscFlags:                 vec4<f32> — show, sizeInMeters, width, height
@@ -15,6 +16,8 @@
 //   @location(7) translucencyByDistance:    vec4<f32> — near, nearAlpha, far, farAlpha
 //   @location(8) pixelOffsetScaleByDistance: vec4<f32> — near, nearScale, far, farScale
 //   @location(9) scaleByDistance:           vec4<f32> — near, nearScale, far, farScale
+//   @location(11) originAndTranslate:       vec4<f32> — horizontalOrigin, verticalOrigin, translate.xy
+//   @location(12) eyeOffset:                vec4<f32> — eyeOffset.xyz in meters
 //
 // The pick path applies disable-depth distance, split clipping, DDC,
 // translucency, pixel offset, and scaling the same way the color path does so
@@ -24,7 +27,8 @@
 
 struct CameraUniforms {
   mvpRelativeToEye: mat4x4<f32>,
-  viewRotation: mat4x4<f32>,
+  // Inverse of the relative-to-eye model-view matrix; see BillboardCollection.wgsl.
+  eyeToModel: mat4x4<f32>,
   encodedCameraHigh: vec3<f32>,
   // The pick pipeline reuses the color bind group and the same camera UB as
   // the color path. Padding lanes carry the log-depth encode frustum (near at
@@ -93,6 +97,8 @@ struct VertexInput {
   @location(7) translucencyByDistance: vec4<f32>,
   @location(8) pixelOffsetScaleByDistance: vec4<f32>,
   @location(9) scaleByDistance: vec4<f32>,
+  @location(11) originAndTranslate: vec4<f32>,
+  @location(12) eyeOffset: vec4<f32>,
 };
 
 // `czm_nearFarScalar` for the pick path. Its implementation matches the color
@@ -126,19 +132,55 @@ fn translateRelativeToEye(posHigh: vec3<f32>, posLow: vec3<f32>, camHigh: vec3<f
   return (posHigh - camHigh) + (posLow - camLow);
 }
 
-// Quad corner offsets (2 triangles = 6 vertices)
-const QUAD_OFFSETS = array<vec2<f32>, 6>(
-  vec2<f32>(-0.5, -0.5),
-  vec2<f32>( 0.5, -0.5),
-  vec2<f32>( 0.5,  0.5),
-  vec2<f32>(-0.5, -0.5),
-  vec2<f32>( 0.5,  0.5),
-  vec2<f32>(-0.5,  0.5),
-);
+// The quad placement helpers match BillboardCollection.wgsl, which documents
+// them; WGSL files do not share helpers, so they are repeated here and the
+// pick quad covers the pixels the color quad covers.
+fn billboardImageOffset(
+  direction: vec2<f32>,
+  origin: vec2<f32>,
+  size: vec2<f32>,
+  rotation: f32,
+) -> vec2<f32> {
+  let halfSize = size * 0.5;
+  let corner = halfSize * (direction * 2.0 - 1.0);
+  let originTranslate = origin * abs(halfSize);
+  if (abs(rotation) <= 0.001) {
+    return corner + originTranslate;
+  }
+  let cosR = cos(rotation);
+  let sinR = sin(rotation);
+  return vec2<f32>(
+    corner.x * cosR - corner.y * sinR,
+    corner.x * sinR + corner.y * cosR
+  ) + originTranslate;
+}
 
-// Use the color pass's v orientation for the pick quad so atlas-alpha discard
-// rejects the same transparent pixels that the color pass leaves invisible.
-// See `BillboardCollection.wgsl` for the coordinate derivation.
+fn billboardMetersToClip(
+  offsetMeters: vec2<f32>,
+  mvpRelativeToEye: mat4x4<f32>,
+  eyeToModel: mat4x4<f32>,
+) -> vec4<f32> {
+  return mvpRelativeToEye * (eyeToModel * vec4<f32>(offsetMeters.x, offsetMeters.y, 0.0, 0.0));
+}
+
+fn billboardEyeOffset(
+  positionRTE: vec3<f32>,
+  eyeOffset: vec3<f32>,
+  eyeToModel: mat4x4<f32>,
+) -> vec3<f32> {
+  if (eyeOffset.x == 0.0 && eyeOffset.y == 0.0 && eyeOffset.z == 0.0) {
+    return positionRTE;
+  }
+  let lateral = eyeToModel * vec4<f32>(eyeOffset.x, eyeOffset.y, 0.0, 0.0);
+  let along = eyeOffset.z / sqrt(dot(positionRTE, positionRTE) + 1.0);
+  return positionRTE + vec3<f32>(lateral.x, lateral.y, lateral.z) + positionRTE * along;
+}
+
+// The quad vertices as WebGL's `direction` attribute (corner and texture
+// coordinate selector). Use the color pass's v orientation for the pick quad
+// so atlas-alpha discard rejects the same transparent pixels that the color
+// pass leaves invisible. See `BillboardCollection.wgsl` for the coordinate
+// derivation.
 const QUAD_UVS = array<vec2<f32>, 6>(
   vec2<f32>(0.0, 0.0),
   vec2<f32>(1.0, 0.0),
@@ -165,13 +207,14 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   let posLow = input.posLowAndRotation.xyz;
   let baseScale = input.posHighAndScale.w;
   let rotation = input.posLowAndRotation.w;
-  let basePixelOffset = input.compressedAttr0.xy;
+  // The pixel offset is packed y down; flip it to clip-space y up.
+  let basePixelOffset = vec2<f32>(input.compressedAttr0.x, -input.compressedAttr0.y);
   let imageRect = input.compressedAttr1;
   let billboardWidth = input.miscFlags.z;
   let billboardHeight = input.miscFlags.w;
 
-  // RTE position to clip space
-  let positionRTE = translateRelativeToEye(posHigh, posLow, camera.encodedCameraHigh, camera.encodedCameraLow);
+  // RTE position, moved by the eye offset, to clip space
+  let positionRTE = billboardEyeOffset(translateRelativeToEye(posHigh, posLow, camera.encodedCameraHigh, camera.encodedCameraLow), input.eyeOffset.xyz, camera.eyeToModel);
   var clipPos = camera.mvpRelativeToEye * vec4<f32>(positionRTE, 1.0);
 
   // Hoist the squared eye distance because the distance-aware gates reuse it.
@@ -181,9 +224,11 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   // before the corner expansion so a `scaleByDistance.farValue=0`
   // billboard collapses and is unpickable. Mirrors the color path.
   var effectiveScale: f32 = baseScale;
+  var translate = input.originAndTranslate.zw;
   //>>ifdef EYE_DISTANCE_SCALING
   let distScale = czm_nearFarScalar(input.scaleByDistance, camDistSq);
   effectiveScale = effectiveScale * distScale;
+  translate = translate * distScale;
   if (distScale == 0.0) {
     clipPos = vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
@@ -197,30 +242,28 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   effectivePixelOffset = effectivePixelOffset * pxScale;
   //>>endif
 
-  // Corner offset
-  let cornerIndex = input.vertexIndex % 6u;
-  var corner = QUAD_OFFSETS[cornerIndex];
-
-  // Apply rotation
-  if (abs(rotation) > 0.001) {
-    let cosR = cos(rotation);
-    let sinR = sin(rotation);
-    corner = vec2<f32>(
-      corner.x * cosR - corner.y * sinR,
-      corner.x * sinR + corner.y * cosR
-    );
-  }
-
-  // Billboard size in pixels (post-distance-scaling)
+  // Billboard size in pixels, or meters for `sizeInMeters` (post-distance-scaling)
   let size = vec2<f32>(billboardWidth, billboardHeight) * effectiveScale;
+
+  // Corner offset, as the color pass places it.
+  let cornerIndex = input.vertexIndex % 6u;
+  let direction = QUAD_UVS[cornerIndex];
+  let imageOffset = billboardImageOffset(direction, input.originAndTranslate.xy, size, rotation);
+  let screenOffset = translate + effectivePixelOffset;
 
   // Convert CSS-pixel offsets to clip space. Pick quads must cover the same
   // device pixels as the color pass so picks land on the rendered billboard.
   // Bake pixelRatio (highResMultiplier) into the CSS-px to device-px
   // conversion; see BillboardCollection.wgsl.
   let pixelToClip = (2.0 * camera.highResMultiplier) / camera.viewportSize;
-  clipPos.x += (corner.x * size.x + effectivePixelOffset.x) * pixelToClip.x * clipPos.w;
-  clipPos.y += (corner.y * size.y + effectivePixelOffset.y) * pixelToClip.y * clipPos.w;
+  if (input.miscFlags.y > 0.5) {
+    clipPos = clipPos + billboardMetersToClip(imageOffset, camera.mvpRelativeToEye, camera.eyeToModel);
+    clipPos.x += screenOffset.x * pixelToClip.x * clipPos.w;
+    clipPos.y += screenOffset.y * pixelToClip.y * clipPos.w;
+  } else {
+    clipPos.x += (imageOffset.x + screenOffset.x) * pixelToClip.x * clipPos.w;
+    clipPos.y += (imageOffset.y + screenOffset.y) * pixelToClip.y * clipPos.w;
+  }
 
   //>>ifdef DISTANCE_DISPLAY_CONDITION
   // Out-of-window DDC billboards collapse to a degenerate clip position so the
@@ -295,7 +338,7 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   //>>endif
 
   // Texture coordinates from atlas rect (used for alpha discard)
-  let baseUV = QUAD_UVS[cornerIndex];
+  let baseUV = direction;
   output.texCoord = vec2<f32>(
     imageRect.x + baseUV.x * imageRect.z,
     imageRect.y + baseUV.y * imageRect.w

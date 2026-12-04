@@ -78,6 +78,7 @@ export const RIG_TAGS = Object.freeze([
   "skybox",
   "water",
   "taa",
+  "billboard",
 ]);
 
 /** `readiness.kind` vocabulary a rig may declare. */

@@ -17,6 +17,7 @@ import {
   sampler,
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
+import { webgpuSampleCount } from "./WebGPUSampleCount.js";
 
 interface InvertClassificationCache {
   uniformBuffer: GPUBuffer | null;
@@ -206,9 +207,10 @@ function updateWebGPUInvertClassification(
   const width = context.drawingBufferWidth;
   const height = context.drawingBufferHeight;
   // numSamples is forwarded from FramebufferOrchestrator, which reads
-  // `scene.msaaSamples`. The render-attachment texture must match that sample
-  // count or tile pipelines fail validation against the redirected pass.
-  const sampleCount = numSamples >= 2 ? numSamples : 1;
+  // `scene.msaaSamples`. It is mapped to 1 or 4 as the scene target's count
+  // is, because the render-attachment texture must match the tile pipelines'
+  // sample count or they fail validation against the redirected pass.
+  const sampleCount = webgpuSampleCount(numSamples);
 
   if (!cache.initialized) {
     cache.uniformBuffer = device.createBuffer({

@@ -79,23 +79,25 @@ export function executeSceneGBufferProducer(
   context.endCurrentRenderPass?.();
   const encoder = context._currentCommandEncoder;
   const device = context.device;
-  // Read the depth written by the scene framebuffer, which is also the
-  // source used by the depth debug overlay. `context.depthOnlyTextureView`
-  // belongs to a separate attachment; binding it here produces zero-depth
-  // samples, degenerate unprojected positions, and an all-sentinel G-buffer.
-  const depthView = host._sceneFramebuffer?.depthSampleableView ?? null;
-  if (!encoder || !device || !depthView) {
+  // Read the depth attachment the scene pass wrote, through its depth-only
+  // aspect view at the attachment's own sample count; the dispatcher picks
+  // the `texture_depth_2d` or `texture_depth_multisampled_2d` pipeline from
+  // that count. The framebuffer's `depthSampleableView` is not used: under
+  // MSAA it is the single-sample `r16float` conversion, which neither
+  // pipeline binds. `context.depthOnlyTextureView` belongs to a separate
+  // attachment; binding it here produces zero-depth samples, degenerate
+  // unprojected positions, and an all-sentinel G-buffer.
+  const depthTarget = host._sceneFramebuffer?.colorTarget ?? null;
+  const depthView = depthTarget?.getDepthAspectView() ?? null;
+  if (!encoder || !device || !depthTarget || !depthView) {
     // Surface a missing command encoder, device, or sampleable scene-depth
-    // view instead of silently omitting the G-buffer producer. Multisampled
-    // depth is converted to a sampleable single-sample view when resources
-    // are available.
+    // view instead of silently omitting the G-buffer producer.
     if (!host._gbufferProducerWarnedNoDepth) {
       host._gbufferProducerWarnedNoDepth = true;
       //>>includeStart('debug', pragmas.debug);
       console.warn(
-        "[Phase8a] G-buffer producer skipped: scene depth not sampleable. " +
-          "Set `msaaSamples: 1` on the Viewer/Scene to enable. " +
-          "MSAA support is tracked as Slice 2d.",
+        "[Phase8a] G-buffer producer skipped: no command encoder, device or " +
+          "sampleable scene depth.",
       );
       //>>includeEnd('debug');
     }
@@ -139,13 +141,11 @@ export function executeSceneGBufferProducer(
     return;
   }
 
-  // Pass the scene's sample count so the dispatcher selects the matching
-  // depth pipeline. Read from `scene.msaaSamples`
-  // directly; this is the same value `SceneFramebuffer.update` uses
-  // to build the depth attachment, so the dispatcher's choice of
-  // pipeline matches the actual texture's sample count.
-  const depthSampleCount =
-    (config.scene as unknown as { msaaSamples?: number }).msaaSamples ?? 1;
+  // The depth attachment's own sample count selects the matching pipeline.
+  // `scene.msaaSamples` is the requested rate, not the count: a request of 2
+  // builds a 4-sample attachment, and temporal anti-aliasing builds a
+  // single-sample one.
+  const depthSampleCount = depthTarget.getSampleCount();
   dispatchGBufferNormalsFromDepth(perfMgr, encoder, device, {
     inverseProjection: invProjArr,
     viewportWidth: w,

@@ -83,11 +83,11 @@ const { default: PerspectiveFrustum } = await engine(
 
 const deviceWith = (...features) => ({ features: new Set(features) });
 
-test("the scene target's sample count is the scene's request held to 1..4, and 1 under temporal anti-aliasing", () => {
+test("the scene target's sample count is the scene's request mapped to 1 or 4, and 1 under temporal anti-aliasing", () => {
   assert.equal(sceneTargetSampleCount(false, undefined), 1);
   assert.equal(sceneTargetSampleCount(false, 0), 1);
   assert.equal(sceneTargetSampleCount(false, 1), 1);
-  assert.equal(sceneTargetSampleCount(false, 2), 2);
+  assert.equal(sceneTargetSampleCount(false, 2), 4);
   assert.equal(sceneTargetSampleCount(false, 4), 4);
   assert.equal(sceneTargetSampleCount(false, 8), 4);
   assert.equal(sceneTargetSampleCount(true, 4), 1);

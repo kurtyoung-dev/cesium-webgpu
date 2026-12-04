@@ -540,6 +540,19 @@ export class WebGPURenderTarget {
   }
 
   /**
+   * Gets the depth-only aspect view of the depth attachment itself, at the
+   * target's own sample count: a `texture_depth_2d` binding in single-sample
+   * mode, a `texture_depth_multisampled_2d` binding under MSAA. Returns
+   * undefined unless the descriptor opted in via `depthSamplable: true`.
+   * {@link getSampleCount} gives the count that selects the binding type.
+   *
+   * @returns Depth aspect view or undefined
+   */
+  getDepthAspectView(): GPUTextureView | undefined {
+    return this._depthSampleableView;
+  }
+
+  /**
    * Check if the depth/stencil attachment includes a stencil component.
    *
    * @returns True if the format contains stencil (e.g., `depth24plus-stencil8`)

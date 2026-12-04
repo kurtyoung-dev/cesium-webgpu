@@ -12,31 +12,28 @@
  */
 
 import { WebGPURenderTarget } from "./WebGPURenderTarget.js";
+import { webgpuSampleCount } from "./WebGPUSampleCount.js";
 
 // Texture formats for HDR rendering
 const HDR_FORMAT_PREFERRED = "rgba16float" as GPUTextureFormat;
 const HDR_FORMAT_FALLBACK = "rg11b10ufloat" as GPUTextureFormat;
 const LDR_FORMAT = "rgba8unorm" as GPUTextureFormat;
 
-/** The most samples the scene target is allocated with. */
-const MAX_SCENE_SAMPLES = 4;
-
 /**
  * The sample count the scene target is allocated with for a scene's request.
  * Temporal anti-aliasing renders single-sampled whatever the scene asked for;
- * otherwise the request is held to 1..4.
+ * otherwise the request is mapped to 1 or 4 by `webgpuSampleCount`. Every
+ * scene-pass pipeline reads the result from `context._msaaSamples`.
  *
  * @param taaActive Whether temporal anti-aliasing is on.
  * @param msaaSamples The scene's requested sample count.
- * @returns The sample count of the scene target.
+ * @returns The sample count of the scene target, 1 or 4.
  */
 export function sceneTargetSampleCount(
   taaActive: boolean,
   msaaSamples: number | undefined,
 ): number {
-  return taaActive
-    ? 1
-    : Math.max(1, Math.min(MAX_SCENE_SAMPLES, msaaSamples ?? 1));
+  return taaActive ? 1 : webgpuSampleCount(msaaSamples);
 }
 
 /**

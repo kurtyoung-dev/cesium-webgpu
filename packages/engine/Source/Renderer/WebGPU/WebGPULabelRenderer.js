@@ -26,7 +26,9 @@ import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
 import Cartesian3 from "../../Core/Cartesian3.js";
 import Pass from "../Pass.js";
 import Matrix4 from "../../Core/Matrix4.js";
+import HeightReference from "../../Scene/HeightReference.js";
 import SDFSettings from "../../Scene/SDFSettings.js";
+import VerticalOrigin from "../../Scene/VerticalOrigin.js";
 import WebGPUBuffer from "./WebGPUBuffer.js";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
 import WebGPUCollectionCameraUB from "./WebGPUCollectionCameraUB.js";
@@ -74,8 +76,9 @@ const SDF_EDGE = 1.0 - SDFSettings.CUTOFF; // 0.75
 // and distance display condition) +
 // 12 for 3 NearFarScalars (translucencyByDistance,
 // pixelOffsetScaleByDistance, and scaleByDistance) + 4 for threePointAttribs
-// (depthOrigin + enableDepthCheck for clamp-to-ground terrain occlusion).
-const FLOATS_PER_SDF_INSTANCE = 52;
+// (depthOrigin + enableDepthCheck for clamp-to-ground terrain occlusion) + 4
+// for the eye offset.
+const FLOATS_PER_SDF_INSTANCE = 56;
 const BYTES_PER_SDF_INSTANCE = FLOATS_PER_SDF_INSTANCE * 4;
 const VERTICES_PER_QUAD = 6;
 const UNIFORM_BUFFER_SIZE = 352;
@@ -132,6 +135,7 @@ const scratchPrevModelRTE = new Matrix4();
 const scratchPrevMVPRTE = new Matrix4();
 const scratchPrevCameraMC = new Cartesian3();
 const scratchPrevEncodedCamera = new EncodedCartesian3();
+const scratchEyeToModel = new Matrix4();
 // Per-glyph normalized atlas sub-rect; see the matching scratch and rationale
 // in WebGPUBillboardRenderer.js. Each glyph is
 // a small image packed into a larger SDF atlas, so the full-`(0,0,1,1)`
@@ -161,6 +165,7 @@ const SDF_INSTANCE_BUFFER_LAYOUT = {
     { shaderLocation: 11, offset: 176, format: "float32x4" }, // scaleByDistance
     // Three-point depth check — depthOrigin + enable.
     { shaderLocation: 12, offset: 192, format: "float32x4" }, // threePointAttribs
+    { shaderLocation: 13, offset: 208, format: "float32x4" }, // eyeOffset
   ],
 };
 
@@ -176,7 +181,7 @@ function isGlyphVisible(bb) {
 }
 
 /**
- * Pack ONE glyph billboard's 52-float SDF instance record at `offset`
+ * Pack ONE glyph billboard's 56-float SDF instance record at `offset`
  * floats into `out`. Extracted from the former whole-collection
  * `buildSDFInstanceData` loop so
  * the resident-instance manager owns the resident array + upload policy.
@@ -191,7 +196,8 @@ function packSDFGlyphInstance(out, offset, bb) {
   out[offset + 0] = scratchEncodedPos.high.x;
   out[offset + 1] = scratchEncodedPos.high.y;
   out[offset + 2] = scratchEncodedPos.high.z;
-  out[offset + 3] = bb.scale || 1.0;
+  // A scale of zero collapses the quad, as on WebGL.
+  out[offset + 3] = typeof bb.scale === "number" ? bb.scale : 1.0;
 
   // posLowAndRotation
   out[offset + 4] = scratchEncodedPos.low.x;
@@ -199,21 +205,21 @@ function packSDFGlyphInstance(out, offset, bb) {
   out[offset + 6] = scratchEncodedPos.low.z;
   out[offset + 7] = bb.rotation || 0.0;
 
-  // compressedAttr0: pixelOffset.xy, alignedAxis.xy.
-  // Each glyph's per-character
-  // horizontal advance + vertical baseline is stored in the glyph
-  // billboard's `_translate` (set by LabelCollection.repositionAllGlyphs via
-  // `_setTranslate`), SEPARATE from the label's `_pixelOffset`. WebGL adds
-  // both (`(translate + pixelOffset) * mpp`, BillboardCollectionVS.glsl:84 /
-  // Billboard._computeScreenSpacePosition:1216). Packing only `pixelOffset`
-  // left `_translate` at 0, so every glyph stacked at the same spot — a
-  // 4-letter label rendered ~1 glyph wide. Sum them like WebGL.
+  // compressedAttr0: pixelOffset.xy, translate.xy.
+  // Each glyph's per-character horizontal advance + vertical baseline is
+  // stored in the glyph billboard's `_translate` (set by
+  // LabelCollection.repositionAllGlyphs via `_setTranslate`), SEPARATE from
+  // the label's `_pixelOffset`. WebGL adds both
+  // (`(translate + pixelOffset) * mpp`, BillboardCollectionVS.glsl), with the
+  // pixel offset's y flipped (the API's y runs down the screen) and only the
+  // translate scaled by `scaleByDistance`, so the two are packed apart and
+  // combined in the shader.
   const pixelOffset = bb.pixelOffset || Cartesian2.ZERO;
   const translate = bb._translate || Cartesian2.ZERO;
-  out[offset + 8] = pixelOffset.x + translate.x;
-  out[offset + 9] = pixelOffset.y + translate.y;
-  out[offset + 10] = 0.0;
-  out[offset + 11] = 0.0;
+  out[offset + 8] = pixelOffset.x;
+  out[offset + 9] = pixelOffset.y;
+  out[offset + 10] = translate.x;
+  out[offset + 11] = translate.y;
 
   // compressedAttr1: imageRect (x,y,w,h in atlas, normalized).
   // Pull the real per-glyph atlas sub-rect via
@@ -258,11 +264,19 @@ function packSDFGlyphInstance(out, offset, bb) {
   out[offset + 26] = outlineColor.blue;
   out[offset + 27] = outlineColor.alpha;
 
-  // SDF params: outlineWidth, sdfEdge, 0, 0
+  // SDF params: outlineWidth, sdfEdge, horizontalOrigin, verticalOrigin.
+  // `LabelCollection` gives each glyph billboard a LEFT horizontal origin and
+  // the label's vertical origin; BASELINE is placed as BOTTOM, as
+  // `BillboardCollection` packs it.
+  const horizontalOrigin = bb._horizontalOrigin ?? 0;
+  const verticalOrigin =
+    bb._verticalOrigin === VerticalOrigin.BASELINE
+      ? VerticalOrigin.BOTTOM
+      : (bb._verticalOrigin ?? 0);
   out[offset + 28] = bb.outlineWidth || 0.0;
   out[offset + 29] = SDF_EDGE;
-  out[offset + 30] = 0.0;
-  out[offset + 31] = 0.0;
+  out[offset + 30] = horizontalOrigin;
+  out[offset + 31] = verticalOrigin;
 
   // Depth-test override, split direction, and DDC — perInstanceFlags. Labels inherit
   // `disableDepthTestDistance`, `splitDirection`, and
@@ -300,25 +314,38 @@ function packSDFGlyphInstance(out, offset, bb) {
   packNearFarScalar(out, offset + 44, bb._scaleByDistance, 1.0);
 
   // Three-point depth check — threePointAttribs.
-  //   .x: depthOrigin.x — Label-only "horizontal anchor for the
-  //        depth-check sample point." Label uses HorizontalOrigin
-  //        enum: LEFT=-1, CENTER=0, RIGHT=+1. We read from the
-  //        underlying glyph billboard's `_horizontalOrigin` (set
-  //        by `Label._rebindAllGlyphs`).
-  //   .y: depthOrigin.y — VerticalOrigin enum: TOP=-1, CENTER=0,
-  //        BOTTOM=+1.
+  //   .x: depthOrigin.x — the label's horizontal origin
+  //        (`_labelHorizontalOrigin`, set by
+  //        `LabelCollection.repositionAllGlyphs`), else the glyph's own, as
+  //        BillboardCollectionVS.glsl chooses it.
+  //   .y: depthOrigin.y — the glyph's vertical origin.
   //   .z: enableDepthCheck — 1.0 by default. WebGL can disable this for a
   //        label below the ellipsoid using scene-mode + intersection data;
   //        that edge case is not represented here yet.
   //   .w: reserved.
-  const horizontalOrigin =
-    typeof bb._horizontalOrigin === "number" ? bb._horizontalOrigin : 0;
-  const verticalOrigin =
-    typeof bb._verticalOrigin === "number" ? bb._verticalOrigin : 0;
-  out[offset + 48] = horizontalOrigin;
+  const labelHorizontalOrigin = bb._labelHorizontalOrigin;
+  out[offset + 48] =
+    typeof labelHorizontalOrigin === "number"
+      ? labelHorizontalOrigin
+      : horizontalOrigin;
   out[offset + 49] = verticalOrigin;
   out[offset + 50] = 1.0;
   out[offset + 51] = 0.0;
+
+  // Eye offset in meters; its z grows by 0.5 percent for a height-referenced
+  // label, as `BillboardCollection` writes it.
+  const eyeOffset = bb._eyeOffset;
+  const heightReferenced =
+    defined(bb._heightReference) &&
+    bb._heightReference !== HeightReference.NONE;
+  out[offset + 52] = eyeOffset ? eyeOffset.x : 0.0;
+  out[offset + 53] = eyeOffset ? eyeOffset.y : 0.0;
+  out[offset + 54] = eyeOffset
+    ? heightReferenced
+      ? eyeOffset.z * 1.005
+      : eyeOffset.z
+    : 0.0;
+  out[offset + 55] = 0.0;
 }
 
 /**
@@ -480,7 +507,11 @@ function packUniforms(uniformData, frameState, modelMatrix, labelCollection) {
   Matrix4.multiply(uniformState.projection, scratchMVRTE, scratchMVPRTE);
   Matrix4.pack(scratchMVPRTE, uniformData, 0);
 
-  Matrix4.pack(Matrix4.IDENTITY, uniformData, 16);
+  // eyeToModel: the inverse of the relative-to-eye model-view matrix, which
+  // takes an eye-space eye offset into the frame the glyph positions are
+  // encoded in.
+  Matrix4.inverse(scratchMVRTE, scratchEyeToModel);
+  Matrix4.pack(scratchEyeToModel, uniformData, 16);
 
   // Encode camera in model frame to match per-vertex RTE encoding (C-P5).
   Matrix4.inverse(modelMatrix, scratchInverseModel);
@@ -710,8 +741,8 @@ function buildSDFDescriptor(
  * Second VB layout for the velocity pipeline. Same per-instance stride
  * as the SDF instance buffer (the renderer keeps a one-frame-lagged
  * mirror of the same data); the velocity VS only reads positions via
- * locations 13 (high) + 14 (low), the next free slots after the SDF
- * VS's existing 0-12 attribute set.
+ * locations 14 (high) + 15 (low), the next free slots after the SDF
+ * VS's existing 0-13 attribute set.
  * @private
  */
 const VELOCITY_PREV_INSTANCE_BUFFER_LAYOUT = {
@@ -719,9 +750,9 @@ const VELOCITY_PREV_INSTANCE_BUFFER_LAYOUT = {
   stepMode: "instance",
   attributes: [
     // prevPosHighAndScale at byte 0 — mirrors SDF location 0.
-    { shaderLocation: 13, offset: 0, format: "float32x4" },
+    { shaderLocation: 14, offset: 0, format: "float32x4" },
     // prevPosLowAndRotation at byte 16 — mirrors SDF location 1.
-    { shaderLocation: 14, offset: 16, format: "float32x4" },
+    { shaderLocation: 15, offset: 16, format: "float32x4" },
   ],
 };
 

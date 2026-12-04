@@ -48,7 +48,8 @@ const REGISTRY_CENSUS = {
   // Two more: the TAA cells' sky-and-bars rig (rigs/taa-sky-bars.mjs) and the same scene for the TAA negative control (rigs/taa-sky-bars-control.mjs), tagged taa.
   // Three more: the single-deck specialisation rigs of landing cells E-ON-full, E-ON-full-night and E-ON-full-orbit (cloud).
   // Two more: the subject identity cells' tileset-and-classification rig and cumulus rig, tagged saved-view.
-  total: 315,
+  // Two more: the billboard and label placement grid (rigs/billboard-label-placement-grid.mjs, tagged billboard) and the msaaSamples request ladder (rigs/globe-msaa-request-ladder.mjs, tagged globe).
+  total: 317,
   byTag: {
     "wave-end": 10,
     // The seeded set DX-101 names had 15 cloud rigs. The cloud count reached 17
@@ -134,7 +135,7 @@ const REGISTRY_CENSUS = {
     // The resource-lifetime leg added one globe rig (the default globe at 4x
     // MSAA through a resize ladder) and the first skybox rig (the default sky
     // box with its sources swapped twice in place).
-    globe: 36,
+    globe: 37,
     skybox: 2,
     // The landing cells' teardown and device-loss scene for the water landing
     // (E-T in E11): the coast camera the water lane's job sheet names, with the
@@ -160,6 +161,7 @@ const REGISTRY_CENSUS = {
     water: 46,
     // The TAA cells' rig, six green bars over the sky box, and the control's own copy of it (lib/landing-taa-cells.mjs).
     taa: 2,
+    billboard: 1,
   },
 };
 

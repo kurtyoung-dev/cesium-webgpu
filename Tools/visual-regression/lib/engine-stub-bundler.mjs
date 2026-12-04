@@ -239,6 +239,7 @@ export const SPLIT_COMPANIONS = new Map([
       "WebGPUPointCloudShaders",
     ],
   ],
+  ["WebGPUSceneFramebuffer", ["WebGPUSampleCount"]],
 ]);
 
 /**

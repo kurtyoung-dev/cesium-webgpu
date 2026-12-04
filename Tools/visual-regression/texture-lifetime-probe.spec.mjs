@@ -1,9 +1,9 @@
 // Pure-Node spec for the texture-lifetime probe's own logic: the in-page
 // texture census (driven against fake GPUDevice / GPUTexture prototypes), its
-// summary, the per-label error tally, the sky-corner colour reading and the
-// cell plan.
+// summary, the per-label error tally, the sky-corner colour reading, the cell
+// plan and the msaa request ladder's verdicts.
 //
-// @purpose Pins the GPU texture census counting (per label, repeat destroys counted once, no texture retained), its summary, the per-texture-label error tally, the corner-colour metric and the probe's cell plan and scene refusal, without a browser.
+// @purpose Pins the GPU texture census counting (per label, repeat destroys counted once, no texture retained), its summary, the per-texture-label error tally, the corner-colour metric, the probe's cell plan and scene refusal, and the msaa request ladder's judgement (effective count 4 at every request, no uncaptured or scoped WebGPU error, only that scene judged), without a browser.
 // @status ACTIVE
 //
 // Run: node --test Tools/visual-regression/texture-lifetime-probe.spec.mjs
@@ -16,11 +16,14 @@ import {
   summarizeTextureCensus,
 } from "./lib/gpu-texture-census.mjs";
 import { cornerMeans, dominantChannel } from "./lib/metrics/corner-colour.mjs";
+import { judgeMsaaRequestCell } from "./lib/msaa-request-steps.mjs";
 import {
   NO_TEXTURE_LABEL,
+  lifetimeVerdicts,
   planLifetimeCells,
   tallyErrorsByLabel,
 } from "./probe-texture-lifetime.mjs";
+import MSAA_RIG from "./rigs/globe-msaa-request-ladder.mjs";
 
 function withFakeWebGPU(body) {
   const saved = {
@@ -201,5 +204,111 @@ test("errors are tallied per texture label, and a GlobeDepth line is not counted
     tallyErrorsByLabel({ gateErrors: ["uncaptured GPU error: OOM"] })
       .uncapturedByLabel,
     { [NO_TEXTURE_LABEL]: 1 },
+  );
+});
+
+/** An msaa cell's record: the ladder's steps at `effective`, and its gate. */
+function msaaRecord(
+  effective,
+  { uncaptured = [], scoped = [], lost = null } = {},
+) {
+  return {
+    run: 1,
+    scene: "msaa",
+    renderer: "webgpu",
+    steps: {
+      steps: MSAA_RIG.dials.msaaLadder.map((requested) => ({
+        requested,
+        sceneMsaaSamples: requested,
+        contextMsaaSamples: effective(requested),
+        gateErrors: uncaptured.length,
+        deviceLost: lost,
+      })),
+    },
+    uncapturedErrors: { count: uncaptured.length, first: uncaptured },
+    scopedFaults: { count: scoped.length, first: scoped },
+    deviceLost: lost,
+  };
+}
+
+test("the msaa scene is WebGPU only and not in the default plan", () => {
+  assert.deepEqual(planLifetimeCells({ scene: "msaa" }), [
+    { scene: "msaa", renderer: "webgpu" },
+  ]);
+  assert.equal(
+    planLifetimeCells({}).some((cell) => cell.scene === "msaa"),
+    false,
+  );
+  assert.deepEqual(MSAA_RIG.dials.msaaLadder, [2, 3, 8]);
+  assert.equal(MSAA_RIG.dials.expectedSampleCount, 4);
+});
+
+test("an msaa request passes only at the expected count, with no WebGPU error", () => {
+  const pass = judgeMsaaRequestCell(
+    msaaRecord(() => 4),
+    MSAA_RIG,
+  );
+  assert.deepEqual(
+    pass.map(({ id, pass: ok }) => [id, ok]),
+    [
+      ["msaa-2-effective-count-run1", true],
+      ["msaa-3-effective-count-run1", true],
+      ["msaa-8-effective-count-run1", true],
+      ["msaa-no-webgpu-error-run1", true],
+    ],
+  );
+  // A request passed through as asked (2 stays 2, 3 stays 3) fails its row.
+  const raw = judgeMsaaRequestCell(
+    msaaRecord((requested) => Math.min(requested, 4)),
+    MSAA_RIG,
+  );
+  assert.deepEqual(
+    raw.map(({ pass: ok }) => ok),
+    [false, false, true, true],
+  );
+  // An unread count is not a pass.
+  assert.equal(
+    judgeMsaaRequestCell(
+      msaaRecord(() => null),
+      MSAA_RIG,
+    )[0].pass,
+    false,
+  );
+  const scoped = judgeMsaaRequestCell(
+    msaaRecord(() => 4, {
+      scoped: ["console.error: GPUValidationError: sample count 2"],
+    }),
+    MSAA_RIG,
+  );
+  assert.equal(scoped[3].pass, false);
+  const uncaptured = judgeMsaaRequestCell(
+    msaaRecord(() => 4, { uncaptured: ["uncaptured GPU error: x"] }),
+    MSAA_RIG,
+  );
+  assert.equal(uncaptured[3].pass, false);
+  const lost = judgeMsaaRequestCell(
+    msaaRecord(() => 4, { lost: { reason: "unknown" } }),
+    MSAA_RIG,
+  );
+  assert.equal(lost[3].pass, false);
+});
+
+test("only the msaa scene is judged; the other scenes report", () => {
+  const verdicts = lifetimeVerdicts([
+    {
+      run: 1,
+      captures: [
+        { scene: "resize", renderer: "webgpu", run: 1 },
+        msaaRecord(() => 4),
+      ],
+    },
+  ]);
+  assert.equal(verdicts.length, 4);
+  assert.ok(verdicts.every((verdict) => verdict.id.startsWith("msaa-")));
+  assert.deepEqual(
+    lifetimeVerdicts([
+      { run: 1, captures: [{ scene: "skybox", renderer: "webgl", run: 1 }] },
+    ]),
+    [],
   );
 });

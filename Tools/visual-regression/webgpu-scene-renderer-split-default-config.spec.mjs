@@ -412,8 +412,9 @@ const SPLIT_BASE_STATE = classifySplitBase(SPLIT_BASE_COMMIT);
 
 /**
  * Members whose moved body differs from main's, each by the token runs named
- * here and nothing else. Removing each run once from main's body must give the
- * moved body exactly.
+ * here and nothing else. Removing each `dropped` run once from main's body,
+ * then putting each `replaced` run's `to` in place of its `from` once, in
+ * order, must give the moved body exactly.
  */
 const BODY_DIFFERENCES = {
   "WebGPUSceneRenderer.executeCommands": {
@@ -425,6 +426,81 @@ const BODY_DIFFERENCES = {
     reason:
       "main's body destructures `scene` and `passState` from the config and never reads them; the moved body drops the unused locals",
     dropped: [["scene"], ["passState"]],
+  },
+  "WebGPUSceneRenderer._executeGBufferProducer": {
+    reason:
+      "the producer binds the scene depth attachment's own depth-aspect view at the attachment's own sample count; main's body bound `depthSampleableView` (the single-sample r16float conversion under MSAA, which neither the single-sample nor the multisampled depth pipeline binds) and picked the pipeline from the raw `scene.msaaSamples` (2 builds a 4-sample attachment; temporal anti-aliasing a single-sample one), and its skip warning advised `msaaSamples: 1`",
+    replaced: [
+      {
+        from: [
+          "depthView",
+          "=",
+          "host",
+          ".",
+          "_sceneFramebuffer",
+          "?.",
+          "depthSampleableView",
+        ],
+        to: [
+          "depthTarget",
+          "=",
+          "host",
+          ".",
+          "_sceneFramebuffer",
+          "?.",
+          "colorTarget",
+          "??",
+          "null",
+          "const",
+          "depthView",
+          "=",
+          "depthTarget",
+          "?.",
+          "getDepthAspectView",
+          "(",
+          ")",
+        ],
+      },
+      {
+        from: ["device", "||", "!", "depthView"],
+        to: ["device", "||", "!", "depthTarget", "||", "!", "depthView"],
+      },
+      {
+        from: [
+          '"[Phase8a] G-buffer producer skipped: scene depth not sampleable. "',
+          "+",
+          '"Set `msaaSamples: 1` on the Viewer/Scene to enable. "',
+          "+",
+          '"MSAA support is tracked as Slice 2d."',
+        ],
+        to: [
+          '"[Phase8a] G-buffer producer skipped: no command encoder, device or "',
+          "+",
+          '"sampleable scene depth."',
+        ],
+      },
+      {
+        from: [
+          "(",
+          "config",
+          ".",
+          "scene",
+          "as",
+          "unknown",
+          "as",
+          "msaaSamples",
+          "?",
+          ":",
+          "number",
+          ")",
+          ".",
+          "msaaSamples",
+          "??",
+          "1",
+        ],
+        to: ["depthTarget", ".", "getSampleCount", "(", ")"],
+      },
+    ],
   },
 };
 
@@ -519,6 +595,25 @@ function withoutRuns(tokens, runs) {
   return out;
 }
 
+/**
+ * Put each replacement's `to` run in place of the first occurrence of its
+ * `from` run, in order; `null` when a `from` run is empty or not found.
+ */
+function withReplacedRuns(tokens, replacements) {
+  if (tokens === null) {
+    return null;
+  }
+  let out = [...tokens];
+  for (const { from, to } of replacements) {
+    const at = from.length > 0 ? indexOfRun(out, from) : -1;
+    if (at < 0) {
+      return null;
+    }
+    out = [...out.slice(0, at), ...to, ...out.slice(at + from.length)];
+  }
+  return out;
+}
+
 /** Every finding of the member check for one host class, as text. */
 function memberFindings(className, base = SPLIT_BASE_COMMIT) {
   const relative = `packages/engine/Source/Renderer/WebGPU/${className}.ts`;
@@ -588,8 +683,12 @@ function memberFindings(className, base = SPLIT_BASE_COMMIT) {
       }
       laneBody = bodyTokens(callee.body);
     }
-    const expected = BODY_DIFFERENCES[label]
-      ? withoutRuns(mainBody, BODY_DIFFERENCES[label].dropped)
+    const stated = BODY_DIFFERENCES[label];
+    const expected = stated
+      ? withReplacedRuns(
+          withoutRuns(mainBody, stated.dropped ?? []),
+          stated.replaced ?? [],
+        )
       : mainBody;
     if (expected === null || laneBody.join(" ") !== expected.join(" ")) {
       findings.push(`${label}: body differs from main's`);
@@ -621,7 +720,33 @@ test("the stated body differences each name a reason", () => {
       typeof entry.reason === "string" && entry.reason.length > 0,
       `${label}: a reason`,
     );
+    const dropped = entry.dropped ?? [];
+    const replaced = entry.replaced ?? [];
+    assert.ok(dropped.length + replaced.length > 0, `${label}: a stated run`);
+    for (const { from, to } of replaced) {
+      assert.ok(
+        Array.isArray(from) && from.length > 0 && Array.isArray(to),
+        `${label}: each replacement names a run and what stands in its place`,
+      );
+    }
   }
+});
+
+test("a stated replacement applies once, in order, and refuses a run it cannot find", () => {
+  assert.deepEqual(
+    withReplacedRuns(
+      ["a", "b", "c", "b"],
+      [
+        { from: ["b"], to: ["x", "y"] },
+        { from: ["y", "c"], to: ["z"] },
+      ],
+    ),
+    ["a", "x", "z", "b"],
+  );
+  assert.equal(withReplacedRuns(["a"], [{ from: ["q"], to: [] }]), null);
+  assert.equal(withReplacedRuns(["a"], [{ from: [], to: ["q"] }]), null);
+  assert.equal(withReplacedRuns(null, []), null);
+  assert.deepEqual(withReplacedRuns(["a"], []), ["a"]);
 });
 
 // ── The frustum loop's post-tile hook reaches the 3D Tiles passes ────────────

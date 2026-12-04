@@ -2,14 +2,17 @@
  * Handles WebGPU rendering of BillboardCollection.
  * Billboards are rendered as instanced screen-aligned quads with texture atlas.
  *
- * Instance data layout (160 bytes per billboard, 10 x vec4 = 40 floats):
+ * Instance data layout (208 bytes per billboard, 13 x vec4 = 52 floats):
  *   posHighAndScale(4) + posLowAndRotation(4) + compressedAttr0(4) +
  *   compressedAttr1(4) + color(4) + miscFlags(4) +
  *   perInstanceFlags(4 = disableDepthTestDistance, splitDirection,
  *                    distanceDisplayConditionNearSq, distanceDisplayConditionFarSq) +
  *   translucencyByDistance(4 = near, nearAlpha, far, farAlpha) +
  *   pixelOffsetScaleByDistance(4 = near, nearScale, far, farScale) +
- *   scaleByDistance(4 = near, nearScale, far, farScale)
+ *   scaleByDistance(4 = near, nearScale, far, farScale) +
+ *   threePointAttribs(4 = depthOrigin.xy, enableDepthCheck, reserved) +
+ *   originAndTranslate(4 = horizontalOrigin, verticalOrigin, translate.xy) +
+ *   eyeOffset(4 = eyeOffset.xyz, reserved)
  *
  * The four trailing slots (perInstanceFlags + 3 NearFarScalars) are
  * always present (16-byte alignment for `arrayStride`). The shader only
@@ -28,6 +31,8 @@ import defined from "../../Core/defined.js";
 import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
 import Matrix4 from "../../Core/Matrix4.js";
 import BlendOption from "../../Scene/BlendOption.js";
+import HeightReference from "../../Scene/HeightReference.js";
+import VerticalOrigin from "../../Scene/VerticalOrigin.js";
 import Pass from "../Pass.js";
 import WebGPUBuffer from "./WebGPUBuffer.js";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
@@ -80,9 +85,10 @@ import SceneMode from "../../Scene/SceneMode.js";
 // Per-instance stride. The first seven vec4 values carry the depth-test,
 // split, and distance-display state. Three NearFarScalar gates extend the
 // record to ten vec4 values, and `threePointAttribs` adds an eleventh for
-// VS_THREE_POINT_DEPTH_CHECK clamp-to-ground terrain occlusion. The stride
-// remains 16-byte aligned.
-const FLOATS_PER_INSTANCE = 44;
+// VS_THREE_POINT_DEPTH_CHECK clamp-to-ground terrain occlusion. The twelfth
+// and thirteenth carry the quad placement (origin, translate, eye offset). The
+// stride remains 16-byte aligned.
+const FLOATS_PER_INSTANCE = 52;
 const BYTES_PER_INSTANCE = FLOATS_PER_INSTANCE * 4;
 const VERTICES_PER_QUAD = 6;
 const UNIFORM_BUFFER_SIZE = 352;
@@ -98,6 +104,7 @@ const scratchPrevModelRTE = new Matrix4();
 const scratchPrevMVPRTE = new Matrix4();
 const scratchPrevCameraMC = new Cartesian3();
 const scratchPrevEncodedCamera = new EncodedCartesian3();
+const scratchEyeToModel = new Matrix4();
 // The billboard's normalized atlas sub-rectangle
 // (bottom-left x/y + width/height). The atlas is larger than any single
 // image (32×32 for a 16px image), so a billboard that samples the full
@@ -201,7 +208,51 @@ function isBillboardVisible(bb) {
 }
 
 /**
- * Pack ONE billboard's 44-float instance record at `offset` floats into
+ * Writes the quad-placement inputs WebGL's billboard vertex shader consumes
+ * and the depth-check origin: `originAndTranslate` at floats 44..47,
+ * `eyeOffset` at 48..51 and `threePointAttribs.xy` at 40..41. Origins are
+ * written as their enum values (BASELINE as BOTTOM, as `BillboardCollection`
+ * packs it); the depth-check horizontal origin is a label's own horizontal
+ * origin when the billboard is a label glyph or background, and the
+ * billboard's otherwise. The eye offset's z grows by 0.5 percent for a
+ * height-referenced billboard, as `BillboardCollection` writes it.
+ * @private
+ */
+function packBillboardPlacement(out, offset, bb) {
+  const horizontalOrigin = bb._horizontalOrigin ?? 0;
+  const verticalOrigin =
+    bb._verticalOrigin === VerticalOrigin.BASELINE
+      ? VerticalOrigin.BOTTOM
+      : (bb._verticalOrigin ?? 0);
+  const translate = bb._translate;
+  out[offset + 44] = horizontalOrigin;
+  out[offset + 45] = verticalOrigin;
+  out[offset + 46] = translate ? translate.x : 0.0;
+  out[offset + 47] = translate ? translate.y : 0.0;
+
+  const eyeOffset = bb._eyeOffset;
+  const heightReferenced =
+    defined(bb._heightReference) &&
+    bb._heightReference !== HeightReference.NONE;
+  out[offset + 48] = eyeOffset ? eyeOffset.x : 0.0;
+  out[offset + 49] = eyeOffset ? eyeOffset.y : 0.0;
+  out[offset + 50] = eyeOffset
+    ? heightReferenced
+      ? eyeOffset.z * 1.005
+      : eyeOffset.z
+    : 0.0;
+  out[offset + 51] = 0.0;
+
+  const labelHorizontalOrigin = bb._labelHorizontalOrigin;
+  out[offset + 40] =
+    typeof labelHorizontalOrigin === "number"
+      ? labelHorizontalOrigin
+      : horizontalOrigin;
+  out[offset + 41] = verticalOrigin;
+}
+
+/**
+ * Pack ONE billboard's 52-float instance record at `offset` floats into
  * `out`. Extracted from the former whole-collection `buildInstanceData`
  * loop so the resident-instance manager can
  * re-pack a single changed slot without touching its neighbors. The pick
@@ -216,7 +267,8 @@ function packBillboardInstance(out, offset, bb) {
   out[offset + 0] = scratchEncodedPos.high.x;
   out[offset + 1] = scratchEncodedPos.high.y;
   out[offset + 2] = scratchEncodedPos.high.z;
-  out[offset + 3] = bb.scale || 1.0;
+  // A scale of zero collapses the quad, as on WebGL.
+  out[offset + 3] = typeof bb.scale === "number" ? bb.scale : 1.0;
 
   // posLowAndRotation
   out[offset + 4] = scratchEncodedPos.low.x;
@@ -224,7 +276,8 @@ function packBillboardInstance(out, offset, bb) {
   out[offset + 6] = scratchEncodedPos.low.z;
   out[offset + 7] = bb.rotation || 0.0;
 
-  // compressedAttr0: pixelOffset.xy, alignedAxis.xy
+  // compressedAttr0: pixelOffset.xy (y down, as the API takes it; the
+  // shaders flip it), alignedAxis.xy
   // alignedAxis is a Cartesian3 world-space axis; billboard shader supports
   // 2D eye-space rotation, so we project to the screen-plane components
   // (x = east-west, y = up-down). Non-(0,0,0) axes orient the billboard
@@ -318,22 +371,16 @@ function packBillboardInstance(out, offset, bb) {
   packNearFarScalar(out, offset + 36, bb._scaleByDistance, 1.0);
 
   // VS_THREE_POINT_DEPTH_CHECK uses the threePointAttribs vec4:
-  //   .x = depthOrigin.x (-1 / 0 / +1, label horizontal anchor; 0 means
-  //         "inherit billboard origin" per WebGL convention).
-  //   .y = depthOrigin.y (-1 / 0 / +1, vertical anchor).
+  //   .xy = depthOrigin (-1 / 0 / +1 per axis), written with the
+  //         placement slots by `packBillboardPlacement`.
   //   .z = enableDepthCheck (1.0 default; 0.0 means "skip the 3-point
   //         check on this billboard" — used by WebGL when the billboard
   //         is below the ellipsoid surface so the depth-check would
   //         occlude it incorrectly).
   //   .w = reserved.
-  // The Billboard primitive itself doesn't expose `depthOrigin` —
-  // it's a Label-only attribute. Default to (0, 0) so plain
-  // Billboards take the "inherit origin" path. Labels override via
-  // the LabelRenderer's instance data builder.
-  out[offset + 40] = 0.0;
-  out[offset + 41] = 0.0;
   out[offset + 42] = 1.0;
   out[offset + 43] = 0.0;
+  packBillboardPlacement(out, offset, bb);
 }
 
 /**
@@ -411,6 +458,9 @@ const INSTANCE_BUFFER_LAYOUT = {
     // VertexInput; the WebGPU spec allows a buffer layout to declare
     // more attributes than the shader reads.
     { shaderLocation: 10, offset: 160, format: "float32x4" },
+    // Quad placement: origin and translate, then the eye offset.
+    { shaderLocation: 11, offset: 176, format: "float32x4" },
+    { shaderLocation: 12, offset: 192, format: "float32x4" },
   ],
 };
 
@@ -497,18 +547,18 @@ function buildBillboardDescriptor(
  * the same per-instance stride
  * as the regular instance buffer (the renderer keeps a one-frame-lagged
  * mirror of the same data), but the velocity VS only reads positions
- * via two locations, 11 (high) + 12 (low).
+ * via two locations, 13 (high) + 14 (low).
  * @private
  */
 const VELOCITY_PREV_INSTANCE_BUFFER_LAYOUT = {
-  arrayStride: 176, // FLOATS_PER_INSTANCE (44) * 4
+  arrayStride: BYTES_PER_INSTANCE,
   stepMode: "instance",
   attributes: [
     // prevPosHighAndScale at byte 0 — mirrors location 0 of the current
     // instance buffer.
-    { shaderLocation: 11, offset: 0, format: "float32x4" },
+    { shaderLocation: 13, offset: 0, format: "float32x4" },
     // prevPosLowAndRotation at byte 16 — mirrors location 1.
-    { shaderLocation: 12, offset: 16, format: "float32x4" },
+    { shaderLocation: 14, offset: 16, format: "float32x4" },
   ],
 };
 
@@ -660,8 +710,11 @@ function packUniforms(uniformData, frameState, modelMatrix, collection) {
   Matrix4.multiply(uniformState.projection, scratchMVRTE, scratchMVPRTE);
   Matrix4.pack(scratchMVPRTE, uniformData, 0);
 
-  // viewRotation (identity for now — simplified)
-  Matrix4.pack(Matrix4.IDENTITY, uniformData, 16);
+  // eyeToModel: the inverse of the relative-to-eye model-view matrix, which
+  // takes an eye-space eye offset or meters-sized quad offset into the frame
+  // the instance positions are encoded in.
+  Matrix4.inverse(scratchMVRTE, scratchEyeToModel);
+  Matrix4.pack(scratchEyeToModel, uniformData, 16);
 
   // RTE encoding MUST be done in the same coordinate frame as the
   // per-vertex positions. Billboard instance data encodes positions as

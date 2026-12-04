@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Probe: GPU texture lifetime across scene-framebuffer rebuilds and sky-box
 // source swaps, on the shared runtime.
-// @purpose Resource-lifetime regression probe on the shared runtime: the default globe at 4x MSAA through a resize ladder (rig globe-msaa4-resize-ladder) and the default sky box swapped twice in place (rig skybox-source-swap), on both renderers, recording per-label texture create/destroy counts, uncaptured WebGPU errors, destroyed-texture console lines, the sky-corner colour and the cross-renderer diff.
+// @purpose Resource-lifetime regression probe on the shared runtime: the default globe at 4x MSAA through a resize ladder (rig globe-msaa4-resize-ladder) and the default sky box swapped twice in place (rig skybox-source-swap), on both renderers, recording per-label texture create/destroy counts, uncaptured WebGPU errors, destroyed-texture console lines, the sky-corner colour and the cross-renderer diff; and, on request, the default globe with each collection kind through msaaSamples 2, 3 and 8 on WebGPU (rig globe-msaa-request-ladder), judged on the effective sample count and on no WebGPU error.
 // @status ACTIVE
 // @runtime lib/probe-runtime.mjs
 //
@@ -18,6 +18,11 @@
 //   skybox — rig `skybox-source-swap`, steps `lib/skybox-swap-steps.mjs`.
 //            Census label `CubeMapPanorama-cubemap`; the sky corners must read
 //            the last swap's colour on both renderers.
+//   msaa   — rig `globe-msaa-request-ladder`, steps `lib/msaa-request-steps.mjs`;
+//            WebGPU only and not in the default set. The only judged scene:
+//            each request must leave the context at 4 samples, with no
+//            uncaptured or scoped WebGPU error and the device kept
+//            (`judgeMsaaRequestCell`).
 //
 // The probe declares cells; the browser, the origin, the served-build
 // preflight, the Edge slot, the deadline and the receipt belong to the runtime.
@@ -31,6 +36,7 @@ import { decodePng } from "../lib/png-decode.mjs";
 import { encodeRgbaPng } from "../lib/png-rgba.mjs";
 import {
   armWebGPUDevices,
+  attachConsoleErrorGate,
   collectGateErrors,
   errorGateInit,
 } from "../lib/webgpu-error-gate.mjs";
@@ -45,6 +51,10 @@ import {
 import { diffImages } from "./lib/image-diff.mjs";
 import { cornerMeans, dominantChannel } from "./lib/metrics/corner-colour.mjs";
 import {
+  judgeMsaaRequestCell,
+  runMsaaRequestSteps,
+} from "./lib/msaa-request-steps.mjs";
+import {
   ProbeRefusal,
   captureElement,
   isEntryPoint,
@@ -52,10 +62,14 @@ import {
 } from "./lib/probe-runtime.mjs";
 import { runSkyBoxSwapSteps } from "./lib/skybox-swap-steps.mjs";
 import { STRIP_WIDGETS_SOURCE } from "./lib/strip-viewer-widgets.mjs";
+import MSAA_RIG from "./rigs/globe-msaa-request-ladder.mjs";
 import RESIZE_RIG from "./rigs/globe-msaa4-resize-ladder.mjs";
 import SKYBOX_RIG from "./rigs/skybox-source-swap.mjs";
 
-/** The scenes by `--scene` name: rig, steps and the census label. */
+/**
+ * The scenes by `--scene` name: rig, steps and the census label, and for a
+ * judged scene the function that turns its record into verdicts.
+ */
 export const LIFETIME_SCENES = Object.freeze({
   resize: Object.freeze({
     rig: RESIZE_RIG,
@@ -66,6 +80,12 @@ export const LIFETIME_SCENES = Object.freeze({
     rig: SKYBOX_RIG,
     steps: runSkyBoxSwapSteps,
     censusLabel: "CubeMapPanorama-cubemap",
+  }),
+  msaa: Object.freeze({
+    rig: MSAA_RIG,
+    steps: runMsaaRequestSteps,
+    censusLabel: "SceneFramebuffer-Color_depth_resolve_ss",
+    judge: judgeMsaaRequestCell,
   }),
 });
 
@@ -269,6 +289,7 @@ async function captureLifetimeCell({
   try {
     const page = await context.newPage();
     const diagnostics = attachPageDiagnostics(page);
+    const scopedFaults = attachConsoleErrorGate(page);
     try {
       await page.addInitScript(errorGateInit);
       await page.addInitScript(gpuTextureCensusInit);
@@ -356,6 +377,10 @@ async function captureLifetimeCell({
             count: gate.errors.length,
             first: gate.errors.slice(0, 5),
           },
+          scopedFaults: {
+            count: scopedFaults.length,
+            first: scopedFaults.slice(0, 5),
+          },
           deviceLost: gate.deviceLost,
           errorTotals: tally.totals,
           uncapturedByLabel: tally.uncapturedByLabel,
@@ -419,6 +444,26 @@ function pairLifetimeScenes(captured, run, outputDirectory) {
   return pairs;
 }
 
+/**
+ * The verdicts of a run: every capture of a judged scene, judged by its
+ * scene's `judge`; the other scenes report and are not judged. Pure.
+ *
+ * @param {Array<{captures: Array<{scene: string}>}>} cells The run's cells.
+ * @returns {Array<{id: string, claim: string, pass: boolean, detail: object}>}
+ */
+export function lifetimeVerdicts(cells) {
+  const verdicts = [];
+  for (const cell of cells) {
+    for (const capture of cell.captures) {
+      const scene = LIFETIME_SCENES[capture.scene];
+      if (scene?.judge) {
+        verdicts.push(...scene.judge(capture, scene.rig));
+      }
+    }
+  }
+  return verdicts;
+}
+
 function plannedCellCount(options) {
   try {
     return planLifetimeCells(options).length;
@@ -476,6 +521,9 @@ export const descriptor = {
         pairs: pairLifetimeScenes(captured, run, outputDirectory),
       },
     ];
+  },
+  verdicts(cells) {
+    return lifetimeVerdicts(cells);
   },
   receipt(cells, context) {
     for (const cell of cells) {
