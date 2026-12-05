@@ -130,6 +130,8 @@ export const C12_29_S5_MULTIVIEW_SOURCE_FILES = Object.freeze([
   "packages/engine/Source/Scene/GlobeSurfaceTileProviderRendering.js",
   "packages/engine/Source/Scene/Picking.js",
   "packages/engine/Source/Scene/PickingRayHelpers.js",
+  "packages/engine/Source/Scene/PickingRayIntersection.js",
+  "packages/engine/Source/Scene/PickingRayDrillPick.js",
   "packages/engine/Source/Scene/QuadtreePrimitive.js",
   "packages/engine/Source/Scene/Scene.js",
   "packages/engine/Source/Scene/View.js",

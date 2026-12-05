@@ -112,6 +112,15 @@ import {
   updatePrimitiveShadowCastCommand,
 } from "./WebGPUPrimitiveShadowCast.js";
 import type { PrimitiveShadowCastHost } from "./WebGPUPrimitiveShadowCast.js";
+import {
+  createPolylinePickCommand,
+  ensurePolylinePickPipeline,
+  getProjectedPositionOffset,
+  getVertexBatchIds,
+  isPolylinePickable,
+  packPolylinePickVertices,
+  resolveInstanceColors,
+} from "./WebGPUPrimitivePolylinePick.js";
 
 // ─── JS-interop type façades (type-only; erase at compile) ──────────────────
 // Minimal structural shapes over the untyped-JS objects this module consumes
@@ -375,6 +384,11 @@ interface CacheLike extends PrimitiveShadowCastHost {
   pickMaterialBindGroupLayout?: GPUBindGroupLayout;
   pickMaterialBindGroups?: GPUBindGroup[];
   pickMaterialBuffers?: GPUBuffer[];
+  // Polyline pick resources (WebGPUPrimitivePolylinePick).
+  pickPipelineFormat?: string;
+  pickMaterialBuffer?: GPUBuffer;
+  pickMaterialBindGroup?: GPUBindGroup;
+  pickVertexBuffers?: WebGPUBuffer[];
   depthFailShaderModule?: ShaderModuleLike;
   depthFailPipeline?: GPURenderPipeline;
   depthFailMaterialBindGroups?: GPUBindGroup[];
@@ -1994,6 +2008,22 @@ function updateWebGPUPickCommandUniforms(
     modelMatrix,
   );
 
+  // A polyline pick command draws the screen-space ribbon shader, whose camera
+  // block carries the projection and viewport matrices the ribbon is expanded
+  // with, so it takes the full polyline layout rather than the flat head.
+  if (command._isPolylineAppearance === true) {
+    const udPoly = scratchPolylineUniformData;
+    writeRTEUniformsPolyline(udPoly, rte, context.uniformState, context);
+    device.queue.writeBuffer(
+      command._webgpuCameraBuffer,
+      0,
+      udPoly.buffer,
+      0,
+      POLYLINE_CAMERA_BYTES,
+    );
+    return;
+  }
+
   // Pick shaders use only the shared 176-byte flat head. Keeping this call
   // explicit prevents a wider material layout from being silently truncated.
   const ud = scratchPickUniformData;
@@ -2112,8 +2142,8 @@ function createPolylineAppearancePipeline(
  * expandAndWidth + color) and routes through the polyline appearance shader
  * which expands the coincident quad vertices into a screen-space ribbon.
  *
- * Picking is not implemented for this command
- * family, so `pickCommands` is cleared.
+ * A pickable primitive also gets one pick command per color command; see
+ * WebGPUPrimitivePolylinePick.
  * @private
  */
 function createPolylineAppearanceCommands(
@@ -2217,6 +2247,7 @@ function createPolylineAppearanceCommands(
   );
 
   const validCommands = [];
+  const validPickCommands = [];
   const pass = translucent ? Pass.TRANSLUCENT : Pass.OPAQUE;
   const appearanceRS = appearance?.renderState;
   const effectsPlaceholder = getPlaceholderEffects(device);
@@ -2224,11 +2255,22 @@ function createPolylineAppearanceCommands(
   // Per-instance color for PolylineColorAppearance lives in the batch table
   // (keyed by colorIndex), not on a per-vertex `color` geometry attribute —
   // PolylineGeometry only emits a `color` attribute when constructed with
-  // explicit `colors`. Resolve the same way the basic packer does, then fall
-  // back to the geometry `color` attribute, then white.
-  const batchTable = primitive._batchTable;
-  const colorIndex = primitive._batchTableAttributeIndices?.color;
-  const hasInstanceColors = defined(batchTable) && defined(colorIndex);
+  // explicit `colors`. A combined geometry holds several instances, so each
+  // vertex resolves its own instance's color through its `batchId`, then the
+  // geometry's instance color, then the geometry `color` attribute, then white.
+  const instanceColors = resolveInstanceColors(primitive);
+
+  const pickable = isPolylinePickable(primitive);
+  if (pickable) {
+    ensurePolylinePickPipeline(
+      device,
+      context,
+      frameState,
+      cache,
+      getShaderSource("polylineColor"),
+      vertexLayout,
+    );
+  }
 
   for (let i = 0; i < geometries.length; i++) {
     const geometry = geometries[i];
@@ -2272,38 +2314,17 @@ function createPolylineAppearanceCommands(
     const has2D =
       defined(p2dH) && defined(p2dH.values) && defined(pv2dH) && defined(nx2dH);
 
-    // Resolve the per-instance color (whole-geometry) from the batch table.
-    // `null` => use the per-vertex `color` attribute (or white) instead.
-    let instanceColor = null;
-    if (hasInstanceColors && i < primitive._numberOfInstances) {
-      try {
-        const batchColor = batchTable.getBatchedAttribute(i, colorIndex);
-        if (defined(batchColor)) {
-          if (defined(batchColor.red)) {
-            instanceColor = [
-              batchColor.red,
-              batchColor.green,
-              batchColor.blue,
-              batchColor.alpha,
-            ];
-          } else if (defined(batchColor.x)) {
-            const r = batchColor.x;
-            const g = batchColor.y;
-            const b = batchColor.z;
-            const a = batchColor.w;
-            instanceColor =
-              r > 1.0 || g > 1.0 || b > 1.0 || a > 1.0
-                ? [r / 255.0, g / 255.0, b / 255.0, a / 255.0]
-                : [r, g, b, a];
-          }
-        }
-      } catch (e) {
-        // Silently fall through to the per-vertex color attribute.
-      }
-    }
-
     const numVertices =
       posHighVals.length / (posHigh.componentsPerAttribute || 3);
+
+    // The geometry's instance color is the fallback for a vertex whose
+    // `batchId` resolves no color; undefined uses the per-vertex `color`
+    // attribute (or white) instead.
+    const batchIds = getVertexBatchIds(attrs, numVertices);
+    const geometryColor =
+      defined(instanceColors) && i < instanceColors.length
+        ? instanceColors[i]
+        : undefined;
 
     // 24 floats/vertex: posHigh(3) posLow(3) prevHigh(3) prevLow(3)
     // nextHigh(3) nextLow(3) expandAndWidth(2) color(4)
@@ -2333,7 +2354,11 @@ function createPolylineAppearanceCommands(
       const ewOff = v * ewCPA;
       vertexData[vOff + 18] = ewVals[ewOff];
       vertexData[vOff + 19] = ewVals[ewOff + 1];
-      if (instanceColor !== null) {
+      const instanceColor =
+        defined(instanceColors) && defined(batchIds)
+          ? (instanceColors[batchIds[v] | 0] ?? geometryColor)
+          : geometryColor;
+      if (defined(instanceColor)) {
         vertexData[vOff + 20] = instanceColor[0];
         vertexData[vOff + 21] = instanceColor[1];
         vertexData[vOff + 22] = instanceColor[2];
@@ -2421,14 +2446,41 @@ function createPolylineAppearanceCommands(
     cmd._label = "polyline appearance";
     cmd.vertexStride = vertexLayout.stride;
     validCommands.push(cmd);
+
+    // One pick command per color command, so the pick pass's index-aligned
+    // swap finds it. The color vertex data is already in the pick layout.
+    if (pickable) {
+      validPickCommands.push(
+        createPolylinePickCommand({
+          device,
+          cache,
+          geometryIndex: i,
+          pickVertexData: packPolylinePickVertices(
+            vertexData,
+            fpv,
+            getProjectedPositionOffset(vertexLayout),
+            numVertices,
+            batchIds,
+            primitive._pickIds ?? [],
+            i,
+          ),
+          cameraData,
+          pass,
+          owner: primitive as unknown as WebGPUCommandOwner,
+          renderState: appearanceRS,
+        }),
+      );
+    }
   }
 
   colorCommands.length = validCommands.length;
   for (let i = 0; i < validCommands.length; i++) {
     colorCommands[i] = validCommands[i];
   }
-  // This command family does not implement picking.
-  pickCommands.length = 0;
+  pickCommands.length = validPickCommands.length;
+  for (let i = 0; i < validPickCommands.length; i++) {
+    pickCommands[i] = validPickCommands[i];
+  }
 }
 
 // =========================================================================
@@ -2589,8 +2641,8 @@ function createPolylineMaterialPipeline(
  * `writeRTEUniformsPolyline`, and the
  * material-path material-UB upload (material._uniformBuffer.gpuData).
  *
- * Picking is not implemented for this color-only
- * path, so `pickCommands` is cleared.
+ * A pickable primitive also gets one pick command per color command; see
+ * WebGPUPrimitivePolylinePick.
  * @private
  */
 function createPolylineMaterialAppearanceCommands(
@@ -2630,7 +2682,10 @@ function createPolylineMaterialAppearanceCommands(
   const cache = primitive._webgpuPolylineMatCache;
 
   const vertexLayout = getPolylineMaterialVertexLayout();
-  const shaderInfo: ShaderInfoLike = selectPolylineMaterialShader(material);
+  const shaderInfo: ShaderInfoLike = selectPolylineMaterialShader(
+    material,
+    context,
+  );
 
   const shaderChanged = cache.shaderType !== shaderInfo.type;
   const translucentChanged = cache.translucent !== translucent;
@@ -2766,11 +2821,26 @@ function createPolylineMaterialAppearanceCommands(
   );
 
   const validCommands = [];
+  const validPickCommands = [];
   const pass = translucent ? Pass.TRANSLUCENT : Pass.OPAQUE;
   const appearanceRS = appearance?.renderState;
   const effectsPlaceholder = getPlaceholderEffects(device);
 
   const fpv = vertexLayout.floatsPerVertex;
+
+  // The pick draw runs the color-appearance ribbon shader over its own vertex
+  // layout, whatever the material.
+  const pickable = isPolylinePickable(primitive);
+  if (pickable) {
+    ensurePolylinePickPipeline(
+      device,
+      context,
+      frameState,
+      cache,
+      getShaderSource("polylineColor"),
+      getPolylineAppearanceVertexLayout(),
+    );
+  }
 
   for (let i = 0; i < geometries.length; i++) {
     const geometry = geometries[i];
@@ -2964,14 +3034,41 @@ function createPolylineMaterialAppearanceCommands(
     cmd._label = "polyline material appearance";
     cmd.vertexStride = vertexLayout.stride;
     validCommands.push(cmd);
+
+    // One pick command per color command, so the pick pass's index-aligned
+    // swap finds it.
+    if (pickable) {
+      validPickCommands.push(
+        createPolylinePickCommand({
+          device,
+          cache,
+          geometryIndex: i,
+          pickVertexData: packPolylinePickVertices(
+            vertexData,
+            fpv,
+            getProjectedPositionOffset(vertexLayout),
+            numVertices,
+            getVertexBatchIds(attrs, numVertices),
+            primitive._pickIds ?? [],
+            i,
+          ),
+          cameraData,
+          pass,
+          owner: primitive as unknown as WebGPUCommandOwner,
+          renderState: appearanceRS,
+        }),
+      );
+    }
   }
 
   colorCommands.length = validCommands.length;
   for (let i = 0; i < validCommands.length; i++) {
     colorCommands[i] = validCommands[i];
   }
-  // This command family is color-only; picking is not implemented.
-  pickCommands.length = 0;
+  pickCommands.length = validPickCommands.length;
+  for (let i = 0; i < validPickCommands.length; i++) {
+    pickCommands[i] = validPickCommands[i];
+  }
 }
 
 // =========================================================================
@@ -4002,6 +4099,8 @@ function createWebGPUCommands(
         pass: pass,
         owner: primitive as unknown as WebGPUCommandOwner,
         renderState: appearanceRS,
+        // `makeDepthFailPipeline` builds it without a depth write.
+        pipelineWritesDepth: false,
       });
       dfCmd._webgpuCameraBuffer = cache.cameraBuffers[i];
       dfCmd._webgpuShaderType = "primitiveDepthFailColor";
@@ -5061,6 +5160,7 @@ function createWebGPUMaterialCommands(
     isFlat,
     hasNormals,
     hasST,
+    context,
   );
   const isLit =
     isMaterialLitShader(shaderInfo.type) || isPBRShader(shaderInfo.type);
@@ -5156,6 +5256,7 @@ function createWebGPUMaterialCommands(
       dfIsFlat,
       hasNormals,
       hasST,
+      context,
     );
     dfIsLit =
       isMaterialLitShader(dfShaderInfo.type) || isPBRShader(dfShaderInfo.type);
@@ -5587,6 +5688,8 @@ function createWebGPUMaterialCommands(
         pass,
         owner: primitive as unknown as WebGPUCommandOwner,
         renderState: depthFailAppearance?.renderState,
+        // `cache.dfPipeline` is built without a depth write.
+        pipelineWritesDepth: false,
       });
       dfCmd._webgpuCameraBuffer = cache.dfCameraBuffers[i];
       // Real `mat*`/`pbr*` type → per-frame update dispatch + material re-upload.

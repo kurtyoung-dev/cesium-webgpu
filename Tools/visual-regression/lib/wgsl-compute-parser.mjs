@@ -14,9 +14,22 @@
 // with a message naming the construct. Types are kept as normalised text
 // (`array<vec4<f32>,256>`), and a `>>` closing two template lists is split.
 // The tree is untyped; the code generator owns every type rule.
+//
+// DESUGARING. A compound assignment `a op= b` becomes `a = a op (b)` and an
+// increment or decrement statement `a++` / `a--` becomes `a = a + 1` /
+// `a = a - 1`, so the code generator sees only plain assignments and types
+// the `1` against the target. Matrix constructors (`mat3x3<f32>(...)`) parse
+// as calls; the code generator refuses them.
 
 const TOKEN =
-  /\s*(?:(\/\/[^\n]*)|(\d+\.\d*(?:[eE][-+]?\d+)?f?|\.\d+(?:[eE][-+]?\d+)?f?|\d+[eE][-+]?\d+f?|\d+[uif]?)|([A-Za-z_][A-Za-z0-9_]*)|(->|<<|>>|<=|>=|==|!=|&&|\|\||[-+*/%&|^~!<>=(){}[\],;:.@]))/y;
+  /\s*(?:(\/\/[^\n]*)|(\d+\.\d*(?:[eE][-+]?\d+)?f?|\.\d+(?:[eE][-+]?\d+)?f?|\d+[eE][-+]?\d+f?|\d+[uif]?)|([A-Za-z_][A-Za-z0-9_]*)|(->|<<|>>|<=|>=|==|!=|&&|\|\||\+=|-=|\*=|\/=|\+\+|--|[-+*/%&|^~!<>=(){}[\],;:.@]))/y;
+
+const COMPOUND = new Map([
+  ["+=", "+"],
+  ["-=", "-"],
+  ["*=", "*"],
+  ["/=", "/"],
+]);
 
 function tokenize(source) {
   const tokens = [];
@@ -229,6 +242,29 @@ class Parser {
     if (this.eat("=")) {
       return { kind: "assign", target, value: this.expr() };
     }
+    const compound = COMPOUND.get(this.peek().text);
+    if (compound !== undefined) {
+      this.next();
+      const right = this.expr();
+      return {
+        kind: "assign",
+        target,
+        value: { kind: "bin", op: compound, left: target, right },
+      };
+    }
+    if (this.is("++") || this.is("--")) {
+      const op = this.next().text[0];
+      return {
+        kind: "assign",
+        target,
+        value: {
+          kind: "bin",
+          op,
+          left: target,
+          right: { kind: "num", text: "1" },
+        },
+      };
+    }
     if (target.kind !== "call") {
       throw new Error(
         `wgsl-compute-parser: unsupported statement at '${this.peek().text}'`,
@@ -333,7 +369,7 @@ class Parser {
       throw new Error(`wgsl-compute-parser: unexpected '${t.text}'`);
     }
     let callee = t.text;
-    if (/^(vec[234]|array|mat\d x\d)$/.test(callee) && this.is("<")) {
+    if (/^(vec[234]|array|mat\dx\d)$/.test(callee) && this.is("<")) {
       this.pos--;
       callee = this.type();
     }

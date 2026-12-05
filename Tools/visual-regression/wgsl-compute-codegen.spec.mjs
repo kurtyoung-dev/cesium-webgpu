@@ -105,8 +105,23 @@ const REJECTED = [
   ["unknown identifier", "fn f() -> f32 { return q; }", /unknown identifier q/],
   [
     "unsupported builtin",
-    "fn f() -> f32 { return exp(1.0); }",
-    /unsupported call exp/,
+    "fn f() -> f32 { return fract(1.5); }",
+    /unsupported call fract/,
+  ],
+  [
+    "matrix constructor",
+    "fn f() { let m = mat2x2<f32>(1.0, 0.0, 0.0, 1.0); }",
+    /unsupported call mat2x2<f32>/,
+  ],
+  [
+    "dot on scalars",
+    "fn f() -> f32 { return dot(1.0, 2.0); }",
+    /dot signature/,
+  ],
+  [
+    "textureDimensions at a mip level",
+    "@group(0) @binding(0) var T: texture_2d<f32>; fn f() { let d = textureDimensions(T, 1); }",
+    /textureDimensions signature/,
   ],
   [
     "u32 + i32",

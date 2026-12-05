@@ -7,7 +7,7 @@
 //
 // Background: scene.sampleHeightSupported / clampToHeightSupported gate on
 // context.depthTexture (true on WebGPU). The offscreen ray-render depth path
-// (PickingRayHelpers.getRayIntersection) cannot reconstruct a position from the
+// (PickingRayIntersection.getRayIntersection) cannot reconstruct a position from the
 // LOG-encoded main-camera globe-depth, so Picking now routes sampleHeight /
 // clampToHeight through _reconstructHeightSurfaceWebGPU: it projects the target
 // into the live view and reads the rendered surface beneath it via the proven

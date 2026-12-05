@@ -1,7 +1,7 @@
 /**
  * The landing probe's base-vs-tip comparison and its verdicts, pure over the
  * page records.
- * @purpose Verdict piece for probe-landing-cells.mjs: the PF-1..PF-4 and first-capture pixel comparison of every arm a base report shares (compareArms), the per-page verdicts (stage, renderer - the renderer the page's stage observed against the one the page asked for, a page on the other renderer reading NOT RUN and judged by no other verdict, onmessage sentinel and its positive control, device loss, the weather-state identity claim of a weather-state cell, uncaught errors, teardown owners, the named GPU pass a cell expects in its PF-2 window, the morph-hold page's held mode, the sky-cube page's face read, and on a capture cell that names its owners whether each was seen in the GPU device census, and the cloud lifecycle cells' verdicts of lib/cloud-lifecycle-verdicts.mjs, which read the same marked records) and the per-arm PF and terminal verdicts (landingVerdicts) and the uncapped non-sentinel console error count (otherConsoleErrorCount); a frame sequence pair's frame-by-frame digest identity (compareArms' `sequence`) and the TAA cells' verdicts (lib/landing-taa-verdicts.mjs, which reads their frames); all pure except compareArms' and the TAA verdicts' PNG reads.
+ * @purpose Verdict piece for probe-landing-cells.mjs: the PF-1..PF-4 and first-capture pixel comparison of every arm a base report shares (compareArms), the per-page verdicts (stage, renderer - the renderer the page's stage observed against the one the page asked for, a page on the other renderer reading NOT RUN and judged by no other verdict, onmessage sentinel and its positive control, device loss, the weather-state identity claim of a weather-state cell, uncaught errors, teardown owners, the named GPU pass a cell expects in its PF-2 window, the morph-hold page's held mode, the sky-cube page's face read, and on a capture cell that names its owners whether each was seen in the GPU device census, and the cloud lifecycle cells' verdicts of lib/cloud-lifecycle-verdicts.mjs, which read the same marked records) and the per-arm PF and terminal verdicts (landingVerdicts) and the uncapped non-sentinel console error count (otherConsoleErrorCount); a frame sequence pair's frame-by-frame digest identity (compareArms' `sequence`), the TAA cells' verdicts (lib/landing-taa-verdicts.mjs, which reads their frames) and the transmission cell's (lib/landing-transmission-verdicts.mjs, which reads its frames); all pure except compareArms' and the TAA and transmission verdicts' PNG reads.
  * @status ACTIVE
  *
  * WHY A PIECE. Lane TAR-ALDARION moved these out of `probe-landing-cells.mjs`
@@ -58,6 +58,7 @@ import { UNMEASURED_REASONS } from "./probe-refusal.mjs";
 import { weatherStateVerdict } from "./weather-state-steps.mjs";
 import { frameSequenceDigestIdentity } from "./frame-sequence-steps.mjs";
 import { taaCellVerdicts } from "./landing-taa-verdicts.mjs";
+import { transmissionCellVerdicts } from "./landing-transmission-verdicts.mjs";
 
 /**
  * A PF reading that does not exist on this renderer on either arm (the per-pass
@@ -644,6 +645,11 @@ export function landingVerdicts(records, comparison) {
   verdicts.push(...cloudLifecycleVerdicts(markRendererMismatch(records)));
   // The TAA cells' scores, control and frame identity (lib/landing-taa-verdicts.mjs).
   verdicts.push(...taaCellVerdicts(records, comparison));
+  // The transmission cell's frame judgements and identities
+  // (lib/landing-transmission-verdicts.mjs), over the marked records.
+  verdicts.push(
+    ...transmissionCellVerdicts(markRendererMismatch(records), comparison),
+  );
   return verdicts;
 }
 

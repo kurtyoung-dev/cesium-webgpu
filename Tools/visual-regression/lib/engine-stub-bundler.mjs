@@ -240,6 +240,7 @@ export const SPLIT_COMPANIONS = new Map([
     ],
   ],
   ["WebGPUSceneFramebuffer", ["WebGPUSampleCount"]],
+  ["PickingRayHelpers", ["PickingRayIntersection", "PickingRayDrillPick"]],
 ]);
 
 /**

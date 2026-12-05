@@ -165,9 +165,11 @@ class DrawCommand {
     this.visibilityMask = options.visibilityMask ?? 0xffffffff;
 
     /**
-     * Whether this command represents transmissive geometry (glass, water).
-     * Transmissive commands are rendered after opaque and before transparent,
-     * with their own sorting pass.
+     * Whether this command represents transmissive geometry (glass, water)
+     * that samples the scene behind it. The WebGPU renderer draws a
+     * Pass.OPAQUE command that sets it after the rest of the opaque scene,
+     * from a capture of that scene, and before translucent geometry. The
+     * WebGL renderer does not read it.
      * @type {boolean}
      */
     this.isTransmissive = options.isTransmissive ?? false;
@@ -490,6 +492,28 @@ class DrawCommand {
       this._renderState = value;
       this.dirty = true;
     }
+  }
+
+  /**
+   * Whether the pipeline this command draws with writes depth, as the context
+   * builds that pipeline state from the render state: false when the render
+   * state turns the depth test off (neither WebGL nor WebGPU writes depth
+   * then), otherwise its `depthMask`. Undefined without a render state. A
+   * WebGPU draw command carries the same property, set from the pipeline it
+   * was built with.
+   *
+   * @type {boolean|undefined}
+   * @readonly
+   */
+  get pipelineWritesDepth() {
+    const renderState = this._renderState;
+    if (!defined(renderState)) {
+      return undefined;
+    }
+    if (renderState.depthTest?.enabled === false) {
+      return false;
+    }
+    return renderState.depthMask;
   }
 
   /**

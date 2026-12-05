@@ -640,6 +640,7 @@ const GLOBE_PIPELINES_STUBS = {
     "export const packMaterialUBO = () => new Float32Array(4);",
     "export const aggregateCompositeUniforms = () => ({});",
     "export const resolveMaterialTextureView = () => null;",
+    "export const warnGlobeMaterialFallback = () => {};",
   ].join("\n"),
 };
 
@@ -766,6 +767,7 @@ async function runFrustumLoopScenario(
         "Pass.js",
         "WebGPUOceanDrawUniforms.ts",
         "WebGPUGlobeSurfaceOceanTiers.ts",
+        "WebGPUSceneRendererTransmissivePass.ts",
         "webgpuTypeHelpers.ts",
         ...(globeRenderer || globePipelines ? GLOBE_RENDERER_REAL : []),
         ...(globePipelines ? GLOBE_PIPELINES_REAL : []),
@@ -3292,8 +3294,7 @@ const RECORD_MUTANTS = {
         "      // Under the enhanced ocean the globe's sea stays out of the depth only\n";
       const end =
         "        noteGlobeDepthPipeline(frameState, pipeline);\n      }\n";
-      const anchor =
-        "          materialEntry = matResult.entry;\n        }\n      }\n";
+      const anchor = "        materialEntry = matResult.entry;\n      }\n";
       const from = text.indexOf(start);
       const to = text.indexOf(end, from) + end.length;
       if (

@@ -90,7 +90,7 @@ const MARKDOWN_FENCE_RE = /^\s*(?:```|~~~)/;
  * @param {string} line
  * @returns {string[]}
  */
-function splitTableRow(line) {
+export function splitTableRow(line) {
   return line
     .replace(/\\\|/g, "__ESCAPED_PIPE__")
     .split("|")
@@ -202,7 +202,7 @@ function scanRulingStarts(lines) {
  * @param {string[]} absFiles
  * @returns {object[]}
  */
-function parseMaintainerRulings(repoRoot, absFiles) {
+export function parseMaintainerRulings(repoRoot, absFiles) {
   const sorted = [...absFiles].sort((a, b) =>
     path.basename(a).localeCompare(path.basename(b)),
   );
@@ -647,16 +647,23 @@ function parseInventorySections(repoRoot, absPath, docKind) {
 }
 
 /**
- * Compile live governance/rulings/queue/ledger entries into `ledger_entries` + `ledger_fts`.
+ * The ledger's source files: the top-level markdown files of the docs
+ * directory that each parser reads, absolute and sorted. `docsRoot` is null
+ * when the docs directory does not exist.
  *
- * @param {import("node:sqlite").DatabaseSync} db
  * @param {string} repoRoot
  * @param {{ docsDir?: string }} [options]
+ * @returns {{ docsRoot: string | null, rulingFiles: string[], queueFiles: string[], blueprintFiles: string[] }}
  */
-export function indexLedger(db, repoRoot, options = {}) {
+export function listLedgerSources(repoRoot, options = {}) {
   const docsRoot = path.resolve(repoRoot, options.docsDir ?? "migration_doc");
   if (!fs.existsSync(docsRoot)) {
-    return { entryCount: 0, activeCount: 0, rulingCount: 0 };
+    return {
+      docsRoot: null,
+      rulingFiles: [],
+      queueFiles: [],
+      blueprintFiles: [],
+    };
   }
 
   const topEntries = fs.readdirSync(docsRoot, { withFileTypes: true });
@@ -674,8 +681,26 @@ export function indexLedger(db, repoRoot, options = {}) {
   const blueprintFiles = mdFiles.filter((f) =>
     /^CONSOLIDATED_REMEDIATION_BLUEPRINT.*\.md$/i.test(path.basename(f)),
   );
+  return { docsRoot, rulingFiles, queueFiles, blueprintFiles };
+}
 
-  const compiled = [
+/**
+ * Compile the ledger's entries from the docs directory without touching a
+ * database: rulings, queue rows, campaign blocks, blueprint epics and hotspots,
+ * and DEFERRED_WORK and FEATURE_INVENTORY sections, in that order. This is the
+ * array {@link indexLedger} writes; an id that occurs twice keeps both entries
+ * here, and the database keeps the later one.
+ *
+ * @param {string} repoRoot
+ * @param {{ docsDir?: string }} [options]
+ * @returns {object[]}
+ */
+export function compileLedgerEntries(repoRoot, options = {}) {
+  const { docsRoot, rulingFiles, queueFiles, blueprintFiles } =
+    listLedgerSources(repoRoot, options);
+  if (docsRoot === null) return [];
+
+  return [
     ...parseMaintainerRulings(repoRoot, rulingFiles),
     ...parseQueueFiles(repoRoot, queueFiles),
     ...parseCampaignState(repoRoot, path.join(docsRoot, "CAMPAIGN_STATE.md")),
@@ -691,6 +716,22 @@ export function indexLedger(db, repoRoot, options = {}) {
       "feature-inventory",
     ),
   ];
+}
+
+/**
+ * Compile live governance/rulings/queue/ledger entries into `ledger_entries` + `ledger_fts`.
+ *
+ * @param {import("node:sqlite").DatabaseSync} db
+ * @param {string} repoRoot
+ * @param {{ docsDir?: string }} [options]
+ */
+export function indexLedger(db, repoRoot, options = {}) {
+  const docsRoot = path.resolve(repoRoot, options.docsDir ?? "migration_doc");
+  if (!fs.existsSync(docsRoot)) {
+    return { entryCount: 0, activeCount: 0, rulingCount: 0 };
+  }
+
+  const compiled = compileLedgerEntries(repoRoot, options);
 
   const insertEntry = db.prepare(`
     INSERT OR REPLACE INTO ledger_entries(

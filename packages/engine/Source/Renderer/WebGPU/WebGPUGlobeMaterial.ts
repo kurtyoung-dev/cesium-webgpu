@@ -45,6 +45,11 @@
  */
 /// <reference types="@webgpu/types" />
 
+import {
+  warnWebGPUFallbackOnce,
+  type FallbackLogContext,
+} from "./WebGPUFallbackWarning.js";
+
 /**
  * The subset of the Cesium Material class this module depends on. Locally
  * declared because the Cesium core types aren't exposed through the WebGPU
@@ -509,6 +514,35 @@ export function assembleMaterialWGSLSource(
   // be the first non-comment line in the source.
   const diagnostic = "diagnostic(off, derivative_uniformity);\n";
   return `${diagnostic}${prelude}\n${rewrittenBody}\n${baseSource}`;
+}
+
+/**
+ * Logs, once per context and material type, that `globe.material` is not
+ * applied and the globe draws without it. A material with no WGSL source (a
+ * Fabric declared in GLSL only) is named as such; any other refusal, such as a
+ * material with no uniform the material pipeline can bind, is reported as a
+ * material the pipeline could not build.
+ *
+ * @param context The graphics context the globe draws on.
+ * @param material The globe material that was not applied.
+ * @returns True when this call logged the warning.
+ */
+export function warnGlobeMaterialFallback(
+  context: FallbackLogContext | undefined,
+  material: { type: string; wgslShaderSource?: string },
+): boolean {
+  const type = material.type;
+  const hasWgsl =
+    typeof material.wgslShaderSource === "string" &&
+    material.wgslShaderSource.length > 0;
+  return warnWebGPUFallbackOnce(context, "globe-material", type, () =>
+    hasWgsl
+      ? `Globe material type "${type}" could not build a WebGPU material ` +
+        `pipeline; the globe is drawn without the material.`
+      : `Globe material type "${type}" has no WGSL source (its Fabric ` +
+        `declares GLSL only); the globe is drawn without the material on ` +
+        `WebGPU. Add a "wgsl" block to the Fabric to render it here.`,
+  );
 }
 
 /**

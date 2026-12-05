@@ -2,9 +2,9 @@
  * The dials a frame sequence switches: the terrain debug views, the globe's
  * translucency, the tile provider's wireframe overlay and the scene's own globe
  * wireframe, each usable at the landing stage and inside a change of a frame
- * sequence, and the two existing dials a change may also switch (the enhanced
- * ocean flag and the logarithmic depth buffer); each applied in the page and
- * read back as {requested, observed, applied, reason?}.
+ * sequence, and the three existing dials a change may also switch (the enhanced
+ * ocean flag, the logarithmic depth buffer and the globe's base colour); each
+ * applied in the page and read back as {requested, observed, applied, reason?}.
  * @purpose Dial piece for lib/frame-sequence-steps.mjs and the landing stage: Node-side domains (a value outside its domain is refused before a browser is involved, through the stage extension's `rig-dial-unsupported`), the split of a rig's dials into these and the others, and `pageApplySequenceDials`, the self-contained page function that applies a set of these dials in a fixed order and says, per dial, whether the tree took it; the stage applies the stage dials after its own dials, a change of a frame sequence applies its dials between two frames.
  * @status ACTIVE
  *
@@ -26,6 +26,13 @@
  *   globeTranslucency          globe.translucency.{enabled, frontFaceAlpha,
  *     backFaceAlpha} (an object of one or more of the three; each field set and
  *     read back)
+ *   globeBaseColor             globe.baseColor (Scene/Globe.js; the stage's own
+ *     globe dial, lib/landing-cell-stage.mjs, and in the same form: a CSS colour
+ *     string; a change may switch it. The colour the globe draws where no
+ *     imagery is, read into the globe's uniforms every frame, so a change
+ *     between two frames shows in the next. The page parses the string with the
+ *     Color class of the globe's own colour, sets it, and reads it back as the
+ *     stage does: applied when the parsed colour equals the globe's)
  *   enableEnhancedOcean        globe.enableEnhancedOcean (the stage's own water
  *     dial; a change may switch it)
  *   logarithmicDepthBuffer     scene.logarithmicDepthBuffer (the water and scene
@@ -35,8 +42,8 @@
  * AT THE STAGE AND IN A CHANGE. The first six are `FRAME_SEQUENCE_STAGE_DIALS`:
  * a rig or a variant may set them, and the stage extension applies them after
  * the stage's own dials (lib/landing-stage-extensions.mjs). A change of a frame
- * sequence may set any of `FRAME_SEQUENCE_CHANGE_DIALS` (the six and the two
- * existing ones). The same page function applies both, so a dial reads back the
+ * sequence may set any of `FRAME_SEQUENCE_CHANGE_DIALS` (the six and the three
+ * existing ones, which the stage applies itself at the stage). The same page function applies both, so a dial reads back the
  * same way at the stage and in a change.
  *
  * NOTHING THROWS. A dial whose property does not exist on the tree under test
@@ -62,6 +69,7 @@ export const FRAME_SEQUENCE_STAGE_DIALS = Object.freeze([
 export const FRAME_SEQUENCE_CHANGE_DIALS = Object.freeze([
   "logarithmicDepthBuffer",
   "enableEnhancedOcean",
+  "globeBaseColor",
   ...FRAME_SEQUENCE_STAGE_DIALS,
 ]);
 
@@ -99,6 +107,9 @@ function isTranslucency(v) {
 
 const isBoolean = (v) => typeof v === "boolean";
 
+/** The base colour dial: a CSS colour string, the stage dial's form. */
+const isCssColor = (v) => typeof v === "string" && v.trim().length > 0;
+
 const DOMAINS = Object.freeze({
   logarithmicDepthBuffer: isBoolean,
   enableEnhancedOcean: isBoolean,
@@ -108,6 +119,7 @@ const DOMAINS = Object.freeze({
   debugShowGlobeWireframe: isBoolean,
   globeTileWireframe: isBoolean,
   globeTranslucency: isTranslucency,
+  globeBaseColor: isCssColor,
 });
 
 /**
@@ -157,6 +169,7 @@ export function pageApplySequenceDials(payload) {
   const ORDER = [
     "logarithmicDepthBuffer",
     "enableEnhancedOcean",
+    "globeBaseColor",
     "debugShowTriangulation",
     "debugShowTerrainLOD",
     "debugShowTerrainNormals",
@@ -327,6 +340,60 @@ export function pageApplySequenceDials(payload) {
         observed,
         reasons.length === 0,
         reasons.length === 0 ? undefined : reasons.join("; "),
+      );
+    },
+    globeBaseColor(value) {
+      if (globe === undefined || globe === null) {
+        note(
+          "globeBaseColor",
+          value,
+          undefined,
+          false,
+          "globe is not a property here",
+        );
+        return;
+      }
+      // The Color class of the globe's own colour, so the page needs no import.
+      const current = has(globe, "baseColor") ? globe.baseColor : undefined;
+      const ColorClass =
+        current !== undefined && current !== null
+          ? current.constructor
+          : undefined;
+      if (!ColorClass || typeof ColorClass.fromCssColorString !== "function") {
+        note(
+          "globeBaseColor",
+          value,
+          undefined,
+          false,
+          "globe.baseColor is not a property here",
+        );
+        return;
+      }
+      const color = ColorClass.fromCssColorString(value);
+      if (color === undefined || color === null) {
+        note(
+          "globeBaseColor",
+          value,
+          undefined,
+          false,
+          `${show(value)} is not a CSS colour`,
+        );
+        return;
+      }
+      globe.baseColor = color;
+      const read = globe.baseColor;
+      const observed =
+        read && typeof read.toCssColorString === "function"
+          ? read.toCssColorString()
+          : undefined;
+      const applied =
+        !!read && ColorClass.fromCssColorString(value).equals(read);
+      note(
+        "globeBaseColor",
+        value,
+        observed,
+        applied,
+        applied ? undefined : `globe.baseColor reads back ${show(observed)}`,
       );
     },
   };

@@ -19,12 +19,22 @@
 //
 // FAIL CLOSED. Component assignment (`v.x = ...`), assignment to anything but
 // a local or a workgroup-array element, unknown identifiers, calls outside the
-// builtin set (`f32/u32/i32` casts, `vecN<T>`, `cos sin sqrt abs floor`,
-// `select`, `textureLoad`, `textureStore`, `workgroupBarrier`), type
-// mismatches, non-bool conditions, workgroup arrays of other element types,
-// uniforms that are not scalar-member structs, resources outside bind group 0
-// or of another texture type, and entry parameters other than the three
-// invocation-id builtins all throw at generation time.
+// builtin set (`f32/u32/i32` casts, `vecN<T>` including an element-wise
+// conversion from another `vecN`, `cos sin sqrt abs floor`, `exp` on f32 or an
+// f32 vector, `pow`, `min`/`max` on scalars, `dot`/`length` on f32 vectors,
+// `select`, `textureDimensions` (level 0), `textureLoad`, `textureStore`,
+// `workgroupBarrier`), type mismatches, non-bool conditions, workgroup arrays
+// of other element types, uniforms whose members are not scalars or vectors of
+// f32/u32/i32, resources outside bind group 0 or of another texture type, and
+// entry parameters other than the three invocation-id builtins all throw at
+// generation time.
+//
+// ENTRY-POINT SUBSET. `generateComputeModule(decls, { entryPoints })` keeps
+// only the declarations those entry points reach (functions, module vars and
+// consts, transitively), as a WebGPU pipeline built for one entry point uses
+// only what it statically references. A module whose other kernels use
+// constructs outside the subset (samplers, other bind groups, matrices) can
+// then run the kernels that do not.
 
 const SCALARS = new Set(["f32", "u32", "i32", "bool", "AI", "AF"]);
 const isAbstract = (t) => t === "AI" || t === "AF";
@@ -578,6 +588,12 @@ class Generator {
     const v = vecInfo(e.callee);
     if (v) {
       const parts = args();
+      const only = parts.length === 1 ? vecInfo(parts[0].type) : undefined;
+      if (only && only.n === v.n && only.elem !== v.elem) {
+        // Element-wise conversion, e.g. `vec2<i32>(gid.xy)`.
+        const lane = this.cast({ code: "x", type: only.elem }, v.elem);
+        return { code: `${parts[0].code}.map((x) => ${lane})`, type: e.callee };
+      }
       const lanes = [];
       for (const p of parts) {
         const pv = vecInfo(p.type);
@@ -617,6 +633,83 @@ class Generator {
         return {
           code: `F(Math.${e.callee}(${convert(a.code, a.type, "f32")}))`,
           type: "f32",
+        };
+      }
+      case "exp": {
+        const [a] = args();
+        const av = vecInfo(a.type);
+        if (av && av.elem === "f32") {
+          return { code: `${a.code}.map((x) => F(Math.exp(x)))`, type: a.type };
+        }
+        if (concretize(a.type) !== "f32") {
+          throw new Error(`wgsl-compute-codegen: exp on ${a.type}`);
+        }
+        return {
+          code: `F(Math.exp(${convert(a.code, a.type, "f32")}))`,
+          type: "f32",
+        };
+      }
+      case "pow": {
+        const [a, b] = args();
+        if (concretize(a.type) !== "f32" || concretize(b.type) !== "f32") {
+          throw new Error(`wgsl-compute-codegen: pow on ${a.type}, ${b.type}`);
+        }
+        return {
+          code: `F(Math.pow(${convert(a.code, a.type, "f32")}, ${convert(b.code, b.type, "f32")}))`,
+          type: "f32",
+        };
+      }
+      case "min":
+      case "max": {
+        const [a, b] = args();
+        if (vecInfo(a.type) || vecInfo(b.type)) {
+          throw new Error(`wgsl-compute-codegen: ${e.callee} on vectors`);
+        }
+        const type = unify(a.type, b.type);
+        if (!["f32", "u32", "i32", "AF", "AI"].includes(type)) {
+          throw new Error(`wgsl-compute-codegen: ${e.callee} on ${type}`);
+        }
+        return {
+          code: `Math.${e.callee}(${convert(a.code, a.type, type)}, ${convert(b.code, b.type, type)})`,
+          type,
+        };
+      }
+      case "dot":
+      case "length": {
+        const parts = args();
+        const [a, b = parts[0]] = parts;
+        const av = vecInfo(a.type);
+        if (
+          !av ||
+          av.elem !== "f32" ||
+          b.type !== a.type ||
+          parts.length !== (e.callee === "dot" ? 2 : 1)
+        ) {
+          throw new Error(`wgsl-compute-codegen: ${e.callee} signature`);
+        }
+        const dot = `H.dot(${a.code}, ${b.code})`;
+        return {
+          code: e.callee === "dot" ? dot : `F(Math.sqrt(${dot}))`,
+          type: "f32",
+        };
+      }
+      case "textureDimensions": {
+        const [tex, level] = args();
+        if (
+          ![
+            "texture",
+            "textureArray",
+            "storageTexture",
+            "storageTextureArray",
+          ].includes(tex.type) ||
+          (level !== undefined && level.code !== "0") ||
+          e.args.length > 2
+        ) {
+          throw new Error("wgsl-compute-codegen: textureDimensions signature");
+        }
+        return {
+          code: `[${tex.code}.width >>> 0, ${tex.code}.height >>> 0]`,
+          type: "vec2<u32>",
         };
       }
       case "select": {
@@ -755,14 +848,71 @@ class Generator {
 }
 
 /**
+ * Keep the declarations the named entry points reach: every struct, and the
+ * functions, module vars and consts named (transitively) from their bodies.
+ *
+ * @param {object[]} decls The tree from `parseComputeModule`.
+ * @param {string[]} entryPoints Names of `@compute` functions.
+ * @returns {object[]} The reachable declarations, in source order.
+ */
+export function entryPointSubset(decls, entryPoints) {
+  const byName = new Map();
+  for (const d of decls) {
+    if (d.kind !== "struct") {
+      byName.set(d.name, d);
+    }
+  }
+  for (const name of entryPoints) {
+    const d = byName.get(name);
+    if (!d || d.kind !== "fn" || d.attrs.compute === undefined) {
+      throw new Error(`wgsl-compute-codegen: no entry point ${name}`);
+    }
+  }
+  const keep = new Set();
+  const walk = (node) => {
+    if (node === null || typeof node !== "object") {
+      return;
+    }
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    if (node.kind === "id") {
+      visit(node.name);
+    } else if (node.kind === "call") {
+      visit(node.callee);
+    }
+    for (const value of Object.values(node)) {
+      walk(value);
+    }
+  };
+  const visit = (name) => {
+    const d = byName.get(name);
+    if (d === undefined || keep.has(name)) {
+      return;
+    }
+    keep.add(name);
+    walk(d.kind === "fn" ? d.body : d.kind === "const" ? d.init : null);
+  };
+  entryPoints.forEach(visit);
+  return decls.filter((d) => d.kind === "struct" || keep.has(d.name));
+}
+
+/**
  * Generate the JavaScript for a parsed module.
  *
  * @param {object[]} decls The tree from `parseComputeModule`.
+ * @param {{entryPoints?: string[]}} [options] `entryPoints` limits the
+ *   module to what those entry points reach (see `entryPointSubset`).
  * @returns {{javascript: string, functions: Map<string, object>, resources: Map<number, object>, workgroup: Map<string, {elem: string, length: number, lanes: number|undefined}>}}
  *   The factory body and the module's interface.
  */
-export function generateComputeModule(decls) {
-  const generator = new Generator(decls);
+export function generateComputeModule(decls, options = {}) {
+  const generator = new Generator(
+    options.entryPoints === undefined
+      ? decls
+      : entryPointSubset(decls, options.entryPoints),
+  );
   const javascript = generator.emitModule();
   return {
     javascript,

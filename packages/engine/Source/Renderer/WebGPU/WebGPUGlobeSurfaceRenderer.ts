@@ -90,8 +90,10 @@ import {
   packMaterialUBO,
   assembleMaterialWGSLSource,
   resolveMaterialTextureView,
+  warnGlobeMaterialFallback,
   type MaterialPipelineCacheEntry,
 } from "./WebGPUGlobeMaterial.js";
+import type { FallbackLogContext } from "./WebGPUFallbackWarning.js";
 import type { WebGPURenderPipelineCache } from "./WebGPURenderPipelineCache.js";
 import {
   CAMERA_UNIFORM_FLOATS,
@@ -169,6 +171,39 @@ interface GlobeEffectsHandleSnapshot {
 type GlobeEffectsMemoContext = {
   _globeEffectsHandle?: GlobeEffectsHandleSnapshot | null;
 };
+
+/**
+ * The tile loop's material decision. When the tile's pass takes the material
+ * (`applies`) and the globe has one, `build` is asked for the material
+ * pipeline; a material it cannot build, including one with no WGSL source, is
+ * reported through `warnGlobeMaterialFallback` and the tile draws without it.
+ *
+ * @param context The graphics context the globe draws on.
+ * @param material `globe.material`, if any.
+ * @param applies Whether this pass of the tile draws the material.
+ * @param build Builds or fetches the material pipeline; null when it cannot.
+ * @returns What `build` returned, or null when no material applies.
+ * @private
+ */
+export function resolveGlobeTileMaterial<
+  M extends { type: string; wgslShaderSource?: string },
+  R,
+>(
+  context: FallbackLogContext | undefined,
+  material: M | undefined,
+  applies: boolean,
+  build: (material: M) => R | null,
+): R | null {
+  if (!applies || !material) {
+    return null;
+  }
+  const built = build(material);
+  if (!built) {
+    warnGlobeMaterialFallback(context, material);
+    return null;
+  }
+  return built;
+}
 
 /**
  * WebGPU Globe Surface Renderer
@@ -1875,28 +1910,28 @@ export class WebGPUGlobeSurfaceRenderer {
           };
         }
       ).material;
-      if (
-        !isSubsequentPass &&
-        !debugWireframe &&
-        debugPipeline === null &&
-        tpMaterial &&
-        tpMaterial.wgslShaderSource &&
-        tpMaterial.wgslShaderSource.length > 0
-      ) {
-        const matResult = this._getOrCreateMaterialPipeline(
-          tpMaterial,
-          gpuResources.isQuantized,
-          gpuResources.hasNormals,
-          gpuResources.hasWebMercatorT,
-          isSubsequentPass,
-          gpuResources.strideBytes,
-          gpuResources.hasGeodeticSurfaceNormals,
-          disableCulling,
-        );
-        if (matResult) {
-          pipeline = matResult.pipeline;
-          materialEntry = matResult.entry;
-        }
+      // A material with no WGSL source returns null from the builder, as does
+      // one it cannot build; either way the globe draws without the material
+      // and says so once per context and type.
+      const matResult = resolveGlobeTileMaterial(
+        frameState.context as unknown as FallbackLogContext,
+        tpMaterial,
+        !isSubsequentPass && !debugWireframe && debugPipeline === null,
+        (material) =>
+          this._getOrCreateMaterialPipeline(
+            material,
+            gpuResources.isQuantized,
+            gpuResources.hasNormals,
+            gpuResources.hasWebMercatorT,
+            isSubsequentPass,
+            gpuResources.strideBytes,
+            gpuResources.hasGeodeticSurfaceNormals,
+            disableCulling,
+          ),
+      );
+      if (matResult) {
+        pipeline = matResult.pipeline;
+        materialEntry = matResult.entry;
       }
 
       const cameraUB = createCameraUniformBufferHelper(

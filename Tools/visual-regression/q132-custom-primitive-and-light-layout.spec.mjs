@@ -25,7 +25,7 @@
 // ties `destroy`/`isDestroyed` to "classes that contain WebGL resources", which
 // a primitive that only pushes a shadow map does not. Upstream's own two other
 // walkers over this same heterogeneous collection —
-// `SceneUtilities.getMaxPrimitiveHeight` and `PickingRayHelpers.getTilesets` —
+// `SceneUtilities.getMaxPrimitiveHeight` and `PickingRayIntersection.getTilesets` —
 // test the tileset marker FIRST and never touch a tileset-only member on a
 // non-tileset. `Scene.updateHeight` was the sole exception, introduced with the
 // tileset height callbacks. The fix restores upstream's own ordering.

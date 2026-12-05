@@ -76,7 +76,7 @@ readback's region still decodes. Same-view-different-pixel is served synchronous
 ### 2.3 The gate is simultaneously over-strict and under-strict
 
 The ordinary object-pick call site passes **no owner**
-([`Picking.js:1666`](../packages/engine/Source/Scene/Picking.js#L1666)). A primitive that *moves*
+([`Picking.js:1411`](../packages/engine/Source/Scene/Picking.js#L1411)). A primitive that *moves*
 under a *static* camera therefore mints identical provenance and **is served stale bytes**.
 
 That is a wrong-pick class the strict gate does not close, while it refuses the benign
@@ -189,7 +189,7 @@ These were believed during this session's investigation and are **wrong**:
 
 1. **`pickFromRay` is not CPU-side geometry intersection.** It renders an offscreen pick pass from a
    camera along the ray and reads it back
-   ([`PickingRayHelpers.js:228-253`](../packages/engine/Source/Scene/PickingRayHelpers.js#L228-L253)).
+   ([`PickingRayIntersection.js:373-470`](../packages/engine/Source/Scene/PickingRayIntersection.js#L373-L470)).
    It carries the identical WebGPU readback constraint. It is **not** a synchronous escape hatch. A
    true CPU picker would have to be *built* (CPU-resident geometry + BVH), not exposed.
 2. **Lazy pick demand is not why a first pick fails.** The C11-196 artifact shows the **first**

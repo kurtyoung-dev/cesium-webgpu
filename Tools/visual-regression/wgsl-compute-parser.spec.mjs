@@ -78,6 +78,42 @@ test("a >> closing two template lists is split, while >> in an expression stays 
   assert.equal(fn.body[0].value.op, ">>");
 });
 
+test("compound assignment and ++ / -- desugar to plain assignments; a matrix constructor parses as a call", () => {
+  const [fn] = parseComputeModule(`
+fn f() -> f32 {
+  var a = 1u;
+  a += 2u * 3u;
+  a -= 1u;
+  a *= 2u;
+  a /= 4u;
+  a++;
+  a--;
+  let m = mat3x3<f32>(vec3<f32>(1.0), vec3<f32>(0.0), vec3<f32>(0.0));
+  return 0.0;
+}`);
+  const assigns = fn.body.filter((s) => s.kind === "assign");
+  assert.deepEqual(
+    assigns.map((s) => [s.target.name, s.value.op, s.value.left.name]),
+    [
+      ["a", "+", "a"],
+      ["a", "-", "a"],
+      ["a", "*", "a"],
+      ["a", "/", "a"],
+      ["a", "+", "a"],
+      ["a", "-", "a"],
+    ],
+  );
+  assert.equal(
+    assigns[0].value.right.op,
+    "*",
+    "the whole right side is one operand",
+  );
+  assert.deepEqual(assigns[4].value.right, { kind: "num", text: "1" });
+  const m = fn.body.find((s) => s.name === "m");
+  assert.equal(m.init.kind, "call");
+  assert.equal(m.init.callee, "mat3x3<f32>");
+});
+
 const UNSUPPORTED = [
   ["while", "fn f() { while (true) { } }", /unsupported statement 'while'/],
   ["loop", "fn f() { loop { } }", /unsupported statement 'loop'/],

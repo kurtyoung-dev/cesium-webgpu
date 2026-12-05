@@ -28,6 +28,10 @@ import defined from "../../Core/defined.js";
 import Matrix4 from "../../Core/Matrix4.js";
 import oneTimeWarning from "../../Core/oneTimeWarning.js";
 import {
+  warnWebGPUFallbackOnce,
+  type FallbackLogContext,
+} from "./WebGPUFallbackWarning.js";
+import {
   createMaterialInfoView,
   getOrCreateMaterialInfo,
   AlphaModes,
@@ -238,28 +242,27 @@ function updateWebGPUModel(
   }
 
   // Surface silent feature gaps that the WebGPU model path does not yet
-  // honor. Each warning fires once per process to alert users instead of
-  // letting the feature appear to work when it silently no-ops.
-  //>>includeStart('debug', pragmas.debug);
+  // honor, once per context, in release builds too, instead of letting the
+  // feature appear to work when it silently no-ops.
   // A customShader with native WGSL text runs the real native-WGSL path
   // below. Only a GLSL-only customShader (no `wgslFragmentShaderText`)
-  // warns and no-ops on WebGPU; the GLSL-to-WGSL transpile is deferred by
-  // design.
+  // warns and no-ops on WebGPU; there is no GLSL-to-WGSL translation.
   if (
     defined(model.customShader) &&
     !defined(model.customShader.wgslFragmentShaderText) &&
     !defined(model.customShader.wgslVertexShaderText)
   ) {
-    oneTimeWarning(
-      "WebGPUModel.customShader",
-      "Model.customShader with GLSL-only text is not supported on the WebGPU " +
-        "backend (GLSL→WGSL transpile is deferred). Supply " +
-        "wgslFragmentShaderText / wgslVertexShaderText for a native-WGSL " +
-        "customShader. The GLSL is ignored; the model renders with the " +
-        "standard PBR pipeline. Track PARITY-CUSTOM-SHADER-WGSL.",
+    warnWebGPUFallbackOnce(
+      frameState.context as unknown as FallbackLogContext,
+      "model-custom-shader",
+      "glsl-only",
+      () =>
+        "Model.customShader with GLSL-only text is not supported on WebGPU. " +
+        "Supply wgslFragmentShaderText / wgslVertexShaderText for a " +
+        "native-WGSL customShader. The GLSL is ignored; the model renders " +
+        "with the standard PBR pipeline.",
     );
   }
-  //>>includeEnd('debug');
 
   // Reject only a provably camera-outside standalone model during an ordinary
   // SCENE3D render. The classifier is intentionally
@@ -2472,6 +2475,10 @@ function updateWebGPUModel(
         modelMatrix: modelMatrix,
         cull: model._cull ?? true,
         renderState: activeRenderState,
+        // A transmissive surface samples the scene behind it. The frustum
+        // loop draws a Pass.OPAQUE command that sets this after a capture of
+        // that scene; other passes keep their own order.
+        isTransmissive: matInfo.hasTransmission === true && !isClassifier,
         ...colorShadowFlags,
         // Depth-write variant pipeline for BLEND primitives. Only
         // consumed when the command's
@@ -3141,7 +3148,7 @@ function updateWebGPUModel(
           primCache.materialDefines | 0,
           frameState,
         );
-        const silhouetteCmd = new WebGPUDrawCommand({
+        const silhouetteCmd: ModelDrawCommand = new WebGPUDrawCommand({
           pipeline: primCache.silhouetteColorPipeline,
           bindGroups: [
             nodeCameraBG,
@@ -3168,6 +3175,9 @@ function updateWebGPUModel(
           renderState: { stencilTest: { reference: silhouetteStencilRef } },
           ...nonColorShadowFlags,
         });
+        // The rim needs every surface of the model stamped first, including
+        // a transmissive surface the frustum loop draws after the opaque pass.
+        silhouetteCmd._drawsAfterOwnerSurfaces = true;
         silhouetteColorCommands.push(silhouetteCmd);
       }
 

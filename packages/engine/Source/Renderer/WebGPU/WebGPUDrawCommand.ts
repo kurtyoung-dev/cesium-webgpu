@@ -188,8 +188,21 @@ interface WebGPUDrawCommandOptions {
   materialSortId?: number;
   /** 32-bit visibility group bitmask. Default 0xFFFFFFFF. */
   visibilityMask?: number;
-  /** Whether this is transmissive geometry (glass, water). Default false. */
+  /**
+   * Whether this is transmissive geometry (glass, water) that samples the
+   * scene behind it. The frustum loop draws a Pass.OPAQUE command that sets
+   * it after a capture of that scene. Default false.
+   */
   isTransmissive?: boolean;
+  /**
+   * Whether `pipeline` writes depth: the `depthStencil.depthWriteEnabled` of
+   * the descriptor it was built from. It is the WebGPU form of a WebGL
+   * command's `renderState.depthMask`; this command's `renderState` does not
+   * decide it. Undefined when the creator does not say, and the frustum loop
+   * then takes the command to write depth. Setting it does not change the
+   * pipeline.
+   */
+  pipelineWritesDepth?: boolean;
   /**
    * Indirect draw args buffer. When set, `execute()` calls
    * `passEncoder.drawIndirect(indirectBuffer, indirectOffset)` (or the
@@ -344,6 +357,8 @@ class WebGPUDrawCommand {
   visibilityMask: number;
   /** Whether this is transmissive geometry (glass, water). Default false. */
   isTransmissive: boolean;
+  /** See WebGPUDrawCommandOptions.pipelineWritesDepth. */
+  pipelineWritesDepth?: boolean;
   owner?: WebGPUCommandOwner;
   boundingVolume?: CesiumBoundingSphere;
   modelMatrix?: CesiumMatrix4;
@@ -529,6 +544,7 @@ class WebGPUDrawCommand {
     );
     this.visibilityMask = options.visibilityMask ?? 0xffffffff;
     this.isTransmissive = options.isTransmissive ?? false;
+    this.pipelineWritesDepth = options.pipelineWritesDepth;
 
     // Indirect draw — when the consumer sets this, `execute()` takes
     // the drawIndirect / drawIndexedIndirect path and ignores CPU-side
@@ -773,6 +789,7 @@ class WebGPUDrawCommand {
       materialSortId: this.materialSortId,
       visibilityMask: this.visibilityMask,
       isTransmissive: this.isTransmissive,
+      pipelineWritesDepth: this.pipelineWritesDepth,
       renderState: this.renderState,
       _isOceanSurface: this._isOceanSurface,
     });

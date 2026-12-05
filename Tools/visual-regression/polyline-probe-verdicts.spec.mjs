@@ -24,6 +24,8 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
+import resolveCesiumViewerStartupOptions from "../../Apps/CesiumViewer/CesiumViewerStartupOptions.js";
+import queryToObject from "../../packages/engine/Source/Core/queryToObject.js";
 import { withLaneTmp } from "../lib/lane-tmp.mjs";
 import { decodePng } from "../lib/png-decode.mjs";
 import { encodeRgbaPng } from "../lib/png-rgba.mjs";
@@ -38,7 +40,11 @@ import {
 } from "./probe-polyline-appearance-logdepth.mjs";
 import {
   descriptor as pickDescriptor,
+  ENTITY_SCENES,
+  entityColourClass,
   evaluateAppearancePick,
+  evaluateEntityPick,
+  selectEntityScene,
 } from "./probe-polyline-appearance-pick.mjs";
 import {
   descriptor as primitiveDescriptor,
@@ -278,6 +284,93 @@ test("V3 appearance-pick: the committed RED state fails exactly the WebGPU pick 
   );
 });
 
+test("V3b entity-pick: each defect of the entity scene fails its own clause and no other", () => {
+  const sceneRig = selectEntityScene("polyline-entity-pick");
+  assert.equal(sceneRig, ENTITY_SCENES["polyline-entity-pick"]);
+  assert.equal(selectEntityScene(undefined), null);
+  assert.throws(() => selectEntityScene("no-such-rig"), /no entity scene/);
+  assert.throws(
+    () => selectEntityScene("polyline-entity-pick,polyline-entity-pick"),
+    /one entity scene per run/,
+  );
+
+  // The colour classes separate the three lines and the background.
+  const [red, blue, dash] = sceneRig.dials.entities.map(entityColourClass);
+  assert.equal(red(255, 0, 0, 255), true);
+  assert.equal(red(0, 0, 255, 255), false);
+  assert.equal(blue(0, 0, 255, 255), true);
+  assert.equal(blue(255, 0, 0, 255), false);
+  assert.equal(dash(255, 255, 0, 255), true);
+  assert.equal(dash(255, 0, 0, 255), false);
+  assert.equal(
+    red(0, 0, 0, 255) || blue(0, 0, 0, 255) || dash(0, 0, 0, 255),
+    false,
+  );
+
+  const ids = sceneRig.dials.entities.map((entity) => entity.id);
+  const backend = ({
+    classes = {},
+    empty = null,
+    emptyRgb = [0, 0, 0],
+    errs = [],
+  } = {}) => ({
+    res: {
+      classes: ids.map((id) => ({
+        id,
+        count: classes[id]?.count ?? 900,
+        picks: classes[id]?.picks ?? Array(8).fill(id),
+      })),
+      empty: { pixel: [512, 46], rgb: emptyRgb, picked: empty },
+    },
+    errs,
+  });
+  const [redId, blueId, dashId] = ids;
+  const run = (webgpu) =>
+    failing(evaluateEntityPick({ webgpu, webgl: backend() }));
+
+  assert.deepEqual(run(backend()), [], "a healthy run passes every clause");
+  // Both batched entities drawn in the first one's colour: blue draws nothing.
+  assert.deepEqual(
+    run(backend({ classes: { [blueId]: { count: 0, picks: [] } } })),
+    [`webgpu-draws-${blueId}`, `webgpu-picks-${blueId}`],
+  );
+  // The pre-fix shape: no pick command, so every async pick is empty.
+  assert.deepEqual(
+    run(
+      backend({
+        classes: Object.fromEntries(
+          ids.map((id) => [id, { picks: Array(8).fill(null) }]),
+        ),
+      }),
+    ),
+    ids.map((id) => `webgpu-picks-${id}`),
+  );
+  // A combined batch picked per geometry: the blue line picks as the red one.
+  assert.deepEqual(
+    run(backend({ classes: { [blueId]: { picks: Array(8).fill(redId) } } })),
+    [`webgpu-picks-${blueId}`],
+  );
+  // One wrong id among otherwise right picks still fails.
+  assert.deepEqual(
+    run(
+      backend({
+        classes: { [dashId]: { picks: [...Array(7).fill(dashId), redId] } },
+      }),
+    ),
+    [`webgpu-picks-${dashId}`],
+  );
+  // An empty pixel that picks something, or that is not background.
+  assert.deepEqual(run(backend({ empty: redId })), [
+    "webgpu-empty-picks-nothing",
+  ]);
+  assert.deepEqual(run(backend({ emptyRgb: [0, 0, 255] })), [
+    "webgpu-empty-picks-nothing",
+  ]);
+  assert.deepEqual(run(backend({ errs: ["Validation error"] })), [
+    "webgpu-no-new-errors",
+  ]);
+});
+
 test("V4 appearance-2d: each cell carries its own band — 8 % passes GLOW2D and fails 3D", () => {
   const cells = (gpu) =>
     Object.fromEntries(
@@ -440,6 +533,7 @@ function stubPage(world, options) {
       url = target;
       renderer = new URL(target).searchParams.get("renderer");
       world.log.push(`goto:${renderer}`);
+      world.urls.push(target);
     },
     url: () => url,
     async waitForFunction() {},
@@ -499,6 +593,7 @@ async function walk(descriptor, world, extraArgv = []) {
   return withLaneTmp("polyline-walk-", async (root) => {
     const out = path.join(root, "out");
     world.log = [];
+    world.urls = [];
     world.selectors = [];
     world.launches = 0;
     const code = await runProbe(descriptor, {
@@ -737,6 +832,88 @@ test("W polyline-appearance-pick: the page is asked to pick at the every-200th c
     [19, 18],
   ];
   assert.deepEqual(asked, [expected, expected]);
+});
+
+/**
+ * What the CesiumViewer page at `url` builds at startup, read through the
+ * page's own query parser and startup-option resolver: the online factories
+ * it calls, and the options it hands the Viewer.
+ */
+function viewerStartupAt(url) {
+  const calls = [];
+  const options = resolveCesiumViewerStartupOptions(
+    queryToObject(new URL(url).search.substring(1)),
+    {
+      createTmsBaseLayer: () => calls.push("tms imagery"),
+      createWorldTerrain: () => calls.push("world terrain"),
+    },
+  );
+  return { calls, options };
+}
+
+/** Every page a walk loaded boots offline, once per renderer. */
+function assertOfflinePages(urls, label) {
+  assert.deepEqual(
+    urls.map((url) => new URL(url).searchParams.get("renderer")).sort(),
+    ["webgl", "webgpu"],
+    `${label}: one page per renderer`,
+  );
+  for (const url of urls) {
+    assert.equal(new URL(url).pathname, "/Apps/CesiumViewer/index.html");
+    const { calls, options } = viewerStartupAt(url);
+    assert.deepEqual(calls, [], `${label}: ${url} creates online resources`);
+    assert.equal(options.baseLayer, false, `${label}: ${url} has a base layer`);
+    assert.equal(options.terrain, undefined, `${label}: ${url} sets terrain`);
+  }
+}
+
+test("W polyline-appearance-pick: both scenes load a page that builds no base imagery layer and no world terrain", async () => {
+  const original = await walk(pickDescriptor, {
+    answer: WALKS[2].answer,
+    frameFor: () => FRAME.cyan(),
+  });
+  assert.equal(original.code, PROBE_EXIT_CODES.OK);
+  assertOfflinePages(original.world.urls, "original scene");
+
+  // Three 300 px bands in the entity classes' colours; the empty pixel at
+  // (0.5, 0.06) of the frame stays black.
+  const sceneRig = ENTITY_SCENES["polyline-entity-pick"];
+  const entityFrame = () =>
+    fill(
+      fill(
+        fill(blank(64, 48), 2, 8, 61, 12, [255, 0, 0]),
+        2,
+        20,
+        61,
+        24,
+        [0, 0, 255],
+      ),
+      2,
+      32,
+      61,
+      36,
+      [255, 255, 0],
+    );
+  const entities = await walk(
+    pickDescriptor,
+    {
+      answer: ({ arg, source }) =>
+        source.includes("pickAsync")
+          ? {
+              classes: arg.classes.map(({ id, samples }) => ({
+                id,
+                picks: samples.map(() => id),
+              })),
+              empty: null,
+            }
+          : { ready: true, frames: sceneRig.readiness.frames },
+      frameFor: entityFrame,
+    },
+    ["--rigs", sceneRig.id],
+  );
+  assert.equal(entities.code, PROBE_EXIT_CODES.OK);
+  assert.equal(entities.report.rig, sceneRig.id);
+  assertOfflinePages(entities.world.urls, "entity scene");
 });
 
 test("W pair-requiring probes refuse a single renderer before they measure", async () => {

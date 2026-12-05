@@ -3207,7 +3207,7 @@ a deliberate upstream deviation needing a ruling.
 What IS an unambiguous fork-side defect, and was missed when this row was
 written: `Picking.js:1324` passes `cartesians[i]` itself as the `result`
 out-parameter, so `Cartesian3.clone(position, result)`
-(`PickingRayHelpers.js:594`) mutates the caller's object **mid-flight**, and two
+(`PickingRayHelpers.js:594` when this was written; Batch 1066, `b79af42890`, removed the out-parameter: at Batch 1716 the batch loop passes none, `PickingHeightQueries.js:316-325`, and the clone makes a fresh instance, `PickingRayHelpers.js:166` and `:183`) mutates the caller's object **mid-flight**, and two
 aliased entries in the input array overwrite each other. That half is fixable
 with no observable contract change, and should be separated from the
 compatibility question below rather than bundled with it.
@@ -8021,13 +8021,13 @@ Source of record: [audits/2026-06-11_ULTRA_REVIEW.md](audits/2026-06-11_ULTRA_RE
 - **NEW-PICK-RAY-ASYNC** — ✅ sampleHeight/clampToHeight SHIPPED (Batch 284); pickFromRay (arbitrary ray) explicitly scoped out. Ray picks used the offscreen-render sync end()→stale-depth path on WebGPU. **History:** Batch 254 (FQ-5) landed only the honesty half — a `oneTimeWarning("WebGPU.rayPick.unsupported", …)` while all three still returned undefined. **Batch 284 makes the high-value half WORK:** `Scene.sampleHeight`/`Scene.clampToHeight` on WebGPU no longer route through the offscreen ray render (whose PickDepth instances never receive `update()`, and whose target depth is LOG-encoded against the MAIN camera, not the offscreen one). Instead `Picking._reconstructHeightSurfaceWebGPU` reuses the main scene's already-rendered depth: project the cartographic/cartesian target into the live view via `SceneTransforms.worldToWindowCoordinates`, reject off-screen positions, then read the surface beneath that pixel via `Picking.pickPositionWorldCoordinates` (the proven Batch-252 full-frustum log reconstruction). Same one-frame-stale sync-cache contract (cold query → undefined + arms readback → converges 1-2 frames). sampleHeight returns the reconstructed surface's height; clampToHeight returns the surface Cartesian3. Limitation: resolves only for positions currently visible in the view, and the reconstructed point lies on the CAMERA ray through the pixel (not the geodetic-normal ray) — near-nadir views match within a few metres, oblique views drift more. **pickFromRay over an ARBITRARY ray stays scoped out** (the offscreen object readback still works → hit object, but `position` is undefined): it now emits `oneTimeWarning("WebGPU.pickFromRay.noPosition", …)` instead of the old shared rayPick warning, and does NOT throw. Building arbitrary-ray async position would need an offscreen GlobeDepth pack + per-view async readback — a separate multi-day item; defer until a consumer needs it. Evidence: `probe-pick-ray-async.mjs` (new, canonical gate) — WebGPU sampleHeight cold→converge frame 1, dH 3.5 m vs WebGL, clampToHeight at exact (-75,40), pickFromRay undefined+warning no-throw, 0 errors; `probe-sampleheight-webgpu.mjs` rewritten from the SAFE-undefined assertion to the working-parity assertion; pickposition / model-pickposition / collections-regression / sandcastle-smoke all green.
 - **NEW-PICK-RAY-ASYNC** — **AMENDED + the deferred producer is now BUILT (Batch 1482).** The Batch-284 entry above closed the SYNCHRONOUS `Scene.sampleHeight`/`clampToHeight` by reusing the main scene depth, and deferred the offscreen producer ("arbitrary-ray async position would need an offscreen GlobeDepth pack + per-view async readback — a separate multi-day item; defer until a consumer needs it"). A consumer needed it: the `*MostDetailed` variants do NOT take the Batch-284 route — they must render along a caller-supplied ray, which is exactly the offscreen path — so `sampleHeightMostDetailed`/`clampToHeightMostDetailed` returned `undefined` for every point on WebGPU and `sample-height-from-3d-tiles` failed 10/10. **Batch 1482 builds the producer**, in a cheaper form than the deferral assumed: no compute pass and no separate depth32float geometry pass were needed, because the pick pass already owns a depth-copy (`WebGPUGlobeDepth.executeCopyDepthToView`). The new `executeCopyDepthToViewFloat` copies that same attachment verbatim into a per-slice `r32float` target, which `PickDepth.readDepthAsync` maps and decodes by format. Two gotchas the build had to find by measurement, both now permanent in the code's comments: the pick pass DISCARDS its depth unless asked to store it, and the recovered depth is encoded against the ray CAMERA's frustum, not the frustum slice (see `NEW-WEBGPU-PER-SLICE-PROJECTION-INERT`). Result: WebGPU matches WebGL to mean 0.002 m / max 0.006 m over the demo's 30 points. **What stays deferred is the SYNCHRONOUS recovery** — `Scene.pickFromRay` cannot await a `mapAsync`, so it still returns the hit object with `position` undefined; see `NEW-PICK-RAY-SYNC-POSITION`. Evidence: `Tools/visual-regression/probe-sample-height-webgpu.mjs` (`--mode=rate` and `--mode=diag`), banked under `Tools/visual-regression/output/sample-height-webgpu/`; behaviour spec `packages/engine/Specs/Scene/PickingMostDetailedSupportSpec.mjs` (29/29).
 
-- **NEW-WEBGPU-PER-SLICE-PROJECTION-INERT** (MEDIUM — new, Batch 1482) — **WebGPU's per-frustum-slice projection never reaches any draw.** Both the normal frustum loop (`WebGPUSceneRendererFrustumLoop.ts:213-215`) and the pick pass (`WebGPUSceneRendererPickPass.ts:574-575`) compute each slice's near/far and call `_updateFrustumUniforms` + `publishCurrentFrustumState`, mirroring `Scene.executeCommands`. On WebGL that works because `czm_projection` resolves per draw (`AutomaticUniforms.js:510-515`). On WebGPU the projection is BAKED into each command's `mvpRelativeToEye` by `WebGPUModelRenderer.packCameraUniforms` (`:1728`, `:1743`), called from `updateWebGPUModel` during `updateAndRenderPrimitives` (`Scene/ViewportExecutor.js:433`) — before `createPotentiallyVisibleSet` (`:436`) and therefore before any slice exists. The globe has the same shape (`WebGPUGlobeSurfaceRenderer.ts:1641` inside `createTileCommands`). `_updateFrustumUniforms` then mutates `UniformState` whose read has already happened; `publishCurrentFrustumState` only feeds classification bind-group resolvers and re-packs no primitive camera UB. **Measured, not inferred** (Batch 1482, offscreen pick view): `UniformState.updateFrustum` received `(0.1, 5e8)`, `(0.1, 5e8)`, then the slice `(8986.75, 9110.80)`, while the projection actually rasterised had `p10 = -2.0000000004e-9, p14 = -2.0000000004e-10`, which inverts to exactly `near 0.1 / far 5e8`. A second observation from the same runs: when the offscreen view had 2 slices, BOTH published a depth for the same hit — including the slice whose band was `0.10..100.00`, which cannot contain a 9 km hit — i.e. every slice pass rasterises the whole visible set rather than its own band. **Consequences:** (a) multi-frustum depth slicing buys WebGPU no depth precision, so depth resolution is whatever the camera's full range gives; the main view survives this only because its depth is logarithmic; (b) any consumer inverting a WebGPU depth MUST use the camera frustum — `Picking.pickPositionWorldCoordinates:740-747` already does and documents it, and `PickingRayHelpers.recoverRayPositionAsync` now does; (c) a slice-ordered "first hit wins" scan is not reliable, so that reader takes the minimum distance instead. **Not fixed here:** making it reach the draws means re-packing every model/globe camera block per slice, i.e. moving command generation inside the frustum loop — an architectural change with its own performance and proof bar, out of scope for a picking lane. **Confirming/refuting observation for whoever takes it:** log `uniformState.projection[10]/[14]` at `WebGPUModelRenderer.ts:1743` and again at `WebGPUSceneRendererPickPass.ts:574-575`; camera-valued at the first and slice-valued at the second is the defect. <!-- corrected 2026-09-13 (review F12, lane Rorimac): this recipe said `:563`, which is the SceneMode2D camera-frustum read, not the `_updateFrustumUniforms` + `publishCurrentFrustumState` pair; the same off-by-eleven was corrected once already earlier in this row (F3) and this second spelling was missed -->
+- **NEW-WEBGPU-PER-SLICE-PROJECTION-INERT** (MEDIUM — new, Batch 1482) — **WebGPU's per-frustum-slice projection never reaches any draw.** Both the normal frustum loop (`WebGPUSceneRendererFrustumLoop.ts:213-215`) and the pick pass (`WebGPUSceneRendererPickPass.ts:574-575`) compute each slice's near/far and call `_updateFrustumUniforms` + `publishCurrentFrustumState`, mirroring `Scene.executeCommands`. On WebGL that works because `czm_projection` resolves per draw (`AutomaticUniforms.js:510-515`). On WebGPU the projection is BAKED into each command's `mvpRelativeToEye` by `WebGPUModelRenderer.packCameraUniforms` (`:1728`, `:1743`), called from `updateWebGPUModel` during `updateAndRenderPrimitives` (`Scene/ViewportExecutor.js:433`) — before `createPotentiallyVisibleSet` (`:436`) and therefore before any slice exists. The globe has the same shape (`WebGPUGlobeSurfaceRenderer.ts:1641` inside `createTileCommands`). `_updateFrustumUniforms` then mutates `UniformState` whose read has already happened; `publishCurrentFrustumState` only feeds classification bind-group resolvers and re-packs no primitive camera UB. **Measured, not inferred** (Batch 1482, offscreen pick view): `UniformState.updateFrustum` received `(0.1, 5e8)`, `(0.1, 5e8)`, then the slice `(8986.75, 9110.80)`, while the projection actually rasterised had `p10 = -2.0000000004e-9, p14 = -2.0000000004e-10`, which inverts to exactly `near 0.1 / far 5e8`. A second observation from the same runs: when the offscreen view had 2 slices, BOTH published a depth for the same hit — including the slice whose band was `0.10..100.00`, which cannot contain a 9 km hit — i.e. every slice pass rasterises the whole visible set rather than its own band. **Consequences:** (a) multi-frustum depth slicing buys WebGPU no depth precision, so depth resolution is whatever the camera's full range gives; the main view survives this only because its depth is logarithmic; (b) any consumer inverting a WebGPU depth MUST use the camera frustum — `Picking.pickPositionWorldCoordinates:740-747` already does and documents it, and `PickingRayIntersection.recoverRayPositionAsync` now does; (c) a slice-ordered "first hit wins" scan is not reliable, so that reader takes the minimum distance instead. **Not fixed here:** making it reach the draws means re-packing every model/globe camera block per slice, i.e. moving command generation inside the frustum loop — an architectural change with its own performance and proof bar, out of scope for a picking lane. **Confirming/refuting observation for whoever takes it:** log `uniformState.projection[10]/[14]` at `WebGPUModelRenderer.ts:1743` and again at `WebGPUSceneRendererPickPass.ts:574-575`; camera-valued at the first and slice-valued at the second is the defect. <!-- corrected 2026-09-13 (review F12, lane Rorimac): this recipe said `:563`, which is the SceneMode2D camera-frustum read, not the `_updateFrustumUniforms` + `publishCurrentFrustumState` pair; the same off-by-eleven was corrected once already earlier in this row (F3) and this second spelling was missed -->
 
 - **NEW-PICK-RAY-SYNC-POSITION** (LOW — new, Batch 1482; the surviving half of `NEW-PICK-RAY-ASYNC`) — `Scene.pickFromRay` / `drillPickFromRay` still return the hit object with `position: undefined` on WebGPU, and emit `oneTimeWarning("WebGPU.pickFromRay.noPosition", …)` rather than throwing. The offscreen ray depth now EXISTS (Batch 1482) but is read back through `mapAsync`, and these two entry points are synchronous and cannot wait. The internal `pickFromRayAsync` / `drillPickFromRayAsyncHelper` added in Batch 1482 are most of a public `Scene.pickFromRayAsync`; exposing them is the natural fix and needs an API decision, not new plumbing. Alternatively a bounded one-frame-stale cache like `PickDepth.getDepth`'s could serve a repeated same-ray query, at the cost of the staleness contract.
 
-- **NEW-DX-DECOMPOSE-PICKINGRAYHELPERS** (DX — new, Batch 1482) — `packages/engine/Source/Scene/PickingRayHelpers.js` goes **629 -> 1023 lines** in this batch and newly crosses the ~1,000-line decomposition threshold *because of* it, so unlike the other over-threshold files this batch touched (`WebGPUSceneRendererPickPass.ts` 1124, `WebGPUPickFramebuffer.ts` 2374, `GraphicsContext.ts` 2476, `Scene.js` 6850 — all standing WAVE DX items under R-2026-08-29-3) this one is this batch's own debt. Natural split: the asynchronous chain (`renderOffscreenRayPick` is shared, but `getRayIntersectionAsync`, `executeRayIntersectionAsync`, `recoverRayPositionAsync`, `drillPickLoopAsync`, `drillPickFromRayAsyncHelper`, `pickFromRayAsync` are not) into a companion `PickingRayHelpersAsync.js`, leaving the synchronous path and the shared render in the original file under its original name. Not done in this batch deliberately: the file was under review freeze and a 400-line move would have invalidated the reviewer's line-level citations for no behavioural gain. Record the move in `ES6_MODERNIZATION_STATUS.md` when it lands.
+- **NEW-DX-DECOMPOSE-PICKINGRAYHELPERS** — SHIPPED Batch 1716 (`Scene/PickingRayHelpers.js` 1,109 → 219 lines: the ray intersection and the drill loops moved, as moves of their own text, into `Scene/PickingRayIntersection.js` (604) and `Scene/PickingRayDrillPick.js` (323), not into the `PickingRayHelpersAsync.js` proposed below; the host keeps its exports and every importer is unchanged; recorded in `ES6_MODERNIZATION_STATUS.md` §7; was DX — new, Batch 1482) — `packages/engine/Source/Scene/PickingRayHelpers.js` goes **629 -> 1023 lines** in this batch and newly crosses the ~1,000-line decomposition threshold *because of* it, so unlike the other over-threshold files this batch touched (`WebGPUSceneRendererPickPass.ts` 1124, `WebGPUPickFramebuffer.ts` 2374, `GraphicsContext.ts` 2476, `Scene.js` 6850 — all standing WAVE DX items under R-2026-08-29-3) this one is this batch's own debt. Natural split: the asynchronous chain (`renderOffscreenRayPick` is shared, but `getRayIntersectionAsync`, `executeRayIntersectionAsync`, `recoverRayPositionAsync`, `drillPickLoopAsync`, `drillPickFromRayAsyncHelper`, `pickFromRayAsync` are not) into a companion `PickingRayHelpersAsync.js`, leaving the synchronous path and the shared render in the original file under its original name. Not done in this batch deliberately: the file was under review freeze and a 400-line move would have invalidated the reviewer's line-level citations for no behavioural gain. Record the move in `ES6_MODERNIZATION_STATUS.md` when it lands.
 
-- **NEW-PICK-RAY-DEPTH-STALE-PUBLICATION** (LOW — new, Batch 1482; raised by adversarial verification, lane Fortinbras) — **a published offscreen ray-depth texture is never un-published.** `PickDepth.update()` sets `_asyncDepthTexture` and nothing clears it, and the per-slice targets `WebGPUPickFramebuffer._ensureOffscreenRayDepthTarget` hands out are cached by frustum index and reused across renders — so a slice's target keeps the last content successfully copied into it. `PickingRayHelpers.recoverRayPositionAsync` reads `view.pickDepths[i]` for every `i` under the CURRENT `frustumCommandsList.length` and takes the **minimum** distance across slices. If a later offscreen render declines the copy for a slice an earlier render had published, that slice's stale depth is still readable and could win the `min` — a wrong position rather than an absent one, which is precisely what the `if (rayDepthTarget && copied)` guard prevents one hop upstream. The three declining arms are all in `WebGPUGlobeDepth.executeCopyDepthToViewFloat`: a multisampled source (`sampleCount > 1`), a missing device, and a missing destination or source view. **Not observed:** 27 WebGPU runs across the acceptance and verification legs, `undefined 0/30` in every one, WebGL agreement at mean 0.0025 m / max 0.0056 m — and all three arms `console.error` unpragma'd, so a hit would be loud rather than silent. It is a latent ordering hazard, not a live defect, which is why it is LOW and was not fixed inside the batch that found it. **Two cheap fixes, either sufficient:** stamp each ray-depth target with the id of the render that wrote it and have the reader reject a stamp that is not the current render's; or clear `_asyncDepthTexture` for every slice this render did not publish, so an unpublished slice answers "no hit" instead of answering from history. The second matches the existing honest-undefined contract. Evidence: `Tools/visual-regression/output/sample-height-webgpu/verify-fortinbras/` (README names the served md5s; `runs/` and `probe/` hold the 27 runs).
+- **NEW-PICK-RAY-DEPTH-STALE-PUBLICATION** (LOW — new, Batch 1482; raised by adversarial verification, lane Fortinbras) — **a published offscreen ray-depth texture is never un-published.** `PickDepth.update()` sets `_asyncDepthTexture` and nothing clears it, and the per-slice targets `WebGPUPickFramebuffer._ensureOffscreenRayDepthTarget` hands out are cached by frustum index and reused across renders — so a slice's target keeps the last content successfully copied into it. `PickingRayIntersection.recoverRayPositionAsync` reads `view.pickDepths[i]` for every `i` under the CURRENT `frustumCommandsList.length` and takes the **minimum** distance across slices. If a later offscreen render declines the copy for a slice an earlier render had published, that slice's stale depth is still readable and could win the `min` — a wrong position rather than an absent one, which is precisely what the `if (rayDepthTarget && copied)` guard prevents one hop upstream. The three declining arms are all in `WebGPUGlobeDepth.executeCopyDepthToViewFloat`: a multisampled source (`sampleCount > 1`), a missing device, and a missing destination or source view. **Not observed:** 27 WebGPU runs across the acceptance and verification legs, `undefined 0/30` in every one, WebGL agreement at mean 0.0025 m / max 0.0056 m — and all three arms `console.error` unpragma'd, so a hit would be loud rather than silent. It is a latent ordering hazard, not a live defect, which is why it is LOW and was not fixed inside the batch that found it. **Two cheap fixes, either sufficient:** stamp each ray-depth target with the id of the render that wrote it and have the reader reject a stamp that is not the current render's; or clear `_asyncDepthTexture` for every slice this render did not publish, so an unpublished slice answers "no hit" instead of answering from history. The second matches the existing honest-undefined contract. Evidence: `Tools/visual-regression/output/sample-height-webgpu/verify-fortinbras/` (README names the served md5s; `runs/` and `probe/` hold the 27 runs).
 
 - **NEW-DX-SANDCASTLE2-PREFLIGHT-EXIT-CODE** (DX — new, Batch 1482; raised by adversarial verification, lane Fortinbras) — **the typings preflight refuses with exit 1, which is the code a genuine sweep FAIL returns.** `Tools/visual-regression/sandcastle-smoke.mjs`'s `--sandcastle2` entry calls `checkSandcastle2Typings` and, on refusal, prints the actionable message and `return 1`. The human-readable half is right; the machine-readable half is not. Anything scoring by exit code — CI, a wave-end runner, a bisect harness — reads a missing-typings tree as a failing demo, which is the exact disguise this preflight was built to remove (it exists because absent typings presented as intermittent Sandcastle2 404s and voided seven bisect verdicts). The repo already has a convention for this: **exit 3, documented in `DEBUGGING_GUIDE.md` as "read exit 3 as *this run proves nothing*, never as a soft fail."** The named error code `SANDCASTLE2_TYPINGS_MISSING` also already exists, on `assertSandcastle2Typings`, which this caller does not use. **Fix:** return 3 from the refusal path (or throw the named error and let the caller map it), and say so in the message; update `sandcastle2-typings-preflight.spec.mjs` to pin the code, and the `DEBUGGING_GUIDE.md` row for the preflight. Deliberately not folded into Batch 1482: changing a runner's exit contract is a separate blast radius from a picking fix, and the verification that raised it ran against a frozen tree.
 
@@ -12838,8 +12838,8 @@ Each stub preserves the finding ID + a one-line description + its origin. Per th
 
 - **DP-H7** — Polyline `followSurface` / `arcType: GEODESIC` silently straight-lines on WebGPU. ✅ **SHIPPED (Batch 328, 2026-06-20) — VERIFIED-WORKING + RE-ATTRIBUTED (no rendering-code change needed; the stated root cause was wrong).** The 2026-05-30 framing ("WebGPU emits one GPU segment per adjacent position pair, no geodesic subdivision … needs CPU-side subdivision … zero `arcType`/`generateArc` hits in `Source/Renderer/WebGPU/`") mis-diagnosed the architecture. The geodesic/rhumb subdivision is **CPU-side and backend-neutral** by design — it runs in `Core/PolylineGeometry.createGeometry` (line ~406, `PolylinePipeline.generateCartesianArc`) and `DataSources/PolylineGeometryUpdater.update` (line ~719) BEFORE any renderer sees the positions, so the *correct* state is zero `arcType` references in the renderer. Probe-confirmed (`Tools/visual-regression/probe-polyline-geodesic.mjs`): (1) geodesic subdivision is CPU-side and backend-neutral (qualitatively confirmed — the same `PolylineGeometry.createGeometry` subdivision feeds BOTH backends; the committed probe's vertex-count figure was a miscount — it reported ~19.67 from a stray `/3` where the true subdivided count is ~59 — and has been removed); (2) the `PolylineCollection` path (`WebGPUPolylineRenderer`, the path DP-H7 explicitly named) renders the geodesic **CURVE identically on WebGPU and WebGL** — a 60N lon±90 great-circle arcs up over the pole, bowing **16 px** from a straight line between its endpoints and sitting **17 px** above a red straight-chord reference, with WebGPU↔WebGL diff **0.10 %** (16 vs 16 bow, 17 vs 17 sep — pixel-identical). So the geodesic does NOT straight-line through the Earth on the `Polyline`/`PolylineCollection` path; DP-H7's reproduction is not reproducible.
   - **What the investigation DID surface (the real, distinct gap):** the **appearance-based polyline PRIMITIVE path** — `PolylineColorAppearance` / `PolylineMaterialAppearance` over a `PolylineGeometry` `Primitive` — renders **NOTHING on WebGPU regardless of `arcType`** (an `arcType: NONE` straight 2-point primitive also renders 0 px on WebGPU — the qualitative conclusion holds, but the committed probe builds ZERO `Primitive`/`Appearance` objects, so the earlier "0 vs 5124 cyan px" measurement was unbacked and has been removed). Root cause is unrelated to geodesics: there is **no WGSL port** of `Shaders/PolylineCommon` + `Shaders/Appearances/PolylineColorAppearanceVS` / `PolylineMaterialAppearanceVS` (the screen-space line-width-expansion vertex path), and `WebGPUPrimitiveCommands.js` has no handling for the polyline appearance / its `prevPosition`/`nextPosition`/`expandAndWidth` attributes. This is a substantial missing-feature renderer (a new WGSL appearance-shader + vertex-expansion path), NOT a "route the subdivided positions" fix. **Tracked as the next concrete polyline-parity work item below (NEW-POLYLINE-APPEARANCE-PRIMITIVE-WEBGPU).**
-- **NEW-POLYLINE-APPEARANCE-PRIMITIVE-WEBGPU** (L) — 🟡 **COLOR slice SHIPPED (Batch 343, 2026-06-21); MATERIAL slice SHIPPED (Batch 344, 2026-06-21); pick + 2D/effects deferred.** Color slice: new `Shaders/WebGPU/Primitive/PolylineColorAppearance.wgsl` + `chunks/functions/csm_polylineCommon.wgsl` (WGSL port of `PolylineCommon.glsl` screen-space width-expansion + near-plane clip + miter join, RTE camera-subtract first); `WebGPUPrimitiveShaders.js` `polylineColor` type + `getPolylineAppearanceVertexLayout` (96B/24-float lockstep, `@location` 0-7: posHigh/Low + prev/next high/low + expandAndWidth + color); `WebGPUPrimitiveCommands.js` `isPolylineAppearanceGeometry` detection + dedicated `createPolylineAppearanceCommands` (packer + pipeline + `writeRTEUniformsPolyline` camera UB written EVERY frame with projection/viewport/modelViewRTE); per-instance color read from the batch table. Verified `Tools/visual-regression/probe-polyline-appearance-primitive.mjs` (GEODESIC + NONE arcTypes, webgpu↔webgl cyan-px ratio **1.000**, sharp miters, 0 errors; existing basic/phong/material primitive paths untouched — purely additive). MATERIAL slice (Batch 344): `csm_polylineCommon.wgsl` gained `csm_getPolylineWindowCoordinates{,EC}WithAngle` returning a `CsmPolylineWindowResult {positionWC, angle}` struct (the quantized screen-space polyline angle the COLOR slice dropped, for dash orientation); five new per-material FS shaders `Shaders/WebGPU/Primitive/PolylineMat{Color,Dash,Glow,Arrow,Outline}.wgsl` (shared polyline VS that outputs `v_st`/`v_width`/`v_polylineAngle`; FS ported 1:1 from `Materials/Polyline*Material.glsl`); `WebGPUPrimitiveShaders.js` `selectPolylineMaterialShader` + `getPolylineMaterialVertexLayout` (88B/22-float lockstep, COLOR layout minus per-vertex color plus `st`); `WebGPUPrimitiveCommands.js` routes `isPolylineMaterialGeometry` (inside `createWebGPUMaterialCommands`, since PolylineMaterialAppearance has a material) to `createPolylineMaterialAppearanceCommands` — reuses the COLOR-slice camera UB + `writeRTEUniformsPolyline`, and the material-path material-UB upload (`material._uniformBuffer.gpuData`, byte-locked per-material struct); `ensurePolylineST` decodes the ST-only `compressedAttributes` the default `compressVertices` packs (the generic `ensureUncompressedAttributes` mis-sniffs the st==(0,0) first vertex as a normal). Per-frame camera UB write is shared via a `_isPolylineAppearance` flag (handles both color + material polyline commands, plus the time-varying material re-upload). Verified `Tools/visual-regression/probe-polyline-material-primitive.mjs` (PolylineDash + PolylineGlow on both backends: dash gaps PRESENT both sides — runs/row 2.17 — colored-px ratios **0.997 / 1.000**, 0 WebGPU errors, PNGs read). DEFERRED follow-ups: (a) polyline picking (both slices clear `pickCommands`); (b) ✅ **2D / Columbus View / Morph SHIPPED (Batch 382 / C2-12 / 376b)**; (c) ✅ **LOG-DEPTH SHIPPED (Batch 381 / C2-13 / 376c)** — effects-BG *consumption* (shadow/clip read) is the lower-value remainder, still deferred; (d) ✅ **TEXTURED `Image` MATERIAL SHIPPED (Batch 383 / C2-14 / 376d)** — `DiffuseMap` (different fabric) is the remaining sub-case.
-  - **(a) PICK — ATTEMPTED Batch 380 (C2-11 / 376a), REVERTED, root cause PINNED.** Implemented the full pick path (new `PolylinePickColor.wgsl` cloning the appearance VS with an FS returning `material.pickColor`; a 2-bind-group blend-stripped pick pipeline; per-`_pickIds[i]` pick command reusing the color vertex/index buffers + its own 512B polyline camera UB; the critical `updateWebGPUPickCommandUniforms` branch so the polyline pick uses `writeRTEUniformsPolyline` not the 160B flat write; `pickCommands` copy-out). It BUILDS, the pick command + pipeline are created (`probe-polyline-appearance-pick.mjs`: `pickCmds=1`, `hasPickPipeline=true`, correct `pickIdColor`), the color render is unregressed (cyan=19035) and there are 0 device errors — but **`scene.pick` still returns undefined** (WebGL reference picks fine: hits=285). **ROOT CAUSE:** the polyline VS does VIEWPORT-DEPENDENT screen-space ribbon expansion (`csm_getPolylineWindowCoordinates` uses `projection` → `viewportTransformation`/`viewportOrthographic` computed from the MAIN canvas `drawingBufferWidth/Height`), but `scene.pick` renders through a NARROW PICK FRUSTUM. At pick time `updateWebGPUPickCommandUniforms` writes the pick-frustum `projection` while the viewport transforms stay main-canvas-sized → the ribbon lands in the WRONG place in the pick FBO → readback misses it. The GEOMETRY pick works because it uses a single viewport-INDEPENDENT `mvpRelativeToEye`; the polyline's multi-stage screen-space math does not compose with the pick frustum. **FIX PATH (fresh context):** make the polyline pick's viewport transforms consistent with the pick frustum — either (i) thread the pick FBO's effective viewport dims into `writeRTEUniformsPolyline` when writing a polyline PICK command (so `viewportTransformation`/`viewportOrthographic` match the pick projection), or (ii) render polyline pick commands with the main (full-canvas) frustum into a full-canvas pick target rather than the narrow pick frustum. Verify which viewport/frustum the WebGPU pick FBO actually uses (`WebGPUPickFramebuffer` + `Picking.js`). The reproduction harness `probe-polyline-appearance-pick.mjs` (samples ON-LINE pixels, NOT the zig-zag centroid) is committed + RED, ready to gate the fix. The verified-correct pick VS/FS + pipeline/command code is in the Batch-380 reverted diff (recoverable from git reflog / the plan in the Tier-3 investigation output).
+- **NEW-POLYLINE-APPEARANCE-PRIMITIVE-WEBGPU** (L) — 🟡 **COLOR slice SHIPPED (Batch 343, 2026-06-21); MATERIAL slice SHIPPED (Batch 344, 2026-06-21); pick slice SHIPPED (Batch 1716, see (a) below); 2D/effects deferred.** Color slice: new `Shaders/WebGPU/Primitive/PolylineColorAppearance.wgsl` + `chunks/functions/csm_polylineCommon.wgsl` (WGSL port of `PolylineCommon.glsl` screen-space width-expansion + near-plane clip + miter join, RTE camera-subtract first); `WebGPUPrimitiveShaders.js` `polylineColor` type + `getPolylineAppearanceVertexLayout` (96B/24-float lockstep, `@location` 0-7: posHigh/Low + prev/next high/low + expandAndWidth + color); `WebGPUPrimitiveCommands.js` `isPolylineAppearanceGeometry` detection + dedicated `createPolylineAppearanceCommands` (packer + pipeline + `writeRTEUniformsPolyline` camera UB written EVERY frame with projection/viewport/modelViewRTE); per-instance color read from the batch table. Verified `Tools/visual-regression/probe-polyline-appearance-primitive.mjs` (GEODESIC + NONE arcTypes, webgpu↔webgl cyan-px ratio **1.000**, sharp miters, 0 errors; existing basic/phong/material primitive paths untouched — purely additive). MATERIAL slice (Batch 344): `csm_polylineCommon.wgsl` gained `csm_getPolylineWindowCoordinates{,EC}WithAngle` returning a `CsmPolylineWindowResult {positionWC, angle}` struct (the quantized screen-space polyline angle the COLOR slice dropped, for dash orientation); five new per-material FS shaders `Shaders/WebGPU/Primitive/PolylineMat{Color,Dash,Glow,Arrow,Outline}.wgsl` (shared polyline VS that outputs `v_st`/`v_width`/`v_polylineAngle`; FS ported 1:1 from `Materials/Polyline*Material.glsl`); `WebGPUPrimitiveShaders.js` `selectPolylineMaterialShader` + `getPolylineMaterialVertexLayout` (88B/22-float lockstep, COLOR layout minus per-vertex color plus `st`); `WebGPUPrimitiveCommands.js` routes `isPolylineMaterialGeometry` (inside `createWebGPUMaterialCommands`, since PolylineMaterialAppearance has a material) to `createPolylineMaterialAppearanceCommands` — reuses the COLOR-slice camera UB + `writeRTEUniformsPolyline`, and the material-path material-UB upload (`material._uniformBuffer.gpuData`, byte-locked per-material struct); `ensurePolylineST` decodes the ST-only `compressedAttributes` the default `compressVertices` packs (the generic `ensureUncompressedAttributes` mis-sniffs the st==(0,0) first vertex as a normal). Per-frame camera UB write is shared via a `_isPolylineAppearance` flag (handles both color + material polyline commands, plus the time-varying material re-upload). Verified `Tools/visual-regression/probe-polyline-material-primitive.mjs` (PolylineDash + PolylineGlow on both backends: dash gaps PRESENT both sides — runs/row 2.17 — colored-px ratios **0.997 / 1.000**, 0 WebGPU errors, PNGs read). DEFERRED follow-ups: (a) **polyline picking SHIPPED (Batch 1716)**, see (a) below; (b) ✅ **2D / Columbus View / Morph SHIPPED (Batch 382 / C2-12 / 376b)**; (c) ✅ **LOG-DEPTH SHIPPED (Batch 381 / C2-13 / 376c)** — effects-BG *consumption* (shadow/clip read) is the lower-value remainder, still deferred; (d) ✅ **TEXTURED `Image` MATERIAL SHIPPED (Batch 383 / C2-14 / 376d)** — `DiffuseMap` (different fabric) is the remaining sub-case.
+  - **(a) PICK — SHIPPED Batch 1716** for both polyline Primitive families: `Renderer/WebGPU/WebGPUPrimitivePolylinePick.ts` builds the pick commands (each vertex's pick colour looked up through its `batchId`, the pick draw on the colour appearance's ribbon shader), and `scene.pickAsync` returns the polyline where main timed out (the seat's browser review of the rig `polyline-entity-pick` on both renderers). The colour packer reads each instance's colour through `batchId` too, so polyline entities with colour materials, batched into one Primitive, draw each in its own colour; main drew them in one colour. Left open: the pick covers the whole ribbon (NEW-WEBGPU-POLYLINE-PRIMITIVE-PICK-WHOLE-RIBBON), and the probe's default rig asks a synchronous `scene.pick` that WebGPU serves only near its last readback (NEW-KIT-POLYLINE-PICK-DEFAULT-RIG-SYNC-PICK-RED-BY-CONSTRUCTION). The history: **ATTEMPTED Batch 380 (C2-11 / 376a), REVERTED, root cause PINNED.** Implemented the full pick path (new `PolylinePickColor.wgsl` cloning the appearance VS with an FS returning `material.pickColor`; a 2-bind-group blend-stripped pick pipeline; per-`_pickIds[i]` pick command reusing the color vertex/index buffers + its own 512B polyline camera UB; the critical `updateWebGPUPickCommandUniforms` branch so the polyline pick uses `writeRTEUniformsPolyline` not the 160B flat write; `pickCommands` copy-out). It BUILDS, the pick command + pipeline are created (`probe-polyline-appearance-pick.mjs`: `pickCmds=1`, `hasPickPipeline=true`, correct `pickIdColor`), the color render is unregressed (cyan=19035) and there are 0 device errors — but **`scene.pick` still returns undefined** (WebGL reference picks fine: hits=285). **ROOT CAUSE:** the polyline VS does VIEWPORT-DEPENDENT screen-space ribbon expansion (`csm_getPolylineWindowCoordinates` uses `projection` → `viewportTransformation`/`viewportOrthographic` computed from the MAIN canvas `drawingBufferWidth/Height`), but `scene.pick` renders through a NARROW PICK FRUSTUM. At pick time `updateWebGPUPickCommandUniforms` writes the pick-frustum `projection` while the viewport transforms stay main-canvas-sized → the ribbon lands in the WRONG place in the pick FBO → readback misses it. The GEOMETRY pick works because it uses a single viewport-INDEPENDENT `mvpRelativeToEye`; the polyline's multi-stage screen-space math does not compose with the pick frustum. **FIX PATH (fresh context):** make the polyline pick's viewport transforms consistent with the pick frustum — either (i) thread the pick FBO's effective viewport dims into `writeRTEUniformsPolyline` when writing a polyline PICK command (so `viewportTransformation`/`viewportOrthographic` match the pick projection), or (ii) render polyline pick commands with the main (full-canvas) frustum into a full-canvas pick target rather than the narrow pick frustum. Verify which viewport/frustum the WebGPU pick FBO actually uses (`WebGPUPickFramebuffer` + `Picking.js`). The reproduction harness `probe-polyline-appearance-pick.mjs` (samples ON-LINE pixels, NOT the zig-zag centroid) is committed + RED, ready to gate the fix. The verified-correct pick VS/FS + pipeline/command code is in the Batch-380 reverted diff (recoverable from git reflog / the plan in the Tier-3 investigation output).
   - **(c) LOG-DEPTH — ✅ SHIPPED Batch 381 (C2-13 / 376c, 2026-06-24).** The 6 polyline appearance/material shaders wrote HYPERBOLIC `@builtin(frag_depth)` while the WebGPU globe writes LOGARITHMIC depth (`scene.logarithmicDepthBuffer` defaults TRUE) → a surface-height appearance polyline z-fought/sank into the globe at a far camera. **Fix:** added the csm log-depth recipe to `PolylineColorAppearance.wgsl` + the 5 `PolylineMat{Color,Dash,Glow,Arrow,Outline}.wgsl` (all share a byte-identical VS): a `logDepth: vec4` lane in the 512B `CameraUniforms` (floats 92-95: near, far, factor, reserved), a `//>>ifdef LOG_DEPTH` `v_logDepth` varying, the VS `csm_vertexLogDepth(output.position, near)` + `csm_updatePositionDepth` block (works because after `viewportOrthographic * positionWC` the clip-w equals the eye-space distance — bottom row `[0,0,0,1]` × the clip-w-rehomogenized `positionWC`, mirroring WebGL's `czm_vertexLogDepth()` post-ortho), and a `FragOutput` struct writing `csm_writeLogDepth(v_logDepth, camera.logDepth.z)`. The 3 helpers live (gated) in the shared `csm_polylineCommon.wgsl` chunk. JS: `writeRTEUniformsPolyline` calls `writeLogDepthTail(ud, 92, …)`; both `createPolylineAppearanceCommands` + `createPolylineMaterialAppearanceCommands` flip `ShaderDefine.LOG_DEPTH` via `isWebGPULogDepthActive` + a `cache.logDepthEnabled` rebuild trigger. The camera BGL was ALREADY `VERTEX | FRAGMENT` (no BGL fix needed, unlike C2-7). **Verified:** `probe-polyline-appearance-primitive.mjs` (cyan 12584≡12584 vs WebGL) + `probe-polyline-material-primitive.mjs` (Dash 0.999 / Glow 1.000) confirm no-regression with LOG_DEPTH active + all 6 shaders compile; `probe-polyline-appearance-logdepth.mjs` (NEW — globe ON, h=0 lines, FAR oblique 6000km camera) GREEN: WebGPU cyan 1447 vs WebGL 1464 (0.988), magenta 532/531 (1.002), `logDepthEnabled===true` on both caches, 0 NEW device errors (AtmosphereLUT filtered). PNGs READ: cyan + magenta lines rest cleanly on the globe surface, pixel-identical to WebGL — no z-fight/occlusion. **Files:** the 6 `Polyline*.wgsl`, `csm_polylineCommon.wgsl`, `WebGPUPrimitiveCommands.js`, `probe-polyline-appearance-logdepth.mjs`. **Defines=0 (log-depth OFF) is byte-identical to the pre-376c path** (the `//>>else` of every block emits nothing).
   - **(b) 2D / COLUMBUS VIEW / MORPH — ✅ SHIPPED Batch 382 (C2-12 / 376b, 2026-06-24).** The polyline appearance VS was 3D-only (read `position3DHigh/Low`, fed them through the 2D/CV modelView) → a `PolylineColorAppearance`/`PolylineMaterialAppearance` Primitive rendered **0px in 2D + Columbus View** on WebGPU (probe-confirmed: 3D matched WebGL 8568≡8568, but CV+2D were 0 vs WebGL 9212/11392). **Fix:** WGSL port of `czm_computePosition` (`PrimitiveShaderHelpers.modifyShaderPosition`) — `csm_computePolylinePosition` in `csm_polylineCommon.wgsl` blends the 3D + projected-2D RTE positions by `morphTime` (3D at 1.0, 2D/CV at 0.0, manual Columbus-View lerp between), with the `.zxy` swizzle on the 2D attrs into the CV frame. The combined geometry already carries `position2DHigh/Low` + `prev/next2D` (generated by `PrimitivePipeline.projectTo2D` for non-`scene3DOnly` viewers); the vertex layouts gained `loc8-13` (stride 96→168 color / 88→160 material, +18 floats), both packers zero-fill when the 2D attrs are absent (scene3DOnly → morphTime 1.0 → 3D path), and the 512B camera UB gained a `morph: vec4` lane (float 96, `.x = frameState.morphTime`). **No 2D-frame RTE special-casing needed** because `camera.positionWC` IS the CV-frame position in 2D/CV, so the existing `computeRTEMatrices` camHigh/camLow + mode-aware `modelViewRTE` already serve both branches. All 6 shaders share the same VS blend. **Verified:** `probe-polyline-appearance-2d.mjs` (NEW) — COLOR appearance 3D/CV/2D **pixel-perfect 1.000** (centroidΔ=0) + Glow MATERIAL in 2D **1.000**, PNGs READ (crisp zig-zag + glow falloff, identical to WebGL); 3D unregressed (376c log-depth probe 0.974/1.002, material 3D Dash 1.001 / Glow 0.999).
   - **(d) TEXTURED Image MATERIAL — ✅ SHIPPED Batch 383 (C2-14 / 376d, 2026-06-24).** `selectPolylineMaterialShader` routed `Image`/`DiffuseMap` → `polylineMatColor` (FS returns `material.color`, no texture group) → a textured polyline rendered NOTHING on WebGPU (probe: WebGL red@x290/blue@x733 along a red|blue split texture; WebGPU red=0/blue=0). **Fix:** new `PolylineMatImage.wgsl` (clone of `PolylineMatColor` VS + a `@group(2)` sampler+texture + MaterialUniforms `{repeat, color}` matching `PrimitiveMatImageFlat`; FS samples `textureSampleLevel(.., 0.0)` — explicit mip 0, since a thin polyline ribbon's implicit-derivative LOD picks a degenerate high mip and the small texture vanishes); `selectPolylineMaterialShader` routes `Image` → `polylineMatImage` with `needsTexture:true` (scoped to `Image`; `DiffuseMap`'s different fabric `{diffuse, alpha, image, repeat}` is a follow-up); `createPolylineMaterialPipeline(needsTexture)` builds a 3-binding texture BGL at group 2 (NO effects group — the polyline material FS never reads effects) so `ensureMaterialTextureBindGroup` (the surface-material helper) reuses cleanly; the builder calls it + binds `[camera, material, texture]`. **Two non-obvious bugs the probe caught:** (1) `_refreshPrimitiveEffectsSlot` swaps the shared effects BG into `bindGroups[last]` every frame — which for the textured variant is the TEXTURE → clobbered it → blank; gated with a `_noEffectsSlot` flag. (2) The command is built ONCE, before the async Image decodes, so the texture bound a placeholder/empty texture and never refreshed (`_imageSources.image` is `undefined` until load); added a per-frame `ensureMaterialTextureBindGroup` refresh in the polyline update hook (keys on image identity → rebuilds exactly once on decode, then early-returns). **Verified:** `probe-polyline-image-material.mjs` (NEW) — WebGPU now **pixel-identical to WebGL** (red 8780@x290, blue 8780@x733), PNG READ (red→blue split along the line); non-textured materials unregressed (Dash 0.999 / Glow 1.000 / all 2D modes 1.000). **Original gap (context):** A `Primitive` built over `PolylineGeometry` with `PolylineColorAppearance` or `PolylineMaterialAppearance` renders nothing on WebGPU (any `arcType`, including `NONE`). The `PolylineCollection`/`Polyline` runtime path works (renders curves identically to WebGL — see DP-H7), but the appearance-based primitive path is unimplemented: `WebGPUPrimitiveCommands.js` only handles `LINES`/`LINE_STRIP`/`LINE_LOOP` (geometry-outline line-lists) and has no path for the polyline appearances, which expand a TRIANGLES strip in the VS using `PolylineCommon`'s screen-space width math over the `prevPosition`/`nextPosition`/`expandAndWidth` vertex attributes. **Needs:** a WGSL port of `PolylineCommon` + `PolylineColorAppearanceVS` / `PolylineMaterialAppearanceVS` and the matching attribute/uniform wiring in `WebGPUPrimitiveCommands.js` (RTE high/low encoding of the subdivided positions; the polyline geometry already supplies subdivided `arcType` positions CPU-side). **Probe:** `Tools/visual-regression/probe-polyline-geodesic.mjs` records the gap (PolylineCollection path PASSES; the appearance-primitive case is the documented residual). **Files:** new `Shaders/WebGPU/.../Polyline*.wgsl`, `WebGPUPrimitiveCommands.js`, `Scene/PolylineColorAppearance.js`/`PolylineMaterialAppearance.js` (VS plumbing). **Trace:** Batch 328 DP-H7 finding above. (COLOR slice shipped Batch 343 — see the status at the top of this entry.)
@@ -23448,7 +23448,7 @@ The engine, at `packages/engine/Source/Renderer/WebGPU/WebGPUContext.ts:1928-193
 > `Scene.pickFromRay` over an arbitrary ray still returns its hit object with `position` undefined."
 
 and the one-time warning the same path emits,
-`packages/engine/Source/Scene/PickingRayHelpers.js:337`:
+`packages/engine/Source/Scene/PickingRayIntersection.js:331`:
 
 > "Scene.pickFromRay returns a hit object but no `position` on WebGPU"
 
@@ -23456,8 +23456,8 @@ Read together, "returns its hit object" makes `hit === false` look unsatisfiable
 would make the gate's WebGPU arm a frozen expectation.
 
 **Correction, re-derived from the code rather than from the sentences.** It is not unsatisfiable for
-this lane. `assembleRayIntersection` (`packages/engine/Source/Scene/PickingRayHelpers.js:296`)
-returns `undefined` when neither an object nor a position is defined (`:302`). The multiview
+this lane. `assembleRayIntersection` (`packages/engine/Source/Scene/PickingRayIntersection.js:289`)
+returns `undefined` when neither an object nor a position is defined (`:295`). The multiview
 workload's ray is globe-only by construction — the WebGL arm itself requires
 `objectPresent === false` — so on WebGPU there is no picked object, the synchronous recovery yields
 no position, and `pickFromRay` returns `undefined`, i.e. `hit === false`. The banked 2026-08-29
@@ -27466,11 +27466,11 @@ The 184 rows below are the confirmed defects of the 2026-10-08 Gemini audit tria
 - **Acceptance:** Class: engine. **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg); Edge leg: no render path: the behaviour spec run under the karma Edge runner (see maintainer question 7). **Suggested owner:** tier-2 Opus lead with a tier-3 Opus worker.
 - **Source:** `GEMINI_AUDIT_P0_TRIAGE_2026-10-08.md` revision 2, section 2.1, draft NEW-GA-P0-001. Findings: P19.106, P22.127, P28.179 (one defect; the later ids are duplicates). Blueprint C-106 (EPIC-03). Adjudication: ADJUDICATION-07-12 (Meneltarma-a02, chunk 08): P19.106; ADJUDICATION-07-12 (Meneltarma-a02, chunk 09): P22.127; ADJUDICATION-07-12 (Meneltarma-a02, chunk 12): P28.179.
 
-## 2026-10-09 — NEW-GA-P0-002 — AtmosphereLUT computeInscatter bounds and maps rows on the transmittance height (64) while the inscatter target has 128 rows — **OPEN** (P0, ADJACENT)
+## 2026-10-09 — NEW-GA-P0-002 — AtmosphereLUT computeInscatter bounds and maps rows on the transmittance height (64) while the inscatter target has 128 rows — **SHIPPED** (P0, ADJACENT)
 
-**Status: OPEN.** ADJACENT - NEW-ATMOSPHERE-LUT-SUN-RELATIVE (records that consumers are tuned against the legacy mapping).
+**Status: SHIPPED Batch 1716.** The inscatter kernel bounds and normalises on its own storage target (`Shaders/WebGPU/Compute/AtmosphereLUT.wgsl:251`, `textureDimensions(inscatterOutput)`) and the transmittance kernel on its own (`:186`), so every one of the inscatter table's 128 rows is written; pinned by `packages/engine/Specs/Renderer/WebGPU/WebGPUAtmosphereLUTSpec.mjs`. Measured by the seat with the kit's table readback (`--clock`, main against the train, the three atmosphere-aerial rigs; banked under `F:/Dev/GH/cesium-webgpu-worker-archive/lanes-2026-11-13/edge/train4/atmosphere/clock-0600/` and `clock-1200/`): at 06:00Z and at 12:00Z main reads 64 of 128 rows (rows 64-127 zero) and the train 128 of 128, with 0 WebGPU errors; at the rigs' own 18:00Z both read 0 of 128 (NEW-ATMOSPHERE-INSCATTER-WORLD-SUN). The fix changes default WebGPU pixels where the table is non-zero: the rigs' primitive region moved -0.9 luma at 06:00Z and -7.5 at 12:00Z (every primitive pixel by more than 3, 3.01 % by more than 12), toward WebGL's 121.5 (main 127.4, the train 120.0); the globe, the sky and the models did not move, nor did WebGL. ADJACENT - NEW-ATMOSPHERE-LUT-SUN-RELATIVE (records that consumers are tuned against the legacy mapping).
 
-**Owner:** none assigned (the suggested owner is on the Acceptance line).
+**Owner:** the fourth landing train's glass lane.
 
 - **Symptom:** AtmosphereLUT computeInscatter bounds and maps rows on the transmittance height (64) while the inscatter target has 128 rows. Severity: P0 (adjudicators split 1x P0, 1x P1; rule: majority, ties to the higher) - Silent wrong ground-atmosphere colour on the default WebGPU globe path; the visible magnitude is unmeasured and the fix is the sibling kernels' textureDimensions bound.
 - **Evidence:** Where (read at `a5b71fc17b`): `packages/engine/Source/Shaders/WebGPU/Compute/AtmosphereLUT.wgsl:244-246`; re-derived at `AtmosphereLUT.wgsl:244`, `WebGPUAtmosphereLUT.ts:361`, `WebGPUGlobeSurfaceRenderer.ts:876-895`, `GlobeTerrain.wgsl:5988-6003`, `AtmosphereLUT.wgsl:244-250`
@@ -27648,11 +27648,11 @@ The 184 rows below are the confirmed defects of the 2026-10-08 Gemini audit tria
 - **Acceptance:** Class: engine+shader. **Proof bar:** full (maintainer ruling R-2026-08-29-1: a behaviour spec, an inertness mutant, a separate review and the named Edge leg); Edge leg: a WebGL-vs-WebGPU BEFORE/AFTER pair through lib/capture.mjs on a rig that exercises the path. **Suggested owner:** tier-2 Opus lead (one lead per owner group).
 - **Source:** `GEMINI_AUDIT_P0_TRIAGE_2026-10-08.md` revision 2, section 2.2, draft NEW-GA-P0-014. Findings: P25.149. Blueprint C-149 (EPIC-06). Adjudication: ADJUDICATION-07-12 (Meneltarma-a02, chunk 10): P25.149.
 
-## 2026-10-09 — NEW-GA-P0-015 — Transmissive glTF materials run in the opaque pass and sample the previous frame's refraction backdrop — **OPEN** (P1, RE-OPEN)
+## 2026-10-09 — NEW-GA-P0-015 — Transmissive glTF materials run in the opaque pass and sample the previous frame's refraction backdrop — **SHIPPED** (P1, RE-OPEN)
 
-**Status: OPEN.** RE-OPEN - glTF extension table: KHR_materials_transmission shipped. One owner with P25.147, P25.148, P25.149, P25.152, P25.156, P25.158, P25.159, P25.161: glTF KHR material extensions on WebGPU (the ledger's extension table is contradicted).
+**Status: SHIPPED Batch 1716.** A non-BLEND transmissive command (`isTransmissive`, set at `Renderer/WebGPU/WebGPUModelRenderer.ts:2481`) is held out of the opaque pass and drawn after it from a capture of that frame's scene, before the splats and the translucent pass (`Renderer/WebGPU/WebGPUSceneRendererTransmissivePass.ts`, called at `WebGPUSceneRendererFrustumLoop.ts:396`, `:604`, `:655` and `:807`); the seat's browser review of the cell `E-KHR-transmission` passed on the train (the backdrop of the same frame, the silhouette a rim only, a label over the glass, the control page and WebGL identical) and failed on main (the glass moved 0 against a ground change of -77.1, and the silhouette filled 7.61 %). What it leaves is filed as NEW-TRANSMISSION-GLASS-TILES-KEEP-STALE-BACKDROP, NEW-TRANSMISSION-FIRST-FRAME-PLACEHOLDER, NEW-TRANSMISSION-SUBMERGED-GLASS-AFTER-OCEAN, NEW-TRANSMISSION-SPLATS-NOT-SEEN-THROUGH-GLASS, NEW-TRANSMISSION-GLASS-BEHIND-GLASS and NEW-TRANSMISSION-NO-DEPTH-BEHIND-GLASS-NOT-REFRACTED. RE-OPEN - glTF extension table: KHR_materials_transmission shipped. One owner with P25.147, P25.148, P25.149, P25.152, P25.156, P25.158, P25.159, P25.161: glTF KHR material extensions on WebGPU (the ledger's extension table is contradicted).
 
-**Owner:** none assigned (the suggested owner is on the Acceptance line).
+**Owner:** the fourth landing train's glass lane.
 
 - **Symptom:** Transmissive glTF materials run in the opaque pass and sample the previous frame's refraction backdrop. Severity: P1 - Every transmissive model on WebGPU is affected (lag, self-refraction); a rendering-order defect, not a crash.
 - **Evidence:** Where (read at `a5b71fc17b`): `packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts:7217-7221`; re-derived at `WebGPUModelRenderer.ts:7216-7220`, `WebGPUSceneRendererFrustumLoop.ts:545-554`
@@ -39749,7 +39749,7 @@ screen-space-reflections frame). Paths are under `packages/engine/Source/` unles
 lanes close are filed as UPDATE rows that say what shipped and what is still owed, and none is flipped to closed here: the
 browser legs they name belong to the seat.
 
-### NEW-WEBGPU-LABEL-BACKGROUND-OVER-GLYPHS — on WebGPU a label with `showBackground` draws its background over its glyphs, so the text is hidden — **OPEN** (engine, WebGPU labels; found by the seat's browser review of the placement lane; quick fix, size S)
+### NEW-WEBGPU-LABEL-BACKGROUND-OVER-GLYPHS — on WebGPU a label with `showBackground` draws its background over its glyphs, so the text is hidden — **SHIPPED** Batch 1716 (was OPEN, engine, WebGPU labels; the background is routed before the glyph command, `Renderer/WebGPU/WebGPULabelRenderer.js:1381` and `:1385`, and the pick order is unchanged; the seat's browser cell 30 on the label lane's build read 184 glyph pixels inside the background on WebGPU against WebGL's 147, and 0 on main, through the metric `lib/metrics/glyph-in-background.mjs`; pinned by `WebGPULabelBackgroundOrderSpec.mjs`)
 
 `Renderer/WebGPU/WebGPULabelRenderer.js` pushes the SDF glyph command first (`commandList.push(sdfCommand)`, `:1369`)
 and then routes the background billboards through the billboard feature renderer (`billboardFR.update(backgroundCollection, ...)`,
@@ -39991,7 +39991,7 @@ sentence is wrong and is not carried here.
   B ends by removing the fifth polygon, which then sits at list slot 2 with `bufferIndex` 3, and calls `assertBufferIndices`, and
   the mutant `HAL3-C2-CLIPPING-POLYGON-REMOVE-HIDES-LIST-SLOT` dies.
 
-### NEW-WEBGPU-PICK-FROM-RAY-ASYNC-TAKES-PREVIOUS-RAYS-OBJECT — on WebGPU `pickFromRayAsync` and `drillPickFromRayAsync` take the picked object from the previous ray's cached readback, so `sampleHeightMostDetailed` and `clampToHeightMostDetailed` with `objectsToExclude` can return an excluded object's height — **OPEN** (engine defect, WebGPU; found by the review of a separate lane, the height-query lane, and shown on a fake framebuffer, not run in a browser)
+### NEW-WEBGPU-PICK-FROM-RAY-ASYNC-TAKES-PREVIOUS-RAYS-OBJECT — on WebGPU `pickFromRayAsync` and `drillPickFromRayAsync` take the picked object from the previous ray's cached readback, so `sampleHeightMostDetailed` and `clampToHeightMostDetailed` with `objectsToExclude` can return an excluded object's height — **OPEN** (engine defect, WebGPU; repaired in code and pinned by a Node spec in Batch 1716, its browser leg vacuous for billboards and blocked on NEW-WEBGPU-SCREENSPACE-QUADS-SIZED-FROM-CANVAS; found by the review of a separate lane, the height-query lane, and shown on a fake framebuffer, not run in a browser)
 
 `executeRayIntersectionAsync` (`Scene/PickingRayHelpers.js:519-551`) takes the ray's object from the offscreen view's
 synchronous `pickFramebuffer.end(...)[0]` (`:422`), and only the depth from the awaited readback (`:544`). `begin` passes no
@@ -40010,3 +40010,710 @@ clamp-to-3D-model Sandcastle's shape).
   per-ray provenance the cache cannot match), a Node spec drives the real `pickFromRayAsync` and drill loop over a
   framebuffer that serves the previous ray and asserts the first answer already excludes, and a cell that asks a height with a 300 m billboard in `objectsToExclude`
   every frame reads 0 on both renderers.
+
+## 2026-12-04 — rows filed with Batch 1716, the fourth landing train
+
+Filed with the fourth landing train, whose lanes were frozen and reviewed apart and then put on one tree. Paths are under
+`packages/engine/Source/` unless they say otherwise; every `file:line` was read at the train's tree, the index of the
+train's clone, which holds every lane. The rows the batch closes in place are closed on their own lines.
+
+### NEW-WEBGPU-SCREENSPACE-QUADS-SIZED-FROM-CANVAS — WebGPU billboards, labels and points size their quads from the canvas, not from the pass's viewport, so the 1x1 offscreen ray cannot see a screen-space object beside the ray and a height query's `width` does not reach them — **OPEN** (engine, WebGPU collections and picking; pre-existing on main; measured in the seat's browser review of the train; Principle 9: the first lane after Batch 1716, from the new tip)
+
+WebGL sizes a billboard corner from the viewport of the pass that draws it: `positionEC.xy += (originTranslate +
+halfSize) * mpp` (`Shaders/BillboardCollectionVS.glsl:82-83`), `mpp` being the frustum width over `czm_viewport.z`
+(`Shaders/Builtin/Functions/metersPerPixel.glsl:16`, `:28-30`), and each pass sets `uniformState.viewport` to its own
+viewport (`Renderer/RenderState.js:845`). The offscreen ray pick renders a 1x1 viewport (`Scene/Picking.js:72`) through
+an orthographic frustum as wide as the query's `width` (`Scene/PickingRayIntersection.js:61`), so on WebGL an 8 px
+billboard 30 m beside the ray is 800 m across at width 100 and covers the ray, and 0.8 m across at 0.1 and misses it.
+
+WebGPU packs `viewportSize` from the canvas: `uniformData[40] = canvas.width` and `[41] = canvas.height`
+(`Renderer/WebGPU/WebGPUBillboardRenderer.js:780-781`, `Renderer/WebGPU/WebGPULabelRenderer.js:560-561`), and `[16]`,
+`[17]` likewise (`Renderer/WebGPU/WebGPUPointPrimitiveRenderer.js:840-841`). The shaders size quads by it
+(`Shaders/WebGPU/Collections/BillboardCollection.wgsl:424`, `:816`; `BillboardCollectionPick.wgsl:258`;
+`BillboardCollectionSDF.wgsl:321`, `:680`; `PointPrimitiveColor.wgsl:220-221`, `:470-471`;
+`PointPrimitivePick.wgsl:175-176`), and `uniformState.viewport` is seeded once a frame to the drawing buffer
+(`Renderer/WebGPU/WebGPUContext.ts:2398-2414`, the assignment at `:2409`). In the 1x1 pass a billboard is therefore sized
+for the canvas and misses the ray at either width. Main packs the same (`WebGPUBillboardRenderer.js:780-781` at
+`a16e672608`), so this is not a regression of Batch 1716.
+
+Measured in the seat's browser review of the train (cut 1; `Tools/visual-regression/probe-height-query-exclusions.mjs`,
+rig `height-query-exclusions`, the online page): `leg2-width` FAILS, with WebGL's two-width delta 300.0 m and WebGPU's -0.0026 m. This is
+why Batch 1716 does not deliver a non-default height-query `width` on WebGPU. The leg-2 verdict stays FAIL on the train
+and on main until this row closes; it is not filtered or reworded (Charter §1.1). On the offline page (cut 2) both legs read
+NOT RUN on WebGPU, for a separate pre-existing defect: NEW-WEBGPU-PICK-DEPTH-LOSES-GLOBE-WITHOUT-TERRAIN-DEPTH-TEST.
+
+Leg 1 (`leg1-sample-excluded`, `leg1-clamp-excluded`: billboard A 300 m over the query point, in `objectsToExclude`)
+PASSED on WebGPU within 1 m of WebGL in cut 1, but the pass is VACUOUS for billboards until this row closes: the answer is the
+same whether A was drawn in the offscreen pass and excluded or never drawn there, and the seat reads the offscreen pass
+as never seeing A. It does not show that exclusion works for a screen-space object.
+
+Repair outline: the offscreen 1x1 viewport (`Scene/View.js:101`, `Scene/PickFramebuffer.js:50-51`) reaches
+`uniformState.viewport` for each pass, as `RenderState.applyViewport` does on WebGL, and the three renderers'
+`packUniforms` pack it into `viewportSize` (the WGSL already reads it). Hazard: the billboard uniforms are written once
+per update (`WebGPUBillboardRenderer.js:1210-1217`), and the per-slice camera resolver repacks only outside SCENE3D
+(`:1322-1330`), so a main pass and an offscreen pass in one frame must not share the later write.
+`Renderer/WebGPU/WebGPUContext.ts` is 8,131 lines: a change there carries an ES6 row or its decomposition.
+
+- **Closes when:** a WebGPU pass's `viewportSize` is that pass's viewport; an observable spec drives the 1x1 offscreen
+  pass and asserts the quad's size from it, with a mutant that packs the canvas size again, KILLED; and the seat's
+  browser legs 1 and 2 both pass on WebGPU, leg 1 shown non-vacuous (billboard A visible to the same query without the
+  exclusion).
+
+### NEW-WEBGPU-OPAQUE-ORDER-COMMENTS-SAY-EARLY-Z-ONLY — two comments call the WebGPU opaque order an early-Z optimisation, but the order decides which of two draws that write no depth is on top, and two opt-in paths reorder the opaque pass — **OPEN** (engine comments, WebGPU; read from source by the label lane's reviewer; the reorders are off by default)
+
+`Renderer/WebGPU/WebGPUSceneRendererFrustumAndOpaquePasses.ts:655` keeps the CPU order because "opaque order is a pure
+early-Z optimization, so this is correct either way", and `Renderer/WebGPU/WebGPUSceneRenderer.ts:617-619` says
+reordering opaque commands "is output-invariant (depth test resolves overlap) so every mode is byte-neutral for the
+final image". Both are false for `Pass.OPAQUE` draws that write no depth: a label's glyph command and its background
+billboards (`depthWriteEnabled: false` at `Renderer/WebGPU/WebGPULabelRenderer.js:727` and
+`Renderer/WebGPU/WebGPUBillboardRenderer.js:523`), billboards and points, where the list order decides which is on top.
+Batch 1716's label repair rests on that order: the background update (`WebGPULabelRenderer.js:1381`) now comes before
+the glyph push (`:1385`). Two opt-in paths reorder the opaque list: the GPU sort-keys consumer (`_applySortedOrder`,
+applied at `WebGPUSceneRendererFrustumAndOpaquePasses.ts:659-668`; `_gpuSortConsumeMode` defaults to `"never"`,
+`WebGPUSceneRenderer.ts:623`, and `scene.gpuCullingHint` to `"never"`, `WebGPUSceneRendererFrustumAndOpaquePasses.ts:576`)
+and the scene octree's visible set (`applySceneOctree`, `Scene/ViewportExecutor.js:711-749`, which rebuilds the command
+list as its bypass commands and then the visible ones; the octree is off unless `enabled` is set, `Scene/SceneOctree.js:45`).
+Neither runs by default, so no default page is affected; a page that turns either on can draw a label's background over
+its text again.
+
+With the transmissive list of Batch 1716, push order decides one more thing: `collectTransmissiveCommands`
+(`Renderer/WebGPU/WebGPUSceneRendererTransmissivePass.ts`) holds out every command that writes no depth pushed after the
+first glass command of a frustum and replays it after the glass in push order, while the GPU sort-keys consumer sorts the
+rest of the opaque pass and not the list. With that consumer on, a held-out command keeps its push order against the
+glass while the opaque pass around it is sorted.
+
+- **Closes when:** both comments say what the order does (it decides which draw that writes no depth is on top), and
+  each opt-in reorder either keeps the relative order of the `Pass.OPAQUE` commands that write no depth or is pinned by
+  a spec showing a label's background still drawn under its glyphs with it on.
+
+### UPDATE to NEW-KIT-BUNDLER-SEEDS-ONLY-TS-COMPANIONS — Batch 1716 adds one more `.js` host with two `.js` companions, and leaves its other move out of the table — **OPEN** (tools, probe kit; read from source, not measured)
+
+The row is at `DEFERRED_WORK.md:39444`, its first update at `:39723`. `Tools/visual-regression/lib/engine-stub-bundler.mjs:243`
+adds the host `PickingRayHelpers` with the companions `PickingRayIntersection` and `PickingRayDrillPick`, both `.js`
+files under `Scene/`; the table now names seven `.js` hosts with nine `.js` companions. The seed loop still builds each
+path as `${companion}.ts` (`:355-356`), so both are skipped without a word. The split's review found it harmless today:
+the two companions take only default imports from stubs, and their only named imports are each other. The one spec that
+bundles the host with stubs, `packages/engine/Specs/Renderer/WebGPU/WebGPUOffscreenRayExclusionSpec.mjs`, reads the
+entry: dropping it takes the spec from 7/7 to 0/7.
+
+The batch's other move is not in the table: `Scene/Picking.js` gives its five height queries to
+`Scene/PickingHeightQueries.js`, and `Picking` is not a host in `SPLIT_COMPANIONS` (the picking lane's report,
+`OWNER_TOGO_R4.md:73`), so a spec that bundles `Picking.js` with stubs gets a stub in place of the companion. The
+multiview gate's live list names `Picking.js` and the three ray modules but not `PickingHeightQueries.js`
+(`Tools/visual-regression/lib/c12-29-s5-multiview-gate.mjs:131-134`), so that gate's build identity would miss an edit
+of the moved queries.
+
+- **Closes when:** as the row says, with `Picking` a host of `PickingHeightQueries` in `SPLIT_COMPANIONS` and
+  `PickingHeightQueries.js` in the multiview live list.
+
+### UPDATE to NEW-TRAIN-1710-BARREL-AND-DTS-UNREAD — Batch 1716 adds three names to the generated engine index — **OPEN** (build output; a check not run)
+
+The row is at `DEFERRED_WORK.md:39432`. Batch 1716 adds three `.js` modules with a default export under `Scene/`, so the
+build writes three more names into `packages/engine/index.js` (in the train's build at `:868`, `:869` and `:871`):
+`PickingHeightQueries` (the five height queries moved out of `Picking.js`, with their excluding branch),
+`PickingRayDrillPick` and `PickingRayIntersection` (the moves out of `PickingRayHelpers.js`, itself already a name of the
+index at `:870`). No review of the batch read `Cesium.d.ts` for them, and none ruled them public or internal. The batch's
+new `Renderer/WebGPU/` files are not in that build's `index.js`.
+
+- **Closes when:** as the row says, with these three names among those ruled.
+
+### UPDATE to NEW-WEBGPU-PICK-FROM-RAY-ASYNC-TAKES-PREVIOUS-RAYS-OBJECT — the async ray now decides exclusion on the object of its own render, pinned in Node; the browser leg cannot tell for a billboard, so the row stays open — **OPEN** (engine, WebGPU; repaired and spec'd, browser leg blocked)
+
+The row is at `DEFERRED_WORK.md:39994`. Batch 1716 moves the ray code out of `Scene/PickingRayHelpers.js` into
+`Scene/PickingRayIntersection.js`. There the asynchronous offscreen ray reads the object of its own render with the pick
+framebuffer's `endAsync`, as `Picking.pickAsync` does (`executeRayIntersectionAsync`, `:544`, `endAsync` at `:576`, the
+object and the depth awaited together at `:578-580`); the render no longer takes the synchronous `end()` when the object
+read is deferred (`:424-426`). `packages/engine/Specs/Renderer/WebGPU/WebGPUOffscreenRayExclusionSpec.mjs` drives the
+real modules over a framebuffer that serves the previous ray: an excluding `sampleHeight` answers cold and then WebGL's
+answer at 1, 3 and 8 readback ticks per frame (`:496`), a stream of different rays never decides one ray's exclusion on
+another's object (`:534`), and `sampleHeightMostDetailed` and `clampToHeightMostDetailed` exclude the object of their own
+rays (`:605`). The browser leg of "Closes when" (a 300 m billboard in `objectsToExclude`, read 0 on both renderers) is
+the seat's leg 1 of `probe-height-query-exclusions.mjs`, which passed within 1 m of WebGL on the online page (cut 1) and
+reads NOT RUN on the offline page (cut 2, NEW-WEBGPU-PICK-DEPTH-LOSES-GLOBE-WITHOUT-TERRAIN-DEPTH-TEST). For a billboard it is vacuous:
+the answer is the same whether the excluded billboard was drawn and excluded or never drawn in the offscreen pass, since
+WebGPU sizes billboard quads from the canvas and not the pass's viewport. The red stays red until that row lands.
+
+- **Closes when:** NEW-WEBGPU-SCREENSPACE-QUADS-SIZED-FROM-CANVAS and NEW-WEBGPU-PICK-DEPTH-LOSES-GLOBE-WITHOUT-TERRAIN-DEPTH-TEST land, and leg 1 is read again with a billboard that
+  is drawn in the offscreen pass (a control that does not exclude it reads its top), on both renderers.
+
+### NEW-TRANSMISSION-GLASS-TILES-KEEP-STALE-BACKDROP — glass in 3D Tiles content still samples the previous capture — **OPEN** (engine, WebGPU; read from source)
+
+The model renderer flags a transmission material's colour command `isTransmissive` in every pass
+(`Renderer/WebGPU/WebGPUModelRenderer.ts:2481`), but the frustum loop holds out only `Pass.OPAQUE`
+(`WebGPUSceneRendererTransmissivePass.ts`, `collectTransmissiveCommands`). Tile content is pushed to
+`model.opaquePass` = `Pass.CESIUM_3D_TILE` and drawn by `execute3DTilePasses` before the opaque pass, so it samples the
+refraction texture as the previous capture left it, itself included (main's behaviour, unchanged). Two reasons it was
+left out: (1) with the indirect path active (`context.useIndirectDrawForTiles` `"auto"`, `"always"` or `true`; default
+`never`), `executeBatchIndirect` (`WebGPUSceneRendererCommandBatch.ts:454-626`, chosen in
+`WebGPUSceneRenderer3DTilePasses.ts:266-287`) groups runs by pipeline, bind groups and index buffer and issues one
+indirect draw per run without reading `enabled`, so the `enabled = false` hold-out does not remove a tile command from its
+run; (2) the tile main pass may draw into `InvertClassification.classifiedTexture` instead of the scene target
+(`WebGPUSceneRenderer3DTilePasses.ts:19-27`, `:260-263`), and its scene target count follows the MRT mode (`:294`), so a
+replay in the scene pass needs the same target and pipeline variant. Glass tiles also leave tile classification and the
+after-main-pass hook (`onAfterTileMainPass`). Pinned as it is by the loop spec's case "glass in 3D Tiles content, in
+Pass.CESIUM_3D_TILE" (`WebGPUSceneRendererTransmissivePassSpec.mjs:1136`).
+
+- **Closes when:** a held-out tile command is removed from its indirect run (or the hold-out builds a filtered list), the
+  replay draws into the target the tile pass would have used, and the loop spec's tile-glass case moves from "keeps its
+  pass" to "drawn once after its capture".
+
+### NEW-TRANSMISSION-FIRST-FRAME-PLACEHOLDER — a transmissive primitive samples the placeholder on its first frame and after a resize — **OPEN** (engine, WebGPU; read from source)
+
+`Renderer/WebGPU/WebGPUModelRenderer.ts:1623-1634` rebuilds the texture entries against `context._refractionSceneView`
+when it changes, but that view is published by the capture (`WebGPUSceneRendererGBufferAndVelocity.ts:337`), which runs
+after the model's update in the same frame. On the first frame a transmissive primitive appears, and on the frame after a
+resize or an HDR toggle reallocates the refraction texture, the bind group points at the previous view or the
+placeholder; the next frame rebinds.
+
+- **Closes when:** the refraction view is published before the model update (or the bind group resolves it at draw
+  time), and a spec shows the first frame's glass samples that frame's capture.
+
+### NEW-ATMO-IRRADIANCE-LUT-NO-CONSUMER — the irradiance table is baked on every sun change and read by no engine code — **OPEN** (engine, WebGPU; read from source)
+
+`Shaders/WebGPU/Compute/AtmosphereLUT.wgsl` bakes the irradiance table (written at `@group(1) @binding(5)`, `:90`, bound
+as `irradianceView` at `Renderer/WebGPU/WebGPUAtmosphereLUT.ts:528`); it reads the inscatter table, which Batch 1716
+writes whole, through `sampleSingleScatter` (`:359`, called at `:567`). No engine shader samples it; the only reader is
+`Tools/visual-regression/probe-atmo-luts.mjs`.
+
+- **Closes when:** a consumer reads it (sky or ground ambient), or the bake is gated off with its cost measured.
+
+### NEW-TRANSMISSION-SUBMERGED-GLASS-AFTER-OCEAN — glass below an FFT ocean surface is not drawn, and in two ocean frames a held-out reader of packed depth reads the opaque models — **OPEN, ACCEPTED by the seat** (engine, WebGPU, opt-in ocean; read from source)
+
+Needs the opt-in FFT ocean surface (`globe.water.ocean.enabled`, default false, `Scene/GlobeWaterOcean.js:44`,
+`:110-121`). The transmissive list draws after the deferred ocean, as the seat ruled (the glass's backdrop holds the
+opaque scene and the ocean). The ocean surface writes depth (`Renderer/WebGPU/WebGPUOceanRenderer.ts:307-311`) and its
+own refraction capture runs while the glass is held out, so the part of a glass model below the waterline is
+depth-rejected and missing from the water's refraction: the water shows the seabed or deep-water colour where the hull
+is, and a fully submerged glass object vanishes. Main showed it through the water, with its stale backdrop.
+
+With it (the lane's R5-2, GLASS-OCEAN-KEPT-DEPTH-CLAMPED-READ): in a frustum with glass and a deferred FFT ocean where the
+globe lids its sea and keeps globe depth (`depthTestAgainstTerrain = true`), or where depth is shown as colour
+(`debugShowDepthAsColor`, which also leaves the refraction view null in a frustum that clears globe depth;
+`WebGPUSceneRendererFrustumLoop.ts:370`, `:425-433`), a held-out clamped billboard or label, and a glass model's edge
+stage, read globe + 3D Tiles + the opaque models, not main's globe + 3D Tiles. They still never read the ocean surface.
+It stays because the ocean's refraction needs the repack after the opaque pass; reading main's depth there would need the
+globe + 3D Tiles packed depth kept in a second texture across the opaque pass and the ocean. Pinned by the loop spec's
+`DEPTH_READ_CASES`, its last case (`WebGPUSceneRendererTransmissivePassSpec.mjs:1755`).
+
+- **Closes when:** glass below the water is drawn into the ocean's refraction capture (for a frustum with a deferred
+  ocean, a draw of the list before the ocean capture, depth-tested against the opaque scene only) and a loop-spec case
+  pins it; and the R5-2 readers read globe + 3D Tiles in the two frames above, or the seat rules that difference accepted.
+
+### NEW-TRANSMISSION-SPLATS-NOT-SEEN-THROUGH-GLASS — an inline Gaussian splat behind non-BLEND glass is not seen through it — **OPEN** (engine, WebGPU; read from source)
+
+The list's capture is taken before the splats (`Renderer/WebGPU/WebGPUSceneRendererFrustumLoop.ts:805-807`, by the
+seat's ruling: splats write no depth, so glass drawn after them would cover a splat in front of it). A splat behind the
+glass is therefore absent from the glass's backdrop and is depth-rejected behind the glass: it is not seen through it.
+Main showed it one frame late (in the previous capture). Splats in front of the glass are unchanged. Splats staged for
+OIT draw with the translucent pass, after the glass, on main and now: unchanged. The loop spec's case "a glass model with
+a Gaussian splat" (`WebGPUSceneRendererTransmissivePassSpec.mjs:766`) pins the order.
+
+- **Closes when:** splats behind the glass reach its backdrop (a splat draw into the capture source before the list, or
+  a capture after the splats with the splats in front composited after the glass), with a loop-spec case.
+
+### NEW-TRANSMISSION-GLASS-BEHIND-GLASS — a second glass model is not in the first one's backdrop — **OPEN** (engine, WebGPU; by design of the list)
+
+All transmissive commands of a frustum share one capture taken before the list, so glass behind glass in one frustum
+refracts the opaque scene only: the farther glass is not seen through the nearer one (it is depth-rejected behind it).
+Pinned as intended by the loop spec's case "two glass models in one frustum"
+(`WebGPUSceneRendererTransmissivePassSpec.mjs:791`). Glass in a farther frustum is in the nearer frustum's backdrop (case
+"a glass model in each of two frusta", `:777`).
+
+- **Closes when:** the list is drawn back to front with a capture per depth layer (or per overlapping pair), if a page
+  needs nested glass.
+
+### NEW-TRANSMISSION-NO-DEPTH-BEHIND-GLASS-NOT-REFRACTED — a command that writes no depth, pushed after the glass but behind it, is not seen through the glass — **OPEN** (engine, WebGPU; read from source)
+
+`collectTransmissiveCommands` (`Renderer/WebGPU/WebGPUSceneRendererTransmissivePass.ts:121`) holds out every command
+that writes no depth pushed after the first glass command of a frustum, and the list replays it after the glass. One
+that lies behind the glass is then hidden by the glass's depth, and the glass refracts a backdrop captured without it: it
+is not seen through the glass. A label between two glass models likewise stays under the second glass and is not seen
+through it (the loop spec's case "a label between two glass models, the second nearer than the first",
+`WebGPUSceneRendererTransmissivePassSpec.mjs:1007`). On main the label is not seen through the glass there either; the
+lane's first frozen patch refracted it. Small in practice: labels sit in front by design.
+
+- **Closes when:** such a command is drawn into the glass's backdrop (a second capture after the held-out commands that
+  lie behind the glass, or per-pixel depth for them), with a loop-spec case.
+
+### NEW-TRANSMISSION-PRODUCER-FLAGS-NO-NODE-HARNESS — the depth-write census pins that each producer sets `pipelineWritesDepth`, not the value it sets — **OPEN** (specs, WebGPU; the reviewer's mutant shown in Node)
+
+`packages/engine/Specs/Renderer/WebGPU/WebGPUPipelineDepthWriteCensusSpec.mjs` lists every `new WebGPUDrawCommand(` in
+the engine (30 files and 93 commands at the lane's last round), each flagged or listed with its reason, so a new producer
+or a dropped flag is red. It reads source text. Only the polyline has a producer harness that checks the flag's value
+against the pipeline's descriptor (the lane's A7). The reviewer's mutant B4, the billboard's flag set to `true`, survives
+the census, the loop spec and both collection specs (`REVIEW_BERYLLA_PFIX-B_P4.md:68`). The producers without a value
+harness: billboard, label, point, BufferPoint, BufferPolygon, BufferPolyline and the primitive depth-fail twins. The
+lane's round 5 calls a harness for the others an improvement, not a gap in the class; its improvement candidate is the
+command learning its pipeline's depth write by construction (one pipeline factory, or a device-level hook).
+
+- **Closes when:** each producer's flag is checked against the descriptor it builds (a producer harness per family, or
+  the flag set by construction), and B4 is killed.
+
+### NEW-TRANSMISSION-ORDER-DIFFERS-WITH-GLASS — in a glass frame a command that writes no depth, pushed after the glass, draws after every later depth-writing opaque command; in 2D and Columbus view that is a reorder away from WebGL — **OPEN** (engine, WebGPU; the 2D member shown by the reviewer's case K2)
+
+In 3D: a nearer label replayed after the glass now stays over a later, farther solid model, where WebGPU main let the
+solid cover it. WebGL's opaque billboards write depth (`Scene/BillboardCollection.js:969-972`, `depthMask: true` for the
+opaque render state), so this matches WebGL: an improvement, but a difference between glass and no-glass frames on
+WebGPU. In settled 2D and Columbus view: an overlay that skips the depth test (a polyline or a label, compare `always`),
+pushed after the glass, now draws over a later depth-writing solid, where main and WebGL both draw the solid over it (the
+reviewer's case K2: main's top `solid`, the patch's `POLYLINE2D`). That is a reorder away from WebGL. It stays because
+holding the later solid out as well would take it out of the glass's backdrop.
+
+- **Closes when:** WebGPU billboards and labels write depth as WebGL's opaque ones do
+  (NEW-WEBGPU-BILLBOARD-LABEL-WRITE-NO-DEPTH, which retires the 3D half), and the 2D and Columbus-view order matches
+  WebGL in a glass frame, with the K2 case in the loop spec.
+
+### NEW-TRANSMISSION-PICK-DEPTH-HOLDS-DIRECT-EDGES — in a frustum whose list draws, the pick depth and the translucent pass's packed-depth readers also hold the direct edges — **OPEN** (engine, WebGPU; a move toward WebGL, read from source)
+
+The list repacks the scene depth after itself (`Renderer/WebGPU/WebGPUSceneRendererFrustumLoop.ts:401-410`), after
+`Pass.CESIUM_3D_TILE_EDGES_DIRECT` has drawn (`:797-803`), so in such a frustum the render frame's pick depth and the
+translucent pass's packed-depth readers hold direct-edge depth as well. WebGPU main's do not; WebGL's pick depth does (the
+direct edges at `Scene/SceneRenderer.js:802`, the pick depth copied after them at `:820-821`). The lane's loop-spec fakes
+model no direct edges, so its "pick depth equals main's as a set" holds only for the surfaces they model. The reviewer
+filed it (`REVIEW_BERYLLA_PFIX-B_P4.md:69-71`); it dates from the lane's first round.
+
+- **Closes when:** the seat rules whether WebGPU's pick depth holds the direct edges in every frustum (WebGL's order) or
+  in none, and a loop-spec case with a direct-edge fake pins the answer.
+
+### NEW-TRANSMISSION-RIG-3D-ONLY — the transmission cell's rig is 3D only — **OPEN** (tools, probe kit; read from source)
+
+The rig `Tools/visual-regression/rigs/khr-transmission-backdrop.mjs` and the cell `E-KHR-transmission` stage the glass
+in 3D. 2D and Columbus view rely on Node pins alone: the lane's A7 and P22 and the loop spec's `polyline2d` and
+`label2d` cases (`WebGPUSceneRendererTransmissivePassSpec.mjs:216`, `:224`).
+
+- **Closes when:** the cell runs in settled 2D and Columbus view as well, or the seat rules them out of the cell.
+
+### NEW-TRANSMISSION-COLLECTOR-OWNER-SET — the list's owner lookup is a linear search — **OPEN** (engine, WebGPU; an improvement, read from source)
+
+`collectTransmissiveCommands` matches owners with `Array.includes`
+(`Renderer/WebGPU/WebGPUSceneRendererTransmissivePass.ts:138`, `:156`); a `Set` would bound it when many glass models
+share a frustum.
+
+- **Closes when:** the lookup is a `Set`, or a measurement with many glass models shows it costs nothing.
+
+### NEW-WEBGPU-BILLBOARD-LABEL-WRITE-NO-DEPTH — WebGPU billboards, labels and translucent points write no depth where WebGL's opaque billboard writes it — **OPEN** (parity, WebGPU; pre-existing, a candidate for the post-landing plan)
+
+WebGL's opaque billboard command writes depth (`Scene/BillboardCollection.js:969-972`, `_rsOpaque` with
+`depthMask: true`). WebGPU's billboard and label pipelines do not (`depthWriteEnabled: false`,
+`Renderer/WebGPU/WebGPULabelRenderer.js:727`, `Renderer/WebGPU/WebGPUBillboardRenderer.js:523`), nor do translucent
+points, so any opaque draw pushed after one covers it even when it is in front. The glass lane's reviewer found it
+(`REVIEW_BERYLLA_PFIX-B_P2.md:61-63`, case F); a depth-writing opaque variant would also retire the 3D half of
+NEW-TRANSMISSION-ORDER-DIFFERS-WITH-GLASS. NEW-WEBGPU-OPAQUE-ORDER-COMMENTS-SAY-EARLY-Z-ONLY rests on the same fact.
+
+- **Closes when:** WebGPU's opaque billboards and labels write depth as WebGL's do (a pipeline variant per blend option),
+  with a browser cell that draws an opaque model after a nearer billboard on both renderers.
+
+### NEW-WEBGPU-PRIMITIVE-WGSL-FABRIC — a Primitive whose material carries WGSL source draws Color on WebGPU — **OPEN** (engine, WebGPU; size L; read from source)
+
+Every Primitive material type without a WGSL shader of its own falls through to the Color material
+(`Renderer/WebGPU/WebGPUPrimitiveShaders.js:768-775`), which keeps the primitive's shape and loses its styling; since
+Batch 1716 it warns once per context and type (`warnPrimitiveMaterialFallback`, `:774`). That covers a custom Fabric
+material even when it carries `material.wgslShaderSource`, which the globe already reads (`WebGPUGlobeMaterial.ts:532-537`).
+The repair the owner proposes: a `matCustom` variant that injects the material's WGSL through
+`Renderer/WebGPU/WebGPUGlobeMaterial.ts` (`buildMaterialPrelude` `:295`, `rewriteMaterialBody` `:404`, `packMaterialUBO`
+`:554`), keyed by material type; Fabrics with GLSL only need the GLSL-to-WGSL path (larger).
+
+- **Closes when:** a Primitive with a WGSL Fabric material matches its GLSL twin on WebGL on a kit rig.
+
+### NEW-WEBGPU-PRIMITIVE-PICK-ONE-ID-PER-GEOMETRY — basic and material Primitive picks take one pick colour per geometry, so a combined multi-instance batch picks as its first instance — **OPEN** (engine, WebGPU; read from source by the owner, not run)
+
+The pick commands of the basic and material Primitive paths read `pickIds[i].color` with `i` the geometry's index
+(`Renderer/WebGPU/WebGPUPrimitiveCommands.ts:4114`, `:5718`). A Primitive combines its instances into as few geometries
+as it can, so one geometry usually holds every instance, and each vertex's instance is its `batchId`; WebGL looks the pick
+colour up through it. Batch 1716's polyline pick does the same
+(`Renderer/WebGPU/WebGPUPrimitivePolylinePick.ts:21-25`); the two other families do not.
+
+- **Closes when:** each vertex's pick colour comes from its `batchId` on both paths, with a Node spec over a two-instance
+  combined geometry and a pick cell that picks the second instance on both renderers.
+
+### NEW-WEBGPU-POLYLINE-PRIMITIVE-PICK-WHOLE-RIBBON — the polyline Primitive pick covers the whole ribbon, so dash gaps and alpha-0 fragments pick as the polyline — **OPEN** (engine, WebGPU; read from source)
+
+The pick draw reuses the colour appearance's ribbon shader (`Renderer/WebGPU/WebGPUPrimitivePolylinePick.ts:27-30`, which
+says so). WebGL's pick shader discards a fragment whose colour alpha is 0 (`Renderer/ShaderSource.js:478-480`): the gaps
+of a PolylineDash, an alpha-0 colour. On WebGPU those pick as the polyline, and an object seen through a dash gap, which
+main picked (the polyline had no pick command), now picks as the polyline, where WebGL picks the object
+(`REVIEW_HAMFAST_PFIX-C_P1.md:48`).
+
+- **Closes when:** the pick draw discards where the material's alpha is 0 (a pick variant of each polyline material
+  shader), with a pick cell at a dash gap on both renderers.
+
+### NEW-WEBGPU-VOXEL-CUSTOMSHADER-WARNINGS-DEBUG-ONLY — the voxel renderer's two custom-shader fallbacks warn in debug builds only — **OPEN** (engine, WebGPU; read from source)
+
+A voxel `customShader` with GLSL text only, or with uniforms, is ignored and the voxel draws in the default grey
+(`Renderer/WebGPU/WebGPUVoxelRenderer.ts:1473-1490`, `:1492-1507`); both warnings sit inside a debug pragma (`:1479-1488`,
+`:1497-1505`), so a release build says nothing. Batch 1716 moved seven such sites to `warnWebGPUFallbackOnce`, which stays
+in release builds; these two were left as they were (the owner's report: still debug-only after the earlier lane pfix-a).
+
+- **Closes when:** both warn through `warnWebGPUFallbackOnce`, with a Node spec that the release text logs once per context.
+
+### NEW-WEBGPU-GROUNDPRIMITIVE-PATTERN-WITHOUT-EXTENTS-SILENT — a GroundPrimitive Stripe, Checkerboard or Grid without planar extents falls back to Color in silence, under a comment that says it is logged — **OPEN** (engine, WebGPU; read from source)
+
+`Renderer/WebGPU/WebGPUGroundPrimitiveRenderer.js:1905-1909`: with no extents the material falls back to Color, and the
+comment says this is "Logged once via the resolveMaterialState's custom-material path"; the owner found no such log.
+
+- **Closes when:** the fallback warns once through `warnWebGPUFallbackOnce` (`ground-primitive-material`), or the comment
+  says it is silent, with a spec either way.
+
+### NEW-KIT-POLYLINE-PICK-DEFAULT-RIG-SYNC-PICK-RED-BY-CONSTRUCTION — the polyline pick probe's default scene asks a synchronous pick at disjoint pixels, which WebGPU cannot serve — **OPEN** (tools, probe kit; read from source)
+
+`Tools/visual-regression/probe-polyline-appearance-pick.mjs:271` (the default scene) asks `scene.pick` at about 95
+disjoint pixels. WebGPU's synchronous pick serves only from its cached readback near the last pick, so that scene is red on
+WebGPU by construction. The entity scene of Batch 1716 asks `scene.pickAsync` per sample (`:521`).
+
+- **Closes when:** the default scene asks `scene.pickAsync` as the entity scene does, or its WebGPU verdict is ruled out
+  with the reason in the probe's header.
+
+### NEW-PICK-HEIGHT-QUERY-AGE-CAP-CONSTANT — the excluding height query's 2-frame age cap is a constant, and no generation counter replaces it — **OPEN** (engine, both renderers' API, WebGPU path; a ruling's open half)
+
+`Scene/PickingHeightQueries.js:369` fixes `HEIGHT_QUERY_MAX_AGE_FRAMES = 2`. R-2026-08-24-7 rules the cap tunable,
+defaulting to 2 (`MAINTAINER_RULINGS_2026-08-24.md:436`, "Tunable, defaulting to 2" at `:442`). The seat ruled for this
+batch that the excluding query is served to the identical question only while its answer is at most 2 rendered frames
+old, with no generation, and that a stale answer is an imprecise height, never a wrong object; to be revisited when FAR-107
+S5 gives a single generation counter: "that is a row, not part of this lane" (the seat's rulings 1 and 5 on the lane,
+`SEAT_RULINGS_PFIX-C_R1.md:5-9`, `:24-26`).
+
+- **Closes when:** the cap is a documented option with default 2, or the served answer is keyed by a scene generation
+  counter once FAR-107 S5 provides one; a Node spec pins either.
+
+### NEW-PICK-HEIGHT-QUERY-EXCLUDING-NEVER-SERVED-PAST-THE-CAP — an excluding sampleHeight or clampToHeight asked every frame is never served when its rays and readbacks outlast the cap — **OPEN** (engine, WebGPU; accepted by the seat's ruling 6; shown on a fake framebuffer)
+
+An excluding `sampleHeight` or `clampToHeight` hit on an excluded object takes two serialized offscreen rays, and its
+answer is served only while it is at most 2 rendered frames old, counted from launch (`Scene/PickingHeightQueries.js:369`;
+`serveExcludingHeightQuery`, `:510-566`, the test at `:562`). When the rays and their readbacks outlast the cap, the
+answer is never served and every call returns `undefined`: at 1 readback tick per frame; at 3 ticks per frame with a 2-tick
+object readback (served 1 frame in 4) or a 3-tick depth readback (never); and with a second question on the same chain
+(never) (`REVIEW_HAMFAST_PFIX-C_P2.md:54`). A browser readback of about a frame puts a per-frame caller, the probe's leg-1
+`ask` loop included, at `undefined` throughout; the probe reports such a leg NOT RUN and exits 1, never PASS. The seat
+ruled it safe, since no wrong height is returned, and kept the count from launch, since counting from landing would serve
+older answers: "This is a row, not a change" (`SEAT_RULINGS_PFIX-C_R1.md:27-29`).
+
+- **Closes when:** a per-frame excluding query on Edge is served (the cap counted so that the chain's own latency does not
+  exhaust it, or the chain shortened to one ray), with the probe's leg 1 answering on both renderers.
+
+### NEW-WEBGPU-SYNC-PICK-FROM-RAY-TAKES-PREVIOUS-RAYS-OBJECT — on WebGPU the synchronous `pickFromRay` family takes its object from the previous ray's readback — **OPEN** (engine, WebGPU; read from source)
+
+`Scene.pickFromRay`, `drillPickFromRay`, `pickFromRayMostDetailed` and `drillPickFromRayMostDetailed`
+(`Scene/Picking.js:937-1030`) reach the offscreen ray with the object read synchronously from the pick framebuffer
+(`Scene/PickingRayIntersection.js:424-426`), which on WebGPU serves the previous ray's readback. Batch 1716 repaired the
+asynchronous ray (the UPDATE to NEW-WEBGPU-PICK-FROM-RAY-ASYNC-TAKES-PREVIOUS-RAYS-OBJECT above) and not these four. The two `*MostDetailed` methods return promises, so they
+could take `pickFromRayAsync`.
+
+- **Closes when:** the two `*MostDetailed` methods route through the asynchronous ray on a context without synchronous
+  readback, and the two synchronous methods document or refuse the case, with a Node spec over a framebuffer that serves
+  the previous ray.
+
+### NEW-PICK-RAY-ASYNC-DEPTH-SLICES-SERIAL — the asynchronous ray awaits one frustum slice's depth after another — **OPEN** (engine, WebGPU; pre-existing; read from source)
+
+`recoverRayPositionAsync` (`Scene/PickingRayIntersection.js:234`) awaits each slice's depth readback in turn
+(`:248-253`): one readback round trip per frustum (cost). The slices after the first are therefore copied after an await;
+an unchained synchronous `Scene.pickFromRay` rendered in between can replace them, and since Batch 1716 shows the excluded
+objects again once the ray has rendered, that render includes them (`REVIEW_HAMFAST_PFIX-C_P2.md:55`; narrow, and
+pre-existing for depth).
+
+- **Closes when:** every slice's depth is copied before the first await (one submission, the readbacks awaited together),
+  with a Node spec that renders a second ray between the awaits.
+
+### NEW-WEBGPU-GLOBE-MATERIAL-APPLIES-ARGUMENT-UNPINNED — the globe tile loop's `applies` argument to the material resolver is pinned by review only — **OPEN** (specs, WebGPU; the reviewer's mutant H2-C4 survived)
+
+Batch 1716 moved the tile loop's material decision into `resolveGlobeTileMaterial`, a function the loop calls with
+`!isSubsequentPass && !debugWireframe && debugPipeline === null` as its `applies` argument
+(`Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts:1916-1919`). The spec pins the function, not the argument the loop
+forwards: the reviewer's mutant H2-C4, main's gate put back in that argument, survived (`REVIEW_HAMFAST_PFIX-C_P3.md:81`).
+The argument is main's three conditions by review.
+
+- **Closes when:** a spec drives the loop's call (or the argument becomes a named, exported predicate the spec reads) and
+  H2-C4 is killed.
+
+### UPDATE to DX-HOMELESS-SPECS-RED-AT-HEAD — nine homeless specs read red on main's tree with the same failing tests as on the picking lane's; each named with its owner subsystem — **OPEN** (DX row; read in the picking lane's third round)
+
+The row is at `DEFERRED_WORK.md:31766`, its last update at `:39693`. The picking lane ran its reader specs alone (84; 75
+exit 0, 9 red) and each of the 9 on main's tree as well: all 9 are red there with the same failing test names
+(`gsplat-harness` has one more red on main) (`OWNER_TOGO_R3.md:49`, logs `R3/togo/final/head-*.log` and `reader-*.log` in
+that `_lane-out`). Each is a row of `Tools/visual-regression/lib/homeless-spec-allowlist.mjs` with no npm key, so no
+landing runs it. The first failure read, and the owner subsystem:
+
+- `eclipse-scene-dimming.spec.mjs`: "the site-1 comment must name the site-5 exception", a source-comment pin (celestial
+  lighting, the eclipse dimming of the scene).
+- `gsplat-harness.spec.mjs`: "the commit block is gone" in `WebGPUGaussianSplatRenderer.ts` and two mutations that no
+  longer apply, and on main a `Specs/Data` tileset path the probe needs (Gaussian splats; see the update at `:39693`).
+- `moon-globe-depth-routing.spec.mjs` and `sun-orbital-limb-extinction.spec.mjs`: `ERR_MODULE_NOT_FOUND` for
+  `Scene/LightTypes.js`, a `.ts` that needs the engine's TS resolution or a build (celestial: the moon and the sun's
+  limb).
+- `q131-edge-pipeline-matches-pass.spec.mjs`: "the fallback branch comment moved" (3D Tiles edges, the scene-target
+  fallback).
+- `webgpu-dynamic-environment-recovery.spec.mjs`: "device identity mismatch must invalidate" and regex pins on the
+  capture code (the dynamic environment map and its scene capture).
+- `webgpu-pick-center-identity.spec.mjs`: "the unchanged B view must warm normally after its own readback completes"
+  (WebGPU picking, the per-view pick framebuffer).
+- `webgpu-snap-edge-payload.spec.mjs` and `webgpu-snap-payload.spec.mjs`: "Pass.VOXELS out of order" and a regex pin on
+  the pick and snap pass orchestration (WebGPU picking, the snap payload).
+
+Read on an unbuilt lane clone, as the allow-list's census was; the 2 that fail to import may pass on a built tree. The
+lane's reviewer put `eclipse-scene-dimming` with them (`REVIEW_HAMFAST_PFIX-C_P3.md:78`); its logs show an assertion.
+
+- **Closes when:** as the row says.
+
+### UPDATE to NEW-C12-29-S5-GATES-REQUIRE-A-BUILD-AND-EXCEED-A-BOUNDED-LANE — the svs footprint gate reads 57/57 in 688 s, which a 600 s cap reports as a timeout — **OPEN** (tools, the S5 gates; read in the picking lane's third round)
+
+The row is at `DEFERRED_WORK.md:18067`; it records `c12-29-s5-svs-footprint-gate.spec.mjs` at 57/57 in 1,500.7 s and both
+slow gates quarantined for cost under `test-s5-quarantine`. On the picking lane's tree the gate ran 57/57 whole in 688 s;
+the lane's first hold ran it under a 600 s cap, which reported a timeout (`OWNER_TOGO_R3.md:49`, `:72`). The gate is not
+red; a runner that caps at 600 s reads it as one. Owner: the S5 gates (celestial C12, the tools that run them).
+
+- **Closes when:** as the row says; until then a lane brief that runs `test-s5-quarantine` gives it a cap above 1,500 s.
+
+### NEW-SPINE-RULINGS-PARSER-AMEND-SHAPES — the spine's rulings parser misses short-form amends and a second id after one verb, and marks a whole ruling AMENDED for an item-level supersession — **OPEN** (tools, context spine; read from source and from the generated index)
+
+`parseMaintainerRulings` (`Tools/context-spine/extract-ledger.mjs:205`) reads an amend as a verb followed, within 90
+characters, by one full ruling id (`:238`). So: a short-form amend is not read (`R-2026-08-18-28`, "(amends R-13 and
+R-19)", shows "—" in its Amends cell, `migration_doc/RULINGS_INDEX.md:323`); of two ids after one verb only the first is
+read (`MAINTAINER_RULINGS_2026-10-22.md:111`, "this amends R-2026-10-22-3 and R-2026-10-23-M1"); and a ruling that
+supersedes one item of another marks the whole of it AMENDED (`R-2026-08-21-2`, `RULINGS_INDEX.md:320`). Batch 1716's
+`RULINGS_INDEX.md` inherits all three; its header states the first (`:19-20`). Changing the parser changes the spine's
+answers, so it is a unit of its own.
+
+- **Closes when:** the parser reads short-form amends (resolved within the citing ruling's own date), every id after one
+  verb, and item-level supersession as such, each pinned in `compile-ledger-entries.spec.mjs`, with the index regenerated.
+
+### NEW-RULINGS-INDEX-CHECK-REFS-TWO-SHAPES-ONLY — `rulings-index.mjs --check-refs` checks ruling ids of two shapes and leaves the others unchecked — **OPEN** (tools, docs; read from source)
+
+`CITED_RULING_ID_RE` (`Tools/docs/rulings-index.mjs:52-53`) matches `R-YYYY-MM-DD-N` and `R-YYYY-MM-DD-MN` only, as the
+lane was briefed. Cited ids of other shapes, such as `-S7` or `-11a`, are not checked; the owner counted 22 such cited
+tokens, and the 9 unresolved ids it found are placeholders such as `R-2026-08-10-N` or the `RR-` family
+(`OWNER_ELFHELM_R1.md:97-98`).
+
+- **Closes when:** every shape the rulings record declares is checked, the placeholders are allow-listed by name, and
+  `--check-refs` reads green on main.
+
+### NEW-TOOLS-VERIFY-README-INDEX-RAW-NUL — `verify-readme-index.mjs` holds a raw NUL byte in its source — **OPEN** (tools; read from source)
+
+`Tools/verify-readme-index.mjs:320` builds a map key as `${violation.type}`, a raw NUL byte, then `${violation.file}`. It
+works, but a raw NUL makes the file binary to `git diff`, `grep` and editors.
+
+- **Closes when:** the separator is written as an escape (or another character no type or path holds), with the guard's
+  spec green.
+
+### NEW-KIT-COMPILE-LEDGER-DOCSDIR-UNPINNED — no spec pins the `docsDir` option of the ledger compile — **OPEN** (tools, context spine; optional; read from source)
+
+`compileLedgerEntries` and `indexLedger` take `options.docsDir` (`Tools/context-spine/extract-ledger.mjs:695-698`,
+`:726-729`), and `query-engine.mjs:83-85` forwards it, but no caller sets it, and
+`Tools/context-spine/compile-ledger-entries.spec.mjs` has no case for it. The reviewer showed the two paths equal for the
+default directory (`REVIEW_DEORWINE_TOOLS-T0A_P1.md:60-61`).
+
+- **Closes when:** a `docsDir` case in `compile-ledger-entries.spec.mjs`, or the option is removed.
+
+### NEW-KARMA-SCENE-PICK-EIGHT-RED-ON-MAIN — eight specs of the browser suite `Scene/Pick` are red on main in Edge, in the plain run and in the `--webgpu` run — **OPEN** (tests; found by Batch 1716's landing Karma, not caused by it: the train reads the same eight, NEW 0, GONE 0)
+
+**What is red.** On main `a16e672608`, `npx gulp test --browsers=EdgeHeadlessCI --includeName=Scene/Pick`: 8 FAILED, 262
+SUCCESS, and the same eight with `--webgpu`. The titles: "picks a primitive async"; `pickFromRay` "picks a tileset",
+"picks a translucent tileset", "samples height from tileset", "clamps to tileset"; and `pickFromRayMostDetailed` "picks
+a tileset", "samples height from tileset", "clamps to tileset".
+
+**The errors** (log `cesium-lane-dunhere-20261204/_lane-out/karma-train4-1/main.Scene-Pick.log`):
+- `DeveloperError: A WebGL 2 context is required to read pixels using a PBO` (the async pick);
+- `RuntimeError: Fragment shader failed to compile`, with `'base' : Index expression can only contain const or loop
+  symbols` and `'varying' : only allowed at global scope` / `Invalid parameter qualifier`.
+
+Both read as a GLSL ES 1.00 compile: the dynamic index is legal only in GLSL ES 3.00, and a `varying` parameter
+qualifier is what converting a fragment shader down to 1.00 makes of an `in` parameter. That suggests these specs run on
+a WebGL1 context, which the fork no longer maintains (`CLAUDE.md` Principle 4). That is a lead, not a finding: no spec
+line was read.
+
+**The work.** Find the context these specs create. If it is WebGL1, the fork's call is whether to run them on WebGL2
+or to rule them WebGL1-only. The red is not de-scored meanwhile (charter §1.1).
+
+### NEW-WEBGPU-PICK-DEPTH-LOSES-GLOBE-WITHOUT-TERRAIN-DEPTH-TEST — with `globe.depthTestAgainstTerrain` false, WebGPU's pick depth keeps the live depth alone and its offscreen pick pass keeps no globe depth, so a height query reads the depth plane or no surface — **OPEN** (engine, WebGPU picking; pre-existing on main; owner the lane `webgpu-pick-depth`, in work; measured on the offline page)
+
+`globe.depthTestAgainstTerrain` defaults to false (`Scene/Globe.js:622`); the Viewer turns it on only inside its
+`terrain` option, with the base layer picker (`packages/widgets/Source/Viewer/Viewer.js:939-951`). So a page without
+terrain clears the globe depth after the globe pass, and on WebGPU:
+
+- The render frame's pick depth loses the globe. The frustum loop clears depth after the globe pass and draws the depth
+  plane (`Renderer/WebGPU/WebGPUSceneRendererFrustumLoop.ts:511-516`); the repack after the opaque pass (`:684-698`)
+  calls `executeUpdateDepth`, which is `executeCopyDepth`, the live depth alone
+  (`Renderer/WebGPU/WebGPUGlobeDepth.ts:419-424`); the pick depth copies that packed texture
+  (`WebGPUSceneRendererFrustumLoop.ts:977-983`). WebGL's copy keeps the nearer of the globe depth and the live depth
+  (`Scene/PickDepth.js:40-52`, run at `Scene/SceneRenderer.js:820-822`).
+- The offscreen pick pass has no globe-depth framebuffer (`Renderer/WebGPU/WebGPUContext.ts:5216`,
+  `useGlobeDepthFramebuffer = !picking`; WebGL's does not depend on picking, `Scene/FramebufferOrchestrator.js:95-96`).
+  It clears depth after the globe (`Renderer/WebGPU/WebGPUSceneRendererPickPass.ts:697-707`), and the ray's depth copy
+  (`:810-836`) holds no globe, so the offscreen ray finds no surface.
+
+Measured in the picking lane's sixth round, on the offline page of `Tools/visual-regression/probe-height-query-exclusions.mjs`
+(one browser hold, banked at `F:/Dev/GH/cesium-webgpu-worker-archive/lanes-2026-11-13/edge/train4/browser/togo-r6/`;
+`OWNER_TOGO_R6.md` "Causes" and "Browser"): a `sampleHeight` with no exclusion, at the point where billboard A stands
+300 m up, answers -1,999.37 m on WebGPU, the depth plane
+(the raw depth decodes to 3,999.37 m, the horizon plane at a 2 km camera; hiding both billboards changes nothing), where
+WebGL answers 300.0005 m; the excluding `sampleHeight` and `clampToHeight` and the wide-width query stay unanswered at 180
+frames, so the probe's legs 1 and 2 read NOT RUN on WebGPU. The engine is the same as in the seat's first cut, whose
+online page passes a terrain option and read leg 1 PASS. Who sees it: any WebGPU page without terrain that asks
+`sampleHeight` or `clampToHeight` (the sync answer reads the pick depth), an excluding or widened height query, or
+`pickFromRay`; the lane's report adds `pickPosition` on the globe, read from source.
+
+- **Closes when:** the pick-depth repack keeps the nearer of the globe depth and the live depth, as `PickDepth.js:40-52`
+  does; the offscreen pick pass keeps a globe depth (a globe-depth framebuffer when picking, as WebGL, or the pre-clear
+  globe depth published to the ray's copy); a spec pins both with an inertness mutant; and the height-query probe on the
+  offline page reads leg 1 within 1 m of WebGL on both renderers (leg 2 then reads NEW-WEBGPU-SCREENSPACE-QUADS-SIZED-FROM-CANVAS).
+
+### NEW-WEBGPU-HEIGHT-QUERY-IDLE-SCENE-WAITS-FOR-A-RENDER — in request-render mode an idle scene does not answer an excluding WebGPU height query until something else renders — **OPEN** (engine, WebGPU; read from source; owner the picking lane, its seventh round)
+
+On WebGPU an excluding `sampleHeight` or `clampToHeight` (with `objectsToExclude` or a width) is answered from an
+offscreen ray launched by an earlier call (`Scene/PickingHeightQueries.js`, `launchHeightQuery` at `:455`, served by
+`serveExcludingHeightQuery` at `:510`). The ray's readbacks resolve outside any render (`mapAsync`, `Scene/PickDepth.js:355`
+and `Renderer/WebGPU/WebGPUPickFramebuffer.ts:1405`), and the landing handler (`:476-486`) stores the answer without
+requesting a frame. The caller reads it only at its next ask, inside a later render. With `requestRenderMode: true` and a
+still scene, nothing schedules that render, so the caller waits until the camera moves or something else requests a frame.
+
+The picking lane's sixth round requested one render when an answer lands for a caller left waiting. Its review refuted it:
+with two or more questions asked every frame, each answer lands past the age cap
+(NEW-PICK-HEIGHT-QUERY-EXCLUDING-NEVER-SERVED-PAST-THE-CAP), the ask marks it waiting again, and the scene renders for ever
+(`REVIEW_ANGBOR_PFIX-C-R6_P1.md`, B1, in the picking lane's clone). That round is not in Batch 1716. Its seventh round bounds
+the renders.
+
+In the browser the seventh round measured something else on WebGPU (`OWNER_TOGO_R7.md`, banked under
+`F:/Dev/GH/cesium-webgpu-worker-archive/lanes-2026-11-13/edge/train4/browser/togo-r7/`). A scene with one or two excluding askers rendered at frame rate (180 frames in 3 s),
+and it still did so with the module's own render requests dropped in the page. With no asker it rendered 0, and WebGL
+rendered 0. The wake is the scene's async-resource subscription, which requests a render on every resolved resource
+(`Scene/Scene.js:507-529`), about four a frame here. Which resource resolves is not identified. Main's build has not been
+measured the same way.
+
+- **Closes when:** an idle request-render scene answers one excluding question without the camera moving; one, two and
+  three questions asked every frame stop rendering within a stated bound, pinned in Node with an inertness mutant; and the
+  height-query probe's opt-in idleness leg reads the scene quiet on Edge.
+
+### NEW-ATMOSPHERE-INSCATTER-WORLD-SUN — the WebGPU inscatter tables are baked with the world-frame sun in a local-up frame, so they describe the sky over 0 N 90 E and are all zero for about half of every UTC day — **OPEN, P1** (engine, WebGPU; measured; owner a new engine lane)
+
+`computeInscatter` bakes in a synthetic frame whose local up is +Y (`Shaders/WebGPU/Compute/AtmosphereLUT.wgsl:267`,
+origin `(0, innerRadius + altitude, 0)`), but lights it with `params.sunDirection` as given (`:288`, `:311`). The sky
+renderer packs the world-frame (ECEF) sun: `frameState.sunDirectionWC` (`Renderer/WebGPU/WebGPUSkyAtmosphereRenderer.js:386-388`),
+packed at `:625`; the moon bake does the same at `:664`. So the sun and moon inscatter tables hold the sky above 0 N 90 E
+for every observer. They go dark when the ECEF sun's y is below 0, roughly 12:00 to 24:00 UTC, and at 2026-06-21T18:00Z
+(sun y -0.92, 157 degrees from the kernel's zenith) every texel is 0 in binary16. The sky-view kernel names this trap and
+avoids it with the observer-relative `sunCosZenith` (`:647-652`). `computeInscatter` never got that change.
+
+Measured by the kit's table readback (lane `kit-capture-cli`, round 3, `OWNER_BORLAD_R3.md` in its clone, banked under
+`Tools/visual-regression/output/capture/borlad-r3-diagnose/`). On main, at 18:00Z, on the three atmosphere-aerial rigs:
+0 of 128 rows non-zero, with the readback's positive control matched bit for bit and the transmittance table written,
+64 of 64. A JavaScript transcription of the kernel with the engine's ephemeris gives 0 of 64 written rows at 18:00Z and
+64 of 64 at 06:00Z and 12:00Z. The 64-row bound that Batch 1716 removed (NEW-GA-P0-002) is a separate defect. NEW-ATMOSPHERE-LUT-SUN-RELATIVE (Batch 428) added the sun-relative sky-view table beside this one and left this table in its frame on purpose, because its readers are tuned against its mapping; it does not record that the table is zero for half of each UTC day. A fix must re-read that row: it moves the readers' output.
+
+Who sees it: the table's readers blend it by its alpha. These are primitives (`Shaders/WebGPU/Primitive/PrimitiveBasicColor.wgsl:203`),
+point clouds (`Renderer/WebGPU/WebGPUPointCloudShaders.ts:166`, `:190`, `:448`), Gaussian splats
+(`WebGPUGaussianSplatShader.ts:591`, `:613`) and voxels (`WebGPUVoxelRenderer.ts:1017`, `:1042`). Each gates on
+`atmosphereLutControl.x > 0.5` and weights the fog by `iSample.a * orbitFalloff`. A zero table therefore draws no LUT aerial
+perspective, silently. At other hours the table describes the wrong place's sky. The irradiance table integrates this
+one (`AtmosphereLUT.wgsl`, `computeIrradiance`), and its consumers are not traced. The globe samples the table and
+discards it, so it is unaffected.
+
+- **Closes when:** the inscatter bake lights its frame with the observer-relative sun (as the sky-view kernel does) or is
+  re-parameterised on sun zenith. The kit's table readback (the capture command's `--clock`) on the atmosphere-aerial
+  rigs (100 W 30 N, June) must read all 128 rows non-zero at a clock when the sun is up there (18:00Z) and the table dark
+  at the rigs' local night (06:00Z), the reverse of this defect; default pixels change only where the sheet of the fix's
+  Edge sitting says. (Two clocks 12 hours apart cannot both be lit at one place: one of them is night there.)
+
+## 2026-12-04 — rows found by the closure check of seven landed lane clones (not about the batch that carries them)
+
+Before seven lane clones whose batches are on main (Batches 1711 to 1715) were retired, two refuters read every report
+in them (`F:/Dev/GH/cesium-webgpu-worker-archive/lanes-2026-11-13/clone-retirement-1204/CLOSURE_DUILIN_1204.md` and `CLOSURE_ADRAHIL_1204.md`; the clones' reports are banked under
+`F:/Dev/GH/cesium-webgpu-worker-archive/lanes-2026-11-13/clone-retirement-1204/harvest/<clone>/_lane-out/`). Nothing in the clones was lost; these are the follow-ups their reports named that
+no row held. The improvement candidates among them are items of the seat's post-landing plan, not rows.
+
+### UPDATE to NEW-BUILD-FRESHNESS-STEP-LIMIT-KILLS-A-STEP-UNDER-LOAD — three things the step-limit review did not check — **OPEN** (tools; read from source, not run)
+
+The reviewer of the build-freshness diagnostics (Batch 1711) did not check: a real build killed at the 180 s limit (an
+orphaned esbuild, or EBUSY when the sandbox is removed, may follow); the timed-out message and `ETIMEDOUT` anywhere but
+Windows; and a thrown text holding U+2028, which would end a report line early, because `reportReader` splits lines
+with `/^FRESHNESS-([A-Z]+) (.*)$/gm` (`scripts/__tests__/specBundleFreshnessBuilds.spec.mjs:982`; only on a case already
+red).
+
+- **Closes when:** each is exercised or ruled out, with the step limit's own close.
+
+### UPDATE to NEW-GLOBE-EFFECTS-SPLIT-MOVED-CODE-NO-TEST-RUNS — the TAA math moved with no pixel check — **OPEN** (tools)
+
+Batch 1712 moved the TAA math from `Renderer/WebGPU/WebGPUTAAEffect.ts` into `Renderer/WebGPU/WebGPUTAAMath.ts`. Its
+identity sitting had no cell with TAA on (the train's record and sheet say so: "Not run: pixel identity of TAA on a cell
+of its own"), although the landing cell table holds the `E-T-*` cells (`Tools/visual-regression/lib/landing-cell-table.mjs`
+from :442).
+
+- **Closes when:** a TAA-on cell is read with base `4537fc9bab` against `e725cb031e`, or at a later tip against a tree
+  with the move reverted.
+
+### UPDATE to NEW-CLOUD-W4-OBSERVABILITY-D8-STALE-PIN — the row's renderer lines moved — **OPEN**
+
+The row cites `WebGPUProceduralCloudRenderer.ts:4076` and `:4115`. Since Batch 1710's split those statements are at
+`:1070` (`counters.maxSteps = qualityBlock.maxSteps;`) and `:1105` (the "44 maxSteps" packing). The pin at
+`Tools/visual-regression/cloud-observability-counters.spec.mjs:738` still expects `qualityResolved.maxSteps`.
+
+### NEW-ENGINE-PROMOTION-DRAFTS-UNFILED — the 19 rows the archived engine-promotion audit drafts "to be filed" are in no row — **OPEN** (docs; read from source)
+
+`migration_doc/archive/ENGINE_PROMOTION_AUDIT_2026-08-16.md:97-117` (§5) drafts 19 `NEW-*` rows "to be filed"; none is
+in DEFERRED_WORK or a queue under those ids. Bug #6 is fixed (`WebGPUContext.ts:5204`); bug #7, the SSGI uniform
+re-upload, was not checked at HEAD. The README already warns its readers.
+
+- **Closes when:** each of the 19 is filed, or disposed with a reason. Source: `REVIEW_LALIA_DOCS-P1_P1.md:31-37` (the
+  docs-p1 lane, Batch 1713).
+
+### NEW-README-ADVERSARIAL-ARCHIVED-ROW-CARRY-FORWARD-UNCHECKED — the README says an archived audit's open work lives in DEFERRED_WORK and the queues; nobody checked — **OPEN** (docs)
+
+`migration_doc/README.md` (the ARCHIVED row of `ADVERSARIAL_ARCHITECTURAL_AUDIT_2026-10-07.md`) says its "open work lives in
+DEFERRED_WORK.md and the live queues". The same claim on the engine-promotion row was false (the row above), and nobody
+checked this audit's open findings (15,275 lines) against DEFERRED_WORK, the queues or
+`CONSOLIDATED_REMEDIATION_BLUEPRINT_2026-10-08.md`.
+
+- **Closes when:** checked, or the README row reworded as the engine-promotion row was.
+
+### NEW-ARCHIVE-MOVES-BREAK-OUTWARD-LINKS — an archived doc's relative links break when it moves under archive/ — **OPEN** (docs, tools)
+
+`migration_doc/archive/ASSEMBLY_LINE_BOARD_2026-08-20.md:12` links `WORKER_ISOLATION_AND_BRANCH_HANDOFF.md` relatively,
+which no longer resolves from `archive/`. Phase 2 of the archive moves about 159 more docs.
+
+- **Closes when:** the move tool rewrites an archived doc's outward relative links, or the README says it does not.
+
+### DX-PRETTIER-CLAIMS-ON-IGNORED-DOCS — a "prettier --check exit 0" on a migration doc or a skill checks nothing — **OPEN** (DX)
+
+`.prettierignore` covers `migration_doc/**` and `.claude/skills/**` (`npx prettier --file-info migration_doc/DEFERRED_WORK.md`
+answers `"ignored": true`), and `prettier --check` on an ignored path prints "All matched files use Prettier code style!"
+and exits 0. Docs lanes reported such passes (docs-p1 R1 and R2), and so did the seat's record of this train's document
+gates; it is corrected there.
+
+- **Closes when:** briefs, RUNNERS lists and records name the doc verifiers instead, or say "prettier-ignored"; or a
+  check refuses an ignored path.
+
+### NEW-PICKING-STATE-P4-GLOBE-ANCHOR-DRIFTED — P-4's Globe half anchors at a line that now holds something else — **OPEN** (docs)
+
+`migration_doc/PICKING_ARCHITECTURE_STATE_2026-08-17.md:113` anchors P-4's Globe half at
+`WebGPUGlobeSurfaceRenderer.ts:1518`, which at `a16e672608` is the `_pickLogDepthEnabled` assignment, not a `continue`
+on a null colour pipeline. Batch 1714 re-anchored the model half only.
+
+- **Closes when:** the picking owner re-reads P-4 and re-anchors it.
+
+### NEW-WEBGPU-SDF-VELOCITY-PIPELINE-AT-DEFAULT-ATTRIBUTE-LIMIT — the label SDF velocity pipeline reads 16 vertex attributes, the WebGPU default limit — **OPEN** (engine, WebGPU; hazard; read from source)
+
+Since Batch 1715 the label SDF velocity pipeline reads 16 vertex attributes, the default `maxVertexAttributes`. The device
+pool asks for up to 30 (`Renderer/WebGPU/WebGPUDevicePool.ts:114`), so one more attribute fails pipeline creation on a
+device that grants only the default.
+
+- **Closes when:** the pipeline stays within 16, or its layout is checked against `device.limits.maxVertexAttributes`,
+  pinned by a spec. Source: `OWNER_BUNGO_R1.md:60`.
+
+### NEW-WEBGPU-VOXEL-CLIPPING-PLANES-UNWIRED — on WebGPU a voxel primitive ignores its clipping planes — **OPEN** (engine, WebGPU; missing functionality, Principle 9; read from source)
+
+`Scene/VoxelPrimitive.js:480-506` hands the frame to the feature renderer and returns before `updateClippingPlanes`
+(`:577`), and nothing writes the clipping members the WebGPU voxel uniform block declares
+(`Renderer/WebGPU/WebGPUVoxelRenderer.ts:379-385`). The owner's plan (Bungo C3): call `updateClippingPlanes` before the
+hand-off (backend-neutral); pack the planes in shape-local space with their count and union flag; clip the WGSL ray
+interval as `IntersectPlane.glsl:25-60` does, behind a define so the no-plane pipeline is byte-identical; spec the
+interval function.
+
+- **Closes when:** the plan lands with its spec and a browser leg on a clipped voxel. Scheduled with the voxel lane.
+
+### NEW-BATCH-1715-PLACEMENT-BROWSER-LEGS-NOT-RUN — Batch 1715 changed default billboard and label output on WebGPU, and two of its browser legs were never run — **OPEN** (seat; measurement owed)
+
+The placement lane of train 3 changed default WebGPU output for billboards and labels (FEATURE_INVENTORY, the Batch 1715
+entry). The seat ran its two new rigs (`edge/pfix-a/bank/cut1`), but not: (a) the owner's six existing kit cells on both
+renderers (`probe-billboard-atlas-vflip`, `probe-billboard-pick`, `probe-billboard-partial-write`,
+`probe-stub-texture-uploads` rig `texture-atlas-label-growth`, `probe-collections-msaa`, `probe-texture-lifetime` rig
+`globe-msaa4-resize-ladder`; `OWNER_BUNGO_R1.md:57`); (b) Karma `Scene/BillboardCollection` and `Scene/LabelCollection`,
+plain and `--webgpu` (train 3's Karma ran the cloud, tileset and splat specs only).
+
+- **Closes when:** the seat runs both legs on main and banks them; a red is filed, never de-scored.

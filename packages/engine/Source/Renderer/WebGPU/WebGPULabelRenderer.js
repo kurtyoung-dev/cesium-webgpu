@@ -1332,6 +1332,9 @@ function _updateWebGPULabelsInner(labelCollection, frameState, commandList) {
     materialSortId: labelCollection._commandOrdering.materialSortId,
     cull: true,
     renderState: labelRS,
+    // The pipeline's own depth write; the borrowed render state does not
+    // describe this pipeline.
+    pipelineWritesDepth: entry.descriptor.depthStencil.depthWriteEnabled,
   });
 
   // Attach the velocity command. The TAA pass walks the command list
@@ -1365,18 +1368,21 @@ function _updateWebGPULabelsInner(labelCollection, frameState, commandList) {
     sdfCommand.velocityCommand = undefined;
   }
 
-  if (frameState.passes.render) {
-    commandList.push(sdfCommand);
-  }
-
   // Background billboards: route through standard billboard renderer (used
   // for label backgrounds; they're opaque quads the SDF pass doesn't draw).
+  // They are listed before the glyph command: neither draw writes depth, so
+  // list order decides which is on top, and the background belongs under the
+  // glyphs, as in WebGL.
   // Use the enum constant so the registry lookup remains self-describing.
   const billboardFR = context.getFeatureRenderer(
     FeatureRendererKey.BILLBOARD_COLLECTION,
   );
   if (backgroundCollection && backgroundCollection.length > 0 && billboardFR) {
     billboardFR.update(backgroundCollection, frameState, commandList);
+  }
+
+  if (frameState.passes.render) {
+    commandList.push(sdfCommand);
   }
 
   // Label pick path: during pick frames, also route the glyph billboards

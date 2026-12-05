@@ -2,7 +2,7 @@
 // verify-readme-index.mjs — the README-index coverage guard, dual of
 // Tools/verify-tracked-references.mjs.
 //
-// @purpose Fails when a tracked migration_doc/**/*.md file is named nowhere in migration_doc/README.md (by basename or by the directory-aggregate convention README.md documents at :121-127), or when a README markdown link names a migration_doc path the tree does not track.
+// @purpose Fails when a tracked migration_doc/**/*.md file is named nowhere in migration_doc/README.md (by basename or by the directory-aggregate convention README.md documents at :121-127; a doc under archive/ only by a table row naming it), or when a README markdown link names a migration_doc path the tree does not track.
 // @status ACTIVE
 //
 // WHY THIS EXISTS. `verify-tracked-references.mjs` asks "does every reference
@@ -27,6 +27,14 @@
 // filename appears anywhere in README's text, or (b) one of its ancestor
 // directories (relative to `migration_doc/`) is one of those backtick-quoted
 // mentions.
+//
+// AN ARCHIVED DOC NEEDS A ROW. README mentions the bare `archive/` directory
+// in its prose and its ARCHIVED heading, so rule (b) alone would make
+// `archive` an aggregate and no doc under `migration_doc/archive/` could ever
+// be UNINDEXED. A doc under `archive/` is therefore covered only by a README
+// table row that names it: by its path, by a folder below `archive/` that
+// holds it (`archive/batch-plans/`), or by its basename or backticked stem in
+// a row that also names a folder holding it (the ARCHIVED table's forms).
 //
 // WHAT THIS DOES NOT CHECK. Anchor correctness (`#some-heading` resolving to
 // the right section, and that section still containing what the sentence
@@ -68,6 +76,9 @@ const LINK_PATTERN = /\]\(([^)\s]+)\)/g;
 
 /** `scheme://` prefix — used to skip external links. */
 const EXTERNAL_LINK_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//iu;
+
+/** The archive directory, relative to `migration_doc/`. */
+export const ARCHIVE_DIR = "archive";
 
 /**
  * Parse CLI arguments.
@@ -169,9 +180,76 @@ export function extractLinkedMigrationDocPaths(readmeText) {
 }
 
 /**
- * Whether `relPath` (relative to `migration_doc/`) is covered by README:
- * either its bare filename is named anywhere in the text, or one of its
- * ancestor directories is a documented directory-aggregate mention.
+ * Whether `relPath` (relative to `migration_doc/`) lies under `archive/`.
+ *
+ * @param {string} relPath Path relative to `migration_doc/`, forward-slashed.
+ * @returns {boolean} True for an archived doc.
+ */
+export function isArchivedPath(relPath) {
+  return relPath.startsWith(`${ARCHIVE_DIR}/`);
+}
+
+/**
+ * Whether a README table row names the archived doc `relPath` (relative to
+ * `migration_doc/`, under `archive/`). A row names it when the row carries its
+ * path; or a backtick-quoted directory mention of a folder below `archive/`
+ * that holds it, such as `archive/batch-plans/`; or its basename, or its stem
+ * in backticks, together with a backtick-quoted mention of a folder that holds
+ * it, the bare `archive/` included. Prose outside a table row never names an
+ * archived doc, and neither does a bare `archive/` mention on its own.
+ *
+ * @param {string} relPath Path relative to `migration_doc/`, forward-slashed.
+ * @param {string} readmeText Raw README.md contents.
+ * @returns {boolean} True when a row names it.
+ */
+export function isArchivedDocNamedByRow(relPath, readmeText) {
+  const basename = path.posix.basename(relPath);
+  const stem = basename.replace(/\.md$/u, "");
+  const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const pathRe = new RegExp(`(?<![A-Za-z0-9_-])${escape(relPath)}`, "u");
+  const basenameRe = new RegExp(
+    `(?<![A-Za-z0-9_-])${escape(basename)}(?![A-Za-z0-9_])`,
+    "u",
+  );
+  const ancestors = [];
+  let dir = path.posix.dirname(relPath);
+  while (dir !== "." && dir !== "/") {
+    ancestors.push(dir);
+    dir = path.posix.dirname(dir);
+  }
+
+  for (const row of readmeText.split(/\r?\n/u)) {
+    if (!row.trimStart().startsWith("|")) {
+      continue;
+    }
+    if (pathRe.test(row)) {
+      return true;
+    }
+    const rowDirectories = extractDirectoryAggregates(row);
+    if (
+      ancestors.some(
+        (ancestor) => ancestor !== ARCHIVE_DIR && rowDirectories.has(ancestor),
+      )
+    ) {
+      return true;
+    }
+    const namesFile = basenameRe.test(row) || row.includes(`\`${stem}\``);
+    if (
+      namesFile &&
+      ancestors.some((ancestor) => rowDirectories.has(ancestor))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether `relPath` (relative to `migration_doc/`) is covered by README. A doc
+ * under `archive/` is covered only by a table row naming it
+ * ({@link isArchivedDocNamedByRow}). Any other doc is covered when its bare
+ * filename is named anywhere in the text, or one of its ancestor directories
+ * is a documented directory-aggregate mention.
  *
  * @param {string} relPath Path relative to `migration_doc/`, forward-slashed.
  * @param {string} readmeText Raw README.md contents.
@@ -179,6 +257,9 @@ export function extractLinkedMigrationDocPaths(readmeText) {
  * @returns {boolean} True when covered.
  */
 export function isCovered(relPath, readmeText, directoryAggregates) {
+  if (isArchivedPath(relPath)) {
+    return isArchivedDocNamedByRow(relPath, readmeText);
+  }
   const basename = path.posix.basename(relPath);
   if (readmeText.includes(basename)) {
     return true;

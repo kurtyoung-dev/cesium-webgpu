@@ -17,6 +17,8 @@
  *   - VOXELS sort + dispatch
  *   - OPAQUE pass, then the deferred FFT ocean surfaces (pre-ocean depth
  *     repack, refraction capture, ocean draw, post-ocean depth repack)
+ *   - transmissive OPAQUE commands, held out of the OPAQUE pass and drawn
+ *     after their own refraction capture, before the splats
  *   - GAUSSIAN_SPLATS — immediate draw or opt-in translucent staging
  *   - second frustum-uniform refresh (use exact near for translucent
  *     to avoid blending artifacts)
@@ -61,6 +63,11 @@ import {
   setOceanRefractionDepthView,
 } from "./WebGPUOceanDrawUniforms.js";
 import { globeDrewSeaWithoutLid } from "./WebGPUGlobeSurfaceOceanTiers.js";
+import {
+  collectTransmissiveCommands,
+  drawTransmissiveCommands,
+  setTransmissiveCommandsEnabled,
+} from "./WebGPUSceneRendererTransmissivePass.js";
 
 /**
  * Add the packed depth the globe-depth renderer holds right now to the depth
@@ -384,6 +391,23 @@ export function executeFrustumLoop(
     }
     const hasDeferredOceanSurface =
       oceanSurfaceCommands !== null && oceanSurfaceCommands.length > 0;
+    // Transmissive commands are held out of the opaque pass with the ocean
+    // surfaces and drawn after a capture of the scene behind them.
+    const transmissiveCommands = collectTransmissiveCommands(
+      opaqueCommands,
+      opaqueCount,
+      picking,
+    );
+    // A list that draws repacks the scene depth after itself, for
+    // `pickPosition` and every later reader. The repacks that serve them after
+    // the opaque pass and after a deferred ocean surface are then skipped, so
+    // the commands the list holds out (a clamped billboard's or label's
+    // three-point depth check, a glass model's edge stage) read the packed
+    // depth the opaque pass reads: the globe and 3D Tiles. In a frustum whose
+    // deferred ocean surface reads the repack after the opaque pass, that
+    // repack still runs, and they read the opaque models as well.
+    const listRepacksDepth =
+      transmissiveCommands !== null && transmissiveCommands.length > 0;
     // The depth the ocean's refraction column ends on, chosen here for this
     // frustum and handed to the ocean at its draw:
     //   - where the globe keeps its own sea surface, the no-surface target, in
@@ -568,15 +592,16 @@ export function executeFrustumLoop(
     // commands that belong to this frustum and whose replay/composite
     // resources are ready are disabled. A pending/failed EDL resource leaves
     // the original command enabled, so the normal draw remains fail-open.
-    // Hold this frustum's FFT ocean surface commands out of the ordinary
-    // opaque pass (the `finally` below re-enables them); they draw after the
-    // pre-ocean depth repack and refraction capture.
+    // Hold this frustum's FFT ocean surface and transmissive commands out of
+    // the ordinary opaque pass (the `finally` below re-enables them); they
+    // draw after the pre-ocean depth repack and their refraction captures.
     if (oceanSurfaceCommands !== null) {
       for (let oi = 0; oi < oceanSurfaceCommands.length; ++oi) {
         (oceanSurfaceCommands[oi] as unknown as { enabled: boolean }).enabled =
           false;
       }
     }
+    setTransmissiveCommandsEnabled(transmissiveCommands, false);
     const sceneEDLTargetIdentity = context as unknown as object;
     const sceneSampleCount = context._msaaSamples ?? 1;
     const sceneTargetCount = isSceneFBMrtMode() ? 2 : 1;
@@ -627,6 +652,7 @@ export function executeFrustumLoop(
         );
       }
     } finally {
+      setTransmissiveCommandsEnabled(transmissiveCommands, true);
       if (oceanSurfaceCommands !== null) {
         for (let oi = 0; oi < oceanSurfaceCommands.length; ++oi) {
           (
@@ -648,13 +674,16 @@ export function executeFrustumLoop(
     // ocean surface that reads neither the globe-pass depth nor the
     // no-surface target repacks here regardless, so the ocean's refraction
     // reads submerged opaque models and primitives through
-    // `context._globeDepthView` without seeing the ocean's own depth.
+    // `context._globeDepthView` without seeing the ocean's own depth. A
+    // frustum whose transmissive list draws leaves the rest to the list's own
+    // repack.
     if (
       !picking &&
       host._globeDepth &&
       config.useGlobeDepthFramebuffer &&
       ((hasDeferredOceanSurface && oceanRefractionDepthView === null) ||
-        (scene._picking &&
+        (!listRepacksDepth &&
+          scene._picking &&
           // Repack only when opaque or voxel rendering, or the post-globe clear,
           // could have changed the live depth attachment.
           ((frustumCommands.indices[Pass.OPAQUE] ?? 0) > 0 ||
@@ -737,8 +766,9 @@ export function executeFrustumLoop(
 
       // Repack scene depth after the ocean surface draws so `pickPosition` and
       // `pickFromRay` resolve on the displaced water surface rather than the
-      // seabed behind it.
+      // seabed behind it; a transmissive list that draws repacks after it.
       if (
+        !listRepacksDepth &&
         host._globeDepth &&
         config.useGlobeDepthFramebuffer &&
         scene._picking
@@ -771,6 +801,10 @@ export function executeFrustumLoop(
       context,
       passState,
     );
+
+    // Transmissive commands draw here, after a capture of everything drawn
+    // so far and before the splats, which write no depth.
+    drawTransmissiveCommands(host, config, transmissiveCommands, executeBatch);
 
     // Pass.GAUSSIAN_SPLATS stages the entire active splat prefix for later
     // translucent handling when the opt-in flag is set, OIT reports support
@@ -842,8 +876,8 @@ export function executeFrustumLoop(
       );
     }
 
-    // Capture accumulated scene color before Pass.TRANSLUCENT so transmissive
-    // surfaces can sample their backdrop without including their own
+    // Capture accumulated scene color before Pass.TRANSLUCENT so blended
+    // transmissive surfaces can sample their backdrop without their own
     // contribution. The snapshot includes splats rendered immediately above
     // but excludes splats staged for the later translucent handler, even if
     // that handler ultimately flushes them inline. The capture is a no-op

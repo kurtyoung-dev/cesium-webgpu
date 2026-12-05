@@ -1317,6 +1317,15 @@ const CONVENTION_SCAN_CLASSIFICATION = Object.freeze([
   },
   {
     relativePath:
+      "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererTransmissivePass.ts",
+    identifier: "enabled",
+    count: 1,
+    scope: "non-celestial-alias",
+    reason:
+      "WebGPUDrawCommand.enabled command-list state (the transmissive commands that open the transmissive list)",
+  },
+  {
+    relativePath:
       "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessUserStages.ts",
     identifier: "enabled",
     count: 1,

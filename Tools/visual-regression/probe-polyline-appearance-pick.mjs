@@ -40,13 +40,31 @@
  * Console errors are collected with `Tools/lib/attach-page-diagnostics.mjs`
  * and filtered by the probe's own AtmosphereLUT pattern, as before.
  *
+ * ENTITY SCENES (`--rigs polyline-entity-pick`). The rig declares three
+ * polyline Entities: a red and a blue one with colour materials, which the
+ * entity layer batches into ONE PolylineColorAppearance Primitive (one
+ * combined geometry whose vertices carry each instance's batch id), and a
+ * yellow PolylineDash one on a PolylineMaterialAppearance Primitive. After the
+ * capture, each colour class is sampled in Node and every sample is asked
+ * with `scene.pickAsync`, which waits for its own readback (the synchronous
+ * `scene.pick` above serves only a cached readback near the last pick, so it
+ * cannot answer a set of disjoint pixels on WebGPU); one more pickAsync asks
+ * an empty pixel. Verdicts, per renderer: both batched entities draw in their
+ * own colour; a sample of each class picks that class's entity and never
+ * another; the empty pixel picks nothing; WebGPU logs no new errors.
+ *
  * Usage: node server.js --port 8094 --serve-built   (separate terminal, once)
- *        node Tools/visual-regression/probe-polyline-appearance-pick.mjs
+ *        node Tools/visual-regression/probe-polyline-appearance-pick.mjs [--rigs polyline-entity-pick]
  * Out:   Tools/visual-regression/output/polyline-appearance-pick/
  */
 import { attachPageDiagnostics } from "../lib/attach-page-diagnostics.mjs";
 import { decodePng } from "../lib/png-decode.mjs";
-import { channelThresholds, maskSamples } from "./lib/metrics/colour-mask.mjs";
+import {
+  channelThresholds,
+  maskCount,
+  maskSamples,
+} from "./lib/metrics/colour-mask.mjs";
+import { buildPerformanceViewerUrl } from "./lib/performance-viewer-url.mjs";
 import {
   ProbeRefusal,
   captureElement,
@@ -54,10 +72,84 @@ import {
   runProbe,
 } from "./lib/probe-runtime.mjs";
 import { STRIP_WIDGETS_SOURCE } from "./lib/strip-viewer-widgets.mjs";
+import entityRig from "./rigs/polyline-entity-pick.mjs";
 import rig from "./rigs/polyline-appearance-pick.mjs";
 
 /** The scene this probe builds and picks. */
 export const RIG = rig;
+
+/**
+ * The page each backend loads, for both the original scene and the entity
+ * scenes: the CesiumViewer on its offline startup, which builds the viewer
+ * with no base imagery layer and the ellipsoid terrain, so the page requests
+ * no online resource before the scene is built.
+ *
+ * @param {string} origin The served build's origin.
+ * @param {string} renderer `webgl` or `webgpu`.
+ * @returns {string} The page URL.
+ */
+export function viewerPageUrl(origin, renderer) {
+  return buildPerformanceViewerUrl(
+    `${origin}/Apps/CesiumViewer/index.html`,
+    renderer,
+  ).href;
+}
+
+/** The entity scenes `--rigs` can name, keyed by rig id. */
+export const ENTITY_SCENES = Object.freeze({ [entityRig.id]: entityRig });
+
+/**
+ * The colour class of each entity in an entity rig: a channel at 1 in its
+ * colour (or its dash colour) reads above 200, a channel at 0 below 60.
+ *
+ * @param {object} entity One entry of the rig's `dials.entities`.
+ * @returns {Function} The class predicate for `lib/metrics/colour-mask.mjs`.
+ */
+export function entityColourClass(entity) {
+  const [r, g, b] = entity.dash?.color ?? entity.color;
+  const bounds = {};
+  for (const [channel, value] of [
+    ["r", r],
+    ["g", g],
+    ["b", b],
+  ]) {
+    if (value >= 1) {
+      bounds[`${channel}Above`] = 200;
+    } else {
+      bounds[`${channel}Below`] = 60;
+    }
+  }
+  return channelThresholds(bounds);
+}
+
+/**
+ * The entity scene a run captures, from the `--rigs` value, or `null` when
+ * `--rigs` is absent.
+ *
+ * @param {string|undefined} rigsOption The `--rigs` value, if any.
+ * @returns {object|null} The rig.
+ */
+export function selectEntityScene(rigsOption) {
+  if (rigsOption === undefined) {
+    return null;
+  }
+  const ids = rigsOption
+    .split(",")
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0);
+  if (ids.length !== 1) {
+    throw new TypeError(
+      `--rigs names one entity scene per run (got ${ids.length})`,
+    );
+  }
+  const scene = ENTITY_SCENES[ids[0]];
+  if (scene === undefined) {
+    throw new TypeError(
+      `--rigs: no entity scene "${ids[0]}" (this probe has: ${Object.keys(ENTITY_SCENES).join(", ")})`,
+    );
+  }
+  return scene;
+}
 
 /** The line's colour class: `b > 200 && g > 200 && r < 80`. */
 export const CYAN = channelThresholds({ bAbove: 200, gAbove: 200, rBelow: 80 });
@@ -242,10 +334,10 @@ async function runBackend({
       filter: (record) =>
         record.type === "error" || record.type === "pageerror",
     });
-    await page.goto(
-      `${origin}/Apps/CesiumViewer/index.html?renderer=${renderer}`,
-      { waitUntil: "networkidle", timeout: 90000 },
-    );
+    await page.goto(viewerPageUrl(origin, renderer), {
+      waitUntil: "networkidle",
+      timeout: 90000,
+    });
     await page.waitForFunction(() => !!window.viewer, null, {
       timeout: 90000,
     });
@@ -342,6 +434,252 @@ export function evaluateAppearancePick({ webgpu: wgpu, webgl: wgl }) {
   ];
 }
 
+/**
+ * Builds an entity rig's polylines in the page and renders until the entity
+ * layer reports its batches ready. Self-contained: `page.evaluate` ships this
+ * function's SOURCE, so everything it reads arrives in `scene`.
+ *
+ * @param {object} page Playwright page.
+ * @param {object} sceneRig The entity rig.
+ * @returns {Promise<{ready: boolean, frames: number}>} Page-side facts.
+ */
+async function buildEntityScene(page, sceneRig) {
+  return page.evaluate(
+    async (scene) => {
+      const C = await import("/Build/CesiumUnminified/index.js");
+      const v = window.viewer,
+        s = v.scene;
+      for (const name of scene.hide) {
+        if (s[name]) s[name].show = false;
+      }
+      s.backgroundColor = C.Color.BLACK;
+      for (const entity of scene.entities) {
+        const material = entity.dash
+          ? new C.PolylineDashMaterialProperty({
+              color: new C.Color(...entity.dash.color),
+              dashLength: entity.dash.dashLength,
+            })
+          : new C.ColorMaterialProperty(new C.Color(...entity.color));
+        v.entities.add({
+          id: entity.id,
+          polyline: {
+            positions: C.Cartesian3.fromDegreesArray(entity.positionsDegrees),
+            width: entity.width,
+            arcType: C.ArcType.NONE,
+            material,
+          },
+        });
+      }
+      const look = scene.lookAt;
+      v.camera.lookAt(
+        C.Cartesian3.fromDegrees(look.lon, look.lat, look.height),
+        new C.HeadingPitchRange(
+          C.Math.toRadians(look.headingDegrees),
+          C.Math.toRadians(look.pitchDegrees),
+          look.rangeMetres,
+        ),
+      );
+      v.camera.lookAtTransform(C.Matrix4.IDENTITY);
+      let frames = 0;
+      for (; frames < scene.frames; frames++) {
+        s.render();
+        await new Promise((r) => requestAnimationFrame(r));
+      }
+      return { ready: v.dataSourceDisplay.ready === true, frames };
+    },
+    { ...sceneRig.dials, frames: sceneRig.readiness.frames },
+  );
+}
+
+/**
+ * Asks `scene.pickAsync` at every sample of every class and at the empty
+ * pixel, recording the picked entity's id (or null). Samples are capture
+ * pixels, scaled to CSS pixels by the canvas's client size over the capture
+ * size.
+ *
+ * @param {object} page Playwright page.
+ * @param {object} input `{classes: [{id, samples}], empty, imageWidth, imageHeight}`.
+ * @returns {Promise<object>} The pick facts.
+ */
+async function pickEntitySamples(page, input) {
+  return page.evaluate(async (data) => {
+    const C = await import("/Build/CesiumUnminified/index.js");
+    const s = window.viewer.scene;
+    const canvas = s.canvas;
+    const sx = canvas.clientWidth / data.imageWidth,
+      sy = canvas.clientHeight / data.imageHeight;
+    const idOf = (picked) => {
+      if (!picked) return null;
+      const id = picked.id;
+      if (id && typeof id === "object" && "id" in id) return String(id.id);
+      return id === undefined ? "(no id)" : String(id);
+    };
+    const classes = [];
+    for (const entry of data.classes) {
+      const picks = [];
+      for (const [x, y] of entry.samples) {
+        const picked = await s.pickAsync(new C.Cartesian2(x * sx, y * sy));
+        picks.push(idOf(picked));
+      }
+      classes.push({ id: entry.id, picks });
+    }
+    const emptyPicked = await s.pickAsync(
+      new C.Cartesian2(data.empty[0] * sx, data.empty[1] * sy),
+    );
+    return { classes, empty: idOf(emptyPicked) };
+  }, input);
+}
+
+/**
+ * One backend of an entity rig: a fresh browser context, the entities built
+ * and settled, the viewer chrome removed, one element capture, each colour
+ * class counted and sampled in Node, then the async picks.
+ *
+ * @param {object} options Inputs.
+ * @returns {Promise<{res: object, errs: string[]}>} The backend's record.
+ */
+async function runEntityBackend({
+  browser,
+  origin,
+  renderer,
+  run,
+  outputDirectory,
+  captures,
+  sceneRig,
+}) {
+  const context = await browser.newContext({
+    viewport: { ...sceneRig.viewport },
+  });
+  try {
+    const page = await context.newPage();
+    const diagnostics = attachPageDiagnostics(page, {
+      filter: (record) =>
+        record.type === "error" || record.type === "pageerror",
+    });
+    await page.goto(viewerPageUrl(origin, renderer), {
+      waitUntil: "networkidle",
+      timeout: 90000,
+    });
+    await page.waitForFunction(() => !!window.viewer, null, {
+      timeout: 90000,
+    });
+    const strip = await page.evaluate(`(${STRIP_WIDGETS_SOURCE})()`);
+    if (strip.leftovers.length > 0) {
+      throw new ProbeRefusal(
+        "viewer-chrome-over-canvas",
+        `${sceneRig.id}/${renderer}: elements still overlap the scene canvas after the widget strip (${strip.leftovers.join(", ")}), so an element capture would score them`,
+        { rig: sceneRig.id, renderer, ...strip },
+      );
+    }
+    const built = await buildEntityScene(page, sceneRig);
+    const shot = await captureElement({
+      page,
+      selector: SCENE_CANVAS,
+      name: `${sceneRig.id}-${renderer}-run${run}`,
+      outputDirectory,
+      captures,
+    });
+    const image = decodePng(shot.buffer);
+    const perClass = sceneRig.dials.pick.samplesPerClass;
+    const classes = sceneRig.dials.entities.map((entity) => {
+      const predicate = entityColourClass(entity);
+      const count = maskCount(image, predicate);
+      const every = Math.max(1, Math.floor(count / perClass));
+      const samples =
+        count === 0
+          ? []
+          : maskSamples(image, predicate, every).samples.slice(0, perClass);
+      return { id: entity.id, count, samples };
+    });
+    const [fx, fy] = sceneRig.dials.pick.emptyFraction;
+    const empty = [Math.floor(fx * image.width), Math.floor(fy * image.height)];
+    const emptyOffset = (empty[1] * image.width + empty[0]) * 4;
+    const emptyRgb = Array.from(image.data.slice(emptyOffset, emptyOffset + 3));
+    const picked = await pickEntitySamples(page, {
+      classes: classes.map(({ id, samples }) => ({ id, samples })),
+      empty,
+      imageWidth: image.width,
+      imageHeight: image.height,
+    });
+    const res = {
+      ready: built.ready,
+      classes: classes.map(({ id, count }, index) => ({
+        id,
+        count,
+        picks: picked.classes[index].picks,
+      })),
+      empty: { pixel: empty, rgb: emptyRgb, picked: picked.empty },
+    };
+    const errs = [...diagnostics.console, ...diagnostics.errors]
+      .sort((a, b) => a.seq - b.seq)
+      .map((record) =>
+        record.type === "pageerror" ? `PAGEERR:${record.text}` : record.text,
+      );
+    return {
+      res,
+      errs: errs.filter((e) => !KNOWN_NOISE.test(e)),
+      widgetsRemoved: strip.removed,
+    };
+  } finally {
+    await context.close();
+  }
+}
+
+/** The fewest pixels a class must draw to count as drawn. */
+export const ENTITY_MIN_PIXELS = 200;
+
+/**
+ * The entity rig's checks over one run, per renderer: every entity draws in
+ * its own colour, at least half of each class's samples pick that class's
+ * entity and none picks another, the empty pixel is background and picks
+ * nothing, and WebGPU logs no new errors. Pure and exported so
+ * `polyline-probe-verdicts.spec.mjs` can drive it.
+ *
+ * @param {{webgpu: {res: object, errs: string[]}, webgl: {res: object, errs: string[]}}} run One run's results.
+ * @returns {Array<{id: string, claim: string, pass: boolean, detail: object}>} Verdicts.
+ */
+export function evaluateEntityPick({ webgpu, webgl }) {
+  const verdicts = [];
+  for (const [renderer, backend] of [
+    ["webgpu", webgpu],
+    ["webgl", webgl],
+  ]) {
+    for (const entry of backend.res.classes) {
+      verdicts.push({
+        id: `${renderer}-draws-${entry.id}`,
+        claim: `${renderer}: ${entry.id} draws in its own colour (> ${ENTITY_MIN_PIXELS} px)`,
+        pass: entry.count > ENTITY_MIN_PIXELS,
+        detail: { count: entry.count },
+      });
+      const hits = entry.picks.filter((id) => id === entry.id).length;
+      const wrong = entry.picks.filter((id) => id !== null && id !== entry.id);
+      verdicts.push({
+        id: `${renderer}-picks-${entry.id}`,
+        claim: `${renderer}: pickAsync on ${entry.id}'s pixels returns ${entry.id} (at least half the samples, never another object)`,
+        pass:
+          entry.picks.length > 0 &&
+          hits * 2 >= entry.picks.length &&
+          wrong.length === 0,
+        detail: { hits, samples: entry.picks.length, wrong },
+      });
+    }
+    const empty = backend.res.empty;
+    verdicts.push({
+      id: `${renderer}-empty-picks-nothing`,
+      claim: `${renderer}: pickAsync on an empty background pixel returns undefined`,
+      pass: empty.picked === null && empty.rgb.every((value) => value < 40),
+      detail: empty,
+    });
+  }
+  verdicts.push({
+    id: "webgpu-no-new-errors",
+    claim: "no NEW webgpu errors (AtmosphereLUT filtered)",
+    pass: webgpu.errs.length === 0,
+    detail: { errors: webgpu.errs.slice(0, 4) },
+  });
+  return verdicts;
+}
+
 /** The descriptor the shared runtime executes. */
 export const descriptor = {
   name: "polyline-appearance-pick",
@@ -352,6 +690,11 @@ export const descriptor = {
   receiptEnvelope: "runtime",
   // The CesiumViewer page and the in-page imports both read this module.
   servedArtifacts: ["Build/CesiumUnminified/index.js"],
+  args: {
+    extraOptions: [{ flag: "--rigs", key: "rigs", kind: "string" }],
+  },
+  // The entity scene asks pickAsync at up to samplesPerClass pixels of each
+  // of its three classes plus one, each bounded like a sync pick above.
   workBudgetMs: () => 2 * BACKEND_BUDGET_MS,
   async cells({ browser, run, options, origin, outputDirectory, captures }) {
     if (
@@ -365,6 +708,30 @@ export const descriptor = {
       );
     }
     const shared = { browser, origin, run, outputDirectory, captures };
+    let sceneRig;
+    try {
+      sceneRig = selectEntityScene(options.rigs);
+    } catch (error) {
+      throw new ProbeRefusal("rig-unknown", error.message, {
+        rigs: options.rigs,
+      });
+    }
+    if (sceneRig !== null) {
+      const webgpu = await runEntityBackend({
+        ...shared,
+        renderer: "webgpu",
+        sceneRig,
+      });
+      const webgl = await runEntityBackend({
+        ...shared,
+        renderer: "webgl",
+        sceneRig,
+      });
+      console.log("WEBGPU:", JSON.stringify(webgpu.res));
+      console.log("  errs:", webgpu.errs.slice(0, 4));
+      console.log("WEBGL :", JSON.stringify(webgl.res));
+      return [{ run, rig: sceneRig.id, kind: "entities", webgpu, webgl }];
+    }
     // WebGPU first, the feature under test; WebGL second, the reference.
     const webgpu = await runBackend({ ...shared, renderer: "webgpu" });
     const webgl = await runBackend({ ...shared, renderer: "webgl" });
@@ -375,7 +742,10 @@ export const descriptor = {
   },
   verdicts(cells) {
     return cells.flatMap((cell) =>
-      evaluateAppearancePick(cell).map((verdict) => ({
+      (cell.kind === "entities"
+        ? evaluateEntityPick(cell)
+        : evaluateAppearancePick(cell)
+      ).map((verdict) => ({
         ...verdict,
         id: `${verdict.id}/run${cell.run}`,
       })),
@@ -385,7 +755,11 @@ export const descriptor = {
     for (const verdict of context.verdicts) {
       console.log(`  [${verdict.pass ? "PASS" : "FAIL"}] ${verdict.claim}`);
     }
-    return { rig: rig.id, cells, verdicts: context.verdicts };
+    return {
+      rig: cells[0]?.rig ?? rig.id,
+      cells,
+      verdicts: context.verdicts,
+    };
   },
 };
 

@@ -173,7 +173,9 @@ test("P1: planLandingCells plans the full table to one page per renderer a rig d
   // The five subject identity cells add a control and a subject page per
   // renderer each: E-ID-model and E-ID-fog two WebGPU pages, E-ID-tileset,
   // E-ID-cumulus and E-ID-classification four pages (two renderers).
-  assert.equal(plan.length, 354);
+  // The transmission cell E-KHR-transmission (lib/landing-transmission-cells.mjs)
+  // adds six variant pages per renderer: twelve.
+  assert.equal(plan.length, 366);
 });
 
 // Each single-deck specialisation cell, the cell whose scene it repeats and

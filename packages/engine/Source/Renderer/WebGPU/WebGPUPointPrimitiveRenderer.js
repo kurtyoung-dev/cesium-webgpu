@@ -1323,6 +1323,10 @@ function _updateWebGPUPointPrimitivesInner(
       collection._blendOption === BlendOption.OPAQUE
         ? collection._rsOpaque
         : collection._rsTranslucent,
+    // The pipeline's own depth write; the forwarded render state can claim
+    // a depth write this pipeline does not do.
+    pipelineWritesDepth:
+      pipelineEntry.descriptor.depthStencil.depthWriteEnabled,
   });
 
   // Attach OIT inputs for non-opaque point collections. The variant reuses

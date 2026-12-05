@@ -1449,6 +1449,9 @@ function _updateWebGPUBillboardsInner(collection, frameState, commandList) {
     materialSortId: collection._commandOrdering.materialSortId,
     cull: true,
     renderState: colorRenderState,
+    // The pipeline's own depth write; the forwarded render state can claim
+    // a depth write this pipeline does not do.
+    pipelineWritesDepth: entry.descriptor.depthStencil.depthWriteEnabled,
   });
 
   // For blended billboards, attach the OIT variant inputs so a command routed

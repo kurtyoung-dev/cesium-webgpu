@@ -4,7 +4,9 @@ import { URL } from "node:url";
 import test from "node:test";
 
 const sceneSource = readSource("../../Source/Scene/Scene.js");
-const rayHelpersSource = readSource("../../Source/Scene/PickingRayHelpers.js");
+const rayHelpersSource = readSource(
+  "../../Source/Scene/PickingRayIntersection.js",
+);
 
 function readSource(relativePath) {
   return readFileSync(new URL(relativePath, import.meta.url), "utf8").replace(

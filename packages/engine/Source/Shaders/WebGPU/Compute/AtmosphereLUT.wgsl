@@ -49,7 +49,9 @@ struct AtmosphereParams {
   // Phase function
   mieAnisotropy: f32,      // Henyey-Greenstein g parameter
   intensity: f32,           // Overall intensity multiplier
-  // LUT dimensions
+  // Transmittance LUT dimensions as packed by the host. No kernel sizes its
+  // grid from them: every entry point bounds and normalizes on its own
+  // storage target, because the tables differ in height.
   lutWidth: u32,
   lutHeight: u32,
   // Scattering coefficients
@@ -181,13 +183,14 @@ fn miePhase(cosAngle: f32, g: f32) -> f32 {
 fn computeTransmittance(
   @builtin(global_invocation_id) gid: vec3<u32>,
 ) {
-  if (gid.x >= params.lutWidth || gid.y >= params.lutHeight) {
+  let dims = textureDimensions(transmittanceOutput);
+  if (gid.x >= dims.x || gid.y >= dims.y) {
     return;
   }
 
   let uv = vec2<f32>(
-    (f32(gid.x) + 0.5) / f32(params.lutWidth),
-    (f32(gid.y) + 0.5) / f32(params.lutHeight),
+    (f32(gid.x) + 0.5) / f32(dims.x),
+    (f32(gid.y) + 0.5) / f32(dims.y),
   );
 
   // Map UV to physical parameters
@@ -241,13 +244,18 @@ fn computeTransmittance(
 fn computeInscatter(
   @builtin(global_invocation_id) gid: vec3<u32>,
 ) {
-  if (gid.x >= params.lutWidth || gid.y >= params.lutHeight) {
+  // The inscatter table is taller than the transmittance table the shared
+  // uniform describes, so its rows come from its own storage target: row r
+  // holds the altitude ((r + 0.5) / rows) * thickness, the `v = altitude /
+  // thickness` mapping its samplers use.
+  let dims = textureDimensions(inscatterOutput);
+  if (gid.x >= dims.x || gid.y >= dims.y) {
     return;
   }
 
   let uv = vec2<f32>(
-    (f32(gid.x) + 0.5) / f32(params.lutWidth),
-    (f32(gid.y) + 0.5) / f32(params.lutHeight),
+    (f32(gid.x) + 0.5) / f32(dims.x),
+    (f32(gid.y) + 0.5) / f32(dims.y),
   );
 
   let atmosphereThickness = params.outerRadius - params.innerRadius;

@@ -1,6 +1,6 @@
 // verify-readme-index.spec.mjs — contract for the README-index coverage guard.
 //
-// @purpose Contract for the README-index coverage guard: a tracked doc named nowhere in README must red, a README link to an untracked path must red, the directory-aggregate convention must keep a covered file green, and a fold-disabling mutant must fail the same assertion the live guard passes.
+// @purpose Contract for the README-index coverage guard: a tracked doc named nowhere in README must red, a README link to an untracked path must red, the directory-aggregate convention must keep a covered file green, a doc under archive/ with no table row naming it must red, and a fold-disabling mutant must fail the same assertion the live guard passes.
 // @status ACTIVE
 //
 // Run: node --test Tools/verify-readme-index.spec.mjs
@@ -36,6 +36,7 @@ import {
   buildReportFromInputs,
   extractDirectoryAggregates,
   extractLinkedMigrationDocPaths,
+  formatReport,
   isCovered,
   linkResolves,
   parseArgs,
@@ -184,20 +185,21 @@ test("3 a README link to an untracked path reds (BROKEN-LINK)", () => {
 test("4a the directory-aggregate convention keeps an aggregated file green", () => {
   // README names the DIRECTORY, not the file, using the exact backtick-span
   // shape README.md:121-127 documents (a path ending in `/`). The nested file
-  // itself is never named.
+  // itself is never named. The folder is outside `archive/`: an archived doc
+  // needs a table row (group 7).
   const readmeText = writeAndReadFixture(
     "aggregate-README.md",
     [
       "# Index",
       "",
-      "Historical snapshots under `archive/batch-plans/` are not indexed",
+      "Planning guides under `planning/guides/` are not indexed",
       "individually; treat the whole directory as covered.",
       "",
     ].join("\n"),
   );
   const trackedPaths = [
     "migration_doc/README.md",
-    "migration_doc/archive/batch-plans/OLD_PLAN.md",
+    "migration_doc/planning/guides/OLD_PLAN.md",
   ];
   const report = buildReportFromInputs({ readmeText, trackedPaths });
   assert.deepEqual(report.violations, []);
@@ -213,21 +215,21 @@ test("4b NEGATIVE twin — a file OUTSIDE the aggregated directory still reds", 
     [
       "# Index",
       "",
-      "Historical snapshots under `archive/batch-plans/` are not indexed",
+      "Planning guides under `planning/guides/` are not indexed",
       "individually; treat the whole directory as covered.",
       "",
     ].join("\n"),
   );
   const trackedPaths = [
     "migration_doc/README.md",
-    "migration_doc/archive/other-directory/UNCOVERED.md",
+    "migration_doc/planning/other-directory/UNCOVERED.md",
   ];
   const report = buildReportFromInputs({ readmeText, trackedPaths });
   assert.equal(report.violations.length, 1);
   assert.equal(report.violations[0].type, "UNINDEXED");
   assert.equal(
     report.violations[0].file,
-    "migration_doc/archive/other-directory/UNCOVERED.md",
+    "migration_doc/planning/other-directory/UNCOVERED.md",
   );
 });
 
@@ -309,21 +311,26 @@ test("5 inertness mutant — an unreachable coverage fold fails the negative-con
 // ---------------------------------------------------------------------------
 
 test("6a isCovered checks basename mention and ancestor-directory aggregates", () => {
-  const aggregates = new Set(["archive/batch-plans"]);
+  const aggregates = new Set(["planning/guides"]);
   assert.equal(
     isCovered("FOO.md", "text that mentions FOO.md somewhere", new Set()),
     true,
   );
   assert.equal(
-    isCovered(
-      "archive/batch-plans/deep/FOO.md",
-      "no mention at all",
-      aggregates,
-    ),
+    isCovered("planning/guides/deep/FOO.md", "no mention at all", aggregates),
     true,
   );
   assert.equal(
     isCovered("UNMENTIONED.md", "nothing relevant here", new Set()),
+    false,
+  );
+  // An archived doc is covered only by a table row; an aggregate alone is not one.
+  assert.equal(
+    isCovered(
+      "archive/batch-plans/deep/FOO.md",
+      "no mention at all",
+      new Set(["archive", "archive/batch-plans"]),
+    ),
     false,
   );
 });
@@ -358,6 +365,142 @@ test("6d parseArgs accepts --root (both forms) and --json, and rejects unknown f
   });
   assert.throws(() => parseArgs(["--bogus"]));
   assert.throws(() => parseArgs(["--root"]));
+});
+
+// ---------------------------------------------------------------------------
+// 7 — a doc under archive/ is covered only by a table row naming it
+// ---------------------------------------------------------------------------
+
+/**
+ * README text with bare `archive/` mentions in prose and in the ARCHIVED
+ * heading, a prose line naming MISSING.md beside `archive/`, and ARCHIVED rows
+ * in each form the real README uses: a path row, a bare-`archive/` row naming
+ * stems, and a sub-folder aggregate row. No row names MISSING.md.
+ */
+const ARCHIVE_README_LINES = [
+  "# Index",
+  "",
+  "Docs moved under `archive/` are historical snapshots.",
+  "",
+  "## ARCHIVED — historical snapshots (under `archive/`; not live)",
+  "",
+  "| Path | Superseded by |",
+  "|---|---|",
+  "| `archive/KEPT.md` | The live tracker. |",
+  "| `archive/` older snapshots (2 docs: `OLD_ONE`, `OLD_TWO`) | The live trackers. |",
+  "| `archive/batch-plans/` (all plans) | Inline comments. |",
+  "",
+  "`archive/` also holds MISSING.md, named here in prose only.",
+  "",
+];
+
+const ARCHIVE_TRACKED_PATHS = [
+  "migration_doc/README.md",
+  "migration_doc/archive/KEPT.md",
+  "migration_doc/archive/OLD_ONE.md",
+  "migration_doc/archive/OLD_TWO.md",
+  "migration_doc/archive/batch-plans/PLAN_1.md",
+  "migration_doc/archive/MISSING.md",
+];
+
+/** The negative control: exactly MISSING.md is UNINDEXED, and the report names it. */
+function assertMissingArchivedDocReds(buildReportFromInputsFn) {
+  const report = buildReportFromInputsFn({
+    readmeText: ARCHIVE_README_LINES.join("\n"),
+    trackedPaths: ARCHIVE_TRACKED_PATHS,
+  });
+  assert.deepEqual(
+    report.violations.map((violation) => `${violation.type} ${violation.file}`),
+    ["UNINDEXED migration_doc/archive/MISSING.md"],
+  );
+  return report;
+}
+
+test("7a NEGATIVE — an archived doc with no row reds and is named, despite bare archive/ mentions and a prose mention", () => {
+  writeAndReadFixture(
+    "archive-missing-README.md",
+    ARCHIVE_README_LINES.join("\n"),
+  );
+  const report = assertMissingArchivedDocReds(buildReportFromInputs);
+  assert.match(
+    formatReport(report),
+    /UNINDEXED: migration_doc\/archive\/MISSING\.md/,
+  );
+});
+
+test("7b POSITIVE twin — adding the doc's row turns it green, and each ARCHIVED row form covers its docs", () => {
+  const readmeText = writeAndReadFixture(
+    "archive-complete-README.md",
+    [
+      ...ARCHIVE_README_LINES.slice(0, 11),
+      "| `archive/MISSING.md` | Superseded by the live tracker. |",
+      ...ARCHIVE_README_LINES.slice(11),
+    ].join("\n"),
+  );
+  const report = buildReportFromInputs({
+    readmeText,
+    trackedPaths: ARCHIVE_TRACKED_PATHS,
+  });
+  assert.deepEqual(report.violations, []);
+});
+
+test("7c a row naming only the basename of a live doc does not cover the archived doc of the same name", () => {
+  const readmeText = writeAndReadFixture(
+    "archive-same-name-README.md",
+    [
+      "# Index",
+      "",
+      "| Doc | Role |",
+      "|---|---|",
+      "| [`TRACKER.md`](TRACKER.md) | The live tracker. |",
+      "",
+    ].join("\n"),
+  );
+  const report = buildReportFromInputs({
+    readmeText,
+    trackedPaths: [
+      "migration_doc/README.md",
+      "migration_doc/TRACKER.md",
+      "migration_doc/archive/TRACKER.md",
+    ],
+  });
+  assert.deepEqual(
+    report.violations.map((violation) => `${violation.type} ${violation.file}`),
+    ["UNINDEXED migration_doc/archive/TRACKER.md"],
+  );
+});
+
+test("7d inertness mutant — an unreachable archive rule lets the bare archive/ mention cover the missing doc", async () => {
+  const source = readFileSync(TOOL_PATH, "utf8");
+  const target = "if (isArchivedPath(relPath)) {";
+  assert.ok(
+    source.includes(target),
+    "the archive-rule condition text changed — update this mutant's target string",
+  );
+  const mutatedSource = source.replace(
+    target,
+    "if (false && isArchivedPath(relPath)) {",
+  );
+  assert.notEqual(mutatedSource, source);
+  const mutantPath = path.join(
+    SCRATCH_DIR,
+    "verify-readme-index.ARCHIVE-MUTANT.mjs",
+  );
+  writeFileSync(mutantPath, mutatedSource, "utf8");
+  const mutant = await import(pathToFileURL(mutantPath).href);
+
+  assertMissingArchivedDocReds(buildReportFromInputs);
+  assert.throws(
+    () => assertMissingArchivedDocReds(mutant.buildReportFromInputs),
+    assert.AssertionError,
+  );
+  assert.deepEqual(
+    mutant.buildReportFromInputs({
+      readmeText: ARCHIVE_README_LINES.join("\n"),
+      trackedPaths: ARCHIVE_TRACKED_PATHS,
+    }).violations,
+    [],
+  );
 });
 
 // ---------------------------------------------------------------------------

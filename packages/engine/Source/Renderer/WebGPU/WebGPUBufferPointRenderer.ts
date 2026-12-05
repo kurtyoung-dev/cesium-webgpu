@@ -808,6 +808,8 @@ export function updateWebGPUBufferPointCollection(
         pass: isOpaque ? Pass.OPAQUE : Pass.TRANSLUCENT,
         boundingVolume: modeBV,
         debugShowBoundingVolume: collection.debugShowBoundingVolume,
+        // As `buildPointPipeline` sets depthWriteEnabled for a colour pipeline.
+        pipelineWritesDepth: isOpaque && !noDepthTest,
       });
       cache.commandBlendOption = collection._blendOption;
       cache.commandNoDepthTest = noDepthTest;

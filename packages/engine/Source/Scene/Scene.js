@@ -4449,7 +4449,7 @@ class Scene {
       // the destroyed-tileset skip is unchanged. Matches the ordering the
       // other two walkers over this collection already use —
       // `SceneUtilities.getMaxPrimitiveHeight` and
-      // `PickingRayHelpers.getTilesets`.
+      // `PickingRayIntersection.getTilesets`.
       if (
         ignore3dTiles ||
         !primitive.isCesium3DTileset ||
@@ -5505,8 +5505,14 @@ class Scene {
    * height. With an unchanged rendered view, an exact visible-position query
    * may reuse its recent completed payload. Camera or projection motion, a cold
    * query, a position outside the current view, or an old payload can therefore
-   * return <code>undefined</code> until a relevant readback completes. On WebGL
-   * <code>sampleHeight</code> is fully synchronous and unaffected.
+   * return <code>undefined</code> until a relevant readback completes. A query
+   * that passes <code>objectsToExclude</code> or a non-default <code>width</code>
+   * instead casts the same offscreen ray along the geodetic normal as WebGL; it
+   * returns <code>undefined</code> until that ray's depth is read back, and a
+   * repeat of the identical query (the same position, width and excluded
+   * objects) returns that answer while it is at most two rendered frames old;
+   * each such call also refreshes it. On WebGL <code>sampleHeight</code> is
+   * fully synchronous and unaffected.
    * </p>
    *
    * @param {Cartographic} position The cartographic position to sample height from.
@@ -5546,8 +5552,14 @@ class Scene {
    * position. With an unchanged rendered view, an exact visible-position query
    * may reuse its recent completed payload. Camera or projection motion, a cold
    * query, a position outside the current view, or an old payload can therefore
-   * return <code>undefined</code> until a relevant readback completes. On WebGL
-   * <code>clampToHeight</code> is fully synchronous and unaffected.
+   * return <code>undefined</code> until a relevant readback completes. A query
+   * that passes <code>objectsToExclude</code> or a non-default <code>width</code>
+   * instead casts the same offscreen ray along the geodetic normal as WebGL; it
+   * returns <code>undefined</code> until that ray's depth is read back, and a
+   * repeat of the identical query (the same position, width and excluded
+   * objects) returns that answer while it is at most two rendered frames old;
+   * each such call also refreshes it. On WebGL <code>clampToHeight</code> is
+   * fully synchronous and unaffected.
    * </p>
    *
    * @param {Cartesian3} cartesian The cartesian position.

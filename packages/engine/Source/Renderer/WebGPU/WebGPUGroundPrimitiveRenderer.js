@@ -58,6 +58,7 @@ import { packClassificationColor } from "./WebGPUGroundPrimitiveInstanceColor.js
 import { ShaderDefine, ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
+import { warnWebGPUFallbackOnce } from "./WebGPUFallbackWarning.js";
 
 // Keep one module cache per device so primitives sharing shader variants also
 // share their compiled modules, even though ground primitives are typically
@@ -135,24 +136,23 @@ const GroundPrimitiveMaterialType = Object.freeze({
   IMAGE: 4,
 });
 
-// Track which custom material `type` strings we've already warned about
-// (avoid log spam when the same custom material rides many primitives).
-const _warnedCustomGroundMaterialTypes = new Set();
-
 /**
  * Inspect the appearance's material and return a packed material state
  * the WGSL `applyMaterial` consumes. Returns `{ type, color, param0,
  * param1 }` — all four valid for any input. Unknown material types log
- * once and fall through to the flat-color path (`type = 0`).
+ * once per context and type and fall through to the flat-color path
+ * (`type = 0`).
  *
  * Mirrors the GroundPolyline `resolveMaterialState` pattern; the
  * material-types supported differ because polygon materials don't have
  * the polyline-specific `Dash` / `Glow` / `Outline` / `Arrow` set, but
  * DO use the polygon-relevant `Stripe` / `Checkerboard` / `Grid`.
  *
+ * @param {object} primitive The GroundPrimitive.
+ * @param {object} [context] The graphics context, named in the warning.
  * @private
  */
-function resolveMaterialState(primitive) {
+function resolveMaterialState(primitive, context) {
   const fallback = {
     type: GroundPrimitiveMaterialType.COLOR,
     color: [1.0, 1.0, 1.0, 1.0],
@@ -271,18 +271,19 @@ function resolveMaterialState(primitive) {
 
   // Unknown material type — warn once + fall through to Color so the
   // primitive still classifies (just untextured). Custom procedural
-  // materials (Fabric shaders) still land here.
-  //>>includeStart('debug', pragmas.debug);
-  if (defined(type) && !_warnedCustomGroundMaterialTypes.has(type)) {
-    _warnedCustomGroundMaterialTypes.add(type);
-    console.warn(
-      `[WebGPU:GroundPrimitive] material type="${type}" not natively ` +
-        "supported — falling back to flat color. " +
-        "Supported: Color, Stripe, Checkerboard, Grid, Image. " +
-        "Custom procedural (Fabric) materials are pending follow-up work.",
+  // materials (Fabric shaders) land here. The warning stays in release
+  // builds: the application asked for a material it is not getting.
+  if (defined(type)) {
+    warnWebGPUFallbackOnce(
+      context,
+      "ground-primitive-material",
+      type,
+      () =>
+        `GroundPrimitive material type "${type}" has no WebGPU shader ` +
+        `(Color, Stripe, Checkerboard, Grid and Image are supported); it ` +
+        `classifies in a flat colour instead.`,
     );
   }
-  //>>includeEnd('debug');
   return fallback;
 }
 
@@ -1895,7 +1896,9 @@ function packUniforms(data, frameState, modelMatrix, pickColor, primitive) {
   // dot-product / no FS-side dispatch. Stripe / Checkerboard / Grid all
   // need the extents; pack them OR fall back to Color if the primitive
   // lacks the planar-extent attributes (spherical path or missing).
-  const materialState = primitive ? resolveMaterialState(primitive) : null;
+  const materialState = primitive
+    ? resolveMaterialState(primitive, frameState.context)
+    : null;
   const matType = materialState?.type ?? 0;
   if (matType !== 0 && primitive) {
     const haveExtents = packExtents(data, primitive, frameState);
@@ -2165,7 +2168,7 @@ function createWebGPUGroundPrimitiveCommands(primitive, frameState) {
   // materialBindGroupViewRef in ensureMaterialImage's finishLoad). Non-image
   // materials drop any cached image source so a later Image re-assignment
   // reloads, then ride the always-bound white fallback.
-  const materialState = resolveMaterialState(primitive);
+  const materialState = resolveMaterialState(primitive, context);
   if (materialState.type === GroundPrimitiveMaterialType.IMAGE) {
     ensureMaterialImage(device, cache, materialState.image);
   } else if (defined(cache._materialImageSource)) {
@@ -2852,6 +2855,7 @@ function destroyWebGPUGroundPrimitiveResources(primitive) {
 export {
   createWebGPUGroundPrimitiveCommands,
   destroyWebGPUGroundPrimitiveResources,
+  resolveMaterialState,
 };
 export default {
   createWebGPUGroundPrimitiveCommands,

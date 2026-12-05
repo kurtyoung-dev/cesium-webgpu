@@ -49,7 +49,9 @@ const REGISTRY_CENSUS = {
   // Three more: the single-deck specialisation rigs of landing cells E-ON-full, E-ON-full-night and E-ON-full-orbit (cloud).
   // Two more: the subject identity cells' tileset-and-classification rig and cumulus rig, tagged saved-view.
   // Two more: the billboard and label placement grid (rigs/billboard-label-placement-grid.mjs, tagged billboard) and the msaaSamples request ladder (rigs/globe-msaa-request-ladder.mjs, tagged globe).
-  total: 317,
+  // Three more: the transmission cell's glass cube over a flat ground (rigs/khr-transmission-backdrop.mjs), tagged transmission;
+  // the polyline entity pick scene (rigs/polyline-entity-pick.mjs, polyline) and the height-query exclusion scene (rigs/height-query-exclusions.mjs, globe).
+  total: 320,
   byTag: {
     "wave-end": 10,
     // The seeded set DX-101 names had 15 cloud rigs. The cloud count reached 17
@@ -97,7 +99,9 @@ const REGISTRY_CENSUS = {
     // from data yet. The nineteenth, `polyline-nearclip`, is the first built
     // from its dials alone (`lib/polyline-rig-scene.mjs`), captured by
     // `probe-polyline-appearance-primitive.mjs --rigs polyline-nearclip`.
-    polyline: 19,
+    // The twentieth, `polyline-entity-pick`, is the entity scene of
+    // `probe-polyline-appearance-pick.mjs --rigs polyline-entity-pick`.
+    polyline: 20,
     // The clustered-lighting family's harvest (DX-108): one rig per scene or
     // synthetic input set its ten probes drive.
     clustered: 10,
@@ -134,8 +138,10 @@ const REGISTRY_CENSUS = {
     // retired probes alike, so a retired probe's scene stays on record.
     // The resource-lifetime leg added one globe rig (the default globe at 4x
     // MSAA through a resize ladder) and the first skybox rig (the default sky
-    // box with its sources swapped twice in place).
-    globe: 37,
+    // box with its sources swapped twice in place). The msaaSamples request
+    // ladder of `probe-texture-lifetime.mjs` and the height-query exclusion scene of
+    // `probe-height-query-exclusions.mjs` are the thirty-seventh and thirty-eighth.
+    globe: 38,
     skybox: 2,
     // The landing cells' teardown and device-loss scene for the water landing
     // (E-T in E11): the coast camera the water lane's job sheet names, with the
@@ -162,6 +168,8 @@ const REGISTRY_CENSUS = {
     // The TAA cells' rig, six green bars over the sky box, and the control's own copy of it (lib/landing-taa-cells.mjs).
     taa: 2,
     billboard: 1,
+    // The transmission cell's rig, a glass cube over a flat ground (lib/landing-transmission-cells.mjs).
+    transmission: 1,
   },
 };
 

@@ -871,6 +871,9 @@ export function updateWebGPUBufferPolylineCollection(
         pass: isOpaque ? Pass.OPAQUE : Pass.TRANSLUCENT,
         boundingVolume: modeBV,
         debugShowBoundingVolume: collection.debugShowBoundingVolume,
+        // As `buildPolylinePipeline` sets depthWriteEnabled for a colour
+        // pipeline.
+        pipelineWritesDepth: !noDepthTest,
       });
       cache.commandBlendOption = collection._blendOption;
       cache.commandNoDepthTest = noDepthTest;

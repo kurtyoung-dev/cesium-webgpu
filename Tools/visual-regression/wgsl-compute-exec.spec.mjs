@@ -235,3 +235,98 @@ test("MUTANT: an unreachable array-layer bounds check goes red", async () => {
   ]);
   assert.throws(() => checkOobLayer(exec), assert.AssertionError);
 });
+
+// `main` uses every construct the subset gained for the atmosphere LUT
+// kernels; `other` and what it reaches (a group-1 sampler, a matrix) stay
+// outside the subset, so the module compiles only when limited to `main`.
+// The uniform puts `b` in the fourth lane of the vec3 and `w` on the next
+// 8-byte boundary, which only WGSL's uniform alignment finds.
+const EXTENDED = `
+struct P { a: f32, v: vec3<f32>, b: u32, w: vec2<f32>, };
+@group(0) @binding(0) var<uniform> p: P;
+@group(0) @binding(1) var Out: texture_storage_2d<rgba32float, write>;
+@group(1) @binding(0) var s: sampler;
+fn basis() -> mat3x3<f32> { return mat3x3<f32>(vec3<f32>(1.0), vec3<f32>(1.0), vec3<f32>(1.0)); }
+@compute @workgroup_size(2, 1, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let dims = textureDimensions(Out);
+  if (gid.x >= dims.x) {
+    return;
+  }
+  var acc = 0u;
+  for (var i = 0u; i < 4u; i++) {
+    acc += i;
+  }
+  acc -= 1u;
+  acc *= 2u;
+  acc /= 5u;
+  acc++;
+  acc++;
+  acc--;
+  let g = dot(p.v, vec3<f32>(1.0, 2.0, 3.0)) + length(vec2<f32>(3.0, 4.0));
+  let b = f32(p.b) + p.w.y + max(p.a, 0.0) + min(1.0, 2.0);
+  let a = exp(vec2<f32>(0.0, 1.0)).y * pow(2.0, 3.0);
+  textureStore(Out, vec2<i32>(gid.xy), vec4<f32>(f32(acc + gid.x), g, b, a));
+}
+@compute @workgroup_size(1)
+fn other(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let m = basis();
+}
+`;
+
+function extendedUniform() {
+  const bytes = new Uint8Array(48);
+  const view = new DataView(bytes.buffer);
+  view.setFloat32(0, -3, true);
+  [1, 2, 3].forEach((x, i) => view.setFloat32(16 + i * 4, x, true));
+  view.setUint32(28, 7, true);
+  view.setFloat32(32, 0.5, true);
+  view.setFloat32(36, 0.25, true);
+  return bytes;
+}
+
+function checkExtended(exec) {
+  const module = exec.compileComputeModule(EXTENDED, { entryPoints: ["main"] });
+  assert.deepEqual([...module.entryPoints.keys()], ["main"]);
+  const out = texture(2, 1, "rgba32float");
+  // Four workgroups of two: only the two texels inside the output store.
+  module.dispatch("main", { 0: { bytes: extendedUniform() }, 1: out }, [4]);
+  const f = Math.fround;
+  const a = f(f(Math.exp(1)) * 8);
+  assert.deepEqual(Array.from(out.data), [3, 19, 8.25, a, 4, 19, 8.25, a]);
+}
+
+test("the subset runs compound assignment, ++ / --, exp, pow, dot, length, min, max, textureDimensions, vector conversion and vector uniform members", () => {
+  checkExtended(REAL);
+});
+
+test("without an entry-point subset, a module with a sampler and a matrix outside it fails closed", () => {
+  assert.throws(
+    () => compileComputeModule(EXTENDED),
+    /unsupported module var s: sampler/,
+  );
+  assert.throws(
+    () => compileComputeModule(EXTENDED, { entryPoints: ["nope"] }),
+    /no entry point nope/,
+  );
+});
+
+test("MUTANT: uniform members decoded without WGSL alignment go red", async () => {
+  const exec = await importMutated(EXEC, [
+    [
+      "offset = Math.ceil(offset / align) * align;",
+      "offset = false ? Math.ceil(offset / align) * align : offset;",
+    ],
+  ]);
+  assert.throws(() => checkExtended(exec), assert.AssertionError);
+});
+
+test("MUTANT: an entry-point subset that is never applied goes red", async () => {
+  const exec = await importMutated(EXEC, [
+    [
+      "generateComputeModule(parseComputeModule(source), options);",
+      "generateComputeModule(parseComputeModule(source), false && options);",
+    ],
+  ]);
+  assert.throws(() => checkExtended(exec), /unsupported module var/);
+});

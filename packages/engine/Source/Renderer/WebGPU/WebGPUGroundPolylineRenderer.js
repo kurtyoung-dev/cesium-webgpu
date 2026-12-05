@@ -117,6 +117,7 @@ import {
   ensurePickId,
 } from "./WebGPUPickCommandHelpers.js";
 import SceneMode from "../../Scene/SceneMode.js";
+import { warnWebGPUFallbackOnce } from "./WebGPUFallbackWarning.js";
 
 // Per-instance batch-table data lives in a storage buffer (group 0
 // binding 1) rather than the UBO so the instance count is unbounded
@@ -1856,11 +1857,6 @@ const PolylineMaterialType = Object.freeze({
   CUSTOM: 8,
 });
 
-// Set of one-time-warned custom-material type strings, keyed on the
-// material's `type` field, to avoid log spam when the same custom
-// material is used by many polylines on the scene.
-const _warnedCustomMaterialTypes = new Set();
-
 /**
  * Inspect the appearance's material (if any) and return a packed
  * material state the shader can consume. Returns the material type
@@ -1870,14 +1866,15 @@ const _warnedCustomMaterialTypes = new Set();
  * The detection is by the material's `type` string (set by Cesium's
  * `Material` constructor when the material is built from a known
  * type definition). Custom user materials with bespoke shader source
- * fall back to the default Color path until a generic GLSL→WGSL
- * material transpilation lands as a follow-up.
+ * are approximated by a tint (and optional image) and logged once per
+ * context and type.
  *
  * @param {GroundPolylinePrimitive} primitive
+ * @param {object} [context] The graphics context, named in the warning.
  * @returns {{type: number, color: number[], param0: number[], param1: number[], param2: number[]}}
  * @private
  */
-function resolveMaterialState(primitive) {
+function resolveMaterialState(primitive, context) {
   const fallback = {
     type: PolylineMaterialType.COLOR,
     color: [1.0, 1.0, 1.0, 1.0],
@@ -2095,19 +2092,21 @@ function resolveMaterialState(primitive) {
   //   - has `image`             → IMAGE-style (texture × tint)
   //   - has `evenColor`+`oddColor` → STRIPE-style fallback
   //   - otherwise               → CUSTOM (color tint, optional image)
-  // Logged once per unique type string so users see what's being
-  // approximated. Strict GLSL→WGSL transpilation of arbitrary fabric
-  // is the long-tail follow-up (see WebGPUNagaTranspiler.ts).
-  if (defined(type) && !_warnedCustomMaterialTypes.has(type)) {
-    _warnedCustomMaterialTypes.add(type);
-    //>>includeStart('debug', pragmas.debug);
-    console.warn(
-      `[WebGPU:GroundPolyline] custom material type="${type}" not natively ` +
-        `supported; rendering as CUSTOM (tint × optional image). Tint reads ` +
-        `uniforms.color, modulating image reads uniforms.image. Strict GLSL→` +
-        `WGSL transpilation of arbitrary fabric is a separate follow-up.`,
+  // Logged once per context and type string, in release builds too, so
+  // users see what's being approximated. The material's own GLSL source
+  // is not translated to WGSL. Color also takes this path, where the tint is
+  // the whole material, so it is not reported.
+  if (defined(type) && type !== "Color") {
+    warnWebGPUFallbackOnce(
+      context,
+      "ground-polyline-material",
+      type,
+      () =>
+        `GroundPolylinePrimitive material type "${type}" has no WebGPU ` +
+        `shader; it is approximated as a tint (uniforms.color) times an ` +
+        `optional image (uniforms.image), without the material's own ` +
+        `shader source.`,
     );
-    //>>includeEnd('debug');
   }
   if (defined(uniforms.image)) {
     const repeatU = uniforms.repeat;
@@ -2746,7 +2745,7 @@ function createWebGPUGroundPolylineCommands(primitive, frameState) {
   // applyMaterial() function consumes. Re-resolved every frame so
   // appearance.material swaps + uniform mutations take effect without
   // needing an explicit invalidate.
-  const materialState = resolveMaterialState(primitive);
+  const materialState = resolveMaterialState(primitive, context);
   // Kick off the Image material's async load if the source changed.
   // Until the load completes the FS samples the 1×1 white fallback
   // (so an Image polyline renders as a plain materialColor tint
@@ -3268,5 +3267,6 @@ export {
   createWebGPUGroundPolylineCommands,
   destroyWebGPUGroundPolylineResources,
   isFullyImplemented,
+  resolveMaterialState,
 };
 export default WebGPUGroundPolylineRenderer;

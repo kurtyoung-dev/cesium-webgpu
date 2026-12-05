@@ -663,6 +663,9 @@ export function updateWebGPUBufferPolygonCollection(
         // enabled) the debug overlay. Refreshed below every frame.
         boundingVolume: modeBV,
         debugShowBoundingVolume: collection.debugShowBoundingVolume,
+        // As `buildPolygonPipeline` sets depthWriteEnabled for a colour
+        // pipeline.
+        pipelineWritesDepth: isOpaque && !noDepthTest,
       });
       cache.commandBlendOption = collection._blendOption;
       cache.commandNoDepthTest = noDepthTest;

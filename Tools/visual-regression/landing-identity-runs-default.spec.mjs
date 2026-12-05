@@ -1,7 +1,7 @@
 // landing-identity-runs-default.spec.mjs — a landing run that includes an identity
 // cell defaults to two runs, through the real flag parser.
 //
-// @purpose Asserts that probe-landing-cells takes --runs 2 when --cells includes an identity cell (E-D, E-D-HDR, E-ID-2d, E-ID-cv, E-OWNMASK-id and the five subject cells E-ID-model, E-ID-tileset, E-ID-cumulus, E-ID-fog, E-ID-classification) and --runs was not given, that an explicit --runs always wins, that cells with no identity flag keep one run, that the default cells (which include E-D) therefore take two, and that the lifecycle deadline and the planned work read the final run count; and that each subject cell is an identity cell, off by default, on a rig the registry holds, with its control page first.
+// @purpose Asserts that probe-landing-cells takes --runs 2 when --cells includes an identity cell (E-D, E-D-HDR, E-ID-2d, E-ID-cv, E-OWNMASK-id, the five subject cells E-ID-model, E-ID-tileset, E-ID-cumulus, E-ID-fog, E-ID-classification, and the transmission cell E-KHR-transmission) and --runs was not given, that an explicit --runs always wins, that cells with no identity flag keep one run, that the default cells (which include E-D) therefore take two, and that the lifecycle deadline and the planned work read the final run count; and that each subject cell is an identity cell, off by default, on a rig the registry holds, with its control page first.
 // @status ACTIVE
 //
 // Written from the observable contract: `parseProbeArgs(argv, descriptor.args)`
@@ -30,7 +30,7 @@ const IDENTITY_CELLS = Object.entries(LANDING_CELLS)
   .filter(([, cell]) => cell.identity === true)
   .map(([name]) => name);
 
-test("I1: the identity cells are the ten the table names (the own-water-mask identity cell and the five subject cells included)", () => {
+test("I1: the identity cells are the eleven the table names (the own-water-mask identity cell, the five subject cells and the transmission cell included)", () => {
   assert.deepEqual([...IDENTITY_CELLS].sort(), [
     "E-D",
     "E-D-HDR",
@@ -41,6 +41,7 @@ test("I1: the identity cells are the ten the table names (the own-water-mask ide
     "E-ID-fog",
     "E-ID-model",
     "E-ID-tileset",
+    "E-KHR-transmission",
     "E-OWNMASK-id",
   ]);
 });

@@ -290,6 +290,12 @@ const NO_CENTRAL_CACHE = [
   // The snap descriptor's name still carries BOTH axes (`[sf=…]` + `[ld]`) so
   // a future migration onto the central cache inherits a correct name.
   "WebGPUEdgeVisibilityEmitter.ts",
+  // The polyline Primitive pick companion of WebGPUPrimitiveCommands.ts: it
+  // gates its pick shader module on LOG_DEPTH, creates its one pick pipeline
+  // with `device.createRenderPipeline` and holds it on the Primitive's own
+  // polyline cache, rebuilt when the cached log-depth flag or target format
+  // differs (`ensurePolylinePickPipeline`); no central-cache reference.
+  "WebGPUPrimitivePolylinePick.ts",
 ];
 
 /**

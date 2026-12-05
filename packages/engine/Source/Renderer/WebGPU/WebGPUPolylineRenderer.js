@@ -88,6 +88,7 @@ import {
   validateInstancedDrawBuffer,
   makeDeviceShaderModuleCacheAccessor,
 } from "./WebGPUCollectionRendererBase.js";
+import { warnWebGPUFallbackOnce } from "./WebGPUFallbackWarning.js";
 
 // Instance buffer: 7 × vec4 = 28 floats (112 bytes).
 // The final vec4 carries the translucency-by-distance gate.
@@ -1608,6 +1609,18 @@ function getOrCreatePolylinePipelineEntry(
   }
 
   const shaderKey = selectShaderKey(materialType);
+  if (!Object.hasOwn(MATERIAL_SHADER_KEYS, materialType)) {
+    warnWebGPUFallbackOnce(
+      context,
+      "polyline-collection-material",
+      materialType,
+      () =>
+        `Material type "${materialType}" has no WebGPU shader for a ` +
+        `PolylineCollection (Color, PolylineArrow, PolylineDash, PolylineGlow ` +
+        `and PolylineOutline are supported); the polylines are drawn in a ` +
+        `solid colour instead.`,
+    );
+  }
   const shaderCode = getCollectionShaderSource(shaderKey);
   const format = context.scenePipelineFormat || "bgra8unorm";
   const depthFmt = context.depthFormat || "depth24plus-stencil8";
@@ -2046,6 +2059,10 @@ async function _updateWebGPUPolylinesInner(
         materialSortId: collection._commandOrdering.materialSortId,
         cull: true,
         renderState: polylineRS,
+        // The pipeline's own depth write (none in settled 2D and Columbus
+        // view); the forwarded render state does not describe it.
+        pipelineWritesDepth:
+          pipelineResult.descriptor?.depthStencil?.depthWriteEnabled,
       });
 
       // Attach OIT inputs to blended polylines. The variant reuses the base

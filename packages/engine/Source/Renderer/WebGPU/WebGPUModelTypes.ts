@@ -644,4 +644,9 @@ export type ModelDrawCommand = WebGPUDrawCommand & {
   _shadowCastBindGroupCacheHost?: Record<string, unknown>;
   velocityCommand?: unknown;
   derivedCommands?: DrawCommandWithDerivedSlot["derivedCommands"];
+  // Set on a silhouette colour command: it draws only where the model's
+  // surface commands have not stamped the stencil, so it must draw after
+  // every one of them. The frustum loop reads it when it draws a model's
+  // transmissive surfaces after the opaque pass.
+  _drawsAfterOwnerSurfaces?: boolean;
 };

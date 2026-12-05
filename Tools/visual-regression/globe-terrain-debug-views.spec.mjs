@@ -459,6 +459,7 @@ const tileLoop = await bundle({
       "export const packMaterialUBO = () => new Float32Array(4);",
       "export const aggregateCompositeUniforms = () => ({});",
       "export const resolveMaterialTextureView = () => null;",
+      "export const warnGlobeMaterialFallback = () => {};",
     ].join("\n"),
   },
 });

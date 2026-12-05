@@ -12,23 +12,34 @@
  * @module WebGPUPrimitiveShaders
  */
 import defined from "../../Core/defined.js";
+import { warnWebGPUFallbackOnce } from "./WebGPUFallbackWarning.js";
 
-// Emit one warning per material type that lacks a compatible WGSL shader so
-// long-running applications do not flood the console.
-const _warnedMissingMaterial = new Set();
-function _warnMissingMaterialOnce(materialType) {
-  if (_warnedMissingMaterial.has(materialType)) {
-    return;
-  }
-  _warnedMissingMaterial.add(materialType);
-  //>>includeStart('debug', pragmas.debug);
-  // The warned-about types are Polyline materials, whose collection-specific
-  // vertex layout cannot be used by arbitrary primitives.
-  console.warn(
-    `[WebGPU:Primitive] Material type "${materialType}" is not supported on this pipeline — falling back to Color. ` +
-      `${materialType} materials only render through PolylineCollection, not on arbitrary primitives — apply them to a PolylineCollection instead of setting Material.fromType("${materialType}") on a Box/Ellipsoid/etc.`,
+// A material type without a WGSL shader is drawn with the Color material. The
+// warning is logged once per context and type, in release builds too: the
+// application asked for a material it is not getting.
+function warnPrimitiveMaterialFallback(context, materialType) {
+  warnWebGPUFallbackOnce(context, "primitive-material", materialType, () =>
+    materialType.startsWith("Polyline")
+      ? `Material type "${materialType}" draws only on polylines on WebGPU ` +
+        `(a PolylineCollection, or a Primitive with PolylineGeometry and ` +
+        `PolylineMaterialAppearance); this Primitive is drawn with the Color ` +
+        `material instead.`
+      : `Material type "${materialType}" has no WebGPU shader for a ` +
+        `Primitive; it is drawn with the Color material instead.`,
   );
-  //>>includeEnd('debug');
+}
+
+function warnPolylineMaterialFallback(context, materialType) {
+  warnWebGPUFallbackOnce(
+    context,
+    "primitive-polyline-material",
+    materialType,
+    () =>
+      `Material type "${materialType}" has no WebGPU shader for a polyline ` +
+      `Primitive (PolylineMaterialAppearance supports Color, PolylineDash, ` +
+      `PolylineGlow, PolylineArrow, PolylineOutline and Image); the polyline ` +
+      `is drawn with the Color material instead.`,
+  );
 }
 
 // =========================================================================
@@ -341,15 +352,17 @@ function selectWebGPUShader(attributes, options) {
  * The shared polyline vertex shader
  * is the same across all variants; only the FS + MaterialUniforms struct
  * differ. PolylineDash / PolylineGlow / PolylineArrow / PolylineOutline route
- * to their dedicated WGSL; everything else (plain Color and any non-polyline
- * material reaching this path) falls back to the Color FS, mirroring WebGL's
- * default-Color fallthrough for unrecognized materials.
+ * to their dedicated WGSL, and Image to its textured variant; everything else
+ * (plain Color and any other material reaching this path) uses the Color FS,
+ * with a one-time warning for a type other than Color.
  *
  * @param {object} material - The CesiumJS Material (may be undefined).
+ * @param {object} [context] - The graphics context, named in the one-time
+ *   warning when the material falls back to Color.
  * @returns {{ type: string, code: string }} Shader type + WGSL source.
  * @private
  */
-function selectPolylineMaterialShader(material) {
+function selectPolylineMaterialShader(material, context) {
   const materialType = defined(material) ? material.type : "Color";
   if (materialType === "PolylineDash") {
     return {
@@ -391,6 +404,9 @@ function selectPolylineMaterialShader(material) {
     };
   }
   // Color material (default) + any material without a dedicated polyline FS.
+  if (materialType !== "Color") {
+    warnPolylineMaterialFallback(context, materialType);
+  }
   return {
     type: "polylineMatColor",
     code: getShaderSource("polylineMatColor"),
@@ -445,10 +461,12 @@ function getMaterialPickShaderForType(shaderType) {
  * @param {boolean} isFlat - Whether the appearance uses flat shading
  * @param {boolean} hasNormals - Whether the geometry has normals
  * @param {boolean} hasST - Whether the geometry has texture coordinates
+ * @param {object} [context] - The graphics context, named in the one-time
+ *   warning when the material falls back to Color.
  * @returns {{ type: string, code: string, needsTexture: boolean }} Shader info
  * @private
  */
-function selectMaterialShader(material, isFlat, hasNormals, hasST) {
+function selectMaterialShader(material, isFlat, hasNormals, hasST, context) {
   const materialType = defined(material) ? material.type : "Color";
   const useLighting = hasNormals && !isFlat;
 
@@ -747,25 +765,13 @@ function selectMaterialShader(material, isFlat, hasNormals, hasST) {
     };
   }
 
-  // Diagnose material families that are unavailable on this pipeline.
-  //
-  //   Polyline* materials (Arrow, Dash, Glow, Outline) have WGSL
-  //   implementations only for the Polyline COLLECTION renderer (see
-  //   Shaders/WebGPU/Collections/Polyline*.wgsl). Their vertex layout is
-  //   Polyline-specific — they can't be applied to arbitrary primitives
-  //   through Material.fromType("PolylineGlow", ...) on a box or ellipsoid.
-  //   Use the supported Color fallback and emit a one-time warning per
-  //   material type so the incompatible integration point is visible.
-  if (
-    materialType === "PolylineArrow" ||
-    materialType === "PolylineDash" ||
-    materialType === "PolylineGlow" ||
-    materialType === "PolylineOutline"
-  ) {
-    _warnMissingMaterialOnce(materialType);
-    // Fall through to the Color default below. Single Color render
-    // preserves the primitive's visible shape even though the fancy
-    // material styling is lost.
+  // Every other type falls through to the Color material, which keeps the
+  // primitive's shape visible but loses the material's styling. That covers
+  // Polyline* materials, whose WGSL needs the polyline vertex layout, and any
+  // custom Fabric material, whose GLSL source has no WGSL counterpart here.
+  // Both are reported once per context and type.
+  if (materialType !== "Color") {
+    warnPrimitiveMaterialFallback(context, materialType);
   }
 
   // Color material (default)

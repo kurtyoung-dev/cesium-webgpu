@@ -48,6 +48,51 @@ const DIALS_FILE = path.join(HERE, "lib", "frame-sequence-dials.mjs");
 // ---------------------------------------------------------------------------
 
 /**
+ * A colour class with what the base colour dial reads of the engine's Color:
+ * the four channels, `fromCssColorString` (`rgb(r,g,b)` and three names;
+ * undefined for anything else, as the engine's), `equals` and
+ * `toCssColorString`.
+ */
+class FakeColor {
+  constructor(red, green, blue, alpha) {
+    this.red = red;
+    this.green = green;
+    this.blue = blue;
+    this.alpha = alpha;
+  }
+
+  static fromCssColorString(text) {
+    const named = {
+      red: [1, 0, 0, 1],
+      blue: [0, 0, 1, 1],
+      navy: [0, 0, 0.5, 1],
+    };
+    const rgb = /^rgb\((\d+),(\d+),(\d+)\)$/.exec(text);
+    if (rgb !== null) {
+      return new FakeColor(rgb[1] / 255, rgb[2] / 255, rgb[3] / 255, 1);
+    }
+    return Object.hasOwn(named, text)
+      ? new FakeColor(...named[text])
+      : undefined;
+  }
+
+  equals(other) {
+    return (
+      other instanceof FakeColor &&
+      other.red === this.red &&
+      other.green === this.green &&
+      other.blue === this.blue &&
+      other.alpha === this.alpha
+    );
+  }
+
+  toCssColorString() {
+    const byte = (c) => Math.round(c * 255);
+    return `rgb(${byte(this.red)},${byte(this.green)},${byte(this.blue)})`;
+  }
+}
+
+/**
  * A fake viewer. `pendingAt(frame)` is the cache's pending count once `frame`
  * frames have been rendered; a change that sets a debug view requests
  * `requestOnChange` more pipelines, each resolving one frame later.
@@ -95,6 +140,7 @@ function fakeWorld({
       enableEnhancedOcean: true,
       translucency: { enabled: false, frontFaceAlpha: 1, backFaceAlpha: 1 },
       _surface: { tileProvider: { _debug: { wireframe: false } } },
+      baseColor: new FakeColor(0, 0, 0.5, 1),
     },
   };
   const request = () => {
@@ -394,14 +440,18 @@ const DOMAIN_ROWS = [
   ["globeTranslucency", { enabled: true }, {}],
   ["globeTranslucency", { backFaceAlpha: 0 }, { alpha: 0.5 }],
   ["globeTranslucency", { enabled: false }, { enabled: "yes" }],
+  ["globeBaseColor", "rgb(128,128,128)", [0.5, 0.5, 0.5, 1]],
+  ["globeBaseColor", "blue", ""],
+  ["globeBaseColor", "#0d26d9", 3],
 ];
 
-test("every dial has a domain, and the stage dials are the change dials but the two existing ones", () => {
+test("every dial has a domain, and the stage dials are the change dials but the three existing ones", () => {
   assert.deepEqual(
     [...FRAME_SEQUENCE_CHANGE_DIALS].sort(),
     [
       ...FRAME_SEQUENCE_STAGE_DIALS,
       "enableEnhancedOcean",
+      "globeBaseColor",
       "logarithmicDepthBuffer",
     ].sort(),
   );
@@ -441,12 +491,19 @@ test("pageApplySequenceDials applies and reads back every dial, and a tree witho
       frontFaceAlpha: 0.5,
       backFaceAlpha: 0.5,
     },
+    globeBaseColor: "rgb(64,128,192)",
   };
   const answer = await page.evaluate(pageApplySequenceDials, { dials: all });
   assert.deepEqual(answer.notApplied, []);
   for (const key of Object.keys(all)) {
     assert.equal(answer.dials[key].applied, true, key);
   }
+  const { red, green, blue, alpha } = world.viewer.scene.globe.baseColor;
+  assert.deepEqual(
+    [red, green, blue, alpha],
+    [64 / 255, 128 / 255, 192 / 255, 1],
+  );
+  assert.equal(answer.dials.globeBaseColor.observed, "rgb(64,128,192)");
   assert.equal(answer.dials.debugShowTriangulation.supported, true);
   assert.equal(world.viewer.scene.debugShowTerrainLOD, true);
   assert.equal(
@@ -465,6 +522,7 @@ test("pageApplySequenceDials applies and reads back every dial, and a tree witho
   const bare = fakeWorld();
   delete bare.viewer.scene.globe.translucency;
   delete bare.viewer.scene.globe._surface;
+  delete bare.viewer.scene.globe.baseColor;
   delete bare.viewer.scene.debugShowGlobeWireframe;
   bare.viewer.scene.triangulationDebugSupported = false;
   const missing = await fakePage(bare).evaluate(pageApplySequenceDials, {
@@ -473,15 +531,18 @@ test("pageApplySequenceDials applies and reads back every dial, and a tree witho
       globeTileWireframe: true,
       debugShowGlobeWireframe: true,
       debugShowTriangulation: true,
+      globeBaseColor: "blue",
       notADial: true,
     },
   });
   assert.deepEqual(missing.notApplied.sort(), [
     "debugShowGlobeWireframe",
+    "globeBaseColor",
     "globeTileWireframe",
     "globeTranslucency",
     "notADial",
   ]);
+  assert.match(missing.dials.globeBaseColor.reason, /not a property here/);
   assert.match(missing.dials.globeTranslucency.reason, /not a property here/);
   assert.match(missing.dials.globeTileWireframe.reason, /not a property here/);
   assert.equal(missing.dials.debugShowTriangulation.applied, true);
@@ -498,6 +559,70 @@ test("pageApplySequenceDials applies and reads back every dial, and a tree witho
   });
   assert.equal(refused.dials.enableEnhancedOcean.applied, false);
   assert.match(refused.dials.enableEnhancedOcean.reason, /reads back true/);
+
+  // A globe whose base colour setter keeps its own colour reads back that one.
+  const keeps = fakeWorld();
+  const kept = new FakeColor(0, 0, 0.5, 1);
+  Object.defineProperty(keeps.viewer.scene.globe, "baseColor", {
+    get: () => kept,
+    set: () => {},
+  });
+  const ignored = await fakePage(keeps).evaluate(pageApplySequenceDials, {
+    dials: { globeBaseColor: "blue" },
+  });
+  assert.equal(ignored.dials.globeBaseColor.applied, false);
+  assert.equal(ignored.dials.globeBaseColor.observed, "rgb(0,0,128)");
+  assert.match(
+    ignored.dials.globeBaseColor.reason,
+    /reads back "rgb\(0,0,128\)"/,
+  );
+
+  // A string the Color class does not parse is not applied, and the globe
+  // keeps its colour.
+  const odd = fakeWorld();
+  const unparsed = await fakePage(odd).evaluate(pageApplySequenceDials, {
+    dials: { globeBaseColor: "bluish" },
+  });
+  assert.equal(unparsed.dials.globeBaseColor.applied, false);
+  assert.match(unparsed.dials.globeBaseColor.reason, /is not a CSS colour/);
+  assert.equal(odd.viewer.scene.globe.baseColor.blue, 0.5);
+});
+
+test("the globe's base colour stays the stage's own dial at the stage; a change may switch it", () => {
+  const split = splitExtensionDials({
+    id: "base-colour",
+    dials: { globeBaseColor: "rgb(0,0,0)" },
+  });
+  assert.equal(split.own.globeBaseColor, "rgb(0,0,0)");
+  assert.deepEqual(split.violations, []);
+  assert.deepEqual(
+    frameSequenceDialViolations(
+      { globeBaseColor: "blue" },
+      { allowed: FRAME_SEQUENCE_STAGE_DIALS },
+    ),
+    ["globeBaseColor (not a dial here)"],
+  );
+  assert.deepEqual(frameSequenceDialViolations({ globeBaseColor: "blue" }), []);
+});
+
+test("mutant: the base colour read-back made unreachable, a colour the globe kept reads applied", async () => {
+  const mutated = await importMutated(DIALS_FILE, [
+    [
+      "!!read && ColorClass.fromCssColorString(value).equals(read);",
+      "true || (!!read && ColorClass.fromCssColorString(value).equals(read));",
+    ],
+  ]);
+  const keeps = fakeWorld();
+  const kept = new FakeColor(0, 0, 0.5, 1);
+  Object.defineProperty(keeps.viewer.scene.globe, "baseColor", {
+    get: () => kept,
+    set: () => {},
+  });
+  const answer = await fakePage(keeps).evaluate(
+    mutated.pageApplySequenceDials,
+    { dials: { globeBaseColor: "blue" } },
+  );
+  assert.equal(answer.dials.globeBaseColor.applied, true);
 });
 
 test("mutant: the read-back made unreachable, a dial the tree did not take reads applied", async () => {

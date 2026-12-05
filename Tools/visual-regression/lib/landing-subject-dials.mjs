@@ -1,16 +1,18 @@
 /**
  * The landing stage's subject dials: a glTF model, a 3D tileset, cumulus
- * billboards of a CloudCollection and a classification primitive over the
- * tileset, built on the staged page from repository data, awaited until each
+ * billboards of a CloudCollection, a classification primitive over the
+ * tileset and a label, built on the staged page from repository data, awaited until each
  * is ready and read back with what the camera sees of it.
- * @purpose Dial piece for the landing stage (through lib/landing-stage-extensions.mjs): `SUBJECT_DIALS` (model, tileset, cumulusClouds, classification), the Node-side check `subjectDialViolations` (shapes, finite numbers, local /Apps/SampleData/ URLs only, a classification only over a tileset), `subjectPayload` (the JSON-safe payload, a model's URL defaulting to the rig's `asset`) and `applySubjectDials`, which adds every subject in the page, renders frames at the pinned clock until each is ready or the frame cap, and records one {requested, observed, applied, reason?} row per dial: the model's and the tileset's readiness, the tileset's selected tiles and commands, the cloud collection's length and readiness, the classification primitive's readiness, and for each whether its bounding sphere is inside the view frustum with its centre on the canvas.
+ * @purpose Dial piece for the landing stage (through lib/landing-stage-extensions.mjs): `SUBJECT_DIALS` (model with its optional silhouette, tileset, cumulusClouds, classification, label), the Node-side check `subjectDialViolations` (shapes, finite numbers, colours in [0, 1], a label text of 1 to 64 characters, local /Apps/SampleData/ URLs only, a classification only over a tileset), `subjectPayload` (the JSON-safe payload, a model's URL defaulting to the rig's `asset`) and `applySubjectDials`, which adds every subject in the page, renders frames at the pinned clock until each is ready or the frame cap, and records one {requested, observed, applied, reason?} row per dial: the model's and the tileset's readiness, the tileset's selected tiles and commands, the cloud collection's length and readiness, the classification primitive's readiness, the label collection's length and laid-out state, and for each whether its bounding sphere is inside the view frustum with its centre on the canvas.
  * @status ACTIVE
  *
  * THE DIALS. On a rig or a variant, each optional; `null` declares the subject
  * absent, so a control page of the same rig is a variant that sets it to null.
- * - `model`: `{url?, lon, lat, height, heading?, scale?}` (degrees, metres;
- *   `heading` in degrees about the local up axis, default 0; `url` defaults to
- *   the rig's `asset`). One `Model.fromGltfAsync` at that pose.
+ * - `model`: `{url?, lon, lat, height, heading?, scale?, silhouetteSize?,
+ *   silhouetteColor?}` (degrees, metres; `heading` in degrees about the local
+ *   up axis, default 0; `url` defaults to the rig's `asset`; `silhouetteSize`
+ *   in pixels, default 0, and `silhouetteColor` `[r, g, b, a]`, the model's
+ *   own silhouette options). One `Model.fromGltfAsync` at that pose.
  * - `tileset`: `{url, maximumScreenSpaceError?}`. One `Cesium3DTileset.fromUrl`.
  * - `cumulusClouds`: `{clouds: [{lon, lat, height, scale: [x, y],
  *   maximumSize: [x, y, z], slice, brightness}], noiseDetail?}`. One
@@ -19,6 +21,13 @@
  *   color: [r, g, b, a]}]}`. One `ClassificationPrimitive` of boxes with
  *   `ClassificationType.CESIUM_3D_TILE`, so it colours only the tileset; it
  *   needs a `tileset` on the same page.
+ * - `label`: `{lon, lat, height, text, font?, fillColor?, backgroundColor?}`
+ *   (`text` 1 to 64 characters; `font` a CSS font, default the collection's;
+ *   the colours `[r, g, b, a]`; a `backgroundColor` turns the background on).
+ *   One `LabelCollection` holding that label, centred on its position. The
+ *   subjects are added in the order of {@link SUBJECT_DIALS}, so a label is
+ *   added after a model of the same page and its commands follow the model's
+ *   in the frame's command list.
  *
  * NO NETWORK ASSET. A URL must name a file under `/Apps/SampleData/` (with or
  * without the leading slash); it is resolved against the page's origin, so
@@ -26,7 +35,8 @@
  *
  * READY, THEN IN THE FRAME. Each subject is awaited (model `ready`, tileset
  * `tilesLoaded` with content ready, the collection's noise texture on WebGL or
- * its feature renderer on WebGPU, the classification primitive `ready`) over
+ * its feature renderer on WebGPU, the classification primitive `ready`, the
+ * label collection with no label left to lay out) over
  * at most `SUBJECT_READY_MAX_FRAMES` frames; then the subject's bounding
  * sphere is tested against the camera's culling volume and its centre
  * projected to the canvas. A row is applied only when its subject is ready and
@@ -43,6 +53,7 @@ export const SUBJECT_DIALS = Object.freeze([
   "tileset",
   "cumulusClouds",
   "classification",
+  "label",
 ]);
 
 /** The frame cap of the readiness loop (about ten seconds at 60 Hz). */
@@ -55,6 +66,7 @@ const isObject = (v) =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 const isLocalAsset = (v) =>
   typeof v === "string" && /^\/?Apps\/SampleData\/[^?#:]+$/.test(v);
+const isColor = (v) => isVector(v, 4) && v.every((c) => c >= 0 && c <= 1);
 
 function positionViolations(at, p) {
   const out = [];
@@ -104,7 +116,7 @@ export function subjectDialViolations(subjects, rig = {}) {
   if (out.length > 0) {
     return out;
   }
-  const { model, tileset, cumulusClouds, classification } = present;
+  const { model, tileset, cumulusClouds, classification, label } = present;
   if (model) {
     const reasons = positionViolations("model", model);
     const url = model.url ?? rig?.asset;
@@ -121,6 +133,18 @@ export function subjectDialViolations(subjects, rig = {}) {
       !(isNumber(model.scale) && model.scale > 0)
     ) {
       reasons.push("model.scale must be a positive number");
+    }
+    if (
+      model.silhouetteSize !== undefined &&
+      !(isNumber(model.silhouetteSize) && model.silhouetteSize >= 0)
+    ) {
+      reasons.push("model.silhouetteSize must be a non-negative number");
+    }
+    if (
+      model.silhouetteColor !== undefined &&
+      !isColor(model.silhouetteColor)
+    ) {
+      reasons.push("model.silhouetteColor must be four numbers in [0, 1]");
     }
     out.push(...reasons.map((r) => `model (${r})`));
   }
@@ -189,6 +213,28 @@ export function subjectDialViolations(subjects, rig = {}) {
     }
     out.push(...reasons.map((r) => `classification (${r})`));
   }
+  if (label) {
+    const reasons = positionViolations("label", label);
+    if (!(
+      typeof label.text === "string" &&
+      label.text.length > 0 &&
+      label.text.length <= 64
+    )) {
+      reasons.push("label.text must be 1 to 64 characters");
+    }
+    if (
+      label.font !== undefined &&
+      !(typeof label.font === "string" && label.font.length > 0)
+    ) {
+      reasons.push("label.font must be a non-empty CSS font");
+    }
+    for (const field of ["fillColor", "backgroundColor"]) {
+      if (label[field] !== undefined && !isColor(label[field])) {
+        reasons.push(`label.${field} must be four numbers in [0, 1]`);
+      }
+    }
+    out.push(...reasons.map((r) => `label (${r})`));
+  }
   return out;
 }
 
@@ -247,6 +293,12 @@ export async function pageApplySubjectDials(input) {
           url: assetUrl(m.url),
           modelMatrix: C.Transforms.headingPitchRollToFixedFrame(position, hpr),
           scale: m.scale ?? 1,
+          ...(m.silhouetteSize === undefined
+            ? {}
+            : { silhouetteSize: m.silhouetteSize }),
+          ...(m.silhouetteColor === undefined
+            ? {}
+            : { silhouetteColor: new C.Color(...m.silhouetteColor) }),
         }),
       );
     } catch (e) {
@@ -315,6 +367,31 @@ export async function pageApplySubjectDials(input) {
       failed.classification = `the classification primitive was not created: ${message(e)}`;
     }
   }
+  if (subjects.label) {
+    const l = subjects.label;
+    try {
+      const collection = new C.LabelCollection();
+      collection.add({
+        position: at(l),
+        text: l.text,
+        ...(l.font === undefined ? {} : { font: l.font }),
+        ...(l.fillColor === undefined
+          ? {}
+          : { fillColor: new C.Color(...l.fillColor) }),
+        ...(l.backgroundColor === undefined
+          ? {}
+          : {
+              showBackground: true,
+              backgroundColor: new C.Color(...l.backgroundColor),
+            }),
+        horizontalOrigin: C.HorizontalOrigin.CENTER,
+        verticalOrigin: C.VerticalOrigin.CENTER,
+      });
+      built.label = scene.primitives.add(collection);
+    } catch (e) {
+      failed.label = `the label collection was not created: ${message(e)}`;
+    }
+  }
 
   const readiness = {
     model: (p) => p.ready === true,
@@ -324,6 +401,12 @@ export async function pageApplySubjectDials(input) {
     // WebGPU bakes it on the CPU and hands the collection to its renderer.
     cumulusClouds: (p) => p._ready === true || p._featureRenderer !== undefined,
     classification: (p) => p.ready === true,
+    // A label is laid out by the collection's update: ready once a frame has
+    // emptied the collection's queue of labels to lay out.
+    label: (p) =>
+      p.length > 0 &&
+      Array.isArray(p._labelsToUpdate) &&
+      p._labelsToUpdate.length === 0,
   };
   const allReady = () =>
     Object.entries(built).every(([key, p]) => readiness[key](p));
@@ -413,6 +496,11 @@ export async function pageApplySubjectDials(input) {
       visible =
         p.length === requested.clouds.length &&
         observed.inFrame === requested.clouds.length;
+    } else if (key === "label") {
+      // A point: its position in the frustum and on the canvas.
+      const view = inFrame(new C.BoundingSphere(at(requested), 0));
+      observed = { ready, length: p.length, ...view };
+      visible = view.inFrustum && view.onCanvas;
     } else {
       const views = spheresIn(requested.boxes, (b) => b.dimensions);
       observed = {

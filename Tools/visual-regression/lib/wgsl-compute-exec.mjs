@@ -31,16 +31,19 @@
 // is loud.
 //
 // FAIL CLOSED. Anything outside the subset throws at compile time: no
-// pointers, matrices, atomics, storage buffers, samplers, switch, while, loop,
-// compound assignment or component assignment. Supported texture formats are
-// rgba32float, rg32float and rgba16float; an rgba16float store keeps the f32
-// value (no half-precision rounding).
+// pointers, matrices, atomics, storage buffers, samplers, switch, while, loop
+// or component assignment. Compound assignment and `++` / `--` are desugared
+// by the parser. Supported texture formats are rgba32float, rg32float and
+// rgba16float; an rgba16float store keeps the f32 value (no half-precision
+// rounding). Uniform structs may hold f32/u32/i32 scalars and vectors, laid
+// out with WGSL's uniform alignment.
 //
 // API.
-//   const module = compileComputeModule(wgslSource);
+//   const module = compileComputeModule(wgslSource, { entryPoints });
 //   module.entryPoints            // Map name -> { workgroupSize: [x, y, z] }
 //   module.dispatch(entryPoint, bindings, [gx, gy, gz]);
-// `bindings` maps a group-0 binding number to a texture
+// `entryPoints` (optional) compiles only the declarations those entry points
+// reach. `bindings` maps a group-0 binding number to a texture
 // `{ width, height, format, data: Float32Array(width * height * 4) }` (a null
 // `data` is allocated zeroed) or a uniform buffer `{ bytes: Uint8Array }`.
 
@@ -88,6 +91,14 @@ const HELPERS = {
   },
   swz: (v, lanes) => lanes.map((l) => v[l]),
   vneg: (v) => v.map((x) => -x),
+  // Multiply-adds in lane order, each rounded to f32.
+  dot(a, b) {
+    let sum = 0;
+    for (let i = 0; i < a.length; i++) {
+      sum = F(sum + F(a[i] * b[i]));
+    }
+    return sum;
+  },
   vop(op, shape, a, b) {
     const n = shape[0] === "v" ? a.length : b.length;
     const out = new Array(n);
@@ -139,20 +150,47 @@ const HELPERS = {
 
 const FORMATS = new Set(["rgba32float", "rg32float", "rgba16float"]);
 
+// Uniform members are laid out by WGSL's uniform-address-space rules: a scalar
+// aligns to 4 bytes, a vec2 to 8, and a vec3 or vec4 to 16 (a vec3 is 12 bytes
+// long, so a following scalar packs into its fourth lane).
+const UNIFORM_LAYOUT = {
+  1: { align: 4, size: 4 },
+  2: { align: 8, size: 8 },
+  3: { align: 16, size: 12 },
+  4: { align: 16, size: 16 },
+};
+
 function decodeUniform(struct, bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const read = (elem, offset) =>
+    elem === "u32"
+      ? view.getUint32(offset, true)
+      : elem === "i32"
+        ? view.getInt32(offset, true)
+        : view.getFloat32(offset, true);
   const out = {};
-  struct.members.forEach((m, i) => {
-    if (m.type === "u32") {
-      out[m.name] = view.getUint32(i * 4, true);
-    } else if (m.type === "i32") {
-      out[m.name] = view.getInt32(i * 4, true);
-    } else if (m.type === "f32") {
-      out[m.name] = view.getFloat32(i * 4, true);
-    } else {
+  let offset = 0;
+  for (const m of struct.members) {
+    const match = /^(?:vec([234])<(f32|u32|i32)>|(f32|u32|i32))$/.exec(m.type);
+    if (!match) {
       throw new Error(`wgsl-compute-exec: uniform member type ${m.type}`);
     }
-  });
+    const lanes = match[1] ? Number(match[1]) : 1;
+    const elem = match[2] ?? match[3];
+    const { align, size } = UNIFORM_LAYOUT[lanes];
+    offset = Math.ceil(offset / align) * align;
+    if (offset + size > bytes.byteLength) {
+      throw new Error(
+        `wgsl-compute-exec: uniform member ${m.name} at byte ${offset} past ${bytes.byteLength}`,
+      );
+    }
+    const values = [];
+    for (let i = 0; i < lanes; i++) {
+      values.push(read(elem, offset + i * 4));
+    }
+    out[m.name] = lanes === 1 ? values[0] : values;
+    offset += size;
+  }
   return out;
 }
 
@@ -160,11 +198,14 @@ function decodeUniform(struct, bytes) {
  * Compiles a WGSL compute module for execution in Node.
  *
  * @param {string} source WGSL text.
+ * @param {{entryPoints?: string[]}} [options] `entryPoints` compiles only
+ *   what those entry points reach, so a module whose other kernels fall
+ *   outside the subset can still run these.
  * @returns {{entryPoints: Map<string, {workgroupSize: number[]}>, javascript: string, dispatch: Function}}
  *   The compiled module.
  */
-export function compileComputeModule(source) {
-  const generator = generateComputeModule(parseComputeModule(source));
+export function compileComputeModule(source, options = {}) {
+  const generator = generateComputeModule(parseComputeModule(source), options);
   const javascript = generator.javascript;
   // eslint-disable-next-line no-new-func
   const factory = new Function("F", "H", "R", "W", javascript);

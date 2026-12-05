@@ -28,6 +28,15 @@
 // within the bar; WebGPU raised no uncaptured or scoped error and kept its
 // device. A run without both renderers leaves the comparison NOT RUN.
 //
+// THE LABEL BACKGROUND, per renderer: the label with a background draws its
+// glyphs over the background. Its box is the background rectangle whether the
+// glyphs are on top or hidden, so the box bar cannot see a hidden glyph;
+// `lib/metrics/glyph-in-background.mjs` counts the fill-coloured (white)
+// pixels inside the background-coloured (grey) rectangle, and the verdict
+// `placement-label-glyphs-visible-<renderer>-run<n>` needs both colours
+// present. Glyphs hidden under the background fail it; glyphs drawn over it
+// pass.
+//
 // The probe declares cells; the browser, the origin, the served-build
 // preflight, the Edge slot, the deadline and the receipt belong to the runtime.
 
@@ -49,6 +58,10 @@ import {
   spriteId,
 } from "./lib/billboard-placement-scene.mjs";
 import { captureUrlFor } from "./lib/capture.mjs";
+import {
+  glyphInBackground,
+  judgeGlyphsInBackground,
+} from "./lib/metrics/glyph-in-background.mjs";
 import {
   comparePlacements,
   spritePlacements,
@@ -160,6 +173,17 @@ export function judgePlacementRun(
       detail: { webgl: Boolean(webgl), webgpu: Boolean(webgpu) },
     });
   }
+  for (const [renderer, captured] of [
+    ["webgl", webgl],
+    ["webgpu", webgpu],
+  ]) {
+    if (captured && Object.hasOwn(captured, "labelBackground")) {
+      verdicts.push({
+        id: `placement-label-glyphs-visible-${renderer}-run${run}`,
+        ...judgeGlyphsInBackground(captured.labelBackground),
+      });
+    }
+  }
   if (webgpu) {
     const { uncaptured, scoped, deviceLost } = webgpu.gate;
     verdicts.push({
@@ -255,6 +279,13 @@ async function capturePlacementCell({
         image,
         sprites.map(({ id }, index) => ({ id, window: windows[index] })),
       );
+      const backgroundIndex = sprites.findIndex(
+        ({ sprite }) => sprite.showBackground === true,
+      );
+      const labelBackground =
+        backgroundIndex === -1
+          ? null
+          : glyphInBackground(image, windows[backgroundIndex]);
       const anchorErrorPx = grid.anchors.reduce((most, anchor, index) => {
         const centre = sprites[index].cell.centre;
         return anchor
@@ -265,6 +296,7 @@ async function capturePlacementCell({
       return {
         renderer,
         placements,
+        labelBackground,
         gate: {
           uncaptured: gateState.errors,
           scoped: scopedFaults.slice(),
@@ -287,6 +319,7 @@ async function capturePlacementCell({
           },
           frameScale: scale,
           placements,
+          labelBackground,
           uncapturedErrors: {
             count: gateState.errors.length,
             first: gateState.errors.slice(0, 5),

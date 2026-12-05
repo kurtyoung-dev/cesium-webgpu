@@ -1,8 +1,9 @@
 // polyline-command-bounding-volume.spec.mjs — browser-free behaviour spec for
 // the bounding volume the WebGPU PolylineCollection renderer puts on the draw
-// commands it emits. Pure Node: no browser, no GPU, no build.
+// commands it emits, and for the depth write the colour command declares.
+// Pure Node: no browser, no GPU, no build.
 //
-// @purpose Pins that every WebGPU polyline colour and pick command declares a per-group bounding volume tight enough to bin into ONE frustum, positioned in world space, instead of the volume-less command that bins into every frustum.
+// @purpose Pins that every WebGPU polyline colour and pick command declares a per-group bounding volume tight enough to bin into ONE frustum, positioned in world space, instead of the volume-less command that bins into every frustum, and that each colour command declares the depth write of the pipeline it binds.
 // @status ACTIVE
 //
 // ── WHAT THIS IS ABOUT (AR-754, job 9 leg 5) ────────────────────────────────
@@ -130,6 +131,8 @@ const REAL = [
 ];
 
 const SCENE3D = 3;
+const COLUMBUS_VIEW = 1;
+const SCENE2D = 2;
 
 function installGlobals() {
   globalThis.GPUShaderStage ??= { VERTEX: 0x1, FRAGMENT: 0x2, COMPUTE: 0x4 };
@@ -157,16 +160,22 @@ function installGlobals() {
   globalThis.document ??= { location: { href: "http://localhost/" } };
 }
 
-async function loadRenderer({ mutate, label } = {}) {
+async function loadRenderer({
+  mutate,
+  label,
+  real = REAL,
+  stubSources = {},
+} = {}) {
   installGlobals();
   const source = (await readFile(ENTRY, "utf8")).split("\r\n").join("\n");
   return bundle({
     path: ENTRY,
     source,
-    real: REAL,
+    real,
     realDir: CORE_DIR,
     mutate,
     label,
+    stubSources,
   });
 }
 
@@ -188,7 +197,11 @@ function recordingDevice() {
     createSampler: () => ({}),
     createPipelineLayout: (d) => ({ bindGroupLayouts: d.bindGroupLayouts }),
     createRenderPipeline(d) {
-      const p = { label: d.label, name: d.name };
+      const p = {
+        label: d.label,
+        name: d.name,
+        depthWriteEnabled: d.depthStencil?.depthWriteEnabled,
+      };
       record.pipelines.push(p);
       return p;
     },
@@ -621,6 +634,48 @@ test("A6 INERTNESS MUTANT — with the volume computation unreachable, the comma
         "the pre-fix behaviour that composited the translucent glow more than " +
         "once. A1 asserting 1 is therefore falsifiable.",
     );
+  }
+});
+
+// The frustum loop keeps a Pass.OPAQUE command that writes no depth after a
+// transmissive command pushed before it, and reads `pipelineWritesDepth` to
+// know. The value is checked against what the device was asked to build for
+// the very pipeline the command binds.
+test("A7 every colour command says whether its pipeline writes depth, as the device was asked to build it: depth in 3D, none in settled 2D and Columbus view", async () => {
+  // The collection base is real here: it decides from the frame state
+  // whether the pipeline skips the depth test. The 2D projection is not under
+  // test; with no projected position the renderer keeps the world position.
+  const namespace = await loadRenderer({
+    real: [...REAL, "WebGPUCollectionRendererBase"],
+    stubSources: {
+      "../../Scene/SceneTransforms.js":
+        "export default { computeActualEllipsoidPosition: () => undefined };",
+    },
+  });
+  const cases = [
+    { mode: SCENE3D, writes: true },
+    { mode: COLUMBUS_VIEW, writes: false },
+    { mode: SCENE2D, writes: false },
+  ];
+  for (const { mode, writes } of cases) {
+    const { commands } = await drive(namespace, { mode });
+    assert.equal(
+      commands.length,
+      ROWS.length,
+      `mode ${mode}: the colour pass runs`,
+    );
+    for (const command of commands) {
+      assert.equal(
+        command.pipeline.depthWriteEnabled,
+        writes,
+        `mode ${mode}: the device was asked for a pipeline that ${writes ? "writes" : "does not write"} depth`,
+      );
+      assert.equal(
+        command.pipelineWritesDepth,
+        writes,
+        `mode ${mode}: the colour command says its pipeline ${writes ? "writes" : "does not write"} depth`,
+      );
+    }
   }
 });
 

@@ -1978,7 +1978,7 @@ export class WebGPUContext extends GraphicsContext {
    * ordinary `scene.pick` still pays nothing. Verbatim rather than through the
    * usual RGBA8 pack because this depth is reconstructed against the ray
    * camera's whole frustum, where 24 bits is a 30 m quantum; see
-   * `PickingRayHelpers.recoverRayPositionAsync`.
+   * `PickingRayIntersection.recoverRayPositionAsync`.
    *
    * What remains genuinely missing here is the SYNCHRONOUS recovery: the
    * readback is asynchronous, so `Scene.pickFromRay` over an arbitrary ray

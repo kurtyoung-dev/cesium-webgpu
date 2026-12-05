@@ -33,12 +33,14 @@ import {
   drillPickFromRayHelper,
   deferPromiseUntilPostRender,
   launchMostDetailedRayPick,
-  getRayForSampleHeight,
-  getRayForClampToHeight,
-  getHeightFromCartesian,
-  sampleHeightMostDetailed,
-  clampToHeightMostDetailed,
 } from "./PickingRayHelpers.js";
+import {
+  pickingClampToHeight,
+  pickingClampToHeightMostDetailed,
+  pickingSampleHeight,
+  pickingSampleHeightMostDetailed,
+  reconstructHeightSurfaceWebGPU,
+} from "./PickingHeightQueries.js";
 
 const offscreenDefaultWidth = 0.1;
 
@@ -1041,257 +1043,51 @@ class Picking {
   }
 
   sampleHeight(scene, position, objectsToExclude, width) {
-    //>>includeStart('debug', pragmas.debug);
-    Check.defined("position", position);
-    if (scene.mode !== SceneMode.SCENE3D) {
-      throw new DeveloperError("sampleHeight is only supported in 3D mode.");
-    }
-    if (!scene.sampleHeightSupported) {
-      throw new DeveloperError(
-        "sampleHeight requires depth texture support. Check sampleHeightSupported.",
-      );
-    }
-    //>>includeEnd('debug');
-
-    // On contexts without synchronous readback, the offscreen view's PickDepth
-    // instances do not receive the packed depth texture, and the shared
-    // texture is encoded for the live camera rather than the offscreen one.
-    // Project the target into the live view and sample its main-scene depth.
-    // This samples the camera ray rather than the geodetic-normal ray, so
-    // oblique views can drift. A cold depth query returns undefined and arms
-    // its bounded asynchronous readback.
-    if (!scene.context.supportsSynchronousReadback) {
-      const surface = this._reconstructHeightSurfaceWebGPU(scene, position);
-      if (defined(surface)) {
-        return getHeightFromCartesian(scene, surface);
-      }
-      return undefined;
-    }
-
-    const ray = getRayForSampleHeight(scene, position);
-    const pickResult = pickFromRay(
-      this,
-      scene,
-      ray,
-      objectsToExclude,
-      width,
-      true,
-      false,
-    );
-    if (defined(pickResult)) {
-      return getHeightFromCartesian(scene, pickResult.position);
-    }
+    return pickingSampleHeight(this, scene, position, objectsToExclude, width);
   }
 
   clampToHeight(scene, cartesian, objectsToExclude, width, result) {
-    //>>includeStart('debug', pragmas.debug);
-    Check.defined("cartesian", cartesian);
-    if (scene.mode !== SceneMode.SCENE3D) {
-      throw new DeveloperError("clampToHeight is only supported in 3D mode.");
-    }
-    if (!scene.clampToHeightSupported) {
-      throw new DeveloperError(
-        "clampToHeight requires depth texture support. Check clampToHeightSupported.",
-      );
-    }
-    //>>includeEnd('debug');
-
-    // Reuse the live-view depth described in sampleHeight and return the
-    // reconstructed surface directly. Because that surface lies on the camera
-    // ray through the projected target, oblique views may not preserve the
-    // requested longitude and latitude.
-    if (!scene.context.supportsSynchronousReadback) {
-      const surface = this._reconstructHeightSurfaceWebGPU(scene, cartesian);
-      if (defined(surface)) {
-        return Cartesian3.clone(surface, result);
-      }
-      return undefined;
-    }
-
-    const ray = getRayForClampToHeight(scene, cartesian);
-    const pickResult = pickFromRay(
+    return pickingClampToHeight(
       this,
       scene,
-      ray,
+      cartesian,
       objectsToExclude,
       width,
-      true,
-      false,
+      result,
     );
-    if (defined(pickResult)) {
-      return Cartesian3.clone(pickResult.position, result);
-    }
   }
 
   /**
-   * Implements the live-view surface lookup used by sampleHeight and
-   * clampToHeight on contexts without synchronous readback.
-   *
-   * Projects a world or cartographic target into the live camera and
-   * reconstructs the rendered surface under that pixel through
-   * {@link Picking#pickPositionWorldCoordinates}. The target must project
-   * inside the canvas. The result lies on the camera ray through the projected
-   * pixel, not on the target's geodetic-normal ray, so oblique views can drift.
-   *
-   * A bounded previously completed depth value may be used. Returns
-   * <code>undefined</code> when the target is off-screen or behind the camera,
-   * or when the depth readback is cold; the cold query arms that readback.
+   * The live-view surface lookup used by sampleHeight and clampToHeight on
+   * contexts without synchronous readback; see
+   * PickingHeightQueries.reconstructHeightSurfaceWebGPU.
    *
    * @param {Scene} scene
-   * @param {Cartographic|Cartesian3} target Cartographic (sampleHeight) or
-   *   Cartesian3 (clampToHeight) position to look up the surface beneath.
-   * @returns {Cartesian3|undefined} The reconstructed surface position, or
-   *   undefined.
+   * @param {Cartographic|Cartesian3} target
+   * @returns {Cartesian3|undefined}
    * @private
    */
   _reconstructHeightSurfaceWebGPU(scene, target) {
-    // Normalize to a world-space Cartesian3 anchor on the ellipsoid surface.
-    const ellipsoid = scene.ellipsoid;
-    let anchor;
-    if (target instanceof Cartographic) {
-      // sampleHeight passes a Cartographic; ignore its (often unknown) height
-      // and anchor on the ellipsoid surface so the projection is stable.
-      const carto = Cartographic.clone(
-        target,
-        scratchReconstructHeightCartographic,
-      );
-      carto.height = 0.0;
-      anchor = Cartographic.toCartesian(
-        carto,
-        ellipsoid,
-        scratchReconstructHeightAnchor,
-      );
-    } else {
-      anchor = Cartesian3.clone(target, scratchReconstructHeightAnchor);
-    }
-
-    const windowPosition = SceneTransforms.worldToWindowCoordinates(
-      scene,
-      anchor,
-      scratchReconstructHeightWindow,
-    );
-    if (!defined(windowPosition)) {
-      // Behind the camera / near the ellipsoid center — no on-screen pixel.
-      return undefined;
-    }
-    // Reject positions outside the canvas: pickPosition would read an
-    // unrelated edge pixel and return a misleading surface.
-    if (
-      windowPosition.x < 0 ||
-      windowPosition.y < 0 ||
-      windowPosition.x > scene.canvas.clientWidth ||
-      windowPosition.y > scene.canvas.clientHeight
-    ) {
-      return undefined;
-    }
-
-    return this.pickPositionWorldCoordinates(scene, windowPosition);
+    return reconstructHeightSurfaceWebGPU(this, scene, target);
   }
 
   sampleHeightMostDetailed(scene, positions, objectsToExclude, width) {
-    //>>includeStart('debug', pragmas.debug);
-    Check.defined("positions", positions);
-    if (scene.mode !== SceneMode.SCENE3D) {
-      throw new DeveloperError(
-        "sampleHeightMostDetailed is only supported in 3D mode.",
-      );
-    }
-    if (!scene.sampleHeightSupported) {
-      throw new DeveloperError(
-        "sampleHeightMostDetailed requires depth texture support. Check sampleHeightSupported.",
-      );
-    }
-    //>>includeEnd('debug');
-    objectsToExclude = defined(objectsToExclude)
-      ? objectsToExclude.slice()
-      : objectsToExclude;
-    const length = positions.length;
-    const promises = new Array(length);
-    for (let i = 0; i < length; ++i) {
-      promises[i] = sampleHeightMostDetailed(
-        this,
-        scene,
-        positions[i],
-        objectsToExclude,
-        width,
-      );
-    }
-    return deferPromiseUntilPostRender(
+    return pickingSampleHeightMostDetailed(
+      this,
       scene,
-      Promise.all(promises).then(function (heights) {
-        const length = heights.length;
-        const sampled = new Set();
-        for (let i = 0; i < length; ++i) {
-          const position = positions[i];
-          const height = heights[i];
-          // A shared object keeps a defined height through later failures, while the last defined slot wins.
-          if (!defined(height) && sampled.has(position)) {
-            continue;
-          }
-          position.height = height;
-          if (defined(height)) {
-            sampled.add(position);
-          }
-        }
-        return positions;
-      }),
+      positions,
+      objectsToExclude,
+      width,
     );
   }
 
   clampToHeightMostDetailed(scene, cartesians, objectsToExclude, width) {
-    //>>includeStart('debug', pragmas.debug);
-    Check.defined("cartesians", cartesians);
-    if (scene.mode !== SceneMode.SCENE3D) {
-      throw new DeveloperError(
-        "clampToHeightMostDetailed is only supported in 3D mode.",
-      );
-    }
-    if (!scene.clampToHeightSupported) {
-      throw new DeveloperError(
-        "clampToHeightMostDetailed requires depth texture support. Check clampToHeightSupported.",
-      );
-    }
-    //>>includeEnd('debug');
-    objectsToExclude = defined(objectsToExclude)
-      ? objectsToExclude.slice()
-      : objectsToExclude;
-    const length = cartesians.length;
-    const promises = new Array(length);
-    for (let i = 0; i < length; ++i) {
-      // No result out-parameter. Handing the pick the caller's own array
-      // element would write that object while the rest of the batch is still in
-      // flight, and two entries holding one object would overwrite each other.
-      promises[i] = clampToHeightMostDetailed(
-        this,
-        scene,
-        cartesians[i],
-        objectsToExclude,
-        width,
-      );
-    }
-    return deferPromiseUntilPostRender(
+    return pickingClampToHeightMostDetailed(
+      this,
       scene,
-      Promise.all(promises).then(function (clampedCartesians) {
-        const length = clampedCartesians.length;
-        // Every write to a caller-owned object happens here, once all the picks
-        // have settled. Each input object backs at most one output, so entries
-        // that share an object still get independent results while entries with
-        // their own object are still clamped in place.
-        const reused = new Set();
-        for (let i = 0; i < length; ++i) {
-          const clamped = clampedCartesians[i];
-          const original = cartesians[i];
-          if (!defined(clamped)) {
-            cartesians[i] = undefined;
-          } else if (defined(original) && !reused.has(original)) {
-            reused.add(original);
-            cartesians[i] = Cartesian3.clone(clamped, original);
-          } else {
-            cartesians[i] = clamped;
-          }
-        }
-        return cartesians;
-      }),
+      cartesians,
+      objectsToExclude,
+      width,
     );
   }
 
@@ -1708,11 +1504,6 @@ const scratchPerspectiveOffCenterFrustum = new PerspectiveOffCenterFrustum();
 const scratchOrthographicFrustum = new OrthographicFrustum();
 const scratchOrthographicOffCenterFrustum = new OrthographicOffCenterFrustum();
 const scratchPickPositionCartographic = new Cartographic();
-
-// Scratch values for projecting and reconstructing the live-view height surface.
-const scratchReconstructHeightCartographic = new Cartographic();
-const scratchReconstructHeightAnchor = new Cartesian3();
-const scratchReconstructHeightWindow = new Cartesian2();
 
 // ---- Screen-space drill pick ----
 
