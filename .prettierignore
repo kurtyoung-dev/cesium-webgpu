@@ -90,6 +90,13 @@ packages/wasm-naga/pkg-tooling/
 # Vendored sandcastle templates (also eslint-ignored)
 packages/sandcastle/templates/Sandcastle.js
 packages/sandcastle/templates/Sandcastle.d.ts
+# The fork's migration documents are not formatted. Their tables are ledgers
+# with long cells, which a formatter pads to the widest cell on every change,
+# and two of them are generated: the generators' --check compares the committed
+# text with their own output byte for byte
+# (node Tools/generate-tooling-catalog-launcher.cjs and
+# node Tools/visual-regression/probe-kit-inventory.mjs).
+migration_doc/
 # Harness scratch (agent worktrees, workflow scripts) — git-ignored, local-only
 .claude/
 .cache/
