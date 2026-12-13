@@ -1,3 +1,4 @@
+import { defined } from "@cesium/core";
 /// <reference types="@webgpu/types" />
 /**
  * WebGPU snap-payload encoding — the single source of truth shared by the
@@ -41,8 +42,6 @@
  *
  * @private
  */
-
-import defined from "../../Core/defined.js";
 
 /**
  * The snap payload attachment format. WebGL retains upstream RGBA32F; WebGPU

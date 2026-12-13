@@ -1,7 +1,5 @@
 /// <reference types="@webgpu/types" />
-import Cartesian3 from "../../Core/Cartesian3.js";
-import defined from "../../Core/defined.js";
-import Matrix4 from "../../Core/Matrix4.js";
+import { Cartesian3, defined, Matrix4 } from "@cesium/core";
 import { MaterialFlags } from "../../Scene/Model/ModelMaterialInfo.js";
 // Eclipse dimming of model direct lighting is gated on the frame's light being
 // the scene sun, exactly as `UniformState` gates its own multiply. `SunLight`

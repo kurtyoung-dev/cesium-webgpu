@@ -508,8 +508,8 @@ export function executeSceneBoundingVolumeDebugPass(
   );
 
   const uniformState = context.uniformState as unknown as {
-    view: import("../../Core/Matrix4.js").default;
-    projection: import("../../Core/Matrix4.js").default;
+    view: import("@cesium/core").Matrix4;
+    projection: import("@cesium/core").Matrix4;
     cameraPosition: { x: number; y: number; z: number };
   };
   host._boundingVolumeDebugPass.execute(

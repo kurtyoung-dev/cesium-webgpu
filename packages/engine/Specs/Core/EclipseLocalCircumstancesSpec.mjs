@@ -1,20 +1,22 @@
+import {
+  Cartesian3,
+  Cartographic,
+  Ellipsoid,
+  JulianDate,
+  Math as CesiumMath,
+} from "@cesium/core";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { URL } from "node:url";
 
 import AstronomyEngineEphemerisProvider from "../../Source/Core/AstronomyEngineEphemerisProvider.js";
-import Cartesian3 from "../../Source/Core/Cartesian3.js";
-import Cartographic from "../../Source/Core/Cartographic.js";
 import CelestialEphemerisProvider from "../../Source/Core/CelestialEphemerisProvider.js";
 import computeEclipseDiscGeometry, {
   createEclipseDiscGeometry,
   EclipseDiscPhase,
 } from "../../Source/Core/EclipseDiscGeometry.js";
 import EclipseLocalCircumstances from "../../Source/Core/EclipseLocalCircumstances.js";
-import Ellipsoid from "../../Source/Core/Ellipsoid.js";
-import JulianDate from "../../Source/Core/JulianDate.js";
-import CesiumMath from "../../Source/Core/Math.js";
 
 const ANALYTIC_PROVENANCE = Object.freeze({
   id: "analytic-eclipse-spec-v1",

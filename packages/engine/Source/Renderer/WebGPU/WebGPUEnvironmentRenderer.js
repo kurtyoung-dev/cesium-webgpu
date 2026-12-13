@@ -7,13 +7,15 @@
  * @private
  * @module WebGPUEnvironmentRenderer
  */
+import {
+  Cartesian3,
+  createGuid,
+  defined,
+  EncodedCartesian3,
+  Math as CesiumMath,
+  Matrix4,
+} from "@cesium/core";
 import { ASTRONOMICAL_UNIT_METRES } from "../../Core/AstronomyEngineEphemerisProvider.js";
-import Cartesian3 from "../../Core/Cartesian3.js";
-import CesiumMath from "../../Core/Math.js";
-import createGuid from "../../Core/createGuid.js";
-import defined from "../../Core/defined.js";
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import Matrix4 from "../../Core/Matrix4.js";
 import Pass from "../Pass.js";
 import { getSharedMoonDecodedSourceCache } from "../../Core/MoonDecodedSourceCache.js";
 import MoonShaderCode from "../../Shaders/WebGPU/Environment/Moon.js";
@@ -2381,7 +2383,7 @@ function _packMoonUniforms(
  * without needing a real GPU device.
  *
  * @param {object} cache The moon's `_webgpuCache` object.
- * @returns {{ name: string, freeze: function, thaw: function, isFrozen: function }}
+ * @returns {{ name: string, freeze: Function, thaw: Function, isFrozen: Function }}
  */
 function createMoonFreezable(cache) {
   return {

@@ -1,3 +1,4 @@
+import { defined, Matrix4 } from "@cesium/core";
 /**
  * Renderer-agnostic skinning data extractor for glTF model nodes.
  * Extracts computed joint matrices from a ModelRuntimeNode's skinning data
@@ -16,8 +17,6 @@
  * @private
  * @module ModelSkinData
  */
-import defined from "../../Core/defined.js";
-import Matrix4 from "../../Core/Matrix4.js";
 
 /**
  * Extracts skinning data from a ModelRuntimeNode.

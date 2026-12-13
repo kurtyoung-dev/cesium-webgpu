@@ -1,5 +1,4 @@
-import defined from "../Core/defined.js";
-import ShowGeometryInstanceAttribute from "../Core/ShowGeometryInstanceAttribute.js";
+import { defined, ShowGeometryInstanceAttribute } from "@cesium/core";
 import Cesium3DTileFeature from "./Cesium3DTileFeature.js";
 import {
   getRayIntersection,

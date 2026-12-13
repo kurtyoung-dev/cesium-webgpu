@@ -1,6 +1,4 @@
-import Cartesian2 from "../../Source/Core/Cartesian2.js";
-import Cartesian4 from "../../Source/Core/Cartesian4.js";
-import Color from "../../Source/Core/Color.js";
+import { Cartesian2, Cartesian4, Color } from "@cesium/core";
 import MaterialUniformBuffer from "../../Source/Scene/MaterialUniformBuffer.js";
 
 // BUG-36.2 (Session 36) — the material UBO packer previously dropped

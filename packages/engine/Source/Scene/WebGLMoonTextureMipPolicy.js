@@ -1,4 +1,4 @@
-import CesiumMath from "../Core/Math.js";
+import { Math as CesiumMath } from "@cesium/core";
 import Sampler from "../Renderer/Sampler.js";
 import TextureMinificationFilter from "../Renderer/TextureMinificationFilter.js";
 import TextureWrap from "../Renderer/TextureWrap.js";

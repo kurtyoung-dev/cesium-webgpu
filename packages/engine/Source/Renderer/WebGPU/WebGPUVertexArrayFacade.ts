@@ -1,3 +1,9 @@
+import {
+  ComponentDatatype,
+  defined,
+  DeveloperError,
+  Math as CesiumMath,
+} from "@cesium/core";
 /**
  * WebGPU vertex array facade for managing multi-buffer interleaved vertex
  * data used by BillboardCollection, LabelCollection, and PolylineCollection.
@@ -13,11 +19,6 @@
  *
  * @private
  */
-
-import defined from "../../Core/defined.js";
-import DeveloperError from "../../Core/DeveloperError.js";
-import ComponentDatatype from "../../Core/ComponentDatatype.js";
-import CesiumMath from "../../Core/Math.js";
 
 // ComponentDatatype's full shape (including utility methods) is declared in
 // the co-located sidecar ComponentDatatype.d.ts — no local cast needed.

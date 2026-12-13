@@ -250,7 +250,7 @@ test("shared cloud weather owns only its procedural provider, follows scene time
   const { default: CloudWeatherState } =
     await import("../../packages/engine/Source/Scene/CloudWeatherState.js");
   const { default: JulianDate } =
-    await import("../../packages/engine/Source/Core/JulianDate.js");
+    await import("../../packages/core/Source/JulianDate.js");
   const state = new CloudWeatherState();
   const frame = {
     time: JulianDate.fromIso8601("2026-10-19T12:03:00Z"),
@@ -358,7 +358,7 @@ const { sampleCloudMaterialFlow, validCloudMaterialFlow } =
 const { CloudMaterialFlowResources } =
   await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudMaterialFlow.ts");
 const { default: JulianDate } =
-  await import("../../packages/engine/Source/Core/JulianDate.js");
+  await import("../../packages/core/Source/JulianDate.js");
 
 function windTensor() {
   const width = 64,
@@ -742,7 +742,7 @@ test("weather transitions use deterministic scene UTC, canonical neighbors and e
   const { resolveCloudWeatherTransition } =
     await import("../../packages/engine/Source/Scene/Weather/CloudWeatherTransition.ts");
   const { default: JulianDate } =
-    await import("../../packages/engine/Source/Core/JulianDate.js");
+    await import("../../packages/core/Source/JulianDate.js");
   const previous = { width: 16, height: 8, timeMs: T0 },
     current = { width: 16, height: 8, timeMs: T0 + HOUR };
   const publication = { current, previous, version: 2 };
@@ -910,7 +910,7 @@ async function importMutatedTransition(replacements) {
 // request over 300 s.
 async function clampedFadeWeights(resolve) {
   const { default: JulianDate } =
-    await import("../../packages/engine/Source/Core/JulianDate.js");
+    await import("../../packages/core/Source/JulianDate.js");
   const previous = { width: 16, height: 8, timeMs: T0 },
     current = { width: 16, height: 8, timeMs: T0 + HOUR };
   const publication = { current, previous, version: 2 };

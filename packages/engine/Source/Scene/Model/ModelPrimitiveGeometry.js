@@ -1,3 +1,4 @@
+import { defined } from "@cesium/core";
 /**
  * Renderer-agnostic geometry descriptor for glTF model primitives.
  * Extracts vertex attribute metadata and typed arrays from ModelRuntimePrimitive
@@ -10,7 +11,6 @@
  * @private
  * @module ModelPrimitiveGeometry
  */
-import defined from "../../Core/defined.js";
 
 /**
  * Semantic constants for vertex attributes.

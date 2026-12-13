@@ -90,31 +90,27 @@ const {
 
 const Cartesian3 = (
   await import(
-    pathToFileURL(path.join(root, "packages/engine/Source/Core/Cartesian3.js"))
-      .href
+    pathToFileURL(path.join(root, "packages/core/Source/Cartesian3.js")).href
   )
 ).default;
 const CesiumMath = (
   await import(
-    pathToFileURL(path.join(root, "packages/engine/Source/Core/Math.js")).href
+    pathToFileURL(path.join(root, "packages/core/Source/Math.js")).href
   )
 ).default;
 const Ellipsoid = (
   await import(
-    pathToFileURL(path.join(root, "packages/engine/Source/Core/Ellipsoid.js"))
-      .href
+    pathToFileURL(path.join(root, "packages/core/Source/Ellipsoid.js")).href
   )
 ).default;
 const JulianDate = (
   await import(
-    pathToFileURL(path.join(root, "packages/engine/Source/Core/JulianDate.js"))
-      .href
+    pathToFileURL(path.join(root, "packages/core/Source/JulianDate.js")).href
   )
 ).default;
 const Matrix3 = (
   await import(
-    pathToFileURL(path.join(root, "packages/engine/Source/Core/Matrix3.js"))
-      .href
+    pathToFileURL(path.join(root, "packages/core/Source/Matrix3.js")).href
   )
 ).default;
 const Simon1994PlanetaryPositions = (

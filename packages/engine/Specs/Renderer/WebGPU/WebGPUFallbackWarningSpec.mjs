@@ -20,6 +20,7 @@
  * npm run test-model-webgpu
  * node --test packages/engine/Specs/Renderer/WebGPU/WebGPUFallbackWarningSpec.mjs
  */
+import { Matrix4 } from "@cesium/core";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -28,7 +29,6 @@ import { fileURLToPath } from "node:url";
 
 import { bundle } from "../../../../../Tools/visual-regression/lib/engine-stub-bundler.mjs";
 import { releasePragmaView } from "../../../../../Tools/c16/lib/flavour-views.mjs";
-import Matrix4 from "../../../Source/Core/Matrix4.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WEBGPU = resolve(HERE, "../../../Source/Renderer/WebGPU");

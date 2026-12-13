@@ -1,4 +1,5 @@
-import { destroyObject, FeatureRendererKey } from "../../../index.js";
+import { destroyObject } from "@cesium/core";
+import { FeatureRendererKey } from "../../../index.js";
 import ContextRegistry from "../../../Source/Renderer/ContextRegistry.js";
 import GraphicsContext from "../../../Source/Renderer/GraphicsContext.js";
 

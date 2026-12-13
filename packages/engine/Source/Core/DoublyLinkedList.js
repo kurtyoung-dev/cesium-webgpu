@@ -1,4 +1,4 @@
-import defined from "./defined.js";
+import { defined } from "@cesium/core";
 
 /**
  * @private
@@ -108,4 +108,5 @@ function remove(list, node) {
   node.previous = undefined;
 }
 
+export { DoublyLinkedListNode };
 export default DoublyLinkedList;

@@ -1,6 +1,4 @@
-import Color from "../Core/Color.js";
-import defined from "../Core/defined.js";
-import destroyObject from "../Core/destroyObject.js";
+import { Color, defined, destroyObject } from "@cesium/core";
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
 import SOABoundingSphereLayout from "./SOABoundingSphereLayout.js";
 

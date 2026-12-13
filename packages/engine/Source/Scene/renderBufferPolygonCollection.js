@@ -1,41 +1,47 @@
 // @ts-check
 
-import defined from "../Core/defined.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Color from "../Core/Color.js";
+import {
+  AttributeCompression,
+  Cartesian3,
+  Color,
+  ComponentDatatype,
+  EncodedCartesian3,
+  IndexDatatype,
+  PrimitiveType,
+  defined,
+} from "@cesium/core";
 import BufferPolygon from "./BufferPolygon.js";
 import Buffer from "../Renderer/Buffer.js";
 import BufferUsage from "../Renderer/BufferUsage.js";
 import VertexArray from "../Renderer/VertexArray.js";
-import ComponentDatatype from "../Core/ComponentDatatype.js";
 import RenderState from "../Renderer/RenderState.js";
 import BlendingState from "./BlendingState.js";
 import ShaderSource from "../Renderer/ShaderSource.js";
 import ShaderProgram from "../Renderer/ShaderProgram.js";
 import DrawCommand from "../Renderer/DrawCommand.js";
 import Pass from "../Renderer/Pass.js";
-import PrimitiveType from "../Core/PrimitiveType.js";
 import BufferPolygonMaterialVS from "../Shaders/BufferPolygonMaterialVS.js";
 import BufferPolygonMaterialFS from "../Shaders/BufferPolygonMaterialFS.js";
-import EncodedCartesian3 from "../Core/EncodedCartesian3.js";
-import AttributeCompression from "../Core/AttributeCompression.js";
-import IndexDatatype from "../Core/IndexDatatype.js";
 import BufferPolygonMaterial from "./BufferPolygonMaterial.js";
 import BlendOption from "./BlendOption.js";
+import BufferPrimitiveCollection from "./BufferPrimitiveCollection.js";
 
-/** @import {TypedArray} from "../Core/globalTypes.js"; */
+/** @import {TypedArray} from "@cesium/core"; */
 /** @import FrameState from "./FrameState.js"; */
 /** @import BufferPolygonCollection from "./BufferPolygonCollection.js"; */
+/** @import { BufferPrimitiveChangeTracker } from "./BufferPrimitiveCollection.js"; */
+
+const { DirtyFlags } = BufferPrimitiveCollection;
 
 /**
  * TODO(PR#13211): Need 'keyof' syntax to avoid duplicating attribute names.
- * @typedef {'positionHigh' | 'positionLow' | 'pickColor' | 'showColorAlpha'} BufferPolygonAttribute
+ * @typedef {'position' | 'positionHigh' | 'positionLow' | 'pickColor' | 'showColorAlpha'} BufferPolygonAttribute
  * @ignore
  */
 
 /**
  * Attribute locations when using 64-bit position precision.
- * @type {Record<BufferPolygonAttribute, number>}
+ * @type {Partial<Record<BufferPolygonAttribute, number>>}
  * @ignore
  */
 const BufferPolygonAttributeLocationsFloat64 = {
@@ -47,7 +53,7 @@ const BufferPolygonAttributeLocationsFloat64 = {
 
 /**
  * Attribute locations when using <= 32-bit position precision.
- * @type {Record<string, number>}
+ * @type {Partial<Record<BufferPolygonAttribute, number>>}
  * @ignore
  */
 const BufferPolygonAttributeLocations = {
@@ -64,6 +70,8 @@ const BufferPolygonAttributeLocations = {
  * @property {RenderState} [renderState]
  * @property {ShaderProgram} [shaderProgram]
  * @property {DrawCommand} [command]
+ * @property {BufferPolygonCollection} [collection]
+ * @property {BufferPrimitiveChangeTracker} [changeTracker]
  * @property {Function} destroy
  * @ignore
  */
@@ -84,7 +92,12 @@ const encodedC = new EncodedCartesian3();
  */
 function renderBufferPolygonCollection(collection, frameState, renderContext) {
   const context = frameState.context;
-  renderContext = renderContext || { destroy: destroyRenderContext };
+  renderContext = renderContext || {
+    destroy: destroyRenderContext,
+    collection,
+    changeTracker: collection._addChangeTracker(),
+  };
+  const tracker = renderContext.changeTracker;
   const useFloat64 = collection._positionDatatype === ComponentDatatype.DOUBLE;
   const attributeLocations = useFloat64
     ? BufferPolygonAttributeLocationsFloat64
@@ -114,20 +127,60 @@ function renderBufferPolygonCollection(collection, frameState, renderContext) {
     };
   }
 
-  if (collection._dirtyCount > 0) {
+  if (tracker.count > 0 && tracker.flags & DirtyFlags.PROPERTIES) {
     const { attributeArrays } = renderContext;
-    const { _dirtyOffset, _dirtyCount } = collection;
+    const { offset, count, full } = tracker;
+
+    const pickColorArray = attributeArrays.pickColor;
+    const showColorAlphaArray = attributeArrays.showColorAlpha;
+
+    for (let i = offset, il = offset + count; i < il; i++) {
+      collection.get(i, polygon);
+
+      if (!full && !polygon._dirty) {
+        continue;
+      }
+
+      let vOffset = polygon.vertexOffset;
+
+      const show = polygon.show;
+      polygon.getMaterial(material);
+      const encodedColor = AttributeCompression.encodeRGB8(material.color);
+      Color.fromRgba(polygon._pickId, pickColor);
+
+      // Update vertex arrays.
+      for (let j = 0, jl = polygon.vertexCount; j < jl; j++) {
+        pickColorArray[vOffset * 4] = Color.floatToByte(pickColor.red);
+        pickColorArray[vOffset * 4 + 1] = Color.floatToByte(pickColor.green);
+        pickColorArray[vOffset * 4 + 2] = Color.floatToByte(pickColor.blue);
+        pickColorArray[vOffset * 4 + 3] = Color.floatToByte(pickColor.alpha);
+
+        showColorAlphaArray[vOffset * 3] = show ? 1 : 0;
+        showColorAlphaArray[vOffset * 3 + 1] = encodedColor;
+        showColorAlphaArray[vOffset * 3 + 2] = material.color.alpha;
+
+        vOffset++;
+      }
+    }
+  }
+
+  // Fast path for position-only updates.
+  //
+  // PERFORMANCE NOTE: We could skip this block entirely when `useFloat64` is
+  // false, if `collection._triangleIndexView` stored absolute rather than
+  // relative indices. Much faster for animated polygon collections.
+  if (tracker.count > 0 && tracker.flags & DirtyFlags.GEOMETRY) {
+    const { attributeArrays } = renderContext;
+    const { offset, count, full } = tracker;
 
     const positionHighArray = attributeArrays.positionHigh;
     const positionLowArray = attributeArrays.positionLow;
     const indexArray = renderContext.indexArray;
-    const pickColorArray = attributeArrays.pickColor;
-    const showColorAlphaArray = attributeArrays.showColorAlpha;
 
-    for (let i = _dirtyOffset, il = _dirtyOffset + _dirtyCount; i < il; i++) {
+    for (let i = offset, il = offset + count; i < il; i++) {
       collection.get(i, polygon);
 
-      if (!polygon._dirty) {
+      if (!full && !polygon._dirty) {
         continue;
       }
 
@@ -145,36 +198,25 @@ function renderBufferPolygonCollection(collection, frameState, renderContext) {
         tOffset++;
       }
 
-      const show = polygon.show;
-      const cartesianArray = !useFloat64 ? null : polygon.getPositions();
-      polygon.getMaterial(material);
-      const encodedColor = AttributeCompression.encodeRGB8(material.color);
-      Color.fromRgba(polygon._pickId, pickColor);
+      // For precision <=32-bit, attributeArrays.position is a view on the
+      // collection's positionView, and doesn't need manual updates.
+      if (!useFloat64) {
+        continue;
+      }
 
-      // Update vertex arrays.
+      // Update 64-bit position attributes.
+      const cartesianArray = polygon.getPositions();
       for (let j = 0, jl = polygon.vertexCount; j < jl; j++) {
-        if (useFloat64) {
-          Cartesian3.fromArray(cartesianArray, j * 3, cartesian);
-          EncodedCartesian3.fromCartesian(cartesian, encodedC);
-          // @ts-expect-error https://github.com/CesiumGS/cesium/pull/13302
-          Cartesian3.pack(encodedC.high, positionHighArray, vOffset * 3);
-          // @ts-expect-error https://github.com/CesiumGS/cesium/pull/13302
-          Cartesian3.pack(encodedC.low, positionLowArray, vOffset * 3);
-        }
-
-        pickColorArray[vOffset * 4] = Color.floatToByte(pickColor.red);
-        pickColorArray[vOffset * 4 + 1] = Color.floatToByte(pickColor.green);
-        pickColorArray[vOffset * 4 + 2] = Color.floatToByte(pickColor.blue);
-        pickColorArray[vOffset * 4 + 3] = Color.floatToByte(pickColor.alpha);
-
-        showColorAlphaArray[vOffset * 3] = show ? 1 : 0;
-        showColorAlphaArray[vOffset * 3 + 1] = encodedColor;
-        showColorAlphaArray[vOffset * 3 + 2] = material.color.alpha;
+        // @ts-expect-error https://github.com/CesiumGS/cesium/pull/13302
+        Cartesian3.fromArray(cartesianArray, j * 3, cartesian);
+        EncodedCartesian3.fromCartesian(cartesian, encodedC);
+        // @ts-expect-error https://github.com/CesiumGS/cesium/pull/13302
+        Cartesian3.pack(encodedC.high, positionHighArray, vOffset * 3);
+        // @ts-expect-error https://github.com/CesiumGS/cesium/pull/13302
+        Cartesian3.pack(encodedC.low, positionLowArray, vOffset * 3);
 
         vOffset++;
       }
-
-      polygon._dirty = false;
     }
   }
 
@@ -251,9 +293,9 @@ function renderBufferPolygonCollection(collection, frameState, renderContext) {
         },
       ],
     });
-  } else if (collection._dirtyCount > 0) {
+  } else if (tracker.count > 0) {
     const { indexOffset, indexCount, vertexOffset, vertexCount } =
-      getPolygonDirtyRanges(collection);
+      getPolygonDirtyRanges(collection, tracker);
 
     renderContext.vertexArray.copyIndexFromRange(
       renderContext.indexArray,
@@ -261,9 +303,28 @@ function renderBufferPolygonCollection(collection, frameState, renderContext) {
       indexCount,
     );
 
-    for (const key in attributeLocations) {
-      if (Object.hasOwn(attributeLocations, key)) {
-        const attribute = /** @type {BufferPolygonAttribute} */ (key);
+    if (tracker.flags & DirtyFlags.PROPERTIES) {
+      // Update all vertex attributes.
+      for (const key in attributeLocations) {
+        if (Object.hasOwn(attributeLocations, key)) {
+          const attribute = /** @type {BufferPolygonAttribute} */ (key);
+          renderContext.vertexArray.copyAttributeFromRange(
+            attributeLocations[attribute],
+            renderContext.attributeArrays[attribute],
+            vertexOffset,
+            vertexCount,
+          );
+        }
+      }
+    } else if (tracker.flags & DirtyFlags.GEOMETRY) {
+      // Fast path for geometry-only updates.
+
+      /** @type {BufferPolygonAttribute[]} */
+      const positionAttributeLocations = useFloat64
+        ? ["positionHigh", "positionLow"]
+        : ["position"];
+
+      for (const attribute of positionAttributeLocations) {
         renderContext.vertexArray.copyAttributeFromRange(
           attributeLocations[attribute],
           renderContext.attributeArrays[attribute],
@@ -339,7 +400,7 @@ function renderBufferPolygonCollection(collection, frameState, renderContext) {
 
   frameState.commandList.push(command);
 
-  collection._makeClean();
+  collection._makeClean(tracker);
 
   return renderContext;
 }
@@ -347,16 +408,17 @@ function renderBufferPolygonCollection(collection, frameState, renderContext) {
 /**
  * Computes dirty ranges for attribute and index buffers in a collection.
  * @param {BufferPolygonCollection} collection
+ * @param {BufferPrimitiveChangeTracker} tracker
  * @ignore
  */
-function getPolygonDirtyRanges(collection) {
-  const { _dirtyOffset, _dirtyCount } = collection;
+function getPolygonDirtyRanges(collection, tracker) {
+  const { offset, count } = tracker;
 
-  collection.get(_dirtyOffset, polygon);
+  collection.get(offset, polygon);
   const vertexOffset = polygon.vertexOffset;
   const indexOffset = polygon.triangleOffset * 3;
 
-  collection.get(_dirtyOffset + _dirtyCount - 1, polygon);
+  collection.get(offset + count - 1, polygon);
   const vertexCount = polygon.vertexOffset + polygon.vertexCount - vertexOffset;
   const indexCount =
     (polygon.triangleOffset + polygon.triangleCount) * 3 - indexOffset;
@@ -371,6 +433,8 @@ function getPolygonDirtyRanges(collection) {
  */
 function destroyRenderContext() {
   const context = /** @type {BufferPolygonRenderContext} */ (this);
+
+  context.collection._removeChangeTracker(context.changeTracker);
 
   if (defined(context.vertexArray)) {
     context.vertexArray.destroy();

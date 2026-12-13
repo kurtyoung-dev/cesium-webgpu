@@ -1,4 +1,4 @@
-import CesiumMath from "../../Source/Core/Math.js";
+import { Math as CesiumMath } from "@cesium/core";
 import AuroralOvalModel, {
   AURORAL_VIEWLINE_LATITUDES_DEGREES,
   AuroralOvalHemisphere,

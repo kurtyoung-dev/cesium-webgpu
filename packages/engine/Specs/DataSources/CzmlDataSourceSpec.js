@@ -7,25 +7,28 @@ import {
   ClockStep,
   Color,
   CornerType,
-  Credit,
   DistanceDisplayCondition,
+  Ellipsoid,
   Event,
   ExtrapolationType,
+  FixedFrameTransforms,
   Iso8601,
   JulianDate,
   Math as CesiumMath,
   NearFarScalar,
-  PathMode,
   PolygonHierarchy,
   Quaternion,
   Rectangle,
   ReferenceFrame,
-  Resource,
   RuntimeError,
   Spherical,
   TimeInterval,
-  Transforms,
   TranslationRotationScale,
+} from "@cesium/core";
+import {
+  Credit,
+  PathMode,
+  Resource,
   CompositeEntityCollection,
   CompositeMaterialProperty,
   CompositePositionProperty,
@@ -47,7 +50,6 @@ import {
   LabelStyle,
   ShadowMode,
   VerticalOrigin,
-  Ellipsoid,
 } from "../../index.js";
 
 describe("DataSources/CzmlDataSource", function () {
@@ -2243,10 +2245,11 @@ describe("DataSources/CzmlDataSource", function () {
         );
 
         const expectedPosition = new Cartesian3(1, 2, 3);
-        const expectedRotation = Transforms.rotationMatrixFromPositionVelocity(
-          expectedPosition,
-          expectedVelocityDirection,
-        );
+        const expectedRotation =
+          FixedFrameTransforms.rotationMatrixFromPositionVelocity(
+            expectedPosition,
+            expectedVelocityDirection,
+          );
         const expectedOrientation =
           Quaternion.fromRotationMatrix(expectedRotation);
 
@@ -8135,6 +8138,54 @@ describe("DataSources/CzmlDataSource", function () {
       expect(e = dataSource.entities.getById('constant_agi_rectangularSensor_environmentIntersectionColor_rgbaf')).toBeDefined();
       expect(e = dataSource.entities.getById('constant_agi_rectangularSensor_viewshedVisibleColor_rgbaf')).toBeDefined();
       expect(e = dataSource.entities.getById('constant_agi_rectangularSensor_viewshedOccludedColor_rgbaf')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_agi_groundElevationVolume_intersectionColor_rgbaf')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_lateralSurfaceMaterial_solidColor_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('material_groundElevationVolume_lateralSurfaceMaterial_image')).toBeDefined();
+      expect(e = dataSource.entities.getById('material_groundElevationVolume_lateralSurfaceMaterial_grid')).toBeDefined();
+      expect(e = dataSource.entities.getById('material_groundElevationVolume_lateralSurfaceMaterial_stripe')).toBeDefined();
+      expect(e = dataSource.entities.getById('material_groundElevationVolume_lateralSurfaceMaterial_checkerboard')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_lateralSurfaceMaterial_image_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_lateralSurfaceMaterial_grid_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_lateralSurfaceMaterial_stripe_evenColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_lateralSurfaceMaterial_stripe_oddColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_lateralSurfaceMaterial_checkerboard_evenColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_lateralSurfaceMaterial_checkerboard_oddColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_ellipsoidSurfaceMaterial_solidColor_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('material_groundElevationVolume_ellipsoidSurfaceMaterial_image')).toBeDefined();
+      expect(e = dataSource.entities.getById('material_groundElevationVolume_ellipsoidSurfaceMaterial_grid')).toBeDefined();
+      expect(e = dataSource.entities.getById('material_groundElevationVolume_ellipsoidSurfaceMaterial_stripe')).toBeDefined();
+      expect(e = dataSource.entities.getById('material_groundElevationVolume_ellipsoidSurfaceMaterial_checkerboard')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_ellipsoidSurfaceMaterial_image_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_ellipsoidSurfaceMaterial_grid_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_ellipsoidSurfaceMaterial_stripe_evenColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_ellipsoidSurfaceMaterial_stripe_oddColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_ellipsoidSurfaceMaterial_checkerboard_evenColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_ellipsoidSurfaceMaterial_checkerboard_oddColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_domeSurfaceMaterial_solidColor_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('material_groundElevationVolume_domeSurfaceMaterial_image')).toBeDefined();
+      expect(e = dataSource.entities.getById('material_groundElevationVolume_domeSurfaceMaterial_grid')).toBeDefined();
+      expect(e = dataSource.entities.getById('material_groundElevationVolume_domeSurfaceMaterial_stripe')).toBeDefined();
+      expect(e = dataSource.entities.getById('material_groundElevationVolume_domeSurfaceMaterial_checkerboard')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_domeSurfaceMaterial_image_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_domeSurfaceMaterial_grid_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_domeSurfaceMaterial_stripe_evenColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_domeSurfaceMaterial_stripe_oddColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_domeSurfaceMaterial_checkerboard_evenColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_domeSurfaceMaterial_checkerboard_oddColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_environmentOcclusionMaterial_solidColor_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('material_groundElevationVolume_environmentOcclusionMaterial_image')).toBeDefined();
+      expect(e = dataSource.entities.getById('material_groundElevationVolume_environmentOcclusionMaterial_grid')).toBeDefined();
+      expect(e = dataSource.entities.getById('material_groundElevationVolume_environmentOcclusionMaterial_stripe')).toBeDefined();
+      expect(e = dataSource.entities.getById('material_groundElevationVolume_environmentOcclusionMaterial_checkerboard')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_environmentOcclusionMaterial_image_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_environmentOcclusionMaterial_grid_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_environmentOcclusionMaterial_stripe_evenColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_environmentOcclusionMaterial_stripe_oddColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_environmentOcclusionMaterial_checkerboard_evenColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_groundElevationVolume_environmentOcclusionMaterial_checkerboard_oddColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_agi_groundElevationVolume_environmentIntersectionColor_rgbaf')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_agi_groundElevationVolume_viewshedVisibleColor_rgbaf')).toBeDefined();
+      expect(e = dataSource.entities.getById('constant_agi_groundElevationVolume_viewshedOccludedColor_rgbaf')).toBeDefined();
       expect(e = dataSource.entities.getById('constant_agi_fan_directions_unitSpherical')).toBeDefined();
       expect(e = dataSource.entities.getById('constant_agi_fan_directions_cartesian')).toBeDefined();
       expect(e = dataSource.entities.getById('constant_agi_fan_directions_unitCartesian')).toBeDefined();
@@ -8793,6 +8844,22 @@ describe("DataSources/CzmlDataSource", function () {
       expect(e = dataSource.entities.getById('reference_rectangularSensor_environmentOcclusionMaterial_grid')).toBeDefined();
       expect(e = dataSource.entities.getById('reference_rectangularSensor_environmentOcclusionMaterial_stripe')).toBeDefined();
       expect(e = dataSource.entities.getById('reference_rectangularSensor_environmentOcclusionMaterial_checkerboard')).toBeDefined();
+      expect(e = dataSource.entities.getById('reference_groundElevationVolume_lateralSurfaceMaterial_image')).toBeDefined();
+      expect(e = dataSource.entities.getById('reference_groundElevationVolume_lateralSurfaceMaterial_grid')).toBeDefined();
+      expect(e = dataSource.entities.getById('reference_groundElevationVolume_lateralSurfaceMaterial_stripe')).toBeDefined();
+      expect(e = dataSource.entities.getById('reference_groundElevationVolume_lateralSurfaceMaterial_checkerboard')).toBeDefined();
+      expect(e = dataSource.entities.getById('reference_groundElevationVolume_ellipsoidSurfaceMaterial_image')).toBeDefined();
+      expect(e = dataSource.entities.getById('reference_groundElevationVolume_ellipsoidSurfaceMaterial_grid')).toBeDefined();
+      expect(e = dataSource.entities.getById('reference_groundElevationVolume_ellipsoidSurfaceMaterial_stripe')).toBeDefined();
+      expect(e = dataSource.entities.getById('reference_groundElevationVolume_ellipsoidSurfaceMaterial_checkerboard')).toBeDefined();
+      expect(e = dataSource.entities.getById('reference_groundElevationVolume_domeSurfaceMaterial_image')).toBeDefined();
+      expect(e = dataSource.entities.getById('reference_groundElevationVolume_domeSurfaceMaterial_grid')).toBeDefined();
+      expect(e = dataSource.entities.getById('reference_groundElevationVolume_domeSurfaceMaterial_stripe')).toBeDefined();
+      expect(e = dataSource.entities.getById('reference_groundElevationVolume_domeSurfaceMaterial_checkerboard')).toBeDefined();
+      expect(e = dataSource.entities.getById('reference_groundElevationVolume_environmentOcclusionMaterial_image')).toBeDefined();
+      expect(e = dataSource.entities.getById('reference_groundElevationVolume_environmentOcclusionMaterial_grid')).toBeDefined();
+      expect(e = dataSource.entities.getById('reference_groundElevationVolume_environmentOcclusionMaterial_stripe')).toBeDefined();
+      expect(e = dataSource.entities.getById('reference_groundElevationVolume_environmentOcclusionMaterial_checkerboard')).toBeDefined();
       expect(e = dataSource.entities.getById('reference_fan_material_image')).toBeDefined();
       expect(e = dataSource.entities.getById('reference_fan_material_grid')).toBeDefined();
       expect(e = dataSource.entities.getById('reference_fan_material_stripe')).toBeDefined();
@@ -10090,6 +10157,54 @@ describe("DataSources/CzmlDataSource", function () {
       expect(e = dataSource.entities.getById('sampled_rectangularSensor_environmentIntersectionColor_rgbaf')).toBeDefined();
       expect(e = dataSource.entities.getById('sampled_rectangularSensor_viewshedVisibleColor_rgbaf')).toBeDefined();
       expect(e = dataSource.entities.getById('sampled_rectangularSensor_viewshedOccludedColor_rgbaf')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_intersectionColor_rgbaf')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_lateralSurfaceMaterial_solidColor_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_lateralSurfaceMaterial_image')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_lateralSurfaceMaterial_grid')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_lateralSurfaceMaterial_stripe')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_lateralSurfaceMaterial_checkerboard')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_lateralSurfaceMaterial_image_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_lateralSurfaceMaterial_grid_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_lateralSurfaceMaterial_stripe_evenColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_lateralSurfaceMaterial_stripe_oddColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_lateralSurfaceMaterial_checkerboard_evenColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_lateralSurfaceMaterial_checkerboard_oddColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_ellipsoidSurfaceMaterial_solidColor_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_ellipsoidSurfaceMaterial_image')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_ellipsoidSurfaceMaterial_grid')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_ellipsoidSurfaceMaterial_stripe')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_ellipsoidSurfaceMaterial_checkerboard')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_ellipsoidSurfaceMaterial_image_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_ellipsoidSurfaceMaterial_grid_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_ellipsoidSurfaceMaterial_stripe_evenColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_ellipsoidSurfaceMaterial_stripe_oddColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_ellipsoidSurfaceMaterial_checkerboard_evenColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_ellipsoidSurfaceMaterial_checkerboard_oddColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_domeSurfaceMaterial_solidColor_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_domeSurfaceMaterial_image')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_domeSurfaceMaterial_grid')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_domeSurfaceMaterial_stripe')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_domeSurfaceMaterial_checkerboard')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_domeSurfaceMaterial_image_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_domeSurfaceMaterial_grid_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_domeSurfaceMaterial_stripe_evenColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_domeSurfaceMaterial_stripe_oddColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_domeSurfaceMaterial_checkerboard_evenColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_domeSurfaceMaterial_checkerboard_oddColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_environmentOcclusionMaterial_solidColor_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_environmentOcclusionMaterial_image')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_environmentOcclusionMaterial_grid')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_environmentOcclusionMaterial_stripe')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_environmentOcclusionMaterial_checkerboard')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_environmentOcclusionMaterial_image_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_environmentOcclusionMaterial_grid_color')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_environmentOcclusionMaterial_stripe_evenColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_environmentOcclusionMaterial_stripe_oddColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_environmentOcclusionMaterial_checkerboard_evenColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_environmentOcclusionMaterial_checkerboard_oddColor')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_environmentIntersectionColor_rgbaf')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_viewshedVisibleColor_rgbaf')).toBeDefined();
+      expect(e = dataSource.entities.getById('sampled_groundElevationVolume_viewshedOccludedColor_rgbaf')).toBeDefined();
       expect(e = dataSource.entities.getById('sampled_fan_material_solidColor_color')).toBeDefined();
       expect(e = dataSource.entities.getById('sampled_fan_material_image')).toBeDefined();
       expect(e = dataSource.entities.getById('sampled_fan_material_grid')).toBeDefined();

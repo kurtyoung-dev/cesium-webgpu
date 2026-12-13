@@ -6,16 +6,14 @@
 // @purpose Verifies 3-cascade [250, 42, 7] m JONSWAP+TMA spectral synthesis and shoaling Hs monotonicity, band-limited vertex mip sampling, 3-layer Stockham IFFT + dual mip chain vs f64 IDFT, ping-pong OceanFoamAdvect persistence without a copy texture, GlobeWater-sourced f64 RTE vessel wakes, 17-constituent EOT20 TCG1 tide atlas with TideModel fallback, unchanged-scene-time compute pause, the spectrum-model selector (renderer InitParams word 11 for a primitive and the GlobeWaterOcean facade, the shipped WGSL branch, the compiled kernel's H0), and kills 11 behavioral mutants (M1..M4, R1..R3, R5, R8, plus the renderer and WGSL selector mutants) with AssertionError.
 // @status ACTIVE
 
+import { Cartesian3, Ellipsoid, JulianDate } from "@cesium/core";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import Ellipsoid from "../../packages/engine/Source/Core/Ellipsoid.js";
 import HarmonicTideModel from "../../packages/engine/Source/Core/HarmonicTideModel.js";
-import JulianDate from "../../packages/engine/Source/Core/JulianDate.js";
 import TidalConstituents from "../../packages/engine/Source/Core/TidalConstituents.js";
 import TideConstituentGrid from "../../packages/engine/Source/Core/TideConstituentGrid.js";
 import TideModel from "../../packages/engine/Source/Core/TideModel.js";

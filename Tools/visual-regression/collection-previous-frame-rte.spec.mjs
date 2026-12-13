@@ -33,15 +33,13 @@
 //
 // Run: node --test Tools/visual-regression/collection-previous-frame-rte.spec.mjs
 
+import { Cartesian3, EncodedCartesian3, Matrix4 } from "@cesium/core";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import EncodedCartesian3 from "../../packages/engine/Source/Core/EncodedCartesian3.js";
-import Matrix4 from "../../packages/engine/Source/Core/Matrix4.js";
 import { mkLaneTmp, removeLaneTmp } from "../lib/lane-tmp.mjs";
 
 const directory = dirname(fileURLToPath(import.meta.url));

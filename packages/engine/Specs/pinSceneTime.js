@@ -1,4 +1,4 @@
-import { JulianDate } from "../index.js";
+import { JulianDate } from "@cesium/core";
 
 /**
  * A scene time at which the sun is well above the horizon at every camera of the

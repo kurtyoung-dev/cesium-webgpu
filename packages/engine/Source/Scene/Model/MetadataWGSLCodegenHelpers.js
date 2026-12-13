@@ -5,7 +5,7 @@
  * @private
  * @module MetadataWGSLCodegenHelpers
  */
-import defined from "../../Core/defined.js";
+import { defined } from "@cesium/core";
 import ModelUtility from "./ModelUtility.js";
 import MetadataType from "../MetadataType.js";
 import {

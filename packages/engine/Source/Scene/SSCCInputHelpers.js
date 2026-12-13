@@ -4,17 +4,19 @@
  *
  * @private
  */
-import Cartesian2 from "../Core/Cartesian2.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartesian4 from "../Core/Cartesian4.js";
-import Cartographic from "../Core/Cartographic.js";
-import defined from "../Core/defined.js";
-import HeadingPitchRoll from "../Core/HeadingPitchRoll.js";
-import IntersectionTests from "../Core/IntersectionTests.js";
-import CesiumMath from "../Core/Math.js";
-import OrthographicFrustum from "../Core/OrthographicFrustum.js";
-import Plane from "../Core/Plane.js";
-import Ray from "../Core/Ray.js";
+import {
+  Cartesian2,
+  Cartesian3,
+  Cartesian4,
+  Cartographic,
+  defined,
+  HeadingPitchRoll,
+  IntersectionTests,
+  Math as CesiumMath,
+  OrthographicFrustum,
+  Plane,
+  Ray,
+} from "@cesium/core";
 import SceneMode from "./SceneMode.js";
 import SceneTransforms from "./SceneTransforms.js";
 

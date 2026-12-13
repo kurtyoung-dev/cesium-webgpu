@@ -14,10 +14,7 @@
  * @module WebGPUCSMRenderer
  */
 
-import Matrix4 from "../../Core/Matrix4.js";
-import Cartesian3 from "../../Core/Cartesian3.js";
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import defined from "../../Core/defined.js";
+import { Cartesian3, defined, EncodedCartesian3, Matrix4 } from "@cesium/core";
 import WebGPUBuffer from "./WebGPUBuffer.js";
 import { renderCSMCastPass } from "./WebGPUCSMCastPass.js";
 import type { DebugStatsObject } from "../GraphicsContext.js";

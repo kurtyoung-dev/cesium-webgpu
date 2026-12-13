@@ -86,12 +86,14 @@ const stageWgsl = Object.fromEntries(
 
 enableEngineTsResolution();
 
-const engineModule = async (relative) =>
-  (
-    await import(
-      pathToFileURL(path.join(root, "packages/engine/Source", relative)).href
-    )
-  ).default;
+const engineModule = async (relative) => {
+  const enginePath = path.join(root, "packages/engine/Source", relative);
+  const fullPath =
+    !fs.existsSync(enginePath) && relative.startsWith("Core/")
+      ? path.join(root, "packages/core/Source", relative.slice(5))
+      : enginePath;
+  return (await import(pathToFileURL(fullPath).href)).default;
+};
 
 const Matrix3 = await engineModule("Core/Matrix3.js");
 const Matrix4 = await engineModule("Core/Matrix4.js");

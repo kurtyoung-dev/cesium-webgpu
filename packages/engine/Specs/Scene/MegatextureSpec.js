@@ -1,9 +1,5 @@
-import {
-  Cartesian3,
-  Megatexture,
-  MetadataComponentType,
-  RuntimeError,
-} from "../../index.js";
+import { Cartesian3, RuntimeError } from "@cesium/core";
+import { Megatexture, MetadataComponentType } from "../../index.js";
 import createScene from "../../../../Specs/createScene.js";
 
 describe("Scene/Megatexture", function () {

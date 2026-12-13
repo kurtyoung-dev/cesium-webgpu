@@ -1,4 +1,5 @@
-import { RuntimeError, ShaderCache } from "../../index.js";
+import { RuntimeError } from "@cesium/core";
+import { ShaderCache } from "../../index.js";
 
 describe("Renderer/ShaderProgram parallel compilation", function () {
   let cache;

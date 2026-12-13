@@ -1,10 +1,8 @@
+import { Math as CesiumMath, Rectangle, RuntimeError } from "@cesium/core";
 import {
-  Math as CesiumMath,
-  Rectangle,
   Request,
   RequestScheduler,
   Resource,
-  RuntimeError,
   WebMercatorTilingScheme,
   Imagery,
   ImageryLayer,
@@ -12,7 +10,6 @@ import {
   ImageryState,
   Google2DImageryProvider,
 } from "../../index.js";
-
 import pollToPromise from "../../../../Specs/pollToPromise.js";
 
 describe("Scene/Google2DImageryProvider", function () {

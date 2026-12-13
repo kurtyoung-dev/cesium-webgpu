@@ -1,13 +1,15 @@
-import BoundingSphere from "../Core/BoundingSphere.js";
-import BoxOutlineGeometry from "../Core/BoxOutlineGeometry.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Check from "../Core/Check.js";
-import ColorGeometryInstanceAttribute from "../Core/ColorGeometryInstanceAttribute.js";
-import GeometryInstance from "../Core/GeometryInstance.js";
-import Matrix3 from "../Core/Matrix3.js";
-import Matrix4 from "../Core/Matrix4.js";
-import CesiumMath from "../Core/Math.js";
-import OrientedBoundingBox from "../Core/OrientedBoundingBox.js";
+import {
+  BoundingSphere,
+  BoxOutlineGeometry,
+  Cartesian3,
+  Check,
+  ColorGeometryInstanceAttribute,
+  GeometryInstance,
+  Math as CesiumMath,
+  Matrix3,
+  Matrix4,
+  OrientedBoundingBox,
+} from "@cesium/core";
 import PerInstanceColorAppearance from "./PerInstanceColorAppearance.js";
 import Primitive from "./Primitive.js";
 
@@ -117,13 +119,13 @@ class TileOrientedBoundingBox {
   }
 
   /**
-   * Determines which side of a plane this box is located.
+   * Determines which side of a plane this box is located:
+   * {@link Intersect.INSIDE} if the entire box is on the side the plane's normal points to,
+   * {@link Intersect.OUTSIDE} if the entire box is on the opposite side, or
+   * {@link Intersect.INTERSECTING} if the box intersects the plane.
    *
    * @param {Plane} plane The plane to test against.
-   * @returns {Intersect} {@link Intersect.INSIDE} if the entire box is on the side of the plane
-   *                      the normal is pointing, {@link Intersect.OUTSIDE} if the entire box is
-   *                      on the opposite side, and {@link Intersect.INTERSECTING} if the box
-   *                      intersects the plane.
+   * @returns {Intersect} The side of the plane the box is on.
    */
   intersectPlane(plane) {
     //>>includeStart('debug', pragmas.debug);

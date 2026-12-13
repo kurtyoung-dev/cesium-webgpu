@@ -1,3 +1,4 @@
+import { defined, DeveloperError } from "@cesium/core";
 /**
  * WebGPU shader module implementation for WGSL shader compilation.
  * Provides shader creation, pipeline state management, and bind group layouts.
@@ -11,9 +12,6 @@
  */
 
 /// <reference types="@webgpu/types" />
-
-import DeveloperError from "../../Core/DeveloperError.js";
-import defined from "../../Core/defined.js";
 
 /**
  * Options for creating a shader module

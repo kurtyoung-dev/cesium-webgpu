@@ -86,7 +86,7 @@ const { default: ClippingPolygonCollection } = await importEngine(
 const { default: ClippingPolygon } = await importEngine(
   "Scene/ClippingPolygon.js",
 );
-const { default: Cartesian3 } = await importEngine("Core/Cartesian3.js");
+const { Cartesian3 } = await import("@cesium/core");
 
 const positions = Cartesian3.fromRadiansArray([
   -1.3194369277314022, 0.6988062530900625, -1.31941, 0.69879,

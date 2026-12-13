@@ -1,6 +1,5 @@
-import Cartesian3 from "../Core/Cartesian3.js";
+import { Cartesian3, defined } from "@cesium/core";
 import CloudRenderMode from "./CloudRenderMode.js";
-import defined from "../Core/defined.js";
 import {
   STAR_MODULATION_INFLECTION,
   STAR_MODULATION_STEEPNESS,

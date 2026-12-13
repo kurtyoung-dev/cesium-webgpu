@@ -23,7 +23,7 @@
  *
  * @module Scene/Weather/WeatherProvider
  */
-import Event from "../../Core/Event.js";
+import { Event } from "@cesium/core";
 import { retainWeatherWorker } from "./WeatherTaskProcessor.js";
 import {
   cloneCloudMaterialFlow,

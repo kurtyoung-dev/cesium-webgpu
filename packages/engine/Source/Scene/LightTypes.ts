@@ -1,3 +1,4 @@
+import { Cartesian3, Color, defined, Math as CesiumMath } from "@cesium/core";
 /**
  * Light-source classes and collection packing for scene lighting.
  *
@@ -8,11 +9,6 @@
  *
  * @module Light
  */
-
-import Cartesian3 from "../Core/Cartesian3.js";
-import Color from "../Core/Color.js";
-import defined from "../Core/defined.js";
-import CesiumMath from "../Core/Math.js";
 
 /**
  * The type of a light source. Maps to the `lightType` field in WGSL shaders.

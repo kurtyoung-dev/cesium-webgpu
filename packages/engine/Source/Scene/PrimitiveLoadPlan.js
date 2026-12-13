@@ -1,10 +1,12 @@
-import Check from "../Core/Check.js";
-import ComponentDatatype from "../Core/ComponentDatatype.js";
-import defined from "../Core/defined.js";
-import IndexDatatype from "../Core/IndexDatatype.js";
+import {
+  AttributeType,
+  Check,
+  ComponentDatatype,
+  IndexDatatype,
+  defined,
+} from "@cesium/core";
 import Buffer from "../Renderer/Buffer.js";
 import BufferUsage from "../Renderer/BufferUsage.js";
-import AttributeType from "./AttributeType.js";
 import ModelComponents from "./ModelComponents.js";
 import { bumpGeometryRevision } from "./Model/ModelPrimitiveGeometry.js";
 import PrimitiveOutlineGenerator from "./Model/PrimitiveOutlineGenerator.js";
@@ -209,6 +211,14 @@ function generateOutlines(loadPlan) {
   indices.typedArray = generator.updatedTriangleIndices;
   indices.indexDatatype = IndexDatatype.fromTypedArray(indices.typedArray);
 
+  // Some vertices may be copied due to the addition of the new attribute
+  // which may have multiple values at a vertex depending on the face
+  const { attributePlans } = loadPlan;
+  for (let i = 0; i < attributePlans.length; i++) {
+    const { attribute } = attributePlans[i];
+    attribute.typedArray = generator.updateAttribute(attribute.typedArray);
+  }
+
   // The outline generator creates a new attribute for the outline coordinates
   // that are used with a lookup texture.
   const outlineCoordinates = makeOutlineCoordinatesAttribute(
@@ -219,23 +229,11 @@ function generateOutlines(loadPlan) {
   outlineCoordinatesPlan.loadTypedArray = false;
   loadPlan.attributePlans.push(outlineCoordinatesPlan);
   primitive.outlineCoordinates = outlineCoordinatesPlan.attribute;
-
-  // Some vertices may be copied due to the addition of the new attribute
-  // which may have multiple values at a vertex depending on the face
-  const attributePlans = loadPlan.attributePlans;
-  const attributesLength = loadPlan.attributePlans.length;
-  for (let i = 0; i < attributesLength; i++) {
-    const attribute = attributePlans[i].attribute;
-    attribute.typedArray = generator.updateAttribute(attribute.typedArray);
-  }
-
-  // C9-17 Slice B — CESIUM_primitive_outline is a post-load geometry mutation:
-  // it replaces the index typed array and reindexes every attribute's typed
-  // array (and added the outline-coordinates attribute above). Stamp the
-  // geometry revision on each mutated source object so the WebGPU geometry
-  // cache's positive-path validation invalidates exactly once.
+  // Stamp the geometry revision on each mutated source object so the WebGPU
+  // geometry cache's positive-path validation invalidates once after
+  // CESIUM_primitive_outline post-load reindexing and attribute addition.
   bumpGeometryRevision(indices);
-  for (let i = 0; i < attributesLength; i++) {
+  for (let i = 0; i < attributePlans.length; i++) {
     bumpGeometryRevision(attributePlans[i].attribute);
   }
 }
@@ -253,9 +251,8 @@ function makeOutlineCoordinatesAttribute(outlineCoordinatesTypedArray) {
 }
 
 function setupGaussianSplatBuffers(loadPlan, context) {
-  const attributePlans = loadPlan.attributePlans;
-  const attrLen = attributePlans.length;
-  for (let i = 0; i < attrLen; i++) {
+  const { attributePlans } = loadPlan;
+  for (let i = 0; i < attributePlans.length; i++) {
     const attributePlan = attributePlans[i];
     attributePlan.loadBuffer = false;
     attributePlan.loadTypedArray = true;
@@ -271,15 +268,11 @@ function generateBuffers(loadPlan, context) {
 }
 
 function generateAttributeBuffers(attributePlans, context) {
-  const attributesLength = attributePlans.length;
-  for (let i = 0; i < attributesLength; i++) {
-    const attributePlan = attributePlans[i];
-    const attribute = attributePlan.attribute;
-    const typedArray = attribute.typedArray;
-
-    if (attributePlan.loadBuffer) {
+  for (let i = 0; i < attributePlans.length; i++) {
+    const { attribute, loadBuffer, loadTypedArray } = attributePlans[i];
+    if (loadBuffer) {
       const buffer = Buffer.createVertexBuffer({
-        typedArray: typedArray,
+        typedArray: attribute.typedArray,
         context: context,
         usage: BufferUsage.STATIC_DRAW,
       });
@@ -287,7 +280,7 @@ function generateAttributeBuffers(attributePlans, context) {
       attribute.buffer = buffer;
     }
 
-    if (!attributePlan.loadTypedArray) {
+    if (!loadTypedArray) {
       attribute.typedArray = undefined;
     }
   }

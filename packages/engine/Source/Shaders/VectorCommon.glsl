@@ -9,10 +9,8 @@ uniform highp sampler2D u_vectorSegmentTexture;
 uniform highp sampler2D u_vectorWidthTexture;
 uniform highp sampler2D u_vectorSegmentPrimitiveIndicesTexture;
 uniform highp sampler2D u_vectorGridCellIndicesTexture;
-#ifdef VECTOR_WIDTH_IN_METERS
 // Ground size, in meters, of the tile's UV domain.
 uniform vec2 u_vectorMetersPerUv;
-#endif
 #endif
 
 #ifdef HAS_VECTOR_POLYGONS
@@ -78,84 +76,28 @@ const float vectorCoverageRadius = 0.5;
 const float vectorCoverageRadius = 0.0;
 #endif
 
-// Largest UV-Jacobian condition number (ratio of singular values) this shader
-// will still invert. Above it the matrix carries no usable pixel metric and the
-// fragment is abandoned. See `vectorPolylineRender` for why an exactly-zero
-// determinant is not a sufficient test. Must match
-// `GlobeTerrain.wgsl::VECTOR_UV_JACOBIAN_MAX_CONDITION`.
-const float VECTOR_UV_JACOBIAN_MAX_CONDITION = 1.0e3;
+// Straight-alpha "over". The base is translucent in a blended imagery pass.
+vec4 vectorAlphaOver(vec4 color, vec4 baseColor)
+{
+    float alpha = color.a + baseColor.a * (1.0 - color.a);
+    if (alpha <= 0.0)
+    {
+        return vec4(0.0);
+    }
+    vec3 rgb = (color.rgb * color.a + baseColor.rgb * baseColor.a * (1.0 - color.a)) / alpha;
+    return vec4(rgb, alpha);
+}
 
 // Drape vector polylines onto the terrain surface. The fragment's
 // tile UV picks a grid cell, then only that cell's line segments (packed in
 // tile-local UV space) are tested for proximity. Within the line width, the
 // vector color is alpha-composited over the terrain (no discard).
-vec4 vectorPolylineRender(vec2 vectorUv, vec4 baseColor)
+vec4 vectorPolylineRender(vec2 vectorUv, vec3 positionEC, vec4 baseColor)
 {
 #ifdef HAS_VECTOR_POLYLINES
-    // Inverse UV-per-pixel Jacobian: measures line distance in screen pixels so
-    // width stays constant under anisotropic (oblique) foreshortening.
-    //
-    // A SINGULAR Jacobian has no inverse, so there is no pixel-space distance
-    // and no line can be in range. Terrain SKIRT quads are exactly that case on
-    // every tile: `HeightmapTessellator` derives a skirt vertex's u/v from the
-    // UNMOVED edge longitude/latitude, so a north/south skirt carries a
-    // bit-identical `v` at all four corners of every quad and the determinant
-    // is exactly zero. `inverse()` is UNDEFINED there — it happens to divide by
-    // zero and produce Inf/NaN, which makes the comparison below false and
-    // drapes nothing, but that is the driver's choice, not this shader's. Say
-    // it explicitly so the two backends agree by construction: the WGSL twin
-    // has no `inverse()` builtin, and its hand-rolled substitute returning a
-    // zero matrix for this case painted the whole skirt ring
-    // (NEW-WEBGPU-VECTOR-DRAPING-HORIZONTAL-STREAKS).
-    //
-    // An exactly-zero determinant is NOT a sufficient test, which is what
-    // NEW-WEBGL-VECTOR-DRAPING-RESIDUAL-EXTENT turned out to be. The shader
-    // never sees the skirt's exact algebra; it sees `dFdx`/`dFdy` of a
-    // PERSPECTIVE-INTERPOLATED varying. Interpolating a bit-identical attribute
-    // still divides by the interpolated 1/w, so the recovered `v` lands within
-    // an ulp or so of the edge value rather than on it, and on a skirt seen
-    // edge-on (nadir) the quad's screen footprint collapses, which amplifies
-    // that residue AND inflates the `u` derivatives. The determinant is then
-    // small-but-nonzero, the guard above lets it through, and the inverted
-    // matrix reports a pixel distance far shorter than the true one — the
-    // fragment gets painted with a segment tens or hundreds of pixels away.
-    //
-    // So reject on the CONDITION NUMBER instead, which is what "this matrix
-    // carries no usable pixel metric" actually means. For a 2x2,
-    // ‖M‖_F² = σmax² + σmin² and |det| = σmax·σmin, so ‖M‖_F² / |det| is
-    // exactly κ + 1/κ — a scale-invariant, sqrt-free read of the conditioning
-    // that no tile size, zoom level or line width can shift. A skirt lands in
-    // the 1e4..1e6 band because its small singular value is pure interpolation
-    // residue; legitimate grazing foreshortening on a drawn tile stays under
-    // ~100 (past ~1e3 the tile is thinner than a pixel and has nothing to
-    // drape). The first term still catches the exactly-singular case, including
-    // the all-zero matrix that the ratio test cannot see.
-    mat2 uvJacobian = mat2(dFdx(vectorUv), dFdy(vectorUv));
-    float uvJacobianDet = uvJacobian[0].x * uvJacobian[1].y - uvJacobian[1].x * uvJacobian[0].y;
-    float uvJacobianNormSquared = dot(uvJacobian[0], uvJacobian[0]) + dot(uvJacobian[1], uvJacobian[1]);
-    bool uvJacobianUnusable =
-        abs(uvJacobianDet) < 1.0e-20 ||
-        uvJacobianNormSquared > VECTOR_UV_JACOBIAN_MAX_CONDITION * abs(uvJacobianDet);
-
-#ifdef VECTOR_WIDTH_IN_METERS
+    // A width in pixels is sized at the fragment's depth, which is independent of the surface orientation.
     mat2 metersFromUv = mat2(u_vectorMetersPerUv.x, 0.0, 0.0, u_vectorMetersPerUv.y);
-    // Edge distances are always compared in pixels, whatever unit a width was authored in,
-    // so ground meters are converted using the coarser of the two screen axes.
-    // Computed unconditionally so the derivatives stay in uniform control flow.
-    float pixelsPerMeter = 1.0 / max(
-        length(metersFromUv * dFdx(vectorUv)),
-        length(metersFromUv * dFdy(vectorUv)));
-#endif
-
-    // Every dFdx/dFdy in this function is evaluated above, so abandoning the
-    // fragment here keeps them all in uniform control flow. The meters path
-    // needs the same rejection: a singular Jacobian collapses both screen-space
-    // derivative lengths and drives pixelsPerMeter to Inf.
-    if (uvJacobianUnusable)
-    {
-        return baseColor;
-    }
-    mat2 screenFromUv = inverse(uvJacobian);
+    float metersPerPixel = czm_metersPerPixel(vec4(positionEC, 1.0));
 
     // A tile without polylines binds a 1x1 placeholder; a real grid header
     // [gridWidth, gridHeight, ...] is at least 3 texels.
@@ -189,14 +131,13 @@ vec4 vectorPolylineRender(vec2 vectorUv, vec4 baseColor)
 
 #if defined(VECTOR_WIDTH_MIXED_UNITS)
         // A negative width marks a width in meters; see VectorPipeline.
-        float edgeDistance = width < 0.0
-            ? (length(metersFromUv * offsetToLine) - halfWidth) * pixelsPerMeter
-            : length(screenFromUv * offsetToLine) - halfWidth;
+        float halfWidthMeters = width < 0.0 ? halfWidth : halfWidth * metersPerPixel;
 #elif defined(VECTOR_WIDTH_IN_METERS)
-        float edgeDistance = (length(metersFromUv * offsetToLine) - halfWidth) * pixelsPerMeter;
+        float halfWidthMeters = halfWidth;
 #else
-        float edgeDistance = length(screenFromUv * offsetToLine) - halfWidth;
+        float halfWidthMeters = halfWidth * metersPerPixel;
 #endif
+        float edgeDistance = (length(metersFromUv * offsetToLine) - halfWidthMeters) / metersPerPixel;
 
         if (edgeDistance < nearestEdgeDistance)
         {
@@ -229,7 +170,7 @@ vec4 vectorPolylineRender(vec2 vectorUv, vec4 baseColor)
     ivec2 primitiveUv = vectorIndexToUv(nearestPrimitiveIndex, primitiveTextureSize);
     vec4 vectorColor = texelFetch(u_vectorColorTexture, primitiveUv, 0);
     vectorColor.a *= coverage;
-    return vectorColor * vec4(vectorColor.aaa, 1.0) + baseColor * (1.0 - vectorColor.a);
+    return vectorAlphaOver(vectorColor, baseColor);
 #else
     return baseColor;
 #endif
@@ -249,7 +190,7 @@ vec4 vectorCompositePolygonFill(vec4 baseColor, int primitiveIndex, bool inside,
 
     ivec2 primitiveUv = vectorIndexToUv(primitiveIndex, primitiveTextureSize);
     vec4 fillColor = texelFetch(u_vectorColorTexture, primitiveUv, 0);
-    return fillColor * vec4(fillColor.aaa, 1.0) + baseColor * (1.0 - fillColor.a);
+    return vectorAlphaOver(fillColor, baseColor);
 }
 
 // True if a horizontal +x ray from p crosses the edge. The half-open interval

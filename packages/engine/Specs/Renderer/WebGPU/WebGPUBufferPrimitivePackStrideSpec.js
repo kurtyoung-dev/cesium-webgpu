@@ -1,10 +1,12 @@
+import {
+  Cartesian3,
+  Cartographic,
+  ComponentDatatype,
+  GeographicProjection,
+  Matrix4,
+} from "@cesium/core";
 import "./installWebGPUTestConstants.js";
 
-import Cartesian3 from "../../../Source/Core/Cartesian3.js";
-import Cartographic from "../../../Source/Core/Cartographic.js";
-import ComponentDatatype from "../../../Source/Core/ComponentDatatype.js";
-import GeographicProjection from "../../../Source/Core/GeographicProjection.js";
-import Matrix4 from "../../../Source/Core/Matrix4.js";
 import BufferPointCollection from "../../../Source/Scene/BufferPointCollection.js";
 import BufferPolylineCollection from "../../../Source/Scene/BufferPolylineCollection.js";
 import BufferPolygonCollection from "../../../Source/Scene/BufferPolygonCollection.js";

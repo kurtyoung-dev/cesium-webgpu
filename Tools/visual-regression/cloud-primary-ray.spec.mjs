@@ -3,15 +3,13 @@
 // This source-and-math contract renders no pixels and makes no claim about
 // screenshot causality or the visual magnitude of the row inversion.
 
+import { Cartesian4, ClipSpaceConvention, Matrix4 } from "@cesium/core";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import nodeTest from "node:test";
 import { isDeepStrictEqual } from "node:util";
 
-import Cartesian4 from "../../packages/engine/Source/Core/Cartesian4.js";
-import ClipSpaceConvention from "../../packages/engine/Source/Core/ClipSpaceConvention.js";
-import Matrix4 from "../../packages/engine/Source/Core/Matrix4.js";
 import {
   evaluate,
   parseExpression,

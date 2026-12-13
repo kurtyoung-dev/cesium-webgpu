@@ -1,10 +1,5 @@
-import {
-  WebGLConstants,
-  WindingOrder,
-  GraphicsCapabilities,
-  RenderState,
-} from "../../index.js";
-
+import { WebGLConstants, WindingOrder } from "@cesium/core";
+import { GraphicsCapabilities, RenderState } from "../../index.js";
 import createContext from "../../../../Specs/createContext.js";
 
 describe(

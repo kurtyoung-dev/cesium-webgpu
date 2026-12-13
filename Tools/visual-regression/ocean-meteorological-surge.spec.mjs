@@ -22,9 +22,7 @@ const enginePath = (p) => path.join(root, "packages/engine/Source", p);
 const importEngine = async (p) =>
   await import(pathToFileURL(enginePath(p)).href);
 
-const { default: Cartesian3 } = await importEngine("Core/Cartesian3.js");
-const { default: Ellipsoid } = await importEngine("Core/Ellipsoid.js");
-const { default: JulianDate } = await importEngine("Core/JulianDate.js");
+const { Cartesian3, Ellipsoid, JulianDate } = await import("@cesium/core");
 const { default: VerticalDatum } = await importEngine("Core/VerticalDatum.js");
 const { computeSeaLevelOffset } = await importEngine(
   "Scene/OceanSurfacePrimitive.js",

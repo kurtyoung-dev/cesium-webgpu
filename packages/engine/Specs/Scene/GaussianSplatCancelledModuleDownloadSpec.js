@@ -1,10 +1,12 @@
 import {
   defined,
-  GaussianSplatSorter,
-  GaussianSplatTextureGenerator,
   HeadingPitchRange,
   Math as CesiumMath,
   PerspectiveFrustum,
+} from "@cesium/core";
+import {
+  GaussianSplatSorter,
+  GaussianSplatTextureGenerator,
   RequestScheduler,
   ResourceCache,
   TaskProcessor,

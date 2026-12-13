@@ -106,11 +106,7 @@ export { default as Scene } from "./Scene.js";
 export { default as SceneMode } from "./SceneMode.js";
 export { default as Pass } from "../Renderer/Pass.js";
 export { selectClassificationBoundingVolume } from "../Renderer/WebGPU/WebGPUClassificationBoundingVolume.js";
-export { default as BoundingSphere } from "../Core/BoundingSphere.js";
-export { default as OrientedBoundingBox } from "../Core/OrientedBoundingBox.js";
-export { default as Cartesian3 } from "../Core/Cartesian3.js";
-export { default as PerspectiveFrustum } from "../Core/PerspectiveFrustum.js";
-export { default as OrthographicOffCenterFrustum } from "../Core/OrthographicOffCenterFrustum.js";
+export { BoundingSphere, OrientedBoundingBox, Cartesian3, PerspectiveFrustum, OrthographicOffCenterFrustum } from "@cesium/core";
 `;
 
 const PVS_REAL = [
@@ -662,9 +658,7 @@ function exposeQueuePath(source) {
 export { updateAndQueueCommands as __updateAndQueueCommands };
 export { selectClassificationBoundingVolume as __select } from "../Renderer/WebGPU/WebGPUClassificationBoundingVolume.js";
 export { default as __ClassificationType } from "./ClassificationType.js";
-export { default as __Matrix4 } from "../Core/Matrix4.js";
-export { default as __BoundingSphere } from "../Core/BoundingSphere.js";
-export { default as __Cartesian3 } from "../Core/Cartesian3.js";
+export { Matrix4 as __Matrix4, BoundingSphere as __BoundingSphere, Cartesian3 as __Cartesian3 } from "@cesium/core";
 export { default as __SceneMode } from "./SceneMode.js";
 `;
 }

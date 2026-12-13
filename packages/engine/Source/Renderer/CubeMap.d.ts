@@ -8,7 +8,7 @@
  * real types at the boundary.
  */
 
-import type Cartesian3 from "../Core/Cartesian3.js";
+import type { Cartesian3 } from "@cesium/core";
 import type Sampler from "./Sampler.js";
 import type Texture from "./Texture.js";
 import type { TextureSource } from "./Texture.js";

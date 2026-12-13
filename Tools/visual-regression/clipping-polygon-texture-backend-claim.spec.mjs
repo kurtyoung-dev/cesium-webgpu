@@ -92,8 +92,7 @@ const { default: ClippingPolygonCollection } = await importEngine(
 const { default: ClippingPolygon } = await importEngine(
   "Scene/ClippingPolygon.js",
 );
-const { default: Cartesian3 } = await importEngine("Core/Cartesian3.js");
-const { default: Rectangle } = await importEngine("Core/Rectangle.js");
+const { Cartesian3, Rectangle } = await import("@cesium/core");
 const { default: FeatureRendererKey } = await importEngine(
   "Renderer/FeatureRendererKey.js",
 );

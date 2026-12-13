@@ -1,7 +1,4 @@
-import Cartesian3 from "./Cartesian3.js";
-import Check from "./Check.js";
-import DeveloperError from "./DeveloperError.js";
-import RuntimeError from "./RuntimeError.js";
+import { Cartesian3, Check, DeveloperError, RuntimeError } from "@cesium/core";
 
 /**
  * The Earth-centred, Earth-fixed reference frame used by celestial ephemeris

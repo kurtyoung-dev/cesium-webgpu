@@ -1,5 +1,4 @@
-import ClipSpaceConvention from "../../../Source/Core/ClipSpaceConvention.js";
-import PerspectiveFrustum from "../../../Source/Core/PerspectiveFrustum.js";
+import { ClipSpaceConvention, PerspectiveFrustum } from "@cesium/core";
 import {
   WebGPUTAAEffect,
   applyProjectionJitterToScratch,

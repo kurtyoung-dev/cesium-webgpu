@@ -1,18 +1,21 @@
-import BoundingRectangle from "../Core/BoundingRectangle.js";
-import Cartesian2 from "../Core/Cartesian2.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartesian4 from "../Core/Cartesian4.js";
-import Cartographic from "../Core/Cartographic.js";
-import Check from "../Core/Check.js";
-import Color from "../Core/Color.js";
-import createGuid from "../Core/createGuid.js";
-import Frozen from "../Core/Frozen.js";
-import defined from "../Core/defined.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import DistanceDisplayCondition from "../Core/DistanceDisplayCondition.js";
-import Ellipsoid from "../Core/Ellipsoid.js";
-import Matrix4 from "../Core/Matrix4.js";
-import NearFarScalar from "../Core/NearFarScalar.js";
+import {
+  BoundingRectangle,
+  Cartesian2,
+  Cartesian3,
+  Cartesian4,
+  Cartographic,
+  Check,
+  Color,
+  DeveloperError,
+  DistanceDisplayCondition,
+  Ellipsoid,
+  Frozen,
+  Matrix4,
+  NearFarScalar,
+  createGuid,
+  defined,
+  getExtensionFromUri,
+} from "@cesium/core";
 import Resource from "../Core/Resource.js";
 import BillboardTexture from "./BillboardTexture.js";
 import HeightReference, {
@@ -23,7 +26,6 @@ import SceneMode from "./SceneMode.js";
 import SceneTransforms from "./SceneTransforms.js";
 import VerticalOrigin from "./VerticalOrigin.js";
 import SplitDirection from "./SplitDirection.js";
-import getExtensionFromUri from "../Core/getExtensionFromUri.js";
 import isDataUri from "../Core/isDataUri.js";
 
 /**
@@ -933,6 +935,10 @@ class Billboard {
       value,
       this._actualClampedPosition,
     );
+    if (this._mode === SceneMode.SCENE3D) {
+      // In 3D mode the actual (rendered) position is the same as clamped position (ECEF).
+      Cartesian3.clone(value, this._actualPosition);
+    }
     makeDirty(this, POSITION_INDEX);
   }
 
@@ -1166,16 +1172,17 @@ class Billboard {
     }
   }
 
+  // `_actualPosition` is the billboard's position in the current render frame:
+  // ECEF in 3D, and the projected map coordinate in 2D/Columbus View.
+  // It is kept current by `recomputeActualPositions` in 2D/Columbus View, and —
+  // for clamped billboards in 3D — by the `_clampedPosition` setter (3D has no
+  // per-frame actual-position recompute).
   _getActualPosition() {
-    return defined(this._clampedPosition)
-      ? this._clampedPosition
-      : this._actualPosition;
+    return this._actualPosition;
   }
 
   _setActualPosition(value) {
-    if (!defined(this._clampedPosition)) {
-      Cartesian3.clone(value, this._actualPosition);
-    }
+    Cartesian3.clone(value, this._actualPosition);
     makeDirty(this, POSITION_INDEX);
   }
 
@@ -1216,19 +1223,16 @@ class Billboard {
     Cartesian2.clone(this._pixelOffset, scratchPixelOffset);
     Cartesian2.add(scratchPixelOffset, this._translate, scratchPixelOffset);
 
+    const position = this._clampedPosition ?? this._position;
+
     let modelMatrix = billboardCollection.modelMatrix;
-    let position = this._position;
-    if (defined(this._clampedPosition)) {
-      position = this._clampedPosition;
-      if (scene.mode !== SceneMode.SCENE3D) {
-        const projection = scene.mapProjection;
-        const ellipsoid = projection.ellipsoid;
-        const cart = projection.unproject(position, scratchCartographic);
-        position = ellipsoid.cartographicToCartesian(cart, scratchCartesian3);
-        modelMatrix = Matrix4.IDENTITY;
-      }
+
+    if (this._clampedPosition && scene.mode !== SceneMode.SCENE3D) {
+      // The model matrix isn't applied when rendering clamped in 2D/CV (see BillboardCollection#update)
+      modelMatrix = Matrix4.IDENTITY;
     }
 
+    // _computeScreenSpacePosition always expects ECEF position, so no unprojection required.
     const windowCoordinates = Billboard._computeScreenSpacePosition(
       modelMatrix,
       position,
@@ -1344,30 +1348,22 @@ class Billboard {
       return;
     }
 
-    function updateFunction(clampedPosition) {
-      const updatedClampedPosition = ellipsoid.cartographicToCartesian(
-        clampedPosition,
-        owner._clampedPosition,
-      );
-
+    function handleSceneUpdateHeight(clampedPositionCartographic) {
+      // Apply the height offset in cartographic space
       if (isHeightReferenceRelative(owner._heightReference)) {
-        if (owner._mode === SceneMode.SCENE3D) {
-          clampedPosition.height += position.height;
-          ellipsoid.cartographicToCartesian(
-            clampedPosition,
-            updatedClampedPosition,
-          );
-        } else {
-          updatedClampedPosition.x += position.height;
-        }
+        clampedPositionCartographic.height += position.height;
       }
 
-      owner._clampedPosition = updatedClampedPosition;
+      // Assign via the setter, as the setter marks the position as dirty.
+      owner._clampedPosition = ellipsoid.cartographicToCartesian(
+        clampedPositionCartographic,
+        owner._clampedPosition,
+      );
     }
 
     owner._removeCallbackFunc = scene.updateHeight(
       position,
-      updateFunction,
+      handleSceneUpdateHeight,
       owner._heightReference,
     );
 
@@ -1377,7 +1373,7 @@ class Billboard {
       scratchCartographic.height = height;
     }
 
-    updateFunction(scratchCartographic);
+    handleSceneUpdateHeight(scratchCartographic);
   }
 
   static _computeActualPosition(billboard, position, frameState, modelMatrix) {
@@ -1385,7 +1381,18 @@ class Billboard {
       if (frameState.mode !== billboard._mode) {
         billboard._updateClamping();
       }
-      return billboard._clampedPosition;
+
+      // Clamped position is already our rendering position when in 3D
+      if (frameState.mode === SceneMode.SCENE3D) {
+        return billboard._clampedPosition;
+      }
+
+      // in 2D and Columbus View we instead project the ECEF coordinate into the current map frame.
+      return SceneTransforms.computeActualEllipsoidPosition(
+        frameState,
+        billboard._clampedPosition,
+        scratchActualPosition,
+      );
     } else if (frameState.mode === SceneMode.SCENE3D) {
       return position;
     }
@@ -1394,6 +1401,7 @@ class Billboard {
     return SceneTransforms.computeActualEllipsoidPosition(
       frameState,
       tempCartesian3,
+      scratchActualPosition,
     );
   }
 
@@ -1507,6 +1515,7 @@ function makeDirty(billboard, propertyChanged) {
 }
 
 /** Arbitrary limit on allocated SVG size, in pixels. Raster images use image resolution. */
+
 const SVG_MAX_SIZE_PX = 512;
 
 function isSvgUri(uri) {
@@ -1520,6 +1529,7 @@ function isSvgUri(uri) {
 
 const scratchCartographic = new Cartographic();
 const tempCartesian3 = new Cartesian4();
+const scratchActualPosition = new Cartesian3();
 const scratchCartesian3 = new Cartesian3();
 const scratchPixelOffset = new Cartesian2(0.0, 0.0);
 

@@ -1,6 +1,6 @@
 // @ts-check
 
-import DeveloperError from "../Core/DeveloperError.js";
+import { Color, DeveloperError, defined } from "@cesium/core";
 import BufferPoint from "./BufferPoint.js";
 import BufferPointCollection from "./BufferPointCollection.js";
 import BufferPointMaterial from "./BufferPointMaterial.js";
@@ -11,14 +11,13 @@ import BufferPolyline from "./BufferPolyline.js";
 import BufferPolylineCollection from "./BufferPolylineCollection.js";
 import BufferPolylineMaterial from "./BufferPolylineMaterial.js";
 import Cesium3DTileFeature from "./Cesium3DTileFeature.js";
-import Color from "../Core/Color.js";
-import defined from "../Core/defined.js";
 
 /** @import BufferPrimitive from "./BufferPrimitive.js"; */
 /** @import BufferPrimitiveMaterial from "./BufferPrimitiveMaterial.js"; */
 /** @import Cesium3DTileBatchTable from "./Cesium3DTileBatchTable.js"; */
 /** @import Cesium3DTileContent from "./Cesium3DTileContent.js"; */
 /** @import Cesium3DTileset from "./Cesium3DTileset.js"; */
+/** @import FeatureLayer from "./FeatureLayer.js"; */
 /** @import VectorGltf3DTileContent from "./VectorGltf3DTileContent.js"; */
 
 const point = new BufferPoint();
@@ -293,6 +292,28 @@ class Cesium3DTileVectorFeature {
    */
   get tileset() {
     return this._content.tileset;
+  }
+
+  /**
+   * Gets the feature layer containing the feature, if any.
+   *
+   * @type {FeatureLayer|undefined}
+   *
+   * @readonly
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  get featureLayer() {
+    const content = this._content;
+    const [collectionIndex] = this._primitivesByCollection.keys();
+    return (
+      content._collectionFeatureLayers.get(
+        content._collections[collectionIndex],
+      ) ??
+      Cesium3DTileFeature.getFeatureLayer(
+        // @ts-expect-error Requires type checking in Cesium3DTileContent.
+        content,
+      )
+    );
   }
 
   /**

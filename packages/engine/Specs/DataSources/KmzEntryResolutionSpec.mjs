@@ -1,8 +1,8 @@
+import { defined } from "@cesium/core";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import defined from "../../Source/Core/defined.js";
 import Resource from "../../Source/Core/Resource.js";
 
 // `KmlDataSource.js` cannot be imported into Node — it reaches the generated

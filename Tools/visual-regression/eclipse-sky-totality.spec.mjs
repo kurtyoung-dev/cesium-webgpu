@@ -25,6 +25,7 @@
 //
 // `node --test Tools/visual-regression/eclipse-sky-totality.spec.mjs`
 
+import { Cartesian3, Ellipsoid, JulianDate, Matrix3 } from "@cesium/core";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -68,10 +69,6 @@ import {
   selectEclipseFixture,
   shortlistVantages,
 } from "./lib/eclipse-fixture-constraints.mjs";
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import Ellipsoid from "../../packages/engine/Source/Core/Ellipsoid.js";
-import JulianDate from "../../packages/engine/Source/Core/JulianDate.js";
-import Matrix3 from "../../packages/engine/Source/Core/Matrix3.js";
 import Simon1994PlanetaryPositions from "../../packages/engine/Source/Core/Simon1994PlanetaryPositions.js";
 import Transforms from "../../packages/engine/Source/Core/Transforms.js";
 import { prependUniqueEnvironmentCommands } from "../../packages/engine/Source/Scene/EnvironmentCommandList.js";

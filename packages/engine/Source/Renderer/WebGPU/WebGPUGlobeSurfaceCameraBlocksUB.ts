@@ -24,11 +24,11 @@
  * @module WebGPUGlobeSurfaceCameraBlocksUB
  */
 
-import WebMercatorProjection from "../../Core/WebMercatorProjection.js";
 // Reuse the exact WebGL underground-visibility predicate (cameraUnderground /
 // globe translucency / backFaceCulling off / clipping planes / clipping
 // polygons / cartographic limit) rather than replicating the condition here,
 // which would drift. Backend-neutral pure function.
+import { WebMercatorProjection } from "@cesium/core";
 import { isUndergroundVisible } from "../../Scene/GlobeSurfaceTileProviderRendering.js";
 import { m4Values } from "./webgpuTypeHelpers.js";
 import type { WaterCameraControls } from "./WebGPUGlobeSurfaceWaterUB.js";

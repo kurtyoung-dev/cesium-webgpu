@@ -84,16 +84,14 @@ const logDepthSource = read(LOG_DEPTH_TS);
 const shaderSource = read(MODEL_WGSL);
 
 const { default: Matrix4 } = await import(
-  pathToFileURL(path.join(root, "packages/engine/Source/Core/Matrix4.js")).href
+  pathToFileURL(path.join(root, "packages/core/Source/Matrix4.js")).href
 );
 const { default: Cartesian3 } = await import(
-  pathToFileURL(path.join(root, "packages/engine/Source/Core/Cartesian3.js"))
-    .href
+  pathToFileURL(path.join(root, "packages/core/Source/Cartesian3.js")).href
 );
 const { default: EncodedCartesian3 } = await import(
-  pathToFileURL(
-    path.join(root, "packages/engine/Source/Core/EncodedCartesian3.js"),
-  ).href
+  pathToFileURL(path.join(root, "packages/core/Source/EncodedCartesian3.js"))
+    .href
 );
 
 // ── Source utilities ────────────────────────────────────────────────────────

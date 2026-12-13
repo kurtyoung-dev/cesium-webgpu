@@ -1,4 +1,4 @@
-import defined from "../../Core/defined.js";
+import { defined } from "@cesium/core";
 
 /**
  * Bounded cache for effects bindings whose GPU resource tuple is stable while

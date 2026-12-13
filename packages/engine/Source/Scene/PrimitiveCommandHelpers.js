@@ -1,10 +1,12 @@
-import BoundingSphere from "../Core/BoundingSphere.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import clone from "../Core/clone.js";
-import combine from "../Core/combine.js";
-import defined from "../Core/defined.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import Matrix4 from "../Core/Matrix4.js";
+import {
+  BoundingSphere,
+  Cartesian3,
+  clone,
+  combine,
+  defined,
+  DeveloperError,
+  Matrix4,
+} from "@cesium/core";
 import DrawCommand from "../Renderer/DrawCommand.js";
 import Pass from "../Renderer/Pass.js";
 import RenderState from "../Renderer/RenderState.js";

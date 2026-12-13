@@ -1,15 +1,12 @@
 // @purpose Proves SceneOctree revision reuse, mutation rebuilds, and disabled/restored PVS behavior.
 // @status ACTIVE
 
+import { BoundingSphere, Cartesian3, defined, Intersect } from "@cesium/core";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
-import BoundingSphere from "../../packages/engine/Source/Core/BoundingSphere.js";
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import defined from "../../packages/engine/Source/Core/defined.js";
-import Intersect from "../../packages/engine/Source/Core/Intersect.js";
 import SceneMode from "../../packages/engine/Source/Scene/SceneMode.js";
 import Pass from "../../packages/engine/Source/Renderer/Pass.js";
 import OctreeNode from "../../packages/engine/Source/Scene/OctreeNode.js";

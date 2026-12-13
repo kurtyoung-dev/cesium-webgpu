@@ -1,4 +1,5 @@
-import { BoundingRectangle, FeatureRendererKey } from "../../index.js";
+import { BoundingRectangle } from "@cesium/core";
+import { FeatureRendererKey } from "../../index.js";
 
 import createCamera from "../../../../Specs/createCamera.js";
 import createScene from "../../../../Specs/createScene.js";

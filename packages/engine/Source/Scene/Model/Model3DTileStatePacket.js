@@ -1,4 +1,4 @@
-import Cartesian3 from "../../Core/Cartesian3.js";
+import { Cartesian3 } from "@cesium/core";
 
 /**
  * An immutable, versioned snapshot of the broad tileset state copied into every

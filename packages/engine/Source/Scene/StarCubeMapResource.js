@@ -1,3 +1,4 @@
+import { defined } from "@cesium/core";
 // StarCubeMapResource.js — samplable star texture.
 //
 // A backend-neutral handle to the star cube map that {@link SkyBox} already
@@ -47,8 +48,6 @@
 //
 // @private
 // @module StarCubeMapResource
-
-import defined from "../Core/defined.js";
 
 /**
  * Creates the mutable descriptor the producers fill in. One per

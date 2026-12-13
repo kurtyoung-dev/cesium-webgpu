@@ -53,11 +53,10 @@ const { ShaderDefine } =
   await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUShaderDefines.ts");
 const { decideElevationBandVerdicts } =
   await import("./probe-globe-elevation-band-material.mjs");
-const PixelFormat = (
-  await import("../../packages/engine/Source/Core/PixelFormat.js")
-).default;
+const PixelFormat = (await import("../../packages/core/Source/PixelFormat.js"))
+  .default;
 const PixelDatatype = (
-  await import("../../packages/engine/Source/Renderer/PixelDatatype.js")
+  await import("../../packages/core/Source/PixelDatatype.js")
 ).default;
 const { webglToWebGPUTextureFormat, bytesPerTexel } =
   await import("../../packages/engine/Source/Renderer/WebGPU/WebGLStateConverters.ts");

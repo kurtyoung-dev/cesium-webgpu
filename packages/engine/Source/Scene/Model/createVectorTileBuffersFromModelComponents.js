@@ -1,10 +1,12 @@
 // @ts-check
 
-import Cartesian3 from "../../Core/Cartesian3.js";
-import defined from "../../Core/defined.js";
-import Matrix4 from "../../Core/Matrix4.js";
-import PrimitiveType from "../../Core/PrimitiveType.js";
-import RuntimeError from "../../Core/RuntimeError.js";
+import {
+  Cartesian3,
+  Matrix4,
+  PrimitiveType,
+  RuntimeError,
+  defined,
+} from "@cesium/core";
 import BufferPoint from "../BufferPoint.js";
 import BufferPointCollection from "../BufferPointCollection.js";
 import BufferPolygon from "../BufferPolygon.js";
@@ -17,7 +19,7 @@ import ModelUtility from "./ModelUtility.js";
 import ModelComponents from "../ModelComponents.js";
 import Cesium3DTileVectorFeature from "../Cesium3DTileVectorFeature.js";
 
-/** @import { TypedArray, TypedArrayConstructor } from "../../Core/globalTypes.js"; */
+/** @import { TypedArray, TypedArrayConstructor } from "@cesium/core"; */
 /** @import BufferPrimitive from "../BufferPrimitive.js"; */
 /** @import BufferPrimitiveCollection from "../BufferPrimitiveCollection.js"; */
 /** @import VectorGltf3DTileContent from "../VectorGltf3DTileContent.js"; */
@@ -28,6 +30,7 @@ import Cesium3DTileVectorFeature from "../Cesium3DTileVectorFeature.js";
  * @property {Array<BufferPrimitiveCollection<BufferPrimitive>>} collections List of all vector primitive collections.
  * @property {Array<Matrix4>} collectionLocalMatrices List of transform matrices for each collection; order matches 'collections'.
  * @property {Map<BufferPrimitiveCollection<BufferPrimitive>, number>} collectionFeatureTableIds Maps vector primitive collection -> propertyTableId.
+ * @property {Map<BufferPrimitiveCollection<BufferPrimitive>, string>} collectionNodeNames Maps vector primitive collection -> name of its glTF node.
  * @property {Map<number, Map<number, Cesium3DTileVectorFeature>>} featuresByTableId Maps propertyTableId -> featureId -> feature.
  * @ignore
  */
@@ -54,6 +57,7 @@ function createVectorTileBuffersFromModelComponents(content, components) {
     collections: [],
     collectionLocalMatrices: [],
     collectionFeatureTableIds: new Map(),
+    collectionNodeNames: new Map(),
     featuresByTableId: new Map(),
   };
 
@@ -310,6 +314,7 @@ function appendBufferPoints(
   for (let i = 0, il = indices ? indices.length : vertexCount; i < il; i++) {
     const vertexOffset = indices ? indices[i] : i;
     Cartesian3.fromArray(
+      // @ts-expect-error https://github.com/CesiumGS/cesium/pull/13302
       collectionPositions,
       vertexOffset * 3,
       scratchPosition,
@@ -617,6 +622,7 @@ function appendNodeToBuffers(content, node, parentTransform, result) {
     result.collections.push(collection);
     result.collectionLocalMatrices.push(Matrix4.clone(nodeTransform));
     result.collectionFeatureTableIds.set(collection, propertyTableId);
+    result.collectionNodeNames.set(collection, node.name);
 
     appendPrimitiveToBuffers(
       content,

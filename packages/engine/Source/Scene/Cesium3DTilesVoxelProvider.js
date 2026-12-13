@@ -1,28 +1,35 @@
-import Cartesian3 from "../Core/Cartesian3.js";
+import {
+  Cartesian3,
+  Check,
+  Ellipsoid,
+  Frozen,
+  Math as CesiumMath,
+  Matrix3,
+  Matrix4,
+  OrientedBoundingBox,
+  Quaternion,
+  RuntimeError,
+  defined,
+  deprecationWarning,
+} from "@cesium/core";
+import { constructBoundingVolumeJson, getNodeTransform } from "@cesium/gltf";
+import Axis from "./Axis.js";
+import Cesium3DTileContentType from "./Cesium3DTileContentType.js";
 import Cesium3DTilesetMetadata from "./Cesium3DTilesetMetadata.js";
-import Check from "../Core/Check.js";
-import Frozen from "../Core/Frozen.js";
-import defined from "../Core/defined.js";
-import Ellipsoid from "../Core/Ellipsoid.js";
 import hasExtension from "./hasExtension.js";
 import ImplicitSubtree from "./ImplicitSubtree.js";
 import ImplicitSubtreeCache from "./ImplicitSubtreeCache.js";
 import ImplicitTileCoordinates from "./ImplicitTileCoordinates.js";
 import ImplicitTileset from "./ImplicitTileset.js";
-import Matrix3 from "../Core/Matrix3.js";
-import Matrix4 from "../Core/Matrix4.js";
+import MetadataComponentType from "./MetadataComponentType.js";
 import MetadataSemantic from "./MetadataSemantic.js";
 import MetadataType from "./MetadataType.js";
-import OrientedBoundingBox from "../Core/OrientedBoundingBox.js";
 import preprocess3DTileContent from "./preprocess3DTileContent.js";
 import Resource from "../Core/Resource.js";
 import ResourceCache from "./ResourceCache.js";
-import RuntimeError from "../Core/RuntimeError.js";
 import VoxelContent from "./VoxelContent.js";
 import VoxelMetadataOrder from "./VoxelMetadataOrder.js";
 import VoxelShapeType from "./VoxelShapeType.js";
-import CesiumMath from "../Core/Math.js";
-import Quaternion from "../Core/Quaternion.js";
 
 /**
  * @typedef {object} Cesium3DTilesVoxelProvider.ConstructorOptions
@@ -384,14 +391,19 @@ class Cesium3DTilesVoxelProvider {
 /**
  * Creates a {@link Cesium3DTilesVoxelProvider} that fetches voxel data from a 3D Tiles tileset.
  *
- * @param {Resource|string} url The URL to a tileset JSON file
+ * @param {Resource|string} url The URL to a tileset JSON file, or to a glTF JSON file with the <code>3DTILES_tileset</code> and <code>3DTILES_tileset_voxels</code> extensions
  * @returns {Promise<Cesium3DTilesVoxelProvider>} The created provider
  *
- * @exception {RuntimeException} Root must have content
- * @exception {RuntimeException} Root tile content must have 3DTILES_content_voxels extension
- * @exception {RuntimeException} Root tile must have implicit tiling
- * @exception {RuntimeException} Tileset must have a metadata schema
- * @exception {RuntimeException} Only box, region and 3DTILES_bounding_volume_cylinder are supported in Cesium3DTilesVoxelProvider
+ * @exception {RuntimeError} Root must have content
+ * @exception {RuntimeError} Root tile content must have 3DTILES_content_voxels extension
+ * @exception {RuntimeError} Root tile must have implicit tiling
+ * @exception {RuntimeError} Tileset must have a metadata schema
+ * @exception {RuntimeError} Tileset does not contain any voxel metadata properties.
+ * @exception {RuntimeError} Unsupported voxel metadata type
+ * @exception {RuntimeError} Unsupported voxel metadata component type
+ * @exception {RuntimeError} Only box, region and 3DTILES_bounding_volume_cylinder are supported in Cesium3DTilesVoxelProvider
+ * @exception {RuntimeError} Tileset must have the 3DTILES_tileset_voxels extension
+ * @exception {DeveloperError} Only box shapes are supported for the bounding volume of a 3D Tiles 2.0 tileset.
  *
  * @example
  * try {
@@ -407,6 +419,12 @@ class Cesium3DTilesVoxelProvider {
  *   console.error(`Error creating voxel primitive: ${error}`);
  * }
  *
+ * @example
+ * // Load a 3D Tiles 2.0 voxel tileset
+ * const voxelProvider = await Cesium3DTilesVoxelProvider.fromUrl(
+ *   "http://localhost:8002/tilesets/voxel/voxels.tileset.gltf"
+ * );
+ *
  * @see {@link VoxelPrimitive}
  */
 Cesium3DTilesVoxelProvider.fromUrl = async function (url) {
@@ -416,13 +434,37 @@ Cesium3DTilesVoxelProvider.fromUrl = async function (url) {
 
   const resource = Resource.createIfNeeded(url);
   const tilesetJson = await resource.fetchJson();
+  if (hasExtension(tilesetJson, "3DTILES_tileset")) {
+    return createProviderFromGltf(resource, tilesetJson);
+  }
+  return createProviderFromJson(resource, tilesetJson);
+};
 
-  validate(tilesetJson);
+/**
+ * Creates a voxel provider from a parsed 3D Tiles tileset JSON.
+ *
+ * @param {Resource} resource The resource for the tileset JSON file.
+ * @param {object} tilesetJson The parsed tileset JSON.
+ * @returns {Promise<Cesium3DTilesVoxelProvider>}
+ *
+ * @private
+ */
+async function createProviderFromJson(resource, tilesetJson) {
+  validateTilesetJson(tilesetJson);
 
   const schemaLoader = getMetadataSchemaLoader(tilesetJson, resource);
   await schemaLoader.load();
+  const metadataSchema = schemaLoader.schema;
 
   const { root } = tilesetJson;
+  const voxelExtension = root.content.extensions["3DTILES_content_voxels"];
+  const className = voxelExtension.class;
+  try {
+    validateMetadataSchema(metadataSchema, className);
+  } catch (error) {
+    ResourceCache.unload(schemaLoader);
+    throw error;
+  }
 
   const metadataJson = hasExtension(tilesetJson, "3DTILES_metadata")
     ? tilesetJson.extensions["3DTILES_metadata"]
@@ -430,33 +472,112 @@ Cesium3DTilesVoxelProvider.fromUrl = async function (url) {
 
   const tilesetMetadata = new Cesium3DTilesetMetadata({
     metadataJson: metadataJson,
-    schema: schemaLoader.schema,
+    schema: metadataSchema,
   });
 
-  const voxel = root.content.extensions["3DTILES_content_voxels"];
-  const className = voxel.class;
-
   const providerOptions = getAttributeInfo(tilesetMetadata, className);
-  Object.assign(providerOptions, getShape(root));
+  Object.assign(providerOptions, getShape(root.boundingVolume));
   if (defined(root.transform)) {
     providerOptions.globalTransform = Matrix4.unpack(root.transform);
   } else {
     providerOptions.globalTransform = Matrix4.clone(Matrix4.IDENTITY);
   }
 
-  providerOptions.dimensions = Cartesian3.unpack(voxel.dimensions);
+  providerOptions.dimensions = Cartesian3.unpack(voxelExtension.dimensions);
   providerOptions.maximumTileCount = getTileCount(tilesetMetadata);
 
-  if (defined(voxel.padding)) {
-    providerOptions.paddingBefore = Cartesian3.unpack(voxel.padding.before);
-    providerOptions.paddingAfter = Cartesian3.unpack(voxel.padding.after);
+  const { padding } = voxelExtension;
+  if (defined(padding)) {
+    providerOptions.paddingBefore = Cartesian3.unpack(padding.before);
+    providerOptions.paddingAfter = Cartesian3.unpack(padding.after);
   }
 
   const provider = new Cesium3DTilesVoxelProvider(providerOptions);
 
+  const implicitTileset = new ImplicitTileset(resource, root, metadataSchema);
+  provider._implicitTileset = implicitTileset;
+  provider._availableLevels = implicitTileset.availableLevels;
+
+  ResourceCache.unload(schemaLoader);
+
+  return provider;
+}
+
+/**
+ * Creates a {@link Cesium3DTilesVoxelProvider} that fetches voxel data from a 3D Tiles 2.0 tileset stored as glTF.
+ *
+ * @param {Resource|string} url The URL to a glTF file with the <code>3DTILES_tileset</code> and <code>3DTILES_tileset_voxels</code> extensions
+ * @returns {Promise<Cesium3DTilesVoxelProvider>} The created provider
+ *
+ * @exception {RuntimeError} Tileset must have the 3DTILES_tileset_voxels extension
+ * @exception {RuntimeError} Root tile must have implicit tiling
+ * @exception {RuntimeError} Tileset must have a metadata schema
+ * @exception {DeveloperError} Only box shapes are supported for the bounding volume.
+ *
+ * @see {@link VoxelPrimitive}
+ *
+ * @deprecated Cesium3DTilesVoxelProvider.fromGltf was deprecated in CesiumJS 1.148.1 and will be removed in 1.152. Use {@link Cesium3DTilesVoxelProvider.fromUrl} instead.
+ */
+Cesium3DTilesVoxelProvider.fromGltf = async function (url) {
+  deprecationWarning(
+    "Cesium3DTilesVoxelProvider.fromGltf",
+    "Cesium3DTilesVoxelProvider.fromGltf was deprecated in CesiumJS 1.148.1 and will be removed in 1.152. Use Cesium3DTilesVoxelProvider.fromUrl instead.",
+  );
+  return Cesium3DTilesVoxelProvider.fromUrl(url);
+};
+
+/**
+ * Creates a voxel provider from a parsed glTF JSON with the <code>3DTILES_tileset</code> extension.
+ *
+ * @param {Resource} resource The resource for the glTF JSON file.
+ * @param {object} gltfJson The parsed glTF JSON.
+ * @returns {Promise<Cesium3DTilesVoxelProvider>}
+ *
+ * @private
+ */
+async function createProviderFromGltf(resource, gltfJson) {
+  const rootNode = getGltfRootNode(gltfJson);
+  validateGltf(gltfJson, rootNode);
+
+  const metadataJson = gltfJson.extensions.EXT_structural_metadata;
+  const schemaLoader = getMetadataSchemaLoader(metadataJson, resource);
+  await schemaLoader.load();
+
+  const tilesetMetadata = new Cesium3DTilesetMetadata({
+    metadataJson: metadataJson,
+    schema: schemaLoader.schema,
+  });
+
+  const voxels = gltfJson.extensions["3DTILES_tileset_voxels"];
+  const providerOptions = getAttributeInfo(tilesetMetadata, voxels.class);
+
+  const boundingVolume = constructBoundingVolumeJson(
+    rootNode.boundingVolume,
+    gltfJson.shapes,
+  );
+  Object.assign(providerOptions, getGltfBoxShape(boundingVolume));
+
+  const nodeTransform = getNodeTransform(rootNode);
+  providerOptions.globalTransform = Matrix4.multiplyTransformation(
+    Axis.Y_UP_TO_Z_UP,
+    defined(nodeTransform) ? Matrix4.unpack(nodeTransform) : Matrix4.IDENTITY,
+    new Matrix4(),
+  );
+
+  providerOptions.dimensions = Cartesian3.unpack(voxels.dimensions);
+  providerOptions.maximumTileCount = getTileCount(tilesetMetadata);
+
+  if (defined(voxels.padding)) {
+    providerOptions.paddingBefore = Cartesian3.unpack(voxels.padding.before);
+    providerOptions.paddingAfter = Cartesian3.unpack(voxels.padding.after);
+  }
+
+  const provider = new Cesium3DTilesVoxelProvider(providerOptions);
+  provider._metadataOrder = VoxelMetadataOrder.Z_UP;
+
   const implicitTileset = new ImplicitTileset(
     resource,
-    root,
+    getImplicitTileHeader(rootNode, boundingVolume),
     schemaLoader.schema,
   );
   provider._implicitTileset = implicitTileset;
@@ -465,7 +586,84 @@ Cesium3DTilesVoxelProvider.fromUrl = async function (url) {
   ResourceCache.unload(schemaLoader);
 
   return provider;
-};
+}
+
+function getGltfRootNode(gltf) {
+  const rootNodeIndex = gltf.scenes?.[0]?.nodes?.[0];
+  if (!defined(rootNodeIndex)) {
+    throw new RuntimeError("Tileset must have a scene with a root node");
+  }
+  return gltf.nodes[rootNodeIndex];
+}
+
+function validateGltf(gltf, rootNode) {
+  if (!hasExtension(gltf, "3DTILES_tileset_voxels")) {
+    throw new RuntimeError(
+      "Tileset must have the 3DTILES_tileset_voxels extension",
+    );
+  }
+
+  if (!hasExtension(rootNode, "3DTILES_implicit_tiling")) {
+    throw new RuntimeError("Root tile must have implicit tiling");
+  }
+
+  const metadataJson = gltf.extensions.EXT_structural_metadata;
+  if (!defined(metadataJson?.schema) && !defined(metadataJson?.schemaUri)) {
+    throw new RuntimeError("Tileset must have a metadata schema");
+  }
+}
+
+function toXyzTemplate(uri) {
+  return uri
+    .replace("{right}", "{x}")
+    .replace("{forward}", "{y}")
+    .replace("{up}", "{z}");
+}
+
+function getImplicitTileHeader(rootNode, boundingVolume) {
+  const { geometricError, refine } = rootNode.extensions["3DTILES_tileset"];
+  const {
+    contentUri,
+    subtreeUri,
+    subdivisionScheme,
+    subtreeLevels,
+    availableLevels,
+  } = rootNode.extensions["3DTILES_implicit_tiling"];
+
+  return {
+    geometricError,
+    refine,
+    boundingVolume,
+    content: { uri: toXyzTemplate(contentUri) },
+    implicitTiling: {
+      subdivisionScheme,
+      subtreeLevels,
+      availableLevels,
+      subtrees: { uri: toXyzTemplate(subtreeUri) },
+    },
+  };
+}
+
+// The EXT_voxels box axes (right, forward, up) are glTF (-x, +z, +y).
+const voxelFrameToGltf = Matrix4.fromRotationTranslation(
+  new Matrix3(-1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0),
+);
+
+function getGltfBoxShape(boundingVolume) {
+  const { shape, minBounds, maxBounds, shapeTransform } =
+    getShape(boundingVolume);
+
+  return {
+    shape,
+    minBounds: new Cartesian3(minBounds.x, minBounds.z, minBounds.y),
+    maxBounds: new Cartesian3(maxBounds.x, maxBounds.z, maxBounds.y),
+    shapeTransform: Matrix4.multiplyTransformation(
+      shapeTransform,
+      voxelFrameToGltf,
+      new Matrix4(),
+    ),
+  };
+}
 
 function getTileCount(metadata) {
   if (!defined(metadata.tileset)) {
@@ -477,8 +675,8 @@ function getTileCount(metadata) {
   );
 }
 
-function validate(tileset) {
-  const root = tileset.root;
+function validateTilesetJson(tilesetJson) {
+  const { root } = tilesetJson;
 
   if (!defined(root.content)) {
     throw new RuntimeError("Root must have content");
@@ -498,17 +696,57 @@ function validate(tileset) {
   }
 
   if (
-    !defined(tileset.schema) &&
-    !defined(tileset.schemaUri) &&
-    !hasExtension(tileset, "3DTILES_metadata")
+    !defined(tilesetJson.schema) &&
+    !defined(tilesetJson.schemaUri) &&
+    !hasExtension(tilesetJson, "3DTILES_metadata")
   ) {
     throw new RuntimeError("Tileset must have a metadata schema");
   }
 }
 
-function getShape(tile) {
-  const boundingVolume = tile.boundingVolume;
+const supportedVoxelTypes = [
+  MetadataType.SCALAR,
+  MetadataType.VEC2,
+  MetadataType.VEC3,
+  MetadataType.VEC4,
+];
 
+const supportedVoxelComponentTypes = [
+  MetadataComponentType.UINT8,
+  MetadataComponentType.FLOAT32,
+  MetadataComponentType.FLOAT64,
+];
+
+/**
+ * Validates that every property of the voxel metadata class has a type and
+ * component type that can be rendered as voxels.
+ * @param {MetadataSchema} schema The metadata schema
+ * @param {string} className The name of the class containing voxel metadata properties
+ * @private
+ */
+function validateMetadataSchema(schema, className) {
+  const properties = schema.classes?.[className]?.properties;
+  if (!defined(properties) || Object.keys(properties).length === 0) {
+    throw new RuntimeError(
+      "Tileset does not contain any voxel metadata properties.",
+    );
+  }
+  Object.values(properties).forEach((property) => {
+    const { type, componentType } = property;
+    if (!supportedVoxelTypes.includes(type)) {
+      throw new RuntimeError(
+        `Unsupported voxel metadata type ${type}. Supported types are ${supportedVoxelTypes.join(", ")}`,
+      );
+    }
+    if (!supportedVoxelComponentTypes.includes(componentType)) {
+      throw new RuntimeError(
+        `Unsupported voxel metadata component type ${componentType}. Supported component types are ${supportedVoxelComponentTypes.join(", ")}`,
+      );
+    }
+  });
+}
+
+function getShape(boundingVolume) {
   if (defined(boundingVolume.box)) {
     return getBoxShape(boundingVolume.box);
   } else if (defined(boundingVolume.region)) {
@@ -599,6 +837,13 @@ function getCylinderShape(cylinder) {
   };
 }
 
+/**
+ * Get a loader for a tileset's metadata schema. The schema can be specified either directly in the tileset JSON or via a URI.
+ * @private
+ * @param {object} tilesetJson The tileset JSON object.
+ * @param {Resource} resource The resource for the tileset JSON file.
+ * @returns {MetadataSchemaLoader}
+ */
 function getMetadataSchemaLoader(tilesetJson, resource) {
   const { schemaUri, schema } = tilesetJson;
   if (!defined(schemaUri)) {
@@ -694,14 +939,31 @@ async function getSubtree(provider, subtreeCoord) {
     return subtree;
   }
 
-  const preprocessed = preprocess3DTileContent(arrayBuffer);
-  subtree = await ImplicitSubtree.fromSubtreeJson(
-    subtreeResource,
-    preprocessed.jsonPayload,
-    preprocessed.binaryPayload,
-    implicitTileset,
-    subtreeCoord,
-  );
+  const { contentType, jsonPayload, binaryPayload } =
+    preprocess3DTileContent(arrayBuffer);
+  if (contentType === Cesium3DTileContentType.IMPLICIT_SUBTREE_GLTF) {
+    subtree = await ImplicitSubtree.fromSubtreeGltf(
+      subtreeResource,
+      jsonPayload,
+      implicitTileset,
+      subtreeCoord,
+    );
+  } else if (contentType === Cesium3DTileContentType.IMPLICIT_SUBTREE_GLB) {
+    subtree = await ImplicitSubtree.fromSubtreeGlb(
+      subtreeResource,
+      binaryPayload,
+      implicitTileset,
+      subtreeCoord,
+    );
+  } else {
+    subtree = await ImplicitSubtree.fromSubtreeJson(
+      subtreeResource,
+      jsonPayload,
+      binaryPayload,
+      implicitTileset,
+      subtreeCoord,
+    );
+  }
   subtreeCache.addSubtree(subtree);
   return subtree;
 }

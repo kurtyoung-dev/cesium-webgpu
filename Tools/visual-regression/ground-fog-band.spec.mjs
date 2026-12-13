@@ -1216,9 +1216,7 @@ test("the probe's row bands map to elevations through Cesium's own fovy rule", (
   assert.equal(verticalFieldOfView(60, 720, 1280), 60);
   assert.equal(PROBE_CAMERA.verticalFovDeg, verticalFieldOfView(60, 1280, 720));
 
-  const perspectiveSource = read(
-    "packages/engine/Source/Core/PerspectiveFrustum.js",
-  );
+  const perspectiveSource = read("packages/core/Source/PerspectiveFrustum.js");
   assert.match(
     perspectiveSource,
     /frustum\.aspectRatio <= 1\s*\n\s*\? frustum\.fov\s*\n\s*: Math\.atan\(Math\.tan\(frustum\.fov \* 0\.5\) \/ frustum\.aspectRatio\) \* 2\.0;/,

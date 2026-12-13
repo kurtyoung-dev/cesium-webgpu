@@ -30,11 +30,11 @@
  * @module WebGPUGlobeSurfaceCameraUB
  */
 
-import Cartographic from "../../Core/Cartographic.js";
 // The celestial-reflection control law, shared with the FFT ocean. Same
 // direction of import as `isUndergroundVisible` above, and for the same
 // reason: the law is backend-neutral and belongs where both oceans can reach
 // it, not duplicated into the packer.
+import { Cartographic } from "@cesium/core";
 import { resolveCelestialWaterTail } from "../../Scene/CelestialWaterReflection.js";
 import { m4Values } from "./webgpuTypeHelpers.js";
 import { assertCameraRTERoundTrip } from "./WebGPURTEAssertions.js";

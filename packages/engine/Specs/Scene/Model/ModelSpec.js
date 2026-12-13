@@ -1,8 +1,25 @@
 import {
-  Atmosphere,
-  Axis,
   Cartesian2,
   Cartesian3,
+  Color,
+  DistanceDisplayCondition,
+  Ellipsoid,
+  FixedFrameTransforms,
+  Frozen,
+  HeadingPitchRange,
+  HeadingPitchRoll,
+  JulianDate,
+  Math as CesiumMath,
+  Matrix3,
+  Matrix4,
+  PrimitiveType,
+  Rectangle,
+  RuntimeError,
+  defined,
+} from "@cesium/core";
+import {
+  Atmosphere,
+  Axis,
   Cesium3DTileStyle,
   CesiumTerrainProvider,
   ClassificationType,
@@ -10,47 +27,32 @@ import {
   ClippingPlaneCollection,
   ClippingPolygon,
   ClippingPolygonCollection,
-  Color,
   ColorBlendMode,
   Credit,
   CustomShader,
-  Frozen,
-  defined,
   DirectionalLight,
-  DistanceDisplayCondition,
   DynamicAtmosphereLightingType,
   DynamicEnvironmentMapManager,
   DracoLoader,
   EdgeDisplayMode,
-  Ellipsoid,
   Globe,
   Fog,
-  HeadingPitchRange,
-  HeadingPitchRoll,
   HeightReference,
   ImageBasedLighting,
   JobScheduler,
-  JulianDate,
-  Math as CesiumMath,
-  Matrix3,
-  Matrix4,
   Model,
   ModelFeature,
   ModelSceneGraph,
   ModelUtility,
   Pass,
-  PrimitiveType,
-  Rectangle,
   Resource,
   ResourceCache,
-  RuntimeError,
   ShaderProgram,
   ShadowMode,
   SpecularEnvironmentCubeMap,
   SplitDirection,
   StyleCommandsNeeded,
   SunLight,
-  Transforms,
   WireframeIndexGenerator,
 } from "../../../index.js";
 import createScene from "../../../../../Specs/createScene.js";
@@ -127,12 +129,10 @@ describe(
     const featureIdTextureWithTextureTransformUrl =
       "./Data/Models/glTF-2.0/FeatureIdTextureWithTextureTransform/glTF/FeatureIdTextureWithTextureTransform.gltf";
 
-    const fixedFrameTransform = Transforms.localFrameToFixedFrameGenerator(
-      "north",
-      "west",
-    );
+    const fixedFrameTransform =
+      FixedFrameTransforms.localFrameToFixedFrameGenerator("north", "west");
 
-    const modelMatrix = Transforms.headingPitchRollToFixedFrame(
+    const modelMatrix = FixedFrameTransforms.headingPitchRollToFixedFrame(
       Cartesian3.fromDegrees(-123.0744619, 44.0503706, 0),
       new HeadingPitchRoll(0, 0, 0),
       Ellipsoid.WGS84,
@@ -589,7 +589,7 @@ describe(
         {
           gltf: gltf,
           basePath: triangleWithoutIndicesUrl,
-          modelMatrix: Transforms.eastNorthUpToFixedFrame(
+          modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(
             Cartesian3.fromDegrees(0.0, 0.0, 100.0),
           ),
         },
@@ -652,7 +652,7 @@ describe(
         {
           gltf: gltf,
           basePath: twoSidedPlaneUrl,
-          modelMatrix: Transforms.eastNorthUpToFixedFrame(
+          modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(
             Cartesian3.fromDegrees(0.0, 0.0, 100.0),
           ),
         },
@@ -915,6 +915,121 @@ describe(
       });
     });
 
+    it("renders custom shader reading a property table with a padded buffer view", async function () {
+      if (!scene.context.webgl2) {
+        return;
+      }
+
+      // 3 VEC3 float32 positions (36 bytes) + 3 UINT16 values (6 bytes) stored
+      // in an 8-byte-padded bufferView.
+      const buffer = new ArrayBuffer(48);
+      new Float32Array(buffer, 0, 9).set([
+        -0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.01, 0.0, 0.0,
+      ]);
+      new Uint16Array(buffer, 40, 4).set([40000, 40000, 40000, 0]);
+      const base64 = btoa(String.fromCharCode(...new Uint8Array(buffer)));
+
+      const gltf = {
+        asset: { version: "2.0" },
+        extensionsUsed: ["EXT_mesh_features", "EXT_structural_metadata"],
+        scenes: [{ nodes: [0] }],
+        nodes: [{ mesh: 0 }],
+        meshes: [
+          {
+            primitives: [
+              {
+                mode: 0,
+                attributes: { POSITION: 0 },
+                extensions: {
+                  EXT_mesh_features: {
+                    featureIds: [{ featureCount: 3, propertyTable: 0 }],
+                  },
+                },
+              },
+            ],
+          },
+        ],
+        accessors: [
+          {
+            bufferView: 0,
+            componentType: 5126,
+            count: 3,
+            type: "VEC3",
+            min: [-0.01, 0.0, 0.0],
+            max: [0.01, 0.0, 0.0],
+          },
+        ],
+        bufferViews: [
+          { buffer: 0, byteOffset: 0, byteLength: 36, target: 34962 },
+          { buffer: 0, byteOffset: 40, byteLength: 8 },
+        ],
+        buffers: [
+          {
+            byteLength: 48,
+            uri: `data:application/octet-stream;base64,${base64}`,
+          },
+        ],
+        extensions: {
+          EXT_structural_metadata: {
+            schema: {
+              id: "padded_schema",
+              classes: {
+                point: {
+                  properties: {
+                    intensity: { type: "SCALAR", componentType: "UINT16" },
+                  },
+                },
+              },
+            },
+            propertyTables: [
+              {
+                name: "points",
+                class: "point",
+                count: 3,
+                properties: {
+                  intensity: { values: 1 },
+                },
+              },
+            ],
+          },
+        },
+      };
+
+      const customShader = new CustomShader({
+        vertexShaderText: `
+          void vertexMain(VertexInput vsInput, inout czm_modelVertexOutput vsOutput)
+          {
+            vsOutput.pointSize = 16.0;
+          }
+        `,
+        fragmentShaderText: `
+          void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material)
+          {
+            material.diffuse = (fsInput.metadata.intensity == 40000u)
+              ? vec3(0.0, 1.0, 0.0)
+              : vec3(1.0, 0.0, 0.0);
+          }
+        `,
+      });
+
+      await loadAndZoomToModelAsync(
+        {
+          gltf: gltf,
+          customShader: customShader,
+        },
+        scene,
+      );
+
+      expect({
+        scene: scene,
+        time: defaultDate,
+      }).toRenderAndCall(function (rgba) {
+        expect(rgba[0]).toEqual(0);
+        expect(rgba[1]).toBeGreaterThan(200);
+        expect(rgba[2]).toEqual(0);
+      });
+    });
+
     it("renders model with morph targets", async function () {
       // This model gets clipped if log depth is disabled, so zoom out
       // the camera just a little
@@ -1127,7 +1242,7 @@ describe(
       const model = await loadAndZoomToModelAsync(
         {
           gltf: boxTexturedGlbUrl,
-          modelMatrix: Transforms.eastNorthUpToFixedFrame(
+          modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(
             Cartesian3.fromDegrees(180.0, 0.0),
           ),
         },
@@ -1139,7 +1254,7 @@ describe(
         scene: scene2D,
       });
 
-      model.modelMatrix = Transforms.eastNorthUpToFixedFrame(
+      model.modelMatrix = FixedFrameTransforms.eastNorthUpToFixedFrame(
         Cartesian3.fromDegrees(-180.0, 0.0),
       );
       verifyRender(model, true, {
@@ -2302,7 +2417,7 @@ describe(
           {
             gltf: boxTexturedGltfUrl,
             heightReference: HeightReference.CLAMP_TO_GROUND,
-            modelMatrix: Transforms.eastNorthUpToFixedFrame(position),
+            modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(position),
             scene: scene,
           },
           scene,
@@ -2318,7 +2433,7 @@ describe(
           {
             gltf: boxTexturedGltfUrl,
             heightReference: HeightReference.NONE,
-            modelMatrix: Transforms.eastNorthUpToFixedFrame(position),
+            modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(position),
             scene: scene,
           },
           scene,
@@ -2341,7 +2456,7 @@ describe(
         const model = await loadAndZoomToModelAsync(
           {
             gltf: boxTexturedGltfUrl,
-            modelMatrix: Transforms.eastNorthUpToFixedFrame(position),
+            modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(position),
             heightReference: HeightReference.CLAMP_TO_GROUND,
             scene: scene,
           },
@@ -2364,7 +2479,7 @@ describe(
         const model = await loadAndZoomToModelAsync(
           {
             gltf: boxTexturedGltfUrl,
-            modelMatrix: Transforms.eastNorthUpToFixedFrame(position),
+            modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(position),
             heightReference: HeightReference.NONE,
             scene: scene,
           },
@@ -2390,7 +2505,7 @@ describe(
         const model = await loadAndZoomToModelAsync(
           {
             gltf: boxTexturedGltfUrl,
-            modelMatrix: Transforms.eastNorthUpToFixedFrame(position),
+            modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(position),
             heightReference: HeightReference.CLAMP_TO_GROUND,
             scene: scene,
           },
@@ -2412,7 +2527,7 @@ describe(
         const model = await loadAndZoomToModelAsync(
           {
             gltf: boxTexturedGltfUrl,
-            modelMatrix: Transforms.eastNorthUpToFixedFrame(position),
+            modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(position),
             heightReference: HeightReference.CLAMP_TO_GROUND,
             scene: scene,
           },
@@ -2440,7 +2555,8 @@ describe(
         spyOn(scene, "updateHeight").and.returnValue(removeCallback);
 
         let position = Cartesian3.fromDegrees(-72.0, 40.0);
-        const modelMatrix = Transforms.eastNorthUpToFixedFrame(position);
+        const modelMatrix =
+          FixedFrameTransforms.eastNorthUpToFixedFrame(position);
         const model = await loadAndZoomToModelAsync(
           {
             gltf: boxTexturedGltfUrl,
@@ -2476,7 +2592,8 @@ describe(
         spyOn(scene, "updateHeight").and.returnValue(removeCallback);
 
         let position = Cartesian3.fromDegrees(-72.0, 40.0);
-        const modelMatrix = Transforms.eastNorthUpToFixedFrame(position);
+        const modelMatrix =
+          FixedFrameTransforms.eastNorthUpToFixedFrame(position);
         const model = await loadAndZoomToModelAsync(
           {
             gltf: boxTexturedGltfUrl,
@@ -2521,7 +2638,7 @@ describe(
         const model = await loadAndZoomToModelAsync(
           {
             gltf: boxTexturedGltfUrl,
-            modelMatrix: Transforms.eastNorthUpToFixedFrame(
+            modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(
               Cartesian3.fromDegrees(-72.0, 40.0),
             ),
             heightReference: HeightReference.CLAMP_TO_GROUND,
@@ -2542,7 +2659,7 @@ describe(
         const model = await loadAndZoomToModelAsync(
           {
             gltf: boxTexturedGltfUrl,
-            modelMatrix: Transforms.eastNorthUpToFixedFrame(
+            modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(
               Cartesian3.fromDegrees(-72.0, 40.0),
             ),
             heightReference: HeightReference.CLAMP_TO_GROUND,
@@ -2572,7 +2689,7 @@ describe(
           loadAndZoomToModelAsync(
             {
               gltf: boxTexturedGltfUrl,
-              modelMatrix: Transforms.eastNorthUpToFixedFrame(
+              modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(
                 Cartesian3.fromDegrees(-72.0, 40.0),
               ),
               heightReference: HeightReference.CLAMP_TO_GROUND,
@@ -2589,7 +2706,7 @@ describe(
         const model = await loadAndZoomToModelAsync(
           {
             gltf: boxTexturedGltfUrl,
-            modelMatrix: Transforms.eastNorthUpToFixedFrame(
+            modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(
               Cartesian3.fromDegrees(-72.0, 40.0),
             ),
             heightReference: HeightReference.NONE,
@@ -2608,7 +2725,7 @@ describe(
           loadAndZoomToModelAsync(
             {
               gltf: boxTexturedGltfUrl,
-              modelMatrix: Transforms.eastNorthUpToFixedFrame(
+              modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(
                 Cartesian3.fromDegrees(-72.0, 40.0),
               ),
               heightReference: HeightReference.CLAMP_TO_GROUND,
@@ -2626,7 +2743,7 @@ describe(
         const model = await loadAndZoomToModelAsync(
           {
             gltf: boxTexturedGlbUrl,
-            modelMatrix: Transforms.eastNorthUpToFixedFrame(
+            modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(
               Cartesian3.fromDegrees(-72.0, 40.0),
             ),
             heightReference: HeightReference.CLAMP_TO_GROUND,
@@ -4728,7 +4845,7 @@ describe(
         const model = await loadAndZoomToModelAsync(
           {
             url: boxTexturedGltfUrl,
-            modelMatrix: Transforms.eastNorthUpToFixedFrame(
+            modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(
               Cartesian3.fromDegrees(0, 0, 10.0),
             ),
           },
@@ -4776,7 +4893,7 @@ describe(
         const model = await loadAndZoomToModelAsync(
           {
             url: boxTexturedGltfUrl,
-            modelMatrix: Transforms.eastNorthUpToFixedFrame(
+            modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(
               Cartesian3.fromDegrees(0, 0, 10.0),
             ),
           },
@@ -4844,7 +4961,7 @@ describe(
         const model = await loadAndZoomToModelAsync(
           {
             url: boxTexturedGltfUrl,
-            modelMatrix: Transforms.eastNorthUpToFixedFrame(
+            modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(
               Cartesian3.fromDegrees(0, 0, 10.0),
             ),
           },
@@ -4908,7 +5025,7 @@ describe(
         const model = await loadAndZoomToModelAsync(
           {
             url: boxTexturedGltfUrl,
-            modelMatrix: Transforms.eastNorthUpToFixedFrame(
+            modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(
               Cartesian3.fromDegrees(0, 0, 10.0),
             ),
           },
@@ -4962,7 +5079,7 @@ describe(
         const model = await loadAndZoomToModelAsync(
           {
             url: boxTexturedGltfUrl,
-            modelMatrix: Transforms.eastNorthUpToFixedFrame(
+            modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(
               Cartesian3.fromDegrees(0, 0, 10.0),
             ),
           },
@@ -5035,7 +5152,7 @@ describe(
         const model = await loadAndZoomToModelAsync(
           {
             url: boxTexturedGltfUrl,
-            modelMatrix: Transforms.eastNorthUpToFixedFrame(
+            modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(
               Cartesian3.fromDegrees(0, 0, 10.0),
             ),
           },
@@ -5086,7 +5203,7 @@ describe(
         const model = await loadAndZoomToModelAsync(
           {
             url: boxTexturedGltfUrl,
-            modelMatrix: Transforms.eastNorthUpToFixedFrame(
+            modelMatrix: FixedFrameTransforms.eastNorthUpToFixedFrame(
               Cartesian3.fromDegrees(0, 0, 10.0),
             ),
           },

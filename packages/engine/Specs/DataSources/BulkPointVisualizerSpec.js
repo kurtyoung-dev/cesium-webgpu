@@ -1,12 +1,9 @@
+import { Cartesian3, Ellipsoid, Event, JulianDate } from "@cesium/core";
 import {
   BulkPointVisualizer,
-  Cartesian3,
   CustomDataSource,
   DataSourceDisplay,
-  Ellipsoid,
   EntityCluster,
-  Event,
-  JulianDate,
   OrderedGroundPrimitiveCollection,
   PointPrimitiveCollection,
   PrimitiveCollection,

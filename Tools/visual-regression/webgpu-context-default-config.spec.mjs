@@ -117,9 +117,8 @@ const bus = await importEngine("WebGPUDeviceInvalidationBus.ts");
 const caps = await importEngine("WebGPUDeviceRuntimeCapabilities.ts");
 const canvasConfig = await importEngine("WebGPUContextCanvasConfig.ts");
 const { default: ClipSpaceConvention } = await import(
-  pathToFileURL(
-    path.join(repo, "packages/engine/Source/Core/ClipSpaceConvention.js"),
-  ).href
+  pathToFileURL(path.join(repo, "packages/core/Source/ClipSpaceConvention.js"))
+    .href
 );
 
 // Every feature name the WebGPU type definitions know, every name the default
@@ -856,9 +855,8 @@ for (const row of NEGOTIATED_PATHS) {
 // so does a name here that the module no longer exports.
 
 const clipSpaceModule = await import(
-  pathToFileURL(
-    path.join(repo, "packages/engine/Source/Core/ClipSpaceConvention.js"),
-  ).href
+  pathToFileURL(path.join(repo, "packages/core/Source/ClipSpaceConvention.js"))
+    .href
 );
 
 // Every key of the three clip-space records, read at run time.

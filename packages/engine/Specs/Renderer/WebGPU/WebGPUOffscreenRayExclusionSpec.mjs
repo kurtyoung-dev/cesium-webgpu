@@ -33,6 +33,12 @@
  * npm run test-model-webgpu
  * node --test packages/engine/Specs/Renderer/WebGPU/WebGPUOffscreenRayExclusionSpec.mjs
  */
+import {
+  Cartesian3,
+  Cartographic,
+  Ellipsoid,
+  Math as CesiumMath,
+} from "@cesium/core";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -40,10 +46,6 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { bundle } from "../../../../../Tools/visual-regression/lib/engine-stub-bundler.mjs";
-import Cartesian3 from "../../../Source/Core/Cartesian3.js";
-import Cartographic from "../../../Source/Core/Cartographic.js";
-import CesiumMath from "../../../Source/Core/Math.js";
-import Ellipsoid from "../../../Source/Core/Ellipsoid.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCENE = resolve(HERE, "../../../Source/Scene");

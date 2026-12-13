@@ -71,16 +71,18 @@
 //
 // Run: node --test Tools/visual-regression/previous-frame-rte-reconstruction.spec.mjs
 
+import {
+  Cartesian3,
+  EncodedCartesian3,
+  Matrix4,
+  PerspectiveFrustum,
+} from "@cesium/core";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import EncodedCartesian3 from "../../packages/engine/Source/Core/EncodedCartesian3.js";
-import Matrix4 from "../../packages/engine/Source/Core/Matrix4.js";
-import PerspectiveFrustum from "../../packages/engine/Source/Core/PerspectiveFrustum.js";
 import {
   compileFunction,
   evaluate,

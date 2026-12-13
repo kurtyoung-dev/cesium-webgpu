@@ -58,10 +58,8 @@
  * @private
  * @module WebGPUVector3DTileClampedPolylinesRenderer
  */
-import defined from "../../Core/defined.js";
-import Matrix4 from "../../Core/Matrix4.js";
+import { defined, Matrix4, oneTimeWarning } from "@cesium/core";
 import Pass from "../Pass.js";
-import oneTimeWarning from "../../Core/oneTimeWarning.js";
 import SceneMode from "../../Scene/SceneMode.js";
 import csm_depthClamp from "../../Shaders/WebGPU/chunks/functions/csm_depthClamp.js";
 import csm_reverseLogDepth from "../../Shaders/WebGPU/chunks/functions/csm_reverseLogDepth.js";

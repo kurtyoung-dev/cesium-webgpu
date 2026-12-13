@@ -83,10 +83,12 @@
  * @module WebGPUGroundPolylineRenderer
  * @private
  */
-import ComponentDatatype from "../../Core/ComponentDatatype.js";
-import defined from "../../Core/defined.js";
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import Matrix4 from "../../Core/Matrix4.js";
+import {
+  ComponentDatatype,
+  defined,
+  EncodedCartesian3,
+  Matrix4,
+} from "@cesium/core";
 import Pass from "../Pass.js";
 import csm_depthClamp from "../../Shaders/WebGPU/chunks/functions/csm_depthClamp.js";
 // The depth-sample classifier reverses logarithmic globe depth before

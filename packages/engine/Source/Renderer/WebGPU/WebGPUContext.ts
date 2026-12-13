@@ -12,6 +12,14 @@
 
 /// <reference types="@webgpu/types" />
 
+import {
+  ClipSpaceConvention,
+  Color,
+  createGuid,
+  defined,
+  DeveloperError,
+  RuntimeError,
+} from "@cesium/core";
 import RendererType, { RendererInitializationError } from "../RendererType.js";
 import WebGPUSync from "./WebGPUSync.js";
 import {
@@ -33,12 +41,6 @@ import {
   DebugStatsValue,
   VolumetricCloudRequest,
 } from "../GraphicsContext.js";
-import DeveloperError from "../../Core/DeveloperError.js";
-import defined from "../../Core/defined.js";
-import RuntimeError from "../../Core/RuntimeError.js";
-import createGuid from "../../Core/createGuid.js";
-import ClipSpaceConvention from "../../Core/ClipSpaceConvention.js";
-import Color from "../../Core/Color.js";
 import UniformState from "../UniformState.js";
 import GraphicsCapabilities from "../GraphicsCapabilities.js";
 import PassState from "../PassState.js";

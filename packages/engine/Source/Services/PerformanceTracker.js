@@ -1,3 +1,4 @@
+import { defined, DeveloperError } from "@cesium/core";
 /**
  * Backend-neutral perf benchmarking + logging service. Records a
  * window of per-frame measurements (CPU time, GPU time, draw count,
@@ -26,9 +27,6 @@
  * @module PerformanceTracker
  * @private
  */
-
-import defined from "../Core/defined.js";
-import DeveloperError from "../Core/DeveloperError.js";
 
 // ─── Live FPS histogram constants ─────────────────────────────────────
 //

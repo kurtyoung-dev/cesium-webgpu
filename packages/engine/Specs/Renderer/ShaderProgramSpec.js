@@ -1,10 +1,9 @@
+import { RuntimeError } from "@cesium/core";
 import {
   GraphicsCapabilities,
   ShaderProgram,
   ShaderSource,
-  RuntimeError,
 } from "../../index.js";
-
 import createContext from "../../../../Specs/createContext.js";
 
 describe(

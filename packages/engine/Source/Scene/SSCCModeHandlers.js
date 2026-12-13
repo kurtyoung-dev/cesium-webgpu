@@ -4,18 +4,20 @@
  *
  * @private
  */
-import Cartesian2 from "../Core/Cartesian2.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartographic from "../Core/Cartographic.js";
-import defined from "../Core/defined.js";
-import Ellipsoid from "../Core/Ellipsoid.js";
-import IntersectionTests from "../Core/IntersectionTests.js";
-import CesiumMath from "../Core/Math.js";
-import Matrix3 from "../Core/Matrix3.js";
-import Matrix4 from "../Core/Matrix4.js";
-import Plane from "../Core/Plane.js";
-import Quaternion from "../Core/Quaternion.js";
-import Ray from "../Core/Ray.js";
+import {
+  Cartesian2,
+  Cartesian3,
+  Cartographic,
+  defined,
+  Ellipsoid,
+  IntersectionTests,
+  Math as CesiumMath,
+  Matrix3,
+  Matrix4,
+  Plane,
+  Quaternion,
+  Ray,
+} from "@cesium/core";
 import Transforms from "../Core/Transforms.js";
 import MapMode2D from "./MapMode2D.js";
 import {

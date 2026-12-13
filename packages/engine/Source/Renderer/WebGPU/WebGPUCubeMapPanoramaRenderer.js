@@ -21,13 +21,18 @@
  *   solarGlareCurve:    vec4<f32>    (offset 256, 16 bytes)
  *     angular core, pedestal, support, and one reserved value
  */
+import {
+  BoxGeometry,
+  Cartesian3,
+  defined,
+  Matrix3,
+  Matrix4,
+  VertexFormat,
+} from "@cesium/core";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
 import WebGPUBuffer from "./WebGPUBuffer.js";
 // Scene-framebuffer target helper.
 import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
-import defined from "../../Core/defined.js";
-import Matrix3 from "../../Core/Matrix3.js";
-import Matrix4 from "../../Core/Matrix4.js";
 import Pass from "../Pass.js";
 import {
   makeBindGroupLayout,
@@ -441,7 +446,7 @@ const scratchMatrix3 = new Matrix3();
  * Create WebGPU vertex and index buffers from box geometry.
  *
  * @param {GPUDevice} device
- * @param {Object} geometry - CesiumJS geometry from
+ * @param {object} geometry - CesiumJS geometry from
  *        `BoxGeometry.createGeometry`.
  * @returns {{vertexBuffer: WebGPUBuffer, indexBuffer: WebGPUBuffer,
  *          indexCount: number}} The GPU geometry buffers.
@@ -532,11 +537,11 @@ export function createBindGroups(device, uniformBuffer, sampler, cubeMapView) {
  * @param {GPUDevice} device
  * @param {GPUBuffer} uniformBuffer
  * @param {Float32Array} uniformData
- * @param {Object} frameState - CesiumJS frame state containing uniform state
+ * @param {object} frameState - CesiumJS frame state containing uniform state
  *        and per-frame debug controls.
  * @param {Matrix3|Matrix4|undefined} panoramaTransform - Panorama orientation
  *        transform.
- * @param {Object|undefined} panorama - Backend-neutral panorama state.
+ * @param {object | undefined} panorama - Backend-neutral panorama state.
  */
 export function updateUniforms(
   device,
@@ -682,8 +687,8 @@ const _instanceState = new WeakMap();
 
 /**
  * Get or create the per-instance WebGPU state for a CubeMapPanorama.
- * @param {Object} panorama
- * @returns {Object}
+ * @param {object} panorama
+ * @returns {object}
  */
 function getState(panorama) {
   let state = _instanceState.get(panorama);
@@ -718,7 +723,7 @@ function getState(panorama) {
  * `CubeMapPanorama` reaches it without importing from `Renderer/WebGPU/`.
  * Returns `undefined` while the six faces are loading.
  *
- * @param {Object} panorama The CubeMapPanorama instance.
+ * @param {object} panorama The CubeMapPanorama instance.
  * @returns {{texture: GPUTexture, view: GPUTextureView}|undefined}
  */
 export function getCubeMapPanoramaResource(panorama) {
@@ -736,9 +741,9 @@ export function getCubeMapPanoramaResource(panorama) {
 /**
  * Load cubemap images and create a WebGPU cubemap texture.
  * @param {GPUDevice} device
- * @param {Object} sources - CubeMap face sources (URLs or Image objects)
- * @param {Object} state - Per-instance state
- * @param {Object} panorama - CubeMapPanorama instance (for error reporting)
+ * @param {object} sources - CubeMap face sources (URLs or Image objects)
+ * @param {object} state - Per-instance state
+ * @param {object} panorama - CubeMapPanorama instance (for error reporting)
  */
 function loadCubeMap(device, sources, state, panorama) {
   const faceNames = [
@@ -863,10 +868,10 @@ function loadCubeMap(device, sources, state, panorama) {
  * Feature renderer update method for CubeMapPanorama.
  * Manages all WebGPU state internally — the scene file only calls this.
  *
- * @param {Object} panorama - The CubeMapPanorama instance
- * @param {Object} frameState - CesiumJS FrameState
+ * @param {object} panorama - The CubeMapPanorama instance
+ * @param {object} frameState - CesiumJS FrameState
  * @param {boolean} useHdr - Whether HDR is enabled
- * @returns {Object|undefined} The WebGPU draw command (if returnCommand mode)
+ * @returns {object | undefined} The WebGPU draw command (if returnCommand mode)
  */
 export function updateCubeMapPanorama(panorama, frameState, useHdr) {
   const { context, panoramaCommandList } = frameState;
@@ -990,9 +995,6 @@ export function updateCubeMapPanorama(panorama, frameState, useHdr) {
 }
 
 // Lazily-created box geometry (shared across all instances)
-import BoxGeometry from "../../Core/BoxGeometry.js";
-import Cartesian3 from "../../Core/Cartesian3.js";
-import VertexFormat from "../../Core/VertexFormat.js";
 
 let _cachedBoxGeometry = null;
 
@@ -1012,7 +1014,7 @@ function _createBoxGeometry() {
  * Feature renderer destroy method for CubeMapPanorama.
  * Cleans up all per-instance WebGPU resources.
  *
- * @param {Object} panorama - The CubeMapPanorama instance
+ * @param {object} panorama - The CubeMapPanorama instance
  */
 export function destroyCubeMapPanorama(panorama) {
   const state = _instanceState.get(panorama);

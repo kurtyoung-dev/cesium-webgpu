@@ -350,7 +350,7 @@ const SVS_GENERATED_SOURCE_MODULES = new Set(
 );
 
 const V5_SOURCE_ADDITIONS = new Set([
-  "packages/engine/Source/Core/Ellipsoid.js",
+  "packages/core/Source/Ellipsoid.js",
   "packages/engine/Source/Scene/AtmosphericConditions.js",
   "packages/engine/Source/Scene/Camera.js",
   "packages/engine/Source/Scene/CameraHelpers.js",
@@ -2761,18 +2761,14 @@ test("03 exact maximum source edge is recomputed over all fixture vertices", asy
   );
   const collection = parseSvs5073UmbraShapefile(files);
   const { default: Cartographic } = await import(
-    pathToFileURL(
-      path.join(root, "packages/engine/Source/Core/Cartographic.js"),
-    ).href
+    pathToFileURL(path.join(root, "packages/core/Source/Cartographic.js")).href
   );
   const { default: Ellipsoid } = await import(
-    pathToFileURL(path.join(root, "packages/engine/Source/Core/Ellipsoid.js"))
-      .href
+    pathToFileURL(path.join(root, "packages/core/Source/Ellipsoid.js")).href
   );
   const { default: EllipsoidGeodesic } = await import(
-    pathToFileURL(
-      path.join(root, "packages/engine/Source/Core/EllipsoidGeodesic.js"),
-    ).href
+    pathToFileURL(path.join(root, "packages/core/Source/EllipsoidGeodesic.js"))
+      .href
   );
   let maximum = { distanceKm: -Infinity };
   collection.features.forEach((feature, featureIndex) => {
@@ -2810,18 +2806,14 @@ test("03 exact maximum source edge is recomputed over all fixture vertices", asy
 
 test("04 exact source motion is WGS84-geodesic derived, not rounded", async () => {
   const { default: Cartographic } = await import(
-    pathToFileURL(
-      path.join(root, "packages/engine/Source/Core/Cartographic.js"),
-    ).href
+    pathToFileURL(path.join(root, "packages/core/Source/Cartographic.js")).href
   );
   const { default: Ellipsoid } = await import(
-    pathToFileURL(path.join(root, "packages/engine/Source/Core/Ellipsoid.js"))
-      .href
+    pathToFileURL(path.join(root, "packages/core/Source/Ellipsoid.js")).href
   );
   const { default: EllipsoidGeodesic } = await import(
-    pathToFileURL(
-      path.join(root, "packages/engine/Source/Core/EllipsoidGeodesic.js"),
-    ).href
+    pathToFileURL(path.join(root, "packages/core/Source/EllipsoidGeodesic.js"))
+      .href
   );
   const geodesic = new EllipsoidGeodesic(
     Cartographic.fromDegrees(...C12_29_S5_SVS_ROWS[1].sourceCenter),
@@ -3024,7 +3016,7 @@ test("10 source-map provenance is absolute, exact, ordered, and one-to-one", () 
     (report) =>
       report.provenance.buildSourceIdentity.entries.splice(
         C12_29_S5_SVS_BUILD_SOURCE_FILES.indexOf(
-          "packages/engine/Source/Core/Cartesian3.js",
+          "packages/core/Source/Cartesian3.js",
         ),
         1,
       ),
@@ -4081,15 +4073,15 @@ test("31 semantic source boundary is complete and raw shaders are map-excluded",
     V5_SOURCE_ADDITIONS,
   );
   for (const required of [
-    "packages/engine/Source/Core/Cartesian2.js",
-    "packages/engine/Source/Core/Cartesian3.js",
-    "packages/engine/Source/Core/Cartographic.js",
-    "packages/engine/Source/Core/Color.js",
-    "packages/engine/Source/Core/EllipsoidGeodesic.js",
-    "packages/engine/Source/Core/JulianDate.js",
-    "packages/engine/Source/Core/Math.js",
-    "packages/engine/Source/Core/Matrix3.js",
-    "packages/engine/Source/Core/TimeInterval.js",
+    "packages/core/Source/Cartesian2.js",
+    "packages/core/Source/Cartesian3.js",
+    "packages/core/Source/Cartographic.js",
+    "packages/core/Source/Color.js",
+    "packages/core/Source/EllipsoidGeodesic.js",
+    "packages/core/Source/JulianDate.js",
+    "packages/core/Source/Math.js",
+    "packages/core/Source/Matrix3.js",
+    "packages/core/Source/TimeInterval.js",
     "packages/engine/Source/Core/CelestialEphemerisProvider.js",
     "packages/engine/Source/Core/Simon1994EphemerisProvider.js",
     "packages/engine/Source/Core/Transforms.js",

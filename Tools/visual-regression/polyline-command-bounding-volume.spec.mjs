@@ -71,6 +71,7 @@
 // Run: node --test Tools/visual-regression/polyline-command-bounding-volume.spec.mjs
 // Runner home: `npm run test-engine-node`.
 
+import { BoundingSphere, Cartesian3, Matrix4 } from "@cesium/core";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -79,9 +80,6 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { bundle } from "./lib/engine-stub-bundler.mjs";
-import BoundingSphere from "../../packages/engine/Source/Core/BoundingSphere.js";
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import Matrix4 from "../../packages/engine/Source/Core/Matrix4.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..", "..");

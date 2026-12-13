@@ -1,7 +1,5 @@
+import { defined, DeveloperError, Math as CesiumMath } from "@cesium/core";
 import buildModuleUrl from "./buildModuleUrl.js";
-import CesiumMath from "./Math.js";
-import defined from "./defined.js";
-import DeveloperError from "./DeveloperError.js";
 import Resource from "./Resource.js";
 
 /**

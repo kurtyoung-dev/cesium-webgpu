@@ -460,6 +460,12 @@ const READER_TABLE = [
   ],
   [
     "Renderer/WebGPU/WebGPUPrimitiveShaders.js",
+    "Polyline",
+    "exempt",
+    "a material-type prefix checked in a fallback warning",
+  ],
+  [
+    "Renderer/WebGPU/WebGPUPrimitiveShaders.js",
     "mat",
     "exempt",
     "a primitive shader-type name",
@@ -588,6 +594,7 @@ const READER_TABLE = [
   ],
   ["Scene/MaterialHelpers.js", "mat", "exempt", "a material uniform type name"],
   ["Scene/Model/CustomShader.js", /material\.(\w+)/g, "decides"],
+  ["Scene/Model/CustomShader.js", /[vf]sInput\.attributes\.(\w+)/g, "decides"],
   ["Scene/Model/MetadataWGSLHelpers.js", "f32", "exempt", "a WGSL type name"],
   [
     "Scene/Model/ModelUtility.js",

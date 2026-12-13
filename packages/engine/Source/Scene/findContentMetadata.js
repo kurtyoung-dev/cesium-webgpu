@@ -1,8 +1,6 @@
+import { Frozen, defined, oneTimeWarning } from "@cesium/core";
 import ContentMetadata from "./ContentMetadata.js";
-import Frozen from "../Core/Frozen.js";
-import defined from "../Core/defined.js";
 import hasExtension from "./hasExtension.js";
-import oneTimeWarning from "../Core/oneTimeWarning.js";
 
 /**
  * Check if a content has metadata, either defined in its metadata field (3D Tiles 1.1) or in
@@ -37,6 +35,13 @@ function findContentMetadata(tileset, contentHeader) {
   const classes = tileset.schema.classes ?? Frozen.EMPTY_OBJECT;
   if (defined(metadataJson.class)) {
     const contentClass = classes[metadataJson.class];
+    if (!defined(contentClass)) {
+      findContentMetadata._oneTimeWarning(
+        `findContentMetadata-missing-class-${metadataJson.class}`,
+        `Could not find class "${metadataJson.class}" in the metadata schema; ignoring content metadata. Classes used by external tilesets must also be defined in the root tileset.json schema.`,
+      );
+      return undefined;
+    }
     return new ContentMetadata({
       content: metadataJson,
       class: contentClass,

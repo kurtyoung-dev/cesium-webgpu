@@ -1,6 +1,4 @@
-import CesiumMath from "./Math.js";
-import defined from "./defined.js";
-import JulianDate from "./JulianDate.js";
+import { defined, JulianDate, Math as CesiumMath } from "@cesium/core";
 
 /**
  * TidalArguments — the six Doodson/Cartwright fundamental arguments of the tidal

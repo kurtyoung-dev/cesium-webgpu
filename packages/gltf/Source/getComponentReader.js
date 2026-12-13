@@ -1,0 +1,74 @@
+// @ts-check
+
+import { ComponentDatatype, RuntimeError } from "@cesium/core";
+
+/** @import { ComponentReader } from "./ComponentReader.js"; */
+
+/**
+ * Returns a function to read and convert data from a DataView into an array.
+ *
+ * @param {number} componentType Type to convert the data to.
+ * @returns {ComponentReader} Function that reads and converts data.
+ *
+ * @exception {RuntimeError} The component type is not supported.
+ *
+ * @internal
+ */
+function getComponentReader(componentType) {
+  const byteLength = ComponentDatatype.getSizeInBytes(componentType);
+
+  switch (componentType) {
+    case ComponentDatatype.BYTE:
+      return function (dataView, byteOffset, numberOfComponents, result) {
+        for (let i = 0; i < numberOfComponents; ++i) {
+          result[i] = dataView.getInt8(byteOffset + i * byteLength);
+        }
+      };
+    case ComponentDatatype.UNSIGNED_BYTE:
+      return function (dataView, byteOffset, numberOfComponents, result) {
+        for (let i = 0; i < numberOfComponents; ++i) {
+          result[i] = dataView.getUint8(byteOffset + i * byteLength);
+        }
+      };
+    case ComponentDatatype.SHORT:
+      return function (dataView, byteOffset, numberOfComponents, result) {
+        for (let i = 0; i < numberOfComponents; ++i) {
+          result[i] = dataView.getInt16(byteOffset + i * byteLength, true);
+        }
+      };
+    case ComponentDatatype.UNSIGNED_SHORT:
+      return function (dataView, byteOffset, numberOfComponents, result) {
+        for (let i = 0; i < numberOfComponents; ++i) {
+          result[i] = dataView.getUint16(byteOffset + i * byteLength, true);
+        }
+      };
+    case ComponentDatatype.INT:
+      return function (dataView, byteOffset, numberOfComponents, result) {
+        for (let i = 0; i < numberOfComponents; ++i) {
+          result[i] = dataView.getInt32(byteOffset + i * byteLength, true);
+        }
+      };
+    case ComponentDatatype.UNSIGNED_INT:
+      return function (dataView, byteOffset, numberOfComponents, result) {
+        for (let i = 0; i < numberOfComponents; ++i) {
+          result[i] = dataView.getUint32(byteOffset + i * byteLength, true);
+        }
+      };
+    case ComponentDatatype.FLOAT:
+      return function (dataView, byteOffset, numberOfComponents, result) {
+        for (let i = 0; i < numberOfComponents; ++i) {
+          result[i] = dataView.getFloat32(byteOffset + i * byteLength, true);
+        }
+      };
+    case ComponentDatatype.DOUBLE:
+      return function (dataView, byteOffset, numberOfComponents, result) {
+        for (let i = 0; i < numberOfComponents; ++i) {
+          result[i] = dataView.getFloat64(byteOffset + i * byteLength, true);
+        }
+      };
+    default:
+      throw new RuntimeError(`Unsupported component type: ${componentType}`);
+  }
+}
+
+export default getComponentReader;

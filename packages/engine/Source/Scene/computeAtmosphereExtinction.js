@@ -1,5 +1,4 @@
-import Cartesian3 from "../Core/Cartesian3.js";
-import defined from "../Core/defined.js";
+import { Cartesian3, defined } from "@cesium/core";
 
 // Thickness of the scattering atmosphere shell, in meters. Matches the
 // `ATMOSPHERE_THICKNESS` constant in AtmosphereCommon.glsl so the moon's

@@ -18,10 +18,12 @@
  * @module WebGPUBufferPointRenderer
  */
 
-import Color from "../../Core/Color.js";
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import Matrix4 from "../../Core/Matrix4.js";
-import AttributeCompression from "../../Core/AttributeCompression.js";
+import {
+  AttributeCompression,
+  Color,
+  EncodedCartesian3,
+  Matrix4,
+} from "@cesium/core";
 import SceneMode from "../../Scene/SceneMode.js";
 import Pass from "../Pass.js";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
@@ -441,11 +443,12 @@ function repackPointDirty(
   // positions refresh. Always false in the SCENE3D steady state.
   force: boolean,
 ): void {
-  const dirtyOffset: number = collection._dirtyOffset;
-  const dirtyCount: number = collection._dirtyCount;
-  if (dirtyCount === 0) {
+  const tracker = cache.changeTracker;
+  if (!tracker || tracker.count === 0) {
     return;
   }
+  const dirtyOffset: number = tracker.offset;
+  const dirtyCount: number = tracker.count;
   // In 2D / Columbus View / Morph the encoded positions are the
   // scene-mode-projected positions (not raw ECEF), so the contiguous
   // batch encode over `_positionView` (which holds ECEF) does not apply; take
@@ -501,7 +504,7 @@ function repackPointDirty(
 
   for (let i = dirtyOffset; i < dirtyOffset + dirtyCount; i++) {
     collection.get(i, scratchPoint);
-    if (!scratchPoint._dirty && !force) {
+    if (!scratchPoint._dirty && !tracker.full && !force) {
       continue;
     }
     if (allowPicking && scratchPoint._pickId === 0) {
@@ -576,8 +579,6 @@ function repackPointDirty(
     cache.outlineWidthAndOutlineColorArr[o3 + 2] = hasOutline
       ? scratchPointMat.outlineColor.alpha
       : scratchPointMat.color.alpha;
-
-    scratchPoint._dirty = false;
   }
 }
 
@@ -647,11 +648,16 @@ export function updateWebGPUBufferPointCollection(
       (cache as unknown as { _pickLogDepthEnabled?: boolean })
         ._pickLogDepthEnabled !== pickLogActive)
   ) {
+    if (cache.changeTracker) {
+      collection._removeChangeTracker(cache.changeTracker);
+      cache.changeTracker = undefined;
+    }
     cache = undefined;
     collection._webgpuCache = undefined;
   }
   if (!cache) {
     cache = initPointCache(collection, context, format, defines, pickLogActive);
+    cache.changeTracker = collection._addChangeTracker();
     (
       cache as unknown as { _pipelineFormatGeneration?: number }
     )._pipelineFormatGeneration = sceneGen;
@@ -661,9 +667,9 @@ export function updateWebGPUBufferPointCollection(
       cache as unknown as { _pickLogDepthEnabled?: boolean }
     )._pickLogDepthEnabled = pickLogActive;
     collection._webgpuCache = cache;
-    collection._dirtyOffset = 0;
-    collection._dirtyCount = collection.primitiveCount;
   }
+
+  const tracker = cache.changeTracker!;
 
   // When the scene-mode projection frame changed (mode switch or, during
   // MORPHING, a new morphTime) the previously-encoded reprojected positions are
@@ -671,11 +677,12 @@ export function updateWebGPUBufferPointCollection(
   // state (`bufferModeNeedsRepack` returns false).
   const modeRepack = bufferModeNeedsRepack(cache, frameState);
   if (modeRepack) {
-    collection._dirtyOffset = 0;
-    collection._dirtyCount = collection.primitiveCount;
+    tracker.offset = 0;
+    tracker.count = collection.primitiveCount;
+    tracker.full = true;
   }
 
-  if (collection._dirtyCount > 0) {
+  if (tracker.count > 0) {
     // Time the repack (position encode + color/pick/outline interleave) AND the
     // writeBuffer upload of the dirty range together, so the benchmark probe
     // can compare the batch-encode vs scalar-encode strategies WITH the
@@ -719,8 +726,7 @@ export function updateWebGPUBufferPointCollection(
 
   const primitiveCount: number = collection.primitiveCount;
   if (primitiveCount === 0) {
-    collection._dirtyCount = 0;
-    collection._dirtyOffset = 0;
+    collection._makeClean(tracker);
     return;
   }
 
@@ -841,8 +847,7 @@ export function updateWebGPUBufferPointCollection(
     frameState.commandList.push(cache.pickCommand);
   }
 
-  collection._dirtyCount = 0;
-  collection._dirtyOffset = 0;
+  collection._makeClean(tracker);
 }
 
 export function destroyWebGPUBufferPointCollection(
@@ -851,6 +856,10 @@ export function destroyWebGPUBufferPointCollection(
   const cache = collection._webgpuCache as PointCache | undefined;
   if (!cache) {
     return;
+  }
+  if (cache.changeTracker) {
+    collection._removeChangeTracker(cache.changeTracker);
+    cache.changeTracker = undefined;
   }
   destroyPickIds(cache);
   // Release the RTE bridge's arena/version handle. The bridge's destroy() is

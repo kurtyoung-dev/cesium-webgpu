@@ -1,6 +1,4 @@
-import Cartesian4 from "../Core/Cartesian4.js";
-import CullingVolume from "../Core/CullingVolume.js";
-import defined from "../Core/defined.js";
+import { Cartesian4, CullingVolume, defined } from "@cesium/core";
 
 function computePointShadowFaceCullingVolume(frustum, camera, result) {
   const computedVolume = frustum.computeCullingVolume(

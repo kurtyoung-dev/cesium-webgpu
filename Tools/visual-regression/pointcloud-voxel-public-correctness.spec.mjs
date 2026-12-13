@@ -1,6 +1,14 @@
 // @purpose Contracts over WebGPU point-cloud RTE history, shared layouts and the EDL state machinery (slot/stencil/pipeline-key correctness surface).
 // @status ACTIVE
 
+import {
+  BoundingSphere,
+  Cartesian3,
+  Cartesian4,
+  EncodedCartesian3,
+  Matrix3,
+  Matrix4,
+} from "@cesium/core";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -8,12 +16,6 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 
-import BoundingSphere from "../../packages/engine/Source/Core/BoundingSphere.js";
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import Cartesian4 from "../../packages/engine/Source/Core/Cartesian4.js";
-import EncodedCartesian3 from "../../packages/engine/Source/Core/EncodedCartesian3.js";
-import Matrix3 from "../../packages/engine/Source/Core/Matrix3.js";
-import Matrix4 from "../../packages/engine/Source/Core/Matrix4.js";
 import {
   createPointCloudRteHistory,
   updatePointCloudRteHistory,

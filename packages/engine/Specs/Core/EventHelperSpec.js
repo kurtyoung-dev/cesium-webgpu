@@ -1,4 +1,4 @@
-import { Event, EventHelper } from "../../index.js";
+import { Event, EventHelper } from "@cesium/core";
 
 describe("Core/EventHelper", function () {
   let helper;

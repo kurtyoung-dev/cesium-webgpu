@@ -51,11 +51,13 @@
 // @private
 // @module SunHaloAppearance
 
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartesian4 from "../Core/Cartesian4.js";
-import defined from "../Core/defined.js";
-import CesiumMath from "../Core/Math.js";
-import Matrix4 from "../Core/Matrix4.js";
+import {
+  Cartesian3,
+  Cartesian4,
+  defined,
+  Math as CesiumMath,
+  Matrix4,
+} from "@cesium/core";
 import {
   SOLAR_DISC_SDR_RADIANCE,
   SOLAR_HALO_AMPLITUDE,

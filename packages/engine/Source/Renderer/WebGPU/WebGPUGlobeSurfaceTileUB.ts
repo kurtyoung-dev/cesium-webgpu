@@ -40,6 +40,7 @@
  * @module WebGPUGlobeSurfaceTileUB
  */
 
+import { Cartesian3, Cartographic, Ellipsoid, JulianDate } from "@cesium/core";
 import {
   TILE_UNIFORM_BYTES,
   LAYER_FLOATS,
@@ -114,10 +115,6 @@ import {
   resolveImageryProjection,
   type TextureCacheHost,
 } from "./WebGPUGlobeSurfaceTextures.js";
-import Cartographic from "../../Core/Cartographic.js";
-import Cartesian3 from "../../Core/Cartesian3.js";
-import Ellipsoid from "../../Core/Ellipsoid.js";
-import JulianDate from "../../Core/JulianDate.js";
 import TideModel from "../../Core/TideModel.js";
 
 const scratchCartographic = new Cartographic();

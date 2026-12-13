@@ -1,8 +1,10 @@
-import Cartesian3 from "./Cartesian3.js";
-import CesiumMath from "./Math.js";
-import defined from "./defined.js";
-import JulianDate from "./JulianDate.js";
-import Matrix3 from "./Matrix3.js";
+import {
+  Cartesian3,
+  defined,
+  JulianDate,
+  Math as CesiumMath,
+  Matrix3,
+} from "@cesium/core";
 import Simon1994PlanetaryPositions from "./Simon1994PlanetaryPositions.js";
 import Transforms from "./Transforms.js";
 

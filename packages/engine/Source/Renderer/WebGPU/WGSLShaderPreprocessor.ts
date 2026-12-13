@@ -1,3 +1,4 @@
+import { defined, DeveloperError } from "@cesium/core";
 /**
  * WGSL Shader Preprocessor for CesiumJS WebGPU
  *
@@ -45,9 +46,6 @@
  */
 
 /// <reference types="@webgpu/types" />
-
-import DeveloperError from "../../Core/DeveloperError.js";
-import defined from "../../Core/defined.js";
 
 // ============================================================================
 // Types

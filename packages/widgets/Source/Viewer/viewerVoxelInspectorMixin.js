@@ -1,4 +1,5 @@
-import { Check, wrapFunction } from "@cesium/engine";
+import { Check } from "@cesium/core";
+import { wrapFunction } from "@cesium/engine";
 import VoxelInspector from "../VoxelInspector/VoxelInspector.js";
 
 /**

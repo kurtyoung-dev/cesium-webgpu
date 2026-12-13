@@ -1,19 +1,21 @@
+import {
+  Cartesian2,
+  Cartesian3,
+  Cartesian4,
+  Check,
+  Color,
+  defined,
+  destroyObject,
+  Event,
+  Frozen,
+  Math as CesiumMath,
+  Matrix3,
+  Matrix4,
+} from "@cesium/core";
 import buildVoxelDrawCommands from "./buildVoxelDrawCommands.js";
-import Cartesian2 from "../Core/Cartesian2.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartesian4 from "../Core/Cartesian4.js";
 import Cesium3DTilesetStatistics from "./Cesium3DTilesetStatistics.js";
-import CesiumMath from "../Core/Math.js";
-import Check from "../Core/Check.js";
-import Color from "../Core/Color.js";
 import ClippingPlaneCollection from "./ClippingPlaneCollection.js";
 import CustomShader from "./Model/CustomShader.js";
-import Frozen from "../Core/Frozen.js";
-import defined from "../Core/defined.js";
-import destroyObject from "../Core/destroyObject.js";
-import Event from "../Core/Event.js";
-import Matrix3 from "../Core/Matrix3.js";
-import Matrix4 from "../Core/Matrix4.js";
 import PolylineCollection from "./PolylineCollection.js";
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
 import { resolveFeatureRendererReadiness } from "../Renderer/GraphicsContext.js";

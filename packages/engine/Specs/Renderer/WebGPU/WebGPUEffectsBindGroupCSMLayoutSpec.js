@@ -1,3 +1,4 @@
+import { Matrix4 } from "@cesium/core";
 import {
   EFFECTS_UNIFORM_SIZE,
   ATMOSPHERE_LUT_CONTROL_OFFSET,
@@ -5,7 +6,6 @@ import {
   CSM_PARAMS_PLACEHOLDER_BYTES,
   refreshShadowReceiveUniformPrefix,
 } from "../../../Source/Renderer/WebGPU/WebGPUEffectsBindGroup.js";
-import Matrix4 from "../../../Source/Core/Matrix4.js";
 
 // Pure-constant specs for the CSM Slice 1 extension of the effects UBO
 // + BGL. We keep CSM bindings (10/11) in lockstep with the WGSL struct

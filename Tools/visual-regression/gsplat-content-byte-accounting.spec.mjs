@@ -50,9 +50,11 @@ const href = (relative) => pathToFileURL(join(SOURCE, relative)).href;
 // package entry a few Scene modules import by name, the generated shader
 // modules (stubbed as empty strings; nothing here compiles a shader), and
 // TypeScript with enums (transpiled, not stripped).
+const CORE_INDEX = pathToFileURL(
+  resolve(HERE, "../../packages/core/index.js"),
+).href;
 const ENGINE_ENTRY = [
-  `export { default as destroyObject } from ${JSON.stringify(href("Core/destroyObject.js"))};`,
-  `export { default as Check } from ${JSON.stringify(href("Core/Check.js"))};`,
+  `export { destroyObject, Check } from ${JSON.stringify(CORE_INDEX)};`,
   `export { default as MetadataComponentType } from ${JSON.stringify(href("Scene/MetadataComponentType.js"))};`,
 ].join("\n");
 registerHooks({
@@ -118,8 +120,7 @@ const { default: Cesium3DTileset } = await import(
 const { default: VertexAttributeSemantic } = await import(
   href("Scene/VertexAttributeSemantic.js")
 );
-const { default: Matrix4 } = await import(href("Core/Matrix4.js"));
-const { default: Cartesian3 } = await import(href("Core/Cartesian3.js"));
+const { Matrix4, Cartesian3 } = await import("@cesium/core");
 
 const totalMemoryUsageInBytes = Object.getOwnPropertyDescriptor(
   Cesium3DTileset.prototype,

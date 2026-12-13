@@ -1,4 +1,4 @@
-import DeveloperError from "../../Core/DeveloperError.js";
+import { DeveloperError } from "@cesium/core";
 
 /**
  * An interface for a camera controller that can be registered with the scene to handle input events, camera animations, and other interactions. Implementations of this interface are expected to be registered with the scene via a {@link ControllerHost}.
@@ -14,6 +14,10 @@ import DeveloperError from "../../Core/DeveloperError.js";
 class Controller {
   /**
    * Determines if the controller is enabled and should be updated by the host scene.
+   * <p>
+   * A disabled controller ignores input. Implementations should cancel any input in progress, such as a drag, when disabled,
+   * and discard any input received while disabled, along with any remaining motion such as inertia, when enabled again.
+   * </p>
    * @type {boolean}
    */
   get enabled() {

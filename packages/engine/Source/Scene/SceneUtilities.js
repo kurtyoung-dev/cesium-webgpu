@@ -4,11 +4,13 @@
  *
  * @private
  */
-import BoundingSphere from "../Core/BoundingSphere.js";
-import Cartographic from "../Core/Cartographic.js";
-import defined from "../Core/defined.js";
-import JulianDate from "../Core/JulianDate.js";
-import Occluder from "../Core/Occluder.js";
+import {
+  BoundingSphere,
+  Cartographic,
+  defined,
+  JulianDate,
+  Occluder,
+} from "@cesium/core";
 import SceneMode from "./SceneMode.js";
 import PrimitiveCollection from "./PrimitiveCollection.js";
 

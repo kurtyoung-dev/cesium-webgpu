@@ -1,8 +1,17 @@
+import {
+  Cartesian3,
+  Check,
+  Color,
+  ComponentDatatype,
+  DeveloperError,
+  EncodedCartesian3,
+  Frozen,
+  WebGLConstants,
+  defined,
+  destroyObject,
+} from "@cesium/core";
 import BlendingState from "./BlendingState.js";
 import BufferUsage from "../Renderer/BufferUsage.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Check from "../Core/Check.js";
-import Color from "../Core/Color.js";
 import CloudRenderMode from "./CloudRenderMode.js";
 import CloudType from "./CloudType.js";
 import CloudVolumetrics from "./CloudVolumetrics.js";
@@ -11,19 +20,12 @@ import CloudCollectionFS from "../Shaders/CloudCollectionFS.js";
 import CloudCollectionVS from "../Shaders/CloudCollectionVS.js";
 import CloudNoiseFS from "../Shaders/CloudNoiseFS.js";
 import CloudNoiseVS from "../Shaders/CloudNoiseVS.js";
-import ComponentDatatype from "../Core/ComponentDatatype.js";
 import CumulusCloud from "./CumulusCloud.js";
-import Frozen from "../Core/Frozen.js";
-import defined from "../Core/defined.js";
-import destroyObject from "../Core/destroyObject.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import EncodedCartesian3 from "../Core/EncodedCartesian3.js";
 import RenderState from "../Renderer/RenderState.js";
 import ShaderSource from "../Renderer/ShaderSource.js";
 import ShaderProgram from "../Renderer/ShaderProgram.js";
 import VertexArrayFacade from "../Renderer/VertexArrayFacade.js";
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
-import WebGLConstants from "../Core/WebGLConstants.js";
 import {
   BRIGHTNESS_INDEX,
   COLOR_INDEX,
@@ -61,7 +63,7 @@ let attributeLocations;
  * @param {object} [options] Object with the following properties:
  * @param {boolean} [options.show=true] Whether to display the clouds.
  * @param {number} [options.noiseDetail=16.0] Desired amount of detail in the noise texture.
- * @param {number} [options.noiseOffset=Cartesian3.ZERO] Desired translation of data in noise texture.
+ * @param {Cartesian3} [options.noiseOffset=Cartesian3.ZERO] Desired translation of data in noise texture.
  * @param {boolean} [options.debugBillboards=false] For debugging only. Determines if the billboards are rendered with an opaque color.
  * @param {boolean} [options.debugEllipsoids=false] For debugging only. Determines if the clouds will be rendered as opaque ellipsoids.
  * @param {CloudRenderMode} [options.renderMode=CloudRenderMode.BILLBOARD] The exclusive render mode. <code>VOLUMETRIC</code> drives the WebGPU volumetric deck and suppresses this collection's billboards (WebGPU only; documented no-op on WebGL).

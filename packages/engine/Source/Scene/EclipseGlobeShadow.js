@@ -33,13 +33,15 @@
 // discs. See Jean Meeus, "Astronomical Algorithms" (2nd edition, 1998),
 // chapters 54 and 55, for the same construction in its classical form.
 
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartesian4 from "../Core/Cartesian4.js";
-import defined from "../Core/defined.js";
-import Ellipsoid from "../Core/Ellipsoid.js";
-import CesiumMath from "../Core/Math.js";
-import Matrix4 from "../Core/Matrix4.js";
-import VerticalExaggeration from "../Core/VerticalExaggeration.js";
+import {
+  Cartesian3,
+  Cartesian4,
+  defined,
+  Ellipsoid,
+  Math as CesiumMath,
+  Matrix4,
+  VerticalExaggeration,
+} from "@cesium/core";
 import {
   computeSolarObscuration,
   computeUniformObscuration,

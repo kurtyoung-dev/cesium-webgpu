@@ -1,5 +1,4 @@
-import defined from "../Core/defined.js";
-import Rectangle from "../Core/Rectangle.js";
+import { defined, Rectangle } from "@cesium/core";
 
 /**
  * Finds the tile {@link Globe#getHeight} reads the height at a position from:

@@ -1,8 +1,10 @@
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartographic from "../Core/Cartographic.js";
-import defined from "../Core/defined.js";
-import CesiumMath from "../Core/Math.js";
-import Rectangle from "../Core/Rectangle.js";
+import {
+  Cartesian3,
+  Cartographic,
+  defined,
+  Math as CesiumMath,
+  Rectangle,
+} from "@cesium/core";
 
 /**
  * CPU packing for the signed-distance-field (SDF) clipping-polygon path.

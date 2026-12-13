@@ -1,7 +1,4 @@
-import BoundingSphere from "../Core/BoundingSphere.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import defined from "../Core/defined.js";
-import Intersect from "../Core/Intersect.js";
+import { BoundingSphere, Cartesian3, defined, Intersect } from "@cesium/core";
 
 /**
  * A node in a loose octree for spatial acceleration of command sorting and

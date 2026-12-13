@@ -5,13 +5,15 @@
 import {
   BoundingRectangle,
   Cartesian3,
-  CelestialEphemerisProvider,
-  CesiumWidget,
   JulianDate,
   Matrix3,
   Matrix4,
-  Moon,
   RuntimeError,
+} from "@cesium/core";
+import {
+  CelestialEphemerisProvider,
+  CesiumWidget,
+  Moon,
   Simon1994EphemerisProvider,
   Transforms,
 } from "../../index.js";

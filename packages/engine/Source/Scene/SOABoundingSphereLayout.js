@@ -1,4 +1,4 @@
-import defined from "../Core/defined.js";
+import { defined } from "@cesium/core";
 
 /**
  * Structure-of-Arrays (SOA) layout for bounding sphere data, designed for

@@ -17,12 +17,14 @@
  * @module WebGPUBufferPolylineRenderer
  */
 
-import Cartesian3 from "../../Core/Cartesian3.js";
-import Color from "../../Core/Color.js";
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import Matrix4 from "../../Core/Matrix4.js";
-import AttributeCompression from "../../Core/AttributeCompression.js";
-import IndexDatatype from "../../Core/IndexDatatype.js";
+import {
+  AttributeCompression,
+  Cartesian3,
+  Color,
+  EncodedCartesian3,
+  IndexDatatype,
+  Matrix4,
+} from "@cesium/core";
 import SceneMode from "../../Scene/SceneMode.js";
 import Pass from "../Pass.js";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
@@ -406,11 +408,12 @@ function repackPolylineDirty(
   // projection frame changed with no per-primitive edits.
   force: boolean,
 ): void {
-  const dirtyOffset: number = collection._dirtyOffset;
-  const dirtyCount: number = collection._dirtyCount;
-  if (dirtyCount === 0) {
+  const tracker = cache.changeTracker;
+  if (!tracker || tracker.count === 0) {
     return;
   }
+  const dirtyOffset: number = tracker.offset;
+  const dirtyCount: number = tracker.count;
   const allowPicking: boolean = collection._allowPicking;
   // In 2D, Columbus View, and morphing, project each raw ECEF position into the
   // scene-mode frame before endpoint extrapolation so the miter
@@ -431,7 +434,7 @@ function repackPolylineDirty(
   const widthInMeters = collection.widthUnits === "meters";
   for (let i = dirtyOffset; i < dirtyOffset + dirtyCount; i++) {
     collection.get(i, scratchPolyline);
-    if (!scratchPolyline._dirty && !force) {
+    if (!scratchPolyline._dirty && !tracker.full && !force) {
       continue;
     }
 
@@ -602,8 +605,6 @@ function repackPolylineDirty(
         vOffset++;
       }
     }
-
-    scratchPolyline._dirty = false;
   }
 }
 
@@ -689,6 +690,10 @@ export function updateWebGPUBufferPolylineCollection(
       (cache as unknown as { _pickLogDepthEnabled?: boolean })
         ._pickLogDepthEnabled !== pickLogActive)
   ) {
+    if (cache.changeTracker) {
+      collection._removeChangeTracker(cache.changeTracker);
+      cache.changeTracker = undefined;
+    }
     cache = undefined;
     collection._webgpuCache = undefined;
   }
@@ -700,6 +705,7 @@ export function updateWebGPUBufferPolylineCollection(
       defines,
       pickLogActive,
     );
+    cache.changeTracker = collection._addChangeTracker();
     (
       cache as unknown as { _pipelineFormatGeneration?: number }
     )._pipelineFormatGeneration = sceneGen;
@@ -709,19 +715,20 @@ export function updateWebGPUBufferPolylineCollection(
       cache as unknown as { _pickLogDepthEnabled?: boolean }
     )._pickLogDepthEnabled = pickLogActive;
     collection._webgpuCache = cache;
-    collection._dirtyOffset = 0;
-    collection._dirtyCount = collection.primitiveCount;
   }
+
+  const tracker = cache.changeTracker!;
 
   // Force a full repack when the scene-mode projection
   // frame changed (no-op in the SCENE3D steady state).
   const modeRepack = bufferModeNeedsRepack(cache, frameState);
   if (modeRepack) {
-    collection._dirtyOffset = 0;
-    collection._dirtyCount = collection.primitiveCount;
+    tracker.offset = 0;
+    tracker.count = collection.primitiveCount;
+    tracker.full = true;
   }
 
-  if (collection._dirtyCount > 0) {
+  if (tracker.count > 0) {
     repackPolylineDirty(collection, cache, context, frameState, modeRepack);
     uploadPolylineBuffers(device, cache);
     cache.command = null;
@@ -776,8 +783,7 @@ export function updateWebGPUBufferPolylineCollection(
   const segmentCount: number =
     collection.vertexCount - collection.primitiveCount;
   if (segmentCount <= 0) {
-    collection._dirtyCount = 0;
-    collection._dirtyOffset = 0;
+    collection._makeClean(tracker);
     return;
   }
 
@@ -905,8 +911,7 @@ export function updateWebGPUBufferPolylineCollection(
     frameState.commandList.push(cache.pickCommand);
   }
 
-  collection._dirtyCount = 0;
-  collection._dirtyOffset = 0;
+  collection._makeClean(tracker);
 }
 
 export function destroyWebGPUBufferPolylineCollection(
@@ -915,6 +920,10 @@ export function destroyWebGPUBufferPolylineCollection(
   const cache = collection._webgpuCache as PolylineCache | undefined;
   if (!cache) {
     return;
+  }
+  if (cache.changeTracker) {
+    collection._removeChangeTracker(cache.changeTracker);
+    cache.changeTracker = undefined;
   }
   destroyPickIds(cache);
   cache.cameraUBO.destroy();

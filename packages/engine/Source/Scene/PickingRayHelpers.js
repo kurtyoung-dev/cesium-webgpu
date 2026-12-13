@@ -1,8 +1,5 @@
+import { Cartesian3, Cartographic, defined, Ray } from "@cesium/core";
 import ApproximateTerrainHeights from "../Core/ApproximateTerrainHeights.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartographic from "../Core/Cartographic.js";
-import defined from "../Core/defined.js";
-import Ray from "../Core/Ray.js";
 import {
   drillPickFromRayHelper,
   pickFromRay,

@@ -1,27 +1,30 @@
 // @ts-check
 
-import BoundingSphere from "../Core/BoundingSphere.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import Frozen from "../Core/Frozen.js";
-import Matrix4 from "../Core/Matrix4.js";
-import assert from "../Core/assert.js";
-import ComponentDatatype from "../Core/ComponentDatatype.js";
-import defined from "../Core/defined.js";
-import Check from "../Core/Check.js";
-import AttributeCompression from "../Core/AttributeCompression.js";
+import {
+  AttributeCompression,
+  AttributeType,
+  BoundingSphere,
+  Cartesian3,
+  Check,
+  ComponentDatatype,
+  DeveloperError,
+  Frozen,
+  Matrix4,
+  assert,
+  defined,
+  oneTimeWarning,
+} from "@cesium/core";
 import SceneMode from "./SceneMode.js";
-import AttributeType from "./AttributeType.js";
-import oneTimeWarning from "../Core/oneTimeWarning.js";
 import BlendOption from "../Scene/BlendOption.js";
 import HeightReference, { isHeightReferenceClamp } from "./HeightReference.js";
+import PickId from "../Renderer/PickId.js";
 
-/** @import { Destroyable, TypedArray, TypedArrayConstructor } from "../Core/globalTypes.js"; */
+/** @import { Destroyable } from "../Core/globalTypes.js"; */
+/** @import { TypedArray } from "@cesium/core"; */
 /** @import Context from "../Renderer/Context.js"; */
 /** @import FrameState from "./FrameState.js"; */
 /** @import BufferPrimitive from "./BufferPrimitive.js"; */
 /** @import BufferPrimitiveMaterial from "./BufferPrimitiveMaterial.js"; */
-/** @import PickId from "../Renderer/PickId.js"; */
 /** @import { FeatureRenderer, PickTarget } from "../Renderer/GraphicsContext.js"; */
 
 /**
@@ -51,12 +54,23 @@ import HeightReference, { isHeightReferenceClamp } from "./HeightReference.js";
  *    manually, and updating it only as needed, will improve performance for larger dynamic collections.
  * @property {boolean} [debugShowBoundingVolume=false]
  * @property {BlendOption} [blendOption=BlendOption.TRANSLUCENT] Determines how primitives in the collection are blended with the scene. Must be {@link BlendOption.OPAQUE} or {@link BlendOption.TRANSLUCENT}; {@link BlendOption.OPAQUE_AND_TRANSLUCENT} is not supported.
- * @property {HeightReference} [options.heightReference=HeightReference.NONE] When set to a clamping value, the
+ * @property {HeightReference} [heightReference=HeightReference.NONE] When set to a clamping value, the
  *   collection is draped onto the surfaces selected by the value: {@link HeightReference.CLAMP_TO_TERRAIN} drapes
  *   onto the globe, {@link HeightReference.CLAMP_TO_3D_TILE} drapes onto 3D Tiles, and
  *   {@link HeightReference.CLAMP_TO_GROUND} drapes onto both. Only {@link BufferPolylineCollection} and
  *   {@link BufferPolygonCollection} support draping, and only once the collection has been added to
  *   {@link Scene#primitives}. A draped collection is not also drawn as geometry of its own.
+ */
+
+/**
+ * Primitives changed since a consumer last read the collection.
+ *
+ * @typedef {object} BufferPrimitiveChangeTracker
+ * @property {number} offset First primitive in the changed range.
+ * @property {number} count Number of primitives in the changed range, which may include unchanged primitives.
+ * @property {number} flags {@link BufferPrimitiveCollection.DirtyFlags} for the changed range.
+ * @property {boolean} full Whether every primitive in the range must be read, regardless of its dirty flag.
+ * @ignore
  */
 
 /**
@@ -85,6 +99,14 @@ class BufferPrimitiveCollection {
     ERR_MULTIPLE_OF_FOUR:
       "BufferPrimitive byte length must be a multiple of 4.",
     ERR_OUT_OF_RANGE: "BufferPrimitive buffer access out of range.",
+  };
+
+  /** @ignore */
+  static DirtyFlags = {
+    NONE: 0b00,
+    GEOMETRY: 0b01,
+    PROPERTIES: 0b10,
+    ALL: 0b11,
   };
 
   /**
@@ -261,21 +283,23 @@ class BufferPrimitiveCollection {
      */
     this._materialView = null;
 
-    // Potentially-dirty primitives are tracked as a contiguous range, with
-    // 'clean' primitives potentially within the range. Individual primitive
-    // 'dirty' flags are source-of-truth.
-
     /**
-     * @type {number}
+     * Consumers reading changed ranges of the collection, such as renderers.
+     *
+     * @type {Set<BufferPrimitiveChangeTracker>}
      * @ignore
      */
-    this._dirtyOffset = 0;
+    this._changeTrackers = new Set();
 
     /**
-     * @type {number}
+     * Contiguous range of primitives whose 'dirty' flag may be set, because at
+     * least one change tracker has not yet read them. Individual primitive
+     * 'dirty' flags are source-of-truth.
+     *
+     * @type {{offset: number, count: number}}
      * @ignore
      */
-    this._dirtyCount = 0;
+    this._dirtyRange = { offset: 0, count: 0 };
 
     /**
      * @type {boolean}
@@ -284,7 +308,7 @@ class BufferPrimitiveCollection {
     this._dirtyBoundingVolume = false;
 
     /**
-     * Monotonically increasing counter, bumped each time collection is marked "clean".
+     * Monotonically increasing counter, bumped each time the collection changes.
      * @type {number}
      * @ignore
      */
@@ -410,8 +434,6 @@ class BufferPrimitiveCollection {
     if (defined(this._renderContext)) {
       this._renderContext.destroy();
       this._renderContext = undefined;
-      this._dirtyOffset = 0;
-      this._dirtyCount = this.primitiveCount;
     }
   }
 
@@ -460,8 +482,7 @@ class BufferPrimitiveCollection {
 
     // Assign buffers from temporary collection onto this one.
     CollectionClass._replaceBuffers(tmp, this);
-    this._dirtyOffset = 0;
-    this._dirtyCount = primitiveCount;
+    this._makeDirtyAll();
 
     return result;
   }
@@ -530,11 +551,10 @@ class BufferPrimitiveCollection {
     const primitive = new PrimitiveClass();
     for (let i = 0, il = result.primitiveCount; i < il; i++) {
       dstPickObjects[i] = srcPickObjects[i];
-      result.get(i, primitive)._pickId = 0;
+      result.get(i, primitive)._pickId = PickId.NULL_PICK_ID;
     }
 
-    result._dirtyOffset = 0;
-    result._dirtyCount = result.primitiveCount;
+    result._makeDirtyAll();
 
     collection.boundingVolume.clone(result.boundingVolume);
 
@@ -815,8 +835,9 @@ class BufferPrimitiveCollection {
     result.featureId = options.featureId ?? index;
     result.show = options.show ?? true;
     result.setMaterial(options.material ?? MaterialClass.DEFAULT_MATERIAL);
-    result._pickId = 0; // unset
-    result._dirty = true;
+    result._pickId = PickId.NULL_PICK_ID;
+
+    this._makeDirty(BufferPrimitiveCollection.DirtyFlags.ALL, index);
 
     if (defined(options.pickObject)) {
       this._customPickObjects[index] = options.pickObject;
@@ -826,32 +847,123 @@ class BufferPrimitiveCollection {
   }
 
   /**
-   * Marks primitive at given index as 'dirty', to be updated on next render.
-   * @param {number} index
+   * Marks primitives in range [offset, offset + count) as 'dirty', to be
+   * updated on next render.
+   *
+   * @param {number} flags
+   * @param {number} offset
+   * @param {number} [count=1]
    * @ignore
    */
-  _makeDirty(index) {
-    if (this._dirtyCount === 0) {
-      this._dirtyCount = 1;
-      this._dirtyOffset = index;
-    } else if (index < this._dirtyOffset) {
-      this._dirtyCount += this._dirtyOffset - index;
-      this._dirtyOffset = index;
-    } else if (index + 1 > this._dirtyOffset + this._dirtyCount) {
-      this._dirtyCount = index + 1 - this._dirtyOffset;
+  _makeDirty(flags, offset, count = 1) {
+    this._version++;
+
+    if (this._changeTrackers.size === 0) {
+      return;
+    }
+
+    for (const tracker of this._changeTrackers) {
+      expandRange(tracker, offset, count);
+      tracker.flags |= flags;
+    }
+
+    expandRange(this._dirtyRange, offset, count);
+
+    // Write to primitive view directly: performance-critical path.
+    const Layout = this._getPrimitiveClass().Layout;
+    for (let i = offset, il = offset + count; i < il; i++) {
+      const byteOffset = i * Layout.__BYTE_LENGTH;
+      this._primitiveView.setUint8(byteOffset + Layout.DIRTY_U8, 1);
     }
   }
 
   /**
-   * Marks all primitives 'clean', and updates version counter.
+   * Marks every primitive 'dirty' for all change trackers, regardless of
+   * per-primitive dirty flags.
    * @ignore
    */
-  _makeClean() {
-    if (this._dirtyCount > 0) {
-      this._dirtyCount = 0;
-      this._dirtyOffset = 0;
-      this._version++;
+  _makeDirtyAll() {
+    const count = this._primitiveCount;
+
+    for (const tracker of this._changeTrackers) {
+      tracker.offset = 0;
+      tracker.count = count;
+      tracker.flags = BufferPrimitiveCollection.DirtyFlags.ALL;
+      tracker.full = true;
     }
+
+    this._dirtyRange.offset = 0;
+    this._dirtyRange.count = count;
+    this._version++;
+  }
+
+  /**
+   * Marks all primitives 'clean' for the given change tracker.
+   *
+   * @param {BufferPrimitiveChangeTracker} tracker
+   * @ignore
+   */
+  _makeClean(tracker) {
+    tracker.offset = 0;
+    tracker.count = 0;
+    tracker.flags = BufferPrimitiveCollection.DirtyFlags.NONE;
+    tracker.full = false;
+    this._clearDirtyPrimitives();
+  }
+
+  /**
+   * Registers a consumer that reads changed ranges of the collection. The new
+   * tracker covers every primitive.
+   *
+   * @returns {BufferPrimitiveChangeTracker}
+   * @ignore
+   */
+  _addChangeTracker() {
+    const tracker = {
+      offset: 0,
+      count: this._primitiveCount,
+      flags: BufferPrimitiveCollection.DirtyFlags.ALL,
+      full: true,
+    };
+    this._changeTrackers.add(tracker);
+    return tracker;
+  }
+
+  /**
+   * @param {BufferPrimitiveChangeTracker} tracker
+   * @ignore
+   */
+  _removeChangeTracker(tracker) {
+    this._changeTrackers.delete(tracker);
+    this._clearDirtyPrimitives();
+  }
+
+  /**
+   * Clears per-primitive dirty flags once every change tracker has read them.
+   * @ignore
+   */
+  _clearDirtyPrimitives() {
+    const range = this._dirtyRange;
+
+    if (range.count === 0) {
+      return;
+    }
+
+    for (const tracker of this._changeTrackers) {
+      if (tracker.count > 0) {
+        return;
+      }
+    }
+
+    // Write to primitive view directly: performance-critical path.
+    const Layout = this._getPrimitiveClass().Layout;
+    for (let i = range.offset, il = range.offset + range.count; i < il; i++) {
+      const byteOffset = i * Layout.__BYTE_LENGTH;
+      this._primitiveView.setUint8(byteOffset + Layout.DIRTY_U8, 0);
+    }
+
+    range.offset = 0;
+    range.count = 0;
   }
 
   /**
@@ -880,8 +992,8 @@ class BufferPrimitiveCollection {
     if (this._dirtyBoundingVolume) {
       this._updateBoundingVolume();
     }
-    // Not gated on the dirty count: a draped collection is packed by a surface,
-    // which may read the ids and mark the collection clean before this runs.
+    // Not gated on a dirty range: a draped collection has no renderer, but the
+    // surface it is draped onto reads the pick ids.
     if (this._allowPicking) {
       this._updatePickIds(
         /** @type {Context} */ (/** @type {FrameState} */ (frameState).context),
@@ -1055,6 +1167,23 @@ class BufferPrimitiveCollection {
     this._blendOption = value;
   }
 
+  /**
+   * Updates vertex positions over the specified range of primitives. For
+   * position-only updates to many primitives, `setPositions()` is more
+   * efficient than updating each primitive individually.
+   *
+   * Argument `positions` must contain the same total number of vertices as the
+   * target primitive range; vertices cannot be added/removed by this method.
+   *
+   * @param {TypedArray} positions
+   * @param {number} primitiveOffset
+   * @param {number} primitiveCount
+   * @abstract
+   */
+  setPositions(positions, primitiveOffset, primitiveCount) {
+    DeveloperError.throwInstantiationError();
+  }
+
   /////////////////////////////////////////////////////////////////////////////
   // UTILS
 
@@ -1098,7 +1227,7 @@ class BufferPrimitiveCollection {
    * @example
    * console.table(collection.toJSON());
    *
-   * @returns {Array<Object>} List of JSON-serializable objects, one for each
+   * @returns {Array<object>} List of JSON-serializable objects, one for each
    * primitive in the collection.
    */
   toJSON() {
@@ -1126,5 +1255,25 @@ class BufferPrimitiveCollection {
  * @constant
  */
 BufferPrimitiveCollection.DEFAULT_CAPACITY = 1024;
+
+/**
+ * Expands a contiguous primitive range to include [offset, offset + count).
+ *
+ * @param {{offset: number, count: number}} range
+ * @param {number} offset
+ * @param {number} count
+ * @ignore
+ */
+function expandRange(range, offset, count) {
+  if (range.count === 0) {
+    range.offset = offset;
+    range.count = count;
+    return;
+  }
+
+  const end = Math.max(range.offset + range.count, offset + count);
+  range.offset = Math.min(range.offset, offset);
+  range.count = end - range.offset;
+}
 
 export default BufferPrimitiveCollection;

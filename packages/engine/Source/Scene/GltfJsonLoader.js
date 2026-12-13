@@ -1,18 +1,22 @@
-import Check from "../Core/Check.js";
-import Frozen from "../Core/Frozen.js";
-import defined from "../Core/defined.js";
-import getJsonFromTypedArray from "../Core/getJsonFromTypedArray.js";
-import getMagic from "../Core/getMagic.js";
+import {
+  Check,
+  Frozen,
+  RuntimeError,
+  defined,
+  getJsonFromTypedArray,
+  getMagic,
+} from "@cesium/core";
+import {
+  forEachBuffer,
+  addDefaults,
+  addPipelineExtras,
+  parseGlb,
+  removePipelineExtras,
+  updateVersion,
+  usesExtension,
+} from "@cesium/gltf";
 import isDataUri from "../Core/isDataUri.js";
 import Resource from "../Core/Resource.js";
-import RuntimeError from "../Core/RuntimeError.js";
-import addDefaults from "./GltfPipeline/addDefaults.js";
-import addPipelineExtras from "./GltfPipeline/addPipelineExtras.js";
-import ForEach from "./GltfPipeline/ForEach.js";
-import parseGlb from "./GltfPipeline/parseGlb.js";
-import removePipelineExtras from "./GltfPipeline/removePipelineExtras.js";
-import updateVersion from "./GltfPipeline/updateVersion.js";
-import usesExtension from "./GltfPipeline/usesExtension.js";
 import ResourceLoader from "./ResourceLoader.js";
 import ResourceLoaderState from "./ResourceLoaderState.js";
 import ModelUtility from "./Model/ModelUtility.js";
@@ -171,7 +175,7 @@ function handleError(gltfJsonLoader, error) {
 async function upgradeVersion(gltfJsonLoader, gltf) {
   if (
     defined(gltf.asset) &&
-    gltf.asset.version === "2.0" &&
+    (gltf.asset.version === "2.1" || gltf.asset.version === "2.0") &&
     !usesExtension(gltf, "KHR_techniques_webgl") &&
     !usesExtension(gltf, "KHR_materials_common")
   ) {
@@ -181,7 +185,7 @@ async function upgradeVersion(gltfJsonLoader, gltf) {
   // Load all buffers into memory. updateVersion will read and in some cases modify
   // the buffer data, which it accesses from buffer.extras._pipeline.source
   const promises = [];
-  ForEach.buffer(gltf, function (buffer) {
+  forEachBuffer(gltf, function (buffer) {
     if (
       !defined(buffer.extras._pipeline.source) && // Ignore uri if this buffer uses the glTF 1.0 KHR_binary_glTF extension
       defined(buffer.uri)
@@ -213,7 +217,7 @@ async function upgradeVersion(gltfJsonLoader, gltf) {
 
 function decodeDataUris(gltf) {
   const promises = [];
-  ForEach.buffer(gltf, function (buffer) {
+  forEachBuffer(gltf, function (buffer) {
     const bufferUri = buffer.uri;
     if (
       !defined(buffer.extras._pipeline.source) && // Ignore uri if this buffer uses the glTF 1.0 KHR_binary_glTF extension
@@ -233,7 +237,7 @@ function decodeDataUris(gltf) {
 
 function loadEmbeddedBuffers(gltfJsonLoader, gltf) {
   const promises = [];
-  ForEach.buffer(gltf, function (buffer, bufferId) {
+  forEachBuffer(gltf, function (buffer, bufferId) {
     const source = buffer.extras._pipeline.source;
     if (defined(source) && !defined(buffer.uri)) {
       const resourceCache = gltfJsonLoader._resourceCache;
@@ -260,7 +264,7 @@ async function processGltfJson(gltfJsonLoader, gltf) {
     removePipelineExtras(gltf);
 
     const version = gltf.asset.version;
-    if (version !== "1.0" && version !== "2.0") {
+    if (version !== "1.0" && version !== "2.0" && version !== "2.1") {
       throw new RuntimeError(`Unsupported glTF version: ${version}`);
     }
 

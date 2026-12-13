@@ -1,8 +1,10 @@
-import Color from "../Core/Color.js";
-import Frozen from "../Core/Frozen.js";
-import defined from "../Core/defined.js";
-import Event from "../Core/Event.js";
-import CesiumMath from "../Core/Math.js";
+import {
+  Color,
+  defined,
+  Event,
+  Frozen,
+  Math as CesiumMath,
+} from "@cesium/core";
 import GeographicTilingScheme from "../Core/GeographicTilingScheme.js";
 import WebMercatorTilingScheme from "../Core/WebMercatorTilingScheme.js";
 

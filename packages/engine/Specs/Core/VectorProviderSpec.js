@@ -1,18 +1,22 @@
 import {
   BoundingSphere,
+  Cartesian3,
+  Cartographic,
+  Color,
+  Math as CesiumMath,
+  Rectangle,
+} from "@cesium/core";
+import {
   BufferPolygon,
   BufferPolygonCollection,
   BufferPolyline,
   BufferPolylineCollection,
   BufferPolylineMaterial,
-  Cartesian3,
-  Cartographic,
-  Color,
   GeographicTilingScheme,
   HeightReference,
-  Math as CesiumMath,
-  Rectangle,
+  VectorPipeline,
   VectorProvider,
+  _shadersVectorCommon,
 } from "../../index.js";
 import createContext from "../../../../Specs/createContext.js";
 
@@ -120,6 +124,80 @@ describe("Core/VectorProvider", function () {
     }
     return minV;
   }
+
+  it("counts the texture samplers used by vector data", function () {
+    expect(VectorProvider.getTextureCount(undefined)).toBe(0);
+    expect(
+      VectorProvider.getTextureCount({
+        show: false,
+        hasPolylines: true,
+        hasPolygons: true,
+      }),
+    ).toBe(0);
+    expect(
+      VectorProvider.getTextureCount({
+        show: true,
+        hasPolylines: true,
+        hasPolygons: false,
+      }),
+    ).toBe(6);
+    expect(
+      VectorProvider.getTextureCount({
+        show: true,
+        hasPolylines: false,
+        hasPolygons: true,
+      }),
+    ).toBe(5);
+    expect(
+      VectorProvider.getTextureCount({
+        show: true,
+        hasPolylines: true,
+        hasPolygons: true,
+      }),
+    ).toBe(9);
+  });
+
+  it("counts the texture samplers declared by the vector shader", function () {
+    function countShaderSamplers(defines) {
+      let count = 0;
+      const active = [true];
+      for (const line of _shadersVectorCommon.split("\n")) {
+        const ifdef = line.match(/^\s*#ifdef\s+(\w+)/);
+        if (ifdef) {
+          active.push(active.at(-1) && defines.includes(ifdef[1]));
+        } else if (/^\s*#endif/.test(line)) {
+          active.pop();
+        } else if (active.at(-1)) {
+          count += (line.match(/\bsampler2D\s+u_vector\w*/g) ?? []).length;
+        }
+      }
+      return count;
+    }
+
+    expect(
+      VectorProvider.getTextureCount({
+        show: true,
+        hasPolylines: true,
+        hasPolygons: false,
+      }),
+    ).toBe(countShaderSamplers(["HAS_VECTOR_POLYLINES"]));
+    expect(
+      VectorProvider.getTextureCount({
+        show: true,
+        hasPolylines: false,
+        hasPolygons: true,
+      }),
+    ).toBe(countShaderSamplers(["HAS_VECTOR_POLYGONS"]));
+    expect(
+      VectorProvider.getTextureCount({
+        show: true,
+        hasPolylines: true,
+        hasPolygons: true,
+      }),
+    ).toBe(
+      countShaderSamplers(["HAS_VECTOR_POLYLINES", "HAS_VECTOR_POLYGONS"]),
+    );
+  });
 
   it("returns hidden vector data with no collections", function () {
     const provider = new VectorProvider({ tilingScheme });
@@ -245,6 +323,94 @@ describe("Core/VectorProvider", function () {
     );
   });
 
+  // A short polyline whose bounding sphere stays well inside one level 10 tile,
+  // wide enough that its stroke covers the neighboring tiles too.
+  function wideShortPositions(latitudeDegrees) {
+    const positions = new Float64Array(6);
+    Cartesian3.pack(
+      Cartesian3.fromDegrees(-95.02, latitudeDegrees),
+      positions,
+      0,
+    );
+    Cartesian3.pack(
+      Cartesian3.fromDegrees(-94.98, latitudeDegrees),
+      positions,
+      3,
+    );
+    return positions;
+  }
+
+  function createWideShortCollection(width, widthUnits) {
+    const collection = new BufferPolylineCollection({
+      primitiveCountMax: 1,
+      vertexCountMax: 2,
+      heightReference: HeightReference.CLAMP_TO_TERRAIN,
+      widthUnits: widthUnits,
+    });
+    collection.add(
+      {
+        positions: wideShortPositions(40.0),
+        material: new BufferPolylineMaterial({ width: width }),
+      },
+      new BufferPolyline(),
+    );
+    return collection;
+  }
+
+  it("packs a line wide in meters into a tile its centerline misses", function () {
+    const detailLevel = 10;
+    const provider = new VectorProvider({ tilingScheme });
+    // A level 10 tile is about 15 km across here, so a 50 km wide line covers
+    // roughly 1.7 tiles beyond its centerline.
+    const collection = createWideShortCollection(50000.0, "meters");
+    provider.markForFrame(collection, 0, collection.heightReference);
+
+    const xy = tilingScheme.positionToTileXY(lineMidpoint, detailLevel);
+    const data = provider.requestTileData(
+      xy.x,
+      xy.y - 1,
+      detailLevel,
+      context,
+      HeightReference.CLAMP_TO_TERRAIN,
+    );
+
+    expect(data.show).toBe(true);
+  });
+
+  it("packs a line wide in pixels into a tile its centerline misses", function () {
+    const detailLevel = 10;
+    const provider = new VectorProvider({ tilingScheme });
+    // minimumTileScreenPixels defaults to 256, so 2000 px is several tiles wide.
+    const collection = createWideShortCollection(2000.0, "pixels");
+    provider.markForFrame(collection, 0, collection.heightReference);
+
+    const xy = tilingScheme.positionToTileXY(lineMidpoint, detailLevel);
+    const data = provider.requestTileData(
+      xy.x,
+      xy.y - 1,
+      detailLevel,
+      context,
+      HeightReference.CLAMP_TO_TERRAIN,
+    );
+
+    expect(data.show).toBe(true);
+  });
+
+  it("clamps a width in meters too wide for a tile's tangent plane", function () {
+    spyOn(console, "warn");
+    const collection = createWideShortCollection(5000000.0, "meters");
+
+    const data = VectorPipeline.packPolylineCollectionData(
+      collection,
+      tilingScheme.ellipsoid,
+    );
+
+    // Widths in meters are packed with a negative magnitude.
+    expect(-data.widths[0]).toBeGreaterThan(0.0);
+    expect(-data.widths[0]).toBeLessThan(5000000.0);
+    expect(console.warn).toHaveBeenCalled();
+  });
+
   it("reports the tile's ground size for world-space widths", function () {
     const provider = new VectorProvider({ tilingScheme });
     const collection = createPolylineCollection({ widthUnits: "meters" });
@@ -348,13 +514,13 @@ describe("Core/VectorProvider", function () {
     expect(provider.has(collection)).toBe(false);
   });
 
-  it("keeps existing tile data when no dirty regions are recorded", function () {
+  it("leaves a tile clean when no dirty regions are recorded", function () {
     const provider = new VectorProvider({ tilingScheme });
     const collection = createPolylineCollection();
     provider.markForFrame(collection, 0, collection.heightReference);
 
     const xy = tilingScheme.positionToTileXY(lineMidpoint, level);
-    const data = provider.requestTileData(
+    provider.requestTileData(
       xy.x,
       xy.y,
       level,
@@ -364,24 +530,16 @@ describe("Core/VectorProvider", function () {
     provider.makeClean();
 
     provider.update();
-    const updated = provider.updateTileData(
-      xy.x,
-      xy.y,
-      level,
-      context,
-      data,
-      HeightReference.CLAMP_TO_TERRAIN,
-    );
-    expect(updated).toBe(data);
+    expect(provider.isTileDirty(xy.x, xy.y, level)).toBe(false);
   });
 
-  it("re-bakes overlapping tiles after a collection's content changes", function () {
+  it("marks overlapping tiles dirty after a collection's content changes", function () {
     const provider = new VectorProvider({ tilingScheme });
     const collection = createPolylineCollection();
     provider.markForFrame(collection, 0, collection.heightReference);
 
     const xy = tilingScheme.positionToTileXY(lineMidpoint, level);
-    const data = provider.requestTileData(
+    provider.requestTileData(
       xy.x,
       xy.y,
       level,
@@ -396,15 +554,40 @@ describe("Core/VectorProvider", function () {
       .setPositions(polylinePositions(-95.0, 41.0));
 
     provider.update();
-    const updated = provider.updateTileData(
+    expect(provider.isTileDirty(xy.x, xy.y, level)).toBe(true);
+  });
+
+  it("marks a tile only a widened stroke reaches dirty", function () {
+    const detailLevel = 10;
+    const provider = new VectorProvider({ tilingScheme });
+    const collection = createWideShortCollection(1000.0, "meters");
+    provider.markForFrame(collection, 0, collection.heightReference);
+
+    const xy = tilingScheme.positionToTileXY(lineMidpoint, detailLevel);
+    const data = provider.requestTileData(
       xy.x,
-      xy.y,
-      level,
+      xy.y - 1,
+      detailLevel,
       context,
-      data,
       HeightReference.CLAMP_TO_TERRAIN,
     );
-    expect(updated).not.toBe(data);
+    provider.makeClean();
+    expect(data.show).toBe(false);
+
+    collection
+      .get(0, new BufferPolyline())
+      .setMaterial(new BufferPolylineMaterial({ width: 50000.0 }));
+
+    provider.update();
+    expect(provider.isTileDirty(xy.x, xy.y - 1, detailLevel)).toBe(true);
+
+    const updated = provider.requestTileData(
+      xy.x,
+      xy.y - 1,
+      detailLevel,
+      context,
+      HeightReference.CLAMP_TO_TERRAIN,
+    );
     expect(updated.show).toBe(true);
   });
 
@@ -421,13 +604,13 @@ describe("Core/VectorProvider", function () {
     });
 
     provider.markForFrame(collection, 0, collection.heightReference);
-    expect(provider._dirtyRectangles.length).toBe(1);
+    expect(provider._dirtyRegions.length).toBe(1);
 
     provider.makeClean();
-    expect(provider._dirtyRectangles.length).toBe(0);
+    expect(provider._dirtyRegions.length).toBe(0);
 
     provider.remove(collection);
-    expect(provider._dirtyRectangles.length).toBe(1);
+    expect(provider._dirtyRegions.length).toBe(1);
   });
 
   // A quad around the polyline midpoint (lon -100 to -90, lat 35 to 45),
@@ -756,6 +939,57 @@ describe("Core/VectorProvider", function () {
         HeightReference.CLAMP_TO_TERRAIN,
       ).show,
     ).toBe(false);
+  });
+
+  it("reports a change during a frame when a collection is first marked", function () {
+    const provider = new VectorProvider({ tilingScheme });
+    const collection = createPolylineCollection();
+    provider.update(0);
+
+    provider.markForFrame(collection, 0, collection.heightReference);
+
+    expect(provider.changedDuringFrame(0)).toBe(true);
+  });
+
+  it("reports no change during a frame when the same collections are marked again", function () {
+    const provider = new VectorProvider({ tilingScheme });
+    const collection = createPolylineCollection();
+    provider.markForFrame(collection, 0, collection.heightReference);
+    provider.update(1);
+
+    provider.markForFrame(collection, 1, collection.heightReference);
+
+    expect(provider.changedDuringFrame(1)).toBe(false);
+  });
+
+  it("reports a change during a frame when a draped collection is not marked again", function () {
+    const provider = new VectorProvider({ tilingScheme });
+    const collection = createPolylineCollection();
+    provider.markForFrame(collection, 0, collection.heightReference);
+
+    provider.update(1);
+
+    expect(provider.changedDuringFrame(1)).toBe(true);
+  });
+
+  it("reports a change during a frame when a collection is removed", function () {
+    const provider = new VectorProvider({ tilingScheme });
+    const collection = createPolylineCollection();
+    provider.markForFrame(collection, 0, collection.heightReference);
+    provider.update(1);
+    provider.markForFrame(collection, 1, collection.heightReference);
+
+    provider.remove(collection);
+
+    expect(provider.changedDuringFrame(1)).toBe(true);
+  });
+
+  it("reports no change for a frame that has not begun", function () {
+    const provider = new VectorProvider({ tilingScheme });
+    const collection = createPolylineCollection();
+    provider.markForFrame(collection, 0, collection.heightReference);
+
+    expect(provider.changedDuringFrame(1)).toBe(false);
   });
 
   // Rectangles around the polyline midpoint and the far point, standing in for

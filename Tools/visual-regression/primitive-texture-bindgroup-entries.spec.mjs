@@ -57,14 +57,13 @@
 //
 // Run: node --test Tools/visual-regression/primitive-texture-bindgroup-entries.spec.mjs
 
+import { Cartesian3, Matrix4 } from "@cesium/core";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { bundle } from "./lib/engine-stub-bundler.mjs";
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import Matrix4 from "../../packages/engine/Source/Core/Matrix4.js";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const ENGINE_SOURCE = resolve(directory, "../../packages/engine/Source");

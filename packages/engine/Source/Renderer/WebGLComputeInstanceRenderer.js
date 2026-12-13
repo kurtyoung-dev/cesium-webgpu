@@ -1,16 +1,18 @@
+import {
+  Cartesian3,
+  ComponentDatatype,
+  defined,
+  EncodedCartesian3,
+  WebGLConstants,
+} from "@cesium/core";
 import BlendingState from "../Scene/BlendingState.js";
 import Buffer from "./Buffer.js";
-import Cartesian3 from "../Core/Cartesian3.js";
 import BufferUsage from "./BufferUsage.js";
-import ComponentDatatype from "../Core/ComponentDatatype.js";
 import DrawCommand from "./DrawCommand.js";
-import EncodedCartesian3 from "../Core/EncodedCartesian3.js";
 import Pass from "./Pass.js";
 import RenderState from "./RenderState.js";
 import ShaderProgram from "./ShaderProgram.js";
 import VertexArray from "./VertexArray.js";
-import WebGLConstants from "../Core/WebGLConstants.js";
-import defined from "../Core/defined.js";
 import ComputeInstanceWebGLVS from "../Shaders/ComputeInstanceWebGLVS.js";
 import ComputeInstanceWebGLFS from "../Shaders/ComputeInstanceWebGLFS.js";
 import ComputeInstanceWebGLPickVS from "../Shaders/ComputeInstanceWebGLPickVS.js";

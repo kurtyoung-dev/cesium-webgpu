@@ -61,11 +61,7 @@ const engineSource = resolve(repoRoot, "packages/engine/Source");
 
 const BARREL_SOURCE = [
   'export { GraphicsContext } from "./Renderer/GraphicsContext.js";',
-  'export { default as Color } from "./Core/Color.js";',
-  'export { default as Cartesian3 } from "./Core/Cartesian3.js";',
-  'export { default as Cartesian2 } from "./Core/Cartesian2.js";',
-  'export { default as Ellipsoid } from "./Core/Ellipsoid.js";',
-  'export { default as Rectangle } from "./Core/Rectangle.js";',
+  'export { Color, Cartesian3, Cartesian2, Ellipsoid, Rectangle } from "@cesium/core";',
   'export { default as VectorPipeline } from "./Core/VectorPipeline.js";',
   'export { default as SceneMode } from "./Scene/SceneMode.js";',
   'export { default as HeightReference } from "./Scene/HeightReference.js";',

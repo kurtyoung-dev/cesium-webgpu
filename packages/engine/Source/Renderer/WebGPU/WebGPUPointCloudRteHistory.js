@@ -1,6 +1,4 @@
-import Cartesian3 from "../../Core/Cartesian3.js";
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import Matrix4 from "../../Core/Matrix4.js";
+import { Cartesian3, EncodedCartesian3, Matrix4 } from "@cesium/core";
 
 const scratchModelView = new Matrix4();
 const scratchInverseModel = new Matrix4();

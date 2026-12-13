@@ -80,13 +80,13 @@
 //
 // Run: node --test Tools/visual-regression/cloud-tier-single-source.spec.mjs
 
+import { defined } from "@cesium/core";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import defined from "../../packages/engine/Source/Core/defined.js";
 import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
 
 enableEngineTsResolution();
@@ -2078,13 +2078,10 @@ async function withApiMutant(mutate, check) {
         "packages/engine/Source/Scene/CloudSpatialProxyControls.ts",
         "Scene/CloudSpatialProxyControls.ts",
       ],
-      ["packages/engine/Source/Core/Frozen.js", "Core/Frozen.js"],
-      ["packages/engine/Source/Core/Check.js", "Core/Check.js"],
-      ["packages/engine/Source/Core/defined.js", "Core/defined.js"],
-      [
-        "packages/engine/Source/Core/DeveloperError.js",
-        "Core/DeveloperError.js",
-      ],
+      ["packages/core/Source/Frozen.js", "Core/Frozen.js"],
+      ["packages/core/Source/Check.js", "Core/Check.js"],
+      ["packages/core/Source/defined.js", "Core/defined.js"],
+      ["packages/core/Source/DeveloperError.js", "Core/DeveloperError.js"],
     ]) {
       fs.copyFileSync(path.join(root, from), path.join(dir, to));
     }

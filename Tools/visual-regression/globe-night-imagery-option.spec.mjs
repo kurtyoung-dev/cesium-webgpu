@@ -102,10 +102,10 @@ const leafOriginalHash = sha256(leafOriginal);
 // anywhere on disk (never next to `Core/`) still resolves them. Neither file
 // is ever mutated by this spec.
 const CORE_CHECK_URL = pathToFileURL(
-  path.join(root, "packages/engine/Source/Core/Check.js"),
+  path.join(root, "packages/core/Source/Check.js"),
 ).href;
 const CORE_DEFINED_URL = pathToFileURL(
-  path.join(root, "packages/engine/Source/Core/defined.js"),
+  path.join(root, "packages/core/Source/defined.js"),
 ).href;
 
 function withAbsoluteImports(source) {

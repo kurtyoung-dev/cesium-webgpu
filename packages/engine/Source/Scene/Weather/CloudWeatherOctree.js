@@ -1,4 +1,4 @@
-import Cartesian3 from "../../Core/Cartesian3.js";
+import { Cartesian3 } from "@cesium/core";
 import OctreeNode from "../OctreeNode.js";
 
 function sineRange(low, high) {

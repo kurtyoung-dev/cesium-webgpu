@@ -34,17 +34,19 @@
  * Every mutation test re-introduces the exact historical defect and asserts the
  * check REJECTS it, so a check that can only ever pass is caught here.
  */
+import {
+  Cartesian3,
+  Cartesian4,
+  ClipSpaceConvention,
+  Matrix4,
+  OrthographicOffCenterFrustum,
+} from "@cesium/core";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import Cartesian4 from "../../packages/engine/Source/Core/Cartesian4.js";
-import ClipSpaceConvention from "../../packages/engine/Source/Core/ClipSpaceConvention.js";
-import Matrix4 from "../../packages/engine/Source/Core/Matrix4.js";
-import OrthographicOffCenterFrustum from "../../packages/engine/Source/Core/OrthographicOffCenterFrustum.js";
 import { shouldClearShadowCastTarget } from "../../packages/engine/Source/Renderer/WebGPU/WebGPUShadowCastTargetState.ts";
 import { toWebGPUShadowReceiveMatrix } from "../../packages/engine/Source/Renderer/WebGPU/WebGPUShadowReceiveTransform.ts";
 import { readEngineShader } from "./lib/engine-shader-source.mjs";

@@ -25,8 +25,8 @@ for (const name of [
 const [{ default: Moon }, { default: Cartesian3 }, { default: JulianDate }] =
   await Promise.all([
     import("../../packages/engine/Source/Scene/Moon.js"),
-    import("../../packages/engine/Source/Core/Cartesian3.js"),
-    import("../../packages/engine/Source/Core/JulianDate.js"),
+    import("../../packages/core/Source/Cartesian3.js"),
+    import("../../packages/core/Source/JulianDate.js"),
   ]);
 
 const normalUrl = "https://example.invalid/moon-normal.png";

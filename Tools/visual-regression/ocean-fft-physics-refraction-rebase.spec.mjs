@@ -2,6 +2,7 @@
 // @purpose Executes OceanInitialSpectrum, OceanTimeSpectrum, OceanTwiddle, OceanStockhamIFFT, OceanMerge, and OceanSurface out of their shipped WGSL sources alongside WebGPUOceanRenderer and OceanSurfacePrimitive, killing all 6 physics, mip-chain, normal, and rebase behavioral mutants with AssertionError.
 // @status ACTIVE
 
+import { Cartesian3, Ellipsoid, JulianDate } from "@cesium/core";
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
@@ -35,9 +36,6 @@ import {
 import { engineShaderPath } from "./lib/engine-shader-source.mjs";
 import { preprocess, readEngineShader } from "./lib/wgsl-variant.mjs";
 
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import Ellipsoid from "../../packages/engine/Source/Core/Ellipsoid.js";
-import JulianDate from "../../packages/engine/Source/Core/JulianDate.js";
 import VerticalDatum from "../../packages/engine/Source/Core/VerticalDatum.js";
 import GlobeWaterOcean from "../../packages/engine/Source/Scene/GlobeWaterOcean.js";
 import OceanSurfacePrimitive from "../../packages/engine/Source/Scene/OceanSurfacePrimitive.js";

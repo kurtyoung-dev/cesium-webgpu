@@ -4,14 +4,16 @@
  *
  * @private
  */
-import BoxGeometry from "../Core/BoxGeometry.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import ColorGeometryInstanceAttribute from "../Core/ColorGeometryInstanceAttribute.js";
-import defined from "../Core/defined.js";
-import EllipsoidGeometry from "../Core/EllipsoidGeometry.js";
-import GeometryInstance from "../Core/GeometryInstance.js";
-import GeometryPipeline from "../Core/GeometryPipeline.js";
-import Matrix4 from "../Core/Matrix4.js";
+import {
+  BoxGeometry,
+  Cartesian3,
+  ColorGeometryInstanceAttribute,
+  defined,
+  EllipsoidGeometry,
+  GeometryInstance,
+  GeometryPipeline,
+  Matrix4,
+} from "@cesium/core";
 import SceneMode from "./SceneMode.js";
 import DebugCameraPrimitive from "./DebugCameraPrimitive.js";
 import DerivedCommand from "./DerivedCommand.js";

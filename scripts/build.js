@@ -1,18 +1,17 @@
 // @ts-check
 
-import { existsSync, statSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
+import { existsSync, globSync, statSync } from "node:fs";
 import { EOL } from "node:os";
 import path from "node:path";
 import { finished } from "node:stream/promises";
-import { fileURLToPath } from "node:url";
 
 import esbuild from "esbuild";
-import { globby } from "globby";
 // @ts-expect-error Types unavailable.
 import glslStripComments from "glsl-strip-comments";
-// @ts-expect-error Types unavailable for gulp v5.
+import { globby } from "globby";
 import gulp from "gulp";
+import { mkdirp } from "mkdirp";
 import { rimraf } from "rimraf";
 
 import { escapeCharacters } from "../Tools/rollup-plugin-strip-pragma/regex.js";
@@ -25,30 +24,53 @@ import {
   specRecord,
   testWorkersRecord,
 } from "./specBundleFreshness.js";
+import {
+  bundleSpecs,
+  defaultESBuildOptions,
+  filePathToModuleId,
+  getCopyrightHeader,
+  getVersion,
+  getWorkspaces,
+  handleBuildWarnings,
+  inlineWorkerPath,
+  stripPragmaPlugin,
+} from "./build-utilities.js";
+import { readNeedsShimList } from "./readNeedsShimList.js";
 
-import { mkdirp } from "mkdirp";
 import assert from "node:assert";
+
+/** @import { CesiumBundles, Workspace } from "./build-utilities.js"; */
+
+export { defaultESBuildOptions, getVersion, getWorkspaces };
 
 // Determines the scope of the workspace packages. If the scope is set to cesium, the workspaces should be @cesium/engine.
 // This should match the scope of the dependencies of the root level package.json.
 const scope = "cesium";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const projectRoot = path.join(__dirname, "..");
-const packageJsonPath = path.join(projectRoot, "package.json");
+/**
+ * Re-exports every published workspace. Names that @cesium/engine also exports as deprecated
+ * shims are re-exported explicitly from @cesium/core, since <code>export *</code> drops names
+ * that two modules export.
+ * @returns {string} The export statements.
+ */
+export function getCesiumReexports() {
+  let contents = "";
+  for (const workspace of getWorkspaces(true)) {
+    contents += `export * from "@${scope}/${workspace}";\n`;
+  }
 
-export async function getVersion() {
-  const data = await readFile(packageJsonPath, "utf8");
-  const { version } = JSON.parse(data);
-  return version;
-}
+  if (existsSync("scripts/core-reexport-shim-candidates.txt")) {
+    const shimNames = readNeedsShimList(
+      "scripts/core-reexport-shim-candidates.txt",
+    );
+    contents += "export {\n";
+    for (const name of shimNames) {
+      contents += `  ${name},\n`;
+    }
+    contents += `} from "@${scope}/core";\n`;
+  }
 
-async function getCopyrightHeader() {
-  const copyrightHeaderTemplate = await readFile(
-    path.join("Source", "copyrightHeader.js"),
-    "utf8",
-  );
-  return copyrightHeaderTemplate.replace("${version}", await getVersion());
+  return contents;
 }
 
 /**
@@ -72,114 +94,12 @@ export function constructRegex(pragma, exclusive) {
 /** @type {Record<string, boolean>} */
 export const pragmas = { debug: false };
 
-/** @type {esbuild.Plugin} */
-const stripPragmaPlugin = {
-  name: "strip-pragmas",
-  setup: (build) => {
-    // Match .js AND .ts files so WebGPU TypeScript diagnostics wrapped in
-    // pragma tags get stripped in production builds too. The regex
-    // replacement is source-level (before TS→JS transpilation) so the
-    // pragma comment syntax works identically in both languages.
-    build.onLoad({ filter: /\.[jt]sx?$/ }, async (args) => {
-      let source = await readFile(args.path, { encoding: "utf8" });
-
-      try {
-        for (const key in pragmas) {
-          if (pragmas.hasOwnProperty(key)) {
-            source = source.replace(constructRegex(key, pragmas[key]), "");
-          }
-        }
-
-        // Tell esbuild which loader to use. Without an explicit `loader`
-        // return value, esbuild *mostly* infers from `args.path`'s
-        // extension — but when a `.js` import path resolves to a `.ts`
-        // file via resolveExtensions, the path reported here is the
-        // resolved TS path but some edges of esbuild's inference have
-        // treated contents as JS and choked on `interface` / `enum`.
-        // Explicit mapping removes the ambiguity.
-        const ext = args.path.slice(args.path.lastIndexOf("."));
-        /** @type {esbuild.Loader} */
-        const loader =
-          ext === ".ts"
-            ? "ts"
-            : ext === ".tsx"
-              ? "tsx"
-              : ext === ".jsx"
-                ? "jsx"
-                : "js";
-        return { contents: source, loader };
-      } catch (e) {
-        return {
-          errors: [{ text: /** @type {Error} */ (e).message }],
-        };
-      }
-    });
-  },
-};
-
 /**
- * Print an esbuild warning
- * @param {esbuild.Message} message
- */
-function printBuildWarning({ location, text }) {
-  assert(location, "Missing message.location.");
-  const { column, file, line, lineText, suggestion } = location;
-
-  let message = `\n
-  > ${file}:${line}:${column}: warning: ${text}
-  ${lineText}
-  `;
-
-  if (suggestion && suggestion !== "") {
-    message += `\n${suggestion}`;
-  }
-
-  console.log(message);
-}
-
-/**
- * Ignore `eval` warnings in third-party code we don't have control over
- * @param {esbuild.BuildResult} result
- */
-function handleBuildWarnings(result) {
-  for (const warning of result.warnings) {
-    if (!warning.location?.file.includes("protobufjs.js")) {
-      printBuildWarning(warning);
-    }
-  }
-}
-
-/** @returns {Partial<esbuild.BuildOptions>} */
-export const defaultESBuildOptions = () => {
-  return {
-    bundle: true,
-    color: true,
-    legalComments: `inline`,
-    logLimit: 0,
-    target: `es2020`,
-    // Explicit loader map prevents the intermittent "Expected ')'" parse
-    // failure when a generated entry re-exports a `.js`-spelled specifier
-    // that resolves to a `.ts` file on disk. esbuild's extension inference
-    // can race with stale generated entries from a prior variant build.
-    loader: {
-      ".ts": "ts",
-      ".tsx": "tsx",
-      ".js": "js",
-      ".mjs": "js",
-      ".cjs": "js",
-      ".json": "json",
-    },
-  };
-};
-
-const inlineWorkerPath = "Build/InlineWorkers.js";
-
-/**
- * @typedef {object} CesiumBundles
- * @property {object} esm The ESM bundle.
- * @property {object} iife The IIFE bundle, for use in browsers.
- * @property {esbuild.BuildResult|esbuild.BuildContext} [iifeWorkers] The IIFE worker bundle, for use in browsers.
- * @property {object} node The CommonJS bundle, for use in NodeJS.
+ * @typedef {CesiumBundles & {
+ *   specs?: esbuild.BuildResult|esbuild.BuildContext|null,
+ *   workers?: esbuild.BuildResult|esbuild.BuildContext|void|null,
+ *   testWorkers?: esbuild.BuildResult|esbuild.BuildContext|null,
+ * }} FullCesiumBundles
  */
 
 /**
@@ -348,19 +268,20 @@ export async function bundleCesiumJs(options) {
   return contexts;
 }
 
-/** @param {string} moduleId */
-function filePathToModuleId(moduleId) {
-  return moduleId.substring(0, moduleId.lastIndexOf(".")).replace(/\\/g, "/");
-}
+/** @typedef {'core'|'gltf'|'engine'|'widgets'} Workspace */
 
-/** @typedef {'engine'|'widgets'} Workspace */
-
-/** @type {Record<Workspace, string[]>} */
+/** @type {Record<string, string[]>} */
 const workspaceSourceFiles = {
+  core: [
+    "packages/core/Source/*.js",
+    "!packages/core/Source/typedArrayTypes.js",
+  ],
+  gltf: ["packages/gltf/Source/*.js"],
   engine: [
     "packages/engine/Source/**/*.js",
     "!packages/engine/Source/*.js",
     "!packages/engine/Source/Core/globalTypes.js",
+    "!packages/engine/Source/Core/Deprecated/**",
     // Internal named-export helpers; not part of the public engine barrel.
     "!packages/engine/Source/Scene/ClippingPolygonSdfPack.js",
     "!packages/engine/Source/Scene/ViewTemporalHistory.js",
@@ -476,11 +397,13 @@ export async function createCesiumJs(variant = "dual") {
   const version = await getVersion();
   let contents = `export const VERSION = '${version}';\n`;
 
-  // Iterate over each workspace and generate declarations for each file.
-  for (const workspace of Object.keys(workspaceSourceFiles)) {
-    const files = await globby(
-      workspaceSourceFiles[/** @type {Workspace} */ (workspace)],
-    );
+  const workspaces = getWorkspaces(true);
+  for (const workspace of workspaces) {
+    if (workspace === "core" || workspace === "gltf") {
+      contents += `export * from "@${scope}/${workspace}";\n`;
+      continue;
+    }
+    const files = await globby(workspaceSourceFiles[workspace]);
     const declarations = files
       .filter((file) => !shouldExcludeFromVariantBarrel(file, variant))
       .map((file) => generateDeclaration(workspace, file));
@@ -587,27 +510,28 @@ export async function createCesiumJs(variant = "dual") {
  * @param {string[]} [options.external] esbuild `external` overrides; defaults to externalizing @cesium/engine for non-engine entries
  */
 export async function bundleIndexJs(options) {
-  /** @type {esbuild.BuildOptions} */
-  const buildConfig = {
-    ...defaultESBuildOptions(),
-    entryPoints: [options.entryPoint],
-    minify: options.minify,
-    sourcemap: options.sourcemap,
-    plugins: options.removePragmas ? [stripPragmaPlugin] : undefined,
-    write: options.write,
-    banner: {
-      js: await getCopyrightHeader(),
-    },
-    // print errors immediately, and collect warnings so we can filter out known ones
-    logLevel: "info",
+  const buildConfig = defaultESBuildOptions();
+  buildConfig.entryPoints = [options.entryPoint];
+  buildConfig.minify = options.minify;
+  buildConfig.sourcemap = options.sourcemap;
+  buildConfig.plugins = options.removePragmas ? [stripPragmaPlugin] : [];
+  buildConfig.write = options.write;
+  buildConfig.banner = {
+    js: await getCopyrightHeader(),
   };
+  buildConfig.logLevel = "info";
 
-  /** @type {CesiumBundles} */
-  const contexts = {};
-  const incremental = options.incremental ?? false;
+  const incremental = options.incremental;
   const build = incremental ? esbuild.context : esbuild.build;
 
-  // Build ESM
+  const currentWorkspace =
+    options.entryPoint.match(/^packages\/([^/]+)\//)?.[1];
+  const external =
+    options.external ??
+    getWorkspaces(true)
+      .filter((workspace) => workspace !== currentWorkspace)
+      .map((workspace) => `@${scope}/${workspace}`);
+
   const esm = await build({
     ...buildConfig,
     format: "esm",
@@ -615,26 +539,16 @@ export async function bundleIndexJs(options) {
       options.outputDirectory,
       options.outFileName ?? "index.js",
     ),
-    // NOTE: doing this requires an importmap defined in the browser but avoids multiple CesiumJS instances
-    external:
-      options.external ??
-      (options.entryPoint.includes("engine") ? [] : ["@cesium/engine"]),
+    external,
   });
 
   if (incremental) {
-    contexts.esm = esm;
-  } else {
-    handleBuildWarnings(/** @type {esbuild.BuildResult} */ (esm));
+    return { esm };
   }
 
-  return contexts;
+  handleBuildWarnings(/** @type {esbuild.BuildResult} */ (esm));
+  return {};
 }
-
-/** @type {Record<Workspace, string[]>} */
-const workspaceSpecFiles = {
-  engine: ["packages/engine/Specs/**/*Spec.js"],
-  widgets: ["packages/widgets/Specs/**/*Spec.js"],
-};
 
 /**
  * Creates a single entry point file, Specs/SpecList.js, which imports all individual spec files.
@@ -644,12 +558,12 @@ export async function createCombinedSpecList() {
   const version = await getVersion();
   let contents = `export const VERSION = '${version}';\n`;
 
-  for (const workspace of Object.keys(workspaceSpecFiles)) {
-    const files = await globby(
-      workspaceSpecFiles[/** @type {Workspace} */ (workspace)],
-    );
-    for (const file of files) {
-      contents += `import '../${file}';\n`;
+  const workspaces = getWorkspaces(true);
+  for (const workspace of workspaces) {
+    const specFiles = await globby([`packages/${workspace}/Specs/**/*Spec.js`]);
+    const moduleIds = specFiles.map(filePathToModuleId).sort();
+    for (const moduleId of moduleIds) {
+      contents += `import '../${moduleId}.js';\n`;
     }
   }
 
@@ -689,7 +603,7 @@ export async function bundleWorkers(options) {
   const workers = await globby(["packages/engine/Source/Workers/**"]);
   const workerConfig = defaultESBuildOptions();
   workerConfig.bundle = true;
-  workerConfig.external = ["fs", "path"];
+  workerConfig.external = ["fs", "path", "node:fs", "node:path"];
 
   // ── IIFE-inline exclusion list ──────────────────────────────────────
   // Workers that dynamically import `@cesium/engine` (scene-in-worker
@@ -1358,6 +1272,7 @@ export async function copyEngineAssets(destination) {
     "!packages/engine/Source/**/*.js",
     "!packages/engine/Source/**/*.ts",
     "!packages/engine/Source/**/*.glsl",
+    "!packages/engine/Source/**/*.wgsl",
     "!packages/engine/Source/**/*.css",
     "!packages/engine/Source/**/*.md",
   ];
@@ -1472,18 +1387,18 @@ export async function copyWidgetsAssets(destination) {
  * @param {boolean} [options.write=false] true if build output should be written to disk. If false, the files that would have been written as in-memory buffers
  * @returns {Promise<esbuild.BuildResult|esbuild.BuildContext>}
  */
-export async function bundleCombinedSpecs(options) {
+async function bundleCombinedSpecs(options) {
   options = options || {};
 
   const build = options.incremental ? esbuild.context : esbuild.build;
 
   return build({
+    ...defaultESBuildOptions(),
     entryPoints: [
       "Specs/spec-main.js",
       "Specs/SpecList.js",
       "Specs/karma-main.js",
     ],
-    bundle: true,
     format: "esm",
     sourcemap: true,
     outdir: path.join("Build", "Specs"),
@@ -1532,7 +1447,7 @@ export async function buildCombinedSpecBundle(options = {}) {
 
 /**
  * Bundles test worker in used specs.
- * @param {object} options
+ * @param {object} [options]
  * @param {boolean} [options.incremental=false] true if the build should be cached for repeated rebuilds
  * @param {boolean} [options.write=false] true if build output should be written to disk. If false, the files that would have been written as in-memory buffers
  * @returns {Promise<esbuild.BuildResult|esbuild.BuildContext>}
@@ -1542,14 +1457,14 @@ export async function bundleTestWorkers(options) {
 
   const build = options.incremental ? esbuild.context : esbuild.build;
 
-  const workers = await globby(["Specs/TestWorkers/**.js"]);
+  const workers = globSync("Specs/TestWorkers/*.js");
   return build({
+    ...defaultESBuildOptions(),
     entryPoints: workers,
-    bundle: true,
     format: "esm",
     sourcemap: true,
     outdir: path.join("Build", "Specs", "TestWorkers"),
-    external: ["fs", "path"],
+    external: ["fs", "path", "node:fs", "node:path"],
     write: options.write,
   });
 }
@@ -1859,63 +1774,16 @@ async function createSpecListForWorkspace(files, workspace, outputPath) {
  * @param {string} options.outbase The
  */
 async function bundleCSS(options) {
-  // Configure options for esbuild.
-  const esBuildOptions = defaultESBuildOptions();
-  esBuildOptions.entryPoints = await globby(options.filePaths);
-  esBuildOptions.loader = {
-    ".gif": "text",
-    ".png": "text",
-  };
-  esBuildOptions.sourcemap = options.sourcemap;
-  esBuildOptions.minify = options.minify;
-  esBuildOptions.outdir = options.outdir;
-  esBuildOptions.outbase = options.outbase;
-
-  await esbuild.build(esBuildOptions);
-}
-
-const workspaceCssFiles = {
-  engine: ["packages/engine/Source/**/*.css"],
-  widgets: ["packages/widgets/Source/**/*.css"],
-};
-
-/**
- * Bundles spec files for testing in the browser.
- *
- * @param {object} options
- * @param {boolean} [options.incremental=false] True if builds should be generated incrementally.
- * @param {string} options.outbase The base path the output files are relative to.
- * @param {string} options.outdir The directory to place the output in.
- * @param {string} options.specListFile The path to the SpecList.js file
- * @param {boolean} [options.write=true] True if bundles generated are written to files instead of in-memory buffers.
- * @returns {Promise<esbuild.BuildResult|esbuild.BuildContext>} The bundle generated from Specs.
- */
-async function bundleSpecs(options) {
-  const incremental = options.incremental ?? true;
-  const write = options.write ?? true;
-
-  /** @type {esbuild.BuildOptions} */
-  const buildOptions = {
-    bundle: true,
-    format: "esm",
+  await esbuild.build({
+    ...defaultESBuildOptions(),
+    entryPoints: globSync(options.filePaths),
+    loader: {
+      ".gif": "text",
+      ".png": "text",
+    },
+    sourcemap: options.sourcemap,
+    minify: options.minify,
     outdir: options.outdir,
-    sourcemap: true,
-    target: "es2020",
-    write: write,
-  };
-
-  const build = incremental ? esbuild.context : esbuild.build;
-
-  // When bundling specs for a workspace, the spec-main.js and karma-main.js
-  // are bundled separately since they use a different outbase than the workspace's SpecList.js.
-  await build({
-    ...buildOptions,
-    entryPoints: ["Specs/spec-main.js", "Specs/karma-main.js"],
-  });
-
-  return build({
-    ...buildOptions,
-    entryPoints: [options.specListFile],
     outbase: options.outbase,
   });
 }
@@ -2082,6 +1950,14 @@ export async function buildWorkspaceSpecBundle(workspace, options = {}) {
   );
 }
 
+/** @type {Record<Workspace, string[]>} */
+const workspaceSpecFiles = {
+  core: ["packages/core/Specs/*Spec.js"],
+  gltf: ["packages/gltf/Specs/*Spec.js"],
+  engine: ["packages/engine/Specs/**/*Spec.js"],
+  widgets: ["packages/widgets/Specs/**/*Spec.js"],
+};
+
 /**
  * Writes a workspace's `SpecList.js` and bundles it. It stamps nothing: the
  * build that calls it owns the record.
@@ -2099,6 +1975,8 @@ async function bundleWorkspaceSpecs(workspace, { incremental, write }) {
     outbase: `packages/${workspace}/Specs`,
     outdir: `packages/${workspace}/Build/Specs`,
     specListFile: specListFile,
+    specMain: `packages/${workspace}/Specs/spec-main.js`,
+    karmaMain: `packages/${workspace}/Specs/karma-main.js`,
     write: write,
   });
 }
@@ -2269,6 +2147,14 @@ function cesiumBuildRecords({
 }
 
 /**
+ * @param {Workspace} workspace The workspace directory name, e.g. "engine".
+ * @returns {string[]} CSS file globs for the workspace.
+ */
+function cssGlobsFor(workspace) {
+  return [`packages/${workspace}/Source/**/*.css`];
+}
+
+/**
  * Build CesiumJS.
  *
  * @param {object} options
@@ -2277,17 +2163,18 @@ function cesiumBuildRecords({
  * @param {boolean} [options.incremental=true] True if builds should be generated incrementally.
  * @param {boolean} [options.minify=false] True if bundles should be minified.
  * @param {boolean} [options.node=true] True if CommonJS bundle should be generated.
- * @param {string} options.outputDirectory The directory where the output should go.
+ * @param {string} [options.outputDirectory] The directory where the output should go.
  * @param {boolean} [options.removePragmas=false] True if debug pragmas should be removed.
  * @param {boolean} [options.sourcemap=true] True if sourcemap should be included in the generated bundles.
  * @param {boolean} [options.write=true] True if bundles generated are written to files instead of in-memory buffers.
- * @param {BundleVariant} [options.variant="dual"] Which backend variant to bundle.
- * @param {boolean} [options.skipSharedAssets=false] When true, skips workers/CSS/specs/static-asset rebuilds — used by `buildAllVariants` after the dual variant has populated the shared output dirs.
- * @param {boolean} [options.metafile=false] When true, esbuild emits `metafile.json` next to the ESM bundle for use with `scripts/analyzeBuild.js`.
- * @param {boolean} [options.clean=true] True to delete `outputDirectory` before rebuilding into it. Q-95 — pass `false` to keep the previous successful build's files (and therefore a servable bundle) on disk if this call throws before it finishes writing a replacement; every step that produces output still overwrites same-named files on success, so a clean rebuild still picks up newly added files. The only cost of `false` is that output for a REMOVED source file can linger until the next `clean: true` build.
- * @param {boolean} [options.glslMinify=false] The flavour the GLSL shader modules are regenerated in: the one the task's engine build chose (`gulp build --minify` passes true; the release and variant tasks keep unminified GLSL).
+ * @param {BundleVariant} [options.variant="dual"] Build variant.
+ * @param {boolean} [options.skipSharedAssets=false] Skip variant-independent steps.
+ * @param {boolean} [options.clean=true] Remove stale generated files in output directory.
+ * @param {boolean} [options.glslMinify=false] Minify GLSL shaders.
+ * @param {boolean} [options.metafile=false] Write esbuild metafile.json.
  * @param {import("./specBundleFreshness.js").SourceSnapshot} [options.snapshot] The
  *   inputs as a freshness check just hashed them; the records are stamped from it.
+ * @returns {Promise<FullCesiumBundles>}
  */
 export async function buildCesium(options) {
   const development = options.development ?? true;
@@ -2516,18 +2403,12 @@ async function buildCesiumOutputs({
   mkdirp.sync("Build");
 
   if (write && !incremental) {
-    // A build that stamps regenerates every shader module and both package
-    // barrels the bundle inlines after its snapshot, so an edit saved after an
-    // earlier step of the same task generated them is never certified.
     await regenerateInlinedSources({
       glslMinify,
       wgslMinify: minify,
       indexes: ["engine", "widgets"],
     });
   } else {
-    // Release tasks reuse generated shader modules while alternating between
-    // unminified and minified bundles. Refresh the WGSL modules for this
-    // bundle so one output cannot inherit the other output's string payload.
     await wgslToJavaScript(
       minify,
       "packages/engine/Build/minifyWgslBundle.state",
@@ -2567,12 +2448,12 @@ async function buildCesiumOutputs({
 
     // Bundle CSS files.
     await bundleCSS({
-      filePaths: workspaceCssFiles[`engine`],
+      filePaths: cssGlobsFor("engine"),
       outdir: path.join(outputDirectory, "Widgets/CesiumWidget"),
       outbase: "packages/engine/Source/Widget",
     });
     await bundleCSS({
-      filePaths: workspaceCssFiles[`widgets`],
+      filePaths: cssGlobsFor("widgets"),
       outdir: path.join(outputDirectory, "Widgets"),
       outbase: "packages/widgets/Source",
     });

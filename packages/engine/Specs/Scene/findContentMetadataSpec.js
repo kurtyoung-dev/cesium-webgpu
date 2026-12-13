@@ -1,4 +1,5 @@
-import { Cartesian3, findContentMetadata, MetadataClass } from "../../index.js";
+import { Cartesian3 } from "@cesium/core";
+import { findContentMetadata, MetadataClass } from "../../index.js";
 
 describe("Scene/findContentMetadata", function () {
   let contentClass;
@@ -51,6 +52,20 @@ describe("Scene/findContentMetadata", function () {
     spyOn(findContentMetadata, "_oneTimeWarning");
     const tilesetWithoutSchema = {};
     const metadata = findContentMetadata(tilesetWithoutSchema, contentHeader);
+    expect(metadata).not.toBeDefined();
+    expect(findContentMetadata._oneTimeWarning).toHaveBeenCalled();
+  });
+
+  it("logs a warning and returns undefined if the class is missing from the schema", function () {
+    const contentHeader = {
+      metadata: {
+        class: "missingClass",
+        properties: {},
+      },
+    };
+
+    spyOn(findContentMetadata, "_oneTimeWarning");
+    const metadata = findContentMetadata(mockTileset, contentHeader);
     expect(metadata).not.toBeDefined();
     expect(findContentMetadata._oneTimeWarning).toHaveBeenCalled();
   });

@@ -1,7 +1,4 @@
-import Cartesian3 from "../../Core/Cartesian3.js";
-import defined from "../../Core/defined.js";
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import Matrix4 from "../../Core/Matrix4.js";
+import { Cartesian3, defined, EncodedCartesian3, Matrix4 } from "@cesium/core";
 import WebGPUBuffer from "./WebGPUBuffer.js";
 
 const PRIMITIVE_RTE_SHADOW_CAST_LAYOUT = "primitiveRte24";

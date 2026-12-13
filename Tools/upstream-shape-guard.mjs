@@ -84,6 +84,31 @@ function classNames(source) {
   return names;
 }
 
+function extractRelativeImports(source) {
+  const out = new Map();
+  for (const m of source.matchAll(
+    /^\s*import\s+([A-Za-z0-9_$]+)\s+from\s+["'](\.[^"']+)["'];?\r?$/gm,
+  )) {
+    out.set(m[1], m[2]);
+  }
+  for (const m of source.matchAll(
+    /^\s*import\s*\{([^}]+)\}\s*from\s+["'](\.[^"']+)["'];?\r?$/gm,
+  )) {
+    for (const item of m[1]
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)) {
+      const asMatch = item.match(
+        /^([A-Za-z0-9_$]+)(?:\s+as\s+([A-Za-z0-9_$]+))?$/,
+      );
+      if (asMatch) {
+        out.set(asMatch[2] ?? asMatch[1], m[2]);
+      }
+    }
+  }
+  return out;
+}
+
 function countMatches(source, re) {
   let n = 0;
   for (const _ of source.matchAll(re)) {
@@ -202,7 +227,7 @@ function scopePaths(argv, base) {
  */
 export function shapeViolations(files) {
   const violations = [];
-  for (const { path, before, after } of files) {
+  for (const { path, before, after, importedSources } of files) {
     const wasClasses = classNames(before);
     if (wasClasses.size === 0) {
       continue;
@@ -210,12 +235,19 @@ export function shapeViolations(files) {
     const nowClasses = classNames(after);
     for (const name of wasClasses) {
       if (!nowClasses.has(name)) {
-        violations.push({
-          path,
-          kind: "CLASS_LOST",
-          name,
-          detail: `\`class ${name}\` was declared before the merge and is not declared now`,
-        });
+        const siblingSrc = importedSources?.[name];
+        const extractedAsClass =
+          siblingSrc !== undefined &&
+          classNames(siblingSrc).has(name) &&
+          countMatches(siblingSrc, prototypeAssignmentPattern(name)) === 0;
+        if (!extractedAsClass) {
+          violations.push({
+            path,
+            kind: "CLASS_LOST",
+            name,
+            detail: `\`class ${name}\` was declared before the merge and is not declared now`,
+          });
+        }
       }
       const re = prototypeAssignmentPattern(name);
       const beforeHits = countMatches(before, re);
@@ -257,7 +289,19 @@ function main(argv) {
     if (!existsSync(abs)) {
       continue; // deleted by the merge; deletion is a separate decision
     }
-    files.push({ path, before: beforeSrc, after: readFileSync(abs, "utf8") });
+    const afterSrc = readFileSync(abs, "utf8");
+    const relImports = extractRelativeImports(afterSrc);
+    const importedSources = {};
+    for (const name of classNames(beforeSrc)) {
+      const relSpec = relImports.get(name);
+      if (relSpec) {
+        const targetAbs = resolve(dirname(abs), relSpec);
+        if (existsSync(targetAbs)) {
+          importedSources[name] = readFileSync(targetAbs, "utf8");
+        }
+      }
+    }
+    files.push({ path, before: beforeSrc, after: afterSrc, importedSources });
   }
 
   const violations = shapeViolations(files);

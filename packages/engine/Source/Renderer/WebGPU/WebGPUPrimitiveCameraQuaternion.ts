@@ -1,5 +1,4 @@
-import Matrix3 from "../../Core/Matrix3.js";
-import Quaternion from "../../Core/Quaternion.js";
+import { Matrix3, Quaternion } from "@cesium/core";
 
 const scratchInverseViewQuaternion = new Quaternion();
 const inverseViewQuaternionCache = new WeakMap<Matrix3, Float64Array>();

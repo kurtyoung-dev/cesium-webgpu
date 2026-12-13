@@ -1,5 +1,5 @@
 /// <reference types="@webgpu/types" />
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
+import { EncodedCartesian3 } from "@cesium/core";
 import type { AsyncResourceMonitor } from "./AsyncResourceMonitor.js";
 import {
   samplePackedWeatherVertical,

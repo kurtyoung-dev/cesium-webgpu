@@ -1,19 +1,21 @@
+import {
+  BoundingSphere,
+  Cartesian3,
+  DeveloperError,
+  Ellipsoid,
+  Frozen,
+  Matrix3,
+  Matrix4,
+  PerspectiveFrustum,
+  PerspectiveOffCenterFrustum,
+  defined,
+  destroyObject,
+} from "@cesium/core";
 import buildModuleUrl from "../Core/buildModuleUrl.js";
-import BoundingSphere from "../Core/BoundingSphere.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Frozen from "../Core/Frozen.js";
-import defined from "../Core/defined.js";
-import destroyObject from "../Core/destroyObject.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import Ellipsoid from "../Core/Ellipsoid.js";
+import CelestialFrameTransforms from "../Core/CelestialFrameTransforms.js";
 import IauOrientationAxes from "../Core/IauOrientationAxes.js";
-import Matrix3 from "../Core/Matrix3.js";
-import Matrix4 from "../Core/Matrix4.js";
-import PerspectiveFrustum from "../Core/PerspectiveFrustum.js";
-import PerspectiveOffCenterFrustum from "../Core/PerspectiveOffCenterFrustum.js";
 import { getSharedMoonDecodedSourceCache } from "../Core/MoonDecodedSourceCache.js";
 import Simon1994PlanetaryPositions from "../Core/Simon1994PlanetaryPositions.js";
-import Transforms from "../Core/Transforms.js";
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
 import Texture from "../Renderer/Texture.js";
 import {
@@ -410,8 +412,15 @@ class Moon {
     ellipsoidPrimitive.onlySunLighting = this.onlySunLighting;
 
     const date = frameState.time;
-    if (!defined(Transforms.computeIcrfToFixedMatrix(date, icrfToFixed))) {
-      Transforms.computeTemeToPseudoFixedMatrix(date, icrfToFixed);
+    if (
+      !defined(
+        CelestialFrameTransforms.computeIcrfToFixedMatrix(date, icrfToFixed),
+      )
+    ) {
+      CelestialFrameTransforms.computeTemeToPseudoFixedMatrix(
+        date,
+        icrfToFixed,
+      );
     }
 
     const rotation = this._axes.evaluate(date, rotationScratch);

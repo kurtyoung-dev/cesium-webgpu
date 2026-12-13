@@ -47,7 +47,7 @@
 
 /// <reference types="@webgpu/types" />
 
-import Matrix4 from "../../Core/Matrix4.js";
+import { Matrix4 } from "@cesium/core";
 import { shouldRebuildForDevice } from "./WebGPUDeviceInvalidationBus.js";
 
 // Scratch matrices for the per-frame inverse view-projection

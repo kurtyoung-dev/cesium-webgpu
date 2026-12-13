@@ -1,9 +1,11 @@
-import BoundingRectangle from "../Core/BoundingRectangle.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartographic from "../Core/Cartographic.js";
-import CesiumMath from "../Core/Math.js";
-import defined from "../Core/defined.js";
-import Matrix4 from "../Core/Matrix4.js";
+import {
+  BoundingRectangle,
+  Cartesian3,
+  Cartographic,
+  defined,
+  Math as CesiumMath,
+  Matrix4,
+} from "@cesium/core";
 import Transforms from "../Core/Transforms.js";
 import Pass from "../Renderer/Pass.js";
 import {
@@ -386,6 +388,12 @@ function updateAndRenderPrimitives(
     scene._enableEdgeVisibility === false
   ) {
     scene._enableEdgeVisibility = true;
+    // Framebuffer setup already ran before primitive updates this frame.
+    scene._view.edgeFramebuffer.update(
+      scene._context,
+      scene._view.viewport,
+      scene._hdr,
+    );
   }
 
   // True only while at least one planar fill primitive is rendering;

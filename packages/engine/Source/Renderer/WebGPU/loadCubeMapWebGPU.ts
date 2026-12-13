@@ -7,8 +7,7 @@
  * @private
  */
 
-import defined from "../../Core/defined.js";
-import DeveloperError from "../../Core/DeveloperError.js";
+import { defined, DeveloperError } from "@cesium/core";
 import Resource from "../../Core/Resource.js";
 import { WebGPUTexture } from "./WebGPUTexture.js";
 import { WebGPUMipmapGenerator } from "./WebGPUMipmapGenerator.js";

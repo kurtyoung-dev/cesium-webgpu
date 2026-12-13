@@ -56,10 +56,16 @@ import { pathToFileURL } from "node:url";
 export async function importMutated(file, replacements) {
   let source = fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
   const base = pathToFileURL(file);
-  source = source.replace(
-    /from "(\.[^"]*)"/g,
-    (_match, specifier) => `from "${new URL(specifier, base).href}"`,
-  );
+  const coreIndexHref = new URL(
+    "../../../packages/core/index.js",
+    import.meta.url,
+  ).href;
+  source = source
+    .replace(
+      /from "(\.[^"]*)"/g,
+      (_m, specifier) => `from "${new URL(specifier, base).href}"`,
+    )
+    .replaceAll('from "@cesium/core"', `from "${coreIndexHref}"`);
   for (const [anchor, replacement] of replacements) {
     const count = source.split(anchor).length - 1;
     if (count !== 1) {

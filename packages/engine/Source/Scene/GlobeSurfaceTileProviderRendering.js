@@ -1,31 +1,34 @@
 import {
+  BoundingSphere,
+  BoxOutlineGeometry,
+  Cartesian2,
+  Cartesian3,
+  Cartesian4,
+  Cartographic,
+  Color,
+  ColorGeometryInstanceAttribute,
+  combine,
+  defined,
+  DeveloperError,
+  GeometryInstance,
+  GeometryPipeline,
+  IndexDatatype,
+  Math as CesiumMath,
+  Matrix4,
+  NearFarScalar,
+  OrientedBoundingBox,
+  PrimitiveType,
+  Rectangle,
+  SphereOutlineGeometry,
+  VerticalExaggeration,
+  WebMercatorProjection,
+} from "@cesium/core";
+import {
   warmUpExpectedGlobePipelineVariants,
   warmUpGlobePipelineVariants,
 } from "./GlobeSurfacePipelineWarmup.js";
-import BoundingSphere from "../Core/BoundingSphere.js";
-import BoxOutlineGeometry from "../Core/BoxOutlineGeometry.js";
-import Cartesian2 from "../Core/Cartesian2.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartesian4 from "../Core/Cartesian4.js";
-import Cartographic from "../Core/Cartographic.js";
-import Color from "../Core/Color.js";
-import ColorGeometryInstanceAttribute from "../Core/ColorGeometryInstanceAttribute.js";
-import combine from "../Core/combine.js";
-import defined from "../Core/defined.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import GeometryInstance from "../Core/GeometryInstance.js";
-import GeometryPipeline from "../Core/GeometryPipeline.js";
-import IndexDatatype from "../Core/IndexDatatype.js";
-import CesiumMath from "../Core/Math.js";
-import Matrix4 from "../Core/Matrix4.js";
-import NearFarScalar from "../Core/NearFarScalar.js";
-import OrientedBoundingBox from "../Core/OrientedBoundingBox.js";
-import PrimitiveType from "../Core/PrimitiveType.js";
-import Rectangle from "../Core/Rectangle.js";
-import SphereOutlineGeometry from "../Core/SphereOutlineGeometry.js";
-import VerticalExaggeration from "../Core/VerticalExaggeration.js";
+import VectorProvider from "../Core/VectorProvider.js";
 import TerrainQuantization from "../Core/TerrainQuantization.js";
-import WebMercatorProjection from "../Core/WebMercatorProjection.js";
 import Buffer from "../Renderer/Buffer.js";
 import BufferUsage from "../Renderer/BufferUsage.js";
 import DrawCommand from "../Renderer/DrawCommand.js";
@@ -1874,7 +1877,9 @@ function addDrawCommandsForTile(tileProvider, tile, frameState) {
     maxTextures -= 3;
   }
 
+  maxTextures -= VectorProvider.getTextureCount(surfaceTile.vectorData);
   maxTextures -= globeTranslucencyState.numberOfTextureUniforms;
+  maxTextures = Math.max(maxTextures, 1);
 
   const mesh = surfaceTile.renderedMesh;
   let rtc = mesh.center;
@@ -2461,7 +2466,12 @@ function addDrawCommandsForTile(tileProvider, tile, frameState) {
       ++numberOfDayTextures;
     }
 
+    // trim texture array to the used length so we don't end up using old textures
+    // which might get destroyed eventually
     uniformMapProperties.dayTextures.length = numberOfDayTextures;
+    // Vectors draw over all imagery, so only the final blended pass applies them.
+    const applyVectors =
+      imageryIndex >= imageryLen && surfaceTile.vectorData?.show === true;
     uniformMapProperties.waterMask = waterMaskTexture;
     Cartesian4.clone(
       waterMaskTranslationAndScale,
@@ -2612,6 +2622,7 @@ function addDrawCommandsForTile(tileProvider, tile, frameState) {
     surfaceShaderSetOptions.colorToAlpha = applyColorToAlpha;
     surfaceShaderSetOptions.showUndergroundColor = showUndergroundColor;
     surfaceShaderSetOptions.translucent = translucent;
+    surfaceShaderSetOptions.applyVectors = applyVectors;
 
     let count = surfaceTile.renderedMesh.indices.length;
     if (!showSkirts) {
@@ -2622,7 +2633,7 @@ function addDrawCommandsForTile(tileProvider, tile, frameState) {
       surfaceShaderSetOptions,
     );
     // Draped vectors are picked through the surface; zero elsewhere keeps the globe unpickable.
-    command.pickId = surfaceTile.vectorData?.show
+    command.pickId = applyVectors
       ? "vectorPickColorOver(vec4(0.0))"
       : undefined;
     command.castShadows = castShadows;

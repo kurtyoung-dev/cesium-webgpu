@@ -1,5 +1,5 @@
+import { ComponentDatatype } from "@cesium/core";
 import WebGPUVertexArrayFacade from "../../../Source/Renderer/WebGPU/WebGPUVertexArrayFacade.js";
-import ComponentDatatype from "../../../Source/Core/ComponentDatatype.js";
 
 // ── Scope ───────────────────────────────────────────────────────────
 //

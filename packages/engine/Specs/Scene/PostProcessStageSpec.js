@@ -1,15 +1,13 @@
 import {
   BoundingRectangle,
   Color,
-  defined,
   HeadingPitchRange,
   Math as CesiumMath,
-  PixelFormat,
   PixelDatatype,
-  PostProcessStage,
-  PostProcessStageSampleMode,
-} from "../../index.js";
-
+  PixelFormat,
+  defined,
+} from "@cesium/core";
+import { PostProcessStage, PostProcessStageSampleMode } from "../../index.js";
 import createScene from "../../../../Specs/createScene.js";
 import pollToPromise from "../../../../Specs/pollToPromise.js";
 import loadAndZoomToModelAsync from "./Model/loadAndZoomToModelAsync.js";

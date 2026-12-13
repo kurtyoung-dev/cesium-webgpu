@@ -1,5 +1,4 @@
-import Check from "./Check.js";
-import DeveloperError from "./DeveloperError.js";
+import { Check, DeveloperError } from "@cesium/core";
 import Resource from "./Resource.js";
 import KTX2Transcoder from "./KTX2Transcoder.js";
 

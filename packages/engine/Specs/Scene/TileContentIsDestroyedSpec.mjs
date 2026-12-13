@@ -88,7 +88,7 @@ enableEngineTsResolution();
 
 const load = async (relative) => (await import(href(relative))).default;
 
-const destroyObject = await load("Core/destroyObject.js");
+const { destroyObject } = await import("@cesium/core");
 const Cesium3DTile = await load("Scene/Cesium3DTile.js");
 const GaussianSplat3DTileContent = await load(
   "Scene/GaussianSplat3DTileContent.js",

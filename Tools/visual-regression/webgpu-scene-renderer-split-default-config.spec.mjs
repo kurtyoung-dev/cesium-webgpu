@@ -502,6 +502,47 @@ const BODY_DIFFERENCES = {
       },
     ],
   },
+  "WebGPUSceneRenderer._executeBoundingVolumeDebugPass": {
+    reason:
+      "CesiumJS 1.148 workspace extraction migrated Core type imports in the companion helper from ../../Core/Matrix4.js to @cesium/core.",
+    replaced: [
+      {
+        from: [
+          "view",
+          ":",
+          "import",
+          "(",
+          '"../../Core/Matrix4.js"',
+          ")",
+          ".",
+          "default",
+        ],
+        to: ["view", ":", "import", "(", '"@cesium/core"', ")", ".", "Matrix4"],
+      },
+      {
+        from: [
+          "projection",
+          ":",
+          "import",
+          "(",
+          '"../../Core/Matrix4.js"',
+          ")",
+          ".",
+          "default",
+        ],
+        to: [
+          "projection",
+          ":",
+          "import",
+          "(",
+          '"@cesium/core"',
+          ")",
+          ".",
+          "Matrix4",
+        ],
+      },
+    ],
+  },
 };
 
 // Read with LF line endings: git's blob of main holds LF, while a checkout on a

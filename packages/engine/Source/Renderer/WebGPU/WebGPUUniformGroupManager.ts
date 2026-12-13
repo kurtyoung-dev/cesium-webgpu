@@ -14,7 +14,7 @@
 
 /// <reference types="@webgpu/types" />
 
-import DeveloperError from "../../Core/DeveloperError.js";
+import { DeveloperError } from "@cesium/core";
 import { assertCameraRTERoundTrip } from "./WebGPURTEAssertions.js";
 import {
   makeBindGroupLayout,

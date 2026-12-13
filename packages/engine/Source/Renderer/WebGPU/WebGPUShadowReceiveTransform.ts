@@ -1,4 +1,4 @@
-import Matrix4 from "../../Core/Matrix4.js";
+import { Matrix4 } from "@cesium/core";
 
 /**
  * The one place that converts Cesium's backend-neutral shadow receive

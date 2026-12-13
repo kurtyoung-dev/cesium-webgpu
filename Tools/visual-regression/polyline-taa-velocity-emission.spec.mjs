@@ -82,6 +82,7 @@
 // Run: node --test Tools/visual-regression/polyline-taa-velocity-emission.spec.mjs
 // Runner home: `npm run test-engine-node`.
 
+import { Cartesian3, Matrix4 } from "@cesium/core";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -96,8 +97,6 @@ import {
   velocityCellFromRead,
   verdictsFor,
 } from "./probe-polyline-taa-velocity.mjs";
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import Matrix4 from "../../packages/engine/Source/Core/Matrix4.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..", "..");

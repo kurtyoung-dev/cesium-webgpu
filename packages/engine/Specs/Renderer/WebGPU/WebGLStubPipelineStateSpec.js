@@ -1,8 +1,8 @@
+import { Color } from "@cesium/core";
 import {
   PIPELINE_STATE_CONSTANTS,
   createPipelineStateStubs,
 } from "../../../Source/Renderer/WebGPU/Stubs/WebGLStubPipelineState.js";
-import Color from "../../../Source/Core/Color.js";
 
 describe("Renderer/WebGPU/Stubs/WebGLStubPipelineState", function () {
   // These are pure-logic tests — the pipeline-state stub methods only

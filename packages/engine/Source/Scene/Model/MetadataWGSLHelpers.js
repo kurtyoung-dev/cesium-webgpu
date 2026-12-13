@@ -24,8 +24,7 @@
  * @private
  * @module MetadataWGSLHelpers
  */
-import defined from "../../Core/defined.js";
-import Matrix3 from "../../Core/Matrix3.js";
+import { defined, Matrix3 } from "@cesium/core";
 import MetadataComponentType, {
   ScalarCategories,
 } from "../MetadataComponentType.js";

@@ -1,14 +1,16 @@
-import Cartesian3 from "../../Core/Cartesian3.js";
-import defined from "../../Core/defined.js";
-import Matrix4 from "../../Core/Matrix4.js";
-import Quaternion from "../../Core/Quaternion.js";
-import RuntimeError from "../../Core/RuntimeError.js";
+import {
+  AttributeType,
+  Cartesian3,
+  Matrix3,
+  Matrix4,
+  PrimitiveType,
+  Quaternion,
+  RuntimeError,
+  defined,
+} from "@cesium/core";
 import Axis from "../Axis.js";
-import AttributeType from "../AttributeType.js";
 import VertexAttributeSemantic from "../VertexAttributeSemantic.js";
 import CullFace from "../CullFace.js";
-import PrimitiveType from "../../Core/PrimitiveType.js";
-import Matrix3 from "../../Core/Matrix3.js";
 
 /** @import {Attribute} from "../ModelComponents.js"; */
 
@@ -118,7 +120,7 @@ ModelUtility.getAttributeByName = function (object, name) {
  * Find a feature ID from an array with label or positionalLabel matching the
  * given label
  * @param {ModelComponents.FeatureIdAttribute[]|ModelComponents.FeatureIdImplicitRange[]|ModelComponents.FeatureIdTexture[]} featureIds
- * @param {string} label the label to search for
+ * @param {string|number} label the label to search for
  * @returns {ModelComponents.FeatureIdAttribute|ModelComponents.FeatureIdImplicitRange|ModelComponents.FeatureIdTexture} The feature ID set if found, otherwise <code>undefined</code>
  *
  * @private
@@ -343,6 +345,7 @@ ModelUtility.sanitizeGlslIdentifier = function (identifier) {
   return sanitizedIdentifier;
 };
 
+// Keep the list of supported extensions in the Model.js class docstring in sync with this object.
 ModelUtility.supportedExtensions = {
   AGI_articulations: true,
   CESIUM_mesh_vector: true,
@@ -360,6 +363,7 @@ ModelUtility.supportedExtensions = {
   EXT_primitive_voxels: true,
   EXT_structural_metadata: true,
   EXT_texture_webp: true,
+  EXT_voxels: true,
   KHR_blend: true,
   KHR_draco_mesh_compression: true,
   KHR_implicit_shapes: true,
@@ -376,6 +380,7 @@ ModelUtility.supportedExtensions = {
   KHR_materials_sheen: true,
   KHR_materials_volume: true,
   KHR_materials_transmission: true,
+  KHR_materials_emissive_strength: true,
   KHR_materials_unlit: true,
   KHR_mesh_quantization: true,
   KHR_mesh_primitive_restart: true,

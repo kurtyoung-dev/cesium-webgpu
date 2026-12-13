@@ -1,4 +1,4 @@
-import Queue from "../../Core/Queue.js";
+import { Queue } from "@cesium/core";
 
 export type CloudCompilationPriority = "first" | "quality" | "producer";
 interface Job {

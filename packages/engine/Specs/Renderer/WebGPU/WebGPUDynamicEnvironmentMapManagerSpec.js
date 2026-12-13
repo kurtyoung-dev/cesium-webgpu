@@ -1,10 +1,10 @@
+import { Cartesian3 } from "@cesium/core";
 import {
   getRenderableSceneCaptureSourceRevision,
   hasRenderableSceneCaptureSources,
   runSceneCapture,
   SceneCaptureResult,
 } from "../../../Source/Renderer/WebGPU/WebGPUDynamicEnvironmentMapCapture.js";
-import Cartesian3 from "../../../Source/Core/Cartesian3.js";
 import {
   destroyWebGPUDynamicEnvironmentMapResources,
   getOrCreateDynamicIBLPipelineCache,

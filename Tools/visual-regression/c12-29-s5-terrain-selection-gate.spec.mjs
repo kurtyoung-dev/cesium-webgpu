@@ -5787,9 +5787,7 @@ test("24 static seams, ordering, exact imports, and forbidden operations are pin
   assert.equal(new Set(C12_29_S5_SOURCE_FILES).size, 43);
   assert.equal(C12_29_S5_BUILD_SOURCE_FILES.length, 41);
   assert.equal(
-    C12_29_S5_SOURCE_FILES.includes(
-      "packages/engine/Source/Core/Visibility.js",
-    ),
+    C12_29_S5_SOURCE_FILES.includes("packages/core/Source/Visibility.js"),
     true,
   );
   assert.equal(

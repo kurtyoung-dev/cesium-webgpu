@@ -49,7 +49,7 @@
  * @private
  * @module MetadataWGSLPipelineStage
  */
-import defined from "../../Core/defined.js";
+import { defined } from "@cesium/core";
 import MetadataComponentType from "../MetadataComponentType.js";
 import { resolveMetadataAttributeData } from "../../Renderer/WebGPU/WebGPUModelMetadata.js";
 import {

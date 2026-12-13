@@ -1,4 +1,4 @@
-import defined from "../../Core/defined.js";
+import { defined } from "@cesium/core";
 
 /**
  * Resolve a raw GPUBuffer from a WebGPUBuffer wrapper or an already-raw

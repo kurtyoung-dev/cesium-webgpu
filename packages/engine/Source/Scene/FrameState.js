@@ -1,8 +1,5 @@
+import { Check, DeveloperError, JulianDate, RuntimeError } from "@cesium/core";
 import CelestialEphemerisProvider from "../Core/CelestialEphemerisProvider.js";
-import Check from "../Core/Check.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import JulianDate from "../Core/JulianDate.js";
-import RuntimeError from "../Core/RuntimeError.js";
 import SceneMode from "./SceneMode.js";
 
 function validateEphemerisDeclaration(
@@ -1077,6 +1074,7 @@ class FrameState {
      * lazy allocation/activation of the edge MRT without storing a Scene reference
      * on the frame state (avoids passing entire Scene through internal APIs).
      * Set by model pipeline stages when they encounter edge visibility data.
+     * Renewed per frame by ModelDrawCommand while an MRT edge command renders.
      * Consumed by Scene to flip its _enableEdgeVisibility flag.
      * @type {boolean}
      * @private

@@ -9,11 +9,11 @@
  * @private
  * @module WebGPUCollectionShaders
  */
-import defined from "../../Core/defined.js";
 
 // =========================================================================
 // Static shader imports — bundled by esbuild, no runtime fetch needed
 // =========================================================================
+import { defined } from "@cesium/core";
 import PointPrimitiveColor from "../../Shaders/WebGPU/Collections/PointPrimitiveColor.js";
 import PointPrimitivePick from "../../Shaders/WebGPU/Collections/PointPrimitivePick.js";
 import BillboardCollection from "../../Shaders/WebGPU/Collections/BillboardCollection.js";

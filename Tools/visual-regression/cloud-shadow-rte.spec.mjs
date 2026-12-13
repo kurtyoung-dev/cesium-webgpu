@@ -459,12 +459,10 @@ test("the frame owner matches Cesium's geodetic surface projection everywhere", 
   // per-frame path); this pins it to the engine's own answer rather than to a
   // hand-written expectation.
   const { default: Ellipsoid } = await import(
-    pathToFileURL(path.join(root, "packages/engine/Source/Core/Ellipsoid.js"))
-      .href
+    pathToFileURL(path.join(root, "packages/core/Source/Ellipsoid.js")).href
   );
   const { default: Cartesian3 } = await import(
-    pathToFileURL(path.join(root, "packages/engine/Source/Core/Cartesian3.js"))
-      .href
+    pathToFileURL(path.join(root, "packages/core/Source/Cartesian3.js")).href
   );
 
   let worst = 0.0;

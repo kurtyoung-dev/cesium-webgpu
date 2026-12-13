@@ -1,5 +1,4 @@
-import defined from "../Core/defined.js";
-import mergeSort from "../Core/mergeSort.js";
+import { defined, mergeSort } from "@cesium/core";
 import MaterialSortIdAllocator from "./MaterialSortIdAllocator.js";
 import OcclusionCulling from "./OcclusionCulling.js";
 import RenderLayerCollection from "./RenderLayerCollection.js";

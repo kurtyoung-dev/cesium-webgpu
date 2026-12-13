@@ -31,12 +31,14 @@
  * node --test packages/engine/Specs/Scene/ScreenSpaceCameraControllerSceneShapeSpec.mjs
  */
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL, fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ENGINE_SOURCE = resolve(HERE, "../../Source");
+const CORE_SOURCE = resolve(HERE, "../../../core/Source");
 
 const noop = () => {};
 function makeCanvas(width, height) {
@@ -74,7 +76,12 @@ globalThis.window ??= {
 };
 
 async function load(relativePath) {
-  const url = pathToFileURL(resolve(ENGINE_SOURCE, relativePath)).href;
+  const enginePath = resolve(ENGINE_SOURCE, relativePath);
+  const fullPath =
+    !existsSync(enginePath) && relativePath.startsWith("Core/")
+      ? resolve(CORE_SOURCE, relativePath.slice(5))
+      : enginePath;
+  const url = pathToFileURL(fullPath).href;
   return (await import(url)).default;
 }
 

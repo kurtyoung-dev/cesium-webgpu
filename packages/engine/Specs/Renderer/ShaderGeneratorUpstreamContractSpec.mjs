@@ -240,14 +240,19 @@ async function withMutant(fileName, rewrite, body, transformRaw) {
     );
     // The copy leaves the Renderer directory, so its one relative import
     // is repointed at the real module by absolute URL.
-    const rewritten = rewrite(original).replace(
-      '"../Core/DeveloperError.js"',
-      JSON.stringify(
-        pathToFileURL(
-          path.join(RENDERER_DIR, "..", "Core", "DeveloperError.js"),
-        ).href,
-      ),
-    );
+    const coreIndexHref = pathToFileURL(
+      path.resolve(RENDERER_DIR, "../../../core/index.js"),
+    ).href;
+    const rewritten = rewrite(original)
+      .replaceAll('"@cesium/core"', JSON.stringify(coreIndexHref))
+      .replace(
+        '"../Core/DeveloperError.js"',
+        JSON.stringify(
+          pathToFileURL(
+            path.join(RENDERER_DIR, "..", "Core", "DeveloperError.js"),
+          ).href,
+        ),
+      );
     const target = path.join(dir, fileName);
     await writeFile(target, rewritten, "utf8");
     const mutant = (await import(pathToFileURL(target).href)).default;

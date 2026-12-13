@@ -171,8 +171,7 @@ const MODEL_BARREL = [
   'export { default as WebGPUModelPipelineCache } from "./WebGPUModelPipelineCache.js";',
   'export { MODEL_TOPOLOGY_TRIANGLE_LIST } from "./WebGPUModelTopology.js";',
   'export { updateWebGPUModel } from "./WebGPUModelRenderer.js";',
-  'export { default as Cartesian3 } from "../../Core/Cartesian3.js";',
-  'export { default as Matrix4 } from "../../Core/Matrix4.js";',
+  'export { Cartesian3, Matrix4 } from "@cesium/core";',
   'export { default as SceneMode } from "../../Scene/SceneMode.js";',
   "",
 ].join("\n");

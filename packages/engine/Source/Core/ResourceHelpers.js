@@ -1,12 +1,14 @@
-import clone from "./clone.js";
-import combine from "./combine.js";
-import defined from "./defined.js";
-import DeveloperError from "./DeveloperError.js";
-import getAbsoluteUri from "./getAbsoluteUri.js";
-import objectToQuery from "./objectToQuery.js";
-import queryToObject from "./queryToObject.js";
+import {
+  clone,
+  combine,
+  defined,
+  DeveloperError,
+  getAbsoluteUri,
+  objectToQuery,
+  queryToObject,
+  RuntimeError,
+} from "@cesium/core";
 import RequestState from "./RequestState.js";
-import RuntimeError from "./RuntimeError.js";
 
 // The module-private helpers of Resource: url and query parsing, the origin
 // key that scopes inherited credentials, the re-entry check of a request and

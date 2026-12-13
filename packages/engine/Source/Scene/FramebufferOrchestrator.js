@@ -1,6 +1,4 @@
-import Color from "../Core/Color.js";
-import defined from "../Core/defined.js";
-import PixelDatatype from "../Renderer/PixelDatatype.js";
+import { Color, defined, PixelDatatype } from "@cesium/core";
 import SunPostProcess from "./SunPostProcess.js";
 
 /**

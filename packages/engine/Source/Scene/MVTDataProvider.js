@@ -1,20 +1,20 @@
 // @ts-check
 
+import { RuntimeError, defined, oneTimeWarning } from "@cesium/core";
 import Axis from "./Axis.js";
 import Empty3DTileContent from "./Empty3DTileContent.js";
-import RuntimeError from "../Core/RuntimeError.js";
 import UrlTemplate3DTilesDataProvider from "./UrlTemplate3DTilesDataProvider.js";
 import VectorGltf3DTileContent from "./VectorGltf3DTileContent.js";
 import buildVectorGltfFromMVT from "./buildVectorGltfFromMVT.js";
 import decodeMVT from "./decodeMVT.js";
 import MVTTileDecoder from "./MVTTileDecoder.js";
-import oneTimeWarning from "../Core/oneTimeWarning.js";
-import defined from "../Core/defined.js";
 
 /** @import Cesium3DTile from "./Cesium3DTile.js"; */
 /** @import Cesium3DTileset from "./Cesium3DTileset.js"; */
+/** @import FeatureLayerCollection from "./FeatureLayerCollection.js"; */
+/** @import FeatureLayerProvider from "./FeatureLayerProvider.js"; */
 /** @import HeightReference from "./HeightReference.js"; */
-/** @import Rectangle from "../Core/Rectangle.js"; */
+/** @import { Rectangle } from "@cesium/core"; */
 /** @import Resource from "../Core/Resource.js"; */
 /** @import Scene from "./Scene.js"; */
 
@@ -36,6 +36,7 @@ import defined from "../Core/defined.js";
  * </div>
  *
  * @extends UrlTemplate3DTilesDataProvider
+ * @implements {FeatureLayerProvider}
  * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
  */
 class MVTDataProvider extends UrlTemplate3DTilesDataProvider {
@@ -75,6 +76,18 @@ class MVTDataProvider extends UrlTemplate3DTilesDataProvider {
     return /** @type {Promise<MVTDataProvider>} */ (
       super.fromUrl(url, options)
     );
+  }
+
+  /**
+   * The feature layers provided by this instance, one per MVT source layer. A layer is
+   * added when the first tile containing its features loads, so layer order follows
+   * tile load order; use {@link FeatureLayerCollection#getByName} to find a layer.
+   *
+   * @type {FeatureLayerCollection}
+   * @readonly
+   */
+  get featureLayers() {
+    return this._tileset._featureLayers;
   }
 
   /**
@@ -152,6 +165,11 @@ class MVTDataProvider extends UrlTemplate3DTilesDataProvider {
         }
 
         const decodedTile = decodeMVT(arrayBuffer);
+        for (const layer of decodedTile.layers) {
+          if (layer.features.length > 0) {
+            tileset._featureLayers._getOrAddByName(layer.name);
+          }
+        }
         const tileCoordinates = parseTileCoordinates(
           resource.getUrlComponent(true),
         );

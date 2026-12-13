@@ -21,7 +21,7 @@
  * @module RendererType
  */
 
-import DeveloperError from "../Core/DeveloperError.js";
+import { DeveloperError } from "@cesium/core";
 import rendererBuildCapabilities, {
   type RendererBuildCapabilities,
 } from "./RendererBuildCapabilities.js";

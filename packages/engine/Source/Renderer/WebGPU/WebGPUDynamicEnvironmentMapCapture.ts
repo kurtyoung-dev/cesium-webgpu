@@ -46,11 +46,13 @@
  * @module WebGPUDynamicEnvironmentMapCapture
  */
 
-import Cartesian3 from "../../Core/Cartesian3.js";
-import Cartographic from "../../Core/Cartographic.js";
-import Ellipsoid from "../../Core/Ellipsoid.js";
-import Matrix4 from "../../Core/Matrix4.js";
-import PerspectiveFrustum from "../../Core/PerspectiveFrustum.js";
+import {
+  Cartesian3,
+  Cartographic,
+  Ellipsoid,
+  Matrix4,
+  PerspectiveFrustum,
+} from "@cesium/core";
 import Transforms from "../../Core/Transforms.js";
 import { updateEclipseGlobeShadowForFrameState } from "../../Scene/EclipseGlobeShadow.js";
 import type { PooledDepthTarget } from "./WebGPUEnvironmentTargetPool.js";

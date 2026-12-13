@@ -1,5 +1,5 @@
+import { Cartesian3 } from "@cesium/core";
 import SnapshotModeService from "../../Source/Services/SnapshotModeService.js";
-import Cartesian3 from "../../Source/Core/Cartesian3.js";
 
 // ── Test fixtures ───────────────────────────────────────────────────
 //

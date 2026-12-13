@@ -1,7 +1,9 @@
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import BoundingSphere from "../../Core/BoundingSphere.js";
-import Matrix4 from "../../Core/Matrix4.js";
-import Cartesian3 from "../../Core/Cartesian3.js";
+import {
+  BoundingSphere,
+  Cartesian3,
+  EncodedCartesian3,
+  Matrix4,
+} from "@cesium/core";
 import { gpuData } from "./webgpuTypeHelpers.js";
 import type { WebGPUPointCloudLODProcessorInstance } from "./WebGPUPointCloudLODProcessor.js";
 import { ShaderSourceId } from "./WebGPUShaderDefines.js";

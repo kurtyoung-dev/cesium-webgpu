@@ -1,3 +1,4 @@
+import { PrimitiveType } from "@cesium/core";
 /// <reference types="@webgpu/types" />
 /**
  * The single enforceable home for glTF primitive-mode to WebGPU topology
@@ -60,8 +61,6 @@
  *
  * @module WebGPUModelTopology
  */
-
-import PrimitiveType from "../../Core/PrimitiveType.js";
 
 /** How a glTF mode reaches its WebGPU topology. */
 export type ModelTopologyConversion =

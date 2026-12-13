@@ -1,10 +1,12 @@
-import Cartesian3 from "../Core/Cartesian3.js";
-import Check from "../Core/Check.js";
-import Color from "../Core/Color.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import Frozen from "../Core/Frozen.js";
-import JulianDate from "../Core/JulianDate.js";
-import defined from "../Core/defined.js";
+import {
+  Cartesian3,
+  Check,
+  Color,
+  defined,
+  DeveloperError,
+  Frozen,
+  JulianDate,
+} from "@cesium/core";
 
 /**
  * The SECOND {@link ComputeInstanceCollection} kernel family

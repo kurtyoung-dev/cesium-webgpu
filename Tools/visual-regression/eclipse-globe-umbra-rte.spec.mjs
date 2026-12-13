@@ -88,12 +88,7 @@ const {
 const { computeSolarObscuration } = await import(
   pathToFileURL(sourcePath("Scene/computeSolarObscuration.js")).href
 );
-const { default: Cartesian3 } = await import(
-  pathToFileURL(sourcePath("Core/Cartesian3.js")).href
-);
-const { default: Ellipsoid } = await import(
-  pathToFileURL(sourcePath("Core/Ellipsoid.js")).href
-);
+const { Cartesian3, Ellipsoid } = await import("@cesium/core");
 const { default: DrawCommand } = await import(
   pathToFileURL(sourcePath("Renderer/DrawCommand.js")).href
 );

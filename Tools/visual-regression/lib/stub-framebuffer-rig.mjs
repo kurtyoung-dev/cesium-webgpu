@@ -32,6 +32,9 @@ import { stubTextureTraceInit } from "./stub-texture-trace.mjs";
 const engineSource = fileURLToPath(
   new URL("../../../packages/engine/Source/", import.meta.url),
 ).replaceAll("\\", "/");
+const coreIndex = fileURLToPath(
+  new URL("../../../packages/core/index.js", import.meta.url),
+).replaceAll("\\", "/");
 const classesBundle = await build({
   stdin: {
     contents: [
@@ -39,7 +42,7 @@ const classesBundle = await build({
       `export { default as Texture } from "${engineSource}Renderer/Texture.js";`,
       `export { default as RenderbufferFormat } from "${engineSource}Renderer/RenderbufferFormat.js";`,
       `export { default as MultisampleFramebuffer } from "${engineSource}Renderer/MultisampleFramebuffer.js";`,
-      `export { default as PixelFormat } from "${engineSource}Core/PixelFormat.js";`,
+      `export { PixelFormat } from "${coreIndex}";`,
       `export { createShaderStubs } from "${engineSource}Renderer/WebGPU/Stubs/WebGLStubShader.ts";`,
     ].join("\n"),
     resolveDir: engineSource,

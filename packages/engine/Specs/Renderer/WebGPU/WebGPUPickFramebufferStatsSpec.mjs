@@ -60,9 +60,7 @@ const { TRANSIENT_PICK_READBACK_CAPACITY } = await import(
     resolve(ENGINE_SOURCE, "Renderer/WebGPU/WebGPUPickTransientReadback.ts"),
   ).href
 );
-const { default: BoundingRectangle } = await import(
-  pathToFileURL(resolve(ENGINE_SOURCE, "Core/BoundingRectangle.js")).href
-);
+const { BoundingRectangle } = await import("@cesium/core");
 
 // The first cold synchronous pick emits a permanent one-shot guidance warning.
 // It is expected behaviour, not spec output, so keep it out of the report.

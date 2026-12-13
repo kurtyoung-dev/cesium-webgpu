@@ -1,10 +1,10 @@
+import { defined } from "@cesium/core";
 import Credit from "../Core/Credit.js";
-import defined from "../Core/defined.js";
 import Resource from "../Core/Resource.js";
 
 let defaultTokenCredit;
 const defaultAccessToken =
-  "AAPTaeRGM19PsTpo1ePVkJZk4Tg..zqn3rpU4kUaF-8QMW-oWZntlxvKhdUFXLBoo5dQwRNEKd1EoKJh-Ha2zxbrz2Nhz2tV_gLVZTQwFHLzJHKwsGDz4GTKV8jeUgb12Ci9CeU_9sOrauJYnGK2vHhtSSAQ-73rmKzNG_2lZ0zuCCEKslxCmXUw2mT1Cpk0RoCCtDheWByX1e7Lnb3LKCBDt9VhGFSGCOiaFfizFRLld8LWukKgxCgluTpKgUuUi4OytX84roEpm6mP7PE91AT1_5Uash6To";
+  "AAPTaSnyuwdCX998SGYFbOEUjaA..YHbTGnEyzmQFKkBi9Sly1X4zpvnwKfOZmwIZF6q_Ihx0hK4effI_BFzfY3Ul5znkpDgYyAP-WbCX9NXK0_B0-El8dV4_1qFb7VT6ou96uUA4dn-tXr2DJjNtJIxSHHw3fJ_OT7ttmGGrHbhGRQjMl2um7P_dESmssr1RjK3JvBQ5CxLBSiGwFAYNN_lsA7YkRwbbWb-688Yjp0fPv-T_SRdVdqlg-AblmPDsnQ9lqkRw-GL6-NHoPWAkAT1_5PjoRlQZ";
 /**
  * Default options for accessing the ArcGIS image tile service.
  *

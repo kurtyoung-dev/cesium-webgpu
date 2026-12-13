@@ -1,6 +1,4 @@
-import Cartesian3 from "../Core/Cartesian3.js";
-import Matrix4 from "../Core/Matrix4.js";
-import WebGLConstants from "../Core/WebGLConstants.js";
+import { Cartesian3, Matrix4, WebGLConstants } from "@cesium/core";
 import { LIGHT_PACK_VEC4_COUNT } from "../Scene/LightTypes.js";
 
 const viewerPositionWCScratch = new Cartesian3();

@@ -19,15 +19,17 @@
  * @module WebGPUBufferPrimitiveRenderer
  */
 
-import BoundingSphere from "../../Core/BoundingSphere.js";
-import Cartesian3 from "../../Core/Cartesian3.js";
-import Color from "../../Core/Color.js";
-import defined from "../../Core/defined.js";
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import Matrix4 from "../../Core/Matrix4.js";
-import AttributeCompression from "../../Core/AttributeCompression.js";
-import ComponentDatatype from "../../Core/ComponentDatatype.js";
-import IndexDatatype from "../../Core/IndexDatatype.js";
+import {
+  AttributeCompression,
+  BoundingSphere,
+  Cartesian3,
+  Color,
+  ComponentDatatype,
+  defined,
+  EncodedCartesian3,
+  IndexDatatype,
+  Matrix4,
+} from "@cesium/core";
 import SceneMode from "../../Scene/SceneMode.js";
 import SceneTransforms from "../../Scene/SceneTransforms.js";
 import Pass from "../Pass.js";
@@ -133,8 +135,9 @@ export interface BufferPrimitiveCollection {
   primitiveCountMax: number;
   modelMatrix?: CesiumMatrix4;
   _allowPicking: boolean;
-  _dirtyOffset: number;
-  _dirtyCount: number;
+  _addChangeTracker(): BufferPrimitiveChangeTracker;
+  _makeClean(tracker: BufferPrimitiveChangeTracker): void;
+  _removeChangeTracker(tracker: BufferPrimitiveChangeTracker): void;
   // World-space bounding sphere for the whole collection (shown + hidden
   // primitives). Scene-side `_updateBoundingVolume` keeps it current when the
   // collection opts into auto-update, so the renderer re-reads it onto the draw
@@ -192,7 +195,15 @@ export interface CesiumPickIdRef {
 export const CAMERA_UBO_BYTES = 368;
 export const CAMERA_UBO_FLOATS = CAMERA_UBO_BYTES / 4;
 
+export interface BufferPrimitiveChangeTracker {
+  offset: number;
+  count: number;
+  flags: number;
+  full: boolean;
+}
+
 export interface SharedCache {
+  changeTracker?: BufferPrimitiveChangeTracker;
   cameraUBO: GPUBuffer;
   cameraData: Float32Array;
   // Scene-mode and morph state consumed by `bufferModeNeedsRepack` to force a

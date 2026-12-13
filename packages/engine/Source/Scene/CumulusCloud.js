@@ -1,10 +1,12 @@
-import Cartesian2 from "../Core/Cartesian2.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Check from "../Core/Check.js";
+import {
+  Cartesian2,
+  Cartesian3,
+  Check,
+  Color,
+  defined,
+  Frozen,
+} from "@cesium/core";
 import CloudType from "./CloudType.js";
-import Color from "../Core/Color.js";
-import Frozen from "../Core/Frozen.js";
-import defined from "../Core/defined.js";
 
 /**
  * <div class="notice">

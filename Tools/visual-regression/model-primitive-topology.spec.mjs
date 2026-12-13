@@ -93,9 +93,8 @@ const {
 
 const PrimitiveType = (
   await import(
-    pathToFileURL(
-      resolve(repoRoot, "packages/engine/Source/Core/PrimitiveType.js"),
-    ).href
+    pathToFileURL(resolve(repoRoot, "packages/core/Source/PrimitiveType.js"))
+      .href
   )
 ).default;
 

@@ -1,4 +1,4 @@
-import type Matrix4 from "../../Core/Matrix4.js";
+import type { Matrix4 } from "@cesium/core";
 import Pass from "../Pass.js";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
 import type { WebGPUPointCloudLODProcessorInstance } from "./WebGPUPointCloudLODProcessor.js";

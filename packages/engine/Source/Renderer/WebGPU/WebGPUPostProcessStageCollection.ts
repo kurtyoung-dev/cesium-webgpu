@@ -27,6 +27,7 @@
  * @module WebGPUPostProcessStageCollection
  */
 
+import { oneTimeWarning } from "@cesium/core";
 import type { WebGPUPostProcessPipeline } from "./WebGPUPostProcessPipeline.js";
 import { mapTonemapType } from "./WebGPUPostProcessTonemapMode.js";
 // Reads an effect's configuration out of the live stage uniforms and pushes a
@@ -43,7 +44,6 @@ import {
   type AmbientOcclusionConfigValues,
   type DepthOfFieldConfigValues,
 } from "./WebGPUPostProcessConfigSync.js";
-import oneTimeWarning from "../../Core/oneTimeWarning.js";
 import {
   getDefaultCache,
   type PostProcessCache,

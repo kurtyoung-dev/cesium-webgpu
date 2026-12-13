@@ -1,34 +1,41 @@
 // @ts-check
 
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
-import PixelDatatype from "../Renderer/PixelDatatype.js";
+import {
+  Cartesian2,
+  Cartesian3,
+  Cartographic,
+  Color,
+  Math as CesiumMath,
+  Matrix4,
+  PixelDatatype,
+  PixelFormat,
+  Rectangle,
+  defined,
+  oneTimeWarning,
+} from "@cesium/core";
 import Sampler from "../Renderer/Sampler.js";
 import Texture from "../Renderer/Texture.js";
 import BufferPolygon from "../Scene/BufferPolygon.js";
 import BufferPolygonMaterial from "../Scene/BufferPolygonMaterial.js";
 import BufferPolyline from "../Scene/BufferPolyline.js";
 import BufferPolylineMaterial from "../Scene/BufferPolylineMaterial.js";
-import Cartesian2 from "./Cartesian2.js";
-import Cartesian3 from "./Cartesian3.js";
-import Cartographic from "./Cartographic.js";
-import Color from "./Color.js";
-import CesiumMath from "./Math.js";
-import Matrix4 from "./Matrix4.js";
-import PixelFormat from "./PixelFormat.js";
-import defined from "./defined.js";
-import Rectangle from "./Rectangle.js";
 
 /** @import BufferPrimitive from "../Scene/BufferPrimitive.js"; */
 /** @import BufferPrimitiveCollection from "../Scene/BufferPrimitiveCollection.js"; */
 /** @import BufferPolygonCollection from "../Scene/BufferPolygonCollection.js"; */
 /** @import BufferPolylineCollection from "../Scene/BufferPolylineCollection.js"; */
 /** @import Context from "../Renderer/Context.js"; */
-/** @import Ellipsoid from "./Ellipsoid.js"; */
+/** @import { Ellipsoid } from "@cesium/core"; */
 /** @import TilingScheme from "./TilingScheme.js"; */
-/** @import {TypedArray, TypedArrayConstructor} from "./globalTypes.js"; */
+/** @import {TypedArray, TypedArrayConstructor} from "@cesium/core"; */
 
 const GRID_TARGET_SEGMENTS_PER_CELL = 16;
 const GRID_NEIGHBOR_PADDING_SCALE = 0.35;
+
+// Each tile measures distance on a plane tangent at its center, so beyond this ground angle a
+// stroke's edges no longer line up across tile seams.
+const MAXIMUM_GROUND_WIDTH_ANGLE = 0.1;
 
 const scratchPolyline = new BufferPolyline();
 const scratchPolylineMaterial = new BufferPolylineMaterial();
@@ -123,8 +130,7 @@ const scratchPickColor = new Color();
 
 /**
  * Snapshot of a vector collection — projected vertex positions and
- * per-primitive material properties — extracted in a single pass so the
- * collection can be marked clean immediately afterward.
+ * per-primitive material properties — extracted in a single pass.
  *
  * @typedef {object} VectorCollectionData
  *
@@ -134,6 +140,8 @@ const scratchPickColor = new Color();
  * @property {Float32Array} widths Signed primitive widths, by primitive index. A negative magnitude marks
  *   a width in meters on the ground; a positive one marks a width in screen pixels. Zero-filled for
  *   polygon collections.
+ * @property {number} maximumWidth Signed width of the widest primitive, in the same convention as
+ *   <code>widths</code>. Zero for polygon collections.
  * @property {boolean} [widthInMeters] Whether widths are in meters on the ground rather than screen pixels.
  * @property {Uint8Array} colors Primitive colors, by primitive index.
  * @property {Uint8Array} pickColors Primitive pick colors, by primitive index. Zero-filled when the
@@ -159,11 +167,7 @@ class VectorPipeline {
    * @returns {VectorCollectionData}
    */
   static packPolylineCollectionData(collection, ellipsoid, result) {
-    if (
-      defined(result) &&
-      collection._dirtyCount === 0 &&
-      collection._version === result.version
-    ) {
+    if (defined(result) && collection._version === result.version) {
       return result;
     }
 
@@ -177,6 +181,11 @@ class VectorPipeline {
     const colors = new Uint8Array(primitiveCount * 4);
     const pickColors = new Uint8Array(primitiveCount * 4);
     const widthInMeters = collection.widthUnits === "meters";
+    const maximumGroundWidth = widthInMeters
+      ? MAXIMUM_GROUND_WIDTH_ANGLE * ellipsoid.maximumRadius
+      : Number.POSITIVE_INFINITY;
+    let maximumWidthMagnitude = 0.0;
+    let isWidthClamped = false;
 
     for (let i = 0; i < primitiveCount; i++) {
       const polyline = /** @type {BufferPolyline} */ (
@@ -188,9 +197,11 @@ class VectorPipeline {
         polyline.getMaterial(scratchPolylineMaterial)
       );
 
-      widths[i] = widthInMeters
-        ? -polylineMaterial.width
-        : polylineMaterial.width;
+      const width = Math.min(polylineMaterial.width, maximumGroundWidth);
+      isWidthClamped ||= width < polylineMaterial.width;
+
+      widths[i] = widthInMeters ? -width : width;
+      maximumWidthMagnitude = Math.max(maximumWidthMagnitude, Math.abs(width));
 
       colors[i * 4] = Color.floatToByte(polylineMaterial.color.red);
       colors[i * 4 + 1] = Color.floatToByte(polylineMaterial.color.green);
@@ -200,6 +211,13 @@ class VectorPipeline {
       _writePickColor(pickColors, i, polyline._pickId);
     }
 
+    if (isWidthClamped) {
+      oneTimeWarning(
+        "vector-ground-width-clamped",
+        `Polyline widths in meters are clamped to ${maximumGroundWidth.toFixed(0)} meters. Wider strokes have edges that do not line up across tile seams.`,
+      );
+    }
+
     return Object.assign(
       result ?? {},
       /** @type {VectorCollectionData} */ ({
@@ -207,11 +225,30 @@ class VectorPipeline {
         rectangle: rectangle,
         positions: positions,
         widths: widths,
+        maximumWidth: widthInMeters
+          ? -maximumWidthMagnitude
+          : maximumWidthMagnitude,
         widthInMeters: widthInMeters,
         colors: colors,
         pickColors: pickColors,
       }),
     );
+  }
+
+  /**
+   * Half of the widest line in a collection, plus its antialiased edge, as a
+   * fraction of a tile's UV domain. This is how far the collection paints
+   * beyond the rectangle its geometry occupies.
+   *
+   * @param {number} maximumWidth
+   * @param {VectorTileData} tileData
+   * @returns {number}
+   */
+  static maximumHalfWidthToTileUv(maximumWidth, tileData) {
+    if (maximumWidth === 0.0) {
+      return 0.0;
+    }
+    return _halfWidthToTileUv(maximumWidth, tileData);
   }
 
   /**
@@ -392,11 +429,7 @@ class VectorPipeline {
    * @returns {VectorCollectionData}
    */
   static packPolygonCollectionData(collection, ellipsoid, result) {
-    if (
-      defined(result) &&
-      collection._dirtyCount === 0 &&
-      collection._version === result.version
-    ) {
+    if (defined(result) && collection._version === result.version) {
       return result;
     }
 
@@ -437,6 +470,7 @@ class VectorPipeline {
         rectangle: rectangle,
         positions: positions,
         widths: widths,
+        maximumWidth: 0.0,
         colors: colors,
         pickColors: pickColors,
       }),
@@ -1257,6 +1291,7 @@ function _getProjectedPositions(collection, ellipsoid, result) {
   const modelMatrix = collection.modelMatrix;
 
   for (let i = 0; i < collection._positionCount; i++) {
+    // @ts-expect-error https://github.com/CesiumGS/cesium/pull/13302
     const local = Cartesian3.fromArray(positions, i * 3, scratchLocalPosition);
     const world = Matrix4.multiplyByPoint(
       modelMatrix,

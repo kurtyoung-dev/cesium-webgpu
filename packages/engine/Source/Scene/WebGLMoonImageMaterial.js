@@ -1,5 +1,4 @@
-import Cartesian2 from "../Core/Cartesian2.js";
-import Color from "../Core/Color.js";
+import { Cartesian2, Color } from "@cesium/core";
 import Material from "./Material.js";
 
 const WebGLMoonImageMaterialType = "WebGLMoonImage";

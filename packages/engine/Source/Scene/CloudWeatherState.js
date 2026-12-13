@@ -1,4 +1,4 @@
-import JulianDate from "../Core/JulianDate.js";
+import { JulianDate } from "@cesium/core";
 import { WeatherProvider } from "./Weather/WeatherProvider.js";
 import { SynopticWeatherSource } from "./Weather/SynopticWeatherSource.js";
 

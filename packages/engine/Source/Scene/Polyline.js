@@ -1,14 +1,17 @@
-import arrayRemoveDuplicates from "../Core/arrayRemoveDuplicates.js";
-import BoundingSphere from "../Core/BoundingSphere.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Color from "../Core/Color.js";
-import Frozen from "../Core/Frozen.js";
-import defined from "../Core/defined.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import DistanceDisplayCondition from "../Core/DistanceDisplayCondition.js";
-import Matrix4 from "../Core/Matrix4.js";
-import PolylinePipeline from "../Core/PolylinePipeline.js";
+import {
+  BoundingSphere,
+  Cartesian3,
+  Color,
+  DeveloperError,
+  DistanceDisplayCondition,
+  Frozen,
+  Matrix4,
+  PolylinePipeline,
+  arrayRemoveDuplicates,
+  defined,
+} from "@cesium/core";
 import Material from "./Material.js";
+import SceneMode from "./SceneMode.js";
 import SplitDirection from "./SplitDirection.js";
 
 /**
@@ -118,8 +121,9 @@ class Polyline {
    */
   update() {
     let modelMatrix = Matrix4.IDENTITY;
-    if (defined(this._polylineCollection)) {
-      modelMatrix = this._polylineCollection.modelMatrix;
+    const polylineCollection = this._polylineCollection;
+    if (defined(polylineCollection)) {
+      modelMatrix = polylineCollection.modelMatrix;
     }
 
     const segmentPositionsLength = this._segments.positions.length;
@@ -141,6 +145,16 @@ class Polyline {
     }
 
     this._modelMatrix = Matrix4.clone(modelMatrix, this._modelMatrix);
+
+    // _segments splits the line where it crosses the antimeridian, which only
+    // matters in 2D, Columbus view, and during morphs. 3D draws _actualPositions
+    // directly, so return early to avoid needlessly recreating the vertex arrays.
+    if (
+      defined(polylineCollection) &&
+      polylineCollection._mode === SceneMode.SCENE3D
+    ) {
+      return;
+    }
 
     if (this._segments.positions.length !== segmentPositionsLength) {
       // number of positions changed

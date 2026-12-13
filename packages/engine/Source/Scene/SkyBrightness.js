@@ -1,3 +1,4 @@
+import { defined } from "@cesium/core";
 /**
  * CPU-side estimator that maps sun and moon altitude, relative to the local
  * up at the camera, to a 0..1 sky brightness scalar. It drives star
@@ -39,8 +40,6 @@
  * @private
  * @module SkyBrightness
  */
-
-import defined from "../Core/defined.js";
 
 /**
  * Altitude at which the remaining Rayleigh column stops mattering, metres.

@@ -1,7 +1,4 @@
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartographic from "../Core/Cartographic.js";
-import Ellipsoid from "../Core/Ellipsoid.js";
-import Matrix4 from "../Core/Matrix4.js";
+import { Cartesian3, Cartographic, Ellipsoid, Matrix4 } from "@cesium/core";
 import Transforms from "../Core/Transforms.js";
 
 /** @internal */

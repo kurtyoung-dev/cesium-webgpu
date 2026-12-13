@@ -1,4 +1,4 @@
-import defined from "../Core/defined.js";
+import { defined } from "@cesium/core";
 
 /**
  * Allocates stable, deterministic integer IDs for material/shader combinations

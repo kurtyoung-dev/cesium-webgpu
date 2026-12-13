@@ -124,11 +124,8 @@ enableEngineTsResolution();
 const load = async (relative) =>
   await import(pathToFileURL(path.join(ENGINE_SOURCE, relative)).href);
 
-const { default: Cartesian3 } = await load("Core/Cartesian3.js");
-const { default: Cartographic } = await load("Core/Cartographic.js");
-const { default: Ellipsoid } = await load("Core/Ellipsoid.js");
-const { default: Matrix3 } = await load("Core/Matrix3.js");
-const { default: Matrix4 } = await load("Core/Matrix4.js");
+const { Cartesian3, Cartographic, Ellipsoid, Matrix3, Matrix4 } =
+  await import("@cesium/core");
 const { default: Transforms } = await load("Core/Transforms.js");
 const { default: UniformState } = await load("Renderer/UniformState.js");
 const UniformStateComputations = await load(

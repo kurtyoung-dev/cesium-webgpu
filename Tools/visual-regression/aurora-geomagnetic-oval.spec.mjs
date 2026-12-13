@@ -47,14 +47,11 @@
 //
 // Run: node --test Tools/visual-regression/aurora-geomagnetic-oval.spec.mjs
 
+import { Cartesian3, Cartographic, Math as CesiumMath } from "@cesium/core";
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import Cartographic from "../../packages/engine/Source/Core/Cartographic.js";
-import CesiumMath from "../../packages/engine/Source/Core/Math.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_MODULE_DIR = path.resolve(

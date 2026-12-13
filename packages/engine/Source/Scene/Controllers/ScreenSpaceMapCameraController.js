@@ -1,11 +1,13 @@
-import Cartesian2 from "../../Core/Cartesian2.js";
-import Cartesian3 from "../../Core/Cartesian3.js";
-import defined from "../../Core/defined.js";
-import Frozen from "../../Core/Frozen.js";
-import getTimestamp from "../../Core/getTimestamp.js";
-import CesiumMath from "../../Core/Math.js";
+import {
+  Cartesian2,
+  Cartesian3,
+  Frozen,
+  Math as CesiumMath,
+  TimeConstants,
+  defined,
+  getTimestamp,
+} from "@cesium/core";
 import ScreenSpaceEventHandler from "../../Core/ScreenSpaceEventHandler.js";
-import TimeConstants from "../../Core/TimeConstants.js";
 import defaultPickWorldPosition from "./defaultPickWorldPosition.js";
 import ScreenSpaceInputBindings from "./ScreenSpaceInputBindings.js";
 import MouseButton from "./MouseButton.js";
@@ -129,11 +131,16 @@ class ScreenSpaceMapCameraController {
     return this._enabled;
   }
   set enabled(value) {
+    if (value === this._enabled) {
+      return;
+    }
     this._enabled = value;
 
     if (value) {
       this._panDelta.x = 0;
       this._panDelta.y = 0;
+      this._panVelocity.x = 0;
+      this._panVelocity.y = 0;
     } else if (defined(this._dragInputState)) {
       this._dragInputState.isDragging = false;
     }

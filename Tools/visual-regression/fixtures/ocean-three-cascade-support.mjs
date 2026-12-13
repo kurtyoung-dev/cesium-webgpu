@@ -1,13 +1,13 @@
 // @purpose Shared compute-replay and GlobeWater esbuild loaders for ocean-three-cascade-stockham-foam.spec.mjs.
 // @status ACTIVE
 
+import { Ellipsoid } from "@cesium/core";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { build } from "esbuild";
 
-import Ellipsoid from "../../../packages/engine/Source/Core/Ellipsoid.js";
 import {
   createRecordingDevice,
   loadOceanRenderer,

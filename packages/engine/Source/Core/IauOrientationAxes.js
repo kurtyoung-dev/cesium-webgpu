@@ -1,24 +1,37 @@
-import Cartesian3 from "./Cartesian3.js";
-import defined from "./defined.js";
+// @ts-check
+
+import {
+  Cartesian3,
+  JulianDate,
+  Math as CesiumMath,
+  Matrix3,
+  Quaternion,
+  defined,
+} from "@cesium/core";
 import Iau2000Orientation from "./Iau2000Orientation.js";
-import JulianDate from "./JulianDate.js";
-import CesiumMath from "./Math.js";
-import Matrix3 from "./Matrix3.js";
-import Quaternion from "./Quaternion.js";
+
+/** @import IauOrientationParameters from "./IauOrientationParameters.js"; */
+
+/**
+ * A function that computes the {@link IauOrientationParameters} for a {@link JulianDate}.
+ * @callback ComputeFunction
+ * @param {JulianDate} date The date to evaluate the parameters.
+ * @returns {IauOrientationParameters} The orientation parameters.
+ * @private
+ */
 
 /**
  * The Axes representing the orientation of a Globe as represented by the data
  * from the IAU/IAG Working Group reports on rotational elements.
- * @alias IauOrientationAxes
- * @constructor
- *
- * @param {IauOrientationAxes.ComputeFunction} [computeFunction] The function that computes the {@link IauOrientationParameters} given a {@link JulianDate}.
  *
  * @see Iau2000Orientation
  *
  * @private
  */
 class IauOrientationAxes {
+  /**
+   * @param {ComputeFunction} [computeFunction] The function that computes the {@link IauOrientationParameters} given a {@link JulianDate}.
+   */
   constructor(computeFunction) {
     if (!defined(computeFunction) || typeof computeFunction !== "function") {
       computeFunction = Iau2000Orientation.ComputeMoon;
@@ -62,6 +75,16 @@ const xAxisScratch = new Cartesian3();
 const yAxisScratch = new Cartesian3();
 const zAxisScratch = new Cartesian3();
 
+/**
+ * Computes a rotation matrix from a right ascension and declination.
+ *
+ * @param {number} alpha The right ascension, in radians.
+ * @param {number} delta The declination, in radians.
+ * @param {Matrix3} [result] The object onto which to store the result.
+ * @returns {Matrix3} The modified result parameter or a new Matrix3 instance.
+ * @private
+ */
+
 function computeRotationMatrix(alpha, delta, result) {
   const xAxis = xAxisScratch;
   xAxis.x = Math.cos(alpha + CesiumMath.PI_OVER_TWO);
@@ -81,27 +104,23 @@ function computeRotationMatrix(alpha, delta, result) {
     result = new Matrix3();
   }
 
-  result[0] = xAxis.x;
-  result[1] = yAxis.x;
-  result[2] = zAxis.x;
-  result[3] = xAxis.y;
-  result[4] = yAxis.y;
-  result[5] = zAxis.y;
-  result[6] = xAxis.z;
-  result[7] = yAxis.z;
-  result[8] = zAxis.z;
-
-  return result;
+  return Matrix3.fromRowMajorArray(
+    [
+      xAxis.x,
+      xAxis.y,
+      xAxis.z,
+      yAxis.x,
+      yAxis.y,
+      yAxis.z,
+      zAxis.x,
+      zAxis.y,
+      zAxis.z,
+    ],
+    result,
+  );
 }
 
 const rotMtxScratch = new Matrix3();
 const quatScratch = new Quaternion();
 
-/**
- * A function that computes the {@link IauOrientationParameters} for a {@link JulianDate}.
- * @callback IauOrientationAxes.ComputeFunction
- * @param {JulianDate} date The date to evaluate the parameters.
- * @returns {IauOrientationParameters} The orientation parameters.
- * @private
- */
 export default IauOrientationAxes;

@@ -1,3 +1,4 @@
+import { defined, DeveloperError } from "@cesium/core";
 /**
  * Adaptive visual quality coordinator. Acts as the puppeteer of both Scene
  * and Renderer features that have a tunable quality dial — the user picks a
@@ -54,9 +55,6 @@
  * @private
  * @module VisualPerformanceTargetService
  */
-
-import defined from "../Core/defined.js";
-import DeveloperError from "../Core/DeveloperError.js";
 
 /**
  * Sink contract — registered via {@link VisualPerformanceTargetService#registerSink}.

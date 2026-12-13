@@ -299,7 +299,7 @@ test("A1: the limb coefficients are the engine's, not a private copy", () => {
 
 test("A4: the fixture's horizon geometry is derived from the engine, not written down", () => {
   const ellipsoidSource = fs.readFileSync(
-    path.join(REPO, "packages/engine/Source/Core/Ellipsoid.js"),
+    path.join(REPO, "packages/core/Source/Ellipsoid.js"),
     "utf8",
   );
   const wgs84 =
@@ -334,7 +334,7 @@ test("A4: the fixture's horizon geometry is derived from the engine, not written
   // The solar semi-diameter is tied to the engine's own solar radius over the
   // Earth-Sun distance range, so it cannot drift into an arbitrary number.
   const mathSource = fs.readFileSync(
-    path.join(REPO, "packages/engine/Source/Core/Math.js"),
+    path.join(REPO, "packages/core/Source/Math.js"),
     "utf8",
   );
   const solar = /CesiumMath\.SOLAR_RADIUS = ([0-9.e+]+);/.exec(mathSource);

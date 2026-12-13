@@ -1,7 +1,4 @@
-import Cartesian3 from "../../../Source/Core/Cartesian3.js";
-import Matrix3 from "../../../Source/Core/Matrix3.js";
-import Matrix4 from "../../../Source/Core/Matrix4.js";
-import Quaternion from "../../../Source/Core/Quaternion.js";
+import { Cartesian3, Matrix3, Matrix4, Quaternion } from "@cesium/core";
 import {
   LIT_CAMERA_BYTES,
   LIT_ELLIPSOID_ONE_OVER_RADII_OFFSET,

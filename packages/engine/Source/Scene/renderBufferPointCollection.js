@@ -1,46 +1,75 @@
 // @ts-check
 
-import defined from "../Core/defined.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Color from "../Core/Color.js";
+import {
+  AttributeCompression,
+  Cartesian3,
+  Color,
+  ComponentDatatype,
+  EncodedCartesian3,
+  PrimitiveType,
+  WebGLConstants,
+  defined,
+} from "@cesium/core";
 import BufferPoint from "./BufferPoint.js";
 import Buffer from "../Renderer/Buffer.js";
 import BufferUsage from "../Renderer/BufferUsage.js";
 import VertexArray from "../Renderer/VertexArray.js";
-import ComponentDatatype from "../Core/ComponentDatatype.js";
 import RenderState from "../Renderer/RenderState.js";
 import BlendingState from "./BlendingState.js";
 import ShaderSource from "../Renderer/ShaderSource.js";
 import ShaderProgram from "../Renderer/ShaderProgram.js";
 import DrawCommand from "../Renderer/DrawCommand.js";
 import Pass from "../Renderer/Pass.js";
-import PrimitiveType from "../Core/PrimitiveType.js";
 import BufferPointMaterialVS from "../Shaders/BufferPointMaterialVS.js";
 import BufferPointMaterialFS from "../Shaders/BufferPointMaterialFS.js";
-import EncodedCartesian3 from "../Core/EncodedCartesian3.js";
-import AttributeCompression from "../Core/AttributeCompression.js";
 import BufferPointMaterial from "./BufferPointMaterial.js";
 import BlendOption from "./BlendOption.js";
+import BufferPrimitiveCollection from "./BufferPrimitiveCollection.js";
 import WasmRTEBridge from "./WasmRTEBridge.js";
 
 // Minimum dirty primitive count before routing the position high/low encode
 // through the batch RTE path (one contiguous `batchEncodeRange` call: WASM
 // kernel when loaded, byte-identical scalar fround twin otherwise) instead of
-// the per-primitive scalar EncodedCartesian3 loop. Mirrors the WebGPU
-// renderer's BUFFER_WASM_ENCODE_THRESHOLD (kept in lock-step — both tuned to
-// 2000 from measurement). The win is the encode-hoist out of the
-// per-primitive loop, measured ~25-40% faster end-to-end at >= 1500 points on
-// both backends; see Tools/visual-regression/probe-buffercoll-encode-benchmark.mjs
-// + Tools/wasm-encode-benchmark.mjs for the data and crossover rationale.
+// the per-primitive scalar EncodedCartesian3 loop.
 const BUFFER_WASM_ENCODE_THRESHOLD = 2000;
 
 /** @import FrameState from "./FrameState.js"; */
 /** @import BufferPointCollection from "./BufferPointCollection.js"; */
-/** @import {TypedArray} from "../Core/globalTypes.js"; */
+/** @import { BufferPrimitiveChangeTracker } from "./BufferPrimitiveCollection.js"; */
+/** @import {TypedArray} from "@cesium/core"; */
+
+/**
+ * Style applied to the points of a collection, in place of per-point materials.
+ * Global values are passed as uniforms; when any property is a callback, every
+ * property is evaluated per point and stored as vertex attributes.
+ *
+ * @typedef {object} BufferPointStyle
+ * @property {number|function(BufferPoint): number} radius Radius of the fill, in pixels.
+ * @property {Color|function(BufferPoint): Color} color
+ * @property {Color|function(BufferPoint): Color} outlineColor
+ * @property {number|function(BufferPoint): number} outlineWidth Width of the outline, in pixels.
+ * @property {BlendOption} blendOption
+ * @property {boolean} _hasStyleCallbacks
+ * @property {number} _styleVersion
+ * @property {function(BufferPoint, BufferPointStyleResult): BufferPointStyleResult} _evaluatePoint
+ * @ignore
+ */
+
+/**
+ * @typedef {object} BufferPointStyleResult
+ * @property {boolean} show
+ * @property {number} radius
+ * @property {Color} color
+ * @property {Color} outlineColor
+ * @property {number} outlineWidth
+ * @ignore
+ */
+
+const { DirtyFlags } = BufferPrimitiveCollection;
 
 /**
  * TODO(PR#13211): Need 'keyof' syntax to avoid duplicating attribute names.
- * @typedef {'positionHigh' | 'positionLow' | 'pickColor' | 'showSizeColorAlpha' | 'outlineWidthColorAlpha'} BufferPointAttribute
+ * @typedef {'position' | 'positionHigh' | 'positionLow' | 'pickColor' | 'showSizeColorAlpha' | 'outlineWidthColorAlpha'} BufferPointAttribute
  * @ignore
  */
 
@@ -54,7 +83,7 @@ const BUFFER_WASM_ENCODE_THRESHOLD = 2000;
 
 /**
  * Attribute locations when using 64-bit position precision.
- * @type {Record<BufferPointAttribute, number>}
+ * @type {Partial<Record<BufferPointAttribute, number>>}
  * @ignore
  */
 const BufferPointAttributeLocationsFloat64 = {
@@ -67,7 +96,7 @@ const BufferPointAttributeLocationsFloat64 = {
 
 /**
  * Attribute locations when using <= 32-bit position precision.
- * @type {Record<string, number>}
+ * @type {Partial<Record<BufferPointAttribute, number>>}
  * @ignore
  */
 const BufferPointAttributeLocations = {
@@ -83,7 +112,12 @@ const BufferPointAttributeLocations = {
  * @property {Record<string, TypedArray>} [attributeArrays]
  * @property {RenderState} [renderState]
  * @property {ShaderProgram} [shaderProgram]
+ * @property {Record<string, function(): *>} [uniformMap]
+ * @property {boolean} [useStyleUniforms]
+ * @property {number} [styleVersion]
  * @property {DrawCommand} [command]
+ * @property {BufferPointCollection} [collection]
+ * @property {BufferPrimitiveChangeTracker} [changeTracker]
  * @property {WasmRTEBridge} [rteBridge] Lazily-created bridge for the threshold-gated WASM batch position encode.
  * @property {number} [wasmEncodeRepacks] Instrumentation: repacks that took the WASM/batch position path.
  * @property {number} [scalarEncodeRepacks] Instrumentation: repacks that took the scalar position path.
@@ -97,6 +131,13 @@ const BufferPointAttributeLocations = {
 // Scratch variables.
 const point = new BufferPoint();
 const material = new BufferPointMaterial();
+const pointStyle = {
+  show: true,
+  radius: 0,
+  color: Color.WHITE,
+  outlineColor: Color.WHITE,
+  outlineWidth: 0,
+};
 const pickColor = new Color();
 const cartesian = new Cartesian3();
 const encodedCartesian = new EncodedCartesian3();
@@ -105,16 +146,47 @@ const encodedCartesian = new EncodedCartesian3();
  * @param {BufferPointCollection} collection
  * @param {FrameState} frameState
  * @param {BufferPointRenderContext} [renderContext]
+ * @param {BufferPointStyle} [style] Must be the same object on every call with a given render context.
  * @returns {BufferPointRenderContext}
  * @ignore
  */
-function renderBufferPointCollection(collection, frameState, renderContext) {
+function renderBufferPointCollection(
+  collection,
+  frameState,
+  renderContext,
+  style,
+) {
   const context = frameState.context;
-  renderContext = renderContext || { destroy: destroyRenderContext };
+  renderContext = renderContext || {
+    destroy: destroyRenderContext,
+    collection,
+    changeTracker: collection._addChangeTracker(),
+  };
+  const tracker = renderContext.changeTracker;
   const useFloat64 = collection._positionDatatype === ComponentDatatype.DOUBLE;
   const attributeLocations = useFloat64
     ? BufferPointAttributeLocationsFloat64
     : BufferPointAttributeLocations;
+  const useStyleUniforms = defined(style) && !style._hasStyleCallbacks;
+  const useStyleAttributes = defined(style) && style._hasStyleCallbacks;
+  if (useStyleAttributes && tracker.flags & DirtyFlags.GEOMETRY) {
+    tracker.flags |= DirtyFlags.PROPERTIES;
+  }
+
+  // Re-evaluates every point for this render context only; other consumers of
+  // the collection keep their own change trackers.
+  const styleModeChanged =
+    defined(renderContext.useStyleUniforms) &&
+    renderContext.useStyleUniforms !== useStyleUniforms;
+  const styleChanged =
+    useStyleAttributes && renderContext.styleVersion !== style._styleVersion;
+  if (styleModeChanged || styleChanged) {
+    tracker.offset = 0;
+    tracker.count = collection.primitiveCount;
+    tracker.flags |= DirtyFlags.PROPERTIES;
+    tracker.full = true;
+  }
+  renderContext.styleVersion = style?._styleVersion;
 
   if (!defined(renderContext.attributeArrays)) {
     const featureCountMax = collection.primitiveCountMax;
@@ -138,39 +210,89 @@ function renderBufferPointCollection(collection, frameState, renderContext) {
   // pragma-stripped from production builds.
   //>>includeStart('debug', pragmas.debug);
   let _repackT0 = 0;
-  if (collection._dirtyCount > 0) {
+  if (
+    tracker.count > 0 &&
+    (tracker.flags & (DirtyFlags.PROPERTIES | DirtyFlags.GEOMETRY)) !== 0
+  ) {
     _repackT0 = performance.now();
   }
   //>>includeEnd('debug');
 
-  if (collection._dirtyCount > 0) {
+  if (tracker.count > 0 && tracker.flags & DirtyFlags.PROPERTIES) {
     const { attributeArrays } = renderContext;
 
-    const positionHighArray = attributeArrays.positionHigh;
-    const positionLowArray = attributeArrays.positionLow;
     const pickColorArray = attributeArrays.pickColor;
     const showSizeColorAlphaArray = attributeArrays.showSizeColorAlpha;
     const outlineWidthColorAlphaArray = attributeArrays.outlineWidthColorAlpha;
 
-    const { _dirtyOffset, _dirtyCount } = collection;
+    const { offset, count, full } = tracker;
+
+    for (let i = offset, il = offset + count; i < il; i++) {
+      collection.get(i, point);
+
+      if (!full && !point._dirty) {
+        continue;
+      }
+
+      Color.fromRgba(point._pickId, pickColor);
+
+      pickColorArray[i * 4] = Color.floatToByte(pickColor.red);
+      pickColorArray[i * 4 + 1] = Color.floatToByte(pickColor.green);
+      pickColorArray[i * 4 + 2] = Color.floatToByte(pickColor.blue);
+      pickColorArray[i * 4 + 3] = Color.floatToByte(pickColor.alpha);
+
+      // Global style values are uniforms, so only visibility is stored per point.
+      if (useStyleUniforms) {
+        showSizeColorAlphaArray[i * 4] = point.show ? 1 : 0;
+        continue;
+      }
+
+      let show, size, color, outlineColor, outlineWidth;
+      if (useStyleAttributes) {
+        style._evaluatePoint(point, pointStyle);
+        show = pointStyle.show;
+        size = 2.0 * pointStyle.radius;
+        color = pointStyle.color;
+        outlineColor = pointStyle.outlineColor;
+        outlineWidth = pointStyle.outlineWidth;
+      } else {
+        point.getMaterial(material);
+        show = point.show;
+        size = material.size;
+        color = material.color;
+        outlineColor = material.outlineColor;
+        outlineWidth = material.outlineWidth;
+      }
+
+      // When outlineWidth=0, use the fill color to prevent subpixel bleeding.
+      if (outlineWidth <= 0) {
+        outlineColor = color;
+      }
+
+      showSizeColorAlphaArray[i * 4] = show ? 1 : 0;
+      showSizeColorAlphaArray[i * 4 + 1] = size;
+      showSizeColorAlphaArray[i * 4 + 2] =
+        AttributeCompression.encodeRGB8(color);
+      showSizeColorAlphaArray[i * 4 + 3] = color.alpha;
+
+      outlineWidthColorAlphaArray[i * 3] = outlineWidth;
+      outlineWidthColorAlphaArray[i * 3 + 1] =
+        AttributeCompression.encodeRGB8(outlineColor);
+      outlineWidthColorAlphaArray[i * 3 + 2] = outlineColor.alpha;
+    }
+  }
+
+  // Fast path for position-only updates.
+  if (tracker.count > 0 && tracker.flags & DirtyFlags.GEOMETRY && useFloat64) {
+    const { attributeArrays } = renderContext;
+    const { offset, count, full } = tracker;
 
     // For large dirty ranges, encode the position high/low lanes for the
     // whole contiguous slice in one WASM batch call (SIMD when ready,
     // byte-equivalent scalar fallback otherwise). Points have vertexOffset
     // == index, so collection._positionView[i*3..] is contiguous over the
-    // dirty range and maps 1:1 onto positionHighArray[i*3..]. The batch
-    // (fround) and scalar EncodedCartesian3 (AGI 65536-grid) splits produce
-    // different high/low bytes but the same eye-space position after the
-    // shader's RTE reconstruction (both satisfy high+low == value in f64),
-    // so the rendered result is unchanged. Color / pick / outline interleave
-    // stays in the per-primitive JS loop below. The batch RTE encode only
-    // applies to the 64-bit position path (the only path that fills
-    // positionHigh/positionLow); the <=32-bit path sources `position`
-    // straight from collection._positionView.
+    // dirty range and maps 1:1 onto positionHigh[i*3..].
     const positionView = collection._positionView;
-    // Honor an optional per-collection threshold override so the parity probe
-    // can force the SAME large collection onto the scalar path
-    // (override = Number.POSITIVE_INFINITY) or batch path (override = 0).
     const thresholdOverride =
       /** @type {BufferPointEncodeThresholdOverride} */ (collection)
         ._wasmEncodeThresholdOverride;
@@ -179,9 +301,7 @@ function renderBufferPointCollection(collection, frameState, renderContext) {
         ? thresholdOverride
         : BUFFER_WASM_ENCODE_THRESHOLD;
     const useBatchPositionEncode =
-      useFloat64 &&
-      _dirtyCount >= threshold &&
-      positionView instanceof Float64Array;
+      count >= threshold && positionView instanceof Float64Array;
     if (useBatchPositionEncode) {
       let bridge = renderContext.rteBridge;
       if (!defined(bridge)) {
@@ -194,66 +314,41 @@ function renderBufferPointCollection(collection, frameState, renderContext) {
       }
       bridge.batchEncodeRange(
         positionView,
-        _dirtyOffset,
-        _dirtyCount,
+        offset,
+        count,
         /** @type {Float32Array} */ (attributeArrays.positionHigh),
         /** @type {Float32Array} */ (attributeArrays.positionLow),
-        _dirtyOffset,
+        offset,
       );
       renderContext.wasmEncodeRepacks =
         (renderContext.wasmEncodeRepacks ?? 0) + 1;
-    } else if (useFloat64) {
+    } else {
       renderContext.scalarEncodeRepacks =
         (renderContext.scalarEncodeRepacks ?? 0) + 1;
-    }
 
-    for (let i = _dirtyOffset, il = _dirtyOffset + _dirtyCount; i < il; i++) {
-      collection.get(i, point);
+      for (let i = offset, il = offset + count; i < il; i++) {
+        collection.get(i, point);
 
-      if (!point._dirty) {
-        continue;
-      }
+        if (!full && !point._dirty) {
+          continue;
+        }
 
-      // When the whole dirty range was already encoded in one batch RTE call
-      // above, skip the per-primitive scalar encode. Otherwise fall back to
-      // upstream's per-point encode (still gated on the 64-bit position
-      // path).
-      if (useFloat64 && !useBatchPositionEncode) {
-        point.getPosition(cartesian);
+        // @ts-expect-error https://github.com/CesiumGS/cesium/pull/13302
+        Cartesian3.fromArray(positionView, i * 3, cartesian);
         EncodedCartesian3.fromCartesian(cartesian, encodedCartesian);
-        // @ts-expect-error https://github.com/CesiumGS/cesium/pull/13302
-        Cartesian3.pack(encodedCartesian.high, positionHighArray, i * 3);
-        // @ts-expect-error https://github.com/CesiumGS/cesium/pull/13302
-        Cartesian3.pack(encodedCartesian.low, positionLowArray, i * 3);
+        Cartesian3.pack(
+          encodedCartesian.high,
+          // @ts-expect-error https://github.com/CesiumGS/cesium/pull/13302
+          attributeArrays.positionHigh,
+          i * 3,
+        );
+        Cartesian3.pack(
+          encodedCartesian.low,
+          // @ts-expect-error https://github.com/CesiumGS/cesium/pull/13302
+          attributeArrays.positionLow,
+          i * 3,
+        );
       }
-
-      point.getMaterial(material);
-      Color.fromRgba(point._pickId, pickColor);
-
-      pickColorArray[i * 4] = Color.floatToByte(pickColor.red);
-      pickColorArray[i * 4 + 1] = Color.floatToByte(pickColor.green);
-      pickColorArray[i * 4 + 2] = Color.floatToByte(pickColor.blue);
-      pickColorArray[i * 4 + 3] = Color.floatToByte(pickColor.alpha);
-
-      showSizeColorAlphaArray[i * 4] = point.show ? 1 : 0;
-      showSizeColorAlphaArray[i * 4 + 1] = material.size;
-      showSizeColorAlphaArray[i * 4 + 2] = AttributeCompression.encodeRGB8(
-        material.color,
-      );
-      showSizeColorAlphaArray[i * 4 + 3] = material.color.alpha;
-
-      outlineWidthColorAlphaArray[i * 3] = material.outlineWidth;
-      outlineWidthColorAlphaArray[i * 3 + 1] = AttributeCompression.encodeRGB8(
-        // When outlineWidth=0, overwrite outlineColor to prevent subpixel bleeding.
-        material.outlineWidth > 0 ? material.outlineColor : material.color,
-      );
-      outlineWidthColorAlphaArray[i * 3 + 2] =
-        // When outlineWidth=0, overwrite outlineAlpha to prevent subpixel bleeding.
-        material.outlineWidth > 0
-          ? material.outlineColor.alpha
-          : material.color.alpha;
-
-      point._dirty = false;
     }
   }
 
@@ -331,17 +426,34 @@ function renderBufferPointCollection(collection, frameState, renderContext) {
         },
       ],
     });
-  } else if (collection._dirtyCount > 0) {
+  } else if (tracker.count > 0 && tracker.flags & DirtyFlags.PROPERTIES) {
+    // Update all vertex attributes.
     for (const key in attributeLocations) {
       if (Object.hasOwn(attributeLocations, key)) {
         const attribute = /** @type {BufferPointAttribute} */ (key);
         renderContext.vertexArray.copyAttributeFromRange(
           attributeLocations[attribute],
           renderContext.attributeArrays[attribute],
-          collection._dirtyOffset,
-          collection._dirtyCount,
+          tracker.offset,
+          tracker.count,
         );
       }
+    }
+  } else if (tracker.count > 0 && tracker.flags & DirtyFlags.GEOMETRY) {
+    // Fast path for geometry-only updates.
+
+    /** @type {BufferPointAttribute[]} */
+    const positionAttributeLocations = useFloat64
+      ? ["positionHigh", "positionLow"]
+      : ["position"];
+
+    for (const attribute of positionAttributeLocations) {
+      renderContext.vertexArray.copyAttributeFromRange(
+        attributeLocations[attribute],
+        renderContext.attributeArrays[attribute],
+        tracker.offset,
+        tracker.count,
+      );
     }
   }
 
@@ -357,10 +469,11 @@ function renderBufferPointCollection(collection, frameState, renderContext) {
   }
   //>>includeEnd('debug');
 
+  const blendOption = defined(style)
+    ? style.blendOption
+    : collection._blendOption;
   const pass =
-    collection._blendOption === BlendOption.OPAQUE
-      ? Pass.OPAQUE
-      : Pass.TRANSLUCENT;
+    blendOption === BlendOption.OPAQUE ? Pass.OPAQUE : Pass.TRANSLUCENT;
 
   if (defined(renderContext.command) && renderContext.command.pass !== pass) {
     RenderState.removeFromCache(renderContext.renderState);
@@ -374,16 +487,45 @@ function renderBufferPointCollection(collection, frameState, renderContext) {
         pass === Pass.OPAQUE
           ? BlendingState.DISABLED
           : BlendingState.ALPHA_BLEND,
-      depthTest: { enabled: true },
+      depthTest: {
+        enabled: true,
+        // Vector primitives sharing a collection draw at equal depths; later ones draw on top.
+        func: defined(style) ? WebGLConstants.LEQUAL : WebGLConstants.LESS,
+      },
     });
   }
 
+  if (
+    defined(renderContext.shaderProgram) &&
+    renderContext.useStyleUniforms !== useStyleUniforms
+  ) {
+    renderContext.shaderProgram.destroy();
+    renderContext.shaderProgram = undefined;
+    renderContext.uniformMap = undefined;
+    renderContext.command = undefined;
+  }
+
   if (!defined(renderContext.shaderProgram)) {
+    const vertexDefines = [];
+    if (useFloat64) {
+      vertexDefines.push("USE_FLOAT64");
+    }
+    if (useStyleUniforms) {
+      vertexDefines.push("USE_STYLE");
+      renderContext.uniformMap = {
+        u_color: () => style.color,
+        u_outlineColor: () => style.outlineColor,
+        u_pixelSize: () => 2.0 * /** @type {number} */ (style.radius),
+        u_outlineWidth: () => style.outlineWidth,
+      };
+    }
+    renderContext.useStyleUniforms = useStyleUniforms;
+
     renderContext.shaderProgram = ShaderProgram.fromCache({
       context,
       vertexShaderSource: new ShaderSource({
         sources: [BufferPointMaterialVS],
-        defines: useFloat64 ? ["USE_FLOAT64"] : [],
+        defines: vertexDefines,
       }),
       fragmentShaderSource: new ShaderSource({
         sources: [BufferPointMaterialFS],
@@ -397,6 +539,7 @@ function renderBufferPointCollection(collection, frameState, renderContext) {
       vertexArray: renderContext.vertexArray,
       renderState: renderContext.renderState,
       shaderProgram: renderContext.shaderProgram,
+      uniformMap: renderContext.uniformMap,
       primitiveType: PrimitiveType.POINTS,
       pass,
       pickId: collection._allowPicking ? "v_pickColor" : undefined,
@@ -420,7 +563,7 @@ function renderBufferPointCollection(collection, frameState, renderContext) {
 
   frameState.commandList.push(command);
 
-  collection._makeClean();
+  collection._makeClean(tracker);
 
   return renderContext;
 }
@@ -432,6 +575,8 @@ function renderBufferPointCollection(collection, frameState, renderContext) {
  */
 function destroyRenderContext() {
   const context = /** @type {BufferPointRenderContext} */ (this);
+
+  context.collection._removeChangeTracker(context.changeTracker);
 
   if (defined(context.vertexArray)) {
     context.vertexArray.destroy();

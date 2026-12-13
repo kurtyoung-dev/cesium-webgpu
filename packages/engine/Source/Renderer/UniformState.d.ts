@@ -1,3 +1,10 @@
+import type {
+  Cartesian2,
+  Cartesian3,
+  ClipSpaceConventionRecord,
+  Color,
+  Matrix4,
+} from "@cesium/core";
 /**
  * Type declarations for UniformState.js.
  *
@@ -9,12 +16,6 @@
  *
  * `Cesium*` types come from `WebGPU/cesium-js-types.d.ts`.
  */
-
-import Cartesian2 from "../Core/Cartesian2.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import type { ClipSpaceConventionRecord } from "../Core/ClipSpaceConvention.js";
-import Color from "../Core/Color.js";
-import Matrix4 from "../Core/Matrix4.js";
 
 declare class UniformState {
   constructor(clipSpaceConvention?: ClipSpaceConventionRecord);

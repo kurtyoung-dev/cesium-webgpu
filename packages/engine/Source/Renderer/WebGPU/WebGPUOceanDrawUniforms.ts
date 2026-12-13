@@ -17,9 +17,7 @@
  *
  * @private
  */
-import Cartesian3 from "../../Core/Cartesian3.js";
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import Matrix4 from "../../Core/Matrix4.js";
+import { Cartesian3, EncodedCartesian3, Matrix4 } from "@cesium/core";
 import { m4Values } from "./webgpuTypeHelpers.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
 import type { OceanCache } from "./WebGPUOceanComputeChain.js";

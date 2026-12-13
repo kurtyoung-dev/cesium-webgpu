@@ -1,9 +1,11 @@
+import {
+  Check,
+  defined,
+  DeveloperError,
+  JulianDate,
+  Matrix3,
+} from "@cesium/core";
 import CelestialEphemerisProvider from "./CelestialEphemerisProvider.js";
-import Check from "./Check.js";
-import defined from "./defined.js";
-import DeveloperError from "./DeveloperError.js";
-import JulianDate from "./JulianDate.js";
-import Matrix3 from "./Matrix3.js";
 import Simon1994PlanetaryPositions from "./Simon1994PlanetaryPositions.js";
 import Transforms from "./Transforms.js";
 

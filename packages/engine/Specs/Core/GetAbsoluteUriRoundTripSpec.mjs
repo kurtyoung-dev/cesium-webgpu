@@ -1,7 +1,6 @@
+import { getAbsoluteUri } from "@cesium/core";
 import assert from "node:assert/strict";
 import test from "node:test";
-
-import getAbsoluteUri from "../../Source/Core/getAbsoluteUri.js";
 
 // `getAbsoluteUri` answers differently depending on whether a `document`
 // exists, so this file is run twice: bare, and under

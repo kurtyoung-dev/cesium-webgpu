@@ -105,7 +105,7 @@ enableEngineTsResolution();
 
 const load = async (relative) => (await import(href(relative))).default;
 
-const Cartesian3 = await load("Core/Cartesian3.js");
+const { Cartesian3 } = await import("@cesium/core");
 const position = (i) => new Cartesian3(1000 + i, 2000, 3000);
 
 // The stage a post-process row adds: a minimal real stage.

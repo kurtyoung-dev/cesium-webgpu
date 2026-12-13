@@ -1,14 +1,14 @@
 {
+  "extends": "../../tsconfig.types.base.json",
   "compilerOptions": {
-    "noEmit": true,
-    "types": [],
     "strict": true,
     "isolatedModules": true,
-    "lib": ["ES2020", "DOM"]
+    "paths": {
+      "cesium": ["../../Source/Cesium.d.ts"]
+    }
   },
   "include": [
     "../../Tools/jsdoc/webgpu-stubs.d.ts",
-    "index.ts",
-    "../../Source/Cesium.d.ts"
+    "index.ts"
   ]
 }

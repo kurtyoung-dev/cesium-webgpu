@@ -1159,13 +1159,17 @@ async function withMutatedLeaf(from, to, assertion) {
     `mutation precondition failed: "${from.slice(0, 60)}..."`,
   );
   leafMutantSerial += 1;
+  const coreIndexHref = pathToFileURL(
+    path.resolve(leafSourceDirectory, "../../../core/index.js"),
+  ).href;
   const mutated = source
     .replace(from, to)
     .replaceAll(
       /from "(\.\.\/[^"]+)"/g,
       (whole, specifier) =>
         `from "${pathToFileURL(path.resolve(leafSourceDirectory, specifier)).href}"`,
-    );
+    )
+    .replaceAll('from "@cesium/core"', `from "${coreIndexHref}"`);
   const copy = path.join(leafScratch, `leaf-${leafMutantSerial}.mjs`);
   fs.writeFileSync(copy, mutated);
   assertion(await import(pathToFileURL(copy).href));

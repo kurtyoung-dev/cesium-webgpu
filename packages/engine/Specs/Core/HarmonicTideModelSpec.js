@@ -1,6 +1,6 @@
+import { JulianDate } from "@cesium/core";
 import {
   HarmonicTideModel,
-  JulianDate,
   TidalArguments,
   TidalConstituents,
   TideConstituentGrid,

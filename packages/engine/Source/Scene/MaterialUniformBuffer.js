@@ -1,8 +1,10 @@
-import Color from "../Core/Color.js";
-import Cartesian2 from "../Core/Cartesian2.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartesian4 from "../Core/Cartesian4.js";
-import defined from "../Core/defined.js";
+import {
+  Cartesian2,
+  Cartesian3,
+  Cartesian4,
+  Color,
+  defined,
+} from "@cesium/core";
 
 /**
  * Packed Float32Array-backed storage for material uniform values.

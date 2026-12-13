@@ -42,11 +42,8 @@
  * @module WebGPUVector3DTilePolylinesRenderer
  * @private
  */
-import defined from "../../Core/defined.js";
-import Cartesian3 from "../../Core/Cartesian3.js";
-import Matrix4 from "../../Core/Matrix4.js";
+import { Cartesian3, defined, Matrix4, oneTimeWarning } from "@cesium/core";
 import Pass from "../Pass.js";
-import oneTimeWarning from "../../Core/oneTimeWarning.js";
 import SceneMode from "../../Scene/SceneMode.js";
 import WebGPUBuffer from "./WebGPUBuffer.js";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";

@@ -24,12 +24,14 @@
  * @private
  * @module WebGPUBillboardRenderer
  */
-import BoundingRectangle from "../../Core/BoundingRectangle.js";
-import Cartesian2 from "../../Core/Cartesian2.js";
-import Cartesian3 from "../../Core/Cartesian3.js";
-import defined from "../../Core/defined.js";
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import Matrix4 from "../../Core/Matrix4.js";
+import {
+  BoundingRectangle,
+  Cartesian2,
+  Cartesian3,
+  defined,
+  EncodedCartesian3,
+  Matrix4,
+} from "@cesium/core";
 import BlendOption from "../../Scene/BlendOption.js";
 import HeightReference from "../../Scene/HeightReference.js";
 import VerticalOrigin from "../../Scene/VerticalOrigin.js";

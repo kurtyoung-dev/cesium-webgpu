@@ -1,9 +1,11 @@
 /// <reference types="@webgpu/types" />
-import BoundingSphere from "../../Core/BoundingSphere.js";
-import Cartesian3 from "../../Core/Cartesian3.js";
-import defined from "../../Core/defined.js";
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import Matrix4 from "../../Core/Matrix4.js";
+import {
+  BoundingSphere,
+  Cartesian3,
+  defined,
+  EncodedCartesian3,
+  Matrix4,
+} from "@cesium/core";
 import { updatePackedJointMatrices } from "../../Scene/Model/ModelSkinData.js";
 import { isDeviceLost } from "./WebGPUDeviceInvalidationBus.js";
 import type {

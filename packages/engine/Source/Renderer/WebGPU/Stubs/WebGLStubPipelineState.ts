@@ -11,7 +11,7 @@
 
 /// <reference types="@webgpu/types" />
 
-import Color from "../../../Core/Color.js";
+import { Color } from "@cesium/core";
 import type { WebGLStubState, LogUsageFn } from "./WebGLStubTypes.js";
 
 // WebGL capability constants

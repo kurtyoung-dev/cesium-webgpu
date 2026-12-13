@@ -70,8 +70,13 @@ const wgslMarker = (tag) =>
 // asset, the widgets CSS, a spec per workspace (each also importing a shader
 // module), the Specs entry points and one test worker.
 const FILES = {
-  "package.json":
-    '{"name":"freshness-sandbox","private":true,"type":"module"}\n',
+  "package.json": `${JSON.stringify({
+    name: "freshness-sandbox",
+    private: true,
+    type: "module",
+    workspaces: ["packages/engine", "packages/widgets"],
+    dependencies: { "@cesium/engine": "0.0.0", "@cesium/widgets": "0.0.0" },
+  })}\n`,
   "node_modules/.package-lock.json": '{"lockfileVersion":3,"packages":{}}\n',
   "Source/copyrightHeader.js": "/** sandbox ${version} */\n",
   "packages/engine/package.json": `${JSON.stringify({
@@ -113,6 +118,14 @@ const FILES = {
     'import { Marker } from "../../index.js";\nimport MarkerFS from "../../Source/Shaders/MarkerFS.js";\nglobalThis.markerSpec = [Marker, MarkerFS];\n',
   "packages/widgets/Specs/Viewer/ViewerSpec.js":
     'import { Viewer } from "../../index.js";\nimport { _shadersMarkerFS, _shadersMarkerWGSL } from "@cesium/engine";\nglobalThis.viewerSpec = [Viewer, _shadersMarkerFS, _shadersMarkerWGSL];\n',
+  "packages/engine/Specs/spec-main.js":
+    'globalThis.engineSpecMain = "spec-main";\n',
+  "packages/engine/Specs/karma-main.js":
+    'globalThis.engineKarmaMain = "karma-main";\n',
+  "packages/widgets/Specs/spec-main.js":
+    'globalThis.widgetsSpecMain = "spec-main";\n',
+  "packages/widgets/Specs/karma-main.js":
+    'globalThis.widgetsKarmaMain = "karma-main";\n',
   "Specs/spec-main.js": 'globalThis.specMain = "spec-main";\n',
   "Specs/karma-main.js": 'globalThis.karmaMain = "karma-main";\n',
   "Specs/createScene.js": "export default function createScene() {}\n",

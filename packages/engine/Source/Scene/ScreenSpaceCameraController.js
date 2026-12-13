@@ -1,13 +1,15 @@
-import Cartesian2 from "../Core/Cartesian2.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartographic from "../Core/Cartographic.js";
-import defined from "../Core/defined.js";
-import destroyObject from "../Core/destroyObject.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import Ellipsoid from "../Core/Ellipsoid.js";
-import CesiumMath from "../Core/Math.js";
-import Matrix4 from "../Core/Matrix4.js";
-import VerticalExaggeration from "../Core/VerticalExaggeration.js";
+import {
+  Cartesian2,
+  Cartesian3,
+  Cartographic,
+  DeveloperError,
+  Ellipsoid,
+  Math as CesiumMath,
+  Matrix4,
+  VerticalExaggeration,
+  defined,
+  destroyObject,
+} from "@cesium/core";
 import CameraEventAggregator from "./CameraEventAggregator.js";
 import CameraEventType from "./CameraEventType.js";
 import KeyboardEventModifier from "../Core/KeyboardEventModifier.js";

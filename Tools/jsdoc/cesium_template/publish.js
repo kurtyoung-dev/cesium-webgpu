@@ -241,9 +241,15 @@ function buildNav(members) {
     // with "use strict" — naming the parameter `package` made the whole
     // template a parse error.
     process.env.CESIUM_PACKAGES.split(",").forEach((packageName) => {
+      const packageItems = items.filter(
+        (item) => item.meta.package === packageName,
+      );
+      if (packageItems.length === 0) {
+        return;
+      }
       nav += `<h5>${packageName}</h5>`;
       nav += "<ul>";
-      addItems(items.filter((item) => item.meta.package === packageName));
+      addItems(packageItems);
       nav += "</ul>";
     });
   } else {

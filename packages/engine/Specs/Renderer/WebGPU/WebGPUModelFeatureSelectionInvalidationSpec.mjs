@@ -62,7 +62,7 @@ async function loadFeatureModule(featureModuleSource) {
   return importBundle({
     stdin: {
       contents: `
-        export { default as Color } from "./Core/Color.js";
+        export { Color } from "@cesium/core";
         export {
           destroyFeatureIdResources,
           encodeFeatureIdCompatibilityToken,

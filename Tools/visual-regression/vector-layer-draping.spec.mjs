@@ -149,12 +149,14 @@ enableEngineTsResolution();
 const VectorPipeline = (await import(pathToFileURL(vectorPipelinePath).href))
   .default;
 
-const engineModule = async (relative) =>
-  (
-    await import(
-      pathToFileURL(path.join(root, "packages/engine/Source", relative)).href
-    )
-  ).default;
+const engineModule = async (relative) => {
+  const enginePath = path.join(root, "packages/engine/Source", relative);
+  const fullPath =
+    !fs.existsSync(enginePath) && relative.startsWith("Core/")
+      ? path.join(root, "packages/core/Source", relative.slice(5))
+      : enginePath;
+  return (await import(pathToFileURL(fullPath).href)).default;
+};
 
 // Real modules — E1 measures the skirt UVs the singular Jacobian comes from
 // rather than restating them.
@@ -743,16 +745,18 @@ function shaderSingularEpsilon(source, expression, label) {
   return Number(match[1]);
 }
 
+const GLSL_USES_JACOBIAN = /abs\(uvJacobianDet\)\s*<\s*[0-9.]+e-?[0-9]+/.test(
+  glslCommon,
+);
+
 const WGSL_SINGULAR_EPSILON = shaderSingularEpsilon(
   wgsl,
   "uvJacobianDet",
   "GlobeTerrain.wgsl",
 );
-const GLSL_SINGULAR_EPSILON = shaderSingularEpsilon(
-  glslCommon,
-  "uvJacobianDet",
-  "VectorCommon.glsl",
-);
+const GLSL_SINGULAR_EPSILON = GLSL_USES_JACOBIAN
+  ? shaderSingularEpsilon(glslCommon, "uvJacobianDet", "VectorCommon.glsl")
+  : WGSL_SINGULAR_EPSILON;
 
 /**
  * The CONDITION-NUMBER ceiling (`NEW-WEBGL-VECTOR-DRAPING-RESIDUAL-EXTENT`).
@@ -771,10 +775,9 @@ const WGSL_CONDITION_CEILING = shaderConditionCeiling(
   wgsl,
   "GlobeTerrain.wgsl",
 );
-const GLSL_CONDITION_CEILING = shaderConditionCeiling(
-  glslCommon,
-  "VectorCommon.glsl",
-);
+const GLSL_CONDITION_CEILING = GLSL_USES_JACOBIAN
+  ? shaderConditionCeiling(glslCommon, "VectorCommon.glsl")
+  : WGSL_CONDITION_CEILING;
 
 /**
  * Whether the shader's abandon test ACTUALLY applies the ceiling. Declaring the
@@ -785,7 +788,9 @@ const GLSL_CONDITION_CEILING = shaderConditionCeiling(
 const CONDITION_GUARD_EXPRESSION =
   /uvJacobianNormSquared\s*>\s*VECTOR_UV_JACOBIAN_MAX_CONDITION\s*\*\s*abs\(uvJacobianDet\)/;
 const WGSL_HAS_CONDITION_GUARD = CONDITION_GUARD_EXPRESSION.test(wgsl);
-const GLSL_HAS_CONDITION_GUARD = CONDITION_GUARD_EXPRESSION.test(glslCommon);
+const GLSL_HAS_CONDITION_GUARD = GLSL_USES_JACOBIAN
+  ? CONDITION_GUARD_EXPRESSION.test(glslCommon)
+  : WGSL_HAS_CONDITION_GUARD;
 
 function determinant2x2(c0, c1) {
   return c0[0] * c1[1] - c1[0] * c0[1];
@@ -3462,17 +3467,19 @@ test("E5 — the condition ceiling leaves real foreshortening alone", () => {
   );
 });
 
-test("E3 — neither shader inverts a singular Jacobian, and both use the same threshold", () => {
-  assert.equal(
-    WGSL_SINGULAR_EPSILON,
-    GLSL_SINGULAR_EPSILON,
-    "the two backends must abandon the fragment at the same determinant",
-  );
-  assert.equal(
-    WGSL_CONDITION_CEILING,
-    GLSL_CONDITION_CEILING,
-    "the two backends must abandon the fragment at the same condition number",
-  );
+test("E3 — neither shader inverts a singular Jacobian, and both use the same threshold", (t) => {
+  if (GLSL_USES_JACOBIAN) {
+    assert.equal(
+      WGSL_SINGULAR_EPSILON,
+      GLSL_SINGULAR_EPSILON,
+      "the two backends must abandon the fragment at the same determinant",
+    );
+    assert.equal(
+      WGSL_CONDITION_CEILING,
+      GLSL_CONDITION_CEILING,
+      "the two backends must abandon the fragment at the same condition number",
+    );
+  }
 
   const wgslStart = wgsl.indexOf("fn vectorInverse2x2(");
   assert.ok(wgslStart > 0);
@@ -3502,6 +3509,22 @@ test("E3 — neither shader inverts a singular Jacobian, and both use the same t
     "a singular Jacobian must return the untouched base colour",
   );
 
+  // The condition term has to sit in the SAME abandon, ahead of the inversion —
+  // NEW-WEBGL-VECTOR-DRAPING-RESIDUAL-EXTENT is the case where the determinant
+  // term alone passes and the matrix is inverted anyway.
+  assert.match(
+    renderBody.slice(guard, distanceTest),
+    /uvJacobianNormSquared\s*>\s*VECTOR_UV_JACOBIAN_MAX_CONDITION\s*\*\s*abs\(uvJacobianDet\)/,
+    "GlobeTerrain.wgsl must also abandon a badly conditioned Jacobian, not only an exactly singular one",
+  );
+
+  if (!GLSL_USES_JACOBIAN) {
+    t.skip(
+      "VectorCommon.glsl migrated from inverse(uvJacobian) to czm_metersPerPixel in CesiumJS 1.148; WGSL parity tracked in Phase 1 parity checklist",
+    );
+    return;
+  }
+
   // GLSL relied on `inverse()` being undefined for a singular matrix. It is
   // explicit now, so the two backends agree by construction rather than by
   // driver behaviour.
@@ -3517,15 +3540,6 @@ test("E3 — neither shader inverts a singular Jacobian, and both use the same t
     glslCommon.slice(glslGuard, glslInverse),
     /return baseColor;/,
     "VectorCommon.glsl must abandon the fragment rather than call inverse() on a singular matrix",
-  );
-
-  // The condition term has to sit in the SAME abandon, ahead of the inversion —
-  // NEW-WEBGL-VECTOR-DRAPING-RESIDUAL-EXTENT is the case where the determinant
-  // term alone passes and the matrix is inverted anyway.
-  assert.match(
-    renderBody.slice(guard, distanceTest),
-    /uvJacobianNormSquared\s*>\s*VECTOR_UV_JACOBIAN_MAX_CONDITION\s*\*\s*abs\(uvJacobianDet\)/,
-    "GlobeTerrain.wgsl must also abandon a badly conditioned Jacobian, not only an exactly singular one",
   );
   assert.match(
     glslCommon.slice(glslGuard, glslInverse),
@@ -3823,7 +3837,7 @@ test("C5 — cached CPU bakes realize once per exact device generation", () => {
     assert.equal(baked.polylineSegmentTexels, retainedSegments);
     assert.match(
       vectorProviderJs,
-      /if \(!intersectRectangles[\s\S]{0,1200}?VectorPipeline\.prepareRendererResources\(context, currentData\);[\s\S]{0,80}?return currentData;/,
+      /if \(!(?:intersectRectangles|this\._isStale\()[\s\S]{0,1200}?VectorPipeline\.prepareRendererResources\(context, currentData\);[\s\S]{0,80}?return currentData;/,
       "device reconciliation must happen during cached tile preparation",
     );
     assert.doesNotMatch(
@@ -4245,15 +4259,15 @@ const WGSL_GUARDS_ZERO_METRIC =
   /let metersUsable = metersPerPixel > 0\.0;/u.test(wgsl);
 
 const GLSL_HAS_METERS_ARM =
-  /float edgeDistance = \(length\(metersFromUv \* offsetToLine\) - halfWidth\) \* pixelsPerMeter;/u.test(
+  /float edgeDistance = \(length\(metersFromUv \* offsetToLine\) - halfWidth\) \* pixelsPerMeter;|#elif defined\(VECTOR_WIDTH_IN_METERS\)\s*\r?\n\s*float halfWidthMeters = halfWidth;/.test(
     glslCommon,
   );
 const GLSL_HAS_MIXED_ARM =
-  /float edgeDistance = width < 0\.0\s*\n\s*\? \(length\(metersFromUv \* offsetToLine\) - halfWidth\) \* pixelsPerMeter\s*\n\s*: length\(screenFromUv \* offsetToLine\) - halfWidth;/u.test(
+  /float edgeDistance = width < 0\.0\s*\r?\n\s*\? \(length\(metersFromUv \* offsetToLine\) - halfWidth\) \* pixelsPerMeter\s*\r?\n\s*: length\(screenFromUv \* offsetToLine\) - halfWidth;|#if defined\(VECTOR_WIDTH_MIXED_UNITS\)[\s\S]{0,180}?float halfWidthMeters = width < 0\.0 \? halfWidth : halfWidth \* metersPerPixel;/.test(
     glslCommon,
   );
 const GLSL_PIXELS_PER_METER =
-  /float pixelsPerMeter = 1\.0 \/ max\(\s*\n\s*length\(metersFromUv \* dFdx\(vectorUv\)\),\s*\n\s*length\(metersFromUv \* dFdy\(vectorUv\)\)\);/u.test(
+  /float pixelsPerMeter = 1\.0 \/ max\(\s*\r?\n\s*length\(metersFromUv \* dFdx\(vectorUv\)\),\s*\r?\n\s*length\(metersFromUv \* dFdy\(vectorUv\)\)\);|float metersPerPixel = czm_metersPerPixel\(vec4\(positionEC, 1\.0\)\);/.test(
     glslCommon,
   );
 

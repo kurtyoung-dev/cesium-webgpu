@@ -1,34 +1,36 @@
-import BoundingRectangle from "../Core/BoundingRectangle.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartographic from "../Core/Cartographic.js";
-import Check from "../Core/Check.js";
-import clone from "../Core/clone.js";
-import Color from "../Core/Color.js";
-import createGuid from "../Core/createGuid.js";
-import CullingVolume from "../Core/CullingVolume.js";
-import Frozen from "../Core/Frozen.js";
-import defined from "../Core/defined.js";
-import destroyObject from "../Core/destroyObject.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import Ellipsoid from "../Core/Ellipsoid.js";
-import Event from "../Core/Event.js";
-import GeographicProjection from "../Core/GeographicProjection.js";
+import {
+  BoundingRectangle,
+  Cartesian3,
+  Cartographic,
+  Check,
+  Color,
+  CullingVolume,
+  DeveloperError,
+  Ellipsoid,
+  Event,
+  Frozen,
+  GeographicProjection,
+  Intersect,
+  IntersectionTests,
+  Interval,
+  JulianDate,
+  Math as CesiumMath,
+  Matrix3,
+  OrthographicFrustum,
+  OrthographicOffCenterFrustum,
+  Ray,
+  Rectangle,
+  clone,
+  createGuid,
+  defined,
+  destroyObject,
+} from "@cesium/core";
+import Transforms from "../Core/Transforms.js";
 import HeightReference, { isHeightReferenceClamp } from "./HeightReference.js";
-import Intersect from "../Core/Intersect.js";
-import IntersectionTests from "../Core/IntersectionTests.js";
-import Interval from "../Core/Interval.js";
-import JulianDate from "../Core/JulianDate.js";
-import CesiumMath from "../Core/Math.js";
-import Matrix3 from "../Core/Matrix3.js";
 import RenderScheduler from "./RenderScheduler.js";
-import OrthographicFrustum from "../Core/OrthographicFrustum.js";
-import OrthographicOffCenterFrustum from "../Core/OrthographicOffCenterFrustum.js";
-import Ray from "../Core/Ray.js";
-import Rectangle from "../Core/Rectangle.js";
 import RequestScheduler from "../Core/RequestScheduler.js";
 import Simon1994EphemerisProvider from "../Core/Simon1994EphemerisProvider.js";
 import TaskProcessor from "../Core/TaskProcessor.js";
-import Transforms from "../Core/Transforms.js";
 import VectorProvider from "../Core/VectorProvider.js";
 import ClearCommand from "../Renderer/ClearCommand.js";
 import ComputeEngine from "../Renderer/ComputeEngine.js";
@@ -211,6 +213,7 @@ class Scene {
   /**
    * Use this to set the default value for {@link Scene#logarithmicDepthBuffer} in newly constructed Scenes
    * This property relies on fragmentDepth being supported.
+   * @type {boolean}
    */
   static defaultLogDepthBuffer = true;
 
@@ -3052,7 +3055,7 @@ class Scene {
   }
 
   /**
-   * Whether or not to use a logarithmic depth buffer. Enabling this option will allow for less frustums in the multi-frustum,
+   * Whether or not to use a logarithmic depth buffer. Enabling this option will allow for fewer frustums in the multi-frustum,
    * increasing performance. This property relies on fragmentDepth being supported.
    * @type {boolean}
    */
@@ -4922,7 +4925,7 @@ class Scene {
    * @param {Cartesian2} windowPosition Window coordinates to perform picking on.
    * @param {number} [width=3] Width of the pick rectangle.
    * @param {number} [height=3] Height of the pick rectangle.
-   * @returns {Promise<Object | undefined>} Object containing the picked primitive or <code>undefined</code> if nothing is at the location.
+   * @returns {Promise<object | undefined>} Object containing the picked primitive or <code>undefined</code> if nothing is at the location.
    *
    * @see Scene#pick
    */
@@ -4984,18 +4987,20 @@ class Scene {
     if (!defined(voxelCoordinate)) {
       return;
     }
-    // WebGPU clears the dedicated voxel-coordinate pass to all-255. Base-255
-    // packing never emits 255 in either remainder byte, so this value is an
-    // impossible no-command/no-fragment sentinel on both backends.
-    if (
-      voxelCoordinate[0] === 255 &&
-      voxelCoordinate[1] === 255 &&
-      voxelCoordinate[2] === 255 &&
-      voxelCoordinate[3] === 255
-    ) {
+    // The pick pass writes tileIndex * samplesPerTile + sampleIndex + 1,
+    // most significant byte first. 0 means no voxel sample was rendered there.
+    const pickId =
+      voxelCoordinate[0] * 16777216 +
+      voxelCoordinate[1] * 65536 +
+      voxelCoordinate[2] * 256 +
+      voxelCoordinate[3];
+    if (pickId === 0) {
       return;
     }
-    const tileIndex = 255 * voxelCoordinate[0] + voxelCoordinate[1];
+    const { inputDimensions } = voxelPrimitive;
+    const samplesPerTile =
+      inputDimensions.x * inputDimensions.y * inputDimensions.z;
+    const tileIndex = Math.floor((pickId - 1) / samplesPerTile);
     // Backend-agnostic keyframe-node resolve: WebGL consults the CPU-side
     // VoxelTraversal; the WebGPU feature-renderer path (no traversal) resolves
     // from its uploaded tile content. Guards a missing traversal so a picked
@@ -5004,7 +5009,7 @@ class Scene {
     if (!defined(keyframeNode)) {
       return;
     }
-    const sampleIndex = 255 * voxelCoordinate[2] + voxelCoordinate[3];
+    const sampleIndex = (pickId - 1) % samplesPerTile;
     return VoxelCell.fromKeyframeNode(
       voxelPrimitive,
       tileIndex,
@@ -5386,7 +5391,7 @@ class Scene {
    * @param {number} [limit=Number.MAX_VALUE] If supplied, stop finding intersections after this many intersections.
    * @param {object[]} [objectsToExclude] A list of primitives, entities, or 3D Tiles features to exclude from the ray intersection.
    * @param {number} [width=0.1] Width of the intersection volume in meters.
-   * @returns {Promise<Object[]>} A promise that resolves to a list of objects containing the object and position of each intersection.
+   * @returns {Promise<object[]>} A promise that resolves to a list of objects containing the object and position of each intersection.
    *
    * @exception {DeveloperError} Ray intersections are only supported in 3D mode.
    */
@@ -6317,6 +6322,13 @@ function updateVectorProvider(scene, frameState) {
 
   const frameNumber = frameState.frameNumber;
   markVectorCollections(scene._primitives, vectorProvider, frameNumber);
+
+  if (frameState.passes.render) {
+    // Surfaces bake draped collections as a frame begins, so changes made during it show next frame.
+    frameState.afterRender.push(() =>
+      vectorProvider.changedDuringFrame(frameNumber),
+    );
+  }
 }
 
 function prePassesUpdate(scene) {

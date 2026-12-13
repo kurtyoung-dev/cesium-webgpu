@@ -206,8 +206,8 @@ export function c1229S5CustomGeometryTolerance(comparison, unit = "meters") {
  * identity. Tool files are pinned as local provenance instead.
  */
 export const C12_29_S5_CUSTOM_SOURCE_FILES = Object.freeze([
-  "packages/engine/Source/Core/Ellipsoid.js",
-  "packages/engine/Source/Core/GeographicProjection.js",
+  "packages/core/Source/Ellipsoid.js",
+  "packages/core/Source/GeographicProjection.js",
   "packages/engine/Source/Core/GeographicTilingScheme.js",
   "packages/engine/Source/Core/CustomHeightmapTerrainProvider.js",
   "packages/engine/Source/Core/HeightmapTerrainData.js",

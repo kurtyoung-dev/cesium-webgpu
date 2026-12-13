@@ -55,8 +55,6 @@
 "packages/engine/Source/Core/Check.d.ts"	"@typescript-eslint/no-unsafe-function-type"	1
 "packages/engine/Source/Core/PixelFormat.js"	"new-cap"	1
 "packages/engine/Source/Core/clone.js"	"new-cap"	1
-"packages/engine/Source/Renderer/ContextFactory.ts"	"@typescript-eslint/no-unused-vars"	1
-"packages/engine/Source/Renderer/GraphicsContext.ts"	"@typescript-eslint/no-unused-vars"	12
 "packages/engine/Source/Renderer/GraphicsContext.ts"	"curly"	1
 "packages/engine/Source/Renderer/WebGPU/AsyncResourceMonitor.ts"	"curly"	8
 "packages/engine/Source/Renderer/WebGPU/AsyncResourceMonitor.ts"	"new-cap"	4
@@ -65,7 +63,7 @@
 "packages/engine/Source/Renderer/WebGPU/RenderStateToPipelineVariant.ts"	"curly"	4
 "packages/engine/Source/Renderer/WebGPU/Stubs/WebGLStubBuffer.ts"	"@typescript-eslint/no-unused-vars"	1
 "packages/engine/Source/Renderer/WebGPU/Stubs/WebGLStubBuffer.ts"	"curly"	9
-"packages/engine/Source/Renderer/WebGPU/Stubs/WebGLStubFramebuffer.ts"	"@typescript-eslint/no-unused-vars"	2
+"packages/engine/Source/Renderer/WebGPU/Stubs/WebGLStubFramebuffer.ts"	"@typescript-eslint/no-unused-vars"	1
 "packages/engine/Source/Renderer/WebGPU/Stubs/WebGLStubFramebuffer.ts"	"curly"	5
 "packages/engine/Source/Renderer/WebGPU/Stubs/WebGLStubPipelineState.ts"	"curly"	8
 "packages/engine/Source/Renderer/WebGPU/Stubs/WebGLStubShader.ts"	"@typescript-eslint/no-unused-vars"	2
@@ -119,10 +117,10 @@
 "packages/engine/Source/Renderer/WebGPU/WebGPUColdOpticsEffect.ts"	"curly"	8
 "packages/engine/Source/Renderer/WebGPU/WebGPUColdOpticsEffect.ts"	"no-duplicate-imports"	1
 "packages/engine/Source/Renderer/WebGPU/WebGPUComputeEngine.ts"	"curly"	3
-"packages/engine/Source/Renderer/WebGPU/WebGPUComputeInstanceRenderer.ts"	"@typescript-eslint/no-unused-vars"	2
+"packages/engine/Source/Renderer/WebGPU/WebGPUComputeInstanceRenderer.ts"	"@typescript-eslint/no-unused-vars"	1
 "packages/engine/Source/Renderer/WebGPU/WebGPUContactShadowsEffect.ts"	"curly"	6
 "packages/engine/Source/Renderer/WebGPU/WebGPUContactShadowsEffect.ts"	"no-useless-assignment"	1
-"packages/engine/Source/Renderer/WebGPU/WebGPUContext.ts"	"@typescript-eslint/no-unused-vars"	20
+"packages/engine/Source/Renderer/WebGPU/WebGPUContext.ts"	"@typescript-eslint/no-unused-vars"	9
 "packages/engine/Source/Renderer/WebGPU/WebGPUContext.ts"	"curly"	3
 "packages/engine/Source/Renderer/WebGPU/WebGPUContext.ts"	"no-duplicate-imports"	2
 "packages/engine/Source/Renderer/WebGPU/WebGPUContext.ts"	"no-useless-assignment"	1
@@ -212,12 +210,10 @@
 "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessPipeline.ts"	"curly"	17
 "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessSinglePassStages.ts"	"curly"	12
 "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessSinglePassStages.ts"	"no-useless-assignment"	1
-"packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessStageCollection.ts"	"@typescript-eslint/no-unused-vars"	1
 "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessStageCollection.ts"	"curly"	2
 "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessTonemapStage.ts"	"curly"	7
 "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessUserStages.ts"	"curly"	8
 "packages/engine/Source/Renderer/WebGPU/WebGPUPrimitiveCommands.js"	"no-useless-assignment"	2
-"packages/engine/Source/Renderer/WebGPU/WebGPUPrimitiveCommands.ts"	"@typescript-eslint/no-unused-vars"	3
 "packages/engine/Source/Renderer/WebGPU/WebGPUPrimitiveCommands.ts"	"no-duplicate-imports"	2
 "packages/engine/Source/Renderer/WebGPU/WebGPUPrimitiveCommands.ts"	"no-useless-assignment"	2
 "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts"	"no-duplicate-imports"	1
@@ -237,13 +233,11 @@
 "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererEnsureResources.ts"	"curly"	3
 "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererEnvironmentalEffects.ts"	"prefer-const"	1
 "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererTranslucentPass.ts"	"curly"	2
-"packages/engine/Source/Renderer/WebGPU/WebGPUShaderCache.ts"	"@typescript-eslint/no-unused-vars"	2
 "packages/engine/Source/Renderer/WebGPU/WebGPUShaderCache.ts"	"prefer-template"	1
 "packages/engine/Source/Renderer/WebGPU/WebGPUShaderDefines.ts"	"curly"	2
 "packages/engine/Source/Renderer/WebGPU/WebGPUShaderPreprocessor.ts"	"curly"	1
 "packages/engine/Source/Renderer/WebGPU/WebGPUShaderTranslator.ts"	"@typescript-eslint/no-unused-vars"	2
 "packages/engine/Source/Renderer/WebGPU/WebGPUSpecularEnvironmentCubeMap.ts"	"@typescript-eslint/no-unused-vars"	1
-"packages/engine/Source/Renderer/WebGPU/WebGPUStarFieldRenderer.ts"	"no-duplicate-imports"	1
 "packages/engine/Source/Renderer/WebGPU/WebGPUStorageBufferPool.ts"	"curly"	1
 "packages/engine/Source/Renderer/WebGPU/WebGPUSunBloomEffect.ts"	"no-duplicate-imports"	1
 "packages/engine/Source/Renderer/WebGPU/WebGPUSunHaloEffect.ts"	"no-duplicate-imports"	1
@@ -263,7 +257,7 @@
 "packages/engine/Source/Renderer/WebGPU/WebGPUUserPostProcessStage.ts"	"curly"	7
 "packages/engine/Source/Renderer/WebGPU/WebGPUUserPostProcessStage.ts"	"guard-for-in"	3
 "packages/engine/Source/Renderer/WebGPU/WebGPUUserPostProcessStage.ts"	"prefer-template"	1
-"packages/engine/Source/Renderer/WebGPU/WebGPUVertexArrayFacade.ts"	"@typescript-eslint/no-unused-vars"	4
+"packages/engine/Source/Renderer/WebGPU/WebGPUVertexArrayFacade.ts"	"@typescript-eslint/no-unused-vars"	3
 "packages/engine/Source/Renderer/WebGPU/WebGPUVertexArrayFacade.ts"	"curly"	4
 "packages/engine/Source/Renderer/WebGPU/WebGPUVideoTextureManager.ts"	"curly"	3
 "packages/engine/Source/Renderer/WebGPU/WebGPUViewportQuad.ts"	"@typescript-eslint/no-explicit-any"	1
@@ -280,7 +274,6 @@
 "packages/engine/Source/Renderer/WebGPU/loadCubeMapWebGPU.ts"	"@typescript-eslint/no-unused-vars"	1
 "packages/engine/Source/Scene/FrameState.d.ts"	"@typescript-eslint/no-unsafe-declaration-merging"	2
 "packages/engine/Source/Scene/HdrDisplayCapability.ts"	"@typescript-eslint/no-unused-vars"	5
-"packages/engine/Source/Scene/Vector3DTilePrimitive.js"	"new-cap"	2
 "packages/engine/Source/Scene/Weather/MetarWeatherSource.ts"	"@typescript-eslint/no-unused-vars"	1
 "packages/engine/Source/Scene/Weather/MetarWeatherSource.ts"	"no-useless-assignment"	1
 "packages/engine/Source/Services/WorkerSceneHost.js"	"preserve-caught-error"	1

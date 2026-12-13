@@ -1,8 +1,10 @@
-import BoundingSphere from "../../Source/Core/BoundingSphere.js";
-import Cartesian3 from "../../Source/Core/Cartesian3.js";
-import CullingVolume from "../../Source/Core/CullingVolume.js";
-import Intersect from "../../Source/Core/Intersect.js";
-import Matrix4 from "../../Source/Core/Matrix4.js";
+import {
+  BoundingSphere,
+  Cartesian3,
+  CullingVolume,
+  Intersect,
+  Matrix4,
+} from "@cesium/core";
 import { executeShadowMapCastCommands } from "../../Source/Scene/SceneRenderer.js";
 import { computeOmnidirectional } from "../../Source/Scene/ShadowMapComputations.js";
 

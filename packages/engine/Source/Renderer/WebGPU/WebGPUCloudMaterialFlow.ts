@@ -1,5 +1,5 @@
-import JulianDate from "../../Core/JulianDate.js";
 export type { CloudMaterialFlowField } from "../../Scene/Weather/CloudMaterialFlow.js";
+import { JulianDate } from "@cesium/core";
 import type { CloudMaterialFlowField } from "../../Scene/Weather/CloudMaterialFlow.js";
 import { packCloudMaterialFlow } from "./WebGPUCloudMaterialFlowLayout.js";
 

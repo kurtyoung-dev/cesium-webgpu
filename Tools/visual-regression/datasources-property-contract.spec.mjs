@@ -1,6 +1,7 @@
 // @purpose Pins the observable contract of the DataSources property helpers: comparison of properties whose interval data has no equals method, reuse of the caller's destination in getValueOrClonedDefault, and the isConstant terms the PathMode.PORTIONS branch reads.
 // @status ACTIVE
 
+import { Color, JulianDate, TimeInterval } from "@cesium/core";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -8,9 +9,6 @@ import test from "node:test";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
-import Color from "../../packages/engine/Source/Core/Color.js";
-import JulianDate from "../../packages/engine/Source/Core/JulianDate.js";
-import TimeInterval from "../../packages/engine/Source/Core/TimeInterval.js";
 import ConstantProperty from "../../packages/engine/Source/DataSources/ConstantProperty.js";
 import ImageMaterialProperty from "../../packages/engine/Source/DataSources/ImageMaterialProperty.js";
 import PathGraphics from "../../packages/engine/Source/DataSources/PathGraphics.js";

@@ -1,13 +1,15 @@
-import BoxGeometry from "../Core/BoxGeometry.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartesian4 from "../Core/Cartesian4.js";
-import Check from "../Core/Check.js";
-import defined from "../Core/defined.js";
-import destroyObject from "../Core/destroyObject.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import GeometryPipeline from "../Core/GeometryPipeline.js";
-import Matrix4 from "../Core/Matrix4.js";
-import VertexFormat from "../Core/VertexFormat.js";
+import {
+  BoxGeometry,
+  Cartesian3,
+  Cartesian4,
+  Check,
+  defined,
+  destroyObject,
+  DeveloperError,
+  GeometryPipeline,
+  Matrix4,
+  VertexFormat,
+} from "@cesium/core";
 import BufferUsage from "../Renderer/BufferUsage.js";
 import CubeMap from "../Renderer/CubeMap.js";
 import DrawCommand from "../Renderer/DrawCommand.js";

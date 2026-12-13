@@ -1,22 +1,24 @@
-import Cartesian4 from "../Core/Cartesian4.js";
-import Check from "../Core/Check.js";
+import {
+  Cartesian4,
+  Check,
+  defined,
+  destroyObject,
+  DeveloperError,
+  Event,
+  Frozen,
+  GeographicProjection,
+  Math as CesiumMath,
+  PixelFormat,
+  Rectangle,
+  WebMercatorProjection,
+} from "@cesium/core";
 import createWorldImageryAsync from "../Scene/createWorldImageryAsync.js";
-import Frozen from "../Core/Frozen.js";
-import defined from "../Core/defined.js";
-import destroyObject from "../Core/destroyObject.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import Event from "../Core/Event.js";
-import CesiumMath from "../Core/Math.js";
-import PixelFormat from "../Core/PixelFormat.js";
-import Rectangle from "../Core/Rectangle.js";
-import WebMercatorProjection from "../Core/WebMercatorProjection.js";
 import ComputeCommand from "../Renderer/ComputeCommand.js";
 import Sampler from "../Renderer/Sampler.js";
 import Texture from "../Renderer/Texture.js";
 import TextureMagnificationFilter from "../Renderer/TextureMagnificationFilter.js";
 import TextureMinificationFilter from "../Renderer/TextureMinificationFilter.js";
 import TextureWrap from "../Renderer/TextureWrap.js";
-import GeographicProjection from "../Core/GeographicProjection.js";
 import MipmapHint from "../Renderer/MipmapHint.js";
 import Imagery from "./Imagery.js";
 import ImageryState from "./ImageryState.js";

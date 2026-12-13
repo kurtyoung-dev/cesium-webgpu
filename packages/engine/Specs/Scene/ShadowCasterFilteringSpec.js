@@ -1,5 +1,4 @@
-import BoundingSphere from "../../Source/Core/BoundingSphere.js";
-import Cartesian3 from "../../Source/Core/Cartesian3.js";
+import { BoundingSphere, Cartesian3 } from "@cesium/core";
 import Pass from "../../Source/Renderer/Pass.js";
 import OcclusionCulling from "../../Source/Scene/OcclusionCulling.js";
 import SceneOctree from "../../Source/Scene/SceneOctree.js";

@@ -1,3 +1,4 @@
+import { Cartesian3, defined, DeveloperError } from "@cesium/core";
 /**
  * Locked-orbit / inspection-mode renderer optimization. When enabled,
  * tells {@link WebGPURenderBundleManager} (and any other registered
@@ -115,10 +116,6 @@
  * @private
  * @module SnapshotModeService
  */
-
-import defined from "../Core/defined.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import Cartesian3 from "../Core/Cartesian3.js";
 
 /**
  * Freezable contract — registered via {@link SnapshotModeService#registerFreezable}.

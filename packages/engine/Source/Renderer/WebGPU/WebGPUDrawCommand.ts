@@ -1,5 +1,4 @@
-import defined from "../../Core/defined.js";
-import DeveloperError from "../../Core/DeveloperError.js";
+import { defined, DeveloperError } from "@cesium/core";
 import {
   DEFAULT_COMMAND_MATERIAL_SORT_ID,
   DEFAULT_COMMAND_SORT_LAYER,

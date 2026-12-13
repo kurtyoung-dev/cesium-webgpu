@@ -1,17 +1,19 @@
-import BoundingRectangle from "../Core/BoundingRectangle.js";
-import Cartesian2 from "../Core/Cartesian2.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartesian4 from "../Core/Cartesian4.js";
-import ClipSpaceConvention from "../Core/ClipSpaceConvention.js";
-import Color from "../Core/Color.js";
-import defined from "../Core/defined.js";
-import Ellipsoid from "../Core/Ellipsoid.js";
-import EncodedCartesian3 from "../Core/EncodedCartesian3.js";
-import CesiumMath from "../Core/Math.js";
-import Matrix3 from "../Core/Matrix3.js";
-import Matrix4 from "../Core/Matrix4.js";
-import OrthographicFrustum from "../Core/OrthographicFrustum.js";
-import Transforms from "../Core/Transforms.js";
+import {
+  BoundingRectangle,
+  Cartesian2,
+  Cartesian3,
+  Cartesian4,
+  ClipSpaceConvention,
+  Color,
+  Ellipsoid,
+  EncodedCartesian3,
+  Math as CesiumMath,
+  Matrix3,
+  Matrix4,
+  OrthographicFrustum,
+  defined,
+} from "@cesium/core";
+import CelestialFrameTransforms from "../Core/CelestialFrameTransforms.js";
 import SceneMode from "../Scene/SceneMode.js";
 import SunLight from "../Scene/SunLight.js";
 import MoonLight from "../Scene/MoonLight.js";
@@ -1139,10 +1141,11 @@ class UniformState {
     this._invertClassificationColor = frameState.invertClassificationColor;
 
     this._frameState = frameState;
-    this._temeToPseudoFixed = Transforms.computeTemeToPseudoFixedMatrix(
-      frameState.time,
-      this._temeToPseudoFixed,
-    );
+    this._temeToPseudoFixed =
+      CelestialFrameTransforms.computeTemeToPseudoFixedMatrix(
+        frameState.time,
+        this._temeToPseudoFixed,
+      );
 
     this._splitPosition =
       frameState.splitPosition * frameState.context.drawingBufferWidth;

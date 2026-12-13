@@ -48,7 +48,7 @@ const SCENE = path.resolve(here, "../../packages/engine/Source/Scene");
 const CLOCK_FILE = path.join(SCENE, "GlobeOceanWaveClock.js");
 
 const { default: JulianDate } =
-  await import("../../packages/engine/Source/Core/JulianDate.js");
+  await import("../../packages/core/Source/JulianDate.js");
 const realClock =
   await import("../../packages/engine/Source/Scene/GlobeOceanWaveClock.js");
 const { default: GlobeWaterOcean } =

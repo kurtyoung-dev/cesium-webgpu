@@ -1,11 +1,5 @@
-import {
-  buildModuleUrl,
-  Check,
-  Color,
-  defined,
-  destroyObject,
-  getElement,
-} from "@cesium/engine";
+import { Check, Color, defined, destroyObject } from "@cesium/core";
+import { buildModuleUrl, getElement } from "@cesium/engine";
 import DOMPurify from "dompurify";
 import knockout from "../ThirdParty/knockout.js";
 import subscribeAndEvaluate from "../subscribeAndEvaluate.js";

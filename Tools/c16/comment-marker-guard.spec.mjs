@@ -188,7 +188,7 @@ test("the guard exits 3 (STRUCTURAL) rather than 0 when it can see nothing", () 
   // certify against an empty coverage set.
   const result = runGuard([
     "--verify-cleanlist",
-    "packages/engine/Source/Core/Cartesian3.js",
+    "packages/engine/Source/Core/TerrainMesh.js",
   ]);
   assert.equal(
     result.status,

@@ -1,6 +1,8 @@
-import defined from "../Core/defined.js";
-import OrthographicFrustum from "../Core/OrthographicFrustum.js";
-import OrthographicOffCenterFrustum from "../Core/OrthographicOffCenterFrustum.js";
+import {
+  defined,
+  OrthographicFrustum,
+  OrthographicOffCenterFrustum,
+} from "@cesium/core";
 
 interface GlobeWarmupContext {
   readonly device?: object | null;

@@ -7,9 +7,8 @@
 // Simon1994 ephemeris (inertial frame; Earth rotation only needed for the
 // sub-lunar point, done via GMST). Cross-checked against published catalogs
 // separately.
-import JulianDate from "../packages/engine/Source/Core/JulianDate.js";
+import { Cartesian3, JulianDate } from "@cesium/core";
 import Simon1994PlanetaryPositions from "../packages/engine/Source/Core/Simon1994PlanetaryPositions.js";
-import Cartesian3 from "../packages/engine/Source/Core/Cartesian3.js";
 
 const R_SUN = 696000.0; // km
 const R_EARTH = 6378.137; // km equatorial; Danjon enlargement applied below

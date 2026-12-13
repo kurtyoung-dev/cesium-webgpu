@@ -37,9 +37,7 @@
  * @private
  * @module WebGPUModelMetadata
  */
-import defined from "../../Core/defined.js";
-import Matrix3 from "../../Core/Matrix3.js";
-import AttributeType from "../../Scene/AttributeType.js";
+import { AttributeType, defined, Matrix3 } from "@cesium/core";
 import ModelComponents from "../../Scene/ModelComponents.js";
 import ModelUtility from "../../Scene/Model/ModelUtility.js";
 import { ensureFloat32 } from "../../Scene/Model/ModelPrimitiveGeometry.js";

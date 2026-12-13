@@ -29,8 +29,7 @@
  * @private
  * @module WebGPUModelInstancing
  */
-import defined from "../../Core/defined.js";
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
+import { defined, EncodedCartesian3 } from "@cesium/core";
 import ModelComponents from "../../Scene/ModelComponents.js";
 import InstanceAttributeSemantic from "../../Scene/InstanceAttributeSemantic.js";
 

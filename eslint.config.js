@@ -1,5 +1,7 @@
 import globals from "globals";
 import html from "eslint-plugin-html";
+import jsdoc from "eslint-plugin-jsdoc";
+import nodePlugin from "eslint-plugin-n";
 import configCesium from "@cesium/eslint-config";
 import reactHooks from "eslint-plugin-react-hooks";
 import { reactRefresh } from "eslint-plugin-react-refresh";
@@ -73,7 +75,6 @@ export default [
       "packages/sandcastle/templates/Sandcastle.d.ts",
       "packages/sandcastle/templates/Sandcastle.js",
       "packages/sandcastle/gallery/pagefind/",
-      "packages/engine/Source/Scene/GltfPipeline/**/*",
       "packages/engine/Source/Shaders/**/*",
       "Specs/jasmine/*",
       "**/*/SpecList.js",
@@ -166,12 +167,58 @@ export default [
       "new-cap": ["error", { capIsNew: true }],
     },
   },
+  {
+    // Sources in a package may only import packages declared in that package's
+    // own package.json. Published files may not import devDependencies.
+    files: ["packages/**/*.{js,mjs,cjs,ts,tsx}"],
+    ignores: [
+      "**/*.d.ts",
+      // Build scripts are run from the repo root, so use its devDependencies
+      "packages/*/scripts/**/*",
+      // Pure-Node .mjs specs run from the repo root, so use its devDependencies
+      "packages/*/Specs/**/*.mjs",
+    ],
+    plugins: { n: nodePlugin },
+    rules: {
+      "n/no-extraneous-import": "error",
+      "n/no-unpublished-import": "error",
+    },
+  },
+  {
+    // The core rule reports parameter names in function types as unused, and
+    // TypeScript supports declaration merging (e.g. enum + namespace).
+    files: ["packages/*/Source/**/*.ts", "packages/gltf/gltf.entry.d.ts"],
+    rules: {
+      "no-redeclare": "off",
+      "no-unused-vars": "off",
+      "@typescript-eslint/no-unused-vars": [
+        "error",
+        { vars: "all", args: "none", caughtErrors: "none" },
+      ],
+    },
+  },
+  {
+    files: ["**/*.js"],
+    plugins: { jsdoc },
+    settings: {
+      jsdoc: {
+        preferredTypes: {
+          Object: "object",
+          "object.<>": "Object<>",
+          "object<>": "Object<>",
+        },
+      },
+    },
+    rules: {
+      "jsdoc/check-types": "error",
+    },
+  },
   ...[...tseslint.configs.recommended].map((config) => ({
     ...config,
-    files: ["packages/*/Source/**/*.ts"],
+    files: ["packages/engine/Source/**/*.ts"],
   })),
   {
-    files: ["packages/*/Source/**/*.ts"],
+    files: ["packages/engine/Source/**/*.ts"],
     plugins: { "eslint-seatbelt": seatbelt },
     processor: "eslint-seatbelt/seatbelt",
     settings: {
@@ -391,6 +438,9 @@ export default [
       // not from this package's dependency tree.
       "n/no-missing-require": "off",
       "n/no-extraneous-require": "off",
+      // Legacy upstream CommonJS scripts do not conform to jsdoc type casing or strict directives.
+      "jsdoc/check-types": "off",
+      strict: "off",
     },
   },
 ];

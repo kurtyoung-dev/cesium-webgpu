@@ -1,5 +1,4 @@
-import AssociativeArray from "../../Core/AssociativeArray.js";
-import Check from "../../Core/Check.js";
+import { AssociativeArray, Check } from "@cesium/core";
 
 /**
  * Rendering statistics for a single model.
@@ -55,7 +54,7 @@ class ModelStatistics {
      * picking and styling.
      *
      * @type {number}
-     * @private
+     * @internal
      */
     this.propertyTablesByteLength = 0;
 
@@ -204,7 +203,7 @@ class ModelStatistics {
    * @type {number}
    * @readonly
    *
-   * @private
+   * @internal
    */
   get batchTexturesByteLength() {
     const length = this._batchTextureIdMap.length;

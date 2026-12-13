@@ -88,7 +88,7 @@
 // @private
 // @module EclipseCloudResponse
 
-import defined from "../Core/defined.js";
+import { defined } from "@cesium/core";
 import { ECLIPSE_RADIOMETRIC_FLOOR } from "./EclipseState.js";
 
 /**

@@ -1,32 +1,34 @@
 // @ts-check
 
-import defined from "../Core/defined.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import Frozen from "../Core/Frozen.js";
+import { assert, DeveloperError, Frozen, defined } from "@cesium/core";
 import BufferPrimitiveCollection from "./BufferPrimitiveCollection.js";
 import BufferPolyline from "./BufferPolyline.js";
 import renderPolylines from "./renderBufferPolylineCollection.js";
 import BufferPolylineMaterial from "./BufferPolylineMaterial.js";
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
 
-/** @import { TypedArray } from "../Core/globalTypes.js"; */
-/** @import Matrix4 from "../Core/Matrix4.js"; */
-/** @import BoundingSphere from "../Core/BoundingSphere.js"; */
-/** @import ComponentDatatype from "../Core/ComponentDatatype.js"; */
-/** @import BlendOption from "./BlendOption.js"; */
-/** @import HeightReference from "./HeightReference.js"; */
+/** @import { Intersection, TypedArray } from "@cesium/core"; */
 /** @import FrameState from "./FrameState.js" */
-/** @import { BufferPrimitiveCollectionOptions } from "./BufferPrimitiveCollection.js"; */
+/** @import { BufferPrimitiveOptions, BufferPrimitiveCollectionOptions } from "./BufferPrimitiveCollection.js"; */
+
+const { DirtyFlags } = BufferPrimitiveCollection;
+
+const polylineScratch = new BufferPolyline();
 
 /**
  * @typedef {object} BufferPolylineOptions
- * @property {Matrix4} [modelMatrix=Matrix4.IDENTITY] Transforms geometry from model to world coordinates.
- * @property {boolean} [show=true]
  * @property {BufferPolylineMaterial} [material=BufferPolylineMaterial.DEFAULT_MATERIAL]
- * @property {number} [featureId]
- * @property {object} [pickObject]
  * @property {TypedArray} [positions]
  * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+ */
+
+/**
+ * @typedef {object} BufferPolylineCollectionOptions
+ * @property {"pixels"|"meters"} [options.widthUnits="pixels"] Unit of polyline widths in this collection:
+ *   <code>"pixels"</code> on the screen, or <code>"meters"</code> in world space. A clamped
+ *   {@link HeightReference} measures those meters on the ellipsoid surface, so elevation and terrain
+ *   slope stretch the drawn width. Widths in meters have an upper limit to reduce discontinuities
+ *   across tile seams.
  */
 
 /**
@@ -66,22 +68,7 @@ import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
  */
 class BufferPolylineCollection extends BufferPrimitiveCollection {
   /**
-   * @param {object} [options]
-   * @param {Matrix4} [options.modelMatrix=Matrix4.IDENTITY] Transforms geometry from model to world coordinates.
-   * @param {number} [options.primitiveCountMax=BufferPrimitiveCollection.DEFAULT_CAPACITY]
-   * @param {number} [options.vertexCountMax=BufferPrimitiveCollection.DEFAULT_CAPACITY]
-   * @param {boolean} [options.show=true]
-   * @param {ComponentDatatype} [options.positionDatatype=ComponentDatatype.DOUBLE]
-   * @param {boolean} [options.positionNormalized=false]
-   * @param {boolean} [options.allowPicking=false] When <code>true</code>, primitives are pickable with {@link Scene#pick}. When <code>false</code>, memory and initialization cost are lower.
-   * @param {BoundingSphere} [options.boundingVolume] Bounding volume, in world space, for the collection.
-   * @param {boolean} [options.debugShowBoundingVolume=false]
-   * @param {BlendOption} [options.blendOption=BlendOption.TRANSLUCENT] Determines how primitives in the collection are blended with the scene. Must be {@link BlendOption.OPAQUE} or {@link BlendOption.TRANSLUCENT}; {@link BlendOption.OPAQUE_AND_TRANSLUCENT} is not supported.
-   * @param {HeightReference} [options.heightReference=HeightReference.NONE]
-   * @param {"pixels"|"meters"} [options.widthUnits="pixels"] Unit of polyline widths in this collection:
-   *   <code>"pixels"</code> on the screen, or <code>"meters"</code> in world space. A clamped
-   *   {@link HeightReference} measures those meters on the ellipsoid surface, so elevation and terrain
-   *   slope stretch the drawn width.
+   * @param {Intersection<BufferPrimitiveCollectionOptions, BufferPolylineCollectionOptions>} [options]
    */
   constructor(options = Frozen.EMPTY_OBJECT) {
     super(options);
@@ -152,7 +139,7 @@ class BufferPolylineCollection extends BufferPrimitiveCollection {
    * calls, prefer to reuse a single BufferPolyline instance rather than
    * allocating a new instance on each call.
    *
-   * @param {BufferPolylineOptions} options
+   * @param {Intersection<BufferPrimitiveOptions, BufferPolylineOptions>} options
    * @param {BufferPolyline} result
    * @returns {BufferPolyline}
    * @override
@@ -198,6 +185,48 @@ class BufferPolylineCollection extends BufferPrimitiveCollection {
         this._renderContext,
       );
     }
+  }
+
+  /////////////////////////////////////////////////////////////////////////////
+  // ACCESSORS
+
+  /**
+   * Updates vertex positions over the specified range of primitives. For
+   * position-only updates to many primitives, `setPositions()` is more
+   * efficient than updating each primitive individually.
+   *
+   * Argument `positions` must contain the same total number of vertices as the
+   * target primitive range; vertices cannot be added/removed by this method.
+   *
+   * @param {TypedArray} positions
+   * @param {number} primitiveOffset
+   * @param {number} primitiveCount
+   */
+  setPositions(positions, primitiveOffset, primitiveCount) {
+    const polyline = polylineScratch;
+
+    this.get(primitiveOffset, polyline);
+    const vertexOffset = polyline.vertexOffset;
+
+    this.get(primitiveOffset + primitiveCount - 1, polyline);
+    const vertexCount =
+      polyline.vertexOffset + polyline.vertexCount - vertexOffset;
+
+    //>>includeStart('debug', pragmas.debug);
+    const srcConstructor = positions.constructor;
+    const dstConstructor = this._positionView.constructor;
+    assert(dstConstructor === srcConstructor, "Invalid array type");
+    assert(vertexCount * 3 === positions.length, "Invalid array length");
+    assert(
+      primitiveOffset + primitiveCount <= this._primitiveCount,
+      "Invalid primitive range",
+    );
+    //>>includeEnd('debug');
+
+    this._positionView.set(positions, vertexOffset * 3);
+
+    this._makeDirty(DirtyFlags.GEOMETRY, primitiveOffset, primitiveCount);
+    this._makeDirtyBoundingVolume();
   }
 }
 

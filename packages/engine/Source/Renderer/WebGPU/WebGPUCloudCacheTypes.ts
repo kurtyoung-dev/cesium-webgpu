@@ -1,4 +1,5 @@
 /// <reference types="@webgpu/types" />
+import { EncodedCartesian3, Matrix4 } from "@cesium/core";
 import { CloudSpatialOccupancy } from "./WebGPUCloudSpatialOccupancy.js";
 import { CloudWeatherBounds } from "./WebGPUCloudWeatherBounds.js";
 import { CloudDensityCache } from "./WebGPUCloudDensityCache.js";
@@ -33,8 +34,6 @@ import {
   type CloudShadowFrame,
 } from "./WebGPUCloudShadowFrame.js";
 import type { CloudShadowBindGroupCache } from "./WebGPUCloudShadowBindGroupCache.js";
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import Matrix4 from "../../Core/Matrix4.js";
 import {
   CLOUD_ATTACHMENT_DEFAULT_DEPTH_NORMALIZATION_METERS,
   CLOUD_MARCH_EMITTED_SLOT,

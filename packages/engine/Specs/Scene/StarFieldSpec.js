@@ -1,5 +1,4 @@
-import Cartesian3 from "../../Source/Core/Cartesian3.js";
-import Ellipsoid from "../../Source/Core/Ellipsoid.js";
+import { Cartesian3, Ellipsoid } from "@cesium/core";
 import FeatureRendererKey from "../../Source/Renderer/FeatureRendererKey.js";
 import Atmosphere from "../../Source/Scene/Atmosphere.js";
 import SceneMode from "../../Source/Scene/SceneMode.js";

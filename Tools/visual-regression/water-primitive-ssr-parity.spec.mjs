@@ -41,6 +41,13 @@
 //   M. Inertness mutants make each clause unreachable or restore the rejected
 //      formula on a copy of the source and require `assert.AssertionError`.
 
+import {
+  Cartesian3,
+  Ellipsoid,
+  EncodedCartesian3,
+  Math as CesiumMath,
+  Matrix4,
+} from "@cesium/core";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -49,11 +56,6 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import Ellipsoid from "../../packages/engine/Source/Core/Ellipsoid.js";
-import EncodedCartesian3 from "../../packages/engine/Source/Core/EncodedCartesian3.js";
-import CesiumMath from "../../packages/engine/Source/Core/Math.js";
-import Matrix4 from "../../packages/engine/Source/Core/Matrix4.js";
 import initNaga, {
   validate_wgsl as validateWgsl,
 } from "../shader-pipeline/naga-wasm-tools/naga_wasm_tools.js";

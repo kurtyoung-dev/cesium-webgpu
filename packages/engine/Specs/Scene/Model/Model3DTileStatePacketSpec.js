@@ -1,5 +1,4 @@
-import Cartesian3 from "../../../Source/Core/Cartesian3.js";
-import Color from "../../../Source/Core/Color.js";
+import { Cartesian3, Color } from "@cesium/core";
 import {
   applyModel3DTileStatePacket,
   refreshModel3DTileStatePacket,

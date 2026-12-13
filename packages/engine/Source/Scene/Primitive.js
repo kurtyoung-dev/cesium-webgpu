@@ -1,12 +1,14 @@
-import BoundingSphere from "../Core/BoundingSphere.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import ComponentDatatype from "../Core/ComponentDatatype.js";
-import Frozen from "../Core/Frozen.js";
-import defined from "../Core/defined.js";
-import destroyObject from "../Core/destroyObject.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import Matrix4 from "../Core/Matrix4.js";
-import RuntimeError from "../Core/RuntimeError.js";
+import {
+  BoundingSphere,
+  Cartesian3,
+  ComponentDatatype,
+  DeveloperError,
+  Frozen,
+  Matrix4,
+  RuntimeError,
+  defined,
+  destroyObject,
+} from "@cesium/core";
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
 import PrimitiveState from "./PrimitiveState.js";
 import SceneMode from "./SceneMode.js";

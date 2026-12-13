@@ -8,9 +8,7 @@
  * @private
  */
 
-import defined from "../../Core/defined.js";
-import DeveloperError from "../../Core/DeveloperError.js";
-import RuntimeError from "../../Core/RuntimeError.js";
+import { defined, DeveloperError, RuntimeError } from "@cesium/core";
 import WebGPUComputeCommand from "./WebGPUComputeCommand.js";
 import { trackComputePipelineCreation } from "./AsyncResourceMonitor.js";
 

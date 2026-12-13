@@ -19,13 +19,13 @@
 // NOTHING HERE IS EVIDENCE ABOUT THE ENGINE. The frames are fixtures chosen to
 // put each clause on a known side.
 
+import { queryToObject } from "@cesium/core";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
 import resolveCesiumViewerStartupOptions from "../../Apps/CesiumViewer/CesiumViewerStartupOptions.js";
-import queryToObject from "../../packages/engine/Source/Core/queryToObject.js";
 import { withLaneTmp } from "../lib/lane-tmp.mjs";
 import { decodePng } from "../lib/png-decode.mjs";
 import { encodeRgbaPng } from "../lib/png-rgba.mjs";

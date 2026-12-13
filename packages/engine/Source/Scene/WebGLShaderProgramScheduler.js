@@ -1,4 +1,4 @@
-import defined from "../Core/defined.js";
+import { defined } from "@cesium/core";
 import Pass from "../Renderer/Pass.js";
 
 const READY_LINK_STATE = "ready";

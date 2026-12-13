@@ -263,6 +263,7 @@ function makeOptions(combo, context, SceneMode, TerrainQuantization) {
     showUndergroundColor: false,
     translucent: false,
     vectorAntialias: combo.vectorAntialias,
+    applyVectors: true,
     enableEclipseGlobeShadow: combo.enableEclipseGlobeShadow,
     baseColorCorrect: false,
     fogCompanionEnabled: false,

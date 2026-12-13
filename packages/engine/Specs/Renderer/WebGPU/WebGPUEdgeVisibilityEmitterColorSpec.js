@@ -1,4 +1,4 @@
-import Cartesian4 from "../../../Source/Core/Cartesian4.js";
+import { Cartesian4 } from "@cesium/core";
 import { extractEdgeGeometry } from "../../../Source/Renderer/WebGPU/WebGPUEdgeVisibilityEmitter.js";
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -1,10 +1,12 @@
-import Check from "../Core/Check.js";
-import Frozen from "../Core/Frozen.js";
-import defined from "../Core/defined.js";
-import destroyObject from "../Core/destroyObject.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import PixelFormat from "../Core/PixelFormat.js";
-import PixelDatatype from "./PixelDatatype.js";
+import {
+  Check,
+  defined,
+  destroyObject,
+  DeveloperError,
+  Frozen,
+  PixelDatatype,
+  PixelFormat,
+} from "@cesium/core";
 
 function attachTexture(framebuffer, attachment, texture) {
   const gl = framebuffer._gl;

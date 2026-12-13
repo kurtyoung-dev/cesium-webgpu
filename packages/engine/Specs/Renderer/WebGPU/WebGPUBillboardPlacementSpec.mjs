@@ -37,19 +37,21 @@
  *
  * Run: node --test packages/engine/Specs/Renderer/WebGPU/WebGPUBillboardPlacementSpec.mjs
  */
+import {
+  BoundingRectangle,
+  Cartesian2,
+  Cartesian3,
+  Color,
+  defined,
+  EncodedCartesian3,
+  Matrix4,
+} from "@cesium/core";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 
-import BoundingRectangle from "../../../Source/Core/BoundingRectangle.js";
-import Cartesian2 from "../../../Source/Core/Cartesian2.js";
-import Cartesian3 from "../../../Source/Core/Cartesian3.js";
-import Color from "../../../Source/Core/Color.js";
-import defined from "../../../Source/Core/defined.js";
-import EncodedCartesian3 from "../../../Source/Core/EncodedCartesian3.js";
-import Matrix4 from "../../../Source/Core/Matrix4.js";
 import Billboard from "../../../Source/Scene/Billboard.js";
 import HeightReference from "../../../Source/Scene/HeightReference.js";
 import HorizontalOrigin from "../../../Source/Scene/HorizontalOrigin.js";

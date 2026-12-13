@@ -22,6 +22,7 @@
  * npm run test-model-webgpu
  * node --test packages/engine/Specs/Renderer/WebGPU/WebGPUPolylinePrimitivePickSpec.mjs
  */
+import { Cartesian3, Cartesian4, Matrix3, Matrix4 } from "@cesium/core";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -29,10 +30,6 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { bundle } from "../../../../../Tools/visual-regression/lib/engine-stub-bundler.mjs";
-import Cartesian3 from "../../../Source/Core/Cartesian3.js";
-import Cartesian4 from "../../../Source/Core/Cartesian4.js";
-import Matrix3 from "../../../Source/Core/Matrix3.js";
-import Matrix4 from "../../../Source/Core/Matrix4.js";
 import { installWebGPUTestConstants } from "./installWebGPUTestConstants.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));

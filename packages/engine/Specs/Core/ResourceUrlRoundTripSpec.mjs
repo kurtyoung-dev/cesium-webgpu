@@ -1,7 +1,7 @@
+import { getAbsoluteUri } from "@cesium/core";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import getAbsoluteUri from "../../Source/Core/getAbsoluteUri.js";
 import IonResource from "../../Source/Core/IonResource.js";
 import Resource from "../../Source/Core/Resource.js";
 

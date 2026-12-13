@@ -1,4 +1,4 @@
-import defined from "./defined.js";
+import { defined } from "@cesium/core";
 import RequestErrorEvent from "./RequestErrorEvent.js";
 import TrustedServers from "./TrustedServers.js";
 

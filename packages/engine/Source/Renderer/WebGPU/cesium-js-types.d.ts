@@ -568,10 +568,10 @@ interface CesiumCamera {
     aspectRatio?: number;
     projectionMatrix?: CesiumMatrix4;
     getProjectionMatrix?: (
-      clipSpaceConvention: import("../../Core/ClipSpaceConvention.js").ClipSpaceConventionRecord,
+      clipSpaceConvention: import("@cesium/core").ClipSpaceConventionRecord,
     ) => CesiumMatrix4;
     getInfiniteProjectionMatrix?: (
-      clipSpaceConvention: import("../../Core/ClipSpaceConvention.js").ClipSpaceConventionRecord,
+      clipSpaceConvention: import("@cesium/core").ClipSpaceConventionRecord,
     ) => CesiumMatrix4;
     // Screen-space-error denominator (2 * tan(fovy / 2)
     // for perspective frustums). Consumed by the WebGPU voxel SSE refine
@@ -710,7 +710,7 @@ interface CesiumGraphicsContext {
   readonly id: string;
   readonly rendererType: string;
   readonly isWebGPU: boolean;
-  readonly clipSpaceConvention: import("../../Core/ClipSpaceConvention.js").ClipSpaceConventionRecord;
+  readonly clipSpaceConvention: import("@cesium/core").ClipSpaceConventionRecord;
   readonly graphicsCapabilities: import("../GraphicsCapabilities.js").GraphicsCapabilitiesRecord;
   readonly limits: import("../GraphicsCapabilities.js").GraphicsCapabilitiesRecord;
   // Backend-agnostic predicates that Scene uses instead of `isWebGPU`.

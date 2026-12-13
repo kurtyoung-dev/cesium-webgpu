@@ -1,7 +1,5 @@
 /// <reference types="@webgpu/types" />
-import type BoundingSphere from "../../Core/BoundingSphere.js";
-import type Cartesian3 from "../../Core/Cartesian3.js";
-import type Matrix4 from "../../Core/Matrix4.js";
+import type { BoundingSphere, Cartesian3, Matrix4 } from "@cesium/core";
 import type { StubTextureWrapper } from "./Stubs/WebGLStubTypes.js";
 import type {
   ensurePropertyTextureResources,

@@ -1,7 +1,4 @@
-import Check from "../../Core/Check.js";
-import defined from "../../Core/defined.js";
-import Frozen from "../../Core/Frozen.js";
-import PixelFormat from "../../Core/PixelFormat.js";
+import { Check, defined, Frozen, PixelFormat } from "@cesium/core";
 import Sampler from "../../Renderer/Sampler.js";
 import Texture from "../../Renderer/Texture.js";
 import TextureMagnificationFilter from "../../Renderer/TextureMagnificationFilter.js";

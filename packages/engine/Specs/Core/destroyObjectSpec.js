@@ -1,4 +1,4 @@
-import { destroyObject } from "../../index.js";
+import { destroyObject } from "@cesium/core";
 
 describe("Core/destroyObject", function () {
   it("replaces instance-owned functions", function () {

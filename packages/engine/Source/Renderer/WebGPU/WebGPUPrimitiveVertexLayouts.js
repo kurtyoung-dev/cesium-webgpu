@@ -1,3 +1,4 @@
+import { defined } from "@cesium/core";
 /**
  * Vertex buffer layout descriptors, uniform buffer sizing, and compressed
  * vertex-decode configuration for the WebGPU Primitive rendering pipeline.
@@ -5,7 +6,6 @@
  * @private
  * @module WebGPUPrimitiveVertexLayouts
  */
-import defined from "../../Core/defined.js";
 
 // =========================================================================
 // Vertex Layout Configurations

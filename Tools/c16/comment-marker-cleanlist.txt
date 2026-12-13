@@ -33,7 +33,6 @@
 
 packages/widgets/Source
 packages/engine/Source/Workers
-packages/engine/Source/Scene/GltfPipeline
 packages/engine/Source/Shaders/Materials
 packages/engine/Source/Shaders/Voxels
 packages/engine/Source/Shaders/Appearances
@@ -789,7 +788,6 @@ packages/engine/Source/Renderer/WebGPU/WebGPUVideoTextureManager.ts
 # Renderer/WebGPU/** (lane Frea takes that directory). Current WHY constraints
 # remain inline beside the code.
 packages/engine/Source/Core/GeoidUndulationGrid.js
-packages/engine/Source/Core/GeometryPipeline.js
 packages/engine/Source/Core/VectorPipeline.js
 packages/engine/Source/Core/VerticalDatum.js
 packages/engine/Source/DataSources/EntityClusterGPU.js

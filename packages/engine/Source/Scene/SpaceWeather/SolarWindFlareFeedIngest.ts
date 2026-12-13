@@ -55,7 +55,7 @@
  *
  * @module Scene/SpaceWeather/SolarWindFlareFeedIngest
  */
-import DeveloperError from "../../Core/DeveloperError.js";
+import { DeveloperError } from "@cesium/core";
 import {
   SpaceWeatherFreshness,
   type SolarFlareState,

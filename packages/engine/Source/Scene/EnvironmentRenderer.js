@@ -4,7 +4,7 @@
  *
  * @private
  */
-import defined from "../Core/defined.js";
+import { defined } from "@cesium/core";
 import Pass from "../Renderer/Pass.js";
 
 /**

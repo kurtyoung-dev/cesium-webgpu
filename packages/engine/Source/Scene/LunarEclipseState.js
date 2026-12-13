@@ -1,3 +1,4 @@
+import { Cartesian3, defined, Math as CesiumMath } from "@cesium/core";
 // LunarEclipseState.js — Earth's shadow at the Moon, and the appearance law
 // both moon shaders read from it.
 //
@@ -33,10 +34,6 @@
 //
 // @private
 // @module LunarEclipseState
-
-import Cartesian3 from "../Core/Cartesian3.js";
-import CesiumMath from "../Core/Math.js";
-import defined from "../Core/defined.js";
 
 /**
  * Danjon's shadow enlargement — the factor the Earth's radius is multiplied

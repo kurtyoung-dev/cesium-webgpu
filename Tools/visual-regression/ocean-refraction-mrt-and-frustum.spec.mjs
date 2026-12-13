@@ -2,6 +2,7 @@
 // @purpose Executes OceanSurface out of its shipped WGSL source alongside WebGPUOceanDrawUniforms, WebGPUOceanRenderer, and WebGPUSceneRendererFrustumLoop, validates all Ocean WGSL modules through Naga + derivative uniformity, and kills all 7 refraction, opacity, slice, MRT, and pick-repack behavioral mutants with AssertionError. It also drives the shipped refraction stage on a no-surface globe-depth texel (an absorbed column), the real draw-time bind-group resolver on the refraction depth channel (binding 6), and the real frame loop's choice of the ocean's refraction depth over a globe that removes its sea and over one that keeps it, including a frame whose globe tiles drew their first pass with a fallback pipeline that has no lid (recorded by the real globe renderer's tile-command build), and float 61 under the depth debug view.
 // @status ACTIVE
 
+import { Matrix4 } from "@cesium/core";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -32,8 +33,6 @@ import {
   readEngineShader,
   ShaderDefine,
 } from "./lib/wgsl-variant.mjs";
-
-import Matrix4 from "../../packages/engine/Source/Core/Matrix4.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");

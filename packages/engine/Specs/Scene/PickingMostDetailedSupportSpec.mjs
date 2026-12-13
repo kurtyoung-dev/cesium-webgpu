@@ -99,14 +99,9 @@ const { default: Context } = await engine("Renderer/Context.js");
 const { default: WebGPUContext } = await engine(
   "Renderer/WebGPU/WebGPUContext.ts",
 );
-const { default: Cartesian3 } = await engine("Core/Cartesian3.js");
+const { Cartesian3, Cartographic, Ray, Ellipsoid, BoundingRectangle } =
+  await import("@cesium/core");
 const { default: PickDepth } = await engine("Scene/PickDepth.js");
-const { default: Cartographic } = await engine("Core/Cartographic.js");
-const { default: Ray } = await engine("Core/Ray.js");
-const { default: Ellipsoid } = await engine("Core/Ellipsoid.js");
-const { default: BoundingRectangle } = await engine(
-  "Core/BoundingRectangle.js",
-);
 const { default: SceneMode } = await engine("Scene/SceneMode.js");
 
 // ─────────────────────────────────────────────────────────── slice A ────────

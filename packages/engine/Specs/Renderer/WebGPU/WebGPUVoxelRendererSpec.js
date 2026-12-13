@@ -1,6 +1,4 @@
-import Cartesian3 from "../../../Source/Core/Cartesian3.js";
-import Event from "../../../Source/Core/Event.js";
-import Matrix4 from "../../../Source/Core/Matrix4.js";
+import { Cartesian3, Event, Matrix4 } from "@cesium/core";
 import {
   computeVoxelProxyFirstIndex,
   createVoxelProxyIndices,

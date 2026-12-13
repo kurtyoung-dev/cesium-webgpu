@@ -1,3 +1,4 @@
+import { defined } from "@cesium/core";
 /**
  * Full-featured FPS HUD that renders an absolutely-positioned Canvas2D
  * panel over a host element (typically the same parent as the Cesium
@@ -31,8 +32,6 @@
  * @private
  * @module FpsOverlay
  */
-
-import defined from "../Core/defined.js";
 
 const DEFAULT_WIDTH = 320;
 const DEFAULT_HEIGHT = 96;

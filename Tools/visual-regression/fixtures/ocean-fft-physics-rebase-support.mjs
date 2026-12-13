@@ -2,11 +2,9 @@
 // @purpose Shared statistical wave-field analyzers (Hs, 2D lag correlation, Gerstner crest convergence/foam covariance) and synchronous 12 km / 5,000 km ellipsoid rebase flight helper for ocean-fft-physics-refraction-rebase.spec.mjs.
 // @status ACTIVE
 
+import { Cartesian3, Ellipsoid, JulianDate } from "@cesium/core";
 import assert from "node:assert/strict";
 
-import Cartesian3 from "../../../packages/engine/Source/Core/Cartesian3.js";
-import Ellipsoid from "../../../packages/engine/Source/Core/Ellipsoid.js";
-import JulianDate from "../../../packages/engine/Source/Core/JulianDate.js";
 import VerticalDatum from "../../../packages/engine/Source/Core/VerticalDatum.js";
 import FeatureRendererKey from "../../../packages/engine/Source/Renderer/FeatureRendererKey.js";
 import OceanSurfacePrimitive from "../../../packages/engine/Source/Scene/OceanSurfacePrimitive.js";

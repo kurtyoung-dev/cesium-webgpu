@@ -1,4 +1,4 @@
-import CesiumMath from "../../Core/Math.js";
+import { Math as CesiumMath } from "@cesium/core";
 
 /**
  * A synthetic auroral oval, in the backend-agnostic Scene layer.

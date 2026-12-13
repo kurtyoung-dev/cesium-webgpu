@@ -190,7 +190,7 @@ export async function loadLifecycleApi(mutations = []) {
         'export * from "./packages/engine/Source/Scene/Weather/WeatherProvider.ts";',
         'export { default as CloudWeatherState } from "./packages/engine/Source/Scene/CloudWeatherState.js";',
         'export { default as TaskProcessor } from "./packages/engine/Source/Core/TaskProcessor.js";',
-        'export { default as JulianDate } from "./packages/engine/Source/Core/JulianDate.js";',
+        'export { default as JulianDate } from "./packages/core/Source/JulianDate.js";',
       ].join("\n"),
     },
   });

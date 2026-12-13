@@ -1,3 +1,10 @@
+import {
+  Cartesian3,
+  Cartographic,
+  Ellipsoid,
+  JulianDate,
+  Matrix3,
+} from "@cesium/core";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -8,12 +15,7 @@ import {
 
 import AstronomyEngineEphemerisProvider from "../../Source/Core/AstronomyEngineEphemerisProvider.js";
 import AstronomyEngineTimeAdapter from "../../Source/Core/AstronomyEngineTimeAdapter.js";
-import Cartesian3 from "../../Source/Core/Cartesian3.js";
-import Cartographic from "../../Source/Core/Cartographic.js";
 import CelestialEphemerisProvider from "../../Source/Core/CelestialEphemerisProvider.js";
-import Ellipsoid from "../../Source/Core/Ellipsoid.js";
-import JulianDate from "../../Source/Core/JulianDate.js";
-import Matrix3 from "../../Source/Core/Matrix3.js";
 import Simon1994EphemerisProvider from "../../Source/Core/Simon1994EphemerisProvider.js";
 import Transforms from "../../Source/Core/Transforms.js";
 

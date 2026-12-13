@@ -8,8 +8,7 @@
  * @module WebGPUPointCloudRenderer
  */
 
-import Cartesian3 from "../../Core/Cartesian3.js";
-import Matrix4 from "../../Core/Matrix4.js";
+import { Cartesian3, Matrix4 } from "@cesium/core";
 import Pass from "../Pass.js";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
 import { gpuData } from "./webgpuTypeHelpers.js";

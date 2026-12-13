@@ -13,26 +13,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: install node 22 (22.13 or later)
-        uses: actions/setup-node@v7
-        with:
-          node-version: '>=22.13.0 <23.0.0'
-      - name: npm install
-        run: npm install
+      - uses: ./.github/actions/install-dependencies
       - name: lint *.js
         run: npm run eslint
       - name: lint *.md
         run: npm run markdownlint
       - name: format code
         run: npm run prettier-check
-      - name: build
-        run: npm run build
-      - name: tsc
+      - name: build types
+        run: |
+          npm run build
+          npm run build-sandcastle
+          npm run build-ts
+      - name: lint types
         run: npm run tsc
-      - name: ast-grep test
-        run: npm exec --package=@ast-grep/cli --offline -- ast-grep test
-      - name: ast-grep scan
-        run: npm exec --package=@ast-grep/cli --offline -- ast-grep scan --context 3
+      - name: lint jsdoc
+        run: |
+          npm exec --package=@ast-grep/cli --offline -- ast-grep test
+          npm exec --package=@ast-grep/cli --offline -- ast-grep scan --context 3
   # Repo-local guard scripts, run on every push and pull request.
   #
   # These checks existed and were green for months without anything in CI
@@ -104,12 +102,7 @@ jobs:
       BRANCH: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v7
-      - name: install node 22 (22.13 or later)
-        uses: actions/setup-node@v7
-        with:
-          node-version: '>=22.13.0 <23.0.0'
-      - name: npm install
-        run: npm install
+      - uses: ./.github/actions/install-dependencies
       - name: build
         run: npm run build
       - name: coverage (firefox)
@@ -121,12 +114,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: install node 22 (22.13 or later)
-        uses: actions/setup-node@v7
-        with:
-          node-version: '>=22.13.0 <23.0.0'
-      - name: npm install
-        run: npm install
+      - uses: ./.github/actions/install-dependencies
       - name: release build
         run: npm run make-zip
       - name: release tests (chrome)
@@ -138,15 +126,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [22, 24]
+        version: [22, 24, 26]
     steps:
       - uses: actions/checkout@v7
-      - name: install node ${{ matrix.version }}
-        uses: actions/setup-node@v7
+      - uses: ./.github/actions/install-dependencies
         with:
           node-version: ${{ matrix.version }}
-      - name: npm install
-        run: npm install
       - name: release build
         run: npm run build-release
       - name: package cesium module

@@ -15,19 +15,21 @@
  * @private
  * @module WebGPUPrimitiveCommands
  */
-import AttributeCompression from "../../Core/AttributeCompression.js";
-import BoundingRectangle from "../../Core/BoundingRectangle.js";
-import Cartesian2 from "../../Core/Cartesian2.js";
-import Cartesian3 from "../../Core/Cartesian3.js";
-import ComponentDatatype from "../../Core/ComponentDatatype.js";
-import defined from "../../Core/defined.js";
-import DeveloperError from "../../Core/DeveloperError.js";
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import GeometryAttribute from "../../Core/GeometryAttribute.js";
-import Matrix3 from "../../Core/Matrix3.js";
-import Matrix4 from "../../Core/Matrix4.js";
+import {
+  AttributeCompression,
+  BoundingRectangle,
+  Cartesian2,
+  Cartesian3,
+  ComponentDatatype,
+  defined,
+  DeveloperError,
+  EncodedCartesian3,
+  GeometryAttribute,
+  Matrix3,
+  Matrix4,
+  PrimitiveType,
+} from "@cesium/core";
 import Pass from "../Pass.js";
-import PrimitiveType from "../../Core/PrimitiveType.js";
 import SceneMode from "../../Scene/SceneMode.js";
 import ShadowMode from "../../Scene/ShadowMode.js";
 import WebGPUBuffer from "./WebGPUBuffer.js";

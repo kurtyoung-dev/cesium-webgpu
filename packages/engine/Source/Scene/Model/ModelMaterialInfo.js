@@ -1,3 +1,4 @@
+import { defined } from "@cesium/core";
 /**
  * Renderer-agnostic material descriptor for glTF models.
  * Extracts material properties from ModelComponents.Material into a flat data
@@ -10,7 +11,6 @@
  * @private
  * @module ModelMaterialInfo
  */
-import defined from "../../Core/defined.js";
 
 /**
  * Material flag constants matching the WGSL shader bitfield.

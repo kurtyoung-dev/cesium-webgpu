@@ -1,6 +1,5 @@
+import { defined, destroyObject, DeveloperError } from "@cesium/core";
 import buildModuleUrl from "../Core/buildModuleUrl.js";
-import defined from "../Core/defined.js";
-import DeveloperError from "../Core/DeveloperError.js";
 import CubeMapPanorama from "./CubeMapPanorama.js";
 import SceneMode from "./SceneMode.js";
 import {
@@ -10,7 +9,6 @@ import {
   resolveSkyBoxResolution,
 } from "./SkyBoxResolutionPolicy.js";
 import StarField from "./StarField.js";
-import destroyObject from "../Core/destroyObject.js";
 
 /**
  * A sky box around the scene to draw stars.  The sky box is defined using the True Equator Mean Equinox (TEME) axes.

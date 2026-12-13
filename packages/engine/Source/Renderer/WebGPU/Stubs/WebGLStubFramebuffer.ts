@@ -17,7 +17,7 @@
 
 /// <reference types="@webgpu/types" />
 
-import createGuid from "../../../Core/createGuid.js";
+import { createGuid } from "@cesium/core";
 import type {
   WebGLStubState,
   LogUsageFn,

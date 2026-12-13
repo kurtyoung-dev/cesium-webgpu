@@ -82,7 +82,7 @@ export async function loadControls(mutations = [], { release = false } = {}) {
       contents: [
         'export {default as CloudVolumetrics} from "./packages/engine/Source/Scene/CloudVolumetrics.js";',
         'export {default as CloudCollection} from "./packages/engine/Source/Scene/CloudCollection.js";',
-        'export {default as DeveloperError} from "./packages/engine/Source/Core/DeveloperError.js";',
+        'export {default as DeveloperError} from "./packages/core/Source/DeveloperError.js";',
         'export * from "./packages/engine/Source/Renderer/WebGPU/WebGPUCloudSpatialProxyRootOptions.ts";',
         'export * from "./packages/engine/Source/Renderer/WebGPU/WebGPUCloudSpatialProxyQuery.ts";',
         'export * from "./packages/engine/Source/Renderer/WebGPU/WebGPUCloudSpatialProxyMaterial.ts";',

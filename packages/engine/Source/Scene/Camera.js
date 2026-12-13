@@ -1,27 +1,29 @@
-import BoundingSphere from "../Core/BoundingSphere.js";
-import Cartesian2 from "../Core/Cartesian2.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartesian4 from "../Core/Cartesian4.js";
-import Cartographic from "../Core/Cartographic.js";
-import Check from "../Core/Check.js";
-import Frozen from "../Core/Frozen.js";
-import defined from "../Core/defined.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import Ellipsoid from "../Core/Ellipsoid.js";
-import Event from "../Core/Event.js";
-import HeadingPitchRange from "../Core/HeadingPitchRange.js";
-import HeadingPitchRoll from "../Core/HeadingPitchRoll.js";
-import Intersect from "../Core/Intersect.js";
-import CesiumMath from "../Core/Math.js";
-import Matrix3 from "../Core/Matrix3.js";
-import Matrix4 from "../Core/Matrix4.js";
-import OrthographicFrustum from "../Core/OrthographicFrustum.js";
-import OrthographicOffCenterFrustum from "../Core/OrthographicOffCenterFrustum.js";
-import PerspectiveFrustum from "../Core/PerspectiveFrustum.js";
-import Quaternion from "../Core/Quaternion.js";
-import Ray from "../Core/Ray.js";
-import Rectangle from "../Core/Rectangle.js";
-import Transforms from "../Core/Transforms.js";
+import {
+  BoundingSphere,
+  Cartesian2,
+  Cartesian3,
+  Cartesian4,
+  Cartographic,
+  Check,
+  DeveloperError,
+  Ellipsoid,
+  Event,
+  FixedFrameTransforms,
+  Frozen,
+  HeadingPitchRange,
+  HeadingPitchRoll,
+  Intersect,
+  Math as CesiumMath,
+  Matrix3,
+  Matrix4,
+  OrthographicFrustum,
+  OrthographicOffCenterFrustum,
+  PerspectiveFrustum,
+  Quaternion,
+  Ray,
+  Rectangle,
+  defined,
+} from "@cesium/core";
 import CameraFlightPath from "./CameraFlightPath.js";
 import {
   updateMembers,
@@ -208,7 +210,7 @@ class Camera {
     this._rightWC = new Cartesian3();
 
     /**
-     * @type {PerspectiveFrustum|PerspectiveOffCenterFrustum|OrthographicFrustum}
+     * @type {PerspectiveFrustum|PerspectiveOffCenterFrustum|OrthographicFrustum|OrthographicOffCenterFrustum}
      * @default PerspectiveFrustum()
      */
     this.frustum = new PerspectiveFrustum();
@@ -377,7 +379,7 @@ class Camera {
     if (this._mode !== SceneMode.MORPHING) {
       const ellipsoid = this._projection.ellipsoid;
       const oldTransform = Matrix4.clone(this._transform, scratchHPRMatrix1);
-      const transform = Transforms.eastNorthUpToFixedFrame(
+      const transform = FixedFrameTransforms.eastNorthUpToFixedFrame(
         this.positionWC,
         ellipsoid,
         scratchHPRMatrix2,
@@ -398,7 +400,7 @@ class Camera {
     if (this._mode !== SceneMode.MORPHING) {
       const ellipsoid = this._projection.ellipsoid;
       const oldTransform = Matrix4.clone(this._transform, scratchHPRMatrix1);
-      const transform = Transforms.eastNorthUpToFixedFrame(
+      const transform = FixedFrameTransforms.eastNorthUpToFixedFrame(
         this.positionWC,
         ellipsoid,
         scratchHPRMatrix2,
@@ -419,7 +421,7 @@ class Camera {
     if (this._mode !== SceneMode.MORPHING) {
       const ellipsoid = this._projection.ellipsoid;
       const oldTransform = Matrix4.clone(this._transform, scratchHPRMatrix1);
-      const transform = Transforms.eastNorthUpToFixedFrame(
+      const transform = FixedFrameTransforms.eastNorthUpToFixedFrame(
         this.positionWC,
         ellipsoid,
         scratchHPRMatrix2,
@@ -1370,7 +1372,7 @@ class Camera {
     //>>includeEnd('debug');
     const scene = this._scene;
     const ellipsoid = scene.ellipsoid ?? Ellipsoid.default;
-    const transform = Transforms.eastNorthUpToFixedFrame(
+    const transform = FixedFrameTransforms.eastNorthUpToFixedFrame(
       target,
       ellipsoid,
       scratchLookAtMatrix4,
@@ -1396,11 +1398,11 @@ class Camera {
    *
    * @example
    * // 1. Using a cartesian offset
-   * const transform = Cesium.Transforms.eastNorthUpToFixedFrame(Cesium.Cartesian3.fromDegrees(-98.0, 40.0));
+   * const transform = Cesium.FixedFrameTransforms.eastNorthUpToFixedFrame(Cesium.Cartesian3.fromDegrees(-98.0, 40.0));
    * viewer.camera.lookAtTransform(transform, new Cesium.Cartesian3(0.0, -4790000.0, 3930000.0));
    *
    * // 2. Using a HeadingPitchRange offset
-   * const transform = Cesium.Transforms.eastNorthUpToFixedFrame(Cesium.Cartesian3.fromDegrees(-72.0, 40.0));
+   * const transform = Cesium.FixedFrameTransforms.eastNorthUpToFixedFrame(Cesium.Cartesian3.fromDegrees(-72.0, 40.0));
    * const heading = Cesium.Math.toRadians(50.0);
    * const pitch = Cesium.Math.toRadians(-20.0);
    * const range = 5000.0;
@@ -1995,7 +1997,7 @@ class Camera {
 
     const scene = this._scene;
     const ellipsoid = scene.ellipsoid ?? Ellipsoid.default;
-    const transform = Transforms.eastNorthUpToFixedFrame(
+    const transform = FixedFrameTransforms.eastNorthUpToFixedFrame(
       boundingSphere.center,
       ellipsoid,
       scratchflyToBoundingSphereTransform,

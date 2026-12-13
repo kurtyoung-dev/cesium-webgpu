@@ -20,7 +20,7 @@
  *      no-op, leaves every greppable token intact while the warning is dead.
  *
  * Phase ordering is load-bearing. `oneTimeWarning`
- * (packages/engine/Source/Core/oneTimeWarning.js:34) latches per identifier in
+ * (packages/core/Source/oneTimeWarning.js:34) latches per identifier in
  * a module-private map with no reset hook, so the "does not warn" phase MUST
  * run before the "does warn" phase — after the latch trips, "did not warn"
  * would pass vacuously. Both live inside ONE test() so no runner can reorder

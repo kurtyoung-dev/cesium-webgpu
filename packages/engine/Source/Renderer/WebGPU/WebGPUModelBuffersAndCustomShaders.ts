@@ -1,5 +1,5 @@
 /// <reference types="@webgpu/types" />
-import defined from "../../Core/defined.js";
+import { defined } from "@cesium/core";
 import { getWebGPUTextureForDevice } from "./Stubs/WebGLStubTexture.js";
 import {
   resetMaterialInfoView,
@@ -505,7 +505,6 @@ export function ensureModelCustomShaderResources(
   device: GPUDevice,
   model: ModelLike,
   cache: ModelWebGPUCache,
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   pipelineCache: PipelineCacheLike,
 ) {
   const customShader = model.customShader;

@@ -58,7 +58,7 @@
  *
  * @module Scene/SpaceWeather/SpaceWeatherFeedIngest
  */
-import DeveloperError from "../../Core/DeveloperError.js";
+import { DeveloperError } from "@cesium/core";
 import {
   SPACE_WEATHER_PACKET_VERSION,
   SpaceWeatherAuthority,

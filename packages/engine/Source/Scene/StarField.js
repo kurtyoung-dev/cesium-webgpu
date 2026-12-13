@@ -1,7 +1,4 @@
-import defined from "../Core/defined.js";
-import destroyObject from "../Core/destroyObject.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Ellipsoid from "../Core/Ellipsoid.js";
+import { Cartesian3, defined, destroyObject, Ellipsoid } from "@cesium/core";
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
 import {
   computeAtmosphereExtinctionCached,

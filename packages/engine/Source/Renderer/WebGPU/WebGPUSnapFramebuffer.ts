@@ -82,7 +82,7 @@
  * @private
  */
 
-import BoundingRectangle from "../../Core/BoundingRectangle.js";
+import { BoundingRectangle } from "@cesium/core";
 import { getWebGPUPickColorFormat } from "./WebGPUPickFramebuffer.js";
 import {
   alignedSnapBytesPerRow,

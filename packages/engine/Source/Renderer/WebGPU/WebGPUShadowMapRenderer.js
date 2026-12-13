@@ -6,7 +6,7 @@
  * @private
  * @module WebGPUShadowMapRenderer
  */
-import defined from "../../Core/defined.js";
+import { defined } from "@cesium/core";
 import Pass from "../Pass.js";
 import WebGPUBuffer from "./WebGPUBuffer.js";
 import { prepareTerrainShadowCastCommandUniforms } from "./WebGPUGlobeSurfaceTileBuffers.js";

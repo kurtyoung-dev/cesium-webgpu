@@ -1,4 +1,5 @@
-import { defined, GraphicsContext, RendererType } from "../../index.js";
+import { defined } from "@cesium/core";
+import { GraphicsContext, RendererType } from "../../index.js";
 
 import createCanvas from "../../../../Specs/createCanvas.js";
 import createSceneAsync from "../../../../Specs/createSceneAsync.js";

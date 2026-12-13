@@ -1,4 +1,4 @@
-import defined from "../Core/defined.js";
+import { defined } from "@cesium/core";
 import decodeMVT from "../Scene/decodeMVT.js";
 import buildVectorGltfFromMVT from "../Scene/buildVectorGltfFromMVT.js";
 import createTaskProcessorWorker from "./createTaskProcessorWorker.js";

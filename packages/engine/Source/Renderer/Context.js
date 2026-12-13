@@ -1,23 +1,26 @@
-import GraphicsContext from "./GraphicsContext.js";
-import FeatureRendererKey from "./FeatureRendererKey.js";
-import RendererType from "./RendererType.js";
+import {
+  Check,
+  Color,
+  ComponentDatatype,
+  DeveloperError,
+  Frozen,
+  Geometry,
+  GeometryAttribute,
+  Matrix4,
+  PixelDatatype,
+  PixelFormat,
+  PrimitiveType,
+  RuntimeError,
+  WebGLConstants,
+  createGuid,
+  defined,
+  destroyObject,
+} from "@cesium/core";
 import Buffer from "./Buffer.js";
+import FeatureRendererKey from "./FeatureRendererKey.js";
+import GraphicsContext from "./GraphicsContext.js";
+import RendererType from "./RendererType.js";
 import Sync from "./Sync.js";
-import Check from "../Core/Check.js";
-import Color from "../Core/Color.js";
-import ComponentDatatype from "../Core/ComponentDatatype.js";
-import createGuid from "../Core/createGuid.js";
-import Frozen from "../Core/Frozen.js";
-import defined from "../Core/defined.js";
-import destroyObject from "../Core/destroyObject.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import Geometry from "../Core/Geometry.js";
-import GeometryAttribute from "../Core/GeometryAttribute.js";
-import Matrix4 from "../Core/Matrix4.js";
-import PixelFormat from "../Core/PixelFormat.js";
-import PrimitiveType from "../Core/PrimitiveType.js";
-import RuntimeError from "../Core/RuntimeError.js";
-import WebGLConstants from "../Core/WebGLConstants.js";
 import ViewportQuadVS from "../Shaders/ViewportQuadVS.js";
 import BufferUsage from "./BufferUsage.js";
 import ClearCommand from "./ClearCommand.js";
@@ -25,7 +28,6 @@ import CubeMap from "./CubeMap.js";
 import DrawCommand from "./DrawCommand.js";
 import GraphicsCapabilities from "./GraphicsCapabilities.js";
 import PassState from "./PassState.js";
-import PixelDatatype from "./PixelDatatype.js";
 import RenderState from "./RenderState.js";
 import ShaderCache from "./ShaderCache.js";
 import ShaderProgram from "./ShaderProgram.js";
@@ -1440,7 +1442,7 @@ class Context extends GraphicsContext {
       width,
       height,
       pixelFormat,
-      PixelDatatype.toWebGLConstant(pixelDatatype, this),
+      PixelDatatype.toWebGLConstant(pixelDatatype, this._webgl2),
       0,
     );
     pixels._unBind();
@@ -1492,7 +1494,7 @@ class Context extends GraphicsContext {
       width,
       height,
       PixelFormat.RGBA,
-      PixelDatatype.toWebGLConstant(pixelDatatype, this),
+      PixelDatatype.toWebGLConstant(pixelDatatype, this._webgl2),
       pixels,
     );
 
@@ -1601,6 +1603,7 @@ class Context extends GraphicsContext {
       this._defaultNormalTexture && this._defaultNormalTexture.destroy();
     this._defaultCubeMap =
       this._defaultCubeMap && this._defaultCubeMap.destroy();
+    this._gl.getExtension("WEBGL_lose_context")?.loseContext();
 
     return destroyObject(this);
   }

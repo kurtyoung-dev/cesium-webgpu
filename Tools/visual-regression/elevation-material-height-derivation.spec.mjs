@@ -26,6 +26,13 @@
 // approach; the parser, the layout calculator, the envelope and the mutation legs here were
 // written independently against the files themselves.
 
+import {
+  Cartesian3,
+  Ellipsoid,
+  EncodedCartesian3,
+  Matrix3,
+  Matrix4,
+} from "@cesium/core";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -35,11 +42,6 @@ import { fileURLToPath } from "node:url";
 
 import ts from "typescript";
 
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import Ellipsoid from "../../packages/engine/Source/Core/Ellipsoid.js";
-import EncodedCartesian3 from "../../packages/engine/Source/Core/EncodedCartesian3.js";
-import Matrix3 from "../../packages/engine/Source/Core/Matrix3.js";
-import Matrix4 from "../../packages/engine/Source/Core/Matrix4.js";
 import Transforms from "../../packages/engine/Source/Core/Transforms.js";
 
 const REPO_ROOT = path.resolve(

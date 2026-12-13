@@ -1,6 +1,4 @@
-import Cartesian3 from "../../Source/Core/Cartesian3.js";
-import Cartographic from "../../Source/Core/Cartographic.js";
-import CesiumMath from "../../Source/Core/Math.js";
+import { Cartesian3, Cartographic, Math as CesiumMath } from "@cesium/core";
 import GeomagneticFrame, {
   WMM2025_DIPOLE,
 } from "../../Source/Scene/SpaceWeather/GeomagneticFrame.js";

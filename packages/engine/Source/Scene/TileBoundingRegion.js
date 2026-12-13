@@ -1,18 +1,20 @@
-import BoundingSphere from "../Core/BoundingSphere.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartographic from "../Core/Cartographic.js";
-import Check from "../Core/Check.js";
-import ColorGeometryInstanceAttribute from "../Core/ColorGeometryInstanceAttribute.js";
-import defined from "../Core/defined.js";
-import Ellipsoid from "../Core/Ellipsoid.js";
-import GeometryInstance from "../Core/GeometryInstance.js";
-import IntersectionTests from "../Core/IntersectionTests.js";
-import Matrix4 from "../Core/Matrix4.js";
-import OrientedBoundingBox from "../Core/OrientedBoundingBox.js";
-import Plane from "../Core/Plane.js";
-import Ray from "../Core/Ray.js";
-import Rectangle from "../Core/Rectangle.js";
-import RectangleOutlineGeometry from "../Core/RectangleOutlineGeometry.js";
+import {
+  BoundingSphere,
+  Cartesian3,
+  Cartographic,
+  Check,
+  ColorGeometryInstanceAttribute,
+  Ellipsoid,
+  GeometryInstance,
+  IntersectionTests,
+  Matrix4,
+  OrientedBoundingBox,
+  Plane,
+  Ray,
+  Rectangle,
+  RectangleOutlineGeometry,
+  defined,
+} from "@cesium/core";
 import PerInstanceColorAppearance from "./PerInstanceColorAppearance.js";
 import Primitive from "./Primitive.js";
 import SceneMode from "./SceneMode.js";
@@ -151,13 +153,13 @@ class TileBoundingRegion {
   }
 
   /**
-   * Determines which side of a plane this box is located.
+   * Determines which side of a plane this box is located:
+   * {@link Intersect.INSIDE} if the entire box is on the side the plane's normal points to,
+   * {@link Intersect.OUTSIDE} if the entire box is on the opposite side, or
+   * {@link Intersect.INTERSECTING} if the box intersects the plane.
    *
    * @param {Plane} plane The plane to test against.
-   * @returns {Intersect} {@link Intersect.INSIDE} if the entire box is on the side of the plane
-   *                      the normal is pointing, {@link Intersect.OUTSIDE} if the entire box is
-   *                      on the opposite side, and {@link Intersect.INTERSECTING} if the box
-   *                      intersects the plane.
+   * @returns {Intersect} The side of the plane the box is on.
    */
   intersectPlane(plane) {
     //>>includeStart('debug', pragmas.debug);

@@ -1,10 +1,12 @@
-import Cartesian3 from "../Core/Cartesian3.js";
-import Color from "../Core/Color.js";
-import defined from "../Core/defined.js";
-import destroyObject from "../Core/destroyObject.js";
-import Ellipsoid from "../Core/Ellipsoid.js";
-import Frozen from "../Core/Frozen.js";
-import Matrix4 from "../Core/Matrix4.js";
+import {
+  Cartesian3,
+  Color,
+  defined,
+  destroyObject,
+  Ellipsoid,
+  Frozen,
+  Matrix4,
+} from "@cesium/core";
 import Transforms from "../Core/Transforms.js";
 import VerticalDatum from "../Core/VerticalDatum.js";
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
@@ -24,7 +26,7 @@ import {
   resolveCelestialReflection,
   resolveOceanSimulationSeconds,
 } from "./OceanSurfacePrimitiveHelpers.js";
-import { packOceanVesselWakes } from "./OceanVesselWakePacker.ts";
+import { packOceanVesselWakes } from "./OceanVesselWakePacker.js";
 
 /**
  * An opt-in GPU FFT spectral ocean surface. A camera-anchored ENU grid patch is

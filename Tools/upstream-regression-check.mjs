@@ -35,8 +35,33 @@
  */
 
 import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import ts from "typescript";
+import { enableEngineTsResolution } from "./visual-regression/lib/engine-ts-resolver.mjs";
+
+registerHooks({
+  load(url, context, nextLoad) {
+    if (url.startsWith("file:") && url.endsWith(".ts")) {
+      const source = readFileSync(fileURLToPath(url), "utf8");
+      return {
+        format: "module",
+        source: ts.transpileModule(source, {
+          compilerOptions: {
+            module: ts.ModuleKind.ESNext,
+            target: ts.ScriptTarget.ES2022,
+            verbatimModuleSyntax: false,
+          },
+        }).outputText,
+        shortCircuit: true,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+enableEngineTsResolution();
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -56,13 +81,13 @@ const { default: Resource } = await import(
   `file://${join(root, "packages/engine/Source/Core/Resource.js")}`
 );
 const { default: TimeIntervalCollection } = await import(
-  `file://${join(root, "packages/engine/Source/Core/TimeIntervalCollection.js")}`
+  `file://${join(root, "packages/core/Source/TimeIntervalCollection.js")}`
 );
 const { default: TimeInterval } = await import(
-  `file://${join(root, "packages/engine/Source/Core/TimeInterval.js")}`
+  `file://${join(root, "packages/core/Source/TimeInterval.js")}`
 );
 const { default: JulianDate } = await import(
-  `file://${join(root, "packages/engine/Source/Core/JulianDate.js")}`
+  `file://${join(root, "packages/core/Source/JulianDate.js")}`
 );
 
 let passed = 0;
@@ -261,10 +286,10 @@ console.log("\n[4] Animation.js themeEle.innerHTML flush-left literal");
 console.log("\n[5] ModelReader.octDecode round-trip (#13433 arg order)");
 {
   const { default: AttributeCompression } = await import(
-    `file://${join(root, "packages/engine/Source/Core/AttributeCompression.js")}`
+    `file://${join(root, "packages/core/Source/AttributeCompression.js")}`
   );
   const { default: Cartesian3 } = await import(
-    `file://${join(root, "packages/engine/Source/Core/Cartesian3.js")}`
+    `file://${join(root, "packages/core/Source/Cartesian3.js")}`
   );
   const { default: ModelReader } = await import(
     `file://${join(root, "packages/engine/Source/Scene/Model/ModelReader.js")}`
@@ -345,11 +370,12 @@ console.log("\n[6] Ground-primitive batch showsUpdated cleanup (#13366)");
 }
 
 // ---------------------------------------------------------------------------
-// 7. EdgeVisibility degenerate-triangle guard — #13421 (Batch 299)
-//    Zero-area triangles produce a zero-length cross product; normalizing it
-//    threw DeveloperError. The fix guards on magnitudeSquared and skips the
-//    triangle. Source-text guard: the face-normal computation must check the
-//    cross magnitude before normalizing.
+// 7. EdgeVisibility degenerate-triangle guard — #13421 (Batch 299; updated v1.144)
+//    Cesium v1.144 replaced the CPU triangle cross-product loop with
+//    precomputed quantized silhouetteNormals normalized in place when
+//    `Cartesian3.magnitudeSquared(scratchNormal) > 0`, falling back to
+//    `(0, 0, 1)` for zero vectors so `Cartesian3.normalize` cannot throw
+//    DeveloperError on degenerate geometry.
 // ---------------------------------------------------------------------------
 console.log("\n[7] EdgeVisibility degenerate-triangle guard (#13421)");
 {
@@ -361,19 +387,17 @@ console.log("\n[7] EdgeVisibility degenerate-triangle guard (#13421)");
     "utf8",
   );
   const hasMagCheck =
-    /crossMagnitudeSquared\s*===\s*0\.0\s*\|\|\s*!Number\.isFinite\(\s*crossMagnitudeSquared\s*\)/.test(
+    /if\s*\(\s*Cartesian3\.magnitudeSquared\(\s*scratchNormal\s*\)\s*>\s*0\s*\)\s*\{\s*\n\s*Cartesian3\.normalize\(\s*scratchNormal\s*,\s*scratchNormal\s*\)/.test(
       src,
     );
-  // The unguarded Cartesian3.normalize(scratchCross,...) must be gone from the
-  // face-normal loop (replaced by multiplyByScalar(1/sqrt(magSq))).
-  const usesScaledNormalize =
-    /Cartesian3\.multiplyByScalar\(\s*scratchCross,\s*\n?\s*1\.0\s*\/\s*Math\.sqrt\(crossMagnitudeSquared\)/.test(
+  const hasZeroFallback =
+    /\}\s*else\s*\{\s*\n\s*scratchNormal\.x\s*=\s*0;\s*\n\s*scratchNormal\.y\s*=\s*0;\s*\n\s*scratchNormal\.z\s*=\s*1;/.test(
       src,
     );
-  check("face-normal loop guards on cross magnitude", hasMagCheck, true);
+  check("silhouette-normal loop guards on magnitudeSquared", hasMagCheck, true);
   check(
-    "face-normal loop normalizes via 1/sqrt(magSq)",
-    usesScaledNormalize,
+    "silhouette-normal loop sets unit fallback for zero normals",
+    hasZeroFallback,
     true,
   );
 }

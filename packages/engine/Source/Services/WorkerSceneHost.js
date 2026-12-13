@@ -51,7 +51,7 @@
  * @module WorkerSceneHost
  */
 
-import defined from "../Core/defined.js";
+import { defined } from "@cesium/core";
 import {
   MSG_INIT,
   MSG_RESIZE,

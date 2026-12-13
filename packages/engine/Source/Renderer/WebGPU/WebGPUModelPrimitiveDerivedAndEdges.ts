@@ -1,5 +1,5 @@
+import { Matrix4 } from "@cesium/core";
 /// <reference types="@webgpu/types" />
-import Matrix4 from "../../Core/Matrix4.js";
 
 // Scratch matrices for the edge-emitter MVP/MV build (avoids per-
 // primitive allocation inside the hot loop).

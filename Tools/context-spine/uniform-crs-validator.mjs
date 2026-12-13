@@ -436,7 +436,7 @@ export function extractUniformAndCrsContracts(fileContentsMap, out) {
       id,
       name: id.slice(4),
       kind: "crs-frame",
-      filePath: "packages/engine/Source/Core/GeographicProjection.js",
+      filePath: "packages/core/Source/GeographicProjection.js",
       startLine: 1,
       endLine: 1,
       signature: desc,

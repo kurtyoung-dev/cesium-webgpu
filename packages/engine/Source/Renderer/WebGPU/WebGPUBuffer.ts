@@ -11,8 +11,7 @@
 
 /// <reference types="@webgpu/types" />
 
-import DeveloperError from "../../Core/DeveloperError.js";
-import defined from "../../Core/defined.js";
+import { defined, DeveloperError } from "@cesium/core";
 import { gpuData } from "./webgpuTypeHelpers.js";
 
 /**

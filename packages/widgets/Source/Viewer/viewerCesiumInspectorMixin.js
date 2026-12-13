@@ -1,4 +1,5 @@
-import { defined, DeveloperError, wrapFunction } from "@cesium/engine";
+import { defined, DeveloperError } from "@cesium/core";
+import { wrapFunction } from "@cesium/engine";
 import CesiumInspector from "../CesiumInspector/CesiumInspector.js";
 
 /**

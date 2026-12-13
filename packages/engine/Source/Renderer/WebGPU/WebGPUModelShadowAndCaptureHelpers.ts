@@ -1,9 +1,11 @@
 /// <reference types="@webgpu/types" />
-import Cartesian3 from "../../Core/Cartesian3.js";
-import defined from "../../Core/defined.js";
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import Matrix3 from "../../Core/Matrix3.js";
-import Matrix4 from "../../Core/Matrix4.js";
+import {
+  Cartesian3,
+  defined,
+  EncodedCartesian3,
+  Matrix3,
+  Matrix4,
+} from "@cesium/core";
 import SceneMode from "../../Scene/SceneMode.js";
 import ShadowMode from "../../Scene/ShadowMode.js";
 import WebGPUBuffer from "./WebGPUBuffer.js";

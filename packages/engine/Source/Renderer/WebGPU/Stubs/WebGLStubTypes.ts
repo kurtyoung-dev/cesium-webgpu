@@ -11,7 +11,7 @@
 
 /// <reference types="@webgpu/types" />
 
-import type Color from "../../../Core/Color.js";
+import type { Color } from "@cesium/core";
 import type { WebGPUTextureMipGenerationOptions } from "../WebGPUMipmapGenerator.js";
 
 /**

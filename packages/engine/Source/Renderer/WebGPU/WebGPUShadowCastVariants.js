@@ -1,3 +1,4 @@
+import { defined } from "@cesium/core";
 /**
  * The shadow-cast vertex layout variant registry of
  * `WebGPUShadowMapRenderer.js`.
@@ -5,7 +6,6 @@
  * @private
  * @module WebGPUShadowCastVariants
  */
-import defined from "../../Core/defined.js";
 
 const _shadowLayoutWarned = new Set();
 

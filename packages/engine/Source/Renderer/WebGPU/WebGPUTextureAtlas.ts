@@ -13,13 +13,15 @@
  * @private
  */
 
-import defined from "../../Core/defined.js";
-import DeveloperError from "../../Core/DeveloperError.js";
-import destroyObject from "../../Core/destroyObject.js";
-import createGuid from "../../Core/createGuid.js";
-import CesiumMath from "../../Core/Math.js";
-import BoundingRectangle from "../../Core/BoundingRectangle.js";
-import Cartesian2 from "../../Core/Cartesian2.js";
+import {
+  BoundingRectangle,
+  Cartesian2,
+  createGuid,
+  defined,
+  destroyObject,
+  DeveloperError,
+  Math as CesiumMath,
+} from "@cesium/core";
 import { WebGPUTexture } from "./WebGPUTexture.js";
 import { gpuData } from "./webgpuTypeHelpers.js";
 

@@ -7,6 +7,8 @@ import {
   defined,
   GeometryInstance,
   Matrix4,
+} from "@cesium/core";
+import {
   PerInstanceColorAppearance,
   Primitive,
   SceneTransforms,

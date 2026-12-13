@@ -1,11 +1,9 @@
 // @purpose Asserts Event survives a throwing listener and EventHelper's remover never orphans another registration, through the engine's own Core modules.
 // @status ACTIVE
 
+import { Event, EventHelper } from "@cesium/core";
 import assert from "node:assert/strict";
 import test from "node:test";
-
-import Event from "../../packages/engine/Source/Core/Event.js";
-import EventHelper from "../../packages/engine/Source/Core/EventHelper.js";
 
 /**
  * Raises the event and returns the error a listener threw, or undefined when

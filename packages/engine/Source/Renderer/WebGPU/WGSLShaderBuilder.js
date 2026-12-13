@@ -1,3 +1,4 @@
+import { defined } from "@cesium/core";
 /**
  * Programmatic WGSL shader construction — the WebGPU equivalent of
  * ShaderBuilder.js for GLSL. Used by the Model/glTF pipeline and
@@ -38,7 +39,6 @@
  * const wgslSource = builder.build();
  * @module WGSLShaderBuilder
  */
-import defined from "../../Core/defined.js";
 
 // =========================================================================
 // WGSLStruct — dynamic struct generation for WGSL

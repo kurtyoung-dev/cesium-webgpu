@@ -1,3 +1,4 @@
+import { JulianDate } from "@cesium/core";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -5,7 +6,6 @@ import AstronomyEngineTimeAdapter, {
   J2000_TAI_MINUS_UTC_SECONDS,
   toAstronomyEngineUtcDays,
 } from "../../Source/Core/AstronomyEngineTimeAdapter.js";
-import JulianDate from "../../Source/Core/JulianDate.js";
 
 const secondsPerDay = 86400.0;
 

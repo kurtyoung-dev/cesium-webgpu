@@ -30,14 +30,13 @@
 // CRLF: this repo checks out with `core.autocrlf=true`; every reader below
 // normalises line endings before matching.
 
+import { defined, JulianDate } from "@cesium/core";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import JulianDate from "../../packages/engine/Source/Core/JulianDate.js";
-import defined from "../../packages/engine/Source/Core/defined.js";
 import OceanSurfacePrimitive, {
   cloneSimulationEpoch,
   resolveOceanSimulationSeconds,

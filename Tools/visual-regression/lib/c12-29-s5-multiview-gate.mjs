@@ -104,14 +104,14 @@ export const C12_29_S5_MULTIVIEW_WORKLOAD = Object.freeze({
 
 /** Exact semantic and acquisition provenance boundary. */
 export const C12_29_S5_MULTIVIEW_SOURCE_FILES = Object.freeze([
-  "packages/engine/Source/Core/BoundingRectangle.js",
-  "packages/engine/Source/Core/Cartesian2.js",
-  "packages/engine/Source/Core/Cartesian3.js",
-  "packages/engine/Source/Core/Cartographic.js",
-  "packages/engine/Source/Core/DeveloperError.js",
-  "packages/engine/Source/Core/OrthographicFrustum.js",
-  "packages/engine/Source/Core/PerspectiveFrustum.js",
-  "packages/engine/Source/Core/Ray.js",
+  "packages/core/Source/BoundingRectangle.js",
+  "packages/core/Source/Cartesian2.js",
+  "packages/core/Source/Cartesian3.js",
+  "packages/core/Source/Cartographic.js",
+  "packages/core/Source/DeveloperError.js",
+  "packages/core/Source/OrthographicFrustum.js",
+  "packages/core/Source/PerspectiveFrustum.js",
+  "packages/core/Source/Ray.js",
   "packages/engine/Source/Core/Transforms.js",
   "packages/engine/Source/Renderer/GraphicsContext.ts",
   "packages/engine/Source/Renderer/UniformState.js",

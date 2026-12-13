@@ -1,7 +1,9 @@
-import Cartesian3 from "../../../Source/Core/Cartesian3.js";
-import Cartesian4 from "../../../Source/Core/Cartesian4.js";
-import ClipSpaceConvention from "../../../Source/Core/ClipSpaceConvention.js";
-import Matrix4 from "../../../Source/Core/Matrix4.js";
+import {
+  Cartesian3,
+  Cartesian4,
+  ClipSpaceConvention,
+  Matrix4,
+} from "@cesium/core";
 import Pass from "../../../Source/Renderer/Pass.js";
 import {
   computeShadowCastRteMatrix,

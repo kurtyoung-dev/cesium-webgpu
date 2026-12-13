@@ -18,14 +18,16 @@
  * @module WebGPULabelRenderer
  */
 
-import BoundingRectangle from "../../Core/BoundingRectangle.js";
-import Cartesian2 from "../../Core/Cartesian2.js";
-import Color from "../../Core/Color.js";
-import defined from "../../Core/defined.js";
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import Cartesian3 from "../../Core/Cartesian3.js";
+import {
+  BoundingRectangle,
+  Cartesian2,
+  Cartesian3,
+  Color,
+  defined,
+  EncodedCartesian3,
+  Matrix4,
+} from "@cesium/core";
 import Pass from "../Pass.js";
-import Matrix4 from "../../Core/Matrix4.js";
 import HeightReference from "../../Scene/HeightReference.js";
 import SDFSettings from "../../Scene/SDFSettings.js";
 import VerticalOrigin from "../../Scene/VerticalOrigin.js";

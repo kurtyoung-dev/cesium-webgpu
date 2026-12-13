@@ -9,12 +9,15 @@
  * @module WebGPUVoxelRenderer
  */
 
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import Matrix4 from "../../Core/Matrix4.js";
-import Matrix3 from "../../Core/Matrix3.js";
-import Cartesian3 from "../../Core/Cartesian3.js";
 // Refresh the shape and OBB transforms before the backend branch so they are
 // current when the WebGPU feature renderer returns before the WebGL update body.
+import {
+  Cartesian3,
+  EncodedCartesian3,
+  Matrix3,
+  Matrix4,
+  oneTimeWarning,
+} from "@cesium/core";
 import {
   checkTransformAndBounds,
   updateShapeAndTransforms,
@@ -90,7 +93,6 @@ import {
   type VoxelUserCustomShaderLike,
   type VoxelUserShaderInfo,
 } from "./WebGPUVoxelCustomShaderCodegen.js";
-import oneTimeWarning from "../../Core/oneTimeWarning.js";
 
 // Per-device shader module cache so multiple VoxelPrimitives sharing the
 // same GPUDevice reuse a single compiled `GPUShaderModule`.

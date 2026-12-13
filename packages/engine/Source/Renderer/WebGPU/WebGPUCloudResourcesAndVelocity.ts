@@ -1,6 +1,5 @@
 /// <reference types="@webgpu/types" />
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import Cartesian3 from "../../Core/Cartesian3.js";
+import { Cartesian3, EncodedCartesian3 } from "@cesium/core";
 import Pass from "../Pass.js";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
 import WebGPUCollectionCameraUB from "./WebGPUCollectionCameraUB.js";

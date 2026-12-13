@@ -1,9 +1,9 @@
+import { Cartesian3 } from "@cesium/core";
 import {
   ELLIPSOID_BASE_UNIFORM_FLOATS,
   ELLIPSOID_BASE_UNIFORM_BYTES,
   packEllipsoidBaseUniforms,
 } from "../../../Source/Renderer/WebGPU/WebGPUEllipsoidRenderer.js";
-import Cartesian3 from "../../../Source/Core/Cartesian3.js";
 
 // Helpers — small fixtures used across multiple specs.
 function makeIdentityMVP() {

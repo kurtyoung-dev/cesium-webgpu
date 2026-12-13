@@ -1,12 +1,14 @@
+import {
+  Cartesian3,
+  GeographicProjection,
+  JulianDate,
+  Matrix3,
+  Matrix4,
+} from "@cesium/core";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import Cartesian3 from "../../Source/Core/Cartesian3.js";
 import CelestialEphemerisProvider from "../../Source/Core/CelestialEphemerisProvider.js";
-import GeographicProjection from "../../Source/Core/GeographicProjection.js";
-import JulianDate from "../../Source/Core/JulianDate.js";
-import Matrix3 from "../../Source/Core/Matrix3.js";
-import Matrix4 from "../../Source/Core/Matrix4.js";
 import Simon1994EphemerisProvider from "../../Source/Core/Simon1994EphemerisProvider.js";
 import Simon1994PlanetaryPositions from "../../Source/Core/Simon1994PlanetaryPositions.js";
 import Transforms from "../../Source/Core/Transforms.js";

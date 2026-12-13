@@ -62,7 +62,7 @@ const drawCommandPath = path.join(
   "packages/engine/Source/Renderer/WebGPU/WebGPUDrawCommand.ts",
 );
 const viewPath = path.join(root, "packages/engine/Source/Scene/View.js");
-const mathPath = path.join(root, "packages/engine/Source/Core/Math.js");
+const mathPath = path.join(root, "packages/core/Source/Math.js");
 const probePath = path.join(here, "probe-gsplat-classification-depth.mjs");
 const multifrustumProbePath = path.join(here, "probe-gsplat-multifrustum.mjs");
 const readNormalized = (file) =>

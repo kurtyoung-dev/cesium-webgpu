@@ -43,6 +43,11 @@
  *
  * @private
  */
+import {
+  EncodedCartesian3,
+  OrthographicFrustum,
+  OrthographicOffCenterFrustum,
+} from "@cesium/core";
 import { cloudMainBindGroupLayoutEntries } from "./WebGPUCloudMainLayout.js";
 import ProceduralCloudsWGSL from "../../Shaders/WebGPU/Environment/ProceduralClouds.js";
 import CloudRealizedPreviewDensityWGSL from "../../Shaders/WebGPU/Environment/CloudRealizedPreviewDensity.js";
@@ -166,9 +171,6 @@ import { getOrCreateCloudShadowBindGroup } from "./WebGPUCloudShadowBindGroupCac
 // high-precision march. Only the encoded floats in uniform slots 120-127 come
 // from here, and the shader reads them solely inside the
 // CLOUD_QF_HIGH_PRECISION branch.
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import OrthographicFrustum from "../../Core/OrthographicFrustum.js";
-import OrthographicOffCenterFrustum from "../../Core/OrthographicOffCenterFrustum.js";
 import SceneMode from "../../Scene/SceneMode.js";
 import {
   CLOUD_ATTACHMENT_DEFAULT_DEPTH_NORMALIZATION_METERS,

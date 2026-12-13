@@ -7,22 +7,24 @@
  *
  * @private
  */
-import Cartesian2 from "../Core/Cartesian2.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartographic from "../Core/Cartographic.js";
-import defined from "../Core/defined.js";
-import DeveloperError from "../Core/DeveloperError.js";
+import {
+  Cartesian2,
+  Cartesian3,
+  Cartographic,
+  defined,
+  DeveloperError,
+  EllipsoidGeodesic,
+  HeadingPitchRange,
+  IntersectionTests,
+  Math as CesiumMath,
+  Matrix3,
+  Matrix4,
+  OrthographicFrustum,
+  Quaternion,
+  Ray,
+  Rectangle,
+} from "@cesium/core";
 import EasingFunction from "../Core/EasingFunction.js";
-import EllipsoidGeodesic from "../Core/EllipsoidGeodesic.js";
-import HeadingPitchRange from "../Core/HeadingPitchRange.js";
-import IntersectionTests from "../Core/IntersectionTests.js";
-import CesiumMath from "../Core/Math.js";
-import Matrix3 from "../Core/Matrix3.js";
-import Matrix4 from "../Core/Matrix4.js";
-import OrthographicFrustum from "../Core/OrthographicFrustum.js";
-import Quaternion from "../Core/Quaternion.js";
-import Ray from "../Core/Ray.js";
-import Rectangle from "../Core/Rectangle.js";
 import Transforms from "../Core/Transforms.js";
 import { getHeading, getPitch } from "./CameraInternals.js";
 import MapMode2D from "./MapMode2D.js";

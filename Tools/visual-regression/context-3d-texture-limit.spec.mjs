@@ -149,16 +149,14 @@ const importEngine = (relativePath) =>
 const { default: GraphicsCapabilities } = await importEngine(
   "Renderer/GraphicsCapabilities.js",
 );
-const { default: WebGLConstants } = await importEngine(
-  "Core/WebGLConstants.js",
-);
-const { default: Cartesian3 } = await importEngine("Core/Cartesian3.js");
-const { default: RuntimeError } = await importEngine("Core/RuntimeError.js");
-const { default: DeveloperError } = await importEngine(
-  "Core/DeveloperError.js",
-);
-const { default: defined } = await importEngine("Core/defined.js");
-const { default: clone } = await importEngine("Core/clone.js");
+const {
+  WebGLConstants,
+  Cartesian3,
+  RuntimeError,
+  DeveloperError,
+  defined,
+  clone,
+} = await import("@cesium/core");
 const { default: FeatureRendererKey } = await importEngine(
   "Renderer/FeatureRendererKey.js",
 );

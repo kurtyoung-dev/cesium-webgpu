@@ -5,9 +5,7 @@
  * @private
  * @module WebGPUShadowCastPipelines
  */
-import defined from "../../Core/defined.js";
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import Matrix4 from "../../Core/Matrix4.js";
+import { defined, EncodedCartesian3, Matrix4 } from "@cesium/core";
 import WebGPUBuffer from "./WebGPUBuffer.js";
 import {
   makeBindGroupLayout,

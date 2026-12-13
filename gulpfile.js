@@ -1,21 +1,33 @@
-import { writeFileSync, copyFileSync, readFileSync, existsSync } from "fs";
-import { readFile, writeFile } from "fs/promises";
+import {
+  writeFileSync,
+  copyFileSync,
+  readFileSync,
+  existsSync,
+  globSync,
+  mkdirSync,
+} from "fs";
+import { readFile, rm, writeFile } from "fs/promises";
 import { join, basename, resolve, dirname } from "path";
 import { exec, execSync } from "child_process";
-import fetch from "node-fetch";
 import { createRequire } from "module";
 import { finished } from "stream/promises";
 
 import gulp from "gulp";
-import { globby } from "globby";
 import open from "open";
-import { rimraf } from "rimraf";
 import karma from "karma";
 import yargs from "yargs";
-import typeScript from "typescript";
 import { build as esbuild } from "esbuild";
 import { createInstrumenter } from "istanbul-lib-instrument";
+import { Extractor, ExtractorConfig } from "@microsoft/api-extractor";
+import { format as formatWithPrettier, resolveConfig } from "prettier";
 
+import { buildCore } from "./packages/core/scripts/build.js";
+import { buildGltf } from "./packages/gltf/scripts/build.js";
+import {
+  createCoverageFilter,
+  defaultESBuildOptions,
+  getWorkspaces,
+} from "./scripts/build-utilities.js";
 import {
   IncludeNameZeroMatchError,
   runKarmaTestServer,
@@ -34,8 +46,14 @@ import {
   wgslToJavaScript,
   copyVariantSharedAssets,
   startCesiumWatchBuild,
+  getCesiumReexports,
 } from "./scripts/build.js";
 import { planSpecTestLane } from "./scripts/specTestLanePlan.js";
+import { readNeedsShimList } from "./scripts/readNeedsShimList.js";
+
+/** @import { Plugin } from "esbuild"; */
+/** @import { FilePattern } from "karma"; */
+/** @import { Workspace } from "./scripts/build-utilities.js"; */
 
 // Determines the scope of the workspace packages. If the scope is set to cesium, the workspaces should be @cesium/engine.
 // This should match the scope of the dependencies of the root level package.json.
@@ -48,46 +66,69 @@ if (/\.0$/.test(version)) {
   version = version.substring(0, version.length - 2);
 }
 const karmaConfigFile = resolve("./Specs/karma.conf.cjs");
-function getWorkspaces(onlyDependencies = false) {
-  const dependencies = Object.keys(packageJson.dependencies);
-  return onlyDependencies
-    ? packageJson.workspaces.filter((workspace) => {
-        return dependencies.includes(
-          workspace.replace("packages", `@${scope}`),
-        );
-      })
-    : packageJson.workspaces;
+
+/**
+ * Strips the "@cesium/" scope and/or "packages/" prefix from a user-supplied --workspace CLI argument.
+ * @param {string} workspace e.g. "@cesium/engine", "packages/engine", or "engine".
+ * @returns {string} The bare workspace directory name, e.g. "engine".
+ */
+function normalizeWorkspaceArg(workspace) {
+  return workspace.replace(`@${scope}/`, "").replace(`packages/`, "");
+}
+
+/**
+ * Loads the karma runtime-asset file patterns a workspace declares it needs at
+ * test time (e.g. widgets needs engine's Workers/Assets/ThirdParty/CSS).
+ * Workspaces that don't need any simply don't export this.
+ * @param {string} workspace The workspace directory name, e.g. "engine" or "widgets".
+ * @returns {Promise<FilePattern[]>}
+ */
+async function getRuntimeTestAssetFiles(workspace) {
+  const { runtimeTestAssetFiles } = await import(
+    `./packages/${workspace}/scripts/build.js`
+  );
+  return runtimeTestAssetFiles ?? [];
 }
 
 const devDeployUrl = process.env.DEPLOYED_URL;
 
-const argv = yargs(process.argv).argv;
+// Command line arguments read by the gulp tasks in this file.
+const argv = yargs(process.argv)
+  .options({
+    all: { type: "boolean" },
+    browsers: { type: "string", description: "Comma-separated browser names" },
+    buildVersion: { type: "string" },
+    debug: { type: "boolean" },
+    debugCanvasHeight: { type: "number" },
+    debugCanvasWidth: { type: "number" },
+    exclude: { type: "string" },
+    failTaskOnError: { type: "boolean" },
+    grep: { type: "string" },
+    include: { type: "string" },
+    includeName: { type: "string" },
+    message: { type: "string" },
+    minify: { type: "boolean" },
+    node: { type: "boolean" },
+    private: { type: "boolean" },
+    production: { type: "boolean" },
+    release: { type: "boolean" },
+    removePragmas: { type: "boolean" },
+    sourcemap: { type: "boolean" },
+    status: { type: "string" },
+    suppressPassed: { type: "boolean" },
+    verbose: { type: "boolean" },
+    webglStub: { type: "boolean" },
+    webglValidation: { type: "boolean" },
+    workspace: { type: "string" },
+  })
+  .parseSync();
 const verbose = argv.verbose;
 
-const sourceFiles = [
-  "packages/engine/Source/**/*.js",
-  "!packages/engine/Source/*.js",
-  "packages/widgets/Source/**/*.js",
-  "!packages/widgets/Source/*.js",
-  "!packages/engine/Source/Shaders/**",
-  "!packages/engine/Source/ThirdParty/Workers/**",
-  "!packages/engine/Source/ThirdParty/google-earth-dbroot-parser.js",
-  "!packages/engine/Source/ThirdParty/_*",
-];
-
-const watchedSpecFiles = [
-  "packages/engine/Specs/**/*Spec.js",
-  "!packages/engine/Specs/SpecList.js",
-  "packages/widgets/Specs/**/*Spec.js",
-  "!packages/widgets/Specs/SpecList.js",
-  "Specs/*.js",
-  "!Specs/SpecList.js",
-  "Specs/TestWorkers/*.js",
-];
-const shaderFiles = [
-  "packages/engine/Source/Shaders/**/*.glsl",
-  "packages/engine/Source/ThirdParty/Shaders/*.glsl",
-];
+/**
+ * TypeScript projects (directories containing tsconfig.json) that are NOT
+ * already listed as workspaces. Included when running `npm run tsc`.
+ */
+const nonWorkspaceTsProjects = ["packages/sandcastle/gallery"];
 
 export async function build() {
   // Configure build options from command line arguments.
@@ -109,10 +150,6 @@ export async function build() {
   console.log("Converting WGSL shaders to JavaScript modules...");
   await wgslToJavaScript(minify, "Build/minifyShaders.state", "engine");
 
-  // Compile TypeScript before bundling
-  console.log("Compiling TypeScript...");
-  await tsc();
-
   const buildOptions = {
     iife: true,
     minify: minify,
@@ -122,25 +159,32 @@ export async function build() {
     // buildCesium regenerates the GLSL modules in the flavour converted above.
     glslMinify: minify,
   };
+  const packageBuildOptions = { minify: minify };
 
   // Configure build target.
   const workspace = argv.workspace ? argv.workspace : undefined;
 
-  if (workspace === `@${scope}/engine`) {
-    return buildEngine(buildOptions);
+  if (workspace === `@${scope}/core`) {
+    return buildCore(packageBuildOptions);
+  } else if (workspace === `@${scope}/gltf`) {
+    return buildGltf(packageBuildOptions);
+  } else if (workspace === `@${scope}/engine`) {
+    return buildEngine(packageBuildOptions);
   } else if (workspace === `@${scope}/widgets`) {
-    return buildWidgets(buildOptions);
+    return buildWidgets(packageBuildOptions);
   }
 
-  await buildEngine(buildOptions);
-  await buildWidgets(buildOptions);
+  await buildCore(packageBuildOptions);
+  await buildGltf(packageBuildOptions);
+  await buildEngine(packageBuildOptions);
+  await buildWidgets(packageBuildOptions);
   await buildCesium(buildOptions);
 }
 export default build;
 
 export const buildWatch = gulp.series(build, async function buildWatch() {
   const minify = argv.minify ? argv.minify : false;
-  const removePragmas = argv.pragmas ? argv.pragmas : false;
+  const removePragmas = argv.removePragmas ? argv.removePragmas : false;
   const sourcemap = argv.sourcemap ? argv.sourcemap : true;
 
   // An incremental build rewrites its output, the combined spec bundle and the
@@ -154,7 +198,7 @@ export const buildWatch = gulp.series(build, async function buildWatch() {
     sourcemap: sourcemap,
   });
 
-  gulp.watch(shaderFiles, watch.rebuildGlsl);
+  gulp.watch(["packages/engine/Source/Shaders/**/*.glsl"], watch.rebuildGlsl);
 
   // Watch WGSL shader files for WebGPU
   gulp.watch(
@@ -164,15 +208,23 @@ export const buildWatch = gulp.series(build, async function buildWatch() {
 
   gulp.watch(
     [
-      ...sourceFiles,
-      // Shader results are generated in the previous watch task; no need to rebuild twice
-      "!Source/Shaders/**",
+      "packages/core/Source/**/*.js",
+      "packages/gltf/Source/**/*.js",
+      "packages/engine/Source/**/*.js",
+      "packages/engine/Source/**/*.ts",
+      "packages/widgets/Source/**/*.js",
+      "!packages/engine/Source/Shaders/**",
     ],
     watch.rebuildSources,
   );
 
   gulp.watch(
-    watchedSpecFiles,
+    [
+      "packages/core/Specs/**/*Spec.js",
+      "packages/gltf/Specs/**/*Spec.js",
+      "packages/engine/Specs/**/*Spec.js",
+      "packages/widgets/Specs/**/*Spec.js",
+    ],
     {
       events: ["add", "unlink"],
     },
@@ -180,7 +232,12 @@ export const buildWatch = gulp.series(build, async function buildWatch() {
   );
 
   gulp.watch(
-    watchedSpecFiles,
+    [
+      "packages/core/Specs/**/*Spec.js",
+      "packages/gltf/Specs/**/*Spec.js",
+      "packages/engine/Specs/**/*Spec.js",
+      "packages/widgets/Specs/**/*Spec.js",
+    ],
     {
       events: ["change"],
     },
@@ -194,63 +251,77 @@ export const buildWatch = gulp.series(build, async function buildWatch() {
     process.exit(0);
   });
 });
-
 export async function buildTs() {
+  /** @type {string[]} */
   let workspaces;
-  if (argv.workspace && !Array.isArray(argv.workspace)) {
-    workspaces = [argv.workspace];
-  } else if (argv.workspace) {
-    workspaces = argv.workspace;
-  } else {
+  if (!argv.workspace) {
     workspaces = getWorkspaces(true);
+  } else if (Array.isArray(argv.workspace)) {
+    workspaces = argv.workspace.map(normalizeWorkspaceArg);
+  } else {
+    workspaces = [normalizeWorkspaceArg(argv.workspace)];
   }
 
-  // Generate types for passed packages in order.
-  const importModules = {};
   for (const workspace of workspaces) {
-    const directory = workspace
-      .replace(`@${scope}/`, "")
-      .replace(`packages/`, "");
-    const workspaceModules = await generateTypeScriptDefinitions(
-      directory,
-      `packages/${directory}/index.d.ts`,
-      `packages/${directory}/tsd-conf.json`,
-      // The engine package needs additional processing for its enum strings
-      directory === "engine" ? processEngineSource : undefined,
-      // Handle engine's module naming exceptions
-      directory === "engine" ? processEngineModules : undefined,
-      importModules,
-    );
-    importModules[directory] = workspaceModules;
+    execSync(`npm run build-ts --workspace @${scope}/${workspace}`, {
+      stdio: "inherit",
+    });
   }
 
-  if (argv.workspace) {
-    return;
+  if (!argv.workspace) {
+    await generateCesiumTypeScriptDefinitions();
+  }
+}
+
+/**
+ * Runs tsd-jsdoc to generate the type declarations for the workspace given by
+ * `--workspace`. Earlier workspaces are imported using their existing declarations.
+ */
+export async function runTsdJsdoc() {
+  if (!argv.workspace || Array.isArray(argv.workspace)) {
+    throw new Error("runTsdJsdoc requires exactly one --workspace.");
+  }
+  const workspace = normalizeWorkspaceArg(argv.workspace);
+
+  /** @type {Object<string, Set<string>>} */
+  const dependencyExports = {};
+  const allWorkspaces = getWorkspaces(true);
+  for (const dependency of allWorkspaces.slice(
+    0,
+    allWorkspaces.indexOf(workspace),
+  )) {
+    dependencyExports[dependency] = readWorkspaceExports(dependency);
   }
 
-  // Generate types for CesiumJS.
-  await createTypeScriptDefinitions();
+  await generateWorkspaceTypeScriptDefinitions(
+    workspace,
+    `packages/${workspace}/index.d.ts`,
+    `packages/${workspace}/tsd-conf.json`,
+    // The engine package needs its own Viewer circular-dependency workaround.
+    workspace === "engine" ? processEngineSource : undefined,
+    dependencyExports,
+  );
 }
 
 export async function tsc() {
   const tscBin = require.resolve("typescript/bin/tsc");
-  let workspaces;
+  /** @type {string[]} */
+  let projects;
   if (argv.workspace && !Array.isArray(argv.workspace)) {
-    workspaces = [argv.workspace];
+    projects = [argv.workspace];
   } else if (argv.workspace) {
-    workspaces = argv.workspace;
+    projects = argv.workspace;
   } else {
     execSync(`node "${tscBin}" --project tsconfig.json`, {
       stdio: "inherit",
     });
 
-    workspaces = getWorkspaces(true);
+    projects = getWorkspaces(true);
+    projects.push(...nonWorkspaceTsProjects);
   }
 
-  for (const workspace of workspaces) {
-    const directory = workspace
-      .replace(`@${scope}/`, "")
-      .replace(`packages/`, "");
+  for (const project of projects) {
+    const directory = normalizeWorkspaceArg(project);
 
     const tsconfigPath = `packages/${directory}/tsconfig.json`;
     if (existsSync(tsconfigPath)) {
@@ -279,9 +350,11 @@ const filesToClean = [
 ];
 
 export async function clean() {
-  await rimraf("Build");
-  const files = await globby(filesToClean);
-  return Promise.all(files.map((file) => rimraf(file)));
+  await rm("Build", { recursive: true, force: true });
+  const files = globSync(filesToClean);
+  return Promise.all(
+    files.map((file) => rm(file, { recursive: true, force: true })),
+  );
 }
 
 async function clocSource() {
@@ -292,7 +365,7 @@ async function clocSource() {
     cmdLine =
       "npx cloc" +
       " --quiet --progress-rate=0" +
-      " packages/engine/Source/ packages/widgets/Source --exclude-dir=Assets,ThirdParty,Workers";
+      " packages/engine/Source/ packages/widgets/Source packages/core/Source packages/gltf/Source --exclude-dir=Assets,ThirdParty,Workers";
 
     exec(cmdLine, function (error, stdout, stderr) {
       if (error) {
@@ -301,7 +374,7 @@ async function clocSource() {
       }
       console.log("Source:");
       console.log(stdout);
-      resolve();
+      resolve(undefined);
     });
   });
 
@@ -311,7 +384,7 @@ async function clocSource() {
     cmdLine =
       "npx cloc" +
       " --quiet --progress-rate=0" +
-      " Specs/ packages/engine/Specs packages/widgets/Specs --exclude-dir=Data --not-match-f=SpecList.js --not-match-f=eslint.config.js";
+      " Specs/ packages/engine/Specs packages/widgets/Specs packages/core/Specs packages/gltf/Specs --exclude-dir=Data --not-match-f=SpecList.js --not-match-f=eslint.config.js";
     exec(cmdLine, function (error, stdout, stderr) {
       if (error) {
         console.log(stderr);
@@ -319,7 +392,7 @@ async function clocSource() {
       }
       console.log("Specs:");
       console.log(stdout);
-      resolve();
+      resolve(undefined);
     });
   });
 }
@@ -356,30 +429,39 @@ export async function prepare() {
   );
 
   // Copy jasmine runner files into Specs
-  const files = await globby([
-    "node_modules/jasmine-core/lib/jasmine-core",
-    "!node_modules/jasmine-core/lib/jasmine-core/example",
-  ]);
+  const files = globSync(["node_modules/jasmine-core/lib/jasmine-core/**"], {
+    exclude: ["node_modules/jasmine-core/lib/jasmine-core/example/**"],
+  });
 
   const stream = gulp.src(files).pipe(gulp.dest("Specs/jasmine"));
   await finished(stream);
   return stream;
 }
 
-export const cloc = gulp.series(clean, clocSource);
+export async function cloc() {
+  await clean();
+  await clocSource();
+}
 
 //Builds the documentation
 export async function buildDocs() {
   const generatePrivateDocumentation = argv.private ? "--private" : "";
 
+  const env = Object.assign({}, process.env, {
+    CESIUM_VERSION: version,
+    CESIUM_PACKAGES: getWorkspaces(true),
+  });
+  // --private already makes jsdoc reveal @private symbols; skip hiding
+  // @internal ones too in that case, so --private shows everything.
+  if (!argv.private) {
+    env.CESIUM_HIDE_INTERNAL = "true";
+  }
+
   execSync(
     `npx jsdoc --configure Tools/jsdoc/conf.json --pedantic ${generatePrivateDocumentation}`,
     {
       stdio: "inherit",
-      env: Object.assign({}, process.env, {
-        CESIUM_VERSION: version,
-        CESIUM_PACKAGES: getWorkspaces(true),
-      }),
+      env,
     },
   );
 
@@ -391,92 +473,65 @@ export async function buildDocs() {
   return stream;
 }
 
-export async function buildDocsWatch() {
+export async function websiteRelease() {
+  await buildCore({});
+  await buildGltf({});
+  await buildEngine({});
+  await buildWidgets({});
+  // Generate Build/CesiumUnminified
+  await buildCesium({
+    minify: false,
+    removePragmas: false,
+    node: false,
+  });
+  // Generate Build/Cesium
+  await buildCesium({
+    minify: true,
+    removePragmas: true,
+    node: false,
+  });
+  // Generate Build/Sandcastle/CesiumUnminified
+  await buildCesium({
+    minify: false,
+    removePragmas: false,
+    node: false,
+    outputDirectory: join("Build", "Sandcastle", "CesiumUnminified"),
+  });
   await buildDocs();
-  console.log("Listening for changes in documentation...");
-  return gulp.watch(sourceFiles, buildDocs);
 }
 
-export const websiteRelease = gulp.series(
-  buildEngine,
-  buildWidgets,
-  function websiteReleaseBuild() {
-    return buildCesium({
-      minify: false,
-      removePragmas: false,
-      node: false,
-    });
-  },
-  function websiteReleaseBuildMinified() {
-    return buildCesium({
-      minify: true,
-      removePragmas: true,
-      node: false,
-    });
-  },
-  function combineForSandcastle() {
-    const outputDirectory = join("Build", "Sandcastle", "CesiumUnminified");
-    return buildCesium({
-      minify: false,
-      removePragmas: false,
-      node: false,
-      outputDirectory: outputDirectory,
-    });
-  },
-  buildDocs,
-);
-
-export const buildRelease = gulp.series(
-  buildEngine,
-  buildWidgets,
+export async function buildRelease() {
+  await buildCore({});
+  await buildGltf({});
+  await buildEngine({});
+  await buildWidgets({});
   // Generate Build/CesiumUnminified — DUAL variant (default: WebGPU first)
-  function buildCesiumForNode() {
-    return buildCesium({
-      minify: false,
-      removePragmas: false,
-      node: true,
-      sourcemap: false,
-      variant: "dual",
-    });
-  },
+  await buildCesium({
+    development: false,
+    minify: false,
+    removePragmas: false,
+    node: true,
+    sourcemap: false,
+    variant: "dual",
+  });
   // Generate Build/Cesium — DUAL variant minified
-  function buildMinifiedCesiumForNode() {
-    return buildCesium({
-      minify: true,
-      removePragmas: true,
-      node: true,
-      sourcemap: false,
-      variant: "dual",
-    });
-  },
-);
+  await buildCesium({
+    development: false,
+    minify: true,
+    removePragmas: true,
+    node: true,
+    sourcemap: false,
+    variant: "dual",
+  });
+}
 
 // ─── Build-variant tasks ────────────────────────────────────────────────
-//
-// Each of the variants is opt-in via its own gulp task. Run
-// `npx gulp buildAllVariants` to produce all three side-by-side. The
-// dual variant goes to Build/Cesium{Unminified} (the historical paths)
-// so existing tooling and downstream consumers don't break.
-//
-//   buildCesiumWebGLOnly      → Build/CesiumWebGL{Unminified}
-//   buildCesiumWebGPUOnly     → Build/CesiumWebGPU{Unminified}
-//   buildCesiumDual           → Build/Cesium{Unminified}            (DEFAULT)
-//
-// The dual build's runtime renderer can still be flipped per-Viewer
-// via `contextOptions.renderer`. The variant choice here selects what
-// CODE is in the bundle, not what runs at boot.
-//
-// Performance note: `buildEngine` and `buildWidgets` produce
-// variant-independent output (`packages/{engine,widgets}/Build/...`),
-// so the standalone variant tasks rebuild them once each. The combined
-// `buildAllVariants` task hoists them so they run exactly ONCE before
-// all three consolidated bundles, cutting ~10s of redundant work per
-// extra variant.
 
 const buildCesiumVariant = (variant) =>
   gulp.series(
     function buildCesiumVariantUnminified() {
       return buildCesium({
+        development: false,
         minify: false,
         removePragmas: false,
         node: true,
@@ -496,35 +551,33 @@ const buildCesiumVariant = (variant) =>
     },
   );
 
-// Standalone variant tasks — rebuild engine + widgets each time, suitable
-// for "I just want one variant" workflows.
 export const buildCesiumWebGLOnly = gulp.series(
+  buildCore,
+  buildGltf,
   buildEngine,
   buildWidgets,
   buildCesiumVariant("webgl-only"),
 );
 export const buildCesiumWebGPUOnly = gulp.series(
+  buildCore,
+  buildGltf,
   buildEngine,
   buildWidgets,
   buildCesiumVariant("webgpu-only"),
 );
 export const buildCesiumDual = gulp.series(
+  buildCore,
+  buildGltf,
   buildEngine,
   buildWidgets,
   buildCesiumVariant("dual"),
 );
 
-// Fast variant builder used by `buildAllVariants` after the dual variant
-// has populated the shared assets (workers, CSS, ThirdParty, Widgets,
-// Assets) into Build/Cesium{Unminified}/. The variant runs only the
-// JS-bundling steps that depend on the variant flag, then a copy step
-// mirrors the dual variant's shared output dirs into the variant's
-// output dir. Saves ~5–8 seconds per variant build vs the standalone
-// path that rebuilds workers/CSS/specs from source.
 const buildCesiumVariantFast = (variant) =>
   gulp.series(
     function buildCesiumVariantUnminifiedFast() {
       return buildCesium({
+        development: false,
         minify: false,
         removePragmas: false,
         node: true,
@@ -545,18 +598,13 @@ const buildCesiumVariantFast = (variant) =>
       });
     },
     function copyVariantAssets() {
-      // Mirror the dual variant's shared outputs (workers, CSS, assets)
-      // into this variant's output dir for both unminified + minified.
       return copyVariantSharedAssets("dual", variant);
     },
   );
 
-// Combined task — runs engine + widgets exactly ONCE, then bundles all
-// three variants in sequence. The dual variant runs the slow path
-// (it's responsible for producing the shared assets that the variant
-// builds will copy from), then webgl-only and webgpu-only run the
-// fast path with shared-asset copy from the dual output.
 export const buildAllVariants = gulp.series(
+  buildCore,
+  buildGltf,
   buildEngine,
   buildWidgets,
   buildCesiumVariant("dual"),
@@ -564,33 +612,34 @@ export const buildAllVariants = gulp.series(
   buildCesiumVariantFast("webgpu-only"),
 );
 
-export const release = gulp.series(
-  buildRelease,
-  gulp.parallel(buildTs, buildDocs),
-);
+export async function release() {
+  await buildRelease();
+  await Promise.all([buildTs(), buildDocs()]);
+}
 
 export const postversion = async function () {
   const workspace = argv.workspace;
   if (!workspace) {
     return;
   }
-  const directory = workspace.replaceAll(`@${scope}/`, ``);
+  const directory = normalizeWorkspaceArg(workspace);
   const workspacePackageJson = require(`./packages/${directory}/package.json`);
   const version = workspacePackageJson.version;
 
   // Iterate through all package JSONs that may depend on the updated package and
   // update the version of the updated workspace.
-  const packageJsons = await globby([
+  const packageJsons = globSync([
     "./package.json",
     "./packages/*/package.json",
   ]);
   const promises = packageJsons.map(async (packageJsonPath) => {
+    const fullPackageJsonPath = resolve(packageJsonPath);
     // Ensure that we don't check the updated workspace itself.
     if (basename(dirname(packageJsonPath)) === directory) {
       return;
     }
     // Ensure that we only update workspaces where the dependency to the updated workspace already exists.
-    const packageJson = require(packageJsonPath);
+    const packageJson = JSON.parse(readFileSync(fullPackageJsonPath, "utf-8"));
     if (!Object.hasOwn(packageJson.dependencies, workspace)) {
       console.log(
         `Skipping update for ${workspace} as it is not a dependency.`,
@@ -599,7 +648,10 @@ export const postversion = async function () {
     }
     // Update the version for the updated workspace.
     packageJson.dependencies[workspace] = `^${version}`;
-    await writeFile(packageJsonPath, JSON.stringify(packageJson, undefined, 2));
+    await writeFile(
+      fullPackageJsonPath,
+      `${JSON.stringify(packageJson, undefined, 2)}\n`,
+    );
   });
   return Promise.all(promises);
 };
@@ -609,7 +661,10 @@ export async function deploySetVersion() {
   if (buildVersion) {
     // NPM versions can only contain alphanumeric and hyphen characters
     packageJson.version += `-${buildVersion.replace(/[^[0-9A-Za-z-]/g, "")}`;
-    return writeFile("package.json", JSON.stringify(packageJson, undefined, 2));
+    return writeFile(
+      "package.json",
+      `${JSON.stringify(packageJson, undefined, 2)}\n`,
+    );
   }
 }
 
@@ -634,6 +689,15 @@ export async function deployStatus() {
   ]);
 }
 
+/**
+ * Sets a commit status on GitHub for the current deployment.
+ *
+ * @param {string|undefined} state The status state, e.g. "success".
+ * @param {string} targetUrl The URL linked from the status.
+ * @param {string|undefined} description A short description of the status.
+ * @param {string} context The label that identifies the status.
+ * @returns {Promise<object|undefined>} The GitHub API response, or undefined if no GITHUB_TOKEN is set.
+ */
 async function setStatus(state, targetUrl, description, context) {
   // skip if the environment does not have the token
   if (!process.env.GITHUB_TOKEN) {
@@ -650,7 +714,7 @@ async function setStatus(state, targetUrl, description, context) {
   const response = await fetch(
     `https://api.github.com/repos/${process.env.GITHUB_REPO}/statuses/${process.env.GITHUB_SHA}`,
     {
-      method: "post",
+      method: "POST",
       body: JSON.stringify(body),
       headers: {
         "Content-Type": "application/json",
@@ -675,7 +739,7 @@ async function setStatus(state, targetUrl, description, context) {
  * @param {boolean} [options.webglStub=false] True if WebGL stub should be used when running tests.
  * @param {boolean} [options.suppressPassed=false] True if output should be suppressed for tests that pass.
  * @param {boolean} [options.failTaskOnError=false] True if the gulp task should fail on errors in the tests.
- * @param {string} options.workspace The name of the workspace, if any.
+ * @param {string} [options.workspace] The name of the workspace, if any.
  */
 export async function runCoverage(options) {
   const webglStub = options.webglStub ?? false;
@@ -683,6 +747,7 @@ export async function runCoverage(options) {
   const failTaskOnError = options.failTaskOnError ?? false;
   const workspace = options.workspace;
 
+  /** @type {string[]} */
   const folders = [];
   const browsers = resolveDefaultBrowsers(
     process.env.CHROME_BIN,
@@ -696,6 +761,7 @@ export async function runCoverage(options) {
 
   // Setup plugin to use instrumenter on source files.
 
+  /** @type {Plugin} */
   const instrumentPlugin = {
     name: "instrument",
     setup: (build) => {
@@ -714,9 +780,11 @@ export async function runCoverage(options) {
             return { contents: generatedCode };
           } catch (e) {
             return {
-              errors: {
-                text: e.message,
-              },
+              errors: [
+                {
+                  text: /** @type {Error} */ (e).message,
+                },
+              ],
             };
           }
         },
@@ -726,11 +794,10 @@ export async function runCoverage(options) {
 
   const karmaBundle = join(options.outputDirectory, "karma-main.js");
   await esbuild({
+    ...defaultESBuildOptions(),
     entryPoints: ["Specs/karma-main.js"],
-    bundle: true,
     sourcemap: true,
     format: "esm",
-    target: "es2020",
     outfile: karmaBundle,
     logLevel: "error", // print errors immediately, and collect warnings so we can filter out known ones
   });
@@ -739,16 +806,16 @@ export async function runCoverage(options) {
 
   const specListBundle = join(options.outputDirectory, "SpecList.js");
   await esbuild({
+    ...defaultESBuildOptions(),
     entryPoints: [options.specList],
-    bundle: true,
     sourcemap: true,
     format: "esm",
-    target: "es2020",
     outfile: specListBundle,
     plugins: [instrumentPlugin],
     logLevel: "error", // print errors immediately, and collect warnings so we can filter out known ones
   });
 
+  /** @type {FilePattern[]} */
   let files = [
     {
       pattern: karmaBundle,
@@ -767,9 +834,10 @@ export async function runCoverage(options) {
     { pattern: "Build/Specs/TestWorkers/**.js", included: false },
   ];
 
-  let proxies;
   if (workspace) {
-    // Setup files and proxies for the engine package first, since it is the lowest level dependency.
+    // Include the workspace's declared runtime assets, since some packages
+    // (e.g. widgets) depend on another package's assets at runtime.
+    const assetFiles = await getRuntimeTestAssetFiles(workspace);
     files = [
       {
         pattern: karmaBundle,
@@ -783,27 +851,14 @@ export async function runCoverage(options) {
       },
       { pattern: "Specs/Data/**", included: false },
       { pattern: "Specs/TestWorkers/**/*.wasm", included: false },
-      { pattern: "packages/engine/Build/Workers/**", included: false },
-      { pattern: "packages/engine/Source/Assets/**", included: false },
-      { pattern: "packages/engine/Source/ThirdParty/**", included: false },
-      { pattern: "packages/engine/Source/Widget/*.css", included: false },
+      ...assetFiles,
       { pattern: "Build/Specs/TestWorkers/**.js", included: false },
     ];
-
-    proxies = {
-      "/base/Build/CesiumUnminified/Assets/":
-        "/base/packages/engine/Source/Assets/",
-      "/base/Build/CesiumUnminified/ThirdParty/":
-        "/base/packages/engine/Source/ThirdParty/",
-      "/base/Build/CesiumUnminified/Widgets/CesiumWidget/":
-        "/base/packages/engine/Source/Widget/",
-      "/base/Build/CesiumUnminified/Workers/":
-        "/base/packages/engine/Build/Workers/",
-    };
   }
 
   // Setup Karma config.
 
+  // @ts-expect-error karma's types declare client.args as string[], but karma passes any values through to the specs.
   const config = await karma.config.parseConfig(
     karmaConfigFile,
     {
@@ -816,11 +871,10 @@ export async function runCoverage(options) {
         suppressSkipped: true,
       },
       files: files,
-      proxies: proxies,
       reporters: ["spec", "coverage"],
       coverageReporter: {
         dir: options.coverageDirectory,
-        subdir: function (browserName) {
+        subdir: function (/** @type {string} */ browserName) {
           folders.push(browserName);
           return browserName;
         },
@@ -864,7 +918,7 @@ export async function runCoverage(options) {
         return;
       }
 
-      resolve();
+      resolve(undefined);
     });
     server.start();
   });
@@ -873,26 +927,15 @@ export async function runCoverage(options) {
 export async function coverage() {
   let workspace = argv.workspace;
   if (workspace) {
-    workspace = workspace.replaceAll(`@${scope}/`, ``);
+    workspace = normalizeWorkspaceArg(workspace);
   }
 
-  if (workspace === "engine") {
+  if (workspace) {
     return runCoverage({
-      outputDirectory: "packages/engine/Build/Instrumented",
-      coverageDirectory: "packages/engine/Build/Coverage",
-      specList: "packages/engine/Specs/SpecList.js",
-      filter: /packages(\\|\/)engine(\\|\/)Source((\\|\/)\w+)+\.js$/,
-      webglStub: argv.webglStub,
-      suppressPassed: argv.suppressPassed,
-      failTaskOnError: argv.failTaskOnError,
-      workspace: workspace,
-    });
-  } else if (workspace === "widgets") {
-    return runCoverage({
-      outputDirectory: "packages/widgets/Build/Instrumented",
-      coverageDirectory: "packages/widgets/Build/Coverage",
-      specList: "packages/widgets/Specs/SpecList.js",
-      filter: /packages(\\|\/)widgets(\\|\/)Source((\\|\/)\w+)+\.js$/,
+      outputDirectory: `packages/${workspace}/Build/Instrumented`,
+      coverageDirectory: `packages/${workspace}/Build/Coverage`,
+      specList: `packages/${workspace}/Specs/SpecList.js`,
+      filter: createCoverageFilter(/** @type {Workspace} */ (workspace)),
       webglStub: argv.webglStub,
       suppressPassed: argv.suppressPassed,
       failTaskOnError: argv.failTaskOnError,
@@ -900,11 +943,14 @@ export async function coverage() {
     });
   }
 
+  const directories = getWorkspaces(true);
   return runCoverage({
     outputDirectory: "Build/Instrumented",
     coverageDirectory: "Build/Coverage",
     specList: "Specs/SpecList.js",
-    filter: /packages(\\|\/)(engine|widgets)(\\|\/)Source((\\|\/)\w+)+\.js$/,
+    filter: new RegExp(
+      String.raw`packages(\\|\/)(${directories.join("|")})(\\|\/)Source((\\|\/)\w+)+\.js$`,
+    ),
     webglStub: argv.webglStub,
     suppressPassed: argv.suppressPassed,
     failTaskOnError: argv.failTaskOnError,
@@ -973,11 +1019,6 @@ export async function test() {
   let grep = argv.includeName ?? argv.grep ?? "";
   grep = grep.replaceAll(/(Spec)?(\.js)?$/g, "");
 
-  // C11-132 — Karma serves one of three spec bundles, with the built
-  // directories its lane needs. The plan names the lane the arguments select
-  // (`--release` serves the combined bundle with the minified Build/Cesium,
-  // whatever --workspace says), the lane's builds and the files Karma serves;
-  // the freshness handshake checks the records of exactly those directories.
   const plan = planSpecTestLane(argv, {
     buildEngine,
     buildWidgets,
@@ -987,16 +1028,25 @@ export async function test() {
     buildWorkspaceSpecBundle,
   });
 
+  // --release always tests the combined build; --workspace is not supported alongside it.
   if (!isProduction && !release) {
     console.log("Building specs...");
-    await plan.full();
+    if (argv.workspace) {
+      const ws = normalizeWorkspaceArg(String(argv.workspace));
+      if (ws === "core") {
+        await buildCore({});
+      } else if (ws === "gltf") {
+        await buildGltf({});
+      } else {
+        await plan.full();
+      }
+    } else {
+      await buildCore({});
+      await buildGltf({});
+      await plan.full();
+    }
   }
 
-  // Freshness handshake: the plan checks every built directory its own lane
-  // serves against the sources on disk, and runs the rebuild the check names
-  // before Karma starts. Here a fresh lane is not rebuilt: --production stays
-  // fast. The release lane's Build/Cesium is never built here, so a stale one
-  // is refused.
   await plan.ensureFresh({
     log: (message) => console.log(message),
   });
@@ -1007,9 +1057,33 @@ export async function test() {
     argv.browsers,
   );
 
-  const files = plan.files;
-  const proxies = plan.proxies;
+  let files = plan.files;
+  let proxies = plan.proxies;
+  if (argv.workspace) {
+    const ws = normalizeWorkspaceArg(String(argv.workspace));
+    if (ws === "core" || ws === "gltf") {
+      const assetFiles = await getRuntimeTestAssetFiles(ws);
+      files = [
+        {
+          pattern: `packages/${ws}/Build/Specs/karma-main.js`,
+          included: true,
+          type: "module",
+        },
+        {
+          pattern: `packages/${ws}/Build/Specs/SpecList.js`,
+          included: true,
+          type: "module",
+        },
+        { pattern: "Specs/Data/**", included: false },
+        { pattern: "Specs/TestWorkers/**/*.wasm", included: false },
+        ...assetFiles,
+        { pattern: "Build/Specs/TestWorkers/**.js", included: false },
+      ];
+      proxies = undefined;
+    }
+  }
 
+  // @ts-expect-error karma's types declare client.args as string[], but karma passes any values through to the specs.
   const config = await karma.config.parseConfig(
     karmaConfigFile,
     {
@@ -1027,8 +1101,8 @@ export async function test() {
         enabled: enableAllBrowsers,
       },
       logLevel: verbose ? karma.constants.LOG_INFO : karma.constants.LOG_ERROR,
-      files: files,
       proxies: proxies,
+      files: files,
       client: {
         captureConsole: verbose,
         args: [
@@ -1086,76 +1160,155 @@ export async function test() {
 /**
  * Fix the typescript definitions output to match what we need.
  *
- * - Change declare => export since we are wrapping everything in a namespace
+ * - Change declare => export so each declaration is exported
  * - Change CesiumMath => Math to help avoid conflicts with the native Math class
  * - Fix up the WebGLConstants aliasing by simply unquoting the strings.
 
  * @param {string} source
+ * @param {string} workspaceName
  * @returns The modified source
  */
-function fixTypescriptDefinitionsSource(source) {
-  return (
-    source
+function fixTypeScriptDefinitionsSource(source, workspaceName) {
+  let fixedSource = source
+    .replace(/^declare /gm, "export ")
+    .replace(/module "Math"/gm, "namespace Math")
+    .replace(/CesiumMath/gm, "Math")
+    .replace(
+      /= "WebGLConstants\.(.+)"/gm,
+      // eslint-disable-next-line no-unused-vars
+      (match, p1) => `= WebGLConstants.${p1}`,
+    )
+    // Strip const enums which can cause errors - https://www.typescriptlang.org/docs/handbook/enums.html#const-enum-pitfalls
+    .replace(/^(\s*)(export )?const enum (\S+) {(\s*)$/gm, "$1$2enum $3 {$4")
+    // Quote enum keys that start with a digit, which tsd-jsdoc writes unquoted
+    .replace(/^(\s+)(\d\w*) = /gm, '$1"$2" = ')
+    // Replace JSDoc generation version of defined with an improved version using TS type predicates
+    .replace(
+      /\n?export function defined\(value: any\): boolean;/gm,
+      `\n${readFileSync("./packages/core/Source/defined.d.ts")
+        .toString()
+        .replace(/\n*\/\*.*?\*\/\n*/gms, "")
+        .replace("export default", "export")}`,
+    )
+    // Replace JSDoc generation version of Check with one that asserts the type of variables after called
+    .replace(
+      /\/\*\*[\*\s\w]*?\*\/\nexport const Check: any;/m,
+      `\n${readFileSync("./packages/core/Source/Check.d.ts")
+        .toString()
+        .replace(/export default.*\n?/, "")
+        .replace("const Check", "export const Check")}`,
+    )
+    // Fix https://github.com/CesiumGS/cesium/issues/10498 so we can use the rest parameter expand tuple
+    .replace(
+      "raiseEvent(...arguments: Parameters<Listener>[]): void;",
+      "raiseEvent(...arguments: Parameters<Listener>): void;",
+    );
+
+  // Append the core workspace's utility types, which have no JSDoc equivalent.
+  if (workspaceName === "core") {
+    fixedSource += readFileSync("./packages/core/Source/utilityTypes.d.ts")
+      .toString()
+      .replace(/^\/\/.*\n/gm, "");
+
+    // Merge fork .d.ts declarations for core types used by engine TS code
+    // (ClipSpaceConvention value singleton, ComponentDatatype static helpers,
+    // writable Matrix2/3/4 numeric indexing, and TypedArray-compatible pack/toArray).
+    const clipSpaceDts = readFileSync(
+      "./packages/core/Source/ClipSpaceConvention.d.ts",
+    )
+      .toString()
+      .replace(
+        /export interface ClipSpaceConventionRecord[\s\S]*?\n\}\r?\n/,
+        "",
+      )
+      .replace(
+        /declare const ClipSpaceConvention:/,
+        "export const ClipSpaceConvention:",
+      )
+      .replace(/export default ClipSpaceConvention;\s*$/, "");
+    fixedSource = fixedSource.replace(
+      /export namespace ClipSpaceConvention \{\s*\}(?:[\s\S]*?export function fromDepthRangeZeroToOne\([^\n]+\n)?/,
+      clipSpaceDts,
+    );
+
+    const componentDatatypeDts = readFileSync(
+      "./packages/core/Source/ComponentDatatype.d.ts",
+    )
+      .toString()
+      .replace(/\n*\/\*[\s\S]*?\*\/\r?\n/, "")
       .replace(/^declare /gm, "export ")
-      .replace(/module "Math"/gm, "namespace Math")
-      .replace(/CesiumMath/gm, "Math")
-      .replace(/Number\[]/gm, "number[]") // Workaround https://github.com/englercj/tsd-jsdoc/issues/117
-      .replace(/String\[]/gm, "string[]")
-      .replace(/Boolean\[]/gm, "boolean[]")
-      .replace(/Object\[]/gm, "object[]")
-      .replace(/<Number>/gm, "<number>")
-      .replace(/<String>/gm, "<string>")
-      .replace(/<Boolean>/gm, "<boolean>")
-      .replace(/<Object>/gm, "<object>")
+      .replace(/export default ComponentDatatype;\s*$/, "");
+    fixedSource = fixedSource.replace(
+      /export enum ComponentDatatype \{[\s\S]*?\n\}/,
+      componentDatatypeDts,
+    );
+
+    fixedSource = fixedSource
       .replace(
-        /= "WebGLConstants\.(.+)"/gm,
-        // eslint-disable-next-line no-unused-vars
-        (match, p1) => `= WebGLConstants.${p1}`,
+        "export class Matrix2 implements ArrayLike<number> {",
+        "export class Matrix2 implements ArrayLike<number> {\n    [index: number]: number;",
       )
-      // Strip const enums which can cause errors - https://www.typescriptlang.org/docs/handbook/enums.html#const-enum-pitfalls
-      .replace(/^(\s*)(export )?const enum (\S+) {(\s*)$/gm, "$1$2enum $3 {$4")
-      // Replace JSDoc generation version of defined with an improved version using TS type predicates
       .replace(
-        /\n?export function defined\(value: any\): boolean;/gm,
-        `\n${readFileSync("./packages/engine/Source/Core/defined.d.ts")
-          .toString()
-          .replace(/\n*\/\*.*?\*\/\n*/gms, "")
-          .replace("export default", "export")}`,
+        "export class Matrix3 implements ArrayLike<number> {",
+        "export class Matrix3 implements ArrayLike<number> {\n    [index: number]: number;",
       )
-      // Replace JSDoc generation version of Check with one that asserts the type of variables after called
       .replace(
-        /\/\*\*[\*\s\w]*?\*\/\nexport const Check: any;/m,
-        `\n${readFileSync("./packages/engine/Source/Core/Check.d.ts")
-          .toString()
-          .replace(/export default.*\n?/, "")
-          .replace("const Check", "export const Check")}`,
+        "export class Matrix4 implements ArrayLike<number> {",
+        "export class Matrix4 implements ArrayLike<number> {\n" +
+          "    0: number; 1: number; 2: number; 3: number;\n" +
+          "    4: number; 5: number; 6: number; 7: number;\n" +
+          "    8: number; 9: number; 10: number; 11: number;\n" +
+          "    12: number; 13: number; 14: number; 15: number;\n" +
+          "    [index: number]: number;",
       )
-      // Fix https://github.com/CesiumGS/cesium/issues/10498 so we can use the rest parameter expand tuple
       .replace(
-        "raiseEvent(...arguments: Parameters<Listener>[]): void;",
-        "raiseEvent(...arguments: Parameters<Listener>): void;",
+        "static inverseTranspose(matrix: Matrix4, result: Matrix4): Matrix4;\n    /**\n     * Gets the number of items in the collection.\n     */\n    length: number;",
+        "static inverseTranspose(matrix: Matrix4, result: Matrix4): Matrix4;\n    /**\n     * Gets the number of items in the collection.\n     */\n    readonly length: 16;",
       )
-  );
+      .replace(
+        "static clone(rectangle: BoundingRectangle, result?: BoundingRectangle): BoundingRectangle;",
+        "static clone(rectangle?: { x: number; y: number; width: number; height: number }, result?: { x: number; y: number; width: number; height: number }): BoundingRectangle;",
+      )
+      .replace(
+        "static pack(value: Matrix4, array: number[], startingIndex?: number): number[];",
+        "static pack<T extends number[] | TypedArray = number[]>(value: Matrix4, array: T, startingIndex?: number): T;",
+      )
+      .replace(
+        "static toArray(matrix: Matrix4, result?: number[]): number[];",
+        "static toArray<T extends number[] | TypedArray = number[]>(matrix: Matrix4, result?: T): T;",
+      )
+      .replace(
+        "static equalsArray(matrix: Matrix4, array: number[], offset: number): boolean;",
+        "static equalsArray(matrix: Matrix4, array: ArrayLike<number>, offset: number): boolean;",
+      );
+  }
+
+  if (workspaceName === "widgets") {
+    fixedSource += readFileSync("./packages/widgets/Source/knockout.d.ts")
+      .toString()
+      .replace(/^\/\/.*\n/gm, "")
+      .replace(/export default knockout;\n?/, "");
+  }
+
+  return fixedSource;
 }
 
 /**
- * Generates TypeScript definition file (.d.ts) for a package.
+ * Generates the TypeScript definitions file (.d.ts) for a workspace.
  *
- * @param {*} workspaceName
+ * @param {string} workspaceName The workspace directory name, e.g. "core".
  * @param {string} definitionsPath The path of the .d.ts file to generate.
- * @param {*} configurationPath
- * @param {*} processSourceFunc
- * @param {*} processModulesFunc
- * @param {*} importModules
- * @returns
+ * @param {string} configurationPath The path of the JSDoc configuration file that runs tsd-jsdoc for this workspace.
+ * @param {function(string): string} [processSourceFunc] Transforms the source after fixTypeScriptDefinitionsSource, before its exports are collected. Receives the source and returns the new source.
+ * @param {Object<string, Set<string>>} [dependencyExports] The export names of earlier workspaces, keyed by workspace directory name, used to generate this workspace's imports from them.
+ * @returns {Promise<Set<string>>} The names this workspace exports.
  */
-function generateTypeScriptDefinitions(
+function generateWorkspaceTypeScriptDefinitions(
   workspaceName,
   definitionsPath,
   configurationPath,
   processSourceFunc,
-  processModulesFunc,
-  importModules,
+  dependencyExports,
 ) {
   // Run JSDoc with tsd-jsdoc to generate an initial definition file.
   execSync(`npx jsdoc --configure ${configurationPath}`, {
@@ -1164,123 +1317,84 @@ function generateTypeScriptDefinitions(
 
   let source = readFileSync(definitionsPath).toString();
 
+  source = fixTypeScriptDefinitionsSource(source, workspaceName);
+
   if (processSourceFunc) {
-    source = processSourceFunc(definitionsPath, source);
+    source = processSourceFunc(source);
   }
 
-  // The next step is to find the list of Cesium modules exported by the Cesium API
-  // So that we can map these modules with a link back to their original source file.
+  // Collect the names this workspace exports, so that later workspaces can import them.
+  const workspaceExports = parseWorkspaceExports(source);
 
-  const regex = /^declare[ const ]*(function|class|namespace|enum) (.+)/gm;
-  let matches;
-  let publicModules = new Set();
-
-  while ((matches = regex.exec(source))) {
-    const moduleName = matches[2].match(/([^<\s|\(]+)/);
-    publicModules.add(moduleName[1]);
-  }
-
-  if (processModulesFunc) {
-    publicModules = processModulesFunc(publicModules);
-  }
-
-  source = fixTypescriptDefinitionsSource(source);
-
-  if (importModules) {
+  if (dependencyExports) {
     let imports = "";
-    Object.keys(importModules).forEach((workspace) => {
-      const workspaceModules = Array.from(importModules[workspace]).filter(
-        (importModule) => source.indexOf(importModule) !== -1,
+    Object.keys(dependencyExports).forEach((workspace) => {
+      const usedExports = Array.from(dependencyExports[workspace]).filter(
+        (exportName) => source.indexOf(exportName) !== -1,
       );
-      imports += `import { ${workspaceModules.join(
+      if (usedExports.length === 0) {
+        return;
+      }
+      imports += `import { ${usedExports.join(
         ",\n",
       )} } from "@${scope}/${workspace}";\n`;
     });
     source = imports + source;
   }
 
-  // Wrap the source to actually be inside of a declared cesium module
-  // and add any workaround and private utility types.
-  source = `declare module "@${scope}/${workspaceName}" {
-${source}
-}
-`;
-
   // Write the final source file back out
   writeFileSync(definitionsPath, source);
 
-  return Promise.resolve(publicModules);
-}
+  // Use tsc to compile it and make sure it is valid
+  execSync(`npx tsc -p packages/${workspaceName}/tsconfig.types.json`, {
+    stdio: "inherit",
+  });
 
-function processEngineModules(modules) {
-  // Math shows up as "Math" because of it's aliasing from CesiumMath and namespace collision with actual Math
-  // It fails the above regex so just add it directly here.
-  modules.add("Math");
-  return modules;
+  return Promise.resolve(workspaceExports);
 }
 
 /**
- * Process the given typescript source.
+ * Parses the names exported by a workspace's TypeScript definitions source.
  *
- * For details, see the inlined comments.
- *
- * @param {string} definitionsPath The path of the defintions file
- * @param {string} source The source
- * @returns The new source
+ * @param {string} source The definitions source.
+ * @returns {Set<string>} The exported names.
  */
-function processTypescriptSource(definitionsPath, source) {
-  // All of our enum assignments that alias to WebGLConstants, such as PixelDatatype.js
-  // end up as enum strings instead of actually mapping values to WebGLConstants.
-  // We fix this with a simple regex replace later on, but it means the
-  // WebGLConstants constants enum needs to be defined in the file before it can
-  // be used.  This block of code reads in the TS file, finds the WebGLConstants
-  // declaration, and then writes the file back out (in memory to source) with
-  // WebGLConstants being the first module.
-  const node = typeScript.createSourceFile(
-    definitionsPath,
-    source,
-    typeScript.ScriptTarget.Latest,
-  );
-  let firstNode;
-  node.forEachChild((child) => {
-    if (
-      typeScript.SyntaxKind[child.kind] === "EnumDeclaration" &&
-      child.name.escapedText === "WebGLConstants"
-    ) {
-      firstNode = child;
+function parseWorkspaceExports(source) {
+  const regex =
+    /^export (?:declare )?(?:const )?(function|class|namespace|enum|interface|type) (.+)/gm;
+  const exportNames = new Set();
+  let match;
+  while ((match = regex.exec(source))) {
+    const nameMatch = match[2].match(/([^<\s|\(]+)/);
+    if (nameMatch) {
+      exportNames.add(nameMatch[1]);
     }
-  });
-
-  const printer = typeScript.createPrinter({
-    removeComments: false,
-    newLine: typeScript.NewLineKind.LineFeed,
-  });
-
-  let newSource = "";
-  newSource += printer.printNode(
-    typeScript.EmitHint.Unspecified,
-    firstNode,
-    node,
-  );
-  newSource += "\n\n";
-  node.forEachChild((child) => {
-    if (
-      typeScript.SyntaxKind[child.kind] !== "EnumDeclaration" ||
-      child.name.escapedText !== "WebGLConstants"
-    ) {
-      newSource += printer.printNode(
-        typeScript.EmitHint.Unspecified,
-        child,
-        node,
-      );
-      newSource += "\n\n";
-    }
-  });
-  return newSource;
+  }
+  return exportNames;
 }
 
-function processEngineSource(definitionsPath, source) {
-  let newSource = processTypescriptSource(definitionsPath, source);
+/**
+ * Reads the names exported by a workspace's previously generated definitions file.
+ *
+ * @param {string} workspaceName The workspace directory name, e.g. "core".
+ * @returns {Set<string>} The exported names.
+ */
+function readWorkspaceExports(workspaceName) {
+  const definitionsPath = `packages/${workspaceName}/index.d.ts`;
+  if (!existsSync(definitionsPath)) {
+    throw new Error(
+      `${definitionsPath} does not exist, but is needed to import @${scope}/${workspaceName} types. Generate it first with: npm run build-ts --workspace @${scope}/${workspaceName}`,
+    );
+  }
+  return parseWorkspaceExports(readFileSync(definitionsPath).toString());
+}
+
+/**
+ * @param {string} source The engine definitions source.
+ * @returns {string} The source, with the Viewer and Transforms workarounds added.
+ */
+function processEngineSource(source) {
+  let newSource = source;
   // Manually add a type definition from Viewer to avoid circular dependency
   // with the widgets package. This will no longer be needed past Cesium 1.100.
   newSource += `
@@ -1292,55 +1406,99 @@ function processEngineSource(definitionsPath, source) {
   };
   `;
 
+  // The @borrows tags in Transforms.js can't resolve FixedFrameTransforms from another package.
+  // Copy its members from core's declarations into the Transforms namespace.
+  const fixedFrameMembers = readFileSync("packages/core/index.d.ts")
+    .toString()
+    .match(/^export namespace FixedFrameTransforms \{\n([\s\S]*?)^\}$/m)?.[1];
+  if (!fixedFrameMembers) {
+    throw new Error(
+      "Could not find the FixedFrameTransforms namespace in packages/core/index.d.ts",
+    );
+  }
+  newSource = newSource.replace(
+    "export namespace Transforms {\n",
+    `export namespace Transforms {\n${fixedFrameMembers}`,
+  );
+
+  // Each name gets its own @deprecated tag; a plain re-export wouldn't show it in hover.
+  // Renaming on export avoids conflicting with a plain import of the same name elsewhere in engine's declarations.
+  const deprecatedExports = readNeedsShimList(
+    "scripts/core-reexport-shim-candidates.txt",
+  )
+    .map((name) => {
+      const comment = `/**
+ * @deprecated ${name} has been moved from cesium/engine to cesium/core in CesiumJS 1.146, and will be removed from cesium/engine in 1.150. Import from cesium/core instead.
+ */`;
+      // MapProjection is the only moved name that's an interface with no runtime value.
+      const declaration =
+        name === "MapProjection"
+          ? `type _${name}Shim = _${name};`
+          : `declare const _${name}Shim: typeof _${name};`;
+      return `import { ${name} as _${name} } from "@cesium/core";\n${comment}\n${declaration}\nexport { _${name}Shim as ${name} };`;
+    })
+    .join("\n");
+  newSource = `${deprecatedExports}\n\n${newSource}`;
+
   return newSource;
 }
 
-// Exported (not just used internally by buildTs) so gulpfile.apps.js's
-// buildSandcastle task can require it on demand via
-// scripts/ensureCesiumTypeDefinitions.js — Sandcastle2 needs Source/Cesium.d.ts
-// for its Monaco type hints, but `build()` above never calls buildTs (Q-127:
-// a served tree built with plain `gulp build` + `build-sandcastle` never got
-// the file, so every Sandcastle2 demo 404'd fetching it).
-export function createTypeScriptDefinitions() {
-  // Run jsdoc with tsd-jsdoc to generate an initial Cesium.d.ts file.
-  execSync("npx jsdoc --configure Tools/jsdoc/ts-conf.json", {
-    stdio: "inherit",
-  });
-
-  let source = readFileSync("Source/Cesium.d.ts").toString();
-  source = processTypescriptSource("Source/Cesium.d.ts", source);
-
-  // The next step is to find the list of Cesium modules exported by the Cesium API
-  // So that we can map these modules with a link back to their original source file.
-
-  const regex = /^declare (function|class|namespace|enum) (.+)/gm;
-  let matches;
-  const publicModules = new Set();
-
-  while ((matches = regex.exec(source))) {
-    const moduleName = matches[2].match(/([^<\s|\(]+)/);
-    publicModules.add(moduleName[1]);
-  }
-
-  // Math shows up as "Math" because of it's aliasing from CesiumMath and namespace collision with actual Math
-  // It fails the above regex so just add it directly here.
-  publicModules.add("Math");
-
-  source = fixTypescriptDefinitionsSource(source);
-
-  // Wrap the source to actually be inside of a declared cesium module
-  // and add any workaround and private utility types.
-  source = `declare module "cesium" {
-${source}
+export async function createTypeScriptDefinitions() {
+  return buildTs();
 }
 
-`;
+async function generateCesiumTypeScriptDefinitions() {
+  // Engine's Viewer type stand-in collides with widgets' Viewer under export *,
+  // which drops names exported by two modules, so name widgets' Viewer explicitly.
+  mkdirSync("Build/Types", { recursive: true });
+  writeFileSync(
+    "Build/Types/Cesium.entry.d.ts",
+    `${getCesiumReexports()}export { Viewer } from "@${scope}/widgets";\n`,
+  );
 
-  // Write the final source file back out
+  const extractorResult = Extractor.invoke(
+    ExtractorConfig.loadFileAndPrepare("api-extractor.json"),
+    { localBuild: true },
+  );
+  if (!extractorResult.succeeded) {
+    throw new Error(
+      `API Extractor failed with ${extractorResult.errorCount} errors and ${extractorResult.warningCount} warnings`,
+    );
+  }
+
+  // API Extractor adds a _2 suffix to declarations whose names match a global, such as
+  // DOM's Event, and exports them as `export { Event_2 as Event }`. Restore the names
+  // so hovers and error messages show them, unless the file refers to the global too.
+  let source = readFileSync("Source/Cesium.d.ts").toString();
+  const renamedExports = Array.from(
+    source.matchAll(/^export \{ (\w+)_2 as \1 \};?$/gm),
+  );
+  const codeLines = source
+    .split("\n")
+    .filter((line) => !/^\s*(\*|\/\*\*|\/\/)/.test(line));
+  for (const [exportLine, name] of renamedExports) {
+    const reference = new RegExp(`(^|[^\\w.$])${name}\\b`);
+    const otherReference = codeLines.find(
+      (line) => line !== exportLine && reference.test(line),
+    );
+    if (otherReference) {
+      throw new Error(
+        `Cannot restore the name ${name} in Source/Cesium.d.ts, which also refers to the global ${name}: ${otherReference}`,
+      );
+    }
+    source = source.replace(new RegExp(`\\b${name}_2\\b`, "g"), name);
+  }
+
+  // API Extractor strips the leading spaces from every line it copies.
+  const prettierOptions = await resolveConfig("Source/Cesium.d.ts");
+  source = await formatWithPrettier(source, {
+    ...prettierOptions,
+    filepath: "Source/Cesium.d.ts",
+  });
   writeFileSync("Source/Cesium.d.ts", source);
 
   // Use tsc to compile it and make sure it is valid
-  execSync("npx tsc -p Tools/jsdoc/tsconfig.json", {
+  execSync("npx tsc -p tsconfig.types.json", {
     stdio: "inherit",
   });
 
@@ -1353,17 +1511,29 @@ ${source}
 }
 
 /**
+ * License information for a third-party dependency, as listed in ThirdParty.json.
+ *
+ * @typedef {object} LicenseData
+ * @property {string} name
+ * @property {string[]} license
+ * @property {string} version
+ * @property {string} url
+ * @property {string} [notes]
+ */
+
+/**
  * Reads `ThirdParty.extra.json` file
  * @param {string} path Path to `ThirdParty.extra.json`
  * @param {string[]} discoveredDependencies  List of previously discovered modules
- * @returns {Promise<object[]>} A promise to an array of objects with 'name`, `license`, and `url` strings
+ * @returns {Promise<Array<LicenseData|undefined>>} A promise to the license data for each entry, or undefined for entries already discovered
  */
 async function getLicenseDataFromThirdPartyExtra(path, discoveredDependencies) {
   if (!existsSync(path)) {
     return Promise.reject(`${path} does not exist`);
   }
 
-  const contents = await readFile(path);
+  const contents = await readFile(path, "utf8");
+  /** @type {LicenseData[]} */
   const thirdPartyExtra = JSON.parse(contents);
   return Promise.all(
     thirdPartyExtra.map(async function (module) {
@@ -1382,7 +1552,9 @@ async function getLicenseDataFromThirdPartyExtra(path, discoveredDependencies) {
 
         // Recursively check the workspaces
         for (const workspace of getWorkspaces(true)) {
-          const workspacePackageJson = require(`./${workspace}/package.json`);
+          const workspacePackageJson = require(
+            `./packages/${workspace}/package.json`,
+          );
           result = await getLicenseDataFromPackage(
             workspacePackageJson,
             module.name,
@@ -1407,10 +1579,12 @@ async function getLicenseDataFromThirdPartyExtra(path, discoveredDependencies) {
 /**
  * Extracts name, license, and url from `package.json` file.
  *
+ * @param {{dependencies: Object<string, string>, devDependencies?: Object<string, string>}} packageJson The package.json that may list the package as a dependency.
  * @param {string} packageName Name of package
  * @param {string[]} discoveredDependencies List of previously discovered modules
- * @param {string[]} licenseOverride If specified, override info fetched from package.json. Useful in the case where there are multiple licenses and we might chose a single one.
- * @returns {Promise<object>} A promise to an object with 'name`, `license`, and `url` strings
+ * @param {string[]} [licenseOverride] If specified, override info fetched from package.json. Useful in the case where there are multiple licenses and we might chose a single one.
+ * @param {string} [notes] Notes to include in the license data.
+ * @returns {Promise<LicenseData|undefined>} A promise to the license data, or undefined if the package is not a dependency or was already discovered
  */
 async function getLicenseDataFromPackage(
   packageJson,
@@ -1427,7 +1601,7 @@ async function getLicenseDataFromPackage(
   }
 
   if (discoveredDependencies.includes(packageName)) {
-    return [];
+    return;
   }
 
   discoveredDependencies.push(packageName);
@@ -1437,7 +1611,7 @@ async function getLicenseDataFromPackage(
   let contents;
   if (existsSync(packagePath)) {
     // Package exists at top-level, so use it.
-    contents = await readFile(packagePath);
+    contents = await readFile(packagePath, "utf8");
   }
 
   if (!contents) {
@@ -1480,7 +1654,9 @@ async function getLicenseDataFromPackage(
 }
 
 export async function buildThirdParty() {
+  /** @type {LicenseData[]} */
   let licenseJson = [];
+  /** @type {string[]} */
   const discoveredDependencies = [];
 
   // Generate ThirdParty.json from ThirdParty.extra.json and package.json
@@ -1489,7 +1665,7 @@ export async function buildThirdParty() {
     discoveredDependencies,
   );
 
-  licenseJson = licenseJson.concat(licenseInfo);
+  licenseJson = licenseJson.concat(/** @type {LicenseData[]} */ (licenseInfo));
 
   licenseJson.sort(function (a, b) {
     const nameA = a.name.toLowerCase();

@@ -3,17 +3,17 @@
 // @status ACTIVE
 // @module synthetic-terrain-engine-barrel
 
-export { default as Cartesian3 } from "../../../packages/engine/Source/Core/Cartesian3.js";
-export { default as Cartesian4 } from "../../../packages/engine/Source/Core/Cartesian4.js";
-export { default as Cartographic } from "../../../packages/engine/Source/Core/Cartographic.js";
-export { default as Ellipsoid } from "../../../packages/engine/Source/Core/Ellipsoid.js";
+export { Cartesian3 } from "@cesium/core";
+export { Cartesian4 } from "@cesium/core";
+export { Cartographic } from "@cesium/core";
+export { Ellipsoid } from "@cesium/core";
 export { default as EllipsoidTerrainProvider } from "../../../packages/engine/Source/Core/EllipsoidTerrainProvider.js";
-export { default as Event } from "../../../packages/engine/Source/Core/Event.js";
+export { Event } from "@cesium/core";
 export { default as GeographicTilingScheme } from "../../../packages/engine/Source/Core/GeographicTilingScheme.js";
 export { default as GeoidUndulationGrid } from "../../../packages/engine/Source/Core/GeoidUndulationGrid.js";
 export { default as HeightmapTerrainData } from "../../../packages/engine/Source/Core/HeightmapTerrainData.js";
-export { default as Math } from "../../../packages/engine/Source/Core/Math.js";
-export { default as Rectangle } from "../../../packages/engine/Source/Core/Rectangle.js";
+export { Math } from "@cesium/core";
+export { Rectangle } from "@cesium/core";
 export { default as TerrainProvider } from "../../../packages/engine/Source/Core/TerrainProvider.js";
 export { default as VerticalDatum } from "../../../packages/engine/Source/Core/VerticalDatum.js";
 export { default as GlobeWaterOcean } from "../../../packages/engine/Source/Scene/GlobeWaterOcean.js";

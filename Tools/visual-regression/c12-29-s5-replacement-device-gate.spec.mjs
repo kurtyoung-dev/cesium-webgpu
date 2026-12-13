@@ -1649,7 +1649,7 @@ test("Q-81: root-presence is keyed on the named set, not the whole-build total, 
       ...C12_29_S5_REPLACEMENT_SOURCE_FILES,
       // An unrelated extra "build" entry the whole-build total would count —
       // proves the fixed assertions key off the NAMED set, not the total.
-      "packages/engine/Source/Core/defined.js",
+      "packages/core/Source/defined.js",
     ]),
   );
   assert.equal(allRootsBoundary.rootsPresent, true);

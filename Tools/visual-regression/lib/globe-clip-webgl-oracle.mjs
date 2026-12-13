@@ -3,9 +3,7 @@
 // @purpose Independent f64 transcriptions of WebGL's globe clip path (transformPlane.glsl, the generated clip() bodies in getClippingFunction.js, metersPerPixel.glsl) plus the camera and surface fixtures the clipping-plane specs share, so a WebGPU shader law is compared with the WebGL one rather than with itself.
 // @status ACTIVE
 
-import Cartesian3 from "../../../packages/engine/Source/Core/Cartesian3.js";
-import CesiumMath from "../../../packages/engine/Source/Core/Math.js";
-import Matrix4 from "../../../packages/engine/Source/Core/Matrix4.js";
+import { Cartesian3, Math as CesiumMath, Matrix4 } from "@cesium/core";
 import Transforms from "../../../packages/engine/Source/Core/Transforms.js";
 
 /** A view matrix for a camera `height` metres above a point, looking straight down, north up. */

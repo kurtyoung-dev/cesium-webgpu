@@ -1,20 +1,22 @@
 import {
-  Axis,
   BoundingSphere,
   Cartesian3,
-  Cesium3DTileStyle,
   Color,
+  Math as CesiumMath,
+  Matrix4,
+  PrimitiveType,
+} from "@cesium/core";
+import {
+  Axis,
+  Cesium3DTileStyle,
   CustomShader,
   CustomShaderPipelineStage,
   Fog,
   AtmospherePipelineStage,
-  Math as CesiumMath,
-  Matrix4,
   ModelColorPipelineStage,
   ModelSceneGraph,
   ModelUtility,
   Pass,
-  PrimitiveType,
   ResourceCache,
   SceneMode,
 } from "../../../index.js";

@@ -1,13 +1,12 @@
+import { Cartesian3, Math as CesiumMath } from "@cesium/core";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import Cartesian3 from "../../Source/Core/Cartesian3.js";
 import computeEclipseDiscGeometry, {
   clearEclipseDiscGeometry,
   createEclipseDiscGeometry,
   EclipseDiscPhase,
 } from "../../Source/Core/EclipseDiscGeometry.js";
-import CesiumMath from "../../Source/Core/Math.js";
 
 const observer = new Cartesian3(6378137.0, -1200.0, 800.0);
 

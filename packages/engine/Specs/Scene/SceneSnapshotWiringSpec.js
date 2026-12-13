@@ -1,11 +1,13 @@
 import {
   Color,
-  Primitive,
-  PrimitiveCollection,
+  ColorGeometryInstanceAttribute,
+  GeometryInstance,
   Rectangle,
   RectangleGeometry,
-  GeometryInstance,
-  ColorGeometryInstanceAttribute,
+} from "@cesium/core";
+import {
+  Primitive,
+  PrimitiveCollection,
   PerInstanceColorAppearance,
 } from "../../index.js";
 

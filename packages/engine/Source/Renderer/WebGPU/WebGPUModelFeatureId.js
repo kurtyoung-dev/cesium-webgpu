@@ -13,7 +13,7 @@
  * @private
  * @module WebGPUModelFeatureId
  */
-import defined from "../../Core/defined.js";
+import { defined } from "@cesium/core";
 import ModelComponents from "../../Scene/ModelComponents.js";
 import ModelUtility from "../../Scene/Model/ModelUtility.js";
 import { getWebGPUTextureForDevice } from "./Stubs/WebGLStubTexture.js";

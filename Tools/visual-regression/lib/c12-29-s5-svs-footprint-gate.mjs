@@ -482,18 +482,18 @@ export const C12_29_S5_SVS_SOURCE_MOTION = Object.freeze({
 });
 
 export const C12_29_S5_SVS_SOURCE_FILES = Object.freeze([
-  "packages/engine/Source/Core/Cartesian2.js",
-  "packages/engine/Source/Core/Cartesian3.js",
-  "packages/engine/Source/Core/Cartographic.js",
-  "packages/engine/Source/Core/Color.js",
-  "packages/engine/Source/Core/Ellipsoid.js",
-  "packages/engine/Source/Core/EllipsoidGeodesic.js",
-  "packages/engine/Source/Core/JulianDate.js",
-  "packages/engine/Source/Core/Math.js",
-  "packages/engine/Source/Core/Matrix3.js",
-  "packages/engine/Source/Core/TimeInterval.js",
-  "packages/engine/Source/Core/VerticalExaggeration.js",
-  "packages/engine/Source/Core/Visibility.js",
+  "packages/core/Source/Cartesian2.js",
+  "packages/core/Source/Cartesian3.js",
+  "packages/core/Source/Cartographic.js",
+  "packages/core/Source/Color.js",
+  "packages/core/Source/Ellipsoid.js",
+  "packages/core/Source/EllipsoidGeodesic.js",
+  "packages/core/Source/JulianDate.js",
+  "packages/core/Source/Math.js",
+  "packages/core/Source/Matrix3.js",
+  "packages/core/Source/TimeInterval.js",
+  "packages/core/Source/VerticalExaggeration.js",
+  "packages/core/Source/Visibility.js",
   "packages/engine/Source/Core/CelestialEphemerisProvider.js",
   "packages/engine/Source/Core/Simon1994EphemerisProvider.js",
   "packages/engine/Source/Core/Transforms.js",
@@ -555,7 +555,7 @@ export const C12_29_S5_SVS_BUILD_SOURCE_FILES = Object.freeze(
 );
 
 const C12_29_S5_SVS_V5_SOURCE_ADDITIONS = new Set([
-  "packages/engine/Source/Core/Ellipsoid.js",
+  "packages/core/Source/Ellipsoid.js",
   "packages/engine/Source/Scene/AtmosphericConditions.js",
   "packages/engine/Source/Scene/Camera.js",
   "packages/engine/Source/Scene/CameraHelpers.js",

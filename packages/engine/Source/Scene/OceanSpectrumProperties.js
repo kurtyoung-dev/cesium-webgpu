@@ -1,4 +1,4 @@
-import defined from "../Core/defined.js";
+import { defined } from "@cesium/core";
 import {
   DEFAULT_OCEAN_CASCADE_LENGTHS,
   coerceOceanTideAtlas,
@@ -6,7 +6,7 @@ import {
   normalizeOceanCascadeLengths,
   normalizeOceanSpectrumModel,
 } from "./OceanTideAtlasHelper.js";
-import { createOceanVesselWakeBuffer } from "./OceanVesselWakePacker.ts";
+import { createOceanVesselWakeBuffer } from "./OceanVesselWakePacker.js";
 
 /**
  * Shared initialization and experimental WebGPU property descriptors for

@@ -46,9 +46,12 @@
  * @module GraphicsContext
  */
 
-import ClipSpaceConvention, {
+import {
+  Check,
+  ClipSpaceConvention,
+  Color,
   type ClipSpaceConventionRecord,
-} from "../Core/ClipSpaceConvention.js";
+} from "@cesium/core";
 import GraphicsCapabilities, {
   type GraphicsCapabilitiesRecord,
 } from "./GraphicsCapabilities.js";
@@ -266,8 +269,6 @@ export interface ViewportQuadCommandHandle {
 }
 import { ContextRegistry } from "./ContextRegistry.js";
 import FeatureRendererKey from "./FeatureRendererKey.js";
-import Check from "../Core/Check.js";
-import Color from "../Core/Color.js";
 import PickId from "./PickId.js";
 
 // ═══════════════════════════════════════════════════════════

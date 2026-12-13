@@ -44,13 +44,13 @@ const REAL_GLOBE_WGSL = readEngineShader(
 );
 
 const { default: Cartesian3 } =
-  await import("../../packages/engine/Source/Core/Cartesian3.js");
+  await import("../../packages/core/Source/Cartesian3.js");
 const { default: EncodedCartesian3 } =
-  await import("../../packages/engine/Source/Core/EncodedCartesian3.js");
+  await import("../../packages/core/Source/EncodedCartesian3.js");
 const { default: PixelFormat } =
-  await import("../../packages/engine/Source/Core/PixelFormat.js");
+  await import("../../packages/core/Source/PixelFormat.js");
 const { default: PixelDatatype } =
-  await import("../../packages/engine/Source/Renderer/PixelDatatype.js");
+  await import("../../packages/core/Source/PixelDatatype.js");
 const { default: Texture } =
   await import("../../packages/engine/Source/Renderer/Texture.js");
 const {

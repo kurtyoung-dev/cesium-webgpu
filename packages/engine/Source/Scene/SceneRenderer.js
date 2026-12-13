@@ -1,10 +1,12 @@
-import Color from "../Core/Color.js";
-import defined from "../Core/defined.js";
-import mergeSort from "../Core/mergeSort.js";
-import OrthographicFrustum from "../Core/OrthographicFrustum.js";
-import OrthographicOffCenterFrustum from "../Core/OrthographicOffCenterFrustum.js";
-import PerspectiveFrustum from "../Core/PerspectiveFrustum.js";
-import PerspectiveOffCenterFrustum from "../Core/PerspectiveOffCenterFrustum.js";
+import {
+  Color,
+  defined,
+  mergeSort,
+  OrthographicFrustum,
+  OrthographicOffCenterFrustum,
+  PerspectiveFrustum,
+  PerspectiveOffCenterFrustum,
+} from "@cesium/core";
 import ClearCommand from "../Renderer/ClearCommand.js";
 import Pass from "../Renderer/Pass.js";
 import { normalizeCommandOrderingList } from "../Renderer/CommandOrdering.js";

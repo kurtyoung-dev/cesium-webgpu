@@ -171,6 +171,43 @@ test("B7 — CRLF and LF sources are judged identically", () => {
   );
 });
 
+test("B8 — a secondary class extracted into a sibling ES6-class file is clean", () => {
+  const before = `${AS_CLASS}\nclass Helper {}\n`;
+  const after = `import Helper from "./Helper.js";\n${AS_CLASS}`;
+  assert.deepEqual(
+    shapeViolations([
+      {
+        path: P,
+        before,
+        after,
+        importedSources: {
+          Helper: "class Helper {}\nexport default Helper;\n",
+        },
+      },
+    ]),
+    [],
+  );
+});
+
+test("A4 — a class extracted into a sibling prototype file still fires CLASS_LOST", () => {
+  const before = `${AS_CLASS}\nclass Helper {}\n`;
+  const after = `import Helper from "./Helper.js";\n${AS_CLASS}`;
+  const v = shapeViolations([
+    {
+      path: P,
+      before,
+      after,
+      importedSources: {
+        Helper:
+          "function Helper() {}\nHelper.prototype.run = function () {};\n",
+      },
+    },
+  ]);
+  assert.equal(v.length, 1);
+  assert.equal(v[0].kind, "CLASS_LOST");
+  assert.equal(v[0].name, "Helper");
+});
+
 test("C — INERTNESS MUTANT: with the detector unreachable, A1 stops failing", async () => {
   const dir = mkdtempSync(resolve(tmpdir(), "shape-guard-mutant-"));
   try {

@@ -11,7 +11,7 @@
  * @private
  * @module WebGPUPrimitiveShaders
  */
-import defined from "../../Core/defined.js";
+import { defined } from "@cesium/core";
 import { warnWebGPUFallbackOnce } from "./WebGPUFallbackWarning.js";
 
 // A material type without a WGSL shader is drawn with the Color material. The

@@ -71,15 +71,13 @@ const { withExpectedSceneTarget } = await engine(
 const { warmUpExpectedGlobePipelineVariants } = await engine(
   "Scene/GlobeSurfacePipelineWarmup.ts",
 );
-const { default: OrthographicFrustum } = await engine(
-  "Core/OrthographicFrustum.js",
-);
-const { default: OrthographicOffCenterFrustum } = await engine(
-  "Core/OrthographicOffCenterFrustum.js",
-);
-const { default: PerspectiveFrustum } = await engine(
-  "Core/PerspectiveFrustum.js",
-);
+const {
+  default: {
+    OrthographicFrustum,
+    OrthographicOffCenterFrustum,
+    PerspectiveFrustum,
+  },
+} = { default: await import("@cesium/core") };
 
 const deviceWith = (...features) => ({ features: new Set(features) });
 

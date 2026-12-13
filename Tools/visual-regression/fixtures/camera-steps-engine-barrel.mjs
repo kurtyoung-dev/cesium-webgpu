@@ -6,9 +6,9 @@
 //
 // Import it only after `enableEngineTsResolution()` has run.
 
-export { default as Cartesian3 } from "../../../packages/engine/Source/Core/Cartesian3.js";
-export { default as Cartographic } from "../../../packages/engine/Source/Core/Cartographic.js";
+export { Cartesian3 } from "@cesium/core";
+export { Cartographic } from "@cesium/core";
 export { default as Transforms } from "../../../packages/engine/Source/Core/Transforms.js";
-export { default as Matrix4 } from "../../../packages/engine/Source/Core/Matrix4.js";
-export { default as Ellipsoid } from "../../../packages/engine/Source/Core/Ellipsoid.js";
-export { default as Math } from "../../../packages/engine/Source/Core/Math.js";
+export { Matrix4 } from "@cesium/core";
+export { Ellipsoid } from "@cesium/core";
+export { Math } from "@cesium/core";

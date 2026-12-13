@@ -242,11 +242,14 @@ async function mutatedPattern(patternEdits, sharedEdits) {
       }
       // Every relative import but the copied shared generator resolves at
       // the module's TypeScript source in the engine.
-      source = source.replace(
-        /from "(\.\/(?!SeededRandom\.js")[^"]*)"/g,
-        (_m, specifier) =>
-          `from "${new URL(specifier.replace(/\.js$/, ".ts"), toUrl(engine(rel))).href}"`,
-      );
+      const coreIndexHref = toUrl(path.join(root, "packages/core/index.js"));
+      source = source
+        .replace(
+          /from "(\.\/(?!SeededRandom\.js")[^"]*)"/g,
+          (_m, specifier) =>
+            `from "${new URL(specifier.replace(/\.js$/, ".ts"), toUrl(engine(rel))).href}"`,
+        )
+        .replaceAll('from "@cesium/core"', `from "${coreIndexHref}"`);
       fs.writeFileSync(path.join(dir, path.basename(rel)), source);
     };
     apply(SYNOPTIC_REL, patternEdits);

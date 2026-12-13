@@ -1,10 +1,5 @@
-import {
-  Cartesian2,
-  clone,
-  defined,
-  RendererType,
-  Scene,
-} from "@cesium/engine";
+import { Cartesian2, clone, defined } from "@cesium/core";
+import { RendererType, Scene } from "@cesium/engine";
 
 import createCanvas from "./createCanvas.js";
 

@@ -64,9 +64,7 @@
  * @private
  * @module WebGPUEffectsBindGroup
  */
-import defined from "../../Core/defined.js";
-import Matrix4 from "../../Core/Matrix4.js";
-import oneTimeWarning from "../../Core/oneTimeWarning.js";
+import { defined, Matrix4, oneTimeWarning } from "@cesium/core";
 import {
   getShadowMapResources,
   initWebGPUShadowMap,

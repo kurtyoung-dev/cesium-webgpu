@@ -1,4 +1,5 @@
-import { Color, Material, MaterialProperty } from "../../index.js";
+import { Color } from "@cesium/core";
+import { Material, MaterialProperty } from "../../index.js";
 
 describe("DataSources/MaterialProperty", function () {
   it("clones the fallback color into the existing public uniform value", function () {

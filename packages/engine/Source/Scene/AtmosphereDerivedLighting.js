@@ -1,5 +1,4 @@
-import Cartesian3 from "../Core/Cartesian3.js";
-import defined from "../Core/defined.js";
+import { Cartesian3, defined } from "@cesium/core";
 import SunLight from "./SunLight.js";
 
 /**

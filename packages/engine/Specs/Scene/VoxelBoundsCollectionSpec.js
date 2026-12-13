@@ -1,10 +1,5 @@
-import {
-  Cartesian2,
-  Cartesian3,
-  ClippingPlane,
-  Matrix4,
-  VoxelBoundsCollection,
-} from "../../index.js";
+import { Cartesian2, Cartesian3, Matrix4 } from "@cesium/core";
+import { ClippingPlane, VoxelBoundsCollection } from "../../index.js";
 
 import createContext from "../../../../Specs/createContext.js";
 

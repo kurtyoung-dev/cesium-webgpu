@@ -321,7 +321,7 @@ function runInspectorMixinCase(relativePath, inspectorName) {
 function makeViewerTeardownFixture() {
   const document = makeDocument();
   const realDestroyObject = loadWidgetModule(
-    "packages/engine/Source/Core/destroyObject.js",
+    "packages/core/Source/destroyObject.js",
     { DeveloperError },
   );
   const bindings = {

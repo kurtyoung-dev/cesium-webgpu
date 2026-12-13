@@ -78,13 +78,10 @@ const { createLunarEclipseState, updateLunarEclipseState } = await load(
   "packages/engine/Source/Scene/LunarEclipseState.js",
 );
 
-const Cartesian3 = (await load("packages/engine/Source/Core/Cartesian3.js"))
-  .default;
-const CesiumMath = (await load("packages/engine/Source/Core/Math.js")).default;
-const Ellipsoid = (await load("packages/engine/Source/Core/Ellipsoid.js"))
-  .default;
-const JulianDate = (await load("packages/engine/Source/Core/JulianDate.js"))
-  .default;
+const Cartesian3 = (await load("packages/core/Source/Cartesian3.js")).default;
+const CesiumMath = (await load("packages/core/Source/Math.js")).default;
+const Ellipsoid = (await load("packages/core/Source/Ellipsoid.js")).default;
+const JulianDate = (await load("packages/core/Source/JulianDate.js")).default;
 const Simon1994PlanetaryPositions = (
   await load("packages/engine/Source/Core/Simon1994PlanetaryPositions.js")
 ).default;

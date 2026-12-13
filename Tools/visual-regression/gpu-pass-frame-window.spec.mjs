@@ -186,7 +186,7 @@ const settleMicrotasks = async () => {
 
 enableEngineTsResolution();
 const { default: JulianDate } =
-  await import("../../packages/engine/Source/Core/JulianDate.js");
+  await import("../../packages/core/Source/JulianDate.js");
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const engineWebGPU = path.resolve(

@@ -1,5 +1,5 @@
 /// <reference types="@webgpu/types" />
-import defined from "../../Core/defined.js";
+import { defined } from "@cesium/core";
 import type WebGPUBuffer from "./WebGPUBuffer.js";
 import {
   MERGED_MATERIAL_SLOT_SILHOUETTE,

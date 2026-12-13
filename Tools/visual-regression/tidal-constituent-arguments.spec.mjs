@@ -17,12 +17,12 @@
 // form). Atlas phases are Greenwich lags against these arguments, so a wrong
 // offset inverts or quarter-shifts that constituent everywhere.
 
+import { JulianDate } from "@cesium/core";
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import JulianDate from "../../packages/engine/Source/Core/JulianDate.js";
 import TidalArguments from "../../packages/engine/Source/Core/TidalArguments.js";
 import TidalConstituents from "../../packages/engine/Source/Core/TidalConstituents.js";
 import { importMutated } from "./lib/import-mutated.mjs";

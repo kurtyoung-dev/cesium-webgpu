@@ -38,6 +38,13 @@
 // PRECISION. The packed plane is Float32, the evaluator is f64. The error
 // bound is derived, not guessed: see `packingTolerance`.
 
+import {
+  Cartesian3,
+  Ellipsoid,
+  IntersectionTests,
+  Matrix4,
+  Ray,
+} from "@cesium/core";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -49,11 +56,6 @@ import {
   vec4,
 } from "./lib/wgsl-mini-eval.mjs";
 
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import Ellipsoid from "../../packages/engine/Source/Core/Ellipsoid.js";
-import IntersectionTests from "../../packages/engine/Source/Core/IntersectionTests.js";
-import Matrix4 from "../../packages/engine/Source/Core/Matrix4.js";
-import Ray from "../../packages/engine/Source/Core/Ray.js";
 import {
   FRUSTA,
   VIEWPORT,

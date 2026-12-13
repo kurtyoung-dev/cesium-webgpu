@@ -25,13 +25,15 @@
  * @private
  * @module WebGPUStarFieldRenderer
  */
-import defined from "../../Core/defined.js";
-import Cartesian3 from "../../Core/Cartesian3.js";
-import Matrix3 from "../../Core/Matrix3.js";
-import Matrix4 from "../../Core/Matrix4.js";
+import {
+  Cartesian3,
+  defined,
+  Matrix3,
+  Matrix4,
+  type JulianDate,
+} from "@cesium/core";
 import Transforms from "../../Core/Transforms.js";
 import Pass from "../Pass.js";
-import type JulianDate from "../../Core/JulianDate.js";
 import BrightStarCatalog from "../../Scene/BrightStarCatalog.js";
 import {
   FLOATS_PER_STAR,
@@ -54,8 +56,10 @@ import {
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import { ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
-import type { WebGPURenderPipelineCache } from "./WebGPURenderPipelineCache.js";
-import type { WebGPURenderPipelineDescriptor } from "./WebGPURenderPipelineCache.js";
+import type {
+  WebGPURenderPipelineCache,
+  WebGPURenderPipelineDescriptor,
+} from "./WebGPURenderPipelineCache.js";
 
 /**
  * The backend-agnostic StarField scene primitive, narrowed to the fields

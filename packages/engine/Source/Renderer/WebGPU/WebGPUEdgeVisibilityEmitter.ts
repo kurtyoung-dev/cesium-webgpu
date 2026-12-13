@@ -28,7 +28,7 @@
  * @private
  */
 
-import Cartesian3 from "../../Core/Cartesian3.js";
+import { Cartesian3 } from "@cesium/core";
 import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
 import { ShaderDefine, ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";

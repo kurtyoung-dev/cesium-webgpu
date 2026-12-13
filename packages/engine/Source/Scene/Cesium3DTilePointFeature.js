@@ -1,16 +1,15 @@
-import Cartographic from "../Core/Cartographic.js";
-import Color from "../Core/Color.js";
-import defined from "../Core/defined.js";
+import { Cartographic, Color, defined } from "@cesium/core";
 import Cesium3DTileFeature from "./Cesium3DTileFeature.js";
 import createBillboardPointCallback from "./createBillboardPointCallback.js";
 
 /** @import Billboard from "./Billboard.js"; */
 /** @import Cesium3DTileContent from "./Cesium3DTileContent.js"; */
 /** @import Cesium3DTileset from "./Cesium3DTileset.js"; */
-/** @import DistanceDisplayCondition from "../Core/DistanceDisplayCondition.js"; */
+/** @import FeatureLayer from "./FeatureLayer.js"; */
+/** @import { DistanceDisplayCondition } from "@cesium/core"; */
 /** @import HorizontalOrigin from "./HorizontalOrigin.js"; */
 /** @import Label from "./Label.js"; */
-/** @import NearFarScalar from "../Core/NearFarScalar.js"; */
+/** @import { NearFarScalar } from "@cesium/core"; */
 /** @import Polyline from "./Polyline.js"; */
 /** @import VerticalOrigin from "./VerticalOrigin.js"; */
 
@@ -531,6 +530,18 @@ class Cesium3DTilePointFeature {
    */
   get tileset() {
     return this._content.tileset;
+  }
+
+  /**
+   * Gets the feature layer containing the feature, if any.
+   *
+   * @type {FeatureLayer|undefined}
+   *
+   * @readonly
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  get featureLayer() {
+    return Cesium3DTileFeature.getFeatureLayer(this._content);
   }
 
   /**

@@ -1,17 +1,20 @@
-import defined from "./defined.js";
+// @ts-check
+
+import { defined } from "@cesium/core";
+
+/** @import { PixelFormat, PixelDatatype } from "@cesium/core" */
 
 /**
  * Describes a compressed texture and contains a compressed texture buffer.
- * @alias CompressedTextureBuffer
- * @constructor
- *
- * @param {PixelFormat} internalFormat The pixel format of the compressed texture.
- * @param {PixelDatatype} pixelDatatype The pixel datatype of the compressed texture.
- * @param {number} width The width of the texture.
- * @param {number} height The height of the texture.
- * @param {Uint8Array} buffer The compressed texture buffer.
  */
 class CompressedTextureBuffer {
+  /**
+   * @param {PixelFormat} internalFormat The pixel format of the compressed texture.
+   * @param {PixelDatatype} pixelDatatype The pixel datatype of the compressed texture.
+   * @param {number} width The width of the texture.
+   * @param {number} height The height of the texture.
+   * @param {Uint8Array} buffer The compressed texture buffer.
+   */
   constructor(internalFormat, pixelDatatype, width, height, buffer) {
     this._format = internalFormat;
     this._datatype = pixelDatatype;
@@ -19,16 +22,6 @@ class CompressedTextureBuffer {
     this._height = height;
     this._buffer = buffer;
   }
-
-  /**
-   * Creates a shallow clone of this compressed texture buffer.
-   *
-   * @return {CompressedTextureBuffer} A shallow clone of the compressed texture buffer.
-   */
-  clone() {
-    return CompressedTextureBuffer.clone(this);
-  }
-
   /**
    * The format of the compressed texture.
    * @type {PixelFormat}
@@ -82,26 +75,35 @@ class CompressedTextureBuffer {
   get arrayBufferView() {
     return this._buffer;
   }
-}
 
-/**
- * Creates a shallow clone of a compressed texture buffer.
- *
- * @param {CompressedTextureBuffer} object The compressed texture buffer to be cloned.
- * @return {CompressedTextureBuffer} A shallow clone of the compressed texture buffer.
- */
-CompressedTextureBuffer.clone = function (object) {
-  if (!defined(object)) {
-    return undefined;
+  /**
+   * Creates a shallow clone of a compressed texture buffer.
+   *
+   * @param {CompressedTextureBuffer} object The compressed texture buffer to be cloned.
+   * @return {CompressedTextureBuffer} A shallow clone of the compressed texture buffer.
+   */
+  static clone(object) {
+    if (!defined(object)) {
+      return undefined;
+    }
+
+    return new CompressedTextureBuffer(
+      object._format,
+      object._datatype,
+      object._width,
+      object._height,
+      object._buffer,
+    );
   }
 
-  return new CompressedTextureBuffer(
-    object._format,
-    object._datatype,
-    object._width,
-    object._height,
-    object._buffer,
-  );
-};
+  /**
+   * Creates a shallow clone of this compressed texture buffer.
+   *
+   * @return {CompressedTextureBuffer} A shallow clone of the compressed texture buffer.
+   */
+  clone() {
+    return CompressedTextureBuffer.clone(this);
+  }
+}
 
 export default CompressedTextureBuffer;

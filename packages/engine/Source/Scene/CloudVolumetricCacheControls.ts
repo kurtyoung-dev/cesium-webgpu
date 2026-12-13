@@ -1,4 +1,4 @@
-import Check from "../Core/Check.js";
+import { Check } from "@cesium/core";
 
 export function createCloudVolumetricCacheDescriptors(): PropertyDescriptorMap {
   let spatialOccupancy = false;

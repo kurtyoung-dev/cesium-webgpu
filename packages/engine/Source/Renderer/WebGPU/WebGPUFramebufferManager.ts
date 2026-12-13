@@ -1,3 +1,4 @@
+import { defined, DeveloperError } from "@cesium/core";
 /**
  * Manages WebGPU render targets (color, depth, stencil) with MSAA support.
  * This is the WebGPU equivalent of FramebufferManager.js for WebGL.
@@ -29,9 +30,6 @@
  */
 
 /// <reference types="@webgpu/types" />
-
-import defined from "../../Core/defined.js";
-import DeveloperError from "../../Core/DeveloperError.js";
 
 // =========================================================================
 // Transient attachment helper (WGF-2)

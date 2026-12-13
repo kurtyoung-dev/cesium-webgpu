@@ -1,18 +1,20 @@
 // @ts-check
 
-import Cartesian2 from "../Core/Cartesian2.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import ComponentDatatype from "../Core/ComponentDatatype.js";
-import PolygonPipeline from "../Core/PolygonPipeline.js";
-import PrimitiveType from "../Core/PrimitiveType.js";
-import Rectangle from "../Core/Rectangle.js";
-import WebGLConstants from "../Core/WebGLConstants.js";
+import {
+  Cartesian2,
+  Cartesian3,
+  ComponentDatatype,
+  PolygonPipeline,
+  PrimitiveType,
+  Rectangle,
+  WebGLConstants,
+  defined,
+  oneTimeWarning,
+} from "@cesium/core";
 import WebMercatorTilingScheme from "../Core/WebMercatorTilingScheme.js";
-import defined from "../Core/defined.js";
-import oneTimeWarning from "../Core/oneTimeWarning.js";
 import MetadataType from "./MetadataType.js";
 
-/** @import { TypedArray } from "../Core/globalTypes.js"; */
+/** @import { TypedArray } from "@cesium/core"; */
 
 /** @ignore */
 const DEFAULT_HEIGHT = 0;
@@ -444,7 +446,7 @@ function buildVectorGltfFromMVT(decoded, tileCoordinates, options) {
   const nodes = [];
   const translation = [origin.x, origin.y, origin.z];
 
-  for (const layer of decoded.layers) {
+  for (const [layerIndex, layer] of decoded.layers.entries()) {
     const extent = layer.extent;
 
     /** @type {number[]} */
@@ -481,6 +483,7 @@ function buildVectorGltfFromMVT(decoded, tileCoordinates, options) {
         ? (mapFeatureIdFromProperty(
             feature,
             featureIdProperty,
+            layerIndex,
             featureIdLookup,
           ) ?? nullFeatureId)
         : getOrAssignAutoFeatureId(feature, featureIdLookup);
@@ -827,7 +830,7 @@ function buildVectorGltfFromMVT(decoded, tileCoordinates, options) {
         byteLength: binaryChunk.byteLength,
       },
     ],
-    extensions: /** @type {Object|undefined} */ (undefined),
+    extensions: /** @type {object|undefined} */ (undefined),
   };
 
   if (defined(structuralMetadata)) {
@@ -857,13 +860,22 @@ function getOrAssignAutoFeatureId(feature, featureIdLookup) {
 }
 
 /**
+ * Features in different source layers never share an ID, even when their
+ * property values match.
+ *
  * @param {VectorTileFeature} feature
  * @param {string} featureIdProperty
+ * @param {number} layerIndex
  * @param {Map<string, number>} featureIdLookup
  * @returns {number|undefined}
  * @ignore
  */
-function mapFeatureIdFromProperty(feature, featureIdProperty, featureIdLookup) {
+function mapFeatureIdFromProperty(
+  feature,
+  featureIdProperty,
+  layerIndex,
+  featureIdLookup,
+) {
   const properties = feature.properties;
   if (!defined(properties)) {
     return undefined;
@@ -882,7 +894,7 @@ function mapFeatureIdFromProperty(feature, featureIdProperty, featureIdLookup) {
   if (typeof propertyValue === "number" && !Number.isFinite(propertyValue)) {
     return undefined;
   }
-  const mapKey = `${typeof propertyValue}:${propertyValue}`;
+  const mapKey = `${layerIndex}:${typeof propertyValue}:${propertyValue}`;
   let mappedFeatureId = featureIdLookup.get(mapKey);
   if (defined(mappedFeatureId)) {
     return mappedFeatureId;

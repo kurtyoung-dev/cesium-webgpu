@@ -1,11 +1,9 @@
 // @ts-check
 
-import Frozen from "../Core/Frozen.js";
-import ComponentDatatype from "../Core/ComponentDatatype.js";
-import oneTimeWarning from "../Core/oneTimeWarning.js";
+import { ComponentDatatype, Frozen, oneTimeWarning } from "@cesium/core";
 import BufferPrimitiveMaterial from "./BufferPrimitiveMaterial.js";
 
-/** @import Color from "../Core/Color.js"; */
+/** @import { Color } from "@cesium/core"; */
 /** @import BufferPoint from "./BufferPoint.js"; */
 
 /**
@@ -148,7 +146,7 @@ class BufferPointMaterial extends BufferPrimitiveMaterial {
    * is not memory-efficient, and should generally be used for debugging and
    * testing.
    *
-   * @returns {Object} JSON-serializable object.
+   * @returns {object} JSON-serializable object.
    */
   toJSON() {
     return { ...super.toJSON(), size: this.size };

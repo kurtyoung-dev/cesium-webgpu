@@ -4,6 +4,8 @@ import {
   Color,
   ComponentDatatype,
   Matrix4,
+} from "@cesium/core";
+import {
   BufferPoint,
   BufferPointCollection,
   BufferPointMaterial,
@@ -47,6 +49,126 @@ describe("Scene/BufferPointCollection", () => {
 
     collection.get(2, point);
     expect(point.getPosition(position)).toEqual(Cartesian3.UNIT_Z);
+  });
+
+  it("setPositions", () => {
+    const collection = new BufferPointCollection();
+    const point = new BufferPoint();
+
+    collection.add({ position: Cartesian3.UNIT_X }, point);
+    collection.add({ position: Cartesian3.UNIT_Y }, point);
+    collection.add({ position: Cartesian3.UNIT_Z }, point);
+
+    const tracker = collection._addChangeTracker();
+    expect(tracker.flags).toBe(BufferPointCollection.DirtyFlags.ALL);
+
+    collection._makeClean(tracker);
+
+    // prettier-ignore
+    collection.setPositions(new Float64Array([
+      101, 101, 101,
+      102, 102, 102
+    ]), 1, 2);
+
+    collection.get(0, point);
+    expect(point.getPosition(position)).toEqual(Cartesian3.UNIT_X);
+
+    collection.get(1, point);
+    expect(point.getPosition(position)).toEqual(new Cartesian3(101, 101, 101));
+
+    collection.get(2, point);
+    expect(point.getPosition(position)).toEqual(new Cartesian3(102, 102, 102));
+
+    expect(tracker.flags).toBe(BufferPointCollection.DirtyFlags.GEOMETRY);
+    expect(tracker.offset).toBe(1);
+    expect(tracker.count).toBe(2);
+  });
+
+  it("change trackers each observe changes", () => {
+    const collection = new BufferPointCollection();
+    const point = new BufferPoint();
+
+    collection.add({ position: Cartesian3.UNIT_X }, point);
+    collection.add({ position: Cartesian3.UNIT_Y }, point);
+    collection.add({ position: Cartesian3.UNIT_Z }, point);
+
+    const trackerA = collection._addChangeTracker();
+    const trackerB = collection._addChangeTracker();
+    collection._makeClean(trackerA);
+    collection._makeClean(trackerB);
+
+    collection.get(1, point).setPosition(Cartesian3.ZERO);
+
+    for (const tracker of [trackerA, trackerB]) {
+      expect(tracker.offset).toBe(1);
+      expect(tracker.count).toBe(1);
+      expect(tracker.flags).toBe(BufferPointCollection.DirtyFlags.GEOMETRY);
+      expect(tracker.full).toBe(false);
+    }
+
+    collection._makeClean(trackerA);
+    expect(trackerA.count).toBe(0);
+    expect(trackerB.count).toBe(1);
+    expect(collection.get(1, point)._dirty).toBe(true);
+
+    collection._removeChangeTracker(trackerB);
+    expect(collection.get(1, point)._dirty).toBe(false);
+  });
+
+  it("new change trackers read every primitive", () => {
+    const collection = new BufferPointCollection();
+    const point = new BufferPoint();
+
+    collection.add({ position: Cartesian3.UNIT_X }, point);
+    collection.add({ position: Cartesian3.UNIT_Y }, point);
+    collection.add({ position: Cartesian3.UNIT_Z }, point);
+
+    const trackerA = collection._addChangeTracker();
+    collection._makeClean(trackerA);
+
+    const trackerB = collection._addChangeTracker();
+    expect(trackerB).toEqual({
+      offset: 0,
+      count: 3,
+      flags: BufferPointCollection.DirtyFlags.ALL,
+      full: true,
+    });
+    expect(trackerA.count).toBe(0);
+  });
+
+  it("sort marks change trackers to read every primitive", () => {
+    const collection = new BufferPointCollection();
+    const point = new BufferPoint();
+
+    collection.add({ position: Cartesian3.UNIT_X }, point);
+    collection.add({ position: Cartesian3.UNIT_Y }, point);
+    collection.add({ position: Cartesian3.UNIT_Z }, point);
+
+    const tracker = collection._addChangeTracker();
+    collection._makeClean(tracker);
+
+    collection.sort((a, b) => b.featureId - a.featureId);
+
+    expect(tracker).toEqual({
+      offset: 0,
+      count: 3,
+      flags: BufferPointCollection.DirtyFlags.ALL,
+      full: true,
+    });
+  });
+
+  it("changes without change trackers only update the version", () => {
+    const collection = new BufferPointCollection();
+    const point = new BufferPoint();
+
+    const version0 = collection._version;
+    collection.add({ position: Cartesian3.UNIT_X }, point);
+    expect(collection._version).toBeGreaterThan(version0);
+
+    const version1 = collection._version;
+    point.show = false;
+    expect(collection._version).toBeGreaterThan(version1);
+    expect(point._dirty).toBe(false);
   });
 
   it("show", () => {
@@ -302,6 +424,24 @@ describe("Scene/BufferPointCollection", () => {
     // then transformed by modelMatrix.
     const expectedWorldX = (16384 / 32767) * scale;
     expect(collection.boundingVolume.center.x).toBeCloseTo(expectedWorldX, 0);
+  });
+
+  it("pickObject", () => {
+    const collection = new BufferPointCollection();
+    const point = new BufferPoint();
+
+    collection.add({ position: Cartesian3.UNIT_X }, point);
+    collection.add({ position: Cartesian3.UNIT_Y, pickObject: 1 }, point);
+
+    collection.get(0, point);
+    expect(point.pickObject).toBe(undefined);
+    point.pickObject = 2;
+    expect(point.pickObject).toBe(2);
+
+    collection.get(1, point);
+    expect(point.pickObject).toBe(1);
+    point.pickObject = 3;
+    expect(point.pickObject).toBe(3);
   });
 
   it("heightReference defaults to NONE", () => {

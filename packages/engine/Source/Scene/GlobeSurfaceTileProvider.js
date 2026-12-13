@@ -1,19 +1,22 @@
-import BoundingSphere from "../Core/BoundingSphere.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartesian4 from "../Core/Cartesian4.js";
-import clone from "../Core/clone.js";
-import Color from "../Core/Color.js";
-import defined from "../Core/defined.js";
-import destroyObject from "../Core/destroyObject.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import Event from "../Core/Event.js";
-import Intersect from "../Core/Intersect.js";
-import CesiumMath from "../Core/Math.js";
-import OrthographicFrustum from "../Core/OrthographicFrustum.js";
-import Rectangle from "../Core/Rectangle.js";
+import {
+  BoundingSphere,
+  Cartesian3,
+  Cartesian4,
+  Color,
+  DeveloperError,
+  Event,
+  Intersect,
+  Math as CesiumMath,
+  OrthographicFrustum,
+  Rectangle,
+  VerticalExaggeration,
+  Visibility,
+  clone,
+  defined,
+  destroyObject,
+} from "@cesium/core";
 import VerticalDatum from "../Core/VerticalDatum.js";
-import VerticalExaggeration from "../Core/VerticalExaggeration.js";
-import Visibility from "../Core/Visibility.js";
+import VectorPipeline from "../Core/VectorPipeline.js";
 import RenderState from "../Renderer/RenderState.js";
 import BlendingState from "./BlendingState.js";
 import ClippingPlaneCollection from "./ClippingPlaneCollection.js";
@@ -264,7 +267,7 @@ function updateSceneCaptureContentRevision(tileProvider, frameState) {
   }
 }
 /** @import Context from "../Renderer/Context.js"; */
-/** @import EllipsoidalOccluder from "../Core/EllipsoidalOccluder.js"; */
+/** @import { EllipsoidalOccluder } from "@cesium/core"; */
 /** @import FrameState from "./FrameState.js"; */
 /** @import GlobeSurfaceShaderSet from "./GlobeSurfaceShaderSet.js"; */
 /** @import ImageryLayerCollection from "./ImageryLayerCollection.js"; */
@@ -274,7 +277,7 @@ function updateSceneCaptureContentRevision(tileProvider, frameState) {
 /** @import TerrainMesh from "../Core/TerrainMesh.js"; */
 /** @import TerrainProvider from "../Core/TerrainProvider.js"; */
 /** @import TilingScheme from "../Core/TilingScheme.js"; */
-/** @import VectorProvider, { VectorTileData } from "../Core/VectorProvider.js"; */
+/** @import { VectorTileData } from "../Core/VectorProvider.js"; */
 /** @import { GlobeSurfaceShaderSetOptions } from "./GlobeSurfaceShaderSet.js"; */
 
 /**
@@ -659,27 +662,36 @@ class GlobeSurfaceTileProvider {
     const vectorProvider = this._vectorProvider;
     vectorProvider.minimumTileScreenPixels = minimumTileScreenPixels(this);
     vectorProvider.update(frameState.frameNumber);
-    this._quadtree.forEachRenderedTile(
+    this._quadtree.forEachLoadedTile(
       /** @param {QuadtreeTile} tile */
       (tile) => {
         const surfaceTile = /** @type {GlobeSurfaceTile} */ (tile.data);
 
-        if (defined(surfaceTile.vectorData)) {
-          surfaceTile.vectorData = vectorProvider.updateTileData(
-            tile.x,
-            tile.y,
-            tile.level,
-            frameState.context,
-            surfaceTile.vectorData,
-            HeightReference.CLAMP_TO_TERRAIN,
-          );
-        } else {
+        if (
+          defined(surfaceTile.vectorData) &&
+          vectorProvider.isTileDirty(tile.x, tile.y, tile.level)
+        ) {
+          vectorProvider.releaseTileData(surfaceTile.vectorData);
+          surfaceTile.vectorData = undefined;
+        }
+      },
+    );
+    this._quadtree.forEachRenderedTile(
+      /** @param {QuadtreeTile} tile */
+      (tile) => {
+        const surfaceTile = /** @type {GlobeSurfaceTile} */ (tile.data);
+        if (!defined(surfaceTile.vectorData)) {
           surfaceTile.vectorData = vectorProvider.requestTileData(
             tile.x,
             tile.y,
             tile.level,
             frameState.context,
             HeightReference.CLAMP_TO_TERRAIN,
+          );
+        } else if (surfaceTile.vectorData.show) {
+          VectorPipeline.prepareRendererResources(
+            frameState.context,
+            surfaceTile.vectorData,
           );
         }
       },

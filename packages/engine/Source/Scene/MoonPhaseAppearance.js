@@ -1,3 +1,4 @@
+import { Math as CesiumMath } from "@cesium/core";
 // MoonPhaseAppearance.js — shared resolver and reference math for the two
 // moon-phase appearance terms.
 //
@@ -27,8 +28,6 @@
 //
 // @private
 // @module MoonPhaseAppearance
-
-import CesiumMath from "../Core/Math.js";
 
 /**
  * Blue-grey earthshine tint, and its strength, as they appear verbatim in

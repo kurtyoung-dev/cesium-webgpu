@@ -27,7 +27,7 @@
  * @module WebGPUModelPipelineCache
  */
 
-import defined from "../../Core/defined.js";
+import { defined } from "@cesium/core";
 import ModelPBRCompleteWGSL from "../../Shaders/WebGPU/Model/ModelPBRComplete.js";
 // The silhouette inflate/colour helper chunk, prepended to the module source
 // only when the MODEL_SILHOUETTE bit is active.

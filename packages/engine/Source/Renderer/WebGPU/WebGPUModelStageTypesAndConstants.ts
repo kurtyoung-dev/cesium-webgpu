@@ -1,6 +1,5 @@
 /// <reference types="@webgpu/types" />
-import type Cartesian3 from "../../Core/Cartesian3.js";
-import type Matrix4 from "../../Core/Matrix4.js";
+import type { Cartesian3, Matrix4 } from "@cesium/core";
 import type WebGPUBuffer from "./WebGPUBuffer.js";
 import {
   MODEL_CAMERA_UNIFORM_BYTES,

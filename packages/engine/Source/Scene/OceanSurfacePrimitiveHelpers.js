@@ -1,10 +1,12 @@
-import Cartographic from "../Core/Cartographic.js";
-import defined from "../Core/defined.js";
+import {
+  Cartographic,
+  defined,
+  JulianDate,
+  VerticalExaggeration,
+} from "@cesium/core";
 import GeoidUndulationGrid from "../Core/GeoidUndulationGrid.js";
-import JulianDate from "../Core/JulianDate.js";
 import TideModel from "../Core/TideModel.js";
 import VerticalDatum from "../Core/VerticalDatum.js";
-import VerticalExaggeration from "../Core/VerticalExaggeration.js";
 import { resolveCelestialWaterTail } from "./CelestialWaterReflection.js";
 import { sampleOceanTideAtlasHeight } from "./OceanTideAtlasHelper.js";
 
@@ -51,7 +53,7 @@ export function normalizeIfftKernel(kernel) {
  * rate. Adoption clones once; every later frame is a subtraction and allocates
  * nothing.
  *
- * @param {Object} primitive The surface (carrying an optional `_simulationEpoch`), or anything
+ * @param {object} primitive The surface (carrying an optional `_simulationEpoch`), or anything
  *   carrying its epoch field: the law reads and writes nothing else. The field
  *   holds a {@link JulianDate}, typed structurally so the WebGPU renderer's own
  *   view of the surface satisfies it without importing the class, and marked

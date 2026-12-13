@@ -1,12 +1,11 @@
 // @purpose Behavioral tests for Model3DTileStatePacket: immutable packet reuse when broad tileset state is unchanged, refresh on real change.
 // @status ACTIVE
 
+import { Cartesian3, Color } from "@cesium/core";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import Color from "../../packages/engine/Source/Core/Color.js";
 import {
   applyModel3DTileStatePacket,
   refreshModel3DTileStatePacket,

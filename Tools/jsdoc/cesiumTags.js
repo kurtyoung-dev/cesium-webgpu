@@ -90,5 +90,23 @@ exports.defineTags = function (dictionary) {
     mustHaveValue: true,
     canHaveType: false,
     canHaveName: false,
+    onTagged: function (doclet) {
+      // See: https://github.com/CesiumGS/cesium/issues/13866
+      doclet.ignore = true;
+    },
+  });
+
+  // Marks a symbol that must be a real, public export of its own package (it's
+  // used from another package, e.g. @cesium/core used by @cesium/engine) but
+  // should stay out of the combined "cesium" package's public API and docs.
+  // buildDocs sets CESIUM_HIDE_INTERNAL to hide the symbol from the docs.
+  dictionary.defineTag("internal", {
+    mustNotHaveValue: true,
+    onTagged: function (doclet) {
+      doclet.internal = true;
+      if (process.env.CESIUM_HIDE_INTERNAL === "true") {
+        doclet.access = "private";
+      }
+    },
   });
 };

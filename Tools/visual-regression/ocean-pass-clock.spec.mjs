@@ -26,7 +26,7 @@
 //     dispatched it, `gpuPassCost(true)` resets, `gpuPassCost(false)` returns
 //     nothing;
 //   - the viewer loop's clock tick, `Clock.tick`
-//     (`packages/engine/Source/Core/Clock.js:151`): it replaces
+//     (`packages/core/Source/Clock.js:151`): it replaces
 //     `currentTime` with a new JulianDate; the world can run one after every
 //     render, the way an animation-frame callback landing between two awaited
 //     frames would.
@@ -49,7 +49,7 @@ import { OCEAN_COMPUTE_PASS_LABEL } from "./lib/landing-cell-table.mjs";
 
 enableEngineTsResolution();
 const { default: JulianDate } =
-  await import("../../packages/engine/Source/Core/JulianDate.js");
+  await import("../../packages/core/Source/JulianDate.js");
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const TIMING_FILE = path.join(here, "lib", "frame-timing-steps.mjs");

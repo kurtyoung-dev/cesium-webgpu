@@ -1,3 +1,5 @@
+// @ts-nocheck
+
 import * as Cesium from "cesium";
 
 const viewer = new Cesium.Viewer("cesiumContainer", {
@@ -93,6 +95,18 @@ const viewModel = {
     {
       name: "Vector - Sample U.S. States",
       resource: "../../SampleData/vector/sample-us-states-v02.tileset.json",
+    },
+    {
+      name: "Vector (3D Tiles 2.0) - Sample Cities Spain",
+      resource: "../../SampleData/vector/sample-cities-spain-2.0.tileset.gltf",
+    },
+    {
+      name: "Vector (3D Tiles 2.0) - Sample U.S. Outline",
+      resource: "../../SampleData/vector/sample-us-outline-2.0.tileset.gltf",
+    },
+    {
+      name: "Vector (3D Tiles 2.0) - Sample U.S. States",
+      resource: "../../SampleData/vector/sample-us-states-2.0.tileset.gltf",
     },
     {
       name: "Vector (deprecated) - Sample Cities Spain",

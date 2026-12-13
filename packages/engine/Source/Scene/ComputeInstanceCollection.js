@@ -1,10 +1,12 @@
-import BoundingSphere from "../Core/BoundingSphere.js";
-import Check from "../Core/Check.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import Frozen from "../Core/Frozen.js";
-import JulianDate from "../Core/JulianDate.js";
-import defined from "../Core/defined.js";
-import destroyObject from "../Core/destroyObject.js";
+import {
+  BoundingSphere,
+  Check,
+  defined,
+  destroyObject,
+  DeveloperError,
+  Frozen,
+  JulianDate,
+} from "@cesium/core";
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
 import {
   updateWebGLComputeInstanceCollection,

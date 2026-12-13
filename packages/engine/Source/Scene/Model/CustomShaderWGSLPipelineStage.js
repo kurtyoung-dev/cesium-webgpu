@@ -45,8 +45,7 @@
  * @private
  * @module CustomShaderWGSLPipelineStage
  */
-import defined from "../../Core/defined.js";
-import DeveloperError from "../../Core/DeveloperError.js";
+import { defined, DeveloperError } from "@cesium/core";
 import CustomShaderMode from "./CustomShaderMode.js";
 import UniformType from "./UniformType.js";
 import ModelUtility from "./ModelUtility.js";

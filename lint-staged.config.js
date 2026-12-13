@@ -1,3 +1,6 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
 // Files under vendored / third-party paths shouldn't be linted or
 // re-formatted — they're mirrors of upstream source we don't own.
 // `packages/engine/Source/ThirdParty/` and
@@ -81,6 +84,13 @@ function isMarkdownlintExempt(filePath) {
   );
 }
 
+// Define absolute paths for config and ignore files,
+// since lint-staged runs each package's markdownlint command
+// from that package's own directory, not the repo root.
+const rootDir = path.dirname(fileURLToPath(import.meta.url));
+const markdownlintConfig = path.join(rootDir, ".markdownlint.json");
+const markdownlintIgnore = path.join(rootDir, ".markdownlintignore");
+
 // The fork comment standard
 // (Documentation/Contributors/CodingGuide/ForkCommentStandard.md) applies to
 // engine + widgets source only, and covers shader files that no other lane in
@@ -99,7 +109,9 @@ export default {
   "*.md": (files) => [
     ...buildCommands(
       files.filter((f) => !isMarkdownlintExempt(f)),
-      ["markdownlint"],
+      [
+        `markdownlint --config "${markdownlintConfig}" --ignore-path "${markdownlintIgnore}"`,
+      ],
     ),
     ...buildCommands(files, ["prettier --write"]),
   ],

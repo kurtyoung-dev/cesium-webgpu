@@ -1,3 +1,4 @@
+import { ComponentDatatype, defined } from "@cesium/core";
 /**
  * Resolves the flat colour a WebGPU classification primitive shades with, and
  * packs it into the ground-primitive uniform buffer.
@@ -29,8 +30,6 @@
  * @private
  * @module WebGPUGroundPrimitiveInstanceColor
  */
-import ComponentDatatype from "../../Core/ComponentDatatype.js";
-import defined from "../../Core/defined.js";
 
 /** An RGBA colour in the [0, 1] range the classification uniform carries. */
 export interface ClassificationColor {

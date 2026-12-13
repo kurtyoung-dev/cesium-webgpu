@@ -1,8 +1,6 @@
+import { DeveloperError, RuntimeError, TimeConstants } from "@cesium/core";
 import AstronomyEngineTimeAdapter from "./AstronomyEngineTimeAdapter.js";
 import CelestialEphemerisProvider from "./CelestialEphemerisProvider.js";
-import DeveloperError from "./DeveloperError.js";
-import RuntimeError from "./RuntimeError.js";
-import TimeConstants from "./TimeConstants.js";
 
 const ASTRONOMICAL_UNIT_METRES = 149597870700.0;
 const ASTRONOMY_ENGINE_PROVIDER_ID = "astronomy-engine-2.1.19-ecef";

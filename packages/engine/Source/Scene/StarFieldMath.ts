@@ -33,9 +33,7 @@
  * @private
  * @module StarFieldMath
  */
-import Cartesian3 from "../Core/Cartesian3.js";
-import CesiumMath from "../Core/Math.js";
-import defined from "../Core/defined.js";
+import { Cartesian3, defined, Math as CesiumMath } from "@cesium/core";
 import BrightStarCatalog from "./BrightStarCatalog.js";
 import {
   computeAtmosphericColumnFactor,

@@ -21,10 +21,12 @@
  * @private
  */
 
-import Cartesian3 from "../../Core/Cartesian3.js";
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import Ellipsoid from "../../Core/Ellipsoid.js";
-import OrthographicFrustum from "../../Core/OrthographicFrustum.js";
+import {
+  Cartesian3,
+  Ellipsoid,
+  EncodedCartesian3,
+  OrthographicFrustum,
+} from "@cesium/core";
 import { jsModule, m4Values } from "./webgpuTypeHelpers.js";
 import {
   makeBindGroupLayout,

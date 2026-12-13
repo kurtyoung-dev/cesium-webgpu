@@ -13,7 +13,7 @@
  * @module WebGPUSceneRendererPickPass
  */
 
-import DeveloperError from "../../Core/DeveloperError.js";
+import { DeveloperError } from "@cesium/core";
 import Pass from "../../Renderer/Pass.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
 import type { WebGPUDynamicStateOverride } from "./WebGPUDrawCommand.js";

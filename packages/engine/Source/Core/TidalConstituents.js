@@ -1,6 +1,5 @@
-import CesiumMath from "./Math.js";
+import { defined, Math as CesiumMath } from "@cesium/core";
 import TidalArguments from "./TidalArguments.js";
-import defined from "./defined.js";
 
 /**
  * TidalConstituents — the constituent table: Doodson numbers, angular speeds,

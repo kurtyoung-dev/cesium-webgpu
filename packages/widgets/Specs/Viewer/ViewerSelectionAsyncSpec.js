@@ -1,6 +1,5 @@
+import { Cartesian2, Cartesian3 } from "@cesium/core";
 import {
-  Cartesian2,
-  Cartesian3,
   ConstantPositionProperty,
   Entity,
   ScreenSpaceEventType,

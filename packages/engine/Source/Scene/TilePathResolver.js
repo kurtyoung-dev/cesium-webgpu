@@ -1,5 +1,4 @@
-import defined from "../Core/defined.js";
-import DeveloperError from "../Core/DeveloperError.js";
+import { defined, DeveloperError } from "@cesium/core";
 import TilePathEncoding from "./TilePathEncoding.js";
 
 /** @import Cesium3DTile from "./Cesium3DTile.js"; */

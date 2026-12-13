@@ -7,6 +7,7 @@
  * @module WebGPUPostProcessUserStages
  */
 
+import { oneTimeWarning } from "@cesium/core";
 import type { WebGPUPostProcessPipeline } from "./WebGPUPostProcessPipeline.js";
 // Well-known PostProcessStageLibrary stage
 // names intercepted and substituted with their WGSL twins.
@@ -14,7 +15,6 @@ import {
   getLibraryStageKey,
   type LibraryStageFrameContext,
 } from "./WebGPULibraryPostProcessStage.js";
-import oneTimeWarning from "../../Core/oneTimeWarning.js";
 import type { PostProcessCache } from "./WebGPUPostProcessCache.js";
 
 // True when the live user-stage list differs element-wise, by identity, from

@@ -1,4 +1,4 @@
-import defined from "../Core/defined.js";
+import { defined } from "@cesium/core";
 import WasmFeatureDetection from "../Core/WasmFeatureDetection.js";
 import {
   DEFAULT_COMMAND_SORT_LAYER,

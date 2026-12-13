@@ -1,10 +1,9 @@
-import CesiumMath from "./Math.js";
+import { defined, Math as CesiumMath } from "@cesium/core";
 import TidalArguments from "./TidalArguments.js";
 import TidalConstituents from "./TidalConstituents.js";
 import TideModel from "./TideModel.js";
-import defined from "./defined.js";
 
-/** @import JulianDate from "./JulianDate.js"; */
+/** @import { JulianDate } from "@cesium/core"; */
 
 /**
  * HarmonicTideModel — harmonic tide prediction from a per-location constituent

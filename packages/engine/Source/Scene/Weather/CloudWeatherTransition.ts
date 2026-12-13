@@ -1,4 +1,4 @@
-import JulianDate from "../../Core/JulianDate.js";
+import { JulianDate } from "@cesium/core";
 import type {
   PackedWeatherPublication,
   PackedWeatherSnapshot,

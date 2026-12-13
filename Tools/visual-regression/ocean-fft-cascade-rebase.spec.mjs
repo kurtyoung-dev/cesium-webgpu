@@ -27,15 +27,12 @@
 // carry (cascade 0, the detail cascades, the upload and the shader's north
 // terms, all exactly 0 on the equatorial east leg) from the frame rule.
 
+import { Cartesian3, Cartographic, Ellipsoid, Matrix4 } from "@cesium/core";
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import Cartographic from "../../packages/engine/Source/Core/Cartographic.js";
-import Ellipsoid from "../../packages/engine/Source/Core/Ellipsoid.js";
-import Matrix4 from "../../packages/engine/Source/Core/Matrix4.js";
 import Transforms from "../../packages/engine/Source/Core/Transforms.js";
 import VerticalDatum from "../../packages/engine/Source/Core/VerticalDatum.js";
 import FeatureRendererKey from "../../packages/engine/Source/Renderer/FeatureRendererKey.js";

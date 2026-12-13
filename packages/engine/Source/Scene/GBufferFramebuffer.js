@@ -1,4 +1,4 @@
-import destroyObject from "../Core/destroyObject.js";
+import { destroyObject } from "@cesium/core";
 
 /**
  * Owns the WebGPU normal-and-roughness G-buffer attachments.

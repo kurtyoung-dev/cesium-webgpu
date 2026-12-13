@@ -1,7 +1,9 @@
-import Cartesian3 from "../../../Source/Core/Cartesian3.js";
-import EncodedCartesian3 from "../../../Source/Core/EncodedCartesian3.js";
-import Matrix4 from "../../../Source/Core/Matrix4.js";
-import Quaternion from "../../../Source/Core/Quaternion.js";
+import {
+  Cartesian3,
+  EncodedCartesian3,
+  Matrix4,
+  Quaternion,
+} from "@cesium/core";
 import {
   PRIMITIVE_RTE_SHADOW_CAST_LAYOUT,
   configurePrimitiveShadowCastCommand,

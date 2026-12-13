@@ -4,8 +4,7 @@
  * Provides efficient shader compilation and reuse across the renderer
  */
 
-import defined from "../../Core/defined.js";
-import DeveloperError from "../../Core/DeveloperError.js";
+import { defined, DeveloperError } from "@cesium/core";
 import {
   WGSLShaderPreprocessor,
   WGSLShaderLibrary,

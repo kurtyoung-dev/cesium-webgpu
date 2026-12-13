@@ -1,8 +1,10 @@
-import DeveloperError from "./DeveloperError.js";
-import GregorianDate from "./GregorianDate.js";
-import JulianDate from "./JulianDate.js";
-import TimeConstants from "./TimeConstants.js";
-import TimeStandard from "./TimeStandard.js";
+import {
+  DeveloperError,
+  GregorianDate,
+  JulianDate,
+  TimeConstants,
+  TimeStandard,
+} from "@cesium/core";
 
 const J2000_DAY_NUMBER = 2451545;
 const J2000_TAI_MINUS_UTC_SECONDS = 32;

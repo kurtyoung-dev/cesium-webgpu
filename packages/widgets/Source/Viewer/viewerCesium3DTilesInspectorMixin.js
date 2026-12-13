@@ -1,4 +1,5 @@
-import { Check, wrapFunction } from "@cesium/engine";
+import { Check } from "@cesium/core";
+import { wrapFunction } from "@cesium/engine";
 import Cesium3DTilesInspector from "../Cesium3DTilesInspector/Cesium3DTilesInspector.js";
 
 /**

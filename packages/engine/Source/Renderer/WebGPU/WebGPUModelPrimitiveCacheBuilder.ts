@@ -1,7 +1,7 @@
 /// <reference types="@webgpu/types" />
-import defined from "../../Core/defined.js";
 // The glTF-mode → WebGPU-topology decision lives in a single module. This
 // renderer does not know which modes map where; it stores what it is handed.
+import { defined } from "@cesium/core";
 import { realizeModelPrimitiveTopology } from "./WebGPUModelTopology.js";
 import { AlphaModes } from "../../Scene/Model/ModelMaterialInfo.js";
 import { normalizeColorData } from "../../Scene/Model/ModelPrimitiveGeometry.js";

@@ -4,6 +4,8 @@ import {
   Ellipsoid,
   Event,
   JulianDate,
+} from "@cesium/core";
+import {
   CustomDataSource,
   DataSourceDisplay,
   Entity,
@@ -12,7 +14,6 @@ import {
   PrimitiveCollection,
   SceneTransforms,
 } from "../../index.js";
-
 import createCanvas from "../../../../Specs/createCanvas.js";
 import createScene from "../../../../Specs/createScene.js";
 import pollToPromise from "../../../../Specs/pollToPromise.js";

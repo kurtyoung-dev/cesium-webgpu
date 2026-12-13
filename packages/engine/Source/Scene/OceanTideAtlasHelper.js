@@ -1,11 +1,13 @@
-import Cartographic from "../Core/Cartographic.js";
+import {
+  Cartographic,
+  defined,
+  DeveloperError,
+  Math as CesiumMath,
+  RuntimeError,
+} from "@cesium/core";
 import Credit from "../Core/Credit.js";
-import defined from "../Core/defined.js";
-import DeveloperError from "../Core/DeveloperError.js";
 import HarmonicTideModel from "../Core/HarmonicTideModel.js";
-import CesiumMath from "../Core/Math.js";
 import Resource from "../Core/Resource.js";
-import RuntimeError from "../Core/RuntimeError.js";
 import TideConstituentGrid from "../Core/TideConstituentGrid.js";
 
 /**

@@ -1,8 +1,6 @@
-import CesiumMath from "./Math.js";
-import DeveloperError from "./DeveloperError.js";
+import { defined, DeveloperError, Math as CesiumMath } from "@cesium/core";
 import HarmonicTideModel from "./HarmonicTideModel.js";
 import TidalConstituents from "./TidalConstituents.js";
-import defined from "./defined.js";
 
 /**
  * TideConstituentGrid — reader for a baked global tide-constituent atlas, and

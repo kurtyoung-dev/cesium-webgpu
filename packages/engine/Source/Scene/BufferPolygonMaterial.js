@@ -1,15 +1,17 @@
 // @ts-check
 
-import Frozen from "../Core/Frozen.js";
-import defined from "../Core/defined.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartographic from "../Core/Cartographic.js";
-import EncodedCartesian3 from "../Core/EncodedCartesian3.js";
+import {
+  Cartesian3,
+  Cartographic,
+  defined,
+  EncodedCartesian3,
+  Frozen,
+} from "@cesium/core";
 import BufferPrimitiveMaterial from "./BufferPrimitiveMaterial.js";
 
-/** @import Color from "../Core/Color.js"; */
-/** @import { TypedArray } from "../Core/globalTypes.js"; */
-/** @import MapProjection from "../Core/MapProjection.js"; */
+/** @import { Color } from "@cesium/core"; */
+/** @import { TypedArray } from "@cesium/core"; */
+/** @import { MapProjection } from "@cesium/core"; */
 /** @import BufferPolygon from "./BufferPolygon.js"; */
 
 /**

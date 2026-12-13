@@ -1,18 +1,20 @@
-import BoundingRectangle from "../Core/BoundingRectangle.js";
-import Cartesian2 from "../Core/Cartesian2.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartesian4 from "../Core/Cartesian4.js";
-import defined from "../Core/defined.js";
-import destroyObject from "../Core/destroyObject.js";
-import CesiumMath from "../Core/Math.js";
-import Matrix4 from "../Core/Matrix4.js";
-import Transforms from "../Core/Transforms.js";
+import {
+  BoundingRectangle,
+  Cartesian2,
+  Cartesian3,
+  Cartesian4,
+  FixedFrameTransforms,
+  Math as CesiumMath,
+  Matrix4,
+  PixelDatatype,
+  defined,
+  destroyObject,
+} from "@cesium/core";
 import AdditiveBlend from "../Shaders/PostProcessStages/AdditiveBlend.js";
 import BrightPass from "../Shaders/PostProcessStages/BrightPass.js";
 import GaussianBlur1D from "../Shaders/PostProcessStages/GaussianBlur1D.js";
 import PassThrough from "../Shaders/PostProcessStages/PassThrough.js";
 import SolarHalo from "../Shaders/PostProcessStages/SolarHalo.js";
-import PixelDatatype from "../Renderer/PixelDatatype.js";
 import {
   SUN_BRIGHT_PASS_AVG_LUMINANCE,
   SUN_BRIGHT_PASS_OFFSET_LEGACY,
@@ -350,7 +352,7 @@ function updateSunPosition(postProcess, context, viewport) {
     sunPosition,
     sunPositionECScratch,
   );
-  let sunPositionWC = Transforms.pointToGLWindowCoordinates(
+  let sunPositionWC = FixedFrameTransforms.pointToGLWindowCoordinates(
     viewProjectionMatrix,
     viewportTransformation,
     sunPosition,
@@ -358,7 +360,7 @@ function updateSunPosition(postProcess, context, viewport) {
   );
 
   sunPositionEC.x += CesiumMath.SOLAR_RADIUS;
-  const limbWC = Transforms.pointToGLWindowCoordinates(
+  const limbWC = FixedFrameTransforms.pointToGLWindowCoordinates(
     projectionMatrix,
     viewportTransformation,
     sunPositionEC,
@@ -396,7 +398,7 @@ function updateSunPosition(postProcess, context, viewport) {
     1.0,
     postProcessMatrix4Scratch,
   );
-  sunPositionWC = Transforms.pointToGLWindowCoordinates(
+  sunPositionWC = FixedFrameTransforms.pointToGLWindowCoordinates(
     viewProjectionMatrix,
     viewportTransformation,
     sunPosition,

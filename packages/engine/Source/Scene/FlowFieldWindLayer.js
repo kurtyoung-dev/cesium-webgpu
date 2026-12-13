@@ -1,9 +1,11 @@
-import Color from "../Core/Color.js";
-import Frozen from "../Core/Frozen.js";
+import {
+  Color,
+  defined,
+  destroyObject,
+  DeveloperError,
+  Frozen,
+} from "@cesium/core";
 import Resource from "../Core/Resource.js";
-import defined from "../Core/defined.js";
-import destroyObject from "../Core/destroyObject.js";
-import DeveloperError from "../Core/DeveloperError.js";
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
 import { mulberry32 } from "./Weather/SeededRandom.js";
 

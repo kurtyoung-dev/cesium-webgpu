@@ -1,8 +1,10 @@
-import BoundingSphere from "../../../Source/Core/BoundingSphere.js";
-import Cartesian3 from "../../../Source/Core/Cartesian3.js";
-import Cartesian4 from "../../../Source/Core/Cartesian4.js";
-import CullingVolume from "../../../Source/Core/CullingVolume.js";
-import Matrix4 from "../../../Source/Core/Matrix4.js";
+import {
+  BoundingSphere,
+  Cartesian3,
+  Cartesian4,
+  CullingVolume,
+  Matrix4,
+} from "@cesium/core";
 import SceneMode from "../../../Source/Scene/SceneMode.js";
 import ShadowMode from "../../../Source/Scene/ShadowMode.js";
 import {

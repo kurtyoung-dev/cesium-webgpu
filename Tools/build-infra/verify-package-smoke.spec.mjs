@@ -35,7 +35,7 @@ const REPO_ROOT = path.resolve(
   "..",
   "..",
 );
-const PACKAGES = ["engine", "widgets"];
+const PACKAGES = ["core", "gltf", "engine", "widgets"];
 
 // A candidate can be checked before it is applied: point these at the
 // candidate's text and the spec reads it in place of the tracked file.
@@ -609,6 +609,8 @@ function runVerifyPackage(bash) {
     writeFileSync(path.join(repo, "packages", name, "Specs", "test.mjs"), "");
   }
   for (const tarball of [
+    "cesium-core-0.0.0.tgz",
+    "cesium-gltf-0.0.0.tgz",
     "cesium-engine-26.0.0.tgz",
     "cesium-widgets-16.0.0.tgz",
     "cesium-1.145.0.tgz",

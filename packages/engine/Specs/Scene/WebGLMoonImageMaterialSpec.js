@@ -1,8 +1,4 @@
-import Cartesian2 from "../../Source/Core/Cartesian2.js";
-import Cartesian3 from "../../Source/Core/Cartesian3.js";
-import Color from "../../Source/Core/Color.js";
-import defined from "../../Source/Core/defined.js";
-import Matrix4 from "../../Source/Core/Matrix4.js";
+import { Cartesian2, Cartesian3, Color, defined, Matrix4 } from "@cesium/core";
 import EllipsoidPrimitive from "../../Source/Scene/EllipsoidPrimitive.js";
 import Material from "../../Source/Scene/Material.js";
 import {

@@ -2112,7 +2112,7 @@ test("source boundary is complete, ordered, unique, readable, and build-derived"
     "packages/engine/Source/Core/CustomHeightmapTerrainProvider.js",
     "packages/engine/Source/Core/CelestialEphemerisProvider.js",
     "packages/engine/Source/Core/Simon1994EphemerisProvider.js",
-    "packages/engine/Source/Core/GeographicProjection.js",
+    "packages/core/Source/GeographicProjection.js",
     "packages/engine/Source/Renderer/AutomaticUniforms.js",
     "packages/engine/Source/Renderer/UniformStateComputations.js",
     "packages/engine/Source/Renderer/FeatureRendererKey.js",

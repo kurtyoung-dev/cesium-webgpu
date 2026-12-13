@@ -1,18 +1,19 @@
-import defined from "./defined.js";
+// @ts-check
+
+import { defined } from "@cesium/core";
 import parseResponseHeaders from "./parseResponseHeaders.js";
 
 /**
  * An event that is raised when a request encounters an error.
- *
- * @constructor
- * @alias RequestErrorEvent
- *
- * @param {number} [statusCode] The HTTP error status code, such as 404.
- * @param {object} [response] The response included along with the error.
- * @param {string|object} [responseHeaders] The response headers, represented either as an object literal or as a
- *                        string in the format returned by XMLHttpRequest's getAllResponseHeaders() function.
  */
 class RequestErrorEvent {
+  /**
+   *
+   * @param {number} [statusCode] The HTTP error status code, such as 404.
+   * @param {object} [response] The response included along with the error.
+   * @param {string|object} [responseHeaders] The response headers, represented either as an object literal or as a
+   *                        string in the format returned by XMLHttpRequest's getAllResponseHeaders() function.
+   */
   constructor(statusCode, response, responseHeaders) {
     /**
      * The HTTP error status code, such as 404.  If the error does not have a particular
@@ -34,18 +35,16 @@ class RequestErrorEvent {
      * The headers included in the response, represented as an object literal of key/value pairs.
      * If the error does not include any headers, this property will be undefined.
      *
-     * @type {object}
+     * @type {object|undefined}
      */
-    this.responseHeaders = responseHeaders;
-
-    if (typeof this.responseHeaders === "string") {
-      this.responseHeaders = parseResponseHeaders(this.responseHeaders);
-    }
+    this.responseHeaders =
+      typeof responseHeaders === "string"
+        ? parseResponseHeaders(responseHeaders)
+        : responseHeaders;
   }
 
   /**
    * Creates a string representing this RequestErrorEvent.
-   * @memberof RequestErrorEvent
    *
    * @returns {string} A string representing the provided RequestErrorEvent.
    */

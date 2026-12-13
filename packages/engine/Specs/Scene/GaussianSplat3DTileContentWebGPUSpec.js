@@ -1,7 +1,6 @@
+import { defined, HeadingPitchRange } from "@cesium/core";
 import {
-  defined,
   GaussianSplat3DTileContent,
-  HeadingPitchRange,
   RendererType,
   RequestScheduler,
   ResourceCache,

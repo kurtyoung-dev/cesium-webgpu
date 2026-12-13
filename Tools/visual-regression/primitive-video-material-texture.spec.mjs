@@ -103,9 +103,9 @@ const [
 ] = await Promise.all([
   import("../../packages/engine/Source/Scene/Material.js"),
   import("../../packages/engine/Source/Renderer/Texture.js"),
-  import("../../packages/engine/Source/Renderer/PixelDatatype.js"),
-  import("../../packages/engine/Source/Core/Cartesian3.js"),
-  import("../../packages/engine/Source/Core/Matrix4.js"),
+  import("../../packages/core/Source/PixelDatatype.js"),
+  import("../../packages/core/Source/Cartesian3.js"),
+  import("../../packages/core/Source/Matrix4.js"),
 ]);
 
 // =============================================================================

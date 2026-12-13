@@ -74,10 +74,10 @@ const note = (ok, name, detail) => {
 {
   const toUrl = (p) => `file:///${path.join(ROOT, p).replace(/\\/g, "/")}`;
   const { default: AttributeCompression } = await import(
-    toUrl("packages/engine/Source/Core/AttributeCompression.js")
+    toUrl("packages/core/Source/AttributeCompression.js")
   );
   const { default: Cartesian3 } = await import(
-    toUrl("packages/engine/Source/Core/Cartesian3.js")
+    toUrl("packages/core/Source/Cartesian3.js")
   );
   const { default: ModelReader } = await import(
     toUrl("packages/engine/Source/Scene/Model/ModelReader.js")

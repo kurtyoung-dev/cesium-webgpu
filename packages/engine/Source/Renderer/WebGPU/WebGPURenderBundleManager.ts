@@ -1,3 +1,4 @@
+import { createGuid, DeveloperError } from "@cesium/core";
 /**
  * Manages WebGPU render bundles for pre-encoding static draw commands.
  * Render bundles dramatically reduce CPU overhead for geometry that doesn't
@@ -15,9 +16,6 @@
  */
 
 /// <reference types="@webgpu/types" />
-
-import DeveloperError from "../../Core/DeveloperError.js";
-import createGuid from "../../Core/createGuid.js";
 
 /**
  * Unique key identifying a bundle (e.g., tile ID, pass name, material hash).

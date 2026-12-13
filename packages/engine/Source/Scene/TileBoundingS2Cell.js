@@ -1,16 +1,18 @@
-import Cartesian3 from "../Core/Cartesian3.js";
-import defined from "../Core/defined.js";
-import Cartographic from "../Core/Cartographic.js";
-import Ellipsoid from "../Core/Ellipsoid.js";
-import Intersect from "../Core/Intersect.js";
-import Matrix3 from "../Core/Matrix3.js";
-import Plane from "../Core/Plane.js";
-import CoplanarPolygonOutlineGeometry from "../Core/CoplanarPolygonOutlineGeometry.js";
-import BoundingSphere from "../Core/BoundingSphere.js";
-import Check from "../Core/Check.js";
-import ColorGeometryInstanceAttribute from "../Core/ColorGeometryInstanceAttribute.js";
-import GeometryInstance from "../Core/GeometryInstance.js";
-import Matrix4 from "../Core/Matrix4.js";
+import {
+  BoundingSphere,
+  Cartesian3,
+  Cartographic,
+  Check,
+  ColorGeometryInstanceAttribute,
+  CoplanarPolygonOutlineGeometry,
+  Ellipsoid,
+  GeometryInstance,
+  Intersect,
+  Matrix3,
+  Matrix4,
+  Plane,
+  defined,
+} from "@cesium/core";
 import PerInstanceColorAppearance from "./PerInstanceColorAppearance.js";
 import Primitive from "./Primitive.js";
 import S2Cell from "../Core/S2Cell.js";
@@ -276,13 +278,13 @@ class TileBoundingS2Cell {
   }
 
   /**
-   * Determines which side of a plane this volume is located.
+   * Determines which side of a plane this volume is located:
+   * {@link Intersect.INSIDE} if the entire volume is on the side the plane's normal points to,
+   * {@link Intersect.OUTSIDE} if the entire volume is on the opposite side, or
+   * {@link Intersect.INTERSECTING} if the volume intersects the plane.
    *
    * @param {Plane} plane The plane to test against.
-   * @returns {Intersect} {@link Intersect.INSIDE} if the entire volume is on the side of the plane
-   *                      the normal is pointing, {@link Intersect.OUTSIDE} if the entire volume is
-   *                      on the opposite side, and {@link Intersect.INTERSECTING} if the volume
-   *                      intersects the plane.
+   * @returns {Intersect} The side of the plane the volume is on.
    */
   intersectPlane(plane) {
     //>>includeStart('debug', pragmas.debug);

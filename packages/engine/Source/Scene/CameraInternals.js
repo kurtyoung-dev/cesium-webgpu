@@ -6,15 +6,17 @@
  *
  * @private
  */
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartesian4 from "../Core/Cartesian4.js";
-import Cartographic from "../Core/Cartographic.js";
-import defined from "../Core/defined.js";
-import getTimestamp from "../Core/getTimestamp.js";
-import CesiumMath from "../Core/Math.js";
-import Matrix4 from "../Core/Matrix4.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import OrthographicOffCenterFrustum from "../Core/OrthographicOffCenterFrustum.js";
+import {
+  Cartesian3,
+  Cartesian4,
+  Cartographic,
+  defined,
+  DeveloperError,
+  getTimestamp,
+  Math as CesiumMath,
+  Matrix4,
+  OrthographicOffCenterFrustum,
+} from "@cesium/core";
 import Transforms from "../Core/Transforms.js";
 import MapMode2D from "./MapMode2D.js";
 import SceneMode from "./SceneMode.js";

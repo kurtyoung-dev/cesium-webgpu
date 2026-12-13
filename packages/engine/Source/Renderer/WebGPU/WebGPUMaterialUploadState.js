@@ -1,4 +1,4 @@
-import defined from "../../Core/defined.js";
+import { defined } from "@cesium/core";
 
 /**
  * Per-GPU-buffer upload cursor for a shared MaterialUniformBuffer. Material

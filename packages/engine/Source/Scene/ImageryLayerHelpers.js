@@ -1,12 +1,14 @@
-import Cartesian2 from "../Core/Cartesian2.js";
-import Cartesian4 from "../Core/Cartesian4.js";
-import CesiumMath from "../Core/Math.js";
-import defined from "../Core/defined.js";
-import GeographicProjection from "../Core/GeographicProjection.js";
-import IndexDatatype from "../Core/IndexDatatype.js";
-import Rectangle from "../Core/Rectangle.js";
+import {
+  Cartesian2,
+  Cartesian4,
+  defined,
+  GeographicProjection,
+  IndexDatatype,
+  Math as CesiumMath,
+  Rectangle,
+  WebMercatorProjection,
+} from "@cesium/core";
 import TileProviderError from "../Core/TileProviderError.js";
-import WebMercatorProjection from "../Core/WebMercatorProjection.js";
 import Buffer from "../Renderer/Buffer.js";
 import BufferUsage from "../Renderer/BufferUsage.js";
 import MipmapHint from "../Renderer/MipmapHint.js";
@@ -85,6 +87,9 @@ function createTileImagerySkeletons(
     layer._rectangle,
     imageryBoundsScratch,
   );
+  if (!defined(imageryBounds)) {
+    return false;
+  }
   let rectangle = Rectangle.intersection(
     tile.rectangle,
     imageryBounds,
@@ -235,10 +240,12 @@ function createTileImagerySkeletons(
       imageryRectangle,
       imageryRectangle,
     );
-    imageryTilingScheme.rectangleToNativeRectangle(
-      clippedImageryRectangle,
-      clippedImageryRectangle,
-    );
+    if (defined(clippedImageryRectangle)) {
+      imageryTilingScheme.rectangleToNativeRectangle(
+        clippedImageryRectangle,
+        clippedImageryRectangle,
+      );
+    }
     imageryTilingScheme.rectangleToNativeRectangle(
       imageryBounds,
       imageryBounds,
@@ -260,6 +267,7 @@ function createTileImagerySkeletons(
 
   if (
     !layer.isBaseLayer() &&
+    defined(clippedImageryRectangle) &&
     Math.abs(clippedImageryRectangle.west - terrainRectangle.west) >= veryCloseX
   ) {
     maxU = Math.min(
@@ -271,6 +279,7 @@ function createTileImagerySkeletons(
 
   if (
     !layer.isBaseLayer() &&
+    defined(clippedImageryRectangle) &&
     Math.abs(clippedImageryRectangle.north - terrainRectangle.north) >=
       veryCloseY
   ) {

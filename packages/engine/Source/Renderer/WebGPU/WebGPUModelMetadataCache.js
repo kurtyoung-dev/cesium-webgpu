@@ -10,7 +10,7 @@
  * @private
  * @module WebGPUModelMetadataCache
  */
-import defined from "../../Core/defined.js";
+import { defined } from "@cesium/core";
 import { generateMetadataWGSL } from "../../Scene/Model/MetadataWGSLPipelineStage.js";
 import {
   resolveMetadataAttributeData,

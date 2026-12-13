@@ -1,3 +1,4 @@
+import { Cartesian3, Matrix3, Matrix4 } from "@cesium/core";
 /**
  * Minimal type declarations for Transforms.js.
  *
@@ -8,10 +9,6 @@
  * than typing the whole ~1300-line module. See Matrix4.d.ts / Cartesian3.d.ts
  * for the same pattern.
  */
-
-import Cartesian3 from "./Cartesian3.js";
-import Matrix3 from "./Matrix3.js";
-import Matrix4 from "./Matrix4.js";
 
 declare const Transforms: {
   /**

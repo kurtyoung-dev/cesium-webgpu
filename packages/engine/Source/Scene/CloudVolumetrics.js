@@ -1,7 +1,5 @@
+import { Check, DeveloperError, Frozen } from "@cesium/core";
 import CloudType from "./CloudType.js";
-import Check from "../Core/Check.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import Frozen from "../Core/Frozen.js";
 import { createCloudVolumetricCacheDescriptors } from "./CloudVolumetricCacheControls.js";
 import { installCloudSpatialProxyControls } from "./CloudSpatialProxyControls.js";
 

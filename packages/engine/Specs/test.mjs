@@ -9,8 +9,8 @@ import { register } from "node:module";
 // (C4-CI-NODE20-ESM-TS-BARREL)
 register("../../../Specs/register-ts.mjs", import.meta.url);
 
-const { Cartographic, createWorldTerrainAsync, sampleTerrain } =
-  await import("@cesium/engine");
+const [{ Cartographic }, { createWorldTerrainAsync, sampleTerrain }] =
+  await Promise.all([import("@cesium/core"), import("@cesium/engine")]);
 
 // NodeJS smoke screen test
 async function test() {

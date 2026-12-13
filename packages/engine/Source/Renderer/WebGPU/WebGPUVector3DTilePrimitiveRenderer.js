@@ -51,13 +51,15 @@
  * @private
  * @module WebGPUVector3DTilePrimitiveRenderer
  */
-import Cartesian3 from "../../Core/Cartesian3.js";
-import Cartographic from "../../Core/Cartographic.js";
-import defined from "../../Core/defined.js";
-import EncodedCartesian3 from "../../Core/EncodedCartesian3.js";
-import Matrix4 from "../../Core/Matrix4.js";
+import {
+  Cartesian3,
+  Cartographic,
+  defined,
+  EncodedCartesian3,
+  Matrix4,
+  oneTimeWarning,
+} from "@cesium/core";
 import Pass from "../Pass.js";
-import oneTimeWarning from "../../Core/oneTimeWarning.js";
 import SceneMode from "../../Scene/SceneMode.js";
 import csm_depthClamp from "../../Shaders/WebGPU/chunks/functions/csm_depthClamp.js";
 import WebGPUBuffer from "./WebGPUBuffer.js";

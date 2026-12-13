@@ -34,9 +34,47 @@
 // `real`, so code that moved out of the host is still the code under test.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const CORE_PKG_DIR = resolve(REPO_ROOT, "packages/core");
+const CORE_SOURCE_DIR = resolve(CORE_PKG_DIR, "Source");
+const GLTF_PKG_DIR = resolve(REPO_ROOT, "packages/gltf");
+const GLTF_SOURCE_DIR = resolve(GLTF_PKG_DIR, "Source");
+
+function normalizePathPrefix(p) {
+  const s = resolve(p).replace(/\\/g, "/");
+  return process.platform === "win32" ? s.toLowerCase() : s;
+}
+
+function loadPackageExports(pkgDir) {
+  const indexText = readFileSync(resolve(pkgDir, "index.js"), "utf8");
+  const map = new Map();
+  const re =
+    /^export\s+\{\s*default\s+as\s+(\w+)\s*\}\s+from\s+['"](\.\/Source\/[^'"]+)['"]\s*;/gm;
+  let m;
+  while ((m = re.exec(indexText)) !== null) {
+    map.set(m[1], m[2]);
+  }
+  return map;
+}
+
+const PACKAGE_EXPORTS = {
+  "@cesium/core": {
+    pkgDir: CORE_PKG_DIR,
+    sourceDir: normalizePathPrefix(CORE_SOURCE_DIR),
+    exports: loadPackageExports(CORE_PKG_DIR),
+  },
+  "@cesium/gltf": {
+    pkgDir: GLTF_PKG_DIR,
+    sourceDir: normalizePathPrefix(GLTF_SOURCE_DIR),
+    exports: loadPackageExports(GLTF_PKG_DIR),
+  },
+};
 
 // A stub module exports a Proxy for every binding its importer takes from it.
 // A CommonJS proxy is not usable: esbuild's interop materialises a namespace by
@@ -343,6 +381,21 @@ export async function bundle({
   // entry itself (mutated or not), not a second copy read from disk, so the
   // entry is served from its own namespace and stdin only re-exports it.
   const entryIsSplitHost = SPLIT_COMPANIONS.has(entryStem);
+  const normRealDir = realDir ? normalizePathPrefix(realDir) : undefined;
+  const realDirCoversCore = Boolean(
+    normRealDir &&
+    (normRealDir.endsWith("/packages/engine/source/core") ||
+      normRealDir.endsWith("/packages/engine/source") ||
+      normRealDir.endsWith("/packages/core/source") ||
+      normRealDir.endsWith("/packages/core")),
+  );
+  const realDirCoversGltf = Boolean(
+    normRealDir &&
+    (normRealDir.endsWith("/packages/engine/source") ||
+      normRealDir.endsWith("/packages/gltf/source") ||
+      normRealDir.endsWith("/packages/gltf") ||
+      normRealDir.endsWith("/packages/engine/source/scene/gltfpipeline")),
+  );
   const ENTRY_ID = `entry:${sourcefile}`;
   // Collected per bundle so a stub declares the bindings ITS importer asked
   // for, not only the entry module's. Seeded from the entry text, which
@@ -400,6 +453,16 @@ export async function bundle({
             if (namedStubSources.has(args.path)) {
               return { path: args.path, namespace: "stub" };
             }
+            if (args.path === "@cesium/core") {
+              return realDirCoversCore
+                ? { path: resolve(CORE_PKG_DIR, "index.js") }
+                : { path: "@cesium/core", namespace: "stub" };
+            }
+            if (args.path === "@cesium/gltf") {
+              return realDirCoversGltf
+                ? { path: resolve(GLTF_PKG_DIR, "index.js") }
+                : { path: "@cesium/gltf", namespace: "stub" };
+            }
             // Compared without the extension: TypeScript sources are
             // imported through their emitted `.js` specifier, so an
             // allowlist written against the real filenames would never match
@@ -416,9 +479,20 @@ export async function bundle({
             if (keptReal.has(base)) {
               return undefined;
             }
+            const resolvedNorm = args.resolveDir
+              ? normalizePathPrefix(resolve(args.resolveDir, args.path))
+              : undefined;
             if (
-              realDir &&
-              resolve(args.resolveDir, args.path).startsWith(realDir)
+              resolvedNorm &&
+              ((normRealDir && resolvedNorm.startsWith(normRealDir)) ||
+                (realDirCoversCore &&
+                  resolvedNorm.startsWith(
+                    PACKAGE_EXPORTS["@cesium/core"].sourceDir,
+                  )) ||
+                (realDirCoversGltf &&
+                  resolvedNorm.startsWith(
+                    PACKAGE_EXPORTS["@cesium/gltf"].sourceDir,
+                  )))
             ) {
               return undefined;
             }
@@ -456,6 +530,36 @@ export async function bundle({
             const namedStubSource = namedStubSources.get(args.path);
             if (namedStubSource !== undefined) {
               return { contents: namedStubSource, loader: "js" };
+            }
+            const pkgSpec = PACKAGE_EXPORTS[args.path];
+            if (pkgSpec) {
+              const entry = importsBySpecifier.get(args.path) ?? {
+                names: new Set(),
+              };
+              const names = new Set([
+                ...pkgSpec.exports.keys(),
+                ...entry.names,
+              ]);
+              const lines = [MAKE];
+              for (const name of names) {
+                const relPath = pkgSpec.exports.get(name);
+                if (
+                  relPath &&
+                  (keptReal.has(name) || keptReal.has(stem(relPath)))
+                ) {
+                  lines.push(
+                    `export { default as ${name} } from ${JSON.stringify(relPath)};`,
+                  );
+                } else {
+                  lines.push(`export const ${name} = make();`);
+                }
+              }
+              lines.push("export default make();");
+              return {
+                contents: lines.join("\n"),
+                loader: "js",
+                resolveDir: pkgSpec.pkgDir,
+              };
             }
             const entry = importsBySpecifier.get(args.path) ?? {
               names: new Set(),

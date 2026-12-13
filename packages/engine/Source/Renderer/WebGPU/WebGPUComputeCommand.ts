@@ -11,8 +11,7 @@
  * @private
  */
 
-import defined from "../../Core/defined.js";
-import DeveloperError from "../../Core/DeveloperError.js";
+import { defined, DeveloperError } from "@cesium/core";
 import Pass from "../Pass.js";
 import type { WebGPUCommandOwner } from "./WebGPUDrawCommand.js";
 

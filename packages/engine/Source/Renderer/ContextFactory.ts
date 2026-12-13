@@ -18,6 +18,7 @@
  * @module ContextFactory
  */
 
+import { defined, DeveloperError } from "@cesium/core";
 import RendererType, {
   type ConcreteRendererType,
   type RendererAttemptPlan,
@@ -33,8 +34,6 @@ import rendererBuildCapabilities, {
 } from "./RendererBuildCapabilities.js";
 import GraphicsContext, { GraphicsContextOptions } from "./GraphicsContext.js";
 import Context from "./Context.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import defined from "../Core/defined.js";
 
 export { RendererInitializationError };
 export type { RendererInitializationStage };

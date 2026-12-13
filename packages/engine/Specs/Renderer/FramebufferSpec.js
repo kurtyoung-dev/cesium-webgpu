@@ -1,15 +1,17 @@
 import {
   Color,
+  PixelDatatype,
   PixelFormat,
   PrimitiveType,
   WebGLConstants,
+} from "@cesium/core";
+import {
   Buffer,
   BufferUsage,
   ClearCommand,
   CubeMap,
   DrawCommand,
   Framebuffer,
-  PixelDatatype,
   Renderbuffer,
   RenderbufferFormat,
   RenderState,
@@ -17,7 +19,6 @@ import {
   Texture,
   VertexArray,
 } from "../../index.js";
-
 import createContext from "../../../../Specs/createContext.js";
 
 describe(

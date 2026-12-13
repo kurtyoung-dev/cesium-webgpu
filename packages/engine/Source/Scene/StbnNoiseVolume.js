@@ -1,4 +1,4 @@
-import Check from "../Core/Check.js";
+import { Check } from "@cesium/core";
 import Resource from "../Core/Resource.js";
 import buildModuleUrl from "../Core/buildModuleUrl.js";
 

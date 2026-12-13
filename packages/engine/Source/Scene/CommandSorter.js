@@ -5,10 +5,12 @@
  *
  * @private
  */
-import Cartesian3 from "../Core/Cartesian3.js";
-import CesiumMath from "../Core/Math.js";
-import defined from "../Core/defined.js";
-import mergeSort from "../Core/mergeSort.js";
+import {
+  Cartesian3,
+  defined,
+  Math as CesiumMath,
+  mergeSort,
+} from "@cesium/core";
 import {
   compareCommandOrdering,
   normalizeCommandOrderingList,

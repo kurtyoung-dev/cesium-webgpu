@@ -1,7 +1,9 @@
-import Cartesian3 from "./Cartesian3.js";
-import Check from "./Check.js";
-import DeveloperError from "./DeveloperError.js";
-import CesiumMath from "./Math.js";
+import {
+  Cartesian3,
+  Check,
+  DeveloperError,
+  Math as CesiumMath,
+} from "@cesium/core";
 
 /**
  * The geometric phase of an apparent solar eclipse. Atmospheric refraction,

@@ -1,21 +1,22 @@
 import {
-  BufferUsage,
   Cartesian3,
   Color,
   ComponentDatatype,
-  defined,
+  PixelDatatype,
   PixelFormat,
+  defined,
+} from "@cesium/core";
+import {
+  BufferUsage,
   Resource,
   ClearCommand,
   CubeMap,
-  PixelDatatype,
   Sampler,
   Texture,
   TextureMagnificationFilter,
   TextureMinificationFilter,
   TextureWrap,
 } from "../../index.js";
-
 import createContext from "../../../../Specs/createContext.js";
 
 describe(

@@ -16,12 +16,12 @@
  * @module WebGPUDynamicEnvironmentMapManager
  */
 
+import { Cartesian3 } from "@cesium/core";
 import ProceduralSkyCubemapWGSL from "../../Shaders/WebGPU/Compute/ProceduralSkyCubemap.js";
 import { preprocess } from "./WebGPUShaderPreprocessor.js";
 import CloudDensityDomainWGSL from "../../Shaders/WebGPU/Environment/CloudDensityDomain.js";
 import ProjectRadianceToSHWGSL from "../../Shaders/WebGPU/Compute/ProjectRadianceToSH.js";
 import EnvCubeTemporalBlendWGSL from "../../Shaders/WebGPU/Compute/EnvCubeTemporalBlend.js";
-import Cartesian3 from "../../Core/Cartesian3.js";
 import Transforms from "../../Core/Transforms.js";
 import {
   createIBLCommandEncodingScope,

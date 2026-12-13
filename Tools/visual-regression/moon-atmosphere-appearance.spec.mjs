@@ -306,8 +306,7 @@ test("in-scatter integrator: identities, day physics, night/orbit zeros", async 
   );
   const { computeAtmosphereInscatter } = mod;
   const { default: Cartesian3 } = await import(
-    pathToFileURL(path.join(root, "packages/engine/Source/Core/Cartesian3.js"))
-      .href
+    pathToFileURL(path.join(root, "packages/core/Source/Cartesian3.js")).href
   );
   const atmosphere = {
     lightIntensity: 10.0,
@@ -424,8 +423,7 @@ test("cached in-scatter wrapper: disabled ⇒ additive identity; enabled ⇒ cac
   const { createAtmosphereInscatterCache, computeAtmosphereInscatterCached } =
     mod;
   const { default: Cartesian3 } = await import(
-    pathToFileURL(path.join(root, "packages/engine/Source/Core/Cartesian3.js"))
-      .href
+    pathToFileURL(path.join(root, "packages/core/Source/Cartesian3.js")).href
   );
   const atmosphere = {
     lightIntensity: 10.0,

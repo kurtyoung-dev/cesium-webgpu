@@ -1,6 +1,4 @@
-import defined from "../Core/defined.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import Frozen from "../Core/Frozen.js";
+import { defined, DeveloperError, Frozen } from "@cesium/core";
 import SortMode from "./SortMode.js";
 
 /**

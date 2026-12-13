@@ -1,3 +1,4 @@
+import { Matrix4 } from "@cesium/core";
 /**
  * WebGPU Clipping Plane Collection
  *
@@ -8,8 +9,6 @@
  *
  * @module WebGPUClippingPlaneCollection
  */
-
-import Matrix4 from "../../Core/Matrix4.js";
 
 /** Column-major Matrix4 read as a flat 16-number array. */
 type Mat4Like = ArrayLike<number>;

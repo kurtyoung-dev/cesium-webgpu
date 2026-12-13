@@ -1,6 +1,4 @@
-import defined from "../Core/defined.js";
-import DeveloperError from "../Core/DeveloperError.js";
-import Event from "../Core/Event.js";
+import { defined, DeveloperError, Event } from "@cesium/core";
 import RenderLayer from "./RenderLayer.js";
 import SortMode from "./SortMode.js";
 

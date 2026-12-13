@@ -1437,9 +1437,9 @@ const { webglToWebGPUTextureFormat, bytesPerTexel } = await import(
   pathToFileURL(path.join(RENDERER_WEBGPU_DIR, "WebGLStateConverters.ts")).href
 );
 const { default: PixelFormat } =
-  await import("../../packages/engine/Source/Core/PixelFormat.js");
+  await import("../../packages/core/Source/PixelFormat.js");
 const { default: PixelDatatype } =
-  await import("../../packages/engine/Source/Renderer/PixelDatatype.js");
+  await import("../../packages/core/Source/PixelDatatype.js");
 
 /**
  * End-to-end GPU allocations across `Texture.create` + `createTextureStubs` +

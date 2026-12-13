@@ -1,3 +1,4 @@
+import { Cartesian3, defined, Matrix4 } from "@cesium/core";
 /**
  * Automatic uniform system for WebGPU rendering — the csm_* equivalent of
  * WebGL's czm_* AutomaticUniforms.js.
@@ -21,9 +22,6 @@
  * @private
  * @module WebGPUAutoUniforms
  */
-import Cartesian3 from "../../Core/Cartesian3.js";
-import Matrix4 from "../../Core/Matrix4.js";
-import defined from "../../Core/defined.js";
 
 // =========================================================================
 // WGSL Type Definitions — sizes and alignment requirements

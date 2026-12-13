@@ -1,5 +1,4 @@
-import defined from "./defined.js";
-import DeveloperError from "./DeveloperError.js";
+import { defined, DeveloperError } from "@cesium/core";
 
 /**
  * A singleton that contains all of the servers that are trusted. Credentials will be sent with

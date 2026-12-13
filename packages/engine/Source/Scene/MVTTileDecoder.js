@@ -1,6 +1,6 @@
+import { defined } from "@cesium/core";
 import FeatureDetection from "../Core/FeatureDetection.js";
 import TaskProcessor from "../Core/TaskProcessor.js";
-import defined from "../Core/defined.js";
 
 /**
  * Decodes Mapbox Vector Tiles off the main thread using a pool of web workers.

@@ -1,8 +1,8 @@
+import { Cartesian3 } from "@cesium/core";
 import {
   computeAtmosphericColumnFactor,
   computeSkyBrightness,
 } from "../../Source/Scene/SkyBrightness.js";
-import Cartesian3 from "../../Source/Core/Cartesian3.js";
 import { computeStarDayFade } from "../../Source/Scene/StarFieldMath.js";
 
 // Helpers — build a camera position on the WGS84 surface and the matching

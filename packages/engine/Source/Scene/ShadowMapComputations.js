@@ -1,24 +1,26 @@
-import BoundingRectangle from "../Core/BoundingRectangle.js";
-import BoundingSphere from "../Core/BoundingSphere.js";
-import BoxOutlineGeometry from "../Core/BoxOutlineGeometry.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Cartesian4 from "../Core/Cartesian4.js";
-import Color from "../Core/Color.js";
-import ColorGeometryInstanceAttribute from "../Core/ColorGeometryInstanceAttribute.js";
-import defined from "../Core/defined.js";
-import GeometryInstance from "../Core/GeometryInstance.js";
-import Intersect from "../Core/Intersect.js";
-import CesiumMath from "../Core/Math.js";
-import Matrix4 from "../Core/Matrix4.js";
-import PerspectiveFrustum from "../Core/PerspectiveFrustum.js";
-import Quaternion from "../Core/Quaternion.js";
-import SphereOutlineGeometry from "../Core/SphereOutlineGeometry.js";
-import WebGLConstants from "../Core/WebGLConstants.js";
+import {
+  BoundingRectangle,
+  BoundingSphere,
+  BoxOutlineGeometry,
+  Cartesian3,
+  Cartesian4,
+  Color,
+  ColorGeometryInstanceAttribute,
+  defined,
+  GeometryInstance,
+  Intersect,
+  Math as CesiumMath,
+  Matrix4,
+  PerspectiveFrustum,
+  PixelDatatype,
+  PixelFormat,
+  Quaternion,
+  SphereOutlineGeometry,
+  WebGLConstants,
+} from "@cesium/core";
 import CubeMap from "../Renderer/CubeMap.js";
 import Framebuffer from "../Renderer/Framebuffer.js";
 import Pass from "../Renderer/Pass.js";
-import PixelDatatype from "../Renderer/PixelDatatype.js";
-import PixelFormat from "../Core/PixelFormat.js";
 import Renderbuffer from "../Renderer/Renderbuffer.js";
 import RenderbufferFormat from "../Renderer/RenderbufferFormat.js";
 import RenderState from "../Renderer/RenderState.js";

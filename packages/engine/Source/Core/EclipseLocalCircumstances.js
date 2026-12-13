@@ -1,18 +1,20 @@
-import Cartesian3 from "./Cartesian3.js";
+import {
+  Cartesian3,
+  Check,
+  defined,
+  DeveloperError,
+  Ellipsoid,
+  JulianDate,
+  Math as CesiumMath,
+  RuntimeError,
+} from "@cesium/core";
 import CelestialEphemerisProvider from "./CelestialEphemerisProvider.js";
-import Check from "./Check.js";
-import defined from "./defined.js";
-import DeveloperError from "./DeveloperError.js";
 import {
   clearEclipseDiscGeometry,
   createEclipseDiscGeometry,
   EclipseDiscPhase,
   default as computeEclipseDiscGeometry,
 } from "./EclipseDiscGeometry.js";
-import Ellipsoid from "./Ellipsoid.js";
-import JulianDate from "./JulianDate.js";
-import CesiumMath from "./Math.js";
-import RuntimeError from "./RuntimeError.js";
 
 const DEFAULT_TOLERANCE_SECONDS = 0.05;
 const MAXIMUM_BRACKET_SECONDS = 36.0 * 60.0 * 60.0;

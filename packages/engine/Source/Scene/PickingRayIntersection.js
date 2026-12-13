@@ -1,9 +1,11 @@
-import BoundingRectangle from "../Core/BoundingRectangle.js";
-import Cartesian3 from "../Core/Cartesian3.js";
-import Color from "../Core/Color.js";
-import defined from "../Core/defined.js";
-import oneTimeWarning from "../Core/oneTimeWarning.js";
-import Ray from "../Core/Ray.js";
+import {
+  BoundingRectangle,
+  Cartesian3,
+  Color,
+  defined,
+  oneTimeWarning,
+  Ray,
+} from "@cesium/core";
 import Cesium3DTilePass from "./Cesium3DTilePass.js";
 import Cesium3DTilePassState from "./Cesium3DTilePassState.js";
 import PrimitiveCollection from "./PrimitiveCollection.js";

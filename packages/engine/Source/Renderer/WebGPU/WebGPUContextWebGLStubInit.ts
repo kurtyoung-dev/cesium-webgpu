@@ -15,7 +15,7 @@
  * @module WebGPUContextWebGLStubInit
  */
 
-import type Color from "../../Core/Color.js";
+import type { Color } from "@cesium/core";
 import {
   createWebGLCompatibilityStub,
   type WebGLStubState,

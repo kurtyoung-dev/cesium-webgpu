@@ -28,7 +28,7 @@
  * @private
  * @module WebGPUModelMorphTargets
  */
-import defined from "../../Core/defined.js";
+import { defined } from "@cesium/core";
 import WebGPUBuffer from "./WebGPUBuffer.js";
 
 const MAX_MORPH_TARGETS = 8;

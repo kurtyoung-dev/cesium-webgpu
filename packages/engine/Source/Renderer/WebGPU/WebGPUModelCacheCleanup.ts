@@ -1,5 +1,5 @@
 /// <reference types="@webgpu/types" />
-import defined from "../../Core/defined.js";
+import { defined } from "@cesium/core";
 import { destroyMorphTargetResources } from "./WebGPUModelMorphTargets.js";
 import { destroyInstancingResources } from "./WebGPUModelInstancing.js";
 import {
