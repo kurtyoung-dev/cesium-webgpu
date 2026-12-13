@@ -703,16 +703,17 @@ describe("Renderer/WebGPU/WebGPUModel material uniform uploads", function () {
 });
 
 describe("Renderer/WebGPU/WebGPUModel no-op preparation and lifetime", function () {
-  it("skips GLSL-only custom shaders but observes native WGSL and cached retirement", function () {
+  it("skips a custom shader with no shader text and observes GLSL fragment text, native WGSL and cached retirement", function () {
     const cache = {};
-    const model = {
-      customShader: {
-        fragmentShaderText: "void fragmentMain() {}",
-      },
-    };
+    const model = { customShader: {} };
 
     expect(shouldPrepareModelCustomShaderResources(model, cache)).toBe(false);
 
+    // GLSL fragment text enters so that it can be translated to WGSL.
+    model.customShader.fragmentShaderText = "void fragmentMain() {}";
+    expect(shouldPrepareModelCustomShaderResources(model, cache)).toBe(true);
+
+    delete model.customShader.fragmentShaderText;
     model.customShader.wgslFragmentShaderText = "fn fragmentMain() {}";
     expect(shouldPrepareModelCustomShaderResources(model, cache)).toBe(true);
 

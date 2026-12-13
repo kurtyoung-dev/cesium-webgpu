@@ -1,7 +1,7 @@
 /**
  * The fake Playwright browser the landing probe's Node specs run its
  * descriptor against.
- * @purpose Spec support for probe-landing-cells: a fake browser whose pages answer every page function the landing probe evaluates (stage, startup, census, gate, pipeline cache, onmessage sentinel and its positive control, displacement readback at t = 0 and at the evolved clock, PF windows, the E-T device-loss steps, the bind-group-layout census, the device-limits reader, the fog dials and the water proof cells' page functions: synthetic terrain, water and scene dials, geoid receipt, FFT core, ocean skip capability, camera steps, lateral dive-gate steps) from canned records, logging what was asked, and the reconstruction timeline's page functions run for real in the page's reader world, plus a tiny PNG for its screenshots, and the console lines (and page errors) a spec asks a page to emit at load, so a spec can feed the probe more console lines than it keeps, the renderer each page's context reports (by default the one its URL asked for; a spec's `rendererOf` makes a page fall back) with the adapter a WebGPU page reads (`gpuAdapter` in the stage answer) and the scene's context-creation record a spec gives (`contextCreation`), the frustum-split reader's canned "nothing to read" answer, the dive-gate input reader's unread answer, and a logged wall-clock wait that never sleeps; no browser is launched.
+ * @purpose Spec support for probe-landing-cells: a fake browser whose pages answer every page function the landing probe evaluates (stage, startup, census, gate, pipeline cache, onmessage sentinel and its positive control, displacement readback at t = 0 and at the evolved clock, PF windows, the E-T device-loss steps, the bind-group-layout census, the device-limits reader, the fog dials and the water proof cells' page functions: synthetic terrain, water and scene dials, geoid receipt, FFT core, ocean skip capability, camera steps, lateral dive-gate steps) from canned records, logging what was asked, and the reconstruction timeline's page functions and the switch dials' init script and page functions run for real in the page's reader world, plus a tiny PNG for its screenshots, and the console lines (and page errors) a spec asks a page to emit at load, so a spec can feed the probe more console lines than it keeps, the renderer each page's context reports (by default the one its URL asked for; a spec's `rendererOf` makes a page fall back) with the adapter a WebGPU page reads (`gpuAdapter` in the stage answer) and the scene's context-creation record a spec gives (`contextCreation`), the frustum-split reader's canned "nothing to read" answer, the dive-gate input reader's unread answer, a logged wall-clock wait that never sleeps, the network requests a spec has a page make as it loads (`requestsFor`, delivered to the page's "request" listeners) and the workers Playwright reports (`workerEventsFor`, delivered to its "worker" listeners); no browser is launched.
  * @status ACTIVE
  *
  * WHY A PIECE. Lane TAR-ALDARION's round-2 spec for the landing probe needs the
@@ -36,12 +36,22 @@ import { withInstantWarmUp } from "./cpu-warm-up.mjs";
 import { ENGAGEMENT_PAGE_FUNCTION } from "./cloud-engagement-read.mjs";
 import { READER_PAGE_FUNCTIONS } from "./landing-page-readers.mjs";
 import { RECONSTRUCTION_TIMELINE_PAGE_FUNCTIONS } from "./cloud-reconstruction-timeline.mjs";
+import {
+  SWITCH_DIALS_INIT_MARKER,
+  SWITCH_DIAL_PAGE_FUNCTIONS,
+} from "./landing-switch-dials.mjs";
 
 // The opt-in page readers (lib/landing-page-readers.mjs) run their REAL page
 // functions and init sources inside a per-page vm context holding only the
 // globals the spec's `readerWorld` gives it: a page the spec leaves empty
-// answers nothing, so a reader that invents a value goes red.
-const READER_INIT_MARKERS = ["__landingWorkerCensus", "__autoLayoutCensus"];
+// answers nothing, so a reader that invents a value goes red. The switch dials'
+// init script and page functions (lib/landing-switch-dials.mjs) run there too,
+// so a switch reads back what the world's engine objects hold.
+const READER_INIT_MARKERS = [
+  "__landingWorkerCensus",
+  "__autoLayoutCensus",
+  SWITCH_DIALS_INIT_MARKER,
+];
 
 function makeReaderSandbox(world) {
   const globals = {
@@ -370,6 +380,17 @@ export function makeFakeBrowser(
     // `{pageIndex, url, renderer}`. Left null the answer is null, as on a
     // build without the record.
     contextCreation = null,
+    // The network requests a page makes as it loads: an array of
+    // `{method, resourceType, url}`, or a function `({pageIndex, url})`
+    // returning one. Each reaches the page's "request" listeners as an object
+    // answering `method()`, `resourceType()` and `url()`, as a Playwright
+    // request does. Left null the page makes none.
+    requestsFor = null,
+    // The workers Playwright reports for a page as it loads (its "worker"
+    // event): an array of script URLs, or a function `({pageIndex, url})`
+    // returning one. Each reaches the page's "worker" listeners as an object
+    // answering `url()`. Left null the page reports none.
+    workerEventsFor = null,
   } = {},
 ) {
   let displacementCalls = 0;
@@ -461,6 +482,32 @@ export function makeFakeBrowser(
         }
       }
     };
+    const emitRequests = (url) => {
+      const made =
+        typeof requestsFor === "function"
+          ? requestsFor({ pageIndex, url })
+          : requestsFor;
+      for (const row of made ?? []) {
+        for (const handler of listeners.get("request") ?? []) {
+          handler({
+            method: () => row.method ?? "GET",
+            resourceType: () => row.resourceType ?? "other",
+            url: () => row.url,
+          });
+        }
+      }
+    };
+    const emitWorkerEvents = (url) => {
+      const made =
+        typeof workerEventsFor === "function"
+          ? workerEventsFor({ pageIndex, url })
+          : workerEventsFor;
+      for (const workerUrl of made ?? []) {
+        for (const handler of listeners.get("worker") ?? []) {
+          handler({ url: () => workerUrl });
+        }
+      }
+    };
     return {
       on(event, handler) {
         log.events.push(`on:${event}`);
@@ -489,6 +536,8 @@ export function makeFakeBrowser(
         log.urls.push(url);
         pageUrl = url;
         await onPageLoad?.(sandbox);
+        emitRequests(url);
+        emitWorkerEvents(url);
         emitConsoleMessages(url);
       },
       async waitForFunction() {},
@@ -513,6 +562,14 @@ export function makeFakeBrowser(
               reason: "fake browser",
             },
           );
+        }
+        // The switch dials' page functions, real, in the page's reader world.
+        if (
+          typeof fn === "function" &&
+          SWITCH_DIAL_PAGE_FUNCTIONS.includes(fn.name)
+        ) {
+          log.switchCalls?.push({ pageIndex, name: fn.name, arg });
+          return runReaderPageFunction(fn, arg, sandbox);
         }
         // The water proof page functions, by name and before any marker in a
         // source (the census and skip readers mention `_webgpuCache`).
@@ -912,7 +969,10 @@ export function makeFakeBrowser(
           return {
             textures: { created: 0, destroyed: 0 },
             buffers: { created: 0, destroyed: 0 },
-            byLabel: censusByLabel ?? {},
+            byLabel:
+              (typeof censusByLabel === "function"
+                ? censusByLabel({ pageIndex })
+                : censusByLabel) ?? {},
             compile: { shaderModules: { count: 0, syncMs: 0 } },
           };
         }

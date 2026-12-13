@@ -20,6 +20,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(here, "../..");
 const ENGINE_SRC = path.join(ROOT, "packages/engine/Source");
 const CORE_DIR = path.join(ENGINE_SRC, "Core");
+const CORE_PACKAGE_SRC = path.join(ROOT, "packages/core/Source");
 const GATE_FILE = path.join(ENGINE_SRC, "Scene/GlobeWaterDiveGate.js");
 const WALK_FILE = path.join(ENGINE_SRC, "Scene/findGlobeHeightTile.js");
 const GLOBE_FILE = path.join(ENGINE_SRC, "Scene/Globe.js");
@@ -70,7 +71,7 @@ async function loadRealGrid() {
     pathToFileURL(path.join(CORE_DIR, "GeoidUndulationGrid.js")).href
   );
   const { default: Ellipsoid } = await import(
-    pathToFileURL(path.join(CORE_DIR, "Ellipsoid.js")).href
+    pathToFileURL(path.join(CORE_PACKAGE_SRC, "Ellipsoid.js")).href
   );
   const asset = fs.readFileSync(EGM2008_ASSET);
   const grid = new GeoidUndulationGrid(
@@ -636,10 +637,10 @@ const EDGES = {
 
 async function edgePose([lonDegrees, latDegrees]) {
   const { default: Cartesian3 } = await import(
-    pathToFileURL(path.join(CORE_DIR, "Cartesian3.js")).href
+    pathToFileURL(path.join(CORE_PACKAGE_SRC, "Cartesian3.js")).href
   );
   const { default: Ellipsoid } = await import(
-    pathToFileURL(path.join(CORE_DIR, "Ellipsoid.js")).href
+    pathToFileURL(path.join(CORE_PACKAGE_SRC, "Ellipsoid.js")).href
   );
   return Ellipsoid.WGS84.cartesianToCartographic(
     Cartesian3.fromDegrees(lonDegrees, latDegrees, 500),
@@ -1393,8 +1394,8 @@ const replaceEachOnce = (edits, file) => (source) => {
 // Globe.getHeight call the mutant; a Globe edit rewrites Globe.js.
 const GLOBE_APPEND = `
 import findGlobeHeightTileForSpec from "./findGlobeHeightTile.js";
-import EllipsoidForSpec from "../Core/Ellipsoid.js";
-import Cartesian3ForSpec from "../Core/Cartesian3.js";
+import { Ellipsoid as EllipsoidForSpec } from "@cesium/core";
+import { Cartesian3 as Cartesian3ForSpec } from "@cesium/core";
 export {
   findGlobeHeightTileForSpec as walk,
   EllipsoidForSpec as Ellipsoid,

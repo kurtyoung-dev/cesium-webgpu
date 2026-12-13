@@ -51,7 +51,6 @@ import {
   sortCommandsBackToFront,
   sortCommandsFrontToBack,
   sortGaussianSplatsBackToFront,
-  type GpuSortDebugCapture,
   type WebGPURenderFrameConfig,
 } from "./WebGPUSceneRendererCommandBatch.js";
 import {
@@ -67,6 +66,7 @@ import {
   renderSceneDepthPlane,
   resumeSceneRendererPass,
   updateSceneFrustumUniforms,
+  warmSceneGlobePipelines,
 } from "./WebGPUSceneRendererFrustumAndOpaquePasses.js";
 import {
   captureSceneRefraction,
@@ -104,6 +104,7 @@ import type {
 import {
   dispatchSceneGPUSortKeys,
   dispatchSceneHiZForNextFrame,
+  type GpuSortDebugCapture,
 } from "./WebGPUSceneRendererHiZAndGpuSort.js";
 import {
   buildSceneShadowCascadeCullStats,
@@ -126,8 +127,6 @@ export {
 };
 export type { WebGPURenderFrameConfig };
 
-const GLOBE_PIPELINE_WARM_MAX_ATTEMPTS = 8;
-
 export class WebGPUSceneRenderer {
   _isDestroyed: boolean = false;
   _frustumScratch: object | null = null;
@@ -140,7 +139,9 @@ export class WebGPUSceneRenderer {
   public _translucentTileClassification: WebGPUTranslucentTileClassification | null =
     null;
   public _oit: WebGPUOIT | null = null;
-  public _webgpuOITEnabled: boolean = true;
+  // Gates WebGPU weighted-blended OIT; false keeps sorted alpha blending for
+  // translucent commands. `setWebGPUOITEnabled(true)` turns OIT on.
+  public _webgpuOITEnabled: boolean = false;
   public _lastOITRequested: boolean = false;
   public _webgpuOITActiveThisFrame: boolean = false;
   public _globeDepth: WebGPUGlobeDepth | null = null;
@@ -539,43 +540,11 @@ export class WebGPUSceneRenderer {
     this._warmGlobePipelines(scene, context);
   }
 
-  /**
-   * Offer the globe's first-frame pipeline variants to the shared cache, once.
-   *
-   * Reached through a dynamic import for the same reason the context's
-   * init-time renderer warm is: a static edge from this directory into
-   * `Scene/` would make the renderer eagerly depend on the scene module graph.
-   * The import resolves in a microtask on a module the globe has already
-   * loaded, and the work it starts is background priority, so no part of this
-   * is on the path to the first drawn frame.
-   *
-   * Retried for a bounded number of frames rather than latched on the first
-   * call: the context's init-time warm creates the device-keyed renderer
-   * through a dynamic import of its own, and a frame that arrives before that
-   * promise settles finds nothing to warm. A scene with no globe never
-   * succeeds and stops after the cap.
-   *
-   * @param scene The scene whose frame is being prepared.
-   * @param context The context being rendered into.
-   */
   private _warmGlobePipelines(
     scene: CesiumScene,
     context: WebGPUContext,
   ): void {
-    if (this._globePipelineWarmAttempts >= GLOBE_PIPELINE_WARM_MAX_ATTEMPTS) {
-      return;
-    }
-    this._globePipelineWarmAttempts++;
-    void import("../../Scene/GlobeSurfaceTileProviderRendering.js")
-      .then((module) => {
-        const warmed = module.warmUpGlobePipelines(context, scene);
-        if (warmed > 0) {
-          this._globePipelineWarmAttempts = GLOBE_PIPELINE_WARM_MAX_ATTEMPTS;
-        }
-      })
-      .catch(() => {
-        // Speculative: the render path builds every variant it needs anyway.
-      });
+    warmSceneGlobePipelines(this, scene, context);
   }
 
   /**

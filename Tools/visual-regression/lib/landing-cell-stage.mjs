@@ -41,10 +41,12 @@
  * recorded but cannot turn the loop back on.
  *
  * GLOBE MATERIAL. `globeMaterial` sets `globe.material` to a built-in
- * material type (`"WaterMask"`) or clears it (`"none"`), read back as the
- * material's type: the dial that makes a material reading the tile water
- * mask (`materialInput.waterMask`) the picture, with `globeShowWaterEffect`
- * off so the water effect does not paint over it.
+ * material type (`"WaterMask"` or `"Grid"`) or clears it (`"none"`), read
+ * back as the material's type. `"WaterMask"` makes a material reading the
+ * tile water mask (`materialInput.waterMask`) the picture, with
+ * `globeShowWaterEffect` off so the water effect does not paint over it;
+ * `"Grid"` gives the globe a material with an emission for the
+ * material-lighting switch pair.
  *
  * STEP DIALS. `resizeLadder`, `settleFramesPerStep`, `swaps`, `clockSteps` and
  * `tierSwitch` belong to step pieces (`lib/globe-resize-steps.mjs`,

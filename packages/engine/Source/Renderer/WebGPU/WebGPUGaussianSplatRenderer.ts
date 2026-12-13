@@ -75,6 +75,25 @@ const scratchEncoded = { high: new Cartesian3(), low: new Cartesian3() };
 const scratchMVP = new Matrix4();
 const scratchMV = new Matrix4();
 
+/**
+ * Resolves the per-frame draw switches of a splat primitive. With both
+ * switches unset, antialiasing compensation is off whatever the content
+ * declares, and no per-frustum bind group resolvers are installed.
+ */
+function resolveSplatDrawSwitches(fields: {
+  _antialiased?: boolean;
+  antialiased?: boolean;
+  mipSplattingCompensation?: boolean;
+  perFrustumSplatUniforms?: boolean;
+}): { antialiased: boolean; perFrustumUniforms: boolean } {
+  return {
+    antialiased:
+      fields.mipSplattingCompensation === true &&
+      Boolean(fields._antialiased ?? fields.antialiased),
+    perFrustumUniforms: fields.perFrustumSplatUniforms === true,
+  };
+}
+
 function updateWebGPUGaussianSplats(
   primitive: CesiumObjectWithWebGPUCache,
   frameState: CesiumFrameState,
@@ -734,6 +753,8 @@ function updateWebGPUGaussianSplats(
     _antialiased?: boolean;
     antialiased?: boolean;
     enableShDistanceLod?: boolean;
+    mipSplattingCompensation?: boolean;
+    perFrustumSplatUniforms?: boolean;
   };
   const commandModelMatrix = parityFields._rootTransform ?? mm;
   let commandBoundingVolume = parityFields._tileset?.boundingSphere;
@@ -753,9 +774,8 @@ function updateWebGPUGaussianSplats(
     "number"
       ? (frameState as { splitPosition: number }).splitPosition
       : 0.5) * viewportW;
-  const antialiased = Boolean(
-    parityFields._antialiased ?? parityFields.antialiased,
-  );
+  const { antialiased, perFrustumUniforms } =
+    resolveSplatDrawSwitches(parityFields);
   const enableShDistanceLod = parityFields.enableShDistanceLod === true;
   const shWorldBounds = (commandBoundingVolume ??
     cache.worldBoundingSphere) as unknown as {
@@ -828,17 +848,19 @@ function updateWebGPUGaussianSplats(
     cache.command.boundingVolume = commandBoundingVolume;
     cache.command.modelMatrix = commandModelMatrix;
   }
-  (cache.command as WebGPUDrawCommand).bindGroupResolvers = [
-    makeSplatFrustumBindGroupResolver(
-      device,
-      context,
-      cache,
-      resources!.bgl,
-      mm,
-      0,
-    ),
-    undefined,
-  ];
+  (cache.command as WebGPUDrawCommand).bindGroupResolvers = perFrustumUniforms
+    ? [
+        makeSplatFrustumBindGroupResolver(
+          device,
+          context,
+          cache,
+          resources!.bgl,
+          mm,
+          0,
+        ),
+        undefined,
+      ]
+    : undefined;
   (cache.command as WebGPUDrawCommand).drawIndirectBuffer =
     cache.gpuIndirectDrawArgsBuffer ?? undefined;
   if (
@@ -868,17 +890,20 @@ function updateWebGPUGaussianSplats(
         effectsBG,
       ];
     }
-    (cache.pickCommand as WebGPUDrawCommand).bindGroupResolvers = [
-      makeSplatFrustumBindGroupResolver(
-        device,
-        context,
-        cache,
-        resources!.bgl,
-        mm,
-        1000,
-      ),
-      undefined,
-    ];
+    (cache.pickCommand as WebGPUDrawCommand).bindGroupResolvers =
+      perFrustumUniforms
+        ? [
+            makeSplatFrustumBindGroupResolver(
+              device,
+              context,
+              cache,
+              resources!.bgl,
+              mm,
+              1000,
+            ),
+            undefined,
+          ]
+        : undefined;
     (cache.pickCommand as WebGPUDrawCommand).drawIndirectBuffer =
       cache.gpuIndirectDrawArgsBuffer ?? undefined;
     attachPickToColorCommand(
@@ -920,6 +945,7 @@ const destroyWebGPUGaussianSplatPrimitiveResources =
   destroyWebGPUGaussianSplatResources;
 
 export {
+  resolveSplatDrawSwitches,
   updateWebGPUGaussianSplats,
   updateWebGPUGaussianSplatPrimitive,
   destroyWebGPUGaussianSplatResources,

@@ -74,7 +74,11 @@ class SampledPositionProperty {
     //>>includeEnd('debug');
 
     const backing = this._property;
-    if (backing._times.length >= 2 && this._numberOfDerivatives <= 1) {
+    if (
+      SampledPositionProperty.packedEvaluation &&
+      backing._times.length >= 2 &&
+      this._numberOfDerivatives <= 1
+    ) {
       if (!defined(this._packedEvaluator)) {
         this._packedEvaluator =
           PackedSampledPositionEvaluator.fromSampledProperty(backing);
@@ -325,5 +329,19 @@ class SampledPositionProperty {
 }
 
 const timeScratch = new JulianDate();
+
+/**
+ * When true, a position is interpolated by a packed evaluator that keeps the
+ * samples in typed arrays. When false, it is interpolated by the backing
+ * {@link SampledProperty}. Read on every evaluation, so it can be set at any
+ * time. The packed evaluator hands a custom interpolation algorithm a
+ * different result array than {@link SampledProperty} does.
+ *
+ * @type {boolean}
+ * @default false
+ * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+ * @private
+ */
+SampledPositionProperty.packedEvaluation = false;
 
 export default SampledPositionProperty;

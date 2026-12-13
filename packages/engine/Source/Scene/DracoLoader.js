@@ -16,7 +16,6 @@ class DracoLoader {
       processor
         .initWebAssemblyModule({
           wasmBinaryFile: "ThirdParty/draco_decoder.wasm",
-          compileStreaming: true,
           compileOnMainThread: true,
         })
         .then(function (result) {

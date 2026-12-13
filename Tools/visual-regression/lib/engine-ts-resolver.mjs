@@ -12,8 +12,10 @@
  *
  * This registers a synchronous resolve hook (Node >= 22.15) that rewrites a
  * relative `./x.js` specifier to `./x.ts` ONLY when the `.js` does not exist and
- * the sibling `.ts` does. It cannot shadow a real build output, and it never
- * touches bare or `node:` specifiers.
+ * the sibling `.ts` does. An absolute `file:` specifier is treated the same
+ * way, because a mutated copy served from a `data:` URL names its imports like
+ * that. It cannot shadow a real build output, and it never touches bare or
+ * `node:` specifiers.
  *
  * Usage — the hook must be installed before the modules are loaded, so the spec
  * imports them dynamically:
@@ -35,16 +37,19 @@ export function enableEngineTsResolution() {
   registered = true;
   registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (
+      // A mutated copy of an engine module is served from a `data:` URL and
+      // names its imports by absolute `file:` URL, so those are remapped too.
+      const isAbsoluteFile = specifier.startsWith("file:");
+      const isRelativeToFile =
         (specifier.startsWith("./") || specifier.startsWith("../")) &&
-        specifier.endsWith(".js") &&
         typeof context.parentURL === "string" &&
-        context.parentURL.startsWith("file:")
-      ) {
-        const asJs = new URL(specifier, context.parentURL);
+        context.parentURL.startsWith("file:");
+      if (specifier.endsWith(".js") && (isAbsoluteFile || isRelativeToFile)) {
+        const base = isAbsoluteFile ? undefined : context.parentURL;
+        const asJs = new URL(specifier, base);
         if (!fs.existsSync(fileURLToPath(asJs))) {
           const tsSpecifier = `${specifier.slice(0, -3)}.ts`;
-          const asTs = new URL(tsSpecifier, context.parentURL);
+          const asTs = new URL(tsSpecifier, base);
           if (fs.existsSync(fileURLToPath(asTs))) {
             return nextResolve(tsSpecifier, context);
           }

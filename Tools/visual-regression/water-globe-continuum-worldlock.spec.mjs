@@ -5,6 +5,7 @@
 // @status ACTIVE
 
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -34,7 +35,22 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..");
 const engine = path.join(root, "packages", "engine", "Source");
 const webgpu = path.join(engine, "Renderer", "WebGPU");
-const engineUrl = (rel) => pathToFileURL(path.join(engine, rel)).href;
+const engineUrl = (rel) => {
+  const eng = path.join(engine, rel);
+  if (!fs.existsSync(eng) && rel.startsWith("Core/")) {
+    const core = path.join(
+      root,
+      "packages",
+      "core",
+      "Source",
+      rel.slice("Core/".length),
+    );
+    if (fs.existsSync(core)) {
+      return pathToFileURL(core).href;
+    }
+  }
+  return pathToFileURL(eng).href;
+};
 
 const { default: Cartesian3 } = await import(engineUrl("Core/Cartesian3.js"));
 const { default: Cartographic } = await import(
@@ -64,6 +80,7 @@ const ub = await bundle({
     "CelestialWaterReflection.js",
     "GlobeNightImagery.js",
     "GlobeOceanWaveClock.js",
+    "GlobeSurfaceWeathering.ts",
     "SceneMode.js",
   ],
   realDir: path.join(engine, "Core"),

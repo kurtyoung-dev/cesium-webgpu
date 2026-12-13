@@ -332,7 +332,9 @@ export function recordSceneVisibilityDepth(
 
 /**
  * Returns true for 3D non-picking frames (Forward Log-Depth or Reverse-Z) that
- * need multi-frustum terrain depth preserved across clears for clouds.
+ * need multi-frustum terrain depth preserved across clears for clouds. Only a
+ * context created with `retainCloudVisibilityDepth` retains it; otherwise the
+ * clouds read the scene depth left by the last frustum.
  */
 export function shouldRetainCloudVisibilityDepth(
   scene: {
@@ -343,10 +345,12 @@ export function shouldRetainCloudVisibilityDepth(
     pickDepthFullFrustumLogEncode?: boolean;
     _reverseZ?: boolean;
     hasVolumetricCloudRequest?: boolean;
+    _options?: { retainCloudVisibilityDepth?: boolean };
   },
   picking: boolean,
 ): boolean {
   return (
+    context._options?.retainCloudVisibilityDepth === true &&
     !picking &&
     scene.mode === 3 &&
     ((scene._frameState?.useLogDepth === true &&

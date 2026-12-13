@@ -18,6 +18,7 @@ import {
 } from "./WebGPUDeviceInvalidationBus.js";
 import { WebGPUDevicePool } from "./WebGPUDevicePool.js";
 import { probeDeviceRuntimeCapabilities } from "./WebGPUDeviceRuntimeCapabilities.js";
+import { setModelNormalTangentPackingRequested } from "./WebGPUModelVertexPacking.js";
 
 // ============================================================================
 // Types & Enums
@@ -65,6 +66,7 @@ export interface DeviceLossRecoveryHost {
     requiredFeatures?: GPUFeatureName[];
     requiredLimits?: Record<string, number>;
     useDevicePool?: boolean;
+    packModelNormalsTangents?: boolean;
   };
   /**
    * True when the pre-loss device came from `WebGPUDevicePool`. The recovery
@@ -568,6 +570,10 @@ export class WebGPUDeviceLossRecovery {
         }
 
         await probeDeviceRuntimeCapabilities(candidate.device);
+        setModelNormalTangentPackingRequested(
+          candidate.device,
+          this._host._options.packModelNormalsTangents === true,
+        );
         if (this._shouldAbort()) {
           this._releaseCandidate(candidate);
           return false;

@@ -522,6 +522,19 @@ describe("Renderer/WebGPU environmental-effects bind-group caches: cloud main ke
     exactCase("weatherBoundsBuffer", "weatherBoundsBuffer", [[19, true]]),
     exactCase("densityCacheView", "densityCacheView", [[20, false]]),
     exactCase("densityCacheUniform", "densityCacheUniform", [[21, true]]),
+    {
+      entryField: "densityCacheUniformSize",
+      make: () => 96,
+      drive: (ctx, r) => {
+        ctx.exact.densityCacheUniformSize = r;
+      },
+      carry: [],
+      checkDescriptor: (descriptor, r) => {
+        expect(descriptor.entries.find((e) => e.binding === 21).resource.size)
+          .withContext("densityCacheUniformSize at binding 21")
+          .toBe(r);
+      },
+    },
     exactCase("deepShadowView", "deepShadowView", [[22, false]]),
     exactCase("deepShadowUniform", "deepShadowUniform", [[23, true]]),
     exactCase("lightingBudgetUniform", "lightingBudgetUniform", [[26, true]]),

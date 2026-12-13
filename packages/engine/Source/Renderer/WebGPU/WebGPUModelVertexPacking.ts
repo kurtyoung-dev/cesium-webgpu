@@ -18,6 +18,7 @@ import {
   align16,
   getCesiumWasm,
   getCesiumWasmMemory,
+  isCesiumWasmAccelerationEnabled,
   isCesiumWasmReady,
 } from "../../Scene/WasmLoader.js";
 
@@ -30,7 +31,11 @@ function packSnormBatchWasm(
   components: 3 | 4,
   out: Uint32Array<ArrayBuffer>,
 ): boolean {
-  if (vertexCount < SNORM_WASM_VERTEX_THRESHOLD || !isCesiumWasmReady()) {
+  if (
+    !isCesiumWasmAccelerationEnabled() ||
+    vertexCount < SNORM_WASM_VERTEX_THRESHOLD ||
+    !isCesiumWasmReady()
+  ) {
     return false;
   }
   const wasm = getCesiumWasm() as {
@@ -170,3 +175,54 @@ export const DEFAULT_PACKED_NORMAL_SNORM10_10_10_2: Uint32Array<ArrayBuffer> =
 
 export const DEFAULT_PACKED_TANGENT_SNORM10_10_10_2: Uint32Array<ArrayBuffer> =
   new Uint32Array([packSnorm1010102Word(0, 0, 0, 0)]);
+
+const packingRequestedByDevice = new WeakMap<GPUDevice, boolean>();
+
+/**
+ * Records whether the context that owns `device` asked for packed model
+ * normals and tangents (the WebGPU context option `packModelNormalsTangents`).
+ */
+export function setModelNormalTangentPackingRequested(
+  device: GPUDevice | null | undefined,
+  requested: boolean,
+): void {
+  if (device) {
+    packingRequestedByDevice.set(device, requested === true);
+  }
+}
+
+/** True when the context that owns `device` asked for packed normals and tangents. */
+export function isModelNormalTangentPackingRequested(
+  device: GPUDevice | null | undefined,
+): boolean {
+  return !!device && packingRequestedByDevice.get(device) === true;
+}
+
+/**
+ * True when model normals and tangents are packed to `snorm10-10-10-2`: the
+ * owning context asked for it and the device grants the vertex format (the
+ * runtime probe's `snorm1010102`, passed by the caller). Vertex layouts,
+ * uploads, deform buffers and default buffers all read this one decision, so
+ * they always agree.
+ */
+export function shouldPackModelNormalsTangents(
+  device: GPUDevice | null | undefined,
+  snorm1010102Granted: boolean,
+): boolean {
+  return (
+    isModelNormalTangentPackingRequested(device) && snorm1010102Granted === true
+  );
+}
+
+/**
+ * The unpacked `float32x4` tangent bound for a primitive without tangents:
+ * `(1, 0, 0, 1)`, or the zero tangent when the owning context asked for
+ * packed normals and tangents.
+ */
+export function defaultModelTangent(
+  device: GPUDevice | null | undefined,
+): Float32Array<ArrayBuffer> {
+  return isModelNormalTangentPackingRequested(device)
+    ? new Float32Array([0, 0, 0, 0])
+    : new Float32Array([1, 0, 0, 1]);
+}

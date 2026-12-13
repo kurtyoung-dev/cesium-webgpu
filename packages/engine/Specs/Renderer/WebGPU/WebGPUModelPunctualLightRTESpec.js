@@ -272,7 +272,7 @@ describe("Renderer/WebGPU model punctual-light RTE", function () {
     }
 
     const lightAllocations = allocations.filter(
-      (allocation) => allocation.size === 864,
+      (allocation) => allocation.size === 928,
     );
     expect(lightAllocations.length).toBe(6);
     // Six faces, six distinct slices — a shared offset would light five faces
@@ -282,7 +282,7 @@ describe("Renderer/WebGPU model punctual-light RTE", function () {
       lightBindings.every(
         (binding) =>
           binding.buffer === ringBuffer &&
-          binding.size === 864 &&
+          binding.size === 928 &&
           binding.offset === 0 &&
           binding.buffer !== persistentLightGPUBuffer,
       ),

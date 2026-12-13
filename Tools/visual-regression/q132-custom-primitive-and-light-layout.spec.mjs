@@ -68,7 +68,20 @@ import { build, transform } from "esbuild";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
 const ENGINE = path.join(root, "packages/engine/Source");
-const read = (relative) => fs.readFileSync(path.join(ENGINE, relative), "utf8");
+const read = (relative) => {
+  const eng = path.join(ENGINE, relative);
+  if (!fs.existsSync(eng) && relative.startsWith("Core/")) {
+    const core = path.join(
+      root,
+      "packages/core/Source",
+      relative.slice("Core/".length),
+    );
+    if (fs.existsSync(core)) {
+      return fs.readFileSync(core, "utf8");
+    }
+  }
+  return fs.readFileSync(eng, "utf8");
+};
 
 // ═══ PART ONE ══════════════════════════════════════════════════════════════
 

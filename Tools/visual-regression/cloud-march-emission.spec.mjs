@@ -85,6 +85,8 @@ const cloudRenderer = [
   "WebGPUCloudRegionalAndWeatherTextures.ts",
   "WebGPUCloudShadowDispatch.ts",
   "WebGPUCloudCompositeAndMaskPass.ts",
+  // The per-frame packer, which disarms reconstruction without attachments.
+  "WebGPUCloudFrameUniformPacker.ts",
 ]
   .map((file) => readEngine(`Renderer/WebGPU/${file}`))
   .join("\n");
@@ -236,23 +238,25 @@ test("A1-MUTATION removing either rationale sentence makes A1 fail", () => {
 });
 
 test("A2 only the requested emitting half march selects the emission axis", async () => {
+  // Both emitting requests also pass the frame's ext2 word (`hdrDefine`, zero
+  // unless the linear-HDR march is on), as the ordinary request does.
   assert.equal(
     (
       cloudRenderer.match(
-        /requestCloudMarchPipeline\(context, cache, CLOUD_HALF_FORMAT, true, \{\s*selectedDefinesHi: cache\.selectedMarchDefinesHi,\s*selectedDefinesExt: cache\.selectedMarchDefinesExt,\s*\}\)/g,
+        /requestCloudMarchPipeline\(\s*context,\s*cache,\s*CLOUD_HALF_FORMAT,\s*true,\s*\{\s*selectedDefinesHi: cache\.selectedMarchDefinesHi,\s*selectedDefinesExt: cache\.selectedMarchDefinesExt,\s*\},\s*hdrDefine,?\s*\)/g,
       ) ?? []
     ).length,
     1,
   );
   assert.match(
     cloudRenderer,
-    /const emitsHalfMarch =\s*halfResActive\s*&&\s*marchPipeline\s*&&\s*!cache\.usingStartupPreview\s*&&\s*cache\.reconstructionEnabled;\s*cache\.halfEmitPipeline = emitsHalfMarch\s*\?\s*requestCloudMarchPipeline\(context, cache, CLOUD_HALF_FORMAT, true, \{\s*selectedDefinesHi: cache\.selectedMarchDefinesHi,/,
+    /const emitsHalfMarch =\s*halfResActive\s*&&\s*marchPipeline\s*&&\s*!cache\.usingStartupPreview\s*&&\s*cache\.reconstructionEnabled;\s*cache\.halfEmitPipeline = emitsHalfMarch\s*\?\s*requestCloudMarchPipeline\(\s*context,\s*cache,\s*CLOUD_HALF_FORMAT,\s*true,\s*\{\s*selectedDefinesHi: cache\.selectedMarchDefinesHi,/,
   );
   // The one other emitting request, the warm one, sits under the same gate and
   // names no recipe: its result is dropped, never bound.
   assert.match(
     cloudRenderer,
-    /if \(emitsHalfMarch\) \{[^}]*\n\s*requestCloudMarchPipeline\(context, cache, CLOUD_HALF_FORMAT, true\);\s*\}/,
+    /if \(emitsHalfMarch\) \{[^}]*\n\s*requestCloudMarchPipeline\(\s*context,\s*cache,\s*CLOUD_HALF_FORMAT,\s*true,\s*undefined,\s*hdrDefine,?\s*\);\s*\}/,
   );
   assert.equal(
     (
@@ -306,9 +310,14 @@ test("A3 the emitting pipelines are SEPARATE objects, never a rebuild of the shi
   assert.match(destroy, /cache\.attachmentEmitPipeline = null;/);
   assert.match(destroy, /cache\.temporalConsumePipeline = null;/);
   assertEmissionIdentity(await loadMarchEmissionOwners());
+  // Both anchors are prepareCloudMarchVariant's own key: cloudMarchRecipeKey
+  // above it formats the same recipe fields.
   for (const [anchor, replacement] of [
     ["${format}:${definesHi}${definesExt ?", "${format}:0${definesExt ?"],
-    ['${definesExt ? `:ext=${definesExt}` : ""}', ""],
+    [
+      'const ordinaryKey = `${format}:${definesHi}${definesExt ? `:ext=${definesExt}` : ""}',
+      "const ordinaryKey = `${format}:${definesHi}",
+    ],
   ]) {
     const mutant = await loadMarchEmissionOwners({
       "WebGPUCloudMarchPipelines.ts": (source) =>
@@ -1268,7 +1277,7 @@ test("G1: no createShaderModule site compiles PROCEDURAL_CLOUDS_SOURCE or CloudT
     "WebGPUShaderModuleCache.ts": (source) =>
       replaceEmissionAnchor(
         source,
-        "const processed = preprocess(source, defines, definesHi, definesExt);",
+        "const processed = preprocess(\n      source,\n      defines,\n      definesHi,\n      definesExt,\n      definesExt2,\n    );",
         "const processed = source;",
       ),
   });

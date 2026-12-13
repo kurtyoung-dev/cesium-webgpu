@@ -11,6 +11,7 @@
  *
  * References:
  *   - Lagarde & de Rousiers, "Moving Frostbite to Physically Based Rendering 3.0" (SIGGRAPH 2014).
+ *   - Rolandjg/fableflight (MIT; see LICENSE.md): whole-stop pre-exposure.
  *   - CIE 1951 scotopic luminous efficiency `V'(lambda)` & Kirk / Thompson mesopic rod-cone model;
  *     HuberyLL/ponlai (MIT).
  *   - Björn Ottosson, "A perceptual color space for image processing" (Oklab, 2020, MIT).

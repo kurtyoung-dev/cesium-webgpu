@@ -34,7 +34,6 @@ I3SDecoder._promise = undefined;
 async function initializeDecoder() {
   const result = await I3SDecoder._decodeTaskProcessor.initWebAssemblyModule({
     wasmBinaryFile: "ThirdParty/draco_decoder.wasm",
-    compileStreaming: true,
     compileOnMainThread: true,
   });
   if (result) {

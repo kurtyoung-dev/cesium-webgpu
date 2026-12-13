@@ -46,16 +46,16 @@ describe("Scene/WasmArenaSlots", function () {
       }
     });
 
-    it("fits within NUM_SLOTS=16 from the Rust side", function () {
-      // The Rust crate hard-codes NUM_SLOTS = 16. If this enum grows
+    it("fits within NUM_SLOTS=20 from the Rust side", function () {
+      // The Rust crate hard-codes NUM_SLOTS = 20. If this enum grows
       // past that, lib.rs needs a matching bump and a WASM rebuild.
       const max = Math.max(...Object.values(WasmArenaSlot));
       expect(max)
         .withContext("Add NUM_SLOTS bump to packages/wasm/src/lib.rs first")
-        .toBeLessThan(16);
+        .toBeLessThan(20);
     });
 
-    it("declares all 15 known bridge slots", function () {
+    it("declares all 17 known bridge slots", function () {
       // Spot-check the named slots so a careless rename of one of
       // these constants fails the spec instead of silently routing
       // a bridge to the wrong arena.
@@ -74,6 +74,8 @@ describe("Scene/WasmArenaSlots", function () {
       expect(WasmArenaSlot.IMPLICIT_TILES).toBe(13);
       expect(WasmArenaSlot.TERRAIN_HEIGHT_GRID).toBe(14);
       expect(WasmArenaSlot.TILESET_OBB_CULL).toBe(15);
+      expect(WasmArenaSlot.PROJECTION_BATCH).toBe(16);
+      expect(WasmArenaSlot.TERRAIN_MESH_ENCODE).toBe(17);
     });
   });
 

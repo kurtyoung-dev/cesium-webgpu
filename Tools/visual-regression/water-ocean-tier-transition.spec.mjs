@@ -56,6 +56,24 @@ function swap(basename, anchor, replacement, label) {
   };
 }
 
+/**
+ * `swap` over several sites of one clause at once: each `[anchor, replacement]`
+ * pair must occur exactly once, so a clause the engine spells out at more than
+ * one return is made unreachable at every one of them.
+ */
+function swapEvery(basename, pairs, label) {
+  return {
+    basename,
+    label,
+    mutate: (source) =>
+      pairs.reduce(
+        (text, [anchor, replacement], index) =>
+          swap(basename, anchor, replacement, `${label}#${index}`).mutate(text),
+        source,
+      ),
+  };
+}
+
 const RENDERER_REAL = [
   "WebGPUGlobeSurfaceRenderer.ts",
   "WebGPUGlobeSurfacePipelines.ts",
@@ -63,6 +81,7 @@ const RENDERER_REAL = [
   "WebGPUGlobeSurfaceShaders.ts",
   "WebGPUGlobeSurfaceTypes.ts",
   "WebGPUGlobeSurfaceOceanTiers.ts",
+  "WebGPUSceneFBTargetHelpers.ts",
   "WebGPUShaderModuleCache.ts",
   "WebGPUShaderPreprocessor.ts",
   "WebGPUShaderDefines.ts",
@@ -108,20 +127,26 @@ const TILE_UB_REAL = [
   "WebGPUGlobeTunables.ts",
   "WebGPUVectorTileResources.ts",
   "WebGPUGlobeLightingFade.ts",
+  "WebGPUAlignmentAndMathUtils.ts",
   "GlobeNightImagery.js",
   "GlobeOceanWaveClock.js",
+  "GlobeSurfaceWeathering.ts",
+  "OceanTideAtlasHelper.js",
   "SceneMode.js",
 ];
 
-// TideModel is replaced so the spec can COUNT the work; everything else in
-// Core (Ellipsoid, Cartesian3, ...) is real.
+// TideModel is replaced so the spec can COUNT the work, under both specifiers
+// that reach it (the tile packer's and the unified tide helper's); everything
+// else in Core (Ellipsoid, Cartesian3, ...) is real.
+const TIDE_MODEL_STUB =
+  "export default { equilibriumHeight() { globalThis.__tideModelCalls = (globalThis.__tideModelCalls ?? 0) + 1; return 0.5; } };";
 function importTileUb(overrides = []) {
   return bundle({
     path: path.join(webgpu, "__ocean-tier-tile-ub-spec.ts"),
     source: [
       'export { createTileUniformBuffer } from "./WebGPUGlobeSurfaceTileUB.js";',
       'export { OCEAN_TIDE_HEIGHT_OFFSET, TILE_UNIFORM_FLOATS } from "./WebGPUGlobeSurfaceTypes.js";',
-      'export { default as Ellipsoid } from "../../Core/Ellipsoid.js";',
+      'export { Ellipsoid } from "@cesium/core";',
     ].join("\n"),
     real: TILE_UB_REAL,
     realDir: path.join(engine, "Core"),
@@ -130,8 +155,8 @@ function importTileUb(overrides = []) {
       path.join(webgpu, "WebGPUGlobeSurfaceTileBlocksUB.ts"),
     ],
     stubSources: {
-      "../../Core/TideModel.js":
-        "export default { equilibriumHeight() { globalThis.__tideModelCalls = (globalThis.__tideModelCalls ?? 0) + 1; return 0.5; } };",
+      "../../Core/TideModel.js": TIDE_MODEL_STUB,
+      "../Core/TideModel.js": TIDE_MODEL_STUB,
       "./WebGPUGlobeSurfaceCameraUB.js":
         "export const writeUniformSlice = (device, frameState, data, size) => { globalThis.__tileUbData = data.slice(); return { buffer: {}, offset: 0, size }; };",
       "./WebGPUGlobeFragmentDebug.js":
@@ -586,10 +611,19 @@ async function scenarioNoSyncCreation(ns) {
   assert.ok(served, "the next frame is served from the cache");
 }
 
-/** C6 with a cached Tier-0: the classic pipeline is the fallback, still with no creation. */
-async function scenarioCachedFallback(ns) {
+/**
+ * C6 with a cached Tier-0: the classic pipeline is the fallback, still with no
+ * creation, on the request that starts the enhanced compile and on every
+ * request while it is pending. With `pendingQuery: false` the central cache
+ * offers no `isPipelinePending`, so a pending entry is recognised by its own
+ * `pending` flag instead.
+ */
+async function scenarioCachedFallback(ns, { pendingQuery = true } = {}) {
   const { renderer, log, clock } = boot(ns);
   void clock;
+  if (!pendingQuery) {
+    renderer._centralPipelineCache.isPipelinePending = undefined;
+  }
   tick(renderer, provider(false), { frameNumber: 1 });
   assert.equal(select(ns, renderer), null);
   await flush();
@@ -605,6 +639,11 @@ async function scenarioCachedFallback(ns) {
     "tiles keep the classic pipeline while enhanced compiles",
   );
   assert.equal(
+    select(ns, renderer),
+    classic,
+    "a further request while enhanced is still pending keeps the classic pipeline",
+  );
+  assert.equal(
     log.sync.length,
     0,
     "and nothing is created synchronously to get there",
@@ -613,6 +652,11 @@ async function scenarioCachedFallback(ns) {
     log.async.length > created,
     "the enhanced pipeline is requested asynchronously",
   );
+}
+
+/** C6 against a central cache that offers no pending query. */
+async function scenarioCachedFallbackNoPendingQuery(ns) {
+  await scenarioCachedFallback(ns, { pendingQuery: false });
 }
 
 /** C3 end to end: classic resolved first, then enhanced turned on at run time. */
@@ -1254,6 +1298,10 @@ test("C6 a cached classic pipeline is the fallback, again with nothing created s
   await scenarioCachedFallback(await importRenderer());
 });
 
+test("C6 the classic fallback holds against a central cache with no pending query", async () => {
+  await scenarioCachedFallbackNoPendingQuery(await importRenderer());
+});
+
 test("C3 turning enhanced on at run time fades over the window through the renderer", async () => {
   await scenarioRuntimeFlip(await importRenderer());
 });
@@ -1302,6 +1350,32 @@ const TIERS = "WebGPUGlobeSurfaceOceanTiers.ts";
 const PIPELINES = "WebGPUGlobeSurfacePipelines.ts";
 const RENDERER = "WebGPUGlobeSurfaceRenderer.ts";
 const TILE_UB = "WebGPUGlobeSurfaceTileUB.ts";
+
+// `resolveGlobePipelineEntry` hands back the fallback pipeline from three
+// returns: while the central cache still reports the entry pending, while the
+// entry is pending and the cache does not know it, and right after it starts
+// the asynchronous creation. Each site, made to return null, must turn a
+// scenario red, and so must all three at once.
+const FALLBACK_RETURN_SITES = [
+  [
+    "      pipelineCache.isPipelinePending(entry.descriptor)\n    ) {\n      return entry.fallbackPipeline ?? null;",
+    "      pipelineCache.isPipelinePending(entry.descriptor)\n    ) {\n      return null;",
+  ],
+  [
+    "    if (entry.pending) {\n      return entry.fallbackPipeline ?? null;",
+    "    if (entry.pending) {\n      return null;",
+  ],
+  [
+    "      });\n    return entry.fallbackPipeline ?? null;",
+    "      });\n    return null;",
+  ],
+];
+// The scenarios that reach each site, in the order of FALLBACK_RETURN_SITES.
+const FALLBACK_RETURN_SCENARIOS = [
+  [scenarioCachedFallback],
+  [scenarioCachedFallbackNoPendingQuery],
+  [scenarioCachedFallback, scenarioRuntimeFlip],
+];
 
 const MUTANTS = [
   {
@@ -1419,8 +1493,8 @@ const MUTANTS = [
     scenarios: [scenarioRuntimeFrames],
     override: swap(
       PIPELINES,
-      "          entry.pending = false;\n          host._noteEnhancedOceanPipelineFailed?.(entry);",
-      "          entry.pending = false;",
+      "        entry.pending = false;\n        host._noteEnhancedOceanPipelineFailed?.(entry);",
+      "        entry.pending = false;",
       "catch-notify",
     ),
   },
@@ -1457,13 +1531,13 @@ const MUTANTS = [
   {
     name: "fallback pipeline never returned while pending",
     scenarios: [scenarioCachedFallback, scenarioRuntimeFlip],
-    override: swap(
-      PIPELINES,
-      "    if (entry.fallbackPipeline) {\n      return entry.fallbackPipeline;\n    }",
-      "    if (false && entry.fallbackPipeline) {\n      return entry.fallbackPipeline;\n    }",
-      "fallback-return",
-    ),
+    override: swapEvery(PIPELINES, FALLBACK_RETURN_SITES, "fallback-return"),
   },
+  ...FALLBACK_RETURN_SITES.map((site, index) => ({
+    name: `fallback pipeline never returned while pending, site ${index}`,
+    scenarios: FALLBACK_RETURN_SCENARIOS[index],
+    override: swapEvery(PIPELINES, [site], `fallback-return-${index}`),
+  })),
   {
     name: "synchronous bootstrap creation restored",
     scenarios: [scenarioNoSyncCreation],

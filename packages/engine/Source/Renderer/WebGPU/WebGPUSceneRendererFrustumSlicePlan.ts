@@ -58,7 +58,29 @@ export function frustumHasPostOceanCommands(
   );
 }
 
-/** Evaluates whether a frustum slice has work to run and needs pass resume. */
+/**
+ * True when the scene's context was created with `pruneFrustumSliceWork`,
+ * letting the frustum loop skip slices and globe-depth clears that no command
+ * needs.
+ */
+export function isFrustumSliceWorkPruningRequested(
+  scene: CesiumScene,
+): boolean {
+  const context = (
+    scene as unknown as {
+      context?: { _options?: { pruneFrustumSliceWork?: boolean } };
+    }
+  )?.context;
+  return context?._options?.pruneFrustumSliceWork === true;
+}
+
+/**
+ * Evaluates whether a frustum slice has work to run and needs pass resume.
+ * Without `pruneFrustumSliceWork` every slice reports work after the
+ * globe-depth clear, so the loop runs every slice and clears globe depth and
+ * draws the depth plane after every globe pass; `pruneWork` carries the
+ * option to the slice's globe-depth copy.
+ */
 export function evaluateFrustumSlice(
   frustumCommands: CesiumFrustumCommands,
   scene: CesiumScene,
@@ -72,12 +94,15 @@ export function evaluateFrustumSlice(
   hasPostGlobe: boolean;
   hasPostOceanCommands: boolean;
   needsUnderwaterComposite: boolean;
+  pruneWork: boolean;
   skip: boolean;
 } {
   const globeCount: number = frustumCommands.indices[Pass.GLOBE] ?? 0;
   const hasTerrainClassification =
     (frustumCommands.indices[Pass.TERRAIN_CLASSIFICATION] ?? 0) > 0;
-  const hasPostClearCommands = frustumHasPostClearCommands(frustumCommands);
+  const pruneWork = isFrustumSliceWorkPruningRequested(scene);
+  const hasPostClearCommands =
+    !pruneWork || frustumHasPostClearCommands(frustumCommands);
   const hasPostGlobe = hasTerrainClassification || hasPostClearCommands;
   const camHeight =
     (
@@ -100,6 +125,7 @@ export function evaluateFrustumSlice(
     hasPostGlobe,
     hasPostOceanCommands,
     needsUnderwaterComposite,
+    pruneWork,
     skip,
   };
 }

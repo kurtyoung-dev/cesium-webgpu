@@ -6,18 +6,18 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { withLaneTmp } from "../lib/lane-tmp.mjs";
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER = path.join(__dirname, "run-microbenchmarks.mjs");
 
-test("run-microbenchmarks --quick executes JS and WASM SIMD kernels with parity", () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cesium-microbench-"));
-  const outJson = path.join(tmpDir, "microbench.json");
-  try {
+test("run-microbenchmarks --quick executes JS and WASM SIMD kernels with parity", () =>
+  withLaneTmp("microbench-", (tmpDir) => {
+    const outJson = path.join(tmpDir, "microbench.json");
     execFileSync(process.execPath, [RUNNER, "--quick", "--json", outJson], {
       stdio: "inherit",
     });
@@ -38,7 +38,4 @@ test("run-microbenchmarks --quick executes JS and WASM SIMD kernels with parity"
     for (const row of wasmRows) {
       assert.equal(row.wasmUsed, true, `${row.id} wasmUsed`);
     }
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
+  }));

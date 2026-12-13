@@ -486,6 +486,7 @@ describe("Wave 5A + 5B decompositions, live scene cutovers, and inertness mutant
       new Cartesian3(10.0, 20.0, 30.0),
     );
     const ps = new ParticleSystem({
+      enableGpuCompute: true,
       emissionRate: 50,
       particleLife: 2.0,
       speed: 5.0,
@@ -537,6 +538,7 @@ describe("Wave 5A + 5B decompositions, live scene cutovers, and inertness mutant
         resolveSmokeImage = r;
       });
     const uriPs = new ParticleSystem({
+      enableGpuCompute: true,
       image: pendingImgResource,
       emissionRate: 10,
     });
@@ -554,6 +556,7 @@ describe("Wave 5A + 5B decompositions, live scene cutovers, and inertness mutant
 
     // Custom { emit(particle) } emitter must fall back to CPU path rather than silently dropping custom emission
     const customEmitterPs = new ParticleSystem({
+      enableGpuCompute: true,
       emitter: { emit() {} },
       emissionRate: 5,
     });
@@ -561,16 +564,31 @@ describe("Wave 5A + 5B decompositions, live scene cutovers, and inertness mutant
       customEmitterPs.update(frameState);
     });
 
+    // With the option absent the system stays on the CPU BillboardCollection
+    // path even though particleFr is registered on frameState.context.
+    const defaultPs = new ParticleSystem({
+      emissionRate: 10,
+      emitter: new ConeEmitter(0.4),
+    });
+    assert.equal(defaultPs.enableGpuCompute, false);
+    assert.throws(() => {
+      defaultPs.update(frameState);
+    });
+    assert.equal(getWebGPUParticleSystemStatistics(defaultPs), null);
+
     // Discriminating inertness mutant: WITH particleFr registered on frameState.context,
     // disabling enableGpuCompute in ParticleSystem.js must bypass particleFr and hit CPU _billboardCollection.
     const MutatedParticleSystem = (
       await importMutatedModule(
         "Scene/ParticleSystem.js",
-        "this.enableGpuCompute !== false",
-        "false && this.enableGpuCompute !== false",
+        "this.enableGpuCompute === true",
+        "false && this.enableGpuCompute === true",
       )
     ).default;
-    const mutatedPs = new MutatedParticleSystem({ emissionRate: 10 });
+    const mutatedPs = new MutatedParticleSystem({
+      enableGpuCompute: true,
+      emissionRate: 10,
+    });
     assert.throws(() => {
       mutatedPs.update(frameState);
     });
@@ -843,7 +861,7 @@ describe("Wave 5A + 5B decompositions, live scene cutovers, and inertness mutant
       providedSortUploads: 0,
       supersededSortUploads: 0,
     };
-    const primitive = {};
+    const primitive = { enableGpuRadixSort: true };
     sortGaussianSplatsForFrame(
       device,
       { device },
@@ -897,8 +915,8 @@ describe("Wave 5A + 5B decompositions, live scene cutovers, and inertness mutant
     // Inertness mutant: gating off gpuRequested must skip GPU radix sort.
     const mutatedMod = await importMutatedModule(
       "Renderer/WebGPU/WebGPUGaussianSplatDataAndSort.ts",
-      "primFlags.enableGpuRadixSort !== false",
-      "false && primFlags.enableGpuRadixSort !== false",
+      "primFlags.enableGpuRadixSort === true",
+      "false && primFlags.enableGpuRadixSort === true",
     );
     const mutatedDevice = createRecordingDevice();
     const mutatedCache = {
@@ -919,6 +937,33 @@ describe("Wave 5A + 5B decompositions, live scene cutovers, and inertness mutant
       0.1,
     );
     assert.equal(mutatedCache.gpuRadixSorts, 0);
+
+    // An absent or false enableGpuRadixSort keeps the CPU sort order: no
+    // compute dispatch and no indirect draw arguments.
+    for (const offPrimitive of [{}, { enableGpuRadixSort: false }]) {
+      const offDevice = createRecordingDevice();
+      const offCache = {
+        ...cache,
+        gpuRadixSorts: 0,
+        radixSortDispatcher: null,
+        gpuIndirectDrawArgsBuffer: null,
+      };
+      sortGaussianSplatsForFrame(
+        offDevice,
+        { device: offDevice },
+        offPrimitive,
+        {},
+        offCache,
+        Matrix4.toArray(Matrix4.IDENTITY),
+        Matrix4.toArray(Matrix4.IDENTITY),
+        { x: 0, y: 0, z: 0 },
+        { x: 0, y: 0, z: 0 },
+        0.1,
+      );
+      assert.equal(offCache.gpuRadixSorts, 0);
+      assert.equal(offCache.gpuIndirectDrawArgsBuffer, null);
+      assert.equal(offDevice._computeDispatches.length, 0);
+    }
   });
 
   it("5B.4 dispatches WebGPUModelDeformDispatcher for > 8 morph targets or model.enableComputeDeform (plus inertness mutant)", async () => {
@@ -1422,11 +1467,20 @@ describe("Wave 5A + 5B decompositions, live scene cutovers, and inertness mutant
       return origFetchAb.apply(this, args);
     };
     let parsedTileset;
+    let defaultTileset;
+    let defaultAbCalls;
     try {
-      parsedTileset = await Cesium3DTileset.loadJson(dataUri);
+      // With no options the tileset json is fetched with fetchJson, never as bytes.
+      defaultTileset = await Cesium3DTileset.loadJson(dataUri);
+      defaultAbCalls = arrayBufferSpyCalls;
+      parsedTileset = await Cesium3DTileset.loadJson(dataUri, {
+        offThreadIngest: true,
+      });
     } finally {
       Resource.prototype.fetchArrayBuffer = origFetchAb;
     }
+    assert.equal(defaultAbCalls, 0);
+    assert.equal(defaultTileset.asset.version, "1.1");
     assert.equal(arrayBufferSpyCalls, 1);
     assert.equal(capturedAcceptHeader, "application/json,*/*;q=0.01");
     assert.equal(parsedTileset.asset.version, "1.1");
@@ -1438,7 +1492,7 @@ describe("Wave 5A + 5B decompositions, live scene cutovers, and inertness mutant
       customFetchJsonCalled = true;
       return sampleTileset;
     };
-    await Cesium3DTileset.loadJson(customRes);
+    await Cesium3DTileset.loadJson(customRes, { offThreadIngest: true });
     assert.equal(customFetchJsonCalled, true);
 
     // UTF-8 byteLength check on multi-byte characters in Workers/ingest3DTileJson.js
@@ -1486,7 +1540,7 @@ describe("Wave 5A + 5B decompositions, live scene cutovers, and inertness mutant
       return origFetchAb.apply(this, args);
     };
     try {
-      await MutatedTileset.loadJson(dataUri);
+      await MutatedTileset.loadJson(dataUri, { offThreadIngest: true });
     } finally {
       Resource.prototype.fetchArrayBuffer = origFetchAb;
     }
@@ -1534,6 +1588,58 @@ describe("Wave 5A + 5B decompositions, live scene cutovers, and inertness mutant
     });
     assert.equal(czmlDs.entities.values.length, 280);
     assert.equal(czmlDs.name, "ChunkedCZML");
+
+    // Url loads of 256+ records: with no options the json comes from fetchJson
+    // and is processed in one pass (the only suspension is the loading one);
+    // offThreadIngest fetches bytes and processes in chunks.
+    const toDataUri = (obj) =>
+      `data:application/json;base64,${Buffer.from(JSON.stringify(obj)).toString("base64")}`;
+    const ingestCases = [
+      {
+        name: "GeoJSON",
+        make: () => new GeoJsonDataSource(),
+        uri: toDataUri({ type: "FeatureCollection", features: geoFeatures }),
+        count: 300,
+      },
+      {
+        name: "CZML",
+        make: () => new CzmlDataSource(),
+        uri: toDataUri(czmlPackets),
+        count: 280,
+      },
+    ];
+    for (const ingestCase of ingestCases) {
+      for (const offThreadIngest of [undefined, true]) {
+        const ds = ingestCase.make();
+        let suspends = 0;
+        const origSuspend = ds.entities.suspendEvents;
+        ds.entities.suspendEvents = function (...args) {
+          suspends++;
+          return origSuspend.apply(this, args);
+        };
+        let abCalls = 0;
+        Resource.prototype.fetchArrayBuffer = function (...args) {
+          abCalls++;
+          return origFetchAb.apply(this, args);
+        };
+        try {
+          await ds.load(
+            ingestCase.uri,
+            offThreadIngest ? { offThreadIngest, budgetMs: 1 } : undefined,
+          );
+        } finally {
+          Resource.prototype.fetchArrayBuffer = origFetchAb;
+        }
+        const label = `${ingestCase.name} offThreadIngest=${offThreadIngest}`;
+        assert.equal(ds.entities.values.length, ingestCase.count, label);
+        assert.equal(abCalls, offThreadIngest ? 1 : 0, label);
+        if (offThreadIngest) {
+          assert.ok(suspends >= 2, label);
+        } else {
+          assert.equal(suspends, 1, label);
+        }
+      }
+    }
     assert.ok(
       geoBytes.byteLength > 0 && czmlBytes.byteLength > 0,
       "Caller-owned ArrayBuffers must never be detached",
@@ -1787,7 +1893,7 @@ describe("Wave 5A + 5B decompositions, live scene cutovers, and inertness mutant
     assert.equal(packedPts.instanceData[28 + 15], 1.0);
   });
 
-  it("5B.10 evaluates SampledPositionProperty via PackedSampledPositionEvaluator across Linear, Lagrange, and Hermite + SampledPositionKernel Hermite/Lagrange", async () => {
+  it("5B.10 evaluates SampledPositionProperty via PackedSampledPositionEvaluator across Linear, Lagrange, and Hermite + SampledPositionKernel Hermite/Lagrange", async (testContext) => {
     const epoch = JulianDate.fromIso8601("2026-11-22T12:00:00Z");
     const prop = new SampledPositionProperty();
     prop.forwardExtrapolationType = ExtrapolationType.HOLD;
@@ -1800,6 +1906,20 @@ describe("Wave 5A + 5B decompositions, live scene cutovers, and inertness mutant
         new Cartesian3(6378137 + k * 100, k * 50, Math.sin(k * 0.4) * 500),
       );
     }
+
+    // Off by default: the property evaluates through its SampledProperty and
+    // builds no packed evaluator.
+    const offTime = JulianDate.addSeconds(epoch, 35.5, new JulianDate());
+    assert.equal(SampledPositionProperty.packedEvaluation, false);
+    assert.deepEqual(
+      prop.getValue(offTime, new Cartesian3()),
+      prop._property.getValue(offTime, new Cartesian3()),
+    );
+    assert.equal(prop._packedEvaluator, null);
+    SampledPositionProperty.packedEvaluation = true;
+    testContext.after(() => {
+      SampledPositionProperty.packedEvaluation = false;
+    });
 
     for (const algo of [
       { interpolationDegree: 1, interpolationAlgorithm: LinearApproximation },
@@ -1875,6 +1995,9 @@ describe("Wave 5A + 5B decompositions, live scene cutovers, and inertness mutant
       )
     ).default;
     const mProp = new MutatedSampledPositionProperty();
+    // The mutant's own copy of the switch is on, so only the mutation keeps
+    // the evaluator from being built.
+    MutatedSampledPositionProperty.packedEvaluation = true;
     mProp.addSample(epoch, new Cartesian3(1, 2, 3));
     mProp.addSample(
       JulianDate.addSeconds(epoch, 10, new JulianDate()),

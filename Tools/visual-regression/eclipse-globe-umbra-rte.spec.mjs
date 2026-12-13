@@ -2084,6 +2084,8 @@ test("uniform ring and retained capture snapshots cannot survive device teardown
       isolatedDeviceDestroy > uniformAllocatorDestroy,
     "ring pages must be destroyed before either pooled-device release or isolated-device destruction",
   );
+  // The isolated branch marks the device destroyed before destroying it, so
+  // the pipeline cache reads the loss that follows as intended teardown.
   assert.match(
     destroy,
     /const device = this\._device;\s*const deviceFromPool = this\._deviceFromPool;\s*const terminallyLost = this\._isTerminallyLost;\s*this\._device = null;\s*this\._deviceFromPool = false;\s*continueFinalCleanupAfter\(\(\) => \{\s*if \(deviceFromPool\) \{\s*WebGPUDevicePool\.instance\.releaseDevice\(device\);\s*\} else if \(!terminallyLost\) \{\s*(?:markDeviceDestroyed\(device\);\s*)?device\.destroy\(\);\s*\}\s*\}\);/,

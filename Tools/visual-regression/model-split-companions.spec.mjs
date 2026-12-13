@@ -366,13 +366,6 @@ const READINGS = {
     createMaterialTextures: {
       main: "function | WebGPUModelPrimitiveCacheBuilder.ts WebGPUModelRenderer.ts",
     },
-    createModelSlotTextureView: {
-      main: "function | WebGPUModelPrimitiveCacheBuilder.ts",
-    },
-    createSrgbAwareTextureView: {
-      reason:
-        "used within its own module only; exported for internal helper sharing",
-    },
     destroyOwnedModelTextureBestEffort: {
       main: "function | WebGPUModelPrimitiveCacheBuilder.ts",
     },

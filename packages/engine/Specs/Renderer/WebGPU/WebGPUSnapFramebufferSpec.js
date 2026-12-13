@@ -216,8 +216,9 @@ describe("Renderer/WebGPU/WebGPUSnapFramebuffer", function () {
       depthWriteEnabled: false,
       depthCompare: "not-equal",
     });
+    expect(descriptor.vertex.constants).toEqual({ OVR_CLEAR_DEPTH: 1.0 });
     expect(device.shaderModules[0].descriptor.code).toContain(
-      "vec4<f32>(positions[vertexIndex], 1.0, 1.0)",
+      "vec4<f32>(positions[vertexIndex], OVR_CLEAR_DEPTH, 1.0)",
     );
     expect(device.shaderModules[0].descriptor.code).toContain(
       "return vec2<u32>(0u)",

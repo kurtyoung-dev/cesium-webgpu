@@ -10,6 +10,7 @@
 // The topology axis — topology plus stripIndexFormat — has one home. This file
 // neither spells those two fields out nor builds the key segment itself.
 import { getDeviceRuntimeCapabilities } from "./WebGPUDeviceRuntimeCapabilities.js";
+import { shouldPackModelNormalsTangents } from "./WebGPUModelVertexPacking.js";
 import {
   MODEL_TOPOLOGY_TRIANGLE_LIST,
   modelTopologyRealizationFrom,
@@ -370,7 +371,7 @@ class WebGPUModelPipelineCache {
     const device = this._device;
     const packNormalsTangents =
       getDeviceRuntimeCapabilities(device).snorm1010102;
-    return packNormalsTangents;
+    return shouldPackModelNormalsTangents(device, packNormalsTangents);
   }
 
   _normalizeMaterialDefines(materialDefines: number) {

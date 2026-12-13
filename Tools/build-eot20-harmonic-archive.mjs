@@ -12,7 +12,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import HarmonicTideModel from "../packages/engine/Source/Core/HarmonicTideModel.js";
-import JulianDate from "../packages/engine/Source/Core/JulianDate.js";
+import JulianDate from "../packages/core/Source/JulianDate.js";
 import TideConstituentGrid from "../packages/engine/Source/Core/TideConstituentGrid.js";
 import {
   EOT20_17,

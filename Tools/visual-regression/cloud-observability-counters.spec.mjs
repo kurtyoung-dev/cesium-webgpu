@@ -72,6 +72,9 @@ const cloudRenderer = [
   "WebGPUCloudRegionalAndWeatherTextures.ts",
   "WebGPUCloudShadowDispatch.ts",
   "WebGPUCloudCompositeAndMaskPass.ts",
+  // The per-frame packer, which writes the raymarch counters beside the
+  // uniforms they record.
+  "WebGPUCloudFrameUniformPacker.ts",
 ]
   .map((file) => readEngine(`Renderer/WebGPU/${file}`))
   .join("\n");

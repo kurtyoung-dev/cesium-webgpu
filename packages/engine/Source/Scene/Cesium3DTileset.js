@@ -25,6 +25,7 @@ import {
   loadTilesetGltf,
   loadTilesetJson,
 } from "./Cesium3DTilesetInitState.js";
+import { setPhotogrammetryDelighterActive } from "./Model/TilesetPhotogrammetryDelighter.js";
 import { initializeCesium3DTilesetDisplayAndDebug } from "./Cesium3DTilesetInitDisplayAndDebug.js";
 import {
   Cesium3DTilesetAccessorDonor,
@@ -125,6 +126,7 @@ import {
  * @property {boolean} [debugShowRenderingStatistics=false] For debugging only. When true, draws labels to indicate the number of commands, points, triangles and features for each tile.
  * @property {boolean} [debugShowMemoryUsage=false] For debugging only. When true, draws labels to indicate the texture and geometry memory in megabytes used by each tile.
  * @property {boolean} [debugShowUrl=false] For debugging only. When true, draws labels to indicate the url of each tile.
+ * @property {boolean} [offThreadIngest=false] Used by {@link Cesium3DTileset.fromUrl}: when <code>true</code>, the tileset json is fetched as an <code>ArrayBuffer</code> and parsed on a web worker when it is 64 KiB or larger. This feature is experimental and is subject to change without Cesium's standard deprecation policy.
  */
 
 /**
@@ -568,6 +570,7 @@ class Cesium3DTileset extends Cesium3DTilesetAccessorDonor {
    * @see Cesium3DTileset#isDestroyed
    */
   destroy() {
+    setPhotogrammetryDelighterActive(this, false);
     this._pointCloudEyeDomeLighting =
       this._pointCloudEyeDomeLighting &&
       this._pointCloudEyeDomeLighting.destroy();
@@ -771,7 +774,7 @@ Cesium3DTileset.fromUrl = async function (url, options) {
   options = options ?? Frozen.EMPTY_OBJECT;
 
   const resource = Resource.createIfNeeded(url);
-  const tilesetJson = await Cesium3DTileset.loadJson(resource);
+  const tilesetJson = await Cesium3DTileset.loadJson(resource, options);
   if (hasExtension(tilesetJson, "3DTILES_tileset")) {
     return createTilesetFromGltf(
       Cesium3DTileset,
@@ -812,9 +815,15 @@ const _defaultResourceFetchJson = Resource.prototype.fetchJson;
  * Provides a hook to override the method used to request the tileset json
  * useful when fetching tilesets from remote servers
  * @param {Resource|string} tilesetUrl The url of the json file to be fetched
+ * @param {object} [options] Object with the following properties:
+ * @param {boolean} [options.offThreadIngest=false] When <code>true</code>, the json is fetched as an <code>ArrayBuffer</code> and parsed on a web worker when it is 64 KiB or larger.
  * @returns {Promise<object>} A promise that resolves with the fetched json data
  */
-Cesium3DTileset.loadJson = function (tilesetUrl) {
+Cesium3DTileset.loadJson = function (tilesetUrl, options) {
+  if (options?.offThreadIngest !== true) {
+    const resource = Resource.createIfNeeded(tilesetUrl);
+    return resource.fetchJson();
+  }
   if (
     tilesetUrl instanceof Resource &&
     tilesetUrl.fetchJson !== _defaultResourceFetchJson

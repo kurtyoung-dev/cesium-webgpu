@@ -22,6 +22,15 @@ const WASM_BIN = path.join(
   "ThirdParty/Workers/cesium_wasm_bg.wasm",
 );
 const WASM_GLUE = path.join(ENGINE_SRC, "ThirdParty/Workers/cesium_wasm.js");
+// The arena capacity the Rust crate declares; the shipped binary must agree.
+const CRATE_NUM_SLOTS = Number(
+  /^pub const NUM_SLOTS: usize = (\d+);$/m.exec(
+    fs
+      .readFileSync(path.join(ROOT, "packages/wasm/src/lib.rs"), "utf8")
+      .split("\r\n")
+      .join("\n"),
+  )?.[1],
+);
 
 let restoreFetch = null;
 let wasmExports = null;
@@ -221,7 +230,20 @@ before(async () => {
   const glueMod = await import(pathToFileURL(WASM_GLUE).href);
   wasmExports = await glueMod.default();
 
-  const imp = (rel) => import(pathToFileURL(path.join(ENGINE_SRC, rel)).href);
+  const imp = (rel) => {
+    const eng = path.join(ENGINE_SRC, rel);
+    if (!fs.existsSync(eng) && rel.startsWith("Core/")) {
+      const core = path.join(
+        ENGINE_SRC,
+        "../../core/Source",
+        rel.slice("Core/".length),
+      );
+      if (fs.existsSync(core)) {
+        return import(pathToFileURL(core).href);
+      }
+    }
+    return import(pathToFileURL(eng).href);
+  };
   engine = {};
   for (const [k, rel] of [
     ["Cartesian4", "Core/Cartesian4.js"],
@@ -256,12 +278,16 @@ after(() => {
   }
 });
 
-test("1. WASM v4+ (NUM_SLOTS = 16), HYDRO (Slot 8) & OCEAN_CDLOD (Slot 9) arena isolation, OOM/invalid-slot fallback, and destroy() lifecycle", async () => {
+test("1. WASM v4+ (NUM_SLOTS as lib.rs declares it, at least 16), HYDRO (Slot 8) & OCEAN_CDLOD (Slot 9) arena isolation, OOM/invalid-slot fallback, and destroy() lifecycle", async () => {
   assert.equal(
     wasmExports.version(),
     engine.WasmFeatureDetection.EXPECTED_WASM_VERSION,
   );
-  assert.equal(wasmExports.num_arena_slots(), 16);
+  assert.ok(CRATE_NUM_SLOTS >= 16, "lib.rs declares NUM_SLOTS");
+  assert.equal(wasmExports.num_arena_slots(), CRATE_NUM_SLOTS);
+  for (const [name, slot] of Object.entries(engine.WasmArenaSlot)) {
+    assert.ok(slot < CRATE_NUM_SLOTS, `WasmArenaSlot.${name} fits the arena`);
+  }
   assert.equal(Boolean(wasmExports.has_simd()), true);
   assert.equal(
     engine.WasmFeatureDetection.checkModuleSIMD(wasmExports, "water-spec"),

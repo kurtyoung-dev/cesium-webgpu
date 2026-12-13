@@ -2040,10 +2040,12 @@ vec4 computeWaterColor(vec3 positionEyeCoordinates, vec2 textureCoordinates, vec
 
         // fade out the normal perturbation as we move farther from the water surface
         normalTangentSpace.xy *= waveIntensity;
+#ifdef APPLY_OCEAN_SHORE_DETAIL
         // 4th-band high-frequency capillary glitter modulation in near field
         vec2 capCoord = textureCoordinates * 65536.0;
         float capT = waveClockFrames * 0.14;
         normalTangentSpace.xy += vec2(cos(capCoord.x - capT), sin(capCoord.y + capT * 0.93)) * (0.018 * waveIntensity * highAltitudeFade);
+#endif
         normalTangentSpace = normalize(normalTangentSpace);
     }
 #else
@@ -2107,6 +2109,7 @@ vec4 computeWaterColor(vec3 positionEyeCoordinates, vec2 textureCoordinates, vec
     color += nonDiffuseHighlight * (lunarGlareAtten - 1.0) * celestialNightGate(enuToEye[2], czm_lightDirectionEC) * maskValue;
 
 #endif
+#ifdef APPLY_OCEAN_SHORE_DETAIL
     float intertidalWetness =
         smoothstep(0.02, 0.18, maskValue) *
         (1.0 - smoothstep(0.32, 0.5, maskValue)) *
@@ -2126,8 +2129,9 @@ vec4 computeWaterColor(vec3 positionEyeCoordinates, vec2 textureCoordinates, vec
         float swashSpecDot = max(dot(reflect(-czm_lightDirectionEC, enuToEye[2]), normalizedPositionToEyeEC), 0.0);
         color += vec3(1.0, 0.97, 0.90) * pow(swashSpecDot, 48.0) * (0.045 * tauMirror * intertidalWetness);
     }
+#endif
 
-#ifdef APPLY_NIGHT_LIGHTS
+#if defined(APPLY_NIGHT_LIGHTS) && defined(APPLY_OCEAN_SHORE_DETAIL)
     float waterNightGate = 1.0 - clamp(dot(enuToEye[2], czm_lightDirectionEC) * 5.0, 0.0, 1.0);
     if (waterNightGate > 1.0e-4)
     {

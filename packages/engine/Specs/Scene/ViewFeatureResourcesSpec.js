@@ -4,17 +4,23 @@ import { FeatureRendererKey } from "../../index.js";
 import createCamera from "../../../../Specs/createCamera.js";
 import createScene from "../../../../Specs/createScene.js";
 
-// A View releases the per-View resources of the procedural-cloud feature
-// renderer when it is destroyed. That renderer exists only on the WebGPU
-// backend, so on a WebGL2 context the release must find nothing to release: it
-// must not call a renderer, start a cold loader, throw, or change the
+// A View releases the per-View resources of the procedural-cloud, ocean and
+// weather-particle feature renderers when it is destroyed. Those renderers
+// exist only on the WebGPU backend, so on a WebGL2 context the release must
+// find nothing to release: it must not call a renderer registered under
+// another key, start a cold loader, throw, or change the
 // context's answer for the key. The release lookup records an "unsupported"
 // status for the key on a context that never registered it, and that record is
 // the only state the destroy may leave behind.
 describe("Scene/View feature resources on a WebGL context", function () {
   const cloudKey = FeatureRendererKey.PROCEDURAL_CLOUDS;
-  const bystanderKeys = [
+  const viewFeatureKeys = [
+    cloudKey,
+    FeatureRendererKey.FFT_OCEAN,
     FeatureRendererKey.WEATHER_PARTICLES,
+  ];
+  const bystanderKeys = [
+    FeatureRendererKey.STAR_FIELD,
     FeatureRendererKey.VOLUMETRIC_FOG,
   ];
 
@@ -125,17 +131,22 @@ describe("Scene/View feature resources on a WebGL context", function () {
     expect(view.pickFramebuffer).toBeUndefined();
   });
 
-  it("negative control: a ready renderer for the key is asked to release the View exactly once", function () {
-    const cloudRenderer = createBystander();
-    context.registerFeatureRenderer(cloudKey, cloudRenderer);
+  it("negative control: a ready renderer for each per-View key is asked to release the View exactly once", function () {
+    const renderers = viewFeatureKeys.map(function (key) {
+      const renderer = createBystander();
+      context.registerFeatureRenderer(key, renderer);
+      return renderer;
+    });
 
     view.destroy();
     view.destroy();
 
-    expect(cloudRenderer.releaseView).toHaveBeenCalledTimes(1);
-    expect(cloudRenderer.releaseView).toHaveBeenCalledWith(view);
-    expect(cloudRenderer.update).not.toHaveBeenCalled();
-    expect(cloudRenderer.destroy).not.toHaveBeenCalled();
-    expect(cloudRenderer.destroyContext).not.toHaveBeenCalled();
+    for (const renderer of renderers) {
+      expect(renderer.releaseView).toHaveBeenCalledTimes(1);
+      expect(renderer.releaseView).toHaveBeenCalledWith(view);
+      expect(renderer.update).not.toHaveBeenCalled();
+      expect(renderer.destroy).not.toHaveBeenCalled();
+      expect(renderer.destroyContext).not.toHaveBeenCalled();
+    }
   });
 });

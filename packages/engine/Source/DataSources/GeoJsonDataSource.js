@@ -41,6 +41,7 @@ const _defaultResourceFetchJson = Resource.prototype.fetchJson;
  * @property {Color} [fill=GeoJsonDataSource.fill] The default color for polygon interiors.
  * @property {boolean} [clampToGround=GeoJsonDataSource.clampToGround] true if we want the geometry features (polygons or linestrings) clamped to the ground.
  * @property {Credit|string} [credit] A credit for the data source, which is displayed on the canvas.
+ * @property {boolean} [offThreadIngest=false] When <code>true</code>, a url is fetched as an <code>ArrayBuffer</code> and parsed on a web worker when it is 64 KiB or larger, and a FeatureCollection of 256 or more features is processed in chunks across frames. This feature is experimental and is subject to change without Cesium's standard deprecation policy.
  */
 
 /**
@@ -370,7 +371,25 @@ function preload(that, data, options, clear) {
 
   let promise = data;
   let sourceUri = options.sourceUri;
-  if (typeof data === "string" || data instanceof Resource) {
+  const offThreadIngest = options.offThreadIngest === true;
+  if (
+    !offThreadIngest &&
+    (typeof data === "string" || data instanceof Resource)
+  ) {
+    data = Resource.createIfNeeded(data);
+    promise = data.fetchJson();
+    sourceUri = sourceUri ?? data.getUrlComponent();
+
+    // Add resource credits to our list of credits to display
+    const resourceCredits = that._resourceCredits;
+    const credits = data.credits;
+    if (defined(credits)) {
+      const length = credits.length;
+      for (let i = 0; i < length; i++) {
+        resourceCredits.push(credits[i]);
+      }
+    }
+  } else if (typeof data === "string" || data instanceof Resource) {
     const hasInstanceFetchJsonOverride =
       data instanceof Resource && data.fetchJson !== _defaultResourceFetchJson;
     const rawResource = data;
@@ -411,7 +430,9 @@ function preload(that, data, options, clear) {
       }
     }
   } else if (data instanceof ArrayBuffer) {
-    promise = parseJsonPayloadOffThread(data).then((res) => res.json);
+    promise = parseJsonPayloadOffThread(data, {
+      useWorker: offThreadIngest,
+    }).then((res) => res.json);
   }
 
   const chunkedIngest = options.chunkedIngest === true;
@@ -433,6 +454,7 @@ function preload(that, data, options, clear) {
     ),
     clampToGround: options.clampToGround ?? geoJsonDefaults.clampToGround,
     chunkedIngest,
+    offThreadIngest,
     budgetMs,
   };
 
@@ -515,7 +537,8 @@ function load(that, geoJson, options, sourceUri, clear) {
           : null;
       if (
         defined(features) &&
-        (features.length >= 256 || options.chunkedIngest === true)
+        ((options.offThreadIngest === true && features.length >= 256) ||
+          options.chunkedIngest === true)
       ) {
         const featureHandler = geoJsonObjectTypes.Feature;
         const yielder = new FrameBudgetYielder(options.budgetMs ?? 12);

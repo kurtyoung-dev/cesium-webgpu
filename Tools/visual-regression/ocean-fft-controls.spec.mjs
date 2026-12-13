@@ -25,10 +25,20 @@ import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
+
+// The engine modules loaded below reach TypeScript siblings through their
+// emitted `.js` specifiers.
+enableEngineTsResolution();
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..");
-const enginePath = (p) => path.join(root, "packages/engine/Source", p);
+const enginePath = (p) => {
+  const eng = path.join(root, "packages/engine/Source", p);
+  return !fs.existsSync(eng) && p.startsWith("Core/")
+    ? path.join(root, "packages/core/Source", p.slice("Core/".length))
+    : eng;
+};
 const readEngine = (p) =>
   fs.readFileSync(enginePath(p), "utf8").replace(/\r\n/g, "\n");
 const importEngine = async (p) =>

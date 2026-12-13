@@ -266,10 +266,16 @@ function makeCollection() {
  * @param {object} [options] Options.
  * @param {Function} [options.mutateBridge] Rewrite applied to the bridge source.
  * @param {Function} [options.mutatePipeline] Rewrite applied to the pipeline source.
+ * @param {Function} [options.mutateFormat] Rewrite applied to the format module source.
  * @param {string} [options.label] Name used in the did-it-change assertion.
  * @returns {Promise<object>} The module namespace.
  */
-async function load({ mutateBridge, mutatePipeline, label = "mutation" } = {}) {
+async function load({
+  mutateBridge,
+  mutatePipeline,
+  mutateFormat,
+  label = "mutation",
+} = {}) {
   const overrides = [];
   if (mutateBridge) {
     overrides.push({
@@ -282,6 +288,13 @@ async function load({ mutateBridge, mutatePipeline, label = "mutation" } = {}) {
     overrides.push({
       basename: "WebGPUPostProcessLifecycle.ts",
       mutate: mutatePipeline,
+      label,
+    });
+  }
+  if (mutateFormat) {
+    overrides.push({
+      basename: "WebGPUPostProcessFormatPipelines.ts",
+      mutate: mutateFormat,
       label,
     });
   }
@@ -965,6 +978,11 @@ test("mutant G3: the sticky ColorGrading latch restored turns group 3 RED", asyn
 });
 
 test("mutant G4: rebuilding the blit on every initialize turns group 4 RED", async (t) => {
+  // The blit is kept across a plain resize in two places: the recreate keeps
+  // its identity pipeline unless the device or canvas format moved, and
+  // `createIdentityBlitPipeline` returns a device-keyed cached pipeline for an
+  // unchanged format and colour mode. Rebuilding it on every initialize means
+  // both are bypassed; either alone still hands back the same object.
   const api = await load({
     label: "G4 blit rebuilt on every recreate",
     mutatePipeline: (source) =>
@@ -976,6 +994,16 @@ test("mutant G4: rebuilding the blit on every initialize turns group 4 RED", asy
             "true;",
           ),
         "G4",
+      ),
+    mutateFormat: (source) =>
+      mutateOrFail(
+        source,
+        (text) =>
+          text.replace(
+            "const cached = byKey.get(key);",
+            "const cached = false ? byKey.get(key) : undefined;",
+          ),
+        "G4 blit cache",
       ),
   });
   t.diagnostic(

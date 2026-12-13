@@ -74,6 +74,7 @@ import {
   getOrCreateGlobeFrameEffectsBindGroup,
   initializeGlobeSurfaceResources,
   resolveOceanTierEyeHeight,
+  syncGlobeTileUniformSlotPool,
   syncGlobeToroidalAndWeatheringState,
   type GlobeEffectsMemoContext,
 } from "./WebGPUGlobeFrameEffectsBindGroups.js";
@@ -220,6 +221,7 @@ export class WebGPUGlobeSurfaceRenderer {
   public _surfaceWeatheringEnabled: boolean = false;
   public _terrainPbrSynthesisEnabled: boolean = false;
   public _globeVectorClipEnabled: boolean = false;
+  public _globeMaterialLightingEnabled: boolean = false;
   public _toroidalClipmapTexture: GPUTexture | null = null;
   public _toroidalClipmapView: GPUTextureView | null = null;
   public _toroidalClipmapRingSize: number = 0;
@@ -269,6 +271,7 @@ export class WebGPUGlobeSurfaceRenderer {
     new WebGPUGlobeBindGroupCache();
   public _eclipseUniforms = new WebGPUGlobeEclipseUniforms();
   public _tileUniformSlotPool: WebGPUGlobeTileUniformSlotPool | null = null;
+  public _tileUniformSlotPoolActive: boolean = false;
   public _tileBufferCache: Map<string, TileGPUResources> = new Map();
   public _imageryTextureCache: Map<string, ImageryGPUTexture> = new Map();
   public _waterMaskTextureCache: Map<string, ImageryGPUTexture> = new Map();
@@ -319,12 +322,7 @@ export class WebGPUGlobeSurfaceRenderer {
       return null;
     }
     const device = this._device!;
-    const entry = ensureGlobeMaterialCacheEntry(
-      device,
-      this._materialPipelineCache,
-      material,
-      this._shaderCode,
-    );
+    const entry = ensureGlobeMaterialCacheEntry(device, this, material);
     if (!entry) {
       return null;
     }
@@ -620,6 +618,7 @@ export class WebGPUGlobeSurfaceRenderer {
       logicalCounters.tileCalls = (logicalCounters.tileCalls ?? 0) + 1;
     }
 
+    syncGlobeTileUniformSlotPool(this, device, frameState);
     prepareGlobeTileFrameContext.call(this, device, frameState);
     this._logDepthEnabled = isWebGPULogDepthActive(
       frameState.context,

@@ -276,7 +276,9 @@ describe("Renderer/WebGPU/WebGPUGlobeSurfaceLayouts", function () {
     it("uploads a single opaque-white texel via writeTexture", function () {
       const write = host._device.__records.writeTextures[0];
       expect(write).toBeDefined();
-      expect(Array.from(write.data)).toEqual([255, 255, 255, 255]);
+      expect(Array.from(new Uint8Array(write.data))).toEqual([
+        255, 255, 255, 255,
+      ]);
       expect(write.layout.bytesPerRow).toBe(4);
       expect(write.size).toEqual([1, 1]);
     });

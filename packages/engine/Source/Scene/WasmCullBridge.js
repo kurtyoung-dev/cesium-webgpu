@@ -4,6 +4,7 @@ import {
   align16,
   getCesiumWasm,
   getCesiumWasmMemory,
+  isCesiumWasmAccelerationEnabled,
   isCesiumWasmReady,
   isCesiumWasmSimdActive,
   loadCesiumWasm,
@@ -192,7 +193,11 @@ class WasmCullBridge {
 
     this._stats.spheresTested = count;
 
-    if (isCesiumWasmReady() && count >= this.threshold) {
+    if (
+      isCesiumWasmAccelerationEnabled() &&
+      isCesiumWasmReady() &&
+      count >= this.threshold
+    ) {
       this._stats.usedWasm = this._cullWasm(count);
     } else {
       this._cullJS(count);

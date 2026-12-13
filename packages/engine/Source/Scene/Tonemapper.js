@@ -47,8 +47,11 @@ const Tonemapper = {
   PBR_NEUTRAL: "PBR_NEUTRAL",
 
   /**
-   * Use the AgX tonemapping operator with inset-matrix log-domain rational
-   * sigmoid compression and Oklab highlight gamut desaturation.
+   * Use an AgX-style tonemapping operator: an inset matrix, a log2 exposure
+   * encoding from about 15.1 stops under to 7.9 stops over middle grey, a
+   * sigmoid that maps middle grey to middle grey, and an outset matrix,
+   * followed by an Oklab step that keeps the scene color's hue and a gamut fit
+   * toward each color's own luminance.
    *
    * @type {string}
    * @constant

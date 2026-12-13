@@ -86,6 +86,8 @@ describe("Wave 2A WASM bridges, WasmLoader, engine call sites, decodeSpz worker,
   before(async () => {
     wasmBytes = new Uint8Array(await readFile(cesiumWasmBinPath));
     WasmLoaderMod = await import("../../../Source/Scene/WasmLoader.js");
+    // These cases exercise the WebAssembly acceleration paths, which are off unless enabled.
+    WasmLoaderMod.default.accelerationEnabled = true;
     WasmFeatureDetection =
       await import("../../../Source/Core/WasmFeatureDetection.js");
     ({ default: WasmCullBridge } =

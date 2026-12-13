@@ -51,6 +51,8 @@
 //
 // Record the fixture (needs git and the tree-ish of the renderer before the
 // refusal): CLOUD_REFUSAL_RECORD=1 CLOUD_REFUSAL_BASE_TREE=<tree-ish> node --test Tools/visual-regression/cloud-march-budget-refusal.spec.mjs
+// The fixture is amended by hand (`baseTree` names only the recording): in the 48 frames that create them, the upscale UB and sampler labels sit right after "layout:CloudUpscale BGL", where the renderer now creates them; nothing else moved.
+// It cannot be recorded again: record mode swaps in only three base files, and they no longer compose with the split cloud renderer.
 // Run: node --test Tools/visual-regression/cloud-march-budget-refusal.spec.mjs
 
 import assert from "node:assert/strict";
@@ -183,6 +185,9 @@ const REAL_PATHS = [
   "WebGPUCloudRegionalAndWeatherTextures.ts",
   "WebGPUCloudShadowDispatch.ts",
   "WebGPUCloudCompositeAndMaskPass.ts",
+  // The visible draw asks it for the sampled shape view; its answer (none while
+  // cloudSampledShape is off) picks the main bind group's shape binding.
+  "WebGPUCloudSampledShape.ts",
   "WebGPUBindGroupLayoutHelpers.ts",
   "WebGPUBindGroupCache.ts",
   "WebGPUCloudObservability.ts",

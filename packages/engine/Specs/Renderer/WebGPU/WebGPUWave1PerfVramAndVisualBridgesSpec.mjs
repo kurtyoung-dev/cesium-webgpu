@@ -197,6 +197,7 @@ describe("Wave 1 Perf/VRAM Optimizations & Visual Bridges", () => {
         hasTerrainClassification: false,
         oceanReadsGlobePassDepth: false,
         retainTarget: undefined,
+        pruneWork: true,
       }),
       false,
     );
@@ -205,6 +206,7 @@ describe("Wave 1 Perf/VRAM Optimizations & Visual Bridges", () => {
         hasTerrainClassification: false,
         oceanReadsGlobePassDepth: false,
         retainTarget: undefined,
+        pruneWork: true,
       }),
       true,
     );
@@ -215,6 +217,7 @@ describe("Wave 1 Perf/VRAM Optimizations & Visual Bridges", () => {
         hasTerrainClassification: false,
         oceanReadsGlobePassDepth: false,
         retainTarget: undefined,
+        pruneWork: true,
       }),
       true,
     );
@@ -262,6 +265,8 @@ describe("Wave 1 Perf/VRAM Optimizations & Visual Bridges", () => {
           atmosphereMieAnisotropy: 0.81,
           ozone: true,
           atmosphereOzoneCoefficient: { x: 1e-6, y: 2e-6, z: 3e-7 },
+          // The haze follows the sky's own medium only when the sky opts in.
+          lutFollowsAtmosphereCoefficients: true,
         },
       },
     );
@@ -343,7 +348,11 @@ describe("Wave 1 Perf/VRAM Optimizations & Visual Bridges", () => {
     assert.ok(
       shouldRetainCloudVisibilityDepth(
         { mode: 3, _frameState: { useLogDepth: false } },
-        { _reverseZ: true, hasVolumetricCloudRequest: true },
+        {
+          _reverseZ: true,
+          hasVolumetricCloudRequest: true,
+          _options: { retainCloudVisibilityDepth: true },
+        },
         false,
       ),
     );

@@ -2,7 +2,10 @@ import { Ellipsoid, Rectangle, RuntimeError } from "@cesium/core";
 import HeightmapEncoding from "../Core/HeightmapEncoding.js";
 import HeightmapTessellator from "../Core/HeightmapTessellator.js";
 import { ensureWasmHeightmapBridgeRegistered } from "../Scene/WasmHeightmapBridge.js";
-import { isCesiumWasmReady, loadCesiumWasm } from "../Scene/WasmLoader.js";
+import WasmLoader, {
+  isCesiumWasmReady,
+  loadCesiumWasm,
+} from "../Scene/WasmLoader.js";
 
 ensureWasmHeightmapBridgeRegistered();
 import Lerc from "lerc";
@@ -35,6 +38,8 @@ function computeHeightmapResult(parameters, transferableObjects) {
 }
 
 function createVerticesFromHeightmap(parameters, transferableObjects) {
+  WasmLoader.accelerationEnabled =
+    parameters.wasmAcceleration ?? WasmLoader.accelerationEnabled;
   // LERC encoded buffers must be decoded, then we can process them like normal
   if (parameters.encoding === HeightmapEncoding.LERC) {
     let result;
@@ -55,7 +60,11 @@ function createVerticesFromHeightmap(parameters, transferableObjects) {
   }
 
   const gridCount = (parameters.width ?? 0) * (parameters.height ?? 0);
-  if (gridCount >= 1024 && !isCesiumWasmReady()) {
+  if (
+    WasmLoader.accelerationEnabled &&
+    gridCount >= 1024 &&
+    !isCesiumWasmReady()
+  ) {
     return loadCesiumWasm("heightmap", parameters.wasmGlueUrl)
       .then(() => computeHeightmapResult(parameters, transferableObjects))
       .catch(() => computeHeightmapResult(parameters, transferableObjects));

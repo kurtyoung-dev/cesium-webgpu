@@ -1,10 +1,9 @@
 import {
   isWeatherSampleObserved,
-  weatherFieldGridCoordinate,
   weatherFieldLonSpan,
   weatherFieldLatSpan,
+  weatherFieldNearestSampleIndex,
   weatherFieldWrapsLongitude,
-  wrapGridIndex,
 } from "./WeatherFieldGrid.js";
 import type { WeatherField, WeatherPresentWeather } from "./WeatherTypes.js";
 
@@ -99,18 +98,18 @@ export function localPresentWeather(
     if (!codes) {
       return { ww: representative, visibilityKm };
     }
-    const offset = longitude - rectangle.west;
-    const u = (offset < 0 ? offset + 2 * Math.PI : offset) / lonSpan;
-    const v = (rectangle.north - latitude) / latSpan;
-    const column = Math.round(
-      weatherFieldGridCoordinate(u, width, registration),
+    const index = weatherFieldNearestSampleIndex(
+      longitude,
+      latitude,
+      rectangle,
+      lonSpan,
+      latSpan,
+      width,
+      height,
+      registration,
+      wraps,
     );
-    const row = Math.round(weatherFieldGridCoordinate(v, height, registration));
-    const x = wraps
-      ? wrapGridIndex(column, width)
-      : Math.min(width - 1, Math.max(0, column));
-    const y = Math.min(height - 1, Math.max(0, row));
-    const code = codes[y * width + x];
+    const code = codes[index];
     return code === unknown ? null : { ww: code, visibilityKm };
   };
 }

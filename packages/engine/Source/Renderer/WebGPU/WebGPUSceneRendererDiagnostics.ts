@@ -1,8 +1,4 @@
 /// <reference types="@webgpu/types" />
-import type {
-  ModeUnsafePathStatus,
-  UnsafePathStatus,
-} from "./WebGPUSceneRendererCommandBatch.js";
 import { WebGPUSceneRenderer } from "./WebGPUSceneRenderer.js";
 
 // ─── High-density cull diagnostic surface ──────────────────────────────
@@ -359,4 +355,15 @@ export function buildSceneShadowCascadeCullStats(host: WebGPUSceneRenderer): {
     lastFrameInputPerCascade: csm._cascadeCullLastInput.slice(),
     lastFrameFilteredPerCascade: csm._cascadeCullLastFiltered.slice(),
   };
+}
+
+interface UnsafePathStatus {
+  requested: boolean;
+  capable: boolean;
+  active: boolean;
+  fallbackReason: string | null;
+}
+
+interface ModeUnsafePathStatus<Mode extends string> extends UnsafePathStatus {
+  requestedMode: Mode;
 }

@@ -1991,21 +1991,53 @@ test("selected emission binds the selected recipe's extended word for a typed se
   assert.deepEqual(await selectedEmissionExtVerdicts(), ["green", "green"]);
 });
 
+// The renderer's two emitting half-march requests, one argument a line: the
+// bound request carries the selected recipe, the warm one the active recipe.
+const SELECTED_EXT_LINE =
+  "            selectedDefinesExt: cache.selectedMarchDefinesExt,\n";
+const BOUND_EMISSION_REQUEST =
+  "? requestCloudMarchPipeline(\n" +
+  "          context,\n" +
+  "          cache,\n" +
+  "          CLOUD_HALF_FORMAT,\n" +
+  "          true,\n" +
+  "          {\n" +
+  "            selectedDefinesHi: cache.selectedMarchDefinesHi,\n" +
+  SELECTED_EXT_LINE +
+  "          },\n" +
+  "          hdrDefine,\n" +
+  "        )";
+const ACTIVE_EMISSION_REQUEST =
+  "? requestCloudMarchPipeline(\n" +
+  "          context,\n" +
+  "          cache,\n" +
+  "          CLOUD_HALF_FORMAT,\n" +
+  "          true,\n" +
+  "          undefined,\n" +
+  "          hdrDefine,\n" +
+  "        )";
+const WARM_EMISSION_CALL =
+  "requestCloudMarchPipeline(\n" +
+  "        context,\n" +
+  "        cache,\n" +
+  "        CLOUD_HALF_FORMAT,\n" +
+  "        true,\n" +
+  "        undefined,\n" +
+  "        hdrDefine,\n" +
+  "      );\n";
+const WARM_EMISSION_REQUEST = "      " + WARM_EMISSION_CALL;
+
 test("selected emission Ext mutants: each is red on its own case", async () => {
   const renderer = worktreeRenderer();
-  const extLine =
-    "          selectedDefinesExt: cache.selectedMarchDefinesExt,\n";
   const callsite = replaceOnce(
     renderer,
-    "          selectedDefinesHi: cache.selectedMarchDefinesHi,\n" + extLine,
-    "          selectedDefinesHi: cache.selectedMarchDefinesHi,\n",
+    BOUND_EMISSION_REQUEST,
+    BOUND_EMISSION_REQUEST.replace(SELECTED_EXT_LINE, ""),
   );
   const reselected = replaceOnce(
     renderer,
-    "? requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true, {\n          selectedDefinesHi: cache.selectedMarchDefinesHi,\n" +
-      extLine +
-      "        }, hdrDefine)",
-    "? requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true, undefined, hdrDefine)",
+    BOUND_EMISSION_REQUEST,
+    ACTIVE_EMISSION_REQUEST,
   );
   const inertFeatures = await mutatedFeatures([
     [
@@ -2174,11 +2206,7 @@ test("warm emission: once the ladder reaches the active recipe the warm request 
   // request it makes two.
   assert.equal(trace.secondFrame.moduleLookups, 3);
   const without = await warmEmissionTrace(
-    replaceOnce(
-      worktreeRenderer(),
-      "      requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true, undefined, hdrDefine);\n",
-      "",
-    ),
+    replaceOnce(worktreeRenderer(), WARM_EMISSION_REQUEST, ""),
     true,
   );
   assert.equal(without.secondFrame.moduleLookups, 2);
@@ -2186,10 +2214,8 @@ test("warm emission: once the ladder reaches the active recipe the warm request 
 
 test("warm emission mutants: each is red on its own case", async () => {
   const renderer = worktreeRenderer();
-  const warm =
-    "      requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true, undefined, hdrDefine);\n";
-  const bound =
-    "? requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true, {\n          selectedDefinesHi: cache.selectedMarchDefinesHi,\n          selectedDefinesExt: cache.selectedMarchDefinesExt,\n        }, hdrDefine)";
+  const warm = WARM_EMISSION_REQUEST;
+  const bound = BOUND_EMISSION_REQUEST;
   const mutants = [
     {
       name: "the warm request removed",
@@ -2201,17 +2227,13 @@ test("warm emission mutants: each is red on its own case", async () => {
       source: replaceOnce(
         renderer,
         warm,
-        "      cache.halfEmitPipeline = requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true, undefined, hdrDefine);\n",
+        "      cache.halfEmitPipeline = " + WARM_EMISSION_CALL,
       ),
       verdicts: ["green", "green", "red"],
     },
     {
       name: "the bound request made with the active recipe",
-      source: replaceOnce(
-        renderer,
-        bound,
-        "? requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true, undefined, hdrDefine)",
-      ),
+      source: replaceOnce(renderer, bound, ACTIVE_EMISSION_REQUEST),
       verdicts: ["red", "green", "red"],
     },
   ];

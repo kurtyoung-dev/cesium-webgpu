@@ -98,17 +98,39 @@ export type ResolvedGlobeGroup2Result =
       clippingBuffer: GPUBuffer;
     };
 
+/**
+ * The material cache key of one material type under one material-lighting
+ * state. Each state has its own entry, so the modules and pipelines compiled
+ * for one state never serve the other and a run-time flip draws through the
+ * other shader on the next frame; flipping back reuses the first entry.
+ */
+export function globeMaterialEntryKey(
+  materialType: string,
+  materialLighting: boolean,
+): string {
+  return materialLighting ? `${materialType}|materialLighting` : materialType;
+}
+
 export function ensureGlobeMaterialCacheEntry(
   device: GPUDevice,
-  cache: Map<string, MaterialPipelineCacheEntry>,
+  host: {
+    _materialPipelineCache: Map<string, MaterialPipelineCacheEntry>;
+    _shaderCode: string;
+    _globeMaterialLightingEnabled?: boolean;
+  },
   material: {
     type: string;
     uniforms: Record<string, unknown>;
     wgslShaderSource: string;
   },
-  shaderCode: string,
 ): MaterialPipelineCacheEntry | null {
-  let entry = cache.get(material.type);
+  const cache = host._materialPipelineCache;
+  const shaderCode = host._shaderCode;
+  const entryKey = globeMaterialEntryKey(
+    material.type,
+    host._globeMaterialLightingEnabled === true,
+  );
+  let entry = cache.get(entryKey);
   if (!entry) {
     const built = buildMaterialPrelude(material as never);
     if (!built) {
@@ -138,7 +160,7 @@ export function ensureGlobeMaterialCacheEntry(
       ubo,
       pipelines: new Map(),
     };
-    cache.set(material.type, entry);
+    cache.set(entryKey, entry);
   }
   return entry;
 }

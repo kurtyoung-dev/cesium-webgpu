@@ -359,6 +359,15 @@ const V5_SOURCE_ADDITIONS = new Set([
   // Companions of split hosts, in the live list and not in the v4 contract.
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeDerivedPassPipelines.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTileBlocksUB.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeFrameEffectsBindGroups.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeWaterAndMaterialBindGroups.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTilePassBatcher.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeCaptureAndWireframeCommands.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTileUniformSlotPool.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPipelineDescriptorUtils.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPlaceholderTextures.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUWave15ShaderSpecializer.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUAlignmentAndMathUtils.ts",
 ]);
 
 function spatialPrimitives(row, measurementKind = "event") {
@@ -4014,8 +4023,14 @@ test("30 probe embeds canonical same-task capture and forbids fallback/recenteri
 });
 
 test("31 semantic source boundary is complete and raw shaders are map-excluded", () => {
-  assert.equal(C12_29_S5_SVS_SOURCE_FILES.length, 64);
-  assert.equal(C12_29_S5_SVS_BUILD_SOURCE_FILES.length, 62);
+  // 64 + 9 split companions of listed hosts, as `SPLIT_COMPANIONS` lists them:
+  // five of WebGPUGlobeSurfaceRenderer, and WebGPUPlaceholderTextures
+  // (WebGPUGlobeSurfaceLayouts), WebGPUAlignmentAndMathUtils
+  // (WebGPUGlobeSurfaceTileUB), WebGPUPipelineDescriptorUtils
+  // (WebGPUGlobeDerivedPassPipelines) and WebGPUWave15ShaderSpecializer
+  // (WebGPUGlobeSurfaceShaders). The v4 boundary is a record and does not move.
+  assert.equal(C12_29_S5_SVS_SOURCE_FILES.length, 73);
+  assert.equal(C12_29_S5_SVS_BUILD_SOURCE_FILES.length, 71);
   assert.equal(C12_29_S5_SVS_V4_SOURCE_FILES.length, 56);
   assert.equal(C12_29_S5_SVS_V4_BUILD_SOURCE_FILES.length, 54);
   assert.equal(

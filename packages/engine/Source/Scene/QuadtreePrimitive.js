@@ -18,6 +18,7 @@ import QuadtreeTile from "./QuadtreeTile.js";
 import QuadtreeTileLoadState from "./QuadtreeTileLoadState.js";
 import SceneMode from "./SceneMode.js";
 import SceneTransforms from "./SceneTransforms.js";
+import TerrainState from "./TerrainState.js";
 import TileReplacementQueue from "./TileReplacementQueue.js";
 import TileSelectionResult from "./TileSelectionResult.js";
 
@@ -1029,10 +1030,13 @@ function visitIfVisible(
   traversalDetails.notYetRenderableCount = 0;
 
   if (containsNeededPosition(primitive, tile)) {
+    // The tile's terrain is loaded once it has a vertex array, or once its
+    // terrain state is READY where the renderer draws from the mesh and the
+    // tile never gets a vertex array.
     const hasTileGeometry =
       defined(tile.data) &&
       (defined(tile.data.vertexArray) ||
-        (frameState.context.isWebGPU && defined(tile.data.mesh)));
+        tile.data.terrainState === TerrainState.READY);
     if (!hasTileGeometry) {
       queueTileLoad(
         primitive,

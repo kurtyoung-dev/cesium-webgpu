@@ -1,6 +1,5 @@
 /// <reference types="@webgpu/types" />
 import { defined } from "@cesium/core";
-import { srgbViewFormatFor } from "./Stubs/WebGLStubTextureUploadHelpers.js";
 import {
   createGPUTextureFromReader,
   isTextureOwnedByCompatibilityStub,
@@ -22,57 +21,6 @@ import type {
  * Creates GPU textures for a material, falling back to defaults.
  * @private
  */
-/**
- * Creates a slot texture view, selecting an sRGB view format when the slot is
- * sRGB and the backing texture carries an UNORM sibling format (for example,
- * WebGLStubTexture allocations with `viewFormats: [rgba8unorm-srgb]`).
- */
-export function createSrgbAwareTextureView(
-  tex: GPUTexture,
-  colorSpace: string,
-): GPUTextureView {
-  if (colorSpace === "srgb") {
-    const srgbFmt = srgbViewFormatFor(tex.format);
-    if (defined(srgbFmt)) {
-      try {
-        return tex.createView({ format: srgbFmt });
-      } catch {
-        // Fallback when an external/mock texture omitted `viewFormats`.
-      }
-    }
-  }
-  return tex.createView();
-}
-
-/**
- * Resolves a model material texture view, reusing pipeline-cache fallback views
- * and requesting an sRGB view for sRGB slots.
- */
-export function createModelSlotTextureView(
-  pipelineCache: PipelineCacheLike,
-  tex: GPUTexture,
-  colorSpace: string,
-): GPUTextureView {
-  if (
-    tex === pipelineCache.defaultWhiteTexture ||
-    tex === pipelineCache.defaultBlackTexture ||
-    tex === pipelineCache.defaultNormalTexture
-  ) {
-    return pipelineCache.getDefaultTextureView(tex);
-  }
-  if (colorSpace === "srgb") {
-    const srgbFmt = srgbViewFormatFor(tex.format);
-    if (defined(srgbFmt)) {
-      try {
-        return tex.createView({ format: srgbFmt });
-      } catch {
-        // Fallback when the backing texture did not declare `viewFormats`.
-      }
-    }
-  }
-  return pipelineCache.getDefaultTextureView(tex);
-}
-
 export function destroyOwnedModelTextureBestEffort(
   texture: GPUTexture,
   cancelMip?: CancelMipFn,
@@ -152,9 +100,10 @@ export function createMaterialTextures(
   // Slot color-space classification (per glTF spec):
   //   srgb: baseColor (and specGloss diffuse), emissive.
   //   linear: normal, metallic-roughness (and specGloss specular), occlusion.
-  // Storing sRGB slots as `rgba8unorm-srgb` makes the GPU sampler auto-decode
-  // gamma, which is both perceptually correct for linear filtering and
-  // removes the need for an in-shader pow(2.2) approximation.
+  // Both kinds are stored and viewed as plain `rgba8unorm`, the bytes WebGL
+  // uploads. The model shader decodes the sRGB slots after filtering
+  // (`srgbTexelToLinear`), as the WebGL material stage does, so no slot is
+  // stored or viewed in an `-srgb` format.
   //
   // KHR extension texture color-space defaults, per the relevant Khronos
   // extension specs:
@@ -295,27 +244,49 @@ export function createMaterialTextures(
   }
 }
 
+interface TextureSlotSchema {
+  slot: string;
+  readers: string[];
+  colorSpace: string;
+  // The slot's key in `primCache.textureSamplers` when the slot is bound
+  // with a sampler of its own; the slots without one share the default.
+  sampler?: "base" | "normal" | "mr" | "emissive" | "occlusion";
+}
+
 // Mapping of slot name → which matInfo reader field + colorSpace.
 // Used by `refreshDeferredModelTextures` to refresh slots that were
 // initially fallback-textured because the reader hadn't loaded yet.
 // Mirrors the schema in createMaterialTextures so the two stay in sync.
-const TEXTURE_SLOT_SCHEMA = [
+const TEXTURE_SLOT_SCHEMA: readonly TextureSlotSchema[] = [
   {
     slot: "baseColor",
     readers: ["baseColorTextureReader", "diffuseTextureReader"],
     colorSpace: "srgb",
+    sampler: "base",
   },
-  { slot: "normal", readers: ["normalTextureReader"], colorSpace: "linear" },
+  {
+    slot: "normal",
+    readers: ["normalTextureReader"],
+    colorSpace: "linear",
+    sampler: "normal",
+  },
   {
     slot: "metallicRoughness",
     readers: ["metallicRoughnessTextureReader", "specGlossTextureReader"],
     colorSpace: "linear",
+    sampler: "mr",
   },
-  { slot: "emissive", readers: ["emissiveTextureReader"], colorSpace: "srgb" },
+  {
+    slot: "emissive",
+    readers: ["emissiveTextureReader"],
+    colorSpace: "srgb",
+    sampler: "emissive",
+  },
   {
     slot: "occlusion",
     readers: ["occlusionTextureReader"],
     colorSpace: "linear",
+    sampler: "occlusion",
   },
   {
     slot: "clearcoat",
@@ -390,6 +361,12 @@ const TEXTURE_SLOT_SCHEMA = [
  * rebuild `primCache.textureEntries` so the bind group references
  * the new view instead of the white placeholder.
  *
+ * A slot bound with a sampler of its own also takes the sampler its texture
+ * asks for. The primitive was built before the texture arrived, when the
+ * reader had no sampler block to read, so the slot was given the default
+ * (linear, repeat) sampler; the texture's own address modes and filters
+ * replace it in the same upgrade.
+ *
  * Without this poll the bind group would be built once from whatever
  * textures had loaded by the first frame and never refreshed, leaving
  * late-loading assets solid white.
@@ -444,12 +421,20 @@ export function refreshDeferredModelTextures(
       reader,
       tex,
     );
+    const samplerKey = schema.sampler;
+    const samplers = primCache.textureSamplers;
+    const resolveSampler = primCache.resolveTextureSampler;
     let view: GPUTextureView;
+    let sampler: GPUSampler | undefined;
     try {
-      // The view is part of publication. Do not append an owned texture or
-      // retire its placeholder until this succeeds: createView can throw on a
-      // lost device or invalid descriptor after the upload/mip job exists.
-      view = createSrgbAwareTextureView(tex, schema.colorSpace);
+      // The view and the slot's own sampler are part of publication. Do not
+      // append an owned texture or retire its placeholder until both succeed:
+      // createView and createSampler can throw on a lost device or invalid
+      // descriptor after the upload/mip job exists.
+      view = tex.createView();
+      if (defined(samplerKey) && defined(samplers) && defined(resolveSampler)) {
+        sampler = resolveSampler(reader);
+      }
     } catch (error) {
       if (!reusedFromStub) {
         destroyOwnedModelTextureBestEffort(tex, cancelMip);
@@ -460,6 +445,9 @@ export function refreshDeferredModelTextures(
       primCache.gpuTextures.push(tex);
     }
     primCache.textureViews[schema.slot] = view;
+    if (defined(sampler) && defined(samplerKey) && defined(samplers)) {
+      samplers[samplerKey] = sampler;
+    }
     placeholders.delete(schema.slot);
     changed = true;
   }

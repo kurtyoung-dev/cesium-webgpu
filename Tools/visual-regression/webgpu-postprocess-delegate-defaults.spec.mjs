@@ -258,8 +258,13 @@ const DEFAULTS = Object.freeze([
     name: "addAutoExposure computePipelineCache = null",
     omit: (p, d) => p.addAutoExposure(d, undefined),
     explicit: (p, d) => p.addAutoExposure(d, undefined, null),
+    // A cache answers both of the cache's lookups the auto-exposure passes
+    // use: the asynchronous one at initialize and the synchronous fallback
+    // at execute.
     other: (p, d) =>
       p.addAutoExposure(d, undefined, {
+        getPipeline: () =>
+          Promise.resolve({ __token: "cached-compute-pipeline" }),
         getOrCreateSync: () => ({ __token: "cached-compute-pipeline" }),
       }),
     state: (p) => p.autoExposure?._computePipelineCache,

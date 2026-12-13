@@ -40877,3 +40877,537 @@ renderers (`probe-billboard-atlas-vflip`, `probe-billboard-pick`, `probe-billboa
 plain and `--webgpu` (train 3's Karma ran the cloud, tileset and splat specs only).
 
 - **Closes when:** the seat runs both legs on main and banks them; a red is filed, never de-scored.
+
+## 2026-12-06 — rows filed with Batch 1721, written against the assembly tree of 2026-12-06 (the handed-over tree with the seat's repairs, landed as Batches 1718 and 1721)
+
+### NEW-WASM-SWITCH-RENDER-WORKER-REACH — the render worker's Scene is never handed the WASM acceleration switch — **OPEN** (engine; missing functionality, Principle 9; read from source)
+
+`Workers/RendererWorker.js` runs a whole Scene in a worker (started by `Services/WorkerSceneHost.js`). Its init
+message and `handleSetFeatureFlags` (`Workers/RendererWorker.js:630-642`) carry no field for
+`WasmLoader.accelerationEnabled`, and the worker realm has its own copy of the switch state, which stays at its
+default. So with the switch off the worker's Scene is right, and with the switch on in the page the Scene inside the
+render worker still runs with it off. The task workers are not affected: they receive the switch as the task
+parameter `wasmAcceleration`.
+
+- **Closes when:** the init message and `setFeatureFlags` carry the switch, and a Node spec shows the worker's Scene
+  reads it on after the page turned it on, and off by default.
+
+### NEW-POINT-CLOUD-SORTED-ORDER-UNREAD — a time-dynamic point cloud computes a back-to-front order that nothing draws with — **OPEN** (engine, both renderers; missing functionality, Principle 9; read from source)
+
+With `WasmLoader.accelerationEnabled` true, `TimeDynamicPointCloud` `renderFrame` copies the positions
+(`_cpuSortPositionsSOA`), computes camera distances and writes the back-to-front order to
+`pointCloud._sortedPointIndices`, but nothing in engine or widgets Source reads it, so transparent points still draw
+in file order. Missing: an index buffer (or a reordered vertex buffer) built from `_sortedPointIndices` for the
+transparent point draw, on WebGL and WebGPU. Until then the per-frame copy and sort cost time with no visible change,
+which is why they run only with the switch on. After a page turns the switch on and then off, the copy and the order
+of the earlier frames stay attached to the frame object.
+
+- **Closes when:** the transparent point draw uses the order on both renderers, with a capture of overlapping
+  translucent points that differs between sorted and file order, or the copy and sort are removed.
+
+### NEW-WGSL-INCLUDE-NAME-SHADOWS-A-SHADER-FILE — two different texts carry the include name `csm_atmosphereCommon` — **OPEN** (engine, WebGPU; hazard; read from source)
+
+The include registry holds an inline text under the name `chunks/functions/csm_atmosphereCommon`
+(`Renderer/WebGPU/WebGPUWgslIncludeChunks.ts:217`: the ray-sphere intersection, the ozone density and the phase
+functions), and that is what an include resolves to (`AtmosphereLUT.wgsl:102`, `AerialPerspectiveFroxel.wgsl:70`).
+The file `Shaders/WebGPU/chunks/functions/csm_atmosphereCommon.wgsl` is older and holds other functions
+(`csm_rayleighPhase`, `csm_miePhase`, `csm_densityAtAltitude`, the ellipse helpers), which nothing references; it is
+reachable only through the generated shader index and `CsmBuiltins.js`, which nothing imports. No page can compile the
+wrong text today; a reader who opens the file reads the wrong one.
+
+- **Closes when:** the unused file is retired or renamed after a Principle 7 audit, and a spec asserts that no
+  registry name equals a `Shaders/WebGPU` path that holds a different text.
+
+### NEW-KIT-PLACEMENT-PROBE-LABEL-WINDOW-UNPINNED — the label probe's choice of the window it measures is pinned by no Node spec — **OPEN** (tools, probe kit; read from source)
+
+The probe's choice of the window that the glyph-in-background verdict measures is `capturePlacementCell`
+(`Tools/visual-regression/probe-billboard-placement.mjs:204`), which picks the `showBackground` sprite at `:283-299`.
+The label lane reviewer's mutant "capture measures sprite 0's window" SURVIVED: a wrong window also fails WebGL, so
+only a browser run catches it.
+
+- **Closes when:** a Node spec drives the window selection on a fake capture and goes red under that mutant.
+
+### NEW-OCEAN-SPD-RESOURCES-CREATED-WHILE-OFF — the FFT ocean creates its SPD resources whatever the switch says — **OPEN** (engine, WebGPU; cost, no visible change; from the lane owner's count; read again on the landing tree)
+
+With `OceanSurfacePrimitive.spdMipPyramid` off (the default) the ocean compute chain still creates the two SPD
+parameter buffers and compiles the SPD pipeline, and with multi-rate off it still creates the Stockham
+layer-parameter buffer: 29 live buffers on an ocean page against main's 26. Nothing reads them while the switches
+are off. The call site: `Renderer/WebGPU/WebGPUOceanComputeChain.ts` calls
+`createOceanSpdMipResources(device, cache, moduleCache)` without a condition when it builds the chain, beside the
+per-level merge mip resources the default path uses; the switch only chooses which dispatch list a frame records
+(thirteen dispatches off, nine on: `ocean-fft-device-harness.spec.mjs`). With the switch on the reverse holds: the
+per-level resources stay allocated. The size of the cost is not measured.
+
+- **Closes when:** each path's resources are created on first use (or the unused path's are released), and the
+  lifecycle spec pins main's 26 buffers with every ocean switch off and the buffer and pipeline census of each arm
+  with its switch on.
+
+### NEW-ATMOSPHERE-LUT-COEFFICIENT-CHANGE-NO-REBAKE — with the table bake following the sky's coefficients, a run-time change does not re-bake — **OPEN** (engine, WebGPU; missing functionality behind a switch that is off; from the lane owner's reading; read again on the landing tree)
+
+With `skyAtmosphere.lutFollowsAtmosphereCoefficients` on, the atmosphere tables are baked from the sky's
+coefficients (`Renderer/WebGPU/WebGPUSkyAtmosphereRenderer.js`, the bake's inputs), but a page that changes a
+coefficient after the first bake keeps the old tables.
+
+- **Closes when:** a spec changes a coefficient after the first bake and sees a new bake with the new value. It
+  closes before the switch is ever recommended on.
+
+### TEARDOWN-SPEC-UNBUILT-PATHS — the primitive cache teardown spec builds three of the command paths only — **OPEN** (tools, spec coverage; from the merge owner's report; read again on the landing tree)
+
+The runtime test of `packages/engine/Specs/Renderer/WebGPU/WebGPUPrimitiveCacheTeardownSpec.mjs` builds the
+flat-colour, polyline-colour and polyline-material paths. A GPU resource kept under an undeclared key (the cache
+interface's `[key: string]: unknown`, `Renderer/WebGPU/WebGPUPrimitiveCommands.ts`) on the material, depth-fail or
+textured path, or inside a Map, is not checked: the field table cannot see an undeclared key, and the walk after
+`destroy()` covers arrays only.
+
+- **Closes when:** those command paths are built in the runtime test and the walk covers Map values, or the index
+  signature is removed from the cache interface.
+
+### NEW-WEBGPU-CLOUD-FS-NO-NEAR-FAR-DISCARD — a cumulus sphere that spans k frustum slices blends k times on WebGPU — **OPEN** (engine, parity; from the review of the third neutral lane; read again on the landing tree)
+
+WebGL blends each cloud billboard once: `writeLogDepth.glsl` discards a fragment outside the slice's depth range.
+The WebGPU cloud shader (the inline WGSL of `Renderer/WebGPU/WebGPUCloudRenderer.ts`) clamps clip z and discards
+only a ray that misses the ellipsoid and an alpha under 0.01, never on the slice's depth range, so a sphere that
+crosses a slice boundary is blended in every slice it touches. The landing's
+cumulus-sphere change moves the stock billboards towards the WebGL page (measured on cell E-ID-cumulus) and does
+not close this.
+
+- **Closes when:** the WebGPU cloud fragment shader discards outside the slice's near and far, and a cell with a
+  cloud across a slice boundary reads the same on both renderers.
+
+### NEW-F16-TONEMAP-OUTPUT-SUBNORMALS — the f16 tone-mapping entry hands f16 subnormals to the display encode — **OPEN** (engine, WebGPU, every tone mapper; from the AgX review; read again on the landing tree; inferred, not observed on a GPU)
+
+On the f16 branch of `Shaders/WebGPU/PostProcess/Tonemapping.wgsl` the tone-mapped value (`mapped`) and the display
+encode (`inverseGamma`) are f16. A display-linear result under 2^-14 (codes below 3.1 of 255 at gamma 2.2) is an
+f16 subnormal; a device that flushes f16 subnormals to zero shows black there, from every arm. The landing's own
+AgX operator takes its INPUT in f32 for this reason; its output goes through the same f16 encode as the others.
+
+- **Closes when:** the encode of the f16 entry runs in f32 (or the entry is shown, on a device that flushes, to
+  keep the bottom codes), with a spec case that flushes the f16 output.
+
+### NEW-QUADTREE-ASKS-TILE-FOR-TERRAIN-READY — the quadtree reads a surface tile's `vertexArray` and terrain state to decide whether its terrain is loaded — **OPEN** (engine, Scene, both renderers; from the tiles-loaded repair; read again on the landing tree)
+
+`Scene/QuadtreePrimitive.js` `visitIfVisible` queues a culled tile that holds the camera's position until
+`tile.data.vertexArray` is defined or `tile.data.terrainState` is READY. Both are details of `GlobeSurfaceTile`
+that the tile-provider-agnostic quadtree reads directly (the first is upstream's; the second was added when the
+WebGPU path stopped creating a vertex array for a tile). The tile data should answer the question itself.
+
+- **Closes when:** the surface tile exposes one "terrain is loaded" answer that the quadtree and the other readers
+  (`renderedMesh`, `tile.renderable`, `TerrainFillMesh`) share, with a spec on both shapes of tile data.
+
+### NEW-WEBGL-TILE-VERTEX-ARRAY-REPLACED-WITHOUT-FREE — a globe tile's vertex array made before its terrain is ready may be overwritten without being freed — **OPEN** (engine, WebGL, on main as well; a reviewer's lead from the tiles-loaded repair; by reading, NOT measured)
+
+On WebGL, `renderedMesh` (`Scene/GlobeSurfaceTile.js`) answers with the tile's mesh as soon as the mesh has
+vertices and indices, so `updateExaggeration` on a tile whose terrain is TRANSFORMED can reach
+`toggleGeodeticSurfaceNormals` and create a vertex array before `createResources` runs. `createResources` then
+assigns a new one without freeing the first: one vertex array and its index-buffer reference would leak for each
+such tile. Main has the same text.
+
+- **Closes when:** a spec counts the vertex arrays created and destroyed for a tile whose exaggeration changes
+  while its terrain is TRANSFORMED, and the count is shown equal (no leak) or the first array is freed.
+
+### NEW-MODEL-PACKING-REQUEST-IS-PER-DEVICE — two viewers on one pooled device share the last `packModelNormalsTangents` choice — **OPEN** (engine, WebGPU, opt-in only; the lane owner's row text; read again on the landing tree)
+
+The `packModelNormalsTangents` request is kept per GPUDevice (`WebGPUModelVertexPacking.ts`) while contexts share
+a pooled device by default (`WebGPUContext.ts`). A page with two viewers on one device, one with the option and
+one without, gets the last-built or last-recovered context's choice for both: the other viewer's models build
+with that layout.
+
+- **Closes when:** the request is kept per context (or the pool refuses to share a device between contexts that
+  differ in it), with a two-context spec.
+
+### NEW-SKY-OZONE-COEFFICIENT-UNDECLARED — the WebGPU sky reads `skyAtmosphere.atmosphereOzoneCoefficient`, which `SkyAtmosphere` never declares — **OPEN** (engine, both renderers' API; on main as well; a verifier's finding from the third neutral lane; read again on the landing tree)
+
+`Renderer/WebGPU/WebGPUSkyAtmosphereRenderer.js` reads `skyAtmosphere.atmosphereOzoneCoefficient` for the table
+bake and the sky's uniforms and falls back to its own constant; on the landing tree
+`Renderer/WebGPU/WebGPUPostProcessFrameData.ts` and `Scene/SkyAtmosphere.js` read it as well. `SkyAtmosphere`
+declares, documents and initialises no such property, so a page can set it only by knowing the name, and no
+documentation or type says it exists.
+
+- **Closes when:** the property is declared and documented on `SkyAtmosphere` with the constant as its default
+  (and the WebGL sky's use of it is stated), or the reads are removed.
+
+### UPDATE to DX-HOMELESS-SPECS-RED-AT-HEAD — after Batch 1721 the allow-list holds 31 specs, seven of them run again and red at main's counts; seven engine Node specs outside the list's scope have no runner home either — **OPEN** (DX row; each spec run alone on the built landing tree)
+
+The row is at `DEFERRED_WORK.md:31788`, its last update at `:40569`. Read on the assembly tree of 2026-12-06 (landed as Batches 1718 and 1721):
+
+- **Three rows left the list**, which went from 34 rows to 31. The landing homes
+  `webgpu-sun-bloom-mirror.spec.mjs` (repaired: the spec assembled the shader wrongly, the shader was right) and
+  `webgpu-snap-edge-payload.spec.mjs` (repaired: 1 of 25 red on main at Batch 1716, 25 of 25 now), both in
+  `test-visual-regression-node-b`, and `globe-ocean-wave-clock.spec.mjs` (green) in `test-water-regimes`.
+- **Seven read red at main's counts**, and the landing changes none of them: `eclipse-sandcastle` (4 of 10),
+  `globe-night-imagery-magnification-fade` (1 of 44), `model-native-pipeline-stage-tax` (the file fails to load),
+  `model-primitive-topology-sandcastle` (1 of 3), `spec-cesium-viewer-dev-ui` (1 of 22),
+  `webgpu-dynamic-environment-recovery` (4 of 7) and `webgpu-pick-center-identity` (1 of 9). The list's other rows
+  were not run.
+- **Outside the list's scope.** `spec-runner-homes.spec.mjs` checks `*.spec.mjs` under `Tools/`. Seven Node specs
+  under `packages/engine/Specs/` are named by no script of `package.json`, on main or on the landing tree, and by
+  no list: `Core/AstronomyEngineEphemerisBundleSpec.mjs`, `Core/AstronomyEngineTimeAdapterSpec.mjs`,
+  `Core/CelestialEphemerisProviderSpec.mjs`, `Core/EclipseDiscGeometrySpec.mjs`,
+  `Core/EclipseLocalCircumstancesSpec.mjs` and `Scene/PickingDrillWarningSpec.mjs` read green alone (5, 6, 14, 7, 20
+  and 4 tests); `Scene/FrameStateCelestialEphemerisSpec.mjs` fails to import `Scene/LightTypes.js`, the `.ts` case
+  the update at `:40569` names, with the engine runner's preload as without it.
+
+- **Closes when:** as the row says; and the six green engine specs are in `test-engine-node`, the seventh joins them
+  when it can import, and the runner-homes check covers the Node specs under `packages/engine/Specs/` as well.
+
+### DOC-GAPS-ONEGO-SWITCHES — documentation gaps on switches that landed off — **OPEN** (docs; none changes what a page draws)
+
+Found by a read of every new switch's definition against its JSDoc: `offThreadIngest` says "experimental" in prose
+with no `@experimental` tag (`Cesium3DTileset.fromUrl`, `CzmlDataSource.load`, `GeoJsonDataSource.load`);
+`Cesium3DTileset#delightPhotogrammetry` has no `@experimental` tag and is missing from
+`Cesium3DTileset.ConstructorOptions`; `multiRateCascades` is missing from `OceanSurfacePrimitive`'s `@param` list;
+`Globe#enableOceanShoreDetail`'s JSDoc names only the WebGL2 water while WebGPU reads it too; `ContextOptions`
+(`Renderer/Context.js`) lists none of the four WebGPU context options (`fuseDisplayTail`,
+`packModelNormalsTangents`, `pruneFrustumSliceWork`, `retainCloudVisibilityDepth`) that `WebGPUContextOptions`
+documents, so they have no change-log line; the three splat switches are documented members of a `@private` class;
+the docblock at the top of `Scene/WasmLoader.js` is `@private` and detached from the exported object; the comment in
+`Shaders/WebGPU/Model/ModelPBRComplete.wgsl` that says colour textures arrive as `rgba8unorm-srgb` is stale (they
+are `rgba8unorm` with an sRGB view).
+
+- **Closes when:** each is documented as it behaves, and the four context options have a change-log line or a
+  written decision that they stay undocumented.
+
+### SKY-TABLE-RETRY-CLOUDS-OFF — a failed sky-table bake is not retried while clouds are off — **OPEN** (engine; a maintainer decision)
+
+R-2026-10-22-14 keeps the sky path with clouds off as the base's: nothing is invalidated after a failed bake and
+the tables publish on the sun bake alone. The landed tree had made every failed bake retry, clouds on or off; the
+landing restored the ruling's behaviour for clouds off and kept the retry for clouds on. Retrying with clouds off
+as well looks like a robustness gain; it changes the default path, so it needs the ruling amended and
+`cloud-curved-air-transport.spec.mjs` changed in the same commit.
+
+- **Closes when:** the maintainer amends the ruling and the retry lands with the spec, or declines it.
+
+### UNIFIED-HDR-SKY-UNDER-TINT-DEBUG-VIEWS — with `Scene#unifiedLinearHdr` and HDR on, the sky is linear and untone-mapped under the frustum and command tint debug views — **OPEN** (engine; opt-in and a debug view only; read from source by the lane's verifier)
+
+The sky's linear output (`Renderer/WebGPU/WebGPUSkyAtmosphereRenderer.js`, the flag arm of word 63) is tone-mapped
+by the pre-tonemap path. `debugShowFrustums` and `debugShowCommands` replace the post chain and return before the
+tone map, so in those two views the sky shows linear colour, darker and flatter than with the flag off. The depth
+and normals views replace the colour and are unaffected.
+
+- **Closes when:** the flag arm of the sky's word also requires `frameState.debugShowFrustums !== true` and
+  `frameState.debugShowCommands !== true` (the verifier's edit), with a spec case for each view.
+
+### UPDATE to NEW-WEBGPU-EFFECT-DEAD-CANVASFORMAT-FALLBACK — the readers and their lines on the assembly tree of 2026-12-06 — **CANDIDATE** (engine, WebGPU; read from source, not in a browser)
+
+The row is at `DEFERRED_WORK.md:31546`. A verifier of the landing found the cloud renderer's reads again without
+knowing the row, so the defect is the same one and has one owner. On the landing tree no code assigns
+`_canvasFormat` on the WebGPU context, as before, and the readers that take the `"bgra8unorm"` fallback are, under
+`Renderer/WebGPU/`: `WebGPUProceduralCloudRenderer.ts:542` and `:607`, `WebGPUCloudCompositeAndMaskPass.ts:762` and
+`WebGPUCloudFrameUniformPacker.ts:304` (each only when its caller passes no `outputFormat`, so the cloud passes get
+another format only from such a caller), `WebGPUNPROutlineEffect.ts:192-193` and
+`WebGPUContactShadowsEffect.ts:210-211`. `WebGPUCloudPreviewContinuity.ts:158` and `:254` read the field only after
+`presentationFormat`. Two readers the row names are gone: `WebGPUSSREffect.ts` reads `presentationFormat` instead,
+and `WebGPUMultisampleFramebuffer.ts` leaves the tree with this landing (nothing on main imported it).
+
+- **Closes when:** as the row says; for the clouds, a reading on a page with an `rgba16float` scene format shows
+  which format each cloud pipeline is created with.
+
+### CLOUD-PHOTOMETRY-KIT-UNDER-LINEAR-HDR — the probe kit's cloud photometry inverts a tone map the clouds no longer apply when `Scene#unifiedLinearHdr` is on — **OPEN** (probe kit; opt-in path; read from source by a spec owner of the one-go landing)
+
+`Tools/visual-regression/lib/cloud-photometry.mjs` recovers cloud radiance from a captured pixel with a single
+inverse of the Reinhard map the cloud march applies. That holds on the default arm: `cloud-photometry-rule.spec.mjs`
+pins the march's map on the preprocessed tone-map arm of `Shaders/WebGPU/Environment/CloudViewIntegration.wgsl`
+(`CLOUD_LINEAR_HDR` off). With `unifiedLinearHdr` on, the clouds march in linear radiance and the tone map runs
+later in the post-process chain, so the kit's inverse is not the inverse of what the page drew. Nothing reads the
+kit's photometry with the switch on today; the first probe that measures clouds with it on would get wrong numbers
+without any red.
+
+- **Closes when:** the kit's photometry takes the switch as an input and inverts the operator that was applied (or
+  refuses with a reason while the switch is on), with a spec case for each arm.
+
+### WEBGL-COMPRESSED-ST-TANGENT-BITANGENT-DECLARATION — on WebGL, a compressed geometry with `st`, tangent and bitangent but no normal reads its tangent as its bitangent — **OPEN** (engine, WebGL; inherited, narrowed by the landing; read from source, not measured)
+
+The landing corrects the count `GeometryPipeline.compressVertices` declares for this layout (three components a
+vertex: `st`, tangent, bitangent; it used to declare two and write three), and the WebGPU reader follows the
+pipeline's count. The WebGL shader rewrite in `Scene/PrimitiveShaderHelpers.js` still computes two components for
+the layout (`containsSt && containsNormal ? 2 : 1`, plus one when there is a tangent or a bitangent), declares
+`in vec2 compressedAttributes`, and decodes the bitangent from `.y`, which is the tangent. So WebGL now reads `st`
+and the tangent correctly from the three-wide buffer and gets the tangent again where it wants the bitangent.
+Which geometries produce this layout is not traced.
+
+- **Closes when:** the WebGL declaration and decode take the pipeline's count for every one of the sixteen
+  attribute combinations (one shared function for both renderers), pinned by a spec over the sixteen.
+
+### SHADER-REGISTRY-LAYOUT-FIXTURE-LACKS-EXT2 — the shader-registry layout ledger does not list the second extension word's define bits — **OPEN** (tools; a ledger gap, no effect on what is drawn)
+
+The landing adds a second extension word of shader define bits (`ShaderDefineExt2` in
+`Renderer/WebGPU/WebGPUShaderDefines.ts`: eleven bits, 0 to 10, bit 31 reserved). The append-only ledger
+`Tools/visual-regression/fixtures/shader-registry-layout.json` (`ranges`, `entries`, `sourceRanges`, `sources`)
+lists the words `lo`, `hi` and `ext` and has no entry for the new word, and `webgpu-shader-registry-layout.spec.mjs`
+does not name it: a renumbered or reused bit of that word passes the spec.
+
+- **Closes when:** the ledger carries the word's range and one entry a bit, and the spec fails on a renumbered
+  ext2 bit (an inertness mutant on the bit index).
+
+### GLOBE-MATERIAL-LIGHTING-WEBGL-PARITY — `Globe#enableMaterialLighting` lights the globe from its material on WebGPU only — **OPEN** (parity gap, recorded as Principle 5 and R-2026-12-03-M4 require; opt-in, `@experimental`)
+
+The one-go landing carries a globe-material block that lights the surface from the material (normal with an
+east-north-up frame, emission, specular and shininess) where main only blends the material's diffuse colour and
+alpha. It changed what every page with a `Globe#material` draws, so it landed behind `Globe#enableMaterialLighting`
+(default `false`). The block exists in WGSL only: WebGL ignores the property and blends diffuse and alpha, as main
+does. With the switch off both renderers draw main's result; with it on they differ.
+
+- **Owed for parity:** a reduced GLSL port in `GlobeFS.glsl` (the normal re-lighting and emission are the visible
+  part; the specular term may be left out), or a one-time console warning on WebGL when the switch is set, with
+  the reason in the property's documentation.
+- **Closes when:** the port or the warning has landed with a pair of captures (WebGL and WebGPU, switch on) in the
+  review record, and `FEATURE_INVENTORY.md` moves the row out of its WIP section.
+
+### KIT-GLOBE-MATERIAL-LIGHTING-PAIR-SHOWS-EMISSION-ONLY — the landing probe's ON/OFF pair for `Globe#enableMaterialLighting` shows the material's emission and no other part of the block — **OPEN** (tools, probe-kit coverage; changes nothing a page draws)
+
+The switch cell `E-SW-globe-material-lighting` (`Tools/visual-regression/lib/landing-switch-cells.mjs`) captures an
+OFF and an ON page of the rig `globe-material-grid`, whose globe material is the built-in `Grid`. `Grid` writes a
+diffuse colour, an emission and an alpha, so the pair shows the emission term of the lighting block and nothing
+else. The block's other two parts, the re-lighting from a material normal in the east-north-up frame and the
+specular term with its shininess, run only for a material that writes `material.normal` or `material.specular`. Of
+the built-in types, `BumpMap`, `NormalMap` and `Water` write a normal and only `Water` writes a specular and a
+shininess (the WGSL sources in `Scene/Material.js`), and the stage's `globeMaterial` dial accepts `WaterMask` and
+`Grid` only (`lib/landing-stage-contract.mjs`). No capture of either renderer therefore shows those two parts, on
+or off.
+
+- **Owed:** a rig whose globe material writes a normal and a specular (`Water` with its two textures from the
+  engine's own assets, on a fixed clock so the animated normal map is the same in both pages), `Water` accepted by
+  the `globeMaterial` dial, and a second switch cell on that rig.
+- **Closes when:** the cell's pair is in the review record with a reading of what differs (a shaded relief and a
+  highlight on the ON page that the OFF page lacks), and the default of the switch is not considered before then.
+
+### MODEL-VELOCITY-PASS-DROPS-HOST-EXT2-BITS — a model pass that names its own third-word define loses the model's other third-word defines — **OPEN** (found while the model colour decode was repaired; not part of that change)
+
+`Renderer/WebGPU/WebGPUModelShaderComposition.ts` takes the third define word for a module as
+`definesExt2 !== 0 ? definesExt2 : host._modelDefinesExt2`: a pass that passes a word of its own REPLACES the
+model's word instead of adding to it. One pass does: `getVelocityVariantPipeline`
+(`Renderer/WebGPU/WebGPUModelVariantStateAndGetters.ts`) asks for its module with
+`ShaderDefineExt2.MODEL_HAS_VELOCITY` alone. The model's word carries `MODEL_HAS_IMAGERY_DRAPING` (set by
+`WebGPUModelImageryDraping.ts`) and the vector-draping bit, and the velocity fragment entry point in
+`Shaders/WebGPU/Model/ModelPBRComplete.wgsl` has a `MODEL_HAS_IMAGERY_DRAPING` block of its own. So the velocity
+module of a model with imagery draped on it is compiled without that block. What a page sees is not traced: the
+block changes the base colour whose alpha the entry point's alpha-mask discard reads, so the expected effect is a
+velocity pass whose cut-out does not follow the draped imagery's alpha. The third word does not exist on main.
+Which pages reach the velocity pass with a draped model is not traced either.
+
+- **Owed:** the pass's bits are OR-ed with the model's (`definesExt2 | host._modelDefinesExt2`), with the module
+  and pipeline keys carrying the union; a Node spec that builds the velocity module of a draped model through the
+  real composition and finds the draping block in the text handed to `createShaderModule`, with an inertness
+  mutant that restores the replacement.
+- **Closes when:** that spec is green with its mutant killed, and every other pass that names a third-word define
+  of its own has been listed and shown to carry the model's bits.
+
+### MODEL-LIT-RESULT-DIFFERS-FROM-WEBGL — a lit glTF model on WebGPU is not WebGL's picture for the same texture data — **OPEN** (measured in Edge on the landing tree with the colour decode repaired; not traced)
+
+With the model colour textures decoded in the shader, an UNLIT model on WebGPU is WebGL's to the level (stored
+10, 64, 128, 200 show as 10, 64, 128, 200 on both; a mean 0.04 levels a channel apart inside the model). A LIT
+model is not: on a 50 m cube whose base colour is that texture on a rough dielectric, at the model identity
+cell's camera and sun, WebGL shows 12, 22, 53, 102 at the four plateaus and WebGPU 17, 24, 51, 96 (a mean 7.6
+levels a channel apart inside the model; the Wood Tower sample 5.2). The landing tree's earlier fix (an sRGB view)
+shows the same plateaus within a level, so the difference is not in the texture path: the dark plateau is
+brighter and the bright one darker, which points at the ambient or image-based term and the direct term, not at
+a decode. Both renderers run the Khronos PBR Neutral curve on a lit model with HDR off.
+
+- **Evidence:** the seat's rows `F-pbr-main`, `F-pbr-view`, `F-pbr-shader`, `T-shader` and their reading, in the
+  fork's evidence archive under `edge/onego-model-colour/` (`RESULTS.md`); measuring models made by
+  `make-flat-texel-glb.mjs` (not repository samples).
+- **A clue from the same rows:** the emissive measuring model (a BLACK base colour, the texture in the emissive slot)
+  reads 17 on WebGPU where WebGL reads 12 at its darkest plateau, the same 5 levels as the lit model's darkest
+  plateau. With a black base colour no diffuse light is reflected, so those 5 levels are a term that does not depend
+  on the base colour: the dielectric's specular reflection of the environment, or an ambient floor, present on
+  WebGPU and smaller or absent on WebGL. The brighter plateaus then sit 6 levels LOWER on WebGPU, which a smaller
+  direct or diffuse term would give. Read in the captures, not traced in the shaders.
+- **Not part of this row:** the band along the edges of the lit model's face in the same captures is a sampler
+  defect (a late texture kept the default REPEAT sampler), repaired with the colour decode.
+- **Owed:** the cause, term by term (direct, ambient or image-based diffuse and specular, the tone map's input),
+  on one plateau, with the rig as data in the probe kit and the measuring model as a kit fixture; then the one
+  change that makes the lit result WebGL's, with the same three-way capture.
+- **Closes when:** the lit measuring model reads the same on both renderers within the unlit model's tolerance,
+  or the remaining difference is named as a deliberate one with its reason.
+
+### MODEL-PNTS-COLOR-NOT-DECODED-ON-WEBGPU — a `.pnts` point cloud's vertex colours are decoded from sRGB on WebGL and used as stored on WebGPU — **OPEN** (read in the source by the model-colour reviewer and by the seat; not measured; the gap is main's own)
+
+WebGL treats the `COLOR_0` attribute of a `.pnts` point cloud as sRGB: `Scene/Model/GeometryPipelineStage.js`
+adds the define `HAS_SRGB_COLOR` when `model.type === ModelType.TILE_PNTS`, and `Shaders/Model/MaterialStageFS.glsl`
+then runs `czm_srgbToLinear` on the colour before it multiplies the base colour. The WebGPU model shader multiplies
+the base colour by `input.color0` as it arrives (`Shaders/WebGPU/Model/ModelPBRComplete.wgsl`, the
+`FLAG_HAS_VERTEX_COLORS` branch), and no file under `Renderer/WebGPU` or `Shaders/WebGPU` reads `TILE_PNTS` or
+`HAS_SRGB_COLOR`. By the same arithmetic as the texture case, a coloured `.pnts` cloud would draw lighter on WebGPU
+than on WebGL.
+
+- **Owed:** a capture of a coloured `.pnts` tileset on both renderers (the probe kit's tileset cell with such a
+  subject), then the decode on the WebGPU side behind the same condition WebGL uses.
+- **Closes when:** the two renderers read the same levels on that capture.
+
+### MODEL-UNLIT-EMISSIVE-FACTOR-ADDED-ON-WEBGPU — an unlit glTF model adds its `emissiveFactor` on WebGPU and not on WebGL — **OPEN** (read in the source; not measured; the gap is main's own)
+
+The WebGPU unlit branch computes `(baseColor.rgb + material.emissiveFactor) * style`
+(`Shaders/WebGPU/Model/ModelPBRComplete.wgsl`, the unlit early-out). The WebGL unlit branch draws
+`material.diffuse` alone (`Shaders/Model/LightingStageFS.glsl`, the `#else // unlit` arm). A `KHR_materials_unlit`
+material that also carries a non-zero `emissiveFactor` therefore draws brighter on WebGPU. The measuring models of
+the colour repair have a zero factor, so the rows that showed the unlit model equal on both renderers do not cover
+this.
+
+- **Owed:** which of the two is intended (the glTF extension says an unlit material ignores every PBR input but
+  base colour), a capture with a non-zero factor, and one behaviour on both renderers.
+- **Closes when:** an unlit model with a non-zero `emissiveFactor` reads the same on both renderers.
+
+### UPDATE to NEW-TASK-PROCESSOR-POOL-AND-COMPILE-OPTIONS-HAVE-NO-CONSUMER — Batch 1721 lands callers for the worker pool and for `compileOnMainThread`; `compileStreaming` still has none, and what they save is not measured — **OPEN** (engine, Core; workers; no switch)
+
+The row is at `DEFERRED_WORK.md:38837`; its title no longer holds. On the landing tree:
+
+- **The pool has five users.** `Core/KTX2Transcoder.js`, `Scene/DracoLoader.js`, `Scene/I3SDecoder.js` and
+  `Scene/GaussianSplatTextureGenerator.js` ask for up to 4 workers and `Scene/GaussianSplatSorter.js` for up to 2.
+- **`compileOnMainThread: true` is passed by the same five**, and their workers (`transcodeKTX2`, `decodeDraco`,
+  `decodeI3S`, `gaussianSplatSorter`, `gaussianSplatTextureGenerator`) start from the posted `wasmModule` when it
+  is there.
+- **`compileStreaming` has no caller.** The handed-over tree passed it at the five sites as well; the landing took
+  those opt-ins out again, with the widening of the main-thread branch that went with them
+  (`Specs/Core/TaskProcessorCompileOptionsSpec.mjs` pins what each option does and what a caller asks for). The streaming block and its module cache
+  (`Core/TaskProcessor.js:233-254`) are reached by no engine caller, on main or on the landing tree.
+- **None of it has a switch:** every page gets the pools and the main-thread compile. What they save (worker
+  start-up, memory, the main thread's time) is not measured, and the row's open points about a pool (a further
+  worker's set-up, tasks scheduled before the set-up has posted, destroy with tasks in flight) now apply to
+  shipped callers.
+
+- **Closes when:** as the row says, for the five callers by name; and `compileStreaming` gets a caller with a
+  measured gain or leaves with its cache.
+
+### KIT-LANDING-CELL-UNKNOWN-DIAL-PLANS-ZERO-PAGES — a landing cell whose switch dial is unknown plans no page and says nothing — **OPEN** (tools, probe kit; found by the verifier of the landing's spec repairs)
+
+`switchCell()` (`Tools/visual-regression/lib/landing-switch-cells.mjs`) gives a cell whose dial it does not know an
+empty renderer list, and `planLandingCells` (`lib/landing-cell-table.mjs`, the loop over the two renderers) then
+plans zero pages for it without a refusal. Such a cell cannot enter the whole plan unseen: the plan's page count
+(392) and the pairs spec's dial table both name every switch cell. A run of that one cell alone does nothing and
+exits as if it had.
+
+- **Closes when:** the planner refuses a cell that resolves to no renderer, with a spec case and a mutant that
+  makes the refusal unreachable.
+
+### KIT-TWO-PROBES-MATCH-NODE-TEST-DISCOVERY — two bespoke probes on main are picked up by a bare `node --test` and open a browser — **OPEN** (tools; main's own; found when a verifier's unguarded command ran them)
+
+`Tools/visual-regression/probe-align-test.mjs` (`:11`) and `probe-skirts-test.mjs` (`:15`) each launch their own
+Edge, outside the probe kit's runtime, and their names end in `-test.mjs`, which node's test runner discovers by
+default. A `node --test` whose path argument is empty (an unset shell variable) therefore runs them with every
+other discovered file. On 2026-12-06 that happened in a verifier's clone: both launched a headless Edge, which
+found no server and reached nothing; no tree changed.
+
+- **Closes when:** the two are rebuilt from kit pieces or renamed so that no test pattern matches them (the kit
+  rule: never a probe that launches its own browser), and the seat's and the workers' way to run one spec alone
+  refuses an empty or missing path.
+
+### UPDATE to NEW-BUILD-WATCH-OVERLAP-CASE-INTERMITTENT — the throw is named: `EPERM` when one rebuild removes the Workers output folder while an overlapping rebuild fills it — **OPEN** (tools, build watch; the cause is known, the repair is not made; the allowance of the landing gate stays)
+
+The case went red once in the gates of the assembly tree (Sun 2026-12-06, the key `test-build-infra`, 324 of 325
+green; the key ran alone in the machine's one heavy slot). The driver kept the text of the outcome, as the update
+above promised. At call 14 (`rebuildSources` + `rebuildSources`, overlap) the first rewrite threw
+`EPERM: operation not permitted, scandir '<lane temp>/freshness-builds-…/Build/CesiumUnminified/Workers'` from
+`rimrafWindowsDir` (`node_modules/rimraf/dist/esm/rimraf-windows.js:69`), called by `bundleWorkers`
+(`scripts/build.js:828`, `await rimraf(workerConfig.outdir)`), called by `rebuildSources` (`scripts/build.js:2577`).
+So every `rebuildSources` removes the Workers output folder before it writes it; two that overlap remove and fill
+the same folder, and on Windows listing a folder while another call deletes it is refused. Batch 1716 has the same
+removal (`scripts/build.js:790` there), so the cause is not this batch's. It is a race between two calls, which
+fits the 41 green runs of the update above.
+
+- **Closes when:** rebuilds that share an output folder run one at a time, or the clean-up removes the stale hashed
+  files and not the folder; the case is green in a built tree on Windows over a run count the repair lane states
+  beforehand; and the entry is removed from the seat's landing kit list in the batch that repairs it.
+
+### CLOUD-COLLECTION-CULL-UNDECLARED — both renderers' cumulus commands read `collection.cull`, which `CloudCollection` does not declare — **OPEN** (engine, API and docs; read in the source on the landing tree)
+
+Since Batch 1718 the cumulus draw command carries the bounding sphere of the collection's cloud index and is culled
+against it, on both renderers: WebGL at `Scene/CloudCollectionHelpers.js:613-614`
+(`command.cull = that.cull !== false && defined(boundingSphere)`), WebGPU at
+`Renderer/WebGPU/WebGPUCloudRenderer.ts:930-949` (the collection is cast to a shape with an optional `cull`). Before,
+neither command had a bounding volume. `CloudCollection` declares no `cull` property: no constructor option, no
+JSDoc, no default. A page that needs the old behaviour can only set an undeclared field. The sphere is padded with
+each cloud's scale and maximum size (`Scene/CloudOctreeIndex.ts:36-38`, `:141-155`) and is rebuilt on every update
+that has clouds (`Scene/CloudCollection.js:691-694`).
+
+- **Closes when:** `cull` is a declared and documented property of `CloudCollection` (default `true`) with a spec
+  that reads the command's `cull` for both values on both renderers, or the read of the undeclared field is
+  removed; and a spec pins that a cloud whose centre is outside the view while its billboard is inside is still
+  drawn.
+
+### KIT-NO-WEB-MERCATOR-IMAGERY-CELL — no landing cell draws Web Mercator imagery, so the reprojection is seen by no sitting — **OPEN** (tools, probe kit)
+
+The landing stage's imagery dial takes the geographic Natural Earth II set or none
+(`Tools/visual-regression/lib/landing-stage-contract.mjs:128`). Most imagery a page uses (Bing, OpenStreetMap, any
+`UrlTemplateImageryProvider` with the default tiling scheme of those services) is Web Mercator and goes through the
+reprojection (`ReprojectWebMercator.wgsl`, `ReprojectWebMercatorFS.glsl`), which no landing cell exercises. For
+the one-go landing the seat measured it with a measuring edit of the kit that was put back afterwards (a
+`UrlTemplateImageryProvider` with a `WebMercatorTilingScheme` over the bundled tiles; the worker archive,
+`edge/onego-mercator-alpha` and `edge/onego-mercator-alpha-png`).
+
+- **Closes when:** the imagery dial has a Web Mercator value served from bundled assets (one opaque set and one
+  image with transparent pixels), a landing cell uses each on both renderers, and the kit's inventory is
+  regenerated.
+
+### UPDATE to NEW-GA-P0-023 — Batch 1718 keeps the source's alpha in the WebGPU reprojection; measured in Edge; the spec is still owed — **OPEN** (engine, shader; the Edge leg is done, the behaviour spec and its mutant are not)
+
+Since Batch 1718 `Shaders/WebGPU/ReprojectWebMercator.wgsl:101` returns
+`select(1.0, sampled.a, u.preserveAlpha > 0.5)`, and `Scene/ImageryLayer.js:647` passes
+`Boolean(this._imageryProvider.hasAlphaChannel)` to the reprojection
+(`Renderer/WebGPU/WebGPUImageryReprojection.ts`). Measured by the seat on Sun 2026-12-06 in Edge with the kit's
+landing probe, cell E-D, through a measuring edit of the imagery dial that was put back afterwards (a
+`UrlTemplateImageryProvider` with a `WebMercatorTilingScheme` and its default `hasAlphaChannel`; the worker archive,
+`edge/onego-mercator-alpha` and `edge/onego-mercator-alpha-png`, each sheet banked before its rows):
+
+- **An opaque JPEG set:** the WebGPU page of the assembly tree of 2026-12-06 equals Batch 1716's to the pixel (0 of 921,600), with
+  the imagery drawn. The seat had predicted bare tiles and was wrong.
+- **A PNG with transparent pixels:** Batch 1716's WebGPU draws the transparent area opaque (146,920 pixels more than
+  8 levels from WebGL); the assembly tree's draws the globe's base colour through it, as WebGL does (147,851 pixels away
+  from Batch 1716's WebGPU, and back at the cell's ordinary gap to WebGL).
+
+Left open. (1) No spec pins the rule: `preserveAlpha` is named only in the shader and in
+`WebGPUImageryReprojection.ts`; one spec checks that the shader compiles. (2) The shader's comment at `:98-100`
+still gives the old reason ("opaque JPEGs where copyExternalImageToTexture leaves alpha=0"); the JPEG rows show
+that false on this upload path, where a JPEG's alpha was kept and the tiles drew. (3) The WGSL keeps the alpha only
+when the provider's `hasAlphaChannel` is true and writes 1.0 otherwise; the GLSL twin returns the sampled alpha
+always. (4) Not measured: an `HTMLImageElement` source, pixels handed over as typed arrays, another browser.
+
+- **Closes when:** a behaviour spec pins both branches (a source with alpha keeps it; a provider that declares none
+  gets 1.0) with an inertness mutant, the comment says what the code does, and a landing cell draws Web Mercator
+  imagery (`KIT-NO-WEB-MERCATOR-IMAGERY-CELL`).
+
+### SAMPLED-POSITION-PACKED-EVALUATION-OFF — the packed position evaluator is behind a switch that is off, because its results differ from `SampledProperty`'s — **OPEN** (engine, DataSources; found by the Karma suite on the landing tree, both renderers)
+
+With the evaluator on for every property, as the handed-over tree had it, four upstream specs that pass on Batch 1716
+failed on WebGL and on WebGPU: `DataSources/SampledPositionProperty > can set interpolationAlgorithm and degree`
+(`Expected 6 to equal 3`, raised at `PackedSampledPositionEvaluator.ts:314`; the evaluator's result scratch array has
+six elements, `:80`) and three `DataSources/CzmlDataSource` velocity-reference specs, whose results moved in the
+fourteenth decimal place. Batch 1721 puts the evaluator behind `SampledPositionProperty.packedEvaluation`, default
+`false` (audit row `S35`, FEATURE_INVENTORY.md B.12). With the switch off all four pass, which is how the evaluator
+was shown to be their cause. The evaluator's own code is as it was: turning the switch on gives those four results
+again.
+
+- **Closes when:** with the switch on, the upstream `SampledPositionProperty` and `CzmlDataSource` Karma suites pass
+  (the evaluator hands an interpolation algorithm what `SampledProperty` hands it, and its results equal
+  `SampledProperty`'s within the specs' epsilon), and a Node spec holds that. The default flips only after that and
+  the seat's review.
+
+### MODEL-GLSL-CUSTOM-SHADER-TRANSLATION-SILENT — a GLSL `CustomShader` that cannot be translated for WebGPU is dropped without a message, and no browser row draws a translated one — **OPEN** (engine and probe kit; read from source on the landing tree)
+
+The one-go landing (Batches 1718 and 1721) translates a model's GLSL `fragmentShaderText` to WGSL on WebGPU
+(`WebGPUModelCustomShaderTranspiler.ts`, called from `WebGPUModelBuffersAndCustomShaders.ts`). A translation that
+fails stores its reason in its cache entry and the caller does not read it: no warning is logged, and the model draws
+without the shader, as every GLSL-only shader did on Batch 1716. The translator refuses GLSL `vertexShaderText`,
+`fsInput.featureIds`, a `czm_` name other than `czm_modelMaterial`, a sampler declared in the text, a uniform type
+outside its table and more texture uniforms than the model shader has slots. What holds the path today: the Node spec
+`WebGPUWave7BModelCustomShaderAndImagerySpec.mjs` (translation, validation, the refused cases) and one Karma pin of
+the entry condition. Not measured: no landing cell and no Karma spec draws a model with a translated shader, so no
+sitting has compared its picture with WebGL's.
+
+- **Closes when:** a failed translation logs one warning that names its reason, once a shader, and a landing cell
+  draws a model with a GLSL custom shader on both renderers.
+
+### KARMA-REPAIR-READ-FINDINGS — three small things read while the Karma suite's reds were repaired, left as they are — **OPEN** (engine, comments and one helper; read from source on the landing tree)
+
+- Four comments give the model light block as 864 bytes; it is 928 (`MODEL_LIGHT_UNIFORM_BYTES`,
+  `WebGPUModelCameraArena.ts:131`). They are at `WebGPUModelCameraArena.ts:7`, `:63` and `:332` and at
+  `WebGPUModelStageTypesAndConstants.ts:326`.
+- `create1x1Texture` (`WebGPUPlaceholderTextures.ts:26`) hands `writeTexture` the array's whole buffer with no
+  offset, which is wrong for a typed array that views part of a larger buffer. The two calls in
+  `createPlaceholderTexture` pass fresh arrays, so nothing is wrong there; other callers were not read.
+- `WebGPUPipelineDescriptorBuilder` upgrades `depth32float` with stencil to `depth32float-stencil8`, a format a
+  device must grant, where Batch 1716 upgraded it to `depth24plus-stencil8`. The comment at
+  `WebGLStubPipelineExtractor.ts:226` still names the old format. No caller in the engine source hands the builder
+  `depth32float` today (by a search, not by a run).
+
+- **Closes when:** the comments give the constant's value, the helper passes the view's offset and length, and the
+  extractor's comment names the format the builder gives.

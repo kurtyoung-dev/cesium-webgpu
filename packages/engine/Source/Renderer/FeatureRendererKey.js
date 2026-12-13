@@ -262,7 +262,7 @@ const FeatureRendererKey = {
 
   // ── GPU ParticleSystem simulation and indirect billboard draw ──
   // `ParticleSystem` routes here on WebGPU when no custom JavaScript
-  // `updateCallback` is supplied and `enableGpuCompute !== false`. Runs
+  // `updateCallback` is supplied and `enableGpuCompute` is `true`. Runs
   // `ParticleSimulate.wgsl` (`WebGPUParticleComputeDispatcher`) and emits an
   // indexed indirect camera-facing RTE quad draw (`WebGPUParticleSystemRenderer`).
   PARTICLE_SYSTEM: 54,

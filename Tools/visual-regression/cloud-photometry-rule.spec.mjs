@@ -105,13 +105,36 @@ function paintSaturatedDisc(rgba, { width, centreX, centreY, radiusPixels }) {
 // 1. The operator this module inverts is still the operator the shader applies
 // ---------------------------------------------------------------------------
 
-test("the pinned Reinhard operator is the one the cloud march applies", () => {
+test("the pinned Reinhard operator is the one the cloud march applies", async () => {
   const shaderPath = path.join(REPO_ROOT, REINHARD_OPERATOR_PIN.file);
   assert.ok(
     fs.existsSync(shaderPath),
     `pinned shader path does not exist: ${REINHARD_OPERATOR_PIN.file}`,
   );
-  const source = fs.readFileSync(shaderPath, "utf8");
+  const raw = fs.readFileSync(shaderPath, "utf8");
+  // The march tone-maps its radiance unless the scene opts in to linear HDR,
+  // which compiles the march with CLOUD_LINEAR_HDR. The inverse inverts the
+  // tone-mapping arm, so the operator is read from the shader as the march
+  // compiles without that define, through the engine's own preprocessor.
+  const { preprocess, shaderDefines } = await import("./lib/wgsl-variant.mjs");
+  const { ShaderDefineExt2 } = shaderDefines;
+  const toneMapFunction = raw.slice(
+    raw.indexOf("fn cloudToneMappedRadiance("),
+    raw.indexOf("\n}", raw.indexOf("fn cloudToneMappedRadiance(")),
+  );
+  assert.deepEqual(
+    [...toneMapFunction.matchAll(/\/\/>>ifdef\s+([A-Z0-9_]+)/g)].map(
+      (match) => match[1],
+    ),
+    ["CLOUD_LINEAR_HDR"],
+    "CLOUD_LINEAR_HDR is the one define that branches the tone-map function",
+  );
+  const linear = preprocess(raw, 0, 0, 0, ShaderDefineExt2.CLOUD_LINEAR_HDR);
+  assert.ok(
+    !linear.includes(REINHARD_OPERATOR_PIN.mapLine),
+    "the linear-HDR arm applies no Reinhard map, so the inverse has nothing to invert there",
+  );
+  const source = preprocess(raw, 0, 0, 0, 0);
   const lines = source.split(/\r?\n/);
   const exposeIndex = lines.findIndex((line) =>
     line.includes(REINHARD_OPERATOR_PIN.exposeLine),

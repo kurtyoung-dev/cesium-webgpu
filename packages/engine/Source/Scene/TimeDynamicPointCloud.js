@@ -19,6 +19,7 @@ import PointCloudShading from "./PointCloudShading.js";
 import SceneMode from "./SceneMode.js";
 import ShadowMode from "./ShadowMode.js";
 import WasmPointCloudBridge from "./WasmPointCloudBridge.js";
+import { isCesiumWasmAccelerationEnabled } from "./WasmLoader.js";
 
 /**
  * Provides playback of time-dynamic point cloud data.
@@ -709,7 +710,15 @@ function renderFrame(that, frame, updateState, frameState) {
   pointCloud.geometricErrorScale = shading.geometricErrorScale;
   pointCloud.maximumAttenuation = getMaximumAttenuation(that);
 
-  if (that.sortTransparentPoints && !defined(pointCloud._cpuSortPositionsSOA)) {
+  // The CPU copy of the positions, the camera distances and the sorted point
+  // order are computed only when the WebAssembly acceleration paths are
+  // enabled.
+  const wasmAcceleration = isCesiumWasmAccelerationEnabled();
+  if (
+    wasmAcceleration &&
+    that.sortTransparentPoints &&
+    !defined(pointCloud._cpuSortPositionsSOA)
+  ) {
     extractPointCloudPositionsSOA(pointCloud);
   }
 
@@ -722,10 +731,12 @@ function renderFrame(that, frame, updateState, frameState) {
   ) {
     if (!that._pointCloudBridge) {
       that._pointCloudBridge = new WasmPointCloudBridge();
-      void that._pointCloudBridge.loadWasm();
+      if (wasmAcceleration) {
+        void that._pointCloudBridge.loadWasm();
+      }
     }
     const bridge = that._pointCloudBridge;
-    if (!bridge.wasmReady) {
+    if (wasmAcceleration && !bridge.wasmReady) {
       void bridge.loadWasm();
     }
     const count = pointCloud._pointsLength;
@@ -749,7 +760,9 @@ function renderFrame(that, frame, updateState, frameState) {
       bridge.useGPUSort = true;
     }
 
-    const soa = extractPointCloudPositionsSOA(pointCloud);
+    const soa = wasmAcceleration
+      ? extractPointCloudPositionsSOA(pointCloud)
+      : undefined;
     const cameraWC = frameState.camera?.positionWC;
     if (defined(soa) && soa.count >= count && defined(cameraWC)) {
       const invModel = Matrix4.inverseTransformation(
@@ -774,7 +787,9 @@ function renderFrame(that, frame, updateState, frameState) {
     }
 
     bridge.sortByDistance(that._sortDistSq, count, that._sortIndices, context);
-    pointCloud._sortedPointIndices = that._sortIndices.subarray(0, count);
+    if (wasmAcceleration) {
+      pointCloud._sortedPointIndices = that._sortIndices.subarray(0, count);
+    }
   }
 
   try {

@@ -218,46 +218,72 @@ test("queue writes: writeBuffer lands at the offset, writeTexture lands in textu
   assert.equal(subView.mipLevelCount, 1);
 });
 
-test("the real renderer: three frames, a steady frame of nine dispatches, and destroy leaves nothing live", async () => {
-  const api = await harness.loadOceanRenderer();
-  const { device, log } = harness.createRecordingDevice();
-  const prim = harness.makeOceanPrimitive();
-  const frames = await harness.runOceanFrames(api, device, log, prim, 3);
-  assert.equal(frames.length, 3);
-  assert.ok(log.textures.length > 0, "the renderer created textures");
-  assert.ok(log.buffers.length > 0, "the renderer created buffers");
-  assert.equal(log.liveTextures().length, log.textures.length);
-  const steady = frames[2];
-  assert.equal(
-    steady.length,
-    9,
-    `the steady frame dispatches ${steady.map((x) => x.entryPoint)}`,
-  );
-  assert.deepEqual(
-    steady.map((x) => x.entryPoint),
-    [
+// The steady frame on a page that sets nothing: one merge dispatch per mip
+// level (eight levels). With `spdMipPyramid` set, the four single-pass
+// downsample dispatches replace the eight per-level merges.
+const STEADY_FRAMES = [
+  {
+    name: "default (spdMipPyramid unset)",
+    overrides: {},
+    entryPoints: [
       "evolve",
       "horizontalStockham",
       "verticalStockham",
       "merge",
-      "spdDownsample4Mips",
-      "spdDownsample4Mips",
-      "spdDownsample4Mips",
-      "spdDownsample4Mips",
+      ...Array(8).fill("merge"),
       "advectFoam",
     ],
-  );
-  assert.deepEqual(
-    steady.map((x) => x.workgroups[0]),
-    [32, 256, 256, 32, 8, 1, 8, 1, 32],
-  );
-  for (const d of steady) {
-    assert.equal(d.frame, 2);
-    assert.ok(d.code.length > 0 && d.moduleLabel);
+    workgroups: [32, 256, 256, 32, 16, 8, 4, 2, 1, 1, 1, 1, 32],
+  },
+  {
+    name: "spdMipPyramid: true",
+    overrides: { spdMipPyramid: true },
+    entryPoints: [
+      "evolve",
+      "horizontalStockham",
+      "verticalStockham",
+      "merge",
+      ...Array(4).fill("spdDownsample4Mips"),
+      "advectFoam",
+    ],
+    workgroups: [32, 256, 256, 32, 8, 1, 8, 1, 32],
+  },
+];
+
+test("the real renderer: three frames, a steady frame of thirteen dispatches by default and nine with spdMipPyramid set, and destroy leaves nothing live", async () => {
+  const api = await harness.loadOceanRenderer();
+  for (const { name, overrides, entryPoints, workgroups } of STEADY_FRAMES) {
+    const { device, log } = harness.createRecordingDevice();
+    const prim = harness.makeOceanPrimitive(overrides);
+    const frames = await harness.runOceanFrames(api, device, log, prim, 3);
+    assert.equal(frames.length, 3);
+    assert.ok(log.textures.length > 0, "the renderer created textures");
+    assert.ok(log.buffers.length > 0, "the renderer created buffers");
+    assert.equal(log.liveTextures().length, log.textures.length);
+    const steady = frames[2];
+    assert.equal(
+      steady.length,
+      entryPoints.length,
+      `${name}: the steady frame dispatches ${steady.map((x) => x.entryPoint)}`,
+    );
+    assert.deepEqual(
+      steady.map((x) => x.entryPoint),
+      entryPoints,
+      name,
+    );
+    assert.deepEqual(
+      steady.map((x) => x.workgroups[0]),
+      workgroups,
+      name,
+    );
+    for (const d of steady) {
+      assert.equal(d.frame, 2);
+      assert.ok(d.code.length > 0 && d.moduleLabel);
+    }
+    api.destroyWebGPUOceanResources(prim);
+    assert.equal(log.liveTextures().length, 0, name);
+    assert.equal(log.liveBuffers().length, 0, name);
   }
-  api.destroyWebGPUOceanResources(prim);
-  assert.equal(log.liveTextures().length, 0);
-  assert.equal(log.liveBuffers().length, 0);
 });
 
 test("inertness: a destroy that marks nothing turns the accounting check red", async () => {

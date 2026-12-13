@@ -207,9 +207,11 @@ describe("Renderer/WebGPU/WebGPUGlobeSurfaceTextures", function () {
     expect(console.error).toHaveBeenCalled();
   });
 
-  it("applies WebGL's post-translation water-mask Y flip at both WGSL sample sites", function () {
+  // Two sample sites; the first has a toroidal-clipmap and a plain
+  // preprocessor branch, so the source text holds the flip three times.
+  it("applies WebGL's post-translation water-mask Y flip at every WGSL sample site", function () {
     const flip =
       "let waterUV = vec2<f32>(waterUVUnflipped.x, 1.0 - waterUVUnflipped.y);";
-    expect(GlobeTerrainSource.split(flip).length - 1).toBe(2);
+    expect(GlobeTerrainSource.split(flip).length - 1).toBe(3);
   });
 });

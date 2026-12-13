@@ -177,7 +177,6 @@ const USERS = {
     isCompressedTextureFormat: "imported by WebGLStubTexture.ts",
     isExternalImageSource: "imported by WebGLStubTexture.ts",
     mipLevelsFor: "imported by WebGLStubTexture.ts",
-    srgbViewFormatFor: "imported by WebGLStubTexture.ts",
     uploadTexImage2DImmediate: "imported by WebGLStubTexture.ts",
   },
   WebGPUTAAMath: {

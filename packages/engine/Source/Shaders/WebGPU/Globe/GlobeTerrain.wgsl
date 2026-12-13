@@ -215,7 +215,11 @@ struct CameraUniforms {
   //     y = max(czm_eyeHeight, 0) — camera height above the ellipsoid
   //         (WebGL reads the `czm_eyeHeight` automatic uniform in the FS;
   //         the clamped value is packed CPU-side).
-  //     z, w = reserved.
+  //     z = ocean shore detail: 1.0 when `globe.enableOceanShoreDetail` is
+  //         set (the twin of WebGL's APPLY_OCEAN_SHORE_DETAIL define),
+  //         selecting the Lekner-Dorf wet-sand albedo over the linear
+  //         darkening.
+  //     w = reserved.
   // All-zero by default, keeping the fragment gate
   // (`undergroundControl.x > 0.5`) closed and the render unchanged when the
   // feature is off.
@@ -4368,9 +4372,12 @@ fn computeEnhancedOcean(
       coastalEffectiveMask *
       highlightFade *
       oceanTransition;
-    let wetSandDarken =
-      (evaluateLeknerDorfWetAlbedo(baseColor, surfRollers.w) - baseColor) *
-      oceanTransition;
+    var wetSandDarken = -baseColor * (0.45 * surfRollers.w) * oceanTransition;
+    if (camera.undergroundControl.z > 0.5) {
+      wetSandDarken =
+        (evaluateLeknerDorfWetAlbedo(baseColor, surfRollers.w) - baseColor) *
+        oceanTransition;
+    }
     oceanContribution += bubblePlumeColor + wetSandDarken;
     let uvFootprint = max(length(uvDx), length(uvDy)) * tile.oceanWavePhaseB.z;
     let normalVariance = clamp(uvFootprint * uvFootprint * 2.5e9, 0.0, 0.22);
@@ -8402,7 +8409,6 @@ fn globeVectorClip(vectorUv: vec2<f32>, inverse: bool) -> bool {
   return inverse;
 }
 //>>endif
-
 // GLOBE-UNDERGROUND-COLOR — port of GlobeFS.glsl `interpolateByDistance`
 // (lines 159-167). nearFarScalar packs (near, nearValue, far, farValue);
 // returns the value interpolated by the clamped distance ramp. Prefixed
@@ -8444,7 +8450,7 @@ fn fragmentMain(
   // roughly 30 early debug returns below, has a real eye-space normal to emit
   // on slot 1. The vertex shader always writes v_normalEC, so the read is safe
   // regardless of the hasNormals pipeline variant.
-//>>ifdef MATERIAL_APPLY
+//>>ifdef GLOBE_MATERIAL_LIGHTING
   var normalEC = normalize(input.v_normalEC);
 //>>else
   let normalEC = normalize(input.v_normalEC);
@@ -9307,6 +9313,7 @@ fn fragmentMain(
   //>>ifdef MATERIAL_APPLY
   var matInput: czm_MaterialInput;
   matInput.st = geoUV;
+  //>>ifdef GLOBE_MATERIAL_LIGHTING
   // Reuse the `normalEC` hoisted at the top of the function.
   let baseNormalEC = normalize(normalEC);
   matInput.normalEC = baseNormalEC;
@@ -9330,6 +9337,22 @@ fn fragmentMain(
     let tNorthEC = normalize(cross(baseNormalEC, tEastEC));
     matInput.tangentToEyeMatrix = mat3x3<f32>(tEastEC, tNorthEC, baseNormalEC);
   }
+  //>>else
+  // Reuse the `normalEC` hoisted at the top of the function.
+  matInput.normalEC = normalEC;
+  matInput.positionToEyeEC = -input.v_positionEC;
+  // tangentToEyeMatrix: east-north-up frame at the fragment, transformed
+  // to eye space. WebGL builds it via `czm_eastNorthUpToEyeCoordinates`;
+  // the substitution here is the identity, because none of the in-tree globe
+  // materials consume it (BumpMap/NormalMap target Primitive surfaces,
+  // not the globe). If a future globe material needs a true tangent
+  // frame, route the east/north/up basis through additional VS outputs.
+  matInput.tangentToEyeMatrix = mat3x3<f32>(
+    vec3<f32>(1.0, 0.0, 0.0),
+    vec3<f32>(0.0, 1.0, 0.0),
+    vec3<f32>(0.0, 0.0, 1.0),
+  );
+  //>>endif
   matInput.slope = input.v_slope;
   matInput.height = input.v_height;
   matInput.aspect = input.v_aspect;
@@ -9356,6 +9379,7 @@ fn fragmentMain(
   //>>endif
   matInput.waterMask = matWaterMask;
   let m = czm_getMaterial(matInput);
+  //>>ifdef GLOBE_MATERIAL_LIGHTING
   if (dot(m.normal, m.normal) > 1.0e-6) {
     normalEC = normalize(m.normal);
   }
@@ -9377,6 +9401,9 @@ fn fragmentMain(
     ) * m.specular;
     color = color + matSpec * camera.lightColor.rgb * max(m.alpha, 0.0);
   }
+  //>>else
+  color = mix(color, m.diffuse, m.alpha);
+  //>>endif
   alpha = max(alpha, m.alpha);
   //>>endif
 
@@ -10274,6 +10301,15 @@ fn fragmentMain(
   // behaviour for the LIGHTING term and the opposite of what this term exists
   // to do.
   if (tile.hsbShift.w < 1.0) {
+    // Written as a mix rather than as `1 + (floor - 1) * (1 - coverage)`
+    // because only this form is EXACT at both ends in f32. That one reaches the
+    // floor through a subtract and a multiply, and at the shipped 0.15 the round
+    // trip lands two units in the last place low - on every fragment no night
+    // layer covers, which is every street-altitude frame and every globe that
+    // switched the night imagery off. This returns the floor's own bits at zero
+    // coverage and exactly 1.0 at full coverage, so the uncovered path is the
+    // identity of what the packer sent and the covered path is the identity of
+    // the colour underneath it.
     let effectiveNightDarkness = mix(tile.hsbShift.w, 1.0, clamp(nightImageryCoverage, 0.0, 1.0));
     color = color * mix(1.0, effectiveNightDarkness, nightBlend);
   }
@@ -10318,7 +10354,6 @@ fn fragmentMain(
     );
   }
 //>>endif
-
   // Lambert diffuse lighting and shadow receive.
   if (camera.enableLighting > 0.5) {
     // WebGL's two lighting arms read two different normals, as the normal-source

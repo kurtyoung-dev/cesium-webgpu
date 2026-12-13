@@ -36,7 +36,8 @@ import {
 enableEngineTsResolution();
 
 const ENG = "../../packages/engine/Source";
-const Cartesian3 = (await import(`${ENG}/Core/Cartesian3.js`)).default;
+const Cartesian3 = (await import("../../packages/core/Source/Cartesian3.js"))
+  .default;
 const OceanSurfacePrimitive = (
   await import(`${ENG}/Scene/OceanSurfacePrimitive.js`)
 ).default;
@@ -619,10 +620,13 @@ async function assertUnderwaterRendererLifecycle({ transform } = {}) {
   const prim = new OceanSurfacePrimitive({
     anchorPosition: Cartesian3.fromDegrees(-149.8, -17.5, 0.0),
     celestialReflection: true,
+    underwaterGodRays: true,
+    underwaterWaveCeiling: true,
   });
 
   const timestampLabels = [];
   const runFrame = async (frameNumber, cameraAltM, opts = {}) => {
+    const p = opts.prim ?? prim;
     log.beginFrame(frameNumber);
     const camPos = Cartesian3.fromDegrees(-149.8, -17.5, cameraAltM);
     const fsObj = makeOceanFrameState(device, {
@@ -644,15 +648,15 @@ async function assertUnderwaterRendererLifecycle({ transform } = {}) {
     fsObj.camera = { positionWC: camPos };
     fsObj.mode = 3;
     if (opts.wholeEarthCdlod) {
-      prim._wholeEarthCdlod = true;
-      prim._cdlodNodeData = new Float32Array([
+      p._wholeEarthCdlod = true;
+      p._cdlodNodeData = new Float32Array([
         0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0,
       ]);
-      prim._cdlodLeafCount = 1;
+      p._cdlodLeafCount = 1;
     } else {
-      prim._wholeEarthCdlod = false;
+      p._wholeEarthCdlod = false;
     }
-    prim.update(fsObj);
+    p.update(fsObj);
     await new Promise((done) => setImmediate(done));
     return fsObj;
   };
@@ -769,7 +773,35 @@ async function assertUnderwaterRendererLifecycle({ transform } = {}) {
     0.0,
   );
 
-  // 4. Full GPU handle teardown: 0 leaked textures or buffers.
+  // 4. The same dive with underwaterGodRays absent: 0 god-ray dispatches and
+  // a zero god-ray slot in the ocean uniforms.
+  const primOff = new OceanSurfacePrimitive({
+    anchorPosition: Cartesian3.fromDegrees(-149.8, -17.5, 0.0),
+    celestialReflection: true,
+  });
+  assert.equal(primOff.underwaterGodRays, false);
+  assert.equal(primOff.underwaterWaveCeiling, false);
+  await runFrame(12, -12.0, { prim: primOff });
+  await runFrame(13, -12.0, { prim: primOff });
+  const fsOff = await runFrame(14, -12.0, { prim: primOff });
+  const offGodRays = log.dispatches.filter(
+    (d) => d.frame >= 12 && d.frame <= 14 && isGodRayDispatch(d),
+  );
+  assert.equal(offGodRays.length, 0);
+  assert.equal(fsOff.commandList.length, 1);
+  // With underwaterWaveCeiling absent the dive keeps the airborne pipeline.
+  const offPipe = fsOff.commandList[0].pipeline;
+  assert.ok(!String(offPipe.label ?? "").includes("/submerged=1"));
+  assert.equal(offPipe.descriptor.depthStencil.depthWriteEnabled, true);
+  const offBG = fsOff.commandList[0].bindGroupResolvers[0]();
+  const offEntry1 = offBG.descriptor.entries.find((e) => e.binding === 1);
+  assert.equal(
+    new Float32Array(offEntry1.resource.buffer.bytes.buffer, 0, 76)[62],
+    0.0,
+  );
+  api.destroyWebGPUOceanResources(primOff);
+
+  // 5. Full GPU handle teardown: 0 leaked textures or buffers.
   api.destroyWebGPUOceanResources(prim);
   assert.equal(log.liveTextures().length, 0);
   assert.equal(log.liveBuffers().length, 0);

@@ -126,9 +126,9 @@ const SWEEP_EXTINCTION = Object.freeze([
  * registered site.
  *
  * Not free literals: `A4` re-derives the geocentric radius from the WGS84
- * semi-axes read out of `Core/Ellipsoid.js`, ties the height to the registered
+ * semi-axes read out of `@cesium/core` Ellipsoid, ties the height to the registered
  * site, and ties the solar semi-diameter to `CesiumMath.SOLAR_RADIUS` read out
- * of `Core/Math.js` over the Earth-Sun distance range. The values themselves
+ * of `@cesium/core` Math over the Earth-Sun distance range. The values themselves
  * are what the 2026-08-28 sweep's scene publishes.
  */
 const ACQUIRED_SITE_GEOMETRY = Object.freeze({

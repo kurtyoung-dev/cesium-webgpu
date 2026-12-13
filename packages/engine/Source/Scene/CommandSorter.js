@@ -15,6 +15,7 @@ import {
   compareCommandOrdering,
   normalizeCommandOrderingList,
 } from "../Renderer/CommandOrdering.js";
+import { isCesiumWasmAccelerationEnabled } from "./WasmLoader.js";
 import WasmSortBridge from "./WasmSortBridge.js";
 
 let _sortBridge;
@@ -112,19 +113,21 @@ function executeTranslucentCommandsBackToFront(
   invertClassification,
 ) {
   normalizeCommandOrderingList(commands);
-  const sortBridge = getSortBridge();
-  const threshold = scene._wasmSortThresholdOverride ?? sortBridge.threshold;
   let sortedByBridge = false;
-  if (commands.length >= threshold) {
-    if (!sortBridge.wasmReady) {
-      void sortBridge.loadWasm();
-    } else {
-      sortedByBridge = sortBridge.sortCommandsInPlace(
-        commands,
-        scene.camera.positionWC,
-        true,
-        false,
-      );
+  if (isCesiumWasmAccelerationEnabled()) {
+    const sortBridge = getSortBridge();
+    const threshold = scene._wasmSortThresholdOverride ?? sortBridge.threshold;
+    if (commands.length >= threshold) {
+      if (!sortBridge.wasmReady) {
+        void sortBridge.loadWasm();
+      } else {
+        sortedByBridge = sortBridge.sortCommandsInPlace(
+          commands,
+          scene.camera.positionWC,
+          true,
+          false,
+        );
+      }
     }
   }
   if (!sortedByBridge) {
@@ -148,19 +151,21 @@ function executeTranslucentCommandsFrontToBack(
   invertClassification,
 ) {
   normalizeCommandOrderingList(commands);
-  const sortBridge = getSortBridge();
-  const threshold = scene._wasmSortThresholdOverride ?? sortBridge.threshold;
   let sortedByBridge = false;
-  if (commands.length >= threshold) {
-    if (!sortBridge.wasmReady) {
-      void sortBridge.loadWasm();
-    } else {
-      sortedByBridge = sortBridge.sortCommandsInPlace(
-        commands,
-        scene.camera.positionWC,
-        false,
-        true,
-      );
+  if (isCesiumWasmAccelerationEnabled()) {
+    const sortBridge = getSortBridge();
+    const threshold = scene._wasmSortThresholdOverride ?? sortBridge.threshold;
+    if (commands.length >= threshold) {
+      if (!sortBridge.wasmReady) {
+        void sortBridge.loadWasm();
+      } else {
+        sortedByBridge = sortBridge.sortCommandsInPlace(
+          commands,
+          scene.camera.positionWC,
+          false,
+          true,
+        );
+      }
     }
   }
   if (!sortedByBridge) {

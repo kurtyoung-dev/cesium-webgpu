@@ -59,6 +59,7 @@ const defaultImageSize = new Cartesian2(1.0, 1.0);
  * @param {number} [options.mass=1.0] Sets the minimum and maximum mass of particles in kilograms.
  * @param {number} [options.minimumMass] Sets the minimum bound for the mass of a particle in kilograms. A particle's actual mass will be chosen as a random amount above this value.
  * @param {number} [options.maximumMass] Sets the maximum mass of particles in kilograms. A particle's actual mass will be chosen as a random amount below this value.
+ * @param {boolean} [options.enableGpuCompute=false] <code>true</code> to simulate and draw the particles on the GPU when the renderer supports it, the scene is 3D, the emitter is a sphere, circle, cone or box emitter and no <code>updateCallback</code> is set. This option is experimental.
  * @demo {@link https://cesium.com/learn/cesiumjs-learn/cesiumjs-particle-systems/|Particle Systems Tutorial}
  * @demo {@link https://sandcastle.cesium.com/?id=particle-system|Particle Systems Tutorial Demo}
  * @demo {@link https://sandcastle.cesium.com/?id=particle-system-fireworks|Particle Systems Fireworks Demo}
@@ -159,7 +160,18 @@ class ParticleSystem {
 
     this._updateParticlePool = true;
     this._particleEstimate = 0;
-    this.enableGpuCompute = options.enableGpuCompute ?? true;
+    /**
+     * When <code>true</code>, the particles are simulated and drawn on the GPU
+     * when the renderer supports it, the scene is 3D, the emitter is a
+     * {@link SphereEmitter}, {@link CircleEmitter}, {@link ConeEmitter} or
+     * {@link BoxEmitter}, and no <code>updateCallback</code> is set. Otherwise
+     * the particles are simulated on the CPU and drawn as billboards.
+     *
+     * @type {boolean}
+     * @default false
+     * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+     */
+    this.enableGpuCompute = options.enableGpuCompute ?? false;
     this._lastContext = undefined;
     this._loadedImageSourceKey = undefined;
     this._loadedImageElement = undefined;
@@ -270,7 +282,7 @@ class ParticleSystem {
     if (
       defined(fr) &&
       is3DMode &&
-      this.enableGpuCompute !== false &&
+      this.enableGpuCompute === true &&
       !defined(this.updateCallback) &&
       defined(gpuEmitter)
     ) {

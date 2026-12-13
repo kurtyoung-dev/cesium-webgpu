@@ -16,6 +16,7 @@ import {
 } from "@cesium/core";
 import TerrainEncoding from "../Core/TerrainEncoding.js";
 import TerrainProvider from "../Core/TerrainProvider.js";
+import WasmLoader from "../Scene/WasmLoader.js";
 import WasmQuantizedMeshBridge from "../Scene/WasmQuantizedMeshBridge.js";
 import createTaskProcessorWorker from "./createTaskProcessorWorker.js";
 
@@ -573,11 +574,17 @@ function createVerticesFromQuantizedTerrainMesh(
   parameters,
   transferableObjects,
 ) {
+  WasmLoader.accelerationEnabled =
+    parameters.wasmAcceleration ?? WasmLoader.accelerationEnabled;
   const vertexCount = parameters.quantizedVertices.length / 3;
   const threshold =
     parameters._wasmThresholdOverride ?? _workerQuantizedMeshBridge.threshold;
 
-  if (!parameters._forceJSFallback && vertexCount >= threshold) {
+  if (
+    WasmLoader.accelerationEnabled &&
+    !parameters._forceJSFallback &&
+    vertexCount >= threshold
+  ) {
     if (_workerQuantizedMeshBridge.wasmReady) {
       const wasmRes = _workerQuantizedMeshBridge.tessellateMesh(
         parameters,

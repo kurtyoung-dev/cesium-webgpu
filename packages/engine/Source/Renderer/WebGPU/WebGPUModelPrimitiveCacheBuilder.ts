@@ -6,6 +6,7 @@ import { getDeviceRuntimeCapabilities } from "./WebGPUDeviceRuntimeCapabilities.
 import {
   packNormalsToSnorm1010102,
   packTangentsToSnorm1010102,
+  shouldPackModelNormalsTangents,
 } from "./WebGPUModelVertexPacking.js";
 import { realizeModelPrimitiveTopology } from "./WebGPUModelTopology.js";
 import { AlphaModes } from "../../Scene/Model/ModelMaterialInfo.js";
@@ -27,7 +28,6 @@ import {
 import { destroyPrimitiveCacheResources } from "./WebGPUModelCacheCleanup.js";
 import {
   createMaterialTextures,
-  createModelSlotTextureView,
   destroyOwnedModelTextureBestEffort,
 } from "./WebGPUModelMaterialTextures.js";
 import {
@@ -127,8 +127,10 @@ export function ensurePrimitiveCache(
       `Prim position`,
     );
 
-    const packNormalsTangents =
-      getDeviceRuntimeCapabilities(device).snorm1010102;
+    const packNormalsTangents = shouldPackModelNormalsTangents(
+      device,
+      getDeviceRuntimeCapabilities(device).snorm1010102,
+    );
 
     // Normal buffer
     if (geometry.hasNormals) {
@@ -560,34 +562,20 @@ export function ensurePrimitiveCache(
     // this cache the rebuild would have to re-create the views every
     // frame from `textures.*`.
     primCache.textureViews = {
-      baseColor: createModelSlotTextureView(
-        pipelineCache,
-        textures.baseColor,
-        "srgb",
-      ),
+      baseColor: pipelineCache.getDefaultTextureView(textures.baseColor),
       normal: pipelineCache.getDefaultTextureView(textures.normal),
       metallicRoughness: pipelineCache.getDefaultTextureView(
         textures.metallicRoughness,
       ),
-      emissive: createModelSlotTextureView(
-        pipelineCache,
-        textures.emissive,
-        "srgb",
-      ),
+      emissive: pipelineCache.getDefaultTextureView(textures.emissive),
       occlusion: pipelineCache.getDefaultTextureView(textures.occlusion),
       clearcoat: pipelineCache.getDefaultTextureView(textures.clearcoat),
-      specularColor: createModelSlotTextureView(
-        pipelineCache,
+      specularColor: pipelineCache.getDefaultTextureView(
         textures.specularColor,
-        "srgb",
       ),
       anisotropy: pipelineCache.getDefaultTextureView(textures.anisotropy),
       iridescence: pipelineCache.getDefaultTextureView(textures.iridescence),
-      sheenColor: createModelSlotTextureView(
-        pipelineCache,
-        textures.sheenColor,
-        "srgb",
-      ),
+      sheenColor: pipelineCache.getDefaultTextureView(textures.sheenColor),
       thickness: pipelineCache.getDefaultTextureView(textures.thickness),
       clearcoatRoughness: pipelineCache.getDefaultTextureView(
         textures.clearcoatRoughness,
@@ -617,6 +605,11 @@ export function ensurePrimitiveCache(
       occlusion: occlusionSampler || defSampler,
       def: defSampler,
     };
+    // A slot whose texture has not arrived yet was given the default sampler
+    // above. The deferred refresh resolves the texture's own sampler through
+    // this when the texture arrives, so the slot's sampler follows its texture.
+    primCache.resolveTextureSampler = (reader) =>
+      pipelineCache.getSamplerForReader(reader);
     // Track texture entries on the primCache. The full merged group 1
     // bind group is built per frame at the draw command emission site;
     // this is just the cached texture portion.

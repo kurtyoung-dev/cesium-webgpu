@@ -159,6 +159,7 @@ const AXES = [
   "applySurfaceWeathering",
   "applyTerrainPbrSynthesis",
   "applyEnhancedOcean",
+  "applyOceanShoreDetail",
 ];
 
 function combinationAt(index) {
@@ -243,6 +244,7 @@ function makeOptions(combo, context, SceneMode, TerrainQuantization) {
     applySurfaceWeathering: combo.applySurfaceWeathering,
     applyTerrainPbrSynthesis: combo.applyTerrainPbrSynthesis,
     applyEnhancedOcean: combo.applyEnhancedOcean,
+    applyOceanShoreDetail: combo.applyOceanShoreDetail,
     applySplit: false,
     hasWaterMask: false,
     showReflectiveOcean: false,
@@ -459,5 +461,40 @@ test("C3 — CONTROL: an unmutated re-bundle still passes A1", async () => {
     collisions(sweep(control)),
     [],
     "the re-bundle reports a collision on unmutated source, so C1 and C2 prove nothing",
+  );
+});
+
+// ---------------------------------------------------------------------------
+// D — the ocean shore detail switch reaches the fragment defines only when set
+// ---------------------------------------------------------------------------
+
+function fragmentDefinesFor(optionsPatch) {
+  const { SceneMode, TerrainQuantization } = LIVE;
+  const probe = makeContext();
+  const options = makeOptions(
+    combinationAt(0),
+    probe.context,
+    SceneMode,
+    TerrainQuantization,
+  );
+  delete options.applyOceanShoreDetail;
+  Object.assign(options, optionsPatch);
+  newShaderSet(LIVE).getShaderProgram(options);
+  return probe.created[0].defines.split("|");
+}
+
+test("D1 — applyOceanShoreDetail unset: APPLY_OCEAN_SHORE_DETAIL is not defined", () => {
+  assert.equal(
+    fragmentDefinesFor({}).includes("APPLY_OCEAN_SHORE_DETAIL"),
+    false,
+  );
+});
+
+test("D2 — applyOceanShoreDetail true: APPLY_OCEAN_SHORE_DETAIL is defined", () => {
+  assert.equal(
+    fragmentDefinesFor({ applyOceanShoreDetail: true }).includes(
+      "APPLY_OCEAN_SHORE_DETAIL",
+    ),
+    true,
   );
 });

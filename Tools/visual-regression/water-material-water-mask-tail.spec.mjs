@@ -1,5 +1,5 @@
 // water-material-water-mask-tail.spec.mjs - NEW-WATER-GLOBE-MATERIAL-WATER-MASK, the CPU half.
-// @purpose Pins the TileUniforms tail that hands a WebGPU globe material its water mask: the WGSL layout derived from GlobeTerrain.wgsl's struct text by the uniform address-space rules (hasRawWaterMask at float 496, explicit pad, 2,000 bytes in the same 2,048-byte slice) agreeing with WebGPUGlobeSurfaceTypes.ts, and the real tile packer writing the lane from the mask alone (1 with a mask whether or not showWaterEffect is on, 0 without a mask, on a subsequent pass or without a texture) while leaving floats 0-495 as they were; each check has an executed inertness mutant that must turn it red.
+// @purpose Pins the TileUniforms tail that hands a WebGPU globe material its water mask: the WGSL layout derived from GlobeTerrain.wgsl's struct text by the uniform address-space rules (hasRawWaterMask at float 496, then the terrain PBR control and ENU phase, 2,000 bytes in the same 2,048-byte slice) agreeing with WebGPUGlobeSurfaceTypes.ts, and the real tile packer writing the lane from the mask alone (1 with a mask whether or not showWaterEffect is on, 0 without a mask, on a subsequent pass or without a texture) while leaving floats 0-495 and 497-499 as they were; each check has an executed inertness mutant that must turn it red.
 // @status ACTIVE
 //
 // WHY A SEPARATE LANE. WebGL defines HAS_WATER_MASK from the provider's mask and
@@ -115,6 +115,7 @@ const REAL = [
   "WebGPUGlobeLightingFade.ts",
   "GlobeNightImagery.js",
   "GlobeOceanWaveClock.js",
+  "GlobeSurfaceWeathering.ts",
   "SceneMode.js",
 ];
 
@@ -257,6 +258,13 @@ const CASES = [
   },
 ];
 
+// The members after the lane: the terrain PBR control (float 497, 0 unless
+// terrain PBR synthesis is switched on) and the terrain ENU phase (498-499,
+// written for every tile with a rectangle and read only under the terrain
+// defines). The lane must write neither.
+const TERRAIN_PBR_CONTROL_FLOAT = 497;
+const FLOATS_AFTER_LANE = [497, 498, 499];
+
 /** Every way the packed lane differs from the GLSL HAS_WATER_MASK law. */
 function laneFindings(ns) {
   const findings = [];
@@ -265,10 +273,15 @@ function laneFindings(ns) {
     const got = {
       length: data.length,
       lane: data[ns.HAS_RAW_WATER_MASK_OFFSET],
-      pad: [497, 498, 499].map((i) => data[i]),
+      terrainPbrControl: data[TERRAIN_PBR_CONTROL_FLOAT],
       flagX: data[ns.FLAGS_OFFSET],
     };
-    const want = { length: 500, lane: c.lane, pad: [0, 0, 0], flagX: c.flagX };
+    const want = {
+      length: 500,
+      lane: c.lane,
+      terrainPbrControl: 0,
+      flagX: c.flagX,
+    };
     if (JSON.stringify(got) !== JSON.stringify(want)) {
       findings.push({ case: c.name, got, want });
     }
@@ -325,7 +338,7 @@ test("L1: the uniform-rule layout of TileUniforms puts hasRawWaterMask at float 
 test("L2: the tail moves no base member: every offset is the one the struct had without it (1,984 bytes), and the slice stays 2,048 bytes", () => {
   const { offsets, size } = structLayout(WGSL, "TileUniforms");
   const base = WGSL.replace(
-    /^ {2}hasRawWaterMask: f32,\n[\s\S]*?^ {2}_padTileTail1: vec2<f32>,\n/m,
+    /^ {2}hasRawWaterMask: f32,\n[\s\S]*?^ {2}terrainEnuPhase: vec2<f32>,\n/m,
     "",
   );
   assert.notEqual(base, WGSL, "tail removal anchor");
@@ -347,12 +360,12 @@ test("L3 (control): the calculator sees alignment - an f32 put ahead of vectorMe
   assert.notDeepEqual(layoutFindings(ns, moved), []);
 });
 
-test("P1: the real packer writes hasRawWaterMask from the mask alone (showWaterEffect off or on), 0 without a mask, a texture or on a subsequent pass, and zeros 497-499", async () => {
+test("P1: the real packer writes hasRawWaterMask from the mask alone (showWaterEffect off or on), 0 without a mask, a texture or on a subsequent pass, and leaves the terrain PBR control (497) at its default 0", async () => {
   const ns = await nsPromise;
   assert.deepEqual(laneFindings(ns), []);
 });
 
-test("P2: floats 0-495 are what the packer writes with the new lane unreachable (the lane writes nothing below 496)", async () => {
+test("P2: floats 0-495 and 497-499 are what the packer writes with the new lane unreachable (the lane writes nothing but 496)", async () => {
   const ns = await nsPromise;
   const without = await importPacker([
     swap(
@@ -369,6 +382,11 @@ test("P2: floats 0-495 are what the packer writes with the new lane unreachable 
       Array.from(a.subarray(0, 496)),
       Array.from(b.subarray(0, 496)),
       c.name,
+    );
+    assert.deepEqual(
+      FLOATS_AFTER_LANE.map((i) => a[i]),
+      FLOATS_AFTER_LANE.map((i) => b[i]),
+      `${c.name}: the members after the lane`,
     );
   }
 });

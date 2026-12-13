@@ -31,9 +31,17 @@ import {
 } from "./lib/ocean-fft-device-harness.mjs";
 import { compileComputeModule } from "./lib/wgsl-compute-exec.mjs";
 import { importMutated } from "./lib/import-mutated.mjs";
-import OceanSurfacePrimitive from "../../packages/engine/Source/Scene/OceanSurfacePrimitive.js";
-import GlobeWaterOcean from "../../packages/engine/Source/Scene/GlobeWaterOcean.js";
-import VerticalDatum from "../../packages/engine/Source/Core/VerticalDatum.js";
+
+import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
+
+enableEngineTsResolution();
+
+const { default: OceanSurfacePrimitive } =
+  await import("../../packages/engine/Source/Scene/OceanSurfacePrimitive.js");
+const { default: GlobeWaterOcean } =
+  await import("../../packages/engine/Source/Scene/GlobeWaterOcean.js");
+const { default: VerticalDatum } =
+  await import("../../packages/engine/Source/Core/VerticalDatum.js");
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..", "..");
@@ -315,20 +323,43 @@ test("dispatches per frame: 2 inverse-FFT dispatches on Stockham, 32 on ping-pon
   const ifft = (frame) =>
     frame.filter((d) => /Step$|Stockham$/.test(d.entryPoint)).length;
   const steady = (run) => run.frames.at(-1);
-  // Measured: bake frame 11 vs 41, steady frame 9 vs 39 (+4 SPD mip + 1 foamAdvect dispatches).
-  assert.equal(st.bake.length, 11);
-  assert.equal(pp.bake.length, 41);
-  assert.equal(steady(st).length, 9);
-  assert.equal(steady(pp).length, 39);
+  // Measured: bake frame 15 vs 45, steady frame 13 vs 43 (+8 merge mip + 1
+  // foamAdvect dispatches; spdMipPyramid is off by default).
+  assert.equal(st.bake.length, 15);
+  assert.equal(pp.bake.length, 45);
+  assert.equal(steady(st).length, 13);
+  assert.equal(steady(pp).length, 43);
   assert.equal(ifft(steady(st)), 2);
   assert.equal(ifft(steady(pp)), 32);
   for (const d of st.bake.filter((x) => x.entryPoint.endsWith("Stockham"))) {
     assert.deepEqual(d.workgroups, [N, CASCADES, 1]);
   }
+  // multiRateCascades is off by default: every steady frame transforms all
+  // cascades, as the bake frame does.
   for (const d of steady(st).filter((x) => x.entryPoint.endsWith("Stockham"))) {
+    assert.deepEqual(d.workgroups, [N, CASCADES, 1]);
+  }
+  // With multiRateCascades on, a steady frame transforms one cascade.
+  const api = await loadOceanRenderer();
+  const { device, log } = createRecordingDevice();
+  const prim = makeOceanPrimitive({
+    _ifftKernel: "stockham",
+    _multiRateCascades: true,
+  });
+  const frames = await runOceanFrames(api, device, log, prim, 3);
+  const multiRateSteady = frames
+    .at(-1)
+    .filter((x) => x.entryPoint.endsWith("Stockham"));
+  assert.ok(multiRateSteady.length > 0);
+  for (const d of multiRateSteady) {
     assert.deepEqual(d.workgroups, [N, 1, 1]);
   }
 });
+
+// Compute pipelines one ocean primitive requests, whatever spdMipPyramid says.
+const OCEAN_COMPUTE_PIPELINES = 10;
+const OCEAN_COMPUTE_PIPELINES_NOTE =
+  "10 compute pipelines: MAIN's 9, plus the downsample pipeline 'Ocean SPD mip pipeline', created on both spdMipPyramid arms";
 
 test("the kernel switches at runtime without a re-bake or a new resource", async () => {
   const api = await loadOceanRenderer();
@@ -338,7 +369,11 @@ test("the kernel switches at runtime without a re-bake or a new resource", async
   // All compute pipelines are requested at initialisation, so a switch
   // needs no compile: ten compute pipelines, two of them Stockham.
   const compute = log.pipelines.filter((p) => p.kind === "compute");
-  assert.equal(compute.length, 10);
+  assert.equal(
+    compute.length,
+    OCEAN_COMPUTE_PIPELINES,
+    OCEAN_COMPUTE_PIPELINES_NOTE,
+  );
   assert.deepEqual(
     compute
       .map((p) => p.compute.entryPoint)
@@ -358,11 +393,11 @@ test("the kernel switches at runtime without a re-bake or a new resource", async
       "horizontalStockham",
       "verticalStockham",
       "merge",
-      ...Array(4).fill("spdDownsample4Mips"),
+      ...Array(8).fill("merge"),
       "advectFoam",
     ],
   );
-  assert.equal(back.length, 39);
+  assert.equal(back.length, 43);
   assert.equal(log.textures.length, textures);
   assert.equal(log.buffers.length, buffers);
 });
@@ -538,4 +573,28 @@ test("MUTANT executor: without f32 rounding the executor no longer reproduces th
     compareFields(unrounded, st.output).identical < TOTAL_TEXELS,
     "an executor without f32 rounding must not reproduce the f32 result",
   );
+});
+
+test("spdMipPyramid: off builds each mip level with a merge dispatch; on uses the four downsample dispatches, and falls back to the merges without their pipeline", async () => {
+  const api = await loadOceanRenderer();
+  const { device, log } = createRecordingDevice();
+  const mips = (frame) => ({
+    merge: frame.filter((d) => d.entryPoint === "merge").length,
+    spd: frame.filter((d) => d.entryPoint === "spdDownsample4Mips").length,
+  });
+  const off = makeOceanPrimitive({ _ifftKernel: "stockham" });
+  assert.equal(off.spdMipPyramid, undefined);
+  const offFrames = await runOceanFrames(api, device, log, off, 3);
+  assert.deepEqual(mips(offFrames.at(-1)), { merge: 9, spd: 0 });
+  api.destroyWebGPUOceanResources(off);
+  const on = makeOceanPrimitive({
+    _ifftKernel: "stockham",
+    spdMipPyramid: true,
+  });
+  const onFrames = await runOceanFrames(api, device, log, on, 3);
+  assert.deepEqual(mips(onFrames.at(-1)), { merge: 1, spd: 4 });
+  on._webgpuCache.spdMipPipeline = null;
+  const [fallback] = await runOceanFrames(api, device, log, on, 1);
+  assert.deepEqual(mips(fallback), { merge: 9, spd: 0 });
+  api.destroyWebGPUOceanResources(on);
 });

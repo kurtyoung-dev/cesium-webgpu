@@ -1013,7 +1013,10 @@ test("G4: the day alpha is NOT faded", () => {
 
 /**
  * The weight the composite applies comes from the fragment's own footprint, on
- * both backends, and every unrolled WGSL slot feeds it the raw Jacobian.
+ * both backends, and every WGSL layer site feeds it the raw Jacobian: each of
+ * the sixteen unrolled slots, and the one loop body of the texture-array
+ * layout (`//>>ifdef GLOBE_IMAGERY_ARRAY`), which composites the same sixteen
+ * layers from one binding.
  *
  * This is the seam between the law and the pixels. Everything else in section G
  * would stay green with a weight pinned at one: the constants would still be
@@ -1026,17 +1029,26 @@ test("G4: the day alpha is NOT faded", () => {
  * @returns {boolean} Whether the weight is resolved per fragment on both.
  */
 function weightIsWired(wgsl, shaderSetSource, glsl) {
+  const rawDerivative =
+    /let rawUV_dx = selectLayerUVDerivative\(rawGeoUV_dx, rawWebMercUV_dx, useWMT\);/g;
+  const rawComposite = /applyImageryLayer\([^)]*, rawUV_dx, rawUV_dy\);/g;
+  const count = (text, pattern) => (text.match(pattern) ?? []).length;
+  const arrayStart = "  //>>ifdef GLOBE_IMAGERY_ARRAY\n  let cappedCount";
+  const start = wgsl.indexOf(arrayStart);
+  const end = wgsl.indexOf("  //>>else\n", start);
+  if (start < 0 || end < 0 || wgsl.split(arrayStart).length !== 2) {
+    return false;
+  }
+  const arrayArm = wgsl.slice(start, end);
+  const unrolled = wgsl.slice(0, start) + wgsl.slice(end);
   return (
     /let nightFade = nightImageryFadeWeight\(rawTileUV_dx, rawTileUV_dy, layer\.translationAndScale\.zw, layer\.nightFadeTilePixels\);/.test(
       wgsl,
     ) &&
-    (
-      wgsl.match(
-        /let rawUV_dx = selectLayerUVDerivative\(rawGeoUV_dx, rawWebMercUV_dx, useWMT\);/g,
-      ) ?? []
-    ).length === 16 &&
-    (wgsl.match(/applyImageryLayer\([^)]*, rawUV_dx, rawUV_dy\);/g) ?? [])
-      .length === 16 &&
+    count(arrayArm, rawDerivative) === 1 &&
+    count(arrayArm, rawComposite) === 1 &&
+    count(unrolled, rawDerivative) === 16 &&
+    count(unrolled, rawComposite) === 16 &&
     /g_nightImageryFade = nightImageryFadeWeight\(\s*rawTileTextureCoordinates,\s*textureCoordinateTranslationAndScale\.zw,\s*nightFadeTilePixels\);/.test(
       glsl,
     ) &&
@@ -1075,6 +1087,17 @@ test("G7: INERTNESS — a weight pinned at one in either shader is REJECTED", ()
   );
   assert.notEqual(oneSlotStale, wgslSource);
   assert.equal(weightIsWired(oneSlotStale, shaderSet, glslSource), false);
+  // The first site is the texture-array loop body; the last is an unrolled
+  // slot. Either one left on the clamped Jacobian is the same failure.
+  const rawSite =
+    "let rawUV_dx = selectLayerUVDerivative(rawGeoUV_dx, rawWebMercUV_dx, useWMT);";
+  const lastSite = wgslSource.lastIndexOf(rawSite);
+  const lastSlotStale =
+    wgslSource.slice(0, lastSite) +
+    "let rawUV_dx = uv_dx;" +
+    wgslSource.slice(lastSite + rawSite.length);
+  assert.ok(lastSite > wgslSource.indexOf(rawSite));
+  assert.equal(weightIsWired(lastSlotStale, shaderSet, glslSource), false);
 });
 
 test("G5: the emission thins out with the layer rather than snapping off", () => {

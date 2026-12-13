@@ -11,11 +11,8 @@ import {
   type TwoPhaseCompactionOutput,
   type TwoPhaseOcclusionStats,
 } from "./WebGPUTwoPhaseOcclusionDispatcher.js";
-import {
-  prepareBatchIndirectRunsAndSpheres,
-  type GpuSortDebugCapture,
-  type TwoPhaseIndirectRunRecord,
-} from "./WebGPUSceneRendererCommandBatch.js";
+import { prepareBatchIndirectRunsAndSpheres } from "./WebGPUSceneRendererCommandBatch.js";
+import type { GpuSortDebugCapture } from "./WebGPUSceneRendererHiZAndGpuSort.js";
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
 import type { WebGPUSceneRenderer } from "./WebGPUSceneRenderer.js";
 import {
@@ -23,6 +20,17 @@ import {
   packFrustumPlanesRTE,
   type RTEPoint3Like,
 } from "./WebGPUGPUCuller.js";
+
+export interface TwoPhaseIndirectRunRecord {
+  firstIndex: number;
+  runLen: number;
+  headPipeline: GPURenderPipeline;
+  headBindGroups?: ReadonlyArray<GPUBindGroup>;
+  headDynamicOffsets?: ReadonlyArray<Iterable<number> | undefined>;
+  headVertexBuffers?: ReadonlyArray<{ buffer: GPUBuffer }>;
+  headIndexBuffer: { buffer: GPUBuffer };
+  headIndexFormat: GPUIndexFormat;
+}
 
 function replayIndirectRunsWithBuffer(
   renderPass: GPURenderPassEncoder,

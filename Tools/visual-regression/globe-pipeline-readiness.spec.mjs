@@ -251,10 +251,30 @@ test("the central cache key DOES contain the shader module — the define axis i
   );
   const start = src.indexOf("private generateCacheKey(");
   assert.ok(start > 0, "generateCacheKey not found");
-  const body = src.slice(
+  const ownBody = src.slice(
     start,
     src.indexOf("\n  }", src.indexOf("parts.join", start)),
   );
+  // The descriptor-side parts of the key are built by the shared
+  // `generateRenderPipelineCacheKeyParts` in the descriptor builder; the key is
+  // that helper's parts plus the shader and define segments pushed here.
+  assert.match(
+    ownBody,
+    /const parts = generateRenderPipelineCacheKeyParts\(/,
+    "generateCacheKey no longer starts from the shared key-parts builder",
+  );
+  const builderSrc = readEngine(
+    "packages/engine/Source/Renderer/WebGPU/WebGPURenderPipelineDescriptorBuilder.ts",
+  );
+  const partsStart = builderSrc.indexOf(
+    "export function generateRenderPipelineCacheKeyParts(",
+  );
+  assert.ok(partsStart > 0, "generateRenderPipelineCacheKeyParts not found");
+  const partsBody = builderSrc.slice(
+    partsStart,
+    builderSrc.indexOf("\n}", builderSrc.indexOf("return parts;", partsStart)),
+  );
+  const body = `${partsBody}\n${ownBody}`;
   assert.ok(
     /webgpuObjectIdentity\(\s*vertex\?\.module\s*\)/.test(body) &&
       /webgpuObjectIdentity\(\s*fragment\?\.module\s*\)/.test(body),

@@ -36,9 +36,13 @@ import {
 enableEngineTsResolution();
 
 const ENG = "../../packages/engine/Source";
-const Cartesian3 = (await import(`${ENG}/Core/Cartesian3.js`)).default;
-const Cartographic = (await import(`${ENG}/Core/Cartographic.js`)).default;
-const Ellipsoid = (await import(`${ENG}/Core/Ellipsoid.js`)).default;
+const Cartesian3 = (await import(`../../packages/core/Source/Cartesian3.js`))
+  .default;
+const Cartographic = (
+  await import(`../../packages/core/Source/Cartographic.js`)
+).default;
+const Ellipsoid = (await import(`../../packages/core/Source/Ellipsoid.js`))
+  .default;
 const SceneMode = (await import(`${ENG}/Scene/SceneMode.js`)).default;
 const OceanSurfacePrimitive = (
   await import(`${ENG}/Scene/OceanSurfacePrimitive.js`)
@@ -440,7 +444,10 @@ async function assertSweRendererIntegration({ transform } = {}) {
       return fsObj;
     };
 
-    // 1. MQ-14 Default-off: 0 SWE resources/dispatches, 11 airborne textures + 21 buffers, od[63] === 0.0.
+    // 1. MQ-14 Default-off: 0 SWE resources/dispatches, 11 airborne textures + 29 buffers, od[63] === 0.0.
+    // The 29 include one 48-byte step buffer per slope/displacement mip level
+    // (1..8): the per-level merge path is the default mip pyramid
+    // (`spdMipPyramid` is off by default), and its buffers stay resident.
     await runFrame(1);
     await runFrame(2);
     const fsOff = await runFrame(3);
@@ -453,7 +460,14 @@ async function assertSweRendererIntegration({ transform } = {}) {
     assert.equal(log.buffers.filter(isSweObj).length, 0);
     assert.equal(shaderModules.length, 9);
     assert.equal(log.liveTextures().length, 11);
-    assert.equal(log.liveBuffers().length, 21);
+    assert.equal(log.liveBuffers().length, 29);
+    assert.equal(
+      log
+        .liveBuffers()
+        .filter((b) => /^Ocean slope mip \d+$/.test(String(b.label ?? "")))
+        .length,
+      8,
+    );
     assert.equal(
       new Float32Array(
         entryOf(fsOff, 1).resource.buffer.bytes.buffer,

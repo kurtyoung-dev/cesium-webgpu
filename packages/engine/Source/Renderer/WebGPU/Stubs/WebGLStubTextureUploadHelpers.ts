@@ -755,37 +755,3 @@ export function executeGenerateMipmap(
     );
   }
 }
-
-/**
- * Returns the sRGB view-format twin for an uncompressed/block-compressed UNORM
- * GPU texture format, or `undefined` when no sRGB sibling exists.
- */
-export function srgbViewFormatFor(
-  format: GPUTextureFormat,
-): GPUTextureFormat | undefined {
-  switch (format) {
-    case "rgba8unorm":
-      return "rgba8unorm-srgb";
-    case "bgra8unorm":
-      return "bgra8unorm-srgb";
-    case "bc1-rgba-unorm":
-      return "bc1-rgba-unorm-srgb";
-    case "bc2-rgba-unorm":
-      return "bc2-rgba-unorm-srgb";
-    case "bc3-rgba-unorm":
-      return "bc3-rgba-unorm-srgb";
-    case "bc7-rgba-unorm":
-      return "bc7-rgba-unorm-srgb";
-    case "etc2-rgb8unorm":
-      return "etc2-rgb8unorm-srgb";
-    case "etc2-rgb8a1unorm":
-      return "etc2-rgb8a1unorm-srgb";
-    case "etc2-rgba8unorm":
-      return "etc2-rgba8unorm-srgb";
-    default:
-      if (/^astc-\d+x\d+-unorm$/.test(format)) {
-        return `${format}-srgb` as GPUTextureFormat;
-      }
-      return undefined;
-  }
-}

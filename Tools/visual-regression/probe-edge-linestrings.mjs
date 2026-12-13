@@ -36,7 +36,7 @@
  *      non-edge primitives).
  *
  * Deterministic and Node-side: the emitter `.ts` is esbuild-bundled (its
- * only deps are Core/Cartesian3.js + the scene-FB helper) and
+ * only deps are @cesium/core Cartesian3 + the scene-FB helper) and
  * `extractEdgeGeometry` is exercised directly — no dev server, no GPU, no
  * asset needed (this checkout ships no lineStrings glb; the BENTLEY styled-
  * lines demo references an absent StyledLines asset). The values are mirrored

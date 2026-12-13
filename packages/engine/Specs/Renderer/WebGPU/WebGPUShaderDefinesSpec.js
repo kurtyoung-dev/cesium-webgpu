@@ -149,13 +149,23 @@ describe("Renderer/WebGPU/WebGPUShaderDefines", function () {
       expect(ShaderSourceId.OCEAN_MERGE).toBe(68);
       expect(ShaderSourceId.OCEAN_STOCKHAM_IFFT).toBe(69);
       expect(ShaderSourceId.OCEAN_FOAM_ADVECT).toBe(70);
+      // Later additions, each in the block of its feature.
+      expect(ShaderSourceId.PROCEDURAL_WEATHER_MAP).toBe(48);
+      expect(ShaderSourceId.OCEAN_SLOPE_MIP_SPD).toBe(71);
+      expect(ShaderSourceId.WATER_CLIPMAP_BAKE).toBe(72);
+      expect(ShaderSourceId.OCEAN_CDLOD_INDIRECT).toBe(73);
+      expect(ShaderSourceId.WATER_UNDERWATER_GOD_RAYS).toBe(74);
+      expect(ShaderSourceId.WATER_SHALLOW_SWE).toBe(75);
+      expect(ShaderSourceId.AURORA_RENDER).toBe(96);
+      expect(ShaderSourceId.VEGETATION_SCATTER).toBe(128);
+      expect(ShaderSourceId.VEGETATION_RENDER).toBe(129);
     });
 
     it("pins every declared source ID (no unpinned additions)", function () {
       // As with the defines, this count guard forces a newly-added source
-      // ID to come with its own explicit pin above. IDs 1..47 and 64..70,
-      // with 0 reserved => 54 entries.
-      expect(Object.keys(ShaderSourceId).length).toBe(54);
+      // ID to come with its own explicit pin above. IDs 1..48, 64..75, 96,
+      // 128 and 129, with 0 reserved => 63 entries.
+      expect(Object.keys(ShaderSourceId).length).toBe(63);
     });
 
     it("reserves source ID 0 (no entry uses it)", function () {

@@ -207,6 +207,12 @@ const OIT_REACH_TABLE = [
     "the globe renderer's own field, read back only by the globe's module and pipeline builders",
   ],
   [
+    "Renderer/WebGPU/WebGPUGlobeWaterAndMaterialBindGroups.ts",
+    "_shaderCode: string",
+    "declaration",
+    "the globe material helper's view of the globe renderer's own field: ensureGlobeMaterialCacheEntry's only caller passes the renderer, and the text composes the globe material cache entry's modules, not a draw command",
+  ],
+  [
     "Renderer/WebGPU/WebGPUHtmlBillboardRenderer.ts",
     "cmd._shaderCode = undefined",
     "not-oit-input",

@@ -25,6 +25,8 @@ export default Object.freeze({
     skyAtmosphereShow: true,
     skyAtmosphereMultipleScattering: true,
     skyAtmosphereImprovedMiePhase: true,
+    skyAtmosphereLutExtendedScattering: true,
+    skyAtmosphereLutFollowsAtmosphereCoefficients: true,
     skyAtmosphereRayleighDepolarization: 0.035,
     skyAtmosphereTwilightAirglowStrength: 0.25,
     skyAtmosphereGroundAlbedo: 0.3,

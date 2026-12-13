@@ -327,7 +327,7 @@ export function initGlobeWaterOceanCdlodFacade(facade) {
   facade._wholeEarthCdlod = false;
   facade._autoWholeEarthCdlod = false;
   facade._gpuIndirectCull = false;
-  facade._multiRateCascades = true;
+  facade._multiRateCascades = false;
   facade._cdlodMaxNodes = CDLOD_DEFAULT_MAX_LEAVES;
   facade._harmonicTideModel = undefined;
   facade._hullExclusions = [];
@@ -415,15 +415,15 @@ export function attachGlobeWaterOceanCdlodApi(GlobeWaterOcean) {
      * ocean spectral cascades.
      * @memberof GlobeWaterOcean.prototype
      * @type {boolean}
-     * @default true
+     * @default false
      * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
      */
     multiRateCascades: {
       get: function () {
-        return !(this._multiRateCascades === false);
+        return this._multiRateCascades === true;
       },
       set: function (v) {
-        this._multiRateCascades = !(v === false);
+        this._multiRateCascades = v === true;
         if (defined(this._primitive)) {
           this._primitive.multiRateCascades = this._multiRateCascades;
         }

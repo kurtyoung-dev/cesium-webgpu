@@ -680,7 +680,10 @@ PostProcessStageLibrary.createPbrNeutralTonemappingStage = function (
 };
 
 /**
- * Creates a post-process stage that applies the AgX tonemapping operator.
+ * Creates a post-process stage that applies the AgX-style tonemapping operator
+ * selected by Tonemapper.AGX: scene-linear color after exposure in, display
+ * color out through the inset, log2 encoding, sigmoid and outset, with the
+ * scene color's hue kept in Oklab.
  * @param {boolean} useAutoExposure Whether or not to use auto-exposure.
  * @return {PostProcessStage} A post-process stage that applies AgX tonemapping operator.
  * @private

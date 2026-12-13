@@ -244,9 +244,21 @@ test("obs-1: the WGSL alpha path that made the divergence visible is unchanged",
     /var nightAlpha = clamp\(dot\(normalize\(skyPoint\), lightDirWC\), 0\.0, 1\.0\);/,
   );
   assert.match(skyAtmosphereWgsl, /lightDirWC = normalize\(skyPoint\);/);
+  // The display-referred arm keeps that alpha; the linear-HDR arm bounds the
+  // same mix for unbounded radiance, and the upper-glow raise applies only
+  // when airglow, zodiacal light or the Milky Way glow is enabled (all off by
+  // default).
   assert.match(
     skyAtmosphereWgsl,
-    /let alpha = mix\(finalColor\.b, 1\.0, opacity\);/,
+    /var alpha: f32;\s*if \(linearHdrMode\) \{\s*let boundedBlue = clamp\(1\.0 - exp\(-max\(finalColor\.b, 0\.0\)\), 0\.0, 1\.0\);\s*alpha = clamp\(mix\(boundedBlue, 1\.0, opacity\), 0\.0, 1\.0\);/,
+  );
+  assert.match(
+    skyAtmosphereWgsl,
+    /\} else \{\s*alpha = mix\(finalColor\.b, 1\.0, opacity\);\s*if \(hasUpperGlow\) \{/,
+  );
+  assert.match(
+    skyAtmosphereWgsl,
+    /let hasUpperGlow =\s*u\.airglowIntensity > 0\.0 \|\|\s*u\.zodiacalIntensity > 0\.0 \|\|\s*u\.milkyWayIntensity > 0\.0;/,
   );
   // WebGL's twin, same shape, same file it always lived in.
   const glslCommon = read(
@@ -1112,23 +1124,66 @@ test("S6: both shaders derive a safe geodetic up from the active ellipsoid", () 
 });
 
 test("S6: the add sits in linear scatter space in BOTH shaders", () => {
-  // GLSL: after computeAtmosphereColor, before the tonemap.
-  const glslAdd = skyAtmosphereFs.indexOf("u_eclipseHorizonTwilight > 0.0");
+  // GLSL `main` has two arms: the analytic-sky extension
+  // (SKY_ATMOSPHERE_ANALYTIC_EXT, compiled when the sky opts in to an analytic
+  // term) and the classic path. Each adds the band after its scattering colour
+  // and before its output encoding.
+  const glslMain = skyAtmosphereFs.indexOf("void main");
+  const analyticArm = skyAtmosphereFs.indexOf(
+    "#ifdef SKY_ATMOSPHERE_ANALYTIC_EXT",
+    glslMain,
+  );
+  const analyticColor = skyAtmosphereFs.indexOf(
+    "color = vec4(rgb, opacity);",
+    analyticArm,
+  );
+  const analyticAdd = skyAtmosphereFs.indexOf(
+    "u_eclipseHorizonTwilight > 0.0",
+    analyticArm,
+  );
+  const analyticEncode = skyAtmosphereFs.indexOf(
+    "bool linearHdrMode = u_skyAnalyticOptIn2.w > 0.5;",
+    analyticArm,
+  );
   const glslColor = skyAtmosphereFs.indexOf(
     "vec4 color = computeAtmosphereColor",
+    glslMain,
   );
-  // Again the statement, not the header comment's mention of it.
+  assert.ok(
+    glslMain > 0 &&
+      analyticArm > glslMain &&
+      analyticColor > analyticArm &&
+      analyticAdd > analyticColor &&
+      analyticEncode > analyticAdd &&
+      glslColor > analyticEncode,
+    "the analytic arm adds the band between its colour and its encoding",
+  );
+  assert.match(
+    skyAtmosphereFs.slice(analyticEncode),
+    /^bool linearHdrMode = u_skyAnalyticOptIn2\.w > 0\.5;\s*if \(linearHdrMode\) \{\s*color\.rgb = max\(color\.rgb \* SKY_LINEAR_HDR_EXPOSURE_SCALE, vec3\(0\.0\)\);[\s\S]*?\} else \{\s*#ifndef HDR\s*color\.rgb = czm_pbrNeutralTonemapping\(color\.rgb\);/,
+  );
+  // Classic arm: after computeAtmosphereColor, before the tonemap. Again the
+  // statement, not the header comment's mention of it.
+  const glslAdd = skyAtmosphereFs.indexOf(
+    "u_eclipseHorizonTwilight > 0.0",
+    glslColor,
+  );
   const glslTonemap = skyAtmosphereFs.indexOf(
     "color.rgb = czm_pbrNeutralTonemapping(color.rgb);",
+    glslColor,
   );
   assert.ok(glslColor > 0 && glslAdd > glslColor && glslTonemap > glslAdd);
 
-  // WGSL: after the scattering branch, before pbrNeutralTonemapSky.
+  // WGSL: after the scattering branch, before the output encoding opens. Both
+  // encodings (pbrNeutralTonemapSky, or the linear-HDR exposure scale) read
+  // `color` after the add.
   const wgslAdd = skyAtmosphereWgsl.indexOf("u.eclipseControl.x > 0.0");
-  const wgslTonemap = skyAtmosphereWgsl.indexOf(
-    "var finalColor = pbrNeutralTonemapSky(color);",
-  );
+  const wgslTonemap = skyAtmosphereWgsl.indexOf("var finalColor: vec3<f32>;");
   assert.ok(wgslAdd > 0 && wgslTonemap > wgslAdd);
+  assert.match(
+    skyAtmosphereWgsl.slice(wgslTonemap),
+    /^var finalColor: vec3<f32>;\s*if \(linearHdrMode\) \{\s*finalColor = max\(color \* SKY_LINEAR_HDR_EXPOSURE_SCALE, vec3<f32>\(0\.0\)\);\s*\} else \{\s*finalColor = pbrNeutralTonemapSky\(color\);/,
+  );
 
   // Both use the squared linear band ramp against the observer's local up.
   assert.match(
@@ -1142,9 +1197,11 @@ test("S6: the add sits in linear scatter space in BOTH shaders", () => {
   // Azimuth-independence is the whole claim: nothing in the band references
   // the sun direction.
   const glslBlock = skyAtmosphereFs.slice(glslAdd, glslTonemap);
+  const analyticBlock = skyAtmosphereFs.slice(analyticAdd, analyticEncode);
   const wgslBlock = skyAtmosphereWgsl.slice(wgslAdd, wgslTonemap);
   for (const [name, block] of [
     ["GLSL", glslBlock],
+    ["GLSL analytic", analyticBlock],
     ["WGSL", wgslBlock],
   ]) {
     for (const token of [

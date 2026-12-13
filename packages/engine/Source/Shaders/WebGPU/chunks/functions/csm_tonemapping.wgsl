@@ -50,61 +50,121 @@ fn csm_uncharted2Tonemap(color: vec3<f32>) -> vec3<f32> {
     return curr * whiteScale;
 }
 
-// AgX tone mapping with [5/6] Pade rational sigmoid and Oklab highlight gamut compression
-fn csm_agxPade56Channel(x: f32) -> f32 {
-    let xc = clamp(x, 0.0, 1.0);
-    let z = (xc - 0.5) * 6.0;
-    let z2 = z * z;
-    let num = z * (1.0 + z2 * (0.12121212 + z2 * 0.002020202));
-    let den = 1.0 + z2 * (0.45454545 + z2 * (0.02020202 + z2 * 0.0000962001));
-    return clamp(0.5 + (num / den) * 0.50249617, 0.0, 1.0);
+// AgX-style tone mapping: the approach of Troy Sobotka's AgX (an inset matrix,
+// a log2 exposure encoding, a sigmoid, an outset matrix) with this engine's own
+// numbers. Every constant below is printed by Tools/derive-agx-tone-mapper.mjs,
+// which derives the matrices from the Rec. 709 primaries and the D65 white
+// point in CIE 1976 u'v' and the curve's range and powers from criteria on
+// the codes the engine shows through its display encode at the default gamma;
+// the Oklab matrices are Bjorn Ottosson's. Scene-linear Rec. 709 in, display-linear
+// [0, 1] out; the caller applies the display gamma.
+const CSM_AGX_INSET_0: vec3<f32> = vec3<f32>(0.822240932, 0.118860097, 0.0588989708);
+const CSM_AGX_INSET_1: vec3<f32> = vec3<f32>(0.0777541263, 0.841410694, 0.0808351796);
+const CSM_AGX_INSET_2: vec3<f32> = vec3<f32>(0.0695826909, 0.103553162, 0.826864147);
+const CSM_AGX_OUTSET_0: vec3<f32> = vec3<f32>(1.24962119, -0.148856796, -0.100764391);
+const CSM_AGX_OUTSET_1: vec3<f32> = vec3<f32>(-0.10084623, 1.20161062, -0.100764391);
+const CSM_AGX_OUTSET_2: vec3<f32> = vec3<f32>(-0.10084623, -0.148856796, 1.24970303);
+const CSM_AGX_LUMA: vec3<f32> = vec3<f32>(0.212639006, 0.715168679, 0.0721923154);
+const CSM_AGX_SCENE_MAX: f32 = 735.143753;
+const CSM_AGX_LOG_FLOOR: f32 = 0.0000050772151;
+const CSM_AGX_LOG_SCALE: f32 = 0.0434333168;
+const CSM_AGX_LOG_OFFSET: f32 = 0.763884814;
+const CSM_AGX_PIVOT_IN: f32 = 0.656433777;
+const CSM_AGX_PIVOT_OUT: f32 = 0.458656447;
+const CSM_AGX_SLOPE: f32 = 3.32711097;
+const CSM_AGX_TOE_SCALE: f32 = 0.504147581;
+const CSM_AGX_TOE_POWER: f32 = 1.3565;
+const CSM_AGX_SHOULDER_SCALE: f32 = 0.546552144;
+const CSM_AGX_SHOULDER_POWER: f32 = 4.2964;
+const CSM_AGX_DISPLAY_GAMMA: f32 = 2.2;
+const CSM_AGX_HUE_KEEP: f32 = 1.0;
+const CSM_AGX_SATURATION: f32 = 1.0;
+const CSM_AGX_ROLLOFF: f32 = 0.0;
+const CSM_AGX_ROLLOFF_START: f32 = 0.85;
+const CSM_AGX_CHROMA_FLOOR: f32 = 0.000001;
+const CSM_AGX_OKLAB_M1_0: vec3<f32> = vec3<f32>(0.412221471, 0.536332536, 0.0514459929);
+const CSM_AGX_OKLAB_M1_1: vec3<f32> = vec3<f32>(0.211903498, 0.680699545, 0.107396957);
+const CSM_AGX_OKLAB_M1_2: vec3<f32> = vec3<f32>(0.0883024619, 0.281718838, 0.629978701);
+const CSM_AGX_OKLAB_M2_0: vec3<f32> = vec3<f32>(0.210454255, 0.793617785, -0.0040720468);
+const CSM_AGX_OKLAB_M2_1: vec3<f32> = vec3<f32>(1.9779985, -2.42859221, 0.45059371);
+const CSM_AGX_OKLAB_M2_2: vec3<f32> = vec3<f32>(0.0259040371, 0.782771766, -0.808675766);
+const CSM_AGX_OKLAB_M2_INV_0: vec3<f32> = vec3<f32>(0.999999998, 0.396337792, 0.215803758);
+const CSM_AGX_OKLAB_M2_INV_1: vec3<f32> = vec3<f32>(1.00000001, -0.105561342, -0.0638541748);
+const CSM_AGX_OKLAB_M2_INV_2: vec3<f32> = vec3<f32>(1.00000005, -0.0894841821, -1.29148554);
+const CSM_AGX_OKLAB_M1_INV_0: vec3<f32> = vec3<f32>(4.07674166, -3.30771159, 0.230969929);
+const CSM_AGX_OKLAB_M1_INV_1: vec3<f32> = vec3<f32>(-1.268438, 2.6097574, -0.341319396);
+const CSM_AGX_OKLAB_M1_INV_2: vec3<f32> = vec3<f32>(-0.00419608654, -0.703418614, 1.7076147);
+
+// One channel of the curve: a piecewise algebraic sigmoid through the pivot
+// (middle grey in, middle grey out), the toe below it and the shoulder above,
+// giving the signal the engine shows (code / 255 at its default gamma), then
+// the power DISPLAY_GAMMA back to display-linear.
+fn csm_agxCurve(u: f32) -> f32 {
+    let t = CSM_AGX_SLOPE * (u - CSM_AGX_PIVOT_IN);
+    let scale = select(CSM_AGX_SHOULDER_SCALE, CSM_AGX_TOE_SCALE, t < 0.0);
+    let power = select(CSM_AGX_SHOULDER_POWER, CSM_AGX_TOE_POWER, t < 0.0);
+    let v = CSM_AGX_PIVOT_OUT + t / pow(1.0 + pow(abs(t) / scale, power), 1.0 / power);
+    return pow(max(v, 0.0), CSM_AGX_DISPLAY_GAMMA);
+}
+
+// Moves a colour with a negative channel toward its own luminance until that
+// channel is zero, which keeps the hue where a plain clamp would turn it.
+fn csm_agxFitGamut(c: vec3<f32>) -> vec3<f32> {
+    let lowest = min(c.x, min(c.y, c.z));
+    if (lowest >= 0.0) {
+        return c;
+    }
+    let luma = dot(CSM_AGX_LUMA, c);
+    if (luma <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    return vec3<f32>(luma) + (c - vec3<f32>(luma)) * (luma / (luma - lowest));
+}
+
+fn csm_agxToOklab(c: vec3<f32>) -> vec3<f32> {
+    let lms = vec3<f32>(dot(CSM_AGX_OKLAB_M1_0, c), dot(CSM_AGX_OKLAB_M1_1, c), dot(CSM_AGX_OKLAB_M1_2, c));
+    let root = pow(max(lms, vec3<f32>(0.0)), vec3<f32>(1.0 / 3.0));
+    return vec3<f32>(dot(CSM_AGX_OKLAB_M2_0, root), dot(CSM_AGX_OKLAB_M2_1, root), dot(CSM_AGX_OKLAB_M2_2, root));
+}
+
+fn csm_agxFromOklab(lab: vec3<f32>) -> vec3<f32> {
+    let root = vec3<f32>(dot(CSM_AGX_OKLAB_M2_INV_0, lab), dot(CSM_AGX_OKLAB_M2_INV_1, lab), dot(CSM_AGX_OKLAB_M2_INV_2, lab));
+    let lms = root * root * root;
+    return vec3<f32>(dot(CSM_AGX_OKLAB_M1_INV_0, lms), dot(CSM_AGX_OKLAB_M1_INV_1, lms), dot(CSM_AGX_OKLAB_M1_INV_2, lms));
 }
 
 fn csm_agxTonemap(colorIn: vec3<f32>) -> vec3<f32> {
-    let c = max(colorIn, vec3<f32>(0.0));
-    if (c.x + c.y + c.z <= 1.0e-9) {
-        return vec3<f32>(0.0, 0.0, 0.0);
+    // At or above CSM_AGX_SCENE_MAX a channel already puts every inset channel at
+    // the top of the encoding: the clamp changes no finite result and makes an
+    // infinite channel finite.
+    let scene = min(max(colorIn, vec3<f32>(0.0)), vec3<f32>(CSM_AGX_SCENE_MAX));
+    if (scene.x + scene.y + scene.z <= 0.0) {
+        return vec3<f32>(0.0);
     }
-    let inset = vec3<f32>(
-        dot(vec3<f32>(0.84247906, 0.07843360, 0.07908734), c),
-        dot(vec3<f32>(0.04232824, 0.87846864, 0.07920312), c),
-        dot(vec3<f32>(0.04237565, 0.07843360, 0.87919075), c),
-    );
-    let ev = clamp(
-        (log2(max(inset, vec3<f32>(1.0e-6))) + vec3<f32>(10.72393)) * (1.0 / 16.5),
+    let inset = vec3<f32>(dot(CSM_AGX_INSET_0, scene), dot(CSM_AGX_INSET_1, scene), dot(CSM_AGX_INSET_2, scene));
+    let u = clamp(
+        log2(max(inset, vec3<f32>(CSM_AGX_LOG_FLOOR))) * CSM_AGX_LOG_SCALE + vec3<f32>(CSM_AGX_LOG_OFFSET),
         vec3<f32>(0.0),
         vec3<f32>(1.0),
     );
-    let s = vec3<f32>(csm_agxPade56Channel(ev.x), csm_agxPade56Channel(ev.y), csm_agxPade56Channel(ev.z));
-    let lin = pow(max(s, vec3<f32>(0.0)), vec3<f32>(2.4));
-    let outset = clamp(
-        vec3<f32>(
-            dot(vec3<f32>(1.19686992, -0.09803771, -0.09883221), lin),
-            dot(vec3<f32>(-0.05289446, 1.15190755, -0.09901309), lin),
-            dot(vec3<f32>(-0.05296853, -0.09803771, 1.15100623), lin),
-        ),
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
+    let curved = vec3<f32>(csm_agxCurve(u.x), csm_agxCurve(u.y), csm_agxCurve(u.z));
+    let outset = csm_agxFitGamut(
+        vec3<f32>(dot(CSM_AGX_OUTSET_0, curved), dot(CSM_AGX_OUTSET_1, curved), dot(CSM_AGX_OUTSET_2, curved)),
     );
-    let lCone = pow(max(dot(vec3<f32>(0.41222147, 0.53633253, 0.05144599), outset), 0.0), 0.33333334);
-    let mCone = pow(max(dot(vec3<f32>(0.21190349, 0.68069955, 0.10739696), outset), 0.0), 0.33333334);
-    let sCone = pow(max(dot(vec3<f32>(0.08830246, 0.28171884, 0.62997870), outset), 0.0), 0.33333334);
-    let okL = 0.21045426 * lCone + 0.79361779 * mCone - 0.00407205 * sCone;
-    let chromaScale = 1.08 - 0.66 * smoothstep(0.89, 1.0, okL);
-    let okA = (1.97799849 * lCone - 2.42859220 * mCone + 0.45059371 * sCone) * chromaScale;
-    let okB = (0.02590404 * lCone + 0.78277177 * mCone - 0.80867577 * sCone) * chromaScale;
-    let lOut = okL + 0.39633778 * okA + 0.21580376 * okB;
-    let mOut = okL - 0.10556135 * okA - 0.06385417 * okB;
-    let sOut = okL - 0.08948418 * okA - 1.29148555 * okB;
-    let lc = lOut * lOut * lOut;
-    let mc = mOut * mOut * mOut;
-    let sc = sOut * sOut * sOut;
+    // In Oklab the result keeps its lightness and chroma and takes the scene
+    // colour's hue (CSM_AGX_HUE_KEEP = 1); saturation and the highlight
+    // roll-off scale the chroma.
+    let lab = csm_agxToOklab(outset);
+    let sceneLab = csm_agxToOklab(scene);
+    let chroma = length(vec2<f32>(lab.y, lab.z));
+    let ownHue = vec2<f32>(lab.y, lab.z) / max(chroma, CSM_AGX_CHROMA_FLOOR);
+    let sceneHue = vec2<f32>(sceneLab.y, sceneLab.z)
+        / max(length(vec2<f32>(sceneLab.y, sceneLab.z)), CSM_AGX_CHROMA_FLOOR);
+    let hue = ownHue * (1.0 - CSM_AGX_HUE_KEEP) + sceneHue * CSM_AGX_HUE_KEEP;
+    let rolloff = 1.0 - CSM_AGX_ROLLOFF * smoothstep(CSM_AGX_ROLLOFF_START, 1.0, lab.x);
+    let ab = hue * (chroma * CSM_AGX_SATURATION * rolloff / max(length(hue), CSM_AGX_CHROMA_FLOOR));
     return clamp(
-        vec3<f32>(
-            4.07674166 * lc - 3.30771159 * mc + 0.23096993 * sc,
-            -1.26843800 * lc + 2.60975740 * mc - 0.34131940 * sc,
-            -0.00419609 * lc - 0.70341861 * mc + 1.70761470 * sc,
-        ),
+        csm_agxFitGamut(csm_agxFromOklab(vec3<f32>(lab.x, ab.x, ab.y))),
         vec3<f32>(0.0),
         vec3<f32>(1.0),
     );

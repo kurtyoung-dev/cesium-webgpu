@@ -15,6 +15,9 @@ const root = path.resolve(
 const rendererDir = path.join(root, "packages/engine/Source/Renderer/WebGPU");
 const helperFile = path.join(rendererDir, "WebGPUCloudMainLayout.ts");
 const rendererFile = path.join(rendererDir, "WebGPUProceduralCloudRenderer.ts");
+// The renderer's initializer hands the cache to this companion's
+// initializeCloudPipelineState, which builds the layout.
+const factoryFile = path.join(rendererDir, "WebGPUCloudBindGroupFactory.ts");
 const original =
   'function initializeCloudPipeline(\r\n  device: GPUDevice,\r\n  cache: CloudCache,\r\n  canvasFormat: GPUTextureFormat,\r\n  lease: CloudPreparationLease,\r\n): void {\r\n  verifyCloudMutationLease(cache, lease);\r\n  if (cache.initialized) return;\r\n\r\n  cache.bindGroupLayout = makeBindGroupLayout(device, "ProceduralClouds BGL", [\r\n    texture(0, Stage.FRAGMENT),\r\n    texture(1, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),\r\n    sampler(2, Stage.FRAGMENT),\r\n    uniformBuffer(3, Stage.FRAGMENT),\r\n    // Weather map, a depth-1 2d-array, and its sampler.\r\n    texture(4, Stage.FRAGMENT, { viewDimension: "2d-array" }),\r\n    sampler(5, Stage.FRAGMENT),\r\n    // Baked 3D shape and detail noise, and their sampler.\r\n    texture(6, Stage.FRAGMENT, { viewDimension: "3d" }),\r\n    texture(7, Stage.FRAGMENT, { viewDimension: "3d" }),\r\n    sampler(8, Stage.FRAGMENT),\r\n    // Atmosphere LUTs — sky-view, multiple-scattering, transmittance — and a\r\n    // linear sampler. Declared unconditionally, with 1×1 black placeholders when\r\n    // off or unbaked, so the layout never forks; the shader gates the samples on\r\n    // the mode bits.\r\n    texture(9, Stage.FRAGMENT),\r\n    texture(10, Stage.FRAGMENT),\r\n    texture(11, Stage.FRAGMENT),\r\n    sampler(12, Stage.FRAGMENT),\r\n    texture(14, Stage.FRAGMENT, { viewDimension: "3d" }),\r\n    storageBuffer(15, Stage.FRAGMENT, { readOnly: true }),\r\n    texture(17, Stage.FRAGMENT, { viewDimension: "3d" }),\r\n    uniformBuffer(18, Stage.FRAGMENT),\r\n    storageBuffer(19, Stage.FRAGMENT, { readOnly: true }),\r\n    texture(20, Stage.FRAGMENT, { viewDimension: "3d" }),\r\n    uniformBuffer(21, Stage.FRAGMENT),\r\n    texture(22, Stage.FRAGMENT, { viewDimension: "3d" }),\r\n    uniformBuffer(23, Stage.FRAGMENT),\r\n    uniformBuffer(26, Stage.FRAGMENT),\r\n    texture(29, Stage.FRAGMENT, { viewDimension: "2d-array" }),\r\n    storageBuffer(30, Stage.FRAGMENT, { readOnly: true }),\r\n    {\r\n      binding: 31,\r\n      visibility: Stage.FRAGMENT,\r\n      buffer: { type: "read-only-storage", minBindingSize: 160 },\r\n    },\r\n  ]);\r\n\r\n  cache.sampler = device.createSampler({\r\n    magFilter: "linear",\r\n    minFilter: "linear",\r\n    addressModeU: "clamp-to-edge",\r\n    addressModeV: "clamp-to-edge",\r\n  });\r\n\r\n  // The weather map is a global equirectangular image, so it wraps in longitude\r\n  // and clamps at the poles.\r\n  cache.weatherSampler = device.createSampler({\r\n    magFilter: "linear",\r\n    minFilter: "linear",\r\n    addressModeU: "repeat",\r\n    addressModeV: "clamp-to-edge",\r\n  });\r\n\r\n  // Linear clamp sampler for the atmosphere LUTs, matching SkyAtmosphere\'s\r\n  // `lutSampler` and AerialPerspective\'s `texSampler` conventions so the cloud\r\n  // air-light and ambient terms sample the LUTs identically to the visible sky.\r\n  cache.lutSampler = device.createSampler({\r\n    label: "ProceduralClouds LUT Sampler",\r\n    magFilter: "linear",\r\n    minFilter: "linear",\r\n    addressModeU: "clamp-to-edge",\r\n    addressModeV: "clamp-to-edge",\r\n  });\r\n\r\n  cache.uniformBuffer = device.createBuffer({\r\n    label: "ProceduralClouds UB",\r\n    size: Math.max(CLOUD_UNIFORM_BYTES, 256),\r\n    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,\r\n  });\r\n\r\n  cache.typedWeather = new CloudTypedWeather(device, lease.context);\r\n  cache.initialized = true;\r\n}';
 async function moduleOf(source, imports = {}) {
@@ -42,7 +45,7 @@ async function helper(source = fs.readFileSync(helperFile, "utf8")) {
   ).cloudMainBindGroupLayoutEntries;
 }
 const normalize = (value) => JSON.parse(JSON.stringify(value));
-async function capture(source, entries) {
+async function capture(source, entries, name = "initializeCloudPipeline") {
   const { code } = await transform(source, { loader: "ts", format: "cjs" });
   const sentinel = new Error("captured layout");
   let descriptor;
@@ -57,7 +60,7 @@ async function capture(source, entries) {
     verifyCloudMutationLease() {},
     cloudMainBindGroupLayoutEntries: entries,
   };
-  runInNewContext(code + "\nthis.invoke=initializeCloudPipeline;", scope);
+  runInNewContext(code + "\nthis.invoke=" + name + ";", scope);
   assert.throws(
     () => scope.invoke(device, {}, "rgba8unorm", {}),
     (error) => error === sentinel,
@@ -74,17 +77,30 @@ async function assertEquivalent(entries) {
 test("original initializer captured descriptor equals extracted helper and refactored initializer", async () => {
   const entries = await helper(),
     before = await assertEquivalent(entries);
-  const text = fs.readFileSync(rendererFile, "utf8"),
-    ast = ts.createSourceFile(rendererFile, text, ts.ScriptTarget.Latest, true),
-    fn = ast.statements.find(
-      (node) =>
-        ts.isFunctionDeclaration(node) &&
-        node.name?.text === "initializeCloudPipeline",
-    );
-  assert.ok(fn);
-  assert.match(fn.getText(ast), /cloudMainBindGroupLayoutEntries\(\)/);
-  assert.ok(text.includes('from "./WebGPUCloudMainLayout.js"'));
-  assert.deepEqual(await capture(fn.getText(ast), entries), before);
+  const declaration = (file, name) => {
+    const text = fs.readFileSync(file, "utf8"),
+      ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true),
+      fn = ast.statements.find(
+        (node) => ts.isFunctionDeclaration(node) && node.name?.text === name,
+      );
+    assert.ok(fn, name + " is declared in " + path.basename(file));
+    // From the `function` keyword, so an `export` modifier is not evaluated.
+    const start = text.indexOf("function " + name, fn.getStart(ast));
+    return { text, body: text.slice(start, fn.end) };
+  };
+  const renderer = declaration(rendererFile, "initializeCloudPipeline");
+  assert.match(
+    renderer.body,
+    /initializeCloudPipelineState\(device, cache, lease\)/,
+  );
+  assert.ok(renderer.text.includes('from "./WebGPUCloudBindGroupFactory.js"'));
+  const state = declaration(factoryFile, "initializeCloudPipelineState");
+  assert.match(state.body, /cloudMainBindGroupLayoutEntries\(\)/);
+  assert.ok(state.text.includes('from "./WebGPUCloudMainLayout.js"'));
+  assert.deepEqual(
+    await capture(state.body, entries, "initializeCloudPipelineState"),
+    before,
+  );
 });
 test("all bindings, resource types, fragment visibility and existing defaults remain exact", async () => {
   const entries = (await helper())();

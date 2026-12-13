@@ -355,11 +355,16 @@ function runStatements(body, env) {
         // rather than refuse it: what matters is that both frames run the same
         // statements, and skipping it on one side would manufacture the very
         // asymmetry under test.
+        // A `return` inside the guarded block returns from the function, as
+        // in WGSL (the model's exaggeration helper returns early this way).
         const open = statement.indexOf("{");
-        runStatements(
+        const inner = runStatements(
           statement.slice(open + 1, statement.lastIndexOf("}")),
           env,
         );
+        if (inner.returned) {
+          return inner;
+        }
       }
       continue;
     }
@@ -748,8 +753,14 @@ const SITES = [
   {
     id: "model",
     file: "packages/engine/Source/Shaders/WebGPU/Model/ModelPBRComplete.wgsl",
-    // The model's velocity outputs are written by the main vertex stage.
-    stage: "vertexMain",
+    // The model's velocity outputs are written by its own entry point, which
+    // reconstructs the previous position itself and takes the current one from
+    // the shared current-vertex function: the current operand is read where
+    // that function projects the position, through the vertical-exaggeration
+    // helper (an identity at exaggeration 1, the history-reset case).
+    stage: "velocityVertexMain",
+    currentStage: "computeCurrentVertex",
+    guardedHelpers: ["applyModelVerticalExaggerationRte"],
     previous: "previousMvpRelativeToEye",
     current: "mvpRelativeToEye",
     bind: (P, C, prev) =>
@@ -810,7 +821,13 @@ function cameraUniform(split, previous) {
         encodedCameraPositionMCHigh: split.high,
         encodedCameraPositionMCLow: split.low,
       };
-  return lanes;
+  // No vertical exaggeration (factor 1, relative height 0) and no eye
+  // ellipsoid curvature: the model's exaggeration helper returns its input.
+  return {
+    ...lanes,
+    verticalExaggeration: vec(1, 0, 0),
+    eyeEllipsoidCurvature: vec(0, 0, 0),
+  };
 }
 
 /**
@@ -824,7 +841,10 @@ function cameraUniform(split, previous) {
  * @returns {{value: object, text: string}} The value and the text it came from.
  */
 function evaluateOperand(site, source, position, camera, previous) {
-  const body = functionBody(source, site.stage);
+  const body = functionBody(
+    source,
+    previous ? site.stage : (site.currentStage ?? site.stage),
+  );
   const field = previous ? site.previous : site.current;
   let found = positionOperandOf(body, field);
   for (let n = 0; n < (site.occurrence ?? 0); n += 1) {

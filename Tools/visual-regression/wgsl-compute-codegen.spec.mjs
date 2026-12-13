@@ -1,7 +1,8 @@
 // wgsl-compute-codegen.spec.mjs — pins lib/wgsl-compute-codegen.mjs: the f32
 // rounding and u32/i32 wrapping it emits (observed by running a kernel), the
-// generator split for barrier-reaching functions, and that every construct
-// outside its type rules throws (with inertness mutants on both).
+// generator split for barrier-reaching functions, `continue` and the scalar
+// clamp / fract / mix builtins (observed by running kernels), and that every
+// construct outside its type rules throws (with inertness mutants on both).
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -105,8 +106,28 @@ const REJECTED = [
   ["unknown identifier", "fn f() -> f32 { return q; }", /unknown identifier q/],
   [
     "unsupported builtin",
-    "fn f() -> f32 { return fract(1.5); }",
-    /unsupported call fract/,
+    "fn f() -> f32 { return trunc(1.5); }",
+    /unsupported call trunc/,
+  ],
+  [
+    "clamp on a vector",
+    "fn f() -> vec2<f32> { return clamp(vec2<f32>(1.0), vec2<f32>(0.0), vec2<f32>(0.5)); }",
+    /clamp on vec2<f32>/,
+  ],
+  [
+    "clamp on u32",
+    "fn f(a: u32) -> u32 { return clamp(a, 0u, 4u); }",
+    /clamp on u32/,
+  ],
+  [
+    "fract on a vector",
+    "fn f() -> vec2<f32> { return fract(vec2<f32>(1.5)); }",
+    /fract on vec2<f32>/,
+  ],
+  [
+    "mix on vectors",
+    "fn f() -> vec3<f32> { return mix(vec3<f32>(0.0), vec3<f32>(1.0), 0.5); }",
+    /mix on vec3<f32>/,
   ],
   [
     "matrix constructor",
@@ -168,6 +189,107 @@ test("MUTANT: with the component-assignment refusal removed, the check goes red"
     () => checkRejections(mutated.generateComputeModule),
     assert.AssertionError,
   );
+});
+
+// WGSL's `continue` in a `for` loop goes to the loop's continuing part: the
+// update runs and the next iteration starts. In a nested loop it ends only the
+// inner loop's iteration.
+const CONTINUE = `
+@group(0) @binding(0) var Out: texture_storage_2d<rgba32float, write>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  var evens = 0u;
+  var visits = 0u;
+  for (var i = 0u; i < 10u; i++) {
+    visits += 1u;
+    if ((i & 1u) == 1u) {
+      continue;
+    }
+    evens += i;
+  }
+  var inner = 0u;
+  for (var j = 0u; j < 3u; j++) {
+    for (var k = 0u; k < 4u; k++) {
+      if (k >= j) {
+        continue;
+      }
+      inner += 1u;
+    }
+    inner += 10u;
+  }
+  textureStore(Out, vec2<i32>(0, 0), vec4<f32>(f32(evens), f32(visits), f32(inner), 0.0));
+}
+`;
+
+test("continue skips the rest of a for body, runs the update, and ends only the innermost loop's iteration", () => {
+  const out = {
+    width: 1,
+    height: 1,
+    format: "rgba32float",
+    data: new Float32Array(4),
+  };
+  compileComputeModule(CONTINUE).dispatch("main", { 0: out }, [1]);
+  // evens 0 + 2 + 4 + 6 + 8; all ten iterations visited; the inner loop
+  // counts 0, 1 and 2 for j = 0, 1, 2, and each outer iteration adds 10.
+  assert.deepEqual(Array.from(out.data), [20, 10, 33, 0]);
+});
+
+// Each input texel holds (e, low, high, t); the kernel stores
+// (clamp(e, low, high), fract(e), mix(low, high, t), clamp(e, 0.0, 0.5)):
+// the scalar f32 forms the atmosphere LUT's base kernels use, the last with
+// abstract bounds as in `extractDepolarization`.
+const SCALAR_BUILTINS = `
+@group(0) @binding(0) var In: texture_2d<f32>;
+@group(0) @binding(1) var Out: texture_storage_2d<rgba32float, write>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let c = vec2<i32>(i32(gid.x), 0);
+  let v = textureLoad(In, c, 0);
+  textureStore(Out, c, vec4<f32>(clamp(v.x, v.y, v.z), fract(v.x), mix(v.y, v.z, v.w), clamp(v.x, 0.0, 0.5)));
+}
+`;
+
+// [case, [e, low, high, t], [clamp, fract, mix, clamp to [0, 0.5]]]. WGSL
+// defines clamp(e, low, high) as min(max(e, low), high), fract(e) as
+// e - floor(e) (in [0, 1], 1 included: a tiny negative e rounds to 1.0 in
+// f32) and mix(a, b, t) as a * (1 - t) + b * t.
+const SCALAR_BUILTIN_CASES = [
+  ["e inside the range", [0.25, 0, 1, 0], [0.25, 0.25, 0, 0.25]],
+  ["e below low; fract of a negative e", [-3.5, -1, 2, 1], [-1, 0.5, 2, 0]],
+  ["e above high", [7.75, -1, 2, 0.25], [2, 0.75, -0.25, 0.5]],
+  ["low = high = e; an integer has fract 0", [2, 2, 2, 0.5], [2, 0, 2, 0.5]],
+  ["e on low", [1, 1, 3, 0.5], [1, 0, 2, 0.5]],
+  [
+    "a tiny negative e; mix beyond t = 1",
+    [Math.fround(-1e-8), 0, 1, 2],
+    [0, 1, 2, 0],
+  ],
+];
+
+test("clamp, fract and mix on f32 scalars compute what WGSL defines, edge values included", () => {
+  const n = SCALAR_BUILTIN_CASES.length;
+  const input = {
+    width: n,
+    height: 1,
+    format: "rgba32float",
+    data: Float32Array.from(SCALAR_BUILTIN_CASES.flatMap(([, e]) => e)),
+  };
+  const out = {
+    width: n,
+    height: 1,
+    format: "rgba32float",
+    data: new Float32Array(n * 4),
+  };
+  compileComputeModule(SCALAR_BUILTINS).dispatch("main", { 0: input, 1: out }, [
+    n,
+  ]);
+  SCALAR_BUILTIN_CASES.forEach(([name, , expected], i) => {
+    assert.deepEqual(
+      Array.from(out.data.subarray(i * 4, i * 4 + 4)),
+      expected,
+      name,
+    );
+  });
 });
 
 const ARRAY_COPY = `

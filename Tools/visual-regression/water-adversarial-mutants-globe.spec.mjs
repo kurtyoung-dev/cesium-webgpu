@@ -128,6 +128,7 @@ function getRealGlobeUbPackers() {
       "WebGPUGlobeLightingFade.ts",
       "WebGPUVectorTileResources.ts",
       "webgpuTypeHelpers.ts",
+      "GlobeSurfaceWeathering.ts",
     ];
     const stubSources = {
       "../../Scene/GlobeSurfaceTileProviderRendering.js":

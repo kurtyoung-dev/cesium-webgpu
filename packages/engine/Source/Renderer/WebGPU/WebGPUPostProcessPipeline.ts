@@ -192,6 +192,10 @@ export class WebGPUPostProcessPipeline {
   _pingView: GPUTextureView | null = null;
   _pongView: GPUTextureView | null = null;
   _frameGraph: WebGPUPostProcessFrameGraph = new WebGPUPostProcessFrameGraph();
+  // Display-tail fusion: when true, the last display stage writes straight to
+  // the canvas and the final blit is skipped. Set from the context's
+  // `fuseDisplayTail` option when the pipeline is created.
+  _fuseDisplayTail = false;
 
   // Shared sampler
   _sampler: GPUSampler | null = null;

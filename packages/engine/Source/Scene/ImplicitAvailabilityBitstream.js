@@ -3,6 +3,7 @@ import {
   getSharedWasmImplicitTilesBridge,
   POPCNT_U8,
 } from "./WasmImplicitTilesBridge.js";
+import { isCesiumWasmAccelerationEnabled } from "./WasmLoader.js";
 
 /**
  * An availability bitstream for use in an {@link ImplicitSubtree}. This handles
@@ -47,7 +48,13 @@ class ImplicitAvailabilityBitstream {
       // over the bitstream.
       const computeAvailableCountEnabled =
         options.computeAvailableCountEnabled ?? false;
-      if (!defined(availableCount) && computeAvailableCountEnabled) {
+      if (
+        !defined(availableCount) &&
+        computeAvailableCountEnabled &&
+        !isCesiumWasmAccelerationEnabled()
+      ) {
+        availableCount = count1BitsLinear(bitstream, lengthBits);
+      } else if (!defined(availableCount) && computeAvailableCountEnabled) {
         const numRankBlocks =
           expectedLength >= 64 ? Math.ceil(expectedLength / 64) : 0;
         if (numRankBlocks > 0) {
@@ -99,7 +106,9 @@ class ImplicitAvailabilityBitstream {
     }
     const fullBytes = bitEnd >> 3;
     const remBits = bitEnd & 7;
-    const blockIdx = fullBytes >> 6;
+    // At the end of a bitstream whose byte length is a multiple of 64 the
+    // block index is one past the last block; count from the last block.
+    const blockIdx = Math.min(fullBytes >> 6, this._rankBlocks.length - 1);
     let count = this._rankBlocks[blockIdx] ?? 0;
     const blockStartByte = blockIdx << 6;
     for (let i = blockStartByte; i < fullBytes; i++) {
@@ -171,11 +180,35 @@ class ImplicitAvailabilityBitstream {
  * @private
  */
 function count1Bits(bitstream, lengthBits, outRankBlocks) {
+  if (!isCesiumWasmAccelerationEnabled()) {
+    return getSharedWasmImplicitTilesBridge()._count1BitsJS(
+      bitstream,
+      lengthBits,
+      outRankBlocks,
+    );
+  }
   return getSharedWasmImplicitTilesBridge().count1Bits(
     bitstream,
     lengthBits,
     outRankBlocks,
   );
+}
+
+/**
+ * Count the number of bits with value 1 in the bitstream one bit at a time.
+ *
+ * @param {Uint8Array} bitstream The bitstream typed array
+ * @param {number} lengthBits How many bits are in the bitstream
+ * @private
+ */
+function count1BitsLinear(bitstream, lengthBits) {
+  let count = 0;
+  for (let i = 0; i < lengthBits; i++) {
+    const byteIndex = i >> 3;
+    const bitIndex = i % 8;
+    count += (bitstream[byteIndex] >> bitIndex) & 1;
+  }
+  return count;
 }
 
 export default ImplicitAvailabilityBitstream;

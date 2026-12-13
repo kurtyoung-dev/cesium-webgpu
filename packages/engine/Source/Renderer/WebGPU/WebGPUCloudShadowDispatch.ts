@@ -8,6 +8,7 @@ import {
   texture,
   uniformBuffer,
 } from "./WebGPUBindGroupLayoutHelpers.js";
+import { beginCloudFrameAttempt } from "./WebGPUCloudBindGroupFactory.js";
 import {
   CLOUD_SHADOW_CASCADE_COUNT,
   CLOUD_SHADOW_CASCADE_FOOTPRINTS_M,
@@ -29,6 +30,11 @@ import {
   type CloudNonColorBindings,
   type CloudPreparationLease,
 } from "./WebGPUCloudCacheTypes.js";
+import {
+  cancelPreparedCloudFrame,
+  completePreparedCloudMask,
+  executePreparedCloudFrame,
+} from "./WebGPUCloudCompositeAndMaskPass.js";
 import { isViewFeatureResourcesCurrent } from "../../Scene/ViewFeatureResources.js";
 import { CloudDeepShadowCache } from "./WebGPUCloudDeepShadowCache.js";
 import { CloudDensityCache } from "./WebGPUCloudDensityCache.js";
@@ -61,6 +67,7 @@ import {
 } from "./WebGPUCloudTierPresets.js";
 import { CLOUD_QUALITY_FLAGS_SLOT } from "./WebGPUCloudUniformLayout.js";
 import { CloudWeatherBounds } from "./WebGPUCloudWeatherBounds.js";
+import { prepareCloudFrameAndEncodeMask } from "./WebGPUProceduralCloudRenderer.js";
 import { ShaderDefineHi } from "./WebGPUShaderDefines.js";
 
 export interface CloudProducerSourceProviders {
@@ -913,5 +920,45 @@ export function encodeCloudShadowPasses(
     if (shadowStageOpen) {
       stages.endStage(CloudCpuStage.SHADOW);
     }
+  }
+}
+
+/**
+ * Execute the procedural cloud rendering pass through the split preparation
+ * and late-composite operations. Scene coordination uses those operations
+ * directly so postprocessing can consume the mask between them.
+ */
+export function executeProceduralClouds(
+  context: CesiumGraphicsContext,
+  frameState: CesiumFrameState,
+  colorTextureView: GPUTextureView,
+  depthTextureView: GPUTextureView,
+  outputView: GPUTextureView,
+  config: CloudVolumetricsConfig,
+): boolean {
+  const planIdentity = Object.freeze({ frameNumber: frameState.frameNumber });
+  const captureRequested = context._cloudCache?.maskCaptureEnabled === true;
+  const attempt = beginCloudFrameAttempt(context, frameState, planIdentity);
+  const outcome = prepareCloudFrameAndEncodeMask(
+    context,
+    frameState,
+    attempt,
+    colorTextureView,
+    depthTextureView,
+    config,
+    captureRequested,
+  );
+  try {
+    return executePreparedCloudFrame(
+      context,
+      frameState,
+      colorTextureView,
+      depthTextureView,
+      outputView,
+      outcome,
+    );
+  } finally {
+    completePreparedCloudMask(outcome);
+    cancelPreparedCloudFrame(outcome);
   }
 }

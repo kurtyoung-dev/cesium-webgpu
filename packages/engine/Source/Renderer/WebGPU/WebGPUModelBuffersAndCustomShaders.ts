@@ -110,13 +110,12 @@ export function createGPUTextureFromReader(
     return null;
   }
 
-  // Pick the texture format based on the semantic color space of the slot:
-  //   "srgb" → rgba8unorm-srgb: GPU sampler auto-decodes sRGB → linear, so
-  //            the shader doesn't need pow(x, 2.2) approximation, and
-  //            linear filtering is perceptually correct.
-  //   else   → rgba8unorm: stays in linear (correct for normal / MR /
-  //            occlusion / data textures that must not be gamma-corrected).
-  const format = colorSpace === "srgb" ? "rgba8unorm-srgb" : "rgba8unorm";
+  // Every slot stores the image's bytes as `rgba8unorm`, whatever its
+  // `colorSpace`, exactly as the compatibility stub and WebGL store them. The
+  // model shader decodes the sRGB slots (base colour, diffuse, emissive,
+  // specular colour, sheen colour) after filtering, so an `-srgb` format here
+  // would decode them a second time.
+  const format: GPUTextureFormat = "rgba8unorm";
 
   // Secondary allocation path, reached only when the CesiumJS Texture has no
   // stub-owned `_webgpuTexture`; the stub path above already allocates and
@@ -125,8 +124,9 @@ export function createGPUTextureFromReader(
   // trilinear-filter instead of aliasing mip 0, matching the stub path and
   // WebGL. The source here is always an uncompressed ImageBitmap — compressed
   // KTX2 arrives with `internalFormat` and takes `Texture.create` with its own
-  // transcoded chain, never this branch — so `rgba8unorm[-srgb]` is
-  // RENDER_ATTACHMENT-capable for the blit. Mip generation is routed through
+  // transcoded chain, never this branch — so `rgba8unorm` is
+  // RENDER_ATTACHMENT-capable for the blit, which averages the stored bytes as
+  // the stub path and WebGL's generateMipmap do. Mip generation is routed through
   // the frame-owned `enqueueTextureMipGeneration`, never a private submit from
   // draw emission. Falls back to a single level when no sink is provided or
   // mipmaps are not requested.

@@ -13,12 +13,6 @@ import { deflateSync } from "node:zlib";
 import { SPLIT_COMPANIONS } from "./lib/engine-stub-bundler.mjs";
 
 import {
-  computeMoonPhysicalDepthGap,
-  shouldPrewarmMoonPhysicalDepth,
-  updateMoonPhysicalDepthDemand,
-} from "../../packages/engine/Source/Scene/Moon.js";
-import { isWebGPULogDepthActive } from "../../packages/engine/Source/Renderer/WebGPU/WebGPULogDepth.ts";
-import {
   C12_37_EXPECTED_OVERLAP_KEYS,
   acquireC1237RunLock,
   assessC1237DualBodyMoonPresence,
@@ -39,6 +33,18 @@ import {
   verifyC1237ContinuityImages,
   withC1237Watchdog,
 } from "./probe-moon-globe-depth-occlusion.mjs";
+
+import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
+
+enableEngineTsResolution();
+
+const {
+  computeMoonPhysicalDepthGap,
+  shouldPrewarmMoonPhysicalDepth,
+  updateMoonPhysicalDepthDemand,
+} = await import("../../packages/engine/Source/Scene/Moon.js");
+const { isWebGPULogDepthActive } =
+  await import("../../packages/engine/Source/Renderer/WebGPU/WebGPULogDepth.ts");
 
 const root = path.resolve(import.meta.dirname, "../..");
 const read = (relative) => fs.readFileSync(path.join(root, relative), "utf8");

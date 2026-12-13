@@ -141,23 +141,35 @@ const { resolveModelCameraArenaOwner } = await import(
 );
 
 // The model renderer is a host file plus companion files, read as one text.
+// Each file is read once: `readSource` of the host already yields the whole
+// family, and a companion read twice would double every call-site count below.
 const rendererSource = (
   await Promise.all(
     [
-      "WebGPUModelRenderer.ts",
-      "WebGPUModelPrimitiveDerivedAndEdges.ts",
-      "WebGPUModelCameraAndCapturePack.ts",
-      "WebGPUModelBuffersAndCustomShaders.ts",
-      "WebGPUModelCacheCleanup.ts",
-      "WebGPUModelIBLAndInstanceBindGroups.ts",
-      "WebGPUModelLightUniformPack.ts",
-      "WebGPUModelMaterialAndLightPack.ts",
-      "WebGPUModelMaterialTextures.ts",
-      "WebGPUModelPrimitiveCacheBuilder.ts",
-      "WebGPUModelShadowAndCaptureHelpers.ts",
-      "WebGPUModelStageTypesAndConstants.ts",
-      "WebGPUModelTypes.ts",
-    ].map((name) => readSource(`Renderer/WebGPU/${name}`)),
+      ...new Set([
+        ...MODEL_RENDERER_FAMILY,
+        ...[
+          "WebGPUModelRenderer.ts",
+          "WebGPUModelPrimitiveDerivedAndEdges.ts",
+          "WebGPUModelCameraAndCapturePack.ts",
+          "WebGPUModelBuffersAndCustomShaders.ts",
+          "WebGPUModelCacheCleanup.ts",
+          "WebGPUModelIBLAndInstanceBindGroups.ts",
+          "WebGPUModelLightUniformPack.ts",
+          "WebGPUModelMaterialAndLightPack.ts",
+          "WebGPUModelMaterialTextures.ts",
+          "WebGPUModelPrimitiveCacheBuilder.ts",
+          "WebGPUModelShadowAndCaptureHelpers.ts",
+          "WebGPUModelStageTypesAndConstants.ts",
+          "WebGPUModelTypes.ts",
+        ].map((name) => `Renderer/WebGPU/${name}`),
+      ]),
+    ].map(async (relative) =>
+      (await readFile(resolve(engineRoot, relative), "utf8")).replace(
+        /\r\n/g,
+        "\n",
+      ),
+    ),
   )
 ).join("\n");
 const deviceResourcesSource = await readSource(
@@ -1176,11 +1188,31 @@ test("the indirect-merge run cannot span two different camera offsets", () => {
   // two models on the same ring page share one group-0 bind group and differ
   // only in their offset, so identity alone would merge them into one
   // `drawIndexedIndirect` run drawn with the head's camera block.
+  // The run is extended by `_findIndirectRunEnd`, shared by the draw and the
+  // run-preparation paths; its loop runs from the head's successor to the
+  // returned end.
+  const runStartAt = sceneRendererSource.indexOf("let runEnd = runStart + 1;");
+  assert.notEqual(runStartAt, -1, "the run extension loop is not found");
   const runExtension = sceneRendererSource.slice(
-    sceneRendererSource.indexOf("let runEnd = runStart + 1;"),
-    sceneRendererSource.indexOf("const runLen = runEnd - runStart;"),
+    runStartAt,
+    sceneRendererSource.indexOf("return runEnd;", runStartAt),
   );
-  assert.match(runExtension, /sameBindGroupArray\(next\.bindGroups/);
+  assert.match(
+    runExtension,
+    /!_sameRefArray\(next\.bindGroups, headBindGroups\)/,
+  );
+  // `_sameRefArray` is the element-wise identity comparison bind groups were
+  // compared by: same length, same reference in every slot.
+  const refComparatorAt = sceneRendererSource.indexOf(
+    "function _sameRefArray(",
+  );
+  assert.notEqual(refComparatorAt, -1, "the bind-group comparator is gone");
+  const refComparator = sceneRendererSource.slice(
+    refComparatorAt,
+    sceneRendererSource.indexOf("\n}\n", refComparatorAt) + 2,
+  );
+  assert.match(refComparator, /a\.length !== b\.length\) \{\s*return false;/);
+  assert.match(refComparator, /if \(a\[i\] !== b\[i\]\) \{\s*return false;/);
   assert.match(
     runExtension,
     /sameDynamicOffsetArray\(\s*next\.bindGroupDynamicOffsets/,
@@ -1193,9 +1225,13 @@ test("the indirect-merge run cannot span two different camera offsets", () => {
   // Value comparison, not reference: sibling commands legitimately hold
   // distinct arrays with the same offset, and refusing to merge those would
   // silently undo the batching win.
+  const comparatorAt = sceneRendererSource.indexOf(
+    "function sameDynamicOffsetArray(",
+  );
+  assert.notEqual(comparatorAt, -1, "the offset comparator is gone");
   const comparator = sceneRendererSource.slice(
-    sceneRendererSource.indexOf("function sameDynamicOffsetArray("),
-    sceneRendererSource.indexOf("function sameVertexBufferArray("),
+    comparatorAt,
+    sceneRendererSource.indexOf("\n}\n", comparatorAt) + 2,
   );
   assert.match(comparator, /if \(ai\[j\] !== bi\[j\]\)\s*\{?\s*return false;/);
 });

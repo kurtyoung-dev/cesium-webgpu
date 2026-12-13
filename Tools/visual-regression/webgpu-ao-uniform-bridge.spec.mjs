@@ -112,6 +112,17 @@ function compileBridge(source, configSync) {
       oneTimeWarning() {},
       syncUserPostProcessStages() {},
       updateAmbientOcclusionFrameData() {},
+      // Members of the configure body that do not touch the AO config: the
+      // identity-blit colour mode (canvas output), the temporal-effects frame
+      // data (TAA and motion blur) and the realism stages. The AO rebuild runs
+      // only when an initialized AO changes a build-only key, which no case
+      // here does; reaching it fails the case instead of passing it.
+      resolveIdentityBlitColorMode: () => 0,
+      updateTemporalEffectsFrameData() {},
+      syncRealismStages() {},
+      rebuildAmbientOcclusion() {
+        throw new Error("the AO rebuild path is outside this harness");
+      },
     },
     { filename: BRIDGE_FILE },
   );

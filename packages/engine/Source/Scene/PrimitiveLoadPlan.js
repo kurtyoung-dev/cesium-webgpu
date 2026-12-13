@@ -226,7 +226,12 @@ function generateOutlines(loadPlan, context) {
   );
   const outlineCoordinatesPlan = new AttributeLoadPlan(outlineCoordinates);
   outlineCoordinatesPlan.loadBuffer = true;
-  outlineCoordinatesPlan.loadTypedArray = !context?.webgl;
+  // Keep a CPU copy only for a backend that builds its vertex buffers from
+  // the loader's typed arrays, and only when that context draws model
+  // outlines.
+  outlineCoordinatesPlan.loadTypedArray =
+    context?.requiresVertexTypedArrayRetention === true &&
+    context?.modelPrimitiveOutlines === true;
   loadPlan.attributePlans.push(outlineCoordinatesPlan);
   primitive.outlineCoordinates = outlineCoordinatesPlan.attribute;
   // Stamp the geometry revision on each mutated source object so the WebGPU

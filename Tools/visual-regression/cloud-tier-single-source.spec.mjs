@@ -2088,11 +2088,34 @@ async function withApiMutant(mutate, check) {
     ]) {
       fs.copyFileSync(path.join(root, from), path.join(dir, to));
     }
+    // The engine modules import these three from `@cesium/core`, which a
+    // sandbox under `os.tmpdir()` cannot resolve; point that specifier at a
+    // barrel over the three copied core modules.
+    fs.writeFileSync(
+      path.join(dir, "Core", "index.js"),
+      [
+        'export { default as Check } from "./Check.js";',
+        'export { default as DeveloperError } from "./DeveloperError.js";',
+        'export { default as Frozen } from "./Frozen.js";',
+        "",
+      ].join("\n"),
+    );
+    const toSandboxCore = (text) =>
+      text.replace('from "@cesium/core"', 'from "../Core/index.js"');
+    for (const sibling of [
+      "CloudType.js",
+      "CloudVolumetricCacheControls.ts",
+      "CloudSpatialProxyControls.ts",
+      "CloudRegionalControls.ts",
+    ]) {
+      const copied = path.join(dir, "Scene", sibling);
+      fs.writeFileSync(copied, toSandboxCore(fs.readFileSync(copied, "utf8")));
+    }
     const source = read(CLOUD_VOLUMETRICS_JS);
     const mutated = mutate(source);
     assert.notEqual(mutated, source, "the mutation did not apply");
     const file = path.join(dir, "Scene", "CloudVolumetrics.js");
-    fs.writeFileSync(file, mutated);
+    fs.writeFileSync(file, toSandboxCore(mutated));
     await check((await import(pathToFileURL(file).href)).default);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

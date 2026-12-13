@@ -58,7 +58,8 @@ const REGISTRY_CENSUS = {
   // One more: the Wave 14 HTML/Canvas2D billboard parity rig (rigs/wave14-tech-parity.mjs), tagged globe.
   // One more: the Wave 15 perf and 9-biome visual gauntlet rig (rigs/wave15-perf-visual-gauntlet.mjs), tagged globe, weather, water, and cloud.
   // Four more: permissive-license real-GIS MSFS showcase rigs (msfs-alpine-dawn-terrain-pbr, msfs-coastal-surf-reef, msfs-urban-twilight-night, msfs-global-cloud-front-orbit).
-  total: 335,
+  // One more: the globe-material-lighting switch cell's Grid globe material rig (rigs/globe-material-grid.mjs), tagged globe.
+  total: 336,
   byTag: {
     "wave-end": 10,
     // The seeded set DX-101 names had 15 cloud rigs. The cloud count reached 17
@@ -161,7 +162,8 @@ const REGISTRY_CENSUS = {
     // The Wave 14 tech parity probe added one globe rig (rigs/wave14-tech-parity.mjs).
     // The Wave 15 perf/visual gauntlet probe added one globe rig (rigs/wave15-perf-visual-gauntlet.mjs).
     // The four MSFS real-GIS showcase rigs add 4 globe rigs.
-    globe: 53,
+    // The globe-material-lighting switch cell's Grid material rig adds one (rigs/globe-material-grid.mjs).
+    globe: 54,
     skybox: 2,
     // The landing cells' teardown and device-loss scene for the water landing
     // (E-T in E11): the coast camera the water lane's job sheet names, with the

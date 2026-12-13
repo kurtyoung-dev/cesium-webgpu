@@ -192,6 +192,7 @@ import {
   type NegotiatedCanvasColorSpace,
 } from "./WebGPUContextCanvasConfig.js";
 import { probeRuntimeCapabilitiesIfRequested } from "./WebGPUDeviceRuntimeCapabilities.js";
+import { setModelNormalTangentPackingRequested } from "./WebGPUModelVertexPacking.js";
 import type { GPUCullerInstance } from "./WebGPUContextCullerPool.js";
 import {
   getGpuCuller as getGpuCullerExt,
@@ -509,6 +510,46 @@ export interface WebGPUContextOptions extends GraphicsContextOptions {
    * @default false
    */
   probeRuntimeCapabilities?: boolean;
+
+  /**
+   * When true, the post-process display tail lets its last stage write
+   * straight to the canvas and skips the final blit. False runs every display
+   * stage into the intermediate format and ends with the blit.
+   * @default false
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  fuseDisplayTail?: boolean;
+
+  /**
+   * When true, and when the runtime probe finds the `snorm10-10-10-2` vertex
+   * format, model normals and tangents are packed to 10-bit words, and a
+   * primitive without tangents binds a zero default tangent. False keeps
+   * `float32x3` normals, `float32x4` tangents and the `(1, 0, 0, 1)` default
+   * tangent.
+   * @default false
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  packModelNormalsTangents?: boolean;
+
+  /**
+   * When true, the frustum loop skips a non-first frustum slice with no globe
+   * and no later-pass commands, and clears globe depth and draws the depth
+   * plane after the globe pass only when commands follow the clear. False runs
+   * every slice and always clears globe depth after the globe pass.
+   * @default false
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  pruneFrustumSliceWork?: boolean;
+
+  /**
+   * When true, a frame with volumetric clouds keeps each frustum's scene depth
+   * across the per-frustum depth clears and gives the clouds the nearest depth
+   * of all of them. False gives the clouds the scene depth as it stands after
+   * the last frustum.
+   * @default false
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  retainCloudVisibilityDepth?: boolean;
 }
 
 interface ShadowPassCommandList {
@@ -810,11 +851,24 @@ export class WebGPUContext extends GraphicsContext {
   public _msaaSamples: number = 1;
   public useIndirectDrawForTiles: boolean = false;
 
-  // Demand-driven scene-FB attachment topology switch. When false (default),
-  // slot-1 G-buffer attachment and texture allocation run only when an active
-  // consumer (SSR, AO, ContactShadows, DeferredLighting, or GBuffer debug)
-  // demands G-buffer normals; set true to force legacy two-target MRT.
-  public forceSceneMRT: boolean = false;
+  // Scene-FB attachment topology switch. When true (default), every frame uses
+  // the two-target MRT topology and the slot-1 G-buffer texture is allocated
+  // and cleared whenever the frame is not a pick pass. Set false (experimental)
+  // for demand-driven topology: slot-1 G-buffer attachment and texture
+  // allocation run only when an active consumer (SSR, AO, ContactShadows,
+  // DeferredLighting, or GBuffer debug) demands G-buffer normals.
+  public forceSceneMRT: boolean = true;
+  // Whether models draw their CESIUM_primitive_outline edges. When true the
+  // loader keeps each primitive's outline coordinates on the CPU, the model
+  // renderer uploads them into a storage buffer, and the outline color reaches
+  // the shader. When false (default) no outline data is kept or uploaded and
+  // the shader's outline color stays zero, so no outline is drawn.
+  public modelPrimitiveOutlines: boolean = false;
+  // Whether a post-process stage with a non-empty `selected` list runs the
+  // WebGPU selected-feature pass, so the stage applies only to those features.
+  // When false (default) the scene never sets `usePostProcessSelected` and a
+  // stage applies to the whole frame.
+  public postProcessSelectedPass: boolean = false;
   // Optional flush hook registered by the active globe tile uniform slot pool
   // so coalesced staging spans upload once before secondary-viewport and frame
   // submits.
@@ -3899,6 +3953,11 @@ export class WebGPUContext extends GraphicsContext {
       this._textureFloatLinear = true;
     }
 
+    setModelNormalTangentPackingRequested(
+      this._device,
+      this._options.packModelNormalsTangents === true,
+    );
+
     // Hardware clip distances and f16 shaders stay opt-in even when the
     // device grants `clip-distances` or `shader-f16`:
     //
@@ -5397,7 +5456,9 @@ export class WebGPUContext extends GraphicsContext {
     // post-processing is off, but WebGPU cannot.
     environmentState.usePostProcess = !picking;
     environmentState.usePostProcessSelected =
-      !picking && collectionNeedsPostProcessSelectedPass(postProcess as never);
+      this.postProcessSelectedPass === true &&
+      !picking &&
+      collectionNeedsPostProcessSelectedPass(postProcess as never);
 
     environmentState.useInvertClassification =
       !picking && scene.invertClassification;

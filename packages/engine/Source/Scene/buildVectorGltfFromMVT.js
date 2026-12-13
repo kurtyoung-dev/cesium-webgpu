@@ -20,6 +20,7 @@ import {
   groupPolygonRings,
 } from "./buildVectorGltfMetadataHelpers.js";
 import { getSharedWasmMvtBridge } from "./decodeMVT.js";
+import { isCesiumWasmAccelerationEnabled } from "./WasmLoader.js";
 import MetadataType from "./MetadataType.js";
 
 /** @import { TypedArray } from "@cesium/core"; */
@@ -287,7 +288,9 @@ function buildVectorGltfFromMVT(decoded, tileCoordinates, options) {
   /** @type {object[]} */
   const nodes = [];
   const translation = [origin.x, origin.y, origin.z];
-  const mvtBridge = getSharedWasmMvtBridge();
+  const mvtBridge = isCesiumWasmAccelerationEnabled()
+    ? getSharedWasmMvtBridge()
+    : undefined;
 
   for (const [layerIndex, layer] of decoded.layers.entries()) {
     const extent = layer.extent;
@@ -417,7 +420,7 @@ function buildVectorGltfFromMVT(decoded, tileCoordinates, options) {
             continue;
           }
 
-          if (positions2D.length >= mvtBridge.threshold) {
+          if (defined(mvtBridge) && positions2D.length >= mvtBridge.threshold) {
             const xyPairs = new Int32Array(positions2D.length * 2);
             for (let p = 0; p < positions2D.length; p++) {
               xyPairs[p * 2] = positions2D[p].x;
@@ -450,7 +453,11 @@ function buildVectorGltfFromMVT(decoded, tileCoordinates, options) {
 
           /** @type {number[]|Uint32Array|undefined} */
           let triangles;
-          if (mvtBridge.wasmReady && positions2D.length >= 8) {
+          if (
+            defined(mvtBridge) &&
+            mvtBridge.wasmReady &&
+            positions2D.length >= 8
+          ) {
             const xyFlat = new Float64Array(positions2D.length * 2);
             for (let p = 0; p < positions2D.length; p++) {
               xyFlat[p * 2] = positions2D[p].x;

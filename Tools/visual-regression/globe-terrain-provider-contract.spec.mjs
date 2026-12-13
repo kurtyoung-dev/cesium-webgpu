@@ -68,8 +68,15 @@ registerHooks({
 });
 enableEngineTsResolution();
 
-const load = async (relative) =>
-  (await import(new URL(relative, ENGINE).href)).default;
+const CORE = new URL("../../packages/core/Source/", import.meta.url);
+const load = async (relative) => {
+  const eng = new URL(relative, ENGINE);
+  const url =
+    !fs.existsSync(eng) && relative.startsWith("Core/")
+      ? new URL(relative.slice("Core/".length), CORE)
+      : eng;
+  return (await import(url.href)).default;
+};
 
 // Whether the eviction leaves an unhandled rejection behind is one of the
 // outputs the availability test asserts, so for the span of that test this file

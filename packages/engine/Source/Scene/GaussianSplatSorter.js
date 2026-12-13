@@ -27,7 +27,6 @@ GaussianSplatSorter._getSorterTaskProcessor = function () {
     processor
       .initWebAssemblyModule({
         wasmBinaryFile: "ThirdParty/wasm_splats_bg.wasm",
-        compileStreaming: true,
         compileOnMainThread: true,
       })
       .then(function (result) {

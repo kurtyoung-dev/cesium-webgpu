@@ -420,6 +420,8 @@ const TILE_LOOP_REAL = [
   "WebGPUGlobeCaptureAndWireframeCommands.ts",
   "WebGPUGlobeSurfaceTypes.ts",
   "WebGPUGlobeSurfacePipelines.ts",
+  // The colour targets of every globe pipeline descriptor.
+  "WebGPUSceneFBTargetHelpers.ts",
   "WebGPUGlobeDerivedPassPipelines.ts",
   "WebGPUGlobeSurfacePipelineKey.ts",
   "WebGPUGlobeSurfaceShaders.ts",

@@ -554,22 +554,50 @@ test("4.7-9: the constants and cache fields the page reads are the engine's, and
     path.join(ENGINE, "WebGPUCloudMarchPipelines.ts"),
     "utf8",
   );
+  // The renderer takes the variant builder from the march pipelines module,
+  // beside that module's other exports.
   assert.match(
     cloud,
-    /import \{ prepareCloudMarchVariant \} from "\.\/WebGPUCloudMarchPipelines\.js";/,
+    /import \{[^}]*\bprepareCloudMarchVariant,?[^}]*\} from "\.\/WebGPUCloudMarchPipelines\.js";/,
   );
   assert.ok(cloud.includes("prepareCloudMarchVariant("));
   assert.ok(marchPipelines.includes("name: `ProceduralClouds ${key}`"));
-  // The key the page parses: `<format>:<definesHi>` whenever the extended word is 0
-  // (every default-dial request); a non-zero extended word appends `:ext=<word>`.
-  const keyExpression = /^\s*const key = (`[^\n]*`);\s*$/m.exec(marchPipelines);
-  assert.ok(keyExpression, "the march pipelines module spells the key");
-  const marchKey = vm.runInNewContext(
-    `(format, definesHi, definesExt) => ${keyExpression[1]}`,
+  // The key the page parses: `<format>:<definesHi>` whenever the extended words
+  // are 0 (every default-dial request); a non-zero extended word appends
+  // `:ext=<word>`, a non-zero second extended word `:ext2=<word>`, and the
+  // fixed low-quality fragment `:qf=<flags>` after those.
+  const keyExpression = /^\s*const ordinaryKey = (`[^\n]*`);\s*$/m.exec(
+    marchPipelines,
   );
+  assert.ok(keyExpression, "the march pipelines module spells the key");
+  const ordinaryKey = vm.runInNewContext(
+    `(format, definesHi, definesExt, definesExt2) => ${keyExpression[1]}`,
+  );
+  const fixedKeyExpression =
+    /^\s*const key = fixedFragment\s*\?\s*(`[^\n]*`)\s*:\s*ordinaryKey;\s*$/m.exec(
+      marchPipelines,
+    );
+  assert.ok(
+    fixedKeyExpression,
+    "the key is the ordinary key unless the fixed fragment suffixes it",
+  );
+  const marchKey = (format, definesHi, definesExt, fixedFragment) => {
+    const ordinary = ordinaryKey(format, definesHi, definesExt, 0);
+    return fixedFragment
+      ? vm.runInNewContext(fixedKeyExpression[1], {
+          ordinaryKey: ordinary,
+          fixedFragment,
+        })
+      : ordinary;
+  };
   assert.equal(marchKey("rgba16float", 2064, 0), "rgba16float:2064");
   assert.equal(marchKey("rgba16float", 16, 0), key(16));
   assert.equal(marchKey("rgba16float", 16, 4), "rgba16float:16:ext=4");
+  assert.equal(ordinaryKey("rgba16float", 16, 0, 8), "rgba16float:16:ext2=8");
+  assert.equal(
+    marchKey("rgba16float", 16, 0, { flags: 3 }),
+    "rgba16float:16:qf=3",
+  );
   assert.ok(
     cloud.includes('const CLOUD_HALF_FORMAT: GPUTextureFormat = "rgba16float"'),
   );

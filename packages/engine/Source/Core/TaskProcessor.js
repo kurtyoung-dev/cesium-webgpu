@@ -254,7 +254,7 @@ async function getWebAssemblyLoaderConfig(processor, wasmOptions) {
     }
   }
   config.wasmBinary = await fetchWebAssemblyBinary(config.wasmBinaryFile);
-  if (processor._compileOnMainThread || wasmOptions.compileStreaming === true) {
+  if (processor._compileOnMainThread) {
     const compiledModule = await compileWasmModuleCached(
       config.wasmBinaryFile,
       config.wasmBinary,
@@ -878,9 +878,4 @@ TaskProcessor._defaultWorkerModulePrefix = "Workers/";
 TaskProcessor._workerModulePrefix = TaskProcessor._defaultWorkerModulePrefix;
 TaskProcessor._canTransferArrayBuffer = undefined;
 TaskProcessor._wasmModuleCache = new Map();
-TaskProcessor._warmUpTransferCapability = () => {
-  if (typeof Worker !== "undefined") {
-    void canTransferArrayBuffer();
-  }
-};
 export default TaskProcessor;

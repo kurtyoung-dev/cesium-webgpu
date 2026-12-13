@@ -3,9 +3,9 @@ import test from "node:test";
 import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
 enableEngineTsResolution();
 const { default: Cartesian3 } =
-  await import("../../packages/engine/Source/Core/Cartesian3.js");
+  await import("../../packages/core/Source/Cartesian3.js");
 const { default: JulianDate } =
-  await import("../../packages/engine/Source/Core/JulianDate.js");
+  await import("../../packages/core/Source/JulianDate.js");
 const { default: SceneMode } =
   await import("../../packages/engine/Source/Scene/SceneMode.js");
 const { releaseViewFeatureResources } =

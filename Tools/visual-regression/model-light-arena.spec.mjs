@@ -78,30 +78,31 @@ const MODEL_PIPELINE_CACHE_FAMILY = [
   "Renderer/WebGPU/WebGPUModelVariantStateAndGetters.ts",
   "Renderer/WebGPU/WebGPUModelPipelineCache.ts",
 ];
-const readSource = async (relative) => {
-  const list =
-    relative === "Renderer/WebGPU/WebGPUModelRenderer.ts"
-      ? MODEL_RENDERER_FAMILY
-      : relative === "Renderer/WebGPU/WebGPUModelPipelineCache.ts"
-        ? MODEL_PIPELINE_CACHE_FAMILY
-        : [relative];
+const familyOf = (relative) =>
+  relative === "Renderer/WebGPU/WebGPUModelRenderer.ts"
+    ? MODEL_RENDERER_FAMILY
+    : relative === "Renderer/WebGPU/WebGPUModelPipelineCache.ts"
+      ? MODEL_PIPELINE_CACHE_FAMILY
+      : [relative];
+const readFiles = async (list) => {
   const parts = await Promise.all(
     list.map((p) => readFile(resolve(engineRoot, p), "utf8")),
   );
   return parts.join("\n").replace(/\r\n/g, "\n");
 };
+const readSource = (relative) => readFiles(familyOf(relative));
 
 // The model renderer and the model pipeline cache are each a host file plus
 // companion files, read here as one text each. The order keeps the region
 // slices below bounded by the declarations that follow them: the capture
 // replay's companion is followed by the material pack, and the bind-group
 // companion by the material textures.
-const readFamily = async (names) =>
-  (
-    await Promise.all(
-      names.map((name) => readSource(`Renderer/WebGPU/${name}`)),
-    )
-  ).join("\n");
+// Each file is read once, in first-seen order: a host expands to its whole
+// family, and a companion read twice would double every census below.
+const readFamily = (names) =>
+  readFiles([
+    ...new Set(names.flatMap((name) => familyOf(`Renderer/WebGPU/${name}`))),
+  ]);
 const rendererSource = await readFamily([
   "WebGPUModelRenderer.ts",
   "WebGPUModelPrimitiveDerivedAndEdges.ts",

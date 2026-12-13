@@ -78,7 +78,7 @@ export function initOceanExtendedState(primitive, options) {
   primitive._vesselWakeData = createOceanVesselWakeBuffer();
   primitive._vesselWakeCount = 0;
   primitive._vesselWakeIntensity = 0.0;
-  primitive._multiRateCascades = !(options.multiRateCascades === false);
+  primitive._multiRateCascades = options.multiRateCascades === true;
   primitive._baseSmallWave = posNum(options.smallWave, 1.0);
   primitive._synopticCouplingEnabled = options.synopticCouplingEnabled === true;
   primitive._synopticWeatherProvider = options.synopticWeatherProvider;
@@ -571,15 +571,15 @@ export function attachOceanPrimitiveExtendedApi(OceanSurfacePrimitive) {
      * fourth frame) after initial bake.
      * @memberof OceanSurfacePrimitive.prototype
      * @type {boolean}
-     * @default true
+     * @default false
      * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
      */
     multiRateCascades: {
       get: function () {
-        return !(this._multiRateCascades === false);
+        return this._multiRateCascades === true;
       },
       set: function (v) {
-        this._multiRateCascades = !(v === false);
+        this._multiRateCascades = v === true;
       },
     },
     /**

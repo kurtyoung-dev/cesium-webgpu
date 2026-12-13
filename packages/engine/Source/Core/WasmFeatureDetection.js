@@ -380,6 +380,31 @@ function freeBuffer(wasmModule) {
   }
 }
 
+let _accelerationEnabled = false;
+
+/**
+ * Whether the WebAssembly acceleration paths are enabled. This is the state
+ * behind <code>WasmLoader.accelerationEnabled</code>; it lives here so Core
+ * modules can read it without importing from Scene.
+ *
+ * @returns {boolean}
+ * @private
+ */
+function isAccelerationEnabled() {
+  return _accelerationEnabled;
+}
+
+/**
+ * Enables or disables the WebAssembly acceleration paths. Only
+ * <code>true</code> enables them.
+ *
+ * @param {boolean} value
+ * @private
+ */
+function setAccelerationEnabled(value) {
+  _accelerationEnabled = value === true;
+}
+
 const WasmFeatureDetection = {
   EXPECTED_WASM_VERSION,
   RELAXED_SIMD_TEST_BYTES,
@@ -394,6 +419,8 @@ const WasmFeatureDetection = {
   checkModuleSIMD,
   checkModuleRelaxedSIMD,
   freeBuffer,
+  isAccelerationEnabled,
+  setAccelerationEnabled,
   _setRelaxedSIMDSupportForTest,
   _setTailCallSupportForTest,
   _setExtendedConstSupportForTest,

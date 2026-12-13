@@ -38,6 +38,15 @@ async function importBundledTs(absPath) {
   return import(`data:text/javascript;base64,${encoded}`);
 }
 
+// How many debug pragma blocks are open at `index`; code at depth 0 stays in a
+// release build.
+function debugPragmaDepth(source, index) {
+  const before = source.slice(0, index);
+  const opened = before.match(/\/\/>>includeStart\(\s*['"]debug['"]/g) ?? [];
+  const closed = before.match(/\/\/>>includeEnd\(\s*['"]debug['"]/g) ?? [];
+  return opened.length - closed.length;
+}
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "../../../../..");
 const WEBGPU_DIR = path.join(
@@ -136,7 +145,7 @@ test("WebGPUGlslTranspileAdapter: live naga-wasm PostProcessStage GLSL->WGSL + s
   assert.equal(csRejected.ok, false);
 });
 
-test("WebGPUGlslTranspileAdapter isolation & permanent customShader warning", () => {
+test("WebGPUGlslTranspileAdapter isolation & permanent customShader warning", async () => {
   const engineIndex = fs.readFileSync(
     path.join(REPO_ROOT, "packages/engine/index.js"),
     "utf8",
@@ -174,6 +183,12 @@ test("WebGPUGlslTranspileAdapter isolation & permanent customShader warning", ()
     }
   }
 
+  // Both customShader warnings are permanent. The model frame setup warns
+  // when a customShader's text cannot be used, outside every debug pragma
+  // block. The model renderer calls the fallback-warning helper under the
+  // GLSL-only condition, outside every debug pragma block, and the helper's
+  // own log calls sit outside every debug pragma block too, so a release
+  // build keeps all of them.
   const modelSetupSrc = fs.readFileSync(
     path.join(WEBGPU_DIR, "WebGPUModelFrameSetup.ts"),
     "utf8",
@@ -190,6 +205,61 @@ test("WebGPUGlslTranspileAdapter isolation & permanent customShader warning", ()
     lastStart <= lastEnd,
     "WebGPUModel.customShader warning must be permanent",
   );
+
+  const modelRendererSrc = fs.readFileSync(
+    path.join(WEBGPU_DIR, "WebGPUModelRenderer.ts"),
+    "utf8",
+  );
+  const call =
+    /warnWebGPUFallbackOnce\(\s*[^,()]+,\s*"model-custom-shader",\s*"glsl-only",/.exec(
+      modelRendererSrc,
+    );
+  assert.ok(
+    call,
+    'WebGPUModelRenderer must warn through warnWebGPUFallbackOnce(context, "model-custom-shader", "glsl-only", ...)',
+  );
+  assert.equal(
+    debugPragmaDepth(modelRendererSrc, call.index),
+    0,
+    "the GLSL-only customShader warning must be permanent",
+  );
+  const guard = modelRendererSrc.slice(
+    modelRendererSrc.lastIndexOf("if (", call.index),
+    call.index,
+  );
+  assert.match(guard, /\bdefined\(model\.customShader\)/);
+  assert.match(
+    guard,
+    /!defined\(model\.customShader\.wgslFragmentShaderText\)/,
+  );
+  assert.match(guard, /!defined\(model\.customShader\.wgslVertexShaderText\)/);
+
+  const helperPath = path.join(WEBGPU_DIR, "WebGPUFallbackWarning.ts");
+  const helperSrc = fs.readFileSync(helperPath, "utf8");
+  for (const sink of ['context.log("warn"', "console.warn("]) {
+    const at = helperSrc.indexOf(sink);
+    assert.notEqual(at, -1, `WebGPUFallbackWarning must log through ${sink}`);
+    assert.equal(
+      debugPragmaDepth(helperSrc, at),
+      0,
+      `WebGPUFallbackWarning's ${sink} must be permanent`,
+    );
+  }
+  const { warnWebGPUFallbackOnce } = await importBundledTs(helperPath);
+  const logged = [];
+  const context = { log: (level, message) => logged.push({ level, message }) };
+  const warn = () =>
+    warnWebGPUFallbackOnce(
+      context,
+      "model-custom-shader",
+      "glsl-only",
+      () => "GLSL-only customShader ignored",
+    );
+  assert.equal(warn(), true);
+  assert.equal(warn(), false);
+  assert.deepEqual(logged, [
+    { level: "warn", message: "GLSL-only customShader ignored" },
+  ]);
 });
 
 test("WasmProjectionBridge enforces WGS84 ellipsoid guard and Globe.js registers WasmQuantizedMeshBridge", async () => {

@@ -767,16 +767,22 @@ function instantiate(sourceText, returnExpression, deps = {}) {
   return factory(...names.map((name) => deps[name]));
 }
 
-/** The real arbitration policy, lifted whole from Snapping.js. */
+/**
+ * The real arbitration policy, lifted whole from Snapping.js. Its optional
+ * aperture and center-offset parameters are left unset here, which is the
+ * whole-readback call: every hit is a candidate and distance is measured from
+ * the crosshair.
+ */
 function makeSelectBestHit(source) {
   return instantiate(
     [
       constLine(source, "SNAP_OCCLUDER_RADIUS_PIXELS"),
       constLine(source, "SNAP_OCCLUSION_TOLERANCE"),
       block(source, "function cursorDist(hit)"),
-      block(source, "function selectBestHit(hits)"),
+      block(source, "function selectBestHit(\n  hits,\n"),
     ].join("\n"),
     "selectBestHit",
+    { defined: (value) => value !== undefined && value !== null },
   );
 }
 

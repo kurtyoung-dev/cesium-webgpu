@@ -106,6 +106,7 @@ const RENDERER_REAL = [
   "WebGPUGlobeSurfaceTypes.ts",
   "WebGPUGlobeSurfaceOceanTiers.ts",
   "WebGPUGlobeSurfaceWaterMasks.ts",
+  "WebGPUSceneFBTargetHelpers.ts",
   "WebGPUShaderModuleCache.ts",
   "WebGPUShaderPreprocessor.ts",
   "WebGPUShaderDefines.ts",
@@ -949,7 +950,19 @@ function debugFragmentModulesForMask(ns, defines) {
     defines,
   );
 
-  const mods = [modTier0, modWpp, modEnhanced, modTier2];
+  // The terrain define word (`definesExt2`) is keyed and preprocessed like the
+  // ocean words: terrain PBR synthesis on, every ocean flag off.
+  const modTerrainExt2 = ns.getDebugFragmentShaderModule(
+    makeHostFor({
+      _enhancedOceanEnabled: false,
+      _underwaterOpticsEnabled: false,
+      _waterProviderParityEnabled: false,
+      _terrainPbrSynthesisEnabled: true,
+    }),
+    defines,
+  );
+
+  const mods = [modTier0, modWpp, modEnhanced, modTier2, modTerrainExt2];
   for (const mod of mods) {
     assert.ok(mod && typeof mod.code === "string");
     assert.equal(
@@ -977,6 +990,12 @@ function debugFragmentModulesForMask(ns, defines) {
     modEnhanced.code,
     modTier2.code,
     "Tier 2 debug shader must preprocess with UNDERWATER_OPTICS active",
+  );
+  assert.notEqual(modTier0, modTerrainExt2);
+  assert.notEqual(
+    modTier0.code,
+    modTerrainExt2.code,
+    "Terrain PBR debug shader must preprocess with GLOBE_TERRAIN_PBR_SYNTHESIS active",
   );
 
   // Renderer state transitions must also clear `renderer._debugFragmentShaderModules`.
@@ -1027,7 +1046,7 @@ nodeTest(
     const staleKey = await importGraph([
       swap(
         "WebGPUGlobeSurfaceShaders.ts",
-        "  const moduleKey = `${defines >>> 0}|${definesHi >>> 0}|${definesExt >>> 0}`;",
+        "  const moduleKey = `${defines >>> 0}|${definesHi >>> 0}|${definesExt >>> 0}|${definesExt2 >>> 0}`;",
         "  const moduleKey = `${defines >>> 0}`;",
         "debug-key-lo-only",
       ),
@@ -1037,11 +1056,24 @@ nodeTest(
       assert.AssertionError,
     );
 
+    const staleTerrainKey = await importGraph([
+      swap(
+        "WebGPUGlobeSurfaceShaders.ts",
+        "  const moduleKey = `${defines >>> 0}|${definesHi >>> 0}|${definesExt >>> 0}|${definesExt2 >>> 0}`;",
+        "  const moduleKey = `${defines >>> 0}|${definesHi >>> 0}|${definesExt >>> 0}`;",
+        "debug-key-no-ext2",
+      ),
+    ]);
+    assert.throws(
+      () => scenarioDebugFragmentModulesAcrossTiers(staleTerrainKey),
+      assert.AssertionError,
+    );
+
     const stalePreprocess = await importGraph([
       swap(
         "WebGPUGlobeSurfaceShaders.ts",
-        "  // WGSL like `f(a); g(b));`.\n  const preprocessedBase = preprocessShaderSource(\n    host._shaderCode,\n    defines,\n    definesHi,\n    definesExt,\n  );",
-        "  // WGSL like `f(a); g(b));`.\n  const preprocessedBase = preprocessShaderSource(\n    host._shaderCode,\n    defines,\n    0,\n    0,\n  );",
+        "  // WGSL like `f(a); g(b));`.\n  const preprocessedBase = preprocessShaderSource(\n    host._shaderCode,\n    defines,\n    definesHi,\n    definesExt,\n    definesExt2,\n  );",
+        "  // WGSL like `f(a); g(b));`.\n  const preprocessedBase = preprocessShaderSource(\n    host._shaderCode,\n    defines,\n    0,\n    0,\n    0,\n  );",
         "debug-preprocess-hi-zero",
       ),
     ]);

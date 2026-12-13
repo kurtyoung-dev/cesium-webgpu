@@ -78,6 +78,7 @@ export interface FrameChainHost {
     targetView: GPUTextureView,
   ): void;
   _frameGraph?: WebGPUPostProcessFrameGraph;
+  _fuseDisplayTail?: boolean;
   _fxaaStage: CompiledStage | null;
   _godRayEffect: GodRayEffect | null;
   _heatShimmerEffect: HeatShimmerEffect | null;
@@ -959,7 +960,10 @@ export function executeDisplayTail(
   const sourceView = activeState?.sourceView ?? currentView;
   const { w, h, fmt, canvasFmt } = resolveChainDimensions(host);
 
+  // The terminal stage writes straight to the canvas, skipping the final
+  // blit, only when the context asked for display-tail fusion.
   if (
+    host._fuseDisplayTail === true &&
     executeGuardedFusedDisplayTail(
       host,
       encoder,

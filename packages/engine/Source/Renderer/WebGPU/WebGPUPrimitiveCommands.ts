@@ -730,10 +730,12 @@ let _decompressMissingMetaWarned = false;
 /**
  * Per-vertex slot count that `GeometryPipeline.compressVertices` produces for a
  * given set of source attributes. Mirrors its `numCompressedComponents` formula
- * exactly: `(hasSt && hasNormal ? 2 : 1) + (hasTangent || hasBitangent ? 1 : 0)`.
- * This gates the appearance-vertexFormat hint in `ensureUncompressedAttributes`
- * so the hint is trusted only when it is fully consistent with the actual
- * compressed buffer width.
+ * exactly: one slot for st, two for an oct-packed normal + tangent + bitangent,
+ * and otherwise one slot each for normal, tangent and bitangent. With neither a
+ * normal nor an st the pipeline compresses nothing, so the count is 0 whatever
+ * the tangent and bitangent flags say. This gates the appearance-vertexFormat
+ * hint in `ensureUncompressedAttributes` so the hint is trusted only when it is
+ * fully consistent with the actual compressed buffer width.
  * @private
  */
 function expectedCompressedSlots(hint: AttributePresenceHint) {
@@ -741,10 +743,15 @@ function expectedCompressedSlots(hint: AttributePresenceHint) {
   const hasNormal = hint.hasNormal === true;
   const hasTangent = hint.hasTangent === true;
   const hasBitangent = hint.hasBitangent === true;
-  if (!hasSt && !hasNormal && !hasTangent && !hasBitangent) {
+  if (!hasSt && !hasNormal) {
     return 0;
   }
-  return (hasSt && hasNormal ? 2 : 1) + (hasTangent || hasBitangent ? 1 : 0);
+  return hasNormal && hasTangent && hasBitangent
+    ? (hasSt ? 1 : 0) + 2
+    : (hasSt ? 1 : 0) +
+        (hasNormal ? 1 : 0) +
+        (hasTangent ? 1 : 0) +
+        (hasBitangent ? 1 : 0);
 }
 
 /**
@@ -6351,6 +6358,8 @@ function destroyPrimitiveCacheBag(cache: CacheLike | undefined): void {
   }
   cache.materialBuffer?.destroy?.();
   cache.dfMaterialBuffer?.destroy?.();
+  cache.pickMaterialBuffer?.destroy?.();
+  cache.primitiveShadowCastUB?.destroy?.();
   cache.defaultTexture?.destroy?.();
   cache.materialImageTexture?.destroy?.();
   cache.fallbackTexture?.destroy?.();
@@ -6360,6 +6369,7 @@ function destroyPrimitiveCacheBag(cache: CacheLike | undefined): void {
   destroyBufferArray(cache.cameraBuffers);
   destroyBufferArray(cache.pickCameraBuffers);
   destroyBufferArray(cache.pickMaterialBuffers);
+  destroyBufferArray(cache.pickVertexBuffers);
   destroyBufferArray(cache.depthFailMaterialBuffers);
   destroyBufferArray(cache.dfCameraBuffers);
   destroyBufferArray(cache.dfVertexBuffers);

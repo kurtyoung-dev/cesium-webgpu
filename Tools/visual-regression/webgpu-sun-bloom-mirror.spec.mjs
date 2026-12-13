@@ -417,8 +417,13 @@ test("both new WGSL shaders compile", async () => {
       path.join(nagaDirectory, "naga_wasm_tools_bg.wasm"),
     ),
   });
-  assert.doesNotThrow(() => naga.validate_wgsl(BRIGHT_PASS_WGSL));
-  assert.doesNotThrow(() => naga.validate_wgsl(ADDITIVE_WGSL));
+  // Both reach the device through createFullscreenPipeline, which runs the
+  // engine preprocessor with every define off before createShaderModule; the
+  // check compiles that same text, so a shared `//>>include` chunk is expanded.
+  const { preprocess } = await import("./lib/wgsl-variant.mjs");
+  const asCompiled = (wgsl) => preprocess(wgsl, 0, 0, 0);
+  assert.doesNotThrow(() => naga.validate_wgsl(asCompiled(BRIGHT_PASS_WGSL)));
+  assert.doesNotThrow(() => naga.validate_wgsl(asCompiled(ADDITIVE_WGSL)));
 });
 
 // ===========================================================================

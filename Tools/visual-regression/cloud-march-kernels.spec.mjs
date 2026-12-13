@@ -142,15 +142,16 @@ function ifdefFlags(source) {
   return flags;
 }
 
-/** The (lo, hi, ext) masks for one flag, from whichever registry holds it. */
+/** The (lo, hi, ext, ext2) masks for one flag, from whichever registry holds it. */
 function flagMasks(name) {
   const words = [
     ["lo", shaderDefines.ShaderDefine],
     ["hi", shaderDefines.ShaderDefineHi],
     ["ext", shaderDefines.ShaderDefineExt],
+    ["ext2", shaderDefines.ShaderDefineExt2 ?? {}],
   ].filter(([, table]) => table[name] !== undefined);
   assert.equal(words.length, 1, `${name} is registered in exactly one word`);
-  const masks = { lo: 0, hi: 0, ext: 0 };
+  const masks = { lo: 0, hi: 0, ext: 0, ext2: 0 };
   masks[words[0][0]] = words[0][1][name];
   return masks;
 }
@@ -227,15 +228,19 @@ function* variantsOf(source, strategy = "subsets") {
   const flags = ifdefFlags(source);
   const perFlag = flags.map(flagMasks);
   for (const mask of subsetMasks(flags.length, strategy)) {
-    const on = { lo: 0, hi: 0, ext: 0 };
+    const on = { lo: 0, hi: 0, ext: 0, ext2: 0 };
     perFlag.forEach((masks, bit) => {
       if (mask & (1 << bit)) {
         on.lo |= masks.lo;
         on.hi |= masks.hi;
         on.ext |= masks.ext;
+        on.ext2 |= masks.ext2;
       }
     });
-    yield [subsetLabel(flags, mask), preprocess(source, on.lo, on.hi, on.ext)];
+    yield [
+      subsetLabel(flags, mask),
+      preprocess(source, on.lo, on.hi, on.ext, on.ext2),
+    ];
   }
 }
 
@@ -366,6 +371,8 @@ const STANDALONE_COMPUTE = [
     module: "CloudWeatherBoundsPyramid",
     owner: "WebGPUCloudWeatherBoundsCompute.ts",
   },
+  // The r8unorm shape sidecar's pack; its owner compiles the text as is.
+  { module: "CloudShapeRedPack", owner: "WebGPUCloudSampledShape.ts" },
 ]
   .map((entry) => ({ ...entry, module: `${COMPUTE}/${entry.module}` }))
   .filter(({ module }) => exists(`${module}.wgsl`));
@@ -877,6 +884,66 @@ const consumerSourcesByRecipe = await Promise.all(
   })),
 );
 
+// The scalar-zero march: the renderer's scalarZeroMarchSource hands the march
+// template and its ProceduralClouds module to cloudScalarZeroSource, which
+// fills that module's two empty density guards with the CloudScalarZeroMacro
+// and CloudScalarZeroDetail fragments. The tree's own function builds it here,
+// loaded from its source with the helpers it reaches only when drawing stubbed.
+const SCALAR_ZERO_OWNER = `${RENDERER_DIR}/WebGPUCloudScalarZeroMarch.ts`;
+const SCALAR_ZERO_GUARDS = ["CloudScalarZeroMacro", "CloudScalarZeroDetail"]
+  .map((name) => `${ENVIRONMENT}/${name}`)
+  .filter((module) => exists(`${module}.wgsl`));
+
+function scalarZeroPins(readText = read) {
+  const renderer = readText(MARCH_RENDERER);
+  assert.ok(
+    renderer.includes(
+      `import ProceduralCloudsWGSL from "../../${ENVIRONMENT}/ProceduralClouds.js";`,
+    ),
+    "the renderer imports the ProceduralClouds module as ProceduralCloudsWGSL",
+  );
+  assert.match(
+    renderer,
+    /function scalarZeroMarchSource\(\)[^{]*\{\s*return cloudScalarZeroSource\(\s*PROCEDURAL_CLOUDS_SOURCE,\s*ProceduralCloudsWGSL,?\s*\);/,
+    "the scalar-zero march fills the ProceduralClouds module of PROCEDURAL_CLOUDS_SOURCE",
+  );
+}
+
+async function scalarZeroMarch(readText = read) {
+  scalarZeroPins(readText);
+  const { code } = await transform(readText(SCALAR_ZERO_OWNER), {
+    loader: "ts",
+    format: "cjs",
+  });
+  const module = { exports: {} };
+  runInNewContext(code, {
+    module,
+    exports: module.exports,
+    require: (specifier) => {
+      if (specifier === "./WebGPUShaderDefines.js") {
+        return shaderDefines;
+      }
+      const kernel = /^\.\.\/\.\.\/(Shaders\/.+)\.js$/.exec(specifier);
+      if (kernel) {
+        return { __esModule: true, default: readText(`${kernel[1]}.wgsl`) };
+      }
+      return {};
+    },
+  });
+  const source = module.exports.cloudScalarZeroSource(
+    marchOf(readText),
+    readEngineShader(`${ENVIRONMENT}/ProceduralClouds.wgsl`),
+  );
+  assert.ok(
+    source,
+    "cloudScalarZeroSource fills both guards of the composed ProceduralClouds module",
+  );
+  return source;
+}
+
+const scalarZeroSource =
+  SCALAR_ZERO_GUARDS.length > 0 ? await scalarZeroMarch() : undefined;
+
 const templates = cloudTemplates();
 const composed = templates.map(({ file, constant }) => ({
   label: `${constant} (${file})`,
@@ -895,6 +962,14 @@ const standalone = [
     label: `${module}.wgsl`,
     source: read(`${module}.wgsl`),
   })),
+  ...(scalarZeroSource
+    ? [
+        {
+          label: "the scalar-zero march (cloudScalarZeroSource)",
+          source: scalarZeroSource,
+        },
+      ]
+    : []),
 ];
 
 // Formed recipes are separate from the original five basic recipes. Both
@@ -1257,6 +1332,15 @@ const WIRING = [
     owner: `${RENDERER_DIR}/${owner}`,
     modules: [module],
   })),
+  ...(SCALAR_ZERO_GUARDS.length > 0
+    ? [
+        {
+          label: "the scalar-zero march guards",
+          owner: SCALAR_ZERO_OWNER,
+          modules: SCALAR_ZERO_GUARDS,
+        },
+      ]
+    : []),
 ];
 
 for (const { label, owner, modules } of WIRING) {

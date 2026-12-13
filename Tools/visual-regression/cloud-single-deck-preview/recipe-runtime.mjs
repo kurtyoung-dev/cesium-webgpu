@@ -93,15 +93,19 @@ export function makeEngine({ base = false, mutations = {} } = {}) {
 export function functionSource(text, name) {
   const begin = text.indexOf("function " + name + "(");
   if (begin < 0) throw Error("function missing " + name);
-  const open = text.indexOf("{", begin);
-  let depth = 1,
-    i = open + 1;
-  for (; i < text.length && depth; i++) {
-    if (text[i] === "{") depth++;
-    if (text[i] === "}") depth--;
-  }
-  if (depth) throw Error("unclosed function " + name);
-  return text.slice(begin, i);
+  // The body ends where the parser says: a parameter typed with an object
+  // literal carries braces that brace counting from `begin` would close on.
+  const parsed = ts.createSourceFile(
+    "source.ts",
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const declaration = parsed.statements.find(
+    (node) => ts.isFunctionDeclaration(node) && node.name?.text === name,
+  );
+  if (!declaration?.body) throw Error("unclosed function " + name);
+  return text.slice(begin, declaration.body.end);
 }
 export async function composed({ base = false } = {}) {
   const { undoSingleDeckSpecialization } =

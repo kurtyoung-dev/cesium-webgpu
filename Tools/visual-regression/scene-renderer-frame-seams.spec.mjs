@@ -437,7 +437,12 @@ function runFailingSingletonDraws(module, messages) {
   const logged = [];
   const context = {
     currentRenderPassEncoder: {},
+    // An indexed manager with the 20-byte drawIndexedIndirect record, as a
+    // real indexed `WebGPUIndirectDrawManager` reports; any other layout
+    // sends the whole pass down the per-command path instead.
     indirectDrawManager: {
+      indexed: true,
+      strideInBytes: 20,
       beginFrame() {},
       submitBatch: () => -1,
       flush() {},

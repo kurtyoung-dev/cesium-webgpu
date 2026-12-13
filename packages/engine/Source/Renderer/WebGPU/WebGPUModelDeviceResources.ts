@@ -14,6 +14,8 @@ import { getDeviceRuntimeCapabilities } from "./WebGPUDeviceRuntimeCapabilities.
 import {
   DEFAULT_PACKED_NORMAL_SNORM10_10_10_2,
   DEFAULT_PACKED_TANGENT_SNORM10_10_10_2,
+  defaultModelTangent,
+  shouldPackModelNormalsTangents,
 } from "./WebGPUModelVertexPacking.js";
 
 export interface WebGPUModelDeviceResources {
@@ -273,8 +275,10 @@ function createResources(device: GPUDevice): WebGPUModelDeviceResources {
       addressModeV: "clamp-to-edge",
     });
 
-    const packNormalsTangents =
-      getDeviceRuntimeCapabilities(device).snorm1010102;
+    const packNormalsTangents = shouldPackModelNormalsTangents(
+      device,
+      getDeviceRuntimeCapabilities(device).snorm1010102,
+    );
     const defaultNormalBuffer = createDefaultVertexBuffer(
       device,
       packNormalsTangents
@@ -287,7 +291,7 @@ function createResources(device: GPUDevice): WebGPUModelDeviceResources {
       device,
       packNormalsTangents
         ? DEFAULT_PACKED_TANGENT_SNORM10_10_10_2
-        : new Float32Array([0, 0, 0, 0]),
+        : defaultModelTangent(device),
       "default-tangent-vb",
       own,
     );

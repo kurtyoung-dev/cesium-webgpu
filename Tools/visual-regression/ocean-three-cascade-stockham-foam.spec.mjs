@@ -230,41 +230,63 @@ test("1. Three-cascade [250, 42, 7] m JONSWAP+TMA spectrum, partition of unity, 
   assert.equal(computeMip(0.015, 250.0), 0.0);
 });
 
+// The ocean renderer with the primitive's spdMipPyramid switch read as on.
+const SPD_MIP_PYRAMID_ON = (file, text) => {
+  if (!file.endsWith("/WebGPUOceanRenderer.ts")) {
+    return text;
+  }
+  const from = "cache.useSpdMipPyramid = p.spdMipPyramid === true;";
+  assert.equal(text.split(from).length, 2, "the switch is read once");
+  return text.replace(from, "cache.useSpdMipPyramid = true;");
+};
+
 test("2. Recorded 3-layer Stockham IFFT (horizontal -> vertical) + merge + 8 dual displacement/slope mip downsamples match f64 2D IDFT", async () => {
-  const replay = await replayThreeCascadeStockham({ runMips: true });
-  assert.ok(replay.idft.maxRef > 0.25 && replay.idft.maxErr < 1.0e-5);
-  assert.deepEqual(
-    replay.executedStages.filter((s) => s.entryPoint.endsWith("Stockham")),
-    [
-      { entryPoint: "horizontalStockham", workgroups: [256, 3, 1] },
-      { entryPoint: "verticalStockham", workgroups: [256, 3, 1] },
-    ],
-  );
-  assert.equal(
-    replay.executedStages.filter((s) => s.entryPoint === "merge").length,
-    1,
-  );
-  assert.equal(
-    replay.executedStages.filter((s) => s.entryPoint === "spdDownsample4Mips")
-      .length,
-    4,
-  );
-  const dispMip8 = replay.mipMap.get(replay.dispTexture)?.get(8);
-  const slopeMip8 = replay.mipMap.get(replay.slopeTexture)?.get(8);
-  assert.ok(dispMip8 && slopeMip8);
-  for (let l = 0; l < CASCADES; l++) {
-    let sumDispY = 0;
-    let sumSlopeSq = 0;
-    const base = l * N * N * 4;
-    for (let i = 0; i < N * N; i++) {
-      sumDispY += replay.dispTexture.data[base + i * 4 + 1];
-      sumSlopeSq += replay.slopeTexture.data[base + i * 4 + 2];
-    }
-    assert.ok(sumSlopeSq > 0.0);
-    assert.ok(Math.abs(dispMip8.data[l * 4 + 1] - sumDispY / (N * N)) < 1.0e-5);
-    assert.ok(
-      Math.abs(slopeMip8.data[l * 4 + 2] - sumSlopeSq / (N * N)) < 1.0e-5,
+  // Default: the merge pass and one merge dispatch per mip level. With
+  // spdMipPyramid on: the merge pass and four downsample dispatches.
+  for (const [transform, merges, downsamples] of [
+    [undefined, 9, 0],
+    [SPD_MIP_PYRAMID_ON, 1, 4],
+  ]) {
+    const replay = await replayThreeCascadeStockham({
+      runMips: true,
+      transform,
+    });
+    assert.ok(replay.idft.maxRef > 0.25 && replay.idft.maxErr < 1.0e-5);
+    assert.deepEqual(
+      replay.executedStages.filter((s) => s.entryPoint.endsWith("Stockham")),
+      [
+        { entryPoint: "horizontalStockham", workgroups: [256, 3, 1] },
+        { entryPoint: "verticalStockham", workgroups: [256, 3, 1] },
+      ],
     );
+    assert.equal(
+      replay.executedStages.filter((s) => s.entryPoint === "merge").length,
+      merges,
+    );
+    assert.equal(
+      replay.executedStages.filter((s) => s.entryPoint === "spdDownsample4Mips")
+        .length,
+      downsamples,
+    );
+    const dispMip8 = replay.mipMap.get(replay.dispTexture)?.get(8);
+    const slopeMip8 = replay.mipMap.get(replay.slopeTexture)?.get(8);
+    assert.ok(dispMip8 && slopeMip8);
+    for (let l = 0; l < CASCADES; l++) {
+      let sumDispY = 0;
+      let sumSlopeSq = 0;
+      const base = l * N * N * 4;
+      for (let i = 0; i < N * N; i++) {
+        sumDispY += replay.dispTexture.data[base + i * 4 + 1];
+        sumSlopeSq += replay.slopeTexture.data[base + i * 4 + 2];
+      }
+      assert.ok(sumSlopeSq > 0.0);
+      assert.ok(
+        Math.abs(dispMip8.data[l * 4 + 1] - sumDispY / (N * N)) < 1.0e-5,
+      );
+      assert.ok(
+        Math.abs(slopeMip8.data[l * 4 + 2] - sumSlopeSq / (N * N)) < 1.0e-5,
+      );
+    }
   }
 });
 
@@ -607,42 +629,50 @@ test("6. Unchanged scene time pauses compute passes cleanly without reading fram
     assert.equal(src.includes("frameState.clock"), false);
   }
   const api = await getOceanRendererApi();
-  const { device, log } = createRecordingDevice();
-  const prim = makeOceanPrimitive();
+  // Default: one merge dispatch per mip level (15 dispatches to bake, 28 after
+  // one more frame). With spdMipPyramid on: four downsample dispatches instead
+  // (11 and 20).
+  for (const [overrides, bake, afterStep] of [
+    [{}, 15, 28],
+    [{ spdMipPyramid: true }, 11, 20],
+  ]) {
+    const { device, log } = createRecordingDevice();
+    const prim = makeOceanPrimitive(overrides);
 
-  log.beginFrame(0);
-  api.updateWebGPUOcean(
-    prim,
-    makeOceanFrameState(device, { frameNumber: 0, seconds: 10.0 }),
-  );
-  await new Promise((r) => setImmediate(r));
-  log.beginFrame(1);
-  api.updateWebGPUOcean(
-    prim,
-    makeOceanFrameState(device, { frameNumber: 1, seconds: 10.0 }),
-  );
-  assert.equal(log.computePasses.length, 1);
-  assert.equal(log.dispatches.length, 11);
+    log.beginFrame(0);
+    api.updateWebGPUOcean(
+      prim,
+      makeOceanFrameState(device, { frameNumber: 0, seconds: 10.0 }),
+    );
+    await new Promise((r) => setImmediate(r));
+    log.beginFrame(1);
+    api.updateWebGPUOcean(
+      prim,
+      makeOceanFrameState(device, { frameNumber: 1, seconds: 10.0 }),
+    );
+    assert.equal(log.computePasses.length, 1);
+    assert.equal(log.dispatches.length, bake);
 
-  for (const f of [2, 3]) {
-    log.beginFrame(f);
-    const fsPaused = makeOceanFrameState(device, {
-      frameNumber: f,
-      seconds: 10.0,
-    });
-    api.updateWebGPUOcean(prim, fsPaused);
-    assert.equal(fsPaused.commandList.length, 1);
+    for (const f of [2, 3]) {
+      log.beginFrame(f);
+      const fsPaused = makeOceanFrameState(device, {
+        frameNumber: f,
+        seconds: 10.0,
+      });
+      api.updateWebGPUOcean(prim, fsPaused);
+      assert.equal(fsPaused.commandList.length, 1);
+    }
+    assert.equal(log.computePasses.length, 1);
+    assert.equal(log.dispatches.length, bake);
+
+    log.beginFrame(4);
+    api.updateWebGPUOcean(
+      prim,
+      makeOceanFrameState(device, { frameNumber: 4, seconds: 10.05 }),
+    );
+    assert.equal(log.computePasses.length, 2);
+    assert.equal(log.dispatches.length, afterStep);
   }
-  assert.equal(log.computePasses.length, 1);
-  assert.equal(log.dispatches.length, 11);
-
-  log.beginFrame(4);
-  api.updateWebGPUOcean(
-    prim,
-    makeOceanFrameState(device, { frameNumber: 4, seconds: 10.05 }),
-  );
-  assert.equal(log.computePasses.length, 2);
-  assert.equal(log.dispatches.length, 20);
 });
 
 test("7. BEHAVIORAL MUTANTS: M1..M4, R1..R3, R5, and R8 turn RED with AssertionError", async () => {

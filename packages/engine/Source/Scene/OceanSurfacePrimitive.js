@@ -132,6 +132,11 @@ import { updateOceanPrimitiveCoastalSwe } from "./CoastalShallowWaterSolver.js";
  * @param {number} [options.jonswapFetchMeters=120000] WebGPU only; experimental. Wind fetch length in metres.
  * @param {number} [options.directionalSpreadExponent=8.0] WebGPU only; experimental. Mitsuyasu directional spreading exponent.
  * @param {object|ArrayBuffer} [options.tideAtlas] WebGPU only; experimental. Pre-loaded `TCG1` harmonic tide atlas or buffer.
+ * @param {boolean} [options.underwaterGodRays=false] WebGPU only; experimental. Whether volumetric light shafts are ray-marched and composited while the camera is just below the surface.
+ * @param {boolean} [options.underwaterWaveCeiling=false] WebGPU only; experimental. Whether a camera below the surface sees the wave field from underneath through a two-sided, non-depth-writing ocean pipeline.
+ * @param {boolean} [options.windMacroVariation=false] WebGPU only; experimental. Whether the wind direction and macro chop gain are passed to the surface shader for wind-aligned macro chop, de-tiling and surf direction.
+ * @param {boolean} [options.enableTierCoupling=false] WebGPU only; experimental. Whether the active water tier is resolved each frame and synoptic wind and bathymetry are coupled into the wave state.
+ * @param {boolean} [options.spdMipPyramid=false] WebGPU only; experimental. Whether the displacement and slope mip pyramids are reduced by four single-pass downsample dispatches instead of one merge dispatch per level.
  * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
  */
 function OceanSurfacePrimitive(options) {
@@ -142,6 +147,59 @@ function OceanSurfacePrimitive(options) {
    * @type {boolean}
    */
   this.show = options.show ?? true;
+
+  /**
+   * Whether volumetric light shafts are ray-marched at quarter resolution and
+   * composited over the scene while the camera is between 0.05 m and 80 m below
+   * the surface. WebGPU only.
+   * @type {boolean}
+   * @default false
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  this.underwaterGodRays = options.underwaterGodRays ?? false;
+
+  /**
+   * Whether a camera more than 0.05 m below the surface draws the wave field
+   * through a two-sided pipeline that does not write depth, so the surface is
+   * visible from underneath. When false the surface pipeline used above the
+   * water is used at every depth. WebGPU only.
+   * @type {boolean}
+   * @default false
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  this.underwaterWaveCeiling = options.underwaterWaveCeiling ?? false;
+
+  /**
+   * Whether the wind direction, scaled by the macro chop gain, is passed to the
+   * surface shader. The shader uses it for wind-aligned macro chop, texture
+   * de-tiling and the direction of bathymetric surf. When false those uniform
+   * slots are zero. WebGPU only.
+   * @type {boolean}
+   * @default false
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  this.windMacroVariation = options.windMacroVariation ?? false;
+
+  /**
+   * Whether the active water tier is resolved each frame and synoptic wind,
+   * bathymetry and hydrography are coupled into the unified wave state.
+   * WebGPU only.
+   * @type {boolean}
+   * @default false
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  this.enableTierCoupling = options.enableTierCoupling ?? false;
+
+  /**
+   * Whether the displacement and slope mip pyramids are reduced by four
+   * single-pass downsample dispatches. When <code>false</code>, or when that
+   * pipeline is not available, one merge dispatch builds each mip level.
+   * WebGPU only; read every frame.
+   * @type {boolean}
+   * @default false
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  this.spdMipPyramid = options.spdMipPyramid ?? false;
 
   // ── Renderer-consumed packed fields (scene-logic-extractor outputs). ──
   this._enabled = true;

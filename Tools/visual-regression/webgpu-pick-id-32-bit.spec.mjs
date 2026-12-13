@@ -109,11 +109,11 @@ async function readSource(path) {
 const BARREL_SOURCE = [
   'export { GraphicsContext } from "./GraphicsContext.js";',
   'export { default as PickId } from "./PickId.js";',
-  'export { default as Color } from "../Core/Color.js";',
+  'export { Color } from "@cesium/core";',
   // Group E drives the probe's staging plan through the REAL primitive that
   // allocates a pick id in the field, rather than through a model of it.
   'export { default as PointPrimitiveCollection } from "../Scene/PointPrimitiveCollection.js";',
-  'export { default as Cartesian3 } from "../Core/Cartesian3.js";',
+  'export { Cartesian3 } from "@cesium/core";',
 ].join("\n");
 
 const bundled = await build({

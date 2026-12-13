@@ -99,6 +99,7 @@ export interface GlobeFrameEffectsAndLifecycleHost
   _toroidalClipmapEnabled: boolean;
   _surfaceWeatheringEnabled: boolean;
   _terrainPbrSynthesisEnabled: boolean;
+  _globeMaterialLightingEnabled: boolean;
   _currentFrameState: CesiumFrameState | null;
   _pipelineCache: Map<string, GlobePipelineEntry>;
   _fallbackPipelineCache: Map<string, GPURenderPipeline>;
@@ -172,6 +173,11 @@ export function syncGlobeToroidalAndWeatheringState(
     frameState as Parameters<typeof resolveGlobeTerrainPbrSynthesis>[1],
   );
   host._applyTerrainPbrSynthesisState(terrainPbrState.active);
+  // `Globe#enableMaterialLighting`, handed on by `Globe.beginFrame`. The
+  // material cache keeps one entry per state, so no cache is dropped here.
+  host._globeMaterialLightingEnabled =
+    (tileProvider as { enableMaterialLighting?: unknown })
+      .enableMaterialLighting === true;
 }
 
 export function syncGlobeAllowDiscardState(
@@ -449,6 +455,35 @@ export function buildGlobeFrameEffectsBindGroup(
   return bindGroup3;
 }
 
+/**
+ * Publishes whether the per-tile uniform slot pool serves this frame and
+ * creates the pool the first time it is needed. The pool backs globe render
+ * bundles, so it serves a frame only when `frameState.useGlobeRenderBundles`
+ * (the mirror of `scene.useGlobeRenderBundles`) is true; otherwise no pool is
+ * created and every tile writes its camera and tile uniforms through
+ * `writeUniformSlice`.
+ */
+export function syncGlobeTileUniformSlotPool(
+  host: {
+    _tileUniformSlotPool: WebGPUGlobeTileUniformSlotPool | null;
+    _tileUniformSlotPoolActive: boolean;
+  },
+  device: GPUDevice,
+  frameState: object,
+): void {
+  host._tileUniformSlotPoolActive =
+    (frameState as { useGlobeRenderBundles?: boolean })
+      .useGlobeRenderBundles === true;
+  if (
+    host._tileUniformSlotPoolActive &&
+    !host._tileUniformSlotPool &&
+    typeof device?.createBuffer === "function" &&
+    typeof device?.queue?.writeBuffer === "function"
+  ) {
+    host._tileUniformSlotPool = new WebGPUGlobeTileUniformSlotPool(device);
+  }
+}
+
 export function initializeGlobeSurfaceResources(
   host: GlobeFrameEffectsAndLifecycleHost,
   device: GPUDevice,
@@ -475,13 +510,6 @@ export function initializeGlobeSurfaceResources(
   }
   initShaderCache(shaderCode);
   host._eclipseUniforms.initialize(device);
-  if (
-    !host._tileUniformSlotPool &&
-    typeof device?.createBuffer === "function" &&
-    typeof device?.queue?.writeBuffer === "function"
-  ) {
-    host._tileUniformSlotPool = new WebGPUGlobeTileUniformSlotPool(device);
-  }
   createBindGroupLayoutsHelper(host);
   createPipelineLayoutHelper(host);
   createSamplersHelper(host);

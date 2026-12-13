@@ -1,6 +1,6 @@
 // landing-page-readers.spec.mjs - the opt-in page readers of the landing probe (--readers).
 //
-// @purpose Node spec for the landing probe's opt-in page readers: with every reader off the receipt, the summary, the capture manifest and the installed init scripts equal a golden captured from the tree before the readers existed; each reader reads the page's own value or NOT AVAILABLE naming its seam; and the keep-device holder's page functions run as written against a fake Cesium module.
+// @purpose Node spec for the landing probe's opt-in page readers: with no reader asked for, the receipt, the summary, the capture manifest and the installed init scripts equal a golden captured from the tree before the readers existed plus one stated delta (the readers an identity cell runs by itself); each reader reads the page's own value or NOT AVAILABLE naming its seam; and the keep-device holder's page functions run as written against a fake Cesium module.
 // @status ACTIVE
 //
 // Every assertion runs the real descriptor over the fake browser
@@ -10,8 +10,9 @@
 // Cesium module (CesiumWidget.createAsync) and a fake page. Every in-spec mutant
 // is run through the same behaviour assertion as the real module and must fail
 // it with an AssertionError.
-// Set LANDING_READERS_WRITE_GOLDEN=1 to rewrite the golden from the tree under
-// test (done once, on a tree without the readers).
+// The golden is the receipt of the tree before the readers existed and is never
+// rewritten from the tree under test: the test adds the stated identity-cell
+// delta to it.
 
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
@@ -36,7 +37,12 @@ import {
   installReaderInitScripts,
   readReaderRecords,
 } from "./lib/landing-init-scripts.mjs";
-import { parseReaders } from "./lib/landing-page-readers.mjs";
+import {
+  IDENTITY_CELL_READERS,
+  WORKER_CENSUS_INIT_SOURCE,
+  parseReaders,
+} from "./lib/landing-page-readers.mjs";
+import { installOnmessageSentinel } from "./lib/onmessage-sentinel.mjs";
 import { PROBE_EXIT_CODES, runProbe } from "./lib/probe-runtime.mjs";
 
 const PROBE_MODULE = fileURLToPath(
@@ -251,13 +257,71 @@ async function readersOffRun(name, extraArgs = []) {
   };
 }
 
-test("readers off: the receipt, summary, manifest and init scripts equal the golden of the tree before the readers", async () => {
-  const { snapshot } = await readersOffRun("readers-off");
-  if (process.env.LANDING_READERS_WRITE_GOLDEN === "1") {
-    fs.writeFileSync(GOLDEN_FILE, `${JSON.stringify(snapshot, null, 1)}\n`);
+// What a page of an identity cell records over the fake browser, which answers
+// none of a reader's seams: the readers an identity cell runs unasked.
+const IDENTITY_READERS_ON_THE_FAKE = {
+  pipelineKeys: {
+    available: false,
+    reason: "NOT AVAILABLE: viewer.scene.context.webgpuPipelineCache",
+  },
+  workers: { available: false, reason: "NOT AVAILABLE: globalThis.Worker" },
+  requests: {
+    available: true,
+    evidence: "every request the page made, from before its navigation",
+    total: 0,
+    classes: [],
+  },
+};
+
+/**
+ * The old golden plus the stated delta: every page of an identity cell gains
+ * the `readers` record of IDENTITY_READERS_ON_THE_FAKE, and the worker census
+ * init script comes in front of that page's onmessage sentinel.
+ */
+function goldenWithIdentityDelta(golden) {
+  const expected = structuredClone(golden);
+  let identityPages = 0;
+  for (const page of expected.report.pages) {
+    if (LANDING_CELLS[page.cell]?.identity === true) {
+      assert.equal(page.readers, undefined, "the old golden has no readers");
+      page.readers = structuredClone(IDENTITY_READERS_ON_THE_FAKE);
+      identityPages++;
+    }
   }
+  const sentinel = sha(String(installOnmessageSentinel));
+  const census = sha(WORKER_CENSUS_INIT_SOURCE);
+  const digests = [];
+  let inserted = 0;
+  for (const digest of expected.scriptDigests) {
+    if (digest === sentinel) {
+      digests.push(census);
+      inserted++;
+    }
+    digests.push(digest);
+  }
+  assert.equal(inserted, identityPages, "one census script per identity page");
+  expected.scriptDigests = digests;
+  expected.scriptCount += inserted;
+  return { expected, identityPages };
+}
+
+test("no reader asked for: the receipt, summary, manifest and init scripts equal the old tree's golden plus the identity-cell delta, and no other page changed", async () => {
+  const { snapshot } = await readersOffRun("readers-off");
   const golden = JSON.parse(fs.readFileSync(GOLDEN_FILE, "utf8"));
-  assert.deepEqual(snapshot, golden);
+  const { expected, identityPages } = goldenWithIdentityDelta(golden);
+  assert.ok(identityPages >= 2, "the golden covers an identity cell");
+  assert.deepEqual(snapshot, expected);
+  assert.deepEqual(Object.keys(IDENTITY_READERS_ON_THE_FAKE).sort(), [
+    "pipelineKeys",
+    "requests",
+    "workers",
+  ]);
+  assert.equal(IDENTITY_CELL_READERS.length, 3);
+  for (const page of snapshot.report.pages) {
+    if (LANDING_CELLS[page.cell]?.identity !== true) {
+      assert.equal(page.readers, undefined, `${page.cell} asked for no reader`);
+    }
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -1214,18 +1278,21 @@ test("mutant cloud-stats: a flag field dropped from the field list, and one drop
 test("mutant: the worker and layout init sources made unreachable lose their ON checks", async () => {
   const noWorkerInit = await mutateReaders([
     [
-      `if (readers.includes("weather-worker")) {
+      `if (readers.includes("weather-worker") || readers.includes(WORKERS_READER)) {
     sources.push(`,
-      `if (false && readers.includes("weather-worker")) {
+      `if (false) {
     sources.push(`,
     ],
   ]);
   // The installer reads the sources through the module the init-scripts piece
   // imports, so the module's own sources list is what is checked here.
-  const checkWorkerSource = (readers) =>
-    assert.deepEqual(readers.readerInitSources(["weather-worker"]), [
-      READERS_MODULE_REAL.WORKER_CENSUS_INIT_SOURCE,
-    ]);
+  const checkWorkerSource = (readers) => {
+    for (const name of ["weather-worker", "workers"]) {
+      assert.deepEqual(readers.readerInitSources([name]), [
+        READERS_MODULE_REAL.WORKER_CENSUS_INIT_SOURCE,
+      ]);
+    }
+  };
   await realPassesMutantRed(
     checkWorkerSource,
     READERS_MODULE_REAL,
@@ -1347,8 +1414,8 @@ test("mutant: the probe's option pass-through, after-destroy read and refusal ea
   const real = { descriptor };
   const noPassThrough = await importMutated(PROBE_MODULE, [
     [
-      "await installReaderInitScripts(page, options);",
-      "await installReaderInitScripts(page, {});",
+      "await installReaderInitScripts(page, options, cell);",
+      "await installReaderInitScripts(page, {}, cell);",
     ],
   ]);
   await realPassesMutantRed(checkPassThrough, real, noPassThrough);

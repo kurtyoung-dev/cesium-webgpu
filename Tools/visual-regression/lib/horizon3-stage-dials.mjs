@@ -14,6 +14,8 @@ export const TONEMAPPER_NAMES = Object.freeze([
 
 export const HORIZON3_STAGE_DIALS = Object.freeze([
   "skyAtmosphereImprovedMiePhase",
+  "skyAtmosphereLutExtendedScattering",
+  "skyAtmosphereLutFollowsAtmosphereCoefficients",
   "skyAtmosphereRayleighDepolarization",
   "skyAtmosphereRayMarchJitterStrength",
   "skyAtmosphereAerosolNoiseStrength",
@@ -33,6 +35,8 @@ export const HORIZON3_STAGE_DIALS = Object.freeze([
 
 const BOOLEAN_DIALS = new Set([
   "skyAtmosphereImprovedMiePhase",
+  "skyAtmosphereLutExtendedScattering",
+  "skyAtmosphereLutFollowsAtmosphereCoefficients",
   "skyAtmosphereAerialPerspectiveEnabled",
   "skyAtmosphereAerialPerspectiveFroxel",
   "sceneFxaaEnabled",
@@ -176,6 +180,22 @@ export async function pageApplyHorizon3Dials(payload) {
       skyAtmo,
       "improvedMiePhase",
       requested.skyAtmosphereImprovedMiePhase,
+    );
+  }
+  if (requested.skyAtmosphereLutExtendedScattering !== undefined) {
+    assignProp(
+      "skyAtmosphereLutExtendedScattering",
+      skyAtmo,
+      "lutExtendedScattering",
+      requested.skyAtmosphereLutExtendedScattering,
+    );
+  }
+  if (requested.skyAtmosphereLutFollowsAtmosphereCoefficients !== undefined) {
+    assignProp(
+      "skyAtmosphereLutFollowsAtmosphereCoefficients",
+      skyAtmo,
+      "lutFollowsAtmosphereCoefficients",
+      requested.skyAtmosphereLutFollowsAtmosphereCoefficients,
     );
   }
   if (requested.skyAtmosphereRayleighDepolarization !== undefined) {

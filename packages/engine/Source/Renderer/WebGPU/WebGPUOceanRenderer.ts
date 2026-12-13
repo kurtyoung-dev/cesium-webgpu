@@ -450,10 +450,12 @@ function updateWebGPUOcean(
     (p as { _effectiveWholeEarthCdlod?: boolean })._effectiveWholeEarthCdlod ===
       true || p._wholeEarthCdlod === true;
   const useShaderF16 = isOceanShaderF16Active(context, device);
-  applyOceanTierCoupling(
-    p as Parameters<typeof applyOceanTierCoupling>[0],
-    frameState,
-  );
+  if (p.enableTierCoupling === true) {
+    applyOceanTierCoupling(
+      p as Parameters<typeof applyOceanTierCoupling>[0],
+      frameState,
+    );
+  }
 
   if (!cache.initialized) {
     initializeOceanResources(
@@ -609,7 +611,11 @@ function updateWebGPUOcean(
   if (!pausedSceneTime && !skipHighOrbitFft) {
     let firstLayer = 0;
     let activeLayers = CASCADE_COUNT;
-    if (cache._advanceMultiRate) {
+    // Without multi-rate cascades the step runs once, to reset a schedule.
+    if (
+      cache._advanceMultiRate &&
+      (p._multiRateCascades === true || (cache.firstCascadeLayer ?? 0) !== 0)
+    ) {
       ({ firstLayer, activeLayers } = cache._advanceMultiRate(
         device,
         cache,
@@ -725,13 +731,17 @@ function updateWebGPUOcean(
         const prevT = lt ? lt[l] : Number.NaN;
         const fresh = bake || !Number.isFinite(prevT);
         const upd = fresh || l >= firstLayer;
-        ff[13 + l] = !lt
-          ? advectDt
-          : fresh
-            ? FALLBACK_FRAME_SECONDS
-            : upd
-              ? Math.max(0.0, Math.min(1.0, Math.abs(time - prevT)))
-              : 0.0;
+        // Without multi-rate cascades every layer takes word 2's step.
+        ff[13 + l] =
+          p._multiRateCascades !== true
+            ? 0.0
+            : !lt
+              ? advectDt
+              : fresh
+                ? FALLBACK_FRAME_SECONDS
+                : upd
+                  ? Math.max(0.0, Math.min(1.0, Math.abs(time - prevT)))
+                  : 0.0;
         if (lt && upd) {
           lt[l] = time;
         }
@@ -748,6 +758,7 @@ function updateWebGPUOcean(
       context.withComputePassTimestamps?.(OCEAN_COMPUTE_PASS_DESCRIPTOR) ??
         OCEAN_COMPUTE_PASS_DESCRIPTOR,
     );
+    cache.useSpdMipPyramid = p.spdMipPyramid === true;
     recordOceanComputeChain(computePass, cache, activeKernel, bake);
     if (bake) {
       cache.paramsDirty = false;
@@ -791,7 +802,13 @@ function updateWebGPUOcean(
   const submergedDepthM = Math.max(0.0, p._cameraSubmergedDepthM ?? 0.0);
   draw._submergedDepthM = submergedDepthM;
   cache._submergedDepthM = submergedDepthM;
-  dispatchUnderwaterVolumeGodRays(device, cache, wgpuContext, p);
+  if (p.underwaterGodRays === true) {
+    dispatchUnderwaterVolumeGodRays(device, cache, wgpuContext, p);
+  } else {
+    cache._underwaterCompositeActive = false;
+    cache.underwaterGodRaysActive = false;
+    cache.underwaterGodRaysView = null;
+  }
   dispatchCoastalShallowWaterCompute(device, cache, wgpuContext, p);
   dispatchOceanSpindriftAndWakes(device, cache, wgpuContext, p, frameState);
   draw._atmoSource = p;
@@ -814,8 +831,9 @@ function updateWebGPUOcean(
   const windZ = (p._windSpeed ?? 0.0) > 1.0e-4 ? (p._windDirZ ?? 0.0) : 0.0;
   const wLen = Math.hypot(windX, windZ);
   const wScale = resolveOceanWindMacroScale(p, wLen);
-  set4(0, scratchAnchorEnc.high, wLen > 1.0e-6 ? windX * wScale : 0.0);
-  set4(4, scratchAnchorEnc.low, wLen > 1.0e-6 ? windZ * wScale : 0.0);
+  const windMacro = p.windMacroVariation === true && wLen > 1.0e-6;
+  set4(0, scratchAnchorEnc.high, windMacro ? windX * wScale : 0.0);
+  set4(4, scratchAnchorEnc.low, windMacro ? windZ * wScale : 0.0);
   set4(8, p._east!, p._patchExtent ?? 3000.0);
   set4(12, p._north!, p._invRadius ?? 1.0 / 6371000.0);
   set4(16, p._up!, patchLength);
@@ -862,7 +880,7 @@ function updateWebGPUOcean(
 
   // ── Draw command ──
   const activePipeline =
-    submergedDepthM > 0.05
+    p.underwaterWaveCeiling === true && submergedDepthM > 0.05
       ? (tryResolveSubmergedRenderPipeline(
           device,
           ctxState.webgpuPipelineCache ?? null,

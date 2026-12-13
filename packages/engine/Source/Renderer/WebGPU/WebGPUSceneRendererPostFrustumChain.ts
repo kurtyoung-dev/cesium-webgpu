@@ -239,9 +239,16 @@ export function executePostFrustumChain(
     debugShowFrustums?: boolean;
     debugShowCommands?: boolean;
   };
+  // The pre-tonemap path is opt-in: without `scene.unifiedLinearHdr` the
+  // clouds march to the canvas format and the environmental effects composite
+  // after the tone map.
+  const hdrScene = config.scene as {
+    highDynamicRange?: boolean;
+    unifiedLinearHdr?: boolean;
+  };
   const preTonemapHdrEligible =
-    (config.scene as { highDynamicRange?: boolean }).highDynamicRange ===
-      true &&
+    hdrScene.unifiedLinearHdr === true &&
+    hdrScene.highDynamicRange === true &&
     config.usePostProcess === true &&
     !!host._postProcess &&
     !frameStateHdrCheck?.debugShowDepthAsColor &&

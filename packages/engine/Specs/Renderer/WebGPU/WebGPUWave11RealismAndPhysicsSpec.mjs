@@ -397,6 +397,8 @@ describe("Wave 11B Photogrammetry Delighter Wiring & 3D Tiles State Packet", () 
       resolvePhotogrammetryMaterialFlags,
       registerDelightableTextureSource,
       scheduleModelPhotogrammetryDelighting,
+      setPhotogrammetryDelighterActive,
+      isPhotogrammetryDelighterActive,
     } = await importEngine("Scene/Model/TilesetPhotogrammetryDelighter.ts");
     const px = new Uint8Array([12, 16, 44, 255, 220, 215, 205, 255]);
     const meanShadow = delightPhotogrammetryRgba8(px, 2, 1, {
@@ -415,11 +417,36 @@ describe("Wave 11B Photogrammetry Delighter Wiring & 3D Tiles State Packet", () 
       copyFrom: (opts) => copied.push(opts.source),
     };
     const origBytes = new Uint8Array([10, 14, 48, 255, 210, 210, 210, 255]);
+    // With no de-lighting owner active, nothing is retained and the texture
+    // has no source to de-light.
+    assert.equal(isPhotogrammetryDelighterActive(), false);
+    const offTex = {
+      isDestroyed: () => false,
+      copyFrom: (opts) => copied.push(opts.source),
+    };
+    registerDelightableTextureSource(offTex, {
+      width: 2,
+      height: 1,
+      arrayBufferView: origBytes,
+    });
+    assert.equal(
+      scheduleModelPhotogrammetryDelighting({
+        delightPhotogrammetry: true,
+        _delightableTextures: [offTex],
+      }),
+      0,
+    );
+    assert.equal(copied.length, 0);
+
+    const owner = {};
+    setPhotogrammetryDelighterActive(owner, true);
     registerDelightableTextureSource(mockTex, {
       width: 2,
       height: 1,
       arrayBufferView: origBytes,
     });
+    setPhotogrammetryDelighterActive(owner, false);
+    assert.equal(isPhotogrammetryDelighterActive(), false);
     const model = {
       delightPhotogrammetry: true,
       nightCityEmission: true,
@@ -761,11 +788,14 @@ describe("Wave 11 Inertness Mutants (11 In-Memory Esbuild Kills)", () => {
             isDestroyed: () => false,
             copyFrom: (o) => copied.push(o),
           };
+          const owner = {};
+          mod.setPhotogrammetryDelighterActive(owner, true);
           mod.registerDelightableTextureSource(t, {
             width: 1,
             height: 1,
             arrayBufferView: new Uint8Array([10, 14, 48, 255]),
           });
+          mod.setPhotogrammetryDelighterActive(owner, false);
           const n = mod.scheduleModelPhotogrammetryDelighting({
             delightPhotogrammetry: true,
             _delightableTextures: [t],

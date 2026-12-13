@@ -224,14 +224,14 @@ describe("Renderer/WebGPU/WebGPUPipelineDescriptorBuilder", function () {
       expect(d.depthStencil.stencilWriteMask).toBe(0xff);
     });
 
-    it("upgrades a depth32float format to depth24plus-stencil8", function () {
+    it("upgrades a depth32float format to depth32float-stencil8", function () {
       const d = new WebGPUPipelineDescriptorBuilder()
         .setName("p")
         .setVertexShader(vs)
         .enableDepthTest("depth32float")
         .setStencilReadMask(0x12)
         .build();
-      expect(d.depthStencil.format).toBe("depth24plus-stencil8");
+      expect(d.depthStencil.format).toBe("depth32float-stencil8");
       expect(d.depthStencil.stencilReadMask).toBe(0x12);
     });
 

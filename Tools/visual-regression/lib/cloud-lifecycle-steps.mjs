@@ -100,7 +100,7 @@ export const SPATIAL_PROXY_LABELS = Object.freeze(
     [
       "bindGroup",
       "Cloud spatial main/mask inputs",
-      "SpatialProxyRootBridge.ts:725",
+      "SpatialProxyRootBridge.ts:732",
     ],
     ["buffer", "Cloud geographic view query", "SpatialProxyView.ts:272"],
     ["buffer", "Cloud formed-node regional input", "FormedNodeBanks.ts:127"],
@@ -132,9 +132,9 @@ export const SPATIAL_PROXY_LABELS = Object.freeze(
       "Cloud spatial consumer bindings",
       "SpatialProxyPipelines.ts:99",
     ],
-    ["commandEncoder", "Cloud geographic proxy refresh", "SpatialProxy.ts:532"],
-    ["computePass", "Cloud spatial proxy columns", "SpatialProxy.ts:580"],
-    ["computePass", "Cloud spatial proxy hierarchy", "SpatialProxy.ts:581"],
+    ["commandEncoder", "Cloud geographic proxy refresh", "SpatialProxy.ts:531"],
+    ["computePass", "Cloud spatial proxy columns", "SpatialProxy.ts:579"],
+    ["computePass", "Cloud spatial proxy hierarchy", "SpatialProxy.ts:580"],
   ].map(([kind, label, source]) => Object.freeze({ kind, label, source })),
 );
 

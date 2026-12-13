@@ -9,13 +9,29 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { compileFunction } from "node:vm";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const contextPath = path.resolve(
   here,
   "../../packages/engine/Source/Renderer/WebGPU/WebGPUContext.ts",
+);
+const depthRegistry = await import(
+  pathToFileURL(
+    path.resolve(
+      here,
+      "../../packages/engine/Source/Renderer/WebGPU/WebGPUContextDepthRegistry.ts",
+    ),
+  ).href
+);
+const depthBus = await import(
+  pathToFileURL(
+    path.resolve(
+      here,
+      "../../packages/engine/Source/Renderer/WebGPU/WebGPUDeviceInvalidationBus.ts",
+    ),
+  ).href
 );
 const contextSource = (await readFile(contextPath, "utf8")).replaceAll(
   "\r\n",
@@ -157,7 +173,21 @@ function replaceOnceInBeginPickFrame(source, search, replacement) {
 
 test("a fresh standalone pick mini-frame resets both clear-guard fields", () => {
   const { body } = extractBeginPickFrame(contextSource);
-  const beginPickFrame = compileFunction(body);
+  // The method's depth-registry calls bind to the engine's real modules; a
+  // forward-Z context with an unregistered device takes none of them.
+  const depthBindings = {
+    getRegisteredContextDepthConfig:
+      depthRegistry.getRegisteredContextDepthConfig,
+    isDeviceReverseZ: depthBus.isDeviceReverseZ,
+    registerContextDepthConfig: depthRegistry.registerContextDepthConfig,
+    setActiveDepthContextForDevice:
+      depthRegistry.setActiveDepthContextForDevice,
+  };
+  const compiled = compileFunction(body, Object.keys(depthBindings));
+  const beginPickFrame = {
+    call: (receiver) =>
+      compiled.call(receiver, ...Object.values(depthBindings)),
+  };
   const calls = {
     createEncoder: 0,
     timestampBegin: 0,

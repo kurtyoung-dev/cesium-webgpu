@@ -206,9 +206,9 @@ registerExportCompleteness({
       added.WebGPUSceneRendererCommandBatch,
       {
         _getWarnedCommands:
-          "WebGPUSceneRendererGBufferAndVelocity.runSceneVelocityPass",
+          "WebGPUSceneRendererCommandBatch._warnCommandFailure, WebGPUSceneRendererGBufferAndVelocity.runSceneVelocityPass",
         executeBatch:
-          "WebGPUSceneRenderer3DTilePasses.execute3DTilePasses, WebGPUSceneRendererFrustumAndOpaquePasses.executeSceneOpaquePass, WebGPUSceneRendererFrustumAndOpaquePasses.executeSceneOverlayPass, WebGPUSceneRendererFrustumLoop.executeFrustumLoop, WebGPUSceneRendererGlobePass.executeGlobeDispatch, WebGPUSceneRendererPostAndDebugPasses.executeScenePassCommands, WebGPUSceneRendererTranslucentPass.executeTranslucentPass",
+          "WebGPUSceneRenderer3DTilePasses.execute3DTilePasses, WebGPUSceneRendererCommandBatch.executeBatchIndirect, WebGPUSceneRendererFrustumAndOpaquePasses.executeSceneOpaquePass, WebGPUSceneRendererFrustumAndOpaquePasses.executeSceneOverlayPass, WebGPUSceneRendererFrustumLoop.executeFrustumLoop, WebGPUSceneRendererGlobePass.executeGlobeDispatch, WebGPUSceneRendererPostAndDebugPasses.executeScenePassCommands, WebGPUSceneRendererTranslucentPass.executeTranslucentPass",
         executeBatchIndirect:
           "WebGPUSceneRenderer3DTilePasses.execute3DTilePasses",
         executeBatchTranslucent:
@@ -216,7 +216,7 @@ registerExportCompleteness({
         prepareBatchIndirectRunsAndSpheres:
           "WebGPUSceneRendererGpuCulling.executeTwoPhaseTileBatchIndirect",
         selectCommandVariant:
-          "WebGPUSceneRendererPickPass.executePickBatch, WebGPUSceneRendererPickPass.executeSnapPayloadBatch",
+          "WebGPUSceneRendererCommandBatch._resolveIndirectCommands, WebGPUSceneRendererCommandBatch.executeWebGPUCommand, WebGPUSceneRendererPickPass.executePickBatch, WebGPUSceneRendererPickPass.executeSnapPayloadBatch",
         sortCommandsBackToFront:
           "WebGPUSceneRendererFrustumLoop.executeFrustumLoop, WebGPUSceneRendererPickPass.executePickPass, WebGPUSceneRendererTranslucentPass.executeTranslucentPass",
         sortCommandsFrontToBack: "WebGPUSceneRendererPickPass.executePickPass",
@@ -257,6 +257,7 @@ registerExportCompleteness({
         renderSceneDepthPlane: `${HOST}._renderDepthPlane`,
         resumeSceneRendererPass: `${HOST}._resumeScenePass`,
         updateSceneFrustumUniforms: `${HOST}._updateFrustumUniforms`,
+        warmSceneGlobePipelines: `${HOST}._warmGlobePipelines`,
       },
     ),
     WebGPUSceneRendererGBufferAndVelocity: calledBy(

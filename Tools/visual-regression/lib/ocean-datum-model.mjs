@@ -622,7 +622,7 @@ export function patchAnchorVerdict(obs) {
  * Lane 3 verdict: does scene.verticalExaggeration displace the ocean lid?
  *
  * Cesium's model is `h' = (h - relativeHeight) * scale + relativeHeight`
- * (Core/VerticalExaggeration.js). With relativeHeight 0 an ellipsoid-0 lid is a
+ * (packages/core/Source/VerticalExaggeration.js). With relativeHeight 0 an ellipsoid-0 lid is a
  * FIXED POINT of that map (0*s = 0) and does not move; a geoid-carrying lid at
  * h = -100 m moves to -300 m at scale 3 — which is exactly the lake/ocean
  * gating bill Design B would inherit.

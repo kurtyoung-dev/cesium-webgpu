@@ -37,10 +37,15 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import OceanSurfacePrimitive, {
+import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
+
+enableEngineTsResolution();
+
+const {
+  default: OceanSurfacePrimitive,
   cloneSimulationEpoch,
   resolveOceanSimulationSeconds,
-} from "../../packages/engine/Source/Scene/OceanSurfacePrimitive.js";
+} = await import("../../packages/engine/Source/Scene/OceanSurfacePrimitive.js");
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..", "..");
@@ -215,8 +220,9 @@ test("A7 the clock is authoritative in both directions", () => {
 // ───────── B. the renderer's own expression, executed ───────────────────────
 
 const ENGINE = path.join(ROOT, "packages/engine/Source");
-const DEFINED_URL = pathToFileURL(path.join(ENGINE, "Core/defined.js")).href;
-const JULIAN_URL = pathToFileURL(path.join(ENGINE, "Core/JulianDate.js")).href;
+const CORE = path.join(ROOT, "packages/core/Source");
+const DEFINED_URL = pathToFileURL(path.join(CORE, "defined.js")).href;
+const JULIAN_URL = pathToFileURL(path.join(CORE, "JulianDate.js")).href;
 const OCEAN_URL = pathToFileURL(
   path.join(ENGINE, "Scene/OceanSurfacePrimitive.js"),
 ).href;

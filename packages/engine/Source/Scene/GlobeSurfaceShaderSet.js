@@ -87,6 +87,7 @@ class GlobeSurfaceShader {
  * @property {boolean} [applySurfaceWeathering]
  * @property {boolean} [applyTerrainPbrSynthesis]
  * @property {boolean} [applyEnhancedOcean]
+ * @property {boolean} [applyOceanShoreDetail]
  * @property {boolean} [applySplit]
  * @property {boolean} [hasWaterMask]
  * @property {boolean} [showReflectiveOcean]
@@ -227,6 +228,7 @@ class GlobeSurfaceShaderSet {
     const applySurfaceWeathering = options.applySurfaceWeathering;
     const applyTerrainPbrSynthesis = options.applyTerrainPbrSynthesis;
     const applyEnhancedOcean = options.applyEnhancedOcean;
+    const applyOceanShoreDetail = options.applyOceanShoreDetail;
     const applySplit = options.applySplit;
     const hasWaterMask = options.hasWaterMask;
     const showReflectiveOcean = options.showReflectiveOcean;
@@ -347,7 +349,8 @@ class GlobeSurfaceShaderSet {
       (applyCelestialWater ? 0x40000000000 : 0) + // bit 42, fork
       (applySurfaceWeathering ? 0x80000000000 : 0) + // bit 43, fork
       (applyTerrainPbrSynthesis ? 0x100000000000 : 0) + // bit 44, fork
-      (applyEnhancedOcean ? 0x200000000000 : 0); // bit 45, fork
+      (applyEnhancedOcean ? 0x200000000000 : 0) + // bit 45, fork
+      (applyOceanShoreDetail ? 0x400000000000 : 0); // bit 46, fork
 
     let currentClippingShaderState = 0;
     if (defined(clippingPlanes) && clippingPlanes.length > 0) {
@@ -462,6 +465,9 @@ class GlobeSurfaceShaderSet {
       }
       if (applyEnhancedOcean) {
         fs.defines.push("APPLY_ENHANCED_OCEAN");
+      }
+      if (applyOceanShoreDetail) {
+        fs.defines.push("APPLY_OCEAN_SHORE_DETAIL");
       }
       if (hasWaterMask) {
         fs.defines.push("HAS_WATER_MASK");

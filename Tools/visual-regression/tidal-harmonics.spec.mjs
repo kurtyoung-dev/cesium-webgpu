@@ -73,7 +73,20 @@ import {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..");
-const enginePath = (p) => path.join(root, "packages/engine/Source", p);
+const enginePath = (p) => {
+  const eng = path.join(root, "packages/engine/Source", p);
+  if (!fs.existsSync(eng) && p.startsWith("Core/")) {
+    const core = path.join(
+      root,
+      "packages/core/Source",
+      p.slice("Core/".length),
+    );
+    if (fs.existsSync(core)) {
+      return core;
+    }
+  }
+  return eng;
+};
 const readEngine = (p) => fs.readFileSync(enginePath(p), "utf8");
 const importEngine = async (p) =>
   await import(pathToFileURL(enginePath(p)).href);
@@ -1610,9 +1623,11 @@ test("the harmonic modules stay out of the renderer", () => {
       ...text.matchAll(/^import\s+[\s\S]*?from\s+"([^"]+)";/gm),
     ].map((m) => m[1]);
     for (const specifier of imports) {
+      // `@cesium/core` holds the modules that were these files' siblings
+      // before upstream moved them out of the engine's `Core/`.
       assert.ok(
-        specifier.startsWith("./"),
-        `${file} imports ${specifier} — Core modules must only import siblings`,
+        specifier.startsWith("./") || specifier === "@cesium/core",
+        `${file} imports ${specifier} — Core modules must only import siblings or @cesium/core`,
       );
     }
     assert.ok(

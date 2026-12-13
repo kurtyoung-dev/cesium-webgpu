@@ -1,5 +1,6 @@
 import { Check, Frozen, Matrix4 } from "@cesium/core";
 import WasmMatrixBridge from "../WasmMatrixBridge.js";
+import { isCesiumWasmAccelerationEnabled } from "../WasmLoader.js";
 
 let _skinMatrixBridge;
 let _skinMatrixCapacity = 0;
@@ -69,40 +70,42 @@ class ModelSkin {
   updateJointMatrices() {
     const jointMatrices = this._jointMatrices;
     const length = jointMatrices.length;
-    const bridge = getSkinMatrixBridge();
-    if (length >= 16 && bridge.wasmReady) {
-      ensureSkinMatrixScratch(length);
-      const joints = this.joints;
-      const inverseBindMatrices = this.inverseBindMatrices;
-      for (let i = 0; i < length; i++) {
-        const joint = joints[i];
-        const worldTransform = Matrix4.multiplyTransformation(
-          joint.transformToRoot,
-          joint.transform,
-          _skinJointWorldScratch,
-        );
-        const invBind = inverseBindMatrices[i];
-        const base = i * 16;
-        for (let k = 0; k < 16; k++) {
-          _skinAScratch[base + k] = worldTransform[k];
-          _skinBScratch[base + k] = invBind[k];
-        }
-      }
-      bridge.batchMultiplyMatrixPairs(
-        _skinAScratch,
-        _skinBScratch,
-        length,
-        _skinOutScratch,
-      );
-      if (bridge._lastWasmUsed) {
+    if (isCesiumWasmAccelerationEnabled()) {
+      const bridge = getSkinMatrixBridge();
+      if (length >= 16 && bridge.wasmReady) {
+        ensureSkinMatrixScratch(length);
+        const joints = this.joints;
+        const inverseBindMatrices = this.inverseBindMatrices;
         for (let i = 0; i < length; i++) {
-          const outMat = jointMatrices[i];
+          const joint = joints[i];
+          const worldTransform = Matrix4.multiplyTransformation(
+            joint.transformToRoot,
+            joint.transform,
+            _skinJointWorldScratch,
+          );
+          const invBind = inverseBindMatrices[i];
           const base = i * 16;
           for (let k = 0; k < 16; k++) {
-            outMat[k] = _skinOutScratch[base + k];
+            _skinAScratch[base + k] = worldTransform[k];
+            _skinBScratch[base + k] = invBind[k];
           }
         }
-        return;
+        bridge.batchMultiplyMatrixPairs(
+          _skinAScratch,
+          _skinBScratch,
+          length,
+          _skinOutScratch,
+        );
+        if (bridge._lastWasmUsed) {
+          for (let i = 0; i < length; i++) {
+            const outMat = jointMatrices[i];
+            const base = i * 16;
+            for (let k = 0; k < 16; k++) {
+              outMat[k] = _skinOutScratch[base + k];
+            }
+          }
+          return;
+        }
       }
     }
 

@@ -38,6 +38,7 @@ import {
   GPU_DEVICE_CLOUD_COMPILE_TRACE_INIT_SOURCE,
 } from "./gpu-device-census.mjs";
 import {
+  attachReaderListeners,
   readCaptureReaders,
   readerInitSources,
   readersOf,
@@ -113,16 +114,26 @@ export async function installLandingInitScripts(page, cell) {
 
 /**
  * Install what the opt-in page readers (`--readers`, `lib/landing-page-readers.mjs`)
- * need before the page loads. With no reader named nothing is installed.
+ * need before the page loads: init scripts, and the request listener of the
+ * `requests` reader. With no reader named, and a cell that is not an identity
+ * cell, nothing is installed.
  *
  * @param {object} page A Playwright page.
  * @param {{readers?: string}} [options] The probe options.
+ * @param {object|null} [cell] The page's landing cell table entry; an
+ *   identity cell turns its own readers on.
  * @returns {Promise<void>}
  */
-export async function installReaderInitScripts(page, options = {}) {
-  for (const content of readerInitSources(readersOf(options))) {
+export async function installReaderInitScripts(
+  page,
+  options = {},
+  cell = null,
+) {
+  const readers = readersOf(options, cell);
+  for (const content of readerInitSources(readers)) {
     await page.addInitScript({ content });
   }
+  attachReaderListeners(page, readers);
 }
 
 /**
@@ -168,10 +179,11 @@ export async function readCellInitRecords(page, cell) {
  *
  * @param {object} page A Playwright page.
  * @param {{readers?: string}} [options] The probe options.
+ * @param {object|null} [cell] The page's landing cell table entry.
  * @returns {Promise<{readers?: object}>}
  */
-export async function readReaderRecords(page, options = {}) {
-  const readers = readersOf(options);
+export async function readReaderRecords(page, options = {}, cell = null) {
+  const readers = readersOf(options, cell);
   return readers.length > 0
     ? { readers: await readCaptureReaders(page, readers) }
     : {};

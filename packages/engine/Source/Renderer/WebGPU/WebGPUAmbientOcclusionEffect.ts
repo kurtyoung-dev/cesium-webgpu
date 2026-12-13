@@ -14,6 +14,7 @@ import {
   createSSGIPipelines,
   createSSGIUniforms,
   executeSSGIChain,
+  type AmbientOcclusionConfig,
 } from "./WebGPUAmbientOcclusionSSGI.js";
 import { WebGPUXeGTAOCompute } from "./WebGPUXeGTAOCompute.js";
 import {
@@ -34,29 +35,11 @@ import {
 import type { PostProcessEffect } from "./WebGPUPostProcessEffects.js";
 import type { WebGPUPassTimestampProvider } from "./WebGPUPerformanceManager.js";
 
-/**
- * Ambient-occlusion algorithm selector.
- *
- *   "hbao" — Horizon-Based AO (legacy default). Discrete horizon-angle
- *            max over N directions. Fast, slightly over-darkens silhouettes.
- *   "gtao" — Ground-Truth AO (Jimenez 2016). Analytic cos-weighted horizon
- *            integral per direction. Matches the reference integral
- *            exactly; modern standard in AAA engines (UE5, Unity HDRP,
- *            Frostbite). ~10-15% more ALU than HBAO for visibly better
- *            silhouettes and grazing-angle response.
- *   "ssgi" — Screen-Space Global Illumination using the SSILVB visibility
- *            bitmask. This opt-in WebGPU path extends GTAO's horizon scan to
- *            produce both a thin-surface-aware AO term and diffuse indirect
- *            color in one pass. The `rgba16float` result passes through a
- *            depth-aware bilateral blur before an additive composite.
- *            Selecting it replaces the HBAO/GTAO generation-and-modulation
- *            chain.
- *
- * References:
- *   - Therrien, Levesque, and Gilet, "Screen Space Indirect Lighting with
- *     Visibility Bitmask" (The Visual Computer 2023, arXiv:2301.11376) — the
- *     visibility-bitmask technique, reimplemented without copied source.
- */
+export type {
+  AOAlgorithm,
+  AmbientOcclusionConfig,
+} from "./WebGPUAmbientOcclusionSSGI.js";
+
 /**
  * Landing switch for Q-142's WebGL-parity AO sample pattern.
  *
@@ -65,46 +48,6 @@ import type { WebGPUPassTimestampProvider } from "./WebGPUPerformanceManager.js"
  * 4x4 defaults, 8x16 shader caps, original step length, and unclamped divisor.
  */
 export const WEBGPU_AO_FULL_SAMPLE_PATTERN = true;
-
-export type AOAlgorithm = "hbao" | "gtao" | "ssgi" | "xegtao";
-
-export interface AmbientOcclusionConfig {
-  /** AO algorithm — defaults to "hbao" for backwards compatibility. */
-  algorithm?: AOAlgorithm;
-  intensity?: number; // AO intensity (default 3.0)
-  bias?: number; // Depth bias to avoid self-occlusion (default 0.1)
-  lengthCap?: number; // Max sample radius in eye space (default 0.26)
-  stepCount?: number; // Radial steps per direction (default 32; legacy 4)
-  directionCount?: number; // Sample directions (default 8; legacy 4)
-  blurSigma?: number; // Blur sigma (default 2.0)
-  ambientOcclusionOnly?: boolean; // Debug: show AO only
-  /** Run XeGTAO/SSGI generation & bilateral filtering at half screen resolution. */
-  halfResolution?: boolean;
-
-  // The following fields are consumed only by the `"ssgi"` algorithm.
-  /** Indirect-bounce brightness multiplier (default 1.0). */
-  giIntensity?: number;
-  /** SSGI slice count — overrides directionCount for ssgi (default 2). */
-  sliceCount?: number;
-  /** SSGI radial step count — overrides stepCount for ssgi (default 8). */
-  ssgiStepCount?: number;
-  /** Screen-space sample reach in pixels (default 32). */
-  radiusPixels?: number;
-  /** Eye-space radius cap in metres — orbit-view no-op guard (default 500). */
-  maxWorldRadius?: number;
-  /** Minimum linear thickness in metres (default 1.0). */
-  thicknessMin?: number;
-  /** Linear thickness fraction of view distance (default 0.005). */
-  thicknessK?: number;
-  /** HDR firefly luminance clamp (default 7.0). */
-  luminanceClamp?: number;
-  /** Exponential step distribution factor (default 2.0). */
-  expFactor?: number;
-  /** SSGI composite AO weight [0,1] (default 1.0). */
-  aoWeight?: number;
-  /** SSGI debug: 0 composite / 1 AO-only / 2 GI-only / 3 scene (default 0). */
-  ssgiDebugMode?: number;
-}
 
 export class AmbientOcclusionEffect implements PostProcessEffect {
   readonly name = "AmbientOcclusion";

@@ -6,6 +6,7 @@ import {
   frontToBack as _commandSorterFrontToBack,
 } from "../../Scene/CommandSorter.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
+import type { TwoPhaseIndirectRunRecord } from "./WebGPUSceneRendererGpuCulling.js";
 
 /**
  * Configuration for a single frame's rendering.
@@ -631,17 +632,6 @@ export function executeBatchIndirect(
   }
 }
 
-export interface TwoPhaseIndirectRunRecord {
-  firstIndex: number;
-  runLen: number;
-  headPipeline: GPURenderPipeline;
-  headBindGroups?: ReadonlyArray<GPUBindGroup>;
-  headDynamicOffsets?: ReadonlyArray<Iterable<number> | undefined>;
-  headVertexBuffers?: ReadonlyArray<{ buffer: GPUBuffer }>;
-  headIndexBuffer: { buffer: GPUBuffer };
-  headIndexFormat: GPUIndexFormat;
-}
-
 interface IndirectSphereScratch {
   centerX: Float32Array;
   centerY: Float32Array;
@@ -983,52 +973,4 @@ export function executeBatchTranslucent(
   }
 }
 
-// Debug capture returned by `getGpuSortConsumeSnapshot()` for the
-// acceptance probe. Only populated under the debug pragma.
-interface GpuSortDebugCapture {
-  validCount: number;
-  originalCount: number;
-  sortMode: number;
-  cameraPosition: { x: number; y: number; z: number };
-  distanceSquared: number[];
-  renderLayers: number[];
-  sortPriorities: number[];
-  materialSortIds: number[];
-  sortedCompactedIndices: number[];
-  compactedToOriginal: number[];
-  skipped: number[];
-  appliedOrderLength: number;
-  consumeEnabled: boolean;
-}
-
-// An opaque tag travels through the dispatcher's readback ring so the decoded
-// compacted sorted indices
-// stay paired with the exact compaction map from the dispatch that
-// produced them, even though the ring surfaces the decode 1-2 frames
-// later. `debug` is populated only under the debug pragma.
-interface GpuSortReadbackTag {
-  validCount: number;
-  originalCount: number;
-  compactedToOriginal: Uint32Array;
-  skipped: number[];
-  debug?: GpuSortDebugCapture;
-}
-
-interface UnsafePathStatus {
-  requested: boolean;
-  capable: boolean;
-  active: boolean;
-  fallbackReason: string | null;
-}
-
-interface ModeUnsafePathStatus<Mode extends string> extends UnsafePathStatus {
-  requestedMode: Mode;
-}
-
 export { _getWarnedCommands, executeWebGPUCommand, executeBatchDepthOnly };
-export type {
-  GpuSortDebugCapture,
-  GpuSortReadbackTag,
-  UnsafePathStatus,
-  ModeUnsafePathStatus,
-};

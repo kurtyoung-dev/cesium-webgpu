@@ -4,12 +4,17 @@ import {
   Cartographic,
   Ellipsoid,
   EncodedCartesian3,
-  JulianDate,
   VerticalExaggeration,
 } from "@cesium/core";
 import GeoidUndulationGrid from "../Core/GeoidUndulationGrid.js";
 import MortonOrder from "../Core/MortonOrder.js";
 import TideModel from "../Core/TideModel.js";
+import type {
+  CandidateNode,
+  EllipsoidalOceanLeafNode,
+  EllipsoidalOceanSelectionOptions,
+  OceanQuadtreeCornerTides,
+} from "./EllipsoidalOceanQuadtreeTypes.js";
 import ImplicitSubdivisionScheme from "./ImplicitSubdivisionScheme.js";
 import ImplicitTileCoordinates from "./ImplicitTileCoordinates.js";
 import {
@@ -25,8 +30,6 @@ import type OctreeNode from "./OctreeNode.js";
 import { evaluateUnifiedTideMeters } from "./OceanTideAtlasHelper.js";
 import WasmOceanQuadtreeBridge, {
   packCdlodLeavesGpuBuffer,
-  type OceanCullingVolumeLike,
-  type WasmTcg1AtlasLike,
 } from "./WasmOceanQuadtreeBridge.ts";
 
 export const WGS84_SEMI_MAJOR_A = 6378137.0;
@@ -58,74 +61,17 @@ export const OCEAN_HULL_EXCLUSION_BUFFER_BYTES =
 const TWO_PI = Math.PI * 2.0;
 const HALF_PI = Math.PI * 0.5;
 
-export type OceanQuadtreeCornerTides = Record<
-  "sw" | "se" | "nw" | "ne",
-  number
->;
-
-export interface OceanHarmonicTideModelLike {
-  evaluateHeight?: (time: JulianDate, lonRad: number, latRad: number) => number;
-  equilibriumHeight?: (
-    time: JulianDate,
-    lonRad: number,
-    geocentricLatRad: number,
-  ) => number;
-}
-
-export interface OceanTideAtlasGridLike extends WasmTcg1AtlasLike {
-  createStation: () => { valid?: boolean };
-  sampleInto: (lonDeg: number, latDeg: number, station: unknown) => void;
-}
+export type {
+  EllipsoidalOceanLeafNode,
+  EllipsoidalOceanSelectionOptions,
+  OceanHarmonicTideModelLike,
+  OceanQuadtreeCornerTides,
+  OceanTideAtlasGridLike,
+} from "./EllipsoidalOceanQuadtreeTypes.js";
 
 import type { OceanHullExclusionInput } from "./OceanHullExclusions.js";
 
 export type { OceanHullExclusionInput };
-
-export interface EllipsoidalOceanLeafNode {
-  readonly level: number;
-  readonly x: number;
-  readonly y: number;
-  readonly mortonIndex: number;
-  readonly west: number;
-  readonly south: number;
-  readonly east: number;
-  readonly north: number;
-  readonly centerLonRad: number;
-  readonly centerLatRad: number;
-  readonly spanLonRad: number;
-  readonly spanLatRad: number;
-  readonly minDistanceToCamera: number;
-  readonly morphStartMeters: number;
-  readonly morphEndMeters: number;
-  readonly relCamLonRad: number;
-  readonly relCamLatRad: number;
-  readonly rootIndex: 0 | 1;
-  readonly coordinates: ImplicitTileCoordinates;
-  readonly anchorWC: Cartesian3;
-  readonly centerHigh: Cartesian3;
-  readonly centerLow: Cartesian3;
-  readonly anchorRTE: Cartesian3;
-  readonly cornerTides: OceanQuadtreeCornerTides;
-}
-
-export interface EllipsoidalOceanSelectionOptions {
-  cameraPositionWC: Cartesian3;
-  ellipsoid?: Ellipsoid;
-  time?: JulianDate;
-  tideModel?: OceanHarmonicTideModelLike;
-  tideAtlas?: OceanTideAtlasGridLike;
-  tideCallback?: (positionWC: Cartesian3, time: JulianDate) => number;
-  tideEnabled?: boolean;
-  tideExaggeration?: number;
-  surgeHeightMeters?: number;
-  verticalDatum?: string;
-  geoidUndulationMeters?: number;
-  verticalExaggeration?: number;
-  verticalExaggerationRelativeHeight?: number;
-  maxLevel?: number;
-  maxLeaves?: number;
-  cullingVolume?: OceanCullingVolumeLike;
-}
 
 function wrapDeltaLongitude(deltaRad: number): number {
   const d = deltaRad % TWO_PI;
@@ -257,19 +203,6 @@ export function packOceanHullExclusions(
   ),
 ): number {
   return packOceanHullExclusionsImpl(hulls, ellipsoid, outFloats);
-}
-
-interface CandidateNode {
-  rootIndex: 0 | 1;
-  level: number;
-  x: number;
-  y: number;
-  west: number;
-  south: number;
-  east: number;
-  north: number;
-  minDist: number;
-  visible: boolean;
 }
 
 const scratchCartographic = new Cartographic();

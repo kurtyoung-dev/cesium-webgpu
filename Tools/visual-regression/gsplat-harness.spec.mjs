@@ -1504,9 +1504,10 @@ function assertDispatchBelowDataCommit(source) {
   );
   for (const match of buildCalls) {
     const before = source.slice(Math.max(0, match.index - 400), match.index);
+    // The gate is the whole condition, or its first conjunct.
     assert.match(
       before,
-      /if\s*\(!defined\((?:this|primitive)\._featureRenderer\)\)\s*\{[^{}]*$/,
+      /if\s*\(\s*!defined\((?:this|primitive)\._featureRenderer\)(?:\s*&&[^{}]*)?\)\s*\{[^{}]*$/,
       `${PRIMITIVE_PATH}: a buildGSplatDrawCommand call at offset ${match.index} is not gated on _featureRenderer being absent`,
     );
   }
@@ -1599,7 +1600,7 @@ test("HEAD: `show` resolves from the owning tileset (C15-G2)", () => {
 // mutate-a-copy-of-the-engine-source shape `pipeline-key-aliasing.spec.mjs`
 // uses for its fold.
 
-/** Cesium's `defined`, verbatim (`Core/defined.js`). */
+/** Cesium's `defined`, verbatim (`packages/core/Source/defined.js`). */
 const definedShim = (value) => value !== undefined && value !== null;
 
 /**
@@ -3506,7 +3507,7 @@ test("HEAD: the WGSL footprint math is anchored to the GLSL it transcribes", () 
   );
   assert.match(fs, /float A = -dot\(v_vertPos, v_vertPos\);/);
   assert.match(fs, /if \(A < -4\.\) \{/);
-  assert.match(fs, /float B = exp\(A \* 4\.\) \* v_splatColor\.a ;/);
+  assert.match(fs, /float B = exp\(A \* 4\.\) \* v_splatColor\.a\s*;/);
 });
 
 // Footprint mutants, applied to a COPY of the renderer source in memory.

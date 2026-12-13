@@ -24,6 +24,8 @@ import type { WebGPUTranslucentTileClassification } from "./WebGPUTranslucentTil
 /**
  * Returns true when this frustum slice requires an immediate
  * `executeCopyDepth` into the shared globe-depth pack target after `Pass.GLOBE`.
+ * Without `pruneWork` (the context option `pruneFrustumSliceWork`) the copy
+ * runs after every slice's globe pass.
  */
 export function shouldCopyFrustumGlobeDepth(
   frustumCommands: CesiumFrustumCommands,
@@ -34,8 +36,12 @@ export function shouldCopyFrustumGlobeDepth(
     oceanReadsGlobePassDepth: boolean;
     retainTarget: unknown;
     hasLaterGlobeFrustum?: boolean;
+    pruneWork?: boolean;
   },
 ): boolean {
+  if (options.pruneWork !== true) {
+    return true;
+  }
   if (
     frustumIterIndex >= numFrustums - 1 ||
     options.hasLaterGlobeFrustum === false

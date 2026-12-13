@@ -57,10 +57,14 @@ const RESOURCE_STUB = `
   }
 `;
 
-const CORE_DEFAULTS =
-  "Cartesian3 Cartographic Ellipsoid EncodedCartesian3 GeoidUndulationGrid Matrix3 Matrix4 Rectangle Transforms VerticalDatum"
+// The math classes live in the `@cesium/core` package; only the three engine
+// Core modules below are still reached by relative path.
+const CORE_DEFAULTS = [
+  "export { Cartesian3, Cartographic, Ellipsoid, EncodedCartesian3, Matrix3, Matrix4, Rectangle } from '@cesium/core';",
+  ..."GeoidUndulationGrid Transforms VerticalDatum"
     .split(" ")
-    .map((n) => `export { default as ${n} } from '../../Core/${n}.js';`);
+    .map((n) => `export { default as ${n} } from '../../Core/${n}.js';`),
+];
 
 const ENTRY_SOURCE = [
   "export * from './WebGPUGlobeSurfaceTypes.js';",
@@ -82,7 +86,7 @@ const REAL_MODULES =
   );
 
 const PIPELINE_NULL_EXPORTS =
-  "selectPickPipeline selectWireframePipeline selectDebugFragmentPipeline selectDepthOnlyBackFacePipeline selectTranslucentBackFacePipeline selectDepthOnlyFrontFacePipeline selectCapturePipeline buildPipelineDescriptor descriptorToGPU warmDefaultPipelines scheduleUnderwaterTier2Warm"
+  "selectPickPipeline selectWireframePipeline selectDebugFragmentPipeline selectDepthOnlyBackFacePipeline selectTranslucentBackFacePipeline selectDepthOnlyFrontFacePipeline selectCapturePipeline buildPipelineDescriptor descriptorToGPU warmDefaultPipelines scheduleUnderwaterTier2Warm selectOpaqueBackFacePipeline resolveGlobePipelineEntry"
     .split(" ")
     .map((k) => `export const ${k} = () => null;`)
     .join("\n");

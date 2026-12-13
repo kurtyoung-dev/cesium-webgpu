@@ -22,16 +22,17 @@
 // Through the bridge's public exports only, bundled from a synthetic entry
 // with every module under `Renderer/WebGPU/` kept real (`realDir`), so the
 // code runs wherever in that directory it is defined. `oneTimeWarning` is
-// replaced by a recorder through its import specifier. No source text is read
-// or matched. The pipeline is a recording object, never the real class.
+// replaced by a recorder through the `@cesium/core` specifier (the stub's
+// export names are read from the package index). No engine source text is
+// read or matched. The pipeline is a recording object, never the real class.
 
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { bundle } from "./lib/engine-stub-bundler.mjs";
+import { MAKE, bundle } from "./lib/engine-stub-bundler.mjs";
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const engineWebGPU = resolve(
@@ -72,6 +73,36 @@ function directorySources() {
     .map((name) => join(engineWebGPU, name));
 }
 
+/**
+ * `@cesium/core` as the bundler stubs it for this bundle (no core module is
+ * kept real, so every export is a Proxy), except `oneTimeWarning`, which
+ * records its identifier. The export names are read from the package index.
+ */
+function coreStubWithRecordingWarning() {
+  const index = readFileSync(
+    resolve(directory, "../../packages/core/index.js"),
+    "utf8",
+  );
+  const names = Array.from(
+    index.matchAll(/^export\s+\{\s*default\s+as\s+(\w+)\s*\}/gm),
+    ([, name]) => name,
+  );
+  assert.ok(
+    names.includes("oneTimeWarning"),
+    "@cesium/core must export oneTimeWarning for the recorder to replace",
+  );
+  return [
+    MAKE,
+    ...names
+      .filter((name) => name !== "oneTimeWarning")
+      .map((name) => `export const ${name} = make();`),
+    "export function oneTimeWarning(identifier) {",
+    "  (globalThis.__ppUserStageWarnings ??= []).push(identifier);",
+    "}",
+    "export default make();",
+  ].join("\n");
+}
+
 const bridge = await bundle({
   path: resolve(engineWebGPU, "__pp-user-stage-rebuild-entry.ts"),
   source: [
@@ -79,16 +110,13 @@ const bridge = await bundle({
     "  updateWebGPUPostProcessStages,",
     "  configureWebGPUPostProcessPipeline,",
     '} from "./WebGPUPostProcessStageCollection.js";',
+    'export { MAX_SELECTED_PICK_IDS } from "./WebGPUPostProcessSelectedPass.js";',
   ].join("\n"),
   real: [],
   realDir: engineWebGPU,
   preseed: directorySources(),
   stubSources: {
-    "../../Core/oneTimeWarning.js": [
-      "export default function oneTimeWarning(identifier) {",
-      "  (globalThis.__ppUserStageWarnings ??= []).push(identifier);",
-      "}",
-    ].join("\n"),
+    "@cesium/core": coreStubWithRecordingWarning(),
   },
 });
 
@@ -184,6 +212,16 @@ function viewer(sceneExtra = {}) {
 }
 
 const FRAME = { frameNumber: 7, pixelRatio: 2 };
+// An edge-detection or silhouette stage is synced with the frame plus its
+// feature selection. With no `selected` list the selection is mode 0 (every
+// feature, the stage's behaviour without a selection), no count, and zero pick
+// colours, as the log's JSON copy of the Float32Array records them.
+const UNSELECTED_FRAME = {
+  ...FRAME,
+  selectionMode: 0,
+  selectedCount: 0,
+  selectedPickColors: copy(new Float32Array(bridge.MAX_SELECTED_PICK_IDS * 4)),
+};
 const GLSL_WARNING = "WebGPUPostProcessStageCollection.userStagesGLSL";
 
 const wgslStage = (name, extra = {}) => ({
@@ -378,7 +416,7 @@ test("the array-form silhouette syncs its first nested edge stage's uniforms", (
       "czm_silhouette",
       true,
       { length: 0.5, color: { red: 1 } },
-      FRAME,
+      UNSELECTED_FRAME,
     ],
   ]);
 });
@@ -392,7 +430,13 @@ test("edge detection stages are library stages by prefix", () => {
   });
   assert.deepEqual(v.frame().calls, [
     ["addLibraryStage", "czm_edge_detection_x"],
-    ["syncLibraryStage", "czm_edge_detection_x", true, { length: 0.25 }, FRAME],
+    [
+      "syncLibraryStage",
+      "czm_edge_detection_x",
+      true,
+      { length: 0.25 },
+      UNSELECTED_FRAME,
+    ],
   ]);
 });
 

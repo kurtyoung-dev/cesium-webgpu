@@ -25,6 +25,7 @@ import BufferPolygonMaterialFS from "../Shaders/BufferPolygonMaterialFS.js";
 import BufferPolygonMaterial from "./BufferPolygonMaterial.js";
 import BlendOption from "./BlendOption.js";
 import BufferPrimitiveCollection from "./BufferPrimitiveCollection.js";
+import { isCesiumWasmAccelerationEnabled } from "./WasmLoader.js";
 import WasmRTEBridge from "./WasmRTEBridge.js";
 
 const BUFFER_WASM_ENCODE_THRESHOLD = 2000;
@@ -204,6 +205,7 @@ function renderBufferPolygonCollection(collection, frameState, renderContext) {
         ? thresholdOverride
         : BUFFER_WASM_ENCODE_THRESHOLD;
     const useBatchPositionEncode =
+      isCesiumWasmAccelerationEnabled() &&
       useFloat64 &&
       dirtyVertexCount >= threshold &&
       positionView instanceof Float64Array;

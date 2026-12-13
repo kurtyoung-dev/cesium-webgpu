@@ -172,6 +172,20 @@ const DEFAULT_SORT_MIN_ANGLE_RADIANS = 0.008726646259971648;
 const DEFAULT_SORT_MIN_POSITION_DELTA = 1.0;
 
 /**
+ * The value of the <code>u_antialiased</code> uniform: 1.0 when the
+ * primitive's Mip-Splatting compensation switch is on and its content declares
+ * antialiasing, 0.0 otherwise.
+ * @param {GaussianSplatPrimitive} primitive
+ * @returns {number}
+ * @private
+ */
+function splatAntialiasUniformValue(primitive) {
+  return primitive.mipSplattingCompensation === true && primitive._antialiased
+    ? 1.0
+    : 0.0;
+}
+
+/**
  * Determines whether the camera has moved or rotated enough since the last
  * steady sort to justify scheduling a new one.
  *
@@ -509,6 +523,29 @@ function trimAggregateScratchBuffer(buffer, length) {
 }
 
 /**
+ * Whether the primitive sorts its splats with the GPU radix sort: a feature
+ * renderer is attached, the context reports compute-shader support, the sort
+ * is enabled and has not failed, and the splat count reaches the threshold
+ * (or the sort is forced).
+ *
+ * @param {GaussianSplatPrimitive} primitive The owning primitive.
+ * @param {FrameState} frameState The current frame state.
+ * @param {number} count The number of splats to sort.
+ * @returns {boolean}
+ * @private
+ */
+function shouldUseWebGPUGpuRadixSort(primitive, frameState, count) {
+  return (
+    defined(primitive._featureRenderer) &&
+    primitive.enableGpuRadixSort === true &&
+    !primitive._webgpuCache?.gpuSortFailed &&
+    !primitive.gpuSortFailed &&
+    frameState?.context?.supportsComputeShaders === true &&
+    (primitive.forceGpuRadixSort === true || count >= 1024)
+  );
+}
+
+/**
  * Atomically promotes a fully-built snapshot to be the active splat data for
  * the primitive. This includes swapping attribute arrays, GPU textures, and
  * sorted indexes, as well as retiring any previously active textures so they
@@ -523,17 +560,6 @@ function trimAggregateScratchBuffer(buffer, length) {
  * @throws {DeveloperError} If the snapshot is not READY.
  * @private
  */
-function shouldUseWebGPUGpuRadixSort(primitive, frameState, count) {
-  return (
-    defined(primitive._featureRenderer) &&
-    primitive.enableGpuRadixSort !== false &&
-    !primitive._webgpuCache?.gpuSortFailed &&
-    !primitive.gpuSortFailed &&
-    typeof frameState?.context?.device?.createComputePipeline === "function" &&
-    (primitive.forceGpuRadixSort === true || count >= 1024)
-  );
-}
-
 function commitSnapshot(primitive, snapshot, frameState) {
   if (
     (!defined(snapshot.indexes) && snapshot.gpuManagedSort !== true) ||
@@ -1313,6 +1339,40 @@ class GaussianSplatPrimitive {
      * @private
      */
     this._debugShowBoundingVolume = options.debugShowBoundingVolume ?? false;
+
+    /**
+     * When <code>true</code>, a renderer with compute support sorts the splats
+     * on the GPU (at least 1024 splats, or any count while
+     * <code>forceGpuRadixSort</code> is <code>true</code>) and draws them from
+     * the sort's indirect arguments. When <code>false</code>, the splats are
+     * sorted on the CPU. Read every frame.
+     * @type {boolean}
+     * @default false
+     * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+     */
+    this.enableGpuRadixSort = options.enableGpuRadixSort ?? false;
+
+    /**
+     * When <code>true</code>, splat content that declares Mip-Splatting
+     * antialiasing gets the matching opacity compensation in the vertex
+     * shader. When <code>false</code>, the content flag is ignored and every
+     * splat is drawn without compensation. Read every frame.
+     * @type {boolean}
+     * @default false
+     * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+     */
+    this.mipSplattingCompensation = options.mipSplattingCompensation ?? false;
+
+    /**
+     * When <code>true</code>, a WebGPU renderer gives each frustum slice its
+     * own uniform buffer with that slice's projection. When
+     * <code>false</code>, every slice draws from the one uniform buffer
+     * written at update. Read every frame.
+     * @type {boolean}
+     * @default false
+     * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+     */
+    this.perFrustumSplatUniforms = options.perFrustumSplatUniforms ?? false;
 
     /**
      * The texture used to store the Gaussian splat attributes.
@@ -2758,7 +2818,7 @@ GaussianSplatPrimitive.buildGSplatDrawCommand = function (
     return primitive.splitDirection;
   };
   uniformMap.u_antialiased = function () {
-    return primitive._antialiased ? 1.0 : 0.0;
+    return splatAntialiasUniformValue(primitive);
   };
 
   // Feature ID support: declare varyings, texture uniform, and defines for
@@ -2912,5 +2972,16 @@ GaussianSplatPrimitive.buildGSplatDrawCommand = function (
   primitive._drawCommand = command;
   primitive._shaderDirty = false;
 };
+
+/**
+ * Whether the primitive sorts its splats with the GPU radix sort this frame.
+ *
+ * @param {GaussianSplatPrimitive} primitive The owning primitive.
+ * @param {FrameState} frameState The current frame state.
+ * @param {number} count The number of splats to sort.
+ * @returns {boolean}
+ * @private
+ */
+GaussianSplatPrimitive._shouldUseGpuRadixSort = shouldUseWebGPUGpuRadixSort;
 
 export default GaussianSplatPrimitive;

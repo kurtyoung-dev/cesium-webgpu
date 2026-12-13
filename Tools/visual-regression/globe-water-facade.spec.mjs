@@ -198,7 +198,7 @@ function bundleScene(file, { append = "", mutate, overrides, label } = {}) {
 
 const GLOBE_APPEND = `
 import GlobeWaterForSpec from "./GlobeWater.js";
-import EllipsoidForSpec from "../Core/Ellipsoid.js";
+import { Ellipsoid as EllipsoidForSpec } from "@cesium/core";
 import SceneModeForSpec from "./SceneMode.js";
 export { GlobeWaterForSpec as GlobeWater, EllipsoidForSpec as Ellipsoid, SceneModeForSpec as SceneMode };
 `;
@@ -222,10 +222,10 @@ const loadHelpers = (options = {}) =>
 
 const CONTROLLER_APPEND = `
 import GlobeWaterForSpec from "./GlobeWater.js";
-import EllipsoidForSpec from "../Core/Ellipsoid.js";
-import CartesianForSpec from "../Core/Cartesian3.js";
-import CartographicForSpec from "../Core/Cartographic.js";
-import Matrix4ForSpec from "../Core/Matrix4.js";
+import { Ellipsoid as EllipsoidForSpec } from "@cesium/core";
+import { Cartesian3 as CartesianForSpec } from "@cesium/core";
+import { Cartographic as CartographicForSpec } from "@cesium/core";
+import { Matrix4 as Matrix4ForSpec } from "@cesium/core";
 export {
   GlobeWaterForSpec as GlobeWater,
   EllipsoidForSpec as Ellipsoid,

@@ -3,6 +3,7 @@ import ClippingPlaneCollection from "./ClippingPlaneCollection.js";
 import ClippingPolygonCollection from "./ClippingPolygonCollection.js";
 import { createCredits } from "./Cesium3DTilesetFrameUpdate.js";
 import { updateTilesetClippingPolygonListeners } from "./Cesium3DTilesetRequestAndProcess.js";
+import { setPhotogrammetryDelighterActive } from "./Model/TilesetPhotogrammetryDelighter.js";
 
 class Cesium3DTilesetAccessorDonor {
   /**
@@ -949,7 +950,10 @@ class Cesium3DTilesetAccessorDonor {
 
   /**
    * Enables baked-shadow de-lighting and directional wall relighting for photogrammetry tiles.
+   * Decoded texture images are kept for de-lighting only while a tileset has this enabled, so
+   * textures loaded before it was enabled are not de-lit until their tiles reload.
    * @type {boolean}
+   * @default false
    */
   get delightPhotogrammetry() {
     return this._delightPhotogrammetry;
@@ -957,6 +961,7 @@ class Cesium3DTilesetAccessorDonor {
 
   set delightPhotogrammetry(value) {
     this._delightPhotogrammetry = Boolean(value);
+    setPhotogrammetryDelighterActive(this, this._delightPhotogrammetry);
   }
 
   /**

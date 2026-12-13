@@ -117,7 +117,13 @@ test("P1: planLandingCells plans the full table to one page per renderer a rig d
   const plan = planLandingCells({ cells: allCellNames }, rigsById);
   let expected = 0;
   for (const cell of Object.values(LANDING_CELLS)) {
-    const renderers = rigsById.get(cell.rig).renderers.length;
+    // A cell that names its renderers (a switch cell) runs only those.
+    const renderers = rigsById
+      .get(cell.rig)
+      .renderers.filter(
+        (renderer) =>
+          !Array.isArray(cell.renderers) || cell.renderers.includes(renderer),
+      ).length;
     // The table's own page list (a device-loss cell's `devicePages`, a
     // variant cell's variants), not a literal per kind.
     expected += renderers * pagesOfCell(cell).length;
@@ -175,7 +181,12 @@ test("P1: planLandingCells plans the full table to one page per renderer a rig d
   // E-ID-cumulus and E-ID-classification four pages (two renderers).
   // The transmission cell E-KHR-transmission (lib/landing-transmission-cells.mjs)
   // adds six variant pages per renderer: twelve.
-  assert.equal(plan.length, 366);
+  // The five Horizon-3 cells (E-H3-atmo-twilight, E-H3-atmo-night,
+  // E-H3-atmo-aerial, E-H3-water-swe, E-H3-perf-fusion) add two pages each:
+  // ten. The seven switch-pair cells (lib/landing-switch-cells.mjs) add an off
+  // and an on page on each renderer their switch concerns: sixteen
+  // (E-SW-wasm on both renderers, the other six on one).
+  assert.equal(plan.length, 392);
 });
 
 // Each single-deck specialisation cell, the cell whose scene it repeats and

@@ -42,8 +42,9 @@ import type {
   OceanSliceSlot,
 } from "./WebGPUOceanDrawUniforms.js";
 import {
+  createOceanMergeMipResources,
   createOceanSpdMipResources,
-  recordOceanSpdMipDispatches,
+  recordOceanMipPyramid,
 } from "./WebGPUOceanSpdAndMultiRate.js";
 import type { OceanDynamicUploadAndCompositeCache } from "./WebGPUOceanLifecycle.js";
 
@@ -54,6 +55,7 @@ export const DEFAULT_CASCADE_LENGTHS: readonly [number, number, number] = [
   250.0, 42.0, 7.0,
 ];
 const WG = 8; // workgroup size per axis
+const MIP_DIMS = { n: N, log2n: LOG2N, cascades: CASCADE_COUNT, wg: WG };
 const DISPATCH = N / WG; // 32
 
 /** The inverse-FFT kernel a surface selects. */
@@ -200,6 +202,8 @@ export interface OceanCache
   mergeBindGroup: GPUBindGroup | null;
   mipBindGroups: GPUBindGroup[];
   spdMipBindGroups?: GPUBindGroup[];
+  // Mirror of the primitive's spdMipPyramid switch for the frame being recorded.
+  useSpdMipPyramid?: boolean;
   foamAdvectBindGroups: (GPUBindGroup | null)[];
   ifftBGL: GPUBindGroupLayout | null;
   // Compute uniform buffers
@@ -755,7 +759,7 @@ export function createOceanComputeResources(
       { binding: 4, resource: mipView(cache.slopeTexture, 0) },
     ],
   });
-  cache.mipBindGroups = [];
+  createOceanMergeMipResources(device, cache, mergeBGL, mipView, MIP_DIMS);
 
   // Ping-pong temporal foam advection (0 -> 1 and 1 -> 0; zero extra copy texture).
   const foamAdvectBGL = makeBindGroupLayout(device, "Ocean foam advect BGL", [
@@ -928,7 +932,7 @@ export function recordOceanComputeChain(
     DISPATCH,
     activeLayers,
   );
-  recordOceanSpdMipDispatches(computePass, cache, activeLayers);
+  recordOceanMipPyramid(computePass, cache, activeLayers, MIP_DIMS);
 
   const inFoam = cache.activeFoamIndex ?? 0;
   const foamBG = cache.foamAdvectBindGroups[inFoam];

@@ -35,6 +35,7 @@ import { isHeightReferenceClamp } from "./HeightReference.js";
 import hasExtension from "./hasExtension.js";
 import ModelUtility from "./Model/ModelUtility.js";
 import PointCloudEyeDomeLighting from "./PointCloudEyeDomeLighting.js";
+import { setPhotogrammetryDelighterActive } from "./Model/TilesetPhotogrammetryDelighter.js";
 import PointCloudShading from "./PointCloudShading.js";
 import ShadowMode from "./ShadowMode.js";
 import ImageryLayerCollection from "./ImageryLayerCollection.js";
@@ -71,6 +72,9 @@ function initializeCesium3DTilesetCoreState(tileset, options) {
 
   tileset._showCreditsOnScreen = options.showCreditsOnScreen ?? false;
   tileset._delightPhotogrammetry = Boolean(options.delightPhotogrammetry);
+  if (tileset._delightPhotogrammetry) {
+    setPhotogrammetryDelighterActive(tileset, true);
+  }
   tileset._nightCityEmission = Boolean(options.nightCityEmission);
 
   tileset._cullWithChildrenBounds = options.cullWithChildrenBounds ?? true;

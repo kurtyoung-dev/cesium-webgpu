@@ -2689,6 +2689,8 @@ function addDrawCommandsForTile(tileProvider, tile, frameState) {
     const enhancedOceanOn =
       tileProvider.enableEnhancedOcean === true && showReflectiveOcean;
     surfaceShaderSetOptions.applyEnhancedOcean = enhancedOceanOn;
+    surfaceShaderSetOptions.applyOceanShoreDetail =
+      tileProvider.enableOceanShoreDetail === true && showReflectiveOcean;
     if (enhancedOceanOn) {
       const deepColor = tileProvider.oceanDeepColor;
       Cartesian4.fromElements(

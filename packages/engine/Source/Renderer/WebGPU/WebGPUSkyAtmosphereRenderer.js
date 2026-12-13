@@ -444,14 +444,21 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
   // Treat the ozone gate like other bake inputs so every LUT path adds or
   // removes its extinction together.
   const ozoneNow = skyAtmosphere.ozone === true;
+  // The two table-bake switches are bake inputs too: a flip re-bakes.
+  const followSkyNow = skyAtmosphere.lutFollowsAtmosphereCoefficients === true;
+  const extendedBakeNow = skyAtmosphere.lutExtendedScattering === true;
   if (
     cache.lastHumidity !== humidityNow ||
     cache.lastAirQuality !== airQualityNow ||
-    cache.lastOzone !== ozoneNow
+    cache.lastOzone !== ozoneNow ||
+    cache.lastLutFollowsSky !== followSkyNow ||
+    cache.lastLutExtendedBake !== extendedBakeNow
   ) {
     cache.lastHumidity = humidityNow;
     cache.lastAirQuality = airQualityNow;
     cache.lastOzone = ozoneNow;
+    cache.lastLutFollowsSky = followSkyNow;
+    cache.lastLutExtendedBake = extendedBakeNow;
     perfMgr.invalidateAtmosphereLUT();
     if (enableDualLight) {
       perfMgr.invalidateMoonAtmosphereLUT();
@@ -600,18 +607,27 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
     const mieScale = 0.5 + humidity;
     const rayleighScale = airQuality > 0.001 ? 1.0 / airQuality : 1000.0;
 
-    const rayleighCoefSrc =
-      skyAtmosphere.atmosphereRayleighCoefficient ??
-      DEFAULT_RAYLEIGH_COEFFICIENT;
-    const mieCoefSrc =
-      skyAtmosphere.atmosphereMieCoefficient ?? DEFAULT_MIE_COEFFICIENT;
-    const rayleighScaleHeight =
-      skyAtmosphere.atmosphereRayleighScaleHeight ??
-      DEFAULT_RAYLEIGH_SCALE_HEIGHT;
-    const mieScaleHeight =
-      skyAtmosphere.atmosphereMieScaleHeight ?? DEFAULT_MIE_SCALE_HEIGHT;
-    const mieAnisotropy =
-      skyAtmosphere.atmosphereMieAnisotropy ?? DEFAULT_MIE_ANISOTROPY;
+    // The tables bake from the renderer's constants unless the sky asks for
+    // its own `atmosphere*` coefficients; a missing property then falls back
+    // to the constant.
+    const followSky = skyAtmosphere.lutFollowsAtmosphereCoefficients === true;
+    const rayleighCoefSrc = followSky
+      ? (skyAtmosphere.atmosphereRayleighCoefficient ??
+        DEFAULT_RAYLEIGH_COEFFICIENT)
+      : DEFAULT_RAYLEIGH_COEFFICIENT;
+    const mieCoefSrc = followSky
+      ? (skyAtmosphere.atmosphereMieCoefficient ?? DEFAULT_MIE_COEFFICIENT)
+      : DEFAULT_MIE_COEFFICIENT;
+    const rayleighScaleHeight = followSky
+      ? (skyAtmosphere.atmosphereRayleighScaleHeight ??
+        DEFAULT_RAYLEIGH_SCALE_HEIGHT)
+      : DEFAULT_RAYLEIGH_SCALE_HEIGHT;
+    const mieScaleHeight = followSky
+      ? (skyAtmosphere.atmosphereMieScaleHeight ?? DEFAULT_MIE_SCALE_HEIGHT)
+      : DEFAULT_MIE_SCALE_HEIGHT;
+    const mieAnisotropy = followSky
+      ? (skyAtmosphere.atmosphereMieAnisotropy ?? DEFAULT_MIE_ANISOTROPY)
+      : DEFAULT_MIE_ANISOTROPY;
 
     const camHeight =
       frameState.camera?.positionCartographic?.height ??
@@ -626,10 +642,17 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
       typeof skyAtmosphere.groundAlbedo === "number"
         ? skyAtmosphere.groundAlbedo
         : 0.3;
-    const improvedMiePhase = skyAtmosphere.improvedMiePhase === true;
-    const sphericalMultiScatter = skyAtmosphere.multipleScattering === true;
+    // `improvedMiePhase` and `multipleScattering` reach the tables (the
+    // Draine phase and the spherical multiple-scattering gather) only when
+    // the sky asks for the extended bake; otherwise they shape the visible
+    // sky alone and the tables bake as without them.
+    const extendedBake = skyAtmosphere.lutExtendedScattering === true;
+    const improvedMiePhase =
+      extendedBake && skyAtmosphere.improvedMiePhase === true;
+    const sphericalMultiScatter =
+      extendedBake && skyAtmosphere.multipleScattering === true;
     const rayleighDepolarization =
-      typeof skyAtmosphere.rayleighDepolarization === "number"
+      extendedBake && typeof skyAtmosphere.rayleighDepolarization === "number"
         ? skyAtmosphere.rayleighDepolarization
         : 0.0;
 
@@ -696,7 +719,9 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
       ) {
         extOk = perfMgr.dispatchAtmosphereExtendedLUT(encoder, device);
       }
-      if (!sunOk || !extOk) {
+      // A failed bake is retried only while clouds are active; the base sky
+      // path keeps the tables it has until the next invalidation.
+      if (cloudsActive && (!sunOk || !extOk)) {
         perfMgr.invalidateAtmosphereLUT?.();
       }
     }
@@ -730,17 +755,18 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
         },
         "moon",
       );
-      if (!moonOk) {
+      if (cloudsActive && !moonOk) {
         perfMgr.invalidateMoonAtmosphereLUT?.();
       }
     }
 
     const sunComplete = sunOk && extOk;
     device.queue.submit([encoder.finish()]);
-    // With clouds active only a successful sun bake publishes the sky view, and
-    // it records the observer elevation it was baked for; a moon-only bake
-    // leaves an unpublished sun bake to retry.
-    if (cloudsActive ? sunDirty && sunComplete : sunComplete) {
+    // With clouds active only a successful sun bake, extended tables included,
+    // publishes the sky view, and it records the observer elevation it was
+    // baked for; a moon-only bake leaves an unpublished sun bake to retry.
+    // Without clouds the sun bake's own result publishes, as on the base path.
+    if (cloudsActive ? sunDirty && sunComplete : sunOk) {
       cache.lutReady = true;
       if (cloudsActive) {
         cache.lastSkyViewSunCosZenith = sunCosZenith;
@@ -856,7 +882,10 @@ function packUniforms(
     typeof skyAtmosphere.aerosolNoiseStrength === "number"
       ? skyAtmosphere.aerosolNoiseStrength
       : 0.0;
+  // Rayleigh depolarization belongs to the extended scattering the sky opts
+  // into with `lutExtendedScattering`; otherwise the word stays 0.
   const rayleighDepolarization =
+    skyAtmosphere.lutExtendedScattering === true &&
     typeof skyAtmosphere.rayleighDepolarization === "number"
       ? skyAtmosphere.rayleighDepolarization
       : 0.0;
@@ -1035,7 +1064,8 @@ function packUniforms(
   uniformData[62] = acLighting?.moonIntensity ?? 0.05;
   uniformData[63] =
     skyAtmosphere.linearHdrOutput === true ||
-    frameState.unifiedLinearHdr === true
+    (frameState.unifiedLinearHdr === true &&
+      frameState.highDynamicRange === true)
       ? 1.0
       : 0.0;
 

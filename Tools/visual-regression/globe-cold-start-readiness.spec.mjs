@@ -100,6 +100,7 @@ const TERRAIN_ENCODING_SOURCE = await readSource(TERRAIN_ENCODING_PATH);
 // it drags in the whole pick fleet.
 const GLOBE_REAL = [
   "WebGPUGlobeSurfacePipelines.ts",
+  "WebGPUSceneFBTargetHelpers.ts",
   "WebGPUGlobeSurfaceWarmup.ts",
   "GlobeSurfacePipelineWarmup.ts",
   "WebGPUGlobeSurfacePipelineKey.ts",

@@ -148,6 +148,8 @@ const STUBBED = new Map(
       "optional toroidal hydrography clipmap on Globe, unrelated to the cloud tick",
     AtmosphericEffects:
       "optional regional weather column coupling, off by default and unrelated to the cloud tick count",
+    WasmQuantizedMeshBridge:
+      "the terrain height-grid WASM bridge the globe constructor touches only so bundlers keep its hooks; no weather or cloud tick reads it",
     WeatherProvider:
       "the weather data provider behind CloudWeatherState; the tick is counted at the state's update",
     SynopticWeatherSource:
@@ -323,6 +325,8 @@ const FRAME_STUB_REASONS = {
     "Optional toroidal hydrography clipmap is unrelated to cloud weather ticks.",
   "Scene/AtmosphericEffects.js":
     "Optional regional weather column coupling is off by default and does not tick WeatherProvider.",
+  "Scene/WasmQuantizedMeshBridge.js":
+    "The globe constructor touches the terrain height-grid WASM bridge only to keep its hooks bundled; no weather tick reads it.",
 };
 
 function assertFrameImports({

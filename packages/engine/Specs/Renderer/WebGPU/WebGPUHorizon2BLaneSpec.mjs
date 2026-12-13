@@ -42,7 +42,11 @@ await importEngine("Scene/WasmHydroBridge.ts");
 const { default: WasmMatrixBridge } = await importEngine(
   "Scene/WasmMatrixBridge.js",
 );
-const { _setCesiumWasmForTest } = await importEngine("Scene/WasmLoader.js");
+const { _setCesiumWasmForTest, default: WasmLoader } = await importEngine(
+  "Scene/WasmLoader.js",
+);
+// These cases exercise the WebAssembly acceleration paths, which are off unless enabled.
+WasmLoader.accelerationEnabled = true;
 const { packNormalsToSnorm1010102, packTangentsToSnorm1010102 } =
   await importEngine("Renderer/WebGPU/WebGPUModelVertexPacking.ts");
 const { WebGPUCompressedVertexDecodeCompute } = await importBundledTs(

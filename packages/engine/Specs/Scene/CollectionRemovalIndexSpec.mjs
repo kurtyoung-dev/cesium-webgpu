@@ -59,8 +59,8 @@ const href = (relative) => new URL(relative, SOURCE).href;
 // a few Scene modules import by name, the generated shader modules (empty
 // strings; nothing here compiles a shader) and engine TypeScript.
 const ENGINE_ENTRY = [
-  `export { default as destroyObject } from ${JSON.stringify(href("Core/destroyObject.js"))};`,
-  `export { default as Check } from ${JSON.stringify(href("Core/Check.js"))};`,
+  `export { default as destroyObject } from ${JSON.stringify(href("../../core/Source/destroyObject.js"))};`,
+  `export { default as Check } from ${JSON.stringify(href("../../core/Source/Check.js"))};`,
   `export { default as MetadataComponentType } from ${JSON.stringify(href("Scene/MetadataComponentType.js"))};`,
 ].join("\n");
 registerHooks({

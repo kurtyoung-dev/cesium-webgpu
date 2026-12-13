@@ -576,6 +576,36 @@ class Globe {
     this.enableEnhancedOcean = false;
 
     /**
+     * When <code>true</code>, the WebGL2 water of the terrain's water mask adds
+     * a near-field capillary glitter band to the wave normal and a wet-sand
+     * band with a moving swash glint along soft shore edges of the mask. Only
+     * applies while {@link Globe#showWaterEffect} is <code>true</code> and the
+     * terrain provides a water mask.
+     *
+     * @type {boolean}
+     * @default false
+     * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+     */
+    this.enableOceanShoreDetail = false;
+
+    /**
+     * When <code>true</code>, a {@link Globe#material} lights the WebGPU globe
+     * surface as well as colouring it: the material's normal replaces the
+     * surface normal (with an east-north-up tangent frame) and re-lights the
+     * colour under the sun, its emission is added, and its specular and
+     * shininess add a highlight. When <code>false</code>, the material blends
+     * its diffuse colour and alpha over the surface and nothing else.
+     * WebGL ignores this property: it always blends diffuse and alpha only.
+     * Has no effect without a globe material. A runtime change takes effect on
+     * the next frame without a reload.
+     *
+     * @type {boolean}
+     * @default false
+     * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+     */
+    this.enableMaterialLighting = false;
+
+    /**
      * When true, the globe's water reflects the Sun and the Moon through a
      * microfacet lobe rather than the classic Phong highlight: a Cook-Torrance
      * glint whose width has a floor set by the reflecting body's own angular
@@ -1989,6 +2019,8 @@ class Globe {
       tileProvider.terrainPbrSnowlineMeters = this.terrainPbrSnowlineMeters;
       tileProvider.terrainPbrWetShoreWidth = this.terrainPbrWetShoreWidth;
       tileProvider.enableEnhancedOcean = this.enableEnhancedOcean;
+      tileProvider.enableOceanShoreDetail = this.enableOceanShoreDetail;
+      tileProvider.enableMaterialLighting = this.enableMaterialLighting;
       tileProvider.oceanDeepColor = this.oceanDeepColor;
       tileProvider.oceanFresnelPower = this.oceanFresnelPower;
       tileProvider.oceanReflectivity = this.oceanReflectivity;

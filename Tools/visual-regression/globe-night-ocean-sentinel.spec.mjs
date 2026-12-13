@@ -165,6 +165,94 @@ const GETTERS = Object.freeze([
   },
 ]);
 
+// The WebGL twin of the enhanced ocean (opt-in): each tunable its packer reads,
+// with the WGSL getter whose built-in default it must substitute when absent.
+const WEBGL_RENDERING_PATH =
+  "packages/engine/Source/Scene/GlobeSurfaceTileProviderRendering.js";
+const webglRendering = read(WEBGL_RENDERING_PATH);
+const WEBGL_ENHANCED_OCEAN_TUNABLES = Object.freeze([
+  { property: "oceanFresnelPower", fn: "getFresnelPower" },
+  { property: "oceanReflectivity", fn: "getOceanReflectivity" },
+  { property: "oceanFoamThreshold", fn: "getFoamThreshold" },
+  { property: "oceanDarkening", fn: "getOceanDarkening" },
+]);
+
+/** GLSL source with every `#ifdef <name>` block (and its `#else` arm) removed. */
+function withoutGlslBlocks(source, name) {
+  const out = [];
+  let skipDepth = 0;
+  let depth = 0;
+  for (const line of source.split("\n")) {
+    const t = line.trim();
+    if (/^#if/.test(t)) {
+      depth += 1;
+      if (skipDepth === 0 && t === `#ifdef ${name}`) {
+        skipDepth = depth;
+      }
+    }
+    if (skipDepth === 0) {
+      out.push(line);
+    }
+    if (/^#endif/.test(t)) {
+      if (skipDepth === depth) {
+        skipDepth = 0;
+      }
+      depth -= 1;
+    }
+  }
+  return out.join("\n");
+}
+
+/**
+ * Every enhanced-ocean tunable the WebGL packer reads resolves an absent value
+ * with `??` to the WGSL getter's built-in default, and the deep colour to
+ * `getOceanDeepColor`'s; no other tunable is read in that block.
+ */
+function assertEnhancedOceanDefaultsAgree(source = webglRendering) {
+  const code = stripJsComments(source);
+  const start = code.indexOf("if (enhancedOceanOn) {");
+  assert.ok(start >= 0, "the WebGL packer's enhanced-ocean block");
+  const block = code.slice(start, code.indexOf("\n    }\n", start));
+  const names = [...block.matchAll(/tileProvider\.(ocean\w+)/g)].map(
+    (m) => m[1],
+  );
+  assert.deepEqual(
+    [...new Set(names)].sort(),
+    [
+      "oceanDeepColor",
+      ...WEBGL_ENHANCED_OCEAN_TUNABLES.map(({ property }) => property),
+    ].sort(),
+    "every tunable the WebGL enhanced ocean reads is in the table",
+  );
+  for (const { property, fn } of WEBGL_ENHANCED_OCEAN_TUNABLES) {
+    const m = new RegExp(`tileProvider\\.${property} \\?\\? ([\\d.]+)`).exec(
+      block,
+    );
+    assert.ok(m, `${property} resolves an absent value with ??`);
+    const getter = GETTERS.find((g) => g.fn === fn);
+    assert.equal(Number(m[1]), getter.fallback, `${property} default vs ${fn}`);
+  }
+  const deep = [
+    /deepColor\?\.x \?\? deepColor\?\.red \?\? ([\d.]+)/,
+    /deepColor\?\.y \?\? deepColor\?\.green \?\? ([\d.]+)/,
+    /deepColor\?\.z \?\? deepColor\?\.blue \?\? ([\d.]+)/,
+  ].map((lane) => {
+    const m = lane.exec(block);
+    assert.ok(m, `deep colour lane ${lane.source}`);
+    return Number(m[1]);
+  });
+  const wgslDeep =
+    /fn getOceanDeepColor\(\) -> vec3<f32> \{[\s\S]*?return vec3<f32>\(([\d.]+), ([\d.]+), ([\d.]+)\);/.exec(
+      wgslCode,
+    );
+  assert.ok(wgslDeep, "getOceanDeepColor's built-in default");
+  assert.deepEqual(
+    deep,
+    wgslDeep.slice(1, 4).map(Number),
+    "deep colour default",
+  );
+}
+
 // ─── A. the shader carries the new law, and no `== 0.0` sentinel survives ────
 
 test("A1: every scalar getter tests `< 0.0`, not `== 0.0`", () => {
@@ -547,11 +635,44 @@ test("D3: the WebGL globe's night-lights sentinel reads the same way", () => {
   assert.equal(resolve(0), 0, "zero is a value, not an absence");
   assert.equal(resolve(-1), fallback, "the marker is the only absence");
 
-  // The enhanced-ocean tunables remain WebGPU-only, so their half of this row
-  // is still discharged by absence.
+  // The enhanced-ocean tunables. A default WebGL globe still compiles none of
+  // them: they live only inside `#ifdef APPLY_ENHANCED_OCEAN`, the opt-in WebGL
+  // twin of the enhanced ocean, whose define follows `enableEnhancedOcean`.
   assert.doesNotMatch(
-    glsl,
-    /oceanFoamThreshold|oceanDarkening|oceanReflectivity/,
+    withoutGlslBlocks(glsl, "APPLY_ENHANCED_OCEAN"),
+    /oceanFoamThreshold|oceanDarkening|oceanReflectivity|u_enhancedOcean/,
+  );
+  assert.match(glsl, /#ifdef APPLY_ENHANCED_OCEAN/);
+  // Where the twin compiles, its half of the row is discharged by agreement:
+  // the WebGL packer resolves an absent tunable on the CPU (`?? default`, so
+  // a real zero stays zero), and every default it substitutes is the WGSL
+  // getter's built-in default (GETTERS, held to the shader by section A).
+  assertEnhancedOceanDefaultsAgree();
+});
+
+test("D3b (mutant): a WebGL enhanced-ocean default that drifts from the WGSL getter is DETECTED", () => {
+  for (const { property, fn } of WEBGL_ENHANCED_OCEAN_TUNABLES) {
+    const anchor = `tileProvider.${property} ?? `;
+    assert.equal(
+      webglRendering.split(anchor).length - 1,
+      1,
+      `${property} anchor`,
+    );
+    const mutant = webglRendering.replace(
+      new RegExp(`(tileProvider\\.${property} \\?\\? )([\\d.]+)`),
+      (match, head) => `${head}9.5`,
+    );
+    assert.throws(
+      () => assertEnhancedOceanDefaultsAgree(mutant),
+      assert.AssertionError,
+      `${property} drifting from ${fn} must be seen`,
+    );
+  }
+  const deepMutant = webglRendering.replace("?? 0.045,", "?? 0.5,");
+  assert.notEqual(deepMutant, webglRendering, "deep colour anchor");
+  assert.throws(
+    () => assertEnhancedOceanDefaultsAgree(deepMutant),
+    assert.AssertionError,
   );
 });
 

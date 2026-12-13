@@ -780,19 +780,21 @@ function sortGaussianSplatsForFrame(
   const passes = (
     frameState as { passes?: { pick?: boolean; render?: boolean } }
   )?.passes;
-  if (passes?.pick === true && passes?.render !== true) {
-    return;
-  }
-
   const primFlags = primitive as unknown as {
     enableGpuRadixSort?: boolean;
     forceGpuRadixSort?: boolean;
     gpuSortFailed?: boolean;
   };
   const gpuRequested =
-    primFlags.enableGpuRadixSort !== false &&
+    primFlags.enableGpuRadixSort === true &&
     cache.gpuSortFailed !== true &&
     (primFlags.forceGpuRadixSort === true || cache.splatCount >= 1024);
+
+  // A pick-only frame leaves the GPU sort output of the last rendered frame in
+  // place. The CPU path uploads a resolved permutation on every update.
+  if (gpuRequested && passes?.pick === true && passes?.render !== true) {
+    return;
+  }
 
   if (
     gpuRequested &&

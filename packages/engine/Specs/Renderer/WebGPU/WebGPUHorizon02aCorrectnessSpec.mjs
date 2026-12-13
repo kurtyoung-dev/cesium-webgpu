@@ -115,6 +115,8 @@ describe("Horizon 0.2a: Correctness, Panics & WASM Bounds", () => {
     ({ WasmArenaSlot } =
       await import("../../../Source/Scene/WasmArenaSlots.js"));
     WasmLoader = await import("../../../Source/Scene/WasmLoader.js");
+    // These cases exercise the WebAssembly acceleration paths, which are off unless enabled.
+    WasmLoader.default.accelerationEnabled = true;
     ({ WebGPUViewportQuad } =
       await import("../../../Source/Renderer/WebGPU/WebGPUViewportQuad.ts"));
     ({ hasWgslSubgroups } =
@@ -476,19 +478,21 @@ describe("Horizon 0.2a: Correctness, Panics & WASM Bounds", () => {
     assert.equal(ClassificationType.CESIUM_3D_TILE, 1);
   });
 
-  it("Scene.js render(scene) preserves scene._view and binds view.effectiveContext before uniformState.update", () => {
+  it("Scene.js render(scene) starts from the default view unless _renderFromCurrentView, and binds view.effectiveContext before uniformState.update", () => {
     const sceneSrc = readFileSync(
       path.join(repoRoot, "packages/engine/Source/Scene/Scene.js"),
       "utf8",
     );
     const fnStart = sceneSrc.indexOf("function render(scene) {");
     assert.ok(fnStart >= 0);
-    const slice = sceneSrc.slice(fnStart, fnStart + 1800);
+    const slice = sceneSrc
+      .slice(fnStart, fnStart + 1800)
+      .replace(/\r\n/g, "\n");
     assert.ok(
       slice.includes(
-        "const view = defined(scene._view) ? scene._view : scene._defaultView;",
+        "scene._renderFromCurrentView === true && defined(scene._view)\n      ? scene._view\n      : scene._defaultView;",
       ),
-      "must preserve caller-assigned scene._view",
+      "caller-assigned scene._view is kept only while _renderFromCurrentView is true",
     );
     const effIdx = slice.indexOf("const viewContext = view.effectiveContext;");
     const ctxIdx = slice.indexOf(

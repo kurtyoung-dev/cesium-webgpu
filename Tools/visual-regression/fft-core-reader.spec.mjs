@@ -13,7 +13,7 @@
 // would make the reader worthless):
 //   - Scene/Camera.js:215-217: the camera's frustum aspect ratio is the
 //     drawing buffer's width over its height and its fov is 60 degrees;
-//     Core/PerspectiveFrustum.js:439-443: for an aspect ratio above 1 the fov
+//     packages/core/Source/PerspectiveFrustum.js:439-443: for an aspect ratio above 1 the fov
 //     is the HORIZONTAL angle (fovy = 2 atan(tan(fov / 2) / aspect)).
 //   - Scene/SceneTransforms.js:121-145: the projection reads
 //     scene.frameState (mode), scene.canvas.clientWidth / clientHeight and

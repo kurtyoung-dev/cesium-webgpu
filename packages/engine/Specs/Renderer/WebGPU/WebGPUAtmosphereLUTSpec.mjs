@@ -8,8 +8,11 @@
  * sizes, the packed parameter block and the dispatch grid are the ones the
  * engine produces. Each recorded dispatch is then executed on the shipped
  * `AtmosphereLUT.wgsl` text by the kit's Node WGSL executor, with the recorded
- * uniform bytes and textures of the recorded sizes bound. Nothing about the
- * kernels is transcribed into this file.
+ * uniform bytes and textures of the recorded sizes bound. The text executed is
+ * the one the engine compiles: `WebGPUShaderPreprocessor.preprocess` runs from
+ * source with the engine's include registry real, so every `//>>include` is
+ * expanded from the registry's chunk. Nothing about the kernels is
+ * transcribed into this file.
  *
  * WHAT THE VALUES ARE COMPARED WITH. The consumers sample both tables with
  * `u = cos * 0.5 + 0.5` and `v = altitude / thickness` over the whole texture
@@ -385,18 +388,50 @@ function rowAltitudeFailures(output, entryPoint, params, columns) {
   return failures;
 }
 
-const { expandIncludes } = await bundle({
+// ───────────────────────── the text the engine compiles ─────────────────────────
+
+// The engine builds the module from `preprocess(AtmosphereLUTSource, 0)`
+// (`WebGPUPerformanceManager.getComputeShaderSource`). The preprocessor and the
+// include registry run from source here, so an include expands to the text
+// the engine registers under its name, and an unknown name throws the
+// preprocessor's own error, which names it.
+const preprocessor = await bundle({
   path: PREPROCESSOR_PATH,
   source: readText(PREPROCESSOR_PATH),
-  real: ["WebGPUShaderDefines", "WebGPUWgslIncludeChunks"],
+  real: ["WebGPUWgslIncludeChunks", "WebGPUShaderDefines"],
 });
+const RAW_SHADER = readText(LUT_SHADER_PATH);
+const INCLUDE_LINE = /^\s*\/\/>>\s*include\s+["']([^"']+)["']\s*$/gm;
+const engineShaderText = () => preprocessor.preprocess(RAW_SHADER, 0);
 
 const shaderModule = () =>
-  compileComputeModule(expandIncludes(readText(LUT_SHADER_PATH)), {
+  compileComputeModule(engineShaderText(), {
     entryPoints: BASE_ENTRY_POINTS,
   });
 
 const recorded = await recordBakes();
+
+test("every include of the shader expands from the engine's include registry", () => {
+  const names = [...RAW_SHADER.matchAll(INCLUDE_LINE)].map((m) => m[1]);
+  const text = engineShaderText();
+  for (const name of names) {
+    const chunk = preprocessor.resolveWgslIncludeChunk(name);
+    assert.notEqual(
+      chunk,
+      undefined,
+      `the engine's include registry has no entry "${name}"`,
+    );
+    assert.ok(
+      text.includes(chunk),
+      `the compiled text carries the registry's "${name}"`,
+    );
+  }
+  assert.deepEqual(
+    [...text.matchAll(INCLUDE_LINE)].map((m) => m[1]),
+    [],
+    "no include line is left in the compiled text",
+  );
+});
 
 // ─────────────────────────────────── specs ───────────────────────────────────
 
@@ -507,7 +542,7 @@ function collect(node, visit) {
 }
 
 test("no entry point of the atmosphere LUT module sizes itself from the shared parameter block", () => {
-  const decls = parseComputeModule(expandIncludes(readText(LUT_SHADER_PATH)));
+  const decls = parseComputeModule(engineShaderText());
   const entries = decls
     .filter((d) => d.kind === "fn" && d.attrs.compute !== undefined)
     .map((d) => d.name);

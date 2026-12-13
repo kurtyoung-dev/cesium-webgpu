@@ -36,8 +36,8 @@ const imports = {
     "../../Scene/Weather/CloudMaterialFlow.js",
   ],
   "WebGPUCloudMaterialFlow.ts": [
-    "../../Core/JulianDate.js",
     "../../Scene/Weather/CloudMaterialFlow.js",
+    "@cesium/core",
     "../../Scene/Weather/CloudMaterialFlow.js",
     "./WebGPUCloudMaterialFlowLayout.js",
   ],

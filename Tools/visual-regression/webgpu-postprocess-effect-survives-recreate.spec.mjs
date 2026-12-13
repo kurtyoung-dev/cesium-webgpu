@@ -673,24 +673,36 @@ test("an enabled WebGPU post-process effect survives a recreate", async (t) => {
       });
       harness.frame();
       const before = harness.counters.textures;
+      const slotsBefore = harness.read().slots;
       harness.resize(1024, 768);
-      // With the recreate inert the pipeline never reallocates its ping-pong
-      // targets, so the device sees no new textures. In the live run the same
-      // resize does allocate — which is what proves the live group's pass is
-      // earned rather than a resize that quietly did nothing.
+      // With the recreate inert the pipeline neither reallocates nor drops
+      // anything. In the live run the same resize runs initialize(), which
+      // destroys and nulls every effect slot until the next frame re-adds it,
+      // which is what proves the live group's pass is earned rather than a
+      // resize that quietly did nothing. The ping-pong targets are no longer
+      // the witness: the pipeline's frame graph takes them from its transient
+      // pool when a frame executes, so a resize alone allocates no texture.
       assert.equal(
         harness.counters.textures,
         before,
         "with initialize() inert a resize allocates no new textures",
       );
+      assert.deepEqual(
+        harness.read().slots,
+        slotsBefore,
+        "with initialize() inert a resize drops no effect",
+      );
 
       const live = await makeHarness();
       live.frame();
-      const liveBefore = live.counters.textures;
+      const liveSlots = live.read().slots;
       live.resize(1024, 768);
       assert.ok(
-        live.counters.textures > liveBefore,
-        "the unmutated resize does reallocate, so the mutant is a real inertness",
+        Object.values(liveSlots).some(Boolean) &&
+          Object.entries(live.read().slots).some(
+            ([name, isLive]) => liveSlots[name] && !isLive,
+          ),
+        "the unmutated resize does recreate, so the mutant is a real inertness",
       );
     },
   );

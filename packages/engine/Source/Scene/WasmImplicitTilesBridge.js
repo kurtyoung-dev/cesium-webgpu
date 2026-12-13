@@ -9,6 +9,7 @@ import {
   align16,
   getCesiumWasm,
   getCesiumWasmMemory,
+  isCesiumWasmAccelerationEnabled,
   isCesiumWasmReady,
   isCesiumWasmRelaxedSimdActive,
   isCesiumWasmSimdActive,
@@ -305,6 +306,7 @@ function getSharedWasmImplicitTilesBridge() {
 }
 
 OrientedBoundingBox._wasmFromPointsHook = (positions, result) =>
+  isCesiumWasmAccelerationEnabled() &&
   getSharedWasmImplicitTilesBridge().computeObbFromPoints(positions, result);
 
 export { WasmImplicitTilesBridge, getSharedWasmImplicitTilesBridge, POPCNT_U8 };

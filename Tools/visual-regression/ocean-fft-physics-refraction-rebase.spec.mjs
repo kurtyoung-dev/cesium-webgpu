@@ -36,16 +36,23 @@ import {
 import { engineShaderPath } from "./lib/engine-shader-source.mjs";
 import { preprocess, readEngineShader } from "./lib/wgsl-variant.mjs";
 
-import VerticalDatum from "../../packages/engine/Source/Core/VerticalDatum.js";
-import GlobeWaterOcean from "../../packages/engine/Source/Scene/GlobeWaterOcean.js";
-import OceanSurfacePrimitive from "../../packages/engine/Source/Scene/OceanSurfacePrimitive.js";
-import {
+import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
+
+enableEngineTsResolution();
+
+const { default: VerticalDatum } =
+  await import("../../packages/engine/Source/Core/VerticalDatum.js");
+const { default: GlobeWaterOcean } =
+  await import("../../packages/engine/Source/Scene/GlobeWaterOcean.js");
+const { default: OceanSurfacePrimitive } =
+  await import("../../packages/engine/Source/Scene/OceanSurfacePrimitive.js");
+const {
   bestShift2D,
   deterministicGaussPair,
   measureCrestConvergenceAndFoam,
   runAnchorRebaseFlight,
   significantWaveHeight,
-} from "./fixtures/ocean-fft-physics-rebase-support.mjs";
+} = await import("./fixtures/ocean-fft-physics-rebase-support.mjs");
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../..");
@@ -982,10 +989,15 @@ test("1. Spectral FFT physics: dk^2 Hs calibration, calm-sea zero, 4-azimuth dow
   assert.ok(crestStats.positiveFoam > 0 && crestStats.foamCrestCov > 0);
 });
 
-async function assertSlopeMipChainAndNormal(transform) {
+// Default: one merge dispatch per mip level. With spdMipPyramid on: the merge
+// pass and four downsample dispatches.
+async function assertSlopeMipChainAndNormal(
+  transform,
+  { spdMipPyramid = false } = {},
+) {
   const api = await loadOceanRenderer(transform ? { transform } : {});
   const { device, log } = createMipAwareDevice();
-  const prim = makeOceanPrimitive();
+  const prim = makeOceanPrimitive(spdMipPyramid ? { spdMipPyramid } : {});
   const { grouped } = await stepOceanFrames(
     api,
     device,
@@ -1004,7 +1016,7 @@ async function assertSlopeMipChainAndNormal(transform) {
   assert.equal(dispTex.mipLevelCount, LOG2N + 1);
 
   const merges = steady.filter((d) => d.entryPoint === "merge");
-  assert.equal(merges.length, 1);
+  assert.equal(merges.length, spdMipPyramid ? 1 : 1 + LOG2N);
 
   const readMergeParams = (d) => {
     const ub = bindingsOf(d)[3];
@@ -1016,6 +1028,40 @@ async function assertSlopeMipChainAndNormal(transform) {
     return { size: dv.getUint32(0, true), isMip: dv.getUint32(4, true) };
   };
   assert.deepEqual(readMergeParams(merges[0]), { size: 256, isMip: 0 });
+  if (!spdMipPyramid) {
+    assert.equal(
+      steady.filter((d) => d.entryPoint === "spdDownsample4Mips").length,
+      0,
+    );
+    assert.deepEqual(merges[0].workgroups, [32, 32, CASCADES]);
+
+    const mipSizes = [];
+    const mipGroups = [];
+    for (let s = 1; s <= LOG2N; s++) {
+      const md = merges[s];
+      const p = readMergeParams(md);
+      assert.equal(p.isMip, s);
+      mipSizes.push(p.size);
+      mipGroups.push(md.workgroups);
+      const byB = (b) =>
+        md.bindGroup.descriptor.entries.find((e) => e.binding === b).resource;
+      assert.equal(byB(0).baseMipLevel, s - 1);
+      assert.equal(byB(4).baseMipLevel, s);
+      assert.equal(byB(1).baseMipLevel, s - 1);
+      assert.equal(byB(2).baseMipLevel, s);
+    }
+    assert.deepEqual(mipSizes, [128, 64, 32, 16, 8, 4, 2, 1]);
+    assert.deepEqual(
+      mipGroups,
+      Array.from({ length: 8 }, (_, i) => [
+        Math.max(1, 16 >> i),
+        Math.max(1, 16 >> i),
+        CASCADES,
+      ]),
+    );
+    assertSlopeVarianceDownsample();
+    return;
+  }
   const activeLayers = merges[0].workgroups[2];
   assert.ok(activeLayers >= 1 && activeLayers <= CASCADES);
   assert.deepEqual(merges[0].workgroups, [32, 32, activeLayers]);
@@ -1057,7 +1103,11 @@ async function assertSlopeMipChainAndNormal(transform) {
       assert.equal(byB(b).baseMipLevel, baseMip + b);
     }
   }
+  assertSlopeVarianceDownsample();
+}
 
+// The 2x2 slope-variance downsample keeps the LEAN variance of the children.
+function assertSlopeVarianceDownsample() {
   const { downsampleSlopeMip2x2 } = compileOceanPhysicsEvaluators().makeMerge(
     makeMergeParams(128, 1),
   );
@@ -1099,6 +1149,7 @@ function assertSurfaceNormalDependsOnSlopeMap(surfaceSrc = WGSL_SURFACE) {
 
 test("2. LEAN 9-mip slope-variance chain (128..1) and SlopeMap-driven world normal", async () => {
   await assertSlopeMipChainAndNormal();
+  await assertSlopeMipChainAndNormal(undefined, { spdMipPyramid: true });
   assertSurfaceNormalDependsOnSlopeMap();
 });
 
@@ -1343,13 +1394,24 @@ test("4. BEHAVIOURAL MUTANTS: M-A, M-B, M-C, M-D, MY-4, MY-13, the unwrapped pha
     code: "ERR_ASSERTION",
   });
 
+  // MY-4: the per-level merge loop never runs (default), and the downsample
+  // dispatches never record (spdMipPyramid on).
   const mY4 = mutation(
-    "WebGPUOceanComputeChain.ts",
-    "recordOceanSpdMipDispatches(computePass, cache, activeLayers);",
-    "void 0;",
+    "WebGPUOceanSpdAndMultiRate.ts",
+    "for (let s = 1; s <= dims.log2n; s++) {\n    const bg = cache.mipBindGroups[s - 1];",
+    "for (let s = 1; false && s <= dims.log2n; s++) {\n    const bg = cache.mipBindGroups[s - 1];",
   );
   await rejectsAssert(() => assertSlopeMipChainAndNormal(mY4));
   assert.equal(mY4.applied(), 1);
+  const mY4Spd = mutation(
+    "WebGPUOceanSpdAndMultiRate.ts",
+    "    recordOceanSpdMipDispatches(computePass, cache, activeLayers)\n  ) {",
+    "    false\n  ) {",
+  );
+  await rejectsAssert(() =>
+    assertSlopeMipChainAndNormal(mY4Spd, { spdMipPyramid: true }),
+  );
+  assert.equal(mY4Spd.applied(), 1);
 
   const mY13 = mutateOrFail(
     WGSL_SURFACE,

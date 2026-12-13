@@ -19,6 +19,30 @@ import {
 
 const flushAsync = () => new Promise((resolve) => setImmediate(resolve));
 
+// GPU buffers one ocean primitive holds on a device, whatever spdMipPyramid
+// says: the 26 of the per-level mip merge loop, plus the two downsample
+// parameter buffers and the Stockham layer-parameter buffer.
+const OCEAN_BUFFERS = 29;
+const OCEAN_BUFFERS_NOTE =
+  "29 live GPU buffers: the merge loop's 26, the two downsample parameter buffers and the Stockham layer-parameter buffer";
+
+// Shader modules and compute pipelines one ocean primitive creates on a
+// device, whatever spdMipPyramid says: MAIN's set plus the downsample module
+// and its compute pipeline.
+const OCEAN_SHADER_MODULES = 9;
+const OCEAN_SHADER_MODULES_NOTE =
+  "9 shader modules: MAIN's 8 (7 compute + 1 surface), plus the downsample module 'Ocean SPD mip', created on both spdMipPyramid arms";
+const OCEAN_COMPUTE_PIPELINES = 10;
+const OCEAN_COMPUTE_PIPELINES_NOTE =
+  "10 compute pipelines: MAIN's 9, plus the downsample pipeline 'Ocean SPD mip pipeline', created on both spdMipPyramid arms";
+
+// Bind groups one ocean primitive creates on a device, whatever spdMipPyramid
+// says: the 34 of the per-level mip merge loop, plus the four downsample bind
+// groups.
+const OCEAN_BIND_GROUPS = 38;
+const OCEAN_BIND_GROUPS_NOTE =
+  '38 bind groups: MAIN\'s 34, plus the 4 downsample bind groups "Ocean disp SPD mip BG A", "Ocean disp SPD mip BG B", "Ocean slope SPD mip BG A" and "Ocean slope SPD mip BG B", created on both spdMipPyramid arms';
+
 /**
  * Build a controllable recording `GPUDevice` on top of `ocean-fft-device-harness.mjs`'s
  * `createRecordingDevice`, adding shader-module, pipeline-layout, and queue-write
@@ -206,8 +230,8 @@ async function verifyShaderModuleDeduplication(api) {
   // + 1 surface render shader (defines = 0) = 9 unique shader modules (OCEAN_CDLOD_INDIRECT stays lazy until gpuIndirectCull = true).
   assert.equal(
     dev1.shaderModules.length,
-    9,
-    "cold initialisation on a device must compile 8 compute + 1 surface shader modules",
+    OCEAN_SHADER_MODULES,
+    `cold initialisation on a device must compile every ocean module: ${OCEAN_SHADER_MODULES_NOTE}`,
   );
 
   api.updateWebGPUOcean(
@@ -220,8 +244,8 @@ async function verifyShaderModuleDeduplication(api) {
   await flushAsync();
   assert.equal(
     dev1.shaderModules.length,
-    9,
-    "a second ocean primitive on the same device must reuse all 9 cached shader modules",
+    OCEAN_SHADER_MODULES,
+    `a second ocean primitive on the same device must reuse every cached module: ${OCEAN_SHADER_MODULES_NOTE}`,
   );
 
   // Flipping useLogDepth compiles only the LOG_DEPTH variant of OCEAN_SURFACE (+1 = 10).
@@ -235,8 +259,8 @@ async function verifyShaderModuleDeduplication(api) {
   await flushAsync();
   assert.equal(
     dev1.shaderModules.length,
-    10,
-    "enabling log depth must compile only the LOG_DEPTH surface variant (+1 module)",
+    OCEAN_SHADER_MODULES + 1,
+    `enabling log depth must compile only the LOG_DEPTH surface variant (+1 module): ${OCEAN_SHADER_MODULES_NOTE}`,
   );
 
   // Flipping primB to log depth and round-tripping primA must hit the cache (0 new compiles).
@@ -264,8 +288,8 @@ async function verifyShaderModuleDeduplication(api) {
   await flushAsync();
   assert.equal(
     dev1.shaderModules.length,
-    10,
-    "subsequent log-depth round-trips across primitives on the same device must hit the module cache",
+    OCEAN_SHADER_MODULES + 1,
+    `subsequent log-depth round-trips across primitives on the same device must hit the module cache: ${OCEAN_SHADER_MODULES_NOTE}`,
   );
 
   // A separate GPUDevice maintains its own module cache rather than sharing handles across devices.
@@ -278,8 +302,8 @@ async function verifyShaderModuleDeduplication(api) {
   await flushAsync();
   assert.equal(
     dev2.shaderModules.length,
-    9,
-    "a distinct GPUDevice must compile its own 9 shader modules",
+    OCEAN_SHADER_MODULES,
+    `a distinct GPUDevice must compile its own modules: ${OCEAN_SHADER_MODULES_NOTE}`,
   );
 
   api.destroyWebGPUOceanResources(primA);
@@ -314,8 +338,12 @@ async function verifyRenderStateTransitionsAndAsyncGuards(api) {
   });
   api.updateWebGPUOcean(prim, fs0);
   assert.equal(h.log.liveTextures().length, 11, "11 live simulation textures");
-  assert.equal(h.log.liveBuffers().length, 21, "21 live GPU buffers");
-  assert.equal(h.pendingCompute.length, 10, "10 compute pipelines requested");
+  assert.equal(h.log.liveBuffers().length, OCEAN_BUFFERS, OCEAN_BUFFERS_NOTE);
+  assert.equal(
+    h.pendingCompute.length,
+    OCEAN_COMPUTE_PIPELINES,
+    OCEAN_COMPUTE_PIPELINES_NOTE,
+  );
   assert.equal(h.pendingRender.length, 1, "initial render pipeline requested");
   assert.equal(fs0.commandList.length, 0, "no draw before pipelines resolve");
 
@@ -443,7 +471,11 @@ async function verifyRenderStateTransitionsAndAsyncGuards(api) {
     "drawn pipeline shader module must include LOG_DEPTH code when useLogDepth is true",
   );
   assert.equal(h.log.textures.length, 11, "zero texture churn across toggles");
-  assert.equal(h.log.buffers.length, 21, "zero buffer churn across toggles");
+  assert.equal(
+    h.log.buffers.length,
+    OCEAN_BUFFERS,
+    "zero buffer churn across toggles",
+  );
   api.destroyWebGPUOceanResources(prim);
 
   // Now verify 20 rapid toggles WHILE initial compute pipelines are still in-flight:
@@ -471,8 +503,8 @@ async function verifyRenderStateTransitionsAndAsyncGuards(api) {
     primInFlight._webgpuCache.renderPipelineGeneration;
   assert.equal(hInFlight.pendingRender.length, 1);
   assert.equal(baseTextures, 11);
-  assert.equal(baseBuffers, 21);
-  assert.equal(baseBindGroups, 30);
+  assert.equal(baseBuffers, OCEAN_BUFFERS, OCEAN_BUFFERS_NOTE);
+  assert.equal(baseBindGroups, OCEAN_BIND_GROUPS, OCEAN_BIND_GROUPS_NOTE);
 
   for (let i = 1; i <= 20; i++) {
     api.updateWebGPUOcean(
@@ -504,8 +536,8 @@ async function verifyRenderStateTransitionsAndAsyncGuards(api) {
   );
   assert.equal(
     hInFlight.log.liveBuffers().length,
-    21,
-    "all 21 GPUBuffers remain live across 20 toggles",
+    OCEAN_BUFFERS,
+    `all ${OCEAN_BUFFERS} GPUBuffers remain live across 20 toggles`,
   );
   assert.equal(
     hInFlight.log.bindGroups.length,
@@ -519,8 +551,8 @@ async function verifyRenderStateTransitionsAndAsyncGuards(api) {
   );
   assert.equal(
     hInFlight.pendingCompute.length,
-    10,
-    "20 render-state toggles must not re-request compute pipelines",
+    OCEAN_COMPUTE_PIPELINES,
+    `20 render-state toggles must not re-request compute pipelines: ${OCEAN_COMPUTE_PIPELINES_NOTE}`,
   );
   assert.equal(primInFlight._webgpuCache.computeGeneration, 1);
   assert.equal(
@@ -688,7 +720,7 @@ async function verifyDeviceSwapAndTeardown(api) {
   api.updateWebGPUOcean(prim, fs1);
   assert.equal(fs1.commandList.length, 1);
   assert.equal(dev1.log.liveTextures().length, 11);
-  assert.equal(dev1.log.liveBuffers().length, 21);
+  assert.equal(dev1.log.liveBuffers().length, OCEAN_BUFFERS);
 
   context.device = dev2.device;
   assert.doesNotThrow(
@@ -703,10 +735,10 @@ async function verifyDeviceSwapAndTeardown(api) {
   assert.equal(
     dev1.log.liveBuffers().length,
     0,
-    "device swap must destroy all 21 GPUBuffers on the retired device before reallocating",
+    `device swap must destroy all ${OCEAN_BUFFERS} GPUBuffers on the retired device before reallocating`,
   );
   assert.equal(dev2.log.liveTextures().length, 11);
-  assert.equal(dev2.log.liveBuffers().length, 21);
+  assert.equal(dev2.log.liveBuffers().length, OCEAN_BUFFERS);
 
   await flushAsync();
   const fs2 = frame(3);
@@ -766,6 +798,52 @@ test("4. device replacement on one context and primitive teardown release 11 tex
   await verifyDeviceSwapAndTeardown(api);
 });
 
+test("destroying the primitive releases the mip resources of both spdMipPyramid arms: the merge loop's step buffers and the downsample parameter buffers", async () => {
+  const api = await loadOceanRenderer();
+  for (const overrides of [{}, { spdMipPyramid: true }]) {
+    const h = createControllableOceanDevice();
+    const buffersBefore = h.log.liveBuffers().length;
+    const texturesBefore = h.log.liveTextures().length;
+    const prim = makeOceanPrimitive(overrides);
+    api.updateWebGPUOcean(prim, makeToggledFrameState(h.device));
+    await flushAsync();
+    api.updateWebGPUOcean(
+      prim,
+      makeToggledFrameState(h.device, { frameNumber: 1 }),
+    );
+    const live = h.log.liveBuffers().map((b) => b.label);
+    assert.equal(
+      live.filter((label) => /^Ocean slope mip \d$/.test(label)).length,
+      8,
+      "one merge step buffer per mip level",
+    );
+    assert.equal(
+      live.filter((label) => label.startsWith("Ocean SPD mip params")).length,
+      2,
+      "the two downsample parameter buffers",
+    );
+    assert.equal(h.log.liveBuffers().length, buffersBefore + OCEAN_BUFFERS);
+
+    // The bind-group census of one cold initialisation, pipelines in flight.
+    const cold = createControllableOceanDevice({
+      deferredCompute: true,
+      deferredRender: true,
+    });
+    const coldPrim = makeOceanPrimitive(overrides);
+    api.updateWebGPUOcean(coldPrim, makeToggledFrameState(cold.device));
+    assert.equal(
+      cold.log.bindGroups.length,
+      OCEAN_BIND_GROUPS,
+      OCEAN_BIND_GROUPS_NOTE,
+    );
+    api.destroyWebGPUOceanResources(coldPrim);
+
+    api.destroyWebGPUOceanResources(prim);
+    assert.equal(h.log.liveBuffers().length, buffersBefore);
+    assert.equal(h.log.liveTextures().length, texturesBefore);
+  }
+});
+
 test("replacing one context's device preserves the peer View's original surface and draw bindings", async () => {
   const api = await loadOceanRenderer();
   const old = createControllableOceanDevice({ throwOnDestroy: true });
@@ -792,7 +870,7 @@ test("replacing one context's device preserves the peer View's original surface 
   const retired = get(migrantDraw.bindGroups[0], 0).buffer;
   assert.notEqual(params, retired);
   assert.equal(get(migrantDraw.bindGroups[0], 2).texture, surface);
-  assert.equal(old.log.liveBuffers().length, 24);
+  assert.equal(old.log.liveBuffers().length, OCEAN_BUFFERS + 3);
 
   migrant.context.device = next.device;
   update(migrant);
@@ -800,7 +878,7 @@ test("replacing one context's device preserves the peer View's original surface 
   assert.equal(params.destroyed, false);
   assert.equal(surface.destroyed, false);
   assert.equal(old.log.liveTextures().length, 11);
-  assert.equal(old.log.liveBuffers().length, 21);
+  assert.equal(old.log.liveBuffers().length, OCEAN_BUFFERS);
   assert.equal(update(peer), peerDraw);
   assert.equal(peerDraw.bindGroupResolvers[0](), peerGroup);
 

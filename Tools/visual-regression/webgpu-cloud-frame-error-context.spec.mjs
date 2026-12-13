@@ -78,6 +78,15 @@ export function publishResolvedCloudFrameIbl() {}
 export function resolveEnvironmentalFullscreenStages() {
   return Object.freeze({ fog: false, clouds: true, ssr: false, outlines: false });
 }
+// The chain calls these two only on its pre-tonemap HDR path, which needs
+// scene.unifiedLinearHdr; the harness leaves it off, so reaching either is a
+// failure.
+export function hasActiveEnvironmentalEffects() {
+  throw new Error("pre-tonemap HDR path reached with unifiedLinearHdr off");
+}
+export function executeEnvironmentalEffects() {
+  throw new Error("pre-tonemap HDR path reached with unifiedLinearHdr off");
+}
 `;
 
 const COMPOSITOR_STUB = `
@@ -97,6 +106,14 @@ export function presentEnvironmentalEffectsComposition() {
 }
 export function selectEnvironmentalWeatherRoute() {
   return "present-then-canvas";
+}
+// The pre-tonemap HDR composition runs only when the chain passes
+// preTonemapHdr, which needs scene.unifiedLinearHdr; reaching it is a failure.
+export function beginPreTonemapHdrEnvironmentalComposition() {
+  throw new Error("pre-tonemap HDR composition reached with unifiedLinearHdr off");
+}
+export function resolvePreTonemapHdrCompositionResult() {
+  throw new Error("pre-tonemap HDR composition reached with unifiedLinearHdr off");
 }
 `;
 
@@ -264,13 +281,13 @@ test("restoring the untagged snapshot-copy report is caught", async () => {
     (source) =>
       source.replace(
         [
-          "          reportCloudLifecycleError(",
-          "            context,",
-          '            "Environmental snapshot copy failed.",',
-          "            error,",
-          "          );",
+          "            reportCloudLifecycleError(",
+          "              context,",
+          '              "Environmental snapshot copy failed.",',
+          "              error,",
+          "            );",
         ].join("\n"),
-        '          console.error("Environmental snapshot copy failed", error);',
+        '            console.error("Environmental snapshot copy failed", error);',
       ),
     "restore the untagged snapshot-copy console.error",
   );

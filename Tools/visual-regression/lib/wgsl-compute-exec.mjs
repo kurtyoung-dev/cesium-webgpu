@@ -31,12 +31,18 @@
 // is loud.
 //
 // FAIL CLOSED. Anything outside the subset throws at compile time: no
-// pointers, matrices, atomics, storage buffers, samplers, switch, while, loop
-// or component assignment. Compound assignment and `++` / `--` are desugared
-// by the parser. Supported texture formats are rgba32float, rg32float and
-// rgba16float; an rgba16float store keeps the f32 value (no half-precision
-// rounding). Uniform structs may hold f32/u32/i32 scalars and vectors, laid
-// out with WGSL's uniform alignment.
+// pointers, matrices, samplers, switch, while, loop, break, discard, a
+// `continue` outside a `for` body, or component assignment. Compound
+// assignment and `++` / `--` are desugared by the parser. Storage buffers may
+// hold f32/u32/i32 scalars, vec4<f32>, arrays and structs of those, and
+// atomic<u32> (atomicStore, atomicAdd, atomicLoad). The scalar f32 builtins
+// `fract` and `mix` run through the helpers below, with WGSL's definitions
+// rounded to f32. Supported texture formats are rgba32float, rg32float,
+// rgba16float, rgba8unorm and r32float; an rgba16float store keeps the f32
+// value (no half-precision rounding), an rgba8unorm store clamps to [0, 1]
+// and rounds to steps of 1/255, and an r32float texel loads as (v, 0, 0, 1).
+// Uniform structs may hold f32/u32/i32 scalars and vectors, laid out with
+// WGSL's uniform alignment.
 //
 // API.
 //   const module = compileComputeModule(wgslSource, { entryPoints });
@@ -91,6 +97,10 @@ const HELPERS = {
   },
   swz: (v, lanes) => lanes.map((l) => v[l]),
   vneg: (v) => v.map((x) => -x),
+  // WGSL fract: e - floor(e), rounded to f32, so a tiny negative e gives 1.0.
+  fract: (x) => F(x - Math.floor(x)),
+  // WGSL mix: e1 * (1 - e3) + e2 * e3, each operation rounded to f32.
+  mix: (a, b, t) => F(F(a * F(1 - t)) + F(b * t)),
   // Multiply-adds in lane order, each rounded to f32.
   dot(a, b) {
     let sum = 0;

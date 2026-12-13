@@ -2,6 +2,7 @@ import { defined } from "@cesium/core";
 import buildModuleUrl from "../Core/buildModuleUrl.js";
 import FeatureDetection from "../Core/FeatureDetection.js";
 import TaskProcessor from "../Core/TaskProcessor.js";
+import { isCesiumWasmAccelerationEnabled } from "./WasmLoader.js";
 
 /**
  * Decodes Mapbox Vector Tiles off the main thread using a pool of web workers.
@@ -35,7 +36,15 @@ MVTTileDecoder._taskProcessor = undefined;
  * @private
  */
 MVTTileDecoder._getTaskProcessor = function () {
-  if (!defined(MVTTileDecoder._taskProcessor)) {
+  if (
+    !defined(MVTTileDecoder._taskProcessor) &&
+    !isCesiumWasmAccelerationEnabled()
+  ) {
+    MVTTileDecoder._taskProcessor = new TaskProcessor(
+      "decodeMVTTile",
+      MVTTileDecoder._maxConcurrency,
+    );
+  } else if (!defined(MVTTileDecoder._taskProcessor)) {
     MVTTileDecoder._taskProcessor = new TaskProcessor(
       "decodeMVTTile",
       MVTTileDecoder._maxConcurrency,
@@ -66,6 +75,7 @@ MVTTileDecoder.decode = function (parameters) {
   // the decode + tessellation work being offloaded.
   return taskProcessor.scheduleTask({
     ...parameters,
+    wasmAcceleration: isCesiumWasmAccelerationEnabled(),
     wasmGlueUrl:
       parameters.wasmGlueUrl ??
       buildModuleUrl("ThirdParty/Workers/cesium_wasm.js"),

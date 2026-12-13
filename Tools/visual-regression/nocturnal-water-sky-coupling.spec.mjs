@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url";
 
 import { build } from "esbuild";
 
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import JulianDate from "../../packages/engine/Source/Core/JulianDate.js";
+import Cartesian3 from "../../packages/core/Source/Cartesian3.js";
+import JulianDate from "../../packages/core/Source/JulianDate.js";
 import SceneMode from "../../packages/engine/Source/Scene/SceneMode.js";
 import { readEngineShader } from "./lib/engine-shader-source.mjs";
 import {

@@ -49,7 +49,12 @@ import { readEngineShader } from "./lib/engine-shader-source.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..");
 
-const enginePath = (p) => path.join(root, "packages/engine/Source", p);
+const enginePath = (p) => {
+  const eng = path.join(root, "packages/engine/Source", p);
+  return !fs.existsSync(eng) && p.startsWith("Core/")
+    ? path.join(root, "packages/core/Source", p.slice("Core/".length))
+    : eng;
+};
 const MODEL_RENDERER_FAMILY = [
   "Renderer/WebGPU/WebGPUModelRenderer.ts",
   "Renderer/WebGPU/WebGPUModelTypes.ts",

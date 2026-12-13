@@ -1,17 +1,19 @@
 // wgsl-compute-parser.mjs — tokenizes and parses the compute subset of WGSL
 // into a declaration tree for `wgsl-compute-codegen.mjs`.
 //
-// @purpose Tokenizes and parses the compute subset of WGSL (structs, consts, module vars, functions, let/var, assignment, if/else, for, return, expressions with templates) into a plain declaration tree, throwing on every construct outside that subset.
+// @purpose Tokenizes and parses the compute subset of WGSL (structs, consts, module vars, functions, let/var, assignment, if/else, for, continue, return, expressions with templates) into a plain declaration tree, throwing on every construct outside that subset.
 // @status ACTIVE
 //
 // One of three pieces of the WGSL compute executor: this parser, the code
 // generator (`wgsl-compute-codegen.mjs`) and the runtime that compiles and
 // dispatches (`wgsl-compute-exec.mjs`, which documents the whole).
 //
-// FAIL CLOSED. `while`, `loop`, `switch`, `break`, `continue`, `discard`,
-// pointers (`&x`, `*p`), module-scope `var` initialisers, `let` without an
-// initialiser and any declaration other than struct/const/var/fn throw here
-// with a message naming the construct. Types are kept as normalised text
+// FAIL CLOSED. `while`, `loop`, `switch`, `break`, `discard`, a `continue`
+// outside a `for` body, pointers (`&x`, `*p`), module-scope `var`
+// initialisers, `let` without an initialiser and any declaration other than
+// struct/const/var/fn throw here with a message naming the construct. A
+// `continue` inside a `for` body, at any block depth, parses as
+// `{ kind: "continue" }`. Types are kept as normalised text
 // (`array<vec4<f32>,256>`), and a `>>` closing two template lists is split.
 // The tree is untyped; the code generator owns every type rule.
 //
@@ -70,6 +72,8 @@ class Parser {
   constructor(tokens) {
     this.tokens = tokens;
     this.pos = 0;
+    // How many `for` bodies enclose the statement being parsed.
+    this.loopDepth = 0;
   }
   peek(offset = 0) {
     return this.tokens[this.pos + offset];
@@ -301,7 +305,18 @@ class Parser {
       this.expect(";");
       const update = this.simpleStatement();
       this.expect(")");
-      return { kind: "for", init, cond, update, body: this.block() };
+      this.loopDepth++;
+      const body = this.block();
+      this.loopDepth--;
+      return { kind: "for", init, cond, update, body };
+    }
+    if (t.text === "continue") {
+      this.next();
+      if (this.loopDepth === 0) {
+        throw new Error("wgsl-compute-parser: continue outside a loop");
+      }
+      this.expect(";");
+      return { kind: "continue" };
     }
     if (t.text === "return") {
       this.next();
@@ -309,11 +324,7 @@ class Parser {
       this.expect(";");
       return { kind: "return", value };
     }
-    if (
-      ["while", "loop", "switch", "break", "continue", "discard"].includes(
-        t.text,
-      )
-    ) {
+    if (["while", "loop", "switch", "break", "discard"].includes(t.text)) {
       throw new Error(`wgsl-compute-parser: unsupported statement '${t.text}'`);
     }
     const s = this.simpleStatement();

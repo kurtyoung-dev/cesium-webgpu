@@ -33,60 +33,12 @@ import {
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import type { WebGPUPassTimestampProvider } from "./WebGPUPerformanceManager.js";
 import {
+  OIT_COMPOSITE_WGSL,
   buildDualSourceColorTargetState,
   buildDualSourceOITHeader,
   supportsDualSourceBlending,
   supportsImmediatePushConstants,
 } from "./WebGPUDualSourceOIT.js";
-
-// OIT composite shader: combines accumulation + revealage textures with opaque scene
-const OIT_COMPOSITE_WGSL = /* wgsl */ `
-struct VertexOutput {
-  @builtin(position) position: vec4<f32>,
-  @location(0) uv: vec2<f32>,
-};
-
-@group(0) @binding(0) var accumulationTex: texture_2d<f32>;
-@group(0) @binding(1) var revealageTex: texture_2d<f32>;
-@group(0) @binding(2) var oitSampler: sampler;
-
-@vertex
-fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
-  // Fullscreen triangle
-  var positions = array<vec2<f32>, 3>(
-    vec2<f32>(-1.0, -1.0),
-    vec2<f32>( 3.0, -1.0),
-    vec2<f32>(-1.0,  3.0)
-  );
-  var uvs = array<vec2<f32>, 3>(
-    vec2<f32>(0.0, 1.0),
-    vec2<f32>(2.0, 1.0),
-    vec2<f32>(0.0, -1.0)
-  );
-  var out: VertexOutput;
-  out.position = vec4<f32>(positions[vertexIndex], 0.0, 1.0);
-  out.uv = uvs[vertexIndex];
-  return out;
-}
-
-@fragment
-fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
-  let accum = textureSample(accumulationTex, oitSampler, in.uv);
-  let reveal = textureSample(revealageTex, oitSampler, in.uv).r;
-
-  // Avoid division by zero
-  let eps = 0.00001;
-
-  // Weighted blended OIT composite
-  let averageColor = accum.rgb / max(accum.a, eps);
-
-  // revealage is the product of (1-alpha) for all fragments
-  // So alpha = 1 - revealage
-  let alpha = 1.0 - reveal;
-
-  return vec4<f32>(averageColor * alpha, alpha);
-}
-`;
 
 export class WebGPUOIT {
   private readonly _timestampProvider: WebGPUPassTimestampProvider | null;

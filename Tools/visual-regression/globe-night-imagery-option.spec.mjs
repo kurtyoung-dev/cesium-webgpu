@@ -98,20 +98,15 @@ const leafAbsolute = path.join(root, LEAF_PATH);
 const leafOriginal = fs.readFileSync(leafAbsolute);
 const leafOriginalHash = sha256(leafOriginal);
 
-// Absolute URLs for the leaf's own two imports, so a scratch copy written
-// anywhere on disk (never next to `Core/`) still resolves them. Neither file
-// is ever mutated by this spec.
-const CORE_CHECK_URL = pathToFileURL(
-  path.join(root, "packages/core/Source/Check.js"),
-).href;
-const CORE_DEFINED_URL = pathToFileURL(
-  path.join(root, "packages/core/Source/defined.js"),
+// The absolute URL of the package the leaf takes `Check` and `defined` from,
+// so a scratch copy written anywhere on disk (outside the workspace's
+// `node_modules`) still resolves it. The package is never mutated by this spec.
+const CORE_PACKAGE_URL = pathToFileURL(
+  path.join(root, "packages/core/index.js"),
 ).href;
 
 function withAbsoluteImports(source) {
-  return source
-    .replace('from "../Core/Check.js"', `from "${CORE_CHECK_URL}"`)
-    .replace('from "../Core/defined.js"', `from "${CORE_DEFINED_URL}"`);
+  return source.replace('from "@cesium/core"', `from "${CORE_PACKAGE_URL}"`);
 }
 
 const globe = read(GLOBE_PATH);

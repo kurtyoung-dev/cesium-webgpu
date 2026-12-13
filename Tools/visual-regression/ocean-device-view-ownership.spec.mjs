@@ -4,14 +4,21 @@
 import assert from "node:assert/strict";
 import { setImmediate as flush } from "node:timers/promises";
 import test from "node:test";
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import FeatureRendererKey from "../../packages/engine/Source/Renderer/FeatureRendererKey.js";
-import OceanSurfacePrimitive from "../../packages/engine/Source/Scene/OceanSurfacePrimitive.js";
+import Cartesian3 from "../../packages/core/Source/Cartesian3.js";
 import {
   createRecordingDevice,
   loadOceanRenderer,
   makeOceanFrameState,
 } from "./lib/ocean-fft-device-harness.mjs";
+
+import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
+
+enableEngineTsResolution();
+
+const { default: FeatureRendererKey } =
+  await import("../../packages/engine/Source/Renderer/FeatureRendererKey.js");
+const { default: OceanSurfacePrimitive } =
+  await import("../../packages/engine/Source/Scene/OceanSurfacePrimitive.js");
 
 const runtime = await loadOceanRenderer();
 const dispatch = {

@@ -42,10 +42,9 @@ const engine = path.join(root, "packages/engine/Source");
 const webgpu = path.join(engine, "Renderer/WebGPU");
 
 const TILE_FILE = "WebGPUGlobeSurfaceTileUB.ts";
+// The camera packer. Its ground-atmosphere gate is computed here and handed to
+// the lane writer in its companion `WebGPUGlobeSurfaceCameraBlocksUB.ts`.
 const CAMERA_FILE = "WebGPUGlobeSurfaceCameraUB.ts";
-// The camera packer's ground-atmosphere lanes, gate included, live in this
-// companion of CAMERA_FILE, which imports it.
-const CAMERA_BLOCKS_FILE = "WebGPUGlobeSurfaceCameraBlocksUB.ts";
 
 // SceneMode values (`Scene/SceneMode.js`).
 const MODES = Object.freeze({
@@ -68,7 +67,7 @@ const MUTANTS = {
   },
   // The camera packer's gate made unreachable.
   "camera-gate-unreachable": {
-    [CAMERA_BLOCKS_FILE]: [
+    [CAMERA_FILE]: [
       [
         "    sceneMode === 3 /* SCENE3D */ &&\n    !aerialPerspectiveActive &&\n",
         "    (true || sceneMode === 3) &&\n    !aerialPerspectiveActive &&\n",
@@ -167,7 +166,8 @@ const moduleUrl = (basename, mutantId) => {
 
 const types = await import(moduleUrl("WebGPUGlobeSurfaceTypes.ts"));
 const { default: GeographicProjection } = await import(
-  pathToFileURL(path.join(engine, "Core/GeographicProjection.js")).href
+  pathToFileURL(path.join(root, "packages/core/Source/GeographicProjection.js"))
+    .href
 );
 
 const loadTilePacker = async (mutantId) =>

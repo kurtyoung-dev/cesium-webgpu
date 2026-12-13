@@ -7,6 +7,9 @@ import ResourceLoaderState from "./ResourceLoaderState.js";
 // Lazy-loaded WASM SIMD `MeshoptDecoder` from `meshoptimizer/decoder`. The
 // decoder module auto-selects embedded WASM SIMD when supported and exposes an
 // internal Web Worker pool for asynchronous glTF buffer view decompression.
+// The pool is created from Blob URLs, so it is only started when
+// GltfBufferViewLoader.meshoptWorkers is true; otherwise buffers decode
+// synchronously on the main thread.
 let _meshoptDecoderPromise = null;
 let _meshoptWorkersEnabled = false;
 function getMeshoptDecoder() {
@@ -15,6 +18,7 @@ function getMeshoptDecoder() {
       Promise.resolve(mod.MeshoptDecoder.ready).then(() => {
         const decoder = mod.MeshoptDecoder;
         if (
+          GltfBufferViewLoader.meshoptWorkers === true &&
           typeof decoder.useWorkers === "function" &&
           typeof decoder.decodeGltfBufferAsync === "function" &&
           typeof Worker !== "undefined" &&
@@ -277,5 +281,20 @@ function getBufferLoader(bufferViewLoader) {
     typedArray: source,
   });
 }
+
+/**
+ * When true, EXT_meshopt_compression buffer views are decoded asynchronously
+ * on a pool of meshoptimizer Web Workers created from Blob URLs (a page under
+ * a Content Security Policy needs <code>worker-src blob:</code>). When false,
+ * buffer views are decoded synchronously on the main thread. Read when the
+ * first meshopt-compressed buffer view is decoded, so it must be set before
+ * the first such model or tileset loads.
+ *
+ * @type {boolean}
+ * @default false
+ * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+ * @private
+ */
+GltfBufferViewLoader.meshoptWorkers = false;
 
 export default GltfBufferViewLoader;

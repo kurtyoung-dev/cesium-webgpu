@@ -11,7 +11,6 @@ import {
 import FeatureRendererKey from "../FeatureRendererKey.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
-import type { GpuSortReadbackTag } from "./WebGPUSceneRendererCommandBatch.js";
 import type { WebGPUSceneRenderer } from "./WebGPUSceneRenderer.js";
 
 export function dispatchSceneHiZForNextFrame(
@@ -476,3 +475,36 @@ export function dispatchSceneGPUSortKeys(
   }
   return true;
 }
+
+// Debug capture returned by `getGpuSortConsumeSnapshot()` for the
+// acceptance probe. Only populated under the debug pragma.
+interface GpuSortDebugCapture {
+  validCount: number;
+  originalCount: number;
+  sortMode: number;
+  cameraPosition: { x: number; y: number; z: number };
+  distanceSquared: number[];
+  renderLayers: number[];
+  sortPriorities: number[];
+  materialSortIds: number[];
+  sortedCompactedIndices: number[];
+  compactedToOriginal: number[];
+  skipped: number[];
+  appliedOrderLength: number;
+  consumeEnabled: boolean;
+}
+
+// An opaque tag travels through the dispatcher's readback ring so the decoded
+// compacted sorted indices
+// stay paired with the exact compaction map from the dispatch that
+// produced them, even though the ring surfaces the decode 1-2 frames
+// later. `debug` is populated only under the debug pragma.
+interface GpuSortReadbackTag {
+  validCount: number;
+  originalCount: number;
+  compactedToOriginal: Uint32Array;
+  skipped: number[];
+  debug?: GpuSortDebugCapture;
+}
+
+export type { GpuSortDebugCapture, GpuSortReadbackTag };

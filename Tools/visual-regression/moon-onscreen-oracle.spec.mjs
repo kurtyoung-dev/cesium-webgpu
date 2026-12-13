@@ -132,7 +132,12 @@ async function load(relativePath) {
   return await import(pathToFileURL(path.join(root, relativePath)).href);
 }
 
-const engine = (name) => `packages/engine/Source/${name}`;
+const engine = (name) => {
+  const eng = `packages/engine/Source/${name}`;
+  return !fs.existsSync(path.join(root, eng)) && name.startsWith("Core/")
+    ? `packages/core/Source/${name.slice("Core/".length)}`
+    : eng;
+};
 
 const sceneSource = read(engine("Scene/Scene.js"));
 const moonSource = read(engine("Scene/Moon.js"));

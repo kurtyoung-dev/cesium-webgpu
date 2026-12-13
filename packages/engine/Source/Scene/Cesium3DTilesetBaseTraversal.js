@@ -3,6 +3,7 @@ import ManagedArray from "../Core/ManagedArray.js";
 import Cesium3DTileRefine from "./Cesium3DTileRefine.js";
 import Cesium3DTilesetTraversal from "./Cesium3DTilesetTraversal.js";
 import SceneMode from "./SceneMode.js";
+import { isCesiumWasmAccelerationEnabled } from "./WasmLoader.js";
 import { preCullTilesetChildrenObb } from "./WasmTilesetObbCuller.js";
 
 /**
@@ -99,8 +100,10 @@ function updateAndPushChildren(tile, stack, frameState) {
   const { updateTile, loadTile, touchTile } = Cesium3DTilesetTraversal;
   const checkRefines = replace && tile.hasRenderableContent;
   const obbThreshold = tileset._wasmObbCullThreshold ?? 16;
+  const obbPreCull = isCesiumWasmAccelerationEnabled();
 
   if (
+    obbPreCull &&
     children.length >= obbThreshold &&
     !checkRefines &&
     !tileset.loadSiblings &&
@@ -117,7 +120,10 @@ function updateAndPushChildren(tile, stack, frameState) {
 
   for (let i = 0; i < children.length; ++i) {
     const child = children[i];
-    if (child._updatedVisibilityFrame !== tileset._updatedVisibilityFrame) {
+    if (
+      !obbPreCull ||
+      child._updatedVisibilityFrame !== tileset._updatedVisibilityFrame
+    ) {
       updateTile(child, frameState);
     }
   }

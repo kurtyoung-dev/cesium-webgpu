@@ -114,12 +114,37 @@ fn f() -> f32 {
   assert.equal(m.init.callee, "mat3x3<f32>");
 });
 
+test("continue parses inside a for loop's body, at any block depth", () => {
+  const [fn] = parseComputeModule(`
+fn f() -> u32 {
+  var n = 0u;
+  for (var i = 0u; i < 4u; i++) {
+    if (i == 1u) { continue; }
+    { continue; }
+  }
+  return n;
+}`);
+  const loop = fn.body[1];
+  assert.equal(loop.kind, "for");
+  assert.deepEqual(loop.body[0].then, [{ kind: "continue" }]);
+  assert.deepEqual(loop.body[1].body, [{ kind: "continue" }]);
+});
+
 const UNSUPPORTED = [
   ["while", "fn f() { while (true) { } }", /unsupported statement 'while'/],
   ["loop", "fn f() { loop { } }", /unsupported statement 'loop'/],
   ["switch", "fn f() { switch (1) { } }", /unsupported statement 'switch'/],
   ["break", "fn f() { break; }", /unsupported statement 'break'/],
-  ["continue", "fn f() { continue; }", /unsupported statement 'continue'/],
+  [
+    "continue outside a loop",
+    "fn f() { continue; }",
+    /continue outside a loop/,
+  ],
+  [
+    "continue after a loop has closed",
+    "fn f() { for (var i = 0u; i < 1u; i++) { } continue; }",
+    /continue outside a loop/,
+  ],
   ["discard", "fn f() { discard; }", /unsupported statement 'discard'/],
   ["address-of", "fn f() { let p = &x; }", /pointers are unsupported/],
   ["dereference", "fn f() { let v = *p; }", /pointers are unsupported/],
@@ -146,8 +171,8 @@ test("every construct outside the subset throws, naming it", () => {
 test("MUTANT: with the unsupported-statement guard unreachable, the fail-closed check goes red", async () => {
   const mutated = await importMutated(PARSER, [
     [
-      '["while", "loop", "switch", "break", "continue", "discard"].includes(',
-      'false && ["while", "loop", "switch", "break", "continue", "discard"].includes(',
+      '["while", "loop", "switch", "break", "discard"].includes(',
+      'false && ["while", "loop", "switch", "break", "discard"].includes(',
     ],
   ]);
   assert.throws(

@@ -470,7 +470,9 @@ const FLAVOUR_FIXTURES = [
   {
     // `MaterialHelpers` declares a fabric uniform only when a regex built
     // from its type and name finds no declaration in the raw source, so
-    // prose quoting one suppresses the real declaration.
+    // prose quoting one suppresses the real declaration. The post-process
+    // GLSL adapter's test for a remaining uniform declaration reads the same
+    // prose, so both readers are made unreachable for the pair to pass again.
     id: "GLSL material prose quoting a uniform declaration",
     path: GLSL,
     flavour: "glsl-runtime",
@@ -482,6 +484,10 @@ const FLAVOUR_FIXTURES = [
       [
         "    matcher: /uniform\\s+\\w+\\s+\\w+\\s*;/g,",
         "    matcher: /(?!)/g,",
+      ],
+      [
+        '    /\\buniform\\s+[A-Za-z_]\\w*\\s+[A-Za-z_]\\w*/,\n    "decides",',
+        '    /\\buniform\\s+[A-Za-z_]\\w*\\s+[A-Za-z_]\\w*/,\n    "exempt",',
       ],
     ],
   },
@@ -1261,6 +1267,116 @@ test("every hand-written reader is tied to its source, and every modelled site n
     );
     assert.ok(["glsl", "wgsl"].includes(reader.language), id);
   }
+});
+
+// The adapter's name test (`new RegExp(`\\b${name}\\b`)`) is classified
+// "unrelated": no PostProcessStageLibrary stage reaches it with a name. A
+// collection entry reaches the adapter only when it carries its own fragment
+// shader and is neither an intercepted library stage nor the depth-of-field
+// composite; the adapter packs a subset of the stage's uniform keys, so every
+// key is offered here. The adapter runs as the engine ships it, with the
+// global RegExp constructor recorded, so the test observes whether the name
+// test is ever built for a library stage's shader text.
+test("no library stage the post-process adapter can reach builds its uniform-name test", async () => {
+  const ADAPTER = "Renderer/WebGPU/WebGPUGlslTranspileAdapter.ts";
+  const rows = Object.entries(RUNTIME_REGEX_USES).filter(
+    ([key, entry]) =>
+      key.startsWith(`${ADAPTER}|`) &&
+      key.includes("${name}") &&
+      entry.use === "unrelated",
+  );
+  assert.equal(rows.length, 1, "the adapter's name-test row");
+
+  const { enableEngineTsResolution } =
+    await import("../visual-regression/lib/engine-ts-resolver.mjs");
+  enableEngineTsResolution();
+  const engine = (relativePath) =>
+    import(
+      pathToFileURL(path.join(ROOT, "packages/engine/Source", relativePath))
+        .href
+    );
+  const { default: Library } = await engine("Scene/PostProcessStageLibrary.js");
+  const { normalizePostProcessGlslToVulkan450 } = await engine(ADAPTER);
+  const { getLibraryStageKey } = await engine(
+    "Renderer/WebGPU/WebGPULibraryPostProcessStage.ts",
+  );
+  const DEPTH_OF_FIELD = new Set([
+    "czm_depth_of_field",
+    "czm_depth_of_field_blur",
+    "czm_depth_of_field_composite",
+  ]);
+
+  const factories = Object.keys(Library)
+    .filter((name) => /^create\w*Stage$/.test(name))
+    .sort();
+  assert.ok(factories.length > 0, "the library has stage factories");
+  const stages = [];
+  for (const factory of factories) {
+    stages.push(Library[factory]());
+    if (/Tonemapping/.test(factory)) {
+      stages.push(Library[factory](true));
+    }
+  }
+
+  const OriginalRegExp = globalThis.RegExp;
+  const normalizeRecordingNameTests = (label, glsl, keys, nameTests) => {
+    const nameSources = new Set(keys.map((key) => `\\b${key}\\b`));
+    globalThis.RegExp = new Proxy(OriginalRegExp, {
+      construct(target, args) {
+        if (nameSources.has(String(args[0]))) {
+          nameTests.push(`${label}: ${args[0]}`);
+        }
+        return Reflect.construct(target, args);
+      },
+    });
+    try {
+      return normalizePostProcessGlslToVulkan450(glsl, keys);
+    } finally {
+      globalThis.RegExp = OriginalRegExp;
+    }
+  };
+
+  // Control: an application's stage packing a key its GLSL never declares
+  // does build the name test, so the recording below can see one.
+  const controlNameTests = [];
+  normalizeRecordingNameTests(
+    "control",
+    "void main() { out_FragColor = vec4(u_undeclared); }",
+    ["u_undeclared"],
+    controlNameTests,
+  );
+  assert.deepEqual(controlNameTests, ["control: \\bu_undeclared\\b"]);
+
+  const reaching = [];
+  const nameTests = [];
+  for (const stage of stages) {
+    const glsl = stage._fragmentShader ?? stage.fragmentShader;
+    if (
+      typeof glsl !== "string" ||
+      glsl.length === 0 ||
+      getLibraryStageKey(stage.name) !== null ||
+      DEPTH_OF_FIELD.has(stage.name)
+    ) {
+      continue;
+    }
+    const keys = Object.keys(stage.uniforms ?? {}).filter(
+      (key) => key !== "webgpuAutoTranspile",
+    );
+    const result = normalizeRecordingNameTests(
+      stage.name,
+      glsl,
+      keys,
+      nameTests,
+    );
+    if (result.ok) {
+      reaching.push(stage.name);
+    }
+  }
+  assert.ok(
+    reaching.length > 0,
+    "at least one library stage passes the adapter's earlier refusals",
+  );
+  assert.deepEqual(nameTests, []);
 });
 
 // ---------------------------------------------------------------------------

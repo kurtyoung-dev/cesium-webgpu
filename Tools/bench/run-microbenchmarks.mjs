@@ -224,12 +224,16 @@ async function runWasmBenchmarks(quick) {
       { default: WasmMatrixBridge },
       { default: WasmCullBridge },
       { BoundingSphere, Cartesian3, Cartesian4 },
+      { default: WasmLoader },
     ] = await Promise.all([
       importEngine("Scene/WasmRTEBridge.js"),
       importEngine("Scene/WasmMatrixBridge.js"),
       importEngine("Scene/WasmCullBridge.js"),
       import("@cesium/core"),
+      importEngine("Scene/WasmLoader.js"),
     ]);
+    // The culling kernel runs in WebAssembly only when acceleration is enabled.
+    WasmLoader.accelerationEnabled = true;
 
     const rte = new WasmRTEBridge();
     const ready = await rte.loadWasm();

@@ -2089,8 +2089,12 @@ test("source boundary is complete, ordered, unique, readable, and build-derived"
   if (skipWithoutBuild(t)) {
     return;
   }
-  assert.equal(C12_29_S5_CUSTOM_SOURCE_FILES.length, 55);
-  assert.equal(C12_29_S5_CUSTOM_BUILD_SOURCE_FILES.length, 47);
+  // 55 + 6 split companions of listed hosts, as `SPLIT_COMPANIONS` lists them:
+  // WebGPUPlaceholderTextures, and the globe surface renderer's frame-effects
+  // and water/material bind groups, tile pass batcher, capture and wireframe
+  // commands, and tile uniform slot pool.
+  assert.equal(C12_29_S5_CUSTOM_SOURCE_FILES.length, 61);
+  assert.equal(C12_29_S5_CUSTOM_BUILD_SOURCE_FILES.length, 53);
   assert.equal(
     new Set(C12_29_S5_CUSTOM_SOURCE_FILES).size,
     C12_29_S5_CUSTOM_SOURCE_FILES.length,

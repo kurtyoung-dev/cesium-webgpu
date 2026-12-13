@@ -70,8 +70,20 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..");
 const read = (rel) =>
   fs.readFileSync(path.join(root, rel), "utf8").replace(/\r\n?/g, "\n");
-const engineUrl = (rel) =>
-  pathToFileURL(path.join(root, "packages/engine/Source", rel)).href;
+const engineUrl = (rel) => {
+  const eng = path.join(root, "packages/engine/Source", rel);
+  if (!fs.existsSync(eng) && rel.startsWith("Core/")) {
+    const core = path.join(
+      root,
+      "packages/core/Source",
+      rel.slice("Core/".length),
+    );
+    if (fs.existsSync(core)) {
+      return pathToFileURL(core).href;
+    }
+  }
+  return pathToFileURL(eng).href;
+};
 
 const GLSL_COMMON_REL =
   "packages/engine/Source/Shaders/SkyAtmosphereCommon.glsl";
@@ -122,6 +134,9 @@ const {
   STAR_MODULATION_INFLECTION,
   STAR_MODULATION_STEEPNESS,
 } = await import(engineUrl("Scene/StarFieldMath.ts"));
+// The instance builder reads the catalogue it is handed (with none it reads
+// the lazily loaded cache, empty until a renderer loads it); the star-field
+// renderers load `BrightStarCatalog.js` and hand it over, and so does this spec.
 
 // ── shader-expression reader ────────────────────────────────────────────────
 //
@@ -175,11 +190,45 @@ const GLSL_ALTITUDE_OPACITY = rhsOf(glslCommon, "opacity = clamp(").replace(
   "clamp(",
 );
 const GLSL_OPACITY_RAMP = rhsOf(glslCommon, "opacity *=");
-const GLSL_SHELL_ALPHA = rhsOf(glslFs, "color.a =");
+// The GLSL shell alpha is read from the classic arm: the analytic arm before
+// it (SKY_ATMOSPHERE_ANALYTIC_EXT) is compiled only when the sky opts in to an
+// analytic term, and writes `color.a` through its own `baseAlpha`.
+const GLSL_CLASSIC_ARM_ANCHOR = "vec4 color = computeAtmosphereColor";
+assert.equal(
+  glslFs.split(GLSL_CLASSIC_ARM_ANCHOR).length,
+  2,
+  "the GLSL classic arm opens with one computeAtmosphereColor call",
+);
+const GLSL_SHELL_ALPHA = rhsOf(
+  glslFs.slice(glslFs.indexOf(GLSL_CLASSIC_ARM_ANCHOR)),
+  "color.a =",
+);
 const WGSL_NIGHT_ALPHA = rhsOf(wgsl, "var nightAlpha =");
 const WGSL_ALTITUDE_OPACITY = rhsOf(wgsl, "let altitudeOpacity =");
 const WGSL_OPACITY = rhsOf(wgsl, "let opacity =");
-const WGSL_SHELL_ALPHA = rhsOf(wgsl, "let alpha =");
+// The WGSL shell alpha has a linear-HDR arm (taken only when linear-HDR output
+// sets `u.dualLightControl.w`) and a display-referred arm, the default; the
+// display arm is read. Its one later write is the upper-glow raise, which
+// needs airglow, zodiacal light or the Milky Way glow (all off by default).
+const WGSL_DISPLAY_ALPHA_ARM = (() => {
+  const body = stripComments(wgsl);
+  const opening =
+    /\bvar alpha: f32;\s*if \(linearHdrMode\) \{[\s\S]*?\}\s*else\s*\{/u.exec(
+      body,
+    );
+  assert.ok(
+    opening,
+    "WGSL shell alpha: a linear-HDR arm, then the display arm",
+  );
+  const arm = body.slice(opening.index + opening[0].length);
+  assert.match(
+    arm,
+    /^\s*alpha = mix\(finalColor\.b, 1\.0, opacity\);\s*if \(hasUpperGlow\) \{[^}]*\}\s*\}\s*return vec4<f32>\(finalColor, alpha\);/u,
+    "WGSL display arm: the blue mix, then only the upper-glow raise",
+  );
+  return arm;
+})();
+const WGSL_SHELL_ALPHA = rhsOf(WGSL_DISPLAY_ALPHA_ARM, "alpha =");
 
 // The reader must have found real arithmetic, not an empty string that would
 // make every assertion below vacuously true.
@@ -452,7 +501,7 @@ const target = brightestInFrameStar();
  * @returns {{r: number, g: number, b: number}} Linear peak, 0..255 scale.
  */
 function targetStarPeak() {
-  const instances = buildStarInstanceData();
+  const instances = buildStarInstanceData(BrightStarCatalog);
   const o = target.index * FLOATS_PER_STAR;
   const flux = instances[o + 3];
   const rgb = [instances[o + 4], instances[o + 5], instances[o + 6]];
@@ -688,7 +737,7 @@ test("CONTROL: the faint-anchor exposure is untouched by this change", () => {
   // moved it: a vmag 3.6 star still peaks at the documented 15.3/255 through
   // the shipped instance builder and the shipped PSF peak, with no atmosphere
   // and no reveal dimming.
-  const instances = buildStarInstanceData();
+  const instances = buildStarInstanceData(BrightStarCatalog);
   const kHalo = Number(
     /const float STAR_PSF_K_HALO = ([0-9.]+);/.exec(
       read("packages/engine/Source/Shaders/StarFieldFS.glsl"),

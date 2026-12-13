@@ -22,7 +22,6 @@ function makeReadyPromise() {
   const readyPromise = KTX2Transcoder._transcodeTaskProcessor
     .initWebAssemblyModule({
       wasmBinaryFile: "ThirdParty/basis_transcoder.wasm",
-      compileStreaming: true,
       compileOnMainThread: true,
     })
     .then(function (result) {

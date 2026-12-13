@@ -26,6 +26,7 @@ import {
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import { getDeviceRuntimeCapabilities } from "./WebGPUDeviceRuntimeCapabilities.js";
+import { shouldPackModelNormalsTangents } from "./WebGPUModelVertexPacking.js";
 
 const DEFORM_VERTEX_FLOATS = 16;
 const DEFORM_VERTEX_BYTES = DEFORM_VERTEX_FLOATS * 4;
@@ -240,9 +241,10 @@ export class WebGPUModelDeformDispatcher {
     const targetCount = geometry.morphTargetCount ?? 0;
     const jointCount = geometry.jointCount ?? 0;
 
-    const packNormalsTangents = getDeviceRuntimeCapabilities(
+    const packNormalsTangents = shouldPackModelNormalsTangents(
       this._device,
-    ).snorm1010102;
+      getDeviceRuntimeCapabilities(this._device).snorm1010102,
+    );
     let flags = 0;
     if (geometry.normals && geometry.normals.length >= vCount * 3) {
       flags |= FLAG_HAS_NORMALS;

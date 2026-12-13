@@ -32,7 +32,7 @@
 //
 // The sibling `maximumArrayTextureLayers` must KEEP its `webgl2` gate.
 // `Specs/getWebGLStub.js` has no `parameterStubValues` entry for
-// `MAX_ARRAY_TEXTURE_LAYERS`, but `Core/WebGLConstants.js` DOES define the enum
+// `MAX_ARRAY_TEXTURE_LAYERS`, but `packages/core/Source/WebGLConstants.js` DOES define the enum
 // and the stub is a clone of it — so "the constant is present" is true while
 // "a value is supplied" is false. An ungated read of that parameter throws out
 // of the stub in a debug build and yields `undefined` in a release build. Group

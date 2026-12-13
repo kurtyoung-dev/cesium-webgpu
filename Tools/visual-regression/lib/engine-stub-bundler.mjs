@@ -396,6 +396,7 @@ export const SPLIT_COMPANIONS = new Map([
 /** Cross-directory runtime helpers that travel with a host during bundling. */
 const CROSS_DIR_REAL_DEPS = new Map([
   ["WebGPUGlobeFrameEffectsBindGroups", ["GlobeSurfaceWeathering"]],
+  ["WebGPUGlobeSurfaceTileUB", ["GlobeSurfaceWeathering"]],
   ["GlobeSurfaceWeathering", ["NoaaImsSnowProvider"]],
 ]);
 
@@ -616,6 +617,25 @@ export async function bundle({
                   resolvedNorm.startsWith(
                     PACKAGE_EXPORTS["@cesium/gltf"].sourceDir,
                   )))
+            ) {
+              return undefined;
+            }
+            // A package module that is kept real takes its own package's
+            // modules real too. The package stub re-exports every kept-real
+            // export from one module, so each of them runs its module body in
+            // every bundle; a sibling left as a Proxy there (`4 / 3 *
+            // CesiumMath.PI` in BoundingSphere) throws while the bundle loads.
+            const importerNorm = args.importer
+              ? normalizePathPrefix(args.importer)
+              : "";
+            if (
+              resolvedNorm &&
+              args.namespace === "file" &&
+              Object.values(PACKAGE_EXPORTS).some(
+                (pkg) =>
+                  importerNorm.startsWith(pkg.sourceDir) &&
+                  resolvedNorm.startsWith(pkg.sourceDir),
+              )
             ) {
               return undefined;
             }

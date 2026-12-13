@@ -76,7 +76,7 @@ const note = (ok, name, detail) => {
 // ─────────────────────────────────────────────────────────────────────────
 // [A] NUMERIC — transpile the emitter and check authored-normal decode.
 // The tsconfig is noEmit, so no compiled `.js` sibling exists; bundle the
-// `.ts` (its only deps are Core/Cartesian3.js + the scene-FB helper) to a
+// `.ts` (its only deps are @cesium/core Cartesian3 + the scene-FB helper) to a
 // temp module and import it.
 // ─────────────────────────────────────────────────────────────────────────
 const EMITTER_TS = path.join(

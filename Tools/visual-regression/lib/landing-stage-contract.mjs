@@ -130,6 +130,7 @@ export const LANDING_TERRAIN_VALUES = Object.freeze(["ellipsoid"]);
 /** The values `globeMaterial` accepts: a built-in material type, or none. */
 export const LANDING_GLOBE_MATERIAL_VALUES = Object.freeze([
   "WaterMask",
+  "Grid",
   "none",
 ]);
 

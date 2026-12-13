@@ -111,7 +111,7 @@ done until something asserts it. See `PICK_DURING_MOTION_INVESTIGATION_2026-08-1
 the ordinary path.
 
 **P-4 · Pick is hostage to colour-pipeline compile (HIGH — the dominant cost).**
-[`WebGPUGlobeSurfaceRenderer.ts:588`](../packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts#L588)
+[`WebGPUGlobeSurfaceRenderer.ts:685-687`](../packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts#L685-L687)
 and [`WebGPUModelPrimitiveColorAndPick.ts:257-263`](../packages/engine/Source/Renderer/WebGPU/WebGPUModelPrimitiveColorAndPick.ts#L257-L263)
 both `continue` on a null **colour** pipeline, deleting the **pick** command alongside it (as of this snapshot: since Batch 1338, `73f85cde46`, the model gate keeps a demanded pick). Pick then
 inherits a `createRenderPipelineAsync` compile measured at **2674 ms / 44 frames** cold

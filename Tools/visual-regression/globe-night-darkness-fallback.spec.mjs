@@ -403,9 +403,20 @@ test("B1: WGSL applies it ahead of the lighting branch and the glow ADD", () => 
   const term = wgslCode.indexOf(
     "color = color * mix(1.0, effectiveNightDarkness,",
   );
-  const lightingMatch =
-    /if \(camera\.enableLighting > 0\.5\) \{\s*let NdotL =/.exec(wgslCode);
-  const lighting = lightingMatch ? lightingMatch.index : -1;
+  // The Lambert lighting branch is the one that opens on the mesh-normal N·L.
+  // The material arm has its own `camera.enableLighting` gate for its bump
+  // reshade, which is a ratio of two N·L terms and not the lighting branch.
+  const lambertBranches = [
+    ...wgslCode.matchAll(
+      /if \(camera\.enableLighting > 0\.5\) \{\s*let NdotL = max\(dot\(normal, sunDir\), 0\.0\);/g,
+    ),
+  ];
+  assert.equal(
+    lambertBranches.length,
+    1,
+    "exactly one Lambert lighting branch",
+  );
+  const lighting = lambertBranches[0].index;
   const glow = wgslCode.indexOf(
     "computeTerminatorGlow(dayNightNormalEC, sunDir)",
   );

@@ -52,10 +52,28 @@ import {
   refineExtremumSeconds,
   tidePhaseVerdict,
 } from "./lib/ocean-tide-datum-model.mjs";
+import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
+
+// The engine modules loaded below reach TypeScript siblings through their
+// emitted `.js` specifiers.
+enableEngineTsResolution();
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..");
-const enginePath = (p) => path.join(root, "packages/engine/Source", p);
+const enginePath = (p) => {
+  const eng = path.join(root, "packages/engine/Source", p);
+  if (!fs.existsSync(eng) && p.startsWith("Core/")) {
+    const core = path.join(
+      root,
+      "packages/core/Source",
+      p.slice("Core/".length),
+    );
+    if (fs.existsSync(core)) {
+      return core;
+    }
+  }
+  return eng;
+};
 const readEngine = (p) => fs.readFileSync(enginePath(p), "utf8");
 const importEngine = async (p) =>
   await import(pathToFileURL(enginePath(p)).href);

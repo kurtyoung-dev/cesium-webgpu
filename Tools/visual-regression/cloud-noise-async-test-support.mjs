@@ -349,7 +349,9 @@ module.exports = { prepareNoiseFrame };`,
       markCloudTemporalInactive(cache) {
         cache.inactiveCount++;
       },
-      maybePrefetchCloudWeatherDuringNoiseCompile() {},
+      // The managed-weather prefetch the pending gate asks for; its own
+      // conditions are pinned by the weather-during-noise checks.
+      prefetchCloudManagedWeatherIfEligible() {},
       finishNegativeCloudFrameAttempt(attempt, reason) {
         return { packed: false, reason };
       },

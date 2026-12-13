@@ -12,10 +12,22 @@ import {
   align16,
   getCesiumWasm,
   getCesiumWasmMemory,
+  isCesiumWasmAccelerationEnabled,
   isCesiumWasmReady,
   isCesiumWasmSimdActive,
   loadCesiumWasm,
 } from "./WasmLoader.js";
+
+/**
+ * Whether the WebAssembly radix sort may run: acceleration is enabled and
+ * the shared module is ready.
+ *
+ * @returns {boolean}
+ * @private
+ */
+function wasmKernelsAvailable() {
+  return isCesiumWasmAccelerationEnabled() && isCesiumWasmReady();
+}
 
 // Scratch buffers for float32 ↔ uint32 reinterpretation
 const _scratchArrayBuffer = new ArrayBuffer(4);
@@ -95,6 +107,8 @@ class WasmSortBridge {
     };
 
     this._isDestroyed = false;
+    // True once the radix sort of this bridge has allocated from its arena slot.
+    this._ownsArenaSlot = false;
   }
 
   /**
@@ -103,7 +117,7 @@ class WasmSortBridge {
    * @readonly
    */
   get isAvailable() {
-    return !this._isDestroyed && isCesiumWasmReady();
+    return !this._isDestroyed && wasmKernelsAvailable();
   }
 
   /**
@@ -114,7 +128,7 @@ class WasmSortBridge {
    * @readonly
    */
   get wasmReady() {
-    return !this._isDestroyed && isCesiumWasmReady();
+    return !this._isDestroyed && wasmKernelsAvailable();
   }
 
   /**
@@ -226,7 +240,7 @@ class WasmSortBridge {
       this._indices[i] = i;
     }
 
-    if (isCesiumWasmReady() && count >= this.threshold) {
+    if (wasmKernelsAvailable() && count >= this.threshold) {
       this._stats.usedWasm = this._sortWasm(count);
     } else {
       radixSortByKey(this._indices, this._keysHigh, this._keysLow, count);
@@ -292,6 +306,9 @@ class WasmSortBridge {
    * @returns {Promise<boolean>} True if WASM loaded successfully.
    */
   loadWasm() {
+    if (!isCesiumWasmAccelerationEnabled()) {
+      return Promise.resolve(false);
+    }
     return loadCesiumWasm("sort");
   }
 
@@ -319,6 +336,7 @@ class WasmSortBridge {
         radixSortByKey(this._indices, this._keysHigh, this._keysLow, count);
         return false;
       }
+      this._ownsArenaSlot = true;
 
       const memory = getCesiumWasmMemory();
       if (memory === undefined) {
@@ -363,7 +381,7 @@ class WasmSortBridge {
    */
   getDiagnostics() {
     return [
-      `=== WasmSortBridge (WASM: ${isCesiumWasmReady() ? "READY" : "NOT LOADED"}, SIMD: ${isCesiumWasmSimdActive()}) ===`,
+      `=== WasmSortBridge (WASM: ${this.wasmReady ? "READY" : "NOT LOADED"}, SIMD: ${isCesiumWasmSimdActive()}) ===`,
       `Threshold: ${this.threshold} commands`,
       `Last sort: ${this._stats.commandCount} commands in ${this._stats.sortTimeMs.toFixed(2)}ms`,
       `Used WASM: ${this._stats.usedWasm}`,
@@ -371,13 +389,15 @@ class WasmSortBridge {
   }
 
   /**
-   * Releases WASM arena resources owned by this bridge.
+   * Releases WASM arena resources owned by this bridge. The arena slot is
+   * freed only when the radix sort of this bridge allocated from it, whatever
+   * the acceleration switch says at the time of the call.
    */
   destroy() {
     if (this._isDestroyed) {
       return;
     }
-    const wasm = getCesiumWasm();
+    const wasm = this._ownsArenaSlot ? getCesiumWasm() : undefined;
     if (wasm) {
       freeSlot(wasm, WasmArenaSlot.SORT);
     }

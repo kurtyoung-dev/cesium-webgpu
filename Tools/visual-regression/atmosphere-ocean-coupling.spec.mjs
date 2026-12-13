@@ -37,8 +37,10 @@ import {
 enableEngineTsResolution();
 
 const ENG = "../../packages/engine/Source";
-const Cartesian3 = (await import(`${ENG}/Core/Cartesian3.js`)).default;
-const Ellipsoid = (await import(`${ENG}/Core/Ellipsoid.js`)).default;
+const Cartesian3 = (await import(`../../packages/core/Source/Cartesian3.js`))
+  .default;
+const Ellipsoid = (await import(`../../packages/core/Source/Ellipsoid.js`))
+  .default;
 const GlobeWaterOcean = (await import(`${ENG}/Scene/GlobeWaterOcean.js`))
   .default;
 const OceanSurfacePrimitive = (
@@ -640,7 +642,11 @@ async function assertCloudShadowS5aAndSubsurfaceMonotonicity({
     entry9 && entry9.resource.offset === 512 && entry9.resource.size === 192,
   );
   assert.equal(entry10.resource, customShadowView);
-  assert.equal(log.liveBuffers().length, 21);
+  assert.equal(
+    log.liveBuffers().length,
+    29,
+    "29 live GPU buffers: the merge loop's 26, the two downsample parameter buffers and the Stockham layer-parameter buffer",
+  );
 
   const atmoFloats = new Float32Array(
     entry9.resource.buffer.bytes.buffer,

@@ -347,10 +347,12 @@ test("inert packed multi-deck/forecast/caller/cache guards expose the intended w
   const pipelines = gpu + "WebGPUCloudMarchPipelines.ts";
   const badCache = makeEngine({
       mutations: {
+        // prepareCloudMarchVariant's own line: cloudMarchRecipeKey above it
+        // reads the same recipe field.
         [pipelines]: (s) =>
           s.replace(
-            "const definesExt = recipe.definesExt ?? 0;",
-            "const definesExt = 0;",
+            "const { format, definesHi } = recipe;\n  const definesExt = recipe.definesExt ?? 0;",
+            "const { format, definesHi } = recipe;\n  const definesExt = 0;",
           ),
       },
     }),

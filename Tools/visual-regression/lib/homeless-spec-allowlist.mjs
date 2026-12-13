@@ -69,12 +69,8 @@ export const HOMELESS_SPEC_ALLOWLIST = Object.freeze({
     "red at HEAD (unbuilt tree): dynamic environment caches are owned by one device generation; cache destruction releases capture depth and clears published handles; recovered scene capture wakes from a frame/content-stamped producer ed; hidden and opt-out transitions erase retained globe state without a re; row DX-HOMELESS-SPECS-RED-AT-HEAD",
   "Tools/visual-regression/webgpu-pick-center-identity.spec.mjs":
     "red at HEAD (unbuilt tree): voxel pass owns an impossible no-fragment clear and cold is invalid; per-identity slots never cross-serve and serve their own bytes within ; view and voxel-content motion fail closed while an unchanged view warm; resize, resource recovery, and atlas reuse reject delayed completion; +3 more; row DX-HOMELESS-SPECS-RED-AT-HEAD",
-  "Tools/visual-regression/webgpu-snap-edge-payload.spec.mjs":
-    "red at HEAD (unbuilt tree): D2: the payload phase visits both edge passes, last; row DX-HOMELESS-SPECS-RED-AT-HEAD",
   "Tools/visual-regression/webgpu-snap-framebuffer-lifecycle.spec.mjs":
     "fails to import on an unbuilt clone (packages/engine/Source/Shaders/WebGPU/PostProcess/FeatureIdResolve.js); home it once a built-tree run says green; row DX-HOMELESS-SPECS-RED-AT-HEAD",
   "Tools/visual-regression/webgpu-snap-payload.spec.mjs":
     "red at HEAD (unbuilt tree): G6: the occluder phase stores depth for the payload phase to load; row DX-HOMELESS-SPECS-RED-AT-HEAD",
-  "Tools/visual-regression/webgpu-sun-bloom-mirror.spec.mjs":
-    "red at HEAD (unbuilt tree): the glow is torn down and resized on every path the halo is; row DX-HOMELESS-SPECS-RED-AT-HEAD",
 });

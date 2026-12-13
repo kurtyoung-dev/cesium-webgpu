@@ -20,6 +20,7 @@ import {
   QuadtreeTile,
   QuadtreeTileLoadState,
   SceneMode,
+  TerrainState,
   VectorProvider,
 } from "../../index.js";
 import MockTerrainProvider from "../../../../Specs/MockTerrainProvider.js";
@@ -1400,6 +1401,67 @@ describe("Scene/QuadtreePrimitive", function () {
           quadtree._levelZeroTiles[0],
         );
         expect(quadtree._tileLoadQueueLow.length).toBe(0);
+      });
+
+      it("loads a culled tile under the camera only until its terrain is ready", function () {
+        const tileProvider = createSpyTileProvider();
+        tileProvider.getReady.and.returnValue(true);
+        tileProvider.computeTileVisibility.and.returnValue(Visibility.NONE);
+
+        const quadtree = new QuadtreePrimitive({
+          tileProvider: tileProvider,
+        });
+
+        function renderFrame() {
+          quadtree.update(scene.frameState);
+          quadtree.beginFrame(scene.frameState);
+          quadtree.render(scene.frameState);
+          quadtree.endFrame(scene.frameState);
+        }
+
+        renderFrame();
+
+        // A root tile is tested for visibility only once it is renderable.
+        quadtree._levelZeroTiles[0].renderable = true;
+        quadtree._levelZeroTiles[1].renderable = true;
+
+        const cameraPosition = scene.frameState.camera.positionCartographic;
+        const tileUnderCamera = quadtree._levelZeroTiles.find((tile) =>
+          Rectangle.contains(tile.rectangle, cameraPosition),
+        );
+        expect(tileUnderCamera).toBeDefined();
+
+        // Nothing is loaded yet, so the culled tile under the camera is queued.
+        renderFrame();
+        expect(quadtree._tileLoadQueueMedium.length).toBe(1);
+        expect(quadtree._tileLoadQueueMedium).toContain(tileUnderCamera);
+
+        // Its terrain is still loading and it has no vertex array: still queued.
+        tileUnderCamera.data = {
+          terrainState: TerrainState.TRANSFORMED,
+          mesh: {},
+        };
+        renderFrame();
+        expect(quadtree._tileLoadQueueMedium.length).toBe(1);
+        expect(quadtree._tileLoadQueueMedium).toContain(tileUnderCamera);
+
+        // It has a vertex array before its terrain is ready: no longer queued.
+        tileUnderCamera.data = {
+          terrainState: TerrainState.TRANSFORMED,
+          mesh: {},
+          vertexArray: {},
+        };
+        renderFrame();
+        expect(quadtree._tileLoadQueueMedium.length).toBe(0);
+
+        // Its terrain is ready and the renderer draws from the mesh, so the
+        // tile has no vertex array: no longer queued.
+        tileUnderCamera.data = {
+          terrainState: TerrainState.READY,
+          mesh: {},
+        };
+        renderFrame();
+        expect(quadtree._tileLoadQueueMedium.length).toBe(0);
       });
 
       it("renders tiles in approximate near-to-far order", function () {

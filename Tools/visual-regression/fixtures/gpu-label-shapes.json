@@ -1,0 +1,5423 @@
+{
+ "search": "every `label:` or `label =` in packages/engine/Source (.ts and .js, no .d.ts) whose value is a template literal holding `${`; no label is built by string concatenation there",
+ "sites": 323,
+ "shapes": 303,
+ "shapesByExpressionKind": {
+  "structural-key": 11,
+  "word": 181,
+  "number": 115,
+  "sample-count": 15,
+  "format": 8,
+  "hex": 7,
+  "tile-key": 6,
+  "guid": 5
+ },
+ "list": [
+  {
+   "template": "${cacheKey}_Pipeline",
+   "sites": [
+    "Renderer/WebGPU/WebGPUComputeEngine.ts:554"
+   ],
+   "exprs": [
+    {
+     "expr": "cacheKey",
+     "kind": "structural-key"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "cacheKey"
+   ]
+  },
+  {
+   "template": "${cacheKey}_PipelineLayout",
+   "sites": [
+    "Renderer/WebGPU/WebGPUComputeEngine.ts:535"
+   ],
+   "exprs": [
+    {
+     "expr": "cacheKey",
+     "kind": "structural-key"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "cacheKey"
+   ]
+  },
+  {
+   "template": "${cacheKey}_ShaderModule",
+   "sites": [
+    "Renderer/WebGPU/WebGPUComputeEngine.ts:529"
+   ],
+   "exprs": [
+    {
+     "expr": "cacheKey",
+     "kind": "structural-key"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "cacheKey"
+   ]
+  },
+  {
+   "template": "${command.label}_Pipeline",
+   "sites": [
+    "Renderer/WebGPU/WebGPUComputeEngine.ts:616"
+   ],
+   "exprs": [
+    {
+     "expr": "command.label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "command.label"
+   ]
+  },
+  {
+   "template": "${command.label}_PipelineLayout",
+   "sites": [
+    "Renderer/WebGPU/WebGPUComputeEngine.ts:594"
+   ],
+   "exprs": [
+    {
+     "expr": "command.label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "command.label"
+   ]
+  },
+  {
+   "template": "${handle.label} Bind Group",
+   "sites": [
+    "Renderer/WebGPU/WebGPUVideoTextureManager.ts:239"
+   ],
+   "exprs": [
+    {
+     "expr": "handle.label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "handle.label"
+   ]
+  },
+  {
+   "template": "${label ?? \"Compute\"}_PipelineLayout",
+   "sites": [
+    "Renderer/WebGPU/WebGPUComputeEngine.ts:439",
+    "Renderer/WebGPU/WebGPUComputeEngine.ts:481"
+   ],
+   "exprs": [
+    {
+     "expr": "label ?? \"Compute\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "label ?? \"Compute\""
+   ]
+  },
+  {
+   "template": "${label ?? \"Compute\"}_ShaderModule",
+   "sites": [
+    "Renderer/WebGPU/WebGPUComputeEngine.ts:433",
+    "Renderer/WebGPU/WebGPUComputeEngine.ts:475"
+   ],
+   "exprs": [
+    {
+     "expr": "label ?? \"Compute\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "label ?? \"Compute\""
+   ]
+  },
+  {
+   "template": "${label ?? this._label}_ComputeLayout",
+   "sites": [
+    "Renderer/WebGPU/WebGPUShaderModule.ts:258"
+   ],
+   "exprs": [
+    {
+     "expr": "label ?? this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "label ?? this._label"
+   ]
+  },
+  {
+   "template": "${labelPrefix} group ${group}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUBindGroupReflection.ts:158"
+   ],
+   "exprs": [
+    {
+     "expr": "labelPrefix",
+     "kind": "word"
+    },
+    {
+     "expr": "group",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "group"
+   ],
+   "keep": [
+    "labelPrefix"
+   ]
+  },
+  {
+   "template": "${labels[i]}_${numSamples}x",
+   "sites": [
+    "Renderer/WebGPU/WebGPUEdgeFramebuffer.ts:151"
+   ],
+   "exprs": [
+    {
+     "expr": "labels[i]",
+     "kind": "word"
+    },
+    {
+     "expr": "numSamples",
+     "kind": "sample-count"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "labels[i]",
+    "numSamples"
+   ]
+  },
+  {
+   "template": "${labels[i]}_resolve_1x",
+   "sites": [
+    "Renderer/WebGPU/WebGPUEdgeFramebuffer.ts:162"
+   ],
+   "exprs": [
+    {
+     "expr": "labels[i]",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "labels[i]"
+   ]
+  },
+  {
+   "template": "${label} (orphan)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudPipelinesAndBuffers.ts:34"
+   ],
+   "exprs": [
+    {
+     "expr": "label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "label"
+   ]
+  },
+  {
+   "template": "${label} BG",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelCameraArena.ts:572"
+   ],
+   "exprs": [
+    {
+     "expr": "label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "label"
+   ]
+  },
+  {
+   "template": "${label} Parameters",
+   "sites": [
+    "Renderer/WebGPU/WebGPUIBLPipeline.ts:246",
+    "Renderer/WebGPU/WebGPUIBLPipeline.ts:315"
+   ],
+   "exprs": [
+    {
+     "expr": "label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "label"
+   ]
+  },
+  {
+   "template": "${label} Scan",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:424"
+   ],
+   "exprs": [
+    {
+     "expr": "label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "label"
+   ]
+  },
+  {
+   "template": "${label}-Pipeline",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPostProcessEffects.ts:52"
+   ],
+   "exprs": [
+    {
+     "expr": "label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "label"
+   ]
+  },
+  {
+   "template": "${label}-PipelineLayout",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPostProcessEffects.ts:48"
+   ],
+   "exprs": [
+    {
+     "expr": "label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "label"
+   ]
+  },
+  {
+   "template": "${label}-Shader",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPostProcessEffects.ts:44"
+   ],
+   "exprs": [
+    {
+     "expr": "label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "label"
+   ]
+  },
+  {
+   "template": "${label}_Mip${mipLevel - 1}_SourceView",
+   "sites": [
+    "Renderer/WebGPU/WebGPUCloudNoiseResources.ts:74"
+   ],
+   "exprs": [
+    {
+     "expr": "label",
+     "kind": "word"
+    },
+    {
+     "expr": "mipLevel - 1",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "mipLevel - 1"
+   ],
+   "keep": [
+    "label"
+   ]
+  },
+  {
+   "template": "${label}_Mip${mipLevel}_BindGroup",
+   "sites": [
+    "Renderer/WebGPU/WebGPUCloudNoiseResources.ts:86"
+   ],
+   "exprs": [
+    {
+     "expr": "label",
+     "kind": "word"
+    },
+    {
+     "expr": "mipLevel",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "mipLevel"
+   ],
+   "keep": [
+    "label"
+   ]
+  },
+  {
+   "template": "${label}_Mip${mipLevel}_DestinationView",
+   "sites": [
+    "Renderer/WebGPU/WebGPUCloudNoiseResources.ts:80"
+   ],
+   "exprs": [
+    {
+     "expr": "label",
+     "kind": "word"
+    },
+    {
+     "expr": "mipLevel",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "mipLevel"
+   ],
+   "keep": [
+    "label"
+   ]
+  },
+  {
+   "template": "${label}_Mip${mipLevel}_Pass",
+   "sites": [
+    "Renderer/WebGPU/WebGPUCloudNoiseResources.ts:94"
+   ],
+   "exprs": [
+    {
+     "expr": "label",
+     "kind": "word"
+    },
+    {
+     "expr": "mipLevel",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "mipLevel"
+   ],
+   "keep": [
+    "label"
+   ]
+  },
+  {
+   "template": "${name} (${result.includedChunks.length} chunks)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUShaderCache.ts:303"
+   ],
+   "exprs": [
+    {
+     "expr": "name",
+     "kind": "word"
+    },
+    {
+     "expr": "result.includedChunks.length",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "result.includedChunks.length"
+   ],
+   "keep": [
+    "name"
+   ]
+  },
+  {
+   "template": "${next} fps cap",
+   "sites": [
+    "Workers/RendererWorker.js:512"
+   ],
+   "exprs": [
+    {
+     "expr": "next",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "next"
+   ],
+   "keep": []
+  },
+  {
+   "template": "${options.label ?? \"Pipeline\"}_Layout",
+   "sites": [
+    "Renderer/WebGPU/WebGPUShaderModule.ts:190"
+   ],
+   "exprs": [
+    {
+     "expr": "options.label ?? \"Pipeline\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "options.label ?? \"Pipeline\""
+   ]
+  },
+  {
+   "template": "${prefix} group ${group}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUBindGroupReflection.ts:454"
+   ],
+   "exprs": [
+    {
+     "expr": "prefix",
+     "kind": "word"
+    },
+    {
+     "expr": "group",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "group"
+   ],
+   "keep": [
+    "prefix"
+   ]
+  },
+  {
+   "template": "${shaderInfo.type} DepthFail Material Shader",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:4856"
+   ],
+   "exprs": [
+    {
+     "expr": "shaderInfo.type",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "shaderInfo.type"
+   ]
+  },
+  {
+   "template": "${shaderInfo.type} DepthFail pipeline (cull=${cullMode})",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:4899"
+   ],
+   "exprs": [
+    {
+     "expr": "shaderInfo.type",
+     "kind": "word"
+    },
+    {
+     "expr": "cullMode",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "shaderInfo.type",
+    "cullMode"
+   ]
+  },
+  {
+   "template": "${shaderInfo.type} MatPick Pipeline${pickLogActive ? \" [ld]\" : \"\"}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:5412"
+   ],
+   "exprs": [
+    {
+     "expr": "shaderInfo.type",
+     "kind": "word"
+    },
+    {
+     "expr": "pickLogActive ? \" [ld]\" : \"\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "shaderInfo.type",
+    "pickLogActive ? \" [ld]\" : \"\""
+   ]
+  },
+  {
+   "template": "${shaderInfo.type} MatPick${pickLogActive ? \" [ld]\" : \"\"}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:5387"
+   ],
+   "exprs": [
+    {
+     "expr": "shaderInfo.type",
+     "kind": "word"
+    },
+    {
+     "expr": "pickLogActive ? \" [ld]\" : \"\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "shaderInfo.type",
+    "pickLogActive ? \" [ld]\" : \"\""
+   ]
+  },
+  {
+   "template": "${shaderInfo.type} Material Shader",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:4683"
+   ],
+   "exprs": [
+    {
+     "expr": "shaderInfo.type",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "shaderInfo.type"
+   ]
+  },
+  {
+   "template": "${shaderInfo.type} Pick Pipeline${pickLogActive ? \" [ld]\" : \"\"}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:3596"
+   ],
+   "exprs": [
+    {
+     "expr": "shaderInfo.type",
+     "kind": "word"
+    },
+    {
+     "expr": "pickLogActive ? \" [ld]\" : \"\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "shaderInfo.type",
+    "pickLogActive ? \" [ld]\" : \"\""
+   ]
+  },
+  {
+   "template": "${shaderInfo.type} Pick Shader${pickLogActive ? \" [ld]\" : \"\"}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:3576"
+   ],
+   "exprs": [
+    {
+     "expr": "shaderInfo.type",
+     "kind": "word"
+    },
+    {
+     "expr": "pickLogActive ? \" [ld]\" : \"\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "shaderInfo.type",
+    "pickLogActive ? \" [ld]\" : \"\""
+   ]
+  },
+  {
+   "template": "${shaderInfo.type} Shader",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:2735",
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:3291"
+   ],
+   "exprs": [
+    {
+     "expr": "shaderInfo.type",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "shaderInfo.type"
+   ]
+  },
+  {
+   "template": "${this._label} (${alignedSize} bytes, with data)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUStorageBufferPool.ts:196"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "alignedSize",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "alignedSize"
+   ],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} (${bucketSize} bytes, ${readable ? \"readable\" : \"write-only\"})",
+   "sites": [
+    "Renderer/WebGPU/WebGPUStorageBufferPool.ts:128"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "bucketSize",
+     "kind": "number"
+    },
+    {
+     "expr": "readable ? \"readable\" : \"write-only\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [
+    "bucketSize"
+   ],
+   "keep": [
+    "this._label",
+    "readable ? \"readable\" : \"write-only\""
+   ]
+  },
+  {
+   "template": "${this._label} (${this._width}×${this._height}×${this._maxLayers})",
+   "sites": [
+    "Renderer/WebGPU/WebGPUTextureArray.ts:131"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "this._width",
+     "kind": "number"
+    },
+    {
+     "expr": "this._height",
+     "kind": "number"
+    },
+    {
+     "expr": "this._maxLayers",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "this._width",
+    "this._height",
+    "this._maxLayers"
+   ],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Array View",
+   "sites": [
+    "Renderer/WebGPU/WebGPUTextureArray.ts:139"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} BG",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:791"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Bind Group",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGPUCuller.ts:387"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} BindGroup",
+   "sites": [
+    "Renderer/WebGPU/WebGPUDecoupledScan.ts:338"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Bounding Spheres",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGPUCuller.ts:275"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Color (${this._format})",
+   "sites": [
+    "Renderer/WebGPU/WebGPUHDRRenderTarget.ts:143"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "this._format",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label",
+    "this._format"
+   ]
+  },
+  {
+   "template": "${this._label} Color View",
+   "sites": [
+    "Renderer/WebGPU/WebGPUHDRRenderTarget.ts:146"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Compute Pass",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGPUCuller.ts:401"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Compute Pipeline (${entryPoint})",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGPUCuller.ts:210"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "entryPoint",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label",
+    "entryPoint"
+   ]
+  },
+  {
+   "template": "${this._label} Compute Pipeline (main fallback)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGPUCuller.ts:230"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} ComputePass",
+   "sites": [
+    "Renderer/WebGPU/WebGPUDecoupledScan.ts:349"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Count Readback${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGPUCuller.ts:318"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Depth",
+   "sites": [
+    "Renderer/WebGPU/WebGPUHDRRenderTarget.ts:170"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Depth View",
+   "sites": [
+    "Renderer/WebGPU/WebGPUHDRRenderTarget.ts:173"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Draw Count Buffer",
+   "sites": [
+    "Renderer/WebGPU/WebGPUIndirectDrawManager.ts:174"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Frustum Planes",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGPUCuller.ts:261"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Indirect Buffer (${nextMax} draws)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUIndirectDrawManager.ts:226"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "nextMax",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "nextMax"
+   ],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Indirect Buffer (${this._maxDrawCalls} draws)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUIndirectDrawManager.ts:164"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "this._maxDrawCalls",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "this._maxDrawCalls"
+   ],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Indirect Draws",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGPUCuller.ts:292"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} LODParams UB",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:445"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Layer ${layerIndex} View",
+   "sites": [
+    "Renderer/WebGPU/WebGPUTextureArray.ts:234"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "layerIndex",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "layerIndex"
+   ],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Layers ${baseLayer}-${baseLayer + layerCount - 1} View",
+   "sites": [
+    "Renderer/WebGPU/WebGPUTextureArray.ts:250"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "baseLayer",
+     "kind": "number"
+    },
+    {
+     "expr": "baseLayer + layerCount - 1",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "baseLayer",
+    "baseLayer + layerCount - 1"
+   ],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} MSAA (${this._sampleCount}x)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUHDRRenderTarget.ts:156"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "this._sampleCount",
+     "kind": "sample-count"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label",
+    "this._sampleCount"
+   ]
+  },
+  {
+   "template": "${this._label} MSAA View",
+   "sites": [
+    "Renderer/WebGPU/WebGPUHDRRenderTarget.ts:159"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Overflow Page ${overflowIndex}",
+   "sites": [
+    "Renderer/WebGPU/WebGPURingBufferAllocator.ts:264"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "overflowIndex",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "overflowIndex"
+   ],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Page ${index} (${(this._pageSize / 1024 / 1024).toFixed(1)}MB)",
+   "sites": [
+    "Renderer/WebGPU/WebGPURingBufferAllocator.ts:168"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "index",
+     "kind": "number"
+    },
+    {
+     "expr": "(this._pageSize / 1024 / 1024).toFixed(1)",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "index",
+    "(this._pageSize / 1024 / 1024).toFixed(1)"
+   ],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Params",
+   "sites": [
+    "Renderer/WebGPU/WebGPUDecoupledScan.ts:195",
+    "Renderer/WebGPU/WebGPUGPUCuller.ts:268"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Partitions",
+   "sites": [
+    "Renderer/WebGPU/WebGPUDecoupledScan.ts:232"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Pipeline",
+   "sites": [
+    "Renderer/WebGPU/WebGPUDecoupledScan.ts:186"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Pipeline (computeMain)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:345"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Pipeline (computeMainSubgroups)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:361"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Pipeline Layout",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGPUCuller.ts:195",
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:335"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} PipelineLayout",
+   "sites": [
+    "Renderer/WebGPU/WebGPUDecoupledScan.ts:178"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Render Pass",
+   "sites": [
+    "Renderer/WebGPU/WebGPUHDRRenderTarget.ts:224"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Scan",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:519"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Scan BG",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:812"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Scan Pipeline (compactScanned)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:508"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Scan Pipeline (tagVisible)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:497"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Scan Pipeline Layout",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:489"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Scan Shader",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:485"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Shader",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:313"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Shader Module",
+   "sites": [
+    "Renderer/WebGPU/WebGPUDecoupledScan.ts:163",
+    "Renderer/WebGPU/WebGPUGPUCuller.ts:170"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Visibility Flags",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGPUCuller.ts:282"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Visibility Readback${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGPUCuller.ts:311"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} Visible Count",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGPUCuller.ts:302"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} camera bind group slice ${idx}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUCollectionCameraUB.js:318"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "idx",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "idx"
+   ],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} dispatch (${this._pipelines.preferredEntryPoint})",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:680"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "this._pipelines.preferredEntryPoint",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label",
+    "this._pipelines.preferredEntryPoint"
+   ]
+  },
+  {
+   "template": "${this._label} flags",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:609"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} positionsX",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:581"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} positionsY",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:586"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} positionsZ",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:591"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} prefix",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:616"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} scan dispatch (compactScanned)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:727"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} scan dispatch (tagVisible)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:710"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} visibleCount",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:450"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label} visibleIndices",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLODProcessor.ts:598"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label}_${size}x${size}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUTextureAtlas.ts:435"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "size",
+     "kind": "number"
+    },
+    {
+     "expr": "size",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "size",
+    "size"
+   ],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label}_Color${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUFramebufferManager.ts:277"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label}_Color${i}_View",
+   "sites": [
+    "Renderer/WebGPU/WebGPUFramebufferManager.ts:280"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label}_CubeView",
+   "sites": [
+    "Renderer/WebGPU/WebGPUTexture.ts:315"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label}_Depth",
+   "sites": [
+    "Renderer/WebGPU/WebGPUFramebufferManager.ts:324"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label}_Depth_View",
+   "sites": [
+    "Renderer/WebGPU/WebGPUFramebufferManager.ts:327"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label}_GrowCopy",
+   "sites": [
+    "Renderer/WebGPU/WebGPUTextureAtlas.ts:306"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label}_Layer${layer}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUTexture.ts:349"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "layer",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "layer"
+   ],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label}_MSAAColor${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUFramebufferManager.ts:295"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label}_MSAAColor${i}_View",
+   "sites": [
+    "Renderer/WebGPU/WebGPUFramebufferManager.ts:300"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    },
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label}_RenderPass",
+   "sites": [
+    "Renderer/WebGPU/WebGPUFramebufferManager.ts:402"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label}_Sampler",
+   "sites": [
+    "Renderer/WebGPU/WebGPUTexture.ts:369"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this._label}_View",
+   "sites": [
+    "Renderer/WebGPU/WebGPUTexture.ts:319"
+   ],
+   "exprs": [
+    {
+     "expr": "this._label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._label"
+   ]
+  },
+  {
+   "template": "${this.descriptor.name}_clear_pass",
+   "sites": [
+    "Renderer/WebGPU/WebGPURenderTarget.ts:626"
+   ],
+   "exprs": [
+    {
+     "expr": "this.descriptor.name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this.descriptor.name"
+   ]
+  },
+  {
+   "template": "${this.descriptor.name}_color_${format}",
+   "sites": [
+    "Renderer/WebGPU/WebGPURenderTarget.ts:163"
+   ],
+   "exprs": [
+    {
+     "expr": "this.descriptor.name",
+     "kind": "word"
+    },
+    {
+     "expr": "format",
+     "kind": "format"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this.descriptor.name",
+    "format"
+   ]
+  },
+  {
+   "template": "${this.descriptor.name}_demand_resolve",
+   "sites": [
+    "Renderer/WebGPU/WebGPURenderTarget.ts:400"
+   ],
+   "exprs": [
+    {
+     "expr": "this.descriptor.name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this.descriptor.name"
+   ]
+  },
+  {
+   "template": "${this.descriptor.name}_depth",
+   "sites": [
+    "Renderer/WebGPU/WebGPURenderTarget.ts:223"
+   ],
+   "exprs": [
+    {
+     "expr": "this.descriptor.name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this.descriptor.name"
+   ]
+  },
+  {
+   "template": "${this.descriptor.name}_depth_only_view",
+   "sites": [
+    "Renderer/WebGPU/WebGPURenderTarget.ts:601"
+   ],
+   "exprs": [
+    {
+     "expr": "this.descriptor.name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this.descriptor.name"
+   ]
+  },
+  {
+   "template": "${this.descriptor.name}_depth_resolve_ss",
+   "sites": [
+    "Renderer/WebGPU/WebGPURenderTarget.ts:260"
+   ],
+   "exprs": [
+    {
+     "expr": "this.descriptor.name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this.descriptor.name"
+   ]
+  },
+  {
+   "template": "${this.descriptor.name}_depth_resolve_ss_attach",
+   "sites": [
+    "Renderer/WebGPU/WebGPURenderTarget.ts:270"
+   ],
+   "exprs": [
+    {
+     "expr": "this.descriptor.name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this.descriptor.name"
+   ]
+  },
+  {
+   "template": "${this.descriptor.name}_depth_sampleable",
+   "sites": [
+    "Renderer/WebGPU/WebGPURenderTarget.ts:242"
+   ],
+   "exprs": [
+    {
+     "expr": "this.descriptor.name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this.descriptor.name"
+   ]
+  },
+  {
+   "template": "${this.descriptor.name}_load_pass",
+   "sites": [
+    "Renderer/WebGPU/WebGPURenderTarget.ts:669"
+   ],
+   "exprs": [
+    {
+     "expr": "this.descriptor.name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this.descriptor.name"
+   ]
+  },
+  {
+   "template": "${this.descriptor.name}_render_pass",
+   "sites": [
+    "Renderer/WebGPU/WebGPURenderTarget.ts:610"
+   ],
+   "exprs": [
+    {
+     "expr": "this.descriptor.name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this.descriptor.name"
+   ]
+  },
+  {
+   "template": "${this.descriptor.name}_resolve_${format}",
+   "sites": [
+    "Renderer/WebGPU/WebGPURenderTarget.ts:180"
+   ],
+   "exprs": [
+    {
+     "expr": "this.descriptor.name",
+     "kind": "word"
+    },
+    {
+     "expr": "format",
+     "kind": "format"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this.descriptor.name",
+    "format"
+   ]
+  },
+  {
+   "template": "${this.descriptor.name}_stencil_view",
+   "sites": [
+    "Renderer/WebGPU/WebGPURenderTarget.ts:584"
+   ],
+   "exprs": [
+    {
+     "expr": "this.descriptor.name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this.descriptor.name"
+   ]
+  },
+  {
+   "template": "${type} Buffer (Pooled, ${safeSize} bytes)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUContext.ts:5904"
+   ],
+   "exprs": [
+    {
+     "expr": "type",
+     "kind": "word"
+    },
+    {
+     "expr": "safeSize",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "safeSize"
+   ],
+   "keep": [
+    "type"
+   ]
+  },
+  {
+   "template": "${type} Buffer (Pooled, ${size}B)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUResourceManager.ts:201"
+   ],
+   "exprs": [
+    {
+     "expr": "type",
+     "kind": "word"
+    },
+    {
+     "expr": "size",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "size"
+   ],
+   "keep": [
+    "type"
+   ]
+  },
+  {
+   "template": "AutoExposure readback (slot ${i})",
+   "sites": [
+    "Renderer/WebGPU/WebGPUAutoExposure.ts:258"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "BVDebug bind group ${index}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUBoundingVolumeDebugPass.ts:379"
+   ],
+   "exprs": [
+    {
+     "expr": "index",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "index"
+   ],
+   "keep": []
+  },
+  {
+   "template": "BVDebug camera UB ${index}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUBoundingVolumeDebugPass.ts:374"
+   ],
+   "exprs": [
+    {
+     "expr": "index",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "index"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Batch texture ${imageWidth}x${imageHeight}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelFeatureId.js:1409"
+   ],
+   "exprs": [
+    {
+     "expr": "imageWidth",
+     "kind": "number"
+    },
+    {
+     "expr": "imageHeight",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "imageWidth",
+    "imageHeight"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Batch texture ${width}x${height}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelFeatureId.js:1200",
+    "Renderer/WebGPU/WebGPUModelFeatureId.js:1233",
+    "Renderer/WebGPU/WebGPUModelFeatureId.js:1372"
+   ],
+   "exprs": [
+    {
+     "expr": "width",
+     "kind": "number"
+    },
+    {
+     "expr": "height",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "width",
+    "height"
+   ],
+   "keep": []
+  },
+  {
+   "template": "BufferPoint pipeline (${fragmentEntryPoint}, ms=${ multisample?.count ?? 1 })${isPickStage && pickLogActive ? \" [ld]\" : \"\"}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUBufferPointRenderer.ts:183"
+   ],
+   "exprs": [
+    {
+     "expr": "fragmentEntryPoint",
+     "kind": "word"
+    },
+    {
+     "expr": "multisample?.count ?? 1",
+     "kind": "sample-count"
+    },
+    {
+     "expr": "isPickStage && pickLogActive ? \" [ld]\" : \"\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "fragmentEntryPoint",
+    "multisample?.count ?? 1",
+    "isPickStage && pickLogActive ? \" [ld]\" : \"\""
+   ]
+  },
+  {
+   "template": "BufferPolygon pipeline (${fragmentEntryPoint}, ms=${ multisample?.count ?? 1 })${isPick && pickLogActive ? \" [ld]\" : \"\"}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUBufferPolygonRenderer.ts:178"
+   ],
+   "exprs": [
+    {
+     "expr": "fragmentEntryPoint",
+     "kind": "word"
+    },
+    {
+     "expr": "multisample?.count ?? 1",
+     "kind": "sample-count"
+    },
+    {
+     "expr": "isPick && pickLogActive ? \" [ld]\" : \"\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "fragmentEntryPoint",
+    "multisample?.count ?? 1",
+    "isPick && pickLogActive ? \" [ld]\" : \"\""
+   ]
+  },
+  {
+   "template": "BufferPolyline pipeline (${fragmentEntryPoint}, ms=${ multisample?.count ?? 1 })${isPickStage && pickLogActive ? \" [ld]\" : \"\"}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUBufferPolylineRenderer.ts:160"
+   ],
+   "exprs": [
+    {
+     "expr": "fragmentEntryPoint",
+     "kind": "word"
+    },
+    {
+     "expr": "multisample?.count ?? 1",
+     "kind": "sample-count"
+    },
+    {
+     "expr": "isPickStage && pickLogActive ? \" [ld]\" : \"\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "fragmentEntryPoint",
+    "multisample?.count ?? 1",
+    "isPickStage && pickLogActive ? \" [ld]\" : \"\""
+   ]
+  },
+  {
+   "template": "CSM cascade ${ci} clear-only",
+   "sites": [
+    "Renderer/WebGPU/WebGPUCSMCastPass.ts:385"
+   ],
+   "exprs": [
+    {
+     "expr": "ci",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "ci"
+   ],
+   "keep": []
+  },
+  {
+   "template": "CSM_Cascade_${ci}_CastBG_${pipelineEntry.cacheKey}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUCSMCastPass.ts:727"
+   ],
+   "exprs": [
+    {
+     "expr": "ci",
+     "kind": "number"
+    },
+    {
+     "expr": "pipelineEntry.cacheKey",
+     "kind": "structural-key"
+    }
+   ],
+   "fold": [
+    "ci"
+   ],
+   "keep": [
+    "pipelineEntry.cacheKey"
+   ]
+  },
+  {
+   "template": "CSM_Cascade_${ci}_CastPass",
+   "sites": [
+    "Renderer/WebGPU/WebGPUCSMCastPass.ts:627"
+   ],
+   "exprs": [
+    {
+     "expr": "ci",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "ci"
+   ],
+   "keep": []
+  },
+  {
+   "template": "CSM_Cascade_${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUCSMRenderer.ts:480"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "CloudReconstructionAttachments shader (emit, definesHi=0x${CLOUD_MARCH_EMIT_DEFINES_HI.toString(16)})",
+   "sites": [
+    "Renderer/WebGPU/WebGPUCloudTemporalAndAttachments.ts:621"
+   ],
+   "exprs": [
+    {
+     "expr": "CLOUD_MARCH_EMIT_DEFINES_HI.toString(16)",
+     "kind": "hex"
+    }
+   ],
+   "fold": [
+    "CLOUD_MARCH_EMIT_DEFINES_HI.toString(16)"
+   ],
+   "keep": []
+  },
+  {
+   "template": "CloudTemporalResolve bind group (consume, read ${readIndex})",
+   "sites": [
+    "Renderer/WebGPU/WebGPUCloudTemporalAndAttachments.ts:470"
+   ],
+   "exprs": [
+    {
+     "expr": "readIndex",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "readIndex"
+   ],
+   "keep": []
+  },
+  {
+   "template": "CloudTemporalResolve bind group (read ${readIndex})",
+   "sites": [
+    "Renderer/WebGPU/WebGPUCloudTemporalAndAttachments.ts:355"
+   ],
+   "exprs": [
+    {
+     "expr": "readIndex",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "readIndex"
+   ],
+   "keep": []
+  },
+  {
+   "template": "CloudTemporalResolve shader (consume, definesHi=0x${CLOUD_RECONSTRUCTION_CONSUME_DEFINES_HI.toString(16)})",
+   "sites": [
+    "Renderer/WebGPU/WebGPUCloudTemporalAndAttachments.ts:390"
+   ],
+   "exprs": [
+    {
+     "expr": "CLOUD_RECONSTRUCTION_CONSUME_DEFINES_HI.toString(16)",
+     "kind": "hex"
+    }
+   ],
+   "fold": [
+    "CLOUD_RECONSTRUCTION_CONSUME_DEFINES_HI.toString(16)"
+   ],
+   "keep": []
+  },
+  {
+   "template": "ComputeEncoder_${command.label}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUComputeEngine.ts:143"
+   ],
+   "exprs": [
+    {
+     "expr": "command.label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "command.label"
+   ]
+  },
+  {
+   "template": "ComputeInstance compute BG [${cur}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUComputeInstanceRenderer.ts:1015"
+   ],
+   "exprs": [
+    {
+     "expr": "cur",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "cur"
+   ],
+   "keep": []
+  },
+  {
+   "template": "ComputeInstance dispatch [${kernelTag}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUComputeInstanceRenderer.ts:733"
+   ],
+   "exprs": [
+    {
+     "expr": "kernelTag",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "kernelTag"
+   ]
+  },
+  {
+   "template": "ComputeInstance pick BG [${cur}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUComputeInstanceRenderer.ts:1301"
+   ],
+   "exprs": [
+    {
+     "expr": "cur",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "cur"
+   ],
+   "keep": []
+  },
+  {
+   "template": "ComputeInstance render BG [${cur}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUComputeInstanceRenderer.ts:1026"
+   ],
+   "exprs": [
+    {
+     "expr": "cur",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "cur"
+   ],
+   "keep": []
+  },
+  {
+   "template": "ComputeInstance velocity BG [${cur}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUComputeInstanceRenderer.ts:1521"
+   ],
+   "exprs": [
+    {
+     "expr": "cur",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "cur"
+   ],
+   "keep": []
+  },
+  {
+   "template": "ComputePass_${command.label}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUComputeEngine.ts:149",
+    "Renderer/WebGPU/WebGPUComputeEngine.ts:306"
+   ],
+   "exprs": [
+    {
+     "expr": "command.label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "command.label"
+   ]
+  },
+  {
+   "template": "ComputePass_${label}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPerformanceManager.ts:1185",
+    "Renderer/WebGPU/WebGPUPerformanceManager.ts:1344",
+    "Renderer/WebGPU/WebGPUPerformanceManager.ts:1411",
+    "Renderer/WebGPU/WebGPUPerformanceManager.ts:1473"
+   ],
+   "exprs": [
+    {
+     "expr": "label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "label"
+   ]
+  },
+  {
+   "template": "ComputePass_${label}_${entryPoint}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPerformanceManager.ts:1289"
+   ],
+   "exprs": [
+    {
+     "expr": "label",
+     "kind": "word"
+    },
+    {
+     "expr": "entryPoint",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "label",
+    "entryPoint"
+   ]
+  },
+  {
+   "template": "ComputePass_${label}_${prepared.entryPoint}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPerformanceManager.ts:1074"
+   ],
+   "exprs": [
+    {
+     "expr": "label",
+     "kind": "word"
+    },
+    {
+     "expr": "prepared.entryPoint",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "label",
+    "prepared.entryPoint"
+   ]
+  },
+  {
+   "template": "DepthFail Material UB ${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:3955"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "DynEnvMap Capture Face ${face}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUDynamicEnvironmentMapCapture.ts:652"
+   ],
+   "exprs": [
+    {
+     "expr": "face",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "face"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Dynamic IBL Radiance Mip ${mip} Storage View",
+   "sites": [
+    "Renderer/WebGPU/WebGPUIBLPipeline.ts:1155"
+   ],
+   "exprs": [
+    {
+     "expr": "mip",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "mip"
+   ],
+   "keep": []
+  },
+  {
+   "template": "EDR ${this._opt.collection} ${this._opt.parameterName}",
+   "sites": [
+    "Scene/Weather/EdrWeatherSource.ts:88"
+   ],
+   "exprs": [
+    {
+     "expr": "this._opt.collection",
+     "kind": "word"
+    },
+    {
+     "expr": "this._opt.parameterName",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._opt.collection",
+    "this._opt.parameterName"
+   ]
+  },
+  {
+   "template": "EdgeEmitter-Pipeline-Snap [sf=${SNAP_PAYLOAD_FORMAT}]${ pickLogActive ? \" [ld]\" : \"\" }",
+   "sites": [
+    "Renderer/WebGPU/WebGPUEdgeVisibilityEmitter.ts:1364"
+   ],
+   "exprs": [
+    {
+     "expr": "SNAP_PAYLOAD_FORMAT",
+     "kind": "word"
+    },
+    {
+     "expr": "pickLogActive ? \" [ld]\" : \"\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "SNAP_PAYLOAD_FORMAT",
+    "pickLogActive ? \" [ld]\" : \"\""
+   ]
+  },
+  {
+   "template": "EdgeFramebuffer tile-edges pass (${edgeFB.sampleCount}x)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUSceneRenderer3DTilePasses.ts:353"
+   ],
+   "exprs": [
+    {
+     "expr": "edgeFB.sampleCount",
+     "kind": "sample-count"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "edgeFB.sampleCount"
+   ]
+  },
+  {
+   "template": "EdgeFramebuffer_DepthStencil_${numSamples}x",
+   "sites": [
+    "Renderer/WebGPU/WebGPUEdgeFramebuffer.ts:182"
+   ],
+   "exprs": [
+    {
+     "expr": "numSamples",
+     "kind": "sample-count"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "numSamples"
+   ]
+  },
+  {
+   "template": "Feature pick texture ${width}x${height}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelFeatureId.js:2955"
+   ],
+   "exprs": [
+    {
+     "expr": "width",
+     "kind": "number"
+    },
+    {
+     "expr": "height",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "width",
+    "height"
+   ],
+   "keep": []
+  },
+  {
+   "template": "FeatureId texture ${width}x${height}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelFeatureId.js:1126",
+    "Renderer/WebGPU/WebGPUModelFeatureId.js:1313"
+   ],
+   "exprs": [
+    {
+     "expr": "width",
+     "kind": "number"
+    },
+    {
+     "expr": "height",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "width",
+    "height"
+   ],
+   "keep": []
+  },
+  {
+   "template": "FlowField compute BG [${cur}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUFlowFieldRenderer.ts:617"
+   ],
+   "exprs": [
+    {
+     "expr": "cur",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "cur"
+   ],
+   "keep": []
+  },
+  {
+   "template": "FlowField render BG [${cur}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUFlowFieldRenderer.ts:630"
+   ],
+   "exprs": [
+    {
+     "expr": "cur",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "cur"
+   ],
+   "keep": []
+  },
+  {
+   "template": "FlowField state ${i === 0 ? \"A\" : \"B\"}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUFlowFieldRenderer.ts:246"
+   ],
+   "exprs": [
+    {
+     "expr": "i === 0 ? \"A\" : \"B\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "i === 0 ? \"A\" : \"B\""
+   ]
+  },
+  {
+   "template": "GPUSortKeys_IndicesReadback${slot}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGPUSortKeysDispatcher.ts:483"
+   ],
+   "exprs": [
+    {
+     "expr": "slot",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "slot"
+   ],
+   "keep": []
+  },
+  {
+   "template": "GaussianSplat SH coefficients [degree=${shSource.degree}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGaussianSplatRenderer.ts:499"
+   ],
+   "exprs": [
+    {
+     "expr": "shSource.degree",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "shSource.degree"
+   ],
+   "keep": []
+  },
+  {
+   "template": "GaussianSplat [packed=${layoutMarker}/sh=${shMarker}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGaussianSplatPipelines.ts:301"
+   ],
+   "exprs": [
+    {
+     "expr": "layoutMarker",
+     "kind": "word"
+    },
+    {
+     "expr": "shMarker",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "layoutMarker",
+    "shMarker"
+   ]
+  },
+  {
+   "template": "GaussianSplat splats [packed=${source.packed ? 1 : 0}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGaussianSplatRenderer.ts:383"
+   ],
+   "exprs": [
+    {
+     "expr": "source.packed ? 1 : 0",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "source.packed ? 1 : 0"
+   ],
+   "keep": []
+  },
+  {
+   "template": "GaussianSplat-OIT-GS-WSR [packed=${layoutMarker}/sh=${shMarker}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGaussianSplatPipelines.ts:204"
+   ],
+   "exprs": [
+    {
+     "expr": "layoutMarker",
+     "kind": "word"
+    },
+    {
+     "expr": "shMarker",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "layoutMarker",
+    "shMarker"
+   ]
+  },
+  {
+   "template": "Globe ${cacheKey}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGlobeSurfaceTextures.ts:610",
+    "Renderer/WebGPU/WebGPUGlobeSurfaceWaterMasks.ts:176"
+   ],
+   "exprs": [
+    {
+     "expr": "cacheKey",
+     "kind": "structural-key"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "cacheKey"
+   ]
+  },
+  {
+   "template": "Globe material UBO ${material.type}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts:623"
+   ],
+   "exprs": [
+    {
+     "expr": "material.type",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "material.type"
+   ]
+  },
+  {
+   "template": "Globe material module ${materialType} ",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGlobeSurfaceShaders.ts:257"
+   ],
+   "exprs": [
+    {
+     "expr": "materialType",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "materialType"
+   ]
+  },
+  {
+   "template": "Globe water hydro mask ${cacheKey}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGlobeSurfaceWaterMasks.ts:207"
+   ],
+   "exprs": [
+    {
+     "expr": "cacheKey",
+     "kind": "structural-key"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "cacheKey"
+   ]
+  },
+  {
+   "template": "GlobeDepth-DepthTextureView${multisampled ? \"-MSAA\" : \"\"}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGlobeDepth.ts:812"
+   ],
+   "exprs": [
+    {
+     "expr": "multisampled ? \"-MSAA\" : \"\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "multisampled ? \"-MSAA\" : \"\""
+   ]
+  },
+  {
+   "template": "GlobeTerrain shader (${variantsLabel}, defines=0x${defines.toString(16)}${hiLabel})",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGlobeSurfaceShaders.ts:421"
+   ],
+   "exprs": [
+    {
+     "expr": "variantsLabel",
+     "kind": "word"
+    },
+    {
+     "expr": "defines.toString(16)",
+     "kind": "hex"
+    },
+    {
+     "expr": "hiLabel",
+     "kind": "word"
+    }
+   ],
+   "fold": [
+    "defines.toString(16)"
+   ],
+   "keep": [
+    "variantsLabel",
+    "hiLabel"
+   ]
+  },
+  {
+   "template": "GlobeTerrain shader (clip-distances variant, defines=0x${defines.toString(16)})",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGlobeSurfaceShaders.ts:528"
+   ],
+   "exprs": [
+    {
+     "expr": "defines.toString(16)",
+     "kind": "hex"
+    }
+   ],
+   "fold": [
+    "defines.toString(16)"
+   ],
+   "keep": []
+  },
+  {
+   "template": "GroundPrimitive FrustumState BG slice ${idx}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGroundPrimitiveRenderer.js:2538"
+   ],
+   "exprs": [
+    {
+     "expr": "idx",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "idx"
+   ],
+   "keep": []
+  },
+  {
+   "template": "HiZ_BG_Mip${m}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUHiZOcclusionDispatcher.ts:733"
+   ],
+   "exprs": [
+    {
+     "expr": "m",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "m"
+   ],
+   "keep": []
+  },
+  {
+   "template": "HiZ_Params_Mip${m}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUHiZOcclusionDispatcher.ts:481"
+   ],
+   "exprs": [
+    {
+     "expr": "m",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "m"
+   ],
+   "keep": []
+  },
+  {
+   "template": "HiZ_Pass_Mip${m}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUHiZOcclusionDispatcher.ts:746"
+   ],
+   "exprs": [
+    {
+     "expr": "m",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "m"
+   ],
+   "keep": []
+  },
+  {
+   "template": "HiZ_Pyramid_Mip${m - 1}_In",
+   "sites": [
+    "Renderer/WebGPU/WebGPUHiZOcclusionDispatcher.ts:690"
+   ],
+   "exprs": [
+    {
+     "expr": "m - 1",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "m - 1"
+   ],
+   "keep": []
+  },
+  {
+   "template": "HiZ_Pyramid_Mip${m}_Out",
+   "sites": [
+    "Renderer/WebGPU/WebGPUHiZOcclusionDispatcher.ts:475"
+   ],
+   "exprs": [
+    {
+     "expr": "m",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "m"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Instance transforms (${count} instances)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelInstancing.js:626"
+   ],
+   "exprs": [
+    {
+     "expr": "count",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "count"
+   ],
+   "keep": []
+  },
+  {
+   "template": "InvertClassification EDL composite (${invertSamples}x)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUSceneRenderer3DTilePasses.ts:522"
+   ],
+   "exprs": [
+    {
+     "expr": "invertSamples",
+     "kind": "sample-count"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "invertSamples"
+   ]
+  },
+  {
+   "template": "InvertClassification ignore-show pass (${invertSamples}x)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUSceneRenderer3DTilePasses.ts:568"
+   ],
+   "exprs": [
+    {
+     "expr": "invertSamples",
+     "kind": "sample-count"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "invertSamples"
+   ]
+  },
+  {
+   "template": "InvertClassification tile pass (${invertSamples}x)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUSceneRenderer3DTilePasses.ts:469"
+   ],
+   "exprs": [
+    {
+     "expr": "invertSamples",
+     "kind": "sample-count"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "invertSamples"
+   ]
+  },
+  {
+   "template": "InvertClassification_color_${sampleCount}x",
+   "sites": [
+    "Renderer/WebGPU/WebGPUInvertClassification.ts:256"
+   ],
+   "exprs": [
+    {
+     "expr": "sampleCount",
+     "kind": "sample-count"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "sampleCount"
+   ]
+  },
+  {
+   "template": "InvertClassification_depthStencil_${sampleCount}x",
+   "sites": [
+    "Renderer/WebGPU/WebGPUInvertClassification.ts:289"
+   ],
+   "exprs": [
+    {
+     "expr": "sampleCount",
+     "kind": "sample-count"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "sampleCount"
+   ]
+  },
+  {
+   "template": "Joint matrices (${skinData.jointCount} joints)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelBuffersAndCustomShaders.ts:306"
+   ],
+   "exprs": [
+    {
+     "expr": "skinData.jointCount",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "skinData.jointCount"
+   ],
+   "keep": []
+  },
+  {
+   "template": "LibraryPP-${spec.label}-BG",
+   "sites": [
+    "Renderer/WebGPU/WebGPULibraryPostProcessStage.ts:532"
+   ],
+   "exprs": [
+    {
+     "expr": "spec.label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "spec.label"
+   ]
+  },
+  {
+   "template": "LibraryPP-${spec.label}-UBO",
+   "sites": [
+    "Renderer/WebGPU/WebGPULibraryPostProcessStage.ts:429"
+   ],
+   "exprs": [
+    {
+     "expr": "spec.label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "spec.label"
+   ]
+  },
+  {
+   "template": "METAR (${this._opt.sourceLabel})",
+   "sites": [
+    "Scene/Weather/MetarWeatherSource.ts:261"
+   ],
+   "exprs": [
+    {
+     "expr": "this._opt.sourceLabel",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._opt.sourceLabel"
+   ]
+  },
+  {
+   "template": "MSC GeoMet ${this._opt.collection} (${this._opt.parameterName})",
+   "sites": [
+    "Scene/Weather/WcsCoveragesWeatherSource.ts:74"
+   ],
+   "exprs": [
+    {
+     "expr": "this._opt.collection",
+     "kind": "word"
+    },
+    {
+     "expr": "this._opt.parameterName",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._opt.collection",
+    "this._opt.parameterName"
+   ]
+  },
+  {
+   "template": "Mat Camera UB ${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:5554"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "MatDepthFail Camera UB ${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:5652"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "MatPick Camera UB ${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:5725"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "MatPick Material UB ${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:5745"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "MipmapBlit_PipelineLayout_${format}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUMipmapGenerator.ts:279"
+   ],
+   "exprs": [
+    {
+     "expr": "format",
+     "kind": "format"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "format"
+   ]
+  },
+  {
+   "template": "MipmapBlit_Pipeline_${format}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUMipmapGenerator.ts:284"
+   ],
+   "exprs": [
+    {
+     "expr": "format",
+     "kind": "format"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "format"
+   ]
+  },
+  {
+   "template": "Mipmap_BindGroup_Layer${arrayLayer}_Level${mipLevel}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUMipmapGenerator.ts:386"
+   ],
+   "exprs": [
+    {
+     "expr": "arrayLayer",
+     "kind": "number"
+    },
+    {
+     "expr": "mipLevel",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "arrayLayer",
+    "mipLevel"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Mipmap_Dst_Layer${arrayLayer}_Level${mipLevel}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUMipmapGenerator.ts:397"
+   ],
+   "exprs": [
+    {
+     "expr": "arrayLayer",
+     "kind": "number"
+    },
+    {
+     "expr": "mipLevel",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "arrayLayer",
+    "mipLevel"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Mipmap_RenderPass_Layer${arrayLayer}_Level${mipLevel}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUMipmapGenerator.ts:409"
+   ],
+   "exprs": [
+    {
+     "expr": "arrayLayer",
+     "kind": "number"
+    },
+    {
+     "expr": "mipLevel",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "arrayLayer",
+    "mipLevel"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Mipmap_Src_Layer${arrayLayer}_Level${mipLevel - 1}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUMipmapGenerator.ts:377"
+   ],
+   "exprs": [
+    {
+     "expr": "arrayLayer",
+     "kind": "number"
+    },
+    {
+     "expr": "mipLevel - 1",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "arrayLayer",
+    "mipLevel - 1"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Model Material+Textures+Feature BGL [defines=${variantHex} sampled=${sampledTextureCount} samplers=${samplerCount}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelMaterialBGLAndSamplers.ts:470"
+   ],
+   "exprs": [
+    {
+     "expr": "variantHex",
+     "kind": "hex"
+    },
+    {
+     "expr": "sampledTextureCount",
+     "kind": "number"
+    },
+    {
+     "expr": "samplerCount",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "variantHex",
+    "sampledTextureCount",
+    "samplerCount"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Model PBR PipelineLayout [defines=${variantHex}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelPipelineCache.ts:842"
+   ],
+   "exprs": [
+    {
+     "expr": "variantHex",
+     "kind": "hex"
+    }
+   ],
+   "fold": [
+    "variantHex"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Model PBR [alpha=${alphaMode},ds=${doubleSided}${variantTag}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelVertexAndColorBuilders.ts:228"
+   ],
+   "exprs": [
+    {
+     "expr": "alphaMode",
+     "kind": "word"
+    },
+    {
+     "expr": "doubleSided",
+     "kind": "word"
+    },
+    {
+     "expr": "variantTag",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "alphaMode",
+    "doubleSided",
+    "variantTag"
+   ]
+  },
+  {
+   "template": "Model PBR capture [face=${faceFormat},ds=${doubleSided}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelDerivedPipelineBuilders.ts:315"
+   ],
+   "exprs": [
+    {
+     "expr": "faceFormat",
+     "kind": "format"
+    },
+    {
+     "expr": "doubleSided",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "faceFormat",
+    "doubleSided"
+   ]
+  },
+  {
+   "template": "Model PBR pick [alpha=${alphaMode},ds=${doubleSided}]${ pickLogActive ? \" [ld]\" : \"\" }",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelDerivedPipelineBuilders.ts:81"
+   ],
+   "exprs": [
+    {
+     "expr": "alphaMode",
+     "kind": "word"
+    },
+    {
+     "expr": "doubleSided",
+     "kind": "word"
+    },
+    {
+     "expr": "pickLogActive ? \" [ld]\" : \"\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "alphaMode",
+    "doubleSided",
+    "pickLogActive ? \" [ld]\" : \"\""
+   ]
+  },
+  {
+   "template": "Model PBR pick-hover [BLEND,ds=${doubleSided}]${ pickLogActive ? \" [ld]\" : \"\" }",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelDerivedPipelineBuilders.ts:370"
+   ],
+   "exprs": [
+    {
+     "expr": "doubleSided",
+     "kind": "word"
+    },
+    {
+     "expr": "pickLogActive ? \" [ld]\" : \"\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "doubleSided",
+    "pickLogActive ? \" [ld]\" : \"\""
+   ]
+  },
+  {
+   "template": "Model PBR pick-metadata [alpha=${alphaMode},ds=${doubleSided}]${ pickLogActive ? \" [ld]\" : \"\" }",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelDerivedPipelineBuilders.ts:245"
+   ],
+   "exprs": [
+    {
+     "expr": "alphaMode",
+     "kind": "word"
+    },
+    {
+     "expr": "doubleSided",
+     "kind": "word"
+    },
+    {
+     "expr": "pickLogActive ? \" [ld]\" : \"\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "alphaMode",
+    "doubleSided",
+    "pickLogActive ? \" [ld]\" : \"\""
+   ]
+  },
+  {
+   "template": "Model PBR pick-precise pass1 [BLEND,ds=${doubleSided}]${ pickLogActive ? \" [ld]\" : \"\" }",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelDerivedPipelineBuilders.ts:431"
+   ],
+   "exprs": [
+    {
+     "expr": "doubleSided",
+     "kind": "word"
+    },
+    {
+     "expr": "pickLogActive ? \" [ld]\" : \"\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "doubleSided",
+    "pickLogActive ? \" [ld]\" : \"\""
+   ]
+  },
+  {
+   "template": "Model PBR pick-precise pass2 [BLEND,ds=${doubleSided}]${ pickLogActive ? \" [ld]\" : \"\" }",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelDerivedPipelineBuilders.ts:522"
+   ],
+   "exprs": [
+    {
+     "expr": "doubleSided",
+     "kind": "word"
+    },
+    {
+     "expr": "pickLogActive ? \" [ld]\" : \"\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "doubleSided",
+    "pickLogActive ? \" [ld]\" : \"\""
+   ]
+  },
+  {
+   "template": "Model PBR silhouette-color [alpha=${alphaMode},t=${translucent === true}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelVertexAndColorBuilders.ts:447"
+   ],
+   "exprs": [
+    {
+     "expr": "alphaMode",
+     "kind": "word"
+    },
+    {
+     "expr": "translucent === true",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "alphaMode",
+    "translucent === true"
+   ]
+  },
+  {
+   "template": "Model PBR silhouette-model [alpha=${alphaMode},ds=${doubleSided},inv=${invisible === true}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelVertexAndColorBuilders.ts:376"
+   ],
+   "exprs": [
+    {
+     "expr": "alphaMode",
+     "kind": "word"
+    },
+    {
+     "expr": "doubleSided",
+     "kind": "word"
+    },
+    {
+     "expr": "invisible === true",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "alphaMode",
+    "doubleSided",
+    "invisible === true"
+   ]
+  },
+  {
+   "template": "Model PBR snap [alpha=${alphaMode},ds=${doubleSided}] [sf=${snapFormat}]${ pickLogActive ? \" [ld]\" : \"\" }",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelDerivedPipelineBuilders.ts:183"
+   ],
+   "exprs": [
+    {
+     "expr": "alphaMode",
+     "kind": "word"
+    },
+    {
+     "expr": "doubleSided",
+     "kind": "word"
+    },
+    {
+     "expr": "snapFormat",
+     "kind": "format"
+    },
+    {
+     "expr": "pickLogActive ? \" [ld]\" : \"\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "alphaMode",
+    "doubleSided",
+    "snapFormat",
+    "pickLogActive ? \" [ld]\" : \"\""
+   ]
+  },
+  {
+   "template": "Model PBR velocity [alpha=${alphaMode},ds=${doubleSided}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelDerivedPipelineBuilders.ts:613"
+   ],
+   "exprs": [
+    {
+     "expr": "alphaMode",
+     "kind": "word"
+    },
+    {
+     "expr": "doubleSided",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "alphaMode",
+    "doubleSided"
+   ]
+  },
+  {
+   "template": "Model classification [alpha=${alphaMode},ds=${doubleSided}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelDerivedPipelineBuilders.ts:687"
+   ],
+   "exprs": [
+    {
+     "expr": "alphaMode",
+     "kind": "word"
+    },
+    {
+     "expr": "doubleSided",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "alphaMode",
+    "doubleSided"
+   ]
+  },
+  {
+   "template": "Model glTF texture ${width}x${height} (${format})${ mipLevelCount > 1 ? ",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelBuffersAndCustomShaders.ts:144"
+   ],
+   "exprs": [
+    {
+     "expr": "width",
+     "kind": "number"
+    },
+    {
+     "expr": "height",
+     "kind": "number"
+    },
+    {
+     "expr": "format",
+     "kind": "format"
+    }
+   ],
+   "fold": [
+    "width",
+    "height"
+   ],
+   "keep": [
+    "format"
+   ]
+  },
+  {
+   "template": "OIT ${shaderInfo.type} (${label})",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:4039"
+   ],
+   "exprs": [
+    {
+     "expr": "shaderInfo.type",
+     "kind": "word"
+    },
+    {
+     "expr": "label",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "shaderInfo.type",
+    "label"
+   ]
+  },
+  {
+   "template": "OIT Model [${composed.variantHex}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelPipelineCache.ts:1165"
+   ],
+   "exprs": [
+    {
+     "expr": "composed.variantHex",
+     "kind": "hex"
+    }
+   ],
+   "fold": [
+    "composed.variantHex"
+   ],
+   "keep": []
+  },
+  {
+   "template": "OIT-${config.label ?? \"unknown\"}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUOIT.ts:717"
+   ],
+   "exprs": [
+    {
+     "expr": "config.label ?? \"unknown\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "config.label ?? \"unknown\""
+   ]
+  },
+  {
+   "template": "OIT-Pipeline-${config.label ?? \"unknown\"}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUOIT.ts:731"
+   ],
+   "exprs": [
+    {
+     "expr": "config.label ?? \"unknown\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "config.label ?? \"unknown\""
+   ]
+  },
+  {
+   "template": "Ocean UB [slice ${sliceIndex}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUOceanDrawUniforms.ts:538"
+   ],
+   "exprs": [
+    {
+     "expr": "sliceIndex",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "sliceIndex"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Ocean camera UB [slice ${sliceIndex}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUOceanDrawUniforms.ts:532"
+   ],
+   "exprs": [
+    {
+     "expr": "sliceIndex",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "sliceIndex"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Ocean ifft step ${s}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUOceanComputeChain.ts:367"
+   ],
+   "exprs": [
+    {
+     "expr": "s",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "s"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Ocean ifft1 BG ${s}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUOceanComputeChain.ts:533"
+   ],
+   "exprs": [
+    {
+     "expr": "s",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "s"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Ocean ifft2 BG ${s}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUOceanComputeChain.ts:545"
+   ],
+   "exprs": [
+    {
+     "expr": "s",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "s"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Ocean render BG [${slotIdx}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUOceanDrawUniforms.ts:456"
+   ],
+   "exprs": [
+    {
+     "expr": "slotIdx",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "slotIdx"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Ocean render BG [slice ${sliceIndex}, ${foamIdx}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUOceanDrawUniforms.ts:603"
+   ],
+   "exprs": [
+    {
+     "expr": "sliceIndex",
+     "kind": "number"
+    },
+    {
+     "expr": "foamIdx",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "sliceIndex",
+    "foamIdx"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Ocean slope mip ${s}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUOceanComputeChain.ts:378"
+   ],
+   "exprs": [
+    {
+     "expr": "s",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "s"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Ocean slope mip BG ${s}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUOceanComputeChain.ts:640"
+   ],
+   "exprs": [
+    {
+     "expr": "s",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "s"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Phase8a_GBuffer_NormalRoughness_MSAA_x${sampleCount}",
+   "sites": [
+    "Scene/GBufferFramebuffer.js:108"
+   ],
+   "exprs": [
+    {
+     "expr": "sampleCount",
+     "kind": "sample-count"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "sampleCount"
+   ]
+  },
+  {
+   "template": "Phase8a_GBuffer_NormalRoughness_MSAA_x${sampleCount}_View",
+   "sites": [
+    "Scene/GBufferFramebuffer.js:115"
+   ],
+   "exprs": [
+    {
+     "expr": "sampleCount",
+     "kind": "sample-count"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "sampleCount"
+   ]
+  },
+  {
+   "template": "Pick Camera UB ${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:4121"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Pick Material UB ${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:4141"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Pick offscreen ray depth texture ${frustumIndex}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPickFramebuffer.ts:2157"
+   ],
+   "exprs": [
+    {
+     "expr": "frustumIndex",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "frustumIndex"
+   ],
+   "keep": []
+  },
+  {
+   "template": "PointCloud owner ${nextPointCloudLodOwnerId++}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudLodAndVelocity.ts:80"
+   ],
+   "exprs": [
+    {
+     "expr": "nextPointCloudLodOwnerId++",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "nextPointCloudLodOwnerId++"
+   ],
+   "keep": []
+  },
+  {
+   "template": "PointCloudEDL offscreen group ${updateOrder}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudEyeDomeLighting.ts:1410"
+   ],
+   "exprs": [
+    {
+     "expr": "updateOrder",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "updateOrder"
+   ],
+   "keep": []
+  },
+  {
+   "template": "PointCloudSort_${entryPoint}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudSortDispatcher.ts:425"
+   ],
+   "exprs": [
+    {
+     "expr": "entryPoint",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "entryPoint"
+   ]
+  },
+  {
+   "template": "PointCloudSort_GlobalMerge_k${k}_j${j}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPointCloudSortDispatcher.ts:375"
+   ],
+   "exprs": [
+    {
+     "expr": "k",
+     "kind": "number"
+    },
+    {
+     "expr": "j",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "k",
+    "j"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Polyline ${materialType}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPolylineRenderer.js:1627"
+   ],
+   "exprs": [
+    {
+     "expr": "materialType",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "materialType"
+   ]
+  },
+  {
+   "template": "Polyline ${materialType} material",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPolylineRenderer.js:1879"
+   ],
+   "exprs": [
+    {
+     "expr": "materialType",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "materialType"
+   ]
+  },
+  {
+   "template": "Polyline ${materialType} velocity",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPolylineRenderer.js:1719"
+   ],
+   "exprs": [
+    {
+     "expr": "materialType",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "materialType"
+   ]
+  },
+  {
+   "template": "Polyline Camera UB ${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:2403"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Polyline Mat Camera UB ${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:2967"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Polyline Pick Camera BG ${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitivePolylinePick.ts:440"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Polyline Pick Camera UB ${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitivePolylinePick.ts:427"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Polyline Pick Pipeline${pickLogActive ? \" [ld]\" : \"\"}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitivePolylinePick.ts:355"
+   ],
+   "exprs": [
+    {
+     "expr": "pickLogActive ? \" [ld]\" : \"\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "pickLogActive ? \" [ld]\" : \"\""
+   ]
+  },
+  {
+   "template": "PolylineColorAppearance Pick Shader${pickLogActive ? \" [ld]\" : \"\"}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitivePolylinePick.ts:330"
+   ],
+   "exprs": [
+    {
+     "expr": "pickLogActive ? \" [ld]\" : \"\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "pickLogActive ? \" [ld]\" : \"\""
+   ]
+  },
+  {
+   "template": "PostProcess-${name}-Pipeline",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPostProcessFormatPipelines.ts:64"
+   ],
+   "exprs": [
+    {
+     "expr": "name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "name"
+   ]
+  },
+  {
+   "template": "PostProcess-${name}-PipelineLayout",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPostProcessFormatPipelines.ts:60"
+   ],
+   "exprs": [
+    {
+     "expr": "name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "name"
+   ]
+  },
+  {
+   "template": "PostProcess-${name}-Shader",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPostProcessSinglePassStages.ts:466"
+   ],
+   "exprs": [
+    {
+     "expr": "name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "name"
+   ]
+  },
+  {
+   "template": "PostProcess-${name}-Uniforms",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPostProcessSinglePassStages.ts:500"
+   ],
+   "exprs": [
+    {
+     "expr": "name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "name"
+   ]
+  },
+  {
+   "template": "PostProcess-${stage.name}-BindGroup",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPostProcessSinglePassStages.ts:358"
+   ],
+   "exprs": [
+    {
+     "expr": "stage.name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "stage.name"
+   ]
+  },
+  {
+   "template": "PostProcess-${stage.name}-Pass",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPostProcessSinglePassStages.ts:367"
+   ],
+   "exprs": [
+    {
+     "expr": "stage.name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "stage.name"
+   ]
+  },
+  {
+   "template": "Primitive Camera UB ${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:3908"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Primitive PL ${shaderInfo.type}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUPrimitiveCommands.ts:3343"
+   ],
+   "exprs": [
+    {
+     "expr": "shaderInfo.type",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "shaderInfo.type"
+   ]
+  },
+  {
+   "template": "ProceduralClouds Reconstruction ${spec.key}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUCloudTemporalAndAttachments.ts:534"
+   ],
+   "exprs": [
+    {
+     "expr": "spec.key",
+     "kind": "structural-key"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "spec.key"
+   ]
+  },
+  {
+   "template": "ProceduralClouds Temporal History ${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUCloudTemporalAndAttachments.ts:271"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Property table texture ${width}x${height}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelMetadata.js:1110"
+   ],
+   "exprs": [
+    {
+     "expr": "width",
+     "kind": "number"
+    },
+    {
+     "expr": "height",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "width",
+    "height"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Renderbuffer Storage (${sampleCount}x MSAA)",
+   "sites": [
+    "Renderer/WebGPU/Stubs/WebGLStubFramebuffer.ts:371"
+   ],
+   "exprs": [
+    {
+     "expr": "sampleCount",
+     "kind": "sample-count"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "sampleCount"
+   ]
+  },
+  {
+   "template": "Shadow cast (${effectiveKey})",
+   "sites": [
+    "Renderer/WebGPU/WebGPUShadowCastPipelines.js:167"
+   ],
+   "exprs": [
+    {
+     "expr": "effectiveKey",
+     "kind": "structural-key"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "effectiveKey"
+   ]
+  },
+  {
+   "template": "Shadow cast bind group (${entry.cacheKey})",
+   "sites": [
+    "Renderer/WebGPU/WebGPUShadowMapRenderer.js:580"
+   ],
+   "exprs": [
+    {
+     "expr": "entry.cacheKey",
+     "kind": "structural-key"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "entry.cacheKey"
+   ]
+  },
+  {
+   "template": "Shadow cast pipeline (${effectiveKey})",
+   "sites": [
+    "Renderer/WebGPU/WebGPUShadowCastPipelines.js:196"
+   ],
+   "exprs": [
+    {
+     "expr": "effectiveKey",
+     "kind": "structural-key"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "effectiveKey"
+   ]
+  },
+  {
+   "template": "Shadow cube face ${i} view",
+   "sites": [
+    "Renderer/WebGPU/WebGPUShadowMapRenderer.js:96"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Shadow point pass ${passIndex} -> cube layer ${layer}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUShadowCastPipelines.js:396"
+   ],
+   "exprs": [
+    {
+     "expr": "passIndex",
+     "kind": "number"
+    },
+    {
+     "expr": "layer",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "passIndex",
+    "layer"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Staging Buffer (${size} bytes)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUBufferMapper.ts:353"
+   ],
+   "exprs": [
+    {
+     "expr": "size",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "size"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Sun procedural texture [${size}^2 ${format}]",
+   "sites": [
+    "Renderer/WebGPU/WebGPUEnvironmentRenderer.js:425"
+   ],
+   "exprs": [
+    {
+     "expr": "size",
+     "kind": "number"
+    },
+    {
+     "expr": "format",
+     "kind": "format"
+    }
+   ],
+   "fold": [
+    "size"
+   ],
+   "keep": [
+    "format"
+   ]
+  },
+  {
+   "template": "Synthetic (${this._pattern})",
+   "sites": [
+    "Scene/Weather/SyntheticWeatherSource.ts:85"
+   ],
+   "exprs": [
+    {
+     "expr": "this._pattern",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this._pattern"
+   ]
+  },
+  {
+   "template": "TAA_BG_${bindGroupSlot}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUTAAEffect.ts:411"
+   ],
+   "exprs": [
+    {
+     "expr": "bindGroupSlot",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "bindGroupSlot"
+   ],
+   "keep": []
+  },
+  {
+   "template": "TAA_History_${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUTAAEffect.ts:601"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "TAA_History_${i}_View",
+   "sites": [
+    "Renderer/WebGPU/WebGPUTAAEffect.ts:608"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Terrain IB ${tileKey}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGlobeSurfaceTileBuffers.ts:310"
+   ],
+   "exprs": [
+    {
+     "expr": "tileKey",
+     "kind": "tile-key"
+    }
+   ],
+   "fold": [
+    "tileKey"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Terrain VB ${tileKey}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGlobeSurfaceTileBuffers.ts:299"
+   ],
+   "exprs": [
+    {
+     "expr": "tileKey",
+     "kind": "tile-key"
+    }
+   ],
+   "fold": [
+    "tileKey"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Terrain shadow cast UB (${resources.shadowCastTileKey ?? \"tile\"})",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGlobeSurfaceTileBuffers.ts:517"
+   ],
+   "exprs": [
+    {
+     "expr": "resources.shadowCastTileKey ?? \"tile\"",
+     "kind": "tile-key"
+    }
+   ],
+   "fold": [
+    "resources.shadowCastTileKey ?? \"tile\""
+   ],
+   "keep": []
+  },
+  {
+   "template": "Terrain wireframe IB ${tileKey}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGlobeSurfaceWireframe.ts:330"
+   ],
+   "exprs": [
+    {
+     "expr": "tileKey",
+     "kind": "tile-key"
+    }
+   ],
+   "fold": [
+    "tileKey"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Timestamp QuerySet Frame ${index}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUTimestampProfiler.ts:373"
+   ],
+   "exprs": [
+    {
+     "expr": "index",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "index"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Timestamp Readback Buffer Frame ${index}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUTimestampProfiler.ts:387"
+   ],
+   "exprs": [
+    {
+     "expr": "index",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "index"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Timestamp Resolve Buffer Frame ${index}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUTimestampProfiler.ts:380"
+   ],
+   "exprs": [
+    {
+     "expr": "index",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "index"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Uniform Buffer (Pooled, ${alignedSize} bytes)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUContext.ts:5849"
+   ],
+   "exprs": [
+    {
+     "expr": "alignedSize",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "alignedSize"
+   ],
+   "keep": []
+  },
+  {
+   "template": "Uniform Buffer (Pooled, ${alignedSize}B)",
+   "sites": [
+    "Renderer/WebGPU/WebGPUResourceManager.ts:153"
+   ],
+   "exprs": [
+    {
+     "expr": "alignedSize",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "alignedSize"
+   ],
+   "keep": []
+  },
+  {
+   "template": "UserPostProcessStage[${this.name}] BG pass ${passIndex}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUUserPostProcessStage.ts:372"
+   ],
+   "exprs": [
+    {
+     "expr": "this.name",
+     "kind": "word"
+    },
+    {
+     "expr": "passIndex",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "passIndex"
+   ],
+   "keep": [
+    "this.name"
+   ]
+  },
+  {
+   "template": "UserPostProcessStage[${this.name}] BGL",
+   "sites": [
+    "Renderer/WebGPU/WebGPUUserPostProcessStage.ts:245"
+   ],
+   "exprs": [
+    {
+     "expr": "this.name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this.name"
+   ]
+  },
+  {
+   "template": "UserPostProcessStage[${this.name}] UBO pass ${passIndex}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUUserPostProcessStage.ts:292"
+   ],
+   "exprs": [
+    {
+     "expr": "this.name",
+     "kind": "word"
+    },
+    {
+     "expr": "passIndex",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "passIndex"
+   ],
+   "keep": [
+    "this.name"
+   ]
+  },
+  {
+   "template": "UserPostProcessStage[${this.name}] intermediate-A",
+   "sites": [
+    "Renderer/WebGPU/WebGPUUserPostProcessStage.ts:436"
+   ],
+   "exprs": [
+    {
+     "expr": "this.name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this.name"
+   ]
+  },
+  {
+   "template": "UserPostProcessStage[${this.name}] intermediate-B",
+   "sites": [
+    "Renderer/WebGPU/WebGPUUserPostProcessStage.ts:446"
+   ],
+   "exprs": [
+    {
+     "expr": "this.name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this.name"
+   ]
+  },
+  {
+   "template": "UserPostProcessStage[${this.name}] layout",
+   "sites": [
+    "Renderer/WebGPU/WebGPUUserPostProcessStage.ts:266"
+   ],
+   "exprs": [
+    {
+     "expr": "this.name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this.name"
+   ]
+  },
+  {
+   "template": "UserPostProcessStage[${this.name}] module",
+   "sites": [
+    "Renderer/WebGPU/WebGPUUserPostProcessStage.ts:231"
+   ],
+   "exprs": [
+    {
+     "expr": "this.name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this.name"
+   ]
+  },
+  {
+   "template": "UserPostProcessStage[${this.name}] pass",
+   "sites": [
+    "Renderer/WebGPU/WebGPUUserPostProcessStage.ts:391"
+   ],
+   "exprs": [
+    {
+     "expr": "this.name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this.name"
+   ]
+  },
+  {
+   "template": "UserPostProcessStage[${this.name}] pipeline",
+   "sites": [
+    "Renderer/WebGPU/WebGPUUserPostProcessStage.ts:271"
+   ],
+   "exprs": [
+    {
+     "expr": "this.name",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "this.name"
+   ]
+  },
+  {
+   "template": "ViewportQuad-BindGroup-${label || \"cmd\"}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUViewportQuad.ts:378",
+    "Renderer/WebGPU/WebGPUViewportQuad.ts:395"
+   ],
+   "exprs": [
+    {
+     "expr": "label || \"cmd\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "label || \"cmd\""
+   ]
+  },
+  {
+   "template": "ViewportQuad-Pipeline-${label || \"cmd\"}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUViewportQuad.ts:309"
+   ],
+   "exprs": [
+    {
+     "expr": "label || \"cmd\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "label || \"cmd\""
+   ]
+  },
+  {
+   "template": "ViewportQuad-Shader-${label || \"cmd\"}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUViewportQuad.ts:277"
+   ],
+   "exprs": [
+    {
+     "expr": "label || \"cmd\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "label || \"cmd\""
+   ]
+  },
+  {
+   "template": "ViewportQuad-UBO-${label || \"cmd\"}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUViewportQuad.ts:611",
+    "Renderer/WebGPU/WebGPUViewportQuad.ts:628",
+    "Renderer/WebGPU/WebGPUViewportQuad.ts:691",
+    "Renderer/WebGPU/WebGPUViewportQuad.ts:713"
+   ],
+   "exprs": [
+    {
+     "expr": "label || \"cmd\"",
+     "kind": "word"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "label || \"cmd\""
+   ]
+  },
+  {
+   "template": "VolumetricFog_TemporalHistory_${i}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUVolumetricFogRenderer.ts:364"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "VolumetricFog_TemporalHistory_${i}_SampleView",
+   "sites": [
+    "Renderer/WebGPU/WebGPUVolumetricFogRenderer.ts:380"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "VolumetricFog_TemporalHistory_${i}_StorageView",
+   "sites": [
+    "Renderer/WebGPU/WebGPUVolumetricFogRenderer.ts:376"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "ctx-${host._id}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUContextCullerPool.ts:107"
+   ],
+   "exprs": [
+    {
+     "expr": "host._id",
+     "kind": "guid"
+    }
+   ],
+   "fold": [
+    "host._id"
+   ],
+   "keep": []
+  },
+  {
+   "template": "ctx-${host._id}-cascade-${idx}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUContextCullerPool.ts:238"
+   ],
+   "exprs": [
+    {
+     "expr": "host._id",
+     "kind": "guid"
+    },
+    {
+     "expr": "idx",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "host._id",
+    "idx"
+   ],
+   "keep": []
+  },
+  {
+   "template": "ctx-${host._id}-frustum-${idx}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUContextCullerPool.ts:173"
+   ],
+   "exprs": [
+    {
+     "expr": "host._id",
+     "kind": "guid"
+    },
+    {
+     "expr": "idx",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "host._id",
+    "idx"
+   ],
+   "keep": []
+  },
+  {
+   "template": "ctx-${host._id}-translucent",
+   "sites": [
+    "Renderer/WebGPU/WebGPUContextCullerPool.ts:290"
+   ],
+   "exprs": [
+    {
+     "expr": "host._id",
+     "kind": "guid"
+    }
+   ],
+   "fold": [
+    "host._id"
+   ],
+   "keep": []
+  },
+  {
+   "template": "ctx-${this._id}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUContext.ts:7553"
+   ],
+   "exprs": [
+    {
+     "expr": "this._id",
+     "kind": "guid"
+    }
+   ],
+   "fold": [
+    "this._id"
+   ],
+   "keep": []
+  },
+  {
+   "template": "featureId_${i}",
+   "sites": [
+    "Scene/GltfLoader.js:2839"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  },
+  {
+   "template": "featureId_${nextFeatureIdIndex}",
+   "sites": [
+    "Scene/GltfLoader.js:2882"
+   ],
+   "exprs": [
+    {
+     "expr": "nextFeatureIdIndex",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "nextFeatureIdIndex"
+   ],
+   "keep": []
+  },
+  {
+   "template": "glTF sampler ${key}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUModelPipelineCache.ts:1899"
+   ],
+   "exprs": [
+    {
+     "expr": "key",
+     "kind": "structural-key"
+    }
+   ],
+   "fold": [],
+   "keep": [
+    "key"
+   ]
+  },
+  {
+   "template": "imagery_merc_${baseKey}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGlobeSurfaceTextures.ts:440"
+   ],
+   "exprs": [
+    {
+     "expr": "baseKey",
+     "kind": "tile-key"
+    }
+   ],
+   "fold": [
+    "baseKey"
+   ],
+   "keep": []
+  },
+  {
+   "template": "imagery_reproj_${baseKey}",
+   "sites": [
+    "Renderer/WebGPU/WebGPUGlobeSurfaceTextures.ts:476"
+   ],
+   "exprs": [
+    {
+     "expr": "baseKey",
+     "kind": "tile-key"
+    }
+   ],
+   "fold": [
+    "baseKey"
+   ],
+   "keep": []
+  },
+  {
+   "template": "instanceFeatureId_${i}",
+   "sites": [
+    "Scene/GltfLoader.js:3018",
+    "Scene/GltfLoader.js:3050"
+   ],
+   "exprs": [
+    {
+     "expr": "i",
+     "kind": "number"
+    }
+   ],
+   "fold": [
+    "i"
+   ],
+   "keep": []
+  }
+ ]
+}

@@ -31,7 +31,10 @@ import nodeTest from "node:test";
 import { fileURLToPath } from "node:url";
 import { bundle, mutateOrFail } from "./lib/engine-stub-bundler.mjs";
 import { shaderDefines } from "./lib/wgsl-variant.mjs";
-import { composeRendererTemplate } from "./lib/engine-shader-source.mjs";
+import {
+  composeRendererTemplate,
+  readEngineShader,
+} from "./lib/engine-shader-source.mjs";
 
 Error.stackTraceLimit = 0;
 
@@ -67,24 +70,19 @@ const TYPED_SHADER_SOURCES = {
   "../../Shaders/WebGPU/Environment/CloudScalarZeroMacro.js":
     "export default " +
     JSON.stringify(
-      readFileSync(
-        resolve(
-          ENGINE_SOURCE,
-          "Shaders/WebGPU/Environment/CloudScalarZeroMacro.wgsl",
-        ),
-        "utf8",
-      ),
+      readEngineShader("Shaders/WebGPU/Environment/CloudScalarZeroMacro.wgsl", {
+        eol: "native",
+      }),
     ) +
     ";",
   "../../Shaders/WebGPU/Environment/CloudScalarZeroDetail.js":
     "export default " +
     JSON.stringify(
-      readFileSync(
-        resolve(
-          ENGINE_SOURCE,
-          "Shaders/WebGPU/Environment/CloudScalarZeroDetail.wgsl",
-        ),
-        "utf8",
+      readEngineShader(
+        "Shaders/WebGPU/Environment/CloudScalarZeroDetail.wgsl",
+        {
+          eol: "native",
+        },
       ),
     ) +
     ";",
@@ -782,9 +780,9 @@ async function loadIntegrationHarness({
     'import CloudCollection from "../../Scene/CloudCollection.js";',
     'import { ShaderDefineHi } from "./WebGPUShaderDefines.js";',
     'import CloudVolumetrics from "../../Scene/CloudVolumetrics.js";',
-    'import JulianDate from "../../Core/JulianDate.js";',
+    'import { JulianDate } from "@cesium/core";',
     'import CloudTypeProfile from "../../Scene/CloudTypeProfile.js";',
-    'import DeveloperError from "../../Core/DeveloperError.js";',
+    'import { DeveloperError } from "@cesium/core";',
     "export { ShaderDefineHi, CloudVolumetrics, JulianDate, CloudTypeProfile, DeveloperError,executePostFrustumChain, executeEnvironmentalEffects, beginCloudFrameAttempt, finishNegativeCloudFrameAttempt, prepareCloudFrameAndEncodeMask, isPreparedCloudFrame, completePreparedCloudMask, executePreparedCloudFrame, cancelPreparedCloudFrame, ensureCloudCache, executeProceduralClouds, getCloudTransmittanceView, setCloudTransmittanceCapture, GodRayEffect, configureWebGPUPostProcessPipeline, WebGPUSceneRenderer, WebGPUPostProcessPipeline, WebGPUContext, CloudCollection };",
   ].join("\n");
   return bundle({
@@ -3326,12 +3324,18 @@ test("the half-resolution emission request compiles the selected march's live fe
         // bridge's own selectedDefinesHi field is not the one removed.
         mutate: (source) => {
           const eol = source.includes("\r\n") ? "\r\n" : "\n";
+          // The call is written one argument a line.
+          const call = [
+            "          CLOUD_HALF_FORMAT,",
+            "          true,",
+            "          {",
+          ].join(eol);
           return replaceExactlyOnce(
             source,
-            "CLOUD_HALF_FORMAT, true, {" +
+            call +
               eol +
-              "          selectedDefinesHi: cache.selectedMarchDefinesHi,",
-            "CLOUD_HALF_FORMAT, true, {",
+              "            selectedDefinesHi: cache.selectedMarchDefinesHi,",
+            call,
             "emission request without the selected march's recipe",
           );
         },

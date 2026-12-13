@@ -309,6 +309,9 @@ describe("Horizon 3 Pillar 6: Atmosphere Physics, Optics & Noise", () => {
           aerosolNoiseStrength: 0.45,
           rayleighDepolarization: 0.0279,
           improvedMiePhase: true,
+          // Depolarization and the Draine phase reach the haze with the extended
+          // scattering the sky opts into.
+          lutExtendedScattering: true,
         },
       },
     );
@@ -386,6 +389,10 @@ describe("Horizon 3 Pillar 6: Atmosphere Physics, Optics & Noise", () => {
     };
 
     const customSky = new SkyAtmosphere(Ellipsoid.WGS84);
+    // The LUT bake follows the sky's coefficients and phase options only when
+    // the page opts in.
+    customSky.lutFollowsAtmosphereCoefficients = true;
+    customSky.lutExtendedScattering = true;
     customSky.atmosphereRayleighCoefficient = new Cartesian3(
       6e-6,
       14e-6,

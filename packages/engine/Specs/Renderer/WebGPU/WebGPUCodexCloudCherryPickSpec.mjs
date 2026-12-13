@@ -353,10 +353,13 @@ describe("Codex Cloud Cherry-Picks Verification", () => {
       _frameState: { useLogDepth: true },
       cloudVolumetrics: { enabled: true },
     };
+    // Retention is opt-in through the context option
+    // `retainCloudVisibilityDepth`.
     const forwardContext = {
       pickDepthFullFrustumLogEncode: true,
       _reverseZ: false,
       hasVolumetricCloudRequest: true,
+      _options: { retainCloudVisibilityDepth: true },
     };
 
     assert.equal(

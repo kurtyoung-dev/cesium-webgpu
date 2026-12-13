@@ -606,10 +606,17 @@ test("the day/night alpha ramps read the selected light on both backends", () =>
     ),
     "the WGSL night-alpha enum gate must stay removed",
   );
+  // Both alpha arms take the ramped `opacity`: the display-referred arm as
+  // the blue mix, the linear-HDR arm as the same mix over a bounded blue.
   pin(
     skyAtmosphereWgsl,
-    /let\s+alpha\s*=\s*mix\(finalColor\.b,\s*1\.0,\s*opacity\);/,
+    /\}\s*else\s*\{\s*alpha\s*=\s*mix\(finalColor\.b,\s*1\.0,\s*opacity\);/,
     "WGSL alpha",
+  );
+  pin(
+    skyAtmosphereWgsl,
+    /alpha\s*=\s*clamp\(mix\(boundedBlue,\s*1\.0,\s*opacity\),\s*0\.0,\s*1\.0\);/,
+    "WGSL linear-HDR alpha",
   );
 });
 

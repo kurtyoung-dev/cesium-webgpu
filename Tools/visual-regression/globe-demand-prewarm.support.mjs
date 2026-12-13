@@ -34,6 +34,7 @@ const read = (name, installed = false) =>
 const real = [
   "WebGPUGlobeSurfaceRenderer.ts",
   "WebGPUGlobeSurfacePipelines.ts",
+  "WebGPUSceneFBTargetHelpers.ts",
   "WebGPUGlobeSurfacePipelineKey.ts",
   "WebGPUGlobeSurfaceShaders.ts",
   "WebGPUGlobeSurfaceTypes.ts",
@@ -88,10 +89,11 @@ export async function load({
           },
           label: "explicit Source override " + name,
         })),
+    // The scene warm-up takes `defined` from `@cesium/core`; the bundler's
+    // package stub keeps that export real because `real` names `defined.js`.
     stubSources: {
       "./WebGPUGlobeSurfaceWarmup.js": stripTypeScriptTypes(warm),
       "./GlobeSurfacePipelineWarmup.js": stripTypeScriptTypes(sceneWarm),
-      "../Core/defined.js": read("Core/defined.js"),
     },
   });
 }

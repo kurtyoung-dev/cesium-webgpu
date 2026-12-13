@@ -1,7 +1,9 @@
 /**
  * Pure-Node verification of Phase 4 Wave 2 WebGPU fixes:
  *   1. QuadtreePrimitive.render skips medium-queue reload for CULLED_BUT_NEEDED
- *      tiles that already hold a mesh when frameState.context.isWebGPU is true.
+ *      tiles whose terrain state is READY and that draw from the mesh (no
+ *      vertex array), whichever backend the context is, and keeps reloading
+ *      a tile whose terrain is still on its way to READY.
  *   2. WebGPUParticleSystemRenderer & WebGPUParticleComputeDispatcher share
  *      device-scoped bind-group and pipeline layouts across multiple systems
  *      without destroying shared device resources on per-system teardown or
@@ -34,6 +36,7 @@ import GeographicTilingScheme from "../../../Source/Core/GeographicTilingScheme.
 import Pass from "../../../Source/Renderer/Pass.js";
 import QuadtreePrimitive from "../../../Source/Scene/QuadtreePrimitive.js";
 import QuadtreeTileLoadState from "../../../Source/Scene/QuadtreeTileLoadState.js";
+import TerrainState from "../../../Source/Scene/TerrainState.js";
 import { bundle } from "../../../../../Tools/visual-regression/lib/engine-stub-bundler.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -163,7 +166,7 @@ function createFakeDevice() {
   };
 }
 
-test("QuadtreePrimitive skips medium reload for CULLED_BUT_NEEDED mesh tiles on WebGPU", () => {
+test("QuadtreePrimitive skips medium reload for CULLED_BUT_NEEDED tiles whose terrain is READY and that draw from the mesh", () => {
   const tilingScheme = new GeographicTilingScheme({
     ellipsoid: Ellipsoid.WGS84,
     numberOfLevelZeroTilesX: 1,
@@ -210,15 +213,21 @@ test("QuadtreePrimitive skips medium reload for CULLED_BUT_NEEDED mesh tiles on 
   const initFs = makeFrameState(true, 1);
   prim.beginFrame(initFs);
   prim.render(initFs);
-  for (const tile of prim._levelZeroTiles) {
-    tile.state = QuadtreeTileLoadState.LOADING;
-    tile.renderable = true;
-    tile.data = {
-      vertexArray: undefined,
-      mesh: { vertices: new Float32Array(3), indices: new Uint16Array(3) },
-    };
-  }
+  const setTerrainState = (terrainState) => {
+    for (const tile of prim._levelZeroTiles) {
+      tile.state = QuadtreeTileLoadState.LOADING;
+      tile.renderable = true;
+      tile.data = {
+        terrainState,
+        vertexArray: undefined,
+        mesh: { vertices: new Float32Array(3), indices: new Uint16Array(3) },
+      };
+    }
+  };
 
+  // READY terrain drawn from the mesh is loaded: nothing is queued again, and
+  // the backend does not decide it.
+  setTerrainState(TerrainState.READY);
   const webgpuFrameState = makeFrameState(true, 2);
   prim.beginFrame(webgpuFrameState);
   prim.render(webgpuFrameState);
@@ -227,6 +236,14 @@ test("QuadtreePrimitive skips medium reload for CULLED_BUT_NEEDED mesh tiles on 
   const webglFrameState = makeFrameState(false, 3);
   prim.beginFrame(webglFrameState);
   prim.render(webglFrameState);
+  assert.equal(prim._tileLoadQueueMedium.length, 0);
+
+  // A mesh alone is not enough: until the terrain is READY the tile keeps
+  // its place in the load queue.
+  setTerrainState(TerrainState.TRANSFORMED);
+  const loadingFrameState = makeFrameState(true, 4);
+  prim.beginFrame(loadingFrameState);
+  prim.render(loadingFrameState);
   assert.ok(prim._tileLoadQueueMedium.length >= 1);
 });
 

@@ -36,7 +36,6 @@ import {
   getOrCreateFogCompositeBindGroup,
   getOrCreateFogTemporalResolveBindGroup,
   getVolumetricFogShaderModuleCache,
-  prewarmVolumetricFogCompositePipelineAsync,
   type FogCompositeBindGroupEntry,
   type FogTemporalResolveBindGroupEntry,
   type GroundFogDiagnostics,
@@ -172,6 +171,7 @@ class WebGPUVolumetricFogRenderer {
   private _resolveQuality(
     quality: string | undefined,
     scene: CesiumScene | undefined,
+    autoFromDeviceLimits = false,
   ): QualityKey {
     if (quality === "high" || quality === "medium" || quality === "low") {
       return quality;
@@ -191,6 +191,10 @@ class WebGPUVolumetricFogRenderer {
       typeof vpt.resolveInitialQualityTier === "function"
     ) {
       return vpt.resolveInitialQualityTier(this._device);
+    }
+    // Without the opt-in, "auto" is the conservative low grid.
+    if (!autoFromDeviceLimits) {
+      return "low";
     }
     const limits = this._device?.limits;
     const maxStorage = limits?.maxStorageBufferBindingSize ?? 0;
@@ -212,11 +216,6 @@ class WebGPUVolumetricFogRenderer {
       this._device,
       quality,
       this._computePipelineCache,
-    );
-    prewarmVolumetricFogCompositePipelineAsync(
-      this._device,
-      this._resources,
-      resolveSceneDepthStencil,
     );
     return this._resources;
   }
@@ -320,7 +319,11 @@ class WebGPUVolumetricFogRenderer {
 
     this._computePipelineCache = context.webgpuComputePipelineCache ?? null;
 
-    const quality = this._resolveQuality(vf?.quality, scene);
+    const quality = this._resolveQuality(
+      vf?.quality,
+      scene,
+      vf?.autoQualityFromDeviceLimits === true,
+    );
     const r = this._ensureResources(quality);
 
     if (!this._snapshotRegistered && scene && scene.snapshotMode) {

@@ -455,6 +455,8 @@ describe("Wave 2B Wasm 3.0 Relaxed-SIMD, arena slot cap, fused worker quantized-
     };
 
     WasmLoaderMod = await import("../../../Source/Scene/WasmLoader.js");
+    // These cases exercise the WebAssembly acceleration paths, which are off unless enabled.
+    WasmLoaderMod.default.accelerationEnabled = true;
     ({ default: WasmFeatureDetection } =
       await import("../../../Source/Core/WasmFeatureDetection.js"));
     ({ default: WasmQuantizedMeshBridge } =
@@ -1464,17 +1466,13 @@ describe("Wave 2B Wasm 3.0 Relaxed-SIMD, arena slot cap, fused worker quantized-
       "packages/engine/Source/Workers/createVerticesFromQuantizedTerrainMesh.js",
     );
     const workerSrc = readFileSync(workerSrcPath, "utf8");
-    const targetBranch =
-      "if (!parameters._forceJSFallback && vertexCount >= threshold)";
+    const targetBranch = "WasmLoader.accelerationEnabled &&";
     assert.ok(
       workerSrc.includes(targetBranch),
       "expected target WASM dispatch guard in createVerticesFromQuantizedTerrainMesh.js",
     );
     const mutatedWorkerSrc = workerSrc
-      .replace(
-        targetBranch,
-        "if (false && !parameters._forceJSFallback && vertexCount >= threshold)",
-      )
+      .replace(targetBranch, "false && WasmLoader.accelerationEnabled &&")
       .replace(
         /from\s+"(\.\.?\/[^"]+)"/g,
         (match, rel) =>
@@ -1545,9 +1543,11 @@ describe("Wave 2B Wasm 3.0 Relaxed-SIMD, arena slot cap, fused worker quantized-
       "packages/engine/Source/Core/CesiumTerrainProviderHelpers.js",
     );
     const helpersSrc = readFileSync(helpersSrcPath, "utf8");
-    assert.ok(helpersSrc.includes("_rawQuantizedMesh: true"));
+    const rawDeferral =
+      "const rawQuantizedMesh = WasmFeatureDetection.isAccelerationEnabled();";
+    assert.ok(helpersSrc.includes(rawDeferral));
     const mutatedHelpersSrc = helpersSrc
-      .replace("_rawQuantizedMesh: true", "_rawQuantizedMesh: false")
+      .replace(rawDeferral, "const rawQuantizedMesh = false;")
       .replace(
         /from\s+"(\.\.?\/[^"]+)"/g,
         (match, rel) =>

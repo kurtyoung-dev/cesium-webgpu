@@ -12,6 +12,7 @@ import InstancingPipelineStage from "./InstancingPipelineStage.js";
 import ModelMatrixUpdateStage from "./ModelMatrixUpdateStage.js";
 import NodeStatisticsPipelineStage from "./NodeStatisticsPipelineStage.js";
 import WasmMatrixBridge from "../WasmMatrixBridge.js";
+import { isCesiumWasmAccelerationEnabled } from "../WasmLoader.js";
 
 const scratchNodeWorldTransform = new Matrix4();
 const scratchInverseNodeWorldTransform = new Matrix4();
@@ -314,41 +315,43 @@ class ModelRuntimeNode {
       scratchInverseNodeWorldTransform,
     );
 
-    const matrixBridge = getJointMatrixBridge();
-    const threshold =
-      this._wasmJointThresholdOverride ?? matrixBridge.threshold;
-    if (length >= threshold) {
-      if (!matrixBridge.wasmReady) {
-        void matrixBridge.loadWasm();
-      } else {
-        const totalFloats = length * 16;
-        if (
-          !defined(_jointRightScratch) ||
-          _jointRightScratch.length < totalFloats
-        ) {
-          _jointRightScratch = new Float32Array(totalFloats);
-          _jointOutScratch = new Float32Array(totalFloats);
-        }
-
-        Matrix4.toArray(inverseNodeWorldTransform, scratchLeftMatrixF32);
-        for (let i = 0; i < length; i++) {
-          Matrix4.pack(skinJointMatrices[i], _jointRightScratch, i * 16);
-        }
-
-        matrixBridge.batchPreMultiplyMatrices(
-          scratchLeftMatrixF32,
-          _jointRightScratch,
-          length,
-          _jointOutScratch,
-        );
-
-        for (let i = 0; i < length; i++) {
-          if (!defined(computedJointMatrices[i])) {
-            computedJointMatrices[i] = new Matrix4();
+    if (isCesiumWasmAccelerationEnabled()) {
+      const matrixBridge = getJointMatrixBridge();
+      const threshold =
+        this._wasmJointThresholdOverride ?? matrixBridge.threshold;
+      if (length >= threshold) {
+        if (!matrixBridge.wasmReady) {
+          void matrixBridge.loadWasm();
+        } else {
+          const totalFloats = length * 16;
+          if (
+            !defined(_jointRightScratch) ||
+            _jointRightScratch.length < totalFloats
+          ) {
+            _jointRightScratch = new Float32Array(totalFloats);
+            _jointOutScratch = new Float32Array(totalFloats);
           }
-          Matrix4.unpack(_jointOutScratch, i * 16, computedJointMatrices[i]);
+
+          Matrix4.toArray(inverseNodeWorldTransform, scratchLeftMatrixF32);
+          for (let i = 0; i < length; i++) {
+            Matrix4.pack(skinJointMatrices[i], _jointRightScratch, i * 16);
+          }
+
+          matrixBridge.batchPreMultiplyMatrices(
+            scratchLeftMatrixF32,
+            _jointRightScratch,
+            length,
+            _jointOutScratch,
+          );
+
+          for (let i = 0; i < length; i++) {
+            if (!defined(computedJointMatrices[i])) {
+              computedJointMatrices[i] = new Matrix4();
+            }
+            Matrix4.unpack(_jointOutScratch, i * 16, computedJointMatrices[i]);
+          }
+          return;
         }
-        return;
       }
     }
 

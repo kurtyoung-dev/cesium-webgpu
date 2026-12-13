@@ -33,10 +33,6 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import Transforms from "../../packages/engine/Source/Core/Transforms.js";
-import VerticalDatum from "../../packages/engine/Source/Core/VerticalDatum.js";
-import FeatureRendererKey from "../../packages/engine/Source/Renderer/FeatureRendererKey.js";
-import OceanSurfacePrimitive from "../../packages/engine/Source/Scene/OceanSurfacePrimitive.js";
 import { readEngineShader } from "./lib/engine-shader-source.mjs";
 import { mutateOrFail } from "./lib/engine-stub-bundler.mjs";
 import { importMutated } from "./lib/import-mutated.mjs";
@@ -52,6 +48,19 @@ import {
   vec2,
   vec4,
 } from "./lib/wgsl-mini-eval.mjs";
+
+import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
+
+enableEngineTsResolution();
+
+const { default: Transforms } =
+  await import("../../packages/engine/Source/Core/Transforms.js");
+const { default: VerticalDatum } =
+  await import("../../packages/engine/Source/Core/VerticalDatum.js");
+const { default: FeatureRendererKey } =
+  await import("../../packages/engine/Source/Renderer/FeatureRendererKey.js");
+const { default: OceanSurfacePrimitive } =
+  await import("../../packages/engine/Source/Scene/OceanSurfacePrimitive.js");
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PRIMITIVE_PATH = path.resolve(

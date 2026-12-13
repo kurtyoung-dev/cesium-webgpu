@@ -21,24 +21,13 @@ const sourceSalt = 0x535a0001;
 const fixedOrbitFlags = 13615;
 const fixedSourceSalt = 0x535a0002;
 
-/** Substitutes exact packed quality reads in the fragment while retaining comments. */
+/**
+ * Substitutes every exact packed quality read in the fragment with the fixed
+ * flags. Only the read itself is matched, inside comments too, so a source and
+ * its comment-stripped build flavour yield the same code.
+ */
 export function fixedCloudQualitySource(source: string, flags: number): string {
-  const replacement = `${String(flags)}u`;
-  return source
-    .split("\n")
-    .map((line) => {
-      const commentIndex = line.indexOf("//");
-      if (commentIndex === -1) {
-        return line.replaceAll("u32(cloud.qualityFlags)", replacement);
-      }
-      return (
-        line
-          .slice(0, commentIndex)
-          .replaceAll("u32(cloud.qualityFlags)", replacement) +
-        line.slice(commentIndex)
-      );
-    })
-    .join("\n");
+  return source.replace(/u32\(cloud\.qualityFlags\)/g, `${String(flags)}u`);
 }
 const usefulOrdinarySubmissions = 2;
 

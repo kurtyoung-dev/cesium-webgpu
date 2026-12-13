@@ -17,6 +17,15 @@ const pickHelperSourceUrl = new URL(
   "../../packages/engine/Source/Renderer/WebGPU/WebGPUPickCommandHelpers.ts",
   import.meta.url,
 );
+// The builder takes its scene-framebuffer targets from this dependency-free
+// module; the real helper is handed to the extracted code so the targets it
+// returns are the ones the engine builds.
+const { makeSceneFBTargets } = await import(
+  new URL(
+    "../../packages/engine/Source/Renderer/WebGPU/WebGPUSceneFBTargetHelpers.ts",
+    import.meta.url,
+  ).href
+);
 
 const DebugFragmentMode = Object.freeze({
   NONE: 0,
@@ -161,7 +170,11 @@ export { buildGlobePickPipelineDescriptor, selectPickPipeline };
   });
   const module = { exports: {} };
   // eslint-disable-next-line no-new-func
-  new Function("module", "exports", code)(module, module.exports);
+  new Function("module", "exports", "makeSceneFBTargets", code)(
+    module,
+    module.exports,
+    makeSceneFBTargets,
+  );
   assert.equal(
     typeof module.exports.buildPipelineDescriptor,
     "function",

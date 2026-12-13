@@ -160,10 +160,16 @@ function buildCwt1Fixtures(magicCwt1, lakeBuf, riverBuf, col, row) {
   return { directoryBuf, payload, payloadOffset: dirBytes };
 }
 
-const CORE_DEFAULTS =
-  "Cartesian3 Cartographic Ellipsoid EncodedCartesian3 GeoidUndulationGrid Matrix3 Matrix4 Rectangle Transforms VerticalDatum WebMercatorProjection"
+// The math modules live in `@cesium/core`; the geoid, transform and datum
+// modules are still in the engine's own `Core/`.
+const CORE_DEFAULTS = [
+  ..."Cartesian3 Cartographic Ellipsoid EncodedCartesian3 Matrix3 Matrix4 Rectangle WebMercatorProjection"
     .split(" ")
-    .map((n) => `export { default as ${n} } from '../../Core/${n}.js';`);
+    .map((n) => `export { ${n} } from '@cesium/core';`),
+  ..."GeoidUndulationGrid Transforms VerticalDatum"
+    .split(" ")
+    .map((n) => `export { default as ${n} } from '../../Core/${n}.js';`),
+];
 
 const WEBGPU_ENTRY_SOURCE = [
   "export * from './WebGPUGlobeSurfaceTypes.js';",
@@ -178,7 +184,7 @@ const WEBGPU_ENTRY_SOURCE = [
 ].join("\n");
 
 const WEBGPU_REAL =
-  "WebGPUGlobeSurfaceTypes.ts WebGPUGlobeSurfaceWaterUB.ts WebGPUGlobeSurfaceCameraUB.ts WebGPUGlobeSurfaceCameraBlocksUB.ts WebGPUGlobeSurfaceTileUB.ts WebGPUGlobeSurfaceTileBlocksUB.ts WebGPUGlobeTunables.ts WebGPUVectorTileResources.ts WebGPUGlobeLightingFade.ts WebGPUGlobeFragmentDebug.ts WebGPUCloudShadowFrame.ts WebGPUOceanRenderer.ts WebGPUOceanLifecycle.ts WebGPUOceanDrawUniforms.ts webgpuTypeHelpers.ts CelestialWaterReflection.js GlobeNightImagery.js GlobeOceanWaveClock.js resolveImageryLayerValue.js SceneMode.js ShadowMode.js SplitDirection.js".split(
+  "WebGPUGlobeSurfaceTypes.ts WebGPUGlobeSurfaceWaterUB.ts WebGPUGlobeSurfaceCameraUB.ts WebGPUGlobeSurfaceCameraBlocksUB.ts WebGPUGlobeSurfaceTileUB.ts WebGPUGlobeSurfaceTileBlocksUB.ts GlobeSurfaceWeathering.ts WebGPUGlobeTunables.ts WebGPUVectorTileResources.ts WebGPUGlobeLightingFade.ts WebGPUGlobeFragmentDebug.ts WebGPUCloudShadowFrame.ts WebGPUOceanRenderer.ts WebGPUOceanLifecycle.ts WebGPUOceanDrawUniforms.ts webgpuTypeHelpers.ts CelestialWaterReflection.js GlobeNightImagery.js GlobeOceanWaveClock.js resolveImageryLayerValue.js SceneMode.js ShadowMode.js SplitDirection.js".split(
     " ",
   );
 
@@ -193,7 +199,6 @@ const WEBGPU_STUBS = {
     "export const recordLogDepthEncoder = () => {}; export const isWebGPULogDepthActive = () => false;",
   "./WebGPUGlobeSurfaceTextures.js":
     "export const resolveImageryProjection = (_h, ti) => ({ isMercator: Boolean(ti?.useWebMercatorT) });",
-  "../../Core/JulianDate.js": "export default {};",
   "../../Core/TideModel.js":
     "export default { computeTideHeight: () => 0.25 };",
   "../../Shaders/WebGPU/Ocean/OceanSurface.js":
@@ -258,10 +263,18 @@ test("1. All 5 plan-named files and all 6 extracted companion modules stay stric
     const abs = path.join(engineSource, rel);
     assert.ok(fs.existsSync(abs), `expected engine file to exist: ${rel}`);
     const buf = fs.readFileSync(abs);
-    assert.equal(
-      buf.filter((b) => b === 13).length,
-      0,
-      `${rel} must contain 0 CR bytes`,
+    // The committed blob is LF. A checkout with `core.autocrlf=true` turns
+    // every line ending into CRLF, so a uniformly CRLF file is that same
+    // blob; a lone CR, or a mix of the two endings, is refused everywhere.
+    const crCount = buf.filter((b) => b === 13).length;
+    const lfCount = buf.filter((b) => b === 10).length;
+    const crlfCount = buf.filter(
+      (b, i) => b === 13 && buf[i + 1] === 10,
+    ).length;
+    assert.equal(crlfCount, crCount, `${rel} must contain no lone CR byte`);
+    assert.ok(
+      crCount === 0 || crCount === lfCount,
+      `${rel} must not mix LF and CRLF line endings (${crCount} CR, ${lfCount} LF)`,
     );
     assert.equal(buf[buf.length - 1], 10, `${rel} must end with trailing LF`);
     const wcLines = buf.filter((b) => b === 10).length;

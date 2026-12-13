@@ -9,7 +9,10 @@ import {
   modelPrimitiveState,
   type ModelTopologyRealization,
 } from "./WebGPUModelTopology.js";
-import { SNORM_10_10_10_2_VERTEX_FORMAT } from "./WebGPUModelVertexPacking.js";
+import {
+  SNORM_10_10_10_2_VERTEX_FORMAT,
+  shouldPackModelNormalsTangents,
+} from "./WebGPUModelVertexPacking.js";
 import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
 
 export const ALPHA_OPAQUE = 0;
@@ -25,7 +28,10 @@ export function createVertexBufferLayout(
 ): GPUVertexBufferLayout[] {
   const packNormalsTangents =
     packNormalsTangentsOverride ??
-    getDeviceRuntimeCapabilities(device).snorm1010102;
+    shouldPackModelNormalsTangents(
+      device,
+      getDeviceRuntimeCapabilities(device).snorm1010102,
+    );
   const layout: GPUVertexBufferLayout[] = [
     {
       arrayStride: 12,

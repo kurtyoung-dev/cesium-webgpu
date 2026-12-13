@@ -248,12 +248,14 @@ test("lost identity, sticky source intent and inert packed eligibility fail the 
       }),
     assert.AssertionError,
   );
+  // Both anchors are prepareCloudMarchVariant's own lines: cloudMarchRecipeKey
+  // above it reads the same recipe field.
   const wrong = kit.makeEngine({
     mutations: {
       [gpu + "WebGPUCloudMarchPipelines.ts"]: (s) =>
         s.replace(
-          "const definesExt = recipe.definesExt ?? 0;",
-          "const definesExt = 0;",
+          "const { format, definesHi } = recipe;\n  const definesExt = recipe.definesExt ?? 0;",
+          "const { format, definesHi } = recipe;\n  const definesExt = 0;",
         ),
     },
   });
@@ -261,7 +263,10 @@ test("lost identity, sticky source intent and inert packed eligibility fail the 
   const wrongKey = kit.makeEngine({
     mutations: {
       [gpu + "WebGPUCloudMarchPipelines.ts"]: (s) =>
-        s.replace('${definesExt ? `:ext=${definesExt}` : ""}', ""),
+        s.replace(
+          'const ordinaryKey = `${format}:${definesHi}${definesExt ? `:ext=${definesExt}` : ""}',
+          "const ordinaryKey = `${format}:${definesHi}",
+        ),
     },
   });
   await assert.rejects(() => cachePredicate(wrongKey), assert.AssertionError);

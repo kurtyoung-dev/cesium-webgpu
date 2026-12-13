@@ -130,6 +130,8 @@ export function updateAerialPerspectiveFrameData(
       atmosphereMieAnisotropy?: number;
       atmosphereOzoneCoefficient?: { x: number; y: number; z: number };
       ozone?: boolean;
+      lutFollowsAtmosphereCoefficients?: boolean;
+      lutExtendedScattering?: boolean;
       rayMarchJitterStrength?: number;
       aerosolNoiseStrength?: number;
       rayleighDepolarization?: number;
@@ -137,6 +139,7 @@ export function updateAerialPerspectiveFrameData(
       linearHdrOutput?: boolean;
     };
     unifiedLinearHdr?: boolean;
+    highDynamicRange?: boolean;
     // Opt-in froxel fast path, nested under the aerial-perspective opt-in.
     aerialPerspectiveFroxel?: boolean;
     // Runtime-mutable numeric haze settings, refreshed while the effect is
@@ -239,10 +242,17 @@ export function updateAerialPerspectiveFrameData(
   }
 
   const skyAtmo = sceneAny?.skyAtmosphere;
-  const rCoef = skyAtmo?.atmosphereRayleighCoefficient;
-  const mCoef = skyAtmo?.atmosphereMieCoefficient;
-  const ozCoef = skyAtmo?.atmosphereOzoneCoefficient;
-  const ozoneEnabled = skyAtmo?.ozone === true;
+  // The haze marches with the medium the tables are baked from: the constants
+  // above unless the sky asks the tables to follow its own coefficients
+  // (`lutFollowsAtmosphereCoefficients`, which also brings the sky's ozone);
+  // the Draine phase and Rayleigh depolarization only with the extended bake
+  // (`lutExtendedScattering`).
+  const followSky = skyAtmo?.lutFollowsAtmosphereCoefficients === true;
+  const extendedScattering = skyAtmo?.lutExtendedScattering === true;
+  const rCoef = followSky ? skyAtmo?.atmosphereRayleighCoefficient : undefined;
+  const mCoef = followSky ? skyAtmo?.atmosphereMieCoefficient : undefined;
+  const ozCoef = followSky ? skyAtmo?.atmosphereOzoneCoefficient : undefined;
+  const ozoneEnabled = followSky && skyAtmo?.ozone === true;
   fx.setFrameData({
     cameraPositionWC: [cam.x, cam.y, cam.z],
     innerRadius: AP_WGS84_MAX_RADIUS,
@@ -252,16 +262,16 @@ export function updateAerialPerspectiveFrameData(
       ? [rCoef.x, rCoef.y, rCoef.z]
       : AP_RAYLEIGH_COEFFICIENT,
     rayleighScaleHeight:
-      typeof skyAtmo?.atmosphereRayleighScaleHeight === "number"
+      followSky && typeof skyAtmo?.atmosphereRayleighScaleHeight === "number"
         ? skyAtmo.atmosphereRayleighScaleHeight
         : AP_RAYLEIGH_SCALE_HEIGHT,
     mieCoefficient: mCoef ? [mCoef.x, mCoef.y, mCoef.z] : AP_MIE_COEFFICIENT,
     mieScaleHeight:
-      typeof skyAtmo?.atmosphereMieScaleHeight === "number"
+      followSky && typeof skyAtmo?.atmosphereMieScaleHeight === "number"
         ? skyAtmo.atmosphereMieScaleHeight
         : AP_MIE_SCALE_HEIGHT,
     mieAnisotropy:
-      typeof skyAtmo?.atmosphereMieAnisotropy === "number"
+      followSky && typeof skyAtmo?.atmosphereMieAnisotropy === "number"
         ? skyAtmo.atmosphereMieAnisotropy
         : AP_MIE_ANISOTROPY,
     ozoneEnabled,
@@ -300,12 +310,14 @@ export function updateAerialPerspectiveFrameData(
         ? skyAtmo.aerosolNoiseStrength
         : 0.0,
     rayleighDepolarization:
-      typeof skyAtmo?.rayleighDepolarization === "number"
+      extendedScattering && typeof skyAtmo?.rayleighDepolarization === "number"
         ? skyAtmo.rayleighDepolarization
         : 0.0,
-    improvedMiePhase: skyAtmo?.improvedMiePhase === true,
+    improvedMiePhase: extendedScattering && skyAtmo?.improvedMiePhase === true,
     linearHdrOutput:
-      sceneAny?.unifiedLinearHdr === true || skyAtmo?.linearHdrOutput === true,
+      (sceneAny?.unifiedLinearHdr === true &&
+        sceneAny?.highDynamicRange === true) ||
+      skyAtmo?.linearHdrOutput === true,
   });
 }
 

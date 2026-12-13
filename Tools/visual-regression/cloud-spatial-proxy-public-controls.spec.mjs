@@ -20,13 +20,16 @@ const formedDefaults = {
   cloudSpatialProxyFormedDomain: undefined,
 };
 const formedKeys = Object.keys(formedDefaults);
-// Boolean dials added after the legacy baseline, admitted by name; each is
-// pinned by its own spec (cloud-b3-guard-previews.spec.mjs,
-// cloud-march-variant-ladder.spec.mjs).
+// Boolean dials added after the legacy baseline, admitted by name; the first
+// three are pinned by their own specs (cloud-b3-guard-previews.spec.mjs,
+// cloud-march-variant-ladder.spec.mjs). cloudSampledShape, the r8unorm shape
+// volume for visible marches, has no spec of its own: only the loop below
+// pins it present, boolean and off.
 const laterKeys = [
   "cloudOwnedMaterialClock",
   "cloudFixedQualityMarch",
   "cloudSingleDeckSpecialization",
+  "cloudSampledShape",
 ];
 const regionalDefaults = {
   cloudRegionalCoverage: false,
@@ -400,9 +403,9 @@ test("inert numeric validators fail the same actual out-of-range predicate", asy
 test("new Scene owners reject an undeclared backend import before execution", async () => {
   const mutation = {
     file: "Scene/CloudSpatialProxyControls.ts",
-    before: 'import Check from "../Core/Check.js";',
+    before: 'import { Check, DeveloperError } from "@cesium/core";',
     after:
-      'import Check from "../Core/Check.js";\nimport "../Renderer/WebGPU/WebGPUCloudSpatialProxyRootOptions.js";',
+      'import { Check, DeveloperError } from "@cesium/core";\nimport "../Renderer/WebGPU/WebGPUCloudSpatialProxyRootOptions.js";',
   };
   await assert.rejects(
     loadControls([mutation]),
@@ -419,8 +422,8 @@ test("actual dependency graph contains both new Scene owners and real collection
     "Renderer/WebGPU/WebGPUCloudSpatialProxyRootOptions.ts",
     "Renderer/WebGPU/WebGPUCloudSpatialProxyQuery.ts",
     "Renderer/WebGPU/WebGPUCloudSpatialProxyMaterial.ts",
-    "Core/Check.js",
-    "Core/DeveloperError.js",
+    "../../core/Source/Check.js",
+    "../../core/Source/DeveloperError.js",
   ])
     assert(actual.loaded.has(relative), relative);
 });

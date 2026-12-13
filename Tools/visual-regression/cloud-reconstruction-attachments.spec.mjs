@@ -83,6 +83,9 @@ const cloudRenderer = [
   "WebGPUCloudRegionalAndWeatherTextures.ts",
   "WebGPUCloudShadowDispatch.ts",
   "WebGPUCloudCompositeAndMaskPass.ts",
+  // The per-frame packer, which releases a disabled set and publishes its
+  // resident bytes.
+  "WebGPUCloudFrameUniformPacker.ts",
 ]
   .map((file) => readEngine(`Renderer/WebGPU/${file}`))
   .join("\n");
@@ -707,19 +710,41 @@ test("E1 the stage is DEFAULT OFF in the source, so the shipped path pays nothin
 });
 
 test("E2 the producer is encoded BETWEEN the march and the temporal resolve", () => {
-  const marchEnd = cloudRenderer.indexOf("halfPass.end();");
-  const producer = cloudRenderer.indexOf(
+  // The composite pass encodes the march and the upscale; between them it calls
+  // encodeCloudAttachmentsAndTemporalResolve, which encodes the producer and
+  // then the resolve. Each order is read inside its own file.
+  const composite = readEngine(
+    "Renderer/WebGPU/WebGPUCloudCompositeAndMaskPass.ts",
+  );
+  const temporal = readEngine(
+    "Renderer/WebGPU/WebGPUCloudTemporalAndAttachments.ts",
+  );
+  const handoffCall = "= encodeCloudAttachmentsAndTemporalResolve(";
+  const marchEnd = composite.indexOf("halfPass.end();");
+  const handoff = composite.indexOf(handoffCall);
+  const upscale = composite.indexOf('label: "CloudUpscale composite pass"');
+  const encodeBody = temporal.slice(
+    temporal.indexOf(
+      "export function encodeCloudAttachmentsAndTemporalResolve(",
+    ),
+  );
+  const producer = encodeBody.indexOf(
     `label: "${CLOUD_ATTACHMENT_PASS_LABEL}"`,
   );
-  const resolve = cloudRenderer.indexOf('label: "CloudTemporalResolve pass"');
-  const upscale = cloudRenderer.indexOf('label: "CloudUpscale composite pass"');
-  assert.ok(marchEnd > 0 && producer > 0 && resolve > 0 && upscale > 0);
+  const resolve = encodeBody.indexOf('label: "CloudTemporalResolve pass"');
+  assert.ok(marchEnd > 0 && handoff > 0 && upscale > 0);
+  assert.ok(encodeBody.length > 0 && producer > 0 && resolve > 0);
+  assert.equal(
+    composite.split(handoffCall).length,
+    2,
+    "the composite pass encodes the producer and the resolve exactly once",
+  );
   assert.ok(
-    marchEnd < producer,
+    marchEnd < handoff,
     "the producer reads the freshly marched target, so it must follow the march",
   );
   assert.ok(
-    producer < resolve && resolve < upscale,
+    producer < resolve && handoff < upscale,
     "C13-12 will read the set INSIDE the resolve, so the producer must precede it",
   );
 });
@@ -728,16 +753,19 @@ test("E3 THE COMPOSITE IS UNCHANGED — the upscale never reads an attachment", 
   // The upscale source is still the half-res target, reassigned only by the
   // temporal resolve. This is the single check that keeps C13-09 a
   // pixel-identical infrastructure row.
+  // encodeCloudAttachmentsAndTemporalResolve owns the variable and returns
+  // it; the composite pass binds the returned view as its source.
   assert.match(
     cloudRenderer,
-    /let upscaleSourceView: GPUTextureView = cache\.halfView;/,
+    /let upscaleSourceView: GPUTextureView = cache\.halfView!;/,
   );
+  assert.match(cloudRenderer, /return upscaleSourceView;/);
   const upscaleAssignments = [
-    ...cloudRenderer.matchAll(/upscaleSourceView = ([^;]+);/g),
+    ...cloudRenderer.matchAll(/upscaleSourceView = ([^;(]+)[;(]/g),
   ].map((m) => m[1].trim());
   assert.deepEqual(
     upscaleAssignments,
-    ["writeView"],
+    ["writeView", "encodeCloudAttachmentsAndTemporalResolve"],
     "the ONLY reassignment of the composite source must remain the temporal history",
   );
   const upscaleCall = cloudRenderer.slice(

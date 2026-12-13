@@ -1,6 +1,7 @@
 import { defined } from "@cesium/core";
 import decodeMVT, { getSharedWasmMvtBridge } from "../Scene/decodeMVT.js";
 import buildVectorGltfFromMVT from "../Scene/buildVectorGltfFromMVT.js";
+import WasmLoader from "../Scene/WasmLoader.js";
 import createTaskProcessorWorker from "./createTaskProcessorWorker.js";
 
 /**
@@ -15,14 +16,19 @@ import createTaskProcessorWorker from "./createTaskProcessorWorker.js";
  * @param {{tileX:number, tileY:number, tileZ:number}} parameters.tileCoordinates
  * @param {string} [parameters.featureIdProperty] MVT property name to use as feature ID.
  * @param {string} [parameters.wasmGlueUrl] Optional resolved URL to `cesium_wasm.js`.
+ * @param {boolean} [parameters.wasmAcceleration=false] Whether the WebAssembly acceleration paths are enabled on the scheduling thread.
  * @param {Array} transferableObjects Filled with the GLB buffer to transfer back.
  * @returns {Promise<{glb: Uint8Array|undefined, hasFeatures: boolean}>}
  * @private
  */
 async function decodeMVTTile(parameters, transferableObjects) {
-  const mvtBridge = getSharedWasmMvtBridge();
-  if (!mvtBridge.wasmReady) {
-    await mvtBridge.loadWasm(parameters.wasmGlueUrl);
+  WasmLoader.accelerationEnabled =
+    parameters.wasmAcceleration ?? WasmLoader.accelerationEnabled;
+  if (WasmLoader.accelerationEnabled) {
+    const mvtBridge = getSharedWasmMvtBridge();
+    if (!mvtBridge.wasmReady) {
+      await mvtBridge.loadWasm(parameters.wasmGlueUrl);
+    }
   }
   const decodedTile = decodeMVT(parameters.arrayBuffer);
 

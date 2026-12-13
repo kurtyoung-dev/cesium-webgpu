@@ -33,8 +33,8 @@ const bundle = await build({
         createVoxelProxyIndices,
         updateVoxelProxyCommandFirstIndices,
       } from "./Renderer/WebGPU/WebGPUVoxelRenderer.js";
-      export { default as Cartesian3 } from "./Core/Cartesian3.js";
-      export { default as Matrix4 } from "./Core/Matrix4.js";
+      export { default as Cartesian3 } from "../../core/Source/Cartesian3.js";
+      export { default as Matrix4 } from "../../core/Source/Matrix4.js";
     `,
     resolveDir: engineSource,
     loader: "js",
@@ -334,9 +334,17 @@ test("all live command variants transition together, including lazy variants", (
 });
 
 test("camera-inside helpers remain strict-TypeScript clean in isolation", () => {
+  // A missing end anchor would slice to the end of the file and pull the whole
+  // renderer into the isolated check.
+  const constantsEnd = renderer.indexOf("const scratchShapeTransformInv");
+  assert.notEqual(
+    constantsEnd,
+    -1,
+    "the first scratch after the voxel proxy constants is missing",
+  );
   const constants = renderer.slice(
     renderer.indexOf("const VOXEL_PROXY_HALF_EXTENT"),
-    renderer.indexOf("// VOXEL-SHAPEUV-CONVENTION scratches"),
+    constantsEnd,
   );
   const selector = functionSlice(
     renderer,

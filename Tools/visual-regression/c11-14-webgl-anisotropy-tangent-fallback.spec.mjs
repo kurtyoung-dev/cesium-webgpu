@@ -251,18 +251,62 @@ function extractElseBody(source, signature) {
   return extractBalancedBody(source.slice(elseOpen), "");
 }
 
+// The WGSL forms the fallback uses that JavaScript does not read as WGSL does:
+// a vector scaled by `inverseSqrt`, a typed vector constructor, and `select`
+// (false value first). Each is rewritten to the helper of the same meaning, and
+// any form left over fails the compile rather than running as something else.
+function wgslFallbackToJs(body) {
+  const runnable = body
+    .replace(
+      /\b([a-zA-Z_]\w*) \* inverseSqrt\(([a-zA-Z_]\w*)\)/gu,
+      "scale($1, 1.0 / Math.sqrt($2))",
+    )
+    .replace(/\bvec3<f32>\(/gu, "vec3(")
+    .replace(/\bselect\(/gu, "wgslSelect(");
+  assert.doesNotMatch(
+    runnable,
+    /<f32>|inverseSqrt| \* /u,
+    "the WGSL fallback uses a form this compile does not rewrite",
+  );
+  return runnable;
+}
+
+function wgslSelect(falseValue, trueValue, condition) {
+  return condition ? trueValue : falseValue;
+}
+
+function withComponents(vector) {
+  const [x, y, z] = vector;
+  return Object.assign([...vector], { x, y, z });
+}
+
 function compileWebGPUFallback(signature, tangentName, bitangentName) {
-  const body = extractElseBody(wgslSource, signature);
+  const body = wgslFallbackToJs(extractElseBody(wgslSource, signature));
   // eslint-disable-next-line no-new-func
   const execute = new Function(
     "N",
     "V",
     "cross",
     "normalize",
+    "dot",
+    "scale",
+    "vec3",
+    "abs",
+    "wgslSelect",
     `"use strict";\nlet ${tangentName};\nlet ${bitangentName};\n${body}\nreturn { tangent: ${tangentName}, bitangent: ${bitangentName} };`,
   );
   return (normal, viewDirection) =>
-    execute(normal, viewDirection, cross, normalize);
+    execute(
+      withComponents(normal),
+      viewDirection,
+      cross,
+      normalize,
+      dot,
+      scale,
+      vec3,
+      Math.abs,
+      wgslSelect,
+    );
 }
 
 function expectedViewFrame(normal, viewDirection) {
@@ -310,13 +354,15 @@ test("the real anisotropy fixture reaches the tangent-less, normal-map-less perm
 
 test("the extracted WebGL fallback matches both extracted WebGPU anisotropy fallbacks", () => {
   const webgl = compileWebGLTangentFrame(new Set());
+  // Both WebGPU paths take the authored frame only when the tangent AND the
+  // bitangent are non-degenerate; the fallback is the else arm of that guard.
   const webgpuDirect = compileWebGPUFallback(
-    "if (tanLenSq > 1.0e-6)",
+    "if (tanLenSq > 1.0e-6 && bitanLenSq > 1.0e-6)",
     "aniT",
     "aniB",
   );
   const webgpuIbl = compileWebGPUFallback(
-    "if (tanLenSqIBL > 1.0e-6)",
+    "if (tanLenSqIBL > 1.0e-6 && bitanLenSqIBL > 1.0e-6)",
     "aniTI",
     "aniBI",
   );
@@ -339,6 +385,31 @@ test("the extracted WebGL fallback matches both extracted WebGPU anisotropy fall
     assertFrameClose(glslFrame, expected, "WebGL oracle");
     assertFrameClose(glslFrame, directFrame, "WebGL/WebGPU direct parity");
     assertFrameClose(glslFrame, iblFrame, "WebGL/WebGPU IBL parity");
+  }
+
+  // A view direction along the normal has no N x V axis. WebGL's cross
+  // normalises to NaN there; both WebGPU fallbacks pick a fixed axis instead
+  // and still return a unit tangent and bitangent perpendicular to N.
+  for (const normal of [
+    [0.0, 0.0, 1.0],
+    [0.0, 1.0, 0.0],
+    normalize([1.0, 2.0, 3.0]),
+  ]) {
+    for (const [label, frame] of [
+      ["direct", webgpuDirect(normal, normal)],
+      ["IBL", webgpuIbl(normal, normal)],
+    ]) {
+      for (const vector of [frame.tangent, frame.bitangent]) {
+        assert.ok(
+          Math.abs(length(vector) - 1.0) <= 1.0e-12,
+          `${label} degenerate frame is not unit length`,
+        );
+        assert.ok(
+          Math.abs(dot(vector, normal)) <= 1.0e-12,
+          `${label} degenerate frame is not perpendicular to N`,
+        );
+      }
+    }
   }
 });
 

@@ -47,7 +47,18 @@ const enginePath = (p) => {
       return candidate;
     }
   }
-  return path.join(engineSource, p);
+  const eng = path.join(engineSource, p);
+  if (!fs.existsSync(eng) && p.startsWith("Core/")) {
+    const core = path.join(
+      root,
+      "packages/core/Source",
+      p.slice("Core/".length),
+    );
+    if (fs.existsSync(core)) {
+      return core;
+    }
+  }
+  return eng;
 };
 const readEngine = (p) => fs.readFileSync(enginePath(p), "utf8");
 const importEngine = (p) => import(pathToFileURL(enginePath(p)).href);

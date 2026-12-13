@@ -251,14 +251,17 @@ async function assertAbort(type) {
 test("unreachable stale-family abort cannot quietly choose one-pass detailed fallback", async () => {
   await assertAbort(engine);
   engine.bridgeState.current = true;
-  const mutant = await loadCentral((text, name) =>
-    name === "WebGPUProceduralCloudRenderer.ts"
-      ? text.replace(
-          "if (spatialFamily && !spatialDraw) {\n        return false;\n      }",
-          "if (false && spatialFamily && !spatialDraw) {\n        return false;\n      }",
-        )
-      : text,
-  );
+  // The late-pass abort lives in the bind-group companion's executeLate.
+  const mutant = await loadCentral((text, name) => {
+    if (name !== "WebGPUCloudBindGroupFactory.ts") return text;
+    const from =
+      "if (spatialFamily && !spatialDraw) {\n      return false;\n    }";
+    assert.ok(text.includes(from), "stale-family abort anchor");
+    return text.replace(
+      from,
+      "if (false && spatialFamily && !spatialDraw) {\n      return false;\n    }",
+    );
+  });
   await assert.rejects(assertAbort(mutant), assert.AssertionError);
 });
 async function assertCleanup(type) {
@@ -490,8 +493,10 @@ test("accepted cancellation and busy preservation production mutants fail actual
       "if (attempt.busy) {\n    context._cloudCache?.spatialRootBridge?.cancel();",
     ],
   ]) {
+    // The OFF cancellation lives with the attempt's cache and spatial setup in
+    // the lifecycle companion.
     const targetName =
-      mode === "busy"
+      mode === "busy" || mode === "off"
         ? "WebGPUCloudDestroyLifecycle.ts"
         : "WebGPUProceduralCloudRenderer.ts";
     const mutant = await loadCentral((text, name) => {
@@ -542,13 +547,15 @@ async function assertLateSnapshot(type) {
 }
 test("same optional family rebinds actual late postprocess snapshot instead of early mask color", async () => {
   await assertLateSnapshot(engine);
+  // The late rebind lives in the bind-group companion's executeLate, whose
+  // depth view stands in for the non-color binding.
   const mutant = await loadCentral((text, name) => {
-    if (name !== "WebGPUProceduralCloudRenderer.ts") return text;
+    if (name !== "WebGPUCloudBindGroupFactory.ts") return text;
     const from = "spatialFamily?.forEncoder(encoder, colorTextureView)";
     assert.ok(text.includes(from));
     return text.replace(
       from,
-      "spatialFamily?.forEncoder(encoder, nonColorBindings.depth)",
+      "spatialFamily?.forEncoder(encoder, depthTextureView)",
     );
   });
   await assert.rejects(assertLateSnapshot(mutant), assert.AssertionError);
@@ -674,8 +681,10 @@ test("unreachable error record or cancellation settlement fails same public reco
       "false && cancelCloudPreparationLease(lease);",
     ],
   ]) {
+    // The accepted option guard is initializeCloudAttemptCacheAndSpatial in
+    // the lifecycle companion; the renderer keeps only its call.
     const mutant = await loadCentral((text, name) => {
-      if (name !== "WebGPUProceduralCloudRenderer.ts") return text;
+      if (name !== "WebGPUCloudDestroyLifecycle.ts") return text;
       const start = text.indexOf("  const spatialOptions = config as");
       assert.ok(start >= 0, "accepted option guard anchor");
       const tail = text.slice(start);
@@ -719,11 +728,15 @@ async function assertHalfFamily(type) {
 }
 test("medium preset actual half-resolution pass uses paired family and rejects one-pass fallback", async () => {
   await assertHalfFamily(engine);
+  // The half pass prefers the owned family, then the fixed-quality and steady
+  // pipelines, then the ordinary half pipeline; the mutant drops only the
+  // family preference.
   const mutant = await loadCentral((text, name) => {
     if (name !== "WebGPUCloudCompositeAndMaskPass.ts") return text;
-    const from = "spatialDraw?.mainPipeline ?? cache.halfPipeline";
+    const from =
+      "(spatialDraw?.mainPipeline ??\n              fixedPipeline ??";
     assert.ok(text.includes(from));
-    return text.replace(from, "cache.halfPipeline");
+    return text.replace(from, "(fixedPipeline ??");
   });
   await assert.rejects(assertHalfFamily(mutant), assert.AssertionError);
 });

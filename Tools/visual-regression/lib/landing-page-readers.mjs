@@ -1,10 +1,11 @@
 /**
  * The opt-in page readers of the landing probe (`--readers`): numbers read
  * from the live page into the page record, never from source.
- * @purpose Page-side functions, init sources, the Node-side readers and the pure record builders for the landing probe's `--readers` list: cloud-stats (the volumetric cloud statistics block, field by field), weather-ticks (calls of the managed deck's weather update per frame), weather-worker (the weather Web Worker's construction and termination, read at capture and after the viewer is destroyed), refresh-counters (the five cloud cache refresh passes' lifetime counts over a window with the camera unchanged when the page publishes them, else NOT AVAILABLE naming the seam, plus whether the march consults the occupancy map) and auto-layouts (pipelines created with an automatic layout and the bindings their shader modules declare) and pipeline-keys (the pipeline cache's variant keys and counters, including wrongModuleHits, read after the capture; lib/landing-pipeline-keys.mjs); every quantity a page cannot answer reads `{available: false, reason: "NOT AVAILABLE: <seam>"}`, never a zero.
+ * @purpose Page-side functions, init sources, the Node-side readers and the pure record builders for the landing probe's `--readers` list: cloud-stats (the volumetric cloud statistics block, field by field), weather-ticks (calls of the managed deck's weather update per frame), weather-worker (the weather Web Worker's construction and termination, read at capture and after the viewer is destroyed), refresh-counters (the five cloud cache refresh passes' lifetime counts over a window with the camera unchanged when the page publishes them, else NOT AVAILABLE naming the seam, plus whether the march consults the occupancy map) and auto-layouts (pipelines created with an automatic layout and the bindings their shader modules declare) and pipeline-keys (the pipeline cache's variant keys and counters, including wrongModuleHits, read after the capture; lib/landing-pipeline-keys.mjs) and workers and requests (the workers a page constructed and the requests it made, as classes; lib/landing-request-census.mjs; the three of pipeline-keys, workers and requests also run on every identity cell's pages); every quantity a page cannot answer reads `{available: false, reason: "NOT AVAILABLE: <seam>"}`, never a zero.
  * @status ACTIVE
  *
- * THE CONTRACT. A reader is off unless named in `--readers`; with every reader
+ * THE CONTRACT. A reader is off unless named in `--readers` (or switched on by
+ * an identity cell for its own pages, IDENTITY_CELL_READERS); with every reader
  * off nothing here installs a script or reads the page, so the receipt is the
  * one the probe wrote before the readers existed. A reader that is on puts its
  * record under the page record's `readers` field. A seam the page does not
@@ -28,6 +29,15 @@ import {
   buildEngineTelemetryRecord,
   pageReadEngineTelemetry,
 } from "./landing-engine-telemetry-reader.mjs";
+import {
+  REQUESTS_READER,
+  WORKERS_READER,
+  attachRequestCensus,
+  attachWorkerObserver,
+  buildWorkersRecord,
+  readRequestCensus,
+  readWorkerObservations,
+} from "./landing-request-census.mjs";
 import { ProbeRefusal } from "./probe-runtime.mjs";
 
 /** The reader names `--readers` accepts, in the order their records are read. */
@@ -39,6 +49,20 @@ export const READER_NAMES = Object.freeze([
   "auto-layouts",
   PIPELINE_KEYS_READER,
   ENGINE_TELEMETRY_READER,
+  WORKERS_READER,
+  REQUESTS_READER,
+]);
+
+/**
+ * The readers an identity cell's pages run without being asked: what the page
+ * requested, which workers it started, and its pipeline cache's variants, so a
+ * report of an identity page can be compared with another by the
+ * default-identity-census verdict.
+ */
+export const IDENTITY_CELL_READERS = Object.freeze([
+  PIPELINE_KEYS_READER,
+  WORKERS_READER,
+  REQUESTS_READER,
 ]);
 
 /** Frames the weather-ticks reader renders while it counts. */
@@ -102,13 +126,20 @@ export function parseReaders(value) {
 }
 
 /**
- * The readers an options object turns on.
+ * The readers an options object turns on, and, given the landing cell a page
+ * runs, the readers an identity cell turns on by itself.
  *
  * @param {{readers?: string}} [options]
+ * @param {{identity?: boolean}|null} [cell] The landing cell table entry.
  * @returns {string[]}
  */
-export function readersOf(options) {
-  return parseReaders(options?.readers);
+export function readersOf(options, cell = null) {
+  const named = parseReaders(options?.readers);
+  return cell?.identity === true
+    ? READER_NAMES.filter(
+        (name) => named.includes(name) || IDENTITY_CELL_READERS.includes(name),
+      )
+    : named;
 }
 
 // ---------------------------------------------------------------------------
@@ -329,6 +360,30 @@ export function installWorkerCensus() {
   const shimTextOfUrl = new Map();
   const textOfBlob = new WeakMap();
   w.__landingWorkerCensus = census;
+  // What a blob worker's shim names, without its text: the scripts it imports,
+  // the worker ids it calls and a digest of the text with blob addresses
+  // removed, so two shims of one script have one digest.
+  const summariseShim = (text) => {
+    const imports = [];
+    for (const m of text.matchAll(
+      /(?:\bimport\s*|\bimportScripts\s*\(\s*)["']([^"']+)["']/g,
+    )) {
+      imports.push(m[1]);
+    }
+    const ids = [];
+    for (const m of text.matchAll(
+      /CesiumWorkers\s*\[\s*["']([^"']+)["']\s*\]/g,
+    )) {
+      ids.push(m[1]);
+    }
+    const normal = text.replace(/blob:[^"'\s)]*/g, "blob:");
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < normal.length; i++) {
+      hash ^= normal.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193) >>> 0;
+    }
+    return { imports, ids, digest: hash.toString(16).padStart(8, "0") };
+  };
   w.__landingWorkerCensusRead = () => {
     const named = (text) => /createCloudWeather/.test(String(text ?? ""));
     return {
@@ -346,6 +401,10 @@ export function installWorkerCensus() {
           weather: byUrl || byShim,
           attributedBy: byUrl ? "url" : byShim ? "blob-shim-text" : null,
           shimKnown: entry.blob ? shimTextOfUrl.has(entry.url) : null,
+          shim:
+            entry.blob && shimTextOfUrl.has(entry.url)
+              ? summariseShim(String(shimTextOfUrl.get(entry.url)))
+              : null,
         };
       }),
       failed: census.failed.slice(),
@@ -928,13 +987,32 @@ export const READER_PAGE_FUNCTIONS = Object.freeze({
  */
 export function readerInitSources(readers) {
   const sources = [];
-  if (readers.includes("weather-worker")) {
+  // The weather-worker and workers readers read one census: one wrapper.
+  if (readers.includes("weather-worker") || readers.includes(WORKERS_READER)) {
     sources.push(WORKER_CENSUS_INIT_SOURCE);
   }
   if (readers.includes("auto-layouts")) {
     sources.push(AUTO_LAYOUT_INIT_SOURCE);
   }
   return sources;
+}
+
+/**
+ * Attach what the named readers need on the Node side of a page before it
+ * navigates: the request listener of the `requests` reader and the worker
+ * observer (Playwright's own `worker` event) of the `workers` reader.
+ *
+ * @param {object} page A Playwright page.
+ * @param {string[]} readers
+ * @returns {void}
+ */
+export function attachReaderListeners(page, readers) {
+  if (readers.includes(REQUESTS_READER)) {
+    attachRequestCensus(page);
+  }
+  if (readers.includes(WORKERS_READER)) {
+    attachWorkerObserver(page);
+  }
 }
 
 /**
@@ -988,6 +1066,15 @@ export async function readCaptureReaders(page, readers) {
     out.engineTelemetry = buildEngineTelemetryRecord(
       await page.evaluate(pageReadEngineTelemetry),
     );
+  }
+  if (readers.includes(WORKERS_READER)) {
+    out.workers = buildWorkersRecord(
+      await page.evaluate(pageReadWorkerCensus),
+      readWorkerObservations(page),
+    );
+  }
+  if (readers.includes(REQUESTS_READER)) {
+    out.requests = readRequestCensus(page);
   }
   return out;
 }

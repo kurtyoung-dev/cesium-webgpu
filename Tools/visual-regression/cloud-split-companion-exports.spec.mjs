@@ -110,7 +110,8 @@ const USERS = {
   WebGPUCloudBindGroupFactory: {
     assembleCloudNonColorBindings:
       "imported by WebGPUProceduralCloudRenderer.ts",
-    beginCloudFrameAttempt: "imported by WebGPUProceduralCloudRenderer.ts",
+    beginCloudFrameAttempt:
+      "imported by WebGPUCloudShadowDispatch.ts; imported by WebGPUProceduralCloudRenderer.ts",
     clearCloudCompositeBindGroupCaches:
       "re-exported by WebGPUProceduralCloudRenderer.ts",
     createCloudLateExecutor: "imported by WebGPUProceduralCloudRenderer.ts",
@@ -199,13 +200,16 @@ const USERS = {
       "imported by WebGPUCloudCompositeAndMaskPass.ts; imported by WebGPUCloudShadowDispatch.ts; imported by WebGPUCloudTemporalAndAttachments.ts",
   },
   WebGPUCloudCompositeAndMaskPass: {
-    cancelPreparedCloudFrame: "imported by WebGPUProceduralCloudRenderer.ts",
-    completePreparedCloudMask: "imported by WebGPUProceduralCloudRenderer.ts",
+    cancelPreparedCloudFrame:
+      "imported by WebGPUCloudShadowDispatch.ts; imported by WebGPUProceduralCloudRenderer.ts",
+    completePreparedCloudMask:
+      "imported by WebGPUCloudShadowDispatch.ts; imported by WebGPUProceduralCloudRenderer.ts",
     encodeCloudMaskAndPublishOutcome:
       "imported by WebGPUProceduralCloudRenderer.ts",
     encodeCloudMaskCapturePass: null,
     encodeCloudVisibleCompositePass: null,
-    executePreparedCloudFrame: "imported by WebGPUProceduralCloudRenderer.ts",
+    executePreparedCloudFrame:
+      "imported by WebGPUCloudShadowDispatch.ts; imported by WebGPUProceduralCloudRenderer.ts",
     finalizeCloudPrimaryReuse: "imported by WebGPUProceduralCloudRenderer.ts",
     isPreparedCloudFrame: "re-exported by WebGPUProceduralCloudRenderer.ts",
     resolveCloudPrimaryReuseEligibility:
@@ -282,6 +286,7 @@ const USERS = {
     createCloudProducerSourceProviders:
       "imported by WebGPUProceduralCloudRenderer.ts",
     encodeCloudShadowPasses: "imported by WebGPUCloudCompositeAndMaskPass.ts",
+    executeProceduralClouds: "re-exported by WebGPUProceduralCloudRenderer.ts",
     ensureCascadeResources: null,
     ensureShadowResources: null,
     prepareCloudAuxiliaryVolumes:
@@ -345,8 +350,6 @@ const USERS = {
     getOrCreateFogTemporalResolveBindGroup:
       "imported by WebGPUVolumetricFogRenderer.ts",
     getVolumetricFogShaderModuleCache:
-      "imported by WebGPUVolumetricFogRenderer.ts",
-    prewarmVolumetricFogCompositePipelineAsync:
       "imported by WebGPUVolumetricFogRenderer.ts",
   },
   CloudCollectionHelpers: {

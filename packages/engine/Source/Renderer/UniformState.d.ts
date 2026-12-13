@@ -38,7 +38,7 @@ declare class UniformState {
   /**
    * Active View's last submitted `viewProjection`, loaded before the current
    * camera is prepared — see `UniformState.update()`. Consumed by the TAA /
-   * motion-vector path (DP-H41, Batch 27).
+   * motion-vector path.
    */
   readonly previousViewProjection: Matrix4;
   /** Last frame's model-independent relative-to-eye view-projection. */
@@ -106,16 +106,14 @@ declare class UniformState {
   readonly orthographicIn3D: boolean;
 
   readonly _context: CesiumGraphicsContext;
-  readonly clipSpaceConvention: import("../Core/ClipSpaceConvention.js").ClipSpaceConventionRecord;
+  readonly clipSpaceConvention: ClipSpaceConventionRecord;
 
   // ─── Updaters called by the renderer each frame ─────────────────────
   update(frameState: CesiumFrameState): void;
   updateCamera(camera: CesiumCamera): void;
   updateFrustum(frustum: { near: number; far: number }): void;
   updatePass(pass: number): void;
-  setClipSpaceConvention(
-    clipSpaceConvention: import("../Core/ClipSpaceConvention.js").ClipSpaceConventionRecord,
-  ): void;
+  setClipSpaceConvention(clipSpaceConvention: ClipSpaceConventionRecord): void;
 }
 
 export default UniformState;

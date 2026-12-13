@@ -74,7 +74,7 @@ const webGLProcessSource = sliceBetween(
 );
 
 const { default: defined } = await import(
-  pathToFileURL(resolve(engineRoot, "Core/defined.js")).href
+  pathToFileURL(resolve(engineRoot, "../../core/Source/defined.js")).href
 );
 
 // Execute the extracted WebGL stage so its source selection, branch define,

@@ -733,6 +733,36 @@ names a row that must be present in the generated `ThirdParty.json`.
       "heading": "AMD FidelityFX Super Resolution 1.0 (FSR)",
       "files": ["root", "engine"],
       "status": "RESOLVED"
+    },
+    {
+      "id": "L-34",
+      "heading": "XeGTAO",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-35",
+      "heading": "Mikkelsen hex-tiling (hextile-demo)",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-36",
+      "heading": "xxHash",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-37",
+      "heading": null,
+      "files": [],
+      "status": "NEEDS-MAINTAINER"
+    },
+    {
+      "id": "L-38",
+      "heading": null,
+      "files": [],
+      "status": "NEEDS-MAINTAINER"
     }
   ]
 }
@@ -848,15 +878,17 @@ Compilation Group) PMTiles archives is discharged at runtime through
 
 ### L-27 — `bgbg108555/NeuralSpecOcean` (`e9a87c6542931463282415c051352d675928a74c`) · RESOLVED
 
-`L-27` records the MIT license notice (`Copyright (c) 2026 bgbg108555 and NeuralSpecOcean Contributors`) for ocean mesh triangulation, circular radial Nyquist spectrum filtering, prime-incommensurate high-cascade rotation and Marangoni capillary damping, wind-aligned anisotropic Smith-GGX with sub-pixel LEAN normal-variance filtering and Ross-Bruneton grazing Fresnel masking, 4-tap cubic B-spline shallow-water reconstruction, cellular bubble-percolation foam with aerated plume emulsion and Lekner-Dorf wet darkening, analytical 3-wavelength chromatic Hessian seabed caustics, and `[5/6]` Padé rational sigmoid / AgX tonemapping adapted at commit `e9a87c6542931463282415c051352d675928a74c`. The full upstream copyright line and MIT permission block are mirrored across root `LICENSE.md`, `packages/engine/LICENSE.md`, and `packages/widgets/LICENSE.md`, and enforced by `L-27` in §5.
+`L-27` records the MIT license notice (`Copyright (c) 2026 bgbg108555 and NeuralSpecOcean Contributors`) for ocean mesh triangulation, circular radial Nyquist spectrum filtering, prime-incommensurate high-cascade rotation and Marangoni capillary damping, wind-aligned anisotropic Smith-GGX with sub-pixel LEAN normal-variance filtering and Ross-Bruneton grazing Fresnel masking, 4-tap cubic B-spline shallow-water reconstruction, cellular bubble-percolation foam with aerated plume emulsion and Lekner-Dorf wet darkening, analytical 3-wavelength chromatic Hessian seabed caustics, and `[5/6]` Padé rational sigmoid adapted at commit `e9a87c6542931463282415c051352d675928a74c` (the Padé sigmoid now only in `OceanSurface.wgsl`; the three AgX tone-mapping files left the list when their operator became the engine's own, `L-28`). The full upstream copyright line and MIT permission block are mirrored across root `LICENSE.md`, `packages/engine/LICENSE.md`, and `packages/widgets/LICENSE.md`, and enforced by `L-27` in §5.
 
-### L-28 — Troy Sobotka `AgX` (`sobotka/AgX`, MIT) · RESOLVED
+### L-28 — Troy Sobotka `AgX` (`sobotka/AgX`) · RESOLVED (an acknowledgment; no code or constant used)
 
-`L-28` records the upstream MIT license notice (`Copyright (c) 2022 Troy Sobotka`, <https://github.com/sobotka/AgX>) for the AgX inset/outset gamut matrices, log2 dynamic-range encoding (`min_ev = -12.47393`, `max_ev = +4.026069`), and display-referred chroma-preserving tonemapping formulation used by `Tonemapper.AGX` across `Tonemapping.wgsl`, `Tonemapping_f16.wgsl`, `csm_tonemapping.wgsl`, and `AgxTonemapping.glsl`. Mirrored in root `LICENSE.md` and `packages/engine/LICENSE.md` and enforced by `L-28` in §5.
+`L-28` acknowledges that the approach of `Tonemapper.AGX` (an inset matrix, a log2 exposure encoding, a sigmoid and an outset matrix) is Troy Sobotka's AgX (<https://github.com/sobotka/AgX>). No code, matrix, coefficient, range or curve parameter of any AgX implementation is used: the operator in `AgxTonemapping.glsl`, `Tonemapping.wgsl` (both variants) and `csm_tonemapping.wgsl` takes every number from `Tools/derive-agx-tone-mapper.mjs`, which derives them from the Rec. 709 primaries, the D65 white point, CIE 1976 u'v', the engine's display gamma (`Scene.gamma`'s default), 18 % grey and the criteria and search settings it states, and whose spec binds the four copies to it and asserts that none of its values lies within a stated margin of a published AgX value of the same role (the range ends and span, the sigmoid powers, the slope, the pivot). The display gamma 2.2 is a standard value that other implementations, AgX ports among them, also use in that role (decoding a display signal to display-linear); it is taken from the engine's own default, not from any of them. With nothing of the project's code carried, no MIT notice is owed and none is reproduced; the heading stays in root `LICENSE.md` and `packages/engine/LICENSE.md`, with the same body in both, and is enforced by `L-28` in §5. The Oklab matrices the operator uses are `L-29`'s.
 
 ### L-29 — Björn Ottosson `Oklab` (`bottosson.github.io`, MIT / Public Domain) · RESOLVED
 
-`L-29` records the upstream MIT / public-domain notice (`Copyright (c) 2020 Björn Ottosson`, <https://bottosson.github.io/posts/oklab/>) for the linear sRGB ↔ LMS ↔ Oklab perceptual color-space forward and inverse matrices used in AgX punchy chroma preservation across `Tonemapping.wgsl`, `Tonemapping_f16.wgsl`, `csm_tonemapping.wgsl`, and `AgxTonemapping.glsl`. Mirrored in root `LICENSE.md` and `packages/engine/LICENSE.md` and enforced by `L-29` in §5.
+`L-29` records the upstream MIT / public-domain notice (`Copyright (c) 2020 Björn Ottosson`, <https://bottosson.github.io/posts/oklab/>) for the linear sRGB ↔ LMS ↔ Oklab perceptual color-space forward and inverse matrices used in the AgX operator's hue-keeping step across `Tonemapping.wgsl`, `csm_tonemapping.wgsl`, and `AgxTonemapping.glsl`, in Oklab grading across `ColorGrading.wgsl` and `ScenePreExposure.ts`, and in the Oklab grading look-up table across `GradeLutBake.wgsl` and `PostProcessStageRealismLibrary.js`. Mirrored in root `LICENSE.md` and `packages/engine/LICENSE.md` and enforced by `L-29` in §5.
+
+File list corrected (see §14): `Tonemapping_f16.wgsl` is deleted from the tree; the four files that carry the same matrices outside the earlier list are added. Evidence: in-tree §1 class 2 (`Scene/ScenePreExposure.ts` records "Oklab, 2020, MIT"); read upstream 2026-12-05: the post offers the code as public domain or under MIT at the reader's choice, so the MIT notice holds.
 
 ### Clean-room firewall — `WeebLabs/Nightscape` (`All Rights Reserved`) · EXCLUDED
 
@@ -868,7 +900,57 @@ Compilation Group) PMTiles archives is discharged at runtime through
 
 Wave 7 (`eldacar`) adapts clean-room WGSL/GLSL/TypeScript formulations from four MIT-licensed open-source projects, mirrored identically across root `LICENSE.md` and `packages/engine/LICENSE.md` and enforced in §5:
 
-- **`L-30` (`ponlai`, MIT, `Copyright (c) 2025 HuberyLL`):** Hasselmann wavenumber-dependent directional spreading, opposite-direction coastal standing-wave energy blend, and shoreline Hunt swash + multi-bar surf-zone breaking foam.
-- **`L-31` (`web-ocean-3d`, MIT, `Copyright (c) 2026 2600th`):** 4-channel `rgba16float` temporal ocean foam freshness (`NextFoam.w`) and SSSR sky-depth hit rejection. **Asset firewall:** `web-ocean-3d` ships third-party `.glb` watercraft models under `CC-BY-4.0`; zero `.glb` assets, textures, or geometry from that repository are imported or redistributed.
-- **`L-32` (`FableFlight`, MIT, `Copyright (c) 2025 Rolandjg`):** whole-stop `f64` HDR pre-exposure, mesopic Purkinje rod-cone shift, Oklab constant-hue grading, procedural terrain weathering (snow, Lekner-Dorf wetness, Airy rainbow), and single-deck / direct Reverse-Z volumetric cloud integration. **Binary & GPL firewall:** zero proprietary AMD FSR4 native DLLs and zero GPL-licensed FlightGear (`FGAddon`) aircraft assets are imported or redistributed.
+- **`L-30` (`ponlai`, MIT, `Copyright (c) 2026 Hubery`):** corrected in §14; the holder `2025 HuberyLL` recorded here first is not the upstream line.
+- **`L-31` (`web-ocean-3d`, MIT, `Copyright (c) 2026 Pranshul Chandhok and the Web Ocean 3D contributors`):** corrected in §14; the holder `2026 2600th` recorded here first is not the upstream line. **Asset firewall:** `web-ocean-3d` ships third-party `.glb` watercraft models under `CC-BY-4.0`; zero `.glb` assets, textures, or geometry from that repository are imported or redistributed.
+- **`L-32` (`FableFlight`, MIT, `Copyright (c) 2026 Rolandjg`):** corrected in §14; the year `2025` recorded here first is not the upstream line. **Binary & GPL firewall:** zero proprietary AMD FSR4 native DLLs and zero GPL-licensed FlightGear (`FGAddon`) aircraft assets are imported or redistributed.
 - **`L-33` (`AMD FidelityFX Super Resolution 1.0 (FSR)`, MIT, `Copyright (c) 2021 Advanced Micro Devices, Inc.`):** pure-WGSL + GLSL 12-tap EASU + 5-tap RCAS spatial upscaler (`FidelityFXUpscale.wgsl`, `FidelityFXUpscale.glsl`, `WebGPUFSRUpscaler.ts`).
+
+## 14. Addendum — 2026-12-05, the record checked against upstream (`L-27`, `L-29`..`L-32`), three notices added (`L-34`..`L-36`), two items open (`L-37`, `L-38`, NEEDS-MAINTAINER)
+
+`L-27`..`L-33` were first recorded with no network read: the source headers carry at most "owner/repo (MIT)", which is §1 class 4. On 2026-12-05 a web agent read each upstream licence page; every copyright line below is copied from that read, and nothing is filled in from recollection. The two open items carry the §2 status **NEEDS-MAINTAINER**: the question is with the maintainer and no notice is claimed.
+
+How each file list was decided, read against the tree as it stands:
+
+- A file whose own header credits a different source for the technique follows its header.
+- A file that implements a technique the notice names, with a header silent on its source, stays listed and carries a one-line credit at the site.
+- A file with neither, and a file the tree deletes, is dropped.
+
+### L-27 — `NeuralSpecOcean` · RESOLVED (file list corrected)
+
+Read upstream 2026-12-05: MIT, holder line as recorded in §12. Dropped from the list: `Shaders/WebGPU/PostProcess/Tonemapping_f16.wgsl` (deleted from the tree) and `Renderer/WebGPU/WebGPUOceanDrawUniforms.ts` (none of the listed techniques and no credit; it packs the uniforms the ocean shaders read). The copy in `packages/widgets/LICENSE.md` is kept in step with the other two; no file under `packages/widgets/Source` carries this code.
+
+### L-30 — `HuberyLL/ponlai` · RESOLVED (holder, scope and file list corrected)
+
+Read upstream 2026-12-05 (`LICENSE`, `REUSE.toml`): `Copyright (c) 2026 Hubery`. The project is layered: `packages/render/`, `tools/` and `templates/` are MIT; `packages/island/`, `packages/game/`, `app/`, `index.html` and `scenes.html` are AGPL-3.0-or-later; `packages/game/ui/i18n/*.json` and `packages/game/ui/IconArt.ts` are CC-BY-NC-SA-4.0; its Markdown pages are CC-BY-4.0. The notice covers the MIT render pipeline only.
+
+Located upstream by file name, all in the MIT part (contents not read): hex-tiling (`packages/render/materials/HexTiling.ts`), surface wetness (`packages/render/materials/Wetness.ts`), JONSWAP / Hasselmann spreading (`packages/render/ocean/OceanSpectrum.ts`), swash (`packages/render/ocean/ShoreWaves.ts`, `ShoreWaveField.ts`). NOT located by file name: the mesopic / Purkinje model and the Oklab grading helpers. Nothing the tree credits was located in the AGPL part.
+
+The list first recorded named four files, none of which named the project, while the files that do name it were outside it. Now listed: `Scene/GlobeSurfaceWeathering.ts`, `Shaders/WebGPU/Globe/GlobeTerrain.wgsl` and `Shaders/GlobeFS.glsl` (hex-tiling in the weathering block; header credit, the GLSL twin credited at the site); `Scene/ScenePreExposure.ts` and `Shaders/WebGPU/PostProcess/Tonemapping.wgsl` (mesopic Purkinje shift; header credit); `Shaders/WebGPU/PostProcess/ColorGrading.wgsl` (Oklab grading helpers; header credit); `Shaders/WebGPU/Ocean/OceanInitialSpectrum.wgsl` (spreading and standing-wave blend) and `Shaders/WebGPU/Ocean/OceanSurface.wgsl` (swash), the last two kept on the first notice's own claim and credited at the site. Dropped: `Scene/OceanSpectrumProperties.js` and `Scene/OceanSpectrumFacadeApi.js` (API doc strings that name the technique; no derived code). Evidence: in-tree §1 class 4; read upstream 2026-12-05.
+
+### L-31 — `2600th/web-ocean-3d` · RESOLVED (holder corrected, file list corrected)
+
+Read upstream 2026-12-05 (`LICENSE`): MIT, `Copyright (c) 2026 Pranshul Chandhok and the Web Ocean 3D contributors`; the code licence is separate from the CC-BY-4.0 models. No file in the tree named the project. Kept, and now credited at the site: `Shaders/WebGPU/Ocean/OceanFoamAdvect.wgsl` and `Shaders/WebGPU/Ocean/OceanSurface.wgsl` (the foam freshness channel), `Shaders/WebGPU/PostProcess/ScreenSpaceReflections.wgsl` (sky-depth hit rejection). Dropped: `ScreenSpaceReflections_f16.wgsl` (deleted from the tree). Whether this code was taken from that project at all was not read upstream; the record rests on the first notice's claim. Evidence: in-tree §1 class 4; read upstream 2026-12-05.
+
+### L-32 — `Rolandjg/fableflight` · RESOLVED (year corrected, file list corrected)
+
+Read upstream 2026-12-05 (`LICENSE`): MIT, `Copyright (c) 2026 Rolandjg`; the repository page renders as `FableFlightTeam/FableFlight`, with the same MIT file. Kept: `Scene/GlobeSurfaceWeathering.ts` (rainbows; header credit), `Shaders/WebGPU/Globe/GlobeTerrain.wgsl` (weathering block; header credit), `Shaders/GlobeFS.glsl` (the GLSL twin of that block; credited at the site), `Scene/ScenePreExposure.ts` (whole-stop pre-exposure, on the first notice's claim; credited at the site). Added, because their headers credit the project alongside AMD: `Shaders/WebGPU/PostProcess/FidelityFXUpscale.wgsl`, `Shaders/PostProcessStages/FidelityFXUpscale.glsl`, `Renderer/WebGPU/WebGPUFSRUpscaler.ts`. Dropped: `Shaders/WebGPU/PostProcess/Tonemapping.wgsl` (its Purkinje shift is credited to ponlai, `L-30`), `Shaders/WebGPU/PostProcess/ColorGrading.wgsl` (its Oklab grading is credited to ponlai and Ottosson, `L-29`, `L-30`), `Shaders/WebGPU/Environment/CloudViewIntegration.wgsl` (the change is a linear-HDR un-premultiply under a Takram header, `L-24`). Evidence: in-tree §1 class 4; read upstream 2026-12-05.
+
+### L-34 — `GameTechDev/XeGTAO` · RESOLVED
+
+`Renderer/WebGPU/WebGPUXeGTAOCompute.ts` names the project in its header and says its spatiotemporal noise is taken from it. Read upstream 2026-12-05 (`LICENSE`): MIT, `Copyright (C) 2016-2021, Intel Corporation`. Notice added to root and engine. Evidence: in-tree §1 class 4 (name only); read upstream 2026-12-05.
+
+### L-35 — `mmikk/hextile-demo` (Mikkelsen hex-tiling) · RESOLVED
+
+`globe_hexTilingMicroGrain` in `Shaders/WebGPU/Globe/GlobeTerrain.wgsl`, its WebGL twin `globeHexTilingMicroGrainGlsl` in `Shaders/GlobeFS.glsl` and the CPU reference `evaluateMikkelsenHexWeights` in `Scene/GlobeSurfaceWeathering.ts` carry the triangle-grid hex-tiling routine with `weight^7` blend weights; the headers cite the JCGT 2022 paper. Read upstream 2026-12-05 (`LICENSE`): MIT, `Copyright (c) 2022 mmikk`. The tree does not settle whether the routine was transcribed from that sample code or re-derived from the paper; the notice is carried because a missing one ships and an extra one costs a paragraph (`ForkCommentStandard.md` §6.2). Notice added to root and engine; credit added at the WGSL and GLSL sites. Evidence: in-tree §1 class 4; read upstream 2026-12-05.
+
+### L-36 — `Cyan4973/xxHash` · RESOLVED
+
+`xxh64_round`, `xxh64_merge_round` and `xxh64_seed0` in `packages/wasm/src/zstd_decompress.rs`, with the five XXH64 prime constants, verify the Zstandard frame content checksum; the crate ships compiled as `Source/ThirdParty/Workers/cesium_wasm_bg.wasm` in the engine package. Read upstream 2026-12-05 (`LICENSE`): BSD 2-Clause, `Copyright (c) 2012-2021 Yann Collet`. Notice added to root and engine; credit added at the site. Evidence: in-tree §1 class 4 (no mention); read upstream 2026-12-05.
+
+### L-37 — the Zstandard decoder in `packages/wasm/src/zstd_decompress.rs` · NEEDS-MAINTAINER (open)
+
+The file describes itself as written against RFC 8878 (`:1`, "Pure-Rust RFC 8878 Zstandard (`zstd`) frame decoder"). Its item names follow neither `facebook/zstd` nor `ruzstd` (read by the seat). Its crate's only dependency is `wasm-bindgen` (`packages/wasm/Cargo.toml`). No statement of origin by its author is on file. Not RESOLVED: no notice is claimed until the author's statement of origin is on file. Evidence: §1 class 4.
+
+### L-38 — "Hash without Sine" (Dave Hoskins, Shadertoy `4djSRW`) · NEEDS-MAINTAINER (open)
+
+The `fract(p * 0.1031)` / `dot(p3, p3.yzx + 33.33)` hash appears with no credit at fifteen sites in the tree: `Shaders/AtmosphereCommon.glsl`, `Shaders/GlobeFS.glsl` (two), `Shaders/SkyAtmosphereFS.glsl`, `Shaders/WebGPU/Compute/AerialPerspectiveFroxel.wgsl`, `Shaders/WebGPU/Compute/VolumetricFog.wgsl`, `Shaders/WebGPU/Environment/ProceduralClouds.wgsl` (two), `Shaders/WebGPU/Environment/SkyAtmosphere.wgsl` (two), `Shaders/WebGPU/Globe/GlobeTerrain.wgsl` (two), `Shaders/WebGPU/PostProcess/AerialPerspective.wgsl`, `Shaders/WebGPU/PostProcess/Tonemapping.wgsl` (two). Four are already on main: `VolumetricFog.wgsl`, both in `ProceduralClouds.wgsl`, and one in `Tonemapping.wgsl`. The upstream page could not be read on 2026-12-05 (HTTP 403; a search found no mirror), so its terms are unknown and no notice or credit is claimed. Evidence: §1 class 4.

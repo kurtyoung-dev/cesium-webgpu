@@ -54,6 +54,7 @@ import {
   isVec,
   laneCount,
   laneValues,
+  mat4,
   parseExpression,
   readConstants,
   stripComments,
@@ -1288,10 +1289,39 @@ function runStatements(text, env) {
       const close = matching("(", ")", open);
       const brace = text.indexOf("{", close);
       const end = matching("{", "}", brace);
-      if (expression(text.slice(open + 1, close))) {
+      const taken = expression(text.slice(open + 1, close));
+      if (taken) {
         runStatements(text.slice(brace + 1, end), env);
       }
       i = end + 1;
+      skipSpace();
+      if (/^else\s*\{/.test(text.slice(i))) {
+        const elseBrace = text.indexOf("{", i);
+        const elseEnd = matching("{", "}", elseBrace);
+        if (!taken) {
+          runStatements(text.slice(elseBrace + 1, elseEnd), env);
+        }
+        i = elseEnd + 1;
+      } else if (/^else\s+if\s*\(/.test(text.slice(i))) {
+        // The chained `if` is run, or skipped whole, by the same walker.
+        const chainStart = text.indexOf("if", i);
+        const chainOpen = text.indexOf("(", chainStart);
+        const chainClose = matching("(", ")", chainOpen);
+        let chainEnd = matching("{", "}", text.indexOf("{", chainClose));
+        for (;;) {
+          const rest = text.slice(chainEnd + 1);
+          const gap = rest.length - rest.trimStart().length;
+          if (!/^\s*else\b/.test(rest)) {
+            break;
+          }
+          const nextBrace = text.indexOf("{", chainEnd + 1 + gap);
+          chainEnd = matching("{", "}", nextBrace);
+        }
+        if (!taken) {
+          runStatements(text.slice(chainStart, chainEnd + 1), env);
+        }
+        i = chainEnd + 1;
+      }
       continue;
     }
     let end = i;
@@ -1343,12 +1373,18 @@ function materialBlock(source) {
 /** The waterMask the material receives, executed out of the shader text. */
 function materialWaterMask(
   source,
-  { hasMask, showWaterEffect = false, geoUV, translation, scale },
+  { hasMask, showWaterEffect = false, geoUV, translation, scale, sceneMode },
 ) {
   const fetches = [];
   const env = {
     __functions: {
       mat3x3: () => ({}),
+      cross: (a, b) =>
+        vec(
+          a.y * b.z - a.z * b.y,
+          a.z * b.x - a.x * b.z,
+          a.x * b.y - a.y * b.x,
+        ),
       textureSampleLevel: (texture, sampler, uv, level) => {
         fetches.push({ texture, uv, level });
         return { r: uv.x + 10 * uv.y };
@@ -1358,8 +1394,16 @@ function materialWaterMask(
     waterMaskSampler: "waterMaskSampler",
     geoUV: vec2(geoUV[0], geoUV[1]),
     normalEC: vec(0, 0, 1),
+    // The tangent frame's inputs: the scene mode picks the 3D arm (east from
+    // the model-space position, through the model-view) or the 2D / Columbus
+    // view arm (a fixed east).
+    camera: {
+      sceneMode,
+      modifiedModelView: mat4([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
+    },
     input: {
       v_positionEC: vec(1, 2, 3),
+      v_positionMC: vec(4.0e6, 3.0e6, 3.5e6),
       v_slope: 0.1,
       v_height: 12,
       v_aspect: 0.2,
@@ -1403,7 +1447,17 @@ const SHIPPED_MATERIAL_ASSIGN = "  matInput.waterMask = matWaterMask;";
  * tile, one fetch of the mask texture at the law's UV, whatever
  * `showWaterEffect` says; without a mask, 0 and no fetch.
  */
+const MATERIAL_SCENE_MODES = [3, 2];
+
 function glslLawFindings(source) {
+  const findings = [];
+  for (const sceneMode of MATERIAL_SCENE_MODES) {
+    findings.push(...glslLawFindingsInMode(source, sceneMode));
+  }
+  return findings;
+}
+
+function glslLawFindingsInMode(source, sceneMode) {
   const findings = [];
   for (const c of MATERIAL_CASES) {
     for (const showWaterEffect of [false, true]) {
@@ -1411,6 +1465,7 @@ function glslLawFindings(source) {
         ...c,
         hasMask: true,
         showWaterEffect,
+        sceneMode,
       });
       const expected = glslMaterialWaterMask(c);
       if (
@@ -1420,6 +1475,7 @@ function glslLawFindings(source) {
       ) {
         findings.push({
           case: c,
+          sceneMode,
           showWaterEffect,
           waterMask: lit.waterMask,
           expected,
@@ -1430,10 +1486,12 @@ function glslLawFindings(source) {
         ...c,
         hasMask: false,
         showWaterEffect,
+        sceneMode,
       });
       if (dark.waterMask !== 0 || dark.fetches.length !== 0) {
         findings.push({
           case: c,
+          sceneMode,
           showWaterEffect,
           hasMask: false,
           waterMask: dark.waterMask,

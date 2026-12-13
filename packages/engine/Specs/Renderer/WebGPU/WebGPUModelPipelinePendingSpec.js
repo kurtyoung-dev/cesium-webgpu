@@ -24,6 +24,11 @@ function createPipelineCacheHost(promise) {
         return value;
       }),
     _primitiveTopology: "triangle-list",
+    _packNormalsTangents: jasmine
+      .createSpy("packNormalsTangents")
+      .and.returnValue(false),
+    _trackPendingColorPipeline:
+      WebGPUModelPipelineCache.prototype._trackPendingColorPipeline,
     _metadataVariantKey: jasmine
       .createSpy("metadataVariantKey")
       .and.callFake(function (value) {

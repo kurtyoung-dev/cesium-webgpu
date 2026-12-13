@@ -211,6 +211,7 @@ function slotCell({
   generatedAt,
   outputDirectory,
   readBytes,
+  imageDir,
 }) {
   if (!arm) {
     return { cell: unmeasuredCell(absentReason), image: null, files: [] };
@@ -268,8 +269,7 @@ function slotCell({
   const inPlace =
     slot === "AFTER" ? insideOutput(outputDirectory, record.path) : null;
   const imagePath =
-    inPlace ??
-    `${LANDING_MANIFEST_IMAGE_DIR}/${slugOf(entryId)}/${renderer}/${slot}.png`;
+    inPlace ?? `${imageDir}/${slugOf(entryId)}/${renderer}/${slot}.png`;
   const files =
     inPlace === null ? [{ path: imagePath, bytes: Buffer.from(bytes) }] : [];
 
@@ -302,7 +302,7 @@ function slotCell({
 }
 
 /** The pair of one renderer of one entry, from its two slot results. */
-function pairFor({ before, after, entryId, renderer, tolerance }) {
+function pairFor({ before, after, entryId, renderer, tolerance, imageDir }) {
   if (before.cell.state !== CELL_STATES.MEASURED) {
     return {
       pair: unmeasuredPair(
@@ -331,7 +331,7 @@ function pairFor({ before, after, entryId, renderer, tolerance }) {
     };
   }
   const metrics = pairMetrics(before.image, after.image, { tolerance });
-  const diffImage = `${LANDING_MANIFEST_IMAGE_DIR}/${slugOf(entryId)}/${renderer}/DIFF.png`;
+  const diffImage = `${imageDir}/${slugOf(entryId)}/${renderer}/DIFF.png`;
   return {
     pair: {
       state: CELL_STATES.MEASURED,
@@ -390,6 +390,8 @@ function baseArmsOf(baseReport) {
  * @param {string} [inputs.entryLabel] How each entry's description names
  *   its cell (`<entryLabel> <cell>, page <page>.`); another probe that
  *   reuses this builder names its own kind of cell.
+ * @param {string} [inputs.imageDir] The directory beside the manifest that
+ *   holds the images it writes; {@link LANDING_MANIFEST_IMAGE_DIR} by default.
  * @returns {{manifest: object, files: Array<{path: string, bytes: Buffer}>,
  *   violations: string[]}} The manifest, the files that go beside it (paths
  *   relative to it), and every violation either validator reports.
@@ -408,6 +410,7 @@ export function buildLandingCaptureManifest({
   captureRoot,
   tolerance = PIXEL_PAIR_TOLERANCE,
   entryLabel = "Landing cell",
+  imageDir = LANDING_MANIFEST_IMAGE_DIR,
 }) {
   const rigAt = (id) =>
     rigsById instanceof Map ? rigsById.get(id) : rigsById?.[id];
@@ -484,6 +487,7 @@ export function buildLandingCaptureManifest({
         generatedAt,
         outputDirectory,
         readBytes,
+        imageDir,
       });
       const beforeAbsent = baseArms
         ? `the base report has no ${entry.cell} page ${entry.page} arm on ${renderer}`
@@ -499,6 +503,7 @@ export function buildLandingCaptureManifest({
         generatedAt: baseGeneratedAt,
         outputDirectory,
         readBytes,
+        imageDir,
       });
       const pair = pairFor({
         before,
@@ -506,6 +511,7 @@ export function buildLandingCaptureManifest({
         entryId: id,
         renderer,
         tolerance,
+        imageDir,
       });
       cells.set(`${id}|${renderer}|AFTER`, after.cell);
       cells.set(`${id}|${renderer}|BEFORE`, before.cell);
@@ -543,7 +549,8 @@ export function buildLandingCaptureManifest({
  * left by an earlier run is removed, and the violations come back.
  *
  * @param {object} inputs As {@link buildLandingCaptureManifest}, minus
- *   `readBytes`, plus `fs`.
+ *   `readBytes`, plus `fs` and `manifestFile` (the manifest's file name,
+ *   {@link LANDING_MANIFEST_FILE} by default).
  * @param {{readFileSync: Function, writeFileSync: Function, mkdirSync: Function,
  *   rmSync: Function}} [inputs.fs] Injected I/O; defaults to `node:fs`.
  * @returns {{path: string|null, written: boolean, violations: string[],
@@ -552,6 +559,7 @@ export function buildLandingCaptureManifest({
 export function writeLandingCaptureManifest({
   fs: io = fs,
   outputDirectory,
+  manifestFile = LANDING_MANIFEST_FILE,
   ...inputs
 }) {
   const readBytes = (absolutePath) => {
@@ -566,7 +574,7 @@ export function writeLandingCaptureManifest({
     outputDirectory,
     readBytes,
   });
-  const manifestPath = path.join(outputDirectory, LANDING_MANIFEST_FILE);
+  const manifestPath = path.join(outputDirectory, manifestFile);
   if (violations.length > 0) {
     io.rmSync(manifestPath, { force: true });
     return { path: null, written: false, violations, files: [] };
@@ -601,7 +609,10 @@ export function writeLandingCaptureManifestOrViolations(inputs) {
   } catch (error) {
     try {
       (inputs.fs ?? fs).rmSync(
-        path.join(inputs.outputDirectory, LANDING_MANIFEST_FILE),
+        path.join(
+          inputs.outputDirectory,
+          inputs.manifestFile ?? LANDING_MANIFEST_FILE,
+        ),
         { force: true },
       );
     } catch {

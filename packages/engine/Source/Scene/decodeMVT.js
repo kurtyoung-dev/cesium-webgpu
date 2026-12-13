@@ -1,5 +1,6 @@
 // @ts-check
 import { RuntimeError } from "@cesium/core";
+import { isCesiumWasmAccelerationEnabled } from "./WasmLoader.js";
 import WasmMvtBridge from "./WasmMvtBridge.js";
 
 /** @type {WasmMvtBridge|null} */
@@ -240,7 +241,9 @@ function decodeLayer(bytes, start, end) {
 function decodeFeature(bytes, start, end, keys, values) {
   let pos = start;
   let geomType = GeomType.UNKNOWN;
-  const mvtBridge = getSharedWasmMvtBridge();
+  const mvtBridge = isCesiumWasmAccelerationEnabled()
+    ? getSharedWasmMvtBridge()
+    : undefined;
   /** @type {number[]|Uint32Array} */
   let tags = [];
   /** @type {number[]|Uint32Array} */
@@ -262,7 +265,11 @@ function decodeFeature(bytes, start, end, keys, values) {
       const length = readVarintLength(bytes, pos, end);
       pos = length.newPos;
       const tagEnd = advanceByLength(pos, length.value, end, "feature tags");
-      if (tags.length === 0 && tagEnd - pos >= mvtBridge.threshold) {
+      if (
+        mvtBridge !== undefined &&
+        tags.length === 0 &&
+        tagEnd - pos >= mvtBridge.threshold
+      ) {
         const fastTags = mvtBridge.decodePackedVarints32(bytes, pos, tagEnd);
         if (fastTags !== undefined) {
           tags = fastTags;
@@ -289,6 +296,7 @@ function decodeFeature(bytes, start, end, keys, values) {
         "feature geometry",
       );
       if (
+        mvtBridge !== undefined &&
         geometryCommands.length === 0 &&
         geometryEnd - pos >= mvtBridge.threshold
       ) {
@@ -329,6 +337,7 @@ function decodeFeature(bytes, start, end, keys, values) {
   }
 
   const geometry =
+    mvtBridge !== undefined &&
     geomType >= GeomType.POINT &&
     geomType <= GeomType.POLYGON &&
     geometryCommands.length >= mvtBridge.threshold

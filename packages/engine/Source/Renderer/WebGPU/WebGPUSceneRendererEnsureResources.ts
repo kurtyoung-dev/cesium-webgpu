@@ -539,6 +539,8 @@ export function ensureResources(
   // Post-processing pipeline
   if (config.usePostProcess && !host._postProcess) {
     host._postProcess = new WebGPUPostProcessPipeline(context);
+    host._postProcess._fuseDisplayTail =
+      context._options?.fuseDisplayTail === true;
     // Expose the pipeline's bind-group cache counters through the context
     // without making the context import the post-process graph.
     context._postProcessCacheStatsSource = host._postProcess;

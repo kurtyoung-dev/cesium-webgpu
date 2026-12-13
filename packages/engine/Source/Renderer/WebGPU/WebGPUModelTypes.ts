@@ -284,6 +284,9 @@ export interface PrimitiveRenderData {
   gpuTextures: GPUTexture[];
   textureViews?: Record<string, GPUTextureView | null> | null;
   textureSamplers?: Record<string, GPUSampler | null> | null;
+  // Resolves the sampler a texture reader's own sampler block asks for,
+  // through the pipeline cache the primitive was built with.
+  resolveTextureSampler?: ((reader: ReaderOrNull) => GPUSampler) | null;
   textureEntries?: GPUBindGroupEntry[] | null;
   placeholderSlots?: Set<string>;
   matInfo?: MaterialInfo;

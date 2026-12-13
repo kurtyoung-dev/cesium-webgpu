@@ -1107,7 +1107,7 @@ describe("Core/adversarial", function () {
 // `CesiumTerrainProvider.fromIonAssetId` and its repair is pinned by the source
 // anchor above.
 const RELEASE_LEDGER_PROBE = `
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { register } from "node:module";
 import { fileURLToPath } from "node:url";
 import { compileFunction } from "node:vm";
@@ -1166,8 +1166,14 @@ policy.setOfflineLane(true);
 globalThis[policy.BLOCKED_REQUESTS_KEY] = [];
 policy.installOfflineNetworkGuard({ origin: ORIGIN, scope: globalThis });
 
-const load = async (relative) =>
-  (await import(REPO + "/packages/engine/Source/" + relative)).default;
+const load = async (relative) => {
+  const moved =
+    relative.startsWith("Core/") &&
+    !existsSync(REPO_DIR + "/packages/engine/Source/" + relative) &&
+    existsSync(REPO_DIR + "/packages/core/Source/" + relative.slice(5));
+  const base = moved ? "/packages/core/Source/" + relative.slice(5) : "/packages/engine/Source/" + relative;
+  return (await import(REPO + base)).default;
+};
 const Bing = await load("Scene/BingMapsImageryProvider.js");
 const IonSnapService = await load("Core/IonSnapService.js");
 const CesiumTerrainProvider = await load("Core/CesiumTerrainProvider.js");

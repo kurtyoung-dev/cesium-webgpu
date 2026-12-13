@@ -38,13 +38,19 @@
 // Run: node --test Tools/visual-regression/eclipse-globe-svs-oracle.spec.mjs
 
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..");
-const enginePath = (p) => path.join(root, "packages/engine/Source", p);
+const enginePath = (p) => {
+  const eng = path.join(root, "packages/engine/Source", p);
+  return !fs.existsSync(eng) && p.startsWith("Core/")
+    ? path.join(root, "packages/core/Source", p.slice("Core/".length))
+    : eng;
+};
 
 const {
   createEclipseGlobeShadow,

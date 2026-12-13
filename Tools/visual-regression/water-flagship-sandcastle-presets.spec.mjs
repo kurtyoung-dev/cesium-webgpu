@@ -11,12 +11,12 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import Cartographic from "../../packages/engine/Source/Core/Cartographic.js";
-import Ellipsoid from "../../packages/engine/Source/Core/Ellipsoid.js";
+import Cartesian3 from "../../packages/core/Source/Cartesian3.js";
+import Cartographic from "../../packages/core/Source/Cartographic.js";
+import Ellipsoid from "../../packages/core/Source/Ellipsoid.js";
 import HarmonicTideModel from "../../packages/engine/Source/Core/HarmonicTideModel.js";
-import JulianDate from "../../packages/engine/Source/Core/JulianDate.js";
-import CesiumMath from "../../packages/engine/Source/Core/Math.js";
+import JulianDate from "../../packages/core/Source/JulianDate.js";
+import CesiumMath from "../../packages/core/Source/Math.js";
 import TidalConstituents from "../../packages/engine/Source/Core/TidalConstituents.js";
 import {
   HULL_EXCLUSION_STRIDE_FLOATS,
@@ -35,8 +35,12 @@ const DEMO_DIR = resolve(
   HERE,
   "../../packages/sandcastle/gallery/webgpu-global-water-weather",
 );
-const MAIN_JS = readFileSync(resolve(DEMO_DIR, "main.js"), "utf8");
-const INDEX_HTML = readFileSync(resolve(DEMO_DIR, "index.html"), "utf8");
+// The demo is read as LF text, whatever line endings the checkout left on disk:
+// the harness and its mutation anchors match line by line.
+const readLf = (file) =>
+  readFileSync(resolve(DEMO_DIR, file), "utf8").split("\r\n").join("\n");
+const MAIN_JS = readLf("main.js");
+const INDEX_HTML = readLf("index.html");
 
 function makeElement(id = "") {
   const listeners = new Map();

@@ -128,6 +128,12 @@ export interface ShaderFactoryHost {
    * non-empty (`ShaderDefineExt2.GLOBE_VECTOR_CLIP`). Default off.
    */
   readonly _globeVectorClipEnabled?: boolean;
+  /**
+   * Mirrored each frame from `Globe#enableMaterialLighting`
+   * (`ShaderDefineExt2.GLOBE_MATERIAL_LIGHTING`, set on the globe material
+   * module only). Default off.
+   */
+  readonly _globeMaterialLightingEnabled?: boolean;
 }
 
 /**
@@ -190,6 +196,15 @@ export function terrainDefinesExt2(host: ShaderFactoryHost): number {
       : 0) |
     (host._globeVectorClipEnabled ? ShaderDefineExt2.GLOBE_VECTOR_CLIP : 0)
   );
+}
+
+// The ext2 bits only a globe material module carries. The production, debug,
+// wireframe and clip-distance modules never compile the material block, so the
+// bit stays off them and they keep one module across a switch flip.
+export function materialDefinesExt2(host: ShaderFactoryHost): number {
+  return host._globeMaterialLightingEnabled === true
+    ? ShaderDefineExt2.GLOBE_MATERIAL_LIGHTING
+    : 0;
 }
 
 // The globe terrain shader flows through `WebGPUShaderModuleCache`, which
@@ -300,7 +315,8 @@ export function getProductionShaderModule(
  * same ocean hi word. One material source therefore yields one module per
  * define set, cached on the material's entry. The entry is dropped whenever
  * the hi word changes (`_materialPipelineCache.clear()` on an ocean flip), so
- * the lo mask alone keys the map.
+ * the lo mask alone keys the map. The material-lighting bit never changes
+ * under one entry: the renderer keeps a separate entry per switch state.
  */
 export function getMaterialShaderModule(
   host: ShaderFactoryHost,
@@ -314,7 +330,7 @@ export function getMaterialShaderModule(
   }
   const definesHi = oceanDefinesHi(host);
   const definesExt = oceanDefinesExt(host);
-  const definesExt2 = terrainDefinesExt2(host);
+  const definesExt2 = terrainDefinesExt2(host) | materialDefinesExt2(host);
   if (definesExt !== 0 || definesExt2 !== 0) {
     const extModule = host._device!.createShaderModule({
       label:

@@ -15,6 +15,7 @@ import {
 import { preprocess as preprocessShaderSource } from "./WebGPUShaderPreprocessor.js";
 import { ShaderDefine } from "./WebGPUShaderDefines.js";
 import { isWebGPUPickLogDepthActive } from "./WebGPULogDepth.js";
+import { resolveSceneDepthStencil } from "./WebGPUDepthConfig.js";
 
 // Per-instance colour and pick identity for Primitives built from
 // PolylineGeometry (PolylineColorAppearance and PolylineMaterialAppearance).
@@ -374,11 +375,13 @@ function ensurePolylinePickPipeline(
       cullMode: "none",
       frontFace: "ccw",
     },
-    depthStencil: {
+    // The pick framebuffer's depth attachment has the scene's depth format, so
+    // the state takes the scene's format and, under reverse-Z, its compare.
+    depthStencil: resolveSceneDepthStencil(device, {
       format: "depth24plus-stencil8",
       depthWriteEnabled: true,
       depthCompare: "less-equal",
-    },
+    }),
   });
   // The camera bind groups were built against the previous layout.
   cache.pickCameraBindGroups = [];

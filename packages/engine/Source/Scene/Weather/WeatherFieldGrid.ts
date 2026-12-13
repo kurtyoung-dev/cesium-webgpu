@@ -279,3 +279,35 @@ export function isWeatherSampleObserved(
 export function wrapGridIndex(index: number, count: number): number {
   return ((index % count) + count) % count;
 }
+
+/**
+ * Row-major index of the source sample nearest a longitude and latitude, in
+ * radians, for a point already inside the field's `rectangle`. The point is
+ * normalized against the field's window, turned into a fractional grid index
+ * under `registration` by {@link weatherFieldGridCoordinate} and rounded; the
+ * column then wraps when `wraps` and clamps otherwise, and the row clamps.
+ * `lonSpan`, `latSpan` and `wraps` are the window's {@link weatherFieldLonSpan},
+ * {@link weatherFieldLatSpan} and {@link weatherFieldWrapsLongitude}.
+ */
+export function weatherFieldNearestSampleIndex(
+  longitude: number,
+  latitude: number,
+  rectangle: WeatherBounds,
+  lonSpan: number,
+  latSpan: number,
+  width: number,
+  height: number,
+  registration: WeatherGridRegistration,
+  wraps: boolean,
+): number {
+  const offset = longitude - rectangle.west;
+  const u = (offset < 0 ? offset + 2 * Math.PI : offset) / lonSpan;
+  const v = (rectangle.north - latitude) / latSpan;
+  const column = Math.round(weatherFieldGridCoordinate(u, width, registration));
+  const row = Math.round(weatherFieldGridCoordinate(v, height, registration));
+  const x = wraps
+    ? wrapGridIndex(column, width)
+    : Math.min(width - 1, Math.max(0, column));
+  const y = Math.min(height - 1, Math.max(0, row));
+  return y * width + x;
+}

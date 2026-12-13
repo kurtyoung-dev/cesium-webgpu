@@ -4,6 +4,7 @@ import path from "node:path";
 import test, { before } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { withExt2Word } from "./lib/line-oriented-preprocessor-oracle.mjs";
 
 const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -33,6 +34,9 @@ async function compiler(source, inspect = false) {
       Buffer.from(result.outputFiles[0].text).toString("base64")
   );
 }
+// The frozen line-oriented oracle, given the fourth define word the corpus
+// now branches on (lib/line-oriented-preprocessor-oracle.mjs).
+
 const current = {},
   legacy = {},
   main = {};
@@ -45,8 +49,10 @@ before(async () => {
   Object.assign(
     legacy,
     await compiler(
-      read(
-        "Tools/visual-regression/fixtures/shader-preprocessor/line-oriented.ts.txt",
+      withExt2Word(
+        read(
+          "Tools/visual-regression/fixtures/shader-preprocessor/line-oriented.ts.txt",
+        ),
       ),
     ),
   );
@@ -231,9 +237,12 @@ test("template identity depends on source, bounded eviction never changes select
   }
   const changed = source.replace("column", "other");
   assert.notEqual(current.inspectTemplate(changed), first);
-  for (let i = 0; i < current.maxCacheEntries + 4; i++)
+  // The bound is the module's own constant; the sweep overfills it by four.
+  const limit = current.maxCacheEntries;
+  assert.ok(Number.isSafeInteger(limit) && limit > 0, "a finite bound");
+  for (let i = 0; i < limit + 4; i++)
     current.preprocess("// source " + i + "\n" + source, 0, 0, i % 2 ? 16 : 0);
-  assert.equal(current.inspectCache.size, current.maxCacheEntries);
+  assert.equal(current.inspectCache.size, limit);
   assert(!current.inspectCache.has(source));
   same(
     current.preprocess(source, 0, 0, 16),
@@ -241,7 +250,7 @@ test("template identity depends on source, bounded eviction never changes select
     "evicted",
   );
   assert.notEqual(current.inspectTemplate(source), first);
-  assert.equal(current.inspectCache.size, current.maxCacheEntries);
+  assert.equal(current.inspectCache.size, limit);
 });
 function shaderFiles(directory) {
   return fs.readdirSync(directory, { withFileTypes: true }).flatMap((item) => {
@@ -257,72 +266,89 @@ test("real WGSL corpus retains exact emitted bytes and zero-ext water behavior",
   const files = shaderFiles(
     path.join(root, "packages/engine/Source/Shaders/WebGPU"),
   );
-  const extNames = new Set(Object.keys(E));
-  const ext2Names = new Set(Object.keys(E2));
-  const firstExtendedWord = (src) => {
+  const usesDirectiveIn = (names) => (src) => {
     for (const m of src.matchAll(
       /^\s*\/\/>>\s*ifdef\s+([A-Z_][A-Z0-9_]*)\s*$/gm,
     )) {
-      if (extNames.has(m[1])) return "EXT";
-      if (ext2Names.has(m[1])) return "EXT2";
+      if (names.has(m[1])) return true;
     }
     return null;
   };
+  const usesExtDirective = usesDirectiveIn(new Set(Object.keys(E)));
+  // The fourth word, like the third, is beyond the frozen main preprocessor.
+  const usesExt2Directive = usesDirectiveIn(new Set(Object.keys(E2)));
+  // The fourth word on its own and with the other three.
+  const ext2Words = [
+    [0, 0, 0, 0x7fffffff],
+    [0x7fffffff, 0x7fffffff, 31, 0x7fffffff],
+  ];
   let comparisons = 0,
-    extBearing = 0;
+    extBearing = 0,
+    ext2Bearing = 0,
+    includeBearing = 0;
   for (const file of files) {
     const source = fs.readFileSync(file, "utf8");
-    const extKind = firstExtendedWord(source);
-    const hasInclude = source.includes("//>>include");
-    if (extKind !== null) extBearing++;
+    // `//>>include` expansion runs before the template; the two oracles
+    // predate it, so they read the expanded text the template reads.
+    const expanded = current.expandIncludes(source);
+    if (expanded !== source) includeBearing++;
+    const hasExt2 = usesExt2Directive(expanded);
+    if (hasExt2) ext2Bearing++;
+    const hasExt = usesExtDirective(expanded) || hasExt2;
+    if (hasExt) extBearing++;
+    const extKind = hasExt ? (hasExt2 ? "EXT2" : "EXT") : null;
     for (const flags of words) {
       same(
         current.preprocess(source, ...flags),
-        legacy.preprocess(source, ...flags),
+        legacy.preprocess(expanded, ...flags),
         path.relative(root, file),
       );
       if (extKind !== null) {
         same(
           current.preprocess(source, flags[0], flags[1], 0, 0),
-          legacy.preprocess(source, flags[0], flags[1], 0, 0),
+          legacy.preprocess(expanded, flags[0], flags[1], 0, 0),
           path.relative(root, file) + " water default path (ext=0)",
         );
         same(
           current.preprocess(source, flags[0], flags[1]),
-          legacy.preprocess(source, flags[0], flags[1], 0, 0),
+          legacy.preprocess(expanded, flags[0], flags[1], 0, 0),
           path.relative(root, file) + " water default path (omitted ext)",
         );
-        if (!hasInclude) {
-          assert.match(
-            message(() => main.preprocess(source, flags[0], flags[1])) ?? "",
-            extKind === "EXT"
-              ? /is an EXT-word define \(ShaderDefineExt\)/
-              : /is an EXT2-word define \(ShaderDefineExt2\)/,
-          );
-        }
-      } else if (hasInclude) {
-        same(
-          current.preprocess(source, flags[0], flags[1], 0, 0),
-          legacy.preprocess(source, flags[0], flags[1], 0, 0),
-          path.relative(root, file) + " include path",
+        assert.match(
+          message(() => main.preprocess(expanded, flags[0], flags[1])) ?? "",
+          hasExt2
+            ? /is an EXT2?-word define \(ShaderDefineExt2?\)/
+            : /is an EXT-word define \(ShaderDefineExt\)/,
         );
       } else {
         same(
           current.preprocess(source, flags[0], flags[1], 0, 0),
-          main.preprocess(source, flags[0], flags[1]),
+          main.preprocess(expanded, flags[0], flags[1]),
           path.relative(root, file) + " water default path",
         );
       }
       comparisons++;
     }
+    if (hasExt2) {
+      for (const flags of ext2Words) {
+        same(
+          current.preprocess(source, ...flags),
+          legacy.preprocess(expanded, ...flags),
+          path.relative(root, file) + " fourth word",
+        );
+      }
+    }
   }
   assert(files.length > 100);
+  assert(ext2Bearing > 0, "the corpus branches on the fourth word");
   assert.equal(comparisons, files.length * words.length);
   t.diagnostic(
     JSON.stringify({
       shaderFiles: files.length,
       maskRecipes: words.length,
       extBearing,
+      ext2Bearing,
+      includeBearing,
       comparisons,
     }),
   );

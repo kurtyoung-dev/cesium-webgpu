@@ -186,8 +186,8 @@ function encodeRawZstdFrame(payload) {
   return out;
 }
 
-test("Wave 7A: isSceneFBMrtMode defaults to false matching demand-driven single-target pass", () => {
-  assert.equal(isSceneFBMrtMode(), false);
+test("Wave 7A: isSceneFBMrtMode defaults to true matching forceSceneMRT full-MRT pass", () => {
+  assert.equal(isSceneFBMrtMode(), true);
 });
 
 test("Wave 7A: WebGPUContext.destroy tolerates Proxy-wrapped pools and still destroys pipeline caches", async () => {
@@ -577,15 +577,88 @@ test("Wave 9A: WebGPUContext reallocates Scene Depth Texture when canvas resizes
   }
 });
 
-test("Wave 9C: srgbViewFormatFor maps UNORM formats to -srgb view twins cleanly", async () => {
-  const { srgbViewFormatFor } = await importBundledTs(
-    "Renderer/WebGPU/Stubs/WebGLStubTextureUploadHelpers.ts",
-  );
-  assert.equal(srgbViewFormatFor("rgba8unorm"), "rgba8unorm-srgb");
-  assert.equal(srgbViewFormatFor("bgra8unorm"), "bgra8unorm-srgb");
-  assert.equal(srgbViewFormatFor("bc7-rgba-unorm"), "bc7-rgba-unorm-srgb");
-  assert.equal(srgbViewFormatFor("astc-4x4-unorm"), "astc-4x4-unorm-srgb");
-  assert.equal(srgbViewFormatFor("rgba16float"), undefined);
+// A model's sRGB colour textures are decoded in the model shader, as WebGL
+// decodes them, so the compatibility stub stores every upload in its unorm
+// format and declares no `-srgb` view format (main's descriptor; an sRGB view
+// format also needs `core-features-and-limits`, which a compatibility device
+// lacks).
+test("Wave 9C: the compatibility stub allocates UNORM uploads with no sRGB view formats", async () => {
+  const prevGPUTextureUsage = globalThis.GPUTextureUsage;
+  globalThis.GPUTextureUsage ??= {
+    COPY_SRC: 1,
+    COPY_DST: 2,
+    TEXTURE_BINDING: 4,
+    STORAGE_BINDING: 8,
+    RENDER_ATTACHMENT: 16,
+  };
+  try {
+    const { createTextureStubs, WebGLStubTextureRegistry } =
+      await importBundledTs("Renderer/WebGPU/Stubs/WebGLStubTexture.ts");
+    const descriptors = [];
+    const device = {
+      features: new Set(["texture-compression-bc"]),
+      createTexture(descriptor) {
+        descriptors.push(descriptor);
+        return {
+          format: descriptor.format,
+          createView: () => ({}),
+          destroy() {},
+        };
+      },
+      createSampler: () => ({}),
+      queue: { writeTexture() {}, copyExternalImageToTexture() {} },
+    };
+    const state = {
+      device,
+      resourceGeneration: 0,
+      activeTextureUnit: 0,
+      textureBindings: new Map(),
+      textureRegistry: new WebGLStubTextureRegistry(),
+      pixelStore: {
+        unpackFlipY: false,
+        unpackPremultiplyAlpha: false,
+        unpackAlignment: 4,
+      },
+      mipmapGenerator: null,
+      enqueueMipGeneration: () => true,
+      cancelMipGeneration() {},
+    };
+    const stubs = createTextureStubs(state, () => {});
+    const TEXTURE_2D = 0x0de1;
+    stubs.bindTexture(TEXTURE_2D, stubs.createTexture());
+    // RGBA8 / RGBA / UNSIGNED_BYTE, the glTF image upload.
+    stubs.texImage2D(
+      TEXTURE_2D,
+      0,
+      0x8058,
+      4,
+      4,
+      0,
+      0x1908,
+      0x1401,
+      new Uint8Array(64),
+    );
+    stubs.bindTexture(TEXTURE_2D, stubs.createTexture());
+    // COMPRESSED_RGBA_BPTC_UNORM, a KTX2 transcode target.
+    stubs.compressedTexImage2D(
+      TEXTURE_2D,
+      0,
+      0x8e8c,
+      4,
+      4,
+      0,
+      new Uint8Array(16),
+    );
+    assert.deepEqual(
+      descriptors.map((d) => d.format),
+      ["rgba8unorm", "bc7-rgba-unorm"],
+    );
+    for (const descriptor of descriptors) {
+      assert.equal(descriptor.viewFormats, undefined, descriptor.format);
+    }
+  } finally {
+    globalThis.GPUTextureUsage = prevGPUTextureUsage;
+  }
 });
 
 test("Wave 9D: WebGPUContext.createTextureFromImage forwards flipY parameter", async () => {

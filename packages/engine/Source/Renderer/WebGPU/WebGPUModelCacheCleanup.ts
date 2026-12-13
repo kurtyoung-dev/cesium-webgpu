@@ -71,6 +71,7 @@ export function destroyPrimitiveCacheResources(
   pc.textureBindGroup = null;
   pc.textureViews = null;
   pc.textureSamplers = null;
+  pc.resolveTextureSampler = null;
   pc.textureEntries = null;
 
   const buffers = [

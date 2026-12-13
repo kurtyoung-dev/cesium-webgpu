@@ -258,7 +258,7 @@ const isVec4 = (v) => isVec(v) && laneCount(v) === 4;
 
 /**
  * A 4x4 matrix in WGSL/`Matrix4` column-major order, so `m[column][row]`
- * indexes it the way both the shader and `Core/Matrix4.js` do.
+ * indexes it the way both the shader and `packages/core/Source/Matrix4.js` do.
  *
  * @param {number[]} columnMajor Sixteen elements.
  * @returns {object} The matrix.

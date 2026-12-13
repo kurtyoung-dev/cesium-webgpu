@@ -388,11 +388,10 @@ describe("Renderer/WebGPU/WebGPUGlobeSurfaceTileBuffers", function () {
       // The harness's toEqual converts a typed array to a plain Array before
       // comparing, so `jasmine.any(Float32Array)` can never match it.
       expect(packedData instanceof Float32Array).toBe(true);
-      expect(packedData[16]).toBe(101);
-      expect(packedData[17]).toBe(202);
-      expect(packedData[18]).toBe(303);
-      expect(packedData[20]).toBe(-12);
-      expect(packedData[21]).toBe(34);
+      // The centre is packed as an RTE pair: a high part in multiples of
+      // 65536 (zero for this mesh) and the remainder as the low part.
+      expect(Array.from(packedData.subarray(16, 19))).toEqual([0, 0, 0]);
+      expect(Array.from(packedData.subarray(20, 23))).toEqual([101, 202, 303]);
       expect(deviceA.createdBuffers.length).toBe(3);
       expect(deviceA.writes.length).toBe(3);
       expect(counters.terrainShadowUniformDataPacks).toBe(1);

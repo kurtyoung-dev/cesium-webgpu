@@ -60,8 +60,15 @@ enableEngineTsResolution();
 const lane = mkLaneTmp("frustum-split-reader-");
 after(() => removeLaneTmp(lane));
 const BARREL_FILE = path.join(lane, "barrel.mjs");
-const engineUrl = (relative) =>
-  pathToFileURL(path.join(ENGINE_DIR, relative)).href;
+const CORE_DIR = path.join(here, "..", "..", "packages", "core", "Source");
+const engineUrl = (relative) => {
+  const eng = path.join(ENGINE_DIR, relative);
+  return pathToFileURL(
+    !fs.existsSync(eng) && relative.startsWith("Core/")
+      ? path.join(CORE_DIR, relative.slice("Core/".length))
+      : eng,
+  ).href;
+};
 fs.writeFileSync(
   BARREL_FILE,
   [

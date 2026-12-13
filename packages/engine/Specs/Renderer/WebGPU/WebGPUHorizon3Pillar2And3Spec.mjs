@@ -52,6 +52,7 @@ const importWebGpu = (file) =>
 
 const {
   ShaderDefine,
+  ShaderDefineExt,
   ShaderDefineExt2,
   resolveDefineBit,
   resolveDefineBitExt2,
@@ -238,6 +239,7 @@ describe("Horizon 3 / Batch G — Pillar 3 Display-Tail Fusion, Bypass Plan, Fra
       const copyCalls = [];
       const host = {
         _device: null,
+        _fuseDisplayTail: true,
         _frameGraph: withFrameGraph
           ? new WebGPUPostProcessFrameGraph()
           : undefined,
@@ -344,13 +346,52 @@ describe("Horizon 3 / Batch G — Pillar 3 Display-Tail Fusion, Bypass Plan, Fra
   });
 
   it("records the Push-vs-Pull Regional Cloud ADR decision", () => {
-    const adr = fs.readFileSync(
-      path.join(repoRoot, "_lane-out/ADR_REGIONAL_CLOUD_PUSH_VS_PULL.md"),
+    // The decision is read from the invariants it fixes in the tree, not
+    // from a note outside it: regional clouds are pushed through
+    // WeatherRegionalResidency into fixed bindings (@binding(29) the weather
+    // array, @binding(20) the condensate volume) that exist only under the
+    // ShaderDefineExt bits 16..18, the quarter-resolution pull prototype is
+    // gone, and further growth goes to ShaderDefineExt2.
+    const regionalBits = [
+      ShaderDefineExt.CLOUD_REGIONAL_WEATHER_COVERAGE,
+      ShaderDefineExt.CLOUD_REGIONAL_CONDENSATE,
+      ShaderDefineExt.CLOUD_REGIONAL_FORMATION_GUIDE,
+    ];
+    assert.deepEqual(regionalBits, [1 << 16, 1 << 17, 1 << 18]);
+    const regionalMask = regionalBits.reduce((mask, bit) => mask | bit, 0);
+
+    const transition = fs.readFileSync(
+      path.join(
+        engineSourceDir,
+        "Shaders/WebGPU/Environment/CloudWeatherTransition.wgsl",
+      ),
       "utf8",
     );
-    assert.equal(adr.includes("WeatherRegionalResidency"), true);
-    assert.equal(adr.includes("@binding(29)"), true);
-    assert.equal(adr.includes("@binding(20)"), true);
-    assert.equal(adr.includes("ShaderDefineExt2"), true);
+    const weatherArray =
+      /@group\(0\) @binding\(29\) var regionalWeatherArrayTex: texture_2d_array<f32>;/;
+    const condensate =
+      /@group\(0\) @binding\(20\) var regionalCondensateTex: texture_3d<f32>;/;
+    const off = preprocess(transition, 0, 0, 0, 0);
+    const on = preprocess(transition, 0, 0, regionalMask >>> 0, 0);
+    assert.equal(weatherArray.test(off), false, "weather array bound off");
+    assert.equal(condensate.test(off), false, "condensate bound off");
+    assert.equal(weatherArray.test(on), true, "weather array not bound on");
+    assert.equal(condensate.test(on), true, "condensate not bound on");
+
+    const resources = fs.readFileSync(
+      path.join(webgpuDir, "WebGPUCloudRegionalResources.ts"),
+      "utf8",
+    );
+    assert.equal(
+      resources.includes(
+        'from "../../Scene/Weather/WeatherRegionalResidency.js"',
+      ),
+      true,
+    );
+    assert.equal(
+      fs.existsSync(path.join(webgpuDir, "WebGPUCloudRegionalVolume.ts")),
+      false,
+    );
+    assert.equal(typeof ShaderDefineExt2.EXT2_WORD_PROBE, "number");
   });
 });

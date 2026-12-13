@@ -33,6 +33,7 @@ import { gpuData, jsModule, numericArray } from "./webgpuTypeHelpers.js";
 import BufferPolygon from "../../Scene/BufferPolygon.js";
 import BufferPolygonMaterial from "../../Scene/BufferPolygonMaterial.js";
 import BufferPolygonMaterialWGSL from "../../Shaders/WebGPU/Collections/BufferPolygonMaterial.js";
+import { isCesiumWasmAccelerationEnabled } from "../../Scene/WasmLoader.js";
 import WasmRTEBridge from "../../Scene/WasmRTEBridge.js";
 // Color pipelines use scene-framebuffer targets; the
 // separate pick pass stays single-target.
@@ -404,6 +405,7 @@ function repackPolygonDirty(
     scratchPolygon.vertexOffset + scratchPolygon.vertexCount - dirtyStartVertex;
   const positionView = collection._positionView;
   const useBatchPositionEncode =
+    isCesiumWasmAccelerationEnabled() &&
     !reproject &&
     normDivisor === 0 &&
     dirtyVertexCount >= effectivePolygonEncodeThreshold(collection) &&

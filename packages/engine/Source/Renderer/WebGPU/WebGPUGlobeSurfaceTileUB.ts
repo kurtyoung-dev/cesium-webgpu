@@ -204,6 +204,7 @@ export interface TileUBHost extends TextureCacheHost {
     ): { buffer: GPUBuffer; offset: number; size: number };
     flush?(): void;
   } | null;
+  readonly _tileUniformSlotPoolActive?: boolean;
   _diagLastLayerCountLogMs: number;
   _diagLastFogLogMs: number;
   _diagFogMissingLogged: boolean;
@@ -862,7 +863,11 @@ export function createTileUniformBuffer(
 
   const tileBufferSize = Math.max(TILE_UNIFORM_BYTES, 256);
   const slotWriter = host._tileUniformSlotPool?.writeTileSlot;
-  if (slotKey && typeof slotWriter === "function") {
+  if (
+    slotKey &&
+    host._tileUniformSlotPoolActive === true &&
+    typeof slotWriter === "function"
+  ) {
     const slice = host._tileUniformSlotPool!.writeTileSlot!(
       slotKey,
       data,

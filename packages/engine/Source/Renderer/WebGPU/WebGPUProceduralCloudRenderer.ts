@@ -79,6 +79,7 @@ import {
 } from "./WebGPUCloudDestroyLifecycle.js";
 import { packAndUploadCloudFrameUniforms } from "./WebGPUCloudFrameUniformPacker.js";
 import {
+  cloudLinearHdrActive,
   cloudMarchActiveFeatures,
   cloudMarchFeatureDefines,
   cloudMarchFeatureDefinesExt,
@@ -142,6 +143,7 @@ export {
   reportCloudLifecycleError,
 } from "./WebGPUCloudDestroyLifecycle.js";
 export { publishCloudIblCoverage } from "./WebGPUCloudRegionalAndWeatherTextures.js";
+export { executeProceduralClouds } from "./WebGPUCloudShadowDispatch.js";
 export {
   getCloudReconstructionAttachmentGeneration,
   getCloudReconstructionAttachmentView,
@@ -538,7 +540,7 @@ function selectAndEmitCloudMarchPipelines(
   if (cache.uniformData.length > 0) {
     const targetFormat =
       outputFormat ?? (context._canvasFormat || "bgra8unorm");
-    cache.linearHdrActive = targetFormat === "rgba16float";
+    cache.linearHdrActive = cloudLinearHdrActive(frameState, targetFormat);
     const hdrDefine = cache.linearHdrActive
       ? ShaderDefineExt2.CLOUD_LINEAR_HDR
       : 0;
@@ -603,8 +605,9 @@ export function prepareCloudFrameAndEncodeMask(
   outputFormat?: GPUTextureFormat,
 ): CloudFrameOutcome {
   const targetFormat = outputFormat ?? (context._canvasFormat || "bgra8unorm");
-  const hdrDefine =
-    targetFormat === "rgba16float" ? ShaderDefineExt2.CLOUD_LINEAR_HDR : 0;
+  const hdrDefine = cloudLinearHdrActive(frameState, targetFormat)
+    ? ShaderDefineExt2.CLOUD_LINEAR_HDR
+    : 0;
   const slot = acquireCloudPreparationSlot(context, frameState, attemptValue);
   if ("abortedOutcome" in slot) {
     return slot.abortedOutcome;
@@ -657,7 +660,7 @@ export function prepareCloudFrameAndEncodeMask(
 
     stages.beginStage(CloudCpuStage.PACK);
     packStageOpen = true;
-    cache.linearHdrActive = targetFormat === "rgba16float";
+    cache.linearHdrActive = cloudLinearHdrActive(frameState, targetFormat);
     initializeCloudPipeline(device, cache, targetFormat, lease);
 
     // Resolve reverse-Z single-deck specialization and 3D noise views before packing.
@@ -964,45 +967,5 @@ export function prepareCloudFrameAndEncodeMask(
     }
     cancelCloudPreparationLease(lease);
     throw error;
-  }
-}
-
-/**
- * Execute the procedural cloud rendering pass through the split preparation
- * and late-composite operations. Scene coordination uses those operations
- * directly so postprocessing can consume the mask between them.
- */
-export function executeProceduralClouds(
-  context: CesiumGraphicsContext,
-  frameState: CesiumFrameState,
-  colorTextureView: GPUTextureView,
-  depthTextureView: GPUTextureView,
-  outputView: GPUTextureView,
-  config: CloudVolumetricsConfig,
-): boolean {
-  const planIdentity = Object.freeze({ frameNumber: frameState.frameNumber });
-  const captureRequested = context._cloudCache?.maskCaptureEnabled === true;
-  const attempt = beginCloudFrameAttempt(context, frameState, planIdentity);
-  const outcome = prepareCloudFrameAndEncodeMask(
-    context,
-    frameState,
-    attempt,
-    colorTextureView,
-    depthTextureView,
-    config,
-    captureRequested,
-  );
-  try {
-    return executePreparedCloudFrame(
-      context,
-      frameState,
-      colorTextureView,
-      depthTextureView,
-      outputView,
-      outcome,
-    );
-  } finally {
-    completePreparedCloudMask(outcome);
-    cancelPreparedCloudFrame(outcome);
   }
 }

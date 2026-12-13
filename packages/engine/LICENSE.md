@@ -1317,7 +1317,7 @@ http://medialize.github.io/URI.js/
 
 https://github.com/bgbg108555/NeuralSpecOcean
 
-Isotropic checkerboard ocean grid triangulation, circular radial Nyquist spectrum rolloff, prime-incommensurate high-cascade rotation and Marangoni capillary damping, wind-aligned anisotropic Smith-GGX with sub-pixel LEAN variance filtering and Ross-Bruneton grazing Fresnel masking, 4-tap hardware-bilinear cubic B-spline shallow-water reconstruction, cellular bubble-percolation foam with aerated plume emulsion and Lekner-Dorf wet darkening, analytical 3-wavelength chromatic Hessian seabed caustics, and `[5/6]` Padé rational sigmoid / AgX tonemapping adapted at commit `e9a87c6542931463282415c051352d675928a74c` across `Source/Renderer/WebGPU/WebGPUOceanDrawUniforms.ts`, `Source/Shaders/WebGPU/Ocean/OceanInitialSpectrum.wgsl`, `Source/Shaders/WebGPU/Ocean/OceanSurface.wgsl`, `Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl`, `Source/Shaders/GlobeFS.glsl`, `Source/Shaders/WebGPU/PostProcess/Tonemapping.wgsl`, `Source/Shaders/WebGPU/PostProcess/Tonemapping_f16.wgsl`, `Source/Shaders/WebGPU/chunks/functions/csm_tonemapping.wgsl`, and `Source/Shaders/PostProcessStages/AgxTonemapping.glsl`.
+Isotropic checkerboard ocean grid triangulation, circular radial Nyquist spectrum rolloff, prime-incommensurate high-cascade rotation and Marangoni capillary damping, wind-aligned anisotropic Smith-GGX with sub-pixel LEAN variance filtering and Ross-Bruneton grazing Fresnel masking, 4-tap hardware-bilinear cubic B-spline shallow-water reconstruction, cellular bubble-percolation foam with aerated plume emulsion and Lekner-Dorf wet darkening, analytical 3-wavelength chromatic Hessian seabed caustics, and `[5/6]` Padé rational sigmoid adapted at commit `e9a87c6542931463282415c051352d675928a74c` across `Source/Shaders/WebGPU/Ocean/OceanInitialSpectrum.wgsl`, `Source/Shaders/WebGPU/Ocean/OceanSurface.wgsl`, `Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl`, and `Source/Shaders/GlobeFS.glsl`.
 
 > MIT License
 >
@@ -1345,35 +1345,13 @@ Isotropic checkerboard ocean grid triangulation, circular radial Nyquist spectru
 
 https://github.com/sobotka/AgX
 
-AgX inset/outset gamut matrices, log2 dynamic-range encoding (`min_ev = -12.47393`, `max_ev = +4.026069`), and display-referred chroma-preserving tonemapping formulation adapted across `Source/Shaders/WebGPU/PostProcess/Tonemapping.wgsl`, `Source/Shaders/WebGPU/PostProcess/Tonemapping_f16.wgsl`, `Source/Shaders/WebGPU/chunks/functions/csm_tonemapping.wgsl`, and `Source/Shaders/PostProcessStages/AgxTonemapping.glsl`.
-
-> MIT License
->
-> Copyright (c) 2022 Troy Sobotka
->
-> Permission is hereby granted, free of charge, to any person obtaining a copy
-> of this software and associated documentation files (the "Software"), to deal
-> in the Software without restriction, including without limitation the rights
-> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-> copies of the Software, and to permit persons to whom the Software is
-> furnished to do so, subject to the following conditions:
->
-> The above copyright notice and this permission notice shall be included in all
-> copies or substantial portions of the Software.
->
-> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-> SOFTWARE.
+An acknowledgment, not a licence notice: no code, matrix, coefficient, range or curve parameter of any AgX implementation is used. The approach of `Tonemapper.AGX` (an inset matrix, a log2 exposure encoding, a sigmoid and an outset matrix) is Troy Sobotka's AgX. The operator in `Source/Shaders/PostProcessStages/AgxTonemapping.glsl`, `Source/Shaders/WebGPU/PostProcess/Tonemapping.wgsl` and `Source/Shaders/WebGPU/chunks/functions/csm_tonemapping.wgsl` takes every number from `Tools/derive-agx-tone-mapper.mjs`, which derives them from the Rec. 709 primaries, the D65 white point, the engine's display gamma, 18 % grey and the criteria and search settings it states, and whose spec asserts that none of them lies near a published AgX value of the same role; the Oklab matrices it uses are covered by the Oklab entry below.
 
 ### Björn Ottosson — Oklab
 
 https://bottosson.github.io/posts/oklab/
 
-Linear sRGB ↔ LMS ↔ Oklab perceptual color-space forward and inverse matrices used in AgX punchy chroma preservation across `Source/Shaders/WebGPU/PostProcess/Tonemapping.wgsl`, `Source/Shaders/WebGPU/PostProcess/Tonemapping_f16.wgsl`, `Source/Shaders/WebGPU/chunks/functions/csm_tonemapping.wgsl`, and `Source/Shaders/PostProcessStages/AgxTonemapping.glsl`.
+Linear sRGB ↔ LMS ↔ Oklab perceptual color-space forward and inverse matrices, used in the AgX operator's hue-keeping step across `Source/Shaders/WebGPU/PostProcess/Tonemapping.wgsl`, `Source/Shaders/WebGPU/chunks/functions/csm_tonemapping.wgsl`, and `Source/Shaders/PostProcessStages/AgxTonemapping.glsl`; in Oklab color grading across `Source/Shaders/WebGPU/PostProcess/ColorGrading.wgsl` and `Source/Scene/ScenePreExposure.ts`; and in the Oklab grading look-up table across `Source/Shaders/WebGPU/PostProcess/GradeLutBake.wgsl` and `Source/Scene/PostProcessStageRealismLibrary.js`.
 
 > Copyright (c) 2020 Björn Ottosson
 >
@@ -1399,11 +1377,11 @@ Linear sRGB ↔ LMS ↔ Oklab perceptual color-space forward and inverse matrice
 
 https://github.com/HuberyLL/ponlai
 
-Hasselmann wavenumber-dependent directional spreading (`s(omega/omega_p)`), opposite-direction coastal standing-wave energy blend, and shoreline Hunt swash + multi-bar surf-zone breaking foam formulation adapted across `Source/Shaders/WebGPU/Ocean/OceanInitialSpectrum.wgsl`, `Source/Shaders/WebGPU/Ocean/OceanSurface.wgsl`, `Source/Scene/OceanSpectrumProperties.js`, and `Source/Scene/OceanSpectrumFacadeApi.js`.
+This notice covers the MIT-licensed render pipeline of that project only (its `packages/render/`, `tools/` and `templates/` directories); the project's game, island and app code (AGPL-3.0-or-later) and its game text and icons (CC-BY-NC-SA-4.0) are under other licences and are not covered here. Mikkelsen `weight^7` hex-tiling micro-grain in the globe surface-weathering block across `Source/Scene/GlobeSurfaceWeathering.ts`, `Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl`, and `Source/Shaders/GlobeFS.glsl`; CIE 1951 mesopic Purkinje rod-cone shift across `Source/Scene/ScenePreExposure.ts` and `Source/Shaders/WebGPU/PostProcess/Tonemapping.wgsl`; Oklab perceptual grading helpers in `Source/Shaders/WebGPU/PostProcess/ColorGrading.wgsl`; Hasselmann wavenumber-dependent directional spreading (`s(omega/omega_p)`) and opposite-direction coastal standing-wave energy blend in `Source/Shaders/WebGPU/Ocean/OceanInitialSpectrum.wgsl`; and shoreline Hunt swash and surf-zone breaking foam in `Source/Shaders/WebGPU/Ocean/OceanSurface.wgsl`.
 
 > MIT License
 >
-> Copyright (c) 2025 HuberyLL
+> Copyright (c) 2026 Hubery
 >
 > Permission is hereby granted, free of charge, to any person obtaining a copy
 > of this software and associated documentation files (the "Software"), to deal
@@ -1427,11 +1405,11 @@ Hasselmann wavenumber-dependent directional spreading (`s(omega/omega_p)`), oppo
 
 https://github.com/2600th/web-ocean-3d
 
-Four-channel `rgba16float` temporal ocean foam freshness tracking (`NextFoam.w` separating newly broken whitecaps from decaying foam streaks) and screen-space reflection sky-depth hit rejection adapted across `Source/Shaders/WebGPU/Ocean/OceanFoamAdvect.wgsl`, `Source/Shaders/WebGPU/Ocean/OceanSurface.wgsl`, `Source/Shaders/WebGPU/PostProcess/ScreenSpaceReflections.wgsl`, and `Source/Shaders/WebGPU/PostProcess/ScreenSpaceReflections_f16.wgsl`. Zero bundled `.glb` 3D model assets (`CC-BY-4.0`) from that repository are imported or redistributed.
+Four-channel `rgba16float` temporal ocean foam freshness tracking (`NextFoam.w` separating newly broken whitecaps from decaying foam streaks) and screen-space reflection sky-depth hit rejection adapted across `Source/Shaders/WebGPU/Ocean/OceanFoamAdvect.wgsl`, `Source/Shaders/WebGPU/Ocean/OceanSurface.wgsl`, and `Source/Shaders/WebGPU/PostProcess/ScreenSpaceReflections.wgsl`. Zero bundled `.glb` 3D model assets (`CC-BY-4.0`) from that repository are imported or redistributed.
 
 > MIT License
 >
-> Copyright (c) 2026 2600th
+> Copyright (c) 2026 Pranshul Chandhok and the Web Ocean 3D contributors
 >
 > Permission is hereby granted, free of charge, to any person obtaining a copy
 > of this software and associated documentation files (the "Software"), to deal
@@ -1455,11 +1433,11 @@ Four-channel `rgba16float` temporal ocean foam freshness tracking (`NextFoam.w` 
 
 https://github.com/Rolandjg/fableflight
 
-Whole-stop `f64` HDR pre-exposure (`2^round(log2(E_target))`), mesopic CIE scotopic/photopic Purkinje rod-cone luminance adaptation, Oklab constant-hue brightness/contrast/saturation grading, procedural surface weathering (snow accumulation with cliff rejection and crystal glints, Lekner-Dorf wet darkening with puddle meniscus and slope runnels, and cosine-space Airy primary/secondary rainbow scattering), and single-deck / direct Reverse-Z volumetric cloud integration techniques adapted across `Source/Scene/ScenePreExposure.ts`, `Source/Scene/GlobeSurfaceWeathering.ts`, `Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl`, `Source/Shaders/GlobeFS.glsl`, `Source/Shaders/WebGPU/PostProcess/Tonemapping.wgsl`, `Source/Shaders/WebGPU/PostProcess/ColorGrading.wgsl`, and `Source/Shaders/WebGPU/Environment/CloudViewIntegration.wgsl`. Zero proprietary FSR4 native binaries or GPL-licensed FlightGear (`FGAddon`) aircraft assets are imported or redistributed.
+Procedural surface weathering (snow accumulation with cliff rejection and crystal glints, Lekner-Dorf wet darkening with puddle meniscus and slope runnels, and cosine-space Airy primary/secondary rainbow scattering) across `Source/Scene/GlobeSurfaceWeathering.ts`, `Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl`, and `Source/Shaders/GlobeFS.glsl`; whole-stop HDR pre-exposure (`2^round(log2(E_target))`) in `Source/Scene/ScenePreExposure.ts`; and the arrangement of the FSR 1.0 EASU and RCAS upscaler, credited alongside the AMD source below, across `Source/Shaders/WebGPU/PostProcess/FidelityFXUpscale.wgsl`, `Source/Shaders/PostProcessStages/FidelityFXUpscale.glsl`, and `Source/Renderer/WebGPU/WebGPUFSRUpscaler.ts`. Zero proprietary FSR4 native binaries or GPL-licensed FlightGear (`FGAddon`) aircraft assets are imported or redistributed.
 
 > MIT License
 >
-> Copyright (c) 2025 Rolandjg
+> Copyright (c) 2026 Rolandjg
 >
 > Permission is hereby granted, free of charge, to any person obtaining a copy
 > of this software and associated documentation files (the "Software"), to deal
@@ -1506,6 +1484,93 @@ Edge-Adaptive Spatial Upsampling (EASU, 12-tap gradient-rotated Lanczos2 kernel 
 > LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 > OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 > SOFTWARE.
+
+### XeGTAO
+
+https://github.com/GameTechDev/XeGTAO
+
+Slice-based cosine-weighted horizon visibility integral and the spatial edge-stopping denoise filter of the compute ambient-occlusion path, in `Source/Renderer/WebGPU/WebGPUXeGTAOCompute.ts`.
+
+> MIT License
+>
+> Copyright (C) 2016-2021, Intel Corporation
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+### Mikkelsen hex-tiling (hextile-demo)
+
+https://github.com/mmikk/hextile-demo
+
+Triangle-grid hex-tiling routine (skewed-grid vertex selection, barycentric weights raised to the seventh power and renormalized) in `globe_hexTilingMicroGrain` in `Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl`, its WebGL twin `globeHexTilingMicroGrainGlsl` in `Source/Shaders/GlobeFS.glsl`, and the CPU reference `evaluateMikkelsenHexWeights` in `Source/Scene/GlobeSurfaceWeathering.ts`.
+
+> MIT License
+>
+> Copyright (c) 2022 mmikk
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+### xxHash
+
+https://github.com/Cyan4973/xxHash
+
+The XXH64 round, merge-round and seed-zero digest routines (`xxh64_round`, `xxh64_merge_round`, `xxh64_seed0`) and their five 64-bit prime constants, used to verify the Zstandard frame content checksum, in `packages/wasm/src/zstd_decompress.rs`, which ships compiled into `Source/ThirdParty/Workers/cesium_wasm_bg.wasm`.
+
+> BSD 2-Clause License
+>
+> Copyright (c) 2012-2021 Yann Collet
+>
+> Redistribution and use in source and binary forms, with or without
+> modification, are permitted provided that the following conditions are met:
+>
+> 1. Redistributions of source code must retain the above copyright notice, this
+>    list of conditions and the following disclaimer.
+>
+> 2. Redistributions in binary form must reproduce the above copyright notice,
+>    this list of conditions and the following disclaimer in the documentation
+>    and/or other materials provided with the distribution.
+>
+> THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+> AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+> IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+> DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+> FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+> DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+> SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+> CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+> OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+> OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 # Bundled Engine Assets
 

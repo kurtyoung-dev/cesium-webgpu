@@ -61,7 +61,7 @@ const MODULE_URL =
 
 const { default: Picking } = await import(MODULE_URL);
 const { default: oneTimeWarning } = await import(
-  pathToFileURL(resolve(ENGINE_SOURCE, "Core/oneTimeWarning.js")).href
+  pathToFileURL(resolve(HERE, "../../../core/Source/oneTimeWarning.js")).href
 );
 
 const WARNING_CALL = 'oneTimeWarning(\n        "WebGPU.drillPick.staleResults"';

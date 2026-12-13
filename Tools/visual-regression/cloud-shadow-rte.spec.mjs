@@ -87,9 +87,14 @@ const postProcessSource = read(
 const fogShaderSource = read(
   "packages/engine/Source/Shaders/WebGPU/Compute/VolumetricFog.wgsl",
 );
-const fogRendererSource = read(
+// The fog renderer and the companion that packs its per-frame uniforms,
+// including the eye-relative cloud-shadow matrix.
+const fogRendererSource = [
   "packages/engine/Source/Renderer/WebGPU/WebGPUVolumetricFogRenderer.ts",
-);
+  "packages/engine/Source/Renderer/WebGPU/WebGPUVolumetricFogUniforms.ts",
+]
+  .map(read)
+  .join("\n");
 const environmentShaderSource = read(
   "packages/engine/Source/Shaders/WebGPU/Compute/ProceduralSkyCubemap.wgsl",
 );
@@ -826,9 +831,23 @@ test("every cloud-shadow consumer projects a camera-relative operand", () => {
     fogShaderSource,
     /u\.cloudShadowSunViewVP \* vec4<f32>\(offsetFromCamera, 1\.0\)/,
   );
-  assert.match(
-    fogShaderSource,
-    /sampleCloudShadow\(worldPos, froxelOffsetFromCamera\(gid\)\)/,
+  // lightScattering binds the froxel's camera-relative offset once and hands
+  // that binding to the cloud shadow.
+  const lightScatteringStart = fogShaderSource.indexOf("fn lightScattering(");
+  const lightScattering = fogShaderSource.slice(
+    lightScatteringStart,
+    fogShaderSource.indexOf("\nfn integrate(", lightScatteringStart),
+  );
+  const offsetBinding = lightScattering.indexOf(
+    "let froxelOffset = froxelOffsetFromCamera(gid);",
+  );
+  const shadowCall = lightScattering.indexOf(
+    "sampleCloudShadow(worldPos, froxelOffset)",
+  );
+  assert.ok(lightScatteringStart >= 0 && lightScattering.length > 0);
+  assert.ok(
+    offsetBinding >= 0 && shadowCall > offsetBinding,
+    "the cloud shadow must receive the froxel's camera-relative offset",
   );
   assert.match(
     fogRendererSource,

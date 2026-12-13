@@ -1,5 +1,6 @@
 import { DeveloperError, defined } from "@cesium/core";
 import PrimitivePipeline from "../Scene/PrimitivePipeline.js";
+import WasmLoader from "../Scene/WasmLoader.js";
 import createTaskProcessorWorker from "./createTaskProcessorWorker.js";
 /* global require */
 
@@ -43,6 +44,8 @@ async function getModule(moduleName, modulePath) {
 }
 
 async function createGeometry(parameters, transferableObjects) {
+  WasmLoader.accelerationEnabled =
+    parameters.wasmAcceleration ?? WasmLoader.accelerationEnabled;
   const subTasks = parameters.subTasks;
   const length = subTasks.length;
   const resultsOrPromises = new Array(length);

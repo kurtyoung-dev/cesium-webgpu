@@ -139,6 +139,9 @@ export function undoSingleDeckSpecialization(source) {
     "//>>ifdef CLOUD_SINGLE_DECK_FULL",
     false,
   );
+  // The opt-in linear-HDR tone map keeps the historical tone map as its
+  // fallback, so undoing it is the same narrow strip.
+  lines = stripOneSingleDeckBlock(lines, "//>>ifdef CLOUD_LINEAR_HDR", false);
   const historical = lines.join("\n");
   const pin = JSON.parse(
     fs.readFileSync(

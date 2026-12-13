@@ -345,9 +345,15 @@ export function buildPipelineDescriptor(
               writeMask: 0xf,
             },
           ]
-        : makeSceneFBTargets(host._canvasFormat, {
+        : // Every non-capture variant of `fragmentMain` and the debug entry
+          // points emits `@location(1) normalRoughness`, so slot 1 is written
+          // in full. The depth-only variants mask slot 0 only: the faces they
+          // draw are real geometry whose normals populate the G-buffer for
+          // consumers such as ambient occlusion.
+          makeSceneFBTargets(host._canvasFormat, {
             blend: effectiveBlend,
             writeMask: colorWriteMask,
+            emitsGBuffer: true,
           }),
     },
     primitive: {

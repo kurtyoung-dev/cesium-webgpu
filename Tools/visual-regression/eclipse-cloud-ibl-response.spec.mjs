@@ -84,9 +84,15 @@ const globeCameraUB = readEngine(
 const aerialEffect = readEngine(
   "Renderer/WebGPU/WebGPUAerialPerspectiveEffect.ts",
 );
-const fogRenderer = readEngine(
+// The fog renderer packs its uniforms, the cloud-shadow strength among them,
+// in its uniforms companion; both files are read as one.
+const fogRenderer = [
   "Renderer/WebGPU/WebGPUVolumetricFogRenderer.ts",
-);
+  "Renderer/WebGPU/WebGPUVolumetricFogUniforms.ts",
+]
+  .filter((p) => fs.existsSync(enginePath(p)))
+  .map(readEngine)
+  .join("\n");
 const ppCollection = readEngine(
   "Renderer/WebGPU/WebGPUPostProcessFrameData.ts",
 );

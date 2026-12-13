@@ -83,7 +83,7 @@ export function gpuData(
  * declarations) can find every site by greping for `jsModule(`.
  *
  * @example
- * import IndexDatatype from "../../Core/IndexDatatype.js";
+ * import { IndexDatatype } from "@cesium/core";
  * const indices = jsModule<{
  *   createTypedArray: (max: number, count: number) => Uint16Array | Uint32Array;
  * }>(IndexDatatype).createTypedArray(vertexCountMax, indexCount);

@@ -508,9 +508,10 @@ test("pipeline owner preserves target/blend/sample contract captured from actual
     "r32float",
   );
   assert(main);
-  // The mask pipeline is created in the cloud renderer's mask-pass companion.
+  // The mask pipeline is created by ensureCloudMaskResources in the cloud
+  // renderer's destroy-lifecycle companion.
   const file = fs.readFileSync(
-    path.join(engine, "Renderer/WebGPU/WebGPUCloudCompositeAndMaskPass.ts"),
+    path.join(engine, "Renderer/WebGPU/WebGPUCloudDestroyLifecycle.ts"),
     "utf8",
   );
   const parsed = ts.createSourceFile(

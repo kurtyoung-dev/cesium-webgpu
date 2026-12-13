@@ -8,6 +8,7 @@ import path from "node:path";
 import test, { before } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { withExt2Word } from "./lib/line-oriented-preprocessor-oracle.mjs";
 
 const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -113,7 +114,9 @@ let referenceApi;
 let wgslCorpus;
 
 before(async () => {
-  const refSource = fs.readFileSync(referencePath, "utf8");
+  // The frozen reference, given the fourth define word the corpus now
+  // branches on (lib/line-oriented-preprocessor-oracle.mjs).
+  const refSource = withExt2Word(fs.readFileSync(referencePath, "utf8"));
   [currentApi, referenceApi] = await Promise.all([
     bundlePreprocessor(null),
     bundlePreprocessor(refSource),
@@ -122,11 +125,17 @@ before(async () => {
     const relPath = path.relative(wgslRoot, absPath).replaceAll("\\", "/");
     const raw = fs.readFileSync(absPath, "utf8");
     const lf = raw.replaceAll("\r\n", "\n");
+    const crlf = lf.replaceAll("\n", "\r\n");
+    // `//>>include` expansion runs before the template; the reference
+    // predates it, so it reads the expanded text the template reads.
+    const lfExpanded = currentApi.expandIncludes(lf);
     return {
       relPath,
       lf,
-      crlf: lf.replaceAll("\n", "\r\n"),
-      flags: extractFlags(lf),
+      crlf,
+      lfExpanded,
+      crlfExpanded: currentApi.expandIncludes(crlf),
+      flags: extractFlags(lfExpanded),
     };
   });
 });
@@ -154,7 +163,13 @@ test("current template-cached preprocessor matches reference line-oriented prepr
 
     for (const [lo, hi, ext, ext2] of combos) {
       const actualLf = currentApi.preprocess(item.lf, lo, hi, ext, ext2);
-      const expectedLf = referenceApi.preprocess(item.lf, lo, hi, ext, ext2);
+      const expectedLf = referenceApi.preprocess(
+        item.lfExpanded,
+        lo,
+        hi,
+        ext,
+        ext2,
+      );
       assert.equal(
         actualLf,
         expectedLf,
@@ -163,7 +178,7 @@ test("current template-cached preprocessor matches reference line-oriented prepr
 
       const actualCrlf = currentApi.preprocess(item.crlf, lo, hi, ext, ext2);
       const expectedCrlf = referenceApi.preprocess(
-        item.crlf,
+        item.crlfExpanded,
         lo,
         hi,
         ext,
@@ -210,7 +225,7 @@ test("mutant Q9 (off-by-one slice boundary lineStart - 1 -> lineStart) diverges 
   assert.ok(globeTerrain, "expected Globe/GlobeTerrain.wgsl in corpus");
 
   const actualMutated = mutatedApi.preprocess(globeTerrain.lf, 0, 0, 0);
-  const expectedRef = referenceApi.preprocess(globeTerrain.lf, 0, 0, 0);
+  const expectedRef = referenceApi.preprocess(globeTerrain.lfExpanded, 0, 0, 0);
   assert.notEqual(
     actualMutated,
     expectedRef,

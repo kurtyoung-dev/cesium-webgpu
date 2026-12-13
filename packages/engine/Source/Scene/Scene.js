@@ -595,6 +595,19 @@ class Scene {
     this.rethrowRenderErrors = false;
 
     /**
+     * When <code>true</code>, a renderer that supports pre-recorded command
+     * bundles records the opaque globe tile draws once and replays the cached
+     * recording while the set of tiles is unchanged. When <code>false</code>,
+     * the opaque globe tiles are drawn command by command. Renderers without
+     * that support ignore this property.
+     *
+     * @type {boolean}
+     * @default false
+     * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+     */
+    this.useGlobeRenderBundles = false;
+
+    /**
      * Determines whether or not to instantly complete the
      * scene transition animation on user input.
      *
@@ -1551,6 +1564,16 @@ class Scene {
     this._picking = new Picking(this);
     this._defaultView = new View(this, camera, viewport);
     this._view = this._defaultView;
+
+    /**
+     * When <code>true</code>, <code>render</code> starts from the current
+     * <code>scene.view</code> when one is set. When <code>false</code>, every
+     * render starts from the default view.
+     * @type {boolean}
+     * @default false
+     * @private
+     */
+    this._renderFromCurrentView = false;
 
     // Deterministic late-construction failure point for transactional cleanup
     // specs. It follows creation of the process-wide listeners and default
@@ -3122,6 +3145,29 @@ class Scene {
   }
 
   /**
+   * When true, an HDR scene with post-processing composites its environmental
+   * effects in linear HDR on WebGPU: the procedural clouds march into an
+   * rgba16float target with linear radiance and are composited, with the
+   * other environmental stages, before the tone map, and the sky atmosphere
+   * and the aerial-perspective froxels output linear radiance. When false, the
+   * environmental effects are composited after the tone map and the clouds
+   * tone-map their radiance in the march. Has no effect unless
+   * {@link Scene#highDynamicRange} is true, and none in WebGL.
+   *
+   * @memberof Scene.prototype
+   * @type {boolean}
+   * @default false
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  get unifiedLinearHdr() {
+    return this._frameState?.unifiedLinearHdr === true;
+  }
+
+  set unifiedLinearHdr(value) {
+    this._frameState.unifiedLinearHdr = value === true;
+  }
+
+  /**
    * Controls which scene properties may follow the detected display
    * capability.
    *
@@ -3909,6 +3955,10 @@ class Scene {
     // Publish TAA state through FrameState so velocity emitters share one
     // backend-neutral value.
     frameState.taaEnabled = this.taaEnabled === true;
+    // Publish the globe render-bundle option so the WebGPU globe renderer can
+    // decide, before tile commands are built, whether tiles write their
+    // uniforms into its persistent slot pool. WebGL ignores the value.
+    frameState.useGlobeRenderBundles = this.useGlobeRenderBundles === true;
     // Publish aerial-perspective state so WebGPU disables the globe's local
     // distance-haze drape while the post-process owns extinction and inscatter,
     // avoiding a double application. WebGL ignores the value.
@@ -6532,7 +6582,10 @@ function prepareLogicalViewEclipse(scene) {
 function render(scene) {
   const frameState = scene._frameState;
 
-  const view = defined(scene._view) ? scene._view : scene._defaultView;
+  const view =
+    scene._renderFromCurrentView === true && defined(scene._view)
+      ? scene._view
+      : scene._defaultView;
   scene._view = view;
 
   setCpuScenePhase(scene, "frameState");

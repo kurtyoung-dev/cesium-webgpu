@@ -1556,8 +1556,8 @@ function packCopies(renderer) {
     }
     collection.add({ positions });
   });
-  collection._dirtyOffset = 0;
-  collection._dirtyCount = collection.primitiveCount;
+  // The collection's own tracker: a new one reports every primitive dirty.
+  const changeTracker = collection._addChangeTracker();
 
   const n = 2 * collection.vertexCountMax;
   const f3 = () => new Float32Array(n * 3);
@@ -1574,6 +1574,7 @@ function packCopies(renderer) {
       (collection.vertexCountMax - collection.primitiveCount) * 6,
     ),
     pickIds: [],
+    changeTracker,
   };
   let pickKey = 1;
   renderer.__repackPolylineDirty(

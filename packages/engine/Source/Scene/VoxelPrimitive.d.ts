@@ -1,9 +1,7 @@
 /**
  * Type declarations for VoxelPrimitive.js.
  */
-import type BoundingSphere from "../Core/BoundingSphere.js";
-import type Cartesian3 from "../Core/Cartesian3.js";
-import type Matrix4 from "../Core/Matrix4.js";
+import type { BoundingSphere, Cartesian3, Matrix4 } from "@cesium/core";
 
 declare class VoxelPrimitive {
   readonly ready: boolean;

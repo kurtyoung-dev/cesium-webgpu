@@ -402,6 +402,7 @@ export interface CesiumWasmGlueLike {
 }
 
 export function align16(byteLength: number): number;
+export function isCesiumWasmAccelerationEnabled(): boolean;
 export function getCesiumWasm(): CesiumWasmGlueLike | null;
 export function getCesiumWasmMemory(): WebAssembly.Memory | undefined;
 export function isCesiumWasmReady(): boolean;
@@ -425,7 +426,9 @@ export function _setCesiumWasmForTest(
 ): void;
 
 declare const WasmLoader: {
+  accelerationEnabled: boolean;
   readonly align16: typeof align16;
+  readonly isCesiumWasmAccelerationEnabled: typeof isCesiumWasmAccelerationEnabled;
   readonly getCesiumWasm: typeof getCesiumWasm;
   readonly getCesiumWasmMemory: typeof getCesiumWasmMemory;
   readonly isCesiumWasmReady: typeof isCesiumWasmReady;

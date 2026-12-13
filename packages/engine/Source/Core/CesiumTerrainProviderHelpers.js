@@ -1,4 +1,5 @@
 import {
+  AttributeCompression,
   BoundingSphere,
   Cartesian3,
   defined,
@@ -18,6 +19,7 @@ import TerrainProvider from "./TerrainProvider.js";
 import TileAvailability from "./TileAvailability.js";
 import TileProviderError from "./TileProviderError.js";
 import WebMercatorTilingScheme from "./WebMercatorTilingScheme.js";
+import WasmFeatureDetection from "./WasmFeatureDetection.js";
 
 class LayerInformation {
   constructor(layer) {
@@ -505,6 +507,21 @@ function createQuantizedMeshTerrainData(provider, buffer, level, x, y, layer) {
   const encodedVertexBuffer = new Uint16Array(buffer, pos, vertexCount * 3);
   pos += vertexCount * encodedVertexLength;
 
+  // With the WebAssembly acceleration paths enabled, the vertex and index
+  // buffers are decoded in the terrain worker instead.
+  const rawQuantizedMesh = WasmFeatureDetection.isAccelerationEnabled();
+  if (!rawQuantizedMesh) {
+    // Decode the vertex buffer.
+    const uBuffer = encodedVertexBuffer.subarray(0, vertexCount);
+    const vBuffer = encodedVertexBuffer.subarray(vertexCount, 2 * vertexCount);
+    const heightBuffer = encodedVertexBuffer.subarray(
+      vertexCount * 2,
+      3 * vertexCount,
+    );
+
+    AttributeCompression.zigZagDeltaDecode(uBuffer, vBuffer, heightBuffer);
+  }
+
   if (vertexCount > 64 * 1024) {
     bytesPerIndex = Uint32Array.BYTES_PER_ELEMENT;
     triangleLength = bytesPerIndex * triangleElements;
@@ -523,6 +540,21 @@ function createQuantizedMeshTerrainData(provider, buffer, level, x, y, layer) {
     triangleCount * triangleElements,
   );
   pos += triangleCount * triangleLength;
+
+  if (!rawQuantizedMesh) {
+    // High water mark decoding based on decompressIndices_ in webgl-loader's loader.js.
+    // https://code.google.com/p/webgl-loader/source/browse/trunk/samples/loader.js?r=99#55
+    // Copyright 2012 Google Inc., Apache 2.0 license.
+    let highest = 0;
+    const length = indices.length;
+    for (let i = 0; i < length; ++i) {
+      const code = indices[i];
+      indices[i] = highest - code;
+      if (code === 0) {
+        ++highest;
+      }
+    }
+  }
 
   const westVertexCount = view.getUint32(pos, true);
   pos += Uint32Array.BYTES_PER_ELEMENT;
@@ -662,7 +694,7 @@ function createQuantizedMeshTerrainData(provider, buffer, level, x, y, layer) {
     childTileMask: provider.availability.computeChildMaskForTile(level, x, y),
     waterMask: waterMaskBuffer,
     credits: provider._tileCredits,
-    _rawQuantizedMesh: true,
+    _rawQuantizedMesh: rawQuantizedMesh,
   });
 }
 

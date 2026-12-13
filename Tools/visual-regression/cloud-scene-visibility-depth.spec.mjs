@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import test from "node:test";
 import { build } from "esbuild";
 
 const root = path.resolve(import.meta.dirname, "../..");
@@ -249,6 +250,9 @@ const names = [
   "setOceanGlobeDepthKept",
   "setOceanRefractionDepthView",
   "globeDrewSeaWithoutLid",
+  "collectTransmissiveCommands",
+  "drawTransmissiveCommands",
+  "setTransmissiveCommandsEnabled",
 ];
 const frustumBuild = await build({
   stdin: {
@@ -316,6 +320,8 @@ function dispatch(overrides = {}) {
     picking = false,
     n = 1,
     packed = true,
+    // The context option that turns retention on; it is off by default.
+    retain = true,
   } = overrides;
   const encoder = makeEncoder();
   const target = new WebGPURenderTarget(context, {
@@ -354,6 +360,7 @@ function dispatch(overrides = {}) {
     pickDepthFullFrustumLogEncode: master,
     _reverseZ: reverse,
     hasVolumetricCloudRequest: clouds,
+    _options: { retainCloudVisibilityDepth: retain },
   };
   const host = new Proxy(
     {
@@ -410,18 +417,21 @@ for (const samples of [1, 4]) {
     dispatch({ samples, n: 3, clear: false }).result,
     [0.2, 0.35, 1],
   );
-  for (const overrides of [
-    { clouds: false },
-    { log: false },
-    { master: false },
-    { picking: true },
-    { clear: false },
-  ]) {
-    const actual = dispatch({ ...overrides, samples });
-    assert.ok(
-      actual.passes.every((p) => !p.endsWith("Merge") && !p.endsWith("Save")),
-    );
-  }
+  test(`${samples}x: no merge or save pass while any retention gate is off`, () => {
+    for (const overrides of [
+      { retain: false },
+      { clouds: false },
+      { log: false },
+      { master: false },
+      { picking: true },
+      { clear: false },
+    ]) {
+      const actual = dispatch({ ...overrides, samples });
+      assert.ok(
+        actual.passes.every((p) => !p.endsWith("Merge") && !p.endsWith("Save")),
+      );
+    }
+  });
   const revZ = dispatch({ samples, reverse: true, log: false, master: false });
   assert.ok(revZ.passes.some((p) => p === "packedSave" || p === "packedMerge"));
   assert.ok(revZ.passes.some((p) => p === "scalarMerge"));

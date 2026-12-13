@@ -47,11 +47,6 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
-  OCEAN_WAVE_NOMINAL_FPS,
-  advanceGlobeOceanWaveClock,
-  createGlobeOceanWaveClock,
-} from "../../packages/engine/Source/Scene/GlobeOceanWaveClock.js";
-import {
   evaluate,
   parseExpression,
   readConstants,
@@ -66,6 +61,15 @@ import {
   ShaderDefineHi,
   shaderDefines,
 } from "./lib/wgsl-variant.mjs";
+import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
+
+enableEngineTsResolution();
+
+const {
+  OCEAN_WAVE_NOMINAL_FPS,
+  advanceGlobeOceanWaveClock,
+  createGlobeOceanWaveClock,
+} = await import("../../packages/engine/Source/Scene/GlobeOceanWaveClock.js");
 
 const { ShaderDefineExt } = shaderDefines;
 
@@ -275,8 +279,12 @@ test("A7 the clock imports the shared law and never sees a frame counter", () =>
 
 // ───────── B. the WebGPU packer's own expression, executed ──────────────────
 
-const DEFINED_URL = pathToFileURL(path.join(ENGINE, "Core/defined.js")).href;
-const JULIAN_URL = pathToFileURL(path.join(ENGINE, "Core/JulianDate.js")).href;
+const DEFINED_URL = pathToFileURL(
+  path.join(ROOT, "packages/core/Source/defined.js"),
+).href;
+const JULIAN_URL = pathToFileURL(
+  path.join(ROOT, "packages/core/Source/JulianDate.js"),
+).href;
 const OCEAN_URL = pathToFileURL(
   path.join(ENGINE, "Scene/OceanSurfacePrimitive.js"),
 ).href;

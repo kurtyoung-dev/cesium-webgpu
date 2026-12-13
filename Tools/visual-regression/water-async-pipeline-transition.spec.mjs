@@ -70,6 +70,53 @@ const globeWgslSrc = readEngineShader(
   { eol: "native" },
 );
 const oceanRendererSrc = fs.readFileSync(oceanRendererPath, "utf8");
+// LF copies, so method and function bodies are cut the same on every checkout.
+const globeRendererLf = globeRendererSrc.split("\r\n").join("\n");
+const globePipelinesLf = globePipelinesSrc.split("\r\n").join("\n");
+
+// Every `_apply...State` flip of the globe renderer that wipes `_pipelineCache`,
+// classified. "stash": the flip changes only shader defines, so the resolved
+// pipelines stay valid for the layout and are kept as fallbacks while the new
+// variant compiles. "drop": the flip swaps the pipeline layout
+// (`_toroidalPipelineLayout`, WebGPUGlobeSurfacePipelines.ts), so no pipeline
+// built for the old layout may stand in and the fallbacks are cleared. A new
+// flip must be added here, on its merits, before this spec passes.
+const PIPELINE_CACHE_FLIPS = [
+  ["_applyEnhancedOceanState", "stash"],
+  ["_applyWaterProviderParityState", "stash"],
+  ["_applyUnderwaterOpticsState", "stash"],
+  ["_applySurfaceWeatheringState", "stash"],
+  ["_applyTerrainPbrSynthesisState", "stash"],
+  ["_applyToroidalClipmapState", "drop"],
+];
+
+/** The body of one renderer `_apply...State(enabled: boolean)` method. */
+function flipBody(name) {
+  const start = globeRendererLf.search(
+    new RegExp(`\\b${name}\\(enabled: boolean\\): void \\{`),
+  );
+  assert.ok(start >= 0, `${name} is a method of the globe renderer`);
+  const end = globeRendererLf.indexOf("\n  }\n", start);
+  assert.ok(end > start, `${name} has a closed body`);
+  return globeRendererLf.slice(start, end);
+}
+
+/** The flips in PIPELINE_CACHE_FLIPS are exactly the renderer's flips that clear `_pipelineCache`. */
+function assertPipelineCacheFlipCensus() {
+  const declared = [
+    ...globeRendererLf.matchAll(
+      /^ {2}(?:public |private )?(_apply\w+State)\(enabled: boolean\): void \{/gm,
+    ),
+  ].map((match) => match[1]);
+  const clearing = declared
+    .filter((name) => /this\._pipelineCache\.clear\(\);/.test(flipBody(name)))
+    .sort();
+  assert.deepEqual(
+    clearing,
+    PIPELINE_CACHE_FLIPS.map(([name]) => name).sort(),
+    "every renderer flip that clears _pipelineCache is classified in PIPELINE_CACHE_FLIPS, and no other",
+  );
+}
 
 test("1. GlobePipelineEntry and resolveGlobePipelineEntry retain fallbackPipeline during async compile", () => {
   assert.match(
@@ -77,9 +124,19 @@ test("1. GlobePipelineEntry and resolveGlobePipelineEntry retain fallbackPipelin
     /fallbackPipeline\?:\s*GPURenderPipeline\s*\|\s*null;/,
     "GlobePipelineEntry must carry optional fallbackPipeline",
   );
+  const resolveStart = globePipelinesLf.indexOf(
+    "export function resolveGlobePipelineEntry(",
+  );
+  assert.ok(resolveStart >= 0, "resolveGlobePipelineEntry is exported");
+  const resolveEnd = globePipelinesLf.indexOf("\n}\n", resolveStart);
+  assert.ok(
+    resolveEnd > resolveStart,
+    "resolveGlobePipelineEntry has a closed body",
+  );
+  const resolveBody = globePipelinesLf.slice(resolveStart, resolveEnd);
   assert.match(
-    globePipelinesSrc,
-    /if\s*\(entry\.fallbackPipeline\)\s*\{\s*return\s+entry\.fallbackPipeline;\s*\}/,
+    resolveBody,
+    /return\s+entry\.fallbackPipeline\s*\?\?\s*null;/,
     "resolveGlobePipelineEntry must return entry.fallbackPipeline while pending",
   );
   assert.match(
@@ -100,15 +157,43 @@ test("2. WebGPUGlobeSurfaceRenderer preserves prior pipelines on _applyEnhancedO
     /public\s+_fallbackPipelineCache:\s*Map<string,\s*GPURenderPipeline>\s*=\s*new\s+Map\(\);/,
     "Renderer must own _fallbackPipelineCache",
   );
-  // The stash runs in the renderer before the cache is wiped, in all three
-  // flips (enhanced ocean, underwater optics, and the opt-in water-provider
-  // parity variant, water round 6).
+  // The stash runs in the renderer before the cache is wiped, in every flip
+  // that keeps the pipeline layout (PIPELINE_CACHE_FLIPS); the one flip that
+  // changes the layout drops the fallbacks instead.
   const stashThenClear =
-    /stashResolvedPipelinesAsFallback\(\s*this\._pipelineCache,\s*this\._fallbackPipelineCache,?\s*\);[\s\S]*?this\._pipelineCache\.clear\(\);/g;
+    /stashResolvedPipelinesAsFallback\(\s*this\._pipelineCache,\s*this\._fallbackPipelineCache,?\s*\);[\s\S]*?this\._pipelineCache\.clear\(\);/;
+  const dropThenClear =
+    /this\._fallbackPipelineCache\.clear\(\);[\s\S]*?this\._pipelineCache\.clear\(\);/;
+  assertPipelineCacheFlipCensus();
+  for (const [name, kind] of PIPELINE_CACHE_FLIPS) {
+    const body = flipBody(name);
+    if (kind === "stash") {
+      assert.match(
+        body,
+        stashThenClear,
+        `${name} must stash resolved pipelines as fallbacks before clearing _pipelineCache`,
+      );
+    } else {
+      assert.match(
+        body,
+        dropThenClear,
+        `${name} changes the pipeline layout: it must drop the fallbacks before clearing _pipelineCache`,
+      );
+      assert.doesNotMatch(
+        body,
+        /stashResolvedPipelinesAsFallback\(/,
+        `${name} must not keep a pipeline built for the other layout as a fallback`,
+      );
+    }
+  }
   assert.equal(
-    (globeRendererSrc.match(stashThenClear) ?? []).length,
-    4,
-    "_applyEnhancedOceanState, _applyUnderwaterOpticsState, _applyWaterProviderParityState and _applySurfaceWeatheringState must stash resolved pipelines as fallbacks before clearing _pipelineCache",
+    PIPELINE_CACHE_FLIPS.filter(([, kind]) => kind === "stash").length,
+    (
+      globeRendererSrc.match(
+        /stashResolvedPipelinesAsFallback\(\s*this\._pipelineCache,/g,
+      ) ?? []
+    ).length,
+    "every stash of _pipelineCache in the renderer is a classified flip",
   );
   // And the stash itself, run on the real function: a resolved pipeline, or a pending
   // entry's own fallback, survives the wipe; an empty cache leaves the fallbacks alone.
@@ -335,17 +420,18 @@ test("6. First-render bootstrap fallback pipeline, same-frame fallback preservat
     "WebGPUGlobeSurfacePipelines must speculatively warm quantized (BITS12) counterpart when unquantized ENHANCED_OCEAN pipeline is created",
   );
   // Same-frame compound flips keep their fallbacks: the guard on an empty cache lives in
-  // stashResolvedPipelinesAsFallback (run on the real function in test 2), and all
-  // three flips go through it.
-  assert.equal(
-    (
-      globeRendererSrc.match(
-        /stashResolvedPipelinesAsFallback\(\s*this\._pipelineCache,/g,
-      ) ?? []
-    ).length,
-    4,
-    "_applyEnhancedOceanState, _applyUnderwaterOpticsState, _applyWaterProviderParityState and _applySurfaceWeatheringState must stash through stashResolvedPipelinesAsFallback",
-  );
+  // stashResolvedPipelinesAsFallback (run on the real function in test 2), and every
+  // "stash" flip of PIPELINE_CACHE_FLIPS goes through it.
+  assertPipelineCacheFlipCensus();
+  for (const [name, kind] of PIPELINE_CACHE_FLIPS) {
+    if (kind === "stash") {
+      assert.match(
+        flipBody(name),
+        /stashResolvedPipelinesAsFallback\(\s*this\._pipelineCache,/,
+        `${name} must stash through stashResolvedPipelinesAsFallback`,
+      );
+    }
+  }
   assert.match(
     globeRendererSrc,
     /public\s+_noteEnhancedOceanFallbackUsed\(\):\s*void/,

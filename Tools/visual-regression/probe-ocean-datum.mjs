@@ -45,7 +45,7 @@
 //
 // LANE 3 — VERTICAL EXAGGERATION. The same ocean point sampled at
 //   `scene.verticalExaggeration` 1.0 vs 3.0. Cesium's map is
-//   h' = (h - relativeHeight)·scale + relativeHeight (Core/VerticalExaggeration.js),
+//   h' = (h - relativeHeight)·scale + relativeHeight (@cesium/core VerticalExaggeration),
 //   so an ellipsoid-0 lid is a FIXED POINT and does not move, while a
 //   geoid-carrying lid at -100 m drops to -300 m. Measured with
 //   `globe.getHeight()` because that picks the RENDERED mesh (the terrain picker

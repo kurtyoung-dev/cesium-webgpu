@@ -212,6 +212,7 @@ export interface CameraUBHost {
     ): { buffer: GPUBuffer; offset: number; size: number };
     flush?(): void;
   } | null;
+  readonly _tileUniformSlotPoolActive?: boolean;
   _diagShouldLog(): boolean;
   _getOceanTransitionDeficit?(): number;
 }
@@ -614,6 +615,13 @@ export function createCameraUniformBuffer(
     sceneMode,
     waterControls.detailBias,
   );
+  // undergroundControl.z (float 178): the ocean shore detail switch, read by
+  // the coastal wet-sand albedo in the terrain fragment shader.
+  data[178] =
+    (tileProvider as { enableOceanShoreDetail?: boolean })
+      .enableOceanShoreDetail === true
+      ? 1.0
+      : 0.0;
 
   // Cloud-shadow cascade tail (196-231): cloudShadowVP1 (mat4) +
   // cloudShadowVP2 (mat4) are the mid and far cascade forward VPs, cascade 0
@@ -719,7 +727,11 @@ export function createCameraUniformBuffer(
 
   const bufferSize = Math.max(CAMERA_UNIFORM_BYTES, 256);
   const slotWriter = host._tileUniformSlotPool?.writeCameraSlot;
-  if (slotKey && typeof slotWriter === "function") {
+  if (
+    slotKey &&
+    host._tileUniformSlotPoolActive === true &&
+    typeof slotWriter === "function"
+  ) {
     const slice = host._tileUniformSlotPool!.writeCameraSlot!(
       slotKey,
       data,

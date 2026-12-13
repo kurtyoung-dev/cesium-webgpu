@@ -33,8 +33,6 @@
 //     so this is pixel-equivalent to EllipsoidFS.glsl's general-purpose
 //     outside/inside alpha composite. UV gradients are evaluated before the
 //     miss discard and supplied explicitly to both Moon textures.
-
-override OVR_FAR_DEPTH_NDC: f32 = 1.0;
 //   - Canonical spherical UV unwrap (atan2/asin —
 //     czm_ellipsoidTextureCoordinates), not mesh-baked UVs
 //   - CsmMaterial-style filling (chunks/functions/csm_getDefaultMaterial):
@@ -107,6 +105,8 @@ override OVR_FAR_DEPTH_NDC: f32 = 1.0;
 //
 // This file is the build source for Shaders/WebGPU/Environment/Moon.js, a
 // hand-written wrapper that `gulp build` regenerates via wgslToJavaScript.
+
+override OVR_FAR_DEPTH_NDC: f32 = 1.0;
 
 struct U {
   mvpRTE: mat4x4<f32>,                              // 0..63

@@ -21,14 +21,16 @@ import TAAShaderSource from "../../../Source/Shaders/WebGPU/PostProcess/TAA.js";
 
 describe("Renderer/WebGPU TAA Slice 2 behavior", function () {
   describe("Sky reprojection (depth >= 1.0)", function () {
-    it("clamps depth to 0.9999 so the inverse-VP stays finite", function () {
+    it("clamps depth away from the far value (0.9999 forward, 1e-20 reverse-Z) so the inverse-VP stays finite", function () {
       expect(TAAShaderSource).toMatch(
-        /let\s+depth\s*=\s*min\(rawDepth,\s*0\.9999\)/,
+        /let\s+depth\s*=\s*select\(\s*min\(rawDepth,\s*0\.9999\),\s*max\(rawDepth,\s*1\.0e-20\),\s*isReverseZ\s*\)/,
       );
     });
 
-    it("captures the isSky flag from rawDepth >= 1.0", function () {
-      expect(TAAShaderSource).toMatch(/let\s+isSky\s*=\s*rawDepth\s*>=\s*1\.0/);
+    it("captures the isSky flag at the far value (rawDepth >= 1.0 forward, <= 0.0 reverse-Z)", function () {
+      expect(TAAShaderSource).toMatch(
+        /let\s+isSky\s*=\s*select\(\s*rawDepth\s*>=\s*1\.0,\s*rawDepth\s*<=\s*0\.0,\s*isReverseZ\s*\)/,
+      );
     });
 
     it("zeroes cameraDelta for sky pixels via select()", function () {

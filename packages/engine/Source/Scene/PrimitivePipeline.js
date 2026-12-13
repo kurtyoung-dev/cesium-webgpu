@@ -16,6 +16,7 @@ import {
   unpackCreateGeometryResults,
 } from "./PrimitivePipelinePacking.js";
 import WasmGeometryPipelineBridge from "./WasmGeometryPipelineBridge.js";
+import { isCesiumWasmAccelerationEnabled } from "./WasmLoader.js";
 import WasmRTEBridge from "./WasmRTEBridge.js";
 
 let _rteBridge;
@@ -43,9 +44,11 @@ function encodeGeometryAttributeBatch(
   attributeName,
   highName,
   lowName,
+  wasmAcceleration,
 ) {
   const attribute = geometry.attributes[attributeName];
   if (
+    wasmAcceleration &&
     defined(attribute) &&
     attribute.componentDatatype === ComponentDatatype.DOUBLE &&
     attribute.componentsPerAttribute === 3 &&
@@ -81,7 +84,7 @@ function encodeGeometryAttributeBatch(
   GeometryPipeline.encodeAttribute(geometry, attributeName, highName, lowName);
 }
 
-function transformInstanceToWorldCoordinates(instance) {
+function transformInstanceToWorldCoordinates(instance, wasmAcceleration) {
   const geometry = instance.geometry;
   if (!defined(geometry)) {
     return;
@@ -95,6 +98,7 @@ function transformInstanceToWorldCoordinates(instance) {
   const attributes = geometry.attributes;
   const positionAttr = attributes.position;
   if (
+    wasmAcceleration &&
     defined(positionAttr) &&
     positionAttr.componentDatatype === ComponentDatatype.FLOAT &&
     positionAttr.values instanceof Float32Array
@@ -110,6 +114,7 @@ function transformToWorldCoordinates(
   instances,
   primitiveModelMatrix,
   scene3DOnly,
+  wasmAcceleration,
 ) {
   let toWorld = !scene3DOnly;
   const length = instances.length;
@@ -128,8 +133,13 @@ function transformToWorldCoordinates(
 
   if (toWorld) {
     for (i = 0; i < length; ++i) {
-      if (defined(instances[i].geometry)) {
-        transformInstanceToWorldCoordinates(instances[i]);
+      if (!defined(instances[i].geometry)) {
+        continue;
+      }
+      if (wasmAcceleration) {
+        transformInstanceToWorldCoordinates(instances[i], wasmAcceleration);
+      } else {
+        GeometryPipeline.transformToWorldCoordinates(instances[i]);
       }
     }
   } else {
@@ -185,6 +195,8 @@ function geometryPipeline(parameters) {
   const vertexCacheOptimize = parameters.vertexCacheOptimize;
   const compressVertices = parameters.compressVertices;
   const modelMatrix = parameters.modelMatrix;
+  const wasmAcceleration =
+    parameters.wasmAcceleration ?? isCesiumWasmAccelerationEnabled();
 
   let i;
   let geometry;
@@ -212,7 +224,12 @@ function geometryPipeline(parameters) {
   //>>includeEnd('debug');
 
   // Unify to world coordinates before combining.
-  transformToWorldCoordinates(instances, modelMatrix, scene3DOnly);
+  transformToWorldCoordinates(
+    instances,
+    modelMatrix,
+    scene3DOnly,
+    wasmAcceleration,
+  );
 
   // Clip to IDL
   if (!scene3DOnly) {
@@ -226,7 +243,32 @@ function geometryPipeline(parameters) {
   addBatchIds(instances);
 
   // Optimize for vertex shader caches
-  if (vertexCacheOptimize) {
+  if (vertexCacheOptimize && !wasmAcceleration) {
+    for (i = 0; i < length; ++i) {
+      const instance = instances[i];
+      if (defined(instance.geometry)) {
+        GeometryPipeline.reorderForPostVertexCache(instance.geometry);
+        GeometryPipeline.reorderForPreVertexCache(instance.geometry);
+      } else if (
+        defined(instance.westHemisphereGeometry) &&
+        defined(instance.eastHemisphereGeometry)
+      ) {
+        GeometryPipeline.reorderForPostVertexCache(
+          instance.westHemisphereGeometry,
+        );
+        GeometryPipeline.reorderForPreVertexCache(
+          instance.westHemisphereGeometry,
+        );
+
+        GeometryPipeline.reorderForPostVertexCache(
+          instance.eastHemisphereGeometry,
+        );
+        GeometryPipeline.reorderForPreVertexCache(
+          instance.eastHemisphereGeometry,
+        );
+      }
+    }
+  } else if (vertexCacheOptimize) {
     const geomBridge = getGeometryPipelineBridge();
     for (i = 0; i < length; ++i) {
       const instance = instances[i];
@@ -283,12 +325,14 @@ function geometryPipeline(parameters) {
             name3D,
             `${name3D}High`,
             `${name3D}Low`,
+            wasmAcceleration,
           );
           encodeGeometryAttributeBatch(
             geometry,
             name2D,
             `${name2D}High`,
             `${name2D}Low`,
+            wasmAcceleration,
           );
         }
       }
@@ -303,14 +347,17 @@ function geometryPipeline(parameters) {
             name,
             `${name}3DHigh`,
             `${name}3DLow`,
+            wasmAcceleration,
           );
         }
       }
     }
 
     // oct encode and pack normals, compress texture coordinates
-    if (compressVertices) {
+    if (compressVertices && wasmAcceleration) {
       getGeometryPipelineBridge().compressVertices(geometry);
+    } else if (compressVertices) {
+      GeometryPipeline.compressVertices(geometry);
     }
   }
 

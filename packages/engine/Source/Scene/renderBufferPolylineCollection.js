@@ -26,6 +26,7 @@ import PolylineCommon from "../Shaders/PolylineCommon.js";
 import BufferPolylineMaterial from "./BufferPolylineMaterial.js";
 import BlendOption from "./BlendOption.js";
 import BufferPrimitiveCollection from "./BufferPrimitiveCollection.js";
+import { isCesiumWasmAccelerationEnabled } from "./WasmLoader.js";
 import WasmRTEBridge from "./WasmRTEBridge.js";
 
 const BUFFER_WASM_ENCODE_THRESHOLD = 2000;
@@ -274,6 +275,7 @@ function renderBufferPolylineCollection(collection, frameState, renderContext) {
         ? thresholdOverride
         : BUFFER_WASM_ENCODE_THRESHOLD;
     const useBatchPositionEncode =
+      isCesiumWasmAccelerationEnabled() &&
       useFloat64 &&
       dirtyVertexCount >= threshold &&
       collectionPosView instanceof Float64Array;

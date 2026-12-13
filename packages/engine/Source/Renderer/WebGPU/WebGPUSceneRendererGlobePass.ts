@@ -3,7 +3,8 @@
  *
  * Scope is the logic portion of `_executeGlobePass`: the translucency branch,
  * cached opaque `GPURenderBundle` replay (backed by persistent frame-stable
- * tile-slot uniform slabs), and fallback `executeBatch` dispatch.
+ * tile-slot uniform slabs) when `scene.useGlobeRenderBundles` is `true`, and
+ * the default per-command `executeBatch` dispatch.
  *
  * Nothing here reaches back into the SceneRenderer instance, which is what lets
  * it be a free function.
@@ -164,7 +165,7 @@ export function executeGlobeDispatch(
   const bundleManager = ctxAny.renderBundleManager;
   const slotPoolGen = ctxAny._globeUniformSlotPoolGeneration;
   if (
-    sceneWithOpt.useGlobeRenderBundles !== false &&
+    sceneWithOpt.useGlobeRenderBundles === true &&
     config.usePostProcess !== false &&
     !scene.debugCommandFilter &&
     bundleManager &&

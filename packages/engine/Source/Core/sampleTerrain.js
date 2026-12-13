@@ -1,4 +1,5 @@
 import { Check, defined } from "@cesium/core";
+import WasmFeatureDetection from "./WasmFeatureDetection.js";
 
 /**
  * Initiates a terrain height query for an array of {@link Cartographic} positions by
@@ -231,6 +232,7 @@ function interpolatePositions(
 ) {
   const count = tilePositions.length;
   if (
+    WasmFeatureDetection.isAccelerationEnabled() &&
     count >= 16 &&
     typeof terrainData.interpolateHeightsBatch === "function"
   ) {

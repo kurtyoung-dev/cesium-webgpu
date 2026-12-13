@@ -26,7 +26,7 @@
 // normal) and runs it through BOTH:
 //   - the WebGPU extractor (`extractEdgeGeometry`, esbuild-bundled from
 //     the `.ts` emitter on the fly — pure CPU geometry, only depends on
-//     Core/Cartesian3.js), and
+//     @cesium/core Cartesian3), and
 //   - a faithful mirror of the WebGL face-normal derivation
 //     (`EdgeVisibilityPipelineStage`'s degenerate handling: cross
 //     product, skip-normalize when zero-length),

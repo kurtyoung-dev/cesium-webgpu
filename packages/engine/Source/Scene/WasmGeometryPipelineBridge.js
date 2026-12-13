@@ -12,6 +12,7 @@ import {
   align16,
   getCesiumWasm,
   getCesiumWasmMemory,
+  isCesiumWasmAccelerationEnabled,
   isCesiumWasmReady,
   isCesiumWasmRelaxedSimdActive,
   isCesiumWasmSimdActive,
@@ -620,6 +621,9 @@ GeometryPipeline._wasmComputeNormals = function (
   indices,
   outNormals,
 ) {
+  if (!isCesiumWasmAccelerationEnabled()) {
+    return false;
+  }
   if (
     !defined(_sharedGeometryPipelineBridge) ||
     _sharedGeometryPipelineBridge.isDestroyed()

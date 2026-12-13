@@ -122,9 +122,16 @@ export function prepareGlobeTileFrameContext(
   void frameState.context?.uniformAllocator;
   const ctxWithSlotPool = frameState.context as unknown as
     { _globeUniformSlotPoolGeneration?: number } | undefined;
-  if (ctxWithSlotPool && this._tileUniformSlotPool) {
+  const activeSlotPool =
+    this._tileUniformSlotPoolActive === true ? this._tileUniformSlotPool : null;
+  if (ctxWithSlotPool && activeSlotPool) {
     ctxWithSlotPool._globeUniformSlotPoolGeneration =
-      this._tileUniformSlotPool.generation ?? 0;
+      activeSlotPool.generation ?? 0;
+  } else if (
+    ctxWithSlotPool &&
+    ctxWithSlotPool._globeUniformSlotPoolGeneration !== undefined
+  ) {
+    ctxWithSlotPool._globeUniformSlotPoolGeneration = undefined;
   }
 
   const realizationContext = frameState.context as unknown as
@@ -196,7 +203,7 @@ export function prepareGlobeTileFrameContext(
     webgpuPipelineCache?: WebGPURenderPipelineCache | null;
     _flushGlobeTileUniformSlots?: (() => void) | null;
   };
-  ctxExt._flushGlobeTileUniformSlots = this._tileUniformSlotPool
+  ctxExt._flushGlobeTileUniformSlots = activeSlotPool
     ? () => this._tileUniformSlotPool?.flush()
     : null;
   if (!this._centralPipelineCache) {

@@ -21,11 +21,13 @@
 //     unchanged; `TILE_UNIFORM_FLOATS` stays 496).
 //   - `_padEyeCartographic` is named `oceanWaveSeconds` (the unwrapped wave clock
 //     the opt-in classic waves read; water round 6).
-//   - `TileUniforms` ends in `TILE_TAIL_MEMBERS` (`hasRawWaterMask` at float 496
-//     and the explicit pad to 500), appended after `vectorMetersPerUv`. Only as
-//     the struct's last three members: every base offset (0-495) is unchanged,
-//     and the same lines anywhere else are a layout move the check sees. The
-//     member is read only inside MATERIAL_APPLY (below).
+//   - `TileUniforms` ends in `TILE_TAIL_MEMBERS` (`hasRawWaterMask` at float 496,
+//     then `terrainPbrControl` at 497 and `terrainEnuPhase` at 498-499, the words
+//     that were the explicit pad to 500), appended after `vectorMetersPerUv`. Only
+//     as the struct's last three members: every base offset (0-495) is unchanged,
+//     and the same lines anywhere else are a layout move the check sees.
+//     `hasRawWaterMask` is read only inside MATERIAL_APPLY (below), the two
+//     terrain members only inside their own terrain defines.
 // A renamed or added word changes no instruction, and none moves a base offset.
 //
 // THE MATERIAL HUNK (`MATERIAL_WATER_MASK_HUNK`). MATERIAL_APPLY is set only when
@@ -130,8 +132,8 @@ function dropCameraTail(lines) {
 /** The TileUniforms tail after `vectorMetersPerUv` (floats 496-499), comments stripped. */
 const TILE_TAIL_MEMBERS = [
   "hasRawWaterMask: f32,",
-  "_padTileTail0: f32,",
-  "_padTileTail1: vec2<f32>,",
+  "terrainPbrControl: f32,",
+  "terrainEnuPhase: vec2<f32>,",
 ];
 
 /** Drop the tail members only where they are the struct's last members. */
@@ -643,8 +645,8 @@ test("14 (mutant): the tile tail members moved ahead of vectorMetersPerUv (a bas
     terrain.slice(
       terrain.indexOf("  hasRawWaterMask: f32,\n") +
         "  hasRawWaterMask: f32,\n".length,
-      terrain.indexOf("  _padTileTail1: vec2<f32>,\n") +
-        "  _padTileTail1: vec2<f32>,\n".length,
+      terrain.indexOf("  terrainEnuPhase: vec2<f32>,\n") +
+        "  terrainEnuPhase: vec2<f32>,\n".length,
     );
   const last = "  vectorMetersPerUv: vec2<f32>,\n";
   assert.equal(terrain.split(tail).length - 1, 1, "mutation anchor");
@@ -654,7 +656,7 @@ test("14 (mutant): the tile tail members moved ahead of vectorMetersPerUv (a bas
 });
 
 test("15 (mutant): a member appended after the tile tail is DETECTED", () => {
-  const pad = "  _padTileTail1: vec2<f32>,\n";
+  const pad = "  terrainEnuPhase: vec2<f32>,\n";
   assert.equal(terrain.split(pad).length - 1, 1, "mutation anchor");
   const mutant = terrain.replace(pad, pad + "  extraTileTail: vec4<f32>,\n");
   assert.equal(mismatches(mutant, 0).length, 32);

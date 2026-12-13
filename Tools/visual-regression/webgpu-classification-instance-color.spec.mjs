@@ -68,6 +68,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
 const engineSource = path.join(root, "packages/engine/Source");
 const engineCore = path.join(engineSource, "Core");
+// The math and colour classes live in the `@cesium/core` package.
+const coreSource = path.join(root, "packages/core/Source");
 
 const ENTRY_PATH = path.join(
   engineSource,
@@ -75,11 +77,11 @@ const ENTRY_PATH = path.join(
 );
 const BATCH_TABLE_PATH = path.join(engineSource, "Scene/BatchTable.js");
 const COLOR_ATTRIBUTE_PATH = path.join(
-  engineCore,
+  coreSource,
   "ColorGeometryInstanceAttribute.js",
 );
-const CARTESIAN4_PATH = path.join(engineCore, "Cartesian4.js");
-const COLOR_PATH = path.join(engineCore, "Color.js");
+const CARTESIAN4_PATH = path.join(coreSource, "Cartesian4.js");
+const COLOR_PATH = path.join(coreSource, "Color.js");
 const PER_INSTANCE_APPEARANCE_PATH = path.join(
   engineSource,
   "Scene/PerInstanceColorAppearance.js",

@@ -466,11 +466,11 @@ async function assertMrtTargetsAndEntryPoints(transform) {
     let out = transform ? transform(file, text) : text;
     if (file.endsWith("WebGPUSceneFBTargetHelpers.ts")) {
       const normalized = out.replace(/\r\n/g, "\n");
-      assert.ok(normalized.includes("let _mrtMode = false;"));
+      assert.ok(normalized.includes("let _mrtMode = true;"));
       hooked += 1;
       out = normalized.replace(
-        "let _mrtMode = false;",
-        "let _mrtMode = false; (globalThis as unknown as { __setOceanTestMrt?: (v: boolean) => void }).__setOceanTestMrt = (v: boolean) => { _mrtMode = v; };",
+        "let _mrtMode = true;",
+        "let _mrtMode = true; (globalThis as unknown as { __setOceanTestMrt?: (v: boolean) => void }).__setOceanTestMrt = (v: boolean) => { _mrtMode = v; };",
       );
     }
     return out;

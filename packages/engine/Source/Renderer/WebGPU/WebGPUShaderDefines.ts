@@ -1883,6 +1883,15 @@ export const ShaderDefineExt2 = Object.freeze({
    * samplers by reusing `@group(3) @binding(9)` `atmosphereLutSampler`).
    */
   MODEL_HAS_IMAGERY_DRAPING: ext2DefineBit(9),
+  /**
+   * Lets a bound globe material light the surface in `GlobeTerrain.wgsl`'s
+   * `MATERIAL_APPLY` block: the material's normal replaces the surface normal
+   * (with an east-north-up tangent frame), its emission is added, the colour is
+   * re-lit from the perturbed normal and a specular lobe is added. Set only on
+   * the globe material module, from `Globe#enableMaterialLighting`. Default
+   * off: the block then composites `diffuse` and `alpha` alone.
+   */
+  GLOBE_MATERIAL_LIGHTING: ext2DefineBit(10),
 } as const);
 
 for (const name of Object.keys(ShaderDefineExt2)) {

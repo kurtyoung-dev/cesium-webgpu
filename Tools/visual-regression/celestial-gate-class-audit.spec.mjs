@@ -1257,14 +1257,6 @@ const AUDIT_GATES = Object.freeze([
 const CONVENTION_SCAN_CLASSIFICATION = Object.freeze([
   {
     relativePath:
-      "packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatDataAndSort.ts",
-    identifier: "enableGpuRadixSort",
-    count: 1,
-    scope: "non-celestial-alias",
-    reason: "Gaussian splat GPU radix-sort feature option",
-  },
-  {
-    relativePath:
       "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraUB.ts",
     identifier: "enabled",
     count: 1,
@@ -1349,6 +1341,42 @@ const CONVENTION_SCAN_CLASSIFICATION = Object.freeze([
   },
   {
     relativePath:
+      "packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatCullingAndLod.ts",
+    identifier: "enabled",
+    count: 2,
+    scope: "non-celestial-alias",
+    reason:
+      "ClippingPlaneCollection.enabled and ClippingPolygonCollection.enabled, which their constructors default to true; a splat tileset clips only when it carries a non-empty collection",
+  },
+  {
+    relativePath:
+      "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeFrameEffectsBindGroups.ts",
+    identifier: "enabled",
+    count: 3,
+    scope: "non-celestial-alias",
+    reason:
+      "the globe's ClippingPlaneCollection.enabled (twice: hardware clip distances, then the discard path) and ClippingPolygonCollection.enabled, which their constructors default to true; a globe clips only when it carries a non-empty collection",
+  },
+  {
+    relativePath:
+      "packages/engine/Source/Renderer/WebGPU/WebGPUModelVectorAndOutlineHelpers.ts",
+    identifier: "enabled",
+    count: 1,
+    scope: "non-celestial-alias",
+    reason:
+      "ClippingPolygonCollection.enabled, defaulted to true by its constructor, read only when a model lacks isClippingPolygonsEnabled; a model clips only with a non-empty collection",
+  },
+  {
+    relativePath:
+      "packages/engine/Source/Renderer/WebGPU/WebGPUPostProcessRealismSync.ts",
+    identifier: "enabled",
+    count: 1,
+    scope: "non-celestial-alias",
+    reason:
+      "realismPostProcess.skyGlow.enabled: sky glow follows the night city lights unless switched off, and the city lights publish only when scene.nightCityLights.enabled === true, so a page that sets nothing gets no sky glow",
+  },
+  {
+    relativePath:
       "packages/engine/Source/Renderer/WebGPU/WebGPUSkyAtmosphereRenderer.js",
     identifier: "enableDualLightAtmosphere",
     count: 2,
@@ -1390,20 +1418,6 @@ const CONVENTION_SCAN_CLASSIFICATION = Object.freeze([
     count: 1,
     scope: "audit-gate",
     gate: "enableEclipseHorizonTwilight",
-  },
-  {
-    relativePath: "packages/engine/Source/Scene/GaussianSplatPrimitive.js",
-    identifier: "enableGpuRadixSort",
-    count: 1,
-    scope: "non-celestial-alias",
-    reason: "Gaussian splat GPU radix-sort feature option",
-  },
-  {
-    relativePath: "packages/engine/Source/Scene/ParticleSystem.js",
-    identifier: "enableGpuCompute",
-    count: 1,
-    scope: "non-celestial-alias",
-    reason: "ParticleSystem WebGPU compute simulation toggle",
   },
   {
     relativePath: "packages/engine/Source/Scene/Moon.js",

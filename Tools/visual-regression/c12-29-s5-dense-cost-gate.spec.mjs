@@ -1201,15 +1201,21 @@ test("24 static packet pins new namespace, source closure, wrapper finally, fres
   // Each count of the live closure below carries two more files: the
   // companions WebGPUGlobeDerivedPassPipelines and WebGPUGlobeSurfaceTileBlocksUB
   // of the split pipelines and tile packer. The superseded closure does not.
-  assert.equal(C12_29_S5_DENSE_NASA_V5_SOURCE_FILES.length, 64);
+  // Each also carries nine more split companions of listed hosts, as
+  // `SPLIT_COMPANIONS` lists them: five of WebGPUGlobeSurfaceRenderer, and
+  // WebGPUPlaceholderTextures (WebGPUGlobeSurfaceLayouts),
+  // WebGPUAlignmentAndMathUtils (WebGPUGlobeSurfaceTileUB),
+  // WebGPUPipelineDescriptorUtils (WebGPUGlobeDerivedPassPipelines) and
+  // WebGPUWave15ShaderSpecializer (WebGPUGlobeSurfaceShaders): 64 + 9.
+  assert.equal(C12_29_S5_DENSE_NASA_V5_SOURCE_FILES.length, 73);
   // 70 = union(62 NASA, DENSE_TIMING_SEMANTIC); five of the six added files are
   // new to the union and one was already carried by the timing set (65 + 5),
   // plus the two companions named above and CesiumDebug.js's split companion,
-  // which holds the timing commands the probe calls (73).
-  assert.equal(C12_29_S5_DENSE_SOURCE_FILES.length, 73);
-  // 71 = 73 minus the two raw shader sources (.glsl/.wgsl), which do not occur
+  // which holds the timing commands the probe calls (73), plus the nine (82).
+  assert.equal(C12_29_S5_DENSE_SOURCE_FILES.length, 82);
+  // 80 = 82 minus the two raw shader sources (.glsl/.wgsl), which do not occur
   // in the bundle's sourcesContent and are proved by raw/generated equality.
-  assert.equal(C12_29_S5_DENSE_BUILD_SOURCE_FILES.length, 71);
+  assert.equal(C12_29_S5_DENSE_BUILD_SOURCE_FILES.length, 80);
   assert.equal(C12_29_S5_DENSE_SUPERSEDED_SOURCE_FILES.length, 46);
   assert.equal(C12_29_S5_DENSE_SUPERSEDED_BUILD_SOURCE_FILES.length, 44);
   // The current contract carries the companion; reports recorded under the

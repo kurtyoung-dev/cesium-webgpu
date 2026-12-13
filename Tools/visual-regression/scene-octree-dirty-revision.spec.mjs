@@ -389,7 +389,13 @@ function assertScanAuthorizesOneBuild(SceneOctreeClass = SceneOctree) {
 test("unchanged revision skips all clear/insert work and preserves fresh parity", () => {
   const defaultOctree = new SceneOctree();
   assert.equal(defaultOctree.enabled, false);
-  assert.equal("_commandSetRevisionState" in defaultOctree, false);
+  // The constructor declares the revision slot so every octree has one shape;
+  // a default octree leaves it empty until a revision is first tracked.
+  assert.equal(
+    defaultOctree._commandSetRevisionState,
+    undefined,
+    "a default octree allocates no command-set revision state",
+  );
   assert.equal("rebuilds" in defaultOctree.stats, false);
   assert.equal("rebuildSkips" in defaultOctree.stats, false);
 

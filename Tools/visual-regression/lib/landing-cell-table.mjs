@@ -41,6 +41,7 @@ import { CLOUD_LIFECYCLE_CELLS } from "./landing-cloud-lifecycle-cells.mjs";
 import { TAA_CELLS } from "./landing-taa-cells.mjs";
 import { TRANSMISSION_CELLS } from "./landing-transmission-cells.mjs";
 import { HORIZON3_CELLS } from "./landing-horizon3-cells.mjs";
+import { SWITCH_CELLS } from "./landing-switch-cells.mjs";
 import { FFT_OCEAN_RESIDENCY_ALLOCATION } from "./metrics/gpu-memory-residency.mjs";
 
 /**
@@ -887,6 +888,9 @@ export const LANDING_CELLS = Object.freeze({
   // Not in DEFAULT_CELLS: the transmission cell (lib/landing-transmission-cells.mjs).
   ...TRANSMISSION_CELLS,
   ...HORIZON3_CELLS,
+  // Not in DEFAULT_CELLS: the switch-pair cells E-SW-<group>
+  // (lib/landing-switch-cells.mjs), an `off` and an `on` page per switch.
+  ...SWITCH_CELLS,
 });
 
 /** The default `--cells`: the standard set's capture cells. */
@@ -990,7 +994,7 @@ export function planLandingCells(options, rigsById) {
         { cell },
       );
     }
-    const { rig: rigId, kind } = LANDING_CELLS[cell];
+    const { rig: rigId, kind, renderers: cellRenderers } = LANDING_CELLS[cell];
     const rig = lookup(rigId);
     if (!rig) {
       throw new ProbeRefusal(
@@ -1001,6 +1005,10 @@ export function planLandingCells(options, rigsById) {
     }
     for (const renderer of ["webgl", "webgpu"]) {
       if (!rig.renderers.includes(renderer)) {
+        continue;
+      }
+      // A cell that names its renderers (a switch cell) runs only those.
+      if (Array.isArray(cellRenderers) && !cellRenderers.includes(renderer)) {
         continue;
       }
       if (
@@ -1029,6 +1037,10 @@ export function planLandingCells(options, rigsById) {
 export function rigForPage(rig, entry) {
   const variants = LANDING_CELLS[entry.cell]?.variants;
   if (!variants || !Object.hasOwn(variants, entry.page)) {
+    return rig;
+  }
+  // A variant that declares nothing stages the rig itself (same replay key).
+  if (Object.keys(variants[entry.page]).length === 0) {
     return rig;
   }
   // A variant's `experimental` key overlays the rig's experimental block, its

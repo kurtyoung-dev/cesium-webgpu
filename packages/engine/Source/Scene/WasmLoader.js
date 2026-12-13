@@ -23,6 +23,26 @@ let _resizableMemoryActive = false;
 let _permanentlyUnavailable = false;
 
 /**
+ * Whether the WebAssembly acceleration paths are enabled: quantized-mesh and
+ * heightmap terrain tessellation, terrain height grids, translucent command
+ * radix sort, skinned joint matrices, the primitive geometry pipeline, octree
+ * culling and sorting, implicit tiling availability counts,
+ * <code>OrientedBoundingBox.fromPoints</code>, the 3D Tiles child pre-cull,
+ * MVT decoding, buffer polygon and polyline position encoding, and the
+ * time-dynamic point cloud distance, LOD and culling kernels. When false,
+ * those paths compute their results in JavaScript and never load
+ * <code>cesium_wasm</code>; the buffer point collection's position encoding
+ * is not affected. Set through
+ * <code>WasmLoader.accelerationEnabled</code> before the first frame; worker
+ * tasks receive it in their parameters when they are scheduled.
+ *
+ * @returns {boolean}
+ */
+function isCesiumWasmAccelerationEnabled() {
+  return WasmFeatureDetection.isAccelerationEnabled();
+}
+
+/**
  * Transition a bounded `WebAssembly.Memory` into a growable
  * `ResizableArrayBuffer` when supported by the host runtime so fixed-length
  * typed-array views over `memory.buffer` remain attached across `memory.grow()`.
@@ -265,18 +285,36 @@ const WasmLoader = Object.freeze({
   align16,
   getCesiumWasm,
   getCesiumWasmMemory,
+  isCesiumWasmAccelerationEnabled,
   isCesiumWasmReady,
   isCesiumWasmSimdActive,
   isCesiumWasmRelaxedSimdActive,
   isCesiumWasmResizableMemoryActive,
   loadCesiumWasm,
   _setCesiumWasmForTest,
+
+  /**
+   * When true, the WebAssembly acceleration paths listed on
+   * <code>isCesiumWasmAccelerationEnabled</code> load and use
+   * <code>cesium_wasm</code>; when false they run in JavaScript.
+   *
+   * @type {boolean}
+   * @default false
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  get accelerationEnabled() {
+    return WasmFeatureDetection.isAccelerationEnabled();
+  },
+  set accelerationEnabled(value) {
+    WasmFeatureDetection.setAccelerationEnabled(value);
+  },
 });
 
 export {
   align16,
   getCesiumWasm,
   getCesiumWasmMemory,
+  isCesiumWasmAccelerationEnabled,
   isCesiumWasmReady,
   isCesiumWasmSimdActive,
   isCesiumWasmRelaxedSimdActive,

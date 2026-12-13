@@ -59,7 +59,11 @@ const { default: GlobeSurfaceTile } = await importEngine(
   "Scene/GlobeSurfaceTile.js",
 );
 const { default: SceneMode } = await importEngine("Scene/SceneMode.js");
-const { _setCesiumWasmForTest } = await importEngine("Scene/WasmLoader.js");
+const { _setCesiumWasmForTest, default: WasmLoader } = await importEngine(
+  "Scene/WasmLoader.js",
+);
+// These cases exercise the WebAssembly acceleration paths, which are off unless enabled.
+WasmLoader.accelerationEnabled = true;
 await importEngine("Scene/WasmHeightmapBridge.js");
 const { default: WasmHydroBridge } = await importEngine(
   "Scene/WasmHydroBridge.ts",

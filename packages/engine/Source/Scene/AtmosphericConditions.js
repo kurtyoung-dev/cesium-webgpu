@@ -1004,6 +1004,12 @@ function buildVolumetricFog() {
     // 0.0 and the shader's subtraction is bit-exact, so the default frame is
     // unchanged.
     surfaceRelativeAltitude: false,
+    // Experimental opt-in, on WebGPU: `quality: "auto"` picks the froxel grid
+    // from the device's limits (the medium grid when the device allows a
+    // 128 MiB storage binding and 256 invocations per workgroup, otherwise the
+    // low grid). False resolves "auto" to the low grid unless the visual
+    // performance target service is enabled.
+    autoQualityFromDeviceLimits: false,
   };
 }
 

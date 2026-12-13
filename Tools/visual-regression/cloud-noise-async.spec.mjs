@@ -598,8 +598,10 @@ test("first visible cloud starts owned weather while native noise remains pendin
 
 test("mutant: unreachable weather request loses the pending-noise overlap", async () => {
   const { api } = await loadControls();
+  // The prefetch is prefetchCloudManagedWeatherIfEligible in the regional and
+  // weather-texture companion, which the pending-noise gate calls.
   const engine = await loadCentral((source, name) =>
-    name === "WebGPUProceduralCloudRenderer.ts"
+    name === "WebGPUCloudRegionalAndWeatherTextures.ts"
       ? replaceOnce(
           source,
           "config.prefetchManagedWeather &&",

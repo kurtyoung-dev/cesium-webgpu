@@ -325,6 +325,7 @@ function packCombineGeometryParameters(parameters, transferableObjects) {
     compressVertices: parameters.compressVertices,
     modelMatrix: parameters.modelMatrix,
     createPickOffsets: parameters.createPickOffsets,
+    wasmAcceleration: parameters.wasmAcceleration,
   };
 }
 
@@ -366,6 +367,7 @@ function unpackCombineGeometryParameters(packedParameters) {
     compressVertices: packedParameters.compressVertices,
     modelMatrix: Matrix4.clone(packedParameters.modelMatrix),
     createPickOffsets: packedParameters.createPickOffsets,
+    wasmAcceleration: packedParameters.wasmAcceleration,
   };
 }
 

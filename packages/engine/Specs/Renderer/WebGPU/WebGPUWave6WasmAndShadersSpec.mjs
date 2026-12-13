@@ -320,7 +320,9 @@ function getNagaValidator() {
 
 async function importEngineMutant(relFromEngineSource, mutateFn) {
   const absTarget = path.join(engineSourceDir, relFromEngineSource);
-  const original = readFileSync(absTarget, "utf8");
+  // Mutant anchors are written with LF; a CRLF checkout is normalised first so
+  // a multi-line anchor matches on every platform.
+  const original = readFileSync(absTarget, "utf8").split("\r\n").join("\n");
   const mutated = mutateFn(original);
   assert.notEqual(
     mutated,
@@ -500,6 +502,8 @@ describe("Wave 6A + 6B: Pure-Rust WASM v5 Kernels, WGSL Specializations, Compute
     };
 
     WasmLoaderMod = await import("../../../Source/Scene/WasmLoader.js");
+    // These cases exercise the WebAssembly acceleration paths, which are off unless enabled.
+    WasmLoaderMod.default.accelerationEnabled = true;
     WasmFeatureDetection = (
       await import("../../../Source/Core/WasmFeatureDetection.js")
     ).default;

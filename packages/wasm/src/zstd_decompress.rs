@@ -536,6 +536,7 @@ fn build_rle_fse_table(symbol: u8) -> FseTable {
     }
 }
 
+// XXH64 routines after Yann Collet's xxHash reference implementation (BSD 2-Clause; see LICENSE.md).
 fn xxh64_round(acc: u64, input: u64) -> u64 {
     const P2: u64 = 0xc2b2_ae3d_27d4_eb4f;
     const P1: u64 = 0x9e37_79b1_85eb_ca87;

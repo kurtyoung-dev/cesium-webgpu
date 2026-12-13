@@ -103,3 +103,27 @@ Tools/tsd-jsdoc-compat/** -text
 # `-text` across the whole directory would commit whatever line endings the
 # checkout that applied this patch happened to produce.
 Specs/Data/SpaceWeather/*.json -text
+
+# --- Horizon 3 Pillar 4/5 LF guard -----------------------------------------------
+# `WebGPUHorizon3Pillar4And5Spec.mjs` asserts that these four files hold no CR
+# byte on disk, so a `core.autocrlf=true` checkout must leave them LF.
+packages/engine/Source/Renderer/WebGPU/RenderCommand.d.ts text eol=lf
+packages/engine/Source/Renderer/WebGPU/WebGPUIndirectDrawManager.ts text eol=lf
+packages/engine/Source/Scene/Model/ModelPropertyAttributeData.js text eol=lf
+packages/engine/Specs/Renderer/WebGPU/WebGPUHorizon3Pillar4And5Spec.mjs text eol=lf
+
+# --- Water decomposition LF guard -----------------------------------------------
+# `Tools/visual-regression/water-decomposition-parity.spec.mjs` asserts that these
+# eleven files hold no CR byte on disk, so a `core.autocrlf=true` checkout must
+# leave them LF.
+packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraUB.ts text eol=lf
+packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTileUB.ts text eol=lf
+packages/engine/Source/Renderer/WebGPU/WebGPUOceanRenderer.ts text eol=lf
+packages/engine/Source/Scene/WaterClassificationProvider.ts text eol=lf
+packages/engine/Source/Scene/BathymetryTensorMap.ts text eol=lf
+packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraBlocksUB.ts text eol=lf
+packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTileBlocksUB.ts text eol=lf
+packages/engine/Source/Scene/LakeWaterClassificationProvider.ts text eol=lf
+packages/engine/Source/Scene/RiverWaterClassificationProvider.ts text eol=lf
+packages/engine/Source/Scene/PMTilesWaterAndBathymetryProvider.ts text eol=lf
+packages/engine/Source/Scene/CloudTiledWaterAndBathymetryProvider.ts text eol=lf

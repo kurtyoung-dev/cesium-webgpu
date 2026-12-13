@@ -32,6 +32,7 @@ import { gpuData, jsModule, numericArray } from "./webgpuTypeHelpers.js";
 import BufferPolyline from "../../Scene/BufferPolyline.js";
 import BufferPolylineMaterial from "../../Scene/BufferPolylineMaterial.js";
 import BufferPolylineMaterialWGSL from "../../Shaders/WebGPU/Collections/BufferPolylineMaterial.js";
+import { isCesiumWasmAccelerationEnabled } from "../../Scene/WasmLoader.js";
 import WasmRTEBridge from "../../Scene/WasmRTEBridge.js";
 // Builds fragment targets that match the active scene framebuffer.
 import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
@@ -462,6 +463,7 @@ function repackPolylineDirty(
     dirtyStartVertex;
   const positionView = collection._positionView;
   const useBatchPositionEncode =
+    isCesiumWasmAccelerationEnabled() &&
     !reproject &&
     normDivisor === 0 &&
     dirtyVertexCount >= effectivePolylineEncodeThreshold(collection) &&

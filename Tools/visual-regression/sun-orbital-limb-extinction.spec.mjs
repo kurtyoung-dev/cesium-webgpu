@@ -60,6 +60,11 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
+
+// The engine modules loaded below reach TypeScript siblings through their
+// emitted `.js` specifiers.
+enableEngineTsResolution();
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..");
@@ -74,7 +79,18 @@ const enginePath = (p) => {
       return candidate;
     }
   }
-  return path.join(engineSource, p);
+  const eng = path.join(engineSource, p);
+  if (!fs.existsSync(eng) && p.startsWith("Core/")) {
+    const core = path.join(
+      root,
+      "packages/core/Source",
+      p.slice("Core/".length),
+    );
+    if (fs.existsSync(core)) {
+      return core;
+    }
+  }
+  return eng;
 };
 const readEngine = (p) => fs.readFileSync(enginePath(p), "utf8");
 const importEngine = (p) => import(pathToFileURL(enginePath(p)).href);
@@ -178,9 +194,12 @@ async function importSunForBehavior() {
     "Shaders/SunTextureFS.js",
     "Shaders/SunVS.js",
   ]);
-  const source = readEngine("Scene/Sun.js").replace(
-    /from "(\.{1,2}\/[^"]+)";/g,
-    (statement, specifier) => {
+  const coreIndexUrl = pathToFileURL(
+    path.join(root, "packages/core/index.js"),
+  ).href;
+  const source = readEngine("Scene/Sun.js")
+    .replace(/from "@cesium\/core";/g, `from "${coreIndexUrl}";`)
+    .replace(/from "(\.{1,2}\/[^"]+)";/g, (statement, specifier) => {
       const relative = path.posix.normalize(
         path.posix.join("Scene", specifier),
       );
@@ -188,8 +207,7 @@ async function importSunForBehavior() {
         ? shaderStubUrl
         : pathToFileURL(enginePath(relative)).href;
       return `from "${url}";`;
-    },
-  );
+    });
   return import(
     `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`
   );

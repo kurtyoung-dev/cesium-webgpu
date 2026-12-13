@@ -26,6 +26,7 @@ import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
 import BatchTable from "./BatchTable.js";
 import PrimitivePipeline from "./PrimitivePipeline.js";
 import PrimitiveState from "./PrimitiveState.js";
+import { isCesiumWasmAccelerationEnabled } from "./WasmLoader.js";
 import { updateBoundingVolumes } from "./PrimitiveCommandHelpers.js";
 
 /**
@@ -321,7 +322,6 @@ function loadAsynchronous(primitive, frameState) {
     }
 
     if (!defined(createGeometryTaskProcessors)) {
-      TaskProcessor._warmUpTransferCapability?.();
       createGeometryTaskProcessors = new Array(numberOfCreationWorkers);
       for (i = 0; i < numberOfCreationWorkers; i++) {
         createGeometryTaskProcessors[i] = new TaskProcessor("createGeometry");
@@ -365,6 +365,7 @@ function loadAsynchronous(primitive, frameState) {
         createGeometryTaskProcessors[i].scheduleTask(
           {
             subTasks: subTasks[i],
+            wasmAcceleration: isCesiumWasmAccelerationEnabled(),
           },
           subTaskTransferableObjects,
         ),
@@ -403,6 +404,7 @@ function loadAsynchronous(primitive, frameState) {
           compressVertices: primitive.compressVertices,
           modelMatrix: primitive.modelMatrix,
           createPickOffsets: primitive._createPickOffsets,
+          wasmAcceleration: isCesiumWasmAccelerationEnabled(),
         },
         transferableObjects,
       ),
@@ -485,6 +487,7 @@ function loadSynchronous(primitive, frameState) {
     compressVertices: primitive.compressVertices,
     modelMatrix: primitive.modelMatrix,
     createPickOffsets: primitive._createPickOffsets,
+    wasmAcceleration: isCesiumWasmAccelerationEnabled(),
   });
 
   primitive._geometries = result.geometries;

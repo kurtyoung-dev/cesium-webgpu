@@ -4,10 +4,22 @@ import {
   align16,
   getCesiumWasm,
   getCesiumWasmMemory,
+  isCesiumWasmAccelerationEnabled,
   isCesiumWasmReady,
   isCesiumWasmSimdActive,
   loadCesiumWasm,
 } from "./WasmLoader.js";
+
+/**
+ * Whether the WebAssembly kernels may run: acceleration is enabled and the
+ * shared module is ready.
+ *
+ * @returns {boolean}
+ * @private
+ */
+function wasmKernelsAvailable() {
+  return isCesiumWasmAccelerationEnabled() && isCesiumWasmReady();
+}
 
 /**
  * JavaScript bridge for WASM-accelerated point cloud processing.
@@ -28,6 +40,8 @@ class WasmPointCloudBridge {
     this._processCount = 0;
     this._scratchVisibility = null;
     this._isDestroyed = false;
+    // True once a kernel of this bridge has allocated from its arena slot.
+    this._ownsArenaSlot = false;
 
     /**
      * When true and a GPU compute context is available, sorting is
@@ -54,13 +68,16 @@ class WasmPointCloudBridge {
     this._threshold = value;
   }
   get wasmReady() {
-    return !this._isDestroyed && isCesiumWasmReady();
+    return !this._isDestroyed && wasmKernelsAvailable();
   }
   get simdActive() {
     return !this._isDestroyed && isCesiumWasmSimdActive();
   }
 
   loadWasm() {
+    if (!isCesiumWasmAccelerationEnabled()) {
+      return Promise.resolve(false);
+    }
     return loadCesiumWasm("pointcloud");
   }
 
@@ -87,7 +104,7 @@ class WasmPointCloudBridge {
     outDistSq,
   ) {
     this._processCount++;
-    if (isCesiumWasmReady() && count >= this._threshold) {
+    if (wasmKernelsAvailable() && count >= this._threshold) {
       this._lastWasmUsed = true;
       this._distWasm(
         pointsX,
@@ -124,6 +141,7 @@ class WasmPointCloudBridge {
         this._distJS(px, py, pz, cx, cy, cz, count, out);
         return;
       }
+      this._ownsArenaSlot = true;
       const memory = getCesiumWasmMemory();
       if (memory === undefined) {
         throw new Error("wasm linear memory unavailable");
@@ -180,7 +198,7 @@ class WasmPointCloudBridge {
    */
   lodFilter(distSq, thresholdSq, count, visibility) {
     this._processCount++;
-    if (isCesiumWasmReady() && count >= this._threshold) {
+    if (wasmKernelsAvailable() && count >= this._threshold) {
       this._lastWasmUsed = true;
       return this._lodFilterWasm(distSq, thresholdSq, count, visibility);
     }
@@ -206,6 +224,7 @@ class WasmPointCloudBridge {
         this._lastWasmUsed = false;
         return this._lodFilterJS(distSq, thresholdSq, count, visibility);
       }
+      this._ownsArenaSlot = true;
       const memory = getCesiumWasmMemory();
       if (memory === undefined) {
         throw new Error("wasm linear memory unavailable");
@@ -250,7 +269,7 @@ class WasmPointCloudBridge {
    */
   compactVisible(visibility, count, outIndices) {
     this._processCount++;
-    if (isCesiumWasmReady() && count >= this._threshold) {
+    if (wasmKernelsAvailable() && count >= this._threshold) {
       this._lastWasmUsed = true;
       return this._compactVisibleWasm(visibility, count, outIndices);
     }
@@ -276,6 +295,7 @@ class WasmPointCloudBridge {
         this._lastWasmUsed = false;
         return this._compactVisibleJS(visibility, count, outIndices);
       }
+      this._ownsArenaSlot = true;
       const memory = getCesiumWasmMemory();
       if (memory === undefined) {
         throw new Error("wasm linear memory unavailable");
@@ -335,7 +355,7 @@ class WasmPointCloudBridge {
     visibility,
   ) {
     this._processCount++;
-    if (isCesiumWasmReady() && count >= this._threshold) {
+    if (wasmKernelsAvailable() && count >= this._threshold) {
       this._lastWasmUsed = true;
       return this._aabbWasm(
         centerX,
@@ -382,6 +402,7 @@ class WasmPointCloudBridge {
         this._lastWasmUsed = false;
         return this._aabbJS(cx, cy, cz, hx, hy, hz, planes, count, vis);
       }
+      this._ownsArenaSlot = true;
       const memory = getCesiumWasmMemory();
       if (memory === undefined) {
         throw new Error("wasm linear memory unavailable");
@@ -548,7 +569,7 @@ class WasmPointCloudBridge {
    */
   lodFilterAndSort(distSq, lodThresholdSq, count, outIndices) {
     let visCount;
-    if (isCesiumWasmReady() && count >= this._threshold) {
+    if (wasmKernelsAvailable() && count >= this._threshold) {
       if (!this._scratchVisibility || this._scratchVisibility.length < count) {
         this._scratchVisibility = new Uint8Array(count);
       }
@@ -574,7 +595,7 @@ class WasmPointCloudBridge {
 
   getDiagnostics() {
     return {
-      wasmReady: isCesiumWasmReady(),
+      wasmReady: this.wasmReady,
       simdActive: isCesiumWasmSimdActive(),
       threshold: this._threshold,
       lastWasmUsed: this._lastWasmUsed,
@@ -583,13 +604,15 @@ class WasmPointCloudBridge {
   }
 
   /**
-   * Releases WASM arena resources owned by this bridge.
+   * Releases WASM arena resources owned by this bridge. The arena slot is
+   * freed only when a kernel of this bridge allocated from it, whatever the
+   * acceleration switch says at the time of the call.
    */
   destroy() {
     if (this._isDestroyed) {
       return;
     }
-    const wasm = getCesiumWasm();
+    const wasm = this._ownsArenaSlot ? getCesiumWasm() : undefined;
     if (wasm) {
       freeSlot(wasm, WasmArenaSlot.POINT_CLOUD);
     }

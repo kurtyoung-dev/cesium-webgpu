@@ -20,14 +20,20 @@
 // FAIL CLOSED. Component assignment (`v.x = ...`), assignment to anything but
 // a local or a workgroup-array element, unknown identifiers, calls outside the
 // builtin set (`f32/u32/i32` casts, `vecN<T>` including an element-wise
-// conversion from another `vecN`, `cos sin sqrt abs floor`, `exp` on f32 or an
-// f32 vector, `pow`, `min`/`max` on scalars, `dot`/`length` on f32 vectors,
-// `select`, `textureDimensions` (level 0), `textureLoad`, `textureStore`,
+// conversion from another `vecN`, `cos sin sqrt abs floor fract` on f32,
+// `exp` on f32 or an f32 vector, `pow`, `min`/`max` on scalars, `clamp`/`mix`
+// on f32 scalars, `dot`/`length` on f32 vectors, `select`,
+// `textureDimensions` (level 0), `textureLoad`, `textureStore`,
 // `workgroupBarrier`), type mismatches, non-bool conditions, workgroup arrays
 // of other element types, uniforms whose members are not scalars or vectors of
 // f32/u32/i32, resources outside bind group 0 or of another texture type, and
 // entry parameters other than the three invocation-id builtins all throw at
 // generation time.
+//
+// LOOPS. A WGSL `for` becomes a JavaScript `for` with the same init, condition
+// and update, so a `continue` (which the parser admits only inside a `for`
+// body) runs the update and starts the next iteration, as WGSL's continuing
+// part does.
 //
 // ENTRY-POINT SUBSET. `generateComputeModule(decls, { entryPoints })` keeps
 // only the declarations those entry points reach (functions, module vars and
@@ -436,6 +442,8 @@ class Generator {
         this.scopes.pop();
         return `for (${init} ${cond.code}; ${update}) {\n${body}\n}`;
       }
+      case "continue":
+        return "continue;";
       case "return": {
         if (s.value === undefined) {
           return "return;";
@@ -698,6 +706,40 @@ class Generator {
         }
         return {
           code: `F(Math.${e.callee}(${convert(a.code, a.type, "f32")}))`,
+          type: "f32",
+        };
+      }
+      case "fract": {
+        const [a] = args();
+        if (e.args.length !== 1 || concretize(a.type) !== "f32") {
+          throw new Error(`wgsl-compute-codegen: fract on ${a.type}`);
+        }
+        return {
+          code: `H.fract(${convert(a.code, a.type, "f32")})`,
+          type: "f32",
+        };
+      }
+      case "clamp":
+      case "mix": {
+        const parts = args();
+        if (parts.length !== 3) {
+          throw new Error(`wgsl-compute-codegen: ${e.callee} arity`);
+        }
+        const vector = parts.find((p) => vecInfo(p.type));
+        const type = vector
+          ? vector.type
+          : concretize(
+              unify(unify(parts[0].type, parts[1].type), parts[2].type),
+            );
+        if (type !== "f32") {
+          throw new Error(`wgsl-compute-codegen: ${e.callee} on ${type}`);
+        }
+        const [x, y, z] = parts.map((p) => convert(p.code, p.type, "f32"));
+        return {
+          code:
+            e.callee === "clamp"
+              ? `Math.min(Math.max(${x}, ${y}), ${z})`
+              : `H.mix(${x}, ${y}, ${z})`,
           type: "f32",
         };
       }

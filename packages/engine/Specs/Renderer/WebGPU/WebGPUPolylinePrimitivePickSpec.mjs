@@ -52,6 +52,8 @@ const REAL = [
   "WebGPUPrimitivePolylinePick",
   "WebGPULogDepth",
   "WebGPUShaderDefines",
+  "WebGPUDepthConfig",
+  "WebGPUDeviceInvalidationBus",
   "RenderStateToPipelineVariant",
   "Pass",
   "SceneMode",

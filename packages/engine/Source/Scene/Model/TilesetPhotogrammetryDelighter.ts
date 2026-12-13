@@ -17,6 +17,20 @@ export interface DelightPhotogrammetryOptions {
 }
 
 const textureSourceRegistry = new WeakMap<object, unknown>();
+// Owners (tilesets) with photogrammetry de-lighting enabled, held weakly so
+// the list never keeps an owner alive. Decoded texture sources are retained
+// only while at least one live, undestroyed owner is listed.
+const activeDelighterOwners: WeakRef<object>[] = [];
+
+function pruneDelighterOwners(): void {
+  for (let i = activeDelighterOwners.length - 1; i >= 0; i--) {
+    const owner = activeDelighterOwners[i].deref() as
+      { isDestroyed?: () => boolean } | undefined;
+    if (!owner || owner.isDestroyed?.() === true) {
+      activeDelighterOwners.splice(i, 1);
+    }
+  }
+}
 const delitTextureSet = new WeakSet<object>();
 let sharedDelightProcessor: TaskProcessor | null = null;
 
@@ -34,13 +48,45 @@ function getDelightTaskProcessor(): TaskProcessor | null {
 }
 
 /**
+ * Records whether `owner` has photogrammetry de-lighting enabled. While no
+ * owner is active, {@link registerDelightableTextureSource} retains nothing.
+ * An owner is released when it sets `active = false`, when its
+ * `isDestroyed()` returns true, or when it is garbage collected.
+ */
+export function setPhotogrammetryDelighterActive(
+  owner: object,
+  active: boolean,
+): void {
+  pruneDelighterOwners();
+  const index = activeDelighterOwners.findIndex((ref) => ref.deref() === owner);
+  if (active && index === -1) {
+    activeDelighterOwners.push(new WeakRef(owner));
+  } else if (!active && index !== -1) {
+    activeDelighterOwners.splice(index, 1);
+  }
+}
+
+/**
+ * Whether any owner currently has photogrammetry de-lighting enabled.
+ */
+export function isPhotogrammetryDelighterActive(): boolean {
+  pruneDelighterOwners();
+  return activeDelighterOwners.length > 0;
+}
+
+/**
  * Associates a decoded CPU/bitmap image source with its uploaded Cesium Texture
- * so baked-shadow de-lighting can process the pixel buffer off-thread when enabled.
+ * so baked-shadow de-lighting can process the pixel buffer off-thread. Nothing
+ * is retained unless a de-lighting owner is active when the texture is
+ * created, so textures created earlier have no registered source.
  */
 export function registerDelightableTextureSource(
   texture: unknown,
   imageSource: unknown,
 ): void {
+  if (!isPhotogrammetryDelighterActive()) {
+    return;
+  }
   if (texture && typeof texture === "object" && imageSource) {
     textureSourceRegistry.set(texture, imageSource);
   }
@@ -354,4 +400,6 @@ export default {
   resolvePhotogrammetryMaterialFlags,
   registerDelightableTextureSource,
   scheduleModelPhotogrammetryDelighting,
+  setPhotogrammetryDelighterActive,
+  isPhotogrammetryDelighterActive,
 };

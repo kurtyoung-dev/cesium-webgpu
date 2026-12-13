@@ -13,6 +13,7 @@ function clamp01(v) {
   return v <= 0 ? 0 : v >= 1 ? 1 : v;
 }
 
+// Oklab forward and inverse matrices from Björn Ottosson's Oklab post (MIT; see LICENSE.md).
 function buildOklabStripLutUint8(options) {
   const contrast = options?.contrast ?? 1.08;
   const saturation = options?.saturation ?? 1.06;

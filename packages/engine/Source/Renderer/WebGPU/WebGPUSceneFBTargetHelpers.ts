@@ -29,10 +29,11 @@
  * @module WebGPUSceneFBTargetHelpers
  */
 
-// The scene pass defaults to single-target mode matching WebGPUContext.forceSceneMRT = false
-// and demand-driven attachment allocation; enabling MRT requires a matching
-// render-pass topology and invalidation of pipelines cached for the old shape.
-let _mrtMode = false;
+// The scene pass starts in MRT mode, matching WebGPUContext.forceSceneMRT =
+// true, so every helper consumer declares the two target slots expected by that
+// pass. Changing this mode requires a matching render-pass topology and
+// invalidation of pipelines cached for the old shape.
+let _mrtMode = true;
 
 /**
  * Format of the G-buffer normal-roughness texture (slot 1 in the

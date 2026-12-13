@@ -188,8 +188,27 @@ function load(dataSource, czml, options, clear) {
   }
   dataSource._credit = credit;
 
+  const offThreadIngest = options.offThreadIngest === true;
+
   // If the czml is a URL
-  if (typeof czml === "string" || czml instanceof Resource) {
+  if (
+    !offThreadIngest &&
+    (typeof czml === "string" || czml instanceof Resource)
+  ) {
+    czml = Resource.createIfNeeded(czml);
+    promise = czml.fetchJson();
+    sourceUri = sourceUri ?? czml.clone();
+
+    // Add resource credits to our list of credits to display
+    const resourceCredits = dataSource._resourceCredits;
+    const credits = czml.credits;
+    if (defined(credits)) {
+      const length = credits.length;
+      for (let i = 0; i < length; i++) {
+        resourceCredits.push(credits[i]);
+      }
+    }
+  } else if (typeof czml === "string" || czml instanceof Resource) {
     const hasInstanceFetchJsonOverride =
       czml instanceof Resource && czml.fetchJson !== _defaultResourceFetchJson;
     const rawResource = czml;
@@ -230,7 +249,9 @@ function load(dataSource, czml, options, clear) {
       }
     }
   } else if (czml instanceof ArrayBuffer) {
-    promise = parseJsonPayloadOffThread(czml).then((res) => res.json);
+    promise = parseJsonPayloadOffThread(czml, {
+      useWorker: offThreadIngest,
+    }).then((res) => res.json);
   }
 
   sourceUri = Resource.createIfNeeded(sourceUri);
@@ -284,7 +305,8 @@ function loadCzml(dataSource, czml, sourceUri, clear, options) {
 
   const chunked =
     Array.isArray(czml) &&
-    (czml.length >= 256 || options?.chunkedIngest === true);
+    ((options?.offThreadIngest === true && czml.length >= 256) ||
+      options?.chunkedIngest === true);
   if (chunked) {
     return (async () => {
       const yielder = new FrameBudgetYielder(options?.budgetMs ?? 12);
@@ -335,6 +357,7 @@ function DocumentPacket() {
  *
  * @property {Resource|string} [sourceUri] Overrides the url to use for resolving relative links.
  * @property {Credit|string} [credit] A credit for the data source, which is displayed on the canvas.
+ * @property {boolean} [offThreadIngest=false] When <code>true</code>, a url is fetched as an <code>ArrayBuffer</code> and parsed on a web worker when it is 64 KiB or larger, and an array of 256 or more packets is processed in chunks across frames. This feature is experimental and is subject to change without Cesium's standard deprecation policy.
  */
 
 /**

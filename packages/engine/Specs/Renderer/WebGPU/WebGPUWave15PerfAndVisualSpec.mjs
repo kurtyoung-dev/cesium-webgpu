@@ -564,6 +564,7 @@ describe("Wave 15C/15D Guarded Fusion, Amortized CSM, Async Warmup, Telemetry & 
   it("guards FrameChain display-tail fusion cleanly (Mutant M4)", async () => {
     const baseHost = {
       _device: createFakeGpuDevice().device,
+      _fuseDisplayTail: true,
       _intermediateFormat: "bgra8unorm",
       _canvasFormat: "bgra8unorm",
       _identityColorMode: 0,
@@ -892,6 +893,7 @@ describe("Wave 15C/15D Guarded Fusion, Amortized CSM, Async Warmup, Telemetry & 
     let copyCalls = 0;
     const fusionHost = {
       _device: device,
+      _fuseDisplayTail: true,
       _frameGraph: {
         acquireFullResTarget: () => ({ view: fgSlotView }),
         releaseView: () => {},
@@ -1021,8 +1023,11 @@ describe("Wave 15C/15D Guarded Fusion, Amortized CSM, Async Warmup, Telemetry & 
       },
       _msaaSamples: 1,
     };
+    // Slice and clear pruning is opt-in through the context option
+    // `pruneFrustumSliceWork`.
     const frustumScene = {
       mode: 3,
+      context: { _options: { pruneFrustumSliceWork: true } },
       globe: { show: false },
       camera: {
         frustum: { near: 1, far: 1000 },

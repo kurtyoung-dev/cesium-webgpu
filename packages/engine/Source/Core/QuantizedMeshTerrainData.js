@@ -20,6 +20,7 @@ import {
 import TaskProcessor from "./TaskProcessor.js";
 import TerrainData from "./TerrainData.js";
 import TerrainEncoding from "./TerrainEncoding.js";
+import WasmFeatureDetection from "./WasmFeatureDetection.js";
 import TerrainMesh from "./TerrainMesh.js";
 
 /**
@@ -424,6 +425,7 @@ class QuantizedMeshTerrainData {
       rawQuantizedVertices: rawDeferred,
       rawHwmIndices: rawDeferred,
       wasmGlueUrl: buildModuleUrl("ThirdParty/Workers/cesium_wasm.js"),
+      wasmAcceleration: WasmFeatureDetection.isAccelerationEnabled(),
       westSkirtHeight: this._westSkirtHeight,
       southSkirtHeight: this._southSkirtHeight,
       eastSkirtHeight: this._eastSkirtHeight,
@@ -699,6 +701,7 @@ class QuantizedMeshTerrainData {
       return out;
     }
     if (
+      WasmFeatureDetection.isAccelerationEnabled() &&
       typeof QuantizedMeshTerrainData._wasmHeightGridBatchQuery === "function"
     ) {
       const source = !defined(this._mesh)
@@ -935,7 +938,9 @@ function ensureMeshHeightGrid16x16(terrainData) {
 }
 
 function interpolateMeshHeight(terrainData, u, v) {
-  const source = ensureMeshHeightGrid16x16(terrainData);
+  const source = WasmFeatureDetection.isAccelerationEnabled()
+    ? ensureMeshHeightGrid16x16(terrainData)
+    : undefined;
   if (defined(source) && defined(source._heightGrid16x16)) {
     return interpolateGridHeight(
       source._uValues,
@@ -1011,10 +1016,12 @@ function interpolateHeight(terrainData, u, v) {
   const heightBuffer = terrainData._heightValues;
   const indices = terrainData._indices;
 
-  const grid = ensureTerrainHeightGrid16x16(
-    terrainData,
-    QuantizedMeshTerrainData._wasmHeightGridBuilder,
-  );
+  const grid = WasmFeatureDetection.isAccelerationEnabled()
+    ? ensureTerrainHeightGrid16x16(
+        terrainData,
+        QuantizedMeshTerrainData._wasmHeightGridBuilder,
+      )
+    : undefined;
   if (defined(grid)) {
     return interpolateGridHeight(
       uBuffer,

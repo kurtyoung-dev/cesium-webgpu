@@ -77,9 +77,10 @@ const FOG_DIAL_KEYS = [
  * (lib/landing-stage-extensions.mjs) exactly for a rig with water/scene dials
  * or a synthetic terrain, plus `polylines` exactly for a rig with a polylines
  * dial, `flatQuads` exactly for a rig with a flat-quad dial, `subjects` exactly
- * for a rig with a model, tileset, cumulus or classification subject and
- * `taaDials` exactly for a rig with a TAA dial (the same extensions);
- * any other rig keeps exactly the keys it always had.
+ * for a rig with a model, tileset, cumulus or classification subject,
+ * `taaDials` exactly for a rig with a TAA dial and `horizon3Dials` exactly for
+ * a rig with a Horizon 3 stage dial (lib/horizon3-stage-dials.mjs; the same
+ * extensions); any other rig keeps exactly the keys it always had.
  */
 const landingPayloadKeysFor = (rig) => {
   const split = splitExtensionDials(rig);
@@ -96,6 +97,7 @@ const landingPayloadKeysFor = (rig) => {
     ...(split.flatQuads !== null ? ["flatQuads"] : []),
     ...(split.subjects !== null ? ["subjects"] : []),
     ...(Object.keys(split.taa).length > 0 ? ["taaDials"] : []),
+    ...(Object.keys(split.horizon3).length > 0 ? ["horizon3Dials"] : []),
   ];
 };
 

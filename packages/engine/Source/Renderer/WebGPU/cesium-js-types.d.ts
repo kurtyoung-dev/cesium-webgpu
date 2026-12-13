@@ -159,9 +159,9 @@ interface CesiumEllipsoid {
 
 /**
  * Column-major 9-element matrix — structurally compatible with the real
- * `Matrix3` class (`Core/Matrix3.js:62`, numeric-indexed 0..8 slots assigned
- * in the constructor). Index = column × 3 + row, the same convention
- * `Matrix4` uses. No `length`: `Matrix3` instances do not carry one.
+ * `Matrix3` class (`packages/core/Source/Matrix3.js:62`, numeric-indexed
+ * 0..8 slots assigned in the constructor). Index = column × 3 + row, the same
+ * convention `Matrix4` uses. No `length`: `Matrix3` instances do not carry one.
  */
 interface CesiumMatrix3 {
   [index: number]: number;
@@ -428,6 +428,9 @@ interface CesiumFrameState {
           // latitude-dependent density error. The default false packs a 0.0
           // datum, which the shader subtracts bit-exactly.
           surfaceRelativeAltitude?: boolean;
+          // Opt-in: `quality: "auto"` picks the froxel grid from the device's
+          // limits. The default false resolves "auto" to the low grid.
+          autoQualityFromDeviceLimits?: boolean;
         };
         lighting?: {
           enabled?: boolean;
@@ -504,6 +507,9 @@ interface CesiumFrameState {
   _oceanSceneWaterFrame?: number;
   invertClassificationColor: CesiumColor | undefined;
   highDynamicRange: boolean;
+  // Written by `Scene#unifiedLinearHdr`'s setter; absent or false keeps the
+  // environmental effects after the tone map.
+  unifiedLinearHdr?: boolean;
   sunDirectionWC: CesiumCartesian3;
   moonDirectionWC: CesiumCartesian3;
   /**
@@ -699,7 +705,7 @@ interface CesiumUniformState {
   readonly cameraPosition: CesiumCartesian3;
   readonly orthographicIn3D: boolean;
   readonly _context: CesiumGraphicsContext;
-  readonly clipSpaceConvention: import("../../Core/ClipSpaceConvention.js").ClipSpaceConventionRecord;
+  readonly clipSpaceConvention: import("@cesium/core").ClipSpaceConventionRecord;
   viewport: CesiumBoundingRectangle;
   model: CesiumMatrix4;
   globeDepthTexture: CesiumOpaqueTexture | undefined;
@@ -708,7 +714,7 @@ interface CesiumUniformState {
   updateFrustum(frustum: { near: number; far: number }): void;
   updatePass(pass: number): void;
   setClipSpaceConvention(
-    clipSpaceConvention: import("../../Core/ClipSpaceConvention.js").ClipSpaceConventionRecord,
+    clipSpaceConvention: import("@cesium/core").ClipSpaceConventionRecord,
   ): void;
 }
 

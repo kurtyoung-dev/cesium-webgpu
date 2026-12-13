@@ -20,23 +20,15 @@ const overrides = overrideFile
 const baseline = process.env.CLOUD_SPATIAL_PUBLIC_BASELINE === "1";
 const expectedImports = {
   "Scene/CloudVolumetrics.js": [
+    "@cesium/core",
     "./CloudType.js",
-    "../Core/Check.js",
-    "../Core/DeveloperError.js",
-    "../Core/Frozen.js",
     "./CloudVolumetricCacheControls.js",
     "./CloudSpatialProxyControls.js",
     "./CloudRegionalControls.js",
   ],
-  "Scene/CloudVolumetricCacheControls.ts": ["../Core/Check.js"],
-  "Scene/CloudSpatialProxyControls.ts": [
-    "../Core/Check.js",
-    "../Core/DeveloperError.js",
-  ],
-  "Scene/CloudRegionalControls.ts": [
-    "../Core/Check.js",
-    "../Core/DeveloperError.js",
-  ],
+  "Scene/CloudVolumetricCacheControls.ts": ["@cesium/core"],
+  "Scene/CloudSpatialProxyControls.ts": ["@cesium/core"],
+  "Scene/CloudRegionalControls.ts": ["@cesium/core"],
 };
 export const defaults = Object.freeze({
   cloudSpatialHlod: false,
@@ -180,7 +172,7 @@ export async function loadControls(mutations = [], { release = false } = {}) {
               assert.deepEqual(
                 imports,
                 baseline && relative === "Scene/CloudVolumetrics.js"
-                  ? expected.slice(0, 4)
+                  ? expected.slice(0, 2)
                   : expected,
                 "fail-closed actual Scene import census",
               );

@@ -8,8 +8,8 @@ import path from "node:path";
 import test, { before } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import Cartographic from "../../packages/engine/Source/Core/Cartographic.js";
-import Ellipsoid from "../../packages/engine/Source/Core/Ellipsoid.js";
+import Cartographic from "../../packages/core/Source/Cartographic.js";
+import Ellipsoid from "../../packages/core/Source/Ellipsoid.js";
 import SceneMode from "../../packages/engine/Source/Scene/SceneMode.js";
 
 import initNaga, {

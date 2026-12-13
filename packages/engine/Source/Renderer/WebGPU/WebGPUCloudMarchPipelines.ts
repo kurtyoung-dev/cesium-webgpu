@@ -81,19 +81,10 @@ export function prepareCloudMarchVariant<
     fixedFragment
       ? typeof fixedCloudQualitySource === "function"
         ? fixedCloudQualitySource(source, fixedFragment.flags)
-        : source
-            .split("\n")
-            .map((line) => {
-              const commentIndex = line.indexOf("//");
-              const replacement = `${String(fixedFragment.flags)}u`;
-              return commentIndex === -1
-                ? line.replaceAll("u32(cloud.qualityFlags)", replacement)
-                : line
-                    .slice(0, commentIndex)
-                    .replaceAll("u32(cloud.qualityFlags)", replacement) +
-                    line.slice(commentIndex);
-            })
-            .join("\n")
+        : source.replace(
+            /u32\(cloud\.qualityFlags\)/g,
+            `${String(fixedFragment.flags)}u`,
+          )
       : source,
     0,
     `ProceduralClouds shader (definesHi=${definesHi})${

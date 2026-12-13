@@ -106,3 +106,37 @@ test("pageApplyHorizon3Dials applies supported properties and marks absent prope
     }
   }
 });
+
+test("skyAtmosphereLutFollowsAtmosphereCoefficients sets the sky's lutFollowsAtmosphereCoefficients and takes only a boolean", async () => {
+  assert.ok(
+    HORIZON3_STAGE_DIALS.includes(
+      "skyAtmosphereLutFollowsAtmosphereCoefficients",
+    ),
+  );
+  assert.equal(
+    horizon3DialViolations({
+      skyAtmosphereLutFollowsAtmosphereCoefficients: "yes",
+    }).length,
+    1,
+  );
+  const prevViewer = globalThis.viewer;
+  const skyAtmosphere = { lutFollowsAtmosphereCoefficients: false };
+  globalThis.viewer = { scene: { skyAtmosphere } };
+  try {
+    const res = await pageApplyHorizon3Dials({
+      dials: { skyAtmosphereLutFollowsAtmosphereCoefficients: true },
+    });
+    assert.equal(
+      res.dials.skyAtmosphereLutFollowsAtmosphereCoefficients.applied,
+      true,
+      "the stage dial reaches lutFollowsAtmosphereCoefficients",
+    );
+    assert.equal(skyAtmosphere.lutFollowsAtmosphereCoefficients, true);
+  } finally {
+    if (prevViewer !== undefined) {
+      globalThis.viewer = prevViewer;
+    } else {
+      delete globalThis.viewer;
+    }
+  }
+});

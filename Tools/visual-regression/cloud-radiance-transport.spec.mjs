@@ -9,17 +9,20 @@ describe("cloud radiance opacity contract", () => {
   async function transport() {
     const { compileFunction, evaluate, parseExpression, tokenize, vec } =
       await import("./lib/wgsl-mini-eval.mjs");
+    const { defaultVariant } = await import("./lib/wgsl-variant.mjs");
     const directory = path.resolve(
       path.dirname(fileURLToPath(import.meta.url)),
       "../../packages/engine/Source/Shaders/WebGPU/Environment",
     );
-    const view = fs.readFileSync(
-      path.join(directory, "CloudViewIntegration.wgsl"),
-      "utf8",
+    // The text a pipeline compiled with no defines receives.
+    const view = defaultVariant(
+      fs.readFileSync(
+        path.join(directory, "CloudViewIntegration.wgsl"),
+        "utf8",
+      ),
     );
-    const march = fs.readFileSync(
-      path.join(directory, "CloudDeckResolve.wgsl"),
-      "utf8",
+    const march = defaultVariant(
+      fs.readFileSync(path.join(directory, "CloudDeckResolve.wgsl"), "utf8"),
     );
     const functions = {
       mix: (a, b, weight) =>
@@ -279,7 +282,7 @@ fn inlineDeckResolve(rayOrigin: vec3<f32>, rayDir: vec3<f32>, sunDir: vec3<f32>,
     };
     const globals = { cloud, QF_AERIAL_LUT: 1, __functions: functions };
     functions.cloudToneMappedRadiance = math.compileFunction(
-      read("CloudViewIntegration"),
+      defaultVariant(read("CloudViewIntegration")),
       "cloudToneMappedRadiance",
       globals,
     );
@@ -298,7 +301,9 @@ fn inlineDeckResolve(rayOrigin: vec3<f32>, rayDir: vec3<f32>, sunDir: vec3<f32>,
 
     // The shipped resolve: its quality-flag branch becomes a guarded return and
     // its flag test is evaluated from the shipped expression.
-    const shared = math.stripComments(resolve).replace(/,\s*\)/g, ")");
+    const shared = math
+      .stripComments(defaultVariant(resolve))
+      .replace(/,\s*\)/g, ")");
     const gate = shared.match(/if \(([^\n]*cloud\.qualityFlags[^\n]+)\) \{/);
     assert.ok(gate, "the resolve must test the aerial quality flag");
     const flag = vm.compileFunction(

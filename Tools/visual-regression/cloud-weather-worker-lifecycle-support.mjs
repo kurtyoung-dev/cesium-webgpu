@@ -17,11 +17,11 @@ const ownerlessBaseline = process.env.CLOUD_WEATHER_LIFECYCLE_BASELINE === "1";
 const imports = {
   "Scene/Weather/WeatherTaskProcessor.ts": ["../../Core/TaskProcessor.js"],
   "Scene/Weather/WeatherProvider.ts": [
+    "@cesium/core",
     "./WeatherFieldAcquisition.js",
     "./WeatherSceneTime.js",
     "./WeatherPackedContent.js",
     "./WeatherPackedParent.js",
-    "../../Core/Event.js",
     "./WeatherTaskProcessor.js",
     "./CloudMaterialFlow.js",
     "./TensorCloudMaterialFlow.js",
@@ -30,28 +30,25 @@ const imports = {
     "./WeatherCloudMaterialCodec.js",
     "./WeatherCloudLayers.js",
     "./WeatherFieldGrid.js",
+    "./WeatherRegionalCoverage.js",
     "./WeatherSource.js",
     "./EnvironmentalTensorMap.js",
     "./WeatherRegionalResidency.js",
     "./WeatherTypes.js",
   ],
   "Scene/CloudWeatherState.js": [
-    "../Core/JulianDate.js",
+    "@cesium/core",
     "./Weather/WeatherProvider.js",
     "./Weather/SynopticWeatherSource.js",
   ],
   "Core/TaskProcessor.js": [
+    "@cesium/core",
     "./buildModuleUrl.js",
-    "./defined.js",
-    "./destroyObject.js",
-    "./DeveloperError.js",
-    "./Event.js",
     "./FeatureDetection.js",
     "./isCrossOriginUrl.js",
     "./Request.js",
     "./RequestState.js",
     "./Resource.js",
-    "./RuntimeError.js",
   ],
   "Scene/Weather/SynopticWeatherSource.ts": [
     "./WeatherSource.js",
@@ -73,6 +70,13 @@ const imports = {
     "./WeatherTexDirectGridFastPath.js",
   ],
   "Scene/Weather/WeatherRegionalResidency.ts": ["./WeatherTypes.js"],
+  "Scene/Weather/WeatherRegionalCoverage.ts": [
+    "./WeatherRegionalCoverageEncoding.js",
+    "./WeatherRegionalPageCache.js",
+    "./WeatherFieldGrid.js",
+    "./WeatherTypes.js",
+  ],
+  "Scene/Weather/WeatherRegionalPageCache.ts": ["./WeatherTypes.js"],
   "Scene/Weather/WeatherTexDirectGridFastPath.ts": [
     "./WeatherCloudMaterial.js",
     "./WeatherCloudOptics.js",
@@ -91,7 +95,7 @@ const imports = {
     "../Scene/Weather/WeatherTexPacker.js",
     "../Scene/Weather/TensorCloudMaterialFlow.js",
   ],
-  "Workers/createTaskProcessorWorker.js": ["../Core/formatError.js"],
+  "Workers/createTaskProcessorWorker.js": ["@cesium/core"],
 };
 let serial = 0;
 

@@ -23,7 +23,7 @@ function cesiumFormatToWebGPU(
   pixelFormat: number,
   pixelDatatype: number,
 ): GPUTextureFormat {
-  // PixelFormat constants (from CesiumJS Core/PixelFormat.js):
+  // PixelFormat constants (from the `@cesium/core` PixelFormat module):
   // RGBA = 0x1908, RGB = 0x1907, RG = 0x8227, RED = 0x1903
   // LUMINANCE = 0x1909, LUMINANCE_ALPHA = 0x190A
   // DEPTH_COMPONENT = 0x1902, DEPTH_STENCIL = 0x84F9

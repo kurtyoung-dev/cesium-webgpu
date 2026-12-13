@@ -1,5 +1,5 @@
-// ocean-wave11-optics-and-mesh.spec.mjs — spectral ocean mesh isotropy, radial Nyquist window, anisotropic LEAN glints, C2 SWE, foam, caustics, and AgX tonemap.
-// @purpose Verifies isotropic checkerboard ocean grid triangulation vs CDLOD morph parity, circular radial Nyquist spectrum rolloff, L2 prime rotation and Marangoni capillary damping, wind-aligned anisotropic Smith-GGX with sub-pixel LEAN variance AA and Ross-Bruneton grazing Fresnel mask, Sigg-Hadwiger 4-tap C2 cubic B-spline SWE sampling, cellular bubble-percolation foam with aerated plume emulsion and WGSL/GLSL Lekner-Dorf wet darkening, 3-wavelength chromatic Hessian seabed caustics, WGSL/GLSL AgX [5/6] Pade tonemapping parity, and kills 5 inertness mutants (M1..M5).
+// ocean-wave11-optics-and-mesh.spec.mjs — spectral ocean mesh isotropy, radial Nyquist window, anisotropic LEAN glints, C2 SWE, foam, caustics, and the Pade sigmoid.
+// @purpose Verifies isotropic checkerboard ocean grid triangulation vs CDLOD morph parity, circular radial Nyquist spectrum rolloff, L2 prime rotation and Marangoni capillary damping, wind-aligned anisotropic Smith-GGX with sub-pixel LEAN variance AA and Ross-Bruneton grazing Fresnel mask, Sigg-Hadwiger 4-tap C2 cubic B-spline SWE sampling, cellular bubble-percolation foam with aerated plume emulsion and WGSL/GLSL Lekner-Dorf wet darkening, 3-wavelength chromatic Hessian seabed caustics, the [5/6] Pade rational sigmoid, the Tonemapper.AGX selection and the tonemap mode dispatch, and kills 5 inertness mutants (M1..M5).
 // @status ACTIVE
 
 import assert from "node:assert/strict";
@@ -51,17 +51,6 @@ const SHADERS = Object.freeze({
       0,
       0,
     ),
-  tonemapF16: () =>
-    preprocess(
-      readEngineShader("Shaders/WebGPU/PostProcess/Tonemapping.wgsl"),
-      0,
-      0,
-      ShaderDefineExt.SHADER_F16,
-    ),
-  csmTonemap: () =>
-    readEngineShader("Shaders/WebGPU/chunks/functions/csm_tonemapping.wgsl"),
-  agxGlsl: () =>
-    readEngineShader("Shaders/PostProcessStages/AgxTonemapping.glsl"),
 });
 
 globalThis.GPUBufferUsage ??= {
@@ -457,11 +446,15 @@ test("NSO-3: wind-aligned anisotropic Smith-GGX + sub-pixel LEAN variance AA and
   );
   assert.match(
     rendererTs,
-    /set4\(0,\s*scratchAnchorEnc\.high,\s*wLen\s*>\s*1\.0e-6/,
+    /windMacro\s*=\s*p\.windMacroVariation\s*===\s*true\s*&&\s*wLen\s*>\s*1\.0e-6/,
   );
   assert.match(
     rendererTs,
-    /set4\(4,\s*scratchAnchorEnc\.low,\s*wLen\s*>\s*1\.0e-6/,
+    /set4\(0,\s*scratchAnchorEnc\.high,\s*windMacro\s*\?/,
+  );
+  assert.match(
+    rendererTs,
+    /set4\(4,\s*scratchAnchorEnc\.low,\s*windMacro\s*\?/,
   );
 
   const evalAniso = compileAnisoGlint(stripped);
@@ -665,7 +658,9 @@ test("NSO-6: analytical 3-wavelength chromatic Hessian seabed caustics disperse 
   assert.ok(caust(dNx, dNy, sun, 1.6, 0.2).y - 1.0 < (focused.y - 1.0) * 0.35);
 });
 
-test("NSO-7: [5/6] Pade rational sigmoid and Tonemapper.AGX preserve WGSL/GLSL parity, desaturate intense glints, and leave modes 0..4 untouched", async () => {
+// The AgX operator's four copies are bound to their generator, and executed
+// against its reference, by Tools/derive-agx-tone-mapper.spec.mjs.
+test("NSO-7: [5/6] Pade rational sigmoid, Tonemapper.AGX selection, and the tonemap mode dispatch", async () => {
   assert.equal(Tonemapper.AGX, "AGX");
   assert.equal(validateTonemapper(Tonemapper.AGX), true);
   const { default: PostProcessStageLibrary } = await bundleTsSource(
@@ -690,77 +685,9 @@ test("NSO-7: [5/6] Pade rational sigmoid and Tonemapper.AGX preserve WGSL/GLSL p
     );
   }
 
-  const compileAgxPair = (src, chName, fnName) => {
-    const ch = compileFunction(src, chName, base);
-    return compileFunction(src, fnName, {
-      ...base,
-      __functions: { ...base.__functions, [chName]: ch },
-    });
-  };
   const wgslToneSrc = stripComments(SHADERS.tonemap()).replace(
     /,(\s*\))/g,
     "$1",
-  );
-  const wgslAgx = compileAgxPair(wgslToneSrc, "agxPade56Channel", "agxTonemap");
-  const csmSrc = stripComments(SHADERS.csmTonemap()).replace(/,(\s*\))/g, "$1");
-  const csmAgx = compileAgxPair(
-    csmSrc,
-    "csm_agxPade56Channel",
-    "csm_agxTonemap",
-  );
-  const f16Src = stripComments(SHADERS.tonemapF16())
-    .replace(/^enable\s+f16\s*;/m, "")
-    .replace(/\bvec3<f16>/g, "vec3<f32>")
-    .replace(/\bf16\b/g, "f32")
-    .replace(/([0-9]+\.[0-9]+(?:e[+-]?[0-9]+)?)h\b/g, "$1")
-    .replace(/,(\s*\))/g, "$1");
-  const f16Agx = compileAgxPair(f16Src, "agxPade56ChannelF16", "agxTonemap");
-
-  const glslRaw = SHADERS.agxGlsl();
-  const glslPadeCh = compileFunction(
-    extractGlslFn(glslRaw, "agxPade56Channel").replace(
-      "-> vec3<f32>",
-      "-> f32",
-    ),
-    "agxPade56Channel",
-    base,
-  );
-  const glslAgx = compileFunction(
-    extractGlslFn(glslRaw, "agxTonemap"),
-    "agxTonemap",
-    {
-      ...base,
-      __functions: { ...base.__functions, agxPade56Channel: glslPadeCh },
-    },
-  );
-
-  for (const sample of [
-    vec(0.02, 0.08, 0.13),
-    vec(0.18, 0.18, 0.18),
-    vec(50, 20, 0.5),
-  ]) {
-    const [w, c, g, h] = [
-      wgslAgx(sample),
-      csmAgx(sample),
-      glslAgx(sample),
-      f16Agx(sample),
-    ];
-    for (const k of ["x", "y", "z"]) {
-      assert.ok(Math.abs(w[k] - c[k]) < 1.0e-6);
-      assert.ok(Math.abs(w[k] - g[k]) < 1.0e-5, `WGSL/GLSL AgX drift on ${k}`);
-      assert.ok(Math.abs(w[k] - h[k]) < 2.5e-3, `f16 AgX drift on ${k}`);
-    }
-  }
-  const grey = wgslAgx(vec(0.18, 0.18, 0.18));
-  assert.ok(grey.x > 0.14 && grey.x < 0.25);
-  const glint = wgslAgx(vec(50.0, 20.0, 0.5));
-  assert.ok(
-    glint.x > 0.9 &&
-      glint.y > 0.88 &&
-      glint.z > 0.78 &&
-      Math.max(glint.x, glint.y, glint.z) -
-        Math.min(glint.x, glint.y, glint.z) <
-        0.18,
   );
   for (const fn of [
     "aces",

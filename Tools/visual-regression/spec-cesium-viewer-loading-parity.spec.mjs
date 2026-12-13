@@ -250,9 +250,16 @@ test("both asynchronous factories report progress the same way and own no chrome
   );
 
   const body = createAsyncBody(widgetsViewer);
+  // The options handed on are the caller's, or a copy whose only change is the
+  // reverse-Z choice a quality preset resolves; the progress callback is the
+  // caller's own either way.
   assert.match(
     body,
-    /transaction = await CesiumWidget\._createAsyncContext\(\s*containerEl,\s*options,\s*onProgress,\s*\)/,
+    /const asyncOptions =\s*presetReverseZ !== undefined\s*\? \{\s*\.\.\.options,\s*contextOptions: \{\s*\.\.\.options\.contextOptions,\s*useReverseZ: presetReverseZ,\s*\},\s*\}\s*: options;/,
+  );
+  assert.match(
+    body,
+    /transaction = await CesiumWidget\._createAsyncContext\(\s*containerEl,\s*asyncOptions,\s*onProgress,\s*\)/,
   );
   assert.match(
     body,

@@ -197,3 +197,20 @@ export function cloudMarchFeatureDefinesExt(
         : 0)
   );
 }
+
+/**
+ * Whether the cloud march writes linear HDR radiance (`CLOUD_LINEAR_HDR`): only
+ * when the scene opts in with `unifiedLinearHdr`, `highDynamicRange` is on (so a
+ * tone map follows) and the march target is rgba16float. Otherwise the march
+ * tone-maps its radiance, whatever the target.
+ */
+export function cloudLinearHdrActive(
+  frameState: CesiumFrameState,
+  targetFormat: GPUTextureFormat,
+): boolean {
+  return (
+    frameState?.unifiedLinearHdr === true &&
+    frameState?.highDynamicRange === true &&
+    targetFormat === "rgba16float"
+  );
+}

@@ -15,6 +15,7 @@ import {
   defined,
 } from "@cesium/core";
 import TerrainEncoding from "./TerrainEncoding.js";
+import WasmFeatureDetection from "./WasmFeatureDetection.js";
 
 const IS_HOST_LITTLE_ENDIAN =
   new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
@@ -287,7 +288,11 @@ HeightmapTessellator.computeVertices = function (options) {
   const vertexCount = gridVertexCount + edgeVertexCount;
 
   let predecodedHeights;
-  const hmBridge = getHeightmapBridge();
+  // The WebAssembly decode, RTC positions and the vertex object pools are
+  // used only when the WebAssembly acceleration paths are enabled.
+  const wasmAcceleration =
+    options.wasmAcceleration ?? WasmFeatureDetection.isAccelerationEnabled();
+  const hmBridge = wasmAcceleration ? getHeightmapBridge() : undefined;
   const hmThreshold = defined(hmBridge)
     ? (options._wasmThresholdOverride ?? hmBridge.threshold)
     : Number.POSITIVE_INFINITY;
@@ -523,10 +528,12 @@ HeightmapTessellator.computeVertices = function (options) {
       }
 
       let position =
-        index < _positionPool.length ? _positionPool[index] : undefined;
+        wasmAcceleration && index < _positionPool.length
+          ? _positionPool[index]
+          : undefined;
       if (!defined(position)) {
         position = new Cartesian3();
-        if (index < MAX_HEIGHTMAP_POOL_VERTICES) {
+        if (wasmAcceleration && index < MAX_HEIGHTMAP_POOL_VERTICES) {
           _positionPool[index] = position;
         }
       }
@@ -560,10 +567,11 @@ HeightmapTessellator.computeVertices = function (options) {
       hMin = Math.min(hMin, heightSample);
 
       positions[index] = position;
-      let uv = index < _uvPool.length ? _uvPool[index] : undefined;
+      let uv =
+        wasmAcceleration && index < _uvPool.length ? _uvPool[index] : undefined;
       if (!defined(uv)) {
         uv = new Cartesian2(u, v);
-        if (index < MAX_HEIGHTMAP_POOL_VERTICES) {
+        if (wasmAcceleration && index < MAX_HEIGHTMAP_POOL_VERTICES) {
           _uvPool[index] = uv;
         }
       } else {

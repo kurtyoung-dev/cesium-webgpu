@@ -119,6 +119,43 @@ class SkyAtmosphere {
     this.improvedMiePhase = false;
 
     /**
+     * Bakes the WebGPU atmosphere tables, which globe fog, clouds and other
+     * table consumers sample, from this object's
+     * <code>atmosphereRayleighCoefficient</code>,
+     * <code>atmosphereMieCoefficient</code>, scale heights and Mie anisotropy
+     * instead of the renderer's fixed constants, and has aerial perspective
+     * march with the same coefficients and with this object's ozone. Read every
+     * frame; a change of this switch re-bakes the tables. A coefficient changed
+     * later reaches aerial perspective on the next frame but the tables only at
+     * their next re-bake, which a move of the sun, a weather change,
+     * {@link SkyAtmosphere#ozone}, either table switch or, with volumetric
+     * clouds, a camera move that changes the sun's elevation triggers.
+     * A no-op in WebGL, which has no tables.
+     *
+     * @type {boolean}
+     * @default false
+     * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+     */
+    this.lutFollowsAtmosphereCoefficients = false;
+
+    /**
+     * Lets {@link SkyAtmosphere#multipleScattering} and
+     * {@link SkyAtmosphere#improvedMiePhase} reach the WebGPU atmosphere
+     * tables as well as the visible sky: the multiple-scattering table is
+     * baked with a spherical gather that includes ground bounce, and the
+     * tables use the droplet Mie phase. It also lets
+     * {@link SkyAtmosphere#rayleighDepolarization} reach the tables, aerial
+     * perspective and the sky on both renderers, and the droplet phase reach
+     * aerial perspective. Read every frame; a change of this switch re-bakes
+     * the tables.
+     *
+     * @type {boolean}
+     * @default false
+     * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+     */
+    this.lutExtendedScattering = false;
+
+    /**
      * Sums a second analytic moon-light scattering march into the inline
      * (parity) ray-march path so moonglow appears on a moonlit night sky. The
      * previous dual-light path only summed the moon inside the gated inscatter-
@@ -149,6 +186,14 @@ class SkyAtmosphere {
     this.airglowIntensity = 0.0;
     this.zodiacalIntensity = 0.0;
     this.aerosolNoiseStrength = 0.0;
+    /**
+     * King depolarization factor of the Rayleigh phase, in [0, 0.5]. Applied
+     * only while {@link SkyAtmosphere#lutExtendedScattering} is true, on both
+     * renderers; otherwise the Rayleigh phase has no depolarization.
+     *
+     * @type {number}
+     * @default 0.0
+     */
     this.rayleighDepolarization = 0.0;
     this.altitudeAwareSkyView = false;
     this.groundAlbedo = 0.3;
@@ -508,6 +553,7 @@ class SkyAtmosphere {
         ? this.aerosolNoiseStrength
         : 0.0;
     const rayleighDepolarization =
+      this.lutExtendedScattering === true &&
       typeof this.rayleighDepolarization === "number" &&
       this.rayleighDepolarization > 0.0
         ? this.rayleighDepolarization

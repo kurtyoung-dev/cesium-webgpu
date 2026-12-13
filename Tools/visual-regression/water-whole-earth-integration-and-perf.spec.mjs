@@ -63,7 +63,18 @@ async function loadIntegrationBundle({ transform = (_, text) => text } = {}) {
   const contents = BUNDLE_SPEC.split(";")
     .map((it) => {
       const [r, n] = it.split(":");
-      return `export { ${n} } from ${JSON.stringify(toPosix(path.join(ENG, r)))};`;
+      let file = path.join(ENG, r);
+      if (!fs.existsSync(file) && r.startsWith("Core/")) {
+        const core = path.join(
+          ENG,
+          "../../core/Source",
+          r.slice("Core/".length),
+        );
+        if (fs.existsSync(core)) {
+          file = core;
+        }
+      }
+      return `export { ${n} } from ${JSON.stringify(toPosix(file))};`;
     })
     .join("\n");
   const resolveDir = path.join(ENG, "Renderer/WebGPU");
@@ -437,12 +448,18 @@ async function checkCompositePassContract(api) {
     return [fsx, rec.draws];
   };
   const [fsAir, drawsAir] = mkCtx(1, "air");
-  const primAir = H.makeOceanPrimitive({ _cameraSubmergedDepthM: 0.0 });
+  const primAir = H.makeOceanPrimitive({
+    _cameraSubmergedDepthM: 0.0,
+    underwaterGodRays: true,
+  });
   api.updateWebGPUOcean(primAir, fsAir);
   assert.ok(!comp(fsAir.context, false) && drawsAir.length === 0);
 
   const [fsAbyss, drawsAbyss] = mkCtx(2, "abyss");
-  const primAbyss = H.makeOceanPrimitive({ _cameraSubmergedDepthM: 90.0 });
+  const primAbyss = H.makeOceanPrimitive({
+    _cameraSubmergedDepthM: 90.0,
+    underwaterGodRays: true,
+  });
   api.updateWebGPUOcean(primAbyss, fsAbyss);
   assert.ok(!comp(fsAbyss.context, false) && drawsAbyss.length === 0);
 
@@ -453,7 +470,15 @@ async function checkCompositePassContract(api) {
   const [fsSplitAir, drawsSplit] = mkCtx(3, "ctx-split-air");
   const diveSpec =
     "_cameraSubmergedDepthM=12;_causticsEnabled=true;_causticsIntensity=0.9";
-  const primDive = H.makeOceanPrimitive(kv(diveSpec));
+  // Submerged inside the window but with the switch absent: no dispatch and
+  // nothing composited.
+  const [fsOff, drawsOff] = mkCtx(3, "ctx-dive-off");
+  const primOff = H.makeOceanPrimitive(kv(diveSpec));
+  api.updateWebGPUOcean(primOff, fsOff);
+  assert.ok(!comp(fsOff.context, true) && drawsOff.length === 0);
+  const primDive = H.makeOceanPrimitive(
+    kv(`${diveSpec};underwaterGodRays=true`),
+  );
   api.updateWebGPUOcean(primDive, fsDive);
   api.updateWebGPUOcean(primAir, fsSplitAir);
   assert.ok(fsDive.commandList.length === 1 && !comp(fsSplitAir.context, true));
@@ -464,7 +489,7 @@ async function checkCompositePassContract(api) {
   const b0 = tgts[0].blend.color;
   assert.ok(b0.srcFactor === "one" && b0.dstFactor === "one");
   assert.ok(tgts[1].writeMask === 0 && !comp(fsDive.context, true));
-  for (const p of [primAir, primAbyss, primDive]) {
+  for (const p of [primAir, primAbyss, primOff, primDive]) {
     api.destroyWebGPUOceanResources(p);
   }
 }
@@ -784,7 +809,7 @@ test("Suite 4: Dual-GPUDevice WeakMap isolation + 0-leak destroy(), CesiumDebug.
   const [fsA, fsB] = [mkFs(recA.device, 1), mkFs(recB.device, 1)];
   const pSpec = (d) =>
     kv(
-      `_cameraSubmergedDepthM=${d};_coastalSweEnabled=true;_coastalSweCellSizeMeters=2`,
+      `_cameraSubmergedDepthM=${d};_coastalSweEnabled=true;_coastalSweCellSizeMeters=2;underwaterGodRays=true`,
     );
   const [primA, primB] = [12, 0].map((d) => H.makeOceanPrimitive(pSpec(d)));
   B.updateWebGPUOcean(primA, fsA);

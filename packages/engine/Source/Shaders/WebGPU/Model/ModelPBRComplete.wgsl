@@ -1597,6 +1597,15 @@ fn srgbToLinear(srgb: vec3<f32>) -> vec3<f32> {
   return pow(srgb, vec3<f32>(2.2));
 }
 
+// glTF stores the base colour, specular-glossiness diffuse, emissive,
+// specular colour and sheen colour textures sRGB-encoded. They are stored and
+// sampled in a plain unorm format, so a sample returns the filtered encoded
+// value; this decodes it with the curve czm_srgbToLinear applies in the WebGL
+// material stage. Alpha is linear and passes through.
+fn srgbTexelToLinear(texel: vec4<f32>) -> vec4<f32> {
+  return vec4<f32>(srgbToLinear(texel.rgb), texel.a);
+}
+
 // Khronos PBR Neutral tonemap — matches WebGL czm_pbrNeutralTonemapping
 // (packages/engine/Source/Shaders/Builtin/Functions/pbrNeutralTonemapping.glsl).
 // Identity for input <= 0.76; gentle peak compression with desaturation
@@ -3477,20 +3486,19 @@ fn evaluatePhotomeshAndNightLighting(
   // ── Base color ────────────────────────────────────────────────────────────
   var baseColor = material.baseColorFactor;
 
-  // baseColor / diffuse textures are uploaded as `rgba8unorm-srgb`
-  // (WebGPUModelRenderer.js createGPUTextureFromReader), so
-  // textureSampleLevel(, 0.0) already returns linear values. In-shader srgbToLinear
-  // (pow(x, 2.2)) would apply the decode twice and darken mid-tones.
+  // The base colour and diffuse textures hold sRGB-encoded bytes in a unorm
+  // format: the filtered sample is decoded to linear before it scales the
+  // factor, as the WebGL material stage does.
   if (hasFlag(flags, FLAG_USE_SPECULAR_GLOSSINESS)) {
     baseColor = vec4<f32>(material.diffuseFactor_r, material.diffuseFactor_g,
                           material.diffuseFactor_b, material.diffuseFactor_a);
     if (hasFlag(flags, FLAG_HAS_DIFFUSE_TEXTURE)) {
-      let tc = textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy);
+      let tc = srgbTexelToLinear(textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy));
       baseColor = baseColor * tc;
     }
   } else {
     if (hasFlag(flags, FLAG_HAS_BASE_COLOR_TEXTURE)) {
-      let tc = textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy);
+      let tc = srgbTexelToLinear(textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy));
       baseColor = baseColor * tc;
     }
   }
@@ -3709,9 +3717,9 @@ fn evaluatePhotomeshAndNightLighting(
     // Sample specularColorTexture's RGB and specularFactorTexture's alpha, per
     // the specification: the former modulates the F0 chromatic tint, the
     // latter's alpha channel scales the factor scalar.
-    let scTex = textureSampleGrad(
+    let scTex = srgbTexelToLinear(textureSampleGrad(
       specularColorTexture, khrSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy,
-    );
+    ));
     sc = sc * scTex.rgb;
     let sfTex = textureSampleGrad(
       specularFactorTexture, khrSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy,
@@ -3874,8 +3882,8 @@ fn evaluatePhotomeshAndNightLighting(
   //>>ifdef MODEL_HAS_WGSL_CUSTOM_SHADER
   var csEmissive: vec3<f32> = material.emissiveFactor;
   if (hasFlag(flags, FLAG_HAS_EMISSIVE_TEXTURE)) {
-    csEmissive = csEmissive * textureSampleGrad(
-      emissiveTexture, emissiveSampler, emissiveUV(input), emissiveUV_dx, emissiveUV_dy).rgb;
+    csEmissive = csEmissive * srgbTexelToLinear(textureSampleGrad(
+      emissiveTexture, emissiveSampler, emissiveUV(input), emissiveUV_dx, emissiveUV_dy)).rgb;
   }
   var csAlpha: f32 = baseColor.a;
   // Q31 slice B — seed the user-modifiable ambient-occlusion factor from the
@@ -4115,9 +4123,9 @@ fn evaluatePhotomeshAndNightLighting(
     var sheenRough = clamp(material.sheenFactors.w, 0.07, 1.0);
     // Sample sheenColorTexture's RGB and sheenRoughnessTexture's alpha, per the
     // specification.
-    let sheenTex = textureSampleGrad(
+    let sheenTex = srgbTexelToLinear(textureSampleGrad(
       sheenColorTexture, khrSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy,
-    );
+    ));
     sheenColor = sheenColor * sheenTex.rgb;
     let sheenRoughTex = textureSampleGrad(
       sheenRoughnessTexture, khrSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy,
@@ -4584,12 +4592,11 @@ fn evaluatePhotomeshAndNightLighting(
   //>>endif
 
   // ── Emissive ──────────────────────────────────────────────────────────────
-  // Emissive texture is uploaded as `rgba8unorm-srgb`, so textureSample
-  // already returns linear values. See the base-color block above for the
-  // full rationale on sRGB format selection.
+  // The emissive texture is sRGB-encoded like the base colour: its filtered
+  // sample is decoded to linear before it scales the factor.
   var emissive = material.emissiveFactor;
   if (hasFlag(flags, FLAG_HAS_EMISSIVE_TEXTURE)) {
-    let et = textureSampleGrad(emissiveTexture, emissiveSampler, emissiveUV(input), emissiveUV_dx, emissiveUV_dy).rgb;
+    let et = srgbTexelToLinear(textureSampleGrad(emissiveTexture, emissiveSampler, emissiveUV(input), emissiveUV_dx, emissiveUV_dy)).rgb;
     emissive = emissive * et;
   }
   // PARITY-CUSTOM-SHADER-WGSL slice A — the pre-lighting injection may have
@@ -4968,11 +4975,11 @@ fn makeModelPickOut(color: vec4<f32>, logDepth: f32) -> PickFragOutput {
     baseColor = vec4<f32>(material.diffuseFactor_r, material.diffuseFactor_g,
                           material.diffuseFactor_b, material.diffuseFactor_a);
     if (hasFlag(flags, FLAG_HAS_DIFFUSE_TEXTURE)) {
-      let tc = textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy);
+      let tc = srgbTexelToLinear(textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy));
       baseColor = baseColor * tc;
     }
   } else if (hasFlag(flags, FLAG_HAS_BASE_COLOR_TEXTURE)) {
-    let tc = textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy);
+    let tc = srgbTexelToLinear(textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy));
     baseColor = baseColor * tc;
   }
 
@@ -5108,11 +5115,11 @@ fn makeModelPickOut(color: vec4<f32>, logDepth: f32) -> PickFragOutput {
     baseColor = vec4<f32>(material.diffuseFactor_r, material.diffuseFactor_g,
                           material.diffuseFactor_b, material.diffuseFactor_a);
     if (hasFlag(flags, FLAG_HAS_DIFFUSE_TEXTURE)) {
-      let tc = textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy);
+      let tc = srgbTexelToLinear(textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy));
       baseColor = baseColor * tc;
     }
   } else if (hasFlag(flags, FLAG_HAS_BASE_COLOR_TEXTURE)) {
-    let tc = textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy);
+    let tc = srgbTexelToLinear(textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy));
     baseColor = baseColor * tc;
   }
 
@@ -5335,11 +5342,11 @@ fn makeModelSnapOut(
     baseColor = vec4<f32>(material.diffuseFactor_r, material.diffuseFactor_g,
                           material.diffuseFactor_b, material.diffuseFactor_a);
     if (hasFlag(flags, FLAG_HAS_DIFFUSE_TEXTURE)) {
-      let tc = textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy);
+      let tc = srgbTexelToLinear(textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy));
       baseColor = baseColor * tc;
     }
   } else if (hasFlag(flags, FLAG_HAS_BASE_COLOR_TEXTURE)) {
-    let tc = textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy);
+    let tc = srgbTexelToLinear(textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy));
     baseColor = baseColor * tc;
   }
 
@@ -5465,11 +5472,11 @@ fn makeModelSnapOut(
     baseColor = vec4<f32>(material.diffuseFactor_r, material.diffuseFactor_g,
                           material.diffuseFactor_b, material.diffuseFactor_a);
     if (hasFlag(flags, FLAG_HAS_DIFFUSE_TEXTURE)) {
-      let tc = textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy);
+      let tc = srgbTexelToLinear(textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy));
       baseColor = baseColor * tc;
     }
   } else if (hasFlag(flags, FLAG_HAS_BASE_COLOR_TEXTURE)) {
-    let tc = textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy);
+    let tc = srgbTexelToLinear(textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy));
     baseColor = baseColor * tc;
   }
   if (hasFlag(flags, FLAG_HAS_VERTEX_COLORS)) {
@@ -5574,11 +5581,11 @@ struct VelocityFragOutput {
     baseColor = vec4<f32>(material.diffuseFactor_r, material.diffuseFactor_g,
                           material.diffuseFactor_b, material.diffuseFactor_a);
     if (hasFlag(flags, FLAG_HAS_DIFFUSE_TEXTURE)) {
-      let tc = textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy);
+      let tc = srgbTexelToLinear(textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy));
       baseColor = baseColor * tc;
     }
   } else if (hasFlag(flags, FLAG_HAS_BASE_COLOR_TEXTURE)) {
-    let tc = textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy);
+    let tc = srgbTexelToLinear(textureSampleGrad(baseColorTexture, baseColorSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy));
     baseColor = baseColor * tc;
   }
   if (hasFlag(flags, FLAG_HAS_VERTEX_COLORS)) {

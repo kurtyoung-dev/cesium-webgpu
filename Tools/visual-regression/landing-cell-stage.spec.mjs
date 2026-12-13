@@ -293,19 +293,30 @@ test("S8: globeMaterial is a globe dial, carried in payload.globe", () => {
   assert.equal(payload.scene.globeMaterial, undefined);
 });
 
-test("S8: a globeMaterial value outside WaterMask/none is refused in Node, naming it", () => {
+test("S8: a globeMaterial value outside WaterMask/Grid/none is refused in Node, naming it", () => {
   assert.throws(
-    () => materialPayload("material-refused-rig", { globeMaterial: "Grid" }),
+    () =>
+      materialPayload("material-refused-rig", {
+        globeMaterial: "Checkerboard",
+      }),
     (err) => {
       assert.ok(err instanceof ProbeRefusal);
       assert.equal(err.reason, "rig-dial-unsupported");
       assert.ok(
-        err.message.includes('globeMaterial="Grid"'),
-        `message must name globeMaterial="Grid", got: ${err.message}`,
+        err.message.includes('globeMaterial="Checkerboard"'),
+        `message must name globeMaterial="Checkerboard", got: ${err.message}`,
       );
       return true;
     },
   );
+});
+
+test("S8: the Grid globe material is accepted in Node and carried to the page", () => {
+  let payload;
+  assert.doesNotThrow(() => {
+    payload = materialPayload("material-grid-rig", { globeMaterial: "Grid" });
+  }, 'globeMaterial="Grid" is a stage value');
+  assert.equal(payload.globe.globeMaterial, "Grid");
 });
 
 test("S8: in the page, WaterMask sets globe.material and reads back applied", async () => {

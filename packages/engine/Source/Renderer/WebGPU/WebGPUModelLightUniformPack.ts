@@ -346,7 +346,11 @@ export function packModelClipVectorOutlineTail(
     data[floatOffset + 10] = antialias ? 0.5 : 0.0;
   }
 
+  const outlinesDrawn =
+    (frameState?.context as { modelPrimitiveOutlines?: boolean } | undefined)
+      ?.modelPrimitiveOutlines === true;
   if (
+    outlinesDrawn &&
     mAny._enableShowOutline &&
     mAny.showOutline !== false &&
     mAny.outlineColor

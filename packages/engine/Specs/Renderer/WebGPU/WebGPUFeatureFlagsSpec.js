@@ -16,8 +16,11 @@ describe("Renderer/WebGPU/WebGPUFeatureFlags", function () {
     it("contains the full priority-ordered feature list", function () {
       expect(DESIRED_FEATURES).toEqual([
         "float32-filterable",
+        "depth-clip-control",
         "core-features-and-limits",
         "texture-formats-tier1",
+        "texture-formats-tier2",
+        "float32-blendable",
         "clip-distances",
         "dual-source-blending",
         "rg11b10ufloat-renderable",
@@ -25,17 +28,21 @@ describe("Renderer/WebGPU/WebGPUFeatureFlags", function () {
         "shader-f16",
         "indirect-first-instance",
         "subgroups",
+        "subgroup-size-control",
         "bgra8unorm-storage",
         "primitive-index",
+        "texture-component-swizzle",
         "texture-compression-bc",
+        "texture-compression-bc-sliced-3d",
         "texture-compression-etc2",
         "texture-compression-astc",
+        "texture-compression-astc-sliced-3d",
       ]);
     });
 
-    it("has exactly 15 entries with no duplicates", function () {
-      expect(DESIRED_FEATURES.length).toBe(15);
-      expect(new Set(DESIRED_FEATURES).size).toBe(15);
+    it("has exactly 22 entries with no duplicates", function () {
+      expect(DESIRED_FEATURES.length).toBe(22);
+      expect(new Set(DESIRED_FEATURES).size).toBe(22);
     });
 
     it("lists float32-filterable first (terrain heightmap filtering)", function () {
@@ -79,7 +86,7 @@ describe("Renderer/WebGPU/WebGPUFeatureFlags", function () {
     it("ignores adapter features that are not in DESIRED_FEATURES", function () {
       const flags = new WebGPUFeatureFlags();
       const list = flags.buildRequestList(
-        stubAdapter(["depth-clip-control", "float32-filterable"]),
+        stubAdapter(["depth32float-stencil8", "float32-filterable"]),
       );
       expect(list).toEqual(["float32-filterable"]);
     });

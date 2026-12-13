@@ -251,7 +251,7 @@ function compileChain(sources = {}, table = undefined) {
     transmittance: transmittance(...a),
   });
   fns.cloudToneMappedRadiance = compileFunction(
-    stripComments(src.view),
+    stripComments(defaultVariant(src.view)),
     "cloudToneMappedRadiance",
     env,
   );

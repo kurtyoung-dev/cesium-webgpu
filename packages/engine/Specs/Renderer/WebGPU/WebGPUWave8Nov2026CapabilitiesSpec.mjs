@@ -200,6 +200,20 @@ async function importEngineMutant(
               }),
             );
           }
+          if (
+            relFromEngineSource !==
+            "Renderer/WebGPU/WebGPUModelVertexPacking.ts"
+          ) {
+            b.onResolve({ filter: /WebGPUModelVertexPacking\.js$/ }, () => ({
+              path: pathToFileURL(
+                path.join(
+                  engineSourceDir,
+                  "Renderer/WebGPU/WebGPUModelVertexPacking.ts",
+                ),
+              ).href,
+              external: true,
+            }));
+          }
           if (companionRel) {
             b.onLoad(
               {
@@ -629,6 +643,7 @@ describe("Wave 8 — November 2026 WASM & WebGPU Capabilities", () => {
       DEFAULT_PACKED_TANGENT_SNORM10_10_10_2,
       packNormalsToSnorm1010102,
       packTangentsToSnorm1010102,
+      setModelNormalTangentPackingRequested,
     } =
       await import("../../../Source/Renderer/WebGPU/WebGPUModelVertexPacking.js");
     const { setDeviceRuntimeCapabilitiesForTest } =
@@ -683,6 +698,8 @@ describe("Wave 8 — November 2026 WASM & WebGPU Capabilities", () => {
       snorm1010102: true,
       unalignedCompressedTextures: true,
     });
+    // Packing is opt-in through the context option `packModelNormalsTangents`.
+    setModelNormalTangentPackingRequested(mock.device, true);
     const deform = new WebGPUModelDeformDispatcher(mock.device);
     deform.initialize(deformWgsl);
     deform.createPrimitiveResources({
@@ -1000,6 +1017,47 @@ describe("Wave 8 — November 2026 WASM & WebGPU Capabilities", () => {
       limits: { maxSampledTexturesPerShaderStage: 64 },
     });
     setDeviceRuntimeCapabilitiesForTest(rec5.device, { snorm1010102: true });
+    // M5 and M6 are assertions about packing, which a context opts into.
+    const { setModelNormalTangentPackingRequested: requestPacking } =
+      await import("../../../Source/Renderer/WebGPU/WebGPUModelVertexPacking.js");
+    requestPacking(rec5.device, true);
+    const liveCacheModule =
+      await import("../../../Source/Renderer/WebGPU/WebGPUModelPipelineCache.js");
+    const LiveModelPipelineCache =
+      liveCacheModule.WebGPUModelPipelineCache ?? liveCacheModule.default;
+    const liveRec5 = createMockGpuDevice({
+      limits: { maxSampledTexturesPerShaderStage: 64 },
+    });
+    setDeviceRuntimeCapabilitiesForTest(liveRec5.device, {
+      snorm1010102: true,
+    });
+    requestPacking(liveRec5.device, true);
+    new LiveModelPipelineCache(
+      liveRec5.device,
+      "bgra8unorm",
+      "depth32float-stencil8",
+    ).getCapturePipeline(0, false, 0, "rgba16float");
+    assert.equal(
+      liveRec5.createdPipelines.at(-1).vertex.buffers[1].arrayStride,
+      4,
+      "M5 control: with the gate reachable an opted-in device packs normals",
+    );
+    const mainRec5 = createMockGpuDevice({
+      limits: { maxSampledTexturesPerShaderStage: 64 },
+    });
+    setDeviceRuntimeCapabilitiesForTest(mainRec5.device, {
+      snorm1010102: true,
+    });
+    new LiveModelPipelineCache(
+      mainRec5.device,
+      "bgra8unorm",
+      "depth32float-stencil8",
+    ).getCapturePipeline(0, false, 0, "rgba16float");
+    assert.equal(
+      mainRec5.createdPipelines.at(-1).vertex.buffers[1].arrayStride,
+      12,
+      "M5 control: a device that does not opt in keeps the float32x3 normal",
+    );
     const ModelPipelineCacheCtor =
       mutModelCache.WebGPUModelPipelineCache ?? mutModelCache.default;
     const cache5 = new ModelPipelineCacheCtor(
@@ -1019,13 +1077,38 @@ describe("Wave 8 — November 2026 WASM & WebGPU Capabilities", () => {
     const mutDeform = await importEngineMutant(
       "Renderer/WebGPU/WebGPUModelDeformDispatcher.ts",
       (s) =>
-        s.replace(
-          "if (packNormalsTangents) {\n      flags |= FLAG_PACK_SNORM10_10_10_2;\n    }",
-          "if (false && packNormalsTangents) {\n      flags |= FLAG_PACK_SNORM10_10_10_2;\n    }",
-        ),
+        s
+          .replace(/\r\n/g, "\n")
+          .replace(
+            "if (packNormalsTangents) {\n      flags |= FLAG_PACK_SNORM10_10_10_2;\n    }",
+            "if (false && packNormalsTangents) {\n      flags |= FLAG_PACK_SNORM10_10_10_2;\n    }",
+          ),
     );
     const rec6 = createMockGpuDevice();
     setDeviceRuntimeCapabilitiesForTest(rec6.device, { snorm1010102: true });
+    requestPacking(rec6.device, true);
+    const { WebGPUModelDeformDispatcher: LiveDeformDispatcher } =
+      await import("../../../Source/Renderer/WebGPU/WebGPUModelDeformDispatcher.js");
+    const liveRec6 = createMockGpuDevice();
+    setDeviceRuntimeCapabilitiesForTest(liveRec6.device, {
+      snorm1010102: true,
+    });
+    requestPacking(liveRec6.device, true);
+    const liveDisp6 = new LiveDeformDispatcher(liveRec6.device);
+    liveDisp6.initialize("fn dummy() {}");
+    liveDisp6.createPrimitiveResources({
+      vertexCount: 8,
+      positions: new Float32Array(24),
+      normals: new Float32Array(24),
+    });
+    const livePw6 = liveRec6.bufferWrites.find(
+      (w) => w.buffer.label === "ModelDeform_Params",
+    );
+    assert.equal(
+      (new Uint32Array(livePw6.bytes.buffer)[3] & 8) !== 0,
+      true,
+      "M6 control: with the gate reachable an opted-in device sets FLAG_PACK_SNORM10_10_10_2",
+    );
     const disp6 = new mutDeform.WebGPUModelDeformDispatcher(rec6.device);
     disp6.initialize("fn dummy() {}");
     disp6.createPrimitiveResources({

@@ -78,6 +78,15 @@ export function presentEnvironmentalEffectsComposition() {
 export function selectEnvironmentalWeatherRoute() {
   return "present-then-canvas";
 }
+// The pre-tonemap HDR composition runs only when the post-frustum chain passes
+// preTonemapHdr, which needs scene.unifiedLinearHdr; no harness here sets it,
+// so reaching either entry point is a failure.
+export function beginPreTonemapHdrEnvironmentalComposition() {
+  throw new Error("pre-tonemap HDR composition reached with unifiedLinearHdr off");
+}
+export function resolvePreTonemapHdrCompositionResult() {
+  throw new Error("pre-tonemap HDR composition reached with unifiedLinearHdr off");
+}
 `;
 
 const CLOUD_RENDERER_STUB = `
@@ -638,7 +647,7 @@ test("a weather-only scene wakes once per dated publication and shares it across
   ] = await Promise.all([
     import("../../packages/engine/Source/Scene/Weather/WeatherProvider.ts"),
     import("../../packages/engine/Source/Scene/CloudCollection.js"),
-    import("../../packages/engine/Source/Core/JulianDate.js"),
+    import("../../packages/core/Source/JulianDate.js"),
     import("../../packages/engine/Source/Scene/SceneUtilities.js"),
   ]);
   const { executeEnvironmentalEffects } = await loadEnvironmentalEffects();

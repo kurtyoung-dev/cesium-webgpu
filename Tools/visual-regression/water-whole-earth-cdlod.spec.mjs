@@ -8,16 +8,16 @@ import path from "node:path";
 import test, { before } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import BoundingSphere from "../../packages/engine/Source/Core/BoundingSphere.js";
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import Cartesian4 from "../../packages/engine/Source/Core/Cartesian4.js";
-import Cartographic from "../../packages/engine/Source/Core/Cartographic.js";
-import CullingVolume from "../../packages/engine/Source/Core/CullingVolume.js";
-import Ellipsoid from "../../packages/engine/Source/Core/Ellipsoid.js";
-import EncodedCartesian3 from "../../packages/engine/Source/Core/EncodedCartesian3.js";
+import BoundingSphere from "../../packages/core/Source/BoundingSphere.js";
+import Cartesian3 from "../../packages/core/Source/Cartesian3.js";
+import Cartesian4 from "../../packages/core/Source/Cartesian4.js";
+import Cartographic from "../../packages/core/Source/Cartographic.js";
+import CullingVolume from "../../packages/core/Source/CullingVolume.js";
+import Ellipsoid from "../../packages/core/Source/Ellipsoid.js";
+import EncodedCartesian3 from "../../packages/core/Source/EncodedCartesian3.js";
 import HarmonicTideModel from "../../packages/engine/Source/Core/HarmonicTideModel.js";
-import Intersect from "../../packages/engine/Source/Core/Intersect.js";
-import JulianDate from "../../packages/engine/Source/Core/JulianDate.js";
+import Intersect from "../../packages/core/Source/Intersect.js";
+import JulianDate from "../../packages/core/Source/JulianDate.js";
 
 import initNaga, {
   validate_wgsl as validateWgsl,

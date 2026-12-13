@@ -8,6 +8,7 @@ import * as CommandOrdering from "../Renderer/CommandOrdering.js";
 import Pass from "../Renderer/Pass.js";
 import OctreeNode from "./OctreeNode.js";
 import WasmCullBridge from "./WasmCullBridge.js";
+import { isCesiumWasmAccelerationEnabled } from "./WasmLoader.js";
 import WasmSortBridge from "./WasmSortBridge.js";
 
 function octreeFrontToBack(a, b, position) {
@@ -432,7 +433,10 @@ class SceneOctree {
 
     const isFrontToBack = frontToBack !== false;
     let sortedByBridge = false;
-    if (visible.length >= this._sortBridge.threshold) {
+    if (
+      isCesiumWasmAccelerationEnabled() &&
+      visible.length >= this._sortBridge.threshold
+    ) {
       if (!this._sortBridge.wasmReady) {
         void this._sortBridge.loadWasm();
       } else {
@@ -505,6 +509,7 @@ class SceneOctree {
     }
 
     if (
+      isCesiumWasmAccelerationEnabled() &&
       sphereCommands.length >= cullBridge.threshold &&
       !cullBridge.wasmReady
     ) {

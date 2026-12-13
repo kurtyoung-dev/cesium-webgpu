@@ -51,7 +51,6 @@ import {
   isCompressedTextureFormat,
   isExternalImageSource,
   mipLevelsFor,
-  srgbViewFormatFor,
   uploadTexImage2DImmediate,
   type DeferredByteUpload,
   type StubTexture,
@@ -105,13 +104,11 @@ function createNativeTexture(
 ): StubGPUTexture {
   const { width, height, format, mipLevelCount, depthOrArrayLayers } =
     allocation;
-  const srgbViewFmt = srgbViewFormatFor(format);
   const texture = device.createTexture({
     label: wrapper._isCubeMap ? "GLStub_CubeMap" : "GLStub_Texture",
     size: { width, height, depthOrArrayLayers },
     format,
     mipLevelCount,
-    ...(srgbViewFmt ? { viewFormats: [srgbViewFmt] } : {}),
     usage:
       GPUTextureUsage.TEXTURE_BINDING |
       GPUTextureUsage.COPY_SRC |

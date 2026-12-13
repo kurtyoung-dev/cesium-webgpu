@@ -335,7 +335,7 @@ describe("Wave 2 Bundle, WGSL & Startup Prewarm", () => {
     );
     assert.ok(taskSrc.includes("_cachedEmbeddedWorkersBlobUrl"));
     assert.ok(taskSrc.includes("DataCloneError"));
-    assert.ok(taskSrc.includes("_warmUpTransferCapability"));
+    assert.ok(!taskSrc.includes("_warmUpTransferCapability"));
 
     const geomHelpersSrc = readFileSync(
       path.join(engineSourceDir, "Scene/PrimitiveGeometryHelpers.js"),

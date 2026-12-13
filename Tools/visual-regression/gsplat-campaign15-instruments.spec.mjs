@@ -432,7 +432,7 @@ function compileFrustumExecutor(sources) {
     // EPSILON2 is the real `CesiumMath.EPSILON2`. The G6 depth re-framing is
     // derived from this exact inflation, so a stand-in value would make the
     // sweep below prove something the engine does not do; a dedicated test
-    // pins it against Core/Math.js.
+    // pins it against packages/core/Source/Math.js.
   )({ SCENE2D: 2 }, { EPSILON2: 0.01 }, defined, FrustumCommandsStub);
   // Pass is injected even though only the wrong-pass mutant needs it.  That
   // lets the mutant execute and fail the same battery instead of failing to

@@ -232,7 +232,21 @@ test("the census sees every site the engine uses to feed OIT, and every site is 
     [],
   );
   const writers = sites.filter((site) => site.use === "oit-input");
-  assert.equal(writers.length, 7, "the seven draw-command writers");
+  assert.deepEqual(
+    writers.map((site) => site.key),
+    [
+      "Renderer/WebGPU/WebGPUBillboardRenderer.js|cache.colorCommand._shaderCode = entry.oitShaderCode",
+      "Renderer/WebGPU/WebGPUGaussianSplatRenderer.ts|cmd._shaderCode = cache.oitFallbackShaderCode ?? undefined",
+      "Renderer/WebGPU/WebGPUModelPrimitiveColorAndPick.ts|webgpuCmd._shaderCode = oit.shaderCode",
+      "Renderer/WebGPU/WebGPUModelPrimitiveDerivedAndEdges.ts|translucentCmd._shaderCode = twinOIT.shaderCode",
+      "Renderer/WebGPU/WebGPUPointCloudRenderer.ts|_shaderCode = cache.shaderCode",
+      "Renderer/WebGPU/WebGPUPointPrimitiveRenderer.js|cache.colorCommand._shaderCode = pipelineEntry.oitShaderCode",
+      "Renderer/WebGPU/WebGPUPointPrimitiveRenderer.js|tc._shaderCode = translucentEntry.oitShaderCode",
+      "Renderer/WebGPU/WebGPUPolylineRenderer.js|cmd._shaderCode = pipelineResult.oitShaderCode",
+      "Renderer/WebGPU/WebGPUPrimitiveCommands.ts|cmd._shaderCode = cache.oitShaderCode",
+    ],
+    "the draw-command writers, each one by its statement",
+  );
   assert.ok(
     sites.some(
       (site) =>

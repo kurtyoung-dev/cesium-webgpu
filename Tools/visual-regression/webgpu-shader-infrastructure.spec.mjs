@@ -127,6 +127,8 @@ test("infrastructure imports close without cloud renderers or generated shaders"
       // The render-pipeline cache's descriptor builder, split out of the cache.
       "WebGPURenderPipelineAsyncWarmup.ts",
       "WebGPURenderPipelineDescriptorBuilder.ts",
+      // The preprocessor's `//>>include` registry: an import-free module of
+      // hand-written WGSL helper chunks, neither a renderer nor generated.
       "WebGPUWgslIncludeChunks.ts",
       ...frozen.keys(),
     ].sort(),

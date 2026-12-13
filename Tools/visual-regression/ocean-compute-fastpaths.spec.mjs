@@ -27,11 +27,12 @@ import { compileComputeModule } from "./lib/wgsl-compute-exec.mjs";
 import { engineShaderPath } from "./lib/engine-shader-source.mjs";
 import { preprocess, shaderDefines } from "./lib/wgsl-variant.mjs";
 import { getComputeKernel } from "./fixtures/ocean-three-cascade-support.mjs";
-
-import Cartesian3 from "../../packages/engine/Source/Core/Cartesian3.js";
-import EncodedCartesian3 from "../../packages/engine/Source/Core/EncodedCartesian3.js";
-import GlobeWaterOcean from "../../packages/engine/Source/Scene/GlobeWaterOcean.js";
-import OceanSurfacePrimitive from "../../packages/engine/Source/Scene/OceanSurfacePrimitive.js";
+import Cartesian3 from "../../packages/core/Source/Cartesian3.js";
+import EncodedCartesian3 from "../../packages/core/Source/EncodedCartesian3.js";
+const { default: GlobeWaterOcean } =
+  await import("../../packages/engine/Source/Scene/GlobeWaterOcean.js");
+const { default: OceanSurfacePrimitive } =
+  await import("../../packages/engine/Source/Scene/OceanSurfacePrimitive.js");
 
 const { ShaderDefineExt, ShaderSourceId } = shaderDefines;
 
@@ -517,7 +518,21 @@ test("2. ACC-C1: OceanSlopeMipSpd.wgsl 2-pass pyramid matches 8-step CPU box fil
 
   const api = await loadOceanRenderer();
   const { device, log } = createRecordingDevice();
-  const prim = makeOceanPrimitive({ ifftKernel: "stockham" });
+  // spdMipPyramid off (the default): one merge dispatch per mip level.
+  const basePrim = makeOceanPrimitive({ ifftKernel: "stockham" });
+  const baseFrames = await runOceanFrames(api, device, log, basePrim, 3);
+  assert.equal(baseFrames[1].length, 15, "bake frame = 15 dispatches");
+  assert.equal(baseFrames[2].length, 13, "steady Stockham = 13 dispatches");
+  assert.equal(
+    baseFrames[2].filter((d) => d.entryPoint === "spdDownsample4Mips").length,
+    0,
+  );
+  assert.equal(baseFrames[2].filter((d) => d.entryPoint === "merge").length, 9);
+  api.destroyWebGPUOceanResources(basePrim);
+  const prim = makeOceanPrimitive({
+    ifftKernel: "stockham",
+    spdMipPyramid: true,
+  });
   const frames = await runOceanFrames(api, device, log, prim, 3);
   assert.equal(frames[1].length, 11, "bake frame = 11 dispatches (was 15)");
   assert.equal(frames[2].length, 9, "steady Stockham = 9 dispatches (was 13)");
@@ -526,12 +541,16 @@ test("2. ACC-C1: OceanSlopeMipSpd.wgsl 2-pass pyramid matches 8-step CPU box fil
     4,
   );
   assert.equal(frames[2].filter((d) => d.entryPoint === "merge").length, 1);
+  // With the switch on and no downsample pipeline, the per-level merges run.
+  prim._webgpuCache.spdMipPipeline = null;
+  const [fallback] = await runOceanFrames(api, device, log, prim, 1);
+  assert.equal(fallback.filter((d) => d.entryPoint === "merge").length, 9);
   api.destroyWebGPUOceanResources(prim);
 });
 
 test("3. ACC-C2: 1/2/4 multi-rate Stockham cascade amortization (-41.7% workgroups), dirty/jump resets, and foam layerDt invariance", async () => {
-  assert.equal(new OceanSurfacePrimitive().multiRateCascades, true);
-  assert.equal(new GlobeWaterOcean().multiRateCascades, true);
+  assert.equal(new OceanSurfacePrimitive().multiRateCascades, false);
+  assert.equal(new GlobeWaterOcean().multiRateCascades, false);
 
   const api = await loadOceanRenderer();
   const { device, log } = createRecordingDevice();

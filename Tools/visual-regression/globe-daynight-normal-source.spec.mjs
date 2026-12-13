@@ -713,7 +713,10 @@ const FLAGS = Object.freeze([
   "GEODETIC_NORMAL",
   "GLOBE_IMAGERY_ARRAY",
   "GLOBE_IMAGERY_REDUCED",
+  "GLOBE_MATERIAL_LIGHTING",
   "GLOBE_SURFACE_WEATHERING",
+  "GLOBE_TERRAIN_PBR_SYNTHESIS",
+  "GLOBE_VECTOR_CLIP",
   "LOG_DEPTH",
   "MATERIAL_APPLY",
   "UNDERWATER_OPTICS",
@@ -780,9 +783,9 @@ test("F2: every edited line sits at `//>>ifdef` depth 0", () => {
   }
 });
 
-test("F3: all 2048 define sets carry the edit and produce no live directive", () => {
-  // Bounded: 2^11 = 2048 subsets of a frozen 11-element list.
-  assert.equal(FLAGS.length, 11);
+test("F3: all 16384 define sets carry the edit and produce no live directive", () => {
+  // Bounded: 2^14 = 16384 subsets of a frozen 14-element list.
+  assert.equal(FLAGS.length, 14);
   for (let mask = 0; mask < 1 << FLAGS.length; mask++) {
     const defines = FLAGS.filter((_, bit) => (mask & (1 << bit)) !== 0);
     const text = expandDefines(wgsl, defines);

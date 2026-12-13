@@ -47,6 +47,10 @@ export interface DisplayTailPlanState {
 export interface DisplayTailFusionHost {
   _device: GPUDevice | null;
   _frameGraph?: WebGPUPostProcessFrameGraph;
+  // True when the terminal display stage may write straight to the canvas and
+  // skip the final blit. False runs every stage into the intermediate format
+  // and ends with the blit.
+  _fuseDisplayTail?: boolean;
   _intermediateFormat?: GPUTextureFormat;
   _canvasFormat?: GPUTextureFormat;
   _identityColorMode?: number;
@@ -338,6 +342,7 @@ export function executeUnfusedDisplayTail(
       ? singlePassStages[singlePassStages.length - 1]
       : undefined;
   const canFuseLastSinglePass =
+    host._fuseDisplayTail === true &&
     Boolean(fg) &&
     Boolean(lastStage?.pipeline) &&
     (host._identityColorMode ?? 0) === 0 &&

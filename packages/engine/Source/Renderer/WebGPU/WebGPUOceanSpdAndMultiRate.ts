@@ -37,6 +37,11 @@ const MULTI_RATE_JUMP_RESET_SQ =
 
 export interface OceanPrimitiveLike {
   show?: boolean;
+  underwaterGodRays?: boolean;
+  underwaterWaveCeiling?: boolean;
+  windMacroVariation?: boolean;
+  enableTierCoupling?: boolean;
+  spdMipPyramid?: boolean;
   _enabled?: boolean;
   _resolutionN?: number;
   _patchLength?: number;
@@ -309,6 +314,91 @@ export function trackOceanMultiRateMotion(
   );
 }
 
+/** Sizes the per-level mip path needs from the compute chain. */
+export interface OceanMipDims {
+  n: number;
+  log2n: number;
+  cascades: number;
+  wg: number;
+}
+
+/**
+ * Creates the per-level mip path: one uniform step buffer and one merge bind
+ * group per mip level 1..log2n, each reading level s-1 and writing level s of
+ * the displacement and slope textures.
+ */
+export function createOceanMergeMipResources(
+  device: GPUDevice,
+  cache: OceanCache,
+  mergeBGL: GPUBindGroupLayout,
+  mipView: (tex: GPUTexture, level: number) => GPUTextureView,
+  dims: OceanMipDims,
+): void {
+  cache.mipStepBuffers = [];
+  cache.mipBindGroups = [];
+  for (let s = 1; s <= dims.log2n; s++) {
+    const buf = device.createBuffer({
+      label: `Ocean slope mip ${s}`,
+      size: 48,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const mipInit = new ArrayBuffer(48);
+    const mipU32 = new Uint32Array(mipInit);
+    const mipF32 = new Float32Array(mipInit);
+    mipU32[0] = Math.max(1, dims.n >> s);
+    mipU32[1] = s;
+    mipF32[7] = dims.cascades;
+    device.queue.writeBuffer(buf, 0, mipInit);
+    cache.mipStepBuffers.push(buf);
+    cache.mipBindGroups.push(
+      device.createBindGroup({
+        label: `Ocean slope mip BG ${s}`,
+        layout: mergeBGL,
+        entries: [
+          { binding: 0, resource: mipView(cache.slopeTexture!, s - 1) },
+          { binding: 1, resource: mipView(cache.displacementTexture!, s - 1) },
+          { binding: 2, resource: mipView(cache.displacementTexture!, s) },
+          { binding: 3, resource: { buffer: buf } },
+          { binding: 4, resource: mipView(cache.slopeTexture!, s) },
+        ],
+      }),
+    );
+  }
+}
+
+/**
+ * Records the mip pyramid of the displacement and slope textures. With the
+ * spdMipPyramid switch on and its pipeline ready, the four single-pass
+ * downsample dispatches; otherwise one merge dispatch per mip level over every
+ * cascade layer.
+ */
+export function recordOceanMipPyramid(
+  computePass: GPUComputePassEncoder,
+  cache: OceanCache,
+  activeLayers: number,
+  dims: OceanMipDims,
+): void {
+  if (
+    cache.useSpdMipPyramid === true &&
+    recordOceanSpdMipDispatches(computePass, cache, activeLayers)
+  ) {
+    return;
+  }
+  for (let s = 1; s <= dims.log2n; s++) {
+    const bg = cache.mipBindGroups[s - 1];
+    if (!cache.mergePipeline || !bg) {
+      return;
+    }
+    const mipGroups = Math.max(
+      1,
+      Math.ceil(Math.max(1, dims.n >> s) / dims.wg),
+    );
+    computePass.setPipeline(cache.mergePipeline);
+    computePass.setBindGroup(0, bg);
+    computePass.dispatchWorkgroups(mipGroups, mipGroups, dims.cascades);
+  }
+}
+
 /**
  * Record the 4 workgroup-tiled SPD mip reduction dispatches (2 passes for
  * displacement mips 1..8, 2 passes for slope-variance mips 1..8).
@@ -317,11 +407,11 @@ export function recordOceanSpdMipDispatches(
   computePass: GPUComputePassEncoder,
   cache: OceanCache,
   activeLayers: number,
-): void {
+): boolean {
   const spdPipeline = cache.spdMipPipeline;
   const bgs = cache.spdMipBindGroups;
   if (!spdPipeline || !bgs || bgs.length < 4) {
-    return;
+    return false;
   }
   computePass.setPipeline(spdPipeline);
   computePass.setBindGroup(0, bgs[0]);
@@ -348,6 +438,7 @@ export function recordOceanSpdMipDispatches(
     SPD_PASS_B_GROUPS,
     activeLayers,
   );
+  return true;
 }
 
 /**
@@ -368,7 +459,7 @@ export function advanceAndWriteOceanMultiRateStep(
     bake ||
     !(cache.hasValidBake === true) ||
     cache.lastDispatchedKernel !== activeKernel ||
-    primitive._multiRateCascades === false ||
+    primitive._multiRateCascades !== true ||
     activeKernel !== "stockham" ||
     cache._multiRateMotionReset === true
   ) {
