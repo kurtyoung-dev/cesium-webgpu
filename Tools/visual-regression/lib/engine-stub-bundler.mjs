@@ -101,11 +101,14 @@ export function scanImports(source) {
   // Anchored to the start of a line: these engine files carry prose comments
   // containing the word "import", and an unanchored match runs from inside a
   // comment to the next real specifier, inventing binding names the stub then
-  // fails to export.
-  const pattern = /^import\b([\s\S]*?)from\s*"([^"]+)"\s*;/gm;
+  // fails to export. Also scan `export { ... } from "..."` re-exports on
+  // decomposed host modules.
+  const pattern =
+    /^(?:import\b([\s\S]*?)|export\s+(?:type\s+)?(\{[^}]*\}))\s*from\s*"([^"]+)"\s*;/gm;
   let match;
   while ((match = pattern.exec(source)) !== null) {
-    const [, rawClause, specifier] = match;
+    const [, importClause, exportClause, specifier] = match;
+    const rawClause = importClause ?? exportClause ?? "";
     const clause = rawClause.replace(/^\s*type\s+/, "").trim();
     const entry = imports.get(specifier) ?? {
       names: new Set(),
@@ -190,9 +193,14 @@ export const SPLIT_COMPANIONS = new Map([
       "WebGPUSceneRendererPostAndDebugPasses",
     ],
   ],
+  ["WebGPUSceneRendererFrustumLoop", ["WebGPUSceneRendererFrustumSlicePlan"]],
   [
     "WebGPURenderPipelineCache",
-    ["WebGPURenderPipelineTypes", "WebGPURenderPipelineDescriptorBuilder"],
+    [
+      "WebGPURenderPipelineTypes",
+      "WebGPURenderPipelineDescriptorBuilder",
+      "WebGPURenderPipelineAsyncWarmup",
+    ],
   ],
   [
     "WebGPUModelRenderer",
@@ -218,6 +226,7 @@ export const SPLIT_COMPANIONS = new Map([
       "WebGPUModelDerivedPipelineBuilders",
       "WebGPUModelMaterialBGLAndSamplers",
       "WebGPUModelVertexAndColorBuilders",
+      "WebGPUModelShaderComposition",
     ],
   ],
   ["MetadataWGSLPipelineStage", ["MetadataWGSLCodegenHelpers"]],
@@ -228,14 +237,25 @@ export const SPLIT_COMPANIONS = new Map([
       "WebGPUCloudCacheTypes",
       "WebGPUCloudCompositeAndMaskPass",
       "WebGPUCloudDestroyLifecycle",
+      "WebGPUCloudPreviewContinuity",
       "WebGPUCloudRegionalAndWeatherTextures",
+      "WebGPUCloudScalarZeroMarch",
       "WebGPUCloudShadowDispatch",
       "WebGPUCloudTemporalAndAttachments",
+      "WebGPUCloudRegionalResources",
+      "WebGPUCloudFrameUniformPacker",
     ],
   ],
   ["WebGPUCloudRenderer", ["WebGPUCloudResourcesAndVelocity"]],
-  ["WebGPUVolumetricFogRenderer", ["WebGPUVolumetricFogBindGroups"]],
+  [
+    "WebGPUVolumetricFogRenderer",
+    ["WebGPUVolumetricFogBindGroups", "WebGPUVolumetricFogUniforms"],
+  ],
   ["CloudCollection", ["CloudCollectionHelpers"]],
+  [
+    "WebGPUComputePipelineCache",
+    ["WebGPURenderPipelineTypes", "WebGPURenderPipelineAsyncWarmup"],
+  ],
   [
     "WebGPUShadowMapRenderer",
     ["WebGPUShadowCastVariants", "WebGPUShadowCastPipelines"],
@@ -260,13 +280,17 @@ export const SPLIT_COMPANIONS = new Map([
   ["OceanSurfacePrimitive", ["OceanSurfacePrimitiveHelpers"]],
   ["WebGPUGlobeSurfaceCameraUB", ["WebGPUGlobeSurfaceCameraBlocksUB"]],
   ["WebGPUGlobeSurfacePipelines", ["WebGPUGlobeDerivedPassPipelines"]],
-  ["WebGPUGlobeSurfaceTileUB", ["WebGPUGlobeSurfaceTileBlocksUB"]],
+  [
+    "WebGPUGlobeSurfaceTileUB",
+    ["WebGPUGlobeSurfaceTileBlocksUB", "WebGPUAlignmentAndMathUtils"],
+  ],
   [
     "WebGPUGaussianSplatRenderer",
     [
       "WebGPUGaussianSplatDataAndSort",
       "WebGPUGaussianSplatPipelines",
       "WebGPUGaussianSplatShader",
+      "WebGPUGaussianSplatCullingAndLod",
     ],
   ],
   [
@@ -275,10 +299,90 @@ export const SPLIT_COMPANIONS = new Map([
       "WebGPUPointCloudLodAndVelocity",
       "WebGPUPointCloudPipelinesAndBuffers",
       "WebGPUPointCloudShaders",
+      "WebGPUPointCloudPickAndStyle",
     ],
   ],
-  ["WebGPUSceneFramebuffer", ["WebGPUSampleCount"]],
   ["PickingRayHelpers", ["PickingRayIntersection", "PickingRayDrillPick"]],
+  ["WebGPUSceneFramebuffer", ["WebGPUSampleCount", "WebGPUDepthConfig"]],
+  ["WebGPURenderTarget", ["WebGPUDepthConfig", "WebGPUDeviceInvalidationBus"]],
+  ["WebGPUDepthConfig", ["WebGPUDeviceInvalidationBus"]],
+  [
+    "WebGPUGlobeSurfaceRenderer",
+    [
+      "WebGPUGlobeFrameEffectsBindGroups",
+      "WebGPUGlobeWaterAndMaterialBindGroups",
+      "WebGPUGlobeTilePassBatcher",
+      "WebGPUGlobeCaptureAndWireframeCommands",
+      "WebGPUGlobeTileUniformSlotPool",
+    ],
+  ],
+  ["WebGPUModelMaterialAndLightPack", ["WebGPUModelLightUniformPack"]],
+  ["WebGPUPostProcessPipeline", ["WebGPUPostProcessFrameGraph"]],
+  [
+    "WebGPUPostProcessFrameChain",
+    ["WebGPUPostProcessFrameGraph", "WebGPUPostProcessFrameFusion"],
+  ],
+  [
+    "WebGPUPostProcessRealismChain",
+    ["WebGPUPostProcessRealismBindings", "WebGPUWave15ShaderSpecializer"],
+  ],
+  [
+    "WebGPUPostProcessFrameFusion",
+    ["WebGPUPostProcessRealismBindings", "WebGPUPostProcessRealismChain"],
+  ],
+  ["WebGPUCSMCastPass", ["WebGPUShadowCascadeAmortizer"]],
+  ["WebGPUGlobeSurfaceShaders", ["WebGPUWave15ShaderSpecializer"]],
+  ["WeatherTexPacker", ["WeatherTexDirectGridFastPath"]],
+  ["WeatherProvider", ["WeatherRegionalResidency"]],
+  ["CloudVolumetrics", ["CloudRegionalControls"]],
+  ["WebGPUVolumetricPlumeRenderer", ["WebGPUVolumetricPlumeSimPipelines"]],
+  ["WebGPUAmbientProbeVolumeRenderer", ["WebGPUAmbientProbeShResources"]],
+  ["WebGPUShaderPreprocessor", ["WebGPUWgslIncludeChunks"]],
+  ["WebGPUGlobeDerivedPassPipelines", ["WebGPUPipelineDescriptorUtils"]],
+  ["WebGPUEllipsoidPrimitiveRenderer", ["WebGPUPipelineDescriptorUtils"]],
+  ["WebGPUGaussianSplatPipelines", ["WebGPUPipelineDescriptorUtils"]],
+  ["WebGPUGroundPolylineRenderer", ["WebGPUPipelineDescriptorUtils"]],
+  ["WebGPUGroundPrimitiveRenderer", ["WebGPUPipelineDescriptorUtils"]],
+  [
+    "WebGPUVector3DTileClampedPolylinesRenderer",
+    ["WebGPUPipelineDescriptorUtils", "WebGPUVector3DTileCommon"],
+  ],
+  [
+    "WebGPUVector3DTilePolylinesRenderer",
+    ["WebGPUPipelineDescriptorUtils", "WebGPUVector3DTileCommon"],
+  ],
+  [
+    "WebGPUVector3DTilePrimitiveRenderer",
+    ["WebGPUPipelineDescriptorUtils", "WebGPUVector3DTileCommon"],
+  ],
+  ["WebGPUGlobeSurfaceLayouts", ["WebGPUPlaceholderTextures"]],
+  ["WebGPUContactShadowsEffect", ["WebGPUShaderPreprocessor"]],
+  ["WebGPUSceneRendererGpuCulling", ["WebGPUGPUCuller"]],
+  ["WebGPUBillboardRenderer", ["WebGPUCollectionPackHelpers"]],
+  [
+    "WebGPULabelRenderer",
+    ["WebGPUCollectionPackHelpers", "WebGPUPipelineDescriptorUtils"],
+  ],
+  [
+    "WebGPUPointPrimitiveRenderer",
+    ["WebGPUCollectionPackHelpers", "WebGPUPipelineDescriptorUtils"],
+  ],
+  [
+    "WebGPUPolylineRenderer",
+    ["WebGPUCollectionPackHelpers", "WebGPUPipelineDescriptorUtils"],
+  ],
+  [
+    "WebGPUComputeInstanceRenderer",
+    ["WebGPUUnitGeometryCache", "WebGPUAlignmentAndMathUtils"],
+  ],
+  ["WebGPUFlowFieldRenderer", ["WebGPUUnitGeometryCache"]],
+  ["WebGPUGaussianSplatDataAndSort", ["WebGPUUnitGeometryCache"]],
+  ["WebGPUPointCloudPipelinesAndBuffers", ["WebGPUUnitGeometryCache"]],
+  ["WebGPUCloudRegionalResources", ["WebGPUAlignmentAndMathUtils"]],
+  ["WebGPUCloudRegionalAndWeatherTextures", ["WebGPUAlignmentAndMathUtils"]],
+  ["WebGPUWaterClipmapCompute", ["WebGPUAlignmentAndMathUtils"]],
+  ["WebGPUGlobeSurfaceWaterUB", ["WebGPUAlignmentAndMathUtils"]],
+  ["WebGPUNagaTranspiler", ["WebGPUAlignmentAndMathUtils"]],
 ]);
 
 /**
@@ -289,11 +393,25 @@ export const SPLIT_COMPANIONS = new Map([
  * @param {string[]} real The allowlist.
  * @returns {Set<string>} The stems kept real.
  */
+/** Cross-directory runtime helpers that travel with a host during bundling. */
+const CROSS_DIR_REAL_DEPS = new Map([
+  ["WebGPUGlobeFrameEffectsBindGroups", ["GlobeSurfaceWeathering"]],
+  ["GlobeSurfaceWeathering", ["NoaaImsSnowProvider"]],
+]);
+
 export function realStems(entryStem, real) {
   const stems = new Set(real.map((entry) => stem(entry)));
-  for (const host of [entryStem, ...stems]) {
-    for (const companion of SPLIT_COMPANIONS.get(host) ?? []) {
-      stems.add(companion);
+  const queue = [entryStem, ...stems];
+  while (queue.length > 0) {
+    const host = queue.shift();
+    for (const companion of [
+      ...(SPLIT_COMPANIONS.get(host) ?? []),
+      ...(CROSS_DIR_REAL_DEPS.get(host) ?? []),
+    ]) {
+      if (!stems.has(companion)) {
+        stems.add(companion);
+        queue.push(companion);
+      }
     }
   }
   return stems;
@@ -401,12 +519,17 @@ export async function bundle({
   // for, not only the entry module's. Seeded from the entry text, which
   // arrives through stdin and so never reaches the loader below.
   const importsBySpecifier = scanImports(text);
-  // The companions are seeded too: esbuild loads in parallel, and a stub the
-  // host's imports and a companion's imports share must declare both.
+  // The kept-real modules and companions are seeded too: esbuild loads in parallel,
+  // and a stub shared by the host and its companions or sub-directory helpers must declare all imports.
   const companionSeeds = [];
-  for (const host of [entryStem, ...real.map((entry) => stem(entry))]) {
-    for (const companion of SPLIT_COMPANIONS.get(host) ?? []) {
-      companionSeeds.push(resolve(resolveDir, `${companion}.ts`));
+  for (const base of keptReal) {
+    for (const relCandidate of [
+      `${base}.ts`,
+      `${base}.js`,
+      `../WebGPU/${base}.ts`,
+      `Stubs/${base}.ts`,
+    ]) {
+      companionSeeds.push(resolve(resolveDir, relCandidate));
     }
   }
   for (const seed of [...preseed, ...companionSeeds]) {

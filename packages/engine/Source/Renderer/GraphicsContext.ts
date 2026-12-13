@@ -321,6 +321,9 @@ export interface FeatureRenderer {
   // Releases only the resources selected by this logical View.
   releaseView?(view: object): void;
 
+  /** Marks an idle View for a fresh simulation when its feature resumes. */
+  suspendView?(view: object): void;
+
   /**
    * Optional: name for debugging/diagnostics.
    */
@@ -511,6 +514,11 @@ export interface PrimitiveCommandRenderer extends FeatureRenderer {
    * Update per-frame uniforms on pick commands.
    */
   updatePickCommandUniforms?(...args: unknown[]): void;
+
+  /**
+   * Return true when every batched instance of a primitive is hidden.
+   */
+  areAllInstancesHidden?(primitive: unknown): boolean;
 }
 
 /**

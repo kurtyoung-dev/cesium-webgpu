@@ -12,8 +12,10 @@ import {
   type CloudDensitySamplingSnapshot,
 } from "./WebGPUCloudDensityCache.js";
 import type { AsyncResourceMonitor } from "./AsyncResourceMonitor.js";
+import type { WebGPUPassTimestampProvider } from "./WebGPUPerformanceManager.js";
 
 type Triple = [number, number, number];
+type TimingContext = Partial<WebGPUPassTimestampProvider>;
 export interface CloudDeepShadowOptions {
   cloudDeepShadowSize?: number;
   cloudDeepShadowHalfExtent?: number;
@@ -23,11 +25,6 @@ export interface CloudDeepShadowOptions {
 }
 interface Inputs extends CloudDensityCacheInputs {
   density?: CloudDensitySamplingSnapshot | null;
-}
-interface TimingContext {
-  withComputePassTimestamps?(
-    descriptor: GPUComputePassDescriptor,
-  ): GPUComputePassDescriptor;
 }
 interface Resources {
   size: number;

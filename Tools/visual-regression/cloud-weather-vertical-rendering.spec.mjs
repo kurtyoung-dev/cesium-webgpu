@@ -13,21 +13,11 @@ const root = path.resolve(
   "../..",
 );
 const read = (relative) => fs.readFileSync(path.join(root, relative), "utf8");
+import { readCloudRendererFamilySourceSync } from "./lib/cloud-renderer-family-source.mjs";
+
 const rendererPath =
   "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts";
-const renderer = [
-  "WebGPUProceduralCloudRenderer.ts",
-  // The renderer's moved declarations live in these companions.
-  "WebGPUCloudCacheTypes.ts",
-  "WebGPUCloudBindGroupFactory.ts",
-  "WebGPUCloudDestroyLifecycle.ts",
-  "WebGPUCloudTemporalAndAttachments.ts",
-  "WebGPUCloudRegionalAndWeatherTextures.ts",
-  "WebGPUCloudShadowDispatch.ts",
-  "WebGPUCloudCompositeAndMaskPass.ts",
-]
-  .map((file) => read(path.posix.join(path.posix.dirname(rendererPath), file)))
-  .join("\n");
+const renderer = readCloudRendererFamilySourceSync();
 const { CLOUD_QF_NOISE_BAKED, CLOUD_QF_MULTI_DECK } =
   await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUCloudTierPresets.ts");
 const directory = "packages/engine/Source/Shaders/WebGPU/Environment/";

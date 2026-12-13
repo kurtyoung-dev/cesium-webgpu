@@ -353,10 +353,12 @@ test("the WGSL layout model reproduces the offsets the shaders document", () => 
   assert.equal(star.offsets.minPointSize, 76);
   assert.equal(star.offsets.zenithTransmittance, 80);
   assert.equal(star.offsets.cameraUpTeme, 96);
-  // The two comments in `StarField.wgsl` say `112..127` and `128..143`.
+  // The comments in `StarField.wgsl` say `112..127`, `128..143`, `144..159`, and `160..175`.
   assert.equal(star.offsets.solarGlare, 112);
   assert.equal(star.offsets.solarGlareCurve, 128);
-  assert.equal(star.size, 144);
+  assert.equal(star.offsets.lunarGlare, 144);
+  assert.equal(star.offsets.scintillationParams, 160);
+  assert.equal(star.size, 176);
 });
 
 test("the layout model applies the vec3 alignment rule (negative control)", () => {

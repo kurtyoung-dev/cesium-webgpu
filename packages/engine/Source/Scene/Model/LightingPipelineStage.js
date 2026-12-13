@@ -2,6 +2,7 @@ import { defined } from "@cesium/core";
 import ShaderDestination from "../../Renderer/ShaderDestination.js";
 import LightingStageFS from "../../Shaders/Model/LightingStageFS.js";
 import LightingModel from "./LightingModel.js";
+import { scheduleModelPhotogrammetryDelighting } from "./TilesetPhotogrammetryDelighter.js";
 
 /**
  * The lighting pipeline stage is responsible for taking a material and rendering
@@ -62,6 +63,29 @@ LightingPipelineStage.process = function (renderResources, primitive) {
   } else {
     shaderBuilder.addDefine(
       "LIGHTING_UNLIT",
+      undefined,
+      ShaderDestination.FRAGMENT,
+    );
+  }
+
+  if (model.delightPhotogrammetry === true) {
+    scheduleModelPhotogrammetryDelighting(model);
+    shaderBuilder.addDefine(
+      "PHOTOMESH_DELIGHT",
+      undefined,
+      ShaderDestination.FRAGMENT,
+    );
+  }
+  if (model.wallSunRelight === true || model.delightPhotogrammetry === true) {
+    shaderBuilder.addDefine(
+      "PHOTOMESH_WALL_SUN",
+      undefined,
+      ShaderDestination.FRAGMENT,
+    );
+  }
+  if (model.nightCityEmission === true) {
+    shaderBuilder.addDefine(
+      "NIGHT_FACADE_EMISSION",
       undefined,
       ShaderDestination.FRAGMENT,
     );

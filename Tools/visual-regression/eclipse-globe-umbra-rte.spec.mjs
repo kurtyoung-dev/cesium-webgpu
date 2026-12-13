@@ -1720,7 +1720,10 @@ test("WebGL excludes S5 from inactive globe shader variants", () => {
 
 test("WebGPU uses a dedicated third dynamic UBO without widening CameraUniforms", () => {
   const layouts = readSource("Renderer/WebGPU/WebGPUGlobeSurfaceLayouts.ts");
-  const renderer = readSource("Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts");
+  const renderer =
+    readSource("Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts") +
+    "\n" +
+    readSource("Renderer/WebGPU/WebGPUGlobeWaterAndMaterialBindGroups.ts");
   const types = readSource("Renderer/WebGPU/WebGPUGlobeSurfaceTypes.ts");
   const cameraUB = readSource("Renderer/WebGPU/WebGPUGlobeSurfaceCameraUB.ts");
   const terrainShader = readEngineShader(
@@ -2083,7 +2086,7 @@ test("uniform ring and retained capture snapshots cannot survive device teardown
   );
   assert.match(
     destroy,
-    /const device = this\._device;\s*const deviceFromPool = this\._deviceFromPool;\s*const terminallyLost = this\._isTerminallyLost;\s*this\._device = null;\s*this\._deviceFromPool = false;\s*continueFinalCleanupAfter\(\(\) => \{\s*if \(deviceFromPool\) \{\s*WebGPUDevicePool\.instance\.releaseDevice\(device\);\s*\} else if \(!terminallyLost\) \{\s*device\.destroy\(\);\s*\}\s*\}\);/,
+    /const device = this\._device;\s*const deviceFromPool = this\._deviceFromPool;\s*const terminallyLost = this\._isTerminallyLost;\s*this\._device = null;\s*this\._deviceFromPool = false;\s*continueFinalCleanupAfter\(\(\) => \{\s*if \(deviceFromPool\) \{\s*WebGPUDevicePool\.instance\.releaseDevice\(device\);\s*\} else if \(!terminallyLost\) \{\s*(?:markDeviceDestroyed\(device\);\s*)?device\.destroy\(\);\s*\}\s*\}\);/,
     "pooled release and isolated destruction must remain exclusive, guarded, and detach-first",
   );
   assert.match(

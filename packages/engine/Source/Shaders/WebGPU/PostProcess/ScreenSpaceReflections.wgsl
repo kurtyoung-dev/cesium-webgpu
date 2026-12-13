@@ -19,6 +19,10 @@
 //
 // Reference: Efficient GPU Screen-Space Ray Tracing (Morgan McGuire, JCGT 2014)
 
+//>>ifdef SHADER_F16
+enable f16;
+//>>endif
+
 struct SSRUniforms {
   // Projection matrix for view→clip transform
   projection: mat4x4<f32>,
@@ -88,17 +92,8 @@ fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
   return out;
 }
 
-// Inline `csm_reverseLogDepth`, byte-compatible with
-// `chunks/functions/csm_reverseLogDepth.wgsl`. Maps a [0,1] log-depth value
-// back to the hyperbolic [0,1] window-space NDC z a standard
-// inverse-projection consumer expects.
-fn logDepthReverse(logZ: f32, near: f32, far: f32) -> f32 {
-  if (far <= near) { return logZ; }
-  let log2FarDepthFromNearPlusOne = log2((far - near) + 1.0);
-  let depthFromNear = exp2(logZ * log2FarDepthFromNearPlusOne) - 1.0;
-  let depthFromCamera = depthFromNear + near;
-  return far * (1.0 - near / depthFromCamera) / (far - near);
-}
+// Canonical csm_postDepth supplies logDepthReverse.
+//>>include "chunks/functions/csm_postDepth"
 
 // The sampled depth as hyperbolic NDC z. The shared depth texture is
 // log-encoded by default (renderer-wide log depth), so it is reversed before
@@ -106,7 +101,7 @@ fn logDepthReverse(logZ: f32, near: f32, far: f32) -> f32 {
 // and useLogDepth are on AND a valid encode frustum is stashed; flags.y < 0.5
 // passes the depth through unchanged, the hyperbolic path.
 fn ssrNdcDepth(depth: f32) -> f32 {
-  if (ssr.flags.y > 0.5) {
+  if (ssr.flags.y > 0.5 && ssr.flags.y < 1.5) {
     return logDepthReverse(depth, ssr.flags.z, ssr.flags.w);
   }
   return depth;
@@ -123,6 +118,9 @@ fn reconstructViewPosition(uv: vec2<f32>, depth: f32) -> vec3<f32> {
 // Project view-space position to screen UV + depth
 fn projectToScreen(viewPos: vec3<f32>) -> vec3<f32> {
   let clipPos = ssr.projection * vec4<f32>(viewPos, 1.0);
+  if (clipPos.w <= 1.0e-6) {
+    return vec3<f32>(-1.0, -1.0, -1.0);
+  }
   return vec3<f32>(ssrNdcToUV(clipPos.xy / clipPos.w), clipPos.z / clipPos.w);
 }
 
@@ -157,75 +155,188 @@ fn fresnelFade(NdotV: f32) -> f32 {
   return pow(1.0 - clamp(NdotV, 0.0, 1.0), power);
 }
 
-// Linear ray march with binary refinement
+fn loadDepthUv(uv: vec2<f32>) -> f32 {
+  let dims = textureDimensions(depthTex);
+  let maxCoord = vec2<i32>(max(dims, vec2<u32>(1u))) - vec2<i32>(1);
+  let coord = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), maxCoord);
+  return textureLoad(depthTex, coord, 0).r;
+}
+
+fn isSsrSkyDepth(d: f32) -> bool {
+  return select(d >= 0.999 || d <= 1.0e-5, d <= 0.0, ssr.flags.y > 1.5);
+}
+
+fn evaluateSsrBeckmannNormal(
+  pixelCoord: vec2<f32>,
+  normal: vec3<f32>,
+  viewDir: vec3<f32>,
+  roughness: f32,
+) -> vec3<f32> {
+  if (roughness <= 0.02) {
+    return normal;
+  }
+  let u1 = fract(0.5 + pixelCoord.x * 0.75487766 + pixelCoord.y * 0.56984029);
+  let u2 = fract(0.5 + pixelCoord.x * 0.56984029 + pixelCoord.y * 0.75487766);
+  let alpha = clamp(roughness * roughness, 0.0004, 0.36);
+  let phi = u1 * 6.2831853;
+  let r = alpha * 0.18 * sqrt(max(-log(max(1.0 - u2 * 0.85, 1.0e-4)), 0.0));
+  let upRef = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(normal.y) > 0.9);
+  let tangent = normalize(cross(upRef, normal));
+  let bitangent = cross(normal, tangent);
+  let microN = normalize(normal + tangent * (cos(phi) * r) + bitangent * (sin(phi) * r));
+  return select(normal, microN, dot(-viewDir, microN) > 0.02);
+}
+
+fn sampleSsrGrazingSafeBilateral(
+  hitUV: vec2<f32>,
+  centerEyeDist: f32,
+  roughness: f32,
+) -> vec3<f32> {
+  let centerColor = textureSampleLevel(colorTex, texSampler, hitUV, 0.0).rgb;
+  if (roughness <= 0.01) {
+    return centerColor;
+  }
+  let baseRadiusPx = clamp(roughness * 4.5, 0.75, 2.5);
+  let refDepth = max(centerEyeDist, 1.0e-3);
+  var sumColor = centerColor;
+  var sumWeight: f32 = 1.0;
+  let offsets = array<vec2<f32>, 4>(
+    vec2<f32>(1.0, 0.0),
+    vec2<f32>(-1.0, 0.0),
+    vec2<f32>(0.0, 1.0),
+    vec2<f32>(0.0, -1.0),
+  );
+  // Two-pass inline A-Trous wavelet taps (strides 1x and 2x) with depth and
+  // luminance edge-stopping preserve crisp shoreline boundaries while
+  // suppressing grazing VNDF sparkle on rippled water.
+  for (var level: i32 = 0; level < 2; level++) {
+    let levelScale = select(1.0, 2.0, level == 1) * baseRadiusPx;
+    let stepUV = ssr.resolution.zw * levelScale;
+    let kernelWeight = select(0.65, 0.35, level == 1);
+    for (var k: i32 = 0; k < 4; k++) {
+      let suv = clamp(hitUV + offsets[k] * stepUV, vec2<f32>(0.001), vec2<f32>(0.999));
+      let sd = loadDepthUv(suv);
+      if (!isSsrSkyDepth(sd)) {
+        let sEyeDist = abs(reconstructViewPosition(suv, sd).z);
+        let sColor = textureSampleLevel(colorTex, texSampler, suv, 0.0).rgb;
+        let dLuma = abs(dot(sColor - centerColor, vec3<f32>(0.2126, 0.7152, 0.0722)));
+        let wDepth = exp(-4.0 * abs(centerEyeDist - sEyeDist) / refDepth);
+        let wColor = exp(-2.5 * dLuma);
+        let w = kernelWeight * wDepth * wColor;
+        sumColor += sColor * w;
+        sumWeight += w;
+      }
+    }
+  }
+  return sumColor / max(sumWeight, 1.0e-4);
+}
+
+// Adaptive progressive ray march with binary refinement (`Eomer-P0-1`, `P0-2`, `P1-6`)
 fn traceRay(
   origin: vec3<f32>,
   direction: vec3<f32>,
+  normal: vec3<f32>,
+  roughness: f32,
 ) -> vec4<f32> {
-  let maxDist = ssr.params.x;     // default 50.0
-  let thickness = ssr.params.y;    // default 0.5
-  let maxSteps = i32(ssr.params.z); // default 64
-  let stride = ssr.params.w;       // default 2.0
+  let maxDist = ssr.params.x;       // default 200.0
+  let thickness = ssr.params.y;     // default 0.5
+  let maxSteps = i32(ssr.params.z); // default 96
+  let stride = ssr.params.w;        // default 2.0
 
-  var rayPos = origin;
-  let step = direction * stride;
+  // Scale effective reach with eye depth so distant horizontal water can still
+  // reach reflectors beyond 200 m while keeping Scene.ssrMaxDistance linear.
+  let rangeScale = clamp(abs(origin.z) / 140.0, 1.0, 3.5);
+  let effectiveMaxDist = maxDist * rangeScale;
+  if (effectiveMaxDist <= 0.0 || maxSteps <= 0 || stride <= 0.0) {
+    return vec4<f32>(0.0);
+  }
 
-  // Linear march
+  // Bias slightly off-surface along normal to prevent 1-texel self-intersection.
+  let surfaceBias = max(0.05, abs(origin.z) * 0.001);
+  var rayPos = origin + normal * surfaceBias;
+  var traveled: f32 = 0.0;
+  let denomSteps = f32(max(maxSteps - 1, 1));
+
   var hitUV = vec2<f32>(0.0);
+  var hitEyeDist: f32 = 0.0;
   var hit = false;
 
   for (var i: i32 = 0; i < maxSteps; i++) {
-    rayPos += step;
+    let t = f32(i) / denomSteps;
+    let curStepLen = stride * (0.4 + 1.6 * t) * rangeScale;
+    let curStep = direction * curStepLen;
+    rayPos += curStep;
+    traveled += curStepLen;
 
-    // Check max distance
-    if (length(rayPos - origin) > maxDist) { break; }
+    // Check max distance and guard against crossing behind the camera plane (w <= 0)
+    if (traveled > effectiveMaxDist || rayPos.z >= -1.0e-3) { break; }
 
+    let effectiveThickness = max(thickness, curStepLen * 1.35);
     let screenCoord = projectToScreen(rayPos);
     let uv = screenCoord.xy;
 
     // Out of screen bounds
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) { break; }
 
-    let sampleDepth = textureSampleLevel(depthTex, texSampler, uv, 0.0).r;
+    let sampleDepth = loadDepthUv(uv);
+    if (isSsrSkyDepth(sampleDepth)) { continue; }
     let sampleViewPos = reconstructViewPosition(uv, sampleDepth);
 
-    // Depth difference between ray and scene
-    let depthDiff = rayPos.z - sampleViewPos.z;
+    // In right-handed eye space (-Z forward), a ray that has crossed behind
+    // the sampled surface satisfies rayPos.z < sampleViewPos.z, i.e., positive
+    // penetration `sampleViewPos.z - rayPos.z`.
+    let depthDiff = sampleViewPos.z - rayPos.z;
 
-    // Hit: ray is behind the surface within thickness
-    if (depthDiff > 0.0 && depthDiff < thickness) {
+    // Hit: ray is behind the surface within effectiveThickness
+    if (depthDiff > 0.0 && depthDiff < effectiveThickness) {
       hitUV = uv;
+      hitEyeDist = abs(sampleViewPos.z);
       hit = true;
 
-      // Binary refinement: five depth samples steer six bisection steps of
-      // half, a quarter, ... 1/64 of the march step, so the refined hit lies
-      // within 1/64 of a march step of the depth crossing between the last
-      // two march positions. The first step needs no sample: the march
-      // position is on the hit's side by definition.
+      // Binary refinement: five depth samples steer six bisection steps starting
+      // from half of this iteration's `curStep` vector so adaptive-step hits
+      // converge within 1/64 of `curStep`.
       var refinedPos = rayPos;
-      var refinedStep = step * 0.5;
+      var refinedStep = curStep * 0.5;
       var refinedDiff = depthDiff;
       for (var r: i32 = 0; r < 5; r++) {
         refinedPos = ssrBisectStep(refinedPos, refinedStep, refinedDiff, depthDiff);
         refinedStep *= 0.5;
+        if (refinedPos.z >= -1.0e-3) {
+          refinedDiff = -1.0;
+          continue;
+        }
 
         let rScreen = projectToScreen(refinedPos);
-        let rDepth = textureSampleLevel(depthTex, texSampler, rScreen.xy, 0.0).r;
-        let rViewPos = reconstructViewPosition(rScreen.xy, rDepth);
-        refinedDiff = refinedPos.z - rViewPos.z;
+        if (
+          rScreen.x >= 0.0 && rScreen.x <= 1.0 &&
+          rScreen.y >= 0.0 && rScreen.y <= 1.0
+        ) {
+          let rDepth = loadDepthUv(rScreen.xy);
+          if (!isSsrSkyDepth(rDepth)) {
+            let rViewPos = reconstructViewPosition(rScreen.xy, rDepth);
+            refinedDiff = rViewPos.z - refinedPos.z;
+            hitEyeDist = abs(rViewPos.z);
+          } else {
+            refinedDiff = -1.0;
+          }
+        } else {
+          refinedDiff = -1.0;
+        }
       }
       refinedPos = ssrBisectStep(refinedPos, refinedStep, refinedDiff, depthDiff);
-
-      hitUV = projectToScreen(refinedPos).xy;
+      if (refinedPos.z < -1.0e-3) {
+        hitUV = clamp(projectToScreen(refinedPos).xy, vec2<f32>(0.0), vec2<f32>(1.0));
+      }
       break;
     }
   }
 
   if (!hit) { return vec4<f32>(0.0); }
 
-  let reflectedColor = textureSampleLevel(colorTex, texSampler, hitUV, 0.0).rgb;
+  let reflectedColor = sampleSsrGrazingSafeBilateral(hitUV, hitEyeDist, roughness);
   let edgeFade = screenEdgeFade(hitUV);
-  let distFade = 1.0 - smoothstep(maxDist * 0.5, maxDist, length(rayPos - origin));
+  let distFade = 1.0 - smoothstep(effectiveMaxDist * 0.7, effectiveMaxDist, traveled);
 
   return vec4<f32>(reflectedColor, edgeFade * distFade);
 }
@@ -235,10 +346,15 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   let uv = input.uv;
   let originalColor = textureSample(colorTex, texSampler, uv).rgb;
 
-  let depth = textureSampleLevel(depthTex, texSampler, uv, 0.0).r;
+  let depth = loadDepthUv(uv);
 
   // Sky (depth == 1.0 or 0.0 depending on reversed-Z) — no reflection
-  if (depth >= 0.999 || depth <= 0.001) {
+  let isSky = select(
+    depth >= 0.999 || depth <= 0.001,
+    depth <= 0.0,
+    ssr.flags.y > 1.5,
+  );
+  if (isSky) {
     return vec4<f32>(originalColor, 1.0);
   }
 
@@ -252,20 +368,32 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   var normal: vec3<f32>;
   if (ssr.flags.x < 0.5) {
     let invRes = ssr.resolution.zw;
-    let depthDx = textureSampleLevel(
-      depthTex, texSampler, uv + vec2<f32>(invRes.x, 0.0), 0.0,
-    ).r;
-    let depthDy = textureSampleLevel(
-      depthTex, texSampler, uv + vec2<f32>(0.0, invRes.y), 0.0,
-    ).r;
-    let viewPosDx = reconstructViewPosition(
-      uv + vec2<f32>(invRes.x, 0.0), depthDx,
-    );
-    let viewPosDy = reconstructViewPosition(
-      uv + vec2<f32>(0.0, invRes.y), depthDy,
-    );
-    let dPosDx = viewPosDx - viewPos;
-    let dPosDy = viewPosDy - viewPos;
+    let uvDxPos = uv + vec2<f32>(invRes.x, 0.0);
+    let depthDxPos = loadDepthUv(uvDxPos);
+    var dPosDx: vec3<f32>;
+    if (!isSsrSkyDepth(depthDxPos)) {
+      dPosDx = reconstructViewPosition(uvDxPos, depthDxPos) - viewPos;
+    } else {
+      let uvDxNeg = uv - vec2<f32>(invRes.x, 0.0);
+      let depthDxNeg = loadDepthUv(uvDxNeg);
+      if (isSsrSkyDepth(depthDxNeg)) {
+        return vec4<f32>(originalColor, 1.0);
+      }
+      dPosDx = viewPos - reconstructViewPosition(uvDxNeg, depthDxNeg);
+    }
+    let uvDyPos = uv + vec2<f32>(0.0, invRes.y);
+    let depthDyPos = loadDepthUv(uvDyPos);
+    var dPosDy: vec3<f32>;
+    if (!isSsrSkyDepth(depthDyPos)) {
+      dPosDy = reconstructViewPosition(uvDyPos, depthDyPos) - viewPos;
+    } else {
+      let uvDyNeg = uv - vec2<f32>(0.0, invRes.y);
+      let depthDyNeg = loadDepthUv(uvDyNeg);
+      if (isSsrSkyDepth(depthDyNeg)) {
+        return vec4<f32>(originalColor, 1.0);
+      }
+      dPosDy = viewPos - reconstructViewPosition(uvDyNeg, depthDyNeg);
+    }
     let n = cross(dPosDy, dPosDx);
     let nLenSq = dot(n, n);
     if (nLenSq < 1.0e-8) {
@@ -305,11 +433,17 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   let viewDir = normalize(viewPos);
   let NdotV = abs(dot(normal, -viewDir));
 
-  // Reflect the view direction
-  let reflectDir = reflect(viewDir, normal);
+  var roughness: f32 = 0.0;
+  if (ssr.flags.x > 0.5) {
+    roughness = textureSampleLevel(normalTex, texSampler, uv, 0.0).w;
+  }
+
+  // Reflect the view direction around the Beckmann micro-roughness facet normal
+  let microNormal = evaluateSsrBeckmannNormal(input.position.xy, normal, viewDir, roughness);
+  let reflectDir = reflect(viewDir, microNormal);
 
   // Trace the reflected ray
-  let result = traceRay(viewPos, reflectDir);
+  let result = traceRay(viewPos, reflectDir, normal, roughness);
 
   // Combine with the Fresnel-weighted reflection strength and the roughness
   // attenuation. Roughness comes from the G-buffer when `flags.x > 0.5`, and
@@ -317,10 +451,6 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   // no roughness signal.
   let reflectionStrength = ssr.params2.z; // default 0.5
   let fresnel = fresnelFade(NdotV);
-  var roughness: f32 = 0.0;
-  if (ssr.flags.x > 0.5) {
-    roughness = textureSampleLevel(normalTex, texSampler, uv, 0.0).w;
-  }
   // Smooth → 1.0 reflectance contribution; rough → fades toward 0.
   // We already early-returned for roughness > 0.6 above, so the
   // roughness here is in [0, 0.6]. Map linearly to a [1, 0] attenuator
@@ -328,6 +458,14 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   let roughnessAttenuation = 1.0 - clamp(roughness / 0.6, 0.0, 1.0);
   let blendFactor = result.a * fresnel * reflectionStrength * roughnessAttenuation;
 
+//>>ifdef SHADER_F16
+  let f16Max = vec3<f32>(65000.0);
+  let orig16 = vec3<f16>(clamp(originalColor, vec3<f32>(0.0), f16Max));
+  let hit16 = vec3<f16>(clamp(result.rgb, vec3<f32>(0.0), f16Max));
+  let finalColor = mix(orig16, hit16, f16(blendFactor));
+  return vec4<f32>(vec3<f32>(finalColor), 1.0);
+//>>else
   let finalColor = mix(originalColor, result.rgb, blendFactor);
   return vec4<f32>(finalColor, 1.0);
+//>>endif
 }

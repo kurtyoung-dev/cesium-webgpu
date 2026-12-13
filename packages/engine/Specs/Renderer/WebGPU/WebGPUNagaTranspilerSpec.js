@@ -20,14 +20,14 @@ void main() {
   gl_Position = vec4(aPos, 1.0);
 }`;
 
-  it("returns a result object on the first call (cached=false)", async function () {
+  it("transpiles valid GLSL 450 to WGSL on the first call (cached=false)", async function () {
     const result = await transpileGLSL(SAMPLE_VS, "vertex");
     expect(result).toBeDefined();
     expect(result.cached).toBe(false);
-    // wgsl is null when naga-wasm isn't installed; that's the documented
-    // fallback path. Either outcome is valid for the spike — we're
-    // primarily verifying the loader handles "package missing" cleanly.
-    expect(result.wgsl === null || typeof result.wgsl === "string").toBe(true);
+    expect(typeof result.wgsl).toBe("string");
+    expect(result.wgsl).toContain("@vertex");
+    expect(isNagaReady()).toBe(true);
+    expect(isNagaUnavailable()).toBe(false);
   });
 
   it("caches the result so a second call returns cached=true", async function () {

@@ -19,6 +19,8 @@
 // two gates (DISTANCE_DISPLAY_CONDITION + EYE_DISTANCE_TRANSLUCENCY)
 // match the WebGL `PolylineVS.glsl` ifdef set.
 
+override OVR_NEAR_DEPTH_NDC: f32 = 0.0;
+
 struct CameraUniforms {
   mvpRelativeToEye: mat4x4<f32>,
   encodedCameraHigh: vec3<f32>,
@@ -123,6 +125,7 @@ fn czm_nearFarScalar(scalar: vec4<f32>, distSq: f32) -> f32 {
 
 @vertex
 fn vertexMain(input: VertexInput) -> VertexOutput {
+  _ = OVR_NEAR_DEPTH_NDC;
   var output: VertexOutput;
 
   let lineWidth = input.startPosHighAndWidth.w;
@@ -221,18 +224,18 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   // squaring would erase the sign and make the WebGL-parity branch unreachable.
   let disableRawDP = input.perInstanceFlags.x;
   if (disableRawDP < 0.0) {
-    finalPos.z = finalPos.w;
+    finalPos.z = finalPos.w * OVR_NEAR_DEPTH_NDC;
   } else if (disableRawDP != 0.0) {
     let disableDepthSqDP = disableRawDP * disableRawDP;
     if (camDistSq < disableDepthSqDP) {
-      finalPos.z = finalPos.w;
+      finalPos.z = finalPos.w * OVR_NEAR_DEPTH_NDC;
     }
   } else if (camera.minimumDisableDepthTestDistance != 0.0) {
     let frameMinSqDP =
       camera.minimumDisableDepthTestDistance *
       camera.minimumDisableDepthTestDistance;
     if (camDistSq < frameMinSqDP) {
-      finalPos.z = finalPos.w;
+      finalPos.z = finalPos.w * OVR_NEAR_DEPTH_NDC;
     }
   }
   //>>endif
@@ -371,6 +374,7 @@ struct VelocityVertexOutput {
 
 @vertex
 fn vertexVelocityMain(input: VelocityVertexInput) -> VelocityVertexOutput {
+  _ = OVR_NEAR_DEPTH_NDC;
   var output: VelocityVertexOutput;
 
   let lineWidth = input.startPosHighAndWidth.w;

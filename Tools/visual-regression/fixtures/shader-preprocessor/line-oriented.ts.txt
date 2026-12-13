@@ -52,8 +52,10 @@ import {
   resolveDefineBit,
   resolveDefineBitHi,
   resolveDefineBitExt,
+  resolveDefineBitExt2,
   type ShaderDefineLoMask,
 } from "./WebGPUShaderDefines.js";
+import { resolveWgslIncludeChunk } from "./WebGPUWgslIncludeChunks.js";
 
 // Directive lines look like:
 //   //>>ifdef FLAG_NAME
@@ -65,6 +67,65 @@ import {
 // immediate parser error rather than a silent-false match.
 const DIRECTIVE_PATTERN =
   /^\s*\/\/>>\s*(ifdef|else|endif)(?:\s+([A-Z_][A-Z0-9_]*))?\s*$/;
+const INCLUDE_PATTERN =
+  /^\s*\/\/>>\s*include\s+["']([^"']+)["']\s*$/;
+
+function expandIncludesReference(
+  source: string,
+  originLabel: string,
+  activeStack: Set<string>,
+  included: Set<string>,
+): string {
+  if (!source.includes("//>>include")) {
+    return source;
+  }
+
+  const lines = source.split("\n");
+  const out: string[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const match = INCLUDE_PATTERN.exec(line);
+    if (!match) {
+      out.push(line);
+      continue;
+    }
+
+    const chunkName = match[1];
+    if (activeStack.has(chunkName)) {
+      const chain = [...activeStack, chunkName].join(" -> ");
+      throw new Error(
+        `WGSL preprocessor: cyclic //>>include "${chunkName}" at ${originLabel}:${i + 1} (${chain})`,
+      );
+    }
+
+    if (included.has(chunkName)) {
+      continue;
+    }
+
+    const chunkSource = resolveWgslIncludeChunk(chunkName);
+    if (chunkSource === undefined) {
+      throw new Error(
+        `WGSL preprocessor: unknown //>>include "${chunkName}" at ${originLabel}:${i + 1}`,
+      );
+    }
+
+    included.add(chunkName);
+    activeStack.add(chunkName);
+    const expandedChunk = expandIncludesReference(
+      chunkSource,
+      chunkName,
+      activeStack,
+      included,
+    );
+    activeStack.delete(chunkName);
+    if (expandedChunk.length > 0) {
+      out.push(expandedChunk);
+    }
+  }
+
+  return out.join("\n");
+}
 
 interface Frame {
   conditionWasTrue: boolean;
@@ -98,8 +159,15 @@ export function preprocess(
   defines: ShaderDefineLoMask,
   definesHi: number = 0,
   definesExt: number = 0,
+  definesExt2: number = 0,
 ): string {
-  const lines = source.split("\n");
+  const expandedSource = expandIncludesReference(
+    source,
+    "<root>",
+    new Set<string>(),
+    new Set<string>(),
+  );
+  const lines = expandedSource.split("\n");
   const output: string[] = [];
   const stack: Frame[] = [];
 
@@ -137,9 +205,12 @@ export function preprocess(
         // preprocessor result is cached per (source, defines, definesHi)
         // by the module cache, so none of this is hot.
         let conditionWasTrue: boolean;
+        const ext2Bit = resolveDefineBitExt2(flag);
         const extBit = resolveDefineBitExt(flag);
         const hiBit = resolveDefineBitHi(flag);
-        if (extBit !== undefined) {
+        if (ext2Bit !== undefined) {
+          conditionWasTrue = (definesExt2 & ext2Bit) !== 0;
+        } else if (extBit !== undefined) {
           conditionWasTrue = (definesExt & extBit) !== 0;
         } else if (hiBit !== undefined) {
           conditionWasTrue = (definesHi & hiBit) !== 0;

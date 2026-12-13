@@ -33,6 +33,7 @@ import { Cartesian3, EncodedCartesian3, Matrix4 } from "@cesium/core";
 import Pass from "../Pass.js";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
 import { m4Values } from "./webgpuTypeHelpers.js";
+import { createQuadVB } from "./WebGPUUnitGeometryCache.js";
 import FlowFieldAdvectWGSL from "../../Shaders/WebGPU/FlowFieldAdvect.js";
 import FlowFieldRenderWGSL from "../../Shaders/WebGPU/FlowFieldRender.js";
 import {
@@ -48,6 +49,7 @@ import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
 import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
 import { getAvailableFrameCommandEncoder } from "./WebGPUFrameCommandEncoder.js";
+import { resolveSceneDepthStencil } from "./WebGPUDepthConfig.js";
 import type {
   WebGPURenderPipelineCache,
   WebGPURenderPipelineDescriptor,
@@ -160,17 +162,6 @@ const QUAD_VERTEX_LAYOUT: GPUVertexBufferLayout[] = [
     ],
   },
 ];
-
-function createQuadVB(device: GPUDevice): GPUBuffer {
-  const v = new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]);
-  const buf = device.createBuffer({
-    label: "FlowField quad VB",
-    size: v.byteLength,
-    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-  });
-  device.queue.writeBuffer(buf, 0, v);
-  return buf;
-}
 
 /**
  * Upload the velocity field image into an rgba8unorm texture (once, or when
@@ -304,7 +295,7 @@ function tryResolveRenderPipeline(
         }
       : undefined,
     primitive: desc.primitive,
-    depthStencil: desc.depthStencil,
+    depthStencil: resolveSceneDepthStencil(device, desc.depthStencil),
     multisample: desc.multisample,
   });
   return true;

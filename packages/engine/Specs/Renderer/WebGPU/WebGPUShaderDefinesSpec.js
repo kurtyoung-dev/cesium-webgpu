@@ -370,6 +370,20 @@ describe("Renderer/WebGPU/WebGPUShaderDefines", function () {
       expect(ShaderDefineExt.CLOUD_SINGLE_DECK_PREVIEW).toBe(1 << 19);
       expect(ShaderDefineExt.CLOUD_REALIZED_PREVIEW).toBe(1 << 20);
       expect(ShaderDefineExt.CLOUD_SINGLE_DECK_FULL).toBe(1 << 14);
+      expect(ShaderDefineExt.WATER_TOROIDAL_CLIPMAP).toBe(1 << 21);
+      expect(ShaderDefineExt.OCEAN_ELLIPSOIDAL_CDLOD).toBe(1 << 22);
+      expect(ShaderDefineExt.WATER_SCENE_VOLUME).toBe(1 << 23);
+      expect(ShaderDefineExt.GLOBE_IMAGERY_ARRAY).toBe(1 << 24);
+      expect(ShaderDefineExt.IBL_SH_SUBGROUPS).toBe(1 << 25);
+      expect(ShaderDefineExt.PRIMITIVE_LIT_SHADING).toBe(1 << 26);
+      expect(ShaderDefineExt.MODEL_SCENE_IBL).toBe(1 << 27);
+      expect(ShaderDefineExt.DUAL_SOURCE_OIT).toBe(1 << 28);
+      expect(ShaderDefineExt.SHADER_F16).toBe(1 << 30);
+      expect(ShaderDefineExt.CLOUD_REVERSE_Z_DEPTH).toBe(1 << 15);
+      expect(ShaderDefineExt.GLOBE_SURFACE_WEATHERING).toBe(1 << 29);
+      expect(ShaderDefineExt.CLOUD_REGIONAL_WEATHER_COVERAGE).toBe(1 << 16);
+      expect(ShaderDefineExt.CLOUD_REGIONAL_CONDENSATE).toBe(1 << 17);
+      expect(ShaderDefineExt.CLOUD_REGIONAL_FORMATION_GUIDE).toBe(1 << 18);
       expect(Object.keys(ShaderDefineExt)).toEqual([
         "CLOUD_WEATHER_MATERIAL",
         "CLOUD_GEOGRAPHIC_FIBRES",
@@ -388,20 +402,37 @@ describe("Renderer/WebGPU/WebGPUShaderDefines", function () {
         "CLOUD_SINGLE_DECK_PREVIEW",
         "CLOUD_REALIZED_PREVIEW",
         "CLOUD_SINGLE_DECK_FULL",
+        "WATER_TOROIDAL_CLIPMAP",
+        "OCEAN_ELLIPSOIDAL_CDLOD",
+        "WATER_SCENE_VOLUME",
+        "GLOBE_IMAGERY_ARRAY",
+        "IBL_SH_SUBGROUPS",
+        "PRIMITIVE_LIT_SHADING",
+        "MODEL_SCENE_IBL",
+        "DUAL_SOURCE_OIT",
+        "SHADER_F16",
+        "CLOUD_REVERSE_Z_DEPTH",
+        "GLOBE_SURFACE_WEATHERING",
+        "CLOUD_REGIONAL_WEATHER_COVERAGE",
+        "CLOUD_REGIONAL_CONDENSATE",
+        "CLOUD_REGIONAL_FORMATION_GUIDE",
       ]);
     });
 
     it("pins every declared ext define (no unpinned additions)", function () {
-      expect(Object.keys(ShaderDefineExt).length).toBe(17);
+      expect(Object.keys(ShaderDefineExt).length).toBe(31);
     });
 
-    it("uses unique powers of two within the cloud cache packing bound", function () {
+    it("uses unique powers of two within the ext define word", function () {
       const bits = Object.values(ShaderDefineExt);
       expect(new Set(bits).size).toBe(bits.length);
-      for (const bit of bits) {
+      for (const [name, bit] of Object.entries(ShaderDefineExt)) {
         expect(bit & (bit - 1)).toBe(0);
         expect(bit).toBeGreaterThan(0);
-        expect(bit).toBeLessThan(1 << 21);
+        expect(bit).toBeLessThanOrEqual(1 << 30);
+        if (name.startsWith("CLOUD_")) {
+          expect(bit).toBeLessThan(1 << 21);
+        }
       }
     });
 

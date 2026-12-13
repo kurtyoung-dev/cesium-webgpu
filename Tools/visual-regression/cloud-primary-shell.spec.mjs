@@ -37,10 +37,13 @@ const shaderPath = path.join(
   root,
   "packages/engine/Source/Shaders/WebGPU/Environment/ProceduralClouds.wgsl",
 );
+import { readCloudRendererFamilySourceSync } from "./lib/cloud-renderer-family-source.mjs";
+
 const rendererPath = path.join(
   root,
   "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
 );
+void rendererPath;
 
 function dot(a, b) {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -519,21 +522,7 @@ test("visible and shadow WGSL both use the same oblate shell intersections", () 
 });
 
 test("renderer preserves the WGS84 rows and appends the C13-37 phase layout", () => {
-  const renderer = [
-    "WebGPUProceduralCloudRenderer.ts",
-    // The renderer's moved declarations live in these companions.
-    "WebGPUCloudCacheTypes.ts",
-    "WebGPUCloudBindGroupFactory.ts",
-    "WebGPUCloudDestroyLifecycle.ts",
-    "WebGPUCloudTemporalAndAttachments.ts",
-    "WebGPUCloudRegionalAndWeatherTextures.ts",
-    "WebGPUCloudShadowDispatch.ts",
-    "WebGPUCloudCompositeAndMaskPass.ts",
-  ]
-    .map((file) =>
-      fs.readFileSync(path.join(path.dirname(rendererPath), file), "utf8"),
-    )
-    .join("\n");
+  const renderer = readCloudRendererFamilySourceSync();
 
   // C13-16 appended one 16-byte per-genus morphology row at the tail, and
   // C13-N10 (2026-09-12) appended a second, the tier lighting row at 172-175.

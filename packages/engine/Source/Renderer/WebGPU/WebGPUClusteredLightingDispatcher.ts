@@ -32,7 +32,7 @@ import {
   getClusteredLightingBGL,
   buildClusteredLightingBindGroup,
 } from "./WebGPUClusteredLightingBGL.js";
-import { getLTCLUTBytes, LTC_LUT_SIZE } from "./WebGPULTCLUTData.js";
+const LTC_LUT_SIZE = 64;
 
 // Uniform buffer holds ClusteredParams: 2 vec4 = 32 bytes. Padded to
 // 256-byte minimum alignment.
@@ -153,6 +153,7 @@ export class WebGPUClusteredLightingDispatcher {
   /** LUT texture is created lazily the first time an area light appears. */
   private _ltcTexture: GPUTexture | null = null;
   private _ltcView: GPUTextureView | null = null;
+  private _ltcLoading: Promise<void> | null = null;
 
   constructor(device: GPUDevice) {
     this._device = device;
@@ -255,17 +256,24 @@ export class WebGPUClusteredLightingDispatcher {
       dimension: "2d",
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
     });
-    const bytes = getLTCLUTBytes();
-    // 8 bytes per texel (rgba16float). writeTexture has no 256-byte
-    // bytesPerRow alignment requirement.
-    device.queue.writeTexture(
-      { texture: tex },
-      bytes,
-      { bytesPerRow: size * 8, rowsPerImage: size },
-      { width: size, height: size, depthOrArrayLayers: 2 },
-    );
     this._ltcTexture = tex;
     this._ltcView = tex.createView({ dimension: "2d-array" });
+    this._ltcLoading = import("./WebGPULTCLUTData.js")
+      .then(({ getLTCLUTBytes }) => {
+        if (this._ltcTexture !== tex) {
+          return;
+        }
+        const bytes = getLTCLUTBytes();
+        // 8 bytes per texel (rgba16float). writeTexture has no 256-byte
+        // bytesPerRow alignment requirement.
+        device.queue.writeTexture(
+          { texture: tex },
+          bytes,
+          { bytesPerRow: size * 8, rowsPerImage: size },
+          { width: size, height: size, depthOrArrayLayers: 2 },
+        );
+      })
+      .catch(() => {});
   }
 
   /**

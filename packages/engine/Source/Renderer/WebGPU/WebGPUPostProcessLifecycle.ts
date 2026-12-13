@@ -28,6 +28,8 @@ import {
   createIdentityBlitPipeline,
   retargetSinglePassStages,
 } from "./WebGPUPostProcessFormatPipelines.js";
+import type { WebGPUPostProcessFrameGraph } from "./WebGPUPostProcessFrameGraph.js";
+import { destroyRealismStages } from "./WebGPUPostProcessRealismChain.js";
 
 /**
  * The pipeline state the recreate protocol and teardown read and write.
@@ -45,6 +47,7 @@ export interface LifecycleHost {
   _destroyTextures(): void;
   _device: GPUDevice | null;
   _dofEffect: DepthOfFieldEffect | null;
+  _frameGraph?: WebGPUPostProcessFrameGraph;
   _fxaaStage: CompiledStage | null;
   _godRayEffect: GodRayEffect | null;
   _hdr: boolean;
@@ -54,7 +57,9 @@ export interface LifecycleHost {
   _identityBGL: GPUBindGroupLayout | null;
   _identityCachedBindGroup: GPUBindGroup | null;
   _identityCachedSourceView: GPUTextureView | null;
+  _identityFormat?: GPUTextureFormat;
   _identityPipeline: GPURenderPipeline | null;
+  _identityPipelineByMode?: Map<number, GPURenderPipeline>;
   _intermediateFormat: GPUTextureFormat;
   _isDestroyed: boolean;
   _libraryStages: WebGPULibraryPostProcessStage[];
@@ -69,7 +74,9 @@ export interface LifecycleHost {
   _taaEffect: WebGPUTAAEffect | null;
   _tonemapStage: CompiledStage | null;
   _width: number;
+  _initialized?: boolean;
   clearLibraryStages(): void;
+  clearUserWGSLStages(): void;
   initialize(
     device: GPUDevice,
     width: number,
@@ -112,10 +119,11 @@ export function initializePipeline(
     host._height !== height ||
     host._hdr !== highDynamicRange;
 
-  if (!needsRecreate && host._pingTexture) return;
+  if (!needsRecreate && host._initialized) return;
 
   if (outputChanged) {
     host._identityPipeline = null;
+    host._identityPipelineByMode?.clear();
     host._identityCachedBindGroup = null;
     host._identityCachedSourceView = null;
   }
@@ -192,22 +200,25 @@ export function initializePipeline(
     );
   }
 
-  const textureDesc: GPUTextureDescriptor = {
-    size: { width, height },
-    format: intermediateFormat,
-    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-  };
+  if (!host._frameGraph) {
+    const textureDesc: GPUTextureDescriptor = {
+      size: { width, height },
+      format: intermediateFormat,
+      usage:
+        GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    };
 
-  host._pingTexture = device.createTexture({
-    ...textureDesc,
-    label: "PostProcess-Ping",
-  });
-  host._pongTexture = device.createTexture({
-    ...textureDesc,
-    label: "PostProcess-Pong",
-  });
-  host._pingView = host._pingTexture.createView();
-  host._pongView = host._pongTexture.createView();
+    host._pingTexture = device.createTexture({
+      ...textureDesc,
+      label: "PostProcess-Ping",
+    });
+    host._pongTexture = device.createTexture({
+      ...textureDesc,
+      label: "PostProcess-Pong",
+    });
+    host._pingView = host._pingTexture.createView();
+    host._pongView = host._pongTexture.createView();
+  }
 
   if (!host._sampler) {
     host._sampler = device.createSampler({
@@ -223,7 +234,10 @@ export function initializePipeline(
     const blit = createIdentityBlitPipeline(device, canvasFormat);
     host._identityPipeline = blit.pipeline;
     host._identityBGL = blit.bindGroupLayout;
+    host._identityFormat = canvasFormat;
+    host._identityPipelineByMode?.set(0, blit.pipeline);
   }
+  host._initialized = true;
 }
 
 /**
@@ -300,8 +314,12 @@ export function followCanvasFormat(
 }
 
 export function destroyPipelineTextures(host: LifecycleHost): void {
-  host._pingTexture?.destroy();
-  host._pongTexture?.destroy();
+  if (host._frameGraph) {
+    host._frameGraph.destroyTransientPool();
+  } else {
+    host._pingTexture?.destroy();
+    host._pongTexture?.destroy();
+  }
   host._pingTexture = null;
   host._pongTexture = null;
   host._pingView = null;
@@ -310,9 +328,11 @@ export function destroyPipelineTextures(host: LifecycleHost): void {
 
 export function destroyPipeline(host: LifecycleHost): void {
   if (host._isDestroyed) return;
+  host._initialized = false;
   host._destroyTextures();
 
   host._tonemapStage?.uniformBuffer?.destroy();
+  host._colorGradingStage?.uniformBuffer?.destroy();
   host._fxaaStage?.uniformBuffer?.destroy();
   for (const stage of host._customStages) {
     stage.uniformBuffer?.destroy();
@@ -333,8 +353,9 @@ export function destroyPipeline(host: LifecycleHost): void {
   // allocations, so they are dropped with the rest.
   host._taaEffect?.destroy();
   host._motionBlurEffect?.destroy();
-  // Library-stage intermediates and uniform buffers.
+  // Library-stage and user-WGSL-stage intermediates and uniform buffers.
   host.clearLibraryStages();
+  host.clearUserWGSLStages();
   host._bloomEffect = null;
   host._aoEffect = null;
   host._dofEffect = null;
@@ -349,10 +370,13 @@ export function destroyPipeline(host: LifecycleHost): void {
   host._motionBlurEffect = null;
 
   host._tonemapStage = null;
+  host._colorGradingStage = null;
   host._fxaaStage = null;
   // Identity pipeline + BGL are lightweight GPU objects with no backing
   // buffers — the GC handles them. Null the references for safety.
+  destroyRealismStages(host);
   host._identityPipeline = null;
+  host._identityPipelineByMode?.clear();
   host._identityBGL = null;
   host._identityCachedBindGroup = null;
   host._identityCachedSourceView = null;

@@ -77,7 +77,15 @@ function ensureMorphTargetResources(
     primCache._morphVertexCount = vertexCount;
   }
 
-  // Create or update weights uniform buffer (every frame if weights change)
+  // Pack target weights into weightData first to detect whether weights changed
+  // since the previous frame. Track `_morphTargetCount` + `_morphVertexCount`
+  // too so initial creation or count changes never look unchanged.
+  const incomingWeights = defined(morphWeights) ? morphWeights : null;
+  const numWeights = Math.min(
+    incomingWeights ? incomingWeights.length : 0,
+    MAX_MORPH_TARGETS,
+  );
+  let weightsCreated = false;
   if (!defined(primCache._morphWeightBuffer)) {
     primCache._morphWeightBuffer = WebGPUBuffer.createUniformBuffer(
       device,
@@ -85,12 +93,8 @@ function ensureMorphTargetResources(
       "MorphTarget weights",
     );
     primCache._morphWeightData = new Float32Array(MORPH_UNIFORM_SIZE / 4);
+    weightsCreated = true;
   }
-  // Previous-frame weights mirror, for TAA velocity. The shader runs morph
-  // twice in vertexMain — once current, once previous — and needs the previous
-  // weights to compute the correct prevPositionMC. On the first frame previous
-  // aliases current, so velocity is zero rather than wildly wrong from zero
-  // deltas.
   if (!defined(primCache._morphWeightBufferPrev)) {
     primCache._morphWeightBufferPrev = WebGPUBuffer.createUniformBuffer(
       device,
@@ -98,47 +102,52 @@ function ensureMorphTargetResources(
       "MorphTarget weights (prev)",
     );
     primCache._morphWeightDataPrev = new Float32Array(MORPH_UNIFORM_SIZE / 4);
+    weightsCreated = true;
   }
 
-  // Save the current weights as previous before overwriting them with this
-  // frame's. Same swap pattern as `prevPackedJointMatrices` in the renderer.
-  if (!resetPreviousToCurrent) {
-    primCache._morphWeightDataPrev.set(primCache._morphWeightData);
-    device.queue.writeBuffer(
-      primCache._morphWeightBufferPrev.buffer,
-      0,
-      primCache._morphWeightDataPrev.buffer,
-      0,
-      MORPH_UNIFORM_SIZE,
-    );
-  }
-
-  // Pack weights into uniform buffer
   const weightData = primCache._morphWeightData;
-  weightData.fill(0);
-  // First 8 floats: weights (2 × vec4)
-  const numWeights = Math.min(
-    defined(morphWeights) ? morphWeights.length : 0,
-    MAX_MORPH_TARGETS,
-  );
-  for (let i = 0; i < numWeights; i++) {
-    weightData[i] = morphWeights[i];
+  let weightsChanged = weightsCreated;
+  if (!weightsChanged) {
+    if (weightData[8] !== targetCount || weightData[9] !== vertexCount) {
+      weightsChanged = true;
+    } else {
+      for (let i = 0; i < MAX_MORPH_TARGETS; i++) {
+        const w = i < numWeights ? incomingWeights[i] : 0;
+        if (weightData[i] !== w) {
+          weightsChanged = true;
+          break;
+        }
+      }
+    }
   }
-  // Float 8: target count, Float 9: vertex count
-  weightData[8] = targetCount;
-  weightData[9] = vertexCount;
-  device.queue.writeBuffer(
-    primCache._morphWeightBuffer.buffer,
-    0,
-    weightData.buffer,
-    0,
-    MORPH_UNIFORM_SIZE,
-  );
 
-  // After one or more rejected frames the previous GPU pose is the last visible
-  // pose, not t-1. Reset it to the just-packed current pose so TAA sees zero
-  // velocity on readmission instead of a multi-frame jump.
-  if (resetPreviousToCurrent) {
+  if (resetPreviousToCurrent || weightsCreated) {
+    weightData.fill(0);
+    for (let i = 0; i < numWeights; i++) {
+      weightData[i] = incomingWeights[i];
+    }
+    weightData[8] = targetCount;
+    weightData[9] = vertexCount;
+    if (weightsChanged || primCache._morphPrevMatchesCurr !== true) {
+      device.queue.writeBuffer(
+        primCache._morphWeightBuffer.buffer,
+        0,
+        weightData.buffer,
+        0,
+        MORPH_UNIFORM_SIZE,
+      );
+      primCache._morphWeightDataPrev.set(weightData);
+      device.queue.writeBuffer(
+        primCache._morphWeightBufferPrev.buffer,
+        0,
+        primCache._morphWeightDataPrev.buffer,
+        0,
+        MORPH_UNIFORM_SIZE,
+      );
+      primCache._morphPrevMatchesCurr = true;
+    }
+  } else if (weightsChanged) {
+    // Previous-frame weights mirror (saved before overwriting weightData).
     primCache._morphWeightDataPrev.set(weightData);
     device.queue.writeBuffer(
       primCache._morphWeightBufferPrev.buffer,
@@ -147,6 +156,32 @@ function ensureMorphTargetResources(
       0,
       MORPH_UNIFORM_SIZE,
     );
+    weightData.fill(0);
+    for (let i = 0; i < numWeights; i++) {
+      weightData[i] = incomingWeights[i];
+    }
+    weightData[8] = targetCount;
+    weightData[9] = vertexCount;
+    device.queue.writeBuffer(
+      primCache._morphWeightBuffer.buffer,
+      0,
+      weightData.buffer,
+      0,
+      MORPH_UNIFORM_SIZE,
+    );
+    primCache._morphPrevMatchesCurr = false;
+  } else if (primCache._morphPrevMatchesCurr !== true) {
+    // Weights stabilized on this frame: sync previous to current once, then
+    // subsequent static frames upload 0 bytes.
+    primCache._morphWeightDataPrev.set(weightData);
+    device.queue.writeBuffer(
+      primCache._morphWeightBufferPrev.buffer,
+      0,
+      primCache._morphWeightDataPrev.buffer,
+      0,
+      MORPH_UNIFORM_SIZE,
+    );
+    primCache._morphPrevMatchesCurr = true;
   }
 
   return {

@@ -15,7 +15,13 @@
  * @module Scene/AtmosphericEffects
  */
 import CloudType from "./CloudType.js";
+import { ATMOSPHERE_THICKNESS } from "./AtmosphereDerivedLighting.js";
 import type { DecodedEnvironmentalState } from "./Weather/EnvironmentalTensorMap.js";
+import {
+  evaluateWeatherColumnCoupling,
+  type WeatherColumnCouplingState,
+} from "./Weather/WeatherColumnCoupler.js";
+import type { ResolvedRegionalBracket } from "./Weather/WeatherRegionalResidency.js";
 
 /**
  * Precipitation genus index used by the unified effects hierarchy
@@ -477,6 +483,8 @@ export function computeAtmosphericEffects(
 
 /** Minimal structural view of the parts of Scene the mapper writes. */
 interface AtmosphericSceneLike {
+  camera?: { positionCartographic?: WeatherPosition };
+  _enableWeather?: boolean;
   fog?: { density: number };
   /** Ad-hoc scene flags the WebGPU heat-shimmer post-process reads (godRay precedent). */
   heatShimmerEnabled?: boolean;
@@ -503,7 +511,7 @@ interface AtmosphericSceneLike {
   weatherType?: number;
   weatherIntensity?: number;
   weatherWindSpeed?: number;
-  weatherWindDirection?: { x: number; y: number; z: number };
+  weatherWindDirection?: { x: number; y: number; z?: number };
   /**
    * Ground snow-cover scalar (0..1) the data-driven precipitation path
    * time-integrates and the WebGPU weather renderer consumes. Default-off
@@ -517,7 +525,7 @@ interface AtmosphericSceneLike {
    */
   weatherDensityScale?: number;
   /** Per-frame delta time (seconds) — drives the snow-accumulation integrator. */
-  _frameState?: { deltaTime?: number };
+  _frameState?: { deltaTime?: number; time?: unknown };
   globe?: {
     atmosphereSaturationShift?: number;
     atmosphereBrightnessShift?: number;
@@ -532,6 +540,12 @@ interface AtmosphericSceneLike {
       cloudType?: number;
       volumetric?: {
         weatherProvider?: {
+          getPresentWeatherAt?: (
+            longitude: number,
+            latitude: number,
+            sceneTime?: unknown,
+            retryFailed?: boolean,
+          ) => PresentWeather | null;
           getPresentWeather?: () => {
             ww?: number;
             visibilityKm?: number;
@@ -579,6 +593,157 @@ interface AtmosphericSceneLike {
   };
 }
 
+type WeatherPosition = { longitude: number; latitude: number; height?: number };
+type PresentWeather = { ww?: number; visibilityKm?: number };
+type ViewPrecipitation = {
+  enabled: boolean;
+  type: WeatherTypeString;
+  intensity: number;
+  densityScale?: number;
+  snowCover?: number;
+};
+type PrecipitationOverride = {
+  manual: ViewPrecipitation;
+  applied: ViewPrecipitation;
+  restore: () => void;
+  position?: WeatherPosition;
+  source: object;
+  snowTime?: { dayNumber: number; secondsOfDay: number };
+};
+const precipitationOverrides = new WeakMap<
+  AtmosphericSceneLike,
+  PrecipitationOverride
+>();
+
+function snowClock(time: unknown): PrecipitationOverride["snowTime"] {
+  if (
+    !time ||
+    typeof time !== "object" ||
+    !("dayNumber" in time) ||
+    !("secondsOfDay" in time)
+  ) {
+    return undefined;
+  }
+  const { dayNumber, secondsOfDay } = time;
+  return typeof dayNumber === "number" &&
+    Number.isFinite(dayNumber) &&
+    typeof secondsOfDay === "number" &&
+    Number.isFinite(secondsOfDay)
+    ? { dayNumber, secondsOfDay }
+    : undefined;
+}
+
+const localWeatherProviders = new WeakMap<AtmosphericSceneLike, object>();
+
+function flatPrecipitation(scene: AtmosphericSceneLike): ViewPrecipitation {
+  const type = precipitationTypeToString(
+    weatherTypeIndexToPrecipitationType(scene.weatherType),
+  );
+  return {
+    enabled: (scene.enableWeather ?? scene._enableWeather) === true,
+    type: type === "none" ? "rain" : type,
+    intensity: scene.weatherIntensity ?? 0.5,
+    densityScale: scene.weatherDensityScale,
+    snowCover: scene.weatherSnowCover,
+  };
+}
+
+/** Keep the environmental stage eligible even when a local observation enables a manually disabled view. */
+export function hasViewPrecipitationDemand(
+  scene: AtmosphericSceneLike,
+): boolean {
+  if (
+    scene.globe?.atmosphericConditions?.effects?.precipitation?.dataDriven ===
+    true
+  ) {
+    return true;
+  }
+  localWeatherProviders.delete(scene);
+  const enabled = (scene.enableWeather ?? scene._enableWeather) === true;
+  const prior = precipitationOverrides.get(scene);
+  return prior && enabled === prior.applied.enabled
+    ? prior.manual.enabled
+    : enabled;
+}
+
+function presentAt(
+  scene: AtmosphericSceneLike,
+  position?: WeatherPosition,
+): PresentWeather | null {
+  // Surface WMO categories have no measured cloud top. Outside the modeled atmosphere
+  // they cannot drive local particles. Manually selected weather remains available.
+  if (
+    position?.height !== undefined &&
+    (!Number.isFinite(position.height) ||
+      position.height >= ATMOSPHERE_THICKNESS)
+  ) {
+    return null;
+  }
+  const provider =
+    scene.globe?.defaultCloudCollection?.volumetric?.weatherProvider;
+  if (
+    scene.globe?.atmosphericConditions?.effects?.precipitation?.dataDriven !==
+      true ||
+    !provider
+  ) {
+    localWeatherProviders.delete(scene);
+    return null;
+  }
+  if (provider.getPresentWeatherAt) {
+    if (!position) {
+      return null;
+    }
+    const fresh = localWeatherProviders.get(scene) !== provider;
+    localWeatherProviders.set(scene, provider);
+    return provider.getPresentWeatherAt(
+      position.longitude,
+      position.latitude,
+      scene._frameState?.time,
+      fresh,
+    );
+  }
+  return provider.getPresentWeather?.() ?? null;
+}
+
+/** Resolve one rendering camera without mutating the scene controls used by other views. */
+export function resolveViewPrecipitation(
+  scene: AtmosphericSceneLike,
+  position?: WeatherPosition,
+): ViewPrecipitation {
+  const live = flatPrecipitation(scene);
+  const prior = precipitationOverrides.get(scene);
+  const baseline = <K extends keyof ViewPrecipitation>(
+    key: K,
+  ): ViewPrecipitation[K] =>
+    prior && live[key] === prior.applied[key] ? prior.manual[key] : live[key];
+  const present = presentAt(scene, position);
+  if (present?.ww === undefined) {
+    return {
+      enabled: baseline("enabled"),
+      type: baseline("type"),
+      intensity: baseline("intensity"),
+      densityScale: baseline("densityScale"),
+      snowCover: baseline("snowCover"),
+    };
+  }
+  const mapped = precipFromWmoCode(present.ww);
+  const mappedType = precipitationTypeToString(mapped.type);
+  const samePosition =
+    prior &&
+    position &&
+    position.longitude === prior.position?.longitude &&
+    position.latitude === prior.position?.latitude &&
+    prior.source ===
+      scene.globe?.defaultCloudCollection?.volumetric?.weatherProvider;
+  return {
+    enabled: mappedType !== "none" && mapped.intensity > 0,
+    type: mappedType === "none" ? baseline("type") : mappedType,
+    intensity: mapped.intensity,
+    densityScale: densityScaleFromVisibility(present.visibilityKm),
+    snowCover: samePosition ? live.snowCover : baseline("snowCover"),
+  };
+}
+
 /**
  * Read the scene's weather conditions and apply the mapped knobs. Call it when
  * the conditions change (e.g. after a weather ingest, or a UI slider). No-op if
@@ -587,6 +752,13 @@ interface AtmosphericSceneLike {
  * @param scene The Cesium Scene.
  */
 export function applyAtmosphericConditions(scene: AtmosphericSceneLike): void {
+  const previous = precipitationOverrides.get(scene);
+  const previousSnow =
+    scene?.globe?.atmosphericConditions?.effects?.precipitation?.snowCover;
+  if (previous) {
+    precipitationOverrides.delete(scene);
+    previous.restore();
+  }
   const weather = scene?.globe?.atmosphericConditions?.weather;
   if (weather === undefined) {
     return;
@@ -679,7 +851,7 @@ export function applyAtmosphericConditions(scene: AtmosphericSceneLike): void {
   //   (b) an ingest provider is attached and reports present-weather with a `ww`.
   // When either is false the entire block is skipped, so the precip path
   // stays byte-identical to the manual/auto behavior.
-  applyDataDrivenPrecip(scene, effects);
+  applyDataDrivenPrecip(scene, effects, previous, previousSnow);
 }
 
 /**
@@ -693,52 +865,106 @@ function applyDataDrivenPrecip(
   effects: NonNullable<
     NonNullable<AtmosphericSceneLike["globe"]>["atmosphericConditions"]
   >["effects"],
+  previous?: PrecipitationOverride,
+  previousSnow?: number,
 ): void {
   const precip = effects?.precipitation;
-  if (precip?.dataDriven !== true) {
-    return; // gate (a): flag off → no override, manual/auto selection stands.
-  }
-  // Cloud-unification epic slice 4B — the weather provider is attached to the
-  // managed default cloud collection's `.volumetric` (the `globe.weatherProvider`
-  // field was removed in 4B; the collection is the single ingest sink).
+  const position = scene.camera?.positionCartographic;
   const provider =
     scene.globe?.defaultCloudCollection?.volumetric?.weatherProvider;
-  const present = provider?.getPresentWeather?.();
-  if (!present || present.ww === undefined) {
-    return; // gate (b): no ingest present-weather → no override.
+  const present = presentAt(scene, position);
+  if (!precip || !provider || present?.ww === undefined) {
+    return;
   }
-
+  const manual = flatPrecipitation(scene);
+  const undo: Array<() => void> = [];
+  function write<T extends object, K extends keyof T>(
+    target: T,
+    key: K,
+    value: T[K],
+  ): void {
+    const original = target[key];
+    if (original === value) {
+      return;
+    }
+    const existed = key in target;
+    target[key] = value;
+    undo.push(() => {
+      // Preserve application edits made after the last observed-weather update.
+      if (target[key] === value) {
+        if (existed) {
+          target[key] = original;
+        } else {
+          delete target[key];
+        }
+      }
+    });
+  }
   const mapped = precipFromWmoCode(present.ww);
-  // Visibility coupling: heavy precip (low visibility) → denser particles.
-  const densityScale = densityScaleFromVisibility(present.visibilityKm);
-  scene.weatherDensityScale = densityScale;
-
-  // Write the override into BOTH the hierarchy leaf (so UI reflects it) and the
-  // flat scene fields the renderer consumes.
-  precip.enabled =
+  const enabled =
     mapped.type !== PrecipitationType.NONE && mapped.intensity > 0;
-  precip.type = mapped.type;
-  precip.intensity = mapped.intensity;
-  scene.enableWeather = precip.enabled;
-  if (precip.enabled) {
-    scene.weatherType = precipitationTypeToWeatherTypeIndex(mapped.type);
-    scene.weatherIntensity = mapped.intensity;
-  }
-
-  // Flag-gated ground snow accumulation: ramp up under snow, melt otherwise.
-  if (precip.snowAccumulation === true) {
-    const snowing = mapped.type === PrecipitationType.SNOW && precip.enabled;
-    const dt = scene._frameState?.deltaTime ?? 0.016;
-    const prevCover = precip.snowCover ?? 0;
-    const cover = updateSnowAccumulation(
-      prevCover,
-      snowing,
-      mapped.intensity,
-      dt,
+  write(
+    scene,
+    "weatherDensityScale",
+    densityScaleFromVisibility(present.visibilityKm),
+  );
+  write(precip, "enabled", enabled);
+  write(precip, "type", mapped.type);
+  write(precip, "intensity", mapped.intensity);
+  write(scene, "enableWeather", enabled);
+  if (enabled) {
+    write(
+      scene,
+      "weatherType",
+      precipitationTypeToWeatherTypeIndex(mapped.type),
     );
-    precip.snowCover = cover;
-    scene.weatherSnowCover = cover;
+    write(scene, "weatherIntensity", mapped.intensity);
   }
+  let snowTime: PrecipitationOverride["snowTime"];
+  if (precip.snowAccumulation === true) {
+    snowTime = snowClock(scene._frameState?.time);
+    const sameLocation =
+      previous?.source === provider &&
+      previous?.position?.longitude === position?.longitude &&
+      previous?.position?.latitude === position?.latitude;
+    let elapsed = scene._frameState?.deltaTime ?? 0.016;
+    let continueCover = sameLocation;
+    if (snowTime) {
+      const last = previous?.snowTime;
+      const seconds =
+        last && sameLocation
+          ? (snowTime.dayNumber - last.dayNumber) * 86400 +
+            snowTime.secondsOfDay -
+            last.secondsOfDay
+          : 0;
+      // The integrator accepts steps up to one second. A seek starts at the application's cover.
+      continueCover = sameLocation && !!last && seconds >= 0 && seconds <= 1;
+      elapsed = continueCover ? seconds : 0;
+    }
+    const cover = updateSnowAccumulation(
+      (continueCover ? previousSnow : undefined) ?? precip.snowCover ?? 0,
+      mapped.type === PrecipitationType.SNOW && enabled,
+      mapped.intensity,
+      elapsed,
+    );
+    write(precip, "snowCover", cover);
+    write(scene, "weatherSnowCover", cover);
+  }
+  precipitationOverrides.set(scene, {
+    manual,
+    applied: flatPrecipitation(scene),
+    snowTime,
+    source: provider,
+    position: position && {
+      longitude: position.longitude,
+      latitude: position.latitude,
+    },
+    restore: () => {
+      for (const restore of undo) {
+        restore();
+      }
+    },
+  });
 }
 
 /**
@@ -787,4 +1013,126 @@ export function applyEnvironmentalTensor(
   };
 
   applyAtmosphericConditions(scene);
+}
+
+interface CoupledWeatherSceneSnapshot {
+  readonly enableWeather: boolean | undefined;
+  readonly weatherType: number | undefined;
+  readonly weatherIntensity: number | undefined;
+  readonly weatherWindSpeed: number | undefined;
+  readonly weatherWindDirection:
+    { x: number; y: number; z: number } | undefined;
+  readonly weatherCloudBaseMeters: number | undefined;
+}
+
+const coupledWeatherSnapshots = new WeakMap<
+  object,
+  CoupledWeatherSceneSnapshot
+>();
+
+/**
+ * Restores pre-coupling `scene` weather fields if `applyWeatherColumnCoupling`
+ * previously took ownership, leaving user-configured dials untouched otherwise.
+ */
+export function clearWeatherColumnCoupling(
+  scene:
+    | (AtmosphericSceneLike & { weatherCloudBaseMeters?: number })
+    | null
+    | undefined,
+): void {
+  if (!scene || typeof scene !== "object") {
+    return;
+  }
+  const prev = coupledWeatherSnapshots.get(scene);
+  if (!prev) {
+    return;
+  }
+  coupledWeatherSnapshots.delete(scene);
+  scene.enableWeather = prev.enableWeather;
+  scene.weatherType = prev.weatherType;
+  scene.weatherIntensity = prev.weatherIntensity;
+  scene.weatherWindSpeed = prev.weatherWindSpeed;
+  scene.weatherWindDirection = prev.weatherWindDirection
+    ? { ...prev.weatherWindDirection }
+    : undefined;
+  scene.weatherCloudBaseMeters = prev.weatherCloudBaseMeters;
+}
+
+/**
+ * Evaluates and applies live regional/synoptic weather column coupling to
+ * scene precipitation and ceiling fields without mutating user-configured
+ * `globe.surfaceWetness` or `snowCover` dials; terrain weathering reads
+ * `frameState.coupledWeatherState` non-destructively via
+ * `resolveGlobeSurfaceWeathering`.
+ */
+export function applyWeatherColumnCoupling(
+  scene: AtmosphericSceneLike & {
+    weatherCloudBaseMeters?: number;
+    camera?: {
+      positionCartographic?: {
+        longitude?: number;
+        latitude?: number;
+        height?: number;
+      };
+    };
+  },
+  options?: {
+    readonly longitudeRad?: number;
+    readonly latitudeRad?: number;
+    readonly altitudeMeters?: number;
+    readonly terrainElevationMeters?: number;
+    readonly bracket?: ResolvedRegionalBracket | null;
+  },
+): WeatherColumnCouplingState {
+  const carto = scene?.camera?.positionCartographic;
+  const provider = scene?.globe?.defaultCloudCollection?.volumetric
+    ?.weatherProvider as
+    | {
+        getRegionalBracket?: () => ResolvedRegionalBracket | null;
+        getEnvironmentalTensors?: () =>
+          Parameters<typeof evaluateWeatherColumnCoupling>[0]["tensors"] | null;
+      }
+    | undefined;
+  const state = evaluateWeatherColumnCoupling({
+    longitudeRad: options?.longitudeRad ?? carto?.longitude ?? 0.0,
+    latitudeRad: options?.latitudeRad ?? carto?.latitude ?? 0.0,
+    altitudeMeters: options?.altitudeMeters ?? carto?.height ?? 0.0,
+    terrainElevationMeters: options?.terrainElevationMeters,
+    bracket: options?.bracket ?? provider?.getRegionalBracket?.() ?? null,
+    tensors: provider?.getEnvironmentalTensors?.() ?? null,
+  });
+  if (!scene) {
+    return state;
+  }
+  if (!state.active) {
+    clearWeatherColumnCoupling(scene);
+    return state;
+  }
+  if (!coupledWeatherSnapshots.has(scene)) {
+    coupledWeatherSnapshots.set(scene, {
+      enableWeather: scene.enableWeather,
+      weatherType: scene.weatherType,
+      weatherIntensity: scene.weatherIntensity,
+      weatherWindSpeed: scene.weatherWindSpeed,
+      weatherWindDirection: scene.weatherWindDirection
+        ? {
+            x: scene.weatherWindDirection.x,
+            y: scene.weatherWindDirection.y,
+            z: scene.weatherWindDirection.z ?? 0.0,
+          }
+        : undefined,
+      weatherCloudBaseMeters: scene.weatherCloudBaseMeters,
+    });
+  }
+  scene.enableWeather = state.precipitationIntensity > 0.01;
+  scene.weatherType = state.weatherTypeIndex;
+  scene.weatherIntensity = state.precipitationIntensity;
+  scene.weatherWindSpeed = state.windSpeed10;
+  scene.weatherWindDirection = {
+    x: Math.cos(state.windHeadingRad),
+    y: Math.sin(state.windHeadingRad),
+    z: 0.0,
+  };
+  scene.weatherCloudBaseMeters = state.cloudBaseMeters;
+  return state;
 }

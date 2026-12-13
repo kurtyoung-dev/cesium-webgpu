@@ -82,14 +82,18 @@
 
 struct Uniforms {
   mvpRelativeToEye: mat4x4<f32>,
+  // encodedCameraHigh.xyz + SDR sky-gradient TPDF dither strength (0 = off)
   encodedCameraHigh: vec3<f32>,
-  _pad0: f32,
+  sdrDitherStrength: f32,
+  // encodedCameraLow.xyz + per-pixel IGN ray-march jitter strength (0 = off)
   encodedCameraLow: vec3<f32>,
-  _pad1: f32,
+  rayMarchJitterStrength: f32,
+  // cameraPositionWC.xyz + Bennett 1982 horizon refraction toggle (>0.5 = on)
   cameraPositionWC: vec3<f32>,
-  _pad2: f32,
+  refractionEnabled: f32,
+  // sunDirectionWC.xyz + Earth's shadow & Belt of Venus twilight strength (0 = off)
   sunDirectionWC: vec3<f32>,
-  _pad3: f32,
+  earthShadowTwilightStrength: f32,
   // x = innerRadius — WebGL scattering-shell inner radius, computed as
   //     `(|cameraWC| - eyeHeight) - radiusAdjust`
   // y = outerRadius — innerRadius + 111e3 (czm_computeScattering's
@@ -111,9 +115,9 @@ struct Uniforms {
   // bind group is missing.
   useLut: f32,
   rayleighCoefficient: vec3<f32>,
-  _pad5: f32,
+  airglowIntensity: f32,
   mieCoefficient: vec3<f32>,
-  _pad6: f32,
+  zodiacalIntensity: f32,
   // Debug controls (Tier 1):
   //   x = disableScattering — when > 0.5 the fragment shader bypasses the
   //       Nishita Rayleigh+Mie integral and returns a flat magenta diagnostic
@@ -129,17 +133,17 @@ struct Uniforms {
   //       table, this separate LUT represents every view-to-sun azimuth. The
   //       renderer sets the flag only when the option is enabled and the LUT
   //       is baked.
-  //   w = unused
+  //   w = temporalJitterPhase (frame phase offset for IGN step jitter)
   debug: vec4<f32>,
   // The moon LUT is baked separately from the sun LUT. When dual-light
   // scattering is enabled, the fragment shader adds both contributions and
   // scales the moon term linearly by `moonPhaseFraction`.
   moonDirectionWC: vec3<f32>,
-  _pad7: f32,
+  aerosolNoiseStrength: f32,
   // x = enableDualLightAtmosphere flag (0/1)
   // y = moonPhaseFraction (0..1)
   // z = moonIntensityScale (default 0.05 — moon is much dimmer than sun)
-  // w = pad
+  // w = linearHdrOutput (>0.5 emits unclipped linear HDR with [0,1] alpha)
   dualLightControl: vec4<f32>,
   // Packed wind state from
   // `frameState.atmosphericConditions.weather.{windSpeed, windDirection}`.
@@ -167,15 +171,14 @@ struct Uniforms {
   //       The CPU gates LUT ozone by zeroing its coefficient.
   //   w = reserved
   atmosControl: vec4<f32>,
-  // Per-metre RGB Chappuis-band absorption coefficient. It contributes only
-  // to inline-march extinction when `atmosControl.z > 0.5`; zero is identity.
+  // Per-metre RGB Chappuis-band absorption coefficient + King depolarization rhoN
   ozoneCoefficient: vec3<f32>,
-  _pad8: f32,
+  rayleighDepolarization: f32,
   // Moon inputs for the inline dual-light path. `moonControl.x` is phase
   // fraction, `moonControl.y` is intensity scale, and z/w are reserved. These
   // fields are read only when `atmosControl.y > 0.5`.
   moonLightDirWC: vec3<f32>,
-  _pad9: f32,
+  milkyWayIntensity: f32,
   moonControl: vec4<f32>,
   // Eclipse horizon twilight control at float offset 116.
   //   x = horizon gain as a multiple of the sky's luminance along the same ray.
@@ -316,6 +319,8 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
 // plane (z=w → NDC z=1) so the globe occludes it via the pipeline's less-equal
 // depth compare (depthWrite=false). The fragment reconstructs the per-pixel ray
 // from uv, so this path has none of the shell mesh's ground-view coverage gap.
+override OVR_FAR_DEPTH_NDC: f32 = 1.0;
+
 @vertex
 fn vertexMainFullscreen(@builtin(vertex_index) vid: u32) -> VertexOutput {
   var output: VertexOutput;
@@ -324,7 +329,7 @@ fn vertexMainFullscreen(@builtin(vertex_index) vid: u32) -> VertexOutput {
   let tx = f32((vid << 1u) & 2u); // 0, 2, 0
   let ty = f32(vid & 2u); // 0, 0, 2
   // Pin the triangle to the far plane.
-  output.position = vec4<f32>(tx * 2.0 - 1.0, ty * 2.0 - 1.0, 1.0, 1.0);
+  output.position = vec4<f32>(tx * 2.0 - 1.0, ty * 2.0 - 1.0, OVR_FAR_DEPTH_NDC, 1.0);
   // `getWorldRay` reconstructs the ray from NDC-equivalent UV coordinates.
   output.uv = vec2<f32>(tx, ty);
   output.cameraToVertex = vec3<f32>(0.0, 0.0, 1.0); // unused on this path
@@ -349,6 +354,244 @@ fn approximateTanh(x: f32) -> f32 {
 
 fn rayleighPhaseFunction(cosAngle: f32) -> f32 {
   return 3.0 / (16.0 * PI) * (1.0 + cosAngle * cosAngle);
+}
+
+// Rayleigh phase with King's depolarization factor rhoN (Bodhaine et al. 1999).
+// rhoN = 0 reduces identically to rayleighPhaseFunction(cosAngle).
+fn rayleighPhaseWithDepolarization(cosAngle: f32, rhoN: f32) -> f32 {
+  if (rhoN <= 1.0e-5) {
+    return rayleighPhaseFunction(cosAngle);
+  }
+  let rho = clamp(rhoN, 0.0, 0.5);
+  let gamma = rho / (2.0 - rho);
+  let norm = 3.0 / (16.0 * PI * (1.0 + 2.0 * gamma));
+  return norm * (1.0 + 3.0 * gamma + (1.0 - gamma) * cosAngle * cosAngle);
+}
+
+// Jimenez (2014) interleaved gradient noise for ray-march step dithering.
+fn interleavedGradientNoiseSky(fragCoord: vec2<f32>) -> f32 {
+  let shifted = fragCoord + vec2<f32>(u.debug.w * 5.588238);
+  return fract(52.9829189 * fract(dot(shifted, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+// Scalar hash + triangular-PDF 8-bit display dither for SDR sky gradients.
+fn ditherHash12Sky(p: vec2<f32>) -> f32 {
+  var p3 = fract(vec3<f32>(p.x, p.y, p.x) * 0.1031);
+  p3 += dot(p3, p3.yzx + vec3<f32>(33.33));
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+fn tpdfDitherSky(fragCoord: vec2<f32>, strength: f32) -> vec3<f32> {
+  let r1 = ditherHash12Sky(fragCoord);
+  let r2 = ditherHash12Sky(fragCoord + vec2<f32>(11.13, 47.79));
+  return vec3<f32>((r1 - r2) * (strength / 255.0));
+}
+
+// Bennett (1982) atmospheric horizon refraction angle (radians), attenuated by
+// pressure scale height (8500 m) with observer altitude.
+fn bennettRefractionRadians(apparentElevationRad: f32, observerAlt: f32) -> f32 {
+  let elevDeg = apparentElevationRad * (180.0 / PI);
+  if (elevDeg >= 89.9 || elevDeg < -2.5) {
+    return 0.0;
+  }
+  let hSafe = max(-2.0, elevDeg);
+  let argDeg = hSafe + 10.3 / (hSafe + 5.11);
+  let tanArg = tan(argDeg * (PI / 180.0));
+  if (tanArg <= 1.0e-6) {
+    return 0.0;
+  }
+  let arcminutes = max(0.0, 1.02 / tanArg);
+  let pressureScale = exp(-max(0.0, observerAlt) / 8500.0);
+  return (arcminutes / 60.0) * (PI / 180.0) * pressureScale;
+}
+
+fn applyHorizonRefraction(
+  rayDir: vec3<f32>,
+  upObs: vec3<f32>,
+  observerAlt: f32,
+) -> vec3<f32> {
+  let cosEl = clamp(dot(rayDir, upObs), -1.0, 1.0);
+  let apparentEl = asin(cosEl);
+  let bend = bennettRefractionRadians(apparentEl, observerAlt);
+  if (bend <= 1.0e-7) {
+    return rayDir;
+  }
+  let horiz = rayDir - upObs * cosEl;
+  let hLen = length(horiz);
+  if (hLen <= 1.0e-5) {
+    return rayDir;
+  }
+  let newEl = apparentEl - bend;
+  return normalize((horiz / hLen) * cos(newEl) + upObs * sin(newEl));
+}
+
+// 3D value-noise fBm for regional/global boundary-layer aerosol, dust & haze.
+fn aerosolHash3(p: vec3<f32>) -> f32 {
+  var q = fract(p * 0.1031);
+  q += dot(q, q.yzx + vec3<f32>(33.33));
+  return fract((q.x + q.y) * q.z);
+}
+
+fn aerosolValueNoise3D(p: vec3<f32>) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let n000 = aerosolHash3(i + vec3<f32>(0.0, 0.0, 0.0));
+  let n100 = aerosolHash3(i + vec3<f32>(1.0, 0.0, 0.0));
+  let n010 = aerosolHash3(i + vec3<f32>(0.0, 1.0, 0.0));
+  let n110 = aerosolHash3(i + vec3<f32>(1.0, 1.0, 0.0));
+  let n001 = aerosolHash3(i + vec3<f32>(0.0, 0.0, 1.0));
+  let n101 = aerosolHash3(i + vec3<f32>(1.0, 0.0, 1.0));
+  let n011 = aerosolHash3(i + vec3<f32>(0.0, 1.0, 1.0));
+  let n111 = aerosolHash3(i + vec3<f32>(1.0, 1.0, 1.0));
+  let nx00 = mix(n000, n100, u.x);
+  let nx10 = mix(n010, n110, u.x);
+  let nx01 = mix(n001, n101, u.x);
+  let nx11 = mix(n011, n111, u.x);
+  return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+}
+
+fn evalAerosolNoise3D(
+  worldPos: vec3<f32>,
+  height: f32,
+  windState: vec4<f32>,
+  strength: f32,
+) -> f32 {
+  let layerFade = exp(-max(height, 0.0) / 6000.0);
+  if (layerFade <= 0.01) {
+    return 1.0;
+  }
+  var p = worldPos * 2.5e-5 - windState.xyz * (windState.w * 0.02);
+  var sum: f32 = 0.0;
+  var amp: f32 = 0.5;
+  for (var oct: i32 = 0; oct < 3; oct++) {
+    sum += amp * aerosolValueNoise3D(p);
+    p = p * 2.07;
+    amp *= 0.5;
+  }
+  return max(0.1, 1.0 + clamp(strength, 0.0, 0.85) * layerFade * (sum * 2.0 - 1.0));
+}
+
+// Smooth Earth umbral occlusion factor along a sample-to-sun ray.
+fn earthShadowTransmittance(
+  samplePos: vec3<f32>,
+  sunDir: vec3<f32>,
+  innerRadius: f32,
+) -> f32 {
+  let b = dot(samplePos, sunDir);
+  if (b >= 0.0) {
+    return 1.0;
+  }
+  let closest = samplePos - sunDir * b;
+  return smoothstep(innerRadius - 12000.0, innerRadius + 28000.0, length(closest));
+}
+
+// Antisolar Earth shadow darkening (alpha) + Belt of Venus twilight arch (rgb).
+fn computeBeltOfVenusAndEarthShadow(
+  rayDir: vec3<f32>,
+  sunDir: vec3<f32>,
+  upObs: vec3<f32>,
+  strength: f32,
+) -> vec4<f32> {
+  let sunElev = dot(sunDir, upObs);
+  let twilightGate = exp(-pow((sunElev + 0.03) / 0.09, 2.0));
+  let antiSun = clamp(-dot(rayDir, sunDir), 0.0, 1.0);
+  let viewElev = asin(clamp(dot(rayDir, upObs), -1.0, 1.0));
+  let arch = exp(-pow((viewElev - 0.11) / 0.08, 2.0)) * antiSun;
+  let shadowWedge = exp(-pow(max(viewElev, 0.0) / 0.075, 2.0)) * antiSun;
+  let beltRgb = vec3<f32>(0.92, 0.42, 0.54) * (arch * twilightGate * strength * 0.35);
+  let shadowMul = mix(1.0, 0.35, clamp(shadowWedge * twilightGate * strength, 0.0, 1.0));
+  return vec4<f32>(beltRgb, shadowMul);
+}
+
+// Orbital upper-atmosphere O I 557.7 nm / 630.0 nm atomic oxygen limb airglow.
+fn computeLimbAirglow(
+  rayOrigin: vec3<f32>,
+  rayDir: vec3<f32>,
+  sunDir: vec3<f32>,
+  innerRadius: f32,
+  intensity: f32,
+) -> vec3<f32> {
+  let b = dot(rayOrigin, rayDir);
+  let closest = select(rayOrigin, rayOrigin - rayDir * b, b < 0.0);
+  let closestLen = length(closest);
+  let tangentAlt = closestLen - innerRadius;
+  if (tangentAlt < 40000.0 || tangentAlt > 420000.0) {
+    return vec3<f32>(0.0);
+  }
+  let dzG = (tangentAlt - 95000.0) / 9000.0;
+  let dzR = (tangentAlt - 240000.0) / 35000.0;
+  let wGreen = exp(-0.5 * dzG * dzG);
+  let wRed = exp(-0.5 * dzR * dzR);
+  let limbNorm = normalize(closest);
+  let nightGate = smoothstep(0.18, -0.25, dot(limbNorm, sunDir));
+  let limbFactor = select(
+    0.5 * exp(-max(b / max(length(rayOrigin), 1.0), 0.0) * 10.0),
+    0.5 + 0.5 * smoothstep(0.0, -250000.0, b),
+    b < 0.0,
+  );
+  let emission =
+    vec3<f32>(0.28, 0.95, 0.38) * (wGreen * 0.18) +
+    vec3<f32>(0.92, 0.22, 0.16) * (wRed * 0.08);
+  return emission * (intensity * nightGate * limbFactor);
+}
+
+// Photometric night-sky zodiacal cone & antisolar Gegenschein.
+fn computeZodiacalLight(
+  rayDir: vec3<f32>,
+  sunDir: vec3<f32>,
+  upObs: vec3<f32>,
+  intensity: f32,
+) -> vec3<f32> {
+  let nightGate = smoothstep(0.02, -0.18, dot(upObs, sunDir));
+  if (nightGate <= 0.001) {
+    return vec3<f32>(0.0);
+  }
+  let eclipticNorth = normalize(vec3<f32>(0.0, -sin(23.4393 * PI / 180.0), cos(23.4393 * PI / 180.0)));
+  let absLat = abs(dot(rayDir, eclipticNorth));
+  let eclipticBand = exp(-absLat * absLat * 14.0);
+  let cosElong = dot(rayDir, sunDir);
+  let cone = pow(max(cosElong, 0.0), 3.0) * eclipticBand * 0.85;
+  let anti = clamp((-cosElong - 0.85) / 0.15, 0.0, 1.0);
+  let gegenschein = anti * anti * exp(-absLat * absLat * 45.0) * 0.35;
+  let rel = 0.04 * eclipticBand + cone + gegenschein;
+  return vec3<f32>(1.0, 0.94, 0.84) * (rel * intensity * nightGate * 0.05);
+}
+
+// Converts 50.0 sky intensity scale to 10.0 ground exposure in unified linear HDR.
+const SKY_LINEAR_HDR_EXPOSURE_SCALE: f32 = 0.2;
+
+// Analytic J2000 galactic-plane Milky Way band with central bulge and dark dust rifts.
+fn computeMilkyWayGlow(
+  rayDir: vec3<f32>,
+  sunDir: vec3<f32>,
+  upObs: vec3<f32>,
+  moonPhase: f32,
+  intensity: f32,
+) -> vec3<f32> {
+  if (intensity <= 0.0) {
+    return vec3<f32>(0.0);
+  }
+  let nightGate = 1.0 - smoothstep(-0.18, -0.02, dot(upObs, sunDir));
+  if (nightGate <= 0.001) {
+    return vec3<f32>(0.0);
+  }
+  let dir = normalize(rayDir);
+  let galacticNorth = normalize(vec3<f32>(-0.867666, -0.198076, 0.455984));
+  let galacticCenter = normalize(vec3<f32>(-0.054876, -0.873437, -0.483835));
+  let b = asin(clamp(dot(dir, galacticNorth), -1.0, 1.0));
+  let planeBand = exp(-(b * b) / (2.0 * 0.14 * 0.14));
+  let centerAlign = max(dot(dir, galacticCenter), 0.0);
+  let coreWeight = pow(centerAlign, 2.2);
+  let dustPhase = dot(dir, vec3<f32>(17.3, 29.7, 41.1));
+  let rift = 0.65 + 0.35 * sin(dustPhase) * cos(b * 18.0);
+  let bandTint = mix(
+    vec3<f32>(0.55, 0.65, 0.85),
+    vec3<f32>(0.95, 0.85, 0.72),
+    coreWeight,
+  );
+  let moonWashout = 1.0 - 0.55 * clamp(moonPhase, 0.0, 1.0);
+  return bandTint * (planeBand * (0.45 + 0.9 * coreWeight) * rift * intensity * nightGate * moonWashout * 0.06);
 }
 
 fn miePhaseFunction(cosAngle: f32, g: f32) -> f32 {
@@ -438,6 +681,7 @@ fn computeScattering(
   sunDir: vec3<f32>,
   innerRadius: f32,
   outerRadius: f32,
+  fragCoord: vec2<f32>,
 ) -> vec3<f32> {
   let atmosphereThickness = outerRadius - innerRadius;
 
@@ -464,13 +708,18 @@ fn computeScattering(
   let primarySteps = PRIMARY_STEPS_MAX - i32(w_inside_atmosphere * 12.0);
   let lightSteps = LIGHT_STEPS_MAX - i32(w_inside_atmosphere * 2.0);
 
-  var rayPositionLength = tStart;
-  let totalRayLength = tStop - rayPositionLength;
+  let totalRayLength = tStop - tStart;
   let rayStepLengthIncrease = w_inside_atmosphere *
     ((1.0 - w_stop_gt_lprl) * totalRayLength /
       (f32(primarySteps * (primarySteps + 1)) / 2.0));
   var rayStepLength = max(1.0 - w_inside_atmosphere, w_stop_gt_lprl) *
     totalRayLength / max(7.0 * w_inside_atmosphere, f32(primarySteps));
+  var rayPositionLength = tStart;
+  if (u.rayMarchJitterStrength > 0.0) {
+    let ign = interleavedGradientNoiseSky(fragCoord);
+    let jitter = (ign - 0.5) * rayStepLength * clamp(u.rayMarchJitterStrength, 0.0, 1.0);
+    rayPositionLength = clamp(tStart + jitter, tStart, max(tStart, tStop - rayStepLength));
+  }
 
   var rayleighAccumulation = vec3<f32>(0.0);
   var mieAccumulation = vec3<f32>(0.0);
@@ -483,6 +732,8 @@ fn computeScattering(
   let ozoneEnabled = u.atmosControl.z > 0.5;
   let ozoneCoeff = select(vec3<f32>(0.0), u.ozoneCoefficient, ozoneEnabled);
   var ozoneOpticalDepth: f32 = 0.0;
+  let hasAerosolNoise = u.aerosolNoiseStrength > 0.0;
+  let hasEarthShadow = u.earthShadowTwilightStrength > 0.0;
 
   for (var i: i32 = 0; i < PRIMARY_STEPS_MAX; i++) {
     if (i >= primarySteps) {
@@ -497,7 +748,15 @@ fn computeScattering(
     // while still forcing total extinction. Above-ground samples and shallow
     // sub-limb chords retain their unclamped values.
     let sampleHeight = max(length(samplePosition) - innerRadius, -150000.0);
-    let sampleDensity = exp(-sampleHeight / heightScale) * rayStepLength;
+    var sampleDensity = exp(-sampleHeight / heightScale) * rayStepLength;
+    if (hasAerosolNoise) {
+      sampleDensity.y *= evalAerosolNoise3D(
+        samplePosition,
+        sampleHeight,
+        u.windDirectionAndSpeed,
+        u.aerosolNoiseStrength,
+      );
+    }
     opticalDepth += sampleDensity;
     ozoneOpticalDepth += ozoneDensityAtHeight(sampleHeight) * rayStepLength;
 
@@ -523,11 +782,14 @@ fn computeScattering(
       lightPositionLength += lightStepLength;
     }
 
-    let attenuation = exp(
+    var attenuation = exp(
       -((u.mieCoefficient * (opticalDepth.y + lightOpticalDepth.y)) +
         (u.rayleighCoefficient * (opticalDepth.x + lightOpticalDepth.x)) +
         (ozoneCoeff * (ozoneOpticalDepth + lightOzoneOpticalDepth)))
     );
+    if (hasEarthShadow) {
+      attenuation *= earthShadowTransmittance(samplePosition, sunDir, innerRadius);
+    }
 
     rayleighAccumulation += sampleDensity.x * attenuation;
     mieAccumulation += sampleDensity.y * attenuation;
@@ -542,7 +804,10 @@ fn computeScattering(
   // output is discarded by SkyAtmosphereCommon.glsl L106, which
   // overwrites it with the altitude ramp — mirrored in fragmentMain.)
   let cosAngle = dot(rayDir, sunDir);
-  let rayleighPhase = rayleighPhaseFunction(cosAngle);
+  let rayleighPhase = rayleighPhaseWithDepolarization(
+    cosAngle,
+    u.rayleighDepolarization,
+  );
   // Dispatch between the optional droplet phase and Henyey-Greenstein.
   let miePhase = miePhaseSelected(cosAngle, u.mieAnisotropy);
 
@@ -727,19 +992,94 @@ fn pbrNeutralTonemapSky(color: vec3<f32>) -> vec3<f32> {
 // ray from the interpolated vertex, while the fullscreen path reconstructs it
 // with `getWorldRay`. Rays that miss the atmosphere or have a degenerate
 // segment return transparent black because a helper function cannot discard.
-fn skyColorForRay(rayOrigin: vec3<f32>, rayDir: vec3<f32>) -> vec4<f32> {
+fn skyColorForRay(
+  rayOrigin: vec3<f32>,
+  rayDirIn: vec3<f32>,
+  fragCoord: vec2<f32>,
+) -> vec4<f32> {
   let innerRadius = u.radiiAndDynamicAtmosphere.x;
   let outerRadius = u.radiiAndDynamicAtmosphere.y;
   // Use WebGL's camera-height convention for the altitude-opacity ramp. The
   // CPU packs eye height plus adjusted inner radius because
   // `length(cameraPositionWC)` differs by `radiusAdjust`.
   let cameraHeight = u.radiiAndDynamicAtmosphere.w;
+  let upObsGlobal = getEclipseObserverUp(
+    rayOrigin,
+    u.ellipsoidInverseRadiiSquared,
+  );
+  var rayDir = rayDirIn;
+  if (u.refractionEnabled > 0.5) {
+    rayDir = applyHorizonRefraction(
+      rayDirIn,
+      upObsGlobal,
+      max(0.0, cameraHeight - innerRadius),
+    );
+  }
+
+  let hasUpperGlow =
+    u.airglowIntensity > 0.0 ||
+    u.zodiacalIntensity > 0.0 ||
+    u.milkyWayIntensity > 0.0;
+  let linearHdrMode = u.dualLightControl.w > 0.5;
 
   // Determine ray intersections
   let atmosphereIntersect = raySphereIntersect(rayOrigin, rayDir, outerRadius);
 
   if (atmosphereIntersect.y < 0.0) {
-    return vec4<f32>(0.0);
+    if (!hasUpperGlow) {
+      return vec4<f32>(0.0);
+    }
+    var glowColor = vec3<f32>(0.0);
+    if (u.airglowIntensity > 0.0) {
+      glowColor += computeLimbAirglow(
+        rayOrigin,
+        rayDir,
+        u.sunDirectionWC,
+        innerRadius,
+        u.airglowIntensity,
+      );
+    }
+    if (u.zodiacalIntensity > 0.0) {
+      glowColor += computeZodiacalLight(
+        rayDir,
+        u.sunDirectionWC,
+        upObsGlobal,
+        u.zodiacalIntensity,
+      );
+    }
+    if (u.milkyWayIntensity > 0.0) {
+      glowColor += computeMilkyWayGlow(
+        rayDir,
+        u.sunDirectionWC,
+        upObsGlobal,
+        u.dualLightControl.y,
+        u.milkyWayIntensity,
+      );
+    }
+    if (linearHdrMode) {
+      let glowHdr = max(glowColor * SKY_LINEAR_HDR_EXPOSURE_SCALE, vec3<f32>(0.0));
+      let glowPeak = max(glowHdr.r, max(glowHdr.g, glowHdr.b));
+      let glowAlpha = clamp(1.0 - exp(-glowPeak), 0.0, 1.0);
+      return vec4<f32>(glowHdr, glowAlpha);
+    }
+    var glowFinal = pbrNeutralTonemapSky(glowColor);
+    glowFinal = pow(max(glowFinal, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    if (abs(u.hsbShift.x) > 0.001 || abs(u.hsbShift.y) > 0.001 || abs(u.hsbShift.z) > 0.001) {
+      var gHsb = rgbToHsb(glowFinal);
+      gHsb.x = fract(gHsb.x + u.hsbShift.x);
+      gHsb.y = clamp(gHsb.y + u.hsbShift.y, 0.0, 1.0);
+      gHsb.z = clamp(gHsb.z + u.hsbShift.z, 0.0, 1.0);
+      glowFinal = hsbToRgb(gHsb);
+    }
+    if (u.sdrDitherStrength > 0.0) {
+      glowFinal = clamp(
+        glowFinal + tpdfDitherSky(fragCoord, u.sdrDitherStrength),
+        vec3<f32>(0.0),
+        vec3<f32>(1.0),
+      );
+    }
+    let glowAlpha = clamp(max(glowFinal.r, max(glowFinal.g, glowFinal.b)), 0.0, 1.0);
+    return vec4<f32>(glowFinal, glowAlpha);
   }
 
   let earthIntersect = raySphereIntersect(rayOrigin, rayDir, innerRadius);
@@ -893,6 +1233,7 @@ fn skyColorForRay(rayOrigin: vec3<f32>, rayDir: vec3<f32>) -> vec4<f32> {
       lightDirWC,
       innerRadius,
       outerRadius,
+      fragCoord,
     );
 
     // When inline dual light is enabled, reuse the same scattering medium for a
@@ -906,6 +1247,7 @@ fn skyColorForRay(rayOrigin: vec3<f32>, rayDir: vec3<f32>) -> vec4<f32> {
         normalize(u.moonLightDirWC),
         innerRadius,
         outerRadius,
+        fragCoord,
       );
       let moonScale = u.moonControl.x * u.moonControl.y;
       color = color + moonColor * moonScale;
@@ -927,6 +1269,49 @@ fn skyColorForRay(rayOrigin: vec3<f32>, rayDir: vec3<f32>) -> vec4<f32> {
     // This is a perceptual scale rather than a physical coefficient.
     const MS_SCALE: f32 = 0.06;
     color = color + max(msColor, vec3<f32>(0.0)) * MS_SCALE;
+  }
+
+  // Earth's shadow wedge & Belt of Venus antisolar twilight arch in linear HDR.
+  if (u.earthShadowTwilightStrength > 0.0) {
+    let beltShadow = computeBeltOfVenusAndEarthShadow(
+      rayDir,
+      lightDirWC,
+      upObsGlobal,
+      u.earthShadowTwilightStrength,
+    );
+    color = color * beltShadow.a + beltShadow.rgb;
+  }
+
+  // Orbital upper-atmosphere O I 557.7/630.0 nm limb airglow in linear HDR.
+  if (u.airglowIntensity > 0.0) {
+    color += computeLimbAirglow(
+      u.cameraPositionWC,
+      rayDir,
+      lightDirWC,
+      innerRadius,
+      u.airglowIntensity,
+    );
+  }
+
+  // Photometric zodiacal light & antisolar Gegenschein in linear HDR.
+  if (u.zodiacalIntensity > 0.0) {
+    color += computeZodiacalLight(
+      rayDir,
+      lightDirWC,
+      upObsGlobal,
+      u.zodiacalIntensity,
+    );
+  }
+
+  // Analytic galactic-plane Milky Way band in linear HDR.
+  if (u.milkyWayIntensity > 0.0) {
+    color += computeMilkyWayGlow(
+      rayDir,
+      lightDirWC,
+      upObsGlobal,
+      u.dualLightControl.y,
+      u.milkyWayIntensity,
+    );
   }
 
   // Match WebGL's post-scattering pipeline order:
@@ -951,15 +1336,29 @@ fn skyColorForRay(rayOrigin: vec3<f32>, rayDir: vec3<f32>) -> vec4<f32> {
     color = color + skyLuminance * ECLIPSE_TWILIGHT_TINT * (u.eclipseControl.x * band);
   }
 
-  var finalColor = pbrNeutralTonemapSky(color);
-  // sRGB encode (czm_inverseGamma equivalent — approximate 1/2.2 gamma).
-  finalColor = pow(max(finalColor, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
-  if (abs(u.hsbShift.x) > 0.001 || abs(u.hsbShift.y) > 0.001 || abs(u.hsbShift.z) > 0.001) {
-    var hsb = rgbToHsb(finalColor);
-    hsb.x = fract(hsb.x + u.hsbShift.x);
-    hsb.y = clamp(hsb.y + u.hsbShift.y, 0.0, 1.0);
-    hsb.z = clamp(hsb.z + u.hsbShift.z, 0.0, 1.0);
-    finalColor = hsbToRgb(hsb);
+  var finalColor: vec3<f32>;
+  if (linearHdrMode) {
+    finalColor = max(color * SKY_LINEAR_HDR_EXPOSURE_SCALE, vec3<f32>(0.0));
+  } else {
+    finalColor = pbrNeutralTonemapSky(color);
+    // sRGB encode (czm_inverseGamma equivalent — approximate 1/2.2 gamma).
+    finalColor = pow(max(finalColor, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    if (abs(u.hsbShift.x) > 0.001 || abs(u.hsbShift.y) > 0.001 || abs(u.hsbShift.z) > 0.001) {
+      var hsb = rgbToHsb(finalColor);
+      hsb.x = fract(hsb.x + u.hsbShift.x);
+      hsb.y = clamp(hsb.y + u.hsbShift.y, 0.0, 1.0);
+      hsb.z = clamp(hsb.z + u.hsbShift.z, 0.0, 1.0);
+      finalColor = hsbToRgb(hsb);
+    }
+
+    // SDR sky-gradient triangular-PDF dither just before 8-bit swapchain storage.
+    if (u.sdrDitherStrength > 0.0) {
+      finalColor = clamp(
+        finalColor + tpdfDitherSky(fragCoord, u.sdrDitherStrength),
+        vec3<f32>(0.0),
+        vec3<f32>(1.0),
+      );
+    }
   }
 
   // Match `SkyAtmosphereCommon.glsl` altitude opacity. It falls linearly from
@@ -971,18 +1370,8 @@ fn skyColorForRay(rayOrigin: vec3<f32>, rayDir: vec3<f32>) -> vec4<f32> {
     0.0,
     1.0,
   );
-  // nightAlpha: 1.0 on day side, 0.0 on night side. Twin of the same line in
-  // `SkyAtmosphereCommon.glsl`, including the absence of an enum test: the
-  // "lit from directly above" mode sets `lightDirWC = normalize(skyPoint)`
-  // above, so the dot is 1.0 and the ramp is inert there, which is what keeps
-  // that mode's historical permanent-day opacity exact. Every other mode is
-  // ramped by the light it is coloured by; the natural-sky mode used to be
-  // pinned at permanent day, leaving a ground camera's shell opaque all night
-  // over the cubemap and the catalogue sprites.
+  // nightAlpha: 1.0 on day side, 0.0 on night side.
   var nightAlpha = clamp(dot(normalize(skyPoint), lightDirWC), 0.0, 1.0);
-  // Inline moon scattering must also raise night-side opacity; otherwise its
-  // color disappears against a transparent sky after sunset. Use the brighter
-  // body-side term, scaled by moon phase, while the dual-light gate is enabled.
   if (u.atmosControl.y > 0.5 && u.moonControl.x > 0.001) {
     let moonNight =
       clamp(dot(normalize(skyPoint), normalize(u.moonLightDirWC)), 0.0, 1.0) *
@@ -990,18 +1379,40 @@ fn skyColorForRay(rayOrigin: vec3<f32>, rayDir: vec3<f32>) -> vec4<f32> {
     nightAlpha = max(nightAlpha, moonNight);
   }
   let opacity = altitudeOpacity * pow(nightAlpha, 0.5);
-  let alpha = mix(finalColor.b, 1.0, opacity);
+  var alpha: f32;
+  if (linearHdrMode) {
+    let boundedBlue = clamp(1.0 - exp(-max(finalColor.b, 0.0)), 0.0, 1.0);
+    alpha = clamp(mix(boundedBlue, 1.0, opacity), 0.0, 1.0);
+    if (hasUpperGlow) {
+      let peakChannel = max(finalColor.r, max(finalColor.g, finalColor.b));
+      let boundedMax = clamp(1.0 - exp(-max(peakChannel, 0.0)), 0.0, 1.0);
+      alpha = clamp(max(alpha, boundedMax), 0.0, 1.0);
+    }
+  } else {
+    alpha = mix(finalColor.b, 1.0, opacity);
+    if (hasUpperGlow) {
+      alpha = max(alpha, max(finalColor.r, max(finalColor.g, finalColor.b)));
+    }
+  }
   return vec4<f32>(finalColor, alpha);
 }
 
 // Shell-mesh path entry — ray from the interpolated shell vertex.
 @fragment
 fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
-  return skyColorForRay(u.cameraPositionWC, normalize(input.cameraToVertex));
+  return skyColorForRay(
+    u.cameraPositionWC,
+    normalize(input.cameraToVertex),
+    input.position.xy,
+  );
 }
 
 // Fullscreen path entry — ray reconstructed per pixel from screen UV.
 @fragment
 fn fragmentMainFullscreen(input: VertexOutput) -> @location(0) vec4<f32> {
-  return skyColorForRay(u.cameraPositionWC, getWorldRay(input.uv));
+  return skyColorForRay(
+    u.cameraPositionWC,
+    getWorldRay(input.uv),
+    input.position.xy,
+  );
 }

@@ -4,6 +4,7 @@ import {
   Cartesian3,
   Cartographic,
   Check,
+  ClipSpaceConvention,
   Color,
   DeveloperError,
   Matrix4,
@@ -749,15 +750,20 @@ class Picking {
     // previously completed value; a cold location returns undefined and arms
     // its readback.
     if (!context.supportsSynchronousReadback) {
+      const hasFullFrustumLogDepth =
+        frameState.useLogDepth && context.pickDepthFullFrustumLogEncode;
+      const hasSingleFrustumReverseZ =
+        numFrustums === 1 &&
+        uniformState.clipSpaceConvention ===
+          ClipSpaceConvention.WEBGPU_REVERSE_Z;
       if (
         numFrustums === 0 ||
-        !frameState.useLogDepth ||
-        !context.pickDepthFullFrustumLogEncode
+        (!hasFullFrustumLogDepth && !hasSingleFrustumReverseZ)
       ) {
-        // With no rendered frustum, or without full-frustum logarithmic
-        // encoding, the shared texture has no consistent single-texture
-        // reconstruction. Return undefined rather than reconstructing with
-        // mismatched parameters.
+        // With no rendered frustum, or without a single full-frustum depth
+        // encoding (log-depth or single-frustum Reverse-Z), the shared texture
+        // has no consistent single-texture reconstruction. Return undefined
+        // rather than reconstructing with mismatched parameters.
         this._pickPositionCache[cacheKey] = undefined;
         return undefined;
       }

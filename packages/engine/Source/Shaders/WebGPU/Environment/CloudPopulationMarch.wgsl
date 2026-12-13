@@ -19,10 +19,21 @@ fn marchPopulationClouds(
   var end = outer.y;
   if (cloud.cameraGeodeticHeight < bounds.x) { start = max(inner.y, 0.0); }
   else if (inner.x > start) { end = min(end, inner.x); }
+//>>ifdef CLOUD_REVERSE_Z_DEPTH
+  if (sceneDepth > 0.0) {
+    let forward = normalize(-cloud.inverseView[2].xyz);
+    let safeNear = max(cloud.nearPlane, 1.0e-4);
+    let safeFar = max(cloud.farPlane, safeNear + 1.0);
+    let nearOverFar = safeNear / safeFar;
+    let eyeDist = safeNear / max(nearOverFar + sceneDepth * (1.0 - nearOverFar), 1.0e-12);
+    end = min(end, eyeDist / max(dot(rayDir, forward), 1e-6));
+  }
+//>>else
   if (sceneDepth < 0.999999) {
     let forward = normalize(-cloud.inverseView[2].xyz);
     end = min(end, logDepthToEyeDistance(sceneDepth, cloud.nearPlane, cloud.farPlane) / max(dot(rayDir, forward), 1e-6));
   }
+//>>endif
   if (cloud.maxRayDistance > 0.0) { end = min(end, cloud.maxRayDistance); }
   if (end <= start) { return result; }
   let steps = clamp(i32(cloud.maxSteps), 1, 256);

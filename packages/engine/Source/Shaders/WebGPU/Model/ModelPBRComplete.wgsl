@@ -68,7 +68,10 @@ const FLAG_HAS_SHEEN: u32                      = 8388608u; // bit 23
 const FLAG_HAS_VOLUME: u32                     = 16777216u; // bit 24
 // Gates the refraction sampling branch. Transmission samples the prior-pass
 // scene colour, the refraction MRT, at a refracted UV offset.
-const FLAG_HAS_TRANSMISSION: u32               = 33554432u; // bit 25
+const FLAG_HAS_TRANSMISSION: u32               = 33554432u;  // bit 25
+const FLAG_PHOTOMESH_DELIGHT: u32              = 67108864u;  // bit 26
+const FLAG_PHOTOMESH_WALL_SUN: u32             = 134217728u; // bit 27
+const FLAG_NIGHT_FACADE_EMISSION: u32          = 268435456u; // bit 28
 
 // ─── Uniform Structures ──────────────────────────────────────────────────────
 
@@ -101,13 +104,15 @@ struct CameraUniforms {
   previousEncodedCameraPositionMCLow: vec3<f32>,
   _pad1: f32,
     previousViewProjection: mat4x4<f32>,
-  // HDR gate at floats 100-103, the camera UB's last lane
-  // (CAMERA_UNIFORM_SIZE; the struct declared through previousViewProjection
-  // is 400 bytes). Stays zero (identity) on the default SDR path. x = 1.0 when
-  // `scene.highDynamicRange` is on (`frameState.useHDR`), mirroring WebGL's
-  // single `HDR` define so `tonemapAndGamma` skips the inline tonemap + gamma
-  // encode and hands linear radiance to the post-process Tonemap stage.
+  // HDR gate at floats 100-103. Stays zero (identity) on the default SDR path.
   hdrControl: vec4<f32>,
+  // Eye cartographic frame (floats 104-123) + vertical exaggeration (124-127).
+  eyeCartographic: vec3<f32>,
+  _padEyeCartographic: f32,
+  eyeToEnu: mat3x3<f32>,
+  eyeEllipsoidCurvature: vec2<f32>,
+  _padEyeCurvature: vec2<f32>,
+  verticalExaggeration: vec4<f32>,
 };
 
 //>>ifdef LOG_DEPTH
@@ -393,6 +398,15 @@ struct LightUniforms {
   reflectionProxyCenter: vec3<f32>,
   reflectionProxyHalfExtents: vec3<f32>,
   eyeToWorldRotation: mat3x3<f32>,
+  // Wave 5A model tail (bytes 864-927, floats 216-231):
+  //   clippingRectUv         : (west, south, invWidth, invHeight)
+  //   vectorRectUv           : (west, south, invWidth, invHeight)
+  //   vectorMetersAndControl : (metersPerUv.x, metersPerUv.y, coverageRadius, clipMode)
+  //   outlineColor           : (r, g, b, showOutline ? alpha : 0.0)
+  clippingRectUv: vec4<f32>,
+  vectorRectUv: vec4<f32>,
+  vectorMetersAndControl: vec4<f32>,
+  outlineColor: vec4<f32>,
 };
 
 // Group 0 carries the two blocks that belong to the (model, view) pair rather
@@ -455,11 +469,13 @@ struct LightUniforms {
 
 // Joint matrices for skinning (bind group 3, only used when FLAG_HAS_SKINNING is set)
 @group(2) @binding(0) var<storage, read> jointMatrices: array<mat4x4<f32>>;
+//>>ifdef MODEL_HAS_VELOCITY
 // Previous-frame joint matrices for TAA velocity. The vertex shader re-runs
 // skinning against these to produce `prevPositionMC`; reprojecting the
 // current-frame skinned position instead yields a phantom velocity that ghosts
 // across animated characters.
 @group(2) @binding(4) var<storage, read> previousJointMatrices: array<mat4x4<f32>>;
+//>>endif
 
 // Morph targets (bind group 4, only used when FLAG_HAS_MORPH_TARGETS is set)
 // Storage buffer: per-target blocks of (vertexCount × 3 × vec4) — for each
@@ -506,6 +522,7 @@ struct InstanceTransform {
 }
 @group(2) @binding(3) var<storage, read> instanceTransforms: array<InstanceTransform>;
 
+//>>ifdef MODEL_HAS_VELOCITY
 // Previous-frame morph weights for the velocity pass. The vertex shader runs
 // morph twice, current and previous, so animated blendshapes produce a correct
 // per-vertex velocity instead of stretching the current pose against the
@@ -518,6 +535,14 @@ struct InstanceTransform {
 // asset would publish a separate previous buffer to get per-frame per-instance
 // velocity.
 @group(2) @binding(6) var<storage, read> previousInstanceTransforms: array<InstanceTransform>;
+//>>endif
+// Wave 5A storage buffers mapped in group 2 (`WebGPUModelDeviceResources.instanceBGL`):
+//   binding 7: exact tile/model-UV ClippingPolygon edges/grid (`modelClippingData`)
+//   binding 8: draped vector overlay segments/edges/primitives (`modelVectorData`)
+//   binding 9: CESIUM_primitive_outline barycentric coords (`modelOutlineCoords`)
+@group(2) @binding(7) var<storage, read> modelClippingData: array<u32>;
+@group(2) @binding(8) var<storage, read> modelVectorData: array<u32>;
+@group(2) @binding(9) var<storage, read> modelOutlineCoords: array<f32>;
 
 // Feature ID + batch texture (bind group 6, for per-feature styling in 3D Tiles)
 // Feature ID texture: encodes integer feature IDs in RGBA channels (EXT_mesh_features)
@@ -559,7 +584,11 @@ struct FeatureIdUniforms {
 // configures linear and clamp-to-edge. The SH coefficients at 36 are optional,
 // flagged active in slot 9.w; when active they short-circuit the irradiance
 // cubemap sample with a 9-coefficient evaluation against the surface normal.
+//>>ifdef MODEL_SCENE_IBL
+// Active scene/model SH irradiance short-circuits binding 33 (iblDiffuseTexture).
+//>>else
 @group(1) @binding(33) var iblDiffuseTexture: texture_cube<f32>;
+//>>endif
 @group(1) @binding(34) var iblSpecularTexture: texture_cube<f32>;
 @group(1) @binding(35) var iblSampler: sampler;
 struct SHUniforms {
@@ -593,6 +622,23 @@ struct SHUniforms {
 // nearest sampling is visually indistinguishable.
 @group(1) @binding(37) var brdfLutTexture: texture_2d<f32>;
 @group(1) @binding(38) var brdfLutSampler: sampler;
+
+//>>ifdef MODEL_HAS_IMAGERY_DRAPING
+struct ModelImageryUniforms {
+  // .x = active tile count [0..8], .y = splitPositionPx
+  control: vec4<f32>,
+  // .x = west, .y = south (rad or mercatorY), .z = invWidth, .w = invHeight
+  rects: array<vec4<f32>, 8>,
+  // .x = alpha, .y = brightness, .z = contrast, .w = gamma
+  colorParams: array<vec4<f32>, 8>,
+  // .x = hue, .y = saturation, .z = splitDirection, .w = isWebMercator (1/0)
+  styleParams: array<vec4<f32>, 8>,
+  // .x = cutoutWest, .y = cutoutSouth, .z = cutoutEast, .w = cutoutNorth
+  cutoutRects: array<vec4<f32>, 8>,
+};
+@group(1) @binding(56) var<uniform> modelImagery: ModelImageryUniforms;
+@group(1) @binding(57) var modelImageryArray: texture_2d_array<f32>;
+//>>endif
 
 // Effects bind group: shadow receive, clipping, atmosphere and CSM.
 //
@@ -663,6 +709,19 @@ struct EffectsUniforms {
   // padded rectangle are not clipped by that group; the loop in
   // `modelClipByPolygon` picks the first containing group.
   clippingPolygonExtents: array<vec4<f32>, 8>,
+  //>>ifdef WATER_SCENE_VOLUME
+  // Zero-sampler scene water-volume optics, camera-relative waterplane, and
+  // local ellipsoid curvature:
+  //   sceneWaterOptics: .x = enabled, .y = seaLevelRelCameraM,
+  //                     .z = turbidityScale, .w = timeSeconds
+  //   sceneWaterSurface: .xyz = localUpWC, .w = activeWaveAmplitudeM
+  //   globeWaterStyle2: .x = causticStrength, .y = wetnessBandM,
+  //                     .z = invCurvatureRadius (1 / R_local, 0 in 2D/CV),
+  //                     .w = jerlovType (0..5)
+  sceneWaterOptics: vec4<f32>,
+  sceneWaterSurface: vec4<f32>,
+  globeWaterStyle2: vec4<f32>,
+  //>>endif
 };
 
 // CSM cascade parameters (bindings 10/11). Layout matches
@@ -811,6 +870,7 @@ struct VertexOutput {
   // so interpolation stays precise at Earth scale — rotating in FS is
   // a single mat4*vec4 per fragment and preserves the RTE cancellation.
   @location(7) rteMC: vec3<f32>,
+  //>>ifdef MODEL_HAS_VELOCITY
   // The previous-frame and matched-current clip positions, for per-model
   // motion-vector reconstruction. The current clip position duplicates what
   // `output.position` already holds; carrying it separately keeps the
@@ -820,6 +880,11 @@ struct VertexOutput {
   // taking the screen-space delta.
   @location(8) previousClipPos: vec4<f32>,
   @location(9) currentClipPosForVelocity: vec4<f32>,
+  //>>else
+  // CESIUM_primitive_outline vertex edge coordinates (shares location 8 when
+  // MODEL_HAS_VELOCITY is off so inter-stage variables stay within 16).
+  @location(8) v_outlineCoordinates: vec3<f32>,
+  //>>endif
   // `@interpolate(flat)` so each fragment sees its provoking vertex's integer
   // feature ID rather than an average across the triangle. The fragment shader
   // converts back with `u32(featureId0)`.
@@ -861,7 +926,51 @@ struct VertexOutput {
 //     byte-identical to a build with no metadata support and sharing its
 //     compiled module.
 
-@vertex fn vertexMain(input: VertexInput) -> VertexOutput {
+// Displaces an RTE model-space vertex along the ellipsoid geodetic up axis
+// after RTE cancellation when vertical exaggeration != 1.0, mapping deltaEC
+// back into model RTE through the 3x3 inverse of `modelViewRelativeToEye`.
+fn applyModelVerticalExaggerationRte(rte: vec3<f32>) -> vec3<f32> {
+  let exag = camera.verticalExaggeration.x;
+  if (
+    abs(exag - 1.0) < 1.0e-6 ||
+    camera.eyeEllipsoidCurvature.x <= 0.0 ||
+    camera.eyeEllipsoidCurvature.y <= 0.0
+  ) {
+    return rte;
+  }
+  let posEC = (camera.modelViewRelativeToEye * vec4<f32>(rte, 1.0)).xyz;
+  let enu = camera.eyeToEnu * posEC;
+  let horizSq = dot(enu.xy, enu.xy);
+  let curvTerm = select(
+    0.0,
+    0.5 * (
+      enu.x * enu.x * camera.eyeEllipsoidCurvature.y +
+      enu.y * enu.y * camera.eyeEllipsoidCurvature.x
+    ),
+    horizSq > 1.0e-12,
+  );
+  let height = camera.eyeCartographic.z + enu.z - curvTerm;
+  let deltaH = (height - camera.verticalExaggeration.y) * (exag - 1.0);
+  let deltaEC = transpose(camera.eyeToEnu) * vec3<f32>(0.0, 0.0, deltaH);
+  let c0 = camera.modelViewRelativeToEye[0].xyz;
+  let c1 = camera.modelViewRelativeToEye[1].xyz;
+  let c2 = camera.modelViewRelativeToEye[2].xyz;
+  let r0 = cross(c1, c2);
+  let r1 = cross(c2, c0);
+  let r2 = cross(c0, c1);
+  let det = dot(c0, r0);
+  if (abs(det) <= 1.0e-18) {
+    return rte;
+  }
+  let deltaRte =
+    vec3<f32>(dot(r0, deltaEC), dot(r1, deltaEC), dot(r2, deltaEC)) / det;
+  return rte + deltaRte;
+}
+
+fn computeCurrentVertex(
+  input: VertexInput,
+  outRte: ptr<function, vec3<f32>>,
+) -> VertexOutput {
   var output: VertexOutput;
 
   var positionMC = input.positionMC;
@@ -968,93 +1077,58 @@ struct VertexOutput {
   let rte = (instTransHigh - camera.encodedCameraPositionMCHigh)
           + (instTransLow - camera.encodedCameraPositionMCLow)
           + positionMC;
+  let exagRte = applyModelVerticalExaggerationRte(rte);
 
-  output.position = camera.mvpRelativeToEye * vec4<f32>(rte, 1.0);
-  output.positionEC = (camera.modelViewRelativeToEye * vec4<f32>(rte, 1.0)).xyz;
-  output.rteMC = rte;
-  output.normalEC = normalize((camera.normalMatrix * vec4<f32>(normalMC, 0.0)).xyz);
+  output.position = camera.mvpRelativeToEye * vec4<f32>(exagRte, 1.0);
+  output.positionEC = (camera.modelViewRelativeToEye * vec4<f32>(exagRte, 1.0)).xyz;
+  output.rteMC = exagRte;
+  let nRawEC = (camera.normalMatrix * vec4<f32>(normalMC, 0.0)).xyz;
+  let nLenSq = dot(nRawEC, nRawEC);
+  output.normalEC = select(
+    vec3<f32>(0.0),
+    nRawEC * inverseSqrt(max(nLenSq, 1.0e-12)),
+    nLenSq > 1.0e-12,
+  );
   output.texCoord0 = input.texCoord0;
   //>>ifdef MODEL_HAS_TEXCOORD_1
   output.texCoord1 = input.texCoord1;
   //>>endif
   output.color0 = input.color0;
 
-  // Tangent/Bitangent for normal mapping
-  let tangentEC3 = normalize((camera.normalMatrix * vec4<f32>(tangentMC.xyz, 0.0)).xyz);
-  output.tangentEC = tangentEC3;
-  output.bitangentEC = cross(output.normalEC, tangentEC3) * tangentMC.w;
-
-  // Compute prevPositionMC by re-running the morph, skin and instance pipeline
-  // with previous-frame data at every stage:
-  //   - morph weights from `previousMorphWeights` (binding 5)
-  //   - joint matrices from `previousJointMatrices` (binding 4)
-  //   - instance transforms from `previousInstanceTransforms` (binding 6)
-  //
-  // For a rigid model — neither skinned, morphed nor instanced — all three
-  // previous buffers default to their current counterparts, so prevPositionMC
-  // equals positionMC and velocity captures only the model-matrix delta and
-  // camera motion. An animated rig gets a correct per-vertex motion vector
-  // across the full deformation pipeline.
-  var prevPositionMC = input.positionMC;
-  if (hasFlag(material.materialFlags, FLAG_HAS_MORPH_TARGETS)) {
-    let targetCount = u32(previousMorphWeights.targetCount);
-    let vertexCount = u32(previousMorphWeights.vertexCount);
-    let vid = input.vertexIndex;
-    for (var t = 0u; t < targetCount; t = t + 1u) {
-      let w = select(
-        previousMorphWeights.weights0[t],
-        previousMorphWeights.weights1[t - 4u],
-        t >= 4u,
-      );
-      if (abs(w) > 0.0001) {
-        // The storage buffer interleaves [position, normal, tangent] triples,
-        // so step the same 3u stride as the current-frame block. The
-        // previous-frame velocity path needs only the position delta.
-        let base = (t * vertexCount + vid) * 3u;
-        let delta = morphDeltas[base].xyz;
-        prevPositionMC = prevPositionMC + delta * w;
-      }
-    }
-  }
-  if (hasFlag(material.materialFlags, FLAG_HAS_SKINNING)) {
-    let j = input.joints0;
-    let w = input.weights0;
-    let prevSkinMatrix = w.x * previousJointMatrices[j.x]
-                       + w.y * previousJointMatrices[j.y]
-                       + w.z * previousJointMatrices[j.z]
-                       + w.w * previousJointMatrices[j.w];
-    prevPositionMC = (prevSkinMatrix * vec4<f32>(prevPositionMC, 1.0)).xyz;
-  }
-  // The previous-frame instance transform is decomposed exactly as the
-  // current-frame one is: only the linear part multiplies the local position,
-  // and the large per-instance translation stays a high/low pair for the
-  // camera subtract below.
-  var prevInstTransHigh = vec3<f32>(0.0);
-  var prevInstTransLow = vec3<f32>(0.0);
-  if (hasFlag(material.materialFlags, FLAG_HAS_INSTANCING)) {
-    let prevInst = previousInstanceTransforms[input.instanceIndex];
-    let prevLinear3 = mat3x3<f32>(
-      prevInst.linear[0].xyz, prevInst.linear[1].xyz, prevInst.linear[2].xyz);
-    prevPositionMC = prevLinear3 * prevPositionMC;
-    prevInstTransHigh = prevInst.translationHigh.xyz;
-    prevInstTransLow = prevInst.translationLow.xyz;
+  // Tangent/Bitangent for normal mapping and anisotropy: emit zero when no
+  // valid vertex tangent was authored so downstream normal-map and anisotropy
+  // fallbacks never mistake a synthetic axis or zero-w vertex for valid input.
+  let tRawEC = (camera.normalMatrix * vec4<f32>(tangentMC.xyz, 0.0)).xyz;
+  let tLenSq = dot(tRawEC, tRawEC);
+  let hasValidTangent = tLenSq > 1.0e-12 && abs(tangentMC.w) > 0.5;
+  if (hasValidTangent) {
+    let tangentEC3 = tRawEC * inverseSqrt(max(tLenSq, 1.0e-12));
+    output.tangentEC = tangentEC3;
+    output.bitangentEC = cross(output.normalEC, tangentEC3) * tangentMC.w;
+  } else {
+    output.tangentEC = vec3<f32>(0.0);
+    output.bitangentEC = vec3<f32>(0.0);
   }
 
   // Full-magnitude current world position. Unread by the stages below, which
   // all work relative to the eye.
   let worldPosCurrent = material.modelMatrix * vec4<f32>(positionMC, 1.0);
-
-  // Previous- and current-frame clip positions feed the fragment shader's
-  // reprojection. Both run the same relative-to-eye expression with their own
-  // frame's operands, so geometry that did not move under a camera that did
-  // not move yields identical positions and therefore no velocity.
-  let prevRte = (prevInstTransHigh - camera.previousEncodedCameraPositionMCHigh)
-              + (prevInstTransLow - camera.previousEncodedCameraPositionMCLow)
-              + prevPositionMC;
-  output.previousClipPos =
-    camera.previousMvpRelativeToEye * vec4<f32>(prevRte, 1.0);
-  output.currentClipPosForVelocity =
-    camera.mvpRelativeToEye * vec4<f32>(rte, 1.0);
+  *outRte = exagRte;
+  //>>ifdef MODEL_HAS_VELOCITY
+  output.previousClipPos = vec4<f32>(0.0);
+  output.currentClipPosForVelocity = vec4<f32>(0.0);
+  //>>else
+  let vidOutline = input.vertexIndex;
+  if (vidOutline * 3u + 2u < arrayLength(&modelOutlineCoords)) {
+    output.v_outlineCoordinates = vec3<f32>(
+      modelOutlineCoords[vidOutline * 3u],
+      modelOutlineCoords[vidOutline * 3u + 1u],
+      modelOutlineCoords[vidOutline * 3u + 2u],
+    );
+  } else {
+    output.v_outlineCoordinates = vec3<f32>(0.0);
+  }
+  //>>endif
 
   // Pass the per-vertex feature ID to the fragment stage as a flat-interpolated
   // varying, so the provoking vertex's value wins for the whole triangle. That
@@ -1137,6 +1211,79 @@ struct VertexOutput {
   return output;
 }
 
+@vertex fn vertexMain(input: VertexInput) -> VertexOutput {
+  var unusedRte = vec3<f32>(0.0);
+  return computeCurrentVertex(input, &unusedRte);
+}
+
+//>>ifdef MODEL_HAS_VELOCITY
+@vertex fn velocityVertexMain(input: VertexInput) -> VertexOutput {
+  var rte = vec3<f32>(0.0);
+  var output = computeCurrentVertex(input, &rte);
+
+  // Compute prevPositionMC by re-running the morph, skin and instance pipeline
+  // with previous-frame data at every stage for velocity reprojection only.
+  var prevPositionMC = input.positionMC;
+  if (material.tileBatchFlags.w > 0.5) {
+    prevPositionMC = morphDeltas[input.vertexIndex * 4u + 3u].xyz;
+  }
+  if (hasFlag(material.materialFlags, FLAG_HAS_MORPH_TARGETS)) {
+    let targetCount = u32(previousMorphWeights.targetCount);
+    let vertexCount = u32(previousMorphWeights.vertexCount);
+    let vid = input.vertexIndex;
+    for (var t = 0u; t < targetCount; t = t + 1u) {
+      let w = select(
+        previousMorphWeights.weights0[t],
+        previousMorphWeights.weights1[t - 4u],
+        t >= 4u,
+      );
+      if (abs(w) > 0.0001) {
+        let base = (t * vertexCount + vid) * 3u;
+        let delta = morphDeltas[base].xyz;
+        prevPositionMC = prevPositionMC + delta * w;
+      }
+    }
+  }
+  if (hasFlag(material.materialFlags, FLAG_HAS_SKINNING)) {
+    let j = input.joints0;
+    let w = input.weights0;
+    let prevSkinMatrix = w.x * previousJointMatrices[j.x]
+                       + w.y * previousJointMatrices[j.y]
+                       + w.z * previousJointMatrices[j.z]
+                       + w.w * previousJointMatrices[j.w];
+    prevPositionMC = (prevSkinMatrix * vec4<f32>(prevPositionMC, 1.0)).xyz;
+  }
+  var prevInstTransHigh = vec3<f32>(0.0);
+  var prevInstTransLow = vec3<f32>(0.0);
+  if (hasFlag(material.materialFlags, FLAG_HAS_INSTANCING)) {
+    let prevInst = previousInstanceTransforms[input.instanceIndex];
+    let prevLinear3 = mat3x3<f32>(
+      prevInst.linear[0].xyz, prevInst.linear[1].xyz, prevInst.linear[2].xyz);
+    prevPositionMC = prevLinear3 * prevPositionMC;
+    prevInstTransHigh = prevInst.translationHigh.xyz;
+    prevInstTransLow = prevInst.translationLow.xyz;
+  }
+
+  let prevRte = (prevInstTransHigh - camera.previousEncodedCameraPositionMCHigh)
+              + (prevInstTransLow - camera.previousEncodedCameraPositionMCLow)
+              + prevPositionMC;
+  output.previousClipPos =
+    camera.previousMvpRelativeToEye * vec4<f32>(prevRte, 1.0);
+  output.currentClipPosForVelocity =
+    camera.mvpRelativeToEye * vec4<f32>(rte, 1.0);
+  if (
+    abs(camera.verticalExaggeration.x - 1.0) >= 1.0e-6 &&
+    camera.eyeEllipsoidCurvature.x > 0.0 &&
+    camera.eyeEllipsoidCurvature.y > 0.0
+  ) {
+    let exagPrevRte = applyModelVerticalExaggerationRte(prevRte);
+    output.previousClipPos =
+      camera.previousMvpRelativeToEye * vec4<f32>(exagPrevRte, 1.0);
+  }
+  return output;
+}
+//>>endif
+
 // ─── PBR Helper Functions ────────────────────────────────────────────────────
 
 const PI: f32 = 3.14159265358979323846;
@@ -1144,6 +1291,156 @@ const PI: f32 = 3.14159265358979323846;
 fn hasFlag(flags: u32, flag: u32) -> bool {
   return (flags & flag) != 0u;
 }
+
+//>>ifdef WATER_SCENE_VOLUME
+struct ModelWaterSceneSample {
+  enabled: bool,
+  hWater: f32,
+  wetness: f32,
+  porousWet: f32,
+  horizUV: vec2<f32>,
+  upWC: vec3<f32>,
+};
+
+// Analytical dual-lattice Voronoi caustic filament kernel (zero textures or
+// samplers; paired counter-drifting focal planes avoid directional banding).
+fn computePhoticSeafloorCaustics(uvMeters: vec2<f32>, phaseSec: f32) -> f32 {
+  let p0 = uvMeters * 0.42 + vec2<f32>(phaseSec * 0.65, -phaseSec * 0.48);
+  let p1 = vec2<f32>(p0.x * 0.80 - p0.y * 0.60, p0.x * 0.60 + p0.y * 0.80) * 1.37
+         + vec2<f32>(-phaseSec * 0.52, phaseSec * 0.71);
+  let c0 = abs(fract(p0) - vec2<f32>(0.5));
+  let c1 = abs(fract(p1) - vec2<f32>(0.5));
+  let voronoiDist = min(
+    max(c0.x, c0.y) + 0.35 * min(c0.x, c0.y),
+    max(c1.x, c1.y) + 0.35 * min(c1.x, c1.y)
+  );
+  let filament = clamp(1.0 - abs(voronoiDist - 0.34) * 5.2, 0.0, 1.0);
+  return filament * filament;
+}
+
+// Evaluates `(hWater, wetness, horizUV.x, horizUV.y)` relative to the curved
+// planet sea surface using `effects.globeWaterStyle2.z` (`1.0 / localCurvatureRadius`)
+// so horizon drop adapts to WGS84, Moon, Mars, custom ellipsoids, and planar 2D/CV (`0`).
+fn evaluateModelWaterHeightAndWetness(fragRTE_WC: vec3<f32>) -> vec4<f32> {
+  if (effects.sceneWaterOptics.x <= 0.5) {
+    return vec4<f32>(1.0e6, 0.0, 0.0, 0.0);
+  }
+  let upLenSq = dot(effects.sceneWaterSurface.xyz, effects.sceneWaterSurface.xyz);
+  if (upLenSq <= 0.25) {
+    return vec4<f32>(1.0e6, 0.0, 0.0, 0.0);
+  }
+  let upWC = effects.sceneWaterSurface.xyz / sqrt(upLenSq);
+  let relUp = dot(fragRTE_WC, upWC);
+  let horizVec = fragRTE_WC - upWC * relUp;
+  let invCurvatureRadius = max(effects.globeWaterStyle2.z, 0.0);
+  let curvatureDrop = 0.5 * dot(horizVec, horizVec) * invCurvatureRadius;
+  let activeAmpM = max(effects.sceneWaterSurface.w, 0.0);
+  let swashRunupM = max(activeAmpM - 0.65, 0.0);
+  let hWater =
+    (relUp - (effects.sceneWaterOptics.y + 0.35 * swashRunupM)) + curvatureDrop;
+  let wetnessBandM = max(effects.globeWaterStyle2.y, 0.35 + activeAmpM * 1.15);
+  let wetness = select(
+    0.0,
+    1.0 - smoothstep(0.0, wetnessBandM, hWater),
+    hWater >= 0.0 && hWater <= wetnessBandM
+  );
+  let refAxis = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    vec3<f32>(1.0, 0.0, 0.0),
+    abs(upWC.z) > 0.9
+  );
+  let eastTangent = normalize(cross(refAxis, upWC));
+  let northTangent = cross(upWC, eastTangent);
+  return vec4<f32>(
+    hWater,
+    wetness,
+    dot(horizVec, eastTangent),
+    dot(horizVec, northTangent)
+  );
+}
+
+fn evaluateModelWaterSceneSample(rteMC: vec3<f32>) -> ModelWaterSceneSample {
+  var s: ModelWaterSceneSample;
+  s.enabled = false;
+  s.hWater = 1.0e6;
+  s.wetness = 0.0;
+  s.porousWet = 0.0;
+  s.horizUV = vec2<f32>(0.0);
+  s.upWC = vec3<f32>(0.0, 0.0, 1.0);
+  if (effects.sceneWaterOptics.x <= 0.5) {
+    return s;
+  }
+  let upLenSq = dot(effects.sceneWaterSurface.xyz, effects.sceneWaterSurface.xyz);
+  if (upLenSq <= 0.25) {
+    return s;
+  }
+  let fragRTE_WC = (material.modelMatrix * vec4<f32>(rteMC, 0.0)).xyz;
+  let hw = evaluateModelWaterHeightAndWetness(fragRTE_WC);
+  s.enabled = true;
+  s.hWater = hw.x;
+  s.wetness = hw.y;
+  s.porousWet = select(hw.y, 1.0, hw.x < 0.0);
+  s.horizUV = vec2<f32>(hw.z, hw.w);
+  s.upWC = effects.sceneWaterSurface.xyz / sqrt(upLenSq);
+  return s;
+}
+
+fn evaluateModelSubmergedOptics(
+  linearColor: vec3<f32>,
+  hWater: f32,
+  horizUV: vec2<f32>,
+  upwardFacing: f32,
+) -> vec3<f32> {
+  if (hWater >= 0.0) {
+    return linearColor;
+  }
+  let depth = -hWater;
+  let jerlovMix = clamp(effects.globeWaterStyle2.w * 0.2, 0.0, 1.0);
+  let turbidityScale = max(effects.sceneWaterOptics.z, 0.05);
+  let sigmaRgb = mix(
+    vec3<f32>(0.22, 0.040, 0.014),
+    vec3<f32>(0.58, 0.25, 0.17),
+    jerlovMix
+  ) * turbidityScale;
+  let transmittance = exp(-sigmaRgb * depth);
+  let causticPattern = computePhoticSeafloorCaustics(
+    horizUV,
+    effects.sceneWaterOptics.w
+  );
+  let causticEnvelope =
+    upwardFacing *
+    smoothstep(0.05, 0.85, depth) *
+    exp(-0.075 * depth * turbidityScale) *
+    max(effects.globeWaterStyle2.x, 0.0);
+  let litSubmerged =
+    linearColor *
+    (vec3<f32>(1.0) + vec3<f32>(0.55, 0.88, 1.0) * (causticPattern * causticEnvelope));
+  let inscatterColor = mix(
+    vec3<f32>(0.018, 0.14, 0.26),
+    vec3<f32>(0.035, 0.13, 0.11),
+    jerlovMix
+  );
+  return litSubmerged * transmittance + inscatterColor * (vec3<f32>(1.0) - transmittance);
+}
+
+fn applyModelSubmergedWaterVolume(
+  linearColor: vec3<f32>,
+  sample: ModelWaterSceneSample,
+  normalEC: vec3<f32>,
+) -> vec3<f32> {
+  if (sample.enabled == false || sample.hWater >= 0.0) {
+    return linearColor;
+  }
+  let worldNormal = normalize(light.eyeToWorldRotation * normalEC);
+  let upwardFacing = clamp(dot(worldNormal, sample.upWC), 0.0, 1.0);
+  return evaluateModelSubmergedOptics(
+    linearColor,
+    sample.hWater,
+    sample.horizUV,
+    upwardFacing
+  );
+}
+//>>endif
 
 fn distributionGGX(NdotH: f32, roughness: f32) -> f32 {
   let a = roughness * roughness;
@@ -1495,10 +1792,16 @@ struct FragmentInput {
   @location(6) texCoord1: vec2<f32>,
   //>>endif
   @location(7) rteMC: vec3<f32>,
+  //>>ifdef MODEL_HAS_VELOCITY
   // Interpolated previous- and current-frame clip positions, used for per-model
   // motion-vector reconstruction.
   @location(8) previousClipPos: vec4<f32>,
   @location(9) currentClipPosForVelocity: vec4<f32>,
+  //>>else
+  // CESIUM_primitive_outline vertex edge coordinates (shares location 8 when
+  // MODEL_HAS_VELOCITY is off so inter-stage variables stay within 16).
+  @location(8) v_outlineCoordinates: vec3<f32>,
+  //>>endif
   // The flat-interpolated per-feature ID, b3dm's `_BATCHID`. Read by
   // fragmentMain for the batch-styling discard and by fragmentPickMain for the
   // per-feature pick lookup, when FLAG_HAS_FEATURE_ID_ATTRIBUTE is set.
@@ -1526,6 +1829,7 @@ struct FragmentInput {
 // vec2(0) when motion-vector output is disabled, or when either clip position
 // is degenerate with w <= 0. The caller owns the `@location(1)` MRT plumbing;
 // this helper is pure math with no effect on the colour path.
+//>>ifdef MODEL_HAS_VELOCITY
 fn computeMotionVectorScreenSpace(input: FragmentInput) -> vec2<f32> {
   if (material.motionFlags.x < 0.5) {
     return vec2<f32>(0.0);
@@ -1542,6 +1846,7 @@ fn computeMotionVectorScreenSpace(input: FragmentInput) -> vec2<f32> {
   // [0, 1] UV with `(curNdc - prevNdc) * vec2(0.5, -0.5)`.
   return (curNdc - prevNdc) * material.motionFlags.y;
 }
+//>>endif
 
 // ─── Single shadow-map sampling ──────────────────────────────────────────────
 //
@@ -1903,11 +2208,34 @@ fn computeShadowFactorPointLight(fragRTE: vec3<f32>) -> f32 {
 //     - else → skip (different feature owns the edge → it belongs
 //       to that feature, not this fragment)
 
-fn unpackEdgeDepth(p: vec4<f32>) -> f32 {
+// Pipeline-overridable specialization flags. Defaults preserve full
+// discard compatibility when a pipeline omits `fragment.constants`;
+// opaque unclipped pipelines specialize these to false so the shader
+// compiler eliminates unreachable `discard` instructions and preserves
+// hardware Early-Z / Hi-Z occlusion testing.
+override OVR_ALLOW_ALPHA_MASK: bool = true;
+override OVR_ALLOW_ALPHA_BLEND_DISCARD: bool = true;
+override OVR_ALLOW_CLIPPING: bool = true;
+override OVR_ALLOW_BATCH_DISCARD: bool = true;
+override OVR_REVERSE_Z: bool = false;
+
+fn unpackPackedRgbaDepth(p: vec4<f32>) -> f32 {
   return dot(p, vec4<f32>(1.0, 1.0 / 255.0, 1.0 / 65025.0, 1.0 / 16581375.0));
 }
 
+fn unpackEdgeDepth(p: vec4<f32>) -> f32 {
+  let u = unpackPackedRgbaDepth(p);
+  if (OVR_REVERSE_Z) {
+    let u2 = u * u;
+    return u2 * u2;
+  }
+  return u;
+}
+
 fn linearizeWindowDepth(d: f32, near: f32, far: f32) -> f32 {
+  if (OVR_REVERSE_Z) {
+    return (near * far) / max(near + d * (far - near), 1.0e-12);
+  }
   let z_ndc = d * 2.0 - 1.0;
   return (2.0 * near * far) / (far + near - z_ndc * (far - near));
 }
@@ -1981,7 +2309,11 @@ fn applyEdgeOverlay(
   // fragment is in front" matches the WebGL semantics: any fragment
   // whose linear depth is past the cleared globe surface is rendered
   // on top of the sky / outside the globe horizon.
-  let globeDepthWin = unpackEdgeDepth(globeDepthPacked);
+  let globeDepthWin = select(
+    unpackPackedRgbaDepth(globeDepthPacked),
+    globeDepthPacked.x,
+    OVR_REVERSE_Z && globeDepthPacked.w < 0.5,
+  );
   let globeDepthLinear = select(
     1.0e9,
     linearizeWindowDepth(globeDepthWin, near, far),
@@ -2335,6 +2667,462 @@ fn modelClipByPlanes(positionEC: vec3<f32>) -> f32 {
   return minDistance;
 }
 
+const MVEC_GRID_WIDTH: u32 = 0u;
+const MVEC_GRID_HEIGHT: u32 = 1u;
+const MVEC_SEGMENT_COUNT: u32 = 2u;
+const MVEC_PRIMITIVE_COUNT: u32 = 3u;
+const MVEC_CELL_END_BASE: u32 = 4u;
+const MVEC_SEGMENTS_BASE: u32 = 5u;
+const MVEC_SEG_PRIM_BASE: u32 = 6u;
+const MVEC_PRIMITIVES_BASE: u32 = 7u;
+const MVEC_POLY_GRID_WIDTH: u32 = 8u;
+const MVEC_POLY_GRID_HEIGHT: u32 = 9u;
+const MVEC_POLY_EDGE_COUNT: u32 = 10u;
+const MVEC_POLY_CELL_END_BASE: u32 = 11u;
+const MVEC_POLY_EDGES_BASE: u32 = 12u;
+const MVEC_POLY_EDGE_PRIM_BASE: u32 = 13u;
+const MVEC_PRIMITIVE_STRIDE: u32 = 3u;
+
+fn modelCartographicFromEC(positionEC: vec3<f32>) -> vec2<f32> {
+  if (camera.eyeEllipsoidCurvature.x <= 0.0 || camera.eyeEllipsoidCurvature.y <= 0.0) {
+    return camera.eyeCartographic.xy;
+  }
+  let cameraToVertex = camera.eyeToEnu * positionEC;
+  let cosLat = cos(camera.eyeCartographic.y);
+  let sinLat = sin(camera.eyeCartographic.y);
+  let primeVertR = 1.0 / camera.eyeEllipsoidCurvature.x;
+  let camEqPos = vec2<f32>((primeVertR + camera.eyeCartographic.z) * cosLat, 0.0);
+  let vertEqPos = camEqPos + vec2<f32>(
+    -cameraToVertex.y * sinLat + cameraToVertex.z * cosLat,
+    cameraToVertex.x,
+  );
+  let dLon = atan2(vertEqPos.y, vertEqPos.x);
+  let sinHalfLon = sin(dLon * 0.5);
+  let dx = length(vertEqPos) * 2.0 * sinHalfLon * sinHalfLon;
+  let meridOffset = vec3<f32>(
+    0.0,
+    cameraToVertex.y - dx * sinLat,
+    cameraToVertex.z + dx * cosLat,
+  );
+  let meridR = 1.0 / camera.eyeEllipsoidCurvature.y;
+  let camMeridPos = vec2<f32>(meridR + camera.eyeCartographic.z, 0.0);
+  let vertMeridPos = camMeridPos + vec2<f32>(meridOffset.z, meridOffset.y);
+  let dLat = atan2(vertMeridPos.y, vertMeridPos.x);
+  return camera.eyeCartographic.xy + vec2<f32>(dLon, dLat);
+}
+
+//>>ifdef MODEL_HAS_IMAGERY_DRAPING
+fn applyModelImageryDraping(
+  baseColorIn: vec4<f32>,
+  positionEC: vec3<f32>,
+  fragCoordX: f32,
+) -> vec4<f32> {
+  let count = min(u32(modelImagery.control.x + 0.5), 8u);
+  if (count == 0u) {
+    return baseColorIn;
+  }
+  let carto = modelCartographicFromEC(positionEC);
+  let lon = carto.x;
+  let lat = carto.y;
+  let clampedLat = clamp(lat, -1.4844222297453322, 1.4844222297453322);
+  let mercY = log(tan(0.7853981633974483 + clampedLat * 0.5));
+  let splitPx = modelImagery.control.y;
+  var outColor = baseColorIn;
+  for (var i: u32 = 0u; i < count; i = i + 1u) {
+    let rect = modelImagery.rects[i];
+    let colorP = modelImagery.colorParams[i];
+    let styleP = modelImagery.styleParams[i];
+    let cutout = modelImagery.cutoutRects[i];
+    if (styleP.z < -0.5 && fragCoordX > splitPx) {
+      continue;
+    }
+    if (styleP.z > 0.5 && fragCoordX < splitPx) {
+      continue;
+    }
+    if (
+      cutout.x <= cutout.z &&
+      lon >= cutout.x &&
+      lon <= cutout.z &&
+      lat >= cutout.y &&
+      lat <= cutout.w
+    ) {
+      continue;
+    }
+    let rawU = (lon - rect.x) * rect.z;
+    let u = select(rawU, (lon + 6.283185307179586 - rect.x) * rect.z, rawU < -0.5);
+    let yCoord = select(lat, mercY, styleP.w > 0.5);
+    let v = (yCoord - rect.y) * rect.w;
+    if (u >= 0.0 && u <= 1.0 && v >= 0.0 && v <= 1.0) {
+      let texel = textureSampleLevel(
+        modelImageryArray,
+        atmosphereLutSampler,
+        vec2<f32>(u, 1.0 - v),
+        i32(i),
+        0.0,
+      );
+      let invGamma = 2.2 / max(colorP.w, 0.001);
+      var rgb = pow(max(texel.rgb, vec3<f32>(0.0)), vec3<f32>(invGamma));
+      rgb = rgb * colorP.y;
+      rgb = (rgb - vec3<f32>(0.5)) * colorP.z + vec3<f32>(0.5);
+      let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+      rgb = max(mix(vec3<f32>(luma), rgb, styleP.y), vec3<f32>(0.0));
+      let srcAlpha = clamp(texel.a * colorP.x, 0.0, 1.0);
+      outColor = vec4<f32>(
+        mix(outColor.rgb, rgb, srcAlpha),
+        max(outColor.a, srcAlpha),
+      );
+    }
+  }
+  return outColor;
+}
+//>>endif
+
+fn modelCartoToRectUv(lonLat: vec2<f32>, rectUv: vec4<f32>) -> vec2<f32> {
+  var dLon = lonLat.x - rectUv.x;
+  if (dLon < -PI) {
+    dLon = dLon + 2.0 * PI;
+  }
+  if (dLon > PI && rectUv.z > 0.0 && dLon * rectUv.z > 1.5) {
+    dLon = dLon - 2.0 * PI;
+  }
+  return vec2<f32>(dLon * rectUv.z, (lonLat.y - rectUv.y) * rectUv.w);
+}
+
+fn modelVectorEdgeCrossesRay(edge: vec4<f32>, p: vec2<f32>) -> bool {
+  if ((edge.y > p.y) == (edge.w > p.y)) {
+    return false;
+  }
+  let t = (p.y - edge.y) / (edge.w - edge.y);
+  let xIntersect = edge.x + t * (edge.z - edge.x);
+  return p.x < xIntersect;
+}
+
+fn modelVectorClip(vectorUv: vec2<f32>, inverse: bool) -> bool {
+  if (arrayLength(&modelClippingData) < 14u) {
+    return inverse;
+  }
+  let gridWidth = modelClippingData[MVEC_POLY_GRID_WIDTH];
+  let gridHeight = modelClippingData[MVEC_POLY_GRID_HEIGHT];
+  if (gridWidth == 0u || gridHeight == 0u) {
+    return inverse;
+  }
+  if (
+    vectorUv.x <= 0.0 ||
+    vectorUv.y <= 0.0 ||
+    vectorUv.x >= 1.0 ||
+    vectorUv.y >= 1.0
+  ) {
+    return inverse;
+  }
+  let edgeCount = modelClippingData[MVEC_POLY_EDGE_COUNT];
+  if (edgeCount == 0u) {
+    return inverse;
+  }
+  let cellEndBase = modelClippingData[MVEC_POLY_CELL_END_BASE];
+  let edgesBase = modelClippingData[MVEC_POLY_EDGES_BASE];
+  let edgePrimitiveBase = modelClippingData[MVEC_POLY_EDGE_PRIM_BASE];
+
+  let cellX = u32(clamp(i32(vectorUv.x * f32(gridWidth)), 0, i32(gridWidth) - 1));
+  let cellY = u32(clamp(i32(vectorUv.y * f32(gridHeight)), 0, i32(gridHeight) - 1));
+  let cellIndex = cellX + cellY * gridWidth;
+
+  var indexEnd = modelClippingData[cellEndBase + cellIndex];
+  var indexStart = 0u;
+  if (cellIndex != 0u) {
+    indexStart = modelClippingData[cellEndBase + cellIndex - 1u];
+  }
+  indexEnd = min(indexEnd, edgeCount);
+  indexStart = min(indexStart, indexEnd);
+
+  var currentPrimitive: i32 = -1;
+  var inside: bool = false;
+  for (var i: u32 = indexStart; i < indexEnd; i = i + 1u) {
+    let e = edgesBase + i * 4u;
+    let edge = vec4<f32>(
+      bitcast<f32>(modelClippingData[e]),
+      bitcast<f32>(modelClippingData[e + 1u]),
+      bitcast<f32>(modelClippingData[e + 2u]),
+      bitcast<f32>(modelClippingData[e + 3u]),
+    );
+    let primitiveIndex = i32(modelClippingData[edgePrimitiveBase + i]);
+    if (primitiveIndex != currentPrimitive) {
+      if (inside) {
+        return !inverse;
+      }
+      currentPrimitive = primitiveIndex;
+      inside = false;
+    }
+    if (modelVectorEdgeCrossesRay(edge, vectorUv)) {
+      inside = !inside;
+    }
+  }
+  if (inside) {
+    return !inverse;
+  }
+  return inverse;
+}
+
+//>>ifdef MODEL_HAS_VELOCITY
+//>>else
+fn applyPrimitiveOutlineOverlay(
+  color: vec4<f32>,
+  outlineCoords: vec3<f32>,
+  outlineFw: vec3<f32>,
+) -> vec4<f32> {
+  if (light.outlineColor.a <= 0.0) {
+    return color;
+  }
+  let distPx = (vec3<f32>(1.0) - outlineCoords) / max(outlineFw, vec3<f32>(1.0e-5));
+  let edge = vec3<f32>(1.0) - smoothstep(vec3<f32>(0.0), vec3<f32>(1.25), distPx);
+  let outlineness = max(edge.x, max(edge.y, edge.z));
+  return vec4<f32>(
+    mix(color.rgb, light.outlineColor.rgb, light.outlineColor.a * outlineness),
+    color.a,
+  );
+}
+//>>endif
+
+//>>ifdef MODEL_VECTOR_LOOKUP
+fn modelVectorCompositePolygonFill(
+  baseColor: vec4<f32>,
+  primitivesBase: u32,
+  primitiveIndex: i32,
+  inside: bool,
+  outPickPrim: ptr<function, i32>,
+) -> vec4<f32> {
+  if (!inside || primitiveIndex < 0) {
+    return baseColor;
+  }
+  *outPickPrim = primitiveIndex;
+  let fillColor = unpack4x8unorm(
+    modelVectorData[primitivesBase + u32(primitiveIndex) * MVEC_PRIMITIVE_STRIDE + 1u],
+  );
+  return fillColor * vec4<f32>(fillColor.aaa, 1.0) +
+    baseColor * (1.0 - fillColor.a);
+}
+
+fn modelVectorPolygonRender(
+  vectorUv: vec2<f32>,
+  baseColor: vec4<f32>,
+  outPickPrim: ptr<function, i32>,
+) -> vec4<f32> {
+  let gridWidth = modelVectorData[MVEC_POLY_GRID_WIDTH];
+  let gridHeight = modelVectorData[MVEC_POLY_GRID_HEIGHT];
+  if (gridWidth == 0u || gridHeight == 0u) {
+    return baseColor;
+  }
+  let edgeCount = modelVectorData[MVEC_POLY_EDGE_COUNT];
+  let primitiveCount = modelVectorData[MVEC_PRIMITIVE_COUNT];
+  if (edgeCount == 0u || primitiveCount == 0u) {
+    return baseColor;
+  }
+  let cellEndBase = modelVectorData[MVEC_POLY_CELL_END_BASE];
+  let edgesBase = modelVectorData[MVEC_POLY_EDGES_BASE];
+  let edgePrimitiveBase = modelVectorData[MVEC_POLY_EDGE_PRIM_BASE];
+  let primitivesBase = modelVectorData[MVEC_PRIMITIVES_BASE];
+
+  let cellX = u32(clamp(i32(vectorUv.x * f32(gridWidth)), 0, i32(gridWidth) - 1));
+  let cellY = u32(clamp(i32(vectorUv.y * f32(gridHeight)), 0, i32(gridHeight) - 1));
+  let cellIndex = cellX + cellY * gridWidth;
+
+  var indexEnd = modelVectorData[cellEndBase + cellIndex];
+  var indexStart = 0u;
+  if (cellIndex != 0u) {
+    indexStart = modelVectorData[cellEndBase + cellIndex - 1u];
+  }
+  indexEnd = min(indexEnd, edgeCount);
+  indexStart = min(indexStart, indexEnd);
+
+  var color = baseColor;
+  var currentPrimitive: i32 = -1;
+  var inside: bool = false;
+  for (var i: u32 = indexStart; i < indexEnd; i = i + 1u) {
+    let e = edgesBase + i * 4u;
+    let edge = vec4<f32>(
+      bitcast<f32>(modelVectorData[e]),
+      bitcast<f32>(modelVectorData[e + 1u]),
+      bitcast<f32>(modelVectorData[e + 2u]),
+      bitcast<f32>(modelVectorData[e + 3u]),
+    );
+    let primitiveIndex = i32(min(
+      modelVectorData[edgePrimitiveBase + i],
+      primitiveCount - 1u,
+    ));
+    if (primitiveIndex != currentPrimitive) {
+      color = modelVectorCompositePolygonFill(
+        color,
+        primitivesBase,
+        currentPrimitive,
+        inside,
+        outPickPrim,
+      );
+      currentPrimitive = primitiveIndex;
+      inside = false;
+    }
+    if (modelVectorEdgeCrossesRay(edge, vectorUv)) {
+      inside = !inside;
+    }
+  }
+  return modelVectorCompositePolygonFill(
+    color,
+    primitivesBase,
+    currentPrimitive,
+    inside,
+    outPickPrim,
+  );
+}
+
+fn modelVectorPolylineRender(
+  vectorUv: vec2<f32>,
+  vectorUvDx: vec2<f32>,
+  vectorUvDy: vec2<f32>,
+  baseColor: vec4<f32>,
+  outPickPrim: ptr<function, i32>,
+) -> vec4<f32> {
+  let gridWidth = modelVectorData[MVEC_GRID_WIDTH];
+  let gridHeight = modelVectorData[MVEC_GRID_HEIGHT];
+  if (gridWidth == 0u || gridHeight == 0u) {
+    return baseColor;
+  }
+  let segmentCount = modelVectorData[MVEC_SEGMENT_COUNT];
+  let primitiveCount = modelVectorData[MVEC_PRIMITIVE_COUNT];
+  if (segmentCount == 0u || primitiveCount == 0u) {
+    return baseColor;
+  }
+
+  let uvFromScreen = mat2x2<f32>(vectorUvDx, vectorUvDy);
+  let det = determinant(uvFromScreen);
+  let m0NormSq = dot(vectorUvDx, vectorUvDx) + dot(vectorUvDy, vectorUvDy);
+  if (abs(det) <= 1.0e-12 * max(m0NormSq, 1.0)) {
+    return baseColor;
+  }
+  let invDet = 1.0 / det;
+  let screenFromUv = mat2x2<f32>(
+    vec2<f32>(uvFromScreen[1].y, -uvFromScreen[0].y),
+    vec2<f32>(-uvFromScreen[1].x, uvFromScreen[0].x),
+  ) * invDet;
+
+  let metersPerUv = light.vectorMetersAndControl.xy;
+  let coverageRadius = light.vectorMetersAndControl.z;
+  let invMetersFromScreen = vec2<f32>(length(vectorUvDx), length(vectorUvDy)) * metersPerUv;
+  let metersPerPixel = length(invMetersFromScreen);
+  let metersUsable = metersPerUv.x > 0.0 && metersPerUv.y > 0.0 && metersPerPixel > 0.0;
+  let pixelsPerMeter = select(0.0, 1.0 / metersPerPixel, metersUsable);
+
+  let cellEndBase = modelVectorData[MVEC_CELL_END_BASE];
+  let segmentsBase = modelVectorData[MVEC_SEGMENTS_BASE];
+  let segPrimBase = modelVectorData[MVEC_SEG_PRIM_BASE];
+  let primitivesBase = modelVectorData[MVEC_PRIMITIVES_BASE];
+
+  let cellX = u32(clamp(i32(vectorUv.x * f32(gridWidth)), 0, i32(gridWidth) - 1));
+  let cellY = u32(clamp(i32(vectorUv.y * f32(gridHeight)), 0, i32(gridHeight) - 1));
+  let cellIndex = cellX + cellY * gridWidth;
+
+  var indexEnd = modelVectorData[cellEndBase + cellIndex];
+  var indexStart = 0u;
+  if (cellIndex != 0u) {
+    indexStart = modelVectorData[cellEndBase + cellIndex - 1u];
+  }
+  indexEnd = min(indexEnd, segmentCount);
+  indexStart = min(indexStart, indexEnd);
+
+  var nearestEdgeDistance = 1.0e30;
+  var nearestPrimitiveIndex = 0u;
+  for (var i: u32 = indexStart; i < indexEnd; i = i + 1u) {
+    let s = segmentsBase + i * 4u;
+    let seg = vec4<f32>(
+      bitcast<f32>(modelVectorData[s]),
+      bitcast<f32>(modelVectorData[s + 1u]),
+      bitcast<f32>(modelVectorData[s + 2u]),
+      bitcast<f32>(modelVectorData[s + 3u]),
+    );
+    let primitiveIndex = min(modelVectorData[segPrimBase + i], primitiveCount - 1u);
+    let lineWidth = bitcast<f32>(
+      modelVectorData[primitivesBase + primitiveIndex * MVEC_PRIMITIVE_STRIDE],
+    );
+    let halfWidth = abs(lineWidth) * 0.5;
+    let ab = seg.zw - seg.xy;
+    let lenSq = dot(ab, ab);
+    var offsetUv = vectorUv - seg.xy;
+    if (lenSq > 0.0) {
+      let t = clamp(dot(offsetUv, ab) / lenSq, 0.0, 1.0);
+      offsetUv = offsetUv - t * ab;
+    }
+    var edgeDistance = length(screenFromUv * offsetUv) - halfWidth;
+    if (lineWidth < 0.0 && metersUsable) {
+      edgeDistance = (length(metersPerUv * offsetUv) - halfWidth) * pixelsPerMeter;
+    }
+    if (edgeDistance < nearestEdgeDistance) {
+      nearestEdgeDistance = edgeDistance;
+      nearestPrimitiveIndex = primitiveIndex;
+    }
+    if (nearestEdgeDistance <= -coverageRadius) {
+      break;
+    }
+  }
+
+  if (nearestEdgeDistance > coverageRadius) {
+    return baseColor;
+  }
+  var coverage = 1.0;
+  if (coverageRadius > 0.0) {
+    coverage = 1.0 - smoothstep(-coverageRadius, coverageRadius, nearestEdgeDistance);
+  }
+  *outPickPrim = i32(nearestPrimitiveIndex);
+  var vecColor = unpack4x8unorm(
+    modelVectorData[primitivesBase + nearestPrimitiveIndex * MVEC_PRIMITIVE_STRIDE + 1u],
+  );
+  vecColor.a = vecColor.a * coverage;
+  return vecColor * vec4<f32>(vecColor.aaa, 1.0) +
+    baseColor * (1.0 - vecColor.a);
+}
+
+fn modelVectorRender(
+  vectorUv: vec2<f32>,
+  vectorUvDx: vec2<f32>,
+  vectorUvDy: vec2<f32>,
+  baseColor: vec4<f32>,
+  outPickPrim: ptr<function, i32>,
+) -> vec4<f32> {
+  if (arrayLength(&modelVectorData) < 14u) {
+    return baseColor;
+  }
+  if (
+    vectorUv.x < 0.0 ||
+    vectorUv.y < 0.0 ||
+    vectorUv.x > 1.0 ||
+    vectorUv.y > 1.0
+  ) {
+    return baseColor;
+  }
+  let polyColor = modelVectorPolygonRender(vectorUv, baseColor, outPickPrim);
+  return modelVectorPolylineRender(
+    vectorUv,
+    vectorUvDx,
+    vectorUvDy,
+    polyColor,
+    outPickPrim,
+  );
+}
+
+fn modelVectorPickColorOver(
+  surfacePickColor: vec4<f32>,
+  pickPrim: i32,
+) -> vec4<f32> {
+  if (pickPrim < 0 || arrayLength(&modelVectorData) < 14u) {
+    return surfacePickColor;
+  }
+  let primitivesBase = modelVectorData[MVEC_PRIMITIVES_BASE];
+  let pickColor = unpack4x8unorm(
+    modelVectorData[primitivesBase + u32(pickPrim) * MVEC_PRIMITIVE_STRIDE + 2u],
+  );
+  if (all(pickColor == vec4<f32>(0.0))) {
+    return surfacePickColor;
+  }
+  return pickColor;
+}
+//>>endif
+
 // G-buffer MRT output for the model colour pipeline: slot 0 is the lit colour
 // and slot 1 the eye-space normal plus roughness, packed as rgba16float.
 //
@@ -2381,6 +3169,139 @@ struct FragOutput {
   //>>endif
 };
 
+//>>ifdef MODEL_HAS_METADATA
+fn evaluateActiveWgslTileStyleFactor(input: FragmentInput, flags: u32) -> vec4<f32> {
+  let applyStyle =
+    material.tileBatchFlags.z > 1.5 ||
+    (material.tileBatchFlags.z > 0.5 && !hasFlag(flags, FLAG_HAS_BATCH_TABLE));
+  if (!applyStyle) {
+    return vec4<f32>(1.0);
+  }
+  //>>ifdef MODEL_HAS_TEXCOORD_1
+  let metaTC1 = input.texCoord1;
+  //>>else
+  let metaTC1 = input.texCoord0;
+  //>>endif
+  //>>ifdef MODEL_METADATA_MAT_TRANSPORT
+  let metadata = initializeMetadata(input.metadataValue, input.metadataValue1, input.metadataValue2, input.metadataValue3, input.texCoord0, metaTC1, input.featureId0);
+  //>>else
+  let metadata = initializeMetadata(input.metadataValue, input.texCoord0, metaTC1, input.featureId0);
+  //>>endif
+  let uStyle = TileStyleUniforms(array<vec4<f32>, 4>(material._pad_se0, material._pad_an0, material._pad_ir0, material._pad_sh0));
+  return applyMetadataTileStyle(metadata, vec4<f32>(1.0), uStyle);
+}
+//>>else
+//>>ifdef MODEL_HAS_PROPERTY_TEXTURES
+fn evaluateActiveWgslTileStyleFactor(input: FragmentInput, flags: u32) -> vec4<f32> {
+  let applyStyle =
+    material.tileBatchFlags.z > 1.5 ||
+    (material.tileBatchFlags.z > 0.5 && !hasFlag(flags, FLAG_HAS_BATCH_TABLE));
+  if (!applyStyle) {
+    return vec4<f32>(1.0);
+  }
+  //>>ifdef MODEL_HAS_TEXCOORD_1
+  let metaTC1 = input.texCoord1;
+  //>>else
+  let metaTC1 = input.texCoord0;
+  //>>endif
+  let metadata = initializeMetadata(vec4<f32>(0.0), input.texCoord0, metaTC1, input.featureId0);
+  let uStyle = TileStyleUniforms(array<vec4<f32>, 4>(material._pad_se0, material._pad_an0, material._pad_ir0, material._pad_sh0));
+  return applyMetadataTileStyle(metadata, vec4<f32>(1.0), uStyle);
+}
+//>>else
+//>>ifdef MODEL_HAS_PROPERTY_TABLES
+fn evaluateActiveWgslTileStyleFactor(input: FragmentInput, flags: u32) -> vec4<f32> {
+  let applyStyle =
+    material.tileBatchFlags.z > 1.5 ||
+    (material.tileBatchFlags.z > 0.5 && !hasFlag(flags, FLAG_HAS_BATCH_TABLE));
+  if (!applyStyle) {
+    return vec4<f32>(1.0);
+  }
+  //>>ifdef MODEL_HAS_TEXCOORD_1
+  let metaTC1 = input.texCoord1;
+  //>>else
+  let metaTC1 = input.texCoord0;
+  //>>endif
+  let metadata = initializeMetadata(vec4<f32>(0.0), input.texCoord0, metaTC1, input.featureId0);
+  let uStyle = TileStyleUniforms(array<vec4<f32>, 4>(material._pad_se0, material._pad_an0, material._pad_ir0, material._pad_sh0));
+  return applyMetadataTileStyle(metadata, vec4<f32>(1.0), uStyle);
+}
+//>>endif
+//>>endif
+//>>endif
+
+fn evaluatePhotomeshAndNightLighting(
+  baseLinear: vec3<f32>,
+  sunVisAlpha: f32,
+  normalEC: vec3<f32>,
+  rteMC: vec3<f32>,
+  flags: u32,
+) -> vec3<f32> {
+  var c = baseLinear;
+  let rteWC = (material.modelMatrix * vec4<f32>(rteMC, 0.0)).xyz;
+  let worldPosApprox = camera.cameraPositionWC + rteWC;
+  let worldPosLenSq = dot(worldPosApprox, worldPosApprox);
+  let worldUpWC = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    worldPosApprox * inverseSqrt(max(worldPosLenSq, 1.0e-6)),
+    worldPosLenSq > 1.0,
+  );
+  let e2wValid = dot(light.eyeToWorldRotation[0], light.eyeToWorldRotation[0]) > 0.25;
+  let rotUpEC = transpose(light.eyeToWorldRotation) * worldUpWC;
+  let mvUpEC = (camera.modelViewRelativeToEye * vec4<f32>(0.0, 0.0, 1.0, 0.0)).xyz;
+  let rawUpEC = select(mvUpEC, rotUpEC, e2wValid);
+  let upLenSq = dot(rawUpEC, rawUpEC);
+  let worldUpEC = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    rawUpEC * inverseSqrt(max(upLenSq, 1.0e-8)),
+    upLenSq > 1.0e-8,
+  );
+  let upDot = dot(normalEC, worldUpEC);
+  let isWall = 1.0 - smoothstep(0.35, 0.72, abs(upDot));
+  let sunLenSq = dot(light.sunDirectionEC, light.sunDirectionEC);
+  let sunDirEC = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    light.sunDirectionEC * inverseSqrt(max(sunLenSq, 1.0e-8)),
+    sunLenSq > 1.0e-8,
+  );
+  let sunElev = clamp(dot(sunDirEC, worldUpEC) * 2.5 + 0.25, 0.0, 1.0);
+  if (hasFlag(flags, FLAG_PHOTOMESH_DELIGHT)) {
+    let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let shadowLift = clamp(1.0 - sunVisAlpha * 0.5, 0.0, 1.0) * smoothstep(0.38, 0.04, luma);
+    c = c * (1.0 + shadowLift * 0.55);
+  }
+  if (hasFlag(flags, FLAG_PHOTOMESH_WALL_SUN)) {
+    let wallDot = max(dot(normalEC, sunDirEC), 0.0);
+    let wallScale = mix(0.38, 1.15, wallDot) * isWall + (1.0 - isWall) * (0.45 + 0.55 * wallDot);
+    c = c * mix(1.0, wallScale * (0.28 + 0.72 * sunElev), 0.72);
+  }
+  if (hasFlag(flags, FLAG_NIGHT_FACADE_EMISSION)) {
+    let nightMask = smoothstep(0.35, 0.0, sunElev);
+    if (nightMask > 1.0e-4) {
+      let camHighMod = fract(camera.encodedCameraPositionMCHigh * 0.03125) * 32.0;
+      let coordModM = (rteMC + camera.encodedCameraPositionMCLow) + camHighMod;
+      let winCell = floor(coordModM * 0.125);
+      let winHash = fract(sin(dot(winCell, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
+      let winGrid = fract(coordModM.x * 0.25) * 0.5 + fract(coordModM.z * 0.3125) * 0.5;
+      let winLit =
+        step(0.42, winHash) *
+        smoothstep(0.18, 0.28, fract(coordModM.x * 0.25)) *
+        smoothstep(0.18, 0.28, fract(coordModM.z * 0.3125)) *
+        isWall;
+      let winTint = mix(vec3<f32>(1.0, 0.74, 0.42), vec3<f32>(0.85, 0.92, 1.0), step(0.76, winHash));
+      let streetPool = (1.0 - isWall) * smoothstep(0.86, 0.98, winHash) * vec3<f32>(1.0, 0.68, 0.3);
+      let originPos = material.modelMatrix[3].xyz;
+      let hasModelOrigin = dot(originPos, originPos) > 1.0;
+      let localRelZ = max((rteMC + camera.encodedCameraPositionMCLow).z, 0.0);
+      let earthRelZ = max(dot(worldPosApprox - originPos, worldUpWC), 0.0);
+      let altAgl = select(localRelZ, earthRelZ, hasModelOrigin);
+      let isRoofBeacon = step(45.0, altAgl) * step(0.975, winHash) * smoothstep(0.75, 0.95, abs(upDot));
+      c += (winTint * winLit * (0.65 + 0.55 * winGrid) + streetPool * 0.45 + vec3<f32>(2.4, 0.14, 0.06) * isRoofBeacon) * nightMask;
+    }
+  }
+  return c;
+}
+
 @fragment fn fragmentMain(input: FragmentInput) -> FragOutput {
   let flags = material.materialFlags;
   //>>ifdef MODEL_SPLIT_ENABLED
@@ -2398,7 +3319,21 @@ struct FragOutput {
   // and the unlit path. The main lit path computes its own `N`, which may be
   // post-normal-map, and returns that along with the real material roughness
   // rather than these placeholders.
-  let geomNormalEC = normalize(input.normalEC);
+  let derivPosDx = dpdx(input.positionEC);
+  let derivPosDy = dpdy(input.positionEC);
+  let derivCrossEC = cross(derivPosDy, derivPosDx);
+  let derivLenSq = dot(derivCrossEC, derivCrossEC);
+  let derivNormalEC = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    derivCrossEC * inverseSqrt(max(derivLenSq, 1.0e-12)),
+    derivLenSq > 1.0e-12,
+  );
+  let attrNormalLenSq = dot(input.normalEC, input.normalEC);
+  let geomNormalEC = select(
+    derivNormalEC,
+    input.normalEC * inverseSqrt(max(attrNormalLenSq, 1.0e-12)),
+    attrNormalLenSq > 1.0e-8,
+  );
 
   // Hoist fwidth() to uniform control flow at the entry of the fragment
   // shader. WGSL requires fwidth to be called from uniform control flow,
@@ -2408,6 +3343,18 @@ struct FragOutput {
   // the issue. Cost: every fragment computes pixelStep even when the
   // edge stage is disabled — negligible (one fwidth, ~2 ALU).
   let edgePixelStep = fwidth(abs(input.positionEC.z));
+  //>>ifdef MODEL_HAS_VELOCITY
+  //>>else
+  let outlineFw = fwidth(input.v_outlineCoordinates);
+  //>>endif
+  //>>ifdef MODEL_VECTOR_LOOKUP
+  let modelVectorUv = modelCartoToRectUv(
+    modelCartographicFromEC(input.positionEC),
+    light.vectorRectUv,
+  );
+  let modelVectorUvDx = dpdx(modelVectorUv);
+  let modelVectorUvDy = dpdy(modelVectorUv);
+  //>>endif
 
   // Hoist the screen-space derivative tangent to uniform control flow, for the
   // same reason as edgePixelStep above: the tangent-less normal-map fallback in
@@ -2460,7 +3407,7 @@ struct FragOutput {
   // `WebGPUClippingPlaneCollection.ts:103-119`), and `input.positionEC`
   // is already in eye space (set by VS at `output.positionEC =
   // (camera.modelViewRelativeToEye * vec4(rte, 1.0)).xyz`).
-  if (effects.clippingPlaneCount > 0u) {
+  if (OVR_ALLOW_CLIPPING && effects.clippingPlaneCount > 0u) {
     let clipDist = modelClipByPlanes(input.positionEC);
     if (clipDist < 0.0) { discard; }
     // Edge band: when the fragment is within `clippingEdgeWidth` of the
@@ -2494,7 +3441,13 @@ struct FragOutput {
   // The `vec4(rteMC, 0)` carries only the rotation/scale of the model
   // matrix (not its translation, which would double-count the camera-
   // anchored RTE offset).
-  if (effects.clippingPolygonCount > 0u) {
+  if (OVR_ALLOW_CLIPPING && abs(light.vectorMetersAndControl.w) > 0.5 && arrayLength(&modelClippingData) > 8u && modelClippingData[8] > 0u) {
+    let clipUv = modelCartoToRectUv(
+      modelCartographicFromEC(input.positionEC),
+      light.clippingRectUv,
+    );
+    if (modelVectorClip(clipUv, light.vectorMetersAndControl.w < 0.0)) { discard; }
+  } else if (OVR_ALLOW_CLIPPING && effects.clippingPolygonCount > 0u) {
     let worldPos = camera.cameraPositionWC
       + (material.modelMatrix * vec4<f32>(input.rteMC, 0.0)).xyz;
     if (modelClipByPolygon(worldPos)) { discard; }
@@ -2546,8 +3499,16 @@ struct FragOutput {
     baseColor = baseColor * input.color0;
   }
 
+  //>>ifdef MODEL_HAS_IMAGERY_DRAPING
+  baseColor = applyModelImageryDraping(
+    baseColor,
+    input.positionEC,
+    input.fragCoord.x,
+  );
+  //>>endif
+
   // ── Alpha test ────────────────────────────────────────────────────────────
-  if (hasFlag(flags, FLAG_ALPHA_MODE_MASK)) {
+  if (OVR_ALLOW_ALPHA_MASK && hasFlag(flags, FLAG_ALPHA_MODE_MASK)) {
     if (baseColor.a < material.alphaCutoff) { discard; }
     baseColor = vec4<f32>(baseColor.rgb, 1.0);
   }
@@ -2577,12 +3538,81 @@ struct FragOutput {
   }
   //>>endif
 
+  //>>ifdef WATER_SCENE_VOLUME
+  let waterSceneSample = evaluateModelWaterSceneSample(input.rteMC);
+  //>>endif
+
+  var wgslStyleFactor = vec4<f32>(1.0);
+  //>>ifdef MODEL_HAS_METADATA
+  wgslStyleFactor = evaluateActiveWgslTileStyleFactor(input, flags);
+  if (wgslStyleFactor.a < 0.0) { discard; }
+  //>>else
+  //>>ifdef MODEL_HAS_PROPERTY_TEXTURES
+  wgslStyleFactor = evaluateActiveWgslTileStyleFactor(input, flags);
+  if (wgslStyleFactor.a < 0.0) { discard; }
+  //>>else
+  //>>ifdef MODEL_HAS_PROPERTY_TABLES
+  wgslStyleFactor = evaluateActiveWgslTileStyleFactor(input, flags);
+  if (wgslStyleFactor.a < 0.0) { discard; }
+  //>>endif
+  //>>endif
+  //>>endif
+
   // ── Unlit early-out ───────────────────────────────────────────────────────
+  //>>ifdef MODEL_HAS_WGSL_CUSTOM_SHADER
+  // CustomShader models execute `czm_customFragmentMain` before branching on
+  // unlit shading (`CZM_CUSTOM_SHADER_UNLIT || FLAG_IS_UNLIT`).
+  //>>else
   if (hasFlag(flags, FLAG_IS_UNLIT)) {
-    var c = baseColor.rgb + material.emissiveFactor;
-    c = tonemapAndGamma(c);
+    var unlitBatchColor = vec4<f32>(1.0);
+    let unlitHasFid =
+      hasFlag(flags, FLAG_HAS_FEATURE_ID_TEXTURE) ||
+      hasFlag(flags, FLAG_HAS_FEATURE_ID_ATTRIBUTE);
+    if (unlitHasFid && hasFlag(flags, FLAG_HAS_BATCH_TABLE)) {
+      if (material.tileBatchFlags.z < 1.5) {
+        let bc = lookupBatchColor(i32(currentFeatureId));
+        if (OVR_ALLOW_BATCH_DISCARD && bc.a < 0.004) { discard; }
+        unlitBatchColor = bc;
+        if (OVR_ALLOW_BATCH_DISCARD) {
+          let opaqueThreshold = max(material.tileBatchFlags.y, 0.5);
+          let isTranslucentPass = material.tileBatchFlags.x > 0.5;
+          if (isTranslucentPass && bc.a >= opaqueThreshold) { discard; }
+          if (!isTranslucentPass && bc.a < opaqueThreshold) { discard; }
+        }
+      } else if (OVR_ALLOW_BATCH_DISCARD) {
+        if (wgslStyleFactor.a < 0.004) { discard; }
+        let opaqueThreshold = max(material.tileBatchFlags.y, 0.5);
+        let isTranslucentPass = material.tileBatchFlags.x > 0.5;
+        if (isTranslucentPass && wgslStyleFactor.a >= opaqueThreshold) { discard; }
+        if (!isTranslucentPass && wgslStyleFactor.a < opaqueThreshold) { discard; }
+      }
+    }
+    let unlitStyleFactor = unlitBatchColor * wgslStyleFactor;
+    var c = (baseColor.rgb + material.emissiveFactor) * unlitStyleFactor.rgb;
+    if ((flags & (FLAG_PHOTOMESH_DELIGHT | FLAG_PHOTOMESH_WALL_SUN | FLAG_NIGHT_FACADE_EMISSION)) != 0u) {
+      c = evaluatePhotomeshAndNightLighting(c, baseColor.a, geomNormalEC, input.rteMC, flags);
+    }
+    //>>ifdef WATER_SCENE_VOLUME
+    if (waterSceneSample.enabled) {
+      c = c * (1.0 - 0.42 * waterSceneSample.porousWet);
+      c = applyModelSubmergedWaterVolume(c, waterSceneSample, geomNormalEC);
+    }
+    //>>endif
+    if (camera.hdrControl.x <= 0.5) {
+      c = pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    }
     let a = select(1.0, baseColor.a, hasFlag(flags, FLAG_ALPHA_MODE_BLEND));
-    let unlitColor = vec4<f32>(c, a);
+    var unlitColor = vec4<f32>(c, a * unlitStyleFactor.a);
+    //>>ifdef MODEL_VECTOR_LOOKUP
+    var unusedUnlitVecPick: i32 = -1;
+    unlitColor = modelVectorRender(
+      modelVectorUv,
+      modelVectorUvDx,
+      modelVectorUvDy,
+      unlitColor,
+      &unusedUnlitVecPick,
+    );
+    //>>endif
     let unlitWithEdge = applyEdgeOverlay(
       unlitColor,
       input.positionEC,
@@ -2603,18 +3633,30 @@ struct FragOutput {
     // LIGHTING_UNLIT is just a lighting-stage mode).
     out.color = applyModelColor(out.color);
     //>>endif
+    //>>ifdef MODEL_HAS_VELOCITY
+    //>>else
+    out.color = applyPrimitiveOutlineOverlay(out.color, input.v_outlineCoordinates, outlineFw);
+    //>>endif
     //>>ifdef CAPTURE_MODE
     //>>else
+    //>>ifdef WATER_SCENE_VOLUME
+    out.normalRoughness = vec4<f32>(
+      geomNormalEC,
+      select(0.5, mix(0.5, 0.08, waterSceneSample.wetness), waterSceneSample.enabled),
+    );
+    //>>else
     out.normalRoughness = vec4<f32>(geomNormalEC, 0.5);
+    //>>endif
     //>>endif
     //>>ifdef LOG_DEPTH
     out.depth = csm_writeLogDepth(input.v_logDepth, camera.logDepthFactor);
     //>>endif
     return out;
   }
+  //>>endif
 
   // ── Normal ────────────────────────────────────────────────────────────────
-  var N = normalize(input.normalEC);
+  var N = geomNormalEC;
   if (hasFlag(flags, FLAG_IS_DOUBLE_SIDED) && !input.frontFacing) { N = -N; }
   if (hasFlag(flags, FLAG_HAS_NORMAL_TEXTURE)) {
     let nm = textureSampleGrad(normalTexture, normalSampler, normalUV(input), normalUV_dx, normalUV_dy).rgb;
@@ -2801,6 +3843,20 @@ struct FragOutput {
   }
   //>>endif
 
+  //>>ifdef WATER_SCENE_VOLUME
+  if (waterSceneSample.enabled) {
+    let dielectricWeight = 1.0 - metallic;
+    diffuseColor =
+      diffuseColor * (1.0 - 0.42 * waterSceneSample.porousWet * dielectricWeight);
+    roughness = mix(roughness, 0.08, waterSceneSample.wetness);
+    F0 = mix(
+      F0,
+      max(F0, vec3<f32>(0.04)),
+      waterSceneSample.wetness * dielectricWeight,
+    );
+  }
+  //>>endif
+
   // PARITY-CUSTOM-SHADER-WGSL slice A — PRE-LIGHTING customShader injection.
   // Mirrors WebGL ModelFS ordering: customShaderStage() runs AFTER materialStage
   // but BEFORE lightingStage, so the user's material modifications
@@ -2885,6 +3941,11 @@ struct FragOutput {
   //>>endif
 
   // ── Cook-Torrance BRDF ────────────────────────────────────────────────────
+  var direct = vec3<f32>(0.0);
+  var ambient = vec3<f32>(0.0);
+  //>>ifdef MODEL_HAS_WGSL_CUSTOM_SHADER
+  if (!(CZM_CUSTOM_SHADER_UNLIT || hasFlag(flags, FLAG_IS_UNLIT))) {
+  //>>endif
   let V = normalize(-input.positionEC);
   let L = normalize(light.sunDirectionEC);
   let H = normalize(V + L);
@@ -2908,7 +3969,7 @@ struct FragOutput {
   // diffuse term is (1 - F) only — matching WebGL's (1 - F)·material.diffuse.
   // (The prior (1 - F)·(1 - metallic) double-applied the metallic factor.)
   let kD = vec3<f32>(1.0) - F;
-  var direct = (kD * diffuseColor / PI + specBRDF) * light.sunColor * light.sunIntensity * NdotL;
+  direct = (kD * diffuseColor / PI + specBRDF) * light.sunColor * light.sunIntensity * NdotL;
 
   // The Forward+ clustered lighting additive contribution.
   // `WebGPUModelPipelineCache._getOrCreateShaderModule` prepends the
@@ -2940,34 +4001,40 @@ struct FragOutput {
   if (hasFlag(flags, FLAG_HAS_ANISOTROPY)) {
     var aniStrength = material.anisotropyFactors.x;
     var aniRotation = material.anisotropyFactors.y;
-    // Sample anisotropyTexture: RG carries the cosine and sine of a per-pixel
-    // rotation offset and B scales the strength. The specification stores the
-    // trig pair as `RG * 2 - 1`, so 0.5 means no rotation and 1.0 means +pi/2.
+    // Sample anisotropyTexture unconditionally so bindings and uniform control
+    // flow stay intact, but only apply RG rotation / B strength when the
+    // material actually authored an anisotropy texture (`anisotropyFactors.z > 0.5`).
     let aniTex = textureSampleGrad(
       anisotropyTexture, khrSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy,
     );
-    let aniRotOffset = atan2(aniTex.g * 2.0 - 1.0, aniTex.r * 2.0 - 1.0);
-    aniRotation = aniRotation + aniRotOffset;
-    aniStrength = aniStrength * aniTex.b;
-    // Use the authored glTF TANGENT attribute, carried through FragmentInput as
-    // tangentEC and bitangentEC, rather than a view-relative approximation. The
-    // specification defines the anisotropy streak along the per-fragment
-    // tangent direction, and substituting `cross(N, V)` gives wrong streaks on
-    // brushed-metal materials with authored anisotropic UVs.
-    //
-    // Guard `normalize` against zero-length input: a primitive with no authored
-    // TANGENT attribute uploads zeros into the tangent slot, and
-    // `normalize(vec3(0))` is undefined in WGSL. A degenerate tangent falls
-    // back to the view-relative basis, so an anisotropic material without
-    // authored tangents still gets usable streaks.
+    if (material.anisotropyFactors.z > 0.5) {
+      let aniRotOffset = atan2(aniTex.g * 2.0 - 1.0, aniTex.r * 2.0 - 1.0);
+      aniRotation = aniRotation + aniRotOffset;
+      aniStrength = aniStrength * aniTex.b;
+    }
+    // Use the authored glTF TANGENT attribute when both tangentEC and
+    // bitangentEC are non-degenerate; otherwise derive a view-relative
+    // orthonormal basis (matching MaterialStageFS.glsl's cross(N, -posEC)).
     let tanLenSq = dot(input.tangentEC, input.tangentEC);
+    let bitanLenSq = dot(input.bitangentEC, input.bitangentEC);
     var aniT: vec3<f32>;
     var aniB: vec3<f32>;
-    if (tanLenSq > 1.0e-6) {
+    if (tanLenSq > 1.0e-6 && bitanLenSq > 1.0e-6) {
       aniT = input.tangentEC * inverseSqrt(tanLenSq);
-      aniB = normalize(input.bitangentEC);
+      aniB = input.bitangentEC * inverseSqrt(bitanLenSq);
     } else {
-      aniT = normalize(cross(N, V));
+      let nvCross = cross(N, V);
+      let nvLenSq = dot(nvCross, nvCross);
+      if (nvLenSq > 1.0e-8) {
+        aniT = nvCross * inverseSqrt(nvLenSq);
+      } else {
+        let fallbackAxis = select(
+          vec3<f32>(1.0, 0.0, 0.0),
+          vec3<f32>(0.0, 1.0, 0.0),
+          abs(N.y) < 0.999,
+        );
+        aniT = normalize(cross(N, fallbackAxis));
+      }
       aniB = normalize(cross(aniT, N));
     }
     let cosR = cos(aniRotation);
@@ -2991,9 +4058,12 @@ struct FragOutput {
   // high glancing angles bias toward the coat colour instead of
   // double-bouncing.
   //>>ifdef MODEL_HAS_KHR_TEXTURES
+  var ccFactor: f32 = 0.0;
+  var ccRough: f32 = 0.04;
+  var N_cc: vec3<f32> = N;
   if (hasFlag(flags, FLAG_HAS_CLEARCOAT)) {
-    var ccFactor = material.clearcoatFactors.x;
-    var ccRough = clamp(material.clearcoatFactors.y, 0.04, 1.0);
+    ccFactor = material.clearcoatFactors.x;
+    ccRough = clamp(material.clearcoatFactors.y, 0.04, 1.0);
     // Sample clearcoatTexture's red channel as intensity,
     // clearcoatRoughnessTexture's green as roughness, and
     // clearcoatNormalTexture's RGB as a tangent-space normal, per the
@@ -3016,7 +4086,7 @@ struct FragOutput {
     let ccNormalTex = textureSampleGrad(
       clearcoatNormalTexture, khrSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy,
     );
-    let N_cc = perturbNormal(
+    N_cc = perturbNormal(
       input.normalEC, input.tangentEC, input.bitangentEC,
       ccNormalTex.rgb, material.clearcoatFactors.z,
       clearcoatDerivTangent,
@@ -3324,11 +4394,15 @@ struct FragOutput {
   // reference frame.
   let Nibl = normalize(light.iblReferenceFrameMatrix * N);
   var irradiance: vec3<f32>;
+  //>>ifdef MODEL_SCENE_IBL
+  irradiance = evalSphericalHarmonics(Nibl);
+  //>>else
   if (sh.control.w > 0.5) {
     irradiance = evalSphericalHarmonics(Nibl);
   } else {
     irradiance = textureSampleLevel(iblDiffuseTexture, iblSampler, Nibl, 0.0).rgb;
   }
+  //>>endif
   // Fdez-Aguera multi-scatter diffuse (matches WebGL textureIBL):
   // averageFresnel + Ems multiple-scatter energy compensation, then the
   // dielectric scattering term scaled by the diffuse albedo.
@@ -3358,17 +4432,33 @@ struct FragOutput {
     let aniTexIBL = textureSampleGrad(
       anisotropyTexture, khrSampler, baseColorUV(input), baseColorUV_dx, baseColorUV_dy,
     );
-    let aniRotIBL = material.anisotropyFactors.y +
-      atan2(aniTexIBL.g * 2.0 - 1.0, aniTexIBL.r * 2.0 - 1.0);
-    let aniStrIBL = material.anisotropyFactors.x * aniTexIBL.b;
+    var aniRotIBL = material.anisotropyFactors.y;
+    var aniStrIBL = material.anisotropyFactors.x;
+    if (material.anisotropyFactors.z > 0.5) {
+      aniRotIBL = aniRotIBL +
+        atan2(aniTexIBL.g * 2.0 - 1.0, aniTexIBL.r * 2.0 - 1.0);
+      aniStrIBL = aniStrIBL * aniTexIBL.b;
+    }
     let tanLenSqIBL = dot(input.tangentEC, input.tangentEC);
+    let bitanLenSqIBL = dot(input.bitangentEC, input.bitangentEC);
     var aniTI: vec3<f32>;
     var aniBI: vec3<f32>;
-    if (tanLenSqIBL > 1.0e-6) {
+    if (tanLenSqIBL > 1.0e-6 && bitanLenSqIBL > 1.0e-6) {
       aniTI = input.tangentEC * inverseSqrt(tanLenSqIBL);
-      aniBI = normalize(input.bitangentEC);
+      aniBI = input.bitangentEC * inverseSqrt(bitanLenSqIBL);
     } else {
-      aniTI = normalize(cross(N, V));
+      let nvCrossIBL = cross(N, V);
+      let nvLenSqIBL = dot(nvCrossIBL, nvCrossIBL);
+      if (nvLenSqIBL > 1.0e-8) {
+        aniTI = nvCrossIBL * inverseSqrt(nvLenSqIBL);
+      } else {
+        let fallbackAxisIBL = select(
+          vec3<f32>(1.0, 0.0, 0.0),
+          vec3<f32>(0.0, 1.0, 0.0),
+          abs(N.y) < 0.999,
+        );
+        aniTI = normalize(cross(N, fallbackAxisIBL));
+      }
       aniBI = normalize(cross(aniTI, N));
     }
     let aniDirIBL = aniTI * cos(aniRotIBL) + aniBI * sin(aniRotIBL);
@@ -3377,7 +4467,13 @@ struct FragOutput {
     let anisotropicNormal = cross(anisotropicTangent, anisotropyDirection);
     let bendFactor = 1.0 - aniStrIBL * (1.0 - roughness);
     let bendFactorPow4 = bendFactor * bendFactor * bendFactor * bendFactor;
-    let bentNormal = normalize(mix(anisotropicNormal, N, bendFactorPow4));
+    let bnRaw = mix(anisotropicNormal, N, bendFactorPow4);
+    let bnLenSq = dot(bnRaw, bnRaw);
+    let bentNormal = select(
+      N,
+      bnRaw * inverseSqrt(max(bnLenSq, 1.0e-12)),
+      bnLenSq > 1.0e-12,
+    );
     R = reflect(-V, bentNormal);
   }
   //>>endif
@@ -3437,7 +4533,41 @@ struct FragOutput {
   // a floor term, or gating one on `light.iblHasSH`, introduces a code path the
   // GLSL side lacks and brightens and flattens an at-rest neutral model
   // relative to it.
-  var ambient = diffuseIBL + specularIBL;
+  ambient = diffuseIBL + specularIBL;
+  //>>ifdef MODEL_HAS_KHR_TEXTURES
+  if (hasFlag(flags, FLAG_HAS_CLEARCOAT) && ccFactor > 0.0) {
+    let ccNdotV = max(dot(N_cc, V), 0.001);
+    var R_cc = reflect(-V, N_cc);
+    if (reflectionProxyMode > 0.5) {
+      let fragRteWC_cc = (material.modelMatrix * vec4<f32>(input.rteMC, 0.0)).xyz;
+      let Rworld_cc = light.eyeToWorldRotation * R_cc;
+      let correctedWorld_cc = parallaxCorrectReflection(
+        fragRteWC_cc,
+        Rworld_cc,
+        reflectionProxyMode,
+        light.reflectionProxyCenter,
+        light.reflectionProxyHalfExtents,
+        light.reflectionProxyControl.y,
+      );
+      R_cc = transpose(light.eyeToWorldRotation) * correctedWorld_cc;
+    }
+    let Ribl_cc = normalize(light.iblReferenceFrameMatrix * R_cc);
+    let ccRad = textureSampleLevel(
+      iblSpecularTexture, iblSampler, Ribl_cc, ccRough * light.iblMaxMipLevel,
+    ).rgb;
+    let ccBrdf = textureSampleLevel(
+      brdfLutTexture, brdfLutSampler, vec2<f32>(ccNdotV, ccRough), 0.0,
+    ).rg;
+    let ccT = clamp(1.0 - ccNdotV, 0.0, 1.0);
+    let ccT5 = ccT * ccT * ccT * ccT * ccT;
+    let F_cc_ibl = 0.04 + 0.96 * ccT5;
+    let ccIBL = ccRad * (F_cc_ibl * ccBrdf.x + ccBrdf.y) * light.iblSpecularFactor;
+    ambient = ambient * (1.0 - F_cc_ibl * ccFactor) + ccIBL * ccFactor;
+  }
+  //>>endif
+  //>>ifdef MODEL_HAS_WGSL_CUSTOM_SHADER
+  }
+  //>>endif
 
   // ── Occlusion ─────────────────────────────────────────────────────────────
   //>>ifdef MODEL_HAS_WGSL_CUSTOM_SHADER
@@ -3476,9 +4606,9 @@ struct FragOutput {
   var featureColor = vec4<f32>(1.0);
   let hasFeatureIdSource = hasFlag(flags, FLAG_HAS_FEATURE_ID_TEXTURE)
                         || hasFlag(flags, FLAG_HAS_FEATURE_ID_ATTRIBUTE);
-  if (hasFeatureIdSource && hasFlag(flags, FLAG_HAS_BATCH_TABLE)) {
+  if (hasFeatureIdSource && hasFlag(flags, FLAG_HAS_BATCH_TABLE) && material.tileBatchFlags.z < 1.5) {
     let batchColor = lookupBatchColor(i32(currentFeatureId));
-    if (batchColor.a < 0.004) { discard; } // Feature is hidden
+    if (OVR_ALLOW_BATCH_DISCARD && batchColor.a < 0.004) { discard; } // Feature is hidden
     featureColor = batchColor;
 
     // Per-feature alpha-class discard. When the batch table has flipped some
@@ -3489,26 +4619,65 @@ struct FragOutput {
     // Both share the same vertex and index buffers and pipeline bindings; only
     // `tileBatchFlags.x` differs. Mirrors the `tile_translucentCommand` shader
     // uniform path in `Cesium3DTileBatchTable`.
-    let opaqueThreshold = max(material.tileBatchFlags.y, 0.5);
-    let isTranslucentPass = material.tileBatchFlags.x > 0.5;
-    if (isTranslucentPass && batchColor.a >= opaqueThreshold) {
-      // Feature is opaque; should land in the opaque pass instead.
-      discard;
+    if (OVR_ALLOW_BATCH_DISCARD) {
+      let opaqueThreshold = max(material.tileBatchFlags.y, 0.5);
+      let isTranslucentPass = material.tileBatchFlags.x > 0.5;
+      if (isTranslucentPass && batchColor.a >= opaqueThreshold) {
+        // Feature is opaque; should land in the opaque pass instead.
+        discard;
+      }
+      if (!isTranslucentPass && batchColor.a < opaqueThreshold) {
+        // Feature is translucent; should land in the translucent pass instead.
+        discard;
+      }
     }
-    if (!isTranslucentPass && batchColor.a < opaqueThreshold) {
-      // Feature is translucent; should land in the translucent pass instead.
-      discard;
+  } else if (hasFeatureIdSource && hasFlag(flags, FLAG_HAS_BATCH_TABLE) && material.tileBatchFlags.z > 1.5) {
+    if (OVR_ALLOW_BATCH_DISCARD) {
+      if (wgslStyleFactor.a < 0.004) { discard; }
+      let opaqueThreshold = max(material.tileBatchFlags.y, 0.5);
+      let isTranslucentPass = material.tileBatchFlags.x > 0.5;
+      if (isTranslucentPass && wgslStyleFactor.a >= opaqueThreshold) {
+        discard;
+      }
+      if (!isTranslucentPass && wgslStyleFactor.a < opaqueThreshold) {
+        discard;
+      }
     }
   } else if (hasFlag(flags, FLAG_HAS_BATCH_TABLE)) {
     // Batch table without feature ID texture — use vertex color as proxy
     // (for feature ID attributes passed via batch texture directly)
     // Fall through with featureColor = white (no tinting)
   }
+  featureColor = featureColor * wgslStyleFactor;
 
   // ── Final composition ─────────────────────────────────────────────────────
+  //>>ifdef MODEL_HAS_WGSL_CUSTOM_SHADER
+  var color = select(
+    direct + ambient + emissive,
+    diffuseColor + emissive,
+    CZM_CUSTOM_SHADER_UNLIT || hasFlag(flags, FLAG_IS_UNLIT),
+  );
+  //>>else
   var color = direct + ambient + emissive;
+  //>>endif
   color = color * featureColor.rgb;
+  if ((flags & (FLAG_PHOTOMESH_DELIGHT | FLAG_PHOTOMESH_WALL_SUN | FLAG_NIGHT_FACADE_EMISSION)) != 0u) {
+    color = evaluatePhotomeshAndNightLighting(color, baseColor.a, N, input.rteMC, flags);
+  }
+  //>>ifdef WATER_SCENE_VOLUME
+  color = applyModelSubmergedWaterVolume(color, waterSceneSample, N);
+  //>>endif
+  //>>ifdef MODEL_HAS_WGSL_CUSTOM_SHADER
+  if (CZM_CUSTOM_SHADER_UNLIT || hasFlag(flags, FLAG_IS_UNLIT)) {
+    if (camera.hdrControl.x <= 0.5) {
+      color = pow(max(color, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    }
+  } else {
+    color = tonemapAndGamma(color);
+  }
+  //>>else
   color = tonemapAndGamma(color);
+  //>>endif
   let alpha = select(1.0, baseColor.a, hasFlag(flags, FLAG_ALPHA_MODE_BLEND));
   var finalColor = vec4<f32>(color, alpha * featureColor.a);
   // PARITY-CUSTOM-SHADER-WGSL slice A — apply the customShader's alpha override
@@ -3571,6 +4740,16 @@ struct FragOutput {
   // redundant tonemap. The GLSL stage runs in display space too. This applies
   // to lit and unlit fragments alike; the unlit early-out above also calls
   // applyEdgeOverlay before returning.
+  //>>ifdef MODEL_VECTOR_LOOKUP
+  var unusedLitVecPick: i32 = -1;
+  finalColor = modelVectorRender(
+    modelVectorUv,
+    modelVectorUvDx,
+    modelVectorUvDy,
+    finalColor,
+    &unusedLitVecPick,
+  );
+  //>>endif
   finalColor = applyEdgeOverlay(
     finalColor,
     input.positionEC,
@@ -3604,6 +4783,10 @@ struct FragOutput {
   // stage order (lightingStage → cpuStylingStage → modelColorStage); WebGL's
   // lit colour is display-space (tonemapped) at that point too.
   out.color = applyModelColor(out.color);
+  //>>endif
+  //>>ifdef MODEL_HAS_VELOCITY
+  //>>else
+  out.color = applyPrimitiveOutlineOverlay(out.color, input.v_outlineCoordinates, outlineFw);
   //>>endif
 
   // The metadata data-path proof. With MODEL_HAS_METADATA set and the per-model
@@ -3797,6 +4980,14 @@ fn makeModelPickOut(color: vec4<f32>, logDepth: f32) -> PickFragOutput {
     baseColor = baseColor * input.color0;
   }
 
+  //>>ifdef MODEL_HAS_IMAGERY_DRAPING
+  baseColor = applyModelImageryDraping(
+    baseColor,
+    input.positionEC,
+    input.fragCoord.x,
+  );
+  //>>endif
+
   // Alpha-mask discard — same as fragmentPickMain.
   if (hasFlag(flags, FLAG_ALPHA_MODE_MASK)) {
     if (baseColor.a < material.alphaCutoff) { discard; }
@@ -3813,6 +5004,17 @@ fn makeModelPickOut(color: vec4<f32>, logDepth: f32) -> PickFragOutput {
   // to fragmentPickMain. Duplicated rather than refactored into a
   // helper because WGSL function calls can't return early via
   // `discard`, and refactoring would obscure the discard sites.
+  //>>ifdef MODEL_HAS_METADATA
+  if (evaluateActiveWgslTileStyleFactor(input, flags).a < 0.004) { discard; }
+  //>>else
+  //>>ifdef MODEL_HAS_PROPERTY_TEXTURES
+  if (evaluateActiveWgslTileStyleFactor(input, flags).a < 0.004) { discard; }
+  //>>else
+  //>>ifdef MODEL_HAS_PROPERTY_TABLES
+  if (evaluateActiveWgslTileStyleFactor(input, flags).a < 0.004) { discard; }
+  //>>endif
+  //>>endif
+  //>>endif
   let pickHasFidTex = hasFlag(flags, FLAG_HAS_FEATURE_ID_TEXTURE);
   let pickHasFidAttr = hasFlag(flags, FLAG_HAS_FEATURE_ID_ATTRIBUTE);
   if ((pickHasFidTex || pickHasFidAttr) && hasFlag(flags, FLAG_HAS_BATCH_TABLE)) {
@@ -3823,8 +5025,10 @@ fn makeModelPickOut(color: vec4<f32>, logDepth: f32) -> PickFragOutput {
     } else {
       fidInt = i32(input.featureId0);
     }
-    let batchColor = lookupBatchColor(fidInt);
-    if (batchColor.a < 0.004) { discard; }
+    if (OVR_ALLOW_BATCH_DISCARD && material.tileBatchFlags.z < 1.5) {
+      let batchColor = lookupBatchColor(fidInt);
+      if (batchColor.a < 0.004) { discard; }
+    }
     if (featureId.featurePickEnabled > 0.5) {
       let featurePickColor = lookupFeaturePickColor(fidInt);
       // Gate on RGB, not alpha — see the detailed note in fragmentPickMain.
@@ -3856,6 +5060,14 @@ fn makeModelPickOut(color: vec4<f32>, logDepth: f32) -> PickFragOutput {
   // distance.
   let baseColorUV_dx = dpdx(baseColorUV(input));
   let baseColorUV_dy = dpdy(baseColorUV(input));
+  //>>ifdef MODEL_VECTOR_LOOKUP
+  let modelVectorUv = modelCartoToRectUv(
+    modelCartographicFromEC(input.positionEC),
+    light.vectorRectUv,
+  );
+  let modelVectorUvDx = dpdx(modelVectorUv);
+  let modelVectorUvDy = dpdy(modelVectorUv);
+  //>>endif
   //>>ifdef MODEL_SPLIT_ENABLED
   // WIRE-MODEL-SPLITTER — the hidden half of a split model must not be
   // pickable. WebGL's derived pick command keeps the splitter stage in
@@ -3872,10 +5084,16 @@ fn makeModelPickOut(color: vec4<f32>, logDepth: f32) -> PickFragOutput {
   // the pick-color write). Position-independent when `clippingPlaneCount`
   // is 0 — the loop early-returns 1.0 and no texture is sampled, so
   // unclipped models pick exactly as before.
-  if (effects.clippingPlaneCount > 0u) {
+  if (OVR_ALLOW_CLIPPING && effects.clippingPlaneCount > 0u) {
     if (modelClipByPlanes(input.positionEC) < 0.0) { discard; }
   }
-  if (effects.clippingPolygonCount > 0u) {
+  if (OVR_ALLOW_CLIPPING && abs(light.vectorMetersAndControl.w) > 0.5 && arrayLength(&modelClippingData) > 8u && modelClippingData[8] > 0u) {
+    let clipUv = modelCartoToRectUv(
+      modelCartographicFromEC(input.positionEC),
+      light.clippingRectUv,
+    );
+    if (modelVectorClip(clipUv, light.vectorMetersAndControl.w < 0.0)) { discard; }
+  } else if (OVR_ALLOW_CLIPPING && effects.clippingPolygonCount > 0u) {
     let worldPos = camera.cameraPositionWC
       + (material.modelMatrix * vec4<f32>(input.rteMC, 0.0)).xyz;
     if (modelClipByPolygon(worldPos)) { discard; }
@@ -3902,9 +5120,17 @@ fn makeModelPickOut(color: vec4<f32>, logDepth: f32) -> PickFragOutput {
     baseColor = baseColor * input.color0;
   }
 
+  //>>ifdef MODEL_HAS_IMAGERY_DRAPING
+  baseColor = applyModelImageryDraping(
+    baseColor,
+    input.positionEC,
+    input.fragCoord.x,
+  );
+  //>>endif
+
   // Alpha-mask discard — keep parity with the lit path so masked-out
   // texels (e.g., foliage cutout, decals) never claim the pick.
-  if (hasFlag(flags, FLAG_ALPHA_MODE_MASK)) {
+  if (OVR_ALLOW_ALPHA_MASK && hasFlag(flags, FLAG_ALPHA_MODE_MASK)) {
     if (baseColor.a < material.alphaCutoff) { discard; }
   }
 
@@ -3914,7 +5140,7 @@ fn makeModelPickOut(color: vec4<f32>, logDepth: f32) -> PickFragOutput {
   // threshold below and filters numerical noise, not real translucent surfaces.
   // It pairs with the BLEND pick pipeline's `depthWriteEnabled: false`, so the
   // depth test alone picks the closest non-discarded translucent fragment.
-  if (hasFlag(flags, FLAG_ALPHA_MODE_BLEND)) {
+  if (OVR_ALLOW_ALPHA_BLEND_DISCARD && hasFlag(flags, FLAG_ALPHA_MODE_BLEND)) {
     if (baseColor.a < 0.004) { discard; }
   }
 
@@ -3941,6 +5167,18 @@ fn makeModelPickOut(color: vec4<f32>, logDepth: f32) -> PickFragOutput {
   // per-vertex `_FEATURE_ID_0` attribute (b3dm's `_BATCHID`). Both branches are
   // required: a texture-only gate never matches a b3dm tileset, which would
   // leave every one of them on the primitive-granular pick colour.
+  //>>ifdef MODEL_HAS_METADATA
+  if (evaluateActiveWgslTileStyleFactor(input, flags).a < 0.004) { discard; }
+  //>>else
+  //>>ifdef MODEL_HAS_PROPERTY_TEXTURES
+  if (evaluateActiveWgslTileStyleFactor(input, flags).a < 0.004) { discard; }
+  //>>else
+  //>>ifdef MODEL_HAS_PROPERTY_TABLES
+  if (evaluateActiveWgslTileStyleFactor(input, flags).a < 0.004) { discard; }
+  //>>endif
+  //>>endif
+  //>>endif
+  var resolvedPickColor = material.pickColor;
   let pickHasFidTex = hasFlag(flags, FLAG_HAS_FEATURE_ID_TEXTURE);
   let pickHasFidAttr = hasFlag(flags, FLAG_HAS_FEATURE_ID_ATTRIBUTE);
   if ((pickHasFidTex || pickHasFidAttr) && hasFlag(flags, FLAG_HAS_BATCH_TABLE)) {
@@ -3951,27 +5189,30 @@ fn makeModelPickOut(color: vec4<f32>, logDepth: f32) -> PickFragOutput {
     } else {
       fidInt = i32(input.featureId0);
     }
-    let batchColor = lookupBatchColor(fidInt);
-    if (batchColor.a < 0.004) { discard; }
+    if (OVR_ALLOW_BATCH_DISCARD && material.tileBatchFlags.z < 1.5) {
+      let batchColor = lookupBatchColor(fidInt);
+      if (batchColor.a < 0.004) { discard; }
+    }
     if (featureId.featurePickEnabled > 0.5) {
       let featurePickColor = lookupFeaturePickColor(fidInt);
-      // Gate on RGB, not alpha. Pick-ID colours come from `Color.fromRgba(key)`,
-      // which on a little-endian host packs the key low to high: red is
-      // `key & 0xff`, green `(key >> 8) & 0xff`, blue `(key >> 16) & 0xff` and
-      // alpha `(key >> 24) & 0xff`. Every key below 2^24 — in practice all of
-      // them — therefore has alpha 0, so an `a > 0.004` test falls through to
-      // the per-primitive pick colour for every feature, and b3dm picks resolve
-      // to the Model rather than the Cesium3DTileFeature. An unallocated
-      // feature texel is (0,0,0,0), while a valid pickId has a nonzero key and
-      // so nonzero RGB. This is the same nonzero-RGB decode
-      // `WebGPUPickFramebuffer.pickObjectsFromPixels` performs.
       if (featurePickColor.r > 0.0 || featurePickColor.g > 0.0 || featurePickColor.b > 0.0) {
-        return makeModelPickOut(featurePickColor, pickLogDepth);
+        resolvedPickColor = featurePickColor;
       }
     }
   }
 
-  return makeModelPickOut(material.pickColor, pickLogDepth);
+  //>>ifdef MODEL_VECTOR_LOOKUP
+  var pickVecPrim: i32 = -1;
+  let unusedPickVecColor = modelVectorRender(
+    modelVectorUv,
+    modelVectorUvDx,
+    modelVectorUvDy,
+    vec4<f32>(0.0),
+    &pickVecPrim,
+  );
+  resolvedPickColor = modelVectorPickColorOver(resolvedPickColor, pickVecPrim);
+  //>>endif
+  return makeModelPickOut(resolvedPickColor, pickLogDepth);
 }
 
 // Snapping-pass fragment output: the WGSL twin of the GLSL snap payload that
@@ -4060,15 +5301,29 @@ fn makeModelSnapOut(
   // fragmentPickMain — so the alpha-test mip selection matches the colour pass.
   let baseColorUV_dx = dpdx(baseColorUV(input));
   let baseColorUV_dy = dpdy(baseColorUV(input));
+  //>>ifdef MODEL_VECTOR_LOOKUP
+  let modelVectorUv = modelCartoToRectUv(
+    modelCartographicFromEC(input.positionEC),
+    light.vectorRectUv,
+  );
+  let modelVectorUvDx = dpdx(modelVectorUv);
+  let modelVectorUvDy = dpdy(modelVectorUv);
+  //>>endif
   //>>ifdef MODEL_SPLIT_ENABLED
   if (material._pad_end2 < 0.0 && input.fragCoord.x > material._pad_end3) { discard; }
   if (material._pad_end2 > 0.0 && input.fragCoord.x < material._pad_end3) { discard; }
   //>>endif
 
-  if (effects.clippingPlaneCount > 0u) {
+  if (OVR_ALLOW_CLIPPING && effects.clippingPlaneCount > 0u) {
     if (modelClipByPlanes(input.positionEC) < 0.0) { discard; }
   }
-  if (effects.clippingPolygonCount > 0u) {
+  if (OVR_ALLOW_CLIPPING && abs(light.vectorMetersAndControl.w) > 0.5 && arrayLength(&modelClippingData) > 8u && modelClippingData[8] > 0u) {
+    let clipUv = modelCartoToRectUv(
+      modelCartographicFromEC(input.positionEC),
+      light.clippingRectUv,
+    );
+    if (modelVectorClip(clipUv, light.vectorMetersAndControl.w < 0.0)) { discard; }
+  } else if (OVR_ALLOW_CLIPPING && effects.clippingPolygonCount > 0u) {
     let worldPos = camera.cameraPositionWC
       + (material.modelMatrix * vec4<f32>(input.rteMC, 0.0)).xyz;
     if (modelClipByPolygon(worldPos)) { discard; }
@@ -4092,14 +5347,33 @@ fn makeModelSnapOut(
     baseColor = baseColor * input.color0;
   }
 
-  if (hasFlag(flags, FLAG_ALPHA_MODE_MASK)) {
+  //>>ifdef MODEL_HAS_IMAGERY_DRAPING
+  baseColor = applyModelImageryDraping(
+    baseColor,
+    input.positionEC,
+    input.fragCoord.x,
+  );
+  //>>endif
+
+  if (OVR_ALLOW_ALPHA_MASK && hasFlag(flags, FLAG_ALPHA_MODE_MASK)) {
     if (baseColor.a < material.alphaCutoff) { discard; }
   }
 
-  if (hasFlag(flags, FLAG_ALPHA_MODE_BLEND)) {
+  if (OVR_ALLOW_ALPHA_BLEND_DISCARD && hasFlag(flags, FLAG_ALPHA_MODE_BLEND)) {
     if (baseColor.a < 0.004) { discard; }
   }
 
+  //>>ifdef MODEL_HAS_METADATA
+  if (evaluateActiveWgslTileStyleFactor(input, flags).a < 0.004) { discard; }
+  //>>else
+  //>>ifdef MODEL_HAS_PROPERTY_TEXTURES
+  if (evaluateActiveWgslTileStyleFactor(input, flags).a < 0.004) { discard; }
+  //>>else
+  //>>ifdef MODEL_HAS_PROPERTY_TABLES
+  if (evaluateActiveWgslTileStyleFactor(input, flags).a < 0.004) { discard; }
+  //>>endif
+  //>>endif
+  //>>endif
   let snapHasFidTex = hasFlag(flags, FLAG_HAS_FEATURE_ID_TEXTURE);
   let snapHasFidAttr = hasFlag(flags, FLAG_HAS_FEATURE_ID_ATTRIBUTE);
   if ((snapHasFidTex || snapHasFidAttr) && hasFlag(flags, FLAG_HAS_BATCH_TABLE)) {
@@ -4110,8 +5384,10 @@ fn makeModelSnapOut(
     } else {
       fidInt = i32(input.featureId0);
     }
-    let batchColor = lookupBatchColor(fidInt);
-    if (batchColor.a < 0.004) { discard; }
+    if (OVR_ALLOW_BATCH_DISCARD && material.tileBatchFlags.z < 1.5) {
+      let batchColor = lookupBatchColor(fidInt);
+      if (batchColor.a < 0.004) { discard; }
+    }
     if (featureId.featurePickEnabled > 0.5) {
       let featurePickColor = lookupFeaturePickColor(fidInt);
       // Same RGB!=0 validity gate as fragmentPickMain — pick keys below 2^24
@@ -4164,6 +5440,14 @@ fn makeModelSnapOut(
   // distance.
   let baseColorUV_dx = dpdx(baseColorUV(input));
   let baseColorUV_dy = dpdy(baseColorUV(input));
+  //>>ifdef MODEL_VECTOR_LOOKUP
+  let modelVectorUv = modelCartoToRectUv(
+    modelCartographicFromEC(input.positionEC),
+    light.vectorRectUv,
+  );
+  let modelVectorUvDx = dpdx(modelVectorUv);
+  let modelVectorUvDy = dpdy(modelVectorUv);
+  //>>endif
   //>>ifdef MODEL_SPLIT_ENABLED
   // WIRE-MODEL-SPLITTER — the hidden half of a split model must not claim
   // the metadata pick. WebGL's deriveMetadataPickingShader only adds
@@ -4191,10 +5475,18 @@ fn makeModelSnapOut(
   if (hasFlag(flags, FLAG_HAS_VERTEX_COLORS)) {
     baseColor = baseColor * input.color0;
   }
-  if (hasFlag(flags, FLAG_ALPHA_MODE_MASK)) {
+
+  //>>ifdef MODEL_HAS_IMAGERY_DRAPING
+  baseColor = applyModelImageryDraping(
+    baseColor,
+    input.positionEC,
+    input.fragCoord.x,
+  );
+  //>>endif
+  if (OVR_ALLOW_ALPHA_MASK && hasFlag(flags, FLAG_ALPHA_MODE_MASK)) {
     if (baseColor.a < material.alphaCutoff) { discard; }
   }
-  if (hasFlag(flags, FLAG_ALPHA_MODE_BLEND)) {
+  if (OVR_ALLOW_ALPHA_BLEND_DISCARD && hasFlag(flags, FLAG_ALPHA_MODE_BLEND)) {
     if (baseColor.a < 0.004) { discard; }
   }
 
@@ -4220,6 +5512,17 @@ fn makeModelSnapOut(
   let pickMetadata = initializeMetadata(vec4<f32>(0.0), input.texCoord0, metaPickTC1, input.featureId0);
   //>>endif
 
+  //>>ifdef MODEL_HAS_METADATA
+  if (evaluateActiveWgslTileStyleFactor(input, flags).a < 0.004) { discard; }
+  //>>else
+  //>>ifdef MODEL_HAS_PROPERTY_TEXTURES
+  if (evaluateActiveWgslTileStyleFactor(input, flags).a < 0.004) { discard; }
+  //>>else
+  //>>ifdef MODEL_HAS_PROPERTY_TABLES
+  if (evaluateActiveWgslTileStyleFactor(input, flags).a < 0.004) { discard; }
+  //>>endif
+  //>>endif
+  //>>endif
   return makeModelPickOut(metadataPickingStage(pickMetadata), pickLogDepth);
 }
 //>>endif
@@ -4248,6 +5551,7 @@ fn makeModelSnapOut(
 // Alpha-mask discards run exactly as in fragmentMain, so masked-out texels
 // leak no velocity into hole pixels. Lighting, IBL, atmosphere and edge stages
 // are skipped; this emits motion vectors only.
+//>>ifdef MODEL_HAS_VELOCITY
 struct VelocityFragOutput {
   @location(0) velocity: vec2<f32>,
   //>>ifdef LOG_DEPTH
@@ -4280,7 +5584,15 @@ struct VelocityFragOutput {
   if (hasFlag(flags, FLAG_HAS_VERTEX_COLORS)) {
     baseColor = baseColor * input.color0;
   }
-  if (hasFlag(flags, FLAG_ALPHA_MODE_MASK)) {
+
+  //>>ifdef MODEL_HAS_IMAGERY_DRAPING
+  baseColor = applyModelImageryDraping(
+    baseColor,
+    input.positionEC,
+    input.fragCoord.x,
+  );
+  //>>endif
+  if (OVR_ALLOW_ALPHA_MASK && hasFlag(flags, FLAG_ALPHA_MODE_MASK)) {
     if (baseColor.a < material.alphaCutoff) { discard; }
   }
 
@@ -4291,6 +5603,7 @@ struct VelocityFragOutput {
   velOut.velocity = computeMotionVectorScreenSpace(input);
   return velOut;
 }
+//>>endif
 
 // Classifier fragment entry. Drapes the model's shape onto terrain or 3D-Tile
 // surfaces by sampling the same packed globe-depth texture the depth-sample

@@ -403,7 +403,9 @@ test("B1: WGSL applies it ahead of the lighting branch and the glow ADD", () => 
   const term = wgslCode.indexOf(
     "color = color * mix(1.0, effectiveNightDarkness,",
   );
-  const lighting = wgslCode.indexOf("if (camera.enableLighting > 0.5) {");
+  const lightingMatch =
+    /if \(camera\.enableLighting > 0\.5\) \{\s*let NdotL =/.exec(wgslCode);
+  const lighting = lightingMatch ? lightingMatch.index : -1;
   const glow = wgslCode.indexOf(
     "computeTerminatorGlow(dayNightNormalEC, sunDir)",
   );

@@ -105,6 +105,9 @@ fn sliceZ(sliceIndex: f32) -> f32 {
 fn viewZToNdcZ(viewZ: f32) -> f32 {
   let near = uniforms.viewportAndPlanes.z;
   let far = uniforms.viewportAndPlanes.w;
+  if (uniforms.gridDims.w > 0.5) {
+    return (near * (far - viewZ)) / (viewZ * (far - near));
+  }
   return (far * (viewZ - near)) / (viewZ * (far - near));
 }
 

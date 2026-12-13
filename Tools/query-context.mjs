@@ -13,6 +13,7 @@ import {
   openOrBuildSpine,
   queryContracts,
   queryDeadExports,
+  queryDuplicationAudit,
   queryLedger,
   querySeams,
   querySpatialValidation,
@@ -97,6 +98,8 @@ Commands:
       (a scoping lead, not a gate: no runner home, always exits 0)
   dead-exports [--prefix <path>] [--include-js-defaults] [--limit <n>] [--json]
       Find exported runtime symbols with 0 engine/widget consumers (excluding @experimental)
+  audit-dupes [--prefix <path>] [--min-files <n>] [--min-lines <n>] [--limit <n>] [--json]
+      Audit duplicated WGSL functions, paired *_f16.wgsl files, >=850L files, and zero-import modules
   capsule <target1[,target2...]> [--role <worker|reviewer|orchestrator>] [--out <path>] [--json]
       Emit a HEAD-SHA-stamped context capsule for worker/reviewer clones
   import-graphify <graphJsonPath> [--prefix <scanPrefix>]
@@ -416,6 +419,52 @@ export async function runCli(argv = process.argv.slice(2)) {
           process.stdout.write(
             `  ${item.filePath}:L${item.startLine}-L${item.endLine} [${item.kind}] ${item.name}${note}\n`,
           );
+        }
+      }
+      return 0;
+    }
+
+    if (command === "audit-dupes") {
+      const res = queryDuplicationAudit(db, {
+        prefix:
+          typeof flags.prefix === "string"
+            ? flags.prefix
+            : typeof flags.scope === "string"
+              ? flags.scope
+              : (args[0] ?? "packages/engine/Source/Renderer/WebGPU/"),
+        minFiles: flags["min-files"] ? Number(flags["min-files"]) : undefined,
+        minLines: flags["min-lines"] ? Number(flags["min-lines"]) : undefined,
+        limit,
+      });
+      if (asJson) {
+        process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);
+      } else {
+        process.stdout.write(
+          `# Duplication & Bloat Audit (prefix=${res.prefix}, minFiles=${res.minFiles}, minLines=${res.minLines})\n\n` +
+            `## Duplicated WGSL Functions (${res.duplicatedWgslFunctions.length})\n`,
+        );
+        for (const fn of res.duplicatedWgslFunctions) {
+          process.stdout.write(
+            `- ${fn.name}: ${fn.fileCount} files (${fn.files.slice(0, 4).join(", ")})\n`,
+          );
+        }
+        process.stdout.write(
+          `\n## Paired *_f16.wgsl Shaders (${res.totalPairedF16Shaders})\n`,
+        );
+        for (const pair of res.pairedF16Shaders) {
+          process.stdout.write(`- ${pair.f16Path} <-> ${pair.basePath}\n`);
+        }
+        process.stdout.write(
+          `\n## Near-Ceiling Files >= ${res.minLines}L (${res.nearCeilingFiles.length})\n`,
+        );
+        for (const f of res.nearCeilingFiles) {
+          process.stdout.write(`- ${f.lineCount}L ${f.path}\n`);
+        }
+        process.stdout.write(
+          `\n## Zero-Incoming-Import Candidates (${res.zeroIncomingImportFiles.length})\n`,
+        );
+        for (const f of res.zeroIncomingImportFiles) {
+          process.stdout.write(`- ${f.lineCount}L ${f.path}\n`);
         }
       }
       return 0;

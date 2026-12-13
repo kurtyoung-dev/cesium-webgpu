@@ -36,7 +36,10 @@ export function createWeatherCloudLayer(count: number): WeatherCloudLayer {
   };
 }
 
-export function validateWeatherCloudLayers(field: WeatherField): void {
+export function validateWeatherCloudLayers(
+  field: WeatherField,
+  typed = true,
+): void {
   if (field.layers === undefined) {
     return;
   }
@@ -52,10 +55,15 @@ export function validateWeatherCloudLayers(field: WeatherField): void {
         ![layer.coverage, layer.baseMeters, layer.topMeters].every(
           (v) => v instanceof Float32Array && v.length === count,
         ) ||
-        (layer.material !== undefined &&
+        (typed &&
+          layer.material !== undefined &&
           (!(layer.material instanceof Float32Array) ||
             layer.material.length !== count * 9)) ||
-        [layer.type, layer.densityBias, layer.opticalDepth].some(
+        [
+          layer.type,
+          layer.densityBias,
+          typed ? layer.opticalDepth : undefined,
+        ].some(
           (v) =>
             v !== undefined &&
             (!(v instanceof Float32Array) || v.length !== count),
@@ -72,6 +80,7 @@ export function validateWeatherCloudLayers(field: WeatherField): void {
 
 export function cloneWeatherCloudLayers(
   layers: readonly WeatherCloudLayer[] | undefined,
+  typed = true,
 ): WeatherCloudLayer[] | undefined {
   return layers?.map((layer) => ({
     coverage: layer.coverage.slice(),
@@ -79,8 +88,10 @@ export function cloneWeatherCloudLayers(
     topMeters: layer.topMeters.slice(),
     ...(layer.type ? { type: layer.type.slice() } : {}),
     ...(layer.densityBias ? { densityBias: layer.densityBias.slice() } : {}),
-    ...(layer.material ? { material: layer.material.slice() } : {}),
-    ...(layer.opticalDepth ? { opticalDepth: layer.opticalDepth.slice() } : {}),
+    ...(typed && layer.material ? { material: layer.material.slice() } : {}),
+    ...(typed && layer.opticalDepth
+      ? { opticalDepth: layer.opticalDepth.slice() }
+      : {}),
   }));
 }
 

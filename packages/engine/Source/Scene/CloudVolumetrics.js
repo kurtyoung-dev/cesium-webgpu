@@ -2,6 +2,7 @@ import { Check, DeveloperError, Frozen } from "@cesium/core";
 import CloudType from "./CloudType.js";
 import { createCloudVolumetricCacheDescriptors } from "./CloudVolumetricCacheControls.js";
 import { installCloudSpatialProxyControls } from "./CloudSpatialProxyControls.js";
+import { installCloudRegionalControls } from "./CloudRegionalControls.js";
 
 /**
  * A backend-neutral, plain data holder for the configuration of a WebGPU
@@ -633,6 +634,8 @@ class CloudVolumetrics {
     // the names the renderer reads. Each dial is an own enumerable validated
     // accessor on the namespace object for the same reason as the core dials.
     const experimental = {};
+    let ownedMaterialClock = false;
+    let fixedQualityMarch = false;
     let weatherMaterials = false;
     let distantDensityMoments = false;
     let reusePrimaryIntegral = false;
@@ -646,6 +649,46 @@ class CloudVolumetrics {
     let independentWeatherLayers = false;
     let singleDeckSpecialization = false;
     Object.defineProperties(experimental, {
+      /**
+       * Use a common scene-time origin for the baked density of a current,
+       * collection-owned forecast with the stock wind and puff size. Unsupported
+       * material settings use the ordinary local clock. Returning to the supported
+       * settings immediately restores the common phase at the selected instant.
+       * @type {boolean}
+       * @default false
+       * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+       */
+      cloudOwnedMaterialClock: {
+        enumerable: true,
+        get: function () {
+          return ownedMaterialClock;
+        },
+        set: function (value) {
+          //>>includeStart('debug', pragmas.debug);
+          Check.typeOf.bool("experimental.cloudOwnedMaterialClock", value);
+          //>>includeEnd('debug');
+          ownedMaterialClock = value;
+        },
+      },
+      /**
+       * Enables a precompiled quality bitfield for the half-resolution, managed
+       * low-tier march. The ordinary pipeline draws while it compiles.
+       * @type {boolean}
+       * @default false
+       * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+       */
+      cloudFixedQualityMarch: {
+        enumerable: true,
+        get: function () {
+          return fixedQualityMarch;
+        },
+        set: function (value) {
+          //>>includeStart('debug', pragmas.debug);
+          Check.typeOf.bool("experimental.cloudFixedQualityMarch", value);
+          //>>includeEnd('debug');
+          fixedQualityMarch = value;
+        },
+      },
       /**
        * When <code>true</code>, the weather provider this collection binds packs
        * typed physical material and optics per cloud population, the march binds
@@ -926,10 +969,16 @@ class CloudVolumetrics {
         },
       },
     });
+    experimental.cloudOwnedMaterialClock =
+      options.experimental?.cloudOwnedMaterialClock ?? false;
+    experimental.cloudFixedQualityMarch =
+      options.experimental?.cloudFixedQualityMarch ?? false;
     experimental.cloudWeatherMaterials =
       options.experimental?.cloudWeatherMaterials ?? false;
     experimental.cloudDistantDensityMoments =
       options.experimental?.cloudDistantDensityMoments ?? false;
+    experimental.cloudSampledShape =
+      options.experimental?.cloudSampledShape ?? false;
     experimental.cloudReusePrimaryIntegral =
       options.experimental?.cloudReusePrimaryIntegral ?? false;
     experimental.cloudSpatialOccupancy =
@@ -981,6 +1030,7 @@ class CloudVolumetrics {
     experimental.cloudSingleDeckSpecialization =
       options.experimental?.cloudSingleDeckSpecialization ?? false;
     installCloudSpatialProxyControls(experimental, options.experimental);
+    installCloudRegionalControls(experimental, options.experimental ?? options);
     /**
      * Experimental volumetric cloud dials, grouped apart from the core dials on
      * this object. A dial here may change without notice. WebGPU only.

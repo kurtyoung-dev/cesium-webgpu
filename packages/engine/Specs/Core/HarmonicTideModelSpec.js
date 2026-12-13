@@ -178,5 +178,25 @@ describe("Core/HarmonicTideModel", function () {
     expect(pred.valid).toBe(true);
     expect(Number.isFinite(pred.heightM)).toBe(true);
     expect(pred.overtideM).not.toBe(0.0);
+
+    const cosPhasors = new Float64Array(ids.length);
+    const sinPhasors = new Float64Array(ids.length);
+    HarmonicTideModel.computePhasors(
+      time,
+      grid.constituents,
+      cosPhasors,
+      sinPhasors,
+    );
+    const fast = grid.sampleHeightWithPhasors(
+      17.5,
+      -22.5,
+      cosPhasors,
+      sinPhasors,
+    );
+    grid.sampleInto(17.5, -22.5, station);
+    const refPred = HarmonicTideModel.predict(time, station);
+    expect(fast.valid).toBe(true);
+    expect(Math.abs(fast.heightM - refPred.heightM)).toBeLessThan(1e-11);
+    expect(grid.rawInt16Values.length).toBe(nx * ny * 2 * ids.length);
   });
 });

@@ -26,10 +26,7 @@
  */
 export const WATER_SPEC_HYGIENE_ALLOWLIST = Object.freeze({
   "IT-01": Object.freeze({}),
-  "IT-02": Object.freeze({
-    "globe-ocean-wave-clock.spec.mjs":
-      "red at HEAD: C4 (neither dialect can still reach the render-loop counter) and E8 (the INERT-CLOCK mutant of the WGSL march dies); row NEW-GLOBE-OCEAN-WAVE-CLOCK-C4-E8",
-  }),
+  "IT-02": Object.freeze({}),
   "IT-03": Object.freeze({
     "water-spec-hygiene.spec.mjs":
       "names the forbidden chunk-extraction calls in its own checks and mutants in order to forbid them",

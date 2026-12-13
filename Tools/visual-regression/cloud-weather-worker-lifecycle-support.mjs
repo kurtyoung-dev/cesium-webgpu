@@ -17,6 +17,10 @@ const ownerlessBaseline = process.env.CLOUD_WEATHER_LIFECYCLE_BASELINE === "1";
 const imports = {
   "Scene/Weather/WeatherTaskProcessor.ts": ["../../Core/TaskProcessor.js"],
   "Scene/Weather/WeatherProvider.ts": [
+    "./WeatherFieldAcquisition.js",
+    "./WeatherSceneTime.js",
+    "./WeatherPackedContent.js",
+    "./WeatherPackedParent.js",
     "../../Core/Event.js",
     "./WeatherTaskProcessor.js",
     "./CloudMaterialFlow.js",
@@ -28,6 +32,7 @@ const imports = {
     "./WeatherFieldGrid.js",
     "./WeatherSource.js",
     "./EnvironmentalTensorMap.js",
+    "./WeatherRegionalResidency.js",
     "./WeatherTypes.js",
   ],
   "Scene/CloudWeatherState.js": [
@@ -65,6 +70,15 @@ const imports = {
     "./WeatherMapSeam.js",
     "./ProceduralWeatherMap.js",
     "./WeatherFieldGrid.js",
+    "./WeatherTexDirectGridFastPath.js",
+  ],
+  "Scene/Weather/WeatherRegionalResidency.ts": ["./WeatherTypes.js"],
+  "Scene/Weather/WeatherTexDirectGridFastPath.ts": [
+    "./WeatherCloudMaterial.js",
+    "./WeatherCloudOptics.js",
+    "./WeatherFieldGrid.js",
+    "./WeatherTypes.js",
+    "./WeatherVerticalField.js",
   ],
   "Scene/Weather/TensorCloudMaterialFlow.ts": [
     "./WeatherTaskProcessor.js",

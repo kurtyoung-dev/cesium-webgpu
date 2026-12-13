@@ -22,16 +22,7 @@ import {
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import { ShaderDefine, ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
-import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
 import type { WebGPURenderPipelineCache } from "./WebGPURenderPipelineCache.js";
-// Shared per-frame scaffolding from the collection renderer base. Only the
-// genuinely shared pieces are taken from it: the per-device
-// shader-module-cache accessor and the re-entry sentinel. The count-only
-// rebuild gate, the `buildInstanceBuffer` non-resident packing, the velocity
-// lifecycle and the format/log-depth full-re-init invalidation stay local —
-// that invalidation nulls a single `pipelineDescriptor` plus the velocity
-// pipelines rather than defines-to-entry maps, so the base's map-clearing
-// `invalidatePipelinesOnSceneFormatChange` does not fit.
 import {
   beginCollectionFrame,
   endCollectionFrame,
@@ -39,19 +30,17 @@ import {
   validateInstancedDrawBuffer,
   makeDeviceShaderModuleCacheAccessor,
 } from "./WebGPUCollectionRendererBase.js";
+import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
 import {
-  type CloudCache,
   attachCloudVelocityCommand,
-  buildInstanceBuffer,
-  createNoiseTexture,
-  createQuadVB,
-  scratchEncoded,
+  buildCloudInstanceBuffer,
+  createCloudNoiseTexture,
+  createCloudQuadVB,
+  selectActiveCloudInstanceStream,
   tryResolveCloudPipeline,
+  type CloudCache,
 } from "./WebGPUCloudResourcesAndVelocity.js";
 
-// Per-device shader module cache so multiple CloudCollections sharing the
-// same GPUDevice reuse a single compiled `GPUShaderModule`. Mirrors the
-// per-renderer pattern used by Polyline, Billboard, Label and PointPrimitive.
 const getCloudShaderModuleCache = makeDeviceShaderModuleCacheAccessor();
 
 // CameraUniforms float count: mat4 + 2×(vec3+f32) + vec2 + 2×f32, then the
@@ -475,6 +464,7 @@ fn fragmentVelocityMain(input: VelocityVertexOutput) -> VelocityFragOutput {
 }
 `;
 
+const scratchEncoded = { high: new Cartesian3(), low: new Cartesian3() };
 const scratchMVP = new Matrix4();
 // Scratch view matrix with translation column zeroed — used to build a
 // translation-free MVP correctly (must zero before projecting).
@@ -618,41 +608,24 @@ function _updateWebGPUCloudCollectionInner(
       size: CLOUD_CAMERA_UNIFORM_FLOATS * 4,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
-    const noise = createNoiseTexture(device);
+    const noise = createCloudNoiseTexture(device);
     cache.noiseTexture = noise.texture;
     cache.noiseTextureView = noise.view;
-    // Nearest filtering: the worley atlas is a 3D cube packed into 2D and the
-    // fragment shader does its own trilinear blend in `csm_cloudSampleNoise`,
-    // so hardware filtering would bleed across the slice seams.
     cache.sampler = device.createSampler({
       minFilter: "nearest",
       magFilter: "nearest",
       addressModeU: "clamp-to-edge",
       addressModeV: "clamp-to-edge",
     });
-    cache.quadVertexBuffer = createQuadVB(device);
+    cache.quadVertexBuffer = createCloudQuadVB(device);
 
     const bgl = makeBindGroupLayout(device, "Cloud BGL", [
       uniformBuffer(0, Stage.VERTEX_FRAGMENT),
       texture(1, Stage.FRAGMENT),
       sampler(2, Stage.FRAGMENT),
     ]);
-    // Retain the group-0 layout so the per-slice resolver can rebuild the
-    // bind group.
     cache.bindGroupLayout = bgl;
 
-    // Descriptor-only construction: the pipeline itself materializes through
-    // `webgpuPipelineCache`, so two CloudCollections sharing a descriptor
-    // share a single `GPURenderPipeline`. The descriptor is held on the cache
-    // sidecar so re-resolution attempts use a stable key, the cache key being
-    // a hash of the full descriptor shape.
-    //
-    // The scene framebuffer's MSAA sample count is baked into the pipeline, as
-    // it is for billboards. Left at the default of 1 it fails attachment-state
-    // validation against the MSAA scene framebuffer pass, and that invalidates
-    // the entire pass encoder, so a single cloud blanks every other primitive
-    // in the scene. `ms=` is keyed into the name so the central pipeline cache
-    // distinguishes sample-count variants.
     const sampleCount =
       (context as unknown as { _msaaSamples?: number })._msaaSamples ?? 1;
     cache.pipelineDescriptor = {
@@ -709,18 +682,9 @@ function _updateWebGPUCloudCollectionInner(
       fragment: {
         module: cache.shaderModule,
         entryPoint: "fragmentMain",
-        // Routed through `makeSceneFBTargets` so a second scene-framebuffer
-        // slot is picked up automatically. The blend is spelled out without an
-        // `operation` field, which keeps the pipeline-cache hash for this
-        // shader stable. The velocity pipeline below targets rg16float, the
-        // TAA velocity texture, rather than the scene framebuffer, and stays
-        // single-target.
         targets: makeSceneFBTargets(canvasFormat, {
           blend: {
-            color: {
-              srcFactor: "src-alpha",
-              dstFactor: "one-minus-src-alpha",
-            },
+            color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
             alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" },
           },
         }),
@@ -729,8 +693,6 @@ function _updateWebGPUCloudCollectionInner(
       depthStencil: {
         format: "depth24plus-stencil8",
         depthWriteEnabled: false,
-        // less-equal for planetary-scale precision robustness — see
-        // the matching comment in WebGPUBufferPrimitiveRenderer.
         depthCompare: "less-equal",
       },
       multisample: sampleCount > 1 ? { count: sampleCount } : undefined,
@@ -748,10 +710,6 @@ function _updateWebGPUCloudCollectionInner(
     cache.initialized = true;
   }
 
-  // Resolve the pipeline through the central cache. The first frame kicks off
-  // async creation and returns false; later frames pick the cached pipeline up
-  // synchronously and return true. The draw is skipped until then, so no draw
-  // command is ever enqueued with a null pipeline.
   if (!cache.pipeline) {
     const ctxAny = context as unknown as {
       webgpuPipelineCache?: WebGPURenderPipelineCache | null;
@@ -767,12 +725,6 @@ function _updateWebGPUCloudCollectionInner(
     }
   }
 
-  // Capture the collection's dirty state before the per-frame consume below
-  // clears it. `_cloudsToUpdateIndex > 0` covers every property setter routed
-  // through `_updateCloud` — show, position, scale, maximumSize, slice,
-  // brightness and color — while `_createVertexArray` covers add, remove and
-  // removeAll. Count changes are already caught by the count gate, but a
-  // same-frame add and remove nets to an equal count with different members.
   const dirtyState = collection as unknown as {
     _cloudsToUpdateIndex?: number;
     _createVertexArray?: boolean;
@@ -781,40 +733,24 @@ function _updateWebGPUCloudCollectionInner(
     (dirtyState._cloudsToUpdateIndex ?? 0) > 0 ||
     dirtyState._createVertexArray === true;
 
-  // Rebuild the instance buffer when clouds change: either a count change or
-  // a per-cloud property edit. Keying on the count alone leaves property edits
-  // — position, scale, brightness, color — never re-uploaded, so they render
-  // stale indefinitely.
   const cloudCount = collection.length;
   if (cloudCount !== cache.lastCloudCount || hasDirtyEdits) {
     if (cache.instanceBuffer) {
       cache.instanceBuffer.destroy();
     }
-    const result = buildInstanceBuffer(device, collection);
+    const result = buildCloudInstanceBuffer(
+      device,
+      collection,
+      frameState.frameNumber,
+    );
     cache.instanceBuffer = result.buffer;
     cache.instanceCount = result.count;
     cache.lastCloudCount = cloudCount;
     cache.command = null;
-    // Track this frame's instance data so the velocity helper can promote it
-    // to `prevInstanceData` after its dispatch. `attachCloudVelocityCommand`
-    // documents the first-frame-seed and count-mismatch cases.
     cache.instanceData = result.instanceData;
-    // The single `instanceBuffer` content-write site, reached on a count
-    // change or on a property edit through the dirty-state gate. Bumping the
-    // revision makes the velocity prev buffer re-seed once for this content
-    // and then skip the per-frame uploads.
     cache.instanceDataRevision++;
   }
 
-  // The WebGPU renderer replaces the WebGL vertex build, so CloudCollection's
-  // per-cloud `_dirty`, `_cloudsToUpdateIndex`, `_createVertexArray` and
-  // `_propertiesChanged` are never cleared on this path: settled clouds are
-  // re-dirtied every frame and the update queue grows without bound. The
-  // consume therefore runs every frame, not only on a rebuild.
-  //
-  // The ordering is load-bearing. The rebuild gate above reads
-  // `_cloudsToUpdateIndex` and `_createVertexArray` before this consume clears
-  // them, so moving this call above the gate silently disables the gate.
   if (typeof collection._consumeDirtyState === "function") {
     collection._consumeDirtyState();
   }
@@ -823,18 +759,18 @@ function _updateWebGPUCloudCollectionInner(
     return;
   }
 
-  // Pack camera uniforms.
-  //
-  // RTE: zero the translation column of the view matrix *before* multiplying
-  // by projection. Zeroing column 3 of the result after the multiply wipes out
-  // projection's P23 depth-mapping term and produces incorrect NDC depth. See
-  // `UniformStateComputations.cleanModelViewProjectionRelativeToEye` for the
-  // canonical pattern.
-  //
-  // The body is a closure so the per-slice resolver can re-invoke it at draw
-  // time against the slice's refreshed `uniformState.view` and `.projection`.
-  // It is called once here to fill the single-frustum buffer, then again per
-  // slice by the resolver into the slice's own buffer.
+  const stream = selectActiveCloudInstanceStream(
+    device,
+    collection,
+    frameState,
+    cache,
+    hasDirtyEdits,
+  );
+  if (!stream.vertexBuffer || stream.drawCount === 0) {
+    return;
+  }
+
+  // Pack camera uniforms (zero view translation column before projection multiply for RTE).
   const us = context.uniformState;
   const packCloud = (data: Float32Array): void => {
     const view = us.view;
@@ -966,21 +902,16 @@ function _updateWebGPUCloudCollectionInner(
   // failure is logged unconditionally.
   if (
     !validateDrawTargets(
-      [cache.quadVertexBuffer, cache.instanceBuffer],
+      [cache.quadVertexBuffer, stream.vertexBuffer],
       "CloudCollection",
     )
   ) {
     return;
   }
 
-  // Each cloud instance reads 68 bytes (`arrayStride: 68`), so the drawn
-  // instance count is clamped to what the instance buffer physically holds:
-  // a drift between `instanceCount` and the last buffer growth would otherwise
-  // issue an out-of-range instanced draw. On the happy path the buffer is
-  // sized for the full slot count and the clamp is inert.
   const safeCloudInstanceCount = validateInstancedDrawBuffer(
-    cache.instanceBuffer,
-    cache.instanceCount,
+    stream.vertexBuffer,
+    stream.drawCount,
     68,
     "CloudCollection",
   );
@@ -990,40 +921,38 @@ function _updateWebGPUCloudCollectionInner(
       pipeline: cache.pipeline,
       bindGroups: [cache.bindGroup],
       bindGroupResolvers: [cloudCameraResolver],
-      vertexBuffers: [cache.quadVertexBuffer, cache.instanceBuffer],
+      vertexBuffers: [cache.quadVertexBuffer, stream.vertexBuffer],
       vertexCount: 6,
       instanceCount: safeCloudInstanceCount,
       pass: Pass.TRANSLUCENT,
+      boundingVolume: stream.boundingSphere,
+      cull:
+        Boolean(stream.boundingSphere) &&
+        (collection as unknown as { cull?: boolean }).cull !== false,
     });
   } else {
-    // `cache.command` is built once; the resolver is refreshed each frame so
-    // it re-packs against this frame's camera and the current texture
-    // references.
-    (cache.command as { bindGroupResolvers?: unknown[] }).bindGroupResolvers = [
-      cloudCameraResolver,
-    ];
+    const cmdAny = cache.command as {
+      bindGroupResolvers?: unknown[];
+      vertexBuffers?: (GPUBuffer | null)[];
+      instanceCount?: number;
+      boundingVolume?: unknown;
+      cull?: boolean;
+    };
+    cmdAny.bindGroupResolvers = [cloudCameraResolver];
+    cmdAny.vertexBuffers = [cache.quadVertexBuffer, stream.vertexBuffer];
+    cmdAny.instanceCount = safeCloudInstanceCount;
+    cmdAny.boundingVolume = stream.boundingSphere;
+    cmdAny.cull =
+      Boolean(stream.boundingSphere) &&
+      (collection as unknown as { cull?: boolean }).cull !== false;
   }
 
-  // Forward CloudCollection's `_rs` so the translucent cloud pass uses the
-  // same alpha-blend and depth-test configuration as the WebGL path. Written
-  // per frame rather than only at command creation, because the collection can
-  // rebuild its render state.
   (cache.command as { renderState?: unknown }).renderState = (
     collection as unknown as { _rs?: unknown }
   )._rs;
 
-  // Maintain a one-frame-lagged mirror of the instance buffer so the velocity
-  // vertex shader reads current and previous position pairs.
   attachCloudVelocityCommand(device, context, frameState, cache);
 
-  // Exclusive volumetric toggle. A collection whose `renderMode` is
-  // `CloudRenderMode.VOLUMETRIC` (1) drives the full-screen volumetric deck
-  // published from `CloudCollection.update` and suppresses its own billboards.
-  // The buffer and dirty-state bookkeeping above still runs, so
-  // `_consumeDirtyState` clears each frame and the instance buffer stays
-  // coherent for a flip back to billboards; only the draw command is withheld
-  // from the command list. In the default billboard mode the value is 0, the
-  // guard is false, and the push happens.
   const CLOUD_RENDER_MODE_VOLUMETRIC = 1;
   const collectionRenderMode = (
     collection as unknown as { renderMode?: number }
@@ -1044,9 +973,9 @@ function destroyWebGPUCloudResources(
   }
   cache.quadVertexBuffer?.destroy();
   cache.instanceBuffer?.destroy();
+  cache.compactedInstanceBuffer?.destroy();
   cache.uniformBuffer?.destroy();
   cache.noiseTexture?.destroy();
-  // Release the velocity-path GPU buffer.
   cache.prevInstanceBuffer?.destroy();
   collection._webgpuCache = undefined;
 }

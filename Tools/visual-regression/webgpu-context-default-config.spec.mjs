@@ -404,6 +404,9 @@ for (const row of REVERSE_Z_PRECONDITIONS) {
           setterCalls.push(convention.name);
         },
       };
+    } else if (row.uniformState === "real") {
+      // Simulate a uniformState lacking `setClipSpaceConvention` for precondition testing.
+      context._uniformState = {};
     }
     context._device = device;
     context._featureFlags = new WebGPUFeatureFlags();
@@ -909,6 +912,14 @@ const READINGS = {
       DEVICE_SUSPECT_WINDOW_MS: { reason: ON_MAIN },
       markDeviceLost: { reason: ON_MAIN },
       isDeviceLost: { reason: ON_MAIN },
+      markDeviceDestroyed: {
+        reason:
+          "a write; records intentional device teardown for viewer.destroy() and pool.releaseDevice()",
+      },
+      isDeviceDestroyed: {
+        row: ({ device }) => bus.isDeviceDestroyed(device),
+        forward: false,
+      },
       markDeviceSuspect: { reason: ON_MAIN },
       clearDeviceSuspect: { reason: ON_MAIN },
       isDeviceSuspect: { reason: ON_MAIN },
@@ -1069,6 +1080,10 @@ const READINGS = {
       probeDeviceRuntimeCapabilities: {
         reason:
           'reached only through probeRuntimeCapabilitiesIfRequested with the option on (row "runtime capability probe")',
+      },
+      setDeviceRuntimeCapabilitiesForTest: {
+        reason:
+          "test-only override helper exported for capability test fixtures",
       },
     },
   },

@@ -210,19 +210,25 @@ async function assertFamily(type) {
 }
 test("actual prepare one-pass pipeline and wrong group mutations fail same family predicate", async () => {
   await assertFamily(engine);
-  for (const [from, to] of [
+  for (const [targetName, from, to] of [
     [
-      "candidateSpatialFamily = cache.spatialRootBridge.prepare({",
-      "candidateSpatialFamily = null && cache.spatialRootBridge.prepare({",
+      "WebGPUProceduralCloudRenderer.ts",
+      "candidateSpatialFamily = prepareCloudSpatialRootBridgeFrame(",
+      "candidateSpatialFamily = null && prepareCloudSpatialRootBridgeFrame(",
     ],
-    ["spatialDraw?.mainPipeline ?? cache.pipeline!", "cache.pipeline!"],
     [
+      "WebGPUCloudCompositeAndMaskPass.ts",
+      "spatialDraw?.mainPipeline ?? cache.pipeline!",
+      "cache.pipeline!",
+    ],
+    [
+      "WebGPUCloudCompositeAndMaskPass.ts",
       "spatialFamily ? spatialEarlyDraw!.bindGroup : earlyMaskGroup",
       "earlyMaskGroup",
     ],
   ]) {
     const type = await loadCentral((text, name) => {
-      if (name !== "WebGPUProceduralCloudRenderer.ts") return text;
+      if (name !== targetName) return text;
       assert.ok(text.includes(from));
       return text.replace(from, to);
     });
@@ -270,15 +276,14 @@ async function assertCleanup(type) {
 }
 test("unreachable bridge cleanup fails actual context teardown predicate", async () => {
   await assertCleanup(engine);
-  // The context teardown lives in the renderer's lifecycle companion.
-  const mutant = await loadCentral((text, name) => {
-    if (name !== "WebGPUCloudDestroyLifecycle.ts") return text;
-    assert.ok(text.includes("spatialRootBridge?.destroy();"));
-    return text.replace(
-      "spatialRootBridge?.destroy();",
-      "false && spatialRootBridge?.destroy();",
-    );
-  });
+  const mutant = await loadCentral((text, name) =>
+    name === "WebGPUCloudDestroyLifecycle.ts"
+      ? text.replace(
+          "spatialRootBridge?.destroy();",
+          "false && spatialRootBridge?.destroy();",
+        )
+      : text,
+  );
   await assert.rejects(assertCleanup(mutant), assert.AssertionError);
 });
 
@@ -342,7 +347,7 @@ test("source epoch witness cannot become unreachable or inherit a completed fram
     "sourceCurrent: () => lease.usable && !lease.terminal &&",
   ]) {
     const mutant = await loadCentral((text, name) => {
-      if (name !== "WebGPUProceduralCloudRenderer.ts") return text;
+      if (name !== "WebGPUCloudRegionalAndWeatherTextures.ts") return text;
       assert.ok(text.includes("sourceCurrent: () =>"));
       return text.replace("sourceCurrent: () =>", to);
     });
@@ -379,7 +384,7 @@ async function assertRecipe(type) {
 test("central hook supplies actual requested recipe separately from selected provided pipeline and masks", async () => {
   await assertRecipe(engine);
   const mutant = await loadCentral((text, name) =>
-    name === "WebGPUProceduralCloudRenderer.ts"
+    name === "WebGPUCloudRegionalAndWeatherTextures.ts"
       ? text.replace(
           "requestedDefinesHi: cloudMarchDefines(",
           "requestedDefinesHi: 12345 + cloudMarchDefines(",
@@ -485,8 +490,12 @@ test("accepted cancellation and busy preservation production mutants fail actual
       "if (attempt.busy) {\n    context._cloudCache?.spatialRootBridge?.cancel();",
     ],
   ]) {
+    const targetName =
+      mode === "busy"
+        ? "WebGPUCloudDestroyLifecycle.ts"
+        : "WebGPUProceduralCloudRenderer.ts";
     const mutant = await loadCentral((text, name) => {
-      if (name !== "WebGPUProceduralCloudRenderer.ts") return text;
+      if (name !== targetName) return text;
       assert.ok(text.includes(from), "R1 mutation anchor " + mode);
       return text.replace(from, to);
     });
@@ -711,7 +720,7 @@ async function assertHalfFamily(type) {
 test("medium preset actual half-resolution pass uses paired family and rejects one-pass fallback", async () => {
   await assertHalfFamily(engine);
   const mutant = await loadCentral((text, name) => {
-    if (name !== "WebGPUProceduralCloudRenderer.ts") return text;
+    if (name !== "WebGPUCloudCompositeAndMaskPass.ts") return text;
     const from = "spatialDraw?.mainPipeline ?? cache.halfPipeline";
     assert.ok(text.includes(from));
     return text.replace(from, "cache.halfPipeline");

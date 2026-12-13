@@ -49,6 +49,15 @@ import {
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import { ShaderDefine, ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
+import {
+  getSceneNearDepth,
+  resolveSceneDepthStencil,
+} from "./WebGPUDepthConfig.js";
+import {
+  encodeDisableDepthTestDistance,
+  packNearFarScalar,
+} from "./WebGPUCollectionPackHelpers.js";
+import { descriptorToGPU } from "./WebGPUPipelineDescriptorUtils.js";
 // Shared per-frame plumbing (per-device shader-module cache, pipeline-format
 // generation
 // invalidation, 2D/CV coplanar-depth flag + pipeline-key fold,
@@ -84,47 +93,6 @@ const FLOATS_PER_SDF_INSTANCE = 56;
 const BYTES_PER_SDF_INSTANCE = FLOATS_PER_SDF_INSTANCE * 4;
 const VERTICES_PER_QUAD = 6;
 const UNIFORM_BUFFER_SIZE = 352;
-
-/**
- * See WebGPUBillboardRenderer for the full rationale. Mirrors WebGL's
- * `BillboardCollection.js:1798-1799` Infinity → -1 sentinel encode so
- * the WGSL shader's `< 0` "always disable" branch fires correctly.
- */
-function encodeDisableDepthTestDistance(value) {
-  if (typeof value !== "number") {
-    return 0.0;
-  }
-  if (value === Number.POSITIVE_INFINITY) {
-    return -1.0;
-  }
-  if (isFinite(value) && value > 0.0) {
-    return value;
-  }
-  return 0.0;
-}
-
-/**
- * Pack a CesiumJS NearFarScalar into 4 contiguous floats, mirroring
- * `WebGPUBillboardRenderer.packNearFarScalar`.
- * Identity-NFS written when `scalar` is undefined so the WGSL gate
- * produces the unchanged baseline for labels with no per-distance ramp
- * configured.
- */
-function packNearFarScalar(out, offset, scalar, identity) {
-  if (scalar) {
-    out[offset + 0] = typeof scalar.near === "number" ? scalar.near : 0.0;
-    out[offset + 1] =
-      typeof scalar.nearValue === "number" ? scalar.nearValue : identity;
-    out[offset + 2] = typeof scalar.far === "number" ? scalar.far : 1.0e8;
-    out[offset + 3] =
-      typeof scalar.farValue === "number" ? scalar.farValue : identity;
-  } else {
-    out[offset + 0] = 0.0;
-    out[offset + 1] = identity;
-    out[offset + 2] = 1.0e8;
-    out[offset + 3] = identity;
-  }
-}
 
 const scratchModelView = new Matrix4();
 const scratchMVRTE = new Matrix4();
@@ -275,7 +243,8 @@ function packSDFGlyphInstance(out, offset, bb) {
     bb._verticalOrigin === VerticalOrigin.BASELINE
       ? VerticalOrigin.BOTTOM
       : (bb._verticalOrigin ?? 0);
-  out[offset + 28] = bb.outlineWidth || 0.0;
+  // Match WebGL BillboardCollection.js (`outlineDistance = billboard.outlineWidth / SDFSettings.RADIUS`).
+  out[offset + 28] = (bb.outlineWidth || 0.0) / SDFSettings.RADIUS;
   out[offset + 29] = SDF_EDGE;
   out[offset + 30] = horizontalOrigin;
   out[offset + 31] = verticalOrigin;
@@ -692,6 +661,21 @@ function createSDFBindGroupLayout(device) {
  * Pipeline creation is centralized through the shared cache.
  * @private
  */
+const _labelDeviceLayouts = new WeakMap();
+
+function getLabelDeviceLayouts(device) {
+  let cached = _labelDeviceLayouts.get(device);
+  if (!cached) {
+    const bindGroupLayout = createSDFBindGroupLayout(device);
+    const pipelineLayout = device.createPipelineLayout({
+      bindGroupLayouts: [bindGroupLayout],
+    });
+    cached = { bindGroupLayout, pipelineLayout };
+    _labelDeviceLayouts.set(device, cached);
+  }
+  return cached;
+}
+
 function buildSDFDescriptor(
   device,
   shaderModule,
@@ -702,9 +686,13 @@ function buildSDFDescriptor(
   sampleCount,
   noDepthTest,
 ) {
-  const pipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [bindGroupLayout],
-  });
+  const shared = _labelDeviceLayouts.get(device);
+  const pipelineLayout =
+    shared && shared.bindGroupLayout === bindGroupLayout
+      ? shared.pipelineLayout
+      : device.createPipelineLayout({
+          bindGroupLayouts: [bindGroupLayout],
+        });
 
   return {
     name: `Label SDF pipeline [${format}/${depthFormat}/defines=0x${defines.toString(16)}/ms=${sampleCount ?? 1}${noDepthTest ? "/noDepth" : ""}]`,
@@ -713,6 +701,7 @@ function buildSDFDescriptor(
       module: shaderModule,
       entryPoint: "vertexMain",
       buffers: [SDF_INSTANCE_BUFFER_LAYOUT],
+      constants: { OVR_NEAR_DEPTH_NDC: getSceneNearDepth(device) },
     },
     fragment: {
       module: shaderModule,
@@ -724,7 +713,7 @@ function buildSDFDescriptor(
       targets: makeSceneFBTargets(format, { translucent: true }),
     },
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: depthFormat,
       depthWriteEnabled: false,
       // Disable the depth test in settled
@@ -733,7 +722,7 @@ function buildSDFDescriptor(
       // WebGPUBillboardRenderer for the full rationale; mirrors the
       // PolylineCollection reference. 3D / mid-morph is unchanged.
       depthCompare: noDepthTest ? "always" : "less-equal",
-    },
+    }),
     // Match the scene-framebuffer MSAA sample count; see WebGPUBillboardRenderer for rationale.
     multisample: sampleCount > 1 ? { count: sampleCount } : undefined,
   };
@@ -774,11 +763,16 @@ function buildSDFVelocityDescriptor(
   bindGroupLayout,
   defines,
 ) {
+  const shared = _labelDeviceLayouts.get(device);
+  const pipelineLayout =
+    shared && shared.bindGroupLayout === bindGroupLayout
+      ? shared.pipelineLayout
+      : device.createPipelineLayout({
+          bindGroupLayouts: [bindGroupLayout],
+        });
   return {
     name: `Label SDF velocity pipeline [${depthFormat}/defines=0x${defines.toString(16)}]`,
-    layout: device.createPipelineLayout({
-      bindGroupLayouts: [bindGroupLayout],
-    }),
+    layout: pipelineLayout,
     vertex: {
       module: shaderModule,
       entryPoint: "vertexVelocityMain",
@@ -786,6 +780,7 @@ function buildSDFVelocityDescriptor(
         SDF_INSTANCE_BUFFER_LAYOUT,
         VELOCITY_PREV_INSTANCE_BUFFER_LAYOUT,
       ],
+      constants: { OVR_NEAR_DEPTH_NDC: getSceneNearDepth(device) },
     },
     fragment: {
       module: shaderModule,
@@ -793,40 +788,11 @@ function buildSDFVelocityDescriptor(
       targets: [{ format: "rg16float" }],
     },
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: depthFormat,
       depthWriteEnabled: false,
       depthCompare: "less-equal",
-    },
-  };
-}
-
-/**
- * Convert our cache-friendly descriptor back into the WebGPU descriptor
- * shape for the fallback path (no central cache available — typically a
- * WebGL-backed graphics context). Mirrors the helper in Polyline / Cloud /
- * Voxel migrations.
- * @private
- */
-function descriptorToGPU(d) {
-  return {
-    label: d.name,
-    layout: d.layout ?? "auto",
-    vertex: {
-      module: d.vertex.module,
-      entryPoint: d.vertex.entryPoint,
-      buffers: d.vertex.buffers,
-    },
-    fragment: d.fragment
-      ? {
-          module: d.fragment.module,
-          entryPoint: d.fragment.entryPoint,
-          targets: d.fragment.targets,
-        }
-      : undefined,
-    primitive: d.primitive,
-    depthStencil: d.depthStencil,
-    multisample: d.multisample,
+    }),
   };
 }
 
@@ -915,9 +881,9 @@ function _updateWebGPULabelsInner(labelCollection, frameState, commandList) {
   // Prewarm SDF shader module variants (idempotent per device).
   prewarmLabelShaders(device);
 
-  // Shared bind-group layout across every (defines-set) pipeline.
+  // Shared bind-group layout across every (defines-set) pipeline and collection.
   if (!defined(cache.sdfBindGroupLayout)) {
-    cache.sdfBindGroupLayout = createSDFBindGroupLayout(device);
+    cache.sdfBindGroupLayout = getLabelDeviceLayouts(device).bindGroupLayout;
   }
 
   // Pick the right SDF pipeline for this frame's
@@ -1421,8 +1387,14 @@ function destroyWebGPULabelResources(labelCollection) {
   if (defined(cache.placeholderTexture)) {
     cache.placeholderTexture.destroy();
   }
+  cache.cameraUB?.destroy?.();
+  cache.globeDepthPlaceholder?.destroy?.();
   labelCollection._webgpuLabelCache = undefined;
 }
 
-export { updateWebGPULabels, destroyWebGPULabelResources };
+export {
+  updateWebGPULabels,
+  destroyWebGPULabelResources,
+  packSDFGlyphInstance,
+};
 export default { updateWebGPULabels, destroyWebGPULabelResources };

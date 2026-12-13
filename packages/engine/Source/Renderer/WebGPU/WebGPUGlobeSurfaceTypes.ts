@@ -239,6 +239,8 @@ export const WATER_CAMERA_TAIL_FLOATS = 8;
 // unwrapped. The tile clock (`TIME_OFFSET`) wraps every 1777.8 s at a period the
 // classic czm_getWaterNoise taps are not commensurate with.
 export const OCEAN_WAVE_SECONDS_OFFSET = 247;
+export const COASTAL_SWE_SWASH_RUNUP_OFFSET = 242;
+export const COASTAL_SWE_ROLLER_FOAM_OFFSET = 243;
 export const ROV_SPOTLIGHT_GAIN_OFFSET = 262;
 export const EMERGENCE_WETNESS_OFFSET = 263;
 export const WATER_CAMERA_CONTROL_OFFSET = 264;
@@ -355,17 +357,24 @@ export const CAMERA_UNIFORM_BYTES = CAMERA_UNIFORM_FLOATS * 4;
 //                `globe.showWaterEffect` says (`flags.x` still ANDs it). The
 //                twin of WebGL's `HAS_WATER_MASK` define, which GlobeFS.glsl
 //                uses to hand `materialInput.waterMask` to a globe material.
-//   497 - 499  _padTileTail0 (f32) + _padTileTail1 (vec2) — explicit padding
-//                to the struct's 16-byte size round-up. An f32 at byte 1984
-//                ends at 1988, and WGSL rounds a struct holding vec4 members
-//                up to a multiple of 16, so the struct is 2000 bytes either
-//                way; the pad members only make that visible in the text.
+//   497        terrainPbrControl (f32) — ENU tangent-space RTE terrain PBR
+//                cliff strength when active, 0.0 when disabled (default).
+//   498 - 499  terrainEnuPhase (vec2) — f64-wrapped tile-origin ENU UV phase
+//                offsets in [0, 1) so surface strata & micro-grain remain
+//                sub-centimeter stable across the entire WGS84 ellipsoid.
 //
 // Total = 500 floats = 2000 bytes, which still fits the 2048-byte
 // 256-aligned uniform slice the 1984-byte struct used. Well under WebGPU's
 // `maxUniformBufferBindingSize` floor (16 KiB).
 export const TILE_UNIFORM_FLOATS = 500;
 export const TILE_UNIFORM_BYTES = TILE_UNIFORM_FLOATS * 4;
+
+import {
+  TERRAIN_ENU_LON_CYCLES,
+  TERRAIN_ENU_LAT_CYCLES,
+} from "../../Scene/GlobeSurfaceWeathering.js";
+
+export { TERRAIN_ENU_LON_CYCLES, TERRAIN_ENU_LAT_CYCLES };
 
 // Normal-map repeat counts per octave, round(equatorial circumference /
 // target wavelength). They are integers so the ±180° ellipsoid-UV wrap is an
@@ -427,6 +436,8 @@ export const VECTOR_METERS_PER_UV_OFFSET = 494;
 // `TileUniforms.hasRawWaterMask`: the first member after the vec2 at 494-495,
 // so an f32 at float 496 with no alignment gap.
 export const HAS_RAW_WATER_MASK_OFFSET = 496;
+export const TERRAIN_PBR_CONTROL_OFFSET = 497;
+export const TERRAIN_ENU_PHASE_OFFSET = 498;
 
 /**
  * Coverage radius matching `VectorCommon.glsl`'s `#ifdef VECTOR_ANTIALIAS`
@@ -710,6 +721,15 @@ export interface TileDrawDescriptor {
   indexFormat: GPUIndexFormat;
   boundingVolume: CesiumBoundingSphere | undefined;
   isSubsequentPass: boolean;
+  // Pass-ordering tag when the globe is translucent (`0` = translucent back
+  // face, `1` = translucent front face). Routed to `Pass.TRANSLUCENT` so
+  // opaque underground models render before the translucent surface.
+  globeTranslucentOrder?: 0 | 1;
+  // Marks an opaque back-face command emitted when the globe is translucent
+  // (`globe.translucency.enabled = true` and back-face alpha == 1.0). Stays in
+  // `Pass.GLOBE` ahead of `Pass.OPAQUE` underground models and clears any
+  // derived translucency descriptors so `executeBatchTranslucent` draws it once.
+  globeOpaqueBackFace?: boolean;
   // Shadow-cast hints consumed by
   // `GlobeSurfaceTileProviderRendering.addWebGPUDrawCommandsForTile`, which
   // tags the generated scene command with the correct shadow-cast variant,
@@ -751,3 +771,11 @@ export const enum DebugFragmentMode {
   LOD = 2, // tile depth-level color overlay
   NORMAL = 3, // eye-space normal as RGB
 }
+
+// GlobeToroidalClipmapUniforms (@group(2) @binding(12), 48 floats = 192 bytes):
+//   0..39: 5 x HydroClipmapRingDescriptor (centerAndInvSpan vec4 + toroidalOffsetAndTexelRad vec4)
+//   40..43: cornerTideHeights (sw, se, nw, ne) in meters
+//   44..47: clipmapControl (anyRingReady, tideGateOn, ringSizeTexels, vertexCountWithoutSkirts)
+export const TOROIDAL_CLIPMAP_UNIFORM_FLOATS = 48;
+export const TOROIDAL_CLIPMAP_UNIFORM_BYTES =
+  TOROIDAL_CLIPMAP_UNIFORM_FLOATS * 4;

@@ -111,22 +111,40 @@ const OIT_REACH_TABLE = [
     "the direct caller, in the splat renderer's pipeline companion; baseCode is the inline SPLAT_WGSL template",
   ],
   [
-    "Renderer/WebGPU/WebGPUModelRenderer.ts",
+    "Renderer/WebGPU/WebGPUModelPrimitiveColorAndPick.ts",
     "webgpuCmd._shaderCode = oit.shaderCode",
     "oit-input",
     "the primary translucent model command, text composed by WebGPUModelPipelineCache",
   ],
   [
-    "Renderer/WebGPU/WebGPUModelRenderer.ts",
+    "Renderer/WebGPU/WebGPUModelPrimitiveDerivedAndEdges.ts",
     "translucentCmd._shaderCode = twinOIT.shaderCode",
     "oit-input",
     "the per-feature translucent twin, the same composition with BLEND",
+  ],
+  [
+    "Renderer/WebGPU/WebGPUPointCloudRenderer.ts",
+    "_shaderCode = cache.shaderCode",
+    "oit-input",
+    "the translucent point cloud command, text from preprocessPointCloudWGSL (inline POINT_CLOUD_WGSL)",
+  ],
+  [
+    "Renderer/WebGPU/WebGPUPointCloudRenderer.ts",
+    "_shaderCode?: string",
+    "declaration",
+    "inline type assertion on cache.command at the _shaderCode assignment",
   ],
   [
     "Renderer/WebGPU/WebGPUPointPrimitiveRenderer.js",
     "cache.colorCommand._shaderCode = pipelineEntry.oitShaderCode",
     "oit-input",
     "the point primitive colour command, text from the Collections registry",
+  ],
+  [
+    "Renderer/WebGPU/WebGPUPointPrimitiveRenderer.js",
+    "tc._shaderCode = translucentEntry.oitShaderCode",
+    "oit-input",
+    "the split-blend translucent point primitive colour command, text from the Collections registry",
   ],
   [
     "Renderer/WebGPU/WebGPUPolylineRenderer.js",
@@ -187,6 +205,12 @@ const OIT_REACH_TABLE = [
     "host._shaderCode = code",
     "not-oit-input",
     "the globe renderer's own field, read back only by the globe's module and pipeline builders",
+  ],
+  [
+    "Renderer/WebGPU/WebGPUHtmlBillboardRenderer.ts",
+    "cmd._shaderCode = undefined",
+    "not-oit-input",
+    "explicitly sets _shaderCode to undefined on HTML billboard draw commands so OIT is not handed shader text",
   ],
 ];
 

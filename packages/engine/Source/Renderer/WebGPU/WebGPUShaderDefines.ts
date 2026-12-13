@@ -1504,6 +1504,65 @@ export const ShaderSourceId = Object.freeze({
    * WebGPUCloudSpatialProxyPipelines.ts; detailed shadows retain their source.
    */
   CLOUD_SPATIAL_PROXY_VIEW: 47,
+  /**
+   * Water-ocean allocation for the single-pass workgroup-tiled ocean
+   * displacement and LEAN slope mipmap reduction compute shader
+   * (`Ocean/OceanSlopeMipSpd.wgsl`), compiled through the module cache by
+   * `WebGPUOceanComputeChain.ts` and `WebGPUOceanSpdAndMultiRate.ts`. Add-only.
+   */
+  OCEAN_SLOPE_MIP_SPD: 71,
+  /**
+   * Water-ocean allocation for the separable parabolic-envelope Euclidean
+   * distance transform and central-difference bathymetry slope compute baker
+   * (`Globe/WaterClipmapBake.wgsl`), compiled through the module cache by
+   * `WebGPUWaterClipmapCompute.ts`. Add-only.
+   */
+  WATER_CLIPMAP_BAKE: 72,
+  /**
+   * Water-ocean allocation for the whole-Earth ellipsoidal ocean quadtree GPU
+   * frustum, horizon, and land-mask candidate compaction compute shader
+   * (`Ocean/OceanCdlodIndirect.wgsl`), compiled lazily through the module
+   * cache by `WebGPUOceanCdlod.ts`. Add-only.
+   */
+  OCEAN_CDLOD_INDIRECT: 73,
+  /**
+   * Water-ocean allocation for the quarter-resolution submerged volumetric
+   * caustic god-ray ray-march and bilateral depth-aware upsample compute
+   * shader (`Ocean/WaterUnderwaterGodRays.wgsl`), compiled lazily through the
+   * module cache by `WebGPUUnderwaterVolumePass.ts`. Add-only.
+   */
+  WATER_UNDERWATER_GOD_RAYS: 74,
+  /**
+   * Water-ocean allocation for the opt-in positivity-preserving 2D
+   * shallow-water equations coastal and harbor solver compute shader
+   * (`Ocean/WaterShallowSwe.wgsl`), compiled lazily through the module cache
+   * by `WebGPUShallowWaterCompute.ts`. Add-only.
+   */
+  WATER_SHALLOW_SWE: 75,
+  /**
+   * Cloud allocation for the two-pass compute periodic procedural weather map
+   * generator (`Compute/ProceduralWeatherMap.wgsl`), compiled through the
+   * module cache by `WebGPUProceduralWeatherMapCompute.ts`. Add-only.
+   */
+  PROCEDURAL_WEATHER_MAP: 48,
+  /**
+   * Scene-model allocation for the compute biome vegetation scatter kernel
+   * (`Compute/VegetationScatter.wgsl`), compiled lazily through the module
+   * cache by `WebGPUVegetationScatterRenderer.ts`. Add-only.
+   */
+  VEGETATION_SCATTER: 128,
+  /**
+   * Scene-model allocation for the foliage PBR and octahedral impostor draw
+   * shader (`Model/VegetationPBR.wgsl`), compiled lazily through the module
+   * cache by `WebGPUVegetationScatterRenderer.ts`. Add-only.
+   */
+  VEGETATION_RENDER: 129,
+  /**
+   * Globe-atmosphere allocation for the polar auroral curtain pass
+   * (`Environment/Aurora.wgsl`), compiled lazily through the module cache by
+   * `WebGPUAuroraRenderer.ts`. Add-only.
+   */
+  AURORA_RENDER: 96,
 } as const);
 
 /**
@@ -1645,6 +1704,104 @@ export const ShaderDefineExt = Object.freeze({
   CLOUD_REALIZED_PREVIEW: extDefineBit(20),
   /** Selects the baked planet-domain, single-deck RTE march with straight light sampling in ProceduralClouds.wgsl. */
   CLOUD_SINGLE_DECK_FULL: extDefineBit(14),
+  /**
+   * Five-ring toroidal hydrography and bathymetry clipmap array in
+   * `GlobeTerrain.wgsl`. When set, group 2 binds a consolidated 1024x1024x10
+   * `texture_2d_array<f32>` at binding 0 and a 192-byte ring/corner-tide
+   * uniform buffer at binding 12; when clear, every toroidal block strips to
+   * zero bytes so default globe terrain variants remain byte-identical.
+   */
+  WATER_TOROIDAL_CLIPMAP: extDefineBit(21),
+  /**
+   * Whole-Earth ellipsoidal CDLOD binary quadtree instanced evaluation and
+   * hull waterplane OBB wave-exclusion storage buffers in `OceanSurface.wgsl`.
+   */
+  OCEAN_ELLIPSOIDAL_CDLOD: extDefineBit(22),
+  /**
+   * Zero-texture, zero-sampler scene water-volume meniscus wetness,
+   * Beer-Lambert submergence extinction, and analytical seafloor caustics in
+   * `ModelPBRComplete.wgsl`, reading `sceneWaterOptics`, `sceneWaterSurface`,
+   * and `globeWaterStyle2` from the shared `EffectsUniforms` tail.
+   */
+  WATER_SCENE_VOLUME: extDefineBit(23),
+  /**
+   * Consolidated 16-layer `texture_2d_array<f32>` imagery array binding at
+   * `@group(1) @binding(0)` plus loop-based imagery compositing in
+   * `GlobeTerrain.wgsl` (`WebGPUGlobeImageryArray.ts`). When clear, the
+   * historical 16 discrete `dayTexture0..15` bindings remain byte-identical.
+   */
+  GLOBE_IMAGERY_ARRAY: extDefineBit(24),
+  /**
+   * Hardware `enable subgroups; subgroupAdd(...)` reduction fast-path in
+   * `@workgroup_size(256)` `ProjectRadianceToSH.wgsl`
+   * (`WebGPURadianceToSHDispatcher.ts`). When clear, the shader uses a
+   * 256-thread `var<workgroup>` binary tree reduction.
+   */
+  IBL_SH_SUBGROUPS: extDefineBit(25),
+  /**
+   * Unified Blinn-Phong + cascaded/point shadow + Forward+ clustered-lighting
+   * shading branch in `PrimitiveMatColorFlat.wgsl`
+   * (`WebGPUPrimitiveShaderTemplates.ts`). When clear, preprocesses to the
+   * unlit flat-material shader.
+   */
+  PRIMITIVE_LIT_SHADING: extDefineBit(26),
+  /**
+   * Active scene/model spherical-harmonic irradiance specialization in
+   * `ModelPBRComplete.wgsl` (`WebGPUModelIBLAndInstanceBindGroups.ts`),
+   * omitting `@group(1) @binding(33) iblDiffuseTexture` and the runtime
+   * `sh.control.w` cubemap fallback branch.
+   */
+  MODEL_SCENE_IBL: extDefineBit(27),
+  /**
+   * Optional `enable dual_source_blending;` `@blend_src(0)` / `@blend_src(1)`
+   * single-target OIT transmittance output in `WebGPUDualSourceOIT.ts` and
+   * `WebGPUOIT.ts`.
+   */
+  DUAL_SOURCE_OIT: extDefineBit(28),
+  /**
+   * Unified `enable f16;` half-precision specialization across WebGPU
+   * post-process shaders (`BloomComposite.wgsl`, `BrightPass.wgsl`,
+   * `GaussianBlur1D.wgsl`, `Tonemapping.wgsl`, `FXAA.wgsl`,
+   * `ColorGrading.wgsl`, `FidelityFXUpscale.wgsl`,
+   * `AmbientOcclusionGenerate.wgsl`, `AmbientOcclusionModulate.wgsl`) via
+   * `WebGPUPostProcessF16Templates.ts`.
+   */
+  SHADER_F16: extDefineBit(30),
+  /**
+   * Direct non-MSAA Reverse-Z depth linearization in `ProceduralClouds.wgsl`,
+   * `CloudRealizedPreviewView.wgsl`, and `CloudPopulationMarch.wgsl`
+   * (`WebGPUCloudMarchRecipe.ts`), sampling `_depthSampleableView` directly
+   * without allocating `_cloudDepthTexture` or running a pre-pass.
+   */
+  CLOUD_REVERSE_Z_DEPTH: extDefineBit(15),
+  /**
+   * Globe surface weathering, Lekner-Dorf rain wetness and cliff runnels,
+   * snow-cover accumulation, Mikkelsen hex-tiling, and cosine-space Airy
+   * rainbow scattering in `GlobeTerrain.wgsl` (`WebGPUGlobeSurfaceShaders.ts`).
+   * When clear, the default globe variant remains byte-identical.
+   */
+  GLOBE_SURFACE_WEATHERING: extDefineBit(29),
+  /**
+   * Regional cloud coverage and confidence array override at `@group(0) @binding(29)`
+   * in `CloudWeatherTransition.wgsl` and `ProceduralClouds.wgsl`
+   * (`WebGPUCloudRegionalResources.ts`), blending premultiplied `[t0, t1]`
+   * regional sector observations smoothly into global `weatherTex`.
+   */
+  CLOUD_REGIONAL_WEATHER_COVERAGE: extDefineBit(16),
+  /**
+   * Regional 3D liquid and ice condensate volume (`@group(0) @binding(20)`) and
+   * constant 720-byte `CloudCondensateFrame` uniform (`@group(0) @binding(21)`)
+   * in `CloudWeatherTransition.wgsl`, `ProceduralClouds.wgsl`, and
+   * `CloudViewIntegration.wgsl` (`WebGPUCloudRegionalResources.ts`).
+   */
+  CLOUD_REGIONAL_CONDENSATE: extDefineBit(17),
+  /**
+   * Regional low/mid/high formation-tendency and 16-bit upper cloud-top height
+   * guide layers at `@group(0) @binding(29)` with `cloudTopRelief` amplitude in
+   * `CloudCondensateFrame.formationParams.w` (`CloudWeatherTransition.wgsl`,
+   * `ProceduralClouds.wgsl`, and `WebGPUCloudRegionalResources.ts`).
+   */
+  CLOUD_REGIONAL_FORMATION_GUIDE: extDefineBit(18),
 } as const);
 
 for (const name of Object.keys(ShaderDefineExt)) {
@@ -1661,6 +1818,91 @@ export function resolveDefineBitExt(
   return (ShaderDefineExt as Record<string, ShaderDefineExtMask>)[name];
 }
 
+/** Fourth independent add-only define word (bits 0..30; bit 31 reserved). */
+declare const shaderDefineExt2Brand: unique symbol;
+export type ShaderDefineExt2Mask = number & {
+  readonly [shaderDefineExt2Brand]: "ext2";
+};
+
+function ext2DefineBit(bitIndex: number): ShaderDefineExt2Mask {
+  if (!Number.isInteger(bitIndex) || bitIndex < 0 || bitIndex > 30) {
+    throw new RangeError(
+      `ShaderDefineExt2 bits must use bit indices 0..30 (got ${bitIndex}); ext2-word bit 31 is reserved`,
+    );
+  }
+  return ((1 << bitIndex) >>> 0) as ShaderDefineExt2Mask;
+}
+
+export const ShaderDefineExt2 = Object.freeze({
+  /** Infrastructure verification sentinel for 4th-word dispatch & key folding. */
+  EXT2_WORD_PROBE: ext2DefineBit(0),
+  /**
+   * ENU tangent-space RTE terrain PBR rock strata, aspect snowline, and
+   * shoreline wetness synthesis in `GlobeTerrain.wgsl`. Default off.
+   */
+  GLOBE_TERRAIN_PBR_SYNTHESIS: ext2DefineBit(1),
+  /**
+   * Outputs un-tonemapped scene-referred linear HDR radiance from
+   * `CloudViewIntegration.wgsl` when rendering procedural clouds into
+   * pre-tonemap `rgba16float` targets before scene post-processing.
+   */
+  CLOUD_LINEAR_HDR: ext2DefineBit(2),
+  /**
+   * Enables TAA velocity varyings, previous-frame storage bindings, and
+   * `velocityVertexMain` / `fragmentVelocityMain` in `ModelPBRComplete.wgsl`.
+   */
+  MODEL_HAS_VELOCITY: ext2DefineBit(3),
+  /**
+   * Enables draped `VectorPipeline` polygon + polyline lookup over
+   * `@group(2) @binding(8)` in `ModelPBRComplete.wgsl`.
+   */
+  MODEL_VECTOR_LOOKUP: ext2DefineBit(4),
+  /**
+   * Enables tile-UV exact `vectorClip` polygon clipping over `@group(2) @binding(13)`
+   * in `GlobeTerrain.wgsl` when `clippingPolygons` are active. Default off.
+   */
+  GLOBE_VECTOR_CLIP: ext2DefineBit(5),
+  /**
+   * Emits PointPrimitive alpha >= 0.995 cutoff for the opaque half of a
+   * `BlendOption.OPAQUE_AND_TRANSLUCENT` draw pair in `PointPrimitiveColor.wgsl`.
+   */
+  POINT_PRIMITIVE_OPAQUE_PASS: ext2DefineBit(6),
+  /**
+   * Emits PointPrimitive alpha < 0.995 cutoff for the translucent half of a
+   * `BlendOption.OPAQUE_AND_TRANSLUCENT` draw pair in `PointPrimitiveColor.wgsl`.
+   */
+  POINT_PRIMITIVE_TRANSLUCENT_PASS: ext2DefineBit(7),
+  /**
+   * Enables optional per-point normal, pointSize override, and Cesium3DTileStyle
+   * RGBA multiplier stream at `@location(4)`/`@location(5)` in `POINT_CLOUD_WGSL`.
+   */
+  POINT_CLOUD_HAS_AUX_ATTRS: ext2DefineBit(8),
+  /**
+   * Enables `tileset.imageryLayers` draping on 3D Tile models (`@group(1)`
+   * binding 56 uniform buffer + binding 57 `texture_2d_array<f32>`, zero new
+   * samplers by reusing `@group(3) @binding(9)` `atmosphereLutSampler`).
+   */
+  MODEL_HAS_IMAGERY_DRAPING: ext2DefineBit(9),
+} as const);
+
+for (const name of Object.keys(ShaderDefineExt2)) {
+  if (
+    name in ShaderDefine ||
+    name in ShaderDefineHi ||
+    name in ShaderDefineExt
+  ) {
+    throw new Error(
+      `WebGPUShaderDefines: duplicate define name "${name}" across flag words.`,
+    );
+  }
+}
+
+export function resolveDefineBitExt2(
+  name: string,
+): ShaderDefineExt2Mask | undefined {
+  return (ShaderDefineExt2 as Record<string, ShaderDefineExt2Mask>)[name];
+}
+
 /**
  * Resolve a lo-word define flag name to its bit. Returns `undefined` for
  * unknown names so the preprocessor can produce a clear error.
@@ -1673,6 +1915,11 @@ export function resolveDefineBitExt(
  * {@link resolveDefineBitHi} first, as the preprocessor does.
  */
 export function resolveDefineBit(name: string): number | undefined {
+  if ((ShaderDefineExt2 as Record<string, number>)[name] !== undefined) {
+    throw new Error(
+      `WebGPUShaderDefines: "${name}" is an EXT2-word define (ShaderDefineExt2). Resolve it with resolveDefineBitExt2.`,
+    );
+  }
   if ((ShaderDefineExt as Record<string, number>)[name] !== undefined) {
     throw new Error(
       `WebGPUShaderDefines: "${name}" is an EXT-word define (ShaderDefineExt). Resolve it with resolveDefineBitExt.`,

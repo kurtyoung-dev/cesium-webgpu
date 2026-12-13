@@ -151,6 +151,7 @@ const SITES = [
   {
     name: "Primitive material (selectMaterialShader)",
     path: resolve(WEBGPU, "WebGPUPrimitiveShaders.js"),
+    extraReal: ["WebGPUPrimitiveShaderTemplates"],
     unsupported: ["CustomFabric", "PolylineGlow"],
     supported: ["Color", "Image", "Stripe"],
     trigger: (m, context, type) =>
@@ -379,6 +380,7 @@ test("Globe material tile loop: a GLSL-only material reaches the builder and war
 test("through GraphicsContext.log the warning carries the renderer type and context id", async () => {
   const shaders = await loadRelease(
     resolve(WEBGPU, "WebGPUPrimitiveShaders.js"),
+    { extraReal: ["WebGPUPrimitiveShaderTemplates"] },
   );
   const gcPath = resolve(RENDERER, "GraphicsContext.ts");
   const gcSource = (await readFile(gcPath, "utf8")).split("\r\n").join("\n");

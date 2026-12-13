@@ -35,6 +35,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import FeatureRendererKey from "../../packages/engine/Source/Renderer/FeatureRendererKey.js";
 import { bundle } from "./lib/engine-stub-bundler.mjs";
+import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
 
 const webgpuDirectory = fileURLToPath(
   new URL("../../packages/engine/Source/Renderer/WebGPU/", import.meta.url),
@@ -100,8 +101,15 @@ async function loadEnvironmentalEffects(mutate, label) {
   const source = readFileSync(entryPath, "utf8").replaceAll("\r\n", "\n");
   return bundle({
     path: entryPath,
-    source,
-    real: ["FeatureRendererKey"],
+    source:
+      source +
+      '\nexport {shouldExecuteWebGPUSceneFrame} from "./WebGPUSceneRendererEnvironmentDemand.js";\n',
+    real: [
+      "FeatureRendererKey",
+      "AtmosphericEffects",
+      "AtmosphereDerivedLighting",
+      "WebGPUSceneRendererEnvironmentDemand",
+    ],
     stubSources: {
       "./WebGPUEnvironmentalEffectsCompositor.js": COMPOSITOR_STUB,
       "./WebGPUProceduralCloudRenderer.js": CLOUD_RENDERER_STUB,
@@ -199,6 +207,205 @@ function namesOf(executions) {
   return executions.map((entry) => entry.name);
 }
 
+async function checkScheduledSnapshotCopies(mutate) {
+  const chainPath = path.join(
+    webgpuDirectory,
+    "WebGPUSceneRendererPostFrustumChain.ts",
+  );
+  const source = readFileSync(chainPath, "utf8");
+  const { executePostFrustumChain, executeEnvironmentalEffects } = await bundle(
+    {
+      path: chainPath,
+      mutate,
+      label: "weather-only snapshot",
+      source:
+        source +
+        '\nexport {executeEnvironmentalEffects} from "./WebGPUSceneRendererEnvironmentalEffects.js";\n',
+      real: [
+        "FeatureRendererKey",
+        "WebGPUSceneRendererEnvironmentalEffects",
+        "AtmosphericEffects",
+        "AtmosphereDerivedLighting",
+        "WebGPUSceneRendererEnvironmentDemand",
+      ],
+      stubSources: {
+        "./WebGPUEnvironmentalEffectsCompositor.js": COMPOSITOR_STUB,
+        "./WebGPUProceduralCloudRenderer.js":
+          CLOUD_RENDERER_STUB +
+          "\nexport function invalidateCloudFrameMask() {}",
+      },
+    },
+  );
+  const cases = [
+    { name: "disabled" },
+    { name: "weather only", weather: true, stages: ["weather"] },
+    {
+      name: "post-process effects missing normals",
+      outlines: true,
+      contact: true,
+    },
+    { name: "cold SSR", ssr: true, cold: true },
+    { name: "managed cloud with cold renderer", clouds: true },
+    {
+      name: "cloud preparation invalidated by post-processing",
+      clouds: true,
+      invalidate: true,
+    },
+    {
+      name: "ready cloud",
+      clouds: true,
+      ready: true,
+      copy: true,
+      stages: ["clouds"],
+    },
+    {
+      name: "ready SSR without a normal buffer",
+      ssr: true,
+      copy: true,
+      stages: ["ssr"],
+    },
+    {
+      name: "two normal consumers share one copy",
+      outlines: true,
+      contact: true,
+      normals: true,
+      copy: true,
+      stages: ["npr-outlines", "contact-shadows"],
+    },
+    {
+      name: "weather alone while fog loads",
+      weather: true,
+      fog: true,
+      cold: true,
+      stages: ["weather"],
+    },
+    {
+      name: "fog reads weather composition",
+      fog: true,
+      weather: true,
+      copy: true,
+      stages: ["weather", "volumetric-fog"],
+    },
+    {
+      name: "failed copy leaves weather drawable",
+      ssr: true,
+      weather: true,
+      copy: true,
+      fail: true,
+      stages: ["weather"],
+    },
+  ];
+  for (const item of cases) {
+    const { config, executions } = makeHarness({ snapshotCopied: false });
+    const { scene, context } = config;
+    const noop = () => {};
+    Object.assign(scene, {
+      _enableWeather: !!item.weather,
+      _enableSSR: !!item.ssr,
+      _enableNPROutlines: !!item.outlines,
+      _enableContactShadows: !!item.contact,
+    });
+    scene._view.gBufferFramebuffer.normalRoughnessTexture = item.normals
+      ? "normals"
+      : null;
+    scene._frameState.atmosphericConditions.volumetricFog.enabled = !!item.fog;
+    if (item.clouds) {
+      scene.globe.defaultCloudCollection = {
+        renderMode: 1,
+        volumetric: { enabled: true },
+        _resolveVolumetricConfig: () => ({ enabled: true }),
+      };
+    }
+    let copies = 0;
+    let valid = !!(item.ready || item.invalidate);
+    const preparationPlan = {};
+    Object.assign(context, {
+      device: {},
+      _currentCommandEncoder: {
+        copyTextureToTexture(source, destination, size) {
+          assert.equal(source.texture, "canvas");
+          assert.equal(destination.texture, "snapshot-texture");
+          assert.deepEqual(size, {
+            width: 320,
+            height: 180,
+            depthOrArrayLayers: 1,
+          });
+          copies++;
+          if (item.fail) {
+            throw new Error("copy failed");
+          }
+        },
+      },
+      _postProcessSnapshotTexture: "snapshot-texture",
+      _postProcessSnapshotWidth: 320,
+      _postProcessSnapshotHeight: 180,
+      _context: { getCurrentTexture: () => "canvas" },
+      getFeatureRendererReadiness: () =>
+        valid
+          ? {
+              kind: "ready",
+              renderer: {
+                prepareCloudFrameAndEncodeMask: () => ({
+                  kind: "prepared",
+                  plan: preparationPlan,
+                }),
+                isPreparedCloudFrame: () => valid,
+                executePreparedCloudFrame: (_context, _frame, view) => {
+                  executions.push({ name: "clouds", sourceView: view });
+                  return true;
+                },
+              },
+            }
+          : { kind: "loading" },
+    });
+    if (item.cold) {
+      const lookup = context.getFeatureRenderer;
+      context.getFeatureRenderer = (key) =>
+        key === FeatureRendererKey.WEATHER_PARTICLES ? lookup(key) : undefined;
+    }
+    const host = {
+      _executeOverlayPass: noop,
+      _renderDepthPlane: noop,
+      _executeGBufferProducer: noop,
+      _runInvertClassificationComposite: noop,
+      _runVelocityPass: noop,
+      _executeBoundingVolumeDebugPass: noop,
+      _ensureSceneColorResolved: noop,
+      _runPostProcessing() {
+        if (item.invalidate) {
+          valid = false;
+        }
+      },
+      _ppDebugLogged: true,
+      _executeEnvironmentalEffects: executeEnvironmentalEffects,
+    };
+    executePostFrustumChain(host, context, config, []);
+    assert.equal(copies, Number(!!item.copy), item.name);
+    assert.deepEqual(namesOf(executions), item.stages ?? [], item.name);
+    if (item.copy && !item.fail) {
+      const firstReader = executions.find((e) => e.name !== "weather");
+      assert.equal(firstReader?.sourceView, SNAPSHOT_VIEW, item.name);
+    }
+  }
+}
+
+test("the frame scheduler copies display color only when an eligible full-screen stage can read it", () =>
+  checkScheduledSnapshotCopies());
+
+test("copying color for particle-only frames fails the scheduler check", async () => {
+  await assert.rejects(
+    () =>
+      checkScheduledSnapshotCopies((source) =>
+        source.replace(
+          "      fullscreenStages &&",
+          "      (fullscreenStages || config.scene._enableWeather) &&",
+        ),
+      ),
+    (error) =>
+      error.code === "ERR_ASSERTION" && error.message.includes("weather only"),
+  );
+});
+
 test("with this frame's snapshot copied, every enabled full-screen stage runs off it", async () => {
   const { executeEnvironmentalEffects } = await loadEnvironmentalEffects();
   const harness = makeHarness({ snapshotCopied: true });
@@ -261,6 +468,338 @@ test("weather geometry still runs without a snapshot, because it samples no scen
   const harness = makeHarness({ snapshotCopied: false });
   executeEnvironmentalEffects(harness.config, harness.cloudFrame);
   assert.deepEqual(namesOf(harness.executions), ["weather"]);
+});
+
+test("particle update and draw share the active view and its resident surface height", async () => {
+  const { executeEnvironmentalEffects } = await loadEnvironmentalEffects();
+  const { config, cloudFrame } = makeHarness({ snapshotCopied: false });
+  const { scene, context } = config;
+  const heights = [375, Number.NaN, undefined];
+  const observed = [];
+  scene.globe.getHeight = (position) => {
+    assert.equal(position, scene._frameState.camera.positionCartographic);
+    return heights.shift();
+  };
+  let updating;
+  context.getFeatureRenderer = (key) =>
+    key === FeatureRendererKey.WEATHER_PARTICLES
+      ? {
+          update(_context, _frame, options) {
+            updating = options;
+          },
+          render(_context, _frame, options) {
+            assert.equal(options, updating);
+            assert.equal(options.view, scene._view);
+            observed.push(options.groundAltitude);
+            return true;
+          },
+        }
+      : undefined;
+  for (const longitude of [-1, 0, 1]) {
+    scene._view = {};
+    scene._frameState.camera = {
+      positionCartographic: { longitude, latitude: 0, height: 2000 },
+    };
+    executeEnvironmentalEffects(config, cloudFrame);
+  }
+  assert.deepEqual(observed, [375, 0, 0]);
+  assert.equal(heights.length, 0);
+});
+
+test("particle dispatch samples the active camera on command-empty weather frames", async () => {
+  const { executeEnvironmentalEffects, shouldExecuteWebGPUSceneFrame } =
+    await loadEnvironmentalEffects();
+  const { config, cloudFrame, executions } = makeHarness({
+    snapshotCopied: false,
+  });
+  const { scene, context } = config;
+  Object.assign(scene, {
+    _enableWeather: false,
+    _enableSSR: false,
+    _enableNPROutlines: false,
+    _enableContactShadows: false,
+  });
+  scene._frameState.atmosphericConditions.volumetricFog.enabled = false;
+  const samples = [];
+  scene.globe.defaultCloudCollection = {
+    volumetric: {
+      weatherProvider: {
+        getPresentWeatherAt(longitude, latitude) {
+          samples.push([longitude, latitude]);
+          return { ww: longitude < 0 ? 65 : 0, visibilityKm: 2 };
+        },
+      },
+    },
+  };
+  const precipitation = { dataDriven: false };
+  scene.globe.atmosphericConditions = { effects: { precipitation } };
+  const wet = { longitude: -1, latitude: 0.4, height: 100 };
+  const clear = { longitude: 1, latitude: -0.6, height: 200 };
+  const orbit = { ...wet, height: 750000 };
+  scene.camera = { positionCartographic: clear };
+  scene._frameState.camera = { positionCartographic: wet };
+  assert.equal(shouldExecuteWebGPUSceneFrame(0, scene, context), false);
+  precipitation.dataDriven = true;
+  assert.equal(shouldExecuteWebGPUSceneFrame(0, scene, context), true);
+  assert.equal(
+    samples.length,
+    0,
+    "checking frame eligibility must not sample the provider",
+  );
+  const wetView = {};
+  for (const position of [wet, clear, orbit]) {
+    scene._view = position === wet ? wetView : {};
+    scene._frameState.camera.positionCartographic = position;
+    executeEnvironmentalEffects(config, cloudFrame);
+  }
+  assert.deepEqual(namesOf(executions), ["weather"]);
+  assert.deepEqual(samples, [
+    [wet.longitude, wet.latitude],
+    [clear.longitude, clear.latitude],
+  ]);
+  assert.equal(scene._enableWeather, false);
+  precipitation.dataDriven = false;
+  assert.equal(shouldExecuteWebGPUSceneFrame(0, scene, context), false);
+  scene._view = wetView;
+  assert.equal(shouldExecuteWebGPUSceneFrame(0, scene, {}), false);
+  assert.equal(shouldExecuteWebGPUSceneFrame(0, scene, context), true);
+  const suspended = [];
+  context.getFeatureRendererStatus = (key) => {
+    assert.equal(key, FeatureRendererKey.WEATHER_PARTICLES);
+    return {
+      kind: "ready",
+      renderer: { suspendView: (view) => suspended.push(view) },
+    };
+  };
+  executeEnvironmentalEffects(config, cloudFrame);
+  assert.deepEqual(suspended, [wetView]);
+  assert.equal(shouldExecuteWebGPUSceneFrame(0, scene, context), false);
+});
+
+test("particle update, draw and dry suspension share each fallback owner", async () => {
+  const { executeEnvironmentalEffects, shouldExecuteWebGPUSceneFrame } =
+    await loadEnvironmentalEffects();
+  const { config, cloudFrame } = makeHarness({ snapshotCopied: false });
+  const { context, scene } = config;
+  Object.assign(scene, {
+    _view: undefined,
+    _enableSSR: false,
+    _enableNPROutlines: false,
+    _enableContactShadows: false,
+  });
+  scene._frameState.atmosphericConditions.volumetricFog.enabled = false;
+  const draws = [],
+    suspended = [];
+  let updated;
+  const weather = {
+    update(_ctx, _frame, options) {
+      updated = options.view;
+    },
+    render(_ctx, _frame, options) {
+      assert.equal(options.view, updated);
+      draws.push(options.view);
+      return true;
+    },
+    suspendView(view) {
+      suspended.push(view);
+    },
+  };
+  context.getFeatureRenderer = (key) =>
+    key === FeatureRendererKey.WEATHER_PARTICLES ? weather : undefined;
+  context.getFeatureRendererStatus = () => ({
+    kind: "ready",
+    renderer: weather,
+  });
+  const cameras = [{}, {}, undefined];
+  for (const camera of cameras) {
+    scene._frameState.camera = camera;
+    executeEnvironmentalEffects(config, cloudFrame);
+    assert.equal(draws.at(-1), camera ?? context);
+  }
+  scene._enableWeather = false;
+  for (const camera of cameras) {
+    scene._frameState.camera = camera;
+    assert.equal(shouldExecuteWebGPUSceneFrame(0, scene, context), true);
+    executeEnvironmentalEffects(config, cloudFrame);
+    assert.equal(suspended.at(-1), camera ?? context);
+    assert.equal(shouldExecuteWebGPUSceneFrame(0, scene, context), false);
+  }
+  assert.deepEqual(draws, suspended);
+  assert.equal(draws.length, 3);
+});
+
+test("a weather-only scene wakes once per dated publication and shares it across views", async (t) => {
+  enableEngineTsResolution();
+  const [
+    { WeatherProvider },
+    { default: CloudCollection },
+    { default: JulianDate },
+    { callAfterRenderFunctions },
+  ] = await Promise.all([
+    import("../../packages/engine/Source/Scene/Weather/WeatherProvider.ts"),
+    import("../../packages/engine/Source/Scene/CloudCollection.js"),
+    import("../../packages/engine/Source/Core/JulianDate.js"),
+    import("../../packages/engine/Source/Scene/SceneUtilities.js"),
+  ]);
+  const { executeEnvironmentalEffects } = await loadEnvironmentalEffects();
+  const { config, cloudFrame } = makeHarness({ snapshotCopied: false });
+  const { scene, context } = config;
+  const requests = [];
+  const provider = new WeatherProvider({
+    fetchField({ time }) {
+      return new Promise((resolve) =>
+        requests.push({
+          time: time.toISOString(),
+          finish(ww) {
+            resolve({
+              validTime: time.toISOString(),
+              registration: "cell",
+              gridWidth: 2,
+              gridHeight: 2,
+              bounds: { west: 0, east: 1, south: 0, north: 1 },
+              ww: new Float32Array(4).fill(ww),
+              coverage: new Float32Array(4).fill(0.5),
+            });
+          },
+        }),
+      );
+    },
+  });
+  t.after(() => provider.setSource(null));
+  provider.setQuantizeHours(0);
+  provider.setTimeMode("scene");
+  const deck = new CloudCollection();
+  deck.show = false;
+  deck.volumetric.weatherProvider = provider;
+  scene.globe.defaultCloudCollection = deck;
+  const precipitation = { dataDriven: false };
+  const frame = scene._frameState;
+  scene.globe.atmosphericConditions = frame.atmosphericConditions = {
+    _globe: scene.globe,
+    effects: { precipitation },
+  };
+  Object.assign(scene, {
+    weatherType: 2,
+    weatherIntensity: 0.29,
+    requestRenderMode: true,
+    _enableWeather: false,
+  });
+  let repaints = 0;
+  scene.requestRender = () => repaints++;
+  frame.afterRender = [];
+  frame.context = context;
+  frame.camera = {
+    positionCartographic: { longitude: 0.5, latitude: 0.2, height: 140 },
+  };
+  const setHour = (hour) => {
+    frame.time = JulianDate.fromIso8601(`2025-04-02T${hour}:00:00Z`);
+  };
+  setHour(12);
+  const draws = [];
+  const particleRenderer = {
+    update() {},
+    render(_context, _frame, p) {
+      draws.push([p.type, p.intensity]);
+      return true;
+    },
+  };
+  context.getFeatureRenderer = (key) =>
+    key === FeatureRendererKey.WEATHER_PARTICLES ? particleRenderer : undefined;
+  const views = [{}, {}];
+  const visit = (view) => {
+    scene._view = view;
+    deck._updateWeather(frame);
+    executeEnvironmentalEffects(config, cloudFrame);
+  };
+  const finish = async (index, ww) => {
+    assert.equal(requests.length, index + 1);
+    const publication = new Promise((resolve) => {
+      const remove = provider.changed.addEventListener(() => {
+        remove();
+        resolve();
+      });
+    });
+    requests[index].finish(ww);
+    await publication;
+    assert.equal(frame.afterRender.length, 1);
+    callAfterRenderFunctions(scene);
+  };
+  visit(views[0]);
+  assert.equal(requests.length, 0);
+  assert.equal(provider.changed.numberOfListeners, 0);
+  assert.deepEqual(draws, []);
+  scene._enableWeather = true;
+  visit(views[0]);
+  assert.deepEqual(draws.at(-1), ["fog", 0.29]);
+  assert.equal(requests.length, 0);
+  assert.equal(provider.changed.numberOfListeners, 0);
+  precipitation.dataDriven = true;
+  visit(views[0]);
+  visit(views[1]);
+  assert.equal(provider.changed.numberOfListeners, 1);
+  assert.equal(requests[0].time, "2025-04-02T12:00:00.000Z");
+  await finish(0, 96);
+  assert.equal(repaints, 1);
+  visit(views[1]);
+  assert.equal(draws.at(-1)[0], "hail");
+  setHour(13);
+  visit(views[0]);
+  visit(views[1]);
+  assert.deepEqual(
+    draws.at(-1),
+    ["fog", 0.29],
+    "pending UTC must restore manual settings",
+  );
+  assert.equal(requests[1].time, "2025-04-02T13:00:00.000Z");
+  await finish(1, 73);
+  assert.equal(repaints, 2);
+  visit(views[0]);
+  assert.equal(draws.at(-1)[0], "snow");
+  assert.equal(requests.length, 2);
+  assert.equal(deck.volumetric.enabled, false);
+  precipitation.dataDriven = false;
+  visit(views[0]);
+  assert.deepEqual(draws.at(-1), ["fog", 0.29]);
+  assert.equal(provider.changed.numberOfListeners, 0);
+  precipitation.dataDriven = true;
+  visit(views[0]);
+  assert.equal(provider.changed.numberOfListeners, 1);
+  deck.destroy();
+  assert.equal(provider.changed.numberOfListeners, 0);
+  callAfterRenderFunctions(scene);
+  assert.equal(repaints, 2);
+});
+
+test("a failing precipitation provider leaves fog drawable", async () => {
+  const { executeEnvironmentalEffects } = await loadEnvironmentalEffects();
+  const { config, cloudFrame, executions } = makeHarness({
+    snapshotCopied: true,
+  });
+  config.scene.globe.atmosphericConditions = {
+    effects: { precipitation: { dataDriven: true } },
+  };
+  config.scene.globe.defaultCloudCollection = {
+    volumetric: {
+      weatherProvider: {
+        getPresentWeatherAt() {
+          throw new Error("invalid weather");
+        },
+      },
+    },
+  };
+  config.scene._frameState.camera = {
+    positionCartographic: { longitude: 0, latitude: 0, height: 0 },
+  };
+  const warnings = [];
+  config.context.log = (_level, message) => warnings.push(message);
+  executeEnvironmentalEffects(config, cloudFrame);
+  assert.deepEqual(namesOf(executions), [
+    "npr-outlines",
+    "contact-shadows",
+    "ssr",
+    "volumetric-fog",
+  ]);
+  assert.deepEqual(warnings, ["Weather update failed: invalid weather"]);
 });
 
 test("the narrowing is live: restoring the pre-change fallback puts the stages back", async () => {
@@ -370,10 +909,10 @@ test("cloud depth allocation is lazy, full precision and owned by target resize/
   const { WebGPURenderTarget } = await bundle({
     path: targetPath,
     source: readFileSync(targetPath, "utf8"),
-    real: [],
+    real: ["WebGPUDeviceInvalidationBus"],
     stubSources: {
       "./WebGPUDepthResolveMSAA.js":
-        "export function dispatchDepthResolve(...args){globalThis.__cloudDepthResolveCalls.push(args);}",
+        "export function dispatchDepthResolve(...args){globalThis.__cloudDepthResolveCalls.push(args);} export function dispatchReverseZToCloudLogDepth(...args){globalThis.__cloudDepthResolveCalls.push(args);}",
     },
   });
   const previousUsage = globalThis.GPUTextureUsage,

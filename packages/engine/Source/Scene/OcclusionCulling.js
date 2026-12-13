@@ -393,7 +393,7 @@ class OcclusionCulling {
    * @param {object} params `{ viewProjection, screenWidth, screenHeight, nearPlane, farPlane }`
    * @returns {boolean}
    */
-  dispatchGPU(encoder, depthTextureView, params) {
+  dispatchGPU(encoder, depthTextureView, params, frameId) {
     if (!this.enabled || !this._pipelinesReady) {
       return false;
     }
@@ -414,10 +414,14 @@ class OcclusionCulling {
         centerX: this._soaLayout.centerX,
         centerY: this._soaLayout.centerY,
         centerZ: this._soaLayout.centerZ,
+        centerX64: this._soaLayout.centerX64,
+        centerY64: this._soaLayout.centerY64,
+        centerZ64: this._soaLayout.centerZ64,
         radius: this._soaLayout.radius,
         count,
       },
       params,
+      frameId,
     );
   }
 

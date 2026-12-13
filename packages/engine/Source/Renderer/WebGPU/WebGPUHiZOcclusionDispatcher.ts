@@ -43,118 +43,19 @@
  * @module WebGPUHiZOcclusionDispatcher
  */
 
-/**
- * Bind group layout constants — kept in sync with the WGSL @group(0)
- * layouts. A mismatch here will fail pipeline creation, so the
- * explicit layout is worth the verbosity.
- */
-
-const HI_Z_PARAMS_BYTES = 32; // 8 × u32
-const OCCLUSION_PARAMS_BYTES = 96; // mat4 (64) + 4 floats + 4 u32 = 96
-
-/** Per-mip resources for the HiZ pyramid build. */
-interface HiZMipLevel {
-  /** Full-size bind group for this mip (depthInput view + hiZOutput view + params UBO).
-   *  Null until `_getOrBuildMipBindGroup` lazily builds it for the current input view. */
-  bindGroup: GPUBindGroup | null;
-  /** Storage texture view for this mip. */
-  outputView: GPUTextureView;
-  /** Per-mip params UBO. */
-  paramsBuffer: GPUBuffer;
-  /** Output dimensions at this mip. */
-  width: number;
-  height: number;
-}
-
-interface HiZOcclusionResources {
-  /** Input depth used to build mip 0. Caller owns the underlying texture. */
-  boundDepthTextureView: GPUTextureView | null;
-  /** The Hi-Z mip pyramid — one texture, `mipLevels` mips. */
-  hiZTexture: GPUTexture;
-  /** Full-mip sampleable view used by the occlusion test pass. */
-  hiZSampleView: GPUTextureView;
-  /** One HiZMipLevel per mip level built (mip 1..N-1; mip 0 is the input). */
-  mipLevels: HiZMipLevel[];
-  /** Depth-mip-0 view created from the bound depth texture (mip 0 = input). */
-  depthMip0View: GPUTextureView | null;
-  /** Pipelines. */
-  hiZPipeline: GPUComputePipeline;
-  /** Mip 0 pipeline that reads texture_depth_2d (sampleType "depth"). */
-  hiZFromDepthPipeline: GPUComputePipeline | null;
-  occlusionPipeline: GPUComputePipeline;
-  hiZBindGroupLayout: GPUBindGroupLayout;
-  /** Mip 0 bind group layout for depth-format input (sampleType "depth"). */
-  hiZFromDepthBindGroupLayout: GPUBindGroupLayout | null;
-  occlusionBindGroupLayout: GPUBindGroupLayout;
-  /** OcclusionTest sampler (comparison not required — uses linear sample). */
-  hiZSampler: GPUSampler;
-  /** OcclusionTest SOA storage buffers (one per sphere component). */
-  sphereCenterXBuffer: GPUBuffer;
-  sphereCenterYBuffer: GPUBuffer;
-  sphereCenterZBuffer: GPUBuffer;
-  sphereRadiusBuffer: GPUBuffer;
-  /** OcclusionTest params UBO (view-proj + screen dims + counts). */
-  occlusionParamsBuffer: GPUBuffer;
-  /** Visibility output — one u32 per command (0 = occluded, 1 = visible). */
-  visibilityBuffer: GPUBuffer;
-  /**
-   * Ring of staging buffers for async readback of visibility. A single
-   * buffer cannot pipeline the readback: `mapAsync` must run AFTER the copy
-   * is submitted, but the next frame's copy must not target a buffer that is
-   * still mapping. With a 2-buffer ring the dispatch writes one buffer while
-   * the OTHER (written + submitted last frame) is mapped, so neither
-   * "used in submit while pending map" nor "while mapped" can occur.
-   */
-  stagingBuffers: GPUBuffer[];
-  /** Occlusion test bind group — rebuilt when a sphere buffer is re-allocated. */
-  occlusionBindGroup: GPUBindGroup;
-  /** Width of the input depth texture (mip 0). */
-  inputWidth: number;
-  /** Height of the input depth texture. */
-  inputHeight: number;
-  /** Number of Hi-Z mip levels (including mip 0 in the input). */
-  totalMipLevels: number;
-  /**
-   * Number of mips actually stored in the pyramid texture
-   * (= totalMipLevels - 1, since pyramid mip 0 is input mip 1). This — NOT
-   * `totalMipLevels` — is the valid `textureLoad` mip range, so it is what the
-   * occlusion-test shader must clamp against: feeding it `totalMipLevels`
-   * instead makes the coarsest sampled mip out of range (textureLoad → 0 =
-   * near → never occluded).
-   */
-  pyramidMips: number;
-  /** Max commands the SOA buffers were sized for. */
-  maxCommands: number;
-}
-
-/**
- * Round `n` down to the next lower power of two mip-compatible size.
- * Hi-Z pyramid mips halve each dimension; the helper just clamps to a
- * minimum of 1.
- */
-function halveDim(n: number): number {
-  return Math.max(1, n >> 1);
-}
-
-/**
- * Compute the total mip count that a `width × height` input pyramid
- * reduces to before it bottoms out at a 1×1 texel.
- */
-function computeMipLevels(
-  width: number,
-  height: number,
-  maxLevels: number,
-): number {
-  let w = width;
-  let h = height;
-  let count = 1;
-  while ((w > 1 || h > 1) && count < maxLevels) {
-    w = halveDim(w);
-    h = halveDim(h);
-    count++;
-  }
-  return count;
-}
+import { isDeviceReverseZ } from "./WebGPUDepthConfig.js";
+import {
+  allocateHiZOcclusionResources,
+  computeMipLevels,
+  halveDim,
+  HI_Z_PARAMS_BYTES,
+  OCCLUSION_PARAMS_BYTES,
+  resolveHiZMipBindGroup,
+  specializeHiZImmediateSource,
+  supportsHiZImmediateParams,
+  type HiZMipLevel,
+  type HiZOcclusionResources,
+} from "./WebGPUHiZOcclusionResources.js";
 
 class WebGPUHiZOcclusionDispatcher {
   private _device: GPUDevice;
@@ -186,6 +87,15 @@ class WebGPUHiZOcclusionDispatcher {
   private _hiZShaderModule: GPUShaderModule | null = null;
   private _hiZFromDepthShaderModule: GPUShaderModule | null = null;
   private _occlusionShaderModule: GPUShaderModule | null = null;
+  private _useSubgroups: boolean = false;
+  private _useImmediates: boolean = false;
+  private _hiZSubgroupEntry: boolean = false;
+  private _hiZFromDepthSubgroupEntry: boolean = false;
+  private _hiZUseImmediates: boolean = false;
+  private _hiZFromDepthUseImmediates: boolean = false;
+  private _hiZHasReverseZOverride: boolean = false;
+  private _hiZFromDepthHasReverseZOverride: boolean = false;
+  private _occlusionHasReverseZOverride: boolean = false;
   // Diagnostic counters.
   private _hiZBuilds = 0;
   private _hiZBuildsSkipped = 0;
@@ -218,13 +128,45 @@ class WebGPUHiZOcclusionDispatcher {
   private _occlusionParamsScratch = new ArrayBuffer(OCCLUSION_PARAMS_BYTES);
   private _occlusionParamsFloats: Float32Array;
   private _occlusionParamsU32: Uint32Array;
+  private _rteCenterXScratch: Float32Array | null = null;
+  private _rteCenterYScratch: Float32Array | null = null;
+  private _rteCenterZScratch: Float32Array | null = null;
 
   constructor(device: GPUDevice) {
     this._device = device;
+    this._useSubgroups = Boolean(
+      device.features?.has?.("subgroups" as GPUFeatureName),
+    );
+    this._useImmediates = supportsHiZImmediateParams(device);
     this._occlusionParamsFloats = new Float32Array(
       this._occlusionParamsScratch,
     );
     this._occlusionParamsU32 = new Uint32Array(this._occlusionParamsScratch);
+  }
+
+  private _prepareSubgroupSource(wgsl: string): {
+    code: string;
+    hasSubgroupEntry: boolean;
+  } {
+    if (typeof wgsl !== "string") {
+      return { code: wgsl, hasSubgroupEntry: false };
+    }
+    const subgroupBlockRegex =
+      /\/\/ __SUBGROUP_BLOCK_START__[\s\S]*?\/\/ __SUBGROUP_BLOCK_END__/;
+    const hasBlock = subgroupBlockRegex.test(wgsl);
+    if (this._useSubgroups && hasBlock) {
+      return {
+        code: `enable subgroups;\n${wgsl}`,
+        hasSubgroupEntry: true,
+      };
+    }
+    return {
+      code: wgsl.replace(
+        subgroupBlockRegex,
+        "// (subgroup variant stripped — feature not present)",
+      ),
+      hasSubgroupEntry: false,
+    };
   }
 
   /**
@@ -234,9 +176,18 @@ class WebGPUHiZOcclusionDispatcher {
    */
   setHiZShaderSource(wgsl: string): void {
     if (this._hiZShaderModule) return;
+    const prepared = this._prepareSubgroupSource(wgsl);
+    const imm = specializeHiZImmediateSource(
+      prepared.code,
+      this._useImmediates,
+    );
+    this._hiZSubgroupEntry = prepared.hasSubgroupEntry;
+    this._hiZUseImmediates = imm.hasImmediateParams;
+    this._hiZHasReverseZOverride =
+      typeof wgsl === "string" && wgsl.includes("OVR_REVERSE_Z");
     this._hiZShaderModule = this._device.createShaderModule({
       label: "HiZPyramid_Shader",
-      code: wgsl,
+      code: imm.code,
     });
   }
 
@@ -247,9 +198,18 @@ class WebGPUHiZOcclusionDispatcher {
    */
   setHiZFromDepthShaderSource(wgsl: string): void {
     if (this._hiZFromDepthShaderModule) return;
+    const prepared = this._prepareSubgroupSource(wgsl);
+    const imm = specializeHiZImmediateSource(
+      prepared.code,
+      this._useImmediates,
+    );
+    this._hiZFromDepthSubgroupEntry = prepared.hasSubgroupEntry;
+    this._hiZFromDepthUseImmediates = imm.hasImmediateParams;
+    this._hiZFromDepthHasReverseZOverride =
+      typeof wgsl === "string" && wgsl.includes("OVR_REVERSE_Z");
     this._hiZFromDepthShaderModule = this._device.createShaderModule({
       label: "HiZPyramidFromDepth_Shader",
-      code: wgsl,
+      code: imm.code,
     });
   }
 
@@ -258,6 +218,8 @@ class WebGPUHiZOcclusionDispatcher {
    */
   setOcclusionShaderSource(wgsl: string): void {
     if (this._occlusionShaderModule) return;
+    this._occlusionHasReverseZOverride =
+      typeof wgsl === "string" && wgsl.includes("OVR_REVERSE_Z");
     this._occlusionShaderModule = this._device.createShaderModule({
       label: "OcclusionTest_Shader",
       code: wgsl,
@@ -279,6 +241,8 @@ class WebGPUHiZOcclusionDispatcher {
   getStatistics(): {
     allocated: boolean;
     shadersReady: boolean;
+    useSubgroups: boolean;
+    reverseZ: boolean;
     hiZBuilds: number;
     occlusionDispatches: number;
     successfulReadbacks: number;
@@ -292,6 +256,8 @@ class WebGPUHiZOcclusionDispatcher {
     return {
       allocated: !!this._resources,
       shadersReady: this.shadersReady,
+      useSubgroups: this._hiZSubgroupEntry,
+      reverseZ: isDeviceReverseZ(this._device),
       hiZBuilds: this._hiZBuilds,
       occlusionDispatches: this._occlusionDispatches,
       successfulReadbacks: this._successfulReadbacks,
@@ -334,297 +300,48 @@ class WebGPUHiZOcclusionDispatcher {
 
     this.destroy();
 
-    const device = this._device;
-    const totalMipLevels = computeMipLevels(
-      inputWidth,
-      inputHeight,
-      maxMipLevels,
-    );
-
-    // ── Hi-Z pyramid texture ──
-    // The pyramid starts at half the input resolution (mip 0 of the
-    // pyramid corresponds to mip 1 of the input depth), so the texture
-    // dimensions are halved once up front. The total number of mips
-    // stored here is therefore `totalMipLevels - 1`.
-    const pyramidWidth = halveDim(inputWidth);
-    const pyramidHeight = halveDim(inputHeight);
-    const pyramidMips = Math.max(1, totalMipLevels - 1);
-
-    const hiZTexture = device.createTexture({
-      label: "HiZ_Pyramid",
-      size: {
-        width: pyramidWidth,
-        height: pyramidHeight,
-        depthOrArrayLayers: 1,
-      },
-      format: "r32float",
-      usage:
-        GPUTextureUsage.STORAGE_BINDING |
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_SRC,
-      mipLevelCount: pyramidMips,
-    });
-
-    const hiZSampleView = hiZTexture.createView({
-      label: "HiZ_Pyramid_SampleView",
-      dimension: "2d",
-      baseMipLevel: 0,
-      mipLevelCount: pyramidMips,
-    });
-
-    // NON-filtering sampler. `Occlusion_BGL` binding(2) is declared
-    // `"non-filtering"` and the Hi-Z texture (binding 1) is
-    // `unfilterable-float`, so a linear/filtering sampler here is a double
-    // WebGPU validation violation (filtering sampler in a non-filtering slot
-    // AND filtering an unfilterable-float texture) — a Wave-0 P0 cause. The
-    // occlusion test is the only consumer of this sampler (the pyramid build
-    // uses textureLoad, no sampler), and conservative max-depth occlusion
-    // wants point sampling anyway, so `nearest` is both correct and required.
-    const hiZSampler = device.createSampler({
-      label: "HiZ_Sampler",
-      magFilter: "nearest",
-      minFilter: "nearest",
-      mipmapFilter: "nearest",
-    });
-
-    // ── Hi-Z bind group layout ──
-    // Mirrors HiZPyramid.wgsl:
-    //   @binding(0) depthInput: texture_2d<f32>
-    //   @binding(1) hiZOutput:  texture_storage_2d<r32float, write>
-    //   @binding(2) params:     uniform HiZParams
-    const hiZBindGroupLayout = makeBindGroupLayout(device, "HiZ_BGL", [
-      texture(0, Stage.COMPUTE, { sampleType: "unfilterable-float" }),
-      storageTexture(1, Stage.COMPUTE, "r32float"),
-      uniformBuffer(2, Stage.COMPUTE),
-    ]);
-
-    // Route pipeline creation through the central compute-pipeline cache.
-    const computeCache = this._computePipelineCache;
-    const hiZLayout = device.createPipelineLayout({
-      bindGroupLayouts: [hiZBindGroupLayout],
-    });
-    const hiZPipeline = computeCache
-      ? computeCache.getOrCreateSync({
-          name: "HiZ_Pipeline",
-          layout: hiZLayout,
-          compute: {
-            module: this._hiZShaderModule!,
-            entryPoint: "computeMain",
-          },
-        })
-      : device.createComputePipeline({
-          label: "HiZ_Pipeline",
-          layout: hiZLayout,
-          compute: {
-            module: this._hiZShaderModule!,
-            entryPoint: "computeMain",
-          },
-        });
-
-    // ── Depth-format mip 0 pipeline (optional) ──
-    // When the caller passes a native depth texture view (aspect
-    // "depth-only" from a depth24plus-stencil8 attachment), the bind
-    // group layout must use sampleType "depth" and the WGSL shader
-    // must declare texture_depth_2d. This avoids a full-resolution
-    // depth → r32float copy every frame.
-    let hiZFromDepthBindGroupLayout: GPUBindGroupLayout | null = null;
-    let hiZFromDepthPipeline: GPUComputePipeline | null = null;
-    if (this._hiZFromDepthShaderModule) {
-      hiZFromDepthBindGroupLayout = makeBindGroupLayout(
-        device,
-        "HiZ_FromDepth_BGL",
-        [
-          texture(0, Stage.COMPUTE, { sampleType: "depth" }),
-          storageTexture(1, Stage.COMPUTE, "r32float"),
-          uniformBuffer(2, Stage.COMPUTE),
-        ],
-      );
-      const hiZFromDepthLayout = device.createPipelineLayout({
-        bindGroupLayouts: [hiZFromDepthBindGroupLayout],
-      });
-      hiZFromDepthPipeline = computeCache
-        ? computeCache.getOrCreateSync({
-            name: "HiZ_FromDepth_Pipeline",
-            layout: hiZFromDepthLayout,
-            compute: {
-              module: this._hiZFromDepthShaderModule,
-              entryPoint: "computeMain",
-            },
-          })
-        : device.createComputePipeline({
-            label: "HiZ_FromDepth_Pipeline",
-            layout: hiZFromDepthLayout,
-            compute: {
-              module: this._hiZFromDepthShaderModule,
-              entryPoint: "computeMain",
-            },
-          });
-    }
-
-    // ── Per-mip bind groups for the pyramid build ──
-    // Mip 0 of the pyramid consumes the input depth texture; every
-    // subsequent pyramid mip consumes the previous pyramid mip. Bind
-    // groups that reference the input depth are created lazily at
-    // dispatch time because the depth texture view changes every
-    // frame (it's owned by the caller).
-    const mipLevels: HiZMipLevel[] = [];
-    for (let m = 0; m < pyramidMips; m++) {
-      const outputWidth = Math.max(1, pyramidWidth >> m);
-      const outputHeight = Math.max(1, pyramidHeight >> m);
-      const outputView = hiZTexture.createView({
-        label: `HiZ_Pyramid_Mip${m}_Out`,
-        dimension: "2d",
-        baseMipLevel: m,
-        mipLevelCount: 1,
-      });
-      const paramsBuffer = device.createBuffer({
-        label: `HiZ_Params_Mip${m}`,
-        size: HI_Z_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      });
-      // `bindGroup` is built lazily per frame in `_getOrBuildMipBindGroup`
-      // because it holds a reference to the input texture view.
-      mipLevels.push({
-        bindGroup: null,
-        outputView,
-        paramsBuffer,
-        width: outputWidth,
-        height: outputHeight,
-      });
-    }
-
-    // ── Occlusion test resources ──
-    // Mirrors OcclusionTest.wgsl:
-    //   @binding(0) params: uniform OcclusionParams
-    //   @binding(1) hiZTexture: texture_2d<f32>
-    //   @binding(2) hiZSampler: sampler
-    //   @binding(3..6) sphereCenter[X/Y/Z]/Radius: storage<read>
-    //   @binding(7) visibility: storage<read_write>
-    const occlusionBindGroupLayout = makeBindGroupLayout(
-      device,
-      "Occlusion_BGL",
-      [
-        uniformBuffer(0, Stage.COMPUTE),
-        texture(1, Stage.COMPUTE, { sampleType: "unfilterable-float" }),
-        sampler(2, Stage.COMPUTE, "non-filtering"),
-        storageBuffer(3, Stage.COMPUTE, { readOnly: true }),
-        storageBuffer(4, Stage.COMPUTE, { readOnly: true }),
-        storageBuffer(5, Stage.COMPUTE, { readOnly: true }),
-        storageBuffer(6, Stage.COMPUTE, { readOnly: true }),
-        storageBuffer(7, Stage.COMPUTE),
-      ],
-    );
-
-    const occlusionLayout = device.createPipelineLayout({
-      bindGroupLayouts: [occlusionBindGroupLayout],
-    });
-    const occlusionPipeline = computeCache
-      ? computeCache.getOrCreateSync({
-          name: "Occlusion_Pipeline",
-          layout: occlusionLayout,
-          compute: {
-            module: this._occlusionShaderModule!,
-            entryPoint: "computeMain",
-          },
-        })
-      : device.createComputePipeline({
-          label: "Occlusion_Pipeline",
-          layout: occlusionLayout,
-          compute: {
-            module: this._occlusionShaderModule!,
-            entryPoint: "computeMain",
-          },
-        });
-
-    const sphereBufferBytes = maxCommands * 4;
-    const makeSphereBuffer = (label: string) =>
-      device.createBuffer({
-        label,
-        size: sphereBufferBytes,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-      });
-    const sphereCenterXBuffer = makeSphereBuffer("Occlusion_SphereCenterX");
-    const sphereCenterYBuffer = makeSphereBuffer("Occlusion_SphereCenterY");
-    const sphereCenterZBuffer = makeSphereBuffer("Occlusion_SphereCenterZ");
-    const sphereRadiusBuffer = makeSphereBuffer("Occlusion_SphereRadius");
-
-    const occlusionParamsBuffer = device.createBuffer({
-      label: "Occlusion_Params",
-      size: OCCLUSION_PARAMS_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-
-    const visibilityBuffer = device.createBuffer({
-      label: "Occlusion_Visibility",
-      size: maxCommands * 4,
-      usage:
-        GPUBufferUsage.STORAGE |
-        GPUBufferUsage.COPY_SRC |
-        GPUBufferUsage.COPY_DST,
-    });
-    // Two-buffer ring (Wave-0 P0 residual fix) — write one while the other
-    // is mapped for readback. See `stagingBuffers` doc on the resources type.
-    const stagingBuffers = [
-      device.createBuffer({
-        label: "Occlusion_VisibilityStaging0",
-        size: maxCommands * 4,
-        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-      }),
-      device.createBuffer({
-        label: "Occlusion_VisibilityStaging1",
-        size: maxCommands * 4,
-        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-      }),
-    ];
-    // Reset ring state for the new allocation.
     this._stagingWriteIdx = 0;
     this._pendingReadIdx = -1;
     this._pendingReadCount = 0;
     this._stagingMapping = [false, false];
 
-    const occlusionBindGroup = device.createBindGroup({
-      label: "Occlusion_BG",
-      layout: occlusionBindGroupLayout,
-      entries: [
-        { binding: 0, resource: { buffer: occlusionParamsBuffer } },
-        { binding: 1, resource: hiZSampleView },
-        { binding: 2, resource: hiZSampler },
-        { binding: 3, resource: { buffer: sphereCenterXBuffer } },
-        { binding: 4, resource: { buffer: sphereCenterYBuffer } },
-        { binding: 5, resource: { buffer: sphereCenterZBuffer } },
-        { binding: 6, resource: { buffer: sphereRadiusBuffer } },
-        { binding: 7, resource: { buffer: visibilityBuffer } },
-      ],
-    });
-
-    this._resources = {
-      boundDepthTextureView: null,
-      depthMip0View: null,
-      hiZTexture,
-      hiZSampleView,
-      mipLevels,
-      hiZPipeline,
-      hiZFromDepthPipeline,
-      occlusionPipeline,
-      hiZBindGroupLayout,
-      hiZFromDepthBindGroupLayout,
-      occlusionBindGroupLayout,
-      hiZSampler,
-      sphereCenterXBuffer,
-      sphereCenterYBuffer,
-      sphereCenterZBuffer,
-      sphereRadiusBuffer,
-      occlusionParamsBuffer,
-      visibilityBuffer,
-      stagingBuffers,
-      occlusionBindGroup,
+    this._resources = allocateHiZOcclusionResources(
+      this._device,
       inputWidth,
       inputHeight,
-      totalMipLevels,
-      pyramidMips,
       maxCommands,
-    };
+      maxMipLevels,
+      {
+        hiZShaderModule: this._hiZShaderModule!,
+        hiZFromDepthShaderModule: this._hiZFromDepthShaderModule,
+        occlusionShaderModule: this._occlusionShaderModule!,
+        hiZSubgroupEntry: this._hiZSubgroupEntry,
+        hiZFromDepthSubgroupEntry: this._hiZFromDepthSubgroupEntry,
+        hiZUseImmediates: this._hiZUseImmediates,
+        hiZFromDepthUseImmediates: this._hiZFromDepthUseImmediates,
+        hiZHasReverseZOverride: this._hiZHasReverseZOverride,
+        hiZFromDepthHasReverseZOverride: this._hiZFromDepthHasReverseZOverride,
+        occlusionHasReverseZOverride: this._occlusionHasReverseZOverride,
+        computePipelineCache: this._computePipelineCache,
+      },
+    );
     return true;
+  }
+
+  /**
+   * GPU visibility buffer (`array<u32>`, 0 = occluded, non-zero = visible)
+   * written by `OcclusionTest.wgsl`, exposed for zero-readback GPU indirect
+   * compaction and two-phase disocclusion passes.
+   */
+  get visibilityBuffer(): GPUBuffer | null {
+    return this._resources?.visibilityBuffer ?? null;
+  }
+
+  /**
+   * Allocated command capacity of the SOA bounding-sphere and visibility buffers.
+   */
+  get maxCommands(): number {
+    return this._resources?.maxCommands ?? 0;
   }
 
   /**
@@ -681,17 +398,16 @@ class WebGPUHiZOcclusionDispatcher {
 
     for (let m = 0; m < r.mipLevels.length; m++) {
       const mip = r.mipLevels[m];
-      // Mip 0 of the pyramid samples the input depth; subsequent mips
-      // sample the previous pyramid mip.
+      // Mip 0 samples input depth; mips 1..N reuse cached single-mip views.
       const inputView =
         m === 0
           ? r.boundDepthTextureView
-          : r.hiZTexture.createView({
+          : (mip.cachedSelfInputView ??= r.hiZTexture.createView({
               label: `HiZ_Pyramid_Mip${m - 1}_In`,
               dimension: "2d",
               baseMipLevel: m - 1,
               mipLevelCount: 1,
-            });
+            }));
 
       // Upload per-mip params.
       // HiZParams.mipLevel is 0 for the shader (textureLoad expects a
@@ -705,14 +421,16 @@ class WebGPUHiZOcclusionDispatcher {
       this._hiZParamsScratch[2] = mip.width;
       this._hiZParamsScratch[3] = mip.height;
       this._hiZParamsScratch[4] = 0; // mipLevel relative to single-mip input view
-      this._hiZParamsScratch[5] = 0;
+      this._hiZParamsScratch[5] = isDeviceReverseZ(this._device) ? 1 : 0;
       this._hiZParamsScratch[6] = 0;
       this._hiZParamsScratch[7] = 0;
-      this._device.queue.writeBuffer(
-        mip.paramsBuffer,
-        0,
-        this._hiZParamsScratch.buffer,
-      );
+      if (!r.useImmediates && mip.paramsBuffer) {
+        this._device.queue.writeBuffer(
+          mip.paramsBuffer,
+          0,
+          this._hiZParamsScratch.buffer,
+        );
+      }
 
       // For mip 0, use the depth-format pipeline when available (reads
       // texture_depth_2d directly from the scene depth attachment). For
@@ -728,25 +446,30 @@ class WebGPUHiZOcclusionDispatcher {
       const pipeline = useDepthPipeline
         ? r.hiZFromDepthPipeline!
         : r.hiZPipeline;
+      const subgroupTile = useDepthPipeline
+        ? this._hiZFromDepthSubgroupEntry
+        : this._hiZSubgroupEntry;
 
-      const bg = this._device.createBindGroup({
-        label: `HiZ_BG_Mip${m}`,
+      const bg = resolveHiZMipBindGroup(
+        this._device,
+        r,
+        mip,
+        m,
+        inputView,
         layout,
-        entries: [
-          { binding: 0, resource: inputView },
-          { binding: 1, resource: mip.outputView },
-          { binding: 2, resource: { buffer: mip.paramsBuffer } },
-        ],
-      });
-      mip.bindGroup = bg;
+      );
 
-      const workgroupsX = Math.ceil(mip.width / 16);
-      const workgroupsY = Math.ceil(mip.height / 16);
+      const tileDim = subgroupTile ? 8 : 16;
+      const workgroupsX = Math.ceil(mip.width / tileDim);
+      const workgroupsY = Math.ceil(mip.height / tileDim);
       const pass = encoder.beginComputePass({
         label: `HiZ_Pass_Mip${m}`,
       });
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, bg);
+      if (r.useImmediates && typeof pass.setImmediates === "function") {
+        pass.setImmediates(0, this._hiZParamsScratch, 0, 8);
+      }
       pass.dispatchWorkgroups(workgroupsX, workgroupsY, 1);
       pass.end();
     }
@@ -764,12 +487,16 @@ class WebGPUHiZOcclusionDispatcher {
    * @param soa The SOA bounding sphere layout (Float32Arrays).
    * @param params View-projection + screen dims + near/far.
    */
-  dispatchOcclusionTest(
+  private _uploadSpheresAndEncodeOcclusionPass(
+    r: HiZOcclusionResources,
     encoder: GPUCommandEncoder,
     soa: {
       centerX: Float32Array;
       centerY: Float32Array;
       centerZ: Float32Array;
+      centerX64?: Float64Array;
+      centerY64?: Float64Array;
+      centerZ64?: Float64Array;
       radius: Float32Array;
       count: number;
     },
@@ -779,59 +506,67 @@ class WebGPUHiZOcclusionDispatcher {
       screenHeight: number;
       nearPlane: number;
       farPlane: number;
-      // Log-depth reconciliation. When the active
-      // frustum uses the renderer-wide log-depth buffer (the common case),
-      // `logDepthEnabled` is true and `logDepthFactor` carries
-      // czm_oneOverLog2FarDepthFromNearPlusOne so the WGSL can encode the
-      // sphere's nearest depth into the same space the Hi-Z pyramid stores.
-      // Omitting them (legacy callers) falls back to linear-NDC comparison.
       logDepthEnabled?: boolean;
+      reverseZ?: boolean;
       logDepthFactor?: number;
+      projScaleY?: number;
+      cameraPosition?: { x: number; y: number; z: number };
     },
-  ): boolean {
-    const r = this._resources;
-    if (!r || !this.shadersReady) return false;
-    if (soa.count <= 0 || soa.count > r.maxCommands) return false;
-
-    // Deferred readback (Wave-0 P0 residual fix): map the buffer written on a
-    // PRIOR dispatch — its copy has been submitted by now, so mapAsync is
-    // safe ("after the command buffer has been submitted"). This never maps
-    // the buffer we are about to write below.
-    this._pumpPendingReadback(r);
-
-    // Pick a staging buffer that is NOT currently mapping. Prefer the
-    // round-robin slot; fall back to the other; if BOTH are mapping (a very
-    // slow readback), skip this dispatch — the consumer keeps using the
-    // cached visibility from `_latestVisibility`.
-    let widx = this._stagingWriteIdx;
-    if (this._stagingMapping[widx]) {
-      widx ^= 1;
-      if (this._stagingMapping[widx]) return false;
-    }
-
+    passLabel: string,
+  ): void {
     const device = this._device;
-    // Upload SOA — one queue.writeBuffer per component, sub-range so
-    // we don't overshoot on small command counts.
     const byteLen = soa.count * 4;
+    let uploadX = soa.centerX;
+    let uploadY = soa.centerY;
+    let uploadZ = soa.centerZ;
+    if (
+      params.cameraPosition &&
+      soa.centerX64 &&
+      soa.centerY64 &&
+      soa.centerZ64
+    ) {
+      if (
+        !this._rteCenterXScratch ||
+        this._rteCenterXScratch.length < r.maxCommands
+      ) {
+        this._rteCenterXScratch = new Float32Array(r.maxCommands);
+        this._rteCenterYScratch = new Float32Array(r.maxCommands);
+        this._rteCenterZScratch = new Float32Array(r.maxCommands);
+      }
+      const camX = params.cameraPosition.x;
+      const camY = params.cameraPosition.y;
+      const camZ = params.cameraPosition.z;
+      const rx = this._rteCenterXScratch;
+      const ry = this._rteCenterYScratch!;
+      const rz = this._rteCenterZScratch!;
+      for (let i = 0; i < soa.count; i++) {
+        rx[i] = soa.centerX64[i] - camX;
+        ry[i] = soa.centerY64[i] - camY;
+        rz[i] = soa.centerZ64[i] - camZ;
+      }
+      uploadX = rx;
+      uploadY = ry;
+      uploadZ = rz;
+    }
     device.queue.writeBuffer(
       r.sphereCenterXBuffer,
       0,
-      soa.centerX.buffer,
-      soa.centerX.byteOffset,
+      uploadX.buffer,
+      uploadX.byteOffset,
       byteLen,
     );
     device.queue.writeBuffer(
       r.sphereCenterYBuffer,
       0,
-      soa.centerY.buffer,
-      soa.centerY.byteOffset,
+      uploadY.buffer,
+      uploadY.byteOffset,
       byteLen,
     );
     device.queue.writeBuffer(
       r.sphereCenterZBuffer,
       0,
-      soa.centerZ.buffer,
-      soa.centerZ.byteOffset,
+      uploadZ.buffer,
+      uploadZ.byteOffset,
       byteLen,
     );
     device.queue.writeBuffer(
@@ -842,7 +577,6 @@ class WebGPUHiZOcclusionDispatcher {
       byteLen,
     );
 
-    // Pack OcclusionParams.
     const f = this._occlusionParamsFloats;
     for (let i = 0; i < 16; i++) {
       f[i] = params.viewProjection[i];
@@ -851,16 +585,17 @@ class WebGPUHiZOcclusionDispatcher {
     f[17] = params.screenHeight;
     f[18] = params.nearPlane;
     f[19] = params.farPlane;
-    // Pass the pyramid's stored mip count, not the
-    // input-inclusive total, so the shader's `min(mip, hiZMipLevels - 1)`
-    // clamp stays inside the texture's valid `textureLoad` mip range.
-    this._occlusionParamsU32[20] = r.pyramidMips;
+    const mipBits = r.pyramidMips & 0xffff;
+    const logFlagBit = params.logDepthEnabled ? 0x10000 : 0;
+    const revZActive = params.reverseZ ?? isDeviceReverseZ(this._device);
+    const reverseZFlagBit = !params.logDepthEnabled && revZActive ? 0x20000 : 0;
+    this._occlusionParamsU32[20] =
+      (mipBits | logFlagBit | reverseZFlagBit) >>> 0;
     this._occlusionParamsU32[21] = soa.count;
-    // The two former padding lanes carry
-    // logDepthEnabled (u32) + logDepthFactor (f32). The struct stays 96
-    // bytes; OCCLUSION_PARAMS_BYTES is unchanged. When the caller doesn't
-    // supply log-depth info the WGSL takes the linear-NDC branch.
-    this._occlusionParamsU32[22] = params.logDepthEnabled ? 1 : 0;
+    this._occlusionParamsFloats[22] =
+      typeof params.projScaleY === "number" && params.projScaleY > 0.0
+        ? params.projScaleY
+        : 1.0;
     this._occlusionParamsFloats[23] = params.logDepthFactor ?? 0.0;
     device.queue.writeBuffer(
       r.occlusionParamsBuffer,
@@ -869,17 +604,58 @@ class WebGPUHiZOcclusionDispatcher {
     );
 
     const workgroupsX = Math.ceil(soa.count / 256);
-    const pass = encoder.beginComputePass({
-      label: "Occlusion_Pass",
-    });
+    const pass = encoder.beginComputePass({ label: passLabel });
     pass.setPipeline(r.occlusionPipeline);
     pass.setBindGroup(0, r.occlusionBindGroup);
     pass.dispatchWorkgroups(workgroupsX, 1, 1);
     pass.end();
+  }
 
-    // Copy visibility → the chosen staging buffer. The mapAsync for THIS
-    // buffer is deferred to the next dispatch (via _pumpPendingReadback),
-    // by which point this copy will have been submitted.
+  dispatchOcclusionTest(
+    encoder: GPUCommandEncoder,
+    soa: {
+      centerX: Float32Array;
+      centerY: Float32Array;
+      centerZ: Float32Array;
+      centerX64?: Float64Array;
+      centerY64?: Float64Array;
+      centerZ64?: Float64Array;
+      radius: Float32Array;
+      count: number;
+    },
+    params: {
+      viewProjection: ArrayLike<number>;
+      screenWidth: number;
+      screenHeight: number;
+      nearPlane: number;
+      farPlane: number;
+      logDepthEnabled?: boolean;
+      reverseZ?: boolean;
+      logDepthFactor?: number;
+      projScaleY?: number;
+      cameraPosition?: { x: number; y: number; z: number };
+    },
+  ): boolean {
+    const r = this._resources;
+    if (!r || !this.shadersReady) return false;
+    if (soa.count <= 0 || soa.count > r.maxCommands) return false;
+
+    this._pumpPendingReadback(r);
+
+    let widx = this._stagingWriteIdx;
+    if (this._stagingMapping[widx]) {
+      widx ^= 1;
+      if (this._stagingMapping[widx]) return false;
+    }
+
+    this._uploadSpheresAndEncodeOcclusionPass(
+      r,
+      encoder,
+      soa,
+      params,
+      "Occlusion_Pass",
+    );
+
     encoder.copyBufferToBuffer(
       r.visibilityBuffer,
       0,
@@ -892,6 +668,60 @@ class WebGPUHiZOcclusionDispatcher {
     this._stagingWriteIdx = widx ^ 1;
     this._occlusionDispatches++;
     return true;
+  }
+
+  /**
+   * Zero-readback GPU occlusion dispatch. Uploads RTE bounding spheres and
+   * `OcclusionParams`, encodes `OcclusionTest.wgsl` directly into
+   * `visibilityBuffer`, and skips all staging `copyBufferToBuffer` / `mapAsync`
+   * readbacks so downstream compute compaction consumes `visibilityBuffer`
+   * in the same command submission.
+   */
+  dispatchOcclusionGpuOnly(
+    encoder: GPUCommandEncoder,
+    soa: {
+      centerX: Float32Array;
+      centerY: Float32Array;
+      centerZ: Float32Array;
+      centerX64?: Float64Array;
+      centerY64?: Float64Array;
+      centerZ64?: Float64Array;
+      radius: Float32Array;
+      count: number;
+    },
+    params: {
+      viewProjection: ArrayLike<number>;
+      screenWidth: number;
+      screenHeight: number;
+      nearPlane: number;
+      farPlane: number;
+      logDepthEnabled?: boolean;
+      reverseZ?: boolean;
+      logDepthFactor?: number;
+      projScaleY?: number;
+      cameraPosition?: { x: number; y: number; z: number };
+    },
+  ): GPUBuffer | null {
+    const r = this._resources;
+    if (
+      !r ||
+      !this.shadersReady ||
+      soa.count <= 0 ||
+      soa.count > r.maxCommands
+    ) {
+      return null;
+    }
+
+    this._uploadSpheresAndEncodeOcclusionPass(
+      r,
+      encoder,
+      soa,
+      params,
+      "Occlusion_Pass_ZeroReadback",
+    );
+
+    this._occlusionDispatches++;
+    return r.visibilityBuffer;
   }
 
   /**
@@ -966,7 +796,7 @@ class WebGPUHiZOcclusionDispatcher {
         sb.destroy();
       }
       for (const mip of r.mipLevels) {
-        mip.paramsBuffer.destroy();
+        mip.paramsBuffer?.destroy();
       }
     } catch (_e) {
       // Defensive — second destroy() is a no-op.
@@ -990,15 +820,6 @@ import { shouldRebuildForDevice } from "./WebGPUDeviceInvalidationBus.js";
 import HiZPyramidSource from "../../Shaders/WebGPU/Compute/HiZPyramid.js";
 import HiZPyramidFromDepthSource from "../../Shaders/WebGPU/Compute/HiZPyramidFromDepth.js";
 import OcclusionTestSource from "../../Shaders/WebGPU/Compute/OcclusionTest.js";
-import {
-  makeBindGroupLayout,
-  sampler,
-  storageBuffer,
-  storageTexture,
-  texture,
-  uniformBuffer,
-  Stage,
-} from "./WebGPUBindGroupLayoutHelpers.js";
 
 const _instances = new WeakMap<object, WebGPUHiZOcclusionDispatcher>();
 
@@ -1077,6 +898,9 @@ function dispatchWebGPUHiZOcclusion(
     centerX: Float32Array;
     centerY: Float32Array;
     centerZ: Float32Array;
+    centerX64?: Float64Array;
+    centerY64?: Float64Array;
+    centerZ64?: Float64Array;
     radius: Float32Array;
     count: number;
   },
@@ -1087,7 +911,10 @@ function dispatchWebGPUHiZOcclusion(
     nearPlane: number;
     farPlane: number;
     logDepthEnabled?: boolean;
+    reverseZ?: boolean;
     logDepthFactor?: number;
+    projScaleY?: number;
+    cameraPosition?: { x: number; y: number; z: number };
     // False when `depthTextureView` is the MSAA-resolved
     // r16float color view (must use the texture_2d<f32> mip-0 pipeline).
     mip0IsDepthFormat?: boolean;
@@ -1147,10 +974,13 @@ export {
   halveDim,
   HI_Z_PARAMS_BYTES,
   OCCLUSION_PARAMS_BYTES,
+  getOrCreateDispatcher as getOrCreateWebGPUHiZDispatcher,
   initWebGPUHiZOcclusion,
   dispatchWebGPUHiZOcclusion,
   readbackWebGPUHiZOcclusion,
   getWebGPUHiZOcclusionStatistics,
   destroyWebGPUHiZOcclusion,
+  type HiZMipLevel,
+  type HiZOcclusionResources,
 };
 export default WebGPUHiZOcclusionDispatcher;

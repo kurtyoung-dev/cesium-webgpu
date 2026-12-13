@@ -52,9 +52,9 @@ const CENSUS = {
     why: `the SDF glyph command is flagged; ${VELOCITY}`,
   },
   "Renderer/WebGPU/WebGPUPointPrimitiveRenderer.js": {
-    sites: 3,
+    sites: 4,
     flagged: 1,
-    why: `the colour command is flagged; ${VELOCITY}; ${PICK_ONLY}`,
+    why: `the colour command is flagged; split-blend command is Pass.TRANSLUCENT; ${VELOCITY}; ${PICK_ONLY}`,
   },
   "Renderer/WebGPU/WebGPUPolylineRenderer.js": {
     sites: 3,
@@ -91,10 +91,15 @@ const CENSUS = {
     flagged: 1,
     why: "clone() carries the flag",
   },
-  "Renderer/WebGPU/WebGPUModelRenderer.ts": {
-    sites: 20,
+  "Renderer/WebGPU/WebGPUModelPrimitiveColorAndPick.ts": {
+    sites: 13,
     flagged: 0,
-    why: `the colour command and its 2D wrap copy write depth unless the material is BLEND, which draws in Pass.TRANSLUCENT (WebGPUModelVertexAndColorBuilders.ts depthWriteEnabled); a classifier's commands draw in the classification passes; the silhouette colour command writes depth in Pass.OPAQUE and follows its owner's glass; the translucent command is Pass.TRANSLUCENT; edge commands draw in the 3D Tiles edge passes; the pending pick carrier is pickOnly; ${PICK_ONLY}; ${VELOCITY}`,
+    why: `the colour command and its 2D wrap copy write depth unless BLEND (Pass.TRANSLUCENT); classifiers draw in classification passes; the pending pick carrier is pickOnly`,
+  },
+  "Renderer/WebGPU/WebGPUModelPrimitiveDerivedAndEdges.ts": {
+    sites: 7,
+    flagged: 0,
+    why: `the silhouette colour command writes depth unless Pass.TRANSLUCENT; edge commands draw in 3D Tiles edge passes; ${PICK_ONLY}; ${VELOCITY}`,
   },
   "Renderer/WebGPU/WebGPUEllipsoidPrimitiveRenderer.ts": {
     sites: 2,
@@ -106,12 +111,42 @@ const CENSUS = {
     flagged: 0,
     why: "the sun and far-plane moon commands are Pass.ENVIRONMENT; the physical moon's Pass.OPAQUE command writes depth",
   },
-  "Renderer/WebGPU/WebGPUOceanRenderer.ts": {
+  "Renderer/WebGPU/WebGPUOceanCdlod.ts": {
+    sites: 1,
+    flagged: 0,
+    why: "the CDLOD ocean surface writes depth (depthWriteEnabled: true)",
+  },
+  "Renderer/WebGPU/WebGPUOceanPipelineSetup.ts": {
     sites: 1,
     flagged: 0,
     why: "the FFT ocean surface writes depth and is held out of the opaque pass as a deferred ocean surface",
   },
+  "Renderer/WebGPU/WebGPUOceanSpindriftAndWakes.ts": {
+    sites: 1,
+    flagged: 0,
+    why: "Pass.TRANSLUCENT",
+  },
+  "Renderer/WebGPU/WebGPUHtmlBillboardRenderer.ts": {
+    sites: 1,
+    flagged: 0,
+    why: "Pass.TRANSLUCENT",
+  },
+  "Renderer/WebGPU/WebGPUParticleSystemRenderer.ts": {
+    sites: 1,
+    flagged: 0,
+    why: "Pass.TRANSLUCENT",
+  },
   "Renderer/WebGPU/WebGPUPointCloudRenderer.ts": {
+    sites: 1,
+    flagged: 0,
+    why: "Pass.OPAQUE only when opaque, with a pipeline that writes depth then",
+  },
+  "Renderer/WebGPU/WebGPUPointCloudPickAndStyle.ts": {
+    sites: 1,
+    flagged: 0,
+    why: "Pass.OPAQUE when opaque, with a pipeline that writes depth (depthWriteEnabled: true)",
+  },
+  "Renderer/WebGPU/WebGPUPointCloudSplatDispatcher.ts": {
     sites: 1,
     flagged: 0,
     why: "Pass.OPAQUE only when opaque, with a pipeline that writes depth then",
@@ -122,12 +157,12 @@ const CENSUS = {
     why: `the LOD command is Pass.OPAQUE only when opaque, with a pipeline that writes depth then; ${VELOCITY}`,
   },
   "Renderer/WebGPU/WebGPUGroundPolylineRenderer.js": {
-    sites: 4,
+    sites: 1,
     flagged: 0,
     why: "classification passes, which draw before Pass.OPAQUE",
   },
   "Renderer/WebGPU/WebGPUGroundPrimitiveRenderer.js": {
-    sites: 4,
+    sites: 2,
     flagged: 0,
     why: "classification passes, which draw before Pass.OPAQUE",
   },
@@ -160,6 +195,16 @@ const CENSUS = {
     sites: 3,
     flagged: 0,
     why: "Pass.TRANSLUCENT",
+  },
+  "Renderer/WebGPU/WebGPUAmbientProbeVolumeRenderer.ts": {
+    sites: 1,
+    flagged: 0,
+    why: "Pass.TRANSLUCENT",
+  },
+  "Renderer/WebGPU/WebGPUContext.ts": {
+    sites: 1,
+    flagged: 1,
+    why: "buildRenderCommand forwards caller pipelineWritesDepth or renderState.depthMask",
   },
   "Renderer/WebGPU/WebGPUFlowFieldRenderer.ts": {
     sites: 1,
@@ -195,6 +240,16 @@ const CENSUS = {
     sites: 1,
     flagged: 0,
     why: "Pass.ENVIRONMENT",
+  },
+  "Renderer/WebGPU/WebGPUVegetationScatterRenderer.ts": {
+    sites: 1,
+    flagged: 0,
+    why: "Pass.OPAQUE with a pipeline that writes depth (depthWriteEnabled: true)",
+  },
+  "Renderer/WebGPU/WebGPUVolumetricPlumeRenderer.ts": {
+    sites: 1,
+    flagged: 0,
+    why: "Pass.TRANSLUCENT",
   },
 };
 

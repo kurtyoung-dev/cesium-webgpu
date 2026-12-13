@@ -146,6 +146,8 @@ const descriptorToGPU = (d) => d;
 // direct creation. This suite is about descriptor naming, so the fake devices
 // it drives are always live; liveness has its own suite.
 const isDeviceLost = () => false;
+const isDeviceReverseZ = () => false;
+const resolveSceneDepthStencil = (_device, state) => state;
 ${functionSource}
 ${pickFunctionSource}
 ${globePickFunctionSource}

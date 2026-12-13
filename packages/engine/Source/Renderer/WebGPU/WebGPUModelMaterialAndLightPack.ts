@@ -1,18 +1,13 @@
 /// <reference types="@webgpu/types" />
 import { Cartesian3, defined, Matrix4 } from "@cesium/core";
 import { MaterialFlags } from "../../Scene/Model/ModelMaterialInfo.js";
-// Eclipse dimming of model direct lighting is gated on the frame's light being
-// the scene sun, exactly as `UniformState` gates its own multiply. `SunLight`
-// is a two-import leaf (Color, Frozen), so this cannot introduce a cycle.
 import SunLight from "../../Scene/SunLight.js";
-// The lunar arm's gate and its resolver. `MoonLight` is the same two-import
-// leaf as `SunLight`, and `EclipseState` imports only Core plus two Scene
-// leaves, so neither introduces a cycle.
 import MoonLight from "../../Scene/MoonLight.js";
 import { getLunarEclipseMoonlightFactor } from "../../Scene/EclipseState.js";
 import { resolveModelIBLSource } from "./WebGPUModelIBLAndInstanceBindGroups.js";
 import {
   packIBLReferenceFrame,
+  packModelClipVectorOutlineTail,
   packPunctualLights,
   packReflectionProxy,
 } from "./WebGPUModelLightUniformPack.js";
@@ -24,6 +19,8 @@ import {
   type PackedMaterialUploadState,
   type SceneLightsLike,
 } from "./WebGPUModelTypes.js";
+
+export { packPunctualLights };
 
 // Material uniform packing.
 
@@ -267,10 +264,14 @@ export function packMaterialUniforms(
   data[122] = 0;
   data[123] = 0;
 
-  // Anisotropy (slot 124-131).
+  // Anisotropy (slot 124-131): z carries hasAnisotropyTexture (1.0 vs 0.0)
+  // so untextured materials skip sampling the white placeholder rotation.
   data[124] = matInfo.hasAnisotropy ? matInfo.anisotropyStrength : 0.0;
   data[125] = matInfo.hasAnisotropy ? matInfo.anisotropyRotation : 0.0;
-  data[126] = 0;
+  data[126] =
+    matInfo.hasAnisotropy && defined(matInfo.anisotropyTextureReader)
+      ? 1.0
+      : 0.0;
   data[127] = 0;
   data[128] = 0;
   data[129] = 0;
@@ -392,6 +393,78 @@ export function packMaterialUniforms(
   for (let i = 184; i < 192; i++) {
     data[i] = 0;
   }
+}
+
+interface CompiledWgslStyleOwner {
+  _content?: {
+    _tileset?: {
+      _styleEngine?: {
+        getActiveCompiledWgslStyle?: (schemaKey?: string) => {
+          compilable: boolean;
+          uniformData: Float32Array;
+          uniformSlots?: ReadonlyMap<string, number>;
+          usesNonTableMetadata?: boolean;
+        } | null;
+      };
+    };
+  };
+  _styleEngine?: {
+    getActiveCompiledWgslStyle?: (schemaKey?: string) => {
+      compilable: boolean;
+      uniformData: Float32Array;
+      uniformSlots?: ReadonlyMap<string, number>;
+      usesNonTableMetadata?: boolean;
+    } | null;
+  };
+}
+
+/**
+ * Pack active compiled declarative WGSL tile-style `$param` uniforms into the
+ * four reserved `vec4<f32>` pad lanes (`_pad_se0`, `_pad_an0`, `_pad_ir0`,
+ * `_pad_sh0`) of `MaterialUniforms` and set `tileBatchFlags.z` (`1.0` for
+ * static compiled WGSL styles, `2.0` when `$param` uniform overrides or
+ * attribute/texture metadata expressions own style evaluation in WGSL).
+ */
+export function packActiveWgslTileStyleUniforms(
+  model: unknown,
+  data: Float32Array,
+  schemaKey?: string | null,
+): boolean {
+  const owner = model as CompiledWgslStyleOwner | null | undefined;
+  const styleEngine =
+    owner?._content?._tileset?._styleEngine ?? owner?._styleEngine;
+  const compiled = styleEngine?.getActiveCompiledWgslStyle?.(
+    typeof schemaKey === "string" ? schemaKey : undefined,
+  );
+  if (!compiled || compiled.compilable !== true) {
+    return false;
+  }
+  const u = compiled.uniformData;
+  if (!u || u.length < 16) {
+    return false;
+  }
+  data[120] = u[0];
+  data[121] = u[1];
+  data[122] = u[2];
+  data[123] = u[3];
+  data[128] = u[4];
+  data[129] = u[5];
+  data[130] = u[6];
+  data[131] = u[7];
+  data[136] = u[8];
+  data[137] = u[9];
+  data[138] = u[10];
+  data[139] = u[11];
+  data[144] = u[12];
+  data[145] = u[13];
+  data[146] = u[14];
+  data[147] = u[15];
+  data[178] =
+    (compiled.uniformSlots?.size ?? 0) > 0 ||
+    compiled.usesNonTableMetadata === true
+      ? 2.0
+      : 1.0;
+  return true;
 }
 
 /**
@@ -633,4 +706,8 @@ export function packLightUniforms(
   // stale proxy data cannot leak when the proxy is cleared. The eye-to-world
   // rotation remains populated whenever punctual-light vectors consume it.
   packReflectionProxy(data, 192, frameState, model, activeCameraPosition);
+
+  // Wave 5A model tail (floats 216-231): clipping rect UV, vector-draping rect
+  // UV, meters-per-UV + coverage radius + clip mode, and outline color.
+  packModelClipVectorOutlineTail(data, 216, frameState, model);
 }

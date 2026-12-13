@@ -1004,7 +1004,7 @@ async function assertSlopeMipChainAndNormal(transform) {
   assert.equal(dispTex.mipLevelCount, LOG2N + 1);
 
   const merges = steady.filter((d) => d.entryPoint === "merge");
-  assert.equal(merges.length, 1 + LOG2N);
+  assert.equal(merges.length, 1);
 
   const readMergeParams = (d) => {
     const ub = bindingsOf(d)[3];
@@ -1016,32 +1016,47 @@ async function assertSlopeMipChainAndNormal(transform) {
     return { size: dv.getUint32(0, true), isMip: dv.getUint32(4, true) };
   };
   assert.deepEqual(readMergeParams(merges[0]), { size: 256, isMip: 0 });
-  assert.deepEqual(merges[0].workgroups, [32, 32, CASCADES]);
+  const activeLayers = merges[0].workgroups[2];
+  assert.ok(activeLayers >= 1 && activeLayers <= CASCADES);
+  assert.deepEqual(merges[0].workgroups, [32, 32, activeLayers]);
 
-  const mipSizes = [];
-  const mipGroups = [];
-  for (let s = 1; s <= LOG2N; s++) {
-    const md = merges[s];
-    const p = readMergeParams(md);
-    assert.equal(p.isMip, s);
-    mipSizes.push(p.size);
-    mipGroups.push(md.workgroups);
-    const byB = (b) =>
-      md.bindGroup.descriptor.entries.find((e) => e.binding === b).resource;
-    assert.equal(byB(0).baseMipLevel, s - 1);
-    assert.equal(byB(4).baseMipLevel, s);
-    assert.equal(byB(1).baseMipLevel, s - 1);
-    assert.equal(byB(2).baseMipLevel, s);
-  }
-  assert.deepEqual(mipSizes, [128, 64, 32, 16, 8, 4, 2, 1]);
+  const spdPasses = steady.filter((d) => d.entryPoint === "spdDownsample4Mips");
+  assert.equal(spdPasses.length, 4);
+  const readSpdParams = (d) => {
+    const ub = bindingsOf(d)[5];
+    const dv = new DataView(
+      ub.bytes.buffer,
+      ub.bytes.byteOffset,
+      ub.bytes.byteLength,
+    );
+    return {
+      srcSize: dv.getUint32(0, true),
+      firstLayer: dv.getUint32(4, true),
+      activeLayers: dv.getUint32(8, true),
+    };
+  };
   assert.deepEqual(
-    mipGroups,
-    Array.from({ length: 8 }, (_, i) => [
-      Math.max(1, 16 >> i),
-      Math.max(1, 16 >> i),
-      CASCADES,
-    ]),
+    spdPasses.map((d) => readSpdParams(d).srcSize),
+    [256, 16, 256, 16],
   );
+  assert.deepEqual(
+    spdPasses.map((d) => d.workgroups),
+    [
+      [8, 8, activeLayers],
+      [1, 1, activeLayers],
+      [8, 8, activeLayers],
+      [1, 1, activeLayers],
+    ],
+  );
+  for (let i = 0; i < 4; i++) {
+    const baseMip = i % 2 === 0 ? 0 : 4;
+    const byB = (b) =>
+      spdPasses[i].bindGroup.descriptor.entries.find((e) => e.binding === b)
+        .resource;
+    for (let b = 0; b <= 4; b++) {
+      assert.equal(byB(b).baseMipLevel, baseMip + b);
+    }
+  }
 
   const { downsampleSlopeMip2x2 } = compileOceanPhysicsEvaluators().makeMerge(
     makeMergeParams(128, 1),
@@ -1330,8 +1345,8 @@ test("4. BEHAVIOURAL MUTANTS: M-A, M-B, M-C, M-D, MY-4, MY-13, the unwrapped pha
 
   const mY4 = mutation(
     "WebGPUOceanComputeChain.ts",
-    "for (let s = 1; s <= LOG2N; s++) {\n    const mipSize = Math.max(1, N >> s);",
-    "for (let s = 1; false && s <= LOG2N; s++) {\n    const mipSize = Math.max(1, N >> s);",
+    "recordOceanSpdMipDispatches(computePass, cache, activeLayers);",
+    "void 0;",
   );
   await rejectsAssert(() => assertSlopeMipChainAndNormal(mY4));
   assert.equal(mY4.applied(), 1);

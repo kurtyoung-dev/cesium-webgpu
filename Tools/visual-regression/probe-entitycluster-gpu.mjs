@@ -38,8 +38,14 @@
 // Usage: node Tools/visual-regression/probe-entitycluster-gpu.mjs
 // Env:   PROBE_BASE (default http://localhost:8134)
 
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const OUT_DIR = path.join(HERE, "output", "entitycluster-gpu");
 const BASE = process.env.PROBE_BASE || "http://localhost:8134";
 const LON = -75.0;
 const LAT = 40.0;
@@ -67,7 +73,7 @@ async function run(rendererArg) {
   );
   await page.waitForFunction(() => !!window.viewer);
 
-  const out = await page.evaluate(
+  const outNear = await page.evaluate(
     async ({ lon, lat, n }) => {
       const C = await import("/Build/CesiumUnminified/index.js");
       const v = window.viewer;
@@ -133,6 +139,81 @@ async function run(rendererArg) {
       await pump(3);
       const _near = await declutter();
       const near2 = await declutter(); // second pass (grid now warm)
+      scene.render();
+      let hiddenPoints = 0;
+      const pc = cl._pointCollection;
+      if (pc) {
+        for (let pi = 0; pi < pc.length; pi++) {
+          if (pc.get(pi).clusterShow === false) {
+            hiddenPoints++;
+          }
+        }
+      }
+      return {
+        phase: "near",
+        nearCount: near2.count,
+        nearDt: +near2.dt.toFixed(3),
+        hiddenPoints,
+      };
+    },
+    { lon: LON, lat: LAT, n: N },
+  );
+
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+  const pngPath = path.join(OUT_DIR, `entitycluster-${rendererArg}-near.png`);
+  const pngBuf = await page.screenshot({ path: pngPath });
+  const nearYellowPixels = await page.evaluate(async (b64) => {
+    const img = new Image();
+    await new Promise((res, rej) => {
+      img.onload = res;
+      img.onerror = rej;
+      img.src = `data:image/png;base64,${b64}`;
+    });
+    const c = document.createElement("canvas");
+    c.width = img.width;
+    c.height = img.height;
+    const ctx = c.getContext("2d");
+    ctx.drawImage(img, 0, 0);
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let yellow = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i] > 210 && d[i + 1] > 210 && d[i + 2] < 50) {
+        yellow++;
+      }
+    }
+    return yellow;
+  }, pngBuf.toString("base64"));
+
+  const out = await page.evaluate(
+    async ({ lon, lat, n, nearSnap }) => {
+      const C = await import("/Build/CesiumUnminified/index.js");
+      const v = window.viewer;
+      const scene = v.scene;
+      const ds = v.dataSources.get(0);
+      const cl = ds.clustering;
+      async function pump(frames) {
+        for (let i = 0; i < frames; i++) {
+          scene.render();
+          await new Promise((res) => requestAnimationFrame(res));
+        }
+      }
+      function clusterCount() {
+        const lc = cl._clusterLabelCollection;
+        return lc ? lc.length : 0;
+      }
+      async function declutter() {
+        await pump(2);
+        cl._clusterDirty = true;
+        cl._cluster();
+        await pump(3);
+        const t0 = performance.now();
+        cl._clusterDirty = true;
+        cl._cluster();
+        const dt = performance.now() - t0;
+        await pump(1);
+        return { dt, count: clusterCount() };
+      }
+      const near2 = { count: nearSnap.nearCount, dt: nearSnap.nearDt };
 
       // ---- View 2: zoomed out (markers pack tighter → more merging) ----
       v.camera.setView({
@@ -169,6 +250,7 @@ async function run(rendererArg) {
         mode: scene.mode,
         n,
         nearCount: near2.count,
+        hiddenPoints: nearSnap.hiddenPoints,
         farCount: far.count,
         nearDt: +near2.dt.toFixed(3),
         farDt: +far.dt.toFixed(3),
@@ -180,8 +262,10 @@ async function run(rendererArg) {
       await v.dataSources.remove(ds, true);
       return result;
     },
-    { lon: LON, lat: LAT, n: N },
+    { lon: LON, lat: LAT, n: N, nearSnap: outNear },
   );
+
+  out.nearYellowPixels = nearYellowPixels;
 
   await browser.close();
   console.log(`\n=== ${rendererArg.toUpperCase()} ===`);
@@ -220,7 +304,16 @@ async function run(rendererArg) {
   // (ratio went 0.42 → ~1.0). Band is ±25% (was 0.4–2.5).
   const ref = Math.max(webgl.nearCount, 1);
   const parityRatio = webgpu.nearCount / ref;
-  const parity = parityRatio >= 0.75 && parityRatio <= 1.25;
+  const hiddenParity =
+    webgl.hiddenPoints >= webgl.n * 0.95 &&
+    webgpu.hiddenPoints >= webgpu.n * 0.95;
+  const visualClusterSuppression =
+    webgpu.nearYellowPixels <= webgl.nearYellowPixels + 25;
+  const parity =
+    parityRatio >= 0.75 &&
+    parityRatio <= 1.25 &&
+    hiddenParity &&
+    visualClusterSuppression;
   ok = ok && parity;
 
   // GPU actually ran on WebGPU.
@@ -238,5 +331,31 @@ async function run(rendererArg) {
   );
 
   console.log(`\n[probe-entitycluster-gpu] ${ok ? "PASS" : "FAIL"}`);
+  let gitHead = "unknown";
+  try {
+    gitHead = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: path.resolve(HERE, "../.."),
+      encoding: "utf8",
+    }).trim();
+  } catch {
+    // ignore
+  }
+  fs.mkdirSync(OUT_DIR, { recursive: true });
+  fs.writeFileSync(
+    path.join(OUT_DIR, "entitycluster-gpu-report.json"),
+    `${JSON.stringify(
+      {
+        probe: "probe-entitycluster-gpu",
+        gitHead,
+        timestamp: new Date().toISOString(),
+        ok,
+        parityRatio: +parityRatio.toFixed(4),
+        webgl,
+        webgpu,
+      },
+      null,
+      2,
+    )}\n`,
+  );
   process.exit(ok ? 0 : 1);
 })();

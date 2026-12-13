@@ -1,0 +1,53 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "vite": false,
+  "vitest": false,
+  "ignore": [
+    "**/Build/**",
+    "**/Specs/**",
+    "**/ThirdParty/**",
+    "**/Workers/**",
+    "**/index.d.ts",
+    "**/*.d.ts"
+  ],
+  "workspaces": {
+    ".": {
+      "entry": [
+        "Source/Cesium.js",
+        "gulpfile.js",
+        "server.js",
+        "scripts/**/*.js",
+        "Tools/**/*.{js,mjs}"
+      ],
+      "project": [
+        "Source/**/*.{js,ts}",
+        "scripts/**/*.js",
+        "Tools/**/*.{js,mjs}"
+      ]
+    },
+    "packages/engine": {
+      "entry": [
+        "index.js",
+        "index-wgsl.js",
+        "Source/Workers/*.js",
+        "Source/WorkersES6/*.js"
+      ],
+      "project": ["Source/Renderer/WebGPU/**/*.{js,ts}"]
+    },
+    "packages/widgets": {
+      "entry": ["index.js"],
+      "project": ["Source/**/*.{js,ts}"]
+    },
+    "packages/sandcastle": {
+      "vite": false,
+      "vitest": false,
+      "entry": [
+        "src/main.tsx",
+        "src/bucket.ts",
+        "src/Standalone/main-standalone.tsx",
+        "src/util/bucket-client.ts"
+      ],
+      "project": ["src/**/*.{ts,tsx,js,jsx}"]
+    }
+  }
+}

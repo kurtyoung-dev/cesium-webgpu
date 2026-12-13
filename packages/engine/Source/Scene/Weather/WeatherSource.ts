@@ -15,7 +15,19 @@ import type {
   WeatherFieldRequest,
 } from "./WeatherTypes.js";
 
+import type {
+  PackedParentRequest,
+  PackedWeatherParent,
+} from "./WeatherPackedParent.js";
+
+import type { RegionalCoverageSource } from "./WeatherRegionalCoverage.js";
+
 export interface WeatherSource {
+  /** Optional local catalog and on-demand transfer for dated coverage pages. */
+  readonly regionalCoverage?: RegionalCoverageSource;
+  fetchPackedParent?(
+    request: PackedParentRequest,
+  ): Promise<PackedWeatherParent | undefined>;
   /** What this source can serve (time support, valid range, attribution). */
   getCapabilities(): WeatherCapabilities;
   /** Fetch a normalized field. Rejects on network/parse/abort. */

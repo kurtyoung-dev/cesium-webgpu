@@ -26,9 +26,14 @@ const expectedImports = {
     "../Core/Frozen.js",
     "./CloudVolumetricCacheControls.js",
     "./CloudSpatialProxyControls.js",
+    "./CloudRegionalControls.js",
   ],
   "Scene/CloudVolumetricCacheControls.ts": ["../Core/Check.js"],
   "Scene/CloudSpatialProxyControls.ts": [
+    "../Core/Check.js",
+    "../Core/DeveloperError.js",
+  ],
+  "Scene/CloudRegionalControls.ts": [
     "../Core/Check.js",
     "../Core/DeveloperError.js",
   ],

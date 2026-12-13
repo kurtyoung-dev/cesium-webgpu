@@ -51,7 +51,14 @@ const REGISTRY_CENSUS = {
   // Two more: the billboard and label placement grid (rigs/billboard-label-placement-grid.mjs, tagged billboard) and the msaaSamples request ladder (rigs/globe-msaa-request-ladder.mjs, tagged globe).
   // Three more: the transmission cell's glass cube over a flat ground (rigs/khr-transmission-backdrop.mjs), tagged transmission;
   // the polyline entity pick scene (rigs/polyline-entity-pick.mjs, polyline) and the height-query exclusion scene (rigs/height-query-exclusions.mjs, globe).
-  total: 320,
+  // One more: the async pipeline warmup latency rig (rigs/globe-pipeline-warmup-latency.mjs), tagged globe.
+  // One more: the Wave 10 regional cloud/weather storm rig (rigs/globe-cloud-regional-weather.mjs), tagged cloud, weather, and globe.
+  // One more: the Wave 11 realism parity rig (rigs/wave11-realism-parity.mjs), tagged water, weather, and globe.
+  // One more: the Wave 12 8-biome global verification matrix rig (rigs/wave12-multi-biome-matrix.mjs), tagged water, weather, globe, and cloud.
+  // One more: the Wave 14 HTML/Canvas2D billboard parity rig (rigs/wave14-tech-parity.mjs), tagged globe.
+  // One more: the Wave 15 perf and 9-biome visual gauntlet rig (rigs/wave15-perf-visual-gauntlet.mjs), tagged globe, weather, water, and cloud.
+  // Four more: permissive-license real-GIS MSFS showcase rigs (msfs-alpine-dawn-terrain-pbr, msfs-coastal-surf-reef, msfs-urban-twilight-night, msfs-global-cloud-front-orbit).
+  total: 335,
   byTag: {
     "wave-end": 10,
     // The seeded set DX-101 names had 15 cloud rigs. The cloud count reached 17
@@ -74,7 +81,12 @@ const REGISTRY_CENSUS = {
     // -shadow and -lighting, one per cache family) and the flight rig with every
     // family on (cloud-flight-multideck-hdr-1080p-eon), each adding an
     // experimental block and nothing else.
-    cloud: 63,
+    //
+    // It is 63 because Wave 15 perf/visual gauntlet rig joined it.
+    // It is 66 because the single-deck specialisation rigs of landing cells
+    // E-ON-full, E-ON-full-night and E-ON-full-orbit joined it.
+    // Four MSFS showcase rigs added msfs-global-cloud-front-orbit (+1).
+    cloud: 67,
     // The polar family's harvest re-declared every scene its probes captured
     // or measured, for the kept probe and the archived ones alike, so a
     // retired probe's scene stays on record: one rig per capture, with the
@@ -115,7 +127,7 @@ const REGISTRY_CENSUS = {
     // deferredLighting), declared when probe-ssr-water.mjs moved onto the
     // runtime (lane A salvage). A fifth lake + wall rig joined them: cell B
     // with the G-buffer normal overlay on (ssr-water-lake-wall-ssr-on-gbuffer-normals).
-    ssr: 7,
+    ssr: 8,
     // The label glyph atlas that grows in a later frame, for
     // `probe-stub-texture-uploads.mjs`.
     "texture-atlas": 1,
@@ -132,7 +144,8 @@ const REGISTRY_CENSUS = {
     // The W3 job's four E-W weather-state rigs (ground and 30 km, SDR and HDR)
     // joined it when the landing probe took the E-W cells in from the
     // out-of-tree instrument that had run them.
-    weather: 38,
+    // The Wave 11 realism parity probe added one weather rig; Wave 12 8-biome matrix adds one more; Wave 15 gauntlet adds one more; MSFS showcase rigs add two more.
+    weather: 45,
     // The globe family's harvest (probe-kit wave 1, DX-108) declared one rig
     // per scene its sixteen probes capture or measure: kept, migrated and
     // retired probes alike, so a retired probe's scene stays on record.
@@ -140,8 +153,15 @@ const REGISTRY_CENSUS = {
     // MSAA through a resize ladder) and the first skybox rig (the default sky
     // box with its sources swapped twice in place). The msaaSamples request
     // ladder of `probe-texture-lifetime.mjs` and the height-query exclusion scene of
-    // `probe-height-query-exclusions.mjs` are the thirty-seventh and thirty-eighth.
-    globe: 38,
+    // `probe-height-query-exclusions.mjs` added two globe rigs.
+    // The async pipeline warmup latency probe added one globe rig (rigs/globe-pipeline-warmup-latency.mjs).
+    // The Wave 10 regional cloud/weather probe added one globe rig (rigs/globe-cloud-regional-weather.mjs).
+    // The Wave 11 realism parity probe added one globe rig (rigs/wave11-realism-parity.mjs).
+    // The Wave 12 8-biome matrix probe added one globe rig (rigs/wave12-multi-biome-matrix.mjs).
+    // The Wave 14 tech parity probe added one globe rig (rigs/wave14-tech-parity.mjs).
+    // The Wave 15 perf/visual gauntlet probe added one globe rig (rigs/wave15-perf-visual-gauntlet.mjs).
+    // The four MSFS real-GIS showcase rigs add 4 globe rigs.
+    globe: 53,
     skybox: 2,
     // The landing cells' teardown and device-loss scene for the water landing
     // (E-T in E11): the coast camera the water lane's job sheet names, with the
@@ -164,7 +184,11 @@ const REGISTRY_CENSUS = {
     // (rigs/water-coast-50km-rivers.mjs, rigs/water-orbit-disc-rivers.mjs).
     // The frame-sequence cells' seabed rig adds one
     // (rigs/water-proof-seq-column-seabed.mjs).
-    water: 46,
+    // The Wave 11 realism parity rig adds one (rigs/wave11-realism-parity.mjs).
+    // The Wave 12 8-biome matrix rig adds one (rigs/wave12-multi-biome-matrix.mjs).
+    // The Wave 15 perf/visual gauntlet rig adds one (rigs/wave15-perf-visual-gauntlet.mjs).
+    // MSFS showcase rig msfs-coastal-surf-reef adds 1 water rig.
+    water: 51,
     // The TAA cells' rig, six green bars over the sky box, and the control's own copy of it (lib/landing-taa-cells.mjs).
     taa: 2,
     billboard: 1,

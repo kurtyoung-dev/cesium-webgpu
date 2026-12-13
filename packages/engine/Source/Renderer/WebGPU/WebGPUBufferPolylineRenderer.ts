@@ -32,6 +32,7 @@ import { gpuData, jsModule, numericArray } from "./webgpuTypeHelpers.js";
 import BufferPolyline from "../../Scene/BufferPolyline.js";
 import BufferPolylineMaterial from "../../Scene/BufferPolylineMaterial.js";
 import BufferPolylineMaterialWGSL from "../../Shaders/WebGPU/Collections/BufferPolylineMaterial.js";
+import WasmRTEBridge from "../../Scene/WasmRTEBridge.js";
 // Builds fragment targets that match the active scene framebuffer.
 import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
 
@@ -56,6 +57,7 @@ import {
   scratchEnc,
 } from "./WebGPUBufferPrimitiveRenderer.js";
 import { ShaderSourceId, ShaderDefine } from "./WebGPUShaderDefines.js";
+import { resolveSceneDepthStencil } from "./WebGPUDepthConfig.js";
 import {
   isWebGPULogDepthActive,
   isWebGPUPickLogDepthActive,
@@ -82,9 +84,28 @@ const scratchNextEnc = { high: new Cartesian3(), low: new Cartesian3() };
 // (location 8) and the expand direction at float 5 (location 9). The pack, the
 // allocation and the pipeline's arrayStride all read it.
 const POLYLINE_RECORD_FLOATS = 6;
+const BUFFER_POLYLINE_WASM_ENCODE_THRESHOLD = 2000;
+
+import type { WasmRTEBridgeInstance } from "./WebGPUSharedTypes.js";
+
+function effectivePolylineEncodeThreshold(
+  collection: BufferPrimitiveCollection,
+): number {
+  const override = (
+    collection as unknown as { _wasmEncodeThresholdOverride?: number }
+  )._wasmEncodeThresholdOverride;
+  return typeof override === "number"
+    ? override
+    : BUFFER_POLYLINE_WASM_ENCODE_THRESHOLD;
+}
 
 // ─── PolylineCache type ──────────────────────────────────────────────────────
 export interface PolylineCache extends SharedCache {
+  rteBridge?: WasmRTEBridgeInstance;
+  rteHighScratch?: Float32Array;
+  rteLowScratch?: Float32Array;
+  wasmEncodeRepacks?: number;
+  scalarEncodeRepacks?: number;
   paramsUBO: GPUBuffer;
   /** Second bind group carrying the params UBO; created lazily during build. */
   paramsBindGroup?: GPUBindGroup;
@@ -216,7 +237,7 @@ function buildPolylinePipeline(
       };
     })(),
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: "depth24plus-stencil8",
       // The coplanar 2D/CV variant never writes depth.
       depthWriteEnabled: !noDepthTest,
@@ -226,7 +247,7 @@ function buildPolylinePipeline(
       // precision collapses near z=1. In settled 2D/CV the coplanar line
       // uses "always" so it draws over the flat map without z-fighting.
       depthCompare: noDepthTest ? "always" : "less-equal",
-    },
+    }),
   });
 }
 
@@ -432,6 +453,48 @@ function repackPolylineDirty(
   // hoisted out of the per-primitive loop below, mirroring the WebGL
   // reference's hoist at renderBufferPolylineCollection.js:174.
   const widthInMeters = collection.widthUnits === "meters";
+  collection.get(dirtyOffset, scratchPolyline);
+  const dirtyStartVertex = scratchPolyline.vertexOffset;
+  collection.get(dirtyOffset + dirtyCount - 1, scratchPolyline);
+  const dirtyVertexCount =
+    scratchPolyline.vertexOffset +
+    scratchPolyline.vertexCount -
+    dirtyStartVertex;
+  const positionView = collection._positionView;
+  const useBatchPositionEncode =
+    !reproject &&
+    normDivisor === 0 &&
+    dirtyVertexCount >= effectivePolylineEncodeThreshold(collection) &&
+    positionView instanceof Float64Array;
+  if (useBatchPositionEncode) {
+    let bridge = cache.rteBridge;
+    if (!bridge) {
+      bridge = new (
+        WasmRTEBridge as unknown as new () => WasmRTEBridgeInstance
+      )();
+      cache.rteBridge = bridge;
+      void bridge.loadWasm();
+    }
+    const scratchLen = dirtyVertexCount * 3;
+    if (!cache.rteHighScratch || cache.rteHighScratch.length < scratchLen) {
+      cache.rteHighScratch = new Float32Array(scratchLen);
+      cache.rteLowScratch = new Float32Array(scratchLen);
+    }
+    bridge.batchEncodeRange(
+      positionView,
+      dirtyStartVertex,
+      dirtyVertexCount,
+      cache.rteHighScratch,
+      cache.rteLowScratch!,
+      0,
+    );
+    cache.wasmEncodeRepacks = (cache.wasmEncodeRepacks ?? 0) + 1;
+  } else {
+    cache.scalarEncodeRepacks = (cache.scalarEncodeRepacks ?? 0) + 1;
+  }
+  const rteHighScratch = cache.rteHighScratch;
+  const rteLowScratch = cache.rteLowScratch;
+
   for (let i = dirtyOffset; i < dirtyOffset + dirtyCount; i++) {
     collection.get(i, scratchPolyline);
     if (!scratchPolyline._dirty && !tracker.full && !force) {
@@ -555,9 +618,65 @@ function repackPolylineDirty(
         iOffset += 6;
       }
 
-      EncodedCartesian3.fromCartesian(scratchCart, scratchEnc);
-      EncodedCartesian3.fromCartesian(scratchPrev, scratchPrevEnc);
-      EncodedCartesian3.fromCartesian(scratchNext, scratchNextEnc);
+      if (useBatchPositionEncode && rteHighScratch && rteLowScratch) {
+        const cOff = (scratchPolyline.vertexOffset - dirtyStartVertex + j) * 3;
+        scratchEnc.high.x = rteHighScratch[cOff];
+        scratchEnc.high.y = rteHighScratch[cOff + 1];
+        scratchEnc.high.z = rteHighScratch[cOff + 2];
+        scratchEnc.low.x = rteLowScratch[cOff];
+        scratchEnc.low.y = rteLowScratch[cOff + 1];
+        scratchEnc.low.z = rteLowScratch[cOff + 2];
+
+        if (isFirst) {
+          scratchPrevEnc.high.x = Math.fround(scratchPrev.x);
+          scratchPrevEnc.high.y = Math.fround(scratchPrev.y);
+          scratchPrevEnc.high.z = Math.fround(scratchPrev.z);
+          scratchPrevEnc.low.x = Math.fround(
+            scratchPrev.x - scratchPrevEnc.high.x,
+          );
+          scratchPrevEnc.low.y = Math.fround(
+            scratchPrev.y - scratchPrevEnc.high.y,
+          );
+          scratchPrevEnc.low.z = Math.fround(
+            scratchPrev.z - scratchPrevEnc.high.z,
+          );
+        } else {
+          const pOff = cOff - 3;
+          scratchPrevEnc.high.x = rteHighScratch[pOff];
+          scratchPrevEnc.high.y = rteHighScratch[pOff + 1];
+          scratchPrevEnc.high.z = rteHighScratch[pOff + 2];
+          scratchPrevEnc.low.x = rteLowScratch[pOff];
+          scratchPrevEnc.low.y = rteLowScratch[pOff + 1];
+          scratchPrevEnc.low.z = rteLowScratch[pOff + 2];
+        }
+
+        if (isLast) {
+          scratchNextEnc.high.x = Math.fround(scratchNext.x);
+          scratchNextEnc.high.y = Math.fround(scratchNext.y);
+          scratchNextEnc.high.z = Math.fround(scratchNext.z);
+          scratchNextEnc.low.x = Math.fround(
+            scratchNext.x - scratchNextEnc.high.x,
+          );
+          scratchNextEnc.low.y = Math.fround(
+            scratchNext.y - scratchNextEnc.high.y,
+          );
+          scratchNextEnc.low.z = Math.fround(
+            scratchNext.z - scratchNextEnc.high.z,
+          );
+        } else {
+          const nOff = cOff + 3;
+          scratchNextEnc.high.x = rteHighScratch[nOff];
+          scratchNextEnc.high.y = rteHighScratch[nOff + 1];
+          scratchNextEnc.high.z = rteHighScratch[nOff + 2];
+          scratchNextEnc.low.x = rteLowScratch[nOff];
+          scratchNextEnc.low.y = rteLowScratch[nOff + 1];
+          scratchNextEnc.low.z = rteLowScratch[nOff + 2];
+        }
+      } else {
+        EncodedCartesian3.fromCartesian(scratchCart, scratchEnc);
+        EncodedCartesian3.fromCartesian(scratchPrev, scratchPrevEnc);
+        EncodedCartesian3.fromCartesian(scratchNext, scratchNextEnc);
+      }
 
       // WebGL's texCoord (renderBufferPolylineCollection.js packs j / (jl - 1)),
       // stored unaltered: BufferPolylineMaterialVS.glsl takes usePrevious from
@@ -926,6 +1045,7 @@ export function destroyWebGPUBufferPolylineCollection(
     cache.changeTracker = undefined;
   }
   destroyPickIds(cache);
+  cache.rteBridge?.destroy();
   cache.cameraUBO.destroy();
   cache.paramsUBO.destroy();
   cache.positionHigh.destroy();

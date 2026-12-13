@@ -23,6 +23,10 @@ import {
   texture,
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
+import {
+  createIdentityBlitPipeline,
+  IdentityBlitColorMode,
+} from "./WebGPUPostProcessFormatPipelines.js";
 
 const FINAL_BLIT_WGSL = /* wgsl */ `
 struct VertexOutput {
@@ -77,14 +81,79 @@ export interface EnvironmentalCompositionState {
   sourceView: GPUTextureView | null;
   targetView: GPUTextureView | null;
   wrote: boolean;
+  format?: GPUTextureFormat;
+}
+
+export interface PreTonemapHdrCompositionResult {
+  colorView: GPUTextureView;
+  colorTexture: GPUTexture;
+}
+
+interface HdrEnvironmentalCompositorCache {
+  device: GPUDevice;
+  width: number;
+  height: number;
+  sideATexture: GPUTexture;
+  sideAView: GPUTextureView;
+  pingTexture: GPUTexture;
+  pingView: GPUTextureView;
+  blitSampler: GPUSampler;
+  blitBindGroupLayout: GPUBindGroupLayout;
+  blitPipeline: GPURenderPipeline;
+  blitSourceView: GPUTextureView | null;
+  blitBindGroup: GPUBindGroup | null;
+  state: EnvironmentalCompositionState;
 }
 
 export type EnvironmentalWeatherRoute =
   "offscreen-before-fog" | "present-then-canvas" | "direct-canvas";
 
+export interface EnvironmentalPresentationPlan {
+  readonly mode: "bypass-final-blit" | "ping-pong-then-blit";
+  readonly needsPingTexture: boolean;
+  readonly needsFinalBlit: boolean;
+}
+
+/**
+ * Pure presentation routing policy for environmental fullscreen effects.
+ * A single fullscreen effect without in-place weather or following fog writes
+ * directly to the final target without allocating a ping texture or running
+ * `FINAL_BLIT_WGSL`.
+ */
+export function resolveEnvironmentalPresentationPlan(options: {
+  fullscreenStageCount: number;
+  hasInPlaceWeather: boolean;
+  fogFollows: boolean;
+}): EnvironmentalPresentationPlan {
+  const { fullscreenStageCount, hasInPlaceWeather, fogFollows } = options;
+  if (fullscreenStageCount <= 0) {
+    return {
+      mode: "bypass-final-blit",
+      needsPingTexture: false,
+      needsFinalBlit: false,
+    };
+  }
+  if (fullscreenStageCount === 1 && !hasInPlaceWeather && !fogFollows) {
+    return {
+      mode: "bypass-final-blit",
+      needsPingTexture: false,
+      needsFinalBlit: false,
+    };
+  }
+  return {
+    mode: "ping-pong-then-blit",
+    needsPingTexture: true,
+    needsFinalBlit: true,
+  };
+}
+
 const compositorCaches = new WeakMap<
   CesiumGraphicsContext,
   EnvironmentalCompositorCache
+>();
+const hdrCompositorCaches = new WeakMap<
+  CesiumGraphicsContext,
+  HdrEnvironmentalCompositorCache
 >();
 
 function createCompositorCache(
@@ -265,7 +334,174 @@ export function beginEnvironmentalEffectsComposition(
   state.sourceView = snapshotView;
   state.targetView = cache.pingView;
   state.wrote = false;
+  state.format = cache.format;
   return state;
+}
+
+function ensureHdrCompositorCache(
+  context: CesiumGraphicsContext,
+  width: number,
+  height: number,
+): HdrEnvironmentalCompositorCache | null {
+  const contextState = context as unknown as {
+    _device?: GPUDevice | null;
+  };
+  const device = contextState._device;
+  if (!device || width <= 0 || height <= 0) {
+    return null;
+  }
+  const previous = hdrCompositorCaches.get(context);
+  if (
+    previous &&
+    previous.device === device &&
+    previous.width === width &&
+    previous.height === height
+  ) {
+    return previous;
+  }
+  previous?.sideATexture.destroy();
+  previous?.pingTexture.destroy();
+  const usage =
+    GPUTextureUsage.RENDER_ATTACHMENT |
+    GPUTextureUsage.TEXTURE_BINDING |
+    GPUTextureUsage.COPY_SRC;
+  const sideATexture = device.createTexture({
+    label: "EnvironmentalEffects HDR side A",
+    size: { width, height, depthOrArrayLayers: 1 },
+    format: "rgba16float",
+    usage,
+    sampleCount: 1,
+  });
+  const sideAView = sideATexture.createView({
+    label: "EnvironmentalEffects HDR side A view",
+  });
+  const pingTexture = device.createTexture({
+    label: "EnvironmentalEffects HDR ping",
+    size: { width, height, depthOrArrayLayers: 1 },
+    format: "rgba16float",
+    usage,
+    sampleCount: 1,
+  });
+  const pingView = pingTexture.createView({
+    label: "EnvironmentalEffects HDR ping view",
+  });
+  const blitSampler = device.createSampler({
+    label: "EnvironmentalEffects HDR blit sampler",
+    magFilter: "linear",
+    minFilter: "linear",
+    addressModeU: "clamp-to-edge",
+    addressModeV: "clamp-to-edge",
+  });
+  const { pipeline: blitPipeline, bindGroupLayout: blitBindGroupLayout } =
+    createIdentityBlitPipeline(
+      device,
+      "rgba16float",
+      IdentityBlitColorMode.IDENTITY,
+    );
+  const next: HdrEnvironmentalCompositorCache = {
+    device,
+    width,
+    height,
+    sideATexture,
+    sideAView,
+    pingTexture,
+    pingView,
+    blitSampler,
+    blitBindGroupLayout,
+    blitPipeline,
+    blitSourceView: null,
+    blitBindGroup: null,
+    state: {
+      snapshotView: sideAView,
+      pingView,
+      sourceView: sideAView,
+      targetView: pingView,
+      wrote: false,
+      format: "rgba16float",
+    },
+  };
+  hdrCompositorCaches.set(context, next);
+  return next;
+}
+
+/**
+ * Initialize a pre-tonemap linear-HDR (`rgba16float`) composition graph from
+ * `resolvedSceneColorView`. Uses a shader blit (`createIdentityBlitPipeline`)
+ * instead of `copyTextureToTexture` so `rg11b10ufloat` scene targets widen to
+ * `rgba16float` without WebGPU validation errors.
+ */
+export function beginPreTonemapHdrEnvironmentalComposition(
+  context: CesiumGraphicsContext,
+  resolvedSceneColorView: GPUTextureView,
+  width: number,
+  height: number,
+): EnvironmentalCompositionState | null {
+  const cache = ensureHdrCompositorCache(context, width, height);
+  const hdrContext = context as unknown as {
+    _currentCommandEncoder?: GPUCommandEncoder | null;
+    endCurrentRenderPass?: () => void;
+  };
+  const encoder = hdrContext._currentCommandEncoder;
+  if (!cache || !encoder) {
+    return null;
+  }
+  hdrContext.endCurrentRenderPass?.();
+  if (cache.blitSourceView !== resolvedSceneColorView || !cache.blitBindGroup) {
+    cache.blitBindGroup = cache.device.createBindGroup({
+      label: "EnvironmentalEffects HDR pre-blit bind group",
+      layout: cache.blitBindGroupLayout,
+      entries: [
+        { binding: 0, resource: resolvedSceneColorView },
+        { binding: 1, resource: cache.blitSampler },
+      ],
+    });
+    cache.blitSourceView = resolvedSceneColorView;
+  }
+  const pass = encoder.beginRenderPass({
+    label: "EnvironmentalEffects HDR scene widen blit",
+    colorAttachments: [
+      {
+        view: cache.sideAView,
+        loadOp: "clear",
+        storeOp: "store",
+        clearValue: { r: 0, g: 0, b: 0, a: 1 },
+      },
+    ],
+  });
+  pass.setPipeline(cache.blitPipeline);
+  pass.setBindGroup(0, cache.blitBindGroup);
+  pass.draw(3);
+  pass.end();
+
+  const state = cache.state;
+  state.snapshotView = cache.sideAView;
+  state.pingView = cache.pingView;
+  state.sourceView = cache.sideAView;
+  state.targetView = cache.pingView;
+  state.wrote = false;
+  state.format = "rgba16float";
+  return state;
+}
+
+/** Resolve the active pre-tonemap HDR color view and backing texture. */
+export function resolvePreTonemapHdrCompositionResult(
+  context: CesiumGraphicsContext,
+  state: EnvironmentalCompositionState | null,
+): PreTonemapHdrCompositionResult | null {
+  if (!state?.wrote || !state.sourceView) {
+    return null;
+  }
+  const cache = hdrCompositorCaches.get(context);
+  if (!cache) {
+    return null;
+  }
+  if (state.sourceView === cache.sideAView) {
+    return { colorView: cache.sideAView, colorTexture: cache.sideATexture };
+  }
+  if (state.sourceView === cache.pingView) {
+    return { colorView: cache.pingView, colorTexture: cache.pingTexture };
+  }
+  return null;
 }
 
 /**
@@ -353,6 +589,11 @@ export function destroyEnvironmentalEffectsCompositor(
   cache?.pingTexture.destroy();
   compositorCaches.delete(context);
 
+  const hdrCache = hdrCompositorCaches.get(context);
+  hdrCache?.sideATexture.destroy();
+  hdrCache?.pingTexture.destroy();
+  hdrCompositorCaches.delete(context);
+
   // The snapshot is side A of this graph even though allocation lives in the
   // scene-renderer resource step. Clear both sides together so a pooled device
   // cannot retain one canvas-sized texture after Context teardown, and device
@@ -363,6 +604,7 @@ export function destroyEnvironmentalEffectsCompositor(
     _postProcessSnapshotWidth?: number;
     _postProcessSnapshotHeight?: number;
     _postProcessSnapshotDevice?: GPUDevice | null;
+    _postProcessSnapshotFormat?: GPUTextureFormat | null;
   };
   snapshotOwner._postProcessSnapshotTexture?.destroy();
   snapshotOwner._postProcessSnapshotTexture = null;
@@ -370,4 +612,5 @@ export function destroyEnvironmentalEffectsCompositor(
   snapshotOwner._postProcessSnapshotWidth = 0;
   snapshotOwner._postProcessSnapshotHeight = 0;
   snapshotOwner._postProcessSnapshotDevice = null;
+  snapshotOwner._postProcessSnapshotFormat = null;
 }

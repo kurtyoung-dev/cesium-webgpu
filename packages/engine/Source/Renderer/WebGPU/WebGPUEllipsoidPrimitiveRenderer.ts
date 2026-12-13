@@ -36,6 +36,7 @@ import {
 } from "./WebGPUPickCommandHelpers.js";
 import { ShaderDefine, ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
+import { descriptorToGPU } from "./WebGPUPipelineDescriptorUtils.js";
 import {
   isWebGPULogDepthActive,
   isWebGPUPickLogDepthActive,
@@ -676,41 +677,12 @@ function tryResolveEllipsoidPipelines(
   // Fallback: no central cache (e.g. WebGL-backed graphics context). Mirror
   // the historical synchronous path so behavior matches pre-migration.
   cache.pipeline = device.createRenderPipeline(
-    descriptorToGPU(resources.colorDescriptor),
+    descriptorToGPU(resources.colorDescriptor, device),
   );
   cache.pickPipeline = device.createRenderPipeline(
-    descriptorToGPU(resources.pickDescriptor),
+    descriptorToGPU(resources.pickDescriptor, device),
   );
   return true;
-}
-
-/**
- * Convert our cache-friendly descriptor back into the WebGPU descriptor
- * shape for the fallback path. Only used when `pipelineCache` is null —
- * i.e. when we couldn't route through the central cache.
- */
-function descriptorToGPU(
-  d: WebGPURenderPipelineDescriptor,
-): GPURenderPipelineDescriptor {
-  return {
-    label: d.name,
-    layout: d.layout ?? "auto",
-    vertex: {
-      module: d.vertex.module,
-      entryPoint: d.vertex.entryPoint,
-      buffers: d.vertex.buffers,
-    },
-    fragment: d.fragment
-      ? {
-          module: d.fragment.module,
-          entryPoint: d.fragment.entryPoint,
-          targets: d.fragment.targets,
-        }
-      : undefined,
-    primitive: d.primitive,
-    depthStencil: d.depthStencil,
-    multisample: d.multisample,
-  };
 }
 
 function packCameraUniforms(

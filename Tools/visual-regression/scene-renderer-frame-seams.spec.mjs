@@ -498,9 +498,9 @@ test("3c mutation (absence): restoring the silent catch turns 3a red", async () 
         "        // A run of one still failed to draw, so report it through",
       );
       assert.ok(start > 0, "anchor moved");
-      const tail = source.indexOf("        }\n      }\n", start);
+      const tail = source.indexOf("      }\n", start);
       assert.ok(tail > start, "catch-body tail anchor moved");
-      return `${source.slice(0, start)}        void e;\n${source.slice(tail + "        }\n".length)}`;
+      return `${source.slice(0, start)}        void e;\n${source.slice(tail)}`;
     },
     "report-absence",
     "WebGPUSceneRendererCommandBatch.ts",
@@ -515,17 +515,12 @@ test("3c mutation (absence): restoring the silent catch turns 3a red", async () 
 test("3d mutation (inertness): an unreachable report turns 3a red", async () => {
   const module = await importRenderer(
     (source) => {
-      // Four sites in this file share this shape. Anchor to the run-of-one
-      // report's own comment first, or the mutation lands on an unrelated one
-      // and the test passes while proving nothing.
-      const start = source.indexOf(
-        "        // A run of one still failed to draw, so report it through",
-      );
-      assert.ok(start > 0, "run-of-one report anchor moved");
-      const anchor = "        if (!warned.has(key)) {";
+      const start = source.indexOf("function _warnCommandFailure(");
+      assert.ok(start > 0, "_warnCommandFailure anchor moved");
+      const anchor = "  if (!warned.has(key)) {";
       const at = source.indexOf(anchor, start);
       assert.ok(at > start, "dedupe gate anchor moved");
-      return `${source.slice(0, at)}        if (false && !warned.has(key)) {${source.slice(at + anchor.length)}`;
+      return `${source.slice(0, at)}  if (false && !warned.has(key)) {${source.slice(at + anchor.length)}`;
     },
     "report-inertness",
     "WebGPUSceneRendererCommandBatch.ts",

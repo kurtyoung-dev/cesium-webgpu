@@ -13,11 +13,6 @@ import {
   createPackedMaterialUploadState,
   uploadPackedMaterialUniformsIfChanged,
 } from "./WebGPUModelMaterialAndLightPack.js";
-import {
-  scratchCameraMC,
-  scratchEncodedCamera,
-  scratchInverseModel,
-} from "./WebGPUModelCameraAndCapturePack.js";
 import type {
   ModelCommandShadowFlags,
   ModelShadowCastUniformHost,
@@ -25,6 +20,9 @@ import type {
 } from "./WebGPUModelTypes.js";
 
 const scratchShadowModelLinear = new Matrix4();
+const scratchEncodedCamera = new EncodedCartesian3();
+const scratchInverseModel = new Matrix4();
+const scratchCameraMC = new Cartesian3();
 
 const disabledModelCommandShadowFlags: ModelCommandShadowFlags = Object.freeze({
   castShadows: false,
@@ -125,11 +123,6 @@ export function getCurrentModelLightShadowMap(
   return undefined;
 }
 
-/**
- * Packs and uploads one model-shadow transform only when its exact bytes changed.
- * The host owns both the buffer and the comparison state, so identity nodes can
- * share the model host while articulated nodes retain independent transforms.
- */
 export function updateModelShadowCastUniform(
   device: GPUDevice,
   host: ModelShadowCastUniformHost,
@@ -243,12 +236,6 @@ declare global {
   }
 }
 
-/**
- * Publish exactly one capture record per model per logical frame. Pick and
- * offscreen mini-frames can reuse the scene frame number after the main render;
- * replacing that model's prior record prevents the next environment capture
- * from replaying both stale and freshly-promoted bind entries.
- */
 export function upsertModelCapturePublishEntry(
   models: SceneCaptureModelsLike["models"],
   entry: SceneCaptureModelsLike["models"][number],
@@ -261,3 +248,11 @@ export function upsertModelCapturePublishEntry(
   }
   models.push(entry);
 }
+
+/**
+ * Frame-owned mip-generation sink (`WebGPUContext.enqueueTextureMipGeneration`).
+ * A texture upgraded to a real mip chain in the `createGPUTextureFromReader`
+ * fallback registers its blit here so the mips are generated in the shared
+ * pre-frame `"TextureMipPreparation"` submit, never in a private
+ * `queue.submit` issued from draw emission.
+ */

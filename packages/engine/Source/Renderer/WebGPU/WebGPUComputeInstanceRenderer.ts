@@ -81,8 +81,11 @@ import { mapAndRead } from "./WebGPUBufferMapper.js";
 import { ShaderDefine, ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
+import { fnv1a32Hex as fnv1a32 } from "./WebGPUAlignmentAndMathUtils.js";
+import { createQuadVB } from "./WebGPUUnitGeometryCache.js";
 import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
 import { getAvailableFrameCommandEncoder } from "./WebGPUFrameCommandEncoder.js";
+import { resolveSceneDepthStencil } from "./WebGPUDepthConfig.js";
 import type {
   WebGPURenderPipelineCache,
   WebGPURenderPipelineDescriptor,
@@ -129,17 +132,6 @@ function getOrCreateComposedModule(
     cache.set(composedSource, module);
   }
   return module;
-}
-
-// FNV-1a 32-bit — used only for human-readable module labels and pipeline
-// cache names (the module cache itself keys on the full source string).
-function fnv1a32(str: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < str.length; i++) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0).toString(16).padStart(8, "0");
 }
 
 /**
@@ -310,18 +302,6 @@ const QUAD_VERTEX_LAYOUT: GPUVertexBufferLayout[] = [
   },
 ];
 
-function createQuadVB(device: GPUDevice): GPUBuffer {
-  // [-1,1] quad, 2 triangles, 6 vertices — same shape as the cloud quad.
-  const v = new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]);
-  const buf = device.createBuffer({
-    label: "ComputeInstance quad VB",
-    size: v.byteLength,
-    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-  });
-  device.queue.writeBuffer(buf, 0, v);
-  return buf;
-}
-
 /**
  * Uploads the collection's flat per-instance parameter lanes only when the
  * collection is dirty through add, edit, or removeAll operations.
@@ -444,7 +424,7 @@ function tryResolveRenderPipeline(
         }
       : undefined,
     primitive: desc.primitive,
-    depthStencil: desc.depthStencil,
+    depthStencil: resolveSceneDepthStencil(device, desc.depthStencil),
     multisample: desc.multisample,
   });
   return true;
@@ -553,7 +533,7 @@ function tryResolveVelocityPipeline(
         }
       : undefined,
     primitive: desc.primitive,
-    depthStencil: desc.depthStencil,
+    depthStencil: resolveSceneDepthStencil(device, desc.depthStencil),
   });
   return true;
 }
@@ -672,7 +652,7 @@ function tryResolvePickPipeline(
         }
       : undefined,
     primitive: desc.primitive,
-    depthStencil: desc.depthStencil,
+    depthStencil: resolveSceneDepthStencil(device, desc.depthStencil),
   });
   return true;
 }

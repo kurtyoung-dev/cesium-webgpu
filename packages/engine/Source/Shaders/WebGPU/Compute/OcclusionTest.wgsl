@@ -13,24 +13,21 @@
 // Dispatched once per frame after Hi-Z build, ~0.1ms for 10K commands.
 // Each thread tests one command.
 
+override OVR_REVERSE_Z: bool = false;
+
 struct OcclusionParams {
   viewProjectionMatrix: mat4x4<f32>,
   screenWidth: f32,
   screenHeight: f32,
   nearPlane: f32,
   farPlane: f32,
-  hiZMipLevels: u32,
+  // Low 16 bits: pyramid mip count. Bit 16: 1u when log-depth is active.
+  // Bit 17: 1u when Reverse-Z (`near = 1.0`, `far = 0.0`) is active.
+  hiZMipLevelsAndFlags: u32,
   commandCount: u32,
-  // FORK-41 (Batch 291) — log-depth reconciliation. The renderer-wide
-  // log-depth buffer stores `log2(eyeDist - near + 1) * logDepthFactor`
-  // in the depth attachment, so the Hi-Z pyramid (built from that
-  // attachment) is in LOG-DEPTH space. The sphere's nearest depth MUST
-  // be encoded the same way or every `sphereNearZ > maxHiZ` test
-  // collapses to all-visible (hitRatio=0). `logDepthEnabled` is 1 when
-  // the active frustum uses the log-depth buffer (the common case);
-  // `logDepthFactor` is `czm_oneOverLog2FarDepthFromNearPlusOne` =
-  // 1 / log2((far - near) + 1).
-  logDepthEnabled: u32,
+  // Perspective vertical scale `projection[1][1] = cot(fovy / 2)`. Defaults to
+  // 1.0 when omitted by callers.
+  projScaleY: f32,
   logDepthFactor: f32,
 }
 
@@ -80,10 +77,11 @@ fn projectSphereToScreen(
 
   let ndc = clipPos.xyz / clipPos.w;
 
-  // Compute screen-space radius (approximate)
-  // Use the projected size: radius / distance * screenHeight
+  // Compute conservative screen-space radius using vertical focal scale cot(fovy / 2).
   let distance = clipPos.w;
-  let screenRadius = (radius / distance) * params.screenHeight * 0.5;
+  let focalScaleY = select(1.0, params.projScaleY, params.projScaleY > 0.0);
+  let screenRadius =
+    (radius / distance) * focalScaleY * params.screenHeight * 0.5;
 
   // Convert to UV coordinates
   let centerUV = ndcToUV(ndc);
@@ -109,14 +107,16 @@ fn computeMipLevel(screenRect: vec4<f32>) -> u32 {
 
   // Mip level = log2(maxDim) — sample at a resolution where the rect
   // covers ~1 texel (conservative test)
+  let mipLevels = max(params.hiZMipLevelsAndFlags & 0xffffu, 1u);
   let mip = u32(ceil(log2(max(maxDim, 1.0))));
-  return min(mip, params.hiZMipLevels - 1u);
+  return min(mip, mipLevels - 1u);
 }
 
 @compute @workgroup_size(256, 1, 1)
 fn computeMain(
   @builtin(global_invocation_id) globalId: vec3<u32>,
 ) {
+  _ = OVR_REVERSE_Z;
   let commandIndex = globalId.x;
   if (commandIndex >= params.commandCount) {
     return;
@@ -178,9 +178,18 @@ fn computeMain(
   let d01 = textureLoad(hiZTexture, clamp(vec2<i32>(minCoord.x, maxCoord.y), vec2<i32>(0), vec2<i32>(hiZSize) - 1), mip).r;
   let d11 = textureLoad(hiZTexture, clamp(maxCoord, vec2<i32>(0), vec2<i32>(hiZSize) - 1), mip).r;
 
-  // Maximum Hi-Z depth in the bounding rectangle, in the SAME depth space
-  // the depth attachment was written in (log-depth when enabled).
-  let maxHiZ = max(max(d00, d10), max(d01, d11));
+  let logDepthEnabled = (params.hiZMipLevelsAndFlags & 0x10000u) != 0u;
+  let reverseZ =
+    !logDepthEnabled &&
+    (OVR_REVERSE_Z || ((params.hiZMipLevelsAndFlags & 0x20000u) != 0u));
+
+  // Conservative farthest Hi-Z depth in the bounding rectangle (`max` for
+  // Forward-Z where 1 = far, `min` for Reverse-Z where 0 = far).
+  let farHiZ = select(
+    max(max(d00, d10), max(d01, d11)),
+    min(min(d00, d10), min(d01, d11)),
+    reverseZ,
+  );
 
   // Compute the sphere's NEAREST depth in the depth-buffer space.
   let sphereClip = projectToNDC(center);
@@ -192,32 +201,38 @@ fn computeMain(
   }
 
   var sphereNearZ: f32;
-  if (params.logDepthEnabled != 0u) {
-    // ── Log-depth space (renderer-wide default) ──
-    // The depth attachment stores, per the csm_writeLogDepth contract:
-    //   fragDepth = log2((eyeDist - near) + 1.0) * logDepthFactor
-    // where `eyeDist` is the positive eye-space distance (perspective w)
-    // and `logDepthFactor = 1 / log2((far - near) + 1)`. clipPos.w IS that
-    // positive eye distance, so the sphere's nearest eye distance is
-    // `w - radius`. Encode it identically so the comparison is apples-to-
-    // apples. Clamp `depthFromNearPlusOne` to >= 1 so log2 stays >= 0
-    // (matches the near-plane clamp the fragment path relies on).
+  if (logDepthEnabled) {
     let nearestEyeDist = sphereClip.w - radius;
     let depthFromNearPlusOne = max((nearestEyeDist - params.nearPlane) + 1.0, 1.0);
     sphereNearZ = clamp(log2(depthFromNearPlusOne) * params.logDepthFactor, 0.0, 1.0);
+  } else if (reverseZ) {
+    let span = max(params.farPlane - params.nearPlane, 1e-6);
+    if (params.viewProjectionMatrix[3][3] != 0.0) {
+      sphereNearZ = clamp((sphereClip.z / sphereClip.w) + (radius / span), 0.0, 1.0);
+    } else {
+      let dNear = sphereClip.w - radius;
+      if (dNear <= params.nearPlane) {
+        sphereNearZ = 1.0;
+      } else {
+        sphereNearZ = clamp(
+          (params.nearPlane * (params.farPlane - dNear)) / (dNear * span),
+          0.0,
+          1.0,
+        );
+      }
+    }
   } else {
-    // ── Linear NDC space (non-log frustum, e.g. the closest frustum where
-    // Cesium disables the log-depth buffer) ──
     // Nearest point on sphere (center - radius along view direction).
     sphereNearZ = (sphereClip.z / sphereClip.w) - (radius / sphereClip.w);
     sphereNearZ = clamp(sphereNearZ, 0.0, 1.0);
   }
 
-  // Occlusion test: if the sphere's NEAREST depth is still BEHIND (greater
-  // than) the FARTHEST drawn depth in its screen footprint, every fragment
-  // of the sphere is hidden → OCCLUDED. WebGPU/Cesium convention: depth
-  // 0 = near, 1 = far; greater = farther.
-  if (sphereNearZ > maxHiZ) {
+  let occluded = select(
+    sphereNearZ > farHiZ,
+    sphereNearZ < farHiZ,
+    reverseZ,
+  );
+  if (occluded) {
     visibility[commandIndex] = 0u; // OCCLUDED
   } else {
     visibility[commandIndex] = 1u; // VISIBLE

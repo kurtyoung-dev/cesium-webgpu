@@ -1,11 +1,12 @@
 import {
   Cartesian3,
   Color,
-  defined,
-  destroyObject,
   Ellipsoid,
   Frozen,
   Matrix4,
+  defined,
+  destroyObject,
+  oneTimeWarning,
 } from "@cesium/core";
 import Transforms from "../Core/Transforms.js";
 import VerticalDatum from "../Core/VerticalDatum.js";
@@ -18,7 +19,14 @@ import {
 import {
   attachOceanPrimitiveExtendedApi,
   initOceanExtendedState,
+  updateOceanPrimitiveSynopticAndCelestialState,
 } from "./OceanSpectrumProperties.js";
+import {
+  attachOceanPrimitiveCdlodApi,
+  initOceanCdlodState,
+  resolveEffectiveWholeEarthCdlod,
+  updateOceanCdlodFrame,
+} from "./OceanCdlodHelper.js";
 import {
   cloneSimulationEpoch,
   computeSeaLevelOffset,
@@ -26,7 +34,9 @@ import {
   resolveCelestialReflection,
   resolveOceanSimulationSeconds,
 } from "./OceanSurfacePrimitiveHelpers.js";
+import { selectOceanAnchorView } from "./OceanSurfaceAnchor.js";
 import { packOceanVesselWakes } from "./OceanVesselWakePacker.js";
+import { updateOceanPrimitiveCoastalSwe } from "./CoastalShallowWaterSolver.js";
 
 /**
  * An opt-in GPU FFT spectral ocean surface. A camera-anchored ENU grid patch is
@@ -138,6 +148,7 @@ function OceanSurfacePrimitive(options) {
   this._resolutionN = 256;
   this._patchLength = options.patchLength ?? 250.0;
   initOceanExtendedState(this, options);
+  initOceanCdlodState(this, options);
   this._patchExtent = options.patchExtent ?? 3000.0;
   this._gravity = 9.81;
   const windDir = options.windDirection ?? 0.0;
@@ -145,7 +156,7 @@ function OceanSurfacePrimitive(options) {
   this._windDirZ = Math.sin(windDir);
   this._windSpeed = options.windSpeed ?? 12.0;
   this._amplitude = options.amplitude ?? 1.0;
-  this._smallWave = 1.0;
+  this._smallWave = this._baseSmallWave ?? 1.0;
   this._dirDamp = 0.15;
   this._choppiness = options.choppiness ?? 1.0;
   this._heightScale = options.heightScale ?? 1.0;
@@ -198,6 +209,9 @@ function OceanSurfacePrimitive(options) {
   this._paramsDirty = true;
 
   // Fixed anchor reference (A0) + its ENU basis for world-anchored UVs.
+  this._activeAnchorState = undefined;
+  this._viewAnchors = undefined;
+  this._contextAnchors = undefined;
   this._a0 = undefined;
   this._a0East = new Cartesian3();
   this._a0North = new Cartesian3();
@@ -216,10 +230,13 @@ function OceanSurfacePrimitive(options) {
   this._geoidUndulationM = 0.0;
   this._tideHeightM = 0.0;
   this._surgeHeightM = 0.0;
+  this._lastTideHeightM = 0.0;
+  this._lastSurgeHeightM = 0.0;
   this._anchorHeightM = 0.0;
   this._meanSeaLevelPressure = options.meanSeaLevelPressure ?? 1013.25;
 
   this._webgpuCache = undefined;
+  this._destroyOceanResources = undefined;
   // Simulation epoch. Undefined means "adopt the first frame's scene time",
   // which gives a freshly enabled ocean a repeatable phase origin instead of
   // whatever offset the clock happens to be at. It is an origin, not a calm:
@@ -230,14 +247,9 @@ function OceanSurfacePrimitive(options) {
   this._epochPinned = defined(this._simulationEpoch);
 }
 
-/**
- * Camera height above the sea surface (metres) outside which the FFT ocean
- * sleeps: below the minimum the surface ceiling is optically extinct, above the
- * maximum the globe shader draws the ocean.
- * @private
- */
 const OCEAN_SLEEP_MIN_HEIGHT_M = -80.0;
 const OCEAN_SLEEP_MAX_HEIGHT_M = 15000.0;
+const OCEAN_ORBITAL_MAX_HEIGHT_M = 1.0e8;
 
 const scratchSubpoint = new Cartesian3();
 const scratchEnu = new Matrix4();
@@ -342,6 +354,9 @@ function transportAnchorEast(primitive, previousEast) {
  * @private
  */
 OceanSurfacePrimitive.prototype.resetAnchor = function () {
+  this._activeAnchorState = undefined;
+  this._viewAnchors = undefined;
+  this._contextAnchors = undefined;
   this._a0 = undefined;
   this._phaseOffsetX = 0.0;
   this._phaseOffsetY = 0.0;
@@ -356,8 +371,6 @@ OceanSurfacePrimitive.prototype.resetAnchor = function () {
  * feature renderer.
  */
 OceanSurfacePrimitive.prototype.update = function (frameState) {
-  frameState.oceanFftActive = false;
-  frameState.oceanFftCoreRadiusM = 0.0;
   if (!this.show) {
     return;
   }
@@ -365,7 +378,6 @@ OceanSurfacePrimitive.prototype.update = function (frameState) {
   if (!defined(context) || !context.isWebGPU) {
     return; // WebGPU-only; no-op on WebGL.
   }
-  this._lastContext = context;
 
   const ellipsoid = Ellipsoid.WGS84;
   const cameraPos = frameState.camera.positionWC;
@@ -376,6 +388,8 @@ OceanSurfacePrimitive.prototype.update = function (frameState) {
   }
 
   // Establish (or reset) the fixed anchor reference A0 + its ENU basis.
+  // Direct updates without a named context retain the primitive's implicit view.
+  selectOceanAnchorView(this, frameState.view ?? context.id ?? this);
   const patchExtent = this._patchExtent;
   const L = this._patchLength;
   if (!defined(this._a0)) {
@@ -464,16 +478,6 @@ OceanSurfacePrimitive.prototype.update = function (frameState) {
     Cartesian3.normalize(this._sunDirection, this._sunDirection);
   }
 
-  const celestial = resolveCelestialReflection(this, frameState);
-  this._celestialEnable = celestial.enable;
-  this._celestialResolvedRoughness = celestial.roughness;
-  this._celestialResolvedSunIntensity = celestial.sunIntensity;
-  this._celestialSinAngularRadius = celestial.sinAngularRadius;
-  this._celestialMoonDirection = celestial.moonDirection;
-  this._celestialMoonPhase = celestial.moonPhase;
-  this._celestialResolvedMoonIntensity = celestial.moonIntensity;
-  this._celestialMoonSinAngularRadius = celestial.moonSinAngularRadius;
-
   // Compute camera height relative to the local sea-level anchor. This is the
   // one place the FFT ocean decides to sleep: compute and surface draw stop
   // when submerged deeper than 80 m (where the surface ceiling is optically
@@ -485,12 +489,36 @@ OceanSurfacePrimitive.prototype.update = function (frameState) {
   Cartesian3.subtract(cameraPos, this._anchor, scratchDelta);
   const heightAboveSeaM = Cartesian3.dot(scratchDelta, this._up);
   this._cameraSubmergedDepthM = Math.max(0.0, -heightAboveSeaM);
+  frameState._oceanSceneWaterPrimitive = this;
+  frameState._oceanSceneWaterFrame = frameState.frameNumber;
+  const effectiveWholeEarth =
+    resolveEffectiveWholeEarthCdlod(this, heightAboveSeaM) === true;
   this._fftComputeActive =
     heightAboveSeaM >= OCEAN_SLEEP_MIN_HEIGHT_M &&
     heightAboveSeaM <= OCEAN_SLEEP_MAX_HEIGHT_M;
-  if (!this._fftComputeActive) {
+  if (
+    heightAboveSeaM < OCEAN_SLEEP_MIN_HEIGHT_M ||
+    (!this._fftComputeActive && !effectiveWholeEarth) ||
+    heightAboveSeaM > OCEAN_ORBITAL_MAX_HEIGHT_M
+  ) {
+    if (!(frameState.oceanFftCoreRadiusM > 0.0)) {
+      frameState.oceanFftActive = false;
+    }
     return;
   }
+
+  const celestial = resolveCelestialReflection(this, frameState);
+  this._celestialEnable = celestial.enable;
+  this._celestialResolvedRoughness = celestial.roughness;
+  this._celestialResolvedSunIntensity = celestial.sunIntensity;
+  this._celestialSinAngularRadius = celestial.sinAngularRadius;
+  this._celestialMoonDirection = celestial.moonDirection;
+  this._celestialMoonPhase = celestial.moonPhase;
+  this._celestialResolvedMoonIntensity = celestial.moonIntensity;
+  this._celestialMoonSinAngularRadius = celestial.moonSinAngularRadius;
+  updateOceanPrimitiveSynopticAndCelestialState(this, frameState, ellipsoid);
+
+  updateOceanCdlodFrame(this, frameState, cameraPos, ellipsoid);
 
   // The non-creating field: a standalone primitive must not build the water
   // facade of a globe that never opted in to water.
@@ -515,18 +543,42 @@ OceanSurfacePrimitive.prototype.update = function (frameState) {
     this._vesselWakeCount > 0 && defined(globeWater)
       ? globeWater.vesselWakeIntensity
       : 0.0;
+  if (this._coastalSweEnabled === true) {
+    updateOceanPrimitiveCoastalSwe(
+      this,
+      wakePhaseSeconds,
+      ellipsoid,
+      Boolean(context?.isWebGPU),
+    );
+  } else {
+    this._coastalSweSwashRunupM = 0.0;
+    this._coastalSweRollerFoam = 0.0;
+  }
 
-  const hasCommandList = Array.isArray(frameState.commandList);
-  const prevCommandCount = hasCommandList ? frameState.commandList.length : 0;
   const fr = context.getFeatureRenderer(FeatureRendererKey.FFT_OCEAN);
   if (defined(fr)) {
+    if (defined(fr.destroy)) {
+      // The primitive-wide disposer is independent of the view and its context.
+      this._destroyOceanResources = fr.destroy;
+    }
+    const commandCount = frameState.commandList?.length;
     fr.update(this, frameState);
-    frameState.oceanFftActive = hasCommandList
-      ? frameState.commandList.length > prevCommandCount
-      : true;
-    frameState.oceanFftCoreRadiusM = frameState.oceanFftActive
-      ? patchExtent * 0.7
-      : 0.0;
+    if (defined(commandCount) && frameState.commandList.length > commandCount) {
+      // The camera-centered cores overlap. Keep the widest queued surface.
+      frameState.oceanFftActive = true;
+      const activeCoreRadius = effectiveWholeEarth
+        ? 11500.0
+        : patchExtent * 0.7;
+      frameState.oceanFftCoreRadiusM = Math.max(
+        frameState.oceanFftCoreRadiusM ?? 0.0,
+        activeCoreRadius,
+      );
+    }
+  } else if (this.show) {
+    oneTimeWarning(
+      "oceanSurfacePrimitive.webgpuOnly",
+      "OceanSurfacePrimitive FFT ocean surface requires WebGPU and is ignored in WebGL2.",
+    );
   }
 };
 
@@ -609,15 +661,16 @@ OceanSurfacePrimitive.prototype.isDestroyed = function () {
  * Frees GPU resources owned by the ocean feature renderer.
  */
 OceanSurfacePrimitive.prototype.destroy = function () {
-  if (defined(this._webgpuCache)) {
-    const fr =
-      defined(this._lastContext) && this._lastContext.isWebGPU
-        ? this._lastContext.getFeatureRenderer(FeatureRendererKey.FFT_OCEAN)
-        : undefined;
-    if (defined(fr) && defined(fr.destroy)) {
-      fr.destroy(this);
-    }
+  if (
+    defined(this._coastalSweSolver) &&
+    typeof this._coastalSweSolver.destroy === "function" &&
+    !this._coastalSweSolver.isDestroyed()
+  ) {
+    this._coastalSweSolver.destroy();
   }
+  this._coastalSweSolver = undefined;
+  this._destroyOceanResources?.(this);
+  this._destroyOceanResources = undefined;
   return destroyObject(this);
 };
 
@@ -634,7 +687,7 @@ Object.defineProperties(OceanSurfacePrimitive.prototype, {
       return this._windSpeed;
     },
     set: function (v) {
-      if (typeof v === "number" && Number.isFinite(v)) {
+      if (Number.isFinite(v) && this._windSpeed !== v) {
         this._windSpeed = v;
         this._paramsDirty = true;
       }
@@ -655,10 +708,14 @@ Object.defineProperties(OceanSurfacePrimitive.prototype, {
       return Math.atan2(this._windDirZ, this._windDirX);
     },
     set: function (v) {
-      if (typeof v === "number" && Number.isFinite(v)) {
-        this._windDirX = Math.cos(v);
-        this._windDirZ = Math.sin(v);
-        this._paramsDirty = true;
+      if (Number.isFinite(v)) {
+        const east = Math.cos(v);
+        const north = Math.sin(v);
+        if (this._windDirX !== east || this._windDirZ !== north) {
+          this._windDirX = east;
+          this._windDirZ = north;
+          this._paramsDirty = true;
+        }
       }
     },
   },
@@ -741,6 +798,7 @@ Object.defineProperties(OceanSurfacePrimitive.prototype, {
 });
 
 attachOceanPrimitiveExtendedApi(OceanSurfacePrimitive);
+attachOceanPrimitiveCdlodApi(OceanSurfacePrimitive);
 
 // Named side exports so node specs can execute three laws without standing up
 // a WebGPU context: the composition ORDER of the sea-level offset (geoid ->

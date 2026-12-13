@@ -13,6 +13,8 @@
 // The shared buffer also carries `minimumDisableDepthTestDistance` and the
 // JavaScript-provided `splitPosition`.
 
+override OVR_NEAR_DEPTH_NDC: f32 = 0.0;
+
 struct CameraUniforms {
     mvpRelativeToEye: mat4x4<f32>,            // bytes 0-63
     viewportSize: vec2<f32>,                   // bytes 64-71
@@ -151,6 +153,7 @@ fn vertexMain(
     @location(5) translucencyByDistance: vec4<f32>,
     @location(6) scaleByDistance: vec4<f32>,
 ) -> VertexOutput {
+    _ = OVR_NEAR_DEPTH_NDC;
     var output: VertexOutput;
 
     let show = outColorAndShow.w;
@@ -269,18 +272,18 @@ fn vertexMain(
     if (zclipDP >= 0.0 && zclipDP <= 1.0) {
       let disableRawDP = perInstanceFlags.x;
       if (disableRawDP < 0.0) {
-          clipPos.z = 0.0;
+          clipPos.z = clipPos.w * OVR_NEAR_DEPTH_NDC;
       } else if (disableRawDP != 0.0) {
           let disableDepthSqDP = disableRawDP * disableRawDP;
           if (camDistSq < disableDepthSqDP) {
-              clipPos.z = 0.0;
+              clipPos.z = clipPos.w * OVR_NEAR_DEPTH_NDC;
           }
       } else if (camera.minimumDisableDepthTestDistance != 0.0) {
           let frameMinSqDP =
               camera.minimumDisableDepthTestDistance *
               camera.minimumDisableDepthTestDistance;
           if (camDistSq < frameMinSqDP) {
-              clipPos.z = 0.0;
+              clipPos.z = clipPos.w * OVR_NEAR_DEPTH_NDC;
           }
       }
     }
@@ -382,6 +385,17 @@ fn fragmentMain(input: VertexOutput) -> FragOutput {
         discard;
     }
 
+    //>>ifdef POINT_PRIMITIVE_OPAQUE_PASS
+    if (color.a < 0.995) {
+        discard;
+    }
+    //>>endif
+    //>>ifdef POINT_PRIMITIVE_TRANSLUCENT_PASS
+    if (color.a >= 0.995) {
+        discard;
+    }
+    //>>endif
+
     var out: FragOutput;
     out.color = color;
     //>>ifdef LOG_DEPTH
@@ -425,6 +439,7 @@ struct VelocityVertexOutput {
 
 @vertex
 fn vertexVelocityMain(input: VelocityVertexInput) -> VelocityVertexOutput {
+  _ = OVR_NEAR_DEPTH_NDC;
   var output: VelocityVertexOutput;
 
   let show = input.outColorAndShow.w;

@@ -173,12 +173,12 @@ test("E4: the built module differs from its base by the hardware clip distances 
 // the null comes back; the check must see it, for every define set.
 const MUTANTS = {
   "the fragment discard no longer reads as the transform expects": (source) => {
-    const pattern = /if \(globeClipByPlanes\([^)]*\)\) \{ discard; \}/g;
+    const pattern =
+      /if \((?:OVR_GLOBE_ALLOW_DISCARD && )?globeClipByPlanes\([^)]*\)\) \{ discard; \}/g;
     assert.ok(pattern.test(source), "mutation target not found");
     return source.replace(
-      /if \(globeClipByPlanes\(([^)]*)\)\) \{ discard; \}/g,
-      (_, argument) =>
-        `if (globeClipByPlanes(${argument})) {\n    discard;\n  }`,
+      /if \(((?:OVR_GLOBE_ALLOW_DISCARD && )?globeClipByPlanes\([^)]*\))\) \{ discard; \}/g,
+      (_, condition) => `if (${condition}) {\n    discard;\n  }`,
     );
   },
   "the vertex output loses its v_distance member": (source) => {

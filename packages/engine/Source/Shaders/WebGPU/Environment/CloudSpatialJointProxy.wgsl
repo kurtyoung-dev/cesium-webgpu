@@ -33,10 +33,21 @@ fn cloudSpatialProxyPrepareJoint(ray: vec3<f32>, sceneDepth: f32) {
       bounds[0].y > bounds[1].y || bounds[1].y > bounds[2].y ||
       cloud.cameraGeodeticHeight <= bounds[2].y) { return; }
   var limit = 1e30;
+//>>ifdef CLOUD_REVERSE_Z_DEPTH
+  if (sceneDepth > 0.0) {
+    let forward = normalize(-cloud.inverseView[2].xyz);
+    let safeNear = max(cloud.nearPlane, 1.0e-4);
+    let safeFar = max(cloud.farPlane, safeNear + 1.0);
+    let nearOverFar = safeNear / safeFar;
+    let eyeDist = safeNear / max(nearOverFar + sceneDepth * (1.0 - nearOverFar), 1.0e-12);
+    limit = eyeDist / max(dot(ray, forward), 1e-6);
+  }
+//>>else
   if (sceneDepth < .999999) {
     let forward = normalize(-cloud.inverseView[2].xyz);
     limit = logDepthToEyeDistance(sceneDepth, cloud.nearPlane, cloud.farPlane) / max(dot(ray, forward), 1e-6);
   }
+//>>endif
   if (cloud.maxRayDistance > 0.0) { limit = min(limit, cloud.maxRayDistance); }
   var starts = array<f32, 3>(0.0, 0.0, 0.0);
   var ends = starts;

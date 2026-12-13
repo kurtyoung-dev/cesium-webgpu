@@ -728,8 +728,12 @@ const MAIN_TASK_PROCESSOR_STATICS = [
 test("TaskProcessor keeps main's statics, and its module cache is empty on a page that sets nothing", async () => {
   assert.deepEqual(
     Object.getOwnPropertyNames(TaskProcessor).sort(),
-    [...MAIN_TASK_PROCESSOR_STATICS, "_wasmModuleCache"].sort(),
-    "TaskProcessor statics: main's and the module cache, no other",
+    [
+      ...MAIN_TASK_PROCESSOR_STATICS,
+      "_warmUpTransferCapability",
+      "_wasmModuleCache",
+    ].sort(),
+    "TaskProcessor statics: main's, the transfer warm-up helper, and the module cache, no other",
   );
   const before = TaskProcessor._wasmModuleCache.size;
   await initWasm({});

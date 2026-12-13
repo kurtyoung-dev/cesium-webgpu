@@ -119,8 +119,10 @@ function getRealGlobeUbPackers() {
   if (!cachedUbPackersPromise) {
     const realAllowlist = [
       "WebGPUGlobeSurfaceCameraUB.ts",
+      "WebGPUGlobeSurfaceCameraBlocksUB.ts",
       "WebGPUGlobeSurfaceWaterUB.ts",
       "WebGPUGlobeSurfaceTileUB.ts",
+      "WebGPUGlobeSurfaceTileBlocksUB.ts",
       "WebGPUGlobeSurfaceTypes.ts",
       "WebGPUGlobeTunables.ts",
       "WebGPUGlobeLightingFade.ts",

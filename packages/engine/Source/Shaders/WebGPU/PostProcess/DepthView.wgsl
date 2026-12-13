@@ -15,6 +15,8 @@ struct VertexOutput {
     @location(0) uv: vec2<f32>,
 }
 
+override OVR_REVERSE_Z: bool = false;
+
 @group(0) @binding(0) var depthTexture: texture_2d<f32>;
 @group(0) @binding(1) var depthSampler: sampler;
 
@@ -36,8 +38,16 @@ fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
     return output;
 }
 
+fn loadDepthUv(uv: vec2<f32>) -> f32 {
+    let dims = textureDimensions(depthTexture);
+    let maxCoord = vec2<i32>(max(dims, vec2<u32>(1u))) - vec2<i32>(1);
+    let coord = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), maxCoord);
+    return textureLoad(depthTexture, coord, 0).r;
+}
+
 @fragment
 fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
-    let depth = textureSample(depthTexture, depthSampler, input.uv).r;
-    return vec4<f32>(vec3<f32>(depth), 1.0);
+    let depth = loadDepthUv(input.uv);
+    let displayDepth = select(depth, 1.0 - depth, OVR_REVERSE_Z);
+    return vec4<f32>(vec3<f32>(displayDepth), 1.0);
 }

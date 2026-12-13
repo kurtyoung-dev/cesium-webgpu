@@ -237,6 +237,7 @@ const AT_RISK = [
   "WebGPUVector3DTileClampedPolylinesRenderer.js",
   // Already followed the convention; listed so a regression in them is caught.
   "WebGPUOceanRenderer.ts",
+  "WebGPUOceanCdlod.ts",
   "WebGPUCloudRenderer.ts",
   "WebGPUFlowFieldRenderer.ts",
   "WebGPUComputeInstanceRenderer.ts",
@@ -281,6 +282,11 @@ const NO_CENTRAL_CACHE = [
   "WebGPUBufferPointRenderer.ts",
   "WebGPUBufferPolygonRenderer.ts",
   "WebGPUBufferPolylineRenderer.ts",
+  // Primitive commands route through `WebGPUPrimitivePipelineCache`
+  // (`getCachedPrimitiveRenderPipeline`) instead of `WebGPURenderPipelineCache`.
+  // That device-level cache keys structurally on shader-module identity,
+  // pipeline-layout identity, vertex buffers, targets, depthStencil, primitive,
+  // and multisample (never descriptor `.name`).
   "WebGPUPrimitiveCommands.ts",
   // UP144-SNAP-WEBGPU-EDGES (C11-212 edge tier) — the edge emitter began
   // gating a module on LOG_DEPTH when it grew `fragmentSnapMain`. Traced by
@@ -291,11 +297,16 @@ const NO_CENTRAL_CACHE = [
   // a future migration onto the central cache inherits a correct name.
   "WebGPUEdgeVisibilityEmitter.ts",
   // The polyline Primitive pick companion of WebGPUPrimitiveCommands.ts: it
-  // gates its pick shader module on LOG_DEPTH, creates its one pick pipeline
-  // with `device.createRenderPipeline` and holds it on the Primitive's own
-  // polyline cache, rebuilt when the cached log-depth flag or target format
-  // differs (`ensurePolylinePickPipeline`); no central-cache reference.
+  // gates its pick shader module on LOG_DEPTH, routes its pick pipeline
+  // through `getCachedPrimitiveRenderPipeline` in `WebGPUPrimitivePipelineCache`
+  // and holds it on the Primitive's own polyline cache, rebuilt when the
+  // cached log-depth flag or target format differs (`ensurePolylinePickPipeline`);
+  // no central-cache reference.
   "WebGPUPrimitivePolylinePick.ts",
+  // Vegetation scatter manages its own collection-local render pipeline cache
+  // (`_getOrCreateRenderPipeline`) calling `device.createRenderPipeline`
+  // directly, keyed by format/sampleCount/logDepthActive/mrtActive/reverseZ.
+  "WebGPUVegetationScatterRenderer.ts",
 ];
 
 /**
@@ -364,6 +375,10 @@ const EXEMPT = new Map([
   [
     "WebGPUGlobeDerivedPassPipelines.ts",
     "the globe pipeline host surface, descriptor conversion and the synchronous capture resolve; names are built in WebGPUGlobeSurfacePipelines.ts",
+  ],
+  [
+    "WebGPUPrimitiveShaders.js",
+    "retains //>>ifdef LOG_DEPTH directives in raw shader templates (comment mention only); per-pipeline define stamping happens in WebGPUPrimitiveCommands.ts",
   ],
 ]);
 
@@ -1306,10 +1321,32 @@ test("ENUMERATION-LEDGER — every LOG_DEPTH-gated WebGPU file is declared at-ri
 for (const file of NO_CENTRAL_CACHE) {
   test(`NO-CENTRAL-CACHE — ${file} still bypasses the central pipeline cache`, async () => {
     const src = await readFile(join(WEBGPU_DIR, file), "utf8");
+    const directPipeline = /device\.createRenderPipeline/.test(src);
+    const primitiveCache = /getCachedPrimitiveRenderPipeline/.test(src);
     assert.ok(
-      /device\.createRenderPipeline/.test(src),
+      directPipeline || primitiveCache,
       `non-vacuous: ${file} no longer creates pipelines directly, so this classification is meaningless`,
     );
+    if (primitiveCache) {
+      const cacheSrc = await readFile(
+        join(WEBGPU_DIR, "WebGPUPrimitivePipelineCache.ts"),
+        "utf8",
+      );
+      assert.ok(
+        /device\.createRenderPipeline/.test(cacheSrc),
+        "non-vacuous: WebGPUPrimitivePipelineCache must call device.createRenderPipeline directly",
+      );
+      const cacheCentralRefs = [
+        ...cacheSrc.matchAll(
+          /webgpuPipelineCache|_centralPipelineCache|getPipelineSync|\bgetPipeline\(/g,
+        ),
+      ].map((m) => m[0]);
+      assert.deepEqual(
+        cacheCentralRefs,
+        [],
+        `WebGPUPrimitivePipelineCache.ts must not route through the central pipeline cache (${cacheCentralRefs.join(", ")})`,
+      );
+    }
     const centralRefs = [
       ...src.matchAll(
         /webgpuPipelineCache|_centralPipelineCache|getPipelineSync|\bgetPipeline\(/g,
@@ -1500,6 +1537,10 @@ test("GLOBE-USELOGDEPTH-REACH — the globe flips on `frameState.useLogDepth`, t
 
 test(`WRONG-MODULE-HITS — ${PIPELINE_CACHE} still carries the runtime aliasing counter`, async () => {
   const src = await readFile(join(WEBGPU_DIR, PIPELINE_CACHE), "utf8");
+  const typesSrc = await readFile(
+    join(WEBGPU_DIR, "WebGPURenderPipelineTypes.ts"),
+    "utf8",
+  );
 
   // Post-fold the counter is expected to read 0 FOREVER, which is exactly when
   // an unused instrument gets deleted as dead code. It is not dead: it is the
@@ -1515,7 +1556,7 @@ test(`WRONG-MODULE-HITS — ${PIPELINE_CACHE} still carries the runtime aliasing
   );
 
   assert.ok(
-    /wrongModuleHits\s*:\s*number/.test(src),
+    /wrongModuleHits\s*:\s*number/.test(`${src}\n${typesSrc}`),
     `${PIPELINE_CACHE}: \`wrongModuleHits\` is no longer declared on the stats type. ` +
       `It is the ONLY counter that can detect this defect at runtime — hit rate moves the ` +
       `WRONG WAY under aliasing (a collision is served as a hit).`,

@@ -3,6 +3,14 @@ import type { WebGPUPipelineConfig } from "./WebGPUDrawCommand.js";
 import type { WebGPURenderPipelineDescriptor } from "./WebGPURenderPipelineCache.js";
 import type { WebGPUPipelineRequestGuard } from "./WebGPUPipelineRequestGuard.js";
 import type { SplatPipelineResources } from "./WebGPUGaussianSplatPipelines.js";
+import type { WebGPUComputePipelineCache } from "./WebGPUComputePipelineCache.js";
+import { getAvailableFrameCommandEncoder } from "./WebGPUFrameCommandEncoder.js";
+import { WebGPURadixSortDispatcher } from "./WebGPURadixSortDispatcher.js";
+import type {
+  SplatFrustumSliceEntry,
+  SplatPrevCameraSnapshot,
+} from "./WebGPUGaussianSplatCullingAndLod.js";
+import { createQuadVB } from "./WebGPUUnitGeometryCache.js";
 
 interface GaussianSplatCache {
   uniformBuffer: GPUBuffer | null;
@@ -92,6 +100,9 @@ interface GaussianSplatCache {
   comparatorSorts: number;
   providedSortUploads: number;
   supersededSortUploads: number;
+  gpuRadixSorts?: number;
+  gpuIndirectDrawArgsBuffer?: GPUBuffer | null;
+  radixSortDispatcher?: WebGPURadixSortDispatcher | null;
   // CPU-side sorted permutation staging; reused across frames when the count
   // is unchanged. Identity until the async sort resolves.
   sortIndices: Uint32Array | null;
@@ -155,19 +166,16 @@ interface GaussianSplatCache {
   // copyBufferToBuffer then skips the per-frame CPU re-upload while the
   // revision is unchanged.
   instanceDataRevision: number;
+  // Projection/frustum/velocity/effects helpers state:
+  baseUniforms?: Float32Array<ArrayBuffer>;
+  frustumSlices?: Map<number, SplatFrustumSliceEntry>;
+  prevFrameState?: SplatPrevCameraSnapshot;
+  viewportW?: number;
+  viewportH?: number;
+  gpuSortFailed?: boolean;
   // The `instanceDataRevision` resident in `prevSplatBuffer`; `undefined` =
   // unknown or stale means re-seed. Reset on previous-buffer reallocation.
   prevBufferRevision: number | undefined;
-}
-
-function createQuadVB(device: GPUDevice): GPUBuffer {
-  const v = new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]);
-  const buf = device.createBuffer({
-    size: v.byteLength,
-    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-  });
-  device.queue.writeBuffer(buf, 0, v);
-  return buf;
 }
 
 // The only vertex buffer is the six-vertex quad at location 0. Splat
@@ -201,6 +209,7 @@ const COMPARATOR_STALL_SPLATS = 65536;
 const _reportedComparatorStall = new WeakSet<object>();
 const scratchSortDir = new Cartesian3();
 const scratchSortMV = new Matrix4();
+const scratchFullFrustumMvp = new Matrix4();
 
 /**
  * Returns the transform from splat model space to world space.
@@ -756,6 +765,117 @@ function uploadProvidedSortOrder(
   return true;
 }
 
+function sortGaussianSplatsForFrame(
+  device: GPUDevice,
+  context: unknown,
+  primitive: CesiumObjectWithWebGPUCache,
+  frameState: CesiumFrameState,
+  cache: GaussianSplatCache,
+  mvpRelativeToEye: ArrayLike<number>,
+  modelViewRelativeToEye: ArrayLike<number>,
+  encodedCameraHigh: { x: number; y: number; z: number },
+  encodedCameraLow: { x: number; y: number; z: number },
+  nearPlane: number,
+): void {
+  const passes = (
+    frameState as { passes?: { pick?: boolean; render?: boolean } }
+  )?.passes;
+  if (passes?.pick === true && passes?.render !== true) {
+    return;
+  }
+
+  const primFlags = primitive as unknown as {
+    enableGpuRadixSort?: boolean;
+    forceGpuRadixSort?: boolean;
+    gpuSortFailed?: boolean;
+  };
+  const gpuRequested =
+    primFlags.enableGpuRadixSort !== false &&
+    cache.gpuSortFailed !== true &&
+    (primFlags.forceGpuRadixSort === true || cache.splatCount >= 1024);
+
+  if (
+    gpuRequested &&
+    cache.splatBuffer &&
+    cache.sortedIndexBuffer &&
+    typeof device.createComputePipeline === "function"
+  ) {
+    if (!cache.radixSortDispatcher) {
+      const ctxCache =
+        (
+          context as {
+            webgpuComputePipelineCache?: WebGPUComputePipelineCache | null;
+          }
+        )?.webgpuComputePipelineCache ?? null;
+      cache.radixSortDispatcher = new WebGPURadixSortDispatcher(device, {
+        computePipelineCache: ctxCache,
+      });
+    }
+    const camFrustum = (
+      frameState as {
+        camera?: { frustum?: { near?: number; projectionMatrix?: Matrix4 } };
+      }
+    )?.camera?.frustum;
+    let sortMvp = mvpRelativeToEye;
+    let sortNear = nearPlane > 0 ? nearPlane : 0.1;
+    if (camFrustum?.projectionMatrix) {
+      for (let i = 0; i < 16; i++) {
+        scratchSortMV[i] = modelViewRelativeToEye[i];
+      }
+      Matrix4.multiply(
+        camFrustum.projectionMatrix,
+        scratchSortMV,
+        scratchFullFrustumMvp,
+      );
+      sortMvp = scratchFullFrustumMvp as unknown as ArrayLike<number>;
+      if (typeof camFrustum.near === "number" && camFrustum.near > 0) {
+        sortNear = camFrustum.near;
+      }
+    }
+    const frameEncoder = getAvailableFrameCommandEncoder(context);
+    const encoder =
+      frameEncoder ??
+      device.createCommandEncoder({ label: "GaussianSplat_RadixSort" });
+    const out = cache.radixSortDispatcher.preprocessAndSortGaussianSplats(
+      encoder,
+      {
+        splatBuffer: cache.splatBuffer,
+        splatCount: cache.splatCount,
+        layoutPacked: cache.layoutPacked,
+        mvpRelativeToEye: sortMvp,
+        modelViewRelativeToEye,
+        encodedCameraHigh,
+        encodedCameraLow,
+        nearPlane: sortNear,
+        frustumGuardBand: 1.5,
+        sortBackToFront: true,
+        destinationIndexBuffer: cache.sortedIndexBuffer,
+      },
+    );
+    if (!frameEncoder) {
+      device.queue.submit([encoder.finish()]);
+    }
+    if (out) {
+      cache.gpuRadixSorts = (cache.gpuRadixSorts ?? 0) + 1;
+      cache.gpuIndirectDrawArgsBuffer = out.indirectDrawArgsBuffer;
+      return;
+    }
+    cache.gpuSortFailed = true;
+    primFlags.gpuSortFailed = true;
+  }
+
+  cache.gpuIndirectDrawArgsBuffer = null;
+  if (!uploadProvidedSortOrder(device, primitive, cache)) {
+    maybeSortSplats(device, primitive, frameState, cache);
+  }
+}
+
+function destroyGpuSplatRadixSort(cache: GaussianSplatCache): void {
+  cache.radixSortDispatcher?.destroy();
+  cache.radixSortDispatcher = null;
+  cache.gpuIndirectDrawArgsBuffer = null;
+}
+
 export {
   createQuadVB,
   SPLAT_VERTEX_BUFFERS,
@@ -773,5 +893,7 @@ export {
   resolveSplatShSource,
   computeLocalSplatBoundingSphere,
   uploadProvidedSortOrder,
+  sortGaussianSplatsForFrame,
+  destroyGpuSplatRadixSort,
 };
 export type { GaussianSplatCache, PackedSplatTextureData };

@@ -30,7 +30,7 @@ struct TimeParams {
   cascadeLength0: f32,
   cascadeLength1: f32,
   cascadeLength2: f32,
-  _pad2: f32,
+  firstLayer: u32,
   _pad3: f32,
   _pad4: f32,
 };
@@ -82,7 +82,7 @@ fn evolve(@builtin(global_invocation_id) id: vec3<u32>) {
   if (id.x >= N || id.y >= N || id.z >= cascadeLimit) {
     return;
   }
-  let layer = i32(id.z);
+  let layer = i32(params.firstLayer + id.z);
   let coord = vec2<i32>(i32(id.x), i32(id.y));
   let half = i32(N) / 2;
   let mx = i32(id.x) - half;

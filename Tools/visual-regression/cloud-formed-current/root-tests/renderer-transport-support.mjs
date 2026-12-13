@@ -189,8 +189,13 @@ export async function loadRenderer(mutate = (s) => s) {
               .relative(root, args.path)
               .replaceAll("\\", "/");
             let contents = read(relative);
-            if (relative === gpu + "WebGPUProceduralCloudRenderer.ts")
-              contents = mutate(contents);
+            if (
+              relative === gpu + "WebGPUProceduralCloudRenderer.ts" ||
+              relative === gpu + "WebGPUCloudRegionalAndWeatherTextures.ts" ||
+              (mutate.length >= 2 &&
+                relative === gpu + "WebGPUCloudFrameUniformPacker.ts")
+            )
+              contents = mutate(contents, path.basename(args.path));
             return {
               contents,
               loader: args.path.endsWith(".ts") ? "ts" : "js",

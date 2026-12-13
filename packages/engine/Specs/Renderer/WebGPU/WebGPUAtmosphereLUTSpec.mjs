@@ -54,6 +54,10 @@ const LUT_SHADER_PATH = resolve(
   ENGINE_SOURCE,
   "Shaders/WebGPU/Compute/AtmosphereLUT.wgsl",
 );
+const PREPROCESSOR_PATH = resolve(
+  ENGINE_SOURCE,
+  "Renderer/WebGPU/WebGPUShaderPreprocessor.ts",
+);
 
 globalThis.GPUTextureUsage = globalThis.GPUTextureUsage ?? {
   COPY_SRC: 0x01,
@@ -381,8 +385,14 @@ function rowAltitudeFailures(output, entryPoint, params, columns) {
   return failures;
 }
 
+const { expandIncludes } = await bundle({
+  path: PREPROCESSOR_PATH,
+  source: readText(PREPROCESSOR_PATH),
+  real: ["WebGPUShaderDefines", "WebGPUWgslIncludeChunks"],
+});
+
 const shaderModule = () =>
-  compileComputeModule(readText(LUT_SHADER_PATH), {
+  compileComputeModule(expandIncludes(readText(LUT_SHADER_PATH)), {
     entryPoints: BASE_ENTRY_POINTS,
   });
 
@@ -497,7 +507,7 @@ function collect(node, visit) {
 }
 
 test("no entry point of the atmosphere LUT module sizes itself from the shared parameter block", () => {
-  const decls = parseComputeModule(readText(LUT_SHADER_PATH));
+  const decls = parseComputeModule(expandIncludes(readText(LUT_SHADER_PATH)));
   const entries = decls
     .filter((d) => d.kind === "fn" && d.attrs.compute !== undefined)
     .map((d) => d.name);

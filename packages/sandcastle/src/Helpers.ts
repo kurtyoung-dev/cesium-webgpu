@@ -65,6 +65,8 @@ function buildRendererPreamble(
 ): string {
   const statements = [
     `const _Cesium = await import("cesium");`,
+    `globalThis.Cesium = _Cesium;`,
+    `globalThis.__sandcastleFinished = false;`,
     `const _renderer = ${JSON.stringify(renderer)};`,
     `const _showFps = ${showFps};`,
     // Force the selection over whatever the demo asked for, rather than merging
@@ -149,6 +151,7 @@ ${processedCode}
 ${imports}
 // Call default actions that might have been set up
 Sandcastle.finishedLoading();
+globalThis.__sandcastleFinished = true;
 // Set Cesium on the window for use in DevTools
 window.Cesium = Cesium;
 `;

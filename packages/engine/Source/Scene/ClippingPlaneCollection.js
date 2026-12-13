@@ -307,7 +307,9 @@ class ClippingPlaneCollection {
         currentPixelCount < pixelsNeeded ||
         pixelsNeeded < 0.25 * currentPixelCount
       ) {
-        clippingPlanesTexture.destroy();
+        if (typeof clippingPlanesTexture.destroy === "function") {
+          clippingPlanesTexture.destroy();
+        }
         clippingPlanesTexture = undefined;
         this._clippingPlanesTexture = undefined;
       }
@@ -500,8 +502,14 @@ class ClippingPlaneCollection {
    * @see ClippingPlaneCollection#isDestroyed
    */
   destroy() {
-    this._clippingPlanesTexture =
-      this._clippingPlanesTexture && this._clippingPlanesTexture.destroy();
+    if (
+      this._clippingPlanesTexture &&
+      typeof this._clippingPlanesTexture.destroy === "function"
+    ) {
+      this._clippingPlanesTexture = this._clippingPlanesTexture.destroy();
+    } else {
+      this._clippingPlanesTexture = undefined;
+    }
     if (this._featureRenderer) {
       this._featureRenderer.destroy(this);
     }

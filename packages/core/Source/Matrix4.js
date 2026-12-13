@@ -855,10 +855,13 @@ class Matrix4 {
 
     const column1Row1 = 1.0 / bottom;
     const column0Row0 = column1Row1 / aspectRatio;
-    // Adapt projection based on depth range (WebGL: -1 to 1, WebGPU: 0 to 1)
+    // Adapt projection based on depth range (WebGL: -1 to 1, WebGPU: 0 to 1 or Reverse-Z 1 to 0)
     let column2Row2;
     let column3Row2;
-    if (clipSpaceConvention.depthRangeZeroToOne) {
+    if (clipSpaceConvention.reverseZ) {
+      column2Row2 = near / (far - near);
+      column3Row2 = (near * far) / (far - near);
+    } else if (clipSpaceConvention.depthRangeZeroToOne) {
       column2Row2 = far / (near - far);
       column3Row2 = (near * far) / (near - far);
     } else {
@@ -926,10 +929,13 @@ class Matrix4 {
 
     const tx = -(right + left) * a;
     const ty = -(top + bottom) * b;
-    // Adapt based on depth range (WebGL: -1 to 1, WebGPU: 0 to 1)
+    // Adapt based on depth range (WebGL: -1 to 1, WebGPU: 0 to 1 or Reverse-Z 1 to 0)
     let tz;
     let cScale;
-    if (clipSpaceConvention.depthRangeZeroToOne) {
+    if (clipSpaceConvention.reverseZ) {
+      tz = far * c;
+      cScale = 1.0;
+    } else if (clipSpaceConvention.depthRangeZeroToOne) {
       tz = -near * c;
       cScale = -1.0;
     } else {
@@ -999,10 +1005,13 @@ class Matrix4 {
     const column2Row0 = (right + left) / (right - left);
     const column2Row1 = (top + bottom) / (top - bottom);
     const column2Row3 = -1.0;
-    // Adapt projection based on depth range (WebGL: -1 to 1, WebGPU: 0 to 1)
+    // Adapt projection based on depth range (WebGL: -1 to 1, WebGPU: 0 to 1 or Reverse-Z 1 to 0)
     let column2Row2;
     let column3Row2;
-    if (clipSpaceConvention.depthRangeZeroToOne) {
+    if (clipSpaceConvention.reverseZ) {
+      column2Row2 = near / (far - near);
+      column3Row2 = (near * far) / (far - near);
+    } else if (clipSpaceConvention.depthRangeZeroToOne) {
       column2Row2 = far / (near - far);
       column3Row2 = (near * far) / (near - far);
     } else {
@@ -1066,10 +1075,13 @@ class Matrix4 {
     const column2Row0 = (right + left) / (right - left);
     const column2Row1 = (top + bottom) / (top - bottom);
     const column2Row3 = -1.0;
-    // Adapt based on depth range (WebGL: -1 to 1, WebGPU: 0 to 1, infinite far plane)
+    // Adapt based on depth range (WebGL: -1 to 1, WebGPU: 0 to 1 or Reverse-Z 1 to 0, infinite far plane)
     let column2Row2;
     let column3Row2;
-    if (clipSpaceConvention.depthRangeZeroToOne) {
+    if (clipSpaceConvention.reverseZ) {
+      column2Row2 = 0.0;
+      column3Row2 = near;
+    } else if (clipSpaceConvention.depthRangeZeroToOne) {
       column2Row2 = -1.0;
       column3Row2 = -near;
     } else {
@@ -1103,6 +1115,7 @@ class Matrix4 {
    * @param {number} [nearDepthRange=0.0] The near plane distance in window coordinates.
    * @param {number} [farDepthRange=1.0] The far plane distance in window coordinates.
    * @param {Matrix4} [result] The object in which the result will be stored.
+   * @param {ClipSpaceConventionRecord|string} [clipSpaceConvention] Optional clip-space convention; when its depth range is [0, 1], NDC z maps linearly without the WebGL [-1, 1] half-bias.
    * @returns {Matrix4} The modified result parameter.
    *
    * @example
@@ -1119,6 +1132,7 @@ class Matrix4 {
     nearDepthRange,
     farDepthRange,
     result,
+    clipSpaceConvention,
   ) {
     if (!defined(result)) {
       result = new Matrix4();
@@ -1132,16 +1146,21 @@ class Matrix4 {
     nearDepthRange = nearDepthRange ?? 0.0;
     farDepthRange = farDepthRange ?? 1.0;
 
+    const zeroToOne =
+      defined(clipSpaceConvention) &&
+      ClipSpaceConvention.normalize(clipSpaceConvention).depthRangeZeroToOne ===
+        true;
     const halfWidth = width * 0.5;
     const halfHeight = height * 0.5;
-    const halfDepth = (farDepthRange - nearDepthRange) * 0.5;
+    const depthSpan = farDepthRange - nearDepthRange;
+    const halfDepth = depthSpan * 0.5;
 
     const column0Row0 = halfWidth;
     const column1Row1 = halfHeight;
-    const column2Row2 = halfDepth;
+    const column2Row2 = zeroToOne ? depthSpan : halfDepth;
     const column3Row0 = x + halfWidth;
     const column3Row1 = y + halfHeight;
-    const column3Row2 = nearDepthRange + halfDepth;
+    const column3Row2 = zeroToOne ? nearDepthRange : nearDepthRange + halfDepth;
     const column3Row3 = 1.0;
 
     result[0] = column0Row0;

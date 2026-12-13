@@ -89,7 +89,6 @@ import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { SPLIT_COMPANIONS } from "./lib/engine-stub-bundler.mjs";
 import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
 
 const directory = dirname(fileURLToPath(import.meta.url));
@@ -135,41 +134,28 @@ const snapFramebufferSrc = read(
 const pickFramebufferSrc = read(
   resolve(engineWebGPU, "WebGPUPickFramebuffer.ts"),
 );
-// The model pipeline cache and the model renderer are each a host file plus
-// companion files, read as one text each.
 const modelPipelineCacheSrc = [
-  "WebGPUModelPipelineCache.ts",
-  "WebGPUModelVariantStateAndGetters.ts",
-  "WebGPUModelDerivedPipelineBuilders.ts",
   "WebGPUModelMaterialBGLAndSamplers.ts",
   "WebGPUModelVertexAndColorBuilders.ts",
+  "WebGPUModelDerivedPipelineBuilders.ts",
+  "WebGPUModelShaderComposition.ts",
+  "WebGPUModelVariantStateAndGetters.ts",
+  "WebGPUModelPipelineCache.ts",
 ]
-  .map((name) => read(resolve(engineWebGPU, name)))
+  .map((f) => read(resolve(engineWebGPU, f)))
   .join("\n");
 const modelRendererSrc = [
   "WebGPUModelRenderer.ts",
+  "WebGPUModelPrimitiveColorAndPick.ts",
   "WebGPUModelPrimitiveDerivedAndEdges.ts",
-  "WebGPUModelBuffersAndCustomShaders.ts",
-  "WebGPUModelCacheCleanup.ts",
-  "WebGPUModelCameraAndCapturePack.ts",
-  "WebGPUModelIBLAndInstanceBindGroups.ts",
-  "WebGPUModelLightUniformPack.ts",
-  "WebGPUModelMaterialAndLightPack.ts",
-  "WebGPUModelMaterialTextures.ts",
-  "WebGPUModelPrimitiveCacheBuilder.ts",
-  "WebGPUModelShadowAndCaptureHelpers.ts",
-  "WebGPUModelStageTypesAndConstants.ts",
-  "WebGPUModelTypes.ts",
 ]
-  .map((name) => read(resolve(engineWebGPU, name)))
+  .map((f) => read(resolve(engineWebGPU, f)))
   .join("\n");
-// The scene renderer is its host file and the companions that hold the code
-// split out of it (`selectCommandVariant` is in the command-batch one).
 const sceneRendererSrc = [
-  "WebGPUSceneRenderer",
-  ...SPLIT_COMPANIONS.get("WebGPUSceneRenderer"),
+  "WebGPUSceneRenderer.ts",
+  "WebGPUSceneRendererCommandBatch.ts",
 ]
-  .map((name) => read(resolve(engineWebGPU, `${name}.ts`)))
+  .map((f) => read(resolve(engineWebGPU, f)))
   .join("\n");
 const pickPassSrc = read(
   resolve(engineWebGPU, "WebGPUSceneRendererPickPass.ts"),
@@ -663,7 +649,7 @@ test("D2: the pipeline target and the framebuffer attachment read the same const
   );
   assert.match(
     squash(modelPipelineCacheSrc),
-    /entryPoint: "fragmentSnapMain", targets: \[\{ format: snapFormat \}\],/,
+    /entryPoint: "fragmentSnapMain", (?:constants: \{[^}]+\}, )?targets: \[\{ format: snapFormat \}\],/,
   );
   // Consumer 2 — the attachment.
   assert.match(
@@ -724,7 +710,7 @@ test("E1: the snap framebuffer allocates occluder, payload, and depth attachment
   // Depth — shared by both phases; this is what carries occlusion across.
   assert.match(
     squashed,
-    /label: "Snap depth texture", size: \[width, height\], format: "depth24plus-stencil8",/,
+    /label: "Snap depth texture", size: \[width, height\], format: (?:getSceneDepthFormat\(device\)|"depth24plus-stencil8"),/,
   );
 });
 
@@ -772,7 +758,7 @@ test("E2b: the coverage reset is lazy, exact-device, and records no pass", () =>
   );
   assert.match(
     snapFramebufferSrc,
-    /output\.position = vec4<f32>\(positions\[vertexIndex\], 1\.0, 1\.0\);/,
+    /output\.position = vec4<f32>\(positions\[vertexIndex\], (?:OVR_CLEAR_DEPTH|1\.0), 1\.0\);/,
   );
   assert.match(snapFramebufferSrc, /return vec2<u32>\(0u\);/);
   const resetBody = snapFramebufferSrc.slice(
@@ -1168,13 +1154,19 @@ test("G6: the occluder phase stores depth for the payload phase to load", () => 
   const squashed = squash(pickPassSrc);
   assert.match(
     squashed,
-    /terrainCheckpoint \|\| clearGlobeDepth \|\| tileCheckpoint \|\| snapMode,/,
+    /terrainCheckpoint \|\| clearGlobeDepth \|\| tileCheckpoint \|\| snapMode(?: \|\| storeDepthForRayPick)?,/,
   );
-  assert.match(squashed, /clearGlobeDepth \|\| tileCheckpoint \|\| snapMode,/);
-  assert.match(squashed, /"clear", "load", tileCheckpoint \|\| snapMode,/);
   assert.match(
     squashed,
-    /packDepthAndReopen\( `Pick 3D-tile classification frustum \$\{i\}`, snapMode, \)/,
+    /clearGlobeDepth \|\| tileCheckpoint \|\| snapMode(?: \|\| storeDepthForRayPick)?,/,
+  );
+  assert.match(
+    squashed,
+    /"clear", "load", tileCheckpoint \|\| snapMode(?: \|\| storeDepthForRayPick)?,/,
+  );
+  assert.match(
+    squashed,
+    /packDepthAndReopen\( `Pick 3D-tile classification frustum \$\{i\}`, snapMode(?: \|\| storeDepthForRayPick)?, \)/,
   );
   // And the payload pass must LOAD, never clear, that depth.
   const beginSnap = pickPassSrc.slice(
@@ -1346,7 +1338,7 @@ test("G10: the model renderer materializes a snap command only in a snap mini-fr
   );
   assert.match(
     squash(modelRendererSrc),
-    /primCache\.snapPipeline = pipelineCache\.getSnapPipeline\( matInfo\.alphaMode, matInfo\.isDoubleSided, primCache\.materialDefines \| 0, \);/,
+    /primCache\.snapPipeline = pipelineCache\.getSnapPipeline\( matInfo\.alphaMode, effectiveCullDisabled, primCache\.materialDefines \| 0, frontFace, \);/,
   );
   // The snap draw must reuse the pick draw args verbatim — same geometry, same
   // bind groups, same dynamic offsets. Only the pipeline differs.

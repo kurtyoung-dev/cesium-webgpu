@@ -275,9 +275,9 @@ function cloneInstance(instance, geometry) {
   };
 }
 
-const numberOfCreationWorkers = Math.max(
-  FeatureDetection.hardwareConcurrency - 1,
-  1,
+const numberOfCreationWorkers = Math.min(
+  Math.max(FeatureDetection.hardwareConcurrency - 1, 1),
+  6,
 );
 let createGeometryTaskProcessors;
 const combineGeometryTaskProcessor = new TaskProcessor("combineGeometry");
@@ -321,6 +321,7 @@ function loadAsynchronous(primitive, frameState) {
     }
 
     if (!defined(createGeometryTaskProcessors)) {
+      TaskProcessor._warmUpTransferCapability?.();
       createGeometryTaskProcessors = new Array(numberOfCreationWorkers);
       for (i = 0; i < numberOfCreationWorkers; i++) {
         createGeometryTaskProcessors[i] = new TaskProcessor("createGeometry");
@@ -813,6 +814,7 @@ function createVertexArray(primitive, frameState) {
         attributes: savedAttrs,
         indices: geom.indices,
         primitiveType: geom.primitiveType,
+        _compressedAttributesMeta: geom._compressedAttributesMeta,
         boundingSphere: defined(geom.boundingSphere)
           ? BoundingSphere.clone(geom.boundingSphere)
           : undefined,

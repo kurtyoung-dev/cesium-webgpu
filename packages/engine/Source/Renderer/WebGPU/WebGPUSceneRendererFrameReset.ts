@@ -16,9 +16,10 @@
  *   3. `_edgeTexturesPopulated` — flag set true by 3D-tile-edge
  *      pass when it actually produces edge views. Reset so frames
  *      without edge commands skip the overlay.
- *   4. `context._globeDepthView` and `_pickClassificationDepthView` —
- *      published by their respective depth passes. Cleared so a stale view
- *      cannot leak into a frame that skips its producer.
+ *   4. `context._globeDepthView`, `context._globeDepthTexture`, and
+ *      `_pickClassificationDepthView` — published by their respective depth
+ *      passes. Cleared so a stale view or destroyed texture handle cannot leak
+ *      into a frame that skips its producer.
  *   5. `context._packedTranslucentDepthView` — published when
  *      `tcc.executePackDepth` runs. Cleared for the same reason as
  *      `_globeDepthView`.
@@ -69,6 +70,7 @@ export function resetPerFrameState(
   // consumers on frames that skip their producer, such as picking and debug
   // paths or scenes with `useGlobeDepthFramebuffer` disabled.
   context._globeDepthView = null;
+  context._globeDepthTexture = null;
   context._pickClassificationDepthView = null;
   // Clear the packed-translucent-depth view so a stale view does not get
   // sampled by the classifier when this frame has no translucent tiles. It is

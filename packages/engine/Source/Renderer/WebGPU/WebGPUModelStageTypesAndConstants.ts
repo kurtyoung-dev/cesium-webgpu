@@ -1,10 +1,12 @@
 /// <reference types="@webgpu/types" />
-import type { Cartesian3, Matrix4 } from "@cesium/core";
+import type { BoundingSphere, Cartesian3, Matrix4 } from "@cesium/core";
 import type WebGPUBuffer from "./WebGPUBuffer.js";
 import {
   MODEL_CAMERA_UNIFORM_BYTES,
   MODEL_LIGHT_UNIFORM_BYTES,
   type ModelCameraArenaAllocator,
+  type ModelCameraBinding,
+  type ModelViewLightSlice,
   type WebGPUModelCameraArena,
 } from "./WebGPUModelCameraArena.js";
 import { ShaderDefine } from "./WebGPUShaderDefines.js";
@@ -12,8 +14,18 @@ import type {
   ColorLike,
   CustomShaderLike,
   GPUBufferOrNull,
+  GltfPrimitiveLike,
+  MaterialInfo,
+  ModelCommandShadowFlags,
+  ModelDrawCommand,
   ModelLike,
+  ModelWebGPUCache,
   PipelineCacheLike,
+  PrimitiveGeometry,
+  PrimitiveRenderData,
+  RuntimeNodeLike,
+  RuntimePrimitiveLike,
+  WebGPUDrawArgs,
 } from "./WebGPUModelTypes.js";
 
 export interface InstancingResourcesLike {
@@ -89,12 +101,12 @@ export interface SceneCaptureModelsLike {
 }
 
 /**
- * Frame-owned mip-generation sink (`WebGPUContext.enqueueTextureMipGeneration`).
- * A texture upgraded to a real mip chain in the `createGPUTextureFromReader`
- * fallback registers its blit here so the mips are generated in the shared
- * pre-frame `"TextureMipPreparation"` submit, never in a private
- * `queue.submit` issued from draw emission.
+ * Publish exactly one capture record per model per logical frame. Pick and
+ * offscreen mini-frames can reuse the scene frame number after the main render;
+ * replacing that model's prior record prevents the next environment capture
+ * from replaying both stale and freshly-promoted bind entries.
  */
+
 export type EnqueueMipFn = (
   texture: GPUTexture,
   format: GPUTextureFormat,
@@ -205,6 +217,7 @@ export interface CustomShaderResourcesLike {
   defines?: number;
   uboFields?: unknown;
   textureFields?: Array<{ uniformName: string; [key: string]: unknown }>;
+  _boundTextureViews?: Array<GPUTextureView | null>;
   uboBuffer?: GPUBuffer | null;
   uboByteLength?: number;
 }
@@ -415,4 +428,120 @@ export interface ResolvedModelIBLSource {
   sampler: GPUSampler | null | undefined;
   shBuffer: GPUBuffer | null | undefined;
   hasActiveSH: boolean;
+}
+
+export interface ModelFramePreparationWork extends ModelLightWorkCounters {
+  preparationRuns: number;
+  temporalHistoryResets: number;
+  customShaderPreparations: number;
+  effectsPreparations: number;
+  cameraPacks: number;
+  cameraWrites: number;
+  materialPacks: number;
+  materialUploads: number;
+  commandsEmitted: number;
+}
+
+export interface ModelFrameSetupState {
+  model: ModelLike;
+  frameState: CesiumFrameState;
+  pipelineWarmupOnly: boolean;
+  context: ModelRenderContext;
+  resetTemporalHistory: boolean;
+  preparationWork: ModelFramePreparationWork | undefined;
+  commandListStart: number;
+  commandList: unknown[];
+  device: GPUDevice;
+  cache: ModelWebGPUCache;
+  enqueueMip: EnqueueMipFn | undefined;
+  pipelineCache: PipelineCacheLike;
+  captureRecords: CaptureRecord[] | null;
+  isClassifier: boolean;
+  colorShadowFlags: ModelCommandShadowFlags;
+  nonColorShadowFlags: ModelCommandShadowFlags;
+  styledTranslucentShadowFlags: ModelCommandShadowFlags;
+  shadowCastingActive: boolean;
+  shadowCameraPositionWC: Cartesian3;
+  modelSplitDirection: number;
+  modelSplitPositionPx: number;
+  modelColor: ColorLike | undefined;
+  modelHasColor: boolean;
+  modelColorBlend: number;
+  modelHasSilhouette: boolean;
+  silhouetteStencilRef: number;
+  silhouetteExpandX: number;
+  silhouetteExpandY: number;
+  silhouetteTranslucent: boolean;
+  silhouetteColorCommands: ModelDrawCommand[];
+  projectTo2DActive: boolean;
+  modelMatrix: Matrix4;
+  commandBoundingVolume: BoundingSphere | undefined;
+  idlDuplicateActive: boolean;
+  idlShiftAmount2D: number;
+  runtimeNodes: Array<RuntimeNodeLike | null | undefined>;
+  rootCameraPreparedThisFrame: boolean;
+  rootCameraBinding: ModelCameraBinding | undefined;
+  modelLightSlice: ModelViewLightSlice | undefined;
+  rootShadowCastUniformReady: boolean;
+  rootShadowCastModelUB: WebGPUBuffer | undefined;
+}
+
+export interface ModelNodeIterationState {
+  nodeIdx: number;
+  runtimeNode: RuntimeNodeLike;
+  prims: RuntimePrimitiveLike[];
+  transformIsIdentity: boolean;
+  nodeModelMatrix: Matrix4;
+  isNegativeScale: boolean;
+  frontFace: GPUFrontFace;
+  project2DActive: boolean;
+  project2DNodeWorld: Matrix4 | undefined;
+  hasSkinning: boolean;
+  nodeJointBuffer: GPUBufferOrNull;
+  nodePrevJointBuffer: GPUBufferOrNull;
+  hasInstancing: boolean;
+  instanceBuffer: GPUBufferOrNull;
+  instanceCount: number;
+  prevNodeModelMatrixForPack: Matrix4;
+  nodeIdlCameraBG: GPUBindGroup | null;
+  nodeIdlCameraOffsets: number[] | null;
+  nodeIdlModelMatrix2D: Matrix4 | null;
+  nodeIdlBoundingSphere2D: BoundingSphere | null;
+  nodeCameraBG: GPUBindGroup | null | undefined;
+  nodeCameraOffsets: number[] | undefined;
+  nodeShadowCastUniformReady: boolean;
+  nodeShadowCastModelUB: WebGPUBuffer | undefined;
+}
+
+export interface ModelPrimitivePrepState {
+  rp: RuntimePrimitiveLike;
+  primKey: string;
+  geometry: PrimitiveGeometry;
+  glTFPrimitive: GltfPrimitiveLike | undefined;
+  matInfo: MaterialInfo;
+  primCache: PrimitiveRenderData;
+  effectiveCullDisabled: boolean;
+  frontFace: GPUFrontFace;
+  primHasSkinning: boolean;
+  primHasMorphTargets: boolean;
+  pickDemand: boolean;
+  pickColor: ColorLike | undefined;
+  motionEnabled: boolean;
+  passClass: number;
+  featureIdEntries: GPUBindGroupEntry[] | null;
+  featureIdRes: FeatureIdResourcesLike | undefined;
+  vertexBuffers: GPUBuffer[];
+  edgeDisplayMode: number;
+  suppressSurfaceForEdgesOnly: boolean;
+  drawPasses: number[];
+  modelRenderState: Record<string, unknown> | undefined;
+  iblEntries: GPUBindGroupEntry[];
+  mergedMaterialBG: GPUBindGroup;
+  mergedInstanceBG: GPUBindGroup;
+}
+
+export interface ModelPrimitiveColorResult {
+  primaryPass: number;
+  webgpuCmdArgs: WebGPUDrawArgs;
+  webgpuCmd: ModelDrawCommand;
 }

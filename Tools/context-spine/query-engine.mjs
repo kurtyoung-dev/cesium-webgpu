@@ -402,7 +402,7 @@ export function querySeams(db, target, options = {}) {
       norm,
       `%/${baseName}`,
       `frkey:${norm.replace(/^FeatureRendererKey\./, "")}`,
-      `define:${norm.replace(/^ShaderDefine(?:Hi|Ext)?\./, "")}`,
+      `define:${norm.replace(/^ShaderDefine(?:Hi|Ext2|Ext)?\./, "")}`,
       `shader-source:${norm.replace(/^ShaderSourceId\./, "")}`,
     );
 
@@ -1106,6 +1106,121 @@ export function queryDeadExports(db, options = {}) {
 }
 
 /**
+ * Audit duplication, bloat, and de-duplication targets directly from the SQLite
+ * Context Spine and Graphify AST/edge index.
+ *
+ * @param {import("node:sqlite").DatabaseSync} db
+ * @param {{
+ *   prefix?: string,
+ *   minFiles?: number,
+ *   minLines?: number,
+ *   limit?: number,
+ * }} [options]
+ */
+export function queryDuplicationAudit(db, options = {}) {
+  const rawPrefix = (
+    options.prefix ?? "packages/engine/Source/Renderer/WebGPU/"
+  ).replace(/\\/g, "/");
+  const prefix = /^(?:packages|Tools|Specs|Apps)\//.test(rawPrefix)
+    ? rawPrefix
+    : `packages/engine/Source/${rawPrefix.replace(/^\/+/, "")}`;
+  const minFiles = Number.isFinite(options.minFiles)
+    ? Math.max(2, Number(options.minFiles))
+    : 3;
+  const minLines = Number.isFinite(options.minLines)
+    ? Math.max(100, Number(options.minLines))
+    : 850;
+  const limit = Number.isFinite(options.limit)
+    ? Math.max(1, Number(options.limit))
+    : 30;
+
+  const wgslRows = db
+    .prepare(
+      `SELECT name, COUNT(DISTINCT file_path) AS fileCount, COUNT(*) AS totalDefs,
+              GROUP_CONCAT(DISTINCT file_path) AS filesCsv
+       FROM symbols
+       WHERE kind = 'wgsl-fn'
+         AND file_path LIKE 'packages/engine/Source/Shaders/WebGPU/%'
+       GROUP BY name
+       HAVING fileCount >= ?
+       ORDER BY fileCount DESC, name ASC
+       LIMIT ?`,
+    )
+    .all(minFiles, limit);
+
+  const duplicatedWgslFunctions = wgslRows.map((row) => ({
+    name: row.name,
+    fileCount: row.fileCount,
+    totalDefs: row.totalDefs,
+    files: String(row.filesCsv ?? "")
+      .split(",")
+      .filter(Boolean),
+  }));
+
+  const wgslFileSet = new Set(
+    db
+      .prepare(
+        `SELECT path FROM files
+         WHERE path LIKE 'packages/engine/Source/Shaders/WebGPU/%.wgsl'`,
+      )
+      .all()
+      .map((r) => r.path),
+  );
+  const pairedF16Shaders = [];
+  for (const p of [...wgslFileSet].sort()) {
+    if (!p.endsWith("_f16.wgsl")) continue;
+    const base = p.replace(/_f16\.wgsl$/, ".wgsl");
+    if (wgslFileSet.has(base)) {
+      pairedF16Shaders.push({ f16Path: p, basePath: base });
+    }
+  }
+
+  const nearCeilingFiles = db
+    .prepare(
+      `SELECT path, line_count AS lineCount, ext
+       FROM files
+       WHERE path LIKE ?
+         AND ext IN ('.ts', '.js')
+         AND path NOT LIKE '%.d.ts'
+         AND line_count >= ?
+       ORDER BY line_count DESC
+       LIMIT ?`,
+    )
+    .all(`${prefix}%`, minLines, limit);
+
+  const zeroIncomingImportFiles = db
+    .prepare(
+      `SELECT f.path, f.line_count AS lineCount, f.ext
+       FROM files f
+       WHERE f.path LIKE ?
+         AND f.ext IN ('.ts', '.js')
+         AND f.path NOT LIKE '%.d.ts'
+         AND f.path NOT LIKE '%/index.js'
+         AND f.path NOT LIKE '%/index.ts'
+         AND NOT EXISTS (
+           SELECT 1 FROM edges e
+           WHERE e.dst_id = ('file:' || f.path)
+             AND e.relation IN ('imports', 'dynamic_import', 're_exports')
+             AND e.src_id != ('file:' || f.path)
+         )
+       ORDER BY f.line_count DESC
+       LIMIT ?`,
+    )
+    .all(`${prefix}%`, limit);
+
+  return {
+    prefix,
+    minFiles,
+    minLines,
+    duplicatedWgslFunctions,
+    pairedF16Shaders: pairedF16Shaders.slice(0, limit),
+    totalPairedF16Shaders: pairedF16Shaders.length,
+    nearCeilingFiles,
+    zeroIncomingImportFiles,
+  };
+}
+
+/**
  * Match `package.json` `test-*` runner scripts relevant to a set of target files/stems.
  *
  * @param {string} repoRoot
@@ -1296,6 +1411,7 @@ const REGISTRY_ANCHOR_KINDS = new Set([
   "shader-define-lo",
   "shader-define-hi",
   "shader-define-ext",
+  "shader-define-ext2",
   "shader-source-id",
 ]);
 
@@ -1504,7 +1620,7 @@ export function generateContextCapsule(db, repoRoot, options) {
       "- **64-bit RTE**: Never single `vec3<f32>` world pos; always `mvpRelativeToEye * translateRelativeToEye(posHigh, posLow, camHigh, camLow)`; `CameraUniforms.previousViewProjection` stays at struct tail.",
     );
     lines.push(
-      "- **Shader Defines**: Add-only 3-word registry (`ShaderDefine`, `Hi`, `Ext`); bit 31 reserved; cloud Ext <= bit 20; pass all 3 words to `preprocess`/`getOrCreate`.",
+      "- **Shader Defines**: Add-only 4-word registry (`ShaderDefine`, `Hi`, `Ext`, `Ext2`); bit 31 reserved; cloud Ext <= bit 20; pass all 4 words to `preprocess`/`getOrCreate`.",
     );
     lines.push(
       "- **Comments & Pragmas**: No batch/campaign/row/date markers in `packages/{engine,widgets}/Source`; wrap non-error logs in `//>>includeStart('debug', pragmas.debug);`.",

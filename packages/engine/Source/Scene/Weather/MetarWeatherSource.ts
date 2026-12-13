@@ -24,13 +24,14 @@
  * map by default. An SKC, CLR, NSC or NCD station still produces an observed
  * coverage of exactly `0`, because an observed clear sky is data.
  *
- * The live fetch is optional and network-gated: a `MetarWeatherSource` can be
- * constructed either from a provided observation array, which is the offline
- * path, or from a fetch URL. That URL must serve JSON shaped
- * `{ stations: MetarStation[] }` — `_loadStations` sends
- * `Accept: application/json, text/plain`, calls `res.json()` and reads
- * `data.stations`. Each entry carries its own `lon`/`lat` plus either its raw
- * METAR report text or pre-parsed channel values.
+ * Supply station observations directly to work offline. A URL accepts two JSON
+ * shapes. In `{ stations: MetarStation[] }`, each station carries `lon`, `lat`,
+ * and either a report in `raw` or pre-parsed cloud values. An Aviation Weather
+ * Center (AWC) report array uses `lon`, `lat` and `rawOb`.
+ *
+ * With `awcArchiveAsOf` enabled, a dated request requires the AWC array. For
+ * each `icaoId`, it uses the newest `obsTime` (Unix seconds) at or before the
+ * requested instant. An undated or latest request accepts either JSON shape.
  *
  * Consuming a bare raw-text feed, one report per line, is a deferred
  * follow-up, not a supported path: text feeds identify a station by ICAO id
@@ -78,10 +79,16 @@ export interface MetarWeatherSourceOptions {
   /** Static obs (the offline path; takes precedence over `url`). */
   stations?: MetarStation[];
   /**
-   * URL serving JSON shaped `{ stations: MetarStation[] }` (the live, network
-   * path). JSON, not raw METAR text: `_loadStations` parses no text feed.
+   * URL serving a JSON object with a `stations` array or a JSON array of
+   * geolocated Aviation Weather Center METAR observations.
    */
   url?: string;
+  /**
+   * Select the latest observation per station at or before a dated request.
+   * Requires a URL serving a raw AWC archive array. Uses observation time,
+   * rather than issuance or receipt time. Latest and static requests retain their behavior.
+   */
+  awcArchiveAsOf?: boolean;
   /** Optional same-origin proxy prefix for CORS on the live path. */
   proxy?: string;
   /** Output grid width (default 64). */
@@ -234,6 +241,91 @@ function resolveStation(s: MetarStation): ResolvedStation {
   return parseMetar(s.lon, s.lat, s.raw ?? "");
 }
 
+interface AwcReport {
+  lon: number;
+  lat: number;
+  rawOb: string;
+  icaoId?: string;
+  obsTime?: number;
+}
+
+function awcStation(report: AwcReport): MetarStation | undefined {
+  if (
+    typeof report?.rawOb === "string" &&
+    Number.isFinite(report.lon) &&
+    Math.abs(report.lon) <= 180 &&
+    Number.isFinite(report.lat) &&
+    Math.abs(report.lat) <= 90
+  ) {
+    // AWC's cover is a text code. Parsing the report preserves individual
+    // layers and their heights in feet above the station.
+    const observation = report.rawOb.split(
+      /\s+(?:RMK|TEMPO|BECMG|NOSIG)\b/,
+      1,
+    )[0];
+    if (observation.search(CLOUD_GROUP) >= 0 || CLEAR_GROUP.test(observation)) {
+      return { lon: report.lon, lat: report.lat, raw: observation };
+    }
+  }
+}
+
+// Duplicate reports may differ in wind or remarks while describing identical clouds.
+function sameSky(left: MetarStation, right: MetarStation): boolean {
+  if (left.lon !== right.lon || left.lat !== right.lat) {
+    return false;
+  }
+  const a = resolveStation(left);
+  const b = resolveStation(right);
+  return (
+    a.cover === b.cover && a.type === b.type && a.baseMeters === b.baseMeters
+  );
+}
+
+function archiveStations(
+  reports: AwcReport[],
+  cutoffMs: number,
+): MetarStation[] {
+  const newest = new Map<string, { time: number; station?: MetarStation }>();
+  for (const report of reports) {
+    const id = report?.icaoId;
+    const time = report?.obsTime;
+    if (
+      typeof id !== "string" ||
+      !/^[a-zA-Z0-9]{4}$/.test(id) ||
+      typeof time !== "number" ||
+      !Number.isSafeInteger(time) ||
+      Math.abs(time) > 8.64e12 ||
+      time * 1000 > cutoffMs
+    ) {
+      continue;
+    }
+    const key = id.toUpperCase();
+    const previous = newest.get(key);
+    if (previous && time < previous.time) {
+      continue;
+    }
+    const station = awcStation(report);
+    if (!previous || time > previous.time) {
+      newest.set(key, { time, station });
+    } else if (
+      previous.station &&
+      (!station || !sameSky(previous.station, station))
+    ) {
+      // Conflicting reports at one observation time have no reliable ordering.
+      previous.station = undefined;
+    }
+  }
+  // A stable order also resolves equidistant categorical cell ties reproducibly.
+  const stations: MetarStation[] = [];
+  for (const key of Array.from(newest.keys()).sort()) {
+    const station = newest.get(key)?.station;
+    if (station) {
+      stations.push(station);
+    }
+  }
+  return stations;
+}
+
 export class MetarWeatherSource implements WeatherSource {
   private readonly _opt: Required<
     Omit<MetarWeatherSourceOptions, "proxy" | "url" | "stations">
@@ -246,6 +338,10 @@ export class MetarWeatherSource implements WeatherSource {
   constructor(options: MetarWeatherSourceOptions = {}) {
     this._opt = {
       stations: options.stations,
+      awcArchiveAsOf:
+        options.awcArchiveAsOf === true &&
+        !!options.url &&
+        !options.stations?.length,
       url: options.url,
       proxy: options.proxy,
       gridWidth: options.gridWidth ?? 64,
@@ -257,9 +353,9 @@ export class MetarWeatherSource implements WeatherSource {
 
   getCapabilities(): WeatherCapabilities {
     return {
-      id: `metar:${this._opt.sourceLabel}`,
+      id: `${this._opt.awcArchiveAsOf ? "metar-archive" : "metar"}:${this._opt.sourceLabel}`,
       label: `METAR (${this._opt.sourceLabel})`,
-      supportsTime: false, // latest obs only
+      supportsTime: this._opt.awcArchiveAsOf,
       attribution: "METAR surface observations",
     };
   }
@@ -270,7 +366,7 @@ export class MetarWeatherSource implements WeatherSource {
     return this._rasterize(resolved, request.bounds ?? GLOBAL_WEATHER_BOUNDS);
   }
 
-  /** Provided obs (offline path) or a network text fetch (live path). */
+  /** Load supplied stations or parse the configured JSON feed. */
   private async _loadStations(
     request: WeatherFieldRequest,
   ): Promise<MetarStation[]> {
@@ -279,6 +375,15 @@ export class MetarWeatherSource implements WeatherSource {
     }
     if (!this._opt.url) {
       throw new Error("MetarWeatherSource: no stations and no url");
+    }
+    const cutoffMs =
+      this._opt.awcArchiveAsOf &&
+      request.time !== undefined &&
+      request.time !== "latest"
+        ? request.time.getTime()
+        : undefined;
+    if (cutoffMs !== undefined && !Number.isFinite(cutoffMs)) {
+      throw new RangeError("METAR archive requires a valid request date");
     }
     const url = this._opt.proxy
       ? `${this._opt.proxy}${encodeURIComponent(this._opt.url)}`
@@ -290,11 +395,26 @@ export class MetarWeatherSource implements WeatherSource {
     if (!res.ok) {
       throw new Error(`METAR fetch failed: ${res.status} ${res.statusText}`);
     }
-    // The mock route serves JSON ({stations:[...]}); a raw text feed would need a
-    // station-coordinate join, which is a deferred follow-up (text feeds carry an
-    // ICAO id, not lon/lat). JSON keeps the offline + mock paths typed.
-    const data = (await res.json()) as { stations?: MetarStation[] };
-    return data.stations ?? [];
+    const data = (await res.json()) as
+      { stations?: MetarStation[] } | AwcReport[];
+    if (cutoffMs !== undefined) {
+      if (!Array.isArray(data)) {
+        throw new TypeError("METAR archive requires a raw AWC report array");
+      }
+      return archiveStations(data, cutoffMs);
+    }
+    if (!Array.isArray(data)) {
+      return data.stations ?? [];
+    }
+
+    const stations: MetarStation[] = [];
+    for (const report of data) {
+      const station = awcStation(report);
+      if (station) {
+        stations.push(station);
+      }
+    }
+    return stations;
   }
 
   /** IDW-rasterize resolved stations onto the output grid (row0=north, col0=west). */

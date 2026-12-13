@@ -21,7 +21,7 @@
  *     texture and removes its cache entry.
  *
  * Internal helper: `packTerrainShadowUniformData(mesh)` packs the shared
- * 96-byte terrain shadow layout (scaleAndBias + center3D + minMaxHeight)
+ * 96-byte terrain shadow layout (scaleAndBias + centerHigh + centerLow)
  * without allocating a GPU resource.
  *
  * `evictStaleResources` and `removeImageryTexture` also exist as two-line
@@ -32,6 +32,7 @@
  * @module WebGPUGlobeSurfaceTileBuffers
  */
 
+import { Cartesian3, EncodedCartesian3 } from "@cesium/core";
 import { m4Values, gpuData } from "./webgpuTypeHelpers.js";
 import type {
   TileGPUResources,
@@ -41,6 +42,8 @@ import type {
 import type { WebGPUSharedImageryRealizations } from "./WebGPUSharedImageryRealizations.js";
 
 const TERRAIN_SHADOW_UNIFORM_SIZE = 96;
+const _scratchTerrainShadowCenterCartesian = new Cartesian3();
+const _scratchTerrainShadowCenter = new EncodedCartesian3();
 
 /**
  * The renderer surface the tile-buffer helpers reach into.
@@ -446,13 +449,13 @@ export function getOrCreateTileBuffers(
 /**
  * Packs the terrain shadow-cast variants' uniform data for a tile. Layout
  * (96 bytes, must match
- * WebGPUShadowMapRenderer.js::SHADOW_CAST_VARIANTS.quantized12):
+ * WebGPUShadowCastVariants.js::SHADOW_CAST_VARIANTS.quantized12/terrainUncompressed):
  *
  *   offset  0: scaleAndBias: mat4x4<f32>  (from mesh.encoding.matrix)
- *   offset 64: center3D:     vec3<f32>    (from mesh.center)
+ *   offset 64: centerHigh:   vec3<f32>    (high-precision split of mesh.center)
  *   offset 76: _pad0:        f32
- *   offset 80: minMaxHeight: vec2<f32>
- *   offset 88: _pad1:        vec2<f32>
+ *   offset 80: centerLow:    vec3<f32>    (low-precision split of mesh.center)
+ *   offset 92: _pad1:        f32
  *
  * Internal helper, not exported. GPU allocation and upload remain deferred
  * until a real cast pass requests them.
@@ -471,13 +474,23 @@ function packTerrainShadowUniformData(mesh: CesiumTerrainMesh): Float32Array {
   }
   const center = mesh.center ||
     (encoding && encoding.center) || { x: 0, y: 0, z: 0 };
-  data[16] = center.x;
-  data[17] = center.y;
-  data[18] = center.z;
+  Cartesian3.fromElements(
+    center.x,
+    center.y,
+    center.z,
+    _scratchTerrainShadowCenterCartesian,
+  );
+  EncodedCartesian3.fromCartesian(
+    _scratchTerrainShadowCenterCartesian,
+    _scratchTerrainShadowCenter,
+  );
+  data[16] = _scratchTerrainShadowCenter.high.x;
+  data[17] = _scratchTerrainShadowCenter.high.y;
+  data[18] = _scratchTerrainShadowCenter.high.z;
   data[19] = 0;
-  data[20] = encoding?.minimumHeight ?? 0;
-  data[21] = encoding?.maximumHeight ?? 0;
-  data[22] = 0;
+  data[20] = _scratchTerrainShadowCenter.low.x;
+  data[21] = _scratchTerrainShadowCenter.low.y;
+  data[22] = _scratchTerrainShadowCenter.low.z;
   data[23] = 0;
   return data;
 }

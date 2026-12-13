@@ -93,10 +93,14 @@ class PerspectiveOffCenterFrustum {
     this._far = this.far;
 
     this._cullingVolume = new CullingVolume();
-    this._perspectiveMatrices = [new Matrix4(), new Matrix4()];
-    this._infinitePerspectiveMatrices = [new Matrix4(), new Matrix4()];
+    this._perspectiveMatrices = [new Matrix4(), new Matrix4(), new Matrix4()];
+    this._infinitePerspectiveMatrices = [
+      new Matrix4(),
+      new Matrix4(),
+      new Matrix4(),
+    ];
     /** @type {Array<Record<string, (number|undefined)>>} */
-    this._projectionParameters = [{}, {}];
+    this._projectionParameters = [{}, {}, {}];
     // Preserve private WebGL aliases used by existing diagnostics.
     this._perspectiveMatrix = this._perspectiveMatrices[0];
     this._infinitePerspective = this._infinitePerspectiveMatrices[0];
@@ -411,7 +415,7 @@ class PerspectiveOffCenterFrustum {
     result._bottom = undefined;
     result._near = undefined;
     result._far = undefined;
-    result._projectionParameters = [{}, {}];
+    result._projectionParameters = [{}, {}, {}];
 
     return result;
   }
@@ -518,7 +522,7 @@ function update(frustum, clipSpaceConvention) {
   clipSpaceConvention = ClipSpaceConvention.normalize(clipSpaceConvention);
   const { top, bottom, right, left, near, far } = frustum;
   const conventionId = clipSpaceConvention.id;
-  const parameters = frustum._projectionParameters[conventionId];
+  const parameters = (frustum._projectionParameters[conventionId] ??= {});
 
   const changed =
     top !== parameters.top ||

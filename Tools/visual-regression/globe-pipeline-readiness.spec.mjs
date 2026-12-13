@@ -159,9 +159,11 @@ test("step 1: the sync createRenderPipeline fallback is gated on the ABSENCE of 
 });
 
 test("step 4: an unresolved globe pipeline skips the tile, and the skip is now counted", () => {
-  const src = readEngine(
+  const src = `${readEngine(
     "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts",
-  );
+  )}\n${readEngine(
+    "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTilePassBatcher.ts",
+  )}`;
   assert.ok(
     /if\s*\(\s*!\s*pipeline\s*\)\s*\{[^}]*continue\s*;\s*\}/.test(src),
     "the per-tile skip is gone",

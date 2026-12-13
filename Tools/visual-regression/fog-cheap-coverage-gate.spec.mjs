@@ -481,7 +481,7 @@ test("no path that skips the gate can observe the change", () => {
 test("the fog's cloud-shadow enable predicate is unchanged", () => {
   // The renderer-side gate that makes "no volumetric clouds" byte-identical.
   const rendererSource = read(
-    "packages/engine/Source/Renderer/WebGPU/WebGPUVolumetricFogRenderer.ts",
+    "packages/engine/Source/Renderer/WebGPU/WebGPUVolumetricFogUniforms.ts",
   );
   assert.match(
     rendererSource,

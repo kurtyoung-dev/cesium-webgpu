@@ -100,6 +100,7 @@ class CubeMapPanorama {
      */
     this.sources = options.sources;
     this._sources = undefined;
+    this._compressedSources = options.compressedSources;
 
     this._transform = options.transform ?? undefined;
 

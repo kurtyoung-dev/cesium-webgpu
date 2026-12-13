@@ -1,21 +1,67 @@
 /// <reference types="@webgpu/types" />
-/**
- * Resource teardown and the GPU frustum culling, Hi-Z visibility filter and
- * GPU sort-order consumers of `WebGPUSceneRenderer`.
- *
- * @private
- */
 import { isCommandOrderingGPUEncodable } from "../../Renderer/CommandOrdering.js";
+import HiZPyramidSource from "../../Shaders/WebGPU/Compute/HiZPyramid.js";
+import HiZPyramidFromDepthSource from "../../Shaders/WebGPU/Compute/HiZPyramidFromDepth.js";
+import OcclusionTestSource from "../../Shaders/WebGPU/Compute/OcclusionTest.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
-import type { GpuSortDebugCapture } from "./WebGPUSceneRendererCommandBatch.js";
+import { shouldRebuildForDevice } from "./WebGPUDeviceInvalidationBus.js";
+import { WebGPUHiZOcclusionDispatcher } from "./WebGPUHiZOcclusionDispatcher.js";
+import {
+  WebGPUTwoPhaseOcclusionDispatcher,
+  type TwoPhaseCompactionOutput,
+  type TwoPhaseOcclusionStats,
+} from "./WebGPUTwoPhaseOcclusionDispatcher.js";
+import {
+  prepareBatchIndirectRunsAndSpheres,
+  type GpuSortDebugCapture,
+  type TwoPhaseIndirectRunRecord,
+} from "./WebGPUSceneRendererCommandBatch.js";
+import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
 import type { WebGPUSceneRenderer } from "./WebGPUSceneRenderer.js";
+import {
+  packBoundingSpheresRTE,
+  packFrustumPlanesRTE,
+  type RTEPoint3Like,
+} from "./WebGPUGPUCuller.js";
 
-// `WebGPUDerivedCommand` is the descriptor-variant factory. Renderers call
-// `WebGPUDerivedCommand.deriveDescriptor` and
-// `.resolveVariantPipeline` directly and attach the resulting commands on
-// `derivedCommands.*` for `selectCommandVariant` to dispatch.
-
-// --- Lifecycle ---
+function replayIndirectRunsWithBuffer(
+  renderPass: GPURenderPassEncoder,
+  runs: ReadonlyArray<TwoPhaseIndirectRunRecord>,
+  indirectBuffer: GPUBuffer,
+  strideInBytes: number,
+): void {
+  for (let r = 0; r < runs.length; r++) {
+    const run = runs[r];
+    renderPass.setPipeline(run.headPipeline);
+    if (run.headBindGroups) {
+      for (let g = 0; g < run.headBindGroups.length; g++) {
+        const offsets = run.headDynamicOffsets?.[g];
+        if (offsets !== undefined) {
+          renderPass.setBindGroup(g, run.headBindGroups[g], offsets);
+        } else {
+          renderPass.setBindGroup(g, run.headBindGroups[g]);
+        }
+      }
+    }
+    if (run.headVertexBuffers) {
+      for (let v = 0; v < run.headVertexBuffers.length; v++) {
+        const vb = run.headVertexBuffers[v] as
+          { buffer?: GPUBuffer } | GPUBuffer;
+        renderPass.setVertexBuffer(
+          v,
+          (vb as { buffer?: GPUBuffer }).buffer ?? (vb as GPUBuffer),
+        );
+      }
+    }
+    renderPass.setIndexBuffer(run.headIndexBuffer.buffer, run.headIndexFormat);
+    for (let d = 0; d < run.runLen; d++) {
+      renderPass.drawIndexedIndirect(
+        indirectBuffer,
+        (run.firstIndex + d) * strideInBytes,
+      );
+    }
+  }
+}
 
 export function destroySceneRendererResources(host: WebGPUSceneRenderer): void {
   if (host._sceneFramebuffer) {
@@ -50,6 +96,20 @@ export function destroySceneRendererResources(host: WebGPUSceneRenderer): void {
     host._boundingVolumeDebugPass.destroy();
     host._boundingVolumeDebugPass = null;
   }
+  if (host._twoPhaseOcclusionDispatcher) {
+    host._twoPhaseOcclusionDispatcher.destroy();
+    host._twoPhaseOcclusionDispatcher = null;
+  }
+  destroyTwoPhaseTileHiZDispatcher(host);
+  if (host._twoPhaseFallbackIndirectBuffer) {
+    host._twoPhaseFallbackIndirectBuffer.destroy();
+    host._twoPhaseFallbackIndirectBuffer = null;
+  }
+  host._twoPhaseOcclusionInitPending = false;
+  host._twoPhaseLastPhase1 = null;
+  host._twoPhaseLastPhase2 = null;
+  clearActiveGpuFilteredIndirectBuffer(host._lastContext);
+  host._lastContext = null;
   // Release the context's invalidation subscriber so it does not outlive this
   // renderer and retain a dead closure
   // captured on the context's listener set.
@@ -60,25 +120,6 @@ export function destroySceneRendererResources(host: WebGPUSceneRenderer): void {
   host._isDestroyed = true;
 }
 
-/**
- * GPU-cull an array of commands using compute shader frustum testing.
- * Returns a filtered array with only visible commands. Falls back to
- * returning the original array if the culler isn't ready or count is
- * below threshold.
- *
- * @param commands - Array of draw commands with boundingVolume.
- *    Only the first `effectiveCount` entries (or `commands.length`
- *    if `effectiveCount` is undefined) are inspected — supports
- *    pre-sized command arrays where the trailing slots are stale.
- * @param context - WebGPU context with gpuCuller
- * @param cullingVolume - Camera culling volume with planes[]
- * @param effectiveCount - Optional explicit valid-prefix length.
- *    This lets opaque-pass callers provide the pre-sized
- *    `frustumCommands.commands[OPAQUE]` array directly
- *    with the matching `frustumCommands.indices[OPAQUE]` count, with
- *    no per-frame slice allocation in the hot path.
- * @returns Filtered command array (may be same reference if no culling done)
- */
 export function gpuCullSceneCommands(
   host: WebGPUSceneRenderer,
   commands: CesiumAnyDrawCommand[],
@@ -109,39 +150,13 @@ export function gpuCullSceneCommands(
     return commands;
   }
 
-  // Extract bounding spheres
-  const sphereData = new Float32Array(count * 4);
-  let hasSpheres = false;
-  for (let i = 0; i < count; i++) {
-    const bv = commands[i].boundingVolume;
-    if (bv && bv.center) {
-      const off = i * 4;
-      sphereData[off] = bv.center.x;
-      sphereData[off + 1] = bv.center.y;
-      sphereData[off + 2] = bv.center.z;
-      sphereData[off + 3] = bv.radius ?? bv.boundingSphere?.radius ?? 0;
-      hasSpheres = true;
-    }
-  }
-
-  if (!hasSpheres || !cullingVolume?.planes) {
+  const camPos =
+    context.uniformState?.cameraPosition ??
+    (host._scene as { camera?: { positionWC?: RTEPoint3Like } } | undefined)
+      ?.camera?.positionWC;
+  if (!uploadCullInputs(culler, commands, cullingVolume, count, camPos)) {
     return commands;
   }
-
-  // Pack frustum planes (6 × vec4)
-  const planes = cullingVolume.planes;
-  const planeData = new Float32Array(24);
-  for (let i = 0; i < Math.min(planes.length, 6); i++) {
-    const p = planes[i];
-    planeData[i * 4] = p.x;
-    planeData[i * 4 + 1] = p.y;
-    planeData[i * 4 + 2] = p.z;
-    planeData[i * 4 + 3] = p.w;
-  }
-
-  // Upload and dispatch
-  culler.uploadBoundingSpheres(sphereData);
-  culler.uploadFrustumPlanes(planeData);
 
   const encoder = context._currentCommandEncoder;
   if (!encoder) {
@@ -200,17 +215,75 @@ export function gpuCullSceneCommands(
   return commands;
 }
 
-// ─── Translucent-pass GPU culling ──────────────────────────────────────
+interface TranslucentCullFrustumState {
+  resultsByFrustum: Map<number, GPUCullResults>;
+  readbackInFlight: Set<number>;
+}
 
-/**
- * Threshold-gated GPU cull for the translucent pass. Mirrors the
- * opaque-pass `gpuCullCommands` shape but uses a separate readback
- * slot so the two pass-specific readbacks don't fight over
- * `_lastCullResults`. Same 1-frame latency contract.
- *
- * Skipped when the gate is inactive, no encoder is available, or
- * when no cullingVolume planes were provided.
- */
+const _translucentCullState = new WeakMap<
+  WebGPUSceneRenderer,
+  TranslucentCullFrustumState
+>();
+
+function getTranslucentCullState(
+  host: WebGPUSceneRenderer,
+): TranslucentCullFrustumState {
+  let state = _translucentCullState.get(host);
+  if (!state) {
+    state = {
+      resultsByFrustum: new Map(),
+      readbackInFlight: new Set(),
+    };
+    _translucentCullState.set(host, state);
+  }
+  return state;
+}
+
+const _cullSphereScratch = new WeakMap<object, Float32Array>();
+const _cullPlaneScratch = new Float32Array(24);
+
+function uploadCullInputs(
+  culler: {
+    uploadBoundingSpheres(data: Float32Array): void;
+    uploadFrustumPlanes(data: Float32Array): void;
+  },
+  commands: CesiumAnyDrawCommand[],
+  cullingVolume: {
+    planes: Array<{ x: number; y: number; z: number; w: number }>;
+  },
+  count: number,
+  cameraWC?: RTEPoint3Like | null,
+): boolean {
+  if (!cullingVolume?.planes) {
+    return false;
+  }
+  const existingScratch = _cullSphereScratch.get(culler);
+  const packed = packBoundingSpheresRTE(
+    commands,
+    count,
+    cameraWC,
+    existingScratch,
+  );
+  if (packed.buffer !== existingScratch) {
+    _cullSphereScratch.set(culler, packed.buffer);
+  }
+  if (!packed.hasSpheres) {
+    return false;
+  }
+  const sphereView =
+    packed.buffer.length === count * 4
+      ? packed.buffer
+      : packed.buffer.subarray(0, count * 4);
+  const planeData = packFrustumPlanesRTE(
+    cullingVolume.planes,
+    cameraWC,
+    _cullPlaneScratch,
+  );
+  culler.uploadBoundingSpheres(sphereView);
+  culler.uploadFrustumPlanes(planeData);
+  return true;
+}
+
 export function gpuCullSceneCommandsForTranslucent(
   host: WebGPUSceneRenderer,
   commands: CesiumAnyDrawCommand[],
@@ -219,66 +292,61 @@ export function gpuCullSceneCommandsForTranslucent(
     planes: Array<{ x: number; y: number; z: number; w: number }>;
   },
   effectiveCount: number,
+  frustumIndex: number = host._currentFrustumIndex ?? 0,
 ): CesiumAnyDrawCommand[] {
   if (!commands || effectiveCount <= 0) {
     return commands;
   }
 
-  // Use the dedicated translucent culler so this pass's `prepareReadback`
-  // does not
-  // clobber the opaque pass's pending readback in the same encoder.
-  const culler = context.gpuCullerTranslucent;
+  // Use a per-frustum translucent culler so multi-frustum translucent passes
+  // never clobber each other's staging buffers in the same encoder.
+  const culler =
+    typeof context.getGPUCullerForTranslucentFrustum === "function"
+      ? context.getGPUCullerForTranslucentFrustum(frustumIndex)
+      : frustumIndex <= 0
+        ? context.gpuCullerTranslucent
+        : null;
   if (!culler || !culler.initialized) {
     return commands;
   }
 
   const count = effectiveCount;
-  const sphereData = new Float32Array(count * 4);
-  let hasSpheres = false;
-  for (let i = 0; i < count; i++) {
-    const bv = commands[i].boundingVolume;
-    if (bv && bv.center) {
-      const off = i * 4;
-      sphereData[off] = bv.center.x;
-      sphereData[off + 1] = bv.center.y;
-      sphereData[off + 2] = bv.center.z;
-      sphereData[off + 3] = bv.radius ?? bv.boundingSphere?.radius ?? 0;
-      hasSpheres = true;
-    }
-  }
-  if (!hasSpheres || !cullingVolume?.planes) {
+  const camPos =
+    context.uniformState?.cameraPosition ??
+    (host._scene as { camera?: { positionWC?: RTEPoint3Like } } | undefined)
+      ?.camera?.positionWC;
+  if (!uploadCullInputs(culler, commands, cullingVolume, count, camPos)) {
     return commands;
   }
-
-  const planes = cullingVolume.planes;
-  const planeData = new Float32Array(24);
-  for (let i = 0; i < Math.min(planes.length, 6); i++) {
-    const p = planes[i];
-    planeData[i * 4] = p.x;
-    planeData[i * 4 + 1] = p.y;
-    planeData[i * 4 + 2] = p.z;
-    planeData[i * 4 + 3] = p.w;
-  }
-
-  culler.uploadBoundingSpheres(sphereData);
-  culler.uploadFrustumPlanes(planeData);
 
   const encoder = context._currentCommandEncoder;
   if (!encoder) {
     return commands;
   }
 
-  culler.dispatch(encoder, count, 0 /* CullMode.VISIBILITY */);
-  host._gpuCullTranslucentDispatchCount++;
-  culler.prepareReadback(encoder, count);
-  culler
-    .readResults(count)
-    .then((results: GPUCullResults) => {
-      host._lastCullResultsTranslucent = results;
-    })
-    .catch(() => {});
+  const state = getTranslucentCullState(host);
+  if (!state.readbackInFlight.has(frustumIndex)) {
+    culler.dispatch(encoder, count, 0 /* CullMode.VISIBILITY */);
+    host._gpuCullTranslucentDispatchCount++;
+    culler.prepareReadback(encoder, count);
+    state.readbackInFlight.add(frustumIndex);
+    culler
+      .readResults(count)
+      .then((results: GPUCullResults) => {
+        state.resultsByFrustum.set(frustumIndex, results);
+        if (frustumIndex === 0) {
+          host._lastCullResultsTranslucent = results;
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        state.readbackInFlight.delete(frustumIndex);
+      });
+  }
 
-  const prev = host._lastCullResultsTranslucent;
+  const prev =
+    state.resultsByFrustum.get(frustumIndex) ??
+    (frustumIndex === 0 ? host._lastCullResultsTranslucent : undefined);
   if (prev && prev.visibilityFlags && prev.objectCount === count) {
     const filtered = host._gpuCullFilterPoolTranslucent;
     filtered.length = 0;
@@ -297,14 +365,6 @@ export function gpuCullSceneCommandsForTranslucent(
   return commands;
 }
 
-// ─── Hierarchical-Z occlusion ──────────────────────────────────────────
-
-/**
- * Filter opaque commands against the previous-frame HiZ visibility
- * readback. No-op when the readback isn't available, when the count
- * doesn't match, or when the count is below threshold. Returns the
- * original `commands` reference unchanged in those cases.
- */
 export function filterSceneByHiZVisibility(
   host: WebGPUSceneRenderer,
   commands: CesiumAnyDrawCommand[],
@@ -449,4 +509,399 @@ export function getSceneGpuSortConsumeSnapshot(
   host: WebGPUSceneRenderer,
 ): GpuSortDebugCapture | null {
   return host._gpuSortDebugCapture;
+}
+
+export function ensureTwoPhaseOcclusionDispatcher(
+  host: WebGPUSceneRenderer,
+  context: WebGPUContext,
+): WebGPUTwoPhaseOcclusionDispatcher | null {
+  const device = context.device;
+  if (!device) {
+    return null;
+  }
+  if (
+    host._twoPhaseOcclusionDispatcher &&
+    host._twoPhaseOcclusionDispatcher.shouldRebuildForDevice?.(device)
+  ) {
+    host._twoPhaseOcclusionDispatcher.destroy();
+    host._twoPhaseOcclusionDispatcher = null;
+    host._twoPhaseOcclusionInitPending = false;
+  }
+  if (!host._twoPhaseOcclusionDispatcher) {
+    host._twoPhaseOcclusionDispatcher = new WebGPUTwoPhaseOcclusionDispatcher(
+      device,
+      {
+        computePipelineCache: context.webgpuComputePipelineCache ?? null,
+      },
+    );
+  }
+  const disp = host._twoPhaseOcclusionDispatcher;
+  if (!disp.isInitialized && !host._twoPhaseOcclusionInitPending) {
+    host._twoPhaseOcclusionInitPending = true;
+    disp
+      .initialize()
+      .then(() => {
+        host._twoPhaseOcclusionInitPending = false;
+      })
+      .catch(() => {
+        host._twoPhaseOcclusionInitPending = false;
+      });
+  }
+  return disp.isInitialized ? disp : null;
+}
+
+export function encodeTwoPhaseSceneOcclusion(
+  host: WebGPUSceneRenderer,
+  context: WebGPUContext,
+  encoder: GPUCommandEncoder,
+  depthTextureView: GPUTextureView,
+  soa: {
+    centerX: Float32Array;
+    centerY: Float32Array;
+    centerZ: Float32Array;
+    radius: Float32Array;
+    count: number;
+  },
+  occlusionParams: {
+    viewProjection: ArrayLike<number>;
+    screenWidth: number;
+    screenHeight: number;
+    nearPlane: number;
+    farPlane: number;
+    logDepthEnabled?: boolean;
+    logDepthFactor?: number;
+    projScaleY?: number;
+    mip0IsDepthFormat?: boolean;
+  },
+  drawCount: number,
+  frameId: number = -1,
+  sourceIndirectBuffer?: GPUBuffer | null,
+  indexed: boolean = true,
+): {
+  phase1: TwoPhaseCompactionOutput;
+  phase2: TwoPhaseCompactionOutput;
+} | null {
+  const disp = ensureTwoPhaseOcclusionDispatcher(host, context);
+  const hiZ = getOrCreateTwoPhaseTileHiZDispatcher(
+    host,
+    context,
+    occlusionParams.screenWidth || 1,
+    occlusionParams.screenHeight || 1,
+    Math.max(drawCount, soa.count),
+  );
+  const device = context.device;
+  if (!disp || !hiZ || !device || drawCount <= 0) {
+    return null;
+  }
+
+  let srcIndirect = sourceIndirectBuffer ?? null;
+  if (!srcIndirect) {
+    const strideWords = indexed ? 5 : 4;
+    const minBytes = Math.max(64, drawCount * strideWords * 4);
+    if (
+      !host._twoPhaseFallbackIndirectBuffer ||
+      host._twoPhaseFallbackIndirectBuffer.size < minBytes
+    ) {
+      host._twoPhaseFallbackIndirectBuffer?.destroy();
+      host._twoPhaseFallbackIndirectBuffer = device.createBuffer({
+        label: "TwoPhase_FallbackSourceIndirect",
+        size: minBytes,
+        usage:
+          GPUBufferUsage.INDIRECT |
+          GPUBufferUsage.STORAGE |
+          GPUBufferUsage.COPY_DST |
+          GPUBufferUsage.COPY_SRC,
+      });
+    }
+    srcIndirect = host._twoPhaseFallbackIndirectBuffer;
+  }
+
+  const phase1 = disp.encodePhase1Compaction(
+    encoder,
+    srcIndirect,
+    drawCount,
+    indexed,
+  );
+  if (!phase1) {
+    return null;
+  }
+  const phase2 = disp.encodePhase2Disocclusion(
+    encoder,
+    hiZ,
+    depthTextureView,
+    soa,
+    occlusionParams,
+    srcIndirect,
+    drawCount,
+    frameId,
+    indexed,
+  );
+  if (!phase2) {
+    return null;
+  }
+
+  host._twoPhaseLastPhase1 = phase1;
+  host._twoPhaseLastPhase2 = phase2;
+  return { phase1, phase2 };
+}
+
+export function clearActiveGpuFilteredIndirectBuffer(
+  context: WebGPUContext | null | undefined,
+): void {
+  if (!context) {
+    return;
+  }
+  (
+    context as unknown as {
+      _activeGpuFilteredIndirectBuffer?: GPUBuffer | null;
+    }
+  )._activeGpuFilteredIndirectBuffer = null;
+}
+
+export function encodeSinglePhaseSceneGpuGate(
+  host: WebGPUSceneRenderer,
+  context: WebGPUContext,
+  encoder: GPUCommandEncoder,
+  currVisibilityBuffer: GPUBuffer,
+  sourceIndirectBuffer: GPUBuffer,
+  drawCount: number,
+  indexed: boolean = true,
+): TwoPhaseCompactionOutput | null {
+  const disp = ensureTwoPhaseOcclusionDispatcher(host, context);
+  if (!disp) {
+    return null;
+  }
+  const gated = disp.encodeSinglePhaseGpuGate(
+    encoder,
+    currVisibilityBuffer,
+    sourceIndirectBuffer,
+    drawCount,
+    indexed,
+  );
+  if (gated) {
+    (
+      context as unknown as {
+        _activeGpuFilteredIndirectBuffer?: GPUBuffer | null;
+      }
+    )._activeGpuFilteredIndirectBuffer = gated.indirectBuffer;
+  }
+  return gated;
+}
+
+const lastTwoPhaseTileEncoderByRenderer = new WeakMap<
+  WebGPUSceneRenderer,
+  GPUCommandEncoder
+>();
+
+interface TwoPhaseTileHiZState {
+  hiZ: WebGPUHiZOcclusionDispatcher;
+  width: number;
+  height: number;
+  capacity: number;
+}
+
+const twoPhaseHiZByRenderer = new WeakMap<
+  WebGPUSceneRenderer,
+  TwoPhaseTileHiZState
+>();
+
+export function destroyTwoPhaseTileHiZDispatcher(
+  host: WebGPUSceneRenderer,
+): void {
+  const existing = twoPhaseHiZByRenderer.get(host);
+  if (!existing) {
+    return;
+  }
+  try {
+    existing.hiZ.destroy();
+  } catch {
+    // Lost device teardown may reject native buffer destroy.
+  }
+  twoPhaseHiZByRenderer.delete(host);
+}
+
+export function getOrCreateTwoPhaseTileHiZDispatcher(
+  host: WebGPUSceneRenderer,
+  context: WebGPUContext,
+  width: number,
+  height: number,
+  requiredCapacity: number,
+): WebGPUHiZOcclusionDispatcher | null {
+  if (!context?.device) {
+    return null;
+  }
+  let state = twoPhaseHiZByRenderer.get(host);
+  if (state && shouldRebuildForDevice(state.hiZ, context.device)) {
+    destroyTwoPhaseTileHiZDispatcher(host);
+    state = undefined;
+  }
+  if (!state) {
+    const hiZ = new WebGPUHiZOcclusionDispatcher(context.device);
+    hiZ.setHiZShaderSource(HiZPyramidSource);
+    hiZ.setHiZFromDepthShaderSource(HiZPyramidFromDepthSource);
+    hiZ.setOcclusionShaderSource(OcclusionTestSource);
+    state = { hiZ, width: 0, height: 0, capacity: 0 };
+    twoPhaseHiZByRenderer.set(host, state);
+  }
+  if (
+    state.width !== width ||
+    state.height !== height ||
+    state.capacity < requiredCapacity
+  ) {
+    const cap = Math.max(requiredCapacity, state.capacity);
+    state.hiZ._setComputePipelineCache(
+      context.webgpuComputePipelineCache ?? null,
+    );
+    if (!state.hiZ.allocate(width, height, cap)) {
+      return null;
+    }
+    state.width = width;
+    state.height = height;
+    state.capacity = cap;
+  }
+  return state.hiZ;
+}
+
+export function executeTwoPhaseTileBatchIndirect(
+  host: WebGPUSceneRenderer,
+  frustumCommands: CesiumFrustumCommands,
+  commands: CesiumAnyDrawCommand[],
+  count: number,
+  scene: CesiumScene,
+  context: WebGPUContext,
+  passState: CesiumPassState,
+): boolean {
+  const numFrustums =
+    (scene as unknown as { _view?: { frustumCommandsList?: unknown[] } })?._view
+      ?.frustumCommandsList?.length ?? 1;
+  if (numFrustums > 1) {
+    return false;
+  }
+  const disp = ensureTwoPhaseOcclusionDispatcher(host, context);
+  const manager = context.indirectDrawManager;
+  const encoder = context._currentCommandEncoder;
+  const depthView =
+    host._sceneFramebuffer?.depthSampleableView ??
+    (context as unknown as { _depthSampleableView?: GPUTextureView | null })
+      ._depthSampleableView ??
+    null;
+  if (
+    !disp ||
+    !manager ||
+    !encoder ||
+    !depthView ||
+    lastTwoPhaseTileEncoderByRenderer.get(host) === encoder
+  ) {
+    return false;
+  }
+  const us = context.uniformState;
+  const camPos = us?.cameraPosition ?? null;
+  const useRte = Boolean(us?.viewProjectionRelativeToEye && camPos);
+  const vp = useRte ? us?.viewProjectionRelativeToEye : us?.viewProjection;
+  if (!vp) {
+    return false;
+  }
+  const w = context.drawingBufferWidth || 1;
+  const h = context.drawingBufferHeight || 1;
+  const hiZ = getOrCreateTwoPhaseTileHiZDispatcher(host, context, w, h, count);
+  if (!hiZ) {
+    return false;
+  }
+
+  const prepared = prepareBatchIndirectRunsAndSpheres(
+    commands,
+    count,
+    scene,
+    context,
+    passState,
+    useRte,
+    camPos,
+  );
+  if (!prepared || prepared.runs.length === 0 || prepared.soa.count === 0) {
+    return true;
+  }
+  lastTwoPhaseTileEncoderByRenderer.set(host, encoder);
+
+  const totalDraws = prepared.soa.count;
+  const srcIndirect = manager.indirectBuffer;
+  context.endCurrentRenderPass?.();
+  const phase1 = disp.encodePhase1SlotGate(
+    encoder,
+    srcIndirect,
+    totalDraws,
+    true,
+  );
+  host._resumeScenePass(context);
+  const pass1Encoder = context.currentRenderPassEncoder;
+  if (!phase1 || !pass1Encoder) {
+    return false;
+  }
+  replayIndirectRunsWithBuffer(
+    pass1Encoder,
+    prepared.runs,
+    phase1.indirectBuffer,
+    manager.strideInBytes,
+  );
+
+  const logDepthEnabled = isWebGPULogDepthActive(context, us?.frameState);
+  const nearPlane = frustumCommands?.near ?? us?.currentFrustum?.x ?? 1.0;
+  const farPlane = frustumCommands?.far ?? us?.currentFrustum?.y ?? 1e9;
+  const log2Far =
+    logDepthEnabled && farPlane > nearPlane
+      ? Math.log2(farPlane - nearPlane + 1.0)
+      : 0.0;
+  const logDepthFactor = log2Far > 0.0 ? 1.0 / log2Far : 0.0;
+  const mip0IsDepthFormat =
+    depthView !== host._sceneFramebuffer?.depthSampleableView ||
+    (context._msaaSamples ?? 1) <= 1;
+  const projScaleY =
+    typeof us?.projection?.[5] === "number" && us.projection[5] > 0.0
+      ? Math.abs(us.projection[5])
+      : 1.0;
+  // Always force a fresh Hi-Z pyramid build (`frameId = -1`) from the depth
+  // buffer Phase 1 just rasterized into this frustum.
+  context.endCurrentRenderPass?.();
+  const phase2 = disp.encodePhase2SlotDisocclusion(
+    encoder,
+    hiZ,
+    depthView,
+    prepared.soa,
+    {
+      viewProjection: vp,
+      screenWidth: w,
+      screenHeight: h,
+      nearPlane,
+      farPlane,
+      logDepthEnabled,
+      logDepthFactor,
+      projScaleY,
+      mip0IsDepthFormat,
+    },
+    srcIndirect,
+    totalDraws,
+    -1,
+    true,
+  );
+  host._resumeScenePass(context);
+  const pass2Encoder = context.currentRenderPassEncoder;
+  if (phase2 && pass2Encoder) {
+    replayIndirectRunsWithBuffer(
+      pass2Encoder,
+      prepared.runs,
+      phase2.indirectBuffer,
+      manager.strideInBytes,
+    );
+  }
+  host._twoPhaseLastPhase1 = phase1;
+  host._twoPhaseLastPhase2 = phase2;
+  clearActiveGpuFilteredIndirectBuffer(context);
+  return true;
+}
+
+export function getSceneTwoPhaseOcclusionStatistics(
+  host: WebGPUSceneRenderer,
+): TwoPhaseOcclusionStats | null {
+  return host._twoPhaseOcclusionDispatcher
+    ? host._twoPhaseOcclusionDispatcher.getStatistics()
+    : null;
 }

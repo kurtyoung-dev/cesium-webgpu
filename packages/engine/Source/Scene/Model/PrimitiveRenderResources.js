@@ -134,6 +134,7 @@ function PrimitiveRenderResources(nodeRenderResources, runtimePrimitive) {
    * @private
    */
   this.hasSkipLevelOfDetail = nodeRenderResources.hasSkipLevelOfDetail;
+  this.hasTransmission = false;
 
   /**
    * Whether this primitive writes its feature IDs to the planar fill ID

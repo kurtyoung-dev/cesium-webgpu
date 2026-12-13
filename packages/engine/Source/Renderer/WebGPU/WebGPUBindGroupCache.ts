@@ -119,18 +119,27 @@ export interface BindGroupCacheOptions {
   maxIdleFrames?: number;
 }
 
-/** One cached bind group plus the frame it was last touched (for age eviction). */
+/** One cached bind group plus doubly-linked LRU & trie backlinks for O(1) eviction. */
 interface BindGroupCacheEntry {
   bindGroup: GPUBindGroup;
   lastUsedFrame: number;
+  parentMap: Map<number, TrieNode> | null;
+  parentKey: number;
+  node: TrieNode;
+  prev: BindGroupCacheEntry | null;
+  next: BindGroupCacheEntry | null;
+}
+
+interface TrieNode {
+  children: Map<number, TrieNode> | null;
+  leaf: BindGroupCacheEntry | null;
 }
 
 export class WebGPUBindGroupCache {
-  // Map iteration order == insertion order; we keep it as a recency list by
-  // re-inserting (delete + set) an entry whenever it's touched. The first
-  // key in iteration order is therefore the least-recently-used → O(1)
-  // eviction without a separate ordering structure.
-  private _map = new Map<string, BindGroupCacheEntry>();
+  private _root = new Map<number, TrieNode>();
+  private _lruHead: BindGroupCacheEntry | null = null;
+  private _lruTail: BindGroupCacheEntry | null = null;
+  private _size = 0;
   private _idCounter = 0;
   // WeakMap keyed on the resource object (GPUTextureView / GPUSampler /
   // GPUBuffer / GPUBindGroupLayout / GPUExternalTexture). The counter
@@ -164,18 +173,77 @@ export class WebGPUBindGroupCache {
     return id;
   }
 
+  private _stepTrie(
+    map: Map<number, TrieNode>,
+    key: number,
+  ): TrieNode | undefined {
+    return map.get(key);
+  }
+
+  private _ensureTrie(
+    map: Map<number, TrieNode>,
+    key: number,
+  ): { node: TrieNode; map: Map<number, TrieNode>; key: number } {
+    let node = map.get(key);
+    if (!node) {
+      node = { children: null, leaf: null };
+      map.set(key, node);
+    }
+    return { node, map, key };
+  }
+
+  private _appendLru(entry: BindGroupCacheEntry): void {
+    entry.prev = this._lruTail;
+    entry.next = null;
+    if (this._lruTail) {
+      this._lruTail.next = entry;
+    } else {
+      this._lruHead = entry;
+    }
+    this._lruTail = entry;
+  }
+
+  private _touchLru(entry: BindGroupCacheEntry): void {
+    if (entry === this._lruTail) {
+      return;
+    }
+    if (entry.prev) {
+      entry.prev.next = entry.next;
+    } else {
+      this._lruHead = entry.next;
+    }
+    if (entry.next) {
+      entry.next.prev = entry.prev;
+    }
+    this._appendLru(entry);
+  }
+
+  private _unlinkEntry(entry: BindGroupCacheEntry): void {
+    if (entry.prev) {
+      entry.prev.next = entry.next;
+    } else {
+      this._lruHead = entry.next;
+    }
+    if (entry.next) {
+      entry.next.prev = entry.prev;
+    } else {
+      this._lruTail = entry.prev;
+    }
+    entry.prev = null;
+    entry.next = null;
+    entry.node.leaf = null;
+    if (entry.parentMap && !entry.node.children) {
+      entry.parentMap.delete(entry.parentKey);
+    }
+    this._size--;
+  }
+
   /**
    * Fetch or create a `GPUBindGroup` for the given layout + entries.
    *
-   * The cache key encodes each entry's `binding` plus the identity of
-   * its resource object (texture view, sampler, buffer, or external
-   * texture). Buffer entries additionally encode `offset` / `size`
-   * because the same `GPUBuffer` can back multiple bind groups at
-   * different byte ranges.
-   *
-   * Returns the cached bind group on a hit, allocates + stores a new
-   * one on a miss. No invalidation unless the caller explicitly calls
-   * {@link invalidateAll} — the typical resize hook.
+   * Zero-allocation numeric trie lookup keyed by resource identity IDs and
+   * buffer `(offset, size)` pairs so repeated per-frame lookups allocate zero
+   * temporary strings or arrays.
    */
   getOrCreate(
     device: GPUDevice,
@@ -183,8 +251,17 @@ export class WebGPUBindGroupCache {
     layout: GPUBindGroupLayout,
     entries: CacheableBindGroupEntry[],
   ): GPUBindGroup {
-    const keyParts: string[] = [`l:${this._idFor(layout)}`];
-    for (const entry of entries) {
+    const layoutId = this._idFor(layout);
+    let curMap: Map<number, TrieNode> | null = this._root;
+    let curNode: TrieNode | undefined = this._stepTrie(curMap, layoutId);
+
+    for (let i = 0; i < entries.length && curNode; i++) {
+      curMap = curNode.children;
+      if (!curMap) {
+        curNode = undefined;
+        break;
+      }
+      const entry = entries[i];
       const res = entry.resource as unknown;
       if (
         res !== null &&
@@ -192,34 +269,44 @@ export class WebGPUBindGroupCache {
         "buffer" in (res as object)
       ) {
         const b = res as { buffer: GPUBuffer; offset?: number; size?: number };
-        keyParts.push(
-          `b${entry.binding}:${this._idFor(b.buffer)}:${b.offset ?? 0}:${
-            b.size ?? -1
-          }`,
-        );
+        curNode = this._stepTrie(curMap, entry.binding * 4 + 1);
+        if (!curNode || !curNode.children) {
+          curNode = undefined;
+          break;
+        }
+        curNode = this._stepTrie(curNode.children, this._idFor(b.buffer));
+        if (!curNode || !curNode.children) {
+          curNode = undefined;
+          break;
+        }
+        curNode = this._stepTrie(curNode.children, b.offset ?? 0);
+        if (!curNode || !curNode.children) {
+          curNode = undefined;
+          break;
+        }
+        curNode = this._stepTrie(curNode.children, b.size ?? -1);
       } else if (res !== null && typeof res === "object") {
-        keyParts.push(`r${entry.binding}:${this._idFor(res as object)}`);
+        curNode = this._stepTrie(curMap, entry.binding * 4 + 2);
+        if (!curNode || !curNode.children) {
+          curNode = undefined;
+          break;
+        }
+        curNode = this._stepTrie(curNode.children, this._idFor(res as object));
       } else {
-        keyParts.push(`n${entry.binding}`);
+        curNode = this._stepTrie(curMap, entry.binding * 4 + 3);
       }
     }
-    const key = keyParts.join("|");
 
-    const existing = this._map.get(key);
+    const existing = curNode?.leaf ?? null;
     if (existing) {
       this._hits++;
-      // Touch for LRU recency: move to the tail of the iteration order so
-      // it isn't a near-term eviction candidate, and stamp the frame for
-      // age eviction.
       existing.lastUsedFrame = this._currentFrame;
-      this._map.delete(key);
-      this._map.set(key, existing);
+      this._touchLru(existing);
       return existing.bindGroup;
     }
 
     this._misses++;
-    // Make room before inserting so the cache never exceeds the cap.
-    if (this._map.size >= this._maxEntries) {
+    while (this._size >= this._maxEntries && this._lruHead) {
       this._evictLRU();
     }
     const bindGroup = device.createBindGroup({
@@ -227,67 +314,115 @@ export class WebGPUBindGroupCache {
       layout,
       entries: entries as GPUBindGroupEntry[],
     });
-    this._map.set(key, { bindGroup, lastUsedFrame: this._currentFrame });
+
+    let parentMap: Map<number, TrieNode> = this._root;
+    let parentKey = layoutId;
+    let writeNode = this._ensureTrie(parentMap, parentKey).node;
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      const res = entry.resource as unknown;
+      if (!writeNode.children) {
+        writeNode.children = new Map();
+      }
+      if (
+        res !== null &&
+        typeof res === "object" &&
+        "buffer" in (res as object)
+      ) {
+        const b = res as { buffer: GPUBuffer; offset?: number; size?: number };
+        writeNode = this._ensureTrie(
+          writeNode.children,
+          entry.binding * 4 + 1,
+        ).node;
+        if (!writeNode.children) {
+          writeNode.children = new Map();
+        }
+        writeNode = this._ensureTrie(
+          writeNode.children,
+          this._idFor(b.buffer),
+        ).node;
+        if (!writeNode.children) {
+          writeNode.children = new Map();
+        }
+        writeNode = this._ensureTrie(writeNode.children, b.offset ?? 0).node;
+        if (!writeNode.children) {
+          writeNode.children = new Map();
+        }
+        parentMap = writeNode.children;
+        parentKey = b.size ?? -1;
+        writeNode = this._ensureTrie(parentMap, parentKey).node;
+      } else if (res !== null && typeof res === "object") {
+        writeNode = this._ensureTrie(
+          writeNode.children,
+          entry.binding * 4 + 2,
+        ).node;
+        if (!writeNode.children) {
+          writeNode.children = new Map();
+        }
+        parentMap = writeNode.children;
+        parentKey = this._idFor(res as object);
+        writeNode = this._ensureTrie(parentMap, parentKey).node;
+      } else {
+        parentMap = writeNode.children;
+        parentKey = entry.binding * 4 + 3;
+        writeNode = this._ensureTrie(parentMap, parentKey).node;
+      }
+    }
+
+    const cacheEntry: BindGroupCacheEntry = {
+      bindGroup,
+      lastUsedFrame: this._currentFrame,
+      parentMap,
+      parentKey,
+      node: writeNode,
+      prev: null,
+      next: null,
+    };
+    writeNode.leaf = cacheEntry;
+    this._appendLru(cacheEntry);
+    this._size++;
     return bindGroup;
   }
 
-  /**
-   * Evict the single least-recently-used entry. The first key in Map
-   * iteration order is the LRU because every hit re-inserts its entry at
-   * the tail. O(1) — `keys().next()` short-circuits on the first key.
-   */
   private _evictLRU(): void {
-    const lruKey = this._map.keys().next().value;
-    if (lruKey !== undefined) {
-      this._map.delete(lruKey);
+    const oldest = this._lruHead;
+    if (oldest) {
+      this._unlinkEntry(oldest);
       this._evictions++;
     }
   }
 
-  /**
-   * Advance the frame clock and, when `maxIdleFrames > 0`, drop entries
-   * not touched within that window. Call once per frame from the owner's
-   * frame loop. No-op for age eviction when `maxIdleFrames === 0` (the
-   * LRU cap still bounds growth on every miss regardless).
-   */
   beginFrame(): void {
     this._currentFrame++;
-    if (this._maxIdleFrames <= 0) return;
+    if (this._maxIdleFrames <= 0) {
+      return;
+    }
     const threshold = this._currentFrame - this._maxIdleFrames;
-    for (const [key, entry] of this._map) {
-      if (entry.lastUsedFrame < threshold) {
-        this._map.delete(key);
-        this._evictions++;
-      }
+    while (this._lruHead && this._lruHead.lastUsedFrame < threshold) {
+      this._unlinkEntry(this._lruHead);
+      this._evictions++;
     }
   }
 
-  /**
-   * Drop all cached entries. Call this on effect resize (texture views
-   * change), device loss (WeakMap identities survive but the underlying
-   * bind groups are destroyed), or whenever the effect's input graph is
-   * reconfigured.
-   */
   invalidateAll(): void {
-    if (this._map.size > 0) this._invalidations++;
-    this._map.clear();
+    if (this._size > 0) {
+      this._invalidations++;
+    }
+    this._root.clear();
+    this._lruHead = null;
+    this._lruTail = null;
+    this._size = 0;
   }
 
   /** Number of distinct bind groups currently cached. For diagnostics. */
   get size(): number {
-    return this._map.size;
+    return this._size;
   }
 
-  /**
-   * AUDIT_2026_05_02 C.8 — telemetry snapshot of cache effectiveness.
-   * A hitRate near 0 means the dedup architecture isn't working — typically
-   * because input texture views are recreated every frame without a
-   * matching `invalidateAll` call.
-   */
   getStats(): BindGroupCacheStats {
     const total = this._hits + this._misses;
     return {
-      size: this._map.size,
+      size: this._size,
       hits: this._hits,
       misses: this._misses,
       invalidations: this._invalidations,

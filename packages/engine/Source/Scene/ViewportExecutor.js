@@ -915,13 +915,38 @@ function executeCommandsInViewport(firstViewport, scene, passState) {
 
         const camera = scene.frameState.camera;
         const frustum = camera.frustum;
-        occlusionCulling.dispatchGPU(encoder, depthView, {
-          viewProjection: context.uniformState.viewProjection,
-          screenWidth: context.drawingBufferWidth,
-          screenHeight: context.drawingBufferHeight,
-          nearPlane: frustum.near,
-          farPlane: frustum.far,
-        });
+        const us = context.uniformState;
+        const useRte =
+          defined(us.viewProjectionRelativeToEye) && defined(us.cameraPosition);
+        const logDepthEnabled = Boolean(
+          context._logDepthWriteEnabled && scene.frameState.useLogDepth,
+        );
+        const log2Far =
+          logDepthEnabled && frustum.far > frustum.near
+            ? Math.log2(frustum.far - frustum.near + 1.0)
+            : 0.0;
+        const projScaleY =
+          defined(us.projection) && us.projection[5] > 0.0
+            ? Math.abs(us.projection[5])
+            : 1.0;
+        occlusionCulling.dispatchGPU(
+          encoder,
+          depthView,
+          {
+            viewProjection: useRte
+              ? us.viewProjectionRelativeToEye
+              : us.viewProjection,
+            cameraPosition: useRte ? us.cameraPosition : undefined,
+            projScaleY,
+            screenWidth: context.drawingBufferWidth,
+            screenHeight: context.drawingBufferHeight,
+            nearPlane: frustum.near,
+            farPlane: frustum.far,
+            logDepthEnabled,
+            logDepthFactor: log2Far > 0.0 ? 1.0 / log2Far : 0.0,
+          },
+          scene.frameState.frameNumber,
+        );
 
         occlusionCulling.scheduleReadback();
 

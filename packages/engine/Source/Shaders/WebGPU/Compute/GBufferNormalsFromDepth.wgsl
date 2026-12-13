@@ -51,6 +51,9 @@ struct ReconstructionUniforms {
   // mapping. `.zw` are reserved for future scaling factors (e.g., AO
   // half-res).
   viewportSize: vec4<f32>,
+  // .x = logDepthEnabled (1.0 active, 0.0 hyperbolic), .y = near, .z = far,
+  // .w = log2((far - near) + 1.0).
+  logDepthParams: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: ReconstructionUniforms;
@@ -76,16 +79,32 @@ struct ReconstructionUniforms {
  *   2. Apply `inverseProjection` to get eye-space position with
  *      perspective-divide.
  */
+fn resolveHyperbolicDepth(sampledDepth: f32) -> f32 {
+  if (u.logDepthParams.x < 0.5 || u.logDepthParams.x > 1.5) {
+    return sampledDepth;
+  }
+  let near = u.logDepthParams.y;
+  let far = u.logDepthParams.z;
+  let log2FarPlusOne = u.logDepthParams.w;
+  if (far <= near || log2FarPlusOne <= 0.0) {
+    return sampledDepth;
+  }
+  let depthFromNear = exp2(sampledDepth * log2FarPlusOne) - 1.0;
+  let eyeDepth = max(depthFromNear + near, near);
+  return clamp((far * (eyeDepth - near)) / (eyeDepth * (far - near)), 0.0, 0.999999);
+}
+
 fn unprojectDepth(pixelCoord: vec2<i32>, depth: f32) -> vec3<f32> {
   let pixelF = vec2<f32>(f32(pixelCoord.x), f32(pixelCoord.y));
   // Pixel center is at +0.5; that gets us NDC in [-1+(1/N), 1-(1/N)],
   // matching how a fragment shader sees `position.xy / viewport`.
   let uv = (pixelF + vec2<f32>(0.5)) / u.viewportSize.xy;
+  let ndcDepth = resolveHyperbolicDepth(depth);
   // WebGPU framebuffer origin is top-left, so Y is flipped in NDC.
   let ndc = vec4<f32>(
     uv.x * 2.0 - 1.0,
     1.0 - uv.y * 2.0,
-    depth,
+    ndcDepth,
     1.0,
   );
   let unprojected = u.inverseProjection * ndc;
@@ -110,7 +129,7 @@ fn computeNormalFromDepth(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   // Skip far-plane sky fragments: emit a (0,0,0,1) sentinel matching
   // the clear value. Consumers see "no surface here" via this.
-  if (depthCenter >= 0.99999) {
+  if (select(depthCenter >= 0.99999, depthCenter <= 1.0e-7, u.logDepthParams.x > 1.5)) {
     textureStore(gBufferOut, pixel, vec4<f32>(0.0, 0.0, 0.0, 1.0));
     return;
   }

@@ -215,10 +215,12 @@ function updateWebGPUClippingPolygons(
 
 // ---- SDF compute pipeline ----
 
-// Module-level pipeline cache (shared across all collections on same device)
-let _sdfComputePipeline: GPUComputePipeline | null = null;
-let _sdfBindGroupLayout: GPUBindGroupLayout | null = null;
-let _sdfPipelineDevice: GPUDevice | null = null;
+// Per-device pipeline cache (isolates multiple contexts / devices)
+interface SdfPipelineEntry {
+  pipeline: GPUComputePipeline;
+  bindGroupLayout: GPUBindGroupLayout;
+}
+const _sdfPipelineByDevice = new WeakMap<GPUDevice, SdfPipelineEntry>();
 
 /**
  * Dispatch the PolygonSignedDistance.wgsl compute shader to fill the SDF texture.
@@ -242,11 +244,10 @@ function computePolygonSDF(
     return;
   }
 
-  // Lazily create the compute pipeline
-  if (!_sdfComputePipeline || _sdfPipelineDevice !== device) {
-    _sdfPipelineDevice = device;
-
-    _sdfBindGroupLayout = makeBindGroupLayout(
+  // Lazily create the compute pipeline for this device
+  let entry = _sdfPipelineByDevice.get(device);
+  if (!entry) {
+    const bindGroupLayout = makeBindGroupLayout(
       device,
       "PolygonSDF-BindGroupLayout",
       [
@@ -264,24 +265,24 @@ function computePolygonSDF(
       code: PolygonSignedDistanceWGSL,
     });
 
-    // Route through the central cache. This module-level singleton must be
-    // deduplicated when two contexts on the same device need polygon clipping.
+    // Route through the central cache. This per-device entry is deduplicated
+    // when two contexts on the same device need polygon clipping.
     const sdfPipelineLayout = device.createPipelineLayout({
-      bindGroupLayouts: [_sdfBindGroupLayout],
+      bindGroupLayouts: [bindGroupLayout],
     });
-    if (computePipelineCache) {
-      _sdfComputePipeline = computePipelineCache.getOrCreateSync({
-        name: "PolygonSDF-Pipeline",
-        layout: sdfPipelineLayout,
-        compute: { module: shaderModule, entryPoint: "main" },
-      });
-    } else {
-      _sdfComputePipeline = device.createComputePipeline({
-        label: "PolygonSDF-Pipeline",
-        layout: sdfPipelineLayout,
-        compute: { module: shaderModule, entryPoint: "main" },
-      });
-    }
+    const pipeline = computePipelineCache
+      ? computePipelineCache.getOrCreateSync({
+          name: "PolygonSDF-Pipeline",
+          layout: sdfPipelineLayout,
+          compute: { module: shaderModule, entryPoint: "main" },
+        })
+      : device.createComputePipeline({
+          label: "PolygonSDF-Pipeline",
+          layout: sdfPipelineLayout,
+          compute: { module: shaderModule, entryPoint: "main" },
+        });
+    entry = { pipeline, bindGroupLayout };
+    _sdfPipelineByDevice.set(device, entry);
   }
 
   // Uniforms: { polygonsLength, extentsLength, positionsWidth, pad }.
@@ -302,7 +303,7 @@ function computePolygonSDF(
 
   // Create bind group
   const bindGroup = device.createBindGroup({
-    layout: _sdfBindGroupLayout!,
+    layout: entry.bindGroupLayout,
     entries: [
       { binding: 0, resource: { buffer: uniformBuffer } },
       { binding: 1, resource: cache.positionsTexture.createView() },
@@ -314,7 +315,7 @@ function computePolygonSDF(
   // Dispatch compute shader
   const encoder = device.createCommandEncoder({ label: "PolygonSDF-Compute" });
   const pass = encoder.beginComputePass({ label: "PolygonSDF-Pass" });
-  pass.setPipeline(_sdfComputePipeline);
+  pass.setPipeline(entry.pipeline);
   pass.setBindGroup(0, bindGroup);
   pass.dispatchWorkgroups(Math.ceil(sdfSize / 8), Math.ceil(sdfSize / 8), 1);
   pass.end();

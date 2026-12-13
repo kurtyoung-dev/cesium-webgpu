@@ -23,7 +23,21 @@ const formedKeys = Object.keys(formedDefaults);
 // Boolean dials added after the legacy baseline, admitted by name; each is
 // pinned by its own spec (cloud-b3-guard-previews.spec.mjs,
 // cloud-march-variant-ladder.spec.mjs).
-const laterKeys = ["cloudSingleDeckSpecialization"];
+const laterKeys = [
+  "cloudOwnedMaterialClock",
+  "cloudFixedQualityMarch",
+  "cloudSingleDeckSpecialization",
+];
+const regionalDefaults = {
+  cloudRegionalCoverage: false,
+  cloudRegionalCondensate: false,
+  cloudRegionalFormationGuide: false,
+  cloudFormationTopRelief: 0,
+  cloudWeatherTimeBracket: false,
+  cloudWeatherCoupling: false,
+  regionalWeatherSource: undefined,
+};
+const regionalKeys = Object.keys(regionalDefaults);
 const currentDefaults = { ...defaults, ...formedDefaults };
 const fixture = JSON.parse(
   fs.readFileSync(
@@ -150,7 +164,8 @@ test("nine original and two formed keys are isolated; legacy core and experiment
       (key) =>
         !keys.includes(key) &&
         !formedKeys.includes(key) &&
-        !laterKeys.includes(key),
+        !laterKeys.includes(key) &&
+        !regionalKeys.includes(key),
     ),
     legacyKeys,
     "the legacy experimental keys, in order, and no unlisted key",
@@ -160,7 +175,8 @@ test("nine original and two formed keys are isolated; legacy core and experiment
       (key) =>
         !legacyKeys.includes(key) &&
         !formedKeys.includes(key) &&
-        !laterKeys.includes(key),
+        !laterKeys.includes(key) &&
+        !regionalKeys.includes(key),
     ),
     keys,
     "the spatial-proxy experimental keys, in order, and no unlisted key",
@@ -170,6 +186,9 @@ test("nine original and two formed keys are isolated; legacy core and experiment
     assert.ok(Object.keys(experimental).includes(key), key + ": present");
     assert.equal(typeof experimental[key], "boolean", key + ": boolean");
     assert.equal(experimental[key], false, key + ": defaults to false");
+  }
+  for (const key of regionalKeys) {
+    assert.equal(experimental[key], regionalDefaults[key], key);
   }
   for (const key of legacyKeys) {
     assert.equal(experimental[key], fixture.experimentalDefaults[key], key);

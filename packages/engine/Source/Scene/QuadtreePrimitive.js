@@ -1029,7 +1029,11 @@ function visitIfVisible(
   traversalDetails.notYetRenderableCount = 0;
 
   if (containsNeededPosition(primitive, tile)) {
-    if (!defined(tile.data) || !defined(tile.data.vertexArray)) {
+    const hasTileGeometry =
+      defined(tile.data) &&
+      (defined(tile.data.vertexArray) ||
+        (frameState.context.isWebGPU && defined(tile.data.mesh)));
+    if (!hasTileGeometry) {
       queueTileLoad(
         primitive,
         primitive._tileLoadQueueMedium,

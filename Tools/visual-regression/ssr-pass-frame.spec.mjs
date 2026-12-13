@@ -54,6 +54,7 @@ import {
   stripComments,
   vec4,
 } from "./lib/wgsl-mini-eval.mjs";
+import { preprocess } from "./lib/wgsl-variant.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..", "..");
@@ -64,13 +65,17 @@ const SHADER_PATH = process.env.SSR_SHADER_PATH
   : path.join(ROOT, SHADER_REL);
 
 /**
- * Read a shader with its line endings normalised to LF.
+ * Read a shader with its line endings normalised to LF, expanding engine
+ * `//>>include` / `//>>ifdef` directives when unpreprocessed.
  *
  * @param {string} file Absolute path.
  * @returns {string} The source.
  */
 function readShader(file) {
-  return fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
+  const raw = fs.readFileSync(file, "utf8").replace(/\r\n/g, "\n");
+  return raw.includes("//>>include") || raw.includes("//>>ifdef")
+    ? preprocess(raw, 0, 0, 0)
+    : raw;
 }
 
 const SHIPPED = readShader(SHADER_PATH);
@@ -559,7 +564,7 @@ const MUTANTS = {
     ),
   // The log-depth reverse is unreachable.
   logDepthUnreachable: (s) =>
-    mutate(s, "if (ssr.flags.y > 0.5) {", "if (false && ssr.flags.y > 0.5) {"),
+    mutate(s, "if (ssr.flags.y > 0.5", "if (false && ssr.flags.y > 0.5"),
   // The one-sided walk: always steps back, or never does.
   alwaysBack: (s) => mutate(s, BISECT_RETURN, "return pos - halfStep;"),
   neverBack: (s) => mutate(s, BISECT_RETURN, "return pos + halfStep;"),

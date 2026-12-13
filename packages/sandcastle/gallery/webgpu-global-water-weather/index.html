@@ -179,9 +179,10 @@
     </button>
   </div>
   <div class="preset-desc">
-    Regimes 5 and 6 keep the camera just above the surface and simulate depth
-    through <code>globe.water.diveDepthMeters</code>; the depth shown is
-    simulated, not a real underwater camera height.
+    Regimes 5 and 6 dive the camera directly to <code>-18 m</code> (photic reef)
+    and <code>-600 m</code> (mesopelagic/abyssal trench) through the
+    <code>disableWaterCollision</code> dive-gate with 3-cascade Stockham FFT
+    refraction overhead.
   </div>
 
   <label style="font-weight: 600; margin-bottom: 4px; display: block"
@@ -242,6 +243,9 @@
       <optgroup label="Open Ocean, Coral Atolls &amp; Fjords (OCEAN)">
         <option value="kauai">Kauai North Shore Reef (Hawaii)</option>
         <option value="bahamas">Great Bahama Bank (Carbonate Lagoon)</option>
+        <option value="bahamasPhoticShelf">
+          Bahamas Photic Carbonate Shelf
+        </option>
         <option value="atlantic">North Atlantic Open Ocean Swell</option>
         <option value="greatBarrierReef">Great Barrier Reef (Australia)</option>
         <option value="boraBoraLagoon">
@@ -522,6 +526,18 @@
       <input type="checkbox" id="enhancedOcean" checked />
     </div>
     <div class="control-row">
+      <label for="fftOceanEnabled">3-Cascade Stockham FFT Ocean</label>
+      <input type="checkbox" id="fftOceanEnabled" checked />
+    </div>
+    <div class="control-row">
+      <label for="wholeEarthCdlod">Whole-Earth WGS84 CDLOD</label>
+      <input type="checkbox" id="wholeEarthCdlod" />
+    </div>
+    <div class="control-row">
+      <label for="multiRateCascades">Multi-Rate FFT Cascades</label>
+      <input type="checkbox" id="multiRateCascades" checked />
+    </div>
+    <div class="control-row">
       <label for="celestialGlint">Solar &amp; Lunar Glint</label>
       <input type="checkbox" id="celestialGlint" checked />
     </div>
@@ -587,9 +603,7 @@
       </select>
     </div>
     <div class="control-row">
-      <label for="bathymetryDepth"
-        >Seabed Depth (stored, not yet rendered)</label
-      >
+      <label for="bathymetryDepth">Bathymetry Tensor Depth</label>
       <input type="range" id="bathymetryDepth" min="2" max="6000" step="5" />
       <span id="depthReadout" class="readout">25 m</span>
     </div>
@@ -620,6 +634,103 @@
         value="1.0"
       />
       <span id="rovIntensityReadout" class="readout">1.0</span>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Wave 6/7 Whole-Earth Hydrodynamics</legend>
+    <div class="btn-group" style="flex-wrap: wrap; margin-bottom: 6px">
+      <button
+        id="btnScenarioKelvinWakes"
+        onclick="selectFeatureScenario('kelvinWakes')"
+      >
+        Kelvin Wakes
+      </button>
+      <button
+        id="btnScenarioDryDeck"
+        onclick="selectFeatureScenario('dryDeckHullObb')"
+      >
+        Dry-Deck OBB
+      </button>
+      <button
+        id="btnScenarioClipmap"
+        onclick="selectFeatureScenario('toroidalClipmap')"
+      >
+        Clipmap Rings
+      </button>
+      <button
+        id="btnScenarioEot20"
+        onclick="selectFeatureScenario('eot20TideScrub')"
+      >
+        EOT20 Tides
+      </button>
+      <button
+        id="btnScenarioHarbor"
+        onclick="selectFeatureScenario('harborSeawallCaustics')"
+      >
+        Harbor Volume
+      </button>
+      <button
+        id="btnScenarioCoastalSwe"
+        onclick="selectFeatureScenario('coastalSweHarbor')"
+      >
+        Coastal 2D SWE Harbor
+      </button>
+      <button
+        id="btnScenarioReefCaustics"
+        onclick="selectFeatureScenario('chromaticReefCaustics')"
+      >
+        Chromatic Reef Caustics
+      </button>
+      <button
+        id="btnScenarioNocturnalHarbor"
+        onclick="selectFeatureScenario('nocturnalCityHarbor')"
+      >
+        Nocturnal City &amp; Star Glint
+      </button>
+      <button id="btnScenarioReset" onclick="selectFeatureScenario('reset')">
+        Reset
+      </button>
+    </div>
+    <div id="featureScenarioReadout" class="preset-desc">
+      Idle: select a Wave 6/7 hydrodynamic scenario above.
+    </div>
+    <div class="control-row">
+      <label for="tidalPhaseSlider">EOT20 M2 Phase (h)</label>
+      <input
+        type="range"
+        id="tidalPhaseSlider"
+        min="0"
+        max="12.42"
+        step="0.05"
+        value="0.00"
+      />
+      <span id="tidalElevationReadout" class="readout">+0.00 m</span>
+    </div>
+    <div class="control-row">
+      <label>Clipmap Telemetry</label>
+      <button
+        id="btnRefreshHydroTelemetry"
+        style="
+          padding: 2px 6px;
+          font-size: 10px;
+          border: 1px solid rgba(255, 255, 255, 0.2);
+          border-radius: 4px;
+          background: #282c34;
+          color: #ddd;
+          cursor: pointer;
+        "
+        onclick="refreshHydroTelemetry()"
+      >
+        Refresh
+      </button>
+    </div>
+    <div
+      id="hydroTelemetryReadout"
+      class="preset-desc"
+      style="margin-bottom: 0; font-family: monospace; font-size: 10px"
+    >
+      5 rings x 1024 px (idle / awaiting PMTiles)
     </div>
   </fieldset>
 

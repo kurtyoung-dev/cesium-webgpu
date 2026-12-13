@@ -76,60 +76,55 @@ fn computeShBasis(index: u32, s: vec3<f32>) -> f32 {
   }
 }
 
-// Van der Corput radical inverse (base 2) — matches GLSL vdcRadicalInverse.
+// Van der Corput radical inverse (base 2) — single hardware reverseBits
+// instruction mathematically equivalent to the 100-iteration division loop.
 fn vdcRadicalInverse(iIn: i32) -> f32 {
-  var i = iIn;
-  var value: f32 = 0.0;
-  var invBi: f32 = 0.5;
-  for (var x: i32 = 0; x < 100; x = x + 1) {
-    if (i <= 0) {
-      break;
-    }
-    let r = f32(i % 2);
-    value = value + r * invBi;
-    invBi = invBi * 0.5;
-    i = i / 2;
-  }
-  return value;
+  return f32(reverseBits(u32(max(iIn, 0)))) * 2.3283064365386963e-10;
 }
 
 fn hammersley2D(i: i32, N: i32) -> vec2<f32> {
   return vec2<f32>(f32(i) / f32(N), vdcRadicalInverse(i));
 }
 
-@compute @workgroup_size(9)
+var<workgroup> sharedBand: array<vec3<f32>, 256>;
+
+@compute @workgroup_size(256)
 fn main(@builtin(local_invocation_id) lid: vec3<u32>) {
-  let coeffIndex = lid.x;
-  if (coeffIndex >= 9u) {
-    return;
+  let tid = lid.x;
+  let xi = hammersley2D(i32(tid), SAMPLES);
+  let phi = 2.0 * PI * xi.x;
+  let cosTheta = 1.0 - 2.0 * sqrt(max(1.0 - xi.y * xi.y, 0.0));
+  let sinTheta = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
+  let direction = normalize(
+    vec3<f32>(sinTheta * cos(phi), cosTheta, sinTheta * sin(phi)),
+  );
+
+  // WebGL's cube-lookup flip (ComputeIrradianceFS.glsl:94-95):
+  // lookupDirection = -direction; lookupDirection.z = -lookupDirection.z
+  // → (-x, -y, z). Each of the 256 invocations samples its own Hammersley
+  // direction once instead of repeating 256 fetches per SH coefficient.
+  let lookupDirection = vec3<f32>(-direction.x, -direction.y, direction.z);
+  let color = textureSampleLevel(radianceCube, radianceSampler, lookupDirection, 0.0);
+  let weightedColor = color.rgb * (SOLID_ANGLE * sinTheta);
+
+  for (var coeffIdx: u32 = 0u; coeffIdx < 9u; coeffIdx = coeffIdx + 1u) {
+    sharedBand[tid] = weightedColor * computeShBasis(coeffIdx, direction);
+    workgroupBarrier();
+
+    for (var stride: u32 = 128u; stride > 0u; stride = stride >> 1u) {
+      if (tid < stride) {
+        sharedBand[tid] = sharedBand[tid] + sharedBand[tid + stride];
+      }
+      workgroupBarrier();
+    }
+
+    if (tid == 0u) {
+      shOut.c[coeffIdx] = vec4<f32>(sharedBand[0] * params.intensity, 0.0);
+    }
+    workgroupBarrier();
   }
 
-  var accum = vec3<f32>(0.0);
-  for (var i: i32 = 0; i < SAMPLES; i = i + 1) {
-    let xi = hammersley2D(i, SAMPLES);
-    let phi = 2.0 * PI * xi.x;
-    let cosTheta = 1.0 - 2.0 * sqrt(1.0 - xi.y * xi.y);
-    let sinTheta = sqrt(1.0 - cosTheta * cosTheta);
-    let direction = normalize(
-      vec3<f32>(sinTheta * cos(phi), cosTheta, sinTheta * sin(phi)),
-    );
-
-    let Ylm = computeShBasis(coeffIndex, direction);
-    // WebGL's cube-lookup flip (ComputeIrradianceFS.glsl:94-95):
-    // lookupDirection = -direction; lookupDirection.z = -lookupDirection.z
-    // → (-x, -y, z). Required for SH parity — see header.
-    let lookupDirection = vec3<f32>(-direction.x, -direction.y, direction.z);
-    let color = textureSampleLevel(radianceCube, radianceSampler, lookupDirection, 0.0);
-
-    accum = accum + Ylm * color.rgb * SOLID_ANGLE * sinTheta;
-  }
-
-  // WebGL's step-3 atmosphereScatteringIntensity multiply (the cube
-  // already carries the step-1 bake).
-  accum = accum * params.intensity;
-
-  shOut.c[coeffIndex] = vec4<f32>(accum, 0.0);
-  if (coeffIndex == 0u) {
+  if (tid == 0u) {
     shOut.control = vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
 }

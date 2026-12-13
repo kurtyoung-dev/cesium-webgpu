@@ -153,10 +153,11 @@ describe("Cesium Context Spine (SQLite FTS5 + R-Tree + Seams + Contracts + MCP) 
           responses[0].result.serverInfo.name,
           "cesium-context-spine",
         );
-        assert.equal(responses[1].result.tools.length, 8);
+        assert.equal(responses[1].result.tools.length, 9);
         const toolNames = responses[1].result.tools.map((t) => t.name);
         assert.ok(toolNames.includes("cesium_query_seams"));
         assert.ok(toolNames.includes("cesium_dead_exports"));
+        assert.ok(toolNames.includes("cesium_audit_dupes"));
         assert.equal(responses[2].result.isError, false);
         assert.match(
           responses[2].result.content[0].text,

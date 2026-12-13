@@ -1,10 +1,11 @@
 // AmbientOcclusionModulate — Multiplies scene color by the AO factor.
 // The AO texture is a single-channel grayscale from AmbientOcclusionGenerate.
 
-struct VertexOutput {
-  @builtin(position) position: vec4<f32>,
-  @location(0) uv: vec2<f32>,
-};
+//>>ifdef SHADER_F16
+enable f16;
+//>>endif
+
+//>>include "chunks/functions/csm_fullscreenQuadVS"
 
 struct AOModulateUniforms {
   // x = ambientOcclusionOnly (0 or 1), y = unused, z = unused, w = unused
@@ -16,18 +17,23 @@ struct AOModulateUniforms {
 @group(0) @binding(2) var texSampler: sampler;
 @group(0) @binding(3) var<uniform> uniforms: AOModulateUniforms;
 
-@vertex
-fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
-  var output: VertexOutput;
-  let x = f32(i32(vertexIndex & 1u) * 4 - 1);
-  let y = f32(i32(vertexIndex >> 1u) * 4 - 1);
-  output.position = vec4<f32>(x, y, 0.0, 1.0);
-  output.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
-  return output;
-}
+//>>ifdef SHADER_F16
+const F16_MAX_HDR: f32 = 65000.0;
+//>>endif
 
 @fragment
 fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
+//>>ifdef SHADER_F16
+  let scene32 = textureSample(sceneTexture, texSampler, in.uv);
+  let ao = f16(textureSample(aoTexture, texSampler, in.uv).r);
+  let aoOnly = f16(uniforms.params.x);
+
+  let scene = vec3<f16>(clamp(scene32.rgb, vec3<f32>(0.0), vec3<f32>(F16_MAX_HDR)));
+
+  let result = mix(scene * ao, vec3<f16>(ao), aoOnly);
+
+  return vec4<f32>(vec3<f32>(result), scene32.a);
+//>>else
   let scene = textureSample(sceneTexture, texSampler, in.uv);
   let ao = textureSample(aoTexture, texSampler, in.uv).r;
   let aoOnly = uniforms.params.x;
@@ -36,4 +42,5 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   let result = mix(scene.rgb * ao, vec3<f32>(ao), aoOnly);
 
   return vec4<f32>(result, scene.a);
+//>>endif
 }

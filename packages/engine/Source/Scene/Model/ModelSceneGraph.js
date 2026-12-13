@@ -10,9 +10,11 @@ import {
   defined,
   oneTimeWarning,
 } from "@cesium/core";
+import Pass from "../../Renderer/Pass.js";
 import RenderState from "../../Renderer/RenderState.js";
 import SceneMode from "../SceneMode.js";
 import SplitDirection from "../SplitDirection.js";
+import StencilConstants from "../StencilConstants.js";
 import TilesetPipelineStage from "./TilesetPipelineStage.js";
 import AtmospherePipelineStage from "./AtmospherePipelineStage.js";
 import ImageBasedLightingPipelineStage from "./ImageBasedLightingPipelineStage.js";
@@ -33,6 +35,51 @@ import ModelType from "./ModelType.js";
 import NodeRenderResources from "./NodeRenderResources.js";
 import PrimitiveRenderResources from "./PrimitiveRenderResources.js";
 import ModelDrawCommands from "./ModelDrawCommands.js";
+
+/**
+ * Apply only render-state/pass/flag side effects needed by the backend-neutral
+ * primitive descriptor / native WebGPU path, skipping legacy GLSL shader
+ * builder and uniform map wiring.
+ *
+ * @private
+ */
+function applyNativeModelPipelineSideEffects(
+  renderResources,
+  model,
+  frameState,
+) {
+  if (defined(model.color)) {
+    const color = model.color;
+    if (color.alpha === 0.0 && !model.hasSilhouette(frameState)) {
+      renderResources.renderStateOptions.colorMask = {
+        red: false,
+        green: false,
+        blue: false,
+        alpha: false,
+      };
+    }
+    if (color.alpha < 1.0) {
+      renderResources.alphaOptions.pass = Pass.TRANSLUCENT;
+    }
+  }
+
+  if (defined(model.classificationType)) {
+    return;
+  }
+
+  if (model.hasSilhouette(frameState)) {
+    renderResources.hasSilhouette = true;
+  }
+
+  if (ModelType.is3DTiles(model.type)) {
+    if (model.hasSkipLevelOfDetail(frameState)) {
+      renderResources.hasSkipLevelOfDetail = true;
+    }
+    const renderStateOptions = renderResources.renderStateOptions;
+    renderStateOptions.stencilTest = StencilConstants.setCesium3DTileBit();
+    renderStateOptions.stencilMask = StencilConstants.CESIUM_3D_TILE_MASK;
+  }
+}
 
 /**
  * An in memory representation of the scene graph for a {@link Model}
@@ -240,12 +287,20 @@ class ModelSceneGraph {
     // Reset the memory counts before running the pipeline
     model.statistics.clear();
 
-    this.configurePipeline(frameState);
-    const modelPipelineStages = this.modelPipelineStages;
+    if (nativeRendererOnly) {
+      applyNativeModelPipelineSideEffects(
+        modelRenderResources,
+        model,
+        frameState,
+      );
+    } else {
+      this.configurePipeline(frameState);
+      const modelPipelineStages = this.modelPipelineStages;
 
-    for (let i = 0; i < modelPipelineStages.length; i++) {
-      const modelPipelineStage = modelPipelineStages[i];
-      modelPipelineStage.process(modelRenderResources, model, frameState);
+      for (let i = 0; i < modelPipelineStages.length; i++) {
+        const modelPipelineStage = modelPipelineStages[i];
+        modelPipelineStage.process(modelRenderResources, model, frameState);
+      }
     }
 
     for (let i = 0; i < this._runtimeNodes.length; i++) {

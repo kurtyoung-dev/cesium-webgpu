@@ -1,0 +1,79 @@
+<style>
+  @import url(../templates/bucket.css);
+
+  #regCloudPanel {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    width: 310px;
+    padding: 10px 12px;
+    background: rgba(20, 24, 34, 0.9);
+    border: 1px solid rgba(147, 197, 253, 0.3);
+    border-radius: 8px;
+    color: #eff6ff;
+    font-family:
+      -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 12px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.6);
+    z-index: 1000;
+  }
+  #regCloudPanel h2 {
+    margin: 0 0 8px;
+    font-size: 14px;
+    color: #93c5fd;
+  }
+  #regCloudPanel .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 5px 0;
+  }
+  #regCloudPanel select,
+  #regCloudPanel input[type="range"] {
+    width: 125px;
+  }
+  #regCloudStatus {
+    margin-top: 8px;
+    padding: 6px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.06);
+    font-family: monospace;
+    font-size: 11px;
+    color: #dbeafe;
+  }
+</style>
+<div id="cesiumContainer" class="fullSize"></div>
+<div id="loadingOverlay"><h1>Loading Regional Cloud Coverage...</h1></div>
+<div id="regCloudPanel">
+  <h2>Regional Clouds & Linear HDR</h2>
+  <div class="row">
+    <label for="enableRegional">Regional Coverage Tile</label>
+    <input id="enableRegional" type="checkbox" checked />
+  </div>
+  <div class="row">
+    <label for="hdrToggle">Linear HDR (Pre-Tonemap)</label>
+    <input id="hdrToggle" type="checkbox" checked />
+  </div>
+  <div class="row">
+    <label for="covSlider">Coverage (<span id="covVal">0.55</span>)</label>
+    <input
+      id="covSlider"
+      type="range"
+      min="0.1"
+      max="0.95"
+      step="0.05"
+      value="0.55"
+    />
+  </div>
+  <div class="row">
+    <label for="presetSelect">QualityPreset</label>
+    <select id="presetSelect">
+      <option value="custom">custom</option>
+      <option value="low">low</option>
+      <option value="medium">medium</option>
+      <option value="high" selected>high</option>
+      <option value="ultra">ultra</option>
+    </select>
+  </div>
+  <div id="regCloudStatus">Initializing...</div>
+</div>

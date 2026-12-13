@@ -193,7 +193,9 @@ export function assertPhase13MultiBiomeRealism({
   );
   assert.ok(
     oceanSurfaceWgsl.includes("horizonConeGate") &&
-      oceanSurfaceWgsl.includes("localHorizonReflection"),
+      oceanSurfaceWgsl.includes(
+        "mix(mix(sh, mix(OceanHalf3(OceanHalf(0.08), OceanHalf(0.18), OceanHalf(0.12)), sh, OceanHalf(0.65)), horizonConeGate), zenithH, skyUpH)",
+      ),
     "OceanSurface.wgsl must wire local terrain/cliff horizon-cone sky occlusion reflection (13.5)",
   );
 

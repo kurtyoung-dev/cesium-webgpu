@@ -1,4 +1,5 @@
 import {
+  Cartesian3,
   Check,
   Event,
   Frozen,
@@ -411,6 +412,10 @@ class TimeDynamicPointCloud {
    */
   destroy() {
     unloadFrames(this);
+    if (defined(this._pointCloudBridge)) {
+      this._pointCloudBridge.destroy();
+      this._pointCloudBridge = undefined;
+    }
     this._pointCloudEyeDomeLighting =
       this._pointCloudEyeDomeLighting &&
       this._pointCloudEyeDomeLighting.destroy();
@@ -591,6 +596,70 @@ function prepareFrame(that, frame, updateState, frameState) {
 }
 
 const scratchModelMatrix = new Matrix4();
+const scratchInverseModelMatrix = new Matrix4();
+const scratchLocalCamera = new Cartesian3();
+
+function extractPointCloudPositionsSOA(pointCloud) {
+  if (defined(pointCloud._cpuSortPositionsSOA)) {
+    return pointCloud._cpuSortPositionsSOA;
+  }
+
+  const parsedContent = pointCloud._parsedContent;
+  if (!defined(parsedContent) || !defined(parsedContent.positions)) {
+    return undefined;
+  }
+
+  const posAttr = parsedContent.positions;
+  const typedArray = defined(posAttr.typedArray) ? posAttr.typedArray : posAttr;
+  if (!defined(typedArray) || typeof typedArray.length !== "number") {
+    return undefined;
+  }
+
+  const count = defined(parsedContent.pointsLength)
+    ? parsedContent.pointsLength
+    : Math.floor(typedArray.length / 3);
+  if (count <= 0) {
+    return undefined;
+  }
+
+  const x = new Float32Array(count);
+  const y = new Float32Array(count);
+  const z = new Float32Array(count);
+  const rtc = parsedContent.rtcCenter ?? pointCloud._rtcCenter;
+  const rtcX = defined(rtc) ? rtc.x : 0.0;
+  const rtcY = defined(rtc) ? rtc.y : 0.0;
+  const rtcZ = defined(rtc) ? rtc.z : 0.0;
+
+  if (posAttr.isQuantized === true) {
+    const scale = posAttr.quantizedVolumeScale ?? { x: 1.0, y: 1.0, z: 1.0 };
+    const offset = posAttr.quantizedVolumeOffset ?? { x: 0.0, y: 0.0, z: 0.0 };
+    const range = posAttr.quantizedRange ?? 65535.0;
+    const invRange = range > 0.0 ? 1.0 / range : 1.0 / 65535.0;
+    const sx = scale.x * invRange;
+    const sy = scale.y * invRange;
+    const sz = scale.z * invRange;
+    const ox = offset.x + rtcX;
+    const oy = offset.y + rtcY;
+    const oz = offset.z + rtcZ;
+    for (let i = 0; i < count; i++) {
+      const base = i * 3;
+      x[i] = typedArray[base] * sx + ox;
+      y[i] = typedArray[base + 1] * sy + oy;
+      z[i] = typedArray[base + 2] * sz + oz;
+    }
+  } else {
+    for (let i = 0; i < count; i++) {
+      const base = i * 3;
+      x[i] = typedArray[base] + rtcX;
+      y[i] = typedArray[base + 1] + rtcY;
+      z[i] = typedArray[base + 2] + rtcZ;
+    }
+  }
+
+  const soa = { x, y, z, count };
+  pointCloud._cpuSortPositionsSOA = soa;
+  return soa;
+}
 
 function getGeometricError(that, pointCloud) {
   const shading = that.shading;
@@ -640,6 +709,10 @@ function renderFrame(that, frame, updateState, frameState) {
   pointCloud.geometricErrorScale = shading.geometricErrorScale;
   pointCloud.maximumAttenuation = getMaximumAttenuation(that);
 
+  if (that.sortTransparentPoints && !defined(pointCloud._cpuSortPositionsSOA)) {
+    extractPointCloudPositionsSOA(pointCloud);
+  }
+
   // Sort transparent points back-to-front when enabled. The bridge
   // handles CPU/GPU dispatch based on its useGPUSort flag.
   if (
@@ -649,8 +722,12 @@ function renderFrame(that, frame, updateState, frameState) {
   ) {
     if (!that._pointCloudBridge) {
       that._pointCloudBridge = new WasmPointCloudBridge();
+      void that._pointCloudBridge.loadWasm();
     }
     const bridge = that._pointCloudBridge;
+    if (!bridge.wasmReady) {
+      void bridge.loadWasm();
+    }
     const count = pointCloud._pointsLength;
     // Lazy-allocate scratch arrays.
     if (!that._sortDistSq || that._sortDistSq.length < count) {
@@ -671,12 +748,33 @@ function renderFrame(that, frame, updateState, frameState) {
     ) {
       bridge.useGPUSort = true;
     }
-    // Compute squared distances from camera to each point.
-    // For now, this is a placeholder — actual position data access
-    // depends on whether the parsed content has CPU-side positions.
-    // The bridge.sortByDistance call is correct and will dispatch
-    // to GPU when useGPUSort is true and context supports compute.
+
+    const soa = extractPointCloudPositionsSOA(pointCloud);
+    const cameraWC = frameState.camera?.positionWC;
+    if (defined(soa) && soa.count >= count && defined(cameraWC)) {
+      const invModel = Matrix4.inverseTransformation(
+        pointCloud.modelMatrix,
+        scratchInverseModelMatrix,
+      );
+      const localCamera = Matrix4.multiplyByPoint(
+        invModel,
+        cameraWC,
+        scratchLocalCamera,
+      );
+      bridge.batchDistanceSquared(
+        soa.x,
+        soa.y,
+        soa.z,
+        localCamera.x,
+        localCamera.y,
+        localCamera.z,
+        count,
+        that._sortDistSq,
+      );
+    }
+
     bridge.sortByDistance(that._sortDistSq, count, that._sortIndices, context);
+    pointCloud._sortedPointIndices = that._sortIndices.subarray(0, count);
   }
 
   try {

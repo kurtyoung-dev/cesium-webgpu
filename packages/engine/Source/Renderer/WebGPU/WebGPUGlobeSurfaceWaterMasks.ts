@@ -42,7 +42,7 @@ type StubBackedWaterMaskTexture = Omit<CesiumTextureWithSource, "_texture"> & {
   };
 };
 
-function retireWaterMaskTexture(
+export function retireWaterMaskTexture(
   host: WaterMaskTextureHost,
   texture: GPUTexture,
   immediate: boolean,

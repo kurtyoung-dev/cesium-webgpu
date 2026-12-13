@@ -517,6 +517,9 @@ const BUILTINS = {
     }
     return Math.trunc(value);
   },
+  mat3x3: (...cols) => ({
+    __mat3: cols.flatMap((c) => (isVec(c) ? laneValues(c) : [c])),
+  }),
 };
 
 /**
@@ -604,6 +607,9 @@ function parseExpression(tokens, start) {
             args.push(ternary());
             if (peek()?.text === ",") {
               pos += 1;
+              if (peek()?.text === ")") {
+                break;
+              }
               continue;
             }
             break;
@@ -869,8 +875,14 @@ function extractFunction(src, name) {
  */
 function compileFunction(src, name, globals) {
   const { params, body } = extractFunction(src, name);
+  const moduleConsts = readConstants(src);
   return function (...args) {
-    const env = Object.create(globals);
+    const env = Object.create(globals ?? null);
+    for (const [constName, constVal] of Object.entries(moduleConsts)) {
+      if (!(constName in env)) {
+        env[constName] = constVal;
+      }
+    }
     params.forEach((p, index) => {
       env[p] = args[index];
     });
@@ -949,7 +961,7 @@ function compileFunction(src, name, globals) {
 function readConstants(src) {
   const out = {};
   const re =
-    /^const\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([A-Za-z0-9_<>]+)\s*=\s*([^;]+);/gm;
+    /^(?:const|override)\s+([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([A-Za-z0-9_<>]+)\s*=\s*([^;]+);/gm;
   let m;
   while ((m = re.exec(src)) !== null) {
     const [, name, , valueText] = m;

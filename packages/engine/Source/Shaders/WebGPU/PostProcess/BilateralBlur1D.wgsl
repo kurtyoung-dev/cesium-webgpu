@@ -12,10 +12,7 @@
 // Depth is reconstructed with the same readDepth/log-depth path the generate
 // pass uses (frustum.z). Off-gate: only compiled when algorithm == "ssgi".
 
-struct VertexOutput {
-  @builtin(position) position: vec4<f32>,
-  @location(0) uv: vec2<f32>,
-};
+//>>include "chunks/functions/csm_fullscreenQuadVS"
 
 struct BlurUniforms {
   // x = dirX, y = dirY, z = sigma, w = radiusTaps
@@ -31,18 +28,20 @@ struct BlurUniforms {
 @group(0) @binding(2) var texSampler: sampler;
 @group(0) @binding(3) var<uniform> uniforms: BlurUniforms;
 
-fn logDepthReverse(logZ: f32, near: f32, far: f32) -> f32 {
-  if (far <= near) { return logZ; }
-  let log2FarDepthFromNearPlusOne = log2((far - near) + 1.0);
-  let depthFromNear = exp2(logZ * log2FarDepthFromNearPlusOne) - 1.0;
-  let depthFromCamera = depthFromNear + near;
-  return far * (1.0 - near / depthFromCamera) / (far - near);
-}
+//>>include "chunks/functions/csm_postDepth"
+//>>include "chunks/functions/csm_loadDepthUv"
 
 fn readDepth(uv: vec2<f32>) -> f32 {
-  let raw = textureSampleLevel(depthTexture, texSampler, uv, 0.0).r;
+  let raw = loadDepthUv(uv);
   let near = uniforms.frustum.x;
   let far = uniforms.frustum.y;
+  if (uniforms.frustum.z > 1.5) {
+    if (raw <= 0.0) {
+      return far;
+    }
+    let zRev = (near * far) / max(near + raw * (far - near), 1e-12);
+    return select(far, zRev, zRev > 0.0 && zRev < 1e20);
+  }
   var d = raw;
   if (uniforms.frustum.z > 0.5) {
     d = logDepthReverse(raw, near, far);
@@ -52,16 +51,6 @@ fn readDepth(uv: vec2<f32>) -> f32 {
   // Inf/NaN; a NaN weight would corrupt the blurred AO/GI. select() returns the
   // fallback for NaN (all comparisons false) and for out-of-range values.
   return select(far, z, z > 0.0 && z < 1e20);
-}
-
-@vertex
-fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
-  var output: VertexOutput;
-  let x = f32(i32(vertexIndex & 1u) * 4 - 1);
-  let y = f32(i32(vertexIndex >> 1u) * 4 - 1);
-  output.position = vec4<f32>(x, y, 0.0, 1.0);
-  output.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
-  return output;
 }
 
 @fragment

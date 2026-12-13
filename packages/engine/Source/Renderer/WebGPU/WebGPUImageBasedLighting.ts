@@ -24,6 +24,10 @@ import type { IBLPipelineCache } from "./WebGPUIBLPipeline.js";
 
 import loadKTX2 from "../../Core/loadKTX2.js";
 import { buildWebGPUSpecularCubeFromKTX2Buffers } from "./WebGPUSpecularEnvironmentCubeMap.js";
+import {
+  createRadianceToSHKernel,
+  type RadianceToSHKernel,
+} from "./WebGPURadianceToSHDispatcher.js";
 
 interface IBLCache extends IBLPipelineCache {
   owner: CesiumImageBasedLighting;
@@ -110,10 +114,64 @@ function createDefaultSHBuffer(device: GPUDevice): GPUBuffer {
   const data = new Float32Array(40);
   const buffer = device.createBuffer({
     size: data.byteLength,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    usage:
+      GPUBufferUsage.STORAGE | GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
   device.queue.writeBuffer(buffer, 0, data);
   return buffer;
+}
+
+const _deviceSHKernels = new WeakMap<GPUDevice, RadianceToSHKernel>();
+
+export function projectEnvironmentCubemapToSH(
+  device: GPUDevice,
+  cubemapView: GPUTextureView,
+  cubemapSampler: GPUSampler,
+  shBuffer: GPUBuffer,
+  intensity: number = 1.0,
+): boolean {
+  if (
+    typeof device.createComputePipeline !== "function" ||
+    typeof device.createCommandEncoder !== "function"
+  ) {
+    return false;
+  }
+  let kernel = _deviceSHKernels.get(device);
+  if (!kernel) {
+    kernel = createRadianceToSHKernel(device);
+    _deviceSHKernels.set(device, kernel);
+  }
+  const paramBuffer = device.createBuffer({
+    label: "ExplicitIBL SH Params",
+    size: 16,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  device.queue.writeBuffer(
+    paramBuffer,
+    0,
+    new Float32Array([intensity, 0.0, 0.0, 0.0]),
+  );
+  const bg = device.createBindGroup({
+    label: "ExplicitIBL SH BG",
+    layout: kernel.bindGroupLayout,
+    entries: [
+      { binding: 0, resource: cubemapView },
+      { binding: 1, resource: cubemapSampler },
+      { binding: 2, resource: { buffer: shBuffer } },
+      { binding: 3, resource: { buffer: paramBuffer } },
+    ],
+  });
+  const encoder = device.createCommandEncoder({
+    label: "ExplicitIBL SH Projection",
+  });
+  const pass = encoder.beginComputePass({ label: "ExplicitIBL SH Pass" });
+  pass.setPipeline(kernel.pipeline);
+  pass.setBindGroup(0, bg);
+  pass.dispatchWorkgroups(1, 1, 1);
+  pass.end();
+  device.queue.submit([encoder.finish()]);
+  paramBuffer.destroy();
+  return true;
 }
 
 function updateSphericalHarmonics(

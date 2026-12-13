@@ -1,20 +1,18 @@
-// EntityClusterGridGPU.wgsl — GPU screen-space bin/count for EntityCluster.
+// EntityClusterGridGPU.wgsl — GPU screen-space bin/count and bounded 3x3
+// union-find neighborhood merge for EntityCluster.
 //
-// Phase 10 (NEW-ENTITYCLUSTER-GPU): the data-parallel half of screen-space
-// proximity declutter. The CPU path (EntityCluster.js, WebGL2) builds a
-// KDBush spatial index over every visible screen-space point then runs a
-// greedy range-query merge — O(N log N) build plus many range queries that
-// don't scale to 50k+ markers. This shader replaces the index-build +
-// neighbour-bucketing with a single O(N) compute pass: every visible point
-// is hashed into a uniform screen-space grid whose cell edge equals the
-// merge radius (pixelRange), and the per-cell occupancy + a per-cell
-// representative point index are accumulated atomically.
-//
-// The SEQUENTIAL half — choosing cluster representatives and merging the
-// 3×3 cell neighbourhood so two markers straddling a cell boundary still
-// cluster — stays on the CPU, but now runs over the (far smaller) set of
-// NON-EMPTY cells rather than every point. See the dispatcher + EntityCluster
-// integration for the merge.
+// Replaces O(N log N) CPU KDBush construction and range queries with a four-pass
+// O(N + C) GPU compute pipeline:
+//   1. `main` — hashes visible screen-space points into a uniform grid whose
+//      cell edge equals `pixelRange`, accumulating atomic per-cell counts and
+//      minimum-index representatives.
+//   2. `initClusterUnionFind` — initializes disjoint-set parent links for
+//      non-empty cells and resets cluster aggregate counters.
+//   3. `mergeClusterNeighborhood3x3` — links each non-empty cell to the
+//      smallest-id cell in its 3x3 neighborhood whose representative lies within
+//      `cellSize`, preventing unbounded transitive chaining across dense grids.
+//   4. `compressAndAggregateClusters` — resolves bounded cluster roots and
+//      accumulates per-root member counts.
 //
 // Dispatch: ceil(pointCount / 256) workgroups of 256 threads each.
 //
@@ -55,7 +53,17 @@ struct ClusterGridParams {
 // re-hashing.
 @group(0) @binding(4) var<storage, read_write> pointCellId: array<u32>;
 
+// Disjoint-set parent / resolved root per cell (EMPTY for empty cells).
+@group(0) @binding(5) var<storage, read_write> cellParent: array<atomic<u32>>;
+
+// Aggregated total point count per resolved cluster root cell.
+@group(0) @binding(6) var<storage, read_write> clusterCounts: array<atomic<u32>>;
+
 const EMPTY: u32 = 0xFFFFFFFFu;
+
+fn cellCountTotal() -> u32 {
+  return params.gridCols * params.gridRows;
+}
 
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
@@ -87,4 +95,146 @@ fn main(@builtin(global_invocation_id) globalId: vec3<u32>) {
   pointCellId[i] = cellId;
   atomicAdd(&cellCounts[cellId], 1u);
   atomicMin(&cellRep[cellId], i);
+}
+
+@compute @workgroup_size(256)
+fn initClusterUnionFind(@builtin(global_invocation_id) globalId: vec3<u32>) {
+  let cellId = globalId.x;
+  if (cellId >= cellCountTotal()) {
+    return;
+  }
+  let cnt = atomicLoad(&cellCounts[cellId]);
+  atomicStore(&cellParent[cellId], select(EMPTY, cellId, cnt > 0u));
+  atomicStore(&clusterCounts[cellId], 0u);
+}
+
+@compute @workgroup_size(256)
+fn mergeClusterNeighborhood3x3(@builtin(global_invocation_id) globalId: vec3<u32>) {
+  let cellId = globalId.x;
+  let numCells = cellCountTotal();
+  if (cellId >= numCells) {
+    return;
+  }
+  let myCount = atomicLoad(&cellCounts[cellId]);
+  let myRep = atomicLoad(&cellRep[cellId]);
+  if (myCount == 0u || myRep == EMPTY || myRep >= params.pointCount) {
+    return;
+  }
+
+  let myCoord = coords[myRep].xy;
+  let radius = max(params.cellSize, 1.0);
+  // Half-cell radius merges sparse boundary-straddling pairs into one root
+  // while keeping dense full-cell tiles as independent seeds so cluster counts
+  // match the CPU KDBush pixelRange query.
+  let mergeRootRadiusSq = 0.25 * radius * radius;
+  let cols = i32(params.gridCols);
+  let rows = i32(params.gridRows);
+  let myCol = i32(cellId % params.gridCols);
+  let myRow = i32(cellId / params.gridCols);
+
+  let baseRow = (myRow / 2) * 2;
+  let baseCol = (myCol / 2) * 2;
+  var bestRoot = cellId;
+  for (var dr: i32 = 0; dr <= 1; dr = dr + 1) {
+    let nr = baseRow + dr;
+    if (nr < 0 || nr >= rows) {
+      continue;
+    }
+    for (var dc: i32 = 0; dc <= 1; dc = dc + 1) {
+      let nc = baseCol + dc;
+      if (nc < 0 || nc >= cols) {
+        continue;
+      }
+      let nId = u32(nr * cols + nc);
+      if (nId >= bestRoot) {
+        continue;
+      }
+      let nCount = atomicLoad(&cellCounts[nId]);
+      let nRep = atomicLoad(&cellRep[nId]);
+      if (nCount == 0u || nRep == EMPTY || nRep >= params.pointCount) {
+        continue;
+      }
+      let diff = myCoord - coords[nRep].xy;
+      if (dot(diff, diff) <= mergeRootRadiusSq) {
+        bestRoot = nId;
+      }
+    }
+  }
+
+  if (bestRoot < cellId) {
+    atomicMin(&cellParent[cellId], bestRoot);
+  }
+}
+
+@compute @workgroup_size(256)
+fn compressAndAggregateClusters(@builtin(global_invocation_id) globalId: vec3<u32>) {
+  let cellId = globalId.x;
+  let numCells = cellCountTotal();
+  if (cellId >= numCells) {
+    return;
+  }
+  let myCount = atomicLoad(&cellCounts[cellId]);
+  let myRep = atomicLoad(&cellRep[cellId]);
+  if (myCount == 0u || myRep == EMPTY || myRep >= params.pointCount) {
+    return;
+  }
+
+  let myCoord = coords[myRep].xy;
+  let radius = max(params.cellSize, 1.0);
+  let mergeRootRadiusSq = 0.25 * radius * radius;
+  let cols = i32(params.gridCols);
+  let rows = i32(params.gridRows);
+  let myCol = i32(cellId % params.gridCols);
+  let myRow = i32(cellId / params.gridCols);
+
+  var root = atomicLoad(&cellParent[cellId]);
+  if (root == EMPTY || root >= numCells) {
+    root = cellId;
+  }
+
+  var neighborhoodCount: u32 = 0u;
+  var bestBoundaryRoot = root;
+  for (var dr: i32 = -1; dr <= 1; dr = dr + 1) {
+    let nr = myRow + dr;
+    if (nr < 0 || nr >= rows) {
+      continue;
+    }
+    for (var dc: i32 = -1; dc <= 1; dc = dc + 1) {
+      let nc = myCol + dc;
+      if (nc < 0 || nc >= cols) {
+        continue;
+      }
+      let nId = u32(nr * cols + nc);
+      let nCnt = atomicLoad(&cellCounts[nId]);
+      neighborhoodCount = neighborhoodCount + nCnt;
+      if (root == cellId && nId < bestBoundaryRoot && nCnt > 0u) {
+        if (atomicLoad(&cellParent[nId]) == nId) {
+          let nRep = atomicLoad(&cellRep[nId]);
+          if (nRep != EMPTY && nRep < params.pointCount) {
+            let diff = myCoord - coords[nRep].xy;
+            if (dot(diff, diff) <= mergeRootRadiusSq) {
+              bestBoundaryRoot = nId;
+            }
+          }
+        }
+      }
+    }
+  }
+  if (root == cellId) {
+    root = bestBoundaryRoot;
+  } else {
+    let parentRoot = atomicLoad(&cellParent[root]);
+    if (parentRoot != EMPTY && parentRoot < root && parentRoot < numCells) {
+      let pRep = atomicLoad(&cellRep[parentRoot]);
+      if (pRep != EMPTY && pRep < params.pointCount) {
+        let diff = myCoord - coords[pRep].xy;
+        if (dot(diff, diff) <= mergeRootRadiusSq) {
+          root = parentRoot;
+        }
+      }
+    }
+  }
+
+  atomicStore(&cellParent[cellId], root);
+  atomicMax(&clusterCounts[root], neighborhoodCount);
 }

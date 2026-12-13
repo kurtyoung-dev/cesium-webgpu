@@ -77,7 +77,7 @@ const ENTRY_SOURCE = [
 ].join("\n");
 
 const REAL_MODULES =
-  "WebGPUGlobeSurfaceTypes.ts WebGPUGlobeSurfaceWaterUB.ts WebGPUGlobeSurfaceCameraUB.ts WebGPUGlobeSurfaceRenderer.ts WebGPUGlobeLightingFade.ts WebGPUGlobeFragmentDebug.ts WebGPUCloudShadowFrame.ts webgpuTypeHelpers.ts FeatureRendererKey.js Globe.js findGlobeHeightTile.js GlobeSurfaceTileProvider.js GlobeWater.js GlobeWaterDiveGate.js GlobeWaterOcean.js GlobeNightImagery.js GlobeOceanWaveClock.js CelestialWaterReflection.js OceanSurfacePrimitive.js SceneMode.js ShadowMode.js".split(
+  "WebGPUGlobeSurfaceTypes.ts WebGPUGlobeSurfaceWaterUB.ts WebGPUGlobeSurfaceCameraUB.ts WebGPUGlobeSurfaceCameraBlocksUB.ts WebGPUGlobeSurfaceRenderer.ts WebGPUGlobeLightingFade.ts WebGPUGlobeFragmentDebug.ts WebGPUCloudShadowFrame.ts webgpuTypeHelpers.ts FeatureRendererKey.js Globe.js findGlobeHeightTile.js GlobeSurfaceTileProvider.js GlobeWater.js WaterRegionCollection.ts OctreeNode.js GlobeSurfaceWeathering.ts GlobeWaterDiveGate.js GlobeWaterOcean.js GlobeNightImagery.js GlobeOceanWaveClock.js CelestialWaterReflection.js OceanSurfacePrimitive.js OceanSurfacePrimitiveHelpers.js SceneMode.js ShadowMode.js".split(
     " ",
   );
 
@@ -109,9 +109,10 @@ const STUB_SOURCES = {
 };
 
 const PRESEED = [
-  ...["CameraUB", "WaterUB", "Renderer"].map((s) =>
+  ...["CameraUB", "CameraBlocksUB", "WaterUB", "Renderer"].map((s) =>
     path.join(webgpu, `WebGPUGlobeSurface${s}.ts`),
   ),
+  path.join(webgpu, "WebGPUGlobeTilePassBatcher.ts"),
   ...[
     "Globe",
     "GlobeWater",
@@ -121,7 +122,11 @@ const PRESEED = [
     // what both import, and a companion outside the entry's directory is not
     // seeded by the bundler.
     "OceanSurfacePrimitiveHelpers",
+    "OctreeNode",
   ].map((s) => path.join(engine, "Scene", `${s}.js`)),
+  ...["WaterRegionCollection", "GlobeSurfaceWeathering"].map((s) =>
+    path.join(engine, "Scene", `${s}.ts`),
+  ),
 ];
 
 const loadEngineBundle = (overrides) =>
@@ -236,6 +241,8 @@ function makeWgslGlobals(extra = {}) {
       withSwizzles(f(...args));
   return {
     PI: Math.PI,
+    OVR_GLOBE_ALLOW_DISCARD: true,
+    OVR_REVERSE_Z: false,
     ...extra,
     __functions: {
       vec2: V2,
@@ -1226,7 +1233,7 @@ test("INERTNESS MUTANTS — MB7/MA4, MA3, MA8, M_DATUM, and M_SKIRT each fail be
 
   // M_SKIRT: dropping retainSubmergedSkirts truncates submerged enhanced-ocean skirts to 960.
   const mutSkirtMod = await mutateBundle(
-    "WebGPUGlobeSurfaceRenderer",
+    "WebGPUGlobeTilePassBatcher",
     "M_SKIRT",
     "(!cameraUnderground || retainSubmergedSkirts)",
     "!cameraUnderground",

@@ -27,7 +27,7 @@ async function load(overrides = []) {
       "./WebGPUShaderModuleCache.js":
         "export class WebGPUShaderModuleCache { getOrCreate() { return { module: true }; } }",
       "./WebGPUShaderDefines.js":
-        "export const ShaderSourceId = { PROCEDURAL_CLOUDS: 1 };",
+        "export const ShaderSourceId = { PROCEDURAL_CLOUDS: 1 }; export const ShaderDefineHi = {};",
     },
   });
 }

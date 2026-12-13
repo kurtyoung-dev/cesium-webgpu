@@ -192,6 +192,14 @@ export class WebGPUShaderModuleCache {
     number,
     Map<number, Map<number | string, GPUShaderModule>>
   > | null = null;
+  private _modulesByExt2: Map<
+    number,
+    Map<number, Map<number, Map<number | string, GPUShaderModule>>>
+  > | null = null;
+  private _preprocessed = new Map<
+    string,
+    { readonly source: string; readonly processed: string }
+  >();
 
   // The device's shared census record, resolved once here so the lookup path
   // never pays a WeakMap read.
@@ -243,6 +251,7 @@ export class WebGPUShaderModuleCache {
     keySalt = 0,
     definesHi: number = 0,
     definesExt: number = 0,
+    definesExt2: number = 0,
   ): GPUShaderModule {
     if (!Number.isInteger(sourceId) || sourceId < 0 || sourceId > 0xff) {
       throw new RangeError("sourceId must be an integer in the range 0..255");
@@ -273,8 +282,70 @@ export class WebGPUShaderModuleCache {
         "definesExt must use integer bits 0..30; bit 31 is reserved",
       );
     }
-    // Zero hi and extra words retain the historical single-map lookup.
-    let level: Map<number | string, GPUShaderModule>;
+    if (
+      !Number.isInteger(definesExt2) ||
+      definesExt2 < 0 ||
+      definesExt2 > 0x7fffffff
+    ) {
+      throw new RangeError(
+        "definesExt2 must use integer bits 0..30; bit 31 is reserved",
+      );
+    }
+    const level = this._resolveLevel(definesHi, definesExt, definesExt2);
+
+    const key = computeShaderModuleCacheLoKey(sourceId, defines, keySalt);
+    let module = level.get(key);
+    if (module !== undefined) {
+      this._census.cacheHits++;
+      return module;
+    }
+
+    const processed = this.getOrPreprocessWgsl(
+      sourceId,
+      source,
+      defines,
+      keySalt,
+      definesHi,
+      definesExt,
+      definesExt2,
+    );
+    module = this._device.createShaderModule({ code: processed, label });
+    // Counted at the one site that hands WGSL to the device, so the totals
+    // cannot drift from what was actually compiled.
+    const census = this._census;
+    census.modulesCreated++;
+    census.wgslBytes += processed.length;
+    if (processed.length > census.largestWgslBytes) {
+      census.largestWgslBytes = processed.length;
+    }
+    level.set(key, module);
+    return module;
+  }
+
+  private _resolveLevel(
+    definesHi: number,
+    definesExt: number,
+    definesExt2: number,
+  ): Map<number | string, GPUShaderModule> {
+    if (definesExt2 !== 0) {
+      this._modulesByExt2 ??= new Map();
+      let extWords = this._modulesByExt2.get(definesExt2);
+      if (!extWords) {
+        extWords = new Map();
+        this._modulesByExt2.set(definesExt2, extWords);
+      }
+      let hiWords = extWords.get(definesExt);
+      if (!hiWords) {
+        hiWords = new Map();
+        extWords.set(definesExt, hiWords);
+      }
+      let ext2Level = hiWords.get(definesHi);
+      if (!ext2Level) {
+        ext2Level = new Map();
+        hiWords.set(definesHi, ext2Level);
+      }
+      return ext2Level;
+    }
     if (definesExt !== 0) {
       this._modulesByExt ??= new Map();
       let words = this._modulesByExt.get(definesExt);
@@ -287,22 +358,40 @@ export class WebGPUShaderModuleCache {
         extLevel = new Map();
         words.set(definesHi, extLevel);
       }
-      level = extLevel;
-    } else if (definesHi === 0) {
-      level = this._modules;
-    } else {
-      let byHi = this._modulesByHi;
-      if (byHi === null) {
-        byHi = new Map();
-        this._modulesByHi = byHi;
-      }
-      let hiLevel = byHi.get(definesHi);
-      if (hiLevel === undefined) {
-        hiLevel = new Map();
-        byHi.set(definesHi, hiLevel);
-      }
-      level = hiLevel;
+      return extLevel;
     }
+    if (definesHi === 0) {
+      return this._modules;
+    }
+    let byHi = this._modulesByHi;
+    if (byHi === null) {
+      byHi = new Map();
+      this._modulesByHi = byHi;
+    }
+    let hiLevel = byHi.get(definesHi);
+    if (hiLevel === undefined) {
+      hiLevel = new Map();
+      byHi.set(definesHi, hiLevel);
+    }
+    return hiLevel;
+  }
+
+  /**
+   * Cache and compile an already-preprocessed WGSL variant (for example, OIT
+   * instrumented sources) against the module cache so every device shader
+   * creation carries a `ShaderSourceId` and participates in the census.
+   */
+  createPreprocessedModule(
+    sourceId: number,
+    processedCode: string,
+    defines: ShaderDefineLoMask,
+    label: string,
+    keySalt = 0,
+    definesHi: number = 0,
+    definesExt: number = 0,
+    definesExt2: number = 0,
+  ): GPUShaderModule {
+    const level = this._resolveLevel(definesHi, definesExt, definesExt2);
 
     const key = computeShaderModuleCacheLoKey(sourceId, defines, keySalt);
     let module = level.get(key);
@@ -311,18 +400,52 @@ export class WebGPUShaderModuleCache {
       return module;
     }
 
-    const processed = preprocess(source, defines, definesHi, definesExt);
-    module = this._device.createShaderModule({ code: processed, label });
-    // Counted at the one site that hands WGSL to the device, so the totals
-    // cannot drift from what was actually compiled.
+    module = this._device.createShaderModule({ code: processedCode, label });
     const census = this._census;
     census.modulesCreated++;
-    census.wgslBytes += processed.length;
-    if (processed.length > census.largestWgslBytes) {
-      census.largestWgslBytes = processed.length;
+    census.wgslBytes += processedCode.length;
+    if (processedCode.length > census.largestWgslBytes) {
+      census.largestWgslBytes = processedCode.length;
     }
     level.set(key, module);
     return module;
+  }
+
+  /**
+   * Fetch or compute the preprocessed WGSL text for `(sourceId, defines,
+   * definesHi, definesExt)` so augmented module variants (such as globe debug
+   * fragments and hardware clip distances) can reuse the preprocessed base
+   * shader without repeating line-by-line directive evaluation.
+   */
+  getOrPreprocessWgsl(
+    sourceId: number,
+    source: string,
+    defines: ShaderDefineLoMask,
+    keySalt = 0,
+    definesHi: number = 0,
+    definesExt: number = 0,
+    definesExt2: number = 0,
+  ): string {
+    const loKey = computeShaderModuleCacheLoKey(sourceId, defines, keySalt);
+    const cacheKey =
+      definesHi === 0 && definesExt === 0 && definesExt2 === 0
+        ? String(loKey)
+        : definesExt2 === 0
+          ? `${loKey}|${definesHi >>> 0}|${definesExt >>> 0}`
+          : `${loKey}|${definesHi >>> 0}|${definesExt >>> 0}|${definesExt2 >>> 0}`;
+    const existing = this._preprocessed.get(cacheKey);
+    if (existing !== undefined && existing.source === source) {
+      return existing.processed;
+    }
+    const processed = preprocess(
+      source,
+      defines,
+      definesHi,
+      definesExt,
+      definesExt2,
+    );
+    this._preprocessed.set(cacheKey, { source, processed });
+    return processed;
   }
 
   /**
@@ -386,6 +509,13 @@ export class WebGPUShaderModuleCache {
         n += level.size;
       }
     }
+    for (const extWords of this._modulesByExt2?.values() ?? []) {
+      for (const hiWords of extWords.values()) {
+        for (const level of hiWords.values()) {
+          n += level.size;
+        }
+      }
+    }
     return n;
   }
 
@@ -399,6 +529,9 @@ export class WebGPUShaderModuleCache {
    * history a reader is asking about at exactly the moment it matters.
    */
   destroy(): void {
+    this._preprocessed.clear();
+    this._modulesByExt2?.clear();
+    this._modulesByExt2 = null;
     this._modulesByExt?.clear();
     this._modulesByExt = null;
     this._modules.clear();

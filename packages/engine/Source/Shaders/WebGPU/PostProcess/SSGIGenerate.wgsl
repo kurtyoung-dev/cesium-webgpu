@@ -63,20 +63,23 @@ const PI: f32 = 3.14159265359;
 const HALF_PI: f32 = 1.57079632679;
 const SECTOR_COUNT: u32 = 32u;
 
-fn logDepthReverse(logZ: f32, near: f32, far: f32) -> f32 {
-  if (far <= near) { return logZ; }
-  let log2FarDepthFromNearPlusOne = log2((far - near) + 1.0);
-  let depthFromNear = exp2(logZ * log2FarDepthFromNearPlusOne) - 1.0;
-  let depthFromCamera = depthFromNear + near;
-  return far * (1.0 - near / depthFromCamera) / (far - near);
-}
+//>>include "chunks/functions/csm_postDepth"
+//>>include "chunks/functions/csm_loadDepthUv"
 
 fn readDepth(uv: vec2<f32>) -> f32 {
-  // textureSampleLevel (explicit LOD 0) so the call is legal from the divergent
-  // control flow of the slice/step march (textureSample needs uniform flow).
-  let raw = textureSampleLevel(depthTexture, texSampler, uv, 0.0).r;
+  // Unfiltered integer texel fetch via `textureLoad` decouples `depthTexture`
+  // (`unfilterable-float`) from the shared filtering `texSampler` and remains
+  // legal inside divergent slice/step control flow.
+  let raw = loadDepthUv(uv);
   let near = uniforms.frustum.x;
   let far = uniforms.frustum.y;
+  if (uniforms.frustum.z > 1.5) {
+    if (raw <= 0.0) {
+      return far;
+    }
+    let zRev = (near * far) / max(near + raw * (far - near), 1e-12);
+    return select(far, zRev, zRev > 0.0 && zRev < 1e20);
+  }
   var d = raw;
   if (uniforms.frustum.z > 0.5) {
     d = logDepthReverse(raw, near, far);

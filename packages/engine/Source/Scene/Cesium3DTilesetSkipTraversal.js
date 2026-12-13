@@ -2,6 +2,8 @@ import { defined } from "@cesium/core";
 import ManagedArray from "../Core/ManagedArray.js";
 import Cesium3DTileRefine from "./Cesium3DTileRefine.js";
 import Cesium3DTilesetTraversal from "./Cesium3DTilesetTraversal.js";
+import SceneMode from "./SceneMode.js";
+import { preCullTilesetChildrenObb } from "./WasmTilesetObbCuller.js";
 
 /**
  * Depth-first traversal that traverses all visible tiles and marks tiles for selection.
@@ -204,9 +206,27 @@ function reachedSkippingThreshold(tileset, tile) {
 function updateAndPushChildren(tile, stack, frameState) {
   const { tileset, children } = tile;
   const { updateTile, loadTile, touchTile } = Cesium3DTilesetTraversal;
+  const obbThreshold = tileset._wasmObbCullThreshold ?? 16;
+
+  if (
+    children.length >= obbThreshold &&
+    !tileset.loadSiblings &&
+    frameState.mode === SceneMode.SCENE3D &&
+    !(defined(tileset.clippingPlanes) && tileset.clippingPlanes.enabled) &&
+    !(defined(tileset.clippingPolygons) && tileset.clippingPolygons.enabled) &&
+    !tileset.dynamicScreenSpaceError &&
+    defined(frameState.cullingVolume) &&
+    frameState.cullingVolume.planes.length === 6 &&
+    defined(frameState.camera)
+  ) {
+    preCullTilesetChildrenObb(tile, children, frameState);
+  }
 
   for (let i = 0; i < children.length; ++i) {
-    updateTile(children[i], frameState);
+    const child = children[i];
+    if (child._updatedVisibilityFrame !== tileset._updatedVisibilityFrame) {
+      updateTile(child, frameState);
+    }
   }
 
   // Sort by distance to take advantage of early Z and reduce artifacts

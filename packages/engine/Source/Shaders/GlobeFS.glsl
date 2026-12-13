@@ -267,6 +267,285 @@ float g_nightImageryCoverage = 0.0;
 uniform vec4 u_oceanCelestialMoon;
 
 #endif
+uniform vec4 u_globePickColor;
+
+#ifdef APPLY_ENHANCED_OCEAN
+uniform vec4 u_enhancedOceanColor;
+uniform vec4 u_enhancedOceanParams;
+#endif
+
+#ifdef APPLY_TERRAIN_PBR_SYNTHESIS
+uniform vec4 u_terrainPbrParams;
+uniform vec4 u_terrainEnuPhase;
+
+float globeEnuHash21Glsl(vec2 p)
+{
+    vec3 p3 = fract(vec3(p.x, p.y, p.x) * 0.1031);
+    p3 += dot(p3, p3.yzx + vec3(33.33));
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float globeEnuNoise2Glsl(vec2 uv)
+{
+    vec2 i = floor(uv);
+    vec2 f = fract(uv);
+    vec2 u = f * f * (vec2(3.0) - 2.0 * f);
+    float a = globeEnuHash21Glsl(i);
+    float b = globeEnuHash21Glsl(i + vec2(1.0, 0.0));
+    float c = globeEnuHash21Glsl(i + vec2(0.0, 1.0));
+    float d = globeEnuHash21Glsl(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+vec3 globeApplyEnuTerrainPbrGlsl(
+    vec3 baseColor,
+    vec3 posMC,
+    vec3 posEC,
+    vec3 surfNormalEC,
+    vec3 geodeticUpEC,
+    vec2 texUv,
+    float heightM,
+    float waterMask
+)
+{
+    vec3 c = baseColor;
+    vec3 nEC = normalize(length(surfNormalEC) > 1.0e-4 ? surfNormalEC : geodeticUpEC);
+    vec3 upEC = normalize(geodeticUpEC);
+    float upDotN = clamp(dot(nEC, upEC), 0.0, 1.0);
+    vec3 upMC = normalize(length(posMC) > 1.0e-4 ? posMC : vec3(0.0, 0.0, 1.0));
+    float polarSafeFade = smoothstep(0.98, 0.90, abs(upMC.z));
+    vec3 northRefMC = abs(upMC.z) > 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0);
+    vec3 eastMC = normalize(cross(northRefMC, upMC));
+    vec3 northMC = normalize(cross(upMC, eastMC));
+    vec3 northEC = normalize(czm_normal3D * northMC);
+    float distM = length(posEC);
+    float detailFade = 1.0 - smoothstep(8000.0, 85000.0, distM);
+    vec2 rtcEnuUv = u_terrainEnuPhase.xy + texUv * max(u_terrainEnuPhase.zw, vec2(1.0e-7));
+    float cliffSlope = smoothstep(0.80, 0.42, upDotN) * clamp(u_terrainPbrParams.x, 0.0, 1.0);
+    if (cliffSlope > 1.0e-4 && detailFade > 1.0e-3)
+    {
+        float coarseRock = globeEnuNoise2Glsl(rtcEnuUv * 8.0);
+        float fineStrata = sin(heightM * 0.34 + coarseRock * 3.8 + rtcEnuUv.x * 2.0) * 0.5 + 0.5;
+        vec3 rockTone = mix(vec3(0.18, 0.16, 0.15), vec3(0.34, 0.31, 0.28), fineStrata);
+        c = mix(c, rockTone, cliffSlope * detailFade * 0.72);
+    }
+    float hemiSign = posMC.z >= 0.0 ? 1.0 : -1.0;
+    float poleAspect = dot(nEC - upEC, northEC * hemiSign) * polarSafeFade;
+    float snowlineBaseM = u_terrainPbrParams.y > 1.0 ? u_terrainPbrParams.y : 2150.0;
+    float snowOnset = smoothstep(snowlineBaseM, snowlineBaseM + 800.0, heightM + poleAspect * 240.0);
+    float snowHold = smoothstep(0.50, 0.78, upDotN);
+    float snowAmount = snowOnset * snowHold * clamp(u_terrainPbrParams.x * 1.1, 0.0, 1.0);
+    if (snowAmount > 1.0e-4)
+    {
+        c = mix(c, vec3(0.88, 0.92, 0.96), snowAmount * 0.82);
+    }
+    float wWidth = max(u_terrainPbrParams.z, 1.0e-3);
+    float shoreBand = (u_terrainPbrParams.w > 0.5 && waterMask > 0.02 && waterMask < 0.55)
+        ? clamp(1.0 - abs(waterMask - 0.30) / wWidth, 0.0, 1.0)
+        : 0.0;
+    if (shoreBand > 1.0e-4)
+    {
+        c *= (1.0 - 0.38 * shoreBand);
+    }
+    return c;
+}
+#endif
+
+#ifdef APPLY_SURFACE_WEATHERING
+// Surface weathering controls paired with GlobeTerrain.wgsl's
+// GLOBE_SURFACE_WEATHERING arm: x = snowCover, y = surfaceWetness,
+// z = rainbowStrength, w = reserved.
+uniform vec4 u_surfaceWeathering;
+
+float globeHash21Glsl(vec2 p)
+{
+    vec3 p3 = fract(vec3(p.x, p.y, p.x) * 0.1031);
+    p3 += dot(p3, p3.yzx + vec3(33.33));
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float globeHexVertexGrainGlsl(vec2 cell, vec2 localUv)
+{
+    float h0 = globeHash21Glsl(cell);
+    float h1 = globeHash21Glsl(cell + vec2(17.3, 41.7));
+    float rotCos = h0 * 2.0 - 1.0;
+    float rotSin = (h1 * 2.0 - 1.0) * 0.85;
+    vec2 uvR = vec2(
+        localUv.x * rotCos - localUv.y * rotSin,
+        localUv.x * rotSin + localUv.y * rotCos
+    ) + vec2(h0 * 13.7, h1 * 29.1);
+    vec2 f = fract(uvR * 3.5);
+    vec2 u = f * f * (vec2(3.0) - 2.0 * f);
+    vec2 b = floor(uvR * 3.5);
+    float c00 = globeHash21Glsl(b);
+    float c10 = globeHash21Glsl(b + vec2(1.0, 0.0));
+    float c01 = globeHash21Glsl(b + vec2(0.0, 1.0));
+    float c11 = globeHash21Glsl(b + vec2(1.0, 1.0));
+    return mix(mix(c00, c10, u.x), mix(c01, c11, u.x), u.y);
+}
+
+float globeHexTilingMicroGrainGlsl(vec2 uv)
+{
+    vec2 skew = vec2(uv.x + uv.y * 0.57735027, uv.y * 1.15470054);
+    vec2 iSkew = floor(skew);
+    vec2 fSkew = skew - iSkew;
+    bool upper = (fSkew.x + fSkew.y) > 1.0;
+    vec2 v0 = upper ? (iSkew + vec2(1.0, 0.0)) : iSkew;
+    vec2 v1 = upper ? (iSkew + vec2(0.0, 1.0)) : (iSkew + vec2(1.0, 0.0));
+    vec2 v2 = upper ? (iSkew + vec2(1.0, 1.0)) : (iSkew + vec2(0.0, 1.0));
+    float b0 = max(upper ? (1.0 - fSkew.y) : (1.0 - fSkew.x - fSkew.y), 0.0);
+    float b1 = max(upper ? (1.0 - fSkew.x) : fSkew.x, 0.0);
+    float b2 = max(upper ? (fSkew.x + fSkew.y - 1.0) : fSkew.y, 0.0);
+    float b0_2 = b0 * b0; float w0Raw = b0_2 * b0_2 * b0_2 * b0;
+    float b1_2 = b1 * b1; float w1Raw = b1_2 * b1_2 * b1_2 * b1;
+    float b2_2 = b2 * b2; float w2Raw = b2_2 * b2_2 * b2_2 * b2;
+    float invSum = 1.0 / max(w0Raw + w1Raw + w2Raw, 1.0e-8);
+    float w0 = w0Raw * invSum;
+    float w1 = w1Raw * invSum;
+    float w2 = w2Raw * invSum;
+    float accum = 0.0;
+    if (w0 > 0.002) { accum += w0 * globeHexVertexGrainGlsl(v0, uv); }
+    if (w1 > 0.002) { accum += w1 * globeHexVertexGrainGlsl(v1, uv); }
+    if (w2 > 0.002) { accum += w2 * globeHexVertexGrainGlsl(v2, uv); }
+    return accum;
+}
+
+vec3 globeApplySurfaceWeatheringGlsl(
+    vec3 baseColor,
+    vec3 posMC,
+    vec3 posEC,
+    vec3 surfNormalEC,
+    vec3 geodeticUpEC,
+    vec3 sunDirEC,
+    float snowCover,
+    float wetness
+)
+{
+    vec3 c = baseColor;
+    vec3 nEC = normalize(length(surfNormalEC) > 1.0e-4 ? surfNormalEC : geodeticUpEC);
+    vec3 upEC = normalize(geodeticUpEC);
+    float upDotN = clamp(dot(nEC, upEC), 0.0, 1.0);
+    float distM = length(posEC);
+    vec3 toEyeEC = -posEC / max(distM, 1.0e-3);
+    vec3 refAxis = abs(posMC.z) > 5.5e6 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 0.0, 1.0);
+    vec3 eastMC = normalize(cross(refAxis, posMC));
+    vec3 northMC = normalize(cross(posMC, eastMC));
+    vec2 hexUv = vec2(dot(posMC, eastMC), dot(posMC, northMC)) * 0.055;
+    float detailFade = 1.0 - smoothstep(4500.0, 45000.0, distM);
+    float hexGrain = mix(0.5, globeHexTilingMicroGrainGlsl(hexUv), detailFade);
+    float heightM = length(posMC) - 6371000.0;
+
+    if (wetness > 1.0e-5)
+    {
+        float baseLuma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        float porousScale = mix(1.0, 0.44 + 0.36 * clamp(baseLuma, 0.0, 1.0), wetness);
+        float puddleSlope = smoothstep(0.86, 0.98, upDotN);
+        float puddleMask = wetness * puddleSlope * smoothstep(0.38, 0.72, hexGrain);
+        c = c * porousScale * (1.0 - 0.18 * puddleMask);
+        float cliffSlope = (1.0 - smoothstep(0.45, 0.78, upDotN)) * detailFade;
+        if (cliffSlope > 1.0e-3)
+        {
+            float rTri = abs(fract(hexUv.x * 6.5 + hexGrain * 1.4) * 2.0 - 1.0);
+            float streak = 1.0 - rTri * rTri * (3.0 - 2.0 * rTri);
+            float runnelMask = wetness * cliffSlope * streak;
+            c = c * (1.0 - 0.14 * runnelMask) + vec3(0.035, 0.042, 0.050) * runnelMask;
+        }
+        vec3 wnNorm = normalize(mix(nEC, upEC, puddleMask * 0.85));
+        float omv = 1.0 - clamp(dot(wnNorm, toEyeEC), 0.0, 1.0);
+        float omv2 = omv * omv;
+        float fresnel = 0.02 + 0.98 * (omv2 * omv2 * omv);
+        vec3 hVec = normalize(sunDirEC + toEyeEC);
+        float nDotH = clamp(dot(wnNorm, hVec), 0.0, 1.0);
+        float h2 = nDotH * nDotH; float h4 = h2 * h2; float h16 = h4 * h4; float h64 = h16 * h16;
+        float sunUp = clamp(dot(upEC, sunDirEC) * 3.0 + 0.15, 0.0, 1.0);
+        vec3 skySheen = vec3(0.52, 0.64, 0.78) * (0.18 + 0.45 * sunUp);
+        float rainExpGate = wetness * smoothstep(0.84, 0.96, upDotN) * detailFade;
+        float splashRing = 0.0;
+        if (rainExpGate > 1.0e-3)
+        {
+            vec2 rcUv = hexUv * 38.0;
+            vec2 rcCell = floor(rcUv);
+            vec2 rcFrac = rcUv - rcCell - vec2(0.5);
+            float rcSeed = globeHash21Glsl(rcCell);
+            float rcCyc = fract(0.35 + rcSeed);
+            float rcRad = 0.08 + 0.42 * rcCyc;
+            float rcBand = clamp(1.0 - abs(dot(rcFrac, rcFrac) - rcRad * rcRad) * 28.0, 0.0, 1.0);
+            splashRing = rcBand * (1.0 - rcCyc) * step(0.45, rcSeed) * rainExpGate;
+        }
+        c = mix(c, skySheen, fresnel * (0.25 * wetness + 0.65 * puddleMask)) +
+            vec3(1.0, 0.96, 0.90) * ((h64 * (0.12 * wetness + 0.55 * puddleMask) + splashRing * 0.22) * sunUp);
+    }
+
+    if (snowCover > 1.0e-5)
+    {
+        float slopeHold = smoothstep(0.46, 0.78, upDotN);
+        float altBoost = smoothstep(-50.0, 1400.0, heightM) * 0.22;
+        float driftThreshold = clamp(1.0 - (snowCover + altBoost) * slopeHold, 0.0, 1.0);
+        float snowMask = smoothstep(
+            max(driftThreshold - 0.18, 0.0),
+            min(driftThreshold + 0.14, 1.0),
+            0.22 + 0.78 * hexGrain
+        ) * slopeHold * clamp(snowCover * 1.35, 0.0, 1.0);
+        if (snowMask > 1.0e-4)
+        {
+            float nDotL = clamp(dot(nEC, sunDirEC), 0.0, 1.0);
+            float trackLat = abs(fract(hexUv.x * 2.5 + 0.25 * hexGrain) - 0.5);
+            float trackTrough = (1.0 - smoothstep(0.03, 0.075, trackLat)) * step(0.86, upDotN) * detailFade * 0.18;
+            float trackBerm = smoothstep(0.07, 0.10, trackLat) * (1.0 - smoothstep(0.11, 0.15, trackLat)) * step(0.86, upDotN) * detailFade * 0.14;
+            float trackShade = clamp(0.25 + 0.75 * nDotL + trackBerm - trackTrough, 0.0, 1.0);
+            vec3 snowShade = mix(vec3(0.60, 0.68, 0.80), vec3(0.92, 0.95, 0.98), trackShade);
+            c = mix(c, snowShade, snowMask);
+        }
+    }
+    return c;
+}
+
+float globePadeLobeGlsl(float mu, float center, float invWidth)
+{
+    float d = (mu - center) * invWidth;
+    float d2 = d * d;
+    return 1.0 / (1.0 + d2 + 0.5 * d2 * d2);
+}
+
+vec3 globeApplyAiryRainbowGlsl(
+    vec3 baseColor,
+    vec3 posEC,
+    vec3 geodeticUpEC,
+    vec3 sunDirEC,
+    float rainbowStrength
+)
+{
+    float distM = length(posEC);
+    vec3 rayDirEC = posEC / max(distM, 1.0e-3);
+    vec3 sDir = normalize(sunDirEC);
+    vec3 upEC = normalize(geodeticUpEC);
+    float sunUp = dot(upEC, sDir);
+    float sunGate = smoothstep(-0.02, 0.10, sunUp) * (1.0 - smoothstep(0.68, 0.92, sunUp));
+    if (sunGate <= 1.0e-4)
+    {
+        return baseColor;
+    }
+    float antiSolarCos = dot(rayDirEC, -sDir);
+    if (antiSolarCos < 0.52 || antiSolarCos > 0.84)
+    {
+        return baseColor;
+    }
+    float distKm = max(distM * 0.001, 0.0);
+    float hazeGate = distKm / (distKm + 1.6);
+    float gain = rainbowStrength * sunGate * hazeGate * 0.28;
+    float pR = globePadeLobeGlsl(antiSolarCos, 0.73963, 72.0);
+    float pG = globePadeLobeGlsl(antiSolarCos, 0.75011, 76.0);
+    float pB = globePadeLobeGlsl(antiSolarCos, 0.75927, 78.0);
+    float sup = globePadeLobeGlsl(antiSolarCos, 0.76850, 95.0) * 0.22;
+    float sR = globePadeLobeGlsl(antiSolarCos, 0.63742, 46.0) * 0.36;
+    float sG = globePadeLobeGlsl(antiSolarCos, 0.61841, 46.0) * 0.36;
+    float sB = globePadeLobeGlsl(antiSolarCos, 0.59902, 46.0) * 0.36;
+    float alexBand = smoothstep(0.642, 0.665, antiSolarCos) * (1.0 - smoothstep(0.715, 0.736, antiSolarCos));
+    vec3 darkened = baseColor * (1.0 - 0.045 * alexBand * rainbowStrength * sunGate * hazeGate);
+    vec3 bowRgb = vec3(pR + sR + sup * 0.55, pG + sG + sup * 0.35, pB + sB + sup);
+    return darkened + bowRgb * gain;
+}
+#endif
 #ifdef APPLY_NIGHT_LIGHTS
 uniform float u_nightIntensity;
 
@@ -310,9 +589,12 @@ in vec3 v_normalMC;
 in vec3 v_normalEC;
 
 #ifdef APPLY_MATERIAL
-in float v_height;
 in float v_slope;
 in float v_aspect;
+#endif
+
+#if defined(APPLY_MATERIAL) || defined(APPLY_TERRAIN_PBR_SYNTHESIS)
+in float v_height;
 #endif
 
 #if defined(FOG) || defined(GROUND_ATMOSPHERE) || defined(UNDERGROUND_COLOR) || defined(TRANSLUCENT)
@@ -1186,6 +1468,60 @@ void main()
     finalColor = vec4(mix(finalColor.rgb, u_fillHighlightColor.rgb, u_fillHighlightColor.a), finalColor.a);
 #endif
 
+#ifdef APPLY_TERRAIN_PBR_SYNTHESIS
+    if (u_terrainPbrParams.x > 1.0e-4)
+    {
+        float pbrWaterMask = 0.0;
+        #ifdef HAS_WATER_MASK
+            vec2 pbrWaterUv = v_textureCoordinates.xy * u_waterMaskTranslationAndScale.zw + u_waterMaskTranslationAndScale.xy;
+            pbrWaterUv.y = 1.0 - pbrWaterUv.y;
+            pbrWaterMask = texture(u_waterMask, pbrWaterUv).r;
+        #endif
+        vec3 pbrGeoUpEC = czm_normal3D * czm_geodeticSurfaceNormal(v_positionMC, vec3(0.0), vec3(1.0));
+        #if defined(ENABLE_VERTEX_LIGHTING) || defined(GENERATE_POSITION_AND_NORMAL) || defined(APPLY_MATERIAL)
+            vec3 pbrSurfNormalEC = v_normalEC;
+        #else
+            vec3 pbrSurfNormalEC = pbrGeoUpEC;
+        #endif
+        finalColor.rgb = globeApplyEnuTerrainPbrGlsl(
+            finalColor.rgb,
+            v_positionMC,
+            v_positionEC,
+            pbrSurfNormalEC,
+            pbrGeoUpEC,
+            v_textureCoordinates.xy,
+            v_height,
+            pbrWaterMask
+        );
+    }
+#endif
+
+#ifdef APPLY_SURFACE_WEATHERING
+    if (u_surfaceWeathering.x > 1.0e-5 || u_surfaceWeathering.y > 1.0e-5)
+    {
+        float swDryMask = 1.0;
+        #ifdef HAS_WATER_MASK
+            vec2 swWaterUv = v_textureCoordinates.xy * u_waterMaskTranslationAndScale.zw + u_waterMaskTranslationAndScale.xy;
+            swWaterUv.y = 1.0 - swWaterUv.y;
+            swDryMask = 1.0 - smoothstep(0.35, 0.65, texture(u_waterMask, swWaterUv).r);
+        #endif
+        if (swDryMask > 1.0e-3)
+        {
+            vec3 swGeoUpEC = czm_normal3D * czm_geodeticSurfaceNormal(v_positionMC, vec3(0.0), vec3(1.0));
+            finalColor.rgb = globeApplySurfaceWeatheringGlsl(
+                finalColor.rgb,
+                v_positionMC,
+                v_positionEC,
+                v_normalEC,
+                swGeoUpEC,
+                czm_lightDirectionEC,
+                u_surfaceWeathering.x * swDryMask,
+                u_surfaceWeathering.y * swDryMask
+            );
+        }
+    }
+#endif
+
 #if defined(DYNAMIC_ATMOSPHERE_LIGHTING_FROM_SUN)
     vec3 atmosphereLightDirection = czm_sunDirectionWC;
 #else
@@ -1315,6 +1651,20 @@ void main()
 
             finalColor.rgb = mix(finalColor.rgb, finalAtmosphereColor.rgb, fade);
         #endif
+    }
+#endif
+
+#ifdef APPLY_SURFACE_WEATHERING
+    if (u_surfaceWeathering.z > 1.0e-5)
+    {
+        vec3 swBowUpEC = czm_normal3D * czm_geodeticSurfaceNormal(v_positionMC, vec3(0.0), vec3(1.0));
+        finalColor.rgb = globeApplyAiryRainbowGlsl(
+            finalColor.rgb,
+            v_positionEC,
+            swBowUpEC,
+            czm_lightDirectionEC,
+            u_surfaceWeathering.z
+        );
     }
 #endif
 
@@ -1531,6 +1881,90 @@ vec3 computeCelestialWaterMoonSpecular(vec3 waterNormal, vec3 viewDir, vec3 sunD
     return CELESTIAL_MOON_TINT * moonGlint * u_oceanCelestialMoon.y * u_oceanCelestialMoon.z * moonRiseGate * nightGate * maskValue;
 }
 
+// Stiles-Holladay / CIE disability-glare washout of dim nocturnal water glints
+// around the Moon's reflected direction, scaled by lunar phase and horizon clearance.
+float evaluateNocturnalLunarGlareAttenuation(vec3 reflectDir, vec3 moonDir, float moonPhase, vec3 upDir)
+{
+    float phase = clamp(moonPhase, 0.0, 1.0);
+    if (phase <= 1.0e-4 || dot(moonDir, moonDir) <= 1.0e-6)
+    {
+        return 1.0;
+    }
+    vec3 moonN = normalize(moonDir);
+    float moonUp = smoothstep(0.0, 0.0871557, dot(upDir, moonN));
+    if (moonUp <= 0.0)
+    {
+        return 1.0;
+    }
+    float cosSep = clamp(dot(normalize(reflectDir), moonN), -1.0, 1.0);
+    if (cosSep <= 0.0)
+    {
+        return 1.0;
+    }
+    float sinHalf2 = max(0.5 * (1.0 - cosSep), 0.0);
+    float theta2 = 4.0 * sinHalf2 * (1.0 + 0.3333333 * sinHalf2);
+    float stiles = (0.018 / (theta2 + 0.0022)) * (cosSep * cosSep);
+    return 1.0 / (1.0 + clamp(stiles * phase * moonUp, 0.0, 12.0));
+}
+
+#endif
+
+// Lekner and Dorf (1988, Appl. Opt. 27) nonlinear porous internal-reflection
+// wet-substrate darkening for intertidal sand and rock (n_water^2 = 1.777).
+vec3 evaluateLeknerDorfWetAlbedo(vec3 albedo, float wetness)
+{
+    float w = clamp(wetness, 0.0, 1.0);
+    if (w <= 0.0)
+    {
+        return albedo;
+    }
+    vec3 c = clamp(albedo, vec3(0.001), vec3(0.999));
+    vec3 wet = c / max(vec3(1.777) - c * 0.777, vec3(0.15));
+    return albedo + (wet - albedo) * w;
+}
+
+#ifdef APPLY_NIGHT_LIGHTS
+// Nearshore nocturnal coastal city-light reflection across wave-sloped water,
+// weighted by dielectric Fresnel, vertical wave-slope streak elongation toward
+// the viewer, shore-band decay, and overhead cloud transmittance.
+vec3 evaluateGlobeCoastalNightReflection(
+    vec3 imageryRgb,
+    float nightIntensity,
+    float fresnel,
+    vec3 waterNormalEC,
+    vec3 upEC,
+    vec3 viewDirEC,
+    float waterMaskValue,
+    float nightGate,
+    float cloudScale,
+    float distance)
+{
+    if (nightIntensity <= 0.0 || nightGate <= 1.0e-4 || distance >= 32000.0)
+    {
+        return vec3(0.0);
+    }
+    float shoreBand =
+        smoothstep(0.02, 0.28, waterMaskValue) *
+        (1.0 - smoothstep(0.46, 0.92, waterMaskValue)) *
+        (1.0 - smoothstep(3500.0, 28000.0, distance));
+    if (shoreBand <= 1.0e-4)
+    {
+        return vec3(0.0);
+    }
+    float cityLum = dot(max(imageryRgb, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722));
+    float citySource = smoothstep(0.03, 0.42, cityLum) * clamp(nightIntensity * 0.4, 0.0, 2.5);
+    if (citySource <= 1.0e-4)
+    {
+        return vec3(0.0);
+    }
+    vec3 viewHorizRaw = viewDirEC - upEC * dot(viewDirEC, upEC);
+    float viewHorizLen = length(viewHorizRaw);
+    vec3 viewHoriz = viewHorizLen > 1.0e-4 ? viewHorizRaw / max(viewHorizLen, 1.0e-5) : upEC;
+    float slopeAlongView = abs(dot(waterNormalEC - upEC, viewHoriz));
+    float streakBoost = 1.0 + 3.4 * clamp(slopeAlongView * 5.5, 0.0, 1.0);
+    vec3 warmTint = max(imageryRgb, vec3(0.0)) * 0.55 + vec3(1.0, 0.68, 0.34) * cityLum * 0.65;
+    return warmTint * (citySource * clamp(fresnel, 0.02, 1.0) * streakBoost * shoreBand * clamp(nightGate, 0.0, 1.0) * clamp(cloudScale, 0.15, 1.0) * 0.32);
+}
 #endif
 vec4 computeWaterColor(vec3 positionEyeCoordinates, vec2 textureCoordinates, vec2 tcDx, vec2 tcDy, mat3 enuToEye, vec4 imageryColor, float maskValue, float fade)
 {
@@ -1565,6 +1999,12 @@ vec4 computeWaterColor(vec3 positionEyeCoordinates, vec2 textureCoordinates, vec
     float highAltitudeFade = linearFade(0.0, 60000.0, positionToEyeECLength);
     float lowAltitudeFade = 1.0 - linearFade(20000.0, 60000.0, positionToEyeECLength);
 
+    // The wave clock, expressed in the frames the two speeds below were
+    // tuned against. Both layers read this one value, so they cannot drift
+    // apart, and it is a function of the scene clock alone: a held clock
+    // holds the sea whatever the render loop is doing.
+    float waveClockFrames = u_oceanWaveSeconds * oceanWaveNominalFramesPerSecond;
+
     vec3 normalTangentSpace;
     // (3) Hard far cutoff — once BOTH layers' effective weights are negligible
     // the perturbation is flat; skip both czm_getWaterNoise calls (8 texture
@@ -1575,12 +2015,6 @@ vec4 computeWaterColor(vec3 positionEyeCoordinates, vec2 textureCoordinates, vec
     }
     else
     {
-        // The wave clock, expressed in the frames the two speeds below were
-        // tuned against. Both layers read this one value, so they cannot drift
-        // apart, and it is a function of the scene clock alone: a held clock
-        // holds the sea whatever the render loop is doing.
-        float waveClockFrames = u_oceanWaveSeconds * oceanWaveNominalFramesPerSecond;
-
         // high altitude waves
         float time = waveClockFrames * oceanAnimationSpeedHighAltitude;
         vec4 noise = czm_getWaterNoise(u_oceanNormalMap, textureCoordinates * oceanFrequencyHighAltitude, time, 0.0);
@@ -1606,6 +2040,10 @@ vec4 computeWaterColor(vec3 positionEyeCoordinates, vec2 textureCoordinates, vec
 
         // fade out the normal perturbation as we move farther from the water surface
         normalTangentSpace.xy *= waveIntensity;
+        // 4th-band high-frequency capillary glitter modulation in near field
+        vec2 capCoord = textureCoordinates * 65536.0;
+        float capT = waveClockFrames * 0.14;
+        normalTangentSpace.xy += vec2(cos(capCoord.x - capT), sin(capCoord.y + capT * 0.93)) * (0.018 * waveIntensity * highAltitudeFade);
         normalTangentSpace = normalize(normalTangentSpace);
     }
 #else
@@ -1660,7 +2098,85 @@ vec4 computeWaterColor(vec3 positionEyeCoordinates, vec2 textureCoordinates, vec
     // the wave facet, which tilts by tens of degrees and would flicker the
     // whole ocean between day and night with the swell.
     color += computeCelestialWaterMoonSpecular(normalEC, normalizedPositionToEyeEC, czm_lightDirectionEC, enuToEye[2], waveIntensity, maskValue);
+    vec3 waterReflectEC = reflect(-normalizedPositionToEyeEC, normalEC);
+    float lunarGlareAtten = evaluateNocturnalLunarGlareAttenuation(
+        waterReflectEC,
+        czm_moonDirectionEC,
+        u_oceanCelestialMoon.z,
+        enuToEye[2]);
+    color += nonDiffuseHighlight * (lunarGlareAtten - 1.0) * celestialNightGate(enuToEye[2], czm_lightDirectionEC) * maskValue;
 
+#endif
+    float intertidalWetness =
+        smoothstep(0.02, 0.18, maskValue) *
+        (1.0 - smoothstep(0.32, 0.5, maskValue)) *
+        waveIntensity;
+    if (intertidalWetness > 0.0)
+    {
+#ifdef SHOW_OCEAN_WAVES
+        float swashCyc = fract((waveClockFrames / oceanWaveNominalFramesPerSecond) * 0.20833333);
+#else
+        float swashCyc = 0.0;
+#endif
+        float uMirror = max(swashCyc - 0.35, 0.0) * 3.0;
+        float tauMirror = 1.0 / (1.0 + uMirror + 0.5 * uMirror * uMirror);
+        float uDamp = swashCyc * 0.40;
+        float tauDamp = 1.0 / (1.0 + uDamp + 0.5 * uDamp * uDamp);
+        color += evaluateLeknerDorfWetAlbedo(imageryColor.rgb, intertidalWetness * (0.48 + 0.28 * tauDamp)) - imageryColor.rgb;
+        float swashSpecDot = max(dot(reflect(-czm_lightDirectionEC, enuToEye[2]), normalizedPositionToEyeEC), 0.0);
+        color += vec3(1.0, 0.97, 0.90) * pow(swashSpecDot, 48.0) * (0.045 * tauMirror * intertidalWetness);
+    }
+
+#ifdef APPLY_NIGHT_LIGHTS
+    float waterNightGate = 1.0 - clamp(dot(enuToEye[2], czm_lightDirectionEC) * 5.0, 0.0, 1.0);
+    if (waterNightGate > 1.0e-4)
+    {
+        float waterFresnel = 0.02 + 0.98 * pow(1.0 - max(dot(normalEC, normalizedPositionToEyeEC), 0.0), 5.0);
+        vec3 coastalCityRgb = max(g_nightLightsLayerColor, imageryColor.rgb);
+        color += evaluateGlobeCoastalNightReflection(
+            coastalCityRgb,
+            nightLightsIntensity(),
+            waterFresnel,
+            normalEC,
+            enuToEye[2],
+            normalizedPositionToEyeEC,
+            maskValue,
+            waterNightGate,
+            1.0,
+            positionToEyeECLength);
+    }
+#endif
+
+#ifdef APPLY_ENHANCED_OCEAN
+    {
+        // Water Tier 1 parity with WebGPU `computeEnhancedOcean` (enhanced look opt-in).
+        float oceanDarkeningVal = clamp(u_enhancedOceanColor.a, 0.0, 1.0);
+        vec3 deepWaterBody = u_enhancedOceanColor.rgb;
+        float fresnelExp = max(u_enhancedOceanParams.x, 0.5);
+        float oceanReflF0 = clamp(u_enhancedOceanParams.y, 0.0, 1.0);
+        float foamThresh = clamp(u_enhancedOceanParams.z, 0.05, 0.99);
+
+        float oceanBlend = smoothstep(0.25, 0.85, maskValue);
+        vec3 tintedImagery = mix(imageryColor.rgb * mix(1.0, 1.0 - oceanDarkeningVal * 0.45, oceanBlend), deepWaterBody, oceanBlend * (0.28 + 0.42 * (1.0 - oceanDarkeningVal)));
+        color = mix(color, tintedImagery + diffuseHighlight + nonDiffuseHighlight + specular, oceanBlend);
+
+        float nDotV = max(dot(normalEC, normalizedPositionToEyeEC), 0.0);
+        float schlickFresnel = oceanReflF0 + (1.0 - oceanReflF0) * pow(1.0 - nDotV, fresnelExp);
+        float dayHorizon = clamp(dot(enuToEye[2], czm_lightDirectionEC) * 2.5 + 0.35, 0.08, 1.0);
+        vec3 skyReflTint = mix(vec3(0.08, 0.18, 0.32), vec3(0.44, 0.62, 0.82), 1.0 - nDotV) * dayHorizon;
+        color = mix(color, skyReflTint, clamp(schlickFresnel * oceanBlend * 0.65, 0.0, 0.72));
+
+        // Sunlit crest subsurface scatter tint (mirrors computeSubsurfaceScattering in GlobeTerrain.wgsl).
+        float sssWeight = pow(clamp(dot(normalizedPositionToEyeEC, -czm_lightDirectionEC + normalEC * 0.45), 0.0, 1.0), 3.0);
+        float crestSteepness = 1.0 - abs(normalTangentSpace.z);
+        color += vec3(0.04, 0.28, 0.36) * (sssWeight * (0.25 + 1.5 * crestSteepness) * oceanBlend * dayHorizon * waveIntensity);
+
+        // Whitecap foam controlled by `foamThreshold` & camera distance fade.
+        float foamDistFade = 1.0 - smoothstep(12000.0, 65000.0, positionToEyeECLength);
+        float mappedThresh = clamp(foamThresh * 0.44, 0.05, 0.45);
+        float rawFoam = smoothstep(mappedThresh, mappedThresh + 0.14, crestSteepness) * foamDistFade * oceanBlend * waveIntensity;
+        color = mix(color, vec3(0.92, 0.96, 1.0), clamp(rawFoam * 0.85, 0.0, 0.88));
+    }
 #endif
     return vec4(color, imageryColor.a);
 }

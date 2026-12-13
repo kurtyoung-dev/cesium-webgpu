@@ -36,11 +36,19 @@ import {
 import { getGlobalBundledBathymetryTensor } from "./BathymetryTensorMap.js";
 import {
   LakeWaterClassificationProvider,
+  MAGIC_LWM1,
+  MAGIC_LWM2,
   getPaddedLakeScratchBytes,
+  rasterizePolygon,
+  type LakePolygon,
 } from "./LakeWaterClassificationProvider.js";
 import {
   DEFAULT_EXPANDED_SIZE,
+  MAGIC_NE1R,
   RiverWaterClassificationProvider,
+  SpatialBoundingGridIndex,
+  rasterizeRiverPolyline,
+  type RiverPolyline,
 } from "./RiverWaterClassificationProvider.js";
 import {
   PMTilesWaterAndBathymetryProvider,
@@ -115,6 +123,8 @@ export interface WaterClassificationProvider {
     rectangle: GeographicRectangle,
     size?: number,
   ): Uint8Array | undefined;
+
+  loadWasm?(glueUrl?: string): Promise<boolean>;
 }
 
 export interface WaterMaskWithHydroData extends Uint8Array {
@@ -191,6 +201,12 @@ export interface WaterRegionOverrideItem {
   waterType?: string;
   jerlovType?: number;
   maxDepthMeters?: number;
+  /**
+   * When true, overrides optical and bathymetric metadata only on texels that
+   * already carry positive water coverage (`mask[i] > 0`), leaving dry land
+   * (`mask[i] === 0`) untouched. Defaults to false (paints synthetic water).
+   */
+  preserveLandMask?: boolean;
 }
 
 export interface WaterRegionOverrideCollection {
@@ -204,7 +220,8 @@ export interface WaterRegionOverrideCollection {
   query?(lonRad: number, latRad: number): WaterRegionOverrideItem | undefined;
 }
 
-function computeWaterRegionsSignature(
+/** @internal */
+export function computeWaterRegionsSignature(
   regions: WaterRegionOverrideCollection | undefined,
 ): string {
   if (regions === undefined) {
@@ -223,7 +240,7 @@ function computeWaterRegionsSignature(
   let signature = `${count}`;
   for (let i = 0; i < count; i++) {
     const r = list[i];
-    signature += `|${r.west}:${r.south}:${r.east}:${r.north}:${r.waterType ?? ""}:${r.jerlovType ?? ""}:${r.maxDepthMeters ?? ""}`;
+    signature += `|${r.west}:${r.south}:${r.east}:${r.north}:${r.waterType ?? ""}:${r.jerlovType ?? ""}:${r.maxDepthMeters ?? ""}:${r.preserveLandMask === true ? 1 : 0}`;
   }
   return signature;
 }
@@ -367,17 +384,31 @@ export class CompositeWaterClassificationProvider implements WaterClassification
   }
 
   intersectsRectangle(rectangle: GeographicRectangle): boolean {
-    const regions = this._waterRegions?._regions;
-    if (Array.isArray(regions)) {
-      for (let i = 0; i < regions.length; i++) {
-        const reg = regions[i];
-        if (
-          rectangle.east >= reg.west &&
-          rectangle.west <= reg.east &&
-          rectangle.north >= reg.south &&
-          rectangle.south <= reg.north
-        ) {
-          return true;
+    const regionsColl = this._waterRegions as
+      | (typeof this._waterRegions & {
+          intersectsRectangle?: (rect: GeographicRectangle) => boolean;
+        })
+      | undefined;
+    if (typeof regionsColl?.intersectsRectangle === "function") {
+      if (regionsColl.intersectsRectangle(rectangle)) {
+        return true;
+      }
+    } else {
+      const regions = this._waterRegions?._regions;
+      if (Array.isArray(regions)) {
+        for (let i = 0; i < regions.length; i++) {
+          const reg = regions[i];
+          if (rectangle.north < reg.south || rectangle.south > reg.north) {
+            continue;
+          }
+          const lonHit =
+            reg.west <= reg.east
+              ? rectangle.east >= reg.west && rectangle.west <= reg.east
+              : (rectangle.east >= reg.west && rectangle.west <= Math.PI) ||
+                (rectangle.east >= -Math.PI && rectangle.west <= reg.east);
+          if (lonHit) {
+            return true;
+          }
         }
       }
     }
@@ -395,18 +426,36 @@ export class CompositeWaterClassificationProvider implements WaterClassification
     size: number,
   ): Uint8Array {
     const tensor = this.bathymetryTensor;
-    const regionsList = this._waterRegions?._regions;
-    const overlappingRegions: WaterRegionOverrideItem[] = [];
-    if (Array.isArray(regionsList)) {
-      for (let i = 0; i < regionsList.length; i++) {
-        const reg = regionsList[i];
-        if (
-          rectangle.east >= reg.west &&
-          rectangle.west <= reg.east &&
-          rectangle.north >= reg.south &&
-          rectangle.south <= reg.north
-        ) {
-          overlappingRegions.push(reg);
+    const regionsColl = this._waterRegions as
+      | (typeof this._waterRegions & {
+          queryRectangle?: (
+            rect: GeographicRectangle,
+          ) => WaterRegionOverrideItem[];
+        })
+      | undefined;
+    let overlappingRegions: WaterRegionOverrideItem[] = [];
+    if (typeof regionsColl?.queryRectangle === "function") {
+      overlappingRegions = regionsColl.queryRectangle(rectangle);
+    } else {
+      const regionsList = this._waterRegions?._regions;
+      if (Array.isArray(regionsList)) {
+        for (let i = 0; i < regionsList.length; i++) {
+          const reg = regionsList[i];
+          if (rectangle.north < reg.south || rectangle.south > reg.north) {
+            continue;
+          }
+          if (reg.west <= reg.east) {
+            if (rectangle.east >= reg.west && rectangle.west <= reg.east) {
+              overlappingRegions.push(reg);
+            }
+          } else {
+            if (rectangle.east >= reg.west && rectangle.west <= Math.PI) {
+              overlappingRegions.push({ ...reg, east: Math.PI });
+            }
+            if (rectangle.east >= -Math.PI && rectangle.west <= reg.east) {
+              overlappingRegions.push({ ...reg, west: -Math.PI });
+            }
+          }
         }
       }
     }
@@ -421,6 +470,14 @@ export class CompositeWaterClassificationProvider implements WaterClassification
     // so GlobeSurfaceTile takes its all-land path (no texture) or reuses the shared
     // allWaterTexture, without allocating per-tile GPU textures during quadtree zoom traversal.
     if (mask.length === 1 && overlappingRegions.length === 0) {
+      return mask;
+    }
+    if (
+      mask.length === 1 &&
+      mask[0] === 0 &&
+      overlappingRegions.length > 0 &&
+      overlappingRegions.every((r) => r.preserveLandMask === true)
+    ) {
       return mask;
     }
 
@@ -492,12 +549,16 @@ export class CompositeWaterClassificationProvider implements WaterClassification
         actualSize <= _scratchBathyColMap.length
           ? _scratchBathyColMap
           : new Int32Array(actualSize);
+      const isGlobalLon = tLonSpan >= Math.PI * 2.0 - 1.0e-6;
       for (let c = 0; c < actualSize; c++) {
         const lon = rectangle.west + (c + 0.5) * dLon;
-        colMap[c] = Math.max(
-          0,
-          Math.min(tw - 1, Math.floor(((lon - tWest) / tLonSpan) * tw)),
-        );
+        const relLon = isGlobalLon
+          ? (((lon - tWest) % tLonSpan) + tLonSpan) % tLonSpan
+          : lon - tWest;
+        const rawCol = Math.floor((relLon / tLonSpan) * tw);
+        colMap[c] = isGlobalLon
+          ? ((rawCol % tw) + tw) % tw
+          : Math.max(0, Math.min(tw - 1, rawCol));
       }
       for (let r = 0; r < actualSize; r++) {
         const lat = rectangle.north - (r + 0.5) * dLat;
@@ -563,7 +624,10 @@ export class CompositeWaterClassificationProvider implements WaterClassification
         const rowOff = r * actualSize;
         for (let c = c0; c <= c1; c++) {
           const idx = rowOff + c;
-          if (out[idx] < 128) {
+          if (reg.preserveLandMask === true && out[idx] === 0) {
+            continue;
+          }
+          if (reg.preserveLandMask !== true || out[idx] >= 128) {
             out[idx] = 255;
           }
           const o4 = idx * 4;
@@ -672,16 +736,23 @@ export {
   GlobalCoastlineWaterClassificationProvider,
   LakeWaterClassificationProvider,
   MAGIC_CWT1,
+  MAGIC_LWM1,
+  MAGIC_LWM2,
+  MAGIC_NE1R,
   PMTilesWaterAndBathymetryProvider,
   RiverWaterClassificationProvider,
+  SpatialBoundingGridIndex,
   applyCoastalSignedDistanceField,
-  computeWaterRegionsSignature,
   getPaddedLakeScratchBytes,
+  rasterizePolygon,
+  rasterizeRiverPolyline,
 };
 export type {
   CWT1DirectoryEntry,
   DecodedCWT1Cell,
+  LakePolygon,
   PMTilesHydrographyTileEntry,
+  RiverPolyline,
 };
 
 export default LakeWaterClassificationProvider;

@@ -1,7 +1,12 @@
 # Cargo configuration for cesium-wasm-culling
-# Enable WASM SIMD128 and bulk-memory for the wasm32 target.
-# This is the correct location for target-specific rustflags
-# (Cargo.toml's [target.*] section only supports dependencies, not rustflags).
+# Enable WebAssembly 3.0 target features (SIMD128, Relaxed-SIMD FMA, bulk-memory,
+# non-trapping float-to-int, sign-ext, mutable-globals, multivalue, reference-types,
+# tail-call, and extended-const) for wasm32-unknown-unknown.
 
 [target.wasm32-unknown-unknown]
-rustflags = ["-C", "target-feature=+simd128,+bulk-memory"]
+rustflags = [
+    "-C",
+    "target-feature=+simd128,+relaxed-simd,+bulk-memory,+nontrapping-fptoint,+sign-ext,+mutable-globals,+multivalue,+reference-types,+tail-call,+extended-const",
+    "-C",
+    "link-arg=--max-memory=536870912",
+]

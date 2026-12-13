@@ -1,4 +1,12 @@
-import { Cartesian3, defined, destroyObject, Ellipsoid } from "@cesium/core";
+import {
+  Cartesian3,
+  Ellipsoid,
+  JulianDate,
+  Matrix3,
+  defined,
+  destroyObject,
+} from "@cesium/core";
+import Transforms from "../Core/Transforms.js";
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
 import {
   computeAtmosphereExtinctionCached,
@@ -6,8 +14,14 @@ import {
 } from "./computeAtmosphereExtinction.js";
 import SceneMode from "./SceneMode.js";
 import {
+  SOLAR_GLARE_ANGULAR_CORE,
+  SOLAR_GLARE_ANGULAR_PEDESTAL,
+  SOLAR_GLARE_ANGULAR_SUPPORT,
+} from "./SolarDiscModel.js";
+import {
   computeStarBrightnessModulation,
   computeStarDayFade,
+  loadBrightStarCatalog,
   STAR_MODULATION_INFLECTION,
   STAR_MODULATION_STEEPNESS,
 } from "./StarFieldMath.js";
@@ -95,6 +109,29 @@ class StarField {
     this._zenithTransmittance = undefined;
     this._zenithTransmittanceStorage = undefined;
     this._frameStateZenithTransmittanceStorage = undefined;
+
+    // Opt-in Tatarskii atmospheric scintillation and Stiles-Holladay lunar
+    // disability-glare washout. Both default to 0 / false so every unconfigured
+    // scene renders bit-for-bit identically.
+    this._scintillationIntensity =
+      typeof options.scintillationIntensity === "number" &&
+      Number.isFinite(options.scintillationIntensity)
+        ? Math.max(0.0, options.scintillationIntensity)
+        : 0.0;
+    this._lunarGlareEnabled = options.lunarGlareEnabled === true;
+    this._scintillationEpoch = undefined;
+    this._effectiveScintillationIntensity = 0.0;
+    this._scintillationTimeSec = 0.0;
+    if (this.show) {
+      void loadBrightStarCatalog();
+    }
+    this._lunarGlareDirectionTeme = new Cartesian3(0.0, 0.0, 1.0);
+    this._lunarGlareStrength = 0.0;
+    this._lunarGlareCurve = {
+      angularCore: SOLAR_GLARE_ANGULAR_CORE,
+      pedestal: SOLAR_GLARE_ANGULAR_PEDESTAL,
+      support: SOLAR_GLARE_ANGULAR_SUPPORT,
+    };
   }
 
   /**
@@ -109,6 +146,36 @@ class StarField {
 
   set intensity(value) {
     this._intensity = value;
+  }
+
+  /**
+   * Gets or sets the Tatarskii atmospheric scintillation amplitude multiplier.
+   * Zero disables twinkling so output remains static and deterministic.
+   * @type {number}
+   * @default 0.0
+   */
+  get scintillationIntensity() {
+    return this._scintillationIntensity;
+  }
+
+  set scintillationIntensity(value) {
+    if (typeof value === "number" && Number.isFinite(value)) {
+      this._scintillationIntensity = Math.max(0.0, value);
+    }
+  }
+
+  /**
+   * Gets or sets whether Stiles-Holladay lunar disability-glare star washout is
+   * applied around the Moon's sky direction in proportion to illuminated phase.
+   * @type {boolean}
+   * @default false
+   */
+  get lunarGlareEnabled() {
+    return this._lunarGlareEnabled;
+  }
+
+  set lunarGlareEnabled(value) {
+    this._lunarGlareEnabled = Boolean(value);
   }
 
   /**
@@ -142,6 +209,7 @@ class StarField {
       !passes.render
     ) {
       clearPublishedStarExtinction(this, frameState);
+      clearStarLunarGlareAndScintillation(this);
       return undefined;
     }
 
@@ -256,8 +324,10 @@ class StarField {
       } else {
         clearPublishedStarExtinction(this, frameState);
       }
+      resolveStarLunarGlareAndScintillation(this, frameState, camPos);
     } else {
       clearPublishedStarExtinction(this, frameState);
+      clearStarLunarGlareAndScintillation(this);
     }
 
     if (!defined(context) || typeof context.getFeatureRenderer !== "function") {
@@ -323,10 +393,105 @@ function clearPublishedStarExtinction(starField, frameState) {
   starField._zenithTransmittance = undefined;
 }
 
+function clearStarLunarGlareAndScintillation(starField) {
+  starField._effectiveScintillationIntensity = 0.0;
+  starField._scintillationTimeSec = 0.0;
+  starField._lunarGlareStrength = 0.0;
+}
+
+function smoothStep01(edge0, edge1, x) {
+  const t = Math.min(1.0, Math.max(0.0, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3.0 - 2.0 * t);
+}
+
+function resolveStarLunarGlareAndScintillation(starField, frameState, camPos) {
+  const atmosphereActive = frameState.skyAtmosphereVisible !== false;
+  if (starField._scintillationIntensity > 0.0 && atmosphereActive) {
+    starField._effectiveScintillationIntensity =
+      starField._scintillationIntensity;
+    if (defined(frameState.time)) {
+      if (!defined(starField._scintillationEpoch)) {
+        starField._scintillationEpoch = JulianDate.clone(frameState.time);
+        starField._scintillationTimeSec = 0.0;
+      } else {
+        starField._scintillationTimeSec = JulianDate.secondsDifference(
+          frameState.time,
+          starField._scintillationEpoch,
+        );
+      }
+    } else {
+      starField._scintillationTimeSec = 0.0;
+    }
+  } else {
+    starField._effectiveScintillationIntensity = 0.0;
+    starField._scintillationTimeSec = 0.0;
+  }
+
+  const moonDirWC = frameState.moonDirectionWC;
+  const moonPhase =
+    typeof frameState.moonPhaseFraction === "number" &&
+    Number.isFinite(frameState.moonPhaseFraction)
+      ? Math.min(1.0, Math.max(0.0, frameState.moonPhaseFraction))
+      : 0.0;
+  if (
+    starField._lunarGlareEnabled === true &&
+    defined(moonDirWC) &&
+    moonPhase > 0.0 &&
+    Cartesian3.magnitudeSquared(moonDirWC) > 1.0e-6
+  ) {
+    Cartesian3.normalize(moonDirWC, scratchMoonUnitWC);
+    let moonVisibility = 1.0;
+    if (defined(camPos)) {
+      const camLen = Cartesian3.magnitude(camPos);
+      if (camLen > 1.0) {
+        Cartesian3.divideByScalar(camPos, camLen, scratchCamUpWC);
+        moonVisibility = smoothStep01(
+          -0.02,
+          0.0871557,
+          Cartesian3.dot(scratchMoonUnitWC, scratchCamUpWC),
+        );
+      }
+    }
+    if (moonVisibility > 0.0) {
+      const us = frameState.context?.uniformState;
+      let temeToFixed = us?.temeToPseudoFixedMatrix;
+      if (!defined(temeToFixed) && defined(frameState.time)) {
+        temeToFixed = Transforms.computeTemeToPseudoFixedMatrix(
+          frameState.time,
+          scratchLunarTemeToFixed,
+        );
+      }
+      if (defined(temeToFixed)) {
+        Matrix3.transpose(temeToFixed, scratchLunarFixedToTeme);
+        Matrix3.multiplyByVector(
+          scratchLunarFixedToTeme,
+          scratchMoonUnitWC,
+          starField._lunarGlareDirectionTeme,
+        );
+        Cartesian3.normalize(
+          starField._lunarGlareDirectionTeme,
+          starField._lunarGlareDirectionTeme,
+        );
+      } else {
+        Cartesian3.clone(scratchMoonUnitWC, starField._lunarGlareDirectionTeme);
+      }
+      starField._lunarGlareStrength = 0.45 * moonPhase * moonVisibility;
+    } else {
+      starField._lunarGlareStrength = 0.0;
+    }
+  } else {
+    starField._lunarGlareStrength = 0.0;
+  }
+}
+
 // Star-extinction scratch — zenith direction, synthesized far body, and the
 // resulting per-channel zenith transmittance.
 const scratchZenithDir = new Cartesian3();
 const scratchZenithBody = new Cartesian3();
 const scratchZenithT = new Cartesian3();
+const scratchMoonUnitWC = new Cartesian3();
+const scratchCamUpWC = new Cartesian3();
+const scratchLunarTemeToFixed = new Matrix3();
+const scratchLunarFixedToTeme = new Matrix3();
 
 export default StarField;

@@ -73,6 +73,8 @@ import {
   updateHeightScratchCartographic,
 } from "./SceneUtilities.js";
 import { updateDebugShowFramesPerSecond } from "./SceneDebug.js";
+import { updateSceneNightCityLights } from "./Atmosphere/ViirsNightCityController.js";
+import { applySceneQualityPreset } from "./QualityPreset.js";
 import Camera from "./Camera.js";
 import Cesium3DTilePass from "./Cesium3DTilePass.js";
 import Cesium3DTilePassState from "./Cesium3DTilePassState.js";
@@ -1284,6 +1286,10 @@ class Scene {
     this._weatherIntensity = 0.5;
     this._weatherWindSpeed = 10.0;
     this._weatherWindDirection = { x: 0.7, y: 0.3 };
+    this._qualityPreset = options.qualityPreset ?? "custom";
+    if (this._qualityPreset !== "custom") {
+      applySceneQualityPreset(this, this._qualityPreset);
+    }
 
     this._brdfLutGenerator = new BrdfLutGenerator();
 
@@ -3534,6 +3540,23 @@ class Scene {
   }
 
   /**
+   * Unified cross-subsystem quality preset (`"low" | "medium" | "high" | "ultra" | "custom"`).
+   * Defaults to `"custom"` (no automatic property overrides).
+   *
+   * @type {string}
+   * @default "custom"
+   */
+  get qualityPreset() {
+    return this._qualityPreset;
+  }
+
+  set qualityPreset(value) {
+    const next = value ?? "custom";
+    this._qualityPreset = next;
+    applySceneQualityPreset(this, next);
+  }
+
+  /**
    * Wind speed in meters/second applied to weather particles.
    *
    * @type {number}
@@ -3823,7 +3846,9 @@ class Scene {
     // frame. Carrying it over would report a settled frame as incomplete
     // forever.
     frameState.commandsDeferred = 0;
+    frameState.sceneHasTransmission = false;
     frameState.oceanFftActive = false;
+    frameState.oceanFftCoreRadiusM = 0.0;
     frameState.brdfLutGenerator = this._brdfLutGenerator;
     frameState.environmentMap = this.skyBox && this.skyBox._cubeMap;
     frameState.mode = this._mode;
@@ -3850,6 +3875,7 @@ class Scene {
     frameState.debugShowGBufferNormals = this.debugShowGBufferNormals === true;
     frameState.useLogDepth =
       this._logDepthBuffer &&
+      this._context?.clipSpaceConvention?.reverseZ !== true &&
       !(
         this.camera.frustum instanceof OrthographicFrustum ||
         this.camera.frustum instanceof OrthographicOffCenterFrustum
@@ -4331,6 +4357,7 @@ class Scene {
     }
 
     updateVectorProvider(this, frameState);
+    updateSceneNightCityLights(this, frameState);
   }
 
   /**
@@ -6505,20 +6532,19 @@ function prepareLogicalViewEclipse(scene) {
 function render(scene) {
   const frameState = scene._frameState;
 
-  const context = scene.context;
-  const { uniformState } = context;
-
-  const view = scene._defaultView;
+  const view = defined(scene._view) ? scene._view : scene._defaultView;
   scene._view = view;
 
   setCpuScenePhase(scene, "frameState");
   scene.updateFrameState();
 
   const viewContext = view.effectiveContext;
-  if (viewContext && viewContext !== frameState.context) {
-    frameState.context = viewContext;
-    frameState.graphicsContext = viewContext;
+  const context = defined(viewContext) ? viewContext : scene.context;
+  if (context !== frameState.context) {
+    frameState.context = context;
+    frameState.graphicsContext = context;
   }
+  const { uniformState } = context;
 
   frameState.passes.render = true;
   frameState.passes.postProcess = scene.postProcessStages.hasSelected;
@@ -6693,6 +6719,11 @@ function render(scene) {
       // effect's own frameCounter also gates the blend, but keeping the
       // motion-vector flag independent lets the shader choose whether to
       // reproject or fall back to UV-identity on its own terms.
+      taa.setLogDepth?.(
+        Boolean(context._logDepthWriteEnabled && frameState.useLogDepth),
+        scene.camera.frustum.near,
+        scene.camera.frustum.far,
+      );
       taa.updateMotionVectorParams(
         currentVpRte,
         previousVpRte,

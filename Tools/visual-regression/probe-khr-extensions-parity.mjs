@@ -29,13 +29,15 @@ import {
   collectGateErrors,
   attachConsoleErrorGate,
 } from "../lib/webgpu-error-gate.mjs";
-import fs from "fs";
+import fs, { createReadStream } from "fs";
+import http from "http";
+import path from "path";
 
-const BASE = process.env.PROBE_BASE || "http://localhost:8134";
 const ONLY = process.env.PROBE_RENDERER; // optional single-backend
 const OUT = "Tools/visual-regression/output";
 
 const MODELS = [
+  "Anisotropy",
   "Clearcoat",
   "Sheen",
   "Specular",
@@ -46,8 +48,63 @@ const MODELS = [
 const urlFor = (name) =>
   `/Apps/SampleData/models/TestKHRExtensions/TestKhr${name}.gltf`;
 
+const STATIC_MIME = {
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".mjs": "text/javascript",
+  ".css": "text/css",
+  ".json": "application/json",
+  ".wasm": "application/wasm",
+  ".gltf": "model/gltf+json",
+  ".glb": "model/gltf-binary",
+  ".bin": "application/octet-stream",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".ktx2": "image/ktx2",
+  ".svg": "image/svg+xml",
+  ".glsl": "text/plain",
+  ".wgsl": "text/plain",
+};
+
+async function startStaticServer(rootDir = process.cwd()) {
+  const repoRoot = path.resolve(rootDir);
+  const server = http.createServer(async (req, res) => {
+    try {
+      const urlPath = decodeURIComponent((req.url ?? "/").split("?")[0]);
+      const rel = urlPath === "/" ? "/index.html" : urlPath;
+      const abs = path.resolve(repoRoot, "." + rel);
+      if (!abs.startsWith(repoRoot)) {
+        res.writeHead(403);
+        res.end("forbidden");
+        return;
+      }
+      const stat = await fs.promises.stat(abs).catch(() => null);
+      if (!stat || !stat.isFile()) {
+        res.writeHead(404);
+        res.end("not found");
+        return;
+      }
+      res.writeHead(200, {
+        "content-type":
+          STATIC_MIME[path.extname(abs).toLowerCase()] ??
+          "application/octet-stream",
+        "cache-control": "no-store",
+      });
+      createReadStream(abs).pipe(res);
+    } catch (err) {
+      res.writeHead(500);
+      res.end(String(err));
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  return { server, baseUrl: `http://127.0.0.1:${server.address().port}` };
+}
+
 /** Capture one (model, renderer) in a fresh page. */
-async function captureOne(renderer, name) {
+async function captureOne(baseUrl, renderer, name) {
   const browser = await chromium.launch({
     channel: "msedge",
     headless: true,
@@ -56,10 +113,13 @@ async function captureOne(renderer, name) {
   const page = await browser.newPage({ viewport: { width: 640, height: 480 } });
   const consoleFaults = attachConsoleErrorGate(page);
   await page.addInitScript(errorGateInit);
-  await page.goto(`${BASE}/Apps/CesiumViewer/index.html?renderer=${renderer}`, {
-    waitUntil: "networkidle",
-    timeout: 90000,
-  });
+  await page.goto(
+    `${baseUrl}/Apps/CesiumViewer/index.html?renderer=${renderer}`,
+    {
+      waitUntil: "networkidle",
+      timeout: 90000,
+    },
+  );
   await page.waitForFunction(() => !!window.viewer, { timeout: 90000 });
 
   // Arm the WebGPU gate as early as the device exists (before draws).
@@ -165,15 +225,39 @@ async function captureOne(renderer, name) {
     ctx.drawImage(bmp, 0, 0);
     const d = ctx.getImageData(0, 0, bmp.width, bmp.height).data;
     let nonBlack = 0;
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    let sumLuma = 0;
     for (let i = 0; i < d.length; i += 4) {
-      if (d[i] + d[i + 1] + d[i + 2] > 18) {
+      const r = d[i];
+      const g = d[i + 1];
+      const b = d[i + 2];
+      if (r + g + b > 18) {
         nonBlack++;
+        sumR += r;
+        sumG += g;
+        sumB += b;
+        sumLuma += 0.2126 * r + 0.7152 * g + 0.0722 * b;
       }
     }
-    return { w: bmp.width, h: bmp.height, total: d.length / 4, nonBlack };
+    const denom = Math.max(1, nonBlack);
+    return {
+      w: bmp.width,
+      h: bmp.height,
+      total: d.length / 4,
+      nonBlack,
+      meanRgb: [
+        +(sumR / denom).toFixed(2),
+        +(sumG / denom).toFixed(2),
+        +(sumB / denom).toFixed(2),
+      ],
+      meanLuma: +(sumLuma / denom).toFixed(2),
+    };
   }, Buffer.from(png).toString("base64"));
 
   const pngPath = `${OUT}/khr-${name.toLowerCase()}-${renderer}.png`;
+  fs.mkdirSync(OUT, { recursive: true });
   fs.writeFileSync(pngPath, png);
 
   await browser.close();
@@ -185,6 +269,8 @@ async function captureOne(renderer, name) {
     loadError: info.loadError,
     nonBlack: stats.nonBlack,
     nonBlackPct: +((100 * stats.nonBlack) / stats.total).toFixed(2),
+    meanRgb: stats.meanRgb,
+    meanLuma: stats.meanLuma,
     gpuErrors: gate.errors,
     deviceLost: gate.deviceLost,
     armedDevices: gate.armedDevices,
@@ -194,18 +280,27 @@ async function captureOne(renderer, name) {
   };
 }
 
+const ownedServer = process.env.PROBE_BASE ? null : await startStaticServer();
+const BASE = process.env.PROBE_BASE || ownedServer.baseUrl;
+
 const renderers = ONLY ? [ONLY] : ["webgpu", "webgl"];
 const results = [];
-for (const r of renderers) {
-  for (const m of MODELS) {
-    process.stderr.write(`[probe] ${r} / ${m} ...\n`);
+try {
+  for (const r of renderers) {
+    for (const m of MODELS) {
+      process.stderr.write(`[probe] ${r} / ${m} ...\n`);
 
-    const res = await captureOne(r, m);
-    results.push(res);
-    process.stderr.write(
-      `[probe]   ready=${res.ready} nonBlack=${res.nonBlack} (${res.nonBlackPct}%) ` +
-        `gpuErr=${res.gpuErrors.length} domErr=${!!res.renderErrorDom}\n`,
-    );
+      const res = await captureOne(BASE, r, m);
+      results.push(res);
+      process.stderr.write(
+        `[probe]   ready=${res.ready} nonBlack=${res.nonBlack} (${res.nonBlackPct}%) ` +
+          `luma=${res.meanLuma} gpuErr=${res.gpuErrors.length} domErr=${!!res.renderErrorDom}\n`,
+      );
+    }
+  }
+} finally {
+  if (ownedServer) {
+    await new Promise((resolve) => ownedServer.server.close(resolve));
   }
 }
 
@@ -215,6 +310,7 @@ const summary = results.map((res) => {
   const clean =
     res.ready &&
     res.nonBlack > 50 &&
+    res.meanLuma > 4 &&
     res.gpuErrors.length === 0 &&
     !res.deviceLost &&
     !res.renderErrorDom &&
@@ -226,6 +322,8 @@ const summary = results.map((res) => {
     ready: res.ready,
     nonBlack: res.nonBlack,
     nonBlackPct: res.nonBlackPct,
+    meanRgb: res.meanRgb,
+    meanLuma: res.meanLuma,
     gpuErrors: res.gpuErrors,
     deviceLost: res.deviceLost,
     renderErrorDom: res.renderErrorDom,
@@ -235,19 +333,42 @@ const summary = results.map((res) => {
   };
 });
 
+const parityPairs = [];
+if (!ONLY) {
+  for (const m of MODELS) {
+    const gpu = summary.find((s) => s.model === m && s.renderer === "webgpu");
+    const gl = summary.find((s) => s.model === m && s.renderer === "webgl");
+    if (gpu && gl) {
+      const coverageRatio =
+        Math.min(gpu.nonBlack, gl.nonBlack) /
+        Math.max(1, Math.max(gpu.nonBlack, gl.nonBlack));
+      const lumaDiff = Math.abs(gpu.meanLuma - gl.meanLuma);
+      parityPairs.push({
+        model: m,
+        bothClean: gpu.clean && gl.clean,
+        coverageRatio: +coverageRatio.toFixed(3),
+        lumaDiff: +lumaDiff.toFixed(2),
+      });
+    }
+  }
+}
+
 fs.writeFileSync(
   `${OUT}/khr-extensions-parity-report.json`,
-  JSON.stringify(summary, null, 2),
+  JSON.stringify({ summary, parityPairs }, null, 2),
 );
 
-console.log(JSON.stringify(summary, null, 2));
+console.log(JSON.stringify({ summary, parityPairs }, null, 2));
 
 const failures = summary.filter((s) => !s.clean);
-if (failures.length === 0) {
+const coverageFailures = parityPairs.filter(
+  (p) => !p.bothClean || p.coverageRatio < 0.25,
+);
+if (failures.length === 0 && coverageFailures.length === 0) {
   console.log("KHR PARITY PASS — all extensions render clean on both backends");
 } else {
   console.log(
-    `KHR PARITY FAIL — ${failures.length} broken:\n` +
+    `KHR PARITY FAIL — ${failures.length} broken, ${coverageFailures.length} coverage mismatches:\n` +
       failures
         .map(
           (f) =>
@@ -262,9 +383,9 @@ if (failures.length === 0) {
                     ? `DEVICE-LOST(${f.deviceLost})`
                     : !f.ready
                       ? "NOT-READY"
-                      : `BLACK(nonBlack=${f.nonBlack})`),
+                      : `BLACK(nonBlack=${f.nonBlack}, luma=${f.meanLuma})`),
         )
         .join("\n"),
   );
 }
-process.exit(failures.length === 0 ? 0 : 1);
+process.exit(failures.length === 0 && coverageFailures.length === 0 ? 0 : 1);

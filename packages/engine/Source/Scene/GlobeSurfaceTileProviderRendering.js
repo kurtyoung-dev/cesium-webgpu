@@ -36,6 +36,12 @@ import Pass from "../Renderer/Pass.js";
 import VertexArray from "../Renderer/VertexArray.js";
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
 import { resolveCelestialWaterTail } from "./CelestialWaterReflection.js";
+import {
+  TERRAIN_ENU_LON_CYCLES,
+  TERRAIN_ENU_LAT_CYCLES,
+  resolveGlobeSurfaceWeathering,
+  resolveGlobeTerrainPbrSynthesis,
+} from "./GlobeSurfaceWeathering.js";
 import { createEclipseGlobeShadow } from "./EclipseGlobeShadow.js";
 import {
   nightImageryTileIsRetired,
@@ -234,6 +240,9 @@ const surfaceShaderSetOptionsScratch = {
   applyNightDarkness: undefined,
   applyNightLights: undefined,
   applyCelestialWater: undefined,
+  applySurfaceWeathering: undefined,
+  applyTerrainPbrSynthesis: undefined,
+  applyEnhancedOcean: undefined,
   applySplit: undefined,
   showReflectiveOcean: undefined,
   showOceanWaves: undefined,
@@ -748,6 +757,24 @@ function createTileUniformMap(frameState, globeSurfaceTileProvider) {
     u_oceanCelestialMoon: function () {
       return this.properties.oceanCelestialMoon;
     },
+    u_surfaceWeathering: function () {
+      return this.properties.surfaceWeathering;
+    },
+    u_terrainPbrParams: function () {
+      return this.properties.terrainPbrParams;
+    },
+    u_terrainEnuPhase: function () {
+      return this.properties.terrainEnuPhase;
+    },
+    u_globePickColor: function () {
+      return this.properties.globePickColor;
+    },
+    u_enhancedOceanColor: function () {
+      return this.properties.enhancedOceanColor;
+    },
+    u_enhancedOceanParams: function () {
+      return this.properties.enhancedOceanParams;
+    },
     u_vectorSegmentTexture: function () {
       return (
         this.properties.vectorSegmentTexture ??
@@ -881,6 +908,12 @@ function createTileUniformMap(frameState, globeSurfaceTileProvider) {
       // this properties bag. The zeros are what an unconfigured frame reads,
       // and the define is not emitted in that state anyway.
       oceanCelestialMoon: new Cartesian4(0.0, 0.0, 0.0, 0.0),
+      surfaceWeathering: new Cartesian4(0.0, 0.0, 0.0, 0.0),
+      terrainPbrParams: new Cartesian4(0.0, 2400.0, 0.18, 0.0),
+      terrainEnuPhase: new Cartesian4(0.0, 0.0, 1.0, 1.0),
+      globePickColor: Color.clone(Color.TRANSPARENT),
+      enhancedOceanColor: new Cartesian4(0.008, 0.045, 0.12, 0.6),
+      enhancedOceanParams: new Cartesian4(5.0, 0.04, 0.35, 0.0),
       eclipseGlobeShadow: defaultEclipseGlobeShadow,
 
       vectorSegmentTexture: undefined,
@@ -1472,22 +1505,44 @@ function addWebGPUDrawCommandsForTile(tileProvider, tile, frameState, fr) {
     // and set `cull = false` so the projected sphere can never wrongly reject a
     // tile. `addDrawCommandsForTile` in this file carries the reference
     // 2D bounding-sphere computation.
+    const cmdListLen = frameState.commandList.length;
+    const isPickPass = frameState.passes.pick === true;
+    if (
+      tileProvider._webgpuTileCommandFrame !== frameState.frameNumber ||
+      tileProvider._webgpuTileCommandPick !== isPickPass ||
+      (tileProvider._webgpuTileCommandPrevListLen ?? 0) > cmdListLen
+    ) {
+      tileProvider._webgpuTileCommandFrame = frameState.frameNumber;
+      tileProvider._webgpuTileCommandPick = isPickPass;
+      tileProvider._webgpuTileCommandCursor = 0;
+    }
+    tileProvider._webgpuTileCommandPrevListLen = cmdListLen;
+
+    const cmdPool = (tileProvider._webgpuTileCommands ??= []);
+    const cmdSlot = tileProvider._webgpuTileCommandCursor++;
+    let command = cmdPool[cmdSlot];
+    if (!command) {
+      command = {
+        isWebGPUDrawCommand: true,
+        execute: executeWebGPUGlobeTileCommand,
+        _non3dSphereScratch: new BoundingSphere(),
+        _pickCommandScratch: null,
+        _pickingDerivedScratch: { pickCommand: null },
+      };
+      cmdPool[cmdSlot] = command;
+    }
+
     const non3D = frameState.mode !== SceneMode.SCENE3D;
     let non3DBoundingVolume;
     if (non3D && tileBR) {
-      // 2D-projected bounding sphere (same computation WebGL uses): project
-      // the tile rectangle into map space at the tile's height range, then
-      // swap axes so `center.z` carries the screen-depth component the 2D
-      // frustum split reads via `computePlaneDistances`. Fresh allocation per
-      // command — these command objects are created per-tile per-frame (not
-      // pooled like WebGL's), so a shared scratch would be clobbered by the
-      // next tile before this command is consumed downstream.
+      // Reuse per-command-slot scratch BoundingSphere (distinct per tile slot
+      // within a frame, recycled across frames).
       non3DBoundingVolume = BoundingSphere.fromRectangleWithHeights2D(
         tile.rectangle,
         frameState.mapProjection,
         tileBR.minimumHeight,
         tileBR.maximumHeight,
-        new BoundingSphere(),
+        command._non3dSphereScratch,
       );
       Cartesian3.fromElements(
         non3DBoundingVolume.center.z,
@@ -1505,72 +1560,54 @@ function addWebGPUDrawCommandsForTile(tileProvider, tile, frameState, fr) {
         );
       }
     }
-    const command = {
-      // This is a native WebGPU command even before a pick variant is attached.
-      // Without the tag, Scene.updateDerivedCommands treats the command as a
-      // WebGL DrawCommand as soon as `derivedCommands` exists (for example in
-      // a pick mini-frame) and allocates incompatible log-depth/depth clones.
-      isWebGPUDrawCommand: true,
-      pass: Pass.GLOBE,
-      owner: tile,
-      // `cull = false` in non-3D, mirroring WebGL: the 2D-projected sphere is
-      // present only to drive the near/far split and the binning, not to cull.
-      // `Scene.isVisible` returns true before inspecting the volume when `cull`
-      // is false, so the 2D-frustum mismatch can never reject a tile.
-      cull: !non3D,
-      enabled: true,
-      boundingVolume: non3D
-        ? non3DBoundingVolume
-        : tileBR
-          ? tileBR.boundingSphere
-          : undefined,
-      orientedBoundingBox: non3D
-        ? undefined
-        : tileBR
-          ? tileBR.boundingVolume
-          : undefined,
-      _pipeline: cmdDesc.pipeline,
-      _bindGroups: cmdDesc.bindGroups,
-      // Group 0 (camera UB plus tile UB) uses a dynamic-offset bind-group
-      // layout. The bind group is built once over the ring page; this
-      // two-element array shifts it to this command's actual UB slice at draw
-      // time. Undefined only for descriptors that emit group 0 without dynamic
-      // offsets, of which there are currently none.
-      _bindGroup0DynamicOffsets: cmdDesc.bindGroup0DynamicOffsets,
-      _vertexBuffer: cmdDesc.vertexBuffer,
-      _indexBuffer: cmdDesc.indexBuffer,
-      _indexCount: cmdDesc.indexCount,
-      _indexFormat: cmdDesc.indexFormat,
-      // Shadow-cast tags — route the command through the right
-      // WebGPUShadowMapRenderer variant when the globe casts shadows. Every
-      // globe terrain tile names its layout explicitly:
-      //   * quantized tiles (TerrainQuantization.BITS12) → `quantized12`,
-      //     which decodes BITS12 in the cast shader.
-      //   * uncompressed tiles, whether or not they carry vertex normals,
-      //     web-Mercator T or a geodetic surface normal →
-      //     `terrainUncompressed`, which reads `position3DAndHeight` as a vec4
-      //     at location 0 and is stride-aware, so the variable post-position
-      //     bytes do not misalign the GPU's per-vertex walk.
-      //
-      // Inferring the layout from stride instead sends uncompressed tiles to
-      // `rte24`, which reads two vec3s at offsets 0 and 12: the first lands on
-      // `position.xyz`, but the second lands on `(height, u, v)` — texture
-      // coordinates rather than a positionLow — and the resulting RTE math
-      // gives shadow coordinates unrelated to the terrain.
-      _shadowCastLayout: cmdDesc.isQuantized
-        ? "quantized12"
-        : "terrainUncompressed",
-      _shadowCastTerrainUB: cmdDesc.shadowCastTerrainUB,
-      // Expose the real vertex stride so
-      // `_getOrCreateCastPipeline(..., overrideStride)` builds a pipeline whose
-      // `arrayStride` matches the vertex buffer. Quantized tiles use stride 16,
-      // a single compressed vec4; uncompressed tiles use 24, 28, 32, 36, 40 or
-      // 44 depending on hasVertexNormals / hasWebMercatorT /
-      // hasGeodeticSurfaceNormals, which `TileGPUResources.strideBytes` already
-      // captures.
-      vertexStride: cmdDesc.isQuantized ? 16 : (cmdDesc.strideBytes ?? 24),
-      execute: executeWebGPUGlobeTileCommand,
-    };
+    // Preserve `isWebGPUDrawCommand: true` so Scene.updateDerivedCommands skips WebGL cloning.
+    command.isWebGPUDrawCommand = true;
+    const routeToTranslucentPass =
+      isTranslucent === true &&
+      !isPickPass &&
+      frameState.cameraUnderground !== true &&
+      !useWireframe &&
+      cmdDesc.globeOpaqueBackFace !== true;
+    command.pass = routeToTranslucentPass ? Pass.TRANSLUCENT : Pass.GLOBE;
+    command._globeTranslucentOrder = routeToTranslucentPass
+      ? (cmdDesc.globeTranslucentOrder ?? 1)
+      : undefined;
+    command.owner = tile;
+    command.cull = !non3D;
+    command.enabled = true;
+    command.boundingVolume = non3D
+      ? non3DBoundingVolume
+      : tileBR
+        ? tileBR.boundingSphere
+        : undefined;
+    command.orientedBoundingBox = non3D
+      ? undefined
+      : tileBR
+        ? tileBR.boundingVolume
+        : undefined;
+    command._pipeline = cmdDesc.pipeline;
+    command._bindGroups = cmdDesc.bindGroups;
+    command._bindGroup0DynamicOffsets = cmdDesc.bindGroup0DynamicOffsets;
+    command._vertexBuffer = cmdDesc.vertexBuffer;
+    command._indexBuffer = cmdDesc.indexBuffer;
+    command._indexCount = cmdDesc.indexCount;
+    command._indexFormat = cmdDesc.indexFormat;
+    command._shadowCastLayout = cmdDesc.isQuantized
+      ? "quantized12"
+      : "terrainUncompressed";
+    command._shadowCastTerrainUB = cmdDesc.shadowCastTerrainUB;
+    command.vertexStride = cmdDesc.isQuantized
+      ? 16
+      : (cmdDesc.strideBytes ?? 24);
+    command.execute = executeWebGPUGlobeTileCommand;
+    command.derivedCommands = undefined;
+    command.castShadows = false;
+    command.receiveShadows = false;
+    command._shadowCastPipeline = undefined;
+    command._shadowCastBindGroup = undefined;
+    command._shadowCastBindGroupHost = undefined;
+    command._shadowCastTopology = undefined;
+    command._shadowCastCullMode = undefined;
     configureWebGPUGlobeShadowCommand(
       command,
       tileProvider.shadows,
@@ -1585,8 +1622,14 @@ function addWebGPUDrawCommandsForTile(tileProvider, tile, frameState, fr) {
         (logicalCounters.adapterCommandObjects ?? 0) + 1;
     }
 
-    // Globe translucency: create derived commands for translucent globe
-    if (translucencyFR && translucencyFR.updateDerivedCommands) {
+    // Globe translucency: create derived commands for translucent globe.
+    // Opaque back-face commands already carry their front-cull / opaque
+    // pipeline and must execute once cleanly in Pass.GLOBE without iterating
+    // front/back derived translucency descriptors.
+    if (cmdDesc.globeOpaqueBackFace === true) {
+      command._webgpuTranslucencyDerived = undefined;
+      command._webgpuTranslucencyDerivedCount = 0;
+    } else if (translucencyFR && translucencyFR.updateDerivedCommands) {
       translucencyFR.updateDerivedCommands(
         globeTranslucencyState,
         command,
@@ -1594,56 +1637,38 @@ function addWebGPUDrawCommandsForTile(tileProvider, tile, frameState, fr) {
       );
     }
 
-    // Globe terrain pick command, present only on the primary pass, since the
-    // renderer sets `cmdDesc.pickPipeline` only when `!isSubsequentPass`. It
-    // reuses the colour command's bind groups, vertex buffer, index buffer and
-    // dynamic offsets; bind group 0's camera UB carries the pick colour at its
-    // tail, zero unless `globe.pickable`, which `Globe.beginFrame` sets.
-    // Attaching it to `command.derivedCommands.picking.pickCommand` lets the
-    // WebGPU pick pass's `selectCommandVariant` swap to it, writing globe depth
-    // and the pick colour into the single-target pick framebuffer.
-    // `isWebGPUDrawCommand` makes the pick-pass dispatcher call
-    // `execute(pickRenderPass, context)`, and `pickOnly` marks it as a
-    // dedicated pick draw whose pipeline targets the single pick attachment.
-    // Built only while commands are rebuilt for an actual pick mini-frame, so
-    // normal rendering pays no derived-command allocation per tile.
-    //
-    // The draw happens even when `globe.pickable` is false, where the camera
-    // UBO supplies a zero pick colour: terrain stays non-pickable while still
-    // contributing depth. ClassificationPrimitive and GroundPrimitive picks
-    // need that query-current terrain depth to decide whether their volume
-    // covers the sampled surface, so omitting the draw would leave the pick
-    // depth cleared and make every terrain classifier discard. WebGL's
-    // `updateForPick` re-pushes globe commands for the same reason.
     if (
       cmdDesc.pickPipeline &&
       (frameState.passes.pick || frameState.passes.pickVoxel)
     ) {
-      const pickCommand = {
-        isWebGPUDrawCommand: true,
-        pickOnly: true,
-        // Derived terrain executables retain the same selected-tile ownership
-        // as their colour command, so visibility and pick attribution agree.
-        owner: tile,
-        _pipeline: cmdDesc.pickPipeline,
-        _bindGroups: cmdDesc.bindGroups,
-        _bindGroup0DynamicOffsets: cmdDesc.bindGroup0DynamicOffsets,
-        _vertexBuffer: cmdDesc.vertexBuffer,
-        _indexBuffer: cmdDesc.indexBuffer,
-        _indexCount: cmdDesc.indexCount,
-        _indexFormat: cmdDesc.indexFormat,
-        execute: executeWebGPUGlobeTileCommand,
-      };
+      let pickCommand = command._pickCommandScratch;
+      if (!pickCommand) {
+        pickCommand = {
+          isWebGPUDrawCommand: true,
+          pickOnly: true,
+          execute: executeWebGPUGlobeTileCommand,
+        };
+        command._pickCommandScratch = pickCommand;
+      }
+      pickCommand.owner = tile;
+      pickCommand._pipeline = cmdDesc.pickPipeline;
+      pickCommand._bindGroups = cmdDesc.bindGroups;
+      pickCommand._bindGroup0DynamicOffsets = cmdDesc.bindGroup0DynamicOffsets;
+      pickCommand._vertexBuffer = cmdDesc.vertexBuffer;
+      pickCommand._indexBuffer = cmdDesc.indexBuffer;
+      pickCommand._indexCount = cmdDesc.indexCount;
+      pickCommand._indexFormat = cmdDesc.indexFormat;
       if (logicalCounters) {
         logicalCounters.pickCommandObjects =
           (logicalCounters.pickCommandObjects ?? 0) + 1;
       }
       // Merge onto any existing derivedCommands (e.g. translucency) rather than
       // clobbering — mirrors `attachPickToColorCommand`.
+      command._pickingDerivedScratch.pickCommand = pickCommand;
       if (command.derivedCommands) {
-        command.derivedCommands.picking = { pickCommand };
+        command.derivedCommands.picking = command._pickingDerivedScratch;
       } else {
-        command.derivedCommands = { picking: { pickCommand } };
+        command.derivedCommands = { picking: command._pickingDerivedScratch };
       }
     }
 
@@ -2605,6 +2630,90 @@ function addDrawCommandsForTile(tileProvider, tile, frameState) {
     );
     surfaceShaderSetOptions.applyCelestialWater =
       celestialTail.enable > 0.0 && showReflectiveOcean;
+    const resolvedWeathering = resolveGlobeSurfaceWeathering(
+      tileProvider,
+      frameState,
+    );
+    Cartesian4.fromElements(
+      resolvedWeathering.snowCover,
+      resolvedWeathering.wetness,
+      resolvedWeathering.rainbowStrength,
+      0.0,
+      uniformMapProperties.surfaceWeathering,
+    );
+    surfaceShaderSetOptions.applySurfaceWeathering = resolvedWeathering.active;
+    const resolvedTerrainPbr = resolveGlobeTerrainPbrSynthesis(
+      tileProvider,
+      frameState,
+    );
+    Cartesian4.fromElements(
+      resolvedTerrainPbr.active ? resolvedTerrainPbr.cliffStrength : 0.0,
+      resolvedTerrainPbr.snowlineMeters,
+      resolvedTerrainPbr.wetShoreWidth,
+      hasWaterMask ? 1.0 : 0.0,
+      uniformMapProperties.terrainPbrParams,
+    );
+    if (resolvedTerrainPbr.active && tile.rectangle) {
+      const oneOverTwoPi = 0.15915494309189535;
+      const oneOverPi = 0.3183098861837907;
+      const uOrigin = tile.rectangle.west * oneOverTwoPi + 0.5;
+      const vOrigin = tile.rectangle.south * oneOverPi + 0.5;
+      const spanU = Math.max(
+        (tile.rectangle.east - tile.rectangle.west) * oneOverTwoPi,
+        1.0e-7,
+      );
+      const spanV = Math.max(
+        (tile.rectangle.north - tile.rectangle.south) * oneOverPi,
+        1.0e-7,
+      );
+      const pU = uOrigin * TERRAIN_ENU_LON_CYCLES;
+      const pV = vOrigin * TERRAIN_ENU_LAT_CYCLES;
+      Cartesian4.fromElements(
+        pU - Math.floor(pU),
+        pV - Math.floor(pV),
+        spanU * 200000.0,
+        spanV * 100000.0,
+        uniformMapProperties.terrainEnuPhase,
+      );
+    } else {
+      Cartesian4.fromElements(
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        uniformMapProperties.terrainEnuPhase,
+      );
+    }
+    surfaceShaderSetOptions.applyTerrainPbrSynthesis =
+      resolvedTerrainPbr.active;
+    const enhancedOceanOn =
+      tileProvider.enableEnhancedOcean === true && showReflectiveOcean;
+    surfaceShaderSetOptions.applyEnhancedOcean = enhancedOceanOn;
+    if (enhancedOceanOn) {
+      const deepColor = tileProvider.oceanDeepColor;
+      Cartesian4.fromElements(
+        deepColor?.x ?? deepColor?.red ?? 0.008,
+        deepColor?.y ?? deepColor?.green ?? 0.045,
+        deepColor?.z ?? deepColor?.blue ?? 0.12,
+        tileProvider.oceanDarkening ?? 0.6,
+        uniformMapProperties.enhancedOceanColor,
+      );
+      Cartesian4.fromElements(
+        tileProvider.oceanFresnelPower ?? 5.0,
+        tileProvider.oceanReflectivity ?? 0.04,
+        tileProvider.oceanFoamThreshold ?? 0.35,
+        0.0,
+        uniformMapProperties.enhancedOceanParams,
+      );
+    }
+    if (defined(tileProvider._globePickColor)) {
+      Color.clone(
+        tileProvider._globePickColor,
+        uniformMapProperties.globePickColor,
+      );
+    } else {
+      Color.clone(Color.TRANSPARENT, uniformMapProperties.globePickColor);
+    }
     surfaceShaderSetOptions.applySplit = applySplit;
     surfaceShaderSetOptions.enableFog = applyFog;
     surfaceShaderSetOptions.enableClippingPlanes = clippingPlanesEnabled;
@@ -2632,10 +2741,18 @@ function addDrawCommandsForTile(tileProvider, tile, frameState) {
     command.shaderProgram = tileProvider._surfaceShaderSet.getShaderProgram(
       surfaceShaderSetOptions,
     );
-    // Draped vectors are picked through the surface; zero elsewhere keeps the globe unpickable.
+    // Draped vectors are picked through the surface on the final blended pass;
+    // otherwise fall back to _globePickColor when present, or undefined to keep the globe unpickable.
+    const hasGlobePick = defined(tileProvider._globePickColor);
+    const globePickFallback = hasGlobePick ? "u_globePickColor" : "vec4(0.0)";
     command.pickId = applyVectors
-      ? "vectorPickColorOver(vec4(0.0))"
-      : undefined;
+      ? `vectorPickColorOver(${globePickFallback})`
+      : hasGlobePick
+        ? "u_globePickColor"
+        : undefined;
+    if (!defined(command.pickId) && defined(command.derivedCommands)) {
+      command.derivedCommands.picking = undefined;
+    }
     command.castShadows = castShadows;
     command.receiveShadows = receiveShadows;
     command.renderState = renderState;
@@ -2691,7 +2808,43 @@ function addDrawCommandsForTile(tileProvider, tile, frameState) {
       );
     }
 
-    command.dirty = true;
+    const dirtyChanged =
+      !command._globeDirtyInit ||
+      command._globePrevShaderProgram !== command.shaderProgram ||
+      command._globePrevRenderState !== command.renderState ||
+      command._globePrevVertexArray !== command.vertexArray ||
+      command._globePrevCount !== command.count ||
+      command._globePrevPrimitiveType !== command.primitiveType ||
+      command._globePrevUniformMap !== command.uniformMap ||
+      command._globePrevPickId !== command.pickId ||
+      command._globePrevCastShadows !== command.castShadows ||
+      command._globePrevReceiveShadows !== command.receiveShadows ||
+      command._globePrevPass !== command.pass ||
+      command._globePrevOwner !== command.owner ||
+      command._globePrevBoundingVolume !== command.boundingVolume ||
+      command._globePrevOrientedBoundingBox !== command.orientedBoundingBox ||
+      command._globeLastTranslucent !== translucent ||
+      command._globeLastMode !== frameState.mode;
+
+    if (dirtyChanged) {
+      command.dirty = true;
+      command._globeDirtyInit = true;
+      command._globePrevShaderProgram = command.shaderProgram;
+      command._globePrevRenderState = command.renderState;
+      command._globePrevVertexArray = command.vertexArray;
+      command._globePrevCount = command.count;
+      command._globePrevPrimitiveType = command.primitiveType;
+      command._globePrevUniformMap = command.uniformMap;
+      command._globePrevPickId = command.pickId;
+      command._globePrevCastShadows = command.castShadows;
+      command._globePrevReceiveShadows = command.receiveShadows;
+      command._globePrevPass = command.pass;
+      command._globePrevOwner = command.owner;
+      command._globePrevBoundingVolume = command.boundingVolume;
+      command._globePrevOrientedBoundingBox = command.orientedBoundingBox;
+      command._globeLastTranslucent = translucent;
+      command._globeLastMode = frameState.mode;
+    }
 
     if (translucent) {
       globeTranslucencyState.updateDerivedCommands(command, frameState);

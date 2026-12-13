@@ -261,6 +261,34 @@ https://github.com/SteveSanderson/knockout-es5
 >
 > THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
+### NeuralSpecOcean
+
+https://github.com/bgbg108555/NeuralSpecOcean
+
+Isotropic checkerboard ocean grid triangulation, circular radial Nyquist spectrum rolloff, prime-incommensurate high-cascade rotation and Marangoni capillary damping, wind-aligned anisotropic Smith-GGX with sub-pixel LEAN variance filtering and Ross-Bruneton grazing Fresnel masking, 4-tap hardware-bilinear cubic B-spline shallow-water reconstruction, cellular bubble-percolation foam with aerated plume emulsion and Lekner-Dorf wet darkening, analytical 3-wavelength chromatic Hessian seabed caustics, and `[5/6]` Padé rational sigmoid / AgX tonemapping adapted at commit `e9a87c6542931463282415c051352d675928a74c` across `Source/Renderer/WebGPU/WebGPUOceanDrawUniforms.ts`, `Source/Shaders/WebGPU/Ocean/OceanInitialSpectrum.wgsl`, `Source/Shaders/WebGPU/Ocean/OceanSurface.wgsl`, `Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl`, `Source/Shaders/GlobeFS.glsl`, `Source/Shaders/WebGPU/PostProcess/Tonemapping.wgsl`, `Source/Shaders/WebGPU/PostProcess/Tonemapping_f16.wgsl`, `Source/Shaders/WebGPU/chunks/functions/csm_tonemapping.wgsl`, and `Source/Shaders/PostProcessStages/AgxTonemapping.glsl`.
+
+> MIT License
+>
+> Copyright (c) 2026 bgbg108555 and NeuralSpecOcean Contributors
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
 # Tests
 
 The CesiumJS tests use the following third-party libraries and data.

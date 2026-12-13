@@ -13,6 +13,8 @@ import { defined, DeveloperError } from "@cesium/core";
 
 /// <reference types="@webgpu/types" />
 
+import { resolveSceneDepthStencil } from "./WebGPUDepthConfig.js";
+
 /**
  * Options for creating a shader module
  */
@@ -215,12 +217,12 @@ export class WebGPUShaderModule {
 
     // Add depth-stencil if provided
     if (options.depthStencilFormat) {
-      pipelineDescriptor.depthStencil = {
+      pipelineDescriptor.depthStencil = resolveSceneDepthStencil(device, {
         format: options.depthStencilFormat,
         depthWriteEnabled: true,
         // `less-equal` default for planetary-scale robustness.
         depthCompare: "less-equal",
-      };
+      });
     }
 
     return device.createRenderPipeline(pipelineDescriptor);

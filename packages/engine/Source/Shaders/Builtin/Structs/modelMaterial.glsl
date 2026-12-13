@@ -42,4 +42,22 @@ struct czm_modelMaterial {
     vec3 clearcoatNormal;
     // Add clearcoatF0 when KHR_materials_ior is implemented
 #endif
+#ifdef USE_IRIDESCENCE
+    float iridescenceFactor;
+    float iridescenceIor;
+    float iridescenceThickness;
+#endif
+#ifdef USE_SHEEN
+    vec3 sheenColor;
+    float sheenRoughness;
+#endif
+#ifdef USE_TRANSMISSION
+    float transmissionFactor;
+    float ior;
+#endif
+#ifdef USE_VOLUME
+    float thicknessFactor;
+    float attenuationDistance;
+    vec3 attenuationColor;
+#endif
 };

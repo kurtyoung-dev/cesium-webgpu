@@ -1,6 +1,11 @@
 /// <reference types="@webgpu/types" />
 import { defined } from "@cesium/core";
 import type WebGPUBuffer from "./WebGPUBuffer.js";
+import { preprocess } from "./WebGPUShaderPreprocessor.js";
+import {
+  ShaderDefineExt,
+  type ShaderDefineLoMask,
+} from "./WebGPUShaderDefines.js";
 import {
   MERGED_MATERIAL_SLOT_SILHOUETTE,
   MERGED_MATERIAL_SLOT_TRANSLUCENT,
@@ -36,6 +41,7 @@ export function buildMergedMaterialBindGroup(
   iblEntries: GPUBindGroupEntry[] | null | undefined,
   materialDefines: number,
   frameState: CesiumFrameState,
+  imageryEntries?: GPUBindGroupEntry[] | null,
 ) {
   return device.createBindGroup({
     // Label group 1 so the settled-frame bind-group probe, and the
@@ -52,6 +58,7 @@ export function buildMergedMaterialBindGroup(
       ...textureEntries,
       ...(featureIdEntries ?? pipelineCache.defaultFeatureIdEntries()),
       ...(iblEntries ?? defaultIBLEntries(pipelineCache, frameState)),
+      ...(imageryEntries ?? []),
     ],
   });
 }
@@ -353,6 +360,9 @@ export function getOrCreateMergedInstanceBindGroup(
   prevJointBuffer: GPUBufferOrNull,
   prevMorphWeightBuffer: GPUBufferOrNull,
   prevInstanceBuffer: GPUBufferOrNull,
+  clippingBuffer: GPUBufferOrNull = null,
+  vectorBuffer: GPUBufferOrNull = null,
+  outlineBuffer: GPUBufferOrNull = null,
 ) {
   const layout = pipelineCache.instanceBGL;
   const resolvedJointBuffer = jointBuffer ?? pipelineCache.defaultJointBuffer;
@@ -372,6 +382,14 @@ export function getOrCreateMergedInstanceBindGroup(
     prevInstanceBuffer ??
     instanceBuffer ??
     pipelineCache.defaultInstancingBuffer;
+  const defaultVecBuf =
+    pipelineCache.defaultVectorDataBuffer ??
+    pipelineCache.defaultInstancingBuffer;
+  const defaultOutBuf =
+    pipelineCache.defaultOutlineBuffer ?? pipelineCache.defaultJointBuffer;
+  const resolvedClippingBuffer = clippingBuffer ?? defaultVecBuf;
+  const resolvedVectorBuffer = vectorBuffer ?? defaultVecBuf;
+  const resolvedOutlineBuffer = outlineBuffer ?? defaultOutBuf;
 
   // The pipeline cache already owns the all-placeholder tuple. Most static,
   // unskinned, non-morphed models can use it directly, avoiding even the first
@@ -383,7 +401,10 @@ export function getOrCreateMergedInstanceBindGroup(
     resolvedInstanceBuffer === pipelineCache.defaultInstancingBuffer &&
     resolvedPrevJointBuffer === pipelineCache.defaultJointBuffer &&
     resolvedPrevMorphWeightBuffer === pipelineCache.defaultMorphWeightBuffer &&
-    resolvedPrevInstanceBuffer === pipelineCache.defaultInstancingBuffer
+    resolvedPrevInstanceBuffer === pipelineCache.defaultInstancingBuffer &&
+    resolvedClippingBuffer === defaultVecBuf &&
+    resolvedVectorBuffer === defaultVecBuf &&
+    resolvedOutlineBuffer === defaultOutBuf
   ) {
     // Drop references to a formerly-custom tuple if skin/morph/instancing was
     // removed. GPUBindGroup has no destroy method; releasing this owner record
@@ -403,7 +424,10 @@ export function getOrCreateMergedInstanceBindGroup(
     cached.instanceBuffer === resolvedInstanceBuffer &&
     cached.prevJointBuffer === resolvedPrevJointBuffer &&
     cached.prevMorphWeightBuffer === resolvedPrevMorphWeightBuffer &&
-    cached.prevInstanceBuffer === resolvedPrevInstanceBuffer
+    cached.prevInstanceBuffer === resolvedPrevInstanceBuffer &&
+    cached.clippingBuffer === resolvedClippingBuffer &&
+    cached.vectorBuffer === resolvedVectorBuffer &&
+    cached.outlineBuffer === resolvedOutlineBuffer
   ) {
     return cached.bindGroup;
   }
@@ -460,6 +484,18 @@ export function getOrCreateMergedInstanceBindGroup(
         binding: 6,
         resource: { buffer: resolvedPrevInstanceBuffer },
       },
+      {
+        binding: 7,
+        resource: { buffer: resolvedClippingBuffer },
+      },
+      {
+        binding: 8,
+        resource: { buffer: resolvedVectorBuffer },
+      },
+      {
+        binding: 9,
+        resource: { buffer: resolvedOutlineBuffer },
+      },
     ],
   });
   primCache._mergedInstanceBindGroupCache = {
@@ -472,6 +508,9 @@ export function getOrCreateMergedInstanceBindGroup(
     prevJointBuffer: resolvedPrevJointBuffer,
     prevMorphWeightBuffer: resolvedPrevMorphWeightBuffer,
     prevInstanceBuffer: resolvedPrevInstanceBuffer,
+    clippingBuffer: resolvedClippingBuffer,
+    vectorBuffer: resolvedVectorBuffer,
+    outlineBuffer: resolvedOutlineBuffer,
     bindGroup,
   };
   return bindGroup;
@@ -517,6 +556,7 @@ export function getOrCreateMergedMaterialBindGroup(
   frameState: CesiumFrameState,
 ): GPUBindGroup {
   const layout = pipelineCache.getOrCreateMaterialBGL(materialDefines | 0);
+  const imageryEntries = primCache._imageryEntries ?? null;
   let cached: MergedMaterialBindGroupCache | undefined;
   if (slot === MERGED_MATERIAL_SLOT_SILHOUETTE) {
     cached = primCache._mergedMaterialBindGroupCacheSilhouette;
@@ -533,7 +573,8 @@ export function getOrCreateMergedMaterialBindGroup(
     cached.materialBuffer === materialBuffer &&
     cached.textureEntries === textureEntries &&
     cached.featureIdEntries === featureIdEntries &&
-    cached.iblEntries === iblEntries
+    cached.iblEntries === iblEntries &&
+    cached.imageryEntries === imageryEntries
   ) {
     return cached.bindGroup;
   }
@@ -547,6 +588,7 @@ export function getOrCreateMergedMaterialBindGroup(
     iblEntries,
     materialDefines,
     frameState,
+    imageryEntries,
   );
   const record: MergedMaterialBindGroupCache = {
     device,
@@ -555,6 +597,7 @@ export function getOrCreateMergedMaterialBindGroup(
     textureEntries,
     featureIdEntries,
     iblEntries,
+    imageryEntries,
     bindGroup,
   };
   if (slot === MERGED_MATERIAL_SLOT_SILHOUETTE) {
@@ -565,4 +608,118 @@ export function getOrCreateMergedMaterialBindGroup(
     primCache._mergedMaterialBindGroupCache = record;
   }
   return bindGroup;
+}
+
+interface ComposedColorSourceShape {
+  fullSource: string;
+  effectiveDefines: number;
+  effectiveDefinesExt: number;
+  effectiveDefinesExt2: number;
+  moduleKey: number | string;
+  keySalt: number;
+  variantHex: string;
+  metadataClassHash: number;
+  customShaderClassHash: number;
+}
+
+interface SceneIBLAwarePipelineCache {
+  _sceneIBLActive?: boolean;
+  _sceneIBLComposeWrapped?: boolean;
+  _composeColorSource?: (
+    materialDefines: number,
+    pickLogOverride?: boolean,
+    definesExt2?: number,
+  ) => ComposedColorSourceShape;
+  _getOrCreateShaderModule?: (
+    materialDefines: number,
+    pickLogOverride?: boolean,
+    definesExt2?: number,
+  ) => GPUShaderModule;
+  _lifecycleEpoch?: number;
+  _pipelines?: Map<unknown, unknown>;
+  _pendingColorPipelines?: Map<unknown, unknown>;
+  _depthWritePipelines?: Map<unknown, unknown>;
+  _velocityPipelines?: Map<unknown, unknown>;
+  _classificationPipelines?: Map<unknown, unknown>;
+  _silhouetteModelPipelines?: Map<unknown, unknown>;
+  _silhouetteColorPipelines?: Map<unknown, unknown>;
+  _capturePipelines?: Map<unknown, unknown>;
+  _shaderModule_basic?: GPUShaderModule | null;
+  _shaderModule?: GPUShaderModule | null;
+}
+
+export function isModelSceneSHActive(model: ModelLike): boolean {
+  return resolveModelIBLSource(model).hasActiveSH;
+}
+
+export function preprocessModelSceneIBLSource(
+  wgslSource: string,
+  activeSceneSH: boolean,
+  definesLo: number = 0,
+): string {
+  const extMask = activeSceneSH
+    ? (ShaderDefineExt.MODEL_SCENE_IBL as unknown as number)
+    : 0;
+  return preprocess(wgslSource, definesLo as ShaderDefineLoMask, 0, extMask);
+}
+
+export function syncModelSceneIBLSpecialization(
+  pipelineCache: PipelineCacheLike,
+  activeSceneSH: boolean,
+): boolean {
+  const host = pipelineCache as unknown as SceneIBLAwarePipelineCache;
+  if (
+    !host._sceneIBLComposeWrapped &&
+    typeof host._composeColorSource === "function"
+  ) {
+    const baseCompose = host._composeColorSource.bind(host);
+    host._composeColorSource = (
+      materialDefines: number,
+      pickLogOverride?: boolean,
+      definesExt2?: number,
+    ): ComposedColorSourceShape => {
+      const composed = baseCompose(
+        materialDefines,
+        pickLogOverride,
+        definesExt2,
+      );
+      if (host._sceneIBLActive === true && pickLogOverride === undefined) {
+        const bit = ShaderDefineExt.MODEL_SCENE_IBL as unknown as number;
+        const nextExt = (composed.effectiveDefinesExt | bit) >>> 0;
+        const ext2 = composed.effectiveDefinesExt2 >>> 0;
+        return {
+          ...composed,
+          effectiveDefinesExt: nextExt,
+          moduleKey:
+            ext2 === 0
+              ? `${composed.effectiveDefines}#${composed.metadataClassHash}#${composed.customShaderClassHash}#${nextExt}`
+              : `${composed.effectiveDefines}#${composed.metadataClassHash}#${composed.customShaderClassHash}#${nextExt}#${ext2}`,
+        };
+      }
+      return composed;
+    };
+    host._sceneIBLComposeWrapped = true;
+  }
+
+  const nextActive = activeSceneSH === true;
+  if (Boolean(host._sceneIBLActive) === nextActive) {
+    return false;
+  }
+  host._sceneIBLActive = nextActive;
+  if (typeof host._lifecycleEpoch === "number") {
+    host._lifecycleEpoch++;
+  }
+  host._pipelines?.clear();
+  host._pendingColorPipelines?.clear();
+  host._depthWritePipelines?.clear();
+  host._velocityPipelines?.clear();
+  host._classificationPipelines?.clear();
+  host._silhouetteModelPipelines?.clear();
+  host._silhouetteColorPipelines?.clear();
+  host._capturePipelines?.clear();
+  if (typeof host._getOrCreateShaderModule === "function") {
+    host._shaderModule_basic = null;
+    host._shaderModule = null;
+  }
+  return true;
 }

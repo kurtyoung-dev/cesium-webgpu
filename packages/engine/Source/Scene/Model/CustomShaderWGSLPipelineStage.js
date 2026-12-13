@@ -47,6 +47,7 @@
  */
 import { defined, DeveloperError } from "@cesium/core";
 import CustomShaderMode from "./CustomShaderMode.js";
+import LightingModel from "./LightingModel.js";
 import UniformType from "./UniformType.js";
 import ModelUtility from "./ModelUtility.js";
 
@@ -211,17 +212,22 @@ function emitUniformStruct(uboFields) {
   for (let i = 0; i < uboFields.length; i++) {
     const f = uboFields[i];
     lines.push(`  ${f.fieldName}: ${f.wgslType},`);
-    // Pad scalar/vec fields (1 slot) up to a full vec4 so the next field
-    // starts on a 16-byte boundary. Vectors already ≤16 bytes; matrices'
-    // columns are vec-aligned in WGSL, so only single-slot fields need the
-    // explicit trailing pad.
-    if (
-      f.slots === 1 &&
-      f.wgslType !== "vec4<f32>" &&
-      f.wgslType !== "vec4<i32>"
-    ) {
-      lines.push(`  _czm_pad${padIndex}: vec4<f32>,`);
-      padIndex++;
+    // Pad each single-slot scalar/vec2/vec3 INSIDE its 16-byte vec4 slot so
+    // the WGSL struct size and field offsets match `packUniformBuffer`'s exact
+    // 16-byte-per-slot stride (never append a trailing vec4<f32> slot).
+    if (f.slots === 1) {
+      if (f.wgslType === "f32" || f.wgslType === "i32") {
+        lines.push(`  _czm_pad${padIndex}_0: f32,`);
+        lines.push(`  _czm_pad${padIndex}_1: f32,`);
+        lines.push(`  _czm_pad${padIndex}_2: f32,`);
+        padIndex++;
+      } else if (f.wgslType === "vec2<f32>" || f.wgslType === "vec2<i32>") {
+        lines.push(`  _czm_pad${padIndex}: vec2<f32>,`);
+        padIndex++;
+      } else if (f.wgslType === "vec3<f32>" || f.wgslType === "vec3<i32>") {
+        lines.push(`  _czm_pad${padIndex}: f32,`);
+        padIndex++;
+      }
     }
   }
   lines.push("};");
@@ -265,8 +271,12 @@ function generateCustomShaderWGSL(customShader) {
   //    also participates in the classHash below → MODIFY and REPLACE variants of
   //    the same body get distinct compiled modules.
   const isReplaceMode = customShader.mode === CustomShaderMode.REPLACE_MATERIAL;
+  const isUnlit = customShader.lightingModel === LightingModel.UNLIT;
   lines.push(
     `const CZM_CUSTOM_SHADER_REPLACE: bool = ${isReplaceMode ? "true" : "false"};`,
+  );
+  lines.push(
+    `const CZM_CUSTOM_SHADER_UNLIT: bool = ${isUnlit ? "true" : "false"};`,
   );
 
   // 1. Uniform UBO struct + binding.

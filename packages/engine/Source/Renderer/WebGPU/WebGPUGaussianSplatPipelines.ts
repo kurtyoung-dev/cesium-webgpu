@@ -24,9 +24,9 @@ import {
   getEffectsBindGroupLayout,
   getPlaceholderEffects,
 } from "./WebGPUEffectsBindGroup.js";
-// Use the scene-framebuffer target helper so the pipeline matches the active
-// scene format.
 import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
+import { isDeviceReverseZ } from "./WebGPUDepthConfig.js";
+import { descriptorToGPU } from "./WebGPUPipelineDescriptorUtils.js";
 import {
   SPLAT_WGSL,
   getSplatModuleCache,
@@ -191,21 +191,22 @@ function buildSplatPipelineResources(
   let oitShaderModule: GPUShaderModule | null = null;
   let oitDescriptor: WebGPURenderPipelineDescriptor | null = null;
   try {
-    // The layout axis must reach the OIT source: a module
-    // compiled from the other stride would decode garbage, not merely blend
-    // differently. The spherical-harmonic axis must also match, or OIT would
-    // composite the base colour while the color pass composites the
-    // view-dependent one. Both ride `layoutDefinesHi`. LOG_DEPTH stays cleared
-    // here (the injector expects the bare `@location(0)` fragmentMain and the
-    // OIT pass has depthWriteEnabled:false).
-    const baseCode = preprocess(SPLAT_WGSL, 0, layoutDefinesHi);
+    // Pass active LOG_DEPTH defines so OIT depth-tests against the scene depth
+    // buffer cleanly, while setting OVR_SPLAT_PREMULTIPLY = 0 so OIT
+    // receives straight RGB rather than double-premultiplying alpha.
+    const oitDefines = logDepthActive ? ShaderDefine.LOG_DEPTH : 0;
+    const baseCode = preprocess(SPLAT_WGSL, oitDefines, layoutDefinesHi);
     const oitCode = WebGPUOIT.injectOITOutput(baseCode, "fragmentMain");
-    oitShaderModule = device.createShaderModule({
-      label: `GaussianSplat-OIT-GS-WSR [packed=${layoutMarker}/sh=${shMarker}]`,
-      code: oitCode,
-    });
+    oitShaderModule = moduleCache.createPreprocessedModule(
+      ShaderSourceId.GAUSSIAN_SPLAT,
+      oitCode,
+      oitDefines,
+      `GaussianSplat-OIT-GS-WSR [ld=${logDepthActive ? 1 : 0}/packed=${layoutMarker}/sh=${shMarker}]`,
+      0x4f4954,
+      layoutDefinesHi,
+    );
     oitDescriptor = {
-      name: `GaussianSplat-OIT-Pipeline [packed=${layoutMarker}/sh=${shMarker}]`,
+      name: `GaussianSplat-OIT-Pipeline [ld=${logDepthActive ? 1 : 0}/packed=${layoutMarker}/sh=${shMarker}]`,
       layout,
       vertex: {
         module: oitShaderModule,
@@ -216,6 +217,10 @@ function buildSplatPipelineResources(
         module: oitShaderModule,
         entryPoint: "fragmentMain",
         targets: WebGPUOIT.OIT_TARGETS,
+        constants: {
+          OVR_OIT_REVERSE_Z: isDeviceReverseZ(device) ? 1 : 0,
+          OVR_SPLAT_PREMULTIPLY: 0,
+        },
       },
       primitive: { topology: "triangle-list", cullMode: "none" },
       depthStencil: {
@@ -326,30 +331,6 @@ function buildSplatPipelineResources(
   };
 }
 
-function descriptorToGPU(
-  d: WebGPURenderPipelineDescriptor,
-): GPURenderPipelineDescriptor {
-  return {
-    label: d.name,
-    layout: d.layout ?? "auto",
-    vertex: {
-      module: d.vertex.module,
-      entryPoint: d.vertex.entryPoint,
-      buffers: d.vertex.buffers,
-    },
-    fragment: d.fragment
-      ? {
-          module: d.fragment.module,
-          entryPoint: d.fragment.entryPoint,
-          targets: d.fragment.targets,
-        }
-      : undefined,
-    primitive: d.primitive,
-    depthStencil: d.depthStencil,
-    multisample: d.multisample,
-  };
-}
-
 /**
  * Resolve the color, OIT, and pick pipelines through the central pipeline
  * cache. Returns true once the color + pick pipelines are ready
@@ -450,18 +431,18 @@ function tryResolveSplatPipelines(
 
   // Without a central cache, create the pipelines synchronously.
   cache.pipeline = device.createRenderPipeline(
-    descriptorToGPU(resources.colorDescriptor),
+    descriptorToGPU(resources.colorDescriptor, device),
   );
   cache.pickPipeline = device.createRenderPipeline(
-    descriptorToGPU(resources.pickDescriptor),
+    descriptorToGPU(resources.pickDescriptor, device),
   );
   cache.depthWritePipeline = device.createRenderPipeline(
-    descriptorToGPU(resources.depthWriteDescriptor),
+    descriptorToGPU(resources.depthWriteDescriptor, device),
   );
   if (resources.oitDescriptor) {
     try {
       cache.oitPipeline = device.createRenderPipeline(
-        descriptorToGPU(resources.oitDescriptor),
+        descriptorToGPU(resources.oitDescriptor, device),
       );
     } catch {
       cache.oitPipeline = null;
@@ -701,24 +682,9 @@ function attachSplatVelocityCommand(
       }
     } else {
       const desc = cache.velocityPipelineDescriptor;
-      cache.velocityPipeline = device.createRenderPipeline({
-        label: desc.name,
-        layout: desc.layout ?? "auto",
-        vertex: {
-          module: desc.vertex.module,
-          entryPoint: desc.vertex.entryPoint,
-          buffers: desc.vertex.buffers,
-        },
-        fragment: desc.fragment
-          ? {
-              module: desc.fragment.module,
-              entryPoint: desc.fragment.entryPoint,
-              targets: desc.fragment.targets,
-            }
-          : undefined,
-        primitive: desc.primitive,
-        depthStencil: desc.depthStencil,
-      });
+      cache.velocityPipeline = device.createRenderPipeline(
+        descriptorToGPU(desc, device),
+      );
     }
   }
 
@@ -742,6 +708,7 @@ function attachSplatVelocityCommand(
         vertexBuffers: [cache.quadVertexBuffer],
         vertexCount: 6,
         instanceCount: cache.splatCount,
+        drawIndirectBuffer: cache.gpuIndirectDrawArgsBuffer ?? undefined,
         pass: Pass.GAUSSIAN_SPLATS,
       });
   } else if (cache.command) {

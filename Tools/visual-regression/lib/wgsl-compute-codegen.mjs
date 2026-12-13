@@ -146,7 +146,7 @@ function scalarOp(op, type, a, b) {
 
 const SWIZZLE = { x: 0, y: 1, z: 2, w: 3, r: 0, g: 1, b: 2, a: 3 };
 const RESOURCE_TYPE =
-  /^(texture_2d(_array)?<f32>|texture_storage_2d(_array)?<(rgba32float|rg32float|rgba16float),write>)$/;
+  /^(texture_2d(_array)?<f32>|texture_storage_2d(_array)?<(rgba32float|rg32float|rgba16float|rgba8unorm|r32float),write>)$/;
 
 // ───────────────────────────── code generator ─────────────────────────────
 
@@ -250,6 +250,23 @@ class Generator {
           this.scopes[0].set(d.name, {
             code: `R.${d.name}`,
             type: `struct:${d.type}`,
+          });
+        } else if (d.space === "storage" && this.structs.has(d.type)) {
+          if (d.attrs.group?.[0] !== "0") {
+            throw new Error("wgsl-compute-codegen: only bind group 0");
+          }
+          const access = d.access ?? "read";
+          this.resources.set(Number(d.attrs.binding[0]), {
+            name: d.name,
+            kind: "storageBuffer",
+            access,
+            struct: this.structs.get(d.type),
+            structs: this.structs,
+          });
+          this.scopes[0].set(d.name, {
+            code: `R.${d.name}`,
+            type: `struct:${d.type}`,
+            writable: access === "read_write",
           });
         } else if (d.space === "private" && RESOURCE_TYPE.test(d.type)) {
           if (d.attrs.group?.[0] !== "0") {
@@ -366,12 +383,34 @@ class Generator {
         }
         if (s.target.kind === "index") {
           const arr = this.expr(s.target.object, gen);
-          const m = /^array:(.+):(\d+)$/.exec(arr.type);
-          if (!m) {
+          const m = /^array:(.+):(\d+|\*)$/.exec(arr.type);
+          if (!m || arr.writable === false) {
             throw new Error("wgsl-compute-codegen: indexed assignment target");
           }
           const index = this.expr(s.target.index, gen);
-          return `${arr.code}[H.chk(${index.code}, ${m[2]})] = ${convert(value.code, value.type, m[1])};`;
+          const lenExpr = m[2] === "*" ? `${arr.code}.length` : m[2];
+          if (m[1].startsWith("struct:")) {
+            if (value.type !== m[1]) {
+              throw new Error(
+                `wgsl-compute-codegen: type mismatch ${value.type} vs ${m[1]}`,
+              );
+            }
+            return `${arr.code}[H.chk(${index.code}, ${lenExpr})] = H.clone(${value.code});`;
+          }
+          return `${arr.code}[H.chk(${index.code}, ${lenExpr})] = ${convert(value.code, value.type, m[1])};`;
+        }
+        if (s.target.kind === "member") {
+          const obj = this.expr(s.target.object, gen);
+          if (obj.type.startsWith("struct:") && obj.writable === true) {
+            const struct = this.structs.get(obj.type.slice(7));
+            const member = struct?.members.find(
+              (m) => m.name === s.target.name,
+            );
+            if (!member || member.type.startsWith("atomic<")) {
+              throw new Error("wgsl-compute-codegen: struct member assignment");
+            }
+            return `${obj.code}.${s.target.name} = ${convert(value.code, value.type, member.type)};`;
+          }
         }
         throw new Error("wgsl-compute-codegen: component assignment");
       }
@@ -487,7 +526,25 @@ class Generator {
           if (!member) {
             throw new Error(`wgsl-compute-codegen: no member ${e.name}`);
           }
-          return { code: `${o.code}.${e.name}`, type: member.type };
+          const arrM = /^array<(.+?)(?:,(\d+))?>$/.exec(member.type);
+          if (arrM) {
+            const elemType = this.structs.has(arrM[1])
+              ? `struct:${arrM[1]}`
+              : arrM[1];
+            return {
+              code: `${o.code}.${e.name}`,
+              type: `array:${elemType}:${arrM[2] ?? "*"}`,
+              writable: o.writable,
+            };
+          }
+          const mType = this.structs.has(member.type)
+            ? `struct:${member.type}`
+            : member.type;
+          return {
+            code: `${o.code}.${e.name}`,
+            type: mType,
+            writable: o.writable,
+          };
         }
         const v = vecInfo(o.type);
         if (!v || !/^[xyzw]{1,4}$|^[rgba]{1,4}$/.test(e.name)) {
@@ -518,11 +575,13 @@ class Generator {
         if (!["u32", "i32", "AI"].includes(index.type)) {
           throw new Error("wgsl-compute-codegen: non-integer index");
         }
-        const m = /^array:(.+):(\d+)$/.exec(o.type);
+        const m = /^array:(.+):(\d+|\*)$/.exec(o.type);
         if (m) {
+          const lenExpr = m[2] === "*" ? `${o.code}.length` : m[2];
           return {
-            code: `${o.code}[H.chk(${index.code}, ${m[2]})]`,
+            code: `${o.code}[H.chk(${index.code}, ${lenExpr})]`,
             type: m[1],
+            writable: o.writable,
           };
         }
         const v = vecInfo(o.type);
@@ -533,6 +592,13 @@ class Generator {
           };
         }
         throw new Error(`wgsl-compute-codegen: indexing ${o.type}`);
+      }
+      case "addr": {
+        const t = this.expr(e.target, gen);
+        if (t.type !== "atomic<u32>" || t.writable !== true) {
+          throw new Error("wgsl-compute-codegen: atomic pointer target");
+        }
+        return { code: t.code, type: "ptr:atomic<u32>" };
       }
       case "call":
         return this.call(e, gen);
@@ -728,6 +794,33 @@ class Generator {
           throw new Error("wgsl-compute-codegen: barrier outside a generator");
         }
         return { code: "(yield 0)", type: "void" };
+      case "atomicStore": {
+        const [ptr, val] = args();
+        if (ptr?.type !== "ptr:atomic<u32>") {
+          throw new Error("wgsl-compute-codegen: atomicStore signature");
+        }
+        return {
+          code: `H.atomicStore(${ptr.code}, ${convert(val.code, val.type, "u32")})`,
+          type: "void",
+        };
+      }
+      case "atomicAdd": {
+        const [ptr, val] = args();
+        if (ptr?.type !== "ptr:atomic<u32>") {
+          throw new Error("wgsl-compute-codegen: atomicAdd signature");
+        }
+        return {
+          code: `H.atomicAdd(${ptr.code}, ${convert(val.code, val.type, "u32")})`,
+          type: "u32",
+        };
+      }
+      case "atomicLoad": {
+        const [ptr] = args();
+        if (ptr?.type !== "ptr:atomic<u32>") {
+          throw new Error("wgsl-compute-codegen: atomicLoad signature");
+        }
+        return { code: `H.atomicLoad(${ptr.code})`, type: "u32" };
+      }
       case "textureLoad": {
         const callArgs = args();
         if (callArgs.length === 3) {

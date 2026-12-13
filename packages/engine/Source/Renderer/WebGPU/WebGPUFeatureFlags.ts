@@ -37,6 +37,9 @@ export const DESIRED_FEATURES: GPUFeatureName[] = [
   // C1: Terrain heightmaps use float32 textures — enables HW
   // bilinear filtering.
   "float32-filterable" as GPUFeatureName,
+  // Unclipped depth rasterization (`primitive.unclippedDepth`) for shadow
+  // pancaking and planetary horizon volumes.
+  "depth-clip-control" as GPUFeatureName,
   // Core limits/view semantics. Requested only when the adapter exposes it;
   // compatibility-only adapters keep their reduced profile. Layered cube and
   // array mip generation uses per-layer 2D views and therefore requires it.
@@ -44,6 +47,11 @@ export const DESIRED_FEATURES: GPUFeatureName[] = [
   // Extends renderable/filterable texture formats used by the generalized
   // mip generator (snorm and 16-bit unorm/snorm families).
   "texture-formats-tier1" as GPUFeatureName,
+  // Read-write storage textures (`r32float`, `rgba16float`, `rgba32float`)
+  // for single-pass compute reductions and image synthesis.
+  "texture-formats-tier2" as GPUFeatureName,
+  // Native blending on `r32float` / `rg32float` / `rgba32float` color targets.
+  "float32-blendable" as GPUFeatureName,
   // C3: Native GPU clip planes for ClippingPlaneCollection
   // (Chrome 128+).
   "clip-distances" as GPUFeatureName,
@@ -60,15 +68,21 @@ export const DESIRED_FEATURES: GPUFeatureName[] = [
   // S4: SIMD-like subgroup operations for compute shaders
   // (Chrome 132+).
   "subgroups" as GPUFeatureName,
+  // Explicit subgroup wave-size selection (`@subgroup_size(N)`) for compute passes.
+  "subgroup-size-control" as GPUFeatureName,
   // BGRA8 storage textures for compute-based post-processing.
   "bgra8unorm-storage" as GPUFeatureName,
   // `@builtin(primitive_index)` in fragment shaders, read by the globe's
   // triangulation debug view (`scene.debugShowTriangulation`).
   "primitive-index" as GPUFeatureName,
+  // Zero-copy channel swizzling on `GPUTextureView` descriptors.
+  "texture-component-swizzle" as GPUFeatureName,
   // Texture compression formats (requested if adapter supports them).
   "texture-compression-bc" as GPUFeatureName,
+  "texture-compression-bc-sliced-3d" as GPUFeatureName,
   "texture-compression-etc2" as GPUFeatureName,
   "texture-compression-astc" as GPUFeatureName,
+  "texture-compression-astc-sliced-3d" as GPUFeatureName,
 ];
 
 export class WebGPUFeatureFlags {
@@ -91,11 +105,19 @@ export class WebGPUFeatureFlags {
   buildRequestList(
     adapter: GPUAdapter,
     userRequested?: readonly GPUFeatureName[],
+    extraDesired?: readonly GPUFeatureName[],
   ): GPUFeatureName[] {
     const features = new Set<GPUFeatureName>(userRequested ?? []);
     for (const feature of DESIRED_FEATURES) {
       if (adapter.features.has(feature)) {
         features.add(feature);
+      }
+    }
+    if (extraDesired) {
+      for (const feature of extraDesired) {
+        if (adapter.features.has(feature)) {
+          features.add(feature);
+        }
       }
     }
     return Array.from(features);
@@ -134,6 +156,18 @@ export class WebGPUFeatureFlags {
    */
   get hasShaderF16(): boolean {
     return this._enabled.has("shader-f16");
+  }
+
+  get hasDepth32FloatStencil8(): boolean {
+    return this._enabled.has("depth32float-stencil8");
+  }
+
+  get hasDepthClipControl(): boolean {
+    return this._enabled.has("depth-clip-control");
+  }
+
+  get hasSubgroups(): boolean {
+    return this._enabled.has("subgroups");
   }
 
   /** All currently-enabled feature names, in arbitrary order. */

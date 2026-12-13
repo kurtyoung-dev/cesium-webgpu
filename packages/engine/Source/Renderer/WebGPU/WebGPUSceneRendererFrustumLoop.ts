@@ -1,6 +1,5 @@
 /**
- * Multi-frustum dispatch loop for
- * `WebGPUSceneRenderer.executeCommands`.
+ * Multi-frustum dispatch loop for `WebGPUSceneRenderer.executeCommands`.
  *
  * Walks the frustum list far to near and dispatches every per-frustum
  * pass:
@@ -17,8 +16,9 @@
  *   - VOXELS sort + dispatch
  *   - OPAQUE pass, then the deferred FFT ocean surfaces (pre-ocean depth
  *     repack, refraction capture, ocean draw, post-ocean depth repack)
- *   - transmissive OPAQUE commands, held out of the OPAQUE pass and drawn
- *     after their own refraction capture, before the splats
+ *   - underwater volume composite + transmissive OPAQUE commands, held out of
+ *     the OPAQUE pass and drawn after their own refraction capture, before the
+ *     splats
  *   - GAUSSIAN_SPLATS — immediate draw or opt-in translucent staging
  *   - second frustum-uniform refresh (use exact near for translucent
  *     to avoid blending artifacts)
@@ -54,11 +54,20 @@ import {
 } from "./WebGPUSceneRenderer.js";
 import type { WebGPUCpuPassProfiler } from "./WebGPUCpuPassProfiler.js";
 import {
+  evaluateFrustumSlice,
+  isInitialScenePassCleared,
+} from "./WebGPUSceneRendererFrustumSlicePlan.js";
+import {
+  accumulatePackedDepthForOcean,
+  captureTranslucentTileClassificationDepth,
+  getOceanNoSurfaceDepthView,
+  shouldCopyFrustumGlobeDepth,
+} from "./WebGPUSceneRendererFrustumDepthHelpers.js";
+import {
   publishCurrentFrustumState,
   publishLogDepthEncodeNearFar,
 } from "./WebGPUSceneRendererFrustumState.js";
 import {
-  accumulateOceanRefractionDepth,
   setOceanGlobeDepthKept,
   setOceanRefractionDepthView,
 } from "./WebGPUOceanDrawUniforms.js";
@@ -68,76 +77,12 @@ import {
   drawTransmissiveCommands,
   setTransmissiveCommandsEnabled,
 } from "./WebGPUSceneRendererTransmissivePass.js";
-
-/**
- * Add the packed depth the globe-depth renderer holds right now to the depth
- * the deferred FFT ocean measures its refraction column against. In a frustum
- * that clears globe depth this runs right after the globe pass, before the
- * post-globe clear, the depth plane, the 3D Tiles update and the pre-ocean
- * repack overwrite the packed target; in a frustum that keeps globe depth it
- * runs after the pre-ocean repack. The first ocean frustum of the frame copies
- * the packed depth in whole; each nearer one writes only its texels that hold a
- * surface, so water drawn in a near frustum over a seabed that only a farther
- * frustum's tiles drew still ends its column on that seabed.
- *
- * @returns The accumulated depth's stable view, or null when there is nothing
- *   to read.
- */
-function accumulatePackedDepthForOcean(
-  context: WebGPUContext,
-  globeDepth: WebGPUGlobeDepth,
-  encoder: GPUCommandEncoder,
-  firstOfFrame: boolean,
-): GPUTextureView | null {
-  const source = globeDepth.globeDepthTexture;
-  if (!source) {
-    return null;
-  }
-  return accumulateOceanRefractionDepth(
-    context,
-    globeDepth,
-    source,
-    encoder,
-    firstOfFrame,
-  );
-}
-
-/**
- * The packed depth a deferred FFT ocean reads where the globe keeps its own sea
- * surface: one 1x1 target holding the packed no-surface value (0, 0, 0, 0),
- * which a texture holds as created (WebGPU zero-initialises every texture).
- * Keyed by device; never written after creation.
- */
-interface OceanNoSurfaceDepth {
-  texture: GPUTexture;
-  view: GPUTextureView;
-}
-const oceanNoSurfaceDepths = new WeakMap<object, OceanNoSurfaceDepth>();
-
-/**
- * @returns The stable view of the device's no-surface depth target, created on
- *   first use, or null when the context has no device.
- */
-function getOceanNoSurfaceDepthView(
-  context: WebGPUContext,
-): GPUTextureView | null {
-  const device = context.device;
-  if (!device) {
-    return null;
-  }
-  let entry = oceanNoSurfaceDepths.get(device);
-  if (!entry) {
-    const texture = device.createTexture({
-      label: "Ocean refraction no-surface depth",
-      size: [1, 1, 1],
-      format: "rgba8unorm",
-      usage: GPUTextureUsage.TEXTURE_BINDING,
-    });
-    entry = { texture, view: texture.createView() };
-    oceanNoSurfaceDepths.set(device, entry);
-  }
-  return entry.view;
-}
+import { executeUnderwaterVolumeComposite } from "./WebGPUUnderwaterVolumePass.js";
+import {
+  preserveCloudDepthOnEncoder,
+  resolveRetainTerrainTarget,
+  shouldRetainCloudVisibilityDepth,
+} from "./WebGPUSceneVisibilityDepth.js";
 
 /**
  * Whether the globe removes its own sea surface under the FFT ocean this frame.
@@ -272,6 +217,13 @@ export function executeFrustumLoop(
   const frustumCommandsList = view.frustumCommandsList;
   const numFrustums = frustumCommandsList.length;
   const uniformState = context.uniformState;
+  const visibilityTarget = host._sceneFramebuffer?.colorTarget;
+  visibilityTarget?.beginCloudDepthView?.();
+  const retainVisibility = shouldRetainCloudVisibilityDepth(
+    scene,
+    context,
+    picking,
+  );
 
   // Retain the persistent camera altitude for multi-frustum SCENE2D.
   // `SceneRenderer.js` shifts `camera.position.z` for each frustum,
@@ -354,22 +306,35 @@ export function executeFrustumLoop(
       far,
     };
 
+    const slice = evaluateFrustumSlice(
+      frustumCommands,
+      scene,
+      picking,
+      i,
+      numFrustums,
+    );
+    if (slice.skip) {
+      continue;
+    }
+
     host._updateFrustumUniforms(uniformState, near, far, scene);
     // Shared with the auxiliary pick loop; collection/classification
     // bind-group resolvers require the exact slice projection and index.
     publishCurrentFrustumState(host, context, uniformState, i, near, far);
 
-    // Clear depth/stencil per frustum (but not color — color accumulates across frustums).
-    //
-    // When `debugShowDepthAsColor` is enabled, retain depth from earlier
-    // frustums after the initial clear so the overlay can sample the whole
-    // far-to-near range. Clearing every iteration leaves only the nearest
-    // frustum and can make a far-frustum globe appear absent. The diagnostic
-    // frame accepts stale far-frustum depth, which can incorrectly occlude
-    // nearer geometry.
     const debugDepthViz = scene?._frameState?.debugShowDepthAsColor === true;
-    if (!debugDepthViz || i === 0) {
+    const initialCleared = isInitialScenePassCleared(
+      i,
+      config.usePostProcess,
+      Boolean(host._sceneFramebuffer?.colorTarget),
+      Boolean(config.sceneFbLoad),
+      Boolean(context.currentRenderPassEncoder),
+    );
+    // Clear depth/stencil per frustum (but not color — color accumulates across frustums).
+    if ((!debugDepthViz || i === 0) && !initialCleared) {
       host._clearDepthStencil(context);
+    } else if (!context.currentRenderPassEncoder) {
+      host._resumeScenePass(context);
     }
 
     // Find this frustum's FFT ocean surface commands before the globe pass:
@@ -459,7 +424,46 @@ export function executeFrustumLoop(
     // framebuffer depth explicitly because WebGPU globe rendering writes
     // there; `WebGPUGlobeDepth`'s `_outputTarget` fallback is not a
     // scene-depth producer.
-    if (host._globeDepth && config.useGlobeDepthFramebuffer) {
+    const camFrustObj = scene.camera?.frustum as
+      { near?: number; far?: number; width?: number } | undefined;
+    const cloudDepthFrustumOpts = {
+      sliceNear: near,
+      sliceFar: far,
+      camNear: camFrustObj?.near ?? near,
+      camFar: camFrustObj?.far ?? far,
+      isOrthographic: typeof camFrustObj?.width === "number",
+    };
+    const retainTarget = resolveRetainTerrainTarget(
+      retainVisibility,
+      globeShown,
+      config.clearGlobeDepth,
+      debugDepthViz,
+      frustumCommands.indices[Pass.GLOBE],
+      visibilityTarget,
+    );
+    let hasLaterGlobeFrustum = false;
+    for (let j = index - 1; j >= 0; j--) {
+      if ((frustumCommandsList[j]?.indices?.[Pass.GLOBE] ?? 0) > 0) {
+        hasLaterGlobeFrustum = true;
+        break;
+      }
+    }
+    const needsGlobeDepthCopy = shouldCopyFrustumGlobeDepth(
+      frustumCommands,
+      i,
+      numFrustums,
+      {
+        hasTerrainClassification: slice.hasTerrainClassification,
+        oceanReadsGlobePassDepth,
+        retainTarget,
+        hasLaterGlobeFrustum,
+      },
+    );
+    if (
+      host._globeDepth &&
+      config.useGlobeDepthFramebuffer &&
+      needsGlobeDepthCopy
+    ) {
       const encoder: GPUCommandEncoder | undefined =
         context._currentCommandEncoder;
       if (encoder) {
@@ -467,7 +471,12 @@ export function executeFrustumLoop(
           host._sceneFramebuffer?.colorTarget?.getDepthTexture();
         // End current render pass so the depth texture is available for reading
         context.endCurrentRenderPass?.();
-        host._globeDepth.executeCopyDepth(encoder, depthSource);
+        host._globeDepth.executeCopyDepth(
+          encoder,
+          depthSource,
+          retainTarget,
+          cloudDepthFrustumOpts,
+        );
         if (oceanReadsGlobePassDepth) {
           oceanRefractionDepthView = accumulatePackedDepthForOcean(
             context,
@@ -477,11 +486,15 @@ export function executeFrustumLoop(
           );
           oceanDepthAccumulationStarted ||= oceanRefractionDepthView !== null;
         }
-        // Resume the scene-framebuffer pass for subsequent commands,
-        // not the canvas pass. `resumeDefaultRenderPass` would redirect
-        // every following draw to the canvas swap-chain, leaving the
-        // scene FB empty for the post-process chain to blit.
-        host._resumeScenePass(context);
+        // Resume the scene-framebuffer pass only when terrain classification
+        // draws before clearGlobeDepth, or when clearGlobeDepth won't open it.
+        if (
+          slice.hasTerrainClassification ||
+          ((!config.clearGlobeDepth || debugDepthViz) &&
+            (slice.hasPostClearCommands || slice.needsUnderwaterComposite))
+        ) {
+          host._resumeScenePass(context);
+        }
         // Publish target-owned packed-depth resources on the context so model
         // fragment bind groups can sample globe depth without reaching through
         // the renderer hierarchy. Target recreation on resize or device
@@ -494,6 +507,17 @@ export function executeFrustumLoop(
         context._globeDepthView =
           host._globeDepth.globeDepthTextureView ?? null;
       }
+    }
+    if (
+      retainTarget &&
+      !(config.useGlobeDepthFramebuffer && host._globeDepth)
+    ) {
+      preserveCloudDepthOnEncoder(
+        visibilityTarget,
+        context,
+        host,
+        cloudDepthFrustumOpts,
+      );
     }
 
     host._executePassCommands(
@@ -508,7 +532,11 @@ export function executeFrustumLoop(
     // Use the same diagnostic-depth bypass as the inter-frustum clear so the
     // overlay sees globe and 3D Tiles depth together rather than a
     // mid-frustum clear.
-    if (config.clearGlobeDepth && !debugDepthViz) {
+    const globeDepthClearedThisFrustum =
+      config.clearGlobeDepth &&
+      !debugDepthViz &&
+      (slice.hasPostClearCommands || slice.needsUnderwaterComposite);
+    if (globeDepthClearedThisFrustum) {
       host._clearDepthStencil(context);
       if (config.useDepthPlane) {
         host._renderDepthPlane(config, "scene");
@@ -688,7 +716,7 @@ export function executeFrustumLoop(
           // could have changed the live depth attachment.
           ((frustumCommands.indices[Pass.OPAQUE] ?? 0) > 0 ||
             (frustumCommands.indices[Pass.VOXELS] ?? 0) > 0 ||
-            (config.clearGlobeDepth && !debugDepthViz))))
+            globeDepthClearedThisFrustum)))
     ) {
       const enc: GPUCommandEncoder | undefined = context._currentCommandEncoder;
       if (enc) {
@@ -783,9 +811,19 @@ export function executeFrustumLoop(
             encAfterOcean,
             depthSourceAfterOcean,
           );
-          host._resumeScenePass(context);
+          if (slice.hasPostOceanCommands) {
+            host._resumeScenePass(context);
+          }
         }
       }
+    }
+
+    if (!picking && i === numFrustums - 1) {
+      executeUnderwaterVolumeComposite(
+        context,
+        isSceneFBMrtMode(),
+        host._sceneFramebuffer?.colorTarget?.getDepthTexture()?.format ?? null,
+      );
     }
 
     // Pass.CESIUM_3D_TILE_EDGES_DIRECT runs after Pass.OPAQUE and before
@@ -901,70 +939,19 @@ export function executeFrustumLoop(
     // no color accumulation or composite is involved. Regular 3D Tiles
     // classification for this frustum already ran earlier in the loop, so
     // this publication cannot feed that same-frustum dispatch.
-    const tcc = host._translucentTileClassification;
-    const has3DTileClassification =
-      (frustumCommands.indices[Pass.CESIUM_3D_TILE_CLASSIFICATION] ?? 0) > 0;
-    if (
-      !picking &&
-      tcc &&
-      has3DTileClassification &&
-      tcc.isSupported() &&
-      host._sceneFramebuffer?.colorTarget
-    ) {
-      // Depth capture and packing record commands on the active command
-      // encoder outside the scene render pass, so end that pass first.
-      const enc: GPUCommandEncoder | undefined = context._currentCommandEncoder;
-      if (enc) {
-        // Scan this frustum's Pass.TRANSLUCENT bucket for the capture flag.
-        // `Cesium3DTile.update` sets it on tile commands whose pass is
-        // `Pass.TRANSLUCENT` or `Pass.GAUSSIAN_SPLATS`. This loop does not scan
-        // `Pass.GAUSSIAN_SPLATS`, so a splat-only request does not trigger
-        // capture.
-        //
-        // The flag gates the full-texture capture; it does not select depth
-        // contributors. Once any scanned command requests capture, the source
-        // remains the shared post-translucent scene depth attachment. It
-        // includes every command that wrote depth and cannot recover
-        // translucent draws rendered without depth writes. No per-command
-        // depth-only pass executes here.
-        const translucentCmds = frustumCommands.commands[Pass.TRANSLUCENT];
-        const translucentCount =
-          (frustumCommands.indices[Pass.TRANSLUCENT] ?? 0) >>> 0;
-        let flaggedCommandsPresent = false;
-        for (let ti = 0; ti < translucentCount; ++ti) {
-          const cmd = translucentCmds[ti] as unknown as
-            | {
-                depthForTranslucentClassification?: boolean;
-              }
-            | undefined;
-          if (cmd?.depthForTranslucentClassification === true) {
-            flaggedCommandsPresent = true;
-            break;
-          }
-        }
-        context.endCurrentRenderPass?.();
-        const sceneDepthTex =
-          host._sceneFramebuffer.colorTarget.getDepthTexture?.() ?? null;
-        tcc.executeTranslucentDepthPass(
-          enc,
-          sceneDepthTex,
-          flaggedCommandsPresent,
-        );
-        // Pack captured depth into a texture that classification pipelines can
-        // sample. This exits internally when `_hasTranslucentDepth` is false.
-        const opaqueSampleableView =
-          host._sceneFramebuffer.colorTarget.getDepthSampleableView?.() ?? null;
-        tcc.executePackDepth(enc, opaqueSampleableView);
-        // Publish the packed view so WebGPUGroundPrimitiveRenderer can prefer
-        // it to `_globeDepthView` for translucent-on-translucent
-        // classification. A missing capture is published as null. The
-        // renderer-owned view remains stable until its target is recreated;
-        // classifiers rebuild bind groups when the source-view identity
-        // changes.
-        context._packedTranslucentDepthView =
-          tcc.packedTranslucentDepthView ?? null;
-        host._resumeScenePass(context);
-      }
+    captureTranslucentTileClassificationDepth(
+      host,
+      config,
+      frustumCommands,
+      picking,
+    );
+    if (retainVisibility && index > 0 && !debugDepthViz) {
+      preserveCloudDepthOnEncoder(
+        visibilityTarget,
+        context,
+        undefined,
+        cloudDepthFrustumOpts,
+      );
     }
 
     // Copy packed depth per frustum for pickPosition support.

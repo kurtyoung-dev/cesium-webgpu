@@ -650,11 +650,11 @@ const frustumMutants = [
     name: "ignore logarithmic-depth ratio",
     component: "update",
     needle:
-      "  const farToNearRatio = useLogDepth\n" +
+      "  const farToNearRatio = hasWideDepthPrecision\n" +
       "    ? scene.logarithmicDepthFarToNearRatio\n" +
       "    : scene.farToNearRatio;",
     replacement:
-      "  const farToNearRatio = useLogDepth\n" +
+      "  const farToNearRatio = hasWideDepthPrecision\n" +
       "    ? scene.farToNearRatio\n" +
       "    : scene.farToNearRatio;",
     pinnedFailure: "clean-band-count",

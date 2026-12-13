@@ -40,58 +40,75 @@ pub unsafe fn radix_sort_keys(
         return;
     }
 
+    let idx_slice = unsafe { core::slice::from_raw_parts_mut(indices, count) };
+    let tmp_slice = unsafe { core::slice::from_raw_parts_mut(temp, count) };
+    let kh_slice = unsafe { core::slice::from_raw_parts(keys_high, count) };
+    let kl_slice = unsafe { core::slice::from_raw_parts(keys_low, count) };
+
+    let mut in_temp = false;
+
     // 4 byte-passes for the low word (least significant first)
     for byte in 0..4u32 {
-        radix_pass(indices, keys_low, count, byte, temp);
+        let swapped = if !in_temp {
+            radix_pass_slice(idx_slice, tmp_slice, kl_slice, byte)
+        } else {
+            radix_pass_slice(tmp_slice, idx_slice, kl_slice, byte)
+        };
+        if swapped {
+            in_temp = !in_temp;
+        }
     }
 
     // 4 byte-passes for the high word (most significant last)
     for byte in 0..4u32 {
-        radix_pass(indices, keys_high, count, byte, temp);
+        let swapped = if !in_temp {
+            radix_pass_slice(idx_slice, tmp_slice, kh_slice, byte)
+        } else {
+            radix_pass_slice(tmp_slice, idx_slice, kh_slice, byte)
+        };
+        if swapped {
+            in_temp = !in_temp;
+        }
+    }
+
+    if in_temp {
+        idx_slice.copy_from_slice(tmp_slice);
     }
 }
 
 /// Single radix pass: counting sort on one byte of the key.
-///
-/// # Safety
-/// Same requirements as radix_sort_keys.
+/// Skips scatter completely when all elements share the same byte value.
 #[inline]
-unsafe fn radix_pass(
-    indices: *mut u32,
-    keys: *const u32,
-    count: usize,
-    byte_index: u32,
-    temp: *mut u32,
-) {
+fn radix_pass_slice(src: &[u32], dst: &mut [u32], keys: &[u32], byte_index: u32) -> bool {
     let shift = byte_index * 8;
+    let count = src.len();
 
-    // Count occurrences of each byte value (0-255)
     let mut counts = [0u32; 256];
-    for i in 0..count {
-        let idx = *indices.add(i);
-        let key_byte = ((*keys.add(idx as usize)) >> shift) & 0xFF;
+    for &idx in src {
+        let key_byte = (keys[idx as usize] >> shift) & 0xFF;
         counts[key_byte as usize] += 1;
     }
 
-    // Prefix sum (exclusive) — converts counts to offsets
+    let first_byte = ((keys[src[0] as usize] >> shift) & 0xFF) as usize;
+    if counts[first_byte] == count as u32 {
+        return false;
+    }
+
     let mut sum: u32 = 0;
-    for i in 0..256 {
-        let c = counts[i];
-        counts[i] = sum;
-        sum += c;
+    for c in &mut counts {
+        let cur = *c;
+        *c = sum;
+        sum += cur;
     }
 
-    // Scatter: place each element at its sorted position
-    for i in 0..count {
-        let idx = *indices.add(i);
-        let key_byte = ((*keys.add(idx as usize)) >> shift) & 0xFF;
-        let dest = counts[key_byte as usize] as usize;
-        *temp.add(dest) = idx;
-        counts[key_byte as usize] += 1;
+    for &idx in src {
+        let key_byte = ((keys[idx as usize] >> shift) & 0xFF) as usize;
+        let dest = counts[key_byte] as usize;
+        dst[dest] = idx;
+        counts[key_byte] = (dest + 1) as u32;
     }
 
-    // Copy sorted result back to indices
-    core::ptr::copy_nonoverlapping(temp, indices, count);
+    true
 }
 
 /// Packs a sort key from its components into high and low 32-bit words.
@@ -125,6 +142,8 @@ pub unsafe fn pack_sort_key(
         dist_bits = !dist_bits; // Flip bits for reverse sort order
     }
 
-    *out_high = high;
-    *out_low = dist_bits;
+    unsafe {
+        *out_high = high;
+        *out_low = dist_bits;
+    }
 }

@@ -83,7 +83,10 @@ const SHADERS_PATH = resolve(
 const REAL = [
   "defined",
   "WebGPUBindGroupLayoutHelpers",
+  "WebGPUShaderDefines",
   "WebGPUPrimitiveShaders",
+  "WebGPUPrimitiveVertexLayouts",
+  "WebGPUPrimitiveShaderTemplates",
   "WebGPUTexture",
   "Pass",
   "SceneMode",

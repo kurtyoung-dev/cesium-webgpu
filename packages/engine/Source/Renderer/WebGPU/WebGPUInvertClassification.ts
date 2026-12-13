@@ -11,6 +11,10 @@
 import Pass from "../Pass.js";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
 import {
+  getSceneClearDepth,
+  getSceneDepthFormat,
+} from "./WebGPUDepthConfig.js";
+import {
   makeBindGroupLayout,
   uniformBuffer,
   texture,
@@ -68,6 +72,7 @@ interface InvertClassificationCache {
   // resources. `"" as GPUTextureFormat` never matches a real format, so the
   // first update always triggers allocation.
   colorFormat: GPUTextureFormat | "";
+  device?: GPUDevice | null;
 }
 
 // Three fragment entry points share one shader module:
@@ -288,7 +293,7 @@ function updateWebGPUInvertClassification(
     cache.depthStencilTexture = device.createTexture({
       label: `InvertClassification_depthStencil_${sampleCount}x`,
       size: { width, height },
-      format: "depth24plus-stencil8",
+      format: getSceneDepthFormat(device),
       sampleCount,
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
@@ -298,6 +303,7 @@ function updateWebGPUInvertClassification(
     cache.height = height;
     cache.sampleCount = sampleCount;
     cache.colorFormat = canvasFormat;
+    cache.device = device;
     cache.bindGroup = null; // needs recreation (resolveTextureView changed)
     cache.pipeline = null;
     cache.unclassifiedPipeline = null;
@@ -373,7 +379,7 @@ function updateWebGPUInvertClassification(
     // `compare` flips between the two pipelines. `stencilReadMask`
     // covers all bits so any non-zero stencil = "classified".
     const sharedDepthStencilBase: Omit<GPUDepthStencilState, "stencilFront"> = {
-      format: "depth24plus-stencil8",
+      format: getSceneDepthFormat(device),
       depthWriteEnabled: false,
       depthCompare: "always",
       stencilReadMask: 0xff,
@@ -633,7 +639,7 @@ function buildInvertClassificationDepthStencilAttachment(
     view: cache.depthStencilView,
     depthLoadOp,
     depthStoreOp: "store",
-    depthClearValue: 1.0,
+    depthClearValue: getSceneClearDepth(cache.device),
     stencilLoadOp,
     stencilStoreOp: "store",
     stencilClearValue: 0,

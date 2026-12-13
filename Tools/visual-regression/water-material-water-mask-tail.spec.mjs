@@ -108,6 +108,7 @@ function structLayout(text, name) {
 
 const REAL = [
   "WebGPUGlobeSurfaceTileUB.ts",
+  "WebGPUGlobeSurfaceTileBlocksUB.ts",
   "WebGPUGlobeSurfaceTypes.ts",
   "WebGPUGlobeTunables.ts",
   "WebGPUVectorTileResources.ts",
@@ -153,7 +154,10 @@ function importPacker(overrides = []) {
     ].join("\n"),
     real: REAL,
     realDir: path.join(engine, "Core"),
-    preseed: [path.join(webgpu, "WebGPUGlobeSurfaceTileUB.ts")],
+    preseed: [
+      path.join(webgpu, "WebGPUGlobeSurfaceTileUB.ts"),
+      path.join(webgpu, "WebGPUGlobeSurfaceTileBlocksUB.ts"),
+    ],
     stubSources: {
       "../../Core/TideModel.js":
         "export default { equilibriumHeight() { return 0.5; } };",

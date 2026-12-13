@@ -12,6 +12,15 @@ const PROVIDER_SOURCE = (await readFile(PROVIDER_PATH, "utf8"))
   .split("\r\n")
   .join("\n");
 const REAL_WEATHER_MODULES = [
+  "WeatherRegionalPageCache",
+  "WeatherPackedContent",
+  "WeatherPackedParent",
+  "WeatherPresentWeather",
+  "WeatherFieldAcquisition",
+  "WeatherSceneTime",
+  "WeatherRegionalCoverage",
+  "WeatherRegionalCondensate",
+  "WeatherRegionalFormation",
   "WeatherTexPacker",
   "WeatherTaskProcessor",
   "WeatherFieldGrid",
@@ -335,8 +344,11 @@ async function assertInFlightResizeCoherence(Provider = WeatherProvider) {
   assert.equal(provider.version, versionBeforeResize);
 
   assert.equal(provider.getPackedTexture(TEX_W * 2, TEX_H * 2), null);
-  assert.equal(source.calls.length, 3, "resized request was not started");
-  source.resolve(2, FIELD_B_ALIGNED_TIME);
+  assert.equal(
+    source.calls.length,
+    2,
+    "resizing the cloud output reused the owned native field",
+  );
   await flushPromises();
   const resized = provider.getPackedTexture(TEX_W * 2, TEX_H * 2);
   assert.ok(resized instanceof Uint8Array);
@@ -516,7 +528,12 @@ for (const operation of ["setSource", "setRequest", "refresh"]) {
     if (operation === "setRequest") {
       assert.deepEqual(request.bounds, replacementBounds);
     } else if (operation === "refresh") {
-      assert.deepEqual(request, originalRequest);
+      assert.equal(originalRequest.signal.aborted, true);
+      assert.equal(request.signal.aborted, false);
+      assert.deepEqual(
+        { ...request, signal: undefined },
+        { ...originalRequest, signal: undefined },
+      );
     }
     activeSource.resolve(operation === "setSource" ? 0 : 1, FIELD_B);
     await flushPromises();
@@ -614,7 +631,7 @@ test("setNoDataFill refresh mutant is rejected by the timed replay oracle", asyn
 test("texture resize invalidation mutant is rejected by the in-flight oracle", async () => {
   const MutantProvider = await loadProvider((source) => {
     const fixedAnchor =
-      "        this._invalidation++;\n" + "        this._refreshSlice();";
+      "        this._invalidateRequests();\n" + "        this._refreshSlice();";
     assert.ok(
       source.includes(fixedAnchor),
       "texture-resize fix anchor missing",

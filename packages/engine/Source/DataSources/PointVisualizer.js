@@ -11,8 +11,27 @@ import {
 import createBillboardPointCallback from "../Scene/createBillboardPointCallback.js";
 import HeightReference from "../Scene/HeightReference.js";
 import BoundingSphereState from "./BoundingSphereState.js";
+import { partitionVisualizerCollectionChanged } from "./EntityVisualizerPartition.js";
 import Property from "./Property.js";
 import SplitDirection from "../Scene/SplitDirection.js";
+
+const pointPropertyNames = [
+  "_heightReference",
+  "_show",
+  "_scaleByDistance",
+  "_translucencyByDistance",
+  "_color",
+  "_outlineColor",
+  "_outlineWidth",
+  "_pixelSize",
+  "_distanceDisplayCondition",
+  "_disableDepthTestDistance",
+  "_splitDirection",
+];
+
+function createEntityData(entity) {
+  return new EntityData(entity);
+}
 
 const defaultColor = Color.WHITE;
 const defaultOutlineColor = Color.BLACK;
@@ -64,6 +83,9 @@ class PointVisualizer {
     this._cluster = entityCluster;
     this._entityCollection = entityCollection;
     this._items = new AssociativeArray();
+    this._dynamicItems = new AssociativeArray();
+    this._constantItems = new AssociativeArray();
+    this._dirtyConstantItems = new AssociativeArray();
     this._onCollectionChanged(
       entityCollection,
       entityCollection.values,
@@ -86,240 +108,18 @@ class PointVisualizer {
     }
     //>>includeEnd('debug');
 
-    const items = this._items.values;
     const cluster = this._cluster;
-    for (let i = 0, len = items.length; i < len; i++) {
-      const item = items[i];
-      const entity = item.entity;
-      const pointGraphics = entity._point;
-      let pointPrimitive = item.pointPrimitive;
-      let billboard = item.billboard;
-      const heightReference = Property.getValueOrDefault(
-        pointGraphics._heightReference,
-        time,
-        HeightReference.NONE,
-      );
-      let show =
-        entity.isShowing &&
-        entity.isAvailable(time) &&
-        Property.getValueOrDefault(pointGraphics._show, time, true);
-      let position;
-      if (show) {
-        position = Property.getValueOrUndefined(
-          entity._position,
-          time,
-          positionScratch,
-        );
-        show = defined(position);
+    const dynamicItems = this._dynamicItems.values;
+    for (let i = 0, len = dynamicItems.length; i < len; i++) {
+      updatePointItem(dynamicItems[i], time, cluster);
+    }
+
+    const dirtyConstantItems = this._dirtyConstantItems.values;
+    if (dirtyConstantItems.length > 0) {
+      for (let i = 0, len = dirtyConstantItems.length; i < len; i++) {
+        updatePointItem(dirtyConstantItems[i], time, cluster);
       }
-      if (!show) {
-        returnPrimitive(item, entity, cluster);
-        continue;
-      }
-
-      if (!Property.isConstant(entity._position)) {
-        cluster._clusterDirty = true;
-      }
-
-      let needsRedraw = false;
-      let updateClamping = false;
-      if (heightReference !== HeightReference.NONE && !defined(billboard)) {
-        if (defined(pointPrimitive)) {
-          returnPrimitive(item, entity, cluster);
-          pointPrimitive = undefined;
-        }
-
-        billboard = cluster.getBillboard(entity);
-        billboard.id = entity;
-        billboard.image = undefined;
-        item.billboard = billboard;
-        needsRedraw = true;
-
-        // If this new billboard happens to have a position and height reference that match our new values,
-        // billboard._updateClamping will not be called automatically. That's a problem because the clamped
-        // height may be based on different terrain than is now loaded. So we'll manually call
-        // _updateClamping below.
-        updateClamping =
-          Cartesian3.equals(billboard.position, position) &&
-          billboard.heightReference === heightReference;
-      } else if (
-        heightReference === HeightReference.NONE &&
-        !defined(pointPrimitive)
-      ) {
-        if (defined(billboard)) {
-          returnPrimitive(item, entity, cluster);
-          billboard = undefined;
-        }
-
-        pointPrimitive = cluster.getPoint(entity);
-        pointPrimitive.id = entity;
-        item.pointPrimitive = pointPrimitive;
-      }
-
-      // Apply entity's renderPriority for sort ordering
-      const entitySortPriority = entity._renderPriority ?? 0;
-
-      if (defined(pointPrimitive)) {
-        pointPrimitive.show = true;
-        pointPrimitive.position = position;
-        pointPrimitive._sortPriority = entitySortPriority;
-        pointPrimitive.scaleByDistance = Property.getValueOrUndefined(
-          pointGraphics._scaleByDistance,
-          time,
-          scaleByDistanceScratch,
-        );
-        pointPrimitive.translucencyByDistance = Property.getValueOrUndefined(
-          pointGraphics._translucencyByDistance,
-          time,
-          translucencyByDistanceScratch,
-        );
-        pointPrimitive.color = Property.getValueOrDefault(
-          pointGraphics._color,
-          time,
-          defaultColor,
-          colorScratch,
-        );
-        pointPrimitive.outlineColor = Property.getValueOrDefault(
-          pointGraphics._outlineColor,
-          time,
-          defaultOutlineColor,
-          outlineColorScratch,
-        );
-        pointPrimitive.outlineWidth = Property.getValueOrDefault(
-          pointGraphics._outlineWidth,
-          time,
-          defaultOutlineWidth,
-        );
-        pointPrimitive.pixelSize = Property.getValueOrDefault(
-          pointGraphics._pixelSize,
-          time,
-          defaultPixelSize,
-        );
-        pointPrimitive.distanceDisplayCondition = Property.getValueOrUndefined(
-          pointGraphics._distanceDisplayCondition,
-          time,
-          distanceDisplayConditionScratch,
-        );
-        pointPrimitive.disableDepthTestDistance = Property.getValueOrDefault(
-          pointGraphics._disableDepthTestDistance,
-          time,
-          defaultDisableDepthTestDistance,
-        );
-        pointPrimitive.splitDirection = Property.getValueOrDefault(
-          pointGraphics._splitDirection,
-          time,
-          defaultSplitDirection,
-        );
-      } else if (defined(billboard)) {
-        billboard.show = true;
-        billboard.position = position;
-        billboard.scaleByDistance = Property.getValueOrUndefined(
-          pointGraphics._scaleByDistance,
-          time,
-          scaleByDistanceScratch,
-        );
-        billboard.translucencyByDistance = Property.getValueOrUndefined(
-          pointGraphics._translucencyByDistance,
-          time,
-          translucencyByDistanceScratch,
-        );
-        billboard.distanceDisplayCondition = Property.getValueOrUndefined(
-          pointGraphics._distanceDisplayCondition,
-          time,
-          distanceDisplayConditionScratch,
-        );
-        billboard.disableDepthTestDistance = Property.getValueOrDefault(
-          pointGraphics._disableDepthTestDistance,
-          time,
-          defaultDisableDepthTestDistance,
-        );
-        billboard.splitDirection = Property.getValueOrDefault(
-          pointGraphics._splitDirection,
-          time,
-          defaultSplitDirection,
-        );
-        billboard.heightReference = heightReference;
-
-        const newColor = Property.getValueOrDefault(
-          pointGraphics._color,
-          time,
-          defaultColor,
-          colorScratch,
-        );
-        const newOutlineColor = Property.getValueOrDefault(
-          pointGraphics._outlineColor,
-          time,
-          defaultOutlineColor,
-          outlineColorScratch,
-        );
-        const newOutlineWidth = Math.round(
-          Property.getValueOrDefault(
-            pointGraphics._outlineWidth,
-            time,
-            defaultOutlineWidth,
-          ),
-        );
-        let newPixelSize = Math.max(
-          1,
-          Math.round(
-            Property.getValueOrDefault(
-              pointGraphics._pixelSize,
-              time,
-              defaultPixelSize,
-            ),
-          ),
-        );
-
-        if (newOutlineWidth > 0) {
-          billboard.scale = 1.0;
-          needsRedraw =
-            needsRedraw || //
-            newOutlineWidth !== item.outlineWidth || //
-            newPixelSize !== item.pixelSize || //
-            !Color.equals(newColor, item.color) || //
-            !Color.equals(newOutlineColor, item.outlineColor);
-        } else {
-          billboard.scale = newPixelSize / 50.0;
-          newPixelSize = 50.0;
-          needsRedraw =
-            needsRedraw || //
-            newOutlineWidth !== item.outlineWidth || //
-            !Color.equals(newColor, item.color) || //
-            !Color.equals(newOutlineColor, item.outlineColor);
-        }
-
-        if (needsRedraw) {
-          item.color = Color.clone(newColor, item.color);
-          item.outlineColor = Color.clone(newOutlineColor, item.outlineColor);
-          item.pixelSize = newPixelSize;
-          item.outlineWidth = newOutlineWidth;
-
-          const centerAlpha = newColor.alpha;
-          const cssColor = newColor.toCssColorString();
-          const cssOutlineColor = newOutlineColor.toCssColorString();
-          const textureId = JSON.stringify([
-            cssColor,
-            newPixelSize,
-            cssOutlineColor,
-            newOutlineWidth,
-          ]);
-
-          billboard.setImage(
-            textureId,
-            createBillboardPointCallback(
-              centerAlpha,
-              cssColor,
-              cssOutlineColor,
-              newOutlineWidth,
-              newPixelSize,
-            ),
-          );
-        }
-
-        if (updateClamping) {
-          billboard._updateClamping();
-        }
-      }
+      this._dirtyConstantItems.removeAll();
     }
     return true;
   }
@@ -398,34 +198,248 @@ class PointVisualizer {
   }
 
   _onCollectionChanged(entityCollection, added, removed, changed) {
-    let i;
-    let entity;
-    const items = this._items;
-    const cluster = this._cluster;
+    partitionVisualizerCollectionChanged(
+      this,
+      "_point",
+      pointPropertyNames,
+      createEntityData,
+      returnPrimitive,
+      added,
+      removed,
+      changed,
+    );
+  }
+}
 
-    for (i = added.length - 1; i > -1; i--) {
-      entity = added[i];
-      if (defined(entity._point) && defined(entity._position)) {
-        items.set(entity.id, new EntityData(entity));
-      }
+function updatePointItem(item, time, cluster) {
+  const entity = item.entity;
+  const pointGraphics = entity._point;
+  let pointPrimitive = item.pointPrimitive;
+  let billboard = item.billboard;
+  const heightReference = Property.getValueOrDefault(
+    pointGraphics._heightReference,
+    time,
+    HeightReference.NONE,
+  );
+  let show =
+    entity.isShowing &&
+    entity.isAvailable(time) &&
+    Property.getValueOrDefault(pointGraphics._show, time, true);
+  let position;
+  if (show) {
+    position = Property.getValueOrUndefined(
+      entity._position,
+      time,
+      positionScratch,
+    );
+    show = defined(position);
+  }
+  if (!show) {
+    returnPrimitive(item, entity, cluster);
+    return;
+  }
+
+  if (!Property.isConstant(entity._position)) {
+    cluster._clusterDirty = true;
+  }
+
+  let needsRedraw = false;
+  let updateClamping = false;
+  if (heightReference !== HeightReference.NONE && !defined(billboard)) {
+    if (defined(pointPrimitive)) {
+      returnPrimitive(item, entity, cluster);
+      pointPrimitive = undefined;
     }
 
-    for (i = changed.length - 1; i > -1; i--) {
-      entity = changed[i];
-      if (defined(entity._point) && defined(entity._position)) {
-        if (!items.contains(entity.id)) {
-          items.set(entity.id, new EntityData(entity));
-        }
-      } else {
-        returnPrimitive(items.get(entity.id), entity, cluster);
-        items.remove(entity.id);
-      }
+    billboard = cluster.getBillboard(entity);
+    billboard.id = entity;
+    billboard.image = undefined;
+    item.billboard = billboard;
+    needsRedraw = true;
+
+    // If this new billboard happens to have a position and height reference that match our new values,
+    // billboard._updateClamping will not be called automatically. That's a problem because the clamped
+    // height may be based on different terrain than is now loaded. So we'll manually call
+    // _updateClamping below.
+    updateClamping =
+      Cartesian3.equals(billboard.position, position) &&
+      billboard.heightReference === heightReference;
+  } else if (
+    heightReference === HeightReference.NONE &&
+    !defined(pointPrimitive)
+  ) {
+    if (defined(billboard)) {
+      returnPrimitive(item, entity, cluster);
+      billboard = undefined;
     }
 
-    for (i = removed.length - 1; i > -1; i--) {
-      entity = removed[i];
-      returnPrimitive(items.get(entity.id), entity, cluster);
-      items.remove(entity.id);
+    pointPrimitive = cluster.getPoint(entity);
+    pointPrimitive.id = entity;
+    item.pointPrimitive = pointPrimitive;
+  }
+
+  // Apply entity's renderPriority for sort ordering
+  const entitySortPriority = entity._renderPriority ?? 0;
+
+  if (defined(pointPrimitive)) {
+    pointPrimitive.show = true;
+    pointPrimitive.position = position;
+    pointPrimitive._sortPriority = entitySortPriority;
+    pointPrimitive.scaleByDistance = Property.getValueOrUndefined(
+      pointGraphics._scaleByDistance,
+      time,
+      scaleByDistanceScratch,
+    );
+    pointPrimitive.translucencyByDistance = Property.getValueOrUndefined(
+      pointGraphics._translucencyByDistance,
+      time,
+      translucencyByDistanceScratch,
+    );
+    pointPrimitive.color = Property.getValueOrDefault(
+      pointGraphics._color,
+      time,
+      defaultColor,
+      colorScratch,
+    );
+    pointPrimitive.outlineColor = Property.getValueOrDefault(
+      pointGraphics._outlineColor,
+      time,
+      defaultOutlineColor,
+      outlineColorScratch,
+    );
+    pointPrimitive.outlineWidth = Property.getValueOrDefault(
+      pointGraphics._outlineWidth,
+      time,
+      defaultOutlineWidth,
+    );
+    pointPrimitive.pixelSize = Property.getValueOrDefault(
+      pointGraphics._pixelSize,
+      time,
+      defaultPixelSize,
+    );
+    pointPrimitive.distanceDisplayCondition = Property.getValueOrUndefined(
+      pointGraphics._distanceDisplayCondition,
+      time,
+      distanceDisplayConditionScratch,
+    );
+    pointPrimitive.disableDepthTestDistance = Property.getValueOrDefault(
+      pointGraphics._disableDepthTestDistance,
+      time,
+      defaultDisableDepthTestDistance,
+    );
+    pointPrimitive.splitDirection = Property.getValueOrDefault(
+      pointGraphics._splitDirection,
+      time,
+      defaultSplitDirection,
+    );
+  } else if (defined(billboard)) {
+    billboard.show = true;
+    billboard.position = position;
+    billboard.scaleByDistance = Property.getValueOrUndefined(
+      pointGraphics._scaleByDistance,
+      time,
+      scaleByDistanceScratch,
+    );
+    billboard.translucencyByDistance = Property.getValueOrUndefined(
+      pointGraphics._translucencyByDistance,
+      time,
+      translucencyByDistanceScratch,
+    );
+    billboard.distanceDisplayCondition = Property.getValueOrUndefined(
+      pointGraphics._distanceDisplayCondition,
+      time,
+      distanceDisplayConditionScratch,
+    );
+    billboard.disableDepthTestDistance = Property.getValueOrDefault(
+      pointGraphics._disableDepthTestDistance,
+      time,
+      defaultDisableDepthTestDistance,
+    );
+    billboard.splitDirection = Property.getValueOrDefault(
+      pointGraphics._splitDirection,
+      time,
+      defaultSplitDirection,
+    );
+    billboard.heightReference = heightReference;
+
+    const newColor = Property.getValueOrDefault(
+      pointGraphics._color,
+      time,
+      defaultColor,
+      colorScratch,
+    );
+    const newOutlineColor = Property.getValueOrDefault(
+      pointGraphics._outlineColor,
+      time,
+      defaultOutlineColor,
+      outlineColorScratch,
+    );
+    const newOutlineWidth = Math.round(
+      Property.getValueOrDefault(
+        pointGraphics._outlineWidth,
+        time,
+        defaultOutlineWidth,
+      ),
+    );
+    let newPixelSize = Math.max(
+      1,
+      Math.round(
+        Property.getValueOrDefault(
+          pointGraphics._pixelSize,
+          time,
+          defaultPixelSize,
+        ),
+      ),
+    );
+
+    if (newOutlineWidth > 0) {
+      billboard.scale = 1.0;
+      needsRedraw =
+        needsRedraw || //
+        newOutlineWidth !== item.outlineWidth || //
+        newPixelSize !== item.pixelSize || //
+        !Color.equals(newColor, item.color) || //
+        !Color.equals(newOutlineColor, item.outlineColor);
+    } else {
+      billboard.scale = newPixelSize / 50.0;
+      newPixelSize = 50.0;
+      needsRedraw =
+        needsRedraw || //
+        newOutlineWidth !== item.outlineWidth || //
+        !Color.equals(newColor, item.color) || //
+        !Color.equals(newOutlineColor, item.outlineColor);
+    }
+
+    if (needsRedraw) {
+      item.color = Color.clone(newColor, item.color);
+      item.outlineColor = Color.clone(newOutlineColor, item.outlineColor);
+      item.pixelSize = newPixelSize;
+      item.outlineWidth = newOutlineWidth;
+
+      const centerAlpha = newColor.alpha;
+      const cssColor = newColor.toCssColorString();
+      const cssOutlineColor = newOutlineColor.toCssColorString();
+      const textureId = JSON.stringify([
+        cssColor,
+        newPixelSize,
+        cssOutlineColor,
+        newOutlineWidth,
+      ]);
+
+      billboard.setImage(
+        textureId,
+        createBillboardPointCallback(
+          centerAlpha,
+          cssColor,
+          cssOutlineColor,
+          newOutlineWidth,
+          newPixelSize,
+        ),
+      );
+    }
+
+    if (updateClamping) {
+      billboard._updateClamping();
     }
   }
 }

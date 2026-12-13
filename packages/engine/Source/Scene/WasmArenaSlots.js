@@ -1,7 +1,7 @@
 /**
  * Per-bridge WASM arena slot IDs (FORK-45).
  *
- * The Rust crate exposes 8 independent `Mutex<Vec<u8>>` arena slots
+ * The Rust crate exposes 20 independent `Mutex<Vec<u8>>` arena slots
  * (see packages/wasm/src/lib.rs::ARENAS). Each JS bridge claims a
  * dedicated slot so that two bridges running concurrently on a worker
  * pool cannot stomp on each other's allocations.
@@ -20,9 +20,9 @@
  * append new entries; never reuse a freed ID without bumping the
  * `version()` exported from the Rust crate.
  *
- * Capacity: NUM_SLOTS = 8 in the Rust side. The current 7 bridges fit
- * in slots 0-6 with one spare. Adding more bridges past 7 requires
- * bumping `NUM_SLOTS` in lib.rs and rebuilding.
+ * Capacity: NUM_SLOTS = 20 in the Rust side. Dedicated bridge slots
+ * occupy 1-17 with slots 18-19 reserved as headroom. Adding bridges past
+ * 19 requires bumping `NUM_SLOTS` in lib.rs and rebuilding.
  *
  * @private
  */
@@ -54,6 +54,36 @@ const WasmArenaSlot = Object.freeze({
 
   /** WasmPointCloudBridge — point cloud LOD + distance culling. */
   POINT_CLOUD: 7,
+
+  /** WasmHydroBridge — hydrography rasterization, 2D EDT SDF, and bathymetry slope. */
+  HYDRO: 8,
+
+  /** WasmOceanQuadtreeBridge — whole-Earth ocean CDLOD culling, tides, and packing. */
+  OCEAN_CDLOD: 9,
+
+  /** WasmMvtBridge — Mapbox Vector Tile varint/command decoding, earcut, and RTC projection. */
+  MVT: 10,
+
+  /** WasmZstdBridge — RFC 8878 Zstandard frame decompression. */
+  ZSTD: 11,
+
+  /** WasmGeometryPipelineBridge — Tipsify, pre-vertex-cache remap, and oct-normal/UV packing. */
+  GEOMETRY_PIPELINE: 12,
+
+  /** WasmImplicitTilesBridge — SIMD implicit-availability popcount/rank and Jacobi OBB solver. */
+  IMPLICIT_TILES: 13,
+
+  /** WasmQuantizedMeshBridge height-grid — 16x16 CSR spatial triangle grid queries. */
+  TERRAIN_HEIGHT_GRID: 14,
+
+  /** WasmTilesetObbCuller — RTE f64-subtracted OBB frustum + SSE batch cull. */
+  TILESET_OBB_CULL: 15,
+
+  /** WasmProjectionBridge — batch WebMercator and geodetic-to-ECEF coordinate projection. */
+  PROJECTION_BATCH: 16,
+
+  /** WasmTerrainMeshEncodeBridge — batch tile-RTC/RTE vertex encoding and ENU tangents. */
+  TERRAIN_MESH_ENCODE: 17,
 });
 
 /**

@@ -1,11 +1,4 @@
 /// <reference types="@webgpu/types" />
-/**
- * The per-frame entry of `WebGPUSceneRenderer.executeCommands`: viewport
- * snapshot, the pick pass, resource preparation, the frustum loop and the
- * post-frustum chain.
- *
- * @private
- */
 import { shouldExecuteWebGPUSceneFrame } from "./WebGPUSceneRendererEnvironmentDemand.js";
 import { isDeviceLost } from "./WebGPUDeviceInvalidationBus.js";
 import { resetPerFrameState } from "./WebGPUSceneRendererFrameReset.js";

@@ -391,8 +391,21 @@ function assertCrLfOnly(source, label) {
   assert.equal(counts.loneLf, 0, `${label} must not contain lone LF endings`);
 }
 
+async function readCombinedRendererCrLf() {
+  const [pipelines, renderer] = await Promise.all([
+    readFile(RENDERER_PIPELINES_FILE, "utf8"),
+    readFile(RENDERER_FILE, "utf8"),
+  ]);
+  assertCrLfOnly(pipelines, RENDERER_PIPELINES_FILE);
+  assertCrLfOnly(renderer, RENDERER_FILE);
+  return `${pipelines}${CRLF}${renderer}`;
+}
+
 async function withMutatedCopy(sourceFile, mutate, label, useCopy) {
-  const original = await readFile(sourceFile, "utf8");
+  const original =
+    sourceFile === RENDERER_FILE
+      ? await readCombinedRendererCrLf()
+      : await readFile(sourceFile, "utf8");
   assertCrLfOnly(original, sourceFile);
   const mutated = mutate(original);
   assert.notEqual(

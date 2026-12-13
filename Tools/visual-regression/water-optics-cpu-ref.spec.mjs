@@ -109,7 +109,7 @@ function compileUnderwaterWgsl(wgslText, eyeHeight = -10.0) {
   );
   const kelvinFn = compileFunction(
     clean,
-    "computeKelvinVesselWake",
+    "evaluateGlobeVesselWakeSingle",
     baseGlobals,
   );
   const underwaterGlobals = {
@@ -538,8 +538,10 @@ test("7. shipped WGSL benthic micro-relief distance fade and Kelvin 19.47 deg st
 
   const verifyKelvinWake = (wgsl) => {
     const { kelvinFn } = compileUnderwaterWgsl(wgsl, 10.0);
-    // At phaseTime = 0, wakeOrigin = (95, 165), heading = (0.8, 0.6).
+    // Emitter at (95, 165) heading (0.8, 0.6) at 10 m/s, length 42 m, beam 8.5 m.
     // Stern distance s = 200 m, lateral cusp offset r = 200 * 0.3535534 * 0.94 ≈ 66.47 m.
+    const e0 = vec4(95.0, 165.0, 0.8, 0.6);
+    const e1 = vec4(10.0, 42.0, 8.5, 1.0);
     const s = 200.0;
     const rCusp = s * 0.3535534 * 0.94;
     const sternCuspEnu = vec2(
@@ -547,16 +549,16 @@ test("7. shipped WGSL benthic micro-relief distance fade and Kelvin 19.47 deg st
       165.0 - 0.6 * s + 0.8 * rCusp,
     );
     const bowAheadEnu = vec2(95.0 + 0.8 * 60.0, 165.0 + 0.6 * 60.0);
-    // Outside 19.47 deg cusp (armRatio ≈ 1.174 > 1.0, still inside early-exit r <= 86 m):
-    const rOutsideWedge = 83.0;
+    // Outside 19.47 deg cusp (armRatio ≈ 1.207 > 1.20, still inside early-exit r <= 96.75 m):
+    const rOutsideWedge = 92.0;
     const outsideWedgeEnu = vec2(
       95.0 - 0.8 * s - 0.6 * rOutsideWedge,
       165.0 - 0.6 * s + 0.8 * rOutsideWedge,
     );
 
-    const sternWake = kelvinFn(sternCuspEnu, 0.0, 1.0);
-    const bowWake = kelvinFn(bowAheadEnu, 0.0, 1.0);
-    const outsideWake = kelvinFn(outsideWedgeEnu, 0.0, 1.0);
+    const sternWake = kelvinFn(sternCuspEnu, e0, e1, 0.0, 1.0);
+    const bowWake = kelvinFn(bowAheadEnu, e0, e1, 0.0, 1.0);
+    const outsideWake = kelvinFn(outsideWedgeEnu, e0, e1, 0.0, 1.0);
 
     assert.ok(
       sternWake.y > 0.05,
@@ -572,7 +574,7 @@ test("7. shipped WGSL benthic micro-relief distance fade and Kelvin 19.47 deg st
 
   verifyKelvinWake(underwaterVariantWgsl);
   const mutatedKelvin = underwaterVariantWgsl.replace(
-    "1.0 - smoothstep(1.0, 1.18, armRatio)",
+    "1.0 - smoothstep(1.0, 1.20, armRatio)",
     "1.0",
   );
   assert.notEqual(mutatedKelvin, underwaterVariantWgsl);

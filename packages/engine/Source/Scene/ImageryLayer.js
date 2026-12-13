@@ -646,6 +646,7 @@ class ImageryLayer {
         image.height,
         rectangle.south,
         rectangle.north,
+        Boolean(this._imageryProvider.hasAlphaChannel),
       );
       imagery._webgpuMercatorTexture = dual.mercator;
       imagery._webgpuReprojectedTexture = dual.reprojected;

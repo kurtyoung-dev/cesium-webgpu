@@ -402,11 +402,11 @@ describe("Renderer/WebGPU/WebGPUGlobeSurfaceLayouts", function () {
         layout = host._bindGroupLayout2.descriptor;
       });
 
-      it("is labeled and has twelve entries", function () {
+      it("is labeled and has thirteen entries", function () {
         expect(layout.label).toBe(
           "Globe water mask + ocean normal + material layout",
         );
-        expect(layout.entries.length).toBe(12);
+        expect(layout.entries.length).toBe(13);
       });
 
       it("follows the complete binding shape", function () {
@@ -440,22 +440,29 @@ describe("Renderer/WebGPU/WebGPUGlobeSurfaceLayouts", function () {
         expect(e[9].texture).toBeDefined();
         expect(e[10].binding).toBe(10);
         expect(e[10].sampler).toBeDefined();
-        // 11: draped-vector flat-word lookup
+        // 11: draped-vector flat-word lookup, 13: tile-UV clipping polygons
         expect(e[11].binding).toBe(11);
         expect(e[11].buffer).toBeDefined();
         expect(e[11].buffer.type).toBe("read-only-storage");
+        expect(e[12].binding).toBe(13);
+        expect(e[12].buffer).toBeDefined();
+        expect(e[12].buffer.type).toBe("read-only-storage");
       });
 
-      it("uses one fragment storage slot within the compatibility floor of four", function () {
+      it("uses two fragment storage slots within the compatibility floor of four", function () {
         const fragmentStorageEntries = layout.entries.filter(
           (entry) =>
             entry.buffer?.type === "read-only-storage" &&
             (entry.visibility & GPUShaderStage.FRAGMENT) !== 0,
         );
         const compatibilityFragmentStorageFloor = 4;
-        expect(fragmentStorageEntries.length).toBe(1);
+        expect(fragmentStorageEntries.length).toBe(2);
         expect(fragmentStorageEntries[0].binding).toBe(11);
         expect(fragmentStorageEntries[0].visibility).toBe(
+          GPUShaderStage.FRAGMENT,
+        );
+        expect(fragmentStorageEntries[1].binding).toBe(13);
+        expect(fragmentStorageEntries[1].visibility).toBe(
           GPUShaderStage.FRAGMENT,
         );
         expect(fragmentStorageEntries.length).toBeLessThanOrEqual(

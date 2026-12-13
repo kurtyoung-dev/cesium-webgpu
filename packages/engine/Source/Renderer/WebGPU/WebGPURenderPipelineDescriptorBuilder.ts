@@ -1,23 +1,24 @@
 /**
- * Descriptor construction and the compact state signatures used in cache keys
- * by `WebGPURenderPipelineCache`.
+ * Pure descriptor construction and compact cache-key state serializers for
+ * `WebGPURenderPipelineCache`.
  *
  * @module WebGPURenderPipelineDescriptorBuilder
  */
 
+import {
+  getSceneDepthFormat,
+  isDeviceReverseZ,
+  isSceneDepthStencilResolved,
+  resolveSceneDepthCompare,
+  resolveSceneDepthStencil,
+} from "./WebGPUDeviceInvalidationBus.js";
 import type {
   PipelineVariant,
   WebGPURenderPipelineDescriptor,
 } from "./WebGPURenderPipelineTypes.js";
 
 /**
- * Compact signature for one stencil face state. Hand-serialized instead of
- * `JSON.stringify` because `generateCacheKey` runs on every cache lookup and
- * a four-field template beats a serializer walk; the four fields are the
- * complete `GPUStencilFaceState` surface.
- *
- * @param face the stencil face state, or undefined
- * @returns the signature, or the empty string when absent
+ * Compact signature for one stencil face state.
  */
 export function stencilFaceSignature(
   face: GPUStencilFaceState | undefined,
@@ -29,20 +30,15 @@ export function stencilFaceSignature(
 }
 
 /**
- * Compact, default-normalized signature for one blend component. WebGPU's
- * dictionary defaults are part of pipeline identity even when a caller omits
- * them, so `{}` and the explicitly-spelled replacement component deliberately
- * produce the same signature.
+ * Compact, default-normalized signature for one blend component.
  */
-function blendComponentSignature(component: GPUBlendComponent): string {
+export function blendComponentSignature(component: GPUBlendComponent): string {
   return `${component.operation ?? "add"}.${component.srcFactor ?? "one"}.${component.dstFactor ?? "zero"}`;
 }
 
 /**
  * Complete signature for a color target's blend state. An absent blend block
- * stays distinct from an explicitly enabled replacement blend: the latter is
- * still a blend-enabled pipeline state and is invalid for non-blendable target
- * formats even though its arithmetic happens to replace the destination.
+ * stays distinct from an explicitly enabled replacement blend.
  */
 export function blendStateSignature(blend: GPUBlendState | undefined): string {
   if (blend === undefined) {
@@ -52,13 +48,11 @@ export function blendStateSignature(blend: GPUBlendState | undefined): string {
 }
 
 /**
- * Resolve the target state the pipeline builder will actually submit. A
- * descriptor target is the explicit contract, so variant blend/write-mask
- * fields only fill omitted target fields. The input descriptor is never
- * mutated, and the original array is retained when the variant changes
- * nothing.
+ * Resolve the target state submitted to `createRenderPipelineAsync`.
+ * Variant blend and write-mask fields fill only omitted target fields;
+ * the caller's descriptor array is never mutated.
  */
-function resolveColorTargets(
+export function resolveColorTargets(
   targets: Array<GPUColorTargetState | null>,
   variant?: PipelineVariant,
 ): Array<GPUColorTargetState | null> {
@@ -92,13 +86,28 @@ function resolveColorTargets(
 }
 
 /**
- * Build GPURenderPipelineDescriptor with variants applied
- *
- * @param descriptor - Base pipeline descriptor
- * @param variant - Variant configuration to apply
- * @returns Complete GPURenderPipelineDescriptor
+ * Deterministic key signature for pipeline-overridable shader constants.
+ */
+export function pipelineConstantsSignature(
+  constants?: Record<string, GPUPipelineConstantValue>,
+): string {
+  if (!constants) {
+    return "";
+  }
+  const keys = Object.keys(constants);
+  if (keys.length === 0) {
+    return "";
+  }
+  keys.sort();
+  return keys.map((k) => `${k}=${constants[k]}`).join(",");
+}
+
+/**
+ * Build a complete `GPURenderPipelineDescriptor` with variant overrides and
+ * reverse-Z / scene-depth-format resolution applied.
  */
 export function buildRenderPipelineGpuDescriptor(
+  device: GPUDevice,
   descriptor: WebGPURenderPipelineDescriptor,
   variant?: PipelineVariant,
 ): GPURenderPipelineDescriptor {
@@ -109,24 +118,23 @@ export function buildRenderPipelineGpuDescriptor(
       module: descriptor.vertex.module,
       entryPoint: descriptor.vertex.entryPoint,
       buffers: descriptor.vertex.buffers,
+      ...(descriptor.vertex.constants
+        ? { constants: descriptor.vertex.constants }
+        : {}),
     },
   };
 
-  // Fragment shader (optional). Variant blend and colorWriteMask state fills
-  // only fields omitted by an individual target. Targets that spell either
-  // field explicitly keep it: pipeline descriptors are the explicit
-  // contract, while variants carry compatibility state for otherwise-bare
-  // descriptors. resolveColorTargets shallow-clones only changed targets and
-  // never mutates the caller's descriptor.
   if (descriptor.fragment) {
     result.fragment = {
       module: descriptor.fragment.module,
       entryPoint: descriptor.fragment.entryPoint,
       targets: resolveColorTargets(descriptor.fragment.targets, variant),
+      ...(descriptor.fragment.constants
+        ? { constants: descriptor.fragment.constants }
+        : {}),
     };
   }
 
-  // Primitive state with variant overrides
   result.primitive = {
     topology:
       variant?.topology || descriptor.primitive?.topology || "triangle-list",
@@ -139,23 +147,6 @@ export function buildRenderPipelineGpuDescriptor(
     unclippedDepth: descriptor.primitive?.unclippedDepth,
   };
 
-  // Depth stencil state with variant overrides. A false depthTest disables
-  // depth COMPARISON and depth WRITES — comparison becomes `always` and
-  // writes are off, because retaining the descriptor's compare or write flag
-  // would silently leave depth testing active. It does not remove the
-  // attachment: a descriptor that declares a depthStencil block is rendering
-  // into a pass that has a depth attachment, and a pipeline built without the
-  // block is incompatible with that pass ("Attachment state is not
-  // compatible"), so the depth-disabled pipeline keeps the block with the
-  // descriptor's own format. Only a color-only descriptor — no depthStencil
-  // and no stencil ops — still produces no depth state.
-  //
-  // When the variant
-  // introduces stencil ops and the descriptor's format is
-  // depth-only, auto-upgrade to `depth24plus-stencil8` — otherwise
-  // WebGPU validation errors on "stencil ops present but format has
-  // no stencil aspect". Matches the behavior of
-  // WebGPUPipelineDescriptorBuilder._ensureDepthStencil.
   const stencilFront =
     variant?.stencilFront ?? descriptor.depthStencil?.stencilFront;
   const stencilBack =
@@ -163,21 +154,22 @@ export function buildRenderPipelineGpuDescriptor(
   const hasStencilOps = stencilFront !== undefined || stencilBack !== undefined;
   const depthDisabled = variant?.depthTest === false;
 
-  // Write/compare/bias fields modify a selected depth state; they do not
-  // independently require a depth attachment on a color-only pipeline.
   const needsDepthStencil =
     descriptor.depthStencil !== undefined ||
     variant?.depthTest === true ||
     hasStencilOps;
   if (needsDepthStencil) {
+    const rawSceneFmt = getSceneDepthFormat(device);
+    const effectiveSceneFmt: GPUTextureFormat =
+      typeof rawSceneFmt === "string" ? rawSceneFmt : "depth24plus-stencil8";
     let format = descriptor.depthStencil?.format || "depth24plus";
     if (
       hasStencilOps &&
       (format === "depth24plus" || format === "depth32float")
     ) {
-      format = "depth24plus-stencil8";
+      format = effectiveSceneFmt;
     }
-    result.depthStencil = {
+    const rawDepthStencil: GPUDepthStencilState = {
       format,
       depthWriteEnabled: depthDisabled
         ? false
@@ -188,9 +180,6 @@ export function buildRenderPipelineGpuDescriptor(
         ? "always"
         : variant?.depthCompare ||
           descriptor.depthStencil?.depthCompare ||
-          // Default to `less-equal` (not `less`) — at planetary scale,
-          // FP32 can project Z to exactly the far plane and `less`
-          // would discard those fragments. See WebGPUContext.
           "less-equal",
       stencilFront,
       stencilBack,
@@ -205,12 +194,195 @@ export function buildRenderPipelineGpuDescriptor(
       depthBiasClamp:
         variant?.depthBiasClamp ?? descriptor.depthStencil?.depthBiasClamp,
     };
+    const baseAlreadyResolved =
+      isSceneDepthStencilResolved(descriptor.depthStencil) === true;
+    if (depthDisabled) {
+      result.depthStencil = {
+        ...rawDepthStencil,
+        format:
+          format === "depth24plus-stencil8" ||
+          format === "depth32float-stencil8"
+            ? effectiveSceneFmt
+            : format,
+      };
+    } else if (baseAlreadyResolved) {
+      const revZ = isDeviceReverseZ(device) === true;
+      const neg = (v: number | undefined): number | undefined => {
+        return v === undefined || v === 0 ? v : -v;
+      };
+      result.depthStencil = {
+        ...rawDepthStencil,
+        format:
+          format === "depth24plus-stencil8" ||
+          format === "depth32float-stencil8"
+            ? effectiveSceneFmt
+            : format,
+        depthCompare:
+          variant?.depthCompare !== undefined
+            ? resolveSceneDepthCompare(variant.depthCompare, revZ)
+            : rawDepthStencil.depthCompare,
+        depthBias:
+          variant?.depthBias !== undefined
+            ? revZ
+              ? neg(variant.depthBias)
+              : variant.depthBias
+            : rawDepthStencil.depthBias,
+        depthBiasSlopeScale:
+          variant?.depthBiasSlopeScale !== undefined
+            ? revZ
+              ? neg(variant.depthBiasSlopeScale)
+              : variant.depthBiasSlopeScale
+            : rawDepthStencil.depthBiasSlopeScale,
+        depthBiasClamp:
+          variant?.depthBiasClamp !== undefined
+            ? revZ
+              ? neg(variant.depthBiasClamp)
+              : variant.depthBiasClamp
+            : rawDepthStencil.depthBiasClamp,
+      };
+    } else {
+      const maybeResolved = resolveSceneDepthStencil(device, rawDepthStencil);
+      result.depthStencil =
+        maybeResolved && typeof maybeResolved.format === "string"
+          ? maybeResolved
+          : rawDepthStencil;
+    }
   }
 
-  // Multisample state
   if (descriptor.multisample) {
     result.multisample = descriptor.multisample;
   }
 
   return result;
+}
+
+/**
+ * Generate cache key prefix parts from descriptor and variant before appending
+ * shader identity and define words.
+ */
+export function generateRenderPipelineCacheKeyParts(
+  device: GPUDevice,
+  descriptor: WebGPURenderPipelineDescriptor,
+  variant: PipelineVariant | undefined,
+  objectIdentity: (obj: object | undefined | null) => number,
+): string[] {
+  const parts = [descriptor.name];
+
+  if (variant) {
+    if (variant.depthTest !== undefined) {
+      parts.push(`dt:${variant.depthTest}`);
+    }
+    if (variant.depthWrite !== undefined) {
+      parts.push(`dw:${variant.depthWrite}`);
+    }
+    if (variant.depthCompare) {
+      parts.push(`dc:${variant.depthCompare}`);
+    }
+    if (variant.cullMode !== undefined) {
+      parts.push(`cm:${variant.cullMode}`);
+    }
+    if (variant.frontFace) {
+      parts.push(`ff:${variant.frontFace}`);
+    }
+    if (variant.topology) {
+      parts.push(`tp:${variant.topology}`);
+    }
+    if (variant.stencilFront) {
+      parts.push(`sf:${stencilFaceSignature(variant.stencilFront)}`);
+    }
+    if (variant.stencilBack) {
+      parts.push(`sb:${stencilFaceSignature(variant.stencilBack)}`);
+    }
+    if (variant.stencilReadMask !== undefined) {
+      parts.push(`srm:${variant.stencilReadMask}`);
+    }
+    if (variant.stencilWriteMask !== undefined) {
+      parts.push(`swm:${variant.stencilWriteMask}`);
+    }
+    if (variant.depthBias !== undefined) {
+      parts.push(`db:${variant.depthBias}`);
+    }
+    if (variant.depthBiasSlopeScale !== undefined) {
+      parts.push(`dbs:${variant.depthBiasSlopeScale}`);
+    }
+    if (variant.depthBiasClamp !== undefined) {
+      parts.push(`dbc:${variant.depthBiasClamp}`);
+    }
+  }
+
+  if (descriptor.multisample?.count !== undefined) {
+    parts.push(`ms:${descriptor.multisample.count}`);
+  }
+  if (typeof descriptor.depthStencil?.format === "string") {
+    parts.push(`df:${descriptor.depthStencil.format}`);
+  }
+  const targets = descriptor.fragment?.targets;
+  const variantWriteMask =
+    variant?.colorWriteMask === undefined
+      ? undefined
+      : variant.colorWriteMask & 0xf;
+  if (targets && targets.length > 0) {
+    const targetSig = targets
+      .map((t, i) => {
+        if (t === null) {
+          return `${i}:null`;
+        }
+        const wm = t.writeMask ?? variantWriteMask ?? 0xf;
+        return `${i}:${t.format}:${wm}:${blendStateSignature(t.blend ?? variant?.blend)}`;
+      })
+      .join(",");
+    parts.push(`tg:${targetSig}`);
+  }
+  const vtxBuffers = descriptor.vertex?.buffers;
+  if (vtxBuffers && vtxBuffers.length > 0) {
+    const vtxSig = vtxBuffers
+      .map((b, bi) => {
+        if (!b) {
+          return `${bi}:null`;
+        }
+        const attrs = (b.attributes ?? [])
+          .map((a) => `${a.shaderLocation}@${a.offset}/${a.format}`)
+          .join(";");
+        return `${bi}:${b.arrayStride}/${b.stepMode ?? "vertex"}/[${attrs}]`;
+      })
+      .join(",");
+    parts.push(`vx:${vtxSig}`);
+  }
+
+  const layout = descriptor.layout;
+  if (layout !== undefined && layout !== "auto") {
+    parts.push(`pl:${objectIdentity(layout)}`);
+  }
+  const primitive = descriptor.primitive;
+  if (primitive) {
+    parts.push(
+      `pr:${primitive.topology ?? ""}/${primitive.cullMode ?? ""}/${primitive.frontFace ?? ""}/${primitive.stripIndexFormat ?? ""}/${primitive.unclippedDepth ? 1 : 0}`,
+    );
+  }
+  const ds = descriptor.depthStencil;
+  if (ds && typeof ds.format === "string") {
+    parts.push(
+      `dz:${ds.depthWriteEnabled ? 1 : 0}/${ds.depthCompare ?? ""}/${ds.depthBias ?? 0}/${ds.depthBiasSlopeScale ?? 0}/${ds.depthBiasClamp ?? 0}/${ds.stencilReadMask ?? ""}/${ds.stencilWriteMask ?? ""}/${stencilFaceSignature(ds.stencilFront)}/${stencilFaceSignature(ds.stencilBack)}`,
+    );
+  }
+  const multisample = descriptor.multisample;
+  if (multisample) {
+    parts.push(
+      `mx:${multisample.mask ?? ""}/${multisample.alphaToCoverageEnabled ? 1 : 0}`,
+    );
+  }
+  const vtxConstSig = pipelineConstantsSignature(descriptor.vertex?.constants);
+  if (vtxConstSig) {
+    parts.push(`vc:${vtxConstSig}`);
+  }
+  const fragConstSig = pipelineConstantsSignature(
+    descriptor.fragment?.constants,
+  );
+  if (fragConstSig) {
+    parts.push(`fc:${fragConstSig}`);
+  }
+  if (isDeviceReverseZ(device) === true) {
+    parts.push("rz:1");
+  }
+  return parts;
 }

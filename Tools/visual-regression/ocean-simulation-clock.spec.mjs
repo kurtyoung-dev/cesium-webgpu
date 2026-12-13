@@ -257,17 +257,22 @@ async function evaluateModule(body) {
  * @returns {Promise<Function>} The block, as (primitive, frameState, cache).
  */
 function phaseBlockFrom(source) {
-  const block =
-    /\n {2}(const elapsedSeconds = resolveOceanSimulationSeconds[\s\S]*?const time = [^;]*;)\n/.exec(
+  const clockRead =
+    /const elapsedSeconds = resolveOceanSimulationSeconds\([^;]*;/.exec(source);
+  const phase =
+    /\n {2}(cache\.simulationSeconds =[\s\S]*?const time = [^;]*;)\n/.exec(
       source,
     );
-  assert.ok(block !== null, "the renderer must compute the phase in one block");
+  assert.ok(
+    clockRead && phase,
+    "the renderer must read the clock and derive the scaled phase",
+  );
   const step = /const FALLBACK_FRAME_SECONDS = ([^;]+);/.exec(source);
   assert.ok(step !== null, "the fallback step must be a named constant");
   return evaluateModule(
     `import { resolveOceanSimulationSeconds } from ${JSON.stringify(OCEAN_URL)};` +
       `\nconst FALLBACK_FRAME_SECONDS = ${step[1]};` +
-      `\nexport default function (p, frameState, cache) {${block[1]}\nreturn time;}`,
+      `\nexport default function (p, frameState, cache) {${clockRead[0]}\n${phase[1]}\nreturn time;}`,
   );
 }
 

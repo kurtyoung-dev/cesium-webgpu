@@ -468,9 +468,12 @@ let overallPass = true;
     const setup = await setupViewer(page, { renderer: "webgpu", oit: true });
     await armWebGPUDevices(page);
 
-    // P0 — WebGPU default (gate off = sorted alpha, the current default).
-    const gateBefore = await page.evaluate(() => {
+    // P0 — WebGPU default (OIT now enabled by default in Wave 5B-1).
+    const gateBefore = await page.evaluate(async () => {
       const cd = window.CesiumDebug;
+      const scene = window.__probeViewer.scene;
+      scene.render();
+      await new Promise((r) => requestAnimationFrame(r));
       return cd && typeof cd.webgpuOIT === "function" ? cd.webgpuOIT() : null;
     });
     const p0 = await grabCanvas(page);
@@ -480,8 +483,7 @@ let overallPass = true;
     );
 
     // Control: a second default capture (no toggle, a few frames later) to
-    // measure the renderer's intrinsic frame-to-frame noise floor (TPDF dither
-    // etc.). Byte-identity contracts below are asserted RELATIVE to this floor.
+    // measure the renderer's intrinsic frame-to-frame noise floor.
     await page.evaluate(async () => {
       const scene = window.__probeViewer.scene;
       for (let i = 0; i < 8; i++) {
@@ -494,10 +496,26 @@ let overallPass = true;
     report.captures.noiseFloor = {
       mismatchPx: noiseFloor.mismatch,
       maxDelta: noiseFloor.maxDelta,
-      note: "two consecutive WebGPU-default captures (no toggle) — intrinsic dither/temporal noise floor",
+      note: "two consecutive WebGPU-default captures (OIT ON by default) — intrinsic noise floor",
     };
 
-    // Toggle OIT ON, settle, capture + status.
+    // Toggle OIT OFF, settle, capture sorted-alpha fallback.
+    await page.evaluate(async () => {
+      const cd = window.CesiumDebug;
+      cd.webgpuOIT(false);
+      const scene = window.__probeViewer.scene;
+      for (let i = 0; i < 30; i++) {
+        scene.render();
+        await new Promise((r) => requestAnimationFrame(r));
+      }
+    });
+    const pOff = await grabCanvas(page);
+    fs.writeFileSync(
+      path.join(OUT_DIR, "oit-webgpu-off.png"),
+      encodePNG(pOff.decoded),
+    );
+
+    // Toggle OIT ON again, settle, capture + verify active restore.
     const statusOn = await page.evaluate(async () => {
       const cd = window.CesiumDebug;
       const st = cd.webgpuOIT(true);
@@ -506,7 +524,6 @@ let overallPass = true;
         scene.render();
         await new Promise((r) => requestAnimationFrame(r));
       }
-      // Re-read live status after rendering so `active` reflects real frames.
       const live = cd.webgpuOIT();
       const sr = scene._alternateSceneRenderer;
       return {
@@ -519,22 +536,6 @@ let overallPass = true;
     fs.writeFileSync(
       path.join(OUT_DIR, "oit-webgpu-on.png"),
       encodePNG(pOn.decoded),
-    );
-
-    // Toggle OIT OFF, settle, capture (containment restore).
-    await page.evaluate(async () => {
-      const cd = window.CesiumDebug;
-      cd.webgpuOIT(false);
-      const scene = window.__probeViewer.scene;
-      for (let i = 0; i < 30; i++) {
-        scene.render();
-        await new Promise((r) => requestAnimationFrame(r));
-      }
-    });
-    const pOff = await grabCanvas(page);
-    fs.writeFileSync(
-      path.join(OUT_DIR, "oit-webgpu-restored.png"),
-      encodePNG(pOff.decoded),
     );
 
     const gate = await collectGateErrors(page);
@@ -587,13 +588,13 @@ let overallPass = true;
         .readFileSync(path.join(OUT_DIR, "oit-webgl-off.png"))
         .toString("base64"),
     );
-    const bDiff = diffPixels(p0.decoded, webglOffDecoded);
+    const bDiff = diffPixels(pOff.decoded, webglOffDecoded);
     report.oracles.b_wgpuDefault_vs_webglOff = {
-      pass: p0NB > 8, // observational; just require the WebGPU sorted path renders
+      pass: pOffNB > 8, // sorted-alpha fallback still renders cleanly
       diffPct: bDiff.pct,
       maxDelta: bDiff.maxDelta,
-      webgpuDefaultNonBlack: p0NB,
-      note: "cross-backend sorted-alpha vs sorted-alpha band (recorded)",
+      webgpuOffNonBlack: pOffNB,
+      note: "cross-backend sorted-alpha (WebGPU OIT-off vs WebGL OIT-off) band (recorded)",
     };
 
     // (c) WebGPU OIT opt-in — gate flips, 0 errors, non-black. active RECORDED.
@@ -636,11 +637,9 @@ let overallPass = true;
       );
     }
 
-    // (d) containment restore — identical to pre-toggle default WITHIN the
-    // renderer's intrinsic dither noise floor (a dithered renderer captured
-    // across frames is never literally 0 px; the honest contract is "no delta
-    // beyond the floor the renderer already shows without any toggle").
-    const dRestore = diffPixels(p0.decoded, pOff.decoded, 0);
+    // (d) toggle-roundtrip restore — toggling OIT off and back on returns to
+    // the pre-toggle OIT-ON default within the intrinsic noise floor.
+    const dRestore = diffPixels(p0.decoded, pOn.decoded, 0);
     const floorMismatch = Math.max(noiseFloor.mismatch, 1);
     const floorMax = Math.max(noiseFloor.maxDelta, 1);
     const dWithinFloor =
@@ -655,16 +654,15 @@ let overallPass = true;
       noiseFloor_maxDelta: noiseFloor.maxDelta,
       withinNoiseFloor: dWithinFloor,
       errors,
-      note: "webgpuOIT(false) returns to the pre-toggle WebGPU default within the intrinsic dither noise floor (measured by a no-toggle control). Restore delta ≈ floor ⇒ containment restored. C11-157 Slice A: this is now a MEANINGFUL restore proof — OIT genuinely engaged at gate-ON (oracle c), and gate-OFF returns to the byte-identical sorted-alpha default.",
+      note: "Wave 5B-1: WebGPU OIT defaults ON; webgpuOIT(false) exercises sorted-alpha fallback and webgpuOIT(true) returns to the pre-toggle OIT-ON default within noise floor.",
     };
     if (!dPass) overallPass = false;
 
-    // Also record: did OIT-on differ from the default at all? (expected: no.)
-    const onVsDefault = diffPixels(pOn.decoded, p0.decoded, 0);
+    const onVsOff = diffPixels(pOn.decoded, pOff.decoded, 0);
     report.oracles.c_onVsDefault = {
-      mismatchPx: onVsDefault.mismatch,
-      maxDelta: onVsDefault.maxDelta,
-      note: "OIT-on vs WebGPU-default: now NON-zero — the gate flip visibly changes the render because weighted-blended OIT engages for translucent primitives (C11-157 Slice A).",
+      mismatchPx: onVsOff.mismatch,
+      maxDelta: onVsOff.maxDelta,
+      note: "OIT-on vs OIT-off (sorted-alpha fallback) — nonzero difference confirms OIT composition actively transforms translucent overlap.",
     };
 
     // ── (c-splat) reachability confirmation via the synthetic splat FR ──

@@ -4403,7 +4403,7 @@ test("frozen production sources bind the cleanup topology contract", () => {
   assert.match(eclipseManager, /\n {2}prepare\(\s*device: GPUDevice,/u);
   assert.match(
     captureRenderer,
-    /\n {2}getOrCreateCaptureTileCommands\(\s*tile: \{/u,
+    /\n {2}getOrCreateCaptureTileCommands\(\s*tile: (?:\{|GlobeTileHandle\b)/u,
   );
 });
 

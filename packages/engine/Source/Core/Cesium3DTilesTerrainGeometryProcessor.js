@@ -19,13 +19,15 @@ async function awaitMeshoptDecoder() {
     return _meshoptDecoder;
   }
   if (!_meshoptDecoderPromise) {
-    _meshoptDecoderPromise = import("meshoptimizer").then(async (mod) => {
-      // The published meshoptimizer module exposes a `.ready` promise that
-      // resolves once the decoder's internal state machine is initialised.
-      await mod.MeshoptDecoder.ready;
-      _meshoptDecoder = mod.MeshoptDecoder;
-      return _meshoptDecoder;
-    });
+    _meshoptDecoderPromise = import("meshoptimizer/decoder").then(
+      async (mod) => {
+        // The WASM SIMD meshoptimizer decoder exposes a `.ready` promise that
+        // resolves once WebAssembly instantiation completes.
+        await mod.MeshoptDecoder.ready;
+        _meshoptDecoder = mod.MeshoptDecoder;
+        return _meshoptDecoder;
+      },
+    );
   }
   return _meshoptDecoderPromise;
 }
@@ -48,7 +50,6 @@ import {
   OrientedBoundingBox,
   Rectangle,
   WebMercatorProjection,
-  binarySearch,
 } from "@cesium/core";
 import Axis from "../Scene/Axis.js";
 import TerrainEncoding from "./TerrainEncoding.js";
@@ -103,17 +104,6 @@ const scratchNormal = new Cartesian3();
 const scratchNormalOct = new Cartesian2();
 const scratchGeodeticSurfaceNormal = new Cartesian3();
 const scratchPosEnu = new Cartesian3();
-
-/**
- * Compares two edge indices for sorting.
- * @private
- * @param {number} a The first edge index.
- * @param {number} b The second edge index.
- * @returns {number} A negative number if <code>a</code> is less than <code>b</code>, a positive number if <code>a</code> is greater than <code>b</code>, or zero if they are equal.
- */
-const sortedEdgeCompare = function (a, b) {
-  return a - b;
-};
 
 /**
  * @typedef {object} Cesium3DTilesTerrainGeometryProcessor.CreateMeshOptions
@@ -273,10 +263,33 @@ Cesium3DTilesTerrainGeometryProcessor.createMesh = async function (options) {
   const eastIndices = new SizedIndexTypeWithSkirts(gltfInfo.edgeIndicesEast);
   const northIndices = new SizedIndexTypeWithSkirts(gltfInfo.edgeIndicesNorth);
 
-  const sortedWestIndices = new SizedIndexTypeWithSkirts(westIndices).sort();
-  const sortedSouthIndices = new SizedIndexTypeWithSkirts(southIndices).sort();
-  const sortedEastIndices = new SizedIndexTypeWithSkirts(eastIndices).sort();
-  const sortedNorthIndices = new SizedIndexTypeWithSkirts(northIndices).sort();
+  // 4-bit edge membership LUT (1=west, 2=east, 4=south, 8=north) turns O(V log E)
+  // binary searches inside the vertex loop into O(1) bit checks.
+  const edgeMask = new Uint8Array(vertexCountWithoutSkirts);
+  for (let e = 0; e < westIndices.length; e++) {
+    const idx = westIndices[e];
+    if (idx < vertexCountWithoutSkirts) {
+      edgeMask[idx] |= 1;
+    }
+  }
+  for (let e = 0; e < eastIndices.length; e++) {
+    const idx = eastIndices[e];
+    if (idx < vertexCountWithoutSkirts) {
+      edgeMask[idx] |= 2;
+    }
+  }
+  for (let e = 0; e < southIndices.length; e++) {
+    const idx = southIndices[e];
+    if (idx < vertexCountWithoutSkirts) {
+      edgeMask[idx] |= 4;
+    }
+  }
+  for (let e = 0; e < northIndices.length; e++) {
+    const idx = northIndices[e];
+    if (idx < vertexCountWithoutSkirts) {
+      edgeMask[idx] |= 8;
+    }
+  }
 
   const southMercatorAngle =
     WebMercatorProjection.geodeticLatitudeToMercatorAngle(tileMinLatitude);
@@ -347,15 +360,16 @@ Cesium3DTilesTerrainGeometryProcessor.createMesh = async function (options) {
     u = CesiumMath.clamp(u, 0.0, 1.0);
     v = CesiumMath.clamp(v, 0.0, 1.0);
 
-    if (binarySearch(sortedWestIndices, i, sortedEdgeCompare) >= 0) {
+    const edgeFlags = edgeMask[i];
+    if ((edgeFlags & 1) !== 0) {
       u = 0.0;
-    } else if (binarySearch(sortedEastIndices, i, sortedEdgeCompare) >= 0) {
+    } else if ((edgeFlags & 2) !== 0) {
       u = 1.0;
     }
 
-    if (binarySearch(sortedSouthIndices, i, sortedEdgeCompare) >= 0) {
+    if ((edgeFlags & 4) !== 0) {
       v = 0.0;
-    } else if (binarySearch(sortedNorthIndices, i, sortedEdgeCompare) >= 0) {
+    } else if ((edgeFlags & 8) !== 0) {
       v = 1.0;
     }
 

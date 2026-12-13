@@ -91,8 +91,11 @@ function maskForFlags(api, names) {
   let lo = 0;
   let hi = 0;
   let ext = 0;
+  let ext2 = 0;
   for (const name of names) {
-    if (Object.hasOwn(api.ShaderDefineExt, name)) {
+    if (Object.hasOwn(api.ShaderDefineExt2, name)) {
+      ext2 = (ext2 | api.ShaderDefineExt2[name]) >>> 0;
+    } else if (Object.hasOwn(api.ShaderDefineExt, name)) {
       ext = (ext | api.ShaderDefineExt[name]) >>> 0;
     } else if (Object.hasOwn(api.ShaderDefineHi, name)) {
       hi = (hi | api.ShaderDefineHi[name]) >>> 0;
@@ -102,7 +105,7 @@ function maskForFlags(api, names) {
       throw new Error(`Unregistered WGSL flag in corpus: ${name}`);
     }
   }
-  return [lo, hi, ext];
+  return [lo, hi, ext, ext2];
 }
 
 let currentApi;
@@ -137,7 +140,7 @@ test("current template-cached preprocessor matches reference line-oriented prepr
   let conditionalFiles = 0;
 
   for (const item of wgslCorpus) {
-    const combos = [[0, 0, 0]];
+    const combos = [[0, 0, 0, 0]];
     if (item.flags.length > 0) {
       conditionalFiles++;
       combos.push(maskForFlags(currentApi, item.flags));
@@ -149,21 +152,27 @@ test("current template-cached preprocessor matches reference line-oriented prepr
       }
     }
 
-    for (const [lo, hi, ext] of combos) {
-      const actualLf = currentApi.preprocess(item.lf, lo, hi, ext);
-      const expectedLf = referenceApi.preprocess(item.lf, lo, hi, ext);
+    for (const [lo, hi, ext, ext2] of combos) {
+      const actualLf = currentApi.preprocess(item.lf, lo, hi, ext, ext2);
+      const expectedLf = referenceApi.preprocess(item.lf, lo, hi, ext, ext2);
       assert.equal(
         actualLf,
         expectedLf,
-        `LF mismatch in ${item.relPath} for masks (${lo}, ${hi}, ${ext})`,
+        `LF mismatch in ${item.relPath} for masks (${lo}, ${hi}, ${ext}, ${ext2})`,
       );
 
-      const actualCrlf = currentApi.preprocess(item.crlf, lo, hi, ext);
-      const expectedCrlf = referenceApi.preprocess(item.crlf, lo, hi, ext);
+      const actualCrlf = currentApi.preprocess(item.crlf, lo, hi, ext, ext2);
+      const expectedCrlf = referenceApi.preprocess(
+        item.crlf,
+        lo,
+        hi,
+        ext,
+        ext2,
+      );
       assert.equal(
         actualCrlf,
         expectedCrlf,
-        `CRLF mismatch in ${item.relPath} for masks (${lo}, ${hi}, ${ext})`,
+        `CRLF mismatch in ${item.relPath} for masks (${lo}, ${hi}, ${ext}, ${ext2})`,
       );
       totalEvaluations += 2;
     }

@@ -41,6 +41,13 @@
 //! - `rte_encode`: Batch RTE (Relative-To-Eye) f64→f32 high/low splitting
 //! - `matrix_batch`: SIMD batch Matrix4 × Vector operations
 //! - `point_cloud`: SIMD point cloud LOD, distance, octree acceleration
+//! - `hydro_raster`: SIMD hydrography strip rasterization, 2D EDT SDF, and bathymetry slope
+//! - `ocean_quadtree`: SIMD WGS84 ocean CDLOD quadtree culling, harmonic tides, and T-junction stitch
+//! - `mvt_decode`: Mapbox Vector Tile varint/command decoding, earcut triangulation, and RTC projection
+//! - `zstd_decompress`: RFC 8878 Zstandard frame decompressor with XXH64 checksum verification
+//! - `geometry_pipeline`: Tipsify post-vertex-cache, pre-vertex-cache remap, and oct-normal/UV packing
+//! - `implicit_tiles`: SIMD128 `u8x16_popcnt` implicit-availability bitstreams and 3x3 Jacobi OBB solver
+//! - `terrain_height_grid`: 16x16 CSR spatial acceleration grid for quantized-mesh height interpolation
 
 mod frustum_cull;
 mod radix_sort;
@@ -49,18 +56,54 @@ mod quantized_mesh;
 mod rte_encode;
 mod matrix_batch;
 mod point_cloud;
+mod hydro_raster;
+mod ocean_quadtree;
+mod mvt_decode;
+mod zstd_decompress;
+mod geometry_pipeline;
+mod implicit_tiles;
+mod terrain_height_grid;
+mod projection_batch;
+mod terrain_mesh_encode;
 
 use std::sync::Mutex;
 use wasm_bindgen::prelude::*;
 
 // Re-export public API
-pub use frustum_cull::frustum_cull_batch;
+pub use frustum_cull::{frustum_cull_batch, obb_frustum_sse_cull_batch};
 pub use radix_sort::radix_sort_keys;
-pub use heightmap_tessellator::{heightmap_to_ecef, decode_heightmap};
-pub use quantized_mesh::{decode_quantized_mesh, decode_indices};
+pub use heightmap_tessellator::{decode_heightmap, heightmap_to_ecef, heightmap_to_rtc};
+pub use quantized_mesh::{
+    decode_indices, decode_quantized_mesh, tessellate_quantized_mesh,
+};
 pub use rte_encode::{batch_rte_encode, batch_rte_encode_soa, batch_rte_to_eye};
-pub use matrix_batch::{batch_transform_points, batch_transform_per_entity, batch_mat4_multiply};
+pub use matrix_batch::{
+    batch_mat4_multiply, batch_mat4_multiply_pairs, batch_mat4_premultiply,
+    batch_transform_per_entity, batch_transform_points,
+};
 pub use point_cloud::{batch_distance_squared, lod_filter, compact_visible, batch_aabb_frustum_test};
+pub use hydro_raster::{
+    bathymetry_central_diff_slope, edt_2d_sdf, pmtiles_zxy_to_tile_id_batch,
+    rasterize_water_mask_tile,
+};
+pub use ocean_quadtree::{
+    ocean_cdlod_build_and_pack_leaves, ocean_cdlod_cull_candidates, sample_tcg1_phasors_batch,
+};
+pub use mvt_decode::{
+    mvt_decode_geometry_commands, mvt_decode_varints, mvt_earcut_polygon,
+    mvt_project_tile_coords_rtc,
+};
+pub use zstd_decompress::{zstd_decompress_into, zstd_frame_content_size};
+pub use geometry_pipeline::{
+    compress_normals_and_st, compute_vertex_normals_f64, pack_snorm_10_10_10_2_batch,
+    reorder_pre_vertex_cache, tipsify_indices,
+};
+pub use implicit_tiles::{bitstream_popcount_and_rank, obb_from_points_f64};
+pub use terrain_height_grid::{
+    build_terrain_height_grid_16x16, query_terrain_height_grid_batch,
+};
+pub use projection_batch::{batch_geodetic_to_ecef, batch_web_mercator_project};
+pub use terrain_mesh_encode::{compute_enu_tangents_batch, encode_terrain_vertices_rte};
 
 /// Number of independent arena slots. One per JS bridge plus headroom.
 ///
@@ -79,11 +122,17 @@ pub use point_cloud::{batch_distance_squared, lod_filter, compact_visible, batch
 /// Slot 0 is the legacy "default" slot used by `alloc_buffer` /
 /// `free_buffer` so existing call sites that haven't migrated to the
 /// per-slot API keep working unchanged.
-pub const NUM_SLOTS: usize = 8;
+pub const NUM_SLOTS: usize = 20;
 
 /// Convenience: legacy bridges that haven't migrated to a dedicated
 /// slot end up here.
 const DEFAULT_SLOT: usize = 0;
+
+/// Maximum per-slot capacity retained across subsequent small allocations (4 MiB).
+/// Transient spikes above this threshold succeed, and the next allocation at or
+/// below `MAX_SLOT_RETAIN_BYTES` shrinks the slot back to avoid pinning linear
+/// memory indefinitely.
+pub const MAX_SLOT_RETAIN_BYTES: usize = 4 * 1024 * 1024;
 
 /// Thread-safe per-slot arena allocators for shared memory between
 /// JS and WASM. JS calls `alloc_buffer_slot(slot, n)` to get a pointer,
@@ -95,10 +144,22 @@ const DEFAULT_SLOT: usize = 0;
 ///
 /// `Mutex::new(Vec::new())` is `const fn` since Rust 1.63, so the
 /// array can be initialized in static scope without `lazy_static`
-/// or `OnceLock` ceremony. We spell out 8 entries explicitly because
+/// or `OnceLock` ceremony. We spell out 20 entries explicitly because
 /// `[Mutex::new(Vec::new()); NUM_SLOTS]` requires `Copy`, which
 /// `Mutex` is not.
 static ARENAS: [Mutex<Vec<u8>>; NUM_SLOTS] = [
+    Mutex::new(Vec::new()),
+    Mutex::new(Vec::new()),
+    Mutex::new(Vec::new()),
+    Mutex::new(Vec::new()),
+    Mutex::new(Vec::new()),
+    Mutex::new(Vec::new()),
+    Mutex::new(Vec::new()),
+    Mutex::new(Vec::new()),
+    Mutex::new(Vec::new()),
+    Mutex::new(Vec::new()),
+    Mutex::new(Vec::new()),
+    Mutex::new(Vec::new()),
     Mutex::new(Vec::new()),
     Mutex::new(Vec::new()),
     Mutex::new(Vec::new()),
@@ -127,6 +188,11 @@ pub fn alloc_buffer_slot(slot: usize, size_bytes: usize) -> *mut u8 {
 
     let mut arena = ARENAS[slot].lock().unwrap_or_else(|e| e.into_inner());
 
+    if size_bytes <= MAX_SLOT_RETAIN_BYTES && arena.capacity() > MAX_SLOT_RETAIN_BYTES {
+        arena.clear();
+        arena.shrink_to(size_bytes);
+    }
+
     // If we need more capacity, try to reserve it — returns Err on OOM.
     //
     // The `arena.len()` is hoisted into a local because `try_reserve`
@@ -144,6 +210,31 @@ pub fn alloc_buffer_slot(slot: usize, size_bytes: usize) -> *mut u8 {
     // Safe to resize now — capacity is sufficient, no panic possible
     arena.resize(size_bytes, 0);
     arena.as_mut_ptr()
+}
+
+/// Returns the current retained byte capacity of an arena slot (`0` if out of range).
+#[wasm_bindgen]
+pub fn arena_slot_capacity(slot: usize) -> usize {
+    if slot >= NUM_SLOTS {
+        return 0;
+    }
+    let arena = ARENAS[slot].lock().unwrap_or_else(|e| e.into_inner());
+    arena.capacity()
+}
+
+/// Trims an arena slot's retained capacity down to at most `max_bytes`.
+#[wasm_bindgen]
+pub fn trim_buffer_slot(slot: usize, max_bytes: usize) {
+    if slot >= NUM_SLOTS {
+        return;
+    }
+    let mut arena = ARENAS[slot].lock().unwrap_or_else(|e| e.into_inner());
+    if arena.len() > max_bytes {
+        arena.truncate(max_bytes);
+    }
+    if arena.capacity() > max_bytes {
+        arena.shrink_to(max_bytes);
+    }
 }
 
 /// Frees the requested slot's arena. Call when the JS-side bridge
@@ -189,9 +280,13 @@ pub fn num_arena_slots() -> usize {
 /// - v3: FORK-45 per-bridge arena slots (alloc_buffer_slot,
 ///   free_buffer_slot, num_arena_slots). Legacy alloc_buffer /
 ///   free_buffer still work and forward to slot 0.
+/// - v4: NUM_SLOTS = 16 arena expansion + hydro_raster + ocean_quadtree
+///   SIMD water kernels.
+/// - v5: MVT PBF/earcut/RTC, RFC 8878 Zstandard, Tipsify/pre-cache/vertex-compress,
+///   SIMD implicit-availability popcount + Jacobi OBB, and 16x16 terrain height grid.
 #[wasm_bindgen]
 pub fn version() -> u32 {
-    3
+    5
 }
 
 /// Returns whether SIMD is supported in this build.
@@ -200,6 +295,13 @@ pub fn version() -> u32 {
 #[wasm_bindgen]
 pub fn has_simd() -> bool {
     cfg!(target_feature = "simd128")
+}
+
+/// Returns whether WebAssembly 3.0 Relaxed-SIMD (`f32x4.relaxed_madd` / FMA) is
+/// enabled in this build.
+#[wasm_bindgen]
+pub fn has_relaxed_simd() -> bool {
+    cfg!(target_feature = "relaxed-simd")
 }
 
 /// Returns whether this build supports threading.

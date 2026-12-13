@@ -50,6 +50,9 @@ import DepthViewWGSL from "../../Shaders/WebGPU/PostProcess/DepthView.js";
 import LensFlareWGSL from "../../Shaders/WebGPU/PostProcess/LensFlare.js";
 import EdgeDetectionWGSL from "../../Shaders/WebGPU/PostProcess/EdgeDetection.js";
 import SilhouetteWGSL from "../../Shaders/WebGPU/PostProcess/Silhouette.js";
+import FidelityFXUpscaleWGSL from "../../Shaders/WebGPU/PostProcess/FidelityFXUpscale.js";
+import GaussianBlur1DWGSL from "../../Shaders/WebGPU/PostProcess/GaussianBlur1D.js";
+import { resolvePostProcessF16Source } from "./WebGPUPostProcessF16Templates.js";
 import {
   makeBindGroupLayout,
   sampler as samplerEntry,
@@ -58,11 +61,13 @@ import {
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import {
-  createFullscreenPipeline,
+  createFullscreenPipelineAsync,
   createTexture,
   executePass,
 } from "./WebGPUPostProcessEffects.js";
+import { isDeviceReverseZ } from "./WebGPUDeviceInvalidationBus.js";
 import type { PostProcessEffect } from "./WebGPUPostProcessEffects.js";
+import type { ColorLike } from "./WebGPUSharedTypes.js";
 
 /** Registry key for an intercepted PostProcessStageLibrary built-in. */
 export type LibraryStageKey =
@@ -72,7 +77,9 @@ export type LibraryStageKey =
   | "depthView"
   | "lensFlare"
   | "edgeDetection"
-  | "silhouette";
+  | "silhouette"
+  | "fidelityFX"
+  | "blur";
 
 /**
  * Map a collection-stage name to its library key, or null when the name is
@@ -96,6 +103,10 @@ export function getLibraryStageKey(
       return "lensFlare";
     case "czm_silhouette":
       return "silhouette";
+    case "czm_fidelityfx_upscale":
+      return "fidelityFX";
+    case "czm_blur":
+      return "blur";
     default:
       break;
   }
@@ -116,14 +127,9 @@ export interface LibraryStageFrameContext {
   viewerDistance?: number;
   earthNDC?: readonly [number, number];
   earthEdgeAbsX?: number;
-}
-
-// Cesium `Color` shape — the library stages carry Color uniform values.
-interface ColorLike {
-  red: number;
-  green: number;
-  blue: number;
-  alpha: number;
+  selectionMode?: 0 | 1 | 2;
+  selectedCount?: number;
+  selectedPickColors?: Float32Array;
 }
 
 function numOr(v: unknown, d: number): number {
@@ -140,7 +146,8 @@ function isColorLike(v: unknown): v is ColorLike {
   );
 }
 
-type LibraryBindingKind = "color" | "depth" | "edge" | "sampler" | "uniform";
+type LibraryBindingKind =
+  "color" | "depth" | "edge" | "id" | "sampler" | "uniform";
 
 interface LibraryPassSpec {
   label: string;
@@ -176,7 +183,7 @@ function packEdgeUniforms(
   out[0] = frame.pixelRatio / Math.max(width, 1);
   out[1] = frame.pixelRatio / Math.max(height, 1);
   out[2] = numOr(uniforms.length, 0.25);
-  out[3] = 0.0;
+  out[3] = frame.selectionMode ?? 0;
   const color = uniforms.color;
   if (isColorLike(color)) {
     out[4] = color.red;
@@ -189,6 +196,15 @@ function packEdgeUniforms(
     out[5] = 0.0;
     out[6] = 0.0;
     out[7] = 1.0;
+  }
+  const count = Math.min(frame.selectedCount ?? 0, 16);
+  out[8] = count;
+  out[9] = 0.0;
+  out[10] = 0.0;
+  out[11] = 0.0;
+  const src = frame.selectedPickColors;
+  for (let i = 0; i < 64; i++) {
+    out[12 + i] = src && i < count * 4 ? src[i] : 0.0;
   }
 }
 
@@ -280,8 +296,8 @@ const LIBRARY_STAGE_SPECS: Record<LibraryStageKey, readonly LibraryPassSpec[]> =
       {
         label: "EdgeDetection",
         wgsl: EdgeDetectionWGSL,
-        bindings: ["depth", "sampler", "uniform"],
-        uniformFloatCount: 8,
+        bindings: ["depth", "sampler", "uniform", "id"],
+        uniformFloatCount: 76,
         pack: packEdgeUniforms,
         target: "output",
         needsDepth: true,
@@ -292,8 +308,8 @@ const LIBRARY_STAGE_SPECS: Record<LibraryStageKey, readonly LibraryPassSpec[]> =
       {
         label: "SilhouetteEdge",
         wgsl: EdgeDetectionWGSL,
-        bindings: ["depth", "sampler", "uniform"],
-        uniformFloatCount: 8,
+        bindings: ["depth", "sampler", "uniform", "id"],
+        uniformFloatCount: 76,
         pack: packEdgeUniforms,
         target: "edge",
         needsDepth: true,
@@ -308,11 +324,98 @@ const LIBRARY_STAGE_SPECS: Record<LibraryStageKey, readonly LibraryPassSpec[]> =
         needsDepth: false,
       },
     ],
+    fidelityFX: [
+      {
+        label: "FidelityFXEasu",
+        wgsl: resolvePostProcessF16Source(FidelityFXUpscaleWGSL, false),
+        bindings: ["color", "sampler", "uniform"],
+        uniformFloatCount: 8,
+        pack: (u, out, w, h) => {
+          const scale = Math.max(
+            0.25,
+            Math.min(1.0, numOr(u.inputResolutionScale, 1.0)),
+          );
+          const inW = Math.max(1, Math.round(w * scale));
+          const inH = Math.max(1, Math.round(h * scale));
+          out[0] = inW;
+          out[1] = inH;
+          out[2] = 1.0 / inW;
+          out[3] = 1.0 / inH;
+          out[4] = Math.max(1, w);
+          out[5] = Math.max(1, h);
+          out[6] = Math.max(0.0, Math.min(2.0, numOr(u.sharpness, 0.25)));
+          out[7] = 0.0;
+        },
+        target: "edge",
+        needsDepth: false,
+      },
+      {
+        label: "FidelityFXRcas",
+        wgsl: resolvePostProcessF16Source(FidelityFXUpscaleWGSL, false),
+        bindings: ["edge", "sampler", "uniform"],
+        uniformFloatCount: 8,
+        pack: (u, out, w, h) => {
+          const outW = Math.max(1, w);
+          const outH = Math.max(1, h);
+          const rcasOn = numOr(u.rcasEnabled, 1.0) > 0.5;
+          out[0] = outW;
+          out[1] = outH;
+          out[2] = 1.0 / outW;
+          out[3] = 1.0 / outH;
+          out[4] = outW;
+          out[5] = outH;
+          out[6] = rcasOn
+            ? Math.max(0.0, Math.min(2.0, numOr(u.sharpness, 0.25)))
+            : -1.0;
+          out[7] = 1.0;
+        },
+        target: "output",
+        needsDepth: false,
+      },
+    ],
+    blur: [
+      {
+        label: "BlurH",
+        wgsl: resolvePostProcessF16Source(GaussianBlur1DWGSL, false),
+        bindings: ["color", "sampler", "uniform"],
+        uniformFloatCount: 8,
+        pack: (u, out, w, h, frame) => {
+          out[0] = numOr(u.delta, 1.0);
+          out[1] = Math.max(numOr(u.sigma, 2.0), 1e-4);
+          out[2] = 0.0;
+          out[3] = numOr(u.stepSize, 1.0);
+          out[4] = 1.0 / Math.max(1, w);
+          out[5] = 1.0 / Math.max(1, h);
+          out[6] = frame.pixelRatio;
+          out[7] = 0.0;
+        },
+        target: "edge",
+        needsDepth: false,
+      },
+      {
+        label: "BlurV",
+        wgsl: resolvePostProcessF16Source(GaussianBlur1DWGSL, false),
+        bindings: ["edge", "sampler", "uniform"],
+        uniformFloatCount: 8,
+        pack: (u, out, w, h, frame) => {
+          out[0] = numOr(u.delta, 1.0);
+          out[1] = Math.max(numOr(u.sigma, 2.0), 1e-4);
+          out[2] = 1.0;
+          out[3] = numOr(u.stepSize, 1.0);
+          out[4] = 1.0 / Math.max(1, w);
+          out[5] = 1.0 / Math.max(1, h);
+          out[6] = frame.pixelRatio;
+          out[7] = 0.0;
+        },
+        target: "output",
+        needsDepth: false,
+      },
+    ],
   };
 
 interface LibraryPassRuntime {
   spec: LibraryPassSpec;
-  pipeline: GPURenderPipeline;
+  pipeline: GPURenderPipeline | null;
   bindGroupLayout: GPUBindGroupLayout;
   uniformBuffer: GPUBuffer | null;
   uniformData: Float32Array;
@@ -322,6 +425,7 @@ interface LibraryPassRuntime {
   cachedColorView: GPUTextureView | null;
   cachedDepthView: GPUTextureView | null;
   cachedEdgeView: GPUTextureView | null;
+  cachedIdView: GPUTextureView | null;
   cachedSampler: GPUSampler | null;
 }
 
@@ -342,11 +446,15 @@ export class WebGPULibraryPostProcessStage implements PostProcessEffect {
   private _height = 0;
   private _format: GPUTextureFormat = "bgra8unorm";
   private _passes: LibraryPassRuntime[] = [];
+  private _pipelineEpoch = 0;
   private _outputTexture: GPUTexture | null = null;
   private _outputView: GPUTextureView | null = null;
   // Silhouette-only: the edge-detection intermediate.
   private _edgeTexture: GPUTexture | null = null;
   private _edgeView: GPUTextureView | null = null;
+  private _selectedIdView: GPUTextureView | null = null;
+  private _placeholderIdTexture: GPUTexture | null = null;
+  private _placeholderIdView: GPUTextureView | null = null;
 
   // Live uniform values from the collection stage (synced per frame by
   // the configure pass) + the frame context for czm_frameNumber /
@@ -357,6 +465,11 @@ export class WebGPULibraryPostProcessStage implements PostProcessEffect {
   constructor(name: string, key: LibraryStageKey) {
     this.name = name;
     this.key = key;
+  }
+
+  /** Set the lazy scene ID texture view for `stage.selected` filtering. */
+  setSelectedIdView(view: GPUTextureView | null): void {
+    this._selectedIdView = view;
   }
 
   /** Per-frame sync from the collection stage's `uniforms` object. */
@@ -381,6 +494,8 @@ export class WebGPULibraryPostProcessStage implements PostProcessEffect {
     this._format = format;
 
     const specs = LIBRARY_STAGE_SPECS[this.key];
+    const epoch = ++this._pipelineEpoch;
+    const revZ = isDeviceReverseZ(device) === true;
     this._passes = [];
     for (const spec of specs) {
       const entries: GPUBindGroupLayoutEntry[] = [];
@@ -390,10 +505,32 @@ export class WebGPULibraryPostProcessStage implements PostProcessEffect {
           entries.push(samplerEntry(i, Stage.FRAGMENT));
         } else if (kind === "uniform") {
           entries.push(uniformBufferEntry(i, Stage.FRAGMENT));
+        } else if (kind === "depth") {
+          // Scene depth (`depthSampleableView`) satisfies `unfilterable-float`
+          // across both single-sample depth-only views and MSAA `r32float`
+          // resolves; library depth shaders read it via `textureLoad`.
+          entries.push(
+            textureEntry(i, Stage.FRAGMENT, {
+              sampleType: "unfilterable-float",
+            }),
+          );
+        } else if (kind === "id") {
+          entries.push(
+            textureEntry(i, Stage.FRAGMENT, {
+              sampleType: "unfilterable-float",
+            }),
+          );
+          if (!this._placeholderIdTexture) {
+            this._placeholderIdTexture = device.createTexture({
+              label: "LibraryPP-PlaceholderID",
+              size: [1, 1],
+              format: "rgba8unorm",
+              usage: GPUTextureUsage.TEXTURE_BINDING,
+            });
+            this._placeholderIdView = this._placeholderIdTexture.createView();
+          }
         } else {
-          // color / depth / edge all bind as sampled 2D float textures —
-          // the depth input is the pipeline's sampleable scene-depth copy
-          // (same convention as the DoF / GodRay effects).
+          // Color and edge inputs bind as filterable 2D float textures.
           entries.push(textureEntry(i, Stage.FRAGMENT));
         }
       }
@@ -402,14 +539,49 @@ export class WebGPULibraryPostProcessStage implements PostProcessEffect {
         `LibraryPP-${spec.label}-BGL`,
         entries,
       );
-      let pipeline: GPURenderPipeline;
+      let uniformBuffer: GPUBuffer | null = null;
+      if (spec.uniformFloatCount > 0) {
+        uniformBuffer = device.createBuffer({
+          label: `LibraryPP-${spec.label}-UBO`,
+          size: Math.max(spec.uniformFloatCount * 4, 16),
+          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        });
+      }
+      const runtime: LibraryPassRuntime = {
+        spec,
+        pipeline: null,
+        bindGroupLayout,
+        uniformBuffer,
+        uniformData: new Float32Array(spec.uniformFloatCount),
+        lastUniformData: new Float32Array(spec.uniformFloatCount),
+        uniformUploaded: false,
+        cachedBindGroup: null,
+        cachedColorView: null,
+        cachedDepthView: null,
+        cachedEdgeView: null,
+        cachedIdView: null,
+        cachedSampler: null,
+      };
+      this._passes.push(runtime);
+      const fragmentConstants =
+        spec.label === "DepthView" &&
+        typeof spec.wgsl === "string" &&
+        spec.wgsl.includes("OVR_REVERSE_Z")
+          ? { OVR_REVERSE_Z: revZ ? 1 : 0 }
+          : undefined;
       try {
-        pipeline = createFullscreenPipeline(
+        createFullscreenPipelineAsync(
           device,
           `LibraryPP-${spec.label}`,
           spec.wgsl,
           format,
           bindGroupLayout,
+          (p) => {
+            if (this._pipelineEpoch === epoch) {
+              runtime.pipeline = p;
+            }
+          },
+          fragmentConstants,
         );
       } catch (e) {
         // Real error — a library twin failing to compile means the stage
@@ -423,28 +595,6 @@ export class WebGPULibraryPostProcessStage implements PostProcessEffect {
         this._passes = [];
         return;
       }
-      let uniformBuffer: GPUBuffer | null = null;
-      if (spec.uniformFloatCount > 0) {
-        uniformBuffer = device.createBuffer({
-          label: `LibraryPP-${spec.label}-UBO`,
-          size: Math.max(spec.uniformFloatCount * 4, 16),
-          usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-        });
-      }
-      this._passes.push({
-        spec,
-        pipeline,
-        bindGroupLayout,
-        uniformBuffer,
-        uniformData: new Float32Array(spec.uniformFloatCount),
-        lastUniformData: new Float32Array(spec.uniformFloatCount),
-        uniformUploaded: false,
-        cachedBindGroup: null,
-        cachedColorView: null,
-        cachedDepthView: null,
-        cachedEdgeView: null,
-        cachedSampler: null,
-      });
     }
 
     this._allocateTextures();
@@ -465,7 +615,12 @@ export class WebGPULibraryPostProcessStage implements PostProcessEffect {
     depthView: GPUTextureView | null,
     sampler: GPUSampler,
   ): GPUTextureView {
-    if (!this._device || this._passes.length === 0 || !this._outputView) {
+    if (
+      !this._device ||
+      this._passes.length === 0 ||
+      !this._outputView ||
+      this._passes.some((p) => !p.pipeline)
+    ) {
       return sourceView;
     }
     // Depth-dependent stages pass through untouched when the sampleable
@@ -502,6 +657,9 @@ export class WebGPULibraryPostProcessStage implements PostProcessEffect {
       const colorView = spec.bindings.includes("color") ? sourceView : null;
       const boundDepthView = spec.bindings.includes("depth") ? depthView : null;
       const edgeView = spec.bindings.includes("edge") ? this._edgeView : null;
+      const idView = spec.bindings.includes("id")
+        ? (this._selectedIdView ?? this._placeholderIdView)
+        : null;
       const boundSampler = spec.bindings.includes("sampler") ? sampler : null;
       let bindGroup = pass.cachedBindGroup;
       if (
@@ -509,6 +667,7 @@ export class WebGPULibraryPostProcessStage implements PostProcessEffect {
         pass.cachedColorView !== colorView ||
         pass.cachedDepthView !== boundDepthView ||
         pass.cachedEdgeView !== edgeView ||
+        pass.cachedIdView !== idView ||
         pass.cachedSampler !== boundSampler
       ) {
         const entries: GPUBindGroupEntry[] = [];
@@ -521,6 +680,8 @@ export class WebGPULibraryPostProcessStage implements PostProcessEffect {
             resource = depthView!;
           } else if (kind === "edge") {
             resource = this._edgeView!;
+          } else if (kind === "id") {
+            resource = idView!;
           } else if (kind === "sampler") {
             resource = sampler;
           } else {
@@ -537,6 +698,7 @@ export class WebGPULibraryPostProcessStage implements PostProcessEffect {
         pass.cachedColorView = colorView;
         pass.cachedDepthView = boundDepthView;
         pass.cachedEdgeView = edgeView;
+        pass.cachedIdView = idView;
         pass.cachedSampler = boundSampler;
       }
 
@@ -545,7 +707,7 @@ export class WebGPULibraryPostProcessStage implements PostProcessEffect {
       executePass(
         encoder,
         `LibraryPP-${spec.label}`,
-        pass.pipeline,
+        pass.pipeline!,
         bindGroup,
         targetView,
       );
@@ -555,8 +717,10 @@ export class WebGPULibraryPostProcessStage implements PostProcessEffect {
   }
 
   destroy(): void {
+    this._pipelineEpoch++;
     this._outputTexture?.destroy();
     this._edgeTexture?.destroy();
+    this._placeholderIdTexture?.destroy();
     for (const pass of this._passes) {
       pass.uniformBuffer?.destroy();
     }
@@ -565,6 +729,9 @@ export class WebGPULibraryPostProcessStage implements PostProcessEffect {
     this._outputView = null;
     this._edgeTexture = null;
     this._edgeView = null;
+    this._placeholderIdTexture = null;
+    this._placeholderIdView = null;
+    this._selectedIdView = null;
     this._device = null;
   }
 

@@ -1,29 +1,25 @@
 /// <reference types="@webgpu/types" />
 /**
- * WebGPU Entity-Cluster grid dispatcher (Phase 10).
+ * WebGPU Entity-Cluster grid and bounded 3x3 union-find dispatcher.
  *
  * Runtime wrapper around `EntityClusterGridGPU.wgsl`. Owns the input coord
  * buffer, the per-cell atomic count + representative buffers, the per-point
- * cell-id output, the params UBO, and the readback staging buffers. Exposes a
- * single `computeGrid()` entry point that uploads the screen-space coords,
- * clears the per-cell accumulators, dispatches the one-pass bin/count, and
- * reads back the per-cell aggregates so the (CPU) merge step can run over the
- * NON-EMPTY cells instead of every point.
+ * cell-id output, the per-cell union-find root + aggregated cluster count
+ * buffers, the params UBO, and the readback staging buffers. Exposes
+ * `computeGrid()` to bin visible points, run bounded 3x3 neighborhood union-find
+ * merging on the GPU, and read back the resolved cluster roots and aggregates.
  *
- * Why a GPU bin/count + CPU merge split (not a full GPU clusterer):
+ * Why a GPU union-find + compact readback split:
  *
  *   The expensive part of `EntityCluster`'s declutter at 50k+ markers is the
  *   per-frame `new KDBush(...)` build (O(N log N)) plus the greedy neighbour
- *   range-query loop. The BINNING half — assign every visible point to a
- *   screen-space grid cell and count occupancy — is embarrassingly parallel
- *   and is what this dispatcher offloads (a single O(N) compute pass). The
- *   REPRESENTATIVE-SELECTION + 3×3-neighbourhood MERGE half is inherently
- *   sequential (greedy claim-and-mark) and is best left on the CPU, where it
- *   now iterates over the reduced non-empty-cell set rather than N points.
- *   This is the standard "GPU reduce, CPU finish the small tail" decomposition
- *   and mirrors how `WebGPUGPUSortKeysDispatcher` produces keys the CPU/GPU
- *   consumer then orders. A fully-GPU merge (parallel union-find over the grid)
- *   remains a possible follow-up.
+ *   range-query loop. `EntityClusterGridGPU.wgsl` offloads both screen-space
+ *   cell binning (`main`) and bounded 3x3 neighborhood union-find merging +
+ *   root path compression (`initClusterUnionFind`, `mergeClusterNeighborhood3x3`,
+ *   `compressAndAggregateClusters`) in a single compute pass, then stages the
+ *   compact cell roots, cluster counts, and point-to-cell indices for
+ *   one-frame-latency `mapAsync` readback so CPU `EntityClusterGPU` can emit
+ *   existing CesiumJS `Billboard`/`Label`/`PointPrimitive` cluster visuals.
  *
  * Lifetime: one instance per GPUDevice, cached in a WeakMap keyed by context.
  * Buffers grow on demand for the point count and grid size; the readback is
@@ -64,6 +60,10 @@ export interface ClusterGridResult {
   cellRep: Uint32Array;
   /** Per-point cell id (row * gridCols + col), or EMPTY for skipped points. */
   pointCellId: Uint32Array;
+  /** Resolved GPU union-find cluster root cell id per cell (EMPTY for empty cells). */
+  cellClusterRoot: Uint32Array;
+  /** Aggregated total point count per resolved cluster root cell. */
+  clusterCounts: Uint32Array;
 }
 
 interface ClusterGridResources {
@@ -74,12 +74,19 @@ interface ClusterGridResources {
   cellCountsBuffer: GPUBuffer;
   cellRepBuffer: GPUBuffer;
   pointCellIdBuffer: GPUBuffer;
+  cellParentBuffer: GPUBuffer;
+  clusterCountsBuffer: GPUBuffer;
   cellCountsReadback: GPUBuffer;
   cellRepReadback: GPUBuffer;
   pointCellIdReadback: GPUBuffer;
+  cellParentReadback: GPUBuffer;
+  clusterCountsReadback: GPUBuffer;
   bindGroupLayout: GPUBindGroupLayout;
   bindGroup: GPUBindGroup;
   pipeline: GPUComputePipeline;
+  initUnionPipeline: GPUComputePipeline;
+  merge3x3Pipeline: GPUComputePipeline;
+  compressPipeline: GPUComputePipeline;
 }
 
 class WebGPUEntityClusterDispatcher {
@@ -158,6 +165,8 @@ class WebGPUEntityClusterDispatcher {
       });
     const cellCountsBuffer = mkCellRW("EntityClusterGrid_CellCounts");
     const cellRepBuffer = mkCellRW("EntityClusterGrid_CellRep");
+    const cellParentBuffer = mkCellRW("EntityClusterGrid_CellParent");
+    const clusterCountsBuffer = mkCellRW("EntityClusterGrid_ClusterCounts");
     const pointCellIdBuffer = device.createBuffer({
       label: "EntityClusterGrid_PointCellId",
       size: pointCap * 4,
@@ -184,6 +193,14 @@ class WebGPUEntityClusterDispatcher {
       "EntityClusterGrid_PointCellIdRB",
       pointCap * 4,
     );
+    const cellParentReadback = mkReadback(
+      "EntityClusterGrid_CellParentRB",
+      cellCap * 4,
+    );
+    const clusterCountsReadback = mkReadback(
+      "EntityClusterGrid_ClusterCountsRB",
+      cellCap * 4,
+    );
 
     const bindGroupLayout = makeBindGroupLayout(
       device,
@@ -194,6 +211,8 @@ class WebGPUEntityClusterDispatcher {
         storageBuffer(2, Stage.COMPUTE),
         storageBuffer(3, Stage.COMPUTE),
         storageBuffer(4, Stage.COMPUTE),
+        storageBuffer(5, Stage.COMPUTE),
+        storageBuffer(6, Stage.COMPUTE),
       ],
     );
     const bindGroup = device.createBindGroup({
@@ -205,14 +224,41 @@ class WebGPUEntityClusterDispatcher {
         { binding: 2, resource: { buffer: cellCountsBuffer } },
         { binding: 3, resource: { buffer: cellRepBuffer } },
         { binding: 4, resource: { buffer: pointCellIdBuffer } },
+        { binding: 5, resource: { buffer: cellParentBuffer } },
+        { binding: 6, resource: { buffer: clusterCountsBuffer } },
       ],
+    });
+    const layout = device.createPipelineLayout({
+      bindGroupLayouts: [bindGroupLayout],
     });
     const pipeline = device.createComputePipeline({
       label: "EntityClusterGrid_Pipeline",
-      layout: device.createPipelineLayout({
-        bindGroupLayouts: [bindGroupLayout],
-      }),
+      layout,
       compute: { module: this._shaderModule!, entryPoint: "main" },
+    });
+    const initUnionPipeline = device.createComputePipeline({
+      label: "EntityClusterGrid_InitUnion",
+      layout,
+      compute: {
+        module: this._shaderModule!,
+        entryPoint: "initClusterUnionFind",
+      },
+    });
+    const merge3x3Pipeline = device.createComputePipeline({
+      label: "EntityClusterGrid_Merge3x3",
+      layout,
+      compute: {
+        module: this._shaderModule!,
+        entryPoint: "mergeClusterNeighborhood3x3",
+      },
+    });
+    const compressPipeline = device.createComputePipeline({
+      label: "EntityClusterGrid_Compress",
+      layout,
+      compute: {
+        module: this._shaderModule!,
+        entryPoint: "compressAndAggregateClusters",
+      },
     });
 
     this._resources = {
@@ -223,12 +269,19 @@ class WebGPUEntityClusterDispatcher {
       cellCountsBuffer,
       cellRepBuffer,
       pointCellIdBuffer,
+      cellParentBuffer,
+      clusterCountsBuffer,
       cellCountsReadback,
       cellRepReadback,
       pointCellIdReadback,
+      cellParentReadback,
+      clusterCountsReadback,
       bindGroupLayout,
       bindGroup,
       pipeline,
+      initUnionPipeline,
+      merge3x3Pipeline,
+      compressPipeline,
     };
     return true;
   }
@@ -318,10 +371,23 @@ class WebGPUEntityClusterDispatcher {
       ? frameEncoder!
       : device.createCommandEncoder({ label: "EntityClusterGrid_Encoder" });
     encoder.clearBuffer(r.cellCountsBuffer, 0, cellCount * 4);
+    const cellWorkgroups = Math.ceil(cellCount / WORKGROUP_SIZE);
     const pass = encoder.beginComputePass({ label: "EntityClusterGrid_Pass" });
     pass.setPipeline(r.pipeline);
     pass.setBindGroup(0, r.bindGroup);
     pass.dispatchWorkgroups(Math.ceil(pointCount / WORKGROUP_SIZE), 1, 1);
+
+    pass.setPipeline(r.initUnionPipeline);
+    pass.setBindGroup(0, r.bindGroup);
+    pass.dispatchWorkgroups(cellWorkgroups, 1, 1);
+
+    pass.setPipeline(r.merge3x3Pipeline);
+    pass.setBindGroup(0, r.bindGroup);
+    pass.dispatchWorkgroups(cellWorkgroups, 1, 1);
+
+    pass.setPipeline(r.compressPipeline);
+    pass.setBindGroup(0, r.bindGroup);
+    pass.dispatchWorkgroups(cellWorkgroups, 1, 1);
     pass.end();
 
     // Stage readbacks.
@@ -346,6 +412,20 @@ class WebGPUEntityClusterDispatcher {
       0,
       pointCount * 4,
     );
+    encoder.copyBufferToBuffer(
+      r.cellParentBuffer,
+      0,
+      r.cellParentReadback,
+      0,
+      cellCount * 4,
+    );
+    encoder.copyBufferToBuffer(
+      r.clusterCountsBuffer,
+      0,
+      r.clusterCountsReadback,
+      0,
+      cellCount * 4,
+    );
     if (!usesFrameEncoder) {
       device.queue.submit([encoder.finish()]);
     }
@@ -359,29 +439,40 @@ class WebGPUEntityClusterDispatcher {
       if (frameSubmission && !(await frameSubmission)) {
         return null;
       }
-      // The three readback buffers are persistent, so each one unmaps itself
+      // The readback buffers are persistent, so each one unmaps itself
       // even when a sibling's map or decode fails: a buffer left mapped would
       // reject every later copy into it and strand GPU clustering on the CPU
       // fallback for the rest of this context's life.
       const decodeU32 = (mapped: ArrayBuffer) =>
         new Uint32Array(mapped).slice();
-      const [cellCounts, cellRep, pointCellId] = await Promise.all([
-        mapAndRead(
-          r.cellCountsReadback,
-          { offset: 0, size: cellCount * 4 },
-          decodeU32,
-        ),
-        mapAndRead(
-          r.cellRepReadback,
-          { offset: 0, size: cellCount * 4 },
-          decodeU32,
-        ),
-        mapAndRead(
-          r.pointCellIdReadback,
-          { offset: 0, size: pointCount * 4 },
-          decodeU32,
-        ),
-      ]);
+      const [cellCounts, cellRep, pointCellId, cellClusterRoot, clusterCounts] =
+        await Promise.all([
+          mapAndRead(
+            r.cellCountsReadback,
+            { offset: 0, size: cellCount * 4 },
+            decodeU32,
+          ),
+          mapAndRead(
+            r.cellRepReadback,
+            { offset: 0, size: cellCount * 4 },
+            decodeU32,
+          ),
+          mapAndRead(
+            r.pointCellIdReadback,
+            { offset: 0, size: pointCount * 4 },
+            decodeU32,
+          ),
+          mapAndRead(
+            r.cellParentReadback,
+            { offset: 0, size: cellCount * 4 },
+            decodeU32,
+          ),
+          mapAndRead(
+            r.clusterCountsReadback,
+            { offset: 0, size: cellCount * 4 },
+            decodeU32,
+          ),
+        ]);
       return {
         gridCols,
         gridRows,
@@ -391,6 +482,8 @@ class WebGPUEntityClusterDispatcher {
         cellCounts,
         cellRep,
         pointCellId,
+        cellClusterRoot,
+        clusterCounts,
       };
     } catch (e) {
       // Real error — a failed readback means the GPU path produced nothing;
@@ -417,9 +510,13 @@ class WebGPUEntityClusterDispatcher {
       r.cellCountsBuffer.destroy();
       r.cellRepBuffer.destroy();
       r.pointCellIdBuffer.destroy();
+      r.cellParentBuffer.destroy();
+      r.clusterCountsBuffer.destroy();
       r.cellCountsReadback.destroy();
       r.cellRepReadback.destroy();
       r.pointCellIdReadback.destroy();
+      r.cellParentReadback.destroy();
+      r.clusterCountsReadback.destroy();
     } catch (_e) {
       // Defensive — double-destroy is a no-op.
     }

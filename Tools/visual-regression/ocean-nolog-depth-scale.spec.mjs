@@ -728,8 +728,8 @@ test("M1-M5. INERTNESS MUTANTS: the decode back on the slice range, the written 
 
   // M2: the written depth never takes the camera-range arm.
   const m2 = mutateSurface(
-    "ocean.refractionParams.y > 0.5\n",
-    "false && ocean.refractionParams.y > 0.5\n",
+    "ocean.refractionParams.y > 0.5",
+    "false && ocean.refractionParams.y > 0.5",
     "M2 oceanFragDepth unreachable",
   );
   assert.throws(() => assertWrittenDepth(m2), {

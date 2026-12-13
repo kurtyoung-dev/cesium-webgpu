@@ -177,10 +177,11 @@ class Parser {
         decls.push({ kind: "const", name, type, init });
       } else if (kw === "var") {
         let space = "private";
+        let access;
         if (this.eat("<")) {
           space = this.ident();
           if (this.eat(",")) {
-            this.ident();
+            access = this.ident();
           }
           this.closeTemplate();
         }
@@ -191,7 +192,11 @@ class Parser {
           throw new Error("wgsl-compute-parser: module var initialisers");
         }
         this.expect(";");
-        decls.push({ kind: "var", space, name, type, attrs });
+        decls.push(
+          access === undefined
+            ? { kind: "var", space, name, type, attrs }
+            : { kind: "var", space, access, name, type, attrs },
+        );
       } else if (kw === "fn") {
         const name = this.ident();
         this.expect("(");
@@ -375,8 +380,16 @@ class Parser {
     }
     if (this.eat("(")) {
       const args = [];
+      const isAtomic =
+        callee === "atomicAdd" ||
+        callee === "atomicStore" ||
+        callee === "atomicLoad";
       while (!this.eat(")")) {
-        args.push(this.expr());
+        if (isAtomic && args.length === 0 && this.eat("&")) {
+          args.push({ kind: "addr", target: this.postfix(this.primary()) });
+        } else {
+          args.push(this.expr());
+        }
         this.eat(",");
       }
       return { kind: "call", callee, args };

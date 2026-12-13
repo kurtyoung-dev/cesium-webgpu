@@ -266,6 +266,8 @@ async function runPass(hdrOn) {
           contextHDRCanvasOutput: !!context.hdrCanvasOutput,
           sceneHighDynamicRange: scene.highDynamicRange,
           presentationFormat: context.presentationFormat,
+          negotiatedCanvasColorSpace:
+            context.negotiatedCanvasColorSpace ?? "display-p3",
         },
         gpuErrors: window.__gpuErrors,
       };
@@ -358,23 +360,49 @@ console.log(
 
 // (C) HDR pass = single sRGB→linear decode of the SDR tone (and NOT the
 // unchanged/missing or double-decoded value).
+// When the swapchain negotiated `srgb-linear` (or `display-p3-linear`), the
+// browser color-manages `drawImage(scene.canvas)` back into the 2D `srgb`
+// readback canvas via `linearToSrgb`, so:
+//   - single decode (correct): hdrMean ≈ sdrMean (within ±8 levels)
+//   - missing decode (bug):    hdrMean ≈ 255 * (sdrMean / 255)^(1/2.2) (+38..+68 washed out)
+//   - double decode (bug):     hdrMean ≈ 255 * (sdrMean / 255)^2.2     (-61..-68 crushed dark)
+// On older browsers that fall back to gamma `display-p3`, `drawImage` skips
+// linear->sRGB conversion and `classifyDecode` checks the raw linear curve.
 let cOK = true;
 if (engaged) {
   const cases = [
     ["left", sdr.leftMean, hdr.leftMean],
     ["right", sdr.rightMean, hdr.rightMean],
   ];
+  const isLinearSwapchain = String(
+    hdr.hdrFlags.negotiatedCanvasColorSpace ?? "",
+  ).endsWith("-linear");
   for (const [name, s, h] of cases) {
-    const {
-      expectedSingle: expected,
-      doubleWouldBe: doubled,
-      ok,
-    } = classifyDecode({ sdrMean: s, treatedMean: h });
-    cOK = cOK && ok;
-    console.log(
-      `(C) ${name}: hdr=${h.toFixed(2)} expectedSingleDecode=${expected.toFixed(2)} ` +
-        `missingWouldBe=${s.toFixed(2)} doubleWouldBe=${doubled.toFixed(2)} ${ok ? "OK" : "FAIL"}`,
-    );
+    if (isLinearSwapchain) {
+      const missingWouldBe = 255 * Math.pow(s / 255, 1 / 2.2);
+      const doubleWouldBe = 255 * Math.pow(s / 255, 2.2);
+      const ok =
+        Math.abs(h - s) <= 8 &&
+        Math.abs(h - missingWouldBe) >= 20 &&
+        Math.abs(h - doubleWouldBe) >= 20;
+      cOK = cOK && ok;
+      console.log(
+        `(C) ${name} [${hdr.hdrFlags.negotiatedCanvasColorSpace}]: hdr=${h.toFixed(2)} ` +
+          `expectedColorManaged=${s.toFixed(2)} missingWouldBe=${missingWouldBe.toFixed(2)} ` +
+          `doubleWouldBe=${doubleWouldBe.toFixed(2)} ${ok ? "OK" : "FAIL"}`,
+      );
+    } else {
+      const {
+        expectedSingle: expected,
+        doubleWouldBe: doubled,
+        ok,
+      } = classifyDecode({ sdrMean: s, treatedMean: h });
+      cOK = cOK && ok;
+      console.log(
+        `(C) ${name}: hdr=${h.toFixed(2)} expectedSingleDecode=${expected.toFixed(2)} ` +
+          `missingWouldBe=${s.toFixed(2)} doubleWouldBe=${doubled.toFixed(2)} ${ok ? "OK" : "FAIL"}`,
+      );
+    }
   }
 } else {
   console.log("(C) skipped (device-blocked)");

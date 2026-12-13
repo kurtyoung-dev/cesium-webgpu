@@ -64,16 +64,15 @@ const readSource = (p) => fs.readFileSync(p, "utf8").replace(/\r\n/g, "\n");
 const leafSource = readSource(
   path.join(engineWebGPU, "WebGPUModelMetadataVariantKey.ts"),
 );
-// The model pipeline cache is a host file plus companion files; its variant
-// getters live in the variant-state companion.
 const cacheSource = [
-  "WebGPUModelPipelineCache.ts",
-  "WebGPUModelVariantStateAndGetters.ts",
-  "WebGPUModelDerivedPipelineBuilders.ts",
   "WebGPUModelMaterialBGLAndSamplers.ts",
   "WebGPUModelVertexAndColorBuilders.ts",
+  "WebGPUModelDerivedPipelineBuilders.ts",
+  "WebGPUModelShaderComposition.ts",
+  "WebGPUModelVariantStateAndGetters.ts",
+  "WebGPUModelPipelineCache.ts",
 ]
-  .map((name) => readSource(path.join(engineWebGPU, name)))
+  .map((f) => readSource(path.join(engineWebGPU, f)))
   .join("\n");
 
 // The leaf imports the real define registry. Rewiring that ONE specifier to an
@@ -299,7 +298,7 @@ test("C2 an INERTNESS mutant (hashes computed, then discarded) fails", async () 
 test("D1 the pipeline cache delegates to the fold", () => {
   pinWithMutant(
     cacheSource,
-    /return buildModelMetadataVariantKey\(\n\s*key,\n\s*md,\n\s*this\._metadataSlotMode\(md\),\n\s*this\._metadataClassHash,\n\s*this\._customShaderClassHash,\n\s*\)/,
+    /const baseKey = buildModelMetadataVariantKey\(\n\s*key,\n\s*md,\n\s*this\._metadataSlotMode\(md\),\n\s*this\._metadataClassHash,\n\s*this\._customShaderClassHash,\n\s*\);/,
     (s) =>
       s.replace(
         "      this._metadataClassHash,\n      this._customShaderClassHash,\n",
@@ -326,7 +325,8 @@ test("D2 the cache never builds the variant suffix inline", () => {
 test("D3 every pipeline map keys through the one method that folds", () => {
   const uses = cacheSource.match(/this\._metadataVariantKey\(/g) ?? [];
   const assignments =
-    cacheSource.match(/const key = this\._metadataVariantKey\(/g) ?? [];
+    cacheSource.match(/const (?:baseKey|key) = this\._metadataVariantKey\(/g) ??
+    [];
   assert.ok(
     uses.length >= 13,
     `expected at least the thirteen keyed pipeline maps, saw ${uses.length}`,

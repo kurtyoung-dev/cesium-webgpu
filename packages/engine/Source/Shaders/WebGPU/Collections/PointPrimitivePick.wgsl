@@ -9,6 +9,8 @@
 // depth-test-distance state exactly like color so the picked region matches
 // the rendered region.
 
+override OVR_NEAR_DEPTH_NDC: f32 = 0.0;
+
 struct CameraUniforms {
     mvpRelativeToEye: mat4x4<f32>,             // bytes 0-63
     viewportSize: vec2<f32>,                    // bytes 64-71
@@ -127,6 +129,7 @@ fn vertexMain(
     @location(5) translucencyByDistance: vec4<f32>,
     @location(6) scaleByDistance: vec4<f32>,
 ) -> VertexOutput {
+    _ = OVR_NEAR_DEPTH_NDC;
     var output: VertexOutput;
 
     let show = showVec.x;
@@ -211,18 +214,18 @@ fn vertexMain(
     if (zclipDP >= 0.0 && zclipDP <= 1.0) {
       let disableRawDP = perInstanceFlags.x;
       if (disableRawDP < 0.0) {
-          clipPos.z = 0.0;
+          clipPos.z = clipPos.w * OVR_NEAR_DEPTH_NDC;
       } else if (disableRawDP != 0.0) {
           let disableDepthSqDP = disableRawDP * disableRawDP;
           if (camDistSq < disableDepthSqDP) {
-              clipPos.z = 0.0;
+              clipPos.z = clipPos.w * OVR_NEAR_DEPTH_NDC;
           }
       } else if (camera.minimumDisableDepthTestDistance != 0.0) {
           let frameMinSqDP =
               camera.minimumDisableDepthTestDistance *
               camera.minimumDisableDepthTestDistance;
           if (camDistSq < frameMinSqDP) {
-              clipPos.z = 0.0;
+              clipPos.z = clipPos.w * OVR_NEAR_DEPTH_NDC;
           }
       }
     }

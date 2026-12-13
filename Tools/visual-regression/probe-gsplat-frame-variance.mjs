@@ -2540,7 +2540,7 @@ function sorterWorkerBinding(buildBytes) {
   const semanticPatterns = [
     [
       "wasm-init",
-      /initSync\s*\(\s*\{\s*module:\s*wasmConfig\.wasmBinary\s*\}\s*\)/su,
+      /initSync\s*\(\s*\{\s*module:\s*(?:wasmConfig\.wasmBinary|wasmSource)\s*\}\s*\)/su,
     ],
     ["index-only", /sortType\s*===\s*["']Index["']/su],
     [

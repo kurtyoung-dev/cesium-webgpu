@@ -358,6 +358,14 @@ const STANDALONE_COMPUTE = [
   { module: "CloudNoiseMipmap", owner: "WebGPUCloudNoisePipelines.ts" },
   { module: "CloudNoiseBounds", owner: "WebGPUCloudNoiseBounds.ts" },
   { module: "CloudDensitySnapshot", owner: "WebGPUCloudDeepShadowCache.ts" },
+  {
+    module: "CloudNoiseBc3SliceEncode",
+    owner: "WebGPUCloudNoiseCompressed3D.ts",
+  },
+  {
+    module: "CloudWeatherBoundsPyramid",
+    owner: "WebGPUCloudWeatherBoundsCompute.ts",
+  },
 ]
   .map((entry) => ({ ...entry, module: `${COMPUTE}/${entry.module}` }))
   .filter(({ module }) => exists(`${module}.wgsl`));
@@ -365,6 +373,7 @@ const STANDALONE_COMPUTE = [
 // ─── the compute producers ───────────────────────────────────────────────────
 
 const PROGRAM_OWNER = `${RENDERER_DIR}/WebGPUCloudDensityCacheProgram.ts`;
+const SHADOW_DISPATCH = `${RENDERER_DIR}/WebGPUCloudShadowDispatch.ts`;
 const DEEP_SHADOW_DEFINES = [
   "CLOUD_DEEP_SHADOW_CACHE",
   "CLOUD_DENSITY_SAMPLE_CACHE",
@@ -439,8 +448,13 @@ const PRODUCERS = [
       );
       assert.match(
         readText(MARCH_RENDERER),
-        /cloudDensityCacheProgram\(\s*PROCEDURAL_CLOUDS_SOURCE,?\s*\)/,
-        "the renderer builds the density-cache producer from the march template",
+        /createCloudProducerSourceProviders\(\s*PROCEDURAL_CLOUDS_SOURCE,\s*DeepShadowBuildWGSL,?\s*\)/,
+        "the renderer hands the march template to createCloudProducerSourceProviders",
+      );
+      assert.match(
+        readText(SHADOW_DISPATCH),
+        /getDensityProducerSource:\s*\(\)\s*=>\s*\(densitySource\s*\?\?=\s*cloudDensityCacheProgram\(\s*proceduralCloudsSource,?\s*\)\)/,
+        "the producer factory builds the density-cache producer from the march template",
       );
     },
     build: (program, march) => program.cloudDensityCacheProgram(march),
@@ -455,24 +469,25 @@ const PRODUCERS = [
     definesText: "ShaderDefineHi.CLOUD_DEEP_SHADOW_CACHE",
     pins(readText) {
       const renderer = readText(MARCH_RENDERER);
+      const dispatch = readText(SHADOW_DISPATCH);
       assert.ok(
         renderer.includes(
           `import DeepShadowBuildWGSL from "../../${COMPUTE}/CloudDeepShadowCache.js";`,
         ),
         "the renderer imports the deep-shadow kernel module as DeepShadowBuildWGSL",
       );
-      const body =
-        /function getDeepShadowProducerSource\(\): string \{([\s\S]*?)\n\}/.exec(
-          renderer,
-        );
-      assert.ok(body, "the renderer defines getDeepShadowProducerSource");
+      assert.match(
+        renderer,
+        /createCloudProducerSourceProviders\(\s*PROCEDURAL_CLOUDS_SOURCE,\s*DeepShadowBuildWGSL,?\s*\)/,
+        "the renderer hands PROCEDURAL_CLOUDS_SOURCE and DeepShadowBuildWGSL to createCloudProducerSourceProviders",
+      );
       const call =
-        /cloudDensityComputeProgram\(\s*PROCEDURAL_CLOUDS_SOURCE,\s*DeepShadowBuildWGSL,\s*"cloudDeepShadowBuildMain",([^)]*)\)/.exec(
-          body[1],
+        /getDeepShadowProducerSource:\s*\(\)\s*=>\s*\(deepShadowSource\s*\?\?=\s*cloudDensityComputeProgram\(\s*proceduralCloudsSource,\s*deepShadowBuildWGSL,\s*"cloudDeepShadowBuildMain",([^)]*)\)\)/.exec(
+          dispatch,
         );
       assert.ok(
         call,
-        "the deep-shadow producer is cloudDensityComputeProgram over the march template, DeepShadowBuildWGSL and cloudDeepShadowBuildMain",
+        "the deep-shadow producer is cloudDensityComputeProgram over proceduralCloudsSource, deepShadowBuildWGSL and cloudDeepShadowBuildMain",
       );
       assert.deepEqual(
         [...call[1].matchAll(/ShaderDefineHi\.(\w+)/g)]
@@ -1378,8 +1393,10 @@ for (const producer of PRODUCERS) {
     ]) {
       const reader = (relativePath) => read(relativePath).split(from).join(to);
       assert.notEqual(
-        reader(PROGRAM_OWNER) + reader(MARCH_RENDERER),
-        read(PROGRAM_OWNER) + read(MARCH_RENDERER),
+        reader(PROGRAM_OWNER) +
+          reader(MARCH_RENDERER) +
+          reader(SHADOW_DISPATCH),
+        read(PROGRAM_OWNER) + read(MARCH_RENDERER) + read(SHADOW_DISPATCH),
         `the owner sources name ${from}`,
       );
       assert.throws(

@@ -276,7 +276,6 @@ export function nativeFixture(options = {}) {
 export const texture = (format = "rgba8unorm") => ({ texture: { format } });
 
 export function frameAttemptHarness(api, { release = false } = {}) {
-  // The cloud renderer's frame entrypoint lives in its bind-group companion.
   let source = productionText(path.join(gpu, "WebGPUCloudBindGroupFactory.ts"));
   if (release)
     source = source.replace(constructRegex("debug", pragmas.debug), "");

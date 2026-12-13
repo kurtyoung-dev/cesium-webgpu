@@ -347,10 +347,11 @@ RenderLayerCollection.passToLayerOrder = function (passValue) {
       return RenderLayer.Order.WORLD;
     case 9: // TRANSLUCENT
       return RenderLayer.Order.WORLD; // Transparent within world layer
-    case 10: // VOXELS
-    case 11: // GAUSSIAN_SPLATS
+    case 11: // VOXELS
+    case 12: // GAUSSIAN_SPLATS
+    case 13: // CESIUM_3D_TILE_EDGES_DIRECT
       return RenderLayer.Order.WORLD;
-    case 12: // OVERLAY
+    case 14: // OVERLAY
       return RenderLayer.Order.OVERLAY;
     default:
       return RenderLayer.Order.WORLD;

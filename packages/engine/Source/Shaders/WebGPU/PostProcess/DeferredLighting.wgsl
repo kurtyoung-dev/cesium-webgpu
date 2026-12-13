@@ -64,6 +64,8 @@ struct LightData {
   _pad1: f32,
 };
 
+override OVR_REVERSE_Z: bool = false;
+
 @group(0) @binding(0) var gbufferAlbedo: texture_2d<f32>;
 @group(0) @binding(1) var gbufferNormal: texture_2d<f32>;
 @group(0) @binding(2) var gbufferEmission: texture_2d<f32>;
@@ -206,7 +208,7 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   let depth = textureLoad(depthTex, vec2<i32>(input.position.xy), 0);
 
   // Sky pixels — pass through emission (sky color)
-  if (depth >= 0.999) {
+  if (select(depth >= 0.999, depth <= 0.0, OVR_REVERSE_Z)) {
     return vec4<f32>(emissionOcclusion.rgb, 1.0);
   }
 

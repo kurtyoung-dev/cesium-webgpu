@@ -3,7 +3,7 @@
  * used by lit/flat primitive shaders and the globe terrain shader.
  *
  * Full model bind group layout (25 entries; bindings 0..23 and 25):
- *   0: EffectsUniforms       (uniform buffer, 480 bytes)
+ *   0: EffectsUniforms       (uniform buffer, 800 bytes)
  *   1: Shadow depth          (texture_depth_2d)
  *   2: Shadow sampler        (sampler_comparison)
  *   3: Clipping texture      (texture_2d<f32>, rgba32float)
@@ -89,6 +89,16 @@ import {
   getClusteredLightingPlaceholders,
 } from "./WebGPUClusteredLightingBGL.js";
 import WebGPUEffectsStateCache from "./WebGPUEffectsStateCache.js";
+import {
+  SCENE_WATER_OPTICS_OFFSET,
+  SCENE_WATER_SURFACE_OFFSET,
+  GLOBE_WATER_STYLE2_OFFSET,
+  GLOBE_VESSEL_WAKE_HEADER_OFFSET,
+  GLOBE_VESSEL_WAKE_EMITTERS_OFFSET,
+  MAX_GLOBE_VESSEL_WAKE_EMITTERS,
+  hasActiveWaterOrVesselWakeEffects,
+  packSceneWaterAndVesselWakeUniforms,
+} from "./WebGPUSceneWaterVolume.js";
 
 // 240 bytes = 60 floats: shadowMatrix(16) + shadowMapSize(2) + darkness(1)
 // + soft(1) + planeCount(1u) + unionMode(1u) + edgeWidth(1) + polyCount(1u)
@@ -198,7 +208,11 @@ import WebGPUEffectsStateCache from "./WebGPUEffectsStateCache.js";
 //     slot. Capped at 8 groups — a typical BIM cutaway needs 1–4. If a
 //     scene exceeds 8, the JS side warns once and silently drops the
 //     overflow groups (their fragments just won't get clipped).
-const EFFECTS_UNIFORM_SIZE = 480;
+// 480 → 800 bytes: zero-sampler scene water-volume optics (`sceneWaterOptics`
+// at 480, `sceneWaterSurface` at 496, `globeWaterStyle2` at 512) and dynamic
+// `GlobeWater` Kelvin vessel wake emitters (`globeVesselWakeHeader` at 528,
+// `globeVesselWakeEmitters[16]` at 544..799). Packed by `WebGPUSceneWaterVolume`.
+const EFFECTS_UNIFORM_SIZE = 800;
 const EFFECTS_UNIFORM_FLOATS = EFFECTS_UNIFORM_SIZE / 4;
 // Polygon clipping atlas control and per-extent remap.
 const CLIPPING_POLYGON_CONTROL_OFFSET = 84; // 336 bytes / 4
@@ -1194,6 +1208,9 @@ function shadowReceivePrefixMatches(cached) {
  * @param {GPUBuffer} [options.clusteredLighting.params]
  * @param {"globe"} [options.consumer] - Selects the reduced globe layout,
  *   which omits model-only edge and clustered/area-light bindings.
+ * @param {object} [options.globeTileProvider]
+ * @param {object} [options.oceanPrimitive]
+ * @param {object} [options.sceneWaterVolume]
  * @returns {{ bindGroup: GPUBindGroup, uniformBuffer: GPUBuffer }}
  */
 function createEffectsBindGroup(device, frameState, options) {
@@ -1383,6 +1400,10 @@ function createEffectsBindGroup(device, frameState, options) {
   // reaching the dispatcher's real buffers at the consumer site means
   // skipping the early return and building the active bind group below.
   const hasClusteredLighting = defined(options?.clusteredLighting);
+  const hasWaterEffects = hasActiveWaterOrVesselWakeEffects(
+    frameState,
+    options,
+  );
 
   // If no features are active, return the shared placeholder
   if (
@@ -1393,7 +1414,8 @@ function createEffectsBindGroup(device, frameState, options) {
     !hasCsm &&
     !hasEdges &&
     !hasPointLight &&
-    !hasClusteredLighting
+    !hasClusteredLighting &&
+    !hasWaterEffects
   ) {
     return placeholder;
   }
@@ -1647,6 +1669,8 @@ function createEffectsBindGroup(device, frameState, options) {
     ud[POINT_LIGHT_POSITION_OFFSET + 2] = 0.0;
     ud[POINT_LIGHT_POSITION_OFFSET + 3] = 0.0;
   }
+
+  packSceneWaterAndVesselWakeUniforms(ud, frameState, options);
 
   // Build the resource tuple from the resolved-or-placeholder views/
   // samplers/buffers. Then cache the (UBO + GPUBindGroup) pair under a
@@ -2119,6 +2143,12 @@ export {
   EDGE_VIEWPORT_OFFSET,
   POINT_LIGHT_CONTROL_OFFSET,
   POINT_LIGHT_POSITION_OFFSET,
+  SCENE_WATER_OPTICS_OFFSET,
+  SCENE_WATER_SURFACE_OFFSET,
+  GLOBE_WATER_STYLE2_OFFSET,
+  GLOBE_VESSEL_WAKE_HEADER_OFFSET,
+  GLOBE_VESSEL_WAKE_EMITTERS_OFFSET,
+  MAX_GLOBE_VESSEL_WAKE_EMITTERS,
   CSM_PARAMS_PLACEHOLDER_BYTES,
 };
 
@@ -2143,5 +2173,11 @@ export default {
   EDGE_VIEWPORT_OFFSET,
   POINT_LIGHT_CONTROL_OFFSET,
   POINT_LIGHT_POSITION_OFFSET,
+  SCENE_WATER_OPTICS_OFFSET,
+  SCENE_WATER_SURFACE_OFFSET,
+  GLOBE_WATER_STYLE2_OFFSET,
+  GLOBE_VESSEL_WAKE_HEADER_OFFSET,
+  GLOBE_VESSEL_WAKE_EMITTERS_OFFSET,
+  MAX_GLOBE_VESSEL_WAKE_EMITTERS,
   CSM_PARAMS_PLACEHOLDER_BYTES,
 };

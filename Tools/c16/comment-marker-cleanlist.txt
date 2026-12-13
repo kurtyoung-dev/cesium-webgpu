@@ -301,19 +301,14 @@ packages/engine/Source/Shaders/WebGPU/PostProcess/AdditiveBlend.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/AdjustTranslucent.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/AerialPerspective.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/AmbientOcclusionGenerate.wgsl
-packages/engine/Source/Shaders/WebGPU/PostProcess/AmbientOcclusionGenerate_f16.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/AmbientOcclusionModulate.wgsl
-packages/engine/Source/Shaders/WebGPU/PostProcess/AmbientOcclusionModulate_f16.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/BilateralBlur1D.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/BlackAndWhite.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/BloomComposite.wgsl
-packages/engine/Source/Shaders/WebGPU/PostProcess/BloomComposite_f16.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/BrightPass.wgsl
-packages/engine/Source/Shaders/WebGPU/PostProcess/BrightPass_f16.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/Brightness.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/ColdOptics.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/ColorGrading.wgsl
-packages/engine/Source/Shaders/WebGPU/PostProcess/ColorGrading_f16.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/CompareAndPackTranslucentDepth.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/CompositeTranslucentClassification.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/ContactShadows.wgsl
@@ -321,22 +316,17 @@ packages/engine/Source/Shaders/WebGPU/PostProcess/ContrastBias.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/DeferredGBuffer.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/DeferredLighting.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/DepthOfField.wgsl
-packages/engine/Source/Shaders/WebGPU/PostProcess/DepthOfField_f16.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/DepthPlane.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/DepthResolveMSAA.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/DepthView.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/EdgeDetection.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/FXAA.wgsl
-packages/engine/Source/Shaders/WebGPU/PostProcess/FXAA_f16.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/FeatureIdResolve.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/GTAOGenerate.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/GaussianBlur1D.wgsl
-packages/engine/Source/Shaders/WebGPU/PostProcess/GaussianBlur1D_f16.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/GlobeDepthCopy.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayComposite.wgsl
-packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayComposite_f16.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayGenerate.wgsl
-packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayGenerate_f16.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/HeatShimmer.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/LensFlare.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/MotionBlur.wgsl
@@ -348,12 +338,10 @@ packages/engine/Source/Shaders/WebGPU/PostProcess/PassThroughDepth.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/SSGIComposite.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/SSGIGenerate.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/ScreenSpaceReflections.wgsl
-packages/engine/Source/Shaders/WebGPU/PostProcess/ScreenSpaceReflections_f16.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/Silhouette.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/SolarHalo.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/TAA.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/Tonemapping.wgsl
-packages/engine/Source/Shaders/WebGPU/PostProcess/Tonemapping_f16.wgsl
 packages/engine/Source/Shaders/WebGPU/PostProcess/VolumetricFogComposite.wgsl
 
 # Model, PBR and IBL: the WebGPU model renderer and its pipeline cache, the
@@ -383,6 +371,7 @@ packages/engine/Source/Renderer/WebGPU/WebGPUModelPreparationAdmission.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUModelPrimitiveCacheBuilder.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUModelPrimitiveDerivedAndEdges.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUModelShaderComposition.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUModelShadowAndCaptureHelpers.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUModelStageTypesAndConstants.ts
 packages/engine/Source/Renderer/WebGPU/WebGPUModelTopology.ts
@@ -835,3 +824,39 @@ packages/engine/Source/Scene/SpaceWeather
 # documentation GUID inside a link target, which the grammar does not read
 # as a fix label.
 packages/engine/Source/Core/IonSnapMode.js
+
+# Wave 5A decompositions of cleanlisted renderers and metadata WGSL pipeline stages.
+packages/engine/Source/Scene/Model/MetadataWGSLCodegenHelpers.js
+packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudShaders.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudPipelinesAndBuffers.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudLodAndVelocity.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatShader.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatDataAndSort.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatPipelines.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererCommandBatch.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererExecuteCommands.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererFrustumAndOpaquePasses.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererGBufferAndVelocity.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererPostAndDebugPasses.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererGpuCulling.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererHiZAndGpuSort.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererDiagnostics.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUModelTypes.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUModelStageTypesAndConstants.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUModelCacheCleanup.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUModelShadowAndCaptureHelpers.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUModelBuffersAndCustomShaders.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUModelMaterialTextures.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUModelIBLAndInstanceBindGroups.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUModelMaterialAndLightPack.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUModelPrimitiveCacheBuilder.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUModelCameraAndCapturePack.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUModelFrameSetup.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUModelNodeSetup.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUModelPrimitiveResourcePrep.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUModelPrimitiveColorAndPick.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUModelPrimitiveDerivedAndEdges.ts
+packages/engine/Source/Renderer/WebGPU/WebGPUParticleSystemRenderer.ts
+packages/engine/Source/DataSources/PackedSampledPositionEvaluator.ts
+packages/engine/Source/Scene/SampledPositionKernel.js
+packages/engine/Source/Shaders/WebGPU/Compute/EntityClusterGridGPU.wgsl

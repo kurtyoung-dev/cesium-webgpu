@@ -53,6 +53,8 @@ const SEAMS = {
     "setTonemapDitherUniform",
     "setTonemappingExposureUniform",
     "setTonemappingModeUniform",
+    "setTonemapPreExposureInvScaleUniform",
+    "setTonemapPurkinjeUniform",
     "writeTonemappingExposure",
   ],
   "./WebGPUPostProcessSinglePassStages.js": [
@@ -137,6 +139,14 @@ const DELEGATES = Object.freeze([
   ["setTonemappingExposure", "setTonemappingExposureUniform", 1, true, false],
   ["_writeTonemappingExposure", "writeTonemappingExposure", 1, true, false],
   ["setTonemapDither", "setTonemapDitherUniform", 1, true, false],
+  ["setTonemapPurkinje", "setTonemapPurkinjeUniform", 2, true, false],
+  [
+    "setTonemapPreExposureInvScale",
+    "setTonemapPreExposureInvScaleUniform",
+    1,
+    true,
+    false,
+  ],
   ["addColorGrading", "addColorGradingStage", 4, true, false],
   [
     "updateColorGradingUniforms",
@@ -183,7 +193,9 @@ const OWN_METHODS = new Set([
   "constructor",
   "execute",
   "setStageEnabled",
+  "setIdentityBlitColorMode",
   "getBindGroupCacheStats",
+  "getFrameGraphStats",
 ]);
 
 test("the table names every delegating method of the class", () => {
@@ -197,11 +209,11 @@ test("the table names every delegating method of the class", () => {
     DELEGATES.map(([method]) => method).sort(),
     "every method the class does not implement itself has a row",
   );
-  assert.equal(DELEGATES.length, 39);
+  assert.equal(DELEGATES.length, 41);
   assert.equal(
     DELEGATES.reduce((sum, row) => sum + row[2], 0),
-    98,
-    "the delegates carry 98 arguments",
+    101,
+    "the delegates carry 101 arguments",
   );
 });
 

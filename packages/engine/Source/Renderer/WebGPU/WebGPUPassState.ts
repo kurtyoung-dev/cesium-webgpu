@@ -24,18 +24,6 @@ export interface WebGPUScissorRect {
   height: number;
 }
 
-/**
- * Shape of a WebGPU render target / framebuffer as accessed by WebGPUPassState.
- * Both WebGPURenderTarget and WebGPUFramebufferManager satisfy this interface.
- */
-interface WebGPURenderTargetLike {
-  getColorTextureView?(): GPUTextureView;
-  colorTextureView?: GPUTextureView;
-  resolveTextureView?: GPUTextureView;
-  getDepthStencilTextureView?(): GPUTextureView;
-  depthStencilTextureView?: GPUTextureView;
-}
-
 class WebGPUPassState {
   /**
    * The WebGPU context for this pass.

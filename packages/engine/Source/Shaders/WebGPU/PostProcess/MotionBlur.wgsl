@@ -50,7 +50,7 @@ struct MotionBlurParams {
 }
 
 @group(0) @binding(0) var sceneColor: texture_2d<f32>;
-@group(0) @binding(1) var depthTex: texture_depth_2d;
+@group(0) @binding(1) var depthTex: texture_2d<f32>;
 @group(0) @binding(2) var linearSampler: sampler;
 @group(0) @binding(3) var<uniform> params: MotionBlurParams;
 // Per-pixel model velocity (the MRT buffer TAA also reads). Bound to a
@@ -84,15 +84,23 @@ fn cameraVelocityUV(uv: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(0.0);
   }
 
-  // texture_depth_2d's textureSampleLevel overload takes an INTEGER mip
-  // level; the non-filtering depthSampler is required (see binding 5).
-  let rawDepth = textureSampleLevel(depthTex, depthSampler, uv, 0u);
+  // `texture_2d<f32>` (`unfilterable-float`) uses explicit f32 mip level 0.0
+  // with the dedicated non-filtering `depthSampler` (see binding 5).
+  let rawDepth = textureSampleLevel(depthTex, depthSampler, uv, 0.0).r;
+  let depthMode = params._pad0.x;
+  let isReverseZ = depthMode > 1.5;
 
-  // Clamp just inside the far plane so the sky unprojects finitely
-  // (inverse(proj) at z=1 gives w~0 -> Inf/NaN). Sky = rotation-dominated;
-  // the translation term is negligible at far-plane distance.
-  let depth = min(rawDepth, 0.9999);
-  let isSky = rawDepth >= 1.0;
+  var depth = select(min(rawDepth, 0.9999), max(rawDepth, 1.0e-20), isReverseZ);
+  if (depthMode > 0.5 && depthMode < 1.5) {
+    let near = params._pad0.y;
+    let far = params._pad1;
+    if (far > near && near > 0.0) {
+      let log2FarPlusOne = log2((far - near) + 1.0);
+      let eyeDepth = max((exp2(depth * log2FarPlusOne) - 1.0) + near, near);
+      depth = clamp((far * (eyeDepth - near)) / (eyeDepth * (far - near)), 0.0, 0.999999);
+    }
+  }
+  let isSky = select(rawDepth >= 1.0, rawDepth <= 0.0, isReverseZ);
 
   // Current-frame NDC. WebGPU NDC: xy in [-1,1], z in [0,1]. Y-flip to
   // match the framebuffer-top convention (same as TAA / CSM sampling).

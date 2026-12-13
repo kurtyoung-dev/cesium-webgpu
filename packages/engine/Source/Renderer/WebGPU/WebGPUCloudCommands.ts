@@ -9,13 +9,11 @@ import {
   recordCloudUpload,
   settleCloudCommands,
 } from "./WebGPUCloudCommandLedger.js";
+import type { WebGPUPassTimestampProvider } from "./WebGPUPerformanceManager.js";
 
-interface TimingContext {
-  withComputePassTimestamps?(
-    descriptor: GPUComputePassDescriptor,
-  ): GPUComputePassDescriptor;
+type TimingContext = Partial<WebGPUPassTimestampProvider> & {
   _cloudCache?: { observability?: CloudFrameCounters } | null;
-}
+};
 interface CommandTiming {
   writes?: GPUComputePassTimestampWrites;
   markers: number;

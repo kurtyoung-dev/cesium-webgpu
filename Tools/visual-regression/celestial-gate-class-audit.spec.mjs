@@ -1257,12 +1257,27 @@ const AUDIT_GATES = Object.freeze([
 const CONVENTION_SCAN_CLASSIFICATION = Object.freeze([
   {
     relativePath:
-      "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraBlocksUB.ts",
+      "packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatDataAndSort.ts",
+    identifier: "enableGpuRadixSort",
+    count: 1,
+    scope: "non-celestial-alias",
+    reason: "Gaussian splat GPU radix-sort feature option",
+  },
+  {
+    relativePath:
+      "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraUB.ts",
     identifier: "enabled",
     count: 1,
     scope: "non-celestial-alias",
-    reason:
-      "fog.enabled, in the camera packer's ground-atmosphere lanes (a companion of WebGPUGlobeSurfaceCameraUB.ts)",
+    reason: "fog.enabled, in the camera packer's ground-atmosphere lanes",
+  },
+  {
+    relativePath:
+      "packages/engine/Source/Renderer/WebGPU/WebGPUModelLightUniformPack.ts",
+    identifier: "enabled",
+    count: 1,
+    scope: "non-celestial-alias",
+    reason: "model light uniform packing option state",
   },
   {
     relativePath:
@@ -1375,6 +1390,20 @@ const CONVENTION_SCAN_CLASSIFICATION = Object.freeze([
     count: 1,
     scope: "audit-gate",
     gate: "enableEclipseHorizonTwilight",
+  },
+  {
+    relativePath: "packages/engine/Source/Scene/GaussianSplatPrimitive.js",
+    identifier: "enableGpuRadixSort",
+    count: 1,
+    scope: "non-celestial-alias",
+    reason: "Gaussian splat GPU radix-sort feature option",
+  },
+  {
+    relativePath: "packages/engine/Source/Scene/ParticleSystem.js",
+    identifier: "enableGpuCompute",
+    count: 1,
+    scope: "non-celestial-alias",
+    reason: "ParticleSystem WebGPU compute simulation toggle",
   },
   {
     relativePath: "packages/engine/Source/Scene/Moon.js",
@@ -1647,6 +1676,7 @@ function listTrackedSourceFiles(scope) {
         /\.(?:js|mjs|ts|wgsl|glsl)$/.test(relativePath),
     )
     .map((relativePath) => path.resolve(root, relativePath))
+    .filter((absolute) => fs.existsSync(absolute))
     .sort();
   trackedSourceFilesByScope.set(scope, files);
   return files;

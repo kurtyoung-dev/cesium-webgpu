@@ -22,10 +22,13 @@ GaussianSplatSorter._getSorterTaskProcessor = function () {
     const processor = new TaskProcessor(
       "gaussianSplatSorter",
       GaussianSplatSorter._maxSortingConcurrency,
+      Math.min(GaussianSplatSorter._maxSortingConcurrency, 2),
     );
     processor
       .initWebAssemblyModule({
         wasmBinaryFile: "ThirdParty/wasm_splats_bg.wasm",
+        compileStreaming: true,
+        compileOnMainThread: true,
       })
       .then(function (result) {
         if (result) {
@@ -64,9 +67,27 @@ GaussianSplatSorter.radixSortIndexes = function (parameters) {
     return;
   }
 
-  return sorterTaskProcessor.scheduleTask(parameters, [
-    parameters.primitive.positions.buffer,
-  ]);
+  const positions = parameters.primitive.positions;
+  if (parameters.transferPositions === false) {
+    return sorterTaskProcessor.scheduleTask(parameters);
+  }
+  if (
+    positions.byteOffset !== 0 ||
+    positions.byteLength !== positions.buffer.byteLength
+  ) {
+    const standalonePositions = positions.slice();
+    const clonedParameters = {
+      ...parameters,
+      primitive: {
+        ...parameters.primitive,
+        positions: standalonePositions,
+      },
+    };
+    return sorterTaskProcessor.scheduleTask(clonedParameters, [
+      standalonePositions.buffer,
+    ]);
+  }
+  return sorterTaskProcessor.scheduleTask(parameters, [positions.buffer]);
 };
 
 export default GaussianSplatSorter;

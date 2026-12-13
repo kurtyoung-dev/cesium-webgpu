@@ -1,6 +1,7 @@
 import { Color, Ellipsoid, createGuid, defined } from "@cesium/core";
 import buildModuleUrl from "../Core/buildModuleUrl.js";
 import AcesTonemapping from "../Shaders/PostProcessStages/AcesTonemappingStage.js";
+import AgxTonemapping from "../Shaders/PostProcessStages/AgxTonemapping.js";
 import AmbientOcclusionGenerate from "../Shaders/PostProcessStages/AmbientOcclusionGenerate.js";
 import AmbientOcclusionModulate from "../Shaders/PostProcessStages/AmbientOcclusionModulate.js";
 import BlackAndWhite from "../Shaders/PostProcessStages/BlackAndWhite.js";
@@ -10,6 +11,8 @@ import ContrastBias from "../Shaders/PostProcessStages/ContrastBias.js";
 import DepthOfField from "../Shaders/PostProcessStages/DepthOfField.js";
 import DepthView from "../Shaders/PostProcessStages/DepthView.js";
 import EdgeDetection from "../Shaders/PostProcessStages/EdgeDetection.js";
+import FidelityFXUpscale from "../Shaders/PostProcessStages/FidelityFXUpscale.js";
+import { attachRealismPostProcessStages } from "./PostProcessStageRealismLibrary.js";
 import FilmicTonemapping from "../Shaders/PostProcessStages/FilmicTonemapping.js";
 import PbrNeutralTonemapping from "../Shaders/PostProcessStages/PbrNeutralTonemapping.js";
 import FXAA from "../Shaders/PostProcessStages/FXAA.js";
@@ -677,6 +680,28 @@ PostProcessStageLibrary.createPbrNeutralTonemappingStage = function (
 };
 
 /**
+ * Creates a post-process stage that applies the AgX tonemapping operator.
+ * @param {boolean} useAutoExposure Whether or not to use auto-exposure.
+ * @return {PostProcessStage} A post-process stage that applies AgX tonemapping operator.
+ * @private
+ */
+PostProcessStageLibrary.createAgxTonemappingStage = function (useAutoExposure) {
+  let fs = useAutoExposure ? "#define AUTO_EXPOSURE\n" : "";
+  fs += AgxTonemapping;
+  return new PostProcessStage({
+    name: "czm_agx",
+    fragmentShader: fs,
+    uniforms: {
+      autoExposure: undefined,
+      exposure: 1.0,
+      purkinjeStrength: 0.0,
+      scotopicTintStrength: 0.0,
+      preExposureInvScale: 0.0,
+    },
+  });
+};
+
+/**
  * Creates a post-process stage that applies Reinhard tonemapping operator.
  * @param {boolean} useAutoExposure Whether or not to use auto-exposure.
  * @return {PostProcessStage} A post-process stage that applies Reinhard tonemapping operator.
@@ -820,4 +845,35 @@ PostProcessStageLibrary.createLensFlareStage = function () {
     },
   });
 };
+
+/**
+ * Creates a post-process stage that applies AMD FidelityFX Super Resolution 1.0
+ * edge-adaptive spatial upsampling (EASU 12-tap) and robust contrast-adaptive
+ * sharpening (RCAS 5-tap).
+ *
+ * @param {object} [options] Optional initial uniform settings.
+ * @param {number} [options.sharpness=0.25] RCAS attenuation in stops (`0.0` = maximum sharpness, `2.0` = gentle).
+ * @param {number} [options.inputResolutionScale=1.0] Active input viewport scale (`0.25 .. 1.0`).
+ * @param {boolean} [options.rcasEnabled=true] Whether to run RCAS sharpening after EASU reconstruction.
+ * @return {PostProcessStage} A post-process stage for FidelityFX upscaling and sharpening.
+ */
+PostProcessStageLibrary.createFidelityFXStage = function (options) {
+  const opts = options ?? {};
+  return new PostProcessStage({
+    name: "czm_fidelityfx_upscale",
+    fragmentShader: FidelityFXUpscale,
+    sampleMode: PostProcessStageSampleMode.LINEAR,
+    uniforms: {
+      sharpness: typeof opts.sharpness === "number" ? opts.sharpness : 0.25,
+      inputResolutionScale:
+        typeof opts.inputResolutionScale === "number"
+          ? opts.inputResolutionScale
+          : 1.0,
+      rcasEnabled: opts.rcasEnabled === false ? 0.0 : 1.0,
+    },
+  });
+};
+
+attachRealismPostProcessStages(PostProcessStageLibrary);
+
 export default PostProcessStageLibrary;

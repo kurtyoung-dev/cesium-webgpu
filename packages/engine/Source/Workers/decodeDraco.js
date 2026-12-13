@@ -12,13 +12,93 @@ import dracoModule from "draco3d/draco_decoder_nodejs.js";
 
 let draco;
 
+function copyFromDracoHeap(TypedArrayCtor, ptr, length) {
+  const out = new TypedArrayCtor(length);
+  out.set(new TypedArrayCtor(draco.HEAPU8.buffer, ptr, length));
+  return out;
+}
+
+function decodeBulkAttributeArray(
+  dracoGeometry,
+  dracoDecoder,
+  dracoAttribute,
+  dracoDataType,
+  TypedArrayCtor,
+  vertexArrayLength,
+) {
+  if (
+    typeof draco._malloc === "function" &&
+    typeof draco._free === "function" &&
+    typeof dracoDecoder.GetAttributeDataArrayForAllPoints === "function"
+  ) {
+    const byteLength = vertexArrayLength * TypedArrayCtor.BYTES_PER_ELEMENT;
+    if (byteLength === 0) {
+      return new TypedArrayCtor(0);
+    }
+    const ptr = draco._malloc(byteLength);
+    if (ptr !== 0) {
+      try {
+        const ok = dracoDecoder.GetAttributeDataArrayForAllPoints(
+          dracoGeometry,
+          dracoAttribute,
+          dracoDataType,
+          byteLength,
+          ptr,
+        );
+        if (ok) {
+          return copyFromDracoHeap(TypedArrayCtor, ptr, vertexArrayLength);
+        }
+      } finally {
+        draco._free(ptr);
+      }
+    }
+  }
+  return undefined;
+}
+
 function decodeIndexArray(dracoGeometry, dracoDecoder) {
   const numPoints = dracoGeometry.num_points();
   const numFaces = dracoGeometry.num_faces();
-  const faceIndices = new draco.DracoInt32Array();
   const numIndices = numFaces * 3;
   const indexArray = IndexDatatype.createTypedArray(numPoints, numIndices);
 
+  if (
+    numIndices > 0 &&
+    typeof draco._malloc === "function" &&
+    typeof draco._free === "function"
+  ) {
+    const byteLength = numIndices * indexArray.BYTES_PER_ELEMENT;
+    const ptr = draco._malloc(byteLength);
+    if (ptr !== 0) {
+      try {
+        const ok =
+          indexArray instanceof Uint32Array
+            ? dracoDecoder.GetTrianglesUInt32Array(
+                dracoGeometry,
+                byteLength,
+                ptr,
+              )
+            : dracoDecoder.GetTrianglesUInt16Array(
+                dracoGeometry,
+                byteLength,
+                ptr,
+              );
+        if (ok) {
+          const HeapView =
+            indexArray instanceof Uint32Array ? Uint32Array : Uint16Array;
+          indexArray.set(new HeapView(draco.HEAPU8.buffer, ptr, numIndices));
+          return {
+            typedArray: indexArray,
+            numberOfIndices: numIndices,
+          };
+        }
+      } finally {
+        draco._free(ptr);
+      }
+    }
+  }
+
+  const faceIndices = new draco.DracoInt32Array();
   let offset = 0;
   for (let i = 0; i < numFaces; ++i) {
     dracoDecoder.GetFaceFromMesh(dracoGeometry, i, faceIndices);
@@ -44,6 +124,44 @@ function decodeQuantizedDracoTypedArray(
   quantization,
   vertexArrayLength,
 ) {
+  if (quantization.quantizationBits <= 8) {
+    const bulk = decodeBulkAttributeArray(
+      dracoGeometry,
+      dracoDecoder,
+      dracoAttribute,
+      draco.DT_UINT8,
+      Uint8Array,
+      vertexArrayLength,
+    );
+    if (defined(bulk)) {
+      return bulk;
+    }
+  } else if (quantization.quantizationBits <= 16) {
+    const bulk = decodeBulkAttributeArray(
+      dracoGeometry,
+      dracoDecoder,
+      dracoAttribute,
+      draco.DT_UINT16,
+      Uint16Array,
+      vertexArrayLength,
+    );
+    if (defined(bulk)) {
+      return bulk;
+    }
+  } else {
+    const bulk = decodeBulkAttributeArray(
+      dracoGeometry,
+      dracoDecoder,
+      dracoAttribute,
+      draco.DT_FLOAT32,
+      Float32Array,
+      vertexArrayLength,
+    );
+    if (defined(bulk)) {
+      return bulk;
+    }
+  }
+
   let vertexArray;
   let attributeData;
   if (quantization.quantizationBits <= 8) {
@@ -86,6 +204,57 @@ function decodeDracoTypedArray(
   dracoAttribute,
   vertexArrayLength,
 ) {
+  let targetDracoType;
+  let TargetArrayCtor;
+  switch (dracoAttribute.data_type()) {
+    case 1:
+    case 11:
+      targetDracoType = draco.DT_INT8;
+      TargetArrayCtor = Int8Array;
+      break;
+    case 2:
+      targetDracoType = draco.DT_UINT8;
+      TargetArrayCtor = Uint8Array;
+      break;
+    case 3:
+      targetDracoType = draco.DT_INT16;
+      TargetArrayCtor = Int16Array;
+      break;
+    case 4:
+      targetDracoType = draco.DT_UINT16;
+      TargetArrayCtor = Uint16Array;
+      break;
+    case 5:
+    case 7:
+      targetDracoType = draco.DT_INT32;
+      TargetArrayCtor = Int32Array;
+      break;
+    case 6:
+    case 8:
+      targetDracoType = draco.DT_UINT32;
+      TargetArrayCtor = Uint32Array;
+      break;
+    case 9:
+    case 10:
+      targetDracoType = draco.DT_FLOAT32;
+      TargetArrayCtor = Float32Array;
+      break;
+  }
+
+  if (defined(targetDracoType) && defined(TargetArrayCtor)) {
+    const bulk = decodeBulkAttributeArray(
+      dracoGeometry,
+      dracoDecoder,
+      dracoAttribute,
+      targetDracoType,
+      TargetArrayCtor,
+      vertexArrayLength,
+    );
+    if (defined(bulk)) {
+      return bulk;
+    }
+  }
+
   let vertexArray;
   let attributeData;
 
@@ -265,7 +434,7 @@ function decodePointCloud(parameters) {
 
   const properties = parameters.properties;
   for (const propertyName in properties) {
-    if (properties.hasOwnProperty(propertyName)) {
+    if (Object.hasOwn(properties, propertyName)) {
       let dracoAttribute;
       if (propertyName === "POSITION" || propertyName === "NORMAL") {
         const dracoAttributeId = dracoDecoder.GetAttributeId(
@@ -331,7 +500,7 @@ function decodePrimitive(parameters) {
 
   const compressedAttributes = parameters.compressedAttributes;
   for (const attributeName in compressedAttributes) {
-    if (compressedAttributes.hasOwnProperty(attributeName)) {
+    if (Object.hasOwn(compressedAttributes, attributeName)) {
       const compressedAttribute = compressedAttributes[attributeName];
       const dracoAttribute = dracoDecoder.GetAttributeByUniqueId(
         dracoGeometry,
@@ -356,18 +525,83 @@ function decodePrimitive(parameters) {
   return result;
 }
 
-async function decode(parameters, transferableObjects) {
-  if (defined(parameters.bufferView)) {
-    return decodePrimitive(parameters);
+function collectTransferableBuffers(decoded, transferableObjects) {
+  if (!defined(transferableObjects) || !defined(decoded)) {
+    return;
   }
-  return decodePointCloud(parameters);
+  const seen = new Set();
+  const pushBuffer = (typedArray) => {
+    if (
+      ArrayBuffer.isView(typedArray) &&
+      typedArray.buffer instanceof ArrayBuffer &&
+      typedArray.buffer.byteLength > 0 &&
+      !seen.has(typedArray.buffer)
+    ) {
+      seen.add(typedArray.buffer);
+      transferableObjects.push(typedArray.buffer);
+    }
+  };
+
+  if (defined(decoded.indexArray)) {
+    pushBuffer(decoded.indexArray.typedArray);
+  }
+  const attributes = decoded.attributeData ?? decoded;
+  for (const key in attributes) {
+    if (Object.hasOwn(attributes, key)) {
+      pushBuffer(attributes[key]?.array);
+    }
+  }
+}
+
+async function decode(parameters, transferableObjects) {
+  const decoded = defined(parameters.bufferView)
+    ? decodePrimitive(parameters)
+    : decodePointCloud(parameters);
+  collectTransferableBuffers(decoded, transferableObjects);
+  return decoded;
+}
+
+async function tryCompileStreamingWasm(wasmBinaryFile) {
+  if (
+    typeof WebAssembly === "undefined" ||
+    typeof WebAssembly.compileStreaming !== "function" ||
+    typeof fetch !== "function" ||
+    typeof wasmBinaryFile !== "string" ||
+    !/^(https?:|blob:)/i.test(wasmBinaryFile)
+  ) {
+    return undefined;
+  }
+  try {
+    return await WebAssembly.compileStreaming(fetch(wasmBinaryFile));
+  } catch {
+    return undefined;
+  }
 }
 
 async function initWorker(parameters, transferableObjects) {
   // Require and compile WebAssembly module, or use fallback if not supported
   const wasmConfig = parameters.webAssemblyConfig;
   if (defined(wasmConfig) && defined(wasmConfig.wasmBinaryFile)) {
-    draco = await dracoModule(wasmConfig);
+    let compiledModule = wasmConfig.wasmModule;
+    if (!defined(compiledModule) && !defined(wasmConfig.wasmBinary)) {
+      compiledModule = await tryCompileStreamingWasm(wasmConfig.wasmBinaryFile);
+    }
+    if (defined(compiledModule)) {
+      const moduleConfig = {
+        ...wasmConfig,
+        instantiateWasm(imports, successCallback) {
+          WebAssembly.instantiate(compiledModule, imports).then(
+            function (instance) {
+              successCallback(instance, compiledModule);
+            },
+          );
+          return {};
+        },
+      };
+      draco = await dracoModule(moduleConfig);
+    } else {
+      draco = await dracoModule(wasmConfig);
+    }
   } else {
     draco = await dracoModule();
   }

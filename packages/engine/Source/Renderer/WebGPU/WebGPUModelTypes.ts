@@ -26,9 +26,6 @@ import type {
 
 export * from "./WebGPUModelStageTypesAndConstants.js";
 
-// The three merged-material variants share one builder but must not alias each
-// other's cache: they differ only by material buffer (primary / silhouette /
-// translucent). Each variant gets its own per-primitive cache slot.
 export const MERGED_MATERIAL_SLOT_PRIMARY = 0;
 export const MERGED_MATERIAL_SLOT_SILHOUETTE = 1;
 export const MERGED_MATERIAL_SLOT_TRANSLUCENT = 2;
@@ -68,18 +65,15 @@ export type PropertyTableLayout = Parameters<
   typeof ensurePropertyTableResources
 >[2];
 
+import type { ColorLike } from "./WebGPUSharedTypes.js";
+
+export type { ColorLike };
+
 export interface ImageSourceLike {
   width?: number;
   naturalWidth?: number;
   height?: number;
   naturalHeight?: number;
-}
-
-export interface ColorLike {
-  red: number;
-  green: number;
-  blue: number;
-  alpha: number;
 }
 
 export interface SamplerLike {
@@ -174,6 +168,11 @@ export interface PrimitiveGeometry {
   indexSourceComponentBytes?: number;
   primitiveType: number;
   morphTargetCount: number;
+  morphTargets?: ReadonlyArray<{
+    positionData?: Float32Array | null;
+    normalData?: Float32Array | null;
+    tangentData?: Float32Array | null;
+  }> | null;
   positionData?: Float32Array | null;
   normalData?: Float32Array | null;
   tangentData?: Float32Array | null;
@@ -188,10 +187,12 @@ export interface PrimitiveGeometry {
   featureId0Data?: Float32Array | null;
   featureId0SetIndex: number;
   featureId0Synthesized: boolean;
+  outlineCoordinates?: Float32Array | null;
   metadataData?: TypedArray | null;
   metadataClassHash?: number;
   metadataWGSL?: string | null;
   metadataMatTransport?: boolean;
+  wgslStyleSchemaKey?: string | null;
   propertyTableLayout?: PropertyTableLayout;
   propertyTextureLayout?: PropertyTextureLayout;
   hasNormals: boolean;
@@ -223,6 +224,7 @@ export interface ModelMetadataDescriptor {
   metadataWGSL?: string;
   metadataClassHash: number;
   metadataMatTransport: boolean;
+  wgslStyleSchemaKey?: string;
   hasMetadata: boolean;
   hasPropertyTextures: boolean;
   hasPropertyTables: boolean;
@@ -266,6 +268,7 @@ export interface PrimitiveRenderData {
   materialBindGroup: GPUBindGroup | null;
   textureBindGroup: GPUBindGroup | null;
   pipeline: GPUPipelineOrNull;
+  _cullStateKey?: string;
   depthWritePipeline?: GPUPipelineOrNull;
   pickPipeline?: GPUPipelineOrNull;
   // RGBA32F snap-payload pipeline, allocated only for scenes whose app has
@@ -295,8 +298,10 @@ export interface PrimitiveRenderData {
   _customShaderClassHash?: number;
   _metadataWGSL?: string | null;
   _metadataClassHash?: number;
+  _wgslStyleSchemaKey?: string | null;
   _project2DRefKey?: string | number | null;
   _pipelineNeedsRefetch?: boolean;
+  _stamp3DTileStencil?: boolean;
   _fetchedErrorGen?: number;
   _geometryBase?: PrimitiveGeometry;
   _geometryAnnotationMask?: number;
@@ -311,6 +316,19 @@ export interface PrimitiveRenderData {
   // Stable owner for shadow bind groups. Model draw commands are rebuilt each
   // frame, so command-local caches would allocate again every frame.
   _shadowCastBindGroupCacheHost?: Record<string, unknown>;
+  deformHandle?:
+    | import("./WebGPUModelDeformDispatcher.js").ModelDeformPrimitiveHandle
+    | null;
+  deformDispatches?: number;
+  outlineBuffer?: GPUBufferOrNull;
+  _outlineSourceTypedArray?: Float32Array | null;
+  _modelDefinesExt2?: number;
+  _imageryEntries?: GPUBindGroupEntry[] | null;
+  wireframeIndexBuffer?: GPUBufferOrNull;
+  wireframeIndexCount?: number;
+  wireframeIndexFormat?: GPUIndexFormat;
+  wireframeSourceKey?: unknown;
+  _wireframeActive?: boolean;
 }
 
 export interface MergedMaterialBindGroupCache {
@@ -320,6 +338,7 @@ export interface MergedMaterialBindGroupCache {
   textureEntries: GPUBindGroupEntry[] | null | undefined;
   featureIdEntries: GPUBindGroupEntry[] | null | undefined;
   iblEntries: GPUBindGroupEntry[] | null | undefined;
+  imageryEntries?: GPUBindGroupEntry[] | null;
   bindGroup: GPUBindGroup;
 }
 
@@ -351,6 +370,9 @@ export interface MergedInstanceBindGroupCache {
   prevJointBuffer: GPUBuffer;
   prevMorphWeightBuffer: GPUBuffer;
   prevInstanceBuffer: GPUBuffer;
+  clippingBuffer: GPUBuffer;
+  vectorBuffer: GPUBuffer;
+  outlineBuffer: GPUBuffer;
   bindGroup: GPUBindGroup;
 }
 
@@ -421,6 +443,8 @@ export interface PipelineCacheLike {
   defaultInstancingBuffer: GPUBuffer;
   defaultMorphDeltaBuffer: GPUBuffer;
   defaultMorphWeightBuffer: GPUBuffer;
+  defaultVectorDataBuffer?: GPUBuffer;
+  defaultOutlineBuffer?: GPUBuffer;
   defaultFeatureIdBuffer: GPUBuffer;
   defaultFeatureIdEntries(...args: unknown[]): GPUBindGroupEntry[];
   propertyTextureSampler: GPUSampler;
@@ -440,6 +464,7 @@ export interface PipelineCacheLike {
     alphaMode: number,
     doubleSided: boolean,
     materialDefines: number,
+    frontFace?: GPUFrontFace,
   ): { shaderCode: string; pipelineConfig: WebGPUPipelineConfig } | null;
   getDepthWritePipeline(...args: unknown[]): GPURenderPipeline;
   getClassificationPipeline(...args: unknown[]): GPURenderPipeline;
@@ -457,6 +482,7 @@ export interface PipelineCacheLike {
   getOrCreateMaterialBGL(...args: unknown[]): GPUBindGroupLayout;
   getSamplerForReader(...args: unknown[]): GPUSampler;
   setPrimitiveTopology(...args: unknown[]): void;
+  setModelDefinesExt2?(definesExt2: number): void;
   setCustomShaderWGSL(...args: unknown[]): void;
   setMetadataWGSL(...args: unknown[]): void;
   setMetadataPickWGSL(...args: unknown[]): void;
@@ -466,6 +492,11 @@ export interface PipelineCacheLike {
   maybeUpdateForSceneFormat(...args: unknown[]): boolean;
   maybeUpdateForSilhouette(...args: unknown[]): boolean;
   maybeUpdateForSplit(...args: unknown[]): boolean;
+  maybeUpdateForWaterSceneVolume?(...args: unknown[]): boolean;
+  maybeUpdateForDiscardGuards?(
+    allowClipping: boolean,
+    allowBatchDiscard: boolean,
+  ): boolean;
   destroy(...args: unknown[]): void;
 }
 
@@ -519,6 +550,12 @@ export interface ModelWebGPUCache
   // Memoized per-model IBL entries array plus the five resolved identities
   // that produced it (see getOrCreateModelIBLEntries).
   _iblEntriesMemo?: IBLEntriesMemo;
+  deformDispatcher?:
+    | import("./WebGPUModelDeformDispatcher.js").WebGPUModelDeformDispatcher
+    | null;
+  _pointCloudBridgeAdapters?: Record<string, unknown>;
+  _imageryDraping?:
+    import("./WebGPUModelImageryDraping.js").ModelImageryDrapingState | null;
 }
 
 export interface IBLEntriesMemo {
@@ -531,9 +568,13 @@ export interface IBLEntriesMemo {
 }
 
 export interface CustomShaderLike {
+  mode?: string;
   translucencyMode?: number;
   wgslVertexShaderText?: string;
   wgslFragmentShaderText?: string;
+  fragmentShaderText?: string;
+  vertexShaderText?: string;
+  uniforms?: Record<string, { type?: string; value?: unknown }>;
   _textureManager?: {
     getTexture(name: string): {
       _texture?: StubTextureWrapper | null;
@@ -583,6 +624,7 @@ export interface ModelLike {
   constructor?: { name?: string };
   _sceneGraph?: SceneGraphLike;
   modelMatrix: Matrix4;
+  backFaceCulling?: boolean;
   classificationType?: number;
   _cull?: boolean;
   _content?: unknown;
@@ -611,6 +653,7 @@ export interface ModelLike {
   show?: boolean;
   ready?: boolean;
   allowPicking?: boolean;
+  debugWireframe?: boolean;
   lightsFromGltf?: PunctualLightLike[] | boolean;
   isInvisible?: () => boolean;
   featureTableId?: number;
@@ -624,6 +667,15 @@ export interface ModelLike {
   _edgeLinePattern?: number;
   environmentMapManager?: EnvironmentMapManagerLike | null;
   _imageBasedLighting?: ImageBasedLightingLike | null;
+  imageryLayers?: unknown;
+  _modelImagery?: unknown;
+  featureTables?: ReadonlyArray<{
+    _batchTexture?: {
+      _translucentFeaturesLength?: number;
+      _hiddenFeaturesLength?: number;
+      batchTexture?: { _source?: unknown; source?: unknown; _image?: unknown };
+    };
+  }>;
 }
 
 // Dynamic slots this renderer attaches onto WebGPUDrawCommand instances (read
@@ -636,6 +688,7 @@ export type ModelDrawCommand = WebGPUDrawCommand & {
   // pipeline, so it needs the same second field. Without it a uint16 and a
   // uint32 strip caster would share one cast pipeline entry.
   _shadowCastStripIndexFormat?: GPUIndexFormat;
+  _shadowCastCullMode?: GPUCullMode;
   _shadowCastModelUB?: unknown;
   _shadowCastJointMatricesSB?: unknown;
   _shadowCastInstancingSB?: unknown;
@@ -648,3 +701,9 @@ export type ModelDrawCommand = WebGPUDrawCommand & {
   // transmissive surfaces after the opaque pass.
   _drawsAfterOwnerSurfaces?: boolean;
 };
+
+/**
+ * Packs and uploads one model-shadow transform only when its exact bytes changed.
+ * The host owns both the buffer and the comparison state, so identity nodes can
+ * share the model host while articulated nodes retain independent transforms.
+ */

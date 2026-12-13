@@ -67,6 +67,11 @@ import {
   subjectDialViolations,
   subjectPayload,
 } from "./landing-subject-dials.mjs";
+import {
+  HORIZON3_STAGE_DIALS,
+  horizon3DialViolations,
+  pageApplyHorizon3Dials,
+} from "./horizon3-stage-dials.mjs";
 
 /**
  * Split a rig's dials into the stage's own and the extension dials. Pure.
@@ -80,6 +85,7 @@ export function splitExtensionDials(rig) {
   const waterScene = {};
   const sequence = {};
   const taa = {};
+  const horizon3 = {};
   let polylines = null;
   let flatQuads = null;
   let terrain = null;
@@ -93,6 +99,8 @@ export function splitExtensionDials(rig) {
       sequence[key] = value;
     } else if (TAA_STAGE_DIALS.includes(key)) {
       taa[key] = value;
+    } else if (HORIZON3_STAGE_DIALS.includes(key)) {
+      horizon3[key] = value;
     } else if (key === POLYLINE_DIAL) {
       polylines = value;
     } else if (key === QUAD_DIAL) {
@@ -122,6 +130,7 @@ export function splitExtensionDials(rig) {
           (reason) => `terrain (${reason})`,
         )),
     ...taaDialViolations(taa, { rigId: rig?.id }),
+    ...horizon3DialViolations(horizon3),
     ...(polylines === null ? [] : polylineDialViolations(polylines)),
     ...(flatQuads === null ? [] : quadDialViolations(flatQuads)),
     ...subjectDialViolations(subjectDials, rig),
@@ -131,6 +140,7 @@ export function splitExtensionDials(rig) {
     waterScene,
     sequence,
     taa,
+    horizon3,
     polylines,
     flatQuads,
     subjects: subjectPayload(subjectDials, rig),
@@ -151,6 +161,7 @@ export function splitExtensionDials(rig) {
 export function extensionPayload(split, camera) {
   const sequence = split.sequence ?? {};
   const taa = split.taa ?? {};
+  const horizon3 = split.horizon3 ?? {};
   const sequenceDials = {
     ...(Object.keys(sequence).length === 0
       ? {}
@@ -170,6 +181,9 @@ export function extensionPayload(split, camera) {
       ? {}
       : { subjects: split.subjects }),
     ...(Object.keys(taa).length === 0 ? {} : { taaDials: { ...taa } }),
+    ...(Object.keys(horizon3).length === 0
+      ? {}
+      : { horizon3Dials: { ...horizon3 } }),
   };
   // A rig without extension dials keeps the stage payload it always had.
   if (Object.keys(split.waterScene).length === 0 && split.terrain === null) {
@@ -281,6 +295,13 @@ export async function applyAfterStage(page, payload, staged, terrainEntry) {
   if (payload?.taaDials && Object.keys(payload.taaDials).length > 0) {
     const answer = await page.evaluate(pageApplyTaaDials, {
       dials: payload.taaDials,
+    });
+    mergeEntries(staged, answer?.dials ?? {});
+  }
+  if (payload?.horizon3Dials && Object.keys(payload.horizon3Dials).length > 0) {
+    const answer = await page.evaluate(pageApplyHorizon3Dials, {
+      moduleUrl: payload.moduleUrl,
+      dials: payload.horizon3Dials,
     });
     mergeEntries(staged, answer?.dials ?? {});
   }

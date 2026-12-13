@@ -29,8 +29,13 @@ import CloudCollection from "./CloudCollection.js";
 import GlobeSurfaceShaderSet from "./GlobeSurfaceShaderSet.js";
 import LakeWaterClassificationProvider, {
   CompositeWaterClassificationProvider,
+  PMTilesWaterAndBathymetryProvider,
   RiverWaterClassificationProvider,
 } from "./WaterClassificationProvider.js";
+import { PMTilesHydroArchive } from "./PMTilesHydroArchive.js";
+import ToroidalHydroClipmap, {
+  shouldSkipToroidalTileInvalidation,
+} from "./ToroidalHydroClipmap.js";
 import { GlobalCoastlineWaterClassificationProvider } from "./GlobalCoastlineWaterClassificationProvider.js";
 import {
   parseBundledBathymetryTensor,
@@ -41,6 +46,7 @@ import GlobeSurfaceTileProvider, {
 } from "./GlobeSurfaceTileProvider.js";
 import { warmUpGlobePipelinesAhead } from "./GlobeSurfaceTileProviderRendering.js";
 import GlobeTranslucency from "./GlobeTranslucency.js";
+import { getSharedWasmQuantizedMeshBridge } from "./WasmQuantizedMeshBridge.js";
 import ImageryLayer from "./ImageryLayer.js";
 import ImageryLayerCollection from "./ImageryLayerCollection.js";
 import TileMapServiceImageryProvider from "./TileMapServiceImageryProvider.js";
@@ -165,6 +171,9 @@ class Globe {
     // mirrored onto the tile provider so the WebGPU camera UB packer can write
     // it into the pick-color tail. Destroyed in `destroy()`.
     this._pickId = undefined;
+    // Ensure main-thread QuantizedMeshTerrainData WASM height-grid hooks remain
+    // retained by bundlers (package.json marks Source/Scene side-effect-free).
+    getSharedWasmQuantizedMeshBridge();
 
     this._oceanNormalMapResourceDirty = true;
     this._oceanNormalMapResource = new Resource({
@@ -421,6 +430,10 @@ class Globe {
     this._riverWaterMask = false;
     this._riverWaterClassificationProvider = undefined;
     this._riverWaterMaskLoadPending = false;
+    this._hydroClipmapUrl = undefined;
+    this._pmtilesHydroArchive = undefined;
+    this._pmtilesWaterClassificationProvider = undefined;
+    this._toroidalHydroClipmap = undefined;
     this._compositeWaterClassificationProvider = undefined;
     // Rebuilt in place each frame: the providers the water mask currently
     // composites, kept here so `beginFrame` allocates nothing.
@@ -462,6 +475,71 @@ class Globe {
     this.enableNightLights = true;
 
     /**
+     * Normalized `[0, 1]` surface snow accumulation fraction across dry terrain.
+     * When `0.0` (default), no snow weathering is compiled or applied unless
+     * precipitation snow accumulation is active.
+     *
+     * @type {number}
+     * @default 0.0
+     */
+    this.snowCover = 0.0;
+
+    /**
+     * Normalized `[0, 1]` porous rain wetness, puddle Fresnel, and cliff runnel
+     * intensity across terrain. Default `0.0` leaves the render unchanged.
+     *
+     * @type {number}
+     * @default 0.0
+     */
+    this.surfaceWetness = 0.0;
+
+    /**
+     * Normalized `[0, 1]` Airy wave-optical primary (`42 deg`) and secondary
+     * (`51 deg`) rainbow intensity over sunlit distant rain/mist. Default `0.0`.
+     *
+     * @type {number}
+     * @default 0.0
+     */
+    this.rainbowStrength = 0.0;
+
+    /**
+     * Opt-in ENU tangent-space RTE terrain PBR detail synthesis (biplanar cliff
+     * rock strata, slope/aspect snowline, and wet shoreline). Default `false`
+     * keeps baseline imagery rendering unchanged.
+     *
+     * @type {boolean}
+     * @default false
+     */
+    this.enableTerrainPbrSynthesis = false;
+
+    /**
+     * Slope-driven rock/cliff strata blend strength in `[0, 1]` when
+     * {@link Globe#enableTerrainPbrSynthesis} is enabled.
+     *
+     * @type {number}
+     * @default 0.65
+     */
+    this.terrainPbrCliffStrength = 0.65;
+
+    /**
+     * Nominal elevation (meters) for alpine snowline onset when
+     * {@link Globe#enableTerrainPbrSynthesis} is enabled.
+     *
+     * @type {number}
+     * @default 2400.0
+     */
+    this.terrainPbrSnowlineMeters = 2400.0;
+
+    /**
+     * Coastline water-mask SDF wet-shoreline transition width in normalized
+     * mask units when {@link Globe#enableTerrainPbrSynthesis} is enabled.
+     *
+     * @type {number}
+     * @default 0.18
+     */
+    this.terrainPbrWetShoreWidth = 0.18;
+
+    /**
      * Multiplier for night-side city light emission brightness.
      * Higher values = brighter city lights. 0 = no emission.
      * <p>
@@ -486,16 +564,11 @@ class Globe {
      * port of WebGL's <code>computeWaterColor</code>. This matches WebGL.
      * </p>
      * <p>
-     * When <code>true</code>, WebGPU renders its additive enhanced styling:
-     * foam/whitecaps layered over the full-strength wave-perturbed
-     * highlight composite (with the deep-colour / Fresnel / reflectivity /
-     * foam-threshold / darkening dials below). This is a WebGPU-only look with
-     * no WebGL equivalent, so it is opt-in.
-     * </p>
-     * <p>
-     * The WebGL backend ignores this flag (it has no enhanced path); its water
-     * is always the classic look. A runtime change takes effect on the next
-     * frame without a reload.
+     * When <code>true</code>, both WebGPU and WebGL2 (Tier 1) apply additive
+     * enhanced ocean styling: deep-water tinting/darkening, Schlick Fresnel sky
+     * reflection, crest subsurface scatter, and wave-slope whitecap foam.
+     * Off by default so the default globe stays visually identical to baseline.
+     * A runtime change takes effect on the next frame without a reload.
      * </p>
      * @type {boolean}
      * @default false
@@ -1102,6 +1175,78 @@ class Globe {
   }
 
   /**
+   * URL of an on-demand Hilbert-indexed PMTiles v3 hydrography and bathymetry
+   * archive feeding {@link PMTilesWaterAndBathymetryProvider} and the 5-ring
+   * toroidal clipmap ({@link ToroidalHydroClipmap}). Setting an empty string or
+   * <code>undefined</code> detaches the archive and restores per-tile masks.
+   *
+   * @type {string|undefined}
+   * @default undefined
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  get hydroClipmapUrl() {
+    return this._hydroClipmapUrl;
+  }
+
+  set hydroClipmapUrl(value) {
+    const normalized =
+      typeof value === "string" && value.trim().length > 0
+        ? value.trim()
+        : undefined;
+    if (normalized === this._hydroClipmapUrl) {
+      return;
+    }
+    this._hydroClipmapUrl = normalized;
+    if (
+      defined(this._toroidalHydroClipmap) &&
+      !this._toroidalHydroClipmap.isDestroyed()
+    ) {
+      this._toroidalHydroClipmap.destroy();
+    }
+    this._toroidalHydroClipmap = undefined;
+    this._pmtilesHydroArchive = undefined;
+    this._pmtilesWaterClassificationProvider = undefined;
+    if (defined(normalized)) {
+      const archive = new PMTilesHydroArchive({ url: normalized });
+      const provider = PMTilesWaterAndBathymetryProvider.fromArchive(archive);
+      this._pmtilesHydroArchive = archive;
+      this._pmtilesWaterClassificationProvider = provider;
+      this._toroidalHydroClipmap = new ToroidalHydroClipmap({
+        archive,
+        pmtilesProvider: provider,
+      });
+    }
+    this._surface.invalidateAllTiles();
+  }
+
+  /**
+   * Active 5-ring geodetic toroidal hydrography and bathymetry clipmap manager,
+   * created automatically when {@link Globe#hydroClipmapUrl} is configured or
+   * assigned directly for custom/offline archives.
+   *
+   * @type {ToroidalHydroClipmap|undefined}
+   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+   */
+  get toroidalHydroClipmap() {
+    return this._toroidalHydroClipmap;
+  }
+
+  set toroidalHydroClipmap(value) {
+    if (value === this._toroidalHydroClipmap) {
+      return;
+    }
+    if (
+      defined(this._toroidalHydroClipmap) &&
+      !this._toroidalHydroClipmap.isDestroyed()
+    ) {
+      this._toroidalHydroClipmap.destroy();
+    }
+    this._toroidalHydroClipmap = value ?? undefined;
+    this._pmtilesHydroArchive = value?.archive ?? undefined;
+    this._surface.invalidateAllTiles();
+  }
+
+  /**
    * The night-side imagery blended in past the terminator.
    * <p>
    * <code>true</code>, the default, uses the night pyramid bundled with the
@@ -1574,6 +1719,9 @@ class Globe {
       terrainProvider.hasWaterMask;
     const globalWaterActive =
       this._globalWaterMask && defined(this._globalWaterClassificationProvider);
+    const pmtilesWaterActive = defined(
+      this._pmtilesWaterClassificationProvider,
+    );
     // The lake and river layers add to a water mask that the terrain or the
     // coastline dataset supplies; on their own they create none. That keeps
     // `lakeWaterMask` at the meaning it shipped with: over terrain without a
@@ -1582,16 +1730,18 @@ class Globe {
       terrainHasWaterMask || globalWaterActive,
     );
     const lakeWaterActive =
-      waterLayersHaveMask &&
+      (waterLayersHaveMask || pmtilesWaterActive) &&
       this._lakeWaterMask &&
       defined(this._lakeWaterClassificationProvider);
     const riverWaterActive =
-      waterLayersHaveMask &&
+      (waterLayersHaveMask || pmtilesWaterActive) &&
       this._riverWaterMask &&
       defined(this._riverWaterClassificationProvider);
     const hasWaterMask = terrainHasWaterMask || globalWaterActive;
+    const effectiveHasWaterMask =
+      hasWaterMask || pmtilesWaterActive || defined(this._toroidalHydroClipmap);
 
-    if (hasWaterMask && this._oceanNormalMapResourceDirty) {
+    if (effectiveHasWaterMask && this._oceanNormalMapResourceDirty) {
       // url changed, load new normal map asynchronously
       this._oceanNormalMapResourceDirty = false;
       const oceanNormalMapResource = this._oceanNormalMapResource;
@@ -1651,7 +1801,7 @@ class Globe {
         mode === SceneMode.SCENE3D
           ? this._zoomedOutOceanSpecularIntensity
           : 0.0;
-      tileProvider.hasWaterMask = hasWaterMask;
+      tileProvider.hasWaterMask = effectiveHasWaterMask;
       tileProvider.showWaterEffect = this.showWaterEffect;
       // Mirror the loaded global, lake, or composite provider while active;
       // undefined leaves the default water-mask upload path untouched.
@@ -1665,6 +1815,9 @@ class Globe {
       }
       if (riverWaterActive) {
         activeWaterProviders.push(this._riverWaterClassificationProvider);
+      }
+      if (pmtilesWaterActive) {
+        activeWaterProviders.push(this._pmtilesWaterClassificationProvider);
       }
 
       const waterRegions = this._water?.regions;
@@ -1707,12 +1860,41 @@ class Globe {
         this._globalBathymetryTensor,
       );
       this._compositeWaterClassificationProvider?.setWaterRegions(waterRegions);
+      if (defined(this._toroidalHydroClipmap)) {
+        this._toroidalHydroClipmap.setProviders({
+          archive:
+            this._pmtilesHydroArchive ?? this._toroidalHydroClipmap.archive,
+          pmtilesProvider: this._pmtilesWaterClassificationProvider ?? null,
+          classificationProvider:
+            tileProvider.waterClassificationProvider ?? null,
+          waterRegions: waterRegions ?? null,
+        });
+        const camCarto = frameState?.camera?.positionCartographic;
+        if (defined(camCarto)) {
+          this._toroidalHydroClipmap.updateForCamera(
+            camCarto.longitude,
+            camCarto.latitude,
+            undefined,
+            frameState,
+          );
+        }
+      }
+      tileProvider.toroidalHydroClipmap = this._toroidalHydroClipmap;
       // A region added, removed or edited (markDirty) after tiles were built:
-      // rebuild their masks so the change shows within a frame.
+      // rebuild their masks so the change shows within a frame, except when the
+      // toroidal hydrography clipmap is actively streaming the updated region strip.
       const waterRegionsVersion = waterRegions?.version ?? 0;
       if (waterRegionsVersion !== this._waterRegionsVersionSeen) {
         this._waterRegionsVersionSeen = waterRegionsVersion;
-        surface.invalidateAllTiles();
+        const toroidalClipmapActive =
+          Boolean(this._toroidalHydroClipmap) &&
+          shouldSkipToroidalTileInvalidation(
+            frameState,
+            this._toroidalHydroClipmap,
+          );
+        if (!toroidalClipmapActive) {
+          surface.invalidateAllTiles();
+        }
       }
       tileProvider.waterClassificationProvider?.beginFrameBudget?.();
       tileProvider.oceanNormalMap = this._oceanNormalMap;
@@ -1781,6 +1963,7 @@ class Globe {
       } else {
         tileProvider._webgpuGlobePickColor = undefined;
       }
+      tileProvider._globePickColor = tileProvider._webgpuGlobePickColor;
       tileProvider.undergroundColor = this._undergroundColor;
       tileProvider.undergroundColorAlphaByDistance =
         this._undergroundColorAlphaByDistance;
@@ -1798,6 +1981,13 @@ class Globe {
       // nothing here decides what off looks like.
       tileProvider.enableNightLights = this.enableNightLights;
       tileProvider.nightIntensity = this.nightIntensity;
+      tileProvider.snowCover = this.snowCover;
+      tileProvider.surfaceWetness = this.surfaceWetness;
+      tileProvider.rainbowStrength = this.rainbowStrength;
+      tileProvider.enableTerrainPbrSynthesis = this.enableTerrainPbrSynthesis;
+      tileProvider.terrainPbrCliffStrength = this.terrainPbrCliffStrength;
+      tileProvider.terrainPbrSnowlineMeters = this.terrainPbrSnowlineMeters;
+      tileProvider.terrainPbrWetShoreWidth = this.terrainPbrWetShoreWidth;
       tileProvider.enableEnhancedOcean = this.enableEnhancedOcean;
       tileProvider.oceanDeepColor = this.oceanDeepColor;
       tileProvider.oceanFresnelPower = this.oceanFresnelPower;
@@ -1855,6 +2045,11 @@ class Globe {
         tileProvider.oceanTideExaggeration =
           waterOcean?.tideExaggeration ?? 1.0;
         tileProvider.oceanTideCallback = waterOcean?.tideCallback;
+        tileProvider.oceanTideAtlas = waterOcean?.tideAtlas;
+        tileProvider.oceanHarmonicTideModel = waterOcean?.harmonicTideModel;
+        tileProvider.oceanTideModel = waterOcean?._tideModel;
+        tileProvider._oceanPrimitive = waterOcean?._primitive;
+        tileProvider.oceanPrimitiveEnabled = Boolean(waterOcean?.enabled);
         tileProvider.oceanMeanSeaLevelPressure =
           waterOcean?.meanSeaLevelPressure ?? 1013.25;
         const camHeight =
@@ -1870,13 +2065,27 @@ class Globe {
           water.submersibleLightIntensity;
         tileProvider.waterBathymetricReliefBoost = water.bathymetricReliefBoost;
         tileProvider.waterEmergenceWetness = emergenceWetness;
+        const hasWakeEmitters = Boolean(
+          water.vesselWakeEnabled &&
+          water.vesselWakeIntensity > 0.0 &&
+          water.vesselWakeEmitters.length > 0,
+        );
         tileProvider.waterVesselWakeIntensity = water.vesselWakeEnabled
           ? water.vesselWakeIntensity
           : 0.0;
+        tileProvider.waterVesselWakeEmittersWired = hasWakeEmitters;
+        tileProvider.waterVesselWakeEmitters = hasWakeEmitters
+          ? water.vesselWakeEmitters
+          : undefined;
+        tileProvider.waterWakeSource = hasWakeEmitters ? water : undefined;
         tileProvider.waterNearSurfaceTransparency =
           water.nearSurfaceTransparency;
         tileProvider.waterDiveDepthMeters = water.diveDepthMeters;
         tileProvider.waterDisableCollision = water.disableWaterCollision;
+        if (this.enableEnhancedOcean || tileProvider.oceanPrimitiveEnabled) {
+          frameState._globeSceneWaterTileProvider = tileProvider;
+          frameState._globeSceneWaterFrame = frameState.frameNumber;
+        }
       } else if (this._waterMirrorsWritten) {
         this._waterMirrorsWritten = false;
         resetGlobeWaterMirrors(tileProvider);
@@ -1964,6 +2173,13 @@ class Globe {
     // and owns no GPU resources unless the volumetric path ran.
     this._defaultCloudCollection =
       this._defaultCloudCollection && this._defaultCloudCollection.destroy();
+    if (
+      defined(this._toroidalHydroClipmap) &&
+      !this._toroidalHydroClipmap.isDestroyed()
+    ) {
+      this._toroidalHydroClipmap.destroy();
+    }
+    this._toroidalHydroClipmap = undefined;
     return destroyObject(this);
   }
 }

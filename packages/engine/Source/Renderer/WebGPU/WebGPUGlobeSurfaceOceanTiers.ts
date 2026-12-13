@@ -361,6 +361,8 @@ export interface OceanTierHostSlice {
   readonly _underwaterOpticsEnabled?: boolean;
   readonly _waterProviderParityEnabled?: boolean;
   readonly _toroidalClipmapEnabled?: boolean;
+  readonly _surfaceWeatheringEnabled?: boolean;
+  readonly _terrainPbrSynthesisEnabled?: boolean;
 }
 
 /** Host surface needed to look up a prior ocean tier's cached pipeline. */
@@ -413,7 +415,11 @@ export function withOceanTier<T extends OceanTierHostSlice>(
     _underwaterOpticsEnabled: underwater,
     _waterProviderParityEnabled: waterProviderParity,
     ...(!enhanced && !underwater && !waterProviderParity
-      ? { _toroidalClipmapEnabled: false }
+      ? {
+          _toroidalClipmapEnabled: false,
+          _surfaceWeatheringEnabled: false,
+          _terrainPbrSynthesisEnabled: false,
+        }
       : null),
   });
 }

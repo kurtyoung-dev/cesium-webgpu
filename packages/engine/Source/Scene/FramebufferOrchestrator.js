@@ -29,6 +29,8 @@ function updateAndClearFramebuffers(scene, passState, clearColor) {
     return;
   }
 
+  context.uniformState.transmissionTexture = context.defaultTexture;
+
   const passes = frameState.passes;
   const picking = passes.pick || passes.pickVoxel;
   if (defined(view.globeDepth)) {

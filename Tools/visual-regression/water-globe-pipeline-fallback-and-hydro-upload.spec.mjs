@@ -95,7 +95,12 @@ function swap(basename, anchor, replacement, label) {
 
 const RENDERER_REAL = [
   "WebGPUGlobeSurfaceRenderer.ts",
+  "WebGPUGlobeFrameEffectsBindGroups.ts",
+  "WebGPUGlobeWaterAndMaterialBindGroups.ts",
+  "WebGPUGlobeTilePassBatcher.ts",
+  "WebGPUGlobeCaptureAndWireframeCommands.ts",
   "WebGPUGlobeSurfacePipelines.ts",
+  "WebGPUGlobeDerivedPassPipelines.ts",
   "WebGPUGlobeSurfacePipelineKey.ts",
   "WebGPUGlobeSurfaceShaders.ts",
   "WebGPUGlobeSurfaceTypes.ts",
@@ -105,9 +110,13 @@ const RENDERER_REAL = [
   "WebGPUShaderPreprocessor.ts",
   "WebGPUShaderDefines.ts",
   "WebGPURenderPipelineCache.ts",
+  "WebGPURenderPipelineTypes.ts",
+  "WebGPURenderPipelineDescriptorBuilder.ts",
+  "WebGPURenderPipelineAsyncWarmup.ts",
   "WebGPUDeviceInvalidationBus.ts",
   "AsyncResourceMonitor.ts",
   "WebGLStubTexture.ts",
+  "WebGLStubTextureUploadHelpers.ts",
   "WebGLStateConverters.ts",
   "defined.js",
 ];
@@ -1043,9 +1052,9 @@ nodeTest(
 
     const missingClear = await importGraph([
       swap(
-        "WebGPUGlobeSurfaceRenderer.ts",
-        "  private _applyWaterProviderParityState(enabled: boolean): void {\n    if (this._waterProviderParityEnabled === enabled) {\n      return;\n    }\n    this._waterProviderParityEnabled = enabled;\n    if (this._enhancedOceanEnabled) {\n      return;\n    }\n    stashResolvedPipelinesAsFallback(\n      this._pipelineCache,\n      this._fallbackPipelineCache,\n    );\n    this._pipelineCache.clear();\n    this._oceanTier.invalidate();\n    this._wireframePipelineCache.clear();\n    this._debugFragmentPipelineCache.clear();\n    this._capturePipelineCache.clear();\n    this._materialPipelineCache.clear();\n    this._debugFragmentShaderModules.clear();\n    this._clipDistancesShaderModules.clear();\n  }",
-        "  private _applyWaterProviderParityState(enabled: boolean): void {\n    if (this._waterProviderParityEnabled === enabled) {\n      return;\n    }\n    this._waterProviderParityEnabled = enabled;\n    if (this._enhancedOceanEnabled) {\n      return;\n    }\n    stashResolvedPipelinesAsFallback(\n      this._pipelineCache,\n      this._fallbackPipelineCache,\n    );\n    this._pipelineCache.clear();\n    this._oceanTier.invalidate();\n    this._wireframePipelineCache.clear();\n    this._debugFragmentPipelineCache.clear();\n    this._capturePipelineCache.clear();\n    this._materialPipelineCache.clear();\n    this._clipDistancesShaderModules.clear();\n  }",
+        "WebGPUGlobeFrameEffectsBindGroups.ts",
+        "export function clearGlobeSecondaryPipelineCaches(\n  host: GlobeFrameEffectsAndLifecycleHost,\n): void {\n  host._wireframePipelineCache.clear();\n  host._debugFragmentPipelineCache.clear();\n  host._capturePipelineCache.clear();\n  host._materialPipelineCache.clear();\n  host._debugFragmentShaderModules.clear();\n  host._clipDistancesShaderModules.clear();\n}",
+        "export function clearGlobeSecondaryPipelineCaches(\n  host: GlobeFrameEffectsAndLifecycleHost,\n): void {\n  host._wireframePipelineCache.clear();\n  host._debugFragmentPipelineCache.clear();\n  host._capturePipelineCache.clear();\n  host._materialPipelineCache.clear();\n  host._clipDistancesShaderModules.clear();\n}",
         "missing-wpp-debug-clear",
       ),
     ]);

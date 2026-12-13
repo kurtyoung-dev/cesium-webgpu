@@ -16,23 +16,17 @@ import { WebGPUMipmapGenerator } from "./WebGPUMipmapGenerator.js";
 import ReprojectWebMercatorWGSL from "../../Shaders/WebGPU/ReprojectWebMercator.js";
 
 // Lazily-allocated mipmap generator, shared across reprojection calls
-// on the same device. Allocated on first use so contexts that never
-// reproject don't pay for it. The generator caches per-format pipelines
-// internally.
-let _reprojMipmapGenerator: WebGPUMipmapGenerator | null = null;
-let _reprojMipmapGeneratorDevice: GPUDevice | null = null;
+// per GPUDevice so multi-context / multi-device scenes stay isolated.
+let _reprojMipmapGenerators = new WeakMap<GPUDevice, WebGPUMipmapGenerator>();
 function ensureReprojectionMipmapGenerator(
   device: GPUDevice,
 ): WebGPUMipmapGenerator {
-  if (
-    _reprojMipmapGenerator !== null &&
-    _reprojMipmapGeneratorDevice === device
-  ) {
-    return _reprojMipmapGenerator;
+  let gen = _reprojMipmapGenerators.get(device);
+  if (!gen) {
+    gen = new WebGPUMipmapGenerator(device);
+    _reprojMipmapGenerators.set(device, gen);
   }
-  _reprojMipmapGenerator = new WebGPUMipmapGenerator(device);
-  _reprojMipmapGeneratorDevice = device;
-  return _reprojMipmapGenerator;
+  return gen;
 }
 
 /**
@@ -56,10 +50,19 @@ interface ReprojectCache {
   bindGroupLayout: GPUBindGroupLayout;
   sampler: GPUSampler;
   uniformBuffer: GPUBuffer;
+  uniformScratch: Float32Array;
+  batchUniformBuffers: GPUBuffer[];
 }
 
-let _cache: ReprojectCache | null = null;
-let _cacheDevice: GPUDevice | null = null;
+interface ReprojectBatchState {
+  encoder: GPUCommandEncoder;
+  slotsUsed: number;
+}
+
+const MAX_REPROJECT_BATCH_SLOTS = 32;
+let _cacheByDevice = new WeakMap<GPUDevice, ReprojectCache>();
+let _batchByDevice = new WeakMap<GPUDevice, ReprojectBatchState>();
+const _trackedCaches = new Set<ReprojectCache>();
 
 /**
  * Returns the format string for the output texture. WebGPU imagery textures
@@ -70,13 +73,9 @@ function getOutputFormat(): GPUTextureFormat {
 }
 
 function ensureCache(device: GPUDevice): ReprojectCache {
-  // Invalidate cache if device changed (e.g., split-screen with separate contexts)
-  if (_cache !== null && _cacheDevice === device) {
-    return _cache;
-  }
-  if (_cache !== null) {
-    _cache.uniformBuffer.destroy();
-    _cache = null;
+  const existing = _cacheByDevice.get(device);
+  if (existing) {
+    return existing;
   }
 
   const shaderModule = device.createShaderModule({
@@ -124,16 +123,58 @@ function ensureCache(device: GPUDevice): ReprojectCache {
     addressModeV: "clamp-to-edge",
   });
 
-  // 16 bytes: 4 × f32
+  const REPROJECT_UNIFORM_FLOATS = 8;
+  const REPROJECT_UNIFORM_BYTES = REPROJECT_UNIFORM_FLOATS * 4;
+
+  // 32 bytes: 4 × f32 projection params + preserveAlpha flag + 3 pad floats
   const uniformBuffer = device.createBuffer({
     label: "ReprojectWebMercator Uniforms",
-    size: 16,
+    size: REPROJECT_UNIFORM_BYTES,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
 
-  _cache = { pipeline, bindGroupLayout, sampler, uniformBuffer };
-  _cacheDevice = device;
-  return _cache;
+  const entry: ReprojectCache = {
+    pipeline,
+    bindGroupLayout,
+    sampler,
+    uniformBuffer,
+    uniformScratch: new Float32Array(REPROJECT_UNIFORM_FLOATS),
+    batchUniformBuffers: [],
+  };
+  _cacheByDevice.set(device, entry);
+  _trackedCaches.add(entry);
+  return entry;
+}
+
+/**
+ * Begin an explicit imagery reprojection command batch for `device`.
+ * Subsequent `reprojectWebMercatorWebGPU` calls encode into the shared encoder
+ * until `flushImageryReprojectionBatch(device)` submits once.
+ */
+export function beginImageryReprojectionBatch(device: GPUDevice): void {
+  if (_batchByDevice.has(device)) {
+    return;
+  }
+  _batchByDevice.set(device, {
+    encoder: device.createCommandEncoder({
+      label: "ReprojectWebMercator_BatchEncoder",
+    }),
+    slotsUsed: 0,
+  });
+}
+
+/**
+ * Submit any queued reprojection + mipmap passes in `device`'s active batch.
+ */
+export function flushImageryReprojectionBatch(device: GPUDevice): void {
+  const batch = _batchByDevice.get(device);
+  if (!batch) {
+    return;
+  }
+  _batchByDevice.delete(device);
+  if (batch.slotsUsed > 0) {
+    device.queue.submit([batch.encoder.finish()]);
+  }
 }
 
 /**
@@ -154,31 +195,70 @@ export function reprojectWebMercatorWebGPU(
   height: number,
   southLatitude: number,
   northLatitude: number,
+  sharedEncoder?: GPUCommandEncoder,
+  preserveAlpha: boolean = false,
 ): GPUTexture {
   const cache = ensureCache(device);
 
   // Compute Mercator Y bounds
-  const sinSouth = Math.sin(southLatitude);
+  const sinSouth = Math.max(
+    -0.999999,
+    Math.min(0.999999, Math.sin(southLatitude)),
+  );
   const southMercatorY = 0.5 * Math.log((1.0 + sinSouth) / (1.0 - sinSouth));
-  const sinNorth = Math.sin(northLatitude);
+  const sinNorth = Math.max(
+    -0.999999,
+    Math.min(0.999999, Math.sin(northLatitude)),
+  );
   const northMercatorY = 0.5 * Math.log((1.0 + sinNorth) / (1.0 - sinNorth));
-  const oneOverMercHeight = 1.0 / (northMercatorY - southMercatorY);
+  const oneOverMercHeight =
+    1.0 / Math.max(1e-12, northMercatorY - southMercatorY);
 
-  // Write uniforms
-  const uniformData = new Float32Array([
-    southLatitude,
-    northLatitude,
-    southMercatorY,
-    oneOverMercHeight,
-  ]);
-  device.queue.writeBuffer(cache.uniformBuffer, 0, uniformData);
+  const activeBatch = _batchByDevice.get(device);
+  let batch =
+    !sharedEncoder || sharedEncoder === activeBatch?.encoder
+      ? activeBatch
+      : undefined;
+  if (batch && !sharedEncoder && batch.slotsUsed >= MAX_REPROJECT_BATCH_SLOTS) {
+    flushImageryReprojectionBatch(device);
+    beginImageryReprojectionBatch(device);
+    batch = _batchByDevice.get(device);
+  }
 
-  // Allocate the output with a full mipmap chain. The reprojected texture
-  // feeds the globe-tile sampler at orbital altitudes where one fragment can
-  // cover many texels; with only level 0 present the sampler point-samples it
-  // and produces severe aliasing plus a brightness drop, because the alias
-  // pattern under-samples bright pixels. `uploadImageSource` in
-  // WebGPUGlobeSurfaceTextures.ts allocates its chain for the same reason.
+  let targetUniformBuffer = cache.uniformBuffer;
+  if (batch) {
+    const slotIdx = batch.slotsUsed++;
+    if (slotIdx > 0) {
+      while (cache.batchUniformBuffers.length < slotIdx) {
+        cache.batchUniformBuffers.push(
+          device.createBuffer({
+            label: "ReprojectWebMercator BatchUniform",
+            size: 32,
+            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+          }),
+        );
+      }
+      targetUniformBuffer = cache.batchUniformBuffers[slotIdx - 1];
+    }
+  }
+
+  // Write uniforms via pre-allocated scratch view
+  const uniformData = cache.uniformScratch;
+  uniformData[0] = southLatitude;
+  uniformData[1] = northLatitude;
+  uniformData[2] = southMercatorY;
+  uniformData[3] = oneOverMercHeight;
+  uniformData[4] = preserveAlpha ? 1.0 : 0.0;
+  uniformData[5] = 0.0;
+  uniformData[6] = 0.0;
+  uniformData[7] = 0.0;
+  device.queue.writeBuffer(
+    targetUniformBuffer,
+    0,
+    uniformData as Float32Array<ArrayBuffer>,
+  );
+
+  // Allocate the output with a full mipmap chain.
   const mipLevelCount = Math.floor(Math.log2(Math.max(width, height))) + 1;
   const outputTexture = device.createTexture({
     label: "ReprojectWebMercator Output",
@@ -201,30 +281,29 @@ export function reprojectWebMercatorWebGPU(
     label: "ReprojectWebMercator BindGroup",
     layout: cache.bindGroupLayout,
     entries: [
-      { binding: 0, resource: { buffer: cache.uniformBuffer } },
+      { binding: 0, resource: { buffer: targetUniformBuffer } },
       { binding: 1, resource: sourceView },
       { binding: 2, resource: cache.sampler },
     ],
   });
 
-  // Execute render pass — target ONLY mip level 0; the rest of the chain
-  // is filled in by `WebGPUMipmapGenerator.generateMipmapsAndSubmit`
-  // below. Without `baseMipLevel: 0, mipLevelCount: 1` the view would
-  // cover the whole chain, which the render attachment rejects.
+  // Execute render pass targeting mip level 0; remaining mips follow in the same encoder.
   const outputView = outputTexture.createView({
     label: "ReprojectWebMercator OutputView",
     baseMipLevel: 0,
     mipLevelCount: 1,
   });
 
-  const encoder = device.createCommandEncoder({
-    label: "ReprojectWebMercator Encoder",
-  });
+  const ownsEncoder = !sharedEncoder && !batch;
+  const encoder =
+    sharedEncoder ??
+    batch?.encoder ??
+    device.createCommandEncoder({
+      label: "ReprojectWebMercator Encoder",
+    });
 
   // Alpha clears to 1.0 rather than 0.0 so an unwritten texel cannot collapse
-  // the downstream composite to zero through `tex.a * effectiveAlpha`. The
-  // full-screen triangle covers every texel, so this only becomes load-bearing
-  // if a `discard` path is ever added to the fragment shader.
+  // the downstream composite to zero through `tex.a * effectiveAlpha`.
   const pass = encoder.beginRenderPass({
     label: "ReprojectWebMercator RenderPass",
     colorAttachments: [
@@ -242,17 +321,17 @@ export function reprojectWebMercatorWebGPU(
   pass.draw(3); // Full-screen triangle
   pass.end();
 
-  device.queue.submit([encoder.finish()]);
-
-  // Fill mip levels 1..N from the freshly-rendered level 0. The generator is
-  // instantiated lazily per device and caches per-format pipelines, so
-  // repeated reprojection calls reuse the same shader.
   if (mipLevelCount > 1) {
-    ensureReprojectionMipmapGenerator(device).generateMipmapsAndSubmit(
+    ensureReprojectionMipmapGenerator(device).generateMipmaps(
       outputTexture,
       getOutputFormat(),
       mipLevelCount,
+      encoder,
     );
+  }
+
+  if (ownsEncoder) {
+    device.queue.submit([encoder.finish()]);
   }
 
   return outputTexture;
@@ -360,6 +439,7 @@ export function uploadAndReprojectMercatorImage(
   height: number,
   southLatitude: number,
   northLatitude: number,
+  preserveAlpha: boolean = false,
 ): { mercator: GPUTexture; reprojected: GPUTexture } {
   if (
     typeof HTMLImageElement !== "undefined" &&
@@ -402,17 +482,24 @@ export function uploadAndReprojectMercatorImage(
     { width, height },
   );
 
+  const batch = _batchByDevice.get(device);
+  const sharedEncoder =
+    batch?.encoder ??
+    device.createCommandEncoder({
+      label: "ImageryMercatorUploadAndReproject",
+    });
+
   if (mipLevelCount > 1) {
-    ensureReprojectionMipmapGenerator(device).generateMipmapsAndSubmit(
+    ensureReprojectionMipmapGenerator(device).generateMipmaps(
       mercator,
       getOutputFormat(),
       mipLevelCount,
+      sharedEncoder,
     );
   }
 
-  // Reproject from the Mercator texture into a Geographic-projection
-  // output. `reprojectWebMercatorWebGPU` allocates the destination
-  // texture with its own mip chain.
+  // Reproject from the Mercator texture into a Geographic-projection output on
+  // the same command encoder.
   const reprojected = reprojectWebMercatorWebGPU(
     device,
     mercator,
@@ -420,7 +507,13 @@ export function uploadAndReprojectMercatorImage(
     height,
     southLatitude,
     northLatitude,
+    sharedEncoder,
+    preserveAlpha,
   );
+
+  if (!batch) {
+    device.queue.submit([sharedEncoder.finish()]);
+  }
 
   return { mercator, reprojected };
 }
@@ -438,10 +531,33 @@ export function initWebGPUImageryReprojection(
 /**
  * Destroy cached reprojection resources.
  */
-export function destroyWebGPUImageryReprojectionResources(): void {
-  if (_cache !== null) {
-    _cache.uniformBuffer.destroy();
-    _cache = null;
-    _cacheDevice = null;
+export function destroyWebGPUImageryReprojectionResources(
+  device?: GPUDevice,
+): void {
+  if (device) {
+    _batchByDevice.delete(device);
+    const entry = _cacheByDevice.get(device);
+    if (entry) {
+      entry.uniformBuffer.destroy();
+      for (const b of entry.batchUniformBuffers) {
+        b.destroy();
+      }
+      entry.batchUniformBuffers.length = 0;
+      _trackedCaches.delete(entry);
+      _cacheByDevice.delete(device);
+    }
+    _reprojMipmapGenerators.delete(device);
+    return;
   }
+  for (const entry of _trackedCaches) {
+    entry.uniformBuffer.destroy();
+    for (const b of entry.batchUniformBuffers) {
+      b.destroy();
+    }
+    entry.batchUniformBuffers.length = 0;
+  }
+  _trackedCaches.clear();
+  _cacheByDevice = new WeakMap();
+  _batchByDevice = new WeakMap();
+  _reprojMipmapGenerators = new WeakMap();
 }

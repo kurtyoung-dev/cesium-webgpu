@@ -14,6 +14,10 @@
 // same G-buffer. With the flag at 0, the default, the depth-reconstruction
 // path runs and non-deferred scenes are unchanged.
 
+//>>ifdef SHADER_F16
+enable f16;
+//>>endif
+
 struct VertexOutput {
   @builtin(position) position: vec4<f32>,
   @location(0) uv: vec2<f32>,
@@ -39,36 +43,25 @@ struct SSAOUniforms {
 // layout stays stable across the flag's two states.
 @group(0) @binding(4) var gBufferNormalTexture: texture_2d<f32>;
 
-// Reverse a logarithmic depth sample to hyperbolic
-// window depth [0,1]. Byte-compatible with csm_reverseLogDepth.wgsl / WebGL
-// czm_reverseLogDepth. Only invoked when the renderer-wide log-depth flag is
-// set (frustum.z >= 0.5); the non-log path never calls this.
-fn logDepthReverse(logZ: f32, near: f32, far: f32) -> f32 {
-  if (far <= near) { return logZ; }
-  let log2FarDepthFromNearPlusOne = log2((far - near) + 1.0);
-  let depthFromNear = exp2(logZ * log2FarDepthFromNearPlusOne) - 1.0;
-  let depthFromCamera = depthFromNear + near;
-  return far * (1.0 - near / depthFromCamera) / (far - near);
-}
+//>>include "chunks/functions/csm_postDepth"
+//>>include "chunks/functions/csm_loadDepthUv"
 
 // Reconstructs inverse projection from viewport to simplified reconstruction
 // For WebGPU, we pass frustum params directly
 fn readDepth(uv: vec2<f32>) -> f32 {
-  // `textureSampleLevel`: this function is called from the SSAO sample
-  // loop which is inside non-uniform control flow (loop bounds, sky
-  // early-exit). `textureSample` requires uniform control flow because
-  // it computes implicit derivatives across the fragment quad. Explicit
-  // level 0 avoids the derivative requirement and validates from any
-  // call site. The depth texture has a single mip; this is byte-
-  // equivalent to the implicit-LOD form.
-  let raw = textureSampleLevel(depthTexture, texSampler, uv, 0.0).r;
-  // Linearize depth from [0,1] to eye-space Z
+  // Unfiltered integer texel fetch via `textureLoad` decouples `depthTexture`
+  // (`unfilterable-float`: 1x depth-only aspect or MSAA `r32float` resolve)
+  // from the shared filtering `texSampler` and validates inside non-uniform
+  // control flow.
+  let raw = loadDepthUv(uv);
   let near = uniforms.frustum.x;
   let far = uniforms.frustum.y;
-  // When renderer-wide log depth is active the depth
-  // attachment holds a logarithmic value; reverse it before linearizing to
-  // match WebGL czm_readDepth → czm_reverseLogDepth. logActive=0 (frustum.z)
-  // leaves the non-log linearization path unchanged.
+  if (uniforms.frustum.z > 1.5) {
+    if (raw <= 0.0) {
+      return far;
+    }
+    return (near * far) / max(near + raw * (far - near), 1e-12);
+  }
   var d = raw;
   if (uniforms.frustum.z > 0.5) {
     d = logDepthReverse(raw, near, far);
@@ -173,12 +166,14 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
 
   let screenCoord = in.uv / texelSize;
   let posEC = pixelToEye(screenCoord);
-  let normalEC = getNormal(posEC, screenCoord);
+  let maxValidDepth = uniforms.frustum.y - lengthCap;
 
-  // Early exit for sky pixels
-  if (posEC.z > -uniforms.frustum.x * 1.1) {
+  // Early exit for sky / far-frustum pixels matching the WebGL stage.
+  if (-posEC.z > maxValidDepth) {
     return vec4<f32>(1.0);
   }
+
+  let normalEC = getNormal(posEC, screenCoord);
 
   // Fetch random rotation from tiled random texture.
   //
@@ -192,7 +187,11 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   let randomVal =
     textureSampleLevel(randomTexture, texSampler, randomUV, 0.0).xy;
 
+  //>>ifdef SHADER_F16
+  var ao: f16 = 0.0h;
+  //>>else
   var ao = 0.0;
+  //>>endif
   let fullSamplePattern = uniforms._pad.x > 0.5;
   // The false branch preserves the historical 8-direction/16-step caps.
   // The true branch leaves both uniform counts unbounded, matching WebGL2.
@@ -246,12 +245,28 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
 
       let cosAngle = dot(normalEC, diffNorm) - bias;
       let distFactor = 1.0 - clamp(dist / lengthCap, 0.0, 1.0);
+      let validSample = select(0.0, 1.0, -samplePos.z <= maxValidDepth);
 
-      ao += max(cosAngle, 0.0) * distFactor;
+      //>>ifdef SHADER_F16
+      ao += f16(max(cosAngle, 0.0) * distFactor * validSample);
+      //>>else
+      ao += max(cosAngle, 0.0) * distFactor * validSample;
+      //>>endif
     }
   }
 
   let executedSampleCount = executedDirectionCount * executedStepCount;
+  //>>ifdef SHADER_F16
+  if (fullSamplePattern) {
+    ao = f16(f32(ao) / f32(executedSampleCount));
+  } else {
+    ao = ao / f16(f32(directionCount * stepCount));
+  }
+  ao = clamp(1.0h - ao * f16(intensity), 0.0h, 1.0h);
+
+  let aoF32 = f32(ao);
+  return vec4<f32>(aoF32, aoF32, aoF32, 1.0);
+  //>>else
   if (fullSamplePattern) {
     ao = ao / f32(executedSampleCount);
   } else {
@@ -260,4 +275,5 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   ao = clamp(1.0 - ao * intensity, 0.0, 1.0);
 
   return vec4<f32>(ao, ao, ao, 1.0);
+  //>>endif
 }

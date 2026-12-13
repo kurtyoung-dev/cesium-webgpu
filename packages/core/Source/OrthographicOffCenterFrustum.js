@@ -92,9 +92,9 @@ class OrthographicOffCenterFrustum {
     this._far = this.far;
 
     this._cullingVolume = new CullingVolume();
-    this._orthographicMatrices = [new Matrix4(), new Matrix4()];
+    this._orthographicMatrices = [new Matrix4(), new Matrix4(), new Matrix4()];
     /** @type {Array<Record<string, (number|undefined)>>} */
-    this._projectionParameters = [{}, {}];
+    this._projectionParameters = [{}, {}, {}];
     this._orthographicMatrix = this._orthographicMatrices[0];
   }
 
@@ -349,7 +349,7 @@ class OrthographicOffCenterFrustum {
     result._bottom = undefined;
     result._near = undefined;
     result._far = undefined;
-    result._projectionParameters = [{}, {}];
+    result._projectionParameters = [{}, {}, {}];
 
     return result;
   }
@@ -455,7 +455,7 @@ function update(frustum, clipSpaceConvention) {
   // the public WebGL default while explicit render paths pass their context.
   clipSpaceConvention = ClipSpaceConvention.normalize(clipSpaceConvention);
   const conventionId = clipSpaceConvention.id;
-  const parameters = frustum._projectionParameters[conventionId];
+  const parameters = (frustum._projectionParameters[conventionId] ??= {});
 
   if (
     frustum.top !== parameters.top ||

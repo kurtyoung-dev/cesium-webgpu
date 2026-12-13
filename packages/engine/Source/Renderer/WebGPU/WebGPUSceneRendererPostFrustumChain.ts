@@ -23,24 +23,32 @@
 
 import type { WebGPUContext } from "./WebGPUContext.js";
 import FeatureRendererKey from "../FeatureRendererKey.js";
+import {
+  beginCloudPreviewFrame,
+  finishCloudPreviewFrame,
+} from "./WebGPUCloudPreviewContinuity.js";
 import type { WebGPUPostProcessPipeline } from "./WebGPUPostProcessPipeline.js";
 import type { WebGPUSceneFramebuffer } from "./WebGPUSceneFramebuffer.js";
 import type { WebGPURenderFrameConfig } from "./WebGPUSceneRenderer.js";
-import { hasEnvironmentalEffectDemand } from "./WebGPUSceneRendererEnvironmentDemand.js";
+import { ensurePostProcessSnapshotTexture } from "./WebGPUSceneRendererEnsureResources.js";
 import {
   invalidateCloudFrameMask,
   reportCloudLifecycleError,
 } from "./WebGPUProceduralCloudRenderer.js";
 import {
   beginResolvedCloudFrameAttempt,
+  executeEnvironmentalEffects,
   finishResolvedCloudFrameAttempt,
+  hasActiveEnvironmentalEffects,
   isPreparedCloudFrameOutcome,
   publishResolvedCloudFrameIbl,
   resolveCloudFramePlan,
+  resolveEnvironmentalFullscreenStages,
   type CloudFrameNegativeReason,
   type CloudFrameOutcomeNegativeReason,
   type CloudFramePreparationOutcome,
   type EnvironmentalCloudFrameOutcome,
+  type PreTonemapHdrEnvironmentalResult,
   type ProceduralCloudFrameRenderer,
   type ResolvedCloudFramePlan,
 } from "./WebGPUSceneRendererEnvironmentalEffects.js";
@@ -75,7 +83,11 @@ export interface PostFrustumChainHost {
   // Draws red wireframes for commands with `debugShowBoundingVolume`. It opens
   // no pass when no command is flagged, leaving ordinary frames unchanged.
   _executeBoundingVolumeDebugPass(config: WebGPURenderFrameConfig): void;
-  _runPostProcessing(config: WebGPURenderFrameConfig): void;
+  _runPostProcessing(
+    config: WebGPURenderFrameConfig,
+    overrideSourceView?: GPUTextureView,
+    overrideSourceTexture?: GPUTexture | null,
+  ): void;
   // Resolves multisampled scene color only when a consumer needs it.
   _ensureSceneColorResolved(context: WebGPUContext): void;
 }
@@ -112,6 +124,7 @@ function createCloudFrameOutcome(
   negativeReason: CloudFrameOutcomeNegativeReason | null,
   displaySnapshotView: GPUTextureView | null = null,
   depthView: GPUTextureView | null = null,
+  fullscreenStages?: EnvironmentalCloudFrameOutcome["fullscreenStages"],
 ): EnvironmentalCloudFrameOutcome {
   return Object.freeze({
     plan,
@@ -120,6 +133,7 @@ function createCloudFrameOutcome(
     negativeReason,
     displaySnapshotView,
     depthView,
+    fullscreenStages,
   });
 }
 
@@ -219,7 +233,24 @@ export function executePostFrustumChain(
   // expression is false and the cloud mask is never requested.
   const cloudAwareRequested =
     godRayEffect?.enabled === true && config.scene.godRayCloudAware === true;
+  const frameStateHdrCheck = config.scene._frameState as {
+    debugShowDepthAsColor?: boolean;
+    debugShowGBufferNormals?: boolean;
+    debugShowFrustums?: boolean;
+    debugShowCommands?: boolean;
+  };
+  const preTonemapHdrEligible =
+    (config.scene as { highDynamicRange?: boolean }).highDynamicRange ===
+      true &&
+    config.usePostProcess === true &&
+    !!host._postProcess &&
+    !frameStateHdrCheck?.debugShowDepthAsColor &&
+    !frameStateHdrCheck?.debugShowGBufferNormals &&
+    !frameStateHdrCheck?.debugShowFrustums &&
+    !frameStateHdrCheck?.debugShowCommands;
+
   const cloudPlan = resolveCloudFramePlan(config, cloudAwareRequested);
+  beginCloudPreviewFrame(context, cloudPlan);
   let cloudAttempt: unknown = null;
   let cloudAttemptFailed = false;
   if (cloudPlan.active) {
@@ -278,9 +309,20 @@ export function executePostFrustumChain(
         cloudRenderer = renderer;
         try {
           context.endCurrentRenderPass?.();
+          const camFrustum = config.scene.camera?.frustum as
+            | { near?: number; far?: number; fov?: number; width?: number }
+            | undefined;
+          const isOrthoFrustum =
+            camFrustum !== undefined &&
+            typeof camFrustum.fov !== "number" &&
+            typeof camFrustum.width === "number";
           cloudDepthView =
             host._sceneFramebuffer?.resolveCloudDepth?.(
               context._currentCommandEncoder!,
+              camFrustum?.near,
+              camFrustum?.far,
+              isOrthoFrustum,
+              true,
             ) ?? context._depthStencilView;
           cloudPreparation = asCloudFramePreparationOutcome(
             renderer.prepareCloudFrameAndEncodeMask(
@@ -291,6 +333,7 @@ export function executePostFrustumChain(
               cloudDepthView,
               cloudPlan.config!,
               cloudPlan.captureRequested,
+              preTonemapHdrEligible ? "rgba16float" : undefined,
             ),
           );
           if (cloudPreparation?.kind === "negative") {
@@ -354,6 +397,53 @@ export function executePostFrustumChain(
       godRayEffect?.setCloudTransmittanceView(cloudPreparation!.maskView);
     }
 
+    let preTonemapHdrResult: PreTonemapHdrEnvironmentalResult | null = null;
+    let preTonemapEnvActive = false;
+    let cloudMaskSettled = false;
+    if (preTonemapHdrEligible) {
+      const preTonemapStages = resolveEnvironmentalFullscreenStages(
+        config,
+        cloudFrame,
+      );
+      if (hasActiveEnvironmentalEffects(config, cloudFrame, preTonemapStages)) {
+        const resolvedColorView =
+          host._sceneFramebuffer?.colorTarget?.getColorTextureView?.(0);
+        const hdrCanvas = (
+          context as unknown as {
+            _canvas?: { width?: number; height?: number };
+          }
+        )._canvas;
+        const hdrW = hdrCanvas?.width ?? 0;
+        const hdrH = hdrCanvas?.height ?? 0;
+        if (resolvedColorView && hdrW > 0 && hdrH > 0) {
+          if (cloudRenderer?.completePreparedCloudMask && cloudPreparation) {
+            cloudRenderer.completePreparedCloudMask(cloudPreparation);
+            cloudMaskSettled = true;
+          }
+          const preTonemapFrame = createCloudFrameOutcome(
+            cloudPlan,
+            cloudRenderer,
+            cloudPreparation,
+            cloudNegativeReason,
+            null,
+            cloudDepthView,
+            preTonemapStages,
+          );
+          preTonemapHdrResult = executeEnvironmentalEffects(
+            config,
+            preTonemapFrame,
+            {
+              preTonemapHdr: true,
+              preTonemapSourceView: resolvedColorView,
+              width: hdrW,
+              height: hdrH,
+            },
+          );
+          preTonemapEnvActive = true;
+        }
+      }
+    }
+
     // Post-processing performs tonemapping, FXAA, and the required
     // scene-to-canvas blit.
     //>>includeStart('debug', pragmas.debug);
@@ -367,79 +457,96 @@ export function executePostFrustumChain(
       );
     }
     //>>includeEnd('debug');
-    host._runPostProcessing(config);
-    if (cloudRenderer?.completePreparedCloudMask && cloudPreparation) {
+    host._runPostProcessing(
+      config,
+      preTonemapHdrResult?.colorView,
+      preTonemapHdrResult?.colorTexture,
+    );
+    if (
+      !cloudMaskSettled &&
+      cloudRenderer?.completePreparedCloudMask &&
+      cloudPreparation
+    ) {
       cloudRenderer.completePreparedCloudMask(cloudPreparation);
     }
 
-    // Full-screen environmental stages consume only a snapshot copied from
-    // this frame's post-processed canvas. A prepared cloud keeps demand alive
-    // after its user request has been consumed above.
-    const preparedLateVisibleCandidate =
-      isPreparedCloudFrameOutcome(cloudFrame);
-    const _anyEnvEffectEnabled =
-      hasEnvironmentalEffectDemand(config.scene, context) ||
-      preparedLateVisibleCandidate;
-    const _ppCtx = context as unknown as {
-      _currentCommandEncoder?: GPUCommandEncoder | null;
-      _postProcessSnapshotTexture?: GPUTexture | null;
-      _postProcessSnapshotView?: GPUTextureView | null;
-      _postProcessSnapshotWidth?: number;
-      _postProcessSnapshotHeight?: number;
-    };
-    const ppEncoder = _ppCtx._currentCommandEncoder;
-    const ppSnapshot = _ppCtx._postProcessSnapshotTexture;
-    let copiedSnapshotView: GPUTextureView | null = null;
-    if (
-      _anyEnvEffectEnabled &&
-      ppEncoder &&
-      ppSnapshot &&
-      _ppCtx._postProcessSnapshotView &&
-      (_ppCtx._postProcessSnapshotWidth ?? 0) > 0 &&
-      (_ppCtx._postProcessSnapshotHeight ?? 0) > 0
-    ) {
-      // Texture copies cannot be encoded while a render pass is active.
-      context.endCurrentRenderPass?.();
-      const canvasTex = (
-        context as unknown as {
-          _context?: { getCurrentTexture: () => GPUTexture };
-        }
-      )._context?.getCurrentTexture();
-      if (canvasTex) {
-        try {
-          ppEncoder.copyTextureToTexture(
-            { texture: canvasTex },
-            { texture: ppSnapshot },
-            {
-              width: _ppCtx._postProcessSnapshotWidth!,
-              height: _ppCtx._postProcessSnapshotHeight!,
-              depthOrArrayLayers: 1,
-            },
-          );
-          copiedSnapshotView = _ppCtx._postProcessSnapshotView;
-        } catch (error: unknown) {
-          reportCloudLifecycleError(
-            context,
-            "Environmental snapshot copy failed.",
-            error,
-          );
+    if (!preTonemapEnvActive) {
+      // Full-screen environmental stages consume only a snapshot copied from
+      // this frame's post-processed canvas. A prepared cloud keeps demand alive
+      // after its user request has been consumed above.
+      const fullscreenStages = resolveEnvironmentalFullscreenStages(
+        config,
+        cloudFrame,
+      );
+      if (fullscreenStages) {
+        ensurePostProcessSnapshotTexture(
+          context,
+          (context as unknown as { _device?: GPUDevice | null })._device,
+        );
+      }
+      const _ppCtx = context as unknown as {
+        _currentCommandEncoder?: GPUCommandEncoder | null;
+        _postProcessSnapshotTexture?: GPUTexture | null;
+        _postProcessSnapshotView?: GPUTextureView | null;
+        _postProcessSnapshotWidth?: number;
+        _postProcessSnapshotHeight?: number;
+      };
+      const ppEncoder = _ppCtx._currentCommandEncoder;
+      const ppSnapshot = _ppCtx._postProcessSnapshotTexture;
+      let copiedSnapshotView: GPUTextureView | null = null;
+      if (
+        fullscreenStages &&
+        ppEncoder &&
+        ppSnapshot &&
+        _ppCtx._postProcessSnapshotView &&
+        (_ppCtx._postProcessSnapshotWidth ?? 0) > 0 &&
+        (_ppCtx._postProcessSnapshotHeight ?? 0) > 0
+      ) {
+        // Texture copies cannot be encoded while a render pass is active.
+        context.endCurrentRenderPass?.();
+        const canvasTex = (
+          context as unknown as {
+            _context?: { getCurrentTexture: () => GPUTexture };
+          }
+        )._context?.getCurrentTexture();
+        if (canvasTex) {
+          try {
+            ppEncoder.copyTextureToTexture(
+              { texture: canvasTex },
+              { texture: ppSnapshot },
+              {
+                width: _ppCtx._postProcessSnapshotWidth!,
+                height: _ppCtx._postProcessSnapshotHeight!,
+                depthOrArrayLayers: 1,
+              },
+            );
+            copiedSnapshotView = _ppCtx._postProcessSnapshotView;
+          } catch (error: unknown) {
+            reportCloudLifecycleError(
+              context,
+              "Environmental snapshot copy failed.",
+              error,
+            );
+          }
         }
       }
+
+      cloudFrame = createCloudFrameOutcome(
+        cloudPlan,
+        cloudRenderer,
+        cloudPreparation,
+        cloudNegativeReason,
+        copiedSnapshotView,
+        cloudDepthView,
+        fullscreenStages,
+      );
+
+      // Environmental effects run after post-processing so their canvas writes
+      // composite over, rather than get overwritten by, the scene-color blit.
+      host._executeEnvironmentalEffects(config, cloudFrame);
     }
-
-    cloudFrame = createCloudFrameOutcome(
-      cloudPlan,
-      cloudRenderer,
-      cloudPreparation,
-      cloudNegativeReason,
-      copiedSnapshotView,
-      cloudDepthView,
-    );
-
-    // Environmental effects run after post-processing so their canvas writes
-    // composite over, rather than get overwritten by, the scene-color blit.
-    host._executeEnvironmentalEffects(config, cloudFrame);
   } finally {
+    finishCloudPreviewFrame(context, cloudPlan);
     if (cloudRenderer?.cancelPreparedCloudFrame && cloudPreparation) {
       try {
         cloudRenderer.cancelPreparedCloudFrame(cloudPreparation);

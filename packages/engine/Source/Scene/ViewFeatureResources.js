@@ -1,5 +1,11 @@
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
 
+const viewFeatures = [
+  FeatureRendererKey.PROCEDURAL_CLOUDS,
+  FeatureRendererKey.FFT_OCEAN,
+  FeatureRendererKey.WEATHER_PARTICLES,
+];
+
 /**
  * @typedef {object} ViewFeatureResourceState
  * @property {boolean} [_releasingFeatureResources]
@@ -13,7 +19,7 @@ import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
 /**
  * Releases resources for one View without starting a cold feature loader.
  * @param {ViewFeatureResourceState} view
- * @param {import("../Renderer/GraphicsContext.js").GraphicsContext} [context]
+ * @param {object} [context]
  */
 export function releaseViewFeatureResources(view, context) {
   if (view._releasingFeatureResources) {
@@ -21,15 +27,16 @@ export function releaseViewFeatureResources(view, context) {
   }
   view._releasingFeatureResources = true;
   try {
-    context ??=
-      /** @type {import("../Renderer/GraphicsContext.js").GraphicsContext|undefined} */ (
-        view.effectiveContext
-      );
-    const status = context?.getFeatureRendererStatus?.(
-      FeatureRendererKey.PROCEDURAL_CLOUDS,
-    );
-    if (status?.kind === "ready") {
-      status.renderer.releaseView?.(view);
+    context ??= /** @type {object|undefined} */ (view.effectiveContext);
+    for (const key of viewFeatures) {
+      try {
+        const status = context?.getFeatureRendererStatus?.(key);
+        if (status?.kind === "ready") {
+          status.renderer.releaseView?.(view);
+        }
+      } catch (error) {
+        reportViewFeatureResourceError(context, error);
+      }
     }
   } catch (error) {
     reportViewFeatureResourceError(context, error);
@@ -76,7 +83,7 @@ export function isViewFeatureResourcesCurrent(view, context) {
 
 /**
  * Fallback for an unavailable context logger, using the context type and short ID.
- * @param {import("../Renderer/GraphicsContext.js").GraphicsContext|undefined} context
+ * @param {object|undefined} context
  * @returns {string}
  */
 function viewFeatureLogPrefix(context) {
@@ -91,13 +98,11 @@ function viewFeatureLogPrefix(context) {
 /**
  * Captures a prior context without blocking a required context replacement.
  * @param {ViewFeatureResourceState} view
- * @returns {import("../Renderer/GraphicsContext.js").GraphicsContext|undefined}
+ * @returns {object|undefined}
  */
 export function captureViewFeatureContext(view) {
   try {
-    return /** @type {import("../Renderer/GraphicsContext.js").GraphicsContext|undefined} */ (
-      view.effectiveContext
-    );
+    return /** @type {object|undefined} */ (view.effectiveContext);
   } catch (error) {
     reportViewFeatureResourceError(undefined, error);
     return undefined;
@@ -106,7 +111,7 @@ export function captureViewFeatureContext(view) {
 
 /**
  * Keeps lifecycle errors visible while allowing ordinary View cleanup to finish.
- * @param {import("../Renderer/GraphicsContext.js").GraphicsContext|undefined} context
+ * @param {object|undefined} context
  * @param {unknown} error
  */
 function reportViewFeatureResourceError(context, error) {

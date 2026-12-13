@@ -303,8 +303,10 @@ test("lost identity, sticky source intent and inert packed eligibility fail the 
     family,
   );
 });
+import { readCloudRendererFamilySourceSync } from "../lib/cloud-renderer-family-source.mjs";
+
 test("production pack computes source intent from resolved config and forecast/caller consume it", () => {
-  const s = read(gpu + "WebGPUProceduralCloudRenderer.ts");
+  const s = readCloudRendererFamilySourceSync();
   assert(
     s.includes(
       "cache.realizedPreviewSourceOff = cloudRealizedPreviewSourceOff(config);",
@@ -331,7 +333,24 @@ test("append-only bit20 ledger and actual registry preserve every previous ident
       assert.equal(engine.defines[table][key], value, key);
   assert.deepEqual(
     Object.keys(E).filter((k) => !(k in before.ShaderDefineExt)),
-    ["CLOUD_REALIZED_PREVIEW", "CLOUD_SINGLE_DECK_FULL"],
+    [
+      "CLOUD_REALIZED_PREVIEW",
+      "CLOUD_SINGLE_DECK_FULL",
+      "WATER_TOROIDAL_CLIPMAP",
+      "OCEAN_ELLIPSOIDAL_CDLOD",
+      "WATER_SCENE_VOLUME",
+      "GLOBE_IMAGERY_ARRAY",
+      "IBL_SH_SUBGROUPS",
+      "PRIMITIVE_LIT_SHADING",
+      "MODEL_SCENE_IBL",
+      "DUAL_SOURCE_OIT",
+      "SHADER_F16",
+      "CLOUD_REVERSE_Z_DEPTH",
+      "GLOBE_SURFACE_WEATHERING",
+      "CLOUD_REGIONAL_WEATHER_COVERAGE",
+      "CLOUD_REGIONAL_CONDENSATE",
+      "CLOUD_REGIONAL_FORMATION_GUIDE",
+    ],
   );
   const ledger = JSON.parse(
     read("Tools/visual-regression/fixtures/shader-registry-layout.json"),

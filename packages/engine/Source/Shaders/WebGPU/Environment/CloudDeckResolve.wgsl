@@ -22,7 +22,12 @@ fn cloudResolveDeck(rayOrigin: vec3<f32>, rayDir: vec3<f32>, sunDir: vec3<f32>,
     visible.y, -rayDir, visibleUp, visible.x, cloud.aerialStrength,
     cloudAirCurvatureRadius(visibleUp, -rayDir),
   );
+//>>ifdef CLOUD_LINEAR_HDR
+  let aerialCol = pow(max(cloud.aerialColor, vec3<f32>(0.0)), vec3<f32>(2.2));
+  var hazed = mix(toneMapped, aerialCol, aerial);
+//>>else
   var hazed = mix(toneMapped, cloud.aerialColor, aerial);
+//>>endif
 
   if ((u32(cloud.qualityFlags) & QF_AERIAL_LUT) != 0u) {
     hazed = cloudPhysicalAerialColor(weightedColor, opacity, hazed,

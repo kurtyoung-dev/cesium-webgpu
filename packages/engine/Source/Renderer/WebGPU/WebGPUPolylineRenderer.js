@@ -50,6 +50,11 @@ import Pass from "../Pass.js";
 // position stream or a WGSL morph branch. SCENE3D stays byte-identical.
 import SceneMode from "../../Scene/SceneMode.js";
 import SceneTransforms from "../../Scene/SceneTransforms.js";
+import {
+  encodeDisableDepthTestDistance,
+  packNearFarScalar,
+} from "./WebGPUCollectionPackHelpers.js";
+import { descriptorToGPU } from "./WebGPUPipelineDescriptorUtils.js";
 import WebGPUBuffer from "./WebGPUBuffer.js";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
 import WebGPUCollectionCameraUB from "./WebGPUCollectionCameraUB.js";
@@ -69,6 +74,10 @@ import {
   isWebGPULogDepthActive,
   isWebGPUPickLogDepthActive,
 } from "./WebGPULogDepth.js";
+import {
+  getSceneNearDepth,
+  resolveSceneDepthStencil,
+} from "./WebGPUDepthConfig.js";
 import {
   createMaterialUploadState,
   uploadMaterialUniformBuffer,
@@ -101,50 +110,6 @@ const VERTICES_PER_SEGMENT = 6;
 // ordinary show/hide changes and streaming gaps. Immediate retirement made a
 // one-frame absence pay synchronous buffer/bind-group recreation on return.
 const MATERIAL_RESOURCE_RETIREMENT_GRACE_FRAMES = 60;
-
-/**
- * Encodes `disableDepthTestDistance` using the same representation as
- * `WebGPUBillboardRenderer.encodeDisableDepthTestDistance`.
- * Maps `Number.POSITIVE_INFINITY` to `-1.0` so the WGSL `<0` always-disable
- * sentinel fires, matching WebGL's sentinel packing convention.
- * Infinity must be handled before the finite-value branch; collapsing it to
- * 0.0 would make the WGSL sentinel branch unreachable.
- */
-function encodeDisableDepthTestDistance(value) {
-  if (typeof value !== "number") {
-    return 0.0;
-  }
-  if (value === Number.POSITIVE_INFINITY) {
-    return -1.0;
-  }
-  if (isFinite(value) && value > 0.0) {
-    return value;
-  }
-  return 0.0;
-}
-
-/**
- * Packs a CesiumJS NearFarScalar
- * (near, nearValue, far, farValue) into four contiguous floats. Mirrors
- * `WebGPUBillboardRenderer.packNearFarScalar`. When `scalar` is undefined, an
- * identity NearFarScalar is written so the shader preserves the baseline for
- * polylines without `translucencyByDistance`.
- */
-function packNearFarScalar(out, offset, scalar, identity) {
-  if (scalar) {
-    out[offset + 0] = typeof scalar.near === "number" ? scalar.near : 0.0;
-    out[offset + 1] =
-      typeof scalar.nearValue === "number" ? scalar.nearValue : identity;
-    out[offset + 2] = typeof scalar.far === "number" ? scalar.far : 1.0e8;
-    out[offset + 3] =
-      typeof scalar.farValue === "number" ? scalar.farValue : identity;
-  } else {
-    out[offset + 0] = 0.0;
-    out[offset + 1] = identity;
-    out[offset + 2] = 1.0e8;
-    out[offset + 3] = identity;
-  }
-}
 
 // Camera UBO: mvpRTE(64) + camHigh(16) + camLow(16) + viewport(8) + pad(8)
 //   + minimumDisableDepthTestDistance(4) + splitPosition(4)
@@ -1143,6 +1108,7 @@ function buildPolylineColorDescriptor(
       module: shaderModule,
       entryPoint: "vertexMain",
       buffers: [SEGMENT_BUFFER_LAYOUT],
+      constants: { OVR_NEAR_DEPTH_NDC: getSceneNearDepth(device) },
     },
     fragment: {
       module: shaderModule,
@@ -1160,17 +1126,20 @@ function buildPolylineColorDescriptor(
     // writes disabled. This draws it over the coplanar flat map instead of
     // z-fighting or being truncated by the map surface. `always` plus no
     // depth write matches the WebGL path.
-    depthStencil: noDepthTest
-      ? {
-          format: depthFormat,
-          depthWriteEnabled: false,
-          depthCompare: "always",
-        }
-      : {
-          format: depthFormat,
-          depthWriteEnabled: true,
-          depthCompare: "less-equal",
-        },
+    depthStencil: resolveSceneDepthStencil(
+      device,
+      noDepthTest
+        ? {
+            format: depthFormat,
+            depthWriteEnabled: false,
+            depthCompare: "always",
+          }
+        : {
+            format: depthFormat,
+            depthWriteEnabled: true,
+            depthCompare: "less-equal",
+          },
+    ),
     // Match the scene-framebuffer MSAA sample count; see
     // WebGPUBillboardRenderer for the rationale.
     multisample: sampleCount > 1 ? { count: sampleCount } : undefined,
@@ -1208,6 +1177,7 @@ function buildPolylineVelocityDescriptor(
       module: shaderModule,
       entryPoint: "vertexVelocityMain",
       buffers: [SEGMENT_BUFFER_LAYOUT, VELOCITY_PREV_SEGMENT_BUFFER_LAYOUT],
+      constants: { OVR_NEAR_DEPTH_NDC: getSceneNearDepth(device) },
     },
     fragment: {
       module: shaderModule,
@@ -1215,11 +1185,11 @@ function buildPolylineVelocityDescriptor(
       targets: [{ format: "rg16float" }],
     },
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: depthFormat,
       depthWriteEnabled: false,
       depthCompare: "less-equal",
-    },
+    }),
   };
   return { descriptor, cameraBindGroupLayout };
 }
@@ -1259,6 +1229,7 @@ function buildPolylinePickDescriptor(
       module: shaderModule,
       entryPoint: "vertexMain",
       buffers: [SEGMENT_BUFFER_LAYOUT],
+      constants: { OVR_NEAR_DEPTH_NDC: getSceneNearDepth(device) },
     },
     fragment: {
       module: shaderModule,
@@ -1266,44 +1237,17 @@ function buildPolylinePickDescriptor(
       targets: [{ format }],
     },
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: depthFormat,
       // Nearer pick producers back-clip farther ones in the shared pick
       // framebuffer. The logarithmic frag_depth write therefore composes with
       // the rest of the pick pass while preserving depth writes.
       depthWriteEnabled: true,
       depthCompare: "less-equal",
-    },
+    }),
   };
 
   return { descriptor, cameraBindGroupLayout };
-}
-
-/**
- * Convert a `WebGPURenderPipelineDescriptor` to a raw WebGPU descriptor
- * for the synchronous fallback path (no central cache).
- * @private
- */
-function descriptorToGPU(d) {
-  return {
-    label: d.name,
-    layout: d.layout ?? "auto",
-    vertex: {
-      module: d.vertex.module,
-      entryPoint: d.vertex.entryPoint,
-      buffers: d.vertex.buffers,
-    },
-    fragment: d.fragment
-      ? {
-          module: d.fragment.module,
-          entryPoint: d.fragment.entryPoint,
-          targets: d.fragment.targets,
-        }
-      : undefined,
-    primitive: d.primitive,
-    depthStencil: d.depthStencil,
-    multisample: d.multisample,
-  };
 }
 
 /**
@@ -2130,9 +2074,23 @@ async function _updateWebGPUPolylinesInner(
               ],
             });
           }
+          const velCamUBKey = `velCameraUB_${materialType}`;
+          if (!defined(cache[velCamUBKey])) {
+            cache[velCamUBKey] = new WebGPUCollectionCameraUB(
+              device,
+              `Polyline ${materialType} velocity`,
+            );
+          }
+          cache[velCamUBKey].bindUniformState(context.uniformState);
+          const velCameraResolver = cache[velCamUBKey].makeResolver({
+            bufferSize: CAMERA_BUFFER_SIZE,
+            bindGroupLayout: velEntry.cameraBindGroupLayout,
+            pack: (data) => packCameraUniforms(data, frameState, modelMatrix),
+          });
           cmd.velocityCommand = new WebGPUDrawCommand({
             pipeline: velocityPipeline,
             bindGroups: [cache[velCamBgKey]],
+            bindGroupResolvers: [velCameraResolver],
             vertexBuffers: [cache[sbKey], cache[prevSbKey]],
             vertexCount: VERTICES_PER_SEGMENT,
             instanceCount: safeSegmentCount,
@@ -2383,7 +2341,9 @@ function destroyWebGPUPolylineResources(collection) {
       key.startsWith("segmentBuffer_") ||
       key.startsWith("prevSegmentBuffer_") ||
       key.startsWith("cameraBuffer_") ||
-      key.startsWith("materialBuffer_")
+      key.startsWith("materialBuffer_") ||
+      key.startsWith("cameraUB_") ||
+      key.startsWith("velCameraUB_")
     ) {
       if (defined(cache[key]) && typeof cache[key].destroy === "function") {
         cache[key].destroy();
@@ -2393,9 +2353,7 @@ function destroyWebGPUPolylineResources(collection) {
   if (defined(cache.pickSegmentBuffer)) {
     cache.pickSegmentBuffer.destroy();
   }
-  if (defined(cache.pickUniformBuffer)) {
-    cache.pickUniformBuffer.destroy();
-  }
+  cache.pickCameraBuffer?.destroy?.();
 
   collection._webgpuCache = undefined;
 }

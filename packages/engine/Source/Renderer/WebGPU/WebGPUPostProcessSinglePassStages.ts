@@ -11,12 +11,7 @@
 // Color grading LUT post-process. See ColorGrading.wgsl.
 import ColorGradingWGSL from "../../Shaders/WebGPU/PostProcess/ColorGrading.js";
 import FXAAWGSL from "../../Shaders/WebGPU/PostProcess/FXAA.js";
-// Hand-tuned f16 variants for the two single-pass stages `_compileStage`
-// compiles directly; the multi-pass effects select their own f16 variants
-// through the effect classes' `useShaderF16` flag. Opt-in through the add*
-// methods and gated on device `shader-f16`; f32 by default.
-import ColorGradingF16WGSL from "../../Shaders/WebGPU/PostProcess/ColorGrading_f16.js";
-import FXAAF16WGSL from "../../Shaders/WebGPU/PostProcess/FXAA_f16.js";
+import { resolvePostProcessF16Source } from "./WebGPUPostProcessF16Templates.js";
 import {
   makeBindGroupLayout,
   uniformBuffer as uniformBuffer_,
@@ -25,7 +20,12 @@ import {
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import type { WebGPUPassTimestampProvider } from "./WebGPUPerformanceManager.js";
-import { createSinglePassStagePipeline } from "./WebGPUPostProcessFormatPipelines.js";
+import {
+  createIdentityBlitPipeline,
+  createSinglePassStagePipeline,
+  IdentityBlitColorMode,
+  type IdentityBlitColorModeValue,
+} from "./WebGPUPostProcessFormatPipelines.js";
 
 /**
  * The pipeline state the single-pass stages read and write.
@@ -33,6 +33,7 @@ import { createSinglePassStagePipeline } from "./WebGPUPostProcessFormatPipeline
  */
 export interface SinglePassStageHost {
   _colorGradingStage: CompiledStage | null;
+  _colorGradingOklab?: boolean;
   _compileStage(
     device: GPUDevice,
     name: string,
@@ -42,6 +43,7 @@ export interface SinglePassStageHost {
     fallbackWgslCode?: string,
   ): CompiledStage;
   _customStages: CompiledStage[];
+  _canvasFormat?: GPUTextureFormat;
   _device: GPUDevice | null;
   _fxaaStage: CompiledStage | null;
   _hdrOutputMode: boolean;
@@ -49,7 +51,10 @@ export interface SinglePassStageHost {
   _identityBGL: GPUBindGroupLayout | null;
   _identityCachedBindGroup: GPUBindGroup | null;
   _identityCachedSourceView: GPUTextureView | null;
+  _identityColorMode?: IdentityBlitColorModeValue;
+  _identityFormat?: GPUTextureFormat;
   _identityPipeline: GPURenderPipeline | null;
+  _identityPipelineByMode?: Map<IdentityBlitColorModeValue, GPURenderPipeline>;
   _intermediateFormat: GPUTextureFormat;
   _sampler: GPUSampler | null;
   readonly _timestampProvider: WebGPUPassTimestampProvider | null;
@@ -84,6 +89,21 @@ export interface ColorGradingConfig {
   midtonesTint?: { r: number; g: number; b: number; w: number };
   /** Highlight tint RGB + strength. Default { r:0, g:0, b:0, w:0 }. */
   highlightsTint?: { r: number; g: number; b: number; w: number };
+  /**
+   * Opt-in Björn Ottosson Oklab perceptual saturation, hyperbolic contrast,
+   * and constant-hue chroma split-toning. Default false (historical sRGB path).
+   */
+  oklabGrading?: boolean;
+}
+
+export function encodeColorGradingModeFlag(
+  hdrOutputMode: boolean,
+  oklabGrading: boolean = false,
+): number {
+  if (!oklabGrading) {
+    return hdrOutputMode ? 1.0 : 0.0;
+  }
+  return hdrOutputMode ? -1.0 : -2.0;
 }
 
 /**
@@ -180,10 +200,12 @@ export function addColorGradingStage(
   if (host._colorGradingStage) return;
   const c = config ?? {};
   const uniforms = packColorGradingUniforms(c);
+  const oklabOn = c.oklabGrading === true;
+  host._colorGradingOklab = oklabOn;
   // Seed the pipeline-managed hdrMode flag (float
   // index 7; the packer always writes 0 there) so a stage added while
   // HDR canvas output is already active starts in HDR-aware mode.
-  uniforms[7] = host._hdrOutputMode ? 1.0 : 0.0;
+  uniforms[7] = encodeColorGradingModeFlag(host._hdrOutputMode, oklabOn);
   const stageFormat = host._intermediateFormat || canvasFormat;
   // Pick the f16 variant when opted in; the
   // f32 source is passed as the _compileStage fallback so a driver
@@ -192,10 +214,12 @@ export function addColorGradingStage(
   host._colorGradingStage = host._compileStage(
     device,
     useShaderF16 ? "ColorGrading (f16)" : "ColorGrading",
-    useShaderF16 ? ColorGradingF16WGSL : ColorGradingWGSL,
+    resolvePostProcessF16Source(ColorGradingWGSL, useShaderF16),
     stageFormat,
     uniforms,
-    useShaderF16 ? ColorGradingWGSL : undefined,
+    useShaderF16
+      ? resolvePostProcessF16Source(ColorGradingWGSL, false)
+      : undefined,
   );
 }
 
@@ -211,10 +235,16 @@ export function updateColorGradingStageUniforms(
 ): void {
   if (!host._colorGradingStage?.uniformBuffer || !host._device) return;
   const uniforms = packColorGradingUniforms(config);
+  if (config.oklabGrading !== undefined) {
+    host._colorGradingOklab = config.oklabGrading === true;
+  }
   // Preserve the pipeline-managed hdrMode flag
   // (float index 7); the packer writes 0 there and a full-block write
   // must not silently drop the stage out of HDR-aware mode.
-  uniforms[7] = host._hdrOutputMode ? 1.0 : 0.0;
+  uniforms[7] = encodeColorGradingModeFlag(
+    host._hdrOutputMode,
+    host._colorGradingOklab === true,
+  );
   host._device.queue.writeBuffer(
     host._colorGradingStage.uniformBuffer,
     0,
@@ -264,10 +294,10 @@ export function addFXAAStage(
   host._fxaaStage = host._compileStage(
     device,
     useShaderF16 ? "FXAA (f16)" : "FXAA",
-    useShaderF16 ? FXAAF16WGSL : FXAAWGSL,
+    resolvePostProcessF16Source(FXAAWGSL, useShaderF16),
     stageFormat,
     texelSize,
-    useShaderF16 ? FXAAWGSL : undefined,
+    useShaderF16 ? resolvePostProcessF16Source(FXAAWGSL, false) : undefined,
   );
 }
 
@@ -289,13 +319,16 @@ export function setSinglePassHDROutputMode(
   if (host._hdrOutputMode === enabled) return;
   host._hdrOutputMode = enabled;
   if (!host._device) return;
-  const mode = new Float32Array([enabled ? 1.0 : 0.0]);
+  const cgMode = new Float32Array([
+    encodeColorGradingModeFlag(enabled, host._colorGradingOklab === true),
+  ]);
+  const fxaaMode = new Float32Array([enabled ? 1.0 : 0.0]);
   // ColorGradingUniforms.hdrMode — float index 7 (byte offset 28).
   if (host._colorGradingStage?.uniformBuffer) {
     host._device.queue.writeBuffer(
       host._colorGradingStage.uniformBuffer,
       28,
-      mode as Float32Array<ArrayBuffer>,
+      cgMode as Float32Array<ArrayBuffer>,
     );
   }
   // FXAAUniforms.hdrMode — float index 2 (byte offset 8).
@@ -303,7 +336,7 @@ export function setSinglePassHDROutputMode(
     host._device.queue.writeBuffer(
       host._fxaaStage.uniformBuffer,
       8,
-      mode as Float32Array<ArrayBuffer>,
+      fxaaMode as Float32Array<ArrayBuffer>,
     );
   }
 }
@@ -390,12 +423,28 @@ export function executeIdentityBlit(
   sourceView: GPUTextureView,
   targetView: GPUTextureView,
 ): void {
-  // Use the dedicated identity-blit pipeline — always available after
-  // initialize(). This doesn't depend on tonemapping or any other
-  // post-process stage being compiled, so the scene framebuffer
-  // always reaches the canvas even when every effect is disabled.
   if (!host._identityPipeline || !host._identityBGL || !host._sampler) {
     return;
+  }
+
+  const mode = host._identityColorMode ?? IdentityBlitColorMode.IDENTITY;
+  let pipeline = host._identityPipeline;
+  if (mode !== IdentityBlitColorMode.IDENTITY && host._device) {
+    const cached = host._identityPipelineByMode?.get(mode) ?? null;
+    if (cached) {
+      pipeline = cached;
+    } else {
+      const targetFormat =
+        host._identityFormat ?? host._canvasFormat ?? "rgba16float";
+      const built = createIdentityBlitPipeline(
+        host._device,
+        targetFormat,
+        mode,
+        host._identityBGL,
+      );
+      pipeline = built.pipeline;
+      host._identityPipelineByMode?.set(mode, pipeline);
+    }
   }
 
   let bindGroup = host._identityCachedBindGroup;
@@ -427,7 +476,7 @@ export function executeIdentityBlit(
     host._timestampProvider?.withRenderPassTimestamps(descriptor) ?? descriptor,
   );
 
-  pass.setPipeline(host._identityPipeline);
+  pass.setPipeline(pipeline);
   pass.setBindGroup(0, bindGroup);
   pass.draw(3); // fullscreen triangle
   pass.end();
@@ -462,13 +511,16 @@ export function compileSinglePassStage(
   // failed pipeline build is the loud signal that the recovery is
   // needed; the f16 toggle should be flipped off until the operator
   // investigates.
+  if (fallbackWgslCode) {
+    device.pushErrorScope("validation");
+  }
+
   const shaderModule = device.createShaderModule({
     label: `PostProcess-${name}-Shader`,
     code: wgslCode,
   });
 
   if (fallbackWgslCode) {
-    device.pushErrorScope("validation");
     device.popErrorScope().then((err) => {
       if (err) {
         // Real error — the f16 variant tripped a driver validation

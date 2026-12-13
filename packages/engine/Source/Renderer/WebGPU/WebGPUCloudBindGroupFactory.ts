@@ -1,36 +1,15 @@
 /// <reference types="@webgpu/types" />
-import { shouldRebuildForDevice } from "./WebGPUDeviceInvalidationBus.js";
-import { beginCloudCommandFrame } from "./WebGPUCloudCommandLedger.js";
-import { CloudMaterialFlowResources } from "./WebGPUCloudMaterialFlow.js";
-import {
-  CloudCpuStage,
-  CloudCpuStageAccumulator,
-  createCloudFrameCounters,
-  resetCloudFrameCounters,
-  type CloudFrameCounters,
-} from "./WebGPUCloudObservability.js";
-import { createCloudShadowFrame } from "./WebGPUCloudShadowFrame.js";
-import { createCloudShadowBindGroupCache } from "./WebGPUCloudShadowBindGroupCache.js";
-import {
-  CLOUD_ATTACHMENT_UNIFORM_FLOATS,
-  CLOUD_OWNED_ATTACHMENTS,
-  createCloudAttachmentGeneration,
-} from "./WebGPUCloudReconstructionAttachments.js";
-import { WebGPUPipelineRequestGuard } from "./WebGPUPipelineRequestGuard.js";
-import {
-  createCloudTemporalHistorySample,
-  createCloudTemporalHistoryState,
-} from "./WebGPUCloudTemporalHistory.js";
+import CloudTemporalResolveWGSL from "../../Shaders/WebGPU/Environment/CloudTemporalResolve.js";
+import CloudUpscaleWGSL from "../../Shaders/WebGPU/Environment/CloudUpscale.js";
+import { makeBindGroupLayout } from "./WebGPUBindGroupLayoutHelpers.js";
+import { preprocess } from "./WebGPUShaderPreprocessor.js";
 import {
   CLOUD_SHADOW_CASCADE_COUNT,
   CLOUD_SHADOW_CASCADE_STRIDE_FLOATS,
   CLOUD_SHADOW_UNIFORM_FLOATS,
+  CLOUD_TEMPORAL_FORMAT,
+  CLOUD_UNIFORM_BYTES,
   CLOUD_UNIFORM_FLOATS,
-  type CloudCache,
-  type CloudFrameAttempt,
-  type CloudLutViews,
-  type CloudNonColorBindings,
-  type CloudPreparationLease,
   TEMPORAL_UNIFORM_FLOATS,
   UPSCALE_UNIFORM_FLOATS,
   cloudAttemptBrand,
@@ -38,15 +17,58 @@ import {
   createCloudAttachmentUniformInputs,
   openCloudFrameAttempts,
   openCloudPreparationLeases,
+  type CloudCache,
+  type CloudFrameAttempt,
+  type CloudLutViews,
+  type CloudMainUniformEpoch,
+  type CloudNonColorBindings,
+  type CloudPreparationLease,
+  type PreparedCloudFrame,
 } from "./WebGPUCloudCacheTypes.js";
+import { beginCloudCommandFrame } from "./WebGPUCloudCommandLedger.js";
+import type {
+  PrimaryCloudReuseRuntime,
+  runCloudLateCompositeAndShadow,
+} from "./WebGPUCloudCompositeAndMaskPass.js";
 import {
+  clearCloudCompositeBindGroupCaches,
   destroyProceduralCloudResources,
   verifyCloudMutationLease,
 } from "./WebGPUCloudDestroyLifecycle.js";
+import type { PackedCloudUniformState } from "./WebGPUCloudFrameUniformPacker.js";
+import { cloudMainBindGroupLayoutEntries } from "./WebGPUCloudMainLayout.js";
+import { CloudMaterialFlowResources } from "./WebGPUCloudMaterialFlow.js";
+import type { CloudNoiseBindings } from "./WebGPUCloudNoisePreparation.js";
+import {
+  CloudCpuStage,
+  CloudCpuStageAccumulator,
+  createCloudFrameCounters,
+  resetCloudFrameCounters,
+  type CloudFrameCounters,
+} from "./WebGPUCloudObservability.js";
+import {
+  CLOUD_ATTACHMENT_UNIFORM_FLOATS,
+  CLOUD_OWNED_ATTACHMENTS,
+  createCloudAttachmentGeneration,
+} from "./WebGPUCloudReconstructionAttachments.js";
+import { CLOUD_REGIONAL_EXT_MASK } from "./WebGPUCloudRegionalResources.js";
+import { createCloudShadowBindGroupCache } from "./WebGPUCloudShadowBindGroupCache.js";
+import type { PreparedCloudAuxiliaryVolumes } from "./WebGPUCloudShadowDispatch.js";
+import { createCloudShadowFrame } from "./WebGPUCloudShadowFrame.js";
+import type { CloudSpatialProxyBridgeFamily } from "./WebGPUCloudSpatialProxyRootBridge.js";
+import {
+  createCloudTemporalHistorySample,
+  createCloudTemporalHistoryState,
+} from "./WebGPUCloudTemporalHistory.js";
+import {
+  isDeviceReverseZ,
+  shouldRebuildForDevice,
+} from "./WebGPUDeviceInvalidationBus.js";
+import { WebGPUPipelineRequestGuard } from "./WebGPUPipelineRequestGuard.js";
+import { ShaderDefineHi } from "./WebGPUShaderDefines.js";
 
-// Exported alongside the other cloud-cache helpers so the device-identity
-// contract can be exercised without standing up a device; the render paths
-// remain its only production callers.
+export { clearCloudCompositeBindGroupCaches };
+
 export function ensureCloudCache(
   context: CesiumGraphicsContext,
   lease?: CloudPreparationLease,
@@ -58,11 +80,6 @@ export function ensureCloudCache(
     }
     throw new Error("Cloud cache creation is held by an open frame attempt.");
   }
-  // A recovered device reuses this context, so a surviving cache would pass a
-  // presence-only check while every pipeline, sampler, texture and bind group
-  // in it belongs to the device that was lost. Drop the whole cache in that
-  // case and let the normal lazy paths rebuild it; the shared teardown already
-  // knows the disposal order and clears the context slot.
   const liveDevice = context.device ?? null;
   const existing = context._cloudCache;
   if (
@@ -152,6 +169,7 @@ export function ensureCloudCache(
       halfHeight: 0,
       halfPipeline: null,
       upscalePipeline: null,
+      upscalePipelineFormat: undefined,
       upscaleBindGroupLayout: null,
       upscaleUniformBuffer: null,
       upscaleUniformData: new Float32Array(UPSCALE_UNIFORM_FLOATS),
@@ -215,8 +233,6 @@ export function ensureCloudCache(
       shadowCascadeActive: false,
       shadowCascadeSize: 0,
       iblCoverage: 0.0,
-      // Seeded with the Globe constructor defaults so a read taken before the
-      // first publish still matches the visible deck.
       iblDeckBottom: 1500.0,
       iblDeckTop: 4000.0,
       iblWindX: 0.7,
@@ -279,9 +295,6 @@ export function ensureCloudCache(
       cpuStages: new CloudCpuStageAccumulator(),
     };
   }
-  // The first caller can arrive before the context has a device — the cache is
-  // still useful for the flag fields consumers set on it. Adopt the device as
-  // soon as one exists so the identity check above has something to compare.
   const cache = context._cloudCache;
   verifyCloudMutationLease(cache, lease);
   if (lease) {
@@ -309,6 +322,7 @@ export function getOrCreateCloudMainBindGroup(
   lutViews: CloudLutViews,
   lease?: CloudPreparationLease,
   exactBindings?: CloudNonColorBindings,
+  visibleShapeView?: GPUTextureView,
 ): GPUBindGroup {
   verifyCloudMutationLease(cache, lease);
   const mainSampler = exactBindings?.mainSampler ?? cache.sampler!;
@@ -318,7 +332,8 @@ export function getOrCreateCloudMainBindGroup(
   const uniformBuffer = exactBindings?.uniform.buffer ?? cache.uniformBuffer!;
   const exactDepthView = exactBindings?.depth ?? depthView;
   const exactWeatherView = exactBindings?.weatherView ?? weatherView;
-  const exactShapeView = exactBindings?.shapeView ?? shapeView;
+  const exactShapeView =
+    visibleShapeView ?? exactBindings?.shapeView ?? shapeView;
   const exactDetailView = exactBindings?.detailView ?? detailView;
   const exactNoiseSampler = exactBindings?.noiseSampler ?? noiseSampler;
   const densityMomentsView = exactBindings?.densityMomentsView ?? shapeView;
@@ -335,6 +350,7 @@ export function getOrCreateCloudMainBindGroup(
   const densityCacheView = exactBindings?.densityCacheView ?? shapeView;
   const densityCacheUniform =
     exactBindings?.densityCacheUniform ?? cache.uniformBuffer!;
+  const densityCacheUniformSize = exactBindings?.densityCacheUniformSize ?? 48;
   const deepShadowView = exactBindings?.deepShadowView ?? shapeView;
   const deepShadowUniform =
     exactBindings?.deepShadowUniform ?? cache.uniformBuffer!;
@@ -371,6 +387,7 @@ export function getOrCreateCloudMainBindGroup(
       entry.weatherBoundsBuffer === weatherBoundsBuffer &&
       entry.densityCacheView === densityCacheView &&
       entry.densityCacheUniform === densityCacheUniform &&
+      entry.densityCacheUniformSize === densityCacheUniformSize &&
       entry.deepShadowView === deepShadowView &&
       entry.deepShadowUniform === deepShadowUniform &&
       entry.lightingBudgetUniform === lightingBudgetUniform
@@ -401,7 +418,13 @@ export function getOrCreateCloudMainBindGroup(
       { binding: 18, resource: { buffer: occupancyUniformBuffer, size: 32 } },
       { binding: 19, resource: { buffer: weatherBoundsBuffer } },
       { binding: 20, resource: densityCacheView },
-      { binding: 21, resource: { buffer: densityCacheUniform, size: 48 } },
+      {
+        binding: 21,
+        resource: {
+          buffer: densityCacheUniform,
+          size: densityCacheUniformSize,
+        },
+      },
       { binding: 22, resource: deepShadowView },
       { binding: 23, resource: { buffer: deepShadowUniform, size: 112 } },
       { binding: 26, resource: { buffer: lightingBudgetUniform, size: 16 } },
@@ -443,6 +466,7 @@ export function getOrCreateCloudMainBindGroup(
     weatherBoundsBuffer,
     densityCacheView,
     densityCacheUniform,
+    densityCacheUniformSize,
     deepShadowView,
     deepShadowUniform,
     lightingBudgetUniform,
@@ -503,6 +527,101 @@ export function getOrCreateCloudUpscaleBindGroup(
   return bindGroup;
 }
 
+export interface AssembledCloudNonColorBindings {
+  readonly uniformEpoch: CloudMainUniformEpoch;
+  readonly nonColorBindings: CloudNonColorBindings;
+  readonly materialFlowBuffer: GPUBuffer;
+}
+
+export function assembleCloudNonColorBindings(
+  device: GPUDevice,
+  frameState: CesiumFrameState,
+  cache: CloudCache,
+  lease: CloudPreparationLease,
+  depthTextureView: GPUTextureView,
+  noise: CloudNoiseBindings,
+  packed: PackedCloudUniformState,
+  aux: PreparedCloudAuxiliaryVolumes,
+  lutViews: CloudLutViews,
+): AssembledCloudNonColorBindings {
+  const lightingBudgetUniform = cache.contributionLightingActive
+    ? cache.lightingBudget!.buffer!
+    : cache.uniformBuffer!;
+  const materialFlowBuffer = cache.materialFlow.prepare(
+    device,
+    packed.geographicFlow,
+    frameState.frameNumber,
+  );
+  const selectedRegional =
+    (cache.selectedMarchDefinesExt & CLOUD_REGIONAL_EXT_MASK) !== 0 &&
+    Boolean(cache.regionalPrepared?.anyActive);
+  const regionalPrepared = selectedRegional ? cache.regionalPrepared! : null;
+  const weatherTransitionBindings = regionalPrepared
+    ? {
+        weatherView: regionalPrepared.arrayView,
+        materialFlowBuffer,
+      }
+    : (cache.selectedMarchDefinesHi &
+          ShaderDefineHi.CLOUD_WEATHER_TRANSITION) !==
+        0
+      ? cache.weatherTransition?.prepare(
+          device,
+          packed.weatherTransition.previous,
+          frameState.frameNumber,
+          cache.weatherVerticalRequested,
+          cache.weatherPopulationsRequested,
+        )
+      : undefined;
+  const uniformEpoch: CloudMainUniformEpoch = Object.freeze({
+    serial: ++cache.uniformEpochSerial,
+    buffer: cache.uniformBuffer!,
+    offset: 0 as const,
+    byteLength: CLOUD_UNIFORM_BYTES,
+    frameNumber: frameState.frameNumber,
+    device,
+    resourceGeneration: lease.resourceGeneration,
+    preparationLease: lease,
+  });
+  const nonColorBindings: CloudNonColorBindings = Object.freeze({
+    depth: depthTextureView,
+    mainSampler: cache.sampler!,
+    uniform: uniformEpoch,
+    weatherView: packed.weatherView,
+    weatherSampler: cache.weatherSampler!,
+    shapeView: noise.shapeView,
+    detailView: noise.detailView,
+    noiseSampler: noise.sampler,
+    skyView: lutViews.skyView,
+    multipleScatter: lutViews.multipleScatter,
+    transmittance: lutViews.transmittance,
+    lutSampler: cache.lutSampler!,
+    densityMomentsView: aux.densityMomentsView,
+    materialFlowBuffer,
+    weatherTransition: weatherTransitionBindings,
+    weatherMaterialBuffer: cache.typedWeather!.buffer!,
+    occupancyView: aux.occupancyView,
+    occupancyUniformBuffer: aux.occupancyUniformBuffer,
+    weatherBoundsBuffer: aux.weatherBoundsBuffer ?? materialFlowBuffer,
+    densityCacheView: regionalPrepared
+      ? regionalPrepared.condensateView
+      : aux.densityCacheView,
+    densityCacheUniform: regionalPrepared
+      ? regionalPrepared.uniformBuffer
+      : aux.densityCacheUniform,
+    densityCacheUniformSize: regionalPrepared
+      ? regionalPrepared.uniformByteSize
+      : 48,
+    deepShadowView: aux.deepShadowView,
+    deepShadowUniform: aux.deepShadowUniform,
+    lightingBudgetUniform,
+  });
+  return {
+    uniformEpoch,
+    nonColorBindings,
+    materialFlowBuffer,
+  };
+}
+
 export function beginCloudFrameAttempt(
   context: CesiumGraphicsContext,
   frameState: CesiumFrameState,
@@ -561,4 +680,211 @@ export function beginCloudFrameAttempt(
     openCloudFrameAttempts.set(context, attempt);
   }
   return attempt;
+}
+
+/**
+ * Asynchronously warms cloud temporal resolve and upscale render pipelines via
+ * `createRenderPipelineAsync` when available on `device`.
+ */
+export function warmCloudTemporalPipelinesAsync(
+  device: GPUDevice,
+  cache: CloudCache,
+  canvasFormat: GPUTextureFormat,
+): Promise<void> {
+  if (typeof device.createRenderPipelineAsync !== "function") {
+    return Promise.resolve();
+  }
+  const tasks: Promise<unknown>[] = [];
+  if (!cache.temporalPipeline && cache.temporalBindGroupLayout) {
+    const resolveModule = device.createShaderModule({
+      label: "CloudTemporalResolve shader",
+      code: preprocess(CloudTemporalResolveWGSL, 0, 0),
+    });
+    tasks.push(
+      device
+        .createRenderPipelineAsync({
+          label: "CloudTemporalResolve pipeline",
+          layout: device.createPipelineLayout({
+            label: "CloudTemporalResolve pipeline layout",
+            bindGroupLayouts: [cache.temporalBindGroupLayout],
+          }),
+          vertex: { module: resolveModule, entryPoint: "vertexMain" },
+          fragment: {
+            module: resolveModule,
+            entryPoint: "fragmentMain",
+            targets: [{ format: CLOUD_TEMPORAL_FORMAT }],
+          },
+          primitive: { topology: "triangle-list" },
+        })
+        .then((p) => {
+          if (!cache.temporalPipeline) {
+            cache.temporalPipeline = p;
+          }
+        })
+        .catch(() => {}),
+    );
+  }
+  if (
+    (!cache.upscalePipeline || cache.upscalePipelineFormat !== canvasFormat) &&
+    cache.upscaleBindGroupLayout
+  ) {
+    const upscaleModule = device.createShaderModule({
+      label: "CloudUpscale shader",
+      code: CloudUpscaleWGSL,
+    });
+    tasks.push(
+      device
+        .createRenderPipelineAsync({
+          label: "CloudUpscale pipeline",
+          layout: device.createPipelineLayout({
+            label: "CloudUpscale pipeline layout",
+            bindGroupLayouts: [cache.upscaleBindGroupLayout],
+          }),
+          vertex: { module: upscaleModule, entryPoint: "vertexMain" },
+          fragment: {
+            module: upscaleModule,
+            entryPoint: "fragmentMain",
+            targets: [{ format: canvasFormat }],
+          },
+          primitive: { topology: "triangle-list" },
+        })
+        .then((p) => {
+          if (
+            !cache.upscalePipeline ||
+            cache.upscalePipelineFormat !== canvasFormat
+          ) {
+            cache.upscalePipeline = p;
+            cache.upscalePipelineFormat = canvasFormat;
+          }
+        })
+        .catch(() => {}),
+    );
+  }
+  return Promise.all(tasks).then(() => {});
+}
+
+export function initializeCloudPipelineState(
+  device: GPUDevice,
+  cache: CloudCache,
+  lease: CloudPreparationLease,
+): void {
+  verifyCloudMutationLease(cache, lease);
+  if (cache.initialized) {
+    return;
+  }
+
+  cache.bindGroupLayout = makeBindGroupLayout(
+    device,
+    "ProceduralClouds BGL",
+    cloudMainBindGroupLayoutEntries(),
+  );
+
+  cache.sampler = device.createSampler({
+    magFilter: "linear",
+    minFilter: "linear",
+    addressModeU: "clamp-to-edge",
+    addressModeV: "clamp-to-edge",
+  });
+
+  cache.weatherSampler = device.createSampler({
+    magFilter: "linear",
+    minFilter: "linear",
+    addressModeU: "repeat",
+    addressModeV: "clamp-to-edge",
+  });
+
+  cache.lutSampler = device.createSampler({
+    label: "ProceduralClouds LUT Sampler",
+    magFilter: "linear",
+    minFilter: "linear",
+    addressModeU: "clamp-to-edge",
+    addressModeV: "clamp-to-edge",
+  });
+
+  cache.uniformBuffer = device.createBuffer({
+    label: "ProceduralClouds UB",
+    size: Math.max(CLOUD_UNIFORM_BYTES, 256),
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+
+  cache.initialized = true;
+}
+
+export function resolveCloudSingleDeckAndReverseZ(
+  device: GPUDevice,
+  cache: CloudCache,
+  depthTextureView: GPUTextureView,
+  config: CloudVolumetricsConfig,
+): boolean {
+  const directReverseZDepth =
+    Boolean(
+      (
+        depthTextureView as GPUTextureView & {
+          __isDirectReverseZCloudDepth?: boolean;
+        }
+      ).__isDirectReverseZCloudDepth,
+    ) && isDeviceReverseZ(device);
+  const singleDeckSpecOpt = (
+    config as unknown as { cloudSingleDeckSpecialization?: boolean }
+  ).cloudSingleDeckSpecialization;
+  const multiDeckRequested =
+    (config as unknown as { cloudMultiDeck?: boolean }).cloudMultiDeck ===
+      true || config.cloudIndependentWeatherLayers === true;
+  cache.reverseZDepthActive = directReverseZDepth;
+  cache.singleDeckFullRequested =
+    !multiDeckRequested &&
+    (singleDeckSpecOpt === true ||
+      (directReverseZDepth && singleDeckSpecOpt !== false));
+  return directReverseZDepth;
+}
+
+export function createCloudLateExecutor(
+  context: CesiumGraphicsContext,
+  device: GPUDevice,
+  frameState: CesiumFrameState,
+  cache: CloudCache,
+  config: CloudVolumetricsConfig,
+  lease: CloudPreparationLease,
+  spatialFamily: CloudSpatialProxyBridgeFamily | null,
+  packed: PackedCloudUniformState,
+  noise: CloudNoiseBindings,
+  materialFlowBuffer: GPUBuffer,
+  nonColorBindings: CloudNonColorBindings,
+  reuseRuntime: PrimaryCloudReuseRuntime,
+  proceduralCloudsSource: string,
+  scalarZeroMarchSource: () => string | undefined,
+  marchPipeline: GPURenderPipeline,
+  attemptView: object | null,
+  planIdentity: object,
+  runLate: typeof runCloudLateCompositeAndShadow,
+): PreparedCloudFrame["executeLate"] {
+  return (colorTextureView, depthTextureView, outputView, encoder) => {
+    const spatialDraw = spatialFamily?.forEncoder(encoder, colorTextureView);
+    if (spatialFamily && !spatialDraw) {
+      return false;
+    }
+    return runLate(
+      context,
+      device,
+      encoder,
+      frameState,
+      cache,
+      config,
+      lease,
+      colorTextureView,
+      depthTextureView,
+      outputView,
+      spatialDraw,
+      packed,
+      noise,
+      materialFlowBuffer,
+      nonColorBindings,
+      reuseRuntime,
+      proceduralCloudsSource,
+      scalarZeroMarchSource,
+      marchPipeline,
+      attemptView,
+      planIdentity,
+    );
+  };
 }

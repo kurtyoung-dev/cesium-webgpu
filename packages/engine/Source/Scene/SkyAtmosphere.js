@@ -1,5 +1,6 @@
 import {
   Cartesian3,
+  Cartesian4,
   Ellipsoid,
   EllipsoidGeometry,
   GeometryPipeline,
@@ -8,6 +9,7 @@ import {
   VertexFormat,
   defined,
   destroyObject,
+  oneTimeWarning,
 } from "@cesium/core";
 import BufferUsage from "../Renderer/BufferUsage.js";
 import DrawCommand from "../Renderer/DrawCommand.js";
@@ -95,8 +97,8 @@ class SkyAtmosphere {
      * Adds ozone Chappuis-band absorption to the atmosphere (Bruneton/Hillaire
      * tent-profile, peaking near ~25&nbsp;km). Ozone is a pure absorber whose
      * green/red absorption deepens twilight toward a richer blue/violet zenith
-     * &mdash; Rayleigh+Mie-only skies are too cyan at dusk. WebGPU only. Defaults
-     * to <code>false</code>, where the ozone coefficient is zero so the bake and
+     * &mdash; Rayleigh+Mie-only skies are too cyan at dusk. Defaults to
+     * <code>false</code>, where the ozone coefficient is zero so the bake and
      * the inline march are byte-identical to the non-ozone sky.
      *
      * @type {boolean}
@@ -108,9 +110,8 @@ class SkyAtmosphere {
      * Replaces the single-parameter Henyey-Greenstein Mie phase with the
      * Jendersie &amp; d'Eon 2023 droplet (Draine) phase &mdash; a physically
      * grounded forward peak plus a soft back-scatter lobe, giving a more
-     * realistic sun aureole and glory. WebGPU only. Defaults to
-     * <code>false</code>, which keeps the exact historical HG phase
-     * (byte-identical).
+     * realistic sun aureole and glory. Defaults to <code>false</code>, which
+     * keeps the exact historical HG phase (byte-identical).
      *
      * @type {boolean}
      * @default false
@@ -122,13 +123,37 @@ class SkyAtmosphere {
      * (parity) ray-march path so moonglow appears on a moonlit night sky. The
      * previous dual-light path only summed the moon inside the gated inscatter-
      * LUT fast-path (disabled by default), so the night inline sky was dark.
-     * WebGPU only. Defaults to <code>false</code>, where the inline march stays
+     * Defaults to <code>false</code>, where the inline march stays
      * single-light (byte-identical to the sun-only sky).
      *
      * @type {boolean}
      * @default false
      */
     this.dualLightInline = false;
+
+    /**
+     * Opt-in optical and physical atmosphere enhancements supported across both
+     * WebGPU and WebGL2 (while <code>altitudeAwareSkyView</code> and
+     * <code>groundAlbedo</code> LUT baking remain WebGPU compute-LUT options).
+     * Every property defaults to <code>0.0</code> / <code>false</code>
+     * (<code>groundAlbedo = 0.3</code>) so default frames remain
+     * parity-identical until enabled.
+     *
+     * @type {number}
+     * @default 0.0
+     */
+    this.ditherStrength = 0.0;
+    this.rayMarchJitterStrength = 0.0;
+    this.horizonRefraction = false;
+    this.earthShadowTwilightStrength = 0.0;
+    this.airglowIntensity = 0.0;
+    this.zodiacalIntensity = 0.0;
+    this.aerosolNoiseStrength = 0.0;
+    this.rayleighDepolarization = 0.0;
+    this.altitudeAwareSkyView = false;
+    this.groundAlbedo = 0.3;
+    this.linearHdrOutput = false;
+    this.milkyWayIntensity = 0.0;
 
     this._ellipsoid = ellipsoid;
 
@@ -262,6 +287,13 @@ class SkyAtmosphere {
     radiiAndDynamicAtmosphereColor.z = 0;
 
     this._radiiAndDynamicAtmosphereColor = radiiAndDynamicAtmosphereColor;
+    this._analyticOptIn0 = new Cartesian4();
+    this._analyticOptIn1 = new Cartesian4();
+    this._analyticOptIn2 = new Cartesian4();
+    this._analyticOptIn3 = new Cartesian4();
+    this._analyticOzone = new Cartesian4(0.65e-6, 1.881e-6, 0.085e-6, 0.0);
+    this._analyticMoonDirWC = new Cartesian4(0.0, 0.0, 1.0, 0.0);
+    this._analyticWind = new Cartesian4(0.0, 0.0, 1.0, 0.0);
 
     const that = this;
 
@@ -301,6 +333,27 @@ class SkyAtmosphere {
       },
       u_atmosphereMieAnisotropy: function () {
         return that.atmosphereMieAnisotropy;
+      },
+      u_skyAnalyticOptIn0: function () {
+        return that._analyticOptIn0;
+      },
+      u_skyAnalyticOptIn1: function () {
+        return that._analyticOptIn1;
+      },
+      u_skyAnalyticOptIn2: function () {
+        return that._analyticOptIn2;
+      },
+      u_skyAnalyticOptIn3: function () {
+        return that._analyticOptIn3;
+      },
+      u_skyAnalyticOzone: function () {
+        return that._analyticOzone;
+      },
+      u_skyAnalyticMoonDirWC: function () {
+        return that._analyticMoonDirWC;
+      },
+      u_skyAnalyticWind: function () {
+        return that._analyticWind;
       },
     };
   }
@@ -381,6 +434,7 @@ class SkyAtmosphere {
       FeatureRendererKey.SKY_ATMOSPHERE,
     );
     if (fr) {
+      this._featureRenderer = fr;
       return fr.update(this, frameState);
     }
 
@@ -405,13 +459,148 @@ class SkyAtmosphere {
 
     const context = frameState.context;
 
+    if (this.multipleScattering === true) {
+      oneTimeWarning(
+        "skyAtmosphere.multipleScattering",
+        "SkyAtmosphere.multipleScattering requires the WebGPU compute LUT path and has no effect in WebGL2.",
+      );
+    }
+    if (this.useScatteringLut === true) {
+      oneTimeWarning(
+        "skyAtmosphere.useScatteringLut",
+        "SkyAtmosphere.useScatteringLut requires the WebGPU compute LUT path and has no effect in WebGL2.",
+      );
+    }
+    if (this.altitudeAwareSkyView === true) {
+      oneTimeWarning(
+        "skyAtmosphere.altitudeAwareSkyView",
+        "SkyAtmosphere.altitudeAwareSkyView requires the WebGPU compute LUT path and has no effect in WebGL2.",
+      );
+    }
+
+    const ditherStrength =
+      typeof this.ditherStrength === "number" && this.ditherStrength > 0.0
+        ? this.ditherStrength
+        : frameState.ditherEnabled === true
+          ? 1.0
+          : 0.0;
+    const rayMarchJitterStrength =
+      typeof this.rayMarchJitterStrength === "number" &&
+      this.rayMarchJitterStrength > 0.0
+        ? this.rayMarchJitterStrength
+        : 0.0;
+    const earthShadowTwilightStrength =
+      typeof this.earthShadowTwilightStrength === "number" &&
+      this.earthShadowTwilightStrength > 0.0
+        ? this.earthShadowTwilightStrength
+        : 0.0;
+    const airglowIntensity =
+      typeof this.airglowIntensity === "number" && this.airglowIntensity > 0.0
+        ? this.airglowIntensity
+        : 0.0;
+    const zodiacalIntensity =
+      typeof this.zodiacalIntensity === "number" && this.zodiacalIntensity > 0.0
+        ? this.zodiacalIntensity
+        : 0.0;
+    const aerosolNoiseStrength =
+      typeof this.aerosolNoiseStrength === "number" &&
+      this.aerosolNoiseStrength > 0.0
+        ? this.aerosolNoiseStrength
+        : 0.0;
+    const rayleighDepolarization =
+      typeof this.rayleighDepolarization === "number" &&
+      this.rayleighDepolarization > 0.0
+        ? this.rayleighDepolarization
+        : 0.0;
+    const milkyWayIntensity =
+      typeof this.milkyWayIntensity === "number" && this.milkyWayIntensity > 0.0
+        ? this.milkyWayIntensity
+        : 0.0;
+
+    const hasAnalyticOptIn =
+      this.ozone === true ||
+      this.improvedMiePhase === true ||
+      this.dualLightInline === true ||
+      this.horizonRefraction === true ||
+      this.linearHdrOutput === true ||
+      ditherStrength > 0.0 ||
+      rayMarchJitterStrength > 0.0 ||
+      earthShadowTwilightStrength > 0.0 ||
+      airglowIntensity > 0.0 ||
+      zodiacalIntensity > 0.0 ||
+      aerosolNoiseStrength > 0.0 ||
+      rayleighDepolarization > 0.0 ||
+      milkyWayIntensity > 0.0;
+
+    if (hasAnalyticOptIn) {
+      const acLighting = frameState.atmosphericConditions?.lighting;
+      const acWeather = frameState.atmosphericConditions?.weather;
+      const moonDir = frameState.moonDirectionWC;
+      const windDir = acWeather?.windDirection;
+      const ozoneCoef = this.atmosphereOzoneCoefficient;
+
+      Cartesian4.fromElements(
+        this.improvedMiePhase === true ? 1.0 : 0.0,
+        this.dualLightInline === true ? 1.0 : 0.0,
+        this.ozone === true ? 1.0 : 0.0,
+        this.horizonRefraction === true ? 1.0 : 0.0,
+        this._analyticOptIn0,
+      );
+      Cartesian4.fromElements(
+        ditherStrength,
+        rayMarchJitterStrength,
+        earthShadowTwilightStrength,
+        airglowIntensity,
+        this._analyticOptIn1,
+      );
+      Cartesian4.fromElements(
+        zodiacalIntensity,
+        aerosolNoiseStrength,
+        rayleighDepolarization,
+        this.linearHdrOutput === true ? 1.0 : 0.0,
+        this._analyticOptIn2,
+      );
+      Cartesian4.fromElements(
+        milkyWayIntensity,
+        frameState.moonPhaseFraction ?? 1.0,
+        acLighting?.moonIntensity ?? 0.12,
+        rayMarchJitterStrength > 0.0 &&
+          typeof frameState.frameNumber === "number"
+          ? frameState.frameNumber % 64
+          : 0.0,
+        this._analyticOptIn3,
+      );
+      Cartesian4.fromElements(
+        ozoneCoef?.x ?? 0.65e-6,
+        ozoneCoef?.y ?? 1.881e-6,
+        ozoneCoef?.z ?? 0.085e-6,
+        0.0,
+        this._analyticOzone,
+      );
+      Cartesian4.fromElements(
+        moonDir?.x ?? 0.0,
+        moonDir?.y ?? 0.0,
+        moonDir?.z ?? 1.0,
+        0.0,
+        this._analyticMoonDirWC,
+      );
+      Cartesian4.fromElements(
+        windDir?.x ?? 0.0,
+        windDir?.y ?? 0.0,
+        windDir?.z ?? 1.0,
+        acWeather?.windSpeed ?? 0.0,
+        this._analyticWind,
+      );
+    }
+
     const colorCorrect = hasColorCorrection(this);
     const translucent = frameState.globeTranslucencyState.translucent;
     const perFragmentAtmosphere =
       this.perFragmentAtmosphere ||
       translucent ||
       !defined(globe) ||
-      !globe.show;
+      !globe.show ||
+      hasAnalyticOptIn;
 
     const command = this._command;
 
@@ -441,7 +630,10 @@ class SkyAtmosphere {
     }
 
     const flags =
-      colorCorrect | (perFragmentAtmosphere << 2) | (translucent << 3);
+      colorCorrect |
+      (perFragmentAtmosphere << 2) |
+      (translucent << 3) |
+      (hasAnalyticOptIn << 4);
 
     if (flags !== this._flags) {
       this._flags = flags;
@@ -460,13 +652,17 @@ class SkyAtmosphere {
         defines.push("GLOBE_TRANSLUCENT");
       }
 
+      const fsDefines = hasAnalyticOptIn
+        ? defines.concat("SKY_ATMOSPHERE_ANALYTIC_EXT")
+        : defines;
+
       const vs = new ShaderSource({
         defines: defines,
         sources: [AtmosphereCommon, SkyAtmosphereCommon, SkyAtmosphereVS],
       });
 
       const fs = new ShaderSource({
-        defines: defines,
+        defines: fsDefines,
         sources: [AtmosphereCommon, SkyAtmosphereCommon, SkyAtmosphereFS],
       });
 
@@ -517,6 +713,12 @@ class SkyAtmosphere {
     command.vertexArray = command.vertexArray && command.vertexArray.destroy();
     this._spSkyAtmosphere =
       this._spSkyAtmosphere && this._spSkyAtmosphere.destroy();
+    if (
+      defined(this._featureRenderer) &&
+      defined(this._featureRenderer.destroy)
+    ) {
+      this._featureRenderer.destroy(this);
+    }
     return destroyObject(this);
   }
 }

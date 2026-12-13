@@ -260,6 +260,43 @@ const FeatureRendererKey = {
   // from Tessendorf's published notes.
   FFT_OCEAN: 53,
 
+  // ── GPU ParticleSystem simulation and indirect billboard draw ──
+  // `ParticleSystem` routes here on WebGPU when no custom JavaScript
+  // `updateCallback` is supplied and `enableGpuCompute !== false`. Runs
+  // `ParticleSimulate.wgsl` (`WebGPUParticleComputeDispatcher`) and emits an
+  // indexed indirect camera-facing RTE quad draw (`WebGPUParticleSystemRenderer`).
+  PARTICLE_SYSTEM: 54,
+
+  /**
+   * 3D Eulerian smoke/thermal plume compute simulation + RTE volumetric raymarch.
+   * @type {number}
+   */
+  VOLUMETRIC_PLUME: 55,
+
+  /**
+   * Dynamic L1/L2 spherical-harmonics ambient probe clipmap volume.
+   * @type {number}
+   */
+  AMBIENT_PROBE_VOLUME: 56,
+
+  /**
+   * DOM/Canvas2D crisp vector-backed UI & annotation billboards anchored in ECEF.
+   * @type {number}
+   */
+  HTML_BILLBOARD_COLLECTION: 57,
+
+  /**
+   * Opt-in biome vegetation scatter and octahedral foliage instancing renderer.
+   * @type {number}
+   */
+  VEGETATION_SCATTER: 58,
+
+  /**
+   * Polar auroral oval curtain renderer (`WebGPUAuroraRenderer`).
+   * @type {number}
+   */
+  AURORA: 59,
+
   // There is no `DEFERRED_GBUFFER` slot: nothing ever registered or consumed
   // one, and the lookup array stays dense. A deferred path would append after
   // GPU_SORT_KEYS rather than reclaim an interior index.
@@ -270,7 +307,7 @@ const FeatureRendererKey = {
    * Used to pre-allocate the internal array in GraphicsContext.
    * @type {number}
    */
-  COUNT: 54,
+  COUNT: 60,
 };
 
 export default Object.freeze(FeatureRendererKey);

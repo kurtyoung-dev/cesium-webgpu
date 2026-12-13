@@ -9,8 +9,25 @@ import {
 import AutomaticUniforms from "./AutomaticUniforms.js";
 import createUniform from "./createUniform.js";
 import createUniformArray from "./createUniformArray.js";
+import {
+  bindWebGLFrameUniformBlock,
+  syncWebGLFrameUniformBuffer,
+} from "./WebGLFrameUniformBuffer.js";
 
 let nextShaderProgramId = 0;
+const _uniformWordRegexCache = new Map();
+
+function getUniformWordRegex(uniformName) {
+  let re = _uniformWordRegexCache.get(uniformName);
+  if (!re) {
+    if (_uniformWordRegexCache.size >= 1024) {
+      _uniformWordRegexCache.clear();
+    }
+    re = new RegExp(`${uniformName}\\b`, "g");
+    _uniformWordRegexCache.set(uniformName, re);
+  }
+  return re;
+}
 
 const ShaderProgramLinkState = Object.freeze({
   UNINITIALIZED: "uninitialized",
@@ -61,6 +78,7 @@ class ShaderProgram {
     this._manualUniforms = undefined;
     this._duplicateUniformNames = modifiedFS.duplicateUniformNames;
     this._cachedShader = undefined; // Used by ShaderCache
+    this._hasFrameUniformBlock = false;
 
     /**
      * @private
@@ -151,6 +169,10 @@ class ShaderProgram {
     // (which makes the GL calls) is faster than removing this loop and making
     // the GL calls above.  I suspect this is because each GL call pollutes the
     // L2 cache making our JavaScript and the browser/driver ping-pong cache lines.
+    if (this._hasFrameUniformBlock) {
+      syncWebGLFrameUniformBuffer(this._gl, uniformState);
+    }
+
     const uniforms = this._uniforms;
     len = uniforms.length;
     for (i = 0; i < len; ++i) {
@@ -326,8 +348,10 @@ function handleUniformPrecisionMismatches(
           uniformName = vertexShaderUniforms[i];
           duplicateName = `czm_mediump_${uniformName}`;
           // Update fragmentShaderText with renamed uniforms
-          const re = new RegExp(`${uniformName}\\b`, "g");
-          fragmentShaderText = fragmentShaderText.replace(re, duplicateName);
+          fragmentShaderText = fragmentShaderText.replace(
+            getUniformWordRegex(uniformName),
+            duplicateName,
+          );
           duplicateUniformNames[duplicateName] = uniformName;
         }
       }
@@ -535,6 +559,7 @@ function createProgramInfo(shader, program) {
     program,
     uniforms.samplerUniforms,
   );
+  const hasFrameUniformBlock = bindWebGLFrameUniformBlock(gl, program);
 
   return {
     program: program,
@@ -545,6 +570,7 @@ function createProgramInfo(shader, program) {
     automaticUniforms: partitionedUniforms.automaticUniforms,
     manualUniforms: partitionedUniforms.manualUniforms,
     maximumTextureUnitIndex: maximumTextureUnitIndex,
+    hasFrameUniformBlock: hasFrameUniformBlock,
   };
 }
 
@@ -557,6 +583,7 @@ function publishProgramInfo(shader, programInfo) {
   shader._automaticUniforms = programInfo.automaticUniforms;
   shader._manualUniforms = programInfo.manualUniforms;
   shader.maximumTextureUnitIndex = programInfo.maximumTextureUnitIndex;
+  shader._hasFrameUniformBlock = programInfo.hasFrameUniformBlock === true;
 }
 
 function cacheLinkFailure(shader, failure) {

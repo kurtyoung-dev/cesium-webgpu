@@ -84,6 +84,8 @@ struct ColdOpticsUniforms {
   inverseProjection: mat4x4<f32>,
   // Inverse view ROTATION (eye->world). Only the upper-left 3x3 is used.
   inverseViewRotation: mat4x4<f32>,
+  // .x = depthMode (0 = Forward-Z, 1 = Log-Depth, 2 = Reverse-Z)
+  params2: vec4<f32>,
 };
 
 @group(0) @binding(0) var sceneColorTex: texture_2d<f32>;
@@ -229,6 +231,13 @@ fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
   return out;
 }
 
+fn loadSceneDepthUv(uv: vec2<f32>) -> f32 {
+  let dims = textureDimensions(sceneDepthTex);
+  let maxCoord = vec2<i32>(max(dims, vec2<u32>(1u))) - vec2<i32>(1);
+  let coord = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), maxCoord);
+  return textureLoad(sceneDepthTex, coord, 0).r;
+}
+
 @fragment
 fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   let uv = in.uv;
@@ -241,19 +250,26 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   }
 
   let skyCutoff = uniforms.params1.x;
-  let rawDepth = textureSampleLevel(sceneDepthTex, texSampler, uv, 0.0).r;
-  // SKY-ONLY: geometry (depth < cutoff) is never overdrawn. The optics live
-  // only on sky pixels (depth at/near the far plane).
-  if (rawDepth < skyCutoff) {
+  let isReverseZ = uniforms.params2.x > 1.5;
+  let rawDepth = loadSceneDepthUv(uv);
+  // SKY-ONLY: geometry is never overdrawn; optics live only on sky pixels.
+  if (isReverseZ) {
+    if (rawDepth > 0.0) {
+      let near = max(uniforms.params0.z, 1.0e-4);
+      let far = max(uniforms.params0.w, near + 1.0);
+      let ratio = near / far;
+      let eyeDist = near / max(ratio + rawDepth * (1.0 - ratio), 1.0e-12);
+      if (eyeDist < far * skyCutoff) {
+        return sceneColor;
+      }
+    }
+  } else if (rawDepth < skyCutoff) {
     return sceneColor;
   }
 
-  // World-space view ray. Recover the EYE-space ray direction from NDC via
-  // the inverse projection (use the NEAR plane, clip-z = 0, which is well-
-  // conditioned for an infinite-far projection), then rotate to world with
-  // the inverse-view rotation. Rotating a unit direction is FP32-precise.
   let ndc = vec2<f32>(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0);
-  let eyeH = uniforms.inverseProjection * vec4<f32>(ndc, 0.0, 1.0);
+  let nearClipZ = select(0.0, 1.0, isReverseZ);
+  let eyeH = uniforms.inverseProjection * vec4<f32>(ndc, nearClipZ, 1.0);
   let eyeDir = normalize(eyeH.xyz / eyeH.w);
   let rayDir = normalize(
     (uniforms.inverseViewRotation * vec4<f32>(eyeDir, 0.0)).xyz

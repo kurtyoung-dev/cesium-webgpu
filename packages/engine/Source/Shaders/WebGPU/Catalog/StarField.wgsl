@@ -23,6 +23,8 @@
 // blackbody hue. HDR and bloom are an optional enhancement rather than a
 // dependency; with them on, the same core overflow feeds the bloom
 // bright-pass.
+
+override OVR_FAR_DEPTH_NDC: f32 = 1.0;
 //
 // Geometry: instanced draw — 6 vertices (two triangles) per instance,
 // one instance per star. The per-instance buffer carries the fixed-frame
@@ -67,6 +69,13 @@ struct Uniforms {
   // fails on any shader that hard-codes one.
   solarGlare: vec4<f32>,       // 112..127
   solarGlareCurve: vec4<f32>,  // 128..143
+  // Opt-in nocturnal lunar disability-glare washout and Tatarskii atmospheric
+  // scintillation, appended inside the 256-byte allocation:
+  //   lunarGlare.xyz = Moon direction in the TEME instance frame (unit)
+  //   lunarGlare.w   = washout strength; 0 disables the block
+  //   scintillationParams = (effectiveIntensity, elapsedSeconds, reserved, reserved)
+  lunarGlare: vec4<f32>,          // 144..159
+  scintillationParams: vec4<f32>, // 160..175
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -165,10 +174,7 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   clip.y += corner.y * halfY * clip.w;
 
   // Pin to the far plane so stars render behind every other surface.
-  // clip-z = clip-w → NDC z = 1.0 (the [0,1] WebGPU far plane); the
-  // less-equal depth compare still lets the star pass against cleared
-  // depth.
-  output.position = vec4<f32>(clip.x, clip.y, clip.w, clip.w);
+  output.position = vec4<f32>(clip.x, clip.y, clip.w * OVR_FAR_DEPTH_NDC, clip.w);
   output.corner = corner;
   output.coreScale = 1.0 + input.sizeBoost;
 
@@ -198,6 +204,30 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
       u.solarGlareCurve.y,
       u.solarGlareCurve.z
     );
+  }
+  if (u.lunarGlare.w > 0.0) {
+    glare = glare * (1.0 - u.lunarGlare.w * solarGlareVeil(
+      dot(input.directionFixed, u.lunarGlare.xyz),
+      u.solarGlareCurve.x,
+      u.solarGlareCurve.y,
+      u.solarGlareCurve.z
+    ));
+  }
+  if (u.scintillationParams.x > 0.0) {
+    let elevClamped = clamp(sinElev, 0.0, 1.0);
+    let elevDeg = elevClamped * (57.2957795 - 9.4247780 * elevClamped * (1.0 - elevClamped));
+    let kyDenom = elevClamped + 0.50572 * exp2(-1.6364 * log2(max(elevDeg + 6.07995, 1.0)));
+    let kyAirmass = clamp(1.0 / max(kyDenom, 0.026), 1.0, 38.0);
+    let starSeed = dot(input.directionFixed, vec3<f32>(127.1, 311.7, 74.7));
+    let scintWave =
+      0.65 * sin(u.scintillationParams.y * 5.3 + starSeed) +
+      0.35 * cos(u.scintillationParams.y * 8.9 - starSeed * 1.7);
+    let scintAmp = clamp(
+      0.18 * u.scintillationParams.x * clamp((kyAirmass - 1.0) * 0.35, 0.06, 1.0),
+      0.0,
+      0.45
+    );
+    glare = glare * max(1.0 + scintAmp * scintWave, 0.2);
   }
   output.color = input.color * input.intensity * u.intensityScale * extinction * glare;
   return output;

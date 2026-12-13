@@ -32,7 +32,9 @@ import RendererType, {
 import rendererBuildCapabilities, {
   type RendererBuildCapabilities,
 } from "./RendererBuildCapabilities.js";
-import GraphicsContext, { GraphicsContextOptions } from "./GraphicsContext.js";
+import GraphicsContext, {
+  type GraphicsContextOptions,
+} from "./GraphicsContext.js";
 import Context from "./Context.js";
 
 export { RendererInitializationError };

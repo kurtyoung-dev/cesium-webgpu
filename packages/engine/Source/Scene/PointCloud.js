@@ -226,11 +226,9 @@ class PointCloud {
       // resurrect the stale style after `style = undefined`.
       const activeStyle = this.style;
       if (this._style !== activeStyle || this.styleDirty) {
-        // Preserve the public style lifecycle even though per-feature color
-        // styling is not yet realized by this dedicated WebGPU renderer. In
-        // particular, do not infer a render pass from color we do not render.
         this._style = activeStyle;
         this.styleDirty = false;
+        this._webgpuStyleRevision = (this._webgpuStyleRevision ?? 0) + 1;
         let stylePointSize;
         if (defined(activeStyle) && defined(activeStyle.pointSize)) {
           try {
@@ -245,6 +243,7 @@ class PointCloud {
         this._webgpuStylePointSize = stylePointSize;
         this._webgpuStylePointSizeActive = defined(stylePointSize);
       }
+      this._webgpuNormalShading = this.normalShading !== false;
       this._webgpuPointSize =
         (this._webgpuStylePointSizeActive
           ? this._webgpuStylePointSize

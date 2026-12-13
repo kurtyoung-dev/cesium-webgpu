@@ -4,11 +4,38 @@ import {
   evaluateWaterlineMeniscusAndWetness,
   evaluatePolarSeaIceAndGlacialOptics,
   evaluateKelvinWakeAndBuoyancyQuery,
-  evaluateCase2BioOpticalIOP,
-  evaluateFetchLimitedWaveSpectrum,
 } from "./BathymetryTensorMap.js";
 import { evaluateDiveAtSurfaceHeight } from "./GlobeWaterDiveGate.js";
 import GlobeWaterOcean from "./GlobeWaterOcean.js";
+import {
+  evaluateWaterBiomeOptics,
+  OsmWaterTypeAdapter as BaseOsmWaterTypeAdapter,
+  WaterRegionCollection as BaseWaterRegionCollection,
+  WaterType,
+} from "./WaterRegionCollection.js";
+
+export { WaterType };
+
+/**
+ * Maps OpenStreetMap / GeoJSON hydrological tags (`natural`, `water`, `waterway`)
+ * into canonical {@link WaterType} classifications and optical defaults.
+ * It is not yet consumed by any renderer; it is scaffolding for vector water data.
+ * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+ */
+export const OsmWaterTypeAdapter = Object.freeze({
+  classifyTags(tags = {}) {
+    return BaseOsmWaterTypeAdapter.classifyTags(tags);
+  },
+});
+
+export class WaterRegionCollection extends BaseWaterRegionCollection {
+  add(region) {
+    const entry = this._normalizeEntry(region);
+    this._regions.push(entry);
+    this._version++;
+    return entry;
+  }
+}
 
 /**
  * Quality preset tiers for planetary water, ocean, and underwater rendering.
@@ -30,339 +57,6 @@ export const WaterVerticalRegime = Object.freeze({
   SHALLOW_UNDERWATER: "SHALLOW_UNDERWATER",
   DEEP_UNDERWATER: "DEEP_UNDERWATER",
 });
-
-/**
- * Hydrological water body classification types (`WATER_RENDERING_DESIGN.md` §10.3).
- */
-export const WaterType = Object.freeze({
-  OCEAN: "OCEAN",
-  SEA: "SEA",
-  LAKE: "LAKE",
-  RIVER_AREA: "RIVER_AREA",
-  RIVER_LINE: "RIVER_LINE",
-  WETLAND: "WETLAND",
-  SWAMP: "SWAMP",
-  DEEP_GLACIAL_LAKE: "DEEP_GLACIAL_LAKE",
-  ANCIENT_RIFT_LAKE: "ANCIENT_RIFT_LAKE",
-  HYPERSALINE_LAKE: "HYPERSALINE_LAKE",
-  BLACKWATER_RIVER: "BLACKWATER_RIVER",
-  ESTUARY: "ESTUARY",
-});
-
-/**
- * Maps OpenStreetMap / GeoJSON hydrological tags (`natural`, `water`, `waterway`)
- * into canonical {@link WaterType} classifications and optical defaults.
- *
- * <p>
- * It is not yet consumed by any renderer; it is scaffolding for vector water
- * data.
- * </p>
- *
- * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
- */
-export const OsmWaterTypeAdapter = Object.freeze({
-  classifyTags(tags = {}) {
-    const natural = String(tags.natural ?? "").toLowerCase();
-    const water = String(tags.water ?? "").toLowerCase();
-    const waterway = String(tags.waterway ?? "").toLowerCase();
-    const wetland = String(tags.wetland ?? "").toLowerCase();
-    const saline = String(tags.saline ?? tags.salt ?? "").toLowerCase();
-    const glacial = String(tags.glacial ?? "").toLowerCase();
-    const tectonic = String(tags.tectonic ?? "").toLowerCase();
-
-    if (
-      wetland === "swamp" ||
-      wetland === "bog" ||
-      water === "swamp" ||
-      water === "bayou" ||
-      water === "oxbow"
-    ) {
-      return {
-        waterType: WaterType.SWAMP,
-        jerlovType: 9,
-        waveAmplitudeScale: 0.03,
-        fetchMeters: 90.0,
-        bioOpticalIOP: evaluateCase2BioOpticalIOP({
-          cdomConcentration: 3.4,
-          chlorophyllConcentration: 1.8,
-          mineralSpmConcentration: 0.25,
-          salinityPermil: 0.5,
-          stagnantMarginFactor: 0.85,
-        }),
-      };
-    }
-    if (
-      natural === "wetland" ||
-      water === "wetland" ||
-      water === "marsh" ||
-      water === "mangrove"
-    ) {
-      return {
-        waterType: WaterType.WETLAND,
-        jerlovType: 8,
-        waveAmplitudeScale: 0.08,
-        fetchMeters: 220.0,
-        bioOpticalIOP: evaluateCase2BioOpticalIOP({
-          cdomConcentration: 2.2,
-          chlorophyllConcentration: 1.4,
-          mineralSpmConcentration: 0.6,
-          salinityPermil: 5.0,
-          stagnantMarginFactor: 0.65,
-        }),
-      };
-    }
-    if (water === "blackwater" || waterway === "blackwater") {
-      return {
-        waterType: WaterType.BLACKWATER_RIVER,
-        jerlovType: 9,
-        waveAmplitudeScale: 0.14,
-        fetchMeters: 800.0,
-        bioOpticalIOP: evaluateCase2BioOpticalIOP({
-          cdomConcentration: 3.8,
-          chlorophyllConcentration: 0.2,
-          mineralSpmConcentration: 0.08,
-          salinityPermil: 0.1,
-        }),
-      };
-    }
-    if (waterway === "river" || waterway === "stream" || waterway === "canal") {
-      return {
-        waterType: WaterType.RIVER_LINE,
-        jerlovType: 7,
-        waveAmplitudeScale: 0.2,
-        fetchMeters: 350.0,
-        bioOpticalIOP: evaluateCase2BioOpticalIOP({
-          cdomConcentration: 0.8,
-          chlorophyllConcentration: 0.6,
-          mineralSpmConcentration: 1.4,
-          salinityPermil: 0.2,
-        }),
-      };
-    }
-    if (water === "estuary" || waterway === "tidal_channel") {
-      return {
-        waterType: WaterType.ESTUARY,
-        jerlovType: 7,
-        waveAmplitudeScale: 0.4,
-        fetchMeters: 6500.0,
-        bioOpticalIOP: evaluateCase2BioOpticalIOP({
-          cdomConcentration: 1.1,
-          chlorophyllConcentration: 0.9,
-          mineralSpmConcentration: 2.2,
-          salinityPermil: 18.0,
-        }),
-      };
-    }
-    if (water === "river" || waterway === "riverbank") {
-      return {
-        waterType: WaterType.RIVER_AREA,
-        jerlovType: 7,
-        waveAmplitudeScale: 0.35,
-        fetchMeters: 1400.0,
-        bioOpticalIOP: evaluateCase2BioOpticalIOP({
-          cdomConcentration: 0.9,
-          chlorophyllConcentration: 0.6,
-          mineralSpmConcentration: 1.6,
-          salinityPermil: 0.2,
-        }),
-      };
-    }
-    if (
-      water === "salt_lake" ||
-      water === "hypersaline" ||
-      saline === "yes" ||
-      saline === "hypersaline"
-    ) {
-      return {
-        waterType: WaterType.HYPERSALINE_LAKE,
-        jerlovType: 4,
-        waveAmplitudeScale: 0.28,
-        fetchMeters: 18000.0,
-        bioOpticalIOP: evaluateCase2BioOpticalIOP({
-          cdomConcentration: 0.3,
-          chlorophyllConcentration: 0.4,
-          mineralSpmConcentration: 1.1,
-          salinityPermil: 295.0,
-        }),
-      };
-    }
-    if (water === "rift_lake" || tectonic === "rift") {
-      return {
-        waterType: WaterType.ANCIENT_RIFT_LAKE,
-        jerlovType: 0,
-        waveAmplitudeScale: 0.55,
-        fetchMeters: 48000.0,
-        bioOpticalIOP: evaluateCase2BioOpticalIOP({
-          cdomConcentration: 0.05,
-          chlorophyllConcentration: 0.08,
-          mineralSpmConcentration: 0.04,
-          salinityPermil: 0.1,
-        }),
-      };
-    }
-    if (water === "glacial_lake" || glacial === "yes") {
-      return {
-        waterType: WaterType.DEEP_GLACIAL_LAKE,
-        jerlovType: 5,
-        waveAmplitudeScale: 0.32,
-        fetchMeters: 4500.0,
-        bioOpticalIOP: evaluateCase2BioOpticalIOP({
-          cdomConcentration: 0.04,
-          chlorophyllConcentration: 0.06,
-          mineralSpmConcentration: 2.4,
-          glacialRockFlourFraction: 0.94,
-          salinityPermil: 0.05,
-        }),
-      };
-    }
-    if (
-      water === "lake" ||
-      water === "reservoir" ||
-      water === "pond" ||
-      natural === "water"
-    ) {
-      return {
-        waterType: WaterType.LAKE,
-        jerlovType: 5,
-        waveAmplitudeScale: 0.45,
-        fetchMeters: 8500.0,
-        bioOpticalIOP: evaluateCase2BioOpticalIOP({
-          cdomConcentration: 0.45,
-          chlorophyllConcentration: 0.55,
-          mineralSpmConcentration: 0.35,
-          salinityPermil: 0.2,
-        }),
-      };
-    }
-    if (water === "sea" || water === "bay" || water === "strait") {
-      return {
-        waterType: WaterType.SEA,
-        jerlovType: 3,
-        waveAmplitudeScale: 0.85,
-        fetchMeters: 120000.0,
-        bioOpticalIOP: evaluateCase2BioOpticalIOP({
-          cdomConcentration: 0.18,
-          chlorophyllConcentration: 0.25,
-          mineralSpmConcentration: 0.15,
-          salinityPermil: 36.0,
-        }),
-      };
-    }
-    return {
-      waterType: WaterType.OCEAN,
-      jerlovType: 2,
-      waveAmplitudeScale: 1.0,
-      fetchMeters: 500000.0,
-      bioOpticalIOP: evaluateCase2BioOpticalIOP({
-        cdomConcentration: 0.04,
-        chlorophyllConcentration: 0.08,
-        mineralSpmConcentration: 0.04,
-        salinityPermil: 35.0,
-      }),
-    };
-  },
-});
-
-/**
- * Spatial collection of geographic water parameter overrides (`scene.globe.water.regions`).
- *
- * <p>
- * The collection carries a monotonically increasing {@link WaterRegionCollection#version}
- * that {@link WaterRegionCollection#add}, {@link WaterRegionCollection#remove} and
- * {@link WaterRegionCollection#removeAll} bump. The globe compares it every frame and
- * rebuilds the water masks of the loaded tiles when it changes. A region entry
- * returned by <code>add</code> is a plain object: after editing one in place, call
- * {@link WaterRegionCollection#markDirty} so the change is seen.
- * </p>
- */
-export class WaterRegionCollection {
-  constructor() {
-    this._regions = [];
-    this._version = 0;
-  }
-
-  get length() {
-    return this._regions.length;
-  }
-
-  /**
-   * Increases by one every time the collection changes (a region added or
-   * removed, or {@link WaterRegionCollection#markDirty} called). Compare it
-   * with a remembered value to find out whether anything changed, wherever in
-   * the list the change was.
-   * @type {number}
-   * @readonly
-   */
-  get version() {
-    return this._version;
-  }
-
-  /**
-   * Declares that a region entry was edited in place. Entries are plain
-   * objects, so assigning to one of their fields is invisible to the
-   * collection until this is called.
-   */
-  markDirty() {
-    this._version++;
-  }
-
-  add(region) {
-    if (!defined(region)) {
-      throw new Error("region is required");
-    }
-    const entry = {
-      id: region.id ?? `region_${this._regions.length}`,
-      west: Number(region.west ?? -Math.PI),
-      south: Number(region.south ?? -Math.PI / 2),
-      east: Number(region.east ?? Math.PI),
-      north: Number(region.north ?? Math.PI / 2),
-      waterType: region.waterType ?? WaterType.OCEAN,
-      jerlovType: Number(region.jerlovType ?? 2),
-      waveAmplitudeScale: Number(region.waveAmplitudeScale ?? 1.0),
-      iceConcentration: Number(region.iceConcentration ?? 0.0),
-      ...(region.maxDepthMeters !== undefined
-        ? { maxDepthMeters: Number(region.maxDepthMeters) }
-        : {}),
-    };
-    this._regions.push(entry);
-    this._version++;
-    return entry;
-  }
-
-  remove(idOrRegion) {
-    const idx = this._regions.findIndex(
-      (r) => r === idOrRegion || r.id === idOrRegion,
-    );
-    if (idx === -1) {
-      return false;
-    }
-    this._regions.splice(idx, 1);
-    this._version++;
-    return true;
-  }
-
-  removeAll() {
-    if (this._regions.length > 0) {
-      this._regions.length = 0;
-      this._version++;
-    }
-  }
-
-  evaluateAtCartographic(longitudeRadians, latitudeRadians) {
-    for (let i = this._regions.length - 1; i >= 0; i--) {
-      const r = this._regions[i];
-      if (
-        longitudeRadians >= r.west &&
-        longitudeRadians <= r.east &&
-        latitudeRadians >= r.south &&
-        latitudeRadians <= r.north
-      ) {
-        return r;
-      }
-    }
-    return undefined;
-  }
-}
 
 /**
  * What each {@link WaterQualityPreset} writes. `celestialReflection` and
@@ -915,10 +609,9 @@ class GlobeWater {
    * stern propeller wash on the water surface.
    *
    * <p>
-   * The vessel wake is not yet consumed by any renderer of the globe's own
-   * water-mask ocean: no globe shader places a wake from the registered
-   * emitters. Only the opt-in WebGPU FFT ocean ({@link GlobeWaterOcean#enabled})
-   * draws them, up to 16 emitters.
+   * Consumed by {@link OceanSurfacePrimitive} (up to 16 emitters) and by the
+   * WebGPU enhanced-ocean globe terrain path (`GlobeTerrain.wgsl`, up to 8
+   * active emitters packed in double-precision camera-ENU coordinates).
    * </p>
    *
    * @type {boolean}
@@ -934,9 +627,9 @@ class GlobeWater {
   }
 
   /**
-   * Multiplier on dynamic Kelvin vessel wake height and stern foam (`[0.0, 2.0]`).
-   * Not yet consumed by any renderer of the globe's own water-mask ocean, like
-   * {@link GlobeWater#vesselWakeEnabled}; the opt-in WebGPU FFT ocean applies it.
+   * Multiplier on dynamic Kelvin vessel wake height and stern foam (`[0.0, 2.0]`),
+   * consumed by {@link OceanSurfacePrimitive} and WebGPU `ENHANCED_OCEAN`
+   * when {@link GlobeWater#vesselWakeEnabled} is `true` and emitters are registered.
    * @type {number}
    * @default 1.0
    * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
@@ -952,14 +645,12 @@ class GlobeWater {
   }
 
   /**
-   * Registered vessel wake emitters (`{ x, y, vx, vy, lengthMeters }`). Not yet
-   * consumed by any renderer of the globe's own water-mask ocean. The opt-in
-   * WebGPU FFT ocean reads `x, y` as metres, and their `vx, vy` as metres per
-   * second, along the east and north axes of its camera-following anchor's
-   * patch frame (true east and north when the anchor is established, turning
-   * from them by the meridian convergence at each anchor rebase), or
-   * `longitudeRadians, latitudeRadians` as a fixed position, whose `vx, vy`
-   * are true east and north there.
+   * Registered vessel wake emitters (`{ x, y, vx, vy, lengthMeters }`) driving
+   * {@link OceanSurfacePrimitive} and WebGPU `ENHANCED_OCEAN` Kelvin V-wakes.
+   * Coordinates `x, y` (metres) and velocities `vx, vy` (metres per second) lie
+   * along the east and north axes of the anchor patch frame, or use
+   * `longitudeRadians, latitudeRadians` / `positionWC` for fixed geodetic or
+   * ECEF positions.
    * @type {Array<object>}
    * @readonly
    * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
@@ -969,18 +660,17 @@ class GlobeWater {
   }
 
   /**
-   * Registers a dynamic vessel or seaplane wake emitter and enables vessel wakes.
+   * Registers a dynamic vessel or seaplane wake emitter and enables vessel wakes
+   * on {@link OceanSurfacePrimitive} and WebGPU `ENHANCED_OCEAN` (`GlobeTerrain.wgsl`).
    *
    * <p>
-   * The emitter is stored but not yet consumed by any renderer of the globe's
-   * own water-mask ocean; the opt-in WebGPU FFT ocean draws it. Omitted
-   * fields default to <code>x = 95</code>, <code>y = 165</code>,
+   * Omitted fields default to <code>x = 95</code>, <code>y = 165</code>,
    * <code>vx = 6.4</code>, <code>vy = 4.8</code> and
-   * <code>lengthMeters = 28</code>. Those are placeholder values; they are
-   * unrelated to any constant in the shaders.
+   * <code>lengthMeters = 28</code>; shaders evaluate only the registered
+   * emitter descriptors rather than any hardcoded origin.
    * </p>
    *
-   * @param {object} emitter Vessel position (`x, y` or `longitudeRadians, latitudeRadians`) and velocity (`vx, vy`).
+   * @param {object} emitter Vessel position (`x, y`, `longitudeRadians, latitudeRadians`, or `positionWC`) and velocity (`vx, vy`).
    * @returns {object} Normalized emitter descriptor.
    * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
    */
@@ -991,6 +681,19 @@ class GlobeWater {
       vx: Number(emitter.vx ?? 6.4),
       vy: Number(emitter.vy ?? 4.8),
       lengthMeters: Math.max(2.0, Number(emitter.lengthMeters ?? 28.0)),
+      beamMeters:
+        emitter.beamMeters !== undefined
+          ? Math.max(1.0, Number(emitter.beamMeters))
+          : undefined,
+      intensity:
+        emitter.intensity !== undefined
+          ? Math.max(0.0, Number(emitter.intensity))
+          : undefined,
+      phaseSeconds:
+        emitter.phaseSeconds !== undefined
+          ? Number(emitter.phaseSeconds)
+          : undefined,
+      positionWC: emitter.positionWC,
       longitudeRadians:
         emitter.longitudeRadians !== undefined
           ? Number(emitter.longitudeRadians)
@@ -1257,72 +960,14 @@ class GlobeWater {
         overrides.latitudeRadians,
       );
     }
-    const effectiveWaterType =
-      waterType === WaterType.OCEAN && defined(regionOverride?.waterType)
-        ? regionOverride.waterType
-        : waterType;
-    const tagMap = {
-      [WaterType.SWAMP]: { wetland: "swamp" },
-      [WaterType.WETLAND]: { natural: "wetland" },
-      [WaterType.BLACKWATER_RIVER]: { water: "blackwater" },
-      [WaterType.RIVER_LINE]: { waterway: "river" },
-      [WaterType.RIVER_AREA]: { water: "river" },
-      [WaterType.ESTUARY]: { water: "estuary" },
-      [WaterType.HYPERSALINE_LAKE]: { water: "salt_lake" },
-      [WaterType.ANCIENT_RIFT_LAKE]: { water: "rift_lake" },
-      [WaterType.DEEP_GLACIAL_LAKE]: { water: "glacial_lake" },
-      [WaterType.LAKE]: { water: "lake" },
-      [WaterType.SEA]: { water: "sea" },
-      [WaterType.OCEAN]: {},
-    };
-    const preset = OsmWaterTypeAdapter.classifyTags(
-      tagMap[effectiveWaterType] ?? tagMap[WaterType.OCEAN],
-    );
-    const hasBioOverride =
-      overrides.cdomConcentration !== undefined ||
-      overrides.chlorophyllConcentration !== undefined ||
-      overrides.mineralSpmConcentration !== undefined ||
-      overrides.glacialRockFlourFraction !== undefined ||
-      overrides.salinityPermil !== undefined ||
-      overrides.stagnantMarginFactor !== undefined;
-    const bioOpticalIOP = hasBioOverride
-      ? evaluateCase2BioOpticalIOP({
-          cdomConcentration: overrides.cdomConcentration,
-          chlorophyllConcentration: overrides.chlorophyllConcentration,
-          mineralSpmConcentration: overrides.mineralSpmConcentration,
-          glacialRockFlourFraction: overrides.glacialRockFlourFraction,
-          salinityPermil: overrides.salinityPermil,
-          stagnantMarginFactor: overrides.stagnantMarginFactor,
-        })
-      : preset.bioOpticalIOP;
-    const waveSpectrum = evaluateFetchLimitedWaveSpectrum({
-      fetchMeters: overrides.fetchMeters ?? preset.fetchMeters,
-      windSpeedMetersPerSecond: overrides.windSpeedMetersPerSecond ?? 8.0,
+    return evaluateWaterBiomeOptics(this._regions, waterType, {
+      ...overrides,
+      _resolvedRegionDepth: true,
       waterDepthMeters:
         overrides.waterDepthMeters ??
         regionOverride?.maxDepthMeters ??
-        (preset.waterType === WaterType.OCEAN
-          ? 2000.0
-          : preset.waterType === WaterType.ESTUARY
-            ? 18.0
-            : 40.0),
-      vegetationCanopyDamping:
-        overrides.vegetationCanopyDamping ??
-        (preset.waterType === WaterType.SWAMP ? 0.85 : 0.0),
-      salinityPermil: overrides.salinityPermil ?? 35.0,
-      flowSpeedMetersPerSecond: overrides.flowSpeedMetersPerSecond ?? 0.0,
-      riverBedSlope: overrides.riverBedSlope ?? 0.0,
-      timeSeconds: overrides.timeSeconds ?? 0.0,
+        undefined,
     });
-    return {
-      waterType: preset.waterType,
-      jerlovType: regionOverride?.jerlovType ?? preset.jerlovType,
-      waveAmplitudeScale:
-        regionOverride?.waveAmplitudeScale ?? preset.waveAmplitudeScale,
-      regionOverride,
-      bioOpticalIOP,
-      waveSpectrum,
-    };
   }
 }
 

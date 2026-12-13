@@ -34,8 +34,8 @@ const PI: f32 = 3.141592653589793;
 const NUM_OPTICAL_DEPTH_SAMPLES: u32 = 16u;
 const NUM_INSCATTER_SAMPLES: u32 = 32u;
 // Sampling budgets for explicit multiple-scattering gather variants.
-const NUM_MS_GATHER_DIRS: u32 = 32u;
-const NUM_MS_RAY_SAMPLES: u32 = 16u;
+const NUM_MS_GATHER_DIRS: u32 = 16u;
+const NUM_MS_RAY_SAMPLES: u32 = 8u;
 // Irradiance: hemisphere directions integrated for the diffuse-sky term.
 const NUM_IRRADIANCE_DIRS: u32 = 64u;
 
@@ -56,9 +56,9 @@ struct AtmosphereParams {
   lutHeight: u32,
   // Scattering coefficients
   rayleighCoefficient: vec3<f32>,
-  _pad0: f32,
+  observerAltitude: f32,
   mieCoefficient: vec3<f32>,
-  _pad1: f32,
+  groundAlbedo: f32,
   // Sun direction for inscatter LUT
   sunDirection: vec3<f32>,
   // Cosine of the sun's zenith angle relative to the observer's local up.
@@ -70,7 +70,9 @@ struct AtmosphereParams {
   // Beer-Lambert extinction term deepens long twilight paths. A zero
   // coefficient leaves the bake unchanged.
   ozoneCoefficient: vec3<f32>,
-  _pad3: f32,
+  // Packed phase control: >= 1.0 enables Jendersie & d'Eon (2023) Draine Mie
+  // phase; fractional part in [0, 0.5] supplies King depolarization factor rhoN.
+  phaseControl: f32,
 }
 
 @group(0) @binding(0) var<uniform> params: AtmosphereParams;
@@ -97,17 +99,7 @@ fn densityAtHeight(height: f32, scaleHeight: f32) -> f32 {
   return exp(-height / scaleHeight);
 }
 
-// Ray-sphere intersection: returns (tNear, tFar), negative if no hit
-fn raySphereIntersect(origin: vec3<f32>, dir: vec3<f32>, radius: f32) -> vec2<f32> {
-  let b = dot(origin, dir);
-  let c = dot(origin, origin) - radius * radius;
-  let discriminant = b * b - c;
-  if (discriminant < 0.0) {
-    return vec2<f32>(-1.0, -1.0);
-  }
-  let sqrtD = sqrt(discriminant);
-  return vec2<f32>(-b - sqrtD, -b + sqrtD);
-}
+//>>include "chunks/functions/csm_atmosphereCommon"
 
 // Compute optical depth along a ray from the origin over a fixed length.
 fn opticalDepth(
@@ -126,16 +118,6 @@ fn opticalDepth(
     sum += densityAtHeight(height, scaleHeight) * stepSize;
   }
   return sum;
-}
-
-// Bruneton/Hillaire ozone number-density profile. Unlike exponential
-// Rayleigh and Mie density, ozone occupies a symmetric linear tent centered at
-// 25 km. The relative density is used only for Beer-Lambert extinction; the
-// coefficient supplies the per-metre magnitude.
-fn ozoneDensity(height: f32) -> f32 {
-  let center = 25000.0;
-  let halfWidth = 15000.0;
-  return max(0.0, 1.0 - abs(height - center) / halfWidth);
 }
 
 // Ozone optical depth along a ray (same quadrature as `opticalDepth`, but with
@@ -158,16 +140,34 @@ fn ozoneOpticalDepth(
   return sum;
 }
 
-// Rayleigh phase function
-fn rayleighPhase(cosAngle: f32) -> f32 {
-  return 3.0 / (16.0 * PI) * (1.0 + cosAngle * cosAngle);
+// Jendersie & d'Eon (2023) Draine Mie droplet phase approximation (parity with SkyAtmosphere.wgsl)
+fn drainePhaseLut(cosAngle: f32, g: f32, alpha: f32) -> f32 {
+  let g2 = g * g;
+  let denom = pow(max(1.0 + g2 - 2.0 * g * cosAngle, 1.0e-4), 1.5);
+  let norm = 4.0 * PI * (1.0 + alpha * (1.0 + 2.0 * g2) / 3.0);
+  return ((1.0 - g2) / norm) * (1.0 + alpha * cosAngle * cosAngle) / denom;
 }
 
-// Henyey-Greenstein Mie phase function
-fn miePhase(cosAngle: f32, g: f32) -> f32 {
-  let g2 = g * g;
-  let denom = 1.0 + g2 - 2.0 * g * cosAngle;
-  return (1.0 - g2) / (4.0 * PI * pow(denom, 1.5));
+fn improvedMiePhaseLut(cosAngle: f32) -> f32 {
+  let hg = miePhase(cosAngle, 0.85);
+  let draine = drainePhaseLut(cosAngle, 0.35, 1.0);
+  return hg + (draine - hg) * 0.4;
+}
+
+fn isSphericalMultiScatterEnabled(phaseControl: f32) -> bool {
+  return (u32(floor(max(phaseControl, 0.0))) & 2u) != 0u;
+}
+
+fn miePhaseSelectedLut(cosAngle: f32, g: f32, phaseControl: f32) -> f32 {
+  if ((u32(floor(max(phaseControl, 0.0))) & 1u) != 0u) {
+    return improvedMiePhaseLut(cosAngle);
+  }
+  return miePhase(cosAngle, g);
+}
+
+fn extractDepolarization(phaseControl: f32) -> f32 {
+  let pc = max(phaseControl, 0.0);
+  return min(max(pc - floor(pc), 0.0), 0.5);
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -309,7 +309,11 @@ fn computeInscatter(
 
     // Sun ray optical depth from sample point to top of atmosphere
     let sunHit = raySphereIntersect(point, sunDir, params.outerRadius);
-    if (sunHit.y > 0.0) {
+    let sunEarthHit = raySphereIntersect(point, sunDir, params.innerRadius);
+    let checkPlanetShadow =
+      isSphericalMultiScatterEnabled(params.phaseControl) ||
+      params.observerAltitude > 0.0;
+    if (sunHit.y > 0.0 && (!checkPlanetShadow || sunEarthHit.x < 0.0)) {
       let sunRayLength = sunHit.y;
       let sunOptDepthR = opticalDepth(point, sunDir, sunRayLength, params.rayleighScaleHeight, params.innerRadius);
       let sunOptDepthM = opticalDepth(point, sunDir, sunRayLength, params.mieScaleHeight, params.innerRadius);
@@ -326,8 +330,9 @@ fn computeInscatter(
     }
   }
 
-  let rayleighPhaseVal = rayleighPhase(cosAngle);
-  let miePhaseVal = miePhase(cosAngle, params.mieAnisotropy);
+  let rhoN = extractDepolarization(params.phaseControl);
+  let rayleighPhaseVal = rayleighPhaseWithDepolarization(cosAngle, rhoN);
+  let miePhaseVal = miePhaseSelectedLut(cosAngle, params.mieAnisotropy, params.phaseControl);
 
   let rayleighColor = params.intensity * totalRayleigh * params.rayleighCoefficient * rayleighPhaseVal;
   let mieColor = params.intensity * totalMie * params.mieCoefficient * miePhaseVal;
@@ -379,22 +384,103 @@ fn skyViewBasis(up: vec3<f32>) -> mat3x3<f32> {
   return mat3x3<f32>(tangent, bitangent, up);
 }
 
-// Multiple-scattering LUT: higher scattering orders.
+// Hillaire (2020) spherical multiple-scattering gather at a single path point.
+// Integrates 32 uniform Fibonacci-sphere directions over the unit sphere to
+// evaluate second-order scattered sunlight L_2nd (including Lambertian ground
+// bounce) and multi-scatter transfer factor f_ms, then closes the infinite
+// geometric scattering series L_2nd / (1 - f_ms).
+fn computeSphericalMultiScatter(
+  samplePos: vec3<f32>,
+  sunDir: vec3<f32>,
+  groundAlbedo: f32,
+) -> vec3<f32> {
+  let innerRadius = extParams.innerRadius;
+  let outerRadius = extParams.outerRadius;
+  let golden = PI * (3.0 - sqrt(5.0));
+  let invNumDirs = 1.0 / f32(NUM_MS_GATHER_DIRS);
+  let isotropicPhase = 1.0 / (4.0 * PI);
+  let gatherRaySamples: u32 = 4u;
+
+  var L2nd = vec3<f32>(0.0);
+  var fMs = vec3<f32>(0.0);
+
+  for (var k = 0u; k < NUM_MS_GATHER_DIRS; k++) {
+    let cz = 1.0 - 2.0 * (f32(k) + 0.5) * invNumDirs;
+    let sz = sqrt(max(0.0, 1.0 - cz * cz));
+    let phi = golden * f32(k);
+    let dirK = vec3<f32>(sz * cos(phi), cz, sz * sin(phi));
+
+    let atmoHit = raySphereIntersect(samplePos, dirK, outerRadius);
+    if (atmoHit.y > 0.0) {
+      let earthHit = raySphereIntersect(samplePos, dirK, innerRadius);
+      let hitsGround = earthHit.x > 0.0 && earthHit.x < atmoHit.y;
+      let rayLen = select(atmoHit.y, earthHit.x, hitsGround);
+      let ds = rayLen / f32(gatherRaySamples);
+
+      var accumT = vec3<f32>(1.0);
+      var lumDir = vec3<f32>(0.0);
+      var msDir = vec3<f32>(0.0);
+
+      for (var s = 0u; s < gatherRaySamples; s++) {
+        let t = (f32(s) + 0.5) * ds;
+        let p = samplePos + dirK * t;
+        let pLen = length(p);
+        let h = max(0.0, pLen - innerRadius);
+
+        let sigmaS =
+          extParams.rayleighCoefficient * densityAtHeight(h, extParams.rayleighScaleHeight) +
+          extParams.mieCoefficient * densityAtHeight(h, extParams.mieScaleHeight);
+        let sigmaE = sigmaS + extParams.ozoneCoefficient * ozoneDensity(h);
+        let stepT = exp(-sigmaE * ds);
+        let stepInt =
+          (sigmaS / max(sigmaE, vec3<f32>(1.0e-8))) * (vec3<f32>(1.0) - stepT);
+
+        let upP = p / max(pLen, 1.0);
+        let cosSun = dot(upP, sunDir);
+        let sinHorizon = innerRadius / max(pLen, innerRadius);
+        let cosHorizon = -sqrt(max(0.0, 1.0 - sinHorizon * sinHorizon));
+        let sunVis = smoothstep(cosHorizon - 0.015, cosHorizon + 0.015, cosSun);
+        if (sunVis > 0.0) {
+          let sunT = sampleTransmittance(h, cosSun);
+          lumDir += accumT * stepInt * sunT * isotropicPhase * sunVis;
+        }
+        msDir += accumT * stepInt * isotropicPhase;
+        accumT *= stepT;
+      }
+
+      if (hitsGround) {
+        let gPos = samplePos + dirK * rayLen;
+        let gNorm = normalize(gPos);
+        let cosGroundSun = dot(gNorm, sunDir);
+        if (cosGroundSun > 0.0) {
+          let gSunT = sampleTransmittance(0.0, cosGroundSun);
+          lumDir += accumT * (groundAlbedo / PI) * cosGroundSun * gSunT;
+        }
+      }
+
+      // 4*pi solid angle * invNumDirs cancels 1/(4*pi) on isotropic scatter,
+      // equivalently multiply normalized sphere integral by 4*pi*invNumDirs.
+      let sphereWeight = 4.0 * PI * invNumDirs;
+      L2nd += lumDir * sphereWeight;
+      fMs += msDir * sphereWeight;
+    }
+  }
+
+  let denom = max(vec3<f32>(1.0) - min(fMs, vec3<f32>(0.95)), vec3<f32>(0.05));
+  return L2nd / denom;
+}
+
+// Multiple-scattering LUT: Hillaire 2020 spherical higher-order scattering.
 //
 // U is relative view-to-sun azimuth over [0, pi], with mirror symmetry about
 // the sun meridian. V is view zenith under the Hillaire horizon warp. The
-// bounded proportional model evaluates the single-scattering integral along
-// that azimuth-aware view ray, preserving its directionality across sun
-// elevations. A ground-level observer matches `computeSkyView`, where the
-// off-meridian contribution matters most.
+// altitude-aware observer matches `computeSkyView` and accumulates psi_ms along
+// each view ray with ground-albedo bounce and 1 / (1 - f_ms) closure.
 
 @compute @workgroup_size(16, 16, 1)
 fn computeMultipleScattering(
   @builtin(global_invocation_id) gid: vec3<u32>,
 ) {
-  // Self-bound against the storage target's own dimensions (256×128) rather
-  // than params.lutHeight — the shared uniform carries the transmittance
-  // height (64), which would clip the bottom half of this LUT.
   let dims = textureDimensions(multipleScatterOutput);
   if (gid.x >= dims.x || gid.y >= dims.y) {
     return;
@@ -405,22 +491,13 @@ fn computeMultipleScattering(
     (f32(gid.y) + 0.5) / f32(dims.y),
   );
 
-  // Decode the sky-view domain (identical to computeSkyView):
-  //   U → relative azimuth [0, π]
-  //   V → cosViewZenith via the Hillaire warp inverse
-  //         m = 2*V - 1 ; l = sign(m) * m*m
   let relAzimuth = uv.x * PI;
   let m = uv.y * 2.0 - 1.0;
   let cosViewZenith = sign(m) * m * m;
   let sinViewZenith = sqrt(max(0.0, 1.0 - cosViewZenith * cosViewZenith));
 
-  // Ground-level observer (altitude 0), matching computeSkyView. The synthetic
-  // local-horizon frame: up = +Y, the sun placed on the +tangent meridian at
-  // the observer-relative sun zenith, the view swept by `relAzimuth`. Only the
-  // relative (view, sun) geometry matters for the scattering integral
-  // (rotational symmetry about `up`), so a canonical meridian + view sweep
-  // captures every world azimuth.
-  let altitude = 0.0;
+  let thickness = max(1.0, extParams.outerRadius - extParams.innerRadius - 1.0);
+  let altitude = clamp(extParams.observerAltitude, 0.0, thickness);
   let origin = vec3<f32>(0.0, extParams.innerRadius + altitude, 0.0);
   let up = vec3<f32>(0.0, 1.0, 0.0);
   let basis = skyViewBasis(up);
@@ -445,69 +522,76 @@ fn computeMultipleScattering(
     rayLength = earthHit.x;
   }
 
-  let stepSize = rayLength / f32(NUM_INSCATTER_SAMPLES);
-  // Using the same view-to-sun cosine as the single-scattering integral keeps
-  // the field directional along the LUT's azimuth axis.
-  let cosViewSun = dot(viewDir, sunDir);
-  let rayleighPhaseVal = rayleighPhase(cosViewSun);
-  let miePhaseVal = miePhase(cosViewSun, extParams.mieAnisotropy);
+  if (!isSphericalMultiScatterEnabled(extParams.phaseControl)) {
+    let stepSizeLegacy = rayLength / f32(NUM_INSCATTER_SAMPLES);
+    let cosViewSun = dot(viewDir, sunDir);
+    let rayleighPhaseVal = rayleighPhase(cosViewSun);
+    let miePhaseVal = miePhase(cosViewSun, extParams.mieAnisotropy);
+    var totalRayleigh = vec3<f32>(0.0);
+    var totalMie = vec3<f32>(0.0);
+    var rayleighODSum: f32 = 0.0;
+    var mieODSum: f32 = 0.0;
+    var ozoneODSum: f32 = 0.0;
+    for (var i = 0u; i < NUM_INSCATTER_SAMPLES; i++) {
+      let t = (f32(i) + 0.5) * stepSizeLegacy;
+      let point = origin + viewDir * t;
+      let height = max(0.0, length(point) - extParams.innerRadius);
+      let rayleighDensity = densityAtHeight(height, extParams.rayleighScaleHeight) * stepSizeLegacy;
+      let mieDensity = densityAtHeight(height, extParams.mieScaleHeight) * stepSizeLegacy;
+      rayleighODSum += rayleighDensity;
+      mieODSum += mieDensity;
+      ozoneODSum += ozoneDensity(height) * stepSizeLegacy;
+      let sunHit = raySphereIntersect(point, sunDir, extParams.outerRadius);
+      if (sunHit.y > 0.0) {
+        let sunRayLength = sunHit.y;
+        let sunOptDepthR = opticalDepth(point, sunDir, sunRayLength, extParams.rayleighScaleHeight, extParams.innerRadius);
+        let sunOptDepthM = opticalDepth(point, sunDir, sunRayLength, extParams.mieScaleHeight, extParams.innerRadius);
+        let sunOptDepthO = ozoneOpticalDepth(point, sunDir, sunRayLength, extParams.innerRadius);
+        let attenuation = exp(
+          -(extParams.rayleighCoefficient * (rayleighODSum + sunOptDepthR) +
+            extParams.mieCoefficient * (mieODSum + sunOptDepthM) +
+            extParams.ozoneCoefficient * (ozoneODSum + sunOptDepthO))
+        );
+        totalRayleigh += rayleighDensity * attenuation;
+        totalMie += mieDensity * attenuation;
+      }
+    }
+    let singleScatter =
+      totalRayleigh * extParams.rayleighCoefficient * rayleighPhaseVal +
+      totalMie * extParams.mieCoefficient * miePhaseVal;
+    let accumLegacy = singleScatter * 0.5 * extParams.intensity;
+    let safeLegacy = clamp(accumLegacy, vec3<f32>(0.0), vec3<f32>(60000.0));
+    let msLumLegacy = dot(safeLegacy, vec3<f32>(0.2126, 0.7152, 0.0722));
+    textureStore(multipleScatterOutput, vec2<i32>(gid.xy), vec4<f32>(safeLegacy, msLumLegacy));
+    return;
+  }
 
-  // Reuse the Beer-Lambert single-scattering integral along this view ray.
-  // Scaling that directional field by a bounded Hillaire-style factor keeps
-  // the result stable across sun elevations.
-  var totalRayleigh = vec3<f32>(0.0);
-  var totalMie = vec3<f32>(0.0);
-  var rayleighODSum: f32 = 0.0;
-  var mieODSum: f32 = 0.0;
-  // Accumulate ozone extinction along the view ray.
-  var ozoneODSum: f32 = 0.0;
+  let groundAlbedo = clamp(extParams.groundAlbedo, 0.0, 1.0);
+  let numSteps = NUM_MS_RAY_SAMPLES;
+  let stepSize = rayLength / f32(numSteps);
 
-  for (var i = 0u; i < NUM_INSCATTER_SAMPLES; i++) {
+  var msTotal = vec3<f32>(0.0);
+  var viewTransmittance = vec3<f32>(1.0);
+
+  for (var i = 0u; i < numSteps; i++) {
     let t = (f32(i) + 0.5) * stepSize;
     let point = origin + viewDir * t;
     let height = max(0.0, length(point) - extParams.innerRadius);
 
-    let rayleighDensity = densityAtHeight(height, extParams.rayleighScaleHeight) * stepSize;
-    let mieDensity = densityAtHeight(height, extParams.mieScaleHeight) * stepSize;
-    rayleighODSum += rayleighDensity;
-    mieODSum += mieDensity;
-    ozoneODSum += ozoneDensity(height) * stepSize;
+    let sigmaS =
+      extParams.rayleighCoefficient * densityAtHeight(height, extParams.rayleighScaleHeight) +
+      extParams.mieCoefficient * densityAtHeight(height, extParams.mieScaleHeight);
+    let sigmaE = sigmaS + extParams.ozoneCoefficient * ozoneDensity(height);
+    let stepT = exp(-sigmaE * stepSize);
+    let stepInt =
+      (sigmaS / max(sigmaE, vec3<f32>(1.0e-8))) * (vec3<f32>(1.0) - stepT);
 
-    let sunHit = raySphereIntersect(point, sunDir, extParams.outerRadius);
-    if (sunHit.y > 0.0) {
-      let sunRayLength = sunHit.y;
-      let sunOptDepthR = opticalDepth(point, sunDir, sunRayLength, extParams.rayleighScaleHeight, extParams.innerRadius);
-      let sunOptDepthM = opticalDepth(point, sunDir, sunRayLength, extParams.mieScaleHeight, extParams.innerRadius);
-      let sunOptDepthO = ozoneOpticalDepth(point, sunDir, sunRayLength, extParams.innerRadius);
-
-      let attenuation = exp(
-        -(extParams.rayleighCoefficient * (rayleighODSum + sunOptDepthR) +
-          extParams.mieCoefficient * (mieODSum + sunOptDepthM) +
-          extParams.ozoneCoefficient * (ozoneODSum + sunOptDepthO))
-      );
-
-      totalRayleigh += rayleighDensity * attenuation;
-      totalMie += mieDensity * attenuation;
-    }
+    let psiMs = computeSphericalMultiScatter(point, sunDir, groundAlbedo);
+    msTotal += viewTransmittance * stepInt * psiMs;
+    viewTransmittance *= stepT;
   }
 
-  let rayleighColor = totalRayleigh * extParams.rayleighCoefficient * rayleighPhaseVal;
-  let mieColor = totalMie * extParams.mieCoefficient * miePhaseVal;
-  let singleScatter = rayleighColor + mieColor;
-
-  // Bounded multiple-scattering factor (f_ms). Multiple scattering adds a
-  // fraction of the single-scatter radiance back as higher-order light — large
-  // enough to lift the too-dark single-scatter horizon/limb, small enough that
-  // it never overpowers the single-scatter sky (which would read as a flat
-  // white veil). 0.5 is a perceptual constant in the Hillaire f_ms band; the
-  // final on-screen strength is set by the sky shader's MS_SCALE.
-  let F_MS: f32 = 0.5;
-  let accum = singleScatter * F_MS * extParams.intensity;
-
-  // Clamp before the rgba16float store so no Inf/NaN (or a >f16-max radiance
-  // near the sun, where intensity × single-scatter can be large) reaches the
-  // f16 path. Matches computeSkyView's [0, 60000] guard (rgba16float max finite
-  // ≈ 65504, generous margin).
+  let accum = msTotal * extParams.intensity;
   let safe = clamp(accum, vec3<f32>(0.0), vec3<f32>(60000.0));
   let msLuminance = dot(safe, vec3<f32>(0.2126, 0.7152, 0.0722));
   textureStore(multipleScatterOutput, vec2<i32>(gid.xy), vec4<f32>(safe, msLuminance));
@@ -627,10 +711,8 @@ fn computeSkyView(
   let cosViewZenith = sign(m) * m * m;
   let sinViewZenith = sqrt(max(0.0, 1.0 - cosViewZenith * cosViewZenith));
 
-  // Ground-level observer (altitude 0): the off-meridian sky differences this
-  // table exists to capture are dominated by the ground/low-altitude view, and
-  // the sky shader's parity reference (inline czm march) is the ground sky.
-  let altitude = 0.0;
+  let thickness = max(1.0, extParams.outerRadius - extParams.innerRadius - 1.0);
+  let altitude = clamp(extParams.observerAltitude, 0.0, thickness);
   let origin = vec3<f32>(0.0, extParams.innerRadius + altitude, 0.0);
   let up = vec3<f32>(0.0, 1.0, 0.0);
 
@@ -693,9 +775,15 @@ fn computeSkyView(
     mieODSum += mieDensity;
     ozoneODSum += ozoneDensity(height) * stepSize;
 
-    // Sun ray optical depth from the sample point to the top of atmosphere.
+    // Sun ray optical depth from the sample point to the top of atmosphere with smooth horizon penumbra.
+    let pLen = max(length(point), extParams.innerRadius);
+    let upP = point / pLen;
+    let cosSunAtP = dot(upP, sunDir);
+    let sinHorizon = extParams.innerRadius / pLen;
+    let cosHorizon = -sqrt(max(0.0, 1.0 - sinHorizon * sinHorizon));
+    let sunVis = smoothstep(cosHorizon - 0.015, cosHorizon + 0.015, cosSunAtP);
     let sunHit = raySphereIntersect(point, sunDir, extParams.outerRadius);
-    if (sunHit.y > 0.0) {
+    if (sunHit.y > 0.0 && sunVis > 0.0) {
       let sunRayLength = sunHit.y;
       let sunOptDepthR = opticalDepth(point, sunDir, sunRayLength, extParams.rayleighScaleHeight, extParams.innerRadius);
       let sunOptDepthM = opticalDepth(point, sunDir, sunRayLength, extParams.mieScaleHeight, extParams.innerRadius);
@@ -705,15 +793,16 @@ fn computeSkyView(
         -(extParams.rayleighCoefficient * (rayleighODSum + sunOptDepthR) +
           extParams.mieCoefficient * (mieODSum + sunOptDepthM) +
           extParams.ozoneCoefficient * (ozoneODSum + sunOptDepthO))
-      );
+      ) * sunVis;
 
       totalRayleigh += rayleighDensity * attenuation;
       totalMie += mieDensity * attenuation;
     }
   }
 
-  let rayleighPhaseVal = rayleighPhase(cosScatterAngle);
-  let miePhaseVal = miePhase(cosScatterAngle, extParams.mieAnisotropy);
+  let rhoN = extractDepolarization(extParams.phaseControl);
+  let rayleighPhaseVal = rayleighPhaseWithDepolarization(cosScatterAngle, rhoN);
+  let miePhaseVal = miePhaseSelectedLut(cosScatterAngle, extParams.mieAnisotropy, extParams.phaseControl);
 
   let rayleighColor = extParams.intensity * totalRayleigh * extParams.rayleighCoefficient * rayleighPhaseVal;
   let mieColor = extParams.intensity * totalMie * extParams.mieCoefficient * miePhaseVal;

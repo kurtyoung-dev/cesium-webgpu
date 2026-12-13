@@ -84,6 +84,7 @@ export type GlobePipelineVariantKind =
   | "color"
   | "pick"
   | "translucentBackFace"
+  | "opaqueBackFace"
   | "depthOnlyBackFace"
   | "depthOnlyFrontFace"
   | "capture"
@@ -188,6 +189,7 @@ const KIND_SUFFIX: Record<GlobePipelineVariantKind, string> = {
   color: "",
   pick: "_PICK",
   translucentBackFace: "_TBF",
+  opaqueBackFace: "_OBF",
   depthOnlyBackFace: "_DOB",
   depthOnlyFrontFace: "_DOF",
   capture: "",
@@ -198,6 +200,7 @@ const KIND_SUFFIX: Record<GlobePipelineVariantKind, string> = {
 const SUFFIX_KIND: Record<string, GlobePipelineVariantKind> = {
   PICK: "pick",
   TBF: "translucentBackFace",
+  OBF: "opaqueBackFace",
   DOB: "depthOnlyBackFace",
   DOF: "depthOnlyFrontFace",
 };
@@ -231,7 +234,7 @@ function buildTargetAxisSuffix(spec: GlobePipelineKeySpec): string {
  * combination through both so the pair cannot drift apart.
  */
 const KEY_PATTERN =
-  /^(?:(\d+)_)?([QU])([NX])([MG])([BO])?_(\d+)(_CD)?(_NC)?(?:_(PICK|TBF|DOB|DOF))?(?:_CAP_([^|]+))?\|(-?[0-9a-f]+)$/;
+  /^(?:(\d+)_)?([QU])([NX])([MG])([BO])?_(\d+)(_CD)?(_NC)?(?:_(PICK|TBF|OBF|DOB|DOF))?(?:_CAP_([^|]+))?\|(-?[0-9a-f]+)$/;
 
 /**
  * Build a renderer-local globe pipeline cache key.

@@ -131,7 +131,8 @@ class View {
     this.pickFramebuffer =
       context.createPickFramebuffer() ?? new PickFramebuffer(context);
     this.snapFramebuffer = undefined;
-    this.pickDepthFramebuffer = new PickDepthFramebuffer();
+    this.pickDepthFramebuffer =
+      context.createPickDepthFramebuffer?.() ?? new PickDepthFramebuffer();
     this.sceneFramebuffer = new SceneFramebuffer();
     this.edgeFramebuffer = new EdgeFramebuffer();
     this.planarFillIdFramebuffer = new PlanarFillIdFramebuffer();
@@ -142,6 +143,9 @@ class View {
     // independent of it.
     this.gBufferFramebuffer = new GBufferFramebuffer();
     this.globeDepth = globeDepth;
+    this.transmissionFramebuffer = undefined;
+    this._transmissionCopyCommand = undefined;
+    this._transmissionSourceTexture = undefined;
     this.globeTranslucencyFramebuffer = new GlobeTranslucencyFramebuffer();
     this.oit = oit;
     this.translucentTileClassification = new TranslucentTileClassification(
@@ -406,7 +410,12 @@ class View {
           // not enter `commandList` and already uses a content-fit frustum.
           if (pass !== Pass.ENVIRONMENT) {
             near = Math.min(near, commandNear);
-            far = Math.max(far, commandFar);
+            far = Math.max(
+              far,
+              command._isOceanSurface === true
+                ? Math.min(commandFar, 30000.0)
+                : commandFar,
+            );
           } else {
             sawEnvironmentNoBV = true;
           }
@@ -527,6 +536,14 @@ class View {
       this.gBufferFramebuffer =
         this.gBufferFramebuffer && this.gBufferFramebuffer.destroy();
       this.globeDepth = this.globeDepth && this.globeDepth.destroy();
+      this.transmissionFramebuffer =
+        this.transmissionFramebuffer && this.transmissionFramebuffer.destroy();
+      if (defined(this._transmissionCopyCommand)) {
+        this._transmissionCopyCommand.shaderProgram =
+          this._transmissionCopyCommand.shaderProgram.destroy();
+        this._transmissionCopyCommand = undefined;
+      }
+      this._transmissionSourceTexture = undefined;
       this.oit = this.oit && this.oit.destroy();
       this.translucentTileClassification =
         this.translucentTileClassification &&
@@ -589,7 +606,9 @@ function cameraEqual(camera0, camera1, epsilon) {
 function updateFrustums(view, scene, near, far) {
   const { frameState } = scene;
   const { camera, useLogDepth } = frameState;
-  const farToNearRatio = useLogDepth
+  const isReverseZ = frameState.context?.clipSpaceConvention?.reverseZ === true;
+  const hasWideDepthPrecision = useLogDepth || isReverseZ;
+  const farToNearRatio = hasWideDepthPrecision
     ? scene.logarithmicDepthFarToNearRatio
     : scene.farToNearRatio;
   const is2D = scene.mode === SceneMode.SCENE2D;
@@ -614,6 +633,14 @@ function updateFrustums(view, scene, near, far) {
     numFrustums = Math.ceil(
       Math.max(1.0, far - near) / scene.nearToFarDistance2D,
     );
+  } else if (isReverseZ && farToNearRatio >= 1.0e9 && far > near) {
+    // IEEE-754 32-bit float Reverse-Z stores d ~= near / z_eye with 8 exponent
+    // bits and 23 mantissa bits, so keeping the camera's full [near, far]
+    // bracket in a single frustum preserves full mantissa precision across
+    // meter-to-orbital ranges without multi-frustum seams or slice re-encoding.
+    near = camera.frustum.near;
+    far = Math.max(camera.frustum.far, near);
+    numFrustums = 1;
   } else {
     // The multifrustum for 3D/CV is non-uniformly distributed.
     numFrustums = Math.ceil(Math.log(far / near) / Math.log(farToNearRatio));
@@ -631,6 +658,9 @@ function updateFrustums(view, scene, near, far) {
         near + m * nearToFarDistance2D,
       );
       curFar = Math.min(far, curNear + nearToFarDistance2D);
+    } else if (isReverseZ && farToNearRatio >= 1.0e9 && numFrustums === 1) {
+      curNear = near;
+      curFar = far;
     } else {
       curNear = Math.max(near, Math.pow(farToNearRatio, m) * near);
       curFar = Math.min(far, farToNearRatio * curNear);

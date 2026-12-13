@@ -1,18 +1,9 @@
 /**
  * Globe-pass dispatch logic for `WebGPUSceneRenderer`.
  *
- * Scope is the logic portion of `_executeGlobePass`: the translucency branch
- * and the `executeBatch` dispatch. The pragma-stripped diagnostic prelude —
- * validation error scope, render-pass logging, command-count throttle — stays
- * inline in `WebGPUSceneRenderer._executeGlobePass` because:
- *
- *   - the five diagnostic fields it touches (`_globeValidationDone`,
- *     `_globePassRPLogged`, `_globeCountLogged`, `_globeCountLogFrame`,
- *     `_globePassLastLog`) are pragma-stripped class members, and moving them
- *     across the file boundary complicates the pragma block placement;
- *   - the `context.uniformState?.updatePass(Pass.GLOBE)` call at the end of
- *     that prelude is load-bearing in production but sits in the same block, so
- *     extracting it would split a tightly-coupled body for marginal benefit.
+ * Scope is the logic portion of `_executeGlobePass`: the translucency branch,
+ * cached opaque `GPURenderBundle` replay (backed by persistent frame-stable
+ * tile-slot uniform slabs), and fallback `executeBatch` dispatch.
  *
  * Nothing here reaches back into the SceneRenderer instance, which is what lets
  * it be a free function.
@@ -20,11 +11,111 @@
  * @module WebGPUSceneRendererGlobePass
  */
 
+import { getSceneDepthFormat } from "./WebGPUDepthConfig.js";
+import type {
+  BundleEncoderDescriptor,
+  WebGPURenderBundleManager,
+} from "./WebGPURenderBundleManager.js";
+import { isSceneFBMrtMode } from "./WebGPUSceneFBTargetHelpers.js";
 import {
   executeBatch,
   executeBatchTranslucent,
   type WebGPURenderFrameConfig,
 } from "./WebGPUSceneRenderer.js";
+
+interface GlobeBundleCommand {
+  _pipeline?: GPURenderPipeline;
+  _bindGroups?: ReadonlyArray<GPUBindGroup>;
+  _bindGroup0DynamicOffsets?: Iterable<number>;
+  _vertexBuffer?: GPUBuffer;
+  _indexBuffer?: GPUBuffer;
+  _indexCount?: number;
+  _indexFormat?: GPUIndexFormat;
+  derivedCommands?: unknown;
+  isRenderCommand?: boolean;
+  beforeExecute?: unknown;
+  afterExecute?: unknown;
+}
+
+const _bundleObjectIds = new WeakMap<object, number>();
+let _nextBundleObjectId = 1;
+
+function objectIdentityId(obj: object): number {
+  let id = _bundleObjectIds.get(obj);
+  if (id === undefined) {
+    id = _nextBundleObjectId++;
+    _bundleObjectIds.set(obj, id);
+  }
+  return id;
+}
+
+function tryBuildGlobeBundleKey(
+  commands: CesiumAnyDrawCommand[],
+  count: number,
+  slotPoolGen: number,
+): string | null {
+  if (count <= 0) {
+    return null;
+  }
+  const parts: string[] = [`globe_g${slotPoolGen}_n${count}`];
+  for (let i = 0; i < count; i++) {
+    const cmd = commands[i] as unknown as GlobeBundleCommand;
+    if (
+      !cmd ||
+      !cmd._pipeline ||
+      !cmd._bindGroups ||
+      cmd._bindGroups.length === 0 ||
+      !cmd._vertexBuffer ||
+      !cmd._indexBuffer ||
+      typeof cmd._indexCount !== "number" ||
+      cmd._indexCount <= 0 ||
+      cmd.derivedCommands ||
+      cmd.isRenderCommand === true ||
+      typeof cmd.beforeExecute === "function" ||
+      typeof cmd.afterExecute === "function"
+    ) {
+      return null;
+    }
+    const offsets = cmd._bindGroup0DynamicOffsets
+      ? Array.from(cmd._bindGroup0DynamicOffsets).join(",")
+      : "";
+    const bgIds = cmd._bindGroups.map((bg) => objectIdentityId(bg)).join(".");
+    parts.push(
+      `${objectIdentityId(cmd._pipeline)}:${bgIds}:[${offsets}]:${objectIdentityId(cmd._vertexBuffer)}:${objectIdentityId(cmd._indexBuffer)}:${cmd._indexCount}:${cmd._indexFormat ?? "uint16"}`,
+    );
+  }
+  return parts.join("|");
+}
+
+function recordGlobeCommandsIntoBundle(
+  bundleEncoder: GPURenderBundleEncoder,
+  commands: CesiumAnyDrawCommand[],
+  count: number,
+): number {
+  for (let c = 0; c < count; c++) {
+    const cmd = commands[c] as unknown as GlobeBundleCommand;
+    bundleEncoder.setPipeline(cmd._pipeline!);
+    const bindGroups = cmd._bindGroups!;
+    for (let g = 0; g < bindGroups.length; g++) {
+      if (g === 0 && cmd._bindGroup0DynamicOffsets !== undefined) {
+        bundleEncoder.setBindGroup(
+          0,
+          bindGroups[0],
+          cmd._bindGroup0DynamicOffsets,
+        );
+      } else {
+        bundleEncoder.setBindGroup(g, bindGroups[g]);
+      }
+    }
+    bundleEncoder.setVertexBuffer(0, cmd._vertexBuffer!);
+    bundleEncoder.setIndexBuffer(
+      cmd._indexBuffer!,
+      cmd._indexFormat ?? "uint16",
+    );
+    bundleEncoder.drawIndexed(cmd._indexCount!);
+  }
+  return count;
+}
 
 /**
  * Dispatch the globe-surface commands for a single frustum. Caller
@@ -34,30 +125,6 @@ import {
  *   - Skipping when `frustumCommands.indices[Pass.GLOBE]` is zero.
  *   - Running the pragma-stripped diagnostic prelude.
  *   - Calling `context.uniformState.updatePass(Pass.GLOBE)`.
- *
- * Then this function:
- *
- *   1. Checks `globe._surface._tileProvider.translucencyEnabled`.
- *      If true, dispatches via `executeBatchTranslucent` and returns
- *      (translucency uses per-command blend/cull/depth state from
- *      `_webgpuTranslucencyDerived` — opaque optimisations don't
- *      apply).
- *   2. Falls through to `executeBatch` for the standard per-command
- *      dispatch.
- *
- * The opaque path deliberately carries no `GPURenderBundle`. A bundle only
- * pays off when it is cached and replayed across many frames, and this one
- * cannot be cached: each globe command records
- * `setBindGroup(0, bg0, [cameraOffset, tileOffset, eclipseOffset])` with the
- * ring-allocator byte offsets baked in at record time, and those offsets rotate
- * every frame because the per-frame ring allocator cycles pages by design. A
- * replayed bundle would bind the wrong uniform-buffer slices, and a
- * signature-keyed cache that included the offsets would miss every frame.
- * Rebuilt per frame instead, it measured ~0.3-0.4 ms slower at the median than
- * a direct `executeBatch` on a 55-tile low view, with a markedly worse p90 from
- * build-cost spikes (`probe-globe-bundle-cost.mjs`). Do not add one back here
- * until the per-tile uniform buffers are frame-stable rather than
- * ring-allocated.
  */
 export function executeGlobeDispatch(
   commands: CesiumAnyDrawCommand[],
@@ -66,7 +133,6 @@ export function executeGlobeDispatch(
 ): void {
   const { scene, context, passState } = config;
 
-  // Check if globe is translucent
   const globe = scene.globe;
   const isTranslucent =
     globe &&
@@ -75,15 +141,62 @@ export function executeGlobeDispatch(
     globe._surface._tileProvider.translucencyEnabled;
 
   if (isTranslucent) {
-    // Globe translucency: execute with per-command blend/cull/depth state
-    // from the _webgpuTranslucencyDerived marker set by
-    // WebGPUGlobeTranslucencyState.updateDerivedCommands()
     executeBatchTranslucent(commands, count, scene, context, passState);
     return;
   }
 
-  // Opaque terrain: direct per-command dispatch, with no render bundle. See
-  // the docblock above for the cost measurement and why a bundle here cannot
-  // be cached.
+  const sceneWithOpt = scene as CesiumScene & {
+    useGlobeRenderBundles?: boolean;
+    _view?: {
+      gBufferFramebuffer?: { renderAttachmentView?: unknown } | null;
+    } | null;
+  };
+  const ctxAny = context as unknown as {
+    renderBundleManager?: WebGPURenderBundleManager | null;
+    currentRenderPassEncoder?: GPURenderPassEncoder | null;
+    _globeUniformSlotPoolGeneration?: number;
+    scenePipelineFormat?: GPUTextureFormat;
+    _msaaSamples?: number;
+    device?: GPUDevice;
+  };
+
+  const renderPass = ctxAny.currentRenderPassEncoder;
+  const bundleManager = ctxAny.renderBundleManager;
+  const slotPoolGen = ctxAny._globeUniformSlotPoolGeneration;
+  if (
+    sceneWithOpt.useGlobeRenderBundles !== false &&
+    config.usePostProcess !== false &&
+    !scene.debugCommandFilter &&
+    bundleManager &&
+    renderPass &&
+    typeof renderPass.executeBundles === "function" &&
+    typeof slotPoolGen === "number" &&
+    ctxAny.device
+  ) {
+    const bundleKey = tryBuildGlobeBundleKey(commands, count, slotPoolGen);
+    if (bundleKey !== null) {
+      const sceneColorFormat =
+        ctxAny.scenePipelineFormat ??
+        context.presentationFormat ??
+        ("bgra8unorm" as GPUTextureFormat);
+      const hasSlot1Mrt =
+        isSceneFBMrtMode() &&
+        Boolean(sceneWithOpt._view?.gBufferFramebuffer?.renderAttachmentView);
+      const descriptor: BundleEncoderDescriptor = {
+        colorFormats: hasSlot1Mrt
+          ? [sceneColorFormat, "rgba16float"]
+          : [sceneColorFormat],
+        depthStencilFormat: getSceneDepthFormat(ctxAny.device),
+        sampleCount: ctxAny._msaaSamples ?? 1,
+        label: "GlobeOpaqueBundle",
+      };
+      const bundle = bundleManager.getOrCreate(bundleKey, descriptor, (enc) =>
+        recordGlobeCommandsIntoBundle(enc, commands, count),
+      );
+      renderPass.executeBundles([bundle]);
+      return;
+    }
+  }
+
   executeBatch(commands, count, scene, context, passState);
 }

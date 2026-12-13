@@ -121,6 +121,13 @@ function buildColorShader(name, minimumValue, maximumValue) {
     material.diffuse = fsInput.metadata.${name}.rgb;
     material.alpha = fsInput.metadata.${name}.a;
 }`,
+    wgslFragmentShaderText: `fn czm_voxelCustomFragmentMain(
+  fsInput: czm_voxelCustomFragmentInput,
+  material: ptr<function, czm_voxelCustomMaterial>)
+{
+    (*material).diffuse = fsInput.metadata.${name}.rgb;
+    (*material).alpha = fsInput.metadata.${name}.a;
+}`,
   });
 }
 

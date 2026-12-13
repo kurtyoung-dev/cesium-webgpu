@@ -121,6 +121,16 @@ class SOABoundingSphereLayout {
     this.centerZ = new Float32Array(new BufferType(byteLength));
 
     /**
+     * Full-precision ECEF sphere center coordinates preserved for
+     * relative-to-eye subtraction prior to GPU upload.
+     * @type {Float64Array}
+     * @private
+     */
+    this.centerX64 = new Float64Array(capacity);
+    this.centerY64 = new Float64Array(capacity);
+    this.centerZ64 = new Float64Array(capacity);
+
+    /**
      * Sphere radii (float32).
      * @type {Float32Array}
      */
@@ -209,6 +219,9 @@ class SOABoundingSphereLayout {
       this.centerX[writeIndex] = centerX;
       this.centerY[writeIndex] = centerY;
       this.centerZ[writeIndex] = centerZ;
+      this.centerX64[writeIndex] = center.x;
+      this.centerY64[writeIndex] = center.y;
+      this.centerZ64[writeIndex] = center.z;
       this.radius[writeIndex] = radius;
       this.commandIndices[writeIndex] = i;
       writeIndex++;
@@ -234,6 +247,9 @@ class SOABoundingSphereLayout {
     this.centerX = new Float32Array(new BufferType(byteLength));
     this.centerY = new Float32Array(new BufferType(byteLength));
     this.centerZ = new Float32Array(new BufferType(byteLength));
+    this.centerX64 = new Float64Array(newCapacity);
+    this.centerY64 = new Float64Array(newCapacity);
+    this.centerZ64 = new Float64Array(newCapacity);
     this.radius = new Float32Array(new BufferType(byteLength));
     this.commandIndices = new Uint32Array(new BufferType(newCapacity * 4));
     this.visibility = new Uint8Array(new BufferType(newCapacity));

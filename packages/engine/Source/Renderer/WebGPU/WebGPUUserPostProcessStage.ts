@@ -93,7 +93,10 @@ const SCHEMA_TYPE_ALIGNS: Record<UniformType, number> = {
   vec4: 16,
 };
 
-import type { PostProcessEffect } from "./WebGPUPostProcessEffects.js";
+import {
+  createRenderPipelinePreferAsync,
+  type PostProcessEffect,
+} from "./WebGPUPostProcessEffects.js";
 
 const FULLSCREEN_VS_WGSL = /* wgsl */ `
 struct VertexOutput {
@@ -132,6 +135,7 @@ export class WebGPUUserPostProcessStage implements PostProcessEffect {
   private _format: GPUTextureFormat = "rgba8unorm";
 
   private _pipeline: GPURenderPipeline | null = null;
+  private _pipelineEpoch = 0;
   private _bindGroupLayout: GPUBindGroupLayout | null = null;
   // One immutable binding target per encoded pass. Queue writes issued while
   // recording a command buffer all execute before that buffer at submit time;
@@ -184,7 +188,9 @@ export class WebGPUUserPostProcessStage implements PostProcessEffect {
     // Validate alignment once at construction so debug builds diagnose a
     // shader/packer mismatch at the declaration boundary. `_packUniforms`
     // checks the upper write boundary at the reserved pass-index slot.
-    if (schema) this._validateSchema(schema);
+    if (schema) {
+      this._validateSchema(schema);
+    }
   }
 
   private _validateSchema(schema: UniformSchema): void {
@@ -223,7 +229,7 @@ export class WebGPUUserPostProcessStage implements PostProcessEffect {
     // module so a single pipeline drives the stage. The user FS must
     // declare the bindings + `fragmentMain` entry per the convention
     // documented at the top of the file.
-    const wgsl = FULLSCREEN_VS_WGSL + "\n" + this._fragmentSource;
+    const wgsl = `${FULLSCREEN_VS_WGSL}\n${this._fragmentSource}`;
 
     let module: GPUShaderModule;
     try {
@@ -267,17 +273,27 @@ export class WebGPUUserPostProcessStage implements PostProcessEffect {
       bindGroupLayouts: [this._bindGroupLayout],
     });
 
-    this._pipeline = device.createRenderPipeline({
-      label: `UserPostProcessStage[${this.name}] pipeline`,
-      layout: pipelineLayout,
-      vertex: { module, entryPoint: "vertexMain" },
-      fragment: {
-        module,
-        entryPoint: "fragmentMain",
-        targets: [{ format }],
+    const epoch = ++this._pipelineEpoch;
+    this._pipeline = null;
+    createRenderPipelinePreferAsync(
+      device,
+      {
+        label: `UserPostProcessStage[${this.name}] pipeline`,
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: "vertexMain" },
+        fragment: {
+          module,
+          entryPoint: "fragmentMain",
+          targets: [{ format }],
+        },
+        primitive: { topology: "triangle-list" },
       },
-      primitive: { topology: "triangle-list" },
-    });
+      (p) => {
+        if (this._pipelineEpoch === epoch) {
+          this._pipeline = p;
+        }
+      },
+    );
 
     for (const buffer of this._uniformBuffers) {
       buffer.destroy();
@@ -302,7 +318,9 @@ export class WebGPUUserPostProcessStage implements PostProcessEffect {
   }
 
   resize(width: number, height: number): void {
-    if (this._width === width && this._height === height) return;
+    if (this._width === width && this._height === height) {
+      return;
+    }
     this._width = width;
     this._height = height;
     this._allocateIntermediate(width, height);
@@ -405,6 +423,7 @@ export class WebGPUUserPostProcessStage implements PostProcessEffect {
   }
 
   destroy(): void {
+    this._pipelineEpoch++;
     this._intermediateTextureA?.destroy();
     this._intermediateTextureB?.destroy();
     for (const buffer of this._uniformBuffers) {
@@ -424,7 +443,9 @@ export class WebGPUUserPostProcessStage implements PostProcessEffect {
   }
 
   private _allocateIntermediate(width: number, height: number): void {
-    if (!this._device) return;
+    if (!this._device) {
+      return;
+    }
     this._intermediateTextureA?.destroy();
     this._intermediateTextureB?.destroy();
     this._passBindGroups.length = 0;
@@ -461,7 +482,9 @@ export class WebGPUUserPostProcessStage implements PostProcessEffect {
    * iteration order. The framework always writes the pass index at byte 60.
    */
   private _packUniforms(passIndex: number): void {
-    if (!this._device || !this._uniformBuffers[passIndex]) return;
+    if (!this._device || !this._uniformBuffers[passIndex]) {
+      return;
+    }
     const buf = this._uniformScratch;
     buf.fill(0);
     if (this._schema) {
@@ -469,7 +492,9 @@ export class WebGPUUserPostProcessStage implements PostProcessEffect {
       for (const key in this._schema) {
         const entry = this._schema[key];
         const value = this._uniformValues[key];
-        if (value === undefined) continue;
+        if (value === undefined) {
+          continue;
+        }
         // Reject any entry whose written byte range ends after byte 60, the
         // start of the reserved pass-index slot. An exact-offset check would
         // miss a vec4 at offset 48, whose `.w` component occupies byte 60; the
@@ -493,7 +518,9 @@ export class WebGPUUserPostProcessStage implements PostProcessEffect {
         const floatIdx = entry.offset / 4;
         switch (entry.type) {
           case "float":
-            if (typeof value === "number") buf[floatIdx] = value;
+            if (typeof value === "number") {
+              buf[floatIdx] = value;
+            }
             break;
           case "vec2":
             if (Array.isArray(value) && value.length >= 2) {
@@ -522,7 +549,9 @@ export class WebGPUUserPostProcessStage implements PostProcessEffect {
       // Without a schema, pack scalar values in property iteration order.
       let i = 0;
       for (const key in this._uniformValues) {
-        if (i >= USER_UNIFORM_FLOAT_COUNT - 1) break;
+        if (i >= USER_UNIFORM_FLOAT_COUNT - 1) {
+          break;
+        }
         const v = this._uniformValues[key];
         if (typeof v === "number") {
           buf[i++] = v;

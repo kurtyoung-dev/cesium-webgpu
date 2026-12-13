@@ -1376,6 +1376,33 @@ function buildWeather(scene, globe) {
         globe.defaultCloudCollection.volumetric.cloudWindDirection = v;
       },
     },
+    snowCover: {
+      enumerable: true,
+      get: function () {
+        return globe.snowCover;
+      },
+      set: function (v) {
+        globe.snowCover = v;
+      },
+    },
+    surfaceWetness: {
+      enumerable: true,
+      get: function () {
+        return globe.surfaceWetness;
+      },
+      set: function (v) {
+        globe.surfaceWetness = v;
+      },
+    },
+    rainbowStrength: {
+      enumerable: true,
+      get: function () {
+        return globe.rainbowStrength;
+      },
+      set: function (v) {
+        globe.rainbowStrength = v;
+      },
+    },
   });
   return leaf;
 }

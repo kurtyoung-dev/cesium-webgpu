@@ -12,13 +12,15 @@
 // can never compile the f16 variants at runtime.
 //
 // Usage (from repo root): node Tools/visual-regression/validate-f16-wgsl.mjs
-import { readFileSync, readdirSync } from "fs";
+import { readFileSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 import init, {
   validate_wgsl,
 } from "../shader-pipeline/naga-wasm-tools/naga_wasm_tools.js";
+import { preprocess, shaderDefines } from "./lib/wgsl-variant.mjs";
 
+const { ShaderDefineExt } = shaderDefines;
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "..", "..");
 await init({
@@ -33,17 +35,37 @@ await init({
   ),
 });
 
+const F16_SHADERS = [
+  "AmbientOcclusionGenerate.wgsl",
+  "AmbientOcclusionModulate.wgsl",
+  "BloomComposite.wgsl",
+  "BrightPass.wgsl",
+  "ColorGrading.wgsl",
+  "DepthOfField.wgsl",
+  "FXAA.wgsl",
+  "FidelityFXUpscale.wgsl",
+  "GaussianBlur1D.wgsl",
+  "GodRayComposite.wgsl",
+  "GodRayGenerate.wgsl",
+  "ScreenSpaceReflections.wgsl",
+  "Tonemapping.wgsl",
+];
+
 const dir = join(repoRoot, "packages/engine/Source/Shaders/WebGPU/PostProcess");
-const files = readdirSync(dir).filter((f) => f.endsWith("_f16.wgsl"));
 let fail = 0;
-for (const f of files) {
-  const src = readFileSync(join(dir, f), "utf8");
+for (const f of F16_SHADERS) {
+  const src = preprocess(
+    readFileSync(join(dir, f), "utf8"),
+    0,
+    0,
+    ShaderDefineExt.SHADER_F16,
+  );
   try {
     validate_wgsl(src);
-    console.log(`OK    ${f}`);
+    console.log(`OK    ${f} (SHADER_F16)`);
   } catch (e) {
     fail++;
-    console.log(`FAIL  ${f}: ${String(e).slice(0, 500)}`);
+    console.log(`FAIL  ${f} (SHADER_F16): ${String(e).slice(0, 500)}`);
   }
 }
 console.log(fail === 0 ? "ALL VALID" : `${fail} FAILED`);

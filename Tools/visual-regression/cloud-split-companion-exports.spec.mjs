@@ -30,7 +30,9 @@ const SPLITS = {
     "Renderer/WebGPU/WebGPUCloudCacheTypes.ts",
     "Renderer/WebGPU/WebGPUCloudCompositeAndMaskPass.ts",
     "Renderer/WebGPU/WebGPUCloudDestroyLifecycle.ts",
+    "Renderer/WebGPU/WebGPUCloudPreviewContinuity.ts",
     "Renderer/WebGPU/WebGPUCloudRegionalAndWeatherTextures.ts",
+    "Renderer/WebGPU/WebGPUCloudScalarZeroMarch.ts",
     "Renderer/WebGPU/WebGPUCloudShadowDispatch.ts",
     "Renderer/WebGPU/WebGPUCloudTemporalAndAttachments.ts",
   ],
@@ -46,8 +48,14 @@ const splitFiles = Object.entries(SPLITS).flatMap(([host, companions]) => [
   host,
   ...companions,
 ]);
+const readerFiles = [
+  ...splitFiles,
+  "Renderer/WebGPU/WebGPUCloudMarchPipelines.ts",
+  "Renderer/WebGPU/WebGPUSceneRendererEnvironmentalEffects.ts",
+  "Renderer/WebGPU/WebGPUSceneRendererPostFrustumChain.ts",
+];
 const texts = Object.fromEntries(
-  splitFiles.map((file) => [
+  readerFiles.map((file) => [
     file,
     fs.readFileSync(path.join(source, file), "utf8").replace(/\r\n/g, "\n"),
   ]),
@@ -74,7 +82,7 @@ function usersOf(stem, name) {
     `^(import|export)\\s+(?:type\\s+)?\\{([^}]*)\\}\\s*from\\s*"\\./${stem}\\.js"`,
     "gm",
   );
-  for (const file of splitFiles) {
+  for (const file of readerFiles) {
     for (const match of texts[file].matchAll(pattern)) {
       const listed = match[2]
         .split(",")
@@ -100,99 +108,118 @@ function usersOf(stem, name) {
 // with a stated reason instead (REASONS).
 const USERS = {
   WebGPUCloudBindGroupFactory: {
-    beginCloudFrameAttempt:
-      "imported by WebGPUProceduralCloudRenderer.ts; re-exported by WebGPUProceduralCloudRenderer.ts",
+    assembleCloudNonColorBindings:
+      "imported by WebGPUProceduralCloudRenderer.ts",
+    beginCloudFrameAttempt: "imported by WebGPUProceduralCloudRenderer.ts",
+    clearCloudCompositeBindGroupCaches:
+      "re-exported by WebGPUProceduralCloudRenderer.ts",
+    createCloudLateExecutor: "imported by WebGPUProceduralCloudRenderer.ts",
     ensureCloudCache:
-      "imported by WebGPUCloudRegionalAndWeatherTextures.ts; imported by WebGPUCloudTemporalAndAttachments.ts; imported by WebGPUProceduralCloudRenderer.ts; re-exported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudRegionalAndWeatherTextures.ts; imported by WebGPUCloudTemporalAndAttachments.ts; imported by WebGPUProceduralCloudRenderer.ts",
     getOrCreateCloudMainBindGroup:
-      "imported by WebGPUProceduralCloudRenderer.ts; re-exported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudCompositeAndMaskPass.ts; imported by WebGPUProceduralCloudRenderer.ts",
     getOrCreateCloudUpscaleBindGroup:
-      "imported by WebGPUProceduralCloudRenderer.ts; re-exported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudCompositeAndMaskPass.ts; re-exported by WebGPUProceduralCloudRenderer.ts",
+    initializeCloudPipelineState:
+      "imported by WebGPUProceduralCloudRenderer.ts",
+    resolveCloudSingleDeckAndReverseZ:
+      "imported by WebGPUProceduralCloudRenderer.ts",
+    warmCloudTemporalPipelinesAsync:
+      "re-exported by WebGPUCloudTemporalAndAttachments.ts",
   },
   WebGPUCloudCacheTypes: {
+    CLOUD_GENUS_MORPHOLOGY_FLOATS: null,
     CLOUD_HALF_FORMAT:
-      "imported by WebGPUCloudCompositeAndMaskPass.ts; imported by WebGPUCloudTemporalAndAttachments.ts; imported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudDestroyLifecycle.ts; imported by WebGPUCloudTemporalAndAttachments.ts; imported by WebGPUProceduralCloudRenderer.ts",
     CLOUD_MARCH_EMITTED_FORMAT: "imported by WebGPUProceduralCloudRenderer.ts",
     CLOUD_MARCH_EMIT_DEFINES_HI:
       "imported by WebGPUCloudTemporalAndAttachments.ts; imported by WebGPUProceduralCloudRenderer.ts",
     CLOUD_RECONSTRUCTION_CONSUME_DEFINES_HI:
       "imported by WebGPUCloudTemporalAndAttachments.ts",
     CLOUD_SHADOW_CASCADE_COUNT:
-      "imported by WebGPUCloudBindGroupFactory.ts; imported by WebGPUCloudShadowDispatch.ts; imported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudBindGroupFactory.ts; imported by WebGPUCloudShadowDispatch.ts",
     CLOUD_SHADOW_CASCADE_FOOTPRINTS_M:
-      "imported by WebGPUProceduralCloudRenderer.ts",
-    CLOUD_SHADOW_CASCADE_STEPS: "imported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudShadowDispatch.ts",
+    CLOUD_SHADOW_CASCADE_STEPS: "imported by WebGPUCloudShadowDispatch.ts",
     CLOUD_SHADOW_CASCADE_STRIDE_BYTES:
-      "imported by WebGPUCloudShadowDispatch.ts; imported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudShadowDispatch.ts",
     CLOUD_SHADOW_CASCADE_STRIDE_FLOATS:
-      "imported by WebGPUCloudBindGroupFactory.ts; imported by WebGPUProceduralCloudRenderer.ts",
-    CLOUD_SHADOW_FOOTPRINT_M: "imported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudBindGroupFactory.ts; imported by WebGPUCloudShadowDispatch.ts",
+    CLOUD_SHADOW_FOOTPRINT_M: "imported by WebGPUCloudShadowDispatch.ts",
     CLOUD_SHADOW_FORMAT: "imported by WebGPUCloudShadowDispatch.ts",
-    CLOUD_SHADOW_LIGHT_STEPS: "imported by WebGPUProceduralCloudRenderer.ts",
-    CLOUD_SHADOW_SIZE:
-      "imported by WebGPUCloudShadowDispatch.ts; imported by WebGPUProceduralCloudRenderer.ts",
-    CLOUD_SHADOW_UNIFORM_BYTES:
-      "imported by WebGPUCloudShadowDispatch.ts; imported by WebGPUProceduralCloudRenderer.ts",
+    CLOUD_SHADOW_LIGHT_STEPS: "imported by WebGPUCloudShadowDispatch.ts",
+    CLOUD_SHADOW_SIZE: "imported by WebGPUCloudShadowDispatch.ts",
+    CLOUD_SHADOW_UNIFORM_BYTES: "imported by WebGPUCloudShadowDispatch.ts",
     CLOUD_SHADOW_UNIFORM_FLOATS: "imported by WebGPUCloudBindGroupFactory.ts",
-    CLOUD_TEMPORAL_FORMAT: "imported by WebGPUCloudTemporalAndAttachments.ts",
-    CLOUD_UNIFORM_BYTES: "imported by WebGPUProceduralCloudRenderer.ts",
+    CLOUD_TEMPORAL_FORMAT:
+      "imported by WebGPUCloudBindGroupFactory.ts; imported by WebGPUCloudTemporalAndAttachments.ts",
+    CLOUD_TIER_LIGHTING_FLOATS: null,
+    CLOUD_UNIFORM_BYTES: "imported by WebGPUCloudBindGroupFactory.ts",
     CLOUD_UNIFORM_FLOATS: "imported by WebGPUCloudBindGroupFactory.ts",
-    CLOUD_UPSCALE_DEPTH_SIGMA: "imported by WebGPUProceduralCloudRenderer.ts",
+    CLOUD_UPSCALE_DEPTH_SIGMA: "imported by WebGPUCloudCompositeAndMaskPass.ts",
     TEMPORAL_UNIFORM_BYTES: "imported by WebGPUCloudTemporalAndAttachments.ts",
     TEMPORAL_UNIFORM_FLOATS: "imported by WebGPUCloudBindGroupFactory.ts",
     UPSCALE_UNIFORM_BYTES: "imported by WebGPUCloudTemporalAndAttachments.ts",
     UPSCALE_UNIFORM_FLOATS: "imported by WebGPUCloudBindGroupFactory.ts",
     WEATHER_TEX_H:
-      "imported by WebGPUCloudRegionalAndWeatherTextures.ts; imported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudRegionalAndWeatherTextures.ts; imported by WebGPUCloudShadowDispatch.ts",
     WEATHER_TEX_W:
-      "imported by WebGPUCloudRegionalAndWeatherTextures.ts; imported by WebGPUProceduralCloudRenderer.ts",
-    WGS84_EQUATORIAL_RADIUS: "imported by WebGPUProceduralCloudRenderer.ts",
-    WGS84_POLAR_RADIUS: "imported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudRegionalAndWeatherTextures.ts; imported by WebGPUCloudShadowDispatch.ts",
+    WGS84_EQUATORIAL_RADIUS: "imported by WebGPUCloudShadowDispatch.ts",
+    WGS84_POLAR_RADIUS: "imported by WebGPUCloudShadowDispatch.ts",
     cloudAttemptBrand:
       "imported by WebGPUCloudBindGroupFactory.ts; imported by WebGPUCloudCompositeAndMaskPass.ts",
-    cloudCameraPairIsFinite: "imported by WebGPUProceduralCloudRenderer.ts",
+    cloudCameraPairIsFinite: "imported by WebGPUCloudTemporalAndAttachments.ts",
     cloudFrameAttempts:
-      "imported by WebGPUCloudBindGroupFactory.ts; imported by WebGPUCloudDestroyLifecycle.ts; imported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudBindGroupFactory.ts; imported by WebGPUCloudDestroyLifecycle.ts",
     cloudMaskReceiptBrand:
-      "imported by WebGPUCloudTemporalAndAttachments.ts; imported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudCompositeAndMaskPass.ts; imported by WebGPUCloudTemporalAndAttachments.ts",
     cloudResourceGeneration:
-      "imported by WebGPUCloudCompositeAndMaskPass.ts; imported by WebGPUCloudDestroyLifecycle.ts; imported by WebGPUCloudRegionalAndWeatherTextures.ts; imported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudCompositeAndMaskPass.ts; imported by WebGPUCloudDestroyLifecycle.ts; imported by WebGPUCloudPreviewContinuity.ts; imported by WebGPUCloudRegionalAndWeatherTextures.ts; imported by WebGPUCloudScalarZeroMarch.ts",
     createCloudAttachmentUniformInputs:
       "imported by WebGPUCloudBindGroupFactory.ts",
     currentCloudEncoder:
-      "imported by WebGPUCloudCompositeAndMaskPass.ts; imported by WebGPUProceduralCloudRenderer.ts",
-    matrix4IsFinite: "imported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudCompositeAndMaskPass.ts; imported by WebGPUCloudDestroyLifecycle.ts; imported by WebGPUCloudPreviewContinuity.ts; imported by WebGPUCloudRegionalAndWeatherTextures.ts",
+    matrix4HasNonZeroEntry: null,
+    matrix4IsFinite: "imported by WebGPUCloudTemporalAndAttachments.ts",
     openCloudFrameAttempts:
-      "imported by WebGPUCloudBindGroupFactory.ts; imported by WebGPUCloudDestroyLifecycle.ts; imported by WebGPUCloudRegionalAndWeatherTextures.ts; imported by WebGPUCloudTemporalAndAttachments.ts",
+      "imported by WebGPUCloudBindGroupFactory.ts; imported by WebGPUCloudDestroyLifecycle.ts; imported by WebGPUCloudRegionalAndWeatherTextures.ts; imported by WebGPUCloudShadowDispatch.ts; imported by WebGPUCloudTemporalAndAttachments.ts",
     openCloudPreparationLeases:
-      "imported by WebGPUCloudBindGroupFactory.ts; imported by WebGPUCloudCompositeAndMaskPass.ts; imported by WebGPUCloudDestroyLifecycle.ts; imported by WebGPUProceduralCloudRenderer.ts",
-    preparedCloudFrameBrand:
-      "imported by WebGPUCloudCompositeAndMaskPass.ts; imported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudBindGroupFactory.ts; imported by WebGPUCloudCompositeAndMaskPass.ts; imported by WebGPUCloudDestroyLifecycle.ts",
+    preparedCloudFrameBrand: "imported by WebGPUCloudCompositeAndMaskPass.ts",
     publishedCloudFrameOutcomes:
-      "imported by WebGPUCloudCompositeAndMaskPass.ts; imported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudCompositeAndMaskPass.ts",
     resolveCloudInverseCurrentVpRte:
-      "imported by WebGPUProceduralCloudRenderer.ts",
-    scratchEncodedCamera: "imported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudCompositeAndMaskPass.ts; imported by WebGPUCloudTemporalAndAttachments.ts",
+    scratchEncodedCamera: null,
     scratchInverseCurrentViewProjectionRelativeToEye:
-      "imported by WebGPUProceduralCloudRenderer.ts",
-    timedCloudPass: "imported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudTemporalAndAttachments.ts",
+    scratchInverseViewRelativeToEye: null,
+    timedCloudPass:
+      "imported by WebGPUCloudCompositeAndMaskPass.ts; imported by WebGPUCloudShadowDispatch.ts; imported by WebGPUCloudTemporalAndAttachments.ts",
   },
   WebGPUCloudCompositeAndMaskPass: {
-    cancelPreparedCloudFrame:
-      "imported by WebGPUProceduralCloudRenderer.ts; re-exported by WebGPUProceduralCloudRenderer.ts",
-    completePreparedCloudMask:
-      "imported by WebGPUProceduralCloudRenderer.ts; re-exported by WebGPUProceduralCloudRenderer.ts",
-    ensureCloudMaskResources: "imported by WebGPUProceduralCloudRenderer.ts",
-    executePreparedCloudFrame:
-      "imported by WebGPUProceduralCloudRenderer.ts; re-exported by WebGPUProceduralCloudRenderer.ts",
+    cancelPreparedCloudFrame: "imported by WebGPUProceduralCloudRenderer.ts",
+    completePreparedCloudMask: "imported by WebGPUProceduralCloudRenderer.ts",
+    encodeCloudMaskAndPublishOutcome:
+      "imported by WebGPUProceduralCloudRenderer.ts",
+    encodeCloudMaskCapturePass: null,
+    encodeCloudVisibleCompositePass: null,
+    executePreparedCloudFrame: "imported by WebGPUProceduralCloudRenderer.ts",
+    finalizeCloudPrimaryReuse: "imported by WebGPUProceduralCloudRenderer.ts",
     isPreparedCloudFrame: "re-exported by WebGPUProceduralCloudRenderer.ts",
+    resolveCloudPrimaryReuseEligibility:
+      "imported by WebGPUProceduralCloudRenderer.ts",
+    runCloudLateCompositeAndShadow:
+      "imported by WebGPUCloudBindGroupFactory.ts; imported by WebGPUProceduralCloudRenderer.ts",
   },
   WebGPUCloudDestroyLifecycle: {
-    beginCloudPreparationLease: "imported by WebGPUProceduralCloudRenderer.ts",
+    acquireCloudPreparationSlot: "imported by WebGPUProceduralCloudRenderer.ts",
+    beginCloudPreparationLease: null,
     cancelCloudPreparationLease:
       "imported by WebGPUCloudCompositeAndMaskPass.ts; imported by WebGPUProceduralCloudRenderer.ts",
     clearCloudCompositeBindGroupCaches:
-      "re-exported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudBindGroupFactory.ts",
     destroyCloudContextResources:
       "re-exported by WebGPUProceduralCloudRenderer.ts",
     destroyCloudGpuResource:
@@ -202,50 +229,74 @@ const USERS = {
     endCloudAttemptTotal: "imported by WebGPUCloudCompositeAndMaskPass.ts",
     enrollCloudPreparationEncoder:
       "imported by WebGPUCloudCompositeAndMaskPass.ts",
+    ensureCloudMaskResources: "imported by WebGPUCloudCompositeAndMaskPass.ts",
     finishNegativeCloudFrameAttempt:
-      "imported by WebGPUProceduralCloudRenderer.ts; re-exported by WebGPUProceduralCloudRenderer.ts",
-    invalidateCloudFrameMask:
-      "imported by WebGPUProceduralCloudRenderer.ts; re-exported by WebGPUProceduralCloudRenderer.ts",
-    negativeCloudFrameOutcome: "imported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudCompositeAndMaskPass.ts; imported by WebGPUProceduralCloudRenderer.ts",
+    initializeCloudAttemptCacheAndSpatial:
+      "imported by WebGPUProceduralCloudRenderer.ts",
+    invalidateCloudFrameMask: "imported by WebGPUProceduralCloudRenderer.ts",
+    negativeCloudFrameOutcome: null,
     releaseCloudAttachmentResources:
-      "imported by WebGPUCloudTemporalAndAttachments.ts; imported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudTemporalAndAttachments.ts",
     releaseCloudViewResources:
       "re-exported by WebGPUProceduralCloudRenderer.ts",
     reportCloudLifecycleError:
       "imported by WebGPUCloudCompositeAndMaskPass.ts; re-exported by WebGPUProceduralCloudRenderer.ts",
+    retireCloudMaskEpoch: null,
+    retireRegionalWeatherResource: null,
     tryRetireCloudPreparation: "imported by WebGPUCloudCompositeAndMaskPass.ts",
     verifyCloudMutationLease:
       "imported by WebGPUCloudBindGroupFactory.ts; imported by WebGPUCloudCompositeAndMaskPass.ts; imported by WebGPUCloudRegionalAndWeatherTextures.ts; imported by WebGPUCloudShadowDispatch.ts; imported by WebGPUCloudTemporalAndAttachments.ts; imported by WebGPUProceduralCloudRenderer.ts",
   },
-  WebGPUCloudRegionalAndWeatherTextures: {
-    cloudWeatherMapBound: "imported by WebGPUProceduralCloudRenderer.ts",
-    ensureCloudLutViews: "imported by WebGPUProceduralCloudRenderer.ts",
-    ensureWeatherView: "imported by WebGPUProceduralCloudRenderer.ts",
-    publishCloudIblCoverage: "re-exported by WebGPUProceduralCloudRenderer.ts",
-    publishCloudRealization: "imported by WebGPUProceduralCloudRenderer.ts",
-    resolveCloudTimeSeconds: "imported by WebGPUProceduralCloudRenderer.ts",
+  WebGPUCloudPreviewContinuity: {
+    attachCloudPreviewPresentation:
+      "imported by WebGPUSceneRendererEnvironmentalEffects.ts",
+    beginCloudPreviewFrame:
+      "imported by WebGPUSceneRendererPostFrustumChain.ts",
+    finishCloudPreviewFrame:
+      "imported by WebGPUSceneRendererPostFrustumChain.ts",
+    recordCloudPreviewDraw: "imported by WebGPUCloudCompositeAndMaskPass.ts",
+    releaseCloudPreviewView: "imported by WebGPUCloudDestroyLifecycle.ts",
+    requiresOrdinaryCloudMarch: "imported by WebGPUProceduralCloudRenderer.ts",
+    selectCloudPreviewDraw: "imported by WebGPUProceduralCloudRenderer.ts",
+    stageCloudPreview: "imported by WebGPUProceduralCloudRenderer.ts",
   },
-  WebGPUCloudResourcesAndVelocity: {
-    attachCloudVelocityCommand: "imported by WebGPUCloudRenderer.ts",
-    buildInstanceBuffer: "imported by WebGPUCloudRenderer.ts",
-    createNoiseTexture: "imported by WebGPUCloudRenderer.ts",
-    createQuadVB: "imported by WebGPUCloudRenderer.ts",
-    scratchEncoded: "imported by WebGPUCloudRenderer.ts",
-    tryResolveCloudPipeline: "imported by WebGPUCloudRenderer.ts",
+  WebGPUCloudRegionalAndWeatherTextures: {
+    cloudWeatherMapBound: null,
+    createManagedCloudWeatherCurrentCheck:
+      "imported by WebGPUProceduralCloudRenderer.ts",
+    ensureCloudLutViews: "imported by WebGPUProceduralCloudRenderer.ts",
+    ensureWeatherView: null,
+    maybePrefetchCloudWeatherDuringNoiseCompile: null,
+    prefetchCloudManagedWeatherIfEligible:
+      "imported by WebGPUProceduralCloudRenderer.ts",
+    prepareCloudSpatialRootBridgeFrame:
+      "imported by WebGPUProceduralCloudRenderer.ts",
+    publishCloudIblCoverage: "re-exported by WebGPUProceduralCloudRenderer.ts",
+    publishCloudRealization: null,
+    requestCloudWeatherPreparation: null,
+    resolveCloudTimeSeconds: null,
+    tryGenerateProceduralWeatherGpu: null,
   },
   WebGPUCloudShadowDispatch: {
-    ensureCascadeResources: "imported by WebGPUProceduralCloudRenderer.ts",
-    ensureShadowResources: "imported by WebGPUProceduralCloudRenderer.ts",
+    createCloudProducerSourceProviders:
+      "imported by WebGPUProceduralCloudRenderer.ts",
+    encodeCloudShadowPasses: "imported by WebGPUCloudCompositeAndMaskPass.ts",
+    ensureCascadeResources: null,
+    ensureShadowResources: null,
+    prepareCloudAuxiliaryVolumes:
+      "imported by WebGPUProceduralCloudRenderer.ts",
   },
   WebGPUCloudTemporalAndAttachments: {
     cloudReconstructionVariantReady:
-      "imported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudCompositeAndMaskPass.ts",
+    encodeCloudAttachmentsAndTemporalResolve:
+      "imported by WebGPUCloudCompositeAndMaskPass.ts",
     ensureCloudAttachmentResources:
-      "imported by WebGPUProceduralCloudRenderer.ts",
-    ensureCloudTemporalConsumeBindGroups:
-      "imported by WebGPUProceduralCloudRenderer.ts",
-    ensureHalfResResources: "imported by WebGPUProceduralCloudRenderer.ts",
-    ensureTemporalResources: "imported by WebGPUProceduralCloudRenderer.ts",
+      "imported by WebGPUCloudCompositeAndMaskPass.ts",
+    ensureCloudTemporalConsumeBindGroups: null,
+    ensureHalfResResources: null,
+    ensureTemporalResources: null,
     getCloudReconstructionAttachmentGeneration:
       "re-exported by WebGPUProceduralCloudRenderer.ts",
     getCloudReconstructionAttachmentView:
@@ -258,56 +309,146 @@ const USERS = {
       "re-exported by WebGPUProceduralCloudRenderer.ts",
     setCloudTransmittanceCapture:
       "re-exported by WebGPUProceduralCloudRenderer.ts",
+    warmCloudTemporalPipelinesAsync: null,
+  },
+  WebGPUCloudResourcesAndVelocity: {
+    attachCloudVelocityCommand: "imported by WebGPUCloudRenderer.ts",
+    buildCloudInstanceBuffer: "imported by WebGPUCloudRenderer.ts",
+    createCloudNoiseTexture: "imported by WebGPUCloudRenderer.ts",
+    createCloudQuadVB: "imported by WebGPUCloudRenderer.ts",
+    selectActiveCloudInstanceStream: "imported by WebGPUCloudRenderer.ts",
+    tryResolveCloudPipeline: "imported by WebGPUCloudRenderer.ts",
+  },
+  WebGPUCloudScalarZeroMarch: {
+    cloudScalarZeroSource: "imported by WebGPUProceduralCloudRenderer.ts",
+    fixedCloudQualitySource: "imported by WebGPUCloudMarchPipelines.ts",
+    releaseScalarZeroView: "imported by WebGPUCloudDestroyLifecycle.ts",
+    reserveCloudMarchUpgrade: "imported by WebGPUCloudMarchPipelines.ts",
+    scalarZeroDraw: "imported by WebGPUCloudCompositeAndMaskPass.ts",
+    scalarZeroMarchHi: "imported by WebGPUCloudCompositeAndMaskPass.ts",
   },
   WebGPUVolumetricFogBindGroups: {
-    COMPOSITE_UNIFORMS_BYTES: "re-exported by WebGPUVolumetricFogRenderer.ts",
-    COMPOSITE_UNIFORMS_FLOATS: "re-exported by WebGPUVolumetricFogRenderer.ts",
-    FOG_TEMPORAL_BLEND_ALPHA:
-      "imported by WebGPUVolumetricFogRenderer.ts; re-exported by WebGPUVolumetricFogRenderer.ts",
-    FOG_TEMPORAL_UNIFORMS_BYTES:
-      "re-exported by WebGPUVolumetricFogRenderer.ts",
-    FOG_TEMPORAL_UNIFORMS_FLOATS:
-      "re-exported by WebGPUVolumetricFogRenderer.ts",
-    QUALITY_RESOLUTIONS: "re-exported by WebGPUVolumetricFogRenderer.ts",
-    VOLUMETRIC_FOG_PARAMS_BYTES:
-      "re-exported by WebGPUVolumetricFogRenderer.ts",
-    VOLUMETRIC_FOG_PARAMS_FLOATS:
-      "re-exported by WebGPUVolumetricFogRenderer.ts",
+    COMPOSITE_UNIFORMS_BYTES: "imported by WebGPUVolumetricFogRenderer.ts",
+    COMPOSITE_UNIFORMS_FLOATS: "imported by WebGPUVolumetricFogRenderer.ts",
+    FOG_TEMPORAL_BLEND_ALPHA: "imported by WebGPUVolumetricFogRenderer.ts",
+    FOG_TEMPORAL_UNIFORMS_BYTES: "imported by WebGPUVolumetricFogRenderer.ts",
+    FOG_TEMPORAL_UNIFORMS_FLOATS: "imported by WebGPUVolumetricFogRenderer.ts",
+    QUALITY_RESOLUTIONS: "imported by WebGPUVolumetricFogRenderer.ts",
+    VOLUMETRIC_FOG_PARAMS_BYTES: "imported by WebGPUVolumetricFogRenderer.ts",
+    VOLUMETRIC_FOG_PARAMS_FLOATS: "imported by WebGPUVolumetricFogRenderer.ts",
     clearFogCompositeBindGroupCache:
-      "imported by WebGPUVolumetricFogRenderer.ts; re-exported by WebGPUVolumetricFogRenderer.ts",
+      "imported by WebGPUVolumetricFogRenderer.ts",
     clearFogTemporalResolveBindGroupCache:
-      "imported by WebGPUVolumetricFogRenderer.ts; re-exported by WebGPUVolumetricFogRenderer.ts",
+      "imported by WebGPUVolumetricFogRenderer.ts",
     getOrCreateFogCompositeBindGroup:
-      "imported by WebGPUVolumetricFogRenderer.ts; re-exported by WebGPUVolumetricFogRenderer.ts",
+      "imported by WebGPUVolumetricFogRenderer.ts",
     getOrCreateFogTemporalResolveBindGroup:
-      "imported by WebGPUVolumetricFogRenderer.ts; re-exported by WebGPUVolumetricFogRenderer.ts",
+      "imported by WebGPUVolumetricFogRenderer.ts",
     getVolumetricFogShaderModuleCache:
-      "re-exported by WebGPUVolumetricFogRenderer.ts",
+      "imported by WebGPUVolumetricFogRenderer.ts",
+    prewarmVolumetricFogCompositePipelineAsync:
+      "imported by WebGPUVolumetricFogRenderer.ts",
   },
   CloudCollectionHelpers: {
-    BRIGHTNESS_INDEX: "imported by CloudCollection.js",
-    COLOR_INDEX: "imported by CloudCollection.js",
-    MAXIMUM_SIZE_INDEX: "imported by CloudCollection.js",
-    NUMBER_OF_PROPERTIES: "imported by CloudCollection.js",
-    POSITION_INDEX: "imported by CloudCollection.js",
-    SCALE_INDEX: "imported by CloudCollection.js",
-    SHOW_INDEX: "imported by CloudCollection.js",
-    SLICE_INDEX: "imported by CloudCollection.js",
+    BRIGHTNESS_INDEX: null,
+    COLOR_INDEX: null,
+    MAXIMUM_SIZE_INDEX: null,
+    NUMBER_OF_PROPERTIES: null,
+    POSITION_INDEX: null,
+    SCALE_INDEX: null,
+    SHOW_INDEX: null,
+    SLICE_INDEX: null,
     attributeLocationsBatched: "imported by CloudCollection.js",
     attributeLocationsInstanced: "imported by CloudCollection.js",
     createDrawCommands: "imported by CloudCollection.js",
     createNoiseTexture: "imported by CloudCollection.js",
+    createShaderProgram: "imported by CloudCollection.js",
+    createVertexArray: "imported by CloudCollection.js",
     default: null,
     destroyClouds: "imported by CloudCollection.js",
     getIndexBufferBatched: "imported by CloudCollection.js",
     getIndexBufferInstanced: "imported by CloudCollection.js",
-    getNoiseTextureDimensions: "imported by CloudCollection.js",
-    getVertexBufferInstanced: "imported by CloudCollection.js",
     removeClouds: "imported by CloudCollection.js",
+    updateClouds: "imported by CloudCollection.js",
   },
 };
 const REASONS = {
+  WebGPUCloudCacheTypes: {
+    CLOUD_GENUS_MORPHOLOGY_FLOATS:
+      "retained constant export in WebGPUCloudCacheTypes.ts (unreferenced outside module in Wave 15+16; cleanup candidate)",
+    CLOUD_TIER_LIGHTING_FLOATS:
+      "retained constant export in WebGPUCloudCacheTypes.ts (unreferenced outside module in Wave 15+16; cleanup candidate)",
+    matrix4HasNonZeroEntry:
+      "retained helper export in WebGPUCloudCacheTypes.ts (unreferenced outside module in Wave 15+16; cleanup candidate)",
+    scratchEncodedCamera:
+      "imported by companion WebGPUCloudFrameUniformPacker.ts",
+    scratchInverseViewRelativeToEye:
+      "retained scratch matrix export in WebGPUCloudCacheTypes.ts (unreferenced outside module in Wave 15+16; cleanup candidate)",
+  },
+  WebGPUCloudCompositeAndMaskPass: {
+    encodeCloudMaskCapturePass:
+      "retained helper export in WebGPUCloudCompositeAndMaskPass.ts (unreferenced outside module in Wave 15+16; cleanup candidate)",
+    encodeCloudVisibleCompositePass:
+      "retained helper export in WebGPUCloudCompositeAndMaskPass.ts (unreferenced outside module in Wave 15+16; cleanup candidate)",
+  },
+  WebGPUCloudDestroyLifecycle: {
+    beginCloudPreparationLease:
+      "exported preparation lease helper in WebGPUCloudDestroyLifecycle.ts (superseded internally by acquireCloudPreparationSlot)",
+    negativeCloudFrameOutcome:
+      "exported negative-outcome builder in WebGPUCloudDestroyLifecycle.ts (used internally by finishNegativeCloudFrameAttempt)",
+    retireCloudMaskEpoch:
+      "retained epoch-retirement export in WebGPUCloudDestroyLifecycle.ts (unreferenced outside module in Wave 15+16; cleanup candidate)",
+    retireRegionalWeatherResource:
+      "retained regional-retirement export in WebGPUCloudDestroyLifecycle.ts (unreferenced outside module in Wave 15+16; cleanup candidate)",
+  },
+  WebGPUCloudRegionalAndWeatherTextures: {
+    cloudWeatherMapBound:
+      "imported by companion WebGPUCloudFrameUniformPacker.ts",
+    ensureWeatherView: "imported by companion WebGPUCloudFrameUniformPacker.ts",
+    maybePrefetchCloudWeatherDuringNoiseCompile:
+      "tested by packages/engine/Specs/Renderer/WebGPU/WebGPUCloudRegionalWeatherSpec.mjs",
+    publishCloudRealization:
+      "imported by companion WebGPUCloudFrameUniformPacker.ts",
+    requestCloudWeatherPreparation:
+      "retained weather-prep helper export in WebGPUCloudRegionalAndWeatherTextures.ts (unreferenced outside module in Wave 15+16; cleanup candidate)",
+    resolveCloudTimeSeconds:
+      "imported by companion WebGPUCloudFrameUniformPacker.ts",
+    tryGenerateProceduralWeatherGpu:
+      "GPU procedural weather map baker used internally by ensureWeatherView in WebGPUCloudRegionalAndWeatherTextures.ts",
+  },
+  WebGPUCloudShadowDispatch: {
+    ensureCascadeResources:
+      "exported cascade resource helper used by internal shadow path",
+    ensureShadowResources:
+      "tested by packages/engine/Specs/Renderer/WebGPU/WebGPUCloudRegionalCouplingSpec.mjs",
+  },
+  WebGPUCloudTemporalAndAttachments: {
+    ensureCloudTemporalConsumeBindGroups:
+      "exercised directly by Tools/visual-regression/cloud-march-emission.spec.mjs",
+    ensureHalfResResources:
+      "imported by companion WebGPUCloudFrameUniformPacker.ts and Tools/visual-regression/cloud-reconstruction-attachments.spec.mjs",
+    ensureTemporalResources:
+      "imported by companion WebGPUCloudFrameUniformPacker.ts",
+    warmCloudTemporalPipelinesAsync:
+      "unreferenced pipeline prewarm re-export on WebGPUCloudTemporalAndAttachments.ts (cleanup candidate)",
+  },
   CloudCollectionHelpers: {
+    BRIGHTNESS_INDEX:
+      "retained layout constant export in CloudCollectionHelpers.js (CloudCollection.js reads CumulusCloud directly)",
+    COLOR_INDEX:
+      "retained layout constant export in CloudCollectionHelpers.js (CloudCollection.js reads CumulusCloud directly)",
+    MAXIMUM_SIZE_INDEX:
+      "retained layout constant export in CloudCollectionHelpers.js (CloudCollection.js reads CumulusCloud directly)",
+    NUMBER_OF_PROPERTIES:
+      "retained layout constant export in CloudCollectionHelpers.js (CloudCollection.js reads CumulusCloud directly)",
+    POSITION_INDEX:
+      "retained layout constant export in CloudCollectionHelpers.js (CloudCollection.js reads CumulusCloud directly)",
+    SCALE_INDEX:
+      "retained layout constant export in CloudCollectionHelpers.js (CloudCollection.js reads CumulusCloud directly)",
+    SHOW_INDEX:
+      "retained layout constant export in CloudCollectionHelpers.js (CloudCollection.js reads CumulusCloud directly)",
+    SLICE_INDEX:
+      "retained layout constant export in CloudCollectionHelpers.js (CloudCollection.js reads CumulusCloud directly)",
     default:
       "a new .js module under Source carries a default export for the generated engine index (scripts/build.js); nothing in the split imports it",
   },

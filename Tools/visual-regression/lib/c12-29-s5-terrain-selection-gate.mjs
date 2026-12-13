@@ -233,6 +233,14 @@ export const C12_29_S5_BUILD_SOURCE_FILES = Object.freeze(
  */
 export const C12_29_S5_SPLIT_COMPANION_SOURCE_FILES = Object.freeze([
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTileBlocksUB.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeFrameEffectsBindGroups.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeWaterAndMaterialBindGroups.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTilePassBatcher.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeCaptureAndWireframeCommands.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTileUniformSlotPool.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPlaceholderTextures.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUWave15ShaderSpecializer.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUAlignmentAndMathUtils.ts",
 ]);
 
 /** The live source boundary: the evidence boundary and the companions. */

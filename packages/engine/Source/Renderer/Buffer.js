@@ -74,6 +74,16 @@ class Buffer {
     this._usage = usage;
     this._buffer = buffer;
     this.vertexArrayDestroyable = true;
+    const indexDatatype = options.indexDatatype;
+    this._indexDatatype = indexDatatype;
+    if (defined(indexDatatype)) {
+      const bytesPerIndex = IndexDatatype.getSizeInBytes(indexDatatype);
+      this._bytesPerIndex = bytesPerIndex;
+      this._numberOfIndices = sizeInBytes / bytesPerIndex;
+    } else {
+      this._bytesPerIndex = undefined;
+      this._numberOfIndices = undefined;
+    }
   }
 
   get sizeInBytes() {
@@ -82,6 +92,18 @@ class Buffer {
 
   get usage() {
     return this._usage;
+  }
+
+  get indexDatatype() {
+    return this._indexDatatype;
+  }
+
+  get bytesPerIndex() {
+    return this._bytesPerIndex;
+  }
+
+  get numberOfIndices() {
+    return this._numberOfIndices;
   }
 
   _getBuffer() {
@@ -405,38 +427,14 @@ class Buffer {
 
     const context = options.context;
     const indexDatatype = options.indexDatatype;
-
-    const bytesPerIndex = IndexDatatype.getSizeInBytes(indexDatatype);
-    const buffer = new Buffer({
+    return new Buffer({
       context: context,
       bufferTarget: WebGLConstants.ELEMENT_ARRAY_BUFFER,
       typedArray: options.typedArray,
       sizeInBytes: options.sizeInBytes,
       usage: options.usage,
+      indexDatatype: indexDatatype,
     });
-
-    const numberOfIndices = buffer.sizeInBytes / bytesPerIndex;
-
-    // Index buffer instances get additional read-only properties
-    Object.defineProperties(buffer, {
-      indexDatatype: {
-        get: function () {
-          return indexDatatype;
-        },
-      },
-      bytesPerIndex: {
-        get: function () {
-          return bytesPerIndex;
-        },
-      },
-      numberOfIndices: {
-        get: function () {
-          return numberOfIndices;
-        },
-      },
-    });
-
-    return buffer;
   }
 }
 export default Buffer;

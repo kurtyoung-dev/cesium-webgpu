@@ -68,8 +68,10 @@ const STUBS = {
     "  constructor(options) { Object.assign(this, options); this.options = options; this.isWebGPUDrawCommand = true; }",
     "}",
   ].join("\n"),
-  "./WebGPUShaderPreprocessor.js":
+  "./WebGPUShaderPreprocessor.js": [
+    "export function expandIncludes(code) { return code; }",
     "export function preprocess(code, defines) { return { code, defines }; }",
+  ].join("\n"),
   "./WebGPUShaderModule.js":
     "export default { create(options) { return { module: { source: options.code, label: options.label } }; } };",
 };

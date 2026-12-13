@@ -648,16 +648,20 @@ function toggleGeodeticSurfaceNormals(
   const isFill = renderedMesh !== surfaceTile.mesh;
   if (isFill) {
     GlobeSurfaceTile._freeVertexArray(surfaceTile.fill.vertexArray);
-    surfaceTile.fill.vertexArray = GlobeSurfaceTile._createVertexArrayForMesh(
-      frameState.context,
-      renderedMesh,
-    );
+    surfaceTile.fill.vertexArray = frameState.context.isWebGPU
+      ? undefined
+      : GlobeSurfaceTile._createVertexArrayForMesh(
+          frameState.context,
+          renderedMesh,
+        );
   } else {
     GlobeSurfaceTile._freeVertexArray(surfaceTile.vertexArray);
-    surfaceTile.vertexArray = GlobeSurfaceTile._createVertexArrayForMesh(
-      frameState.context,
-      renderedMesh,
-    );
+    surfaceTile.vertexArray = frameState.context.isWebGPU
+      ? undefined
+      : GlobeSurfaceTile._createVertexArrayForMesh(
+          frameState.context,
+          renderedMesh,
+        );
   }
   GlobeSurfaceTile._freeVertexArray(surfaceTile.wireframeVertexArray);
   surfaceTile.wireframeVertexArray = undefined;
@@ -860,6 +864,14 @@ function updateTileWaterMask(tile, frameState, terrainProvider, quadtree) {
       waterClassificationProvider.intersectsRectangle(tile.rectangle)
     ) {
       ancestorWaterMask = findAncestorWaterMask(surfaceTile, tile);
+    } else if (!terrainHasOwnMask && providerReady && providerGenerates) {
+      const candidateAncestor = findAncestorWaterMask(surfaceTile, tile);
+      if (
+        defined(candidateAncestor) &&
+        (candidateAncestor.mask.length > 1 || candidateAncestor.mask[0] !== 0)
+      ) {
+        ancestorWaterMask = candidateAncestor;
+      }
     }
 
     if (terrainHasOwnMask || providerGenerates || defined(ancestorWaterMask)) {
@@ -1117,10 +1129,12 @@ function createResources(
   level,
   vertexArraysToDestroy,
 ) {
-  surfaceTile.vertexArray = GlobeSurfaceTile._createVertexArrayForMesh(
-    context,
-    surfaceTile.mesh,
-  );
+  if (!context.isWebGPU) {
+    surfaceTile.vertexArray = GlobeSurfaceTile._createVertexArrayForMesh(
+      context,
+      surfaceTile.mesh,
+    );
+  }
   surfaceTile.terrainState = TerrainState.READY;
   surfaceTile.fill =
     surfaceTile.fill && surfaceTile.fill.destroy(vertexArraysToDestroy);
@@ -1303,6 +1317,11 @@ function findAncestorWaterMask(surfaceTile, tile) {
  * @returns {Uint8Array|Uint8ClampedArray}
  * @ignore
  */
+let _upsampleColSize = 0;
+let _upsampleX0 = new Int32Array(0);
+let _upsampleX1 = new Int32Array(0);
+let _upsampleWx8 = new Uint16Array(0);
+
 function upsampleAncestorWaterMask(mask, sourceRectangle, tileRectangle, size) {
   if (mask.length === 1) {
     return mask;
@@ -1313,6 +1332,26 @@ function upsampleAncestorWaterMask(mask, sourceRectangle, tileRectangle, size) {
   const sourceHeight = sourceRectangle.north - sourceRectangle.south;
   const dLon = (tileRectangle.east - tileRectangle.west) / size;
   const dLat = (tileRectangle.north - tileRectangle.south) / size;
+  if (_upsampleColSize < size) {
+    _upsampleColSize = size;
+    _upsampleX0 = new Int32Array(size);
+    _upsampleX1 = new Int32Array(size);
+    _upsampleWx8 = new Uint16Array(size);
+  }
+  const x0s = _upsampleX0;
+  const x1s = _upsampleX1;
+  const wx8s = _upsampleWx8;
+  for (let column = 0; column < size; column++) {
+    const longitude = tileRectangle.west + (column + 0.5) * dLon;
+    const fx = Math.min(
+      Math.max(((longitude - sourceRectangle.west) / sourceWidth) * n - 0.5, 0),
+      last,
+    );
+    const x0 = Math.floor(fx);
+    x0s[column] = x0;
+    x1s[column] = x0 < last ? x0 + 1 : last;
+    wx8s[column] = Math.round((fx - x0) * 256);
+  }
   const out = new Uint8Array(size * size);
   for (let row = 0; row < size; row++) {
     const latitude = tileRectangle.north - (row + 0.5) * dLat;
@@ -1324,23 +1363,20 @@ function upsampleAncestorWaterMask(mask, sourceRectangle, tileRectangle, size) {
       last,
     );
     const y0 = Math.floor(fy);
-    const y1 = Math.min(y0 + 1, last);
-    const wy = fy - y0;
+    const y1 = y0 < last ? y0 + 1 : last;
+    const wy8 = Math.round((fy - y0) * 256);
+    const invWy8 = 256 - wy8;
+    const row0 = y0 * n;
+    const row1 = y1 * n;
+    const outRow = row * size;
     for (let column = 0; column < size; column++) {
-      const longitude = tileRectangle.west + (column + 0.5) * dLon;
-      const fx = Math.min(
-        Math.max(
-          ((longitude - sourceRectangle.west) / sourceWidth) * n - 0.5,
-          0,
-        ),
-        last,
-      );
-      const x0 = Math.floor(fx);
-      const x1 = Math.min(x0 + 1, last);
-      const wx = fx - x0;
-      const north = mask[y0 * n + x0] * (1 - wx) + mask[y0 * n + x1] * wx;
-      const south = mask[y1 * n + x0] * (1 - wx) + mask[y1 * n + x1] * wx;
-      out[row * size + column] = Math.round(north * (1 - wy) + south * wy);
+      const x0 = x0s[column];
+      const x1 = x1s[column];
+      const wx8 = wx8s[column];
+      const invWx8 = 256 - wx8;
+      const north8 = mask[row0 + x0] * invWx8 + mask[row0 + x1] * wx8;
+      const south8 = mask[row1 + x0] * invWx8 + mask[row1 + x1] * wx8;
+      out[outRow + column] = (north8 * invWy8 + south8 * wy8 + 32768) >>> 16;
     }
   }
   return out;
@@ -1447,6 +1483,8 @@ function createWaterMaskTextureIfNeeded(
     surfaceTile.waterMaskTranslationAndScale,
   );
 }
+
+GlobeSurfaceTile._upsampleAncestorWaterMask = upsampleAncestorWaterMask;
 
 export { resolveWaterMaskForTile };
 export default GlobeSurfaceTile;

@@ -40,10 +40,13 @@ import {
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import { ECLIPSE_UNIFORM_BYTES } from "./WebGPUGlobeEclipseUniforms.js";
+import { TOROIDAL_CLIPMAP_UNIFORM_BYTES } from "./WebGPUGlobeSurfaceTypes.js";
+import { createGlobeImageryArrayBindGroupLayout } from "./WebGPUGlobeImageryArray.js";
+import { create1x1Texture } from "./WebGPUPlaceholderTextures.js";
 
 /**
  * The renderer surface the layout builders reach into. `_device` is
- * read-only here; the other 11 fields are write-only (the helpers
+ * read-only here; the other fields are write-only (the helpers
  * initialize them, the renderer reads them every frame and clears them
  * in `destroy()`).
  */
@@ -58,10 +61,14 @@ export interface LayoutsHost {
   readonly _imagerySlotCount: number;
   _bindGroupLayout0: GPUBindGroupLayout | null;
   _bindGroupLayout1: GPUBindGroupLayout | null;
+  _imageryArrayBindGroupLayout1?: GPUBindGroupLayout | null;
   _bindGroupLayout2: GPUBindGroupLayout | null;
+  _toroidalBindGroupLayout2?: GPUBindGroupLayout | null;
   _effectsBGL: GPUBindGroupLayout | null;
   _placeholderEffectsBG: GPUBindGroup | null;
   _pipelineLayout: GPUPipelineLayout | null;
+  _imageryArrayPipelineLayout?: GPUPipelineLayout | null;
+  _toroidalPipelineLayout?: GPUPipelineLayout | null;
   _sampler: GPUSampler | null;
   _waterMaskSampler: GPUSampler | null;
   _oceanNormalSampler: GPUSampler | null;
@@ -125,6 +132,8 @@ export function createBindGroupLayouts(host: LayoutsHost): void {
     `Globe terrain textures layout (${imagerySlots} slots)`,
     group1Entries,
   );
+  host._imageryArrayBindGroupLayout1 =
+    createGlobeImageryArrayBindGroupLayout(device);
 
   // Group 2: Water mask + Ocean normal map + Material UBO + Material textures.
   // The material slots live here rather than in a group of their own to stay
@@ -165,13 +174,37 @@ export function createBindGroupLayouts(host: LayoutsHost): void {
       // vector data get an all-zero header-sized placeholder whose per-family
       // grid-width header words are both 0.
       //
-      // This is the globe layout's only fragment-stage storage buffer. Current
-      // WebGPU default limits guarantee 8 fragment storage buffers in core and
-      // 4 in compatibility mode; the compatibility-mode zero applies to the
-      // vertex-stage limit. Older implementations may omit the newer per-stage
-      // accessor, in which case `maxStorageBuffersPerShaderStage` is the legacy
-      // diagnostic. One binding fits every conforming profile.
+      // Binding 11: draped-vector flat-word lookup (`array<u32>`).
+      // Binding 13: tile-UV exact `ClippingPolygon` lookup (`array<u32>`),
+      // kept separate from binding 12 (`GlobeToroidalClipmapUniforms`).
       storageBuffer(11, Stage.FRAGMENT, { readOnly: true }),
+      storageBuffer(13, Stage.FRAGMENT, { readOnly: true }),
+    ],
+  );
+
+  // Alternate group-2 layout for `ShaderDefineExt.WATER_TOROIDAL_CLIPMAP`:
+  // replaces `waterMaskTexture` (`2d`) + `oceanNormalMap`/`oceanNormalSampler`
+  // (`2, 3`) with `waterClipmapArray` (`2d-array` at `0`) and the 192-byte
+  // vertex/fragment `GlobeToroidalClipmapUniforms` block at binding `12`
+  // plus tile-UV `clippingPolygonData` at binding `13` (`12` entries total).
+  host._toroidalBindGroupLayout2 = makeBindGroupLayout(
+    device,
+    "Globe toroidal hydro clipmap + material layout",
+    [
+      texture(0, Stage.FRAGMENT, { viewDimension: "2d-array" }),
+      sampler(1, Stage.FRAGMENT),
+      uniformBuffer(4, Stage.FRAGMENT),
+      texture(5, Stage.FRAGMENT),
+      sampler(6, Stage.FRAGMENT),
+      texture(7, Stage.FRAGMENT),
+      sampler(8, Stage.FRAGMENT),
+      texture(9, Stage.FRAGMENT),
+      sampler(10, Stage.FRAGMENT),
+      storageBuffer(11, Stage.FRAGMENT, { readOnly: true }),
+      uniformBuffer(12, Stage.VERTEX_FRAGMENT, {
+        minBindingSize: TOROIDAL_CLIPMAP_UNIFORM_BYTES,
+      }),
+      storageBuffer(13, Stage.FRAGMENT, { readOnly: true }),
     ],
   );
 
@@ -194,6 +227,28 @@ export function createPipelineLayout(host: LayoutsHost): void {
       host._effectsBGL!,
     ],
   });
+  if (host._imageryArrayBindGroupLayout1) {
+    host._imageryArrayPipelineLayout = host._device!.createPipelineLayout({
+      label: "Globe terrain imagery-array pipeline layout",
+      bindGroupLayouts: [
+        host._bindGroupLayout0!,
+        host._imageryArrayBindGroupLayout1,
+        host._bindGroupLayout2!,
+        host._effectsBGL!,
+      ],
+    });
+  }
+  if (host._toroidalBindGroupLayout2) {
+    host._toroidalPipelineLayout = host._device!.createPipelineLayout({
+      label: "Globe terrain toroidal pipeline layout",
+      bindGroupLayouts: [
+        host._bindGroupLayout0!,
+        host._bindGroupLayout1!,
+        host._toroidalBindGroupLayout2,
+        host._effectsBGL!,
+      ],
+    });
+  }
 }
 
 export function createSamplers(host: LayoutsHost): void {
@@ -248,36 +303,26 @@ export function createSamplers(host: LayoutsHost): void {
 
 export function createPlaceholderTexture(host: LayoutsHost): void {
   const device = host._device!;
-  host._placeholderTexture = device.createTexture({
-    label: "Globe placeholder texture",
-    size: [1, 1],
-    format: "rgba8unorm",
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-  });
-  device.queue.writeTexture(
-    { texture: host._placeholderTexture },
+  const placeholder = create1x1Texture(
+    device,
+    "Globe placeholder texture",
+    "rgba8unorm",
     new Uint8Array([255, 255, 255, 255]),
-    { bytesPerRow: 4 },
-    [1, 1],
   );
-  host._placeholderView = host._placeholderTexture.createView();
+  host._placeholderTexture = placeholder.texture;
+  host._placeholderView = placeholder.view;
 
-  // Dedicated 1×1 zero water-mask fallback. The shared white placeholder
+  // Dedicated 1x1 zero water-mask fallback. The shared white placeholder
   // reads as waterMask = 1.0 (all water), which runs the enhanced-ocean
   // shader over entire land tiles whenever a tile's mask is not GPU-resident.
   // Zero (all land) matches WebGL's convention, where an all-land tile simply
   // has no water-mask texture.
-  host._noWaterMaskTexture = device.createTexture({
-    label: "Globe no-water mask fallback",
-    size: [1, 1],
-    format: "r8unorm",
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
-  });
-  device.queue.writeTexture(
-    { texture: host._noWaterMaskTexture },
+  const noWater = create1x1Texture(
+    device,
+    "Globe no-water mask fallback",
+    "r8unorm",
     new Uint8Array([0]),
-    { bytesPerRow: 1 },
-    [1, 1],
   );
-  host._noWaterMaskView = host._noWaterMaskTexture.createView();
+  host._noWaterMaskTexture = noWater.texture;
+  host._noWaterMaskView = noWater.view;
 }

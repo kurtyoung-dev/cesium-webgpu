@@ -38,21 +38,21 @@ import type {
 } from "./WebGLStubTypes.js";
 import { intrinsicVideoSize } from "../WebGPUImageUpload.js";
 import { copyFramebufferToBoundTexture } from "./WebGLStubFramebufferCopy.js";
-import {
-  describeTraceTexture,
-  recordStubTextureTrace,
-} from "./WebGLStubTextureTrace.js";
+import { recordStubTextureTrace } from "./WebGLStubTextureTrace.js";
 import {
   buildSampler,
-  compressedCopyLayout,
-  compressedTextureFeature,
   createPendingSamplerDesc,
   cubeFaceLayerForTarget,
+  executeCompressedTexImage2D,
+  executeCompressedTexSubImage2D,
+  executeGenerateMipmap,
+  executeTexSubImage2D,
   flipYBuffer,
-  getCompressedTextureFormat,
   isCompressedTextureFormat,
   isExternalImageSource,
   mipLevelsFor,
+  srgbViewFormatFor,
+  uploadTexImage2DImmediate,
   type DeferredByteUpload,
   type StubTexture,
   type TexImagePixelSource,
@@ -96,7 +96,6 @@ const GL_UNPACK_FLIP_Y_WEBGL = 0x9240;
 const GL_UNPACK_PREMULTIPLY_ALPHA_WEBGL = 0x9241;
 const GL_UNPACK_ALIGNMENT = 0x0cf5;
 
-const GL_LINEAR_MIPMAP_LINEAR = 0x2703;
 const GL_LINEAR = 0x2601;
 
 function createNativeTexture(
@@ -106,11 +105,13 @@ function createNativeTexture(
 ): StubGPUTexture {
   const { width, height, format, mipLevelCount, depthOrArrayLayers } =
     allocation;
+  const srgbViewFmt = srgbViewFormatFor(format);
   const texture = device.createTexture({
     label: wrapper._isCubeMap ? "GLStub_CubeMap" : "GLStub_Texture",
     size: { width, height, depthOrArrayLayers },
     format,
     mipLevelCount,
+    ...(srgbViewFmt ? { viewFormats: [srgbViewFmt] } : {}),
     usage:
       GPUTextureUsage.TEXTURE_BINDING |
       GPUTextureUsage.COPY_SRC |
@@ -180,14 +181,7 @@ function mipGenerationOptionsFor(realization: StubGPUTexture) {
   };
 }
 
-/**
- * A stable WebGL-shaped handle whose native realization is valid for exactly
- * one `(GPUDevice, resourceGeneration)` tuple. The compatibility layer retains
- * no decoded upload source, except the level-0 raw bytes of a handle that opted
- * into deferred native allocation, held until the first native read, a
- * generation change or destruction; recovery drops the stale native and leaves
- * re-creation to the higher-level resource owner.
- */
+/** Level-0 raw bytes a deferred handle holds until its first native read. */
 class GenerationSafeStubTexture implements StubTexture {
   _isPlaceholder = true;
   _samplerDesc = createPendingSamplerDesc();
@@ -837,109 +831,19 @@ export function createTextureStubs(
       if (level >= tex.mipLevelCount) return;
 
       if (!pixels) {
-        // Empty texImage2D (caller will upload via texSubImage2D later).
         return;
       }
 
-      // For cube-face uploads, the target layer index drives `origin.z`.
-      // For 2D uploads the origin defaults to 0.
-      const originZ = faceLayer ?? 0;
-
-      if (isExternalImageSource(pixels)) {
-        // HTMLImageElement / Canvas / ImageBitmap / Video / OffscreenCanvas:
-        // route through copyExternalImageToTexture which handles colorspace
-        // and the WebGPU equivalent of UNPACK_FLIP_Y via flipY.
-        try {
-          state.device.queue.copyExternalImageToTexture(
-            {
-              source: pixels as ImageBitmap,
-              flipY: state.pixelStore.unpackFlipY,
-            },
-            {
-              texture: tex.texture,
-              mipLevel: level,
-              origin: { x: 0, y: 0, z: originZ },
-              premultipliedAlpha: state.pixelStore.unpackPremultiplyAlpha,
-            },
-            { width, height, depthOrArrayLayers: 1 },
-          );
-          //>>includeStart('debug', pragmas.debug);
-          recordStubTextureTrace("texImage2D.external", {
-            source: pixels.constructor?.name,
-            width,
-            height,
-            destination: describeTraceTexture(tex.texture),
-          });
-          //>>includeEnd('debug');
-        } catch (err) {
-          //>>includeStart('debug', pragmas.debug);
-          recordStubTextureTrace("texImage2D.externalFailed", {
-            source: pixels.constructor?.name,
-            message: (err as Error).message,
-          });
-          //>>includeEnd('debug');
-          // Some sources (CORS-tainted images, unloaded videos) cannot be
-          // copied — fall back to a one-time warning instead of crashing.
-          logUsage(
-            "texImage2D",
-            `copyExternalImageToTexture failed: ${(err as Error).message}`,
-          );
-        }
-        return;
-      }
-
-      // Raw byte source — use queue.writeTexture.
-      const bpt = bytesPerTexel(gpuFormat);
-      const bytesPerRow = width * bpt;
-      let data: Uint8Array;
-      if (pixels instanceof Uint8Array) {
-        data = pixels;
-      } else if (pixels instanceof ArrayBuffer) {
-        data = new Uint8Array(pixels);
-      } else if (ArrayBuffer.isView(pixels)) {
-        data = new Uint8Array(
-          pixels.buffer,
-          pixels.byteOffset,
-          pixels.byteLength,
-        );
-      } else {
-        return;
-      }
-
-      // WebGPU has no UNPACK_FLIP_Y for queue.writeTexture, so we flip
-      // the rows manually when the flag is set.
-      if (state.pixelStore.unpackFlipY) {
-        data = flipYBuffer(height, bytesPerRow, data);
-      }
-
-      // WebGPU validates that the copy extent fits the destination MIP
-      // level's dimensions. Some legacy WebGL callers (notably the I3S
-      // 1×N color-ramp uploads + OSM-buildings imagery layers) pass the
-      // BASE-level dimensions even when uploading mip > 0, on the
-      // assumption the GL driver will silently clamp. Doing the same
-      // in the stub would surface as "Texture copy range touches outside
-      // of [Texture GLStub_Texture] mip level N size" warnings every
-      // frame and the upload silently no-ops. Clamp the copy extent to
-      // the actual mip-level size so the upload still lands (truncating
-      // the source data is safer than failing the whole frame).
-      let copyW = width;
-      let copyH = height;
-      if (level > 0) {
-        const mipW = Math.max(1, tex.width >> level);
-        const mipH = Math.max(1, tex.height >> level);
-        if (copyW > mipW) copyW = mipW;
-        if (copyH > mipH) copyH = mipH;
-      }
-
-      state.device.queue.writeTexture(
-        {
-          texture: tex.texture,
-          mipLevel: level,
-          origin: { x: 0, y: 0, z: originZ },
-        },
-        data,
-        { bytesPerRow, rowsPerImage: height },
-        { width: copyW, height: copyH, depthOrArrayLayers: 1 },
+      uploadTexImage2DImmediate(
+        state,
+        logUsage,
+        tex,
+        level,
+        width,
+        height,
+        gpuFormat,
+        faceLayer ?? 0,
+        pixels,
       );
     },
 
@@ -953,172 +857,20 @@ export function createTextureStubs(
       formatOrSource: number | TexImagePixelSource,
       typeArg?: number,
       pixelsArg?: ArrayBufferView | null,
-    ) => {
-      const binding = state.textureBindings.get(state.activeTextureUnit);
-      const wrapper = binding?.texture as StubTexture | undefined;
-      if (!wrapper || !state.device) return;
-      const tex = wrapper._webgpuTexture;
-      if (!tex) {
-        //>>includeStart('debug', pragmas.debug);
-        recordStubTextureTrace("texSubImage2D.noNativeTexture", {
-          source: (formatOrSource as object | null)?.constructor?.name,
-        });
-        //>>includeEnd('debug');
-        return;
-      }
-
-      // Cube face index for the upload's `origin.z`. Matches the
-      // mapping in `texImage2D` above — POSITIVE_X (0x8515) is layer 0,
-      // NEGATIVE_X is 1, POSITIVE_Y is 2, etc. For non-cube uploads
-      // this stays at 0. Resolving it here, from `_target`, is what makes
-      // mip-level uploads on prefiltered specular cubemaps land on the right
-      // layer — they arrive via `texSubImage2D(POSITIVE_X, mipLevel, …)`.
-      const faceLayer = cubeFaceLayerForTarget(_target);
-      const originZ = faceLayer ?? 0;
-
-      // WebGL has TWO calling forms:
-      //   9-arg: (target, level, xoffset, yoffset, width, height, format, type, pixels)
-      //          where pixels is ArrayBufferView | null
-      //   7-arg: (target, level, xoffset, yoffset, format, type, source)
-      //          where source is HTMLImageElement / Canvas / ImageBitmap / Video
-      // Both forms have to be handled: glTF model texture uploads use the
-      // 7-arg form with ImageBitmap, so recognizing only the 9-arg form
-      // silently no-ops them, leaving every glTF / 3D Tiles texture on the
-      // white-fallback default — the "Mars/Moon white sphere" and "BIM
-      // building white walls" symptom cluster. Detect the form by checking
-      // whether typeArg is a number (9-arg) or undefined (7-arg).
-      const isNineArg = typeof typeArg === "number";
-      let width: number;
-      let height: number;
-      let pixels: TexImagePixelSource | ArrayBufferView | null;
-      if (isNineArg) {
-        width = widthOrFormat;
-        height = heightOrType;
-        pixels = pixelsArg ?? null;
-      } else {
-        // 7-arg form — formatOrSource IS the source
-        const src = formatOrSource as TexImagePixelSource;
-        if (!src) return;
-        const sized = src as {
-          width?: number;
-          height?: number;
-          videoWidth?: number;
-          videoHeight?: number;
-        };
-        const video = intrinsicVideoSize(sized);
-        width = video ? video.width : (sized.width ?? 0);
-        height = video ? video.height : (sized.height ?? 0);
-        pixels = src;
-        //>>includeStart('debug', pragmas.debug);
-        if (video) {
-          recordStubTextureTrace("texSubImage2D.video", {
-            width,
-            height,
-            elementWidth: sized.width,
-            elementHeight: sized.height,
-            destination: describeTraceTexture(tex.texture),
-          });
-        }
-        //>>includeEnd('debug');
-      }
-      if (!pixels || width <= 0 || height <= 0) {
-        //>>includeStart('debug', pragmas.debug);
-        recordStubTextureTrace("texSubImage2D.zeroSize", { width, height });
-        //>>includeEnd('debug');
-        return;
-      }
-
-      // Clamp to mip-level extent (see paired comment in texImage2D above —
-      // legacy GL callers pass base-level dimensions even at level > 0).
-      let copyW = width;
-      let copyH = height;
-      if (level > 0) {
-        const mipW = Math.max(1, tex.width >> level);
-        const mipH = Math.max(1, tex.height >> level);
-        if (xoffset + copyW > mipW) copyW = Math.max(0, mipW - xoffset);
-        if (yoffset + copyH > mipH) copyH = Math.max(0, mipH - yoffset);
-        if (copyW <= 0 || copyH <= 0) return;
-      }
-
-      // External image source (HTMLImageElement, ImageBitmap, etc.)
-      // → route through copyExternalImageToTexture, which handles
-      // colorspace + flipY semantics natively.
-      if (isExternalImageSource(pixels)) {
-        try {
-          state.device.queue.copyExternalImageToTexture(
-            {
-              source: pixels as ImageBitmap,
-              flipY: state.pixelStore.unpackFlipY,
-            },
-            {
-              texture: tex.texture,
-              mipLevel: level,
-              origin: { x: xoffset, y: yoffset, z: originZ },
-              premultipliedAlpha: state.pixelStore.unpackPremultiplyAlpha,
-            },
-            { width: copyW, height: copyH, depthOrArrayLayers: 1 },
-          );
-          //>>includeStart('debug', pragmas.debug);
-          recordStubTextureTrace("texSubImage2D.external", {
-            source: pixels.constructor?.name,
-            origin: { x: xoffset, y: yoffset },
-            width: copyW,
-            height: copyH,
-            destination: describeTraceTexture(tex.texture),
-          });
-          //>>includeEnd('debug');
-        } catch (err) {
-          //>>includeStart('debug', pragmas.debug);
-          recordStubTextureTrace("texSubImage2D.externalFailed", {
-            source: pixels.constructor?.name,
-            message: (err as Error).message,
-          });
-          //>>includeEnd('debug');
-          logUsage(
-            "texSubImage2D",
-            `copyExternalImageToTexture failed: ${(err as Error).message}`,
-          );
-        }
-        return;
-      }
-
-      // Raw byte source — use queue.writeTexture (the original code path).
-      const view = pixels as ArrayBufferView;
-      const bpt = bytesPerTexel(tex.format);
-      const bytesPerRow = width * bpt;
-      const rawBuffer =
-        view.buffer instanceof ArrayBuffer
-          ? view.buffer
-          : new Uint8Array(view.buffer).buffer;
-      let data = new Uint8Array(
-        rawBuffer,
-        view.byteOffset ?? 0,
-        view.byteLength ?? 0,
-      );
-      if (state.pixelStore.unpackFlipY) {
-        data = flipYBuffer(height, bytesPerRow, data);
-      }
-      //>>includeStart('debug', pragmas.debug);
-      recordStubTextureTrace("texSubImage2D.bytes", {
-        source: (pixels as object).constructor?.name,
-        origin: { x: xoffset, y: yoffset },
-        width: copyW,
-        height: copyH,
-        byteLength: data.byteLength,
-        destination: describeTraceTexture(tex.texture),
-      });
-      //>>includeEnd('debug');
-      state.device.queue.writeTexture(
-        {
-          texture: tex.texture,
-          mipLevel: level,
-          origin: { x: xoffset, y: yoffset, z: originZ },
-        },
-        data,
-        { bytesPerRow, rowsPerImage: height },
-        { width: copyW, height: copyH, depthOrArrayLayers: 1 },
-      );
-    },
+    ) =>
+      executeTexSubImage2D(
+        state,
+        logUsage,
+        _target,
+        level,
+        xoffset,
+        yoffset,
+        widthOrFormat,
+        heightOrType,
+        formatOrSource,
+        typeArg,
+        pixelsArg,
+      ),
 
     compressedTexImage2D: (
       _target: number,
@@ -1128,95 +880,26 @@ export function createTextureStubs(
       height: number,
       _border: number,
       data: ArrayBufferView,
-    ) => {
-      const binding = state.textureBindings.get(state.activeTextureUnit);
-      const wrapper = binding?.texture as StubTexture | undefined;
-      if (!wrapper || !state.device) return;
-      const gpuFormat = getCompressedTextureFormat(internalformat);
-      if (!gpuFormat) {
-        logUsage(
-          "compressedTexImage2D",
-          `unsupported compressed internal format 0x${internalformat.toString(16)}`,
-        );
-        return;
-      }
-      const requiredFeature = compressedTextureFeature(gpuFormat);
-      if (!requiredFeature || !state.device.features.has(requiredFeature)) {
-        logUsage(
-          "compressedTexImage2D",
-          `compressed format ${gpuFormat} requires ${requiredFeature ?? "an unsupported feature"}`,
-        );
-        return;
-      }
-      if (
-        width <= 0 ||
-        height <= 0 ||
-        (level === 0 && (width % 4 !== 0 || height % 4 !== 0))
-      ) {
-        logUsage(
-          "compressedTexImage2D",
-          level === 0
-            ? `compressed base dimensions ${width}x${height} must be positive 4x4-block multiples`
-            : `compressed mip dimensions ${width}x${height} must be positive`,
-        );
-        return;
-      }
-      const requestedLayout = compressedCopyLayout(width, height, gpuFormat);
-      if (
-        data.byteLength <
-        requestedLayout.bytesPerRow * requestedLayout.rowsPerImage
-      ) {
-        logUsage(
-          "compressedTexImage2D",
-          `compressed source is ${data.byteLength} bytes; ${requestedLayout.bytesPerRow * requestedLayout.rowsPerImage} required`,
-        );
-        return;
-      }
-      const cubeFace = cubeFaceLayerForTarget(_target);
-      if (cubeFace !== null) wrapper._isCubeMap = true;
-      if (level === 0) {
-        ensureTextureAllocated(
-          state,
-          wrapper as GenerationSafeStubTexture,
-          width,
-          height,
-          gpuFormat,
-        );
-      }
-      const tex = wrapper._webgpuTexture;
-      if (!tex || level < 0 || level >= tex.mipLevelCount) return;
-      if (tex.format !== gpuFormat) {
-        logUsage(
-          "compressedTexImage2D",
-          `compressed format ${gpuFormat} does not match allocated ${tex.format}`,
-        );
-        return;
-      }
-      // Cube-face layer for KTX2-compressed cubemaps (kiara HDR
-      // environment map in `glTF PBR Extensions.html` and other IBL-
-      // sourced demos).
-      const mipWidth = Math.max(1, tex.width >> level);
-      const mipHeight = Math.max(1, tex.height >> level);
-      if (width !== mipWidth || height !== mipHeight) {
-        logUsage(
-          "compressedTexImage2D",
-          `compressed mip ${level} must be ${mipWidth}x${mipHeight}, received ${width}x${height}`,
-        );
-        return;
-      }
-      const { bytesPerRow, rowsPerImage, copyWidth, copyHeight } =
-        compressedCopyLayout(width, height, gpuFormat);
-      state.device.queue.writeTexture(
-        {
-          texture: tex.texture,
-          mipLevel: level,
-          origin: { x: 0, y: 0, z: cubeFace ?? 0 },
+    ) =>
+      executeCompressedTexImage2D(
+        state,
+        logUsage,
+        (wrapper, w, h, fmt) => {
+          ensureTextureAllocated(
+            state,
+            wrapper as GenerationSafeStubTexture,
+            w,
+            h,
+            fmt,
+          );
         },
-        data as BufferSource,
-        { bytesPerRow, rowsPerImage },
-        { width: copyWidth, height: copyHeight, depthOrArrayLayers: 1 },
-      );
-    },
+        _target,
+        level,
+        internalformat,
+        width,
+        height,
+        data,
+      ),
 
     compressedTexSubImage2D: (
       _target: number,
@@ -1227,69 +910,19 @@ export function createTextureStubs(
       height: number,
       _format: number,
       data: ArrayBufferView,
-    ) => {
-      const binding = state.textureBindings.get(state.activeTextureUnit);
-      const wrapper = binding?.texture as StubTexture | undefined;
-      if (!wrapper || !state.device) return;
-      const tex = wrapper._webgpuTexture;
-      if (!tex || level < 0 || level >= tex.mipLevelCount) return;
-      const gpuFormat = getCompressedTextureFormat(_format);
-      if (!gpuFormat || gpuFormat !== tex.format) {
-        logUsage(
-          "compressedTexSubImage2D",
-          `compressed subimage format does not match allocated ${tex.format}`,
-        );
-        return;
-      }
-      const mipWidth = Math.max(1, tex.width >> level);
-      const mipHeight = Math.max(1, tex.height >> level);
-      if (
-        xoffset < 0 ||
-        yoffset < 0 ||
-        xoffset % 4 !== 0 ||
-        yoffset % 4 !== 0
-      ) {
-        logUsage(
-          "compressedTexSubImage2D",
-          `compressed origin (${xoffset}, ${yoffset}) must be non-negative and 4x4-block aligned`,
-        );
-        return;
-      }
-      if (
-        width <= 0 ||
-        height <= 0 ||
-        xoffset + width > mipWidth ||
-        yoffset + height > mipHeight ||
-        (width % 4 !== 0 && xoffset + width !== mipWidth) ||
-        (height % 4 !== 0 && yoffset + height !== mipHeight)
-      ) {
-        logUsage(
-          "compressedTexSubImage2D",
-          `compressed region ${width}x${height} at (${xoffset}, ${yoffset}) is outside or not block-complete for mip ${mipWidth}x${mipHeight}`,
-        );
-        return;
-      }
-      const cubeFace = cubeFaceLayerForTarget(_target);
-      const { bytesPerRow, rowsPerImage, copyWidth, copyHeight } =
-        compressedCopyLayout(width, height, tex.format);
-      if (data.byteLength < bytesPerRow * rowsPerImage) {
-        logUsage(
-          "compressedTexSubImage2D",
-          `compressed source is ${data.byteLength} bytes; ${bytesPerRow * rowsPerImage} required`,
-        );
-        return;
-      }
-      state.device.queue.writeTexture(
-        {
-          texture: tex.texture,
-          mipLevel: level,
-          origin: { x: xoffset, y: yoffset, z: cubeFace ?? 0 },
-        },
-        data as BufferSource,
-        { bytesPerRow, rowsPerImage },
-        { width: copyWidth, height: copyHeight, depthOrArrayLayers: 1 },
-      );
-    },
+    ) =>
+      executeCompressedTexSubImage2D(
+        state,
+        logUsage,
+        _target,
+        level,
+        xoffset,
+        yoffset,
+        width,
+        height,
+        _format,
+        data,
+      ),
 
     copyTexImage2D: (
       target: number,
@@ -1332,65 +965,14 @@ export function createTextureStubs(
       ),
 
     /** Frame-owned `gl.generateMipmap()` preparation. */
-    generateMipmap: (_target: number) => {
-      const binding = state.textureBindings.get(state.activeTextureUnit);
-      const wrapper = binding?.texture as StubTexture | undefined;
-      if (!wrapper || !state.device) {
-        logUsage(
-          "generateMipmap",
-          "no bound texture with allocated GPU resource",
-        );
-        return;
-      }
-      const tex = wrapper._webgpuTexture;
-      if (!tex) {
-        logUsage(
-          "generateMipmap",
-          "no bound texture with allocated GPU resource",
-        );
-        return;
-      }
-      if (isCompressedTextureFormat(tex.format)) {
-        logUsage(
-          "generateMipmap",
-          "compressed textures require an authored mip chain",
-        );
-        return;
-      }
-      if (tex.mipLevelCount <= 1) {
-        return;
-      }
-      const dependencyEncoder = commandEncodedBaseCopies.get(tex.texture);
-      if (dependencyEncoder === state.currentCommandEncoder) {
-        const accepted = state.encodeMipGenerationInCurrentEncoder(
-          tex.texture,
-          tex.format,
-          tex.mipLevelCount,
-          mipGenerationOptionsFor(tex),
-        );
-        if (accepted) {
-          commandEncodedBaseCopies.delete(tex.texture);
-        } else {
-          logUsage(
-            "generateMipmap",
-            "could not encode mips after the current-encoder base-level copy",
-          );
-        }
-        return;
-      }
-      if (dependencyEncoder) {
-        // The encoder that carried the copy has already rotated/submitted (or
-        // was abandoned). A later frame can safely use the normal preparation
-        // queue; do not let the old encoder identity pin this texture there.
-        commandEncodedBaseCopies.delete(tex.texture);
-      }
-      if (!runMipmapGeneration(state, tex)) {
-        logUsage(
-          "generateMipmap",
-          `frame-owned mip generation rejected format ${tex.format}`,
-        );
-      }
-    },
+    generateMipmap: (_target: number) =>
+      executeGenerateMipmap(
+        state,
+        logUsage,
+        commandEncodedBaseCopies,
+        mipGenerationOptionsFor,
+        (tex) => runMipmapGeneration(state, tex),
+      ),
 
     hint: () => logUsage("hint", "Not applicable in WebGPU"),
   };

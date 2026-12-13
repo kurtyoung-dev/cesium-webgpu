@@ -27,9 +27,18 @@
  * @module WebGPUPostProcessStageCollection
  */
 
-import { oneTimeWarning } from "@cesium/core";
 import type { WebGPUPostProcessPipeline } from "./WebGPUPostProcessPipeline.js";
+import type {
+  HdrCanvasColorSpace,
+  NegotiatedCanvasColorSpace,
+} from "./WebGPUContextCanvasConfig.js";
+import { resolveIdentityBlitColorMode } from "./WebGPUPostProcessFormatPipelines.js";
 import { mapTonemapType } from "./WebGPUPostProcessTonemapMode.js";
+import {
+  destroyRealismStages,
+  hasActiveRealismStages,
+  syncRealismStages,
+} from "./WebGPUPostProcessRealismChain.js";
 // Reads an effect's configuration out of the live stage uniforms and pushes a
 // change to the effect that already holds it, so a runtime uniform write is not
 // lost to the first-enable latch.
@@ -45,6 +54,10 @@ import {
   type DepthOfFieldConfigValues,
 } from "./WebGPUPostProcessConfigSync.js";
 import {
+  rebuildAmbientOcclusion,
+  type EffectRegistrationHost,
+} from "./WebGPUPostProcessEffectRegistration.js";
+import {
   getDefaultCache,
   type PostProcessCache,
 } from "./WebGPUPostProcessCache.js";
@@ -58,6 +71,7 @@ import {
   updateDepthOfFieldFrameData,
   updateGodRaySunUV,
   updateHeatShimmerFrameData,
+  updateTemporalEffectsFrameData,
 } from "./WebGPUPostProcessFrameData.js";
 
 // The cache type is defined beside its defaults and re-exported for consumers.
@@ -282,6 +296,16 @@ function configureWebGPUPostProcessPipeline(
   if (taaFx && taaEnabled && !taaFx.enabled) {
     taaFx.resetHistory();
   }
+  if (taaFx) {
+    const taaUniforms = (
+      collection as unknown as { taa?: { uniforms?: { tsrEnabled?: boolean } } }
+    )?.taa?.uniforms;
+    taaFx.tsrEnabled = Boolean(
+      (scene as unknown as { tsrEnabled?: boolean })?.tsrEnabled ??
+      taaUniforms?.tsrEnabled ??
+      false,
+    );
+  }
   pipeline.setStageEnabled("TAA", taaEnabled);
 
   // Lazily create the WebGPU velocity-buffer motion-blur effect when
@@ -294,6 +318,9 @@ function configureWebGPUPostProcessPipeline(
     pipeline.addMotionBlur(device, canvasFormat);
   }
   pipeline.setStageEnabled("MotionBlur", motionBlurEnabled);
+  if (taaEnabled || motionBlurEnabled) {
+    updateTemporalEffectsFrameData(pipeline, scene);
+  }
 
   // When TAA is active, disable FXAA (TAA provides superior AA).
   const fxaaEnabled = taaEnabled ? false : cache.fxaaEnabled;
@@ -316,11 +343,39 @@ function configureWebGPUPostProcessPipeline(
   // scene framebuffer rgba16float so the HDR data exists to forward. With
   // either gate off this falls through to the standard SDR pipeline.
   const sceneAny = scene as
-    { useHDRCanvasOutput?: boolean; highDynamicRange?: boolean } | undefined;
-  const hdrOutputMode =
-    sceneAny?.useHDRCanvasOutput === true &&
-    sceneAny?.highDynamicRange === true;
+    | {
+        useHDRCanvasOutput?: boolean;
+        highDynamicRange?: boolean;
+        hdrCanvasColorSpace?: HdrCanvasColorSpace;
+        context?: {
+          hdrCanvasOutput?: boolean;
+          negotiatedCanvasColorSpace?: NegotiatedCanvasColorSpace;
+          setHDRCanvasColorSpace?: (cs: HdrCanvasColorSpace) => void;
+        };
+      }
+    | undefined;
+  if (
+    sceneAny?.hdrCanvasColorSpace === "srgb-linear" ||
+    sceneAny?.hdrCanvasColorSpace === "display-p3-linear"
+  ) {
+    sceneAny.context?.setHDRCanvasColorSpace?.(sceneAny.hdrCanvasColorSpace);
+  }
+  const hdrCanvasActive =
+    sceneAny?.context?.hdrCanvasOutput !== undefined
+      ? Boolean(sceneAny.context.hdrCanvasOutput)
+      : sceneAny?.useHDRCanvasOutput === true;
+  const hdrOutputMode = hdrCanvasActive && sceneAny?.highDynamicRange === true;
   pipeline.setHDROutputMode(hdrOutputMode);
+  const negotiatedColorSpace: NegotiatedCanvasColorSpace =
+    sceneAny?.context?.negotiatedCanvasColorSpace ??
+    (hdrCanvasActive ? "srgb-linear" : "srgb");
+  pipeline.setIdentityBlitColorMode(
+    resolveIdentityBlitColorMode(
+      hdrCanvasActive,
+      hdrOutputMode,
+      negotiatedColorSpace,
+    ),
+  );
   // WebGL's `PostProcessStageCollection.update()` assigns
   // `tonemapping.enabled = useHdr` every frame, but on WebGPU that update
   // early-returns into this feature renderer before the assignment, so the
@@ -362,6 +417,42 @@ function configureWebGPUPostProcessPipeline(
       : 1.0
     : 0.0;
   pipeline.setTonemapDither(ditherStrength);
+
+  const lookScene = scene as unknown as {
+    purkinjeEnabled?: boolean;
+    purkinjeStrength?: number;
+    scotopicTintStrength?: number;
+    preExposureInvScale?: number;
+  };
+  const purkinjeStrength =
+    lookScene?.purkinjeEnabled === true
+      ? typeof lookScene.purkinjeStrength === "number"
+        ? lookScene.purkinjeStrength
+        : 0.65
+      : typeof lookScene?.purkinjeStrength === "number"
+        ? lookScene.purkinjeStrength
+        : 0.0;
+  if (
+    purkinjeStrength > 0.0 ||
+    (pipeline._tonemapPurkinjeStrength ?? 0.0) !== 0.0
+  ) {
+    pipeline.setTonemapPurkinje(
+      purkinjeStrength,
+      typeof lookScene?.scotopicTintStrength === "number"
+        ? lookScene.scotopicTintStrength
+        : 0.65,
+    );
+  }
+  const preExpInv =
+    typeof lookScene?.preExposureInvScale === "number"
+      ? lookScene.preExposureInvScale
+      : 0.0;
+  if (
+    (preExpInv > 0.0 && preExpInv !== 1.0) ||
+    (pipeline._tonemapPreExposureInvScale ?? 0.0) !== 0.0
+  ) {
+    pipeline.setTonemapPreExposureInvScale(preExpInv);
+  }
 
   // Color grading: lazily initialized on first enable. A scene-level opt-in
   // through `scene.colorGradingEnabled`, with an optional
@@ -448,6 +539,7 @@ function configureWebGPUPostProcessPipeline(
         stepSize: numU(bloom?.uniforms?.stepSize, 1.0),
         glowOnly: Boolean(bloom?.uniforms?.glowOnly ?? false),
         intensity: 1.0,
+        useComputePyramid: Boolean(bloom?.uniforms?.useComputePyramid ?? false),
       },
       useShaderF16,
     );
@@ -531,14 +623,18 @@ function configureWebGPUPostProcessPipeline(
         cache.aoBias = aoApplied.bias;
       }
       if (outcome.buildOnlyChanged !== null) {
-        // The algorithm selects the generation shader, the blur layout and the
-        // uniform packing when the effect is built, so a runtime change cannot
-        // be written into the existing buffers. Say so rather than let the
-        // assignment vanish.
-        oneTimeWarning(
-          "webgpu-ao-algorithm-runtime-change",
-          `WebGPU ambient occlusion: '${outcome.buildOnlyChanged}' is fixed when the effect is built and cannot change at runtime. Set it before enabling ambientOcclusion.`,
-        );
+        if (outcome.buildOnlyChanged === "algorithm") {
+          rebuildAmbientOcclusion(
+            pipeline as unknown as EffectRegistrationHost,
+            device,
+            canvasFormat,
+            aoNext,
+            useShaderF16,
+          );
+          Object.assign(aoApplied, aoNext);
+          cache.aoIntensity = aoApplied.intensity;
+          cache.aoBias = aoApplied.bias;
+        }
       }
     }
   }
@@ -723,6 +819,8 @@ function configureWebGPUPostProcessPipeline(
   } else if (pipeline.aerialPerspectiveEffect) {
     pipeline.aerialPerspectiveEffect.enabled = false;
   }
+
+  syncRealismStages(pipeline, scene, collection);
 }
 
 /**
@@ -731,6 +829,7 @@ function configureWebGPUPostProcessPipeline(
 function destroyWebGPUPostProcessResources(
   collection: CesiumObjectWithWebGPUCache,
 ): void {
+  destroyRealismStages(collection);
   collection._webgpuCache = undefined;
 }
 
@@ -754,7 +853,8 @@ function hasActiveWebGPUPostProcessStages(
     cache.heatShimmerEnabled ||
     cache.coldOpticsEnabled ||
     cache.aerialPerspectiveEnabled ||
-    cache.colorGradingEnabled
+    cache.colorGradingEnabled ||
+    hasActiveRealismStages(collection)
   );
 }
 

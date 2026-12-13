@@ -8,6 +8,7 @@ import {
   defined,
 } from "@cesium/core";
 import PositionProperty from "./PositionProperty.js";
+import PackedSampledPositionEvaluator from "./PackedSampledPositionEvaluator.js";
 import Property from "./Property.js";
 import SampledProperty from "./SampledProperty.js";
 
@@ -36,8 +37,10 @@ class SampledPositionProperty {
     this._property = new SampledProperty(Cartesian3, derivativeTypes);
     this._definitionChanged = new Event();
     this._referenceFrame = referenceFrame ?? ReferenceFrame.FIXED;
+    this._packedEvaluator = null;
 
     this._property._definitionChanged.addEventListener(function () {
+      this._packedEvaluator = null;
       this._definitionChanged.raiseEvent(this);
     }, this);
   }
@@ -70,7 +73,28 @@ class SampledPositionProperty {
     Check.defined("referenceFrame", referenceFrame);
     //>>includeEnd('debug');
 
-    result = this._property.getValue(time, result);
+    const backing = this._property;
+    if (backing._times.length >= 2 && this._numberOfDerivatives <= 1) {
+      if (!defined(this._packedEvaluator)) {
+        this._packedEvaluator =
+          PackedSampledPositionEvaluator.fromSampledProperty(backing);
+      }
+      if (defined(this._packedEvaluator)) {
+        result = this._packedEvaluator.evaluate(time, result);
+        if (defined(result)) {
+          return PositionProperty.convertToReferenceFrame(
+            time,
+            result,
+            this._referenceFrame,
+            referenceFrame,
+            result,
+          );
+        }
+        return undefined;
+      }
+    }
+
+    result = backing.getValue(time, result);
     if (defined(result)) {
       return PositionProperty.convertToReferenceFrame(
         time,
@@ -250,6 +274,7 @@ class SampledPositionProperty {
   }
 
   set forwardExtrapolationType(value) {
+    this._packedEvaluator = null;
     this._property.forwardExtrapolationType = value;
   }
 
@@ -264,6 +289,7 @@ class SampledPositionProperty {
   }
 
   set forwardExtrapolationDuration(value) {
+    this._packedEvaluator = null;
     this._property.forwardExtrapolationDuration = value;
   }
 
@@ -278,6 +304,7 @@ class SampledPositionProperty {
   }
 
   set backwardExtrapolationType(value) {
+    this._packedEvaluator = null;
     this._property.backwardExtrapolationType = value;
   }
 
@@ -292,6 +319,7 @@ class SampledPositionProperty {
   }
 
   set backwardExtrapolationDuration(value) {
+    this._packedEvaluator = null;
     this._property.backwardExtrapolationDuration = value;
   }
 }

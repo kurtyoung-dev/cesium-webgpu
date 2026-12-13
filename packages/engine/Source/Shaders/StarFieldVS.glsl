@@ -59,6 +59,8 @@ uniform vec3 u_cameraUpFixed;
 // fails on any shader that hard-codes one.
 uniform vec4 u_solarGlare;
 uniform vec4 u_solarGlareCurve;
+uniform vec4 u_lunarGlare;
+uniform vec4 u_scintillationParams;
 
 out vec2 v_corner;     // [-1, 1] quad-local coordinate
 out vec3 v_color;      // HDR color (already intensity-weighted)
@@ -162,6 +164,32 @@ void main()
             u_solarGlareCurve.y,
             u_solarGlareCurve.z
         );
+    }
+    if (u_lunarGlare.w > 0.0)
+    {
+        glare = glare * (1.0 - u_lunarGlare.w * solarGlareVeil(
+            dot(directionFixed, u_lunarGlare.xyz),
+            u_solarGlareCurve.x,
+            u_solarGlareCurve.y,
+            u_solarGlareCurve.z
+        ));
+    }
+    if (u_scintillationParams.x > 0.0)
+    {
+        float elevClamped = clamp(sinElev, 0.0, 1.0);
+        float elevDeg = elevClamped * (57.2957795 - 9.4247780 * elevClamped * (1.0 - elevClamped));
+        float kyDenom = elevClamped + 0.50572 * exp2(-1.6364 * log2(max(elevDeg + 6.07995, 1.0)));
+        float kyAirmass = clamp(1.0 / max(kyDenom, 0.026), 1.0, 38.0);
+        float starSeed = dot(directionFixed, vec3(127.1, 311.7, 74.7));
+        float scintWave =
+            0.65 * sin(u_scintillationParams.y * 5.3 + starSeed) +
+            0.35 * cos(u_scintillationParams.y * 8.9 - starSeed * 1.7);
+        float scintAmp = clamp(
+            0.18 * u_scintillationParams.x * clamp((kyAirmass - 1.0) * 0.35, 0.06, 1.0),
+            0.0,
+            0.45
+        );
+        glare = glare * max(1.0 + scintAmp * scintWave, 0.2);
     }
     v_color = starColor * intensity * u_intensityScale * extinction * glare;
 }

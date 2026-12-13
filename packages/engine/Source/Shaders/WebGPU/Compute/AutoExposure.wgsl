@@ -107,3 +107,76 @@ fn pass2(
     result[0] = smoothed;
   }
 }
+
+//>>// __SUBGROUP_BLOCK_START__
+@compute @workgroup_size(256, 1, 1)
+fn pass1Subgroups(
+  @builtin(local_invocation_index) lid: u32,
+  @builtin(workgroup_id) wgid: vec3<u32>,
+  @builtin(subgroup_invocation_id) sgId: u32,
+  @builtin(subgroup_size) sgSize: u32,
+) {
+  let gid = vec2<u32>(wgid.x * 16u + (lid & 15u), wgid.y * 16u + (lid >> 4u));
+  var lum: f32 = 0.0;
+  if (gid.x < params.width && gid.y < params.height) {
+    let color = textureLoad(inputTexture, vec2<i32>(i32(gid.x), i32(gid.y)), 0).rgb;
+    lum = luminance(max(color, vec3<f32>(0.0)));
+  }
+
+  let sgSum = subgroupAdd(lum);
+  let safeSgSize = max(sgSize, 1u);
+  if (sgId == 0u) {
+    tileLumens[lid / safeSgSize] = sgSum;
+  }
+  workgroupBarrier();
+
+  if (lid == 0u) {
+    let numSubgroups = (256u + safeSgSize - 1u) / safeSgSize;
+    var total: f32 = 0.0;
+    for (var s: u32 = 0u; s < numSubgroups; s++) {
+      total += tileLumens[s];
+    }
+    let tileW = min(16u, params.width - wgid.x * 16u);
+    let tileH = min(16u, params.height - wgid.y * 16u);
+    let count = f32(tileW * tileH);
+    let tileIndex = wgid.y * params.tileCountX + wgid.x;
+    intermediate[tileIndex] = total / max(count, 1.0);
+  }
+}
+
+@compute @workgroup_size(256, 1, 1)
+fn pass2Subgroups(
+  @builtin(local_invocation_index) lid: u32,
+  @builtin(subgroup_invocation_id) sgId: u32,
+  @builtin(subgroup_size) sgSize: u32,
+) {
+  let totalTiles = params.tileCountX * params.tileCountY;
+
+  var sum: f32 = 0.0;
+  var idx = lid;
+  while (idx < totalTiles) {
+    sum += intermediate[idx];
+    idx += 256u;
+  }
+
+  let sgSum = subgroupAdd(sum);
+  let safeSgSize = max(sgSize, 1u);
+  if (sgId == 0u) {
+    tileLumens[lid / safeSgSize] = sgSum;
+  }
+  workgroupBarrier();
+
+  if (lid == 0u) {
+    let numSubgroups = (256u + safeSgSize - 1u) / safeSgSize;
+    var total: f32 = 0.0;
+    for (var s: u32 = 0u; s < numSubgroups; s++) {
+      total += tileLumens[s];
+    }
+    let avgLuminance = total / f32(max(totalTiles, 1u));
+    let previous = result[0];
+    var smoothed = previous + (avgLuminance - previous) * params.adaptationRate;
+    smoothed = clamp(smoothed, params.minLuminance, params.maxLuminance);
+    result[0] = smoothed;
+  }
+}
+//>>// __SUBGROUP_BLOCK_END__

@@ -226,8 +226,14 @@ export const C12_29_S5_CUSTOM_SOURCE_FILES = Object.freeze([
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraUB.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraBlocksUB.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceLayouts.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPlaceholderTextures.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTypes.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeFrameEffectsBindGroups.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeWaterAndMaterialBindGroups.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTilePassBatcher.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeCaptureAndWireframeCommands.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTileUniformSlotPool.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeEclipseUniforms.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUDynamicEnvironmentMapManager.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUDynamicEnvironmentMapCapture.ts",
@@ -268,6 +274,12 @@ export const C12_29_S5_CUSTOM_SOURCE_FILES = Object.freeze([
 // identity is the live boundary without them.
 const C1229_S5_CUSTOM_SPLIT_COMPANION_ADDITIONS = new Set([
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceCameraBlocksUB.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPlaceholderTextures.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeFrameEffectsBindGroups.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeWaterAndMaterialBindGroups.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTilePassBatcher.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeCaptureAndWireframeCommands.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTileUniformSlotPool.ts",
 ]);
 
 const C1229_S5_CUSTOM_V6_SOURCE_FILES = Object.freeze(

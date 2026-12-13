@@ -78,7 +78,7 @@ export function resolveShaderModuleSource(resolveDir, specifier) {
  * @param {object} [options] Options.
  * @param {(path: string, text: string) => string} [options.transform] Rewrites
  *   each loaded engine file's text; the path is absolute and POSIX-separated.
- * @returns {Promise<{updateWebGPUOcean: Function, destroyWebGPUOceanResources: Function}>}
+ * @returns {Promise<{updateWebGPUOcean: Function, destroyWebGPUOceanResources: Function, releaseOceanViewResources: Function}>}
  *   The renderer's exported entry points.
  */
 export async function loadOceanRenderer({
@@ -87,7 +87,7 @@ export async function loadOceanRenderer({
   installGpuGlobals();
   const result = await build({
     stdin: {
-      contents: `export { updateWebGPUOcean, destroyWebGPUOceanResources } from ${JSON.stringify(RENDERER_PATH)};`,
+      contents: `export { updateWebGPUOcean, destroyWebGPUOceanResources, releaseOceanViewResources } from ${JSON.stringify(RENDERER_PATH)};`,
       resolveDir: dirname(RENDERER_PATH),
       sourcefile: "ocean-renderer-entry.js",
       loader: "js",
@@ -147,6 +147,7 @@ export async function loadOceanRenderer({
   return {
     updateWebGPUOcean: mod.updateWebGPUOcean,
     destroyWebGPUOceanResources: mod.destroyWebGPUOceanResources,
+    releaseOceanViewResources: mod.releaseOceanViewResources,
   };
 }
 
@@ -199,6 +200,7 @@ export function createRecordingDevice(options = {}) {
     frame: 0,
     dispatches: [],
     computePasses: [],
+    copies: [],
     textures: [],
     buffers: [],
     pipelines: [],
@@ -247,7 +249,11 @@ export function createRecordingDevice(options = {}) {
           moduleLabel: stage.module.label,
           code: stage.module.code,
           bindGroup,
-          entries: bindGroup.resolvedEntries,
+          entries: bindGroup.resolvedEntries.map((e) =>
+            e.buffer
+              ? { ...e, snapshotBytes: Uint8Array.from(e.buffer.bytes) }
+              : e,
+          ),
           workgroups: [x, y, z],
         });
       },
@@ -262,6 +268,8 @@ export function createRecordingDevice(options = {}) {
     setIndexBuffer() {},
     draw() {},
     drawIndexed() {},
+    drawIndirect() {},
+    drawIndexedIndirect() {},
     end() {},
   });
 
@@ -399,6 +407,9 @@ export function createRecordingDevice(options = {}) {
         label: descriptor?.label,
         beginComputePass: makeComputePass,
         beginRenderPass: makeRenderPass,
+        copyTextureToTexture(src, dst, copySize) {
+          log.copies.push({ frame: log.frame, src, dst, copySize });
+        },
         finish: () => ({ label: descriptor?.label }),
       };
     },

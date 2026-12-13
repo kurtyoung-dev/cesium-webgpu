@@ -70,13 +70,19 @@ const sources = {
     path.join(here, "probe-c11-13-voxel-inside-camera.mjs"),
     "utf8",
   ),
-  sceneRenderer: fs
-    .readFileSync(
-      path.resolve(
-        "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts",
+  sceneRenderer: [
+    "WebGPUSceneRenderer.ts",
+    "WebGPUSceneRendererExecuteCommands.ts",
+    "WebGPUSceneRendererFrustumAndOpaquePasses.ts",
+    "WebGPUSceneRendererPostAndDebugPasses.ts",
+  ]
+    .map((f) =>
+      fs.readFileSync(
+        path.resolve(here, "../../packages/engine/Source/Renderer/WebGPU", f),
+        "utf8",
       ),
-      "utf8",
     )
+    .join("\n")
     .replaceAll("\r\n", "\n"),
   // The frame entry split out of the scene renderer holds its executeCommands
   // and POST-INIT diagnostics.
@@ -91,7 +97,8 @@ const sources = {
   scenePassRedirect: fs
     .readFileSync(
       path.resolve(
-        "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererPassRedirect.ts",
+        here,
+        "../../packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererPassRedirect.ts",
       ),
       "utf8",
     )
@@ -367,17 +374,17 @@ function assessPhysicalProbePolicy(candidate) {
       failures.push(`entry lost Edge/watchdog cleanup token: ${token}`);
     }
   }
+  requirePattern(
+    "executeCommands diagnostic must stay informational",
+    candidate.sceneRenderer,
+    /console\.log\(\s*`\[WebGPU:SceneRenderer\] executeCommands called — `/u,
+  );
+  requirePattern(
+    "post-init diagnostic must stay informational",
+    candidate.sceneRenderer,
+    /console\.log\(\s*`\[WebGPU:SceneRenderer\] POST-INIT state — `/u,
+  );
   for (const [name, text, token] of [
-    [
-      "executeCommands diagnostic must stay informational",
-      candidate.sceneRendererExecuteCommands,
-      "console.log(\n      `[WebGPU:SceneRenderer] executeCommands called — `",
-    ],
-    [
-      "post-init diagnostic must stay informational",
-      candidate.sceneRendererExecuteCommands,
-      "console.log(\n      `[WebGPU:SceneRenderer] POST-INIT state — `",
-    ],
     [
       "successful render-pass redirect must stay informational",
       candidate.scenePassRedirect,
@@ -635,12 +642,12 @@ test("physical probe source policy is complete and static mutants are rejected",
     ["entry", 'channel: "msedge"', 'channel: "chromium"'],
     ["entry", '"--use-vulkan"', '"--disable-vulkan"'],
     [
-      "sceneRendererExecuteCommands",
+      "sceneRenderer",
       "console.log(\n      `[WebGPU:SceneRenderer] executeCommands called — `",
       "console.warn(\n      `[WebGPU:SceneRenderer] executeCommands called — `",
     ],
     [
-      "sceneRendererExecuteCommands",
+      "sceneRenderer",
       "console.log(\n      `[WebGPU:SceneRenderer] POST-INIT state — `",
       "console.warn(\n      `[WebGPU:SceneRenderer] POST-INIT state — `",
     ],

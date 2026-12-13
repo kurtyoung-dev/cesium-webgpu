@@ -6,9 +6,13 @@ import {
   OrthographicOffCenterFrustum,
   PerspectiveFrustum,
   PerspectiveOffCenterFrustum,
+  PixelDatatype,
 } from "@cesium/core";
 import ClearCommand from "../Renderer/ClearCommand.js";
+import FramebufferManager from "../Renderer/FramebufferManager.js";
 import Pass from "../Renderer/Pass.js";
+import RenderState from "../Renderer/RenderState.js";
+import PassThrough from "../Shaders/PostProcessStages/PassThrough.js";
 import { normalizeCommandOrderingList } from "../Renderer/CommandOrdering.js";
 import {
   backToFront,
@@ -27,6 +31,66 @@ import SceneMode from "./SceneMode.js";
  * Extracted from Scene.js (Phase 5 of decomposition plan).
  * @private
  */
+
+function captureTransmissionBackdrop(
+  scene,
+  context,
+  passState,
+  useGlobeDepthFramebuffer,
+  usePostProcess,
+) {
+  const view = scene._view;
+  const { width, height } = view.viewport;
+  if (width <= 0 || height <= 0) {
+    return;
+  }
+
+  let sourceTexture;
+  if (useGlobeDepthFramebuffer && defined(view.globeDepth)) {
+    view.globeDepth.prepareColorTextures(context);
+    sourceTexture = view.globeDepth.colorFramebufferManager.getColorTexture();
+  } else if (usePostProcess) {
+    view.sceneFramebuffer.prepareColorTextures(context);
+    sourceTexture = view.sceneFramebuffer._colorFramebuffer.getColorTexture();
+  }
+  if (!defined(sourceTexture)) {
+    return;
+  }
+
+  const pixelDatatype = scene._hdr
+    ? context.halfFloatingPointTexture
+      ? PixelDatatype.HALF_FLOAT
+      : PixelDatatype.FLOAT
+    : PixelDatatype.UNSIGNED_BYTE;
+  if (!defined(view.transmissionFramebuffer)) {
+    view.transmissionFramebuffer = new FramebufferManager();
+  }
+  view.transmissionFramebuffer.update(context, width, height, 1, pixelDatatype);
+
+  if (!defined(view._transmissionCopyCommand)) {
+    view._transmissionCopyCommand = context.createViewportQuadCommand(
+      PassThrough,
+      {
+        uniformMap: {
+          colorTexture: function () {
+            return view._transmissionSourceTexture ?? context.defaultTexture;
+          },
+        },
+        owner: view,
+      },
+    );
+  }
+
+  view._transmissionSourceTexture = sourceTexture;
+  const copyCommand = view._transmissionCopyCommand;
+  copyCommand.framebuffer = view.transmissionFramebuffer.framebuffer;
+  copyCommand.renderState = RenderState.fromCache({
+    viewport: view.viewport,
+  });
+  copyCommand.execute(context, passState);
+  context.uniformState.transmissionTexture =
+    view.transmissionFramebuffer.getColorTexture();
+}
 
 function isExecutableEnvironmentCommand(command) {
   return defined(command) && typeof command.execute === "function";
@@ -574,6 +638,7 @@ function executeCommands(scene, passState) {
     useDepthPlane,
     useGlobeDepthFramebuffer,
     useInvertClassification,
+    usePostProcess,
     usePostProcessSelected,
   } = scene._environmentState;
 
@@ -804,6 +869,20 @@ function executeCommands(scene, passState) {
     performCesium3DTileEdgesDirectPass(scene, passState, frustumCommands);
 
     performGaussianSplatPass(scene, passState, frustumCommands);
+
+    if (
+      !picking &&
+      frameState.sceneHasTransmission &&
+      frustumCommands.indices[Pass.TRANSLUCENT] > 0
+    ) {
+      captureTransmissionBackdrop(
+        scene,
+        context,
+        passState,
+        useGlobeDepthFramebuffer,
+        usePostProcess,
+      );
+    }
 
     if (index !== 0 && scene.mode !== SceneMode.SCENE2D) {
       frustum.near = frustumCommands.near;

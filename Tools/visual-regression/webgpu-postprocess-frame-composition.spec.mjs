@@ -14,9 +14,8 @@
 //
 //   - auto exposure alone: the reduction reads the scene texture, because the
 //     chain's view is still the frame's own source view;
-//   - bloom then auto exposure: no reduction runs, because the chain's view is
-//     bloom's output, which is neither the source view nor a ping-pong view
-//     (the dispatch must compare against the ORIGINAL source view);
+//   - bloom then auto exposure: the reduction runs directly on bloom's output
+//     view before tonemapping;
 //   - TAA: its pass binds the motion view and the normal view, each at its own
 //     binding;
 //   - the library depth view: the display tail hands it the depth view, which
@@ -270,7 +269,7 @@ const SCENARIOS = Object.freeze([
     ],
   },
   {
-    name: "after bloom the auto-exposure reduction does not run: bloom's view is neither the source view nor a ping-pong view",
+    name: "after bloom the auto-exposure reduction reduces bloom's internal output view before tonemapping",
     frames: 1,
     setup: (p, d) => {
       p.addTonemapping(d, "bgra8unorm");
@@ -283,6 +282,9 @@ const SCENARIOS = Object.freeze([
       "render Bloom-BlurH -> internal | ",
       "render Bloom-BlurV -> internal | ",
       "render Bloom-Composite -> internal | g0:0=source-view",
+      "compute AutoExposure pass1 -> - | ",
+      "compute AutoExposure pass2 -> - | ",
+      "copyBuffer",
       "render PostProcess-Tonemap-Pass -> internal | ",
       "render PostProcess-IdentityBlit -> dest-view | ",
     ],

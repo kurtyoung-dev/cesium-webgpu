@@ -2,8 +2,8 @@ import {
   TonemapMode,
   WebGPUPostProcessPipeline,
 } from "../../../Source/Renderer/WebGPU/WebGPUPostProcessPipeline.js";
+import { resolvePostProcessF16Source } from "../../../Source/Renderer/WebGPU/WebGPUPostProcessF16Templates.js";
 import TonemappingWGSL from "../../../Source/Shaders/WebGPU/PostProcess/Tonemapping.js";
-import TonemappingF16WGSL from "../../../Source/Shaders/WebGPU/PostProcess/Tonemapping_f16.js";
 
 describe("Renderer/WebGPU/WebGPUTonemapZeroWork", function () {
   function createPipelineHarness() {
@@ -79,7 +79,8 @@ describe("Renderer/WebGPU/WebGPUTonemapZeroWork", function () {
   });
 
   it("branches around both TPDF hashes in the f32 and f16 shaders", function () {
-    for (const source of [TonemappingWGSL, TonemappingF16WGSL]) {
+    for (const useF16 of [false, true]) {
+      const source = resolvePostProcessF16Source(TonemappingWGSL, useF16);
       const branchIndex = source.indexOf("if (params.ditherStrength != 0.0)");
       const callIndex = source.indexOf(
         "tpdfDither(input.position.xy, params.ditherStrength)",

@@ -22,20 +22,10 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 const gpu = "packages/engine/Source/Renderer/WebGPU/";
 const scene = "packages/engine/Source/Scene/";
 const shaders = "packages/engine/Source/Shaders/WebGPU/Environment/";
+import { readCloudRendererFamilySourceSync } from "./lib/cloud-renderer-family-source.mjs";
+
 const rendererPath = gpu + "WebGPUProceduralCloudRenderer.ts";
-const renderer = [
-  "WebGPUProceduralCloudRenderer.ts",
-  // The renderer's moved declarations live in these companions.
-  "WebGPUCloudCacheTypes.ts",
-  "WebGPUCloudBindGroupFactory.ts",
-  "WebGPUCloudDestroyLifecycle.ts",
-  "WebGPUCloudTemporalAndAttachments.ts",
-  "WebGPUCloudRegionalAndWeatherTextures.ts",
-  "WebGPUCloudShadowDispatch.ts",
-  "WebGPUCloudCompositeAndMaskPass.ts",
-]
-  .map((file) => read(gpu + file))
-  .join("\n");
+const renderer = readCloudRendererFamilySourceSync();
 function block(source, name) {
   const start = source.indexOf("fn " + name + "("),
     body = source.indexOf("{", start);

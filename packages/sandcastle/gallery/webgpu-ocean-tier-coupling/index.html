@@ -1,0 +1,96 @@
+<style>
+  @import url(../templates/bucket.css);
+
+  #oceanPanel {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    width: 300px;
+    padding: 10px 12px;
+    background: rgba(14, 24, 38, 0.9);
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    border-radius: 8px;
+    color: #e0f2fe;
+    font-family:
+      -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 12px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.6);
+    z-index: 1000;
+  }
+  #oceanPanel h2 {
+    margin: 0 0 8px;
+    font-size: 14px;
+    color: #38bdf8;
+  }
+  #oceanPanel .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 5px 0;
+  }
+  #oceanPanel .btns {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+  }
+  #oceanPanel button {
+    flex: 1 0 auto;
+    padding: 5px 8px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 4px;
+    background: #1e293b;
+    color: #e2e8f0;
+    cursor: pointer;
+    font-size: 11px;
+  }
+  #oceanPanel button:hover {
+    background: #0284c7;
+  }
+  #oceanPanel select,
+  #oceanPanel input[type="range"] {
+    width: 125px;
+  }
+  #oceanStatus {
+    margin-top: 8px;
+    padding: 6px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.06);
+    font-family: monospace;
+    font-size: 11px;
+    color: #bae6fd;
+  }
+</style>
+<div id="cesiumContainer" class="fullSize"></div>
+<div id="loadingOverlay"><h1>Loading Ocean Tier Coupling...</h1></div>
+<div id="oceanPanel">
+  <h2>Ocean Tier Coupling</h2>
+  <div class="row">
+    <label for="enableCoupling">enableTierCoupling</label>
+    <input id="enableCoupling" type="checkbox" checked />
+  </div>
+  <div class="row">
+    <label for="enableHydro">Hydrography Mask Tile</label>
+    <input id="enableHydro" type="checkbox" checked />
+  </div>
+  <div class="row">
+    <label for="windSlider">Wind (<span id="windVal">12</span> m/s)</label>
+    <input id="windSlider" type="range" min="1" max="28" step="1" value="12" />
+  </div>
+  <div class="row">
+    <label for="presetSelect">QualityPreset</label>
+    <select id="presetSelect">
+      <option value="custom">custom</option>
+      <option value="low">low</option>
+      <option value="medium">medium</option>
+      <option value="high" selected>high</option>
+      <option value="ultra">ultra</option>
+    </select>
+  </div>
+  <div class="btns">
+    <button id="altOrbitBtn" type="button">Orbit (250 km)</button>
+    <button id="altFlightBtn" type="button">Flight (2.2 km)</button>
+    <button id="altSeaBtn" type="button">Sea Level (18 m)</button>
+  </div>
+  <div id="oceanStatus">Initializing...</div>
+</div>

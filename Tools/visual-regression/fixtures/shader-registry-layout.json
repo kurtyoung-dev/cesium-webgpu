@@ -726,6 +726,104 @@
       "name": "CLOUD_SINGLE_DECK_FULL",
       "owner": "cloud-expansion",
       "status": "consumed"
+    },
+    {
+      "word": "ext",
+      "bit": 21,
+      "name": "WATER_TOROIDAL_CLIPMAP",
+      "owner": "water-ocean",
+      "status": "consumed"
+    },
+    {
+      "word": "ext",
+      "bit": 22,
+      "name": "OCEAN_ELLIPSOIDAL_CDLOD",
+      "owner": "water-ocean",
+      "status": "consumed"
+    },
+    {
+      "word": "ext",
+      "bit": 23,
+      "name": "WATER_SCENE_VOLUME",
+      "owner": "water-ocean",
+      "status": "consumed"
+    },
+    {
+      "word": "ext",
+      "bit": 24,
+      "name": "GLOBE_IMAGERY_ARRAY",
+      "owner": "globe-atmosphere",
+      "status": "consumed"
+    },
+    {
+      "word": "ext",
+      "bit": 25,
+      "name": "IBL_SH_SUBGROUPS",
+      "owner": "globe-atmosphere",
+      "status": "consumed"
+    },
+    {
+      "word": "ext",
+      "bit": 26,
+      "name": "PRIMITIVE_LIT_SHADING",
+      "owner": "scene-model",
+      "status": "consumed"
+    },
+    {
+      "word": "ext",
+      "bit": 27,
+      "name": "MODEL_SCENE_IBL",
+      "owner": "scene-model",
+      "status": "consumed"
+    },
+    {
+      "word": "ext",
+      "bit": 28,
+      "name": "DUAL_SOURCE_OIT",
+      "owner": "scene-model",
+      "status": "consumed"
+    },
+    {
+      "word": "ext",
+      "bit": 30,
+      "name": "SHADER_F16",
+      "owner": "infrastructure",
+      "status": "consumed"
+    },
+    {
+      "word": "ext",
+      "bit": 15,
+      "name": "CLOUD_REVERSE_Z_DEPTH",
+      "owner": "cloud-expansion",
+      "status": "consumed"
+    },
+    {
+      "word": "ext",
+      "bit": 29,
+      "name": "GLOBE_SURFACE_WEATHERING",
+      "owner": "scene-model",
+      "status": "consumed"
+    },
+    {
+      "word": "ext",
+      "bit": 16,
+      "name": "CLOUD_REGIONAL_WEATHER_COVERAGE",
+      "owner": "cloud-expansion",
+      "status": "consumed"
+    },
+    {
+      "word": "ext",
+      "bit": 17,
+      "name": "CLOUD_REGIONAL_CONDENSATE",
+      "owner": "cloud-expansion",
+      "status": "consumed"
+    },
+    {
+      "word": "ext",
+      "bit": 18,
+      "name": "CLOUD_REGIONAL_FORMATION_GUIDE",
+      "owner": "cloud-expansion",
+      "status": "consumed"
     }
   ],
   "sourceRanges": [
@@ -1095,6 +1193,60 @@
       "id": 47,
       "name": "CLOUD_SPATIAL_PROXY_VIEW",
       "owner": "cloud",
+      "status": "consumed"
+    },
+    {
+      "id": 71,
+      "name": "OCEAN_SLOPE_MIP_SPD",
+      "owner": "water-ocean",
+      "status": "consumed"
+    },
+    {
+      "id": 72,
+      "name": "WATER_CLIPMAP_BAKE",
+      "owner": "water-ocean",
+      "status": "consumed"
+    },
+    {
+      "id": 73,
+      "name": "OCEAN_CDLOD_INDIRECT",
+      "owner": "water-ocean",
+      "status": "consumed"
+    },
+    {
+      "id": 74,
+      "name": "WATER_UNDERWATER_GOD_RAYS",
+      "owner": "water-ocean",
+      "status": "consumed"
+    },
+    {
+      "id": 75,
+      "name": "WATER_SHALLOW_SWE",
+      "owner": "water-ocean",
+      "status": "consumed"
+    },
+    {
+      "id": 48,
+      "name": "PROCEDURAL_WEATHER_MAP",
+      "owner": "cloud",
+      "status": "consumed"
+    },
+    {
+      "id": 128,
+      "name": "VEGETATION_SCATTER",
+      "owner": "scene-model",
+      "status": "consumed"
+    },
+    {
+      "id": 129,
+      "name": "VEGETATION_RENDER",
+      "owner": "scene-model",
+      "status": "consumed"
+    },
+    {
+      "id": 96,
+      "name": "AURORA_RENDER",
+      "owner": "globe-atmosphere",
       "status": "consumed"
     }
   ]

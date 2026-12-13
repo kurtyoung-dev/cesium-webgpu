@@ -110,7 +110,7 @@ test("the cinematic tier keeps its spatial jitter in 3D and in a morph, with no 
 test("inertness mutant: a renderer that supports reprojection in a morph fails the morphing contract", async () => {
   let replaced = 0;
   const mutant = await loadCentral((text, name) => {
-    if (name !== "WebGPUProceduralCloudRenderer.ts") return text;
+    if (name !== "WebGPUCloudFrameUniformPacker.ts") return text;
     replaced = text.split(SUPPORT_RULE).length - 1;
     assert.equal(replaced, 1, "the support rule occurs once in the renderer");
     return text.replace(SUPPORT_RULE, () => "true;");
@@ -125,7 +125,7 @@ async function loadWithFrustums(edit = (text) => text) {
   let replaced = 0;
   delete globalThis.__landrovalFrustums;
   const loaded = await loadCentral((text, name) => {
-    if (name !== "WebGPUProceduralCloudRenderer.ts") return text;
+    if (name !== "WebGPUCloudFrameUniformPacker.ts") return text;
     replaced++;
     return edit(text) + publishFrustums();
   });

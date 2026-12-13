@@ -12,6 +12,7 @@ import GltfLoaderUtil from "./GltfLoaderUtil.js";
 import JobType from "./JobType.js";
 import ResourceLoader from "./ResourceLoader.js";
 import ResourceLoaderState from "./ResourceLoaderState.js";
+import { registerDelightableTextureSource } from "./Model/TilesetPhotogrammetryDelighter.js";
 import resizeImageToNextPowerOfTwo from "../Core/resizeImageToNextPowerOfTwo.js";
 
 /**
@@ -183,6 +184,10 @@ class GltfTextureLoader extends ResourceLoader {
         this._mipLevels,
         frameState.context,
       );
+    }
+
+    if (defined(texture) && defined(this._image)) {
+      registerDelightableTextureSource(texture, this._image);
     }
 
     // Unload everything except the texture

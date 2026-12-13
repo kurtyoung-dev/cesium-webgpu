@@ -25,6 +25,9 @@ import BufferPolygonMaterialFS from "../Shaders/BufferPolygonMaterialFS.js";
 import BufferPolygonMaterial from "./BufferPolygonMaterial.js";
 import BlendOption from "./BlendOption.js";
 import BufferPrimitiveCollection from "./BufferPrimitiveCollection.js";
+import WasmRTEBridge from "./WasmRTEBridge.js";
+
+const BUFFER_WASM_ENCODE_THRESHOLD = 2000;
 
 /** @import {TypedArray} from "@cesium/core"; */
 /** @import FrameState from "./FrameState.js"; */
@@ -32,6 +35,12 @@ import BufferPrimitiveCollection from "./BufferPrimitiveCollection.js";
 /** @import { BufferPrimitiveChangeTracker } from "./BufferPrimitiveCollection.js"; */
 
 const { DirtyFlags } = BufferPrimitiveCollection;
+
+/**
+ * @typedef {object} BufferPolygonEncodeThresholdOverride
+ * @property {number} [_wasmEncodeThresholdOverride]
+ * @ignore
+ */
 
 /**
  * TODO(PR#13211): Need 'keyof' syntax to avoid duplicating attribute names.
@@ -72,6 +81,9 @@ const BufferPolygonAttributeLocations = {
  * @property {DrawCommand} [command]
  * @property {BufferPolygonCollection} [collection]
  * @property {BufferPrimitiveChangeTracker} [changeTracker]
+ * @property {WasmRTEBridge} [rteBridge]
+ * @property {number} [wasmEncodeRepacks]
+ * @property {number} [scalarEncodeRepacks]
  * @property {Function} destroy
  * @ignore
  */
@@ -177,6 +189,46 @@ function renderBufferPolygonCollection(collection, frameState, renderContext) {
     const positionLowArray = attributeArrays.positionLow;
     const indexArray = renderContext.indexArray;
 
+    collection.get(offset, polygon);
+    const dirtyStartVertex = polygon.vertexOffset;
+    collection.get(offset + count - 1, polygon);
+    const dirtyVertexCount =
+      polygon.vertexOffset + polygon.vertexCount - dirtyStartVertex;
+
+    const positionView = collection._positionView;
+    const thresholdOverride =
+      /** @type {BufferPolygonEncodeThresholdOverride} */ (collection)
+        ._wasmEncodeThresholdOverride;
+    const threshold =
+      typeof thresholdOverride === "number"
+        ? thresholdOverride
+        : BUFFER_WASM_ENCODE_THRESHOLD;
+    const useBatchPositionEncode =
+      useFloat64 &&
+      dirtyVertexCount >= threshold &&
+      positionView instanceof Float64Array;
+    if (useBatchPositionEncode) {
+      let bridge = renderContext.rteBridge;
+      if (!defined(bridge)) {
+        bridge = new WasmRTEBridge();
+        renderContext.rteBridge = bridge;
+        void bridge.loadWasm();
+      }
+      bridge.batchEncodeRange(
+        positionView,
+        dirtyStartVertex,
+        dirtyVertexCount,
+        /** @type {Float32Array} */ (positionHighArray),
+        /** @type {Float32Array} */ (positionLowArray),
+        dirtyStartVertex,
+      );
+      renderContext.wasmEncodeRepacks =
+        (renderContext.wasmEncodeRepacks ?? 0) + 1;
+    } else if (useFloat64) {
+      renderContext.scalarEncodeRepacks =
+        (renderContext.scalarEncodeRepacks ?? 0) + 1;
+    }
+
     for (let i = offset, il = offset + count; i < il; i++) {
       collection.get(i, polygon);
 
@@ -200,7 +252,7 @@ function renderBufferPolygonCollection(collection, frameState, renderContext) {
 
       // For precision <=32-bit, attributeArrays.position is a view on the
       // collection's positionView, and doesn't need manual updates.
-      if (!useFloat64) {
+      if (!useFloat64 || useBatchPositionEncode) {
         continue;
       }
 
@@ -446,6 +498,10 @@ function destroyRenderContext() {
 
   if (defined(context.renderState)) {
     RenderState.releaseCache(context.renderState);
+  }
+
+  if (defined(context.rteBridge)) {
+    context.rteBridge.destroy();
   }
 }
 

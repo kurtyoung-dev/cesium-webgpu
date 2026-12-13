@@ -14,7 +14,10 @@
 
 import GeoidUndulationGrid from "../../Core/GeoidUndulationGrid.js";
 import VerticalDatum from "../../Core/VerticalDatum.js";
+import { fractionalPart } from "./WebGPUAlignmentAndMathUtils.js";
 import {
+  COASTAL_SWE_ROLLER_FOAM_OFFSET,
+  COASTAL_SWE_SWASH_RUNUP_OFFSET,
   EMERGENCE_WETNESS_OFFSET,
   ROV_SPOTLIGHT_GAIN_OFFSET,
   WATER_CAMERA_TAIL_FLOATS,
@@ -42,10 +45,6 @@ export const OCEAN_GROUP_REPEATS = 33396.0;
  * on the cell lines.
  */
 export const OCEAN_SEABED_REPEATS = 1000.0;
-
-function fractionalPart(value: number): number {
-  return value - Math.floor(value);
-}
 
 /**
  * The tile-provider fields the globe camera UB reads for the water controls.
@@ -87,6 +86,8 @@ export interface WaterCameraLanes {
   controls: WaterCameraControls;
   fftOceanCoreRadiusMeters: number;
   geoidUndulationMeters: number;
+  coastalSweSwashRunupM?: number;
+  coastalSweRollerFoam?: number;
 }
 
 interface WaterCameraFrameCache {
@@ -98,6 +99,8 @@ interface WaterCameraFrameCache {
   cartoLive: boolean;
   eyeLon: number;
   eyeLat: number;
+  sweSwashRunupM: number;
+  sweRollerFoam: number;
   lanes: WaterCameraLanes;
 }
 
@@ -169,6 +172,56 @@ function isEyeCartographicLive(
   );
 }
 
+interface CoastalSweSourceLike {
+  _coastalSweEnabled?: boolean;
+  coastalSweEnabled?: boolean;
+  _coastalSweSwashRunupM?: number;
+  _coastalSweRollerFoam?: number;
+  coastalSweSolver?: {
+    maxSwashRunupMeters?: number;
+    activeRollerFoamMean?: number;
+  };
+}
+
+const scratchSweState = {
+  runup: 0.0,
+  foam: 0.0,
+};
+
+function resolveCoastalSweSwashAndFoam(
+  tileProvider: CesiumGlobeTileProvider,
+  frameState: CesiumFrameState | undefined,
+): { runup: number; foam: number } {
+  const fsAny = frameState as
+    | {
+        _oceanSceneWaterPrimitive?: CoastalSweSourceLike;
+        oceanSurfacePrimitive?: CoastalSweSourceLike;
+      }
+    | undefined;
+  const swePrim =
+    fsAny?._oceanSceneWaterPrimitive ??
+    fsAny?.oceanSurfacePrimitive ??
+    (tileProvider._oceanPrimitive as CoastalSweSourceLike | undefined);
+  const sweActive =
+    swePrim?._coastalSweEnabled === true || swePrim?.coastalSweEnabled === true;
+  if (!sweActive) {
+    scratchSweState.runup = 0.0;
+    scratchSweState.foam = 0.0;
+    return scratchSweState;
+  }
+  const runup =
+    swePrim?._coastalSweSwashRunupM ??
+    swePrim?.coastalSweSolver?.maxSwashRunupMeters ??
+    0.0;
+  const foam =
+    swePrim?._coastalSweRollerFoam ??
+    swePrim?.coastalSweSolver?.activeRollerFoamMean ??
+    0.0;
+  scratchSweState.runup = Number.isFinite(runup) ? Math.max(0.0, runup) : 0.0;
+  scratchSweState.foam = Number.isFinite(foam) ? Math.max(0.0, foam) : 0.0;
+  return scratchSweState;
+}
+
 function computeWaterCameraLanes(
   tileProvider: CesiumGlobeTileProvider,
   uniformState: CesiumUniformState | undefined,
@@ -178,6 +231,8 @@ function computeWaterCameraLanes(
   cartoLive: boolean,
   eyeLon: number,
   eyeLat: number,
+  coastalSweSwashRunupM: number,
+  coastalSweRollerFoam: number,
 ): WaterCameraLanes {
   const controls = resolveWaterCameraControls(
     tileProvider as unknown as WaterCameraControlSource,
@@ -219,6 +274,8 @@ function computeWaterCameraLanes(
     controls,
     fftOceanCoreRadiusMeters,
     geoidUndulationMeters,
+    coastalSweSwashRunupM,
+    coastalSweRollerFoam,
   };
 }
 
@@ -239,6 +296,9 @@ export function resolveWaterCameraLanes(
   const carto = uniformState?.eyeCartographic;
   const eyeLon = cartoLive && carto !== undefined ? carto.x : 0.0;
   const eyeLat = cartoLive && carto !== undefined ? carto.y : 0.0;
+  const sweState = resolveCoastalSweSwashAndFoam(tileProvider, frameState);
+  const sweSwashRunupM = sweState.runup;
+  const sweRollerFoam = sweState.foam;
 
   const frameNumber = (frameState as { frameNumber?: number } | undefined)
     ?.frameNumber;
@@ -259,7 +319,9 @@ export function resolveWaterCameraLanes(
       cached.sceneMode === sceneMode &&
       cached.cartoLive === cartoLive &&
       cached.eyeLon === eyeLon &&
-      cached.eyeLat === eyeLat
+      cached.eyeLat === eyeLat &&
+      cached.sweSwashRunupM === sweSwashRunupM &&
+      cached.sweRollerFoam === sweRollerFoam
     ) {
       return cached.lanes;
     }
@@ -274,6 +336,8 @@ export function resolveWaterCameraLanes(
     cartoLive,
     eyeLon,
     eyeLat,
+    sweSwashRunupM,
+    sweRollerFoam,
   );
 
   if (canCache) {
@@ -286,6 +350,8 @@ export function resolveWaterCameraLanes(
       cartoLive,
       eyeLon,
       eyeLat,
+      sweSwashRunupM,
+      sweRollerFoam,
       lanes,
     });
   }
@@ -330,11 +396,15 @@ export function writeWaterCameraTail(
     data[offset + 5] = fractionalPart(originV * OCEAN_GROUP_REPEATS);
     data[offset + 6] = fractionalPart(originU * OCEAN_SEABED_REPEATS);
     data[offset + 7] = fractionalPart(originV * OCEAN_SEABED_REPEATS);
+    data[COASTAL_SWE_SWASH_RUNUP_OFFSET] = lanes.coastalSweSwashRunupM ?? 0.0;
+    data[COASTAL_SWE_ROLLER_FOAM_OFFSET] = lanes.coastalSweRollerFoam ?? 0.0;
   } else {
     data[offset + 4] = 0.0;
     data[offset + 5] = 0.0;
     data[offset + 6] = 0.0;
     data[offset + 7] = 0.0;
+    data[COASTAL_SWE_SWASH_RUNUP_OFFSET] = 0.0;
+    data[COASTAL_SWE_ROLLER_FOAM_OFFSET] = 0.0;
   }
   void WATER_CAMERA_TAIL_FLOATS;
 }
@@ -345,11 +415,24 @@ export function writeWaterCameraTail(
  * `diveDepthMeters > 0`), preventing inter-LOD cracks in underwater views while
  * keeping default underground skirt suppression unchanged.
  */
+export interface OceanSkirtSurfaceTileLike {
+  waterMaskTexture?: unknown;
+  renderedMesh?:
+    | {
+        maximumHeight?: number;
+        encoding?: {
+          maximumHeight?: number;
+        };
+      }
+    | undefined;
+}
+
 export function shouldRetainSubmergedOceanSkirts(
   host: object | undefined,
   tileProvider: CesiumGlobeTileProvider,
   uniformState: CesiumUniformState | undefined,
   frameState: CesiumFrameState | undefined,
+  surfaceTile?: OceanSkirtSurfaceTileLike | null,
 ): boolean {
   if (tileProvider.enableEnhancedOcean !== true) {
     return false;
@@ -374,5 +457,16 @@ export function shouldRetainSubmergedOceanSkirts(
     return false;
   }
   const eyeWaterAltitude = rawEyeHeight - lanes.geoidUndulationMeters;
-  return eyeWaterAltitude < 0.5;
+  if (eyeWaterAltitude < 0.5) {
+    return true;
+  }
+  const tileMaxHeight =
+    surfaceTile?.renderedMesh?.maximumHeight ??
+    surfaceTile?.renderedMesh?.encoding?.maximumHeight;
+  return (
+    Boolean(surfaceTile?.waterMaskTexture) &&
+    typeof tileMaxHeight === "number" &&
+    Number.isFinite(tileMaxHeight) &&
+    rawEyeHeight > tileMaxHeight + 4.0
+  );
 }

@@ -2,10 +2,11 @@
 // Foundation shader used by bloom, SSAO blur, and depth-of-field.
 // Uses incremental Gaussian computation (GPU Gems 3, Chapter 40).
 
-struct VertexOutput {
-  @builtin(position) position: vec4<f32>,
-  @location(0) uv: vec2<f32>,
-};
+//>>ifdef SHADER_F16
+enable f16;
+//>>endif
+
+//>>include "chunks/functions/csm_fullscreenQuadVS"
 
 struct BlurUniforms {
   // x = delta, y = sigma, z = direction (0=horizontal, 1=vertical), w = stepSize
@@ -16,21 +17,49 @@ struct BlurUniforms {
 
 const SAMPLES: i32 = 8;
 const TWO_PI: f32 = 6.283185307;
+//>>ifdef SHADER_F16
+const F16_MAX_HDR: f32 = 65000.0;
+//>>endif
 
 @group(0) @binding(0) var inputTexture: texture_2d<f32>;
 @group(0) @binding(1) var inputSampler: sampler;
 @group(0) @binding(2) var<uniform> blur: BlurUniforms;
 
-@vertex
-fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
-  var output: VertexOutput;
-  let x = f32(i32(vertexIndex & 1u) * 4 - 1);
-  let y = f32(i32(vertexIndex >> 1u) * 4 - 1);
-  output.position = vec4<f32>(x, y, 0.0, 1.0);
-  output.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
-  return output;
+//>>ifdef SHADER_F16
+fn sampleF16(uv: vec2<f32>) -> vec4<f16> {
+  let c = textureSample(inputTexture, inputSampler, uv);
+  return vec4<f16>(clamp(c, vec4<f32>(0.0), vec4<f32>(F16_MAX_HDR)));
 }
 
+@fragment
+fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
+  let delta = blur.params.x;
+  let sigma = blur.params.y;
+  let direction = blur.params.z;
+  let stepSize = blur.params.w;
+
+  let dir = vec2<f32>(1.0 - direction, direction);
+  let step = vec2<f32>(stepSize * blur.texelSize.z) * blur.texelSize.xy;
+
+  var g: vec3<f32>;
+  g.x = 1.0 / (sqrt(TWO_PI) * sigma);
+  g.y = exp((-0.5 * delta * delta) / (sigma * sigma));
+  g.z = g.y * g.y;
+
+  var result = sampleF16(in.uv) * f16(g.x);
+
+  for (var i: i32 = 1; i < SAMPLES; i = i + 1) {
+    g = vec3<f32>(g.x * g.y, g.y * g.z, g.z);
+
+    let offset = f32(i) * dir * step;
+    let w = f16(g.x);
+    result += sampleF16(in.uv - offset) * w;
+    result += sampleF16(in.uv + offset) * w;
+  }
+
+  return vec4<f32>(result);
+}
+//>>else
 @fragment
 fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   let delta = blur.params.x;
@@ -59,3 +88,4 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
 
   return result;
 }
+//>>endif

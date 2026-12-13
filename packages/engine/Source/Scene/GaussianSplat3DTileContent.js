@@ -199,6 +199,17 @@ class GaussianSplat3DTileContent {
   }
 
   /**
+   * Whether the splat tile was trained with Mip-Splatting anti-aliasing.
+   *
+   * @type {boolean}
+   * @readonly
+   * @private
+   */
+  get antialiased() {
+    return Boolean(this._antialiased);
+  }
+
+  /**
    * Gets the number of triangles in the tile. Currently this is always zero because Gaussian splats are not represented as triangles in the tile content.
    * <p>
    *
@@ -551,6 +562,16 @@ class GaussianSplat3DTileContent {
       this._sphericalHarmonicsDegree = l;
       this._sphericalHarmonicsCoefficientCount = n;
 
+      const attrs = this.gltfPrimitive.attributes;
+      const spzAntialiased =
+        Array.isArray(attrs) &&
+        attrs.some((attr) => attr?._spzAntialiased === true);
+      const ext = this.gltfPrimitive.extensions?.KHR_gaussian_splatting;
+      const extAntialiased = Boolean(
+        ext?.antialiased || ext?.kernel === "ellipse",
+      );
+      this._antialiased = spzAntialiased || extAntialiased;
+
       this._packedSphericalHarmonicsData = packSphericalHarmonicsData(this);
 
       this._geometryByteLength = countHeldByteLength(this);
@@ -730,7 +751,11 @@ class GaussianSplat3DTileContent {
    * @private
    */
   destroy() {
-    this.splatPrimitive = undefined;
+    this.gltfPrimitive = undefined;
+    this._positions = undefined;
+    this._rotations = undefined;
+    this._scales = undefined;
+    this._packedSphericalHarmonicsData = undefined;
 
     this._tile = undefined;
     this._tileset = undefined;

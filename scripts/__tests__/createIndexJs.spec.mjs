@@ -52,6 +52,7 @@ test("engine index omits private named-export View helpers", async () => {
   const contents = await createIndexJs("engine", { write: false });
 
   assert.doesNotMatch(contents, /ViewTemporalHistory/u);
+  assert.doesNotMatch(contents, /OceanSurfaceAnchor/u);
   assertViewResourcesPrivate(contents);
   const featureResources = await import(
     pathToFileURL(

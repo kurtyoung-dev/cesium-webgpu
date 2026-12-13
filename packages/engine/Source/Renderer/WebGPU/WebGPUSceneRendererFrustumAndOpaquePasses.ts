@@ -1,12 +1,4 @@
 /// <reference types="@webgpu/types" />
-/**
- * The per-frustum passes of `WebGPUSceneRenderer`: frustum uniforms, scene
- * render-pass resumption, depth-stencil clears, the globe, 3D Tiles, opaque,
- * translucent and overlay passes, the depth plane and the environmental
- * effects.
- *
- * @private
- */
 import Pass from "../../Renderer/Pass.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
 import type { WebGPUDepthPlanePassKind } from "./WebGPUDepthPlane.js";
@@ -16,6 +8,8 @@ import {
   type EnvironmentalCloudFrameOutcome,
 } from "./WebGPUSceneRendererEnvironmentalEffects.js";
 import { executeGlobeDispatch } from "./WebGPUSceneRendererGlobePass.js";
+import { executeTranslucentPass } from "./WebGPUSceneRendererTranslucentPass.js";
+import { execute3DTilePasses } from "./WebGPUSceneRenderer3DTilePasses.js";
 import { buildMrtSlot1Attachment } from "./WebGPUSceneRendererPassRedirect.js";
 import {
   executeBatch,
@@ -403,7 +397,11 @@ export function clearSceneDepthStencil(
   }
 
   // Fallback for non-scene-FB passes (canvas direct, pick buffer, etc.)
-  context.clear?.({ depth: 1.0, stencil: 0, color: false });
+  context.clear?.({
+    depth: context._clearDepth ?? 1.0,
+    stencil: 0,
+    color: false,
+  });
 }
 
 // Globe pass with GlobeDepth integration.
@@ -449,7 +447,7 @@ export function executeSceneGlobePass(
   if (!host._globePassRPLogged) {
     host._globePassRPLogged = true;
     const rp = context.currentRenderPassEncoder;
-    console.warn(
+    console.log(
       `[WebGPU:GlobePass] RENDER PASS CHECK — ` +
         `hasRenderPass=${!!rp} label="${rp?.label ?? "none"}" ` +
         `count=${count}`,
@@ -478,6 +476,19 @@ export function executeSceneGlobePass(
   // production builds. Updating the globe uniform pass at the end of the
   // prelude is required before the delegated dispatch begins.
   executeGlobeDispatch(commands, count, config);
+}
+
+// --- 3D Tiles passes ---
+
+// Public because the frustum loop delegates this pass through the renderer.
+export function executeScene3DTilePasses(
+  host: WebGPUSceneRenderer,
+  frustumCommands: CesiumFrustumCommands,
+  config: WebGPURenderFrameConfig,
+  onAfterTileMainPass?: () => void,
+): void {
+  // Preserve the renderer entry point while delegating the pass implementation.
+  execute3DTilePasses(host, frustumCommands, config, onAfterTileMainPass);
 }
 
 // --- Opaque pass ---
@@ -718,6 +729,21 @@ export function executeSceneOpaquePass(
   }
 }
 
+// --- Translucent pass (with OIT integration) ---
+
+// Public because the frustum loop delegates this pass through the renderer.
+export function executeSceneTranslucentPass(
+  host: WebGPUSceneRenderer,
+  frustumCommands: CesiumFrustumCommands,
+  config: WebGPURenderFrameConfig,
+): void {
+  // Preserve the renderer entry point while delegating the pass implementation.
+  // The extracted function reaches back via the `TranslucentPassHost`
+  // interface for `_oit` (read) and `_deferredOITSplats` (read +
+  // null on consume).
+  executeTranslucentPass(host, frustumCommands, config);
+}
+
 // --- Overlay pass ---
 
 // Public because the post-frustum chain delegates this pass through the renderer.
@@ -736,6 +762,9 @@ export function executeSceneOverlayPass(
   const count: number = nearestFrustum.indices[Pass.OVERLAY];
   if (count === 0) {
     return;
+  }
+  if (!context.currentRenderPassEncoder) {
+    host._resumeScenePass(context);
   }
   context.uniformState?.updatePass(Pass.OVERLAY);
   executeBatch(commands, count, scene, context, passState);
@@ -793,6 +822,9 @@ export function renderSceneDepthPlane(
     host._depthPlane.update(scene._frameState, device);
 
     // Execute depth plane draw into the active render pass
+    if (!context.currentRenderPassEncoder) {
+      host._resumeScenePass(context);
+    }
     const renderPass: GPURenderPassEncoder | undefined =
       context.currentRenderPassEncoder;
     if (renderPass) {

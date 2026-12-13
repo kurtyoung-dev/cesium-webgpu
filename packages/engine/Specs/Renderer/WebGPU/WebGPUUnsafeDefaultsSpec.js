@@ -427,26 +427,26 @@ describe("Renderer/WebGPU unsafe default containment", function () {
     }
   });
 
-  it("owns consume gates per renderer and defaults every consumer off", function () {
+  it("owns OIT default-on gate per renderer while keeping GPU allocation lazy until translucent draws", function () {
     const first = new WebGPUSceneRenderer();
     const second = new WebGPUSceneRenderer();
 
     expect(first.hiZConsumeEnabled).toBe(false);
     expect(first.gpuSortConsumeMode).toBe("never");
     expect(first.gpuSortConsumeEnabled).toBe(false);
-    expect(first.webgpuOITEnabled).toBe(false);
+    expect(first.webgpuOITEnabled).toBe(true);
     expect(first._oit).toBeNull();
 
     first.setHiZConsumeEnabled(true);
     first.setGpuSortConsumeMode("always");
-    first.setWebGPUOITEnabled(true);
+    first.setWebGPUOITEnabled(false);
 
     expect(first.hiZConsumeEnabled).toBe(true);
     expect(first.gpuSortConsumeEnabled).toBe(true);
-    expect(first.webgpuOITEnabled).toBe(true);
+    expect(first.webgpuOITEnabled).toBe(false);
     expect(second.hiZConsumeEnabled).toBe(false);
     expect(second.gpuSortConsumeMode).toBe("never");
-    expect(second.webgpuOITEnabled).toBe(false);
+    expect(second.webgpuOITEnabled).toBe(true);
   });
 
   it("keeps HiZ and GPU-sort results inert until explicitly forced", function () {
@@ -602,6 +602,7 @@ describe("Renderer/WebGPU unsafe default containment", function () {
   it("reports requested, capable, active, and fallback state separately", function () {
     const renderer = new WebGPUSceneRenderer();
     renderer._lastOITRequested = true;
+    renderer.setWebGPUOITEnabled(false);
 
     const contained = renderer.getContainmentStats();
     expect(contained.gpuCullerOpaque.requestedMode).toBe("never");

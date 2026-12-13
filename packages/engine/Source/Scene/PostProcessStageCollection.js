@@ -342,6 +342,10 @@ class PostProcessStageCollection {
             useAutoExposure,
           );
         break;
+      case Tonemapper.AGX:
+        tonemapping =
+          PostProcessStageLibrary.createAgxTonemappingStage(useAutoExposure);
+        break;
       default:
         tonemapping =
           PostProcessStageLibrary.createAcesTonemappingStage(useAutoExposure);

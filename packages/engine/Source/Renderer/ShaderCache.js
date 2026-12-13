@@ -1,6 +1,7 @@
 import { defined, destroyObject } from "@cesium/core";
 import ShaderProgram from "./ShaderProgram.js";
 import ShaderSource from "./ShaderSource.js";
+import { destroyWebGLFrameUniformBuffer } from "./WebGLFrameUniformBuffer.js";
 
 const defaultMaximumPendingShaderPreparations = 32;
 const defaultMinimumShaderPreparationTimeRemaining = 8.0;
@@ -481,6 +482,7 @@ class ShaderCache {
         shaders[keyword].shaderProgram.finalDestroy();
       }
     }
+    destroyWebGLFrameUniformBuffer(this._context?._gl);
     return destroyObject(this);
   }
 }

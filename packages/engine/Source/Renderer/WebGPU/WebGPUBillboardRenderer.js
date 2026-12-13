@@ -59,6 +59,14 @@ import {
   isWebGPULogDepthActive,
   isWebGPUPickLogDepthActive,
 } from "./WebGPULogDepth.js";
+import {
+  getSceneNearDepth,
+  resolveSceneDepthStencil,
+} from "./WebGPUDepthConfig.js";
+import {
+  encodeDisableDepthTestDistance,
+  packNearFarScalar,
+} from "./WebGPUCollectionPackHelpers.js";
 // Shared per-frame plumbing includes the permanent collection guards.
 // Billboards retain their own packing, define scanning, atlas handling, and
 // descriptors; only duplicated scaffolding is shared.
@@ -115,76 +123,6 @@ const scratchEyeToModel = new Matrix4();
 // shrinking the visible billboard. WebGL reads this rect via
 // `computeTextureCoordinates` (BillboardCollection.js:1572); mirror that.
 const scratchImageRect = new BoundingRectangle();
-
-/**
- * Encodes the `disableDepthTestDistance` per-instance attribute so the WGSL
- * sentinel check follows WebGL's convention (mirrored at
- * `BillboardCollection.js:1798-1799`):
- *
- *   - `Number.POSITIVE_INFINITY` → -1.0 (always-disable sentinel; the
- *     shader's `< 0` check fires).
- *   - finite numbers → unchanged (the shader squares + compares to
- *     squared eye distance).
- *   - other (undefined, NaN, non-number) → 0.0 (no per-instance
- *     override; falls back to frame-wide minimum in the shader).
- *
- * Collapsing Infinity to 0.0 would make the shader's sentinel branch dead and
- * prevent the disable-depth-distance "always disable" mode from firing.
- */
-function encodeDisableDepthTestDistance(value) {
-  if (typeof value !== "number") {
-    return 0.0;
-  }
-  if (value === Number.POSITIVE_INFINITY) {
-    return -1.0;
-  }
-  // Guard against `NaN`, `-Infinity`, and negative finite values. WebGL
-  // squares the input in the shader so
-  // sign is dropped (negative distances become positive squared
-  // distances), but WebGPU stores raw and uses `<0` as the always-
-  // disable sentinel. Treating negatives as 0 (no override) matches
-  // the WebGL behavior on sane inputs (distance is always >= 0) and
-  // avoids accidentally tripping the sentinel on bad data.
-  if (isFinite(value) && value > 0.0) {
-    return value;
-  }
-  return 0.0;
-}
-
-/**
- * Packs a CesiumJS NearFarScalar into the
- * (near, nearValue, far, farValue) layout the WGSL helper
- * `czm_nearFarScalar` expects. Returns the same layout the WebGL
- * upstream uses; the shader squares the near/far values internally so
- * we pack raw distances, not squared. When `scalar` is undefined, we
- * write a "no-op" identity (near=0, value=`identity`, far=Infinity,
- * value=`identity`) — czm_nearFarScalar against that returns
- * `identity` for any camDistSq, so the shader's existing baseline
- * behavior is preserved when the user didn't set the property.
- *
- * @param {Float32Array} out - Destination buffer.
- * @param {number} offset - First slot index in `out`.
- * @param {object|undefined} scalar - The NearFarScalar object
- *   ({near, nearValue, far, farValue}) or undefined.
- * @param {number} identity - The shader-side identity for this gate
- *   (1.0 for translucency / pixel-offset / scale — all multiplicative).
- */
-function packNearFarScalar(out, offset, scalar, identity) {
-  if (scalar) {
-    out[offset + 0] = typeof scalar.near === "number" ? scalar.near : 0.0;
-    out[offset + 1] =
-      typeof scalar.nearValue === "number" ? scalar.nearValue : identity;
-    out[offset + 2] = typeof scalar.far === "number" ? scalar.far : 1.0e8;
-    out[offset + 3] =
-      typeof scalar.farValue === "number" ? scalar.farValue : identity;
-  } else {
-    // Identity NearFarScalar: clamp returns identity at every distance.
-    out[offset + 0] = 0.0;
-    out[offset + 1] = identity;
-    out[offset + 2] = 1.0e8;
-    out[offset + 3] = identity;
-  }
-}
 
 // Shader source is bundled at build time via WebGPUCollectionShaders.js
 // (esbuild inlines the .wgsl.js mirror). A runtime `fetch()` against a relative
@@ -489,6 +427,21 @@ function createBillboardBindGroupLayout(device) {
  * with identical (defines, format, depthFormat) share one pipeline.
  * @private
  */
+const _billboardDeviceLayouts = new WeakMap();
+
+function getBillboardDeviceLayouts(device) {
+  let cached = _billboardDeviceLayouts.get(device);
+  if (!cached) {
+    const bindGroupLayout = createBillboardBindGroupLayout(device);
+    const pipelineLayout = device.createPipelineLayout({
+      bindGroupLayouts: [bindGroupLayout],
+    });
+    cached = { bindGroupLayout, pipelineLayout };
+    _billboardDeviceLayouts.set(device, cached);
+  }
+  return cached;
+}
+
 function buildBillboardDescriptor(
   device,
   shaderModule,
@@ -499,9 +452,13 @@ function buildBillboardDescriptor(
   sampleCount,
   noDepthTest,
 ) {
-  const pipelineLayout = device.createPipelineLayout({
-    bindGroupLayouts: [bindGroupLayout],
-  });
+  const shared = _billboardDeviceLayouts.get(device);
+  const pipelineLayout =
+    shared && shared.bindGroupLayout === bindGroupLayout
+      ? shared.pipelineLayout
+      : device.createPipelineLayout({
+          bindGroupLayouts: [bindGroupLayout],
+        });
 
   return {
     name: `Billboard pipeline [${format}/${depthFormat}/defines=0x${defines.toString(16)}/ms=${sampleCount ?? 1}${noDepthTest ? "/noDepth" : ""}]`,
@@ -510,6 +467,7 @@ function buildBillboardDescriptor(
       module: shaderModule,
       entryPoint: "vertexMain",
       buffers: [INSTANCE_BUFFER_LAYOUT],
+      constants: { OVR_NEAR_DEPTH_NDC: getSceneNearDepth(device) },
     },
     fragment: {
       module: shaderModule,
@@ -520,7 +478,7 @@ function buildBillboardDescriptor(
       targets: makeSceneFBTargets(format, { translucent: true }),
     },
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: depthFormat,
       depthWriteEnabled: false,
       // In settled 2D or Columbus View (`morphTime === 0`) the billboard sits
@@ -536,7 +494,7 @@ function buildBillboardDescriptor(
       // map. 3D and mid-morph keep `less-equal` so terrain occlusion + the
       // 3-point clamp-to-ground check stay byte-identical.
       depthCompare: noDepthTest ? "always" : "less-equal",
-    },
+    }),
     // The scene-framebuffer color pass is multisampled when
     // `context._msaaSamples > 1`. Omitting `multisample` defaults to count 1
     // and makes the pipeline incompatible with a multisampled render pass.
@@ -583,15 +541,21 @@ function buildBillboardVelocityDescriptor(
   bindGroupLayout,
   defines,
 ) {
+  const shared = _billboardDeviceLayouts.get(device);
+  const pipelineLayout =
+    shared && shared.bindGroupLayout === bindGroupLayout
+      ? shared.pipelineLayout
+      : device.createPipelineLayout({
+          bindGroupLayouts: [bindGroupLayout],
+        });
   return {
     name: `Billboard velocity pipeline [${depthFormat}/defines=0x${defines.toString(16)}]`,
-    layout: device.createPipelineLayout({
-      bindGroupLayouts: [bindGroupLayout],
-    }),
+    layout: pipelineLayout,
     vertex: {
       module: shaderModule,
       entryPoint: "vertexVelocityMain",
       buffers: [INSTANCE_BUFFER_LAYOUT, VELOCITY_PREV_INSTANCE_BUFFER_LAYOUT],
+      constants: { OVR_NEAR_DEPTH_NDC: getSceneNearDepth(device) },
     },
     fragment: {
       module: shaderModule,
@@ -599,11 +563,11 @@ function buildBillboardVelocityDescriptor(
       targets: [{ format: "rg16float" }],
     },
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: depthFormat,
       depthWriteEnabled: false,
       depthCompare: "less-equal",
-    },
+    }),
   };
 }
 
@@ -643,58 +607,22 @@ const getShaderModuleCache = makeDeviceShaderModuleCacheAccessor();
  * these features.
  * @private
  */
-function prewarmBillboardShaders(device, colorSource, pickSource) {
+function prewarmBillboardShaders(device, colorSource, _pickSource) {
   const cache = getShaderModuleCache(device);
   if (cache._billboardPrewarmed) {
     return;
   }
   const D = ShaderDefine;
-  // The billboard-relevant defines total six: DISABLE_DEPTH_DISTANCE, SPLIT_ENABLED,
-  // DISTANCE_DISPLAY_CONDITION, EYE_DISTANCE_TRANSLUCENCY,
-  // EYE_DISTANCE_PIXEL_OFFSET, EYE_DISTANCE_SCALING. Full Cartesian
-  // product is 64 variants — too many to prewarm. We seed the most
-  // common production scenarios; cold-path variants compile lazily
-  // through the shader-module cache on first use.
-  const ALL_DDC_GATES =
-    D.DISTANCE_DISPLAY_CONDITION |
-    D.EYE_DISTANCE_TRANSLUCENCY |
-    D.EYE_DISTANCE_PIXEL_OFFSET |
-    D.EYE_DISTANCE_SCALING;
-  const D_KML = D.DISTANCE_DISPLAY_CONDITION | D.EYE_DISTANCE_TRANSLUCENCY;
-  const D_PROD = D.DISABLE_DEPTH_DISTANCE | D.SPLIT_ENABLED | ALL_DDC_GATES;
-  const defineSets = [
-    0,
-    D.DISABLE_DEPTH_DISTANCE,
-    D.SPLIT_ENABLED,
-    D.DISTANCE_DISPLAY_CONDITION,
-    D.EYE_DISTANCE_TRANSLUCENCY,
-    D.EYE_DISTANCE_SCALING,
-    D.DISABLE_DEPTH_DISTANCE | D.SPLIT_ENABLED,
-    D_KML,
-    D.DISABLE_DEPTH_DISTANCE | D_KML,
-    ALL_DDC_GATES,
-    D_PROD,
-    // Prewarm common VS_THREE_POINT_DEPTH_CHECK combinations. KML labels with
-    // `heightReference: CLAMP_TO_GROUND` typically also
-    // set DDC + translucency, so we prewarm that combo + standalone.
-    D.VS_THREE_POINT_DEPTH_CHECK,
-    D.VS_THREE_POINT_DEPTH_CHECK | D_KML,
-    D_PROD | D.VS_THREE_POINT_DEPTH_CHECK,
-  ];
+  // Prewarm only the baseline hyperbolic and log-depth color variants so scenes
+  // with many collections avoid compiling dozens of unused define combinations
+  // and eager pick shaders up front; pick and specialized distance/split variants
+  // compile lazily via moduleCache.getOrCreate when first used.
   cache.prewarm(
     ShaderSourceId.BILLBOARD_COLLECTION,
     colorSource,
-    defineSets,
+    [0, D.LOG_DEPTH],
     "Billboard shader",
   );
-  if (defined(pickSource)) {
-    cache.prewarm(
-      ShaderSourceId.BILLBOARD_COLLECTION_PICK,
-      pickSource,
-      defineSets,
-      "Billboard pick shader",
-    );
-  }
   cache._billboardPrewarmed = true;
 }
 
@@ -1078,7 +1006,7 @@ function _updateWebGPUBillboardsInner(collection, frameState, commandList) {
   // Bind-group layout is shared across every (defines-set) pipeline —
   // only the pipeline + shader module vary per define set.
   if (!defined(cache.bindGroupLayout)) {
-    cache.bindGroupLayout = createBillboardBindGroupLayout(device);
+    cache.bindGroupLayout = getBillboardDeviceLayouts(device).bindGroupLayout;
   }
 
   // Select the shader module and pipeline for the current frame's billboard
@@ -1138,17 +1066,11 @@ function _updateWebGPUBillboardsInner(collection, frameState, commandList) {
       sampleCount,
       noDepthTest,
     );
-    // Cache the non-LOG_DEPTH preprocessed source for the OIT accumulation
-    // variant. OIT runs in a depth-read-only pass, so the
-    // LOG_DEPTH `@builtin(frag_depth)` FragOutput member is stripped (leaving
-    // the plain `@location(0)` struct the injector's struct branch handles).
-    // Attached to the translucent color command below; `executeTranslucentPass`
-    // reads it only while OIT is enabled, so it remains inert when the gate is
-    // off.
-    const oitShaderCode = preprocessShaderSource(
-      shaderCode,
-      defines & ~ShaderDefine.LOG_DEPTH,
-    );
+    // Preserve the active defines (including LOG_DEPTH) for the OIT
+    // accumulation variant so billboards keep consistent depth-test comparisons
+    // against terrain/globe depth while WebGPUOIT injects its weighted
+    // outputs cleanly.
+    const oitShaderCode = preprocessShaderSource(shaderCode, defines);
     entry = { descriptor, pipeline: null, pending: false, oitShaderCode };
     cache.pipelineEntries.set(pipelineKey, entry);
   }
@@ -1712,6 +1634,8 @@ function destroyWebGPUBillboardResources(collection) {
   if (defined(cache.uniformBuffer)) {
     cache.uniformBuffer.destroy();
   }
+  cache.cameraUB?.destroy?.();
+  cache.globeDepthPlaceholder?.destroy?.();
   // Only destroy the placeholder \u2014 the real atlas texture is owned by the
   // collection's TextureAtlas and will be released by it.
   if (defined(cache.atlasPlaceholder)) {

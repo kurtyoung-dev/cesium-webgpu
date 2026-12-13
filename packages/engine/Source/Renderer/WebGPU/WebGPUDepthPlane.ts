@@ -34,7 +34,14 @@ import {
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
 // Scene-FB target helper (MRT slot-1 placeholder).
-import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
+import {
+  isSceneFBMrtMode,
+  makeSceneFBTargets,
+} from "./WebGPUSceneFBTargetHelpers.js";
+import {
+  getSceneDepthFormat,
+  resolveSceneDepthStencil,
+} from "./WebGPUDepthConfig.js";
 import type {
   WebGPURenderPipelineCache,
   WebGPURenderPipelineDescriptor,
@@ -344,6 +351,8 @@ export class WebGPUDepthPlane {
   // the SceneRenderer's resource-ensure step to detect a master-switch flip
   // and rebuild (same drift pattern as `_colorFormat`).
   _logDepth: boolean = false;
+  // Records whether the scene pipeline was built for two-target MRT or single-target.
+  _mrtMode: boolean = false;
 
   constructor(ellipsoidOffset: number = 0) {
     this._ellipsoidOffset = ellipsoidOffset;
@@ -461,6 +470,7 @@ export class WebGPUDepthPlane {
     this._sampleCount = sampleCount;
     this._pickColorFormat = pickColorFormat;
     this._logDepth = useLogDepth;
+    this._mrtMode = isSceneFBMrtMode();
 
     this._shaderModule = device.createShaderModule({
       label: useLogDepth ? "DepthPlane-Shader[ld]" : "DepthPlane-Shader",
@@ -538,11 +548,11 @@ export class WebGPUDepthPlane {
         // The normal scene path uses its complete MRT topology.
         targets: makeSceneFBTargets(colorFormat, { writeMask: 0 }),
       },
-      depthStencil: {
+      depthStencil: resolveSceneDepthStencil(device, {
         format: depthFormat,
         depthWriteEnabled: true,
         depthCompare: "less-equal",
-      },
+      }),
       primitive,
       multisample: sampleCount > 1 ? { count: sampleCount } : undefined,
     };
@@ -561,11 +571,11 @@ export class WebGPUDepthPlane {
         entryPoint: "fragmentMain",
         targets: [{ format: pickColorFormat, writeMask: 0 }],
       },
-      depthStencil: {
-        format: "depth24plus-stencil8",
+      depthStencil: resolveSceneDepthStencil(device, {
+        format: getSceneDepthFormat(device),
         depthWriteEnabled: true,
         depthCompare: "less-equal",
-      },
+      }),
       primitive,
     };
 
@@ -579,16 +589,25 @@ export class WebGPUDepthPlane {
           module: pipelineDescriptor.vertex.module,
           entryPoint: pipelineDescriptor.vertex.entryPoint,
           buffers: pipelineDescriptor.vertex.buffers,
+          ...(pipelineDescriptor.vertex.constants
+            ? { constants: pipelineDescriptor.vertex.constants }
+            : {}),
         },
         fragment: pipelineDescriptor.fragment
           ? {
               module: pipelineDescriptor.fragment.module,
               entryPoint: pipelineDescriptor.fragment.entryPoint,
               targets: pipelineDescriptor.fragment.targets,
+              ...(pipelineDescriptor.fragment.constants
+                ? { constants: pipelineDescriptor.fragment.constants }
+                : {}),
             }
           : undefined,
         primitive: pipelineDescriptor.primitive,
-        depthStencil: pipelineDescriptor.depthStencil,
+        depthStencil: resolveSceneDepthStencil(
+          device,
+          pipelineDescriptor.depthStencil,
+        ),
         multisample: pipelineDescriptor.multisample,
       });
 

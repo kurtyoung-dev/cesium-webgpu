@@ -54,12 +54,14 @@ import {
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import {
-  createFullscreenPipeline,
+  createFullscreenPipelineAsync,
   createTexture,
   createUniformBuffer,
   executePass,
 } from "./WebGPUPostProcessEffects.js";
 import type { PostProcessEffect } from "./WebGPUPostProcessEffects.js";
+import { preprocess } from "./WebGPUShaderPreprocessor.js";
+import type { ShaderDefineLoMask } from "./WebGPUShaderDefines.js";
 
 /**
  * Per-frame data the effect needs from the scene, packed into the WGSL
@@ -134,6 +136,21 @@ export interface AerialPerspectiveFrameData {
    * slice distribution). Undefined → the effect's configured default.
    */
   froxelMaxDistance?: number;
+  /**
+   * Scene depth encoding mode: `0` Forward-Z hyperbolic, `1` logarithmic
+   * (legacy default when omitted), `2` Reverse-Z 32-bit float.
+   */
+  depthMode?: number;
+  /** Ray-march step jitter strength (0 = disabled). */
+  rayMarchJitterStrength?: number;
+  /** 3D aerosol/dust density noise strength (0 = disabled). */
+  aerosolNoiseStrength?: number;
+  /** Rayleigh King depolarization factor (0 = standard). */
+  rayleighDepolarization?: number;
+  /** Enable improved Draine Mie phase in the froxel path. */
+  improvedMiePhase?: boolean;
+  /** Emit linear HDR inscatter without private tonemapping in froxel bake. */
+  linearHdrOutput?: boolean;
 }
 
 export interface AerialPerspectiveConfig {
@@ -171,6 +188,16 @@ export interface AerialPerspectiveConfig {
    * the camera. Only used when `froxel` is on.
    */
   froxelMaxDistance?: number;
+  /** Ray-march step jitter strength (0 = disabled). */
+  rayMarchJitterStrength?: number;
+  /** 3D aerosol/dust density noise strength (0 = disabled). */
+  aerosolNoiseStrength?: number;
+  /** Rayleigh King depolarization factor (0 = standard). */
+  rayleighDepolarization?: number;
+  /** Enable improved Draine Mie phase in the froxel path. */
+  improvedMiePhase?: boolean;
+  /** Emit linear HDR inscatter without private tonemapping in froxel bake. */
+  linearHdrOutput?: boolean;
 }
 
 // Float layout of the WGSL `AerialUniforms` struct: seven vec4 and two mat4,
@@ -190,10 +217,10 @@ const UNIFORM_FLOATS = 84;
 // 256 KB. Workgroup 4×4×4 → dispatch 8×8×8.
 const FROXEL_DIM = 32;
 // Compact FroxelUniforms float count (see AerialPerspectiveFroxel.wgsl):
-// 6 vec4 + 2 mat4 + 1 vec4 = 60 floats = 240 bytes.
-const FROXEL_UNIFORM_FLOATS = 60;
-// Default froxel max slice distance (metres).
-const FROXEL_DEFAULT_MAX_DISTANCE = 1_600_000;
+// 6 vec4 + 2 mat4 + 2 vec4 + cloudShadowVP (mat4) + cloudShadowControl (vec4) = 84 floats = 336 bytes.
+const FROXEL_UNIFORM_FLOATS = 84;
+// Default froxel max slice distance (metres) tuned for horizon terrain detail.
+const FROXEL_DEFAULT_MAX_DISTANCE = 256_000;
 
 export class AerialPerspectiveEffect implements PostProcessEffect {
   readonly name = "AerialPerspective";
@@ -208,6 +235,7 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
   private _outputView: GPUTextureView | null = null;
 
   private _pipeline: GPURenderPipeline | null = null;
+  private _pipelineEpoch = 0;
   private _layout: GPUBindGroupLayout | null = null;
   private _uniforms: GPUBuffer | null = null;
   private _uniformData = new Float32Array(UNIFORM_FLOATS);
@@ -255,6 +283,8 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
   // (never sampled — the `froxelParams.x` gate is closed → byte-identical).
   private _froxelPlaceholderTex: GPUTexture | null = null;
   private _froxelPlaceholderView: GPUTextureView | null = null;
+  private _froxelCloudSampler: GPUSampler | null = null;
+  private _cachedFroxelCloudShadowView: GPUTextureView | null = null;
   private _cachedFroxelView: GPUTextureView | null = null;
 
   private _config: Required<AerialPerspectiveConfig>;
@@ -268,6 +298,11 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
       froxel: config.froxel ?? false,
       froxelMaxDistance:
         config.froxelMaxDistance ?? FROXEL_DEFAULT_MAX_DISTANCE,
+      rayMarchJitterStrength: config.rayMarchJitterStrength ?? 0.0,
+      aerosolNoiseStrength: config.aerosolNoiseStrength ?? 0.0,
+      rayleighDepolarization: config.rayleighDepolarization ?? 0.0,
+      improvedMiePhase: config.improvedMiePhase ?? false,
+      linearHdrOutput: config.linearHdrOutput ?? false,
     };
   }
 
@@ -344,7 +379,9 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
    * write.
    */
   setFrameData(d: AerialPerspectiveFrameData): void {
-    if (!this._device || !this._uniforms) return;
+    if (!this._device || !this._uniforms) {
+      return;
+    }
     const f = this._uniformData;
     let o = 0;
     // cameraPositionWC.xyz + innerRadius
@@ -394,6 +431,14 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
     const csVP = d.cloudShadowVP;
     const csActive =
       d.cloudShadowActive === true && !!csVP && csVP.length >= 16;
+    const aerosolNoiseStrength =
+      d.aerosolNoiseStrength ?? this._config.aerosolNoiseStrength;
+    const rayMarchJitterStrength =
+      d.rayMarchJitterStrength ?? this._config.rayMarchJitterStrength;
+    const rayleighDepolarization =
+      d.rayleighDepolarization ?? this._config.rayleighDepolarization;
+    const improvedMiePhase =
+      d.improvedMiePhase ?? this._config.improvedMiePhase;
     if (csActive && csVP) {
       for (let i = 0; i < 16; i++) {
         f[o++] = csVP[i];
@@ -401,7 +446,7 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
       f[o++] = 1.0; // x = enabled
       f[o++] = d.cloudShadowAbsorption ?? 0.04; // y = absorption
       f[o++] = d.cloudShadowStrength ?? 1.0; // z = strength
-      f[o++] = 0.0; // w = reserved
+      f[o++] = aerosolNoiseStrength; // w = 3D aerosol noise strength
     } else {
       // Identity matrix + disabled.
       f[o++] = 1;
@@ -423,7 +468,7 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
       f[o++] = 0;
       f[o++] = 0;
       f[o++] = 0;
-      f[o++] = 0;
+      f[o++] = aerosolNoiseStrength;
     }
     // ozoneCoefficient (vec4): xyz is the per-metre RGB, w the enable flag.
     // The default (0,0,0,0) is an identity extinction.
@@ -445,10 +490,11 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
     // byte-identical.
     const froxelMaxDistance =
       d.froxelMaxDistance ?? this._config.froxelMaxDistance;
+    const depthMode = d.depthMode ?? 1.0;
     f[o++] = this._config.froxel ? 1.0 : 0.0;
     f[o++] = froxelMaxDistance;
-    f[o++] = 0;
-    f[o++] = 0;
+    f[o++] = depthMode;
+    f[o++] = rayMarchJitterStrength;
     this._device.queue.writeBuffer(
       this._uniforms,
       0,
@@ -484,7 +530,7 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
       g[p++] = this._config.intensity;
       g[p++] = this._config.inscatterScale;
       g[p++] = froxelMaxDistance;
-      g[p++] = 0;
+      g[p++] = depthMode;
       const ipF = d.inverseProjection;
       for (let i = 0; i < 16; i++) {
         g[p++] = ipF[i];
@@ -504,6 +550,40 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
         g[p++] = 0;
         g[p++] = 0;
       }
+      g[p++] = aerosolNoiseStrength;
+      g[p++] = rayleighDepolarization;
+      g[p++] = improvedMiePhase ? 1.0 : 0.0;
+      g[p++] = 0.0;
+      if (csActive && csVP) {
+        for (let i = 0; i < 16; i++) {
+          g[p++] = csVP[i];
+        }
+        g[p++] = 1.0;
+        g[p++] = d.cloudShadowAbsorption ?? 0.04;
+        g[p++] = d.cloudShadowStrength ?? 1.0;
+      } else {
+        g[p++] = 1;
+        g[p++] = 0;
+        g[p++] = 0;
+        g[p++] = 0;
+        g[p++] = 0;
+        g[p++] = 1;
+        g[p++] = 0;
+        g[p++] = 0;
+        g[p++] = 0;
+        g[p++] = 0;
+        g[p++] = 1;
+        g[p++] = 0;
+        g[p++] = 0;
+        g[p++] = 0;
+        g[p++] = 0;
+        g[p++] = 1;
+        g[p++] = 0.0;
+        g[p++] = 0.0;
+        g[p++] = 0.0;
+      }
+      const linearHdrOutput = d.linearHdrOutput ?? this._config.linearHdrOutput;
+      g[p++] = linearHdrOutput ? 1.0 : 0.0;
       this._device.queue.writeBuffer(
         this._froxelUniforms,
         0,
@@ -523,14 +603,16 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
     this._height = height;
     this._format = format;
 
-    this._outputTex = createTexture(
-      device,
-      "AerialPerspective-Output",
-      width,
-      height,
-      format,
-    );
-    this._outputView = this._outputTex.createView();
+    if (!this.useSharedOutputTarget) {
+      this._outputTex = createTexture(
+        device,
+        "AerialPerspective-Output",
+        width,
+        height,
+        format,
+      );
+      this._outputView = this._outputTex.createView();
+    }
 
     // 1×1 placeholder transmittance LUT — bound until the real LUT view is
     // pushed. White (1,1,1) so the extinction ratio is 1 (passthrough),
@@ -586,13 +668,24 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
           storageTexture(1, Stage.COMPUTE, "rgba16float", {
             viewDimension: "3d",
           }),
+          texture(2, Stage.COMPUTE),
+          samplerEntry(3, Stage.COMPUTE),
         ],
       );
+    }
+    if (!this._froxelCloudSampler) {
+      this._froxelCloudSampler = device.createSampler({
+        label: "AerialPerspective-Froxel-CloudShadowSampler",
+        magFilter: "linear",
+        minFilter: "linear",
+        addressModeU: "clamp-to-edge",
+        addressModeV: "clamp-to-edge",
+      });
     }
     if (!this._froxelPipeline) {
       const froxelModule = device.createShaderModule({
         label: "AerialPerspective-Froxel-Shader",
-        code: AerialPerspectiveFroxelWGSL,
+        code: preprocess(AerialPerspectiveFroxelWGSL, 0 as ShaderDefineLoMask),
       });
       this._froxelPipeline = device.createComputePipeline({
         label: "AerialPerspective-Froxel-Pipeline",
@@ -609,7 +702,7 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
 
     this._layout = makeBindGroupLayout(device, "AerialPerspective-BGL", [
       texture(0, Stage.FRAGMENT), // scene color
-      texture(1, Stage.FRAGMENT), // scene depth
+      texture(1, Stage.FRAGMENT, { sampleType: "unfilterable-float" }), // scene depth
       texture(2, Stage.FRAGMENT), // transmittance LUT
       samplerEntry(3, Stage.FRAGMENT),
       uniformBuffer(4, Stage.FRAGMENT),
@@ -628,12 +721,19 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
       texture(8, Stage.FRAGMENT, { viewDimension: "3d" }),
     ]);
 
-    this._pipeline = createFullscreenPipeline(
+    const epoch = ++this._pipelineEpoch;
+    this._pipeline = null;
+    createFullscreenPipelineAsync(
       device,
       "AerialPerspective",
       AerialPerspectiveWGSL,
       format,
       this._layout,
+      (p) => {
+        if (this._pipelineEpoch === epoch) {
+          this._pipeline = p;
+        }
+      },
     );
 
     this._uniforms = createUniformBuffer(
@@ -651,30 +751,45 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
    * bind group on the first froxel-enabled frame. Returns the sampleable 3D
    * view, or null if the device is gone. Idempotent.
    */
-  private _ensureFroxelVolume(): GPUTextureView | null {
-    if (!this._device) return null;
-    if (this._froxelView) return this._froxelView;
-    this._froxelTex = this._device.createTexture({
-      label: "AerialPerspective-Froxel-Volume",
-      size: {
-        width: FROXEL_DIM,
-        height: FROXEL_DIM,
-        depthOrArrayLayers: FROXEL_DIM,
-      },
-      dimension: "3d",
-      format: "rgba16float",
-      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
-    });
-    this._froxelView = this._froxelTex.createView({ dimension: "3d" });
-    if (this._froxelBakeLayout && this._froxelUniforms) {
+  private _ensureFroxelVolume(
+    cloudShadowView: GPUTextureView,
+  ): GPUTextureView | null {
+    if (!this._device) {
+      return null;
+    }
+    if (!this._froxelView) {
+      this._froxelTex = this._device.createTexture({
+        label: "AerialPerspective-Froxel-Volume",
+        size: {
+          width: FROXEL_DIM,
+          height: FROXEL_DIM,
+          depthOrArrayLayers: FROXEL_DIM,
+        },
+        dimension: "3d",
+        format: "rgba16float",
+        usage:
+          GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      this._froxelView = this._froxelTex.createView({ dimension: "3d" });
+    }
+    if (
+      this._froxelBakeLayout &&
+      this._froxelUniforms &&
+      this._froxelCloudSampler &&
+      (!this._froxelBakeBindGroup ||
+        this._cachedFroxelCloudShadowView !== cloudShadowView)
+    ) {
       this._froxelBakeBindGroup = this._device.createBindGroup({
         label: "AerialPerspective-Froxel-Bake-BG",
         layout: this._froxelBakeLayout,
         entries: [
           { binding: 0, resource: { buffer: this._froxelUniforms } },
           { binding: 1, resource: this._froxelView },
+          { binding: 2, resource: cloudShadowView },
+          { binding: 3, resource: this._froxelCloudSampler },
         ],
       });
+      this._cachedFroxelCloudShadowView = cloudShadowView;
     }
     return this._froxelView;
   }
@@ -696,11 +811,14 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
     this.initialize(this._device, width, height, this._format);
   }
 
+  useSharedOutputTarget = false;
+
   execute(
     encoder: GPUCommandEncoder,
     sourceView: GPUTextureView,
     depthView: GPUTextureView | null,
     sampler: GPUSampler,
+    outputTargetView?: GPUTextureView | null,
   ): GPUTextureView {
     if (!this._device || !depthView || !this._pipeline || !this._layout) {
       // No depth → can't recover distance; pass through unmodified.
@@ -725,7 +843,7 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
     // placeholder (never sampled — the froxelParams.x gate is closed → parity).
     let froxelView = this._froxelPlaceholderView!;
     if (this._config.froxel && this._froxelPipeline && this._froxelBakeLayout) {
-      const volView = this._ensureFroxelVolume();
+      const volView = this._ensureFroxelVolume(cloudShadowView);
       if (volView && this._froxelBakeBindGroup) {
         const bakePass = encoder.beginComputePass({
           label: "AerialPerspective-Froxel-Bake",
@@ -773,18 +891,31 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
       this._cachedFroxelView = froxelView;
     }
 
+    const targetView =
+      outputTargetView ??
+      this._outputView ??
+      ((this._outputTex = createTexture(
+        this._device,
+        "AerialPerspective-Output",
+        this._width,
+        this._height,
+        this._format,
+      )),
+      (this._outputView = this._outputTex.createView()));
+
     executePass(
       encoder,
       "AerialPerspective",
       this._pipeline,
       this._cachedBindGroup,
-      this._outputView!,
+      targetView,
     );
 
-    return this._outputView!;
+    return targetView;
   }
 
   destroy(): void {
+    this._pipelineEpoch++;
     this._outputTex?.destroy();
     this._uniforms?.destroy();
     this._placeholderTex?.destroy();
@@ -807,6 +938,8 @@ export class AerialPerspectiveEffect implements PostProcessEffect {
     this._froxelPipeline = null;
     this._froxelBakeLayout = null;
     this._froxelBakeBindGroup = null;
+    this._froxelCloudSampler = null;
+    this._cachedFroxelCloudShadowView = null;
     this._froxelUniforms = null;
     this._cachedBindGroup = null;
     this._cachedSourceView = null;

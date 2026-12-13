@@ -6,8 +6,9 @@ import { initSync, generate_splat_texture } from "@cesium/wasm-splats";
 async function initWorker(parameters, transferableObjects) {
   // Require and compile WebAssembly module, or use fallback if not supported
   const wasmConfig = parameters.webAssemblyConfig;
-  if (defined(wasmConfig) && defined(wasmConfig.wasmBinary)) {
-    initSync({ module: wasmConfig.wasmBinary });
+  const wasmSource = wasmConfig?.wasmModule ?? wasmConfig?.wasmBinary;
+  if (defined(wasmSource)) {
+    initSync({ module: wasmSource });
     return true;
   }
   return false;
@@ -28,11 +29,28 @@ async function generateSplatTextureWorker(parameters, transferableObjects) {
     count,
   );
 
-  return {
-    data: result.data,
-    width: result.width,
-    height: result.height,
-  };
+  try {
+    const data = result.data;
+    const width = result.width;
+    const height = result.height;
+    if (
+      ArrayBuffer.isView(data) &&
+      data.buffer instanceof ArrayBuffer &&
+      data.byteOffset === 0 &&
+      data.byteLength === data.buffer.byteLength
+    ) {
+      transferableObjects.push(data.buffer);
+    }
+    return {
+      data: data,
+      width: width,
+      height: height,
+    };
+  } finally {
+    if (typeof result?.free === "function") {
+      result.free();
+    }
+  }
 }
 
 export default createTaskProcessorWorker(generateSplatTextureWorker);

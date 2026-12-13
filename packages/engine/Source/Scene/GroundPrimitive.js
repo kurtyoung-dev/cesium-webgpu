@@ -643,6 +643,12 @@ class GroundPrimitive {
    */
   destroy() {
     this._primitive = this._primitive && this._primitive.destroy();
+    if (
+      defined(this._featureRenderer) &&
+      defined(this._featureRenderer.destroy)
+    ) {
+      this._featureRenderer.destroy(this);
+    }
     return destroyObject(this);
   }
 
@@ -876,6 +882,9 @@ function updateAndQueueCommands(
   // slot; the current renderer leaves it null.
   const context = frameState.context;
   const fr = context.getFeatureRenderer(FeatureRendererKey.GROUND_PRIMITIVE);
+  if (fr) {
+    groundPrimitive._featureRenderer = fr;
+  }
   if (fr && fr.createCommands) {
     const result = fr.createCommands(groundPrimitive, frameState);
     // Prefer the array shape so every command emitted for

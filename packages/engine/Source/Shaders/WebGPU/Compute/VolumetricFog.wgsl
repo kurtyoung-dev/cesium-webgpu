@@ -332,11 +332,14 @@ fn froxelOffsetFromCamera(gid: vec3<u32>) -> vec3<f32> {
   let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / res.xy;
   let ndcXY = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
 
-  // Unproject the (ndc.x, ndc.y, 0) and (ndc.x, ndc.y, 1) clip points
+  // Unproject two well-conditioned clip points along the forward ray
   // → take the difference → that's the un-normalized world-ray direction
-  // through this pixel. Magnitude doesn't matter; we'll renormalize.
-  let clipNear = vec4<f32>(ndcXY, 0.0, 1.0);
-  let clipFar = vec4<f32>(ndcXY, 1.0, 1.0);
+  // through this pixel. Under Reverse-Z (near = 1.0, far = 0.0), z = 1.0 is
+  // the near plane and z = 0.5 lies strictly forward at 2 * near without
+  // hitting the far-plane w ≈ 0 singularity.
+  let reverseZ = u.noise.w > 0.5;
+  let clipNear = vec4<f32>(ndcXY, select(0.0, 1.0, reverseZ), 1.0);
+  let clipFar = vec4<f32>(ndcXY, select(1.0, 0.5, reverseZ), 1.0);
   let worldNear4 = u.invViewProj * clipNear;
   let worldFar4 = u.invViewProj * clipFar;
   let worldNear = worldNear4.xyz / worldNear4.w;
@@ -829,14 +832,10 @@ fn densityInjection(@builtin(global_invocation_id) gid: vec3<u32>) {
   let baseDensity = u.scattering.z;
   let falloff = u.scattering.w;
 
-  let worldPos = froxelWorldPosition(gid);
-
   // Altitude reconstruction via 2nd-order Taylor expansion around the camera
-  // position. See the `cameraAltitudeRTE` comment on VolumetricFogParams for
-  // derivation and accuracy bounds. This replaces the naive `length(worldPos) -
-  // innerRadius`, which had ~1 m f32 cancellation ulp that produced fog-density
-  // banding at orbital altitudes. Clamped to >= 0 so below-ground froxels get
-  // full density instead of negative-altitude exponential explosions.
+  // position. Using froxelOffsetFromCamera directly avoids planet-scale f32
+  // cancellation from (camera + offset) - camera. Clamped to >= 0 so below-
+  // ground froxels get full density instead of negative-altitude explosions.
   let cameraUp = u.cameraAltitudeRTE.xyz;
   let cameraAltitude = u.cameraAltitudeRTE.w;
   let oneOverDenom = u.altitudeCurvature.x;
@@ -845,7 +844,7 @@ fn densityInjection(@builtin(global_invocation_id) gid: vec3<u32>) {
   // (~view-frustum magnitude), so f32 handles it with millimetre
   // precision. `cosGamma` is the cosine between the ray and the
   // camera's up (ellipsoid radial) direction.
-  let froxelOffset = worldPos - u.cameraAndPlanet.xyz;
+  let froxelOffset = froxelOffsetFromCamera(gid);
   let d = length(froxelOffset);
   let cosGamma = select(dot(froxelOffset, cameraUp) / max(d, 1e-6), 0.0, d < 1e-6);
 
@@ -871,6 +870,7 @@ fn densityInjection(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (varyingEnabled > 0.5) {
     let scale = max(u.noise.y, 1.0);
     let strength = u.noise.z;
+    let worldPos = u.cameraAndPlanet.xyz + froxelOffset;
     let n = fbm3d(worldPos / scale);
     density = density * (1.0 + strength * n);
     // Clamp to non-negative; large negative noise + low base density
@@ -949,8 +949,14 @@ fn lightScattering(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  let worldPos = froxelWorldPosition(gid);
-  let viewDir = froxelViewDir(worldPos);
+  let froxelOffset = froxelOffsetFromCamera(gid);
+  let worldPos = u.cameraAndPlanet.xyz + froxelOffset;
+  let offsetLenSq = dot(froxelOffset, froxelOffset);
+  let viewDir = select(
+    normalize(froxelOffset),
+    vec3<f32>(0.0, 0.0, -1.0),
+    offsetLenSq <= 1.0e-12,
+  );
 
   let albedo = u.albedoAnisotropy.xyz;
 
@@ -968,7 +974,7 @@ fn lightScattering(@builtin(global_invocation_id) gid: vec3<u32>) {
   // feature is off, when the froxel is above the cloud layer, or when
   // the sun is at a grazing angle that misses the cloud layer in
   // front of us. See `sampleCloudShadow` for the approximation.
-  let cloudShadowFactor = sampleCloudShadow(worldPos, froxelOffsetFromCamera(gid));
+  let cloudShadowFactor = sampleCloudShadow(worldPos, froxelOffset);
   let effectiveSunShadow = sunShadowFactor * cloudShadowFactor;
 
   // Decide once whether the multi-octave path runs.
@@ -1226,6 +1232,9 @@ struct TemporalUniforms {
   // x = nearPlane, y = froxelMaxDistance, z = blend alpha (new-sample weight),
   // w = firstFrame flag (1.0 → emit current only, identity history seed).
   depthParams: vec4<f32>,
+  // xyz = (cameraWC - prevCameraWC) in f64 on CPU, converted to f32 for RTE
+  // temporal reprojection without planet-scale f32 cancellation; w = pad.
+  cameraDeltaAndPad: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> t: TemporalUniforms;
@@ -1254,20 +1263,21 @@ fn tLinearDepthToSlice(depth: f32, slices: f32) -> f32 {
   return clamp(frac, 0.0, 1.0) * slices;
 }
 
-// Reconstruct the world-space position at a froxel center using the current
-// frame's invViewProj (mirrors `froxelWorldPosition`).
-fn tFroxelWorldPosition(gid: vec3<u32>, res: vec3<f32>) -> vec3<f32> {
+// Reconstruct the camera-relative offset at a froxel center using the current
+// frame's invViewProj (mirrors `froxelOffsetFromCamera`).
+fn tFroxelOffsetFromCamera(gid: vec3<u32>, res: vec3<f32>) -> vec3<f32> {
   let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / res.xy;
   let ndcXY = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-  let clipNear = vec4<f32>(ndcXY, 0.0, 1.0);
-  let clipFar = vec4<f32>(ndcXY, 1.0, 1.0);
+  let reverseZ = t.gridParams.w > 0.5;
+  let clipNear = vec4<f32>(ndcXY, select(0.0, 1.0, reverseZ), 1.0);
+  let clipFar = vec4<f32>(ndcXY, select(1.0, 0.5, reverseZ), 1.0);
   let worldNear4 = t.invViewProj * clipNear;
   let worldFar4 = t.invViewProj * clipFar;
   let worldNear = worldNear4.xyz / worldNear4.w;
   let worldFar = worldFar4.xyz / worldFar4.w;
   let rayDir = normalize(worldFar - worldNear);
   let linearDepth = tSliceToLinearDepth(f32(gid.z) + 0.5, res.z);
-  return t.cameraAndInner.xyz + rayDir * linearDepth;
+  return rayDir * linearDepth;
 }
 
 // Sample the current integrated volume at an integer froxel (point — the grid
@@ -1321,9 +1331,12 @@ fn temporalResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  // ── Reproject this froxel's world anchor into the previous frame ──
-  let worldAnchor = tFroxelWorldPosition(gid, res);
-  let prevClip = t.previousViewProjection * vec4<f32>(worldAnchor, 1.0);
+  // ── Reproject this froxel's RTE offset into the previous frame ──
+  // Both matrices are column-3-folded RTE relative to the previous camera so
+  // `offsetFromPrevCam` stays small and preserves sub-centimeter precision.
+  let offsetFromCurCam = tFroxelOffsetFromCamera(gid, res);
+  let offsetFromPrevCam = offsetFromCurCam + t.cameraDeltaAndPad.xyz;
+  let prevClip = t.previousViewProjection * vec4<f32>(offsetFromPrevCam, 1.0);
   // Behind the previous camera (w <= 0) → no valid reprojection; current only.
   if (prevClip.w <= 0.0) {
     textureStore(temporalHistoryOut, coordI, current);
@@ -1340,11 +1353,9 @@ fn temporalResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  // Find the previous-frame slice this froxel reprojects to from its depth in
-  // the previous camera's eye space (distance along the previous view ray ≈
-  // distance from the previous camera to the anchor — the froxel grid is
-  // camera-relative so this is the right depth key).
-  let prevCamDist = length(worldAnchor - t.cameraAndInner.xyz);
+  // Distance from the PREVIOUS camera to this froxel (keying prevSlice from the
+  // previous camera rather than current camera).
+  let prevCamDist = length(offsetFromPrevCam);
   let prevSliceF = tLinearDepthToSlice(prevCamDist, res.z);
   let prevW = clamp((prevSliceF) / res.z, 0.0, 1.0);
 

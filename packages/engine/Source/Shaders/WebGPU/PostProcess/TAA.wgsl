@@ -46,12 +46,15 @@ struct TAAParams {
   previousVpRte: mat4x4<f32>,      // proj × viewRTE for the previous frame
   inverseCurrentVpRte: mat4x4<f32>, // CPU-precomputed inverse of currentVpRte
   cameraDelta: vec3<f32>,          // currentCameraWC - previousCameraWC (FP64 on CPU)
-  _pad1: f32,
+  reactiveStrength: f32,           // strength for specular/translucency/high-contrast boost
+  // .x = logDepthEnabled (1.0 active, 0.0 hyperbolic), .y = near, .z = far,
+  // .w = log2((far - near) + 1.0). Occupies bytes 240..255 of the 256-byte UBO.
+  logDepthParams: vec4<f32>,
 }
 
 @group(0) @binding(0) var currentColor: texture_2d<f32>;
 @group(0) @binding(1) var historyColor: texture_2d<f32>;
-@group(0) @binding(2) var depthTex: texture_depth_2d;
+@group(0) @binding(2) var depthTex: texture_2d<f32>;
 @group(0) @binding(3) var linearSampler: sampler;
 @group(0) @binding(4) var<uniform> params: TAAParams;
 // Per-pixel motion-vector texture, written by the model fragment shader at
@@ -97,7 +100,26 @@ fn tonemapWeight(c: vec3<f32>) -> vec3<f32> {
 }
 
 fn inverseTonemapWeight(c: vec3<f32>) -> vec3<f32> {
-  return c / (1.0 - rgbToLuminance(c));
+  let luma = rgbToLuminance(c);
+  return c / max(1.0 - min(luma, 0.999), 1.0e-4);
+}
+
+// Convert a sampled depth value into hyperbolic WebGPU [0, 1] NDC depth so
+// `inverseCurrentVpRte` reconstructs true eye-relative coordinates when the
+// scene depth buffer stores logarithmic depth.
+fn resolveHyperbolicDepth(sampledDepth: f32) -> f32 {
+  if (params.logDepthParams.x < 0.5 || params.logDepthParams.x > 1.5) {
+    return sampledDepth;
+  }
+  let near = params.logDepthParams.y;
+  let far = params.logDepthParams.z;
+  let log2FarPlusOne = params.logDepthParams.w;
+  if (far <= near || log2FarPlusOne <= 0.0) {
+    return sampledDepth;
+  }
+  let depthFromNear = exp2(sampledDepth * log2FarPlusOne) - 1.0;
+  let eyeDepth = max(depthFromNear + near, near);
+  return clamp((far * (eyeDepth - near)) / (eyeDepth * (far - near)), 0.0, 0.999999);
 }
 
 // Neighborhood AABB clamp
@@ -192,11 +214,9 @@ fn reprojectUV(uv: vec2<f32>) -> vec2<f32> {
   // wrote with the jittered projection: the inverse matrix matches, so the
   // unproject is self-consistent.
   //
-  // `texture_depth_2d`'s `textureSampleLevel` overload takes an integer mip
-  // level, unlike `texture_2d<f32>`'s f32 level, so a `0.0` here is a compile
-  // error. Depth also uses the dedicated non-filtering `depthSampler`; see
-  // binding 7.
-  let rawDepth = textureSampleLevel(depthTex, depthSampler, uv, 0u);
+  // `texture_2d<f32>` (`unfilterable-float`) uses an `f32` mip level and the
+  // dedicated non-filtering `depthSampler` at binding 7.
+  let rawDepth = textureSampleLevel(depthTex, depthSampler, uv, 0.0).r;
 
   // Slice 2 — sky reprojection (rotation-dominated).
   //
@@ -219,11 +239,13 @@ fn reprojectUV(uv: vec2<f32>) -> vec2<f32> {
   // introduces vs. true infinity is bounded by `(1 - 0.9999) * far`,
   // which at Cesium's far-plane (~10^8 m) is ~10^4 m — sub-pixel in
   // screen space.
-  let depth = min(rawDepth, 0.9999);
-  let isSky = rawDepth >= 1.0;
+  let isReverseZ = params.logDepthParams.x > 1.5;
+  let depth = select(min(rawDepth, 0.9999), max(rawDepth, 1.0e-20), isReverseZ);
+  let isSky = select(rawDepth >= 1.0, rawDepth <= 0.0, isReverseZ);
+  let ndcDepth = resolveHyperbolicDepth(depth);
 
   // Build current-frame NDC. WebGPU NDC: xy in [-1,1], z in [0,1].
-  let ndcCurr = vec3<f32>(uv * 2.0 - 1.0, depth);
+  let ndcCurr = vec3<f32>(uv * 2.0 - 1.0, ndcDepth);
   // Y-flip: WebGPU's framebuffer Y=0 is the top, so UV.y increasing
   // downward maps to NDC.y decreasing. Matches the CSM sampling convention.
   let ndcCurrWebGPU = vec3<f32>(ndcCurr.x, -ndcCurr.y, ndcCurr.z);
@@ -293,24 +315,26 @@ fn reprojectUV(uv: vec2<f32>) -> vec2<f32> {
   }
 
   if (!isSky) {
-    // Integer mip level and the non-filtering depth sampler for
-    // `texture_depth_2d`; see `rawDepth`.
-    let prevDepthRaw = textureSampleLevel(depthTex, depthSampler, prevUV, 0u);
-    if (prevDepthRaw < 0.99999) {
+    // Explicit f32 mip level 0.0 and the non-filtering `depthSampler`.
+    let prevDepthRaw = textureSampleLevel(depthTex, depthSampler, prevUV, 0.0).r;
+    let prevNotSky = select((prevDepthRaw < 0.99999), (prevDepthRaw > 0.0), isReverseZ);
+    if (prevNotSky) {
       // Only check non-sky neighbors. Sky pixels can be near 1.0 even
       // when the current pixel is non-sky (legitimate occlusion of
       // sky behind near geometry), and the AABB clamp handles those.
-      let prevNdc = vec3<f32>(prevUV * 2.0 - 1.0, prevDepthRaw);
+      let prevDepthHyperbolic = resolveHyperbolicDepth(prevDepthRaw);
+      let prevNdc = vec3<f32>(prevUV * 2.0 - 1.0, prevDepthHyperbolic);
       let prevNdcWebGPU = vec3<f32>(prevNdc.x, -prevNdc.y, prevNdc.z);
       let prevClipFromDepth = params.inverseCurrentVpRte * vec4<f32>(prevNdcWebGPU, 1.0);
       let prevEyePosFromDepth = prevClipFromDepth.xyz / prevClipFromDepth.w;
-      // Eye-space distance between the geometry that was at prevUV
-      // last frame and where we expected it to be (eyePosPrev). When
-      // they disagree by more than 0.1% of the eye-space depth, we
-      // saw a different surface — disocclude.
-      let expectedEyePos = eyePosPrev;
-      let depthDelta = abs(length(prevEyePosFromDepth) - length(expectedEyePos));
-      let disocclusionThreshold = abs(eyePosCurr.z) * 0.001;
+      // Both `prevEyePosFromDepth` (reconstructed from the current depth buffer
+      // through `inverseCurrentVpRte`) and `eyePosCurr` live in the current
+      // camera's eye-relative frame. Comparing them in the same coordinate
+      // frame avoids false disocclusion under forward/backward camera motion,
+      // while allowing tangent-plane variation proportional to lateral offset.
+      let lateralSpan = length(prevEyePosFromDepth.xy - eyePosCurr.xy);
+      let depthDelta = abs(length(prevEyePosFromDepth) - length(eyePosCurr));
+      let disocclusionThreshold = abs(eyePosCurr.z) * 0.01 + lateralSpan * 2.0;
       if (depthDelta > max(disocclusionThreshold, 1.0)) {
         return uv;
       }
@@ -349,6 +373,27 @@ fn reprojectUV(uv: vec2<f32>) -> vec2<f32> {
   return prevUV;
 }
 
+// Computes a normalized [0, 1] reactive mask that raises current-frame weight
+// on mirror/low-roughness specular reflections (water, glass), translucent
+// overlays/clouds, and high-frequency local contrast spikes.
+fn computeReactiveWeight(
+  uv: vec2<f32>,
+  currentSampleRGBA: vec4<f32>,
+  aabb: ColorAABB,
+) -> f32 {
+  var reactive: f32 = 0.0;
+  let gbuf = textureSampleLevel(gBufferNormalTex, linearSampler, uv, 0.0);
+  if (length(gbuf.xyz) >= 0.1) {
+    let specularMask = 1.0 - smoothstep(0.04, 0.25, clamp(gbuf.a, 0.0, 1.0));
+    reactive = max(reactive, specularMask * 0.7);
+  }
+  let translucentMask = 1.0 - smoothstep(0.85, 0.99, clamp(currentSampleRGBA.a, 0.0, 1.0));
+  reactive = max(reactive, translucentMask * 0.8);
+  let lumaSpan = rgbToLuminance(max(aabb.cMax - aabb.cMin, vec3<f32>(0.0)));
+  let contrastMask = clamp((lumaSpan - 0.18) * 1.5, 0.0, 0.6);
+  return clamp(max(reactive, contrastMask), 0.0, 1.0);
+}
+
 // Main resolve
 
 @fragment
@@ -360,7 +405,7 @@ fn fragmentMain(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<f3
   let unjitteredUV = uv - params.jitterOffset;
 
   // Sample current frame color (jittered render, but we unjitter the UV).
-  let currentSample = textureSampleLevel(currentColor, linearSampler, unjitteredUV, 0.0).rgb;
+  let currentSampleRGBA = textureSampleLevel(currentColor, linearSampler, unjitteredUV, 0.0);
 
   // Depth-based reprojection via RTE math. Falls back to identity UV on
   // invalid/disoccluded/sky pixels.
@@ -373,11 +418,18 @@ fn fragmentMain(@builtin(position) fragCoord: vec4<f32>) -> @location(0) vec4<f3
   let aabb = computeNeighborhoodAABB(unjitteredUV, texSize);
   let clampedHistory = clampToAABB(tonemapWeight(historySample), aabb);
 
+  let reactiveWeight = computeReactiveWeight(unjitteredUV, currentSampleRGBA, aabb);
+  let effectiveBlend = clamp(
+    params.blendWeight + reactiveWeight * clamp(params.reactiveStrength, 0.0, 1.0),
+    params.blendWeight,
+    0.85,
+  );
+
   // Blend in tonemapped space, then inverse-tonemap.
-  let blended = mix(clampedHistory, tonemapWeight(currentSample), params.blendWeight);
+  let blended = mix(clampedHistory, tonemapWeight(currentSampleRGBA.rgb), effectiveBlend);
   let result = inverseTonemapWeight(blended);
 
-  return vec4<f32>(result, 1.0);
+  return vec4<f32>(result, currentSampleRGBA.a);
 }
 
 // Fullscreen vertex shader (shared with other post-process effects)

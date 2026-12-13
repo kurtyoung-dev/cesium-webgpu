@@ -45,6 +45,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { transform } from "esbuild";
+import { bundle, SPLIT_COMPANIONS } from "./lib/engine-stub-bundler.mjs";
 import { shaderDefines } from "./lib/wgsl-variant.mjs";
 
 // Imported after wgsl-variant.mjs has run: the engine .ts modules name their
@@ -69,7 +70,8 @@ const PIPELINES_PATH =
   "packages/engine/Source/Renderer/WebGPU/WebGPUCloudMarchPipelines.ts";
 const FIXTURE = path.join(here, "fixtures", "cloud-march-features-base.json");
 const CAPTURE = process.env.CLOUD_MARCH_FEATURES_CAPTURE === "1";
-const { ShaderDefineHi, ShaderDefineExt, ShaderSourceId } = shaderDefines;
+const { ShaderDefineHi, ShaderDefineExt, ShaderDefineExt2, ShaderSourceId } =
+  shaderDefines;
 const EXT_SCALE = 0x100000000;
 const variantWord = (variant, word) =>
   word === "Ext" ? Math.floor(variant / EXT_SCALE) : variant % EXT_SCALE;
@@ -104,20 +106,12 @@ function sliceMarchFunctions(renderer) {
 }
 
 function worktreeRenderer() {
-  return [
-    RENDERER_PATH,
-    // The renderer's moved declarations live in these companions.
-    ...[
-      "WebGPUCloudCacheTypes.ts",
-      "WebGPUCloudBindGroupFactory.ts",
-      "WebGPUCloudDestroyLifecycle.ts",
-      "WebGPUCloudTemporalAndAttachments.ts",
-      "WebGPUCloudRegionalAndWeatherTextures.ts",
-      "WebGPUCloudShadowDispatch.ts",
-      "WebGPUCloudCompositeAndMaskPass.ts",
-    ].map((file) => path.posix.join(path.posix.dirname(RENDERER_PATH), file)),
-  ]
-    .map((file) => lf(fs.readFileSync(path.join(root, file), "utf8")))
+  const directory = path.dirname(RENDERER_PATH);
+  const host = path.basename(RENDERER_PATH, ".ts");
+  return [host, ...(SPLIT_COMPANIONS.get(host) ?? [])]
+    .map((stem) =>
+      lf(fs.readFileSync(path.join(root, directory, `${stem}.ts`), "utf8")),
+    )
     .join("\n");
 }
 
@@ -189,6 +183,48 @@ function currentHelper(relativePath, name, sources) {
   return source.slice(begin, end + 2).replace(/^export /, "");
 }
 
+function unownedMarchFrame(context) {
+  const frameState = { frameNumber: 1, passes: { render: true } };
+  const plan = {};
+  return {
+    attempt: { context, plan, view: null, frameNumber: frameState.frameNumber },
+    frameState,
+  };
+}
+
+// Bundle whole owners so the real pending map and preview state stay private to
+// the implementation. Only the recording shader module cache is supplied below.
+function marchOwners(pipelineSource) {
+  return bundle({
+    path: path.resolve(
+      root,
+      path.dirname(PIPELINES_PATH),
+      "CloudMarchFeatureHarness.ts",
+    ),
+    source: [
+      'export { cloudMarchRecipeKey, prepareCloudMarchVariant, requirePendingCloudMarch } from "./WebGPUCloudMarchPipelines.js";',
+      'export { requiresOrdinaryCloudMarch, selectCloudPreviewDraw, stageCloudPreview } from "./WebGPUCloudPreviewContinuity.js";',
+      'export { cloudScalarZeroSource, scalarZeroDraw, scalarZeroMarchHi } from "./WebGPUCloudScalarZeroMarch.js";',
+    ].join("\n"),
+    real: [
+      "WebGPUCloudMarchPipelines.ts",
+      "WebGPUCloudPreviewContinuity.ts",
+      "WebGPUCloudScalarZeroMarch.ts",
+      "WebGPUShaderDefines.ts",
+    ],
+    overrides: pipelineSource
+      ? [
+          {
+            basename: path.basename(PIPELINES_PATH),
+            label: "mutated march pipeline owner",
+            mutate: () => pipelineSource,
+          },
+        ]
+      : [],
+  });
+}
+const currentMarchOwners = marchOwners();
+
 // Actual production helpers share the renderer sandbox, including mutated
 // feature exports and FakeModules. The independent base keeps its inline code.
 async function buildHarness(marchSource, features, helperSources = {}) {
@@ -196,23 +232,24 @@ async function buildHarness(marchSource, features, helperSources = {}) {
     ? [
         currentHelper(RECIPE_PATH, "cloudMarchDefines", helperSources),
         currentHelper(RECIPE_PATH, "cloudMarchDefinesExt", helperSources),
-        currentHelper(
-          PIPELINES_PATH,
-          "prepareCloudMarchVariant",
-          helperSources,
-        ),
       ].join("\n")
     : "";
   const { code } = await transform(helpers + "\n" + marchSource, {
     loader: "ts",
     format: "cjs",
   });
+  const owners = helperSources[PIPELINES_PATH]
+    ? marchOwners(helperSources[PIPELINES_PATH])
+    : currentMarchOwners;
   const sandbox = {
+    ...(features && (await owners)),
     ...(features ?? {}),
+    unownedMarchFrame,
     WebGPUShaderModuleCache: FakeModules,
     performance: globalThis.performance,
     ShaderDefineHi,
     ShaderDefineExt,
+    ShaderDefineExt2,
     ShaderSourceId,
     CLOUD_QF_NOISE_BAKED,
     CLOUD_QF_MULTI_DECK,
@@ -222,10 +259,29 @@ async function buildHarness(marchSource, features, helperSources = {}) {
     CLOUD_TEMPORAL_RESET_RESOURCE: 8,
     console,
   };
-  return runInNewContext(
+  const fns = runInNewContext(
     `${code}\n({request: requestCloudMarchPipeline, select: selectCloudMarchPipeline});`,
     sandbox,
   );
+  if (!features) {
+    return fns;
+  }
+  return {
+    request: fns.request,
+    select(context, cache, format, progressive) {
+      const { attempt, frameState } = unownedMarchFrame(context);
+      return fns.select(
+        context,
+        cache,
+        format,
+        progressive,
+        attempt,
+        frameState,
+        null,
+        undefined,
+      );
+    },
+  };
 }
 
 // One call adapter per argument convention. `args` is {preview, moments,
@@ -407,7 +463,7 @@ function makeCache(spec, previewDrawn = false) {
     bindGroupLayout: {},
     marchPipelines: new Map(),
     marchRequestGuard: new WebGPUPipelineRequestGuard(),
-    marchModules: null,
+    marchModules: new FakeModules(),
     marchPipelineLayout: null,
     startupPreviewDrawn: previewDrawn,
     usingStartupPreview: false,
@@ -1474,11 +1530,11 @@ async function selectedEmissionHarness(
   const preparation = renderer.slice(start, end);
   const gate = selectedEmissionStatement(
     renderer,
-    "          const emitReconstruction =",
+    "    const emitReconstruction =",
   );
   const draw = selectedEmissionBlock(
     renderer,
-    "          if (!reusedPrimary) {",
+    "    if (!reusedPrimary) {",
     renderer.indexOf(gate),
   );
   // The engine builds the mask and shadow pipelines only while they are
@@ -1524,11 +1580,23 @@ const storageBuffer = () => ({});
 const CLOUD_MARCH_EMITTED_SLOT = 1;
 const CLOUD_OWNED_ATTACHMENTS = [{clearValue:{r:-1,g:0,b:0,a:0}}];
 const timedCloudPass = (_context,descriptor) => descriptor;
+const selectFixedLowCloudMarchPipeline = () => ({ fixedEligible: false, fixedPipeline: null });
 requestCloudMarchPipeline.frameCalls = {
-  prepare(context,cache,halfResActive,config) { ${preparation} return marchPipeline; },
-  draw(context,cache,attachmentsReady,reusedPrimary,encoder,bindGroup,spatialDraw = undefined) { ${gate} ${draw} return emitReconstruction; },
+  prepare(context,cache,halfResActive,config) {
+    const { attempt, frameState } = unownedMarchFrame(context);
+    const hdrDefine = 0, targetFormat = "bgra8unorm", weather = null, weatherCurrent = undefined;
+    ${preparation}
+    return marchPipeline;
+  },
+  draw(context,cache,attachmentsReady,reusedPrimary,encoder,bindGroup,spatialDraw = undefined) {
+    const { attempt, frameState } = unownedMarchFrame(context);
+    const config = {}, cloudPreset = { tier: 2 }, data = cache.uniformData, packed = undefined, proceduralCloudsSource = "", marchPipeline = undefined, uploadedQualityFlags = 0, CLOUD_QUALITY_FLAGS_SLOT = 74, scalarZeroSourceFactory = undefined, attemptView = null;
+    ${gate}
+    ${draw}
+    return emitReconstruction;
+  },
   nonColor(cache,device,requireMaskPipeline) { ${maskBlock} ${shadowBlock} return {mask:cache.maskPipeline,shadow:cache.shadowPipeline}; },
-  primary(context,cache,reuseRequested,reuseEmitDepth) { ${selectedEmissionStatement(renderer, "    const reuseMarchPipeline =")} return reuseMarchPipeline; },
+  primary(context,cache,reuseRequested,reuseEmitDepth) { const hdrDefine = 0; ${selectedEmissionStatement(renderer, "    const reuseMarchPipeline =")} return reuseMarchPipeline; },
 };`;
   const fns = await buildHarness(
     sliceMarchFunctions(renderer) + "\n" + extension,
@@ -1936,8 +2004,8 @@ test("selected emission Ext mutants: each is red on its own case", async () => {
     renderer,
     "? requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true, {\n          selectedDefinesHi: cache.selectedMarchDefinesHi,\n" +
       extLine +
-      "        })",
-    "? requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true)",
+      "        }, hdrDefine)",
+    "? requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true, undefined, hdrDefine)",
   );
   const inertFeatures = await mutatedFeatures([
     [
@@ -2108,7 +2176,7 @@ test("warm emission: once the ladder reaches the active recipe the warm request 
   const without = await warmEmissionTrace(
     replaceOnce(
       worktreeRenderer(),
-      "      requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true);\n",
+      "      requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true, undefined, hdrDefine);\n",
       "",
     ),
     true,
@@ -2119,9 +2187,9 @@ test("warm emission: once the ladder reaches the active recipe the warm request 
 test("warm emission mutants: each is red on its own case", async () => {
   const renderer = worktreeRenderer();
   const warm =
-    "      requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true);\n";
+    "      requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true, undefined, hdrDefine);\n";
   const bound =
-    "? requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true, {\n          selectedDefinesHi: cache.selectedMarchDefinesHi,\n          selectedDefinesExt: cache.selectedMarchDefinesExt,\n        })";
+    "? requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true, {\n          selectedDefinesHi: cache.selectedMarchDefinesHi,\n          selectedDefinesExt: cache.selectedMarchDefinesExt,\n        }, hdrDefine)";
   const mutants = [
     {
       name: "the warm request removed",
@@ -2133,7 +2201,7 @@ test("warm emission mutants: each is red on its own case", async () => {
       source: replaceOnce(
         renderer,
         warm,
-        "      cache.halfEmitPipeline = requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true);\n",
+        "      cache.halfEmitPipeline = requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true, undefined, hdrDefine);\n",
       ),
       verdicts: ["green", "green", "red"],
     },
@@ -2142,7 +2210,7 @@ test("warm emission mutants: each is red on its own case", async () => {
       source: replaceOnce(
         renderer,
         bound,
-        "? requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true)",
+        "? requestCloudMarchPipeline(context, cache, CLOUD_HALF_FORMAT, true, undefined, hdrDefine)",
       ),
       verdicts: ["red", "green", "red"],
     },
@@ -2322,8 +2390,8 @@ test("mutant: Ext forwarding, cache key, material fallback and primary reuse mad
         helpers: {
           [PIPELINES_PATH]: replaceOnce(
             pipelines,
-            "    definesHi,\n    definesExt,\n  );",
-            "    definesHi,\n    0,\n  );",
+            "    definesHi,\n    definesExt,\n    definesExt2,\n  );",
+            "    definesHi,\n    0,\n    definesExt2,\n  );",
           ),
         },
       }),
@@ -2335,8 +2403,8 @@ test("mutant: Ext forwarding, cache key, material fallback and primary reuse mad
         helpers: {
           [PIPELINES_PATH]: replaceOnce(
             pipelines,
-            '${definesExt ? `:ext=${definesExt}` : ""}',
-            "",
+            'const ordinaryKey = `${format}:${definesHi}${definesExt ? `:ext=${definesExt}` : ""}',
+            "const ordinaryKey = `${format}:${definesHi}",
           ),
         },
       }),

@@ -161,6 +161,19 @@ const AutomaticUniforms = {
   }),
 
   /**
+   * An automatic GLSL uniform representing the resolved opaque scene color
+   * snapshot captured before the translucent pass when transmissive models
+   * are present in the frame.
+   */
+  czm_transmissionTexture: new AutomaticUniform({
+    size: 1,
+    datatype: WebGLConstants.SAMPLER_2D,
+    getValue: function (uniformState) {
+      return uniformState.transmissionTexture;
+    },
+  }),
+
+  /**
    * An automatic GLSL uniform representing a texture containing edge IDs
    * from the 3D Tiles edge rendering pass. Used for edge detection and
    * avoiding z-fighting between edges and surfaces.

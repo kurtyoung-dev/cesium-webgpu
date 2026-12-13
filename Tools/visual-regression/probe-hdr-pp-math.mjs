@@ -239,19 +239,12 @@ async function runPass(hdrOn) {
     const v = window.viewer;
     const dev = v.scene.context._device || v.scene.context.device;
     if (!dev) return { skipped: "no device" };
+    // `_f16` variants are folded into the primary `.wgsl` files via
+    // `//>>ifdef SHADER_F16` and validated statically by `validate-f16-wgsl.mjs`.
     const hasF16 = dev.features.has("shader-f16");
-    const files = [
-      "ColorGrading.wgsl",
-      "FXAA.wgsl",
-      "ColorGrading_f16.wgsl",
-      "FXAA_f16.wgsl",
-    ];
+    const files = ["ColorGrading.wgsl", "FXAA.wgsl"];
     const results = [];
     for (const f of files) {
-      if (f.includes("_f16") && !hasF16) {
-        results.push({ file: f, skipped: "no shader-f16" });
-        continue;
-      }
       const src = await (
         await fetch(`/packages/engine/Source/Shaders/WebGPU/PostProcess/${f}`)
       ).text();

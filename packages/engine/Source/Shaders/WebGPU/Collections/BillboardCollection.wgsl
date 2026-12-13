@@ -35,6 +35,8 @@
 // WGSL treats the declared inputs as unused and the rasterizer ignores
 // the VB slots — cost is 80 bytes per instance of VRAM bandwidth only.
 
+override OVR_NEAR_DEPTH_NDC: f32 = 0.0;
+
 struct CameraUniforms {
   mvpRelativeToEye: mat4x4<f32>,
   // Inverse of the relative-to-eye model-view matrix: maps an eye-space
@@ -339,6 +341,7 @@ const QUAD_UVS = array<vec2<f32>, 6>(
 
 @vertex
 fn vertexMain(input: VertexInput) -> VertexOutput {
+  _ = OVR_NEAR_DEPTH_NDC;
   var output: VertexOutput;
 
   let show = input.miscFlags.x;
@@ -476,18 +479,18 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
     let disableRawDP = input.perInstanceFlags.x;
     if (disableRawDP < 0.0) {
       // Sentinel: always disable depth test.
-      clipPos.z = 0.0;
+      clipPos.z = clipPos.w * OVR_NEAR_DEPTH_NDC;
     } else if (disableRawDP != 0.0) {
       let disableDepthSqDP = disableRawDP * disableRawDP;
       if (camDistSq < disableDepthSqDP) {
-        clipPos.z = 0.0;
+        clipPos.z = clipPos.w * OVR_NEAR_DEPTH_NDC;
       }
     } else if (camera.minimumDisableDepthTestDistance != 0.0) {
       let frameMinSqDP =
         camera.minimumDisableDepthTestDistance *
         camera.minimumDisableDepthTestDistance;
       if (camDistSq < frameMinSqDP) {
-        clipPos.z = 0.0;
+        clipPos.z = clipPos.w * OVR_NEAR_DEPTH_NDC;
       }
     }
   }
@@ -567,7 +570,12 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
     );
     let depth1 = getGlobeNdcDepth(pClip1);
     let labelNdcZ1 = candidateGlobeCompareDepth(pClip1);
-    if (depth1 != 0.0 && labelNdcZ1 > depth1 + ndcBias) {
+    let occluded1 = select(
+      depth1 != 0.0 && (labelNdcZ1 > depth1 + ndcBias),
+      depth1 > 0.0 && (labelNdcZ1 < depth1 * 0.99),
+      (OVR_NEAR_DEPTH_NDC > 0.5),
+    );
+    if (occluded1) {
       // Anchor (BL) occluded — check sample point 2 (TL).
       let pClip2 = addScreenSpaceOffsetClip(
         anchorClip,
@@ -580,7 +588,12 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
       );
       let depth2 = getGlobeNdcDepth(pClip2);
       let labelNdcZ2 = candidateGlobeCompareDepth(pClip2);
-      if (depth2 != 0.0 && labelNdcZ2 > depth2 + ndcBias) {
+      let occluded2 = select(
+        depth2 != 0.0 && (labelNdcZ2 > depth2 + ndcBias),
+        depth2 > 0.0 && (labelNdcZ2 < depth2 * 0.99),
+        (OVR_NEAR_DEPTH_NDC > 0.5),
+      );
+      if (occluded2) {
         // Top-left occluded too — check sample point 3 (TR).
         let pClip3 = addScreenSpaceOffsetClip(
           anchorClip,
@@ -593,7 +606,12 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
         );
         let depth3 = getGlobeNdcDepth(pClip3);
         let labelNdcZ3 = candidateGlobeCompareDepth(pClip3);
-        if (depth3 != 0.0 && labelNdcZ3 > depth3 + ndcBias) {
+        let occluded3 = select(
+          depth3 != 0.0 && (labelNdcZ3 > depth3 + ndcBias),
+          depth3 > 0.0 && (labelNdcZ3 < depth3 * 0.99),
+          (OVR_NEAR_DEPTH_NDC > 0.5),
+        );
+        if (occluded3) {
           // ALL three sample points occluded → label fully behind
           // terrain → discard.
           clipPos = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -765,6 +783,7 @@ struct VelocityVertexOutput {
 
 @vertex
 fn vertexVelocityMain(input: VelocityVertexInput) -> VelocityVertexOutput {
+  _ = OVR_NEAR_DEPTH_NDC;
   var output: VelocityVertexOutput;
 
   let show = input.miscFlags.x;

@@ -2,6 +2,8 @@ import { defined } from "@cesium/core";
 import ManagedArray from "../Core/ManagedArray.js";
 import Cesium3DTileRefine from "./Cesium3DTileRefine.js";
 import Cesium3DTilesetTraversal from "./Cesium3DTilesetTraversal.js";
+import SceneMode from "./SceneMode.js";
+import { preCullTilesetChildrenObb } from "./WasmTilesetObbCuller.js";
 
 /**
  * Depth-first traversal that traverses all visible tiles and marks tiles for selection.
@@ -95,9 +97,29 @@ function updateAndPushChildren(tile, stack, frameState) {
   const replace = tile.refine === Cesium3DTileRefine.REPLACE;
   const { tileset, children } = tile;
   const { updateTile, loadTile, touchTile } = Cesium3DTilesetTraversal;
+  const checkRefines = replace && tile.hasRenderableContent;
+  const obbThreshold = tileset._wasmObbCullThreshold ?? 16;
+
+  if (
+    children.length >= obbThreshold &&
+    !checkRefines &&
+    !tileset.loadSiblings &&
+    frameState.mode === SceneMode.SCENE3D &&
+    !(defined(tileset.clippingPlanes) && tileset.clippingPlanes.enabled) &&
+    !(defined(tileset.clippingPolygons) && tileset.clippingPolygons.enabled) &&
+    !tileset.dynamicScreenSpaceError &&
+    defined(frameState.cullingVolume) &&
+    frameState.cullingVolume.planes.length === 6 &&
+    defined(frameState.camera)
+  ) {
+    preCullTilesetChildrenObb(tile, children, frameState);
+  }
 
   for (let i = 0; i < children.length; ++i) {
-    updateTile(children[i], frameState);
+    const child = children[i];
+    if (child._updatedVisibilityFrame !== tileset._updatedVisibilityFrame) {
+      updateTile(child, frameState);
+    }
   }
 
   // Sort by distance to take advantage of early Z and reduce artifacts for skipLevelOfDetail
@@ -105,7 +127,6 @@ function updateAndPushChildren(tile, stack, frameState) {
 
   // For traditional replacement refinement only refine if all children are loaded.
   // Empty tiles are exempt since it looks better if children stream in as they are loaded to fill the empty space.
-  const checkRefines = replace && tile.hasRenderableContent;
   let refines = true;
 
   let anyChildrenVisible = false;
@@ -288,5 +309,7 @@ function executeEmptyTraversal(root, frameState) {
 
   return root.hasEmptyContent || allDescendantsLoaded;
 }
+
+Cesium3DTilesetBaseTraversal._updateAndPushChildren = updateAndPushChildren;
 
 export default Cesium3DTilesetBaseTraversal;

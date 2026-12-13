@@ -35,7 +35,16 @@
  * @private
  */
 
+import {
+  getPackedGlobeDepthFormat,
+  getSceneDepthFormat,
+  isDeviceReverseZ,
+} from "./WebGPUDepthConfig.js";
+
 const COMPARE_AND_PACK_WGSL = /* wgsl */ `
+override OVR_REVERSE_Z: bool = false;
+override OVR_REVERSE_Z_FLOAT: bool = false;
+
 @group(0) @binding(0) var opaqueDepthTex: texture_depth_2d;
 @group(0) @binding(1) var translucentDepthTex: texture_depth_2d;
 @group(0) @binding(2) var samp: sampler;
@@ -56,14 +65,24 @@ fn vertexMain(@builtin(vertex_index) vi: u32) -> VertexOutput {
 }
 
 fn packDepth(d: f32) -> vec4<f32> {
+  if (OVR_REVERSE_Z_FLOAT) {
+    if (d <= 0.0) {
+      return vec4<f32>(0.0);
+    }
+    return vec4<f32>(d, 0.0, 0.0, 0.0);
+  }
+  if (OVR_REVERSE_Z && d <= 0.0) {
+    return vec4<f32>(0.0);
+  }
   // No-surface sentinel — WebGL's czm_packDepth is fract-based, so
   // packing the "skip" depth 1.0 yields exactly (0,0,0,0) and the
   // depth-sample classifiers' sky discard (unpack == 0.0) fires.
   // Mirror that here (the floor-based pack would emit ~0.004 instead).
-  if (d >= 1.0) {
+  if (!OVR_REVERSE_Z && d >= 1.0) {
     return vec4<f32>(0.0);
   }
-  let bits = vec4<f32>(1.0, 255.0, 65025.0, 16581375.0) * d;
+  let dc = min(d, 0.99999994);
+  let bits = vec4<f32>(1.0, 255.0, 65025.0, 16581375.0) * dc;
   let floored = floor(bits);
   let shifted = vec4<f32>(
     floored.x,
@@ -78,10 +97,11 @@ fn packDepth(d: f32) -> vec4<f32> {
 fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   let opaqueDepth = textureSample(opaqueDepthTex, samp, in.uv);
   var translucentDepth = textureSample(translucentDepthTex, samp, in.uv);
-  // Mirror WebGL CompareAndPackTranslucentDepth.glsl: when translucent
-  // is BEHIND opaque (depth value larger), force it to 1.0 so
-  // classification primitives skip it.
-  if (translucentDepth > opaqueDepth) {
+  if (OVR_REVERSE_Z) {
+    if (translucentDepth < opaqueDepth) {
+      translucentDepth = 0.0;
+    }
+  } else if (translucentDepth > opaqueDepth) {
     translucentDepth = 1.0;
   }
   return packDepth(translucentDepth);
@@ -114,6 +134,9 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
 // false, so the packed output is the scene depth — same end result as the
 // single-sample copy + pack would produce.
 const COMPARE_AND_PACK_MSAA_WGSL = /* wgsl */ `
+override OVR_REVERSE_Z: bool = false;
+override OVR_REVERSE_Z_FLOAT: bool = false;
+
 @group(0) @binding(0) var opaqueDepthTex: texture_depth_multisampled_2d;
 @group(0) @binding(1) var translucentDepthTex: texture_depth_multisampled_2d;
 
@@ -133,14 +156,24 @@ fn vertexMain(@builtin(vertex_index) vi: u32) -> VertexOutput {
 }
 
 fn packDepth(d: f32) -> vec4<f32> {
+  if (OVR_REVERSE_Z_FLOAT) {
+    if (d <= 0.0) {
+      return vec4<f32>(0.0);
+    }
+    return vec4<f32>(d, 0.0, 0.0, 0.0);
+  }
+  if (OVR_REVERSE_Z && d <= 0.0) {
+    return vec4<f32>(0.0);
+  }
   // No-surface sentinel — WebGL's czm_packDepth is fract-based, so
   // packing the "skip" depth 1.0 yields exactly (0,0,0,0) and the
   // depth-sample classifiers' sky discard (unpack == 0.0) fires.
   // Mirror that here (the floor-based pack would emit ~0.004 instead).
-  if (d >= 1.0) {
+  if (!OVR_REVERSE_Z && d >= 1.0) {
     return vec4<f32>(0.0);
   }
-  let bits = vec4<f32>(1.0, 255.0, 65025.0, 16581375.0) * d;
+  let dc = min(d, 0.99999994);
+  let bits = vec4<f32>(1.0, 255.0, 65025.0, 16581375.0) * dc;
   let floored = floor(bits);
   let shifted = vec4<f32>(
     floored.x,
@@ -156,7 +189,11 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   let coord = vec2<i32>(i32(in.position.x), i32(in.position.y));
   let opaqueDepth = textureLoad(opaqueDepthTex, coord, 0);
   var translucentDepth = textureLoad(translucentDepthTex, coord, 0);
-  if (translucentDepth > opaqueDepth) {
+  if (OVR_REVERSE_Z) {
+    if (translucentDepth < opaqueDepth) {
+      translucentDepth = 0.0;
+    }
+  } else if (translucentDepth > opaqueDepth) {
     translucentDepth = 1.0;
   }
   return packDepth(translucentDepth);
@@ -332,7 +369,7 @@ export class WebGPUTranslucentTileClassification {
     this._translucentDepthTexture = device.createTexture({
       label: "TranslucentTileClass_TranslucentDepth_1x",
       size: { width, height },
-      format: "depth24plus-stencil8",
+      format: getSceneDepthFormat(device),
       sampleCount: 1,
       usage:
         GPUTextureUsage.RENDER_ATTACHMENT |
@@ -349,7 +386,7 @@ export class WebGPUTranslucentTileClassification {
     this._packedDepthTexture = device.createTexture({
       label: "TranslucentTileClass_PackedDepth",
       size: { width, height },
-      format: "rgba8unorm",
+      format: getPackedGlobeDepthFormat(device),
       sampleCount: 1,
       usage:
         GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
@@ -689,6 +726,7 @@ export class WebGPUTranslucentTileClassification {
       ],
     });
 
+    const packedFormat = getPackedGlobeDepthFormat(device);
     this._packPipeline = device.createRenderPipeline({
       label: "TranslucentTileClass_PackPipeline",
       layout: device.createPipelineLayout({
@@ -701,7 +739,11 @@ export class WebGPUTranslucentTileClassification {
       fragment: {
         module: this._packShaderModule,
         entryPoint: "fragmentMain",
-        targets: [{ format: "rgba8unorm" }],
+        constants: {
+          OVR_REVERSE_Z: isDeviceReverseZ(device) ? 1 : 0,
+          OVR_REVERSE_Z_FLOAT: packedFormat === "rgba32float" ? 1 : 0,
+        },
+        targets: [{ format: packedFormat }],
       },
       primitive: { topology: "triangle-list" },
     });
@@ -748,6 +790,7 @@ export class WebGPUTranslucentTileClassification {
       ],
     });
 
+    const packedMSAAFormat = getPackedGlobeDepthFormat(device);
     this._packMSAAPipeline = device.createRenderPipeline({
       label: "TranslucentTileClass_PackMSAAPipeline",
       layout: device.createPipelineLayout({
@@ -760,7 +803,11 @@ export class WebGPUTranslucentTileClassification {
       fragment: {
         module: this._packMSAAShaderModule,
         entryPoint: "fragmentMain",
-        targets: [{ format: "rgba8unorm" }],
+        constants: {
+          OVR_REVERSE_Z: isDeviceReverseZ(device) ? 1 : 0,
+          OVR_REVERSE_Z_FLOAT: packedMSAAFormat === "rgba32float" ? 1 : 0,
+        },
+        targets: [{ format: packedMSAAFormat }],
       },
       primitive: { topology: "triangle-list" },
     });

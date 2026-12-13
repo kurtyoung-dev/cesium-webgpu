@@ -15,6 +15,16 @@ import {
   compareCommandOrdering,
   normalizeCommandOrderingList,
 } from "../Renderer/CommandOrdering.js";
+import WasmSortBridge from "./WasmSortBridge.js";
+
+let _sortBridge;
+
+function getSortBridge() {
+  if (!defined(_sortBridge)) {
+    _sortBridge = new WasmSortBridge();
+  }
+  return _sortBridge;
+}
 
 const scratchCart3 = new Cartesian3();
 
@@ -102,7 +112,24 @@ function executeTranslucentCommandsBackToFront(
   invertClassification,
 ) {
   normalizeCommandOrderingList(commands);
-  mergeSort(commands, backToFront, scene.camera.positionWC);
+  const sortBridge = getSortBridge();
+  const threshold = scene._wasmSortThresholdOverride ?? sortBridge.threshold;
+  let sortedByBridge = false;
+  if (commands.length >= threshold) {
+    if (!sortBridge.wasmReady) {
+      void sortBridge.loadWasm();
+    } else {
+      sortedByBridge = sortBridge.sortCommandsInPlace(
+        commands,
+        scene.camera.positionWC,
+        true,
+        false,
+      );
+    }
+  }
+  if (!sortedByBridge) {
+    mergeSort(commands, backToFront, scene.camera.positionWC);
+  }
 
   if (defined(invertClassification)) {
     executeFunction(invertClassification.unclassifiedCommand, scene, passState);
@@ -121,7 +148,24 @@ function executeTranslucentCommandsFrontToBack(
   invertClassification,
 ) {
   normalizeCommandOrderingList(commands);
-  mergeSort(commands, frontToBack, scene.camera.positionWC);
+  const sortBridge = getSortBridge();
+  const threshold = scene._wasmSortThresholdOverride ?? sortBridge.threshold;
+  let sortedByBridge = false;
+  if (commands.length >= threshold) {
+    if (!sortBridge.wasmReady) {
+      void sortBridge.loadWasm();
+    } else {
+      sortedByBridge = sortBridge.sortCommandsInPlace(
+        commands,
+        scene.camera.positionWC,
+        false,
+        true,
+      );
+    }
+  }
+  if (!sortedByBridge) {
+    mergeSort(commands, frontToBack, scene.camera.positionWC);
+  }
 
   if (defined(invertClassification)) {
     executeFunction(invertClassification.unclassifiedCommand, scene, passState);

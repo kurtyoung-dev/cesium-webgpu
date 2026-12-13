@@ -47,6 +47,7 @@ const SPLITS = {
     "WebGPUModelDerivedPipelineBuilders",
     "WebGPUModelMaterialBGLAndSamplers",
     "WebGPUModelVertexAndColorBuilders",
+    "WebGPUModelShaderComposition",
   ],
   MetadataWGSLPipelineStage: ["MetadataWGSLCodegenHelpers"],
 };
@@ -171,33 +172,39 @@ const READINGS = {
   },
   "WebGPUModelBuffersAndCustomShaders.ts": {
     applyCustomShaderTranslucency: {
-      main: "function | WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelPrimitiveResourcePrep.ts WebGPUModelRenderer.ts",
     },
     applyPrimitiveMetadataToPipelineCache: {
-      main: "function | WebGPUModelPrimitiveCacheBuilder.ts WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelPrimitiveCacheBuilder.ts WebGPUModelPrimitiveResourcePrep.ts",
     },
     createGPUTextureFromReader: {
       main: "function | WebGPUModelMaterialTextures.ts WebGPUModelPrimitiveCacheBuilder.ts WebGPUModelRenderer.ts",
     },
     createVertexBuffer: {
-      main: "function | WebGPUModelPrimitiveCacheBuilder.ts WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelPrimitiveCacheBuilder.ts WebGPUModelPrimitiveResourcePrep.ts",
     },
-    ensureJointMatricesBuffer: { main: "function | WebGPUModelRenderer.ts" },
+    ensureJointMatricesBuffer: { main: "function | WebGPUModelNodeSetup.ts" },
     ensureModelCustomShaderResources: {
-      main: "function | WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelFrameSetup.ts",
     },
     ensurePrevJointMatricesBuffer: {
-      main: "function | WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelNodeSetup.ts",
     },
     expandColorsToRGBA: {
-      main: "function | WebGPUModelPrimitiveCacheBuilder.ts WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelPrimitiveCacheBuilder.ts WebGPUModelPrimitiveDerivedAndEdges.ts",
     },
     getCustomShaderEntries: {
-      main: "function | WebGPUModelPrimitiveCacheBuilder.ts WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelPrimitiveCacheBuilder.ts WebGPUModelPrimitiveResourcePrep.ts",
     },
-    getGeometryAnnotationMask: { main: "function | WebGPUModelRenderer.ts" },
-    getPrimitiveGeometryView: { main: "function | WebGPUModelRenderer.ts" },
-    hasMaterialGenerationChanged: { main: "function | WebGPUModelRenderer.ts" },
+    getGeometryAnnotationMask: {
+      main: "function | WebGPUModelPrimitiveResourcePrep.ts",
+    },
+    getPrimitiveGeometryView: {
+      main: "function | WebGPUModelPrimitiveResourcePrep.ts",
+    },
+    hasMaterialGenerationChanged: {
+      main: "function | WebGPUModelPrimitiveResourcePrep.ts WebGPUModelRenderer.ts",
+    },
     isTextureOwnedByCompatibilityStub: {
       main: "function | WebGPUModelMaterialTextures.ts WebGPUModelPrimitiveCacheBuilder.ts",
     },
@@ -205,58 +212,71 @@ const READINGS = {
       reason:
         "used within its own module only; exported as the split laid it out",
     },
-    resolveCustomShaderAlphaMode: { main: "function | WebGPUModelRenderer.ts" },
+    resolveCustomShaderAlphaMode: {
+      main: "function | WebGPUModelPrimitiveResourcePrep.ts WebGPUModelRenderer.ts",
+    },
     shouldPrepareModelCustomShaderResources: {
-      main: "function | WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelFrameSetup.ts WebGPUModelRenderer.ts",
     },
   },
   "WebGPUModelCacheCleanup.ts": {
     destroyPrimitiveCacheResources: {
-      main: "function | WebGPUModelPrimitiveCacheBuilder.ts WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelPrimitiveCacheBuilder.ts WebGPUModelPrimitiveResourcePrep.ts",
     },
     destroyWebGPUModelResources: { main: "function | WebGPUModelRenderer.ts" },
     disposeWebGPUModelCache: {
-      main: "function | WebGPUModelMaterialTextures.ts WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelFrameSetup.ts WebGPUModelMaterialTextures.ts",
     },
   },
   "WebGPUModelCameraAndCapturePack.ts": {
-    acquireModelCameraBinding: { main: "function | WebGPUModelRenderer.ts" },
+    acquireModelCameraBinding: {
+      main: "function | WebGPUModelNodeSetup.ts WebGPUModelPrimitiveColorAndPick.ts",
+    },
     acquireModelLightSlice: {
       reason:
         "used within its own module only; exported as the split laid it out",
     },
-    computeModel2DBoundingVolume: { main: "function | WebGPUModelRenderer.ts" },
+    computeModel2DBoundingVolume: {
+      main: "function | WebGPUModelFrameSetup.ts",
+    },
     getOrCreateModelCaptureCommands: {
-      main: "function | WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelFrameSetup.ts WebGPUModelRenderer.ts",
     },
-    isIdentityMatrix4: { main: "function | WebGPUModelRenderer.ts" },
+    isIdentityMatrix4: { main: "function | WebGPUModelNodeSetup.ts" },
     overrideProject2DNormalMatrix: {
-      main: "function | WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelPrimitiveColorAndPick.ts",
     },
-    packCameraUniforms: { main: "function | WebGPUModelRenderer.ts" },
-    prepareModelViewLightSlice: { main: "function | WebGPUModelRenderer.ts" },
+    packCameraUniforms: {
+      main: "function | WebGPUModelNodeSetup.ts WebGPUModelPrimitiveColorAndPick.ts",
+    },
+    prepareModelViewLightSlice: {
+      main: "function | WebGPUModelNodeSetup.ts WebGPUModelPrimitiveColorAndPick.ts",
+    },
     preparePackedJointHistoryForFrame: {
-      main: "function | WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelNodeSetup.ts WebGPUModelRenderer.ts",
     },
     resolveModelCameraArenaOwner: {
       reason:
         "used within its own module only; exported as the split laid it out",
     },
     resolvePreviousMatrixForFrame: {
-      main: "function | WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelFrameSetup.ts WebGPUModelNodeSetup.ts WebGPUModelRenderer.ts",
     },
-    scratchCameraMC: { main: "object | WebGPUModelShadowAndCaptureHelpers.ts" },
+    scratchCameraMC: {
+      reason:
+        "retained as exported scratch object on companion module; tested directly below",
+    },
     scratchEncodedCamera: {
-      main: "object | WebGPUModelShadowAndCaptureHelpers.ts",
+      reason:
+        "retained as exported scratch object on companion module; tested directly below",
     },
-    scratchIdl2DModelMatrix: { main: "object | WebGPUModelRenderer.ts" },
-    scratchInverseModel: {
-      main: "object | WebGPUModelShadowAndCaptureHelpers.ts",
+    scratchIdl2DModelMatrix: { main: "object | WebGPUModelNodeSetup.ts" },
+    scratchNodeModelMatrix: { main: "object | WebGPUModelNodeSetup.ts" },
+    scratchPrevIdl2DModelMatrix: { main: "object | WebGPUModelNodeSetup.ts" },
+    scratchProject2DNodeWorld: { main: "object | WebGPUModelNodeSetup.ts" },
+    scratchProject2DWorldOrigin: {
+      main: "object | WebGPUModelFrameSetup.ts",
     },
-    scratchNodeModelMatrix: { main: "object | WebGPUModelRenderer.ts" },
-    scratchPrevIdl2DModelMatrix: { main: "object | WebGPUModelRenderer.ts" },
-    scratchProject2DNodeWorld: { main: "object | WebGPUModelRenderer.ts" },
-    scratchProject2DWorldOrigin: { main: "object | WebGPUModelRenderer.ts" },
   },
   "WebGPUModelIBLAndInstanceBindGroups.ts": {
     brdfLutEntries: {
@@ -275,12 +295,20 @@ const READINGS = {
         "used within its own module only; exported as the split laid it out",
     },
     getOrCreateMergedInstanceBindGroup: {
-      main: "function | WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelPrimitiveResourcePrep.ts WebGPUModelRenderer.ts",
     },
     getOrCreateMergedMaterialBindGroup: {
-      main: "function | WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelPrimitiveDerivedAndEdges.ts WebGPUModelPrimitiveResourcePrep.ts WebGPUModelRenderer.ts",
     },
-    getOrCreateModelIBLEntries: { main: "function | WebGPUModelRenderer.ts" },
+    getOrCreateModelIBLEntries: {
+      main: "function | WebGPUModelPrimitiveResourcePrep.ts WebGPUModelRenderer.ts",
+    },
+    isModelSceneSHActive: {
+      main: "function | WebGPUModelFrameSetup.ts",
+    },
+    preprocessModelSceneIBLSource: {
+      reason: "internal SH preprocessing helper exported for unit coverage",
+    },
     resolveModelIBL: {
       reason:
         "used within its own module only; exported as the split laid it out",
@@ -288,13 +316,19 @@ const READINGS = {
     resolveModelIBLSource: {
       main: "function | WebGPUModelMaterialAndLightPack.ts",
     },
+    syncModelSceneIBLSpecialization: {
+      main: "function | WebGPUModelFrameSetup.ts",
+    },
   },
   "WebGPUModelLightUniformPack.ts": {
     packIBLReferenceFrame: {
       main: "function | WebGPUModelMaterialAndLightPack.ts",
     },
+    packModelClipVectorOutlineTail: {
+      main: "function | WebGPUModelMaterialAndLightPack.ts",
+    },
     packPunctualLights: {
-      main: "function | WebGPUModelMaterialAndLightPack.ts WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelMaterialAndLightPack.ts",
     },
     packReflectionProxy: {
       main: "function | WebGPUModelMaterialAndLightPack.ts",
@@ -302,18 +336,26 @@ const READINGS = {
   },
   "WebGPUModelMaterialAndLightPack.ts": {
     createPackedMaterialUploadState: {
-      main: "function | WebGPUModelRenderer.ts WebGPUModelShadowAndCaptureHelpers.ts",
+      main: "function | WebGPUModelPrimitiveDerivedAndEdges.ts WebGPUModelPrimitiveResourcePrep.ts WebGPUModelRenderer.ts WebGPUModelShadowAndCaptureHelpers.ts",
+    },
+    packActiveWgslTileStyleUniforms: {
+      main: "function | WebGPUModelPrimitiveDerivedAndEdges.ts WebGPUModelPrimitiveResourcePrep.ts",
     },
     packLightUniforms: {
       main: "function | WebGPUModelCameraAndCapturePack.ts WebGPUModelRenderer.ts",
     },
-    packMaterialUniforms: { main: "function | WebGPUModelRenderer.ts" },
+    packMaterialUniforms: {
+      main: "function | WebGPUModelPrimitiveDerivedAndEdges.ts WebGPUModelPrimitiveResourcePrep.ts",
+    },
+    packPunctualLights: {
+      reason: "re-exported from WebGPUModelLightUniformPack.ts",
+    },
     resolveActiveModelCameraPosition: {
       reason:
         "used within its own module only; exported as the split laid it out",
     },
     uploadPackedMaterialUniformsIfChanged: {
-      main: "function | WebGPUModelRenderer.ts WebGPUModelShadowAndCaptureHelpers.ts",
+      main: "function | WebGPUModelPrimitiveDerivedAndEdges.ts WebGPUModelPrimitiveResourcePrep.ts WebGPUModelRenderer.ts WebGPUModelShadowAndCaptureHelpers.ts",
     },
     writeTextureTransform: {
       reason:
@@ -324,46 +366,75 @@ const READINGS = {
     createMaterialTextures: {
       main: "function | WebGPUModelPrimitiveCacheBuilder.ts WebGPUModelRenderer.ts",
     },
+    createModelSlotTextureView: {
+      main: "function | WebGPUModelPrimitiveCacheBuilder.ts",
+    },
+    createSrgbAwareTextureView: {
+      reason:
+        "used within its own module only; exported for internal helper sharing",
+    },
     destroyOwnedModelTextureBestEffort: {
       main: "function | WebGPUModelPrimitiveCacheBuilder.ts",
     },
-    disposeStaleWebGPUModelCache: { main: "function | WebGPUModelRenderer.ts" },
-    refreshDeferredModelTextures: { main: "function | WebGPUModelRenderer.ts" },
+    disposeStaleWebGPUModelCache: {
+      main: "function | WebGPUModelFrameSetup.ts WebGPUModelRenderer.ts",
+    },
+    refreshDeferredModelTextures: {
+      main: "function | WebGPUModelPrimitiveResourcePrep.ts WebGPUModelRenderer.ts",
+    },
     subscribeWebGPUModelCacheInvalidation: {
-      main: "function | WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelFrameSetup.ts",
     },
   },
   "WebGPUModelPrimitiveCacheBuilder.ts": {
-    ensurePrimitiveCache: { main: "function | WebGPUModelRenderer.ts" },
-    getModelTextureEntries: { main: "function | WebGPUModelRenderer.ts" },
+    ensurePrimitiveCache: {
+      main: "function | WebGPUModelPrimitiveResourcePrep.ts WebGPUModelRenderer.ts",
+    },
+    getModelTextureEntries: {
+      main: "function | WebGPUModelPrimitiveResourcePrep.ts",
+    },
   },
   "WebGPUModelPrimitiveDerivedAndEdges.ts": {
-    scratchEdgeLogLanes: { main: "object | WebGPUModelRenderer.ts" },
-    scratchEdgeMV: { main: "object | WebGPUModelRenderer.ts" },
-    scratchEdgeMVArray: { main: "object | WebGPUModelRenderer.ts" },
-    scratchEdgeMVP: { main: "object | WebGPUModelRenderer.ts" },
-    scratchEdgeMVPArray: { main: "object | WebGPUModelRenderer.ts" },
+    emitWebGPUModelPrimitiveDerivedAndEdges: {
+      main: "function | WebGPUModelRenderer.ts",
+    },
   },
   "WebGPUModelShadowAndCaptureHelpers.ts": {
     getCurrentModelLightShadowMap: {
-      main: "function | WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelFrameSetup.ts WebGPUModelRenderer.ts",
     },
-    getModelCommandShadowFlags: { main: "function | WebGPUModelRenderer.ts" },
-    getModelShadowCastLayout: { main: "function | WebGPUModelRenderer.ts" },
+    getModelCommandShadowFlags: {
+      main: "function | WebGPUModelFrameSetup.ts WebGPUModelRenderer.ts",
+    },
+    getModelShadowCastLayout: {
+      main: "function | WebGPUModelPrimitiveColorAndPick.ts WebGPUModelRenderer.ts",
+    },
     getStyledTranslucentModelShadowFlags: {
-      main: "function | WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelFrameSetup.ts WebGPUModelRenderer.ts",
     },
-    isModelShadowCastingActive: { main: "function | WebGPUModelRenderer.ts" },
-    isModelShadowPassActive: { main: "function | WebGPUModelRenderer.ts" },
-    isModelShadowReceivingActive: { main: "function | WebGPUModelRenderer.ts" },
-    updateModelShadowCastUniform: { main: "function | WebGPUModelRenderer.ts" },
+    isModelShadowCastingActive: {
+      main: "function | WebGPUModelFrameSetup.ts WebGPUModelRenderer.ts",
+    },
+    isModelShadowPassActive: {
+      main: "function | WebGPUModelFrameSetup.ts",
+    },
+    isModelShadowReceivingActive: {
+      main: "function | WebGPUModelFrameSetup.ts WebGPUModelRenderer.ts",
+    },
+    updateModelShadowCastUniform: {
+      main: "function | WebGPUModelPrimitiveColorAndPick.ts WebGPUModelRenderer.ts",
+    },
     upsertModelCapturePublishEntry: {
-      main: "function | WebGPUModelRenderer.ts",
+      main: "function | WebGPUModelFrameSetup.ts",
     },
   },
   "WebGPUModelStageTypesAndConstants.ts": {
-    CAMERA_UNIFORM_SIZE: { main: "number | WebGPUModelRenderer.ts" },
-    FLAG_HAS_INSTANCING: { main: "number | WebGPUModelRenderer.ts" },
+    CAMERA_UNIFORM_SIZE: {
+      reason: "imported through the export * of WebGPUModelTypes, read there",
+    },
+    FLAG_HAS_INSTANCING: {
+      reason: "imported through the export * of WebGPUModelTypes, read there",
+    },
     FLAG_HAS_KHR_MASK: {
       reason:
         "used within its own module only; exported as the split laid it out",
@@ -374,17 +445,19 @@ const READINGS = {
     LIGHT_UNIFORM_SIZE: {
       reason: "imported through the export * of WebGPUModelTypes, read there",
     },
-    MATERIAL_UNIFORM_SIZE: { main: "number | WebGPUModelRenderer.ts" },
+    MATERIAL_UNIFORM_SIZE: {
+      reason: "imported through the export * of WebGPUModelTypes, read there",
+    },
     computeMaterialDefines: {
       reason: "imported through the export * of WebGPUModelTypes, read there",
     },
   },
   "WebGPUModelTypes.ts": {
     CAMERA_UNIFORM_SIZE: {
-      main: "number | WebGPUModelCameraAndCapturePack.ts",
+      main: "number | WebGPUModelCameraAndCapturePack.ts WebGPUModelNodeSetup.ts WebGPUModelPrimitiveColorAndPick.ts",
     },
     FLAG_HAS_INSTANCING: {
-      reason: "re-exported from WebGPUModelStageTypesAndConstants, read there",
+      main: "number | WebGPUModelPrimitiveDerivedAndEdges.ts WebGPUModelPrimitiveResourcePrep.ts",
     },
     FLAG_HAS_KHR_MASK: {
       reason: "re-exported from WebGPUModelStageTypesAndConstants, read there",
@@ -392,14 +465,16 @@ const READINGS = {
     FLAG_HAS_SKINNING: { main: "number | WebGPUModelMaterialAndLightPack.ts" },
     LIGHT_UNIFORM_SIZE: { main: "number | WebGPUModelCameraAndCapturePack.ts" },
     MATERIAL_UNIFORM_SIZE: {
-      reason: "re-exported from WebGPUModelStageTypesAndConstants, read there",
+      main: "number | WebGPUModelPrimitiveDerivedAndEdges.ts WebGPUModelPrimitiveResourcePrep.ts",
     },
-    MERGED_MATERIAL_SLOT_PRIMARY: { main: "number | WebGPUModelRenderer.ts" },
+    MERGED_MATERIAL_SLOT_PRIMARY: {
+      main: "number | WebGPUModelPrimitiveResourcePrep.ts",
+    },
     MERGED_MATERIAL_SLOT_SILHOUETTE: {
-      main: "number | WebGPUModelIBLAndInstanceBindGroups.ts WebGPUModelRenderer.ts",
+      main: "number | WebGPUModelIBLAndInstanceBindGroups.ts WebGPUModelPrimitiveDerivedAndEdges.ts",
     },
     MERGED_MATERIAL_SLOT_TRANSLUCENT: {
-      main: "number | WebGPUModelIBLAndInstanceBindGroups.ts WebGPUModelRenderer.ts",
+      main: "number | WebGPUModelIBLAndInstanceBindGroups.ts WebGPUModelPrimitiveDerivedAndEdges.ts",
     },
     computeMaterialDefines: {
       main: "function | WebGPUModelPrimitiveCacheBuilder.ts",
@@ -427,6 +502,9 @@ const READINGS = {
     getPickPrecisePass2VariantPipeline: {
       main: "function | WebGPUModelPipelineCache.ts",
     },
+    getPickVariantPipeline: {
+      main: "function | WebGPUModelPipelineCache.ts",
+    },
     getSilhouetteColorVariantPipeline: {
       main: "function | WebGPUModelPipelineCache.ts",
     },
@@ -437,11 +515,17 @@ const READINGS = {
       main: "function | WebGPUModelPipelineCache.ts",
     },
     updateModelColorFlag: { main: "function | WebGPUModelPipelineCache.ts" },
+    updateModelDiscardGuards: {
+      main: "function | WebGPUModelPipelineCache.ts",
+    },
     updateModelLogDepth: { main: "function | WebGPUModelPipelineCache.ts" },
     updateModelPickLogDepth: { main: "function | WebGPUModelPipelineCache.ts" },
     updateModelSceneFormat: { main: "function | WebGPUModelPipelineCache.ts" },
     updateModelSilhouette: { main: "function | WebGPUModelPipelineCache.ts" },
     updateModelSplit: { main: "function | WebGPUModelPipelineCache.ts" },
+    updateModelWaterSceneVolume: {
+      main: "function | WebGPUModelPipelineCache.ts",
+    },
   },
   "WebGPUModelDerivedPipelineBuilders.ts": {
     clampToPickFormat: {
@@ -459,7 +543,9 @@ const READINGS = {
     createPickMetadataPipeline: {
       main: "function | WebGPUModelVariantStateAndGetters.ts",
     },
-    createPickPipeline: { main: "function | WebGPUModelPipelineCache.ts" },
+    createPickPipeline: {
+      main: "function | WebGPUModelVariantStateAndGetters.ts",
+    },
     createPickPrecisePass1Pipeline: {
       main: "function | WebGPUModelVariantStateAndGetters.ts",
     },
@@ -472,30 +558,39 @@ const READINGS = {
     },
   },
   "WebGPUModelMaterialBGLAndSamplers.ts": {
+    BGL_FLAG_IMAGERY_DRAPING: { main: "number | WebGPUModelPipelineCache.ts" },
     KHR_BINDING_MANIFEST: {
       reason:
         "used within its own module only; exported as the split laid it out",
     },
     MATERIAL_DEFINE_MASK: { main: "number | WebGPUModelPipelineCache.ts" },
-    _mapGLFilter: { main: "function | WebGPUModelPipelineCache.ts" },
-    _mapGLMinFilter: { main: "function | WebGPUModelPipelineCache.ts" },
-    _mapGLWrap: { main: "function | WebGPUModelPipelineCache.ts" },
     buildMaterialBGL: { main: "function | WebGPUModelPipelineCache.ts" },
+    buildModelPropertyTableEntries: {
+      main: "function | WebGPUModelPipelineCache.ts",
+    },
+    buildModelPropertyTextureEntries: {
+      main: "function | WebGPUModelPipelineCache.ts",
+    },
     computeKey: {
       main: "function | WebGPUModelPipelineCache.ts WebGPUModelVariantStateAndGetters.ts",
     },
+    resolveModelSamplerForReader: {
+      main: "function | WebGPUModelPipelineCache.ts",
+    },
     topologyVariantKey: {
-      main: "function | WebGPUModelPipelineCache.ts WebGPUModelVariantStateAndGetters.ts",
+      main: "function | WebGPUModelPipelineCache.ts WebGPUModelShaderComposition.ts WebGPUModelVariantStateAndGetters.ts",
     },
   },
   "WebGPUModelVertexAndColorBuilders.ts": {
     ALPHA_BLEND: {
-      main: "number | WebGPUModelPipelineCache.ts WebGPUModelVariantStateAndGetters.ts",
+      main: "number | WebGPUModelDerivedPipelineBuilders.ts WebGPUModelPipelineCache.ts WebGPUModelVariantStateAndGetters.ts",
     },
-    ALPHA_MASK: { main: "number | WebGPUModelPipelineCache.ts" },
+    ALPHA_MASK: {
+      main: "number | WebGPUModelDerivedPipelineBuilders.ts WebGPUModelPipelineCache.ts",
+    },
     ALPHA_OPAQUE: { main: "number | WebGPUModelPipelineCache.ts" },
     buildColorPipelineDescriptor: {
-      main: "function | WebGPUModelPipelineCache.ts",
+      main: "function | WebGPUModelPipelineCache.ts WebGPUModelShaderComposition.ts",
     },
     createPipeline: { main: "function | WebGPUModelVariantStateAndGetters.ts" },
     createSilhouetteColorPipeline: {
@@ -506,6 +601,27 @@ const READINGS = {
     },
     createVertexBufferLayout: {
       main: "function | WebGPUModelDerivedPipelineBuilders.ts",
+    },
+  },
+  "WebGPUModelShaderComposition.ts": {
+    assignModelPoolDefaultAliases: {
+      main: "function | WebGPUModelPipelineCache.ts",
+    },
+    buildModelOITColorConfig: {
+      main: "function | WebGPUModelPipelineCache.ts",
+    },
+    composeModelColorShaderSource: {
+      main: "function | WebGPUModelPipelineCache.ts",
+    },
+    getModelShaderModuleCache: {
+      reason:
+        "per-device cache helper exported alongside composeModelColorShaderSource",
+    },
+    getOrCreateModelErrorPipeline: {
+      main: "function | WebGPUModelPipelineCache.ts",
+    },
+    getOrCreateModelShaderModule: {
+      main: "function | WebGPUModelPipelineCache.ts",
     },
   },
 };
@@ -549,18 +665,10 @@ const OBJECT_SHAPES = {
     scratchCameraMC: CARTESIAN3,
     scratchEncodedCamera: ENCODED,
     scratchIdl2DModelMatrix: zeros(16),
-    scratchInverseModel: zeros(16),
     scratchNodeModelMatrix: zeros(16),
     scratchPrevIdl2DModelMatrix: zeros(16),
     scratchProject2DNodeWorld: zeros(16),
     scratchProject2DWorldOrigin: CARTESIAN3,
-  },
-  "WebGPUModelPrimitiveDerivedAndEdges.ts": {
-    scratchEdgeLogLanes: zeros(60),
-    scratchEdgeMV: zeros(16),
-    scratchEdgeMVArray: zeros(16),
-    scratchEdgeMVP: zeros(16),
-    scratchEdgeMVPArray: zeros(16),
   },
 };
 for (const [moduleName, shapes] of Object.entries(OBJECT_SHAPES)) {
@@ -671,10 +779,12 @@ test("the comment-marker clean list certifies every file the moved text lives in
 
 // The tool files that key a moved source sentinel by the file holding it.
 const BATCH_FILES = new Map(
-  [...Object.keys(SPLITS), ...COMPANIONS].map((stem) => [
-    path.basename(fileOf(stem)),
-    read(fileOf(stem)),
-  ]),
+  [
+    ...Object.keys(SPLITS),
+    ...COMPANIONS,
+    "WebGPUModelFrameSetup",
+    "WebGPUModelPrimitiveColorAndPick",
+  ].map((stem) => [path.basename(fileOf(stem)), read(fileOf(stem))]),
 );
 function keyedRows(file, pattern) {
   return [...read(path.join(root, file)).matchAll(pattern)].filter(

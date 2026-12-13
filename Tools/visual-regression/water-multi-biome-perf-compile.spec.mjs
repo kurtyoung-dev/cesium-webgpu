@@ -936,10 +936,49 @@ test("7. Phases 15-17: 3-cascade OceanSurface.wgsl & radial CDLOD grid, Subnauti
     ),
     "utf8",
   );
+  const oceanDrawUniformsSrc = fs.readFileSync(
+    path.join(
+      ROOT,
+      "packages/engine/Source/Renderer/WebGPU/WebGPUOceanDrawUniforms.ts",
+    ),
+    "utf8",
+  );
+  const oceanLifecycleSrc = fs.readFileSync(
+    path.join(
+      ROOT,
+      "packages/engine/Source/Renderer/WebGPU/WebGPUOceanLifecycle.ts",
+    ),
+    "utf8",
+  );
   assert.match(
     oceanRendererSrc,
-    /cdlodRadialX\s*=\s*Math\.sign\(tx\)\s*\*\s*\(0\.35\s*\*\s*Math\.abs\(tx\)\s*\+\s*0\.65\s*\*\s*tx\s*\*\s*tx\)\s*;/,
-    "WebGPUOceanRenderer.createGrid must apply [-1, 1] radial quadratic CDLOD vertex grading (6 km extent for patchExtent = 3000 m)",
+    /import\s*\{[\s\S]*?\bcreateOceanGrid\b[\s\S]*?\}\s*from\s*"\.\/WebGPUOceanDrawUniforms\.js";/,
+    "WebGPUOceanRenderer.ts must import createOceanGrid from WebGPUOceanDrawUniforms.ts",
+  );
+  assert.match(
+    oceanDrawUniformsSrc,
+    /\bcreateOceanGrid\b/,
+    "WebGPUOceanDrawUniforms.ts must export or re-export createOceanGrid",
+  );
+  assert.match(
+    oceanRendererSrc,
+    /\bcreateOceanGrid\(device,\s*cache\);/,
+    "WebGPUOceanRenderer.ts must invoke createOceanGrid(device, cache)",
+  );
+  assert.match(
+    oceanLifecycleSrc,
+    /const\s+cdlodRadialY\s*=\s*Math\.sign\(ty\)\s*\*\s*\(0\.35\s*\*\s*Math\.abs\(ty\)\s*\+\s*0\.65\s*\*\s*ty\s*\*\s*ty\);/,
+    "WebGPUOceanLifecycle.createOceanGrid must apply [-1, 1] radial quadratic CDLOD Y grading",
+  );
+  assert.match(
+    oceanLifecycleSrc,
+    /verts\[vi\+\+\]\s*=\s*Math\.sign\(tx\)\s*\*\s*\(0\.35\s*\*\s*Math\.abs\(tx\)\s*\+\s*0\.65\s*\*\s*tx\s*\*\s*tx\);/,
+    "WebGPUOceanLifecycle.createOceanGrid must apply [-1, 1] radial quadratic CDLOD X grading",
+  );
+  assert.match(
+    oceanLifecycleSrc,
+    /if\s*\(\(\(i\s*\+\s*j\)\s*&\s*1\)\s*===\s*0\)/,
+    "WebGPUOceanLifecycle.createOceanGrid must alternate quad diagonal parity across checkerboard cells",
   );
 
   const oceanSurfaceWgslPath = path.join(

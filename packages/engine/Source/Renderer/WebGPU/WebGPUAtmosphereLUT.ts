@@ -154,6 +154,16 @@ export interface AtmosphereLUTHost {
     entryPoint?: string,
     bindGroupLayouts?: GPUBindGroupLayout[],
   ): void;
+  dispatchComputeIfReady?(
+    encoder: GPUCommandEncoder,
+    taskType: ComputeTaskTypeValue,
+    bindGroups: { index: number; bindGroup: GPUBindGroup }[],
+    workgroupCountX: number,
+    workgroupCountY: number,
+    workgroupCountZ: number,
+    entryPoint?: string,
+    bindGroupLayouts?: GPUBindGroupLayout[],
+  ): boolean;
 }
 
 export function ensureAtmosphereLUTResources(
@@ -334,6 +344,16 @@ export function dispatchAtmosphereLUT(
     // It is a pure absorber in every Beer-Lambert extinction factor. Omitting
     // it selects `[0, 0, 0]`, whose `exp(-0)` factor is the identity.
     ozoneCoefficient?: [number, number, number];
+    // Observer altitude above innerRadius (m) for altitude-aware skyView/MS LUTs.
+    observerAltitude?: number;
+    // Lambertian ground albedo [0, 1] for Hillaire multi-scattering ground bounce.
+    groundAlbedo?: number;
+    // Enable Jendersie & d'Eon (2023) Draine Mie phase approximation inside LUTs.
+    improvedMiePhase?: boolean;
+    // Enable Hillaire (2020) spherical multi-scattering gather + ground bounce.
+    sphericalMultiScatter?: boolean;
+    // King depolarization factor rhoN in [0, 0.5] (0 = classic Rayleigh phase).
+    rayleighDepolarization?: number;
   },
   target: "sun" | "moon" = "sun",
 ): boolean {
@@ -362,9 +382,11 @@ export function dispatchAtmosphereLUT(
   f[8] = params.rayleighCoefficient[0];
   f[9] = params.rayleighCoefficient[1];
   f[10] = params.rayleighCoefficient[2];
+  f[11] = Math.max(0.0, params.observerAltitude ?? 0.0);
   f[12] = params.mieCoefficient[0];
   f[13] = params.mieCoefficient[1];
   f[14] = params.mieCoefficient[2];
+  f[15] = Math.max(0.0, Math.min(1.0, params.groundAlbedo ?? 0.3));
   f[16] = params.sunDirection[0];
   f[17] = params.sunDirection[1];
   f[18] = params.sunDirection[2];
@@ -377,12 +399,19 @@ export function dispatchAtmosphereLUT(
       : params.sunDirection[1];
   // The ozone coefficient begins at float offset 20, the next 16-byte
   // boundary after `sunCosZenith`; `[0, 0, 0]` gives identity extinction.
-  // `f[23]` is `_pad3`.
+  // `f[23]` packs phaseControl (bit 0 = Draine Mie, bit 1 = spherical MS, fract = rhoN).
   const ozone = params.ozoneCoefficient;
   f[20] = ozone !== undefined ? ozone[0] : 0.0;
   f[21] = ozone !== undefined ? ozone[1] : 0.0;
   f[22] = ozone !== undefined ? ozone[2] : 0.0;
-  f[23] = 0.0;
+  const rhoN = Math.max(
+    0.0,
+    Math.min(0.5, params.rayleighDepolarization ?? 0.0),
+  );
+  const phaseFlags =
+    (params.improvedMiePhase ? 1.0 : 0.0) +
+    (params.sphericalMultiScatter ? 2.0 : 0.0);
+  f[23] = phaseFlags + rhoN;
 
   device.queue.writeBuffer(
     paramsBuffer,
@@ -437,28 +466,54 @@ export function dispatchAtmosphereLUT(
   // `layout: "auto"` derives a different bind-group layout that rejects the
   // sun and moon groups created from `AtmosphereLUT_BGL`.
   const baseLayouts = [lut.bindGroupLayout];
-  host.dispatchCompute(
-    encoder,
-    ComputeTaskType.ATMOSPHERE_LUT,
-    [{ index: 0, bindGroup: targetBindGroup }],
-    wgsX,
-    wgsT,
-    1,
-    "computeTransmittance",
-    baseLayouts,
-  );
-  host.dispatchCompute(
-    encoder,
-    ComputeTaskType.ATMOSPHERE_LUT,
-    [{ index: 0, bindGroup: targetBindGroup }],
-    wgsX,
-    wgsI,
-    1,
-    "computeInscatter",
-    baseLayouts,
-  );
+  const baseBg = [{ index: 0, bindGroup: targetBindGroup }];
+  let tOk = true;
+  let iOk = true;
+  if (typeof host.dispatchComputeIfReady === "function") {
+    tOk = host.dispatchComputeIfReady(
+      encoder,
+      ComputeTaskType.ATMOSPHERE_LUT,
+      baseBg,
+      wgsX,
+      wgsT,
+      1,
+      "computeTransmittance",
+      baseLayouts,
+    );
+    iOk = host.dispatchComputeIfReady(
+      encoder,
+      ComputeTaskType.ATMOSPHERE_LUT,
+      baseBg,
+      wgsX,
+      wgsI,
+      1,
+      "computeInscatter",
+      baseLayouts,
+    );
+  } else {
+    host.dispatchCompute(
+      encoder,
+      ComputeTaskType.ATMOSPHERE_LUT,
+      baseBg,
+      wgsX,
+      wgsT,
+      1,
+      "computeTransmittance",
+      baseLayouts,
+    );
+    host.dispatchCompute(
+      encoder,
+      ComputeTaskType.ATMOSPHERE_LUT,
+      baseBg,
+      wgsX,
+      wgsI,
+      1,
+      "computeInscatter",
+      baseLayouts,
+    );
+  }
 
-  return true;
+  return tOk && iOk;
 }
 
 /**
@@ -562,41 +617,72 @@ export function dispatchAtmosphereExtendedLUT(
     { index: 0, bindGroup: lut.emptyGroup0BindGroup },
     { index: 1, bindGroup: lut.extendedBindGroup },
   ];
-  host.dispatchCompute(
-    encoder,
-    ComputeTaskType.ATMOSPHERE_LUT,
-    extendedGroups,
-    wgsX,
-    wgsMS,
-    1,
-    "computeMultipleScattering",
-    extendedLayouts,
-  );
-  host.dispatchCompute(
-    encoder,
-    ComputeTaskType.ATMOSPHERE_LUT,
-    extendedGroups,
-    wgsX,
-    wgsIrr,
-    1,
-    "computeIrradiance",
-    extendedLayouts,
-  );
+  let msOk = true;
+  let irrOk = true;
+  let svOk = true;
+  if (typeof host.dispatchComputeIfReady === "function") {
+    msOk = host.dispatchComputeIfReady(
+      encoder,
+      ComputeTaskType.ATMOSPHERE_LUT,
+      extendedGroups,
+      wgsX,
+      wgsMS,
+      1,
+      "computeMultipleScattering",
+      extendedLayouts,
+    );
+    irrOk = host.dispatchComputeIfReady(
+      encoder,
+      ComputeTaskType.ATMOSPHERE_LUT,
+      extendedGroups,
+      wgsX,
+      wgsIrr,
+      1,
+      "computeIrradiance",
+      extendedLayouts,
+    );
+    svOk = host.dispatchComputeIfReady(
+      encoder,
+      ComputeTaskType.ATMOSPHERE_LUT,
+      extendedGroups,
+      wgsX,
+      wgsMS,
+      1,
+      "computeSkyView",
+      extendedLayouts,
+    );
+  } else {
+    host.dispatchCompute(
+      encoder,
+      ComputeTaskType.ATMOSPHERE_LUT,
+      extendedGroups,
+      wgsX,
+      wgsMS,
+      1,
+      "computeMultipleScattering",
+      extendedLayouts,
+    );
+    host.dispatchCompute(
+      encoder,
+      ComputeTaskType.ATMOSPHERE_LUT,
+      extendedGroups,
+      wgsX,
+      wgsIrr,
+      1,
+      "computeIrradiance",
+      extendedLayouts,
+    );
+    host.dispatchCompute(
+      encoder,
+      ComputeTaskType.ATMOSPHERE_LUT,
+      extendedGroups,
+      wgsX,
+      wgsMS,
+      1,
+      "computeSkyView",
+      extendedLayouts,
+    );
+  }
 
-  // The sun-relative sky-view LUT uses the inscatter-height workgroup grid.
-  // It reads transmittance and scattering constants from the shared extension
-  // bind group, writes binding 6, and is sampled only when
-  // `skyAtmosphere.useScatteringLut` is enabled.
-  host.dispatchCompute(
-    encoder,
-    ComputeTaskType.ATMOSPHERE_LUT,
-    extendedGroups,
-    wgsX,
-    wgsMS,
-    1,
-    "computeSkyView",
-    extendedLayouts,
-  );
-
-  return true;
+  return msOk && irrOk && svOk;
 }

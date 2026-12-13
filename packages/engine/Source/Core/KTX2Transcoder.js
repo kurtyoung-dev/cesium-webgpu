@@ -1,5 +1,6 @@
 import { Check, RuntimeError, defined } from "@cesium/core";
 import CompressedTextureBuffer from "./CompressedTextureBuffer.js";
+import FeatureDetection from "./FeatureDetection.js";
 import TaskProcessor from "./TaskProcessor.js";
 
 /**
@@ -12,6 +13,7 @@ function KTX2Transcoder() {}
 KTX2Transcoder._transcodeTaskProcessor = new TaskProcessor(
   "transcodeKTX2",
   Number.POSITIVE_INFINITY, // KTX2 transcoding is used in place of Resource.fetchImage, so it can't reject as "just soooo busy right now"
+  Math.min(Math.max(FeatureDetection.hardwareConcurrency - 1, 1), 4),
 );
 
 KTX2Transcoder._readyPromise = undefined;
@@ -20,6 +22,8 @@ function makeReadyPromise() {
   const readyPromise = KTX2Transcoder._transcodeTaskProcessor
     .initWebAssemblyModule({
       wasmBinaryFile: "ThirdParty/basis_transcoder.wasm",
+      compileStreaming: true,
+      compileOnMainThread: true,
     })
     .then(function (result) {
       if (result) {

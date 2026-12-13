@@ -36,6 +36,8 @@
  * @private
  */
 
+import type { ShaderDefineLoMask } from "./WebGPUShaderDefines.js";
+import { preprocess } from "./WebGPUShaderPreprocessor.js";
 import ContactShadowsShaderWGSL from "../../Shaders/WebGPU/PostProcess/ContactShadows.js";
 import {
   makeBindGroupLayout,
@@ -45,6 +47,8 @@ import {
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
+import { createRenderPipelinePreferAsync } from "./WebGPUPostProcessEffects.js";
+import { isDeviceReverseZ } from "./WebGPUDeviceInvalidationBus.js";
 
 // inverseProjection(16) + projection(16) + sunDirEC(4) + params(4) +
 // texelSize(4) = 44 floats. Pad to 256-byte UBO alignment minimum.
@@ -59,7 +63,10 @@ interface ContactShadowBindGroupEntry {
 }
 
 export interface ContactShadowsCache {
+  device: GPUDevice | null;
   pipeline: GPURenderPipeline | null;
+  pipelineEpoch: number;
+  pipelineFormat?: GPUTextureFormat;
   uniformBuffer: GPUBuffer | null;
   bindGroupLayout: GPUBindGroupLayout | null;
   sampler: GPUSampler | null;
@@ -78,7 +85,9 @@ function ensureCache(context: CesiumGraphicsContext): ContactShadowsCache {
   };
   if (!ctx._contactShadowsCache) {
     ctx._contactShadowsCache = {
+      device: null,
       pipeline: null,
+      pipelineEpoch: 0,
       uniformBuffer: null,
       bindGroupLayout: null,
       sampler: null,
@@ -96,53 +105,71 @@ function initializePipeline(
   cache: ContactShadowsCache,
   canvasFormat: GPUTextureFormat,
 ): void {
-  if (cache.initialized) return;
+  if (cache.initialized && cache.pipelineFormat === canvasFormat) {
+    return;
+  }
 
   const shaderModule = device.createShaderModule({
     label: "ContactShadows shader",
-    code: ContactShadowsShaderWGSL,
+    code: preprocess(ContactShadowsShaderWGSL, 0 as ShaderDefineLoMask),
   });
 
-  cache.bindGroupLayout = makeBindGroupLayout(device, "ContactShadows BGL", [
-    texture(0, Stage.FRAGMENT), // colorTex (filterable-float)
-    // The depth slot, the same r16float resolved view NPR consumes, produced
-    // for both single-sample and MSAA modes. Filterable-float matches the
-    // bind-group layout default.
-    texture(1, Stage.FRAGMENT),
-    texture(2, Stage.FRAGMENT), // normalRoughTex (rgba16float, filterable)
-    sampler(3, Stage.FRAGMENT),
-    uniformBuffer(4, Stage.FRAGMENT),
-  ]);
+  if (!cache.bindGroupLayout) {
+    cache.bindGroupLayout = makeBindGroupLayout(device, "ContactShadows BGL", [
+      texture(0, Stage.FRAGMENT), // colorTex (filterable-float)
+      // Scene depth (`unfilterable-float` in both single-sample depth-only and
+      // MSAA `r32float` resolve modes), read via `textureLoad`.
+      texture(1, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
+      texture(2, Stage.FRAGMENT), // normalRoughTex (rgba16float, filterable)
+      sampler(3, Stage.FRAGMENT),
+      uniformBuffer(4, Stage.FRAGMENT),
+    ]);
+  }
 
   const pipelineLayout = device.createPipelineLayout({
     label: "ContactShadows pipeline layout",
     bindGroupLayouts: [cache.bindGroupLayout],
   });
 
-  cache.pipeline = device.createRenderPipeline({
-    label: "ContactShadows pipeline",
-    layout: pipelineLayout,
-    vertex: { module: shaderModule, entryPoint: "vertexMain" },
-    fragment: {
-      module: shaderModule,
-      entryPoint: "fragmentMain",
-      targets: [{ format: canvasFormat }],
+  const epoch = ++cache.pipelineEpoch;
+  cache.pipeline = null;
+  cache.pipelineFormat = canvasFormat;
+  createRenderPipelinePreferAsync(
+    device,
+    {
+      label: "ContactShadows pipeline",
+      layout: pipelineLayout,
+      vertex: { module: shaderModule, entryPoint: "vertexMain" },
+      fragment: {
+        module: shaderModule,
+        entryPoint: "fragmentMain",
+        targets: [{ format: canvasFormat }],
+      },
+      primitive: { topology: "triangle-list" },
     },
-    primitive: { topology: "triangle-list" },
-  });
+    (p) => {
+      if (cache.pipelineEpoch === epoch) {
+        cache.pipeline = p;
+      }
+    },
+  );
 
-  cache.sampler = device.createSampler({
-    magFilter: "linear",
-    minFilter: "linear",
-    addressModeU: "clamp-to-edge",
-    addressModeV: "clamp-to-edge",
-  });
+  if (!cache.sampler) {
+    cache.sampler = device.createSampler({
+      magFilter: "linear",
+      minFilter: "linear",
+      addressModeU: "clamp-to-edge",
+      addressModeV: "clamp-to-edge",
+    });
+  }
 
-  cache.uniformBuffer = device.createBuffer({
-    label: "ContactShadows UB",
-    size: Math.max(CS_UNIFORM_BYTES_RAW, 256),
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  });
+  if (!cache.uniformBuffer) {
+    cache.uniformBuffer = device.createBuffer({
+      label: "ContactShadows UB",
+      size: Math.max(CS_UNIFORM_BYTES_RAW, 256),
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+  }
 
   cache.initialized = true;
 }
@@ -165,15 +192,28 @@ export function executeContactShadows(
   normalTextureView: GPUTextureView,
   outputView: GPUTextureView,
   scene: CesiumScene,
+  outputFormat?: GPUTextureFormat,
 ): boolean {
   const device = (context as unknown as { _device?: GPUDevice })._device;
-  if (!device) return false;
+  if (!device) {
+    return false;
+  }
 
-  const cache = ensureCache(context);
-  const canvasFormat =
-    (context as unknown as { _canvasFormat?: GPUTextureFormat })
-      ._canvasFormat || "bgra8unorm";
-  initializePipeline(device, cache, canvasFormat);
+  let cache = ensureCache(context);
+  if (cache.device && cache.device !== device) {
+    destroyContactShadowsResources(context);
+    cache = ensureCache(context);
+  }
+  cache.device = device;
+  const targetFormat =
+    outputFormat ??
+    ((context as unknown as { _canvasFormat?: GPUTextureFormat })
+      ._canvasFormat ||
+      "bgra8unorm");
+  initializePipeline(device, cache, targetFormat);
+  if (!cache.pipeline) {
+    return false;
+  }
 
   const canvas = (context as unknown as { _canvas?: HTMLCanvasElement })
     ._canvas;
@@ -207,16 +247,24 @@ export function executeContactShadows(
   let o = 0;
   const invProj = us?.inverseProjection;
   if (invProj) {
-    for (let i = 0; i < 16; i++) data[o++] = invProj[i];
+    for (let i = 0; i < 16; i++) {
+      data[o++] = invProj[i];
+    }
   } else {
     // Identity fallback so the shader's unproject produces no shadow.
-    for (let i = 0; i < 16; i++) data[o++] = i % 5 === 0 ? 1 : 0;
+    for (let i = 0; i < 16; i++) {
+      data[o++] = i % 5 === 0 ? 1 : 0;
+    }
   }
   const proj = us?.projection;
   if (proj) {
-    for (let i = 0; i < 16; i++) data[o++] = proj[i];
+    for (let i = 0; i < 16; i++) {
+      data[o++] = proj[i];
+    }
   } else {
-    for (let i = 0; i < 16; i++) data[o++] = i % 5 === 0 ? 1 : 0;
+    for (let i = 0; i < 16; i++) {
+      data[o++] = i % 5 === 0 ? 1 : 0;
+    }
   }
   // Arm the log-depth reverse when the master switch and the per-frame
   // `useLogDepth` are both on and a valid encode frustum is stashed — the
@@ -224,18 +272,23 @@ export function executeContactShadows(
   // depth with. `sunDirEC.w` carries `logActive`; `texelSize.zw` carry near
   // and far below. The effect is off by default, so no default scene is
   // affected either way.
-  const logActive = isWebGPULogDepthActive(
-    context as unknown as { _logDepthWriteEnabled?: boolean },
-    frameState as unknown as { useLogDepth?: boolean },
-  );
+  const logActive =
+    isWebGPULogDepthActive(
+      context as unknown as { _logDepthWriteEnabled?: boolean },
+      frameState as unknown as { useLogDepth?: boolean },
+    ) === true;
   const encNF = us?._logDepthEncodeNearFar;
   const armLog = logActive && !!encNF && encNF[1] > encNF[0];
+  const revZ =
+    !armLog &&
+    ((context as unknown as { _reverseZ?: boolean })._reverseZ === true ||
+      isDeviceReverseZ(device) === true);
 
   const sun = us?.sunDirectionEC;
   data[o++] = sun?.x ?? 0;
   data[o++] = sun?.y ?? 0;
   data[o++] = sun?.z ?? 1; // default towards camera
-  data[o++] = armLog ? 1.0 : 0.0; // sunDirEC.w = logActive
+  data[o++] = armLog ? 1.0 : revZ ? 2.0 : 0.0;
   // params: maxDistance, steps, strength, thickness
   const sceneAny = scene as unknown as {
     contactShadowMaxDistance?: number;
@@ -319,7 +372,9 @@ export function destroyContactShadowsResources(
   };
   const cache = ctx._contactShadowsCache;
   if (cache) {
+    cache.pipelineEpoch++;
     cache.uniformBuffer?.destroy();
+    cache.device = null;
     cache.pipeline = null;
     cache.uniformBuffer = null;
     cache.bindGroupLayout = null;

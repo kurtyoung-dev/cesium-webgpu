@@ -66,12 +66,24 @@ fn marchDeck(
   // sits in front of the whole layer, tEnd clamps below tStart and the early-out
   // below returns transparent. Nothing writes depth: clouds are a translucent
   // over-composite.
+//>>ifdef CLOUD_REVERSE_Z_DEPTH
+  if (sceneDepth > 0.0) {
+    let cameraForward = normalize(-cloud.inverseView[2].xyz);
+    let safeNear = max(cloud.nearPlane, 1.0e-4);
+    let safeFar = max(cloud.farPlane, safeNear + 1.0);
+    let nearOverFar = safeNear / safeFar;
+    let eyeDist = safeNear / max(nearOverFar + sceneDepth * (1.0 - nearOverFar), 1.0e-12);
+    let tSceneHit = eyeDist / max(dot(rayDir, cameraForward), 1e-6);
+    tEnd = min(tEnd, tSceneHit);
+  }
+//>>else
   if (sceneDepth < 0.999999) {
     let cameraForward = normalize(-cloud.inverseView[2].xyz);
     let tSceneHit = logDepthToEyeDistance(sceneDepth, cloud.nearPlane, cloud.farPlane) /
       max(dot(rayDir, cameraForward), 1e-6);
     tEnd = min(tEnd, tSceneHit);
   }
+//>>endif
 
   // Far cap. Stop the march past a distance where the cloud shell subtends a
   // fraction of a pixel, since those samples cost full march budget for

@@ -77,6 +77,13 @@ import {
 import { ShaderDefine, ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
+import { descriptorToGPU } from "./WebGPUPipelineDescriptorUtils.js";
+import {
+  ensureVectorTileBatchColorStorage,
+  ensureVectorTileIndexBuffer,
+  ensureVectorTilePickColorStorage,
+  uploadVectorTilePickColors,
+} from "./WebGPUVector3DTileCommon.js";
 
 // Multiple visible vector tiles on one device share the compiled primitive
 // shader module.
@@ -625,28 +632,6 @@ fn fsVelocity(i: VelocityVOut) -> @location(0) vec2<f32> {
   };
 }
 
-function descriptorToGPU(d) {
-  return {
-    label: d.name,
-    layout: d.layout ?? "auto",
-    vertex: {
-      module: d.vertex.module,
-      entryPoint: d.vertex.entryPoint,
-      buffers: d.vertex.buffers,
-    },
-    fragment: d.fragment
-      ? {
-          module: d.fragment.module,
-          entryPoint: d.fragment.entryPoint,
-          targets: d.fragment.targets,
-        }
-      : undefined,
-    primitive: d.primitive,
-    depthStencil: d.depthStencil,
-    multisample: d.multisample,
-  };
-}
-
 function tryResolvePipelines(device, pipelineCache, resources, cache) {
   if (cache.colorPipeline && cache.pickPipeline && cache.stencilPipeline) {
     return true;
@@ -777,35 +762,35 @@ function tryResolvePipelines(device, pipelineCache, resources, cache) {
   }
   if (!cache.colorPipeline) {
     cache.colorPipeline = device.createRenderPipeline(
-      descriptorToGPU(resources.colorDescriptor),
+      descriptorToGPU(resources.colorDescriptor, device),
     );
   }
   // Without the central pipeline cache, build both mark pipelines
   // synchronously.
   if (!cache.markTerrainPipeline) {
     cache.markTerrainPipeline = device.createRenderPipeline(
-      descriptorToGPU(resources.stencilMarkTerrainDescriptor),
+      descriptorToGPU(resources.stencilMarkTerrainDescriptor, device),
     );
   }
   if (!cache.markTilesetPipeline) {
     cache.markTilesetPipeline = device.createRenderPipeline(
-      descriptorToGPU(resources.stencilMarkTilesetDescriptor),
+      descriptorToGPU(resources.stencilMarkTilesetDescriptor, device),
     );
   }
   if (!cache.pickPipeline) {
     cache.pickPipeline = device.createRenderPipeline(
-      descriptorToGPU(resources.pickDescriptor),
+      descriptorToGPU(resources.pickDescriptor, device),
     );
   }
   if (!cache.stencilPipeline) {
     cache.stencilPipeline = device.createRenderPipeline(
-      descriptorToGPU(resources.stencilDescriptor),
+      descriptorToGPU(resources.stencilDescriptor, device),
     );
   }
   // Without the central cache, build the velocity pipeline synchronously.
   if (!cache.velocityPipeline) {
     cache.velocityPipeline = device.createRenderPipeline(
-      descriptorToGPU(resources.velocityDescriptor),
+      descriptorToGPU(resources.velocityDescriptor, device),
     );
   }
   return true;
@@ -1030,66 +1015,24 @@ function ensureGeometry(cache, primitive, device, frameState) {
 }
 
 function ensureIndexBuffer(cache, primitive, device) {
-  if (defined(cache.indexGPUBuffer) && !cache._indexDirty) {
-    return;
-  }
-
-  const indices = primitive._indices;
-  if (!defined(indices)) {
-    return;
-  }
-
-  const max = indices.length > 0 ? primitive._positions.length / 3 : 0;
-  const needsU32 = max > 0xffff || indices.BYTES_PER_ELEMENT === 4;
-  const typed = needsU32 ? new Uint32Array(indices) : new Uint16Array(indices);
-  cache.indexFormat = needsU32 ? "uint32" : "uint16";
-
-  if (defined(cache.indexGPUBuffer)) {
-    cache.indexGPUBuffer.destroy();
-  }
-  cache.indexGPUBuffer = device.createBuffer({
-    label: "Vector3DTilePrimitive IB",
-    size: typed.byteLength,
-    usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-  });
-  device.queue.writeBuffer(cache.indexGPUBuffer, 0, typed);
-  cache.indexBufferLength = indices.length;
-  cache._indexDirty = false;
+  ensureVectorTileIndexBuffer(
+    cache,
+    primitive,
+    device,
+    "Vector3DTilePrimitive IB",
+    { checkDirtyAndMax: true, countField: "indexBufferLength" },
+  );
 }
 
 function ensureBatchColorStorage(cache, primitive, device) {
-  // Storage buffer is indexed by batchId, so its capacity must cover the
-  // largest batchId in `_vertexBatchIds`. The batch table's feature count
-  // is the upper bound; fall back to scanning vertex batchIds if no
-  // batch table is wired (rare).
-  const featuresLength =
-    primitive._batchTable?.featuresLength ??
-    primitive._batchIds?.length ??
-    INITIAL_BATCH_BUFFER_FEATURES;
-
-  const requiredBytes = Math.max(
-    featuresLength * BYTES_PER_BATCH_COLOR,
-    INITIAL_BATCH_BUFFER_FEATURES * BYTES_PER_BATCH_COLOR,
+  ensureVectorTileBatchColorStorage(
+    cache,
+    primitive,
+    device,
+    "Vector3DTilePrimitive batch colors",
+    INITIAL_BATCH_BUFFER_FEATURES,
+    BYTES_PER_BATCH_COLOR,
   );
-
-  if (
-    defined(cache.batchColorBuffer) &&
-    cache.batchColorBufferCapacity >= requiredBytes
-  ) {
-    return;
-  }
-
-  if (defined(cache.batchColorBuffer)) {
-    cache.batchColorBuffer.destroy();
-  }
-  cache.batchColorBuffer = device.createBuffer({
-    label: "Vector3DTilePrimitive batch colors",
-    size: requiredBytes,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  });
-  cache.batchColorBufferCapacity = requiredBytes;
-  cache.batchColorScratch = new Float32Array(requiredBytes / 4);
-  cache._sharedBindGroupDirty = true;
 }
 
 function uploadBatchColors(cache, primitive, device) {
@@ -1156,71 +1099,18 @@ function uploadBatchColors(cache, primitive, device) {
 }
 
 function ensurePickColorStorage(cache, primitive, device) {
-  // Mirror of `ensureBatchColorStorage`. Required at @group(0) @binding(2)
-  // even when the pick pipeline isn't running this frame — WebGPU forbids
-  // partial bind groups.
-  const featuresLength =
-    primitive._batchTable?.featuresLength ??
-    primitive._batchIds?.length ??
-    INITIAL_BATCH_BUFFER_FEATURES;
-  const requiredBytes = Math.max(
-    featuresLength * BYTES_PER_BATCH_COLOR,
-    INITIAL_BATCH_BUFFER_FEATURES * BYTES_PER_BATCH_COLOR,
+  ensureVectorTilePickColorStorage(
+    cache,
+    primitive,
+    device,
+    "Vector3DTilePrimitive pick colors",
+    INITIAL_BATCH_BUFFER_FEATURES,
+    BYTES_PER_BATCH_COLOR,
   );
-
-  if (
-    defined(cache.pickColorBuffer) &&
-    cache.pickColorBufferCapacity >= requiredBytes
-  ) {
-    return;
-  }
-  if (defined(cache.pickColorBuffer)) {
-    cache.pickColorBuffer.destroy();
-  }
-  cache.pickColorBuffer = device.createBuffer({
-    label: "Vector3DTilePrimitive pick colors",
-    size: requiredBytes,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  });
-  cache.pickColorBufferCapacity = requiredBytes;
-  cache.pickColorScratch = new Float32Array(requiredBytes / 4);
-  cache._sharedBindGroupDirty = true;
-  cache._pickColorsUploaded = false;
 }
 
 function uploadPickColors(cache, primitive, device) {
-  const scratch = cache.pickColorScratch;
-  if (!defined(scratch)) {
-    return;
-  }
-  scratch.fill(0);
-
-  const batchTable = primitive._batchTable;
-  if (defined(batchTable) && typeof batchTable.getPickColor === "function") {
-    const length = batchTable.featuresLength ?? 0;
-    for (let i = 0; i < length; i++) {
-      const pickId = batchTable.getPickColor(i);
-      const color = pickId?.color;
-      if (!defined(color)) {
-        continue;
-      }
-      const slot = i * 4;
-      if (slot + 3 < scratch.length) {
-        scratch[slot] = color.red;
-        scratch[slot + 1] = color.green;
-        scratch[slot + 2] = color.blue;
-        scratch[slot + 3] = color.alpha;
-      }
-    }
-  }
-
-  device.queue.writeBuffer(
-    cache.pickColorBuffer,
-    0,
-    scratch.buffer,
-    scratch.byteOffset,
-    cache.pickColorBufferCapacity,
-  );
+  uploadVectorTilePickColors(cache, primitive, device);
 }
 
 /**
@@ -1486,11 +1376,7 @@ function createWebGPUVector3DTilePrimitiveCommands(primitive, frameState) {
     groundPasses.push(Pass.TERRAIN_CLASSIFICATION);
   }
   if (classType === 1 /* CESIUM_3D_TILE */ || classType === 2 /* BOTH */) {
-    // The intended slot is `Pass.CESIUM_3D_TILE_CLASSIFICATION`, but this path
-    // still uses `Pass.CESIUM_3D_TILE`, whose numeric value names the ordinary
-    // 3D Tiles pass. Correcting the mapping requires 3D Tile classification
-    // browser validation.
-    groundPasses.push(Pass.CESIUM_3D_TILE);
+    groundPasses.push(Pass.CESIUM_3D_TILE_CLASSIFICATION);
   }
 
   // Emit one color DrawCommand per `_batchedIndices` entry × per
@@ -1510,7 +1396,7 @@ function createWebGPUVector3DTilePrimitiveCommands(primitive, frameState) {
   // true.
   const ignoreShowCommands = [];
   const emitsThreeDTileClassification = groundPasses.includes(
-    Pass.CESIUM_3D_TILE,
+    Pass.CESIUM_3D_TILE_CLASSIFICATION,
   );
   for (let i = 0; i < batchedIndices.length; i++) {
     const entry = batchedIndices[i];
@@ -1573,7 +1459,7 @@ function createWebGPUVector3DTilePrimitiveCommands(primitive, frameState) {
       // draw. Mirrors Vector3DTilePrimitive.createColorCommands, which
       // interleaves commands[j*2]=stencilDepth, commands[j*2+1]=color.
       const markPipeline =
-        passEnum === Pass.CESIUM_3D_TILE
+        passEnum === Pass.CESIUM_3D_TILE_CLASSIFICATION
           ? cache.markTilesetPipeline
           : cache.markTerrainPipeline;
       if (!defined(markPipeline) || !defined(cache.colorPipeline)) {
@@ -1642,11 +1528,7 @@ function createWebGPUVector3DTilePrimitiveCommands(primitive, frameState) {
         new WebGPUDrawCommand({
           ...sharedDrawArgs,
           pipeline: cache.stencilPipeline,
-          // The intended slot is
-          // `Pass.CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW`, but this path
-          // still uses `Pass.CESIUM_3D_TILE_CLASSIFICATION`. Correcting the
-          // mapping requires 3D Tile classification browser validation.
-          pass: Pass.CESIUM_3D_TILE_CLASSIFICATION,
+          pass: Pass.CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW,
           renderState: { stencilTest: { reference: 0xff } },
         }),
       );

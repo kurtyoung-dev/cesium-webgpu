@@ -17,10 +17,7 @@
 // Everything variable is a runtime uniform; the shader declares no preprocessor
 // flags and therefore claims no ShaderDefine bit.
 
-struct VertexOutput {
-  @builtin(position) position: vec4<f32>,
-  @location(0) uv: vec2<f32>,
-};
+//>>include "chunks/functions/csm_fullscreenQuadVS"
 
 struct SunBrightPassUniforms {
   // x = avgLuminance, a guess at the average luminance of the whole scene and
@@ -36,16 +33,6 @@ struct SunBrightPassUniforms {
 @group(0) @binding(0) var inputTexture: texture_2d<f32>;
 @group(0) @binding(1) var inputSampler: sampler;
 @group(0) @binding(2) var<uniform> brightPass: SunBrightPassUniforms;
-
-@vertex
-fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
-  var output: VertexOutput;
-  let x = f32(i32(vertexIndex & 1u) * 4 - 1);
-  let y = f32(i32(vertexIndex >> 1u) * 4 - 1);
-  output.position = vec4<f32>(x, y, 0.0, 1.0);
-  output.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
-  return output;
-}
 
 // Port of czm_RGBToXYZ (Shaders/Builtin/Functions/RGBToXYZ.glsl). Returns CIE
 // Yxy: luminance in `r`, chromaticity in `gb`.

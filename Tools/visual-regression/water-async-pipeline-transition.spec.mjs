@@ -107,8 +107,8 @@ test("2. WebGPUGlobeSurfaceRenderer preserves prior pipelines on _applyEnhancedO
     /stashResolvedPipelinesAsFallback\(\s*this\._pipelineCache,\s*this\._fallbackPipelineCache,?\s*\);[\s\S]*?this\._pipelineCache\.clear\(\);/g;
   assert.equal(
     (globeRendererSrc.match(stashThenClear) ?? []).length,
-    3,
-    "_applyEnhancedOceanState, _applyUnderwaterOpticsState and _applyWaterProviderParityState must stash resolved pipelines as fallbacks before clearing _pipelineCache",
+    4,
+    "_applyEnhancedOceanState, _applyUnderwaterOpticsState, _applyWaterProviderParityState and _applySurfaceWeatheringState must stash resolved pipelines as fallbacks before clearing _pipelineCache",
   );
   // And the stash itself, run on the real function: a resolved pipeline, or a pending
   // entry's own fallback, survives the wipe; an empty cache leaves the fallbacks alone.
@@ -232,7 +232,7 @@ test("4. WebGPUOceanRenderer compiles compute and render pipelines asynchronousl
   );
   assert.match(
     oceanRendererSrc,
-    /const\s+warmupT\s*=\s*Math\.min\(1\.0,\s*cache\.readyFrames\s*\/\s*45\.0\);/,
+    /const\s+warmupT\s*=\s*Math\.min\(1\.0,\s*draw\.readyFrames\s*\/\s*45\.0\);/,
     "updateWebGPUOcean must compute a 45-frame warmup ramp after pipelines resolve",
   );
 });
@@ -343,8 +343,8 @@ test("6. First-render bootstrap fallback pipeline, same-frame fallback preservat
         /stashResolvedPipelinesAsFallback\(\s*this\._pipelineCache,/g,
       ) ?? []
     ).length,
-    3,
-    "_applyEnhancedOceanState, _applyUnderwaterOpticsState and _applyWaterProviderParityState must stash through stashResolvedPipelinesAsFallback",
+    4,
+    "_applyEnhancedOceanState, _applyUnderwaterOpticsState, _applyWaterProviderParityState and _applySurfaceWeatheringState must stash through stashResolvedPipelinesAsFallback",
   );
   assert.match(
     globeRendererSrc,

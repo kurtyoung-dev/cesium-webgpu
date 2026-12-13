@@ -106,12 +106,16 @@ declare class UniformState {
   readonly orthographicIn3D: boolean;
 
   readonly _context: CesiumGraphicsContext;
+  readonly clipSpaceConvention: import("../Core/ClipSpaceConvention.js").ClipSpaceConventionRecord;
 
   // ─── Updaters called by the renderer each frame ─────────────────────
   update(frameState: CesiumFrameState): void;
   updateCamera(camera: CesiumCamera): void;
   updateFrustum(frustum: { near: number; far: number }): void;
   updatePass(pass: number): void;
+  setClipSpaceConvention(
+    clipSpaceConvention: import("../Core/ClipSpaceConvention.js").ClipSpaceConventionRecord,
+  ): void;
 }
 
 export default UniformState;

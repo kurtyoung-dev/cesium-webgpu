@@ -458,6 +458,88 @@ void setClearcoat(inout czm_modelMaterial material, in ProcessedAttributes attri
     #endif
 }
 #endif
+
+#ifdef USE_IRIDESCENCE
+void setIridescence(inout czm_modelMaterial material)
+{
+    float irFactor = u_iridescenceParams.x;
+    #ifdef HAS_IRIDESCENCE_TEXTURE
+        vec2 irTexCoords = TEXCOORD_IRIDESCENCE;
+        #ifdef HAS_IRIDESCENCE_TEXTURE_TRANSFORM
+            irTexCoords = czm_computeTextureTransform(irTexCoords, u_iridescenceTextureTransform);
+        #endif
+        irFactor *= texture(u_iridescenceTexture, irTexCoords).r;
+    #endif
+    float irThickness = u_iridescenceParams.w;
+    #ifdef HAS_IRIDESCENCE_THICKNESS_TEXTURE
+        vec2 irThickCoords = TEXCOORD_IRIDESCENCE_THICKNESS;
+        #ifdef HAS_IRIDESCENCE_THICKNESS_TEXTURE_TRANSFORM
+            irThickCoords = czm_computeTextureTransform(irThickCoords, u_iridescenceThicknessTextureTransform);
+        #endif
+        irThickness = mix(u_iridescenceParams.z, u_iridescenceParams.w, texture(u_iridescenceThicknessTexture, irThickCoords).g);
+    #endif
+    material.iridescenceFactor = clamp(irFactor, 0.0, 1.0);
+    material.iridescenceIor = max(u_iridescenceParams.y, 1.0);
+    material.iridescenceThickness = max(irThickness, 0.0);
+}
+#endif
+
+#ifdef USE_SHEEN
+void setSheen(inout czm_modelMaterial material)
+{
+    vec3 sheenColor = u_sheenFactors.rgb;
+    #ifdef HAS_SHEEN_COLOR_TEXTURE
+        vec2 sheenColorCoords = TEXCOORD_SHEEN_COLOR;
+        #ifdef HAS_SHEEN_COLOR_TEXTURE_TRANSFORM
+            sheenColorCoords = czm_computeTextureTransform(sheenColorCoords, u_sheenColorTextureTransform);
+        #endif
+        sheenColor *= czm_srgbToLinear(texture(u_sheenColorTexture, sheenColorCoords).rgb);
+    #endif
+    float sheenRough = u_sheenFactors.a;
+    #ifdef HAS_SHEEN_ROUGHNESS_TEXTURE
+        vec2 sheenRoughCoords = TEXCOORD_SHEEN_ROUGHNESS;
+        #ifdef HAS_SHEEN_ROUGHNESS_TEXTURE_TRANSFORM
+            sheenRoughCoords = czm_computeTextureTransform(sheenRoughCoords, u_sheenRoughnessTextureTransform);
+        #endif
+        sheenRough *= texture(u_sheenRoughnessTexture, sheenRoughCoords).a;
+    #endif
+    material.sheenColor = sheenColor;
+    material.sheenRoughness = clamp(sheenRough, 0.07, 1.0);
+}
+#endif
+
+#ifdef USE_TRANSMISSION
+void setTransmission(inout czm_modelMaterial material)
+{
+    float trFactor = u_transmissionParams.x;
+    #ifdef HAS_TRANSMISSION_TEXTURE
+        vec2 trCoords = TEXCOORD_TRANSMISSION;
+        #ifdef HAS_TRANSMISSION_TEXTURE_TRANSFORM
+            trCoords = czm_computeTextureTransform(trCoords, u_transmissionTextureTransform);
+        #endif
+        trFactor *= texture(u_transmissionTexture, trCoords).r;
+    #endif
+    material.transmissionFactor = clamp(trFactor, 0.0, 1.0);
+    material.ior = max(u_transmissionParams.y, 1.0);
+}
+#endif
+
+#ifdef USE_VOLUME
+void setVolume(inout czm_modelMaterial material)
+{
+    float thickness = u_volumeParams0.x;
+    #ifdef HAS_THICKNESS_TEXTURE
+        vec2 thickCoords = TEXCOORD_THICKNESS;
+        #ifdef HAS_THICKNESS_TEXTURE_TRANSFORM
+            thickCoords = czm_computeTextureTransform(thickCoords, u_thicknessTextureTransform);
+        #endif
+        thickness *= texture(u_thicknessTexture, thickCoords).g;
+    #endif
+    material.thicknessFactor = max(thickness, 0.0);
+    material.attenuationDistance = u_volumeParams0.y;
+    material.attenuationColor = u_volumeParams1.rgb;
+}
+#endif
 #endif
 
 void materialStage(inout czm_modelMaterial material, ProcessedAttributes attributes, SelectedFeature feature)
@@ -535,6 +617,18 @@ void materialStage(inout czm_modelMaterial material, ProcessedAttributes attribu
         #endif
         #ifdef USE_CLEARCOAT
             setClearcoat(material, attributes);
+        #endif
+        #ifdef USE_IRIDESCENCE
+            setIridescence(material);
+        #endif
+        #ifdef USE_SHEEN
+            setSheen(material);
+        #endif
+        #ifdef USE_TRANSMISSION
+            setTransmission(material);
+        #endif
+        #ifdef USE_VOLUME
+            setVolume(material);
         #endif
     #endif
 }

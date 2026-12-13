@@ -43,6 +43,8 @@
 // the effect to star maps, so generic and Street View panoramas resolve zero
 // strength and remain unchanged.
 
+override OVR_FAR_DEPTH_NDC: f32 = 1.0;
+
 struct CubeMapPanoramaUniforms {
   projection: mat4x4<f32>,
   viewRotation: mat4x4<f32>,
@@ -99,7 +101,7 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   // pixels where no closer geometry has drawn. Using `depthCompare: "always"`
   // would make strict draw order load-bearing and could overwrite globe
   // geometry at orbit.
-  output.position = vec4<f32>(clipPos.x, clipPos.y, clipPos.w, clipPos.w);
+  output.position = vec4<f32>(clipPos.x, clipPos.y, clipPos.w * OVR_FAR_DEPTH_NDC, clipPos.w);
 
   // Pass original position as cubemap lookup direction
   output.texCoord = input.position;

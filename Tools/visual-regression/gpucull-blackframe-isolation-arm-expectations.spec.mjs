@@ -118,7 +118,10 @@ async function importSceneRenderer(mutate) {
   const namespace = await bundle({
     path: SCENE_RENDERER_PATH,
     source: SCENE_RENDERER_SOURCE,
-    real: [],
+    real: [
+      "WebGPUSceneRendererGpuCulling.js",
+      "WebGPUSceneRendererFrustumAndOpaquePasses.js",
+    ],
     mutate,
     label: "disable translucent-cull activation high threshold",
   });
@@ -138,8 +141,8 @@ async function importSceneRenderer(mutate) {
  */
 function disableActivationHighThreshold(source) {
   return source.replace(
-    "if (active) return count >= lo;\n    return count >= hi;",
-    "if (active) return count >= lo;\n    return false && count >= hi;",
+    /if \(active\)\s*\{?\s*return count >= lo;\s*\}?\s*return count >= hi;/,
+    "if (active) {\n      return count >= lo;\n    }\n    return false && count >= hi;",
   );
 }
 

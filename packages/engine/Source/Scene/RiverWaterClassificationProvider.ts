@@ -27,6 +27,7 @@ function latToGridRow(latRad: number): number {
   return row < 0 ? 0 : row >= SPATIAL_GRID_ROWS ? SPATIAL_GRID_ROWS - 1 : row;
 }
 
+/** @internal */
 export class SpatialBoundingGridIndex {
   private _cells: number[][];
   private _seenStamp: Uint32Array;
@@ -87,6 +88,7 @@ export class SpatialBoundingGridIndex {
   }
 }
 
+/** @internal */
 export interface RiverPolyline {
   west: number;
   south: number;
@@ -98,6 +100,7 @@ export interface RiverPolyline {
   vertices: Float64Array;
 }
 
+/** Magic header (`0x5231454e` = `"NE1R"`) for `Assets/WaterMask/ne10mRivers.bin`. */
 export const MAGIC_NE1R = 0x5231454e;
 
 /**
@@ -320,6 +323,7 @@ export class RiverWaterClassificationProvider implements WaterClassificationProv
   }
 }
 
+/** @internal */
 export function rasterizeRiverPolyline(
   river: RiverPolyline,
   rectangle: GeographicRectangle,

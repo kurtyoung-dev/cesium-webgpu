@@ -90,7 +90,7 @@ const ENABLED_ARM = wgsl.slice(GATE_AT, ELSE_AT);
  * @returns {string} The expression text.
  */
 function bindingExpression(name) {
-  const re = new RegExp(`let ${name} =\\s*([\\s\\S]*?);\\n`);
+  const re = new RegExp(`let ${name} =\\s*([\\s\\S]*?);`);
   const m = re.exec(ENABLED_ARM);
   assert.ok(m !== null, `binding ${name} must live inside the gated arm`);
   return m[1];
@@ -316,7 +316,7 @@ test("H2 the pad slots are written, not left to whatever was there", () => {
   // The staging array is reused frame to frame, so an unwritten slot is not a
   // zero — it is the last value anything put there.
   const tailAt = oceanTs.indexOf("od[40]");
-  const flushAt = oceanTs.indexOf("writeBuffer(cache.oceanUniformBuffer");
+  const flushAt = oceanTs.indexOf("writeBuffer(draw.oceanUniformBuffer");
   assert.ok(tailAt > 0 && flushAt > tailAt);
 });
 

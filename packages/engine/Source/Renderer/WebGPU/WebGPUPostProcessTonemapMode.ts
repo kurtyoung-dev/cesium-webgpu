@@ -12,6 +12,7 @@ export const TonemapMode = Object.freeze({
   FILMIC: 2,
   MODIFIED_REINHARD: 3,
   PBR_NEUTRAL: 4,
+  AGX: 5,
 });
 
 export function normalizeTonemapMode(mode: number): number {
@@ -21,6 +22,7 @@ export function normalizeTonemapMode(mode: number): number {
     case TonemapMode.FILMIC:
     case TonemapMode.MODIFIED_REINHARD:
     case TonemapMode.PBR_NEUTRAL:
+    case TonemapMode.AGX:
       return mode;
     default:
       return TonemapMode.REINHARD;
@@ -31,7 +33,7 @@ export function normalizeTonemapMode(mode: number): number {
  * Maps the CesiumJS Tonemapper to the WebGPU tonemapping mode.
  *
  * CesiumJS's `Tonemapper` is a string-valued enum ("REINHARD" /
- * "MODIFIED_REINHARD" / "FILMIC" / "ACES" / "PBR_NEUTRAL") stored on
+ * "MODIFIED_REINHARD" / "FILMIC" / "ACES" / "PBR_NEUTRAL" / "AGX") stored on
  * `PostProcessStageCollection._tonemapper` (the `tonemapper` getter/setter).
  *
  * The value comes from `PostProcessStageCollection._tonemapper`, with the public
@@ -52,6 +54,8 @@ export function mapTonemapType(
       return TonemapMode.ACES;
     case "PBR_NEUTRAL":
       return TonemapMode.PBR_NEUTRAL;
+    case "AGX":
+      return TonemapMode.AGX;
     default:
       return TonemapMode.PBR_NEUTRAL; // CesiumJS default
   }

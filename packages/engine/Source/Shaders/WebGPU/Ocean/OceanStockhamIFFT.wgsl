@@ -15,11 +15,19 @@
 // WebGPU guarantees. N is fixed at 256 to match the workgroup size; the
 // renderer's cascade is 256x256.
 
+struct StockhamParams {
+  firstLayer: u32,
+  activeLayers: u32,
+  _pad0: u32,
+  _pad1: u32,
+};
+
 @group(0) @binding(0) var Twiddle: texture_2d<f32>;          // (tw.re, tw.im, i0, i1)
 @group(0) @binding(1) var InputDyDx: texture_2d_array<f32>;  // rg32float complex
 @group(0) @binding(2) var InputDz: texture_2d_array<f32>;    // rg32float complex
 @group(0) @binding(3) var OutputDyDx: texture_storage_2d_array<rg32float, write>;
 @group(0) @binding(4) var OutputDz: texture_storage_2d_array<rg32float, write>;
+@group(0) @binding(5) var<uniform> params: StockhamParams;
 
 const STOCKHAM_STAGE_PAIRS: u32 = 4u; // log2(N) / 2
 
@@ -60,7 +68,7 @@ fn horizontalStockham(
   @builtin(workgroup_id) wid: vec3<u32>,
 ) {
   let t = lid.x;
-  let layer = i32(wid.y);
+  let layer = i32(params.firstLayer + wid.y);
   let coord = vec2<i32>(i32(t), i32(wid.x)); // lane = column, workgroup = row
   sPing[t] = vec4<f32>(
     textureLoad(InputDyDx, coord, layer, 0).xy,
@@ -79,7 +87,7 @@ fn verticalStockham(
   @builtin(workgroup_id) wid: vec3<u32>,
 ) {
   let t = lid.x;
-  let layer = i32(wid.y);
+  let layer = i32(params.firstLayer + wid.y);
   let coord = vec2<i32>(i32(wid.x), i32(t)); // lane = row, workgroup = column
   sPing[t] = vec4<f32>(
     textureLoad(InputDyDx, coord, layer, 0).xy,

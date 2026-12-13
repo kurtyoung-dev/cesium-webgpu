@@ -1155,13 +1155,9 @@ test("cloud async march requests deduplicate pending variants and discard late p
   const { WebGPUPipelineRequestGuard } =
     await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUPipelineRequestGuard.ts");
   const { shaderDefines } = await import("./lib/wgsl-variant.mjs");
-  const renderer = fs.readFileSync(
-    path.join(
-      root,
-      "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
-    ),
-    "utf8",
-  );
+  const { readCloudRendererFamilySourceSync } =
+    await import("./lib/cloud-renderer-family-source.mjs");
+  const renderer = readCloudRendererFamilySourceSync();
   const begin = renderer.indexOf("function requestCloudMarchPipeline(");
   const end = renderer.indexOf("function initializeCloudPipeline(", begin);
   assert(begin >= 0 && end > begin);
@@ -1631,13 +1627,9 @@ test("geographic material work is omitted from disabled recipes and shared by pr
     ),
   });
   const source = wgslSource + "\n" + flow + "\n" + cloudShaderSource;
-  const renderer = fs.readFileSync(
-    path.join(
-      root,
-      "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
-    ),
-    "utf8",
-  );
+  const { readCloudRendererFamilySourceSync } =
+    await import("./lib/cloud-renderer-family-source.mjs");
+  const renderer = readCloudRendererFamilySourceSync();
   assert.ok(
     renderer.indexOf("const geographicFlow =") >
       renderer.indexOf("    publishCloudRealization("),
@@ -1904,13 +1896,9 @@ test("cloud progressive selection draws preview before requesting final and reta
     await import("../../packages/engine/Source/Renderer/WebGPU/WebGPUPipelineRequestGuard.ts");
   const { shaderDefines } = await import("./lib/wgsl-variant.mjs");
   const { runInNewContext } = await import("node:vm");
-  const renderer = fs.readFileSync(
-    path.join(
-      root,
-      "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
-    ),
-    "utf8",
-  );
+  const { readCloudRendererFamilySourceSync } =
+    await import("./lib/cloud-renderer-family-source.mjs");
+  const renderer = readCloudRendererFamilySourceSync();
   const begin = renderer.indexOf("function requestCloudMarchPipeline(");
   const end = renderer.indexOf("function initializeCloudPipeline(", begin);
   const transformed = await transform(

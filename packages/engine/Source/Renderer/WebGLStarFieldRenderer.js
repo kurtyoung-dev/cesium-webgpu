@@ -50,8 +50,9 @@ import {
   FLOATS_PER_STAR,
   buildStarInstanceData,
   computeStarDayFade,
+  getCachedBrightStarCatalog,
+  loadBrightStarCatalog,
 } from "../Scene/StarFieldMath.js";
-import BrightStarCatalog from "../Scene/BrightStarCatalog.js";
 import Buffer from "./Buffer.js";
 import BufferUsage from "./BufferUsage.js";
 import DrawCommand from "./DrawCommand.js";
@@ -93,8 +94,14 @@ function buildResources(context, cache) {
     usage: BufferUsage.STATIC_DRAW,
   });
 
+  const catalog = getCachedBrightStarCatalog();
+  if (!defined(catalog)) {
+    void loadBrightStarCatalog();
+    return;
+  }
+
   // Per-instance star records (8 floats each), shared layout with WebGPU.
-  const starData = buildStarInstanceData();
+  const starData = buildStarInstanceData(catalog);
   const instanceBuffer = Buffer.createVertexBuffer({
     context: context,
     typedArray: starData,
@@ -202,7 +209,7 @@ function buildResources(context, cache) {
   cache.vertexArray = vertexArray;
   cache.shaderProgram = shaderProgram;
   cache.renderState = renderState;
-  cache.starCount = BrightStarCatalog.count;
+  cache.starCount = catalog.count;
   // Persistent uniform-backing vectors for the star extinction.
   cache.zenithTransmittance = new Cartesian3(1.0, 1.0, 1.0);
   cache.cameraUpFixed = new Cartesian3(0.0, 0.0, 1.0);
@@ -210,6 +217,8 @@ function buildResources(context, cache) {
   // (`w = 0`) is the exact identity: the VS skips the whole block.
   cache.solarGlare = new Cartesian4(0.0, 0.0, 1.0, 0.0);
   cache.solarGlareCurve = new Cartesian4(1.0, 0.0, 0.0, 0.0);
+  cache.lunarGlare = new Cartesian4(0.0, 0.0, 1.0, 0.0);
+  cache.scintillationParams = new Cartesian4(0.0, 0.0, 0.0, 0.0);
 }
 
 /**
@@ -331,6 +340,30 @@ function updateWebGLStarField(starField, frameState) {
     cache.solarGlare.w = 0.0;
   }
 
+  const lunarStrength = starField._lunarGlareStrength ?? 0.0;
+  const lunarDir = starField._lunarGlareDirectionTeme;
+  if (lunarStrength > 0.0 && defined(lunarDir)) {
+    cache.lunarGlare.x = lunarDir.x;
+    cache.lunarGlare.y = lunarDir.y;
+    cache.lunarGlare.z = lunarDir.z;
+    cache.lunarGlare.w = lunarStrength;
+    if (!(defined(glare) && glare.enabled === true)) {
+      const lunarCurve = starField._lunarGlareCurve;
+      if (defined(lunarCurve)) {
+        cache.solarGlareCurve.x = lunarCurve.angularCore;
+        cache.solarGlareCurve.y = lunarCurve.pedestal;
+        cache.solarGlareCurve.z = lunarCurve.support;
+      }
+    }
+  } else {
+    cache.lunarGlare.w = 0.0;
+  }
+  cache.scintillationParams.x =
+    starField._effectiveScintillationIntensity ?? 0.0;
+  cache.scintillationParams.y = starField._scintillationTimeSec ?? 0.0;
+  cache.scintillationParams.z = 0.0;
+  cache.scintillationParams.w = 0.0;
+
   if (!defined(cache.uniformMap)) {
     cache.uniformMap = {
       u_pointSize: function () {
@@ -355,6 +388,12 @@ function updateWebGLStarField(starField, frameState) {
       },
       u_solarGlareCurve: function () {
         return cache.solarGlareCurve;
+      },
+      u_lunarGlare: function () {
+        return cache.lunarGlare;
+      },
+      u_scintillationParams: function () {
+        return cache.scintillationParams;
       },
     };
   }

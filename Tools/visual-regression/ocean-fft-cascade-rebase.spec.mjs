@@ -443,8 +443,8 @@ test("2. INERTNESS MUTANTS: no per-cascade carry, no per-cascade upload, and the
     SURFACE_WGSL,
     (s) =>
       s.replace(
-        "    planeM / l1 + ocean.cascadeUvOffsets.xy,\n    planeM / l2 + ocean.cascadeUvOffsets.zw",
-        "    uv * (ocean.patchL / l1),\n    uv * (ocean.patchL / l2)",
+        "planeM / l1 + ocean.cascadeUvOffsets.xy, planeM / l2 + ocean.cascadeUvOffsets.zw",
+        "uv * (ocean.patchL / l1), uv * (ocean.patchL / l2)",
       ),
     "scaled cascade-0 coordinate",
   );
@@ -750,9 +750,8 @@ test("6. INERTNESS MUTANTS of the off-track legs and the frame rule each turn th
     SURFACE_WGSL,
     (s) =>
       s.replace(
-        "    planeM / l1 + ocean.cascadeUvOffsets.xy,\n    planeM / l2 + ocean.cascadeUvOffsets.zw",
-        "    planeM / l1 + vec2<f32>(ocean.cascadeUvOffsets.x, 0.0),\n" +
-          "    planeM / l2 + vec2<f32>(ocean.cascadeUvOffsets.z, 0.0)",
+        "planeM / l1 + ocean.cascadeUvOffsets.xy, planeM / l2 + ocean.cascadeUvOffsets.zw",
+        "planeM / l1 + vec2<f32>(ocean.cascadeUvOffsets.x, 0.0), planeM / l2 + vec2<f32>(ocean.cascadeUvOffsets.z, 0.0)",
       ),
     "detail offsets without .y and .w",
   );

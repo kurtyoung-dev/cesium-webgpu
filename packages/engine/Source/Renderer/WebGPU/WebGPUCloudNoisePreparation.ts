@@ -54,6 +54,15 @@ export class CloudNoisePreparation {
     this.retireTexture = retireTexture;
   }
 
+  get waitingForPipelines(): boolean {
+    return (
+      !this.destroyed &&
+      this.request !== null &&
+      this.request.pipelines === null &&
+      !this.request.failed
+    );
+  }
+
   prepare(perlinWorley: boolean): CloudNoiseResources | null {
     if (this.destroyed) {
       return null;

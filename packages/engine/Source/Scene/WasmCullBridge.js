@@ -1,12 +1,13 @@
 import SOABoundingSphereLayout from "./SOABoundingSphereLayout.js";
-import WasmFeatureDetection from "../Core/WasmFeatureDetection.js";
 import { WasmArenaSlot, allocFromSlot, freeSlot } from "./WasmArenaSlots.js";
-import resolveWasmGlueUrl from "./resolveWasmGlueUrl.js";
-
-// Shared WASM module state — loaded once, reused across all bridge instances.
-let _wasmModule = null;
-let _wasmLoading = null;
-let _simdActive = false;
+import {
+  align16,
+  getCesiumWasm,
+  getCesiumWasmMemory,
+  isCesiumWasmReady,
+  isCesiumWasmSimdActive,
+  loadCesiumWasm,
+} from "./WasmLoader.js";
 
 /**
  * JavaScript bridge for WASM-accelerated frustum culling using SIMD.
@@ -71,7 +72,7 @@ class WasmCullBridge {
    * @readonly
    */
   get isAvailable() {
-    return _wasmModule !== null;
+    return !this._isDestroyed && isCesiumWasmReady();
   }
 
   /**
@@ -82,7 +83,16 @@ class WasmCullBridge {
    * @readonly
    */
   get wasmReady() {
-    return _wasmModule !== null;
+    return !this._isDestroyed && isCesiumWasmReady();
+  }
+
+  /**
+   * Whether the loaded WASM module has SIMD enabled.
+   * @type {boolean}
+   * @readonly
+   */
+  get simdActive() {
+    return !this._isDestroyed && isCesiumWasmSimdActive();
   }
 
   /**
@@ -96,17 +106,45 @@ class WasmCullBridge {
 
   /**
    * Packs frustum planes from a CullingVolume into the flat float32 buffer.
+   * Accepts both `Cartesian4` (`x, y, z, w`) planes from `CullingVolume` and
+   * `Plane` (`normal, distance`) objects, zeroing any unused plane slots when
+   * fewer than 6 planes are supplied.
+   *
    * @param {CullingVolume} cullingVolume The camera frustum.
+   * @param {Cartesian3} [cameraPosition] Optional camera origin for RTE plane shifting.
    */
-  packFrustumPlanes(cullingVolume) {
-    const planes = cullingVolume.planes;
-    for (let i = 0; i < 6 && i < planes.length; i++) {
+  packFrustumPlanes(cullingVolume, cameraPosition) {
+    const planes = cullingVolume?.planes ?? [];
+    const planeCount = Math.min(6, planes.length);
+    const hasCam =
+      cameraPosition !== null &&
+      cameraPosition !== undefined &&
+      typeof cameraPosition.x === "number";
+    const camX = hasCam ? cameraPosition.x : 0.0;
+    const camY = hasCam ? cameraPosition.y : 0.0;
+    const camZ = hasCam ? cameraPosition.z : 0.0;
+
+    for (let i = 0; i < planeCount; i++) {
       const plane = planes[i];
       const offset = i * 4;
-      this._frustumPlanes[offset] = plane.normal.x;
-      this._frustumPlanes[offset + 1] = plane.normal.y;
-      this._frustumPlanes[offset + 2] = plane.normal.z;
-      this._frustumPlanes[offset + 3] = plane.distance;
+      const normal = plane.normal;
+      const nx = normal !== undefined ? normal.x : plane.x;
+      const ny = normal !== undefined ? normal.y : plane.y;
+      const nz = normal !== undefined ? normal.z : plane.z;
+      const dist = plane.distance !== undefined ? plane.distance : plane.w;
+      this._frustumPlanes[offset] = nx;
+      this._frustumPlanes[offset + 1] = ny;
+      this._frustumPlanes[offset + 2] = nz;
+      this._frustumPlanes[offset + 3] = hasCam
+        ? dist + nx * camX + ny * camY + nz * camZ
+        : dist;
+    }
+    for (let i = planeCount; i < 6; i++) {
+      const offset = i * 4;
+      this._frustumPlanes[offset] = 0.0;
+      this._frustumPlanes[offset + 1] = 0.0;
+      this._frustumPlanes[offset + 2] = 0.0;
+      this._frustumPlanes[offset + 3] = 0.0;
     }
   }
 
@@ -116,9 +154,10 @@ class WasmCullBridge {
    *
    * @param {CullingVolume} cullingVolume The camera frustum.
    * @param {Array} commands The command list (for SOA population).
+   * @param {Cartesian3} [cameraPosition] Optional camera position for FP64 RTE subtraction.
    * @returns {Array} Array of visible command indices.
    */
-  cullCommands(cullingVolume, commands) {
+  cullCommands(cullingVolume, commands, cameraPosition) {
     const startTime = performance.now();
 
     if (commands.length > this.soaLayout.capacity) {
@@ -126,14 +165,35 @@ class WasmCullBridge {
     }
 
     this.soaLayout.populate(commands);
-    this.packFrustumPlanes(cullingVolume);
-
     const count = this.soaLayout.count;
+    const hasCam =
+      cameraPosition !== null &&
+      cameraPosition !== undefined &&
+      typeof cameraPosition.x === "number";
+    if (hasCam && count > 0) {
+      const camX = cameraPosition.x;
+      const camY = cameraPosition.y;
+      const camZ = cameraPosition.z;
+      const cx = this.soaLayout.centerX;
+      const cy = this.soaLayout.centerY;
+      const cz = this.soaLayout.centerZ;
+      const cmdIdx = this.soaLayout.commandIndices;
+      for (let i = 0; i < count; i++) {
+        const bv = commands[cmdIdx[i]]?.boundingVolume;
+        const center = bv?.center;
+        if (center !== undefined) {
+          cx[i] = center.x - camX;
+          cy[i] = center.y - camY;
+          cz[i] = center.z - camZ;
+        }
+      }
+    }
+    this.packFrustumPlanes(cullingVolume, hasCam ? cameraPosition : undefined);
+
     this._stats.spheresTested = count;
 
-    if (_wasmModule && count >= this.threshold) {
-      this._cullWasm(count);
-      this._stats.usedWasm = true;
+    if (isCesiumWasmReady() && count >= this.threshold) {
+      this._stats.usedWasm = this._cullWasm(count);
     } else {
       this._cullJS(count);
       this._stats.usedWasm = false;
@@ -199,82 +259,39 @@ class WasmCullBridge {
    * @returns {Promise<boolean>} True if WASM loaded successfully.
    */
   loadWasm() {
-    if (_wasmModule) {
-      return Promise.resolve(true);
-    }
-
-    if (_wasmLoading !== null) {
-      return _wasmLoading.then(() => _wasmModule !== null);
-    }
-
-    // Check browser SIMD support before attempting to load SIMD-enabled module
-    if (!WasmFeatureDetection.checkSIMDSupport()) {
-      console.warn(
-        "[CesiumJS:WASM:cull] Browser does not support WASM SIMD. Using JS fallback.",
-      );
-    }
-
-    // Route through the shared buildModuleUrl-backed resolver + keep the
-    // import external (webpackIgnore) so esbuild does not inline the glue
-    // (inlined glue's `new URL("cesium_wasm_bg.wasm", import.meta.url)`
-    // resolves to the bundle root and 404s the binary). The glue loads as
-    // its own module with the correct sibling-binary URL. See
-    // resolveWasmGlueUrl.js.
-    _wasmLoading = import(/* webpackIgnore: true */ resolveWasmGlueUrl())
-      .then((glue) => glue.default())
-      .then((wasm) => {
-        // glue.default() (__wbg_init) returns the instance exports (incl.
-        // `.memory`) — `_wasmModule` therefore already exposes linear memory.
-        // Version check (mandated by .clinerules)
-        WasmFeatureDetection.checkVersionMatch(wasm, "cull");
-        // SIMD check
-        _simdActive = WasmFeatureDetection.checkModuleSIMD(wasm, "cull");
-        _wasmModule = wasm;
-        return true;
-      })
-      .catch((err) => {
-        console.warn(
-          "[CesiumJS:WasmCullBridge] WASM load failed, using JS fallback:",
-          err.message ?? err,
-        );
-        _wasmLoading = null;
-        return false;
-      });
-
-    return _wasmLoading;
+    return loadCesiumWasm("cull");
   }
 
   /**
    * WASM SIMD frustum culling — copies SOA data into WASM linear memory,
-   * calls the SIMD batch function, reads visibility results back.
-   * Uses try/finally to ensure free_buffer() is called after each operation.
+   * calls the SIMD batch function, and reads visibility results back.
    *
    * @param {number} count Number of spheres to test.
+   * @returns {boolean} True when WASM executed, false on fallback.
    * @private
    */
   _cullWasm(count) {
-    const wasm = _wasmModule;
+    const wasm = getCesiumWasm();
     if (!wasm) {
       this._cullJS(count);
-      return;
+      return false;
     }
 
-    const floatBytes = count * 4;
-    const planesBytes = 24 * 4;
-    const visBytes = count;
+    const floatBytes = align16(count * 4);
+    const planesBytes = align16(24 * 4);
+    const visBytes = align16(count);
     const totalBytes = floatBytes * 4 + planesBytes + visBytes;
 
     try {
-      // Allocate from this bridge's dedicated slot if the
-      // WASM build is recent enough; otherwise fall through to the
-      // legacy single arena. The shared-slot fallback is correct
-      // because every bridge runs sequentially today; per-slot is
-      // the future-proofing for parallel-frame execution.
       const basePtr = allocFromSlot(wasm, WasmArenaSlot.CULL, totalBytes);
       if (basePtr === 0) {
-        // OOM in WASM arena — fall back to JS
         this._cullJS(count);
-        return;
+        return false;
+      }
+
+      const memory = getCesiumWasmMemory();
+      if (memory === undefined) {
+        throw new Error("wasm linear memory unavailable");
       }
 
       const cxPtr = basePtr;
@@ -284,24 +301,34 @@ class WasmCullBridge {
       const plPtr = basePtr + floatBytes * 4;
       const visPtr = plPtr + planesBytes;
 
-      const wasmF32 = new Float32Array(wasm.memory.buffer);
-      wasmF32.set(this.soaLayout.centerX.subarray(0, count), cxPtr / 4);
-      wasmF32.set(this.soaLayout.centerY.subarray(0, count), cyPtr / 4);
-      wasmF32.set(this.soaLayout.centerZ.subarray(0, count), czPtr / 4);
-      wasmF32.set(this.soaLayout.radius.subarray(0, count), rPtr / 4);
-      wasmF32.set(this._frustumPlanes, plPtr / 4);
+      let memBuf = memory.buffer;
+      new Float32Array(memBuf, cxPtr, count).set(
+        this.soaLayout.centerX.subarray(0, count),
+      );
+      new Float32Array(memBuf, cyPtr, count).set(
+        this.soaLayout.centerY.subarray(0, count),
+      );
+      new Float32Array(memBuf, czPtr, count).set(
+        this.soaLayout.centerZ.subarray(0, count),
+      );
+      new Float32Array(memBuf, rPtr, count).set(
+        this.soaLayout.radius.subarray(0, count),
+      );
+      new Float32Array(memBuf, plPtr, 24).set(this._frustumPlanes);
 
       wasm.frustum_cull_batch(cxPtr, cyPtr, czPtr, rPtr, plPtr, visPtr, count);
 
-      const wasmVis = new Uint8Array(wasm.memory.buffer, visPtr, count);
+      memBuf = getCesiumWasmMemory().buffer;
+      const wasmVis = new Uint8Array(memBuf, visPtr, count);
       this.soaLayout.visibility.set(wasmVis);
+      return true;
     } catch (e) {
-      // WASM operation failed — fall back to JS
       console.warn(
         "[CesiumJS:WasmCullBridge] WASM cull failed, using JS fallback:",
         e.message,
       );
       this._cullJS(count);
+      return false;
     }
   }
 
@@ -311,7 +338,7 @@ class WasmCullBridge {
    */
   getDiagnostics() {
     return [
-      `=== WasmCullBridge (WASM: ${_wasmModule ? "READY" : "NOT LOADED"}, SIMD: ${_simdActive}) ===`,
+      `=== WasmCullBridge (WASM: ${isCesiumWasmReady() ? "READY" : "NOT LOADED"}, SIMD: ${isCesiumWasmSimdActive()}) ===`,
       `Threshold: ${this.threshold} spheres`,
       `Last cull: ${this._stats.spheresTested} tested, ${this._stats.spheresVisible} visible`,
       `Time: ${this._stats.cullTimeMs.toFixed(2)}ms`,
@@ -320,21 +347,16 @@ class WasmCullBridge {
   }
 
   /**
-   * Releases WASM resources. Call from Viewer.destroy().
-   * Frees the shared arena buffer and drops module references.
+   * Releases WASM arena resources owned by this bridge.
    */
   destroy() {
     if (this._isDestroyed) {
       return;
     }
-    // Free the dedicated slot first; the legacy free is a
-    // no-op when the per-slot API is present, so calling both is
-    // safe and keeps the bridge backwards-compatible with older WASM
-    // builds where only `freeBuffer` exists.
-    if (_wasmModule) {
-      freeSlot(_wasmModule, WasmArenaSlot.CULL);
+    const wasm = getCesiumWasm();
+    if (wasm) {
+      freeSlot(wasm, WasmArenaSlot.CULL);
     }
-    WasmFeatureDetection.freeBuffer(_wasmModule);
     this._isDestroyed = true;
   }
 }

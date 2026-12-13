@@ -113,7 +113,9 @@ function kernel(code) {
 function bindingsOf(dispatch) {
   const bindings = {};
   for (const entry of dispatch.entries) {
-    bindings[entry.binding] = entry.texture ?? entry.buffer;
+    bindings[entry.binding] =
+      entry.texture ??
+      (entry.snapshotBytes ? { bytes: entry.snapshotBytes } : entry.buffer);
   }
   return bindings;
 }
@@ -313,15 +315,18 @@ test("dispatches per frame: 2 inverse-FFT dispatches on Stockham, 32 on ping-pon
   const ifft = (frame) =>
     frame.filter((d) => /Step$|Stockham$/.test(d.entryPoint)).length;
   const steady = (run) => run.frames.at(-1);
-  // Measured: bake frame 15 vs 45, steady frame 13 vs 43 (+8 LEAN slope mip + 1 foamAdvect dispatches).
-  assert.equal(st.bake.length, 15);
-  assert.equal(pp.bake.length, 45);
-  assert.equal(steady(st).length, 13);
-  assert.equal(steady(pp).length, 43);
+  // Measured: bake frame 11 vs 41, steady frame 9 vs 39 (+4 SPD mip + 1 foamAdvect dispatches).
+  assert.equal(st.bake.length, 11);
+  assert.equal(pp.bake.length, 41);
+  assert.equal(steady(st).length, 9);
+  assert.equal(steady(pp).length, 39);
   assert.equal(ifft(steady(st)), 2);
   assert.equal(ifft(steady(pp)), 32);
-  for (const d of steady(st).filter((x) => x.entryPoint.endsWith("Stockham"))) {
+  for (const d of st.bake.filter((x) => x.entryPoint.endsWith("Stockham"))) {
     assert.deepEqual(d.workgroups, [N, CASCADES, 1]);
+  }
+  for (const d of steady(st).filter((x) => x.entryPoint.endsWith("Stockham"))) {
+    assert.deepEqual(d.workgroups, [N, 1, 1]);
   }
 });
 
@@ -331,9 +336,9 @@ test("the kernel switches at runtime without a re-bake or a new resource", async
   const prim = makeOceanPrimitive({ _ifftKernel: "pingpong" });
   await runOceanFrames(api, device, log, prim, 3);
   // All compute pipelines are requested at initialisation, so a switch
-  // needs no compile: nine compute pipelines, two of them Stockham.
+  // needs no compile: ten compute pipelines, two of them Stockham.
   const compute = log.pipelines.filter((p) => p.kind === "compute");
-  assert.equal(compute.length, 9);
+  assert.equal(compute.length, 10);
   assert.deepEqual(
     compute
       .map((p) => p.compute.entryPoint)
@@ -352,11 +357,12 @@ test("the kernel switches at runtime without a re-bake or a new resource", async
       "evolve",
       "horizontalStockham",
       "verticalStockham",
-      ...Array(9).fill("merge"),
+      "merge",
+      ...Array(4).fill("spdDownsample4Mips"),
       "advectFoam",
     ],
   );
-  assert.equal(back.length, 43);
+  assert.equal(back.length, 39);
   assert.equal(log.textures.length, textures);
   assert.equal(log.buffers.length, buffers);
 });
@@ -508,14 +514,15 @@ test("MUTANT executor: without f32 rounding the executor no longer reproduces th
     const b1 = tex("rg32float");
     const b2 = tex("rg32float");
     const stockham = exec.compileComputeModule(WGSL.stockham);
+    const stockhamUb = u32(0, CASCADES, 0, 0);
     stockham.dispatch(
       "horizontalStockham",
-      { 0: twiddle, 1: a1, 2: a2, 3: b1, 4: b2 },
+      { 0: twiddle, 1: a1, 2: a2, 3: b1, 4: b2, 5: stockhamUb },
       [N, CASCADES, 1],
     );
     stockham.dispatch(
       "verticalStockham",
-      { 0: twiddle, 1: b1, 2: b2, 3: a1, 4: a2 },
+      { 0: twiddle, 1: b1, 2: b2, 3: a1, 4: a2, 5: stockhamUb },
       [N, CASCADES, 1],
     );
     return [a1.data, a2.data];

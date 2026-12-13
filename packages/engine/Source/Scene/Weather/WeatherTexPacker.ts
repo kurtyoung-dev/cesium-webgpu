@@ -73,6 +73,11 @@ import {
   type WeatherGridRegistration,
   type WeatherNoDataFill,
 } from "./WeatherFieldGrid.js";
+import {
+  canUseDirectCellGridFastPath,
+  packDirectCellGridSteps,
+  shouldYieldWeatherPackRow,
+} from "./WeatherTexDirectGridFastPath.js";
 
 /** 12 km covers cirrus; cloud base metres normalize into [0,1] over this band. */
 export const CLOUD_BASE_NORM_METERS = 12000.0;
@@ -393,6 +398,37 @@ export function packWeatherFieldDetailed(
   return result.value;
 }
 
+/** Copy native cloud planes once before their source can reuse them. */
+export function snapshotWeatherPackInput(
+  field: WeatherField,
+  typed: boolean,
+): WeatherField {
+  return {
+    gridWidth: field.gridWidth,
+    gridHeight: field.gridHeight,
+    bounds: field.bounds && { ...field.bounds },
+    validTime: field.validTime,
+    source: field.source,
+    registration: field.registration,
+    noDataValue: field.noDataValue,
+    priority: field.priority,
+    attribution: field.attribution,
+    coverage: field.coverage.slice(),
+    ...(field.type ? { type: field.type.slice() } : {}),
+    ...(typed && field.material ? { material: field.material.slice() } : {}),
+    ...(typed && field.opticalDepth
+      ? { opticalDepth: field.opticalDepth.slice() }
+      : {}),
+    ...(field.baseMeters ? { baseMeters: field.baseMeters.slice() } : {}),
+    ...(field.topMeters ? { topMeters: field.topMeters.slice() } : {}),
+    ...(field.layers
+      ? { layers: cloneWeatherCloudLayers(field.layers, typed) }
+      : {}),
+    ...(field.densityBias ? { densityBias: field.densityBias.slice() } : {}),
+    ...(field.noDataFill ? { noDataFill: { ...field.noDataFill } } : {}),
+  };
+}
+
 export async function packWeatherFieldDetailedAsync(
   field: WeatherField,
   texW: number = WEATHER_MAP_TEX_WIDTH,
@@ -403,24 +439,29 @@ export async function packWeatherFieldDetailedAsync(
   if (cancelled()) {
     return null;
   }
-  // Sources may reuse their arrays on later fetches; each pack owns its input.
-  validateWeatherCloudLayers(field);
   const typed = options?.typedMaterials === true;
-  const snapshot: WeatherField = {
-    ...field,
-    coverage: field.coverage.slice(),
-    ...(field.type ? { type: field.type.slice() } : {}),
-    ...(typed && field.material ? { material: field.material.slice() } : {}),
-    ...(typed && field.opticalDepth
-      ? { opticalDepth: field.opticalDepth.slice() }
-      : {}),
-    ...(field.baseMeters ? { baseMeters: field.baseMeters.slice() } : {}),
-    ...(field.topMeters ? { topMeters: field.topMeters.slice() } : {}),
-    ...(field.layers ? { layers: cloneWeatherCloudLayers(field.layers) } : {}),
-    ...(field.densityBias ? { densityBias: field.densityBias.slice() } : {}),
-    ...(field.bounds ? { bounds: { ...field.bounds } } : {}),
-    ...(field.noDataFill ? { noDataFill: { ...field.noDataFill } } : {}),
-  };
+  validateWeatherCloudLayers(field, typed);
+  return packOwnedWeatherFieldDetailedAsync(
+    snapshotWeatherPackInput(field, typed),
+    texW,
+    texH,
+    options,
+    cancelled,
+  );
+}
+
+/** Pack native planes already owned by the provider or the public packer's snapshot. */
+export async function packOwnedWeatherFieldDetailedAsync(
+  snapshot: WeatherField,
+  texW: number,
+  texH: number,
+  options: WeatherPackOptions | undefined,
+  cancelled: () => boolean,
+): Promise<WeatherPackResult | null> {
+  if (cancelled()) {
+    return null;
+  }
+  const typed = options?.typedMaterials === true;
   const settings = options?.noDataFill
     ? {
         noDataFill: { ...options.noDataFill },
@@ -463,6 +504,8 @@ export async function packWeatherFieldDetailedAsync(
     return null;
   }
   let rowGroup = 0;
+  let remainingNativeGroups = 0;
+  let nativeDeadline = 0;
   let rowScheduler =
     typeof globalThis.scheduler?.yield === "function"
       ? globalThis.scheduler
@@ -491,7 +534,11 @@ export async function packWeatherFieldDetailedAsync(
         proceduralFillCache = { w: texW, h: texH, bytes };
         fill = bytes;
       }
-    } else {
+    } else if (
+      result.value === "rows" ||
+      --remainingNativeGroups <= 0 ||
+      performance.now() >= nativeDeadline
+    ) {
       // Scheduler continuations can outrun regular timers. Give timer work a
       // turn at the first boundary and after each three scheduler continuations.
       const timerTurn = rowGroup % 4 === 0;
@@ -506,6 +553,12 @@ export async function packWeatherFieldDetailedAsync(
       }
       if (timerTurn || !rowScheduler) {
         await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+      if (result.value === "nativeRows") {
+        // Check cancellation every eight rows and return to the task queue
+        // after at most 64 cheap rows or the next 4 ms budget checkpoint.
+        remainingNativeGroups = 8;
+        nativeDeadline = performance.now() + 4;
       }
     }
     if (cancelled()) {
@@ -523,8 +576,12 @@ function* packWeatherFieldSteps(
   options?: WeatherPackOptions,
   observationSupport?: Uint8Array,
   materialOnly = false,
-): Generator<"rows" | "fill", WeatherPackResult, Uint8Array | undefined> {
-  validateWeatherCloudLayers(field);
+): Generator<
+  "rows" | "nativeRows" | "fill",
+  WeatherPackResult,
+  Uint8Array | undefined
+> {
+  validateWeatherCloudLayers(field, options?.typedMaterials === true);
   const out = new Uint8Array(texW * texH * 4);
   const gw = field.gridWidth;
   const gh = field.gridHeight;
@@ -560,6 +617,34 @@ function* packWeatherFieldSteps(
   const fill =
     options?.noDataFill ?? field.noDataFill ?? PROCEDURAL_NO_DATA_FILL;
   const wrapX = weatherFieldWrapsLongitude(bounds, registration);
+  const nativeCoverage =
+    registration === "cell" &&
+    gw === texW &&
+    gh === texH &&
+    field.coverage.length === gw * gh &&
+    bounds.west === GLOBAL_WEATHER_BOUNDS.west &&
+    bounds.east === GLOBAL_WEATHER_BOUNDS.east &&
+    bounds.north === GLOBAL_WEATHER_BOUNDS.north &&
+    bounds.south === GLOBAL_WEATHER_BOUNDS.south &&
+    !options?.typedMaterials &&
+    !observationSupport &&
+    !materialOnly &&
+    !field.type &&
+    !field.densityBias &&
+    !field.baseMeters &&
+    !field.topMeters &&
+    !field.layers &&
+    !("material" in field) &&
+    !("opticalDepth" in field);
+  // The divide/multiply round trip can move a native center off its index.
+  // Only exact centers have a single contributing coverage tap.
+  const exactColumns = nativeCoverage ? new Uint8Array(texW) : undefined;
+  if (exactColumns) {
+    for (let x = 0; x < texW; x++) {
+      const fx = weatherFieldGridCoordinate((x + 0.5) / texW, gw, registration);
+      exactColumns[x] = Number(fx === x);
+    }
+  }
   const constantQuad = fill.kind === "constant" ? constantFillQuad(fill) : null;
   let fillMap: Uint8Array | null = null;
   // Which texels took the no-data fill. Allocated only when something is
@@ -583,106 +668,137 @@ function* packWeatherFieldSteps(
   let observedTexels = 0;
   let filledTexels = 0;
 
-  for (let ty = 0; ty < texH; ty++) {
-    if (texW * texH >= 65536 && ty % 8 === 0) {
-      yield "rows";
-    }
-    // Row 0 is north in both the field and the texture, so the v axes align.
-    // Resample at texel centres, `(ty + 0.5) / texH`, rather than at texel
-    // indices normalized over `texH - 1`. A `linear` sampler reconstructs the
-    // stored value at the texel centre, so an edge-anchored mapping puts the
-    // field up to half a texel off in longitude — exactly the pair of values
-    // `addressModeU: "repeat"` blends across the antimeridian.
-    const texelV = (ty + 0.5) / texH;
-    // Then place that texel inside the field's own window. For a
-    // global field this is the identity, so the expression below is still the
-    // plain `((ty + 0.5) / texH) * (gh - 1)`.
-    const fv = weatherFieldV(texelV, bounds);
-    const insideLat = fv >= 0 && fv <= 1;
-    const fy = weatherFieldGridCoordinate(fv, gh, registration);
-    for (let tx = 0; tx < texW; tx++) {
-      const texelU = (tx + 0.5) / texW;
-      const fu = weatherFieldU(texelU, bounds);
-      const i = (ty * texW + tx) * 4;
-
-      taps.valid = 0;
-      if (insideLat && fu >= 0 && fu <= 1) {
-        const fx = weatherFieldGridCoordinate(fu, gw, registration);
-        resolveTaps(taps, field.coverage, gw, gh, fx, fy, wrapX, sentinel);
+  if (canUseDirectCellGridFastPath(field, texW, texH, registration, bounds)) {
+    const direct = yield* packDirectCellGridSteps({
+      field,
+      out,
+      texW,
+      texH,
+      materialOnly,
+      hasType,
+      hasBase,
+      hasDensity,
+      cloudBaseNormMeters: CLOUD_BASE_NORM_METERS,
+      constantQuad,
+      sentinel,
+      material,
+      optics,
+      vertical,
+      verticalCoverage,
+      observationSupport,
+      encodeChannel,
+    });
+    observedTexels = direct.observedTexels;
+    filledTexels = direct.filledTexels;
+    filledMask = direct.filledMask;
+    fillMap = direct.fillMap;
+  } else {
+    let sliceStartMs = performance.now();
+    for (let ty = 0; ty < texH; ty++) {
+      if (shouldYieldWeatherPackRow(texW, texH, ty, sliceStartMs)) {
+        yield "rows";
+        sliceStartMs = performance.now();
       }
+      // Row 0 is north in both the field and the texture, so the v axes align.
+      // Resample at texel centres, `(ty + 0.5) / texH`, rather than at texel
+      // indices normalized over `texH - 1`. A `linear` sampler reconstructs the
+      // stored value at the texel centre, so an edge-anchored mapping puts the
+      // field up to half a texel off in longitude — exactly the pair of values
+      // `addressModeU: "repeat"` blends across the antimeridian.
+      const texelV = (ty + 0.5) / texH;
+      // Then place that texel inside the field's own window. For a
+      // global field this is the identity, so the expression below is still the
+      // plain `((ty + 0.5) / texH) * (gh - 1)`.
+      const fv = weatherFieldV(texelV, bounds);
+      const insideLat = fv >= 0 && fv <= 1;
+      const fy = weatherFieldGridCoordinate(fv, gh, registration);
+      for (let tx = 0; tx < texW; tx++) {
+        const texelU = (tx + 0.5) / texW;
+        const fu = weatherFieldU(texelU, bounds);
+        const i = (ty * texW + tx) * 4;
 
-      if (taps.valid === 0) {
-        // Outside the field's bounds, or every contributing cell is no-data.
-        filledTexels++;
+        taps.valid = 0;
+        if (insideLat && fu >= 0 && fu <= 1) {
+          const fx = weatherFieldGridCoordinate(fu, gw, registration);
+          resolveTaps(taps, field.coverage, gw, gh, fx, fy, wrapX, sentinel);
+        }
+
+        if (taps.valid === 0) {
+          // Outside the field's bounds, or every contributing cell is no-data.
+          filledTexels++;
+          if (materialOnly) {
+            continue;
+          }
+          filledMask = filledMask ?? new Uint8Array(texW * texH);
+          filledMask[ty * texW + tx] = 1;
+          if (constantQuad !== null) {
+            out[i] = constantQuad[0];
+            out[i + 1] = constantQuad[1];
+            out[i + 2] = constantQuad[2];
+            out[i + 3] = constantQuad[3];
+          } else {
+            if (fillMap === null) {
+              fillMap = (yield "fill")!;
+              sliceStartMs = performance.now();
+            }
+            out[i] = fillMap[i];
+            out[i + 1] = fillMap[i + 1];
+            out[i + 2] = fillMap[i + 2];
+            out[i + 3] = fillMap[i + 3];
+          }
+          continue;
+        }
+
+        observedTexels++;
+        if (material) {
+          sampleWeatherCloudMaterial(field, taps, material, i / 4);
+        }
+        if (optics) {
+          sampleWeatherCloudOptics(field, taps, optics, i / 4);
+        }
+        if (observationSupport) {
+          observationSupport[i] = Math.round(Math.min(1, taps.weightSum) * 255);
+        }
+        if (vertical) {
+          const support = sampleWeatherVertical(
+            field,
+            taps,
+            vertical,
+            verticalCoverage!,
+            i / 4,
+          );
+          if (observationSupport) {
+            observationSupport[i + 1] = Math.round(Math.min(1, support) * 255);
+          }
+        }
+        out[i] = encodeChannel(evaluateTaps(field.coverage, taps), 0);
         if (materialOnly) {
           continue;
         }
-        filledMask = filledMask ?? new Uint8Array(texW * texH);
-        filledMask[ty * texW + tx] = 1;
-        if (constantQuad !== null) {
-          out[i] = constantQuad[0];
-          out[i + 1] = constantQuad[1];
-          out[i + 2] = constantQuad[2];
-          out[i + 3] = constantQuad[3];
-        } else {
-          fillMap = fillMap ?? (yield "fill")!;
-          out[i] = fillMap[i];
-          out[i + 1] = fillMap[i + 1];
-          out[i + 2] = fillMap[i + 2];
-          out[i + 3] = fillMap[i + 3];
-        }
-        continue;
+        // G: cloud-type index (CloudType 0..10) packed as index/10 → 0..255, so the
+        // shader recovers the genus via round(G/255 * 10). Scaffolding until the
+        // shader reads G; default 128 (mid) when no type is provided (matches the
+        // procedural map's G).
+        out[i + 1] = hasType
+          ? encodeChannel(
+              evaluateTaps(field.type as Float32Array, taps) / 10.0,
+              128,
+            )
+          : 128;
+        out[i + 2] = hasBase
+          ? encodeChannel(
+              evaluateTaps(field.baseMeters as Float32Array, taps) /
+                CLOUD_BASE_NORM_METERS,
+              0,
+            )
+          : 0;
+        out[i + 3] = hasDensity
+          ? encodeChannel(
+              evaluateTaps(field.densityBias as Float32Array, taps),
+              128,
+            )
+          : 128;
       }
-
-      observedTexels++;
-      if (material) {
-        sampleWeatherCloudMaterial(field, taps, material, i / 4);
-      }
-      if (optics) {
-        sampleWeatherCloudOptics(field, taps, optics, i / 4);
-      }
-      if (observationSupport) {
-        observationSupport[i] = Math.round(Math.min(1, taps.weightSum) * 255);
-      }
-      if (vertical) {
-        const support = sampleWeatherVertical(
-          field,
-          taps,
-          vertical,
-          verticalCoverage!,
-          i / 4,
-        );
-        if (observationSupport) {
-          observationSupport[i + 1] = Math.round(Math.min(1, support) * 255);
-        }
-      }
-      out[i] = encodeChannel(evaluateTaps(field.coverage, taps), 0);
-      if (materialOnly) {
-        continue;
-      }
-      // G: cloud-type index (CloudType 0..10) packed as index/10 → 0..255, so the
-      // shader recovers the genus via round(G/255 * 10). Scaffolding until the
-      // shader reads G; default 128 (mid) when no type is provided (matches the
-      // procedural map's G).
-      out[i + 1] = hasType
-        ? encodeChannel(
-            evaluateTaps(field.type as Float32Array, taps) / 10.0,
-            128,
-          )
-        : 128;
-      out[i + 2] = hasBase
-        ? encodeChannel(
-            evaluateTaps(field.baseMeters as Float32Array, taps) /
-              CLOUD_BASE_NORM_METERS,
-            0,
-          )
-        : 0;
-      out[i + 3] = hasDensity
-        ? encodeChannel(
-            evaluateTaps(field.densityBias as Float32Array, taps),
-            128,
-          )
-        : 128;
     }
   }
 
@@ -773,7 +889,7 @@ function* packWeatherCloudLayerSteps(
   height: number,
   options?: WeatherPackOptions,
 ): Generator<
-  "rows" | "fill",
+  "rows" | "nativeRows" | "fill",
   PackedWeatherCloudLayers,
   Uint8Array | undefined
 > {
@@ -789,12 +905,22 @@ function* packWeatherCloudLayerSteps(
     // Each one retains its own unknown support and full physical height range.
     const packed = yield* packWeatherFieldSteps(
       {
-        ...field,
-        ...population,
-        layers: undefined,
+        gridWidth: field.gridWidth,
+        gridHeight: field.gridHeight,
+        bounds: field.bounds,
+        registration: field.registration,
+        noDataValue: field.noDataValue,
+        noDataFill: field.noDataFill,
+        coverage: population.coverage,
+        baseMeters: population.baseMeters,
+        topMeters: population.topMeters,
         type: population.type,
-        material: population.material,
-        opticalDepth: population.opticalDepth,
+        ...(options?.typedMaterials
+          ? {
+              material: population.material,
+              opticalDepth: population.opticalDepth,
+            }
+          : {}),
         densityBias: population.densityBias,
       },
       width,

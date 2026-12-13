@@ -25,7 +25,10 @@ const tierPath = path.join(
   "packages/engine/Source/Renderer/WebGPU/WebGPUCloudTierPresets.ts",
 );
 
-const renderer = fs.readFileSync(rendererPath, "utf8");
+import { readCloudRendererFamilySourceSync } from "./lib/cloud-renderer-family-source.mjs";
+
+const renderer = readCloudRendererFamilySourceSync();
+void rendererPath;
 const tiers = fs.readFileSync(tierPath, "utf8");
 
 // The march source the renderer compiles: the modules its

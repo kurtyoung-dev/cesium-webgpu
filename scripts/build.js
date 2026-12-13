@@ -117,6 +117,7 @@ export const pragmas = { debug: false };
  * @param {string} [options.entryPoint] Override entry file (defaults to variant's entry)
  * @param {boolean} [options.metafile=false] When true, write `metafile.json` next to the bundle for analyzeBuild.js
  * @param {boolean} [options.splitting=false] Enable ESM code splitting (chunks/ subdir). Disabled for dev builds.
+ * @param {boolean} [options.externalWorkers=false] When true, build IIFE Cesium.js without inline embedded workers.
  * @returns {Promise<CesiumBundles>}
  */
 export async function bundleCesiumJs(options) {
@@ -211,8 +212,9 @@ export async function bundleCesiumJs(options) {
     }
   }
 
+  const iife = options.iife && !options.externalWorkers;
   // Build IIFE
-  if (options.iife) {
+  if (iife) {
     const iifeWorkers = await bundleWorkers({
       iife: true,
       minify: options.minify,
@@ -223,7 +225,7 @@ export async function bundleCesiumJs(options) {
       write: options.write,
     });
 
-    const iife = await build({
+    const iifeRes = await build({
       ...buildConfig,
       format: "iife",
       inject: [inlineWorkerPath],
@@ -235,11 +237,26 @@ export async function bundleCesiumJs(options) {
     });
 
     if (incremental) {
-      contexts.iife = iife;
+      contexts.iife = iifeRes;
       contexts.iifeWorkers = /** @type {esbuild.BuildContext} */ (iifeWorkers);
     } else {
-      handleBuildWarnings(/** @type {esbuild.BuildResult} */ (iife));
+      handleBuildWarnings(/** @type {esbuild.BuildResult} */ (iifeRes));
       rimraf.sync(inlineWorkerPath);
+    }
+  } else if (options.iife && options.externalWorkers) {
+    const iifeRes = await build({
+      ...buildConfig,
+      format: "iife",
+      globalName: "Cesium",
+      outfile: path.join(options.path, "Cesium.js"),
+      logOverride: {
+        "empty-import-meta": "silent",
+      },
+    });
+    if (incremental) {
+      contexts.iife = iifeRes;
+    } else {
+      handleBuildWarnings(/** @type {esbuild.BuildResult} */ (iifeRes));
     }
   }
 
@@ -289,8 +306,13 @@ const workspaceSourceFiles = {
     "!packages/engine/Source/Scene/GlobeNightImagery.js",
     "!packages/engine/Source/Scene/CelestialWaterReflection.js",
     "!packages/engine/Source/Scene/GlobeOceanWaveClock.js",
+    "!packages/engine/Source/Scene/OceanSurfaceAnchor.js",
     "!packages/engine/Source/Scene/CloudWeatherState.js",
     "!packages/engine/Source/Scene/Weather/CloudWeatherOctree.js",
+    // Deprecated zero-importer WebGPU stubs; files stay on disk for direct spec/internal imports.
+    "!packages/engine/Source/Renderer/WebGPU/WebGPUAutoUniforms.js",
+    "!packages/engine/Source/Renderer/WebGPU/WGSLShaderBuilder.js",
+    "!packages/engine/Source/Renderer/WebGPU/WebGPUShaderCache.js",
     "!packages/engine/Source/Workers/**",
     "packages/engine/Source/Workers/createTaskProcessorWorker.js",
     "!packages/engine/Source/ThirdParty/Workers/**.js",
@@ -452,7 +474,12 @@ export async function createCesiumJs(variant = "dual") {
     `export { PrecipitationType, precipitationTypeToString } from '@${scope}/engine';\n` +
     // PRECIP-DATA (Batch 444) — data-driven precip pure helpers (WMO ww→type/
     // intensity, snow-accumulation integrator, visibility→density coupling).
-    `export { precipFromWmoCode, updateSnowAccumulation, densityScaleFromVisibility } from '@${scope}/engine';\n`;
+    `export { precipFromWmoCode, updateSnowAccumulation, densityScaleFromVisibility } from '@${scope}/engine';\n` +
+    `export { CesiumServiceWorkerManager, YieldScheduler, TileJsonIngestClient, DataSourceIngestClient, compileTileStyleToWGSL, updateTileStyleUniforms } from '@${scope}/engine';\n` +
+    `export { FlightDynamicsController, isaAtmosphereAtAltitudeMeters, computeAerodynamicForces, stepFlightDynamicsRk4, MaritimeBuoyancyController, MARITIME_FIXED_DT, evaluateAnalyticalOceanSurfaceHeight, computeBuoyancyPontoonForces, createMaritimeWakeEmitter, VolumetricPlumePrimitive, AmbientProbeVolume, HtmlBillboardCollection, BiomeVisualPresets, BIOME_VISUAL_PRESETS, getBiomeVisualPreset, applyBiomeVisualPreset, listBiomeVisualPresetIds, WasmTilesetObbCuller, cullTilesetObbBatchJs, WasmProjectionBridge, WasmTerrainMeshEncodeBridge, QUALITY_PRESETS, QUALITY_PRESET_TABLE, isValidQualityPreset, resolveViewerReverseZForPreset, applySceneQualityPreset } from '@${scope}/engine';\n` +
+    `export { VegetationScatterCollection, VEGETATION_MAX_INSTANCES, VEGETATION_INSTANCE_STRIDE_BYTES, VEGETATION_INSTANCE_FLOATS, computeGeodeticEnuFrame, encodeRteHighLow, evaluateCrysisMainBend } from '@${scope}/engine';\n` +
+    `export { AuroralOvalModel, auroralActivityIndex, AuroralOvalHemisphere } from '@${scope}/engine';\n` +
+    `export { VIIRS_NIGHT_PERMISSIVE_SOURCES, extractViirsSkyGlowContributors, packViirsSkyGlowUniformsRTE, evaluateViirsSurfaceEmission } from '@${scope}/engine';\n`;
   // NOTE: the WebGPU cluster renderer + lighting re-exports (Slice 5d,
   // Batches 147–150) are now gated below with the other WebGPU-source
   // re-exports — they import from `index-wgsl.js` and are skipped for the
@@ -487,7 +514,8 @@ export async function createCesiumJs(variant = "dual") {
       // extractPipelineStateFromStub don't have to reach into
       // private WebGPU/ paths. Same webgl-only gating as the WGSL
       // preprocessor above — webgl-only doesn't need the stub.
-      `export { registerShaderTranslator, getActiveShaderTranslator, subscribeToShaderTranslatorChange, registerShaderPreprocessor, getActiveShaderPreprocessor, parseNagaReflection, buildBindGroupLayoutDescriptors, buildBindGroupLayoutsFromProgram, WGSLPassthroughTranslator, NotSupportedTranslator, NagaShaderTranslator, nagaTranspileGLSL, isNagaReady, isNagaUnavailable, extractPipelineStateFromStub, extractRenderPassStateFromStub, applyStubVariantToBuilder, getCompiledShaderForProgram } from '@${scope}/engine/index-wgsl.js';\n`;
+      `export { registerShaderTranslator, getActiveShaderTranslator, subscribeToShaderTranslatorChange, registerShaderPreprocessor, getActiveShaderPreprocessor, parseNagaReflection, buildBindGroupLayoutDescriptors, buildBindGroupLayoutsFromProgram, WGSLPassthroughTranslator, NotSupportedTranslator, NagaShaderTranslator, nagaTranspileGLSL, isNagaReady, isNagaUnavailable, extractPipelineStateFromStub, extractRenderPassStateFromStub, applyStubVariantToBuilder, getCompiledShaderForProgram } from '@${scope}/engine/index-wgsl.js';\n` +
+      `export { WebGPUTwoPhaseOcclusionDispatcher, WebGPURadixSortDispatcher, WebGPUModelDeformDispatcher, WebGPUParticleComputeDispatcher, WebGPUPointCloudSplatDispatcher } from '@${scope}/engine/index-wgsl.js';\n`;
   }
 
   const outFile = entryFileForVariant(variant);
@@ -599,8 +627,14 @@ export async function bundleWorkers(options) {
   thirdPartyWorkerConfig.outbase = "packages/engine/Source";
   await esbuild.build(thirdPartyWorkerConfig);
 
-  // Bundle Cesium workers
-  const workers = await globby(["packages/engine/Source/Workers/**"]);
+  // Bundle Cesium workers. RendererWorker pulls Scene/engine code and must
+  // stay decoupled from the shared splitting worker chunks so WebGL builds
+  // never receive WebGPU chunks in `Workers/`.
+  const workers = await globby([
+    "packages/engine/Source/Workers/**",
+    "!packages/engine/Source/Workers/RendererWorker.js",
+    "!packages/engine/Source/Workers/cesiumServiceWorker.js",
+  ]);
   const workerConfig = defaultESBuildOptions();
   workerConfig.bundle = true;
   workerConfig.external = ["fs", "path", "node:fs", "node:path"];
@@ -617,6 +651,7 @@ export async function bundleWorkers(options) {
   // skip them in the base64-inline pass.
   const IIFE_WORKER_EXCLUDE_PATTERNS = [
     /RendererWorker\.js$/, // Scene-in-worker renderer thread entry
+    /cesiumServiceWorker\.js$/, // Standalone Service Worker global-scope script
   ];
   /** @param {string} file */
   const isExcludedFromIIFE = (file) =>
@@ -672,10 +707,13 @@ export async function bundleWorkers(options) {
     const excludeWorkerStubPlugin = {
       name: "cesium-exclude-iife-workers",
       setup(build) {
-        build.onLoad({ filter: /RendererWorker\.js$/ }, () => ({
-          contents: "export default {};\n",
-          loader: "js",
-        }));
+        build.onLoad(
+          { filter: /(?:RendererWorker|cesiumServiceWorker)\.js$/ },
+          () => ({
+            contents: "export default {};\n",
+            loader: "js",
+          }),
+        );
       },
     };
     // The stub has to be consulted before the pragma plugin: esbuild takes the
@@ -709,6 +747,39 @@ export async function bundleWorkers(options) {
   const build = incremental ? esbuild.context : esbuild.build;
 
   if (!options.iife) {
+    const serviceWorkerEntry =
+      "packages/engine/Source/Workers/cesiumServiceWorker.js";
+    if (options.write !== false && existsSync(serviceWorkerEntry)) {
+      await esbuild.build({
+        ...defaultESBuildOptions(),
+        bundle: true,
+        format: "iife",
+        minify: options.minify,
+        entryPoints: [serviceWorkerEntry],
+        outfile: path.join(options.path, "cesiumServiceWorker.js"),
+        banner: {
+          js: await getCopyrightHeader(),
+        },
+        plugins: options.removePragmas ? [stripPragmaPlugin] : [],
+      });
+    }
+    const rendererWorkerEntry =
+      "packages/engine/Source/Workers/RendererWorker.js";
+    if (options.write !== false && existsSync(rendererWorkerEntry)) {
+      await esbuild.build({
+        ...defaultESBuildOptions(),
+        bundle: true,
+        format: "esm",
+        splitting: false,
+        minify: options.minify,
+        entryPoints: [rendererWorkerEntry],
+        outfile: path.join(options.path, "Workers/RendererWorker.js"),
+        banner: {
+          js: await getCopyrightHeader(),
+        },
+        plugins: options.removePragmas ? [stripPragmaPlugin] : [],
+      });
+    }
     return build(workerConfig);
   }
 
@@ -1273,6 +1344,7 @@ export async function copyEngineAssets(destination) {
     "!packages/engine/Source/**/*.ts",
     "!packages/engine/Source/**/*.glsl",
     "!packages/engine/Source/**/*.wgsl",
+    "!packages/engine/Source/**/*.slang",
     "!packages/engine/Source/**/*.css",
     "!packages/engine/Source/**/*.md",
   ];
@@ -1287,6 +1359,14 @@ export async function copyEngineAssets(destination) {
     path.join(destination, "Widgets/CesiumWidget"),
     "packages/engine/Source/Widget",
   );
+
+  if (existsSync("packages/engine/Source/ThirdParty/naga-wasm")) {
+    await copyFiles(
+      ["packages/engine/Source/ThirdParty/naga-wasm/*.js"],
+      path.join(destination, "ThirdParty/naga-wasm"),
+      "packages/engine/Source/ThirdParty/naga-wasm",
+    );
+  }
 }
 
 /**
@@ -1345,17 +1425,26 @@ export async function copyVariantSharedAssets(fromVariant, toVariant) {
     // for CJS interop.
     // The source record is left out too: it names the directory it vouches
     // for, and the variant directory's own build removes it.
+    const fromSlash = fromDir.replace(/\\/g, "/");
     const globs = [
-      `${fromDir.replace(/\\/g, "/")}/**/*`,
-      `!${fromDir.replace(/\\/g, "/")}/${OUTPUT_MANIFEST_FILENAME}`,
-      `!${fromDir.replace(/\\/g, "/")}/index.js`,
-      `!${fromDir.replace(/\\/g, "/")}/index.js.map`,
-      `!${fromDir.replace(/\\/g, "/")}/index.cjs`,
-      `!${fromDir.replace(/\\/g, "/")}/index.cjs.map`,
-      `!${fromDir.replace(/\\/g, "/")}/Cesium.js`,
-      `!${fromDir.replace(/\\/g, "/")}/Cesium.js.map`,
-      `!${fromDir.replace(/\\/g, "/")}/chunks/**`,
+      `${fromSlash}/**/*`,
+      `!${fromSlash}/${OUTPUT_MANIFEST_FILENAME}`,
+      `!${fromSlash}/index.js`,
+      `!${fromSlash}/index.js.map`,
+      `!${fromSlash}/index.cjs`,
+      `!${fromSlash}/index.cjs.map`,
+      `!${fromSlash}/Cesium.js`,
+      `!${fromSlash}/Cesium.js.map`,
+      `!${fromSlash}/chunks/**`,
     ];
+    if (toVariant === "webgl-only") {
+      globs.push(
+        `!${fromSlash}/Shaders/WebGPU/**`,
+        `!${fromSlash}/ThirdParty/naga-wasm/**`,
+        `!${fromSlash}/Workers/RendererWorker.js`,
+        `!${fromSlash}/Workers/*WebGPU*`,
+      );
+    }
 
     await copyFiles(globs, toDir, fromDir);
   }
@@ -1602,7 +1691,25 @@ export async function createIndexJs(workspace, options = {}) {
       // PRECIP-DATA (Batch 444) — data-driven precip helpers: WMO ww→type/intensity
       // mapping, the time-integrated snow-accumulation scalar, and the
       // visibility→particle-density coupling. Backend-agnostic Scene pure functions.
-      `export { precipFromWmoCode, updateSnowAccumulation, densityScaleFromVisibility } from './Source/Scene/AtmosphericEffects.js';${EOL}`;
+      `export { precipFromWmoCode, updateSnowAccumulation, densityScaleFromVisibility } from './Source/Scene/AtmosphericEffects.js';${EOL}` +
+      `export { CesiumServiceWorkerManager, registerCesiumServiceWorker, configureCesiumServiceWorker, getCesiumServiceWorkerStatistics, purgeCesiumServiceWorkerCache, unregisterCesiumServiceWorker } from './Source/Core/CesiumServiceWorkerManager.js';${EOL}` +
+      `export { default as YieldScheduler, supportsSchedulerYield, yieldToMainThread, FrameBudgetYielder } from './Source/Core/YieldScheduler.js';${EOL}` +
+      `export { default as TileJsonIngestClient, parseJsonPayloadOffThread, loadAndParseTileJson, walkTileHierarchyCooperatively } from './Source/Scene/TileJsonIngestClient.js';${EOL}` +
+      `export { default as DataSourceIngestClient, ingestGeoJsonOffThread, ingestCzmlOffThread } from './Source/DataSources/DataSourceIngestClient.js';${EOL}` +
+      `export { compileTileStyleToWGSL, updateTileStyleUniforms } from './Source/Scene/Model/TileStyleWGSLCompiler.js';${EOL}` +
+      `export { default as FlightDynamicsController, isaAtmosphereAtAltitudeMeters, computeAerodynamicForces, stepFlightDynamicsRk4 } from './Source/Scene/Simulation/FlightDynamicsController.js';${EOL}` +
+      `export { default as MaritimeBuoyancyController, MARITIME_FIXED_DT, evaluateAnalyticalOceanSurfaceHeight, computeBuoyancyPontoonForces, createMaritimeWakeEmitter } from './Source/Scene/Simulation/MaritimeBuoyancyController.js';${EOL}` +
+      `export { default as VolumetricPlumePrimitive } from './Source/Scene/VolumetricPlumePrimitive.js';${EOL}` +
+      `export { default as AmbientProbeVolume } from './Source/Scene/AmbientProbeVolume.js';${EOL}` +
+      `export { default as HtmlBillboardCollection } from './Source/Scene/HtmlBillboardCollection.js';${EOL}` +
+      `export { default as BiomeVisualPresets, BIOME_VISUAL_PRESETS, getBiomeVisualPreset, applyBiomeVisualPreset, listBiomeVisualPresetIds } from './Source/Scene/BiomeVisualPresets.js';${EOL}` +
+      `export { WasmTilesetObbCuller, cullTilesetObbBatchJs } from './Source/Scene/WasmTilesetObbCuller.js';${EOL}` +
+      `export { WasmProjectionBridge } from './Source/Scene/WasmProjectionBridge.js';${EOL}` +
+      `export { WasmTerrainMeshEncodeBridge } from './Source/Scene/WasmTerrainMeshEncodeBridge.js';${EOL}` +
+      `export { QUALITY_PRESETS, QUALITY_PRESET_TABLE, isValidQualityPreset, resolveViewerReverseZForPreset, applySceneQualityPreset } from './Source/Scene/QualityPreset.js';${EOL}` +
+      `export { VegetationScatterCollection, VEGETATION_MAX_INSTANCES, VEGETATION_INSTANCE_STRIDE_BYTES, VEGETATION_INSTANCE_FLOATS, computeGeodeticEnuFrame, encodeRteHighLow, evaluateCrysisMainBend } from './Source/Scene/VegetationScatterCollection.js';${EOL}` +
+      `export { default as AuroralOvalModel, auroralActivityIndex, AuroralOvalHemisphere } from './Source/Scene/SpaceWeather/AuroralOvalModel.js';${EOL}` +
+      `export { VIIRS_NIGHT_PERMISSIVE_SOURCES, extractViirsSkyGlowContributors, packViirsSkyGlowUniformsRTE, evaluateViirsSurfaceEmission } from './Source/Scene/Atmosphere/ViirsBlackMarbleCoupler.js';${EOL}`;
     // NOTE: the WebGPU cluster renderer + lighting re-exports (Slice 5d,
     // Batches 147–150) used to live here in the MAIN index.js, but they
     // reference `Source/Renderer/WebGPU/*` which the webgl-only variant alias
@@ -1722,6 +1829,26 @@ export async function createIndexJs(workspace, options = {}) {
           "getCompiledShaderForProgram",
         ],
         "./Source/Renderer/WebGPU/WebGLCompatibilityStub.js",
+      ),
+      prettierExport(
+        ["WebGPUTwoPhaseOcclusionDispatcher"],
+        "./Source/Renderer/WebGPU/WebGPUTwoPhaseOcclusionDispatcher.js",
+      ),
+      prettierExport(
+        ["WebGPURadixSortDispatcher"],
+        "./Source/Renderer/WebGPU/WebGPURadixSortDispatcher.js",
+      ),
+      prettierExport(
+        ["WebGPUModelDeformDispatcher"],
+        "./Source/Renderer/WebGPU/WebGPUModelDeformDispatcher.js",
+      ),
+      prettierExport(
+        ["WebGPUParticleComputeDispatcher"],
+        "./Source/Renderer/WebGPU/WebGPUParticleComputeDispatcher.js",
+      ),
+      prettierExport(
+        ["WebGPUPointCloudSplatDispatcher"],
+        "./Source/Renderer/WebGPU/WebGPUPointCloudSplatDispatcher.js",
       ),
     ].join("");
     if (write) {
@@ -2167,11 +2294,12 @@ function cssGlobsFor(workspace) {
  * @param {boolean} [options.removePragmas=false] True if debug pragmas should be removed.
  * @param {boolean} [options.sourcemap=true] True if sourcemap should be included in the generated bundles.
  * @param {boolean} [options.write=true] True if bundles generated are written to files instead of in-memory buffers.
- * @param {BundleVariant} [options.variant="dual"] Build variant.
- * @param {boolean} [options.skipSharedAssets=false] Skip variant-independent steps.
- * @param {boolean} [options.clean=true] Remove stale generated files in output directory.
- * @param {boolean} [options.glslMinify=false] Minify GLSL shaders.
- * @param {boolean} [options.metafile=false] Write esbuild metafile.json.
+ * @param {BundleVariant} [options.variant="dual"] Which backend variant to bundle.
+ * @param {boolean} [options.skipSharedAssets=false] When true, skips workers/CSS/specs/static-asset rebuilds — used by `buildAllVariants` after the dual variant has populated the shared output dirs.
+ * @param {boolean} [options.externalWorkers=false] When true, build IIFE Cesium.js without inline embedded workers so workers load dynamically.
+ * @param {boolean} [options.metafile=false] When true, esbuild emits `metafile.json` next to the ESM bundle for use with `scripts/analyzeBuild.js`.
+ * @param {boolean} [options.clean=true] True to delete `outputDirectory` before rebuilding into it. Q-95 — pass `false` to keep the previous successful build's files (and therefore a servable bundle) on disk if this call throws before it finishes writing a replacement; every step that produces output still overwrites same-named files on success, so a clean rebuild still picks up newly added files. The only cost of `false` is that output for a REMOVED source file can linger until the next `clean: true` build.
+ * @param {boolean} [options.glslMinify=false] The flavour the GLSL shader modules are regenerated in: the one the task's engine build chose (`gulp build --minify` passes true; the release and variant tasks keep unminified GLSL).
  * @param {import("./specBundleFreshness.js").SourceSnapshot} [options.snapshot] The
  *   inputs as a freshness check just hashed them; the records are stamped from it.
  * @returns {Promise<FullCesiumBundles>}
@@ -2200,6 +2328,7 @@ export async function buildCesium(options) {
   // on the variant — namely the consolidated JS bundle — and the
   // gulp task copies the shared output dirs after.
   const skipSharedAssets = options.skipSharedAssets ?? false;
+  const externalWorkers = options.externalWorkers ?? false;
   const clean = options.clean ?? true;
   const glslMinify = options.glslMinify ?? false;
 
@@ -2228,6 +2357,7 @@ export async function buildCesium(options) {
         sourcemap,
         write,
         skipSharedAssets,
+        externalWorkers,
         clean,
         glslMinify,
         outputDirectory,
@@ -2378,6 +2508,7 @@ export async function startCesiumWatchBuild(options = {}) {
  * @param {boolean} resolved.sourcemap
  * @param {boolean} resolved.write
  * @param {boolean} resolved.skipSharedAssets
+ * @param {boolean} [resolved.externalWorkers]
  * @param {boolean} resolved.clean
  * @param {boolean} resolved.glslMinify
  * @param {string} resolved.outputDirectory
@@ -2394,6 +2525,7 @@ async function buildCesiumOutputs({
   sourcemap,
   write,
   skipSharedAssets,
+  externalWorkers,
   clean,
   glslMinify,
   outputDirectory,
@@ -2488,6 +2620,7 @@ async function buildCesiumOutputs({
   const contexts = await bundleCesiumJs({
     minify: minify,
     iife: iife,
+    externalWorkers: externalWorkers,
     incremental: incremental,
     sourcemap: sourcemap,
     removePragmas: removePragmas,

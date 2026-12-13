@@ -25,6 +25,8 @@
 // translucency, zero scale, or an out-of-window DDC must not pick;
 // `clipPos = (0,0,0,1)` collapses the quad so it cannot rasterize.
 
+override OVR_NEAR_DEPTH_NDC: f32 = 0.0;
+
 struct CameraUniforms {
   mvpRelativeToEye: mat4x4<f32>,
   // Inverse of the relative-to-eye model-view matrix; see BillboardCollection.wgsl.
@@ -192,6 +194,7 @@ const QUAD_UVS = array<vec2<f32>, 6>(
 
 @vertex
 fn vertexMain(input: VertexInput) -> VertexOutput {
+  _ = OVR_NEAR_DEPTH_NDC;
   var output: VertexOutput;
 
   let show = input.miscFlags.x;
@@ -304,18 +307,18 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   if (zclipDPick >= 0.0 && zclipDPick <= 1.0) {
     let disableRawDPick = input.perInstanceFlags.x;
     if (disableRawDPick < 0.0) {
-      clipPos.z = 0.0;
+      clipPos.z = clipPos.w * OVR_NEAR_DEPTH_NDC;
     } else if (disableRawDPick != 0.0) {
       let disableDepthSqDPick = disableRawDPick * disableRawDPick;
       if (camDistSq < disableDepthSqDPick) {
-        clipPos.z = 0.0;
+        clipPos.z = clipPos.w * OVR_NEAR_DEPTH_NDC;
       }
     } else if (camera.minimumDisableDepthTestDistance != 0.0) {
       let frameMinSqDPick =
         camera.minimumDisableDepthTestDistance *
         camera.minimumDisableDepthTestDistance;
       if (camDistSq < frameMinSqDPick) {
-        clipPos.z = 0.0;
+        clipPos.z = clipPos.w * OVR_NEAR_DEPTH_NDC;
       }
     }
   }

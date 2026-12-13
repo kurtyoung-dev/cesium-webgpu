@@ -14,7 +14,36 @@ import HorizontalOrigin from "../Scene/HorizontalOrigin.js";
 import LabelStyle from "../Scene/LabelStyle.js";
 import VerticalOrigin from "../Scene/VerticalOrigin.js";
 import BoundingSphereState from "./BoundingSphereState.js";
+import { partitionVisualizerCollectionChanged } from "./EntityVisualizerPartition.js";
 import Property from "./Property.js";
+
+const labelPropertyNames = [
+  "_show",
+  "_text",
+  "_heightReference",
+  "_scale",
+  "_font",
+  "_style",
+  "_fillColor",
+  "_outlineColor",
+  "_outlineWidth",
+  "_showBackground",
+  "_backgroundColor",
+  "_backgroundPadding",
+  "_pixelOffset",
+  "_eyeOffset",
+  "_horizontalOrigin",
+  "_verticalOrigin",
+  "_translucencyByDistance",
+  "_pixelOffsetScaleByDistance",
+  "_scaleByDistance",
+  "_distanceDisplayCondition",
+  "_disableDepthTestDistance",
+];
+
+function createEntityData(entity) {
+  return new EntityData(entity);
+}
 
 const defaultScale = 1.0;
 const defaultFont = "30px sans-serif";
@@ -77,6 +106,9 @@ class LabelVisualizer {
     this._cluster = entityCluster;
     this._entityCollection = entityCollection;
     this._items = new AssociativeArray();
+    this._dynamicItems = new AssociativeArray();
+    this._constantItems = new AssociativeArray();
+    this._dirtyConstantItems = new AssociativeArray();
 
     this._onCollectionChanged(
       entityCollection,
@@ -100,164 +132,18 @@ class LabelVisualizer {
     }
     //>>includeEnd('debug');
 
-    const items = this._items.values;
     const cluster = this._cluster;
+    const dynamicItems = this._dynamicItems.values;
+    for (let i = 0, len = dynamicItems.length; i < len; i++) {
+      updateLabelItem(dynamicItems[i], time, cluster);
+    }
 
-    for (let i = 0, len = items.length; i < len; i++) {
-      const item = items[i];
-      const entity = item.entity;
-      const labelGraphics = entity._label;
-      let text;
-      let label = item.label;
-      let show =
-        entity.isShowing &&
-        entity.isAvailable(time) &&
-        Property.getValueOrDefault(labelGraphics._show, time, true);
-      let position;
-      if (show) {
-        position = Property.getValueOrUndefined(
-          entity._position,
-          time,
-          positionScratch,
-        );
-        text = Property.getValueOrUndefined(labelGraphics._text, time);
-        show = defined(position) && defined(text);
+    const dirtyConstantItems = this._dirtyConstantItems.values;
+    if (dirtyConstantItems.length > 0) {
+      for (let i = 0, len = dirtyConstantItems.length; i < len; i++) {
+        updateLabelItem(dirtyConstantItems[i], time, cluster);
       }
-
-      if (!show) {
-        //don't bother creating or updating anything else
-        returnPrimitive(item, entity, cluster);
-        continue;
-      }
-
-      if (!Property.isConstant(entity._position)) {
-        cluster._clusterDirty = true;
-      }
-
-      let updateClamping = false;
-      const heightReference = Property.getValueOrDefault(
-        labelGraphics._heightReference,
-        time,
-        defaultHeightReference,
-      );
-
-      if (!defined(label)) {
-        label = cluster.getLabel(entity);
-        label.id = entity;
-        item.label = label;
-
-        // If this new label happens to have a position and height reference that match our new values,
-        // label._updateClamping will not be called automatically. That's a problem because the clamped
-        // height may be based on different terrain than is now loaded. So we'll manually call
-        // _updateClamping below.
-        updateClamping =
-          Cartesian3.equals(label.position, position) &&
-          label.heightReference === heightReference;
-      }
-
-      label.show = true;
-      label.position = position;
-      label.text = text;
-      label.scale = Property.getValueOrDefault(
-        labelGraphics._scale,
-        time,
-        defaultScale,
-      );
-      label.font = Property.getValueOrDefault(
-        labelGraphics._font,
-        time,
-        defaultFont,
-      );
-      label.style = Property.getValueOrDefault(
-        labelGraphics._style,
-        time,
-        defaultStyle,
-      );
-      label.fillColor = Property.getValueOrDefault(
-        labelGraphics._fillColor,
-        time,
-        defaultFillColor,
-        fillColorScratch,
-      );
-      label.outlineColor = Property.getValueOrDefault(
-        labelGraphics._outlineColor,
-        time,
-        defaultOutlineColor,
-        outlineColorScratch,
-      );
-      label.outlineWidth = Property.getValueOrDefault(
-        labelGraphics._outlineWidth,
-        time,
-        defaultOutlineWidth,
-      );
-      label.showBackground = Property.getValueOrDefault(
-        labelGraphics._showBackground,
-        time,
-        defaultShowBackground,
-      );
-      label.backgroundColor = Property.getValueOrDefault(
-        labelGraphics._backgroundColor,
-        time,
-        defaultBackgroundColor,
-        backgroundColorScratch,
-      );
-      label.backgroundPadding = Property.getValueOrDefault(
-        labelGraphics._backgroundPadding,
-        time,
-        defaultBackgroundPadding,
-        backgroundPaddingScratch,
-      );
-      label.pixelOffset = Property.getValueOrDefault(
-        labelGraphics._pixelOffset,
-        time,
-        defaultPixelOffset,
-        pixelOffsetScratch,
-      );
-      label.eyeOffset = Property.getValueOrDefault(
-        labelGraphics._eyeOffset,
-        time,
-        defaultEyeOffset,
-        eyeOffsetScratch,
-      );
-      label.heightReference = heightReference;
-      label.horizontalOrigin = Property.getValueOrDefault(
-        labelGraphics._horizontalOrigin,
-        time,
-        defaultHorizontalOrigin,
-      );
-      label.verticalOrigin = Property.getValueOrDefault(
-        labelGraphics._verticalOrigin,
-        time,
-        defaultVerticalOrigin,
-      );
-      label.translucencyByDistance = Property.getValueOrUndefined(
-        labelGraphics._translucencyByDistance,
-        time,
-        translucencyByDistanceScratch,
-      );
-      label.pixelOffsetScaleByDistance = Property.getValueOrUndefined(
-        labelGraphics._pixelOffsetScaleByDistance,
-        time,
-        pixelOffsetScaleByDistanceScratch,
-      );
-      label.scaleByDistance = Property.getValueOrUndefined(
-        labelGraphics._scaleByDistance,
-        time,
-        scaleByDistanceScratch,
-      );
-      label.distanceDisplayCondition = Property.getValueOrUndefined(
-        labelGraphics._distanceDisplayCondition,
-        time,
-        distanceDisplayConditionScratch,
-      );
-      label.disableDepthTestDistance = Property.getValueOrUndefined(
-        labelGraphics._disableDepthTestDistance,
-        time,
-      );
-
-      if (updateClamping) {
-        label._updateClamping();
-      }
+      this._dirtyConstantItems.removeAll();
     }
     return true;
   }
@@ -322,35 +208,172 @@ class LabelVisualizer {
   }
 
   _onCollectionChanged(entityCollection, added, removed, changed) {
-    let i;
-    let entity;
-    const items = this._items;
-    const cluster = this._cluster;
+    partitionVisualizerCollectionChanged(
+      this,
+      "_label",
+      labelPropertyNames,
+      createEntityData,
+      returnPrimitive,
+      added,
+      removed,
+      changed,
+    );
+  }
+}
 
-    for (i = added.length - 1; i > -1; i--) {
-      entity = added[i];
-      if (defined(entity._label) && defined(entity._position)) {
-        items.set(entity.id, new EntityData(entity));
-      }
-    }
+function updateLabelItem(item, time, cluster) {
+  const entity = item.entity;
+  const labelGraphics = entity._label;
+  let text;
+  let label = item.label;
+  let show =
+    entity.isShowing &&
+    entity.isAvailable(time) &&
+    Property.getValueOrDefault(labelGraphics._show, time, true);
+  let position;
+  if (show) {
+    position = Property.getValueOrUndefined(
+      entity._position,
+      time,
+      positionScratch,
+    );
+    text = Property.getValueOrUndefined(labelGraphics._text, time);
+    show = defined(position) && defined(text);
+  }
 
-    for (i = changed.length - 1; i > -1; i--) {
-      entity = changed[i];
-      if (defined(entity._label) && defined(entity._position)) {
-        if (!items.contains(entity.id)) {
-          items.set(entity.id, new EntityData(entity));
-        }
-      } else {
-        returnPrimitive(items.get(entity.id), entity, cluster);
-        items.remove(entity.id);
-      }
-    }
+  if (!show) {
+    //don't bother creating or updating anything else
+    returnPrimitive(item, entity, cluster);
+    return;
+  }
 
-    for (i = removed.length - 1; i > -1; i--) {
-      entity = removed[i];
-      returnPrimitive(items.get(entity.id), entity, cluster);
-      items.remove(entity.id);
-    }
+  if (!Property.isConstant(entity._position)) {
+    cluster._clusterDirty = true;
+  }
+
+  let updateClamping = false;
+  const heightReference = Property.getValueOrDefault(
+    labelGraphics._heightReference,
+    time,
+    defaultHeightReference,
+  );
+
+  if (!defined(label)) {
+    label = cluster.getLabel(entity);
+    label.id = entity;
+    item.label = label;
+
+    // If this new label happens to have a position and height reference that match our new values,
+    // label._updateClamping will not be called automatically. That's a problem because the clamped
+    // height may be based on different terrain than is now loaded. So we'll manually call
+    // _updateClamping below.
+    updateClamping =
+      Cartesian3.equals(label.position, position) &&
+      label.heightReference === heightReference;
+  }
+
+  label.show = true;
+  label.position = position;
+  label.text = text;
+  label.scale = Property.getValueOrDefault(
+    labelGraphics._scale,
+    time,
+    defaultScale,
+  );
+  label.font = Property.getValueOrDefault(
+    labelGraphics._font,
+    time,
+    defaultFont,
+  );
+  label.style = Property.getValueOrDefault(
+    labelGraphics._style,
+    time,
+    defaultStyle,
+  );
+  label.fillColor = Property.getValueOrDefault(
+    labelGraphics._fillColor,
+    time,
+    defaultFillColor,
+    fillColorScratch,
+  );
+  label.outlineColor = Property.getValueOrDefault(
+    labelGraphics._outlineColor,
+    time,
+    defaultOutlineColor,
+    outlineColorScratch,
+  );
+  label.outlineWidth = Property.getValueOrDefault(
+    labelGraphics._outlineWidth,
+    time,
+    defaultOutlineWidth,
+  );
+  label.showBackground = Property.getValueOrDefault(
+    labelGraphics._showBackground,
+    time,
+    defaultShowBackground,
+  );
+  label.backgroundColor = Property.getValueOrDefault(
+    labelGraphics._backgroundColor,
+    time,
+    defaultBackgroundColor,
+    backgroundColorScratch,
+  );
+  label.backgroundPadding = Property.getValueOrDefault(
+    labelGraphics._backgroundPadding,
+    time,
+    defaultBackgroundPadding,
+    backgroundPaddingScratch,
+  );
+  label.pixelOffset = Property.getValueOrDefault(
+    labelGraphics._pixelOffset,
+    time,
+    defaultPixelOffset,
+    pixelOffsetScratch,
+  );
+  label.eyeOffset = Property.getValueOrDefault(
+    labelGraphics._eyeOffset,
+    time,
+    defaultEyeOffset,
+    eyeOffsetScratch,
+  );
+  label.heightReference = heightReference;
+  label.horizontalOrigin = Property.getValueOrDefault(
+    labelGraphics._horizontalOrigin,
+    time,
+    defaultHorizontalOrigin,
+  );
+  label.verticalOrigin = Property.getValueOrDefault(
+    labelGraphics._verticalOrigin,
+    time,
+    defaultVerticalOrigin,
+  );
+  label.translucencyByDistance = Property.getValueOrUndefined(
+    labelGraphics._translucencyByDistance,
+    time,
+    translucencyByDistanceScratch,
+  );
+  label.pixelOffsetScaleByDistance = Property.getValueOrUndefined(
+    labelGraphics._pixelOffsetScaleByDistance,
+    time,
+    pixelOffsetScaleByDistanceScratch,
+  );
+  label.scaleByDistance = Property.getValueOrUndefined(
+    labelGraphics._scaleByDistance,
+    time,
+    scaleByDistanceScratch,
+  );
+  label.distanceDisplayCondition = Property.getValueOrUndefined(
+    labelGraphics._distanceDisplayCondition,
+    time,
+    distanceDisplayConditionScratch,
+  );
+  label.disableDepthTestDistance = Property.getValueOrUndefined(
+    labelGraphics._disableDepthTestDistance,
+    time,
+  );
+
+  if (updateClamping) {
+    label._updateClamping();
   }
 }
 

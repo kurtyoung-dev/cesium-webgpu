@@ -362,7 +362,7 @@ test("prose that spells out what a shader-text reader matches is caught in real 
   const sentinelSites = shaderTextReaders().filter((reader) =>
     reader.key.includes("__SUBGROUP_BLOCK_START__"),
   );
-  assert.equal(sentinelSites.length, 3, JSON.stringify(sentinelSites));
+  assert.equal(sentinelSites.length, 7, JSON.stringify(sentinelSites));
 });
 
 test("every runtime-built regex in the reader roots is classified, and the model is complete", () => {

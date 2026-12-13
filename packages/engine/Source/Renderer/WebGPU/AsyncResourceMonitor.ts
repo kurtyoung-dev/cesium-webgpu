@@ -115,7 +115,8 @@ export interface AsyncResourceToken extends Omit<
   readonly priority: AsyncResourcePriority;
 }
 
-export type AsyncResourceEventKind = "started" | "resolved" | "rejected";
+export type AsyncResourceEventKind =
+  "started" | "promoted" | "resolved" | "rejected";
 
 export interface AsyncResourceEvent {
   readonly kind: AsyncResourceEventKind;
@@ -156,6 +157,11 @@ export class AsyncResourceMonitor {
   private readonly _contextId: string | number;
   private _nextTokenId = 1;
   private readonly _inflight = new Map<string, AsyncResourceToken>();
+  // Promotion publishes a distinct snapshot for the same in-flight job.
+  private readonly _originalByPromotion = new WeakMap<
+    AsyncResourceToken,
+    AsyncResourceToken
+  >();
   private readonly _subscribers = new Set<SubscriberEntry>();
   private _resolvedCount = 0;
   private _rejectedCount = 0;
@@ -192,16 +198,46 @@ export class AsyncResourceMonitor {
     return token;
   }
 
+  /** A visible consumer now needs an existing background resource to draw. */
+  promoteToForeground(key: string): void {
+    const pending = this._inflight.get(key);
+    if (pending?.priority !== "background") {
+      return;
+    }
+    const token: AsyncResourceToken = { ...pending, priority: "foreground" };
+    this._originalByPromotion.set(token, pending);
+    this._inflight.set(key, token);
+    this._emit({ kind: "promoted", token });
+  }
+
+  /** A key addresses current work; an object may settle only the job that issued it. */
+  private _takeInflight(
+    tokenOrKey: AsyncResourceToken | string,
+  ): AsyncResourceToken | undefined {
+    const key = typeof tokenOrKey === "string" ? tokenOrKey : tokenOrKey.key;
+    const token = this._inflight.get(key);
+    if (!token) {
+      return undefined;
+    }
+    if (
+      typeof tokenOrKey !== "string" &&
+      token !== tokenOrKey &&
+      this._originalByPromotion.get(token) !== tokenOrKey
+    ) {
+      return undefined;
+    }
+    this._inflight.delete(key);
+    return token;
+  }
+
   /**
    * Mark an inflight resource as complete. Idempotent — calling for an
    * already-resolved key is a no-op (tolerant of teardown races).
    * Accepts either the original token or its key string.
    */
   resolve(tokenOrKey: AsyncResourceToken | string): void {
-    const key = typeof tokenOrKey === "string" ? tokenOrKey : tokenOrKey.key;
-    const token = this._inflight.get(key);
+    const token = this._takeInflight(tokenOrKey);
     if (!token) return;
-    this._inflight.delete(key);
     this._resolvedCount++;
     this._emit({
       kind: "resolved",
@@ -216,10 +252,8 @@ export class AsyncResourceMonitor {
    * can decide whether to re-issue or surface a user-visible warning.
    */
   reject(tokenOrKey: AsyncResourceToken | string, error: unknown): void {
-    const key = typeof tokenOrKey === "string" ? tokenOrKey : tokenOrKey.key;
-    const token = this._inflight.get(key);
+    const token = this._takeInflight(tokenOrKey);
     if (!token) return;
-    this._inflight.delete(key);
     this._rejectedCount++;
     this._emit({
       kind: "rejected",

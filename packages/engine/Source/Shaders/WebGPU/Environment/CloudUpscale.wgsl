@@ -30,9 +30,9 @@ struct UpscaleUniforms {
   // nonlinear log depth in [0,1], so depthSigma is in that space rather than in
   // metres; a small value around 5e-3 keeps only taps within a thin depth band.
   depthSigma: f32,
-  _pad0: f32,
-  _pad1: f32,
-  _pad2: f32,
+  nearPlane: f32,
+  invLog2Span: f32,
+  reverseZMode: f32,
 };
 
 @group(0) @binding(0) var cloudHalfTex: texture_2d<f32>; // premultiplied cloud (rgba16float)
@@ -73,7 +73,16 @@ fn depthWeight(centerDepth: f32, tapDepth: f32) -> f32 {
 fn loadUpscaleSceneDepth(uv: vec2<f32>) -> f32 {
   let size = vec2<i32>(textureDimensions(sceneDepthTex));
   let pixel = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - vec2<i32>(1));
-  return textureLoad(sceneDepthTex, pixel, 0).r;
+  let rawDepth = textureLoad(sceneDepthTex, pixel, 0).r;
+  if (u.reverseZMode > 0.5) {
+    if (rawDepth <= 0.0) {
+      return 1.0;
+    }
+    let ratio = u.reverseZMode - 1.0;
+    let eyeDist = u.nearPlane / max(ratio + rawDepth * (1.0 - ratio), 1.0e-12);
+    return clamp(log2(max(eyeDist - u.nearPlane, 0.0) + 1.0) * u.invLog2Span, 0.0, 0.999998);
+  }
+  return rawDepth;
 }
 
 @fragment

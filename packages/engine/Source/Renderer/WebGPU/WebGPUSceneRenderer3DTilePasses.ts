@@ -63,7 +63,9 @@ import {
   executeBatch,
   executeBatchIndirect,
   type WebGPURenderFrameConfig,
+  type WebGPUSceneRenderer,
 } from "./WebGPUSceneRenderer.js";
+import { executeTwoPhaseTileBatchIndirect } from "./WebGPUSceneRendererGpuCulling.js";
 
 /**
  * The SceneRenderer surface that the extracted 3D-tile-passes
@@ -280,6 +282,27 @@ export function execute3DTilePasses(
       status.active ||= policy.active;
       status.fallbackReason = status.active ? null : policy.fallbackReason;
       if (policy.active) {
+        if (
+          passIndex === Pass.CESIUM_3D_TILE &&
+          !redirectToInvertFBO &&
+          !config.picking &&
+          (host as unknown as WebGPUSceneRenderer)._twoPhaseOcclusionEnabled ===
+            true
+        ) {
+          if (
+            executeTwoPhaseTileBatchIndirect(
+              host as unknown as WebGPUSceneRenderer,
+              frustumCommands,
+              cmds,
+              cnt,
+              scene,
+              context,
+              passState,
+            )
+          ) {
+            return;
+          }
+        }
         executeBatchIndirect(cmds, cnt, scene, context, passState);
       } else {
         executeBatch(cmds, cnt, scene, context, passState);
@@ -620,8 +643,16 @@ export function execute3DTilePasses(
       if (hasTileMainCommands && onAfterTileMainPass) {
         onAfterTileMainPass();
       }
-      for (const passIndex of classificationPasses) {
-        runPass(passIndex);
+      if (
+        hasTileMainCommands ||
+        Boolean(
+          (context as unknown as { _packedTranslucentDepthView?: unknown })
+            ._packedTranslucentDepthView,
+        )
+      ) {
+        for (const passIndex of classificationPasses) {
+          runPass(passIndex);
+        }
       }
     }
   } else {
@@ -631,8 +662,16 @@ export function execute3DTilePasses(
     if (hasTileMainCommands && onAfterTileMainPass) {
       onAfterTileMainPass();
     }
-    for (const passIndex of classificationPasses) {
-      runPass(passIndex);
+    if (
+      hasTileMainCommands ||
+      Boolean(
+        (context as unknown as { _packedTranslucentDepthView?: unknown })
+          ._packedTranslucentDepthView,
+      )
+    ) {
+      for (const passIndex of classificationPasses) {
+        runPass(passIndex);
+      }
     }
   }
 

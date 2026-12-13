@@ -80,6 +80,9 @@ import {
   ShaderDefineHi,
 } from "../../../../../Tools/visual-regression/lib/wgsl-variant.mjs";
 
+const { encodeDisableDepthTestDistance, packNearFarScalar } =
+  await import("../../../Source/Renderer/WebGPU/WebGPUCollectionPackHelpers.js");
+
 /** Reads an engine source module with LF line endings. */
 const readModule = (relative) =>
   readFileSync(resolve(ENGINE_SOURCE_ROOT, relative), "utf8").replace(
@@ -135,6 +138,8 @@ const INJECTED = {
   Matrix4,
   VerticalOrigin,
   SDF_EDGE: 1.0 - SDFSettings.CUTOFF,
+  encodeDisableDepthTestDistance,
+  packNearFarScalar,
 };
 
 /**
@@ -242,12 +247,7 @@ const BILLBOARD_SHADER = "Shaders/WebGPU/Collections/BillboardCollection.wgsl";
 const PICK_SHADER = "Shaders/WebGPU/Collections/BillboardCollectionPick.wgsl";
 const SDF_SHADER = "Shaders/WebGPU/Collections/BillboardCollectionSDF.wgsl";
 
-const BILLBOARD_PACKER = [
-  "encodeDisableDepthTestDistance",
-  "packNearFarScalar",
-  "packBillboardPlacement",
-  "packBillboardInstance",
-];
+const BILLBOARD_PACKER = ["packBillboardPlacement", "packBillboardInstance"];
 
 const PATHS = [
   {
@@ -284,11 +284,7 @@ const PATHS = [
     input: "VertexInput",
     renderer: LABEL_RENDERER,
     layout: "SDF_INSTANCE_BUFFER_LAYOUT",
-    packer: [
-      "encodeDisableDepthTestDistance",
-      "packNearFarScalar",
-      "packSDFGlyphInstance",
-    ],
+    packer: ["packSDFGlyphInstance"],
     label: true,
   },
   {
@@ -298,11 +294,7 @@ const PATHS = [
     input: "VelocityVertexInput",
     renderer: LABEL_RENDERER,
     layout: "SDF_INSTANCE_BUFFER_LAYOUT",
-    packer: [
-      "encodeDisableDepthTestDistance",
-      "packNearFarScalar",
-      "packSDFGlyphInstance",
-    ],
+    packer: ["packSDFGlyphInstance"],
     label: true,
   },
 ];
@@ -689,6 +681,7 @@ function runStatements(statements, env) {
  */
 function stagePosition(loaded, stage, input, camera, cornerIndex, direction) {
   const env = Object.create(loaded.globals);
+  setName(env, "OVR_NEAR_DEPTH_NDC", 0);
   setName(env, "input", input);
   setName(env, "camera", camera);
   setName(env, "cornerIndex", cornerIndex);

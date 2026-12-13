@@ -54,6 +54,11 @@ import { gpuData } from "./webgpuTypeHelpers.js";
 import { ShaderSourceId, ShaderDefine } from "./WebGPUShaderDefines.js";
 import { makeDeviceShaderModuleCacheAccessor } from "./WebGPUCollectionRendererBase.js";
 import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
+import {
+  getSceneClearDepth,
+  getSceneDepthFormat,
+  resolveSceneDepthStencil,
+} from "./WebGPUDepthConfig.js";
 import PointCloudEDLDepthWGSL from "../../Shaders/WebGPU/PointCloud/PointCloudEDLDepth.js";
 import PointCloudEDLBlendWGSL from "../../Shaders/WebGPU/Advanced/PointCloudEDL.js";
 import type { PointCloudEDLSource } from "./WebGPUPointCloudRenderer.js";
@@ -291,11 +296,11 @@ function ensureDepthPipeline(
       ],
     },
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: "depth24plus-stencil8",
       depthWriteEnabled: true,
       depthCompare: "less-equal",
-    },
+    }),
   });
 }
 
@@ -332,11 +337,11 @@ function ensureLodDepthPipeline(
       targets: [{ format: cache.colorFormat }, { format: "rg32float" }],
     },
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(cache.device, {
       format: "depth24plus-stencil8",
       depthWriteEnabled: true,
       depthCompare: "less-equal",
-    },
+    }),
   });
 }
 
@@ -413,7 +418,7 @@ function ensureBlendPipeline(
     // The composite re-emits the exact device depth captured by the point
     // replay. Testing/writing it here makes opaque terrain occlude points and
     // publishes point depth to later translucent/post/TAA consumers.
-    depthStencil: createWebGPUPointCloudEDLCompositeDepthStencilState(),
+    depthStencil: createWebGPUPointCloudEDLCompositeDepthStencilState(device),
     // Match the scene framebuffer's MSAA sample count so the composite draw is
     // attachment-compatible with the (MSAA) Scene Framebuffer Render Pass.
     multisample: sampleCount > 1 ? { count: sampleCount } : undefined,
@@ -534,7 +539,7 @@ function ensureCache(
     cache.dsTexture = device.createTexture({
       label: "PointCloudEDL depthStencil",
       size: { width, height },
-      format: "depth24plus-stencil8",
+      format: getSceneDepthFormat(device),
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
     cache.dsView = cache.dsTexture.createView();
@@ -1424,7 +1429,7 @@ export function renderWebGPUPointCloudEDLCommands(
           ],
           depthStencilAttachment: {
             view: cache.dsView,
-            depthClearValue: 1.0,
+            depthClearValue: getSceneClearDepth(cache.device),
             depthLoadOp: "clear",
             depthStoreOp: "store",
             stencilClearValue: 0,

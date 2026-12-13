@@ -1,21 +1,46 @@
 /// <reference types="@webgpu/types" />
 import {
+  OrthographicFrustum,
+  OrthographicOffCenterFrustum,
+} from "@cesium/core";
+import CloudTypeProfile from "../../Scene/CloudTypeProfile.js";
+import SceneMode from "../../Scene/SceneMode.js";
+import CloudReconstructionAttachmentsWGSL from "../../Shaders/WebGPU/Environment/CloudReconstructionAttachments.js";
+import CloudTemporalResolveWGSL from "../../Shaders/WebGPU/Environment/CloudTemporalResolve.js";
+import CloudUpscaleWGSL from "../../Shaders/WebGPU/Environment/CloudUpscale.js";
+import {
   makeBindGroupLayout,
-  uniformBuffer,
-  texture,
   sampler,
   Stage,
+  texture,
+  uniformBuffer,
 } from "./WebGPUBindGroupLayoutHelpers.js";
-// Half-resolution bilateral-upscale composite shader.
-import CloudUpscaleWGSL from "../../Shaders/WebGPU/Environment/CloudUpscale.js";
-// Temporal reprojection and accumulation resolve shader.
-import CloudTemporalResolveWGSL from "../../Shaders/WebGPU/Environment/CloudTemporalResolve.js";
-// The reconstruction attachment producer, kept in its own shader module and its
-// own pipeline. WGSL register allocation is static across a module, so folding
-// this into `ProceduralClouds.wgsl` would charge every march variant for
-// registers only the attachment producer uses.
-import CloudReconstructionAttachmentsWGSL from "../../Shaders/WebGPU/Environment/CloudReconstructionAttachments.js";
+import { ensureCloudCache } from "./WebGPUCloudBindGroupFactory.js";
 import {
+  CLOUD_HALF_FORMAT,
+  CLOUD_MARCH_EMIT_DEFINES_HI,
+  CLOUD_RECONSTRUCTION_CONSUME_DEFINES_HI,
+  CLOUD_TEMPORAL_FORMAT,
+  TEMPORAL_UNIFORM_BYTES,
+  UPSCALE_UNIFORM_BYTES,
+  cloudCameraPairIsFinite,
+  cloudMaskReceiptBrand,
+  matrix4IsFinite,
+  openCloudFrameAttempts,
+  resolveCloudInverseCurrentVpRte,
+  scratchInverseCurrentViewProjectionRelativeToEye,
+  timedCloudPass,
+  type CloudCache,
+  type CloudPreparationLease,
+  type MutableCloudAttachmentUniformInputs,
+} from "./WebGPUCloudCacheTypes.js";
+import {
+  releaseCloudAttachmentResources,
+  verifyCloudMutationLease,
+} from "./WebGPUCloudDestroyLifecycle.js";
+import { CloudCpuStage } from "./WebGPUCloudObservability.js";
+import {
+  CLOUD_ATTACHMENT_DEFAULT_DEPTH_NORMALIZATION_METERS,
   CLOUD_ATTACHMENT_UNIFORM_BYTES,
   CLOUD_EMITTED_ATTACHMENTS,
   CLOUD_MARCH_EMITTED_SLOT,
@@ -23,46 +48,23 @@ import {
   cloudAttachmentsNeedAllocation,
   cloudBindGroupsNeedRebuild,
   commitCloudAttachmentGeneration,
+  packCloudAttachmentUniforms,
 } from "./WebGPUCloudReconstructionAttachments.js";
-import { preprocess } from "./WebGPUShaderPreprocessor.js";
 import {
   CLOUD_TEMPORAL_RESET_RESOURCE,
+  classifyCloudTemporalHistoryReset,
+  cloudTemporalResetStartsGeneration,
   commitCloudTemporalHistoryState,
 } from "./WebGPUCloudTemporalHistory.js";
-import { ensureCloudCache } from "./WebGPUCloudBindGroupFactory.js";
-import {
-  CLOUD_HALF_FORMAT,
-  CLOUD_MARCH_EMIT_DEFINES_HI,
-  CLOUD_RECONSTRUCTION_CONSUME_DEFINES_HI,
-  CLOUD_TEMPORAL_FORMAT,
-  type CloudCache,
-  type CloudPreparationLease,
-  TEMPORAL_UNIFORM_BYTES,
-  UPSCALE_UNIFORM_BYTES,
-  cloudMaskReceiptBrand,
-  openCloudFrameAttempts,
-} from "./WebGPUCloudCacheTypes.js";
-import {
-  releaseCloudAttachmentResources,
-  verifyCloudMutationLease,
-} from "./WebGPUCloudDestroyLifecycle.js";
+import type { CloudTierPreset } from "./WebGPUCloudTierPresets.js";
+import { preprocess } from "./WebGPUShaderPreprocessor.js";
 
-/**
- * Requests or releases the per-frame screen-space cloud transmittance mask. The
- * post-process god-ray pass turns this on when cloud-aware god rays are active
- * and procedural clouds are enabled; the cloud renderer then renders the
- * `fragmentCloudMaskMain` pass into a dedicated full-resolution r8unorm target
- * before postprocessing. While it is off, no mask pipeline or texture is
- * allocated and the cloud render is unaffected.
- */
 export function setCloudTransmittanceCapture(
   context: CesiumGraphicsContext,
   enabled: boolean,
 ): void {
   const cache = context._cloudCache;
   if (!cache) {
-    // No cloud cache yet — stash the request on a lazily-created cache so the
-    // first cloud frame honors it.
     if (enabled) {
       ensureCloudCache(context).maskCaptureEnabled = true;
     }
@@ -71,13 +73,6 @@ export function setCloudTransmittanceCapture(
   cache.maskCaptureEnabled = enabled;
 }
 
-/**
- * The screen-space cloud transmittance view rendered this frame, or null when
- * capture is off or no cloud pass ran, in which case the god-ray pass falls back
- * to its white 1×1 texture and applies no attenuation. `maskRenderedThisFrame`
- * is what stops a consumer reading a stale map on a frame the cloud march was
- * culled.
- */
 export function getCloudTransmittanceView(
   context: CesiumGraphicsContext,
 ): GPUTextureView | null {
@@ -97,25 +92,12 @@ export function getCloudTransmittanceView(
   return receipt.resource.view;
 }
 
-/**
- * Requests or releases the reconstruction attachment set.
- *
- * Off by default: nothing allocates and no pass is encoded, so the cloud lane
- * is unchanged in both pixels and cost. Turning it on runs the producer and
- * populates the counters, but on its own it changes no output, because nothing
- * samples the set until {@link setCloudReconstruction} is also on.
- *
- * @param context The owning graphics context.
- * @param enabled True to allocate and produce the attachments.
- */
 export function setCloudReconstructionAttachments(
   context: CesiumGraphicsContext,
   enabled: boolean,
 ): void {
   const cache = context._cloudCache;
   if (!cache) {
-    // No cloud cache yet — stash the request on a lazily-created cache so the
-    // first cloud frame honors it (the transmittance-capture convention).
     if (enabled) {
       ensureCloudCache(context).attachmentsEnabled = true;
     }
@@ -133,35 +115,6 @@ export function setCloudReconstructionAttachments(
   }
 }
 
-/**
- * Requests or releases march-emitted reconstruction and its first consumer.
- *
- * A second opt-in layered on {@link setCloudReconstructionAttachments}, kept
- * separate so a build exists that produces the attachment set without consuming
- * it — with both behind one switch, the produced-but-unread state would not be
- * reachable and could not be tested. With this flag set:
- *
- *   - the half-resolution march compiles with
- *     `ShaderDefineHi.CLOUD_MARCH_EMIT_RECONSTRUCTION` and writes contract slot
- *     1 itself, accumulating true transmittance-weighted depth from the same
- *     weights its radiance uses rather than leaving the producer to estimate it
- *     from the resolved alpha;
- *   - the producer compiles with the same bit, reads that target, and drops the
- *     depth slot from its own MRT, since a pass cannot sample what it writes;
- *   - the temporal resolve compiles with
- *     `ShaderDefineHi.CLOUD_RECONSTRUCTION_CONSUME` and validates history
- *     against the set.
- *
- * Output can change while this is on, since it is the only configuration in
- * which anything reads the attachments; with it clear, producing the set leaves
- * the composite untouched.
- *
- * Enabling implies {@link setCloudReconstructionAttachments}: the consumer
- * cannot read a set that was never allocated.
- *
- * @param context The owning graphics context.
- * @param enabled True to compile and run the emitting and consuming variants.
- */
 export function setCloudReconstruction(
   context: CesiumGraphicsContext,
   enabled: boolean,
@@ -181,16 +134,6 @@ export function setCloudReconstruction(
   }
 }
 
-/**
- * The attachment view for `slot`, or null when the set was not produced this
- * frame. `attachmentRenderedThisFrame` is what stops a consumer reading a stale
- * generation on a frame the cloud march was culled or the tier resolved to the
- * full-resolution path.
- *
- * @param context The owning graphics context.
- * @param slot A {@link CloudAttachmentSlot} value. Slot 0 (the shared march
- *   target) is not owned here and always returns null.
- */
 export function getCloudReconstructionAttachmentView(
   context: CesiumGraphicsContext,
   slot: number,
@@ -206,14 +149,6 @@ export function getCloudReconstructionAttachmentView(
   return cache.attachmentViews[index];
 }
 
-/**
- * The generation the resident attachment set was built under, or 0 when nothing
- * is resident. Monotonic across resize and device swap, so a retained bind group
- * captured under an earlier generation is recognisable as stale rather than
- * being served.
- *
- * @param context The owning graphics context.
- */
 export function getCloudReconstructionAttachmentGeneration(
   context: CesiumGraphicsContext,
 ): number {
@@ -233,22 +168,9 @@ export function markCloudTemporalInactive(cache: CloudCache): void {
     cache.temporalHistorySample,
     false,
   );
-  // Reactivation is a new discontinuity even if the prior active frame was
-  // itself invalid (for example, the user toggles tiers during a morph).
   cache.temporalHistoryLatchedResetReasons = 0;
 }
 
-/**
- * Allocates or reallocates the ping-pong half-resolution history targets and the
- * reproject, clamp and blend resolve pipeline. Called only while a temporal tier
- * is active; the cinematic tier and the escape hatch keep temporal off, so none
- * of this allocates there. The history pair is sized to the half-resolution
- * target, since it accumulates the premultiplied half-resolution cloud, and is
- * recreated on resize. On reallocation the first-frame flag is reset so the next
- * resolve seeds identity history and no flash is visible. Returns false when
- * anything cannot be built, and the caller then falls back to plain
- * half-resolution.
- */
 export function ensureTemporalResources(
   device: GPUDevice,
   cache: CloudCache,
@@ -257,7 +179,6 @@ export function ensureTemporalResources(
   lease: CloudPreparationLease,
 ): boolean {
   verifyCloudMutationLease(cache, lease);
-  // (Re)allocate the ping-pong history pair on first use or half-res resize.
   if (
     !cache.temporalHistory[0] ||
     !cache.temporalHistory[1] ||
@@ -282,11 +203,9 @@ export function ensureTemporalResources(
     cache.temporalRead = 0;
     cache.temporalBindGroups = [null, null];
     cache.temporalBindGroupSourceView = null;
-    // The consuming groups reference the same history views.
     cache.temporalConsumeBindGroups = [null, null];
     cache.temporalConsumeBindGroupSourceView = null;
     cache.temporalConsumeAttachmentGeneration = 0;
-    // History contents are undefined after (re)allocation — seed identity next frame.
     cache.temporalFirstFrame = true;
     cache.temporalHistoryPendingResetReasons |= CLOUD_TEMPORAL_RESET_RESOURCE;
   }
@@ -296,17 +215,14 @@ export function ensureTemporalResources(
       device,
       "CloudTemporalResolve BGL",
       [
-        texture(0, Stage.FRAGMENT), // current freshly-marched half-res cloud
-        texture(1, Stage.FRAGMENT), // previous accumulated history
+        texture(0, Stage.FRAGMENT),
+        texture(1, Stage.FRAGMENT),
         sampler(2, Stage.FRAGMENT),
         uniformBuffer(3, Stage.FRAGMENT),
       ],
     );
     const resolveModule = device.createShaderModule({
       label: "CloudTemporalResolve shader",
-      // The source carries preprocessor blocks, so its raw text is both
-      // branches concatenated and is not valid WGSL — it redeclares
-      // `previousUv`. Preprocessing with no defines emits the else branch.
       code: preprocess(CloudTemporalResolveWGSL, 0, 0),
     });
     cache.temporalPipeline = device.createRenderPipeline({
@@ -368,22 +284,18 @@ export function ensureTemporalResources(
     cache.temporalBindGroupSourceView = cache.halfView;
   }
 
-  // The consuming resolve, built alongside the base pipeline rather than
-  // replacing it. Its extra bindings are the attachment set; the base bind group
-  // cannot be reused because a bind-group layout is part of a pipeline's
-  // identity.
   if (cache.reconstructionEnabled && !cache.temporalConsumePipeline) {
     cache.temporalConsumeBindGroupLayout = makeBindGroupLayout(
       device,
       "CloudTemporalResolve consume BGL",
       [
-        texture(0, Stage.FRAGMENT), // current freshly-marched half-res cloud
-        texture(1, Stage.FRAGMENT), // previous accumulated history
+        texture(0, Stage.FRAGMENT),
+        texture(1, Stage.FRAGMENT),
         sampler(2, Stage.FRAGMENT),
         uniformBuffer(3, Stage.FRAGMENT),
-        texture(4, Stage.FRAGMENT, { sampleType: "unfilterable-float" }), // contract slot 1 — depth
-        texture(5, Stage.FRAGMENT), // contract slot 2 — velocity
-        texture(6, Stage.FRAGMENT), // contract slot 3 — moments
+        texture(4, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
+        texture(5, Stage.FRAGMENT),
+        texture(6, Stage.FRAGMENT),
       ],
     );
     const consumeModule = device.createShaderModule({
@@ -419,21 +331,6 @@ export function ensureTemporalResources(
   );
 }
 
-/**
- * Rebuilds the consuming resolve's bind groups and reports whether this frame
- * may use them.
- *
- * Called from the composite block after the producer has run, not from
- * `ensureTemporalResources`: the attachment textures do not exist when the
- * temporal gate is resolved, so building the groups there would leave the first
- * enabled frame silently on the non-consuming path.
- *
- * The groups are keyed on the attachment generation rather than on merely being
- * non-null. A resize or a device swap advances that counter and reallocates the
- * three textures the groups reference, and the counter is monotonic —
- * `releaseCloudAttachmentGeneration` never rewinds it — so a group captured
- * under one generation can never key as current under a later one.
- */
 export function ensureCloudTemporalConsumeBindGroups(
   device: GPUDevice,
   cache: CloudCache,
@@ -488,30 +385,6 @@ export function ensureCloudTemporalConsumeBindGroups(
   );
 }
 
-/**
- * Allocates or reallocates the owned reconstruction attachments and the producer
- * pipeline, and rebuilds the one bind group that reads the current march target.
- *
- * Three cases advance the set:
- *
- *   Creation — the first enabled frame. The generation goes from 0 to 1 and the
- *     live-byte figure the debug surface reports becomes non-zero.
- *   Resize — the half-resolution target changed size, through a canvas resize or
- *     a tier that resolved a different `renderResScale`. Every owned texture is
- *     destroyed and recreated and the generation advances, because the previous
- *     contents describe a different pixel grid and a consumer must not blend
- *     across it.
- *   Device swap — the `deviceKey` identity differs. Textures created on a lost
- *     device are unusable even at an unchanged size, so the comparison is on
- *     identity rather than size. The teardown path additionally drops the
- *     pipeline.
- *
- * `sourceView` is the freshly marched half-resolution target: the bind group is
- * rebuilt whenever that view is reallocated, which the identity check against
- * `attachmentBindGroupSourceView` detects.
- *
- * @returns True when a producer pass can be encoded this frame.
- */
 export function ensureCloudAttachmentResources(
   device: GPUDevice,
   cache: CloudCache,
@@ -540,8 +413,6 @@ export function ensureCloudAttachmentResources(
       cache.attachmentTextures[i] = attachmentTexture;
       cache.attachmentViews[i] = attachmentTexture.createView();
     }
-    // Committed only after every owned texture exists, so a partially built set
-    // never advertises itself as a complete generation.
     commitCloudAttachmentGeneration(cache.attachmentGeneration, w, h, device);
     cache.attachmentBindGroup = null;
   }
@@ -550,15 +421,10 @@ export function ensureCloudAttachmentResources(
     cache.attachmentBindGroupLayout = makeBindGroupLayout(
       device,
       "CloudReconstructionAttachments BGL",
-      [
-        texture(0, Stage.FRAGMENT), // freshly marched half-res cloud
-        uniformBuffer(1, Stage.FRAGMENT),
-      ],
+      [texture(0, Stage.FRAGMENT), uniformBuffer(1, Stage.FRAGMENT)],
     );
     const attachmentModule = device.createShaderModule({
       label: "CloudReconstructionAttachments shader",
-      // The source carries preprocessor blocks, so its raw text is not valid
-      // WGSL; preprocessing with no defines emits the estimating branch.
       code: preprocess(CloudReconstructionAttachmentsWGSL, 0, 0),
     });
     cache.attachmentPipeline = device.createRenderPipeline({
@@ -601,20 +467,14 @@ export function ensureCloudAttachmentResources(
     cache.attachmentBindGroupSourceView = sourceView;
   }
 
-  // The emitting producer, built beside the estimating one rather than in place
-  // of it, so clearing the flag returns to exactly the estimating pipeline.
-  // Binding 2 is the depth attachment the march wrote this frame, so the pass
-  // writes only the remaining two targets: sampling an attachment it also writes
-  // is not expressible in a single render pass, and duplicating the target to
-  // make it expressible would cost 8 bytes per texel for the copy.
   if (cache.reconstructionEnabled && !cache.attachmentEmitPipeline) {
     cache.attachmentEmitBindGroupLayout = makeBindGroupLayout(
       device,
       "CloudReconstructionAttachments emit BGL",
       [
-        texture(0, Stage.FRAGMENT), // freshly marched half-res cloud
+        texture(0, Stage.FRAGMENT),
         uniformBuffer(1, Stage.FRAGMENT),
-        texture(2, Stage.FRAGMENT, { sampleType: "unfilterable-float" }), // contract slot 1, written by the march
+        texture(2, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
       ],
     );
     const emitModule = device.createShaderModule({
@@ -677,16 +537,6 @@ export function ensureCloudAttachmentResources(
   return true;
 }
 
-/**
- * True when the emitting and consuming variant is fully built and usable this
- * frame.
- *
- * Both halves of the handshake are required together: a march that emits into a
- * depth target no producer reads leaves the attachment stale, and a producer
- * compiled for the emitting layout cannot run against a march that did not write
- * slot 1. Anything missing falls the whole frame back to the estimator path,
- * which is always correct, rather than to a half-applied variant.
- */
 export function cloudReconstructionVariantReady(cache: CloudCache): boolean {
   return (
     cache.reconstructionEnabled &&
@@ -697,13 +547,6 @@ export function cloudReconstructionVariantReady(cache: CloudCache): boolean {
   );
 }
 
-/**
- * Allocates or reallocates the half-resolution cloud target at
- * `floor(w·scale) × floor(h·scale)`, recreating it on canvas resize. A null
- * device or a zero size is a no-op and the caller falls back to full resolution.
- * The half-resolution pipeline and the upscale pipeline, bind-group layout,
- * uniform buffer and sampler are built once, lazily.
- */
 export function ensureHalfResResources(
   device: GPUDevice,
   cache: CloudCache,
@@ -717,7 +560,6 @@ export function ensureHalfResResources(
   const halfW = Math.max(1, Math.floor(fullWidth * scale));
   const halfH = Math.max(1, Math.floor(fullHeight * scale));
 
-  // (Re)allocate the half-res color target on first use or canvas resize.
   if (
     !cache.halfTexture ||
     cache.halfWidth !== halfW ||
@@ -736,19 +578,36 @@ export function ensureHalfResResources(
     cache.halfHeight = halfH;
   }
 
-  // The bilateral-upscale composite pipeline (new shader).
-  if (!cache.upscalePipeline) {
+  if (!cache.upscaleBindGroupLayout) {
     cache.upscaleBindGroupLayout = makeBindGroupLayout(
       device,
       "CloudUpscale BGL",
       [
-        texture(0, Stage.FRAGMENT), // half-res cloud (premultiplied)
-        texture(1, Stage.FRAGMENT), // full-res scene color
-        texture(2, Stage.FRAGMENT, { sampleType: "unfilterable-float" }), // full-res scene depth
+        texture(0, Stage.FRAGMENT),
+        texture(1, Stage.FRAGMENT),
+        texture(2, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
         sampler(3, Stage.FRAGMENT),
         uniformBuffer(4, Stage.FRAGMENT),
       ],
     );
+    cache.upscaleUniformBuffer = device.createBuffer({
+      label: "CloudUpscale UB",
+      size: Math.max(UPSCALE_UNIFORM_BYTES, 256),
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    cache.upscaleSampler = device.createSampler({
+      label: "CloudUpscale Sampler",
+      magFilter: "linear",
+      minFilter: "linear",
+      addressModeU: "clamp-to-edge",
+      addressModeV: "clamp-to-edge",
+    });
+  }
+
+  if (
+    (!cache.upscalePipeline || cache.upscalePipelineFormat !== canvasFormat) &&
+    cache.upscaleBindGroupLayout
+  ) {
     const upscaleModule = device.createShaderModule({
       label: "CloudUpscale shader",
       code: CloudUpscaleWGSL,
@@ -767,19 +626,331 @@ export function ensureHalfResResources(
       },
       primitive: { topology: "triangle-list" },
     });
-    cache.upscaleUniformBuffer = device.createBuffer({
-      label: "CloudUpscale UB",
-      size: Math.max(UPSCALE_UNIFORM_BYTES, 256),
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    cache.upscaleSampler = device.createSampler({
-      label: "CloudUpscale Sampler",
-      magFilter: "linear",
-      minFilter: "linear",
-      addressModeU: "clamp-to-edge",
-      addressModeV: "clamp-to-edge",
-    });
+    cache.upscalePipelineFormat = canvasFormat;
   }
 
   return !!cache.halfView && !!cache.upscalePipeline;
+}
+
+export { warmCloudTemporalPipelinesAsync } from "./WebGPUCloudBindGroupFactory.js";
+
+export function encodeCloudAttachmentsAndTemporalResolve(
+  context: CesiumGraphicsContext,
+  device: GPUDevice,
+  encoder: GPUCommandEncoder,
+  frameState: CesiumFrameState,
+  cache: CloudCache,
+  config: CloudVolumetricsConfig,
+  lease: CloudPreparationLease,
+  attachmentStageActive: boolean,
+  attachmentsReady: boolean,
+  emitReconstruction: boolean,
+  temporalActive: boolean,
+  temporalReprojectionSupported: boolean,
+  multiDeckOn: boolean,
+  cloudPreset: CloudTierPreset,
+): GPUTextureView {
+  const counters = cache.observability;
+  const stages = cache.cpuStages;
+  const data = cache.uniformData;
+  const us = frameState.context?.uniformState ?? context.uniformState;
+  const camPos = frameState.camera?.positionWC;
+  const deckBounds = CloudTypeProfile.CloudDeck.bounds as number[][];
+  const temporalFrustum = frameState.camera?.frustum;
+  const temporalProjectionOrthographic =
+    temporalFrustum instanceof OrthographicFrustum ||
+    temporalFrustum instanceof OrthographicOffCenterFrustum;
+
+  if (attachmentStageActive) {
+    if (attachmentsReady && cache.attachmentUniformBuffer) {
+      const attachmentCurrentCamera = us?.cameraPosition ?? camPos;
+      const attachmentPreviousCamera = us?.previousCameraPosition;
+      const attachmentReprojectionValid =
+        matrix4IsFinite(us?.previousViewProjectionRelativeToEye) &&
+        cloudCameraPairIsFinite(
+          attachmentCurrentCamera,
+          attachmentPreviousCamera,
+        );
+      const inputs =
+        cache.attachmentUniformInputs as MutableCloudAttachmentUniformInputs;
+      inputs.previousViewProjectionRelativeToEye = attachmentReprojectionValid
+        ? (us?.previousViewProjectionRelativeToEye ?? null)
+        : null;
+      inputs.inverseCurrentViewProjectionRelativeToEye =
+        scratchInverseCurrentViewProjectionRelativeToEye;
+      inputs.encodedCameraHighX = data[120];
+      inputs.encodedCameraHighY = data[121];
+      inputs.encodedCameraHighZ = data[122];
+      inputs.encodedCameraLowX = data[124];
+      inputs.encodedCameraLowY = data[125];
+      inputs.encodedCameraLowZ = data[126];
+      inputs.cameraGeodeticHeight =
+        frameState.camera?.positionCartographic?.height ?? 0.0;
+      inputs.cameraDeltaX = attachmentReprojectionValid
+        ? attachmentCurrentCamera!.x - attachmentPreviousCamera!.x
+        : 0.0;
+      inputs.cameraDeltaY = attachmentReprojectionValid
+        ? attachmentCurrentCamera!.y - attachmentPreviousCamera!.y
+        : 0.0;
+      inputs.cameraDeltaZ = attachmentReprojectionValid
+        ? attachmentCurrentCamera!.z - attachmentPreviousCamera!.z
+        : 0.0;
+      inputs.depthNormalizationMeters =
+        data[145] > 0.0
+          ? data[145]
+          : CLOUD_ATTACHMENT_DEFAULT_DEPTH_NORMALIZATION_METERS;
+      inputs.width = cache.halfWidth;
+      inputs.height = cache.halfHeight;
+      inputs.reprojectionValid = attachmentReprojectionValid;
+      inputs.deckBottom = config.cloudLayerBottom ?? 1500.0;
+      inputs.deckTop = config.cloudLayerTop ?? 4000.0;
+      inputs.deckLowBottom = deckBounds[0][0];
+      inputs.deckLowTop = deckBounds[0][1];
+      inputs.deckMidBottom = deckBounds[1][0];
+      inputs.deckMidTop = deckBounds[1][1];
+      inputs.deckHighBottom = deckBounds[2][0];
+      inputs.deckHighTop = deckBounds[2][1];
+      inputs.multiDeck = multiDeckOn;
+      inputs.generation = cache.attachmentGeneration.generation;
+      packCloudAttachmentUniforms(cache.attachmentUniformData, inputs);
+      device.queue.writeBuffer(
+        cache.attachmentUniformBuffer,
+        0,
+        cache.attachmentUniformData,
+      );
+
+      const producedAttachments = emitReconstruction
+        ? CLOUD_EMITTED_ATTACHMENTS
+        : CLOUD_OWNED_ATTACHMENTS;
+      const producedViewOffset = emitReconstruction ? 1 : 0;
+      const attachmentPass = encoder.beginRenderPass(
+        timedCloudPass(context, {
+          label: "CloudReconstructionAttachments pass",
+          colorAttachments: producedAttachments.map((spec, index) => ({
+            view: cache.attachmentViews[index + producedViewOffset]!,
+            clearValue: spec.clearValue,
+            loadOp: "clear" as const,
+            storeOp: "store" as const,
+          })),
+        }),
+      );
+      attachmentPass.setPipeline(
+        emitReconstruction
+          ? cache.attachmentEmitPipeline!
+          : cache.attachmentPipeline!,
+      );
+      attachmentPass.setBindGroup(
+        0,
+        emitReconstruction
+          ? cache.attachmentEmitBindGroup!
+          : cache.attachmentBindGroup!,
+      );
+      attachmentPass.draw(3);
+      attachmentPass.end();
+      cache.attachmentRenderedThisFrame = true;
+
+      counters.attachmentWidth = cache.halfWidth;
+      counters.attachmentHeight = cache.halfHeight;
+      counters.attachmentPixels = cache.halfWidth * cache.halfHeight;
+      counters.attachmentCount = cache.attachmentViews.length;
+      counters.attachmentGeneration = cache.attachmentGeneration.generation;
+      counters.reconstructionEmitted = emitReconstruction ? 1 : 0;
+      counters.reconstructionProducerTargets = producedAttachments.length;
+    }
+  }
+
+  let upscaleSourceView: GPUTextureView = cache.halfView!;
+  if (
+    temporalActive &&
+    cache.temporalPipeline &&
+    cache.temporalBindGroupLayout &&
+    cache.temporalUniformBuffer &&
+    cache.temporalSampler &&
+    cache.temporalHistoryView[0] &&
+    cache.temporalHistoryView[1] &&
+    cache.temporalBindGroups[0] &&
+    cache.temporalBindGroups[1]
+  ) {
+    let temporalStageOpen = false;
+    try {
+      stages.beginStage(CloudCpuStage.TEMPORAL);
+      temporalStageOpen = true;
+      const readIdx = cache.temporalRead & 1;
+      const writeIdx = readIdx ^ 1;
+      const writeView = cache.temporalHistoryView[writeIdx]!;
+
+      const previousVpRte = us?.previousViewProjectionRelativeToEye;
+      const inverseProjection = us?.inverseProjection;
+      const inverseView = us?.inverseView;
+      const currentCamera = us?.cameraPosition ?? camPos;
+      const previousCamera = us?.previousCameraPosition;
+      const inverseCurrentVpRteValid =
+        matrix4IsFinite(previousVpRte) &&
+        resolveCloudInverseCurrentVpRte(
+          temporalReprojectionSupported,
+          inverseProjection,
+          inverseView,
+        );
+
+      const transformsValid =
+        inverseCurrentVpRteValid &&
+        currentCamera !== undefined &&
+        previousCamera !== undefined &&
+        Number.isFinite(currentCamera.x) &&
+        Number.isFinite(currentCamera.y) &&
+        Number.isFinite(currentCamera.z) &&
+        Number.isFinite(previousCamera.x) &&
+        Number.isFinite(previousCamera.y) &&
+        Number.isFinite(previousCamera.z);
+      const cameraDeltaX = transformsValid
+        ? currentCamera.x - previousCamera.x
+        : 0.0;
+      const cameraDeltaY = transformsValid
+        ? currentCamera.y - previousCamera.y
+        : 0.0;
+      const cameraDeltaZ = transformsValid
+        ? currentCamera.z - previousCamera.z
+        : 0.0;
+      const layerBottom = config.cloudLayerBottom ?? 1500.0;
+      const layerTop = config.cloudLayerTop ?? 4000.0;
+      const historySample = cache.temporalHistorySample;
+      historySample.frameNumber = frameState.frameNumber;
+      historySample.temporalActive = true;
+      historySample.transformValid = transformsValid;
+      historySample.cameraX = currentCamera?.x ?? 0.0;
+      historySample.cameraY = currentCamera?.y ?? 0.0;
+      historySample.cameraZ = currentCamera?.z ?? 0.0;
+      historySample.sceneMode = frameState.mode;
+      historySample.morphing = frameState.mode === SceneMode.MORPHING;
+      historySample.projectionType = temporalProjectionOrthographic ? 1 : 0;
+      historySample.deckBottom = layerBottom;
+      historySample.deckTop = layerTop;
+      historySample.multiDeck = multiDeckOn;
+
+      const temporalResetReasons =
+        classifyCloudTemporalHistoryReset(
+          cache.temporalHistoryState,
+          historySample,
+        ) | cache.temporalHistoryPendingResetReasons;
+      cache.temporalHistoryPendingResetReasons = 0;
+      counters.historyResetReasons = temporalResetReasons;
+      if (temporalResetReasons !== 0) {
+        cache.temporalFirstFrame = true;
+        counters.historyRejected = 1;
+        if (
+          cloudTemporalResetStartsGeneration(
+            cache.temporalHistoryLatchedResetReasons,
+            temporalResetReasons,
+          )
+        ) {
+          cache.temporalHistoryGeneration++;
+          cache.temporalHistoryResetCount++;
+          counters.historyReset = 1;
+        }
+        cache.temporalHistoryLatchedResetReasons |= temporalResetReasons;
+      } else if (!cache.temporalFirstFrame) {
+        cache.temporalHistoryAcceptedFrames++;
+        cache.temporalHistoryLatchedResetReasons = 0;
+        counters.historyAccepted = 1;
+      }
+      cache.temporalHistoryResetReasons = temporalResetReasons;
+
+      const td = cache.temporalUniformData;
+      td.fill(0.0);
+      let to = 0;
+      if (matrix4IsFinite(previousVpRte)) {
+        for (let i = 0; i < 16; i++) {
+          td[to++] = previousVpRte[i];
+        }
+      } else {
+        to += 16;
+      }
+      if (inverseCurrentVpRteValid) {
+        for (let i = 0; i < 16; i++) {
+          td[to++] = scratchInverseCurrentViewProjectionRelativeToEye[i];
+        }
+      } else {
+        to += 16;
+      }
+      td[to++] = data[120];
+      td[to++] = data[121];
+      td[to++] = data[122];
+      td[to++] = Math.max(
+        1 / 16,
+        Math.min(1, cloudPreset.temporalUpdateFraction || 1 / 8),
+      );
+      td[to++] = data[124];
+      td[to++] = data[125];
+      td[to++] = data[126];
+      td[to++] = frameState.camera?.positionCartographic?.height ?? 0.0;
+      td[to++] = cameraDeltaX;
+      td[to++] = cameraDeltaY;
+      td[to++] = cameraDeltaZ;
+      td[to++] = cache.halfWidth;
+      td[to++] = layerBottom;
+      td[to++] = layerTop;
+      td[to++] = cache.halfHeight;
+      td[to++] = 0.0;
+      td[to++] = deckBounds[0][0];
+      td[to++] = deckBounds[0][1];
+      td[to++] = deckBounds[1][0];
+      td[to++] = deckBounds[1][1];
+      td[to++] = deckBounds[2][0];
+      td[to++] = deckBounds[2][1];
+      td[to++] = multiDeckOn ? 1.0 : 0.0;
+      td[to++] = cache.temporalFirstFrame ? 1.0 : 0.0;
+      td[to++] = cache.temporalHistoryGeneration;
+      td[to++] = temporalResetReasons;
+      td[to++] = frameState.frameNumber;
+      td[to++] = 0.0;
+      device.queue.writeBuffer(cache.temporalUniformBuffer, 0, td);
+
+      const consumeReconstruction =
+        cache.reconstructionEnabled &&
+        cache.attachmentRenderedThisFrame &&
+        ensureCloudTemporalConsumeBindGroups(device, cache, lease);
+      const temporalBindGroup = consumeReconstruction
+        ? cache.temporalConsumeBindGroups[readIdx]!
+        : cache.temporalBindGroups[readIdx]!;
+      const temporalPass = encoder.beginRenderPass(
+        timedCloudPass(context, {
+          label: "CloudTemporalResolve pass",
+          colorAttachments: [
+            {
+              view: writeView,
+              loadOp: "load",
+              storeOp: "store",
+            },
+          ],
+        }),
+      );
+      temporalPass.setPipeline(
+        consumeReconstruction
+          ? cache.temporalConsumePipeline!
+          : cache.temporalPipeline,
+      );
+      temporalPass.setBindGroup(0, temporalBindGroup);
+      temporalPass.draw(3);
+      temporalPass.end();
+      cache.reconstructionConsumedThisFrame = consumeReconstruction;
+      counters.reconstructionConsumed = consumeReconstruction ? 1 : 0;
+
+      upscaleSourceView = writeView;
+      cache.temporalRead = writeIdx;
+      commitCloudTemporalHistoryState(
+        cache.temporalHistoryState,
+        historySample,
+        true,
+      );
+      cache.temporalFirstFrame = false;
+      stages.endStage(CloudCpuStage.TEMPORAL);
+      temporalStageOpen = false;
+    } finally {
+      if (temporalStageOpen) {
+        stages.endStage(CloudCpuStage.TEMPORAL);
+      }
+    }
+  }
+
+  return upscaleSourceView;
 }

@@ -269,7 +269,13 @@ export const C12_29_S5_REPLACEMENT_SOURCE_FILES = Object.freeze([
   "packages/engine/Source/Renderer/WebGPU/WebGPUDynamicEnvironmentMapManager.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeEclipseUniforms.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceLayouts.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUPlaceholderTextures.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeFrameEffectsBindGroups.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeWaterAndMaterialBindGroups.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTilePassBatcher.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeCaptureAndWireframeCommands.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeTileUniformSlotPool.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPURingBufferAllocator.ts",
   // The scene renderer: its host and every companion of its split, as
   // `SPLIT_COMPANIONS` in lib/engine-stub-bundler.mjs lists them (this file's
@@ -282,6 +288,7 @@ export const C12_29_S5_REPLACEMENT_SOURCE_FILES = Object.freeze([
   "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererFrustumAndOpaquePasses.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererGBufferAndVelocity.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererGpuCulling.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGPUCuller.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererHiZAndGpuSort.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererPostAndDebugPasses.ts",
   "packages/engine/Source/Shaders/GlobeFS.js",

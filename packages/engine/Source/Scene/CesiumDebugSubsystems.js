@@ -1,8 +1,9 @@
 /**
- * Subsystem diagnostic, profiling, cache and pick commands mixed into
- * `window.CesiumDebug` by {@link installCesiumDebug}.
+ * Subsystem diagnostic, profiling, containment, cache, pick, and whole-Earth
+ * water telemetry commands mixed into `window.CesiumDebug` by
+ * {@link installCesiumDebug}.
  *
- * Feature-detects renderer, globe and pick state at call time without
+ * Feature-detects renderer, globe, ocean, and pick state at call time without
  * importing renderer modules into `Scene/`.
  *
  * @param {Scene} scene The active Cesium scene instance.
@@ -12,7 +13,7 @@
 export function createCesiumDebugSubsystemCommands(scene) {
   return {
     /**
-     * Toggle and dump CPU-side per-pass recording-cost profile (R-7a).
+     * Toggle and dump CPU-side per-pass recording-cost profile.
      * Pass `true` to enable, `false` to disable, or no argument to dump
      * the current rolling-window stats. Useful for deciding which passes
      * are worth GPURenderBundle expansion (>5 ms = strong candidate;
@@ -78,9 +79,9 @@ export function createCesiumDebugSubsystemCommands(scene) {
     },
 
     /**
-     * AUDIT_2026_05_02 C.5 — dump GPU-side per-pass timing from
-     * `WebGPUTimestampProfiler`. Requires the `timestamp-query` device
-     * feature to be enabled (gated by `WebGPUFeatureFlags`).
+     * Dump GPU-side per-pass timing from `WebGPUTimestampProfiler`. Requires
+     * the `timestamp-query` device feature to be enabled (gated by
+     * `WebGPUFeatureFlags`).
      *
      * Unlike CPU pass cost, GPU timings show the actual shader-execution
      * cost on the device — useful for deciding which passes are GPU-bound
@@ -198,8 +199,8 @@ export function createCesiumDebugSubsystemCommands(scene) {
       // context state must remain unchanged.
       if (force === false) {
         console.warn(
-          "[CesiumDebug] attachmentDemand(false) is BLOCKED until C9-10 lands: " +
-            "the 31-renderer topology-keyed cache audit. Refusing the " +
+          "[CesiumDebug] attachmentDemand(false) is BLOCKED until renderer " +
+            "topology-keyed cache keys cover every MRT consumer. Refusing the " +
             "demand-driven MRT topology flip; context.forceSceneMRT unchanged.",
         );
         return;
@@ -243,6 +244,10 @@ export function createCesiumDebugSubsystemCommands(scene) {
         return;
       }
       const pp = renderer._postProcess;
+      const frameGraph =
+        typeof pp.getFrameGraphStats === "function"
+          ? pp.getFrameGraphStats()
+          : undefined;
       const state = {
         hasActiveStages: pp.hasActiveStages,
         tonemapEnabled: pp._tonemapStage?.enabled,
@@ -256,6 +261,7 @@ export function createCesiumDebugSubsystemCommands(scene) {
         pongTexture: !!pp._pongTexture,
         width: pp._width,
         height: pp._height,
+        frameGraph,
       };
       console.table(state);
       return state;
@@ -500,7 +506,7 @@ export function createCesiumDebugSubsystemCommands(scene) {
       if (bindGroups && bindGroups.error === undefined) {
         for (const [name, bg] of Object.entries(bindGroups)) {
           if (!bg) {
-            continue; // effect not added to the pipeline
+            continue;
           }
           rows.push({
             cache: `bindGroups:${name}`,
@@ -533,21 +539,6 @@ export function createCesiumDebugSubsystemCommands(scene) {
      * synchronous `scene.pick()` from the pass it just rendered: the result
      * can only use a readback published by a prior pick. Otherwise the gates
      * decline and the call returns nothing; this dump distinguishes the cases.
-     *
-     * Read it in this order:
-     *  - `servedFresh` + `servedCached` vs `cold`. A hover that never leaves
-     *    `cold` is not a picking bug on its own — look at the reason.
-     *  - `serveDeclines`. `view-provenance-changed` dominating means the gate
-     *    is fail-closed through camera motion, which is the designed
-     *    behaviour, not a defect. `attachment-generation-changed` dominating
-     *    means the pick attachment is being rebuilt under the picks.
-     *  - `age`. Pick-pass lag of a served result. A steady 1 is the expected
-     *    one-pick lag; a growing max means readbacks are
-     *    falling behind the pick rate.
-     *  - `readbacksArmed` vs `readbacksPublished`, and `readbacksUnresolved`.
-     *    A large unresolved count means maps are not coming back at all.
-     *  - `readbackInFlightSuppressions`. Rising under continuous picking means
-     *    the pick rate is outrunning the readback.
      *
      * Feature-detected, not backend-branched: a pick framebuffer that reads
      * back synchronously has nothing to stale and exposes no counters, so it
@@ -617,9 +608,6 @@ export function createCesiumDebugSubsystemCommands(scene) {
           stats.age.mean === null ? null : Number(stats.age.mean.toFixed(2)),
         ageSamples: stats.age.samples,
       });
-      // Only the reasons that actually fired — a table of twenty-nine zeroes
-      // buries the one row that matters. The full keyed record is still on the
-      // returned object.
       const firedDeclines = [];
       for (const [stage, counts] of [
         ["serve", stats.serveDeclines],
@@ -650,11 +638,341 @@ export function createCesiumDebugSubsystemCommands(scene) {
         });
       }
       if (stats.recentDeclines.length > 0) {
-        // Debug builds only — the ordered history is pragma-stripped from a
-        // production build, where the aggregates above are all that survive.
         console.table(stats.recentDeclines);
       }
       return stats;
+    },
+
+    /**
+     * Report live whole-Earth water, FFT ocean, ellipsoidal CDLOD, coastal
+     * shallow-water solver, submerged volumetric god-ray, harmonic sea-level
+     * datum, dynamic wake/hull, and toroidal hydrography clipmap telemetry.
+     *
+     * Feature-detects scene, globe, primitive, and renderer cache state
+     * without instantiating lazy `GlobeWater` facades or importing renderer
+     * modules.
+     *
+     * Usage:
+     *   CesiumDebug.waterStatus()
+     *
+     * @returns {object} Structured water subsystem snapshot.
+     */
+    waterStatus() {
+      const ctx = scene?._context ?? scene?.context;
+      const backend = ctx?.isWebGPU ? "webgpu" : "webgl";
+      const globe = scene?.globe;
+      const globeWater = globe?._water;
+      const globeWaterConfigured = Boolean(globeWater);
+      const fs = scene?._frameState;
+      const prim =
+        fs?._oceanSceneWaterPrimitive ??
+        fs?.oceanSurfacePrimitive ??
+        globeWater?._ocean?._primitive;
+      const wgpuCache = prim?._webgpuCache;
+
+      const oceanEnabled = Boolean(
+        (prim?.show === true && prim?.isDestroyed?.() !== true) ||
+        globeWater?._ocean?.enabled === true ||
+        globe?.showWaterEffect === true,
+      );
+      const fftComputeActive = Boolean(
+        wgpuCache &&
+        (wgpuCache.initialized === true ||
+          Boolean(wgpuCache.displacementTexture) ||
+          wgpuCache.fftActive === true) &&
+        prim?._sleeping !== true,
+      );
+      const wholeEarthCdlod = Boolean(
+        prim?._wholeEarthCdlod === true ||
+        prim?.wholeEarthCdlod === true ||
+        wgpuCache?._wholeEarthCdlod === true,
+      );
+      const cdlodLeafCount = Number.isFinite(prim?._cdlodLeafCount)
+        ? prim._cdlodLeafCount
+        : 0;
+      const multiRateCascades = Boolean(
+        prim?._multiRateCascades ??
+        prim?.multiRateCascades ??
+        globeWater?._ocean?._multiRateCascades ??
+        false,
+      );
+      const submergedDepthM = Number.isFinite(wgpuCache?._submergedDepthM)
+        ? wgpuCache._submergedDepthM
+        : Number.isFinite(prim?._cameraSubmergedDepthM)
+          ? Math.max(0.0, prim._cameraSubmergedDepthM)
+          : 0.0;
+      const underwaterGodRaysActive = Boolean(
+        wgpuCache?.underwaterGodRaysActive === true,
+      );
+      const coastalSweEnabled = Boolean(
+        prim?._coastalSweEnabled === true || prim?.coastalSweEnabled === true,
+      );
+      const coastalSweSwashRunupM = Number.isFinite(
+        prim?._coastalSweSwashRunupM,
+      )
+        ? prim._coastalSweSwashRunupM
+        : Number.isFinite(prim?.coastalSweSolver?.maxSwashRunupMeters)
+          ? prim.coastalSweSolver.maxSwashRunupMeters
+          : 0.0;
+      const coastalSweRollerFoam = Number.isFinite(prim?._coastalSweRollerFoam)
+        ? prim._coastalSweRollerFoam
+        : Number.isFinite(prim?.coastalSweSolver?.activeRollerFoamMean)
+          ? prim.coastalSweSolver.activeRollerFoamMean
+          : 0.0;
+      const resolvedVerticalDatum =
+        prim?._resolvedVerticalDatum ??
+        prim?.verticalDatum ??
+        globeWater?._ocean?.verticalDatum ??
+        "ellipsoid";
+      const anchorHeightM = Number.isFinite(prim?._anchorHeightM)
+        ? prim._anchorHeightM
+        : 0.0;
+      const tideHeightM = Number.isFinite(prim?._lastTideHeightM)
+        ? prim._lastTideHeightM
+        : 0.0;
+      const surgeHeightM = Number.isFinite(prim?._lastSurgeHeightM)
+        ? prim._lastSurgeHeightM
+        : 0.0;
+      const vesselWakeCount = Number.isFinite(prim?._vesselWakeCount)
+        ? prim._vesselWakeCount
+        : 0;
+      const hullExclusionCount = Number.isFinite(prim?._hullExclusionCount)
+        ? prim._hullExclusionCount
+        : Array.isArray(prim?._hullExclusions)
+          ? prim._hullExclusions.length
+          : 0;
+
+      const clipmap =
+        globe?._toroidalClipmap ??
+        globe?._toroidalHydroClipmap ??
+        globe?._surface?._tileProvider?.toroidalHydroClipmap;
+      const globeRenderer =
+        scene?._alternateSceneRenderer?._globeSurfaceRenderer;
+      const toroidalClipmap =
+        clipmap || globeRenderer?._toroidalClipmapEnabled
+          ? {
+              active: Boolean(
+                clipmap?.anyRingReady ??
+                clipmap?.active ??
+                globeRenderer?._toroidalClipmapEnabled,
+              ),
+              ringCount:
+                clipmap?.ringCount ??
+                clipmap?.rings?.length ??
+                (globeRenderer?._toroidalClipmapLayerCount
+                  ? globeRenderer._toroidalClipmapLayerCount >> 1
+                  : 0),
+              ringSize:
+                clipmap?.ringSize ??
+                globeRenderer?._toroidalClipmapRingSize ??
+                0,
+              gpuBaked: Boolean(
+                globeRenderer?._toroidalClipmapBaker || clipmap?.gpuBaked,
+              ),
+            }
+          : null;
+
+      const status = {
+        backend,
+        globeWaterConfigured,
+        oceanEnabled,
+        fftComputeActive,
+        wholeEarthCdlod,
+        cdlodLeafCount,
+        multiRateCascades,
+        submergedDepthM,
+        underwaterGodRaysActive,
+        coastalSweEnabled,
+        coastalSweSwashRunupM,
+        coastalSweRollerFoam,
+        resolvedVerticalDatum,
+        anchorHeightM,
+        tideHeightM,
+        surgeHeightM,
+        vesselWakeCount,
+        hullExclusionCount,
+        toroidalClipmap,
+      };
+      console.table(status);
+      return status;
+    },
+
+    /**
+     * Report bounded background pipeline pre-warm counters and compilation
+     * latency percentiles (`compileMsP50`, `compileMsP95`, `syncFallbacks`).
+     */
+    pipelineWarmupStats() {
+      const ctx = scene?._context;
+      const renderCache = ctx?.webgpuPipelineCache ?? ctx?._webgpuPipelineCache;
+      const computeCache =
+        ctx?.webgpuComputePipelineCache ?? ctx?._webgpuComputePipelineCache;
+      if (renderCache && typeof renderCache.getWarmupStats === "function") {
+        const snapshot = renderCache.getWarmupStats(computeCache ?? null);
+        console.table(snapshot);
+        return snapshot;
+      }
+      const fallback = {
+        backend: ctx?.isWebGPU ? "webgpu" : "webgl2",
+        queued: 0,
+        inFlight: 0,
+        completed: 0,
+        skippedAlreadyWarm: 0,
+        cancelled: 0,
+        failed: 0,
+        maxConcurrent: 2,
+        syncFallbacks: 0,
+        compileCount: 0,
+        compileMsP50: 0,
+        compileMsP95: 0,
+        compileMsMax: 0,
+        wrongModuleHits: 0,
+        renderCacheSize: 0,
+        computeCacheSize: 0,
+      };
+      console.table(fallback);
+      return fallback;
+    },
+
+    /**
+     * Reports live estimated WebGPU / WebGL2 transient & resident VRAM budgets
+     * across scene framebuffer, FrameGraph pools, clouds, volumetric fog,
+     * ocean cascades/CDLOD, and shadow maps.
+     */
+    vramBudgetReport() {
+      const ctx = scene?._context;
+      const stats =
+        typeof ctx?.getRendererStatistics === "function"
+          ? ctx.getRendererStatistics()
+          : null;
+      const backend = stats !== null ? "webgpu" : "webgl2";
+      const pp =
+        scene?._alternateSceneRenderer?._postProcess ?? scene?._postProcess;
+      const fgStats =
+        typeof pp?.getFrameGraphStats === "function"
+          ? pp.getFrameGraphStats()
+          : typeof pp?.getFrameGraphStatistics === "function"
+            ? pp.getFrameGraphStatistics()
+            : (stats?.frameGraph ?? null);
+      const cloudStats = stats?.proceduralClouds ?? null;
+      const fogStats = stats?.volumetricFog ?? null;
+      const oceanStats = stats?.ocean ?? null;
+      const shadowStats = stats?.csm ?? stats?.shadows ?? null;
+
+      const w = ctx?.drawingBufferWidth ?? 1280;
+      const h = ctx?.drawingBufferHeight ?? 720;
+      const msaa = ctx?._msaaSamples ?? scene?.msaaSamples ?? 1;
+      const renderer = scene?._alternateSceneRenderer;
+      let sceneFbBytes = w * h * Math.max(1, msaa) * 16;
+      let gBufferBytes = 0;
+      let globeDepthBytes = 0;
+      let ringAllocatorBytes = 0;
+      let infraAuxBytes = 0;
+      if (renderer) {
+        const sfb = renderer._sceneFramebuffer;
+        const sfColorBpp = renderer._lastHDR ? 8 : 4;
+        const sfW = sfb?._width ?? w;
+        const sfH = sfb?._height ?? h;
+        const sfSamples = sfb?._numSamples ?? msaa;
+        sceneFbBytes = sfb?._colorTarget
+          ? sfW *
+            sfH *
+            (sfColorBpp * Math.max(1, sfSamples) +
+              (sfSamples > 1 ? sfColorBpp : 0) +
+              4 * Math.max(1, sfSamples))
+          : 0;
+        if (sfb?._idTarget) {
+          infraAuxBytes += sfW * sfH * 8;
+        }
+        if (sfb?._velocityTexture) {
+          infraAuxBytes += sfW * sfH * 4;
+        }
+        if (sfb?._refractionTexture) {
+          infraAuxBytes += sfW * sfH * sfColorBpp;
+        }
+        const gbf = scene?._view?.gBufferFramebuffer;
+        if (gbf && gbf.framebuffer && gbf._width > 0 && gbf._height > 0) {
+          const gSamples = gbf._sampleCount ?? 1;
+          gBufferBytes =
+            gbf._width * gbf._height * 8 * (1 + (gSamples > 1 ? gSamples : 0));
+        }
+        const gd = renderer._globeDepth;
+        if (gd) {
+          const gdW = gd._width ?? w;
+          const gdH = gd._height ?? h;
+          const gdSamples = gd._numSamples ?? 1;
+          if (gd._depthCopyTarget) {
+            globeDepthBytes += gdW * gdH * 4;
+          }
+          if (gd._outputTarget) {
+            globeDepthBytes +=
+              gdW * gdH * ((gd._useHdr ? 8 : 4) + 4) * Math.max(1, gdSamples);
+          }
+          if (gd._pickTarget) {
+            globeDepthBytes += gdW * gdH * 8;
+          }
+        }
+        if (ctx?._depthTexture) {
+          infraAuxBytes += w * h * 4;
+        }
+        if (ctx?._postProcessSnapshotTexture) {
+          infraAuxBytes +=
+            (ctx._postProcessSnapshotWidth ?? w) *
+            (ctx._postProcessSnapshotHeight ?? h) *
+            4;
+        }
+        if (renderer._translucentTileClassification?._depthTexture) {
+          infraAuxBytes += w * h * 12;
+        }
+        if (pp?._pingTexture) {
+          infraAuxBytes += w * h * (pp._hdr ? 8 : 4) * 2;
+        }
+        ringAllocatorBytes =
+          ctx?._uniformAllocator?.getStats?.()?.totalCapacity ?? 0;
+      }
+      const fgPoolBytes = (fgStats?.poolAllocatedTextures ?? 0) * w * h * 8;
+      const cloudBytes = cloudStats?.weatherTextureCache?.liveBytes ?? 0;
+      const fogDims = fogStats?.dimensions;
+      const fogBytes = fogDims
+        ? fogDims.width * fogDims.height * fogDims.depth * 8 * 3
+        : 0;
+      const oceanBytes = oceanStats?.estimatedVramBytes ?? 0;
+      const shadowBytes = shadowStats?.estimatedVramBytes ?? 0;
+      const totalEstimatedBytes =
+        sceneFbBytes +
+        gBufferBytes +
+        globeDepthBytes +
+        ringAllocatorBytes +
+        infraAuxBytes +
+        fgPoolBytes +
+        cloudBytes +
+        fogBytes +
+        oceanBytes +
+        shadowBytes;
+
+      const report = {
+        backend,
+        drawingBuffer: `${w}x${h} (msaa=${msaa})`,
+        sceneFbMB: Number((sceneFbBytes / (1024 * 1024)).toFixed(2)),
+        gBufferMB: Number((gBufferBytes / (1024 * 1024)).toFixed(2)),
+        globeDepthMB: Number((globeDepthBytes / (1024 * 1024)).toFixed(2)),
+        ringAllocatorMB: Number(
+          (ringAllocatorBytes / (1024 * 1024)).toFixed(2),
+        ),
+        infraAuxMB: Number((infraAuxBytes / (1024 * 1024)).toFixed(2)),
+        frameGraphPoolTextures: fgStats?.poolAllocatedTextures ?? 0,
+        frameGraphAliasedSaved: fgStats?.aliasedSavedTextures ?? 0,
+        frameGraphPoolMB: Number((fgPoolBytes / (1024 * 1024)).toFixed(2)),
+        cloudWeatherMB: Number((cloudBytes / (1024 * 1024)).toFixed(2)),
+        volumetricFogMB: Number((fogBytes / (1024 * 1024)).toFixed(2)),
+        oceanMB: Number((oceanBytes / (1024 * 1024)).toFixed(2)),
+        shadowMB: Number((shadowBytes / (1024 * 1024)).toFixed(2)),
+        totalEstimatedMB: Number(
+          (totalEstimatedBytes / (1024 * 1024)).toFixed(2),
+        ),
+        totalEstimatedBytes,
+      };
+      console.table(report);
+      return report;
     },
   };
 }

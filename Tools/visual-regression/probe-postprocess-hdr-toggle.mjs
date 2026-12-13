@@ -38,6 +38,11 @@ import { decodePng } from "../lib/png-decode.mjs";
 import { armWebGPUDevices, errorGateInit } from "../lib/webgpu-error-gate.mjs";
 import { captureUrlFor } from "./lib/capture.mjs";
 import { DET_BROWSER_SETUP } from "./lib/determinism-kit.mjs";
+import {
+  pageReadPendingPipelines,
+  pageWaitForPendingPipelines,
+} from "./lib/landing-pipeline-wait.mjs";
+import { PIPELINE_WAIT_DEFAULTS } from "./lib/landing-stage-contract.mjs";
 import { colourDiversity } from "./lib/metrics/colour-diversity.mjs";
 import { meanChroma } from "./lib/metrics/mean-chroma.mjs";
 import {
@@ -158,6 +163,10 @@ async function captureSequence({
         maxFrames: Math.max(RIG.readiness.frames, SETTLE_CAP_FRAMES),
         stableFrames: STABLE_FRAMES,
       });
+      const pipelines = await page.evaluate(pageWaitForPendingPipelines, {
+        ...PIPELINE_WAIT_DEFAULTS,
+        readerSource: pageReadPendingPipelines.toString(),
+      });
 
       const steps = [];
       let gateFrom = 0;
@@ -202,7 +211,7 @@ async function captureSequence({
         );
         steps.push(record);
       }
-      return { run, rig: RIG.id, settle, steps };
+      return { run, rig: RIG.id, settle, pipelines, steps };
     } finally {
       diagnostics.detach();
     }

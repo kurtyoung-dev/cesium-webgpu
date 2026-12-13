@@ -98,13 +98,24 @@ fn fragmentMain(input: VOut) -> @location(0) vec4<f32> {
   // Sample scene color (no filtering needed — we're at exact pixel coords).
   let scene = textureLoad(sceneColor, pixelCoord, 0);
 
-  // Sample scene depth (renderer-wide LOG depth, stored in .r of the float
-  // resolve texture) → positive eye-space distance along the view ray.
+  // Sample scene depth (.r of the float resolve texture) → positive eye-space
+  // distance along the view ray across log-depth (0), Reverse-Z (1), and
+  // Forward-Z hyperbolic (2) modes.
   let rawDepth = textureLoad(sceneDepth, pixelCoord, 0).r;
-  let near = u.depthParams.x;
-  let far = u.depthParams.y;
+  let near = max(u.depthParams.x, 1.0e-4);
+  let far = max(u.depthParams.y, near + 1.0);
   let froxelMaxDistance = u.depthParams.z;
-  let linearDepth = logDepthToEyeDistance(rawDepth, near, far);
+  let depthMode = u.depthParams.w;
+  var linearDepth: f32;
+  if (depthMode > 1.5) {
+    let ratio = near / far;
+    linearDepth = near / max(1.0 - rawDepth * (1.0 - ratio), 1.0e-12);
+  } else if (depthMode > 0.5) {
+    let ratio = near / far;
+    linearDepth = near / max(ratio + rawDepth * (1.0 - ratio), 1.0e-12);
+  } else {
+    linearDepth = logDepthToEyeDistance(rawDepth, near, far);
+  }
 
   // Map the linearized depth to the froxel grid's W coordinate using
   // the same log slicing the compute kernels use:

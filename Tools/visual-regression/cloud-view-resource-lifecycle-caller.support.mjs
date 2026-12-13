@@ -63,8 +63,7 @@ export async function loadCentral(mutate = (text) => text) {
           }));
           api.onLoad(
             {
-              filter:
-                /WebGPUProceduralCloudRenderer\.ts$|WebGPUCloudMainLayout\.ts$/,
+              filter: /WebGPUProceduralCloudRenderer\.ts$|WebGPUCloud.*\.ts$/,
             },
             (args) => {
               const name = path.basename(args.path),
@@ -72,7 +71,9 @@ export async function loadCentral(mutate = (text) => text) {
                   process.env[
                     name === "WebGPUProceduralCloudRenderer.ts"
                       ? "CLOUD_ROOT_CENTRAL_TEST_RENDERER"
-                      : "CLOUD_ROOT_CENTRAL_TEST_LAYOUT"
+                      : name === "WebGPUCloudMainLayout.ts"
+                        ? "CLOUD_ROOT_CENTRAL_TEST_LAYOUT"
+                        : ""
                   ];
               return {
                 contents: mutate(

@@ -46,6 +46,8 @@ export interface BundleEncoderDescriptor {
   colorFormats: GPUTextureFormat[];
   depthStencilFormat?: GPUTextureFormat;
   sampleCount?: number;
+  depthReadOnly?: boolean;
+  stencilReadOnly?: boolean;
   label?: string;
 }
 
@@ -55,35 +57,69 @@ export interface BundleEncoderDescriptor {
  */
 export type BundleRecordCallback = (encoder: GPURenderBundleEncoder) => number; // returns draw call count
 
-/**
- * Manages render bundle creation, caching, invalidation, and eviction.
- *
- * Usage pattern:
- * ```ts
- * // At scene setup:
- * const bundleMgr = new WebGPURenderBundleManager(device);
- *
- * // Each frame, for static geometry (e.g., terrain tiles):
- * const bundle = bundleMgr.getOrCreate(
- *   tileKey,
- *   { colorFormats: [canvasFormat], depthStencilFormat: 'depth24plus-stencil8' },
- *   (encoder) => {
- *     encoder.setPipeline(terrainPipeline);
- *     encoder.setVertexBuffer(0, tile.vertexBuffer);
- *     encoder.setBindGroup(0, tile.bindGroup);
- *     encoder.drawIndexed(tile.indexCount);
- *     return 1; // 1 draw call
- *   }
- * );
- *
- * // Execute in the render pass:
- * renderPass.executeBundles([bundle]);
- * ```
- */
+const _descriptorSuffixByRef = new WeakMap<BundleEncoderDescriptor, string>();
+const _singleColorSuffixCache = new Map<string, string>();
+const _resolvedKeyByDescriptor = new WeakMap<
+  BundleEncoderDescriptor,
+  Map<BundleKey, BundleKey>
+>();
+
+function getDescriptorSuffix(descriptor: BundleEncoderDescriptor): string {
+  const cachedByRef = _descriptorSuffixByRef.get(descriptor);
+  if (cachedByRef !== undefined) {
+    return cachedByRef;
+  }
+  const formats = descriptor.colorFormats;
+  const depthPart = descriptor.depthStencilFormat ?? "none";
+  const samplePart = descriptor.sampleCount ?? 1;
+  const droPart = descriptor.depthReadOnly ? 1 : 0;
+  const sroPart = descriptor.stencilReadOnly ? 1 : 0;
+  if (formats && formats.length === 1) {
+    const color0 = formats[0];
+    const compactKey = `${color0}|${depthPart}|${samplePart}|${droPart}|${sroPart}`;
+    let interned = _singleColorSuffixCache.get(compactKey);
+    if (interned === undefined) {
+      interned = `::cf=${compactKey.replace("|", "|ds=").replace("|", "|sc=").replace("|", "|dro=").replace("|", "|sro=")}`;
+      if (_singleColorSuffixCache.size < 256) {
+        _singleColorSuffixCache.set(compactKey, interned);
+      }
+    }
+    _descriptorSuffixByRef.set(descriptor, interned);
+    return interned;
+  }
+  const colorPart = !formats || formats.length === 0 ? "" : formats.join(",");
+  const suffix = `::cf=${colorPart}|ds=${depthPart}|sc=${samplePart}|dro=${droPart}|sro=${sroPart}`;
+  _descriptorSuffixByRef.set(descriptor, suffix);
+  return suffix;
+}
+
+export function buildRenderBundleCacheKey(
+  key: BundleKey,
+  descriptor: BundleEncoderDescriptor,
+): BundleKey {
+  let byKey = _resolvedKeyByDescriptor.get(descriptor);
+  if (byKey) {
+    const cached = byKey.get(key);
+    if (cached !== undefined) {
+      return cached;
+    }
+  } else {
+    byKey = new Map();
+    _resolvedKeyByDescriptor.set(descriptor, byKey);
+  }
+  const suffix = getDescriptorSuffix(descriptor);
+  const resolved = `${key}${suffix}`;
+  if (byKey.size < 2048) {
+    byKey.set(key, resolved);
+  }
+  return resolved;
+}
+
 export class WebGPURenderBundleManager {
   private _device: GPUDevice;
   private _cache: Map<BundleKey, BundleEntry> = new Map();
   private _currentFrame: number = 0;
+  private _lastBeginFrameId: number = -1;
   private _maxIdleFrames: number;
   private _maxCacheSize: number;
   // Phase 6A — snapshot mode freeze flag. While `true`, beginFrame()
@@ -100,6 +136,7 @@ export class WebGPURenderBundleManager {
   private _statMisses: number = 0;
   private _statEphemeral: number = 0;
   private _statEvictions: number = 0;
+  private _statPoisonEvictions: number = 0;
   private _statFreezes: number = 0;
   private _statThaws: number = 0;
 
@@ -131,7 +168,8 @@ export class WebGPURenderBundleManager {
     descriptor: BundleEncoderDescriptor,
     recordCallback: BundleRecordCallback,
   ): GPURenderBundle {
-    const existing = this._cache.get(key);
+    const resolvedKey = buildRenderBundleCacheKey(key, descriptor);
+    const existing = this._cache.get(resolvedKey);
     if (existing) {
       existing.lastUsedFrame = this._currentFrame;
       this._statHits++;
@@ -145,21 +183,33 @@ export class WebGPURenderBundleManager {
     // valid for THIS frame's draw, just not cached.
     if (this._isFrozen) {
       this._statEphemeral++;
-      return this._buildEphemeral(key, descriptor, recordCallback);
+      return this._buildEphemeral(resolvedKey, descriptor, recordCallback);
     }
 
     // Create new bundle
     this._statMisses++;
-    return this._createBundle(key, descriptor, recordCallback);
+    return this._createBundle(resolvedKey, descriptor, recordCallback);
   }
 
   /**
-   * Invalidate a specific bundle, forcing re-creation on next access.
+   * Invalidate a specific bundle descriptor variant or all attachment-format
+   * variants of `key`, forcing re-creation on next access.
    *
    * @param {BundleKey} key - The bundle key to invalidate
+   * @param {BundleEncoderDescriptor} [descriptor] - Optional attachment descriptor to invalidate specifically
    */
-  invalidate(key: BundleKey): void {
+  invalidate(key: BundleKey, descriptor?: BundleEncoderDescriptor): void {
+    if (descriptor) {
+      this._cache.delete(buildRenderBundleCacheKey(key, descriptor));
+      return;
+    }
     this._cache.delete(key);
+    const variantPrefix = `${key}::`;
+    for (const entryKey of this._cache.keys()) {
+      if (entryKey.startsWith(variantPrefix)) {
+        this._cache.delete(entryKey);
+      }
+    }
   }
 
   /**
@@ -190,7 +240,13 @@ export class WebGPURenderBundleManager {
    * Call once per frame to advance the frame counter and evict stale bundles.
    * Should be called at the beginning of each frame (e.g., in beginFrame).
    */
-  beginFrame(): void {
+  beginFrame(frameId?: number): void {
+    if (frameId !== undefined) {
+      if (this._lastBeginFrameId === frameId) {
+        return;
+      }
+      this._lastBeginFrameId = frameId;
+    }
     this._currentFrame++;
 
     // Phase 6A — skip eviction entirely while snapshot mode is active.
@@ -208,13 +264,26 @@ export class WebGPURenderBundleManager {
   }
 
   /**
-   * Check if a bundle exists and is valid for a given key.
+   * Check if a bundle exists and is valid for a given key (optionally scoped to `descriptor`).
    *
    * @param {BundleKey} key - The bundle key
+   * @param {BundleEncoderDescriptor} [descriptor] - Optional attachment descriptor
    * @returns {boolean} True if a valid bundle exists
    */
-  has(key: BundleKey): boolean {
-    return this._cache.has(key);
+  has(key: BundleKey, descriptor?: BundleEncoderDescriptor): boolean {
+    if (descriptor) {
+      return this._cache.has(buildRenderBundleCacheKey(key, descriptor));
+    }
+    if (this._cache.has(key)) {
+      return true;
+    }
+    const variantPrefix = `${key}::`;
+    for (const entryKey of this._cache.keys()) {
+      if (entryKey.startsWith(variantPrefix)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -235,6 +304,7 @@ export class WebGPURenderBundleManager {
     misses: number;
     ephemeralBuilds: number;
     evictions: number;
+    poisonEvictions: number;
     freezes: number;
     thaws: number;
     hitRate: number;
@@ -265,6 +335,7 @@ export class WebGPURenderBundleManager {
       misses: this._statMisses,
       ephemeralBuilds: this._statEphemeral,
       evictions: this._statEvictions,
+      poisonEvictions: this._statPoisonEvictions,
       freezes: this._statFreezes,
       thaws: this._statThaws,
       hitRate,
@@ -283,6 +354,7 @@ export class WebGPURenderBundleManager {
     this._statMisses = 0;
     this._statEphemeral = 0;
     this._statEvictions = 0;
+    this._statPoisonEvictions = 0;
     this._statFreezes = 0;
     this._statThaws = 0;
   }
@@ -396,24 +468,46 @@ export class WebGPURenderBundleManager {
     label: string,
     descriptor: BundleEncoderDescriptor,
     recordCallback: BundleRecordCallback,
+    cacheKey?: BundleKey,
   ): { bundle: GPURenderBundle; drawCallCount: number } {
     this._device.pushErrorScope("validation");
     const encoder = this._device.createRenderBundleEncoder({
       colorFormats: descriptor.colorFormats,
       depthStencilFormat: descriptor.depthStencilFormat,
       sampleCount: descriptor.sampleCount ?? 1,
+      depthReadOnly: descriptor.depthReadOnly,
+      stencilReadOnly: descriptor.stencilReadOnly,
       label,
     });
     const drawCallCount = recordCallback(encoder);
     const bundle = encoder.finish({ label });
-    this._device.popErrorScope().then((error: GPUError | null) => {
-      if (error) {
-        console.error(
-          `[WebGPU:RenderBundle] "${label}" recording failed: ${error.message}. ` +
-            `This bundle will produce invalid commands if executed.`,
-        );
+    const evictIfSame = () => {
+      if (cacheKey === undefined) {
+        return;
       }
-    });
+      const current = this._cache.get(cacheKey);
+      if (current?.bundle === bundle) {
+        this._cache.delete(cacheKey);
+        this._statPoisonEvictions++;
+      }
+    };
+    this._device
+      .popErrorScope()
+      .then((error: GPUError | null) => {
+        if (error) {
+          evictIfSame();
+          console.error(
+            `[WebGPU:RenderBundle] "${label}" recording failed: ${error.message}. ` +
+              `Evicted invalid cached bundle.`,
+          );
+        }
+      })
+      .catch((err: unknown) => {
+        evictIfSame();
+        console.error(
+          `[WebGPU:RenderBundle] "${label}" popErrorScope failed: ${err instanceof Error ? err.message : String(err)}.`,
+        );
+      });
     return { bundle, drawCallCount };
   }
 
@@ -428,7 +522,6 @@ export class WebGPURenderBundleManager {
       descriptor,
       recordCallback,
     );
-    this._statEphemeral++;
     return bundle;
   }
 
@@ -442,6 +535,7 @@ export class WebGPURenderBundleManager {
       label,
       descriptor,
       recordCallback,
+      key,
     );
 
     const entry: BundleEntry = {

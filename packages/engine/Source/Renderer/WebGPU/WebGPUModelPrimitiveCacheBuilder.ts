@@ -2,6 +2,11 @@
 // The glTF-mode → WebGPU-topology decision lives in a single module. This
 // renderer does not know which modes map where; it stores what it is handed.
 import { defined } from "@cesium/core";
+import { getDeviceRuntimeCapabilities } from "./WebGPUDeviceRuntimeCapabilities.js";
+import {
+  packNormalsToSnorm1010102,
+  packTangentsToSnorm1010102,
+} from "./WebGPUModelVertexPacking.js";
 import { realizeModelPrimitiveTopology } from "./WebGPUModelTopology.js";
 import { AlphaModes } from "../../Scene/Model/ModelMaterialInfo.js";
 import { normalizeColorData } from "../../Scene/Model/ModelPrimitiveGeometry.js";
@@ -22,6 +27,7 @@ import {
 import { destroyPrimitiveCacheResources } from "./WebGPUModelCacheCleanup.js";
 import {
   createMaterialTextures,
+  createModelSlotTextureView,
   destroyOwnedModelTextureBestEffort,
 } from "./WebGPUModelMaterialTextures.js";
 import {
@@ -121,20 +127,31 @@ export function ensurePrimitiveCache(
       `Prim position`,
     );
 
+    const packNormalsTangents =
+      getDeviceRuntimeCapabilities(device).snorm1010102;
+
     // Normal buffer
     if (geometry.hasNormals) {
+      const normalUploadData =
+        packNormalsTangents && defined(geometry.normalData)
+          ? packNormalsToSnorm1010102(geometry.normalData)
+          : geometry.normalData;
       primCache.normalBuffer = createVertexBuffer(
         device,
-        geometry.normalData,
+        normalUploadData,
         `Prim normal`,
       );
     }
 
     // Tangent buffer
     if (geometry.hasTangents) {
+      const tangentUploadData =
+        packNormalsTangents && defined(geometry.tangentData)
+          ? packTangentsToSnorm1010102(geometry.tangentData)
+          : geometry.tangentData;
       primCache.tangentBuffer = createVertexBuffer(
         device,
-        geometry.tangentData,
+        tangentUploadData,
         `Prim tangent`,
       );
     }
@@ -543,20 +560,34 @@ export function ensurePrimitiveCache(
     // this cache the rebuild would have to re-create the views every
     // frame from `textures.*`.
     primCache.textureViews = {
-      baseColor: pipelineCache.getDefaultTextureView(textures.baseColor),
+      baseColor: createModelSlotTextureView(
+        pipelineCache,
+        textures.baseColor,
+        "srgb",
+      ),
       normal: pipelineCache.getDefaultTextureView(textures.normal),
       metallicRoughness: pipelineCache.getDefaultTextureView(
         textures.metallicRoughness,
       ),
-      emissive: pipelineCache.getDefaultTextureView(textures.emissive),
+      emissive: createModelSlotTextureView(
+        pipelineCache,
+        textures.emissive,
+        "srgb",
+      ),
       occlusion: pipelineCache.getDefaultTextureView(textures.occlusion),
       clearcoat: pipelineCache.getDefaultTextureView(textures.clearcoat),
-      specularColor: pipelineCache.getDefaultTextureView(
+      specularColor: createModelSlotTextureView(
+        pipelineCache,
         textures.specularColor,
+        "srgb",
       ),
       anisotropy: pipelineCache.getDefaultTextureView(textures.anisotropy),
       iridescence: pipelineCache.getDefaultTextureView(textures.iridescence),
-      sheenColor: pipelineCache.getDefaultTextureView(textures.sheenColor),
+      sheenColor: createModelSlotTextureView(
+        pipelineCache,
+        textures.sheenColor,
+        "srgb",
+      ),
       thickness: pipelineCache.getDefaultTextureView(textures.thickness),
       clearcoatRoughness: pipelineCache.getDefaultTextureView(
         textures.clearcoatRoughness,

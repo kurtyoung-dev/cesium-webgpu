@@ -23,6 +23,7 @@ export interface CloudMarchRecipe {
   format: GPUTextureFormat;
   definesHi: number;
   definesExt?: number;
+  definesExt2?: number;
 }
 
 /**
@@ -57,13 +58,34 @@ export function cloudMarchDefines(
     (data[136] < 0.5 || data[137] <= 0) &&
     (data[140] < 0.5 || data[141] <= 0) &&
     data[168] <= 0;
+  const autoOrtho =
+    !features.preview &&
+    data.length >= 16 &&
+    Math.abs(data[15] - 1.0) < 1.0e-3 &&
+    Math.abs(data[11]) < 1.0e-5 &&
+    Math.abs(data[10]) > 1.0e-3 &&
+    data[14] < 0.0;
+  const regionalAny =
+    features.regionalCoverage === true ||
+    features.regionalCondensate === true ||
+    features.regionalFormationGuide === true ||
+    features.orthographicFrustum === true ||
+    autoOrtho;
   return (
     (baseMorphology ? ShaderDefineHi.CLOUD_MORPHOLOGY_BASE_ONLY : 0) |
     (bakedOnly ? ShaderDefineHi.CLOUD_NOISE_BAKED_ONLY : 0) |
     (features.preview
       ? ShaderDefineHi.CLOUD_LIGHTING_PREVIEW
       : cloudMarchFeatureDefines(features) &
-        (bakedOnly ? ~0 : ~ShaderDefineHi.CLOUD_WEATHER_TRANSITION)) |
+        (bakedOnly ? ~0 : ~ShaderDefineHi.CLOUD_WEATHER_TRANSITION) &
+        (regionalAny
+          ? ~(
+              ShaderDefineHi.CLOUD_DENSITY_SAMPLE_CACHE |
+              ShaderDefineHi.CLOUD_PRIMARY_DENSITY_CACHE |
+              ShaderDefineHi.CLOUD_DEEP_SHADOW_CACHE |
+              ShaderDefineHi.CLOUD_WEATHER_TRANSITION
+            )
+          : ~0)) |
     (geographicWind && !features.preview
       ? ShaderDefineHi.CLOUD_GEOGRAPHIC_WIND
       : 0) |
@@ -88,14 +110,37 @@ export function cloudMarchDefinesExt(
   realizedSourceOff = false,
   singleDeckSpecialization = false,
 ): number {
+  const reverseZBit = features.reverseZDepth
+    ? ShaderDefineExt.CLOUD_REVERSE_Z_DEPTH
+    : 0;
+  const validSingleDeckFlags =
+    Number.isInteger(data[74]) &&
+    data[74] >= 0 &&
+    data[74] <= 0x7fffffff &&
+    (data[74] & CLOUD_QF_MULTI_DECK) === 0;
+  const autoOrthoBit =
+    !features.preview &&
+    features.primaryReuseDefinesHi === undefined &&
+    features.primaryReuseDefinesExt === undefined &&
+    features.selectedDefinesHi === undefined &&
+    features.selectedDefinesExt === undefined &&
+    data.length >= 16 &&
+    Math.abs(data[15] - 1.0) < 1.0e-3 &&
+    Math.abs(data[11]) < 1.0e-5 &&
+    Math.abs(data[10]) > 1.0e-3 &&
+    data[14] < 0.0
+      ? ShaderDefineExt.CLOUD_REGIONAL_WEATHER_COVERAGE
+      : 0;
   const requestedExt = cloudMarchFeatureDefinesExt(features);
   const ordinary =
-    requestedExt &
+    (requestedExt | autoOrthoBit) &
     ~(
       ShaderDefineExt.CLOUD_SINGLE_DECK_PREVIEW |
       ShaderDefineExt.CLOUD_REALIZED_PREVIEW |
       ShaderDefineExt.CLOUD_SINGLE_DECK_FULL
     );
+  const ordinaryWithoutDepth =
+    ordinary & ~ShaderDefineExt.CLOUD_REVERSE_Z_DEPTH;
   const neutralFullHi =
     ShaderDefineHi.CLOUD_NOISE_BAKED_ONLY |
     ShaderDefineHi.CLOUD_MORPHOLOGY_BASE_ONLY;
@@ -157,11 +202,8 @@ export function cloudMarchDefinesExt(
     !features.populations &&
     !geographicWind &&
     emitDefinesHi === 0 &&
-    ordinary === 0 &&
-    Number.isInteger(data[74]) &&
-    data[74] >= 0 &&
-    data[74] <= 0x7fffffff &&
-    (data[74] & CLOUD_QF_MULTI_DECK) === 0 &&
+    ordinaryWithoutDepth === 0 &&
+    validSingleDeckFlags &&
     cloudMarchDefines(data, features, geographicWind, emitDefinesHi) ===
       neutralPreviewHi
   ) {
@@ -179,7 +221,8 @@ export function cloudMarchDefinesExt(
       (data[74] & mandatory) === mandatory;
     return (
       ShaderDefineExt.CLOUD_SINGLE_DECK_PREVIEW |
-      (realized ? ShaderDefineExt.CLOUD_REALIZED_PREVIEW : 0)
+      (realized ? ShaderDefineExt.CLOUD_REALIZED_PREVIEW : 0) |
+      reverseZBit
     );
   }
   return ordinary;
@@ -209,6 +252,9 @@ interface CloudInitialMarchConfig extends CloudQualityConfigLike {
   cloudFeatureMode?: number;
   cloudSpecial?: string;
   cloudSpecialShadeMode?: number;
+  cloudRegionalCoverage?: boolean;
+  cloudRegionalCondensate?: boolean;
+  cloudRegionalFormationGuide?: boolean;
 }
 
 /**
@@ -221,6 +267,7 @@ export function initialCloudMarchRecipe(
   config: CloudInitialMarchConfig,
   cameraHeightMeters: number,
   canvasFormat: GPUTextureFormat,
+  options?: { reverseZDepth?: boolean; singleDeckFull?: boolean },
 ): CloudMarchRecipe | null {
   if (
     config.cloudWeatherMaterials === true ||
@@ -230,6 +277,9 @@ export function initialCloudMarchRecipe(
     config.cloudWeatherInterpolation === true ||
     config.cloudVerticalWeather === true ||
     config.cloudIndependentWeatherLayers === true ||
+    config.cloudRegionalCoverage === true ||
+    config.cloudRegionalCondensate === true ||
+    config.cloudRegionalFormationGuide === true ||
     (config.cloudType ?? CloudType.CUMULUS) !== CloudType.CUMULUS ||
     (config.cloudCurlAmplitude ?? 0) !== 0 ||
     (config.cloudMammatusStrength ?? 0) !== 0 ||
@@ -251,10 +301,13 @@ export function initialCloudMarchRecipe(
   // multi-deck config is never source-off, so progressive startup needs no
   // test of its own here.
   const singleDeckFull =
-    config.cloudSingleDeckSpecialization === true &&
-    realizedSourceOff &&
-    baked &&
-    !preset.lightConeSampling;
+    options?.singleDeckFull === true ||
+    (config.cloudSingleDeckSpecialization === true &&
+      realizedSourceOff &&
+      baked &&
+      !preset.lightConeSampling);
+  const revZExt =
+    options?.reverseZDepth === true ? ShaderDefineExt.CLOUD_REVERSE_Z_DEPTH : 0;
   return {
     format:
       preset.renderResScale > 0 && preset.renderResScale < 1
@@ -274,10 +327,15 @@ export function initialCloudMarchRecipe(
       ? {
           definesExt:
             ShaderDefineExt.CLOUD_SINGLE_DECK_PREVIEW |
-            (realizedSourceOff ? ShaderDefineExt.CLOUD_REALIZED_PREVIEW : 0),
+            (realizedSourceOff ? ShaderDefineExt.CLOUD_REALIZED_PREVIEW : 0) |
+            revZExt,
         }
-      : singleDeckFull
-        ? { definesExt: ShaderDefineExt.CLOUD_SINGLE_DECK_FULL }
+      : singleDeckFull || revZExt !== 0
+        ? {
+            definesExt:
+              (singleDeckFull ? ShaderDefineExt.CLOUD_SINGLE_DECK_FULL : 0) |
+              revZExt,
+          }
         : {}),
   };
 }

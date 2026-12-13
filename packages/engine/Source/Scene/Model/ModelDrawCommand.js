@@ -102,6 +102,7 @@ class ModelDrawCommand {
     this._debugShowBoundingVolume = command.debugShowBoundingVolume;
 
     this._usesBackFaceCulling = usesBackFaceCulling;
+    this._hasTransmission = renderResources.hasTransmission === true;
     this._needsTranslucentCommand = needsTranslucentCommand;
     this._needsSkipLevelOfDetailCommands = needsSkipLevelOfDetailCommands;
     this._needsSilhouetteCommands = needsSilhouetteCommands;
@@ -142,6 +143,9 @@ class ModelDrawCommand {
    * @private
    */
   pushCommands(frameState, result) {
+    if (this._hasTransmission) {
+      frameState.sceneHasTransmission = true;
+    }
     const use2D = shouldUse2DCommands(this, frameState);
 
     if (use2D && !this._has2DCommands) {

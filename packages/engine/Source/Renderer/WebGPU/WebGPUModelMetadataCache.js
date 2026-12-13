@@ -628,12 +628,16 @@ function captureMetadataSignature(model, primitive, runtimeNode) {
   const structuralMetadata = model.structuralMetadata;
   const node = runtimeNode?.node || runtimeNode?._node;
   const instances = node?.instances;
+  const styleEngine =
+    model?._content?._tileset?._styleEngine ?? model?._styleEngine;
   return {
     modelRevision: getMetadataRevision(model),
     primitiveRevision: getMetadataRevision(primitive),
     runtimeNodeRevision: getMetadataRevision(runtimeNode),
     structuralMetadata,
     structuralMetadataRevision: getMetadataRevision(structuralMetadata),
+    tileStyle: styleEngine?.style,
+    tileStyleGeneration: styleEngine?._wgslExpressionGeneration ?? 0,
     propertyAttributes: captureArray(
       structuralMetadata?.propertyAttributes,
       capturePropertyAttribute,
@@ -664,6 +668,8 @@ function metadataSignatureMatches(signature, model, primitive, runtimeNode) {
   const structuralMetadata = model.structuralMetadata;
   const node = runtimeNode?.node || runtimeNode?._node;
   const instances = node?.instances;
+  const styleEngine =
+    model?._content?._tileset?._styleEngine ?? model?._styleEngine;
   return (
     signature.modelRevision === getMetadataRevision(model) &&
     signature.primitiveRevision === getMetadataRevision(primitive) &&
@@ -671,6 +677,9 @@ function metadataSignatureMatches(signature, model, primitive, runtimeNode) {
     signature.structuralMetadata === structuralMetadata &&
     signature.structuralMetadataRevision ===
       getMetadataRevision(structuralMetadata) &&
+    signature.tileStyle === styleEngine?.style &&
+    signature.tileStyleGeneration ===
+      (styleEngine?._wgslExpressionGeneration ?? 0) &&
     arrayMatches(
       signature.propertyAttributes,
       structuralMetadata?.propertyAttributes,
@@ -797,6 +806,7 @@ function buildMetadataDescriptor(model, primitive, runtimeNode) {
     metadataWGSL: metadataCodegen?.wgsl,
     metadataClassHash: metadataCodegen?.classHash ?? 0,
     metadataMatTransport: metadataCodegen?.matTransport === true,
+    wgslStyleSchemaKey: metadataCodegen?.wgslStyleSchemaKey,
     hasMetadata: defined(metadataAttributeData),
     hasPropertyTextures: defined(propertyTextureLayout),
     hasPropertyTables: defined(propertyTableLayout),

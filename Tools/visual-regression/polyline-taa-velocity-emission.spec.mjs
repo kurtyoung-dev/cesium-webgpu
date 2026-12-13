@@ -137,6 +137,8 @@ const REAL = [
   "SceneMode",
   "BlendOption",
   "WebGPUShaderDefines",
+  "WebGPUDepthConfig",
+  "WebGPUDeviceInvalidationBus",
   "WebGPUBuffer",
   "WebGPUDrawCommand",
 ];

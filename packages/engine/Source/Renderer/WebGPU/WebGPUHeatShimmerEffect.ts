@@ -26,7 +26,7 @@ import {
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import WebGPUBindGroupCache from "./WebGPUBindGroupCache.js";
 import {
-  createFullscreenPipeline,
+  createFullscreenPipelineAsync,
   createTexture,
   createUniformBuffer,
   executePass,
@@ -87,6 +87,7 @@ export class HeatShimmerEffect implements PostProcessEffect {
   private _outputView: GPUTextureView | null = null;
 
   private _pipeline: GPURenderPipeline | null = null;
+  private _pipelineEpoch = 0;
   private _layout: GPUBindGroupLayout | null = null;
   private _uniforms: GPUBuffer | null = null;
 
@@ -99,6 +100,7 @@ export class HeatShimmerEffect implements PostProcessEffect {
   // correct when the depth fade is enabled.
   private _near = 1.0;
   private _far = 1e8;
+  private _depthMode = 0.0;
   // Elapsed seconds, refreshed via setTime each frame the effect runs.
   private _time = 0.0;
 
@@ -144,10 +146,17 @@ export class HeatShimmerEffect implements PostProcessEffect {
     }
   }
 
+  get intensity(): number {
+    return this._config.intensity;
+  }
+
   /** Update frustum near/far so depth linearization stays correct. */
-  setFrustum(near: number, far: number): void {
+  setFrustum(near: number, far: number, depthMode?: number): void {
     this._near = near;
     this._far = far;
+    if (depthMode !== undefined) {
+      this._depthMode = depthMode;
+    }
     if (this._device && this._uniforms) {
       // frustum.xy are float offsets 8..9.
       this._device.queue.writeBuffer(
@@ -155,6 +164,13 @@ export class HeatShimmerEffect implements PostProcessEffect {
         8 * 4,
         new Float32Array([near, far]) as Float32Array<ArrayBuffer>,
       );
+      if (depthMode !== undefined) {
+        this._device.queue.writeBuffer(
+          this._uniforms,
+          12 * 4,
+          new Float32Array([this._depthMode]) as Float32Array<ArrayBuffer>,
+        );
+      }
     }
   }
 
@@ -164,11 +180,15 @@ export class HeatShimmerEffect implements PostProcessEffect {
    * not per frame.
    */
   setConfig(config: HeatShimmerConfig): void {
-    if (config.intensity !== undefined)
+    if (config.intensity !== undefined) {
       this._config.intensity = config.intensity;
-    if (config.frequency !== undefined)
+    }
+    if (config.frequency !== undefined) {
       this._config.frequency = config.frequency;
-    if (config.speed !== undefined) this._config.speed = config.speed;
+    }
+    if (config.speed !== undefined) {
+      this._config.speed = config.speed;
+    }
     if (config.horizonBandCenterV !== undefined) {
       this._config.horizonBandCenterV = config.horizonBandCenterV;
     }
@@ -201,28 +221,37 @@ export class HeatShimmerEffect implements PostProcessEffect {
     this._height = height;
     this._format = format;
 
-    this._outputTex = createTexture(
-      device,
-      "HeatShimmer-Output",
-      width,
-      height,
-      format,
-    );
-    this._outputView = this._outputTex.createView();
+    if (!this.useSharedOutputTarget) {
+      this._outputTex = createTexture(
+        device,
+        "HeatShimmer-Output",
+        width,
+        height,
+        format,
+      );
+      this._outputView = this._outputTex.createView();
+    }
 
     this._layout = makeBindGroupLayout(device, "HeatShimmer-BGL", [
       texture(0, Stage.FRAGMENT),
-      texture(1, Stage.FRAGMENT),
+      texture(1, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
       sampler(2, Stage.FRAGMENT),
       uniformBuffer(3, Stage.FRAGMENT),
     ]);
 
-    this._pipeline = createFullscreenPipeline(
+    const epoch = ++this._pipelineEpoch;
+    this._pipeline = null;
+    createFullscreenPipelineAsync(
       device,
       "HeatShimmer",
       HeatShimmerWGSL,
       format,
       this._layout,
+      (p) => {
+        if (this._pipelineEpoch === epoch) {
+          this._pipeline = p;
+        }
+      },
     );
 
     this._uniforms = createUniformBuffer(
@@ -233,8 +262,9 @@ export class HeatShimmerEffect implements PostProcessEffect {
   }
 
   resize(width: number, height: number): void {
-    if (!this._device || (width === this._width && height === this._height))
+    if (!this._device || (width === this._width && height === this._height)) {
       return;
+    }
     this._outputTex?.destroy();
     this._outputTex = null;
     this._outputView = null;
@@ -243,16 +273,36 @@ export class HeatShimmerEffect implements PostProcessEffect {
     this.initialize(this._device, width, height, this._format);
   }
 
+  useSharedOutputTarget = false;
+
   execute(
     encoder: GPUCommandEncoder,
     sourceView: GPUTextureView,
     depthView: GPUTextureView | null,
     sampler: GPUSampler,
+    outputTargetView?: GPUTextureView | null,
   ): GPUTextureView {
     // Passthrough when disabled or effectively inert — no pass recorded.
-    if (!this._device || !this.enabled || this._config.intensity <= 0.001) {
+    if (
+      !this._device ||
+      !this.enabled ||
+      this._config.intensity <= 0.001 ||
+      !this._pipeline
+    ) {
       return sourceView;
     }
+
+    const targetView =
+      outputTargetView ??
+      this._outputView ??
+      ((this._outputTex = createTexture(
+        this._device,
+        "HeatShimmer-Output",
+        this._width,
+        this._height,
+        this._format,
+      )),
+      (this._outputView = this._outputTex.createView()));
 
     // depthView may be null (the depth fade is disabled by default); bind the
     // source view as a benign placeholder so the layout stays satisfied. The
@@ -270,22 +320,24 @@ export class HeatShimmerEffect implements PostProcessEffect {
         { binding: 3, resource: { buffer: this._uniforms! } },
       ],
     );
-    executePass(encoder, "HeatShimmer", this._pipeline!, bg, this._outputView!);
+    executePass(encoder, "HeatShimmer", this._pipeline, bg, targetView);
 
-    return this._outputView!;
+    return targetView;
   }
 
   destroy(): void {
+    this._pipelineEpoch++;
     this._outputTex?.destroy();
     this._uniforms?.destroy();
     this._outputTex = null;
     this._outputView = null;
+    this._pipeline = null;
     this._device = null;
   }
 
   /**
    * Pack uniforms matching the `HeatShimmerUniforms` struct in
-   * HeatShimmer.wgsl — three vec4s (12 floats / 48 bytes). WebGPU pads the
+   * HeatShimmer.wgsl — four vec4s (16 floats / 64 bytes). WebGPU pads the
    * uniform buffer binding up to 256 bytes internally.
    */
   private _buildUniformData(): Float32Array {
@@ -307,6 +359,11 @@ export class HeatShimmerEffect implements PostProcessEffect {
       this._far,
       texelW,
       texelH,
+      // params2: depthMode, reserved
+      this._depthMode,
+      0.0,
+      0.0,
+      0.0,
     ]);
   }
 }

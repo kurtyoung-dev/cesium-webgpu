@@ -23,8 +23,42 @@ import {
   writeCloudShadowViewProjectionRelativeToEye,
 } from "./WebGPUCloudShadowFrame.js";
 
-// Reused eye-relative sun-view matrix for the aerial-perspective consumer. One
-// per-module scratch keeps this off the per-frame allocation path.
+function resolvePostProcessDepthFlag(
+  context:
+    | {
+        readonly _logDepthWriteEnabled?: boolean;
+        readonly _reverseZ?: boolean;
+      }
+    | undefined,
+  frameState: { readonly useLogDepth?: boolean } | undefined,
+): boolean | number {
+  const logActive = isWebGPULogDepthActive(context, frameState);
+  if (logActive === true) {
+    return true;
+  }
+  if (context?._reverseZ === true) {
+    return 2.0;
+  }
+  return logActive;
+}
+
+function resolvePostProcessDepthModeScalar(
+  context:
+    | {
+        readonly _logDepthWriteEnabled?: boolean;
+        readonly _reverseZ?: boolean;
+      }
+    | undefined,
+  frameState: { readonly useLogDepth?: boolean } | undefined,
+): number {
+  if (isWebGPULogDepthActive(context, frameState) === true) {
+    return 1.0;
+  }
+  if (context?._reverseZ === true) {
+    return 2.0;
+  }
+  return 0.0;
+}
 const cloudShadowVpScratch = new Float32Array(16);
 
 // Track V-A2 atmosphere constants
@@ -41,6 +75,9 @@ const AP_MIE_COEFFICIENT: [number, number, number] = [21e-6, 21e-6, 21e-6];
 const AP_RAYLEIGH_SCALE_HEIGHT = 8500.0;
 const AP_MIE_SCALE_HEIGHT = 1200.0;
 const AP_MIE_ANISOTROPY = 0.758;
+const AP_OZONE_COEFFICIENT: [number, number, number] = [
+  0.65e-6, 1.881e-6, 0.085e-6,
+];
 const AP_ATMOSPHERE_THICKNESS = 111e3; // WebGL ATMOSPHERE_THICKNESS.
 // WGS84 max radius (metres) — matches Cartesian3.maximumComponent(WGS84.radii)
 // used by the LUT bake. The LUT's transmittance UV parameterization keys off
@@ -84,7 +121,22 @@ export function updateAerialPerspectiveFrameData(
       envMapMultiScatter?: boolean;
     };
     camera?: { frustum?: { near?: number; far?: number } };
-    skyAtmosphere?: { atmosphereLightIntensity?: number };
+    skyAtmosphere?: {
+      atmosphereLightIntensity?: number;
+      atmosphereRayleighCoefficient?: { x: number; y: number; z: number };
+      atmosphereMieCoefficient?: { x: number; y: number; z: number };
+      atmosphereRayleighScaleHeight?: number;
+      atmosphereMieScaleHeight?: number;
+      atmosphereMieAnisotropy?: number;
+      atmosphereOzoneCoefficient?: { x: number; y: number; z: number };
+      ozone?: boolean;
+      rayMarchJitterStrength?: number;
+      aerosolNoiseStrength?: number;
+      rayleighDepolarization?: number;
+      improvedMiePhase?: boolean;
+      linearHdrOutput?: boolean;
+    };
+    unifiedLinearHdr?: boolean;
     // Opt-in froxel fast path, nested under the aerial-perspective opt-in.
     aerialPerspectiveFroxel?: boolean;
     // Runtime-mutable numeric haze settings, refreshed while the effect is
@@ -186,16 +238,38 @@ export function updateAerialPerspectiveFrameData(
     cloudShadowVpRelativeToEye = cloudShadowVpScratch;
   }
 
+  const skyAtmo = sceneAny?.skyAtmosphere;
+  const rCoef = skyAtmo?.atmosphereRayleighCoefficient;
+  const mCoef = skyAtmo?.atmosphereMieCoefficient;
+  const ozCoef = skyAtmo?.atmosphereOzoneCoefficient;
+  const ozoneEnabled = skyAtmo?.ozone === true;
   fx.setFrameData({
     cameraPositionWC: [cam.x, cam.y, cam.z],
     innerRadius: AP_WGS84_MAX_RADIUS,
     sunDirectionWC: [sun.x, sun.y, sun.z],
     lightIntensity,
-    rayleighCoefficient: AP_RAYLEIGH_COEFFICIENT,
-    rayleighScaleHeight: AP_RAYLEIGH_SCALE_HEIGHT,
-    mieCoefficient: AP_MIE_COEFFICIENT,
-    mieScaleHeight: AP_MIE_SCALE_HEIGHT,
-    mieAnisotropy: AP_MIE_ANISOTROPY,
+    rayleighCoefficient: rCoef
+      ? [rCoef.x, rCoef.y, rCoef.z]
+      : AP_RAYLEIGH_COEFFICIENT,
+    rayleighScaleHeight:
+      typeof skyAtmo?.atmosphereRayleighScaleHeight === "number"
+        ? skyAtmo.atmosphereRayleighScaleHeight
+        : AP_RAYLEIGH_SCALE_HEIGHT,
+    mieCoefficient: mCoef ? [mCoef.x, mCoef.y, mCoef.z] : AP_MIE_COEFFICIENT,
+    mieScaleHeight:
+      typeof skyAtmo?.atmosphereMieScaleHeight === "number"
+        ? skyAtmo.atmosphereMieScaleHeight
+        : AP_MIE_SCALE_HEIGHT,
+    mieAnisotropy:
+      typeof skyAtmo?.atmosphereMieAnisotropy === "number"
+        ? skyAtmo.atmosphereMieAnisotropy
+        : AP_MIE_ANISOTROPY,
+    ozoneEnabled,
+    ozoneCoefficient: ozCoef
+      ? [ozCoef.x, ozCoef.y, ozCoef.z]
+      : ozoneEnabled
+        ? AP_OZONE_COEFFICIENT
+        : undefined,
     near,
     far,
     atmosphereThickness: AP_ATMOSPHERE_THICKNESS,
@@ -208,6 +282,30 @@ export function updateAerialPerspectiveFrameData(
     cloudShadowAbsorption: cloudCache?.shadowAbsorption ?? 0.04,
     // The same `_cloudCache` seam as the absorption above.
     cloudShadowStrength: cloudCache?.shadowStrength ?? 1.0,
+    depthMode: resolvePostProcessDepthModeScalar(
+      (
+        scene as unknown as {
+          context?: { _logDepthWriteEnabled?: boolean; _reverseZ?: boolean };
+        }
+      )?.context,
+      (scene as unknown as { frameState?: { useLogDepth?: boolean } })
+        ?.frameState,
+    ),
+    rayMarchJitterStrength:
+      typeof skyAtmo?.rayMarchJitterStrength === "number"
+        ? skyAtmo.rayMarchJitterStrength
+        : 0.0,
+    aerosolNoiseStrength:
+      typeof skyAtmo?.aerosolNoiseStrength === "number"
+        ? skyAtmo.aerosolNoiseStrength
+        : 0.0,
+    rayleighDepolarization:
+      typeof skyAtmo?.rayleighDepolarization === "number"
+        ? skyAtmo.rayleighDepolarization
+        : 0.0,
+    improvedMiePhase: skyAtmo?.improvedMiePhase === true,
+    linearHdrOutput:
+      sceneAny?.unifiedLinearHdr === true || skyAtmo?.linearHdrOutput === true,
   });
 }
 
@@ -472,14 +570,17 @@ export function updateGodRaySunUV(
   const near = cam?.frustum?.near;
   const far = cam?.frustum?.far;
   if (typeof near === "number" && typeof far === "number" && far > near) {
-    // Pass the renderer-wide log-depth state with the frustum; the God-ray
-    // generate shader reverses sampled log depth when this flag is active.
+    // Pass the renderer-wide depth mode with the frustum; the God-ray
+    // generate shader decodes log-depth or Reverse-Z depth accordingly.
     fx.setFrustum(
       near,
       far,
-      isWebGPULogDepthActive(
-        (scene as unknown as { context?: { _logDepthWriteEnabled?: boolean } })
-          ?.context,
+      resolvePostProcessDepthFlag(
+        (
+          scene as unknown as {
+            context?: { _logDepthWriteEnabled?: boolean; _reverseZ?: boolean };
+          }
+        )?.context,
         (scene as unknown as { frameState?: { useLogDepth?: boolean } })
           ?.frameState,
       ),
@@ -492,7 +593,7 @@ export function updateGodRaySunUV(
 }
 
 /**
- * Resolves the overall camera frustum and renderer-wide log-depth state for a
+ * Resolves the overall camera frustum and renderer-wide depth mode for a
  * depth-reading post-process effect. `uniformState.currentFrustum` is mutated
  * per slice and can represent only the far slice when configuration runs, so
  * this reads `scene.camera.frustum`. Returns `null` until near and far form a
@@ -501,11 +602,11 @@ export function updateGodRaySunUV(
 function resolvePostProcessFrustum(scene?: CesiumScene): {
   near: number;
   far: number;
-  logActive: boolean;
+  logActive: boolean | number;
 } | null {
   const sceneAny = scene as unknown as {
     camera?: { frustum?: { near?: number; far?: number } };
-    context?: { _logDepthWriteEnabled?: boolean };
+    context?: { _logDepthWriteEnabled?: boolean; _reverseZ?: boolean };
     frameState?: { useLogDepth?: boolean };
   };
   const near = sceneAny?.camera?.frustum?.near;
@@ -513,7 +614,7 @@ function resolvePostProcessFrustum(scene?: CesiumScene): {
   if (typeof near !== "number" || typeof far !== "number" || !(far > near)) {
     return null;
   }
-  const logActive = isWebGPULogDepthActive(
+  const logActive = resolvePostProcessDepthFlag(
     sceneAny?.context,
     sceneAny?.frameState,
   );
@@ -553,8 +654,9 @@ export function updateAmbientOcclusionFrameData(
 }
 
 /**
- * Updates the depth-of-field composite with the live overall-camera frustum
- * and renderer-wide log-depth state.
+ * Updates the depth-of-field composite with the full depth-decode frustum,
+ * renderer-wide log-depth state, and nearest-slice `czm_currentFrustum` blur
+ * bounds (matching WebGL's `DepthOfField.glsl` `computeDepthBlur` curve).
  */
 export function updateDepthOfFieldFrameData(
   pipeline: WebGPUPostProcessPipeline,
@@ -563,7 +665,100 @@ export function updateDepthOfFieldFrameData(
   const fx = pipeline.depthOfFieldEffect;
   if (!fx) return;
   const f = resolvePostProcessFrustum(scene);
-  if (f) fx.setFrustum(f.near, f.far, f.logActive);
+  if (!f) return;
+
+  const sceneAny = scene as unknown as {
+    _view?: { frustumCommandsList?: Array<{ near?: number; far?: number }> };
+    context?: {
+      _logDepthEncodeNearFar?: ArrayLike<number> | null;
+      _currentFrustumNearFar?: ArrayLike<number> | null;
+      uniformState?: {
+        _logDepthEncodeNearFar?: ArrayLike<number> | null;
+        currentFrustum?: { x?: number; y?: number };
+      };
+    };
+  };
+  const ctx = sceneAny?.context;
+  const encodeNF =
+    ctx?.uniformState?._logDepthEncodeNearFar ?? ctx?._logDepthEncodeNearFar;
+  const encNear = encodeNF?.[0];
+  const encFar = encodeNF?.[1];
+  const decodeNear =
+    typeof encNear === "number" &&
+    typeof encFar === "number" &&
+    encNear > 0 &&
+    encFar > encNear
+      ? encNear
+      : f.near;
+  const decodeFar =
+    typeof encNear === "number" &&
+    typeof encFar === "number" &&
+    encNear > 0 &&
+    encFar > encNear
+      ? encFar
+      : f.far;
+
+  const slice0 = sceneAny?._view?.frustumCommandsList?.[0];
+  const currentNF = ctx?._currentFrustumNearFar;
+  const usFrustum = ctx?.uniformState?.currentFrustum;
+  let blurNear = 0.0;
+  let blurFar = 0.0;
+  if (
+    typeof slice0?.near === "number" &&
+    typeof slice0?.far === "number" &&
+    slice0.near > 0 &&
+    slice0.far > slice0.near
+  ) {
+    blurNear = slice0.near;
+    blurFar = slice0.far;
+  } else if (
+    currentNF &&
+    typeof currentNF[0] === "number" &&
+    typeof currentNF[1] === "number" &&
+    currentNF[0] > 0 &&
+    currentNF[1] > currentNF[0]
+  ) {
+    blurNear = currentNF[0];
+    blurFar = currentNF[1];
+  } else if (
+    typeof usFrustum?.x === "number" &&
+    typeof usFrustum?.y === "number" &&
+    usFrustum.x > 0 &&
+    usFrustum.y > usFrustum.x
+  ) {
+    blurNear = usFrustum.x;
+    blurFar = usFrustum.y;
+  }
+
+  fx.setFrustum(decodeNear, decodeFar, f.logActive, blurNear, blurFar);
+}
+
+/**
+ * Synchronizes TAA and velocity-buffer MotionBlur with the active renderer-wide
+ * depth mode (`0` Forward-Z, `1` Log-Depth, `2` Reverse-Z) and overall camera
+ * frustum bracket.
+ */
+export function updateTemporalEffectsFrameData(
+  pipeline: WebGPUPostProcessPipeline,
+  scene?: CesiumScene,
+): void {
+  const sceneAny = scene as unknown as {
+    camera?: { frustum?: { near?: number; far?: number } };
+    context?: { _logDepthWriteEnabled?: boolean; _reverseZ?: boolean };
+    frameState?: { useLogDepth?: boolean };
+  };
+  const near = sceneAny?.camera?.frustum?.near;
+  const far = sceneAny?.camera?.frustum?.far;
+  const depthMode = resolvePostProcessDepthModeScalar(
+    sceneAny?.context,
+    sceneAny?.frameState,
+  );
+  if (typeof near === "number" && typeof far === "number" && far > near) {
+    pipeline.taaEffect?.setLogDepth(depthMode, near, far);
+    pipeline.motionBlurEffect?.setDepthMode(depthMode, near, far);
+  } else {
+    pipeline.motionBlurEffect?.setDepthMode(depthMode);
+  }
 }
 
 // Monotonic epoch for the shimmer animation clock, captured on first use so
@@ -615,7 +810,20 @@ export function updateHeatShimmerFrameData(
   const near = cam?.frustum?.near;
   const far = cam?.frustum?.far;
   if (typeof near === "number" && typeof far === "number" && far > near) {
-    fx.setFrustum(near, far);
+    const depthMode = resolvePostProcessDepthModeScalar(
+      (
+        scene as unknown as {
+          context?: { _logDepthWriteEnabled?: boolean; _reverseZ?: boolean };
+        }
+      )?.context,
+      (scene as unknown as { frameState?: { useLogDepth?: boolean } })
+        ?.frameState,
+    );
+    if (depthMode > 0) {
+      fx.setFrustum(near, far, depthMode);
+    } else {
+      fx.setFrustum(near, far);
+    }
   }
 
   // Keep `requestRenderMode` scenes rendering so the warp animates.
@@ -693,6 +901,15 @@ export function updateColdOpticsFrameData(
     far,
     inverseProjection: us.inverseProjection,
     inverseView: us.inverseView,
+    depthMode: resolvePostProcessDepthModeScalar(
+      (
+        scene as unknown as {
+          context?: { _logDepthWriteEnabled?: boolean; _reverseZ?: boolean };
+        }
+      )?.context,
+      (scene as unknown as { frameState?: { useLogDepth?: boolean } })
+        ?.frameState,
+    ),
   });
 
   // Keep `requestRenderMode` scenes rendering so the halo tracks the sun.

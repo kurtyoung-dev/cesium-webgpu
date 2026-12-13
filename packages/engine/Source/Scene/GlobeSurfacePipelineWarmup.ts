@@ -47,12 +47,12 @@ export function warmUpGlobePipelineVariants(
 }
 
 /** What a scene asks its first frame's target for. */
-interface GlobeExpectedSceneTarget {
+export interface GlobeExpectedSceneTarget {
   readonly msaaSamples?: number;
-  readonly taaEnabled: boolean;
-  readonly highDynamicRange: boolean;
-  readonly useLogDepth: boolean;
-  readonly enhancedOcean: boolean;
+  readonly taaEnabled?: boolean;
+  readonly highDynamicRange?: boolean;
+  readonly useLogDepth?: boolean;
+  readonly enhancedOcean?: boolean;
 }
 interface GlobeExpectedScene extends GlobeWarmupScene {
   readonly msaaSamples?: number;

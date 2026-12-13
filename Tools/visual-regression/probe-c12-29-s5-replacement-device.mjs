@@ -3047,6 +3047,32 @@ export function collectC1229S5ReplacementSourceBoundary(operations = fs) {
   const missingPaths = [];
   const seen = new Set();
   let exactEntryCount = 0;
+  const nmSegment = `${path.sep}node_modules${path.sep}`;
+  const resolveJunctionedNodeModule = (escapedPath) => {
+    const idx = escapedPath.indexOf(nmSegment);
+    if (idx < 0) return null;
+    const relInNm = escapedPath.slice(idx + nmSegment.length);
+    const parts = relInNm.split(path.sep).filter(Boolean);
+    if (parts.length === 0) return null;
+    const pkgRel =
+      parts[0].startsWith("@") && parts.length >= 2
+        ? path.join(parts[0], parts[1])
+        : parts[0];
+    try {
+      const foreignPkgReal = fs.realpathSync(
+        path.join(escapedPath.slice(0, idx + nmSegment.length), pkgRel),
+      );
+      const localPkgReal = fs.realpathSync(
+        path.join(repositoryRoot, "node_modules", pkgRel),
+      );
+      if (foreignPkgReal.toLowerCase() === localPkgReal.toLowerCase()) {
+        return path.join(repositoryRoot, "node_modules", relInNm);
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  };
   for (let index = 0; index < sourceMap.sources.length; index++) {
     const specifier = sourceMap.sources[index];
     const embedded = sourceMap.sourcesContent[index];
@@ -3054,7 +3080,7 @@ export function collectC1229S5ReplacementSourceBoundary(operations = fs) {
       missingPaths.push(`source-map-entry-${index}`);
       continue;
     }
-    const resolved = path.resolve(
+    let resolved = path.resolve(
       path.dirname(buildSourceMapPath),
       String(sourceMap.sourceRoot ?? ""),
       specifier,
@@ -3063,8 +3089,14 @@ export function collectC1229S5ReplacementSourceBoundary(operations = fs) {
     try {
       relative = repositoryPath(resolved);
     } catch {
-      missingPaths.push(specifier);
-      continue;
+      const remapped = resolveJunctionedNodeModule(resolved);
+      if (remapped) {
+        resolved = remapped;
+        relative = repositoryPath(resolved);
+      } else {
+        missingPaths.push(specifier);
+        continue;
+      }
     }
     if (seen.has(relative)) duplicatePaths.push(relative);
     seen.add(relative);

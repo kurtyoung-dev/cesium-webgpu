@@ -68,7 +68,6 @@ import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { SPLIT_COMPANIONS } from "./lib/engine-stub-bundler.mjs";
 import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
 
 const directory = dirname(fileURLToPath(import.meta.url));
@@ -113,17 +112,22 @@ const read = (path) => readFileSync(path, "utf8").replace(/\r\n/g, "\n");
 const emitterSrc = read(
   resolve(engineWebGPU, "WebGPUEdgeVisibilityEmitter.ts"),
 );
-const modelRendererSrc = read(resolve(engineWebGPU, "WebGPUModelRenderer.ts"));
+const modelRendererSrc = [
+  "WebGPUModelRenderer.ts",
+  "WebGPUModelPrimitiveResourcePrep.ts",
+  "WebGPUModelPrimitiveColorAndPick.ts",
+  "WebGPUModelPrimitiveDerivedAndEdges.ts",
+]
+  .map((f) => read(resolve(engineWebGPU, f)))
+  .join("\n");
 const pickPassSrc = read(
   resolve(engineWebGPU, "WebGPUSceneRendererPickPass.ts"),
 );
-// The scene renderer is its host file and the companions that hold the code
-// split out of it (`selectCommandVariant` is in the command-batch one).
 const sceneRendererSrc = [
-  "WebGPUSceneRenderer",
-  ...SPLIT_COMPANIONS.get("WebGPUSceneRenderer"),
+  "WebGPUSceneRenderer.ts",
+  "WebGPUSceneRendererCommandBatch.ts",
 ]
-  .map((name) => read(resolve(engineWebGPU, `${name}.ts`)))
+  .map((f) => read(resolve(engineWebGPU, f)))
   .join("\n");
 const snappingSrc = read(resolve(engineScene, "Snapping.js"));
 const modelWgsl = read(
@@ -460,8 +464,8 @@ test("B3: the model renderer reuses ensurePickId — no parallel ID path", () =>
 test("B3b (mutation): minting a second pick ID inside the edge block must fail B3", () => {
   // The B3 comment-strip must not have turned the guard into a tautology.
   const mutated = modelRendererSrc.replace(
-    "          writeEdgeEmitterUniforms(",
-    "          const edgeOwnPickId = ensurePickId(context, model);\n          writeEdgeEmitterUniforms(",
+    "        writeEdgeEmitterUniforms(",
+    "        const edgeOwnPickId = ensurePickId(context, model);\n        writeEdgeEmitterUniforms(",
   );
   assert.notEqual(mutated, modelRendererSrc, "mutation did not apply");
   const edgeBlockStart = mutated.indexOf(
@@ -492,8 +496,8 @@ test("B4: the edge snap command is snap-mini-frame-only and rides the snapping s
 
 test("B5 (mutation): severing the pick-color plumb must fail B3", () => {
   const mutated = modelRendererSrc.replace(
-    "pickColor ?? null,\n            snapLogFactor,",
-    "null,\n            snapLogFactor,",
+    "pickColor ?? null,\n          snapLogFactor,",
+    "null,\n          snapLogFactor,",
   );
   assert.notEqual(mutated, modelRendererSrc, "mutation did not apply");
   assert.doesNotMatch(
@@ -610,7 +614,7 @@ test("D1: the strict resolved-snap-variant admission is unchanged", () => {
 
 test("D2: the payload phase visits both edge passes, last", () => {
   const phase = pickPassSrc.slice(
-    pickPassSrc.indexOf("if (snapMode) {"),
+    pickPassSrc.lastIndexOf("if (snapMode) {"),
     pickPassSrc.indexOf("completed = true;"),
   );
   const order = [

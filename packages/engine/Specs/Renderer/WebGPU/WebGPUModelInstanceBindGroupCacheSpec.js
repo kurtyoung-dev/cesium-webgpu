@@ -28,6 +28,8 @@ function makePipelineCache() {
     defaultMorphDeltaBuffer: makeBuffer("default-morph-delta"),
     defaultMorphWeightBuffer: makeBuffer("default-morph-weight"),
     defaultInstancingBuffer: makeBuffer("default-instance"),
+    defaultVectorDataBuffer: makeBuffer("default-vector"),
+    defaultOutlineBuffer: makeBuffer("default-outline"),
   };
 }
 
@@ -43,6 +45,9 @@ function getBindGroup(owner, device, pipelineCache, resources) {
     resources[4],
     resources[5],
     resources[6],
+    resources[7],
+    resources[8],
+    resources[9],
   );
 }
 
@@ -59,6 +64,9 @@ describe("Renderer/WebGPU/WebGPUModel instance bind-group cache", function () {
       makeBuffer("previous-joint"),
       makeBuffer("previous-morph-weight"),
       makeBuffer("previous-instance"),
+      makeBuffer("clipping"),
+      makeBuffer("vector"),
+      makeBuffer("outline"),
     ];
 
     const first = getBindGroup(owner, device, pipelineCache, resources);
@@ -75,7 +83,7 @@ describe("Renderer/WebGPU/WebGPUModel instance bind-group cache", function () {
     const owner = {};
     const device = makeDevice("device-a");
     const pipelineCache = makePipelineCache();
-    const emptyResources = new Array(7).fill(null);
+    const emptyResources = new Array(10).fill(null);
 
     const first = getBindGroup(owner, device, pipelineCache, emptyResources);
     const second = getBindGroup(owner, device, pipelineCache, emptyResources);
@@ -97,6 +105,9 @@ describe("Renderer/WebGPU/WebGPUModel instance bind-group cache", function () {
       null,
       null,
       null,
+      null,
+      null,
+      null,
     ];
 
     getBindGroup(owner, device, pipelineCache, customResources);
@@ -106,7 +117,7 @@ describe("Renderer/WebGPU/WebGPUModel instance bind-group cache", function () {
       owner,
       device,
       pipelineCache,
-      new Array(7).fill(null),
+      new Array(10).fill(null),
     );
     expect(defaultGroup).toBe(pipelineCache.defaultInstanceBindGroup);
     expect(owner._mergedInstanceBindGroupCache).toBeUndefined();
@@ -116,9 +127,9 @@ describe("Renderer/WebGPU/WebGPUModel instance bind-group cache", function () {
     const device = makeDevice("device-a");
     const pipelineCache = makePipelineCache();
 
-    for (let changedIndex = 0; changedIndex < 7; changedIndex++) {
+    for (let changedIndex = 0; changedIndex < 10; changedIndex++) {
       const owner = {};
-      const resources = Array.from({ length: 7 }, (_unused, index) =>
+      const resources = Array.from({ length: 10 }, (_unused, index) =>
         makeBuffer(`resource-${index}`),
       );
       const first = getBindGroup(owner, device, pipelineCache, resources);
@@ -131,7 +142,7 @@ describe("Renderer/WebGPU/WebGPUModel instance bind-group cache", function () {
       );
     }
 
-    expect(device.bindGroups.length).toBe(14);
+    expect(device.bindGroups.length).toBe(20);
   });
 
   it("rebuilds across layout and device generations", function () {

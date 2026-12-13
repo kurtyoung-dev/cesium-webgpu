@@ -115,7 +115,10 @@ const CLOUDS_WGSL =
 const WEBGPU_DIR = "packages/engine/Source/Renderer/WebGPU";
 
 const presetsSource = read(PRESETS_TS);
-const rendererSource = read(RENDERER_TS);
+import { readCloudRendererFamilySourceSync } from "./lib/cloud-renderer-family-source.mjs";
+
+const rendererSource = readCloudRendererFamilySourceSync();
+void RENDERER_TS;
 const wgslSource = read(CLOUDS_WGSL);
 
 // The preset module has no relative imports, which is why Node 22's native
@@ -210,17 +213,13 @@ const rendererCode = stripComments(rendererSource, { keepStrings: true });
 
 /** @type {Record<string, string>} */
 const constantExpressions = {};
-// The renderer's moved constants live in its companion.
-const RENDERER_CACHE_TYPES_TS =
-  "packages/engine/Source/Renderer/WebGPU/WebGPUCloudCacheTypes.ts";
-for (const file of [
-  RENDERER_TS,
-  RENDERER_CACHE_TYPES_TS,
-  DENSITY_TS,
-  LAYOUT_TS,
-  AIR_LIGHT_TS,
+for (const raw of [
+  rendererSource,
+  read(DENSITY_TS),
+  read(LAYOUT_TS),
+  read(AIR_LIGHT_TS),
 ]) {
-  const text = stripComments(read(file));
+  const text = stripComments(raw);
   for (const m of text.matchAll(
     /(?:export\s+)?const\s+([A-Z][A-Z0-9_]*)\s*=\s*([^;]+);/g,
   )) {
@@ -2078,6 +2077,10 @@ async function withApiMutant(mutate, check) {
         "packages/engine/Source/Scene/CloudSpatialProxyControls.ts",
         "Scene/CloudSpatialProxyControls.ts",
       ],
+      [
+        "packages/engine/Source/Scene/CloudRegionalControls.ts",
+        "Scene/CloudRegionalControls.ts",
+      ],
       ["packages/core/Source/Frozen.js", "Core/Frozen.js"],
       ["packages/core/Source/Check.js", "Core/Check.js"],
       ["packages/core/Source/defined.js", "Core/defined.js"],
@@ -2509,7 +2512,7 @@ async function loadStartupSelection(renderer) {
 async function assertDefaultDrawsNoPendingFrame(VolumetricsClass, renderer) {
   const calls = [
     ...stripComments(renderer).matchAll(
-      /selectCloudMarchPipeline\(\s*context,\s*cache,\s*marchFormat,\s*([^,]+),\s*\)/g,
+      /selectCloudMarchPipeline\(\s*context,\s*cache,\s*marchFormat,\s*([^,]+),/g,
     ),
   ];
   assert.equal(calls.length, 1, "one per-frame selection call");

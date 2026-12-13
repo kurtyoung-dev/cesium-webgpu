@@ -1,32 +1,26 @@
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
 
 export const SPLAT_WGSL = `
-// NEW-SPLAT-SORT-CONSUME-INDEXES (Batch 288) — splat attributes now live in a
-// read-only storage buffer (one attribute record per splat) and the draw
-// indexes through a sorted-index storage buffer so the rasterizer visits
-// splats in back-to-front depth order. Pre-Batch-288 the splat data was a
-// per-instance VERTEX buffer drawn in storage order, so the premultiplied
-// over-blend (order-dependent) produced wrong tinting/haloing that shifted
-// with camera angle (audit A2.1). The CPU radix sort already produced a
-// depth order (primitive._indexes) that the WebGPU draw silently dropped.
+// Splat attributes live in a read-only storage buffer (one attribute record per
+// splat) and the draw indexes through a sorted-index storage buffer so the
+// rasterizer visits splats in back-to-front depth order for premultiplied
+// over-blend.
 //
-// C15-G3 — the attribute buffer is declared array<u32> and DECODED, in both
-// layout variants, rather than typed as a struct. Two reasons:
+// The attribute buffer is declared array<u32> and decoded in both layout
+// variants rather than typed as a struct:
 //
 //   1. The production layout is the WASM generate_splat_texture output
-//      consumed VERBATIM (8 u32 = 32 bytes per splat), which is half u32-packed
+//      consumed verbatim (8 u32 = 32 bytes per splat), which is half u32-packed
 //      (position bits, RGBA8) and half f16-pair-packed (covariance). No WGSL
 //      struct describes it; it has to be unpacked with bitcast<f32> /
-//      unpack2x16float anyway.
-//   2. Keeping ONE binding type across both variants means the bind-group
-//      layout, the bind group, and the pipeline layout are literally the same
-//      objects for either layout — the only thing the SPLAT_PACKED_WASM
-//      define changes is the arithmetic inside loadSplat.
+//      unpack2x16float.
+//   2. Keeping one binding type across both variants means the bind-group
+//      layout, the bind group, and the pipeline layout are identical objects
+//      for either layout; SPLAT_PACKED_WASM only changes loadSplat arithmetic.
 //
 // The legacy 64-byte record (16 f32: positionHigh(3) + positionLow(3) +
 // covA(3) + covB(3) + rgba(4)) is read back out of the same u32 array with
-// bitcast<f32>, which is bit-exact — the //>>else branch is the historical
-// path for the three synthetic probes that still produce it.
+// bitcast<f32>, keeping the //>>else branch bit-exact for synthetic callers.
 struct SplatAttributes {
   positionHigh: vec3<f32>,
   positionLow: vec3<f32>,
@@ -40,26 +34,20 @@ struct VertexInput {
 struct VertexOutput {
   @builtin(position) position: vec4<f32>,
   @location(0) color: vec4<f32>,
-  // C15-G3b — WebGL-parity footprint. The interpolated QUAD-CORNER coordinate
-  // (GLSL v_vertPos): +/-1 at the quad edge along each principal axis of the
-  // projected 2D covariance. The FS evaluates the same exp(-4*dot(v,v))
-  // falloff PrimitiveGaussianSplatFS.glsl does, so the WebGPU splat has the
-  // same SUPPORT and the same alpha profile as WebGL's, not merely the same
-  // covariance. Replaces the pre-C15-G3b conic + pixel-offset pair, whose
-  // 3-sigma square support rendered ~3.5x the area WebGL's sqrt(2)-sigma
-  // oriented quad does.
+  // WebGL-parity footprint: the interpolated quad-corner coordinate
+  // (GLSL v_vertPos), +/-1 at the quad edge along each principal axis of the
+  // projected 2D covariance. The fragment shader evaluates exp(-4*dot(v,v))
+  // matching PrimitiveGaussianSplatFS.glsl support and alpha profile.
   @location(1) vertPos: vec2<f32>,
-  // FEAT-GAP-09 (Batch 103 audit fix) — splat-center RTE position
-  // (position relative to camera) for the aerial-perspective fog
-  // block. Per-quad-vertex spread is tiny relative to fog scale.
+  // Splat-center RTE position (relative to camera) for aerial-perspective fog.
+  // Per-quad-vertex spread is negligible relative to fog scale.
   @location(2) worldPos: vec3<f32>,
+  // Eye-space splat center for clipping planes.
+  @location(4) eyePos: vec3<f32>,
   //>>ifdef LOG_DEPTH
-  // NEW-LOG-DEPTH-REMAINING-PRODUCERS-POINTCLOUD-SPLAT (Batch 288) —
-  // interpolated linear depthFromNearPlusOne (splat-center eye distance + 1).
-  // The FS converts it to log @builtin(frag_depth) so a splat cloud at
-  // altitude depth-tests against the log-depth globe at FAR range instead of
-  // z-fighting it. Per-quad-vertex depth spread is negligible vs the splat
-  // center, so using the center value across the quad is correct.
+  // Interpolated linear depthFromNearPlusOne (splat-center eye distance + 1).
+  // The fragment shader converts it to logarithmic @builtin(frag_depth) so a
+  // splat cloud depth-tests accurately against the logarithmic-depth globe.
   @location(3) v_logDepth: f32,
   //>>endif
 };
@@ -67,48 +55,36 @@ struct Uniforms {
   mvpRelativeToEye: mat4x4<f32>,
   modelViewRelativeToEye: mat4x4<f32>,
   encodedCameraHigh: vec3<f32>,
-  // NEW-LOG-DEPTH-REMAINING-PRODUCERS-POINTCLOUD-SPLAT (Batch 288) — renderer-
-  // wide log-depth near plane (formerly _pad0, float 35). Packed
-  // unconditionally; only the //>>ifdef LOG_DEPTH blocks read it.
+  // Renderer-wide logarithmic-depth near plane. Packed unconditionally; only
+  // the //>>ifdef LOG_DEPTH blocks read it.
   logDepthNear: f32,
   encodedCameraLow: vec3<f32>,
-  // log-depth factor = oneOverLog2FarDepthFromNearPlusOne (formerly _pad1,
-  // float 39).
+  // Logarithmic-depth factor = oneOverLog2FarDepthFromNearPlusOne.
   logDepthFactor: f32,
   viewportSize: vec2<f32>,
   focalX: f32,
   focalY: f32,
-  // C-R9 (Batch 31) — pick color broadcast across the whole splat cloud.
-  // Splats belong to a single primitive for pick purposes (there's no
-  // per-splat feature ID today), so one pickColor per primitive is
-  // correct. UBO grows 176 → 192 bytes.
+  // Pick color broadcast across the whole splat cloud (one pick ID per
+  // primitive).
   pickColor: vec4<f32>,
-  // AUDIT_2026_05_02 B.9 (Batch 153) — DP-H41 prev viewProjection at the
-  // tail. Layout-only invariant today; consumed by future per-splat
-  // motion-vector pass for animated splat clouds. UBO grows 192 → 256.
+  // Previous-frame viewProjection matrix for per-splat motion vectors.
   prevViewProjection: mat4x4<f32>,
-  // Batch 172 — full model matrix (no translation zeroing) so the
-  // velocity VS can lift prev model-space positions to world space
-  // before applying prevViewProjection. UBO grows 256 → 320.
+  // Full model matrix (without translation zeroing) so world-space fog and
+  // clipping polygons reconstruct exact ECEF world coordinates.
   modelMatrix: mat4x4<f32>,
-  // C15-G5 — spherical-harmonics view direction. The GLSL evaluates SH against
-  //   normalize(u_inverseModelRotation * (splatWC - u_cameraPositionWC))
-  // (PrimitiveGaussianSplatVS.glsl:190-193): a WORLD-space camera->splat vector
-  // rotated into the SH training frame. This renderer never materializes a
-  // world-space splat position — it works in the RTE residual posRTE, which
-  // is that same camera->splat vector expressed in the primitive's MODEL frame
-  // — so the CPU folds the two rotations into one matrix,
+  // Spherical-harmonics view direction rotation:
   //   shViewRotation = _shInverseRotation * mat3(modelMatrix),
-  // and mat3(modelMatrix) * posRTE == splatWC - cameraWC EXACTLY for any
-  // invertible model matrix (the translation cancels in the difference and the
-  // camera is encoded in model space). UBO grows 320 → 384.
+  // rotating the model-space camera->splat residual posRTE directly into the
+  // spherical-harmonics training frame without materializing world coordinates.
   shViewRotation: mat3x3<f32>,
-  // C15-G5 — active SH degree, 0..3. The twin of GLSL's
-  // u_sphericalHarmonicsDegree, kept a RUNTIME f32 (not folded into the
-  // define) for the same reason the GLSL keeps it a uniform: a snapshot that
-  // degrades to degree 0 must not force a pipeline recompile, and the >= 1./2./3.
-  // comparison chain is then term-for-term with the reference.
+  // Active spherical-harmonics degree (0..3), kept as a runtime uniform to
+  // match u_sphericalHarmonicsDegree without forcing pipeline recompilation.
   shDegree: f32,
+  // Runtime split-screen direction (-1 LEFT, 0 NONE, +1 RIGHT), split line in
+  // framebuffer pixels, and Mip-Splatting antialiased flag (bytes 372..380).
+  splitDirection: f32,
+  splitPosition: f32,
+  antialiased: f32,
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var<storage, read> splats: array<u32>;
@@ -116,26 +92,24 @@ struct Uniforms {
 // rasterizer instance position instanceIndex. Back-to-front for correct
 // premultiplied over-blend.
 @group(0) @binding(2) var<storage, read> sortedIndices: array<u32>;
-// Batch 171 — prev-frame mirror of splats, SAME layout, read by the velocity
-// VS at the same splat index.
+// Previous-frame mirror of splats with identical layout, read by the velocity
+// vertex shader at the same splat index.
 @group(0) @binding(3) var<storage, read> prevSplats: array<u32>;
-// C15-G5 — packed spherical-harmonics coefficients, bands 1-3, consumed
-// VERBATIM from GaussianSplatPrimitive._shData (the same Uint32Array the WebGL
-// path regroups into its RG32UI SH texture). Per splat: dims * 2 u32, where
-// dims is the band count for the active degree (3 / 8 / 15); coefficient i
-// occupies words splatID * dims * 2 + i * 2 (low u32 = f16 pair (r, g),
-// high u32 = f16 (b) in its LOW half).
+// Packed spherical-harmonics coefficients, bands 1-3, consumed verbatim from
+// GaussianSplatPrimitive._shData (the same Uint32Array the WebGL path regroups
+// into its RG32UI SH texture). Per splat: dims * 2 u32, where dims is the band
+// count for the active degree (3 / 8 / 15); coefficient i occupies words
+// splatID * dims * 2 + i * 2 (low u32 = f16 pair (r, g), high u32 = f16 (b) in
+// its low half).
 //
-// DECLARED UNCONDITIONALLY, outside every //>>ifdef, so that the bind-group
-// layout, the bind group and the pipeline layout are the SAME objects whether
-// or not SPLAT_SPHERICAL_HARMONICS is set — the C15-G3 discipline. A non-SH
-// primitive binds a 16-byte placeholder here.
+// Declared unconditionally outside every //>>ifdef so the bind-group layout,
+// bind group, and pipeline layout remain identical whether or not
+// SPLAT_SPHERICAL_HARMONICS is set. Non-SH primitives bind a 16-byte stub.
 @group(0) @binding(4) var<storage, read> shCoefficients: array<u32>;
 
 //>>ifdef SPLAT_SPHERICAL_HARMONICS
-// C15-G5 — the WGSL twin of PrimitiveGaussianSplatVS.glsl:10-101. Constants,
-// band ordering and basis polynomials are term-for-term with the GLSL; the
-// spec extracts BOTH and requires numeric agreement over a direction sweep.
+// WGSL twin of PrimitiveGaussianSplatVS.glsl spherical-harmonics evaluation.
+// Constants, band ordering, and basis polynomials match the GLSL reference.
 //
 // There is NO degree-0 (DC) term here, deliberately and by contract: the DC
 // band is already folded into the base RGBA8 colour by the SPZ decode
@@ -237,21 +211,13 @@ fn evaluateSplatSH(splatID: u32, degree: f32, viewDir: vec3<f32>) -> vec3<f32> {
 }
 //>>endif
 
-// C15-G3 — decode one splat out of the group-0 binding-1 storage buffer.
+// Decode one splat out of the group-0 binding-1 storage buffer.
 //
-// RTE (CLAUDE.md "64-Bit Precision & RTE"): both variants return positionHigh
-// and positionLow, and BOTH call sites keep the
-// (positionHigh - u.encodedCameraHigh) + (positionLow - u.encodedCameraLow)
+// RTE: both variants return positionHigh and positionLow, and both call sites
+// keep the (positionHigh - u.encodedCameraHigh) + (positionLow - u.encodedCameraLow)
 // cancellation structure. In the packed variant the WASM record stores position
-// as a SINGLE f32 vec3, so there is no low word to recover — the f32 IS the
-// data's precision ceiling, and positionLow = 0 is the honest encoding of
-// that, not a dropped lane. RTE still buys the precision it exists for, on the
-// CAMERA side: the CPU transforms the camera into the primitive's model frame
-// (inverse(rootTransform) * cameraWC) and splits it high/low, and splat
-// positions are metre-scale in that ENU frame by construction
-// (GaussianSplatPrimitive.transformTile bakes every tile into
-// inverse(_rootTransform)), so the large magnitude is cancelled BEFORE the
-// f32 subtract rather than after it.
+// as a single f32 vec3, so positionLow = 0 while the CPU transforms the camera
+// into the primitive's ENU model frame and splits it high/low.
 fn loadSplat(index: u32) -> SplatAttributes {
   var s: SplatAttributes;
 //>>ifdef SPLAT_PACKED_WASM
@@ -320,30 +286,35 @@ fn loadSplat(index: u32) -> SplatAttributes {
   return s;
 }
 
-// Batch 171 velocity — the prev mirror needs only the model-space position.
-// Same layouts, same word offsets; a separate function because WGSL cannot take
-// a pointer to a runtime-sized storage array portably.
-fn loadPrevSplatModelPosition(index: u32) -> vec3<f32> {
+// Velocity helper: previous-frame split-float model position for RTE velocity.
+struct PrevSplatPos {
+  high: vec3<f32>,
+  low: vec3<f32>,
+};
+fn loadPrevSplatPosHighLow(index: u32) -> PrevSplatPos {
+  var p: PrevSplatPos;
 //>>ifdef SPLAT_PACKED_WASM
   let base = index * 8u;
-  return vec3<f32>(
+  p.high = vec3<f32>(
     bitcast<f32>(prevSplats[base]),
     bitcast<f32>(prevSplats[base + 1u]),
     bitcast<f32>(prevSplats[base + 2u]),
   );
+  p.low = vec3<f32>(0.0);
 //>>else
   let base = index * 16u;
-  // positionHigh + positionLow — the model-space position the prev VP lifts.
-  return vec3<f32>(
+  p.high = vec3<f32>(
     bitcast<f32>(prevSplats[base]),
     bitcast<f32>(prevSplats[base + 1u]),
     bitcast<f32>(prevSplats[base + 2u]),
-  ) + vec3<f32>(
+  );
+  p.low = vec3<f32>(
     bitcast<f32>(prevSplats[base + 3u]),
     bitcast<f32>(prevSplats[base + 4u]),
     bitcast<f32>(prevSplats[base + 5u]),
   );
 //>>endif
+  return p;
 }
 
 //>>ifdef LOG_DEPTH
@@ -362,9 +333,7 @@ fn csm_writeLogDepth(depthFromNearPlusOne: f32, oneOverLog2FarDepthFromNearPlusO
 }
 //>>endif
 
-// FEAT-GAP-09 (Batch 103 audit fix; original Batch 101 modified the
-// dead standalone Advanced/GaussianSplat.wgsl). Same EffectsUniforms
-// truncation pattern as VOXEL_WGSL; aerial-LUT bindings at @group(1).
+// Shared scene effects uniform block, clipping, and aerial-perspective LUT bindings at @group(1).
 struct EffectsUniforms {
     shadowMatrix: mat4x4<f32>,
     shadowMapSize: vec2<f32>,
@@ -377,24 +346,131 @@ struct EffectsUniforms {
     clippingEdgeColor: vec4<f32>,
     clipPlaneEqHW: array<vec4<f32>, 8>,
     atmosphereLutControl: vec4<f32>,
+    csmControl: vec4<f32>,
+    edgeControl: vec4<f32>,
+    edgeViewport: vec4<f32>,
+    pointLightControl: vec4<f32>,
+    pointLightPositionRTE: vec4<f32>,
+    clippingPolygonControl: vec4<f32>,
+    clippingPolygonExtents: array<vec4<f32>, 8>,
 }
 @group(1) @binding(0) var<uniform> effects: EffectsUniforms;
+@group(1) @binding(3) var clippingPlaneTex: texture_2d<f32>;
+@group(1) @binding(4) var clippingPlaneSampler: sampler;
+@group(1) @binding(5) var clippingPolygonTex: texture_2d<f32>;
+@group(1) @binding(6) var clippingPolygonSampler: sampler;
 @group(1) @binding(7) var atmosphereTransmittanceLut: texture_2d<f32>;
 @group(1) @binding(8) var atmosphereInscatterLut: texture_2d<f32>;
 @group(1) @binding(9) var atmosphereLutSampler: sampler;
 
-// C15-G3b — the projected 2D covariance, in WebGL's units.
-//
-// Term for term with PrimitiveGaussianSplatVS.glsl's calcCovVectors head:
-// J is the perspective Jacobian built from focal/t.z, Vrk_view = R*Sigma*R^T,
-// cov = J^T * Vrk_view * J, and BOTH diagonals carry the same +0.3 dilation.
-// u.focalX/Y are the FULL-viewport focal lengths (czm_projection[i][i] *
-// czm_viewport.zw), NOT the half-viewport pixel focal the pre-C15-G3b code
-// packed — which matters beyond a scale factor, because the +0.3 dilation and
-// the 1024 clamp are ABSOLUTE constants: at half focal the dilation was
-// effectively 4x stronger relative to the splat, inflating small splats.
-//
-// Returns (diagonal1, offDiagonal, diagonal2).
+fn czm_fastApproximateAtanScalar(x: f32) -> f32 {
+  return x * (-0.1784 * x - 0.0663 * x * x + 1.0301);
+}
+
+fn czm_fastApproximateAtan2(x: f32, y: f32) -> f32 {
+  let t0 = abs(x);
+  let opp0 = abs(y);
+  let adjacent = max(t0, opp0);
+  let opposite = min(t0, opp0);
+  var t = czm_fastApproximateAtanScalar(opposite / max(adjacent, 1e-20));
+  let PI_2: f32 = 1.5707963267948966;
+  let PI_F: f32 = 3.14159265358979;
+  if (abs(y) > abs(x)) { t = PI_2 - t; }
+  if (x < 0.0) { t = PI_F - t; }
+  if (y < 0.0) { t = -t; }
+  return t;
+}
+
+fn splatClipByPlanes(positionEC: vec3<f32>) -> f32 {
+  let count = effects.clippingPlaneCount;
+  if (count == 0u) { return 1.0; }
+  let isUnion = effects.clippingUnionMode == 1u;
+  let texWidth = f32(count);
+  var minDistance: f32 = 1.0e30;
+  var clippedCount: u32 = 0u;
+  for (var i: u32 = 0u; i < count; i = i + 1u) {
+    let texelU = (f32(i) + 0.5) / texWidth;
+    let planeData = textureSampleLevel(
+      clippingPlaneTex, clippingPlaneSampler,
+      vec2<f32>(texelU, 0.5), 0.0,
+    );
+    let dist = dot(positionEC, planeData.xyz) + planeData.w;
+    if (dist < minDistance) { minDistance = dist; }
+    if (dist < 0.0) {
+      clippedCount = clippedCount + 1u;
+      if (isUnion) { return -1.0; }
+    }
+  }
+  if (!isUnion && clippedCount == count) { return -1.0; }
+  return minDistance;
+}
+
+fn splatClipByPolygon(positionWC: vec3<f32>) -> bool {
+  let polyCount = effects.clippingPolygonCount;
+  if (polyCount == 0u) { return false; }
+  let extentsCount = u32(effects.clippingPolygonControl.x);
+  if (extentsCount == 0u) { return false; }
+  let invDim = effects.clippingPolygonControl.y;
+  if (invDim <= 0.0) { return false; }
+
+  let PI_F: f32 = 3.14159265358979;
+  let TWO_PI: f32 = 6.28318530717958;
+  let magXY = sqrt(positionWC.x * positionWC.x + positionWC.y * positionWC.y);
+  let latitudeApproximation = czm_fastApproximateAtan2(magXY, positionWC.z);
+  var longitudeApproximation = czm_fastApproximateAtan2(positionWC.x, positionWC.y);
+  if (longitudeApproximation >= PI_F) {
+    longitudeApproximation = longitudeApproximation - TWO_PI;
+  }
+
+  var bestRegion: i32 = -1;
+  var bestRectUv: vec2<f32> = vec2<f32>(0.0, 0.0);
+  let regionCount = min(extentsCount, 8u);
+  for (var r: u32 = 0u; r < regionCount; r = r + 1u) {
+    let extents = effects.clippingPolygonExtents[r];
+    let rectUv = vec2<f32>(
+      (longitudeApproximation - extents.y) * extents.w,
+      (latitudeApproximation - extents.x) * extents.z,
+    );
+    let threshold: f32 = 0.01;
+    if (rectUv.x > threshold &&
+        rectUv.y > threshold &&
+        rectUv.x < (1.0 - threshold) &&
+        rectUv.y < (1.0 - threshold)) {
+      bestRegion = i32(r);
+      bestRectUv = rectUv;
+      break;
+    }
+  }
+  let inverseFlagEarly = effects.clippingPolygonControl.z;
+  let invertedDiscardOutside = inverseFlagEarly >= 0.5;
+  if (bestRegion < 0) { return invertedDiscardOutside; }
+  if (bestRectUv.x <= 0.0 || bestRectUv.y <= 0.0 ||
+      bestRectUv.x >= 1.0 || bestRectUv.y >= 1.0) {
+    return invertedDiscardOutside;
+  }
+
+  let dimF = 1.0 / invDim;
+  let regionF = f32(bestRegion);
+  let col = regionF - dimF * floor(regionF / dimF);
+  let row = floor(regionF / dimF);
+  let textureOffset = vec2<f32>(col, row) * invDim;
+  let uv = clamp(
+    textureOffset + bestRectUv * invDim,
+    vec2<f32>(0.0),
+    vec2<f32>(1.0),
+  );
+  let sdfValue = textureSampleLevel(
+    clippingPolygonTex, clippingPolygonSampler, uv, 0.0,
+  ).r;
+  if (effects.clippingPolygonControl.z < 0.5) {
+    return sdfValue < 0.5;
+  }
+  return sdfValue > 0.5;
+}
+
+// Projected 2D covariance in full-viewport pixel units, matching
+// PrimitiveGaussianSplatVS.glsl calcCovVectors (including +0.3 diagonal
+// dilation). Returns (diagonal1, offDiagonal, diagonal2).
 fn projectSplatCovariance(
   sigma: mat3x3<f32>,
   R: mat3x3<f32>,
@@ -413,26 +489,26 @@ fn projectSplatCovariance(
   return vec3<f32>(diagonal1, offDiagonal, diagonal2);
 }
 
+// Mip-Splatting antialiased determinant compensation: sqrt(det(Sigma2D) / det(Sigma2D + 0.3*I)).
+fn computeSplatAaComp(cov: vec3<f32>) -> f32 {
+  if (u.antialiased <= 0.5) {
+    return 1.0;
+  }
+  let d1Raw = max(cov.x - 0.3, 0.0);
+  let d2Raw = max(cov.z - 0.3, 0.0);
+  let detOrig = max(d1Raw * d2Raw - cov.y * cov.y, 0.0);
+  let detBlur = max(cov.x * cov.z - cov.y * cov.y, 1e-12);
+  return sqrt(clamp(detOrig / detBlur, 0.0, 1.0));
+}
+
 struct SplatQuadAxes {
   major: vec2<f32>,
   minor: vec2<f32>,
 };
 
-// C15-G3b — the oriented quad half-axes, in pixels.
-//
-// PrimitiveGaussianSplatVS.glsl's calcCovVectors tail, with ONE deliberate
-// deviation, called out because it is a divergence from the reference:
-//
-//   GLSL: diagonalVector = normalize(vec2(offDiagonal, lambda1 - diagonal1))
-//
-// For an axis-aligned splat that argument is EXACTLY (0, 0) — offDiagonal is
-// zero and lambda1 collapses to max(diagonal1, diagonal2) — so normalize
-// returns NaN and the whole quad degenerates. Real splat clouds never land
-// exactly there, but a synthetic isotropic covariance at the screen centre
-// does, which is precisely what probe-splat-sort.mjs feeds this shader. The
-// guarded form below picks the x axis in that case, which is correct for a
-// circular footprint (every axis is a principal axis) and byte-identical to
-// the GLSL whenever the GLSL is well-defined at all.
+// Oriented quad half-axes in pixels, matching PrimitiveGaussianSplatVS.glsl
+// calcCovVectors with a zero-length guard so isotropic axis-aligned splats pick
+// the x axis instead of normalizing (0, 0) to NaN.
 fn splatQuadAxes(cov: vec3<f32>) -> SplatQuadAxes {
   let diagonal1 = cov.x;
   let offDiagonal = cov.y;
@@ -461,9 +537,19 @@ fn vertexMain(
   input: VertexInput,
 ) -> VertexOutput {
   var output: VertexOutput;
-  // NEW-SPLAT-SORT-CONSUME-INDEXES (Batch 288) — index through the sorted
-  // order so the rasterizer visits splats back-to-front.
+  // Index through the sorted order so the rasterizer visits splats back-to-front.
   let splatIdx = sortedIndices[instanceIndex];
+  if (splatIdx == 0xffffffffu) {
+    output.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    output.color = vec4<f32>(0.0);
+    output.vertPos = vec2<f32>(0.0);
+    output.worldPos = vec3<f32>(0.0);
+    output.eyePos = vec3<f32>(0.0);
+    //>>ifdef LOG_DEPTH
+    output.v_logDepth = 1.0;
+    //>>endif
+    return output;
+  }
   let s = loadSplat(splatIdx);
   let positionHigh = s.positionHigh;
   let positionLow = s.positionLow;
@@ -471,10 +557,8 @@ fn vertexMain(
              + (positionLow - u.encodedCameraLow);
   let clipPos = u.mvpRelativeToEye * vec4<f32>(posRTE, 1.0);
   let t = u.modelViewRelativeToEye * vec4<f32>(posRTE, 1.0);
-  // C-P15: rotate 3D covariance by the modelView 3x3 so splats follow
-  // modelMatrix rotation/scale. Matches GLSL: R = mat3(czm_modelView).
-  // The translation column of modelViewRelativeToEye is zeroed CPU-side,
-  // so its 3x3 block is the pure rotation*scale we need.
+  // Rotate 3D covariance by the modelView 3x3 so splats follow modelMatrix
+  // rotation and scale, matching GLSL R = mat3(czm_modelView).
   let R = mat3x3<f32>(
     u.modelViewRelativeToEye[0].xyz,
     u.modelViewRelativeToEye[1].xyz,
@@ -487,31 +571,30 @@ fn vertexMain(
   );
   let cov = projectSplatCovariance(Sigma, R, t.xyz);
   let axes = splatQuadAxes(cov);
-  // WebGL's whole-splat rejections, ported verbatim
-  // (PrimitiveGaussianSplatVS.glsl:159-165 and :180-183): a centre well
-  // outside the frustum, and a footprint under 2 px on BOTH principal axes.
+  // WebGL's whole-splat rejections with explicit behind-camera w <= 0 guard
+  // and a footprint under 2 px on BOTH principal axes.
   let clipLimit = 1.2 * clipPos.w;
-  let offscreen = clipPos.z < -clipLimit
+  let offscreen = clipPos.w <= 0.0
+               || clipPos.z < -clipLimit
                || clipPos.x < -clipLimit || clipPos.x > clipLimit
                || clipPos.y < -clipLimit || clipPos.y > clipLimit;
   let subPixel = dot(axes.major, axes.major) < 4.0
               && dot(axes.minor, axes.minor) < 4.0;
   // Both diagonals carry the +0.3 dilation, so in every well-defined case they
   // are >= 0.3; this fires only on a NaN/Inf covariance (a splat at t.z == 0).
-  // The GLSL has the same exposure and no guard — a strict robustness win with
-  // zero parity cost, and it replaces the pre-C15-G3b det <= 0 test that the
-  // conic formulation needed and this one does not.
   let degenerate = !(cov.x > 0.0) || !(cov.z > 0.0);
   if (offscreen || subPixel || degenerate) {
     output.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
     output.color = vec4<f32>(0.0);
     output.vertPos = vec2<f32>(0.0);
     output.worldPos = vec3<f32>(0.0);
+    output.eyePos = vec3<f32>(0.0);
     //>>ifdef LOG_DEPTH
     output.v_logDepth = 1.0;
     //>>endif
     return output;
   }
+  let aaComp = computeSplatAaComp(cov);
   // Oriented quad, WebGL's expansion term for term:
   //   gl_Position += vec4((corner.x*major + corner.y*minor) / viewport * w, 0, 0)
   // Note there is NO factor of 2 and the focal lengths are FULL-viewport, so
@@ -527,18 +610,11 @@ fn vertexMain(
   // high far/near ratio of a log buffer can't pre-clip the vertex.
   output.v_logDepth = csm_vertexLogDepth(clipPos, u.logDepthNear);
   fp = csm_updatePositionDepth(fp);
+  //>>else
+  fp.z = clamp(fp.z, 0.0, fp.w);
   //>>endif
   output.position = fp;
   //>>ifdef SPLAT_SPHERICAL_HARMONICS
-  // PrimitiveGaussianSplatVS.glsl:189-194, term for term:
-  //   vec4 splatWC = czm_inverseView * splatViewPos;
-  //   vec3 viewDirModel = normalize(u_inverseModelRotation *
-  //                                 (splatWC.xyz - u_cameraPositionWC.xyz));
-  //   v_splatColor.rgb += evaluateSH(texIdx, viewDirModel).rgb;
-  // u.shViewRotation * posRTE IS that argument (see the Uniforms comment):
-  // posRTE is the camera->splat vector in model space, and shViewRotation is
-  // inverse(SH frame) * mat3(modelMatrix). The SH result is ADDED to the base
-  // colour — which already carries the DC band — and alpha is untouched.
   let shViewDir = normalize(u.shViewRotation * posRTE);
   output.color = vec4<f32>(
     s.color.rgb + evaluateSplatSH(splatIdx, u.shDegree, shViewDir),
@@ -547,18 +623,78 @@ fn vertexMain(
   //>>else
   output.color = s.color;
   //>>endif
+  output.color = vec4<f32>(output.color.rgb, output.color.a * aaComp);
   output.vertPos = corner;
-  // FEAT-GAP-09 (Batch 103) — splat-center RTE position for fog block.
+  // Splat-center RTE position (model axes) and eye-space center.
   output.worldPos = posRTE;
+  output.eyePos = t.xyz;
   return output;
 }
 
-// NEW-LOG-DEPTH-REMAINING-PRODUCERS-POINTCLOUD-SPLAT (Batch 288) — the color
-// FS returns a struct carrying @builtin(frag_depth) ONLY in the LOG_DEPTH
-// variant. The //>>else branch keeps the historical bare-@location(0) vec4
-// signature byte-identical so (a) the hyperbolic kill-switch path is
-// unchanged and (b) the OIT module (injected from the raw defines=0 source)
-// still sees the bare-vec4 fragmentMain its WGSL transform expects.
+override OVR_SPLAT_PREMULTIPLY: bool = true;
+
+fn computeSplatStraightColor(input: VertexOutput) -> vec4<f32> {
+  if ((u.splitDirection < -0.5 && input.position.x > u.splitPosition) ||
+      (u.splitDirection > 0.5 && input.position.x < u.splitPosition)) {
+    discard;
+  }
+  // Gaussian falloff matching PrimitiveGaussianSplatFS.glsl:
+  //   A = -dot(v_vertPos, v_vertPos);  if (A < -4.) discard;
+  //   B = exp(A * 4.) * v_splatColor.a;
+  let A = -dot(input.vertPos, input.vertPos);
+  if (A < -4.0) { discard; }
+  if (effects.clippingPlaneCount > 0u) {
+    if (splatClipByPlanes(input.eyePos) < 0.0) {
+      discard;
+    }
+  }
+  var rgb = input.color.rgb;
+  let alpha = exp(A * 4.0) * input.color.a;
+
+  if (effects.clippingPolygonCount > 0u || effects.atmosphereLutControl.x > 0.5) {
+    let camWCHigh = (u.modelMatrix * vec4<f32>(u.encodedCameraHigh, 1.0)).xyz;
+    let camWCLow = (u.modelMatrix * vec4<f32>(u.encodedCameraLow, 0.0)).xyz;
+    let cameraWC = camWCHigh + camWCLow;
+    let posRTE_WS = (u.modelMatrix * vec4<f32>(input.worldPos, 0.0)).xyz;
+    if (effects.clippingPolygonCount > 0u) {
+      if (splatClipByPolygon(cameraWC + posRTE_WS)) {
+        discard;
+      }
+    }
+    if (effects.atmosphereLutControl.x > 0.5) {
+      let innerRadius = effects.atmosphereLutControl.y;
+      let thickness = max(1.0, effects.atmosphereLutControl.z);
+      let viewDirWS = normalize(posRTE_WS);
+      let upDir = normalize(cameraWC);
+      let cosViewZenith = clamp(dot(viewDirWS, upDir), -1.0, 1.0);
+      let cameraAltitude = max(0.0, length(cameraWC) - innerRadius);
+      let uCoord = clamp(cosViewZenith * 0.5 + 0.5, 0.0, 1.0);
+      let vCoord = clamp(cameraAltitude / thickness, 0.0, 1.0);
+      let tSample = textureSampleLevel(
+        atmosphereTransmittanceLut, atmosphereLutSampler,
+        vec2<f32>(uCoord, vCoord), 0.0,
+      );
+      let iSample = textureSampleLevel(
+        atmosphereInscatterLut, atmosphereLutSampler,
+        vec2<f32>(uCoord, vCoord), 0.0,
+      );
+      let transmittance =
+        clamp((tSample.r + tSample.g + tSample.b) / 3.0, 0.0, 1.0);
+      let excessAltitude = max(0.0, cameraAltitude - thickness);
+      let orbitFalloff = exp(-excessAltitude / thickness);
+      let fogWeight = clamp(iSample.a, 0.0, 1.0) * orbitFalloff;
+      rgb = mix(rgb, iSample.rgb, fogWeight);
+      if (effects.atmosphereLutControl.w > 0.5) {
+        rgb = rgb * mix(1.0, transmittance, fogWeight);
+      }
+    }
+  }
+  return vec4<f32>(rgb, alpha);
+}
+
+// The color fragment shader returns a struct carrying @builtin(frag_depth) only
+// in the LOG_DEPTH variant. The //>>else branch keeps the bare-@location(0) vec4
+// signature so hyperbolic-depth rendering and OIT injection stay unchanged.
 //>>ifdef LOG_DEPTH
 struct FragOutput {
   @location(0) color: vec4<f32>,
@@ -570,60 +706,15 @@ fn fragmentMain(input: VertexOutput) -> FragOutput {
 @fragment
 fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
 //>>endif
-  // C15-G3b — PrimitiveGaussianSplatFS.glsl's falloff, verbatim:
-  //   A = -dot(v_vertPos, v_vertPos);  if (A < -4.) discard;
-  //   B = exp(A * 4.) * v_splatColor.a;
-  //   out = vec4(rgb * B, B);
-  // The A * 4. is upstream's deliberate sharpening — it renders a gaussian
-  // of effective sigma/2 — and the quad edge (|v| = 1) sits at exp(-4) = 1.8%
-  // of peak alpha. The pre-C15-G3b conic form evaluated the TRUE gaussian out
-  // to a 3-sigma square instead, i.e. a ~3.5x larger footprint at a much
-  // flatter profile; matching WebGL means matching BOTH the support and the
-  // profile, not just the covariance. The min(0.99, ...) alpha cap and the
-  // 1/255 discard the conic form carried are gone: WebGL has neither, and the
-  // cap visibly diverged for opaque splats.
-  let A = -dot(input.vertPos, input.vertPos);
-  if (A < -4.0) { discard; }
-  let alpha = exp(A * 4.0) * input.color.a;
-  var finalColor = vec4<f32>(input.color.rgb * alpha, alpha);
-
-  // FEAT-GAP-09 (Batch 103) — Aerial-perspective fog blend.
-  if (effects.atmosphereLutControl.x > 0.5) {
-    let innerRadius = effects.atmosphereLutControl.y;
-    let thickness = max(1.0, effects.atmosphereLutControl.z);
-    let cameraWC = u.encodedCameraHigh + u.encodedCameraLow;
-    let viewDirWS = normalize(input.worldPos);
-    let upDir = normalize(cameraWC);
-    let cosViewZenith = clamp(dot(viewDirWS, upDir), -1.0, 1.0);
-    let cameraAltitude = max(0.0, length(cameraWC) - innerRadius);
-    let uCoord = clamp(cosViewZenith * 0.5 + 0.5, 0.0, 1.0);
-    let vCoord = clamp(cameraAltitude / thickness, 0.0, 1.0);
-    let tSample = textureSampleLevel(
-      atmosphereTransmittanceLut, atmosphereLutSampler,
-      vec2<f32>(uCoord, vCoord), 0.0,
-    );
-    let iSample = textureSampleLevel(
-      atmosphereInscatterLut, atmosphereLutSampler,
-      vec2<f32>(uCoord, vCoord), 0.0,
-    );
-    let transmittance =
-      clamp((tSample.r + tSample.g + tSample.b) / 3.0, 0.0, 1.0);
-    let excessAltitude = max(0.0, cameraAltitude - thickness);
-    let orbitFalloff = exp(-excessAltitude / thickness);
-    let fogWeight = clamp(iSample.a, 0.0, 1.0) * orbitFalloff;
-    finalColor = vec4<f32>(
-      mix(finalColor.rgb, iSample.rgb, fogWeight),
-      finalColor.a,
-    );
-    if (effects.atmosphereLutControl.w > 0.5) {
-      finalColor = vec4<f32>(
-        finalColor.rgb * mix(1.0, transmittance, fogWeight),
-        finalColor.a,
-      );
-    }
-  }
+  let straight = computeSplatStraightColor(input);
+  let finalColor = select(
+    straight,
+    vec4<f32>(straight.rgb * straight.a, straight.a),
+    OVR_SPLAT_PREMULTIPLY,
+  );
 
   //>>ifdef LOG_DEPTH
+  if (input.v_logDepth <= 0.9999999) { discard; }
   var out: FragOutput;
   out.color = finalColor;
   out.depth = csm_writeLogDepth(input.v_logDepth, u.logDepthFactor);
@@ -633,18 +724,9 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   //>>endif
 }
 
-// C-R9 (Batch 31) — pick entry point. Same gaussian footprint test as
-// the color pass (so pick hits only the visible splat density), but
-// outputs u.pickColor unmodified. No blending on the pick pipeline so
-// the readback sees byte-exact pick IDs.
-//
-// NEW-WEBGPU-PICK-FLEET-LOG-DEPTH (C10-11) — under the pick-fleet LOG_DEPTH
-// module (compiled only when isWebGPUPickLogDepthActive) the pick FS writes
-// the SAME log frag_depth the color FS writes (input.v_logDepth via the
-// vertex csm_vertexLogDepth, factor u.logDepthFactor), so the splat pick
-// shares the fleet's log encoding in the shared pick FBO. The //>>else keeps
-// the historical bare-@location(0) return byte-identical (kill-switch parity).
-// NO near-discard — the color sibling has none; mirror it exactly.
+// Pick entry point: uses the same Gaussian footprint test as the color pass so
+// pick hits only visible splat density, and outputs u.pickColor unmodified
+// without blending. Under LOG_DEPTH, writes matching logarithmic frag_depth.
 //>>ifdef LOG_DEPTH
 struct PickFragOutput {
   @location(0) color: vec4<f32>,
@@ -656,15 +738,29 @@ fn fragmentPickMain(input: VertexOutput) -> PickFragOutput {
 @fragment
 fn fragmentPickMain(input: VertexOutput) -> @location(0) vec4<f32> {
 //>>endif
-  // C15-G3b — mirror the colour FS's footprint exactly so pick hits only the
-  // pixels the colour pass painted. Pick keeps its OWN visibility floor (the
-  // colour pass has none, matching WebGL): a pick hit on a fragment at 1/255
-  // alpha is not something a user can see or aim at.
+  if ((u.splitDirection < -0.5 && input.position.x > u.splitPosition) ||
+      (u.splitDirection > 0.5 && input.position.x < u.splitPosition)) {
+    discard;
+  }
   let A = -dot(input.vertPos, input.vertPos);
   if (A < -4.0) { discard; }
   let alpha = exp(A * 4.0) * input.color.a;
   if (alpha < 1.0/255.0) { discard; }
+  if (effects.clippingPlaneCount > 0u) {
+    if (splatClipByPlanes(input.eyePos) < 0.0) {
+      discard;
+    }
+  }
+  if (effects.clippingPolygonCount > 0u) {
+    let camWCHigh = (u.modelMatrix * vec4<f32>(u.encodedCameraHigh, 1.0)).xyz;
+    let camWCLow = (u.modelMatrix * vec4<f32>(u.encodedCameraLow, 0.0)).xyz;
+    let posRTE_WS = (u.modelMatrix * vec4<f32>(input.worldPos, 0.0)).xyz;
+    if (splatClipByPolygon(camWCHigh + camWCLow + posRTE_WS)) {
+      discard;
+    }
+  }
   //>>ifdef LOG_DEPTH
+  if (input.v_logDepth <= 0.9999999) { discard; }
   var out: PickFragOutput;
   out.color = u.pickColor;
   out.depth = csm_writeLogDepth(input.v_logDepth, u.logDepthFactor);
@@ -674,21 +770,15 @@ fn fragmentPickMain(input: VertexOutput) -> @location(0) vec4<f32> {
   //>>endif
 }
 
-// Batch 171 - B.10 NEW-ADVANCED-MOTION-VECTORS velocity emission for
-// animated Gaussian splat clouds. Mirrors PointCloud Batch 168/169 +
-// CloudCollection Batch 170 patterns.
-//
-// NEW-SPLAT-SORT-CONSUME-INDEXES (Batch 288) — the velocity VS now also reads
-// the current splat from the storage buffer indexed through the SAME sorted
-// order as the color pass, and the prev-frame positions from a parallel
-// prevSplats storage buffer at the SAME splat index. Because prev/curr are
-// indexed by the stable splat id (sortedIndices is a permutation of the same
-// splat-id space), the prev lookup follows the current sort permutation
-// automatically — index identity holds even with per-frame re-sorting.
+// Per-splat motion-vector emission for animated Gaussian splat clouds. Reads
+// the current splat through sortedIndices and the previous-frame position from
+// prevSplats at the same stable splat ID using RTE subtraction in model space.
 struct VelocityVertexOutput {
   @builtin(position) position: vec4<f32>,
   @location(0) currCenterClip: vec4<f32>,
   @location(1) prevCenterClip: vec4<f32>,
+  @location(2) vertPos: vec2<f32>,
+  @location(3) alpha: f32,
 };
 
 @vertex
@@ -698,6 +788,14 @@ fn vertexVelocityMain(
 ) -> VelocityVertexOutput {
   var output: VelocityVertexOutput;
   let splatIdx = sortedIndices[instanceIndex];
+  if (splatIdx == 0xffffffffu) {
+    output.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    output.currCenterClip = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    output.prevCenterClip = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    output.vertPos = vec2<f32>(0.0);
+    output.alpha = 0.0;
+    return output;
+  }
   let s = loadSplat(splatIdx);
   let positionHigh = s.positionHigh;
   let positionLow = s.positionLow;
@@ -705,29 +803,12 @@ fn vertexVelocityMain(
   let posRTE = (positionHigh - u.encodedCameraHigh)
              + (positionLow - u.encodedCameraLow);
   let currCenterClip = u.mvpRelativeToEye * vec4<f32>(posRTE, 1.0);
-  // Batch 172 — Previous-frame center clip via prevVP × modelMatrix ×
-  // prevModelPos. Splat positions are model-space; the current-frame VS
-  // folds the modelMatrix into mvpRelativeToEye, so prev needs the explicit
-  // lift via the standalone modelMatrix (in the UBO). For typical 3D-Tiles
-  // content the modelMatrix is identity and the lift is a no-op; for custom
-  // primitives with non-identity modelMatrix this is required for correct
-  // prev-clip projection.
-  let prevModelPos = vec4<f32>(loadPrevSplatModelPosition(splatIdx), 1.0);
-  let prevWorldPos = u.modelMatrix * prevModelPos;
-  let prevCenterClip = u.prevViewProjection * prevWorldPos;
+  // Previous-frame center clip via RTE (deltaCamM folded into u.prevViewProjection).
+  let prevPos = loadPrevSplatPosHighLow(splatIdx);
+  let prevPosRTE = (prevPos.high - u.encodedCameraHigh)
+                 + (prevPos.low - u.encodedCameraLow);
+  let prevCenterClip = u.prevViewProjection * vec4<f32>(prevPosRTE, 1.0);
 
-  // Batch 172 — Replicate the full elliptical footprint expansion from
-  // vertexMain so the velocity texture covers the SAME pixels the
-  // color pass touched (within numerical precision). Pre-Batch-172 a
-  // coarse 2-pixel square footprint left edge pixels of large splats
-  // outside the velocity texture, falling back to camera-only TAA
-  // reprojection at the splat edges of animated splats.
-  //
-  // C15-G3b — through the SAME two helpers vertexMain uses, so the velocity
-  // texture keeps covering exactly the pixels the colour pass touched. Before
-  // this the two were separate copies of the same math; a footprint change in
-  // one silently desynchronized the other, which is how the coverage they are
-  // supposed to share would have drifted.
   let t = u.modelViewRelativeToEye * vec4<f32>(posRTE, 1.0);
   let R = mat3x3<f32>(
     u.modelViewRelativeToEye[0].xyz,
@@ -741,32 +822,51 @@ fn vertexVelocityMain(
   );
   let cov = projectSplatCovariance(Sigma, R, t.xyz);
   let axes = splatQuadAxes(cov);
+  let clipLimit = 1.2 * currCenterClip.w;
+  let offscreen = currCenterClip.w <= 0.0
+               || currCenterClip.z < -clipLimit
+               || currCenterClip.x < -clipLimit || currCenterClip.x > clipLimit
+               || currCenterClip.y < -clipLimit || currCenterClip.y > clipLimit;
   let subPixel = dot(axes.major, axes.major) < 4.0
               && dot(axes.minor, axes.minor) < 4.0;
   let degenerate = !(cov.x > 0.0) || !(cov.z > 0.0);
-  if (subPixel || degenerate) {
-    // Degenerate splat — emit a behind-camera zero-coverage triangle so
-    // the velocity FS never executes for this instance. Mirrors
-    // vertexMain's degenerate handling.
+  if (offscreen || subPixel || degenerate) {
     output.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
     output.currCenterClip = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     output.prevCenterClip = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    output.vertPos = vec2<f32>(0.0);
+    output.alpha = 0.0;
     return output;
   }
+  let aaComp = computeSplatAaComp(cov);
   let corner = input.quadVertex;
   let ndcOff = (corner.x * axes.major + corner.y * axes.minor)
              / u.viewportSize * currCenterClip.w;
   var fp = currCenterClip;
   fp.x = fp.x + ndcOff.x;
   fp.y = fp.y + ndcOff.y;
+  //>>ifdef LOG_DEPTH
+  fp = csm_updatePositionDepth(fp);
+  //>>else
+  fp.z = clamp(fp.z, 0.0, fp.w);
+  //>>endif
   output.position = fp;
   output.currCenterClip = currCenterClip;
   output.prevCenterClip = prevCenterClip;
+  output.vertPos = corner;
+  output.alpha = s.color.a * aaComp;
   return output;
 }
 
 @fragment
 fn fragmentVelocityMain(input: VelocityVertexOutput) -> @location(0) vec2<f32> {
+  if ((u.splitDirection < -0.5 && input.position.x > u.splitPosition) ||
+      (u.splitDirection > 0.5 && input.position.x < u.splitPosition)) {
+    discard;
+  }
+  let A = -dot(input.vertPos, input.vertPos);
+  if (A < -4.0) { discard; }
+  if (exp(A * 4.0) * input.alpha < 1.0 / 255.0) { discard; }
   let curW = input.currCenterClip.w;
   let prevW = input.prevCenterClip.w;
   if (curW <= 0.0 || prevW <= 0.0) {
@@ -778,11 +878,16 @@ fn fragmentVelocityMain(input: VelocityVertexOutput) -> @location(0) vec2<f32> {
 }
 `;
 
-// Per-device shader-module cache so log-depth variants compile once and dedupe
-// across split-screen contexts. The cache runs the `//>>ifdef` preprocessor on
-// a miss.
+// Use the context-owned shader module cache when available, falling back to a
+// per-device cache for isolated device-only callers and unit tests.
 const _splatModuleCaches = new WeakMap<GPUDevice, WebGPUShaderModuleCache>();
-function getSplatModuleCache(device: GPUDevice): WebGPUShaderModuleCache {
+function getSplatModuleCache(
+  device: GPUDevice,
+  context?: { webgpuShaderModuleCache?: WebGPUShaderModuleCache | null } | null,
+): WebGPUShaderModuleCache {
+  if (context?.webgpuShaderModuleCache) {
+    return context.webgpuShaderModuleCache;
+  }
   let cache = _splatModuleCaches.get(device);
   if (!cache) {
     cache = new WebGPUShaderModuleCache(device);

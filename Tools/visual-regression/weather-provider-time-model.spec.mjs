@@ -708,7 +708,11 @@ test("legacy snapshots invalidate completed and in-flight data when texture dime
     1,
     "cancelled first dimensions cannot publish",
   );
-  assert.equal(calls, 2);
+  assert.equal(
+    calls,
+    1,
+    "the pending native request serves the new output size",
+  );
   assert.equal(provider.getPackedPublication(16, 8), null);
   const smaller = await waitPublication(provider, 16, 8);
   assert.equal(smaller.current.bytes.length, 16 * 8 * 4);
@@ -717,6 +721,11 @@ test("legacy snapshots invalidate completed and in-flight data when texture dime
     resized.current.contentVersion,
   );
   assert.equal(smaller.previous, null);
+  assert.equal(
+    calls,
+    1,
+    "resizing a completed texture reuses the same native field",
+  );
 });
 test("snapshot predecessor follows requested UTC intervals even when observed analysis time differs", async () => {
   const provider = new WeatherProvider({

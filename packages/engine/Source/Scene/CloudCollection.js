@@ -1,17 +1,12 @@
 import {
   Cartesian3,
   Check,
-  Color,
-  ComponentDatatype,
   DeveloperError,
-  EncodedCartesian3,
   Frozen,
-  WebGLConstants,
   defined,
   destroyObject,
+  oneTimeWarning,
 } from "@cesium/core";
-import BlendingState from "./BlendingState.js";
-import BufferUsage from "../Renderer/BufferUsage.js";
 import CloudRenderMode from "./CloudRenderMode.js";
 import CloudType from "./CloudType.js";
 import CloudVolumetrics from "./CloudVolumetrics.js";
@@ -21,33 +16,35 @@ import CloudCollectionVS from "../Shaders/CloudCollectionVS.js";
 import CloudNoiseFS from "../Shaders/CloudNoiseFS.js";
 import CloudNoiseVS from "../Shaders/CloudNoiseVS.js";
 import CumulusCloud from "./CumulusCloud.js";
-import RenderState from "../Renderer/RenderState.js";
-import ShaderSource from "../Renderer/ShaderSource.js";
-import ShaderProgram from "../Renderer/ShaderProgram.js";
-import VertexArrayFacade from "../Renderer/VertexArrayFacade.js";
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
+import CloudOctreeIndex from "./CloudOctreeIndex.js";
 import {
-  BRIGHTNESS_INDEX,
-  COLOR_INDEX,
-  MAXIMUM_SIZE_INDEX,
-  NUMBER_OF_PROPERTIES,
-  POSITION_INDEX,
-  SCALE_INDEX,
-  SHOW_INDEX,
-  SLICE_INDEX,
+  applyWeatherColumnCoupling,
+  clearWeatherColumnCoupling,
+} from "./AtmosphericEffects.js";
+import {
   attributeLocationsBatched,
   attributeLocationsInstanced,
   createDrawCommands,
   createNoiseTexture,
+  createShaderProgram,
+  createVertexArray,
   destroyClouds,
   getIndexBufferBatched,
   getIndexBufferInstanced,
-  getNoiseTextureDimensions,
-  getVertexBufferInstanced,
   removeClouds,
+  updateClouds,
 } from "./CloudCollectionHelpers.js";
 
 let attributeLocations;
+const scratchTextureDimensions = new Cartesian3();
+
+const SHOW_INDEX = CumulusCloud.SHOW_INDEX;
+const POSITION_INDEX = CumulusCloud.POSITION_INDEX;
+const SCALE_INDEX = CumulusCloud.SCALE_INDEX;
+const MAXIMUM_SIZE_INDEX = CumulusCloud.MAXIMUM_SIZE_INDEX;
+const NUMBER_OF_PROPERTIES = CumulusCloud.NUMBER_OF_PROPERTIES;
+
 /**
  * A renderable collection of clouds in the 3D scene.
  * <br /><br />
@@ -348,6 +345,13 @@ class CloudCollection {
    * @private
    */
   _resolveVolumetricConfig() {
+    const experimental = this.volumetric.experimental;
+    const managed = !defined(this.volumetric.weatherProvider);
+    const ownedSynopticMaterial =
+      managed &&
+      experimental?.cloudOwnedMaterialClock === true &&
+      this.volumetric.cloudWeatherMap === true &&
+      this._weatherState?.ownsSynopticWeatherSource === true;
     return {
       ...this.volumetric,
       // The experimental namespace is not enumerable on the instance, so the
@@ -356,6 +360,12 @@ class CloudCollection {
       ...this.volumetric.experimental,
       weatherProvider:
         this.volumetric.weatherProvider ?? this._weatherState?.provider,
+      currentManagedWeatherPublication:
+        managed &&
+        (experimental?.cloudFixedQualityMarch === true || ownedSynopticMaterial)
+          ? this._weatherState?.currentOwnedPublication
+          : undefined,
+      ownedSynopticMaterial,
       prefetchManagedWeather: defined(this.volumetric.weatherProvider)
         ? undefined
         : this._weatherState?.prefetchPublication,
@@ -582,10 +592,14 @@ class CloudCollection {
   // `Globe.beginFrame` calls this for the managed deck, which is not a
   // primitive; `update` calls it for a user collection.
   _updateWeather(frameState) {
-    if (
+    const couplingRequested =
+      this.volumetric.experimental?.cloudWeatherCoupling === true;
+    const eligible =
       this.show &&
       this._renderMode === CloudRenderMode.VOLUMETRIC &&
-      this.volumetric.enabled === true &&
+      this.volumetric.enabled === true;
+    if (
+      eligible &&
       defined(
         frameState.context?.getFeatureRenderer?.(
           FeatureRendererKey.CLOUD_COLLECTION,
@@ -594,9 +608,66 @@ class CloudCollection {
     ) {
       this._weatherState ??= new CloudWeatherState();
       this._weatherState.update(this.volumetric, frameState);
+    } else if (eligible && couplingRequested) {
+      this._weatherState ??= new CloudWeatherState();
+      this._weatherState.update(this.volumetric, frameState);
+    } else if (
+      this.volumetric.weatherProvider &&
+      frameState.atmosphericConditions?.effects?.precipitation?.dataDriven ===
+        true &&
+      frameState.atmosphericConditions._globe?.defaultCloudCollection ===
+        this &&
+      defined(
+        frameState.context?.getFeatureRenderer?.(
+          FeatureRendererKey.WEATHER_PARTICLES,
+        ),
+      )
+    ) {
+      // A managed weather-only view still needs its shared publication listener and scene clock.
+      this._weatherState ??= new CloudWeatherState();
+      this._weatherState.update(
+        { weatherProvider: this.volumetric.weatherProvider },
+        frameState,
+      );
     } else {
       this._weatherState?.destroy();
       this._weatherState = undefined;
+      if (this._coupledSceneTarget) {
+        clearWeatherColumnCoupling(this._coupledSceneTarget);
+        this._coupledSceneTarget = undefined;
+      }
+      if (this._coupledWeatherState !== undefined) {
+        frameState.coupledWeatherState = undefined;
+      }
+      this._coupledWeatherState = undefined;
+      return;
+    }
+    if (couplingRequested) {
+      const provider =
+        this.volumetric.weatherProvider ?? this._weatherState?.provider;
+      const bracketOn =
+        this.volumetric.experimental?.cloudWeatherTimeBracket !== false;
+      const bracket = provider?.getRegionalBracket?.(bracketOn) ?? null;
+      const sceneTarget = frameState.atmosphericConditions?._scene;
+      const carto = frameState.camera?.positionCartographic;
+      const coupled = applyWeatherColumnCoupling(sceneTarget, {
+        longitudeRad: carto?.longitude,
+        latitudeRad: carto?.latitude,
+        altitudeMeters: carto?.height,
+        bracket,
+      });
+      this._coupledSceneTarget = sceneTarget;
+      this._coupledWeatherState = coupled;
+      frameState.coupledWeatherState = coupled?.active ? coupled : undefined;
+    } else {
+      if (this._coupledSceneTarget) {
+        clearWeatherColumnCoupling(this._coupledSceneTarget);
+        this._coupledSceneTarget = undefined;
+      }
+      if (this._coupledWeatherState !== undefined) {
+        frameState.coupledWeatherState = undefined;
+      }
+      this._coupledWeatherState = undefined;
     }
   }
 
@@ -605,24 +676,31 @@ class CloudCollection {
    */
   update(frameState) {
     removeClouds(this);
+    if (
+      this._renderMode !== CloudRenderMode.VOLUMETRIC &&
+      Array.isArray(this._clouds)
+    ) {
+      const spatialDirty =
+        this._createVertexArray ||
+        (this._cloudsToUpdateIndex > 0 &&
+          Boolean(
+            this._propertiesChanged?.[SHOW_INDEX] ||
+            this._propertiesChanged?.[POSITION_INDEX] ||
+            this._propertiesChanged?.[SCALE_INDEX] ||
+            this._propertiesChanged?.[MAXIMUM_SIZE_INDEX],
+          ));
+      if (this.show && this._clouds.length > 0) {
+        this._octreeIndex ??= new CloudOctreeIndex();
+        this._octreeIndex.sync(this._clouds, spatialDirty);
+      } else if (this._clouds.length === 0) {
+        this._octreeIndex?.sync(this._clouds, true);
+      }
+    }
+
     // Route to WebGPU feature renderer if available
     const context = frameState.context;
     const fr = context.getFeatureRenderer(FeatureRendererKey.CLOUD_COLLECTION);
     if (fr) {
-      // Cloud-unification epic slice 3 — exclusive VOLUMETRIC toggle. When this
-      // collection is shown, its renderMode is VOLUMETRIC, and its volumetric
-      // config is enabled, PUBLISH a resolved CloudVolumetrics snapshot for the
-      // env-effects phase to consume as the primary volumetric deck (the first
-      // VOLUMETRIC collection this frame wins — see
-      // GraphicsContext#requestVolumetricClouds). The `this.show` gate is
-      // load-bearing: a hidden collection cedes the deck (publishes nothing).
-      // The weather state is ticked first, under the same gate, so the snapshot
-      // carries this frame's scene-clock weather.
-      // The feature renderer itself suppresses THIS collection's billboards
-      // whenever renderMode is VOLUMETRIC (the mode is exclusive). On the WebGL
-      // renderer there is no CLOUD_COLLECTION FR, so neither the weather state
-      // nor the request exists there and the billboard path below runs
-      // unchanged — a documented graceful no-op for the volumetric config.
       this._updateWeather(frameState);
       if (
         this.show &&
@@ -639,18 +717,35 @@ class CloudCollection {
       return;
     }
 
+    if (
+      this._renderMode === CloudRenderMode.VOLUMETRIC &&
+      (this._volumetric?.enabled === true ||
+        this._volumetricOptions?.enabled === true)
+    ) {
+      oneTimeWarning(
+        "cloudCollection.volumetric",
+        "CloudCollection volumetric rendering requires WebGPU and is ignored in WebGL2.",
+      );
+    }
+
     const debugging = this.debugBillboards || this.debugEllipsoids;
     this._ready = debugging ? true : defined(this._noiseTexture);
 
     if (!this._ready && !this._loading && !debugging) {
-      createNoiseTexture(this, frameState, CloudNoiseVS, CloudNoiseFS);
+      createNoiseTexture(
+        this,
+        frameState,
+        CloudNoiseVS,
+        CloudNoiseFS,
+        getNoiseTextureDimensions,
+      );
     }
 
     this._instanced = frameState.context.instancedArrays;
     attributeLocations = this._instanced
       ? attributeLocationsInstanced
       : attributeLocationsBatched;
-    getIndexBuffer = this._instanced
+    const getIndexBuffer = this._instanced
       ? getIndexBufferInstanced
       : getIndexBufferBatched;
 
@@ -660,9 +755,9 @@ class CloudCollection {
     const cloudsToUpdateLength = this._cloudsToUpdateIndex;
 
     if (this._createVertexArray) {
-      createVertexArray(this, frameState);
+      createVertexArray(this, frameState, attributeLocations, getIndexBuffer);
     } else if (cloudsToUpdateLength > 0) {
-      updateClouds(this, frameState);
+      updateClouds(this, frameState, attributeLocations, getIndexBuffer);
     }
 
     if (cloudsToUpdateLength > cloudsLength * 1.5) {
@@ -687,6 +782,7 @@ class CloudCollection {
         frameState,
         CloudCollectionVS,
         CloudCollectionFS,
+        attributeLocations,
       );
     }
 
@@ -724,8 +820,14 @@ class CloudCollection {
    * @see CloudCollection#isDestroyed
    */
   destroy() {
+    if (this._coupledSceneTarget) {
+      clearWeatherColumnCoupling(this._coupledSceneTarget);
+      this._coupledSceneTarget = undefined;
+    }
     this._weatherState?.destroy();
     this._weatherState = undefined;
+    this._octreeIndex?.destroy();
+    this._octreeIndex = undefined;
     this._noiseTexture = this._noiseTexture && this._noiseTexture.destroy();
     this._sp = this._sp && this._sp.destroy();
     this._vaf = this._vaf && this._vaf.destroy();
@@ -739,287 +841,13 @@ class CloudCollection {
   }
 }
 
-let getIndexBuffer;
-
-function createVAF(context, numberOfClouds, instanced) {
-  const attributes = [
-    {
-      index: attributeLocations.positionHighAndScaleX,
-      componentsPerAttribute: 4,
-      componentDatatype: ComponentDatatype.FLOAT,
-      usage: BufferUsage.STATIC_DRAW,
-    },
-    {
-      index: attributeLocations.positionLowAndScaleY,
-      componentsPerAttribute: 4,
-      componentDatatype: ComponentDatatype.FLOAT,
-      usage: BufferUsage.STATIC_DRAW,
-    },
-    {
-      index: attributeLocations.packedAttribute0,
-      componentsPerAttribute: 4,
-      componentDatatype: ComponentDatatype.FLOAT,
-      usage: BufferUsage.STATIC_DRAW,
-    },
-    {
-      index: attributeLocations.packedAttribute1,
-      componentsPerAttribute: 4,
-      componentDatatype: ComponentDatatype.FLOAT,
-      usage: BufferUsage.STATIC_DRAW,
-    },
-    {
-      index: attributeLocations.color,
-      componentsPerAttribute: 4,
-      componentDatatype: ComponentDatatype.UNSIGNED_BYTE,
-      normalize: true,
-      usage: BufferUsage.STATIC_DRAW,
-    },
-  ];
-
-  if (instanced) {
-    attributes.push({
-      index: attributeLocations.direction,
-      componentsPerAttribute: 2,
-      componentDatatype: ComponentDatatype.FLOAT,
-      vertexBuffer: getVertexBufferInstanced(context),
-    });
-  }
-
-  const sizeInVertices = instanced ? numberOfClouds : 4 * numberOfClouds;
-  return new VertexArrayFacade(context, attributes, sizeInVertices, instanced);
-}
-
-const writePositionScratch = new EncodedCartesian3();
-
-function writePositionAndScale(cloudCollection, frameState, vafWriters, cloud) {
-  let i;
-  const positionHighWriter =
-    vafWriters[attributeLocations.positionHighAndScaleX];
-  const positionLowWriter = vafWriters[attributeLocations.positionLowAndScaleY];
-  const position = cloud.position;
-
-  EncodedCartesian3.fromCartesian(position, writePositionScratch);
-  const scale = cloud.scale;
-
-  const high = writePositionScratch.high;
-  const low = writePositionScratch.low;
-
-  if (cloudCollection._instanced) {
-    i = cloud._index;
-    positionHighWriter(i, high.x, high.y, high.z, scale.x);
-    positionLowWriter(i, low.x, low.y, low.z, scale.y);
-  } else {
-    i = cloud._index * 4;
-    positionHighWriter(i + 0, high.x, high.y, high.z, scale.x);
-    positionHighWriter(i + 1, high.x, high.y, high.z, scale.x);
-    positionHighWriter(i + 2, high.x, high.y, high.z, scale.x);
-    positionHighWriter(i + 3, high.x, high.y, high.z, scale.x);
-
-    positionLowWriter(i + 0, low.x, low.y, low.z, scale.y);
-    positionLowWriter(i + 1, low.x, low.y, low.z, scale.y);
-    positionLowWriter(i + 2, low.x, low.y, low.z, scale.y);
-    positionLowWriter(i + 3, low.x, low.y, low.z, scale.y);
-  }
-}
-
-function writePackedAttribute0(cloudCollection, frameState, vafWriters, cloud) {
-  let i;
-  const writer = vafWriters[attributeLocations.packedAttribute0];
-  const show = cloud.show;
-  const brightness = cloud.brightness;
-
-  if (cloudCollection._instanced) {
-    i = cloud._index;
-    writer(i, show, brightness, 0.0, 0.0);
-  } else {
-    i = cloud._index * 4;
-    writer(i + 0, show, brightness, 0.0, 0.0);
-    writer(i + 1, show, brightness, 1.0, 0.0);
-    writer(i + 2, show, brightness, 1.0, 1.0);
-    writer(i + 3, show, brightness, 0.0, 1.0);
-  }
-}
-
-function writePackedAttribute1(cloudCollection, frameState, vafWriters, cloud) {
-  let i;
-  const writer = vafWriters[attributeLocations.packedAttribute1];
-  const maximumSize = cloud.maximumSize;
-  const slice = cloud.slice;
-
-  if (cloudCollection._instanced) {
-    i = cloud._index;
-    writer(i, maximumSize.x, maximumSize.y, maximumSize.z, slice);
-  } else {
-    i = cloud._index * 4;
-    writer(i + 0, maximumSize.x, maximumSize.y, maximumSize.z, slice);
-    writer(i + 1, maximumSize.x, maximumSize.y, maximumSize.z, slice);
-    writer(i + 2, maximumSize.x, maximumSize.y, maximumSize.z, slice);
-    writer(i + 3, maximumSize.x, maximumSize.y, maximumSize.z, slice);
-  }
-}
-
-function writeColor(cloudCollection, frameState, vafWriters, cloud) {
-  let i;
-  const writer = vafWriters[attributeLocations.color];
-  const color = cloud.color;
-  const red = Color.floatToByte(color.red);
-  const green = Color.floatToByte(color.green);
-  const blue = Color.floatToByte(color.blue);
-  const alpha = Color.floatToByte(color.alpha);
-
-  if (cloudCollection._instanced) {
-    i = cloud._index;
-    writer(i, red, green, blue, alpha);
-  } else {
-    i = cloud._index * 4;
-    writer(i + 0, red, green, blue, alpha);
-    writer(i + 1, red, green, blue, alpha);
-    writer(i + 2, red, green, blue, alpha);
-    writer(i + 3, red, green, blue, alpha);
-  }
-}
-
-function writeCloud(cloudCollection, frameState, vafWriters, cloud) {
-  writePositionAndScale(cloudCollection, frameState, vafWriters, cloud);
-  writePackedAttribute0(cloudCollection, frameState, vafWriters, cloud);
-  writePackedAttribute1(cloudCollection, frameState, vafWriters, cloud);
-  writeColor(cloudCollection, frameState, vafWriters, cloud);
-}
-
-function createVertexArray(cloudCollection, frameState) {
-  const that = cloudCollection;
-  const context = frameState.context;
-  that._createVertexArray = false;
-  that._vaf = that._vaf && that._vaf.destroy();
-
-  const clouds = cloudCollection._clouds;
-  const cloudsLength = clouds.length;
-  if (cloudsLength > 0) {
-    that._vaf = createVAF(context, cloudsLength, that._instanced);
-    const vafWriters = that._vaf.writers;
-
-    let i;
-    for (i = 0; i < cloudsLength; ++i) {
-      const cloud = clouds[i];
-      writeCloud(cloudCollection, frameState, vafWriters, cloud);
-    }
-
-    that._vaf.commit(getIndexBuffer(context));
-  }
-}
-
-const scratchWriterArray = [];
-
-function updateClouds(cloudCollection, frameState) {
-  const context = frameState.context;
-  const that = cloudCollection;
-  const clouds = that._clouds;
-  const cloudsLength = clouds.length;
-  const cloudsToUpdate = that._cloudsToUpdate;
-  const cloudsToUpdateLength = that._cloudsToUpdateIndex;
-
-  const properties = that._propertiesChanged;
-
-  const writers = scratchWriterArray;
-  writers.length = 0;
-
-  if (properties[POSITION_INDEX] || properties[SCALE_INDEX]) {
-    writers.push(writePositionAndScale);
-  }
-
-  if (properties[SHOW_INDEX] || properties[BRIGHTNESS_INDEX]) {
-    writers.push(writePackedAttribute0);
-  }
-
-  if (properties[MAXIMUM_SIZE_INDEX] || properties[SLICE_INDEX]) {
-    writers.push(writePackedAttribute1);
-  }
-
-  if (properties[COLOR_INDEX]) {
-    writers.push(writeColor);
-  }
-
-  const numWriters = writers.length;
-  const vafWriters = that._vaf.writers;
-
-  let i, c, w;
-  if (cloudsToUpdateLength / cloudsLength > 0.1) {
-    for (i = 0; i < cloudsToUpdateLength; ++i) {
-      c = cloudsToUpdate[i];
-      c._dirty = false;
-
-      for (w = 0; w < numWriters; ++w) {
-        writers[w](cloudCollection, frameState, vafWriters, c);
-      }
-    }
-
-    that._vaf.commit(getIndexBuffer(context));
-  } else {
-    for (i = 0; i < cloudsToUpdateLength; ++i) {
-      c = cloudsToUpdate[i];
-      c._dirty = false;
-
-      for (w = 0; w < numWriters; ++w) {
-        writers[w](cloudCollection, frameState, vafWriters, c);
-      }
-
-      if (that._instanced) {
-        that._vaf.subCommit(c._index, 1);
-      } else {
-        that._vaf.subCommit(c._index * 4, 4);
-      }
-    }
-    that._vaf.endSubCommits();
-  }
-
-  that._cloudsToUpdateIndex = 0;
-}
-
-function createShaderProgram(cloudCollection, frameState, vsSource, fsSource) {
-  const context = frameState.context;
-  const that = cloudCollection;
-  const vs = new ShaderSource({
-    defines: [],
-    sources: [vsSource],
-  });
-
-  if (that._instanced) {
-    vs.defines.push("INSTANCED");
-  }
-
-  const fs = new ShaderSource({
-    defines: [],
-    sources: [fsSource],
-  });
-
-  if (that.debugBillboards) {
-    fs.defines.push("DEBUG_BILLBOARDS");
-  }
-
-  if (that.debugEllipsoids) {
-    fs.defines.push("DEBUG_ELLIPSOIDS");
-  }
-
-  that._sp = ShaderProgram.replaceCache({
-    context: context,
-    shaderProgram: that._sp,
-    vertexShaderSource: vs,
-    fragmentShaderSource: fs,
-    attributeLocations: attributeLocations,
-  });
-
-  that._rs = RenderState.fromCache({
-    depthTest: {
-      enabled: true,
-      func: WebGLConstants.LESS,
-    },
-    depthMask: false,
-    blending: BlendingState.ALPHA_BLEND,
-  });
-
-  that._spCreated = true;
-  that._compiledDebugBillboards = that.debugBillboards;
-  that._compiledDebugEllipsoids = that.debugEllipsoids;
+function getNoiseTextureDimensions(collection) {
+  return function () {
+    scratchTextureDimensions.x = collection._textureSliceWidth;
+    scratchTextureDimensions.y = collection._noiseTextureRows;
+    scratchTextureDimensions.z = 1.0 / collection._noiseTextureRows;
+    return scratchTextureDimensions;
+  };
 }
 
 export default CloudCollection;

@@ -537,6 +537,8 @@ function makeModelOptions(tileset, tile, content, additionalOptions) {
     enableShowOutline: tileset._enableShowOutline,
     showOutline: tileset.showOutline,
     outlineColor: tileset.outlineColor,
+    delightPhotogrammetry: tileset.delightPhotogrammetry,
+    nightCityEmission: tileset.nightCityEmission,
   };
 
   return combine(additionalOptions, mainOptions);

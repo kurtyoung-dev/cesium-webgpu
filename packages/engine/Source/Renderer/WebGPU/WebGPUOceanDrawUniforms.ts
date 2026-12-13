@@ -3,24 +3,23 @@
  * Draw-time uniform packing, render bind-group assembly, and per-frustum slice
  * bind-group resolution for `WebGPUOceanRenderer.ts`.
  *
- * Logarithmic depth encode bounds (`_logDepthEncodeNearFar`,
- * `_logDepthEncodeFactor`) and active frustum-slice bounds
- * (`_currentFrustumNearFar`) are read directly from their typed `Float32Array`
- * publications on `UniformState` and `WebGPUContext` so multi-frustum scenes
- * decode packed scene depth against the frame-stable camera range while
- * re-expressing each slice's raster depth on that range while the slice bounds
- * stay published for the water's own eye depth. When a
- * surface spans more than one frustum slice in a single frame, slice `0` writes
- * the persistent uniform buffers on `OceanCache` and slices `> 0` write
- * dedicated per-slice uniform buffers (`OceanSliceSlot`) so `queue.writeBuffer`
- * never clobbers an earlier slice before GPU execution.
+ * Reads full-camera depth bounds and active frustum-slice bounds from
+ * `UniformState` and `WebGPUContext`, routing slices `> 0` through dedicated
+ * `OceanSliceSlot` uniform buffers so `queue.writeBuffer` never clobbers an
+ * earlier slice before GPU execution.
  *
  * @private
  */
 import { Cartesian3, EncodedCartesian3, Matrix4 } from "@cesium/core";
+import {
+  writeCloudShadowViewProjectionRelativeToEye,
+  type CloudShadowFrame,
+} from "./WebGPUCloudShadowFrame.js";
 import { m4Values } from "./webgpuTypeHelpers.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
-import type { OceanCache } from "./WebGPUOceanComputeChain.js";
+import type { CloudCache } from "./WebGPUCloudCacheTypes.js";
+import type { OceanCache, OceanDrawState } from "./WebGPUOceanComputeChain.js";
+export { createOceanGrid } from "./WebGPUOceanLifecycle.js";
 
 /**
  * Packed depth the deferred FFT ocean measures its refraction column against,
@@ -102,9 +101,10 @@ fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
   return out;
 }
 
-// The packed depth marks a surface with alpha 1; (0, 0, 0, 0) is no surface.
+// Packed RGBA8 depth marks a surface with alpha 1; Reverse-Z float depth stores
+// positive depth in packed.x with packed.w == 0; (0, 0, 0, 0) is no surface.
 fn holdsSurface(packed: vec4<f32>) -> bool {
-  return packed.w >= 0.5;
+  return packed.x > 0.0 || packed.w >= 0.5;
 }
 
 @fragment
@@ -123,6 +123,10 @@ interface OceanDepthAccumulation {
   width: number;
   height: number;
   format: GPUTextureFormat;
+  refractionBindGroup?: GPUBindGroup;
+  refractionSourceTexture?: GPUTexture;
+  refractionSourceView?: GPUTextureView;
+  refractionLayout?: GPUBindGroupLayout;
 }
 
 interface OceanDepthMergePipeline {
@@ -192,6 +196,68 @@ function resolveOceanDepthMergePipeline(
 }
 
 /**
+ * Pre-warms the ocean refraction depth-merge pipeline asynchronously so
+ * multi-frustum refraction encounters zero synchronous compile stalls.
+ */
+export function prewarmOceanDrawMergePipeline(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+): Promise<OceanDepthMergePipeline | null> {
+  let byFormat = oceanDepthMergePipelines.get(device);
+  if (!byFormat) {
+    byFormat = new Map();
+    oceanDepthMergePipelines.set(device, byFormat);
+  }
+  const cached = byFormat.get(format);
+  if (cached) {
+    return Promise.resolve(cached);
+  }
+  if (typeof device.createRenderPipelineAsync !== "function") {
+    return Promise.resolve(null);
+  }
+  const shaderModule = device.createShaderModule({
+    label: "OceanRefractionDepthMerge-Shader",
+    code: OCEAN_DEPTH_MERGE_WGSL,
+  });
+  const layout = device.createBindGroupLayout({
+    label: "OceanRefractionDepthMerge-BindGroupLayout",
+    entries: [
+      {
+        binding: 0,
+        visibility: GPUShaderStage.FRAGMENT,
+        texture: { sampleType: "unfilterable-float" },
+      },
+    ],
+  });
+  const mapRef = byFormat;
+  return device
+    .createRenderPipelineAsync({
+      label: "OceanRefractionDepthMerge-Pipeline",
+      layout: device.createPipelineLayout({
+        label: "OceanRefractionDepthMerge-PipelineLayout",
+        bindGroupLayouts: [layout],
+      }),
+      vertex: { module: shaderModule, entryPoint: "vertexMain" },
+      fragment: {
+        module: shaderModule,
+        entryPoint: "fragmentMain",
+        targets: [{ format }],
+      },
+      primitive: { topology: "triangle-list" },
+    })
+    .then((pipeline) => {
+      const existing = mapRef.get(format);
+      if (existing) {
+        return existing;
+      }
+      const created = { pipeline, layout };
+      mapRef.set(format, created);
+      return created;
+    })
+    .catch((): OceanDepthMergePipeline | null => null);
+}
+
+/**
  * Keep the packed depth the ocean's refraction reads cumulative across the
  * frustum slices of one frame. The first ocean frustum of the frame copies the
  * packed depth in whole; each later one writes its own texels over it only
@@ -257,11 +323,22 @@ export function accumulateOceanRefractionDepth(
   if (!merge) {
     return accumulation.view;
   }
-  const bindGroup = device.createBindGroup({
-    label: "OceanRefractionDepthMerge-BindGroup",
-    layout: merge.layout,
-    entries: [{ binding: 0, resource: source.createView() }],
-  });
+  if (
+    !accumulation.refractionBindGroup ||
+    accumulation.refractionSourceTexture !== source ||
+    accumulation.refractionLayout !== merge.layout
+  ) {
+    const sourceView = source.createView();
+    accumulation.refractionBindGroup = device.createBindGroup({
+      label: "OceanRefractionDepthMerge-BindGroup",
+      layout: merge.layout,
+      entries: [{ binding: 0, resource: sourceView }],
+    });
+    accumulation.refractionSourceTexture = source;
+    accumulation.refractionSourceView = sourceView;
+    accumulation.refractionLayout = merge.layout;
+  }
+  const bindGroup = accumulation.refractionBindGroup;
   const pass = encoder.beginRenderPass({
     label: "OceanRefractionDepthMerge-Pass",
     colorAttachments: [
@@ -275,8 +352,37 @@ export function accumulateOceanRefractionDepth(
   return accumulation.view;
 }
 
+type OceanDrawContext = WebGPUContext &
+  Pick<CesiumGraphicsContext, "_cloudCache">;
+
 export const CAMERA_UNIFORM_FLOATS = 44;
 export const OCEAN_UNIFORM_FLOATS = 76;
+export const OCEAN_ATMO_UNIFORM_FLOATS = 48;
+export const OCEAN_ATMO_BUFFER_OFFSET = 512;
+export const OCEAN_COMBINED_UNIFORM_BYTES = 768;
+
+export interface OceanAtmosphereSource {
+  _celestialEnable?: number;
+  _starGlintIntensity?: number;
+  _siderealPhaseRad?: number;
+  _rainCapillaryDamp?: number;
+  _rainSplashRoughnessBoost?: number;
+  _macroAoStrength?: number;
+  _synopticState?: {
+    cloudCoverage: number;
+    cloudTransmittance: number;
+    gustVariance?: number;
+  };
+  _octSkyProbe?: {
+    weights: ArrayLike<number>;
+    zenithTint?: readonly [number, number, number];
+    horizonTint?: readonly [number, number, number];
+    zenithColor?: readonly [number, number, number];
+    horizonColor?: readonly [number, number, number];
+    cloudCoverage: number;
+    blendWeight: number;
+  };
+}
 
 export interface OceanSliceSlot {
   cameraUB: GPUBuffer;
@@ -287,6 +393,233 @@ export interface OceanSliceSlot {
   bindGroups: [GPUBindGroup | null, GPUBindGroup | null];
   refractionView: GPUTextureView | null;
   globeDepthView: GPUTextureView | null;
+  cloudShadowView?: GPUTextureView | null;
+  godRaysView?: GPUTextureView | null;
+  coastalSweView?: GPUTextureView | null;
+  wakeFieldView?: GPUTextureView | null;
+}
+
+function isValidOceanShadowPublication(
+  cloud: CloudCache | undefined,
+  device: GPUDevice | undefined,
+  us: CesiumUniformState | null | undefined,
+  logicalView: object | undefined,
+  activeEncoder: GPUCommandEncoder | null | undefined,
+): cloud is CloudCache {
+  if (!cloud) {
+    return false;
+  }
+  if (device && cloud.device && cloud.device !== device) {
+    return false;
+  }
+  const frame = us?.frameState as
+    (CesiumFrameState & { view?: object }) | undefined;
+  if (frame?.mode !== undefined && frame.mode !== 3) {
+    return false;
+  }
+  if (
+    cloud.shadowPendingWrite &&
+    (cloud.shadowPublicationFrame !== frame?.frameNumber ||
+      cloud.shadowPendingWrite.encoder !== activeEncoder ||
+      !cloud.shadowPendingWrite.lease.usable)
+  ) {
+    return false;
+  }
+  if (
+    (logicalView || frame?.view || cloud.shadowPublicationView) &&
+    (cloud.shadowPublicationView !== (frame?.view ?? logicalView) ||
+      (logicalView && frame?.view && frame.view !== logicalView))
+  ) {
+    return false;
+  }
+  if (
+    cloud.shadowPublicationFrame !== undefined &&
+    frame?.frameNumber !== undefined &&
+    cloud.shadowPublicationFrame !== frame.frameNumber &&
+    cloud.shadowPublicationFrame !== frame.frameNumber - 1
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function resolveLiveCloudShadowView(
+  context: OceanDrawContext,
+  device: GPUDevice | undefined = context._device,
+  draw?: OceanDrawState,
+): GPUTextureView | null {
+  const cc = context._cloudCache;
+  if (
+    !isValidOceanShadowPublication(
+      cc,
+      device,
+      context.uniformState,
+      draw?.logicalView,
+      context.currentCommandEncoder ?? context._currentCommandEncoder,
+    )
+  ) {
+    return null;
+  }
+  if (
+    cc.shadowCascadeActive &&
+    cc.shadowCascadeView &&
+    (!cc.shadowCascadeFrames.length ||
+      cc.shadowCascadeFrames.every((part) => part.valid))
+  ) {
+    return cc.shadowCascadeView;
+  }
+  if (cc.shadowActive && cc.shadowView && cc.shadowFrame?.valid !== false) {
+    return cc.shadowView;
+  }
+  return null;
+}
+
+export function resolveOceanWindMacroScale(
+  source: {
+    _windSpeed?: number;
+    _macroVariationStrength?: number;
+    _synopticState?: { gustVariance?: number };
+  },
+  wLen: number,
+): number {
+  if (!(wLen > 1.0e-6)) {
+    return 0.0;
+  }
+  const wSpd = source._windSpeed ?? 0.0;
+  const macroGain = Math.max(
+    0.0,
+    Math.min(2.0, source._macroVariationStrength ?? 1.0),
+  );
+  if (wSpd <= 3.2 || macroGain <= 0.0) {
+    return 1.0 / wLen;
+  }
+  const gust = Math.max(
+    0.0,
+    Math.min(1.0, source._synopticState?.gustVariance ?? 0.0),
+  );
+  const effWind = wSpd * (1.0 + 0.35 * gust);
+  const t = Math.max(0.0, Math.min(1.0, (effWind - 3.2) / 8.3));
+  const chopFactor = Math.min(1.5, t * t * (3.0 - 2.0 * t) * macroGain);
+  return (1.0 + chopFactor) / wLen;
+}
+
+export function packOceanAtmosphereUniforms(
+  us: CesiumUniformState | null | undefined,
+  context: OceanDrawContext,
+  source: OceanAtmosphereSource | null | undefined,
+  ad: Float32Array,
+  device: GPUDevice | undefined = context._device,
+  draw?: OceanDrawState,
+): void {
+  const camPos = us?.cameraPosition;
+  const eyeX = camPos?.x ?? 0.0;
+  const eyeY = camPos?.y ?? 0.0;
+  const eyeZ = camPos?.z ?? 0.0;
+  const cc = context._cloudCache;
+  const validShadow = isValidOceanShadowPublication(
+    cc,
+    device,
+    us ?? context.uniformState,
+    draw?.logicalView,
+    context.currentCommandEncoder ?? context._currentCommandEncoder,
+  )
+    ? cc
+    : undefined;
+  let shadowMode = 0.0;
+  let shadowFrame: CloudShadowFrame | null = null;
+  if (validShadow?.shadowCascadeActive && validShadow.shadowCascadeView) {
+    const camAltApprox = Math.max(
+      0.0,
+      Math.hypot(eyeX, eyeY, eyeZ) - 6371000.0,
+    );
+    const preferredIdx = camAltApprox > 7500.0 ? 2 : 1;
+    if (validShadow.shadowCascadeFrames?.[preferredIdx]?.valid) {
+      shadowMode = preferredIdx === 2 ? 3.0 : 2.0;
+      shadowFrame = validShadow.shadowCascadeFrames[preferredIdx]!;
+    } else if (validShadow.shadowCascadeFrames?.[0]?.valid) {
+      shadowMode = 4.0;
+      shadowFrame = validShadow.shadowCascadeFrames[0];
+    }
+  } else if (
+    validShadow?.shadowActive &&
+    validShadow.shadowView &&
+    validShadow.shadowFrame?.valid
+  ) {
+    shadowMode = 1.0;
+    shadowFrame = validShadow.shadowFrame;
+  }
+  if (shadowFrame) {
+    writeCloudShadowViewProjectionRelativeToEye(
+      ad,
+      0,
+      shadowFrame,
+      eyeX,
+      eyeY,
+      eyeZ,
+    );
+  } else {
+    ad.fill(0.0, 0, 16);
+    ad[0] = 1.0;
+    ad[5] = 1.0;
+    ad[10] = 1.0;
+    ad[15] = 1.0;
+  }
+
+  const synTrans = source?._synopticState?.cloudTransmittance;
+  ad[16] = shadowMode;
+  ad[17] = shadowMode > 0.0 ? (validShadow?.shadowAbsorption ?? 0.04) : 0.0;
+  ad[18] = shadowMode > 0.0 ? (validShadow?.shadowStrength ?? 1.0) : 0.0;
+  ad[19] =
+    typeof synTrans === "number" && Number.isFinite(synTrans)
+      ? Math.max(0.02, Math.min(1.0, synTrans))
+      : 1.0;
+
+  const celOn = (source?._celestialEnable ?? 0.0) > 0.0;
+  ad[20] = celOn ? Math.max(0.0, source?._starGlintIntensity ?? 0.0) : 0.0;
+  ad[21] = celOn ? (source?._siderealPhaseRad ?? 0.0) : 0.0;
+  const rainDamp = Math.max(
+    0.25,
+    Math.min(1.0, source?._rainCapillaryDamp ?? 1.0),
+  );
+  const aoStrength = Math.max(
+    0.0,
+    Math.min(2.0, source?._macroAoStrength ?? 1.0),
+  );
+  ad[22] =
+    aoStrength === 1.0
+      ? rainDamp
+      : aoStrength <= 0.0
+        ? -rainDamp
+        : rainDamp + 4.0 * Math.max(1.0, Math.round(aoStrength * 100.0));
+  ad[23] = Math.max(
+    0.0,
+    Math.min(0.08, source?._rainSplashRoughnessBoost ?? 0.0),
+  );
+
+  const probe = source?._octSkyProbe;
+  const zTint = probe?.zenithTint ?? probe?.zenithColor;
+  const hTint = probe?.horizonTint ?? probe?.horizonColor;
+  if (
+    probe &&
+    zTint &&
+    hTint &&
+    probe.blendWeight > 0.0 &&
+    probe.weights.length >= 16
+  ) {
+    for (let i = 0; i < 16; i++) {
+      ad[24 + i] = probe.weights[i];
+    }
+    ad[40] = zTint[0];
+    ad[41] = zTint[1];
+    ad[42] = zTint[2];
+    ad[43] = Math.max(0.0, Math.min(1.0, probe.blendWeight));
+    ad[44] = hTint[0];
+    ad[45] = hTint[1];
+    ad[46] = hTint[2];
+    ad[47] = Math.max(0.0, Math.min(1.0, probe.cloudCoverage));
+  } else {
+    ad.fill(0.0, 24, 48);
+  }
 }
 
 const scratchEncoded = { high: new Cartesian3(), low: new Cartesian3() };
@@ -302,6 +635,7 @@ export function packOceanCameraUniforms(
   us: CesiumUniformState,
   context: WebGPUContext,
   cd: Float32Array,
+  cache?: OceanCache,
 ): void {
   Matrix4.clone(us.view, scratchMVRTE);
   scratchMVRTE[12] = 0;
@@ -350,7 +684,7 @@ export function packOceanCameraUniforms(
   cd[24] = scratchEncoded.low.x;
   cd[25] = scratchEncoded.low.y;
   cd[26] = scratchEncoded.low.z;
-  cd[27] = 0;
+  cd[27] = cache?.coastalNightGlowIntensity ?? 0.0;
 
   const prevVP = us.previousViewProjection;
   if (prevVP) {
@@ -375,6 +709,13 @@ export function packOceanViewAndRefractionTail(
   us: CesiumUniformState,
   context: WebGPUContext,
   od: Float32Array,
+  cache?: Pick<
+    OceanCache,
+    | "underwaterGodRaysActive"
+    | "_submergedDepthM"
+    | "coastalSweActive"
+    | "coastalSweHalfExtentM"
+  >,
 ): void {
   const view = m4Values(us.view);
   const sliceNF = context._currentFrustumNearFar;
@@ -398,8 +739,10 @@ export function packOceanViewAndRefractionTail(
   od[59] = refractionActive;
   od[60] = globeDepthActive;
   od[61] = oceanGlobeDepthKept.get(context) === true ? 1.0 : 0.0;
-  od[62] = 0.0;
-  od[63] = 0.0;
+  od[62] = cache?.underwaterGodRaysActive
+    ? Math.max(cache._submergedDepthM ?? 1.0, 0.1)
+    : 0.0;
+  od[63] = cache?.coastalSweActive ? (cache.coastalSweHalfExtentM ?? 0.0) : 0.0;
 }
 
 /**
@@ -412,7 +755,8 @@ export function packOceanViewAndRefractionTail(
 export function rebuildOceanRenderBindGroup(
   device: GPUDevice,
   cache: OceanCache,
-  context: WebGPUContext,
+  context: OceanDrawContext,
+  draw: OceanDrawState = cache,
 ): GPUBindGroup {
   const dispView =
     cache.displacementSampleView ??
@@ -445,6 +789,12 @@ export function rebuildOceanRenderBindGroup(
     }));
   const liveRefractionView = context._refractionSceneView ?? null;
   const liveGlobeDepthView = resolveOceanRefractionDepthView(context);
+  const liveCloudShadowView = resolveLiveCloudShadowView(context, device, draw);
+  const liveGodRaysView = cache.underwaterGodRaysView ?? null;
+  const liveCoastalSweView = cache.coastalSweSurfaceView ?? null;
+  const liveWakeFieldView = cache.wakeFieldView ?? null;
+  const oceanBytes = OCEAN_UNIFORM_FLOATS * 4;
+  const atmoBytes = OCEAN_ATMO_UNIFORM_FLOATS * 4;
 
   const makeSlotBindGroup = (
     slotIdx: 0 | 1,
@@ -454,27 +804,51 @@ export function rebuildOceanRenderBindGroup(
       label: `Ocean render BG [${slotIdx}]`,
       layout: cache.renderBindGroupLayout!,
       entries: [
-        { binding: 0, resource: { buffer: cache.cameraUniformBuffer! } },
-        { binding: 1, resource: { buffer: cache.oceanUniformBuffer! } },
+        { binding: 0, resource: { buffer: draw.cameraUniformBuffer! } },
+        {
+          binding: 1,
+          resource: {
+            buffer: draw.oceanUniformBuffer!,
+            offset: 0,
+            size: oceanBytes,
+          },
+        },
         { binding: 2, resource: dispView },
         { binding: 3, resource: cache.displacementSampler! },
         { binding: 4, resource: slopeView },
         { binding: 5, resource: liveRefractionView ?? fallback2DView },
         { binding: 6, resource: liveGlobeDepthView ?? fallback2DView },
         { binding: 7, resource: foamView },
-        { binding: 8, resource: { buffer: cache.vesselEmitterBuffer! } },
+        { binding: 8, resource: { buffer: draw.vesselEmitterBuffer! } },
+        {
+          binding: 9,
+          resource: {
+            buffer: draw.oceanUniformBuffer!,
+            offset: OCEAN_ATMO_BUFFER_OFFSET,
+            size: atmoBytes,
+          },
+        },
+        { binding: 10, resource: liveCloudShadowView ?? fallback2DView },
+        { binding: 11, resource: liveGodRaysView ?? fallback2DView },
+        { binding: 14, resource: liveCoastalSweView ?? fallback2DView },
+        { binding: 15, resource: liveWakeFieldView ?? fallback2DView },
       ],
     });
 
-  cache.renderBindGroups = [
+  draw.renderBindGroups = [
     makeSlotBindGroup(0, foamView0),
     makeSlotBindGroup(1, foamView1),
   ];
-  const foamSlot: 0 | 1 = cache.activeFoamIndex === 1 ? 1 : 0;
-  cache.renderBindGroup = cache.renderBindGroups[foamSlot];
-  cache._lastRefractionView = liveRefractionView;
-  cache._lastGlobeDepthView = liveGlobeDepthView;
-  return cache.renderBindGroup!;
+  const foamSlot: 0 | 1 =
+    (draw.drawFoamIndex ?? cache.activeFoamIndex) === 1 ? 1 : 0;
+  draw.renderBindGroup = draw.renderBindGroups[foamSlot];
+  draw._lastRefractionView = liveRefractionView;
+  draw._lastGlobeDepthView = liveGlobeDepthView;
+  draw._lastCloudShadowView = liveCloudShadowView;
+  draw._lastUnderwaterGodRaysView = liveGodRaysView;
+  draw._lastCoastalSweView = liveCoastalSweView;
+  draw._lastWakeFieldView = liveWakeFieldView;
+  return draw.renderBindGroup!;
 }
 
 /**
@@ -485,45 +859,74 @@ export function rebuildOceanRenderBindGroup(
 export function resolveOceanRenderBindGroup(
   device: GPUDevice,
   cache: OceanCache,
-  context: WebGPUContext,
+  context: OceanDrawContext,
+  draw: OceanDrawState = cache,
 ): GPUBindGroup {
   const sliceIndex = context._currentFrustumIndex ?? 0;
   const us = context.uniformState;
   const liveRefractionView = context._refractionSceneView ?? null;
   const liveGlobeDepthView = resolveOceanRefractionDepthView(context);
-  const foamSlot: 0 | 1 = cache.activeFoamIndex === 1 ? 1 : 0;
+  const liveCloudShadowView = resolveLiveCloudShadowView(context, device, draw);
+  const liveGodRaysView = cache.underwaterGodRaysView ?? null;
+  const liveCoastalSweView = cache.coastalSweSurfaceView ?? null;
+  const liveWakeFieldView = cache.wakeFieldView ?? null;
+  const foamSlot: 0 | 1 =
+    (draw.drawFoamIndex ?? cache.activeFoamIndex) === 1 ? 1 : 0;
+  const ad =
+    draw.oceanAtmoData ??
+    cache.oceanAtmoData ??
+    (draw.oceanAtmoData = new Float32Array(OCEAN_ATMO_UNIFORM_FLOATS));
+  packOceanAtmosphereUniforms(
+    us,
+    context,
+    draw._atmoSource ?? cache._atmoSource,
+    ad,
+    device,
+    draw,
+  );
 
   if (sliceIndex <= 0) {
     if (us) {
-      packOceanCameraUniforms(us, context, cache.cameraUniformData);
+      packOceanCameraUniforms(us, context, draw.cameraUniformData, cache);
       device.queue.writeBuffer(
-        cache.cameraUniformBuffer!,
+        draw.cameraUniformBuffer!,
         0,
-        cache.cameraUniformData,
+        draw.cameraUniformData,
       );
-      packOceanViewAndRefractionTail(us, context, cache.oceanUniformData);
+      packOceanViewAndRefractionTail(us, context, draw.oceanUniformData, cache);
       device.queue.writeBuffer(
-        cache.oceanUniformBuffer!,
+        draw.oceanUniformBuffer!,
         0,
-        cache.oceanUniformData,
+        draw.oceanUniformData,
       );
     }
+    device.queue.writeBuffer(
+      draw.oceanUniformBuffer!,
+      OCEAN_ATMO_BUFFER_OFFSET,
+      ad.buffer,
+      ad.byteOffset,
+      ad.byteLength,
+    );
     if (
-      !cache.renderBindGroups[0] ||
-      !cache.renderBindGroups[1] ||
-      cache._lastRefractionView !== liveRefractionView ||
-      cache._lastGlobeDepthView !== liveGlobeDepthView
+      !draw.renderBindGroups[0] ||
+      !draw.renderBindGroups[1] ||
+      draw._lastRefractionView !== liveRefractionView ||
+      draw._lastGlobeDepthView !== liveGlobeDepthView ||
+      draw._lastCloudShadowView !== liveCloudShadowView ||
+      draw._lastUnderwaterGodRaysView !== liveGodRaysView ||
+      draw._lastCoastalSweView !== liveCoastalSweView ||
+      draw._lastWakeFieldView !== liveWakeFieldView
     ) {
-      return rebuildOceanRenderBindGroup(device, cache, context);
+      return rebuildOceanRenderBindGroup(device, cache, context, draw);
     }
-    cache.renderBindGroup = cache.renderBindGroups[foamSlot];
-    return cache.renderBindGroup!;
+    draw.renderBindGroup = draw.renderBindGroups[foamSlot];
+    return draw.renderBindGroup!;
   }
 
-  if (!cache.sliceSlots) {
-    cache.sliceSlots = new Map<number, OceanSliceSlot>();
+  if (!draw.sliceSlots) {
+    draw.sliceSlots = new Map<number, OceanSliceSlot>();
   }
-  let slot = cache.sliceSlots.get(sliceIndex);
+  let slot = draw.sliceSlots.get(sliceIndex);
   if (!slot) {
     slot = {
       cameraUB: device.createBuffer({
@@ -542,25 +945,40 @@ export function resolveOceanRenderBindGroup(
       bindGroups: [null, null],
       refractionView: null,
       globeDepthView: null,
+      cloudShadowView: null,
+      godRaysView: null,
+      coastalSweView: null,
+      wakeFieldView: null,
     };
-    cache.sliceSlots.set(sliceIndex, slot);
+    draw.sliceSlots.set(sliceIndex, slot);
   }
 
-  slot.oceanData.set(cache.oceanUniformData);
+  slot.oceanData.set(draw.oceanUniformData);
   if (us) {
-    packOceanCameraUniforms(us, context, slot.cameraData);
-    packOceanViewAndRefractionTail(us, context, slot.oceanData);
+    packOceanCameraUniforms(us, context, slot.cameraData, cache);
+    packOceanViewAndRefractionTail(us, context, slot.oceanData, cache);
   } else {
-    slot.cameraData.set(cache.cameraUniformData);
+    slot.cameraData.set(draw.cameraUniformData);
   }
   device.queue.writeBuffer(slot.cameraUB, 0, slot.cameraData);
   device.queue.writeBuffer(slot.oceanUB, 0, slot.oceanData);
+  device.queue.writeBuffer(
+    draw.oceanUniformBuffer!,
+    OCEAN_ATMO_BUFFER_OFFSET,
+    ad.buffer,
+    ad.byteOffset,
+    ad.byteLength,
+  );
 
   if (
     !slot.bindGroups[0] ||
     !slot.bindGroups[1] ||
     slot.refractionView !== liveRefractionView ||
-    slot.globeDepthView !== liveGlobeDepthView
+    slot.globeDepthView !== liveGlobeDepthView ||
+    slot.cloudShadowView !== liveCloudShadowView ||
+    slot.godRaysView !== liveGodRaysView ||
+    slot.coastalSweView !== liveCoastalSweView ||
+    slot.wakeFieldView !== liveWakeFieldView
   ) {
     const dispView =
       cache.displacementSampleView ??
@@ -593,6 +1011,7 @@ export function resolveOceanRenderBindGroup(
       (cache.foamSampleViews[1] = cache.foamHistory[1].createView({
         dimension: "2d-array",
       }));
+    const atmoBytes = OCEAN_ATMO_UNIFORM_FLOATS * 4;
     const makeSliceBG = (
       foamIdx: 0 | 1,
       foamView: GPUTextureView,
@@ -609,12 +1028,28 @@ export function resolveOceanRenderBindGroup(
           { binding: 5, resource: liveRefractionView ?? fallback2DView },
           { binding: 6, resource: liveGlobeDepthView ?? fallback2DView },
           { binding: 7, resource: foamView },
-          { binding: 8, resource: { buffer: cache.vesselEmitterBuffer! } },
+          { binding: 8, resource: { buffer: draw.vesselEmitterBuffer! } },
+          {
+            binding: 9,
+            resource: {
+              buffer: draw.oceanUniformBuffer!,
+              offset: OCEAN_ATMO_BUFFER_OFFSET,
+              size: atmoBytes,
+            },
+          },
+          { binding: 10, resource: liveCloudShadowView ?? fallback2DView },
+          { binding: 11, resource: liveGodRaysView ?? fallback2DView },
+          { binding: 14, resource: liveCoastalSweView ?? fallback2DView },
+          { binding: 15, resource: liveWakeFieldView ?? fallback2DView },
         ],
       });
     slot.bindGroups = [makeSliceBG(0, foamView0), makeSliceBG(1, foamView1)];
     slot.refractionView = liveRefractionView;
     slot.globeDepthView = liveGlobeDepthView;
+    slot.cloudShadowView = liveCloudShadowView;
+    slot.godRaysView = liveGodRaysView;
+    slot.coastalSweView = liveCoastalSweView;
+    slot.wakeFieldView = liveWakeFieldView;
   }
 
   slot.bindGroup = slot.bindGroups[foamSlot];

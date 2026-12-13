@@ -32,6 +32,10 @@
 // hdrMode == 0 (the default written by packColorGradingUniforms) the
 // math below is bit-for-bit the historical SDR path.
 
+//>>ifdef SHADER_F16
+enable f16;
+//>>endif
+
 struct VertexOutput {
   @builtin(position) position: vec4<f32>,
   @location(0) uv: vec2<f32>,
@@ -67,6 +71,9 @@ struct ColorGradingUniforms {
 // the w / (1 - w) inversion stays finite. 0.99995 → decompressed max
 // ≈ 2e4, comfortably inside rgba16float range (max 65504).
 const HDR_COMPRESS_MAX: f32 = 0.99995;
+//>>ifdef SHADER_F16
+const F16_MAX_HDR: f32 = 65000.0;
+//>>endif
 
 // Fullscreen triangle — no vertex buffer needed.
 @vertex
@@ -79,6 +86,178 @@ fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
   return output;
 }
 
+// Bjorn Ottosson Oklab perceptual grading helpers (MIT; HuberyLL/ponlai).
+fn cgLinearToOklab32(cIn: vec3<f32>) -> vec3<f32> {
+  let c = max(cIn, vec3<f32>(0.0));
+  let l = pow(max(dot(vec3<f32>(0.41222147, 0.53633254, 0.05144599), c), 0.0), 0.33333334);
+  let m = pow(max(dot(vec3<f32>(0.21190350, 0.68069955, 0.10739696), c), 0.0), 0.33333334);
+  let s = pow(max(dot(vec3<f32>(0.08830246, 0.28171884, 0.62997870), c), 0.0), 0.33333334);
+  return vec3<f32>(
+    0.21045426 * l + 0.79361779 * m - 0.00407205 * s,
+    1.97799850 * l - 2.42859221 * m + 0.45059371 * s,
+    0.02590404 * l + 0.78277177 * m - 0.80867577 * s,
+  );
+}
+
+fn cgOklabToLinear32(lab: vec3<f32>) -> vec3<f32> {
+  let l_ = lab.x + 0.39633778 * lab.y + 0.21580376 * lab.z;
+  let m_ = lab.x - 0.10556135 * lab.y - 0.06385417 * lab.z;
+  let s_ = lab.x - 0.08948418 * lab.y - 1.29148555 * lab.z;
+  let l = l_ * l_ * l_;
+  let m = m_ * m_ * m_;
+  let s = s_ * s_ * s_;
+  return max(
+    vec3<f32>(
+      4.07674166 * l - 3.30771159 * m + 0.23096993 * s,
+      -1.26843800 * l + 2.60975740 * m - 0.34131940 * s,
+      -0.00419609 * l - 0.70341861 * m + 1.70761470 * s,
+    ),
+    vec3<f32>(0.0),
+  );
+}
+
+fn applyOklabGrade32(
+  cIn: vec3<f32>,
+  brightness: f32,
+  contrast: f32,
+  saturation: f32,
+  shadowsTint: vec4<f32>,
+  midtonesTint: vec4<f32>,
+  highlightsTint: vec4<f32>,
+) -> vec3<f32> {
+  var lab = cgLinearToOklab32(cIn);
+  lab.x = max(0.0, lab.x + brightness * 0.5);
+  let pivot = 0.58;
+  let dL = lab.x - pivot;
+  let k = max(contrast, 0.0);
+  let shapedDL = (dL * k) / (1.0 + abs(dL) * max(k - 1.0, 0.0) * 0.85);
+  lab.x = max(0.0, pivot + shapedDL);
+  let sat = max(saturation, 0.0);
+  lab.y = lab.y * sat;
+  lab.z = lab.z * sat;
+  let shadowW = 1.0 - smoothstep(0.0, 0.55, lab.x);
+  let highlightW = smoothstep(0.55, 1.0, lab.x);
+  let midW = 1.0 - shadowW - highlightW;
+  if (shadowsTint.w != 0.0) {
+    let stLab = cgLinearToOklab32(max(shadowsTint.rgb, vec3<f32>(0.0)));
+    lab.y += stLab.y * (shadowW * shadowsTint.w * 0.5);
+    lab.z += stLab.z * (shadowW * shadowsTint.w * 0.5);
+  }
+  if (midtonesTint.w != 0.0) {
+    let mtLab = cgLinearToOklab32(max(midtonesTint.rgb, vec3<f32>(0.0)));
+    lab.y += mtLab.y * (midW * midtonesTint.w * 0.5);
+    lab.z += mtLab.z * (midW * midtonesTint.w * 0.5);
+  }
+  if (highlightsTint.w != 0.0) {
+    let htLab = cgLinearToOklab32(max(highlightsTint.rgb, vec3<f32>(0.0)));
+    lab.y += htLab.y * (highlightW * highlightsTint.w * 0.5);
+    lab.z += htLab.z * (highlightW * highlightsTint.w * 0.5);
+  }
+  return cgOklabToLinear32(lab);
+}
+
+//>>ifdef SHADER_F16
+fn luminance(c: vec3<f16>) -> f16 {
+  return dot(c, vec3<f16>(0.2126h, 0.7152h, 0.0722h));
+}
+
+fn applyBCS(color: vec3<f16>, brightness: f16, contrast: f16, saturation: f16) -> vec3<f16> {
+  var c = color + vec3<f16>(brightness);
+  let pivot = vec3<f16>(0.5h);
+  c = mix(pivot, c, vec3<f16>(contrast));
+  let lum = vec3<f16>(luminance(c));
+  c = mix(lum, c, vec3<f16>(saturation));
+  return c;
+}
+
+fn applyTemperatureTint(color: vec3<f16>, temperature: f16, tint: f16) -> vec3<f16> {
+  let tempScale = vec3<f16>(
+    1.0h + temperature * 0.15h,
+    1.0h,
+    1.0h - temperature * 0.15h,
+  );
+  let tintScale = vec3<f16>(
+    1.0h + tint * 0.05h,
+    1.0h - tint * 0.10h,
+    1.0h + tint * 0.05h,
+  );
+  return color * tempScale * tintScale;
+}
+
+fn applyColorBalance(
+  color: vec3<f16>,
+  shadowsTint: vec4<f16>,
+  midtonesTint: vec4<f16>,
+  highlightsTint: vec4<f16>,
+) -> vec3<f16> {
+  let lum = luminance(color);
+  let shadowW = 1.0h - smoothstep(0.0h, 0.5h, lum);
+  let highlightW = smoothstep(0.5h, 1.0h, lum);
+  let midW = 1.0h - shadowW - highlightW;
+  return color
+    + shadowsTint.rgb * (shadowW * shadowsTint.w)
+    + midtonesTint.rgb * (midW * midtonesTint.w)
+    + highlightsTint.rgb * (highlightW * highlightsTint.w);
+}
+
+@fragment
+fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
+  let sampled = textureSample(inputTexture, inputSampler, input.uv).rgb;
+  let oklabMode = params.hdrMode < -0.25;
+  let hdrMode = params.hdrMode > 0.5 || (oklabMode && params.hdrMode > -1.5);
+  var exposed32 = clamp(
+    max(sampled, vec3<f32>(0.0)) * exp2(params.exposure),
+    vec3<f32>(0.0),
+    vec3<f32>(F16_MAX_HDR),
+  );
+  if (hdrMode) {
+    exposed32 = exposed32 / (1.0 + exposed32);
+  }
+  var color: vec3<f16>;
+  if (oklabMode) {
+    let graded32 = applyOklabGrade32(
+      exposed32,
+      params.brightness,
+      params.contrast,
+      params.saturation,
+      params.shadowsTint,
+      params.midtonesTint,
+      params.highlightsTint,
+    );
+    color = applyTemperatureTint(
+      vec3<f16>(clamp(graded32, vec3<f32>(0.0), vec3<f32>(F16_MAX_HDR))),
+      f16(params.temperature),
+      f16(params.tint),
+    );
+  } else {
+    color = vec3<f16>(exposed32);
+    color = applyBCS(
+      color, f16(params.brightness), f16(params.contrast), f16(params.saturation),
+    );
+    color = applyTemperatureTint(
+      color, f16(params.temperature), f16(params.tint),
+    );
+    color = applyColorBalance(
+      color,
+      vec4<f16>(params.shadowsTint),
+      vec4<f16>(params.midtonesTint),
+      vec4<f16>(params.highlightsTint),
+    );
+  }
+  let gamma = f16(max(params.gamma, 0.0001));
+  color = pow(max(color, vec3<f16>(0.0h)), vec3<f16>(1.0h / gamma));
+  if (hdrMode) {
+    let w = clamp(
+      vec3<f32>(color),
+      vec3<f32>(0.0),
+      vec3<f32>(HDR_COMPRESS_MAX),
+    );
+    return vec4<f32>(w / (1.0 - w), 1.0);
+  }
+  color = clamp(color, vec3<f16>(0.0h), vec3<f16>(1.0h));
+  return vec4<f32>(vec3<f32>(color), 1.0);
+}
+//>>else
 // Luminance of a linear-RGB color — Rec.709 coefficients.
 fn luminance(c: vec3<f32>) -> f32 {
   return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -147,7 +326,8 @@ fn applyColorBalance(
 @fragment
 fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   var color = textureSample(inputTexture, inputSampler, input.uv).rgb;
-  let hdrMode = params.hdrMode > 0.5;
+  let oklabMode = params.hdrMode < -0.25;
+  let hdrMode = params.hdrMode > 0.5 || (oklabMode && params.hdrMode > -1.5);
 
   // Exposure in f-stops (2^exposure). A linear-light gain, so it is
   // applied BEFORE the HDR range compression — it means the same thing
@@ -162,19 +342,32 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
     color = c / (1.0 + c);
   }
 
-  // Per-channel brightness / contrast / saturation.
-  color = applyBCS(color, params.brightness, params.contrast, params.saturation);
+  if (oklabMode) {
+    color = applyOklabGrade32(
+      color,
+      params.brightness,
+      params.contrast,
+      params.saturation,
+      params.shadowsTint,
+      params.midtonesTint,
+      params.highlightsTint,
+    );
+    color = applyTemperatureTint(color, params.temperature, params.tint);
+  } else {
+    // Per-channel brightness / contrast / saturation.
+    color = applyBCS(color, params.brightness, params.contrast, params.saturation);
 
-  // White balance temperature + tint shift.
-  color = applyTemperatureTint(color, params.temperature, params.tint);
+    // White balance temperature + tint shift.
+    color = applyTemperatureTint(color, params.temperature, params.tint);
 
-  // Per-tonal-range color balance.
-  color = applyColorBalance(
-    color,
-    params.shadowsTint,
-    params.midtonesTint,
-    params.highlightsTint,
-  );
+    // Per-tonal-range color balance.
+    color = applyColorBalance(
+      color,
+      params.shadowsTint,
+      params.midtonesTint,
+      params.highlightsTint,
+    );
+  }
 
   // Output gamma correction (gamma = 1 for identity).
   color = pow(max(color, vec3<f32>(0.0)), vec3<f32>(1.0 / max(params.gamma, 0.0001)));
@@ -194,3 +387,4 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
 
   return vec4<f32>(color, 1.0);
 }
+//>>endif

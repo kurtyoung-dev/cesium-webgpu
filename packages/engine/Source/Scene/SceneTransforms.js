@@ -289,8 +289,11 @@ SceneTransforms.worldWithEyeOffsetToWindowCoordinates = function (
       clipSpaceConvention,
       positionCC,
     );
+    const isBehindNear = clipSpaceConvention.reverseZ
+      ? positionCC.w <= 0.0 || positionCC.z > positionCC.w
+      : positionCC.z < 0;
     if (
-      positionCC.z < 0 &&
+      isBehindNear &&
       !(camera.frustum instanceof OrthographicFrustum) &&
       !(camera.frustum instanceof OrthographicOffCenterFrustum)
     ) {
@@ -508,7 +511,8 @@ SceneTransforms.drawingBufferToWorldCoordinates = function (
     // Eye-space z from window depth directly (convention-independent —
     // algebraically identical to the previous GL-NDC form
     // `(ndc.z * (near - far) - near - far) * 0.5` when ndc.z = 2*depth - 1).
-    worldCoords.z = -(near + depth * (far - near));
+    const windowT = context.clipSpaceConvention.reverseZ ? 1.0 - depth : depth;
+    worldCoords.z = -(near + windowT * (far - near));
     worldCoords.w = 1.0;
 
     worldCoords = Matrix4.multiplyByVector(

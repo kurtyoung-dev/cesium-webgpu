@@ -245,6 +245,26 @@ export function probeRuntimeCapabilitiesIfRequested(
   return probeDeviceRuntimeCapabilities(device);
 }
 
+export function setDeviceRuntimeCapabilitiesForTest(
+  device: GPUDevice,
+  caps: Partial<WebGPUDeviceRuntimeCapabilities> | null,
+): void {
+  if (caps === null) {
+    _resolvedByDevice.delete(device);
+    _inFlightByDevice.delete(device);
+    return;
+  }
+  _resolvedByDevice.set(
+    device,
+    Object.freeze({
+      transientAttachment: Boolean(caps.transientAttachment),
+      snorm1010102: Boolean(caps.snorm1010102),
+      unalignedCompressedTextures: Boolean(caps.unalignedCompressedTextures),
+      textureComponentSwizzle: Boolean(caps.textureComponentSwizzle),
+    }),
+  );
+}
+
 export function probeDeviceRuntimeCapabilities(
   device: GPUDevice | null | undefined,
 ): Promise<Readonly<WebGPUDeviceRuntimeCapabilities>> {

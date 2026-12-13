@@ -1,11 +1,13 @@
+/// <reference types="@webgpu/types" />
 /**
- * Invert a column-major 4×4 matrix in-place into `result`. Matches the
- * algorithm used by Cesium's `Matrix4.inverse`. Imported as a standalone
- * function to avoid cross-module Matrix4 import coupling — this file is
- * already a TS-compiled unit with no Matrix4 dependency.
+ * Matrix inversion, Halton low-discrepancy sequence, Jimenez interleaved
+ * gradient noise (IGN) sub-pixel jitter, and scratch projection-matrix jitter
+ * helpers for `WebGPUTAAEffect`.
  *
- * Returns `result`; throws if the matrix is singular (non-invertible).
+ * @private
+ * @module WebGPUTAAMath
  */
+
 export function _invertMatrix4(
   m: ArrayLike<number>,
   result: Float64Array,
@@ -137,7 +139,6 @@ export function _invertMatrix4(
 
   const det = src0 * dst0 + src1 * dst1 + src2 * dst2 + src3 * dst3;
   if (!Number.isFinite(det) || Math.abs(det) < 1e-20) {
-    // Degenerate — fall back to identity so the TAA shader doesn't NaN.
     result[0] = 1;
     result[1] = 0;
     result[2] = 0;
@@ -177,13 +178,6 @@ export function _invertMatrix4(
   return result;
 }
 
-/**
- * Halton sequence evaluator — low-discrepancy quasi-random sequence
- * for sub-pixel jitter offsets. Uses bases 2 and 3 (standard for TAA).
- *
- * Exported for debug visualizations; the TAA jitter path itself uses
- * `ignJitter`.
- */
 export function halton(index: number, base: number): number {
   let result = 0;
   let f = 1 / base;
@@ -196,73 +190,13 @@ export function halton(index: number, base: number): number {
   return result;
 }
 
-/**
- * Interleaved gradient noise jitter — the TAA sub-pixel jitter generator.
- *
- * The same formula as the WGSL `csm_stochasticDither` chunk, so the spatial
- * and temporal noise pattern is consistent between CPU-side TAA jitter and
- * GPU-side stochastic alpha-test rendering: foliage and particle dither then
- * see the same noise distribution as the camera jitter accumulating it.
- *
- * Halton 2/3 is low-discrepancy but temporally correlated — samples N and
- * N+1 land near each other in the unit square, so adjacent-frame jitter
- * offsets are correlated and TAA accumulation carries structured residual
- * error that reads as mild ghosting on edges. Interleaved gradient noise has
- * a blue-noise spectrum, so successive samples at the same pixel are nearly
- * uncorrelated and temporal averaging converges faster with less residual.
- *
- * Returns a value in [0, 1), matching Halton's range, so the caller's
- * `(x - 0.5)` centering math is unaffected.
- *
- * The seed combines a spatial term — the call site uses one `index` per
- * frame, so the frame index and sample axis are packed into the noise
- * coordinates — with a frame-counter offset for temporal decorrelation.
- *
- * References:
- *   - Jorge Jimenez, "Next Generation Post Processing in Call of Duty:
- *     Advanced Warfare" (SIGGRAPH 2014) — the interleaved gradient noise
- *     formula.
- *
- * @param frameIndex Frame counter; advances every render frame
- * @param axis 0 for X jitter, 1 for Y jitter — uses different noise
- *   coordinates so X and Y are uncorrelated within a frame
- * @returns jitter sample in [0, 1)
- */
 export function ignJitter(frameIndex: number, axis: number): number {
-  // IGN(x, y) = fract(52.9829189 * fract(0.06711056 * x + 0.00583715 * y))
-  // Standard Jimenez IGN formula matching csm_stochasticDither.wgsl.
-  // We use a proper fract() helper because JS `%` is remainder, not
-  // modulo — for negative inputs it behaves differently from WGSL
-  // fract(). Inputs here are always positive but the helper keeps
-  // semantics clean if future callers pass negative seeds.
-  //
-  // Coordinate seeding: frameIndex maps to `x`; axis (0 for X jitter,
-  // 1 for Y) maps to `y`, with a per-frame golden-ratio offset added
-  // so the X/Y pair is decorrelated within a frame and across frames.
   const fract = (v: number): number => v - Math.floor(v);
   const x = frameIndex;
   const y = axis * 73.0 + frameIndex * 1.6180339887;
   return fract(52.9829189 * fract(0.06711056 * x + 0.00583715 * y));
 }
 
-/**
- * Apply a TAA sample offset to a scratch projection matrix.
- *
- * This is expressed as a clip-space translation instead of hard-coding
- * perspective-only elements [8]/[9]: row0 -= jitterX * row3 and
- * row1 += jitterY * row3. It therefore works for both perspective and
- * orthographic projections. The opposite Y operation accounts for WebGPU's
- * top-left framebuffer/UV origin, so subtracting `resolveJitterUvY` in the
- * resolve shader samples the same sub-pixel location rasterization produced.
- *
- * The caller must use a scratch matrix and restore it after UniformState has
- * cloned the value. The persistent camera-frustum projection must never be
- * passed here.
- *
- * @param projection Mutable column-major scratch projection.
- * @param jitterNdcX Horizontal sample offset in NDC units.
- * @param jitterNdcY Vertical sample offset in NDC units.
- */
 export function applyProjectionJitterToScratch(
   projection: { [index: number]: number },
   jitterNdcX: number,

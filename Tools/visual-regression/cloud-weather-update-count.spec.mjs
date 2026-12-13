@@ -76,6 +76,7 @@ const REAL = [
   "CloudVolumetrics",
   "CloudVolumetricCacheControls",
   "CloudSpatialProxyControls",
+  "CloudRegionalControls",
   "CloudRenderMode",
   "CloudType",
   "CloudWeatherFallback",
@@ -139,6 +140,14 @@ const STUBBED = new Map(
       "billboard vertex shader source, used only when commands are built",
     CloudNoiseFS: "noise texture shader source, used only on the draw path",
     CloudNoiseVS: "noise texture shader source, used only on the draw path",
+    CloudOctreeIndex:
+      "billboard octree culling index, skipped for volumetric decks and unrelated to weather ticks",
+    PMTilesHydroArchive:
+      "optional hydrography archive loader on Globe, unrelated to the cloud tick",
+    ToroidalHydroClipmap:
+      "optional toroidal hydrography clipmap on Globe, unrelated to the cloud tick",
+    AtmosphericEffects:
+      "optional regional weather column coupling, off by default and unrelated to the cloud tick count",
     WeatherProvider:
       "the weather data provider behind CloudWeatherState; the tick is counted at the state's update",
     SynopticWeatherSource:
@@ -304,6 +313,16 @@ const FRAME_STUB_REASONS = {
     "Billboard shader text is not compiled by this update-count fixture.",
   "Shaders/CloudNoiseFS.js": "No WebGL cloud noise draw is executed.",
   "Shaders/CloudNoiseVS.js": "No WebGL cloud noise draw is executed.",
+  "Scene/CloudCollectionHelpers.js":
+    "Billboard vertex/command helpers are outside the weather update-count assertion.",
+  "Scene/CloudOctreeIndex.js":
+    "Billboard spatial octree index is skipped on volumetric decks.",
+  "Scene/PMTilesHydroArchive.ts":
+    "Optional hydrography archive streaming is unrelated to cloud weather ticks.",
+  "Scene/ToroidalHydroClipmap.ts":
+    "Optional toroidal hydrography clipmap is unrelated to cloud weather ticks.",
+  "Scene/AtmosphericEffects.js":
+    "Optional regional weather column coupling is off by default and does not tick WeatherProvider.",
 };
 
 function assertFrameImports({
@@ -942,7 +961,7 @@ const GLOBE_BEGIN_FRAME_CALL =
 const COLLECTION_UPDATE_CALL =
   "      this._updateWeather(frameState);\n      if (";
 const COLLECTION_RENDERER_GATE =
-  "      defined(\n        frameState.context?.getFeatureRenderer?.(";
+  "      defined(\n        frameState.context?.getFeatureRenderer?.(\n          FeatureRendererKey.CLOUD_COLLECTION,";
 const PRIMITIVES_UPDATE_CALL = "    scene._primitives.update(frameState);";
 const EXECUTOR_LAST_IMPORT = 'import SceneMode from "./SceneMode.js";';
 const EXECUTOR_GLOBE_RENDER = "    scene._globe.render(frameState);\n  }\n";

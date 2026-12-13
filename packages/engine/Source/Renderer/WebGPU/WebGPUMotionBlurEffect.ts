@@ -24,8 +24,12 @@
  * @module WebGPUMotionBlurEffect
  */
 
-import type { PostProcessEffect } from "./WebGPUPostProcessEffects.js";
+import {
+  createRenderPipelinePreferAsync,
+  type PostProcessEffect,
+} from "./WebGPUPostProcessEffects.js";
 import MotionBlurSource from "../../Shaders/WebGPU/PostProcess/MotionBlur.js";
+import { isDeviceReverseZ } from "./WebGPUDeviceInvalidationBus.js";
 import {
   makeBindGroupLayout,
   uniformBuffer,
@@ -72,6 +76,7 @@ export class WebGPUMotionBlurEffect implements PostProcessEffect {
 
   private _device: GPUDevice | null = null;
   private _pipeline: GPURenderPipeline | null = null;
+  private _pipelineEpoch = 0;
   private _bindGroupLayout: GPUBindGroupLayout | null = null;
   private _paramsBuffer: GPUBuffer | null = null;
   private _paramsScratch = new Float32Array(PARAMS_FLOATS);
@@ -107,6 +112,9 @@ export class WebGPUMotionBlurEffect implements PostProcessEffect {
   private _inverseCurrentVpRte = new Float64Array(16);
   private _cameraDelta: [number, number, number] = [0, 0, 0];
   private _motionVectorsValid = false;
+  private _depthModeOverride: number | null = null;
+  private _frustumNear = 0.1;
+  private _frustumFar = 1.0e8;
 
   constructor(config: MotionBlurConfig = {}) {
     this._intensity = config.intensity ?? 1.0;
@@ -144,7 +152,7 @@ export class WebGPUMotionBlurEffect implements PostProcessEffect {
 
     this._bindGroupLayout = makeBindGroupLayout(device, "MotionBlur_BGL", [
       texture(0, Stage.FRAGMENT),
-      texture(1, Stage.FRAGMENT, { sampleType: "depth" }),
+      texture(1, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
       sampler(2, Stage.FRAGMENT),
       uniformBuffer(3, Stage.FRAGMENT),
       texture(4, Stage.FRAGMENT),
@@ -156,21 +164,33 @@ export class WebGPUMotionBlurEffect implements PostProcessEffect {
       code: MotionBlurSource,
     });
 
-    this._pipeline = device.createRenderPipeline({
-      label: "MotionBlur_Pipeline",
-      layout: device.createPipelineLayout({
-        bindGroupLayouts: [this._bindGroupLayout],
-      }),
-      vertex: { module: shaderModule, entryPoint: "vertexMain" },
-      fragment: {
-        module: shaderModule,
-        entryPoint: "fragmentMain",
-        targets: [{ format }],
+    const epoch = ++this._pipelineEpoch;
+    this._pipeline = null;
+    createRenderPipelinePreferAsync(
+      device,
+      {
+        label: "MotionBlur_Pipeline",
+        layout: device.createPipelineLayout({
+          bindGroupLayouts: [this._bindGroupLayout],
+        }),
+        vertex: { module: shaderModule, entryPoint: "vertexMain" },
+        fragment: {
+          module: shaderModule,
+          entryPoint: "fragmentMain",
+          targets: [{ format }],
+        },
+        primitive: { topology: "triangle-list" },
       },
-      primitive: { topology: "triangle-list" },
-    });
+      (p) => {
+        if (this._pipelineEpoch === epoch) {
+          this._pipeline = p;
+        }
+      },
+    );
 
-    this._allocateOutput(width, height, format);
+    if (!this.useSharedOutputTarget) {
+      this._allocateOutput(width, height, format);
+    }
 
     // 1x1 zero rg16float velocity placeholder (matches the model MRT format).
     const placeholderTex = device.createTexture({
@@ -212,6 +232,21 @@ export class WebGPUMotionBlurEffect implements PostProcessEffect {
     this._maxBlurPx = px;
   }
 
+  /** Supply explicit scene depth mode and frustum bracket when available. */
+  setDepthMode(mode: number, near?: number, far?: number): void {
+    this._depthModeOverride = mode;
+    if (
+      typeof near === "number" &&
+      typeof far === "number" &&
+      Number.isFinite(near) &&
+      Number.isFinite(far) &&
+      far > near
+    ) {
+      this._frustumNear = near;
+      this._frustumFar = far;
+    }
+  }
+
   /**
    * Push motion-vector matrices + camera delta from the caller (Scene.js
    * pulling from `UniformState`). Mirrors `WebGPUTAAEffect.updateMotionVectorParams`.
@@ -236,12 +271,19 @@ export class WebGPUMotionBlurEffect implements PostProcessEffect {
     this._motionVectorsValid = valid;
   }
 
+  useSharedOutputTarget = false;
+
+  get intensity(): number {
+    return this._intensity;
+  }
+
   execute(
     encoder: GPUCommandEncoder,
     sourceView: GPUTextureView,
     depthView: GPUTextureView | null,
     _sampler: GPUSampler,
     velocityView: GPUTextureView | null = null,
+    outputTargetView?: GPUTextureView | null,
   ): GPUTextureView {
     if (
       !this._device ||
@@ -250,13 +292,16 @@ export class WebGPUMotionBlurEffect implements PostProcessEffect {
       !this._sampler ||
       !this._depthSampler ||
       !this._bindGroupLayout ||
-      !this._outputView ||
       !depthView ||
       this._intensity <= 0.0
     ) {
       // No usable input / inert config — pass the source through unchanged.
       return sourceView;
     }
+    if (!outputTargetView && !this._outputView) {
+      this._allocateOutput(this._width, this._height, this._format);
+    }
+    const targetView = outputTargetView ?? this._outputView!;
 
     const velocityBindView = velocityView ?? this._velocityPlaceholderView;
     if (!velocityBindView) {
@@ -270,16 +315,25 @@ export class WebGPUMotionBlurEffect implements PostProcessEffect {
     p[3] = this._sampleCount;
     const u32View = this._paramsU32;
     u32View[4] = this._motionVectorsValid ? 1 : 0;
+    const depthMode =
+      this._depthModeOverride ??
+      (isDeviceReverseZ(this._device) === true ? 2.0 : 0.0);
     p[5] = this._maxBlurPx;
-    p[6] = 0;
-    p[7] = 0;
-    for (let i = 0; i < 16; i++) p[8 + i] = this._currentVpRte[i];
-    for (let i = 0; i < 16; i++) p[24 + i] = this._previousVpRte[i];
-    for (let i = 0; i < 16; i++) p[40 + i] = this._inverseCurrentVpRte[i];
+    p[6] = depthMode;
+    p[7] = this._frustumNear;
+    for (let i = 0; i < 16; i++) {
+      p[8 + i] = this._currentVpRte[i];
+    }
+    for (let i = 0; i < 16; i++) {
+      p[24 + i] = this._previousVpRte[i];
+    }
+    for (let i = 0; i < 16; i++) {
+      p[40 + i] = this._inverseCurrentVpRte[i];
+    }
     p[56] = this._cameraDelta[0];
     p[57] = this._cameraDelta[1];
     p[58] = this._cameraDelta[2];
-    p[59] = 0;
+    p[59] = this._frustumFar;
     this._device.queue.writeBuffer(this._paramsBuffer, 0, p);
 
     let bg: GPUBindGroup | null = null;
@@ -320,7 +374,7 @@ export class WebGPUMotionBlurEffect implements PostProcessEffect {
       label: "MotionBlur_Pass",
       colorAttachments: [
         {
-          view: this._outputView,
+          view: targetView,
           loadOp: "clear",
           storeOp: "store",
           clearValue: { r: 0, g: 0, b: 0, a: 1 },
@@ -332,10 +386,11 @@ export class WebGPUMotionBlurEffect implements PostProcessEffect {
     pass.draw(3, 1, 0, 0);
     pass.end();
 
-    return this._outputView;
+    return targetView;
   }
 
   destroy(): void {
+    this._pipelineEpoch++;
     this._outputTex?.destroy();
     this._outputTex = null;
     this._outputView = null;
@@ -354,7 +409,9 @@ export class WebGPUMotionBlurEffect implements PostProcessEffect {
     height: number,
     format: GPUTextureFormat,
   ): void {
-    if (!this._device) return;
+    if (!this._device) {
+      return;
+    }
     this._outputTex?.destroy();
     this._outputTex = this._device.createTexture({
       label: "MotionBlur_Output",

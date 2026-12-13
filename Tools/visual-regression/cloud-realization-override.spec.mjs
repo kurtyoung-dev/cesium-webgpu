@@ -869,23 +869,12 @@ test("E2 the flag gate made unreachable turns B and D red", async () => {
 
 // ── F. The renderer's side ──────────────────────────────────────────────────
 
+import { readCloudRendererFamilySourceSync } from "./lib/cloud-renderer-family-source.mjs";
+
 const RENDERER_TS =
   "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts";
-const rendererSource = [
-  "WebGPUProceduralCloudRenderer.ts",
-  // The renderer's moved declarations live in these companions.
-  "WebGPUCloudCacheTypes.ts",
-  "WebGPUCloudBindGroupFactory.ts",
-  "WebGPUCloudDestroyLifecycle.ts",
-  "WebGPUCloudTemporalAndAttachments.ts",
-  "WebGPUCloudRegionalAndWeatherTextures.ts",
-  "WebGPUCloudShadowDispatch.ts",
-  "WebGPUCloudCompositeAndMaskPass.ts",
-]
-  .map((file) =>
-    readSource(path.posix.join(path.posix.dirname(RENDERER_TS), file)),
-  )
-  .join("\n");
+void RENDERER_TS;
+const rendererSource = readCloudRendererFamilySourceSync();
 
 // The release strip itself, not a re-typed copy of it, loaded only by the tests
 // that need it.
@@ -1076,17 +1065,23 @@ test("F2 after the release build's pragma strip, neither the resolver nor the pu
   assert.throws(() => assertPublishWiring(released), assert.AssertionError);
 });
 
-/** Lines of the frame-prepare function, trimmed. */
-function prepareLines(source) {
-  const header = "export function prepareCloudFrameAndEncodeMask(";
+function sliceFunctionBody(source, header) {
   const start = source.indexOf(header);
-  assert.ok(
-    start >= 0,
-    "prepareCloudFrameAndEncodeMask is not in the renderer",
-  );
+  assert.ok(start >= 0, `${header} is not in the renderer`);
   const rest = source.slice(start + header.length);
-  const end = rest.search(/\n(?:export )?function /);
-  const body = end < 0 ? rest : rest.slice(0, end);
+  const end = rest.search(/\n(?:export )?(?:function|interface|type|const) /);
+  return end < 0 ? rest : rest.slice(0, end);
+}
+
+/** Lines of the frame-prepare and composite functions, trimmed. */
+function prepareLines(source) {
+  const body = [
+    "export function prepareCloudFrameAndEncodeMask(",
+    "export function packAndUploadCloudFrameUniforms",
+    "export function runCloudLateCompositeAndShadow(",
+  ]
+    .map((header) => sliceFunctionBody(source, header))
+    .join("\n");
   return body.split("\n").map((line) => line.trim());
 }
 
@@ -1248,7 +1243,7 @@ test("F4 each renderer mutant turns F1 or F3 red", async () => {
       "    device.queue.writeBuffer(cache.uniformBuffer!, 0, data);",
       "    data[74] = data[74] | 0;\n    device.queue.writeBuffer(cache.uniformBuffer!, 0, data);",
     ],
-    ["executeSerial never advances", "        cache.executeSerial++;\n", ""],
+    ["executeSerial never advances", "    cache.executeSerial++;\n", ""],
   ];
   for (const [name, anchor, replacement] of pinMutants) {
     // Mutated outside the throws check, so a lost anchor fails loudly instead
@@ -1264,9 +1259,9 @@ test("F4 each renderer mutant turns F1 or F3 red", async () => {
   // it, moved ahead of the composite close must turn F3 red. Moving the return
   // with it keeps the "next line returns" pin above satisfied, so only the
   // order check can kill this mutant.
-  const advance = "        cache.executeSerial++;\n        return true;\n";
+  const advance = "    cache.executeSerial++;\n    return true;\n";
   const compositeClose =
-    "\n        stages.endStage(CloudCpuStage.COMPOSITE);\n        compositeStageOpen = false;\n";
+    "\n    stages.endStage(CloudCpuStage.COMPOSITE);\n    compositeStageOpen = false;\n";
   const unadvanced = mutateRenderer(advance, "");
   assert.equal(
     unadvanced.split(compositeClose).length,
@@ -1284,8 +1279,8 @@ test("F4 each renderer mutant turns F1 or F3 red", async () => {
     () =>
       assertRendererWiring(
         mutateRenderer(
-          "        cache.startupPreviewDrawn ||= cache.usingStartupPreview;\n",
-          "        if (cache.startupPreviewDrawn) { return false; }\n        cache.startupPreviewDrawn ||= cache.usingStartupPreview;\n",
+          "    cache.startupPreviewDrawn ||= cache.usingStartupPreview;\n",
+          "    if (cache.startupPreviewDrawn) { return false; }\n    cache.startupPreviewDrawn ||= cache.usingStartupPreview;\n",
         ),
       ),
     assert.AssertionError,

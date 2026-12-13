@@ -247,3 +247,46 @@ export function packOceanVesselWakes(
 
   return count;
 }
+
+/** @internal */
+export interface ScrollingWakeStepResult {
+  readonly deltaEastM: number;
+  readonly deltaNorthM: number;
+  readonly scrollTexelsX: number;
+  readonly scrollTexelsY: number;
+  readonly decayFactor: number;
+  readonly shelterScale: number;
+}
+
+/**
+ * Computes camera-anchored world scrolling offsets and EDT coastal shelter
+ * attenuation for persistent `rgba16float` Kelvin wake fields.
+ *
+ * @internal
+ */
+export function computeScrollingWakeStep(
+  prevAnchorM: { readonly x: number; readonly y: number },
+  currAnchorM: { readonly x: number; readonly y: number },
+  gridExtentM: number,
+  resolution: number,
+  dtSeconds: number,
+  shelterFactor: number = 1.0,
+): ScrollingWakeStepResult {
+  const safeExt = Math.max(1.0, gridExtentM);
+  const safeRes = Math.max(1, resolution);
+  const deltaEastM = currAnchorM.x - prevAnchorM.x;
+  const deltaNorthM = currAnchorM.y - prevAnchorM.y;
+  const texelsPerMeter = safeRes / safeExt;
+  const dt = Math.max(0.0, Math.min(1.0, dtSeconds));
+  const shelterScale = Math.max(0.04, Math.min(1.0, shelterFactor));
+  // Faster viscous decay when sheltered near harbors/headlands
+  const decayRate = 0.045 + (1.0 - shelterScale) * 0.14;
+  return {
+    deltaEastM,
+    deltaNorthM,
+    scrollTexelsX: deltaEastM * texelsPerMeter,
+    scrollTexelsY: deltaNorthM * texelsPerMeter,
+    decayFactor: Math.exp(-decayRate * dt),
+    shelterScale,
+  };
+}

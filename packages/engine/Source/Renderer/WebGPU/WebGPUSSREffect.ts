@@ -31,9 +31,7 @@
  * @private
  */
 import SSRShaderWGSL from "../../Shaders/WebGPU/PostProcess/ScreenSpaceReflections.js";
-// Hand-tuned f16 variant, selected when the
-// context opts in via `useShaderF16` AND the device granted `shader-f16`.
-import SSRShaderF16WGSL from "../../Shaders/WebGPU/PostProcess/ScreenSpaceReflections_f16.js";
+import { resolvePostProcessF16Source } from "./WebGPUPostProcessF16Templates.js";
 import {
   makeBindGroupLayout,
   uniformBuffer,
@@ -42,6 +40,58 @@ import {
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
+import { isDeviceReverseZ } from "./WebGPUDeviceInvalidationBus.js";
+import {
+  createSSRTemporalFilterState,
+  destroySSRTemporalFilterState,
+  executeSSRTemporalResolve,
+  resolveSSRIntermediateOutputView,
+  type SSRTemporalFilterState,
+} from "./WebGPUSSRTemporalFilter.js";
+import { computeSsrEnvMapHandover } from "./WebGPUOceanTypes.js";
+
+export interface AltitudeScaledSsrInput {
+  altitudeMeters: number;
+  baseMaxDistance: number;
+  baseReflectionStrength: number;
+  enabled?: boolean;
+}
+
+export interface AltitudeScaledSsrResult {
+  maxDistance: number;
+  reflectionStrength: number;
+  ssrWeight: number;
+  envMapWeight: number;
+}
+
+/**
+ * Scales SSR march reach and grazing reflection strength by camera altitude
+ * so sea-level views preserve full screen-space fidelity while higher flight
+ * altitudes hand off cleanly to sky/cloud environment probes.
+ */
+export function computeAltitudeScaledSsrParams(
+  input: AltitudeScaledSsrInput,
+): AltitudeScaledSsrResult {
+  if (input.enabled !== true) {
+    return {
+      maxDistance: input.baseMaxDistance,
+      reflectionStrength: input.baseReflectionStrength,
+      ssrWeight: 1.0,
+      envMapWeight: 0.0,
+    };
+  }
+  const handover = computeSsrEnvMapHandover(
+    input.altitudeMeters,
+    0.08,
+    input.baseMaxDistance,
+  );
+  return {
+    maxDistance: handover.effectiveSsrMaxDistanceMeters,
+    reflectionStrength: input.baseReflectionStrength * handover.ssrWeight,
+    ssrWeight: handover.ssrWeight,
+    envMapWeight: handover.envMapWeight,
+  };
+}
 
 // AUDIT_2026_05_02 B.15 — bumped from 44 to 48 for the new `flags: vec4`
 // trailing field in SSRUniforms (hasNormalGBuffer flag).
@@ -56,7 +106,9 @@ interface SSRBindGroupEntry {
 }
 
 export interface SSRCache {
+  device: GPUDevice | null;
   pipeline: GPURenderPipeline | null;
+  pipelineEpoch: number;
   pipelineLayout: GPUPipelineLayout | null;
   pipelineFormat: GPUTextureFormat | null;
   useShaderF16: boolean;
@@ -72,12 +124,15 @@ export interface SSRCache {
   width: number;
   height: number;
   warnedNoNormalGBuffer: boolean;
+  temporalFilter?: SSRTemporalFilterState;
 }
 
 function ensureSSRCache(context: CesiumGraphicsContext): SSRCache {
   if (!context._ssrCache) {
     context._ssrCache = {
+      device: null,
       pipeline: null,
+      pipelineEpoch: 0,
       pipelineLayout: null,
       pipelineFormat: null,
       useShaderF16: false,
@@ -106,7 +161,6 @@ function initializeSSRPipeline(
 ): void {
   if (
     cache.initialized &&
-    cache.pipeline &&
     cache.pipelineFormat === targetFormat &&
     cache.useShaderF16 === useShaderF16
   ) {
@@ -116,7 +170,7 @@ function initializeSSRPipeline(
   if (!cache.bindGroupLayout) {
     cache.bindGroupLayout = makeBindGroupLayout(device, "SSR BGL", [
       texture(0, Stage.FRAGMENT),
-      texture(1, Stage.FRAGMENT),
+      texture(1, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
       texture(2, Stage.FRAGMENT),
       sampler(3, Stage.FRAGMENT),
       uniformBuffer(4, Stage.FRAGMENT),
@@ -137,10 +191,12 @@ function initializeSSRPipeline(
   // within tolerance. Default path (useShaderF16 false) is byte-identical.
   const shaderModule = device.createShaderModule({
     label: useShaderF16 ? "SSR shader (f16)" : "SSR shader",
-    code: useShaderF16 ? SSRShaderF16WGSL : SSRShaderWGSL,
+    code: resolvePostProcessF16Source(SSRShaderWGSL, useShaderF16),
   });
 
-  cache.pipeline = device.createRenderPipeline({
+  const epoch = ++cache.pipelineEpoch;
+  cache.pipeline = null;
+  const pipelineDesc: GPURenderPipelineDescriptor = {
     label: "SSR pipeline",
     layout: cache.pipelineLayout,
     vertex: { module: shaderModule, entryPoint: "vertexMain" },
@@ -150,7 +206,31 @@ function initializeSSRPipeline(
       targets: [{ format: targetFormat }],
     },
     primitive: { topology: "triangle-list" },
-  });
+  };
+  if (typeof device.createRenderPipelineAsync === "function") {
+    const pending = device.createRenderPipelineAsync(pipelineDesc);
+    if (
+      pending &&
+      typeof (pending as Promise<GPURenderPipeline>).then === "function"
+    ) {
+      pending
+        .then((p) => {
+          if (cache.pipelineEpoch === epoch) {
+            cache.pipeline = p;
+          }
+        })
+        .catch((err) => {
+          console.error(
+            "[CesiumJS:PostProcess] Async SSR pipeline failed:",
+            err,
+          );
+        });
+    } else if (pending) {
+      cache.pipeline = pending as unknown as GPURenderPipeline;
+    }
+  } else {
+    cache.pipeline = device.createRenderPipeline(pipelineDesc);
+  }
 
   if (!cache.sampler) {
     cache.sampler = device.createSampler({
@@ -174,25 +254,24 @@ function initializeSSRPipeline(
   cache.initialized = true;
 }
 
-function ensureNormalTexture(
-  device: GPUDevice,
-  cache: SSRCache,
-  width: number,
-  height: number,
-): void {
-  if (cache.normalTexture && cache.width === width && cache.height === height)
+function ensureNormalTexture(device: GPUDevice, cache: SSRCache): void {
+  if (cache.normalTexture) {
     return;
+  }
 
-  cache.normalTexture?.destroy();
   cache.normalTexture = device.createTexture({
     label: "SSR normal placeholder",
-    size: [width, height],
+    size: [1, 1],
     format: "rgba8unorm",
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
   });
+  device.queue?.writeTexture?.(
+    { texture: cache.normalTexture },
+    new Uint8Array(4),
+    { bytesPerRow: 4 },
+    { width: 1, height: 1 },
+  );
   cache.normalView = cache.normalTexture.createView();
-  cache.width = width;
-  cache.height = height;
 }
 
 /**
@@ -207,46 +286,58 @@ export function executeSSR(
   normalTextureView: GPUTextureView | null,
   outputView: GPUTextureView,
   scene: CesiumScene,
+  outputFormat?: GPUTextureFormat,
 ): boolean {
   const device = context._device;
-  if (!device) return false;
+  if (!device) {
+    return false;
+  }
 
-  const cache = ensureSSRCache(context);
+  let cache = ensureSSRCache(context);
+  if (cache.device && cache.device !== device) {
+    destroySSRResources(context);
+    cache = ensureSSRCache(context);
+  }
+  cache.device = device;
   // Use f16 only when opted in and device-supported.
   const hasF16 =
     context.hasFeature?.("shader-f16") ??
     device.features?.has?.("shader-f16" as GPUFeatureName) ??
     false;
   const useF16 = !!context.useShaderF16 && hasF16;
-  // SSR writes into the post-tonemap presentation or compositor ping target,
-  // never directly into the HDR scene framebuffer.
-  const targetFormat = context.presentationFormat ?? "bgra8unorm";
+  // SSR writes into an explicit HDR/post target when supplied (`rgba16float`),
+  // otherwise into the post-tonemap presentation target (`presentationFormat`).
+  const defaultTargetFormat = context.presentationFormat ?? "bgra8unorm";
+  const targetFormat = outputFormat ?? defaultTargetFormat;
   initializeSSRPipeline(device, cache, targetFormat, useF16);
 
   const canvas = context._canvas;
   const w = canvas?.width ?? 1920;
   const h = canvas?.height ?? 1080;
+  const temporalEnabled =
+    (scene as unknown as { ssrTemporalDenoise?: boolean })
+      .ssrTemporalDenoise === true;
+  const halfRes =
+    temporalEnabled &&
+    (scene as unknown as { ssrHalfResolution?: boolean }).ssrHalfResolution ===
+      true;
+  const marchW = halfRes ? Math.max(1, w >> 1) : w;
+  const marchH = halfRes ? Math.max(1, h >> 1) : h;
 
-  // Use provided normal texture or fallback placeholder. The placeholder
-  // is uninitialized — SSR will sample garbage and produce noise rather
-  // than reflections. A real normal G-buffer for this path awaits the
-  // depth-prepass and normal G-buffer foundation work. Surface this
-  // once so users don't think SSR is broken — they're seeing the
-  // documented placeholder behavior.
+  // Use provided normal texture or a zeroed 1x1 placeholder when no G-buffer
+  // view is supplied (`ssr.flags.x === 0` reconstructs normals from depth).
   let normalView = normalTextureView;
   if (!normalView) {
     if (!cache.warnedNoNormalGBuffer) {
       cache.warnedNoNormalGBuffer = true;
       //>>includeStart('debug', pragmas.debug);
       console.warn(
-        "[CesiumJS:webgpu] Screen-space reflections enabled without a normal G-buffer. " +
-          "SSR will sample an uninitialized placeholder and produce noise. " +
-          "No normal G-buffer was available for this view. " +
-          "Set `scene.screenSpaceReflections = false` to avoid the placeholder noise.",
+        "[CesiumJS:webgpu] Screen-space reflections enabled without a normal G-buffer; " +
+          "reconstructing surface normals from depth.",
       );
       //>>includeEnd('debug');
     }
-    ensureNormalTexture(device, cache, w, h);
+    ensureNormalTexture(device, cache);
     normalView = cache.normalView!;
   }
 
@@ -258,7 +349,9 @@ export function executeSSR(
   // projection (mat4, 16 floats)
   const proj = us?.projection;
   if (proj) {
-    for (let i = 0; i < 16; i++) data[offset++] = proj[i];
+    for (let i = 0; i < 16; i++) {
+      data[offset++] = proj[i];
+    }
   } else {
     offset += 16;
   }
@@ -266,20 +359,37 @@ export function executeSSR(
   // inverseProjection (mat4, 16 floats)
   const invProj = us?.inverseProjection;
   if (invProj) {
-    for (let i = 0; i < 16; i++) data[offset++] = invProj[i];
+    for (let i = 0; i < 16; i++) {
+      data[offset++] = invProj[i];
+    }
   } else {
     offset += 16;
   }
 
   // resolution (vec4)
-  data[offset++] = w;
-  data[offset++] = h;
-  data[offset++] = 1.0 / w;
-  data[offset++] = 1.0 / h;
+  data[offset++] = marchW;
+  data[offset++] = marchH;
+  data[offset++] = 1.0 / marchW;
+  data[offset++] = 1.0 / marchH;
+
+  const eyeHeightM =
+    (
+      frameState.camera as unknown as {
+        positionCartographic?: { height?: number };
+      }
+    )?.positionCartographic?.height ?? 0.0;
+  const scaledSsr = computeAltitudeScaledSsrParams({
+    altitudeMeters: eyeHeightM,
+    baseMaxDistance: scene.ssrMaxDistance ?? 200.0,
+    baseReflectionStrength: scene.ssrReflectionStrength ?? 0.5,
+    enabled:
+      (scene as unknown as { ssrAltitudeScaled?: boolean })
+        .ssrAltitudeScaled === true,
+  });
 
   // params (vec4): maxDistance, thickness, maxSteps, stride. See the file
   // header for how the march budget is sized.
-  data[offset++] = scene.ssrMaxDistance ?? 200.0;
+  data[offset++] = scaledSsr.maxDistance;
   data[offset++] = scene.ssrThickness ?? 0.5;
   data[offset++] = scene.ssrMaxSteps ?? 96.0;
   data[offset++] = scene.ssrStride ?? 2.0;
@@ -287,7 +397,7 @@ export function executeSSR(
   // params2 (vec4): fadeScreenEdge, fadeDistance, reflectionStrength, fresnelPower
   data[offset++] = 0.1;
   data[offset++] = 1.0;
-  data[offset++] = scene.ssrReflectionStrength ?? 0.5;
+  data[offset++] = scaledSsr.reflectionStrength;
   data[offset++] = 5.0;
 
   // AUDIT_2026_05_02 B.15 — flags.x = hasNormalGBuffer flag. When the
@@ -306,19 +416,27 @@ export function executeSSR(
   // per-frame `useLogDepth` are on and a valid encode frustum is stashed;
   // otherwise the lanes stay zero and the fragment stage keeps the
   // hyperbolic path. SSR is off by default either way.
-  const logActive = isWebGPULogDepthActive(
-    context as unknown as { _logDepthWriteEnabled?: boolean },
-    frameState as unknown as { useLogDepth?: boolean },
-  );
+  const logActive =
+    isWebGPULogDepthActive(
+      context as unknown as { _logDepthWriteEnabled?: boolean },
+      frameState as unknown as { useLogDepth?: boolean },
+    ) === true;
   const encNF = (
     us as unknown as { _logDepthEncodeNearFar?: ArrayLike<number> }
   )?._logDepthEncodeNearFar;
   const armLog = logActive && !!encNF && encNF[1] > encNF[0];
-  data[offset++] = armLog ? 1.0 : 0.0;
+  const revZ =
+    !armLog &&
+    ((context as unknown as { _reverseZ?: boolean })._reverseZ === true ||
+      isDeviceReverseZ(device) === true);
+  data[offset++] = armLog ? 1.0 : revZ ? 2.0 : 0.0;
   data[offset++] = armLog ? encNF![0] : 0.0;
   data[offset++] = armLog ? encNF![1] : 0.0;
 
   device.queue.writeBuffer(cache.uniformBuffer!, 0, data);
+  if (!cache.pipeline) {
+    return false;
+  }
 
   let bindGroup: GPUBindGroup | null = null;
   for (let i = 0; i < cache.bindGroups.length; i++) {
@@ -353,6 +471,21 @@ export function executeSSR(
     cache.nextBindGroupSlot = (slot + 1) & 1;
   }
 
+  let passOutputView = outputView;
+  let temporalState: SSRTemporalFilterState | undefined;
+  if (temporalEnabled) {
+    temporalState = cache.temporalFilter ?? createSSRTemporalFilterState();
+    cache.temporalFilter = temporalState;
+    passOutputView = resolveSSRIntermediateOutputView(
+      device,
+      temporalState,
+      w,
+      h,
+      targetFormat,
+      halfRes,
+    );
+  }
+
   // Record into the main frame encoder. An effect that creates its own
   // encoder and submits eagerly runs before the main encoder's post-process
   // blit, so its canvas write is overwritten and invisible. Recording here
@@ -368,7 +501,7 @@ export function executeSSR(
     label: "SSR pass",
     colorAttachments: [
       {
-        view: outputView,
+        view: passOutputView,
         loadOp: "load",
         storeOp: "store",
       },
@@ -378,6 +511,25 @@ export function executeSSR(
   pass.setBindGroup(0, bindGroup);
   pass.draw(3);
   pass.end();
+  if (temporalState && temporalEnabled) {
+    const usTyped = us as unknown as {
+      inverseView?: ArrayLike<number>;
+      previousViewProjection?: ArrayLike<number>;
+    };
+    executeSSRTemporalResolve(
+      device,
+      encoder,
+      temporalState,
+      depthTextureView,
+      outputView,
+      invProj,
+      usTyped?.inverseView,
+      usTyped?.previousViewProjection,
+      armLog ? 1.0 : revZ ? 2.0 : 0.0,
+      armLog ? encNF![0] : 0.0,
+      armLog ? encNF![1] : 0.0,
+    );
+  }
   if (!useMain) {
     device.queue.submit([encoder.finish()]);
   }
@@ -387,8 +539,12 @@ export function executeSSR(
 export function destroySSRResources(context: CesiumGraphicsContext): void {
   const cache = context._ssrCache;
   if (cache) {
+    cache.pipelineEpoch++;
     cache.uniformBuffer?.destroy();
     cache.normalTexture?.destroy();
+    destroySSRTemporalFilterState(cache.temporalFilter);
+    cache.temporalFilter = undefined;
+    cache.device = null;
     cache.pipeline = null;
     cache.pipelineLayout = null;
     cache.pipelineFormat = null;

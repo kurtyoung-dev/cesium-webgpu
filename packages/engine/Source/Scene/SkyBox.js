@@ -60,6 +60,7 @@ class SkyBox {
     this._show = options.show ?? true;
     this._panorama = new CubeMapPanorama({
       sources: this._sources,
+      compressedSources: options.compressedSources,
       show: this._show,
       returnCommand: true,
       isStarMap: true,

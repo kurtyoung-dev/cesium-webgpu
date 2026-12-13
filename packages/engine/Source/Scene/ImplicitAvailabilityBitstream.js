@@ -1,4 +1,8 @@
 import { Check, DeveloperError, RuntimeError, defined } from "@cesium/core";
+import {
+  getSharedWasmImplicitTilesBridge,
+  POPCNT_U8,
+} from "./WasmImplicitTilesBridge.js";
 
 /**
  * An availability bitstream for use in an {@link ImplicitSubtree}. This handles
@@ -44,7 +48,12 @@ class ImplicitAvailabilityBitstream {
       const computeAvailableCountEnabled =
         options.computeAvailableCountEnabled ?? false;
       if (!defined(availableCount) && computeAvailableCountEnabled) {
-        availableCount = count1Bits(bitstream, lengthBits);
+        const numRankBlocks =
+          expectedLength >= 64 ? Math.ceil(expectedLength / 64) : 0;
+        if (numRankBlocks > 0) {
+          this._rankBlocks = new Uint32Array(numRankBlocks);
+        }
+        availableCount = count1Bits(bitstream, lengthBits, this._rankBlocks);
       }
     }
 
@@ -52,6 +61,54 @@ class ImplicitAvailabilityBitstream {
     this._availableCount = availableCount;
     this._constant = constant;
     this._bitstream = bitstream;
+  }
+
+  /**
+   * Compute `rank1(bitEnd)`: the number of 1-bits in `[0..bitEnd)` in `O(1)` time
+   * using 512-bit (`64`-byte) cumulative rank checkpoints built lazily on first query.
+   *
+   * @param {number} bitEnd Exclusive upper bit bound in `[0..lengthBits]`.
+   * @returns {number}
+   * @private
+   */
+  getRank1(bitEnd) {
+    //>>includeStart('debug', pragmas.debug);
+    if (bitEnd < 0 || bitEnd > this._lengthBits) {
+      throw new DeveloperError("Bit index out of bounds.");
+    }
+    //>>includeEnd('debug');
+
+    if (bitEnd === 0) {
+      return 0;
+    }
+    if (defined(this._constant)) {
+      return this._constant ? bitEnd : 0;
+    }
+    if (!defined(this._rankBlocks)) {
+      const byteLen = this._bitstream.length;
+      const numBlocks = Math.max(1, Math.ceil(byteLen / 64));
+      this._rankBlocks = new Uint32Array(numBlocks);
+      const total = count1Bits(
+        this._bitstream,
+        this._lengthBits,
+        this._rankBlocks,
+      );
+      if (!defined(this._availableCount)) {
+        this._availableCount = total;
+      }
+    }
+    const fullBytes = bitEnd >> 3;
+    const remBits = bitEnd & 7;
+    const blockIdx = fullBytes >> 6;
+    let count = this._rankBlocks[blockIdx] ?? 0;
+    const blockStartByte = blockIdx << 6;
+    for (let i = blockStartByte; i < fullBytes; i++) {
+      count += POPCNT_U8[this._bitstream[i]];
+    }
+    if (remBits > 0) {
+      count += POPCNT_U8[this._bitstream[fullBytes] & ((1 << remBits) - 1)];
+    }
+    return count;
   }
 
   /**
@@ -113,14 +170,12 @@ class ImplicitAvailabilityBitstream {
  * @param {number} lengthBits How many bits are in the bitstream
  * @private
  */
-function count1Bits(bitstream, lengthBits) {
-  let count = 0;
-  for (let i = 0; i < lengthBits; i++) {
-    const byteIndex = i >> 3;
-    const bitIndex = i % 8;
-    count += (bitstream[byteIndex] >> bitIndex) & 1;
-  }
-  return count;
+function count1Bits(bitstream, lengthBits, outRankBlocks) {
+  return getSharedWasmImplicitTilesBridge().count1Bits(
+    bitstream,
+    lengthBits,
+    outRankBlocks,
+  );
 }
 
 export default ImplicitAvailabilityBitstream;

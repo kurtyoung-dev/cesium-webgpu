@@ -429,6 +429,7 @@ function processSpz(vertexBufferLoader) {
   const spzLoader = vertexBufferLoader._spzLoader;
 
   const gcloudData = spzLoader.decodedData.gcloud;
+  vertexBufferLoader._spzAntialiased = Boolean(gcloudData.antialiased);
 
   if (vertexBufferLoader._attributeSemantic === "POSITION") {
     vertexBufferLoader._typedArray = gcloudData.positions;

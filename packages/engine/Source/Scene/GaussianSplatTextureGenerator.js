@@ -17,10 +17,13 @@ GaussianSplatTextureGenerator._getTextureTaskProcessor = function () {
     const processor = new TaskProcessor(
       "gaussianSplatTextureGenerator",
       GaussianSplatTextureGenerator._maxSortingConcurrency,
+      Math.min(GaussianSplatTextureGenerator._maxSortingConcurrency, 4),
     );
     processor
       .initWebAssemblyModule({
         wasmBinaryFile: "ThirdParty/wasm_splats_bg.wasm",
+        compileStreaming: true,
+        compileOnMainThread: true,
       })
       .then(function (result) {
         if (result) {

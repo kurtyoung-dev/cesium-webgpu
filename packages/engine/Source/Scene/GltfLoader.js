@@ -1197,6 +1197,9 @@ function finalizeSpzAttribute(
 ) {
   attribute.byteOffset = 0;
   attribute.byteStride = undefined;
+  if (vertexBufferLoader._spzAntialiased) {
+    attribute._spzAntialiased = true;
+  }
 
   if (loadBuffer) {
     attribute.buffer = vertexBufferLoader.buffer;

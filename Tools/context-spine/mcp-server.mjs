@@ -12,6 +12,7 @@ import {
   openOrBuildSpine,
   queryContracts,
   queryDeadExports,
+  queryDuplicationAudit,
   queryLedger,
   querySeams,
   querySpatialValidation,
@@ -180,7 +181,7 @@ const MCP_TOOLS = [
   {
     name: "cesium_query_seams",
     description:
-      "Traverse cross-boundary Cesium seams (FeatureRendererKey registrations/consumers, 3-word ShaderDefine/ShaderDefineHi/ShaderDefineExt & WGSL //>>ifdef guards, ShaderSourceId cache entries, GLSL<->WGSL stem pairs, and structural imports/calls).",
+      "Traverse cross-boundary Cesium seams (FeatureRendererKey registrations/consumers, 4-word ShaderDefine/ShaderDefineHi/ShaderDefineExt/ShaderDefineExt2 & WGSL //>>ifdef guards, ShaderSourceId cache entries, GLSL<->WGSL stem pairs, and structural imports/calls).",
     inputSchema: {
       type: "object",
       properties: {
@@ -217,6 +218,35 @@ const MCP_TOOLS = [
         limit: {
           type: "number",
           description: "Maximum items to return (default 50).",
+        },
+      },
+    },
+  },
+  {
+    name: "cesium_audit_dupes",
+    description:
+      "Audit WGSL helper duplication across shader files, paired *_f16.wgsl files, near-1000-line TS/JS modules, and zero-incoming-import candidates.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prefix: {
+          type: "string",
+          description:
+            "Repo-relative path prefix (default: packages/engine/Source/Renderer/WebGPU/).",
+        },
+        minFiles: {
+          type: "number",
+          description:
+            "Minimum distinct shader files for duplicated WGSL functions (default 3).",
+        },
+        minLines: {
+          type: "number",
+          description:
+            "Line threshold for near-ceiling watchlist (default 850).",
+        },
+        limit: {
+          type: "number",
+          description: "Maximum items per category (default 30).",
         },
       },
     },
@@ -364,6 +394,20 @@ export function startMcpServer(argv = process.argv.slice(2)) {
               : "packages/engine/Source",
           includePublicJsDefaults: Boolean(args.includePublicJsDefaults),
           limit: typeof args.limit === "number" ? args.limit : 50,
+        });
+        return JSON.stringify(res, null, 2);
+      }
+      case "cesium_audit_dupes": {
+        const res = queryDuplicationAudit(db, {
+          prefix:
+            typeof args.prefix === "string"
+              ? args.prefix
+              : "packages/engine/Source/Renderer/WebGPU/",
+          minFiles:
+            typeof args.minFiles === "number" ? args.minFiles : undefined,
+          minLines:
+            typeof args.minLines === "number" ? args.minLines : undefined,
+          limit: typeof args.limit === "number" ? args.limit : 30,
         });
         return JSON.stringify(res, null, 2);
       }

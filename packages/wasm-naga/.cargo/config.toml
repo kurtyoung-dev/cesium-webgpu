@@ -1,0 +1,8 @@
+# Cargo configuration for cesium-naga-wasm
+# Enable WebAssembly 3.0 / modern browser baseline features for wasm32.
+
+[target.wasm32-unknown-unknown]
+rustflags = [
+    "-C",
+    "target-feature=+simd128,+relaxed-simd,+bulk-memory,+nontrapping-fptoint,+sign-ext,+mutable-globals,+multivalue,+reference-types,+tail-call,+extended-const",
+]

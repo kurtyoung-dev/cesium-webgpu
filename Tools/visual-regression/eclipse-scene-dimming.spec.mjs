@@ -50,10 +50,30 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..");
 
 const enginePath = (p) => path.join(root, "packages/engine/Source", p);
+const MODEL_RENDERER_FAMILY = [
+  "Renderer/WebGPU/WebGPUModelRenderer.ts",
+  "Renderer/WebGPU/WebGPUModelTypes.ts",
+  "Renderer/WebGPU/WebGPUModelStageTypesAndConstants.ts",
+  "Renderer/WebGPU/WebGPUModelShadowAndCaptureHelpers.ts",
+  "Renderer/WebGPU/WebGPUModelLightUniformPack.ts",
+  "Renderer/WebGPU/WebGPUModelMaterialAndLightPack.ts",
+];
+const UNIFORM_STATE_FAMILY = [
+  "Renderer/UniformState.js",
+  "Renderer/UniformStateComputations.js",
+];
 const readEngine = (p) =>
   p.startsWith("Shaders/")
     ? readEngineShader(p, { eol: "native" })
-    : fs.readFileSync(enginePath(p), "utf8");
+    : p === "Renderer/WebGPU/WebGPUModelRenderer.ts"
+      ? MODEL_RENDERER_FAMILY.map((f) =>
+          fs.readFileSync(enginePath(f), "utf8"),
+        ).join("\n")
+      : p === "Renderer/UniformState.js"
+        ? UNIFORM_STATE_FAMILY.map((f) =>
+            fs.readFileSync(enginePath(f), "utf8"),
+          ).join("\n")
+        : fs.readFileSync(enginePath(p), "utf8");
 
 const {
   createEclipseState,
@@ -764,7 +784,7 @@ test("WebGPU model direct lighting carries the factor too (site 5)", () => {
   // UniformState must no longer claim it covers every backend path.
   assert.match(
     uniformStateJs,
-    /IT IS NOT UNIVERSAL ON WEBGPU/,
+    /`ModelPBRComplete\.wgsl` is the exception[\s\S]*?`WebGPUModelRenderer\.packLightUniforms`/,
     "the site-1 comment must name the site-5 exception",
   );
 });

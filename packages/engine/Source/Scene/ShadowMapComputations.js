@@ -321,9 +321,8 @@ function getProjectionMatrix(frustum, clipSpaceConvention) {
 
 function getFrustumCorner(index, clipSpaceConvention, result) {
   Cartesian4.clone(frustumCornersNDC[index], result);
-  if (index < 4) {
-    result.z = clipSpaceConvention.nearDepth;
-  }
+  result.z =
+    index < 4 ? clipSpaceConvention.nearDepth : clipSpaceConvention.farDepth;
   return result;
 }
 

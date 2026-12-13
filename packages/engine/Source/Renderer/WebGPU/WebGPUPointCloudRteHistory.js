@@ -11,6 +11,7 @@ const scratchEncodedCamera = {
 function createPointCloudRteSnapshot() {
   return {
     mvpRelativeToEye: new Matrix4(),
+    mvRelativeToEye: new Matrix4(),
     encodedCameraHigh: new Cartesian3(),
     encodedCameraLow: new Cartesian3(),
   };
@@ -18,6 +19,7 @@ function createPointCloudRteSnapshot() {
 
 function clonePointCloudRteSnapshot(source, result) {
   Matrix4.clone(source.mvpRelativeToEye, result.mvpRelativeToEye);
+  Matrix4.clone(source.mvRelativeToEye, result.mvRelativeToEye);
   Cartesian3.clone(source.encodedCameraHigh, result.encodedCameraHigh);
   Cartesian3.clone(source.encodedCameraLow, result.encodedCameraLow);
   return result;
@@ -40,6 +42,7 @@ function computePointCloudRteSnapshot(
   modelView[12] = 0.0;
   modelView[13] = 0.0;
   modelView[14] = 0.0;
+  Matrix4.clone(modelView, result.mvRelativeToEye);
   Matrix4.multiply(projection, modelView, result.mvpRelativeToEye);
 
   Matrix4.inverse(modelMatrix, scratchInverseModel);

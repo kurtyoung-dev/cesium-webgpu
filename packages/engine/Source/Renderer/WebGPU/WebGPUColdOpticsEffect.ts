@@ -40,7 +40,7 @@ import {
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import {
-  createFullscreenPipeline,
+  createFullscreenPipelineAsync,
   createTexture,
   createUniformBuffer,
   executePass,
@@ -95,12 +95,14 @@ export interface ColdOpticsFrameData {
   inverseProjection: ArrayLike<number>;
   /** Inverse view (column-major mat4, 16 floats — only the 3x3 rotation used). */
   inverseView: ArrayLike<number>;
+  /** Scene depth mode: `0` Forward-Z, `1` Log-Depth, `2` Reverse-Z. */
+  depthMode?: number;
 }
 
-// Float layout of the WGSL `ColdOpticsUniforms` struct: 4 vec4 (16 floats) +
-// 2 mat4 (32 floats) = 48 floats = 192 bytes. WebGPU pads the UBO binding up
+// Float layout of the WGSL `ColdOpticsUniforms` struct: 5 vec4 (20 floats) +
+// 2 mat4 (32 floats) = 52 floats = 208 bytes. WebGPU pads the UBO binding up
 // to 256 internally.
-const UNIFORM_FLOATS = 48;
+const UNIFORM_FLOATS = 52;
 
 /**
  * Screen-space cold-optics (22 halo + sun-dogs). Single fullscreen pass:
@@ -129,6 +131,7 @@ export class ColdOpticsEffect implements PostProcessEffect {
   private _outputView: GPUTextureView | null = null;
 
   private _pipeline: GPURenderPipeline | null = null;
+  private _pipelineEpoch = 0;
   private _layout: GPUBindGroupLayout | null = null;
   private _uniforms: GPUBuffer | null = null;
   private _uniformData = new Float32Array(UNIFORM_FLOATS);
@@ -158,21 +161,33 @@ export class ColdOpticsEffect implements PostProcessEffect {
     this._config.intensity = intensity;
   }
 
+  get intensity(): number {
+    return this._config.intensity;
+  }
+
   /** Update the look/shape dials at runtime (folded in on the next pack). */
   setConfig(config: ColdOpticsConfig): void {
-    if (config.intensity !== undefined)
+    if (config.intensity !== undefined) {
       this._config.intensity = config.intensity;
-    if (config.haloRadiusDeg !== undefined)
+    }
+    if (config.haloRadiusDeg !== undefined) {
       this._config.haloRadiusDeg = config.haloRadiusDeg;
-    if (config.haloWidthDeg !== undefined)
+    }
+    if (config.haloWidthDeg !== undefined) {
       this._config.haloWidthDeg = config.haloWidthDeg;
-    if (config.dogRadiusDeg !== undefined)
+    }
+    if (config.dogRadiusDeg !== undefined) {
       this._config.dogRadiusDeg = config.dogRadiusDeg;
-    if (config.dogSigmaDeg !== undefined)
+    }
+    if (config.dogSigmaDeg !== undefined) {
       this._config.dogSigmaDeg = config.dogSigmaDeg;
-    if (config.skyCutoff !== undefined)
+    }
+    if (config.skyCutoff !== undefined) {
       this._config.skyCutoff = config.skyCutoff;
-    if (config.advanced !== undefined) this._config.advanced = config.advanced;
+    }
+    if (config.advanced !== undefined) {
+      this._config.advanced = config.advanced;
+    }
   }
 
   /**
@@ -190,7 +205,9 @@ export class ColdOpticsEffect implements PostProcessEffect {
    * here so a runtime `setIntensity` takes effect on the next frame.
    */
   setFrameData(d: ColdOpticsFrameData): void {
-    if (!this._device || !this._uniforms) return;
+    if (!this._device || !this._uniforms) {
+      return;
+    }
     const f = this._uniformData;
     let o = 0;
     // cameraPositionWC.xyz + innerRadius
@@ -225,6 +242,11 @@ export class ColdOpticsEffect implements PostProcessEffect {
     for (let i = 0; i < 16; i++) {
       f[o++] = iv[i];
     }
+    // params2: depthMode, reserved
+    f[o++] = d.depthMode ?? 0.0;
+    f[o++] = 0.0;
+    f[o++] = 0.0;
+    f[o] = 0.0;
     this._device.queue.writeBuffer(
       this._uniforms,
       0,
@@ -243,28 +265,37 @@ export class ColdOpticsEffect implements PostProcessEffect {
     this._height = height;
     this._format = format;
 
-    this._outputTex = createTexture(
-      device,
-      "ColdOptics-Output",
-      width,
-      height,
-      format,
-    );
-    this._outputView = this._outputTex.createView();
+    if (!this.useSharedOutputTarget) {
+      this._outputTex = createTexture(
+        device,
+        "ColdOptics-Output",
+        width,
+        height,
+        format,
+      );
+      this._outputView = this._outputTex.createView();
+    }
 
     this._layout = makeBindGroupLayout(device, "ColdOptics-BGL", [
       texture(0, Stage.FRAGMENT), // scene color
-      texture(1, Stage.FRAGMENT), // scene depth
+      texture(1, Stage.FRAGMENT, { sampleType: "unfilterable-float" }), // scene depth
       samplerEntry(2, Stage.FRAGMENT),
       uniformBuffer(3, Stage.FRAGMENT),
     ]);
 
-    this._pipeline = createFullscreenPipeline(
+    const epoch = ++this._pipelineEpoch;
+    this._pipeline = null;
+    createFullscreenPipelineAsync(
       device,
       "ColdOptics",
       ColdOpticsWGSL,
       format,
       this._layout,
+      (p) => {
+        if (this._pipelineEpoch === epoch) {
+          this._pipeline = p;
+        }
+      },
     );
 
     this._uniforms = createUniformBuffer(
@@ -290,11 +321,14 @@ export class ColdOpticsEffect implements PostProcessEffect {
     this.initialize(this._device, width, height, this._format);
   }
 
+  useSharedOutputTarget = false;
+
   execute(
     encoder: GPUCommandEncoder,
     sourceView: GPUTextureView,
     depthView: GPUTextureView | null,
     sampler: GPUSampler,
+    outputTargetView?: GPUTextureView | null,
   ): GPUTextureView {
     // Passthrough when disabled or effectively inert — no pass recorded.
     if (
@@ -306,6 +340,18 @@ export class ColdOpticsEffect implements PostProcessEffect {
     ) {
       return sourceView;
     }
+
+    const targetView =
+      outputTargetView ??
+      this._outputView ??
+      ((this._outputTex = createTexture(
+        this._device,
+        "ColdOptics-Output",
+        this._width,
+        this._height,
+        this._format,
+      )),
+      (this._outputView = this._outputTex.createView()));
 
     // depthView gates SKY-ONLY drawing; bind the source view as a benign
     // placeholder when null so the layout stays satisfied. With a placeholder
@@ -337,13 +383,14 @@ export class ColdOpticsEffect implements PostProcessEffect {
       "ColdOptics",
       this._pipeline,
       this._cachedBindGroup,
-      this._outputView!,
+      targetView,
     );
 
-    return this._outputView!;
+    return targetView;
   }
 
   destroy(): void {
+    this._pipelineEpoch++;
     this._outputTex?.destroy();
     this._uniforms?.destroy();
     this._outputTex = null;

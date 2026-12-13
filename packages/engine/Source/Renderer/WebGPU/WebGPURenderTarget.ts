@@ -1,5 +1,17 @@
 /// <reference types="@webgpu/types" />
-import { dispatchDepthResolve } from "./WebGPUDepthResolveMSAA.js";
+import {
+  dispatchDepthResolve,
+  dispatchReverseZToCloudLogDepth,
+} from "./WebGPUDepthResolveMSAA.js";
+import { getPackedGlobeDepthFormat } from "./WebGPUDepthConfig.js";
+import {
+  recordSceneVisibilityDepth,
+  type VisibilityDepthFrustumOptions,
+} from "./WebGPUSceneVisibilityDepth.js";
+import {
+  getSceneClearDepth,
+  isDeviceReverseZ,
+} from "./WebGPUDeviceInvalidationBus.js";
 
 /**
  * WebGPU Render Target
@@ -111,8 +123,13 @@ export class WebGPURenderTarget {
   private _msaaDepthResolveTexture: GPUTexture | null = null;
   private _msaaDepthResolveAttachmentView: GPUTextureView | null = null;
   private _msaaDepthResolveSampleableView: GPUTextureView | null = null;
+  private _msaaDepthResolveFormat: "r16float" | "r32float" = "r16float";
   private _cloudDepthTexture: GPUTexture | null = null;
   private _cloudDepthView: GPUTextureView | null = null;
+  private _savedCloudDepthTexture?: GPUTexture;
+  private _savedCloudDepthView?: GPUTextureView;
+  private _retainedCloudDepth?: GPUTextureView;
+  private _cloudDepthEncoder?: GPUCommandEncoder;
 
   // MSAA resolve targets (if MSAA enabled)
   private resolveTargets: RenderTargetAttachment[] = [];
@@ -247,19 +264,25 @@ export class WebGPURenderTarget {
       // Allocate the MSAA depth-conversion target when downstream sampling is
       // requested. The aspect view above is still
       // multisampled (texture_depth_multisampled_2d-compatible only);
-      // Environmental effects, ambient occlusion, and depth of field need a
+      // environmental effects, post-process stages, and debug overlays need a
       // single-sample view. Each frame `resolveDepthMSAA(encoder)` reads
       // sample zero of the MSAA depth via a fullscreen fragment pass and
-      // writes it to this r16float texture's @location(0). Format
-      // choice rationale: r16float is filterable-float-compatible
-      // (matches AO's existing BGL declaration); depth32float would
-      // force every consumer to switch to unfilterable-float + non-
-      // filtering samplers, much larger blast radius.
+      // writes it to this r32float texture's @location(0) so planetary
+      // log-depth retains full 32-bit float precision and matches the
+      // `unfilterable-float` `texture_2d<f32>` binding contract of
+      // single-sample `depth24plus-stencil8` depth-only views.
       if (wantSampleable && isMSAA) {
+        const useFullPrecisionResolve =
+          depthStencilFormat === "depth32float-stencil8" ||
+          depthStencilFormat === "depth32float" ||
+          isDeviceReverseZ(this.device) === true;
+        this._msaaDepthResolveFormat = useFullPrecisionResolve
+          ? "r32float"
+          : "r16float";
         this._msaaDepthResolveTexture = this.device.createTexture({
           label: `${this.descriptor.name}_depth_resolve_ss`,
           size: { width, height, depthOrArrayLayers: 1 },
-          format: "r16float",
+          format: this._msaaDepthResolveFormat,
           usage:
             GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
           sampleCount: 1,
@@ -269,40 +292,170 @@ export class WebGPURenderTarget {
           this._msaaDepthResolveTexture.createView({
             label: `${this.descriptor.name}_depth_resolve_ss_attach`,
           });
-        // Same view used for both attachment AND sampleable — r16float
-        // doesn't have aspects (unlike depth formats).
+        // Same view used for both attachment AND sampleable — float color
+        // formats do not have depth/stencil aspects.
         this._msaaDepthResolveSampleableView =
           this._msaaDepthResolveAttachmentView;
       }
     }
   }
 
-  resolveCloudDepth(encoder: GPUCommandEncoder): GPUTextureView | undefined {
+  /** Reset retained visibility depth state for a fresh camera view on this target. */
+  beginCloudDepthView(): void {
+    this._retainedCloudDepth = undefined;
+    this._cloudDepthEncoder = undefined;
+  }
+
+  /** Preserves depth before a globe or frustum clear discards it. */
+  preserveCloudDepth(
+    encoder: GPUCommandEncoder,
+    globePass?: GPURenderPassDescriptor,
+    frustumOptions?: VisibilityDepthFrustumOptions,
+  ): boolean {
+    if (!this._depthSampleableView || !this.depthStencilAttachment) {
+      return false;
+    }
+    const reverseZ = isDeviceReverseZ(this.device);
+    if (this._cloudDepthEncoder !== encoder) {
+      this.beginCloudDepthView();
+      this._cloudDepthEncoder = encoder;
+    }
+    const destination =
+      this._retainedCloudDepth === this._savedCloudDepthView &&
+      this._savedCloudDepthView !== undefined
+        ? this.getCloudDepthView()
+        : this.getSavedCloudDepthView();
+    const packedFormat: "rgba8unorm" | "rgba32float" =
+      getPackedGlobeDepthFormat(this.device) === "rgba32float"
+        ? "rgba32float"
+        : "rgba8unorm";
+    recordSceneVisibilityDepth(
+      encoder,
+      this.device,
+      this.isMSAA(),
+      this._depthSampleableView,
+      this._retainedCloudDepth,
+      destination,
+      globePass,
+      {
+        reverseZ,
+        packedFormat,
+        ...frustumOptions,
+      },
+    );
+    this._retainedCloudDepth = destination;
+    return true;
+  }
+
+  private createCloudDepthTexture(label: string): GPUTexture {
+    return this.device.createTexture({
+      label,
+      size: { width: this.descriptor.width, height: this.descriptor.height },
+      format: "r32float",
+      usage:
+        GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+  }
+
+  private getSavedCloudDepthView(): GPUTextureView {
+    if (!this._savedCloudDepthTexture) {
+      this._savedCloudDepthTexture = this.createCloudDepthTexture(
+        "Retained scene depth",
+      );
+      this._savedCloudDepthView = this._savedCloudDepthTexture.createView();
+    }
+    return this._savedCloudDepthView!;
+  }
+
+  private getCloudDepthView(): GPUTextureView {
+    if (!this._cloudDepthTexture) {
+      this._cloudDepthTexture =
+        this.createCloudDepthTexture("Cloud scene depth");
+      this._cloudDepthView = this._cloudDepthTexture.createView();
+    }
+    return this._cloudDepthView!;
+  }
+
+  resolveCloudDepth(
+    encoder: GPUCommandEncoder,
+    nearPlane = 0.1,
+    farPlane = 1.0e9,
+    isOrthographic = false,
+    allowDirectReverseZ = false,
+  ): GPUTextureView | undefined {
     if (!this._depthSampleableView || !this.depthStencilAttachment) {
       return undefined;
     }
-    if (!this.isMSAA()) {
+    const reverseZ = isDeviceReverseZ(this.device);
+    if (this._cloudDepthEncoder === encoder && this._retainedCloudDepth) {
+      const destination =
+        this._retainedCloudDepth === this._savedCloudDepthView
+          ? this.getCloudDepthView()
+          : this.getSavedCloudDepthView();
+      const packedFormat: "rgba8unorm" | "rgba32float" =
+        getPackedGlobeDepthFormat(this.device) === "rgba32float"
+          ? "rgba32float"
+          : "rgba8unorm";
+      recordSceneVisibilityDepth(
+        encoder,
+        this.device,
+        this.isMSAA(),
+        this._depthSampleableView,
+        this._retainedCloudDepth,
+        destination,
+        undefined,
+        {
+          reverseZ,
+          packedFormat,
+          sliceNear: nearPlane,
+          sliceFar: farPlane,
+          camNear: nearPlane,
+          camFar: farPlane,
+          isOrthographic,
+        },
+      );
+      return destination;
+    }
+    if (!this.isMSAA() && !reverseZ) {
+      return this._depthSampleableView;
+    }
+    if (
+      allowDirectReverseZ &&
+      reverseZ &&
+      !this.isMSAA() &&
+      !isOrthographic &&
+      !this._retainedCloudDepth
+    ) {
+      (
+        this._depthSampleableView as GPUTextureView & {
+          __isDirectReverseZCloudDepth?: boolean;
+        }
+      ).__isDirectReverseZCloudDepth = true;
       return this._depthSampleableView;
     }
     // Log-depth quantization to f16 can exceed the entire cloud-layer depth.
-    if (!this._cloudDepthTexture) {
-      this._cloudDepthTexture = this.device.createTexture({
-        label: "Cloud scene depth",
-        size: { width: this.descriptor.width, height: this.descriptor.height },
-        format: "r32float",
-        usage:
-          GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
-      });
-      this._cloudDepthView = this._cloudDepthTexture.createView();
+    const destination = this.getCloudDepthView();
+    if (reverseZ) {
+      dispatchReverseZToCloudLogDepth(
+        encoder,
+        this.device,
+        this._depthSampleableView,
+        destination,
+        this.isMSAA(),
+        nearPlane,
+        farPlane,
+        isOrthographic,
+      );
+      return destination;
     }
     dispatchDepthResolve(
       encoder,
       this.device,
       this._depthSampleableView,
-      this._cloudDepthView!,
+      destination,
       "r32float",
     );
-    return this._cloudDepthView!;
+    return destination;
   }
 
   /**
@@ -328,6 +481,7 @@ export class WebGPURenderTarget {
       this.device,
       this._depthSampleableView,
       this._msaaDepthResolveAttachmentView,
+      this._msaaDepthResolveFormat,
     );
   }
 
@@ -427,7 +581,7 @@ export class WebGPURenderTarget {
    * @returns Depth/stencil attachment descriptor or undefined
    */
   getDepthStencilAttachment(
-    depthClearValue: number = 1.0,
+    depthClearValue?: number,
     stencilClearValue: number = 0,
     depthLoadOp: GPULoadOp = "clear",
     depthStoreOp: GPUStoreOp = "store",
@@ -438,15 +592,20 @@ export class WebGPURenderTarget {
       return undefined;
     }
 
+    const hasStencil = this.depthStencilAttachment.format.includes("stencil");
+    const rawClear = hasStencil ? getSceneClearDepth(this.device) : 1.0;
+    const effectiveClearDepth =
+      depthClearValue ?? (typeof rawClear === "number" ? rawClear : 1.0);
+
     const descriptor: GPURenderPassDepthStencilAttachment = {
       view: this.depthStencilAttachment.view,
-      depthClearValue,
+      depthClearValue: effectiveClearDepth,
       depthLoadOp,
       depthStoreOp,
     };
 
     // Add stencil operations if format includes stencil
-    if (this.depthStencilAttachment.format.includes("stencil")) {
+    if (hasStencil) {
       descriptor.stencilClearValue = stencilClearValue;
       descriptor.stencilLoadOp = stencilLoadOp;
       descriptor.stencilStoreOp = stencilStoreOp;
@@ -487,6 +646,14 @@ export class WebGPURenderTarget {
   }
 
   /**
+   * Get the render-attachment color view at `index` (the multisampled
+   * attachment view when MSAA is active, or the regular view otherwise).
+   */
+  getColorAttachmentView(index: number = 0): GPUTextureView | undefined {
+    return this.colorAttachments[index]?.view;
+  }
+
+  /**
    * Gets the underlying depth attachment texture. Downstream readers should
    * use {@link getDepthSampleableView}, whose representation accounts for the
    * target's sample count.
@@ -522,14 +689,15 @@ export class WebGPURenderTarget {
    * Gets the single-sample view for downstream depth reads. Returns undefined
    * unless the descriptor opted in via `depthSamplable: true`.
    *
-   * In single-sample mode this is a depth-only aspect view for
-   * `texture_depth_2d`. In MSAA mode it is the `r16float` color target produced
-   * by {@link resolveDepthMSAA} and must be bound as `texture_2d<f32>`.
+   * Both single-sample (`depth24plus-stencil8` depth-only aspect) and MSAA
+   * (`r32float` target populated by {@link resolveDepthMSAA}) satisfy the
+   * WebGPU `unfilterable-float` sample-type contract (`texture_2d<f32>` read
+   * via `textureLoad` or a `"non-filtering"` sampler).
    *
-   * @returns Sampleable depth view or undefined
+   * @returns Sampleable single-sample depth view or undefined
    */
   getDepthSampleableView(): GPUTextureView | undefined {
-    // Under MSAA, return the single-sample `r16float` conversion target. The
+    // Under MSAA, return the single-sample `r32float` conversion target. The
     // original depth-aspect view remains multisampled and is valid only for a
     // `texture_depth_multisampled_2d` binding. The caller must invoke
     // `resolveDepthMSAA` each frame before consumers read this color view.
@@ -540,11 +708,22 @@ export class WebGPURenderTarget {
   }
 
   /**
+   * Gets the cached raw depth-only aspect view of the underlying depth
+   * attachment (single-sample `texture_depth_2d` when `sampleCount === 1`, or
+   * multisampled `texture_depth_multisampled_2d` when `sampleCount > 1`).
+   * Used by consumers such as the G-buffer compute producer that dispatch
+   * native depth-format shaders for both single-sample and MSAA targets.
+   *
+   * @returns Raw depth-only aspect view or undefined
+   */
+  getRawDepthOnlyView(): GPUTextureView | undefined {
+    return this._depthSampleableView;
+  }
+
+  /**
    * Gets the depth-only aspect view of the depth attachment itself, at the
    * target's own sample count: a `texture_depth_2d` binding in single-sample
-   * mode, a `texture_depth_multisampled_2d` binding under MSAA. Returns
-   * undefined unless the descriptor opted in via `depthSamplable: true`.
-   * {@link getSampleCount} gives the count that selects the binding type.
+   * mode, a `texture_depth_multisampled_2d` binding under MSAA.
    *
    * @returns Depth aspect view or undefined
    */
@@ -769,6 +948,10 @@ export class WebGPURenderTarget {
     // the texture so a destroyed target never hands out a view of a destroyed
     // texture, and an MSAA target never falls back to the multisampled
     // depth-aspect view, which is the wrong binding type for its consumers.
+    this.beginCloudDepthView();
+    this._savedCloudDepthTexture?.destroy();
+    this._savedCloudDepthTexture = undefined;
+    this._savedCloudDepthView = undefined;
     this._cloudDepthTexture?.destroy();
     this._cloudDepthTexture = null;
     this._cloudDepthView = null;

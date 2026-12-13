@@ -443,4 +443,64 @@ export default [
       strict: "off",
     },
   },
+  {
+    files: [
+      "packages/engine/Source/Core/**/*.{js,ts}",
+      "packages/engine/Source/Scene/**/*.{js,ts}",
+    ],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: [
+                "../Renderer/WebGPU/*",
+                "../../Renderer/WebGPU/*",
+                "../../../Renderer/WebGPU/*",
+              ],
+              message:
+                "Core and Scene modules must not import Renderer/WebGPU directly; route through FeatureRendererKey so webgl-only bundles remain isolated.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["packages/engine/Source/Core/**/*.{js,ts}"],
+    ignores: [
+      "packages/engine/Source/Core/AttributeCompression.js",
+      "packages/engine/Source/Core/Cesium3DTilesTerrainGeometryProcessor.js",
+      "packages/engine/Source/Core/Cesium3DTilesTerrainProvider.js",
+      "packages/engine/Source/Core/Matrix4.js",
+      "packages/engine/Source/Core/PixelFormat.js",
+      "packages/engine/Source/Core/TerrainMesh.js",
+      "packages/engine/Source/Core/TerrainPicker.js",
+      "packages/engine/Source/Core/VectorPipeline.js",
+      "packages/engine/Source/Core/VectorProvider.js",
+    ],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: [
+                "../Scene/*",
+                "../../Scene/*",
+                "../Renderer/*",
+                "../../Renderer/*",
+                "../Renderer/WebGPU/*",
+                "../../Renderer/WebGPU/*",
+                "../../../Renderer/WebGPU/*",
+              ],
+              message:
+                "Core modules must not introduce new imports from Scene or Renderer.",
+            },
+          ],
+        },
+      ],
+    },
+  },
 ];

@@ -20,7 +20,6 @@ import {
   type WaterRegionOverrideCollection,
 } from "./WaterClassificationProvider.js";
 
-/** Magic header (`0x31545743` = `"CWT1"`) for `Assets/WaterMask/globalHydrographyTileArchive.bin`. */
 export const MAGIC_CWT1 = 0x31545743;
 
 export interface CWT1DirectoryEntry {
@@ -349,53 +348,59 @@ export class CloudTiledWaterAndBathymetryProvider implements WaterClassification
   /**
    * Asynchronously fetches and decodes a single `10 deg x 10 deg` spatial cell via HTTP `Range` byte slicing.
    */
-  async prefetchCell(
-    col: number,
-    row: number,
-  ): Promise<DecodedCWT1Cell | undefined> {
+  prefetchCell(col: number, row: number): Promise<DecodedCWT1Cell | undefined> {
     if (!this.ready) {
-      return undefined;
+      return Promise.resolve(undefined);
     }
     const cellIdx = row * this._gridCols + col;
     const cached = this._decodedCells.get(cellIdx);
     if (cached !== undefined) {
       this._decodedCells.delete(cellIdx);
       this._decodedCells.set(cellIdx, cached);
-      return cached;
+      return Promise.resolve(cached);
     }
     const entry = this._directory[cellIdx];
     if (!entry) {
-      return undefined;
+      return Promise.resolve(undefined);
     }
 
     if (this._archiveBuffer) {
-      const slice = new Uint8Array(
-        this._archiveBuffer,
-        entry.offset,
-        entry.length,
-      );
-      return this._decodeCellPayload(col, row, slice);
+      try {
+        const slice = new Uint8Array(
+          this._archiveBuffer,
+          entry.offset,
+          entry.length,
+        );
+        return Promise.resolve(this._decodeCellPayload(col, row, slice));
+      } catch (error) {
+        return Promise.reject(error);
+      }
     }
 
-    if (!this._rangeFetcher) {
-      return undefined;
+    const rangeFetcher = this._rangeFetcher;
+    if (!rangeFetcher) {
+      return Promise.resolve(undefined);
     }
     let inFlight = this._inFlightCells.get(cellIdx);
     if (!inFlight) {
-      inFlight = this._rangeFetcher(entry.offset, entry.length)
-        .then((bufOrBytes) => {
-          this._inFlightCells.delete(cellIdx);
-          const bytes =
-            bufOrBytes instanceof Uint8Array
-              ? bufOrBytes
-              : new Uint8Array(bufOrBytes);
-          return this._decodeCellPayload(col, row, bytes);
-        })
-        .catch((): DecodedCWT1Cell | undefined => {
-          this._inFlightCells.delete(cellIdx);
-          return undefined;
-        });
-      this._inFlightCells.set(cellIdx, inFlight);
+      try {
+        inFlight = Promise.resolve(rangeFetcher(entry.offset, entry.length))
+          .then((bufOrBytes) => {
+            this._inFlightCells.delete(cellIdx);
+            const bytes =
+              bufOrBytes instanceof Uint8Array
+                ? bufOrBytes
+                : new Uint8Array(bufOrBytes);
+            return this._decodeCellPayload(col, row, bytes);
+          })
+          .catch((): DecodedCWT1Cell | undefined => {
+            this._inFlightCells.delete(cellIdx);
+            return undefined;
+          });
+        this._inFlightCells.set(cellIdx, inFlight);
+      } catch (error) {
+        return Promise.reject(error);
+      }
     }
     return inFlight;
   }

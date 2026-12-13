@@ -1,6 +1,7 @@
 // @purpose Pins overlapping cloud march preparation to the requested real first-frame recipe while noise remains pending.
 // @status ACTIVE
 
+import "./cloud-march-steady-admission.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -163,6 +164,27 @@ test("an old device or replaced cache cannot publish a pending march pipeline", 
   }
 });
 
+test("normal half-resolution preparation admits orbit and excludes flight at the same explicit low quality", async () => {
+  const engine = await loadStartupEngine({ captureSteady: true });
+  const fixture = makeStartupFixture(engine, {
+    cloudVolumetricQuality: "low",
+    cloudQuality: 64,
+  });
+  fixture.frameState.camera.positionCartographic.height = 200000;
+  fixture.run();
+  await fixture.settleMarch();
+  await fixture.settleNoise();
+  fixture.run();
+  await fixture.settleMarch();
+  fixture.run();
+  fixture.frameState.camera.positionCartographic.height = 1000;
+  fixture.run();
+  fixture.frameState.camera.positionCartographic.height = 200000;
+  fixture.run();
+  assert.deepEqual(engine.steadyEligibility.slice(-3), [true, false, true]);
+  engine.destroyProceduralCloudResources(fixture.context);
+});
+
 test("unsupported material and startup modes do not speculate or select a march while noise is pending", async () => {
   const engine = await loadStartupEngine();
   const unsupported = [
@@ -194,6 +216,27 @@ test("unsupported material and startup modes do not speculate or select a march 
   }
 });
 
+test("normal half-resolution preparation admits orbit and excludes flight at the same explicit low quality", async () => {
+  const engine = await loadStartupEngine({ captureSteady: true });
+  const fixture = makeStartupFixture(engine, {
+    cloudVolumetricQuality: "low",
+    cloudQuality: 64,
+  });
+  fixture.frameState.camera.positionCartographic.height = 200000;
+  fixture.run();
+  await fixture.settleMarch();
+  await fixture.settleNoise();
+  fixture.run();
+  await fixture.settleMarch();
+  fixture.run();
+  fixture.frameState.camera.positionCartographic.height = 1000;
+  fixture.run();
+  fixture.frameState.camera.positionCartographic.height = 200000;
+  fixture.run();
+  assert.deepEqual(engine.steadyEligibility.slice(-3), [true, false, true]);
+  engine.destroyProceduralCloudResources(fixture.context);
+});
+
 test("later frames and a realization override do not start an initial speculative recipe", async () => {
   const engine = await loadStartupEngine();
   for (const condition of ["later-frame", "override"]) {
@@ -207,4 +250,25 @@ test("later frames and a realization override do not start an initial speculativ
     engine.destroyProceduralCloudResources(fixture.context);
     await fixture.settleNoise();
   }
+});
+
+test("normal half-resolution preparation admits orbit and excludes flight at the same explicit low quality", async () => {
+  const engine = await loadStartupEngine({ captureSteady: true });
+  const fixture = makeStartupFixture(engine, {
+    cloudVolumetricQuality: "low",
+    cloudQuality: 64,
+  });
+  fixture.frameState.camera.positionCartographic.height = 200000;
+  fixture.run();
+  await fixture.settleMarch();
+  await fixture.settleNoise();
+  fixture.run();
+  await fixture.settleMarch();
+  fixture.run();
+  fixture.frameState.camera.positionCartographic.height = 1000;
+  fixture.run();
+  fixture.frameState.camera.positionCartographic.height = 200000;
+  fixture.run();
+  assert.deepEqual(engine.steadyEligibility.slice(-3), [true, false, true]);
+  engine.destroyProceduralCloudResources(fixture.context);
 });

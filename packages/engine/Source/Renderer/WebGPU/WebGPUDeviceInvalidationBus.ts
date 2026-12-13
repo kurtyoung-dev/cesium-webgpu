@@ -14,6 +14,8 @@
  * @module WebGPUDeviceInvalidationBus
  */
 
+import type { WebGPUDeviceDepthConfig } from "./WebGPUDeviceDepthRegistry.js";
+
 /**
  * Whether a cache entry built for an earlier `GPUDevice` must be rebuilt
  * against the live one.
@@ -52,6 +54,14 @@ export function shouldRebuildForDevice(
  * instant recovery swaps the handle - no flag to clear and no epoch to bump.
  */
 const lostDevices = new WeakSet<GPUDevice>();
+
+/**
+ * Devices that have been intentionally destroyed via `viewer.destroy()`,
+ * `pool.releaseDevice()`, or observed with `device.lost` reason `"destroyed"`.
+ * Tracked alongside {@link lostDevices} so synchronous teardown suppression
+ * avoids logging spurious device-loss console errors for intentional shutdown.
+ */
+const destroyedDevices = new WeakSet<GPUDevice>();
 
 /**
  * Devices that have failed an operation the way a dying device fails, keyed to
@@ -93,6 +103,30 @@ export function markDeviceLost(device: GPUDevice | null | undefined): void {
  */
 export function isDeviceLost(device: GPUDevice | null | undefined): boolean {
   return device !== null && device !== undefined && lostDevices.has(device);
+}
+
+/**
+ * Record that a device was intentionally destroyed (not spontaneously lost).
+ * Also marks the device as lost so synchronous producers stop queuing work.
+ */
+export function markDeviceDestroyed(
+  device: GPUDevice | null | undefined,
+): void {
+  if (device) {
+    destroyedDevices.add(device);
+    lostDevices.add(device);
+  }
+}
+
+/**
+ * Whether `device` was intentionally destroyed.
+ */
+export function isDeviceDestroyed(
+  device: GPUDevice | null | undefined,
+): boolean {
+  return (
+    device !== null && device !== undefined && destroyedDevices.has(device)
+  );
 }
 
 /**
@@ -150,15 +184,7 @@ export function isDeviceFailureSignal(error: unknown): boolean {
   return reason !== "validation";
 }
 
-/**
- * The scene depth configuration of a `GPUDevice`: its depth-stencil format and
- * whether depth is reversed (near = 1, far = 0). A device that never had a
- * configuration registered reads as forward-Z with `depth24plus-stencil8`.
- */
-export interface WebGPUDeviceDepthConfig {
-  depthFormat: GPUTextureFormat;
-  reverseZ: boolean;
-}
+export type { WebGPUDeviceDepthConfig };
 
 /**
  * The scene depth configuration a context resolves at initialization.
@@ -232,7 +258,30 @@ export function sceneDepthFromForward(
 // registration, so a page that never registers a configuration adds nothing
 // to the global object.
 const DEPTH_CONFIGS_KEY = Symbol.for("cesium.webgpu.deviceDepthConfigs");
+const CONTEXT_DEPTH_CONFIGS_KEY = Symbol.for(
+  "cesium.webgpu.contextDepthConfigs",
+);
+const ACTIVE_DEPTH_CONTEXT_KEY = Symbol.for(
+  "cesium.webgpu.activeDepthContextByDevice",
+);
 const globalSymbolStore = globalThis as Record<PropertyKey, unknown>;
+
+function readContextDepthConfig(
+  context: object,
+): Readonly<WebGPUDeviceDepthConfig> | undefined {
+  const map = globalSymbolStore[CONTEXT_DEPTH_CONFIGS_KEY] as
+    WeakMap<object, WebGPUDeviceDepthConfig> | undefined;
+  return map?.get(context);
+}
+
+function readActiveDeviceDepthConfig(
+  device: GPUDevice,
+): Readonly<WebGPUDeviceDepthConfig> | undefined {
+  const activeMap = globalSymbolStore[ACTIVE_DEPTH_CONTEXT_KEY] as
+    WeakMap<GPUDevice, object> | undefined;
+  const activeContext = activeMap?.get(device);
+  return activeContext ? readContextDepthConfig(activeContext) : undefined;
+}
 
 function deviceDepthConfigs(
   create: boolean,
@@ -282,40 +331,55 @@ export function recordSceneDepthConfig(
 }
 
 export function getDeviceDepthConfig(
-  device: GPUDevice | null | undefined,
+  deviceOrContext: GPUDevice | object | null | undefined,
 ): Readonly<WebGPUDeviceDepthConfig> {
-  if (!device) {
+  if (!deviceOrContext) {
     return DEFAULT_DEVICE_DEPTH_CONFIG;
   }
-  return deviceDepthConfigs(false)?.get(device) ?? DEFAULT_DEVICE_DEPTH_CONFIG;
+  const byContext = readContextDepthConfig(deviceOrContext);
+  if (byContext) {
+    return byContext;
+  }
+  const activeByDevice = readActiveDeviceDepthConfig(
+    deviceOrContext as GPUDevice,
+  );
+  if (activeByDevice) {
+    return activeByDevice;
+  }
+  return (
+    deviceDepthConfigs(false)?.get(deviceOrContext as GPUDevice) ??
+    DEFAULT_DEVICE_DEPTH_CONFIG
+  );
 }
 
 export function getSceneDepthFormat(
-  device: GPUDevice | null | undefined,
+  deviceOrContext: GPUDevice | object | null | undefined,
 ): GPUTextureFormat {
-  return getDeviceDepthConfig(device).depthFormat;
+  return getDeviceDepthConfig(deviceOrContext).depthFormat;
 }
 
 export function isDeviceReverseZ(
-  device: GPUDevice | null | undefined,
+  deviceOrContext: GPUDevice | object | null | undefined,
 ): boolean {
-  return getDeviceDepthConfig(device).reverseZ;
+  return getDeviceDepthConfig(deviceOrContext).reverseZ;
 }
 
 export function getSceneClearDepth(
-  device: GPUDevice | null | undefined,
+  deviceOrContext: GPUDevice | object | null | undefined,
 ): number {
-  return isDeviceReverseZ(device) ? 0.0 : 1.0;
+  return isDeviceReverseZ(deviceOrContext) ? 0.0 : 1.0;
 }
 
 export function getSceneNearDepth(
-  device: GPUDevice | null | undefined,
+  deviceOrContext: GPUDevice | object | null | undefined,
 ): number {
-  return isDeviceReverseZ(device) ? 1.0 : 0.0;
+  return isDeviceReverseZ(deviceOrContext) ? 1.0 : 0.0;
 }
 
-export function getSceneFarDepth(device: GPUDevice | null | undefined): number {
-  return isDeviceReverseZ(device) ? 0.0 : 1.0;
+export function getSceneFarDepth(
+  deviceOrContext: GPUDevice | object | null | undefined,
+): number {
+  return isDeviceReverseZ(deviceOrContext) ? 0.0 : 1.0;
 }
 
 export function resolveSceneDepthCompare(
@@ -353,7 +417,7 @@ export function isSceneDepthStencilResolved(
 
 export function resolveSceneDepthStencil<
   T extends GPUDepthStencilState | undefined,
->(device: GPUDevice | null | undefined, depthStencil: T): T {
+>(deviceOrContext: GPUDevice | object | null | undefined, depthStencil: T): T {
   if (
     !depthStencil ||
     (depthStencil as unknown as Record<PropertyKey, unknown>)[
@@ -366,7 +430,7 @@ export function resolveSceneDepthStencil<
   if (fmt !== "depth24plus-stencil8" && fmt !== "depth32float-stencil8") {
     return depthStencil;
   }
-  const cfg = getDeviceDepthConfig(device);
+  const cfg = getDeviceDepthConfig(deviceOrContext);
   const nextFormat = cfg.depthFormat;
   if (!cfg.reverseZ && nextFormat === fmt) {
     return depthStencil;

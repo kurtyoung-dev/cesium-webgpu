@@ -2564,12 +2564,21 @@ function rendererFailClosedContract(source) {
 }
 
 test("renderer source distinguishes null fail-closed from legitimate undefined before command emission", async () => {
-  const rendererSource = (
-    await readFile(
-      resolve(ENGINE_SOURCE, "Renderer/WebGPU/WebGPUModelRenderer.ts"),
-      "utf8",
-    )
-  ).replace(/\r\n/g, "\n");
+  const prepSource = await readFile(
+    resolve(
+      ENGINE_SOURCE,
+      "Renderer/WebGPU/WebGPUModelPrimitiveResourcePrep.ts",
+    ),
+    "utf8",
+  );
+  const emitSource = await readFile(
+    resolve(
+      ENGINE_SOURCE,
+      "Renderer/WebGPU/WebGPUModelPrimitiveColorAndPick.ts",
+    ),
+    "utf8",
+  );
+  const rendererSource = `${prepSource}\n${emitSource}`.replace(/\r\n/g, "\n");
   rendererFailClosedContract(rendererSource);
 
   const nullGuardMutant = rendererSource.replace(

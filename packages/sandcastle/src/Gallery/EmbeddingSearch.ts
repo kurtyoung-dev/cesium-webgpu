@@ -5,6 +5,10 @@ import {
   PreTrainedTokenizer,
 } from "@huggingface/transformers";
 import { GalleryItem } from "./GalleryItemStore";
+import type {
+  EmbeddingWorkerRequest,
+  EmbeddingWorkerResponse,
+} from "./embeddingSearchWorker";
 
 export interface VectorSearchResult {
   score: number;
@@ -30,6 +34,16 @@ class EmbeddingSearch {
   private embeddings: Record<string, number[]> | null = null;
   private tokenizer: PreTrainedTokenizer | null = null;
   private model: PreTrainedModel | null = null;
+  private worker: Worker | null = null;
+  private workerReady = false;
+  private nextRequestId = 1;
+  private pendingWorkerRequests = new Map<
+    number,
+    {
+      resolve: (res: EmbeddingWorkerResponse) => void;
+      reject: (err: Error) => void;
+    }
+  >();
   private onInitializedCallbacks: (() => void)[] = [];
   private onUnavailableCallbacks: (() => void)[] = [];
   embeddingsAvailable = true;
@@ -38,9 +52,83 @@ class EmbeddingSearch {
     return (
       !!this.galleryList &&
       !!this.embeddings &&
-      !!this.model &&
-      !!this.tokenizer
+      (this.workerReady || (!!this.model && !!this.tokenizer))
     );
+  }
+
+  private postToWorker(
+    req: EmbeddingWorkerRequest,
+  ): Promise<EmbeddingWorkerResponse> {
+    if (!this.worker) {
+      return Promise.reject(new Error("Embedding worker is not active."));
+    }
+    return new Promise<EmbeddingWorkerResponse>((resolve, reject) => {
+      this.pendingWorkerRequests.set(req.id, { resolve, reject });
+      this.worker!.postMessage(req);
+    });
+  }
+
+  private async tryInitializeWorker(
+    modelId: string,
+    dtype: NonNullable<
+      Parameters<typeof AutoModel.from_pretrained>[1]
+    >["dtype"],
+  ): Promise<boolean> {
+    if (typeof Worker === "undefined") {
+      return false;
+    }
+    try {
+      const worker = new Worker(
+        new URL("./embeddingSearchWorker.ts", import.meta.url),
+        { type: "module" },
+      );
+      worker.addEventListener(
+        "message",
+        (event: MessageEvent<EmbeddingWorkerResponse>) => {
+          const res = event.data;
+          if (!res || typeof res.id !== "number") {
+            return;
+          }
+          const pending = this.pendingWorkerRequests.get(res.id);
+          if (!pending) {
+            return;
+          }
+          this.pendingWorkerRequests.delete(res.id);
+          pending.resolve(res);
+        },
+      );
+      worker.addEventListener("error", (err) => {
+        for (const [, pending] of this.pendingWorkerRequests) {
+          pending.reject(
+            err instanceof ErrorEvent && err.error instanceof Error
+              ? err.error
+              : new Error("Embedding worker error"),
+          );
+        }
+        this.pendingWorkerRequests.clear();
+      });
+      this.worker = worker;
+      const id = this.nextRequestId++;
+      const initRes = await this.postToWorker({
+        id,
+        type: "init",
+        modelId,
+        dtype,
+      });
+      if (initRes.ok && initRes.type === "init") {
+        this.workerReady = true;
+        return true;
+      }
+      worker.terminate();
+      this.worker = null;
+      return false;
+    } catch {
+      if (this.worker) {
+        this.worker.terminate();
+        this.worker = null;
+      }
+      return false;
+    }
   }
 
   async initialize(galleryList: GalleryItem[]): Promise<void> {
@@ -65,10 +153,13 @@ class EmbeddingSearch {
     >["dtype"];
     this.embeddings = embeddingsData.embeddings;
 
-    this.tokenizer = await AutoTokenizer.from_pretrained(modelId);
-    this.model = await AutoModel.from_pretrained(modelId, {
-      dtype,
-    });
+    const offloaded = await this.tryInitializeWorker(modelId, dtype);
+    if (!offloaded) {
+      this.tokenizer = await AutoTokenizer.from_pretrained(modelId);
+      this.model = await AutoModel.from_pretrained(modelId, {
+        dtype,
+      });
+    }
     this.onInitializedCallbacks.forEach((callback) => callback());
   }
 
@@ -118,13 +209,27 @@ class EmbeddingSearch {
       return [];
     }
 
-    const inputs = await this.tokenizer!([query.trim()], {
-      padding: true,
-      truncation: true,
-    });
+    let queryEmbedding: number[];
+    if (this.workerReady && this.worker) {
+      const id = this.nextRequestId++;
+      const res = await this.postToWorker({
+        id,
+        type: "embed",
+        query: query.trim(),
+      });
+      if (!res.ok || res.type !== "embed") {
+        return [];
+      }
+      queryEmbedding = res.embedding;
+    } else {
+      const inputs = await this.tokenizer!([query.trim()], {
+        padding: true,
+        truncation: true,
+      });
 
-    const { sentence_embedding } = await this.model!(inputs);
-    const queryEmbedding = sentence_embedding.tolist()[0];
+      const { sentence_embedding } = await this.model!(inputs);
+      queryEmbedding = sentence_embedding.tolist()[0];
+    }
 
     let itemsWithEmbeddings = this.galleryList!.filter(
       (item) => this.embeddings![item.id],

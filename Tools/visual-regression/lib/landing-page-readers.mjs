@@ -23,6 +23,11 @@ import {
   buildPipelineKeysRecord,
   pageReadPipelineKeys,
 } from "./landing-pipeline-keys.mjs";
+import {
+  ENGINE_TELEMETRY_READER,
+  buildEngineTelemetryRecord,
+  pageReadEngineTelemetry,
+} from "./landing-engine-telemetry-reader.mjs";
 import { ProbeRefusal } from "./probe-runtime.mjs";
 
 /** The reader names `--readers` accepts, in the order their records are read. */
@@ -33,6 +38,7 @@ export const READER_NAMES = Object.freeze([
   "refresh-counters",
   "auto-layouts",
   PIPELINE_KEYS_READER,
+  ENGINE_TELEMETRY_READER,
 ]);
 
 /** Frames the weather-ticks reader renders while it counts. */
@@ -976,6 +982,11 @@ export async function readCaptureReaders(page, readers) {
   if (readers.includes(PIPELINE_KEYS_READER)) {
     out.pipelineKeys = buildPipelineKeysRecord(
       await page.evaluate(pageReadPipelineKeys),
+    );
+  }
+  if (readers.includes(ENGINE_TELEMETRY_READER)) {
+    out.engineTelemetry = buildEngineTelemetryRecord(
+      await page.evaluate(pageReadEngineTelemetry),
     );
   }
   return out;

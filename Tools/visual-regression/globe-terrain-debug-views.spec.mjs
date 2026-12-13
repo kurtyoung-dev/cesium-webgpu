@@ -240,7 +240,12 @@ Object.defineProperty(globalThis.navigator, "gpu", {
 
 const REAL = [
   "WebGPUGlobeSurfaceRenderer.ts",
+  "WebGPUGlobeFrameEffectsBindGroups.ts",
+  "WebGPUGlobeWaterAndMaterialBindGroups.ts",
+  "WebGPUGlobeTilePassBatcher.ts",
+  "WebGPUGlobeCaptureAndWireframeCommands.ts",
   "WebGPUGlobeSurfacePipelines.ts",
+  "WebGPUGlobeDerivedPassPipelines.ts",
   "WebGPUGlobeSurfacePipelineKey.ts",
   "WebGPUGlobeSurfaceShaders.ts",
   "WebGPUGlobeSurfaceTypes.ts",
@@ -249,11 +254,15 @@ const REAL = [
   "WebGPUShaderPreprocessor.ts",
   "WebGPUShaderDefines.ts",
   "WebGPURenderPipelineCache.ts",
+  "WebGPURenderPipelineTypes.ts",
+  "WebGPURenderPipelineDescriptorBuilder.ts",
+  "WebGPURenderPipelineAsyncWarmup.ts",
   "WebGPUDeviceInvalidationBus.ts",
   "WebGPUPrimitiveIndexUtils.ts",
   "WebGPUFeatureFlags.ts",
   "WebGPUDevicePool.ts",
   "WebGPUDeviceLossRecovery.ts",
+  "WebGPUDeviceRuntimeCapabilities.ts",
   "WebGPUContext.ts",
   "WebGPUContextDeviceLoss.ts",
   "RendererType.ts",
@@ -405,8 +414,13 @@ function viewsOn(device, { enhancedOcean = false, geodetic = false } = {}) {
 
 const TILE_LOOP_REAL = [
   "WebGPUGlobeSurfaceRenderer.ts",
+  "WebGPUGlobeFrameEffectsBindGroups.ts",
+  "WebGPUGlobeWaterAndMaterialBindGroups.ts",
+  "WebGPUGlobeTilePassBatcher.ts",
+  "WebGPUGlobeCaptureAndWireframeCommands.ts",
   "WebGPUGlobeSurfaceTypes.ts",
   "WebGPUGlobeSurfacePipelines.ts",
+  "WebGPUGlobeDerivedPassPipelines.ts",
   "WebGPUGlobeSurfacePipelineKey.ts",
   "WebGPUGlobeSurfaceShaders.ts",
   "WebGPUGlobeSurfaceOceanTiers.ts",
@@ -421,9 +435,16 @@ const TILE_LOOP_REAL = [
   // The camera uniforms every tile command binds, which pack the ocean
   // tier's deficit, and the central pipeline cache, as the renderer has them.
   "WebGPUGlobeSurfaceCameraUB.ts",
+  "WebGPUGlobeSurfaceCameraBlocksUB.ts",
   "WebGPUGlobeSurfaceWaterUB.ts",
   "WebGPUCloudShadowFrame.ts",
   "WebGPURenderPipelineCache.ts",
+  "WebGPURenderPipelineTypes.ts",
+  "WebGPURenderPipelineDescriptorBuilder.ts",
+  "WebGPURenderPipelineAsyncWarmup.ts",
+  "WebGPUSceneFBTargetHelpers.ts",
+  "WebGPUPipelineDescriptorUtils.ts",
+  "WebGPUDepthConfig.ts",
   "CelestialWaterReflection.js",
 ];
 const tileLoop = await bundle({

@@ -255,10 +255,10 @@ const checks = {
       assert.match(label, /\(14 m\)$/);
     }
     for (const label of text("shallowUnderwater")) {
-      assert.match(label, /\(simulated depth 18 m\)$/);
+      assert.match(label, /\(-18 m\)$/);
     }
     for (const label of text("deepUnderwater")) {
-      assert.match(label, /\(simulated depth 4\.8 km\)$/);
+      assert.match(label, /\(-600 m\)$/);
     }
   },
 

@@ -114,6 +114,7 @@ test("S1: every rig dial lands in exactly one of scene, globe, water, volumetric
       // And the subjects (payload.subjects, lib/landing-subject-dials.mjs).
       const inSubjects =
         SUBJECT_DIALS.includes(dialKey) && dialKey in (payload.subjects ?? {});
+      const inHorizon3 = dialKey in (payload.horizon3Dials ?? {});
       const categoryCount =
         Number(inScene) +
         Number(inGlobe) +
@@ -127,7 +128,8 @@ test("S1: every rig dial lands in exactly one of scene, globe, water, volumetric
         Number(inTaa) +
         Number(inPolylines) +
         Number(inQuads) +
-        Number(inSubjects);
+        Number(inSubjects) +
+        Number(inHorizon3);
       assert.equal(
         categoryCount,
         1,

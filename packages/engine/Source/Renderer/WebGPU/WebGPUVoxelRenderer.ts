@@ -93,6 +93,7 @@ import {
   type VoxelUserCustomShaderLike,
   type VoxelUserShaderInfo,
 } from "./WebGPUVoxelCustomShaderCodegen.js";
+import { resolveSceneDepthStencil } from "./WebGPUDepthConfig.js";
 
 // Per-device shader module cache so multiple VoxelPrimitives sharing the
 // same GPUDevice reuse a single compiled `GPUShaderModule`.
@@ -2793,9 +2794,11 @@ function tryResolveVoxelPipelines(
   const lifecycleToken = captureVoxelResourceLifecycleToken(cache.lifecycle);
   try {
     const colorPipeline = device.createRenderPipeline(
-      toGPUDescriptor(colorDesc),
+      toGPUDescriptor(colorDesc, device),
     );
-    const pickPipeline = device.createRenderPipeline(toGPUDescriptor(pickDesc));
+    const pickPipeline = device.createRenderPipeline(
+      toGPUDescriptor(pickDesc, device),
+    );
     cache.pipeline = colorPipeline;
     cache.pickPipeline = pickPipeline;
     return true;
@@ -2813,6 +2816,7 @@ function tryResolveVoxelPipelines(
 
 function toGPUDescriptor(
   d: WebGPURenderPipelineDescriptor,
+  device?: GPUDevice | null,
 ): GPURenderPipelineDescriptor {
   return {
     label: d.name,
@@ -2821,16 +2825,18 @@ function toGPUDescriptor(
       module: d.vertex.module,
       entryPoint: d.vertex.entryPoint,
       buffers: d.vertex.buffers,
+      ...(d.vertex.constants ? { constants: d.vertex.constants } : {}),
     },
     fragment: d.fragment
       ? {
           module: d.fragment.module,
           entryPoint: d.fragment.entryPoint,
           targets: d.fragment.targets,
+          ...(d.fragment.constants ? { constants: d.fragment.constants } : {}),
         }
       : undefined,
     primitive: d.primitive,
-    depthStencil: d.depthStencil,
+    depthStencil: resolveSceneDepthStencil(device, d.depthStencil),
     multisample: d.multisample,
   };
 }
@@ -3115,8 +3121,9 @@ function updateWebGPUVoxelPrimitive(
       depthStencil: {
         format: "depth24plus-stencil8",
         depthWriteEnabled: false,
-        // less-equal for planetary-scale precision robustness.
-        depthCompare: "less-equal",
+        // Match WebGL buildVoxelDrawCommands.js (depthTest.enabled = false) so
+        // back-face proxy rendering is not clipped by an enclosed globe.
+        depthCompare: "always",
       },
       // Match the MSAA scene framebuffer's sample count.
       multisample:
@@ -3890,7 +3897,7 @@ function attachVoxelCellPickCommand(
       );
       try {
         cache.pickVoxelPipeline = device.createRenderPipeline(
-          toGPUDescriptor(cache.pickVoxelDescriptor),
+          toGPUDescriptor(cache.pickVoxelDescriptor, device),
         );
       } catch (reason) {
         recordVoxelPipelineFailure(
@@ -4034,7 +4041,7 @@ function attachVoxelVelocityCommand(
       );
       try {
         cache.velocityPipeline = device.createRenderPipeline(
-          toGPUDescriptor(cache.velocityDescriptor),
+          toGPUDescriptor(cache.velocityDescriptor, device),
         );
       } catch (reason) {
         recordVoxelPipelineFailure(

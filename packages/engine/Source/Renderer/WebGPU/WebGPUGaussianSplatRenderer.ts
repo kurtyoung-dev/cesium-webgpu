@@ -41,18 +41,20 @@ import {
   ensurePickId,
   type SinglePickIdCache,
 } from "./WebGPUPickCommandHelpers.js";
-import { getPlaceholderEffects } from "./WebGPUEffectsBindGroup.js";
-import { getOrCreateSharedAdvancedEffectsBG } from "./WebGPUPrimitiveCommands.js";
+import {
+  deferResourceDestroy,
+  type DeferredDestroyEntry,
+} from "./WebGPUDeferredResourceDestroy.js";
 import {
   computeLocalSplatBoundingSphere,
   createQuadVB,
+  destroyGpuSplatRadixSort,
   LEGACY_SPLAT_RECORD_BYTES,
-  maybeSortSplats,
   PACKED_SPLAT_RECORD_BYTES,
   resolveSplatShSource,
   resolveSplatSource,
+  sortGaussianSplatsForFrame,
   splatModelMatrix,
-  uploadProvidedSortOrder,
   type GaussianSplatCache,
 } from "./WebGPUGaussianSplatDataAndSort.js";
 import {
@@ -61,14 +63,17 @@ import {
   tryResolveSplatPipelines,
   type SplatPipelineResources,
 } from "./WebGPUGaussianSplatPipelines.js";
+import {
+  computeSplatPrevMvpRelativeToEye,
+  destroySplatFrustumPool,
+  makeSplatFrustumBindGroupResolver,
+  packSplatShUniformTail,
+  resolveSplatEffectsBindGroup,
+} from "./WebGPUGaussianSplatCullingAndLod.js";
 
 const scratchEncoded = { high: new Cartesian3(), low: new Cartesian3() };
 const scratchMVP = new Matrix4();
 const scratchMV = new Matrix4();
-// The spherical-harmonic view direction is rotated by `mat3(modelMatrix)`,
-// then by `_shInverseRotation`.
-const scratchModelRotation = new Matrix3();
-const scratchShRotation = new Matrix3();
 
 function updateWebGPUGaussianSplats(
   primitive: CesiumObjectWithWebGPUCache,
@@ -248,6 +253,7 @@ function updateWebGPUGaussianSplats(
     // The bind group references the old layout; drop it so it rebuilds against
     // the new resources.
     cache.bindGroup = null;
+    destroySplatFrustumPool(cache);
     (
       cache as unknown as { _pipelineFormatGeneration?: number }
     )._pipelineFormatGeneration = sceneGen;
@@ -368,6 +374,9 @@ function updateWebGPUGaussianSplats(
   // compile. Keeping the commit above that return makes `cache.splatCount` mean
   // that data is resident rather than coupling data readiness to pipeline
   // compilation. Command construction still waits on the pipeline below.
+  const pendingDestroys = (
+    context as unknown as { _pendingTextureDestroys?: DeferredDestroyEntry[] }
+  )._pendingTextureDestroys;
   const splatData = source.view;
   const revision = source.count;
   if (
@@ -376,9 +385,7 @@ function updateWebGPUGaussianSplats(
       cache.layoutPacked !== source.packed ||
       cache.splatSourceToken !== source.token)
   ) {
-    if (cache.splatBuffer) {
-      cache.splatBuffer.destroy();
-    }
+    deferResourceDestroy(device, cache.splatBuffer, pendingDestroys);
     // Splat attributes live in a read-only storage buffer read through sorted
     // indices. `COPY_SRC` for the velocity prev-seed self-copy.
     cache.splatBuffer = device.createBuffer({
@@ -425,9 +432,7 @@ function updateWebGPUGaussianSplats(
     // a re-sort + bind-group rebuild for the new buffers.
     const count = cache.splatCount;
     if (count > 0) {
-      if (cache.sortedIndexBuffer) {
-        cache.sortedIndexBuffer.destroy();
-      }
+      deferResourceDestroy(device, cache.sortedIndexBuffer, pendingDestroys);
       cache.sortedIndexBuffer = device.createBuffer({
         label: "GaussianSplat sorted indices",
         size: count * 4,
@@ -453,6 +458,7 @@ function updateWebGPUGaussianSplats(
     // The splat + sorted-index storage buffers were reallocated, so the
     // bind group must be rebuilt against the new buffers.
     cache.bindGroup = null;
+    destroySplatFrustumPool(cache);
     cache.pickCommand = null;
   } else if (!splatData && cache.splatCount > 0 && cache.layoutPacked) {
     // The production producer withdrew its payload (through tileset unload,
@@ -494,9 +500,7 @@ function updateWebGPUGaussianSplats(
       cache.shBuffer === null ||
       cache.shBuffer.size !== (shSource.view.byteLength || 16))
   ) {
-    if (cache.shBuffer) {
-      cache.shBuffer.destroy();
-    }
+    deferResourceDestroy(device, cache.shBuffer, pendingDestroys);
     cache.shBuffer = device.createBuffer({
       label: `GaussianSplat SH coefficients [degree=${shSource.degree}]`,
       size: shSource.view.byteLength || 16,
@@ -508,6 +512,7 @@ function updateWebGPUGaussianSplats(
     cache.shEnabled = true;
     // The binding changed identity, so the shared bind group must rebuild.
     cache.bindGroup = null;
+    destroySplatFrustumPool(cache);
     cache.command = null;
     cache.pickCommand = null;
   } else if (!shSource.view && cache.shEnabled && source.view !== null) {
@@ -578,20 +583,6 @@ function updateWebGPUGaussianSplats(
     cache.pickCommand = null;
   }
 
-  // Sort in priority order. The asynchronous radix
-  // sort the shared pipeline runs on a worker owns the production order; its
-  // resolved permutation is swapped in atomically at the buffer-upload
-  // boundary. Only when no provided permutation describes the resident buffer
-  // does the legacy synchronous comparator get a chance, and it in turn refuses
-  // the packed layout, so production content never reaches a main-thread sort.
-  // `cache.comparatorSorts` records any fallback execution.
-  // `uploadProvidedSortOrder` returning `true` after refusing a
-  // superseded resolution is deliberate: keeping the previous order is correct,
-  // falling back to a synchronous sort is not.
-  if (!uploadProvidedSortOrder(device, primitive, cache)) {
-    maybeSortSplats(device, primitive, frameState, cache);
-  }
-
   // Pack uniforms.
   //
   // RTE: zero the translation column of MV *before* multiplying by
@@ -645,6 +636,18 @@ function updateWebGPUGaussianSplats(
   // depth-sample classifiers — over-deepens the splat vs the globe's per-pass
   // encode and the splat loses every tie.)
   const ldNear = lds.currentFrustum?.x ?? 0.0;
+  sortGaussianSplatsForFrame(
+    device,
+    context,
+    primitive,
+    frameState,
+    cache,
+    data.subarray(0, 16),
+    data.subarray(16, 32),
+    scratchEncoded.high,
+    scratchEncoded.low,
+    ldNear,
+  );
   const ldFar = lds.currentFrustum?.y ?? 0.0;
   let ldFactor = lds.oneOverLog2FarDepthFromNearPlusOne ?? 0.0;
   if (!(ldFactor > 0.0) && ldFar > ldNear) {
@@ -660,39 +663,27 @@ function updateWebGPUGaussianSplats(
   recordLogDepthEncoder(us, "splat", ldNear, ldFar, ldFactor);
   //>>includeEnd('debug');
 
-  // Viewport + focal length derived from the perspective projection matrix.
-  // For a standard perspective: P[0][0] = 1/(aspect*tan(fov/2)),
-  // P[1][1] = 1/tan(fov/2).
-  //
-  // This is WebGL's full-viewport focal convention, not the half-viewport value
-  // focal packed before it:
-  //   GLSL: vec2 focal = vec2(czm_projection[0][0] * czm_viewport.z,
-  //                           czm_projection[1][1] * czm_viewport.w);
-  // That is the full viewport dimension. The factor of 2 is not cosmetic. The
-  // projected covariance scales as focal^2, so at half focal it came out 4x
-  // small — while the `+ 0.3` dilation and the 1024-pixel axis clamp in
-  // `projectSplatCovariance` and `splatQuadAxes` are absolute constants ported
-  // from the GLSL. A 4x-small covariance against an unchanged dilation
-  // inflates every small splat. The compensating halving lives in the quad
-  // expansion divides by the viewport without the legacy
-  // `* 2.0` — exactly as the GLSL does.
+  const baseUniforms =
+    cache.baseUniforms ??
+    (cache.baseUniforms = new Float32Array(new ArrayBuffer(384)));
+
   const vpData = new Float32Array(4);
   const viewportW =
     context.drawingBufferWidth || context._canvas?.width || 1920;
   const viewportH =
     context.drawingBufferHeight || context._canvas?.height || 1080;
+  cache.viewportW = viewportW;
+  cache.viewportH = viewportH;
   const proj = m4Values(us.projection);
   vpData[0] = viewportW;
   vpData[1] = viewportH;
-  vpData[2] = proj[0] * viewportW; // focal X (czm_projection[0][0] * czm_viewport.z)
-  vpData[3] = proj[5] * viewportH; // focal Y (czm_projection[1][1] * czm_viewport.w)
+  vpData[2] = proj[0] * viewportW;
+  vpData[3] = proj[5] * viewportH;
   device.queue.writeBuffer(cache.uniformBuffer!, 0, data);
   device.queue.writeBuffer(cache.uniformBuffer!, 160, vpData);
+  baseUniforms.set(data, 0);
+  baseUniforms.set(vpData, 40);
 
-  // Pick-ID lifecycle is delegated to {@link ensurePickId}. Pick IDs are
-  // per-primitive, not per-splat; the whole splat cloud reports the same owner
-  // when clicked. UBO write at offset 176 below stays per-renderer because the
-  // layout differs from every other pick consumer.
   const passes = frameState.passes;
   const allowAllocate = !!(passes && (passes.pick || passes.render));
   const pickState = primitive as unknown as SinglePickIdCache;
@@ -710,131 +701,43 @@ function updateWebGPUGaussianSplats(
     pickData[2] = pickColor.blue ?? 0;
     pickData[3] = pickColor.alpha ?? 0;
     device.queue.writeBuffer(cache.uniformBuffer!, 176, pickData);
+    baseUniforms.set(pickData, 44);
   }
 
-  // Previous view-projection starts at byte 192 (float 48). UniformState swaps
-  // `_previousViewProjection` at the end of `update()` after returning the
-  // prior frame's value, so on frame N this slot holds frame N-1's VP. First
-  // frame falls through to identity.
+  // Previous view-projection at byte 192 using FP64 RTE deltaCamM folding.
   const prevVPData = new Float32Array(16);
-  const prevVP = (us as { previousViewProjection?: Matrix4 })
-    .previousViewProjection;
-  if (prevVP) {
-    Matrix4.pack(prevVP, prevVPData, 0);
-  } else {
-    prevVPData[0] = 1;
-    prevVPData[5] = 1;
-    prevVPData[10] = 1;
-    prevVPData[15] = 1;
-  }
+  cache.prevFrameState = computeSplatPrevMvpRelativeToEye(
+    cache.prevFrameState,
+    us.view,
+    us.projection,
+    camWorld,
+    mm,
+    camM,
+    frameState.frameNumber ?? 0,
+    prevVPData,
+  );
   device.queue.writeBuffer(cache.uniformBuffer!, 192, prevVPData);
+  baseUniforms.set(prevVPData, 48);
 
-  // The model matrix starts at byte 256 (float 64). It is used by the
-  // velocity VS to lift prev model-space positions to world space
-  // before applying prevViewProjection. CPU passes the primitive's
-  // modelMatrix directly (no translation zeroing — the prev path needs
-  // the full transform, not the RTE-zeroed one used for currVP).
   const modelMatrixData = new Float32Array(16);
   Matrix4.pack(mm, modelMatrixData, 0);
   device.queue.writeBuffer(cache.uniformBuffer!, 256, modelMatrixData);
+  baseUniforms.set(modelMatrixData, 64);
 
-  // The spherical-harmonic tail starts at byte 320 (float 80).
-  //
-  // The GLSL evaluates SH against
-  //   normalize(u_inverseModelRotation * (splatWC - cameraWC))
-  // where `u_inverseModelRotation` is the rotation of
-  //   inverse(tile.computedTransform × axisCorrection × content.worldTransform)
-  // — the SH training frame — cached by the primitive as `_shInverseRotation`
-  // on every snapshot rebuild (GaussianSplatPrimitive.js:1536-1552).
-  //
-  // The WGSL has no world-space splat position; it has `posRTE`, the
-  // camera-to-splat vector in the primitive's model frame. For a model matrix
-  // M = [A | t] and a camera encoded in model space (c_model = M^-1 c_world),
-  //   A * posRTE = A*p - A*M^-1*c_world = (A*p + t) - c_world = splatWC - c_world
-  // exactly for any invertible A; the translation cancels in the difference.
-  // So folding the two rotations CPU-side into one mat3 reproduces the GLSL's
-  // argument with no extra shader work and no world-space round trip.
-  const shRotationData = new Float32Array(16);
-  const shInverseRotation = (
-    primitive as unknown as { _shInverseRotation?: Matrix3 }
-  )._shInverseRotation;
-  if (cache.shEnabled && shInverseRotation) {
-    Matrix4.getMatrix3(mm, scratchModelRotation);
-    Matrix3.multiply(
-      shInverseRotation,
-      scratchModelRotation,
-      scratchShRotation,
-    );
-  } else {
-    Matrix3.clone(Matrix3.IDENTITY, scratchShRotation);
-  }
-  // mat3x3<f32> columns are 16-byte strided; Matrix3 is column-major, so
-  // column j is elements [3j, 3j+1, 3j+2] and lands at floats 4j..4j+2.
-  // Matrix3 is index-addressable at runtime; the ambient class type does not
-  // declare an index signature, so view it as ArrayLike for the strided copy.
-  const shRotationElements = scratchShRotation as unknown as ArrayLike<number>;
-  for (let column = 0; column < 3; column++) {
-    shRotationData[column * 4] = shRotationElements[column * 3];
-    shRotationData[column * 4 + 1] = shRotationElements[column * 3 + 1];
-    shRotationData[column * 4 + 2] = shRotationElements[column * 3 + 2];
-    shRotationData[column * 4 + 3] = 0.0;
-  }
-  // float 92 (byte 368) — the twin of GLSL's `u_sphericalHarmonicsDegree`.
-  // Zero whenever the SH variant is not compiled, so a stale non-zero degree
-  // can never survive a flip back to the base-colour shader.
-  shRotationData[12] = cache.shEnabled ? cache.shDegree : 0.0;
-  device.queue.writeBuffer(cache.uniformBuffer!, 320, shRotationData);
-
-  // Refresh the effects bind group each frame. The shared helper
-  // returns placeholder when none of (shadow, csm, atmosphereLut) is
-  // active, so this is cheap and idempotent.
-  const effectsBG =
-    getOrCreateSharedAdvancedEffectsBG(frameState) ??
-    getPlaceholderEffects(device).bindGroup;
-
-  // Match WebGL: `GaussianSplatPrimitive.js` builds
-  // its DrawCommand with `boundingVolume: tileset.boundingSphere` and
-  // `modelMatrix: rootTransform` (GaussianSplatPrimitive.js:2140-2148). Those
-  // fields drive per-frustum binning (`View.createPotentiallyVisibleSet`) and
-  // the splat back-to-front sorter (`_backToFrontSplatsComparator` reads
-  // `boundingVolume.center`). Without them a multi-frustum real-tileset splat
-  // command is binned into every frustum band and never depth-sorted against
-  // its neighbours. Both refresh every frame (the tileset bounding sphere
-  // grows as tiles stream in).
-  //
-  // A command without a bounding volume does not get single-frustum binning; it
-  // gets the camera's worst-case span (`View.js:382-392`), which under log
-  // depth is `[0.1, 1e10]` — a 1e11 ratio that splits into two slices and bins
-  // the command into both, while the globe bins into the near one only. Depth
-  // is cleared between slices and colour is not, so the far-slice execution
-  // composites against a depth buffer with no globe in it.
-  //
-  // Derive the bounding volume when no tileset offers one. The fallback order
-  // is deliberate:
-  //   1. `_tileset.boundingSphere` — WebGL parity, and authoritative for real
-  //      content because it covers the whole tileset, including tiles not yet
-  //      resident) rather than just the splats currently uploaded;
-  //   2. the derived sphere over the resident centres, transformed to world
-  //      space by the same matrix the command carries. The
-  //      splat's model frame is `_rootTransform` for real content and
-  //      `modelMatrix` for synthetic primitives — `splatModelMatrix` resolves
-  //      both, and a bounding volume left in model space would bin against the
-  //      camera as though the tileset sat at the geocentre);
-  //   3. `undefined` — only reachable for a producer with neither a tileset nor
-  //      decodable attribute bytes. That keeps the worst-case span, which is the
-  //      honest answer when the extent is genuinely unknown: a command that
-  //      might belong in any slice must not be clipped out of one.
   const parityFields = primitive as unknown as {
-    _tileset?: { boundingSphere?: CesiumBoundingSphere };
+    _tileset?: {
+      boundingSphere?: CesiumBoundingSphere;
+      splitDirection?: number;
+    };
     _rootTransform?: Matrix4;
+    splitDirection?: number;
+    _antialiased?: boolean;
+    antialiased?: boolean;
+    enableShDistanceLod?: boolean;
   };
   const commandModelMatrix = parityFields._rootTransform ?? mm;
   let commandBoundingVolume = parityFields._tileset?.boundingSphere;
   if (!commandBoundingVolume && cache.localBoundingSphere) {
-    // Transform into a persistent scratch: the model matrix can change every
-    // frame while the data does not, so this is the only per-frame cost and it
-    // is O(1). The command holds a reference to this same object, which the
-    // PVS walk reads synchronously in the same frame.
     cache.worldBoundingSphere ??= new BoundingSphere();
     commandBoundingVolume = BoundingSphere.transform(
       cache.localBoundingSphere,
@@ -843,12 +746,64 @@ function updateWebGPUGaussianSplats(
     ) as unknown as CesiumBoundingSphere;
   }
 
+  const splitDir =
+    parityFields.splitDirection ?? parityFields._tileset?.splitDirection ?? 0;
+  const splitPosPx =
+    (typeof (frameState as { splitPosition?: number })?.splitPosition ===
+    "number"
+      ? (frameState as { splitPosition: number }).splitPosition
+      : 0.5) * viewportW;
+  const antialiased = Boolean(
+    parityFields._antialiased ?? parityFields.antialiased,
+  );
+  const enableShDistanceLod = parityFields.enableShDistanceLod === true;
+  const shWorldBounds = (commandBoundingVolume ??
+    cache.worldBoundingSphere) as unknown as {
+    center: Cartesian3;
+    radius: number;
+  };
+
+  const shInverseRotation = (
+    primitive as unknown as { _shInverseRotation?: Matrix3 }
+  )._shInverseRotation;
+  device.queue.writeBuffer(
+    cache.uniformBuffer!,
+    320,
+    packSplatShUniformTail(
+      mm,
+      cache.shEnabled,
+      cache.shDegree,
+      shInverseRotation,
+      shWorldBounds,
+      frameState.camera?.positionWC,
+      splitDir,
+      splitPosPx,
+      antialiased,
+      enableShDistanceLod,
+    ),
+  );
+  baseUniforms.set(
+    packSplatShUniformTail(
+      mm,
+      cache.shEnabled,
+      cache.shDegree,
+      shInverseRotation,
+      shWorldBounds,
+      frameState.camera?.positionWC,
+      splitDir,
+      splitPosPx,
+      antialiased,
+      enableShDistanceLod,
+    ),
+    80,
+  );
+
+  const effectsBG = resolveSplatEffectsBindGroup(device, frameState, primitive);
+
   if (!cache.command) {
     const cmd = new WebGPUDrawCommand({
       pipeline: cache.pipeline,
       bindGroups: [cache.bindGroup, effectsBG],
-      // Only the quad vertex buffer is bound; splats
-      // + sorted indices are read from group-0 storage buffers in the VS.
       vertexBuffers: [cache.quadVertexBuffer],
       vertexCount: 6,
       instanceCount: cache.splatCount,
@@ -857,81 +812,48 @@ function updateWebGPUGaussianSplats(
       modelMatrix: commandModelMatrix,
       owner:
         primitive as unknown as import("./WebGPUDrawCommand.js").WebGPUCommandOwner,
-      // Depth-write variant for translucent-classification swap.
-      // Cesium3DTile.update flips `depthForTranslucentClassification` for
-      // splat-pass commands so the dispatcher swaps to this variant (writes
-      // depth to the scene-FB) when a classifier needs to clip against the
-      // splat surface. Without the variant, splats stay alpha-blended without
-      // depth-write and classifiers pass through to whatever lies behind. May
-      // be null when the central pipeline cache hasn't resolved the variant yet
-      // — the dispatcher tolerates that.
       classificationDepthPipeline: cache.depthWritePipeline ?? undefined,
     });
-    // GS-WSR: attach OIT pipeline variant for weighted-sum rendering
     if (cache.oitPipeline) {
       cmd._oitPipeline = cache.oitPipeline;
     }
-    // Store shader code for dynamic OIT variant creation via scene renderer
-    // (`WebGPUSceneRendererTranslucentPass` builds an OIT pipeline from it when
-    // `_oitPipeline` is absent).
-    //
-    // Store preprocessed source rather than the raw template, which carries
-    // `//>>ifdef` directives, which WGSL sees as comments: the consumer would
-    // compile a source with both branches of every block present (two
-    // `fragmentMain` definitions) and, on the splat shader specifically, with
-    // the wrong record stride for packed data.
-    //
-    // Source and configuration both come from the pipeline resources rather
-    // than being re-derived here. Re-deriving the define mask from
-    // `cache.layoutPacked` alone can omit `SPLAT_SPHERICAL_HARMONICS` while the
-    // renderer's own OIT module included it, causing fallback OIT to composite
-    // base color while the color pass uses view-dependent color. Omitting
-    // `_pipelineConfig` also makes the fallback substitute `layout: "auto"` and
-    // the command's explicit-layout bind groups would have failed WebGPU
-    // validation. Publishing them as a pair from one build is what keeps the
-    // shader axes and the layout from drifting apart again.
     cmd._shaderCode = cache.oitFallbackShaderCode ?? undefined;
     cmd._pipelineConfig = cache.oitFallbackConfig ?? undefined;
     cache.command = cmd;
   } else {
-    // Refresh the effects bind group on an existing command. Slot 1 in the
-    // cached `bindGroups` array tracks the active effects BG (or placeholder);
-    // swap it each frame so shadow / CSM / atmosphere LUT toggles flow through.
     (cache.command as { bindGroups?: GPUBindGroup[] }).bindGroups = [
       cache.bindGroup,
       effectsBG,
     ];
-    // Refresh WebGL-parity binning and sort fields on
-    // the cached command (the tileset bounding sphere changes as tiles stream).
     cache.command.boundingVolume = commandBoundingVolume;
     cache.command.modelMatrix = commandModelMatrix;
   }
+  (cache.command as WebGPUDrawCommand).bindGroupResolvers = [
+    makeSplatFrustumBindGroupResolver(
+      device,
+      context,
+      cache,
+      resources!.bgl,
+      mm,
+      0,
+    ),
+    undefined,
+  ];
+  (cache.command as WebGPUDrawCommand).drawIndirectBuffer =
+    cache.gpuIndirectDrawArgsBuffer ?? undefined;
   if (
     cache.command &&
     cache.depthWritePipeline &&
     !cache.command.classificationDepthPipeline
   ) {
-    // Pipeline resolution can race command construction. If the depth-write
-    // variant resolves a frame later than the color pipeline, patch it on so
-    // the dispatcher can swap when needed. Cheap reference write; runs at most
-    // once per cache.
     cache.command.classificationDepthPipeline = cache.depthWritePipeline;
   }
 
-  // The pick command shares the vertex shader and splat buffer with the color
-  // command; different pipeline (pickPipeline) that routes through the
-  // `fragmentPickMain` entry point to emit u.pickColor. Wired onto the
-  // color command's derived commands so the dispatcher routes
-  // to it on pick passes.
   if (pickColor) {
-    // Pick path uses placeholder effects BG — pipeline layout shared
-    // with color, but `fragmentPickMain` doesn't sample atmosphere.
-    const pickEffectsBG = getPlaceholderEffects(device).bindGroup;
     if (!cache.pickCommand) {
       cache.pickCommand = new WebGPUDrawCommand({
         pipeline: cache.pickPipeline!,
-        bindGroups: [cache.bindGroup, pickEffectsBG],
-        // Only the quad vertex buffer is bound.
+        bindGroups: [cache.bindGroup, effectsBG],
         vertexBuffers: [cache.quadVertexBuffer],
         vertexCount: 6,
         instanceCount: cache.splatCount,
@@ -940,7 +862,25 @@ function updateWebGPUGaussianSplats(
           primitive as unknown as import("./WebGPUDrawCommand.js").WebGPUCommandOwner,
         pickOnly: true,
       });
+    } else {
+      (cache.pickCommand as { bindGroups?: GPUBindGroup[] }).bindGroups = [
+        cache.bindGroup,
+        effectsBG,
+      ];
     }
+    (cache.pickCommand as WebGPUDrawCommand).bindGroupResolvers = [
+      makeSplatFrustumBindGroupResolver(
+        device,
+        context,
+        cache,
+        resources!.bgl,
+        mm,
+        1000,
+      ),
+      undefined,
+    ];
+    (cache.pickCommand as WebGPUDrawCommand).drawIndirectBuffer =
+      cache.gpuIndirectDrawArgsBuffer ?? undefined;
     attachPickToColorCommand(
       cache.command as CesiumAnyDrawCommand,
       cache.pickCommand,
@@ -961,11 +901,13 @@ function destroyWebGPUGaussianSplatResources(
     return;
   }
   cache.uniformBuffer?.destroy();
+  destroySplatFrustumPool(cache);
   cache.quadVertexBuffer?.destroy();
   cache.splatBuffer?.destroy();
   cache.sortedIndexBuffer?.destroy();
   cache.prevSplatBuffer?.destroy();
   cache.shBuffer?.destroy();
+  destroyGpuSplatRadixSort(cache);
 
   destroyPickIds(primitive as unknown as SinglePickIdCache);
 

@@ -8,10 +8,7 @@
  */
 
 import TonemappingWGSL from "../../Shaders/WebGPU/PostProcess/Tonemapping.js";
-// Hand-tuned f16 variant of the tonemapping shader. Selected at compile time
-// when the device grants `shader-f16` and the caller passes the f16 source via
-// addTonemapping(..., { f16WgslCode }).
-import TonemappingF16WGSL from "../../Shaders/WebGPU/PostProcess/Tonemapping_f16.js";
+import { resolvePostProcessF16Source } from "./WebGPUPostProcessF16Templates.js";
 import {
   TonemapMode,
   normalizeTonemapMode,
@@ -37,6 +34,9 @@ export interface TonemapStageHost {
   _intermediateFormat: GPUTextureFormat;
   _manualExposure: number;
   _tonemapDitherStrength: number;
+  _tonemapPurkinjeStrength?: number;
+  _tonemapScotopicTintStrength?: number;
+  _tonemapPreExposureInvScale?: number;
   _tonemapStage: CompiledStage | null;
   _tonemapUniformMode: number;
   _tonemapUploadedExposure: number;
@@ -112,7 +112,10 @@ export function addTonemappingStage(
   // packer feeds both. If the augmented compile fails on the device
   // (driver bug, missing feature) `_compileStage` falls back to the
   // f32 source under the hood.
-  const wgslSource = useShaderF16 ? TonemappingF16WGSL : TonemappingWGSL;
+  const wgslSource = resolvePostProcessF16Source(TonemappingWGSL, useShaderF16);
+  const f32FallbackSource = useShaderF16
+    ? resolvePostProcessF16Source(TonemappingWGSL, false)
+    : undefined;
   // HDR fix: stage pipelines must target the intermediate format
   // (rgba16float when HDR, canvasFormat when SDR) because their
   // render passes write to ping-pong textures, not the canvas.
@@ -123,12 +126,15 @@ export function addTonemappingStage(
     wgslSource,
     stageFormat,
     uniforms,
-    useShaderF16 ? TonemappingWGSL : undefined,
+    f32FallbackSource,
   );
   host._manualExposure = normalizedExposure;
   host._tonemapUploadedExposure = normalizedExposure;
   host._tonemapUniformMode = normalizedMode;
   host._tonemapDitherStrength = 0.0;
+  host._tonemapPurkinjeStrength = 0.0;
+  host._tonemapScotopicTintStrength = 0.0;
+  host._tonemapPreExposureInvScale = 0.0;
 }
 
 /**
@@ -205,6 +211,70 @@ export function setTonemapDitherUniform(
 }
 
 /**
+ * Set mesopic Purkinje rod-cone shift strength (`[0, 1]`, byte offset 20) and
+ * scotopic tint strength (`[0, 1]`, byte offset 24) on the tonemap stage.
+ * Zero-work gated when unchanged.
+ */
+export function setTonemapPurkinjeUniform(
+  host: TonemapStageHost,
+  purkinjeStrength: number,
+  scotopicTintStrength: number = 0.65,
+): void {
+  if (!host._tonemapStage?.uniformBuffer || !host._device) {
+    return;
+  }
+  const normStrength =
+    Number.isFinite(purkinjeStrength) && purkinjeStrength > 0.0
+      ? Math.fround(Math.min(purkinjeStrength, 1.0))
+      : 0.0;
+  const normTint =
+    normStrength > 0.0 &&
+    Number.isFinite(scotopicTintStrength) &&
+    scotopicTintStrength > 0.0
+      ? Math.fround(Math.min(scotopicTintStrength, 1.0))
+      : 0.0;
+  if (
+    (host._tonemapPurkinjeStrength ?? 0.0) === normStrength &&
+    (host._tonemapScotopicTintStrength ?? 0.0) === normTint
+  ) {
+    return;
+  }
+  host._device.queue.writeBuffer(
+    host._tonemapStage.uniformBuffer,
+    20,
+    new Float32Array([normStrength, normTint]) as Float32Array<ArrayBuffer>,
+  );
+  host._tonemapPurkinjeStrength = normStrength;
+  host._tonemapScotopicTintStrength = normTint;
+}
+
+/**
+ * Set whole-stop `f16` pre-exposure inverse scale (`2^-P`, byte offset 28) on
+ * the tonemap stage. `0.0` or `1.0` leaves the linear scene radiance unchanged.
+ */
+export function setTonemapPreExposureInvScaleUniform(
+  host: TonemapStageHost,
+  invScale: number,
+): void {
+  if (!host._tonemapStage?.uniformBuffer || !host._device) {
+    return;
+  }
+  const normInv =
+    Number.isFinite(invScale) && invScale > 0.0 && invScale !== 1.0
+      ? Math.fround(invScale)
+      : 0.0;
+  if ((host._tonemapPreExposureInvScale ?? 0.0) === normInv) {
+    return;
+  }
+  host._device.queue.writeBuffer(
+    host._tonemapStage.uniformBuffer,
+    28,
+    new Float32Array([normInv]) as Float32Array<ArrayBuffer>,
+  );
+  host._tonemapPreExposureInvScale = normInv;
+}
+
+/**
  * The auto-exposure dispatch of `WebGPUPostProcessPipeline.execute` and its
  * feed into the tonemap exposure uniform. `currentView` is the chain's view
  * at this point and `sourceView` the frame's original source; the dispatch
@@ -222,43 +292,33 @@ export function dispatchAutoExposureToTonemap(
   // writes a single f32 result. On the next line, we feed that result
   // into the tonemapping uniform so the scene adapts to brightness.
   if (host._autoExposure?.enabled && host._device) {
-    // `currentView` points to the scene color texture at this point
-    // (post AO/bloom/DoF). We need the actual GPUTexture, not the
-    // view. The sourceView's texture is the ping-pong or the scene FB.
-    // We reconstruct it from the pipeline's stored references: if
-    // currentView === sourceView, the texture is the scene FB; if it's
-    // a ping-pong view, it's the ping or pong texture.
-    let sceneColorTexture: GPUTexture | null = null;
-    if (currentView === sourceView) {
-      // Scene framebuffer — the caller owns it; pass via a stored ref.
-      sceneColorTexture = host._lastSceneColorTexture ?? null;
-    } else if (currentView === host._pingView) {
-      sceneColorTexture = host._pingTexture;
-    } else if (currentView === host._pongView) {
-      sceneColorTexture = host._pongTexture;
-    }
-    if (sceneColorTexture) {
+    // When `currentView` is still the untouched scene source view and the
+    // caller supplied `_lastSceneColorTexture`, reduce that texture's memoized
+    // view; otherwise (including after AO, Bloom, DoF, GodRay, or
+    // AerialPerspective, which output their own internal `GPUTextureView`)
+    // reduce `currentView` directly so upstream HDR effects never disable
+    // auto-exposure adaptation.
+    const tsProvider = host._timestampProvider ?? undefined;
+    if (currentView === sourceView && host._lastSceneColorTexture) {
       host._autoExposure.dispatch(
         encoder,
-        sceneColorTexture,
-        host._timestampProvider ?? undefined,
+        host._lastSceneColorTexture,
+        tsProvider,
       );
+    } else {
+      host._autoExposure.dispatchView(encoder, currentView, tsProvider);
+    }
 
-      // Feed the averaged luminance into the tonemapping exposure uniform.
-      // The tonemapping shader reads `params.exposure` at uniform offset 0.
-      // We multiply the user's exposure value by the auto-exposure
-      // multiplier so the scene adapts to brightness while preserving the
-      // user's manual bias.
-      if (host._tonemapStage?.uniformBuffer) {
-        const autoMultiplier = host._autoExposure.getExposureMultiplier();
-        // Read the current manual exposure from the stored uniform data.
-        // The manual exposure was set by setTonemappingExposure() and lives
-        // at float offset 0 of the tonemapping uniform buffer. We don't
-        // have a CPU-side copy, so we store it separately.
-        const manualExposure = host._manualExposure ?? 1.0;
-        const adaptedExposure = manualExposure * autoMultiplier;
-        host._writeTonemappingExposure(adaptedExposure);
-      }
+    // Feed the averaged luminance into the tonemapping exposure uniform.
+    // The tonemapping shader reads `params.exposure` at uniform offset 0.
+    // We multiply the user's exposure value by the auto-exposure
+    // multiplier so the scene adapts to brightness while preserving the
+    // user's manual bias.
+    if (host._tonemapStage?.uniformBuffer) {
+      const autoMultiplier = host._autoExposure.getExposureMultiplier();
+      const manualExposure = host._manualExposure ?? 1.0;
+      const adaptedExposure = manualExposure * autoMultiplier;
+      host._writeTonemappingExposure(adaptedExposure);
     }
   }
 }

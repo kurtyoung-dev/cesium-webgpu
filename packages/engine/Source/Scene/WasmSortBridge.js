@@ -1,18 +1,21 @@
 import { defined } from "@cesium/core";
-import WasmFeatureDetection from "../Core/WasmFeatureDetection.js";
 import {
   DEFAULT_COMMAND_SORT_LAYER,
   DEFAULT_COMMAND_SORT_PRIORITY,
+  getCommandDistanceSquaredForSort,
+  isCommandOrderingGPUEncodable,
   normalizeCommandMaterialSortId,
   normalizeCommandSortByte,
 } from "../Renderer/CommandOrdering.js";
-import { WasmArenaSlot, allocFromSlot } from "./WasmArenaSlots.js";
-import resolveWasmGlueUrl from "./resolveWasmGlueUrl.js";
-
-// Shared WASM module state — loaded once, shared with other bridges.
-let _wasmModule = null;
-let _wasmLoading = null;
-let _simdActive = false;
+import { WasmArenaSlot, allocFromSlot, freeSlot } from "./WasmArenaSlots.js";
+import {
+  align16,
+  getCesiumWasm,
+  getCesiumWasmMemory,
+  isCesiumWasmReady,
+  isCesiumWasmSimdActive,
+  loadCesiumWasm,
+} from "./WasmLoader.js";
 
 // Scratch buffers for float32 ↔ uint32 reinterpretation
 const _scratchArrayBuffer = new ArrayBuffer(4);
@@ -100,7 +103,7 @@ class WasmSortBridge {
    * @readonly
    */
   get isAvailable() {
-    return _wasmModule !== null;
+    return !this._isDestroyed && isCesiumWasmReady();
   }
 
   /**
@@ -111,7 +114,16 @@ class WasmSortBridge {
    * @readonly
    */
   get wasmReady() {
-    return _wasmModule !== null;
+    return !this._isDestroyed && isCesiumWasmReady();
+  }
+
+  /**
+   * Whether the loaded WASM module has SIMD enabled.
+   * @type {boolean}
+   * @readonly
+   */
+  get simdActive() {
+    return !this._isDestroyed && isCesiumWasmSimdActive();
   }
 
   /**
@@ -124,6 +136,23 @@ class WasmSortBridge {
   }
 
   /**
+   * Ensure internal key and index arrays can hold at least `requiredCount` commands.
+   *
+   * @param {number} requiredCount
+   * @private
+   */
+  _ensureCapacity(requiredCount) {
+    if (requiredCount <= this.capacity) {
+      return;
+    }
+    const nextCap = Math.max(requiredCount, this.capacity * 2);
+    this.capacity = nextCap;
+    this._keysHigh = new Uint32Array(nextCap);
+    this._keysLow = new Uint32Array(nextCap);
+    this._indices = new Uint32Array(nextCap);
+  }
+
+  /**
    * Packs a command's multi-level sort properties into a 64-bit key
    * (stored as two 32-bit integers).
    *
@@ -131,9 +160,16 @@ class WasmSortBridge {
    * @param {number} distanceSquared Squared distance to camera.
    * @param {boolean} backToFront Whether to sort back-to-front.
    * @param {number} index Index into the key arrays.
+   * @param {boolean} [includeMaterial=true] Whether materialSortId participates in high key.
    * @private
    */
-  _packKey(command, distanceSquared, backToFront, index) {
+  _packKey(
+    command,
+    distanceSquared,
+    backToFront,
+    index,
+    includeMaterial = true,
+  ) {
     const layer = normalizeCommandSortByte(
       command.sortLayer,
       DEFAULT_COMMAND_SORT_LAYER,
@@ -142,11 +178,14 @@ class WasmSortBridge {
       command.sortPriority,
       DEFAULT_COMMAND_SORT_PRIORITY,
     );
-    const material = normalizeCommandMaterialSortId(command.materialSortId);
+    const material = includeMaterial
+      ? normalizeCommandMaterialSortId(command.materialSortId)
+      : 0;
 
-    this._keysHigh[index] = (layer << 24) | (priority << 16) | material;
+    this._keysHigh[index] = ((layer << 24) | (priority << 16) | material) >>> 0;
 
-    const distance = Math.sqrt(distanceSquared);
+    const clampedDistSq = Math.max(0.0, distanceSquared);
+    const distance = Math.sqrt(clampedDistSq);
     const distFloat32 = Math.fround(distance);
 
     _scratchFloat32[0] = distFloat32;
@@ -165,24 +204,30 @@ class WasmSortBridge {
    * @param {Array} commands Array of DrawCommands to sort.
    * @param {object} cameraPosition Camera position for distance.
    * @param {boolean} backToFront Sort direction.
-   * @returns {Uint32Array} Sorted indices (length = commands.length).
+   * @param {boolean} [includeMaterial=true] Whether materialSortId participates in high key.
+   * @returns {Uint32Array} Sorted indices (first `commands.length` elements are populated).
    */
-  sortWithPackedKeys(commands, cameraPosition, backToFront) {
+  sortWithPackedKeys(
+    commands,
+    cameraPosition,
+    backToFront,
+    includeMaterial = true,
+  ) {
     const startTime = performance.now();
-    const count = Math.min(commands.length, this.capacity);
+    const count = commands.length;
+    this._ensureCapacity(count);
 
     for (let i = 0; i < count; i++) {
       const cmd = commands[i];
       const dist = defined(cmd.boundingVolume)
-        ? cmd.boundingVolume.distanceSquaredTo(cameraPosition)
+        ? getCommandDistanceSquaredForSort(cmd, cameraPosition)
         : 0;
-      this._packKey(cmd, dist, backToFront, i);
+      this._packKey(cmd, dist, backToFront, i, includeMaterial);
       this._indices[i] = i;
     }
 
-    if (_wasmModule && count >= this.threshold) {
-      this._sortWasm(count);
-      this._stats.usedWasm = true;
+    if (isCesiumWasmReady() && count >= this.threshold) {
+      this._stats.usedWasm = this._sortWasm(count);
     } else {
       radixSortByKey(this._indices, this._keysHigh, this._keysLow, count);
       this._stats.usedWasm = false;
@@ -195,47 +240,59 @@ class WasmSortBridge {
   }
 
   /**
+   * Sort `commands` in place using packed 64-bit radix sort when every command
+   * is losslessly encodable (no custom `sortKey` overrides). Returns `false`
+   * when callers must fall back to comparison-based `mergeSort`.
+   *
+   * @param {Array} commands
+   * @param {object} cameraPosition
+   * @param {boolean} backToFront
+   * @param {boolean} [includeMaterial=false]
+   * @returns {boolean}
+   */
+  sortCommandsInPlace(
+    commands,
+    cameraPosition,
+    backToFront,
+    includeMaterial = false,
+  ) {
+    const count = commands.length;
+    if (count <= 1) {
+      return true;
+    }
+    for (let i = 0; i < count; i++) {
+      if (!isCommandOrderingGPUEncodable(commands[i])) {
+        return false;
+      }
+    }
+
+    const indices = this.sortWithPackedKeys(
+      commands,
+      cameraPosition,
+      backToFront,
+      includeMaterial,
+    );
+    if (!this._scratchCommands || this._scratchCommands.length < count) {
+      this._scratchCommands = new Array(count);
+    }
+    const scratch = this._scratchCommands;
+    for (let i = 0; i < count; i++) {
+      scratch[i] = commands[indices[i]];
+    }
+    for (let i = 0; i < count; i++) {
+      commands[i] = scratch[i];
+      scratch[i] = undefined;
+    }
+    return true;
+  }
+
+  /**
    * Asynchronously loads the WASM sorting module.
-   * Performs SIMD feature detection and version checking.
    *
    * @returns {Promise<boolean>} True if WASM loaded successfully.
    */
   loadWasm() {
-    if (_wasmModule) {
-      return Promise.resolve(true);
-    }
-
-    if (_wasmLoading !== null) {
-      return _wasmLoading.then(() => _wasmModule !== null);
-    }
-
-    WasmFeatureDetection.checkSIMDSupport();
-
-    // NEW-WASM-BRIDGE-BUNDLE-LOAD (Batch 274): route through the shared
-    // buildModuleUrl-backed resolver + keep the import EXTERNAL (webpackIgnore)
-    // so esbuild no longer INLINES the glue (the inlined glue's
-    // `new URL("cesium_wasm_bg.wasm", import.meta.url)` resolved to the bundle
-    // root and 404'd the binary). See resolveWasmGlueUrl.js.
-    _wasmLoading = import(/* webpackIgnore: true */ resolveWasmGlueUrl())
-      .then((glue) => glue.default())
-      .then((wasm) => {
-        // glue.default() (__wbg_init) returns the instance exports (incl.
-        // `.memory`) — `_wasmModule` therefore already exposes linear memory.
-        WasmFeatureDetection.checkVersionMatch(wasm, "sort");
-        _simdActive = WasmFeatureDetection.checkModuleSIMD(wasm, "sort");
-        _wasmModule = wasm;
-        return true;
-      })
-      .catch((err) => {
-        console.warn(
-          "[CesiumJS:WasmSortBridge] WASM load failed, using JS fallback:",
-          err.message ?? err,
-        );
-        _wasmLoading = null;
-        return false;
-      });
-
-    return _wasmLoading;
+    return loadCesiumWasm("sort");
   }
 
   /**
@@ -243,28 +300,29 @@ class WasmSortBridge {
    * calls the O(N) radix sort, reads sorted indices back.
    *
    * @param {number} count Number of elements to sort.
+   * @returns {boolean}
    * @private
    */
   _sortWasm(count) {
-    const wasm = _wasmModule;
+    const wasm = getCesiumWasm();
     if (!wasm) {
       radixSortByKey(this._indices, this._keysHigh, this._keysLow, count);
-      return;
+      return false;
     }
 
-    const u32Bytes = count * 4;
+    const u32Bytes = align16(count * 4);
     const totalBytes = u32Bytes * 4; // indices + keysHigh + keysLow + temp
 
     try {
-      // AUDIT_2026_05_02 B.19 / FORK-45 — claim the dedicated SORT
-      // arena slot so concurrent calls from other bridges (cull, RTE,
-      // matrix, etc.) don't trample each other's allocations once
-      // worker-pool work lands. Fallback path uses the legacy single
-      // arena for backwards compatibility with older WASM builds.
       const basePtr = allocFromSlot(wasm, WasmArenaSlot.SORT, totalBytes);
       if (basePtr === 0) {
         radixSortByKey(this._indices, this._keysHigh, this._keysLow, count);
-        return;
+        return false;
+      }
+
+      const memory = getCesiumWasmMemory();
+      if (memory === undefined) {
+        throw new Error("wasm linear memory unavailable");
       }
 
       const idxPtr = basePtr;
@@ -272,21 +330,30 @@ class WasmSortBridge {
       const lowPtr = basePtr + u32Bytes * 2;
       const tempPtr = basePtr + u32Bytes * 3;
 
-      const wasmU32 = new Uint32Array(wasm.memory.buffer);
-      wasmU32.set(this._indices.subarray(0, count), idxPtr / 4);
-      wasmU32.set(this._keysHigh.subarray(0, count), highPtr / 4);
-      wasmU32.set(this._keysLow.subarray(0, count), lowPtr / 4);
+      let memBuf = memory.buffer;
+      new Uint32Array(memBuf, idxPtr, count).set(
+        this._indices.subarray(0, count),
+      );
+      new Uint32Array(memBuf, highPtr, count).set(
+        this._keysHigh.subarray(0, count),
+      );
+      new Uint32Array(memBuf, lowPtr, count).set(
+        this._keysLow.subarray(0, count),
+      );
 
       wasm.radix_sort_keys(idxPtr, highPtr, lowPtr, count, tempPtr);
 
-      const sortedView = new Uint32Array(wasm.memory.buffer, idxPtr, count);
+      memBuf = getCesiumWasmMemory().buffer;
+      const sortedView = new Uint32Array(memBuf, idxPtr, count);
       this._indices.set(sortedView);
+      return true;
     } catch (e) {
       console.warn(
         "[CesiumJS:WasmSortBridge] WASM sort failed, using JS fallback:",
         e.message,
       );
       radixSortByKey(this._indices, this._keysHigh, this._keysLow, count);
+      return false;
     }
   }
 
@@ -296,7 +363,7 @@ class WasmSortBridge {
    */
   getDiagnostics() {
     return [
-      `=== WasmSortBridge (WASM: ${_wasmModule ? "READY" : "NOT LOADED"}, SIMD: ${_simdActive}) ===`,
+      `=== WasmSortBridge (WASM: ${isCesiumWasmReady() ? "READY" : "NOT LOADED"}, SIMD: ${isCesiumWasmSimdActive()}) ===`,
       `Threshold: ${this.threshold} commands`,
       `Last sort: ${this._stats.commandCount} commands in ${this._stats.sortTimeMs.toFixed(2)}ms`,
       `Used WASM: ${this._stats.usedWasm}`,
@@ -304,13 +371,16 @@ class WasmSortBridge {
   }
 
   /**
-   * Releases WASM resources. Call from Viewer.destroy().
+   * Releases WASM arena resources owned by this bridge.
    */
   destroy() {
     if (this._isDestroyed) {
       return;
     }
-    WasmFeatureDetection.freeBuffer(_wasmModule);
+    const wasm = getCesiumWasm();
+    if (wasm) {
+      freeSlot(wasm, WasmArenaSlot.SORT);
+    }
     this._isDestroyed = true;
   }
 }

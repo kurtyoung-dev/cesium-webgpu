@@ -1,4 +1,8 @@
 /// <reference types="@webgpu/types" />
+import {
+  getSceneClearDepth,
+  getSceneDepthFormat,
+} from "./WebGPUDepthConfig.js";
 /**
  * WebGPU equivalent of `Scene/EdgeFramebuffer.js`.
  *
@@ -181,7 +185,7 @@ export class WebGPUEdgeFramebuffer {
     this._depthStencilTexture = device.createTexture({
       label: `EdgeFramebuffer_DepthStencil_${numSamples}x`,
       size: { width, height },
-      format: "depth24plus-stencil8",
+      format: getSceneDepthFormat(device),
       sampleCount: numSamples,
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
@@ -225,7 +229,7 @@ export class WebGPUEdgeFramebuffer {
       view: this._depthStencilView,
       depthLoadOp: "clear",
       depthStoreOp: "store",
-      depthClearValue: 1.0,
+      depthClearValue: getSceneClearDepth(this._device),
       stencilLoadOp: "clear",
       stencilStoreOp: "store",
       stencilClearValue: 0,

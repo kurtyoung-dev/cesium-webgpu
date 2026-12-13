@@ -1,4 +1,7 @@
 /**
+ * @deprecated Legacy WGSL module cache superseded by `WebGPUShaderModuleCache` + `WebGPUShaderPreprocessor`.
+ * Retained temporarily for dormant `Tools/c16` and `eye-cartographic-uniforms.spec.mjs` contracts.
+ *
  * WebGPUShaderCache.ts
  * Manages WebGPU shader modules with caching and lazy loading
  * Provides efficient shader compilation and reuse across the renderer
@@ -392,11 +395,10 @@ export class WebGPUShaderCache {
       // (full source is on the error object) so the console doesn't drown.
       const code = descriptor.code ?? "";
       const head = code.length > 800 ? code.slice(0, 800) + "\n..." : code;
-      const wrapped = error instanceof Error ? error : new Error(String(error));
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (wrapped as any).wgslSource = code;
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (wrapped as any).shaderName = descriptor.name;
+      const wrapped: Error & { wgslSource?: string; shaderName?: string } =
+        error instanceof Error ? error : new Error(String(error));
+      wrapped.wgslSource = code;
+      wrapped.shaderName = descriptor.name;
       console.error(
         `${this._logPrefix} Failed to compile shader "${descriptor.name}":`,
         wrapped,

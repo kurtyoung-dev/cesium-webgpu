@@ -68,6 +68,39 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { bundle } from "./lib/engine-stub-bundler.mjs";
 
+// WebGPU enum bitmask constants used by initialize() helpers when running in Node.
+globalThis.GPUBufferUsage ??= {
+  MAP_READ: 0x0001,
+  MAP_WRITE: 0x0002,
+  COPY_SRC: 0x0004,
+  COPY_DST: 0x0008,
+  INDEX: 0x0010,
+  VERTEX: 0x0020,
+  UNIFORM: 0x0040,
+  STORAGE: 0x0080,
+  INDIRECT: 0x0100,
+  QUERY_RESOLVE: 0x0200,
+};
+globalThis.GPUTextureUsage ??= {
+  COPY_SRC: 0x0001,
+  COPY_DST: 0x0002,
+  TEXTURE_BINDING: 0x0004,
+  STORAGE_BINDING: 0x0008,
+  RENDER_ATTACHMENT: 0x0010,
+};
+globalThis.GPUShaderStage ??= {
+  VERTEX: 0x0001,
+  FRAGMENT: 0x0002,
+  COMPUTE: 0x0004,
+};
+globalThis.GPUColorWrite ??= {
+  RED: 0x0001,
+  GREEN: 0x0002,
+  BLUE: 0x0004,
+  ALPHA: 0x0008,
+  ALL: 0x000f,
+};
+
 const directory = dirname(fileURLToPath(import.meta.url));
 const engineSource = resolve(directory, "../../packages/engine/Source");
 const engineWebGPU = resolve(engineSource, "Renderer/WebGPU");
@@ -75,10 +108,10 @@ const engineScene = resolve(engineSource, "Scene");
 const engineRenderer = resolve(engineSource, "Renderer");
 const engineCore = resolve(engineSource, "Core");
 
-const GLOBE_RENDERER_PATH = resolve(
-  engineWebGPU,
-  "WebGPUGlobeSurfaceRenderer.ts",
-);
+const GLOBE_RENDERER_FAMILY = [
+  resolve(engineWebGPU, "WebGPUGlobeSurfaceRenderer.ts"),
+  resolve(engineWebGPU, "WebGPUGlobeTilePassBatcher.ts"),
+];
 const TERRAIN_ENCODING_PATH = resolve(engineCore, "TerrainEncoding.js");
 const TERRAIN_FILL_MESH_PATH = resolve(engineScene, "TerrainFillMesh.js");
 const HEIGHTMAP_TERRAIN_DATA_PATH = resolve(
@@ -98,7 +131,9 @@ async function readSource(path) {
   return (await readFile(path, "utf8")).split("\r\n").join("\n");
 }
 
-const GLOBE_RENDERER_SOURCE = await readSource(GLOBE_RENDERER_PATH);
+const GLOBE_RENDERER_SOURCE = (
+  await Promise.all(GLOBE_RENDERER_FAMILY.map((p) => readSource(p)))
+).join("\n");
 const TERRAIN_ENCODING_SOURCE = await readSource(TERRAIN_ENCODING_PATH);
 const TERRAIN_FILL_MESH_SOURCE = await readSource(TERRAIN_FILL_MESH_PATH);
 const HEIGHTMAP_TERRAIN_DATA_SOURCE = await readSource(
@@ -141,6 +176,8 @@ const REAL = [
   "WebGPUGlobeSurfaceWarmup.ts",
   "GlobeSurfacePipelineWarmup.ts",
   "WebGPUGlobeSurfacePipelineKey.ts",
+  "WebGPUGlobeSurfaceOceanTiers.ts",
+  "WebGPUGlobeSurfaceLayouts.ts",
   "WebGPUGlobeSurfaceShaders.ts",
   "WebGPUGlobeSurfaceTypes.ts",
   "WebGPUShaderModuleCache.ts",
@@ -148,15 +185,19 @@ const REAL = [
   "WebGPUShaderDefines.ts",
   "WebGPURenderPipelineCache.ts",
   "WebGPUDeviceInvalidationBus.ts",
+  "WebGPUDepthConfig.ts",
   "AsyncResourceMonitor.ts",
   "WebGPUGlobeSurfaceRenderer.ts",
   "WebGPULogDepth.ts",
   "WebGPUContext.ts",
   "GraphicsContext.ts",
   "WebGPUSceneRenderer.ts",
+  "WebGPUSceneRendererEnsureResources.ts",
   // The sample count and the colour format of the scene target: the first
   // frame and the warm at globe attach both take them from here.
   "WebGPUSceneFramebuffer.ts",
+  "WebGPUSceneFBTargetHelpers.ts",
+  "WebGPUAttachmentDemandRegistry.ts",
   "GlobeSurfaceTileProviderRendering.js",
   "FeatureRendererKey.js",
   "Pass.js",

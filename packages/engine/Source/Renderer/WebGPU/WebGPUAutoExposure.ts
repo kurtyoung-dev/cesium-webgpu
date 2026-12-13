@@ -31,10 +31,14 @@ import {
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import WebGPUBindGroupCache from "./WebGPUBindGroupCache.js";
 import type { BindGroupCacheStats } from "./WebGPUBindGroupCache.js";
-import type { WebGPUComputePipelineCache } from "./WebGPUComputePipelineCache.js";
+import type {
+  WebGPUComputePipelineCache,
+  WebGPUComputePipelineDescriptor,
+} from "./WebGPUComputePipelineCache.js";
 import type { WebGPUPassTimestampProvider } from "./WebGPUPerformanceManager.js";
 
 export interface AutoExposureConfig {
+  enabled?: boolean;
   minimumLuminance?: number;
   maximumLuminance?: number;
   adaptationSeconds?: number;
@@ -70,12 +74,21 @@ export class WebGPUAutoExposure {
   private _computePipelineCache: WebGPUComputePipelineCache | null = null;
   private _pass1Pipeline: GPUComputePipeline | null = null;
   private _pass2Pipeline: GPUComputePipeline | null = null;
+  private _pass1Descriptor: WebGPUComputePipelineDescriptor | null = null;
+  private _pass2Descriptor: WebGPUComputePipelineDescriptor | null = null;
+  private _pipelineGeneration = 0;
   private _bindGroupLayout: GPUBindGroupLayout | null = null;
   private _bindGroup: GPUBindGroup | null = null;
   private _intermediateBuffer: GPUBuffer | null = null;
   private _resultBuffer: GPUBuffer | null = null;
   private _paramsBuffer: GPUBuffer | null = null;
-  private _paramsData: Float32Array = new Float32Array(8);
+  private _paramsScratch: ArrayBuffer = new ArrayBuffer(32);
+  private _paramsU32: Uint32Array = new Uint32Array(this._paramsScratch, 0, 4);
+  private _paramsF32: Float32Array = new Float32Array(
+    this._paramsScratch,
+    16,
+    4,
+  );
 
   private _width = 0;
   private _height = 0;
@@ -128,8 +141,10 @@ export class WebGPUAutoExposure {
 
   enabled = true;
   private _initialized = false;
+  private _useSubgroups = false;
 
   constructor(config?: AutoExposureConfig) {
+    this.enabled = config?.enabled ?? true;
     this._minimumLuminance = config?.minimumLuminance ?? 0.1;
     this._maximumLuminance = config?.maximumLuminance ?? 10.0;
     const fps = config?.targetFps ?? 60;
@@ -154,6 +169,10 @@ export class WebGPUAutoExposure {
 
   get averageLuminance(): number {
     return this._averageLuminance;
+  }
+
+  get useSubgroups(): boolean {
+    return this._useSubgroups;
   }
 
   /**
@@ -224,6 +243,7 @@ export class WebGPUAutoExposure {
       return;
     }
 
+    const deviceChanged = this._device !== device;
     this._device = device;
     this._width = width;
     this._height = height;
@@ -231,9 +251,31 @@ export class WebGPUAutoExposure {
     this._tileCountY = Math.ceil(height / 16);
     const totalTiles = this._tileCountX * this._tileCountY;
 
-    this._destroyBuffers();
+    if (!this.enabled) {
+      if (deviceChanged) {
+        this._destroyBuffers();
+        this._initialized = false;
+        this._pipelineGeneration++;
+        this._pass1Pipeline = null;
+        this._pass2Pipeline = null;
+        this._pass1Descriptor = null;
+        this._pass2Descriptor = null;
+        this._bindGroupLayout = null;
+      }
+      return;
+    }
 
-    if (!this._pass1Pipeline) {
+    this._destroyBuffers();
+    if (deviceChanged) {
+      this._pipelineGeneration++;
+      this._pass1Pipeline = null;
+      this._pass2Pipeline = null;
+      this._pass1Descriptor = null;
+      this._pass2Descriptor = null;
+      this._bindGroupLayout = null;
+    }
+
+    if (!this._pass1Pipeline && !this._pass1Descriptor) {
       this._createPipelines(device);
     }
 
@@ -273,20 +315,66 @@ export class WebGPUAutoExposure {
   }
 
   /**
-   * Dispatch both compute passes. Must be called inside a command encoder
-   * scope BEFORE the tonemapping stage executes.
+   * Dispatch both compute passes against a `GPUTexture`, memoizing its view
+   * per texture instance. Must be called inside a command encoder scope
+   * BEFORE the tonemapping stage executes.
    *
    * @param encoder The command encoder for this frame
-   * @param sceneColorView The scene framebuffer's color texture view (HDR)
+   * @param sceneColorTexture The scene framebuffer's color texture (HDR)
    */
   dispatch(
     encoder: GPUCommandEncoder,
     sceneColorTexture: GPUTexture,
     timestampProvider?: WebGPUPassTimestampProvider,
   ): void {
+    if (!this.enabled || !this._device) {
+      return;
+    }
+    let sceneView = this._viewCache.get(sceneColorTexture);
+    if (!sceneView) {
+      sceneView = sceneColorTexture.createView();
+      this._viewCache.set(sceneColorTexture, sceneView);
+    }
+    this.dispatchView(encoder, sceneView, timestampProvider);
+  }
+
+  /**
+   * Dispatch both compute passes directly against an already-created color
+   * `GPUTextureView` (for example, the output view of an upstream effect such
+   * as Bloom, AO, DoF, or AerialPerspective).
+   */
+  dispatchView(
+    encoder: GPUCommandEncoder,
+    sceneView: GPUTextureView,
+    timestampProvider?: WebGPUPassTimestampProvider,
+  ): void {
+    if (!this.enabled || !this._device) {
+      return;
+    }
+    if (!this._initialized && this._width > 0 && this._height > 0) {
+      this.initialize(
+        this._device,
+        this._width,
+        this._height,
+        this._computePipelineCache,
+      );
+    }
     if (
-      !this.enabled ||
-      !this._device ||
+      (!this._pass1Pipeline || !this._pass2Pipeline) &&
+      this._computePipelineCache
+    ) {
+      if (!this._pass1Pipeline && this._pass1Descriptor) {
+        this._pass1Pipeline = this._computePipelineCache.getOrCreateSync(
+          this._pass1Descriptor,
+        );
+      }
+      if (!this._pass2Pipeline && this._pass2Descriptor) {
+        this._pass2Pipeline = this._computePipelineCache.getOrCreateSync(
+          this._pass2Descriptor,
+        );
+      }
+    }
+    if (
       !this._pass1Pipeline ||
       !this._pass2Pipeline ||
       !this._intermediateBuffer ||
@@ -298,26 +386,19 @@ export class WebGPUAutoExposure {
 
     const device = this._device;
 
-    // Update params
-    const p = this._paramsData;
-    p[0] = this._width;
-    p[1] = this._height;
-    p[2] = this._tileCountX;
-    p[3] = this._tileCountY;
-    p[4] = this._minimumLuminance;
-    p[5] = this._maximumLuminance;
-    p[6] = this._adaptationRate;
-    p[7] = 0; // pad
-    device.queue.writeBuffer(this._paramsBuffer, 0, p);
+    // Update params: first four lanes are u32 dimensions/counts; last four are f32 scalars.
+    const u32 = this._paramsU32;
+    u32[0] = this._width >>> 0;
+    u32[1] = this._height >>> 0;
+    u32[2] = this._tileCountX >>> 0;
+    u32[3] = this._tileCountY >>> 0;
+    const f32 = this._paramsF32;
+    f32[0] = this._minimumLuminance;
+    f32[1] = this._maximumLuminance;
+    f32[2] = this._adaptationRate;
+    f32[3] = 0;
+    device.queue.writeBuffer(this._paramsBuffer, 0, this._paramsScratch);
 
-    // Memoize `createView()` per scene colour texture so its identity is
-    // stable across frames, then route the bind group through the cache. The
-    // steady state allocates nothing per frame.
-    let sceneView = this._viewCache.get(sceneColorTexture);
-    if (!sceneView) {
-      sceneView = sceneColorTexture.createView();
-      this._viewCache.set(sceneColorTexture, sceneView);
-    }
     const bindGroup = this._bgCache.getOrCreate(
       device,
       "AutoExposure-BG",
@@ -410,9 +491,29 @@ export class WebGPUAutoExposure {
   }
 
   private _createPipelines(device: GPUDevice): void {
+    const rawCode = AutoExposureWGSL;
+    const isStringCode = typeof rawCode === "string";
+    const subgroupBlockRegex =
+      /\/\/ __SUBGROUP_BLOCK_START__[\s\S]*?\/\/ __SUBGROUP_BLOCK_END__/;
+    const hasSubgroupBlock = isStringCode && subgroupBlockRegex.test(rawCode);
+    const useSubgroups =
+      hasSubgroupBlock &&
+      device.features?.has?.("subgroups" as GPUFeatureName) === true;
+    this._useSubgroups = useSubgroups;
+    const preparedCode = !isStringCode
+      ? rawCode
+      : useSubgroups
+        ? `enable subgroups;\n${rawCode}`
+        : rawCode.replace(
+            subgroupBlockRegex,
+            "// (subgroup variant stripped — feature not present)",
+          );
+    const pass1Entry = useSubgroups ? "pass1Subgroups" : "pass1";
+    const pass2Entry = useSubgroups ? "pass2Subgroups" : "pass2";
+
     const module = device.createShaderModule({
       label: "AutoExposure compute",
-      code: AutoExposureWGSL,
+      code: preparedCode,
     });
 
     this._bindGroupLayout = makeBindGroupLayout(device, "AutoExposure BGL", [
@@ -432,26 +533,45 @@ export class WebGPUAutoExposure {
     // layout share one pipeline.
     const computeCache = this._computePipelineCache;
     if (computeCache) {
-      this._pass1Pipeline = computeCache.getOrCreateSync({
-        name: "AutoExposure pass1",
+      const pass1Desc: WebGPUComputePipelineDescriptor = {
+        name: `AutoExposure ${pass1Entry}`,
         layout,
-        compute: { module, entryPoint: "pass1" },
-      });
-      this._pass2Pipeline = computeCache.getOrCreateSync({
-        name: "AutoExposure pass2",
+        compute: { module, entryPoint: pass1Entry },
+      };
+      const pass2Desc: WebGPUComputePipelineDescriptor = {
+        name: `AutoExposure ${pass2Entry}`,
         layout,
-        compute: { module, entryPoint: "pass2" },
-      });
+        compute: { module, entryPoint: pass2Entry },
+      };
+      this._pass1Descriptor = pass1Desc;
+      this._pass2Descriptor = pass2Desc;
+      const gen = this._pipelineGeneration;
+      computeCache
+        .getPipeline(pass1Desc)
+        .then((p) => {
+          if (this._pipelineGeneration === gen) {
+            this._pass1Pipeline = p;
+          }
+        })
+        .catch(() => {});
+      computeCache
+        .getPipeline(pass2Desc)
+        .then((p) => {
+          if (this._pipelineGeneration === gen) {
+            this._pass2Pipeline = p;
+          }
+        })
+        .catch(() => {});
     } else {
       this._pass1Pipeline = device.createComputePipeline({
-        label: "AutoExposure pass1",
+        label: `AutoExposure ${pass1Entry}`,
         layout,
-        compute: { module, entryPoint: "pass1" },
+        compute: { module, entryPoint: pass1Entry },
       });
       this._pass2Pipeline = device.createComputePipeline({
-        label: "AutoExposure pass2",
+        label: `AutoExposure ${pass2Entry}`,
         layout,
-        compute: { module, entryPoint: "pass2" },
+        compute: { module, entryPoint: pass2Entry },
       });
     }
   }
@@ -483,9 +603,12 @@ export class WebGPUAutoExposure {
   }
 
   destroy(): void {
+    this._pipelineGeneration++;
     this._destroyBuffers();
     this._pass1Pipeline = null;
     this._pass2Pipeline = null;
+    this._pass1Descriptor = null;
+    this._pass2Descriptor = null;
     this._bindGroupLayout = null;
     this._device = null;
     this._initialized = false;

@@ -15,7 +15,7 @@
  *   - Procedural Clouds: a VOLUMETRIC `CloudCollection` (the managed
  *     `globe.defaultCloudCollection` or a user collection).
  *   - SSR: `scene._enableSSR`.
- *   - Weather Particles: `scene._enableWeather`.
+ *   - Weather particles: manual weather or precipitation observed at the active camera.
  *   - Volumetric Fog: `frameState.atmosphericConditions.volumetricFog.enabled`
  *     (default false, so unsubscribed users pay zero cost).
  *
@@ -31,7 +31,15 @@
  */
 
 import FeatureRendererKey from "../FeatureRendererKey.js";
-import type { VolumetricCloudRequest } from "../GraphicsContext.js";
+import { attachCloudPreviewPresentation } from "./WebGPUCloudPreviewContinuity.js";
+import {
+  hasViewPrecipitationDemand,
+  resolveViewPrecipitation,
+} from "../../Scene/AtmosphericEffects.js";
+import type {
+  FeatureRenderer,
+  VolumetricCloudRequest,
+} from "../GraphicsContext.js";
 import {
   beginCloudFrameAttempt,
   finishNegativeCloudFrameAttempt,
@@ -40,12 +48,19 @@ import {
 } from "./WebGPUProceduralCloudRenderer.js";
 import {
   beginEnvironmentalEffectsComposition,
+  beginPreTonemapHdrEnvironmentalComposition,
   commitEnvironmentalFullscreenStage,
   commitEnvironmentalInPlaceStage,
   presentEnvironmentalEffectsComposition,
+  resolvePreTonemapHdrCompositionResult,
   selectEnvironmentalWeatherRoute,
   type EnvironmentalCompositionState,
+  type PreTonemapHdrCompositionResult,
 } from "./WebGPUEnvironmentalEffectsCompositor.js";
+import {
+  consumeActiveWeatherView,
+  markWeatherViewActive,
+} from "./WebGPUSceneRendererEnvironmentDemand.js";
 import type { WebGPURenderFrameConfig } from "./WebGPUSceneRenderer.js";
 
 export interface ResolvedCloudFramePlan {
@@ -89,6 +104,7 @@ export interface ProceduralCloudFrameRenderer {
     depthView: GPUTextureView,
     config: CloudVolumetricsConfig,
     captureRequested: boolean,
+    outputFormat?: GPUTextureFormat,
   ): unknown;
   isPreparedCloudFrame?(
     outcome: CloudFramePreparationOutcome,
@@ -112,7 +128,71 @@ export interface EnvironmentalCloudFrameOutcome {
   readonly preparation: CloudFramePreparationOutcome | null;
   readonly negativeReason: CloudFrameOutcomeNegativeReason | null;
   readonly displaySnapshotView: GPUTextureView | null;
+  readonly fullscreenStages?: EnvironmentalFullscreenStages | null;
   readonly depthView?: GPUTextureView | null;
+}
+
+interface EnvironmentalFullscreenStages {
+  readonly cloud: boolean;
+  readonly normals: GPUTextureView | null;
+  readonly outlines?: FeatureRenderer;
+  readonly contact?: FeatureRenderer;
+  readonly reflections?: FeatureRenderer;
+  readonly aurora?: FeatureRenderer;
+  readonly fog?: FeatureRenderer;
+}
+
+/** Selects eligible readers once, after post-processing has settled the cloud preparation. */
+export function resolveEnvironmentalFullscreenStages(
+  config: WebGPURenderFrameConfig,
+  cloudFrame: EnvironmentalCloudFrameOutcome,
+): EnvironmentalFullscreenStages | null {
+  const { scene, context } = config;
+  if (!context._depthStencilView || !context.currentTextureView) {
+    return null;
+  }
+  const effects = scene as typeof scene & {
+    _enableNPROutlines?: boolean;
+    _enableContactShadows?: boolean;
+    _view: {
+      gBufferFramebuffer?: { normalRoughnessTexture?: GPUTextureView | null };
+    };
+  };
+  const normals =
+    effects._view?.gBufferFramebuffer?.normalRoughnessTexture ?? null;
+  const conditions = scene._frameState.atmosphericConditions;
+  const outlines =
+    effects._enableNPROutlines && normals
+      ? context.getFeatureRenderer(FeatureRendererKey.NPR_OUTLINES)
+      : undefined;
+  const contact =
+    effects._enableContactShadows && normals
+      ? context.getFeatureRenderer(FeatureRendererKey.CONTACT_SHADOWS)
+      : undefined;
+  const reflections = scene._enableSSR
+    ? context.getFeatureRenderer(FeatureRendererKey.SCREEN_SPACE_REFLECTIONS)
+    : undefined;
+  const aurora =
+    (scene as { aurora?: { enabled?: boolean } }).aurora?.enabled === true
+      ? context.getFeatureRenderer(FeatureRendererKey.AURORA)
+      : undefined;
+  const fog =
+    conditions?.volumetricFog?.enabled ||
+    conditions?.effects?.groundFog?.enabled
+      ? context.getFeatureRenderer(FeatureRendererKey.VOLUMETRIC_FOG)
+      : undefined;
+  const cloud = isPreparedCloudFrameOutcome(cloudFrame);
+  if (!(
+    cloud ||
+    outlines?.execute ||
+    contact?.execute ||
+    reflections?.execute ||
+    aurora?.execute ||
+    (fog?.update && fog.composite)
+  )) {
+    return null;
+  }
+  return { cloud, normals, outlines, contact, reflections, aurora, fog };
 }
 
 export function isPreparedCloudFrameOutcome(
@@ -222,6 +302,45 @@ export function publishResolvedCloudFrameIbl(
  */
 const WEATHER_TYPE_STRINGS: readonly string[] = ["rain", "snow", "fog", "hail"];
 
+interface SceneWeatherTuningFields {
+  weatherType?: number | string;
+  weatherMaxParticles?: number;
+  weatherParticleLifetime?: number;
+  weatherParticleSize?: number;
+  weatherTurbulence?: number;
+  weatherSpawnRadius?: number;
+  weatherGroundAltitude?: number;
+  weatherHumidity?: number;
+}
+
+function resolveWeatherTypeName(
+  rawType: number | string | undefined,
+): "rain" | "snow" | "fog" | "hail" {
+  if (typeof rawType === "string") {
+    const normalized = rawType.trim().toLowerCase();
+    if (
+      normalized === "rain" ||
+      normalized === "snow" ||
+      normalized === "fog" ||
+      normalized === "hail"
+    ) {
+      return normalized;
+    }
+  }
+  if (typeof rawType === "number" && Number.isFinite(rawType)) {
+    const mapped = WEATHER_TYPE_STRINGS[rawType | 0];
+    if (
+      mapped === "rain" ||
+      mapped === "snow" ||
+      mapped === "fog" ||
+      mapped === "hail"
+    ) {
+      return mapped;
+    }
+  }
+  return "rain";
+}
+
 /**
  * Build the WebGPU weather renderer's `CesiumWeatherConfig` from the flat
  * `scene.weather*` fields. These are the fields the
@@ -232,38 +351,89 @@ const WEATHER_TYPE_STRINGS: readonly string[] = ["rain", "snow", "fog", "hail"];
  * @param scene - The Cesium scene carrying the flat weather fields.
  * @returns A `CesiumWeatherConfig` the renderer can read directly.
  */
-function buildWeatherConfig(
+export function buildWeatherConfig(
   scene: WebGPURenderFrameConfig["scene"],
+  precipitation: ReturnType<typeof resolveViewPrecipitation>,
+  view: object,
 ): CesiumWeatherConfig {
-  const typeIndex = scene.weatherType ?? 0;
+  const tuning = scene as unknown as SceneWeatherTuningFields;
+  const position = scene._frameState?.camera?.positionCartographic;
+  const globe = scene.globe as
+    | (CesiumGlobe & {
+        getHeight?(
+          position: CesiumCamera["positionCartographic"],
+        ): number | undefined;
+      })
+    | undefined;
+  const height = position && globe?.getHeight?.(position);
   const wind = scene.weatherWindDirection;
   return {
-    enabled: scene._enableWeather === true,
-    type: WEATHER_TYPE_STRINGS[typeIndex] ?? "rain",
-    intensity: scene.weatherIntensity ?? 0.5,
+    ...precipitation,
+    view,
+    enabled: precipitation?.enabled ?? scene._enableWeather === true,
+    type: resolveWeatherTypeName(precipitation?.type ?? tuning.weatherType),
+    intensity: precipitation?.intensity ?? scene.weatherIntensity ?? 0.5,
     windSpeed: scene.weatherWindSpeed ?? 10.0,
     windDirection: {
       x: wind?.x ?? 1,
       y: wind?.y ?? 0,
       z: wind?.z ?? 0,
     } as CesiumCartesian3,
-    // Remaining tuning fields keep the renderer's built-in defaults — the flat
-    // scene surface only exposes type/intensity/wind. The renderer applies its
-    // own `?? default` for every field below, so leaving them at their defaults
-    // here is intentional.
-    maxParticles: 50000,
-    particleLifetime: 5.0,
-    particleSize: 1.0,
-    turbulence: 0.3,
-    spawnRadius: 500,
-    groundAltitude: 0,
-    humidity: 0.5,
-    // Data-driven extras. Undefined on the manual and automatic paths
-    // (`applyAtmosphericConditions` sets these only when the `dataDriven` flag
-    // is on); the renderer reads `?? 1` / `?? 0`, so an unset field is inert.
+    maxParticles: tuning.weatherMaxParticles ?? 50000,
+    particleLifetime: tuning.weatherParticleLifetime ?? 5.0,
+    particleSize: tuning.weatherParticleSize ?? 1.0,
+    turbulence: tuning.weatherTurbulence ?? 0.3,
+    spawnRadius: tuning.weatherSpawnRadius ?? 500,
+    groundAltitude:
+      tuning.weatherGroundAltitude ??
+      (typeof height === "number" && Number.isFinite(height) ? height : 0),
+    humidity: tuning.weatherHumidity ?? 0.5,
     densityScale: scene.weatherDensityScale,
     snowCover: scene.weatherSnowCover,
+    cloudBaseMeters: scene.weatherCloudBaseMeters,
   };
+}
+
+export interface EnvironmentalEffectsExecutionOptions {
+  readonly preTonemapHdr?: boolean;
+  readonly preTonemapSourceView?: GPUTextureView;
+  readonly width?: number;
+  readonly height?: number;
+}
+
+export type PreTonemapHdrEnvironmentalResult = PreTonemapHdrCompositionResult;
+
+/** Returns true when any environmental or cloud pass has active demand this frame. */
+export function hasActiveEnvironmentalEffects(
+  config: WebGPURenderFrameConfig,
+  cloudFrame: EnvironmentalCloudFrameOutcome,
+  fullscreenStages?: EnvironmentalFullscreenStages | null,
+): boolean {
+  const resolved =
+    fullscreenStages === undefined
+      ? resolveEnvironmentalFullscreenStages(config, cloudFrame)
+      : fullscreenStages;
+  if (resolved !== null) {
+    return true;
+  }
+  const { scene, context } = config;
+  const weatherScene = scene as Parameters<typeof resolveViewPrecipitation>[0];
+  if (hasViewPrecipitationDemand(weatherScene)) {
+    const precipitation = resolveViewPrecipitation(
+      weatherScene,
+      scene._frameState?.camera?.positionCartographic,
+    );
+    if (
+      precipitation?.enabled &&
+      context.getFeatureRenderer(FeatureRendererKey.WEATHER_PARTICLES)?.update
+    ) {
+      return true;
+    }
+  }
+  if ((scene as { aurora?: { enabled?: boolean } }).aurora?.enabled === true) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -276,9 +446,14 @@ function buildWeatherConfig(
 export function executeEnvironmentalEffects(
   config: WebGPURenderFrameConfig,
   cloudFrame: EnvironmentalCloudFrameOutcome,
-): void {
+  options?: EnvironmentalEffectsExecutionOptions,
+): PreTonemapHdrEnvironmentalResult | null {
   const { scene, context } = config;
   const frameState = scene._frameState;
+  const preTonemapHdr = options?.preTonemapHdr === true;
+  const targetFormat: GPUTextureFormat = preTonemapHdr
+    ? "rgba16float"
+    : context.presentationFormat || "bgra8unorm";
 
   // Texture views needed by all environmental effects.
   //
@@ -290,7 +465,7 @@ export function executeEnvironmentalEffects(
   const outputView: GPUTextureView | undefined = context.currentTextureView;
 
   if (!depthView || !outputView) {
-    return;
+    return null;
   }
 
   // The post-frustum snapshot copy normally leaves no pass active. End one
@@ -298,42 +473,43 @@ export function executeEnvironmentalEffects(
   // encoder. The canvas is resumed at most once, at the composition tail.
   context.endCurrentRenderPass?.();
 
-  const sceneAny = scene as unknown as {
-    _enableNPROutlines?: boolean;
-    _enableContactShadows?: boolean;
-    _view?: {
-      gBufferFramebuffer?: {
-        normalRoughnessTexture: GPUTextureView | null;
-      };
-    };
-  };
-  const normalView =
-    sceneAny._view?.gBufferFramebuffer?.normalRoughnessTexture ?? null;
-  const ac = frameState.atmosphericConditions;
-  const vf = ac?.volumetricFog;
-  const groundFogActive = ac?.effects?.groundFog?.enabled === true;
-  const fogActive = vf?.enabled === true || groundFogActive;
-  const preparedCloud = isPreparedCloudFrameOutcome(cloudFrame);
-  const fullscreenEffectDemand =
-    preparedCloud ||
-    (sceneAny._enableNPROutlines === true && normalView !== null) ||
-    (sceneAny._enableContactShadows === true && normalView !== null) ||
-    scene._enableSSR === true ||
-    fogActive;
+  const fullscreen =
+    !snapshotView && !preTonemapHdr
+      ? null
+      : cloudFrame.fullscreenStages === undefined
+        ? resolveEnvironmentalFullscreenStages(config, cloudFrame)
+        : cloudFrame.fullscreenStages;
+  const normalView = fullscreen?.normals;
+  const fogActive = !!(fullscreen?.fog?.update && fullscreen.fog.composite);
 
   // Only the real post-process snapshot has the RENDER_ATTACHMENT usage needed
   // to serve as side A. A missing snapshot is an early-frame readiness case;
   // full-screen effects wait rather than sample/render aliasing the canvas.
-  let composition: EnvironmentalCompositionState | null =
-    fullscreenEffectDemand && snapshotView
-      ? beginEnvironmentalEffectsComposition(context, snapshotView)
-      : null;
+  let composition: EnvironmentalCompositionState | null = null;
+  if (preTonemapHdr) {
+    const hdrCtx = context as unknown as {
+      _canvas?: { width?: number; height?: number };
+    };
+    const hdrW = options?.width ?? hdrCtx._canvas?.width ?? 0;
+    const hdrH = options?.height ?? hdrCtx._canvas?.height ?? 0;
+    if (options?.preTonemapSourceView && hdrW > 0 && hdrH > 0) {
+      composition = beginPreTonemapHdrEnvironmentalComposition(
+        context,
+        options.preTonemapSourceView,
+        hdrW,
+        hdrH,
+      );
+    }
+  } else if (fullscreen && snapshotView) {
+    composition = beginEnvironmentalEffectsComposition(context, snapshotView);
+  }
   let compositionPresented = false;
+  let cloudContributed = false;
 
   // 1. Procedural clouds. Every full-screen stage consumes the previous graph
   // result and writes the opposite texture. A culled/not-ready stage returns
   // false and therefore does not advance the graph.
-  if (preparedCloud && composition) {
+  if (fullscreen?.cloud && composition) {
     const cloudFR = cloudFrame.renderer;
     const preparation = cloudFrame.preparation;
     if (cloudFR?.executePreparedCloudFrame && preparation) {
@@ -346,6 +522,7 @@ export function executeEnvironmentalEffects(
           composition.targetView,
           preparation,
         );
+        cloudContributed = recorded;
         commitEnvironmentalFullscreenStage(composition, recorded);
       } catch (e: unknown) {
         reportCloudLifecycleError(
@@ -359,8 +536,8 @@ export function executeEnvironmentalEffects(
 
   // 2. NPR outlines, then contact shadows, then SSR. This preserves the
   // established visual order while making each stage see the prior result.
-  if (sceneAny._enableNPROutlines === true && normalView && composition) {
-    const nprFR = context.getFeatureRenderer(FeatureRendererKey.NPR_OUTLINES);
+  if (fullscreen?.outlines && normalView && composition) {
+    const nprFR = fullscreen.outlines;
     if (nprFR?.execute) {
       try {
         const recorded =
@@ -372,6 +549,7 @@ export function executeEnvironmentalEffects(
             normalView,
             composition.targetView,
             scene,
+            targetFormat,
           ) === true;
         commitEnvironmentalFullscreenStage(composition, recorded);
       } catch (e: unknown) {
@@ -380,10 +558,8 @@ export function executeEnvironmentalEffects(
     }
   }
 
-  if (sceneAny._enableContactShadows === true && normalView && composition) {
-    const contactFR = context.getFeatureRenderer(
-      FeatureRendererKey.CONTACT_SHADOWS,
-    );
+  if (fullscreen?.contact && normalView && composition) {
+    const contactFR = fullscreen.contact;
     if (contactFR?.execute) {
       try {
         const recorded =
@@ -395,6 +571,7 @@ export function executeEnvironmentalEffects(
             normalView,
             composition.targetView,
             scene,
+            targetFormat,
           ) === true;
         commitEnvironmentalFullscreenStage(composition, recorded);
       } catch (e: unknown) {
@@ -406,10 +583,8 @@ export function executeEnvironmentalEffects(
     }
   }
 
-  if (scene._enableSSR && composition) {
-    const ssrFR = context.getFeatureRenderer(
-      FeatureRendererKey.SCREEN_SPACE_REFLECTIONS,
-    );
+  if (fullscreen?.reflections && composition) {
+    const ssrFR = fullscreen.reflections;
     if (ssrFR?.execute) {
       try {
         const recorded =
@@ -421,6 +596,7 @@ export function executeEnvironmentalEffects(
             normalView ?? undefined,
             composition.targetView,
             scene,
+            targetFormat,
           ) === true;
         commitEnvironmentalFullscreenStage(composition, recorded);
       } catch (e: unknown) {
@@ -435,24 +611,41 @@ export function executeEnvironmentalEffects(
   // weather alone draws directly to the canvas with no ping texture or final
   // blit; when prior full-screen effects exist, they are presented once and
   // weather is appended to that same tail canvas pass.
-  if (scene._enableWeather) {
-    const weatherFR = context.getFeatureRenderer(
-      FeatureRendererKey.WEATHER_PARTICLES,
-    );
-    if (weatherFR?.update) {
-      try {
-        const weatherConfig = buildWeatherConfig(scene);
+  const weatherScene = scene as Parameters<typeof resolveViewPrecipitation>[0];
+  const weatherView = scene._view ?? frameState.camera ?? context;
+  try {
+    const precipitation = hasViewPrecipitationDemand(weatherScene)
+      ? resolveViewPrecipitation(
+          weatherScene,
+          frameState.camera?.positionCartographic,
+        )
+      : undefined;
+    if (precipitation?.enabled) {
+      const weatherFR = context.getFeatureRenderer(
+        FeatureRendererKey.WEATHER_PARTICLES,
+      );
+      if (weatherFR?.update) {
+        const weatherConfig = buildWeatherConfig(
+          scene,
+          precipitation,
+          weatherView,
+        );
         weatherFR.update(context, frameState, weatherConfig);
+        markWeatherViewActive(context, weatherView);
         if (weatherFR.render) {
-          const weatherRoute = selectEnvironmentalWeatherRoute(
-            fogActive,
-            composition !== null,
-            composition?.wrote === true,
-          );
+          const weatherRoute =
+            preTonemapHdr && composition
+              ? "offscreen-before-fog"
+              : selectEnvironmentalWeatherRoute(
+                  fogActive,
+                  composition !== null,
+                  composition?.wrote === true,
+                );
           if (weatherRoute === "offscreen-before-fog" && composition) {
             const weatherContext = context as unknown as {
               _depthTextureView?: GPUTextureView | null;
               depthFormat?: GPUTextureFormat;
+              _clearDepth?: number;
             };
             const weatherDepth = weatherContext._depthTextureView;
             if (weatherDepth && composition.sourceView) {
@@ -460,13 +653,11 @@ export function executeEnvironmentalEffects(
                 weatherContext.depthFormat ?? "depth24plus-stencil8";
               const depthAttachment: GPURenderPassDepthStencilAttachment = {
                 view: weatherDepth,
-                depthClearValue: 1.0,
-                depthLoadOp: "clear",
+                depthLoadOp: "load",
                 depthStoreOp: "store",
               };
               if (depthFormat.includes("stencil")) {
-                depthAttachment.stencilClearValue = 0;
-                depthAttachment.stencilLoadOp = "clear";
+                depthAttachment.stencilLoadOp = "load";
                 depthAttachment.stencilStoreOp = "store";
               }
               const pass = context.beginRenderPass({
@@ -486,7 +677,8 @@ export function executeEnvironmentalEffects(
                     weatherFR.render as unknown as (
                       ...args: unknown[]
                     ) => unknown
-                  )(context, frameState, weatherConfig, pass) === true;
+                  )(context, frameState, weatherConfig, pass, targetFormat) ===
+                  true;
                 context.endCurrentRenderPass();
                 commitEnvironmentalInPlaceStage(composition, recorded);
               }
@@ -512,18 +704,47 @@ export function executeEnvironmentalEffects(
             }
           }
         }
+      }
+    } else if (consumeActiveWeatherView(context, weatherView)) {
+      const current = context.getFeatureRendererStatus?.(
+        FeatureRendererKey.WEATHER_PARTICLES,
+      );
+      if (current?.kind === "ready") {
+        current.renderer.suspendView?.(weatherView);
+      }
+    }
+  } catch (e: unknown) {
+    context.endCurrentRenderPass?.();
+    context.log?.("warn", `Weather update failed: ${(e as Error).message}`);
+  }
+
+  // 3b. Auroral curtains (opt-in; runs after weather particles, before fog).
+  if (fullscreen?.aurora && composition) {
+    const auroraFR = fullscreen.aurora;
+    if (auroraFR?.execute) {
+      try {
+        const recorded =
+          (auroraFR.execute as unknown as (...args: unknown[]) => unknown)(
+            context,
+            frameState,
+            composition.sourceView,
+            depthView,
+            composition.targetView,
+            scene,
+            targetFormat,
+          ) === true;
+        commitEnvironmentalFullscreenStage(composition, recorded);
       } catch (e: unknown) {
-        context.endCurrentRenderPass?.();
-        context.log?.("warn", `Weather update failed: ${(e as Error).message}`);
+        context.log?.("warn", `Aurora pass failed: ${(e as Error).message}`);
       }
     }
   }
 
   // 4. Volumetric fog consumes the fully accumulated clouds/outlines/contact/
-  // SSR/weather result. Its compute passes and composite stay on the frame
-  // encoder; only the composite advances the texture graph.
+  // SSR/weather/aurora result. Its compute passes and composite stay on the
+  // frame encoder; only the composite advances the texture graph.
   if (fogActive && composition) {
-    const fogFR = context.getFeatureRenderer(FeatureRendererKey.VOLUMETRIC_FOG);
+    const fogFR = fullscreen?.fog;
     if (fogFR?.update) {
       try {
         fogFR.update(context, frameState, scene);
@@ -535,7 +756,7 @@ export function executeEnvironmentalEffects(
               composition.sourceView,
               depthView,
               composition.targetView,
-              context.presentationFormat || "bgra8unorm",
+              targetFormat,
             ) === true;
           commitEnvironmentalFullscreenStage(composition, recorded);
         }
@@ -545,7 +766,17 @@ export function executeEnvironmentalEffects(
     }
   }
 
-  if (composition && !compositionPresented) {
-    presentEnvironmentalEffectsComposition(context, composition);
+  if (preTonemapHdr) {
+    return resolvePreTonemapHdrCompositionResult(context, composition);
   }
+  if (composition && !compositionPresented) {
+    compositionPresented = presentEnvironmentalEffectsComposition(
+      context,
+      composition,
+    );
+  }
+  if (cloudContributed && compositionPresented) {
+    attachCloudPreviewPresentation(context, cloudFrame.plan, outputView);
+  }
+  return null;
 }

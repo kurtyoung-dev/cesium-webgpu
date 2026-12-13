@@ -33,6 +33,8 @@
 //     so this is pixel-equivalent to EllipsoidFS.glsl's general-purpose
 //     outside/inside alpha composite. UV gradients are evaluated before the
 //     miss discard and supplied explicitly to both Moon textures.
+
+override OVR_FAR_DEPTH_NDC: f32 = 1.0;
 //   - Canonical spherical UV unwrap (atan2/asin —
 //     czm_ellipsoidTextureCoordinates), not mesh-baked UVs
 //   - CsmMaterial-style filling (chunks/functions/csm_getDefaultMaterial):
@@ -422,7 +424,7 @@ fn vs(i: VI) -> VO {
   // it only in pixels not occluded by opaque geometry. `clipW` preserves
   // the original perspective W so the fragment shader's view-direction
   // reconstruction still works correctly.
-  o.pos = vec4<f32>(clip.x, clip.y, clip.w, clip.w);
+  o.pos = vec4<f32>(clip.x, clip.y, clip.w * OVR_FAR_DEPTH_NDC, clip.w);
   o.clipW = clip.w;
 
   // The model-space cube-vertex position is passed straight through. Eye
@@ -697,7 +699,7 @@ fn fs(i: VO) -> FragOut {
     let logFar = log2(max(1e-6, 1.0 + u.farPlane));
     out.depth = logZ / logFar;
   } else {
-    out.depth = 0.5;
+    out.depth = select(0.5, 0.0, OVR_FAR_DEPTH_NDC < 0.5);
   }
 
   return out;
@@ -791,7 +793,10 @@ fn fsPhysical(i: VO) -> FragOut {
     ));
     // Zero is the packed-depth no-fragment sentinel. Earth wins an exact or
     // quantized tie to avoid a Moon-over-Earth seam at the limb.
-    if (globeDepth != 0.0 && moonDepth >= globeDepth) {
+    if (
+      globeDepth != 0.0 &&
+      select(moonDepth >= globeDepth, moonDepth <= globeDepth, OVR_FAR_DEPTH_NDC < 0.5)
+    ) {
       discard;
     }
   }

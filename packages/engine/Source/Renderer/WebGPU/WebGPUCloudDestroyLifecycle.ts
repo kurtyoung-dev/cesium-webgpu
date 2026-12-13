@@ -1,4 +1,12 @@
 /// <reference types="@webgpu/types" />
+import { releaseScalarZeroView } from "./WebGPUCloudScalarZeroMarch.js";
+import { releaseCloudPreviewView } from "./WebGPUCloudPreviewContinuity.js";
+import type { CloudSpatialProxyReaderOptions } from "./WebGPUCloudSpatialProxyQuery.js";
+import {
+  buildCloudQualityInputs,
+  shouldDefaultPhysicalAerial,
+  type CloudQualityConfigLike,
+} from "./WebGPUCloudTierPresets.js";
 import { CloudCpuStage } from "./WebGPUCloudObservability.js";
 import { createCloudShadowBindGroupCache } from "./WebGPUCloudShadowBindGroupCache.js";
 import { releaseCloudAttachmentGeneration } from "./WebGPUCloudReconstructionAttachments.js";
@@ -7,6 +15,12 @@ import {
   createCloudTemporalHistoryState,
 } from "./WebGPUCloudTemporalHistory.js";
 import {
+  CLOUD_HALF_FORMAT,
+  cloudFrameAttempts,
+  cloudResourceGeneration,
+  currentCloudEncoder,
+  openCloudFrameAttempts,
+  openCloudPreparationLeases,
   type CloudCache,
   type CloudFrameAttempt,
   type CloudFrameOutcome,
@@ -14,22 +28,10 @@ import {
   type CloudNegativeReason,
   type CloudPreparationLease,
   type NegativeCloudFrameOutcome,
-  cloudFrameAttempts,
-  cloudResourceGeneration,
-  openCloudFrameAttempts,
-  openCloudPreparationLeases,
 } from "./WebGPUCloudCacheTypes.js";
 
 /**
- * Context-tagged error reporter for the whole WebGPU cloud-frame chain: this
- * module, the post-frustum chain that brackets the frame, and the
- * environmental-effects stage that composites its result. Principle 3 requires
- * the context id to reach the message so a multi-context session can tell which
- * context failed; `GraphicsContext.log` takes a string only, so the prefix is
- * built here instead and the thrown value is passed through unstringified,
- * keeping its stack — and, for a non-Error throw, its identity — inspectable in
- * the console. Never pragma-wrapped: every caller is a real failure that
- * produces broken output.
+ * Context-tagged error reporter for the WebGPU cloud-frame chain.
  */
 export function reportCloudLifecycleError(
   context: CesiumGraphicsContext,
@@ -51,6 +53,26 @@ export function destroyCloudGpuResource(
     resource.destroy();
   } catch (error: unknown) {
     reportCloudLifecycleError(context, `${label} destroy failed.`, error);
+  }
+}
+
+/** Retire a superseded weather texture or its metadata after queued draws release it. */
+export function retireRegionalWeatherResource(
+  context: CesiumGraphicsContext,
+  resource: GPUTexture | GPUBuffer,
+): void {
+  if (context.scheduleCloudResourceDestroy) {
+    context.scheduleCloudResourceDestroy(resource, (success) => {
+      if (!success) {
+        reportCloudLifecycleError(
+          context,
+          "Regional weather resource destroy failed.",
+          resource.label,
+        );
+      }
+    });
+  } else {
+    destroyCloudGpuResource(context, resource, "Regional weather resource");
   }
 }
 
@@ -85,7 +107,7 @@ export function endCloudAttemptTotal(attempt: CloudFrameAttempt): void {
   }
 }
 
-function retireCloudMaskEpoch(
+export function retireCloudMaskEpoch(
   lease: CloudPreparationLease,
   epoch: CloudMaskResourceEpoch,
 ): void {
@@ -173,6 +195,20 @@ export function enrollCloudPreparationEncoder(
         try {
           if (!lease.pendingEncoders.delete(encoder)) {
             return;
+          }
+          // Recording a shadow updates its projection before the atlas is submitted.
+          // Only the matching lease and its actual writing encoder may publish it.
+          const cache = lease.cache;
+          const pending = cache?.shadowPendingWrite;
+          if (
+            cache &&
+            pending?.lease === lease &&
+            pending.encoder === encoder
+          ) {
+            cache.shadowPendingWrite = null;
+            if (!submitted) {
+              cache.shadowPublicationView = null;
+            }
           }
           if (submitted) {
             lease.submittedEncoders.add(encoder);
@@ -334,15 +370,6 @@ export function clearCloudCompositeBindGroupCaches(
   cache.upscaleBindGroupNextSlot = 0;
 }
 
-/**
- * Releases the owned reconstruction attachments without rewinding the generation
- * counter.
- *
- * Rewinding would let a retired bind group's key collide with a future one. The
- * pipeline, layout and uniform buffer are independent of both size and device,
- * so they survive a resize; only a device teardown through
- * `destroyProceduralCloudResources` drops them.
- */
 export function releaseCloudAttachmentResources(
   context: CesiumGraphicsContext,
   cache: CloudCache,
@@ -361,10 +388,6 @@ export function releaseCloudAttachmentResources(
   cache.attachmentBindGroup = null;
   cache.attachmentBindGroupSourceView = null;
   cache.attachmentRenderedThisFrame = false;
-  // The emitting group and both consuming groups reference textures that were
-  // just destroyed. Dropping them here rather than relying on the generation
-  // check is what keeps a resize from submitting a bind group whose depth
-  // attachment no longer exists.
   cache.attachmentEmitBindGroup = null;
   cache.attachmentEmitBindGroupSourceView = null;
   cache.attachmentEmitBindGroupDepthView = null;
@@ -380,7 +403,20 @@ export function releaseCloudViewResources(
   context: CesiumGraphicsContext,
   view: object,
 ): void {
-  context._cloudCache?.spatialRootBridge?.releaseView(view);
+  releaseCloudPreviewView(context, view);
+  const attempt = openCloudFrameAttempts.get(context);
+  if (attempt?.view === view) {
+    attempt.shadowViewReleased = true;
+  }
+  const cache = context._cloudCache;
+  if (cache) {
+    if (cache.shadowPublicationView === view) {
+      cache.shadowPublicationView = null;
+      cache.shadowPendingWrite = null;
+    }
+    releaseScalarZeroView(cache, view);
+    cache.spatialRootBridge?.releaseView(view);
+  }
 }
 
 export function destroyProceduralCloudResources(
@@ -418,6 +454,12 @@ export function destroyProceduralCloudResources(
     cache.weatherTransition = null;
     cache.weatherTransitionRequested = false;
     cache.weatherTransitionActive = false;
+    cache.regionalResources?.destroy();
+    cache.regionalResources = null;
+    cache.regionalCoverageActive = false;
+    cache.regionalCondensateActive = false;
+    cache.regionalFormationGuideActive = false;
+    cache.regionalPrepared = null;
     cache.weatherPreviousFlow = undefined;
     cache.weatherFlow = undefined;
     cache.geographicWindRequested = false;
@@ -441,6 +483,18 @@ export function destroyProceduralCloudResources(
     cache.densityMoments?.destroy();
     cache.densityMoments = null;
     cache.densityMomentsEnabled = false;
+    if (cache.sampledShape) {
+      if (context.scheduleCloudResourceDestroy) {
+        context.scheduleCloudResourceDestroy(cache.sampledShape, () => {});
+      } else {
+        destroyCloudGpuResource(
+          context,
+          cache.sampledShape,
+          "Sampled cloud shape",
+        );
+      }
+      cache.sampledShape = undefined;
+    }
     cache.noisePreparation?.destroy();
     cache.noisePreparation = null;
     cache.noise = null;
@@ -477,7 +531,6 @@ export function destroyProceduralCloudResources(
     cache.weatherProviderVersion = -2;
     cache.weatherContentVersion = -2;
     cache.weatherProviderBytes = null;
-    // Half-resolution target and upscale resources.
     destroyCloudGpuResource(context, cache.halfTexture, "Cloud half target");
     cache.halfTexture = null;
     cache.halfView = null;
@@ -491,10 +544,10 @@ export function destroyProceduralCloudResources(
     );
     cache.upscaleUniformBuffer = null;
     cache.upscalePipeline = null;
+    cache.upscalePipelineFormat = undefined;
     cache.upscaleBindGroupLayout = null;
     cache.upscaleSampler = null;
     clearCloudCompositeBindGroupCaches(cache, lease);
-    // Temporal ping-pong history and resolve resources.
     destroyCloudGpuResource(
       context,
       cache.temporalHistory[0],
@@ -530,8 +583,6 @@ export function destroyProceduralCloudResources(
     cache.temporalHistoryResetReasons = 0;
     cache.temporalHistoryResetCount = 0;
     cache.temporalHistoryAcceptedFrames = 0;
-    // The LUT placeholder and its sampler. The real LUT textures are owned by
-    // the performance manager, not by this cache.
     destroyCloudGpuResource(
       context,
       cache.lutPlaceholderTexture,
@@ -540,7 +591,6 @@ export function destroyProceduralCloudResources(
     cache.lutPlaceholderTexture = null;
     cache.lutPlaceholderView = null;
     cache.lutSampler = null;
-    // Beer shadow map resources.
     destroyCloudGpuResource(
       context,
       cache.shadowTexture,
@@ -567,7 +617,6 @@ export function destroyProceduralCloudResources(
     cache.shadowUniformBuffer = null;
     cache.shadowSize = 0;
     cache.shadowActive = false;
-    // Cascade atlas and its uniform buffer.
     destroyCloudGpuResource(
       context,
       cache.shadowCascadeTexture,
@@ -583,7 +632,6 @@ export function destroyProceduralCloudResources(
     cache.shadowCascadeUniformBuffer = null;
     cache.shadowCascadeActive = false;
     cache.shadowCascadeSize = 0;
-    // Transmittance-mask target and pipeline.
     destroyCloudGpuResource(context, cache.maskTexture, "Cloud mask texture");
     destroyCloudGpuResource(
       context,
@@ -599,10 +647,6 @@ export function destroyProceduralCloudResources(
     cache.maskPipeline = null;
     cache.maskShaderModule = null;
     cache.maskRenderedThisFrame = false;
-    // Reconstruction attachments. The targets and the bind group go through the
-    // shared release, which keeps the generation counter monotonic so a retired
-    // bind group's key can never be reused; the pipeline, layout and uniform
-    // buffer are device-owned and only a teardown drops them.
     releaseCloudAttachmentResources(context, cache, lease);
     cache.attachmentPipeline = null;
     cache.attachmentBindGroupLayout = null;
@@ -612,10 +656,6 @@ export function destroyProceduralCloudResources(
       "Cloud attachment uniform buffer",
     );
     cache.attachmentUniformBuffer = null;
-    // The variant pipelines and layouts are device-owned exactly as the base
-    // ones are, so they are dropped here and only here. Destroying them on a
-    // flag flip would rebuild a pipeline on a user toggle, which is the hitch
-    // the separate-object design avoids.
     cache.halfEmitPipeline = null;
     cache.attachmentEmitPipeline = null;
     cache.attachmentEmitBindGroupLayout = null;
@@ -641,4 +681,253 @@ export function destroyCloudContextResources(
     throw new Error("Cloud context cleanup still holds an unsettled encoder.");
   }
   destroyProceduralCloudResources(context);
+}
+
+export type CloudPreparationSlotResult =
+  | { readonly abortedOutcome: CloudFrameOutcome }
+  | {
+      readonly ready: {
+        readonly attempt: CloudFrameAttempt;
+        readonly planIdentity: object;
+        readonly device: GPUDevice;
+        readonly encoder: GPUCommandEncoder;
+        readonly lease: CloudPreparationLease;
+      };
+    };
+
+export function acquireCloudPreparationSlot(
+  context: CesiumGraphicsContext,
+  frameState: CesiumFrameState,
+  attemptValue: unknown,
+): CloudPreparationSlotResult {
+  if (
+    typeof attemptValue !== "object" ||
+    attemptValue === null ||
+    !cloudFrameAttempts.has(attemptValue as CloudFrameAttempt)
+  ) {
+    return {
+      abortedOutcome: negativeCloudFrameOutcome(
+        Object.freeze({}),
+        "resource-not-ready",
+      ),
+    };
+  }
+  const attempt = attemptValue as CloudFrameAttempt;
+  const planIdentity = attempt.plan;
+  if (
+    attempt.context !== context ||
+    attempt.frameNumber !== frameState.frameNumber ||
+    attempt.finalized
+  ) {
+    return {
+      abortedOutcome: finishNegativeCloudFrameAttempt(
+        attempt,
+        "resource-not-ready",
+      ),
+    };
+  }
+  if (attempt.busy) {
+    return {
+      abortedOutcome: finishNegativeCloudFrameAttempt(
+        attempt,
+        "preparation-busy",
+      ),
+    };
+  }
+  const device = context._device;
+  if (!device) {
+    return {
+      abortedOutcome: finishNegativeCloudFrameAttempt(
+        attempt,
+        "missing-device",
+      ),
+    };
+  }
+  const encoder = currentCloudEncoder(context);
+  if (!encoder) {
+    return {
+      abortedOutcome: finishNegativeCloudFrameAttempt(
+        attempt,
+        "missing-encoder",
+      ),
+    };
+  }
+  const existingLease = context._cloudCache?.openPreparationLease ?? null;
+  if (openCloudPreparationLeases.has(context) || existingLease !== null) {
+    return {
+      abortedOutcome: finishNegativeCloudFrameAttempt(
+        attempt,
+        "preparation-busy",
+      ),
+    };
+  }
+  const lease = beginCloudPreparationLease(context, attempt, device, encoder);
+  if (!lease) {
+    return {
+      abortedOutcome: finishNegativeCloudFrameAttempt(
+        attempt,
+        "encoder-mismatch",
+      ),
+    };
+  }
+  invalidateCloudFrameMask(context);
+  return {
+    ready: { attempt, planIdentity, device, encoder, lease },
+  };
+}
+
+export function ensureCloudMaskResources(
+  device: GPUDevice,
+  cache: CloudCache,
+  width: number,
+  height: number,
+  lease: CloudPreparationLease,
+  radiance = false,
+  requireMaskPipeline = true,
+): CloudMaskResourceEpoch | null {
+  verifyCloudMutationLease(cache, lease);
+  const w = Math.max(1, Math.floor(width));
+  const h = Math.max(1, Math.floor(height));
+  if (
+    !cache.maskTexture ||
+    cache.maskWidth !== w ||
+    cache.maskHeight !== h ||
+    !!cache.maskResourceEpoch?.radianceTexture !== radiance
+  ) {
+    let maskTex: GPUTexture | null = null;
+    let radianceTexture: GPUTexture | null = null;
+    let radianceView: GPUTextureView | null = null;
+    let view: GPUTextureView;
+    try {
+      maskTex = device.createTexture({
+        label: "ProceduralClouds transmittance mask",
+        size: { width: w, height: h, depthOrArrayLayers: 1 },
+        format: "r8unorm",
+        usage:
+          GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      view = maskTex.createView();
+      if (radiance) {
+        radianceTexture = device.createTexture({
+          label: "Cloud primary radiance",
+          size: { width: w, height: h, depthOrArrayLayers: 1 },
+          format: CLOUD_HALF_FORMAT,
+          usage:
+            GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        });
+        radianceView = radianceTexture.createView();
+      }
+    } catch (error: unknown) {
+      for (const allocated of [maskTex, radianceTexture]) {
+        if (!allocated) {
+          continue;
+        }
+        try {
+          allocated.destroy();
+        } catch (destroyError: unknown) {
+          reportCloudLifecycleError(
+            lease.context,
+            "Cloud mask allocation rollback destroy failed.",
+            destroyError,
+          );
+        }
+      }
+      throw error;
+    }
+    const oldEpoch = cache.maskResourceEpoch;
+    cache.maskGeneration++;
+    const nextEpoch: CloudMaskResourceEpoch = {
+      generation: cache.maskGeneration,
+      texture: maskTex,
+      view,
+      radianceTexture,
+      radianceView,
+      width: w,
+      height: h,
+      device,
+      resourceGeneration: lease.resourceGeneration,
+      destroyAttempted: false,
+      terminal: false,
+    };
+    cache.maskTexture = maskTex;
+    cache.maskView = view;
+    cache.maskWidth = w;
+    cache.maskHeight = h;
+    cache.maskResourceEpoch = nextEpoch;
+    if (oldEpoch) {
+      lease.retiredMaskEpochs.add(oldEpoch);
+    }
+  }
+  if (
+    requireMaskPipeline &&
+    !cache.maskPipeline &&
+    cache.maskShaderModule &&
+    cache.bindGroupLayout
+  ) {
+    const layout = device.createPipelineLayout({
+      label: "ProceduralClouds mask pipeline layout",
+      bindGroupLayouts: [cache.bindGroupLayout],
+    });
+    cache.maskPipeline = device.createRenderPipeline({
+      label: "ProceduralClouds mask pipeline",
+      layout,
+      vertex: { module: cache.maskShaderModule, entryPoint: "vertexMain" },
+      fragment: {
+        module: cache.maskShaderModule,
+        entryPoint: "fragmentCloudMaskMain",
+        targets: [{ format: "r8unorm" }],
+      },
+      primitive: { topology: "triangle-list" },
+    });
+  }
+  return cache.maskResourceEpoch;
+}
+
+export function initializeCloudAttemptCacheAndSpatial(
+  context: CesiumGraphicsContext,
+  frameState: CesiumFrameState,
+  attempt: CloudFrameAttempt,
+  lease: CloudPreparationLease,
+  config: CloudVolumetricsConfig,
+  ensureCloudCacheFn: (
+    ctx: CesiumGraphicsContext,
+    leaseArg: CloudPreparationLease,
+  ) => CloudCache,
+): { cache: CloudCache; spatialRequested: boolean } {
+  const spatialOptions = config as CloudVolumetricsConfig &
+    CloudSpatialProxyReaderOptions;
+  let cache: CloudCache;
+  try {
+    cache = ensureCloudCacheFn(context, lease);
+    const cameraHeightM = frameState.camera?.positionCartographic?.height ?? 0;
+    const earlyQualityInputs = buildCloudQualityInputs(
+      config as unknown as CloudQualityConfigLike,
+      cameraHeightM,
+    );
+    if (!shouldDefaultPhysicalAerial(earlyQualityInputs) && attempt.view) {
+      // Retire this View's admission before empty, culled and non-half-res early exits.
+      releaseScalarZeroView(cache, attempt.view);
+    }
+    if (cache.cpuStages !== attempt.cpuStages) {
+      cache.cpuStages = attempt.cpuStages;
+    }
+    if (cache.observability !== attempt.counters) {
+      cache.observability = attempt.counters;
+    }
+    attempt.cache = cache;
+    const spatialRequested =
+      spatialOptions.cloudSpatialHlod === true ||
+      spatialOptions.cloudSpatialImpostor === true;
+    if (!spatialRequested) {
+      cache.spatialRootBridge?.cancel();
+    }
+    //>>includeStart('debug', pragmas.debug);
+    cache.startupStartedAt ??= performance.now();
+    //>>includeEnd('debug');
+    return { cache, spatialRequested };
+  } catch (error: unknown) {
+    attempt.originalError = error;
+    cancelCloudPreparationLease(lease);
+    throw error;
+  }
 }

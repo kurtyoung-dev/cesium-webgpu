@@ -48,6 +48,8 @@ import {
   sampler,
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
+import { createRenderPipelinePreferAsync } from "./WebGPUPostProcessEffects.js";
+import { isDeviceReverseZ } from "./WebGPUDeviceInvalidationBus.js";
 
 const MAX_FRUSTUMS = 4;
 
@@ -61,9 +63,11 @@ struct Uniforms {
   frustumRanges: array<vec4<f32>, 4>,
 };
 
+override OVR_REVERSE_Z: bool = false;
+
 @group(0) @binding(0) var sceneTexture: texture_2d<f32>;
 @group(0) @binding(1) var sceneSampler: sampler;
-@group(0) @binding(2) var depthTexture: texture_depth_2d;
+@group(0) @binding(2) var depthTexture: texture_2d<f32>;
 @group(0) @binding(3) var depthSampler: sampler;
 @group(0) @binding(4) var<uniform> u: Uniforms;
 
@@ -84,7 +88,10 @@ fn vertexMain(@builtin(vertex_index) vid: u32) -> VertexOutput {
 }
 
 fn linearizeDepth(rawDepth: f32, near: f32, far: f32) -> f32 {
-  // Standard inverse of the perspective depth mapping.
+  if (OVR_REVERSE_Z) {
+    let ratio = near / max(far, near + 1.0e-6);
+    return near / max(ratio + rawDepth * (1.0 - ratio), 1.0e-12);
+  }
   let denom = far - rawDepth * (far - near);
   return (near * far) / max(denom, 1e-6);
 }
@@ -115,17 +122,14 @@ fn commandPaletteColor(bucket: i32) -> vec3<f32> {
 
 @fragment
 fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
-  // Scene color is texture_2d<f32> so its level must be f32.
-  // Depth is texture_depth_2d and its level must be i32 / u32 — WGSL
-  // rejects abstract-float 0.0 with "no matching call".
   let sceneColor = textureSampleLevel(sceneTexture, sceneSampler, input.uv, 0.0);
-  let raw = textureSampleLevel(depthTexture, depthSampler, input.uv, 0i);
+  let raw = textureSampleLevel(depthTexture, depthSampler, input.uv, 0.0).r;
 
   // Pixels at the far plane are the background (skybox / empty clear).
   // Pass the scene color through untouched so the tint only applies to
   // actually-drawn geometry — matches the WebGL DebugInspector path
   // which only runs on command output, not cleared background.
-  if (raw >= 0.9999) {
+  if (select(raw >= 0.9999, raw <= 1.0e-7, OVR_REVERSE_Z)) {
     return sceneColor;
   }
 
@@ -190,6 +194,7 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
 export class WebGPUDebugFrustumOverlay {
   private _device: GPUDevice | null = null;
   private _pipeline: GPURenderPipeline | null = null;
+  private _pipelineEpoch = 0;
   private _bindGroupLayout: GPUBindGroupLayout | null = null;
   private _colorSampler: GPUSampler | null = null;
   private _depthSampler: GPUSampler | null = null;
@@ -222,7 +227,7 @@ export class WebGPUDebugFrustumOverlay {
       [
         texture(0, Stage.FRAGMENT),
         sampler(1, Stage.FRAGMENT),
-        texture(2, Stage.FRAGMENT, { sampleType: "depth" }),
+        texture(2, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
         sampler(3, Stage.FRAGMENT, "non-filtering"),
         uniformBuffer(4, Stage.FRAGMENT),
       ],
@@ -233,17 +238,29 @@ export class WebGPUDebugFrustumOverlay {
       bindGroupLayouts: [this._bindGroupLayout],
     });
 
-    this._pipeline = device.createRenderPipeline({
-      label: "DebugFrustumOverlay Pipeline",
-      layout: pipelineLayout,
-      vertex: { module: shaderModule, entryPoint: "vertexMain" },
-      fragment: {
-        module: shaderModule,
-        entryPoint: "fragmentMain",
-        targets: [{ format: canvasFormat }],
+    const epoch = ++this._pipelineEpoch;
+    this._pipeline = null;
+    const revZ = isDeviceReverseZ(device) === true;
+    createRenderPipelinePreferAsync(
+      device,
+      {
+        label: "DebugFrustumOverlay Pipeline",
+        layout: pipelineLayout,
+        vertex: { module: shaderModule, entryPoint: "vertexMain" },
+        fragment: {
+          module: shaderModule,
+          entryPoint: "fragmentMain",
+          targets: [{ format: canvasFormat }],
+          constants: { OVR_REVERSE_Z: revZ ? 1 : 0 },
+        },
+        primitive: { topology: "triangle-list" },
       },
-      primitive: { topology: "triangle-list" },
-    });
+      (p) => {
+        if (this._pipelineEpoch === epoch) {
+          this._pipeline = p;
+        }
+      },
+    );
 
     this._colorSampler = device.createSampler({
       label: "DebugFrustumOverlay ColorSampler",
@@ -340,7 +357,10 @@ export class WebGPUDebugFrustumOverlay {
   }
 
   destroy(): void {
-    if (this._isDestroyed) return;
+    if (this._isDestroyed) {
+      return;
+    }
+    this._pipelineEpoch++;
     this._uniformBuffer?.destroy();
     this._uniformBuffer = null;
     this._pipeline = null;

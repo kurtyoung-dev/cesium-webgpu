@@ -144,6 +144,7 @@ export function registerMotionBlur(
     return;
   }
   host._motionBlurEffect = new WebGPUMotionBlurEffect();
+  host._motionBlurEffect.useSharedOutputTarget = true;
   // The intermediate format, rgba16float under HDR, for the same reason as
   // TAA: the effect runs pre-tonemap, so an 8-bit output would clamp HDR
   // highlights.
@@ -198,6 +199,8 @@ export function registerBloom(
 ): void {
   if (host._bloomEffect) return;
   host._bloomEffect = new BloomEffect(config);
+  host._bloomEffect.useSharedOutputTarget = true;
+  host._bloomEffect.useSharedHalfResScratch = true;
   // Set the flag before initialize() so _createPipelines
   // compiles the f16 variants. Default false = byte-identical f32.
   host._bloomEffect.useShaderF16 = useShaderF16;
@@ -226,6 +229,7 @@ export function registerSunHalo(
 ): void {
   if (host._sunHaloEffect) return;
   host._sunHaloEffect = new SunHaloEffect();
+  host._sunHaloEffect.useSharedOutputTarget = true;
   host._sunHaloEffect.initialize(
     device,
     host._width,
@@ -259,6 +263,7 @@ export function registerSunBloom(
 ): void {
   if (host._sunBloomEffect) return;
   host._sunBloomEffect = new SunBloomEffect();
+  host._sunBloomEffect.useSharedOutputTarget = true;
   host._sunBloomEffect.initialize(
     device,
     host._width,
@@ -292,6 +297,7 @@ export function registerAmbientOcclusion(
 ): void {
   if (host._aoEffect) return;
   host._aoEffect = new AmbientOcclusionEffect(config);
+  host._aoEffect.useSharedOutputTarget = true;
   // Defaults to false for a byte-identical f32 path.
   host._aoEffect.useShaderF16 = useShaderF16;
   // Intermediate format (rgba16float in HDR) — see addBloom. SDR = canvasFormat.
@@ -301,6 +307,24 @@ export function registerAmbientOcclusion(
     host._height,
     host._intermediateFormat || canvasFormat,
   );
+}
+
+/**
+ * Tear down and rebuild the ambient occlusion effect when its `algorithm`
+ * changes at runtime so generation/blur pipelines and buffers match.
+ */
+export function rebuildAmbientOcclusion(
+  host: EffectRegistrationHost,
+  device: GPUDevice,
+  canvasFormat: GPUTextureFormat,
+  config?: AmbientOcclusionConfig,
+  useShaderF16: boolean = false,
+): void {
+  if (host._aoEffect) {
+    host._aoEffect.destroy();
+    host._aoEffect = null;
+  }
+  registerAmbientOcclusion(host, device, canvasFormat, config, useShaderF16);
 }
 
 /**
@@ -440,6 +464,7 @@ export function registerDepthOfField(
 ): void {
   if (host._dofEffect) return;
   host._dofEffect = new DepthOfFieldEffect(config);
+  host._dofEffect.useSharedOutputTarget = true;
   // Defaults to false for a byte-identical f32 path.
   host._dofEffect.useShaderF16 = useShaderF16;
   // Intermediate format (rgba16float in HDR) — see addBloom. SDR = canvasFormat.
@@ -472,6 +497,8 @@ export function registerGodRay(
 ): void {
   if (host._godRayEffect) return;
   host._godRayEffect = new GodRayEffect(config);
+  host._godRayEffect.useSharedOutputTarget = true;
+  host._godRayEffect.useSharedHalfResScratch = true;
   // False, the default, keeps the f32 shader.
   host._godRayEffect.useShaderF16 = useShaderF16;
   // Intermediate format, rgba16float under HDR; see addBloom. In SDR this is
@@ -499,6 +526,7 @@ export function registerHeatShimmer(
 ): void {
   if (host._heatShimmerEffect) return;
   host._heatShimmerEffect = new HeatShimmerEffect(config);
+  host._heatShimmerEffect.useSharedOutputTarget = true;
   // Intermediate format, rgba16float under HDR; see addBloom. In SDR this is
   // the canvas format.
   host._heatShimmerEffect.initialize(
@@ -524,6 +552,7 @@ export function registerColdOptics(
 ): void {
   if (host._coldOpticsEffect) return;
   host._coldOpticsEffect = new ColdOpticsEffect(config);
+  host._coldOpticsEffect.useSharedOutputTarget = true;
   // Intermediate format, rgba16float under HDR; see addBloom. In SDR this is
   // the canvas format.
   host._coldOpticsEffect.initialize(
@@ -552,6 +581,7 @@ export function registerAerialPerspective(
 ): void {
   if (host._aerialPerspectiveEffect) return;
   host._aerialPerspectiveEffect = new AerialPerspectiveEffect(config);
+  host._aerialPerspectiveEffect.useSharedOutputTarget = true;
   host._aerialPerspectiveEffect.initialize(
     device,
     host._width,

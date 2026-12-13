@@ -127,6 +127,8 @@ class Event {
    */
   raiseEvent() {
     this._invokingListeners = true;
+    const argc = arguments.length;
+    const args = argc > 4 ? Array.prototype.slice.call(arguments) : undefined;
 
     // A listener that throws must not leave the event invoking: while that flag
     // is set, removeEventListener only parks the listener in _toRemove, so an
@@ -139,7 +141,32 @@ class Event {
         }
 
         for (const scope of scopes) {
-          listener.apply(scope, arguments);
+          switch (argc) {
+            case 0:
+              listener.call(scope);
+              break;
+            case 1:
+              listener.call(scope, arguments[0]);
+              break;
+            case 2:
+              listener.call(scope, arguments[0], arguments[1]);
+              break;
+            case 3:
+              listener.call(scope, arguments[0], arguments[1], arguments[2]);
+              break;
+            case 4:
+              listener.call(
+                scope,
+                arguments[0],
+                arguments[1],
+                arguments[2],
+                arguments[3],
+              );
+              break;
+            default:
+              listener.apply(scope, args);
+              break;
+          }
         }
       }
     } finally {

@@ -19,6 +19,10 @@ import {
   type FeatureIdResolveResult,
 } from "./WebGPUFeatureIdTexture.js";
 import { WebGPUPickTransientReadbackPool } from "./WebGPUPickTransientReadback.js";
+import {
+  getPackedGlobeDepthFormat,
+  getSceneDepthFormat,
+} from "./WebGPUDepthConfig.js";
 
 // No more than this many pick passes may elapse before a typed center-pixel
 // result expires. Coordinates and logical rectangles match exactly because a
@@ -949,7 +953,7 @@ export class WebGPUPickFramebuffer {
       this._depthTexture = device.createTexture({
         label: "Pick depth texture",
         size: [width, height],
-        format: "depth24plus-stencil8",
+        format: getSceneDepthFormat(device),
         usage:
           GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });
@@ -968,18 +972,21 @@ export class WebGPUPickFramebuffer {
       // commands before the pick executor knows whether this query contains
       // classification work. The full-viewport packed target remains lazy and
       // is allocated only by ensureClassificationDepth below.
+      const packedDepthFmt = getPackedGlobeDepthFormat(device);
+      const placeholderBytesPerPixel =
+        packedDepthFmt === "rgba32float" ? 16 : 4;
       this._classificationDepthPlaceholderTexture = device.createTexture({
         label: "Pick classification depth placeholder",
         size: [1, 1],
-        format: "rgba8unorm",
+        format: packedDepthFmt,
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
       });
       this._classificationDepthPlaceholderView =
         this._classificationDepthPlaceholderTexture.createView();
       device.queue.writeTexture(
         { texture: this._classificationDepthPlaceholderTexture },
-        new Uint8Array(4),
-        { bytesPerRow: 4, rowsPerImage: 1 },
+        new Uint8Array(placeholderBytesPerPixel),
+        { bytesPerRow: placeholderBytesPerPixel, rowsPerImage: 1 },
         [1, 1],
       );
     }
@@ -2104,7 +2111,7 @@ export class WebGPUPickFramebuffer {
       this._classificationDepthTexture = device.createTexture({
         label: "Pick packed classification depth texture",
         size: [this._width, this._height],
-        format: "rgba8unorm",
+        format: getPackedGlobeDepthFormat(device),
         usage:
           GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });

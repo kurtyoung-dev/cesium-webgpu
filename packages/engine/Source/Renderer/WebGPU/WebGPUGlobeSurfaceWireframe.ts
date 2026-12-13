@@ -30,6 +30,8 @@
 
 import { gpuData } from "./webgpuTypeHelpers.js";
 import { ShaderDefine } from "./WebGPUShaderDefines.js";
+import { resolveSceneDepthStencil } from "./WebGPUDeviceInvalidationBus.js";
+import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
 import {
   getProductionShaderModule as getProductionShaderModuleHelper,
   type ShaderFactoryHost,
@@ -242,9 +244,26 @@ export function buildWireframePipelineDescriptor(
   // wireframe variants; the renderer-local `_wireframePipelineCache` is wiped
   // on the flag flip instead (see `_applyEnhancedOceanState`).
   const oceanLabel = host._enhancedOceanEnabled ? ", enhOcean" : "";
+  const toroidalLabel = host._toroidalClipmapEnabled ? ", toroidal" : "";
+  const pipelineLayout =
+    host._toroidalClipmapEnabled && host._toroidalPipelineLayout
+      ? host._toroidalPipelineLayout
+      : host._pipelineLayout!;
+  const baseDepthStencil: GPUDepthStencilState = {
+    format: "depth24plus-stencil8",
+    // A slight depth bias would be ideal here, but WebGPU's depthBias
+    // applies only to triangle topology; line-list therefore keeps the
+    // co-planar z-fight, which is tolerable for a debug overlay.
+    depthWriteEnabled: true,
+    depthCompare: "less-equal",
+  };
+  const resolvedDepthStencil = resolveSceneDepthStencil(
+    host._device,
+    baseDepthStencil,
+  );
   return {
-    name: `Globe wireframe (${quantLabel}, ${normLabel}, ${mercLabel}, ${strideBytes}b${host._imageryReduced ? ", imagery4" : ""}${oceanLabel})`,
-    layout: host._pipelineLayout!,
+    name: `Globe wireframe (${quantLabel}, ${normLabel}, ${mercLabel}, ${strideBytes}b${host._imageryReduced ? ", imagery4" : ""}${oceanLabel}${toroidalLabel})`,
+    layout: pipelineLayout,
     vertex: {
       module: shaderModule,
       entryPoint,
@@ -253,30 +272,18 @@ export function buildWireframePipelineDescriptor(
     fragment: {
       module: shaderModule,
       entryPoint: "fragmentMain",
-      // Match the scene framebuffer's attachment state exactly, same as the
-      // production globe pipeline (WebGPUGlobeSurfacePipelines.ts): two color
-      // targets, the canvas-format scene color plus the rgba16float
-      // G-buffer/emissive target. A single-target pipeline is incompatible
-      // with the scene framebuffer render pass, which binds both attachments,
-      // so SetPipeline fails validation, the wireframe draw is dropped, and
-      // the overlay renders black.
-      targets: [
-        { format: host._canvasFormat },
-        { format: "rgba16float" as GPUTextureFormat, writeMask: 0xf },
-      ],
+      // Match the scene framebuffer's attachment state dynamically (1 or 2 targets
+      // depending on `isSceneFBMrtMode()`), same as WebGPUGlobeSurfacePipelines.
+      targets: makeSceneFBTargets(host._canvasFormat),
     },
     primitive: {
       topology: "line-list",
       cullMode: "none",
     },
-    depthStencil: {
-      format: "depth24plus-stencil8",
-      // A slight depth bias would be ideal here, but WebGPU's depthBias
-      // applies only to triangle topology; line-list therefore keeps the
-      // co-planar z-fight, which is tolerable for a debug overlay.
-      depthWriteEnabled: true,
-      depthCompare: "less-equal",
-    },
+    depthStencil:
+      resolvedDepthStencil && typeof resolvedDepthStencil.format === "string"
+        ? resolvedDepthStencil
+        : baseDepthStencil,
     // Match the scene FB sample count (MSAA) — same as the production pipeline.
     // A sampleCount-1 pipeline is incompatible with the 4x-MSAA scene pass and
     // would fail SetPipeline validation (the other half of the black overlay).

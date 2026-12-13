@@ -51,11 +51,14 @@
  */
 
 import { TonemapMode } from "./WebGPUPostProcessTonemapMode.js";
+import type { IdentityBlitColorModeValue } from "./WebGPUPostProcessFormatPipelines.js";
 import {
   addTonemappingStage,
   setTonemapDitherUniform,
   setTonemappingExposureUniform,
   setTonemappingModeUniform,
+  setTonemapPreExposureInvScaleUniform,
+  setTonemapPurkinjeUniform,
   writeTonemappingExposure,
 } from "./WebGPUPostProcessTonemapStage.js";
 import {
@@ -99,6 +102,7 @@ import {
   executeDisplayTail,
   executeLinearChain,
 } from "./WebGPUPostProcessFrameChain.js";
+import { hasActiveRealismStages } from "./WebGPUPostProcessRealismChain.js";
 import {
   destroyPipeline,
   destroyPipelineTextures,
@@ -107,7 +111,10 @@ import {
   resizePipeline,
 } from "./WebGPUPostProcessLifecycle.js";
 import {
-  type PostProcessEffect,
+  WebGPUPostProcessFrameGraph,
+  type PostProcessFrameGraphStats,
+} from "./WebGPUPostProcessFrameGraph.js";
+import {
   type BloomEffect,
   type BloomConfig,
   type AmbientOcclusionEffect,
@@ -170,6 +177,7 @@ export class WebGPUPostProcessPipeline {
   _device: GPUDevice | null = null;
   _width = 0;
   _height = 0;
+  _initialized = false;
   _canvasFormat: GPUTextureFormat = "bgra8unorm";
   _hdr = false;
   // The format used by ping-pong textures. Matches canvasFormat in SDR
@@ -183,6 +191,7 @@ export class WebGPUPostProcessPipeline {
   _pongTexture: GPUTexture | null = null;
   _pingView: GPUTextureView | null = null;
   _pongView: GPUTextureView | null = null;
+  _frameGraph: WebGPUPostProcessFrameGraph = new WebGPUPostProcessFrameGraph();
 
   // Shared sampler
   _sampler: GPUSampler | null = null;
@@ -194,6 +203,10 @@ export class WebGPUPostProcessPipeline {
   // visible on WebGPU — without it the canvas stays black.
   _identityPipeline: GPURenderPipeline | null = null;
   _identityBGL: GPUBindGroupLayout | null = null;
+  _identityFormat: GPUTextureFormat = "bgra8unorm";
+  _identityColorMode: IdentityBlitColorModeValue = 0;
+  _identityPipelineByMode: Map<IdentityBlitColorModeValue, GPURenderPipeline> =
+    new Map();
   // Cached BG for `_executeCopyStage` — stable as long as the source
   // view reference matches the one we built the BG with. Identical
   // pattern to `CompiledStage.cachedBindGroup`; see that comment.
@@ -276,6 +289,10 @@ export class WebGPUPostProcessPipeline {
   // and a default-off dither at zero allocations and zero queue writes.
   _tonemapUniformMode: number = TonemapMode.REINHARD;
   _tonemapDitherStrength: number = 0.0;
+  _tonemapPurkinjeStrength: number = 0.0;
+  _tonemapScotopicTintStrength: number = 0.0;
+  _tonemapPreExposureInvScale: number = 0.0;
+  _colorGradingOklab: boolean = false;
 
   // When the canvas is configured for extended-dynamic-range output,
   // tonemapping is skipped so the swap chain receives the raw HDR signal.
@@ -319,7 +336,9 @@ export class WebGPUPostProcessPipeline {
     if (this._userStages.some((s) => s.enabled)) return true;
     // Intercepted library built-ins.
     if (this._libraryStages.some((s) => s.enabled)) return true;
-    return this._customStages.some((s) => s.enabled);
+    return (
+      this._customStages.some((s) => s.enabled) || hasActiveRealismStages(this)
+    );
   }
 
   get bloomEffect(): BloomEffect | null {
@@ -358,6 +377,12 @@ export class WebGPUPostProcessPipeline {
       ambientOcclusion: this._aoEffect?.getBindGroupCacheStats() ?? null,
       autoExposure: this._autoExposure?.getBindGroupCacheStats() ?? null,
     };
+  }
+
+  /** Declarative render-graph and 5-axis transient pool diagnostics. */
+  getFrameGraphStats(): PostProcessFrameGraphStats {
+    this._frameGraph ??= new WebGPUPostProcessFrameGraph();
+    return this._frameGraph.getStats();
   }
 
   get depthOfFieldEffect(): DepthOfFieldEffect | null {
@@ -458,6 +483,19 @@ export class WebGPUPostProcessPipeline {
   /** Set the tonemap stage's dither amplitude: {@link setTonemapDitherUniform}. */
   setTonemapDither(strength: number): void {
     setTonemapDitherUniform(this, strength);
+  }
+
+  /** Set mesopic Purkinje rod-cone shift dials on the tonemap stage. */
+  setTonemapPurkinje(
+    purkinjeStrength: number,
+    scotopicTintStrength: number = 0.65,
+  ): void {
+    setTonemapPurkinjeUniform(this, purkinjeStrength, scotopicTintStrength);
+  }
+
+  /** Set whole-stop `f16` pre-exposure inverse scale (`2^-P`) on tonemap. */
+  setTonemapPreExposureInvScale(invScale: number): void {
+    setTonemapPreExposureInvScaleUniform(this, invScale);
   }
 
   // ================================================================
@@ -751,27 +789,74 @@ export class WebGPUPostProcessPipeline {
       return;
     }
 
-    // WebGPU ALWAYS needs at least an identity blit from the scene
-    // framebuffer to the canvas swap chain — even when zero post-process
-    // effects are enabled. WebGL can render directly to the backbuffer,
-    // but WebGPU renders to an offscreen scene FB and the post-process
-    // pipeline is the ONLY path that copies it to the visible canvas.
-    // Without this guard the canvas stays black when no effects are on.
-    if (!this.hasActiveStages) {
-      this._executeCopyStage(encoder, sourceView, destView);
+    const fg = this._frameGraph;
+    if (fg && !fg.beginFrame()) {
       return;
     }
+    try {
+      // WebGPU ALWAYS needs at least an identity blit from the scene
+      // framebuffer to the canvas swap chain — even when zero post-process
+      // effects are enabled. WebGL can render directly to the backbuffer,
+      // but WebGPU renders to an offscreen scene FB and the post-process
+      // pipeline is the ONLY path that copies it to the visible canvas.
+      // Without this guard the canvas stays black when no effects are on.
+      if (
+        !this.hasActiveStages &&
+        !this._autoExposure?.enabled &&
+        (fg?.auxiliaryNodes.length ?? 0) === 0
+      ) {
+        fg?.getOrCompilePlan(
+          `identity|${this._width}x${this._height}|${this._intermediateFormat}|${this._canvasFormat}|${this._identityColorMode}`,
+          () => ({
+            nodes: [
+              {
+                id: "PostProcess-IdentityBlit",
+                reads: ["scene_color"],
+                writes: ["canvas_present"],
+                nonCullable: true,
+              },
+            ],
+            resources: new Map([
+              [
+                "scene_color",
+                {
+                  id: "scene_color",
+                  imported: true,
+                  virtualOnly: false,
+                  historyPersistent: false,
+                  transientDesc: null,
+                },
+              ],
+              [
+                "canvas_present",
+                {
+                  id: "canvas_present",
+                  imported: true,
+                  virtualOnly: false,
+                  historyPersistent: false,
+                  transientDesc: null,
+                },
+              ],
+            ]),
+          }),
+        );
+        this._executeCopyStage(encoder, sourceView, destView);
+        return;
+      }
 
-    const depth = depthView ?? null;
-    const currentView = executeLinearChain(
-      this,
-      encoder,
-      sourceView,
-      depth,
-      motionView,
-      gBufferNormalView,
-    );
-    executeDisplayTail(this, encoder, currentView, destView, depth);
+      const depth = depthView ?? null;
+      const currentView = executeLinearChain(
+        this,
+        encoder,
+        sourceView,
+        depth,
+        motionView,
+        gBufferNormalView,
+      );
+      executeDisplayTail(this, encoder, currentView, destView, depth);
+    } finally {
+      fg?.endFrame();
+    }
   }
 
   // ================================================================
@@ -831,6 +916,11 @@ export class WebGPUPostProcessPipeline {
   /** Switch ColorGrading and FXAA between SDR and HDR math: {@link setSinglePassHDROutputMode}. */
   setHDROutputMode(enabled: boolean): void {
     setSinglePassHDROutputMode(this, enabled);
+  }
+
+  /** Select the swapchain color-space conversion variant for the terminal canvas blit. */
+  setIdentityBlitColorMode(mode: IdentityBlitColorModeValue): void {
+    this._identityColorMode = mode;
   }
 
   /** Update uniforms for a single-pass stage: {@link updateSinglePassStageUniforms}. */

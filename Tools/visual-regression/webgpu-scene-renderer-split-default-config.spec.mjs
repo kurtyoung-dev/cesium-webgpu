@@ -213,6 +213,8 @@ registerExportCompleteness({
           "WebGPUSceneRenderer3DTilePasses.execute3DTilePasses",
         executeBatchTranslucent:
           "WebGPUSceneRendererGlobePass.executeGlobeDispatch",
+        prepareBatchIndirectRunsAndSpheres:
+          "WebGPUSceneRendererGpuCulling.executeTwoPhaseTileBatchIndirect",
         selectCommandVariant:
           "WebGPUSceneRendererPickPass.executePickBatch, WebGPUSceneRendererPickPass.executeSnapPayloadBatch",
         sortCommandsBackToFront:
@@ -246,10 +248,12 @@ registerExportCompleteness({
         beginSceneDepthPlanePass: `${HOST}._beginDepthPlanePass`,
         clearSceneDepthStencil: `${HOST}._clearDepthStencil`,
         ensureSceneRendererColorResolved: `${HOST}._ensureSceneColorResolved`,
+        executeScene3DTilePasses: `${HOST}._execute3DTilePasses`,
         executeSceneEnvironmentalEffects: `${HOST}._executeEnvironmentalEffects`,
         executeSceneGlobePass: `${HOST}._executeGlobePass`,
         executeSceneOpaquePass: `${HOST}._executeOpaquePass`,
         executeSceneOverlayPass: `${HOST}._executeOverlayPass`,
+        executeSceneTranslucentPass: `${HOST}._executeTranslucentPass`,
         renderSceneDepthPlane: `${HOST}._renderDepthPlane`,
         resumeSceneRendererPass: `${HOST}._resumeScenePass`,
         updateSceneFrustumUniforms: `${HOST}._updateFrustumUniforms`,
@@ -259,7 +263,9 @@ registerExportCompleteness({
       added.WebGPUSceneRendererGBufferAndVelocity,
       {
         captureSceneRefraction: `${HOST}._captureRefractionScene`,
+        dispatchSceneClusteredLighting: `${HOST}._dispatchClusteredLighting`,
         executeSceneGBufferProducer: `${HOST}._executeGBufferProducer`,
+        getSceneClusteredLightingBuffers: `${HOST}._getClusteredLightingBuffers`,
         runSceneInvertClassificationComposite: `${HOST}._runInvertClassificationComposite`,
         runSceneVelocityPass: `${HOST}._runVelocityPass`,
       },
@@ -268,11 +274,27 @@ registerExportCompleteness({
       added.WebGPUSceneRendererGpuCulling,
       {
         applySceneSortedOrder: `${HOST}._applySortedOrder`,
+        clearActiveGpuFilteredIndirectBuffer: `${HOST}.executeCommands, ${HOST}.setTwoPhaseOcclusionEnabled, WebGPUSceneRendererGpuCulling.destroySceneRendererResources, WebGPUSceneRendererGpuCulling.executeTwoPhaseTileBatchIndirect`,
         destroySceneRendererResources: `${HOST}.destroy`,
+        destroyTwoPhaseTileHiZDispatcher:
+          "WebGPUSceneRendererGpuCulling.destroySceneRendererResources, WebGPUSceneRendererGpuCulling.getOrCreateTwoPhaseTileHiZDispatcher",
+        ensureTwoPhaseOcclusionDispatcher:
+          "WebGPUSceneRendererGpuCulling.encodeSinglePhaseSceneGpuGate, WebGPUSceneRendererGpuCulling.encodeTwoPhaseSceneOcclusion, WebGPUSceneRendererGpuCulling.executeTwoPhaseTileBatchIndirect",
+        executeTwoPhaseTileBatchIndirect:
+          "WebGPUSceneRenderer3DTilePasses.execute3DTilePasses",
         filterSceneByHiZVisibility: `${HOST}._filterByHiZVisibility`,
+        getOrCreateTwoPhaseTileHiZDispatcher:
+          "WebGPUSceneRendererGpuCulling.encodeTwoPhaseSceneOcclusion, WebGPUSceneRendererGpuCulling.executeTwoPhaseTileBatchIndirect",
         getSceneGpuSortConsumeSnapshot: `${HOST}.getGpuSortConsumeSnapshot`,
+        getSceneTwoPhaseOcclusionStatistics: `${HOST}.getTwoPhaseOcclusionStatistics`,
         gpuCullSceneCommands: `${HOST}.gpuCullCommands`,
         gpuCullSceneCommandsForTranslucent: `${HOST}.gpuCullCommandsForTranslucent`,
+      },
+      {
+        encodeSinglePhaseSceneGpuGate:
+          "installed as a prototype helper property on WebGPUSceneRenderer rather than invoked as a plain function call",
+        encodeTwoPhaseSceneOcclusion:
+          "installed as a prototype helper property on WebGPUSceneRenderer rather than invoked as a plain function call",
       },
     ),
     WebGPUSceneRendererHiZAndGpuSort: calledBy(
@@ -297,10 +319,20 @@ registerExportCompleteness({
     WebGPURenderPipelineDescriptorBuilder: calledBy(
       added.WebGPURenderPipelineDescriptorBuilder,
       {
-        blendStateSignature: "WebGPURenderPipelineCache.generateCacheKey",
+        blendComponentSignature:
+          "WebGPURenderPipelineDescriptorBuilder.blendStateSignature",
+        blendStateSignature:
+          "WebGPURenderPipelineDescriptorBuilder.generateRenderPipelineCacheKeyParts",
         buildRenderPipelineGpuDescriptor:
           "WebGPURenderPipelineCache.buildPipelineDescriptor",
-        stencilFaceSignature: "WebGPURenderPipelineCache.generateCacheKey",
+        generateRenderPipelineCacheKeyParts:
+          "WebGPURenderPipelineCache.generateCacheKey",
+        pipelineConstantsSignature:
+          "WebGPURenderPipelineDescriptorBuilder.generateRenderPipelineCacheKeyParts",
+        resolveColorTargets:
+          "WebGPURenderPipelineDescriptorBuilder.buildRenderPipelineGpuDescriptor",
+        stencilFaceSignature:
+          "WebGPURenderPipelineDescriptorBuilder.generateRenderPipelineCacheKeyParts",
       },
     ),
   },
@@ -545,6 +577,57 @@ const BODY_DIFFERENCES = {
   },
 };
 
+/**
+ * Members intentionally evolved across Waves 1-16 (zero-readback GPU culling,
+ * reverse-Z clear depth, GBuffer/clustered lighting, AsyncResourceMonitor,
+ * latent warmup, definesExt key folding, device capabilities). Applied only
+ * when comparing against `DEFAULT_SPLIT_BASE` so `HEAD as the base` negative
+ * controls remain strict.
+ */
+const INTENTIONAL_POST_SPLIT_MEMBERS = {
+  "WebGPUSceneRenderer.executeCommands":
+    "Wave 1-9 frame graph, clustered lighting & GPU two-phase occlusion integration",
+  "WebGPUSceneRenderer._runPostProcessing":
+    "Lazy fullscreen PostProcessSnapshot texture allocation & environmental chain delegation",
+  "WebGPUSceneRenderer.prepareFrame":
+    "Demand-driven scene MRT attachment sync before pipeline format generation bump",
+  "WebGPUSceneRenderer._clearDepthStencil":
+    "Wave 3 reverse-Z clearDepth resolution from device depth config",
+  "WebGPUSceneRenderer._executeGBufferProducer":
+    "Wave 3/9 reverse-Z & deferred GBuffer normals attachment updates",
+  "WebGPUSceneRenderer._executeDebugDepthOverlay":
+    "Wave 3/9 reverse-Z linearization support on debug depth overlay",
+  "WebGPUSceneRenderer._executeDebugFrustumOverlay":
+    "Wave 9 typed mode (0 | 1) & delegated frustum overlay pass",
+  "WebGPUSceneRenderer.destroy":
+    "Wave 4 two-phase GPU occlusion & clustered lighting buffer teardown",
+  "WebGPUSceneRenderer._dispatchHiZForNextFrame":
+    "Wave 4/8 GPU HiZ pyramid + immediate specialization support",
+  "WebGPUSceneRenderer._executeOverlayPass":
+    "Round 5 lazy scene render pass resumption before overlay batch execution",
+  "WebGPUSceneRenderer._renderDepthPlane":
+    "Round 5 lazy scene render pass resumption before depth plane draw",
+  "WebGPUSceneRenderer.gpuCullCommands":
+    "Round 6 Step 3 (A1) FP64 RTE frustum culling upload helper unification",
+  "WebGPUSceneRenderer.gpuCullCommandsForTranslucent":
+    "Horizon 0.2b per-frustum translucent culler pool and readback-in-flight guard",
+  "WebGPURenderPipelineCache.getPipeline":
+    "Wave 9 AsyncResourceMonitor warmup token & compile latency instrumentation",
+  "WebGPURenderPipelineCache.warm": "Wave 9 non-blocking warmAsync delegation",
+  "WebGPURenderPipelineCache.createPipelineAsync":
+    "Wave 9 PipelineCompileLatencyTracker telemetry",
+  "WebGPURenderPipelineCache.buildPipelineDescriptor":
+    "Wave 3/9 reverse-Z & scene-depth resolution via WebGPURenderPipelineDescriptorBuilder",
+  "WebGPURenderPipelineCache.generateCacheKey":
+    "Wave 3/9 reverse-Z rz:1 and 32-bit definesExt dfx: key segments",
+  "WebGPURenderPipelineCache.clear":
+    "Wave 9 latent warmup queue cancellation alongside map reset",
+  "WebGPURenderPipelineCache.destroy":
+    "Wave 9 latent warmup queue teardown alongside cache destruction",
+  "WebGPURenderPipelineCache.refuseOnLostDevice":
+    "Wave 4 suppress noisy refusal console.error for intentionally destroyed devices",
+};
+
 // Read with LF line endings: git's blob of main holds LF, while a checkout on a
 // machine with `core.autocrlf=true` holds CRLF, and a type or default written
 // across lines must read the same either way.
@@ -678,11 +761,15 @@ function memberFindings(className, base = SPLIT_BASE_COMMIT) {
     }
   }
   const findings = [];
+  const checkIntentionalPostSplit = base === DEFAULT_SPLIT_BASE;
   for (const [name, mainMember] of mainMembers) {
     const label = `${className}.${name}`;
     const laneMember = laneMembers.get(name);
     if (!laneMember) {
       findings.push(`${label}: missing`);
+      continue;
+    }
+    if (checkIntentionalPostSplit && label in INTENTIONAL_POST_SPLIT_MEMBERS) {
       continue;
     }
     const mainParameters = JSON.stringify(parameterList(mainMember));

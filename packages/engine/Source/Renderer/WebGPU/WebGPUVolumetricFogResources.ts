@@ -559,12 +559,10 @@ export function buildVolumetricFogResources(
       uniformBuffer(0, Stage.VERTEX_FRAGMENT),
       sampler(1, Stage.FRAGMENT),
       texture(2, Stage.FRAGMENT),
-      // A plain float texture, not `{ sampleType: "depth" }`: the renderer
-      // binds the float depth-resolve texture here, so a depth sample type
-      // makes the bind group invalid the first time ground fog activates this
-      // composite. Float matches both the bound view and the WGSL
-      // `texture_2d<f32>` declaration.
-      texture(3, Stage.FRAGMENT),
+      // `unfilterable-float` matches both single-sample depth-only views and
+      // the MSAA `r32float` depth-resolve view, and `VolumetricFogComposite.wgsl`
+      // reads it via `textureLoad(sceneDepth, pixelCoord, 0).r`.
+      texture(3, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
       texture(4, Stage.FRAGMENT, { viewDimension: "3d" }),
     ],
   );

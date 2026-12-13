@@ -3,6 +3,10 @@
  * Creates a depth-only render target for the shadow map, renders scene
  * from light's perspective, then provides shadow sampling for color passes.
  *
+ * Variant registry definitions live in `WebGPUShadowCastVariants.js` and
+ * pipeline / uniform-packing helpers live in `WebGPUShadowCastPipelines.js`
+ * so each WebGPU module stays under 1,000 lines.
+ *
  * @private
  * @module WebGPUShadowMapRenderer
  */
@@ -30,6 +34,7 @@ import {
   getShadowCastCullMode,
   getShadowCastPipelineCacheKey,
   _getOrCreateCastPipeline,
+  warmShadowCastPipelineAsync,
   ensureTerrainShadowCastUniforms,
   computeShadowCastRteMatrix,
   resolveShadowCastCameraPosition,
@@ -70,15 +75,6 @@ function createShadowMapTexture(device, size) {
 
 /**
  * Creates a cube-depth shadow map for point lights.
- *
- * Point lights cast shadows omnidirectionally, so the cast pass draws
- * the scene 6 times (one per cube face) into 6 depth layers. Sampling
- * in the color pass uses the cube view, which picks the correct face
- * by ray direction. The 6 per-face views are kept for the cast pass's
- * `depthStencilAttachment.view`.
- *
- * Matches WebGL's `ShadowMap.js:487-498` numberOfPasses = 6 + the
- * per-face camera / culling volume setup.
  * @private
  */
 function createPointLightCubeShadowMap(device, size) {
@@ -89,7 +85,6 @@ function createPointLightCubeShadowMap(device, size) {
     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
   });
 
-  // Per-face views for cast-time depthStencilAttachment binding.
   const faceViews = new Array(6);
   for (let i = 0; i < 6; i++) {
     faceViews[i] = texture.createView({
@@ -101,8 +96,6 @@ function createPointLightCubeShadowMap(device, size) {
     });
   }
 
-  // Cube view for the color pass's point-shadow receive shader. Directional
-  // and spot receivers continue to use the separate 2D binding.
   const cubeView = texture.createView({
     label: "Shadow cube view (point light)",
     dimension: "cube",
@@ -129,9 +122,6 @@ function initWebGPUShadowMap(shadowMap, frameState) {
     return;
   }
 
-  // Entity-driven shadow allocation can run before the first scene render,
-  // when `frameState.context` is absent or transient. Leave initialization
-  // pending in that case so a later frame can retry with the WebGPU context.
   const context = frameState?.context;
   if (!context) {
     return;
@@ -146,9 +136,6 @@ function initWebGPUShadowMap(shadowMap, frameState) {
   }
   const cache = shadowMap._webgpuCache;
 
-  // Create the shadow texture once. Directional and spot lights use one 2D
-  // depth target; point lights use six cube layers so casting can render each
-  // face and receiving can sample by ray direction.
   if (!defined(cache.depthTexture)) {
     const size = shadowMap._textureSize?.x || SHADOW_MAP_SIZE;
     if (shadowMap._isPointLight) {
@@ -156,11 +143,6 @@ function initWebGPUShadowMap(shadowMap, frameState) {
       cache.depthTexture = result.texture;
       cache.cubeFaceViews = result.faceViews;
       cache.cubeDepthView = result.cubeView;
-      // Keep `depthTextureView` populated with the first face for callers
-      // that require a 2D view. `WebGPUEffectsBindGroup.js` detects point
-      // lights through `_isPointLight` and `cache.cubeDepthView`, binds the
-      // cube view at binding 17, and routes model and globe receivers through
-      // `samplePointShadow`; binding 1 is not sampled on that path.
       cache.depthTextureView = result.faceViews[0];
       cache.comparisonSampler = result.sampler;
       cache.size = size;
@@ -175,10 +157,6 @@ function initWebGPUShadowMap(shadowMap, frameState) {
     }
   }
 
-  // Create cast pipelines lazily in `_getOrCreateCastPipeline` so each shadow
-  // map pays only for the vertex-layout variants it encounters.
-
-  // Uniform buffer
   if (!defined(cache.uniformBuffer)) {
     cache.uniformBuffer = WebGPUBuffer.createUniformBuffer(
       device,
@@ -187,10 +165,6 @@ function initWebGPUShadowMap(shadowMap, frameState) {
     );
     cache.uniformData = new Float32Array(SHADOW_UNIFORM_SIZE / 4);
   }
-  // Point faces are encoded into one command buffer and submitted together.
-  // Rewriting one UBO six times before submit makes every pass observe the
-  // final face matrix, so each face owns persistent uniform contents
-  // and a no-extra-bindings cache. Directional/spot maps pay none of this.
   if (cache.isCube && !defined(cache.pointFaceUniformBuffers)) {
     cache.pointFaceUniformBuffers = new Array(6);
     cache.pointFaceUniformData = new Array(6);
@@ -206,12 +180,6 @@ function initWebGPUShadowMap(shadowMap, frameState) {
     }
   }
 
-  // Scene-wide terrain shadow globals (exaggeration + sceneMode).
-  // Small (16 bytes) and shared across all terrain tiles in this
-  // shadow map's cast pass. See SHADOW_CAST_VARIANTS.quantized12 for
-  // the struct layout. Updating the exaggeration at runtime (e.g. via
-  // `viewer.scene.verticalExaggeration`) just rewrites the 16 bytes
-  // on the next frame.
   if (!defined(cache.terrainGlobalsUB)) {
     cache.terrainGlobalsUB = WebGPUBuffer.createUniformBuffer(
       device,
@@ -220,6 +188,9 @@ function initWebGPUShadowMap(shadowMap, frameState) {
     );
     cache.terrainGlobalsData = new Float32Array(4);
   }
+  void warmShadowCastPipelineAsync(device, cache, "rte24");
+  void warmShadowCastPipelineAsync(device, cache, "modelP12");
+  void warmShadowCastPipelineAsync(device, cache, "quantized12");
 }
 
 /**
@@ -265,15 +236,11 @@ function renderShadowCastPass(encoder, shadowMap, frameState, castCommands) {
     return true;
   }
 
-  // Update shadow uniforms.
   const context = frameState?.context;
   const device = context?.device ?? context?._device;
   if (!device) {
     return false;
   }
-  // Capture one authoritative cast origin for the whole pass. UniformState
-  // is the active-view authority used by model/primitive RTE resources; the
-  // frame camera remains the conservative fallback for older/direct callers.
   const shadowCastCameraPositionWC =
     resolveShadowCastCameraPosition(frameState);
   packShadowCastUniforms(
@@ -282,12 +249,6 @@ function renderShadowCastPass(encoder, shadowMap, frameState, castCommands) {
     frameState,
     shadowCastCameraPositionWC,
   );
-  // Update the scene-wide terrain globals. Exaggeration comes from
-  // frameState (set by Scene.js from `scene.verticalExaggeration`
-  // and `scene.verticalExaggerationRelativeHeight`). In 2D / Columbus
-  // View the color pass skips exaggeration, so mirror that here by
-  // forcing exaggeration to 1.0 when sceneMode <= 2 — this keeps the
-  // shader branch cold and identical to the non-exaggerated path.
   if (defined(cache.terrainGlobalsUB)) {
     const sceneMode = frameState.mode ?? 3;
     const exaggeration =
@@ -296,7 +257,7 @@ function renderShadowCastPass(encoder, shadowMap, frameState, castCommands) {
     cache.terrainGlobalsData[0] = exaggeration;
     cache.terrainGlobalsData[1] = relativeHeight;
     cache.terrainGlobalsData[2] = sceneMode;
-    cache.terrainGlobalsData[3] = 0; // pad
+    cache.terrainGlobalsData[3] = 0;
     device.queue.writeBuffer(
       cache.terrainGlobalsUB.buffer,
       0,
@@ -306,10 +267,6 @@ function renderShadowCastPass(encoder, shadowMap, frameState, castCommands) {
     );
   }
 
-  // Stamp the scene-wide terrain globals UB onto each quantized12 command.
-  // Each per-command bind group builder retrieves the buffer through
-  // `cmd._shadowCastTerrainGlobalsUB`. The buffer never reallocates, so its
-  // stable handle keeps each command's bind-group cache valid across writes.
   let hasTerrainCaster = false;
   for (let si = 0; si < castCommands.length; si++) {
     const c = castCommands[si];
@@ -321,13 +278,9 @@ function renderShadowCastPass(encoder, shadowMap, frameState, castCommands) {
       c._shadowCastTerrainGlobalsUB !== cache.terrainGlobalsUB
     ) {
       c._shadowCastTerrainGlobalsUB = cache.terrainGlobalsUB;
-      // The identity-aware bind-group cache observes the changed buffer
-      // handle and realizes the replacement group on demand.
     }
   }
 
-  // Point lights invoke `_renderCastPassForShadowMap` six times with per-face
-  // VPs and attachments. Directional and spot lights use one depth-only pass.
   if (shadowMap._isPointLight) {
     _renderPointLightCubeCastPasses(
       encoder,
@@ -366,9 +319,6 @@ function renderShadowCastPass(encoder, shadowMap, frameState, castCommands) {
   if (!passDesc) {
     return false;
   }
-  // Realize per-tile terrain uniforms only for commands entering this cast
-  // pass. Do this before beginning the pass so its first enabled frame has
-  // complete bindings.
   prepareTerrainShadowCastCommandUniforms(device, castCommands);
   const pass = encoder.beginRenderPass(passDesc);
   _drawCastCommandsToPass(
@@ -388,17 +338,6 @@ function renderShadowCastPass(encoder, shadowMap, frameState, castCommands) {
   return true;
 }
 
-/**
- * Run the six-face cast loop for a point-light shadow map. Reuses the
- * directional and spot cast-pipeline factory and command-drawing body while
- * replacing the light VP and depth attachment for each face.
- *
- * Matches the six-pass loop in `ShadowMap.js:270-313`. Model and globe
- * receive shaders consume the completed cube view with
- * `textureSampleCompare` and a cube sampler.
- *
- * @private
- */
 function _renderPointLightCubeCastPasses(
   encoder,
   device,
@@ -416,12 +355,6 @@ function _renderPointLightCubeCastPasses(
     if (!passDesc) {
       continue;
     }
-    // `ShadowMap` point-light passes already contain a per-face
-    // frustum-culled command list. WebGPUContext preserves those lists until
-    // this loop completes. Falling back to the unique union keeps
-    // direct/internal callers with camera-only pass objects working, while an
-    // explicitly empty list remains empty so off-face casters are not redrawn
-    // into all six cube layers.
     const faceCommands = Array.isArray(passes[face]?.commandList)
       ? passes[face].commandList
       : castCommands;
@@ -435,11 +368,7 @@ function _renderPointLightCubeCastPasses(
     ) {
       continue;
     }
-    // Per-face command lists are already spatially culled. Realize only
-    // terrain that this cube face will actually draw.
     prepareTerrainShadowCastCommandUniforms(device, faceCommands);
-    // Copy the common encoded-camera/bias fields, then replace this face's
-    // matrix. A distinct GPUBuffer keeps these bytes immutable until submit.
     faceData.set(cache.uniformData);
     packShadowCastMatrix(
       faceData,
@@ -469,13 +398,6 @@ function _renderPointLightCubeCastPasses(
   }
 }
 
-/**
- * Shared cast-command drawing loop for the single-pass directional or spot
- * path and the six-face point-light path. Both use the same pipeline,
- * bind-group, and vertex-buffer resolution logic.
- *
- * @private
- */
 function _drawCastCommandsToPass(
   pass,
   device,
@@ -487,27 +409,15 @@ function _drawCastCommandsToPass(
   terrainUniformBuffer,
   terrainCastBindGroups,
 ) {
-  // Pipeline topology, culling, vertex layout, and stride are all baked in
-  // WebGPU. Use the complete key so adjacent commands share state only when
-  // every baked field is compatible.
   let currentPipelineKey = null;
   let currentUniformBuffer = null;
 
-  // Draw each shadow-casting command's geometry through the matching cast
-  // pipeline. Commands declare their layout via `cmd._shadowCastLayout` or
-  // are inferred from vertex stride (see _inferShadowLayoutKey).
-  //
-  // Commands can be either:
-  //   - WebGPU DrawCommands (have vertexBuffers[] with .buffer getter)
-  //   - Ad-hoc commands (have _vertexBuffer with raw GPUBuffer)
-  //   - WebGL DrawCommands, which have `vertexArray` and cannot render here
   for (let i = 0; i < castCommands.length; i++) {
     const cmd = castCommands[i];
     if (!defined(cmd)) {
       continue;
     }
 
-    // Resolve vertex buffer — try WebGPU command, then ad-hoc, then skip
     let vb;
     let vbStride;
     if (defined(cmd.vertexBuffers) && cmd.vertexBuffers.length > 0) {
@@ -525,7 +435,6 @@ function _drawCastCommandsToPass(
         : cmd.vertexBuffer;
       vbStride = cmd.vertexStride;
     } else {
-      // No vertex data available (e.g., WebGL DrawCommand) — skip
       continue;
     }
 
@@ -534,10 +443,6 @@ function _drawCastCommandsToPass(
       continue;
     }
 
-    // Pass the command's reported stride so layouts with trailing terrain
-    // attributes receive a matching pipeline `arrayStride`. Fixed-stride
-    // variants omit `vertexStride`, leaving `vbStride` equal to the declared
-    // layout and avoiding an override.
     const topology = getShadowCastTopology(cmd);
     const cullMode = getShadowCastCullMode(cmd, invertWinding);
     const entry = _getOrCreateCastPipeline(
@@ -564,10 +469,6 @@ function _drawCastCommandsToPass(
       ? terrainCastBindGroups
       : (sharedCastBindGroups ?? cache.castBindGroups);
 
-    // For variants with no per-command bindings (`rte24`, `p12`, and
-    // `modelInstanced`), share one bind group for the pass. Extra-binding
-    // variants (`modelP12` and `quantized12`) use the per-variant field map
-    // to build one bind group for each command.
     if (!hasExtraBindings) {
       if (
         entry.cacheKey !== currentPipelineKey ||
@@ -596,9 +497,6 @@ function _drawCastCommandsToPass(
         currentUniformBuffer = commandUniformBuffer;
       }
     } else {
-      // Per-resource bind group. Model and generic Primitive commands publish
-      // a persistent cache host because draw commands can be rebuilt. Other
-      // command families fall back to the command itself.
       if (entry.cacheKey !== currentPipelineKey) {
         pass.setPipeline(entry.pipeline);
         currentPipelineKey = entry.cacheKey;
@@ -621,23 +519,6 @@ function _drawCastCommandsToPass(
       pass.setBindGroup(0, bg);
     }
 
-    // Resolve vertex buffer(s).
-    //
-    // Two shapes of variant binding here:
-    //
-    //   1. Single-VB variants (rte24, primitiveRte24, p12, modelP12,
-    //      quantized12, modelInstancedSB) — slot 0 only, already-resolved
-    //      above.
-    //
-    //   2. Multi-VB variants — variant declares `vertexBufferSourceSlots`
-    //      that maps each of its N `buffers` entries to an index in
-    //      `cmd.vertexBuffers[]`. Lets a variant pull only the VBs it
-    //      needs (pos + joints + weights) from a command whose full
-    //      layout has more slots (Cesium model's 7-buffer layout).
-    //
-    //   3. `modelInstanced` is a third shape that retains the
-    //      `_shadowCastInstanceVB || cmd.vertexBuffers[1]` fallback for
-    //      third-party callers that explicitly use it.
     const sourceSlots = variant.vertexBufferSourceSlots;
     if (sourceSlots && sourceSlots.length > 1) {
       let allResolved = true;
@@ -661,7 +542,6 @@ function _drawCastCommandsToPass(
           cmd._shadowCastInstanceVB ||
           (cmd.vertexBuffers && cmd.vertexBuffers[1]);
         if (!defined(instVb)) {
-          // Missing instance buffer — skip rather than validation-error.
           continue;
         }
         const rawInstVb = defined(instVb.buffer) ? instVb.buffer : instVb;
@@ -669,7 +549,6 @@ function _drawCastCommandsToPass(
       }
     }
 
-    // Resolve index buffer
     const ib = cmd.indexBuffer || cmd._indexBuffer;
     if (defined(ib)) {
       const rawIb = defined(ib.buffer) ? ib.buffer : ib;
@@ -682,10 +561,6 @@ function _drawCastCommandsToPass(
       pass.draw(count, cmd.instanceCount || 1);
     }
   }
-
-  // Caller owns pass.end() — kept out of the helper so the single-pass
-  // (directional/spot) and 6-face (point-light) callers can end their
-  // own passes with the right scoping.
 }
 
 function destroyWebGPUShadowMapResources(shadowMap) {
@@ -712,10 +587,11 @@ function destroyWebGPUShadowMapResources(shadowMap) {
   if (defined(cache.terrainGlobalsUB)) {
     cache.terrainGlobalsUB.destroy();
   }
-  // Pipelines and bind groups are owned by the device and don't expose
-  // explicit destroy(); dropping references is sufficient for GC.
   if (defined(cache.castPipelines)) {
     cache.castPipelines.clear();
+  }
+  if (defined(cache._pendingCastPipelines)) {
+    cache._pendingCastPipelines.clear();
   }
   if (defined(cache.castBindGroups)) {
     cache.castBindGroups.clear();
@@ -746,13 +622,8 @@ export {
   _inferShadowLayoutKey,
   _resetShadowLayoutWarningsForSpec,
   _resetShadowCastVariantRegistryForSpec,
-  // Exported for `WebGPUCSMRenderer` — the CSM cast loop needs the same
-  // per-vertex-layout pipeline factory as the single-shadow-map path so
-  // every registered variant (rte24, p12, quantized12, modelP12,
-  // modelInstancedSB, modelSkinned) works under CSM without duplicating
-  // the pipeline cache. Internal API — public consumers should not
-  // depend on this shape remaining stable.
   _getOrCreateCastPipeline,
+  warmShadowCastPipelineAsync,
 };
 
 export default {

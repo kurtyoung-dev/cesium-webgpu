@@ -46,6 +46,8 @@
 
 /// <reference types="@webgpu/types" />
 
+import buildModuleUrl from "../../Core/buildModuleUrl.js";
+
 /**
  * Possible shader stages naga-wasm understands. We mirror the WebGL
  * `gl.VERTEX_SHADER` / `gl.FRAGMENT_SHADER` constants on the host side and
@@ -114,16 +116,45 @@ async function loadNaga(): Promise<NagaModule | null> {
       // comments tell bundlers to leave the path alone so the import
       // resolves relative to the final shipped module location, not
       // the bundler's virtual graph.
-      const mod = (await import(
-        /* @vite-ignore */ /* webpackIgnore: true */ "../../ThirdParty/naga-wasm/naga_wasm.js" as string
-      )) as { default?: (init?: unknown) => Promise<unknown> } & NagaModule;
-
-      // wasm-pack `--target web` convention: the default export is an
-      // init function that fetches (or accepts) the .wasm bytes. We
-      // call it with no args so it resolves the .wasm file via a URL
-      // relative to the JS glue.
-      if (typeof mod.default === "function") {
-        await mod.default();
+      let mod: { default?: (init?: unknown) => Promise<unknown> } & NagaModule;
+      const nodeRuntime = (
+        globalThis as unknown as { process?: { versions?: { node?: string } } }
+      ).process;
+      const isNodeFileModule =
+        typeof nodeRuntime?.versions?.node === "string" &&
+        typeof import.meta.url === "string" &&
+        import.meta.url.startsWith("file:");
+      if (!isNodeFileModule) {
+        const resolvedGlueUrl = buildModuleUrl(
+          "ThirdParty/naga-wasm/naga_wasm.js",
+        );
+        mod = (await import(
+          /* @vite-ignore */ /* webpackIgnore: true */ resolvedGlueUrl
+        )) as { default?: (init?: unknown) => Promise<unknown> } & NagaModule;
+        if (typeof mod.default === "function") {
+          await mod.default();
+        }
+      } else {
+        const fallbackUrl = new URL(
+          "../../ThirdParty/naga-wasm/naga_wasm.js",
+          import.meta.url,
+        ).href;
+        mod = (await import(
+          /* @vite-ignore */ /* webpackIgnore: true */ fallbackUrl
+        )) as { default?: (init?: unknown) => Promise<unknown> } & NagaModule;
+        if (typeof mod.default === "function") {
+          const fsSpecifier = "node:fs/promises";
+          const fsPromises = (await import(
+            /* @vite-ignore */ /* webpackIgnore: true */ fsSpecifier
+          )) as { readFile: (p: URL) => Promise<Uint8Array> };
+          const wasmBytes = await fsPromises.readFile(
+            new URL(
+              "../../ThirdParty/naga-wasm/naga_wasm_bg.wasm",
+              import.meta.url,
+            ),
+          );
+          await mod.default({ module_or_path: wasmBytes });
+        }
       }
 
       if (typeof mod.glsl_to_wgsl !== "function") {
@@ -167,21 +198,22 @@ async function loadNaga(): Promise<NagaModule | null> {
   return _nagaModulePromise;
 }
 
-// ─── FNV-1a 32-bit hash for cache keys ───────────────────────────────────────
-//
-// We don't need cryptographic strength here — just a fast, allocation-free
-// way to dedupe identical shader sources. FNV-1a is two ops per byte and
-// folds in well under a microsecond for the longest CesiumJS shaders.
-function fnv1a32(s: string): number {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
-  }
-  return h;
-}
+import { fnv1a32 } from "./WebGPUAlignmentAndMathUtils.js";
 
+export const MAX_NAGA_TRANSPILE_CACHE_ENTRIES = 512;
 const _transpileCache = new Map<string, NagaTranspileResult>();
+
+function cacheSetBounded(key: string, value: NagaTranspileResult): void {
+  if (_transpileCache.has(key)) {
+    _transpileCache.delete(key);
+  } else if (_transpileCache.size >= MAX_NAGA_TRANSPILE_CACHE_ENTRIES) {
+    const oldestKey = _transpileCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      _transpileCache.delete(oldestKey);
+    }
+  }
+  _transpileCache.set(key, value);
+}
 
 /**
  * Public API: transpile a GLSL shader source to WGSL.
@@ -205,6 +237,9 @@ export async function transpileGLSL(
   const cacheKey = `${stage}:${fnv1a32(source).toString(16)}:${source.length}`;
   const hit = _transpileCache.get(cacheKey);
   if (hit) {
+    // Refresh insertion order for LRU eviction.
+    _transpileCache.delete(cacheKey);
+    _transpileCache.set(cacheKey, hit);
     return { ...hit, cached: true };
   }
 
@@ -221,7 +256,7 @@ export async function transpileGLSL(
       error: "naga-wasm unavailable (see loadNaga warning)",
       cached: false,
     };
-    _transpileCache.set(cacheKey, result);
+    cacheSetBounded(cacheKey, result);
     return result;
   }
 
@@ -233,11 +268,11 @@ export async function transpileGLSL(
         error: "naga returned empty WGSL",
         cached: false,
       };
-      _transpileCache.set(cacheKey, result);
+      cacheSetBounded(cacheKey, result);
       return result;
     }
     const result: NagaTranspileResult = { wgsl, cached: false };
-    _transpileCache.set(cacheKey, result);
+    cacheSetBounded(cacheKey, result);
     return result;
   } catch (err) {
     const result: NagaTranspileResult = {
@@ -245,9 +280,17 @@ export async function transpileGLSL(
       error: (err as Error).message ?? String(err),
       cached: false,
     };
-    _transpileCache.set(cacheKey, result);
+    cacheSetBounded(cacheKey, result);
     return result;
   }
+}
+
+export function getNagaTranspileCacheSize(): number {
+  return _transpileCache.size;
+}
+
+export function clearNagaTranspileCache(): void {
+  _transpileCache.clear();
 }
 
 /**

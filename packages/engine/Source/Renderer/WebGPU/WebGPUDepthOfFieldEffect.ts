@@ -7,9 +7,6 @@
 
 import DepthOfFieldWGSL from "../../Shaders/WebGPU/PostProcess/DepthOfField.js";
 import GaussianBlur1DWGSL from "../../Shaders/WebGPU/PostProcess/GaussianBlur1D.js";
-// The f16 variants are selected when `useShaderF16` is true.
-import DepthOfFieldF16WGSL from "../../Shaders/WebGPU/PostProcess/DepthOfField_f16.js";
-import GaussianBlur1DF16WGSL from "../../Shaders/WebGPU/PostProcess/GaussianBlur1D_f16.js";
 import {
   makeBindGroupLayout,
   sampler,
@@ -19,18 +16,21 @@ import {
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import WebGPUBindGroupCache from "./WebGPUBindGroupCache.js";
 import {
-  createFullscreenPipeline,
+  createFullscreenPipelineAsync,
   createTexture,
   createUniformBuffer,
   executePass,
 } from "./WebGPUPostProcessEffects.js";
+import { resolvePostProcessF16Source } from "./WebGPUPostProcessF16Templates.js";
 import type { PostProcessEffect } from "./WebGPUPostProcessEffects.js";
 import type { WebGPUPassTimestampProvider } from "./WebGPUPerformanceManager.js";
 
 export interface DepthOfFieldConfig {
   focalDistance?: number; // Distance to focal plane (default 50.0)
   focalRange?: number; // Width of in-focus zone (default 20.0)
+  blurDelta?: number; // Gaussian blur sample delta (default 1.0)
   blurSigma?: number; // Gaussian sigma for blur (default 4.0)
+  stepSize?: number; // Gaussian blur step size multiplier (default 1.0)
 }
 
 export class DepthOfFieldEffect implements PostProcessEffect {
@@ -58,6 +58,7 @@ export class DepthOfFieldEffect implements PostProcessEffect {
   private _blurHPipeline: GPURenderPipeline | null = null;
   private _blurVPipeline: GPURenderPipeline | null = null;
   private _dofPipeline: GPURenderPipeline | null = null;
+  private _pipelineEpoch = 0;
 
   // Layouts
   private _blurLayout: GPUBindGroupLayout | null = null;
@@ -79,12 +80,16 @@ export class DepthOfFieldEffect implements PostProcessEffect {
   private _near = 0.1;
   private _far = 10000.0;
   private _logActive = 0.0;
+  private _blurNear = 0.0;
+  private _blurFar = 0.0;
 
   constructor(config: DepthOfFieldConfig = {}) {
     this._config = {
       focalDistance: config.focalDistance ?? 50.0,
       focalRange: config.focalRange ?? 20.0,
+      blurDelta: config.blurDelta ?? 1.0,
       blurSigma: config.blurSigma ?? 4.0,
+      stepSize: config.stepSize ?? 1.0,
     };
   }
 
@@ -105,8 +110,9 @@ export class DepthOfFieldEffect implements PostProcessEffect {
   }
 
   resize(width: number, height: number): void {
-    if (!this._device || (width === this._width && height === this._height))
+    if (!this._device || (width === this._width && height === this._height)) {
       return;
+    }
     this._destroyTextures();
     // `initialize` reassigns every uniform buffer; release the previous set.
     this._destroyUniforms();
@@ -115,14 +121,36 @@ export class DepthOfFieldEffect implements PostProcessEffect {
     this.initialize(this._device, width, height, this._format);
   }
 
+  useSharedOutputTarget = false;
+
   execute(
     encoder: GPUCommandEncoder,
     sourceView: GPUTextureView,
     depthView: GPUTextureView | null,
     sampler: GPUSampler,
     timestampProvider?: WebGPUPassTimestampProvider,
+    outputTargetView?: GPUTextureView | null,
   ): GPUTextureView {
-    if (!this._device || !depthView) return sourceView;
+    if (
+      !this._device ||
+      !depthView ||
+      !this._blurHPipeline ||
+      !this._blurVPipeline ||
+      !this._dofPipeline
+    ) {
+      return sourceView;
+    }
+    const targetView =
+      outputTargetView ??
+      this._outputView ??
+      ((this._outputTex = createTexture(
+        this._device,
+        "DoF-Output",
+        this._width,
+        this._height,
+        this._format,
+      )),
+      (this._outputView = this._outputTex.createView()));
 
     // All three bind groups are cached.
 
@@ -184,11 +212,11 @@ export class DepthOfFieldEffect implements PostProcessEffect {
       "DoF-Composite",
       this._dofPipeline!,
       dofBG,
-      this._outputView!,
+      targetView,
       timestampProvider,
     );
 
-    return this._outputView!;
+    return targetView;
   }
 
   private _createTextures(
@@ -201,8 +229,10 @@ export class DepthOfFieldEffect implements PostProcessEffect {
     this._blurTempView = this._blurTempTex.createView();
     this._blurredTex = createTexture(device, "DoF-Blurred", w, h, format);
     this._blurredView = this._blurredTex.createView();
-    this._outputTex = createTexture(device, "DoF-Output", w, h, format);
-    this._outputView = this._outputTex.createView();
+    if (!this.useSharedOutputTarget) {
+      this._outputTex = createTexture(device, "DoF-Output", w, h, format);
+      this._outputView = this._outputTex.createView();
+    }
   }
 
   private _createPipelines(device: GPUDevice, format: GPUTextureFormat): void {
@@ -216,34 +246,53 @@ export class DepthOfFieldEffect implements PostProcessEffect {
     this._dofLayout = makeBindGroupLayout(device, "DoF-Composite-BGL", [
       texture(0, Stage.FRAGMENT),
       texture(1, Stage.FRAGMENT),
-      texture(2, Stage.FRAGMENT),
+      texture(2, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
       sampler(3, Stage.FRAGMENT),
       uniformBuffer(4, Stage.FRAGMENT),
     ]);
 
     const f16 = this.useShaderF16;
-    const blurSrc = f16 ? GaussianBlur1DF16WGSL : GaussianBlur1DWGSL;
-    const dofSrc = f16 ? DepthOfFieldF16WGSL : DepthOfFieldWGSL;
-    this._blurHPipeline = createFullscreenPipeline(
+    const blurSrc = resolvePostProcessF16Source(GaussianBlur1DWGSL, f16);
+    const dofSrc = resolvePostProcessF16Source(DepthOfFieldWGSL, f16);
+    const epoch = ++this._pipelineEpoch;
+    this._blurHPipeline = null;
+    this._blurVPipeline = null;
+    this._dofPipeline = null;
+    createFullscreenPipelineAsync(
       device,
       "DoF-BlurH",
       blurSrc,
       format,
       this._blurLayout,
+      (p) => {
+        if (this._pipelineEpoch === epoch) {
+          this._blurHPipeline = p;
+        }
+      },
     );
-    this._blurVPipeline = createFullscreenPipeline(
+    createFullscreenPipelineAsync(
       device,
       "DoF-BlurV",
       blurSrc,
       format,
       this._blurLayout,
+      (p) => {
+        if (this._pipelineEpoch === epoch) {
+          this._blurVPipeline = p;
+        }
+      },
     );
-    this._dofPipeline = createFullscreenPipeline(
+    createFullscreenPipelineAsync(
       device,
       "DoF-Composite",
       dofSrc,
       format,
       this._dofLayout,
+      (p) => {
+        if (this._pipelineEpoch === epoch) {
+          this._dofPipeline = p;
+        }
+      },
     );
   }
 
@@ -256,10 +305,10 @@ export class DepthOfFieldEffect implements PostProcessEffect {
       device,
       "DoF-BlurH-UB",
       new Float32Array([
-        1.0,
+        cfg.blurDelta,
         cfg.blurSigma,
         0.0,
-        1.0,
+        cfg.stepSize,
         1.0 / w,
         1.0 / h,
         1.0,
@@ -270,10 +319,10 @@ export class DepthOfFieldEffect implements PostProcessEffect {
       device,
       "DoF-BlurV-UB",
       new Float32Array([
-        1.0,
+        cfg.blurDelta,
         cfg.blurSigma,
         1.0,
-        1.0,
+        cfg.stepSize,
         1.0 / w,
         1.0 / h,
         1.0,
@@ -282,10 +331,10 @@ export class DepthOfFieldEffect implements PostProcessEffect {
     );
 
     // DoF params vec4: focalDistance, focalRange, near, far. The UB has a second
-    // vec4 carrying the log-depth flag (params2.x = logActive). The DepthOfField
-    // FS reads params2.x and reverses the log-depth sample before linearizing.
-    // Near/far values are seeded from the live-updated fields so a setFrustum()
-    // call before a rebuild is preserved.
+    // vec4 carrying logActive (x), blurNear (y), and blurFar (z). Depth
+    // unprojection reads params.zw; the computeDepthBlur falloff reads
+    // params2.yz when populated so WebGPU matches WebGL's czm_currentFrustum
+    // blur curve without corrupting full-frustum depth linearization.
     this._dofUniforms = createUniformBuffer(
       device,
       "DoF-Composite-UB",
@@ -295,30 +344,44 @@ export class DepthOfFieldEffect implements PostProcessEffect {
         this._near,
         this._far,
         this._logActive,
-        0.0,
-        0.0,
+        this._blurNear,
+        this._blurFar,
         0.0,
       ]),
     );
   }
 
   /**
-   * Push the live per-frame camera frustum near/far plus the renderer-wide
-   * `logActive` flag into the composite UB. The DoF FS linearizes raw depth with
-   * `near * far / (far - z*(far-near))`, so the supplied near/far values must
-   * match the live frustum. Writes `params.zw` (near, far) and `params2.x`
-   * (`logActive`) in place; the FS reverses log depth when
-   * `params2.x >= 0.5`. Off-gate: DoF is opt-in and default-off, so this is only
-   * reached when the effect is enabled.
+   * Push the live depth-decode frustum bracket (`near`, `far`), the
+   * renderer-wide `logActive` flag, and optional WebGL-equivalent
+   * `czm_currentFrustum` blur bounds (`blurNear`, `blurFar`) into the composite
+   * UB. Writes `[near, far, logActive, blurNear, blurFar]` at byte offset 8.
    */
-  setFrustum(near: number, far: number, logActive: boolean): void {
+  setFrustum(
+    near: number,
+    far: number,
+    logActive: boolean | number,
+    blurNear = 0.0,
+    blurFar = 0.0,
+  ): void {
     this._near = near;
     this._far = far;
-    this._logActive = logActive ? 1.0 : 0.0;
-    if (!this._device || !this._dofUniforms) return;
-    // params.z=near, params.w=far start at byte offset 8; params2.x=logActive
-    // at byte offset 16. Write the contiguous [near, far, logActive] run.
-    const data = new Float32Array([this._near, this._far, this._logActive]);
+    this._logActive =
+      typeof logActive === "number" ? logActive : logActive ? 1.0 : 0.0;
+    this._blurNear = Number.isFinite(blurNear) && blurNear > 0 ? blurNear : 0.0;
+    this._blurFar = Number.isFinite(blurFar) && blurFar > 0 ? blurFar : 0.0;
+    if (!this._device || !this._dofUniforms) {
+      return;
+    }
+    // params.z=near, params.w=far start at byte offset 8; params2.xyz=
+    // (logActive, blurNear, blurFar) follow contiguously (20 bytes <= 32B UB).
+    const data = new Float32Array([
+      this._near,
+      this._far,
+      this._logActive,
+      this._blurNear,
+      this._blurFar,
+    ]);
     this._device.queue.writeBuffer(
       this._dofUniforms,
       8,
@@ -337,7 +400,9 @@ export class DepthOfFieldEffect implements PostProcessEffect {
    * dropped rather than left to accumulate one dead entry per update.
    */
   updateConfig(config: Partial<DepthOfFieldConfig>): void {
-    if (!this._device) return;
+    if (!this._device) {
+      return;
+    }
     Object.assign(this._config, config);
     this._destroyUniforms();
     this._bgCache.invalidateAll();
@@ -367,8 +432,12 @@ export class DepthOfFieldEffect implements PostProcessEffect {
   }
 
   destroy(): void {
+    this._pipelineEpoch++;
     this._destroyTextures();
     this._destroyUniforms();
+    this._blurHPipeline = null;
+    this._blurVPipeline = null;
+    this._dofPipeline = null;
     this._device = null;
   }
 }

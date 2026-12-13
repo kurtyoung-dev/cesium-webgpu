@@ -81,6 +81,7 @@ const AMBIENT_OCCLUSION_CONFIG_KEY_SET: Record<
   stepCount: true,
   directionCount: true,
   ambientOcclusionOnly: true,
+  halfResolution: true,
   giIntensity: true,
   sliceCount: true,
   ssgiStepCount: true,
@@ -106,7 +107,9 @@ const DEPTH_OF_FIELD_CONFIG_KEY_SET: Record<
 > = {
   focalDistance: true,
   focalRange: true,
+  blurDelta: true,
   blurSigma: true,
+  stepSize: true,
 };
 
 /** The DoF configuration fields, in a list allocated once at module load. */
@@ -146,13 +149,14 @@ export function readAmbientOcclusionConfigInto(
   const uniforms = stage?.uniforms;
   // The algorithm discriminator is the lone string-typed AO uniform; narrow it
   // to the supported literal union rather than passing it through `numU`.
-  // "gtao" and "ssgi" are explicit opt-ins: missing or unknown values retain
-  // the "hbao" default.
+  // "gtao", "xegtao", and "ssgi" are explicit opt-ins; missing or unknown
+  // values retain the "hbao" default.
   const rawAlgorithm = uniforms?.algorithm;
   out.algorithm =
     rawAlgorithm === "gtao" ||
     rawAlgorithm === "hbao" ||
-    rawAlgorithm === "ssgi"
+    rawAlgorithm === "ssgi" ||
+    rawAlgorithm === "xegtao"
       ? (rawAlgorithm as AOAlgorithm)
       : "hbao";
   out.intensity = numU(uniforms?.intensity, 3.0);
@@ -168,6 +172,7 @@ export function readAmbientOcclusionConfigInto(
     WEBGPU_AO_FULL_SAMPLE_PATTERN ? 8 : 4,
   );
   out.ambientOcclusionOnly = Boolean(uniforms?.ambientOcclusionOnly ?? false);
+  out.halfResolution = Boolean(uniforms?.halfResolution ?? false);
   // Screen-space global illumination parameters; ignored unless the selected
   // algorithm is "ssgi".
   out.giIntensity = numU(uniforms?.giIntensity, 1.0);
@@ -200,8 +205,12 @@ export function readDepthOfFieldConfigInto(
 ): DepthOfFieldConfigValues {
   const uniforms = stage?.uniforms;
   out.focalDistance = numU(uniforms?.focalDistance, 50.0);
-  out.focalRange = numU(uniforms?.delta, 20.0);
+  // Sentinel 0.0 selects the WebGL DepthOfField.glsl computeDepthBlur curve;
+  // stage `delta` drives the Gaussian blur kernel width (`blurDelta`).
+  out.focalRange = 0.0;
+  out.blurDelta = numU(uniforms?.delta, 1.0);
   out.blurSigma = numU(uniforms?.sigma, 4.0);
+  out.stepSize = numU(uniforms?.stepSize, 1.0);
   return out;
 }
 

@@ -11,6 +11,13 @@ const viewer = await Cesium.Viewer.createAsync("cesiumContainer", {
 window.viewer = viewer;
 const scene = viewer.scene;
 const globe = scene.globe;
+if (!scene.starField) {
+  scene.starField = scene.skyBox?.starField || {
+    show: true,
+    enabled: true,
+    scintillationIntensity: 0.0,
+  };
+}
 
 // Engine defaults captured once, so a slider moving back to its preset restores them
 // instead of compounding on the last value written.
@@ -63,25 +70,24 @@ const LOCATIONS = {
   },
   shallowUnderwater: {
     subtype: "REGIME_PHOTIC_REEF",
-    destination: Cesium.Cartesian3.fromDegrees(-77.5, 24.5, 18),
+    destination: Cesium.Cartesian3.fromDegrees(-77.5, 24.5, -18),
     orientation: {
       heading: Cesium.Math.toRadians(20),
       pitch: Cesium.Math.toRadians(-20),
       roll: 0,
     },
     time: Cesium.JulianDate.fromIso8601("2026-06-21T16:30:00Z"),
-    diveDepth: 18,
   },
   deepUnderwater: {
     subtype: "REGIME_ABYSSAL_TRENCH",
-    destination: Cesium.Cartesian3.fromDegrees(142.2, 11.35, 28),
+    destination: Cesium.Cartesian3.fromDegrees(142.2, 11.35, -600),
     orientation: {
       heading: Cesium.Math.toRadians(0),
       pitch: Cesium.Math.toRadians(-22),
       roll: 0,
     },
     time: Cesium.JulianDate.fromIso8601("2026-06-21T02:00:00Z"),
-    diveDepth: 4800,
+    submersibleLight: true,
   },
 
   // --- Subtype 1: Open Ocean & Coral Lagoons (WaterType.OCEAN) ---
@@ -104,6 +110,16 @@ const LOCATIONS = {
       roll: 0,
     },
     time: Cesium.JulianDate.fromIso8601("2026-06-21T16:00:00Z"),
+  },
+  bahamasPhoticShelf: {
+    subtype: "OCEAN",
+    destination: Cesium.Cartesian3.fromDegrees(-77.52, 24.48, 48),
+    orientation: {
+      heading: Cesium.Math.toRadians(235),
+      pitch: Cesium.Math.toRadians(-28),
+      roll: 0,
+    },
+    time: Cesium.JulianDate.fromIso8601("2026-06-21T16:15:00Z"),
   },
   atlantic: {
     subtype: "OCEAN",
@@ -905,6 +921,10 @@ const PRESETS = {
     oceanEnabled: true,
     riverMaskEnabled: true,
     enhancedOcean: false,
+    fftOceanEnabled: false,
+    wholeEarthCdlod: false,
+    multiRateCascades: true,
+    spectrumModel: "jonswap",
     celestialGlint: false,
     tideExaggeration: 1.0,
     windSpeed: 4.0,
@@ -921,10 +941,14 @@ const PRESETS = {
   medium: {
     name: "Medium",
     description:
-      "Medium: Global vector coastline & river masks, multi-octave ocean waves, Cox-Munk glint, Jerlov ocean darkening, surf swash, 2.0x tides. Balanced 60 FPS fidelity.",
+      "Medium: Global vector coastline & river masks, 3-cascade Stockham FFT ocean ([250, 42, 7] m), multi-rate cascades, Cox-Munk glint, Jerlov ocean darkening, 2.0x tides.",
     oceanEnabled: true,
     riverMaskEnabled: true,
     enhancedOcean: true,
+    fftOceanEnabled: true,
+    wholeEarthCdlod: false,
+    multiRateCascades: true,
+    spectrumModel: "jonswap",
     celestialGlint: true,
     tideExaggeration: 2.0,
     windSpeed: 8.5,
@@ -941,10 +965,14 @@ const PRESETS = {
   high: {
     name: "High",
     description:
-      "High: Full 6-regime hydrosphere, chromatic photic caustics, Snell's Window, 5.0x dynamic tide shoreline displacement, barometric surge (+0.53m), maximum realism.",
+      "High: Whole-Earth WGS84 CDLOD 3-cascade Stockham FFT hydrosphere, multi-rate cascades, chromatic photic caustics, Snell's Window, 5.0x dynamic tides, barometric surge (+0.53m).",
     oceanEnabled: true,
     riverMaskEnabled: true,
     enhancedOcean: true,
+    fftOceanEnabled: true,
+    wholeEarthCdlod: true,
+    multiRateCascades: true,
+    spectrumModel: "jonswap",
     celestialGlint: true,
     tideExaggeration: 5.0,
     windSpeed: 21.0,
@@ -960,13 +988,9 @@ const PRESETS = {
   },
 };
 
-// Labels and counts come from LOCATIONS so the page cannot drift from the data. The
-// two underwater regimes keep the camera above the surface and simulate depth through
-// globe.water.diveDepthMeters, so their label says "simulated depth".
+// Labels and counts come from LOCATIONS so the page cannot drift from the data.
+// All 6 vertical regimes carry true camera heights (including -18 m and -600 m dives).
 function describeLocationHeight(loc) {
-  if (loc.diveDepth > 0) {
-    return `simulated depth ${formatMeters(loc.diveDepth)}`;
-  }
   const carto = Cesium.Cartographic.fromCartesian(loc.destination);
   return formatMeters(carto ? carto.height : 0);
 }
@@ -996,6 +1020,9 @@ const state = {
   simulatedDiveDepth: 0,
   disableWaterCollision: true,
   nearSurfaceTransparency: 0.78,
+  activeFeatureScenario: "reset",
+  tidalPhaseHours: 0.0,
+  harborSceneVolumeEnabled: false,
 };
 
 // Beaufort scale names
@@ -1030,6 +1057,9 @@ const dom = {
   oceanEnabled: document.getElementById("oceanEnabled"),
   riverMaskEnabled: document.getElementById("riverMaskEnabled"),
   enhancedOcean: document.getElementById("enhancedOcean"),
+  fftOceanEnabled: document.getElementById("fftOceanEnabled"),
+  wholeEarthCdlod: document.getElementById("wholeEarthCdlod"),
+  multiRateCascades: document.getElementById("multiRateCascades"),
   celestialGlint: document.getElementById("celestialGlint"),
   tideExaggeration: document.getElementById("tideExaggeration"),
   tideReadout: document.getElementById("tideReadout"),
@@ -1057,20 +1087,71 @@ const dom = {
   precipIntensity: document.getElementById("precipIntensity"),
   intensityReadout: document.getElementById("intensityReadout"),
   precipPhaseReadout: document.getElementById("precipPhaseReadout"),
+  featureScenarioReadout: document.getElementById("featureScenarioReadout"),
+  tidalPhaseSlider: document.getElementById("tidalPhaseSlider"),
+  tidalElevationReadout: document.getElementById("tidalElevationReadout"),
+  hydroTelemetryReadout: document.getElementById("hydroTelemetryReadout"),
+  btnScenarioKelvinWakes: document.getElementById("btnScenarioKelvinWakes"),
+  btnScenarioDryDeck: document.getElementById("btnScenarioDryDeck"),
+  btnScenarioClipmap: document.getElementById("btnScenarioClipmap"),
+  btnScenarioEot20: document.getElementById("btnScenarioEot20"),
+  btnScenarioHarbor: document.getElementById("btnScenarioHarbor"),
+  btnScenarioCoastalSwe: document.getElementById("btnScenarioCoastalSwe"),
+  btnScenarioReefCaustics: document.getElementById("btnScenarioReefCaustics"),
+  btnScenarioNocturnalHarbor: document.getElementById(
+    "btnScenarioNocturnalHarbor",
+  ),
+  btnScenarioReset: document.getElementById("btnScenarioReset"),
 };
+
+function getActiveCameraHeight() {
+  const carto = viewer.camera.positionCartographic;
+  if (carto && typeof carto.height === "number") {
+    return carto.height;
+  }
+  const activeLoc = state.currentLocKey
+    ? LOCATIONS[state.currentLocKey]
+    : undefined;
+  if (activeLoc && activeLoc.destination) {
+    const locCarto = Cesium.Cartographic.fromCartesian(activeLoc.destination);
+    if (locCarto && typeof locCarto.height === "number") {
+      return locCarto.height;
+    }
+  }
+  return 2500;
+}
+
+function classifyFallbackRegime(altitudeMeters) {
+  if (altitudeMeters > 200000) {
+    return "orbit";
+  }
+  if (altitudeMeters > 15000) {
+    return "atmosphere";
+  }
+  if (altitudeMeters > 500) {
+    return "in_flight";
+  }
+  if (altitudeMeters >= 0) {
+    return "sea_level";
+  }
+  if (altitudeMeters >= -200) {
+    return "shallow_underwater";
+  }
+  return "deep_underwater";
+}
 
 function updateRegimeReadout() {
   if (!dom.regimeReadout) {
     return;
   }
-  const carto = viewer.camera.positionCartographic;
-  const rawH = carto ? carto.height : 2500;
+  const rawH = getActiveCameraHeight();
   const liveDiveDepth = Math.max(
     state.simulatedDiveDepth || 0,
     globe.water?.diveDepthMeters || 0,
   );
-  const h = liveDiveDepth > 0 && rawH < 100 ? -liveDiveDepth : rawH;
-  let regimeName = "in_flight";
+  const h =
+    liveDiveDepth > 0 && rawH >= 0 && rawH < 100 ? -liveDiveDepth : rawH;
+  let regimeName = classifyFallbackRegime(h);
   if (
     globe.water &&
     typeof globe.water.evaluateRegimeAtAltitude === "function"
@@ -1081,10 +1162,9 @@ function updateRegimeReadout() {
         ? evalState
         : evalState?.underwaterProfile && h < 0
           ? `${evalState.regime} / ${evalState.underwaterProfile.pelagicZone}`
-          : (evalState?.regime ?? "in_flight");
+          : (evalState?.regime ?? regimeName);
   }
-  const altStr =
-    Math.abs(h) >= 1000 ? `${(h / 1000).toFixed(1)} km` : `${Math.round(h)} m`;
+  const altStr = formatMeters(h);
   dom.regimeReadout.textContent = `${regimeName} (${altStr})`;
 }
 
@@ -1095,6 +1175,15 @@ function updateUiFromState() {
   }
   if (dom.enhancedOcean) {
     dom.enhancedOcean.checked = state.enhancedOcean;
+  }
+  if (dom.fftOceanEnabled) {
+    dom.fftOceanEnabled.checked = Boolean(state.fftOceanEnabled);
+  }
+  if (dom.wholeEarthCdlod) {
+    dom.wholeEarthCdlod.checked = Boolean(state.wholeEarthCdlod);
+  }
+  if (dom.multiRateCascades) {
+    dom.multiRateCascades.checked = Boolean(state.multiRateCascades ?? true);
   }
   dom.celestialGlint.checked = state.celestialGlint;
   if (dom.tideExaggeration) {
@@ -1161,9 +1250,12 @@ function updateUiFromState() {
 }
 
 function applySettingsToEngine() {
-  // 1. Ocean & Hydrosphere settings
+  // 1. Ocean, Camera Dive-Gate & Hydrosphere settings
   const tierKey = window.currentTier || "medium";
   const tierBase = PRESETS[tierKey] || PRESETS.medium;
+  if (scene.screenSpaceCameraController) {
+    scene.screenSpaceCameraController.enableCollisionDetection = true;
+  }
   if (globe.water) {
     globe.water.qualityPreset = tierKey;
     globe.water.disableWaterCollision = Boolean(
@@ -1189,7 +1281,13 @@ function applySettingsToEngine() {
         : FOAM_THRESHOLD_DEFAULT;
     if (globe.water.ocean) {
       const ocean = globe.water.ocean;
-      ocean.enabled = false;
+      ocean.ifftKernel = "stockham";
+      ocean.spectrumModel = state.spectrumModel || "jonswap";
+      ocean.cascadeLengths = [250, 42, 7];
+      ocean.wholeEarthCdlod = Boolean(state.wholeEarthCdlod);
+      ocean.multiRateCascades = Boolean(state.multiRateCascades ?? true);
+      ocean.celestialReflection = Boolean(state.celestialGlint);
+      ocean.enabled = Boolean(state.oceanEnabled && state.fftOceanEnabled);
       ocean.tideEnabled = true;
       ocean.tideExaggeration = state.tideExaggeration ?? 1.0;
       ocean.meanSeaLevelPressure = state.mslp;
@@ -1200,8 +1298,26 @@ function applySettingsToEngine() {
       });
     }
   }
+  if (scene.frameState) {
+    const waveAmp = Cesium.Math.clamp(
+      0.08 * Math.pow(Math.max(state.windSpeed ?? 8.0, 0.5), 1.35),
+      0.05,
+      3.5,
+    );
+    scene.frameState.sceneWaterVolume = state.harborSceneVolumeEnabled
+      ? {
+          enabled: true,
+          wetnessBandM: 1.35,
+          causticStrength: 0.92,
+          turbidityScale: 0.85,
+          waveAmplitudeM: waveAmp,
+          jerlovType: state.jerlovType,
+        }
+      : undefined;
+  }
 
   // 2. Global natural water mask, lake & river network & enhanced shader on the terrain
+  globe.depthTestAgainstTerrain = true;
   globe.globalWaterMask = true;
   globe.lakeWaterMask = true;
   globe.riverWaterMask = state.riverMaskEnabled ?? true;
@@ -1218,9 +1334,14 @@ function applySettingsToEngine() {
   }
 
   // 3. Weather, Volumetric Clouds & Cloud Shadow settings
-  const isSubmerged =
-    state.simulatedDiveDepth > 0 || state.currentLocKey === "seaLevel";
-  scene.enableWeather = state.weatherEnabled && !isSubmerged;
+  const activeCameraHeight = getActiveCameraHeight();
+  const cameraUnderwater =
+    activeCameraHeight < 0 ||
+    state.simulatedDiveDepth > 0 ||
+    state.currentLocKey === "shallowUnderwater" ||
+    state.currentLocKey === "deepUnderwater";
+  const isSubmerged = cameraUnderwater || state.currentLocKey === "seaLevel";
+  scene.enableWeather = Boolean(state.weatherEnabled) && !isSubmerged;
   if (state.weatherEnabled && !isSubmerged) {
     scene.weatherIntensity = state.precipIntensity;
     scene.weatherWindSpeed = state.windSpeed;
@@ -1229,11 +1350,12 @@ function applySettingsToEngine() {
   const clouds = globe.defaultCloudCollection;
   if (clouds) {
     const enableCloudShadows =
-      Boolean(state.cloudShadowsEnabled) && state.simulatedDiveDepth <= 0;
+      Boolean(state.cloudShadowsEnabled) && !cameraUnderwater;
     clouds.enableVolumetric = enableCloudShadows;
     if (clouds.volumetric) {
       clouds.volumetric.cloudCastShadows = enableCloudShadows;
       clouds.volumetric.cloudShadowCascades = enableCloudShadows;
+      clouds.volumetric.cloudWeatherMap = enableCloudShadows;
       if (enableCloudShadows) {
         clouds.volumetric.cloudCoverage = state.cloudCoverage ?? 0.58;
         clouds.volumetric.cloudDensity = state.cloudDensity ?? 0.85;
@@ -1362,8 +1484,12 @@ window.WATER_LOCATIONS = LOCATIONS;
 window.flyToLocation = function (locKey) {
   const loc = LOCATIONS[locKey];
   if (loc) {
+    const tierBase = PRESETS[window.currentTier || "medium"] || PRESETS.medium;
     state.currentLocKey = locKey;
     state.simulatedDiveDepth = loc.diveDepth ?? 0;
+    state.submersibleLightEnabled = Boolean(
+      loc.submersibleLight ?? tierBase.submersibleLightEnabled,
+    );
     if (globe.water) {
       globe.water.diveDepthMeters = loc.diveDepth ?? 0;
     }
@@ -1371,13 +1497,12 @@ window.flyToLocation = function (locKey) {
       state.temperature = -12;
       state.weatherEnabled = true;
     } else if (state.temperature < 0) {
-      state.temperature = PRESETS[window.currentTier || "medium"].temperature;
+      state.temperature = tierBase.temperature;
     }
     const locSelect = document.getElementById("biomeLocationSelect");
     if (locSelect && locSelect.value !== locKey) {
       locSelect.value = locKey;
     }
-    applySettingsToEngine();
     if (loc.time) {
       viewer.clock.currentTime = loc.time;
     }
@@ -1385,9 +1510,369 @@ window.flyToLocation = function (locKey) {
       destination: loc.destination,
       orientation: loc.orientation,
       duration: 2.0,
-      complete: updateRegimeReadout,
+      complete: () => {
+        applySettingsToEngine();
+        updateRegimeReadout();
+      },
     });
+    applySettingsToEngine();
   }
+};
+
+const TIDE_EPOCH_MS = Date.parse("2026-06-29T00:00:00Z");
+const KELVIN_WAKE_FLEET = [
+  {
+    lonDeg: -159.5065,
+    latDeg: 22.2232,
+    speedMps: 11.5,
+    headingDeg: 305,
+    hullLengthMeters: 118,
+    beamMeters: 18,
+    draftMeters: 6.2,
+    amplitude: 1.25,
+  },
+  {
+    lonDeg: -159.508,
+    latDeg: 22.224,
+    speedMps: 14.0,
+    headingDeg: 235,
+    hullLengthMeters: 74,
+    beamMeters: 13,
+    draftMeters: 4.5,
+    amplitude: 1.1,
+  },
+  {
+    lonDeg: -159.5088,
+    latDeg: 22.2259,
+    speedMps: 9.2,
+    headingDeg: 40,
+    hullLengthMeters: 46,
+    beamMeters: 9.5,
+    draftMeters: 3.1,
+    amplitude: 0.95,
+  },
+];
+
+function buildVesselWakeDescriptor(spec) {
+  const lonRad = Cesium.Math.toRadians(spec.lonDeg);
+  const latRad = Cesium.Math.toRadians(spec.latDeg);
+  const headingRad = Cesium.Math.toRadians(spec.headingDeg);
+  const vx = spec.speedMps * Math.sin(headingRad);
+  const vy = spec.speedMps * Math.cos(headingRad);
+  const position = Cesium.Cartesian3.fromDegrees(spec.lonDeg, spec.latDeg, 0.0);
+  const sinLon = Math.sin(lonRad);
+  const cosLon = Math.cos(lonRad);
+  const sinLat = Math.sin(latRad);
+  const cosLat = Math.cos(latRad);
+  const velocity = new Cesium.Cartesian3(
+    -sinLon * vx - sinLat * cosLon * vy,
+    cosLon * vx - sinLat * sinLon * vy,
+    cosLat * vy,
+  );
+  return {
+    position,
+    positionWC: position,
+    velocity,
+    longitudeRadians: lonRad,
+    latitudeRadians: latRad,
+    vx,
+    vy,
+    hullLengthMeters: spec.hullLengthMeters,
+    lengthMeters: spec.hullLengthMeters,
+    beamMeters: spec.beamMeters,
+    draftMeters: spec.draftMeters,
+    amplitude: spec.amplitude,
+    intensity: spec.amplitude,
+  };
+}
+
+function buildFundyEot20Station(lonRad, latRad) {
+  if (typeof Cesium.HarmonicTideModel?.equilibriumStation !== "function") {
+    return undefined;
+  }
+  const station = Cesium.HarmonicTideModel.equilibriumStation(lonRad, latRad);
+  station.source = Cesium.HarmonicTideModel.SOURCE_EOT20 || "EOT20";
+  for (let i = 0; i < station.constituents.length; i++) {
+    const id = station.constituents[i].id;
+    if (id === "M2") {
+      station.amplitudeM[i] = 5.65;
+      station.phaseLagRadians[i] = 0.0;
+    } else if (id === "S2") {
+      station.amplitudeM[i] = 0.92;
+      station.phaseLagRadians[i] = 0.45;
+    } else if (id === "N2") {
+      station.amplitudeM[i] = 1.15;
+      station.phaseLagRadians[i] = 0.25;
+    }
+  }
+  return station;
+}
+
+window.refreshHydroTelemetry = function () {
+  const clipmap = globe.toroidalHydroClipmap;
+  const rawStats =
+    typeof clipmap?.getStats === "function"
+      ? clipmap.getStats()
+      : clipmap?.stats;
+  let summary = "5 rings x 1024 px (idle / awaiting PMTiles)";
+  if (rawStats && typeof rawStats === "object") {
+    const rings = rawStats.ringCount ?? 5;
+    const size = rawStats.ringSizeTexels ?? 1024;
+    const strips = rawStats.totalStripUploads ?? 0;
+    const pending = rawStats.pendingSubRects ?? 0;
+    const texels = rawStats.texelsUploaded ?? 0;
+    summary = `${rings} rings x ${size} px | strips: ${strips} | pending: ${pending} | texels: ${texels}`;
+  }
+  if (dom.hydroTelemetryReadout) {
+    dom.hydroTelemetryReadout.textContent = summary;
+  }
+  return summary;
+};
+
+window.setTidalPhaseHours = function (phaseHours) {
+  const clampedHours = Number.isFinite(phaseHours) ? phaseHours : 0.0;
+  state.tidalPhaseHours = clampedHours;
+  const phaseOffsetMs = clampedHours * 3600 * 1000;
+  viewer.clock.currentTime = Cesium.JulianDate.fromDate(
+    new Date(TIDE_EPOCH_MS + phaseOffsetMs),
+  );
+  const carto = viewer.camera.positionCartographic;
+  let lonRad = Cesium.Math.toRadians(-64.35);
+  if (carto && typeof carto.longitude === "number") {
+    lonRad = carto.longitude;
+  }
+  let elevationM;
+  if (
+    state.eot20Station &&
+    typeof Cesium.HarmonicTideModel?.predict === "function"
+  ) {
+    elevationM = Cesium.HarmonicTideModel.predict(
+      viewer.clock.currentTime,
+      state.eot20Station,
+    ).heightM;
+  } else if (typeof globe.water?.ocean?.tideHeightMeters === "number") {
+    elevationM = globe.water.ocean.tideHeightMeters;
+  } else {
+    const omegaM2 = (2.0 * Math.PI) / 12.4206012;
+    const omegaS2 = (2.0 * Math.PI) / 12.0;
+    elevationM =
+      5.65 * Math.cos(omegaM2 * clampedHours + 2.0 * lonRad) +
+      0.92 * Math.cos(omegaS2 * clampedHours + 2.0 * lonRad + 0.45);
+  }
+  if (dom.tidalPhaseSlider) {
+    dom.tidalPhaseSlider.value = clampedHours.toFixed(2);
+  }
+  if (dom.tidalElevationReadout) {
+    const sign = elevationM >= 0 ? "+" : "";
+    dom.tidalElevationReadout.textContent = `${sign}${elevationM.toFixed(2)} m`;
+  }
+  scene.requestRender();
+  return elevationM;
+};
+
+function applyBathymetryTensor(shallowReefMode) {
+  if (shallowReefMode) {
+    state.depth = 8;
+  }
+  if (typeof globe.water?.ocean?.applyBathymetryTensor === "function") {
+    const tensor = {
+      depthMeters: state.depth,
+      jerlovType: state.jerlovType,
+    };
+    globe.water.ocean.applyBathymetryTensor(tensor);
+  }
+}
+
+function clearScenarioOverrides() {
+  const tierDefaults =
+    PRESETS[window.currentTier || "medium"] || PRESETS.medium;
+  if (globe.water) {
+    if (typeof globe.water.clearVesselWakeEmitters === "function") {
+      globe.water.clearVesselWakeEmitters();
+    }
+    globe.water.vesselWakeEnabled = false;
+    globe.water.vesselWakeIntensity = 1.0;
+    if (globe.water.ocean) {
+      if (typeof globe.water.ocean.clearHullExclusions === "function") {
+        globe.water.ocean.clearHullExclusions();
+      }
+      globe.water.ocean.harmonicTideModel = undefined;
+      globe.water.ocean.tideCallback = undefined;
+      globe.water.ocean.coastalSweEnabled = false;
+      globe.water.ocean.causticsEnabled = true;
+      globe.water.ocean.causticsIntensity = 0.75;
+      globe.water.ocean.jerlovWaterType = undefined;
+      globe.water.ocean.synopticCouplingEnabled = false;
+      globe.water.ocean.foamStrength = 1.0;
+    }
+  }
+  globe.enableNightLights = false;
+  globe.enableLighting = false;
+  if (viewer.scene.starField) {
+    viewer.scene.starField.scintillationIntensity = 0.0;
+  }
+  if (viewer.scene.skyBox?.starField) {
+    viewer.scene.skyBox.starField.scintillationIntensity = 0.0;
+  }
+  state.eot20Station = undefined;
+  state.harborSceneVolumeEnabled = false;
+  state.fftOceanEnabled = tierDefaults.fftOceanEnabled;
+  state.wholeEarthCdlod = tierDefaults.wholeEarthCdlod;
+  state.multiRateCascades = tierDefaults.multiRateCascades;
+  state.windSpeed = tierDefaults.windSpeed;
+  state.jerlovType = tierDefaults.jerlovType;
+  state.depth = tierDefaults.depth;
+  state.celestialGlint = tierDefaults.celestialGlint;
+}
+
+function updateScenarioButtons(activeScenario) {
+  const mapping = [
+    [dom.btnScenarioKelvinWakes, "kelvinWakes"],
+    [dom.btnScenarioDryDeck, "dryDeckHullObb"],
+    [dom.btnScenarioClipmap, "toroidalClipmap"],
+    [dom.btnScenarioEot20, "eot20TideScrub"],
+    [dom.btnScenarioHarbor, "harborSeawallCaustics"],
+    [dom.btnScenarioCoastalSwe, "coastalSweHarbor"],
+    [dom.btnScenarioReefCaustics, "chromaticReefCaustics"],
+    [dom.btnScenarioNocturnalHarbor, "nocturnalCityHarbor"],
+  ];
+  for (const [btn, id] of mapping) {
+    if (btn) {
+      btn.classList.toggle("active", id === activeScenario);
+    }
+  }
+}
+
+window.selectFeatureScenario = function (scenarioId) {
+  const normalized = scenarioId || "reset";
+  state.activeFeatureScenario = normalized;
+  clearScenarioOverrides();
+  updateScenarioButtons(normalized);
+  let readout = "Idle: Wave 6/7 scenario overrides cleared to preset defaults.";
+
+  if (normalized === "kelvinWakes") {
+    window.flyToLocation("seaLevel");
+    state.fftOceanEnabled = true;
+    if (globe.water) {
+      globe.water.vesselWakeEnabled = true;
+      globe.water.vesselWakeIntensity = 1.35;
+      if (typeof globe.water.addVesselWakeEmitter === "function") {
+        for (const vessel of KELVIN_WAKE_FLEET) {
+          globe.water.addVesselWakeEmitter(buildVesselWakeDescriptor(vessel));
+        }
+      }
+    }
+    readout =
+      "Kelvin 19.47 deg Wakes: 3 moving vessels off Na Pali Coast (intensity 1.35x).";
+  } else if (normalized === "dryDeckHullObb") {
+    window.flyToLocation("seaLevel");
+    state.fftOceanEnabled = true;
+    state.wholeEarthCdlod = true;
+    if (typeof globe.water?.ocean?.addHullExclusion === "function") {
+      globe.water.ocean.addHullExclusion({
+        id: "rv_calypso_deck",
+        longitudeRadians: Cesium.Math.toRadians(-159.5066),
+        latitudeRadians: Cesium.Math.toRadians(22.2233),
+        headingRadians: Cesium.Math.toRadians(310.0),
+        halfLengthMeters: 62,
+        halfBeamMeters: 14,
+        draftMeters: 6.5,
+        deckFreeboardMeters: 4.5,
+      });
+    }
+    readout =
+      "Dry-Deck OBB: R/V Calypso waterplane exclusion (124x28 m, 4.5 m freeboard) on WGS84 CDLOD.";
+  } else if (normalized === "toroidalClipmap") {
+    const summary = window.refreshHydroTelemetry();
+    readout = `Toroidal Hydro Clipmap: ${summary}`;
+  } else if (normalized === "eot20TideScrub") {
+    window.flyToLocation("bayOfFundyTides");
+    const lonRad = Cesium.Math.toRadians(-64.35);
+    const latRad = Cesium.Math.toRadians(45.32);
+    const station = buildFundyEot20Station(lonRad, latRad);
+    state.eot20Station = station;
+    if (station && globe.water?.ocean && Cesium.HarmonicTideModel?.predict) {
+      globe.water.ocean.harmonicTideModel = {
+        evaluateHeight: (time) =>
+          Cesium.HarmonicTideModel.predict(time, station).heightM,
+      };
+      globe.water.ocean.tideCallback = (_posWC, time) =>
+        Cesium.HarmonicTideModel.predict(time, station).heightM;
+    }
+    const elev = window.setTidalPhaseHours(state.tidalPhaseHours || 0.0);
+    readout = `EOT20 Harmonic Tides: Bay of Fundy Minas Basin (${elev >= 0 ? "+" : ""}${elev.toFixed(2)} m).`;
+  } else if (normalized === "harborSeawallCaustics") {
+    window.flyToLocation("seaLevel");
+    state.fftOceanEnabled = true;
+    state.harborSceneVolumeEnabled = true;
+    readout =
+      "Harbor Water Volume: 3D Tiles seawall meniscus wetness (1.35 m band) & seafloor caustics (0.92).";
+  } else if (normalized === "coastalSweHarbor") {
+    window.flyToLocation("bahamasPhoticShelf");
+    state.fftOceanEnabled = true;
+    if (globe.water?.ocean) {
+      globe.water.ocean.coastalSweEnabled = true;
+      globe.water.ocean.coastalSweCellSizeMeters = 2.0;
+      globe.water.ocean.foamStrength = 1.25;
+    }
+    applyBathymetryTensor(true);
+    readout =
+      "Coastal 2D SWE Harbor: Bahamas photic shelf (2.0 m SWE grid, foam 1.25x).";
+  } else if (normalized === "chromaticReefCaustics") {
+    window.flyToLocation("bahamasPhoticShelf");
+    viewer.camera.flyTo({
+      destination: Cesium.Cartesian3.fromDegrees(-77.52, 24.48, 18),
+      orientation: {
+        heading: Cesium.Math.toRadians(235),
+        pitch: Cesium.Math.toRadians(-38),
+        roll: 0,
+      },
+      duration: 2.0,
+    });
+    state.fftOceanEnabled = true;
+    state.windSpeed = 4.5;
+    state.jerlovType = 0;
+    if (globe.water?.ocean) {
+      globe.water.ocean.jerlovWaterType = "TYPE_I";
+      globe.water.ocean.causticsEnabled = true;
+      globe.water.ocean.causticsIntensity = 1.0;
+      globe.water.ocean.windSpeed = 4.5;
+    }
+    applyBathymetryTensor(true);
+    readout =
+      "Chromatic Reef Caustics: Bahamas photic shelf (18 m, -38 deg, Jerlov TYPE_I, caustics 1.0).";
+  } else if (normalized === "nocturnalCityHarbor") {
+    window.flyToLocation("sanFranciscoBay");
+    viewer.clock.currentTime = Cesium.JulianDate.fromIso8601(
+      "2026-06-15T05:30:00Z",
+    );
+    state.fftOceanEnabled = true;
+    state.celestialGlint = true;
+    globe.enableLighting = true;
+    globe.enableNightLights = true;
+    globe.nightIntensity = 2.5;
+    if (globe.water?.ocean) {
+      globe.water.ocean.celestialReflection = true;
+      globe.water.ocean.synopticCouplingEnabled = true;
+    }
+    if (viewer.scene.starField) {
+      viewer.scene.starField.show = true;
+      viewer.scene.starField.enabled = true;
+      viewer.scene.starField.scintillationIntensity = 0.35;
+    }
+    if (viewer.scene.skyBox?.starField) {
+      viewer.scene.skyBox.starField.show = true;
+      viewer.scene.skyBox.starField.scintillationIntensity = 0.35;
+    }
+    readout =
+      "Nocturnal City & Star Glint: 2026-06-15T05:30:00Z harbor glow (2.5x) & scintillation (0.35).";
+  }
+
+  if (dom.featureScenarioReadout) {
+    dom.featureScenarioReadout.textContent = readout;
+  }
+  applySettingsToEngine();
+  return readout;
 };
 
 scene.camera.changed.addEventListener(updateRegimeReadout);
@@ -1408,6 +1893,27 @@ if (dom.riverMaskEnabled) {
 if (dom.enhancedOcean) {
   dom.enhancedOcean.addEventListener("change", (e) => {
     state.enhancedOcean = e.target.checked;
+    applySettingsToEngine();
+  });
+}
+
+if (dom.fftOceanEnabled) {
+  dom.fftOceanEnabled.addEventListener("change", (e) => {
+    state.fftOceanEnabled = Boolean(e.target.checked);
+    applySettingsToEngine();
+  });
+}
+
+if (dom.wholeEarthCdlod) {
+  dom.wholeEarthCdlod.addEventListener("change", (e) => {
+    state.wholeEarthCdlod = Boolean(e.target.checked);
+    applySettingsToEngine();
+  });
+}
+
+if (dom.multiRateCascades) {
+  dom.multiRateCascades.addEventListener("change", (e) => {
+    state.multiRateCascades = Boolean(e.target.checked);
     applySettingsToEngine();
   });
 }
@@ -1479,6 +1985,12 @@ if (dom.submersibleLightIntensity) {
   });
 }
 
+if (dom.tidalPhaseSlider) {
+  dom.tidalPhaseSlider.addEventListener("input", (e) => {
+    window.setTidalPhaseHours(parseFloat(e.target.value));
+  });
+}
+
 dom.weatherEnabled.addEventListener("change", (e) => {
   state.weatherEnabled = e.target.checked;
   applySettingsToEngine();
@@ -1520,6 +2032,7 @@ if (LOCATIONS.kauai.time) {
   viewer.clock.currentTime = LOCATIONS.kauai.time;
 }
 viewer.camera.setView(LOCATIONS.kauai);
+window.refreshHydroTelemetry();
 
 refreshLocationLabels();
 

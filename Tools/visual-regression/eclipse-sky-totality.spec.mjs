@@ -443,7 +443,7 @@ test("the documented and embedded WebGPU panorama shaders keep their feature con
     assert.match(src, /hdr: vec4<f32>/, `${name}: HDR uniform`);
     assert.match(
       src,
-      /output\.position = vec4<f32>\(clipPos\.x, clipPos\.y, clipPos\.w, clipPos\.w\);/,
+      /output\.position = vec4<f32>\(clipPos\.x, clipPos\.y, clipPos\.w(?: \* OVR_FAR_DEPTH_NDC)?, clipPos\.w\);/,
       `${name}: far-plane clamp`,
     );
     assert.match(src, /let requested = i32\(uniforms\.params\.z \+ 0\.5\);/);

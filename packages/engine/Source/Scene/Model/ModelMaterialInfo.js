@@ -51,6 +51,9 @@ const MaterialFlags = Object.freeze({
   // WebGPUSceneFramebuffer — at a refracted UV offset. When the bit is unset the
   // transmission factor is 0 and the branch is unreachable.
   HAS_TRANSMISSION: 33554432, // Bit 25 — KHR_materials_transmission
+  HAS_PHOTOMESH_DELIGHT: 67108864, // Bit 26 — baked photogrammetry shadow lift + alpha vis
+  HAS_PHOTOMESH_WALL_SUN: 134217728, // Bit 27 — vertical facade sun/CSM relight cross-fade
+  HAS_NIGHT_FACADE_EMISSION: 268435456, // Bit 28 — night window mullions, streetlamps & >=45m ICAO beacons
 });
 
 /**

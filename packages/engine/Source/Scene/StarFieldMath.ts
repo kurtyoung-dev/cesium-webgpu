@@ -34,11 +34,37 @@
  * @module StarFieldMath
  */
 import { Cartesian3, defined, Math as CesiumMath } from "@cesium/core";
-import BrightStarCatalog from "./BrightStarCatalog.js";
 import {
   computeAtmosphericColumnFactor,
   computeCelestialElevationSine,
 } from "./SkyBrightness.js";
+
+export interface BrightStarCatalogShape {
+  readonly data: Float32Array | readonly number[];
+  readonly STRIDE: number;
+  readonly count: number;
+}
+
+let _cachedStarCatalog: BrightStarCatalogShape | undefined;
+let _starCatalogPromise: Promise<BrightStarCatalogShape> | undefined;
+
+export function getCachedBrightStarCatalog():
+  BrightStarCatalogShape | undefined {
+  return _cachedStarCatalog;
+}
+
+export function loadBrightStarCatalog(): Promise<BrightStarCatalogShape> {
+  if (_cachedStarCatalog) {
+    return Promise.resolve(_cachedStarCatalog);
+  }
+  if (!_starCatalogPromise) {
+    _starCatalogPromise = import("./BrightStarCatalog.js").then((mod) => {
+      _cachedStarCatalog = mod.default as BrightStarCatalogShape;
+      return _cachedStarCatalog;
+    });
+  }
+  return _starCatalogPromise;
+}
 
 // Per-instance vertex layout (floats):
 //   directionFixed (3) + intensity (1) + color (3) + sizeBoost (1) = 8
@@ -110,10 +136,16 @@ export function bvToRgb(bv: number): [number, number, number] {
  *
  * @private
  */
-export function buildStarInstanceData(): Float32Array {
-  const cat = BrightStarCatalog.data;
-  const stride = BrightStarCatalog.STRIDE;
-  const count = BrightStarCatalog.count;
+export function buildStarInstanceData(
+  catalog?: BrightStarCatalogShape,
+): Float32Array {
+  const resolved = catalog ?? _cachedStarCatalog;
+  if (!resolved) {
+    return new Float32Array(0);
+  }
+  const cat = resolved.data;
+  const stride = resolved.STRIDE;
+  const count = resolved.count;
   const out = new Float32Array(count * FLOATS_PER_STAR);
 
   // Per-star brightness from visual magnitude. The magnitude-to-intensity
@@ -440,6 +472,8 @@ export default {
   FLOATS_PER_STAR,
   bvToRgb,
   buildStarInstanceData,
+  getCachedBrightStarCatalog,
+  loadBrightStarCatalog,
   computeStarDayFade,
   computeStarBrightnessModulation,
   STAR_MODULATION_INFLECTION,

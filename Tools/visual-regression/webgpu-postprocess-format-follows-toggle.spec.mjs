@@ -104,6 +104,7 @@ const SPLIT_MODULES = [
   "WebGPUPostProcessEffectRegistration",
   "WebGPUPostProcessFrameChain",
   "WebGPUPostProcessLifecycle",
+  "WebGPUPostProcessFrameGraph",
   "WebGPUPostProcessCache",
   "WebGPUPostProcessUserStages",
   "WebGPUPostProcessFrameData",

@@ -45,6 +45,15 @@ const Tonemapper = {
    * @constant
    */
   PBR_NEUTRAL: "PBR_NEUTRAL",
+
+  /**
+   * Use the AgX tonemapping operator with inset-matrix log-domain rational
+   * sigmoid compression and Oklab highlight gamut desaturation.
+   *
+   * @type {string}
+   * @constant
+   */
+  AGX: "AGX",
 };
 
 /**
@@ -59,7 +68,8 @@ export function validateTonemapper(tonemapper) {
     tonemapper === Tonemapper.MODIFIED_REINHARD ||
     tonemapper === Tonemapper.FILMIC ||
     tonemapper === Tonemapper.ACES ||
-    tonemapper === Tonemapper.PBR_NEUTRAL
+    tonemapper === Tonemapper.PBR_NEUTRAL ||
+    tonemapper === Tonemapper.AGX
   );
 }
 

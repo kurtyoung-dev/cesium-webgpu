@@ -1,0 +1,6 @@
+title: WebGPU Planetary Vegetation Scatter
+description: "Instanced foliage scatter via VegetationScatterCollection: uses GPU compute + DrawIndexedIndirect (Pass.OPAQUE) with RTE/ENU WGS84 alignment on WebGPU, and deterministic WebGL2 instanced DrawCommand fallback on WebGL."
+labels:
+  - WebGPU
+  - Showcases
+  - Visuals

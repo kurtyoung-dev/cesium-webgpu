@@ -24,6 +24,40 @@
 
 /// <reference types="@webgpu/types" />
 
+function deferBufferDestroy(
+  device: GPUDevice | null | undefined,
+  buffer: GPUBuffer | null | undefined,
+): void {
+  if (!buffer) {
+    return;
+  }
+  const queue = device?.queue;
+  if (typeof queue?.onSubmittedWorkDone === "function") {
+    try {
+      void queue.onSubmittedWorkDone().then(
+        () => {
+          try {
+            buffer.destroy();
+          } catch {
+            // Destruction after submit is best effort.
+          }
+        },
+        () => {
+          // Queue rejected (likely device lost); teardown reclaims the buffer.
+        },
+      );
+      return;
+    } catch {
+      // Fall through to immediate best-effort cleanup.
+    }
+  }
+  try {
+    buffer.destroy();
+  } catch {
+    // Destruction is best effort.
+  }
+}
+
 /**
  * Parameters for a single indirect draw call (non-indexed).
  * Matches the GPUDrawIndirectParameters layout (4 × uint32).
@@ -68,7 +102,7 @@ export interface IndirectBatchCommandLike {
  * Options for the indirect draw manager.
  */
 export interface IndirectDrawManagerOptions {
-  /** Maximum number of draw calls in a single indirect buffer (default: 4096) */
+  /** Initial maximum number of draw calls in a single indirect buffer (default: 4096) */
   maxDrawCalls?: number;
   /**
    * Whether a draw that does not fit grows the capacity, in powers of two up
@@ -119,6 +153,7 @@ export class WebGPUIndirectDrawManager {
 
   // CPU staging data
   private _cpuBuffer: Uint32Array;
+  private readonly _drawCountScratch = new Uint32Array(1);
   private _drawCount: number = 0;
   private _strideInUint32s: number; // 4 for non-indexed, 5 for indexed
   private _strideInBytes: number;
@@ -160,7 +195,8 @@ export class WebGPUIndirectDrawManager {
       usage:
         GPUBufferUsage.INDIRECT |
         GPUBufferUsage.STORAGE |
-        GPUBufferUsage.COPY_DST,
+        GPUBufferUsage.COPY_DST |
+        GPUBufferUsage.COPY_SRC,
       label: `${this._label} Indirect Buffer (${this._maxDrawCalls} draws)`,
     });
 
@@ -216,15 +252,17 @@ export class WebGPUIndirectDrawManager {
     );
     this._cpuBuffer = nextCpu;
 
-    this._indirectBuffer.destroy();
+    const oldIndirectBuffer = this._indirectBuffer;
     this._indirectBuffer = this._device.createBuffer({
       size: nextUint32s * 4,
       usage:
         GPUBufferUsage.INDIRECT |
         GPUBufferUsage.STORAGE |
-        GPUBufferUsage.COPY_DST,
+        GPUBufferUsage.COPY_DST |
+        GPUBufferUsage.COPY_SRC,
       label: `${this._label} Indirect Buffer (${nextMax} draws)`,
     });
+    deferBufferDestroy(this._device, oldIndirectBuffer);
     this._maxDrawCalls = nextMax;
     return true;
   }
@@ -311,9 +349,13 @@ export class WebGPUIndirectDrawManager {
       byteLength,
     );
 
-    // Update draw count buffer
-    const countData = new Uint32Array([this._drawCount]);
-    this._device.queue.writeBuffer(this._drawCountBuffer, 0, countData);
+    // Update draw count buffer using reusable 1-element scratch view
+    this._drawCountScratch[0] = this._drawCount;
+    this._device.queue.writeBuffer(
+      this._drawCountBuffer,
+      0,
+      this._drawCountScratch,
+    );
   }
 
   /**
@@ -329,22 +371,59 @@ export class WebGPUIndirectDrawManager {
   }
 
   /**
-   * Execute all draw calls using drawIndirect (non-indexed).
+   * Execute all draw calls using drawIndirect (non-indexed), or
+   * `multiDrawIndirect` when available on the pass encoder.
    *
    * @param renderPass - The active render pass encoder
    */
   executeDrawIndirect(renderPass: GPURenderPassEncoder): void {
+    const multiDraw = (
+      renderPass as GPURenderPassEncoder & {
+        multiDrawIndirect?: (
+          indirectBuffer: GPUBuffer,
+          indirectOffset: number,
+          maxDrawCount: number,
+        ) => void;
+      }
+    ).multiDrawIndirect;
+    if (typeof multiDraw === "function") {
+      if (this._drawCount > 0) {
+        multiDraw.call(renderPass, this._indirectBuffer, 0, this._drawCount);
+      }
+      return;
+    }
     for (let i = 0; i < this._drawCount; i++) {
       renderPass.drawIndirect(this._indirectBuffer, i * this._strideInBytes);
     }
   }
 
   /**
-   * Execute all draw calls using drawIndexedIndirect.
+   * Execute all draw calls using drawIndexedIndirect, or
+   * `multiDrawIndexedIndirect` when available on the pass encoder.
    *
    * @param renderPass - The active render pass encoder
    */
   executeDrawIndexedIndirect(renderPass: GPURenderPassEncoder): void {
+    const multiDrawIndexed = (
+      renderPass as GPURenderPassEncoder & {
+        multiDrawIndexedIndirect?: (
+          indirectBuffer: GPUBuffer,
+          indirectOffset: number,
+          maxDrawCount: number,
+        ) => void;
+      }
+    ).multiDrawIndexedIndirect;
+    if (typeof multiDrawIndexed === "function") {
+      if (this._drawCount > 0) {
+        multiDrawIndexed.call(
+          renderPass,
+          this._indirectBuffer,
+          0,
+          this._drawCount,
+        );
+      }
+      return;
+    }
     for (let i = 0; i < this._drawCount; i++) {
       renderPass.drawIndexedIndirect(
         this._indirectBuffer,
@@ -411,43 +490,66 @@ export class WebGPUIndirectDrawManager {
    * @param commands Array of compatible WebGPUDrawCommand-like objects
    * @returns First draw index, or -1 if the batch did not fit
    */
-  submitBatch(commands: ReadonlyArray<IndirectBatchCommandLike>): number {
-    if (commands.length === 0) return this._drawCount;
-    if (this._drawCount + commands.length > this._maxDrawCalls) {
-      if (
-        !this._autoGrow ||
-        !this.ensureCapacity(this._drawCount + commands.length)
-      ) {
+  submitBatch(
+    commands: ReadonlyArray<IndirectBatchCommandLike>,
+    startIndex: number = 0,
+    endIndex: number = commands.length,
+  ): number {
+    const start = Math.max(0, startIndex | 0);
+    const end = Math.min(commands.length, Math.max(start, endIndex | 0));
+    const incoming = end - start;
+    if (incoming === 0) return this._drawCount;
+    if (this._drawCount + incoming > this._maxDrawCalls) {
+      if (!this._autoGrow || !this.ensureCapacity(this._drawCount + incoming)) {
         // Permanent overflow sentinel (CLAUDE.md): batch dropped (return -1) — must
         // reach the console in production.
         console.error(
           `[${this._label}] submitBatch overflow: have=${this._drawCount} ` +
-            `incoming=${commands.length} max=${this._maxDrawCalls}`,
+            `incoming=${incoming} max=${this._maxDrawCalls}`,
         );
         return -1;
       }
     }
     const firstIndex = this._drawCount;
+    const stride = this._strideInUint32s;
+    const cpu = this._cpuBuffer;
+    let totalInstances = this._totalInstances;
+    let totalVertsOrIndices = this._totalVerticesOrIndices;
+
     if (this._indexed) {
-      for (const c of commands) {
-        this.addIndexedDrawCall({
-          indexCount: c.indexCount ?? c._indexCount ?? 0,
-          instanceCount: c.instanceCount ?? c._instanceCount ?? 1,
-          firstIndex: c.firstIndex ?? 0,
-          baseVertex: c.baseVertex ?? 0,
-          firstInstance: c.firstInstance ?? 0,
-        });
+      for (let i = start; i < end; i++) {
+        const c = commands[i];
+        const indexCount = c.indexCount ?? c._indexCount ?? 0;
+        const instanceCount = c.instanceCount ?? c._instanceCount ?? 1;
+        const offset = this._drawCount * stride;
+        cpu[offset + 0] = indexCount;
+        cpu[offset + 1] = instanceCount;
+        cpu[offset + 2] = c.firstIndex ?? 0;
+        cpu[offset + 3] = c.baseVertex ?? 0;
+        if (stride >= 5) {
+          cpu[offset + 4] = c.firstInstance ?? 0;
+        }
+        totalInstances += instanceCount;
+        totalVertsOrIndices += indexCount * instanceCount;
+        this._drawCount++;
       }
     } else {
-      for (const c of commands) {
-        this.addDrawCall({
-          vertexCount: c.vertexCount ?? c._vertexCount ?? 0,
-          instanceCount: c.instanceCount ?? c._instanceCount ?? 1,
-          firstVertex: c.firstVertex ?? 0,
-          firstInstance: c.firstInstance ?? 0,
-        });
+      for (let i = start; i < end; i++) {
+        const c = commands[i];
+        const vertexCount = c.vertexCount ?? c._vertexCount ?? 0;
+        const instanceCount = c.instanceCount ?? c._instanceCount ?? 1;
+        const offset = this._drawCount * stride;
+        cpu[offset + 0] = vertexCount;
+        cpu[offset + 1] = instanceCount;
+        cpu[offset + 2] = c.firstVertex ?? 0;
+        cpu[offset + 3] = c.firstInstance ?? 0;
+        totalInstances += instanceCount;
+        totalVertsOrIndices += vertexCount * instanceCount;
+        this._drawCount++;
       }
     }
+    this._totalInstances = totalInstances;
+    this._totalVerticesOrIndices = totalVertsOrIndices;
     return firstIndex;
   }
 
@@ -467,6 +569,24 @@ export class WebGPUIndirectDrawManager {
   ): void {
     if (count <= 0) return;
     const stride = this._strideInBytes;
+    const multiDrawIndexed = (
+      renderPass as GPURenderPassEncoder & {
+        multiDrawIndexedIndirect?: (
+          indirectBuffer: GPUBuffer,
+          indirectOffset: number,
+          maxDrawCount: number,
+        ) => void;
+      }
+    ).multiDrawIndexedIndirect;
+    if (typeof multiDrawIndexed === "function") {
+      multiDrawIndexed.call(
+        renderPass,
+        this._indirectBuffer,
+        firstIndex * stride,
+        count,
+      );
+      return;
+    }
     const end = firstIndex + count;
     for (let i = firstIndex; i < end; i++) {
       renderPass.drawIndexedIndirect(this._indirectBuffer, i * stride);

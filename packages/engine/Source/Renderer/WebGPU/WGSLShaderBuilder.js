@@ -1,5 +1,8 @@
 import { defined } from "@cesium/core";
 /**
+ * @deprecated Legacy programmatic WGSL string builder superseded by canonical `.wgsl` modules
+ * composed with `//>>include` and `//>>ifdef` via `WebGPUShaderPreprocessor`.
+ *
  * Programmatic WGSL shader construction — the WebGPU equivalent of
  * ShaderBuilder.js for GLSL. Used by the Model/glTF pipeline and
  * other systems that need to dynamically compose shader code.

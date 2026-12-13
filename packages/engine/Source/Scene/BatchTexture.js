@@ -71,6 +71,7 @@ class BatchTexture {
     }
 
     this._translucentFeaturesLength = 0;
+    this._hiddenFeaturesLength = 0;
     this._featuresLength = featuresLength;
     this._textureDimensions = textureDimensions;
     this._textureStep = textureStep;
@@ -104,6 +105,11 @@ class BatchTexture {
     const newShow = show ? 255 : 0;
     if (showAlphaProperties[propertyOffset] !== newShow) {
       showAlphaProperties[propertyOffset] = newShow;
+      if (!show) {
+        ++this._hiddenFeaturesLength;
+      } else {
+        --this._hiddenFeaturesLength;
+      }
 
       const batchValues = getBatchValues(this);
 

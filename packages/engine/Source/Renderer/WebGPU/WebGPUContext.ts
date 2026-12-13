@@ -36,10 +36,10 @@ import type {
 } from "./WebGPUCloudObservability.js";
 import {
   GraphicsContext,
-  GraphicsContextOptions,
-  DebugStatsObject,
-  DebugStatsValue,
-  VolumetricCloudRequest,
+  type GraphicsContextOptions,
+  type DebugStatsObject,
+  type DebugStatsValue,
+  type VolumetricCloudRequest,
 } from "../GraphicsContext.js";
 import UniformState from "../UniformState.js";
 import GraphicsCapabilities from "../GraphicsCapabilities.js";
@@ -47,11 +47,11 @@ import PassState from "../PassState.js";
 import RenderState from "../RenderState.js";
 import ShaderCache from "../ShaderCache.js";
 import TextureCache from "../TextureCache.js";
-import { WebGPUShaderCache } from "./WebGPUShaderCache.js";
 // Per-device WGSL compile totals surfaced by `getRendererStatistics()`, so a
 // reader can see how much shader text a device was handed and when.
 import { getWebGPUShaderModuleCensus } from "./WebGPUShaderModuleCache.js";
 import { WebGPURenderPipelineCache } from "./WebGPURenderPipelineCache.js";
+import { WebGPUMeshletClusterCuller } from "./WebGPUMeshletClusterCuller.ts";
 // Debug-only WebGPU model pick-emission counters surfaced by
 // `getRendererStatistics()`, plus the per-frame reset `beginFrame()` calls
 // below. Pragma-stripped in production; see `WebGPUModelPipelineCache.ts`.
@@ -81,8 +81,13 @@ import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
 // effects, so folding it into the already-lazy WebGPU chunk costs nothing.
 import { WebGPUPrimitiveIndexUtils } from "./WebGPUPrimitiveIndexUtils.js";
 import { WebGPUPickFramebuffer } from "./WebGPUPickFramebuffer.js";
+import { WebGPUPickDepthFramebuffer } from "./WebGPUPickDepthFramebuffer.js";
+import { collectionNeedsPostProcessSelectedPass } from "./WebGPUPostProcessSelectedPass.js";
 import { WebGPUSnapFramebuffer } from "./WebGPUSnapFramebuffer.js";
-import { isSceneFBMrtMode } from "./WebGPUSceneFBTargetHelpers.js";
+import {
+  isSceneFBMrtMode,
+  setSceneFBMrtMode,
+} from "./WebGPUSceneFBTargetHelpers.js";
 import {
   canvasClearStateUpdate,
   isClearChannelRequested,
@@ -121,12 +126,21 @@ import {
 import { createWebGLCompatibilityStub } from "./WebGLCompatibilityStub.js";
 import { buildWebGLCompatibilityStubFor } from "./WebGPUContextWebGLStubInit.js";
 import {
+  getSceneDepthFormat,
   isDeviceLost,
+  isDeviceReverseZ,
+  markDeviceDestroyed,
   recordSceneDepthConfig,
   resolveSceneDepthConfig,
   sceneDepthFromForward,
   WebGPUDeviceInvalidationBus,
 } from "./WebGPUDeviceInvalidationBus.js";
+import {
+  getRegisteredContextDepthConfig,
+  registerContextDepthConfig,
+  setActiveDepthContextForDevice,
+  unregisterContextDepthConfig,
+} from "./WebGPUContextDepthRegistry.js";
 import { WebGPUResourceCacheRegistry } from "./WebGPUResourceCacheRegistry.js";
 import { WebGPUFeatureFlags } from "./WebGPUFeatureFlags.js";
 import { WebGPUDevicePool } from "./WebGPUDevicePool.js";
@@ -182,6 +196,7 @@ import type { GPUCullerInstance } from "./WebGPUContextCullerPool.js";
 import {
   getGpuCuller as getGpuCullerExt,
   getGpuCullerForOpaqueFrustum as getGpuCullerForOpaqueFrustumExt,
+  getGpuCullerForTranslucentFrustum as getGpuCullerForTranslucentFrustumExt,
   getGpuCullerForCascade as getGpuCullerForCascadeExt,
   getGpuCullerTranslucent as getGpuCullerTranslucentExt,
   reapIdleAuxCullers as reapIdleAuxCullersExt,
@@ -699,6 +714,8 @@ export class WebGPUContext extends GraphicsContext {
   private _canvasColorTouchedThisFrame: boolean = false;
   private _canvasDepthTouchedThisFrame: boolean = false;
   private _currentTextureView: GPUTextureView | null = null;
+  private _currentTextureWidth: number = 0;
+  private _currentTextureHeight: number = 0;
   private _depthTexture: GPUTexture | null = null;
   private _depthTextureView: GPUTextureView | null = null;
   private _depthOnlyTextureView: GPUTextureView | null = null;
@@ -720,7 +737,6 @@ export class WebGPUContext extends GraphicsContext {
   public _primitiveIndexUtilsCache: CesiumOpaqueObject | null = null;
 
   // WebGPU-specific caches and managers
-  private _webgpuShaderCache: WebGPUShaderCache | null = null;
   // Public underscore: read by the canvas-config helper's HDR-toggle
   // cache invalidation (`WebGPUContextCanvasConfig.ts`).
   public _webgpuPipelineCache: WebGPURenderPipelineCache | null = null;
@@ -765,13 +781,15 @@ export class WebGPUContext extends GraphicsContext {
   // Public underscore: shared with the frame-statistics extract.
   public _samplerCache: Map<string, GPUSampler> = new Map();
   public _bindGroupLayoutCache: Map<string, GPUBindGroupLayout> = new Map();
-  private _bindGroupCache: Map<string, GPUBindGroup> = new Map();
 
-  // Resource pools for efficient reuse
-  private _bufferPool: Map<string, GPUBuffer[]> = new Map();
+  // Size-bucketed free lists for efficient buffer reuse
+  private _bufferPool: Map<string, Map<number, GPUBuffer[]>> = new Map();
+  private _bufferPoolCounts: Map<string, number> = new Map();
+  private _uniformBufferBuckets: Map<number, GPUBuffer[]> = new Map();
   // Public underscore: shared with the frame-statistics extract.
-  public _uniformBufferPool: GPUBuffer[] = [];
+  public _uniformBufferPool: { length: number } = { length: 0 };
   private _mipmapGenerator: WebGPUMipmapGenerator | null = null;
+  private _meshletClusterCuller: WebGPUMeshletClusterCuller | null = null;
 
   // GPU statistics and debugging
   public _frameCount: number = 0;
@@ -792,12 +810,15 @@ export class WebGPUContext extends GraphicsContext {
   public _msaaSamples: number = 1;
   public useIndirectDrawForTiles: boolean = false;
 
-  // Conservative force switch for the attachment-demand registry. While `true`
-  // the frame is forced to the full-MRT scene-FB topology regardless of
-  // consumer demand. Demand-driven topology selection is not wired yet, and
-  // keeping this true is what covers a consumer the registry cannot enumerate:
-  // unknown demand keeps MRT.
-  public forceSceneMRT: boolean = true;
+  // Demand-driven scene-FB attachment topology switch. When false (default),
+  // slot-1 G-buffer attachment and texture allocation run only when an active
+  // consumer (SSR, AO, ContactShadows, DeferredLighting, or GBuffer debug)
+  // demands G-buffer normals; set true to force legacy two-target MRT.
+  public forceSceneMRT: boolean = false;
+  // Optional flush hook registered by the active globe tile uniform slot pool
+  // so coalesced staging spans upload once before secondary-viewport and frame
+  // submits.
+  public _flushGlobeTileUniformSlots?: (() => void) | null = null;
   // Frozen per-frame demand record, computed once in
   // `updateAndClearFramebuffers` and immutable for the rest of the frame. Null
   // before the first frame.
@@ -1384,6 +1405,11 @@ export class WebGPUContext extends GraphicsContext {
         powerPreference: this._options.powerPreference ?? "high-performance",
         featureLevel: this._options.featureLevel,
         requiredFeatures: this._options.requiredFeatures,
+        extraDesiredFeatures:
+          this._options.useReverseZ === true
+            ? (["depth32float-stencil8"] as GPUFeatureName[])
+            : undefined,
+        reverseZ: this._options.useReverseZ === true,
         requiredLimits: this._options.requiredLimits,
         forceNewDevice: !useDevicePool,
         // Hand the pre-kicked adapter request to the pool so negotiation that
@@ -1540,6 +1566,60 @@ export class WebGPUContext extends GraphicsContext {
       .catch(() => {
         /* prewarm is best-effort — the lazy first-frame path still works */
       });
+
+    const device = this._device;
+    const queue = this.webgpuPipelineCache?.getLatentWarmupQueue();
+    if (device && !this._isDeviceUnavailable && queue) {
+      const targetFormat: GPUTextureFormat =
+        this.presentationFormat ?? "bgra8unorm";
+      const depthFormat = getSceneDepthFormat(device);
+      const resolveFormat =
+        depthFormat === "depth32float-stencil8" ||
+        depthFormat === "depth32float" ||
+        isDeviceReverseZ(device) === true
+          ? "r32float"
+          : "r16float";
+      const computeCache = this.webgpuComputePipelineCache;
+      void queue.enqueue({
+        key: `warmup|DepthResolveMSAA|${resolveFormat}`,
+        priority: 1,
+        device,
+        isAlreadyWarm: () => false,
+        executeWarm: async () => {
+          const { warmDepthResolvePipelineAsync } =
+            await import("./WebGPUDepthResolveMSAA.js");
+          return warmDepthResolvePipelineAsync(device, resolveFormat);
+        },
+      });
+      void queue.enqueue({
+        key: `warmup|IdentityBlit|${targetFormat}|0`,
+        priority: 2,
+        device,
+        isAlreadyWarm: () => false,
+        executeWarm: async () => {
+          const { warmIdentityBlitPipelineAsync, IdentityBlitColorMode } =
+            await import("./WebGPUPostProcessFormatPipelines.js");
+          return warmIdentityBlitPipelineAsync(
+            device,
+            targetFormat,
+            IdentityBlitColorMode.IDENTITY,
+          );
+        },
+      });
+      if (computeCache) {
+        void queue.enqueue({
+          key: "warmup|BrdfLutCompute",
+          priority: 3,
+          device,
+          isAlreadyWarm: () => false,
+          executeWarm: async () => {
+            const { warmBrdfLutPipelineAsync } =
+              await import("./WebGPUBrdfLutGenerator.js");
+            return warmBrdfLutPipelineAsync(device, computeCache);
+          },
+        });
+      }
+    }
     // The GPU cullers are not warmed here. Their lazy getters initialize on
     // first use, and eager warm-up is opt-in through
     // `warmUpHighDensityDispatchers()` so only a caller that knows its scene
@@ -1613,10 +1693,14 @@ export class WebGPUContext extends GraphicsContext {
     hintViewportHeight: number = 1080,
     hintMaxCommands: number = 16384,
   ): void {
-    if (!this._device || this._isDeviceUnavailable) return;
+    if (!this._device || this._isDeviceUnavailable) {
+      return;
+    }
     // Refuse warm-up when the hint forbids it, symmetric with the lazy-getter
     // guards so the eager and lazy paths agree.
-    if (this._gpuCullingHint === "never") return;
+    if (this._gpuCullingHint === "never") {
+      return;
+    }
 
     // gpuCuller — touching the getter triggers the dynamic import +
     // pipeline compile. Errors are caught inside the getter chain.
@@ -1771,6 +1855,13 @@ export class WebGPUContext extends GraphicsContext {
     return this._options.featureLevel === "compatibility"
       ? RendererType.WEBGPU_COMPAT
       : RendererType.WEBGPU;
+  }
+
+  /**
+   * Whether Reverse-Z depth precision is active on this context.
+   */
+  get reverseZ(): boolean {
+    return this._reverseZ;
   }
 
   /**
@@ -2314,6 +2405,20 @@ export class WebGPUContext extends GraphicsContext {
       return;
     }
 
+    if (
+      this._reverseZ ||
+      getRegisteredContextDepthConfig(this) !== undefined ||
+      isDeviceReverseZ(this._device)
+    ) {
+      if (!getRegisteredContextDepthConfig(this)) {
+        registerContextDepthConfig(this, {
+          depthFormat: this._depthFormat,
+          reverseZ: this._reverseZ,
+        });
+      }
+      setActiveDepthContextForDevice(this._device, this);
+    }
+
     // A truncated prior frame must not strand submit-owned resource leases or
     // readback promises. Normal frames drain these lists at their respective
     // encoder-segment and logical-frame submission boundaries.
@@ -2324,6 +2429,7 @@ export class WebGPUContext extends GraphicsContext {
     this._drawCallCount = 0;
     this._triangleCount = 0;
     this._frameCount++;
+    this._renderBundleManager?.beginFrame(this._frameCount);
     //>>includeStart('debug', pragmas.debug);
     resetModelPickDebugCountersForFrame(this._frameCount);
     //>>includeEnd('debug');
@@ -2387,9 +2493,11 @@ export class WebGPUContext extends GraphicsContext {
     // Get current canvas texture
     const canvasTexture = this._context.getCurrentTexture();
     this._currentTextureView = canvasTexture.createView();
-
-    // Create or recreate depth texture if needed
-    this._ensureDepthTexture();
+    this._currentTextureWidth = canvasTexture.width;
+    this._currentTextureHeight = canvasTexture.height;
+    if (canvasTexture.width > 0 && canvasTexture.height > 0) {
+      this._ensureDepthTexture(canvasTexture.width, canvasTexture.height);
+    }
 
     // The default canvas render pass is not opened here. On the default route
     // the scene renderer immediately redirects to the scene framebuffer, so
@@ -2474,8 +2582,23 @@ export class WebGPUContext extends GraphicsContext {
     // so a pick pass cannot lazily open the stale canvas view during this
     // mini-frame.
     this._currentTextureView = null;
+    this._currentTextureWidth = 0;
+    this._currentTextureHeight = 0;
     if (this._uniformAllocator) {
       this._uniformAllocator.beginFrame();
+    }
+    if (
+      this._reverseZ ||
+      getRegisteredContextDepthConfig(this) !== undefined ||
+      isDeviceReverseZ(this._device)
+    ) {
+      if (!getRegisteredContextDepthConfig(this)) {
+        registerContextDepthConfig(this, {
+          depthFormat: this._depthFormat,
+          reverseZ: this._reverseZ,
+        });
+      }
+      setActiveDepthContextForDevice(this._device, this);
     }
     this._currentCommandEncoder = this._device.createCommandEncoder({
       label: "Pick Frame Command Encoder",
@@ -2514,6 +2637,7 @@ export class WebGPUContext extends GraphicsContext {
       // before the segment itself. Later allocations stay on the same logical
       // frame page but occupy distinct slices.
       this._uniformAllocator?.flush();
+      this._flushGlobeTileUniformSlots?.();
 
       // Imagery realized during the first viewport must have complete mip
       // chains before that viewport samples it. Keep the established isolated
@@ -2540,6 +2664,8 @@ export class WebGPUContext extends GraphicsContext {
       this._activePassTarget = null;
       this._currentCommandEncoder = null;
       this._currentTextureView = null;
+      this._currentTextureWidth = 0;
+      this._currentTextureHeight = 0;
       this._uniformAllocator?.endFrame();
       throw error;
     }
@@ -2596,6 +2722,8 @@ export class WebGPUContext extends GraphicsContext {
     const depthLoadOp: GPULoadOp = this._canvasDepthTouchedThisFrame
       ? "load"
       : "clear";
+
+    this._ensureDepthTexture();
 
     const renderPassDescriptor: GPURenderPassDescriptor = {
       label,
@@ -3003,6 +3131,7 @@ export class WebGPUContext extends GraphicsContext {
    * @returns {GPUTextureView | null} The depth/stencil texture view
    */
   get depthTextureView(): GPUTextureView | null {
+    this._ensureDepthTexture();
     return this._depthTextureView;
   }
 
@@ -3012,6 +3141,7 @@ export class WebGPUContext extends GraphicsContext {
    * in WGSL and `sampleType: "depth"` in bind group layouts.
    */
   get depthOnlyTextureView(): GPUTextureView | null {
+    this._ensureDepthTexture();
     return this._depthOnlyTextureView;
   }
 
@@ -3488,6 +3618,7 @@ export class WebGPUContext extends GraphicsContext {
       // page. Queue writes issued before submit are ordered before the command
       // buffer that consumes them.
       this._uniformAllocator?.flush();
+      this._flushGlobeTileUniformSlots?.();
 
       // Timestamp queries must resolve after every frame pass has ended and
       // before this encoder is finished. The manager is lazy and endFrame is
@@ -3535,6 +3666,8 @@ export class WebGPUContext extends GraphicsContext {
       // Clear frame state
       this._currentCommandEncoder = null;
       this._currentTextureView = null;
+      this._currentTextureWidth = 0;
+      this._currentTextureHeight = 0;
     } catch (error) {
       // Any failure before the frame submit completes abandons every
       // frame-owned readback copy. Leaving the promises queued for a future
@@ -3546,11 +3679,22 @@ export class WebGPUContext extends GraphicsContext {
       this._activePassTarget = null;
       this._currentCommandEncoder = null;
       this._currentTextureView = null;
+      this._currentTextureWidth = 0;
+      this._currentTextureHeight = 0;
       if (!uniformAllocatorFrameEnded && this._uniformAllocator) {
         uniformAllocatorFrameEnded = true;
         this._uniformAllocator.endFrame();
       }
       throw error;
+    } finally {
+      if (
+        this._device &&
+        (this._reverseZ ||
+          getRegisteredContextDepthConfig(this) !== undefined ||
+          isDeviceReverseZ(this._device))
+      ) {
+        setActiveDepthContextForDevice(this._device, null);
+      }
     }
   }
 
@@ -3558,23 +3702,34 @@ export class WebGPUContext extends GraphicsContext {
    * Ensures depth texture exists and matches canvas size
    * @private
    */
-  private _ensureDepthTexture(): void {
+  private _ensureDepthTexture(
+    requestedWidth?: number,
+    requestedHeight?: number,
+  ): void {
     if (!this._device) {
       return;
     }
 
-    const width = this._canvas.width;
-    const height = this._canvas.height;
+    const width =
+      requestedWidth ?? (this._currentTextureWidth || this._canvas?.width || 0);
+    const height =
+      requestedHeight ??
+      (this._currentTextureHeight || this._canvas?.height || 0);
+    if (width <= 0 || height <= 0) {
+      return;
+    }
 
-    // Recreate if size changed or doesn't exist
+    // Recreate if size changed, doesn't exist, or a view is missing
     if (
       !this._depthTexture ||
+      !this._depthTextureView ||
+      !this._depthOnlyTextureView ||
       this._depthTexture.width !== width ||
       this._depthTexture.height !== height
     ) {
-      // Destroy old texture
+      // Defer destroying the previous depth texture until submitted GPU work completes.
       if (this._depthTexture) {
-        this._depthTexture.destroy();
+        this._pendingTextureDestroys.push(this._depthTexture);
       }
 
       // Create new depth texture. TEXTURE_BINDING is added so compute
@@ -3731,7 +3886,11 @@ export class WebGPUContext extends GraphicsContext {
       this.log("info", depth.notSelectedReason);
     }
     //>>includeEnd('debug');
+    const deviceHadReverseZ = isDeviceReverseZ(this._device);
     recordSceneDepthConfig(this._device, depth);
+    if (depth.reverseZ || deviceHadReverseZ) {
+      registerContextDepthConfig(this, depth);
+    }
 
     // `float32-filterable`: without it, float32 textures require
     // nearest-only sampling.
@@ -4305,6 +4464,7 @@ export class WebGPUContext extends GraphicsContext {
         // their staged writes would only land at endFrame's flush, AFTER this
         // submit. Mirrors the endFrame() flush.
         this._uniformAllocator?.flush();
+        this._flushGlobeTileUniformSlots?.();
         // This mid-frame submit executes draws already encoded into the frame
         // encoder, which may sample an imagery texture realized this frame whose
         // mip chain is still pending for `endFrame`. Flushing the pending mip
@@ -4824,6 +4984,14 @@ export class WebGPUContext extends GraphicsContext {
     // toneMapping support to rgba16float-only or SDR.
     if (this._context && this._device && !this._isDeviceUnavailable) {
       this._applyCanvasConfig();
+      if (
+        !this._currentRenderPassEncoder &&
+        this._canvas &&
+        this._canvas.width > 0 &&
+        this._canvas.height > 0
+      ) {
+        this._ensureDepthTexture(this._canvas.width, this._canvas.height);
+      }
     }
   }
 
@@ -5228,11 +5396,13 @@ export class WebGPUContext extends GraphicsContext {
     // black. The WebGL path can render directly to the canvas when
     // post-processing is off, but WebGPU cannot.
     environmentState.usePostProcess = !picking;
-    environmentState.usePostProcessSelected = false;
+    environmentState.usePostProcessSelected =
+      !picking && collectionNeedsPostProcessSelectedPass(postProcess as never);
 
     environmentState.useInvertClassification =
       !picking && scene.invertClassification;
-    environmentState.renderTranslucentDepthForPick = false;
+    environmentState.renderTranslucentDepthForPick =
+      passes.pick === true && passes.depth === true;
 
     // Compute the one canonical attachment-demand record for this frame,
     // before any scene pass opens or any pipeline builds. The record is
@@ -5257,6 +5427,7 @@ export class WebGPUContext extends GraphicsContext {
         postProcess: environmentState.usePostProcess === true,
       },
     );
+    setSceneFBMrtMode(this._attachmentDemand.gbufferDemanded);
 
     // G-buffer allocation, mirroring the gating block in
     // `FramebufferOrchestrator.js`, which does not run on WebGPU because this
@@ -5295,12 +5466,13 @@ export class WebGPUContext extends GraphicsContext {
       view !== undefined &&
       view.gBufferFramebuffer !== undefined;
     environmentState.useDeferredLighting = useDeferredLighting;
-    // Always-on allocation: gate only on !picking + view existence.
-    // The compute producer in `WebGPUSceneRenderer._executeGBufferProducer`
-    // still gates on `useDeferredLighting === true`, so allocating
-    // the texture without enabling the consumer doesn't incur producer
-    // dispatch cost — just the one-time GPU memory allocation.
-    if (!picking && view?.gBufferFramebuffer) {
+    // Demand-driven allocation: only allocate and clear the G-buffer render
+    // target when scene attachment demand requires slot-1 normals/roughness.
+    if (
+      !picking &&
+      this._attachmentDemand.gbufferDemanded &&
+      view?.gBufferFramebuffer
+    ) {
       // `_hdr` isn't in the ambient `CesiumScene` interface —
       // structurally narrow here. Mirrors the same access pattern used
       // in `FramebufferOrchestrator.js` (the WebGL side).
@@ -5399,6 +5571,13 @@ export class WebGPUContext extends GraphicsContext {
   }
 
   /**
+   * Lazy 1x1 pick-depth framebuffer for `scene.pickTranslucentDepth`.
+   */
+  createPickDepthFramebuffer(): WebGPUPickDepthFramebuffer {
+    return new WebGPUPickDepthFramebuffer(this);
+  }
+
+  /**
    * WebGPU override: create the RGBA32F snap framebuffer behind `Scene.snap`.
    * `Snapping.js` calls this factory rather than importing the WebGPU class
    * directly, so scene code stays backend-agnostic.
@@ -5473,6 +5652,17 @@ export class WebGPUContext extends GraphicsContext {
 
     // Unregister from the global ContextRegistry before destroying resources
     continueFinalCleanupAfter(() => this._unregisterFromRegistry());
+    continueFinalCleanupAfter(() => {
+      if (
+        this._device &&
+        (this._reverseZ ||
+          getRegisteredContextDepthConfig(this) !== undefined ||
+          isDeviceReverseZ(this._device))
+      ) {
+        setActiveDepthContextForDevice(this._device, null);
+      }
+      unregisterContextDepthConfig(this);
+    });
     continueFinalCleanupAfter(() => this._destroyFeatureRenderers());
 
     // Signal in-flight device-loss recovery to abort. We don't await here
@@ -5503,6 +5693,15 @@ export class WebGPUContext extends GraphicsContext {
     this._mipmapGenerator = null;
     continueFinalCleanupAfter(() => mipmapGenerator?.destroy());
 
+    // Destroy lazy meshlet cluster culler
+    const meshletClusterCuller = this._meshletClusterCuller;
+    this._meshletClusterCuller = null;
+    continueFinalCleanupAfter(() => {
+      if (typeof meshletClusterCuller?.destroy === "function") {
+        meshletClusterCuller.destroy();
+      }
+    });
+
     // Destroy advanced infrastructure singletons
     const performanceManager = this._performanceManager;
     this._performanceManager = null;
@@ -5530,6 +5729,23 @@ export class WebGPUContext extends GraphicsContext {
     const translucentCuller = this._gpuCullerTranslucent;
     this._gpuCullerTranslucent = null;
     continueFinalCleanupAfter(() => translucentCuller?.destroy());
+    continueFinalCleanupAfter(() => {
+      if (this._gpuCullerTranslucentByFrustum instanceof Map) {
+        const translucentFrustumCullers = Array.from(
+          this._gpuCullerTranslucentByFrustum.values(),
+        );
+        this._gpuCullerTranslucentByFrustum.clear();
+        for (const culler of translucentFrustumCullers) {
+          continueFinalCleanupAfter(() => culler.destroy());
+        }
+      }
+      if (this._gpuCullerTranslucentByFrustumInitializing instanceof Set) {
+        this._gpuCullerTranslucentByFrustumInitializing.clear();
+      }
+      if (this._gpuCullerTranslucentByFrustumLastUsed instanceof Map) {
+        this._gpuCullerTranslucentByFrustumLastUsed.clear();
+      }
+    });
     const frustumCullers = Array.from(this._gpuCullerByFrustum.values());
     this._gpuCullerByFrustum.clear();
     this._gpuCullerByFrustumInitializing.clear();
@@ -5612,14 +5828,43 @@ export class WebGPUContext extends GraphicsContext {
     continueFinalCleanupAfter(() => asyncResources?.reset("context-destroyed"));
     continueFinalCleanupAfter(() => this.clearAllHDRFallbackListeners());
 
-    // Clear buffer pools (drops device-owned buffers back for GC).
-    continueFinalCleanupAfter(() => this._bufferPool.clear());
-    this._uniformBufferPool = [];
+    // Destroy and clear buffer pools so shared pooled devices don't leak VRAM.
+    continueFinalCleanupAfter(() => {
+      if (this._bufferPool instanceof Map) {
+        for (const bySize of this._bufferPool.values()) {
+          if (bySize && typeof bySize.values === "function") {
+            for (const bucket of bySize.values()) {
+              if (Array.isArray(bucket)) {
+                for (const buf of bucket) {
+                  buf?.destroy?.();
+                }
+              }
+            }
+          }
+        }
+        this._bufferPool.clear();
+      }
+      if (this._bufferPoolCounts instanceof Map) {
+        this._bufferPoolCounts.clear();
+      }
+    });
+    continueFinalCleanupAfter(() => {
+      if (this._uniformBufferBuckets instanceof Map) {
+        for (const bucket of this._uniformBufferBuckets.values()) {
+          if (Array.isArray(bucket)) {
+            for (const buf of bucket) {
+              buf?.destroy?.();
+            }
+          }
+        }
+        this._uniformBufferBuckets.clear();
+      }
+    });
+    this._uniformBufferPool = { length: 0 };
 
     // Clear caches that reference device-owned handles.
     continueFinalCleanupAfter(() => this._samplerCache.clear());
     continueFinalCleanupAfter(() => this._bindGroupLayoutCache.clear());
-    continueFinalCleanupAfter(() => this._bindGroupCache.clear());
 
     // The pipeline caches are the two largest handle maps this context owns.
     // A pooled GPUDevice is released rather than destroyed below, so their
@@ -5693,6 +5938,7 @@ export class WebGPUContext extends GraphicsContext {
         if (deviceFromPool) {
           WebGPUDevicePool.instance.releaseDevice(device);
         } else if (!terminallyLost) {
+          markDeviceDestroyed(device);
           device.destroy();
         }
       });
@@ -5761,6 +6007,49 @@ export class WebGPUContext extends GraphicsContext {
   // WebGPU-Specific Utility Methods (for actual WebGPU rendering)
   // ====================================================================================
 
+  private _samplerDescriptorKey(d: GPUSamplerDescriptor): string {
+    return (
+      `${d.addressModeU ?? "clamp-to-edge"}|${d.addressModeV ?? "clamp-to-edge"}|${d.addressModeW ?? "clamp-to-edge"}|` +
+      `${d.magFilter ?? "nearest"}|${d.minFilter ?? "nearest"}|${d.mipmapFilter ?? "nearest"}|` +
+      `${d.lodMinClamp ?? 0}|${d.lodMaxClamp ?? 32}|${d.compare ?? ""}|${d.maxAnisotropy ?? 1}|${d.label ?? ""}`
+    );
+  }
+
+  private _bindGroupLayoutDescriptorKey(
+    d: GPUBindGroupLayoutDescriptor,
+  ): string {
+    const entries = d.entries;
+    let out = d.label ? `${d.label}[` : "[";
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (i > 0) {
+        out += ",";
+      }
+      out += `${e.binding}:${e.visibility}:`;
+      if (e.buffer) {
+        out += `b(${e.buffer.type ?? "uniform"}/${e.buffer.hasDynamicOffset ? 1 : 0}/${e.buffer.minBindingSize ?? 0})`;
+      } else if (e.sampler) {
+        out += `s(${e.sampler.type ?? "filtering"})`;
+      } else if (e.texture) {
+        out += `t(${e.texture.sampleType ?? "float"}/${e.texture.viewDimension ?? "2d"}/${e.texture.multisampled ? 1 : 0})`;
+      } else if (e.storageTexture) {
+        out += `st(${e.storageTexture.access ?? "write-only"}/${e.storageTexture.format}/${e.storageTexture.viewDimension ?? "2d"})`;
+      } else if (e.externalTexture) {
+        out += "et";
+      }
+    }
+    return `${out}]`;
+  }
+
+  private _nextPow2Bucket(size: number): number {
+    const target = Math.max(size, 4);
+    let bucket = 16;
+    while (bucket < target) {
+      bucket *= 2;
+    }
+    return bucket;
+  }
+
   /**
    * Get or create a cached sampler
    * @param {GPUSamplerDescriptor} descriptor - Sampler descriptor
@@ -5771,7 +6060,7 @@ export class WebGPUContext extends GraphicsContext {
       return null;
     }
 
-    const key = JSON.stringify(descriptor);
+    const key = this._samplerDescriptorKey(descriptor);
     let sampler = this._samplerCache.get(key);
 
     if (!sampler) {
@@ -5794,7 +6083,7 @@ export class WebGPUContext extends GraphicsContext {
       return null;
     }
 
-    const key = JSON.stringify(descriptor);
+    const key = this._bindGroupLayoutDescriptorKey(descriptor);
     let layout = this._bindGroupLayoutCache.get(key);
 
     if (!layout) {
@@ -5828,20 +6117,17 @@ export class WebGPUContext extends GraphicsContext {
       return null;
     }
 
-    // Guard against zero or negative sizes
-    size = Math.max(size, 4);
-    // Align size to 256 bytes (uniform buffer alignment requirement)
-    const alignedSize = Math.ceil(size / 256) * 256;
+    // Guard against zero or negative sizes and align to 256 bytes
+    const safeSize = Math.max(size, 4);
+    const alignedSize = Math.ceil(safeSize / 256) * 256;
 
-    // Try to reuse from pool - find best fit
-    const availableBuffer = this._uniformBufferPool.find(
-      (buf) => buf.size >= alignedSize && buf.size < alignedSize * 2, // Don't waste too much memory
-    );
-
-    if (availableBuffer) {
-      const index = this._uniformBufferPool.indexOf(availableBuffer);
-      this._uniformBufferPool.splice(index, 1);
-      return availableBuffer;
+    const bucket = this._uniformBufferBuckets.get(alignedSize);
+    if (bucket && bucket.length > 0) {
+      this._uniformBufferPool.length = Math.max(
+        0,
+        this._uniformBufferPool.length - 1,
+      );
+      return bucket.pop()!;
     }
 
     // Create new buffer
@@ -5862,8 +6148,14 @@ export class WebGPUContext extends GraphicsContext {
       return;
     }
     if (buffer && this._uniformBufferPool.length < 100) {
-      // Limit pool size
-      this._uniformBufferPool.push(buffer);
+      const key = buffer.size;
+      let bucket = this._uniformBufferBuckets.get(key);
+      if (!bucket) {
+        bucket = [];
+        this._uniformBufferBuckets.set(key, bucket);
+      }
+      bucket.push(buffer);
+      this._uniformBufferPool.length++;
     } else if (buffer && this._uniformBufferPool.length >= 100) {
       // Pool is full - destroy the buffer
       buffer.destroy();
@@ -5886,24 +6178,20 @@ export class WebGPUContext extends GraphicsContext {
       return null;
     }
 
-    const pool = this._bufferPool.get(type) || [];
-    const availableBuffer = pool.find(
-      (buf) => buf.size >= size && buf.size < size * 2,
-    );
-
-    if (availableBuffer) {
-      const index = pool.indexOf(availableBuffer);
-      pool.splice(index, 1);
-      this._bufferPool.set(type, pool);
-      return availableBuffer;
+    const bucketSize = this._nextPow2Bucket(size);
+    const bySize = this._bufferPool.get(type);
+    const bucket = bySize?.get(bucketSize);
+    if (bucket && bucket.length > 0) {
+      const count = this._bufferPoolCounts.get(type) ?? 1;
+      this._bufferPoolCounts.set(type, Math.max(0, count - 1));
+      return bucket.pop()!;
     }
 
-    // Create new buffer — guard against zero size
-    const safeSize = Math.max(size, 4);
+    // Create new buffer aligned to bucketSize so future pops match in O(1)
     return this._device.createBuffer({
-      size: safeSize,
+      size: bucketSize,
       usage,
-      label: `${type} Buffer (Pooled, ${safeSize} bytes)`,
+      label: `${type} Buffer (Pooled, ${bucketSize} bytes)`,
     });
   }
 
@@ -5921,12 +6209,25 @@ export class WebGPUContext extends GraphicsContext {
       return;
     }
 
-    const pool = this._bufferPool.get(type) || [];
-
-    if (pool.length < 50) {
-      // Limit per-type pool size
-      pool.push(buffer);
-      this._bufferPool.set(type, pool);
+    const count = this._bufferPoolCounts.get(type) ?? 0;
+    if (count < 50) {
+      const bucketSize = this._nextPow2Bucket(buffer.size);
+      if (buffer.size !== bucketSize) {
+        buffer.destroy();
+        return;
+      }
+      let bySize = this._bufferPool.get(type);
+      if (!bySize) {
+        bySize = new Map();
+        this._bufferPool.set(type, bySize);
+      }
+      let bucket = bySize.get(bucketSize);
+      if (!bucket) {
+        bucket = [];
+        bySize.set(bucketSize, bucket);
+      }
+      bucket.push(buffer);
+      this._bufferPoolCounts.set(type, count + 1);
     } else {
       // Pool full - destroy buffer
       buffer.destroy();
@@ -6251,12 +6552,14 @@ export class WebGPUContext extends GraphicsContext {
    * @param {ImageBitmap | HTMLImageElement | HTMLCanvasElement} source - Image source
    * @param {GPUTextureFormat} [format='rgba8unorm'] - Texture format
    * @param {boolean} [generateMipmaps=false] - Whether to generate mipmaps
+   * @param {boolean} [flipY=false] - Whether to vertically flip the uploaded image
    * @returns {WebGPUTexture | null} The created texture
    */
   createTextureFromImage(
     source: ImageBitmap | HTMLImageElement | HTMLCanvasElement,
     format: GPUTextureFormat = "rgba8unorm",
     generateMipmaps: boolean = false,
+    flipY: boolean = false,
   ): WebGPUTexture | null {
     if (this._isDeviceUnavailable || !this._device) {
       return null;
@@ -6294,7 +6597,9 @@ export class WebGPUContext extends GraphicsContext {
 
     try {
       device.queue.copyExternalImageToTexture(
-        { source: source as ImageBitmap },
+        flipY
+          ? { source: source as ImageBitmap, flipY: true }
+          : { source: source as ImageBitmap },
         { texture: texture.texture },
         { width, height },
       );
@@ -6555,6 +6860,8 @@ export class WebGPUContext extends GraphicsContext {
   public _internalFrameId: number = 0;
   public _gpuCullerLastUsed: number = 0;
   public _gpuCullerTranslucentLastUsed: number = 0;
+  public _gpuCullerTranslucentByFrustumLastUsed: Map<number, number> =
+    new Map();
   public _gpuCullerByFrustumLastUsed: Map<number, number> = new Map();
   public _gpuCullerByCascadeLastUsed: Map<number, number> = new Map();
 
@@ -6567,6 +6874,9 @@ export class WebGPUContext extends GraphicsContext {
   // gives translucent its own buffers.
   public _gpuCullerTranslucent: GPUCullerInstance | null = null;
   public _gpuCullerTranslucentInitializing: boolean = false;
+  public _gpuCullerTranslucentByFrustum: Map<number, GPUCullerInstance> =
+    new Map();
+  public _gpuCullerTranslucentByFrustumInitializing: Set<number> = new Set();
   // Per-frustum culler instances for the opaque pass, for the same reason as
   // the translucent instance above: the shared `_visibilityBuffer` and
   // `_readbackBuffer` get clobbered when several frustums call
@@ -6686,6 +6996,13 @@ export class WebGPUContext extends GraphicsContext {
    * backend — WebGL will silently see `null` and skip the snapshot
    * freezable registration.
    */
+  peekRenderBundleManager(): WebGPURenderBundleManager | null {
+    if (this._isDeviceUnavailable) {
+      return null;
+    }
+    return this._renderBundleManager;
+  }
+
   override get renderBundleManager(): WebGPURenderBundleManager | null {
     if (this._isDeviceUnavailable) {
       return null;
@@ -7350,6 +7667,7 @@ export class WebGPUContext extends GraphicsContext {
       this.onDeviceInvalidatedOnce(
         DeviceInvalidationSlot.RENDER_PIPELINE_CACHE,
         () => {
+          this._webgpuPipelineCache?.destroy();
           this._webgpuPipelineCache = null;
         },
       );
@@ -7374,14 +7692,18 @@ export class WebGPUContext extends GraphicsContext {
       return null;
     }
     if (!this._webgpuComputePipelineCache && this._device) {
+      const sharedQueue =
+        this.webgpuPipelineCache?.getLatentWarmupQueue() ?? null;
       this._webgpuComputePipelineCache = new WebGPUComputePipelineCache(
         this._device,
         this._id,
         this.asyncResources,
+        sharedQueue,
       );
       this.onDeviceInvalidatedOnce(
         DeviceInvalidationSlot.COMPUTE_PIPELINE_CACHE,
         () => {
+          this._webgpuComputePipelineCache?.destroy();
           this._webgpuComputePipelineCache = null;
         },
       );
@@ -7509,6 +7831,15 @@ export class WebGPUContext extends GraphicsContext {
   get gpuCullerTranslucent(): GPUCullerInstance | null {
     // Body lives in `WebGPUContextCullerPool.ts`.
     return getGpuCullerTranslucentExt(this);
+  }
+
+  /**
+   * Return the GPU culler instance for translucent-pass frustum `idx`.
+   */
+  public getGPUCullerForTranslucentFrustum(
+    idx: number,
+  ): GPUCullerInstance | null {
+    return getGpuCullerForTranslucentFrustumExt(this, idx);
   }
 
   /**
@@ -7642,7 +7973,9 @@ export class WebGPUContext extends GraphicsContext {
    * @private
    */
   private _setupDeviceLostHandler(): void {
-    if (!this._device) return;
+    if (!this._device) {
+      return;
+    }
     // The host-adapter literal lives in `WebGPUContextDeviceLoss.ts`; this
     // wrapper keeps the call site on the class.
     this._deviceLossRecovery = buildDeviceLossRecoveryFor(this, 3);
@@ -7783,10 +8116,13 @@ export class WebGPUContext extends GraphicsContext {
       .register("bindGroupLayoutCache", () =>
         this._bindGroupLayoutCache.clear(),
       )
-      .register("bindGroupCache", () => this._bindGroupCache.clear())
-      .register("bufferPool", () => this._bufferPool.clear())
+      .register("bufferPool", () => {
+        this._bufferPool.clear();
+        this._bufferPoolCounts?.clear?.();
+      })
       .register("uniformBufferPool", () => {
-        this._uniformBufferPool = [];
+        this._uniformBufferBuckets?.clear?.();
+        this._uniformBufferPool = { length: 0 };
       })
       .register("modelCameraArena", () => {
         // Detach before invalidation: even if a fallback buffer throws during
@@ -7803,18 +8139,25 @@ export class WebGPUContext extends GraphicsContext {
         this._uniformAllocator?.destroy();
         this._uniformAllocator = null;
       })
+      .register("meshletClusterCuller", () => {
+        const culler = this._meshletClusterCuller;
+        this._meshletClusterCuller = null;
+        if (typeof culler?.destroy === "function") {
+          culler.destroy();
+        }
+      })
       .register("environmentalEffectsCompositor", () => {
         destroyEnvironmentalEffectsCompositor(this);
       })
       .register("depthTexture", () => {
         this._depthTexture = null;
         this._depthTextureView = null;
+        this._depthOnlyTextureView = null;
       })
       .register("viewportQuad", () => {
         this._viewportQuadVertexBuffer = null;
         this._viewportQuadPipeline = null;
       })
-      .register("shaderCache", () => this._webgpuShaderCache?.clear())
       .register("pipelineCache", () => this._webgpuPipelineCache?.clear())
       .register("computePipelineCache", () =>
         this._webgpuComputePipelineCache?.clear(),
@@ -7885,6 +8228,8 @@ export class WebGPUContext extends GraphicsContext {
     this._activePassTarget = null;
     this._currentCommandEncoder = null;
     this._currentTextureView = null;
+    this._currentTextureWidth = 0;
+    this._currentTextureHeight = 0;
 
     // Per-cache try/catch and named error logs live inside the registry.
     destroyDeferredResources(
@@ -8119,6 +8464,145 @@ export class WebGPUContext extends GraphicsContext {
    */
   get deviceLossState(): DeviceLossState {
     return this._deviceLossRecovery?.state ?? DeviceLossState.HEALTHY;
+  }
+
+  /**
+   * Lazily allocate and return the device-owned GPU meshlet cluster culler.
+   * Invalidated across device loss / context destruction.
+   */
+  getMeshletClusterCuller(): WebGPUMeshletClusterCuller | null {
+    if (this._isDestroyed || !this._device) {
+      return null;
+    }
+    if (!this._meshletClusterCuller) {
+      this._meshletClusterCuller = new WebGPUMeshletClusterCuller(this._device);
+    }
+    return this._meshletClusterCuller;
+  }
+
+  /**
+   * Build a native WebGPU draw command (or fallback descriptor) from an abstract
+   * {@link RenderCommand} or descriptor.
+   */
+  override buildRenderCommand(
+    renderCommand: unknown,
+  ): WebGPUDrawCommand | Record<string, unknown> {
+    if (!renderCommand || typeof renderCommand !== "object") {
+      return { isWebGPUDrawCommand: true, execute() {} };
+    }
+    const rc = renderCommand as Record<string, unknown>;
+    if (rc.isWebGPUDrawCommand === true) {
+      return rc;
+    }
+
+    const vertexData = rc.vertexData as
+      | {
+          buffers?: ConstructorParameters<
+            typeof WebGPUDrawCommand
+          >[0]["vertexBuffers"];
+          buffer?: ConstructorParameters<
+            typeof WebGPUDrawCommand
+          >[0]["vertexBuffer"];
+        }
+      | undefined;
+    const indexData = rc.indexData as
+      | {
+          buffer?: ConstructorParameters<
+            typeof WebGPUDrawCommand
+          >[0]["indexBuffer"];
+          format?: ConstructorParameters<
+            typeof WebGPUDrawCommand
+          >[0]["indexFormat"];
+        }
+      | undefined;
+
+    const pipeline = rc.pipeline as GPURenderPipeline | undefined;
+    const vertexBuffers =
+      (rc.vertexBuffers as ConstructorParameters<
+        typeof WebGPUDrawCommand
+      >[0]["vertexBuffers"]) ?? vertexData?.buffers;
+    const vertexBuffer =
+      (rc.vertexBuffer as ConstructorParameters<
+        typeof WebGPUDrawCommand
+      >[0]["vertexBuffer"]) ?? vertexData?.buffer;
+    const hasVertexBuffer =
+      (Array.isArray(vertexBuffers) && vertexBuffers.length > 0) ||
+      vertexBuffer !== undefined;
+
+    if (pipeline !== undefined && hasVertexBuffer) {
+      const count = typeof rc.count === "number" ? rc.count : undefined;
+      const indexBuffer =
+        (rc.indexBuffer as ConstructorParameters<
+          typeof WebGPUDrawCommand
+        >[0]["indexBuffer"]) ?? indexData?.buffer;
+      const rawInstanceCount = rc.instanceCount;
+      const instanceCount =
+        typeof rawInstanceCount === "number" && rawInstanceCount > 0
+          ? rawInstanceCount
+          : 1;
+      return new WebGPUDrawCommand({
+        pipeline,
+        bindGroups: rc.bindGroups as GPUBindGroup[] | undefined,
+        bindGroup: rc.bindGroup as GPUBindGroup | undefined,
+        vertexBuffers,
+        vertexBuffer,
+        indexBuffer,
+        indexFormat:
+          (rc.indexFormat as ConstructorParameters<
+            typeof WebGPUDrawCommand
+          >[0]["indexFormat"]) ?? indexData?.format,
+        indexCount:
+          indexBuffer !== undefined
+            ? ((rc.indexCount as number | undefined) ?? count)
+            : (rc.indexCount as number | undefined),
+        vertexCount:
+          indexBuffer === undefined
+            ? ((rc.vertexCount as number | undefined) ?? count)
+            : (rc.vertexCount as number | undefined),
+        instanceCount,
+        pass: rc.pass as number | undefined,
+        owner: rc.owner as ConstructorParameters<
+          typeof WebGPUDrawCommand
+        >[0]["owner"],
+        modelMatrix: rc.modelMatrix as CesiumMatrix4 | undefined,
+        boundingVolume: rc.boundingVolume as CesiumBoundingSphere | undefined,
+        renderState: rc.renderState as ConstructorParameters<
+          typeof WebGPUDrawCommand
+        >[0]["renderState"],
+        pickId: rc.pickId as string | undefined,
+        cull: rc.cull as boolean | undefined,
+        castShadows: rc.castShadows as boolean | undefined,
+        receiveShadows: rc.receiveShadows as boolean | undefined,
+        debugShowBoundingVolume: rc.debugShowBoundingVolume as
+          boolean | undefined,
+        pipelineWritesDepth:
+          typeof rc.pipelineWritesDepth === "boolean"
+            ? rc.pipelineWritesDepth
+            : ((rc.renderState as { depthMask?: boolean } | undefined)
+                ?.depthMask ?? true),
+      });
+    }
+
+    return {
+      isWebGPUDrawCommand: true,
+      pass: rc.pass,
+      owner: rc.owner,
+      modelMatrix: rc.modelMatrix,
+      boundingVolume: rc.boundingVolume,
+      shaderHint: rc.shaderHint,
+      renderState: rc.renderState,
+      vertexData: rc.vertexData,
+      indexData: rc.indexData,
+      uniformData: rc.uniformData,
+      count: rc.count,
+      instanceCount: rc.instanceCount,
+      pickId: rc.pickId,
+      cull: rc.cull,
+      castShadows: rc.castShadows,
+      receiveShadows: rc.receiveShadows,
+      debugShowBoundingVolume: rc.debugShowBoundingVolume,
+      execute() {},
+    };
   }
 
   /**

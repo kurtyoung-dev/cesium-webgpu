@@ -30,7 +30,10 @@ function slice(source, startAnchor, endAnchor) {
   return source.slice(start, end);
 }
 
-export async function loadStartupEngine({ inertEarlyRequest = false } = {}) {
+export async function loadStartupEngine({
+  inertEarlyRequest = false,
+  captureSteady = false,
+} = {}) {
   const kit = fs.readFileSync(fixturePath, "utf8").replace(/\r\n/g, "\n");
   const realText = slice(
     kit,
@@ -56,39 +59,89 @@ export async function loadStartupEngine({ inertEarlyRequest = false } = {}) {
         return `${current}\nexport { requestCloudMarchPipeline };\n`;
       },
     },
+    ...(captureSteady
+      ? [
+          {
+            basename: "WebGPUCloudCompositeAndMaskPass.ts",
+            label: "record scalarZeroDraw steady eligibility",
+            mutate(source) {
+              const call = "scalarZeroDraw(";
+              assert.equal(source.split(call).length, 2);
+              return (
+                source.replace(call, "recordScalarZeroDraw(") +
+                "\nexport const steadyEligibility: boolean[] = [];\n" +
+                "function recordScalarZeroDraw(...args: Parameters<typeof scalarZeroDraw>) {\n" +
+                "  steadyEligibility.push(args[args.length - 1] as boolean);\n" +
+                "  return scalarZeroDraw(...args);\n}\n"
+              );
+            },
+          },
+        ]
+      : []),
   ];
   const source = [
     'export { executeProceduralClouds, ensureCloudCache, destroyProceduralCloudResources, requestCloudMarchPipeline } from "./WebGPUProceduralCloudRenderer.js";',
     'export { initialCloudMarchRecipe, cloudMarchDefines } from "./WebGPUCloudMarchRecipe.js";',
     'export { ShaderDefineHi } from "./WebGPUShaderDefines.js";',
     'export { CLOUD_QF_NOISE_BAKED } from "./WebGPUCloudTierPresets.js";',
+    ...(captureSteady
+      ? [
+          'export { steadyEligibility } from "./WebGPUCloudCompositeAndMaskPass.js";',
+        ]
+      : []),
   ].join("\n");
   return bundle({
     path: path.join(webgpu, "CloudMarchStartupTestHarness.ts"),
     source,
     real,
-    stubSources: Object.fromEntries(
-      [
-        ...fs
-          .readFileSync(rendererPath, "utf8")
-          .matchAll(
-            /^import \w+ from "(\.\.\/\.\.\/Shaders\/WebGPU\/Environment\/\w+\.js)";/gm,
-          ),
-      ].map(([, specifier]) => [
-        specifier,
-        "export default " +
-          JSON.stringify(
-            fs.readFileSync(
-              path.resolve(
-                engineRoot,
-                specifier.replace("../../", "").replace(/\.js$/, ".wgsl"),
-              ),
-              "utf8",
+    stubSources: {
+      ...Object.fromEntries(
+        [
+          ...fs
+            .readFileSync(rendererPath, "utf8")
+            .matchAll(
+              /^import \w+ from "(\.\.\/\.\.\/Shaders\/WebGPU\/Environment\/\w+\.js)";/gm,
             ),
-          ) +
-          ";",
-      ]),
-    ),
+        ].map(([, specifier]) => [
+          specifier,
+          "export default " +
+            JSON.stringify(
+              fs.readFileSync(
+                path.resolve(
+                  engineRoot,
+                  specifier.replace("../../", "").replace(/\.js$/, ".wgsl"),
+                ),
+                "utf8",
+              ),
+            ) +
+            ";",
+        ]),
+      ),
+      "../../Shaders/WebGPU/Environment/CloudScalarZeroMacro.js":
+        "export default " +
+        JSON.stringify(
+          fs.readFileSync(
+            path.resolve(
+              engineRoot,
+              "Shaders/WebGPU/Environment/CloudScalarZeroMacro.wgsl",
+            ),
+            "utf8",
+          ),
+        ) +
+        ";",
+      "../../Shaders/WebGPU/Environment/CloudScalarZeroDetail.js":
+        "export default " +
+        JSON.stringify(
+          fs.readFileSync(
+            path.resolve(
+              engineRoot,
+              "Shaders/WebGPU/Environment/CloudScalarZeroDetail.wgsl",
+            ),
+            "utf8",
+          ),
+        ) +
+        ";",
+    },
     preseed: [rendererPath],
     overrides,
   });

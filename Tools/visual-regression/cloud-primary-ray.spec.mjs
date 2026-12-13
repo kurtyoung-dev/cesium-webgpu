@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import nodeTest from "node:test";
+import { readCloudRendererFamilySource } from "./lib/cloud-renderer-family-source.mjs";
 import { isDeepStrictEqual } from "node:util";
 
 import {
@@ -604,7 +605,7 @@ nodeTest(
   async () => {
     const renderer = await structurallyAsync(
       "cannot read WebGPUProceduralCloudRenderer",
-      () => readFile(rendererUrl, "utf8"),
+      () => readCloudRendererFamilySource({ eol: "native" }),
     );
     uniqueMatch(
       renderer,

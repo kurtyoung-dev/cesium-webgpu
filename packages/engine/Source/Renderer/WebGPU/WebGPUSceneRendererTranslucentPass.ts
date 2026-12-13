@@ -20,7 +20,7 @@
 
 import Pass from "../../Renderer/Pass.js";
 import WebGPUBuffer from "./WebGPUBuffer.js";
-import type { WebGPUOIT } from "./WebGPUOIT.js";
+import { WebGPUOIT } from "./WebGPUOIT.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
 import {
   executeBatch,
@@ -28,6 +28,80 @@ import {
   sortGaussianSplatsBackToFront,
   type WebGPURenderFrameConfig,
 } from "./WebGPUSceneRenderer.js";
+
+interface TranslucentViewportRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function clampRect(
+  r: TranslucentViewportRect,
+  maxW: number,
+  maxH: number,
+): TranslucentViewportRect {
+  const x = Math.max(0, Math.min(maxW, r.x | 0));
+  const y = Math.max(0, Math.min(maxH, r.y | 0));
+  const width = Math.max(0, Math.min(maxW - x, r.width | 0));
+  const height = Math.max(0, Math.min(maxH - y, r.height | 0));
+  return { x, y, width, height };
+}
+
+function resolveTranslucentViewportAndScissor(
+  host: TranslucentPassHost,
+  context: WebGPUContext,
+  passState: CesiumPassState | undefined,
+): {
+  viewport?: TranslucentViewportRect;
+  scissor?: TranslucentViewportRect;
+} {
+  const targetW =
+    host._width && host._width > 0
+      ? host._width
+      : (context.drawingBufferWidth ?? 0);
+  const targetH =
+    host._height && host._height > 0
+      ? host._height
+      : (context.drawingBufferHeight ?? 0);
+  if (targetW <= 0 || targetH <= 0) {
+    return {};
+  }
+  const ps = passState as
+    | {
+        viewport?: TranslucentViewportRect;
+        scissorTest?: {
+          enabled?: boolean;
+          rectangle?: TranslucentViewportRect;
+        };
+      }
+    | undefined;
+  let viewport: TranslucentViewportRect | undefined;
+  if (ps?.viewport) {
+    viewport = clampRect(ps.viewport, targetW, targetH);
+  } else if (
+    host._viewportWidth !== undefined &&
+    host._viewportHeight !== undefined &&
+    host._viewportWidth > 0 &&
+    host._viewportHeight > 0
+  ) {
+    viewport = clampRect(
+      {
+        x: host._viewportX ?? 0,
+        y: host._viewportY ?? 0,
+        width: host._viewportWidth,
+        height: host._viewportHeight,
+      },
+      targetW,
+      targetH,
+    );
+  }
+  const scissor =
+    ps?.scissorTest?.enabled && ps.scissorTest.rectangle
+      ? clampRect(ps.scissorTest.rectangle, targetW, targetH)
+      : viewport;
+  return { viewport, scissor };
+}
 
 // Draw commands may carry either a `WebGPUBuffer` wrapper from a primitive or
 // collection renderer, or a raw `GPUBuffer` from a model renderer. OIT must
@@ -51,6 +125,12 @@ export interface TranslucentPassHost {
   _oit: WebGPUOIT | null;
   _webgpuOITEnabled: boolean;
   _webgpuOITActiveThisFrame: boolean;
+  _width?: number;
+  _height?: number;
+  _viewportX?: number;
+  _viewportY?: number;
+  _viewportWidth?: number;
+  _viewportHeight?: number;
   _deferredOITSplats: {
     commands: CesiumAnyDrawCommand[];
     count: number;
@@ -64,12 +144,15 @@ export interface TranslucentPassHost {
   ) => { commands: CesiumAnyDrawCommand[]; count: number };
   // Resolves multisampled scene color only when a consumer needs it.
   _ensureSceneColorResolved: (context: WebGPUContext) => void;
+  // Re-opens the offscreen scene render pass with LoadOp "load".
+  _resumeScenePass?: (context: WebGPUContext) => void;
   // OIT depth testing needs the scene framebuffer's combined depth-stencil
   // render-pass view. `context._depthStencilView` is a depth-only view intended
   // for shader sampling.
   _sceneFramebuffer?: {
     colorTarget?: {
       getDepthStencilTextureView?: () => GPUTextureView | undefined;
+      getColorAttachmentView?: (index?: number) => GPUTextureView | undefined;
     } | null;
   } | null;
 }
@@ -127,181 +210,293 @@ export function executeTranslucentPass(
   }
 
   // Full MRT OIT requires two-target pipeline variants: `rgba16float`
-  // accumulation and `r8unorm` revealage. A command without `_oitPipeline`
-  // uses the alpha-blended fallback.
-  if (
-    host._webgpuOITEnabled &&
-    host._oit &&
-    host._oit.isSupported &&
-    config.useOIT &&
-    !config.picking
-  ) {
-    // Retaining WGSL in `_shaderCode` opts a command into lazy OIT pipeline
-    // creation.
-    let hasOITPipelines = false;
+  // accumulation and `r8unorm` revealage. Lazily instantiate `WebGPUOIT` only
+  // when at least one translucent command is OIT-eligible so zero-translucent
+  // scenes pay 0 bytes. Non-OIT commands in a mixed frustum fall through to
+  // sorted alpha blending on the resumed scene pass.
+  if (host._webgpuOITEnabled && config.useOIT && !config.picking) {
+    let hasEligibleOIT = false;
     for (let ci = 0; ci < count; ci++) {
       const cmd = commands[ci];
-      if (!cmd) continue;
-      if (cmd._oitPipeline) {
-        hasOITPipelines = true;
-      } else if (cmd._shaderCode && cmd.isWebGPUDrawCommand && host._oit) {
-        const pipelineConfig = cmd._pipelineConfig as
-          | {
-              label?: string;
-              layout: GPUPipelineLayout | "auto";
-              vertexBuffers?: GPUVertexBufferLayout[];
-              vertexEntryPoint?: string;
-              fragmentEntryPoint?: string;
-              primitive?: GPUPrimitiveState;
-              depthStencil?: GPUDepthStencilState;
-              multisample?: GPUMultisampleState;
-            }
-          | undefined;
-        const oitPipeline = host._oit.createOITPipeline(
-          context.device,
-          cmd._shaderCode,
-          pipelineConfig ?? {
-            label: cmd.owner?.constructor?.name ?? "auto",
-            layout: "auto",
-            primitive: { topology: "triangle-list" },
-            depthStencil: context.depthFormat
-              ? {
-                  format: context.depthFormat,
-                  depthWriteEnabled: false,
-                  depthCompare: "less-equal" as GPUCompareFunction,
-                }
-              : undefined,
-          },
-        );
-        if (oitPipeline) {
-          cmd._oitPipeline = oitPipeline;
-          hasOITPipelines = true;
+      if (cmd?._oitPipeline || (cmd?._shaderCode && cmd?.isWebGPUDrawCommand)) {
+        hasEligibleOIT = true;
+        break;
+      }
+    }
+    if (!hasEligibleOIT && host._deferredOITSplats) {
+      for (let si = 0; si < host._deferredOITSplats.count; si++) {
+        const scmd = host._deferredOITSplats.commands[si];
+        if (
+          scmd?._oitPipeline ||
+          (scmd?._shaderCode && scmd?.isWebGPUDrawCommand)
+        ) {
+          hasEligibleOIT = true;
+          break;
         }
       }
     }
 
-    if (hasOITPipelines) {
-      // The OIT path ends the opaque pass, accumulates, and then composites.
-      const encoder: GPUCommandEncoder | undefined =
-        context._currentCommandEncoder;
-      // OIT accumulation depth-tests against opaque scene depth and therefore
-      // needs the combined render-pass depth-stencil view. A depth-only
-      // sampleable view does not encompass every aspect of a
-      // `depth24plus-stencil8` attachment and fails WebGPU validation. The
-      // context view remains a defensive fallback for formats without a
-      // published combined view.
-      const depthView =
-        host._sceneFramebuffer?.colorTarget?.getDepthStencilTextureView?.() ??
-        context._depthStencilView;
-      if (encoder && depthView) {
-        context.endCurrentRenderPass?.();
+    if (hasEligibleOIT && !host._oit && context.device) {
+      const targetW =
+        host._width && host._width > 0
+          ? host._width
+          : (context.drawingBufferWidth ?? 0);
+      const targetH =
+        host._height && host._height > 0
+          ? host._height
+          : (context.drawingBufferHeight ?? 0);
+      const oit = new WebGPUOIT(context);
+      oit.update(context.device, targetW, targetH, context._msaaSamples ?? 1);
+      host._oit = oit;
+    }
 
-        // The accumulation pass has two color targets and read-only depth.
-        const accPassDesc = host._oit.getAccumulationPassDescriptor(depthView);
-        if (accPassDesc) {
-          const accPass = encoder.beginRenderPass(
-            context.withRenderPassTimestamps(
-              accPassDesc,
-              "OIT-Accumulation-Pass",
-            ),
-          );
-          host._webgpuOITActiveThisFrame = true;
-          // Encode one OIT command into the accumulation pass.
-          const executeOITCommand = (cmd: CesiumAnyDrawCommand) => {
-            if (!cmd?._oitPipeline) return;
-            accPass.setPipeline(cmd._oitPipeline);
-            // Collection renderers publish a camera uniform block repacked for
-            // each live frustum slice only through bind-group resolvers. The
-            // static bind group retains the renderer-update projection, whose
-            // WebGL clip range lies outside WebGPU's [0, 1] range in 2D. Using
-            // the resolver keeps billboards, points, labels, polylines, and
-            // clouds inside the current slice. A null result falls back to the
-            // static group for single-frustum and first-frame cases.
-            const commandBindings = cmd as unknown as {
-              bindGroupResolvers?: Array<
-                undefined | (() => GPUBindGroup | null)
-              >;
-              bindGroupDynamicOffsets?: Array<number[] | undefined>;
-            };
-            const resolvers = commandBindings.bindGroupResolvers;
-            // The OIT variant uses the color pipeline's layout. A group with
-            // `hasDynamicOffset` must therefore carry the same offset here;
-            // omitting it is invalid, while binding offset zero can select
-            // another draw's camera block.
-            const dynamicOffsets = commandBindings.bindGroupDynamicOffsets;
-            for (let bi = 0; bi < cmd.bindGroups.length; bi++) {
-              const resolver = resolvers?.[bi];
-              const resolved = resolver ? resolver() : null;
-              const offsets = dynamicOffsets?.[bi];
-              if (offsets !== undefined) {
-                accPass.setBindGroup(
-                  bi,
-                  resolved ?? cmd.bindGroups[bi],
-                  offsets,
-                );
-              } else {
-                accPass.setBindGroup(bi, resolved ?? cmd.bindGroups[bi]);
+    if (host._oit && host._oit.isSupported) {
+      let hasOITPipelines = false;
+      const activeSampleCount = host._oit.sampleCount;
+      const fallbackCommands: CesiumAnyDrawCommand[] = [];
+      for (let ci = 0; ci < count; ci++) {
+        const cmd = commands[ci];
+        if (!cmd) continue;
+        const oitCmd = cmd as { _oitPipelineSampleCount?: number };
+        if (
+          cmd._oitPipeline &&
+          (oitCmd._oitPipelineSampleCount ?? activeSampleCount) ===
+            activeSampleCount
+        ) {
+          hasOITPipelines = true;
+        } else if (cmd._shaderCode && cmd.isWebGPUDrawCommand && host._oit) {
+          const pipelineConfig = cmd._pipelineConfig as
+            | {
+                label?: string;
+                layout: GPUPipelineLayout | "auto";
+                vertexBuffers?: GPUVertexBufferLayout[];
+                vertexEntryPoint?: string;
+                fragmentEntryPoint?: string;
+                primitive?: GPUPrimitiveState;
+                depthStencil?: GPUDepthStencilState;
+                multisample?: GPUMultisampleState;
               }
-            }
-            for (let vi = 0; vi < cmd.vertexBuffers.length; vi++) {
-              accPass.setVertexBuffer(
-                vi,
-                resolveOITBuffer(cmd.vertexBuffers[vi]),
-              );
-            }
-            if (cmd.indexBuffer && cmd.indexCount) {
-              accPass.setIndexBuffer(
-                resolveOITBuffer(cmd.indexBuffer)!,
-                cmd.indexFormat ?? "uint16",
-              );
-              accPass.drawIndexed(cmd.indexCount, cmd.instanceCount ?? 1);
-            } else if (cmd.vertexCount) {
-              accPass.draw(cmd.vertexCount, cmd.instanceCount ?? 1);
-            }
-          };
-
-          // Encode translucent commands that carry OIT variants.
-          for (let ci = 0; ci < count; ci++) {
-            const cmd = commands[ci];
-            if (cmd?.isWebGPUDrawCommand && cmd._oitPipeline) {
-              executeOITCommand(cmd);
-            }
+            | undefined;
+          const oitPipeline = host._oit.createOITPipeline(
+            context.device,
+            cmd._shaderCode,
+            pipelineConfig ?? {
+              label: cmd.owner?.constructor?.name ?? "auto",
+              layout: "auto",
+              primitive: { topology: "triangle-list" },
+              depthStencil: context.depthFormat
+                ? {
+                    format: context.depthFormat,
+                    depthWriteEnabled: false,
+                    depthCompare: "less-equal" as GPUCompareFunction,
+                  }
+                : undefined,
+            },
+          );
+          if (oitPipeline) {
+            cmd._oitPipeline = oitPipeline;
+            oitCmd._oitPipelineSampleCount = activeSampleCount;
+            hasOITPipelines = true;
+          } else {
+            fallbackCommands.push(cmd);
           }
+        } else {
+          fallbackCommands.push(cmd);
+        }
+      }
 
-          // Include deferred Gaussian splats in OIT accumulation.
-          const deferredSplats = host._deferredOITSplats;
-          if (deferredSplats) {
-            for (let si = 0; si < deferredSplats.count; si++) {
-              executeOITCommand(deferredSplats.commands[si]);
-            }
-            host._deferredOITSplats = null;
-          }
-
-          accPass.end();
-
-          // Resolve accumulated opaque color before the OIT composite writes
-          // over it. The call is inert for single-sample color and preserves
-          // the established multisample/OIT ordering.
-          host._ensureSceneColorResolved(context);
-
-          // Composite the OIT result over opaque scene color.
-          const sceneColorView = context._sceneColorView;
-          const sceneColorFormat = context._sceneColorFormat ?? "bgra8unorm";
-          if (sceneColorView) {
-            host._oit.executeComposite(
-              encoder,
-              sceneColorView,
-              sceneColorFormat,
-            );
+      if (!hasOITPipelines && host._deferredOITSplats) {
+        for (let si = 0; si < host._deferredOITSplats.count; si++) {
+          if (host._deferredOITSplats.commands[si]?._oitPipeline) {
+            hasOITPipelines = true;
+            break;
           }
         }
+      }
 
-        // Resume the default render pass for subsequent work.
-        context.resumeDefaultRenderPass?.();
-        // A missing accumulation descriptor leaves deferred splats pending, so
-        // draw them inline on the resumed scene pass.
-        executeDeferredSplatsInline();
-        return;
+      if (hasOITPipelines) {
+        const encoder: GPUCommandEncoder | undefined =
+          context._currentCommandEncoder;
+        const depthView =
+          host._sceneFramebuffer?.colorTarget?.getDepthStencilTextureView?.() ??
+          context._depthStencilView;
+        if (encoder && depthView) {
+          context.endCurrentRenderPass?.();
+
+          const { viewport, scissor } = resolveTranslucentViewportAndScissor(
+            host,
+            context,
+            passState,
+          );
+          const accPassDesc =
+            host._oit.getAccumulationPassDescriptor(depthView);
+          if (accPassDesc) {
+            const accPass = encoder.beginRenderPass(
+              context.withRenderPassTimestamps(
+                accPassDesc,
+                "OIT-Accumulation-Pass",
+              ),
+            );
+            if (viewport) {
+              accPass.setViewport(
+                viewport.x,
+                viewport.y,
+                viewport.width,
+                viewport.height,
+                0,
+                1,
+              );
+            }
+            if (scissor) {
+              accPass.setScissorRect(
+                scissor.x,
+                scissor.y,
+                scissor.width,
+                scissor.height,
+              );
+            }
+            host._webgpuOITActiveThisFrame = true;
+            const executeOITCommand = (cmd: CesiumAnyDrawCommand) => {
+              if (!cmd?._oitPipeline) return;
+              accPass.setPipeline(cmd._oitPipeline);
+              const commandBindings = cmd as unknown as {
+                bindGroupResolvers?: Array<
+                  undefined | (() => GPUBindGroup | null)
+                >;
+                bindGroupDynamicOffsets?: Array<number[] | undefined>;
+                vertexBufferOffsets?: Array<number | undefined>;
+                indexBufferOffset?: number;
+                firstVertex?: number;
+                firstIndex?: number;
+                baseVertex?: number;
+                firstInstance?: number;
+                drawIndirectBuffer?: GPUBuffer | null;
+                drawIndirectOffset?: number;
+              };
+              const resolvers = commandBindings.bindGroupResolvers;
+              const dynamicOffsets = commandBindings.bindGroupDynamicOffsets;
+              for (let bi = 0; bi < cmd.bindGroups.length; bi++) {
+                const resolver = resolvers?.[bi];
+                const resolved = resolver ? resolver() : null;
+                const offsets = dynamicOffsets?.[bi];
+                if (offsets !== undefined) {
+                  accPass.setBindGroup(
+                    bi,
+                    resolved ?? cmd.bindGroups[bi],
+                    offsets,
+                  );
+                } else {
+                  accPass.setBindGroup(bi, resolved ?? cmd.bindGroups[bi]);
+                }
+              }
+              const vbOffsets = commandBindings.vertexBufferOffsets;
+              for (let vi = 0; vi < cmd.vertexBuffers.length; vi++) {
+                accPass.setVertexBuffer(
+                  vi,
+                  resolveOITBuffer(cmd.vertexBuffers[vi]),
+                  vbOffsets?.[vi] ?? 0,
+                );
+              }
+              if (cmd.indexBuffer && cmd.indexCount) {
+                accPass.setIndexBuffer(
+                  resolveOITBuffer(cmd.indexBuffer)!,
+                  cmd.indexFormat ?? "uint16",
+                  commandBindings.indexBufferOffset ?? 0,
+                );
+                if (commandBindings.drawIndirectBuffer) {
+                  accPass.drawIndexedIndirect(
+                    commandBindings.drawIndirectBuffer,
+                    commandBindings.drawIndirectOffset ?? 0,
+                  );
+                } else {
+                  accPass.drawIndexed(
+                    cmd.indexCount,
+                    cmd.instanceCount ?? 1,
+                    commandBindings.firstIndex ?? 0,
+                    commandBindings.baseVertex ?? 0,
+                    commandBindings.firstInstance ?? 0,
+                  );
+                }
+              } else if (commandBindings.drawIndirectBuffer) {
+                accPass.drawIndirect(
+                  commandBindings.drawIndirectBuffer,
+                  commandBindings.drawIndirectOffset ?? 0,
+                );
+              } else if (cmd.vertexCount) {
+                accPass.draw(
+                  cmd.vertexCount,
+                  cmd.instanceCount ?? 1,
+                  commandBindings.firstVertex ?? 0,
+                  commandBindings.firstInstance ?? 0,
+                );
+              }
+            };
+
+            for (let ci = 0; ci < count; ci++) {
+              const cmd = commands[ci];
+              if (cmd?.isWebGPUDrawCommand && cmd._oitPipeline) {
+                executeOITCommand(cmd);
+              }
+            }
+
+            const deferredSplats = host._deferredOITSplats;
+            const deferredFallback: CesiumAnyDrawCommand[] = [];
+            if (deferredSplats) {
+              for (let si = 0; si < deferredSplats.count; si++) {
+                const scmd = deferredSplats.commands[si];
+                if (scmd?._oitPipeline) {
+                  executeOITCommand(scmd);
+                } else if (scmd) {
+                  deferredFallback.push(scmd);
+                }
+              }
+              host._deferredOITSplats =
+                deferredFallback.length > 0
+                  ? {
+                      commands: deferredFallback,
+                      count: deferredFallback.length,
+                    }
+                  : null;
+            }
+
+            accPass.end();
+
+            const sceneColorAttachmentView =
+              host._sceneFramebuffer?.colorTarget?.getColorAttachmentView?.(
+                0,
+              ) ?? context._sceneColorView;
+            const sceneColorFormat = context._sceneColorFormat ?? "bgra8unorm";
+            if (sceneColorAttachmentView) {
+              host._oit.executeComposite(
+                encoder,
+                sceneColorAttachmentView,
+                sceneColorFormat,
+                viewport,
+                scissor,
+              );
+              (
+                context as unknown as { _sceneColorResolvePending?: boolean }
+              )._sceneColorResolvePending = true;
+            }
+          }
+
+          if (host._resumeScenePass) {
+            host._resumeScenePass(context);
+          } else {
+            context.resumeDefaultRenderPass?.();
+          }
+          executeDeferredSplatsInline();
+          if (fallbackCommands.length > 0) {
+            executeOrderedTranslucentCommands(
+              fallbackCommands,
+              fallbackCommands.length,
+              scene,
+              context,
+              passState,
+            );
+          }
+          return;
+        }
       }
     }
   }
@@ -314,13 +509,60 @@ export function executeTranslucentPass(
     return;
   }
 
-  // Alpha compositing is order-dependent, so the fallback must draw commands
-  // back-to-front. Command-push order gives visibly wrong occlusion for
-  // overlapping labels, buildings, and semi-transparent layers.
-  //
-  // Sort only the active prefix so pooled slots at [count, length) retain
-  // their contents for reuse and `frustumCommands.indices` remains
-  // authoritative.
-  sortCommandsBackToFront(commands, count, scene);
-  executeBatch(commands, count, scene, context, passState);
+  executeOrderedTranslucentCommands(commands, count, scene, context, passState);
+}
+
+/**
+ * Execute translucent commands while keeping translucent globe back-face (`0`)
+ * and front-face (`1`) draws ordered ahead of distance-sorted translucent
+ * overlays, without letting distance sorting interleave globe faces.
+ */
+function executeOrderedTranslucentCommands(
+  commands: CesiumAnyDrawCommand[],
+  count: number,
+  scene: CesiumScene,
+  context: WebGPUContext,
+  passState: CesiumPassState,
+): void {
+  let hasGlobeTranslucent = false;
+  for (let i = 0; i < count; i++) {
+    if (
+      (commands[i] as { _globeTranslucentOrder?: number })
+        ?._globeTranslucentOrder !== undefined
+    ) {
+      hasGlobeTranslucent = true;
+      break;
+    }
+  }
+  if (!hasGlobeTranslucent) {
+    sortCommandsBackToFront(commands, count, scene);
+    executeBatch(commands, count, scene, context, passState);
+    return;
+  }
+
+  const globeBack: CesiumAnyDrawCommand[] = [];
+  const globeFront: CesiumAnyDrawCommand[] = [];
+  const other: CesiumAnyDrawCommand[] = [];
+  for (let i = 0; i < count; i++) {
+    const cmd = commands[i];
+    const order = (cmd as { _globeTranslucentOrder?: number })
+      ?._globeTranslucentOrder;
+    if (order === 0) {
+      globeBack.push(cmd);
+    } else if (order === 1) {
+      globeFront.push(cmd);
+    } else {
+      other.push(cmd);
+    }
+  }
+  if (globeBack.length > 0) {
+    executeBatch(globeBack, globeBack.length, scene, context, passState);
+  }
+  if (globeFront.length > 0) {
+    executeBatch(globeFront, globeFront.length, scene, context, passState);
+  }
+  if (other.length > 0) {
+    sortCommandsBackToFront(other, other.length, scene);
+    executeBatch(other, other.length, scene, context, passState);
+  }
 }

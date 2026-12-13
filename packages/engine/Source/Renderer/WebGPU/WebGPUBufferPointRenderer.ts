@@ -60,6 +60,7 @@ import {
   isWebGPULogDepthActive,
   isWebGPUPickLogDepthActive,
 } from "./WebGPULogDepth.js";
+import { resolveSceneDepthStencil } from "./WebGPUDepthConfig.js";
 import { computeNoDepthTest } from "./WebGPUCollectionRendererBase.js";
 import BlendOption from "../../Scene/BlendOption.js";
 import type {
@@ -257,7 +258,7 @@ function buildPointPipeline(
       };
     })(),
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: "depth24plus-stencil8",
       // OPAQUE color variant writes depth (correct occlusion/sort vs WebGL);
       // TRANSLUCENT default keeps depth write off (composite back-to-front).
@@ -274,7 +275,7 @@ function buildPointPipeline(
       // precision collapses near z=1. In settled 2D/CV the coplanar point
       // uses "always" so it draws over the flat map without z-fighting.
       depthCompare: noDepthTest ? "always" : "less-equal",
-    },
+    }),
   });
 }
 

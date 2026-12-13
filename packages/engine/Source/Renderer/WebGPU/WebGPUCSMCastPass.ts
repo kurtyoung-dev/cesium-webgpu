@@ -46,6 +46,23 @@ import {
 } from "./WebGPUShadowMapRenderer.js";
 import { CSM_CAST_UBO_SIZE, BASE_MIN_BIAS } from "./WebGPUCSMRenderer.js";
 import type { CSMCastPassHost, CastCommandShape } from "./WebGPUCSMRenderer.js";
+import { WebGPUShadowCascadeAmortizer } from "./WebGPUShadowCascadeAmortizer.js";
+
+const _csmAmortizers = new WeakMap<
+  CSMCastPassHost,
+  WebGPUShadowCascadeAmortizer
+>();
+
+export function getCSMCascadeAmortizer(
+  host: CSMCastPassHost,
+): WebGPUShadowCascadeAmortizer {
+  let amortizer = _csmAmortizers.get(host);
+  if (!amortizer) {
+    amortizer = new WebGPUShadowCascadeAmortizer();
+    _csmAmortizers.set(host, amortizer);
+  }
+  return amortizer;
+}
 
 const _scratchEncodedCamera = new EncodedCartesian3();
 
@@ -470,8 +487,41 @@ export function renderCSMCastPass(
   );
 
   const refRadius = Math.max(1.0, host._cascades[0].sphereRadius);
+  const amortizer = getCSMCascadeAmortizer(host);
+  const amortizeEnabled =
+    (host as unknown as { _amortizeFarCascades?: boolean })
+      ._amortizeFarCascades === true &&
+    typeof frameState?.frameNumber === "number";
+  const sunDirWC = (
+    frameState as unknown as {
+      sunDirectionWC?: { x: number; y: number; z: number };
+    }
+  )?.sunDirectionWC ?? { x: 0, y: 0, z: 1 };
+  const vertExag =
+    (frameState as unknown as { verticalExaggeration?: number })
+      ?.verticalExaggeration ?? 1.0;
+
   for (let ci = 0; ci < host._cascadeCount; ci++) {
     const cascade = host._cascades[ci];
+    if (amortizeEnabled && ci >= 2) {
+      const dec = amortizer.evaluateCascade({
+        frameNumber: frameState!.frameNumber!,
+        cascadeIndex: ci,
+        cameraPositionWC,
+        sunDirectionWC: sunDirWC,
+        verticalExaggeration: vertExag,
+        currentViewProjectionRTE: cascade.viewProjectionRTE,
+      });
+      if (!dec.shouldRender && dec.pinnedViewProjectionRTE) {
+        const pinned = dec.pinnedViewProjectionRTE;
+        const cVp = cascade.viewProjectionRTE as unknown as
+          number[] | Float32Array;
+        for (let k = 0; k < 16; k++) {
+          cVp[k] = pinned[k];
+        }
+        continue;
+      }
+    }
     const data = host._cascadeCastBufferData![ci];
     // Pack 28 floats: 16 light-VP values, two padded camera vectors, and four
     // bias values.

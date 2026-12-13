@@ -115,6 +115,7 @@ const STUBS = {
   "./WaterClassificationProvider.js": `
     export class LakeWaterClassificationProvider {}
     export class RiverWaterClassificationProvider {}
+    export class PMTilesWaterAndBathymetryProvider { constructor(o) { this.options = o; } }
     export class CompositeWaterClassificationProvider {
       constructor(providers) {
         this.ctorArgument = providers;
@@ -171,6 +172,8 @@ async function capturingConsoleError(run) {
 
 const REAL = [
   "GlobeWater",
+  "WaterRegionCollection",
+  "OctreeNode",
   "GlobeWaterDiveGate",
   "GlobeWaterOcean",
   "CelestialWaterReflection",
@@ -1033,15 +1036,18 @@ function checkRegimeBands(ns) {
 
 // EM-08 -------------------------------------------------------------------
 
-const EXPERIMENTAL_SYMBOLS = [
+const EXPERIMENTAL_UNCONSUMED_SYMBOLS = [
   ["OsmWaterTypeAdapter", /OsmWaterTypeAdapter = Object\.freeze/],
+  ["evaluateBiomeOptics", /\n {2}evaluateBiomeOptics\(/],
+  ["queryBuoyancyAndKelvinWake", /\n {2}queryBuoyancyAndKelvinWake\(/],
+  ["evaluateRegimeAtAltitude", /\n {2}evaluateRegimeAtAltitude\(/],
+];
+
+const EXPERIMENTAL_VESSEL_WAKE_SYMBOLS = [
   ["vesselWakeEnabled", /\n {2}get vesselWakeEnabled\(/],
   ["vesselWakeIntensity", /\n {2}get vesselWakeIntensity\(/],
   ["vesselWakeEmitters", /\n {2}get vesselWakeEmitters\(/],
   ["addVesselWakeEmitter", /\n {2}addVesselWakeEmitter\(/],
-  ["evaluateBiomeOptics", /\n {2}evaluateBiomeOptics\(/],
-  ["queryBuoyancyAndKelvinWake", /\n {2}queryBuoyancyAndKelvinWake\(/],
-  ["evaluateRegimeAtAltitude", /\n {2}evaluateRegimeAtAltitude\(/],
 ];
 
 function docBlockBefore(source, pattern) {
@@ -1058,7 +1064,7 @@ function docBlockBefore(source, pattern) {
 }
 
 function checkExperimentalMarks(source) {
-  for (const [name, anchor] of EXPERIMENTAL_SYMBOLS) {
+  for (const [name, anchor] of EXPERIMENTAL_UNCONSUMED_SYMBOLS) {
     const doc = docBlockBefore(source, anchor);
     assert.match(doc, /@experimental/, `${name} is marked @experimental`);
     assert.match(
@@ -1067,9 +1073,23 @@ function checkExperimentalMarks(source) {
       `${name} says no renderer consumes it`,
     );
   }
+  for (const [name, anchor] of EXPERIMENTAL_VESSEL_WAKE_SYMBOLS) {
+    const doc = docBlockBefore(source, anchor);
+    assert.match(doc, /@experimental/, `${name} is marked @experimental`);
+    assert.doesNotMatch(
+      doc,
+      /not yet consumed by any renderer/i,
+      `${name} no longer claims no renderer consumes it`,
+    );
+    assert.match(
+      doc,
+      /OceanSurfacePrimitive/,
+      `${name} documents OceanSurfacePrimitive consumer`,
+    );
+  }
   const emitter = docBlockBefore(source, /\n {2}addVesselWakeEmitter\(/);
   assert.match(emitter, /x = 95/);
-  assert.match(emitter, /unrelated to any constant in the shaders/);
+  assert.match(emitter, /GlobeTerrain\.wgsl/);
 }
 
 // EM-09 -------------------------------------------------------------------

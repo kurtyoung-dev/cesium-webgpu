@@ -42,24 +42,22 @@ struct SSAOUniforms {
 const PI: f32 = 3.14159265359;
 const HALF_PI: f32 = 1.57079632679;
 
-// Reverse a logarithmic depth sample to hyperbolic
-// window depth [0,1]. Byte-compatible with WebGL czm_reverseLogDepth. Only
-// invoked when the renderer-wide log-depth flag is set (frustum.z >= 0.5).
-fn logDepthReverse(logZ: f32, near: f32, far: f32) -> f32 {
-  if (far <= near) { return logZ; }
-  let log2FarDepthFromNearPlusOne = log2((far - near) + 1.0);
-  let depthFromNear = exp2(logZ * log2FarDepthFromNearPlusOne) - 1.0;
-  let depthFromCamera = depthFromNear + near;
-  return far * (1.0 - near / depthFromCamera) / (far - near);
-}
+//>>include "chunks/functions/csm_postDepth"
+//>>include "chunks/functions/csm_loadDepthUv"
 
 fn readDepth(uv: vec2<f32>) -> f32 {
-  // Explicit LOD: the depth attachment is single-mip, and this helper runs
-  // from the horizon loop, past the far-plane early return — implicit-
-  // derivative sampling is only legal from uniform control flow.
-  let raw = textureSampleLevel(depthTexture, texSampler, uv, 0.0).r;
+  // Unfiltered integer texel fetch via `textureLoad` decouples `depthTexture`
+  // (`unfilterable-float`) from the shared filtering `texSampler` and remains
+  // valid inside non-uniform horizon-loop control flow.
+  let raw = loadDepthUv(uv);
   let near = uniforms.frustum.x;
   let far = uniforms.frustum.y;
+  if (uniforms.frustum.z > 1.5) {
+    if (raw <= 0.0) {
+      return far;
+    }
+    return (near * far) / max(near + raw * (far - near), 1e-12);
+  }
   // Reverse log depth before linearizing when active.
   var d = raw;
   if (uniforms.frustum.z > 0.5) {

@@ -875,6 +875,7 @@ spec(
       { length: Math.ceil(count / 4) },
       (_, index) => 1 + index * 4,
     );
+    t.mock.method(performance, "now", () => 0);
     const previous = Object.getOwnPropertyDescriptor(globalThis, "scheduler");
     t.after(() => {
       if (previous) Object.defineProperty(globalThis, "scheduler", previous);

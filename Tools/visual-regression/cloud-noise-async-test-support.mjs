@@ -323,6 +323,7 @@ export function rendererNoiseFrame(
   const { code } = transformSync(
     `${helper}
 function prepareNoiseFrame(device, cache, config, frameState, lease, attempt) {
+const context = lease.context;
 let packStageOpen = true;
 const stages = { endStage(stage) { frameState.endedStage = stage; } };
 ${gate}
@@ -348,6 +349,7 @@ module.exports = { prepareNoiseFrame };`,
       markCloudTemporalInactive(cache) {
         cache.inactiveCount++;
       },
+      maybePrefetchCloudWeatherDuringNoiseCompile() {},
       finishNegativeCloudFrameAttempt(attempt, reason) {
         return { packed: false, reason };
       },

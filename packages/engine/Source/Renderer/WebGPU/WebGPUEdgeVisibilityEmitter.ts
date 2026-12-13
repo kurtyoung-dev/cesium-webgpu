@@ -29,14 +29,23 @@
  */
 
 import { Cartesian3 } from "@cesium/core";
-import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
+import {
+  isSceneFBMrtMode,
+  makeSceneFBTargets,
+} from "./WebGPUSceneFBTargetHelpers.js";
 import { ShaderDefine, ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
 // `WebGPUSnapPayload` is the single source of the snap-target format; do
 // not repeat the literal here.
 import { SNAP_PAYLOAD_FORMAT } from "./WebGPUSnapPayload.js";
+import {
+  isDeviceReverseZ,
+  resolveSceneDepthStencil,
+} from "./WebGPUDepthConfig.js";
 
 const EDGE_EMITTER_WGSL = /* wgsl */ `
+override OVR_REVERSE_Z: bool = false;
+
 struct CameraUniforms {
   modelViewProjection: mat4x4<f32>,
   modelView: mat4x4<f32>,
@@ -217,7 +226,15 @@ struct FragmentOutput {
 };
 
 fn packDepth(d: f32) -> vec4<f32> {
-  let bits = vec4<f32>(1.0, 255.0, 65025.0, 16581375.0) * d;
+  // Under Reverse-Z, encode d^0.25 into 24-bit RGBA8 so meter-scale precision
+  // holds across near-to-orbital ranges while keeping the MRT attachment MSAA
+  // renderable (rgba8unorm).
+  let encoded = select(
+    clamp(d, 0.0, 0.99999994),
+    min(sqrt(sqrt(max(d, 0.0))), 0.99999994),
+    OVR_REVERSE_Z,
+  );
+  let bits = vec4<f32>(1.0, 255.0, 65025.0, 16581375.0) * encoded;
   let floored = floor(bits);
   let shifted = vec4<f32>(
     floored.x,
@@ -1120,6 +1137,7 @@ export interface EdgeEmitterCache {
   shaderModule: GPUShaderModule | null;
   colorFormat: GPUTextureFormat;
   sampleCount: number;
+  mrtMode: boolean;
 }
 
 export function createEdgeEmitterCache(): EdgeEmitterCache {
@@ -1135,6 +1153,7 @@ export function createEdgeEmitterCache(): EdgeEmitterCache {
     shaderModule: null,
     colorFormat: "bgra8unorm",
     sampleCount: 1,
+    mrtMode: false,
   };
 }
 
@@ -1192,17 +1211,20 @@ export function ensureEdgeEmitterPipeline(
   colorFormat: GPUTextureFormat,
   sampleCount: number,
 ): void {
+  const mrtMode = isSceneFBMrtMode();
   const needsRebuild =
     !cache.pipeline ||
     !cache.pipelineSingleTarget ||
     cache.device !== device ||
     cache.colorFormat !== colorFormat ||
-    cache.sampleCount !== sampleCount;
+    cache.sampleCount !== sampleCount ||
+    cache.mrtMode !== mrtMode;
   if (!needsRebuild) return;
 
   cache.device = device;
   cache.colorFormat = colorFormat;
   cache.sampleCount = sampleCount;
+  cache.mrtMode = mrtMode;
   cache.pipeline = null;
   cache.pipelineSingleTarget = null;
   // A device, format, or sample-count rebuild also invalidates the snap variant;
@@ -1258,11 +1280,11 @@ export function ensureEdgeEmitterPipeline(
     topology: "triangle-list",
     cullMode: "none",
   };
-  const depthStencil: GPUDepthStencilState = {
+  const depthStencil = resolveSceneDepthStencil(device, {
     format: "depth24plus-stencil8",
     depthWriteEnabled: true,
     depthCompare: "less",
-  };
+  });
   const multisample: GPUMultisampleState | undefined =
     sampleCount > 1 ? { count: sampleCount } : undefined;
 
@@ -1281,6 +1303,9 @@ export function ensureEdgeEmitterPipeline(
     fragment: {
       module: shaderModule,
       entryPoint: "fragmentMain",
+      constants: {
+        OVR_REVERSE_Z: isDeviceReverseZ(device) ? 1 : 0,
+      },
       targets: mrtTargets,
     },
     primitive,
@@ -1375,12 +1400,12 @@ export function ensureEdgeEmitterSnapPipeline(
       topology: "triangle-list",
       cullMode: "none",
     },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       // WebGPUSnapFramebuffer's shared depth attachment format.
       format: "depth24plus-stencil8",
       depthWriteEnabled: true,
       depthCompare: "less-equal",
-    },
+    }),
   });
   cache.pipelineSnapLogActive = pickLogActive;
   return cache.pipelineSnap;

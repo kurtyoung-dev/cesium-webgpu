@@ -12,8 +12,12 @@
 
 /// <reference types="@webgpu/types" />
 
-import { markDeviceLost } from "./WebGPUDeviceInvalidationBus.js";
+import {
+  markDeviceDestroyed,
+  markDeviceLost,
+} from "./WebGPUDeviceInvalidationBus.js";
 import { WebGPUDevicePool } from "./WebGPUDevicePool.js";
+import { probeDeviceRuntimeCapabilities } from "./WebGPUDeviceRuntimeCapabilities.js";
 
 // ============================================================================
 // Types & Enums
@@ -205,6 +209,7 @@ class RecoveryCandidateLease {
     if (this.pooled) {
       this._operations.releasePooledDevice(this.device);
     } else {
+      markDeviceDestroyed(this.device);
       this.device.destroy();
     }
   }
@@ -309,7 +314,11 @@ export class WebGPUDeviceLossRecovery {
       // it in the tasks that follow, including the terminal paths below, where
       // recovery never runs and the handle would otherwise look usable until
       // teardown finishes.
-      markDeviceLost(device);
+      if (info.reason === "destroyed") {
+        markDeviceDestroyed(device);
+      } else {
+        markDeviceLost(device);
+      }
 
       const reason = (info.reason as string) ?? "unknown";
       const message = info.message ?? "Device lost";
@@ -553,6 +562,12 @@ export class WebGPUDeviceLossRecovery {
         // Acquisition itself is asynchronous. A candidate that arrives after
         // destroy is still our lease, but it must be returned/destroyed before
         // any host field, cache, canvas, or effects owner can observe it.
+        if (this._shouldAbort()) {
+          this._releaseCandidate(candidate);
+          return false;
+        }
+
+        await probeDeviceRuntimeCapabilities(candidate.device);
         if (this._shouldAbort()) {
           this._releaseCandidate(candidate);
           return false;

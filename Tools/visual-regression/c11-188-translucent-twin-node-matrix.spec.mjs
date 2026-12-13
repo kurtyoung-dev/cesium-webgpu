@@ -9,18 +9,11 @@ import { readFile } from "node:fs/promises";
 import test, { before } from "node:test";
 import { transform } from "esbuild";
 
-// The packer lives in the renderer's material-and-light companion; its two
-// call sites stay in the renderer.
-const rendererUrls = [
-  "WebGPUModelRenderer.ts",
-  "WebGPUModelMaterialAndLightPack.ts",
-].map(
-  (name) =>
-    new URL(
-      `../../packages/engine/Source/Renderer/WebGPU/${name}`,
-      import.meta.url,
-    ),
-);
+const rendererFamilyUrls = [
+  "../../packages/engine/Source/Renderer/WebGPU/WebGPUModelMaterialAndLightPack.ts",
+  "../../packages/engine/Source/Renderer/WebGPU/WebGPUModelPrimitiveResourcePrep.ts",
+  "../../packages/engine/Source/Renderer/WebGPU/WebGPUModelPrimitiveDerivedAndEdges.ts",
+].map((rel) => new URL(rel, import.meta.url));
 
 let packMaterialUniforms;
 let runPrimaryPackCall;
@@ -157,24 +150,20 @@ ${callSource}`,
 }
 
 before(async () => {
-  const source = (
-    await Promise.all(rendererUrls.map((url) => readFile(url, "utf8")))
-  )
-    .join("\n")
-    .replaceAll("\r\n", "\n");
+  const parts = await Promise.all(
+    rendererFamilyUrls.map((u) => readFile(u, "utf8")),
+  );
+  const source = parts.join("\n").replaceAll("\r\n", "\n");
   packMaterialUniforms = await compilePacker(
     extractFunction(source, "function packMaterialUniforms("),
   );
   runPrimaryPackCall = compileCall(
-    extractCall(
-      source,
-      "packMaterialUniforms(\n        primCache.materialData,",
-    ),
+    extractCall(source, "packMaterialUniforms(\n      primCache.materialData,"),
   );
   runTranslucentPackCall = compileCall(
     extractCall(
       source,
-      "packMaterialUniforms(\n          primCache.materialDataTranslucent,",
+      "packMaterialUniforms(\n        primCache.materialDataTranslucent,",
     ),
   );
 });

@@ -5,7 +5,7 @@ import {
   RuntimeError,
   defined,
 } from "@cesium/core";
-import VulkanConstants from "../Core//VulkanConstants.js";
+import VulkanConstants from "../Core/VulkanConstants.js";
 import createTaskProcessorWorker from "./createTaskProcessorWorker.js";
 import { read } from "ktx-parse";
 import basis from "../ThirdParty/Workers/basis_transcoder.js";
@@ -63,7 +63,13 @@ function transcode(parameters, transferableObjects) {
       result,
     );
   } else {
-    transferableObjects.push(data.buffer);
+    if (
+      defined(transferableObjects) &&
+      data?.buffer instanceof ArrayBuffer &&
+      !transferableObjects.includes(data.buffer)
+    ) {
+      transferableObjects.push(data.buffer);
+    }
     parseUncompressed(header, result);
   }
 
@@ -283,12 +289,50 @@ function transcodeCompressed(
   return result;
 }
 
+async function tryCompileStreamingBasis(wasmBinaryFile) {
+  if (
+    typeof WebAssembly === "undefined" ||
+    typeof WebAssembly.compileStreaming !== "function" ||
+    typeof fetch !== "function" ||
+    typeof wasmBinaryFile !== "string" ||
+    !/^(https?:|blob:)/i.test(wasmBinaryFile)
+  ) {
+    return undefined;
+  }
+  try {
+    return await WebAssembly.compileStreaming(fetch(wasmBinaryFile));
+  } catch {
+    return undefined;
+  }
+}
+
 async function initWorker(parameters, transferableObjects) {
   // Require and compile WebAssembly module, or use fallback if not supported
   const wasmConfig = parameters.webAssemblyConfig;
   const basisTranscoder = basis ?? self.BASIS;
   if (defined(wasmConfig.wasmBinaryFile)) {
-    transcoderModule = await basisTranscoder(wasmConfig);
+    let compiledModule = wasmConfig.wasmModule;
+    if (!defined(compiledModule) && !defined(wasmConfig.wasmBinary)) {
+      compiledModule = await tryCompileStreamingBasis(
+        wasmConfig.wasmBinaryFile,
+      );
+    }
+    if (defined(compiledModule)) {
+      const moduleConfig = {
+        ...wasmConfig,
+        instantiateWasm(imports, successCallback) {
+          WebAssembly.instantiate(compiledModule, imports).then(
+            function (instance) {
+              successCallback(instance, compiledModule);
+            },
+          );
+          return {};
+        },
+      };
+      transcoderModule = await basisTranscoder(moduleConfig);
+    } else {
+      transcoderModule = await basisTranscoder(wasmConfig);
+    }
   } else {
     transcoderModule = await basisTranscoder();
   }

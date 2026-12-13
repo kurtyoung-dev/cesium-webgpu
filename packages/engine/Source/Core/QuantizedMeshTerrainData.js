@@ -1,4 +1,5 @@
 import {
+  AttributeCompression,
   BoundingSphere,
   Cartesian2,
   Cartesian3,
@@ -11,6 +12,11 @@ import {
   OrientedBoundingBox,
   defined,
 } from "@cesium/core";
+import buildModuleUrl from "./buildModuleUrl.js";
+import {
+  ensureTerrainHeightGrid16x16,
+  interpolateGridHeight,
+} from "./QuantizedMeshHeightGrid.js";
 import TaskProcessor from "./TaskProcessor.js";
 import TerrainData from "./TerrainData.js";
 import TerrainEncoding from "./TerrainEncoding.js";
@@ -117,9 +123,9 @@ class QuantizedMeshTerrainData {
     Check.typeOf.number("options.northSkirtHeight", options.northSkirtHeight);
     //>>includeEnd('debug');
 
-    this._quantizedVertices = options.quantizedVertices;
+    this._qVerticesStorage = options.quantizedVertices;
     this._encodedNormals = options.encodedNormals;
-    this._indices = options.indices;
+    this._indicesStorage = options.indices;
     this._minimumHeight = options.minimumHeight;
     this._maximumHeight = options.maximumHeight;
     this._boundingSphere = options.boundingSphere;
@@ -127,49 +133,60 @@ class QuantizedMeshTerrainData {
     this._horizonOcclusionPoint = options.horizonOcclusionPoint;
     this._credits = options.credits;
 
-    const vertexCount = this._quantizedVertices.length / 3;
-    const uValues = (this._uValues = this._quantizedVertices.subarray(
-      0,
-      vertexCount,
-    ));
-    const vValues = (this._vValues = this._quantizedVertices.subarray(
-      vertexCount,
-      2 * vertexCount,
-    ));
-    this._heightValues = this._quantizedVertices.subarray(
-      2 * vertexCount,
-      3 * vertexCount,
-    );
+    const vertexCount = this._qVerticesStorage.length / 3;
+    const deferRawDecode = Boolean(options._rawQuantizedMesh);
+    this._needsRawDecode = deferRawDecode;
 
-    // We don't assume that we can count on the edge vertices being sorted by u or v.
-    function sortByV(a, b) {
-      return vValues[a] - vValues[b];
+    if (deferRawDecode) {
+      this._uValuesStorage = undefined;
+      this._vValuesStorage = undefined;
+      this._heightValuesStorage = undefined;
+      this._westIndicesStorage = options.westIndices;
+      this._southIndicesStorage = options.southIndices;
+      this._eastIndicesStorage = options.eastIndices;
+      this._northIndicesStorage = options.northIndices;
+    } else {
+      const uValues = (this._uValuesStorage = this._qVerticesStorage.subarray(
+        0,
+        vertexCount,
+      ));
+      const vValues = (this._vValuesStorage = this._qVerticesStorage.subarray(
+        vertexCount,
+        2 * vertexCount,
+      ));
+      this._heightValuesStorage = this._qVerticesStorage.subarray(
+        2 * vertexCount,
+        3 * vertexCount,
+      );
+
+      const sortByV = function (a, b) {
+        return vValues[a] - vValues[b];
+      };
+      const sortByU = function (a, b) {
+        return uValues[a] - uValues[b];
+      };
+
+      this._westIndicesStorage = sortIndicesIfNecessary(
+        options.westIndices,
+        sortByV,
+        vertexCount,
+      );
+      this._southIndicesStorage = sortIndicesIfNecessary(
+        options.southIndices,
+        sortByU,
+        vertexCount,
+      );
+      this._eastIndicesStorage = sortIndicesIfNecessary(
+        options.eastIndices,
+        sortByV,
+        vertexCount,
+      );
+      this._northIndicesStorage = sortIndicesIfNecessary(
+        options.northIndices,
+        sortByU,
+        vertexCount,
+      );
     }
-
-    function sortByU(a, b) {
-      return uValues[a] - uValues[b];
-    }
-
-    this._westIndices = sortIndicesIfNecessary(
-      options.westIndices,
-      sortByV,
-      vertexCount,
-    );
-    this._southIndices = sortIndicesIfNecessary(
-      options.southIndices,
-      sortByU,
-      vertexCount,
-    );
-    this._eastIndices = sortIndicesIfNecessary(
-      options.eastIndices,
-      sortByV,
-      vertexCount,
-    );
-    this._northIndices = sortIndicesIfNecessary(
-      options.northIndices,
-      sortByU,
-      vertexCount,
-    );
 
     this._westSkirtHeight = options.westSkirtHeight;
     this._southSkirtHeight = options.southSkirtHeight;
@@ -182,6 +199,171 @@ class QuantizedMeshTerrainData {
     this._waterMask = options.waterMask;
 
     this._mesh = undefined;
+  }
+
+  /**
+   * Materializes zigzag-decoded vertex channels, high-water-mark decoded
+   * triangle indices, and sorted edge index arrays on demand when accessed
+   * synchronously on the main thread before `createMesh()` completes.
+   *
+   * @private
+   */
+  _ensureRawDecoded() {
+    if (!this._needsRawDecode) {
+      return;
+    }
+    this._needsRawDecode = false;
+    const qv = this._qVerticesStorage;
+    if (!defined(qv)) {
+      return;
+    }
+    const vertexCount = qv.length / 3;
+    const uValues = qv.subarray(0, vertexCount);
+    const vValues = qv.subarray(vertexCount, 2 * vertexCount);
+    const heightValues = qv.subarray(2 * vertexCount, 3 * vertexCount);
+    AttributeCompression.zigZagDeltaDecode(uValues, vValues, heightValues);
+    this._uValuesStorage = uValues;
+    this._vValuesStorage = vValues;
+    this._heightValuesStorage = heightValues;
+
+    const indices = this._indicesStorage;
+    if (defined(indices)) {
+      let highest = 0;
+      const length = indices.length;
+      for (let i = 0; i < length; ++i) {
+        const code = indices[i];
+        indices[i] = highest - code;
+        if (code === 0) {
+          ++highest;
+        }
+      }
+    }
+
+    const sortByV = function (a, b) {
+      return vValues[a] - vValues[b];
+    };
+    const sortByU = function (a, b) {
+      return uValues[a] - uValues[b];
+    };
+    this._westIndicesStorage = sortIndicesIfNecessary(
+      this._westIndicesStorage,
+      sortByV,
+      vertexCount,
+    );
+    this._southIndicesStorage = sortIndicesIfNecessary(
+      this._southIndicesStorage,
+      sortByU,
+      vertexCount,
+    );
+    this._eastIndicesStorage = sortIndicesIfNecessary(
+      this._eastIndicesStorage,
+      sortByV,
+      vertexCount,
+    );
+    this._northIndicesStorage = sortIndicesIfNecessary(
+      this._northIndicesStorage,
+      sortByU,
+      vertexCount,
+    );
+  }
+
+  get _quantizedVertices() {
+    if (this._needsRawDecode) {
+      this._ensureRawDecoded();
+    }
+    return this._qVerticesStorage;
+  }
+
+  set _quantizedVertices(value) {
+    this._qVerticesStorage = value;
+  }
+
+  get _indices() {
+    if (this._needsRawDecode) {
+      this._ensureRawDecoded();
+    }
+    return this._indicesStorage;
+  }
+
+  set _indices(value) {
+    this._indicesStorage = value;
+  }
+
+  get _uValues() {
+    if (this._needsRawDecode) {
+      this._ensureRawDecoded();
+    }
+    return this._uValuesStorage;
+  }
+
+  set _uValues(value) {
+    this._uValuesStorage = value;
+  }
+
+  get _vValues() {
+    if (this._needsRawDecode) {
+      this._ensureRawDecoded();
+    }
+    return this._vValuesStorage;
+  }
+
+  set _vValues(value) {
+    this._vValuesStorage = value;
+  }
+
+  get _heightValues() {
+    if (this._needsRawDecode) {
+      this._ensureRawDecoded();
+    }
+    return this._heightValuesStorage;
+  }
+
+  set _heightValues(value) {
+    this._heightValuesStorage = value;
+  }
+
+  get _westIndices() {
+    if (this._needsRawDecode) {
+      this._ensureRawDecoded();
+    }
+    return this._westIndicesStorage;
+  }
+
+  set _westIndices(value) {
+    this._westIndicesStorage = value;
+  }
+
+  get _southIndices() {
+    if (this._needsRawDecode) {
+      this._ensureRawDecoded();
+    }
+    return this._southIndicesStorage;
+  }
+
+  set _southIndices(value) {
+    this._southIndicesStorage = value;
+  }
+
+  get _eastIndices() {
+    if (this._needsRawDecode) {
+      this._ensureRawDecoded();
+    }
+    return this._eastIndicesStorage;
+  }
+
+  set _eastIndices(value) {
+    this._eastIndicesStorage = value;
+  }
+
+  get _northIndices() {
+    if (this._needsRawDecode) {
+      this._ensureRawDecoded();
+    }
+    return this._northIndicesStorage;
+  }
+
+  set _northIndices(value) {
+    this._northIndicesStorage = value;
   }
 
   /**
@@ -227,17 +409,21 @@ class QuantizedMeshTerrainData {
       ? createMeshTaskProcessorThrottle
       : createMeshTaskProcessorNoThrottle;
 
+    const rawDeferred = this._needsRawDecode;
     const verticesPromise = createMeshTaskProcessor.scheduleTask({
       minimumHeight: this._minimumHeight,
       maximumHeight: this._maximumHeight,
-      quantizedVertices: this._quantizedVertices,
+      quantizedVertices: this._qVerticesStorage,
       octEncodedNormals: this._encodedNormals,
       includeWebMercatorT: true,
-      indices: this._indices,
-      westIndices: this._westIndices,
-      southIndices: this._southIndices,
-      eastIndices: this._eastIndices,
-      northIndices: this._northIndices,
+      indices: this._indicesStorage,
+      westIndices: this._westIndicesStorage,
+      southIndices: this._southIndicesStorage,
+      eastIndices: this._eastIndicesStorage,
+      northIndices: this._northIndicesStorage,
+      rawQuantizedVertices: rawDeferred,
+      rawHwmIndices: rawDeferred,
+      wasmGlueUrl: buildModuleUrl("ThirdParty/Workers/cesium_wasm.js"),
       westSkirtHeight: this._westSkirtHeight,
       southSkirtHeight: this._southSkirtHeight,
       eastSkirtHeight: this._eastSkirtHeight,
@@ -255,14 +441,15 @@ class QuantizedMeshTerrainData {
     }
 
     const that = this;
+    const vertexCountWithoutSkirts = this._qVerticesStorage.length / 3;
+    const vertexCount =
+      vertexCountWithoutSkirts +
+      this._westIndicesStorage.length +
+      this._southIndicesStorage.length +
+      this._eastIndicesStorage.length +
+      this._northIndicesStorage.length;
+
     return Promise.resolve(verticesPromise).then(function (result) {
-      const vertexCountWithoutSkirts = that._quantizedVertices.length / 3;
-      const vertexCount =
-        vertexCountWithoutSkirts +
-        that._westIndices.length +
-        that._southIndices.length +
-        that._eastIndices.length +
-        that._northIndices.length;
       const indicesTypedArray = IndexDatatype.createTypedArray(
         vertexCount,
         result.indices,
@@ -303,18 +490,20 @@ class QuantizedMeshTerrainData {
       );
 
       // Free memory received from server after mesh is created.
-      that._quantizedVertices = undefined;
+      that._needsRawDecode = false;
+      that._qVerticesStorage = undefined;
       that._encodedNormals = undefined;
-      that._indices = undefined;
+      that._indicesStorage = undefined;
 
-      that._uValues = undefined;
-      that._vValues = undefined;
-      that._heightValues = undefined;
+      that._uValuesStorage = undefined;
+      that._vValuesStorage = undefined;
+      that._heightValuesStorage = undefined;
 
-      that._westIndices = undefined;
-      that._southIndices = undefined;
-      that._eastIndices = undefined;
-      that._northIndices = undefined;
+      that._westIndicesStorage = undefined;
+      that._southIndicesStorage = undefined;
+      that._eastIndicesStorage = undefined;
+      that._northIndicesStorage = undefined;
+      that._heightGrid16x16 = undefined;
 
       return that._mesh;
     });
@@ -494,6 +683,69 @@ class QuantizedMeshTerrainData {
   }
 
   /**
+   * Batch-evaluate terrain heights across arrays of `longitudes` and `latitudes`
+   * using the 16x16 CSR spatial acceleration grid (and WASM batch evaluator when
+   * registered).
+   *
+   * @param {Rectangle} rectangle
+   * @param {Float64Array|number[]} longitudes
+   * @param {Float64Array|number[]} latitudes
+   * @returns {Float64Array}
+   */
+  interpolateHeightsBatch(rectangle, longitudes, latitudes) {
+    const count = Math.min(longitudes.length, latitudes.length);
+    const out = new Float64Array(count);
+    if (count === 0) {
+      return out;
+    }
+    if (
+      typeof QuantizedMeshTerrainData._wasmHeightGridBatchQuery === "function"
+    ) {
+      const source = !defined(this._mesh)
+        ? this
+        : ensureMeshHeightGrid16x16(this);
+      const grid = defined(source)
+        ? ensureTerrainHeightGrid16x16(
+            source,
+            QuantizedMeshTerrainData._wasmHeightGridBuilder,
+          )
+        : undefined;
+      if (defined(grid)) {
+        const uvPairs = new Float64Array(count * 2);
+        for (let i = 0; i < count; i++) {
+          uvPairs[i * 2] =
+            CesiumMath.clamp(
+              (longitudes[i] - rectangle.west) / rectangle.width,
+              0.0,
+              1.0,
+            ) * maxShort;
+          uvPairs[i * 2 + 1] =
+            CesiumMath.clamp(
+              (latitudes[i] - rectangle.south) / rectangle.height,
+              0.0,
+              1.0,
+            ) * maxShort;
+        }
+        return QuantizedMeshTerrainData._wasmHeightGridBatchQuery(
+          source._uValues,
+          source._vValues,
+          source._heightValues,
+          source._indices,
+          grid,
+          source._minimumHeight,
+          source._maximumHeight,
+          uvPairs,
+        );
+      }
+    }
+    for (let i = 0; i < count; i++) {
+      const h = this.interpolateHeight(rectangle, longitudes[i], latitudes[i]);
+      out[i] = defined(h) ? h : Number.NaN;
+    }
+    return out;
+  }
+
+  /**
    * Determines if a given child tile is available, based on the
    * {@link QuantizedMeshTerrainData.childTileMask}.  The given child tile coordinates are assumed
    * to be one of the four children of this tile.  If non-child tile coordinates are
@@ -609,7 +861,95 @@ const texCoordScratch0 = new Cartesian2();
 const texCoordScratch1 = new Cartesian2();
 const texCoordScratch2 = new Cartesian2();
 
+function ensureMeshHeightGrid16x16(terrainData) {
+  const mesh = terrainData._mesh;
+  if (!defined(mesh)) {
+    return undefined;
+  }
+
+  const cached = terrainData._meshHeightGridSource;
+  if (defined(cached) && cached._meshRef === mesh) {
+    return cached;
+  }
+
+  const indices =
+    typeof mesh.indexCountWithoutSkirts === "number" &&
+    mesh.indexCountWithoutSkirts > 0 &&
+    mesh.indexCountWithoutSkirts < mesh.indices.length
+      ? mesh.indices.subarray(0, mesh.indexCountWithoutSkirts)
+      : mesh.indices;
+
+  if (!defined(indices) || indices.length < 192) {
+    return undefined;
+  }
+
+  const vertices = mesh.vertices;
+  const encoding = mesh.encoding;
+  const vertexCount = Math.floor(vertices.length / encoding.stride);
+  if (vertexCount <= 0) {
+    return undefined;
+  }
+
+  const minHeight = terrainData._minimumHeight ?? mesh.minimumHeight ?? 0.0;
+  const maxHeight =
+    terrainData._maximumHeight ?? mesh.maximumHeight ?? minHeight;
+  const heightRange = maxHeight - minHeight;
+
+  const uValues = new Uint16Array(vertexCount);
+  const vValues = new Uint16Array(vertexCount);
+  const heightValues = new Uint16Array(vertexCount);
+
+  for (let i = 0; i < vertexCount; ++i) {
+    const uv = encoding.decodeTextureCoordinates(vertices, i, texCoordScratch0);
+    uValues[i] = Math.max(0, Math.min(maxShort, Math.round(uv.x * maxShort)));
+    vValues[i] = Math.max(0, Math.min(maxShort, Math.round(uv.y * maxShort)));
+    const h = encoding.decodeHeight(vertices, i);
+    heightValues[i] =
+      heightRange > 0.0
+        ? Math.max(
+            0,
+            Math.min(
+              maxShort,
+              Math.round(((h - minHeight) / heightRange) * maxShort),
+            ),
+          )
+        : 0;
+  }
+
+  const source = {
+    _meshRef: mesh,
+    _uValues: uValues,
+    _vValues: vValues,
+    _heightValues: heightValues,
+    _indices: indices,
+    _minimumHeight: minHeight,
+    _maximumHeight: maxHeight,
+    _heightGrid16x16: undefined,
+  };
+  ensureTerrainHeightGrid16x16(
+    source,
+    QuantizedMeshTerrainData._wasmHeightGridBuilder,
+  );
+  terrainData._meshHeightGridSource = source;
+  return source;
+}
+
 function interpolateMeshHeight(terrainData, u, v) {
+  const source = ensureMeshHeightGrid16x16(terrainData);
+  if (defined(source) && defined(source._heightGrid16x16)) {
+    return interpolateGridHeight(
+      source._uValues,
+      source._vValues,
+      source._heightValues,
+      source._indices,
+      source._heightGrid16x16,
+      source._minimumHeight,
+      source._maximumHeight,
+      u,
+      v,
+    );
+  }
+
   const mesh = terrainData._mesh;
   const vertices = mesh.vertices;
   const encoding = mesh.encoding;
@@ -669,8 +1009,26 @@ function interpolateHeight(terrainData, u, v) {
   const uBuffer = terrainData._uValues;
   const vBuffer = terrainData._vValues;
   const heightBuffer = terrainData._heightValues;
-
   const indices = terrainData._indices;
+
+  const grid = ensureTerrainHeightGrid16x16(
+    terrainData,
+    QuantizedMeshTerrainData._wasmHeightGridBuilder,
+  );
+  if (defined(grid)) {
+    return interpolateGridHeight(
+      uBuffer,
+      vBuffer,
+      heightBuffer,
+      indices,
+      grid,
+      terrainData._minimumHeight,
+      terrainData._maximumHeight,
+      u,
+      v,
+    );
+  }
+
   for (let i = 0, len = indices.length; i < len; i += 3) {
     const i0 = indices[i];
     const i1 = indices[i + 1];

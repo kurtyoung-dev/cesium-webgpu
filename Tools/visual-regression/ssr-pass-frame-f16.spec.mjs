@@ -49,10 +49,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { withLaneTmp } from "../lib/lane-tmp.mjs";
-import {
-  engineShaderPath,
-  readEngineShader,
-} from "./lib/engine-shader-source.mjs";
+import { readEngineShader } from "./lib/engine-shader-source.mjs";
+import { preprocess, shaderDefines } from "./lib/wgsl-variant.mjs";
 import {
   compileFunction,
   mat4,
@@ -63,15 +61,11 @@ import {
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..", "..");
 const FRAME_SPEC = path.join(HERE, "ssr-pass-frame.spec.mjs");
-const F16_PATH = engineShaderPath(
-  "Shaders/WebGPU/PostProcess/ScreenSpaceReflections_f16.wgsl",
-);
-const F16 = readEngineShader(
-  "Shaders/WebGPU/PostProcess/ScreenSpaceReflections_f16.wgsl",
-);
-const F32 = readEngineShader(
+const RAW_SSR = readEngineShader(
   "Shaders/WebGPU/PostProcess/ScreenSpaceReflections.wgsl",
 );
+const F16 = preprocess(RAW_SSR, 0, 0, shaderDefines.ShaderDefineExt.SHADER_F16);
+const F32 = preprocess(RAW_SSR, 0, 0, 0);
 
 // ───────── P. the two texts map the frame the same way ──────────────────────
 
@@ -312,11 +306,7 @@ const MUTANTS = {
   },
   logDepthUnreachable: {
     edit: (s) =>
-      mutate(
-        s,
-        "if (ssr.flags.y > 0.5) {",
-        "if (false && ssr.flags.y > 0.5) {",
-      ),
+      mutate(s, "if (ssr.flags.y > 0.5", "if (false && ssr.flags.y > 0.5"),
     red: ["B5"],
     // The flag-off path does not need the log reverse.
     green: ["B1", "B4"],
@@ -353,7 +343,7 @@ const FRAME_CHECKS = [
 // the shader, and they take seconds apiece, so the tests below read verdicts.
 const RUNS = await withLaneTmp("ssr-f16-", async (dir) => {
   const jobs = {};
-  const images = { control: `// comment only\n${F16}` };
+  const images = { shipped: F16, control: `// comment only\n${F16}` };
   // A mutant whose fragment is missing from the f16 text fails its own M test
   // by name; it must not stop F1 from reading the shipped file's verdict.
   const unbuilt = {};
@@ -368,7 +358,6 @@ const RUNS = await withLaneTmp("ssr-f16-", async (dir) => {
     jobs[name] = path.join(dir, `${name}.wgsl`);
     fs.writeFileSync(jobs[name], image);
   }
-  jobs.shipped = F16_PATH;
   const names = Object.keys(jobs);
   const results = await Promise.all(names.map((n) => runFrameSpec(jobs[n])));
   return {
@@ -378,6 +367,8 @@ const RUNS = await withLaneTmp("ssr-f16-", async (dir) => {
 });
 
 test("F1 the f16 shader passes all fifteen frame, coverage and refinement checks", () => {
+  assert.ok(F16.includes("enable f16;"), "F16 variant must enable f16");
+  assert.ok(!F32.includes("enable f16;"), "F32 variant must not enable f16");
   const run = RUNS.shipped;
   assert.equal(run.stderr.trim(), "", "the f32 spec wrote to stderr");
   assert.deepEqual(

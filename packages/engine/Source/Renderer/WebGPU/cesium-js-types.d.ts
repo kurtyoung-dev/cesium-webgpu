@@ -254,6 +254,8 @@ interface CesiumPostProcessStageCollection {
 // ─── Weather ────────────────────────────────────────────────────────────
 
 interface CesiumWeatherConfig {
+  /** Owner of the camera-relative precipitation simulation. */
+  view?: object;
   enabled: boolean;
   type: string | number;
   intensity: number;
@@ -273,6 +275,7 @@ interface CesiumWeatherConfig {
   // `?? 0`, so a config that omits them behaves as if they were absent.
   densityScale?: number;
   snowCover?: number;
+  cloudBaseMeters?: number;
 }
 
 // ─── Environment state ──────────────────────────────────────────────────
@@ -364,6 +367,7 @@ interface CesiumFrameState {
   pickingMetadata: boolean;
   afterRender: Array<() => boolean | undefined>;
   scene3DOnly: boolean;
+  creditDisplay?: unknown;
   fog: CesiumFrameStateFog;
   atmosphere:
     | {
@@ -494,6 +498,10 @@ interface CesiumFrameState {
   useDeferredLighting?: boolean;
   oceanFftActive?: boolean;
   oceanFftCoreRadiusM?: number;
+  _globeSceneWaterTileProvider?: CesiumGlobeTileProvider;
+  _globeSceneWaterFrame?: number;
+  _oceanSceneWaterPrimitive?: CesiumOpaqueObject;
+  _oceanSceneWaterFrame?: number;
   invertClassificationColor: CesiumColor | undefined;
   highDynamicRange: boolean;
   sunDirectionWC: CesiumCartesian3;
@@ -691,6 +699,7 @@ interface CesiumUniformState {
   readonly cameraPosition: CesiumCartesian3;
   readonly orthographicIn3D: boolean;
   readonly _context: CesiumGraphicsContext;
+  readonly clipSpaceConvention: import("../../Core/ClipSpaceConvention.js").ClipSpaceConventionRecord;
   viewport: CesiumBoundingRectangle;
   model: CesiumMatrix4;
   globeDepthTexture: CesiumOpaqueTexture | undefined;
@@ -698,6 +707,9 @@ interface CesiumUniformState {
   updateCamera(camera: CesiumCamera): void;
   updateFrustum(frustum: { near: number; far: number }): void;
   updatePass(pass: number): void;
+  setClipSpaceConvention(
+    clipSpaceConvention: import("../../Core/ClipSpaceConvention.js").ClipSpaceConventionRecord,
+  ): void;
 }
 
 // ─── GraphicsContext (base) ──────────────────────────────────────────────
@@ -955,6 +967,9 @@ interface CesiumTerrainMesh {
   indices: Uint8Array | Uint16Array | Uint32Array | undefined;
   encoding: CesiumTerrainEncoding | undefined;
   indexCountWithoutSkirts: number | undefined;
+  vertexCountWithoutSkirts?: number | undefined;
+  minimumHeight?: number | undefined;
+  maximumHeight?: number | undefined;
   _webgpuGeneration?: number;
 }
 
@@ -1273,6 +1288,7 @@ interface CesiumScene {
   // dispatch reads them as `?? 0` and `?? 1`.
   weatherSnowCover?: number;
   weatherDensityScale?: number;
+  weatherCloudBaseMeters?: number;
   _enableSSR: boolean;
   invertClassification: boolean;
   opaqueFrustumNearOffset: number;
@@ -1351,6 +1367,8 @@ interface CloudVolumetricsConfig {
   cloudProgressiveStartup?: boolean;
   /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
   cloudDistantDensityMoments?: boolean;
+  /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
+  cloudSampledShape?: boolean;
   /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
   cloudReusePrimaryIntegral?: boolean;
   /** @experimental From `CloudVolumetrics#experimental`; may change without notice. */
@@ -1436,6 +1454,11 @@ interface CloudVolumetricsConfig {
   cloudVerticalWeather?: boolean;
   cloudIndependentWeatherLayers?: boolean;
   cloudWeatherMaterials?: boolean;
+  /** @experimental Use scene-time wrapped density phases for the managed synoptic material. */
+  cloudOwnedMaterialClock?: boolean;
+  /** @experimental Compile the measured low-tier march quality combination. */
+  cloudFixedQualityMarch?: boolean;
+  cloudRegionalVolume?: boolean;
   cloudPhaseForwardG?: number;
   cloudPhaseBackG?: number;
   cloudPhaseBlend?: number;
@@ -1452,6 +1475,10 @@ interface CloudVolumetricsConfig {
   cloudType?: number;
   cloudCastShadows?: boolean;
   cloudShadowCascades?: boolean;
+  /** Material-clock request is backed by the collection-owned synoptic source. */
+  ownedSynopticMaterial?: boolean;
+  /** Current scene-time slice from the collection's bound, self-owned provider. */
+  currentManagedWeatherPublication?: import("../../Scene/Weather/WeatherProvider.js").PackedWeatherPublication;
   prefetchManagedWeather?(
     width: number,
     height: number,
@@ -1460,6 +1487,14 @@ interface CloudVolumetricsConfig {
   weatherProvider?: {
     getPackedTexture(texW: number, texH: number): Uint8Array | null;
     readonly version: number;
+    getSource?: import("../../Scene/Weather/WeatherProvider.js").default["getSource"];
+    cloudTopRelief?: boolean;
+    getRegionalFormation?: import("../../Scene/Weather/WeatherProvider.js").default["getRegionalFormation"];
+    releaseRegionalFormation?: import("../../Scene/Weather/WeatherProvider.js").default["releaseRegionalFormation"];
+    getRegionalCondensate?: import("../../Scene/Weather/WeatherProvider.js").default["getRegionalCondensate"];
+    releaseRegionalCondensate?: import("../../Scene/Weather/WeatherProvider.js").default["releaseRegionalCondensate"];
+    getRegionalCoverage?: import("../../Scene/Weather/WeatherProvider.js").default["getRegionalCoverage"];
+    releaseRegionalCoverage?: import("../../Scene/Weather/WeatherProvider.js").default["releaseRegionalCoverage"];
     getPackedPublication?(
       texW: number,
       texH: number,
@@ -1568,8 +1603,63 @@ interface CesiumGlobeTileProvider {
   waterBathymetricReliefBoost?: number;
   waterEmergenceWetness?: number;
   waterVesselWakeIntensity?: number;
+  waterVesselWakeEmittersWired?: boolean;
+  waterVesselWakeEmitters?: ReadonlyArray<{
+    position?: CesiumCartesian3;
+    positionWC?: CesiumCartesian3;
+    headingRadians?: number;
+    directionWC?: CesiumCartesian3;
+    speedMps?: number;
+    speed?: number;
+    hullLengthM?: number;
+    hullLength?: number;
+    beamM?: number;
+    beam?: number;
+    intensity?: number;
+    enabled?: boolean;
+  }>;
   waterNearSurfaceTransparency?: number;
   waterDiveDepthMeters?: number;
+  toroidalHydroClipmap?: {
+    readonly isActive: boolean;
+    readonly ringCount: number;
+    readonly ringSizeTexels: number;
+    readonly anyRingReady: boolean;
+    _gpuUploadActive?: boolean;
+    drainPendingUploads(maxUploads?: number): ReadonlyArray<{
+      ringIndex: number;
+      dstX: number;
+      dstY: number;
+      width: number;
+      height: number;
+      hydroRgba: Uint8Array;
+      bathyRgba: Uint8Array;
+    }>;
+    packUniformFloats(outFloats?: Float32Array, offset?: number): Float32Array;
+  };
+  oceanTideAtlas?: unknown;
+  oceanHarmonicTideModel?: {
+    evaluateHeight?: (
+      time: CesiumJulianDate,
+      lonRad: number,
+      latRad: number,
+    ) => number;
+    equilibriumHeight?: (
+      time: CesiumJulianDate,
+      lonRad: number,
+      gcLatRad: number,
+    ) => number;
+  };
+  oceanTideModel?: {
+    evaluateHeight?: (
+      time: CesiumJulianDate,
+      lonRad: number,
+      latRad: number,
+    ) => number;
+  };
+  _oceanPrimitive?: unknown;
+  waterWakeSource?: unknown;
+  oceanPrimitiveEnabled?: boolean;
   nightFadeOutDistance: number;
   nightFadeInDistance: number;
   hasWaterMask: boolean;
@@ -1885,11 +1975,14 @@ interface SceneGlobalCache {
 
 /** Minimal interface for WebGPURenderTarget used across render passes. */
 interface WebGPURenderTargetLike {
-  getColorTexture?(index: number): GPUTexture | undefined;
-  getColorTextureView?(index: number): GPUTextureView | undefined;
+  getColorTexture?(index?: number): GPUTexture | undefined;
+  getColorTextureView?(index?: number): GPUTextureView | undefined;
+  colorTextureView?: GPUTextureView;
+  resolveTextureView?: GPUTextureView;
   getDepthTexture?(): GPUTexture | undefined;
   getDepthTextureView?(): GPUTextureView | undefined;
   getDepthStencilTextureView?(): GPUTextureView | undefined;
+  depthStencilTextureView?: GPUTextureView;
   resize?(width: number, height: number): void;
   destroy?(): void;
 }

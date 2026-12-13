@@ -200,6 +200,11 @@ fn computeScattering(
   result.mie = vec3<f32>(0.0);
   result.opacity = 0.0;
 
+  if (rayLength <= 0.0) {
+    result.opacity = length(vec3<f32>(1.0));
+    return result;
+  }
+
   let outerRadius = innerRadius + ATMOSPHERE_THICKNESS;
 
   // Intersection of the primary ray with the outer atmosphere sphere.
@@ -632,17 +637,23 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   // the position is scaled to `ellipsoidHeight + atmosphereInnerRadius`, so
   // the sky is present even underground — ellipsoidHeight is pre-clamped to
   // >= 0 on the JS side). Scattering geometry uses innerRadius for the shell.
-  let viewOrigin = vec3<f32>(0.0, u.innerRadius + u.ellipsoidHeight, 0.0);
+  let originRadius = u.innerRadius + u.ellipsoidHeight;
+  let viewOrigin = vec3<f32>(0.0, originRadius, 0.0);
   let atmosphereHeight = u.outerRadius - u.innerRadius;
 
   // `ComputeRadianceMapFS` classifies a ray as ground when it hits the inner
-  // sphere ahead of the origin and terminates it at that hit. A sky ray instead
-  // uses the outer-radius value as its primary length. The scattering march
-  // applies its own 111 km shell-exit clamp. This keeps downward rays out of
-  // the planet and gives `NONE` lighting the correct sky-sample position.
-  let groundHit = raySphereIntersectionInterval(viewOrigin, dir, u.innerRadius);
-  let onEllipsoid = groundHit.z > 0.5 && groundHit.x >= 0.0;
-  let rayLength = select(u.outerRadius, groundHit.x, onEllipsoid);
+  // sphere ahead of the origin and terminates it at that hit, using the
+  // cancellation-free height form (halfB = originRadius * dot(dir, up)).
+  // Calling generic sphere-intersection directly at Earth scale causes
+  // FP32 `oc*oc - 1.0` cancellation when ellipsoidHeight is near zero,
+  // misclassifying downward rays as missing the ground.
+  let halfB = originRadius * dir.y;
+  let groundC = u.ellipsoidHeight * (2.0 * u.innerRadius + u.ellipsoidHeight);
+  let groundDisc = halfB * halfB - groundC;
+  let onEllipsoid = halfB < 0.0 && groundDisc >= 0.0;
+  let groundDenom = -halfB + sqrt(max(groundDisc, 0.0));
+  let groundDistance = select(0.0, groundC / groundDenom, groundDenom > 0.0);
+  let rayLength = select(u.outerRadius, groundDistance, onEllipsoid);
   let skyLocalPos = viewOrigin + dir * rayLength;
 
   // Light direction in the local frame:

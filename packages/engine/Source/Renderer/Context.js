@@ -813,6 +813,14 @@ class Context extends GraphicsContext {
   }
 
   /**
+   * Whether Reverse-Z depth precision is active on this context. Always false on WebGL.
+   * @returns {boolean}
+   */
+  get reverseZ() {
+    return false;
+  }
+
+  /**
    * Backend-agnostic render-target format epoch. WebGL's scene FBO color
    * format never changes at runtime on an HDR toggle (it uses a separate
    * float-target path), so this is a constant 0 — command builders that key a

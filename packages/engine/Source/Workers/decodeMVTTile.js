@@ -1,5 +1,5 @@
 import { defined } from "@cesium/core";
-import decodeMVT from "../Scene/decodeMVT.js";
+import decodeMVT, { getSharedWasmMvtBridge } from "../Scene/decodeMVT.js";
 import buildVectorGltfFromMVT from "../Scene/buildVectorGltfFromMVT.js";
 import createTaskProcessorWorker from "./createTaskProcessorWorker.js";
 
@@ -7,18 +7,23 @@ import createTaskProcessorWorker from "./createTaskProcessorWorker.js";
  * Web-worker task that decodes a Mapbox Vector Tile (.mvt / .pbf) binary and
  * builds a GLB payload off the main thread. Runs the exact same
  * {@link decodeMVT} + {@link buildVectorGltfFromMVT} pipeline the main-thread
- * fallback uses, so the produced GLB is identical — only the CPU work moves off
- * the main thread. Paired with {@link MVTTileDecoder} / {@link TaskProcessor}.
+ * fallback uses, warming up the shared Rust/WASM MVT bridge inside the worker.
+ * Paired with {@link MVTTileDecoder} / {@link TaskProcessor}.
  *
  * @param {object} parameters
  * @param {ArrayBuffer} parameters.arrayBuffer Raw .pbf tile binary.
  * @param {{tileX:number, tileY:number, tileZ:number}} parameters.tileCoordinates
  * @param {string} [parameters.featureIdProperty] MVT property name to use as feature ID.
+ * @param {string} [parameters.wasmGlueUrl] Optional resolved URL to `cesium_wasm.js`.
  * @param {Array} transferableObjects Filled with the GLB buffer to transfer back.
- * @returns {{glb: Uint8Array|undefined, hasFeatures: boolean}}
+ * @returns {Promise<{glb: Uint8Array|undefined, hasFeatures: boolean}>}
  * @private
  */
-function decodeMVTTile(parameters, transferableObjects) {
+async function decodeMVTTile(parameters, transferableObjects) {
+  const mvtBridge = getSharedWasmMvtBridge();
+  if (!mvtBridge.wasmReady) {
+    await mvtBridge.loadWasm(parameters.wasmGlueUrl);
+  }
   const decodedTile = decodeMVT(parameters.arrayBuffer);
 
   const glb = buildVectorGltfFromMVT(decodedTile, parameters.tileCoordinates, {

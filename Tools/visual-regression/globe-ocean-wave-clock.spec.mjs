@@ -61,6 +61,13 @@ import {
   engineShaderPath,
   readEngineShader,
 } from "./lib/engine-shader-source.mjs";
+import {
+  preprocess,
+  ShaderDefineHi,
+  shaderDefines,
+} from "./lib/wgsl-variant.mjs";
+
+const { ShaderDefineExt } = shaderDefines;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..", "..");
@@ -640,22 +647,108 @@ test("C3 the GLSL wave rate is unchanged: one second is sixty frames", () => {
   );
 });
 
+const WGSL_WAVE_VARIANTS = Object.freeze([
+  Object.freeze({ name: "default", lo: 0, hi: 0, ext: 0 }),
+  Object.freeze({
+    name: "default+toroidal",
+    lo: 0,
+    hi: 0,
+    ext: ShaderDefineExt.WATER_TOROIDAL_CLIPMAP,
+  }),
+  Object.freeze({
+    name: "enhanced",
+    lo: 0,
+    hi: ShaderDefineHi.ENHANCED_OCEAN,
+    ext: 0,
+  }),
+  Object.freeze({
+    name: "enhanced+toroidal",
+    lo: 0,
+    hi: ShaderDefineHi.ENHANCED_OCEAN,
+    ext: ShaderDefineExt.WATER_TOROIDAL_CLIPMAP,
+  }),
+]);
+
 /**
- * How the WGSL takes its clock from the tile uniform buffer and marches on it.
+ * How each preprocessed WGSL globe-ocean variant takes its clock and marches on it.
  *
- * The WGSL never named a counter — its clock arrives packed — so what it has to
- * keep doing is read that slot and advect all three octaves with it.
+ * `sampleOceanWaveNormals` splits its three octave taps across
+ * `WATER_TOROIDAL_CLIPMAP` and its `//>>else` default arm, while
+ * `computeWaterColor` splits across `ENHANCED_OCEAN`, `WATER_PROVIDER_PARITY`,
+ * and the default classic arm. Running the engine's real WGSL preprocessor over
+ * each compiled variant measures the exact text `createShaderModule` sees.
  *
- * @param {string} source The shader source.
- * @returns {{readsSlot: boolean, advecting: number}} What the shader does.
+ * @param {string} source The raw WGSL shader source.
+ * @returns {{
+ *   readsSlot: boolean,
+ *   variants: Array<{
+ *     name: string,
+ *     readsSlot: boolean,
+ *     advecting: number,
+ *     marchCalls: number,
+ *     marchClockArgs: string[],
+ *   }>,
+ *   providerParity: {
+ *     readsSlot: boolean,
+ *     classicCalls: number,
+ *     classicClockArgs: string[],
+ *   },
+ * }} Per-variant clock consumption across all compiled arms.
  */
 function wgslClockConsumption(source) {
-  const code = stripWgslComments(source);
+  const variants = WGSL_WAVE_VARIANTS.map((v) => {
+    const code = stripWgslComments(preprocess(source, v.lo, v.hi, v.ext));
+    const calls = [
+      ...code.matchAll(/(?<!fn\s)sampleOceanWaveNormals\(([\s\S]*?)\);/g),
+    ];
+    const marchClockArgs = calls.map(
+      (m) =>
+        m[1]
+          .split(",")
+          .map((s) => s.trim())
+          .filter((s) => s.length > 0)[6],
+    );
+    const marchCalls =
+      (code.match(/sampleOceanWaveNormals\(/g) ?? []).length -
+      (code.match(/fn sampleOceanWaveNormals\(/g) ?? []).length;
+    return {
+      name: v.name,
+      readsSlot:
+        /let t = select\(tile\.time, 0\.0, tile\.time > 1\.0e9\);/.test(code),
+      advecting: (code.match(/fract\(t \* OCEAN_ADVECT_\d\)/g) ?? []).length,
+      marchCalls,
+      marchClockArgs,
+    };
+  });
+
+  const parityCode = stripWgslComments(
+    preprocess(source, 0, ShaderDefineHi.WATER_PROVIDER_PARITY, 0),
+  );
+  const classicMatches = [
+    ...parityCode.matchAll(/(?<!fn\s)classicOceanWaveNormal\(([\s\S]*?)\);/g),
+  ];
+  const classicClockArgs = classicMatches.map(
+    (m) =>
+      m[1]
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0)[4],
+  );
+  const classicCalls =
+    (parityCode.match(/classicOceanWaveNormal\(/g) ?? []).length -
+    (parityCode.match(/fn classicOceanWaveNormal\(/g) ?? []).length;
+
   return {
-    readsSlot: /let t = select\(tile\.time, 0\.0, tile\.time > 1\.0e9\);/.test(
-      code,
-    ),
-    advecting: (code.match(/fract\(t \* OCEAN_ADVECT_\d\)/g) ?? []).length,
+    readsSlot: variants.every((v) => v.readsSlot),
+    variants,
+    providerParity: {
+      readsSlot:
+        /let waveSeconds = select\(camera\.oceanWaveSeconds, 0\.0, tile\.time > 1\.0e9\);/.test(
+          parityCode,
+        ),
+      classicCalls,
+      classicClockArgs,
+    },
   };
 }
 
@@ -664,28 +757,59 @@ test("C4 neither dialect can still reach the render-loop counter", () => {
     !stripGlslComments(glsl).includes("czm_frameNumber"),
     "GlobeFS.glsl must no longer sample the frame counter",
   );
-  const consumption = wgslClockConsumption(wgsl);
-  assert.ok(consumption.readsSlot, "the WGSL must read the packed clock slot");
-  assert.equal(
-    consumption.advecting,
-    3,
-    "all three octaves must advect on the packed clock",
+  assert.ok(
+    !stripWgslComments(wgsl).includes("czm_frameNumber"),
+    "GlobeTerrain.wgsl must never reference czm_frameNumber",
   );
-  // Both arms march on this one clock. `ENHANCED_OCEAN` is a preprocessor
-  // define, so its directive is read from the RAW text — stripping comments
-  // would take the directive with them — and it opens AFTER the wave block, in
-  // the same function. A default globe compiles the classic arm, so a change
-  // that reached only the enhanced one would be unreachable from a default
-  // scene, which is the shape this feature's port had to be checked for before.
-  const marchAt = wgsl.indexOf("let waveN = sampleOceanWaveNormals(");
-  const enhancedAt = wgsl.indexOf("//>>ifdef ENHANCED_OCEAN", marchAt);
-  assert.ok(marchAt > 0, "the wave march must be findable");
-  assert.ok(enhancedAt > marchAt, "the march must precede the arm split");
+  assert.ok(
+    Number.isInteger(ShaderDefineHi.ENHANCED_OCEAN) &&
+      ShaderDefineHi.ENHANCED_OCEAN > 0 &&
+      Number.isInteger(ShaderDefineHi.WATER_PROVIDER_PARITY) &&
+      ShaderDefineHi.WATER_PROVIDER_PARITY > 0 &&
+      Number.isInteger(ShaderDefineExt.WATER_TOROIDAL_CLIPMAP) &&
+      ShaderDefineExt.WATER_TOROIDAL_CLIPMAP > 0,
+    "all three globe-ocean define bits must resolve to distinct non-zero masks",
+  );
+
+  const consumption = wgslClockConsumption(wgsl);
+  assert.equal(consumption.variants.length, 4);
+  for (const variant of consumption.variants) {
+    assert.equal(
+      variant.readsSlot,
+      true,
+      `${variant.name} must read the packed tile.time clock slot`,
+    );
+    assert.equal(
+      variant.advecting,
+      3,
+      `${variant.name} must advect all three octaves on the packed clock`,
+    );
+    assert.equal(
+      variant.marchCalls,
+      1,
+      `${variant.name} must call sampleOceanWaveNormals exactly once`,
+    );
+    assert.deepEqual(
+      variant.marchClockArgs,
+      ["t"],
+      `${variant.name} must pass t as the 7th argument to sampleOceanWaveNormals`,
+    );
+  }
+
   assert.equal(
-    (wgsl.match(/sampleOceanWaveNormals\(/g) ?? []).length -
-      (wgsl.match(/fn sampleOceanWaveNormals\(/g) ?? []).length,
+    consumption.providerParity.readsSlot,
+    true,
+    "WATER_PROVIDER_PARITY must read camera.oceanWaveSeconds with the debug-sentinel guard",
+  );
+  assert.equal(
+    consumption.providerParity.classicCalls,
     1,
-    "one march, so the two arms cannot be given different clocks",
+    "WATER_PROVIDER_PARITY must call classicOceanWaveNormal exactly once",
+  );
+  assert.deepEqual(
+    consumption.providerParity.classicClockArgs,
+    ["waveSeconds"],
+    "WATER_PROVIDER_PARITY must pass waveSeconds to classicOceanWaveNormal",
   );
 });
 
@@ -990,21 +1114,138 @@ test("E7 the INERT-PHASE mutant of the packer dies", async () => {
 });
 
 test("E8 the INERT-CLOCK mutant of the WGSL march dies", () => {
-  // The slot is still read and the octaves still sample; only the time stops
-  // moving. C4's two readings must both notice.
-  const frozen = wgsl.replace(
-    "let t = select(tile.time, 0.0, tile.time > 1.0e9);",
-    "let t = select(0.0, 0.0, tile.time > 1.0e9);",
+  // Replace helper for targeting only the last occurrence (the default //>>else arm).
+  const replaceLast = (text, needle, replacement) => {
+    const idx = text.lastIndexOf(needle);
+    assert.ok(idx >= 0, `expected to find ${needle}`);
+    return text.slice(0, idx) + replacement + text.slice(idx + needle.length);
+  };
+
+  const baseline = wgslClockConsumption(wgsl);
+  assert.equal(baseline.readsSlot, true);
+  assert.deepEqual(
+    baseline.variants.map((v) => v.advecting),
+    [3, 3, 3, 3],
   );
-  assert.notEqual(frozen, wgsl, "the mutation must apply");
-  assert.equal(wgslClockConsumption(frozen).readsSlot, false);
-  const unadvected = wgsl.replace(
-    "fract(t * OCEAN_ADVECT_1)",
-    "fract(0.0 * t * OCEAN_ADVECT_1)",
+
+  // 1. Freezing `let t = select(tile.time, ...)` in EITHER single arm or BOTH arms must die.
+  const slotLine = "let t = select(tile.time, 0.0, tile.time > 1.0e9);";
+  const frozenLine = "let t = select(0.0, 0.0, tile.time > 1.0e9);";
+
+  const frozenEnhancedOnly = wgsl.replace(slotLine, frozenLine);
+  assert.notEqual(
+    frozenEnhancedOnly,
+    wgsl,
+    "single-arm enhanced mutation must apply",
   );
-  assert.notEqual(unadvected, wgsl, "the mutation must apply");
-  assert.equal(wgslClockConsumption(unadvected).advecting, 2);
-  assert.equal(wgslClockConsumption(wgsl).advecting, 3);
+  const enhancedCheck = wgslClockConsumption(frozenEnhancedOnly);
+  assert.equal(enhancedCheck.readsSlot, false);
+  assert.deepEqual(
+    enhancedCheck.variants.map((v) => [v.name, v.readsSlot]),
+    [
+      ["default", true],
+      ["default+toroidal", true],
+      ["enhanced", false],
+      ["enhanced+toroidal", false],
+    ],
+  );
+
+  const frozenDefaultOnly = replaceLast(wgsl, slotLine, frozenLine);
+  assert.notEqual(
+    frozenDefaultOnly,
+    wgsl,
+    "single-arm default mutation must apply",
+  );
+  const defaultCheck = wgslClockConsumption(frozenDefaultOnly);
+  assert.equal(defaultCheck.readsSlot, false);
+  assert.deepEqual(
+    defaultCheck.variants.map((v) => [v.name, v.readsSlot]),
+    [
+      ["default", false],
+      ["default+toroidal", false],
+      ["enhanced", true],
+      ["enhanced+toroidal", true],
+    ],
+  );
+
+  const frozenAll = wgsl.replaceAll(slotLine, frozenLine);
+  assert.notEqual(
+    frozenAll,
+    frozenEnhancedOnly,
+    "replaceAll must reach both arms",
+  );
+  assert.deepEqual(
+    wgslClockConsumption(frozenAll).variants.map((v) => v.readsSlot),
+    [false, false, false, false],
+  );
+
+  // 2. Dropping advection in EITHER `WATER_TOROIDAL_CLIPMAP` / default arm or BOTH arms must die.
+  const advectExpr = "fract(t * OCEAN_ADVECT_1)";
+  const unadvectedExpr = "fract(0.0 * t * OCEAN_ADVECT_1)";
+
+  const unadvectedToroidalOnly = wgsl.replace(advectExpr, unadvectedExpr);
+  assert.notEqual(
+    unadvectedToroidalOnly,
+    wgsl,
+    "toroidal-arm advection mutation must apply",
+  );
+  assert.deepEqual(
+    wgslClockConsumption(unadvectedToroidalOnly).variants.map((v) => [
+      v.name,
+      v.advecting,
+    ]),
+    [
+      ["default", 3],
+      ["default+toroidal", 2],
+      ["enhanced", 3],
+      ["enhanced+toroidal", 2],
+    ],
+  );
+
+  const unadvectedDefaultOnly = replaceLast(wgsl, advectExpr, unadvectedExpr);
+  assert.notEqual(
+    unadvectedDefaultOnly,
+    wgsl,
+    "default-arm advection mutation must apply",
+  );
+  assert.deepEqual(
+    wgslClockConsumption(unadvectedDefaultOnly).variants.map((v) => [
+      v.name,
+      v.advecting,
+    ]),
+    [
+      ["default", 2],
+      ["default+toroidal", 3],
+      ["enhanced", 2],
+      ["enhanced+toroidal", 3],
+    ],
+  );
+
+  const unadvectedAll = wgsl.replaceAll(advectExpr, unadvectedExpr);
+  assert.notEqual(
+    unadvectedAll,
+    unadvectedToroidalOnly,
+    "replaceAll must reach both octave arms",
+  );
+  assert.deepEqual(
+    wgslClockConsumption(unadvectedAll).variants.map((v) => v.advecting),
+    [2, 2, 2, 2],
+  );
+
+  // 3. Freezing the WATER_PROVIDER_PARITY unwrapped clock must also die.
+  const parityFrozen = wgsl.replace(
+    "let waveSeconds = select(camera.oceanWaveSeconds, 0.0, tile.time > 1.0e9);",
+    "let waveSeconds = select(0.0, 0.0, tile.time > 1.0e9);",
+  );
+  assert.notEqual(
+    parityFrozen,
+    wgsl,
+    "provider-parity clock mutation must apply",
+  );
+  assert.equal(
+    wgslClockConsumption(parityFrozen).providerParity.readsSlot,
+    false,
+  );
 });
 
 test("E9 the mutants were never written to disk", () => {

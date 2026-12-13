@@ -146,17 +146,18 @@ async function handleInit(payload) {
     // catch block below surfaces the specific exception to the host
     // so the next layer of the migration knows where to dig.
 
-    // Dynamic import keeps the worker bundle's startup cost low and
-    // lets esbuild code-split the engine into a separate chunk.
-    // The worker bundle's entry point should be tiny.
-    const engine = await import("@cesium/engine");
+    // Dynamic import of Scene.js directly avoids pulling the entire
+    // @cesium/engine barrel (400+ WGSL shaders & unrelated features) into the
+    // worker bundle.
+    const { default: Scene } = await import("../Scene/Scene.js");
+    const sceneNs = { Scene };
 
     // The two backend-specific paths diverge here. Both produce a
     // Scene we can drive with `render()` from inside the RAF loop.
     if (_rendererType === "webgl") {
-      _scene = await _createWebGLScene(engine, _canvas, payload.sceneOptions);
+      _scene = await _createWebGLScene(sceneNs, _canvas, payload.sceneOptions);
     } else {
-      _scene = await _createWebGPUScene(engine, _canvas, payload.sceneOptions);
+      _scene = await _createWebGPUScene(sceneNs, _canvas, payload.sceneOptions);
     }
 
     // Hook GPU device-lost recovery if available. The recovery

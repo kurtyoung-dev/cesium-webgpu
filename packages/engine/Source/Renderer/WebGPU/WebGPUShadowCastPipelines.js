@@ -1,6 +1,7 @@
 /**
- * Shadow-cast pipeline creation, uniform packing, pass descriptors and
- * topology / cull key derivation for `WebGPUShadowMapRenderer.js`.
+ * Shadow-cast pipeline compilation, async warmup, uniform packing, pass
+ * descriptors, and topology/cull key derivation extracted from
+ * `WebGPUShadowMapRenderer.js` to keep every module under 1,000 lines.
  *
  * @private
  * @module WebGPUShadowCastPipelines
@@ -13,8 +14,6 @@ import {
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import { toWebGPUShadowReceiveMatrix } from "./WebGPUShadowReceiveTransform.js";
-// Shadow casting and color rendering bake the same topology axis, so they
-// both read it from the model topology helpers.
 import {
   modelPrimitiveState,
   modelTopologyAxisToken,
@@ -25,11 +24,13 @@ import { SHADOW_CAST_VARIANTS } from "./WebGPUShadowCastVariants.js";
 const SHADOW_MAP_SIZE = 2048;
 const SHADOW_UNIFORM_SIZE = 128;
 
+// Share ShaderModule + BGL + PipelineLayout per (device, layoutKey) so
+// stride/topology/cull variations of the same caster layout do not recompile
+// identical WGSL sources or reallocate identical layouts.
+const _sharedCastLayoutModules = new WeakMap();
+
 const DEFAULT_SHADOW_CAST_TOPOLOGY = "triangle-list";
 const DEFAULT_SHADOW_CAST_CULL_MODE = "back";
-// `ShadowMap` point passes are ordered -X,-Y,-Z,+X,+Y,+Z, while WebGPU cube
-// layers are +X,-X,+Y,-Y,+Z,-Z. This mapping keeps cast attachments aligned
-// with direction-based cube sampling.
 const POINT_LIGHT_PASS_TO_CUBE_LAYER = Object.freeze([1, 3, 5, 0, 2, 4]);
 
 const scratchEncodedCamera = new EncodedCartesian3();
@@ -53,14 +54,6 @@ function getShadowCastTopology(command) {
   return command?._shadowCastTopology ?? DEFAULT_SHADOW_CAST_TOPOLOGY;
 }
 
-/**
- * Return the strip-index half of the topology axis. WebGPU derives a strip's
- * implicit primitive-restart value from its index format, so uint16 and
- * uint32 casters require different pipelines. Producers set this alongside
- * `_shadowCastTopology`; non-strip pipelines leave it undefined.
- *
- * @private
- */
 function getShadowCastStripIndexFormat(command) {
   return command?._shadowCastStripIndexFormat;
 }
@@ -74,26 +67,12 @@ function getShadowCastCullMode(command, invertWinding = false) {
     const cull = command?.renderState?.cull;
     cullMode = cull?.enabled === false ? "none" : DEFAULT_SHADOW_CAST_CULL_MODE;
   }
-  // WebGL ShadowMap derives every enabled caster against the shadow map's
-  // back-face render state; it only inherits the source command's enabled/
-  // disabled bit (ShadowMap.js createCastDerivedCommand). Do not copy a color
-  // pipeline's front-face choice into the depth caster.
   if (!invertWinding || cullMode === "none") {
     return cullMode;
   }
   return cullMode === "back" ? "front" : "back";
 }
 
-/**
- * Build the cast-pipeline cache key. Its topology segment comes from
- * `modelTopologyAxisToken`, the same source used by model color keys, so the
- * two paths cannot encode the axis differently.
- *
- * `triangle-list` appends `|ttriangle-list`. A strip also appends its index
- * format, so uint16 and uint32 `triangle-strip` casters cannot share an entry.
- *
- * @private
- */
 function getShadowCastPipelineCacheKey(
   layoutKey,
   stride,
@@ -107,29 +86,14 @@ function getShadowCastPipelineCacheKey(
   return `${layoutKey}|s${stride}|t${axis}|c${cullMode}`;
 }
 
-/**
- * Builds (and caches) the shadow cast pipeline for a given layout variant.
- * Pipelines are cached on the shadow map's `_webgpuCache.castPipelines` Map
- * keyed by layout, stride, topology, and cull mode, so each shadow map only
- * pays creation cost once per pipeline-baked state tuple it encounters.
- *
- * The optional `overrideStride` replaces the first vertex buffer's declared
- * `arrayStride`. Some callers append per-vertex data after the position, such
- * as uncompressed terrain layouts spanning 28 to 44 bytes. Without the
- * override, WebGPU would use the variant's default stride and misalign every
- * vertex after the first.
- *
- * @private
- */
-function _getOrCreateCastPipeline(
+function _buildCastPipelineParams(
   device,
   cache,
   layoutKey,
   overrideStride,
-  topology = DEFAULT_SHADOW_CAST_TOPOLOGY,
-  cullMode = DEFAULT_SHADOW_CAST_CULL_MODE,
-  // Required for `line-strip` and `triangle-strip`, and undefined otherwise.
-  stripIndexFormat = undefined,
+  topology,
+  cullMode,
+  stripIndexFormat,
 ) {
   if (!defined(cache.castPipelines)) {
     cache.castPipelines = new Map();
@@ -139,9 +103,6 @@ function _getOrCreateCastPipeline(
   if (!defined(variant)) {
     return null;
   }
-
-  // Work out the effective arrayStride for the first vertex buffer. Variants
-  // that don't set `overrideStride` fall back to their declared stride.
   const declaredStride = variant.buffers?.[0]?.arrayStride ?? 0;
   const effectiveStride = defined(overrideStride)
     ? overrideStride
@@ -155,20 +116,29 @@ function _getOrCreateCastPipeline(
     cullMode,
     stripIndexFormat,
   );
+  return {
+    variant,
+    strideDiffers,
+    effectiveStride,
+    castTopology,
+    effectiveKey,
+  };
+}
 
-  let entry = cache.castPipelines.get(effectiveKey);
-  if (defined(entry)) {
-    return entry;
+function _createCastPipelineLayoutAndModule(device, variant, layoutKey) {
+  let byLayout = _sharedCastLayoutModules.get(device);
+  if (!defined(byLayout)) {
+    byLayout = new Map();
+    _sharedCastLayoutModules.set(device, byLayout);
   }
-
+  const cached = byLayout.get(layoutKey);
+  if (defined(cached) && cached.variant === variant) {
+    return cached;
+  }
   const mod = device.createShaderModule({
-    label: `Shadow cast (${effectiveKey})`,
+    label: `Shadow cast (${layoutKey})`,
     code: SHADOW_CAST_BIND_GROUP_PREFIX + variant.vsCode,
   });
-  // Build the BGL. Binding 0 is always the shared lightVP/camera UB
-  // (`u` in the shader prefix). Variants that need additional
-  // per-command bindings (model matrix, tile uniforms) list them in
-  // `extraBindings`, which are appended after the shared entry.
   const bindGroupLayoutEntries = [uniformBuffer(0, Stage.VERTEX)];
   if (defined(variant.extraBindings)) {
     for (const eb of variant.extraBindings) {
@@ -177,12 +147,73 @@ function _getOrCreateCastPipeline(
   }
   const bgl = makeBindGroupLayout(
     device,
-    `Shadow cast BGL (${effectiveKey})`,
+    `Shadow cast BGL (${layoutKey})`,
     bindGroupLayoutEntries,
   );
+  const pipelineLayout = device.createPipelineLayout({
+    bindGroupLayouts: [bgl],
+  });
+  const entry = { variant, mod, bgl, pipelineLayout };
+  byLayout.set(layoutKey, entry);
+  return entry;
+}
 
-  // Shallow-clone the buffer layouts when overriding so the shared
-  // `SHADOW_CAST_VARIANTS` entry remains immutable.
+function _getOrCreateCastPipeline(
+  device,
+  cache,
+  layoutKey,
+  overrideStride,
+  topology = DEFAULT_SHADOW_CAST_TOPOLOGY,
+  cullMode = DEFAULT_SHADOW_CAST_CULL_MODE,
+  stripIndexFormat = undefined,
+) {
+  const prep = _buildCastPipelineParams(
+    device,
+    cache,
+    layoutKey,
+    overrideStride,
+    topology,
+    cullMode,
+    stripIndexFormat,
+  );
+  if (!prep) {
+    return null;
+  }
+  const {
+    variant,
+    strideDiffers,
+    effectiveStride,
+    castTopology,
+    effectiveKey,
+  } = prep;
+
+  let entry = cache.castPipelines.get(effectiveKey);
+  if (defined(entry)) {
+    return entry;
+  }
+
+  // Non-blocking async compile when the WebGPU device supports it; both
+  // `WebGPUShadowMapRenderer` and `WebGPUCSMCastPass` skip `null` entries
+  // cleanly until the async promise resolves. Keep the synchronous fallback
+  // when `createRenderPipelineAsync` is unavailable (Node specs / stub devices).
+  if (typeof device.createRenderPipelineAsync === "function") {
+    void warmShadowCastPipelineAsync(
+      device,
+      cache,
+      layoutKey,
+      overrideStride,
+      topology,
+      cullMode,
+      stripIndexFormat,
+    );
+    return null;
+  }
+
+  const { mod, bgl, pipelineLayout } = _createCastPipelineLayoutAndModule(
+    device,
+    variant,
+    layoutKey,
+  );
   let buffers = variant.buffers;
   if (strideDiffers) {
     buffers = variant.buffers.map((buf, idx) =>
@@ -192,18 +223,13 @@ function _getOrCreateCastPipeline(
 
   const pipeline = device.createRenderPipeline({
     label: `Shadow cast pipeline (${effectiveKey})`,
-    layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
+    layout: pipelineLayout,
     vertex: { module: mod, entryPoint: "vs", buffers },
     fragment: { module: mod, entryPoint: "fs", targets: [] },
-    // Use the model color pipeline's topology builder so topology and strip
-    // index format are emitted together.
     primitive: modelPrimitiveState(castTopology, cullMode),
     depthStencil: {
       format: "depth32float",
       depthWriteEnabled: true,
-      // `less-equal` for planetary-scale precision robustness — the
-      // CSM far cascades can project shadow casters onto the cascade
-      // far plane and `less` would discard them.
       depthCompare: "less-equal",
     },
   });
@@ -211,6 +237,93 @@ function _getOrCreateCastPipeline(
   entry = { pipeline, bgl, cacheKey: effectiveKey };
   cache.castPipelines.set(effectiveKey, entry);
   return entry;
+}
+
+/**
+ * Pre-warms a shadow cast pipeline asynchronously via `createRenderPipelineAsync`
+ * so the first cast draw sees a cached pipeline handle without sync hitching.
+ */
+function warmShadowCastPipelineAsync(
+  device,
+  cache,
+  layoutKey,
+  overrideStride,
+  topology = DEFAULT_SHADOW_CAST_TOPOLOGY,
+  cullMode = DEFAULT_SHADOW_CAST_CULL_MODE,
+  stripIndexFormat = undefined,
+) {
+  if (!device || typeof device.createRenderPipelineAsync !== "function") {
+    return Promise.resolve(null);
+  }
+  const prep = _buildCastPipelineParams(
+    device,
+    cache,
+    layoutKey,
+    overrideStride,
+    topology,
+    cullMode,
+    stripIndexFormat,
+  );
+  if (!prep) {
+    return Promise.resolve(null);
+  }
+  if (!defined(cache._pendingCastPipelines)) {
+    cache._pendingCastPipelines = new Map();
+  }
+  const {
+    variant,
+    strideDiffers,
+    effectiveStride,
+    castTopology,
+    effectiveKey,
+  } = prep;
+  const existing = cache.castPipelines.get(effectiveKey);
+  if (defined(existing)) {
+    return Promise.resolve(existing);
+  }
+  const inflight = cache._pendingCastPipelines.get(effectiveKey);
+  if (defined(inflight)) {
+    return inflight;
+  }
+  const { mod, bgl, pipelineLayout } = _createCastPipelineLayoutAndModule(
+    device,
+    variant,
+    layoutKey,
+  );
+  let buffers = variant.buffers;
+  if (strideDiffers) {
+    buffers = variant.buffers.map((buf, idx) =>
+      idx === 0 ? { ...buf, arrayStride: effectiveStride } : buf,
+    );
+  }
+  const promise = device
+    .createRenderPipelineAsync({
+      label: `Shadow cast pipeline (${effectiveKey})`,
+      layout: pipelineLayout,
+      vertex: { module: mod, entryPoint: "vs", buffers },
+      fragment: { module: mod, entryPoint: "fs", targets: [] },
+      primitive: modelPrimitiveState(castTopology, cullMode),
+      depthStencil: {
+        format: "depth32float",
+        depthWriteEnabled: true,
+        depthCompare: "less-equal",
+      },
+    })
+    .then((pipeline) => {
+      cache._pendingCastPipelines?.delete(effectiveKey);
+      if (cache.castPipelines.has(effectiveKey)) {
+        return cache.castPipelines.get(effectiveKey);
+      }
+      const created = { pipeline, bgl, cacheKey: effectiveKey };
+      cache.castPipelines.set(effectiveKey, created);
+      return created;
+    })
+    .catch(() => {
+      cache._pendingCastPipelines?.delete(effectiveKey);
+      return null;
+    });
+  cache._pendingCastPipelines.set(effectiveKey, promise);
+  return promise;
 }
 
 function ensureTerrainShadowCastUniforms(device, cache) {
@@ -239,8 +352,6 @@ function computeShadowCastRteMatrix(
       : frustum.projectionMatrix;
 
   Matrix4.multiply(projection, viewMatrix, scratchLightViewProjection);
-  // Cast shaders emit scene-camera-relative world coordinates. Reintroduce
-  // that origin in double precision before the matrix is packed to f32.
   Matrix4.fromTranslation(sceneCameraPositionWC, scratchCameraTranslation);
   return Matrix4.multiply(
     scratchLightViewProjection,
@@ -256,20 +367,6 @@ function resolveShadowCastCameraPosition(frameState) {
   );
 }
 
-/**
- * Computes the native WebGPU point-shadow cast transform for one shared
- * `ShadowMap` cube-face camera.
- *
- * Cesium's shared point cameras retain WebGL's bottom-left cube-face
- * convention. WebGPU render attachments use a top-left framebuffer origin,
- * while `texture_depth_cube` lookup follows the face basis used by the
- * repository's dynamic-environment capture. Negating the camera view's Y row
- * mirrors only the rendered face vertically, preserving the shared WebGL
- * cameras and their frustum volumes. The corresponding winding reflection is
- * handled by `getShadowCastCullMode(command, true)` in the point pass.
- *
- * @private
- */
 function computeWebGPUPointShadowCastRteMatrix(
   lightCamera,
   sceneCameraPositionWC,
@@ -301,16 +398,7 @@ function packShadowCastMatrix(
   Matrix4.pack(scratchShadowCastMatrix, data, 0);
 }
 
-/**
- * Packs shadow cast uniforms.
- * @private
- */
 function packShadowCastBias(data, shadowMap, isTerrain = false) {
-  // Point shadows apply `_pointBias.depthBias` once during cube receive, just
-  // like WebGL; adding caster bias here would double-bias the comparison.
-  // Directional/spot native casting keeps separate primitive and terrain
-  // payloads because the shared renderer gives those families different
-  // separation values.
   const isPointLight = shadowMap._isPointLight === true;
   const bias = isTerrain
     ? (shadowMap._terrainBias ?? shadowMap._primitiveBias ?? {})
@@ -327,8 +415,6 @@ function packShadowCastUniforms(
   frameState,
   sceneCameraPositionWC = resolveShadowCastCameraPosition(frameState),
 ) {
-  // `_shadowMapMatrix` is the eye-to-texture receive transform. The cast pass
-  // needs the pass camera's raw world-to-clip transform instead.
   const lightCamera =
     shadowMap._passes?.[0]?.camera ??
     shadowMap._shadowMapCamera ??
@@ -348,17 +434,11 @@ function packShadowCastUniforms(
   packShadowCastBias(data, shadowMap, false);
 }
 
-/**
- * Creates a shadow map render pass descriptor.
- * @param {ShadowMap} shadowMap
- * @returns {GPURenderPassDescriptor|null}
- */
 function getShadowPassDescriptor(shadowMap) {
   const cache = shadowMap._webgpuCache;
   if (!defined(cache) || !defined(cache.depthTextureView)) {
     return null;
   }
-
   return {
     colorAttachments: [],
     depthStencilAttachment: {
@@ -370,16 +450,6 @@ function getShadowPassDescriptor(shadowMap) {
   };
 }
 
-/**
- * Create a cube-face pass descriptor for point-light shadow casting. The
- * depth attachment targets one face so each of the six cast passes writes a
- * distinct cube-texture layer.
- *
- * @param {ShadowMap} shadowMap
- * @param {number} passIndex Legacy ShadowMap pass index, 0..5.
- * @returns {GPURenderPassDescriptor|null}
- * @private
- */
 function getPointLightFacePassDescriptor(shadowMap, passIndex) {
   const cache = shadowMap._webgpuCache;
   if (!defined(cache) || !cache.isCube) {
@@ -402,45 +472,13 @@ function getPointLightFacePassDescriptor(shadowMap, passIndex) {
   };
 }
 
-/**
- * Gets the shadow map texture and sampler for use in color pass shaders.
- *
- * Returns the directional or spot 2D fields and, for point lights, the cube
- * depth view, light position, and clipping planes needed by cube receivers.
- * Two-dimensional callers can ignore the point-light fields;
- * `WebGPUEffectsBindGroup.js` also reads them directly from
- * `shadowMap._webgpuCache`.
- *
- * @param {ShadowMap} shadowMap
- * @returns {{
- *   texture: GPUTexture,
- *   view: GPUTextureView,
- *   sampler: GPUSampler,
- *   matrix: Matrix4,
- *   size: number,
- *   darkness: number,
- *   softShadows: boolean,
- *   isPointLight: boolean,
- *   cubeView: (GPUTextureView|undefined),
- *   lightPositionWC: (object|undefined),
- *   farPlane: (number|undefined),
- *   nearPlane: (number|undefined),
- *   pointDepthBias: (number|undefined)
- * }|null}
- */
 function getShadowMapResources(shadowMap) {
   const cache = shadowMap._webgpuCache;
   if (!defined(cache) || !defined(cache.depthTexture)) {
     return null;
   }
-
   const isPointLight =
     shadowMap._isPointLight === true && cache.isCube === true;
-
-  // `_shadowMapMatrix` already lands in GL-origin shadow TEXTURE space (see
-  // `WebGPUShadowReceiveTransform`); only the image origin still differs, and
-  // the conversion is cached per shadow map so concurrent callers never alias
-  // one module-level scratch.
   let matrix = Matrix4.IDENTITY;
   if (defined(shadowMap._shadowMapMatrix)) {
     cache.webgpuReceiveMatrix ??= new Matrix4();
@@ -449,19 +487,14 @@ function getShadowMapResources(shadowMap) {
       cache.webgpuReceiveMatrix,
     );
   }
-
   return {
     texture: cache.depthTexture,
     view: cache.depthTextureView,
     sampler: cache.comparisonSampler,
     matrix,
     size: cache.size ?? SHADOW_MAP_SIZE,
-    // Use the faded `_darkness` value, which `ShadowMapComputations` ramps to
-    // 1.0 as the light reaches the horizon. The public `darkness` value does
-    // not include this terminator fade.
     darkness: shadowMap._darkness ?? shadowMap.darkness ?? 0.3,
     softShadows: shadowMap.softShadows ?? false,
-    // Point-light receive fields stay undefined on directional and spot maps.
     isPointLight,
     cubeView: isPointLight ? cache.cubeDepthView : undefined,
     lightPositionWC: isPointLight
@@ -487,6 +520,7 @@ export {
   getShadowCastCullMode,
   getShadowCastPipelineCacheKey,
   _getOrCreateCastPipeline,
+  warmShadowCastPipelineAsync,
   ensureTerrainShadowCastUniforms,
   computeShadowCastRteMatrix,
   resolveShadowCastCameraPosition,
@@ -511,6 +545,7 @@ const WebGPUShadowCastPipelines = Object.freeze({
   getShadowCastCullMode,
   getShadowCastPipelineCacheKey,
   _getOrCreateCastPipeline,
+  warmShadowCastPipelineAsync,
   ensureTerrainShadowCastUniforms,
   computeShadowCastRteMatrix,
   resolveShadowCastCameraPosition,

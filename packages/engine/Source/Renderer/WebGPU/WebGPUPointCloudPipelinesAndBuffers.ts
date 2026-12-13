@@ -6,9 +6,10 @@ import {
 } from "@cesium/core";
 import { gpuData } from "./webgpuTypeHelpers.js";
 import type { WebGPUPointCloudLODProcessorInstance } from "./WebGPUPointCloudLODProcessor.js";
-import { ShaderSourceId } from "./WebGPUShaderDefines.js";
-// Scene-FB target helper.
+import { ShaderDefineExt2, ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
+import { createQuadVB } from "./WebGPUUnitGeometryCache.js";
+import { resolveSceneDepthStencil } from "./WebGPUDepthConfig.js";
 import { getAvailableFrameCommandEncoder } from "./WebGPUFrameCommandEncoder.js";
 import type {
   WebGPURenderPipelineCache,
@@ -20,6 +21,7 @@ import { getWebGPUPointCloudSharedLayouts } from "./WebGPUPointCloudSharedLayout
 import {
   POINT_CLOUD_WGSL,
   getPointCloudShaderModuleCache,
+  preprocessPointCloudWGSL,
 } from "./WebGPUPointCloudShaders.js";
 
 /** Record a point-cloud buffer copy on the frame encoder when available. */
@@ -246,6 +248,33 @@ interface PointCloudCache {
   // Same marker for the LOD storage-path prev buffer (`lodPrevInstanceBuffer`),
   // which has its own independent realloc lifecycle.
   lodPrevBufferRevision: number | undefined;
+  atomicSplatDispatcher?:
+    | import("./WebGPUPointCloudSplatDispatcher.js").WebGPUPointCloudSplatDispatcher
+    | null;
+  atomicSplatPosHigh?: Float32Array | null;
+  atomicSplatPosLow?: Float32Array | null;
+  atomicSplatPackedColors?: Uint32Array | null;
+  atomicSplatRevision?: number;
+  atomicSplatHighlightKey?: string;
+  atomicSplatOutput?:
+    | import("./WebGPUPointCloudSplatDispatcher.js").PointCloudAtomicSplatOutput
+    | null;
+  atomicSplatCompositeCommand?: CesiumAnyDrawCommand | null;
+  atomicSplatDispatches?: number;
+  auxInstanceBuffer?: GPUBuffer | null;
+  auxRevisionKey?: string;
+  hasAuxAttrs?: boolean;
+  styleTranslucent?: boolean;
+  shaderCode?: string | null;
+  pickColorBuffer?: GPUBuffer | null;
+  pickColorRevision?: string;
+  pickPipeline?: GPURenderPipeline | null;
+  pickPipelinePending?: boolean;
+  pickCommand?: CesiumAnyDrawCommand | null;
+  ownedPickId?: {
+    color?: { red: number; green: number; blue: number; alpha: number };
+    destroy?: () => void;
+  } | null;
 }
 
 /**
@@ -273,16 +302,6 @@ export interface PointCloudEDLSource {
 
 const scratchEncoded = { high: new Cartesian3(), low: new Cartesian3() };
 
-function createQuadVB(device: GPUDevice): GPUBuffer {
-  const verts = new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]);
-  const buf = device.createBuffer({
-    size: verts.byteLength,
-    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-  });
-  device.queue.writeBuffer(buf, 0, gpuData(verts));
-  return buf;
-}
-
 /**
  * Build the cache-friendly descriptor for the default-path PointCloud
  * pipeline. The actual `GPURenderPipeline` materializes through
@@ -297,61 +316,88 @@ function buildPipelineDescriptor(
   sampleCount: number,
   translucent: boolean,
   sharedLayouts: ReturnType<typeof getWebGPUPointCloudSharedLayouts>,
+  hasAuxAttrs = false,
 ): {
   descriptor: WebGPURenderPipelineDescriptor;
   shaderModule: GPUShaderModule;
   bgl: GPUBindGroupLayout;
+  shaderCode: string;
 } {
   const moduleCache = getPointCloudShaderModuleCache(device);
+  const ext2 = hasAuxAttrs ? ShaderDefineExt2.POINT_CLOUD_HAS_AUX_ATTRS : 0;
+  const shaderCode = preprocessPointCloudWGSL(hasAuxAttrs);
   const shaderModule = moduleCache.getOrCreate(
     ShaderSourceId.POINT_CLOUD,
     POINT_CLOUD_WGSL,
     0,
-    "PointCloud shader",
+    hasAuxAttrs ? "PointCloud shader (aux)" : "PointCloud shader",
+    0,
+    0,
+    0,
+    ext2,
   );
   const bgl = sharedLayouts.uniformBindGroupLayout;
+  const vertexBuffers: GPUVertexBufferLayout[] = [
+    {
+      arrayStride: 8,
+      stepMode: "vertex" as GPUVertexStepMode,
+      attributes: [
+        {
+          shaderLocation: 0,
+          offset: 0,
+          format: "float32x2" as GPUVertexFormat,
+        },
+      ],
+    },
+    {
+      arrayStride: 40,
+      stepMode: "instance" as GPUVertexStepMode,
+      attributes: [
+        {
+          shaderLocation: 1,
+          offset: 0,
+          format: "float32x3" as GPUVertexFormat,
+        },
+        {
+          shaderLocation: 2,
+          offset: 12,
+          format: "float32x3" as GPUVertexFormat,
+        },
+        {
+          shaderLocation: 3,
+          offset: 24,
+          format: "float32x4" as GPUVertexFormat,
+        },
+      ],
+    },
+  ];
+  if (hasAuxAttrs) {
+    vertexBuffers.push({
+      arrayStride: 32,
+      stepMode: "instance" as GPUVertexStepMode,
+      attributes: [
+        {
+          shaderLocation: 4,
+          offset: 0,
+          format: "float32x4" as GPUVertexFormat,
+        },
+        {
+          shaderLocation: 5,
+          offset: 16,
+          format: "float32x4" as GPUVertexFormat,
+        },
+      ],
+    });
+  }
   const descriptor: WebGPURenderPipelineDescriptor = {
     name: `PointCloud pipeline [${format}/ms=${sampleCount}/${
       translucent ? "translucent" : "opaque"
-    }]`,
+    }${hasAuxAttrs ? "/aux" : ""}]`,
     layout: sharedLayouts.defaultPipelineLayout,
     vertex: {
       module: shaderModule,
       entryPoint: "vertexMain",
-      buffers: [
-        {
-          arrayStride: 8,
-          stepMode: "vertex" as GPUVertexStepMode,
-          attributes: [
-            {
-              shaderLocation: 0,
-              offset: 0,
-              format: "float32x2" as GPUVertexFormat,
-            },
-          ],
-        },
-        {
-          arrayStride: 40,
-          stepMode: "instance" as GPUVertexStepMode,
-          attributes: [
-            {
-              shaderLocation: 1,
-              offset: 0,
-              format: "float32x3" as GPUVertexFormat,
-            },
-            {
-              shaderLocation: 2,
-              offset: 12,
-              format: "float32x3" as GPUVertexFormat,
-            },
-            {
-              shaderLocation: 3,
-              offset: 24,
-              format: "float32x4" as GPUVertexFormat,
-            },
-          ],
-        },
-      ],
+      buffers: vertexBuffers,
     },
     fragment: {
       module: shaderModule,
@@ -378,7 +424,7 @@ function buildPipelineDescriptor(
     // dropping every point-cloud draw.
     multisample: sampleCount > 1 ? { count: sampleCount } : undefined,
   };
-  return { descriptor, shaderModule, bgl };
+  return { descriptor, shaderModule, bgl, shaderCode };
 }
 
 /**
@@ -473,6 +519,7 @@ function buildVelocityPipelineDescriptor(
  * @private
  */
 function _pcDescriptorToGPU(
+  device: GPUDevice,
   d: WebGPURenderPipelineDescriptor,
 ): GPURenderPipelineDescriptor {
   return {
@@ -482,16 +529,18 @@ function _pcDescriptorToGPU(
       module: d.vertex.module,
       entryPoint: d.vertex.entryPoint,
       buffers: d.vertex.buffers,
+      ...(d.vertex.constants ? { constants: d.vertex.constants } : {}),
     },
     fragment: d.fragment
       ? {
           module: d.fragment.module,
           entryPoint: d.fragment.entryPoint,
           targets: d.fragment.targets,
+          ...(d.fragment.constants ? { constants: d.fragment.constants } : {}),
         }
       : undefined,
     primitive: d.primitive,
-    depthStencil: d.depthStencil,
+    depthStencil: resolveSceneDepthStencil(device, d.depthStencil),
     multisample: d.multisample,
   };
 }
@@ -544,7 +593,7 @@ function tryResolvePointCloudPipeline(
     return null;
   }
   entry.pipeline = device.createRenderPipeline(
-    _pcDescriptorToGPU(entry.descriptor),
+    _pcDescriptorToGPU(device, entry.descriptor),
   );
   entry.pending = false;
   return entry.pipeline;
@@ -789,9 +838,11 @@ function packUniforms(
   pointSize: number,
   highlightColor: { red: number; green: number; blue: number; alpha: number },
   data: Float32Array,
+  normalShading = false,
 ): Float32Array {
-  // 304-byte layout: current RTE snapshot, draw controls, previous RTE
-  // snapshot, current model (fog only), log/highlight, previous encoded camera.
+  // 384-byte layout: current RTE snapshot, draw controls, previous RTE
+  // snapshot, current model, log/highlight, previous encoded camera,
+  // directional light/normalShading, and mvRelativeToEye.
   const currentRte = rteHistory.current;
   const previousRte = rteHistory.previous;
   Matrix4.pack(currentRte.mvpRelativeToEye, data, 0);
@@ -853,12 +904,33 @@ function packUniforms(
   data[73] = previousRte.encodedCameraLow.y;
   data[74] = previousRte.encodedCameraLow.z;
   data[75] = 0.0;
+  const lightDir =
+    (
+      uniformState as {
+        lightDirectionWC?: { x: number; y: number; z: number };
+        sunDirectionWC?: { x: number; y: number; z: number };
+      }
+    ).lightDirectionWC ??
+    (uniformState as { sunDirectionWC?: { x: number; y: number; z: number } })
+      .sunDirectionWC;
+  data[76] = lightDir?.x ?? 0.0;
+  data[77] = lightDir?.y ?? 0.0;
+  data[78] = lightDir?.z ?? 1.0;
+  data[79] = normalShading ? 1.0 : 0.0;
+  const mvRte =
+    (currentRte as { mvRelativeToEye?: Matrix4 }).mvRelativeToEye ??
+    Matrix4.IDENTITY;
+  Matrix4.pack(mvRte, data, 80);
   return data;
 }
 
-function isPointCloudTranslucent(pointCloud: PointCloudLike): boolean {
+function isPointCloudTranslucent(
+  pointCloud: PointCloudLike,
+  styleTranslucent = false,
+): boolean {
   return (
     pointCloud._isTranslucent === true ||
+    styleTranslucent === true ||
     (pointCloud._constantColor?.alpha ?? 1.0) < 1.0 ||
     (pointCloud._highlightColor?.alpha ?? 1.0) < 1.0
   );

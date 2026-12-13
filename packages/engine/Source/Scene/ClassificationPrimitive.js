@@ -498,6 +498,9 @@ class ClassificationPrimitive {
       : frameState.context.getFeatureRenderer(
           FeatureRendererKey.CLASSIFICATION_PRIMITIVE,
         );
+    if (fr) {
+      this._featureRenderer = fr;
+    }
     if (fr?.createCommands) {
       const result = fr.createCommands(this, frameState);
       // Push ONLY color commands. The depth-sample classifier attaches its
@@ -521,6 +524,9 @@ class ClassificationPrimitive {
         }
       } else if (result?.colorCommand) {
         frameState.commandList.push(result.colorCommand);
+      }
+      if (result?.ignoreShowCommand && frameState.invertClassification) {
+        frameState.commandList.push(result.ignoreShowCommand);
       }
     }
 
@@ -599,6 +605,12 @@ class ClassificationPrimitive {
     // Derived programs, destroyed above if they existed.
     this._spPick2D = undefined;
     this._spColor2D = undefined;
+    if (
+      defined(this._featureRenderer) &&
+      defined(this._featureRenderer.destroy)
+    ) {
+      this._featureRenderer.destroy(this);
+    }
     return destroyObject(this);
   }
 

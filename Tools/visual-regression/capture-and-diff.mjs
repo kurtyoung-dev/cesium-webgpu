@@ -119,6 +119,7 @@ export function parseArgs(argv) {
     // scenes.json hard-codes — which is the port this override exists to escape.
     else if (a === "--served-base") args.servedBase = argv[++i] ?? "";
     else if (a === "--show-pane-status") args.showPaneStatus = true;
+    else if (a === "--pin-clock") args.pinClock = argv[++i] ?? "";
     else if (a === "--confirm-baseline-promotion") {
       args.confirmBaselinePromotion = true;
     } else if (a === "--update-rationale") {
@@ -737,7 +738,7 @@ async function writeRGBAPng(filePath, capture) {
   await fs.writeFile(filePath, png);
 }
 
-async function applyScene(page, scene, settleFrames) {
+async function applyScene(page, scene, settleFrames, options = {}) {
   // Batch 224 — optional setup script that runs in the page context
   // before the camera is positioned. Used for synthetic high-density
   // scenes that procedurally generate test geometry. The script
@@ -781,6 +782,19 @@ async function applyScene(page, scene, settleFrames) {
       setCam(window.webgpuViewer);
     }, scene.camera);
   }
+  if (options.pinClock) {
+    await page.evaluate((iso) => {
+      const C = window.Cesium;
+      if (!C) return;
+      const targetTime = C.JulianDate.fromIso8601(iso);
+      for (const viewer of [window.webglViewer, window.webgpuViewer]) {
+        if (viewer?.clock) {
+          viewer.clock.currentTime = C.JulianDate.clone(targetTime);
+          viewer.clock.shouldAnimate = false;
+        }
+      }
+    }, options.pinClock);
+  }
   // Sync-1144 hardening: a camera move invalidates the loaded tile
   // set, and the fixed rAF settle below undershoots when tiles (or a
   // cold WebGPU pipeline cache) are slow. Wait for both quadtrees to
@@ -821,6 +835,16 @@ async function applyScene(page, scene, settleFrames) {
 
 async function main() {
   const args = parseArgs(process.argv);
+  if (args.pinClock !== undefined) {
+    const trimmedClock = String(args.pinClock).trim();
+    if (!trimmedClock || Number.isNaN(Date.parse(trimmedClock))) {
+      console.error(
+        `[visual-regression] --pin-clock must be a valid ISO-8601 timestamp; got ${JSON.stringify(args.pinClock)}`,
+      );
+      process.exit(2);
+    }
+    args.pinClock = trimmedClock;
+  }
   const promotionRequest = validatePromotionRequest(args);
   if (!Number.isFinite(args.threshold) || args.threshold < 0) {
     console.error("--threshold must be a non-negative number");
@@ -949,45 +973,49 @@ async function main() {
   // fired before terrain arrived (stars-only "black globe" false
   // FAIL). Now require globe.tilesLoaded on BOTH viewers AND ≥16
   // non-black center pixels, with a longer timeout for cold starts.
+  // Wait for both globes to report tilesLoaded and valid canvas dimensions,
+  // then synchronize on 3 completed postRender passes per viewer (avoids
+  // reading WebGPU swapchain textures outside a render pass).
   await page.waitForFunction(
     () => {
       function globeReady(viewer) {
-        if (!viewer?.scene?.canvas) return false;
+        const c = viewer?.scene?.canvas;
+        if (!c || c.width <= 0 || c.height <= 0) return false;
         if (viewer.scene.globe && viewer.scene.globe.tilesLoaded !== true) {
           return false;
         }
-        const c = viewer.scene.canvas;
-        try {
-          const off = new OffscreenCanvas(32, 32);
-          const ctx = off.getContext("2d");
-          // Sample center 32×32 to keep this cheap.
-          ctx.drawImage(
-            c,
-            (c.width - 32) / 2,
-            (c.height - 32) / 2,
-            32,
-            32,
-            0,
-            0,
-            32,
-            32,
-          );
-          const d = ctx.getImageData(0, 0, 32, 32).data;
-          let lit = 0;
-          for (let i = 0; i < d.length; i += 4) {
-            if (d[i] | d[i + 1] | d[i + 2]) lit++;
-          }
-          // A globe fills the center; a starfield leaves it ~black.
-          return lit >= 16;
-        } catch {
-          return false;
-        }
+        return true;
       }
       return globeReady(window.webglViewer) && globeReady(window.webgpuViewer);
     },
     null,
     { timeout: 120_000 },
   );
+  await page.evaluate(async () => {
+    const waitPostRender = (viewer, minFrames) =>
+      new Promise((resolve) => {
+        const scene = viewer?.scene;
+        if (!scene?.postRender) {
+          resolve({ skipped: true, frames: 0 });
+          return;
+        }
+        let frames = 0;
+        const onPostRender = () => {
+          if ((scene.frameState?.frameNumber ?? 0) > 0) {
+            frames++;
+          }
+          if (frames >= minFrames) {
+            scene.postRender.removeEventListener(onPostRender);
+            resolve({ skipped: false, frames });
+          }
+        };
+        scene.postRender.addEventListener(onPostRender);
+      });
+    await Promise.all([
+      waitPostRender(window.webglViewer, 3),
+      waitPostRender(window.webgpuViewer, 3),
+    ]);
+  });
 
   const environment = await collectRunEnvironment(browser, page, args.browser);
   const report = {
@@ -1037,7 +1065,9 @@ async function main() {
     console.log(`[visual-regression] scene: ${scene.name}`);
     // Round 5, K5-5: a setup may pin the clock; the next scene gets it back.
     const clockBefore = await page.evaluate(snapshotSceneClockInPage);
-    const appliedScene = await applyScene(page, scene, cfg.settleFrames);
+    const appliedScene = await applyScene(page, scene, cfg.settleFrames, {
+      pinClock: args.pinClock,
+    });
     const cap = await captureCanvases(page, {
       showPaneStatus: args.showPaneStatus,
     });

@@ -87,6 +87,15 @@ function urlFromScript(script) {
   return URL.createObjectURL(blob);
 }
 
+let _cachedEmbeddedWorkersBlobUrl;
+
+function getEmbeddedWorkersBlobUrl(embeddedScript) {
+  if (!defined(_cachedEmbeddedWorkersBlobUrl)) {
+    _cachedEmbeddedWorkersBlobUrl = urlFromScript(embeddedScript);
+  }
+  return _cachedEmbeddedWorkersBlobUrl;
+}
+
 function createWorker(url) {
   // Detect whether `url` is a full URI (has scheme) or a bare module ID.
   let isUri = false;
@@ -126,13 +135,27 @@ function createWorker(url) {
 
   /* global CESIUM_WORKERS */
   if (!isUri && typeof CESIUM_WORKERS !== "undefined") {
-    // If the workers are embedded, create a shim worker from the embedded script data
+    // Cache a single page-lifetime Blob URL for the embedded CESIUM_WORKERS
+    // registry instead of re-creating a multi-MB Blob per worker instance.
+    const embeddedUrl = getEmbeddedWorkersBlobUrl(CESIUM_WORKERS);
     const script = `
-      importScripts("${urlFromScript(CESIUM_WORKERS)}");
+      importScripts("${embeddedUrl}");
       CesiumWorkers["${moduleID}"]();
     `;
     workerPath = urlFromScript(script);
-    return new Worker(workerPath, options);
+    const worker = new Worker(workerPath, options);
+    const URLApi = window.URL || window.webkitURL;
+    const revokeShim = () => {
+      if (workerPath && typeof URLApi?.revokeObjectURL === "function") {
+        URLApi.revokeObjectURL(workerPath);
+        workerPath = undefined;
+      }
+      worker.removeEventListener("message", revokeShim);
+      worker.removeEventListener("error", revokeShim);
+    };
+    worker.addEventListener("message", revokeShim);
+    worker.addEventListener("error", revokeShim);
+    return worker;
   }
 
   workerPath = url;
@@ -208,7 +231,6 @@ async function getWebAssemblyLoaderConfig(processor, wasmOptions) {
   }
 
   config.wasmBinaryFile = buildModuleUrl(wasmOptions.wasmBinaryFile);
-
   if (
     wasmOptions.compileStreaming === true &&
     typeof WebAssembly === "object" &&
@@ -231,9 +253,8 @@ async function getWebAssemblyLoaderConfig(processor, wasmOptions) {
       // Fall back to ArrayBuffer fetch + compile when streaming MIME or scheme is unsupported.
     }
   }
-
   config.wasmBinary = await fetchWebAssemblyBinary(config.wasmBinaryFile);
-  if (processor._compileOnMainThread) {
+  if (processor._compileOnMainThread || wasmOptions.compileStreaming === true) {
     const compiledModule = await compileWasmModuleCached(
       config.wasmBinaryFile,
       config.wasmBinary,
@@ -450,13 +471,44 @@ class TaskProcessor {
         transferableObjects = [binary];
       }
 
-      worker.postMessage(
-        {
-          canTransferArrayBuffer: canTransfer,
-          parameters: { webAssemblyConfig: wasmConfig },
-        },
-        transferableObjects,
-      );
+      const initMessage = {
+        canTransferArrayBuffer: canTransfer,
+        parameters: { webAssemblyConfig: wasmConfig },
+      };
+      try {
+        worker.postMessage(initMessage, transferableObjects);
+      } catch (err) {
+        // Fallback when structured-cloning precompiled WebAssembly.Module fails across worker realms.
+        if (err?.name === "DataCloneError" && defined(wasmConfig.wasmModule)) {
+          this._secondaryWasmConfig.wasmModule = undefined;
+          let fallbackBinary = wasmConfig.wasmBinary;
+          let fallbackTransfers = transferableObjects;
+          if (!defined(fallbackBinary) && defined(wasmConfig.wasmBinaryFile)) {
+            fallbackBinary = await fetchWebAssemblyBinary(
+              wasmConfig.wasmBinaryFile,
+            );
+            this._secondaryWasmConfig.wasmBinary = fallbackBinary;
+            if (defined(fallbackBinary) && canTransfer) {
+              fallbackTransfers = [fallbackBinary];
+            }
+          }
+          worker.postMessage(
+            {
+              canTransferArrayBuffer: canTransfer,
+              parameters: {
+                webAssemblyConfig: {
+                  ...wasmConfig,
+                  wasmBinary: fallbackBinary,
+                  wasmModule: undefined,
+                },
+              },
+            },
+            fallbackTransfers,
+          );
+        } else {
+          throw err;
+        }
+      }
 
       return promise;
     };
@@ -587,9 +639,9 @@ function initializeSecondaryWorker(processor, worker) {
       !defined(secondaryConfig.wasmModule) &&
       defined(secondaryConfig.wasmBinaryFile)
     ) {
-      const arrayBuffer = await Resource.fetchArrayBuffer({
-        url: secondaryConfig.wasmBinaryFile,
-      });
+      const arrayBuffer = await fetchWebAssemblyBinary(
+        secondaryConfig.wasmBinaryFile,
+      );
       const compiledModule = processor._compileOnMainThread
         ? await compileWasmModuleCached(
             secondaryConfig.wasmBinaryFile,
@@ -740,15 +792,36 @@ function runTaskOnWorker(
       // a pool posts to the worker it chose.
       const target =
         processor._maximumWorkers === 1 ? processor._worker : worker;
-      target.postMessage(
-        {
-          id: id,
-          baseUrl: buildModuleUrl.getCesiumBaseUrl().url,
-          parameters: parameters,
-          canTransferArrayBuffer: canTransfer,
-        },
-        transferableObjects,
-      );
+      const taskMessage = {
+        id: id,
+        baseUrl: buildModuleUrl.getCesiumBaseUrl().url,
+        parameters: parameters,
+        canTransferArrayBuffer: canTransfer,
+      };
+      try {
+        target.postMessage(taskMessage, transferableObjects);
+      } catch (err) {
+        if (
+          err?.name === "DataCloneError" &&
+          defined(parameters?.webAssemblyConfig?.wasmModule)
+        ) {
+          target.postMessage(
+            {
+              ...taskMessage,
+              parameters: {
+                ...parameters,
+                webAssemblyConfig: {
+                  ...parameters.webAssemblyConfig,
+                  wasmModule: undefined,
+                },
+              },
+            },
+            transferableObjects,
+          );
+        } else {
+          throw err;
+        }
+      }
     })
     // A probe that rejects, or a `postMessage` that throws on an uncloneable
     // parameter, settles the task the way the await used to. No listener has
@@ -805,4 +878,9 @@ TaskProcessor._defaultWorkerModulePrefix = "Workers/";
 TaskProcessor._workerModulePrefix = TaskProcessor._defaultWorkerModulePrefix;
 TaskProcessor._canTransferArrayBuffer = undefined;
 TaskProcessor._wasmModuleCache = new Map();
+TaskProcessor._warmUpTransferCapability = () => {
+  if (typeof Worker !== "undefined") {
+    void canTransferArrayBuffer();
+  }
+};
 export default TaskProcessor;

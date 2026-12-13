@@ -43,6 +43,8 @@ import {
   sampler,
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
+import { createRenderPipelinePreferAsync } from "./WebGPUPostProcessEffects.js";
+import { isDeviceReverseZ } from "./WebGPUDeviceInvalidationBus.js";
 
 const DEPTH_OVERLAY_WGSL = /* wgsl */ `
 struct Uniforms {
@@ -55,7 +57,7 @@ struct Uniforms {
   window: vec4<f32>,
 };
 
-@group(0) @binding(0) var depthTexture: texture_depth_2d;
+@group(0) @binding(0) var depthTexture: texture_2d<f32>;
 @group(0) @binding(1) var depthSampler: sampler;
 @group(0) @binding(2) var<uniform> u: Uniforms;
 
@@ -78,9 +80,11 @@ fn vertexMain(@builtin(vertex_index) vid: u32) -> VertexOutput {
   return output;
 }
 
-fn linearizeDepth(rawDepth: f32, near: f32, far: f32) -> f32 {
-  // Standard reverse of the perspective projection's z mapping.
-  // Returns world-space distance from near plane.
+fn linearizeDepth(rawDepth: f32, near: f32, far: f32, isReverseZ: bool) -> f32 {
+  if (isReverseZ) {
+    let ratio = near / max(far, near + 1.0e-6);
+    return near / max(ratio + rawDepth * (1.0 - ratio), 1.0e-12);
+  }
   let denom = far - rawDepth * (far - near);
   return (near * far) / max(denom, 1e-6);
 }
@@ -104,26 +108,17 @@ fn turbo(tIn: f32) -> vec3<f32> {
 
 @fragment
 fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
-  // textureSampleLevel on a depth texture returns f32 directly.
-  // NOTE: depth textures require the level parameter to be i32 / u32 —
-  // abstract-float 0.0 is rejected by naga with a "no matching call"
-  // error. Use 0i explicitly.
-  let raw = textureSampleLevel(depthTexture, depthSampler, input.uv, 0i);
+  let raw = textureSampleLevel(depthTexture, depthSampler, input.uv, 0.0).r;
   let near = u.params.x;
   let far = u.params.y;
   let mode = u.params.z;
+  let isReverseZ = u.params.w > 0.5;
 
-  // Pixels at exactly 1.0 (or within floating-point epsilon of it) were
-  // never drawn this frame — tint them magenta so they're visually
-  // distinct from "drawn but far". If you see large magenta regions,
-  // that's content that lives in a different frustum than the one whose
-  // depth ended up in the buffer (see WebGPUSceneRenderer's debug bypass
-  // of the inter-frustum clear).
-  if (raw >= 0.99999) {
+  if (select(raw >= 0.99999, raw <= 1.0e-7, isReverseZ)) {
     return vec4<f32>(0.5, 0.0, 0.5, 1.0);
   }
 
-  let linear = linearizeDepth(raw, near, far);
+  let linear = linearizeDepth(raw, near, far, isReverseZ);
 
   // ── WINDOWED modes (3 = turbo, 4 = grayscale) ──
   // Map the linear-eye-z band [windowMin, windowMax] across the FULL output
@@ -162,7 +157,8 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
   // puts it in [0, 1e-3]; pow(., 0.15) stretches the tail across the
   // full visible range so precision tiers near the far plane become
   // readable.
-  let rawStretch = pow(clamp(1.0 - raw, 0.0, 1.0), 0.15);
+  let farTail = select(1.0 - raw, raw, isReverseZ);
+  let rawStretch = pow(clamp(farTail, 0.0, 1.0), 0.15);
 
   // Mode selector:
   //   0 = log-linearized grayscale (default, most useful)
@@ -185,6 +181,7 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
 export class WebGPUDebugDepthOverlay {
   private _device: GPUDevice | null = null;
   private _pipeline: GPURenderPipeline | null = null;
+  private _pipelineEpoch = 0;
   private _bindGroupLayout: GPUBindGroupLayout | null = null;
   private _sampler: GPUSampler | null = null;
   private _uniformBuffer: GPUBuffer | null = null;
@@ -213,15 +210,13 @@ export class WebGPUDebugDepthOverlay {
       code: DEPTH_OVERLAY_WGSL,
     });
 
-    // Depth textures require sampleType: "depth" — they are NOT
-    // compatible with the "float" sampleType used by the production
-    // post-process pipeline. The "non-filtering" sampler type pairs with
-    // "depth" sample type; "filtering" causes a validation error.
+    // `unfilterable-float` paired with `"non-filtering"` matches both
+    // single-sample depth-only views and the MSAA `r32float` depth-resolve view.
     this._bindGroupLayout = makeBindGroupLayout(
       device,
       "DebugDepthOverlay BGL",
       [
-        texture(0, Stage.FRAGMENT, { sampleType: "depth" }),
+        texture(0, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
         sampler(1, Stage.FRAGMENT, "non-filtering"),
         uniformBuffer(2, Stage.FRAGMENT),
       ],
@@ -232,17 +227,27 @@ export class WebGPUDebugDepthOverlay {
       bindGroupLayouts: [this._bindGroupLayout],
     });
 
-    this._pipeline = device.createRenderPipeline({
-      label: "DebugDepthOverlay Pipeline",
-      layout: pipelineLayout,
-      vertex: { module: shaderModule, entryPoint: "vertexMain" },
-      fragment: {
-        module: shaderModule,
-        entryPoint: "fragmentMain",
-        targets: [{ format: canvasFormat }],
+    const epoch = ++this._pipelineEpoch;
+    this._pipeline = null;
+    createRenderPipelinePreferAsync(
+      device,
+      {
+        label: "DebugDepthOverlay Pipeline",
+        layout: pipelineLayout,
+        vertex: { module: shaderModule, entryPoint: "vertexMain" },
+        fragment: {
+          module: shaderModule,
+          entryPoint: "fragmentMain",
+          targets: [{ format: canvasFormat }],
+        },
+        primitive: { topology: "triangle-list" },
       },
-      primitive: { topology: "triangle-list" },
-    });
+      (p) => {
+        if (this._pipelineEpoch === epoch) {
+          this._pipeline = p;
+        }
+      },
+    );
 
     this._sampler = device.createSampler({
       label: "DebugDepthOverlay Sampler",
@@ -290,7 +295,7 @@ export class WebGPUDebugDepthOverlay {
     this._uniformData[0] = near;
     this._uniformData[1] = far;
     this._uniformData[2] = mode;
-    this._uniformData[3] = 0;
+    this._uniformData[3] = isDeviceReverseZ(this._device) === true ? 1 : 0;
     this._uniformData[4] = windowMin;
     this._uniformData[5] = windowMax;
     this._uniformData[6] = useTurbo ? 1 : 0;
@@ -326,7 +331,10 @@ export class WebGPUDebugDepthOverlay {
   }
 
   destroy(): void {
-    if (this._isDestroyed) return;
+    if (this._isDestroyed) {
+      return;
+    }
+    this._pipelineEpoch++;
     this._uniformBuffer?.destroy();
     this._uniformBuffer = null;
     this._pipeline = null;

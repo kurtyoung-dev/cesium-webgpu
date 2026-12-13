@@ -301,10 +301,19 @@ test("Scene and backend source seams preserve exact collection ownership", async
       ),
       readFile(path.join(webgpuDir, "WebGPUContext.ts"), "utf8"),
       readFile(path.join(webgpuDir, "WebGPUFeatureRenderers.ts"), "utf8"),
-      readFile(
-        path.join(root, "packages/engine/Source/Scene/Cesium3DTileset.js"),
-        "utf8",
-      ),
+      Promise.all([
+        readFile(
+          path.join(root, "packages/engine/Source/Scene/Cesium3DTileset.js"),
+          "utf8",
+        ),
+        readFile(
+          path.join(
+            root,
+            "packages/engine/Source/Scene/Cesium3DTilesetFrameUpdate.js",
+          ),
+          "utf8",
+        ),
+      ]).then((parts) => parts.join("\n")),
       readFile(
         path.join(webgpuDir, "WebGPUDynamicEnvironmentMapManager.ts"),
         "utf8",
@@ -343,7 +352,7 @@ test("Scene and backend source seams preserve exact collection ownership", async
   );
   const webVrStart = viewport.indexOf("function executeWebVRCommands(");
   const webVrEnd = viewport.indexOf(
-    "const scratch2DViewportCartographic",
+    "function execute2DViewportCommands(",
     webVrStart,
   );
   const webVrBody = viewport.slice(webVrStart, webVrEnd);

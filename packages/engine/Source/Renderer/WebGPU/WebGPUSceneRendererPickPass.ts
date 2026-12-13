@@ -195,6 +195,7 @@ type WebGPUPickFBOShape = CesiumOpaqueFramebuffer & {
   // views form the occluder phase; `snapColorView` is the `rg32uint` payload
   // attachment used against the same depth in the second phase.
   _isWebGPUSnapFBO?: boolean;
+  _isWebGPUPickDepthFBO?: boolean;
   snapColorView?: GPUTextureView;
   resetSnapPayloadCoverage?: (renderPass: GPURenderPassEncoder) => void;
 };
@@ -344,7 +345,7 @@ function beginPickRenderPass(
     ],
     depthStencilAttachment: {
       view: pickFBO.depthView as GPUTextureView,
-      depthClearValue: 1.0,
+      depthClearValue: context._clearDepth ?? 1.0,
       depthLoadOp,
       depthStoreOp: storeForContinuation ? "store" : "discard",
       stencilClearValue: 0,
@@ -390,7 +391,7 @@ function beginSnapPayloadRenderPass(
     ],
     depthStencilAttachment: {
       view: snapFBO.depthView as GPUTextureView,
-      depthClearValue: 1.0,
+      depthClearValue: context._clearDepth ?? 1.0,
       depthLoadOp: "load",
       depthStoreOp: "discard",
       stencilClearValue: 0,
@@ -458,6 +459,22 @@ export function executePickPass(
     return;
   }
 
+  const envState =
+    (
+      scene as {
+        _environmentState?: { renderTranslucentDepthForPick?: boolean };
+        environmentState?: { renderTranslucentDepthForPick?: boolean };
+      }
+    )._environmentState ??
+    (
+      scene as {
+        environmentState?: { renderTranslucentDepthForPick?: boolean };
+      }
+    ).environmentState;
+  const isTranslucentDepthPick =
+    pickFBO._isWebGPUPickDepthFBO === true ||
+    (envState?.renderTranslucentDepthForPick === true &&
+      scene.frameState?.passes?.depth === true);
   // A snap framebuffer supplies both discriminators and a payload view. Each
   // slice first establishes occluder depth, then draws resolved snap variants
   // against it. Without a payload view, retain the ordinary pick schedule
@@ -597,7 +614,8 @@ export function executePickPass(
       // the pack below reads the packer's no-surface sentinel for every point —
       // which is exactly what the first build of this producer measured.
       const storeDepthForRayPick =
-        context.offscreenRayDepthRequested === true &&
+        (context.offscreenRayDepthRequested === true ||
+          isTranslucentDepthPick) &&
         host._globeDepth !== null &&
         pickFBO.depthTexture !== undefined;
       let pickRenderPass: GPURenderPassEncoder | null = beginPickRenderPass(
@@ -808,7 +826,8 @@ export function executePickPass(
       // raises only while an offscreen ray pick is rendering, so an ordinary
       // `scene.pick` encodes nothing extra.
       if (
-        context.offscreenRayDepthRequested === true &&
+        (context.offscreenRayDepthRequested === true ||
+          isTranslucentDepthPick) &&
         host._globeDepth &&
         pickFBO.depthTexture &&
         scene._picking?.getPickDepth
@@ -1001,7 +1020,7 @@ function executeSnapPayloadBatch(
  * Execute a batch of commands for a specific pass during pick rendering.
  * Commands are executed on the pick render pass encoder.
  */
-function executePickBatch(
+export function executePickBatch(
   frustumCommands: CesiumFrustumCommands,
   passIndex: number,
   scene: CesiumScene,

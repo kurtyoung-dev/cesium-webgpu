@@ -34,12 +34,13 @@ import {
 } from "@cesium/core";
 import Transforms from "../../Core/Transforms.js";
 import Pass from "../Pass.js";
-import BrightStarCatalog from "../../Scene/BrightStarCatalog.js";
 import {
   FLOATS_PER_STAR,
   bvToRgb,
   buildStarInstanceData,
   computeStarDayFade,
+  getCachedBrightStarCatalog,
+  loadBrightStarCatalog,
 } from "../../Scene/StarFieldMath.js";
 import StarFieldShaderCode from "../../Shaders/WebGPU/Catalog/StarField.js";
 import WebGPUBuffer from "./WebGPUBuffer.js";
@@ -55,6 +56,10 @@ import {
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import { ShaderSourceId } from "./WebGPUShaderDefines.js";
+import {
+  getSceneFarDepth,
+  resolveSceneDepthStencil,
+} from "./WebGPUDepthConfig.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
 import type {
   WebGPURenderPipelineCache,
@@ -74,6 +79,19 @@ interface StarFieldLike {
   readonly _effectiveIntensityScale?: number;
   readonly _pointAngularSize: number;
   readonly _minPointSize: number;
+  readonly _effectiveScintillationIntensity?: number;
+  readonly _scintillationTimeSec?: number;
+  readonly _lunarGlareDirectionTeme?: {
+    readonly x: number;
+    readonly y: number;
+    readonly z: number;
+  };
+  readonly _lunarGlareStrength?: number;
+  readonly _lunarGlareCurve?: {
+    readonly angularCore: number;
+    readonly pedestal: number;
+    readonly support: number;
+  };
   _webgpuCache?: StarFieldWebGPUCache;
   // Present on every class instance at runtime; declared so the primitive
   // structurally satisfies `WebGPUCommandOwner` when passed as a draw
@@ -316,6 +334,32 @@ function packStarUniforms(
     uniformData[34] = 0.0;
   }
   uniformData[35] = 0.0;
+
+  const lunarStrength = starField._lunarGlareStrength ?? 0.0;
+  const lunarDir = starField._lunarGlareDirectionTeme;
+  if (lunarStrength > 0.0 && defined(lunarDir)) {
+    uniformData[36] = lunarDir.x;
+    uniformData[37] = lunarDir.y;
+    uniformData[38] = lunarDir.z;
+    uniformData[39] = lunarStrength;
+    if (!(defined(glare) && glare.enabled === true)) {
+      const lunarCurve = starField._lunarGlareCurve;
+      if (defined(lunarCurve)) {
+        uniformData[32] = lunarCurve.angularCore;
+        uniformData[33] = lunarCurve.pedestal;
+        uniformData[34] = lunarCurve.support;
+      }
+    }
+  } else {
+    uniformData[36] = 0.0;
+    uniformData[37] = 0.0;
+    uniformData[38] = 1.0;
+    uniformData[39] = 0.0;
+  }
+  uniformData[40] = starField._effectiveScintillationIntensity ?? 0.0;
+  uniformData[41] = starField._scintillationTimeSec ?? 0.0;
+  uniformData[42] = 0.0;
+  uniformData[43] = 0.0;
 }
 
 /**
@@ -325,6 +369,7 @@ function packStarUniforms(
  */
 function _starDescriptorToGPU(
   d: WebGPURenderPipelineDescriptor,
+  device?: GPUDevice | null,
 ): GPURenderPipelineDescriptor {
   return {
     label: d.name,
@@ -333,16 +378,18 @@ function _starDescriptorToGPU(
       module: d.vertex.module,
       entryPoint: d.vertex.entryPoint,
       buffers: d.vertex.buffers,
+      ...(d.vertex.constants ? { constants: d.vertex.constants } : {}),
     },
     fragment: d.fragment
       ? {
           module: d.fragment.module,
           entryPoint: d.fragment.entryPoint,
           targets: d.fragment.targets,
+          ...(d.fragment.constants ? { constants: d.fragment.constants } : {}),
         }
       : undefined,
     primitive: d.primitive,
-    depthStencil: d.depthStencil,
+    depthStencil: resolveSceneDepthStencil(device, d.depthStencil),
     multisample: d.multisample,
   };
 }
@@ -383,9 +430,23 @@ function tryResolveStarPipeline(
     }
     return null;
   }
-  entry.pipeline = device.createRenderPipeline(
-    _starDescriptorToGPU(entry.descriptor),
-  );
+  const gpuDesc = _starDescriptorToGPU(entry.descriptor, device);
+  if (typeof device.createRenderPipelineAsync === "function") {
+    if (!entry.pending) {
+      entry.pending = true;
+      device
+        .createRenderPipelineAsync(gpuDesc)
+        .then((p) => {
+          entry.pipeline = p;
+          entry.pending = false;
+        })
+        .catch(() => {
+          entry.pending = false;
+        });
+    }
+    return null;
+  }
+  entry.pipeline = device.createRenderPipeline(gpuDesc);
   entry.pending = false;
   return entry.pipeline;
 }
@@ -442,15 +503,20 @@ function ensureStarFieldResources(
   }
   cache._deviceResourceGeneration = deviceGen;
 
-  // One-time instance buffer; the catalog is static.
+  // One-time instance buffer; the catalog is static and lazy-loaded on demand.
   if (!defined(cache.instanceBuffer)) {
-    const data = buildStarInstanceData();
+    const catalog = getCachedBrightStarCatalog();
+    if (!defined(catalog)) {
+      void loadBrightStarCatalog();
+      return;
+    }
+    const data = buildStarInstanceData(catalog);
     cache.instanceBuffer = WebGPUBuffer.createVertexBuffer(
       device,
       data,
       "StarField instances",
     );
-    cache.starCount = BrightStarCatalog.count;
+    cache.starCount = catalog.count;
   }
 
   // The pipeline is invalidated on a scene-format change (HDR toggle, resize).
@@ -485,6 +551,9 @@ function ensureStarFieldResources(
       vertex: {
         module: shaderModule,
         entryPoint: "vertexMain",
+        constants: {
+          OVR_FAR_DEPTH_NDC: getSceneFarDepth(device),
+        },
         buffers: [
           {
             // Per-instance star record.

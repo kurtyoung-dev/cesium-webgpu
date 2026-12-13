@@ -1,4 +1,5 @@
 import { defined } from "@cesium/core";
+import buildModuleUrl from "../Core/buildModuleUrl.js";
 import FeatureDetection from "../Core/FeatureDetection.js";
 import TaskProcessor from "../Core/TaskProcessor.js";
 
@@ -6,10 +7,9 @@ import TaskProcessor from "../Core/TaskProcessor.js";
  * Decodes Mapbox Vector Tiles off the main thread using a pool of web workers.
  *
  * The worker runs the same {@link decodeMVT} + {@link buildVectorGltfFromMVT}
- * pipeline used on the main thread, so the GLB output is identical — only the
- * (potentially expensive) protobuf decode + polygon tessellation moves off the
- * main thread. This is a pure-JS worker (no WebAssembly); a Rust/WASM
- * accelerator remains a future item (see migration_doc R-4).
+ * pipeline used on the main thread, opportunistically warming up the shared
+ * Rust/WASM MVT varint, geometry-command, earcut, and RTC projection kernels
+ * inside each worker with automatic JavaScript fallback.
  *
  * Callers MUST keep a synchronous main-thread decode path as a fallback: this
  * decoder returns {@link undefined} when the worker pool is saturated for the
@@ -39,6 +39,7 @@ MVTTileDecoder._getTaskProcessor = function () {
     MVTTileDecoder._taskProcessor = new TaskProcessor(
       "decodeMVTTile",
       MVTTileDecoder._maxConcurrency,
+      Math.min(MVTTileDecoder._maxConcurrency, 4),
     );
   }
   return MVTTileDecoder._taskProcessor;
@@ -63,7 +64,12 @@ MVTTileDecoder.decode = function (parameters) {
   // intact on the main thread preserves the synchronous fallback if the worker
   // task rejects (e.g. a malformed tile). The copy cost is negligible next to
   // the decode + tessellation work being offloaded.
-  return taskProcessor.scheduleTask(parameters);
+  return taskProcessor.scheduleTask({
+    ...parameters,
+    wasmGlueUrl:
+      parameters.wasmGlueUrl ??
+      buildModuleUrl("ThirdParty/Workers/cesium_wasm.js"),
+  });
 };
 
 export default MVTTileDecoder;

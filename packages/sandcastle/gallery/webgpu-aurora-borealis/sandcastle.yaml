@@ -1,0 +1,7 @@
+title: WebGPU Aurora Borealis & Australis
+description: "Polar auroral oval curtain ray-marcher (100-350 km shell) supporting both analytic geomagnetic dipole ovals (AuroralOvalModel) and geographic 360x181 OVATION precipitation grids, with depth occlusion and Linear-HDR / SDR compositing."
+labels:
+  - WebGPU
+  - Showcases
+  - Atmosphere
+  - Visuals

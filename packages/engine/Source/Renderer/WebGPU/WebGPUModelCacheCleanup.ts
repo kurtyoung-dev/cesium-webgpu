@@ -12,6 +12,10 @@ import {
   destroyEdgeEmitterCache,
   destroyEdgePrimitiveResources,
 } from "./WebGPUEdgeVisibilityEmitter.js";
+import { destroyPrimitiveOutlineResources } from "./WebGPUModelVectorAndOutlineHelpers.js";
+import { destroyPrimitiveWireframeResources } from "./WebGPUModelWireframeHelpers.js";
+import { destroyModelImageryDraping } from "./WebGPUModelImageryDraping.js";
+import { destroyWebGPUModelPointCloudResources } from "./WebGPUModelPointCloudBridge.js";
 import type {
   CancelMipFn,
   ModelLike,
@@ -138,6 +142,14 @@ export function destroyPrimitiveCacheResources(
   if (edgeResources && (edgeResources as unknown) !== false) {
     destroyBestEffort(() => destroyEdgePrimitiveResources(edgeResources));
   }
+  destroyBestEffort(() => destroyPrimitiveOutlineResources(pc));
+  destroyBestEffort(() => destroyPrimitiveWireframeResources(pc));
+
+  const deformHandle = pc.deformHandle;
+  pc.deformHandle = null;
+  if (defined(deformHandle)) {
+    destroyBestEffort(() => deformHandle.destroy());
+  }
 
   if (hasDestroyError) {
     throw firstDestroyError;
@@ -235,6 +247,14 @@ export function disposeWebGPUModelCache(
     destroyBestEffort(() => destroyEdgeEmitterCache(edgeEmitterCache));
   }
 
+  const deformDispatcher = cache.deformDispatcher;
+  cache.deformDispatcher = null;
+  if (defined(deformDispatcher)) {
+    destroyBestEffort(() => deformDispatcher.destroy());
+  }
+
+  destroyBestEffort(() => destroyWebGPUModelPointCloudResources(cache));
+
   // Destroy per-node skinning + instancing resources. Clear each identity
   // before invoking foreign/native destruction so reentrancy cannot see it.
   const nodeKeys = Object.keys(cache.nodes);
@@ -270,6 +290,7 @@ export function disposeWebGPUModelCache(
   if (defined(customShaderUB)) {
     destroyBestEffort(() => customShaderUB.destroy());
   }
+  destroyBestEffort(() => destroyModelImageryDraping(cache));
 
   // Pipeline teardown returns the generation-partitioned shared-resource
   // lease. It must run even when any model-owned destroy above failed.

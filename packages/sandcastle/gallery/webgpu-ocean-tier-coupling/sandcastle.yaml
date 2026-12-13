@@ -1,0 +1,7 @@
+title: WebGPU Ocean Tier Coupling & Hydrography
+description: "Demonstrates opt-in OceanSurfacePrimitive tier coupling (enableTierCoupling) across Orbital, Atmosphere, Flight, and Sea-Level regimes with synthetic hydrography pyramid mask bypass and unified QualityPreset selection."
+labels:
+  - WebGPU
+  - Showcases
+  - Water
+  - Visuals

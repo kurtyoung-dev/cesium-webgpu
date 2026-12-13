@@ -35,15 +35,15 @@ struct InitParams {
   smallWave: f32,   // capillary cutoff scale l (meters)
   dirDamp: f32,     // damping of waves moving against the wind [0,1]
   _pad1: f32,       // seabed depth in meters (<= 0 means deep water)
-  spectrumModel: u32, // 0u = Phillips, 1u = Hasselmann JONSWAP + Bouws TMA
+  spectrumModel: u32, // 0u = Phillips, 1u = JONSWAP+TMA, 2u = Hasselmann (1980) s(w) + TMA
   cascadeLength0: f32,
   cascadeLength1: f32,
   cascadeLength2: f32,
   jonswapGamma: f32,
   jonswapFetchMeters: f32,
   directionalSpreadExponent: f32,
-  _pad2: f32,
-  _pad3: f32,
+  _pad2: f32, // standingWaveRatio [0, 1]
+  _pad3: f32, // youngSeaGain
 };
 
 @group(0) @binding(0) var Noise: texture_2d_array<f32>; // rgba32float, .xy used
@@ -71,13 +71,13 @@ fn smoothBandStep(x: f32, edge0: f32, edge1: f32) -> f32 {
 // parent cascade's alias-free band (~36*dk_parent < 0.3*k_Nyquist), avoiding the
 // spectral gap that a {250, 17, 5} m jump (14.7x) opens between 250 m and 17 m.
 fn cascadeBandWindow(kLen: f32, layer: i32, cascadeCount: i32) -> f32 {
-  if (cascadeCount <= 1) {
-    return 1.0;
-  }
   let l0 = cascadeLengthAt(0);
+  let dk0 = 2.0 * PI / l0;
+  if (cascadeCount <= 1) {
+    return 1.0 - smoothBandStep(kLen, 0.72 * 0.5 * f32(params.size) * dk0, 0.96 * 0.5 * f32(params.size) * dk0);
+  }
   let l1 = cascadeLengthAt(1);
   let l2 = cascadeLengthAt(2);
-  let dk0 = 2.0 * PI / l0;
   let dk1 = 2.0 * PI / l1;
   let dk2 = 2.0 * PI / l2;
   let kLo01 = 6.0 * dk1;
@@ -165,15 +165,31 @@ fn jonswapTma(k: vec2<f32>, layer: i32, lengthM: f32, cascadeCount: i32) -> f32 
   let kDotW = dot(kHat, wHat);
   let halfCos = sqrt(max(0.5 * (1.0 + kDotW), 0.0));
   let upwindLeak = select(1.0, params.dirDamp * 0.08, kDotW < 0.0);
-  let dirNorm = 0.5 * sqrt((spreadExp + 1.0) / (2.0 * PI));
-  let dirSpread = dirNorm * pow(max(halfCos, 1.0e-4), spreadExp) * upwindLeak;
+  let cP = g / max(omegaP, 1.0e-3);
+  let waveAgeRatio = u10 / max(cP, 1.0e-3);
+  let sMax = select(6.97, 9.77, omega >= omegaP);
+  let muSpread = select(4.06, -2.33 - 1.45 * (waveAgeRatio - 1.17), omega >= omegaP);
+  let youngGain = max(select(1.0, params._pad3, params._pad3 > 0.0), 0.1);
+  let sHasselmann = clamp(
+    sMax * pow(clamp(omega / max(omegaP, 1.0e-3), 0.1, 8.0), muSpread) * youngGain,
+    0.5,
+    32.0
+  );
+  let activeSpreadExp = select(spreadExp, 2.0 * sHasselmann, i32(params.spectrumModel) == 2);
+  let dirNorm = 0.5 * sqrt((activeSpreadExp + 1.0) / (2.0 * PI));
+  let dirSpread = dirNorm * pow(max(halfCos, 1.0e-4), activeSpreadExp) * upwindLeak;
+  let halfCosRefl = sqrt(max(0.5 * (1.0 - kDotW), 0.0));
+  let upwindLeakRefl = select(1.0, params.dirDamp * 0.08, -kDotW < 0.0);
+  let dirSpreadRefl = dirNorm * pow(max(halfCosRefl, 1.0e-4), activeSpreadExp) * upwindLeakRefl;
+  let standRatio = select(0.0, clamp(params._pad2, 0.0, 1.0), params._pad2 > 0.0);
+  let totalDirSpread = dirSpread + standRatio * dirSpreadRefl;
 
   let lCap = 0.02 * max(params.smallWave, 0.1);
   let capillary = exp(-kLen * kLen * lCap * lCap);
   let dk = 2.0 * PI / max(lengthM, 1.0e-3);
   let ampScale = 0.20 * max(params.amplitude, 0.0);
 
-  let s2d = sPm * peakEnhance * tma * (dOmegaDk / kLen) * dirSpread * capillary;
+  let s2d = sPm * peakEnhance * tma * (dOmegaDk / kLen) * totalDirSpread * capillary;
   return s2d * (dk * dk) * ampScale * bandWeight;
 }
 
@@ -237,6 +253,9 @@ fn evaluateSpectrumMode(
   if (i32(params.spectrumModel) == 1) {
     return jonswapTma(k, layer, lengthM, cascadeCount);
   }
+  if (i32(params.spectrumModel) == 2) {
+    return jonswapTma(k, layer, lengthM, cascadeCount);
+  }
   return phillipsForCascade(k, layer, lengthM, cascadeCount);
 }
 
@@ -261,6 +280,13 @@ fn initialSpectrum(@builtin(global_invocation_id) id: vec3<u32>) {
   let lengthM = cascadeLengthAt(layer);
   let dk = 2.0 * PI / lengthM;
   let k = vec2<f32>(f32(mx) * dk, f32(mz) * dk);
+  // Suppress square-corner modes outside the inscribed radial Nyquist circle so
+  // diagonal wave propagation carries the same cutoff bandwidth as axis-aligned waves.
+  let nyqLayer = 0.5 * f32(N) * dk;
+  if (length(k) > nyqLayer) {
+    textureStore(H0, coord, layer, vec4<f32>(0.0, 0.0, 0.0, 0.0));
+    return;
+  }
 
   let noise = textureLoad(Noise, coord, layer, 0);
   let mirrorCoord = vec2<i32>(i32((N - id.x) % N), i32((N - id.y) % N));

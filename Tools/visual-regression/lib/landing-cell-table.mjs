@@ -40,6 +40,7 @@ import { WATER_SEQUENCE_CELLS } from "./landing-water-sequence-cells.mjs";
 import { CLOUD_LIFECYCLE_CELLS } from "./landing-cloud-lifecycle-cells.mjs";
 import { TAA_CELLS } from "./landing-taa-cells.mjs";
 import { TRANSMISSION_CELLS } from "./landing-transmission-cells.mjs";
+import { HORIZON3_CELLS } from "./landing-horizon3-cells.mjs";
 import { FFT_OCEAN_RESIDENCY_ALLOCATION } from "./metrics/gpu-memory-residency.mjs";
 
 /**
@@ -885,6 +886,7 @@ export const LANDING_CELLS = Object.freeze({
   ...TAA_CELLS,
   // Not in DEFAULT_CELLS: the transmission cell (lib/landing-transmission-cells.mjs).
   ...TRANSMISSION_CELLS,
+  ...HORIZON3_CELLS,
 });
 
 /** The default `--cells`: the standard set's capture cells. */

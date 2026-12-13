@@ -252,7 +252,7 @@ describe("Renderer/WebGPU/WebGPUSceneRenderer dependent resources", function () 
     expect(harness.classification.update.calls.count()).toBe(1);
   });
 
-  it("allocates each newly enabled branch once while refreshing it every frame", function () {
+  it("allocates enabled edge/globe targets lazily once while keeping OIT null until translucent pass", function () {
     const harness = createHarness({
       edgeAbsent: true,
       globeAbsent: true,
@@ -264,15 +264,14 @@ describe("Renderer/WebGPU/WebGPUSceneRenderer dependent resources", function () 
 
     ensureResources(harness.host, harness.config);
     const edge = harness.host._edgeFramebuffer;
-    const oit = harness.host._oit;
     const globe = harness.host._globeDepth;
     ensureResources(harness.host, harness.config);
 
     expect(harness.host._edgeFramebuffer).toBe(edge);
-    expect(harness.host._oit).toBe(oit);
+    expect(harness.host._oit).toBeNull();
     expect(harness.host._globeDepth).toBe(globe);
     expect(WebGPUEdgeFramebuffer.prototype.update.calls.count()).toBe(2);
-    expect(WebGPUOIT.prototype.update.calls.count()).toBe(2);
+    expect(WebGPUOIT.prototype.update.calls.count()).toBe(0);
     expect(WebGPUGlobeDepth.prototype.update.calls.count()).toBe(2);
   });
 });

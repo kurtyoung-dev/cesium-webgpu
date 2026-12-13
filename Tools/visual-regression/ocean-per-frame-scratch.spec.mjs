@@ -14,8 +14,7 @@ const rendererSource = readFileSync(rendererPath, "utf8").replace(
   "\n",
 );
 
-const WRITER_START =
-  "  const elapsedSeconds = resolveOceanSimulationSeconds(p, frameState);";
+const WRITER_START = "  cache.simulationSeconds =";
 const WRITER_END = "  // ── Compute chain ──";
 const INVOCATION_COUNT = 5;
 
@@ -79,9 +78,11 @@ export function writePerFrame(
   gravity: number,
 ): void {
   const bake = false;
+  const wholeEarthCdlod = false;
   const cL0 = patchLength;
   const cL1 = 42.0;
   const cL2 = 7.0;
+  const elapsedSeconds = resolveOceanSimulationSeconds(p, frameState);
 ${body}
 }
 

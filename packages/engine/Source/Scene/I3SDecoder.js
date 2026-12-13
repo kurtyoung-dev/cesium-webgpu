@@ -26,6 +26,7 @@ I3SDecoder._maxDecodingConcurrency = Math.max(
 I3SDecoder._decodeTaskProcessor = new TaskProcessor(
   "decodeI3S",
   I3SDecoder._maxDecodingConcurrency,
+  Math.min(I3SDecoder._maxDecodingConcurrency, 4),
 );
 
 I3SDecoder._promise = undefined;
@@ -33,6 +34,8 @@ I3SDecoder._promise = undefined;
 async function initializeDecoder() {
   const result = await I3SDecoder._decodeTaskProcessor.initWebAssemblyModule({
     wasmBinaryFile: "ThirdParty/draco_decoder.wasm",
+    compileStreaming: true,
+    compileOnMainThread: true,
   });
   if (result) {
     return I3SDecoder._decodeTaskProcessor;

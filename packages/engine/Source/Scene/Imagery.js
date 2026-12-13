@@ -14,6 +14,7 @@ class Imagery {
     this.y = y;
     this.level = level;
     this.request = undefined;
+    this.parent = undefined;
 
     if (level !== 0) {
       const parentX = (x / 2) | 0;
@@ -33,6 +34,10 @@ class Imagery {
     this.textureWebMercator = undefined;
     this.credits = undefined;
     this.referenceCount = 0;
+    this._webgpuTextureCacheCleanup = undefined;
+    this._webgpuContext = undefined;
+    this._webgpuReprojectedTexture = undefined;
+    this._webgpuMercatorTexture = undefined;
 
     if (!defined(rectangle) && imageryLayer.ready) {
       const tilingScheme = imageryLayer.imageryProvider.tilingScheme;

@@ -245,6 +245,14 @@ function captureGeometrySignature(runtimePrimitive, source, gltfPrimitive) {
     indicesRevision: getGeometryRevision(indices),
     indexData,
     indexDataRevision: getGeometryRevision(indexData),
+    outlineAttr:
+      gltfPrimitive?.outlineCoordinates ?? source?.outlineCoordinates,
+    outlineData: (
+      gltfPrimitive?.outlineCoordinates ?? source?.outlineCoordinates
+    )?.typedArray,
+    outlineRevision: getGeometryRevision(
+      gltfPrimitive?.outlineCoordinates ?? source?.outlineCoordinates,
+    ),
     primitiveType: source?.primitiveType,
     fallbackPrimitiveType: gltfPrimitive?.primitiveType,
     morphTargets,
@@ -334,6 +342,16 @@ function geometryDeepWalkMatches(signature, source, gltfPrimitive, attributes) {
     }
   }
 
+  const currentOutline =
+    gltfPrimitive?.outlineCoordinates ?? source?.outlineCoordinates;
+  if (
+    signature.outlineAttr !== currentOutline ||
+    signature.outlineData !== currentOutline?.typedArray ||
+    signature.outlineRevision !== getGeometryRevision(currentOutline)
+  ) {
+    return false;
+  }
+
   return true;
 }
 
@@ -413,6 +431,16 @@ function geometryRevisionFastPathMatches(
         return false;
       }
     }
+  }
+
+  const currentOutline =
+    gltfPrimitive?.outlineCoordinates ?? source?.outlineCoordinates;
+  if (
+    signature.outlineAttr !== currentOutline ||
+    signature.outlineData !== currentOutline?.typedArray ||
+    signature.outlineRevision !== getGeometryRevision(currentOutline)
+  ) {
+    return false;
   }
 
   return true;
@@ -653,16 +681,32 @@ function buildPrimitiveGeometry(runtimePrimitive, source, gltfPrim) {
         result.hasTexCoord1 = true;
         break;
       case AttributeSemantic.COLOR_0:
-      case "COLOR":
-        result.color0Data = data;
-        result.hasColor0 = true;
-        result.color0ComponentType = getComponentTypeName(data);
-        result.color0Normalized = attr.normalized === true;
-        // Determine component count from stride
-        if (defined(attr.componentsPerAttribute)) {
-          result.color0ComponentCount = attr.componentsPerAttribute;
+      case "COLOR": {
+        const colorComponents = defined(attr.componentsPerAttribute)
+          ? attr.componentsPerAttribute
+          : 4;
+        result.color0ComponentCount = colorComponents;
+        if (
+          defined(attr.quantization) ||
+          (defined(attr.byteStride) && attr.byteStride > 0) ||
+          (defined(attr.byteOffset) && attr.byteOffset > 0)
+        ) {
+          result.color0Data = convertAttributeToFloat32(
+            data,
+            attr,
+            colorComponents,
+            false,
+          );
+          result.color0ComponentType = "FLOAT";
+          result.color0Normalized = false;
+        } else {
+          result.color0Data = data;
+          result.color0ComponentType = getComponentTypeName(data);
+          result.color0Normalized = attr.normalized === true;
         }
+        result.hasColor0 = true;
         break;
+      }
       // Cesium's `ModelComponents` stores skinning semantics in their bare
       // `VertexAttributeSemantic` form (`"JOINTS"` / `"WEIGHTS"` with a
       // separate `setIndex`), NOT the combined `"JOINTS_0"` string — the
@@ -793,6 +837,12 @@ function buildPrimitiveGeometry(runtimePrimitive, source, gltfPrim) {
         idxData instanceof Uint32Array ? "UNSIGNED_INT" : "UNSIGNED_SHORT";
     }
   }
+
+  const outlineAttr =
+    gltfPrim?.outlineCoordinates ?? source?.outlineCoordinates;
+  const outlineData = outlineAttr?.typedArray;
+  result.outlineCoordinates =
+    outlineData instanceof Float32Array ? outlineData : null;
 
   return result;
 }

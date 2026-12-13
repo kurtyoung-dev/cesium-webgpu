@@ -633,6 +633,7 @@ function createUniform(material, uniformId) {
   let replacedTokenCount;
   if (uniformType === "channels") {
     replacedTokenCount = replaceToken(material, uniformId, uniformValue, false);
+    replaceTokenInWGSL(material, uniformId, uniformValue, false);
     //>>includeStart('debug', pragmas.debug);
     if (replacedTokenCount === 0 && strict) {
       throw new DeveloperError(

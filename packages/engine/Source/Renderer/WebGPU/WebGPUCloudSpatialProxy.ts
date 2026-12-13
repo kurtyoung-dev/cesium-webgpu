@@ -30,6 +30,11 @@ import type {
   CloudSpatialProxySourceSnapshot,
   CloudSpatialProxyEncoderOwner,
 } from "./WebGPUCloudSpatialProxyTypes.js";
+import type { WebGPUPassTimestampProvider } from "./WebGPUPerformanceManager.js";
+
+type TimingContext = Partial<WebGPUPassTimestampProvider> & {
+  _cloudCache?: { observability?: CloudFrameCounters } | null;
+};
 
 export interface CloudSpatialProxyGpuInputs {
   readonly flow?: GPUBuffer;
@@ -69,12 +74,6 @@ interface Batch extends Field {
   column: number;
   mip: number;
   program: CloudSpatialProxyProgram;
-}
-interface TimingContext {
-  withComputePassTimestamps?(
-    descriptor: GPUComputePassDescriptor,
-  ): GPUComputePassDescriptor;
-  _cloudCache?: { observability?: CloudFrameCounters } | null;
 }
 
 function retainSource(lease: SourceLease): () => void {

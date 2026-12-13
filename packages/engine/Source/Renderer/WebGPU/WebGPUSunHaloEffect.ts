@@ -130,14 +130,16 @@ export class SunHaloEffect implements PostProcessEffect {
     this._height = height;
     this._format = format;
 
-    this._outputTex = createTexture(
-      device,
-      "SunHalo-Output",
-      width,
-      height,
-      format,
-    );
-    this._outputView = this._outputTex.createView();
+    if (!this.useSharedOutputTarget) {
+      this._outputTex = createTexture(
+        device,
+        "SunHalo-Output",
+        width,
+        height,
+        format,
+      );
+      this._outputView = this._outputTex.createView();
+    }
 
     this._layout = makeBindGroupLayout(device, "SunHalo-BGL", [
       texture(0, Stage.FRAGMENT),
@@ -175,11 +177,14 @@ export class SunHaloEffect implements PostProcessEffect {
     this.initialize(this._device, width, height, this._format);
   }
 
+  useSharedOutputTarget = false;
+
   execute(
     encoder: GPUCommandEncoder,
     sourceView: GPUTextureView,
     _depthView: GPUTextureView | null,
     sampler_: GPUSampler,
+    outputTargetView?: GPUTextureView | null,
   ): GPUTextureView {
     // No depth input: veiling glare is scattering inside the observer's
     // optics, so it is deliberately not occluded by scene geometry. The Sun
@@ -188,6 +193,17 @@ export class SunHaloEffect implements PostProcessEffect {
     if (!this._device || !this._pipeline || this.inert) {
       return sourceView;
     }
+    const targetView =
+      outputTargetView ??
+      this._outputView ??
+      ((this._outputTex = createTexture(
+        this._device,
+        "SunHalo-Output",
+        this._width,
+        this._height,
+        this._format,
+      )),
+      (this._outputView = this._outputTex.createView()));
     const bg = this._bgCache.getOrCreate(
       this._device,
       "SunHalo-BG",
@@ -198,8 +214,8 @@ export class SunHaloEffect implements PostProcessEffect {
         { binding: 2, resource: { buffer: this._uniforms! } },
       ],
     );
-    executePass(encoder, "SunHalo", this._pipeline, bg, this._outputView!);
-    return this._outputView!;
+    executePass(encoder, "SunHalo", this._pipeline, bg, targetView);
+    return targetView;
   }
 
   destroy(): void {

@@ -32,7 +32,16 @@ import {
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
 import WebGPUBuffer from "./WebGPUBuffer.js";
 // Scene-framebuffer target helper.
-import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
+import {
+  isSceneFBMrtMode,
+  makeSceneFBTargets,
+} from "./WebGPUSceneFBTargetHelpers.js";
+import {
+  getSceneDepthFormat,
+  getSceneFarDepth,
+  resolveSceneDepthStencil,
+} from "./WebGPUDepthConfig.js";
+import { getSharedWasmZstdBridge } from "../../Scene/WasmZstdBridge.js";
 import Pass from "../Pass.js";
 import {
   makeBindGroupLayout,
@@ -44,6 +53,8 @@ import {
 
 // Embedded WGSL shader source (avoids async fetch dependency)
 const CUBEMAP_PANORAMA_WGSL = `
+override OVR_FAR_DEPTH_NDC: f32 = 1.0;
+
 struct CubeMapPanoramaUniforms {
   projection: mat4x4<f32>,
   viewRotation: mat4x4<f32>,
@@ -101,7 +112,7 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   );
   let rotated = vr * transformed;
   let clipPos = uniforms.projection * vec4<f32>(rotated, 1.0);
-  output.position = vec4<f32>(clipPos.x, clipPos.y, clipPos.w, clipPos.w);
+  output.position = vec4<f32>(clipPos.x, clipPos.y, clipPos.w * OVR_FAR_DEPTH_NDC, clipPos.w);
   output.texCoord = input.position;
   return output;
 }
@@ -238,46 +249,31 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
 const UNIFORM_BUFFER_SIZE = 288;
 const UNIFORM_FLOAT_COUNT = UNIFORM_BUFFER_SIZE / 4;
 
-// Cached per-device resources (shader module, pipeline, bind group layouts)
-let _cachedShaderModule = null;
-let _cachedPipeline = null;
-// Cache the pipeline format because an HDR toggle recreates the scene
-// framebuffer with a different color format.
-let _cachedPipelineFormat = null;
-let _cachedPipelineSampleCount = 1;
-let _cachedBindGroupLayout0 = null;
-let _cachedBindGroupLayout1 = null;
-let _cachedPipelineLayout = null;
-let _cachedDevice = null;
+let _deviceCaches = new WeakMap();
 
 /**
- * Reset every device-bound module cache when the active `GPUDevice` changes,
- * including context reinitialization and split-screen contexts. This must
- * update `_cachedDevice` before any `getShaderModule`, `ensureLayouts`, or
- * `getPipeline` cache guard runs.
- *
- * A shared device guard in each individual getter is unsafe: the first getter
- * can update `_cachedDevice`, causing later getters to accept layouts that
- * still belong to the old device. Cross-device layouts invalidate the scene
- * framebuffer render pass.
- *
- * The device pool already destroyed the old device, so drop its cached handles
- * without calling `.destroy()` and let each getter rebuild for the new device.
+ * Look up or create the per-device pipeline/layout cache so multiple contexts
+ * on distinct devices remain isolated cleanly.
  *
  * @param {GPUDevice} device
  */
-function resetPanoramaDeviceCacheIfChanged(device) {
-  if (_cachedDevice === device) {
-    return;
+function getPanoramaDeviceCache(device) {
+  let cache = _deviceCaches.get(device);
+  if (!cache) {
+    cache = {
+      shaderModule: null,
+      pipeline: null,
+      pipelineFormat: null,
+      pipelineSampleCount: 1,
+      pipelineMrtMode: null,
+      pipelinePendingKey: null,
+      bindGroupLayout0: null,
+      bindGroupLayout1: null,
+      pipelineLayout: null,
+    };
+    _deviceCaches.set(device, cache);
   }
-  _cachedDevice = device;
-  _cachedShaderModule = null;
-  _cachedPipeline = null;
-  _cachedPipelineFormat = null;
-  _cachedPipelineSampleCount = 1;
-  _cachedBindGroupLayout0 = null;
-  _cachedBindGroupLayout1 = null;
-  _cachedPipelineLayout = null;
+  return cache;
 }
 
 /**
@@ -286,17 +282,17 @@ function resetPanoramaDeviceCacheIfChanged(device) {
  * @returns {GPUShaderModule}
  */
 function getShaderModule(device) {
-  resetPanoramaDeviceCacheIfChanged(device);
-  if (_cachedShaderModule) {
-    return _cachedShaderModule;
+  const cache = getPanoramaDeviceCache(device);
+  if (cache.shaderModule) {
+    return cache.shaderModule;
   }
-  _cachedShaderModule = device.createShaderModule({
+  cache.shaderModule = device.createShaderModule({
     label: "CubeMapPanorama",
     code: CUBEMAP_PANORAMA_WGSL,
   });
   // Invalidate pipeline cache when shader module changes
-  _cachedPipeline = null;
-  return _cachedShaderModule;
+  cache.pipeline = null;
+  return cache.shaderModule;
 }
 
 /**
@@ -304,18 +300,18 @@ function getShaderModule(device) {
  * @param {GPUDevice} device
  */
 function ensureLayouts(device) {
-  resetPanoramaDeviceCacheIfChanged(device);
-  if (_cachedBindGroupLayout0) {
-    return;
+  const cache = getPanoramaDeviceCache(device);
+  if (cache.bindGroupLayout0) {
+    return cache;
   }
 
-  _cachedBindGroupLayout0 = makeBindGroupLayout(
+  cache.bindGroupLayout0 = makeBindGroupLayout(
     device,
     "CubeMapPanorama-uniforms",
     [uniformBuffer(0, Stage.VERTEX_FRAGMENT)],
   );
 
-  _cachedBindGroupLayout1 = makeBindGroupLayout(
+  cache.bindGroupLayout1 = makeBindGroupLayout(
     device,
     "CubeMapPanorama-textures",
     [
@@ -324,10 +320,11 @@ function ensureLayouts(device) {
     ],
   );
 
-  _cachedPipelineLayout = device.createPipelineLayout({
+  cache.pipelineLayout = device.createPipelineLayout({
     label: "CubeMapPanorama-layout",
-    bindGroupLayouts: [_cachedBindGroupLayout0, _cachedBindGroupLayout1],
+    bindGroupLayouts: [cache.bindGroupLayout0, cache.bindGroupLayout1],
   });
+  return cache;
 }
 
 /**
@@ -336,28 +333,18 @@ function ensureLayouts(device) {
  * @param {GPUTextureFormat} format - Canvas preferred format
  * @returns {GPURenderPipeline}
  */
-function getPipeline(device, format, sampleCount) {
-  sampleCount = sampleCount ?? 1;
-  resetPanoramaDeviceCacheIfChanged(device);
-  // Recreate when an HDR toggle changes the scene-framebuffer format or when
-  // the MSAA sample count changes.
-  if (
-    _cachedPipeline &&
-    _cachedPipelineFormat === format &&
-    _cachedPipelineSampleCount === sampleCount
-  ) {
-    return _cachedPipeline;
-  }
-
+function buildPanoramaPipelineDescriptor(device, format, sampleCount) {
   const shaderModule = getShaderModule(device);
-  ensureLayouts(device);
-
-  _cachedPipeline = device.createRenderPipeline({
+  const cache = ensureLayouts(device);
+  return {
     label: "CubeMapPanorama-pipeline",
-    layout: _cachedPipelineLayout,
+    layout: cache.pipelineLayout,
     vertex: {
       module: shaderModule,
       entryPoint: "vertexMain",
+      constants: {
+        OVR_FAR_DEPTH_NDC: getSceneFarDepth(device),
+      },
       buffers: [
         {
           arrayStride: 12, // vec3<f32> = 3 * 4 bytes
@@ -375,23 +362,82 @@ function getPipeline(device, format, sampleCount) {
       topology: "triangle-list",
       cullMode: "none",
     },
-    depthStencil: {
-      format: "depth24plus-stencil8",
+    depthStencil: resolveSceneDepthStencil(device, {
+      format: getSceneDepthFormat(device),
       depthWriteEnabled: false,
-      // The vertex shader forces clip-space z/w to 1 (exactly the far
-      // plane), so `less-equal` lets the skybox fill only the pixels
-      // where no closer opaque geometry has already written a depth
-      // value < 1. This is draw-order agnostic — skybox can be issued
-      // before or after terrain and the result is the same.
       depthCompare: "less-equal",
-    },
+    }),
     // Match the scene-framebuffer sample count.
     multisample: sampleCount > 1 ? { count: sampleCount } : undefined,
-  });
-  _cachedPipelineFormat = format;
-  _cachedPipelineSampleCount = sampleCount;
+  };
+}
 
-  return _cachedPipeline;
+function getPipeline(device, format, sampleCount) {
+  sampleCount = sampleCount ?? 1;
+  const mrtMode = isSceneFBMrtMode();
+  const cache = getPanoramaDeviceCache(device);
+  // Recreate when an HDR toggle, MSAA change, or MRT topology flip occurs.
+  if (
+    cache.pipeline &&
+    cache.pipelineFormat === format &&
+    cache.pipelineSampleCount === sampleCount &&
+    cache.pipelineMrtMode === mrtMode
+  ) {
+    return cache.pipeline;
+  }
+
+  cache.pipeline = device.createRenderPipeline(
+    buildPanoramaPipelineDescriptor(device, format, sampleCount),
+  );
+  cache.pipelineFormat = format;
+  cache.pipelineSampleCount = sampleCount;
+  cache.pipelineMrtMode = mrtMode;
+  cache.pipelinePendingKey = null;
+
+  return cache.pipeline;
+}
+
+function getPipelinePreferAsync(device, format, sampleCount) {
+  sampleCount = sampleCount ?? 1;
+  const mrtMode = isSceneFBMrtMode();
+  const cache = getPanoramaDeviceCache(device);
+  if (
+    cache.pipeline &&
+    cache.pipelineFormat === format &&
+    cache.pipelineSampleCount === sampleCount &&
+    cache.pipelineMrtMode === mrtMode
+  ) {
+    return cache.pipeline;
+  }
+  if (typeof device.createRenderPipelineAsync !== "function") {
+    return getPipeline(device, format, sampleCount);
+  }
+  const key = `${format}|${sampleCount}|${getSceneDepthFormat(device)}|mrt=${mrtMode ? 1 : 0}`;
+  if (cache.pipelinePendingKey !== key) {
+    cache.pipelinePendingKey = key;
+    device
+      .createRenderPipelineAsync(
+        buildPanoramaPipelineDescriptor(device, format, sampleCount),
+      )
+      .then((pipeline) => {
+        if (
+          _deviceCaches.get(device) === cache &&
+          cache.pipelinePendingKey === key
+        ) {
+          cache.pipeline = pipeline;
+          cache.pipelineFormat = format;
+          cache.pipelineSampleCount = sampleCount;
+          cache.pipelineMrtMode = mrtMode;
+          cache.pipelinePendingKey = null;
+        }
+      })
+      .catch(() => {
+        if (cache.pipelinePendingKey === key) {
+          cache.pipelinePendingKey = null;
+        }
+      });
+  }
+  return null;
 }
 
 /**
@@ -511,17 +557,17 @@ export function createCubeMapSampler(device) {
  * @returns {{ bindGroup0: GPUBindGroup, bindGroup1: GPUBindGroup }}
  */
 export function createBindGroups(device, uniformBuffer, sampler, cubeMapView) {
-  ensureLayouts(device);
+  const cache = ensureLayouts(device);
 
   const bindGroup0 = device.createBindGroup({
     label: "CubeMapPanorama-bg0-uniforms",
-    layout: _cachedBindGroupLayout0,
+    layout: cache.bindGroupLayout0,
     entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
   });
 
   const bindGroup1 = device.createBindGroup({
     label: "CubeMapPanorama-bg1-textures",
-    layout: _cachedBindGroupLayout1,
+    layout: cache.bindGroupLayout1,
     entries: [
       { binding: 0, resource: sampler },
       { binding: 1, resource: cubeMapView },
@@ -672,13 +718,12 @@ export function createDrawCommand(
  * Destroy cached device-specific resources.
  * Called when the CubeMapPanorama is destroyed.
  */
-export function resetCache() {
-  _cachedShaderModule = null;
-  _cachedPipeline = null;
-  _cachedBindGroupLayout0 = null;
-  _cachedBindGroupLayout1 = null;
-  _cachedPipelineLayout = null;
-  _cachedDevice = null;
+export function resetCache(device) {
+  if (device) {
+    _deviceCaches.delete(device);
+  } else {
+    _deviceCaches = new WeakMap();
+  }
 }
 
 // ── Per-instance state for the feature renderer pattern ──
@@ -738,6 +783,173 @@ export function getCubeMapPanoramaResource(panorama) {
   return { texture: state.cubeMapTexture, view: state.cubeMapView };
 }
 
+const KTX2_MAGIC = [
+  0xab, 0x4b, 0x54, 0x58, 0x20, 0x32, 0x30, 0xbb, 0x0d, 0x0a, 0x1a, 0x0a,
+];
+
+/**
+ * Return the preferred native block-compressed GPU format for cubemap fast-path
+ * loading (zero runtime WASM transcode), or null when unavailable.
+ */
+export function detectCompressedCubeFormat(device) {
+  const features = device?.features;
+  if (!features || typeof features.has !== "function") {
+    return null;
+  }
+  if (features.has("texture-compression-bc")) {
+    return "bc7-rgba-unorm";
+  }
+  if (features.has("texture-compression-astc")) {
+    return "astc-4x4-unorm";
+  }
+  return null;
+}
+
+/**
+ * Parse an uncompressed pre-baked BC7 or ASTC-4x4 KTX2 container header and
+ * mip level index table. Returns null if supercompressed or unsupported so
+ * callers fall back to standard image decoding.
+ */
+export function parseKtx2CubePayload(arrayBuffer) {
+  if (!arrayBuffer || arrayBuffer.byteLength < 104) {
+    return null;
+  }
+  const bytes = new Uint8Array(arrayBuffer);
+  for (let i = 0; i < KTX2_MAGIC.length; i++) {
+    if (bytes[i] !== KTX2_MAGIC[i]) {
+      return null;
+    }
+  }
+  const view = new DataView(arrayBuffer, bytes.byteOffset, bytes.byteLength);
+  const vkFormat = view.getUint32(12, true);
+  const pixelWidth = view.getUint32(20, true);
+  const pixelHeight = view.getUint32(24, true);
+  const faceCount = view.getUint32(36, true);
+  const levelCount = Math.max(1, view.getUint32(40, true));
+  const supercompression = view.getUint32(44, true);
+  if (
+    (supercompression !== 0 && supercompression !== 2) ||
+    pixelWidth <= 0 ||
+    pixelHeight <= 0
+  ) {
+    return null;
+  }
+  let format = null;
+  if (vkFormat === 145) {
+    format = "bc7-rgba-unorm";
+  } else if (vkFormat === 146) {
+    format = "bc7-rgba-unorm-srgb";
+  } else if (vkFormat === 157) {
+    format = "astc-4x4-unorm";
+  } else if (vkFormat === 158) {
+    format = "astc-4x4-unorm-srgb";
+  }
+  if (!format) {
+    return null;
+  }
+  const levels = [];
+  for (let l = 0; l < levelCount; l++) {
+    const off = 80 + l * 24;
+    if (off + 24 > bytes.byteLength) {
+      return null;
+    }
+    const byteOffset = Number(view.getBigUint64(off, true));
+    const byteLength = Number(view.getBigUint64(off + 8, true));
+    const uncompressedByteLength = Number(view.getBigUint64(off + 16, true));
+    if (byteOffset + byteLength > bytes.byteLength) {
+      return null;
+    }
+    levels.push({ byteOffset, byteLength, uncompressedByteLength });
+  }
+  return {
+    format,
+    supercompression,
+    pixelWidth,
+    pixelHeight,
+    faceCount,
+    levels,
+    bytes,
+  };
+}
+
+export function tryLoadCompressedKtx2CubeMap(device, sources, state, panorama) {
+  const nativeFormat = detectCompressedCubeFormat(device);
+  if (!nativeFormat) {
+    return Promise.resolve(false);
+  }
+  const compressed = panorama?._compressedSources ?? sources?.compressedSources;
+  const ktxUrl =
+    nativeFormat === "bc7-rgba-unorm"
+      ? (compressed?.bc7 ?? sources?.bc7Ktx2Url)
+      : (compressed?.astc ?? sources?.astcKtx2Url);
+  if (typeof ktxUrl !== "string" || !ktxUrl.endsWith(".ktx2")) {
+    return Promise.resolve(false);
+  }
+  return fetch(ktxUrl)
+    .then((r) => (r.ok ? r.arrayBuffer() : null))
+    .then(async (buf) => {
+      if (!buf || _instanceState.get(panorama) !== state) {
+        return false;
+      }
+      const parsed = parseKtx2CubePayload(buf);
+      if (!parsed || parsed.faceCount !== 6) {
+        return false;
+      }
+      const tex = device.createTexture({
+        label: `CubeMapPanorama-cubemap-${parsed.format}`,
+        size: [parsed.pixelWidth, parsed.pixelHeight, 6],
+        mipLevelCount: parsed.levels.length,
+        format: parsed.format,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        dimension: "2d",
+      });
+      const zstdBridge =
+        parsed.supercompression === 2 ? getSharedWasmZstdBridge() : null;
+      for (let mip = 0; mip < parsed.levels.length; mip++) {
+        const mipW = Math.max(1, parsed.pixelWidth >> mip);
+        const mipH = Math.max(1, parsed.pixelHeight >> mip);
+        const blocksX = Math.max(1, Math.ceil(mipW / 4));
+        const blocksY = Math.max(1, Math.ceil(mipH / 4));
+        const bytesPerRow = blocksX * 16;
+        const faceStride = bytesPerRow * blocksY;
+        const { byteOffset, byteLength } = parsed.levels[mip];
+        const compressedSlice = parsed.bytes.subarray(
+          byteOffset,
+          byteOffset + byteLength,
+        );
+        let decoded = compressedSlice;
+        if (zstdBridge) {
+          decoded = await zstdBridge.decompress(compressedSlice);
+          if (_instanceState.get(panorama) !== state) {
+            tex.destroy();
+            return false;
+          }
+        }
+        if (faceStride * 6 > decoded.byteLength) {
+          tex.destroy();
+          return false;
+        }
+        const levelBytes = decoded.subarray(0, faceStride * 6);
+        device.queue.writeTexture(
+          { texture: tex, mipLevel: mip, origin: [0, 0, 0] },
+          levelBytes,
+          { bytesPerRow, rowsPerImage: blocksY },
+          [blocksX * 4, blocksY * 4, 6],
+        );
+      }
+      state.retiredCubeMapTexture = state.cubeMapTexture;
+      state.command = undefined;
+      state.cubeMapTexture = tex;
+      state.cubeMapView = tex.createView({
+        dimension: "cube",
+        format: parsed.format,
+      });
+      state.cubeMapLoading = false;
+      return true;
+    })
+    .catch(() => false);
+}
+
 /**
  * Load cubemap images and create a WebGPU cubemap texture.
  * @param {GPUDevice} device
@@ -745,7 +957,16 @@ export function getCubeMapPanoramaResource(panorama) {
  * @param {object} state - Per-instance state
  * @param {object} panorama - CubeMapPanorama instance (for error reporting)
  */
-function loadCubeMap(device, sources, state, panorama) {
+async function loadCubeMap(device, sources, state, panorama) {
+  const fastLoaded = await tryLoadCompressedKtx2CubeMap(
+    device,
+    sources,
+    state,
+    panorama,
+  );
+  if (fastLoaded) {
+    return;
+  }
   const faceNames = [
     "positiveX",
     "negativeX",
@@ -946,6 +1167,15 @@ export function updateCubeMapPanorama(panorama, frameState, useHdr) {
     // format must use `scenePipelineFormat`, including rgba16float in HDR.
     const sceneFormat =
       context.scenePipelineFormat ?? navigator.gpu.getPreferredCanvasFormat();
+    const sampleCount = context._msaaSamples ?? 1;
+    const readyPipeline = getPipelinePreferAsync(
+      device,
+      sceneFormat,
+      sampleCount,
+    );
+    if (!readyPipeline) {
+      return undefined;
+    }
     state.command = createDrawCommand(
       device,
       sceneFormat,
@@ -954,7 +1184,7 @@ export function updateCubeMapPanorama(panorama, frameState, useHdr) {
       state.indexCount,
       state.bindGroup0,
       state.bindGroup1,
-      context._msaaSamples ?? 1,
+      sampleCount,
     );
     state._pipelineFormatGeneration = currentGen;
 

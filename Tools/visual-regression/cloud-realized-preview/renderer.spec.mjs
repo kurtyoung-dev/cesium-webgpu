@@ -108,8 +108,10 @@ test("inert actual intent packing and sticky OFF inference fail the same rendere
     "cache.realizedPreviewSourceOff = cloudRealizedPreviewSourceOff(config);";
   await assert.rejects(
     () =>
-      predicate((s) =>
-        once(s, needle, "cache.realizedPreviewSourceOff = false;"),
+      predicate((s, name) =>
+        name === "WebGPUCloudFrameUniformPacker.ts"
+          ? once(s, needle, "cache.realizedPreviewSourceOff = false;")
+          : s,
       ),
     (e) =>
       e instanceof assert.AssertionError &&
@@ -117,8 +119,10 @@ test("inert actual intent packing and sticky OFF inference fail the same rendere
   );
   await assert.rejects(
     () =>
-      predicate((s) =>
-        once(s, needle, "cache.realizedPreviewSourceOff = true;"),
+      predicate((s, name) =>
+        name === "WebGPUCloudFrameUniformPacker.ts"
+          ? once(s, needle, "cache.realizedPreviewSourceOff = true;")
+          : s,
       ),
     (e) =>
       e instanceof assert.AssertionError &&

@@ -1,6 +1,8 @@
 /// <reference types="@webgpu/types" />
 
 import type { WebGPUPassTimestampProvider } from "./WebGPUPerformanceManager.js";
+import { preprocess } from "./WebGPUShaderPreprocessor.js";
+import type { ShaderDefineLoMask } from "./WebGPUShaderDefines.js";
 /**
  * WebGPU Post-Process Effects
  *
@@ -40,9 +42,13 @@ export function createFullscreenPipeline(
   format: GPUTextureFormat,
   bindGroupLayout: GPUBindGroupLayout,
 ): GPURenderPipeline {
+  const resolvedCode =
+    typeof wgsl === "string"
+      ? preprocess(wgsl, 0 as ShaderDefineLoMask, 0, 0)
+      : wgsl;
   const module = device.createShaderModule({
     label: `${label}-Shader`,
-    code: wgsl,
+    code: resolvedCode,
   });
   const pipelineLayout = device.createPipelineLayout({
     label: `${label}-PipelineLayout`,
@@ -55,6 +61,91 @@ export function createFullscreenPipeline(
     fragment: { module, entryPoint: "fragmentMain", targets: [{ format }] },
     primitive: { topology: "triangle-list" },
   });
+}
+
+/**
+ * Compiles a render pipeline asynchronously via `device.createRenderPipelineAsync`
+ * when supported by the device, invoking `onResolved` once ready so callers can
+ * pass through unmodified frames while compilation completes off the main thread.
+ * Falls back synchronously to `device.createRenderPipeline` on minimal mock
+ * devices that omit `createRenderPipelineAsync`.
+ */
+export function createRenderPipelinePreferAsync(
+  device: GPUDevice,
+  descriptor: GPURenderPipelineDescriptor,
+  onResolved: (pipeline: GPURenderPipeline) => void,
+): GPURenderPipeline | null {
+  if (typeof device.createRenderPipelineAsync === "function") {
+    const pending = device.createRenderPipelineAsync(descriptor);
+    if (
+      pending &&
+      typeof (pending as Promise<GPURenderPipeline>).then === "function"
+    ) {
+      pending
+        .then((pipeline) => {
+          onResolved(pipeline);
+        })
+        .catch((err) => {
+          console.error(
+            `[CesiumJS:PostProcess] Async pipeline '${descriptor.label ?? "unnamed"}' failed:`,
+            err,
+          );
+        });
+      return null;
+    }
+    const syncFromProxy = pending as unknown as GPURenderPipeline;
+    if (syncFromProxy) {
+      onResolved(syncFromProxy);
+    }
+    return syncFromProxy ?? null;
+  }
+  const syncPipeline = device.createRenderPipeline(descriptor);
+  onResolved(syncPipeline);
+  return syncPipeline;
+}
+
+/**
+ * Asynchronous counterpart to {@link createFullscreenPipeline}. Compiles off-thread
+ * via {@link createRenderPipelinePreferAsync} when available, falling back
+ * synchronously on mock test devices.
+ */
+export function createFullscreenPipelineAsync(
+  device: GPUDevice,
+  label: string,
+  wgsl: string,
+  format: GPUTextureFormat,
+  bindGroupLayout: GPUBindGroupLayout,
+  onResolved: (pipeline: GPURenderPipeline) => void,
+  fragmentConstants?: Record<string, GPUPipelineConstantValue>,
+): GPURenderPipeline | null {
+  const resolvedCode =
+    typeof wgsl === "string"
+      ? preprocess(wgsl, 0 as ShaderDefineLoMask, 0, 0)
+      : wgsl;
+  const module = device.createShaderModule({
+    label: `${label}-Shader`,
+    code: resolvedCode,
+  });
+  const pipelineLayout = device.createPipelineLayout({
+    label: `${label}-PipelineLayout`,
+    bindGroupLayouts: [bindGroupLayout],
+  });
+  return createRenderPipelinePreferAsync(
+    device,
+    {
+      label: `${label}-Pipeline`,
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: "vertexMain" },
+      fragment: {
+        module,
+        entryPoint: "fragmentMain",
+        targets: [{ format }],
+        constants: fragmentConstants,
+      },
+      primitive: { topology: "triangle-list" },
+    },
+    onResolved,
+  );
 }
 
 export function createTexture(
@@ -121,6 +212,7 @@ export function executePass(
 export interface PostProcessEffect {
   readonly name: string;
   enabled: boolean;
+  useSharedOutputTarget?: boolean;
   initialize(
     device: GPUDevice,
     width: number,

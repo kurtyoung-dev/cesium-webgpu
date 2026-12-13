@@ -7,31 +7,10 @@ import type {
   SceneLightsLike,
 } from "./WebGPUModelTypes.js";
 
-// Packs the per-manager reflection proxy into the LightUniforms tail. Reads
-// `model.environmentMapManager.reflectionProxy` (the opt-in box/sphere proxy).
-// Center and half-extents are converted to camera-relative world space
-// (proxy minus camera position) so the WGSL box
-// intersection runs in the same frame as the fragment's camera-relative world
-// position, preserving f32 precision at Earth scale. Also packs the eye→world
-// rotation (`uniformState.inverseViewRotation`) the shader uses to lift the
-// eye-space reflection into world space. Punctual lighting shares that rotation
-// to keep its camera-relative world vectors coherent with eye-space N/V, so the
-// matrix remains valid even when no proxy is configured (mode stays 0).
 const scratchProxyCenterRel = new Cartesian3();
-// Pre-allocated scratch matching `LightCollection.pack()`'s output (164 floats
-// = 656 bytes; 4-float header + 8 lights × 20 floats). Reused per call to
-// avoid GC pressure on every model draw.
 const scratchLightPack = new Float32Array(164);
-// Packs scene-level `LightCollection` lights together with glTF
-// KHR_lights_punctual lights (model-space, transformed by model.modelMatrix
-// here) into the per-model UBO's punctual region starting at `floatOffset`.
-// Scene lights take priority when the combined count exceeds MAX_LIGHTS=8.
-// Point and spot positions are packed camera-relative after f64 CPU
-// subtraction; light directions remain in world space.
 const MAX_PUNCTUAL_LIGHTS = 8;
 const FLOATS_PER_PUNCTUAL_LIGHT = 20;
-// Scratch Cartesians for the matrix-multiply in `packPunctualLights`
-// (avoid per-frame allocation).
 const scratchLightVec3a = new Cartesian3();
 const scratchLightVec3b = new Cartesian3();
 
@@ -41,7 +20,7 @@ function packPunctualLightRecord(
   light: PunctualLightLike,
   type: number,
   cameraPositionWC: Cartesian3,
-) {
+): void {
   if (type === 0) {
     data[dst + 0] = light.direction?.x ?? 0;
     data[dst + 1] = light.direction?.y ?? 0;
@@ -70,27 +49,25 @@ function packPunctualLightRecord(
   }
 }
 
+// Packs scene-level `LightCollection` lights together with glTF
+// KHR_lights_punctual lights (model-space, transformed by model.modelMatrix
+// here) into the per-model UBO's punctual region starting at `floatOffset`.
+// Scene lights take priority when the combined count exceeds MAX_LIGHTS=8.
+// Point and spot positions are packed camera-relative after f64 CPU
+// subtraction; light directions remain in world space.
 export function packPunctualLights(
   data: Float32Array,
   floatOffset: number,
   sceneLights: SceneLightsLike | null | undefined,
   model: ModelLike,
   cameraPositionWC: Cartesian3,
-) {
-  // Header (4 floats: lightCount + 3 pad) followed by 8 light slots.
-  // Total region = 4 + 8 * 20 = 164 floats. Always zero the entire
-  // region first so previous frame's data doesn't leak when light
-  // counts shrink.
+): void {
   const regionEnd =
     floatOffset + 4 + MAX_PUNCTUAL_LIGHTS * FLOATS_PER_PUNCTUAL_LIGHT;
   data.fill(0, floatOffset, regionEnd);
 
   let writeIndex = 0;
 
-  // 1. Scene lights. Read the concrete light objects when available so point
-  // and spot positions stay f64 until after subtracting the active camera.
-  // Packing absolute ECEF into LightCollection's Float32Array first loses
-  // sub-meter deltas before the renderer has a chance to make them relative.
   if (sceneLights && sceneLights.length > 0) {
     if (sceneLights.get) {
       for (
@@ -108,9 +85,6 @@ export function packPunctualLights(
         writeIndex++;
       }
     } else {
-      // Compatibility for collection-like integrations that expose only
-      // pack(). Real LightCollection provides get(), so production positions
-      // always take the f64-before-f32 path above.
       const packed = sceneLights.pack(scratchLightPack);
       const sceneCount = packed[0] | 0;
       const sceneSlots = Math.min(sceneCount, MAX_PUNCTUAL_LIGHTS);
@@ -131,11 +105,6 @@ export function packPunctualLights(
     }
   }
 
-  // 2. glTF KHR_lights_punctual lights -- model space, transformed with
-  // model.modelMatrix to get world space. Each entry's
-  // position/direction is already model-space (node hierarchy applied
-  // at parse time), so multiplying by the model matrix is all that is
-  // needed to lift it to world coords.
   const gltfLights = model?.lightsFromGltf;
   if (
     Array.isArray(gltfLights) &&
@@ -149,10 +118,6 @@ export function packPunctualLights(
       const lt = gltfLights[i];
       const dst = floatOffset + 4 + writeIndex * FLOATS_PER_PUNCTUAL_LIGHT;
       const type = lt.type ?? lt.lightType ?? 0;
-      // Resolve world position / direction. Directional: posOrDir
-      // holds a world direction; point/spot: posOrDir holds an RTE world
-      // position. Matrix4 and Cartesian3 operate on JS doubles, so subtraction
-      // happens before assignment quantizes the small delta to f32.
       const wp = lt.position
         ? mm
           ? Matrix4.multiplyByPoint(mm, lt.position, scratchLightVec3a)
@@ -163,8 +128,7 @@ export function packPunctualLights(
           ? Matrix4.multiplyByPointAsVector(mm, lt.direction, scratchLightVec3b)
           : lt.direction
         : null;
-      // Slots 0-2: posOrDir (directional uses direction; others use position).
-      if (type === 0 /* DIR */) {
+      if (type === 0) {
         data[dst + 0] = wd?.x ?? 0;
         data[dst + 1] = wd?.y ?? 0;
         data[dst + 2] = wd?.z ?? 0;
@@ -179,12 +143,9 @@ export function packPunctualLights(
       data[dst + 6] = lt.color?.blue ?? 1;
       data[dst + 7] = lt.intensity ?? 1;
       data[dst + 8] = lt.range ?? 0;
-      // Const/linear/quadratic atten unused for spec-compliant range
-      // attenuation; leave zero.
       data[dst + 12] = lt.innerConeAngle ?? 0;
       data[dst + 13] = lt.outerConeAngle ?? 0;
-      // Spot direction at slots 16-18 (when applicable).
-      if (type === 2 /* SPOT */ && wd) {
+      if (type === 2 && wd) {
         data[dst + 16] = wd.x;
         data[dst + 17] = wd.y;
         data[dst + 18] = wd.z;
@@ -193,7 +154,6 @@ export function packPunctualLights(
     }
   }
 
-  // Header: total lightCount.
   data[floatOffset] = writeIndex;
 }
 
@@ -203,10 +163,9 @@ export function packIBLReferenceFrame(
   data: Float32Array,
   floatOffset: number,
   model: ModelLike,
-) {
+): void {
   const m = model?._iblReferenceFrameMatrix;
   if (!m) {
-    // Identity fallback (no IBL frame available yet).
     data[floatOffset + 0] = 1.0;
     data[floatOffset + 1] = 0.0;
     data[floatOffset + 2] = 0.0;
@@ -218,8 +177,6 @@ export function packIBLReferenceFrame(
     data[floatOffset + 10] = 1.0;
     return;
   }
-  // Cesium Matrix3 is column-major: m[0..2]=col0, m[3..5]=col1, m[6..8]=col2.
-  // WGSL mat3x3 columns are vec4-padded (stride 4 floats).
   data[floatOffset + 0] = m[0];
   data[floatOffset + 1] = m[1];
   data[floatOffset + 2] = m[2];
@@ -231,20 +188,21 @@ export function packIBLReferenceFrame(
   data[floatOffset + 10] = m[8];
 }
 
+// Packs the per-manager reflection proxy into the LightUniforms tail in
+// camera-relative world space, plus the eye-to-world rotation consumed by
+// reflection parallax and punctual-light vectors.
 export function packReflectionProxy(
   data: Float32Array,
   floatOffset: number,
   frameState: CesiumFrameState,
   model: ModelLike,
   cameraPositionWC: Cartesian3,
-) {
-  // Zero the whole 24-float block first (mode 0 + clean slate).
+): void {
   for (let i = 0; i < 24; i++) {
     data[floatOffset + i] = 0.0;
   }
 
   const uniformState = frameState.context.uniformState;
-
   const proxy = model?.environmentMapManager?.reflectionProxy;
   const hasProxy = defined(proxy) && defined(proxy.center);
   const hasPunctualLights = data[16] > 0.0;
@@ -252,11 +210,6 @@ export function packReflectionProxy(
     return;
   }
 
-  // Punctual-light vectors are evaluated in camera-relative world space. The
-  // model normal/view vectors arrive in eye space, so this rotation is required
-  // whenever punctual lights or reflection-proxy parallax are active. Keeping
-  // the no-light/no-proxy block zero avoids a camera-driven upload tax for the
-  // overwhelmingly common sun-only model path.
   const useProjected3DFrame =
     frameState.mode !== SceneMode.SCENE3D && model._projectTo2D === true;
   const m =
@@ -280,22 +233,127 @@ export function packReflectionProxy(
   }
 
   const mode = proxy.type === "sphere" ? 2.0 : 1.0;
-  data[floatOffset + 0] = mode; // control.x = mode
-  data[floatOffset + 1] = mode === 2.0 ? (proxy.radius ?? 0.0) : 0.0; // control.y = radius
-  // control.z / control.w stay 0.
+  data[floatOffset + 0] = mode;
+  data[floatOffset + 1] = mode === 2.0 ? (proxy.radius ?? 0.0) : 0.0;
 
-  // Camera-relative world center (centerWC - cameraWC).
   Cartesian3.subtract(proxy.center, cameraPositionWC, scratchProxyCenterRel);
-  data[floatOffset + 4] = scratchProxyCenterRel.x; // proxyCenter.xyz @ 196-198
+  data[floatOffset + 4] = scratchProxyCenterRel.x;
   data[floatOffset + 5] = scratchProxyCenterRel.y;
   data[floatOffset + 6] = scratchProxyCenterRel.z;
-  // float 199 = pad
 
   if (mode === 1.0) {
     const he = proxy.halfExtents;
-    data[floatOffset + 8] = he?.x ?? 0.0; // proxyHalfExtents.xyz @ 200-202
+    data[floatOffset + 8] = he?.x ?? 0.0;
     data[floatOffset + 9] = he?.y ?? 0.0;
     data[floatOffset + 10] = he?.z ?? 0.0;
   }
-  // float 203 = pad
+}
+
+interface ClipVectorRectangle {
+  west: number;
+  south: number;
+  width: number;
+  height: number;
+}
+
+interface ClippingOrVectorBakeLike {
+  show?: boolean;
+  rectangle?: ClipVectorRectangle;
+  metersPerUv?: { x?: number; y?: number };
+  polygonGridCellIndices?: ArrayLike<number>;
+  polylineGridCellIndices?: ArrayLike<number>;
+}
+
+/**
+ * Packs the 64-byte Wave 5A model tail at floats `floatOffset..floatOffset+15`
+ * (216..231 of `LightUniforms`): clipping rectangle UV transform, vector-draping
+ * rectangle UV transform, meters-per-UV + coverage radius + clip mode, and
+ * `CESIUM_primitive_outline` color/enable.
+ */
+export function packModelClipVectorOutlineTail(
+  data: Float32Array,
+  floatOffset: number,
+  frameState: CesiumFrameState,
+  model: ModelLike,
+): void {
+  const mAny = model as ModelLike & {
+    isClippingPolygonsEnabled?: () => boolean;
+    _clippingPolygons?: {
+      enabled?: boolean;
+      inverse?: boolean;
+      length?: number;
+    };
+    _clippingPolygonData?: ClippingOrVectorBakeLike | null;
+    _vectorData?: ClippingOrVectorBakeLike | null;
+    _scene?: { vectorProvider?: { antialias?: boolean } } | null;
+    _enableShowOutline?: boolean;
+    showOutline?: boolean;
+    outlineColor?: {
+      red?: number;
+      green?: number;
+      blue?: number;
+      alpha?: number;
+    };
+  };
+
+  for (let i = 0; i < 16; i++) {
+    data[floatOffset + i] = 0.0;
+  }
+
+  const clipEnabled =
+    typeof mAny.isClippingPolygonsEnabled === "function"
+      ? mAny.isClippingPolygonsEnabled()
+      : Boolean(
+          mAny._clippingPolygons?.enabled !== false &&
+          (mAny._clippingPolygons?.length ?? 0) > 0,
+        );
+  const clipData = clipEnabled ? mAny._clippingPolygonData : null;
+  const clipRect = clipData?.rectangle;
+  const clipHasGrid = (clipData?.polygonGridCellIndices?.length ?? 0) >= 2;
+  if (clipEnabled && clipRect && clipHasGrid) {
+    const invW = clipRect.width !== 0 ? 1.0 / clipRect.width : 0.0;
+    const invH = clipRect.height !== 0 ? 1.0 / clipRect.height : 0.0;
+    data[floatOffset + 0] = clipRect.west;
+    data[floatOffset + 1] = clipRect.south;
+    data[floatOffset + 2] = invW;
+    data[floatOffset + 3] = invH;
+    data[floatOffset + 11] =
+      mAny._clippingPolygons?.inverse === true ? -1.0 : 1.0;
+  }
+
+  const vecData = mAny._vectorData?.show === true ? mAny._vectorData : null;
+  const vecRect = vecData?.rectangle;
+  const vecHasGrid =
+    (vecData?.polylineGridCellIndices?.length ?? 0) >= 2 ||
+    (vecData?.polygonGridCellIndices?.length ?? 0) >= 2;
+  if (vecRect && vecHasGrid) {
+    const invW = vecRect.width !== 0 ? 1.0 / vecRect.width : 0.0;
+    const invH = vecRect.height !== 0 ? 1.0 / vecRect.height : 0.0;
+    data[floatOffset + 4] = vecRect.west;
+    data[floatOffset + 5] = vecRect.south;
+    data[floatOffset + 6] = invW;
+    data[floatOffset + 7] = invH;
+    data[floatOffset + 8] = vecData.metersPerUv?.x ?? 0.0;
+    data[floatOffset + 9] = vecData.metersPerUv?.y ?? 0.0;
+    const contextScene = (
+      frameState?.context as
+        { scene?: { vectorProvider?: { antialias?: boolean } } } | undefined
+    )?.scene;
+    const antialias =
+      contextScene?.vectorProvider?.antialias ??
+      mAny._scene?.vectorProvider?.antialias ??
+      true;
+    data[floatOffset + 10] = antialias ? 0.5 : 0.0;
+  }
+
+  if (
+    mAny._enableShowOutline &&
+    mAny.showOutline !== false &&
+    mAny.outlineColor
+  ) {
+    data[floatOffset + 12] = mAny.outlineColor.red ?? 0.0;
+    data[floatOffset + 13] = mAny.outlineColor.green ?? 0.0;
+    data[floatOffset + 14] = mAny.outlineColor.blue ?? 0.0;
+    data[floatOffset + 15] = mAny.outlineColor.alpha ?? 1.0;
+  }
 }

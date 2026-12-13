@@ -352,15 +352,13 @@ class PickDepth {
 
       await stagingBuffer.mapAsync(GPUMapMode.READ, 0, 4);
       const range = stagingBuffer.getMappedRange(0, 4);
-      // Two publication formats reach this readback, and the texture says
-      // which. The RGBA8 pack is what every slice-reconstructed consumer gets;
-      // `r32float` is the verbatim depth the offscreen ray pick publishes,
-      // because it reconstructs against the camera frustum where the pack's 24
-      // bits would be a 30 m quantum. Reading the format is what keeps the two
-      // from being silently swapped: an RGBA8 texture decoded as a float, or a
-      // float texture decoded as four bytes, both produce a plausible number.
+      // Three publication formats reach this readback, and the texture says
+      // which. The RGBA8 pack serves Forward-Z / non-float-filterable slice
+      // consumers; `rgba32float` carries unquantised Reverse-Z float depth in
+      // `.r`; `r32float` carries verbatim offscreen ray-pick depth.
       const depth =
-        packedTexture.format === "r32float"
+        packedTexture.format === "r32float" ||
+        packedTexture.format === "rgba32float"
           ? new Float32Array(range)[0]
           : (() => {
               const data = new Uint8Array(range);

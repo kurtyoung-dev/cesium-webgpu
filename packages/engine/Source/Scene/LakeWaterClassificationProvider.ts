@@ -21,6 +21,7 @@ import type {
 
 const LAKE_SUBBOX_CHUNK = 32;
 
+/** @internal */
 export interface LakePolygon {
   west: number;
   south: number;
@@ -95,7 +96,9 @@ function getLakeRingSubBoxes(
   return poly.ringSubBoxes?.[rIdx];
 }
 
+/** Magic header (`0x314d574c` = `"LWM1"`) for legacy v1 lake-water-mask assets. */
 export const MAGIC_LWM1 = 0x314d574c;
+/** Magic header (`0x324d574c` = `"LWM2"`) for v2 lake-water-mask assets. */
 export const MAGIC_LWM2 = 0x324d574c;
 
 /**
@@ -266,30 +269,132 @@ export class LakeWaterClassificationProvider implements WaterClassificationProvi
     return this._ready;
   }
 
+  private _collectAntimeridianLakePasses(
+    paddedRect: GeographicRectangle,
+    invDLon: number,
+    invDLat: number,
+  ): { rasterRect: GeographicRectangle; polygons: LakePolygon[] }[] {
+    if (!this._spatialGrid) {
+      return [];
+    }
+    const twoPi = Math.PI * 2.0;
+    const seamMargin = 0.08;
+    const rawPasses: {
+      queryRect: GeographicRectangle;
+      rasterRect: GeographicRectangle;
+    }[] = [];
+    if (paddedRect.west < -Math.PI + seamMargin) {
+      rawPasses.push({
+        queryRect: {
+          west: Math.max(
+            -Math.PI,
+            Math.min(Math.PI, paddedRect.west + twoPi) - seamMargin,
+          ),
+          south: paddedRect.south,
+          east: Math.PI,
+          north: paddedRect.north,
+        },
+        rasterRect: {
+          west: paddedRect.west + twoPi,
+          south: paddedRect.south,
+          east: paddedRect.east + twoPi,
+          north: paddedRect.north,
+        },
+      });
+    }
+    if (paddedRect.east > Math.PI - seamMargin) {
+      rawPasses.push({
+        queryRect: {
+          west: -Math.PI,
+          south: paddedRect.south,
+          east: Math.min(
+            Math.PI,
+            Math.max(-Math.PI, paddedRect.east - twoPi) + seamMargin,
+          ),
+          north: paddedRect.north,
+        },
+        rasterRect: {
+          west: paddedRect.west - twoPi,
+          south: paddedRect.south,
+          east: paddedRect.east - twoPi,
+          north: paddedRect.north,
+        },
+      });
+    }
+    const groups: {
+      rasterRect: GeographicRectangle;
+      polygons: LakePolygon[];
+    }[] = [];
+    const polygons = this._polygons;
+    for (let k = 0; k < rawPasses.length; k++) {
+      const pass = rawPasses[k];
+      const matched: LakePolygon[] = [];
+      const indices = this._spatialGrid.query(pass.queryRect);
+      for (let i = 0; i < indices.length; i++) {
+        const p = polygons[indices[i]];
+        if (
+          pass.rasterRect.east >= p.west &&
+          pass.rasterRect.west <= p.east &&
+          pass.rasterRect.north >= p.south &&
+          pass.rasterRect.south <= p.north &&
+          Math.ceil((pass.rasterRect.north - p.north) * invDLat - 0.5) <=
+            Math.floor((pass.rasterRect.north - p.south) * invDLat - 0.5) &&
+          Math.ceil((p.west - pass.rasterRect.west) * invDLon - 0.5) <
+            Math.ceil((p.east - pass.rasterRect.west) * invDLon - 0.5)
+        ) {
+          matched.push(p);
+        }
+      }
+      if (matched.length > 0) {
+        groups.push({ rasterRect: pass.rasterRect, polygons: matched });
+      }
+    }
+    return groups;
+  }
+
   intersectsRectangle(rectangle: GeographicRectangle): boolean {
     if (!this._ready || !this._spatialGrid) {
       return false;
     }
-    if (
-      rectangle.east < this._west ||
-      rectangle.west > this._east ||
-      rectangle.north < this._south ||
-      rectangle.south > this._north
-    ) {
+    if (rectangle.north < this._south || rectangle.south > this._north) {
       return false;
     }
     const polygons = this._polygons;
-    const candidateIndices = this._spatialGrid.query(rectangle);
-    for (let i = 0; i < candidateIndices.length; i++) {
-      const p = polygons[candidateIndices[i]];
-      if (
-        rectangle.east >= p.west &&
-        rectangle.west <= p.east &&
-        rectangle.north >= p.south &&
-        rectangle.south <= p.north
-      ) {
-        return true;
+    if (rectangle.east >= this._west && rectangle.west <= this._east) {
+      const candidateIndices = this._spatialGrid.query(rectangle);
+      for (let i = 0; i < candidateIndices.length; i++) {
+        const p = polygons[candidateIndices[i]];
+        if (
+          rectangle.east >= p.west &&
+          rectangle.west <= p.east &&
+          rectangle.north >= p.south &&
+          rectangle.south <= p.north
+        ) {
+          return true;
+        }
       }
+    }
+    const dLon = (rectangle.east - rectangle.west) / DEFAULT_EXPANDED_SIZE;
+    const dLat = (rectangle.north - rectangle.south) / DEFAULT_EXPANDED_SIZE;
+    const padLon = 17.0 * dLon;
+    if (
+      dLon > 0 &&
+      (rectangle.west - padLon < -Math.PI + 0.08 ||
+        rectangle.east + padLon > Math.PI - 0.08)
+    ) {
+      const paddedRect: GeographicRectangle = {
+        west: rectangle.west - padLon,
+        south: rectangle.south - 17.0 * dLat,
+        east: rectangle.east + padLon,
+        north: rectangle.north + 17.0 * dLat,
+      };
+      return (
+        this._collectAntimeridianLakePasses(
+          paddedRect,
+          1.0 / Math.max(dLon, 1e-12),
+          1.0 / Math.max(dLat, 1e-12),
+        ).length > 0
+      );
     }
     return false;
   }
@@ -354,7 +459,12 @@ export class LakeWaterClassificationProvider implements WaterClassificationProvi
         candidates.push(p);
       }
     }
-    if (candidates.length === 0) {
+    const acrossSeam = this._collectAntimeridianLakePasses(
+      paddedRect,
+      invDLon,
+      invDLat,
+    );
+    if (candidates.length === 0 && acrossSeam.length === 0) {
       return undefined;
     }
 
@@ -395,6 +505,30 @@ export class LakeWaterClassificationProvider implements WaterClassificationProvi
       ) {
         dominantMetaG = polyMetaG;
         changed = true;
+      }
+    }
+    for (let g = 0; g < acrossSeam.length; g++) {
+      const group = acrossSeam[g];
+      for (const polygon of group.polygons) {
+        const depthNibble = Math.max(
+          1,
+          Math.min(15, Math.round((polygon.sqrtMaxDepthQ8 ?? 45) / 17)),
+        );
+        const polyMetaG =
+          ((polygon.waterTypeCode ?? 1) & 0x0f) | (depthNibble << 4);
+        if (
+          rasterizePolygon(
+            polygon,
+            group.rasterRect,
+            paddedSize,
+            paddedLakeMask,
+            paddedMetaG,
+            polyMetaG,
+          )
+        ) {
+          dominantMetaG = polyMetaG;
+          changed = true;
+        }
       }
     }
     if (!changed) {
@@ -516,6 +650,7 @@ function getLakeRowList(r: number): number[] {
  * texel changed. Row 0 = north (image order — the provider-mask
  * convention, see class doc).
  */
+/** @internal */
 export function rasterizePolygon(
   polygon: LakePolygon,
   rectangle: GeographicRectangle,

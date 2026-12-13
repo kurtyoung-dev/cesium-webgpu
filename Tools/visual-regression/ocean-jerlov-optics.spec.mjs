@@ -184,16 +184,18 @@ function bedHeightReachingOcean(wgsl, u, v, height) {
   }
   const name = call[1];
   const edge = /let\s+tileEdgeDist\s*=[^;]+;/.exec(wgsl);
+  const ortho = /let\s+orthometricHeight\s*=[^;]+;/.exec(wgsl);
   const binding = new RegExp(`let\\s+${name}\\s*=[\\s\\S]*?\\);`).exec(wgsl);
   if (!edge || !binding) {
     return null;
   }
   const source = stripComments(
-    `fn probe() -> f32 {\n${edge[0]}\n${binding[0]}\nreturn ${name};\n}`,
+    `fn probe() -> f32 {\n${edge[0]}\n${ortho ? `${ortho[0]}\n` : ""}${binding[0]}\nreturn ${name};\n}`,
   ).replace(/,(\s*\))/g, "$1"); // the evaluator reads WGSL without its trailing commas
   const run = compileFunction(source, "probe", {
     geoUV: vec2(u, v),
     input: { v_height: height },
+    camera: { waterCameraControl: { w: 0 } },
   });
   return run();
 }

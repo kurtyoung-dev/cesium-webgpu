@@ -17,10 +17,11 @@
 // brightness uniform gives a negative threshold, which passes every pixel and
 // blooms the whole scene.
 
-struct VertexOutput {
-  @builtin(position) position: vec4<f32>,
-  @location(0) uv: vec2<f32>,
-};
+//>>ifdef SHADER_F16
+enable f16;
+//>>endif
+
+//>>include "chunks/functions/csm_fullscreenQuadVS"
 
 struct BrightPassUniforms {
   // x = contrast ((-255, 259) exclusive; WebGL default 128),
@@ -33,16 +34,45 @@ struct BrightPassUniforms {
 @group(0) @binding(1) var inputSampler: sampler;
 @group(0) @binding(2) var<uniform> uniforms: BrightPassUniforms;
 
-@vertex
-fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
-  var output: VertexOutput;
-  let x = f32(i32(vertexIndex & 1u) * 4 - 1);
-  let y = f32(i32(vertexIndex >> 1u) * 4 - 1);
-  output.position = vec4<f32>(x, y, 0.0, 1.0);
-  output.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
-  return output;
+//>>ifdef SHADER_F16
+const EPSILON_HSB: f16 = 0.0001h;
+
+fn rgbToHsb(rgb: vec3<f16>) -> vec3<f16> {
+  let K = vec4<f16>(0.0h, -1.0h / 3.0h, 2.0h / 3.0h, -1.0h);
+  let p = mix(vec4<f16>(rgb.bg, K.wz), vec4<f16>(rgb.gb, K.xy), step(rgb.b, rgb.g));
+  let q = mix(vec4<f16>(p.xyw, rgb.r), vec4<f16>(rgb.r, p.yzx), step(p.x, rgb.r));
+  let d = q.x - min(q.w, q.y);
+  return vec3<f16>(
+    abs(q.z + (q.w - q.y) / (6.0h * d + EPSILON_HSB)),
+    d / (q.x + EPSILON_HSB),
+    q.x,
+  );
 }
 
+fn hsbToRgb(hsb: vec3<f16>) -> vec3<f16> {
+  let K = vec4<f16>(1.0h, 2.0h / 3.0h, 1.0h / 3.0h, 3.0h);
+  let p = abs(fract(hsb.xxx + K.xyz) * 6.0h - K.www);
+  return hsb.z * mix(K.xxx, clamp(p - K.xxx, vec3<f16>(0.0h), vec3<f16>(1.0h)), hsb.y);
+}
+
+@fragment
+fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
+  var sceneColor = vec3<f16>(textureSample(inputTexture, inputSampler, in.uv).rgb);
+  let contrast = uniforms.params.x;
+  let brightness = f16(uniforms.params.y);
+
+  var hsb = rgbToHsb(sceneColor);
+  hsb.z = hsb.z + brightness;
+  sceneColor = hsbToRgb(hsb);
+
+  let factor32 = (259.0 * (contrast + 255.0)) / (255.0 * (259.0 - contrast));
+  let factor = f16(factor32);
+  sceneColor = factor * (sceneColor - vec3<f16>(0.5h)) + vec3<f16>(0.5h);
+  sceneColor = clamp(sceneColor, vec3<f16>(0.0h), vec3<f16>(1.0h));
+
+  return vec4<f32>(vec3<f32>(sceneColor), 1.0);
+}
+//>>else
 // czm_epsilon7 — guards the divisions in the HSB round-trip.
 const EPSILON7: f32 = 0.0000001;
 
@@ -90,3 +120,4 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
 
   return vec4<f32>(sceneColor, 1.0);
 }
+//>>endif

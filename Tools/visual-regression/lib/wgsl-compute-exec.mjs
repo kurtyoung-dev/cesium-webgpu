@@ -132,6 +132,9 @@ const HELPERS = {
     }
     const i = HELPERS.texel(tex, coord, layer);
     const d = tex.data;
+    if (tex.format === "r32float") {
+      return [d[i], 0, 0, 1];
+    }
     return tex.format === "rg32float"
       ? [d[i], d[i + 1], 0, 1]
       : [d[i], d[i + 1], d[i + 2], d[i + 3]];
@@ -139,6 +142,20 @@ const HELPERS = {
   tstore(tex, coord, layer, value) {
     const i = HELPERS.texel(tex, coord, layer);
     const d = tex.data;
+    if (tex.format === "rgba8unorm") {
+      for (let c = 0; c < 4; c++) {
+        const clamped = value[c] <= 0 ? 0 : value[c] >= 1 ? 1 : value[c];
+        d[i + c] = Math.round(clamped * 255) / 255;
+      }
+      return;
+    }
+    if (tex.format === "r32float") {
+      d[i] = value[0];
+      d[i + 1] = 0;
+      d[i + 2] = 0;
+      d[i + 3] = 1;
+      return;
+    }
     d[i] = value[0];
     d[i + 1] = value[1];
     if (tex.format === "rgba32float" || tex.format === "rgba16float") {
@@ -146,9 +163,182 @@ const HELPERS = {
       d[i + 3] = value[3];
     }
   },
+  clone: (v) => structuredClone(v),
+  atomicStore(cell, value) {
+    cell.val = value >>> 0;
+  },
+  atomicAdd(cell, value) {
+    const prev = cell.val >>> 0;
+    cell.val = (prev + (value >>> 0)) >>> 0;
+    return prev;
+  },
+  atomicLoad: (cell) => cell.val >>> 0,
 };
 
-const FORMATS = new Set(["rgba32float", "rg32float", "rgba16float"]);
+const FORMATS = new Set([
+  "rgba32float",
+  "rg32float",
+  "rgba16float",
+  "rgba8unorm",
+  "r32float",
+]);
+
+function storageLayoutOf(type, structs) {
+  if (
+    type === "u32" ||
+    type === "i32" ||
+    type === "f32" ||
+    type === "atomic<u32>"
+  ) {
+    return { size: 4, align: 4 };
+  }
+  if (type === "vec4<f32>") {
+    return { size: 16, align: 16 };
+  }
+  const arrM = /^array<(.+?)(?:,(\d+))?>$/.exec(type);
+  if (arrM) {
+    const elem = storageLayoutOf(arrM[1], structs);
+    const stride = Math.ceil(elem.size / elem.align) * elem.align;
+    const count = arrM[2] === undefined ? null : Number(arrM[2]);
+    return {
+      size: count === null ? 0 : stride * count,
+      align: elem.align,
+      elemType: arrM[1],
+      count,
+      stride,
+    };
+  }
+  const st = structs.get(type);
+  if (st) {
+    let offset = 0;
+    let maxAlign = 4;
+    const fields = [];
+    for (const m of st.members) {
+      const l = storageLayoutOf(m.type, structs);
+      maxAlign = Math.max(maxAlign, l.align);
+      offset = Math.ceil(offset / l.align) * l.align;
+      fields.push({ name: m.name, type: m.type, offset, layout: l });
+      offset += l.size;
+    }
+    const size = Math.ceil(offset / maxAlign) * maxAlign;
+    return { size, align: maxAlign, fields };
+  }
+  throw new Error(`wgsl-compute-exec: unsupported storage type ${type}`);
+}
+
+function decodeStorageValue(type, layout, structs, view, offset) {
+  if (type === "u32") {
+    return offset + 4 <= view.byteLength ? view.getUint32(offset, true) : 0;
+  }
+  if (type === "i32") {
+    return offset + 4 <= view.byteLength ? view.getInt32(offset, true) : 0;
+  }
+  if (type === "f32") {
+    return offset + 4 <= view.byteLength ? view.getFloat32(offset, true) : 0;
+  }
+  if (type === "atomic<u32>") {
+    return {
+      val: offset + 4 <= view.byteLength ? view.getUint32(offset, true) : 0,
+    };
+  }
+  if (type === "vec4<f32>") {
+    if (offset + 16 > view.byteLength) {
+      return [0, 0, 0, 0];
+    }
+    return [
+      view.getFloat32(offset, true),
+      view.getFloat32(offset + 4, true),
+      view.getFloat32(offset + 8, true),
+      view.getFloat32(offset + 12, true),
+    ];
+  }
+  if (layout.elemType !== undefined) {
+    const elemLayout = storageLayoutOf(layout.elemType, structs);
+    const count =
+      layout.count ??
+      Math.max(0, Math.floor((view.byteLength - offset) / layout.stride));
+    const arr = new Array(count);
+    for (let i = 0; i < count; i++) {
+      arr[i] = decodeStorageValue(
+        layout.elemType,
+        elemLayout,
+        structs,
+        view,
+        offset + i * layout.stride,
+      );
+    }
+    return arr;
+  }
+  const obj = {};
+  for (const f of layout.fields) {
+    obj[f.name] = decodeStorageValue(
+      f.type,
+      f.layout,
+      structs,
+      view,
+      offset + f.offset,
+    );
+  }
+  return obj;
+}
+
+function encodeStorageValue(type, layout, structs, val, view, offset) {
+  if (offset >= view.byteLength) {
+    return;
+  }
+  if (type === "u32" && offset + 4 <= view.byteLength) {
+    view.setUint32(offset, val >>> 0, true);
+    return;
+  }
+  if (type === "i32" && offset + 4 <= view.byteLength) {
+    view.setInt32(offset, val | 0, true);
+    return;
+  }
+  if (type === "f32" && offset + 4 <= view.byteLength) {
+    view.setFloat32(offset, val, true);
+    return;
+  }
+  if (type === "atomic<u32>" && offset + 4 <= view.byteLength) {
+    view.setUint32(offset, val.val >>> 0, true);
+    return;
+  }
+  if (type === "vec4<f32>" && offset + 16 <= view.byteLength) {
+    view.setFloat32(offset, val[0], true);
+    view.setFloat32(offset + 4, val[1], true);
+    view.setFloat32(offset + 8, val[2], true);
+    view.setFloat32(offset + 12, val[3], true);
+    return;
+  }
+  if (layout.elemType !== undefined) {
+    const elemLayout = storageLayoutOf(layout.elemType, structs);
+    const count = layout.count ?? val.length;
+    for (let i = 0; i < count; i++) {
+      const elemOff = offset + i * layout.stride;
+      if (elemOff + elemLayout.size > view.byteLength) {
+        break;
+      }
+      encodeStorageValue(
+        layout.elemType,
+        elemLayout,
+        structs,
+        val[i],
+        view,
+        elemOff,
+      );
+    }
+    return;
+  }
+  for (const f of layout.fields) {
+    encodeStorageValue(
+      f.type,
+      f.layout,
+      structs,
+      val[f.name],
+      view,
+      offset + f.offset,
+    );
+  }
+}
 
 // Uniform members are laid out by WGSL's uniform-address-space rules: a scalar
 // aligns to 4 bytes, a vec2 to 8, and a vec3 or vec4 to 16 (a vec3 is 12 bytes
@@ -223,6 +413,7 @@ export function compileComputeModule(source, options = {}) {
 
   function bind(bindings) {
     const R = {};
+    const writebacks = [];
     for (const [binding, resource] of generator.resources) {
       const value = bindings[binding];
       if (value === undefined) {
@@ -230,6 +421,35 @@ export function compileComputeModule(source, options = {}) {
       }
       if (resource.kind === "uniform") {
         R[resource.name] = decodeUniform(resource.struct, value.bytes);
+        continue;
+      }
+      if (resource.kind === "storageBuffer") {
+        const view = new DataView(
+          value.bytes.buffer,
+          value.bytes.byteOffset,
+          value.bytes.byteLength,
+        );
+        const layout = storageLayoutOf(resource.struct.name, resource.structs);
+        const decoded = decodeStorageValue(
+          resource.struct.name,
+          layout,
+          resource.structs,
+          view,
+          0,
+        );
+        R[resource.name] = decoded;
+        if (resource.access === "read_write") {
+          writebacks.push(() =>
+            encodeStorageValue(
+              resource.struct.name,
+              layout,
+              resource.structs,
+              decoded,
+              view,
+              0,
+            ),
+          );
+        }
         continue;
       }
       if (!FORMATS.has(value.format)) {
@@ -246,7 +466,7 @@ export function compileComputeModule(source, options = {}) {
       }
       R[resource.name] = value;
     }
-    return R;
+    return { R, writebacks };
   }
 
   function dispatch(entryPoint, bindings, workgroups) {
@@ -254,7 +474,7 @@ export function compileComputeModule(source, options = {}) {
     if (!info) {
       throw new Error(`wgsl-compute-exec: no entry point ${entryPoint}`);
     }
-    const R = bind(bindings);
+    const { R, writebacks } = bind(bindings);
     const [sx, sy, sz] = info.workgroupSize;
     const [gx, gy = 1, gz = 1] = workgroups;
     for (let wz = 0; wz < gz; wz++) {
@@ -303,6 +523,9 @@ export function compileComputeModule(source, options = {}) {
           }
         }
       }
+    }
+    for (const flush of writebacks) {
+      flush();
     }
   }
 

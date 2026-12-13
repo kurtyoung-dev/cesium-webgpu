@@ -26,6 +26,7 @@
  */
 import {
   Cartesian3,
+  ComponentDatatype,
   defined,
   EncodedCartesian3,
   Matrix4,
@@ -61,11 +62,129 @@ import { ShaderDefine, ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
 import { warnWebGPUFallbackOnce } from "./WebGPUFallbackWarning.js";
+import {
+  isDeviceReverseZ,
+  resolveSceneDepthStencil,
+} from "./WebGPUDepthConfig.js";
+import { descriptorToGPU } from "./WebGPUPipelineDescriptorUtils.js";
 
 // Keep one module cache per device so primitives sharing shader variants also
 // share their compiled modules, even though ground primitives are typically
 // few per scene.
 const _groundPrimitiveShaderCaches = new WeakMap();
+
+const _groundPrimitiveDeviceLayouts = new WeakMap();
+
+function getGroundPrimitiveDeviceLayouts(device) {
+  let entry = _groundPrimitiveDeviceLayouts.get(device);
+  if (entry) {
+    return entry;
+  }
+  const bgl = makeBindGroupLayout(device, "GroundPrimitive BGL", [
+    uniformBuffer(0, Stage.VERTEX_FRAGMENT),
+    textureEntry(1, Stage.FRAGMENT, { sampleType: "float" }),
+    samplerEntry(2, Stage.FRAGMENT, "filtering"),
+  ]);
+  const depthSampleBgl = makeBindGroupLayout(
+    device,
+    "GroundPrimitive DepthSample BGL",
+    [
+      textureEntry(0, Stage.FRAGMENT, { sampleType: "float" }),
+      samplerEntry(1, Stage.FRAGMENT, "filtering"),
+    ],
+  );
+  const frustumStateBgl = makeBindGroupLayout(
+    device,
+    "GroundPrimitive FrustumState BGL",
+    [uniformBuffer(0, Stage.VERTEX_FRAGMENT)],
+  );
+  const depthSampleLayout = device.createPipelineLayout({
+    label: "GroundPrimitive DepthSample PipelineLayout",
+    bindGroupLayouts: [bgl, depthSampleBgl, frustumStateBgl],
+  });
+  entry = { bgl, depthSampleBgl, frustumStateBgl, depthSampleLayout };
+  _groundPrimitiveDeviceLayouts.set(device, entry);
+  return entry;
+}
+
+function resolveInstanceVertexColorPalette(primitive) {
+  if (defined(primitive?.appearance?.material)) {
+    return null;
+  }
+  let inner = primitive;
+  for (let depth = 0; depth < 4 && inner && !inner._batchTable; depth++) {
+    inner = inner._primitive;
+  }
+  const bt = inner?._batchTable;
+  const colorIdx = inner?._batchTableAttributeIndices?.color;
+  const count = bt?._numberOfInstances ?? 0;
+  if (!defined(bt) || !defined(colorIdx) || count <= 0) {
+    return null;
+  }
+  const scale =
+    bt._attributes?.[colorIdx]?.componentDatatype ===
+    ComponentDatatype.UNSIGNED_BYTE
+      ? 1.0 / 255.0
+      : 1.0;
+  const colors = new Float32Array(count * 4);
+  for (let k = 0; k < count; k++) {
+    const val = bt.getBatchedAttribute(k, colorIdx);
+    const dst = k * 4;
+    if (defined(val) && typeof val.x === "number") {
+      colors[dst + 0] = val.x * scale;
+      colors[dst + 1] = (val.y ?? 0.0) * scale;
+      colors[dst + 2] = (val.z ?? 0.0) * scale;
+      colors[dst + 3] = (val.w ?? 255.0 * (1.0 / scale)) * scale;
+    } else if (defined(val) && typeof val.red === "number") {
+      colors[dst + 0] = val.red;
+      colors[dst + 1] = val.green ?? 0.0;
+      colors[dst + 2] = val.blue ?? 0.0;
+      colors[dst + 3] = val.alpha ?? 1.0;
+    } else {
+      colors[dst + 0] = -1.0;
+      colors[dst + 1] = -1.0;
+      colors[dst + 2] = -1.0;
+      colors[dst + 3] = -1.0;
+    }
+  }
+  return { colors, count };
+}
+
+function resolveInstanceShowState(primitive) {
+  let inner = primitive;
+  for (let depth = 0; depth < 4 && inner && !inner._batchTable; depth++) {
+    inner = inner._primitive;
+  }
+  const bt = inner?._batchTable;
+  const showIdx = inner?._batchTableAttributeIndices?.show;
+  const count = bt?._numberOfInstances ?? 0;
+  if (!defined(bt) || !defined(showIdx) || count <= 0) {
+    return null;
+  }
+  const visible = new Uint8Array(count);
+  let visibleCount = 0;
+  for (let k = 0; k < count; k++) {
+    const showVal = bt.getBatchedAttribute(k, showIdx);
+    const isHidden =
+      showVal === 0 ||
+      (typeof showVal === "object" &&
+        showVal !== null &&
+        (showVal.x === 0 || showVal[0] === 0));
+    if (!isHidden) {
+      visible[k] = 1;
+      visibleCount++;
+    }
+  }
+  let signature = "";
+  if (visibleCount > 0 && visibleCount < count) {
+    const bits = new Array(count);
+    for (let k = 0; k < count; k++) {
+      bits[k] = visible[k] ? "1" : "0";
+    }
+    signature = bits.join("");
+  }
+  return { visible, count, visibleCount, signature };
+}
 
 function getGroundPrimitiveShaderCache(device) {
   let cache = _groundPrimitiveShaderCaches.get(device);
@@ -267,7 +386,7 @@ function resolveMaterialState(primitive, context) {
         0.0,
       ],
       param1: [0.0, 0.0, 0.0, 0.0],
-      image: uniforms.image ?? null,
+      image: material._imageSources?.image ?? uniforms.image ?? null,
     };
   }
 
@@ -317,17 +436,21 @@ function ensureMaterialImage(device, cache, imageSource) {
   cache._materialImageLoading = true;
   cache.materialImageView = undefined;
 
-  const finishLoad = (imageBitmap) => {
+  const finishLoad = (imageBitmap, shouldClose) => {
     if (cache._materialImageSource !== imageSource) {
       // A newer load superseded this one — drop it on the floor.
-      imageBitmap.close?.();
+      if (shouldClose) {
+        imageBitmap.close?.();
+      }
       return;
     }
+    const width = imageBitmap.naturalWidth || imageBitmap.width;
+    const height = imageBitmap.naturalHeight || imageBitmap.height;
     const tex = device.createTexture({
       label: "GroundPrimitive material image",
       size: {
-        width: imageBitmap.width,
-        height: imageBitmap.height,
+        width,
+        height,
         depthOrArrayLayers: 1,
       },
       format: "rgba8unorm",
@@ -344,7 +467,7 @@ function ensureMaterialImage(device, cache, imageSource) {
     device.queue.copyExternalImageToTexture(
       { source: imageBitmap, flipY: true },
       { texture: tex },
-      { width: imageBitmap.width, height: imageBitmap.height },
+      { width, height },
     );
     cache.materialImageTexture?.destroy?.();
     cache.materialImageTexture = tex;
@@ -353,7 +476,9 @@ function ensureMaterialImage(device, cache, imageSource) {
     // Invalidate the material bind group so the next createCommands
     // rebuilds with the new view.
     cache.materialBindGroupViewRef = null;
-    imageBitmap.close?.();
+    if (shouldClose) {
+      imageBitmap.close?.();
+    }
   };
 
   const fail = (err) => {
@@ -372,20 +497,23 @@ function ensureMaterialImage(device, cache, imageSource) {
     fetch(imageSource)
       .then((r) => r.blob())
       .then((blob) => createImageBitmap(blob))
-      .then(finishLoad)
+      .then((bmp) => finishLoad(bmp, true))
       .catch(fail);
-  } else if (imageSource instanceof ImageBitmap) {
-    finishLoad(imageSource);
+  } else if (
+    typeof ImageBitmap !== "undefined" &&
+    imageSource instanceof ImageBitmap
+  ) {
+    finishLoad(imageSource, false);
   } else if (
     typeof HTMLImageElement !== "undefined" &&
     imageSource instanceof HTMLImageElement
   ) {
     if (imageSource.complete && imageSource.naturalWidth > 0) {
-      createImageBitmap(imageSource).then(finishLoad).catch(fail);
+      finishLoad(imageSource, false);
     } else {
       imageSource.addEventListener(
         "load",
-        () => createImageBitmap(imageSource).then(finishLoad).catch(fail),
+        () => finishLoad(imageSource, false),
         { once: true },
       );
       imageSource.addEventListener("error", fail, { once: true });
@@ -394,12 +522,35 @@ function ensureMaterialImage(device, cache, imageSource) {
     typeof HTMLCanvasElement !== "undefined" &&
     imageSource instanceof HTMLCanvasElement
   ) {
-    createImageBitmap(imageSource).then(finishLoad).catch(fail);
+    finishLoad(imageSource, false);
   } else if (
     typeof ImageData !== "undefined" &&
     imageSource instanceof ImageData
   ) {
-    createImageBitmap(imageSource).then(finishLoad).catch(fail);
+    createImageBitmap(imageSource)
+      .then((bmp) => finishLoad(bmp, true))
+      .catch(fail);
+  } else if (
+    typeof imageSource === "object" &&
+    imageSource !== null &&
+    typeof imageSource.url === "string"
+  ) {
+    if (typeof imageSource.fetchImage === "function") {
+      Promise.resolve(imageSource.fetchImage())
+        .then((img) => {
+          if (!defined(img)) {
+            throw new Error("empty image result from Resource.fetchImage");
+          }
+          finishLoad(img, false);
+        })
+        .catch(fail);
+    } else {
+      fetch(imageSource.url)
+        .then((r) => r.blob())
+        .then((blob) => createImageBitmap(blob))
+        .then((bmp) => finishLoad(bmp, true))
+        .catch(fail);
+    }
   } else {
     fail(new Error(`unsupported image source type: ${typeof imageSource}`));
   }
@@ -815,8 +966,13 @@ struct FrustumState {
 @group(2) @binding(0) var<uniform> fstate: FrustumState;
 
 struct CO { @builtin(position) pos: vec4<f32>, @location(0) col: vec4<f32> };
+${logDepthActive ? "override OVR_REVERSE_Z: f32 = 0.0;" : ""}
 
-@vertex fn colorVS(@location(0) pH: vec3<f32>, @location(1) pL: vec3<f32>) -> CO {
+@vertex fn colorVS(
+  @location(0) pH: vec3<f32>,
+  @location(1) pL: vec3<f32>,
+  @location(4) vCol: vec4<f32>,
+) -> CO {
   var o: CO;
   // NEW-CLASSIFIER-GROUNDPRIM-2D-RTE (Batch 170 final) — mode-conditional
   // .zxy swizzle. In SCENE2D / COLUMBUS_VIEW the bound attributes are
@@ -853,11 +1009,11 @@ ${
       "  let _ldNear = fstate.encode.x;\n" +
       "  let _ldFar = fstate.encode.y;\n" +
       "  let _ldFactor = 1.0 / log2((_ldFar - _ldNear) + 1.0);\n" +
-      "  let _logZ = csm_writeLogDepth(csm_vertexLogDepth(o.pos, _ldNear), _ldFactor);\n" +
-      "  o.pos.z = clamp(_logZ, 0.0, 1.0) * o.pos.w;\n"
+      "  let _logZ = clamp(csm_writeLogDepth(csm_vertexLogDepth(o.pos, _ldNear), _ldFactor), 0.0, 1.0);\n" +
+      "  o.pos.z = mix(_logZ, 1.0 - _logZ, OVR_REVERSE_Z) * o.pos.w;\n"
     : ""
 }
-  o.col = u.color;
+  o.col = select(vCol, u.color, vCol.a < 0.0);
   return o;
 }
 
@@ -1017,7 +1173,8 @@ fn applyMaterial(st: vec2<f32>, stDX: vec2<f32>, stDY: vec2<f32>, fallbackColor:
     //   repeat     (materialParam0.xy)
     let repeatS = u.materialParam0.x;
     let repeatT = u.materialParam0.y;
-    let parity = (floor(repeatS * st.x) + floor(repeatT * st.y)) % 2.0;
+    let cellSum = floor(repeatS * st.x) + floor(repeatT * st.y);
+    let parity = cellSum - 2.0 * floor(cellSum * 0.5);
     let scaledW = fract(repeatS * st.x);
     let scaledH = fract(repeatT * st.y);
     let dW = abs(scaledW - floor(scaledW + 0.5));
@@ -1026,8 +1183,9 @@ fn applyMaterial(st: vec2<f32>, stDX: vec2<f32>, stDY: vec2<f32>, fallbackColor:
     let lightColor = u.materialColor;
     let darkColor = u.materialParam1;
     let solidColor = mix(lightColor, darkColor, parity);
+    let seamColor = mix(lightColor, darkColor, 0.5);
     let fade = smoothstep(0.0, 0.03, aaDist);
-    return mix(lightColor, solidColor, fade);
+    return mix(seamColor, solidColor, fade);
   }
 
   if (materialType == 3u) {
@@ -1218,6 +1376,7 @@ ${
 @vertex fn morphColorVS(
   @location(0) pH: vec3<f32>, @location(1) pL: vec3<f32>,
   @location(2) pH2D: vec3<f32>, @location(3) pL2D: vec3<f32>,
+  @location(4) vCol: vec4<f32>,
 ) -> CO {
   var o: CO;
   let morphTime = u.morphFlags.x;
@@ -1229,7 +1388,7 @@ ${
   // appearance3DMorph and WebGPUGroundPolylineRenderer.vsMorph.
   let posEc = mix(posEc2D, posEc3D, morphTime);
   o.pos = csm_depthClamp(u.proj * vec4<f32>(posEc, 1.0));
-  o.col = u.color;
+  o.col = select(vCol, u.color, vCol.a < 0.0);
   return o;
 }
 
@@ -1319,64 +1478,33 @@ struct VelocityCO {
   // bind a 1x1 white fallback so the single group-0 layout is shared by
   // every material type. The Image branch of `applyMaterial` (materialType
   // == 4u) is the only consumer; other branches ignore the binding.
-  const bgl = makeBindGroupLayout(device, "GroundPrimitive BGL", [
-    uniformBuffer(0, Stage.VERTEX_FRAGMENT),
-    textureEntry(1, Stage.FRAGMENT, { sampleType: "float" }),
-    samplerEntry(2, Stage.FRAGMENT, "filtering"),
-  ]);
-
-  // Depth-sample BGL + 2-group pipeline layout. Group 0 carries the
-  // per-primitive uniforms; group 1 carries the depth texture + sampler.
-  // Bound late at draw time via WebGPUDrawCommand.bindGroupResolvers so
-  // per-frustum source swaps don't require rebuilding the command.
-  const depthSampleBgl = makeBindGroupLayout(
-    device,
-    "GroundPrimitive DepthSample BGL",
-    [
-      textureEntry(0, Stage.FRAGMENT, { sampleType: "float" }),
-      samplerEntry(1, Stage.FRAGMENT, "filtering"),
-    ],
-  );
-  // Group 2 carries per-slice frustum state: inverse projection and near/far.
-  // It is fragment-only because the
-  // depth-sample FS reads it for eye-space recovery. The globe's LOG-encode
-  // frustum (needed by both the VS log-z write and the FS decode) is delivered
-  // via group-0 `u.frustum` instead. Bound per-slice at draw time via the
-  // frustum-state bind-group resolver. Every GroundPrimitive pipeline (color /
-  // pick / stencil / morph / velocity) shares `depthSampleLayout`, so they all
-  // gain this third group.
-  const frustumStateBgl = makeBindGroupLayout(
-    device,
-    "GroundPrimitive FrustumState BGL",
-    [uniformBuffer(0, Stage.VERTEX_FRAGMENT)],
-  );
-  const depthSampleLayout = device.createPipelineLayout({
-    label: "GroundPrimitive DepthSample PipelineLayout",
-    bindGroupLayouts: [bgl, depthSampleBgl, frustumStateBgl],
-  });
+  const { bgl, depthSampleBgl, frustumStateBgl, depthSampleLayout } =
+    getGroundPrimitiveDeviceLayouts(device);
 
   const vertexBuffers = [
     {
-      arrayStride: 24,
+      arrayStride: 40,
       attributes: [
         { shaderLocation: 0, offset: 0, format: "float32x3" },
         { shaderLocation: 1, offset: 12, format: "float32x3" },
+        { shaderLocation: 4, offset: 24, format: "float32x4" },
       ],
     },
   ];
 
   // The morph layout uses two simultaneous vertex buffers, each
   // with a (high, low) RTE pair. Buffer 0 carries 3D ECEF positions
-  // (locations 0/1 — same as the non-morph pipeline so the JS side
-  // reuses the same `position3DHigh/Low` interleave). Buffer 1 carries
-  // the projected 2D positions (locations 2/3). Only used during
-  // SCENE_MODE.MORPHING; the non-morph pipelines bind a single buffer.
+  // plus per-instance vertex color (locations 0/1/4 — same as the non-morph
+  // pipeline). Buffer 1 carries the projected 2D positions (locations 2/3).
+  // Only used during SCENE_MODE.MORPHING; the non-morph pipelines bind a
+  // single buffer.
   const morphVertexBuffers = [
     {
-      arrayStride: 24,
+      arrayStride: 40,
       attributes: [
         { shaderLocation: 0, offset: 0, format: "float32x3" },
         { shaderLocation: 1, offset: 12, format: "float32x3" },
+        { shaderLocation: 4, offset: 24, format: "float32x4" },
       ],
     },
     {
@@ -1417,10 +1545,18 @@ struct VelocityCO {
       operation: "add",
     },
   };
+  const colorVertexConstants = logDepthActive
+    ? { OVR_REVERSE_Z: isDeviceReverseZ(device) ? 1 : 0 }
+    : undefined;
   const depthSampleColorDescriptor = {
     name: `GroundPrimitive depthSampleColor [${format}/${depthFormat}/ms=${sampleCount ?? 1}/ld=${ldFlag}]`,
     layout: depthSampleLayout,
-    vertex: { module: mod, entryPoint: "colorVS", buffers: vertexBuffers },
+    vertex: {
+      module: mod,
+      entryPoint: "colorVS",
+      buffers: vertexBuffers,
+      ...(colorVertexConstants ? { constants: colorVertexConstants } : {}),
+    },
     fragment: {
       module: mod,
       entryPoint: "dsColorFS",
@@ -1429,29 +1565,34 @@ struct VelocityCO {
       targets: makeSceneFBTargets(format, { blend: premultipliedBlend }),
     },
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: depthFormat,
       depthWriteEnabled: false,
       depthCompare: "less-equal",
-    },
+    }),
     multisample: msState,
   };
 
   const depthSamplePickDescriptor = {
     name: `GroundPrimitive depthSamplePick [${pickFormat}/${depthFormat}/ld=${ldFlag}]`,
     layout: depthSampleLayout,
-    vertex: { module: mod, entryPoint: "colorVS", buffers: vertexBuffers },
+    vertex: {
+      module: mod,
+      entryPoint: "colorVS",
+      buffers: vertexBuffers,
+      ...(colorVertexConstants ? { constants: colorVertexConstants } : {}),
+    },
     fragment: {
       module: mod,
       entryPoint: "dsPickFS",
       targets: [{ format: pickFormat }],
     },
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: depthFormat,
       depthWriteEnabled: false,
       depthCompare: "less-equal",
-    },
+    }),
     // No `multisample` — the pick variant renders into the single-sample
     // 1-target WebGPU pick framebuffer (matching the GroundPolyline
     // pickDescriptor). It must NOT bind in the MSAA 2-target MRT scene
@@ -1466,14 +1607,19 @@ struct VelocityCO {
   const depthSampleStencilDescriptor = {
     name: `GroundPrimitive depthSampleStencil [${format}/${depthFormat}/ms=${sampleCount ?? 1}/ld=${ldFlag}]`,
     layout: depthSampleLayout,
-    vertex: { module: mod, entryPoint: "colorVS", buffers: vertexBuffers },
+    vertex: {
+      module: mod,
+      entryPoint: "colorVS",
+      buffers: vertexBuffers,
+      ...(colorVertexConstants ? { constants: colorVertexConstants } : {}),
+    },
     fragment: {
       module: mod,
       entryPoint: "dsStencilFS",
       targets: [{ format, writeMask: 0 }],
     },
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: depthFormat,
       depthWriteEnabled: false,
       depthCompare: "less-equal",
@@ -1491,7 +1637,7 @@ struct VelocityCO {
       },
       stencilReadMask: 0xff,
       stencilWriteMask: 0xff,
-    },
+    }),
     // The stencil-only pipeline still runs in the MSAA scene pass.
     multisample: msState,
   };
@@ -1519,11 +1665,11 @@ struct VelocityCO {
       targets: makeSceneFBTargets(format, { blend: premultipliedBlend }),
     },
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: depthFormat,
       depthWriteEnabled: false,
       depthCompare: "less-equal",
-    },
+    }),
     multisample: msState,
   };
 
@@ -1541,11 +1687,11 @@ struct VelocityCO {
       targets: [{ format: pickFormat }],
     },
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: depthFormat,
       depthWriteEnabled: false,
       depthCompare: "less-equal",
-    },
+    }),
     // No `multisample` — single-sample 1-target pick FBO (see
     // depthSamplePickDescriptor).
   };
@@ -1565,11 +1711,11 @@ struct VelocityCO {
       targets: [{ format: "rg16float" }],
     },
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: depthFormat,
       depthWriteEnabled: false,
       depthCompare: "less-equal",
-    },
+    }),
   };
 
   return {
@@ -1582,35 +1728,6 @@ struct VelocityCO {
     bgl,
     depthSampleBgl,
     frustumStateBgl,
-  };
-}
-
-/**
- * Convert a `WebGPURenderPipelineDescriptor` (cache-friendly shape) back
- * into the WebGPU descriptor for the synchronous fallback path. Only
- * called when the central pipeline cache isn't available — preserves the
- * historical behavior for legacy callers.
- * @private
- */
-function descriptorToGPU(d) {
-  return {
-    label: d.name,
-    layout: d.layout ?? "auto",
-    vertex: {
-      module: d.vertex.module,
-      entryPoint: d.vertex.entryPoint,
-      buffers: d.vertex.buffers,
-    },
-    fragment: d.fragment
-      ? {
-          module: d.fragment.module,
-          entryPoint: d.fragment.entryPoint,
-          targets: d.fragment.targets,
-        }
-      : undefined,
-    primitive: d.primitive,
-    depthStencil: d.depthStencil,
-    multisample: d.multisample,
   };
 }
 
@@ -1692,17 +1809,17 @@ function tryResolveGroundPrimitivePipelines(
   // Without a central cache, such as with a WebGL-backed graphics context or
   // during pre-initialization, create the pipelines synchronously.
   cache.depthSampleColorPipeline = device.createRenderPipeline(
-    descriptorToGPU(resources.depthSampleColorDescriptor),
+    descriptorToGPU(resources.depthSampleColorDescriptor, device),
   );
   cache.depthSamplePickPipeline = device.createRenderPipeline(
-    descriptorToGPU(resources.depthSamplePickDescriptor),
+    descriptorToGPU(resources.depthSamplePickDescriptor, device),
   );
   cache.depthSampleStencilPipeline = device.createRenderPipeline(
-    descriptorToGPU(resources.depthSampleStencilDescriptor),
+    descriptorToGPU(resources.depthSampleStencilDescriptor, device),
   );
   // The synchronous path also creates the velocity pipeline.
   cache.velocityPipeline = device.createRenderPipeline(
-    descriptorToGPU(resources.velocityDescriptor),
+    descriptorToGPU(resources.velocityDescriptor, device),
   );
   return true;
 }
@@ -1756,10 +1873,10 @@ function tryResolveGroundPrimitiveMorphPipelines(
   }
 
   cache.morphColorPipeline = device.createRenderPipeline(
-    descriptorToGPU(resources.morphColorDescriptor),
+    descriptorToGPU(resources.morphColorDescriptor, device),
   );
   cache.morphPickPipeline = device.createRenderPipeline(
-    descriptorToGPU(resources.morphPickDescriptor),
+    descriptorToGPU(resources.morphPickDescriptor, device),
   );
   return true;
 }
@@ -1995,6 +2112,22 @@ function createWebGPUGroundPrimitiveCommands(primitive, frameState) {
     primitive._webgpuCache = {};
   }
   const cache = primitive._webgpuCache;
+
+  const showState = resolveInstanceShowState(primitive);
+  if (defined(showState) && showState.visibleCount === 0) {
+    return {
+      stencilPipeline: cache.depthSampleStencilPipeline ?? null,
+      colorPipeline: cache.depthSampleColorPipeline ?? null,
+      pickPipeline: cache.depthSamplePickPipeline ?? null,
+      bindGroup: cache.bindGroup ?? null,
+      stencilCommand: null,
+      colorCommand: null,
+      pickCommand: null,
+      ignoreShowCommand: null,
+      colorCommands: [],
+      pickCommands: [],
+    };
+  }
 
   // Build the bind-group layout, pipeline layout, shader module, and pipeline
   // descriptors once, then route the actual
@@ -2316,11 +2449,25 @@ function createWebGPUGroundPrimitiveCommands(primitive, frameState) {
   // Track the source that populated the cached vertex buffer and rebuild when
   // the scene mode changes between 3D, 2D/CV, and morphing. The morph key also
   // owns a parallel 2D buffer.
-  const positionSourceKey = isMorphing
+  const basePositionSourceKey = isMorphing
     ? "MORPH"
     : useNon3DPositions
       ? "2D"
       : "3D";
+  const showKeySuffix =
+    defined(showState) && showState.visibleCount < showState.count
+      ? `|show:${showState.signature}`
+      : "";
+  const positionSourceKey = `${basePositionSourceKey}${showKeySuffix}`;
+  if (cache._geomDataRef !== geomData) {
+    cache.vertexGPUBuffer?.destroy();
+    cache.vertexGPUBuffer = undefined;
+    cache.vertexGPUBuffer2D?.destroy();
+    cache.vertexGPUBuffer2D = undefined;
+    cache.indexGPUBuffer?.destroy();
+    cache.indexGPUBuffer = undefined;
+    cache._geomDataRef = geomData;
+  }
   if (cache.positionSourceKey !== positionSourceKey) {
     cache.vertexGPUBuffer?.destroy();
     cache.vertexGPUBuffer = undefined;
@@ -2330,9 +2477,16 @@ function createWebGPUGroundPrimitiveCommands(primitive, frameState) {
   }
   if (!defined(cache.vertexGPUBuffer)) {
     const numVerts = primaryHigh.values.length / 3;
-    const interleaved = new Float32Array(numVerts * 6);
+    const colorPalette = resolveInstanceVertexColorPalette(primitive);
+    const hasHiddenInstances =
+      defined(showState) && showState.visibleCount < showState.count;
+    const batchIds =
+      defined(colorPalette) || hasHiddenInstances
+        ? geomData?.attributes?.batchId?.values
+        : undefined;
+    const interleaved = new Float32Array(numVerts * 10);
     for (let v = 0; v < numVerts; v++) {
-      const dst = v * 6;
+      const dst = v * 10;
       const src = v * 3;
       interleaved[dst] = primaryHigh.values[src];
       interleaved[dst + 1] = primaryHigh.values[src + 1];
@@ -2340,6 +2494,38 @@ function createWebGPUGroundPrimitiveCommands(primitive, frameState) {
       interleaved[dst + 3] = primaryLow.values[src];
       interleaved[dst + 4] = primaryLow.values[src + 1];
       interleaved[dst + 5] = primaryLow.values[src + 2];
+      const bIdx = defined(batchIds) ? batchIds[v] | 0 : -1;
+      if (
+        hasHiddenInstances &&
+        bIdx >= 0 &&
+        bIdx < showState.count &&
+        showState.visible[bIdx] === 0
+      ) {
+        // Hidden instance: emit zero alpha so colorVS/morphColorVS bypass the
+        // `vCol.a < 0.0` uniform-color sentinel and contribute nothing.
+        interleaved[dst + 6] = 0.0;
+        interleaved[dst + 7] = 0.0;
+        interleaved[dst + 8] = 0.0;
+        interleaved[dst + 9] = 0.0;
+      } else if (defined(batchIds) && defined(colorPalette)) {
+        if (bIdx >= 0 && bIdx < colorPalette.count) {
+          const cOff = bIdx * 4;
+          interleaved[dst + 6] = colorPalette.colors[cOff + 0];
+          interleaved[dst + 7] = colorPalette.colors[cOff + 1];
+          interleaved[dst + 8] = colorPalette.colors[cOff + 2];
+          interleaved[dst + 9] = colorPalette.colors[cOff + 3];
+        } else {
+          interleaved[dst + 6] = -1.0;
+          interleaved[dst + 7] = -1.0;
+          interleaved[dst + 8] = -1.0;
+          interleaved[dst + 9] = -1.0;
+        }
+      } else {
+        interleaved[dst + 6] = -1.0;
+        interleaved[dst + 7] = -1.0;
+        interleaved[dst + 8] = -1.0;
+        interleaved[dst + 9] = -1.0;
+      }
     }
     // `WebGPUBuffer.createVertexBuffer(device, data, label)` writes the
     // data on its own; we don't follow up with a separate
@@ -2404,7 +2590,7 @@ function createWebGPUGroundPrimitiveCommands(primitive, frameState) {
 
   // Pick the classification pass(es) based on `classificationType`.
   // ClassificationType: TERRAIN=0, CESIUM_3D_TILE=1, BOTH=2.
-  // Pass enum:          TERRAIN_CLASSIFICATION=3, CESIUM_3D_TILE_CLASSIFICATION=6.
+  // Pass enum:          TERRAIN_CLASSIFICATION=3, CESIUM_3D_TILE_CLASSIFICATION=7.
   // Emit one command per relevant pass, matching the pass-list pattern used
   // by the vector-tile primitive and clamped-polyline renderers. `BOTH` must
   // produce terrain and 3D Tiles commands rather than collapsing to one pass.
@@ -2414,11 +2600,7 @@ function createWebGPUGroundPrimitiveCommands(primitive, frameState) {
     groundPasses.push(Pass.TERRAIN_CLASSIFICATION);
   }
   if (classType === 1 /* CESIUM_3D_TILE */ || classType === 2 /* BOTH */) {
-    // The semantic slot is `Pass.CESIUM_3D_TILE_CLASSIFICATION`, but this
-    // branch still uses `Pass.CESIUM_3D_TILE`; their numeric values diverged
-    // when classification passes were inserted. Correcting the dispatch route
-    // requires dedicated 3D Tiles classification runtime coverage.
-    groundPasses.push(Pass.CESIUM_3D_TILE);
+    groundPasses.push(Pass.CESIUM_3D_TILE_CLASSIFICATION);
   }
 
   // Depth sampling is the only classifier path.
@@ -2693,72 +2875,72 @@ function createWebGPUGroundPrimitiveCommands(primitive, frameState) {
     sceneMode,
   );
 
-  const sharedDrawArgs = {
-    bindGroups: [
-      cache.bindGroup,
-      cache.depthSampleBindGroup,
-      cache.frustumStateBindGroup,
-    ],
-    bindGroupResolvers: [
-      undefined,
-      resolveDepthSampleBindGroup,
-      resolveFrustumStateBindGroup,
-    ],
-    vertexBuffers: activeVertexBuffers,
-    indexBuffer: cache.indexGPUBuffer || undefined,
-    indexCount: cache.indexCount || 0,
-    indexFormat: cache.indexFormat || "uint16",
-    vertexCount: cache.vertexCount || 0,
-    owner: primitive,
-    renderState: classificationRS,
-    // Distribute to the correct frustum slice. Cull only when
-    // we have a valid same-space bounding volume; undefined BV keeps the
-    // full-range, no-cull behavior.
-    boundingVolume: classifyBoundingVolume,
-    cull: defined(classifyBoundingVolume),
-  };
-  // Derive a velocity command alongside the first color command per primitive
-  // when TAA is on and the scene is not morphing; the velocity vertex shader uses the
-  // single-stream layout; morph would need its own velocity variant
-  // matching the two-stream layout — deferred behind real demand for
-  // TAA-during-morph). Per-feature animation isn't possible for static
-  // ground classification volumes anyway, so one velocity command per
-  // primitive is sufficient.
+  const sharedBindGroups = [
+    cache.bindGroup,
+    cache.depthSampleBindGroup,
+    cache.frustumStateBindGroup,
+  ];
+  const sharedResolvers = [
+    undefined,
+    resolveDepthSampleBindGroup,
+    resolveFrustumStateBindGroup,
+  ];
+  const sharedIndexBuffer = cache.indexGPUBuffer || undefined;
+  const sharedIndexCount = cache.indexCount || 0;
+  const sharedIndexFormat = cache.indexFormat || "uint16";
+  const sharedVertexCount = cache.vertexCount || 0;
+  const shouldCull = defined(classifyBoundingVolume);
+  const makeGroundPrimitiveDrawCommand = (
+    pipeline,
+    pass,
+    vertexBuffers = activeVertexBuffers,
+    pickOnly = false,
+    renderState = classificationRS,
+  ) =>
+    new WebGPUDrawCommand({
+      bindGroups: sharedBindGroups,
+      bindGroupResolvers: sharedResolvers,
+      vertexBuffers,
+      indexBuffer: sharedIndexBuffer,
+      indexCount: sharedIndexCount,
+      indexFormat: sharedIndexFormat,
+      vertexCount: sharedVertexCount,
+      owner: primitive,
+      renderState,
+      boundingVolume: classifyBoundingVolume,
+      cull: shouldCull,
+      pipeline,
+      pass,
+      pickOnly,
+    });
+
   const taaEnabled = frameState?.taaEnabled === true;
   const emitVelocity =
     taaEnabled && !isMorphing && defined(cache.velocityPipeline);
-  // The velocity VS only consumes locations 0/1 (the 3D high/low
-  // position pair), matching the single-stream non-morph layout. When
-  // morph is active sharedDrawArgs.vertexBuffers carries two streams,
-  // which would mismatch the velocity pipeline's single-buffer
-  // expectation — thus the !isMorphing gate above.
   const velocityVertexBuffers = isMorphing ? null : [cache.vertexGPUBuffer];
 
   const colorCommands = [];
   const pickCommands = [];
   for (let p = 0; p < groundPasses.length; p++) {
     const passEnum = groundPasses[p];
-    const colorCmd = new WebGPUDrawCommand({
-      ...sharedDrawArgs,
-      pipeline: activeColorPipeline,
-      pass: passEnum,
-    });
+    const colorCmd = makeGroundPrimitiveDrawCommand(
+      activeColorPipeline,
+      passEnum,
+    );
     if (emitVelocity && p === 0) {
-      colorCmd.velocityCommand = new WebGPUDrawCommand({
-        ...sharedDrawArgs,
-        // Velocity uses the single-stream vertex buffer layout.
-        vertexBuffers: velocityVertexBuffers,
-        pipeline: cache.velocityPipeline,
-        pass: passEnum,
-      });
+      colorCmd.velocityCommand = makeGroundPrimitiveDrawCommand(
+        cache.velocityPipeline,
+        passEnum,
+        velocityVertexBuffers,
+      );
     }
     if (defined(pickColor)) {
-      const pickCmd = new WebGPUDrawCommand({
-        ...sharedDrawArgs,
-        pipeline: activePickPipeline,
-        pass: passEnum,
-        pickOnly: true,
-      });
+      const pickCmd = makeGroundPrimitiveDrawCommand(
+        activePickPipeline,
+        passEnum,
+        activeVertexBuffers,
+        true,
+      );
       attachPickToColorCommand(colorCmd, pickCmd);
       pickCommands.push(pickCmd);
     }
@@ -2769,39 +2951,24 @@ function createWebGPUGroundPrimitiveCommands(primitive, frameState) {
   cache.pickCommand =
     pickCommands.length > 0 ? pickCommands[pickCommands.length - 1] : undefined;
 
-  // Emit a CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW command alongside the
-  // color command for primitives that classify 3D Tiles. WebGPUSceneRenderer3DTilePasses
-  // dispatches pass 7 inside the invert FBO before the regular CLASSIFICATION
-  // pass; this command writes stencil=0xff on every classified-surface pixel
-  // the volume covers so the stencil-gated composite can distinguish
-  // classified vs unclassified regions. TERRAIN_CLASSIFICATION-only
-  // primitives don't participate in invert classification — only emit
-  // when 3D Tile classification is active (BOTH or CESIUM_3D_TILE).
   let ignoreShowCommand = null;
-  // Skip the ignore-show stencil write during morphing.
-  // The stencil pipeline binds the single-VB layout (loc 0/1 only),
-  // but `sharedDrawArgs.vertexBuffers` carries two streams during
-  // morph — WebGPU validates that bound buffer count matches the
-  // pipeline's `vertex.buffers` length, so re-using it would fail.
-  // Invert classification is a niche path; missing the IGNORE_SHOW
-  // stencil mark for the brief morph window is acceptable. Closing
-  // this gap fully would need a `morphStencilDescriptor` mirror
-  // (cheap follow-up).
-  if (groundPasses.includes(6) && !isMorphing) {
+  if (
+    groundPasses.includes(Pass.CESIUM_3D_TILE_CLASSIFICATION) &&
+    !isMorphing
+  ) {
     ignoreShowCommand = new WebGPUDrawCommand({
-      ...sharedDrawArgs,
+      bindGroups: sharedBindGroups,
+      bindGroupResolvers: sharedResolvers,
+      vertexBuffers: activeVertexBuffers,
+      indexBuffer: sharedIndexBuffer,
+      indexCount: sharedIndexCount,
+      indexFormat: sharedIndexFormat,
+      vertexCount: sharedVertexCount,
+      owner: primitive,
+      cull: shouldCull,
+      boundingVolume: classifyBoundingVolume,
       pipeline: cache.depthSampleStencilPipeline,
-      // The semantic slot is
-      // `Pass.CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW`, but this command
-      // still uses `Pass.CESIUM_3D_TILE_CLASSIFICATION`; their numeric values
-      // diverged when classification passes were inserted. Correcting the
-      // dispatch route requires dedicated 3D Tiles classification runtime
-      // coverage.
-      pass: Pass.CESIUM_3D_TILE_CLASSIFICATION,
-      // Stencil reference 0xff — `applyPerEncoderState` reads
-      // `stencilTest.reference` and calls `passEncoder.setStencilReference`
-      // before the draw. Combined with the pipeline's `passOp: replace`,
-      // every rasterized fragment marks stencil=0xff.
+      pass: Pass.CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW,
       renderState: { stencilTest: { reference: 0xff } },
     });
   }
@@ -2849,14 +3016,23 @@ function destroyWebGPUGroundPrimitiveResources(primitive) {
   // Release the morph-side 2D vertex buffer if present.
   cache.vertexGPUBuffer2D?.destroy();
   cache.indexGPUBuffer?.destroy();
+  if (Array.isArray(cache.frustumStateUBOs)) {
+    for (let i = 0; i < cache.frustumStateUBOs.length; i++) {
+      cache.frustumStateUBOs[i]?.destroy?.();
+    }
+  }
+  cache.materialImageTexture?.destroy?.();
+  cache.fallbackMaterialTexture?.destroy?.();
   // Pick IDs belong to the inner Cesium Primitive and are released by its
   // destroy path. Do not destroy them here or register a duplicate owner.
   primitive._webgpuCache = undefined;
 }
 
 export {
+  buildGroundPipelineResources,
   createWebGPUGroundPrimitiveCommands,
   destroyWebGPUGroundPrimitiveResources,
+  resolveInstanceShowState,
   resolveMaterialState,
 };
 export default {

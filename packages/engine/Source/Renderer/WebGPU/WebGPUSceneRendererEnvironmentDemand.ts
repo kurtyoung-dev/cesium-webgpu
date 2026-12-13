@@ -7,11 +7,13 @@
  * @module WebGPUSceneRendererEnvironmentDemand
  */
 
+import { hasViewPrecipitationDemand } from "../../Scene/AtmosphericEffects.js";
+
 interface EnvironmentalEffectDemandScene {
+  _view?: object;
   _enableSSR?: boolean;
   _enableNPROutlines?: boolean;
   _enableContactShadows?: boolean;
-  _enableWeather?: boolean;
   globe?: {
     defaultCloudCollection?: {
       renderMode?: number;
@@ -19,6 +21,7 @@ interface EnvironmentalEffectDemandScene {
     };
   };
   _frameState?: {
+    camera?: object;
     atmosphericConditions?: {
       volumetricFog?: { enabled?: boolean };
       effects?: { groundFog?: { enabled?: boolean } };
@@ -28,6 +31,39 @@ interface EnvironmentalEffectDemandScene {
 
 interface EnvironmentalEffectDemandContext {
   readonly hasVolumetricCloudRequest?: boolean;
+}
+
+// A view that drew particles needs one final visit to suspend them when its weather clears.
+const activeWeatherViews = new WeakMap<object, WeakSet<object>>();
+
+export function markWeatherViewActive(context: object, view: object): void {
+  let views = activeWeatherViews.get(context);
+  if (!views) {
+    views = new WeakSet<object>();
+    activeWeatherViews.set(context, views);
+  }
+  views.add(view);
+}
+
+export function consumeActiveWeatherView(
+  context: object,
+  view: object,
+): boolean {
+  return activeWeatherViews.get(context)?.delete(view) === true;
+}
+
+/** Whether a queued collection or the managed volumetric deck requests clouds. */
+export function hasVolumetricCloudDemand(
+  scene: unknown,
+  context: EnvironmentalEffectDemandContext,
+): boolean {
+  const managedClouds = (scene as EnvironmentalEffectDemandScene).globe
+    ?.defaultCloudCollection;
+  return (
+    context.hasVolumetricCloudRequest === true ||
+    (managedClouds?.renderMode === 1 &&
+      managedClouds.volumetric?.enabled === true)
+  );
 }
 
 /**
@@ -46,18 +82,21 @@ export function hasEnvironmentalEffectDemand(
 ): boolean {
   const demandScene = scene as EnvironmentalEffectDemandScene;
   const atmosphericConditions = demandScene._frameState?.atmosphericConditions;
-  const managedClouds = demandScene.globe?.defaultCloudCollection;
 
   return (
-    context.hasVolumetricCloudRequest === true ||
-    (managedClouds?.renderMode === 1 &&
-      managedClouds.volumetric?.enabled === true) ||
+    hasVolumetricCloudDemand(scene, context) ||
     demandScene._enableSSR === true ||
     demandScene._enableNPROutlines === true ||
     demandScene._enableContactShadows === true ||
-    demandScene._enableWeather === true ||
+    hasViewPrecipitationDemand(
+      scene as Parameters<typeof hasViewPrecipitationDemand>[0],
+    ) ||
     atmosphericConditions?.volumetricFog?.enabled === true ||
-    atmosphericConditions?.effects?.groundFog?.enabled === true
+    atmosphericConditions?.effects?.groundFog?.enabled === true ||
+    activeWeatherViews
+      .get(context)
+      ?.has(demandScene._view ?? demandScene._frameState?.camera ?? context) ===
+      true
   );
 }
 

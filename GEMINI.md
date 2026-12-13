@@ -3,7 +3,8 @@
 **Every rule for this fork lives in [`CLAUDE.md`](CLAUDE.md). Read it first, in full, before you do
 anything; this file carries only what is specific to Antigravity and Gemini workers**
 (R-2026-10-30-M2). That includes the file-editing rule (Principle 11), node-first execution
-(Principle 12), the context spine (Principle 13), the engine rules (RTE precision, the add-only
+(Principle 12), mandatory default Context Spine + Graphify scoping across all workflows
+(Principle 13), the engine rules (RTE precision, the add-only
 shader define registries, debug pragmas, the fork comment standard) and worker conduct, temp hygiene
 and routing ("Rules Files and Routing").
 
@@ -19,6 +20,7 @@ you as fully as `CLAUDE.md` does: read the matching file before the work it cove
 - [`.claude/skills/upstream-sync/SKILL.md`](.claude/skills/upstream-sync/SKILL.md) — merging CesiumGS `upstream/main` into the fork.
 - [`.claude/skills/wasm-strategy/SKILL.md`](.claude/skills/wasm-strategy/SKILL.md) — WASM bridges, fallbacks, loading, memory, toolchains, threading.
 - [`.claude/skills/debug-console/SKILL.md`](.claude/skills/debug-console/SKILL.md) — `CesiumDebug` console commands; recording a fixed bug.
+- [`.claude/skills/context-spine-graphify/SKILL.md`](.claude/skills/context-spine-graphify/SKILL.md) — mandatory default Context Spine + Graphify playbook (`impact`, `seam`, `contracts`, `audit-dupes`, clone refresh, extractor iteration).
 - [`.claude/skills/engine-code-standards/SKILL.md`](.claude/skills/engine-code-standards/SKILL.md) — engine code: architecture patterns, RTE precision, file placement, file size, tech stack, ES6, comments and JSDoc.
 - [`.claude/skills/probe-kit/SKILL.md`](.claude/skills/probe-kit/SKILL.md) — the probe kit (kit-first order, guide sync) and the probe-first workflow for verifying a rendering fix.
 - [`.claude/skills/seat-duties/SKILL.md`](.claude/skills/seat-duties/SKILL.md) — the seat's duties (the landing route, quiet-hours enforcement, the evidence sweep); its "Branch transparency" binds you whenever `CLAUDE.md` "Branch Transparency" says, the rest only if you hold the seat. If the maintainer hands you the seat, read all of it: the seat's duties then apply to you, and this file's clone-only rules give way to them.

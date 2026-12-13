@@ -52,7 +52,7 @@ void main()
     // (~3 ULP), which dominates the cross-vendor pixel residual at high
     // latitudes. See SHADER_PAIRS_LOCKSTEP.md "Convention ledger".
     float latitude = u_southLatitude + v_geo * (u_northLatitude - u_southLatitude);
-    float sinLat = sin(latitude);
+    float sinLat = clamp(sin(latitude), -0.999999, 0.999999);
     float mercatorY = 0.5 * log((1.0 + sinLat) / (1.0 - sinLat));
     float mercatorFraction = (mercatorY - u_southMercatorY) * u_oneOverMercatorHeight;
 

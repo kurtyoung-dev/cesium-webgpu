@@ -4,6 +4,7 @@ import type {
   ViewportQuadCommandHandle,
   ViewportQuadCommandOptionsBase,
 } from "../GraphicsContext.js";
+import { resolveSceneDepthStencil } from "./WebGPUDepthConfig.js";
 /**
  * WebGPU Viewport Quad Utility
  *
@@ -303,6 +304,7 @@ export class WebGPUViewportQuad {
           depthStencil.stencilWriteMask = config.stencilWriteMask;
         }
       }
+      depthStencil = resolveSceneDepthStencil(this._device, depthStencil);
     }
 
     const pipeline = this._device.createRenderPipeline({
@@ -350,7 +352,7 @@ export class WebGPUViewportQuad {
    */
   createBindGroupFromUniformMap(
     layout: GPUBindGroupLayout,
-    uniformMap: Record<string, () => any>,
+    uniformMap: Record<string, () => unknown>,
     existingUBO?: GPUBuffer | null,
     label?: string,
   ): { bindGroup: GPUBindGroup; uniformBuffer: GPUBuffer | null } {
@@ -364,7 +366,12 @@ export class WebGPUViewportQuad {
       const value = fn();
       if (value == null) continue;
 
-      const resolved = this._resolveBindGroupEntry(value, binding, ubo, label);
+      const resolved = this._resolveBindGroupEntry(
+        value as ViewportQuadUniformValue,
+        binding,
+        ubo,
+        label,
+      );
       for (const entry of resolved.entries) {
         entries.push(entry);
       }
@@ -502,6 +509,7 @@ export class WebGPUViewportQuad {
     const vq = this;
     let cached: CachedPipeline | null = null;
     let uniformBuffer: GPUBuffer | null = null;
+    let bindGroupErrorLogged = false;
 
     const command: ViewportQuadCommand = {
       shaderProgram: null,
@@ -556,6 +564,15 @@ export class WebGPUViewportQuad {
             uniformBuffer = result.uniformBuffer;
           } catch (e: unknown) {
             // Bind group mismatch — log once, skip draw
+            //>>includeStart('debug', pragmas.debug);
+            if (!bindGroupErrorLogged) {
+              bindGroupErrorLogged = true;
+              console.warn(
+                "[WebGPUViewportQuad] Failed to create bind group from uniformMap:",
+                e,
+              );
+            }
+            //>>includeEnd('debug');
             return;
           }
         }

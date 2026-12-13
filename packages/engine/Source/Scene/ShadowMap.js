@@ -4,6 +4,7 @@ import {
   Cartesian3,
   Cartesian4,
   Cartographic,
+  ClipSpaceConvention,
   clone,
   Color,
   combine,
@@ -41,7 +42,13 @@ import {
  */
 class ShadowMapCamera {
   constructor(clipSpaceConvention) {
-    this.clipSpaceConvention = clipSpaceConvention;
+    // Shadow maps render into a dedicated [0, 1] (WebGPU) or [-1, 1] (WebGL)
+    // Forward-Z depth texture with less-equal comparison regardless of whether
+    // the main scene attachment uses Reverse-Z.
+    this.clipSpaceConvention = ClipSpaceConvention.fromDepthRangeZeroToOne(
+      Boolean(clipSpaceConvention?.depthRangeZeroToOne),
+      false,
+    );
     this.viewMatrix = new Matrix4();
     this.inverseViewMatrix = new Matrix4();
     this.frustum = undefined;

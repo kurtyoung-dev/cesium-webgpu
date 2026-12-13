@@ -54,56 +54,176 @@ pub unsafe fn heightmap_to_ecef(
     let w = width as usize;
     let h = height as usize;
     let count = w * h;
+    if count == 0 {
+        return 0;
+    }
 
     // WGS84 semi-axes (matching CesiumJS Ellipsoid.WGS84)
     let a: f64 = 6378137.0;
-    let b: f64 = 6356752.314245179;
-    let a_sq: f64 = a * a;
-    let b_sq: f64 = b * b;
+    let b: f64 = 6356752.3142451793;
 
-    let lon_step = (east - west) / (w as f64 - 1.0);
-    let lat_step = (north - south) / (h as f64 - 1.0);
+    unsafe {
+        heightmap_to_rtc_impl(
+            heights,
+            w,
+            h,
+            west,
+            south,
+            east,
+            north,
+            a,
+            a,
+            b,
+            0.0,
+            0.0,
+            0.0,
+            out_x,
+            out_y,
+            out_z,
+            out_min_height,
+            out_max_height,
+        )
+    }
+}
+
+/// RTE-safe batch heightmap geodetic-to-Cartesian conversion.
+///
+/// Computes exact `f64` ellipsoidal ECEF coordinates for each height sample and
+/// subtracts `(center_x, center_y, center_z)` in `f64` BEFORE narrowing to `f32`
+/// so sub-millimeter tile-local precision is preserved across the entire globe.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn heightmap_to_rtc(
+    heights: *const f32,
+    width: u32,
+    height: u32,
+    west: f64,
+    south: f64,
+    east: f64,
+    north: f64,
+    radii_x: f64,
+    radii_y: f64,
+    radii_z: f64,
+    center_x: f64,
+    center_y: f64,
+    center_z: f64,
+    out_x: *mut f32,
+    out_y: *mut f32,
+    out_z: *mut f32,
+    out_min_height: *mut f32,
+    out_max_height: *mut f32,
+) -> u32 {
+    let w = width as usize;
+    let h = height as usize;
+    if w * h == 0 {
+        return 0;
+    }
+    unsafe {
+        heightmap_to_rtc_impl(
+            heights,
+            w,
+            h,
+            west,
+            south,
+            east,
+            north,
+            radii_x,
+            radii_y,
+            radii_z,
+            center_x,
+            center_y,
+            center_z,
+            out_x,
+            out_y,
+            out_z,
+            out_min_height,
+            out_max_height,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn heightmap_to_rtc_impl(
+    heights: *const f32,
+    w: usize,
+    h: usize,
+    west: f64,
+    south: f64,
+    east: f64,
+    north: f64,
+    radii_x: f64,
+    radii_y: f64,
+    radii_z: f64,
+    center_x: f64,
+    center_y: f64,
+    center_z: f64,
+    out_x: *mut f32,
+    out_y: *mut f32,
+    out_z: *mut f32,
+    out_min_height: *mut f32,
+    out_max_height: *mut f32,
+) -> u32 {
+    let count = w * h;
+    let h_slice = unsafe { core::slice::from_raw_parts(heights, count) };
+    let ox_slice = unsafe { core::slice::from_raw_parts_mut(out_x, count) };
+    let oy_slice = unsafe { core::slice::from_raw_parts_mut(out_y, count) };
+    let oz_slice = unsafe { core::slice::from_raw_parts_mut(out_z, count) };
+
+    let rx_sq = radii_x * radii_x;
+    let ry_sq = radii_y * radii_y;
+    let rz_sq = radii_z * radii_z;
+
+    let lon_step = if w > 1 { (east - west) / ((w - 1) as f64) } else { 0.0 };
+    let lat_step = if h > 1 { (north - south) / ((h - 1) as f64) } else { 0.0 };
 
     let mut min_h: f32 = f32::MAX;
     let mut max_h: f32 = f32::MIN;
 
-    // Process vertices: for each (row, col) compute geodetic → ECEF
-    for row in 0..h {
-        let lat = south + row as f64 * lat_step;
-        let cos_lat = lat.cos();
-        let sin_lat = lat.sin();
+    let mut cos_lons = vec![0.0f64; w];
+    let mut sin_lons = vec![0.0f64; w];
+    for col in 0..w {
+        let lon = west + (col as f64) * lon_step;
+        let (s, c) = lon.sin_cos();
+        cos_lons[col] = c;
+        sin_lons[col] = s;
+    }
 
-        // Precompute the prime vertical radius of curvature denominator
-        let denom = (a_sq * cos_lat * cos_lat + b_sq * sin_lat * sin_lat).sqrt();
+    for row in 0..h {
+        let lat = south + (row as f64) * lat_step;
+        let (nz, cos_lat) = lat.sin_cos();
+        let kz = rz_sq * nz;
 
         for col in 0..w {
             let idx = row * w + col;
-            let ht = *heights.add(idx);
+            let ht = h_slice[idx];
+            if ht < min_h {
+                min_h = ht;
+            }
+            if ht > max_h {
+                max_h = ht;
+            }
 
-            if ht < min_h { min_h = ht; }
-            if ht > max_h { max_h = ht; }
-
-            let lon = west + col as f64 * lon_step;
-            let cos_lon = lon.cos();
-            let sin_lon = lon.sin();
-
-            // N = a² / sqrt(a²cos²φ + b²sin²φ)
-            let n = a_sq / denom;
+            let nx = cos_lat * cos_lons[col];
+            let ny = cos_lat * sin_lons[col];
+            let kx = rx_sq * nx;
+            let ky = ry_sq * ny;
+            let inv_gamma = 1.0 / (kx * nx + ky * ny + kz * nz).sqrt();
             let h_val = ht as f64;
 
-            // ECEF: X = (N+h)cosφcosλ, Y = (N+h)cosφsinλ, Z = (b²/a² N+h)sinφ
-            let x = ((n + h_val) * cos_lat * cos_lon) as f32;
-            let y = ((n + h_val) * cos_lat * sin_lon) as f32;
-            let z = ((b_sq / a_sq * n + h_val) * sin_lat) as f32;
+            let ecef_x = kx * inv_gamma + nx * h_val;
+            let ecef_y = ky * inv_gamma + ny * h_val;
+            let ecef_z = kz * inv_gamma + nz * h_val;
 
-            *out_x.add(idx) = x;
-            *out_y.add(idx) = y;
-            *out_z.add(idx) = z;
+            ox_slice[idx] = (ecef_x - center_x) as f32;
+            oy_slice[idx] = (ecef_y - center_y) as f32;
+            oz_slice[idx] = (ecef_z - center_z) as f32;
         }
     }
 
-    *out_min_height = min_h;
-    *out_max_height = max_h;
+    unsafe {
+        *out_min_height = min_h;
+        *out_max_height = max_h;
+    }
 
     count as u32
 }
@@ -138,38 +258,43 @@ pub unsafe fn decode_heightmap(
 ) -> u32 {
     let total_bytes = byte_count as usize;
     let bpe = bytes_per_element as usize;
+    if bpe == 0 || total_bytes < bpe {
+        return 0;
+    }
     let sample_count = total_bytes / bpe;
+
+    let raw_s = unsafe { core::slice::from_raw_parts(raw_bytes, sample_count * bpe) };
+    let out_s = unsafe { core::slice::from_raw_parts_mut(out_heights, sample_count) };
 
     #[cfg(target_arch = "wasm32")]
     let scale_v = f32x4_splat(height_scale);
     #[cfg(target_arch = "wasm32")]
     let offset_v = f32x4_splat(height_offset);
 
+    #[cfg(target_arch = "wasm32")]
     let batches = sample_count / 4;
-    let remainder = sample_count % 4;
 
-    // Scalar decode into temp, then SIMD scale+offset
     for i in 0..sample_count {
         let base = i * bpe;
         let raw_val: f32 = match bpe {
-            1 => *raw_bytes.add(base) as f32,
+            1 => raw_s[base] as f32,
             2 => {
                 let lo: u16;
                 let hi: u16;
                 if is_big_endian {
-                    hi = *raw_bytes.add(base) as u16;
-                    lo = *raw_bytes.add(base + 1) as u16;
+                    hi = raw_s[base] as u16;
+                    lo = raw_s[base + 1] as u16;
                 } else {
-                    lo = *raw_bytes.add(base) as u16;
-                    hi = *raw_bytes.add(base + 1) as u16;
+                    lo = raw_s[base] as u16;
+                    hi = raw_s[base + 1] as u16;
                 }
                 ((hi << 8) | lo) as f32
             }
             4 => {
-                let b0 = *raw_bytes.add(base) as u32;
-                let b1 = *raw_bytes.add(base + 1) as u32;
-                let b2 = *raw_bytes.add(base + 2) as u32;
-                let b3 = *raw_bytes.add(base + 3) as u32;
+                let b0 = raw_s[base] as u32;
+                let b1 = raw_s[base + 1] as u32;
+                let b2 = raw_s[base + 2] as u32;
+                let b3 = raw_s[base + 3] as u32;
                 let val = if is_big_endian {
                     (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
                 } else {
@@ -179,26 +304,29 @@ pub unsafe fn decode_heightmap(
             }
             _ => 0.0,
         };
-        *out_heights.add(i) = raw_val;
+        out_s[i] = raw_val;
     }
 
-    // SIMD scale + offset pass
     #[cfg(target_arch = "wasm32")]
     {
         for batch in 0..batches {
             let base = batch * 4;
-            let ptr = out_heights.add(base) as *mut v128;
-            let vals = v128_load(ptr as *const v128);
-            let scaled = f32x4_add(f32x4_mul(vals, scale_v), offset_v);
-            v128_store(ptr, scaled);
+            let ptr = unsafe { out_s.as_mut_ptr().add(base) as *mut v128 };
+            let vals = unsafe { v128_load(ptr as *const v128) };
+            let scaled = f32x4_relaxed_madd(vals, scale_v, offset_v);
+            unsafe {
+                v128_store(ptr, scaled);
+            }
         }
     }
 
-    // Scalar scale+offset for remainder
+    #[cfg(not(target_arch = "wasm32"))]
+    let scalar_start = 0usize;
+    #[cfg(target_arch = "wasm32")]
     let scalar_start = batches * 4;
-    for i in scalar_start..sample_count {
-        let val = *out_heights.add(i);
-        *out_heights.add(i) = val * height_scale + height_offset;
+
+    for slot in &mut out_s[scalar_start..sample_count] {
+        *slot = *slot * height_scale + height_offset;
     }
 
     sample_count as u32

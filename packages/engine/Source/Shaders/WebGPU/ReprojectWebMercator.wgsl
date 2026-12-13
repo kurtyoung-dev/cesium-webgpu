@@ -35,6 +35,10 @@ struct ReprojectUniforms {
   northLatitude: f32,
   southMercatorY: f32,
   oneOverMercHeight: f32,
+  preserveAlpha: f32,
+  _pad0: f32,
+  _pad1: f32,
+  _pad2: f32,
 };
 
 @group(0) @binding(0) var<uniform> u: ReprojectUniforms;
@@ -81,7 +85,7 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   // (~3 ULP), which dominates the cross-vendor pixel residual at high
   // latitudes. See SHADER_PAIRS_LOCKSTEP.md "Convention ledger".
   let latitude = u.southLatitude + v_geo * (u.northLatitude - u.southLatitude);
-  let sinLat = sin(latitude);
+  let sinLat = clamp(sin(latitude), -0.999999, 0.999999);
   let mercatorY = 0.5 * log((1.0 + sinLat) / (1.0 - sinLat));
   let mercatorFraction = (mercatorY - u.southMercatorY) * u.oneOverMercHeight;
 
@@ -91,14 +95,8 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   let srcV = mercatorFraction;
   let sampled = textureSample(srcTexture, srcSampler, vec2<f32>(in.texCoord.x, srcV));
 
-  // Alpha is forced to 1.0. `copyExternalImageToTexture` does not populate the
-  // destination alpha channel from a non-alpha source format, so an opaque
-  // JPEG arrives with alpha=0; the globe-surface FS multiplies by tex.a in its
-  // effectiveAlpha chain, which would zero every reprojected-imagery composite
-  // and render the tiles black. Imagery from the Mercator providers is always
-  // opaque (Bing aerial JPEG, Esri WorldImagery JPEG), so the constant is safe
-  // here, but supporting a transparent imagery provider means making it
-  // conditional on the source format. The GLSL pair needs no equivalent: the
-  // WebGL Texture upload populates alpha=255 for opaque JPEGs.
-  return vec4<f32>(sampled.rgb, 1.0);
+  // Preserve source alpha for providers with an alpha channel (PNG/radar/labels)
+  // while forcing alpha=1.0 for opaque JPEGs where copyExternalImageToTexture
+  // leaves alpha=0.
+  return vec4<f32>(sampled.rgb, select(1.0, sampled.a, u.preserveAlpha > 0.5));
 }

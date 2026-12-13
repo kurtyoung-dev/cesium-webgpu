@@ -1474,6 +1474,9 @@ fn legacyCloudDensity(
     );
     wch = decodeWeatherChannels(wsample.gba, deckTop - deckBottom);
   }
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+  effectiveCoverage = cloudRegionalCoverageOverride(worldPos, effectiveCoverage);
+//>>endif
 
 //>>ifdef CLOUD_WEATHER_MATERIAL
   wch.material = cloudWeatherMaterialAt(worldPos, -1, vec2<f32>(0.0));
@@ -1517,7 +1520,11 @@ fn legacyCloudDensity(
 //>>else
   let genusFibre = genusFibreFactor(samplePos, heightFraction);
 //>>endif
+//>>ifdef CLOUD_REGIONAL_FORMATION_GUIDE
+  density *= genusFibre * cloudRegionalFormationFactor(worldPos, heightFraction, deckBottom, deckTop, density);
+//>>else
   density *= genusFibre;
+//>>endif
 
 //>>ifdef CLOUD_NOISE_BAKED_ONLY
   if (true) {
@@ -1626,6 +1633,9 @@ fn legacyCloudBaseDensity(
     );
     wch = decodeWeatherChannels(wsample.gba, deckTop - deckBottom);
   }
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+  effectiveCoverage = cloudRegionalCoverageOverride(worldPos, effectiveCoverage);
+//>>endif
 
 //>>ifdef CLOUD_WEATHER_MATERIAL
   wch.material = cloudWeatherMaterialAt(worldPos, -1, vec2<f32>(0.0));
@@ -1668,7 +1678,11 @@ fn legacyCloudBaseDensity(
 //>>else
   let genusFibre = genusFibreFactor(samplePos, heightFraction);
 //>>endif
+//>>ifdef CLOUD_REGIONAL_FORMATION_GUIDE
+  density *= genusFibre * cloudRegionalFormationFactor(worldPos, heightFraction, deckBottom, deckTop, density);
+//>>else
   density *= genusFibre;
+//>>endif
   return density *
     cloud.densityMultiplier *
     cloud.profileDensityScale *
@@ -1755,6 +1769,9 @@ fn cloudMacroSampleAt(
     effectiveCoverage = clamp(wsample.r * cloud.weatherStrength, 0.0, 1.0);
     wch = decodeWeatherChannels(wsample.gba, deckTop - deckBottom);
   }
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+  effectiveCoverage = cloudRegionalCoverageOverride(worldPos, effectiveCoverage);
+//>>endif
 
 //>>ifdef CLOUD_SPATIAL_OCCUPANCY
   if (cloudSpatialSampleEmpty(coordinates.canonical, footprintMeters, effectiveCoverage)) {
@@ -1771,6 +1788,8 @@ fn cloudMacroSampleAt(
     );
   }
 //>>else
+//>>endif
+//>>ifdef CLOUD_MORPHOLOGY_BASE_ONLY
 //>>endif
   var mipLevels = CloudNoiseMipLevels(0.0, 0.0, 0.0);
 //>>ifdef CLOUD_WEATHER_MATERIAL
@@ -1825,7 +1844,11 @@ fn cloudMacroSampleAt(
 //>>else
   let genusFibre = genusFibreFactor(morphologyCoordinate, heightFraction);
 //>>endif
+//>>ifdef CLOUD_REGIONAL_FORMATION_GUIDE
+  density *= genusFibre * cloudRegionalFormationFactor(worldPos, heightFraction, deckBottom, deckTop, density);
+//>>else
   density *= genusFibre;
+//>>endif
 
   let factor =
     cloud.densityMultiplier *
@@ -1871,6 +1894,8 @@ fn cloudDensityFromMacro(
 //>>ifdef CLOUD_WEATHER_VERTICAL
   let heightFraction = sample.profileHeight;
 //>>else
+//>>endif
+//>>ifdef CLOUD_NOISE_BAKED_ONLY
 //>>endif
   var density = sample.preErosion;
   var detailPos = sample.coordinates.detail;
@@ -1925,7 +1950,23 @@ fn cloudDensityAtCoordinates(
 //>>ifdef CLOUD_DENSITY_SAMPLE_CACHE
   return mix(cloudDensityFromMacro(macroSample, heightFraction), cached.x, cached.y);
 //>>else
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+  let relSamplePos = select(
+    (worldPos - cloud.encodedCameraHigh) - cloud.encodedCameraLow,
+    coordinates.canonical / CLOUD_DENSITY_WORLD_TO_NOISE,
+    highPrecisionEnabled(),
+  );
+  let condSample = cloudRegionalCondensateSample(worldPos, relSamplePos, deckBottom, deckTop, heightFraction);
+  let baseMacroDensity = cloudDensityFromMacro(macroSample, heightFraction);
+  let targetCondDensity = select(
+    condSample.x,
+    max(baseMacroDensity, condSample.x * 0.65),
+    baseMacroDensity > 0.001,
+  );
+  return mix(baseMacroDensity, targetCondDensity, condSample.y);
+//>>else
   return cloudDensityFromMacro(macroSample, heightFraction);
+//>>endif
 //>>endif
 }
 
@@ -1945,9 +1986,15 @@ fn cloudDensity(
   deckTop: f32,
 ) -> f32 {
   if (!planetDensityEnabled() || !noiseBakedEnabled()) {
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+    let relSamplePos = (worldPos - cloud.encodedCameraHigh) - cloud.encodedCameraLow;
+    let condSample = cloudRegionalCondensateSample(worldPos, relSamplePos, deckBottom, deckTop, heightFraction);
+    return mix(legacyCloudDensity(worldPos, heightFraction, deckBottom, deckTop), condSample.x, condSample.y);
+//>>else
     return legacyCloudDensity(
       worldPos, heightFraction, deckBottom, deckTop
     );
+//>>endif
   }
   let windOffset = cloudWindOffset();
   let coordinates = cloudDensityCoordinatesAtWorld(worldPos, windOffset);
@@ -1970,9 +2017,15 @@ fn cloudDensityWithFootprint(
   footprintMeters: f32,
 ) -> f32 {
   if (!planetDensityEnabled() || !noiseBakedEnabled()) {
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+    let relSamplePos = (worldPos - cloud.encodedCameraHigh) - cloud.encodedCameraLow;
+    let condSample = cloudRegionalCondensateSample(worldPos, relSamplePos, deckBottom, deckTop, heightFraction);
+    return mix(legacyCloudDensity(worldPos, heightFraction, deckBottom, deckTop), condSample.x, condSample.y);
+//>>else
     return legacyCloudDensity(
       worldPos, heightFraction, deckBottom, deckTop
     );
+//>>endif
   }
   let windOffset = cloudWindOffset();
   let coordinates = cloudDensityCoordinatesAtWorld(worldPos, windOffset);
@@ -2012,9 +2065,14 @@ fn cloudDensityRelativeWithFootprint(
 ) -> f32 {
   let worldPos = (relativePos - centerHigh) - centerLow;
   if (!planetDensityEnabled() || !noiseBakedEnabled()) {
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+    let condSample = cloudRegionalCondensateSample(worldPos, relativePos, deckBottom, deckTop, heightFraction);
+    return mix(legacyCloudDensity(worldPos, heightFraction, deckBottom, deckTop), condSample.x, condSample.y);
+//>>else
     return legacyCloudDensity(
       worldPos, heightFraction, deckBottom, deckTop
     );
+//>>endif
   }
   let coordinates = cloudDensityCoordinatesAtRelative(relativePos);
   let morphologyCoordinate = cloudMorphologyCoordinateAtRelative(relativePos);
@@ -2578,6 +2636,9 @@ fn marchDeck(
   centerLow: vec3<f32>,
   marchSamplePhase: f32,
 ) -> DeckResult {
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+  let resolvedViewRay = resolveCloudViewRayGeometry(rayOrigin, rayDir, centerLow);
+//>>endif
   var result: DeckResult;
   result.hazed = vec3<f32>(0.0);
   result.alpha = 0.0;
@@ -2601,6 +2662,81 @@ fn marchDeck(
   // in world coordinates. Both use the same WGS84 geometry.
   var tInner: vec2<f32>;
   var tOuter: vec2<f32>;
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+  if (highPrecisionEnabled()) {
+    tInner = rayEllipsoidIntersectRTE(resolvedViewRay.dir, centerHigh, resolvedViewRay.centerLow, innerAxes);
+    tOuter = rayEllipsoidIntersectRTE(resolvedViewRay.dir, centerHigh, resolvedViewRay.centerLow, outerAxes);
+  } else {
+    tInner = rayEllipsoidIntersect(resolvedViewRay.origin, resolvedViewRay.dir, innerAxes);
+    tOuter = rayEllipsoidIntersect(resolvedViewRay.origin, resolvedViewRay.dir, outerAxes);
+  }
+  if (tOuter.x < 0.0 && tOuter.y < 0.0) {
+    return result;
+  }
+  var tStart: f32;
+  var tEnd: f32;
+  if (resolvedViewRay.isOrtho) {
+    if (tInner.x < 0.0 && tInner.y > 0.0) {
+      tStart = max(tInner.y, 0.0);
+      tEnd = tOuter.y;
+    } else if (tOuter.x >= 0.0) {
+      tStart = max(tOuter.x, 0.0);
+      tEnd = select(tOuter.y, min(tOuter.y, tInner.x), tInner.x > tStart);
+    } else {
+      tStart = 0.0;
+      tEnd = select(tOuter.y, min(tOuter.y, tInner.x), tInner.x > 0.0);
+    }
+  } else {
+    let cameraAltitude = cloud.cameraGeodeticHeight;
+    if (cameraAltitude < deckBottom) {
+      tStart = max(tInner.y, 0.0);
+      tEnd = tOuter.y;
+    } else if (cameraAltitude > deckTop) {
+      tStart = max(tOuter.x, 0.0);
+      tEnd = select(tOuter.y, min(tOuter.y, tInner.x), tInner.x > tStart);
+    } else {
+      tStart = 0.0;
+      tEnd = select(tOuter.y, min(tOuter.y, tInner.x), tInner.x > 0.0);
+    }
+  }
+//>>ifdef CLOUD_REVERSE_Z_DEPTH
+  if (sceneDepth > 0.0) {
+    let cameraForward = normalize(-cloud.inverseView[2].xyz);
+    let safeNear = max(cloud.nearPlane, 1.0e-4);
+    let safeFar = max(cloud.farPlane, safeNear + 1.0);
+    if (resolvedViewRay.isOrtho) {
+      let tSceneHit = max(0.0, (1.0 - clamp(sceneDepth, 0.0, 1.0)) * (safeFar - safeNear));
+      tEnd = min(tEnd, tSceneHit);
+    } else {
+      let nearOverFar = safeNear / safeFar;
+      let eyeDist = safeNear / max(nearOverFar + sceneDepth * (1.0 - nearOverFar), 1.0e-12);
+      let tSceneHit = eyeDist / max(dot(rayDir, cameraForward), 1e-6);
+      tEnd = min(tEnd, tSceneHit);
+    }
+  }
+//>>else
+  if (sceneDepth < 0.999999) {
+    let cameraForward = normalize(-cloud.inverseView[2].xyz);
+    let eyeDist = logDepthToEyeDistance(sceneDepth, cloud.nearPlane, cloud.farPlane);
+    if (resolvedViewRay.isOrtho) {
+      let tSceneHit = max(0.0, eyeDist - max(cloud.nearPlane, 0.0));
+      tEnd = min(tEnd, tSceneHit);
+    } else {
+      let tSceneHit = eyeDist / max(dot(rayDir, cameraForward), 1e-6);
+      tEnd = min(tEnd, tSceneHit);
+    }
+  }
+//>>endif
+  if (cloud.maxRayDistance > 0.0) {
+    tEnd = min(tEnd, cloud.maxRayDistance);
+  }
+  if (tStart >= tEnd || tEnd <= 0.0) {
+    return result;
+  }
+  let steps = i32(cloud.maxSteps);
+  let sunDir = normalize(cloud.sunDirection);
+  let cosTheta = dot(resolvedViewRay.dir, sunDir);
+//>>else
   if (highPrecisionEnabled()) {
     tInner = rayEllipsoidIntersectRTE(rayDir, centerHigh, centerLow, innerAxes);
     tOuter = rayEllipsoidIntersectRTE(rayDir, centerHigh, centerLow, outerAxes);
@@ -2643,12 +2779,24 @@ fn marchDeck(
   // sits in front of the whole layer, tEnd clamps below tStart and the early-out
   // below returns transparent. Nothing writes depth: clouds are a translucent
   // over-composite.
+//>>ifdef CLOUD_REVERSE_Z_DEPTH
+  if (sceneDepth > 0.0) {
+    let cameraForward = normalize(-cloud.inverseView[2].xyz);
+    let safeNear = max(cloud.nearPlane, 1.0e-4);
+    let safeFar = max(cloud.farPlane, safeNear + 1.0);
+    let nearOverFar = safeNear / safeFar;
+    let eyeDist = safeNear / max(nearOverFar + sceneDepth * (1.0 - nearOverFar), 1.0e-12);
+    let tSceneHit = eyeDist / max(dot(rayDir, cameraForward), 1e-6);
+    tEnd = min(tEnd, tSceneHit);
+  }
+//>>else
   if (sceneDepth < 0.999999) {
     let cameraForward = normalize(-cloud.inverseView[2].xyz);
     let tSceneHit = logDepthToEyeDistance(sceneDepth, cloud.nearPlane, cloud.farPlane) /
       max(dot(rayDir, cameraForward), 1e-6);
     tEnd = min(tEnd, tSceneHit);
   }
+//>>endif
 
   // Far cap. Stop the march past a distance where the cloud shell subtends a
   // fraction of a pixel, since those samples cost full march budget for
@@ -2665,6 +2813,7 @@ fn marchDeck(
   let steps = i32(cloud.maxSteps);
   let sunDir = normalize(cloud.sunDirection);
   let cosTheta = dot(rayDir, sunDir);
+//>>endif
   let layerThickness = deckTop - deckBottom;
 
   // Adaptive coarse-to-fine march with empty-space skipping. The skip oracle is
@@ -2707,11 +2856,30 @@ fn marchDeck(
   // The camera-relative density coordinate is affine along this view ray.
   // Transform each per-metre increment once per pixel, rather than paying three
   // mat3 multiplies on every (often empty) march probe.
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+  let rayNoisePerMeter = resolvedViewRay.dir * CLOUD_DENSITY_WORLD_TO_NOISE;
+  let orthoNoiseOffset = resolvedViewRay.orthoOffset * CLOUD_DENSITY_WORLD_TO_NOISE;
+  var orthoShapePhaseOffset = vec3<f32>(0.0);
+  var orthoWarpPhaseOffset = vec3<f32>(0.0);
+  var orthoDetailPhaseOffset = vec3<f32>(0.0);
+//>>else
   let rayNoisePerMeter = rayDir * CLOUD_DENSITY_WORLD_TO_NOISE;
+//>>endif
   var shapeRayPhasePerMeter = vec3<f32>(0.0);
   var warpRayPhasePerMeter = vec3<f32>(0.0);
   var detailRayPhasePerMeter = vec3<f32>(0.0);
   if (usePlanetDensity && highPrecisionEnabled()) {
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+    orthoShapePhaseOffset =
+      CLOUD_DENSITY_SHAPE_ROTATION *
+      (orthoNoiseOffset * cloud.puffSize);
+    orthoWarpPhaseOffset =
+      CLOUD_DENSITY_WARP_ROTATION *
+      (orthoNoiseOffset * cloud.puffSize * CLOUD_DENSITY_WARP_RATIO);
+    orthoDetailPhaseOffset =
+      CLOUD_DENSITY_DETAIL_ROTATION *
+      (orthoNoiseOffset * CLOUD_DENSITY_DETAIL_RATIO);
+//>>endif
     shapeRayPhasePerMeter =
       CLOUD_DENSITY_SHAPE_ROTATION *
       (rayNoisePerMeter * cloud.puffSize);
@@ -2726,6 +2894,13 @@ fn marchDeck(
       CLOUD_DENSITY_DETAIL_ROTATION *
       (rayNoisePerMeter * CLOUD_DENSITY_DETAIL_RATIO);
   }
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+  let rayReachesCondensate = cloudRayMayReachCondensate(resolvedViewRay.orthoOffset, resolvedViewRay.dir);
+//>>else
+  let rayReachesCondensate = cloudRayMayReachCondensate(vec3<f32>(0.0), rayDir);
+//>>endif
+//>>endif
 
   loop {
     if (t >= tEnd) { break; }
@@ -2743,7 +2918,8 @@ fn marchDeck(
     let curCoarseStep = max(min(coarseBoundary, tEnd) - t, curFineStep);
 
 //>>ifdef CLOUD_SPATIAL_OCCUPANCY
-    if (cloudSpatialSpanEmpty(rayDir, t, min(coarseBoundary, tEnd))) {
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+    if (cloudSpatialSpanEmpty(resolvedViewRay.dir, t, min(coarseBoundary, tEnd))) {
       interval = min(interval + 4.0, f32(steps));
       processedInterval = interval;
       t = min(coarseBoundary, tEnd);
@@ -2752,12 +2928,44 @@ fn marchDeck(
       continue;
     }
 //>>else
+    if (cloudSpatialSpanEmpty(rayDir, t, min(coarseBoundary, tEnd))) {
+      interval = min(interval + 4.0, f32(steps));
+      processedInterval = interval;
+      t = min(coarseBoundary, tEnd);
+      tProcessed = t;
+      emptyRun = 0;
+      continue;
+    }
+//>>endif
+//>>else
 //>>endif
     let curStep = select(curCoarseStep, curFineStep, fine);
     // The sample phase shifts only the sample within the current interval. `t`,
     // `tProcessed`, the coarse backtracking and the interval bounds are
     // untouched, and the base and full density share this exact position.
     let sampleDistance = t + marchSamplePhase * curStep;
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+    let sampleOffset = resolvedViewRay.dir * sampleDistance;
+    let sampleCameraRelOffset = resolvedViewRay.orthoOffset + sampleOffset;
+    let samplePos = resolvedViewRay.origin + sampleOffset;
+    var heightFraction: f32;
+    if (highPrecisionEnabled()) {
+      heightFraction = ellipsoidShellHeightFractionRTE(
+        sampleOffset, centerHigh, resolvedViewRay.centerLow,
+        innerInverseAxes, outerInverseAxes
+      );
+    } else {
+      heightFraction = ellipsoidShellHeightFraction(
+        samplePos, innerInverseAxes, outerInverseAxes
+      );
+    }
+    let orthoPixelMeters = 2.0 * abs(cloud.inverseProjection[1].y) / max(cloud.resolution.y, 1.0);
+    let viewPixelFootprint = select(
+      cloudViewPixelFootprint(sampleDistance, cloud.inverseProjection[1].y, cloud.resolution.y),
+      orthoPixelMeters,
+      resolvedViewRay.isOrtho,
+    );
+//>>else
     let sampleOffset = rayDir * sampleDistance;
     let samplePos = rayOrigin + sampleOffset;
     // Resolve the vertical profile against the same oblate boundaries used for
@@ -2773,6 +2981,7 @@ fn marchDeck(
         samplePos, innerInverseAxes, outerInverseAxes
       );
     }
+//>>endif
 
     // Only the baked planet domain takes the single-evaluation macro route. The
     // live-noise and bit-13-off baked routes run the standalone functions above,
@@ -2807,20 +3016,55 @@ fn marchDeck(
     );
     var base: f32 = 0.0;
 //>>ifdef CLOUD_PRIMARY_DENSITY_CACHE
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+    let primaryDensity = cloudPrimaryDensityAt(sampleCameraRelOffset, deckBottom, deckTop,
+      viewPixelFootprint,
+      curFineStep, heightFraction, sampleDistance, fine);
+//>>else
     let primaryDensity = cloudPrimaryDensityAt(sampleOffset, deckBottom, deckTop,
       cloudViewPixelFootprint(sampleDistance, cloud.inverseProjection[1].y, cloud.resolution.y),
       curFineStep, heightFraction, sampleDistance, fine);
+//>>endif
 //>>else
 //>>endif
 //>>ifdef CLOUD_DENSITY_MOMENTS
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+    let distantDensity = cloudDistantDensityAt(
+      samplePos, heightFraction, deckBottom, deckTop,
+      viewPixelFootprint, resolvedViewRay.dir,
+    );
+//>>else
     let distantDensity = cloudDistantDensityAt(
       samplePos, heightFraction, deckBottom, deckTop,
       cloudViewPixelFootprint(sampleDistance, cloud.inverseProjection[1].y, cloud.resolution.y), rayDir,
     );
+//>>endif
 //>>else
 //>>endif
     if (usePlanetDensity) {
       if (highPrecisionEnabled()) {
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+        let relativeNoise = orthoNoiseOffset + rayNoisePerMeter * sampleDistance;
+        densityCoordinates = CloudDensityCoordinates(
+          relativeNoise,
+          wrapCloudDensityDomain(
+            cloud.densityShapeOriginPhase +
+            orthoShapePhaseOffset +
+            shapeRayPhasePerMeter * sampleDistance
+          ),
+          wrapCloudDensityDomain(
+            cloud.densityWarpOriginPhase +
+            orthoWarpPhaseOffset +
+            warpRayPhasePerMeter * sampleDistance
+          ),
+          vec3<f32>(0.0),
+
+//>>ifdef CLOUD_WEATHER_POPULATIONS
+0,
+//>>else
+//>>endif
+);
+//>>else
         let relativeNoise = rayNoisePerMeter * sampleDistance;
         densityCoordinates = CloudDensityCoordinates(
           relativeNoise,
@@ -2839,6 +3083,7 @@ fn marchDeck(
 //>>else
 //>>endif
 );
+//>>endif
         morphologyCoordinate =
           cloud.densityMorphologyOriginHigh +
           (cloud.densityMorphologyOriginLow + relativeNoise);
@@ -2856,6 +3101,21 @@ fn marchDeck(
       if (primaryDensity.y < 1.0) {
 //>>else
 //>>endif
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+      macroSample = cloudMacroSampleAt(
+        samplePos,
+        densityCoordinates,
+        morphologyCoordinate,
+        heightFraction,
+        deckBottom,
+        deckTop,
+        select(
+          cloudDensityLodFootprint(sampleDistance, cloud.inverseProjection[1].y, cloud.resolution.y, curFineStep),
+          min(max(2.0 * abs(cloud.inverseProjection[1].y) / max(cloud.resolution.y, 1.0), 0.0), max(curFineStep, 0.0)),
+          abs(cloud.inverseProjection[3][3] - 1.0) < 1.0e-3 && abs(cloud.inverseProjection[2][3]) < 1.0e-5 && abs(cloud.inverseProjection[2][2]) > 1.0e-3 && cloud.inverseProjection[3][2] < 0.0,
+        ),
+      );
+//>>else
       macroSample = cloudMacroSampleAt(
         samplePos,
         densityCoordinates,
@@ -2868,6 +3128,7 @@ fn marchDeck(
         // before the coverage gate (see cloudDensityLodFootprint).
         cloudDensityLodFootprint(sampleDistance, cloud.inverseProjection[1].y, cloud.resolution.y, curFineStep),
       );
+//>>endif
       base = cloudBaseFromMacro(macroSample);
 //>>ifdef CLOUD_PRIMARY_DENSITY_CACHE
       }
@@ -2889,6 +3150,21 @@ fn marchDeck(
         samplePos, heightFraction, deckBottom, deckTop
       );
     }
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+    var condSample = vec2<f32>(0.0);
+    if (rayReachesCondensate) {
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+      condSample = cloudRegionalCondensateSample(
+        samplePos, sampleCameraRelOffset, deckBottom, deckTop, heightFraction
+      );
+//>>else
+      condSample = cloudRegionalCondensateSample(
+        samplePos, sampleOffset, deckBottom, deckTop, heightFraction
+      );
+//>>endif
+      base = max(base, condSample.x * condSample.y);
+    }
+//>>endif
 
     if (!fine) {
       // Coarse skip. On the first base hit, step back one coarse step (clamped to
@@ -2939,10 +3215,18 @@ fn marchDeck(
       // rotated domain only after the base oracle confirms an occupied fine
       // sample; the per-ray transformed increment was already computed above.
       if (highPrecisionEnabled()) {
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+        let detailCoordinate = wrapCloudDensityDomain(
+          cloud.densityDetailOriginPhase +
+          orthoDetailPhaseOffset +
+          detailRayPhasePerMeter * sampleDistance
+        );
+//>>else
         let detailCoordinate = wrapCloudDensityDomain(
           cloud.densityDetailOriginPhase +
           detailRayPhasePerMeter * sampleDistance
         );
+//>>endif
         densityCoordinates.detail = detailCoordinate;
 //>>ifdef CLOUD_GEOGRAPHIC_WIND
         // The deferred detail input was zero when the shared macro evaluator
@@ -2977,6 +3261,16 @@ fn marchDeck(
         samplePos, heightFraction, deckBottom, deckTop
       );
     }
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+    if (condSample.y > 0.0) {
+      let targetCondDensity = select(
+        condSample.x,
+        max(density, condSample.x * 0.65),
+        density > 0.001,
+      );
+      density = mix(density, targetCondDensity, condSample.y);
+    }
+//>>endif
     var contributes = density > 0.001;
 //>>ifdef CLOUD_DENSITY_MOMENTS
     contributes = contributes || (distantDensity.blend > 0.0 && distantDensity.moments.x * distantDensity.densityFactor > 0.0);
@@ -3182,10 +3476,17 @@ fn marchDeck(
     tProcessed = t;
   }
 
+//>>ifdef CLOUD_REGIONAL_WEATHER_COVERAGE
+  let resolved = cloudResolveDeck(
+    resolvedViewRay.origin, resolvedViewRay.dir, sunDir, tStart, tEnd, deckBottom, deckTop,
+    weightedColor, transmittance, visibleDistanceSum, visibleAltitudeSum
+  );
+//>>else
   let resolved = cloudResolveDeck(
     rayOrigin, rayDir, sunDir, tStart, tEnd, deckBottom, deckTop,
     weightedColor, transmittance, visibleDistanceSum, visibleAltitudeSum
   );
+//>>endif
   result.hazed = resolved.rgb;
   result.alpha = resolved.a;
   return result;
@@ -3334,6 +3635,12 @@ fn cloudShadowMain(input: VertexOutput) -> @location(0) f32 {
   let cachedColumn = cloudDeepShadowRead(columnRelative + rayDir * tEnd, deckBottom, deckTop, 0.0);
   if (cachedColumn.y >= 1.0) { return clamp(cachedColumn.x, 0.0, 8000.0); }
 //>>else
+//>>ifdef CLOUD_REGIONAL_CONDENSATE
+  let shadowMayReachCondensate = cloudRayMayReachCondensate(columnRelative + rayDir * tStart, rayDir);
+  if (!shadowMayReachCondensate && cloud.weatherMapEnabled <= 0.5 && cloud.coverage <= 0.001) {
+    return 0.0;
+  }
+//>>endif
 //>>endif
   let steps = max(2, i32(cloudShadow.sunDirAndSteps.w));
   let stepSize = (tEnd - tStart) / f32(steps);

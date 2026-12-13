@@ -214,6 +214,7 @@ function createFullInputs() {
     shapeView: { label: "shape view" },
     detailView: { label: "detail view" },
     noiseSampler: { label: "noise sampler" },
+    lutSampler: { label: "lut sampler" },
     shadowUniformBuffer: { label: "shadow uniform" },
     shadowUniformOffset: 256,
     shadowUniformSize: 80,
@@ -222,6 +223,7 @@ function createFullInputs() {
     occupancyUniformBuffer: { label: "occupancy uniform" },
     densityCacheView: { label: "density cache view" },
     densityCacheUniform: { label: "density cache uniform" },
+    densityCacheUniformSize: 48,
     deepShadowView: { label: "deep shadow view" },
     deepShadowUniform: { label: "deep shadow uniform" },
     weatherTransition: {
@@ -256,6 +258,8 @@ function resolveFull(harness, inputs, slot = 0) {
     inputs.deepShadowUniform,
     inputs.weatherTransition,
     inputs.weatherMaterialBuffer,
+    inputs.densityCacheUniformSize,
+    inputs.lutSampler,
   );
 }
 
@@ -296,6 +300,10 @@ const GUARD_CASES = {
     make: () => ({ label: "new noise sampler" }),
     carry: [[8, asView, whole]],
   },
+  lutSampler: {
+    make: () => ({ label: "new lut sampler" }),
+    carry: [[12, asView, whole]],
+  },
   shadowUniformBuffer: {
     make: () => ({ label: "new shadow uniform" }),
     carry: [[13, asBuffer, whole]],
@@ -335,6 +343,10 @@ const GUARD_CASES = {
   densityCacheUniform: {
     make: () => ({ label: "new density cache uniform" }),
     carry: [[21, asBuffer, whole]],
+  },
+  densityCacheUniformSize: {
+    make: () => 720,
+    carry: [[21, asSize, whole]],
   },
   deepShadowView: {
     make: () => ({ label: "new deep shadow view" }),

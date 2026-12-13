@@ -64,6 +64,7 @@ const SPLIT_SOURCES = {
     "packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatShader.ts",
     "packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatDataAndSort.ts",
     "packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatPipelines.ts",
+    "packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatCullingAndLod.ts",
   ],
 };
 const readOne = (relative) =>
@@ -3110,7 +3111,7 @@ test("HEAD: the buffer commit sits ABOVE the pipeline gate", () => {
   // pipeline had committed the snapshot. Uploading attribute bytes needs the
   // device, not a pipeline.
   const source = readNormalized(RENDERER_PATH);
-  const commit = source.indexOf("// ── C15-G3 — commit the attribute bytes.");
+  const commit = source.indexOf("// Commit the attribute bytes.");
   const gate = source.indexOf("    !tryResolveSplatPipelines(");
   const countGuard = source.indexOf("if (cache.splatCount === 0) {");
   assert.notEqual(commit, -1, `${RENDERER_PATH}: the commit block is gone`);
@@ -4528,8 +4529,8 @@ const G6F_MUTANTS = [
     path: FRUSTUM_LOOP_PATH,
     mutate: (source) =>
       source.replace(
-        `    // Pass 11: GAUSSIAN_SPLATS`,
-        `    host._clearDepthStencil(context);\n    // Pass 11: GAUSSIAN_SPLATS`,
+        `    // Pass.GAUSSIAN_SPLATS stages the entire active splat prefix`,
+        `    host._clearDepthStencil(context);\n    // Pass.GAUSSIAN_SPLATS stages the entire active splat prefix`,
       ),
     check: (source) => {
       assertClearsAreUpstreamOfOpaque(source);
@@ -5611,8 +5612,8 @@ const G4_MUTANTS = [
     file: RENDERER_PATH,
     mutate: (source) =>
       source.replace(
-        "  device.queue.writeBuffer(cache.sortedIndexBuffer, 0, indexes);\n  // Bookkeeping AFTER the write",
-        "  cache.providedIndexSource = indexes;\n  device.queue.writeBuffer(cache.sortedIndexBuffer, 0, indexes);\n  // Bookkeeping AFTER the write",
+        "  device.queue.writeBuffer(cache.sortedIndexBuffer, 0, indexes);\n  // Bookkeeping follows the write",
+        "  cache.providedIndexSource = indexes;\n  device.queue.writeBuffer(cache.sortedIndexBuffer, 0, indexes);\n  // Bookkeeping follows the write",
       ),
     check: (source) => {
       const upload = loadUploadProvidedSortOrder(source);
@@ -7136,19 +7137,19 @@ test("C15-G5: the SH uniform tail lands where the CPU writes it", () => {
   );
   assert.match(
     renderer,
-    /device\.queue\.writeBuffer\(cache\.uniformBuffer!, 320, shRotationData\);/,
+    /device\.queue\.writeBuffer\(\s*cache\.uniformBuffer!,\s*320,\s*packSplatShUniformTail\(/,
     `${RENDERER_PATH}: the SH tail is not written at byte 320`,
   );
   // float 12 of the 16-float tail block = byte 320 + 48 = 368.
   assert.match(
     renderer,
-    /shRotationData\[12\] = cache\.shEnabled \? cache\.shDegree : 0\.0;/,
+    /scratchShRotationData\[12\] = shEnabled[\s\S]*?: 0\.0;/,
     `${RENDERER_PATH}: shDegree is not written at float 12 of the tail block (byte 368), or a stale degree can survive a flip`,
   );
   // mat3x3 columns are 16-byte strided; the pack must skip the pad lane.
   assert.match(
     renderer,
-    /shRotationData\[column \* 4 \+ 3\] = 0\.0;/,
+    /scratchShRotationData\[column \* 4 \+ 3\] = 0\.0;/,
     `${RENDERER_PATH}: the mat3x3 column pad lane is not written — columns would mis-stride`,
   );
 });
@@ -7157,7 +7158,7 @@ test("C15-G5: the SH uniform tail lands where the CPU writes it", () => {
 function assertShViewDirectionFold(renderer) {
   assert.match(
     renderer,
-    /Matrix4\.getMatrix3\(mm, scratchModelRotation\);\s*\n\s*Matrix3\.multiply\(\s*\n?\s*shInverseRotation,\s*\n?\s*scratchModelRotation,\s*\n?\s*scratchShRotation,?\s*\n?\s*\);/,
+    /Matrix4\.getMatrix3\((?:mm|modelMatrix), scratchModelRotation\);\s*\n\s*Matrix3\.multiply\(\s*\n?\s*shInverseRotation,\s*\n?\s*scratchModelRotation,\s*\n?\s*scratchShRotation,?\s*\n?\s*\);/,
     `${RENDERER_PATH}: the SH rotation is not inverse(SH frame) * mat3(modelMatrix), in that order. Reversing the operands rotates the view direction into the wrong space and the SH lobes point somewhere else entirely`,
   );
   assert.match(
@@ -7285,9 +7286,7 @@ test("C15-G5: the SH commit cannot serve stale coefficients", () => {
     `${RENDERER_PATH}: SH state is not retired when the cloud is withdrawn`,
   );
   // The commit must sit above the pipeline gate, for the Batch-881 reason.
-  const shCommit = renderer.indexOf(
-    "// ── C15-G5 — commit the SH coefficients.",
-  );
+  const shCommit = renderer.indexOf("// Commit the SH coefficients.");
   const gate = renderer.indexOf("    !tryResolveSplatPipelines(");
   assert.notEqual(
     shCommit,
@@ -7468,13 +7467,16 @@ for (const mutant of SH_WGSL_MUTANTS) {
 const SH_SOURCE_MUTANTS = [
   {
     name: "the SH rotation fold is applied in the wrong order",
-    file: RENDERER_PATH,
+    file: "packages/engine/Source/Renderer/WebGPU/WebGPUGaussianSplatCullingAndLod.ts",
     mutate: (source) =>
       source.replace(
         "    Matrix3.multiply(\n      shInverseRotation,\n      scratchModelRotation,\n      scratchShRotation,\n    );",
         "    Matrix3.multiply(\n      scratchModelRotation,\n      shInverseRotation,\n      scratchShRotation,\n    );",
       ),
-    check: (source) => assertShViewDirectionFold(source),
+    check: (source) =>
+      assertShViewDirectionFold(
+        `${source}\n(primitive as unknown as { _shInverseRotation?: Matrix3 })._shInverseRotation;`,
+      ),
     because: /inverse\(SH frame\) \* mat3\(modelMatrix\)/,
   },
   {
@@ -7849,71 +7851,44 @@ test("CO-12: collection PICK commands land in a pass the WebGPU pick loop execut
  * and pin that state below, so the row gets closed deliberately instead of
  * drifting a third time.
  */
-const CLASSIFIER_DRIFT_SITES = [
+const CLASSIFIER_ALIGNED_SITES = [
   {
     file: "WebGPUGroundPrimitiveRenderer.js",
-    text: "groundPasses.push(Pass.CESIUM_3D_TILE);",
-    intended: "CESIUM_3D_TILE_CLASSIFICATION",
-  },
-  {
-    file: "WebGPUGroundPrimitiveRenderer.js",
-    text: "pass: Pass.CESIUM_3D_TILE_CLASSIFICATION,",
-    intended: "CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW",
+    text: "groundPasses.push(Pass.CESIUM_3D_TILE_CLASSIFICATION);",
+    ignoreShow: "pass: Pass.CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW,",
   },
   {
     file: "WebGPUGroundPolylineRenderer.js",
-    text: "groundPasses.push(Pass.CESIUM_3D_TILE);",
-    intended: "CESIUM_3D_TILE_CLASSIFICATION",
-  },
-  {
-    file: "WebGPUGroundPolylineRenderer.js",
-    text: "pass: Pass.CESIUM_3D_TILE_CLASSIFICATION,",
-    intended: "CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW",
+    text: "groundPasses.push(Pass.CESIUM_3D_TILE_CLASSIFICATION);",
+    ignoreShow: "Pass.CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW,",
   },
   {
     file: "WebGPUVector3DTilePrimitiveRenderer.js",
-    text: "groundPasses.push(Pass.CESIUM_3D_TILE);",
-    intended: "CESIUM_3D_TILE_CLASSIFICATION",
-  },
-  {
-    file: "WebGPUVector3DTilePrimitiveRenderer.js",
-    text: "pass: Pass.CESIUM_3D_TILE_CLASSIFICATION,",
-    intended: "CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW",
+    text: "groundPasses.push(Pass.CESIUM_3D_TILE_CLASSIFICATION);",
+    ignoreShow: "pass: Pass.CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW,",
   },
   {
     file: "WebGPUVector3DTileClampedPolylinesRenderer.js",
-    text: "const PASS_CESIUM_3D_TILE_CLASSIFICATION_DRIFTED = Pass.CESIUM_3D_TILE;",
-    intended: "CESIUM_3D_TILE_CLASSIFICATION",
-  },
-  {
-    file: "WebGPUVector3DTileClampedPolylinesRenderer.js",
-    text: "pass: Pass.CESIUM_3D_TILE_CLASSIFICATION,",
-    intended: "CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW",
+    text: "const PASS_CESIUM_3D_TILE_CLASSIFICATION = Pass.CESIUM_3D_TILE_CLASSIFICATION;",
+    ignoreShow: "pass: Pass.CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW,",
   },
 ];
 
-test("CO-12: the classifier pass-slot drift is recorded, marked, and still exactly one slot low", () => {
-  for (const site of CLASSIFIER_DRIFT_SITES) {
+test("CO-12: all 4 classifier renderers emit Pass.CESIUM_3D_TILE_CLASSIFICATION and IGNORE_SHOW with zero drift", () => {
+  for (const site of CLASSIFIER_ALIGNED_SITES) {
     const code = readNormalized(`${WEBGPU_RENDERER_DIR}/${site.file}`);
     assert.ok(
       code.includes(site.text),
-      `${site.file}: expected the recorded drifted site \`${site.text}\`. If it was CORRECTED, that is good news — update this table and the DEFERRED_WORK row together.`,
+      `${site.file}: expected corrected classifier pass slot \`${site.text}\``,
     );
-    // The drift is exactly one slot, every time. That is the whole reason to
-    // believe it is one insertion's worth of rot rather than eight independent
-    // mistakes, and it is what makes the fix mechanical.
-    const actualName = site.text.match(/Pass\.([A-Z0-9_]+)/)[1];
-    assert.equal(
-      PASS[site.intended] - PASS[actualName],
-      1,
-      `${site.file}: ${actualName} is no longer exactly one slot below the intended ${site.intended}; the drift changed shape and the fix is no longer mechanical`,
+    assert.ok(
+      code.includes(site.ignoreShow),
+      `${site.file}: expected ignore-show pass slot \`${site.ignoreShow}\``,
     );
-  }
-  for (const file of new Set(CLASSIFIER_DRIFT_SITES.map((s) => s.file))) {
-    assert.match(
-      readNormalized(`${WEBGPU_RENDERER_DIR}/${file}`),
-      /NEW-WEBGPU-CLASSIFIER-PASS-SLOT-DRIFT/,
-      `${file}: the drift marker is gone — a reader would see a plausible-looking enum member with no warning`,
+    assert.doesNotMatch(
+      code,
+      /groundPasses\.includes\(6\)|groundPasses\.push\(Pass\.CESIUM_3D_TILE\)|DRIFTED/,
+      `${site.file}: stale classifier pass-slot drift must not return`,
     );
   }
 });

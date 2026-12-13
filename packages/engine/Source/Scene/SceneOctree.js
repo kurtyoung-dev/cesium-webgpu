@@ -1,6 +1,53 @@
-import { Cartesian3, defined } from "@cesium/core";
+import {
+  Cartesian3,
+  Math as CesiumMath,
+  defined,
+  mergeSort,
+} from "@cesium/core";
+import * as CommandOrdering from "../Renderer/CommandOrdering.js";
 import Pass from "../Renderer/Pass.js";
 import OctreeNode from "./OctreeNode.js";
+import WasmCullBridge from "./WasmCullBridge.js";
+import WasmSortBridge from "./WasmSortBridge.js";
+
+function octreeFrontToBack(a, b, position) {
+  const ordering = CommandOrdering.compareCommandOrdering(a, b, true);
+  if (ordering !== 0) {
+    return ordering;
+  }
+  if (
+    !defined(a.boundingVolume) ||
+    !defined(b.boundingVolume) ||
+    !defined(a.boundingVolume.distanceSquaredTo) ||
+    !defined(b.boundingVolume.distanceSquaredTo)
+  ) {
+    return 0;
+  }
+  return (
+    a.boundingVolume.distanceSquaredTo(position) -
+    b.boundingVolume.distanceSquaredTo(position) +
+    CesiumMath.EPSILON12
+  );
+}
+
+function octreeBackToFront(a, b, position) {
+  const ordering = CommandOrdering.compareCommandOrdering(a, b, false);
+  if (ordering !== 0) {
+    return ordering;
+  }
+  if (
+    !defined(a.boundingVolume) ||
+    !defined(b.boundingVolume) ||
+    !defined(a.boundingVolume.distanceSquaredTo) ||
+    !defined(b.boundingVolume.distanceSquaredTo)
+  ) {
+    return 0;
+  }
+  return (
+    b.boundingVolume.distanceSquaredTo(position) -
+    a.boundingVolume.distanceSquaredTo(position)
+  );
+}
 
 /**
  * General-purpose loose octree for spatial acceleration of command sorting
@@ -105,6 +152,16 @@ class SceneOctree {
      * @private
      */
     this._visibleResult = [];
+    this._bypassVisibleResult = [];
+    this._bypassSphereCommands = [];
+    this._cullBridge = undefined;
+    this._sortBridge = undefined;
+    this._commandSetRevisionState = undefined;
+    this._lastBuiltCommandSetRevision = undefined;
+    this._lastBuildResult = undefined;
+    this._lastBuiltRootHalfExtent = undefined;
+    this._lastBuiltMaxDepth = undefined;
+    this._lastBuiltMaxCommandsPerNode = undefined;
   }
 
   /**
@@ -363,13 +420,124 @@ class SceneOctree {
    * @returns {Array} Spatially sorted visible commands.
    */
   collectVisibleSorted(cullingVolume, occluder, cameraPosition, frontToBack) {
-    // First cull, then sort the visible set
     const visible = this.collectVisible(cullingVolume, occluder);
+    if (visible.length <= 1 || !defined(cameraPosition)) {
+      return visible;
+    }
 
-    // For now, return the visible set — actual sorted collection
-    // through the octree hierarchy is used when the sort is integrated
-    // with RenderScheduler. The caller should apply additional sorting.
+    CommandOrdering.normalizeCommandOrderingList(visible);
+    if (!defined(this._sortBridge)) {
+      this._sortBridge = new WasmSortBridge();
+    }
+
+    const isFrontToBack = frontToBack !== false;
+    let sortedByBridge = false;
+    if (visible.length >= this._sortBridge.threshold) {
+      if (!this._sortBridge.wasmReady) {
+        void this._sortBridge.loadWasm();
+      } else {
+        sortedByBridge = this._sortBridge.sortCommandsInPlace(
+          visible,
+          cameraPosition,
+          !isFrontToBack,
+          isFrontToBack,
+        );
+      }
+    }
+
+    if (!sortedByBridge) {
+      mergeSort(
+        visible,
+        isFrontToBack ? octreeFrontToBack : octreeBackToFront,
+        cameraPosition,
+      );
+    }
+
     return visible;
+  }
+
+  /**
+   * Frustum-culls bypass commands that carry spherical bounding volumes using
+   * the SIMD culling bridge while preserving commands without sphere bounds.
+   *
+   * @param {CullingVolume} cullingVolume The camera frustum.
+   * @param {Array} bypassCommands Commands outside the octree.
+   * @param {Cartesian3} [cameraPosition] Optional camera ECEF position for FP64 plane-relative precision.
+   * @param {Array} [result] Optional output array.
+   * @returns {Array} Visible bypass commands.
+   */
+  cullBypassCommands(cullingVolume, bypassCommands, cameraPosition, result) {
+    const out = defined(result) ? result : this._bypassVisibleResult;
+    out.length = 0;
+    const totalCount = bypassCommands.length;
+    if (totalCount === 0) {
+      return out;
+    }
+
+    if (!defined(this._cullBridge)) {
+      this._cullBridge = new WasmCullBridge();
+    }
+    const cullBridge = this._cullBridge;
+    const sphereCommands = this._bypassSphereCommands;
+    sphereCommands.length = 0;
+
+    for (let i = 0; i < totalCount; i++) {
+      const cmd = bypassCommands[i];
+      const bv = cmd?.boundingVolume;
+      const center = bv?.center;
+      if (
+        cmd?.cull !== false &&
+        defined(center) &&
+        Number.isFinite(center.x) &&
+        Number.isFinite(center.y) &&
+        Number.isFinite(center.z) &&
+        Number.isFinite(bv.radius)
+      ) {
+        sphereCommands.push(cmd);
+      }
+    }
+
+    if (sphereCommands.length === 0) {
+      for (let i = 0; i < totalCount; i++) {
+        out.push(bypassCommands[i]);
+      }
+      return out;
+    }
+
+    if (
+      sphereCommands.length >= cullBridge.threshold &&
+      !cullBridge.wasmReady
+    ) {
+      void cullBridge.loadWasm();
+    }
+
+    const visibleIndices = cullBridge.cullCommands(
+      cullingVolume,
+      sphereCommands,
+      cameraPosition,
+    );
+    const visibleSet = new Set();
+    for (let i = 0; i < visibleIndices.length; i++) {
+      visibleSet.add(sphereCommands[visibleIndices[i]]);
+    }
+
+    for (let i = 0; i < totalCount; i++) {
+      const cmd = bypassCommands[i];
+      const bv = cmd?.boundingVolume;
+      const center = bv?.center;
+      const isSphereCullable =
+        cmd?.cull !== false &&
+        defined(center) &&
+        Number.isFinite(center.x) &&
+        Number.isFinite(center.y) &&
+        Number.isFinite(center.z) &&
+        Number.isFinite(bv.radius);
+      if (!isSphereCullable || visibleSet.has(cmd)) {
+        out.push(cmd);
+      }
+    }
+
+    return out;
   }
 
   /**
@@ -406,6 +574,16 @@ class SceneOctree {
     this._lastBuiltCommandSetRevision = undefined;
     this._lastBuildResult = undefined;
     this._visibleResult.length = 0;
+    this._bypassVisibleResult.length = 0;
+    this._bypassSphereCommands.length = 0;
+    if (defined(this._cullBridge)) {
+      this._cullBridge.destroy();
+      this._cullBridge = undefined;
+    }
+    if (defined(this._sortBridge)) {
+      this._sortBridge.destroy();
+      this._sortBridge = undefined;
+    }
   }
 
   /**

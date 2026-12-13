@@ -31,39 +31,24 @@ import { defined, DeveloperError } from "@cesium/core";
 
 /// <reference types="@webgpu/types" />
 
+import { getTransientAttachmentUsageBit } from "./WebGPUDeviceRuntimeCapabilities.js";
+
 // =========================================================================
-// Transient attachment helper (WGF-2)
+// Transient attachment helper
 // =========================================================================
 //
-// `GPUTextureUsage.TRANSIENT_ATTACHMENT` is an optional flag that lets a
+// `GPUTextureUsage.TRANSIENT_ATTACHMENT` is an optional usage flag that lets a
 // driver keep a render-attachment-only texture in tile memory and never
 // write its contents back to DRAM. It saves substantial bandwidth on
 // tile-based mobile GPUs (Apple, Mali, Adreno) for textures that:
 //   - have RENDER_ATTACHMENT in their usage
 //   - have NO TEXTURE_BINDING / STORAGE_BINDING / COPY_SRC / COPY_DST
-//   - are written by exactly one render pass per frame
-//   - use loadOp=clear (no preserved content)
-//   - use storeOp=discard (or are an MSAA source resolved + discarded)
+//   - are written by a render pass using loadOp=clear and storeOp=discard
 //
-// The bit is not yet enabled by default in every browser. We feature-detect
-// via `device.features.has("transient-attachments")` (the spec name during
-// the Chrome rollout) and fall back to 0 — OR-ing 0 is a no-op so callers
-// don't need to branch.
+// Support is probed once asynchronously per `GPUDevice` during initialization
+// and falls back to 0 on unprobed or unsupported devices.
 function getTransientAttachmentBit(device: GPUDevice): number {
-  // The texture-usage constant may not exist on older `@webgpu/types`.
-  // `Reflect.get` reads the potentially-missing property without pinning
-  // the TypeScript build to a specific @webgpu/types version.
-  const bit =
-    (Reflect.get(GPUTextureUsage, "TRANSIENT_ATTACHMENT") as
-      number | undefined) ?? 0x10;
-  // Two possible feature names depending on spec snapshot — accept either.
-  if (
-    device.features.has("transient-attachments" as GPUFeatureName) ||
-    device.features.has("transient-attachment" as GPUFeatureName)
-  ) {
-    return bit;
-  }
-  return 0;
+  return getTransientAttachmentUsageBit(device);
 }
 
 // =========================================================================
@@ -129,6 +114,8 @@ export class WebGPUFramebufferManager {
   // State tracking
   private _isDirty: boolean = true;
   private _isDestroyed: boolean = false;
+  private _msaaTransient: boolean = false;
+  private _depthTransient: boolean = false;
 
   constructor(options?: WebGPUFramebufferManagerOptions) {
     options = options ?? {};
@@ -285,6 +272,7 @@ export class WebGPUFramebufferManager {
           // Mark them transient on devices that support it so the driver
           // can keep them in tile memory only (TBDR memoryless).
           const transientBit = getTransientAttachmentBit(device);
+          this._msaaTransient = transientBit !== 0;
           this._msaaColorTextures[i] = device.createTexture({
             size: { width, height },
             format: this._colorFormat,
@@ -297,8 +285,12 @@ export class WebGPUFramebufferManager {
           ]!.createView({
             label: `${this._label}_MSAAColor${i}_View`,
           });
+        } else {
+          this._msaaTransient = false;
         }
       }
+    } else {
+      this._msaaTransient = false;
     }
 
     // ── Depth / Depth-Stencil texture ──
@@ -306,12 +298,15 @@ export class WebGPUFramebufferManager {
       let depthUsage = GPUTextureUsage.RENDER_ATTACHMENT;
       if (this._depthSamplable) {
         depthUsage |= GPUTextureUsage.TEXTURE_BINDING;
+        this._depthTransient = false;
       } else {
         // Pure render-attachment depth: a later color pass will not sample
         // it, so the contents never need to leave tile memory. Pair this
         // with depthStoreOp: "discard" (already done in
         // getRenderPassDescriptor) to maximise the bandwidth win on TBDR.
-        depthUsage |= getTransientAttachmentBit(device);
+        const transientBit = getTransientAttachmentBit(device);
+        depthUsage |= transientBit;
+        this._depthTransient = transientBit !== 0;
       }
 
       this._depthTexture = device.createTexture({
@@ -357,14 +352,18 @@ export class WebGPUFramebufferManager {
     const opts = options ?? {};
     const clearColor = opts.clearColor ?? this._clearColor;
     const loadOp: GPULoadOp = opts.loadOp ?? "clear";
+    const msaaLoadOp: GPULoadOp = this._msaaTransient ? "clear" : loadOp;
     const storeOp: GPUStoreOp = opts.storeOp ?? "store";
-    const depthLoadOp: GPULoadOp = opts.depthLoadOp ?? "clear";
+    const depthLoadOp: GPULoadOp = this._depthTransient
+      ? "clear"
+      : (opts.depthLoadOp ?? "clear");
     // Transient depth optimization: when the depth texture is not sampled by
     // any later pass, discard it after rendering. On tile-based mobile GPUs
     // (Apple/Mali/Adreno) the driver can then keep the depth buffer in
     // on-chip tile memory only (memoryless), avoiding writeback to DRAM.
-    const depthStoreOp: GPUStoreOp =
-      opts.depthStoreOp ?? (this._depthSamplable ? "store" : "discard");
+    const depthStoreOp: GPUStoreOp = this._depthTransient
+      ? "discard"
+      : (opts.depthStoreOp ?? (this._depthSamplable ? "store" : "discard"));
     const depthClearValue = opts.depthClearValue ?? 1.0;
     const stencilClearValue = opts.stencilClearValue ?? 0;
 
@@ -381,7 +380,7 @@ export class WebGPUFramebufferManager {
             view: this._msaaColorTextureViews[i]!,
             resolveTarget: this._colorTextureViews[i]!,
             clearValue: clearColor,
-            loadOp,
+            loadOp: msaaLoadOp,
             storeOp: "discard",
           });
         } else {
@@ -465,7 +464,7 @@ export class WebGPUFramebufferManager {
       loadOp: "clear",
       storeOp: "store",
       depthLoadOp: "clear",
-      depthStoreOp: "store",
+      depthStoreOp: this._depthSamplable ? "store" : "discard",
     });
     const pass = commandEncoder.beginRenderPass(desc);
     pass.end();

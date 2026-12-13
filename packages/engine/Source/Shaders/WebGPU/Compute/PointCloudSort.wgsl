@@ -80,14 +80,15 @@ fn localBitonicSort(
     for (var j = k >> 1u; j > 0u; j = j >> 1u) {
       let ixj = localIdx ^ j;
       if (ixj > localIdx) {
-        // Determine sort direction: ascending in first half of block,
-        // descending in second half — builds bitonic sequence
-        let ascending = (localIdx & k) == 0u;
+        // Determine sort direction using global index so adjacent 256-element
+        // workgroups alternate ascending and descending order at k == 256,
+        // forming valid 512-element bitonic sequences for globalBitonicMerge.
+        let ascending = (globalIdx & k) == 0u;
 
         let keyA = sharedKeys[localIdx];
         let keyB = sharedKeys[ixj];
 
-        let shouldSwap = select(keyA < keyB, keyA > keyB, ascending);
+        let shouldSwap = select((keyA < keyB), (keyA > keyB), ascending);
         if (shouldSwap) {
           sharedKeys[localIdx] = keyB;
           sharedKeys[ixj] = keyA;
@@ -143,7 +144,7 @@ fn globalBitonicMerge(
   let keyA = sortKeys[idx];
   let keyB = sortKeys[ixj];
 
-  let shouldSwap = select(keyA < keyB, keyA > keyB, ascending);
+  let shouldSwap = select((keyA < keyB), (keyA > keyB), ascending);
   if (shouldSwap) {
     sortKeys[idx] = keyB;
     sortKeys[ixj] = keyA;

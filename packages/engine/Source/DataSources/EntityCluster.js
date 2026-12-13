@@ -589,6 +589,8 @@ const pointBoundinRectangleScratch = new BoundingRectangle();
 const totalBoundingRectangleScratch = new BoundingRectangle();
 const neighborBoundingRectangleScratch = new BoundingRectangle();
 
+const GPU_CLUSTER_MIN_POINTS = 2048;
+
 function createDeclutterCallback(entityCluster) {
   return function (amount) {
     if ((defined(amount) && amount < 0.05) || !entityCluster.enabled) {
@@ -708,8 +710,11 @@ function createDeclutterCallback(entityCluster) {
     // pixelRange mismatch (or no grid yet) falls back to the CPU path below for
     // this frame; `requestGrid` always (re)fires so the next frame has a fresh
     // grid. WebGL2 never reaches this branch (`gpuClusteringAvailable` false).
+    // Small/medium cluster sets use the sub-millisecond CPU KDBush path for exact
+    // billboard/label dimension parity and zero readback latency; only large
+    // clouds use the GPU compute grid path.
     const gpuAvailable = gpuClusteringAvailable(entityCluster);
-    if (gpuAvailable && points.length > 0) {
+    if (gpuAvailable && points.length >= GPU_CLUSTER_MIN_POINTS) {
       const gpuClusters = clusterWithGrid(
         entityCluster,
         points,

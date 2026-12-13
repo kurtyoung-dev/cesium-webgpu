@@ -192,6 +192,51 @@ fn miePhase(cosAngle: f32, g: f32) -> f32 {
   return (1.0 - g2) / (4.0 * PI * pow(max(denom, 1e-4), 1.5));
 }
 
+// Jimenez 2014 Interleaved Gradient Noise for ray-march step jittering.
+fn interleavedGradientNoise(pixelPos: vec2<f32>) -> f32 {
+  let magic = vec3<f32>(0.06711056, 0.00583715, 52.9829189);
+  return fract(magic.z * fract(dot(pixelPos, magic.xy)));
+}
+
+// Deterministic 3D scalar value noise + 2-octave fBm in planetary ECEF coordinates
+// for regional/global aerosol, dust, and haze density variation.
+fn hash31Aerial(p: vec3<f32>) -> f32 {
+  var q = fract(p * vec3<f32>(0.1031, 0.1030, 0.0973));
+  q += dot(q, q.yxz + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+
+fn valueNoise3DAerial(p: vec3<f32>) -> f32 {
+  let i = floor(p);
+  let f = fract(p);
+  let u = f * f * (3.0 - 2.0 * f);
+  let n000 = hash31Aerial(i + vec3<f32>(0.0, 0.0, 0.0));
+  let n100 = hash31Aerial(i + vec3<f32>(1.0, 0.0, 0.0));
+  let n010 = hash31Aerial(i + vec3<f32>(0.0, 1.0, 0.0));
+  let n110 = hash31Aerial(i + vec3<f32>(1.0, 1.0, 0.0));
+  let n001 = hash31Aerial(i + vec3<f32>(0.0, 0.0, 1.0));
+  let n101 = hash31Aerial(i + vec3<f32>(1.0, 0.0, 1.0));
+  let n011 = hash31Aerial(i + vec3<f32>(0.0, 1.0, 1.0));
+  let n111 = hash31Aerial(i + vec3<f32>(1.0, 1.0, 1.0));
+  let nx00 = mix(n000, n100, u.x);
+  let nx10 = mix(n010, n110, u.x);
+  let nx01 = mix(n001, n101, u.x);
+  let nx11 = mix(n011, n111, u.x);
+  let nxy0 = mix(nx00, nx10, u.y);
+  let nxy1 = mix(nx01, nx11, u.y);
+  return mix(nxy0, nxy1, u.z);
+}
+
+fn evalAerosolNoise3D(worldPos: vec3<f32>, altitude: f32, strength: f32) -> f32 {
+  if (strength <= 0.0) {
+    return 1.0;
+  }
+  let p = worldPos * 1.2e-5;
+  let fbm = 0.65 * valueNoise3DAerial(p) + 0.35 * valueNoise3DAerial(p * 2.13 + vec3<f32>(7.1, 3.7, 11.3));
+  let altAtten = 1.0 - smoothstep(2000.0, 14000.0, max(altitude, 0.0));
+  return clamp(1.0 + (fbm * 2.0 - 1.0) * strength * altAtten, 0.25, 2.5);
+}
+
 // Ozone tent-profile relative density, matching `AtmosphereLUT.wgsl` and
 // `SkyAtmosphere.wgsl` exactly: peak 1.0 at 25 km, zero at 10 and 40 km. A
 // pure absorber. This supplies the unit-less density; the per-metre
@@ -200,6 +245,19 @@ fn ozoneDensity(height: f32) -> f32 {
   let center = 25000.0;
   let halfWidth = 15000.0;
   return max(0.0, 1.0 - abs(height - center) / halfWidth);
+}
+
+fn earthShadowTransmittanceAP(
+  samplePos: vec3<f32>,
+  sunDir: vec3<f32>,
+  innerRadius: f32,
+) -> f32 {
+  let b = dot(samplePos, sunDir);
+  if (b >= 0.0) {
+    return 1.0;
+  }
+  let closest = samplePos - sunDir * b;
+  return smoothstep(innerRadius - 12000.0, innerRadius + 28000.0, length(closest));
 }
 
 // Sample the transmittance LUT for the optical path from a point at
@@ -300,6 +358,13 @@ fn sampleMultipleScatterLut(up: vec3<f32>, rayDir: vec3<f32>, sunDir: vec3<f32>)
 // of the MS add. Same constant so the aerial haze matches the visible sky.
 const MS_SCALE: f32 = 0.06;
 
+fn loadSceneDepthUv(uv: vec2<f32>) -> f32 {
+  let dims = textureDimensions(sceneDepthTex);
+  let maxCoord = vec2<i32>(max(dims, vec2<u32>(1u))) - vec2<i32>(1);
+  let coord = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), maxCoord);
+  return textureLoad(sceneDepthTex, coord, 0).r;
+}
+
 @fragment
 fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   let uv = in.uv;
@@ -314,32 +379,41 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   let hazeIntensity = uniforms.params1.x;
   let inscatterScale = uniforms.params1.y;
 
-  let rawDepth = textureSampleLevel(sceneDepthTex, texSampler, uv, 0.0).r;
+  let rawDepth = loadSceneDepthUv(uv);
+  let depthMode = uniforms.froxelParams.z;
+  let isReverseZ = depthMode > 1.5;
 
   // Sky pixels: depth at/beyond the far-plane fraction. No aerial perspective
   // — the sky / atmosphere shell already carries its own colour, and applying
   // ground-relative haze to it would darken the limb (double-apply). Pass
   // the scene colour straight through.
-  if (rawDepth >= skyCutoff) {
+  if (isReverseZ) {
+    if (rawDepth <= 0.0) {
+      return sceneColor;
+    }
+  } else if (rawDepth >= skyCutoff) {
     return sceneColor;
   }
 
   // Eye-space distance along the view ray (metres). Clamp away from zero so
   // the near-field pixels don't divide by tiny lengths.
-  let eyeDistance = max(logDepthToEyeDistance(rawDepth, near, far), 1.0);
+  var rawEyeDistance: f32;
+  if (isReverseZ) {
+    let ratio = near / max(far, near + 1.0e-6);
+    rawEyeDistance = near / max(ratio + rawDepth * (1.0 - ratio), 1.0e-12);
+    if (rawEyeDistance >= far * skyCutoff) {
+      return sceneColor;
+    }
+  } else if (depthMode < 0.5) {
+    rawEyeDistance = (near * far) / max(far - rawDepth * (far - near), 1.0e-12);
+  } else {
+    rawEyeDistance = logDepthToEyeDistance(rawDepth, near, far);
+  }
+  let eyeDistance = max(rawEyeDistance, 1.0);
 
-  // World-space view ray. Recover the EYE-space ray direction from NDC via
-  // the inverse projection, then rotate it to world with the inverse-view
-  // rotation. Rotating a unit direction is FP32-precise; reconstructing two
-  // Earth-scale world positions and subtracting them is NOT (see the
-  // inverseProjection field comment).
-  // Use the NEAR plane (WebGPU clip-z = 0) for the eye-ray reconstruction:
-  // the projection here is near-at-0.1 with an INFINITE far plane, so the
-  // far-plane row (clip-z = 1) maps to w ≈ 0 — dividing by it blows up /
-  // NaNs. The near plane gives a well-conditioned w. The eye-space ray
-  // direction through the near point is the same direction we march along.
   let ndc = vec2<f32>(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0);
-  let eyeH = uniforms.inverseProjection * vec4<f32>(ndc, 0.0, 1.0);
+  let nearClipZ = select(0.0, 1.0, isReverseZ);
+  let eyeH = uniforms.inverseProjection * vec4<f32>(ndc, nearClipZ, 1.0);
   let eyeDir = normalize(eyeH.xyz / eyeH.w);
   // inverseViewRotation upper-left 3×3 applied to the eye-space direction.
   let rayDir = normalize(
@@ -376,7 +450,7 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
     if (uniforms.cloudShadowControl.x > 0.5) {
       froxelInscatter = froxelInscatter * sampleCloudInscatterShadow(fragOffsetWC);
     }
-    let froxelColor = sceneColor.rgb * ap.a + froxelInscatter;
+    let froxelColor = sceneColor.rgb * clamp(ap.a, 0.0, 1.0) + froxelInscatter;
     return vec4<f32>(froxelColor, sceneColor.a);
   }
 
@@ -404,15 +478,18 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   let mieScaleH = uniforms.mieCoefficient.w;
   let mieG = uniforms.params0.x;
 
-  // March only within the atmosphere shell + within the eye distance. Start
-  // at the camera (or the camera's entry into the shell, if above it).
+  // March only within the atmosphere shell + within the eye distance, stopping at Earth.
   let camToTop = raySphereIntersect(cameraWC, rayDir, outerRadius);
+  let earthHit = raySphereIntersect(cameraWC, rayDir, innerRadius);
   var marchStart = 0.0;
   if (camR > outerRadius) {
     // Camera above the atmosphere — begin at the shell entry.
     marchStart = max(camToTop.x, 0.0);
   }
-  let marchEnd = min(eyeDistance, max(camToTop.y, 0.0));
+  var marchEnd = min(eyeDistance, max(camToTop.y, 0.0));
+  if (earthHit.x > 0.0) {
+    marchEnd = min(marchEnd, earthHit.x);
+  }
   let segment = max(marchEnd - marchStart, 0.0);
 
   var rayleighAccum = vec3<f32>(0.0);
@@ -425,22 +502,32 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   let ozoneCoeff = select(vec3<f32>(0.0), uniforms.ozoneCoefficient.xyz, ozoneEnabled);
   var oOpticalDepth = 0.0;
 
+  let jitterStrength = clamp(uniforms.froxelParams.w, 0.0, 1.0);
+  let stepOffset = select(
+    0.5,
+    clamp(0.5 + (interleavedGradientNoise(in.position.xy) - 0.5) * jitterStrength, 0.05, 0.95),
+    jitterStrength > 0.0,
+  );
+  let aerosolStrength = uniforms.cloudShadowControl.w;
+
   if (segment > 0.0) {
     let stepLen = segment / f32(INSCATTER_STEPS);
     for (var i = 0u; i < INSCATTER_STEPS; i = i + 1u) {
-      let t = marchStart + (f32(i) + 0.5) * stepLen;
+      let t = marchStart + (f32(i) + stepOffset) * stepLen;
       let samplePos = cameraWC + rayDir * t;
       let h = max(length(samplePos) - innerRadius, 0.0);
 
+      let aerosolMul = evalAerosolNoise3D(samplePos, h, aerosolStrength);
       let rDensity = exp(-h / rayleighScaleH) * stepLen;
-      let mDensity = exp(-h / mieScaleH) * stepLen;
+      let mDensity = exp(-h / mieScaleH) * aerosolMul * stepLen;
       rOpticalDepth = rOpticalDepth + rDensity;
       mOpticalDepth = mOpticalDepth + mDensity;
       oOpticalDepth = oOpticalDepth + ozoneDensity(h) * stepLen;
 
       // Optical depth from the sample to the sun (to the top of atmosphere).
       let sunHit = raySphereIntersect(samplePos, sunDir, outerRadius);
-      if (sunHit.y > 0.0) {
+      let sunShadow = earthShadowTransmittanceAP(samplePos, sunDir, innerRadius);
+      if (sunHit.y > 0.0 && sunShadow > 0.001) {
         let sunLen = sunHit.y;
         let lightSteps = 4u;
         let lightStep = sunLen / f32(lightSteps);
@@ -450,15 +537,16 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
         for (var j = 0u; j < lightSteps; j = j + 1u) {
           let lp = samplePos + sunDir * (f32(j) + 0.5) * lightStep;
           let lh = max(length(lp) - innerRadius, 0.0);
+          let sunAerosolMul = evalAerosolNoise3D(lp, lh, aerosolStrength);
           rSunOD = rSunOD + exp(-lh / rayleighScaleH) * lightStep;
-          mSunOD = mSunOD + exp(-lh / mieScaleH) * lightStep;
+          mSunOD = mSunOD + exp(-lh / mieScaleH) * sunAerosolMul * lightStep;
           oSunOD = oSunOD + ozoneDensity(lh) * lightStep;
         }
         let attenuation = exp(
           -(rayleighCoeff * (rOpticalDepth + rSunOD) +
             mieCoeff * (mOpticalDepth + mSunOD) +
             ozoneCoeff * (oOpticalDepth + oSunOD))
-        );
+        ) * sunShadow;
         rayleighAccum = rayleighAccum + rDensity * attenuation;
         mieAccum = mieAccum + mDensity * attenuation;
       }
@@ -518,9 +606,12 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
     -(rayleighCoeff * rOpticalDepth + mieCoeff * mOpticalDepth +
       ozoneCoeff * oOpticalDepth)
   );
-  // Blend extinction strength by the master haze intensity (0 → no dimming,
-  // 1 → full physical extinction).
-  let transmittance = mix(vec3<f32>(1.0), extinction, hazeIntensity);
+  // Scale optical depth physically by hazeIntensity >= 0 so intensity > 1
+  // deepens attenuation without producing negative transmittance.
+  let transmittance = pow(
+    max(extinction, vec3<f32>(1.0e-6)),
+    vec3<f32>(max(hazeIntensity, 0.0)),
+  );
 
   // Compose: extinction × scene + additive inscatter. This is the standard
   // aerial-perspective composite (== WebGL's `color * T + inscatter`).

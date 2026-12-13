@@ -40,7 +40,13 @@
  * @module WebGPUGlobeSurfaceTileUB
  */
 
-import { Cartesian3, Cartographic, Ellipsoid, JulianDate } from "@cesium/core";
+import {
+  Cartesian3,
+  Cartographic,
+  Ellipsoid,
+  JulianDate,
+  Rectangle,
+} from "@cesium/core";
 import {
   TILE_UNIFORM_BYTES,
   LAYER_FLOATS,
@@ -68,9 +74,14 @@ import {
   VECTOR_COVERAGE_RADIUS_HARD,
   VECTOR_METERS_PER_UV_OFFSET,
   HAS_RAW_WATER_MASK_OFFSET,
+  TERRAIN_PBR_CONTROL_OFFSET,
+  TERRAIN_ENU_PHASE_OFFSET,
+  TERRAIN_ENU_LON_CYCLES,
+  TERRAIN_ENU_LAT_CYCLES,
   MAX_IMAGERY_LAYERS,
   resolveImageryLayerValue,
 } from "./WebGPUGlobeSurfaceTypes.js";
+import { resolveGlobeTerrainPbrSynthesis } from "../../Scene/GlobeSurfaceWeathering.js";
 // The metres-per-UV read is a pure predicate over the backend-neutral bake, so
 // it lives beside the rest of the vector-tile CPU contract rather than here —
 // which also lets a pure-Node spec exercise it without dragging this module's
@@ -111,11 +122,13 @@ import SceneMode from "../../Scene/SceneMode.js";
 import { OCEAN_WAVE_NOMINAL_FPS } from "../../Scene/GlobeOceanWaveClock.js";
 import { writeUniformSlice } from "./WebGPUGlobeSurfaceCameraUB.js";
 import { getActiveDebugSentinel } from "./WebGPUGlobeFragmentDebug.js";
+import { fractionalPart } from "./WebGPUAlignmentAndMathUtils.js";
 import {
   resolveImageryProjection,
   type TextureCacheHost,
 } from "./WebGPUGlobeSurfaceTextures.js";
 import TideModel from "../../Core/TideModel.js";
+import { evaluateUnifiedTideMeters } from "../../Scene/OceanTideAtlasHelper.js";
 
 const scratchCartographic = new Cartographic();
 const scratchCartesian = new Cartesian3();
@@ -162,12 +175,7 @@ export const OCEAN_WAVE_SECOND_SPEED =
  */
 export const OCEAN_WAVE_TIME_PERIOD = 16000.0;
 
-/**
- * Allocation-free equivalent of WGSL `fract` for the f64 CPU phase setup.
- */
-export function fractionalPart(value: number): number {
-  return value - Math.floor(value);
-}
+export { fractionalPart };
 
 /**
  * The renderer surface the tile-UB packer reaches into.
@@ -182,6 +190,20 @@ export function fractionalPart(value: number): number {
 export interface TileUBHost extends TextureCacheHost {
   readonly _tileUniformData: Float32Array;
   readonly _tileUniformU32View: Uint32Array;
+  readonly _tileUniformSlotPool?: {
+    readonly generation?: number;
+    writeCameraSlot?(
+      slotKey: string,
+      data: Float32Array,
+      byteSize: number,
+    ): { buffer: GPUBuffer; offset: number; size: number };
+    writeTileSlot?(
+      slotKey: string,
+      data: Float32Array,
+      byteSize: number,
+    ): { buffer: GPUBuffer; offset: number; size: number };
+    flush?(): void;
+  } | null;
   _diagLastLayerCountLogMs: number;
   _diagLastFogLogMs: number;
   _diagFogMissingLogged: boolean;
@@ -200,6 +222,7 @@ export function createTileUniformBuffer(
   tile: { level: number; x: number; y: number; rectangle: CesiumRectangle },
   passLayers: CesiumTileImagery[],
   isSubsequentPass: boolean,
+  slotKey?: string,
 ): { buffer: GPUBuffer; offset: number; size: number } {
   const data = host._tileUniformData;
   data.fill(0);
@@ -380,7 +403,14 @@ export function createTileUniformBuffer(
     data[FOG_OFFSET_OFFSET] = fogEnabled ? (frameState.fog.offset ?? 0.0) : 0.0;
     data[FOG_MIN_BRIGHTNESS_OFFSET] = frameState.fog.minimumBrightness ?? 0.03;
     //>>includeStart('debug', pragmas.debug);
-    logDebugTileFog(host, data, frameState, density, fogEnabled);
+    logDebugTileFog(
+      host,
+      data,
+      frameState,
+      density,
+      fogEnabled,
+      frameState.fog.enabled,
+    );
     //>>includeEnd('debug');
   } else {
     data[FOG_MIN_BRIGHTNESS_OFFSET] = 0.03;
@@ -417,10 +447,13 @@ export function createTileUniformBuffer(
     surfaceTile.waterMaskTexture !== undefined;
   const showReflectiveOcean =
     hasWaterMask && tileProvider.showWaterEffect === true;
-  const enableClipping =
-    tileProvider &&
-    tileProvider.cartographicLimitRectangle &&
-    tileProvider.cartographicLimitRectangle.width < Math.PI * 2 - 0.001;
+  const enableClipping = Boolean(
+    tileProvider?.cartographicLimitRectangle &&
+    !Rectangle.equals(
+      tileProvider.cartographicLimitRectangle as unknown as Rectangle,
+      Rectangle.MAX_VALUE,
+    ),
+  );
   const showOceanWaves =
     showReflectiveOcean && tileProvider.oceanNormalMap !== undefined;
 
@@ -615,26 +648,7 @@ export function createTileUniformBuffer(
       : 1.0;
   data[HSB_SHIFT_OFFSET + 3] = sanitizedNightDarkness;
 
-  // Ground-atmosphere control. Drives the no-fog ground-atmosphere drape path
-  // in GlobeTerrain.wgsl, matching WebGL's `#else` branch in GlobeFS.glsl that
-  // triggers when FOG is undefined but GROUND_ATMOSPHERE is defined — that is,
-  // when the camera is above the fog maxHeight of 800 km. Without it the drape
-  // is invisible at orbital altitudes and only the SkyAtmosphere limb shell
-  // renders.
-  //
-  // Mirrors GlobeFS.glsl lines 369-391:
-  //   cameraDist  = length(camera position from globe origin) [3D only]
-  //   fadeOutDist = lightingFadeOutDistance (default π/2 × R ≈ 10 Mm)
-  //   fadeInDist  = lightingFadeInDistance  (default π   × R ≈ 20 Mm)
-  //   fade        = clamp((cameraDist - fadeOutDist) /
-  //                       (fadeInDist - fadeOutDist), 0, 1)
-  //
-  // The per-tile drape is gated off when the unified aerial-perspective
-  // post-process is active, since that owns the haze and the two would
-  // double-apply. It is also off outside SCENE3D, as in WebGL
-  // (`GlobeSurfaceTileProviderRendering.js` turns ground atmosphere on in
-  // SCENE3D only): the drape works on world-space positions, and the 2D,
-  // Columbus-view and morphing vertices are planar projected ones.
+  // Ground-atmosphere control (gated on SCENE3D and !aerialPerspectiveActive).
   const aerialPerspectiveActive =
     (frameState as { aerialPerspective?: boolean })?.aerialPerspective === true;
   const scene3D = (frameState?.mode ?? SceneMode.SCENE3D) === SceneMode.SCENE3D;
@@ -672,17 +686,8 @@ export function createTileUniformBuffer(
   data[GROUND_ATMOSPHERE_CONTROL_OFFSET + 2] =
     (tileProvider as { atmosphereLightIntensity?: number })
       .atmosphereLightIntensity ?? 10.0;
-  // .w = HDR-enabled flag, mirroring WebGL GlobeFS.glsl's `#ifdef HDR`. When
-  // on, the drape branch skips the inline `1 - exp(-fExposure * x)` tonemap so
-  // the post-process chain can apply its own; the HDR framebuffer holds
-  // linear-radiance values until the final pass. Without the gate, demos such
-  // as `Atmosphere.html`, which sets `scene.highDynamicRange = true` plus a
-  // doubled default light intensity, collapse to uniform tan, because the
-  // inline tonemap saturates every channel before the post-process gets a
-  // chance to compress.
-  const hdrEnabled = (frameState as { useHDR?: boolean }).useHDR === true;
-  data[GROUND_ATMOSPHERE_CONTROL_OFFSET + 3] = hdrEnabled ? 1.0 : 0.0;
-
+  const useHdr = (frameState as { useHDR?: boolean }).useHDR === true;
+  data[GROUND_ATMOSPHERE_CONTROL_OFFSET + 3] = useHdr ? 1.0 : 0.0;
   packTileInitialColorAndTranslucencyRect(
     data,
     tileProvider,
@@ -734,7 +739,20 @@ export function createTileUniformBuffer(
     );
     data[OCEAN_WAVE_PHASE_B_OFFSET + 2] = spanU;
     data[OCEAN_WAVE_PHASE_B_OFFSET + 3] = spanV;
+    data[TERRAIN_ENU_PHASE_OFFSET] = fractionalPart(
+      originU * TERRAIN_ENU_LON_CYCLES,
+    );
+    data[TERRAIN_ENU_PHASE_OFFSET + 1] = fractionalPart(
+      originV * TERRAIN_ENU_LAT_CYCLES,
+    );
   }
+  const terrainPbrState = resolveGlobeTerrainPbrSynthesis(
+    tileProvider as Parameters<typeof resolveGlobeTerrainPbrSynthesis>[0],
+    frameState as Parameters<typeof resolveGlobeTerrainPbrSynthesis>[1],
+  );
+  data[TERRAIN_PBR_CONTROL_OFFSET] = terrainPbrState.active
+    ? terrainPbrState.cliffStrength
+    : 0.0;
 
   // Draped-polyline edge fade. Read from the SAME provider field WebGL turns
   // into its `VECTOR_ANTIALIAS` define, so the two backends cannot disagree
@@ -783,17 +801,41 @@ export function createTileUniformBuffer(
           scratchCartesian,
         );
         if (posWC) {
-          const callback = tileProvider.oceanTideCallback;
           const time = frameState.time as unknown as JulianDate;
-          tideHeight =
-            typeof callback === "function"
-              ? callback(posWC, time)
-              : TideModel.equilibriumHeight(time, posWC);
-          if (!Number.isFinite(tideHeight)) {
-            tideHeight = 0.0;
+          const unifiedTide = evaluateUnifiedTideMeters({
+            time,
+            posWC,
+            lonRad: midLon,
+            latRad: midLat,
+            tideEnabled: true,
+            tideExaggeration: tileProvider.oceanTideExaggeration,
+            tideCallback: tileProvider.oceanTideCallback,
+            harmonicTideModel:
+              tileProvider.oceanHarmonicTideModel ??
+              tileProvider.oceanTideModel,
+            tideAtlas: tileProvider.oceanTideAtlas,
+            creditDisplay: frameState.creditDisplay,
+          });
+          if (typeof unifiedTide === "number" && Number.isFinite(unifiedTide)) {
+            tideHeight = unifiedTide;
+          } else {
+            const callback = tileProvider.oceanTideCallback;
+            const harmonicModel =
+              tileProvider.oceanHarmonicTideModel ??
+              tileProvider.oceanTideModel;
+            if (typeof callback === "function") {
+              tideHeight = callback(posWC, time);
+            } else if (typeof harmonicModel?.evaluateHeight === "function") {
+              tideHeight = harmonicModel.evaluateHeight(time, midLon, midLat);
+            } else {
+              tideHeight = TideModel.equilibriumHeight(time, posWC);
+            }
+            if (!Number.isFinite(tideHeight)) {
+              tideHeight = 0.0;
+            }
+            const exag = tileProvider.oceanTideExaggeration;
+            tideHeight *= Number.isFinite(exag) ? exag : 1.0;
           }
-          const exag = tileProvider.oceanTideExaggeration;
-          tideHeight *= Number.isFinite(exag) ? exag : 1.0;
         }
       }
     }
@@ -818,11 +860,23 @@ export function createTileUniformBuffer(
     data[VECTOR_METERS_PER_UV_OFFSET + 1] = metersPerUv.y;
   }
 
+  const tileBufferSize = Math.max(TILE_UNIFORM_BYTES, 256);
+  const slotWriter = host._tileUniformSlotPool?.writeTileSlot;
+  if (slotKey && typeof slotWriter === "function") {
+    const slice = host._tileUniformSlotPool!.writeTileSlot!(
+      slotKey,
+      data,
+      tileBufferSize,
+    );
+    if (slice && slice.buffer) {
+      return slice;
+    }
+  }
   return writeUniformSlice(
     device,
     frameState,
     data,
-    Math.max(TILE_UNIFORM_BYTES, 256),
+    tileBufferSize,
     "Terrain tile UB",
   );
 }

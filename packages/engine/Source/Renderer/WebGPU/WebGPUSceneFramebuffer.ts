@@ -13,6 +13,8 @@
 
 import { WebGPURenderTarget } from "./WebGPURenderTarget.js";
 import { webgpuSampleCount } from "./WebGPUSampleCount.js";
+import { getSceneDepthFormat } from "./WebGPUDepthConfig.js";
+import { deferResourceDestroy } from "./WebGPUDeferredResourceDestroy.js";
 
 // Texture formats for HDR rendering
 const HDR_FORMAT_PREFERRED = "rgba16float" as GPUTextureFormat;
@@ -63,6 +65,7 @@ export class WebGPUSceneFramebuffer {
   private _device: GPUDevice | null = null;
   private _colorTarget: WebGPURenderTarget | null = null;
   private _idTarget: WebGPURenderTarget | null = null;
+  private _idFormat: GPUTextureFormat | null = null;
   private _width: number = 0;
   private _height: number = 0;
   private _numSamples: number = 1;
@@ -118,10 +121,10 @@ export class WebGPUSceneFramebuffer {
   }
 
   /**
-   * The ID render target for object picking.
+   * The ID render target for object picking (lazily allocated on demand).
    */
   get idTarget(): WebGPURenderTarget | null {
-    return this._idTarget;
+    return this.ensureIdTarget();
   }
 
   /**
@@ -155,7 +158,7 @@ export class WebGPUSceneFramebuffer {
     ) {
       return this._velocityView;
     }
-    this._velocityTexture?.destroy();
+    deferResourceDestroy(this._device, this._velocityTexture);
     this._velocityTexture = device.createTexture({
       label: "SceneFramebuffer-Velocity",
       size: [width, height, 1],
@@ -202,7 +205,7 @@ export class WebGPUSceneFramebuffer {
     ) {
       return this._refractionView;
     }
-    this._refractionTexture?.destroy();
+    deferResourceDestroy(this._device, this._refractionTexture);
     this._refractionTexture = device.createTexture({
       label: "SceneFramebuffer-RefractionCapture",
       size: [width, height, 1],
@@ -271,22 +274,43 @@ export class WebGPUSceneFramebuffer {
   }
 
   /**
-   * Single-sample view for downstream depth reads. In single-sample mode this
-   * is a depth-only aspect view suitable for `texture_depth_2d`. In MSAA mode
-   * it is the `r16float` color resolve suitable for `texture_2d<f32>`, populated
-   * by {@link resolveDepthMSAA} after the scene pass.
+   * Single-sample view for downstream depth reads (`unfilterable-float`
+   * `texture_2d<f32>`). In single-sample mode this is the depth-only aspect
+   * view; in MSAA mode it is the `r32float` resolve target populated by
+   * {@link resolveDepthMSAA} after the scene pass.
    */
   get depthSampleableView(): GPUTextureView | undefined {
     return this._colorTarget?.getDepthSampleableView();
   }
 
-  resolveCloudDepth(encoder: GPUCommandEncoder): GPUTextureView | undefined {
-    return this._colorTarget?.resolveCloudDepth(encoder);
+  /**
+   * Raw depth-only aspect view of the scene depth attachment (`sampleCount`
+   * matches the scene target: `texture_depth_2d` or
+   * `texture_depth_multisampled_2d`).
+   */
+  get rawDepthOnlyView(): GPUTextureView | undefined {
+    return this._colorTarget?.getRawDepthOnlyView();
+  }
+
+  resolveCloudDepth(
+    encoder: GPUCommandEncoder,
+    nearPlane?: number,
+    farPlane?: number,
+    isOrthographic?: boolean,
+    allowDirectReverseZ?: boolean,
+  ): GPUTextureView | undefined {
+    return this._colorTarget?.resolveCloudDepth(
+      encoder,
+      nearPlane,
+      farPlane,
+      isOrthographic,
+      allowDirectReverseZ,
+    );
   }
 
   /**
    * Converts sample zero of the MSAA depth attachment into the single-sample
-   * `r16float` color target. No-op in single-sample mode, where the depth
+   * `r32float` color target. No-op in single-sample mode, where the depth
    * aspect view is already sampleable. The SceneRenderer invokes this after
    * the main scene render pass closes so environmental effects, ambient
    * occlusion, and depth of field read current-frame depth.
@@ -303,10 +327,41 @@ export class WebGPUSceneFramebuffer {
   }
 
   /**
+   * Lazily allocates the ID render target for picking / stage.selected on first demand.
+   */
+  ensureIdTarget(
+    format: GPUTextureFormat = "rgba8unorm",
+  ): WebGPURenderTarget | null {
+    if (this._idTarget && this._idFormat !== format) {
+      deferResourceDestroy(this._device, this._idTarget);
+      this._idTarget = null;
+      this._idFormat = null;
+    }
+    if (
+      !this._idTarget &&
+      this._device &&
+      this._width > 0 &&
+      this._height > 0 &&
+      !this._isDestroyed
+    ) {
+      this._idFormat = format;
+      this._idTarget = new WebGPURenderTarget(this._device, {
+        name: "SceneFramebuffer-ID",
+        width: this._width,
+        height: this._height,
+        colorFormats: [format],
+        depthStencilFormat: getSceneDepthFormat(this._device),
+        sampleCount: 1,
+      });
+    }
+    return this._idTarget;
+  }
+
+  /**
    * The GPURenderPassDescriptor for the ID framebuffer.
    */
   get idFramebuffer(): GPURenderPassDescriptor | null {
-    return this._idTarget?.renderPassDescriptor ?? null;
+    return this.ensureIdTarget()?.renderPassDescriptor ?? null;
   }
 
   /**
@@ -335,6 +390,7 @@ export class WebGPUSceneFramebuffer {
 
     if (!needsRecreate) return;
 
+    const prevDevice = this._device;
     this._device = device;
     this._width = width;
     this._height = height;
@@ -342,17 +398,19 @@ export class WebGPUSceneFramebuffer {
     this._hdr = hdr;
     this._colorFormat = colorFormat;
 
-    // Destroy existing targets
-    this._colorTarget?.destroy();
-    this._idTarget?.destroy();
+    // Defer destroying existing targets until submitted GPU work completes
+    deferResourceDestroy(prevDevice ?? device, this._colorTarget);
+    deferResourceDestroy(prevDevice ?? device, this._idTarget);
+    this._idTarget = null;
+    this._idFormat = null;
     // Invalidate velocity so the next `ensureVelocityTexture` call reallocates
     // at the new dimensions.
-    this._velocityTexture?.destroy();
+    deferResourceDestroy(prevDevice ?? device, this._velocityTexture);
     this._velocityTexture = null;
     this._velocityView = null;
     // Invalidate refraction capture so the next `ensureRefractionTexture` call
     // reallocates at the new dimensions and color format.
-    this._refractionTexture?.destroy();
+    deferResourceDestroy(prevDevice ?? device, this._refractionTexture);
     this._refractionTexture = null;
     this._refractionView = null;
     this._refractionFormat = null;
@@ -363,24 +421,15 @@ export class WebGPUSceneFramebuffer {
     // scenes expose a depth-only aspect view directly; MSAA scenes use that
     // view as the input to a per-frame conversion into a sampleable
     // single-sample `r16float` target.
+    const sceneDepthFormat = getSceneDepthFormat(device);
     this._colorTarget = new WebGPURenderTarget(device, {
       name: "SceneFramebuffer-Color",
       width,
       height,
       colorFormats: [colorFormat],
-      depthStencilFormat: "depth24plus-stencil8",
+      depthStencilFormat: sceneDepthFormat,
       sampleCount: numSamples,
       depthSamplable: true,
-    });
-
-    // Create ID target for picking (no MSAA, always rgba8unorm)
-    this._idTarget = new WebGPURenderTarget(device, {
-      name: "SceneFramebuffer-ID",
-      width,
-      height,
-      colorFormats: ["rgba8unorm"],
-      depthStencilFormat: "depth24plus-stencil8",
-      sampleCount: 1,
     });
   }
 
@@ -436,6 +485,7 @@ export class WebGPUSceneFramebuffer {
     this._refractionTexture?.destroy();
     this._colorTarget = null;
     this._idTarget = null;
+    this._idFormat = null;
     this._velocityTexture = null;
     this._velocityView = null;
     this._refractionTexture = null;

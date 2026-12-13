@@ -32,6 +32,87 @@ import {
   type AsyncResourceMonitor,
 } from "./AsyncResourceMonitor.js";
 
+export interface RTEPoint3Like {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+export interface RTEBoundingSphereCommandLike {
+  readonly boundingVolume?: {
+    readonly center?: RTEPoint3Like;
+    readonly radius?: number;
+    readonly boundingSphere?: { readonly radius?: number };
+  };
+}
+
+/**
+ * Packs bounding sphere centers into a `Float32Array` relative to `cameraWC`
+ * in FP64 before narrowing to `f32`, avoiding ~0.5 m ULP quantization at
+ * whole-Earth ECEF scale (`~6.378e6 m`).
+ */
+export function packBoundingSpheresRTE(
+  commands: ReadonlyArray<RTEBoundingSphereCommandLike>,
+  count: number,
+  cameraWC?: RTEPoint3Like | null,
+  out?: Float32Array,
+): { buffer: Float32Array; hasSpheres: boolean } {
+  const needed = count * 4;
+  const buffer = out && out.length >= needed ? out : new Float32Array(needed);
+  const camX = cameraWC?.x ?? 0.0;
+  const camY = cameraWC?.y ?? 0.0;
+  const camZ = cameraWC?.z ?? 0.0;
+  let hasSpheres = false;
+  for (let i = 0; i < count; i++) {
+    const bv = commands[i]?.boundingVolume;
+    const off = i * 4;
+    if (bv && bv.center) {
+      buffer[off] = bv.center.x - camX;
+      buffer[off + 1] = bv.center.y - camY;
+      buffer[off + 2] = bv.center.z - camZ;
+      buffer[off + 3] = bv.radius ?? bv.boundingSphere?.radius ?? 0;
+      hasSpheres = true;
+    } else {
+      buffer[off] = 0;
+      buffer[off + 1] = 0;
+      buffer[off + 2] = 0;
+      buffer[off + 3] = 0;
+    }
+  }
+  return { buffer, hasSpheres };
+}
+
+/**
+ * Packs 6 frustum planes `(nx, ny, nz, d_rte)` into a 24-float buffer using
+ * FP64 camera shift `d_rte = d_wc + dot(n, cameraWC)` so plane-sphere signed
+ * distances cancel near the camera without ~0.5 m ECEF f32 snapping.
+ */
+export function packFrustumPlanesRTE(
+  planes: ReadonlyArray<{
+    readonly x: number;
+    readonly y: number;
+    readonly z: number;
+    readonly w: number;
+  }>,
+  cameraWC?: RTEPoint3Like | null,
+  out?: Float32Array,
+): Float32Array {
+  const buffer = out && out.length >= 24 ? out : new Float32Array(24);
+  const camX = cameraWC?.x ?? 0.0;
+  const camY = cameraWC?.y ?? 0.0;
+  const camZ = cameraWC?.z ?? 0.0;
+  const limit = Math.min(planes.length, 6);
+  for (let i = 0; i < limit; i++) {
+    const p = planes[i];
+    const off = i * 4;
+    buffer[off] = p.x;
+    buffer[off + 1] = p.y;
+    buffer[off + 2] = p.z;
+    buffer[off + 3] = p.w + p.x * camX + p.y * camY + p.z * camZ;
+  }
+  return buffer;
+}
+
 /**
  * Culling mode determines what the compute shader writes.
  */
@@ -100,6 +181,10 @@ export class WebGPUGPUCuller {
   private _visibilityBuffer: GPUBuffer | null = null;
   private _indirectBuffer: GPUBuffer | null = null;
   private _visibleCountBuffer: GPUBuffer | null = null;
+  private _paramsScratch = new Uint32Array(4);
+  private _zeroScratch = new Uint32Array(1);
+  private _cachedBindGroup: GPUBindGroup | null = null;
+  private _cachedBindGroupIndirect: GPUBuffer | null = null;
   // Two-buffer readback ring (Wave-0 P0 residual fix) — a single staging
   // buffer cannot pipeline GPU->CPU readback: mapAsync must run AFTER the
   // copy is submitted, yet the next frame's copy must not target a buffer
@@ -322,6 +407,8 @@ export class WebGPUGPUCuller {
     this._rbPendingIdx = -1;
     this._rbPendingCount = 0;
     this._rbMapping = [false, false];
+    this._cachedBindGroup = null;
+    this._cachedBindGroupIndirect = null;
   }
 
   /**
@@ -329,9 +416,32 @@ export class WebGPUGPUCuller {
    *
    * @param spheres - Float32Array of [cx, cy, cz, radius] × N
    */
-  uploadBoundingSpheres(spheres: Float32Array): void {
+  uploadBoundingSpheres(spheres: Float32Array, byteLength?: number): void {
     if (!this._sphereBuffer) return;
-    this._device.queue.writeBuffer(this._sphereBuffer, 0, gpuData(spheres));
+    const bytes = byteLength ?? spheres.byteLength;
+    this._device.queue.writeBuffer(
+      this._sphereBuffer,
+      0,
+      spheres.buffer as ArrayBuffer,
+      spheres.byteOffset,
+      bytes,
+    );
+  }
+
+  /**
+   * Pack command bounding spheres relative to `cameraWC` in FP64 and upload.
+   */
+  uploadBoundingSpheresRTE(
+    commands: ReadonlyArray<RTEBoundingSphereCommandLike>,
+    count: number,
+    cameraWC?: RTEPoint3Like | null,
+    scratch?: Float32Array,
+  ): { buffer: Float32Array; hasSpheres: boolean } {
+    const packed = packBoundingSpheresRTE(commands, count, cameraWC, scratch);
+    if (packed.hasSpheres) {
+      this.uploadBoundingSpheres(packed.buffer, count * 16);
+    }
+    return packed;
   }
 
   /**
@@ -341,7 +451,31 @@ export class WebGPUGPUCuller {
    */
   uploadFrustumPlanes(planes: Float32Array): void {
     if (!this._frustumBuffer) return;
-    this._device.queue.writeBuffer(this._frustumBuffer, 0, gpuData(planes));
+    this._device.queue.writeBuffer(
+      this._frustumBuffer,
+      0,
+      planes.buffer as ArrayBuffer,
+      planes.byteOffset,
+      Math.min(planes.byteLength, 24 * 4),
+    );
+  }
+
+  /**
+   * Shift frustum plane distances into FP64 camera-relative coordinates and upload.
+   */
+  uploadFrustumPlanesRTE(
+    planes: ReadonlyArray<{
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly w: number;
+    }>,
+    cameraWC?: RTEPoint3Like | null,
+    scratch?: Float32Array,
+  ): Float32Array {
+    const packed = packFrustumPlanesRTE(planes, cameraWC, scratch);
+    this.uploadFrustumPlanes(packed);
+    return packed;
   }
 
   /**
@@ -368,33 +502,42 @@ export class WebGPUGPUCuller {
     }
 
     // Upload params
-    const paramsData = new Uint32Array([objectCount, mode, 0, 0]);
+    const paramsData = this._paramsScratch;
+    paramsData[0] = objectCount;
+    paramsData[1] = mode;
+    paramsData[2] = 0;
+    paramsData[3] = 0;
     this._device.queue.writeBuffer(this._paramsBuffer!, 0, gpuData(paramsData));
 
     // Reset visible count to 0 if using COUNT mode
     if (mode === CullMode.COUNT) {
-      const zero = new Uint32Array([0]);
+      this._zeroScratch[0] = 0;
       this._device.queue.writeBuffer(
         this._visibleCountBuffer!,
         0,
-        gpuData(zero),
+        gpuData(this._zeroScratch),
       );
     }
 
-    // Create bind group
+    // Reuse cached bind group when the indirect buffer handle is unchanged.
     const indirectBuf = externalIndirectBuffer ?? this._indirectBuffer!;
-    const bindGroup = this._device.createBindGroup({
-      label: `${this._label} Bind Group`,
-      layout: this._bindGroupLayout,
-      entries: [
-        { binding: 0, resource: { buffer: this._frustumBuffer! } },
-        { binding: 1, resource: { buffer: this._paramsBuffer! } },
-        { binding: 2, resource: { buffer: this._sphereBuffer! } },
-        { binding: 3, resource: { buffer: this._visibilityBuffer! } },
-        { binding: 4, resource: { buffer: indirectBuf } },
-        { binding: 5, resource: { buffer: this._visibleCountBuffer! } },
-      ],
-    });
+    let bindGroup = this._cachedBindGroup;
+    if (!bindGroup || this._cachedBindGroupIndirect !== indirectBuf) {
+      bindGroup = this._device.createBindGroup({
+        label: `${this._label} Bind Group`,
+        layout: this._bindGroupLayout,
+        entries: [
+          { binding: 0, resource: { buffer: this._frustumBuffer! } },
+          { binding: 1, resource: { buffer: this._paramsBuffer! } },
+          { binding: 2, resource: { buffer: this._sphereBuffer! } },
+          { binding: 3, resource: { buffer: this._visibilityBuffer! } },
+          { binding: 4, resource: { buffer: indirectBuf } },
+          { binding: 5, resource: { buffer: this._visibleCountBuffer! } },
+        ],
+      });
+      this._cachedBindGroup = bindGroup;
+      this._cachedBindGroupIndirect = indirectBuf;
+    }
 
     // Dispatch compute
     const computePass = encoder.beginComputePass({
@@ -576,6 +719,8 @@ export class WebGPUGPUCuller {
 
     this._pipeline = null;
     this._bindGroupLayout = null;
+    this._cachedBindGroup = null;
+    this._cachedBindGroupIndirect = null;
     this._isDestroyed = true;
   }
 }

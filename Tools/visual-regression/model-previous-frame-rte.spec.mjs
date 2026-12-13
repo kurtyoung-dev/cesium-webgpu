@@ -61,13 +61,39 @@ const OVERRIDES = {
     process.env.MODEL_RTE_RENDERER,
 };
 
-const read = (relativePath) =>
-  fs.readFileSync(
-    OVERRIDES[relativePath]
-      ? path.resolve(OVERRIDES[relativePath])
-      : path.join(root, relativePath),
-    "utf8",
-  );
+const MODEL_RENDERER_FAMILY = [
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelTypes.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelStageTypesAndConstants.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelCacheCleanup.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelShadowAndCaptureHelpers.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelCameraAndCapturePack.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelLightUniformPack.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelMaterialAndLightPack.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelBuffersAndCustomShaders.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelPrimitiveCacheBuilder.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelIBLAndInstanceBindGroups.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelMaterialTextures.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelFrameSetup.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelNodeSetup.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelPrimitiveResourcePrep.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelPrimitiveColorAndPick.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelPrimitiveDerivedAndEdges.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts",
+];
+const read = (relativePath) => {
+  if (OVERRIDES[relativePath]) {
+    return fs.readFileSync(path.resolve(OVERRIDES[relativePath]), "utf8");
+  }
+  if (
+    relativePath ===
+    "packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts"
+  ) {
+    return MODEL_RENDERER_FAMILY.map((p) =>
+      fs.readFileSync(path.join(root, p), "utf8"),
+    ).join("\n");
+  }
+  return fs.readFileSync(path.join(root, relativePath), "utf8");
+};
 
 // The model renderer's camera packer lives in its camera-and-capture companion.
 const RENDERER_TS =
@@ -284,6 +310,10 @@ const packerOffsets = {
   ),
   previousViewProjection: matrixPackOffset("prevVP"),
   hdrControl: scalarWriteOffset("frameState.useHDR"),
+  eyeCartographic: scalarWriteOffset("eyeEnuLive ? eyeCarto.x"),
+  eyeToEnu: scalarWriteOffset("eyeEnuLive ? eyeToEnu[0]"),
+  eyeEllipsoidCurvature: scalarWriteOffset("eyeEnuLive ? eyeCurvature.x"),
+  verticalExaggeration: scalarWriteOffset("frameState.verticalExaggeration ??"),
 };
 
 const MODEL_CAMERA_UNIFORM_BYTES = namedInteger(
@@ -316,9 +346,9 @@ test("the struct's declared size is the arena's byte constant, and the last fiel
     "uniform struct must stay 16-aligned",
   );
 
-  // `hdrControl` is the tail member; the struct ends exactly one vec4 past it.
+  // `verticalExaggeration` is the tail member; the struct ends exactly one vec4 past it.
   const last = cameraMembers[cameraMembers.length - 1];
-  assert.equal(last.name, "hdrControl");
+  assert.equal(last.name, "verticalExaggeration");
   assert.equal(
     wgslFloat(last.name) + WGSL_TYPES[last.type].size / 4,
     CAMERA_FLOATS,
@@ -332,15 +362,15 @@ test("the struct's declared size is the arena's byte constant, and the last fiel
   );
 });
 
-test("the packer covers every float up to the HDR lane, and every declared pad is zeroed", () => {
+test("the packer covers every float up to the vertical exaggeration tail, and every declared pad is zeroed", () => {
   const written = writtenFloatIndices();
-  const hdrFloat = wgslFloat("hdrControl");
-  for (let i = 0; i <= hdrFloat; i++) {
+  const tailEndFloat = wgslFloat("verticalExaggeration") + 3;
+  for (let i = 0; i <= tailEndFloat; i++) {
     assert.ok(written.has(i), `packer never writes float ${i}`);
   }
   for (const index of written) {
     assert.ok(
-      index <= hdrFloat,
+      index <= tailEndFloat,
       `packer writes float ${index}, past the struct`,
     );
   }
@@ -952,9 +982,21 @@ function matchingParen(text, open) {
 // ── Extracting the two blocks from the shader ───────────────────────────────
 
 function vertexBody(source) {
+  const velStart = source.indexOf("@vertex fn velocityVertexMain(");
+  if (velStart >= 0) {
+    return stripLineComments(braceBody(source, velStart).body);
+  }
   const start = source.indexOf("@vertex fn vertexMain(");
   assert.ok(start >= 0, "vertexMain not found");
   return stripLineComments(braceBody(source, start).body);
+}
+
+function currentVertexBody(source) {
+  const currStart = source.indexOf("fn computeCurrentVertex(");
+  if (currStart >= 0) {
+    return stripLineComments(braceBody(source, currStart).body);
+  }
+  return vertexBody(source);
 }
 
 /** The statement beginning at `marker`, up to and including its `;`. */
@@ -994,8 +1036,12 @@ function ifBlockAt(code, from) {
  */
 function velocityRegions(source) {
   const code = vertexBody(source);
-  const currentInstancing = ifBlockAt(code, code.indexOf("var instTransHigh"));
-  const currentRte = statementAt(code, "let rte =");
+  const currCode = currentVertexBody(source);
+  const currentInstancing = ifBlockAt(
+    currCode,
+    currCode.indexOf("var instTransHigh"),
+  );
+  const currentRte = statementAt(currCode, "let rte =");
   const currentClip = statementAt(code, "output.currentClipPosForVelocity =");
 
   const previousClipIndex = code.indexOf("output.previousClipPos");

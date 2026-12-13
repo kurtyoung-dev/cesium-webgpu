@@ -327,7 +327,7 @@ test("B2 slots 36 to 39 carry the resolved tail, each written once", () => {
     );
   }
   const tailAt = oceanTs.indexOf("od[36]");
-  const flushAt = oceanTs.indexOf("writeBuffer(cache.oceanUniformBuffer");
+  const flushAt = oceanTs.indexOf("writeBuffer(draw.oceanUniformBuffer");
   assert.ok(tailAt > 0 && flushAt > tailAt, "the tail must precede the flush");
 });
 
@@ -365,11 +365,11 @@ test("C1 the struct tail matches the packing order, and the struct is 304 B", ()
   );
   assert.ok(structText !== null, "OceanUniforms must be findable");
   const fields = structText[1]
-    .split("\n")
+    .split(",")
     .map((l) => l.trim())
     .filter((l) => l.length > 0)
     .map((l) => {
-      const m = /^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([A-Za-z0-9_<>]+),$/.exec(l);
+      const m = /^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([A-Za-z0-9_<>]+)$/.exec(l);
       assert.ok(m !== null, `unparsable struct field: ${l}`);
       return { name: m[1], type: m[2] };
     });

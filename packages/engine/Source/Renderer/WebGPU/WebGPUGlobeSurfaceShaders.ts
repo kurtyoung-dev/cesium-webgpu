@@ -36,6 +36,8 @@
 
 import {
   ShaderDefine,
+  ShaderDefineExt,
+  ShaderDefineExt2,
   ShaderDefineHi,
   ShaderSourceId,
 } from "./WebGPUShaderDefines.js";
@@ -46,6 +48,10 @@ import {
   PRIMITIVE_INDEX_ENABLE_DIRECTIVE,
   PRIMITIVE_INDEX_FEATURE,
 } from "./WebGPUPrimitiveIndexUtils.js";
+import {
+  getOrCreateWave15F16GlobeShaderModule,
+  hasShaderF16,
+} from "./WebGPUWave15ShaderSpecializer.js";
 
 /**
  * The renderer surface the shader factory reaches into. All five fields are
@@ -107,6 +113,21 @@ export interface ShaderFactoryHost {
    * specialization; cleared on Tier-0 fallback descriptor clones.
    */
   readonly _toroidalClipmapEnabled?: boolean;
+  /**
+   * Mirrored each frame when live snow accumulation, surface wetness, or Airy
+   * rainbow scattering is non-zero (`ShaderDefineExt.GLOBE_SURFACE_WEATHERING`).
+   */
+  readonly _surfaceWeatheringEnabled?: boolean;
+  /**
+   * Mirrored each frame when opt-in ENU tangent-space RTE terrain PBR
+   * synthesis is active (`ShaderDefineExt2.GLOBE_TERRAIN_PBR_SYNTHESIS`).
+   */
+  readonly _terrainPbrSynthesisEnabled?: boolean;
+  /**
+   * Mirrored each frame when `tileProvider.clippingPolygons` is enabled and
+   * non-empty (`ShaderDefineExt2.GLOBE_VECTOR_CLIP`). Default off.
+   */
+  readonly _globeVectorClipEnabled?: boolean;
 }
 
 /**
@@ -152,7 +173,23 @@ export function oceanDefinesHi(host: ShaderFactoryHost): number {
 // production, debug, clip-distance and fallback module paths (the material
 // module path takes `definesHi` only).
 export function oceanDefinesExt(host: ShaderFactoryHost): number {
-  return host._toroidalClipmapEnabled ? 0 : 0;
+  return (
+    (host._toroidalClipmapEnabled
+      ? ShaderDefineExt.WATER_TOROIDAL_CLIPMAP
+      : 0) |
+    (host._surfaceWeatheringEnabled
+      ? ShaderDefineExt.GLOBE_SURFACE_WEATHERING
+      : 0)
+  );
+}
+
+export function terrainDefinesExt2(host: ShaderFactoryHost): number {
+  return (
+    (host._terrainPbrSynthesisEnabled
+      ? ShaderDefineExt2.GLOBE_TERRAIN_PBR_SYNTHESIS
+      : 0) |
+    (host._globeVectorClipEnabled ? ShaderDefineExt2.GLOBE_VECTOR_CLIP : 0)
+  );
 }
 
 // The globe terrain shader flows through `WebGPUShaderModuleCache`, which
@@ -215,12 +252,34 @@ export function getProductionShaderModule(
   // device.
   const definesHi = oceanDefinesHi(host);
   const definesExt = oceanDefinesExt(host);
+  const definesExt2 = terrainDefinesExt2(host);
   const label =
-    definesHi === 0 && definesExt === 0
+    definesHi === 0 && definesExt === 0 && definesExt2 === 0
       ? "GlobeTerrain shader"
-      : definesExt === 0
+      : definesExt === 0 && definesExt2 === 0
         ? `GlobeTerrain shader (hi=0x${definesHi.toString(16)})`
-        : `GlobeTerrain shader (hi=0x${definesHi.toString(16)}, ext=0x${definesExt.toString(16)})`;
+        : `GlobeTerrain shader (hi=0x${definesHi.toString(16)}, ext=0x${definesExt.toString(16)}, ext2=0x${definesExt2.toString(16)})`;
+  if (
+    (host as { _enableWave15F16?: boolean })._enableWave15F16 === true &&
+    host._device &&
+    hasShaderF16(host._device)
+  ) {
+    const preprocessed = preprocessShaderSource(
+      host._shaderCode,
+      defines,
+      definesHi,
+      definesExt,
+      definesExt2,
+    );
+    const key = `${defines >>> 0}:${definesHi >>> 0}:${definesExt >>> 0}:${definesExt2 >>> 0}:${host._shaderCode.length}`;
+    return getOrCreateWave15F16GlobeShaderModule(
+      host,
+      host._device,
+      preprocessed,
+      key,
+      label,
+    );
+  }
   return host._shaderModuleCache!.getOrCreate(
     ShaderSourceId.GLOBE_TERRAIN,
     host._shaderCode,
@@ -229,6 +288,7 @@ export function getProductionShaderModule(
     0,
     definesHi,
     definesExt,
+    definesExt2,
   );
 }
 
@@ -253,6 +313,24 @@ export function getMaterialShaderModule(
     return cached;
   }
   const definesHi = oceanDefinesHi(host);
+  const definesExt = oceanDefinesExt(host);
+  const definesExt2 = terrainDefinesExt2(host);
+  if (definesExt !== 0 || definesExt2 !== 0) {
+    const extModule = host._device!.createShaderModule({
+      label:
+        `Globe material module ${materialType} ` +
+        `(defines=0x${(defines >>> 0).toString(16)}, hi=0x${definesHi.toString(16)}, ext=0x${definesExt.toString(16)}, ext2=0x${definesExt2.toString(16)})`,
+      code: preprocessShaderSource(
+        entry.wgslSource,
+        defines,
+        definesHi,
+        definesExt,
+        definesExt2,
+      ),
+    });
+    entry.shaderModules.set(defines, extModule);
+    return extModule;
+  }
   const module = host._device!.createShaderModule({
     label:
       `Globe material module ${materialType} ` +
@@ -305,7 +383,8 @@ export function getDebugFragmentShaderModule(
   }
   const definesHi = oceanDefinesHi(host);
   const definesExt = oceanDefinesExt(host);
-  const moduleKey = `${defines >>> 0}|${definesHi >>> 0}|${definesExt >>> 0}`;
+  const definesExt2 = terrainDefinesExt2(host);
+  const moduleKey = `${defines >>> 0}|${definesHi >>> 0}|${definesExt >>> 0}|${definesExt2 >>> 0}`;
   // Probe-and-cache per active define-word tuple. A `null` value means the
   // device rejected the augmented source for this define-set during
   // the one-shot validation probe; don't retry.
@@ -326,6 +405,7 @@ export function getDebugFragmentShaderModule(
     defines,
     definesHi,
     definesExt,
+    definesExt2,
   );
 
   // The three debug fragment entry points share the same vertex outputs
@@ -503,12 +583,24 @@ export function getClipDistancesShaderModule(
   // epoch.
   const definesHi = oceanDefinesHi(host);
   const definesExt = oceanDefinesExt(host);
-  const preprocessedBase = preprocessShaderSource(
-    host._shaderCode,
-    defines,
-    definesHi,
-    definesExt,
-  );
+  const definesExt2 = terrainDefinesExt2(host);
+  const preprocessedBase = host._shaderModuleCache
+    ? host._shaderModuleCache.getOrPreprocessWgsl(
+        ShaderSourceId.GLOBE_TERRAIN,
+        host._shaderCode,
+        defines,
+        0,
+        definesHi,
+        definesExt,
+        definesExt2,
+      )
+    : preprocessShaderSource(
+        host._shaderCode,
+        defines,
+        definesHi,
+        definesExt,
+        definesExt2,
+      );
   const augmented = buildClipDistancesShaderSource(preprocessedBase);
   if (augmented === null) {
     //>>includeStart('debug', pragmas.debug);
@@ -623,13 +715,24 @@ export function buildClipDistancesShaderSource(source: string): string | null {
   // For the SCENE3D path the same expression is exactly the already-computed
   // `rtePosition.xyz`; recomputing it here lets the augmentation work
   // uniformly across all four scene modes.
-  const processVertexAnchor =
+  const processVertexAnchorReverseZ =
+    "out.position.z = select(\n    min(out.position.z, out.position.w),\n    max(out.position.z, 0.0),\n    OVR_REVERSE_Z,\n  );\n\n  return out;";
+  const processVertexAnchorLegacy =
     "out.position.z = min(out.position.z, out.position.w);\n\n  return out;";
-  if (!out.includes(processVertexAnchor)) {
+  const activeProcessVertexAnchor = out.includes(processVertexAnchorReverseZ)
+    ? processVertexAnchorReverseZ
+    : out.includes(processVertexAnchorLegacy)
+      ? processVertexAnchorLegacy
+      : null;
+  if (activeProcessVertexAnchor === null) {
     return null;
   }
+  const zClampHead = activeProcessVertexAnchor.slice(
+    0,
+    activeProcessVertexAnchor.length - "\n\n  return out;".length,
+  );
   const cdInjection =
-    "out.position.z = min(out.position.z, out.position.w);\n\n" +
+    `${zClampHead}\n\n` +
     "  // WGF-1: emit hardware clip distances. Subtract encodedCameraHigh\n" +
     "  // before encodedCameraLow so (encodedCameraHigh + encodedCameraLow)\n" +
     "  // does not round sub-meter camera motion to ~0.5 m f32 ulps at Earth\n" +
@@ -641,25 +744,33 @@ export function buildClipDistancesShaderSource(source: string): string | null {
     "    out.clipDistances[cdI] = dot(eq.xyz, cdEyePos) + eq.w;\n" +
     "  }\n\n" +
     "  return out;";
-  out = out.replace(processVertexAnchor, cdInjection);
+  out = out.replace(activeProcessVertexAnchor, cdInjection);
 
   // Anchor 3: fragment-side discard. Removing it is unconditionally safe
   // because the rasterizer's clip-distance check is a strict superset — it
   // operates on every interpolated pixel of every clipped triangle. The
-  // discard line becomes a comment rather than disappearing so line numbers
-  // in errors stay close to the original. Every occurrence is replaced: the
-  // pick entry point clips with the same line and its pipeline is built from
-  // this same module whenever the colour pipeline is.
-  const fragmentDiscardAnchor =
+  // discard line becomes a comment or dead constant guard so line numbers
+  // in errors stay close to the original and entry-point override reflection
+  // stays consistent across colour and pick entry points.
+  const fragmentDiscardAnchorOvr =
+    "if (OVR_GLOBE_ALLOW_DISCARD && globeClipByPlanes(input.v_positionEC)) { discard; }";
+  const fragmentDiscardAnchorLegacy =
     "if (globeClipByPlanes(input.v_positionEC)) { discard; }";
-  if (!out.includes(fragmentDiscardAnchor)) {
+  if (out.includes(fragmentDiscardAnchorOvr)) {
+    out = out
+      .split(fragmentDiscardAnchorOvr)
+      .join(
+        "if (OVR_GLOBE_ALLOW_DISCARD && false) {} // clipping handled via @builtin(clip_distances)",
+      );
+  } else if (out.includes(fragmentDiscardAnchorLegacy)) {
+    out = out
+      .split(fragmentDiscardAnchorLegacy)
+      .join(
+        "// WGF-1: clipping handled by rasterizer via @builtin(clip_distances).",
+      );
+  } else {
     return null;
   }
-  out = out
-    .split(fragmentDiscardAnchor)
-    .join(
-      "// WGF-1: clipping handled by rasterizer via @builtin(clip_distances).",
-    );
 
   // The clip_distances builtin requires an `enable` directive at the top
   // of the WGSL file (matches the f16 / subgroups pattern). The directive

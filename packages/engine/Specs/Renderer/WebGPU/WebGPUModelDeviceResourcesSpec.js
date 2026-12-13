@@ -94,7 +94,7 @@ describe("Renderer/WebGPU/WebGPUModelDeviceResources", function () {
     expect(second).toBe(first);
     expect(device.bindGroupLayouts.length).toBe(2);
     expect(device.textures.length).toBe(6);
-    expect(device.buffers.length).toBe(13);
+    expect(device.buffers.length).toBe(15);
     expect(device.samplers.length).toBe(4);
     expect(device.bindGroups.length).toBe(1);
     expect(first.defaultInstanceBG.descriptor.layout).toBe(first.instanceBGL);

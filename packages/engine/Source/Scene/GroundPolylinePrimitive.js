@@ -431,6 +431,13 @@ class GroundPolylinePrimitive {
     this._sp2D = undefined;
     this._spMorph = undefined;
 
+    if (
+      defined(this._featureRenderer) &&
+      defined(this._featureRenderer.destroy)
+    ) {
+      this._featureRenderer.destroy(this);
+    }
+
     return destroyObject(this);
   }
 
@@ -840,6 +847,9 @@ function updateAndQueueCommands(
   // built alongside the main pipelines.
   const context = frameState.context;
   const fr = context.getFeatureRenderer(FeatureRendererKey.GROUND_POLYLINE);
+  if (fr) {
+    groundPolylinePrimitive._featureRenderer = fr;
+  }
   if (fr && fr.createCommands) {
     const result = fr.createCommands(groundPolylinePrimitive, frameState);
     if (result) {

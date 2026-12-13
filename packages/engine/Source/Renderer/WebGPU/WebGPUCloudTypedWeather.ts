@@ -16,12 +16,13 @@ export class CloudTypedWeather {
   readonly materials: CloudWeatherMaterialResources;
   buffer: GPUBuffer | null = null;
   active = false;
+  readonly device: GPUDevice;
+  private readonly context: TypedWeatherContext;
   private pending = 0;
   private destroyed = false;
-  constructor(
-    readonly device: GPUDevice,
-    private readonly context: TypedWeatherContext,
-  ) {
+  constructor(device: GPUDevice, context: TypedWeatherContext) {
+    this.device = device;
+    this.context = context;
     const retire = (
       resource: GPUBuffer | GPUTexture,
       released: () => void,

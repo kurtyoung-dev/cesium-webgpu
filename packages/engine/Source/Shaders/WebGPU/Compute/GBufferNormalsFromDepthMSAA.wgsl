@@ -30,19 +30,36 @@
 struct ReconstructionUniforms {
   inverseProjection: mat4x4<f32>,
   viewportSize: vec4<f32>,
+  logDepthParams: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: ReconstructionUniforms;
 @group(0) @binding(1) var sceneDepth: texture_depth_multisampled_2d;
 @group(0) @binding(2) var gBufferOut: texture_storage_2d<rgba16float, write>;
 
+fn resolveHyperbolicDepth(sampledDepth: f32) -> f32 {
+  if (u.logDepthParams.x < 0.5 || u.logDepthParams.x > 1.5) {
+    return sampledDepth;
+  }
+  let near = u.logDepthParams.y;
+  let far = u.logDepthParams.z;
+  let log2FarPlusOne = u.logDepthParams.w;
+  if (far <= near || log2FarPlusOne <= 0.0) {
+    return sampledDepth;
+  }
+  let depthFromNear = exp2(sampledDepth * log2FarPlusOne) - 1.0;
+  let eyeDepth = max(depthFromNear + near, near);
+  return clamp((far * (eyeDepth - near)) / (eyeDepth * (far - near)), 0.0, 0.999999);
+}
+
 fn unprojectDepth(pixelCoord: vec2<i32>, depth: f32) -> vec3<f32> {
   let pixelF = vec2<f32>(f32(pixelCoord.x), f32(pixelCoord.y));
   let uv = (pixelF + vec2<f32>(0.5)) / u.viewportSize.xy;
+  let ndcDepth = resolveHyperbolicDepth(depth);
   let ndc = vec4<f32>(
     uv.x * 2.0 - 1.0,
     1.0 - uv.y * 2.0,
-    depth,
+    ndcDepth,
     1.0,
   );
   let unprojected = u.inverseProjection * ndc;
@@ -66,7 +83,7 @@ fn computeNormalFromDepth(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let depthCenter = loadDepth(pixel);
 
-  if (depthCenter >= 0.99999) {
+  if (select(depthCenter >= 0.99999, depthCenter <= 1.0e-7, u.logDepthParams.x > 1.5)) {
     textureStore(gBufferOut, pixel, vec4<f32>(0.0, 0.0, 0.0, 1.0));
     return;
   }

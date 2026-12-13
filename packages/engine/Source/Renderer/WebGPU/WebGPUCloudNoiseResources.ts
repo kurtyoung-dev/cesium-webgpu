@@ -26,6 +26,10 @@
  */
 
 import type { CloudNoisePipelines } from "./WebGPUCloudNoisePipelines.js";
+import {
+  encodeCloudNoise3DSlicedBc3,
+  resolveCompressed3DNoiseFormat,
+} from "./WebGPUCloudNoiseCompressed3D.js";
 
 export interface CloudNoiseResources {
   shapeTexture: GPUTexture;
@@ -124,6 +128,7 @@ export function buildCloudNoiseResources(
   detailRes: number = 32,
   perlinWorley: boolean = false,
   pipelines: CloudNoisePipelines,
+  useCompressedNoise3D: boolean = false,
 ): CloudNoiseResources | null {
   if (pipelines.device !== device) {
     throw new Error("Cloud noise pipelines belong to a different device.");
@@ -290,7 +295,73 @@ export function buildCloudNoiseResources(
       "CloudNoise_ShapePW",
     );
   }
+
+  let finalShapeTex = shapeTexture;
+  let finalShapeView = shapeSampleView;
+  let finalShapePwTex = shapePWTexture;
+  let finalShapePwView = shapePWSampleView;
+  let finalDetailTex = detailTexture;
+  let finalDetailView = detailSampleView;
+  const releaseScratch: GPUTexture[] = [];
+
+  if (
+    useCompressedNoise3D &&
+    resolveCompressed3DNoiseFormat(device) === "bc3-rgba-unorm"
+  ) {
+    const compShape = encodeCloudNoise3DSlicedBc3(
+      device,
+      encoder,
+      shapeTexture,
+      shapeRes,
+      "CloudNoise_Shape",
+      shapeMipLevelCount,
+    );
+    if (compShape) {
+      releaseScratch.push(shapeTexture);
+      finalShapeTex = compShape.texture;
+      finalShapeView = compShape.view;
+    }
+    const compDetail = encodeCloudNoise3DSlicedBc3(
+      device,
+      encoder,
+      detailTexture,
+      detailRes,
+      "CloudNoise_Detail",
+      detailMipLevelCount,
+    );
+    if (compDetail) {
+      releaseScratch.push(detailTexture);
+      finalDetailTex = compDetail.texture;
+      finalDetailView = compDetail.view;
+    }
+    if (shapePWTexture) {
+      const compPw = encodeCloudNoise3DSlicedBc3(
+        device,
+        encoder,
+        shapePWTexture,
+        shapeRes,
+        "CloudNoise_ShapePW",
+        shapeMipLevelCount,
+      );
+      if (compPw) {
+        releaseScratch.push(shapePWTexture);
+        finalShapePwTex = compPw.texture;
+        finalShapePwView = compPw.view;
+      }
+    }
+  }
+
   device.queue.submit([encoder.finish()]);
+  if (
+    releaseScratch.length > 0 &&
+    typeof device.queue?.onSubmittedWorkDone === "function"
+  ) {
+    void device.queue.onSubmittedWorkDone().finally(() => {
+      for (const tex of releaseScratch) {
+        tex.destroy?.();
+      }
+    });
+  }
 
   const sampler3d = device.createSampler({
     label: "CloudNoise_Sampler3D",
@@ -305,12 +376,12 @@ export function buildCloudNoiseResources(
   });
 
   return {
-    shapeTexture,
-    shapeSampleView,
-    shapePWTexture,
-    shapePWSampleView,
-    detailTexture,
-    detailSampleView,
+    shapeTexture: finalShapeTex,
+    shapeSampleView: finalShapeView,
+    shapePWTexture: finalShapePwTex,
+    shapePWSampleView: finalShapePwView,
+    detailTexture: finalDetailTex,
+    detailSampleView: finalDetailView,
     sampler3d,
     shapeRes,
     detailRes,

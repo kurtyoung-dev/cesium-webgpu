@@ -283,18 +283,38 @@ function runStockhamSpatialFields(ctx, params) {
       N / 8,
       CASCADES,
     ]);
+    const stockhamUb = packWords([
+      ["u32", 0],
+      ["u32", CASCADES],
+      ["u32", 0],
+      ["u32", 0],
+    ]);
     const rowDyDx = makeTexture(N, N, "rg32float");
     const rowDz = makeTexture(N, N, "rg32float");
     stockhamMod.dispatch(
       "horizontalStockham",
-      { 0: twiddle, 1: specDyDx, 2: specDz, 3: rowDyDx, 4: rowDz },
+      {
+        0: twiddle,
+        1: specDyDx,
+        2: specDz,
+        3: rowDyDx,
+        4: rowDz,
+        5: stockhamUb,
+      },
       [N, CASCADES, 1],
     );
     const fieldDyDx = makeTexture(N, N, "rg32float");
     const fieldDz = makeTexture(N, N, "rg32float");
     stockhamMod.dispatch(
       "verticalStockham",
-      { 0: twiddle, 1: rowDyDx, 2: rowDz, 3: fieldDyDx, 4: fieldDz },
+      {
+        0: twiddle,
+        1: rowDyDx,
+        2: rowDz,
+        3: fieldDyDx,
+        4: fieldDz,
+        5: stockhamUb,
+      },
       [N, CASCADES, 1],
     );
     fields = { fieldDyDx, fieldDz };
@@ -779,7 +799,7 @@ test("ADV-4: Ocean renderer format/MSAA/logDepth toggles and water-mask eviction
     "ADV-4a (WebGPUOceanRenderer re-allocating OceanCache on pipeline state change)",
     OCEAN_RENDERER_PATH,
     `    rebuildOceanRenderPipelineState(
-      cache,
+      draw,
       renderModule,
       renderPipelineDescriptor,
       sceneFormat,
@@ -787,6 +807,8 @@ test("ADV-4: Ocean renderer format/MSAA/logDepth toggles and water-mask eviction
       sceneGen,
       logDepthActive,
       mrtActive,
+      wholeEarthCdlod,
+      useShaderF16,
     );`,
     `    initializeOceanResources(
       context,
@@ -797,6 +819,8 @@ test("ADV-4: Ocean renderer format/MSAA/logDepth toggles and water-mask eviction
       sceneGen,
       logDepthActive,
       mrtActive,
+      wholeEarthCdlod,
+      useShaderF16,
     );`,
     runOceanRendererToggleLifecycleGate,
   );

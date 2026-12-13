@@ -84,27 +84,12 @@ struct FragOut {
     @location(0) color: vec4<f32>,
     @builtin(frag_depth) depth: f32,
 }
-fn csm_vertexLogDepth(clipPosition: vec4<f32>, near: f32) -> f32 {
-    return (clipPosition.w - near) + 1.0;
-}
-fn csm_updatePositionDepth(clipPosition: vec4<f32>) -> vec4<f32> {
-    var coords = clipPosition;
-    coords.z = clamp(coords.z / coords.w, 0.0, 1.0) * coords.w;
-    return coords;
-}
-fn csm_writeLogDepth(depthFromNearPlusOne: f32, oneOverLog2FarDepthFromNearPlusOne: f32) -> f32 {
-    return log2(depthFromNearPlusOne) * oneOverLog2FarDepthFromNearPlusOne;
-}
+//>>include "chunks/functions/csm_logDepth"
 // Per-fragment interpolated depthFromNearPlusOne, stashed by fragmentMain.
 var<private> g_fragLogDepth: f32;
 //>>endif
 
-fn translateRelativeToEye(high: vec3<f32>, low: vec3<f32>) -> vec4<f32> {
-    var highDiff = high - camera.encodedCameraHigh;
-    if (length(highDiff) == 0.0) { highDiff = vec3<f32>(0.0); }
-    let lowDiff = low - camera.encodedCameraLow;
-    return vec4<f32>(highDiff + lowDiff, 1.0);
-}
+//>>include "chunks/functions/csm_translateRelativeToEye"
 
 @vertex
 fn vertexMain(input: VertexInput) -> VertexOutput {

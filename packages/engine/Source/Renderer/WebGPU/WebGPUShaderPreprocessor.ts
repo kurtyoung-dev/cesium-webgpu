@@ -52,18 +52,32 @@ import {
   resolveDefineBit,
   resolveDefineBitHi,
   resolveDefineBitExt,
+  resolveDefineBitExt2,
   type ShaderDefineLoMask,
 } from "./WebGPUShaderDefines.js";
+import {
+  getWgslIncludeVersion,
+  registerWgslIncludeChunk,
+  resolveWgslIncludeChunk,
+} from "./WebGPUWgslIncludeChunks.js";
+
+export {
+  getWgslIncludeVersion,
+  registerWgslIncludeChunk,
+  resolveWgslIncludeChunk,
+};
 
 // Directive lines look like:
 //   //>>ifdef FLAG_NAME
 //   //>>else
 //   //>>endif
+//   //>>include "chunks/functions/csm_atmosphereCommon"
 // Leading whitespace is allowed (authors may indent inside blocks for
 // readability). Flag names are uppercase identifiers with underscores;
 // only complete directive lines with uppercase names are recognized.
 const DIRECTIVE_PATTERN =
   /^\s*\/\/>>\s*(ifdef|else|endif)(?:\s+([A-Z_][A-Z0-9_]*))?\s*$/;
+const INCLUDE_PATTERN = /^\s*\/\/>>\s*include\s+["']([^"']+)["']\s*$/;
 
 interface Frame {
   conditionWasTrue: boolean;
@@ -78,8 +92,96 @@ interface TemplateOp {
   charOffset: number;
 }
 
+const _expandedCache = new Map<string, string>();
 const _templateCache = new Map<string, ReadonlyArray<TemplateOp>>();
-const MAX_TEMPLATE_CACHE_ENTRIES = 16;
+const MAX_TEMPLATE_CACHE_ENTRIES = 128;
+
+function expandIncludesRecursive(
+  source: string,
+  originLabel: string,
+  activeStack: Set<string>,
+  included: Set<string>,
+): string {
+  if (!source.includes("//>>include")) {
+    return source;
+  }
+
+  const lines = source.split("\n");
+  const out: string[] = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const match = INCLUDE_PATTERN.exec(line);
+    if (!match) {
+      out.push(line);
+      continue;
+    }
+
+    const chunkName = match[1];
+    if (activeStack.has(chunkName)) {
+      const chain = [...activeStack, chunkName].join(" -> ");
+      throw new Error(
+        `WGSL preprocessor: cyclic //>>include "${chunkName}" at ${originLabel}:${i + 1} (${chain})`,
+      );
+    }
+
+    if (included.has(chunkName)) {
+      continue;
+    }
+
+    const chunkSource = resolveWgslIncludeChunk(chunkName);
+    if (chunkSource === undefined) {
+      throw new Error(
+        `WGSL preprocessor: unknown //>>include "${chunkName}" at ${originLabel}:${i + 1}`,
+      );
+    }
+
+    included.add(chunkName);
+    activeStack.add(chunkName);
+    const expandedChunk = expandIncludesRecursive(
+      chunkSource,
+      chunkName,
+      activeStack,
+      included,
+    );
+    activeStack.delete(chunkName);
+    if (expandedChunk.length > 0) {
+      out.push(expandedChunk);
+    }
+  }
+
+  return out.join("\n");
+}
+
+export function expandIncludes(source: string): string {
+  if (!source.includes("//>>include")) {
+    return source;
+  }
+
+  const cacheKey = `${getWgslIncludeVersion()}\0${source}`;
+  const cached = _expandedCache.get(cacheKey);
+  if (cached !== undefined) {
+    _expandedCache.delete(cacheKey);
+    _expandedCache.set(cacheKey, cached);
+    return cached;
+  }
+
+  const expanded = expandIncludesRecursive(
+    source,
+    "<root>",
+    new Set<string>(),
+    new Set<string>(),
+  );
+
+  if (_expandedCache.size >= MAX_TEMPLATE_CACHE_ENTRIES) {
+    const oldest = _expandedCache.keys().next().value;
+    if (oldest !== undefined) {
+      _expandedCache.delete(oldest);
+    }
+  }
+  _expandedCache.set(cacheKey, expanded);
+  return expanded;
+}
 
 function lineOfOffset(source: string, charOffset: number): number {
   let line = 1;
@@ -96,6 +198,9 @@ function lineOfOffset(source: string, charOffset: number): number {
 function getParsedTemplate(source: string): ReadonlyArray<TemplateOp> {
   const ops = _templateCache.get(source);
   if (ops !== undefined) {
+    // Promote hit to MRU so bounded eviction acts as true LRU.
+    _templateCache.delete(source);
+    _templateCache.set(source, ops);
     return ops;
   }
 
@@ -182,10 +287,12 @@ export function preprocess(
   defines: ShaderDefineLoMask,
   definesHi: number = 0,
   definesExt: number = 0,
+  definesExt2: number = 0,
 ): string {
-  const ops = getParsedTemplate(source);
+  const expandedSource = expandIncludes(source);
+  const ops = getParsedTemplate(expandedSource);
   if (ops.length === 1 && ops[0].kind === "text") {
-    return source;
+    return expandedSource;
   }
 
   const output: string[] = [];
@@ -220,22 +327,25 @@ export function preprocess(
 
     if (directive === "ifdef") {
       if (flag === undefined) {
-        const lineNum = lineOfOffset(source, op.charOffset);
+        const lineNum = lineOfOffset(expandedSource, op.charOffset);
         throw new Error(
           `WGSL preprocessor: //>>ifdef at line ${lineNum} missing flag name`,
         );
       }
       let conditionWasTrue: boolean;
+      const ext2Bit = resolveDefineBitExt2(flag);
       const extBit = resolveDefineBitExt(flag);
       const hiBit = resolveDefineBitHi(flag);
-      if (extBit !== undefined) {
+      if (ext2Bit !== undefined) {
+        conditionWasTrue = (definesExt2 & ext2Bit) !== 0;
+      } else if (extBit !== undefined) {
         conditionWasTrue = (definesExt & extBit) !== 0;
       } else if (hiBit !== undefined) {
         conditionWasTrue = (definesHi & hiBit) !== 0;
       } else {
         const bit = resolveDefineBit(flag);
         if (bit === undefined) {
-          const lineNum = lineOfOffset(source, op.charOffset);
+          const lineNum = lineOfOffset(expandedSource, op.charOffset);
           throw new Error(
             `WGSL preprocessor: unknown define "${flag}" at line ${lineNum}. ` +
               `Register it in WebGPUShaderDefines.ShaderDefine (lo word) ` +
@@ -252,15 +362,15 @@ export function preprocess(
       emitting = emitting && conditionWasTrue;
     } else if (directive === "else") {
       if (stack.length === 0) {
-        const lineNum = lineOfOffset(source, op.charOffset);
+        const lineNum = lineOfOffset(expandedSource, op.charOffset);
         throw new Error(
           `WGSL preprocessor: //>>else at line ${lineNum} without matching //>>ifdef`,
         );
       }
       const top = stack[stack.length - 1];
       if (top.inElse) {
-        const lineNum = lineOfOffset(source, op.charOffset);
-        const startLine = lineOfOffset(source, top.startOffset);
+        const lineNum = lineOfOffset(expandedSource, op.charOffset);
+        const startLine = lineOfOffset(expandedSource, top.startOffset);
         throw new Error(
           `WGSL preprocessor: duplicate //>>else at line ${lineNum} ` +
             `(ifdef opened at line ${startLine})`,
@@ -270,7 +380,7 @@ export function preprocess(
       emitting = shouldEmit();
     } else if (directive === "endif") {
       if (stack.length === 0) {
-        const lineNum = lineOfOffset(source, op.charOffset);
+        const lineNum = lineOfOffset(expandedSource, op.charOffset);
         throw new Error(
           `WGSL preprocessor: //>>endif at line ${lineNum} without matching //>>ifdef`,
         );
@@ -282,7 +392,7 @@ export function preprocess(
 
   if (stack.length > 0) {
     const top = stack[stack.length - 1];
-    const startLine = lineOfOffset(source, top.startOffset);
+    const startLine = lineOfOffset(expandedSource, top.startOffset);
     throw new Error(
       `WGSL preprocessor: unclosed //>>ifdef opened at line ${startLine}`,
     );

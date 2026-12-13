@@ -75,12 +75,14 @@ test("actual staged Renderer passes full formed flag/domain into actual RootBrid
 });
 test("discarding formed options at the actual renderer call fails the same transport oracle", async (t) => {
   await assert.rejects(
-    transport((s) =>
-      once(
-        s,
-        "config: spatialOptions,",
-        "config: { cloudSpatialHlod: spatialOptions.cloudSpatialHlod },",
-      ),
+    transport((s, name) =>
+      name === "WebGPUCloudRegionalAndWeatherTextures.ts"
+        ? once(
+            s,
+            "config: spatialOptions,",
+            "config: { cloudSpatialHlod: spatialOptions.cloudSpatialHlod },",
+          )
+        : s,
     ),
     (error) =>
       error instanceof assert.AssertionError &&

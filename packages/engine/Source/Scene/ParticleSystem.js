@@ -11,9 +11,15 @@ import {
   defined,
   destroyObject,
 } from "@cesium/core";
+import Resource from "../Core/Resource.js";
+import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
 import BillboardCollection from "./BillboardCollection.js";
+import BoxEmitter from "./BoxEmitter.js";
 import CircleEmitter from "./CircleEmitter.js";
+import ConeEmitter from "./ConeEmitter.js";
 import Particle from "./Particle.js";
+import SceneMode from "./SceneMode.js";
+import SphereEmitter from "./SphereEmitter.js";
 
 const defaultImageSize = new Cartesian2(1.0, 1.0);
 
@@ -153,16 +159,133 @@ class ParticleSystem {
 
     this._updateParticlePool = true;
     this._particleEstimate = 0;
+    this.enableGpuCompute = options.enableGpuCompute ?? true;
+    this._lastContext = undefined;
+    this._loadedImageSourceKey = undefined;
+    this._loadedImageElement = undefined;
+    this._imageLoadInFlight = false;
+    this._imageLoadFailed = false;
+  }
+
+  /**
+   * @private
+   */
+  _resolveGpuEmitterDescriptor() {
+    const emitter = this._emitter;
+    if (!defined(emitter)) {
+      return undefined;
+    }
+    if (emitter instanceof SphereEmitter) {
+      return {
+        type: 0,
+        dimensions: { x: emitter.radius, y: emitter.radius, z: emitter.radius },
+      };
+    }
+    if (emitter instanceof CircleEmitter) {
+      return {
+        type: 1,
+        dimensions: { x: emitter.radius, y: emitter.radius, z: 0.0 },
+      };
+    }
+    if (emitter instanceof ConeEmitter) {
+      return {
+        type: 2,
+        dimensions: { x: Math.tan(emitter.angle), y: 0.0, z: 0.0 },
+      };
+    }
+    if (emitter instanceof BoxEmitter) {
+      const d = emitter.dimensions;
+      return {
+        type: 3,
+        dimensions: { x: d.x, y: d.y, z: d.z },
+      };
+    }
+    return undefined;
+  }
+
+  /**
+   * @private
+   */
+  _ensureGpuImageLoaded() {
+    const img = this.image;
+    if (!defined(img)) {
+      this._loadedImageElement = undefined;
+      this._loadedImageSourceKey = undefined;
+      this._imageLoadInFlight = false;
+      this._imageLoadFailed = false;
+      return true;
+    }
+    if (typeof img === "string" || img instanceof Resource) {
+      const key = typeof img === "string" ? img : img.url;
+      if (this._loadedImageSourceKey !== key) {
+        this._loadedImageSourceKey = key;
+        this._loadedImageElement = undefined;
+        this._imageLoadFailed = false;
+        this._imageLoadInFlight = true;
+        const reqKey = key;
+        const imgRes =
+          img instanceof Resource ? img : Resource.createIfNeeded(img);
+        new Promise((resolve) => resolve(imgRes.fetchImage()))
+          .then((resolved) => {
+            if (this._loadedImageSourceKey === reqKey) {
+              this._loadedImageElement = resolved;
+              this._imageLoadInFlight = false;
+            }
+          })
+          .catch(() => {
+            if (this._loadedImageSourceKey === reqKey) {
+              this._imageLoadFailed = true;
+              this._imageLoadInFlight = false;
+            }
+          });
+      }
+      if (this._imageLoadFailed) {
+        return false;
+      }
+      return defined(this._loadedImageElement);
+    }
+    this._loadedImageElement = img;
+    this._loadedImageSourceKey = undefined;
+    this._imageLoadInFlight = false;
+    this._imageLoadFailed = false;
+    return true;
   }
 
   /**
    * @private
    */
   update(frameState) {
-    // WebGPU: ParticleSystem delegates to BillboardCollection which has a
-    // dedicated WebGPU rendering path (WebGPUBillboardRenderer). No guard needed.
     if (!this.show) {
       return;
+    }
+
+    const context = frameState.context;
+    const fr =
+      defined(context) && typeof context.getFeatureRenderer === "function"
+        ? context.getFeatureRenderer(FeatureRendererKey.PARTICLE_SYSTEM)
+        : undefined;
+    const is3DMode =
+      !defined(frameState.mode) || frameState.mode === SceneMode.SCENE3D;
+    const gpuEmitter = this._resolveGpuEmitterDescriptor();
+    if (
+      defined(fr) &&
+      is3DMode &&
+      this.enableGpuCompute !== false &&
+      !defined(this.updateCallback) &&
+      defined(gpuEmitter)
+    ) {
+      this._gpuEmitterDescriptor = gpuEmitter;
+      const imageReady = this._ensureGpuImageLoaded();
+      if (!imageReady) {
+        if (this._imageLoadInFlight) {
+          return;
+        }
+      } else {
+        this._lastContext = context;
+        if (fr.update(this, frameState)) {
+          return;
+        }
+      }
     }
 
     if (!defined(this._billboardCollection)) {
@@ -319,6 +442,18 @@ class ParticleSystem {
    * @see ParticleSystem#isDestroyed
    */
   destroy() {
+    if (
+      defined(this._lastContext) &&
+      typeof this._lastContext.getFeatureRenderer === "function"
+    ) {
+      const fr = this._lastContext.getFeatureRenderer(
+        FeatureRendererKey.PARTICLE_SYSTEM,
+      );
+      if (defined(fr) && typeof fr.destroy === "function") {
+        fr.destroy(this);
+      }
+    }
+    this._lastContext = undefined;
     this._billboardCollection =
       this._billboardCollection && this._billboardCollection.destroy();
     return destroyObject(this);
@@ -730,6 +865,8 @@ function removeBillboard(particle) {
   }
 }
 
+const billboardColorScratch = new Color();
+
 function updateBillboard(system, particle) {
   let billboard = particle._billboard;
   if (!defined(billboard)) {
@@ -743,28 +880,14 @@ function updateBillboard(system, particle) {
   billboard.sizeInMeters = system.sizeInMeters;
   billboard.show = true;
 
-  // Update the color
-  const r = CesiumMath.lerp(
-    particle.startColor.red,
-    particle.endColor.red,
+  // Interpolate into module-level scratch Color; `Billboard.color` clones the
+  // components into `billboard._color`, avoiding per-particle heap allocation.
+  billboard.color = Color.lerp(
+    particle.startColor,
+    particle.endColor,
     particle.normalizedAge,
+    billboardColorScratch,
   );
-  const g = CesiumMath.lerp(
-    particle.startColor.green,
-    particle.endColor.green,
-    particle.normalizedAge,
-  );
-  const b = CesiumMath.lerp(
-    particle.startColor.blue,
-    particle.endColor.blue,
-    particle.normalizedAge,
-  );
-  const a = CesiumMath.lerp(
-    particle.startColor.alpha,
-    particle.endColor.alpha,
-    particle.normalizedAge,
-  );
-  billboard.color = new Color(r, g, b, a);
 
   // Update the scale
   billboard.scale = CesiumMath.lerp(

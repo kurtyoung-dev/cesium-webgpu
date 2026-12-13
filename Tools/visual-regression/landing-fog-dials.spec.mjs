@@ -331,10 +331,16 @@ test("6b-6: the properties the dials write are the engine's: the fog block gette
     path.join(ENGINE, "Scene/Globe.js"),
     "utf8",
   );
-  const renderer = fs.readFileSync(
-    path.join(ENGINE, "Renderer/WebGPU/WebGPUVolumetricFogRenderer.ts"),
-    "utf8",
-  );
+  const renderer = [
+    fs.readFileSync(
+      path.join(ENGINE, "Renderer/WebGPU/WebGPUVolumetricFogRenderer.ts"),
+      "utf8",
+    ),
+    fs.readFileSync(
+      path.join(ENGINE, "Renderer/WebGPU/WebGPUVolumetricFogUniforms.ts"),
+      "utf8",
+    ),
+  ].join("\n");
   assert.match(atmospheric, /get volumetricFog\(\)/);
   const block = atmospheric.slice(
     atmospheric.indexOf("function buildVolumetricFog()"),

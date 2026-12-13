@@ -156,6 +156,9 @@ const AXES = [
   "applyNightDarkness",
   "applyNightLights",
   "applyCelestialWater",
+  "applySurfaceWeathering",
+  "applyTerrainPbrSynthesis",
+  "applyEnhancedOcean",
 ];
 
 function combinationAt(index) {
@@ -237,6 +240,9 @@ function makeOptions(combo, context, SceneMode, TerrainQuantization) {
     applyNightDarkness: combo.applyNightDarkness,
     applyNightLights: combo.applyNightLights,
     applyCelestialWater: combo.applyCelestialWater,
+    applySurfaceWeathering: combo.applySurfaceWeathering,
+    applyTerrainPbrSynthesis: combo.applyTerrainPbrSynthesis,
+    applyEnhancedOcean: combo.applyEnhancedOcean,
     applySplit: false,
     hasWaterMask: false,
     showReflectiveOcean: false,

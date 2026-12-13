@@ -125,7 +125,7 @@ function evaluateShoalingHsSweep(initWgslSource, depthsM, gridN = 64) {
 
 function dispatchFoamStep(mod, grid, prev, disp, dt, tau, windSpeed = 0) {
   const next = new Float32Array(CASCADES * grid * grid * 4);
-  const ab = new ArrayBuffer(48);
+  const ab = new ArrayBuffer(64);
   const u32 = new Uint32Array(ab);
   const f32 = new Float32Array(ab);
   u32[0] = grid;
@@ -242,7 +242,12 @@ test("2. Recorded 3-layer Stockham IFFT (horizontal -> vertical) + merge + 8 dua
   );
   assert.equal(
     replay.executedStages.filter((s) => s.entryPoint === "merge").length,
-    9,
+    1,
+  );
+  assert.equal(
+    replay.executedStages.filter((s) => s.entryPoint === "spdDownsample4Mips")
+      .length,
+    4,
   );
   const dispMip8 = replay.mipMap.get(replay.dispTexture)?.get(8);
   const slopeMip8 = replay.mipMap.get(replay.slopeTexture)?.get(8);
@@ -617,7 +622,7 @@ test("6. Unchanged scene time pauses compute passes cleanly without reading fram
     makeOceanFrameState(device, { frameNumber: 1, seconds: 10.0 }),
   );
   assert.equal(log.computePasses.length, 1);
-  assert.equal(log.dispatches.length, 15);
+  assert.equal(log.dispatches.length, 11);
 
   for (const f of [2, 3]) {
     log.beginFrame(f);
@@ -629,7 +634,7 @@ test("6. Unchanged scene time pauses compute passes cleanly without reading fram
     assert.equal(fsPaused.commandList.length, 1);
   }
   assert.equal(log.computePasses.length, 1);
-  assert.equal(log.dispatches.length, 15);
+  assert.equal(log.dispatches.length, 11);
 
   log.beginFrame(4);
   api.updateWebGPUOcean(
@@ -637,7 +642,7 @@ test("6. Unchanged scene time pauses compute passes cleanly without reading fram
     makeOceanFrameState(device, { frameNumber: 4, seconds: 10.05 }),
   );
   assert.equal(log.computePasses.length, 2);
-  assert.equal(log.dispatches.length, 28);
+  assert.equal(log.dispatches.length, 20);
 });
 
 test("7. BEHAVIORAL MUTANTS: M1..M4, R1..R3, R5, and R8 turn RED with AssertionError", async () => {
@@ -764,8 +769,8 @@ test("7. BEHAVIORAL MUTANTS: M1..M4, R1..R3, R5, and R8 turn RED with AssertionE
     "R3-vessel-wake-upload-inert",
     singleMut(
       rendererRel,
-      "if (cache.vesselEmitterBuffer && p._vesselWakeData) {",
-      "if (false && cache.vesselEmitterBuffer && p._vesselWakeData) {",
+      "if (draw.vesselEmitterBuffer && p._vesselWakeData) {",
+      "if (false && draw.vesselEmitterBuffer && p._vesselWakeData) {",
     ),
     async (ctx) => {
       const transform = ctx.mutated

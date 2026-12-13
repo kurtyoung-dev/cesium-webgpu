@@ -78,6 +78,63 @@ async function createCloudWeather(parameters, transferableObjects) {
       false,
     );
     buffers.push(result.displacement.buffer, result.velocity.buffer);
+  } else if (parameters.kind === "fused") {
+    const field = await generateSynopticWeatherField(
+      parameters.seed,
+      parameters.width,
+      parameters.height,
+      parameters.timeMs,
+      () => false,
+      false,
+      parameters.independentCloudLayers === true,
+    );
+    const packed = packWeatherFieldDetailed(
+      field,
+      parameters.packWidth ?? parameters.width,
+      parameters.packHeight ?? parameters.height,
+      parameters.options,
+    );
+    const flow = await tensorCloudMaterialFlow(
+      field.environmentalTensors,
+      parameters.timeMs,
+      () => false,
+      false,
+    );
+    for (const name of [
+      "coverage",
+      "type",
+      "baseMeters",
+      "topMeters",
+      "densityBias",
+      "material",
+      "opticalDepth",
+    ]) {
+      if (field[name]) {
+        buffers.push(field[name].buffer);
+      }
+    }
+    buffers.push(
+      field.environmentalTensors.atmosphericBytes.buffer,
+      field.environmentalTensors.marineBytes.buffer,
+      packed.bytes.buffer,
+      flow.displacement.buffer,
+      flow.velocity.buffer,
+    );
+    if (packed.material) {
+      buffers.push(packed.material.bytes.buffer);
+    }
+    if (packed.vertical) {
+      buffers.push(packed.vertical.bytes.buffer);
+    }
+    if (packed.layers) {
+      buffers.push(packed.layers.bytes.buffer);
+      for (const material of packed.layers.materials ?? []) {
+        if (material) {
+          buffers.push(material.bytes.buffer);
+        }
+      }
+    }
+    result = { field, packed, flow };
   } else {
     throw new Error("Unknown cloud weather task.");
   }

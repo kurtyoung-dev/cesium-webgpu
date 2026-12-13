@@ -71,9 +71,9 @@ const readEngine = (p) =>
     ? readEngineShader(p)
     : fs.readFileSync(enginePath(p), "utf8").replace(/\r\n/g, "\n");
 
-const cloudRenderer = readEngine(
-  "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
-);
+import { readCloudRendererFamilySourceSync } from "./lib/cloud-renderer-family-source.mjs";
+
+const cloudRenderer = readCloudRendererFamilySourceSync();
 const webgpuEnvManager = readEngine(
   "Renderer/WebGPU/WebGPUDynamicEnvironmentMapManager.ts",
 );
@@ -943,6 +943,9 @@ test("E2 the WebGL billboard cloud path is UNLIT — the parity decision's premi
   );
   // Its only brightness input is the per-cloud authored appearance value.
   assert.match(cloudCollectionFs, /in float v_brightness;/);
-  const collection = readEngine("Scene/CloudCollection.js");
+  const collection =
+    readEngine("Scene/CloudCollection.js") +
+    "\n" +
+    readEngine("Scene/CloudCollectionHelpers.js");
   assert.match(collection, /const brightness = cloud\.brightness;/);
 });

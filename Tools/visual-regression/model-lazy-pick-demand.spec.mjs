@@ -15,11 +15,35 @@ import { build, transform } from "esbuild";
 const directory = dirname(fileURLToPath(import.meta.url));
 const engineRoot = resolve(directory, "../../packages/engine/Source");
 
-const readSource = async (relative) =>
-  (await readFile(resolve(engineRoot, relative), "utf8")).replace(
-    /\r\n/g,
-    "\n",
+const MODEL_RENDERER_FAMILY = [
+  "Renderer/WebGPU/WebGPUModelTypes.ts",
+  "Renderer/WebGPU/WebGPUModelStageTypesAndConstants.ts",
+  "Renderer/WebGPU/WebGPUModelCacheCleanup.ts",
+  "Renderer/WebGPU/WebGPUModelShadowAndCaptureHelpers.ts",
+  "Renderer/WebGPU/WebGPUModelCameraAndCapturePack.ts",
+  "Renderer/WebGPU/WebGPUModelLightUniformPack.ts",
+  "Renderer/WebGPU/WebGPUModelMaterialAndLightPack.ts",
+  "Renderer/WebGPU/WebGPUModelBuffersAndCustomShaders.ts",
+  "Renderer/WebGPU/WebGPUModelPrimitiveCacheBuilder.ts",
+  "Renderer/WebGPU/WebGPUModelIBLAndInstanceBindGroups.ts",
+  "Renderer/WebGPU/WebGPUModelMaterialTextures.ts",
+  "Renderer/WebGPU/WebGPUModelFrameSetup.ts",
+  "Renderer/WebGPU/WebGPUModelNodeSetup.ts",
+  "Renderer/WebGPU/WebGPUModelPrimitiveResourcePrep.ts",
+  "Renderer/WebGPU/WebGPUModelPrimitiveColorAndPick.ts",
+  "Renderer/WebGPU/WebGPUModelPrimitiveDerivedAndEdges.ts",
+  "Renderer/WebGPU/WebGPUModelRenderer.ts",
+];
+const readSource = async (relative) => {
+  const list =
+    relative === "Renderer/WebGPU/WebGPUModelRenderer.ts"
+      ? MODEL_RENDERER_FAMILY
+      : [relative];
+  const parts = await Promise.all(
+    list.map((p) => readFile(resolve(engineRoot, p), "utf8")),
   );
+  return parts.join("\n").replace(/\r\n/g, "\n");
+};
 
 const [
   rendererSource,
@@ -860,7 +884,16 @@ test("same-frame capture republish replaces the model entry without stale duplic
 });
 
 function enforceRendererPolicy(source) {
-  const update = functionSlice(source, "updateWebGPUModel");
+  const update = [
+    "updateWebGPUModel",
+    "setupWebGPUModelFrame",
+    "setupWebGPUModelNode",
+    "prepareWebGPUModelPrimitive",
+    "emitWebGPUModelPrimitiveColorAndPick",
+    "emitWebGPUModelPrimitiveDerivedAndEdges",
+  ]
+    .map((fn) => functionSlice(source, fn))
+    .join("\n");
   const captureUpsert = exactFunctionSlice(
     source,
     "upsertModelCapturePublishEntry",
@@ -889,7 +922,7 @@ function enforceRendererPolicy(source) {
     "const featureIdRes = ensureFeatureIdResources(",
   );
   const nullGuardIndex = update.indexOf(
-    "if (featureIdRes === null) {\n        continue;\n      }",
+    "if (featureIdRes === null) {\n      continue;\n    }",
   );
   const commandContinuationIndex = update.indexOf(
     "// Set instancing",
@@ -1629,8 +1662,8 @@ test("source contracts independently reject plausible eager-allocation mutants",
     replaceOnce(rendererSource, "encodeFeatureIdCompatibilityToken(", "(("),
     replaceOnce(
       rendererSource,
-      "if (featureIdRes === null) {\n        continue;\n      }",
-      "if (featureIdRes === null) {\n        void featureIdRes;\n      }",
+      "if (featureIdRes === null) {\n      continue;\n    }",
+      "if (featureIdRes === null) {\n      void featureIdRes;\n    }",
     ),
     replaceOnce(rendererSource, "models[i] = entry;", "models.push(entry);"),
   ];

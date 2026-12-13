@@ -1,10 +1,4 @@
 /// <reference types="@webgpu/types" />
-/**
- * The containment, high-density culling and shadow-cascade culling statistics
- * that `WebGPUSceneRenderer` reports.
- *
- * @private
- */
 import type {
   ModeUnsafePathStatus,
   UnsafePathStatus,

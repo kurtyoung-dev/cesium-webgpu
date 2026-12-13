@@ -36,6 +36,9 @@ import ShadowMode from "./ShadowMode.js";
 import TerrainFillMesh from "./TerrainFillMesh.js";
 import TerrainState from "./TerrainState.js";
 import TileSelectionResult from "./TileSelectionResult.js";
+import { ensureWasmHeightmapBridgeRegistered } from "./WasmHeightmapBridge.js";
+
+ensureWasmHeightmapBridgeRegistered();
 import {
   addDrawCommandsForTile,
   updateWebGPUForPick,
@@ -1782,6 +1785,14 @@ function resetGlobeWaterMirrors(tileProvider) {
   tileProvider.waterBathymetricReliefBoost = 0.0;
   tileProvider.waterEmergenceWetness = 0.0;
   tileProvider.waterVesselWakeIntensity = 0.0;
+  tileProvider.waterVesselWakeEmittersWired = false;
+  tileProvider.waterVesselWakeEmitters = undefined;
+  tileProvider.waterWakeSource = undefined;
+  tileProvider.oceanTideAtlas = undefined;
+  tileProvider.oceanHarmonicTideModel = undefined;
+  tileProvider.oceanTideModel = undefined;
+  tileProvider._oceanPrimitive = undefined;
+  tileProvider.oceanPrimitiveEnabled = false;
   tileProvider.waterNearSurfaceTransparency = 0.0;
   tileProvider.waterDiveDepthMeters = 0.0;
   tileProvider.waterDisableCollision = false;

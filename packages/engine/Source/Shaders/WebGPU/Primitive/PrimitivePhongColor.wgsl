@@ -464,7 +464,10 @@ fn fragmentMain(input: VertexOutput) -> FragOutput {
         }
     }
 
-    let normal = normalize(input.worldNormal);
+    var normal = normalize(input.worldNormal);
+    if (camera.lightDirection.w > 0.5 && normal.z < 0.0) {
+        normal = -normal;
+    }
     // `lightDir` is consumed by CSM slope bias and cascade sampling, not by the
     // diffuse term.
     let lightDir = normalize(camera.lightDirection.xyz);
@@ -475,6 +478,7 @@ fn fragmentMain(input: VertexOutput) -> FragOutput {
     // PerInstanceColorAppearanceFS. Diffuse uses fixed eye-space +Z and +Y
     // light directions rather than the sun direction:
     //     diffuse = max(dot(N,+Z),0) + max(dot(N,+Y),0)            (0..2)
+    //     if translucent (`camera.logDepth.w > 0.5`), diffuse = min(diffuse, 1.0)
     // A 0.5 ambient term is folded in through `materialDiffuse = color*0.5`:
     //     out = color*0.5 + color*0.5*diffuse*czm_lightColor + spec*...
     //         = color * 0.5 * (1 + diffuse)        (czm_lightColor = white)
@@ -482,8 +486,11 @@ fn fragmentMain(input: VertexOutput) -> FragOutput {
     // darkens only the diffuse term, leaving the ambient floor lit so fully
     // shadowed primitives are not crushed to black. WebGL applies visibility
     // to the entire `czm_phong` result, including ambient.
-    let diffuse = max(dot(normal, vec3<f32>(0.0, 0.0, 1.0)), 0.0)
+    var diffuse = max(dot(normal, vec3<f32>(0.0, 0.0, 1.0)), 0.0)
                 + max(dot(normal, vec3<f32>(0.0, 1.0, 0.0)), 0.0);
+    if (camera.logDepth.w > 0.5) {
+        diffuse = min(diffuse, 1.0);
+    }
 
     // The cascaded path uses the absolute eye-space z coordinate for view
     // depth and feeds the RTE-precise camera-relative position directly to

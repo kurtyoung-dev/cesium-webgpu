@@ -25,7 +25,7 @@ struct MergeParams {
   cascadeLength0: f32,
   cascadeLength1: f32,
   cascadeLength2: f32,
-  _pad2: f32,
+  firstLayer: u32,
 };
 
 @group(0) @binding(0) var FieldDyDx: texture_2d_array<f32>;
@@ -125,7 +125,7 @@ fn merge(@builtin(global_invocation_id) id: vec3<u32>) {
   }
   let x = i32(id.x);
   let y = i32(id.y);
-  let layer = i32(id.z);
+  let layer = i32(params.firstLayer + id.z);
 
   // When _pad0 != 0, execute a 2x2 box-filter mipmap downsample of BOTH the
   // slope-variance map (FieldDyDx -> SlopeOutput) and the displacement map

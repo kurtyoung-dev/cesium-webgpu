@@ -1,6 +1,7 @@
 import {
   BoundingRectangle,
   Cartesian3,
+  ClipSpaceConvention,
   Color,
   defined,
   oneTimeWarning,
@@ -193,7 +194,11 @@ function recoverRayPositionSync(picking, scene, ray, view) {
       const near =
         renderedFrustum.near * (i !== 0 ? scene.opaqueFrustumNearOffset : 1.0);
       const far = renderedFrustum.far;
-      const distance = near + depth * (far - near);
+      const reverseZ =
+        context.uniformState?.clipSpaceConvention ===
+        ClipSpaceConvention.WEBGPU_REVERSE_Z;
+      const linearT = reverseZ ? 1.0 - depth : depth;
+      const distance = near + linearT * (far - near);
       return Ray.getPoint(ray, distance);
     }
   }
@@ -257,7 +262,11 @@ async function recoverRayPositionAsync(picking, scene, ray) {
       continue;
     }
     if (depth > 0.0 && depth < 1.0) {
-      const distance = near + depth * (far - near);
+      const reverseZ =
+        context.uniformState?.clipSpaceConvention ===
+        ClipSpaceConvention.WEBGPU_REVERSE_Z;
+      const linearT = reverseZ ? 1.0 - depth : depth;
+      const distance = near + linearT * (far - near);
       //>>includeStart('debug', pragmas.debug);
       // The numbers that decide the answer, including the slice bounds this
       // depth is NOT encoded against: a distance that lands outside them is

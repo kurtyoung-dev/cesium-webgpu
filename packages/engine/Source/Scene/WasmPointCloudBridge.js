@@ -1,8 +1,13 @@
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
-import WasmFeatureDetection from "../Core/WasmFeatureDetection.js";
-import { WasmArenaSlot, allocFromSlot } from "./WasmArenaSlots.js";
-import resolveWasmGlueUrl from "./resolveWasmGlueUrl.js";
-// AUDIT_2026_05_02 B.19 / FORK-45 — claim per-bridge arena slot.
+import { WasmArenaSlot, allocFromSlot, freeSlot } from "./WasmArenaSlots.js";
+import {
+  align16,
+  getCesiumWasm,
+  getCesiumWasmMemory,
+  isCesiumWasmReady,
+  isCesiumWasmSimdActive,
+  loadCesiumWasm,
+} from "./WasmLoader.js";
 
 /**
  * JavaScript bridge for WASM-accelerated point cloud processing.
@@ -16,34 +21,12 @@ import resolveWasmGlueUrl from "./resolveWasmGlueUrl.js";
  * @private
  */
 
-let _wasmModule = null;
-// __wbg_init's return value (the instance exports object) is the ONLY place the
-// shared WASM linear memory is reachable — the glue does NOT re-export `memory`
-// as a named ESM export, so `_wasmModule.memory` is undefined. (FORK /
-// NEW-WASM-BRIDGE-BUNDLE-LOAD memory-export consistency fix, Batch 274.)
-let _wasmExports = null;
-let _wasmLoading = null;
-let _wasmReady = false;
-let _simdActive = false;
-
-/**
- * Resolve the WASM linear memory regardless of how the glue surfaces it.
- * @private
- * @returns {WebAssembly.Memory|undefined}
- */
-function _wasmMemory() {
-  return (
-    _wasmExports?.memory ??
-    _wasmModule?.__wbindgen_export_0 ??
-    _wasmModule?.memory
-  );
-}
-
 class WasmPointCloudBridge {
   constructor() {
     this._threshold = 5000;
     this._lastWasmUsed = false;
     this._processCount = 0;
+    this._scratchVisibility = null;
     this._isDestroyed = false;
 
     /**
@@ -71,39 +54,14 @@ class WasmPointCloudBridge {
     this._threshold = value;
   }
   get wasmReady() {
-    return _wasmReady;
+    return !this._isDestroyed && isCesiumWasmReady();
+  }
+  get simdActive() {
+    return !this._isDestroyed && isCesiumWasmSimdActive();
   }
 
-  async loadWasm() {
-    if (_wasmReady) {
-      return true;
-    }
-    if (_wasmLoading) {
-      return _wasmLoading;
-    }
-    WasmFeatureDetection.checkSIMDSupport();
-    _wasmLoading = (async () => {
-      try {
-        const module = await import(
-          /* webpackIgnore: true */
-          resolveWasmGlueUrl()
-        );
-        // __wbg_init returns the instance exports (incl. `.memory`).
-        _wasmExports = await module.default();
-        WasmFeatureDetection.checkVersionMatch(module, "pointcloud");
-        _simdActive = WasmFeatureDetection.checkModuleSIMD(
-          module,
-          "pointcloud",
-        );
-        _wasmModule = module;
-        _wasmReady = true;
-        return true;
-      } catch (e) {
-        console.warn("[CesiumJS:WASM:pointcloud] Load failed:", e.message);
-        return false;
-      }
-    })();
-    return _wasmLoading;
+  loadWasm() {
+    return loadCesiumWasm("pointcloud");
   }
 
   /**
@@ -129,7 +87,7 @@ class WasmPointCloudBridge {
     outDistSq,
   ) {
     this._processCount++;
-    if (_wasmReady && count >= this._threshold) {
+    if (isCesiumWasmReady() && count >= this._threshold) {
       this._lastWasmUsed = true;
       this._distWasm(
         pointsX,
@@ -149,24 +107,28 @@ class WasmPointCloudBridge {
 
   /** @private */
   _distWasm(px, py, pz, cx, cy, cz, count, out) {
-    const arrayBytes = count * 4;
+    const wasm = getCesiumWasm();
+    if (!wasm) {
+      this._lastWasmUsed = false;
+      this._distJS(px, py, pz, cx, cy, cz, count, out);
+      return;
+    }
+
+    const arrayBytes = align16(count * 4);
     const totalBytes = arrayBytes * 4;
 
     try {
-      const ptr = allocFromSlot(
-        _wasmModule,
-        WasmArenaSlot.POINT_CLOUD,
-        totalBytes,
-      );
+      const ptr = allocFromSlot(wasm, WasmArenaSlot.POINT_CLOUD, totalBytes);
       if (ptr === 0) {
+        this._lastWasmUsed = false;
         this._distJS(px, py, pz, cx, cy, cz, count, out);
         return;
       }
-      const memory = _wasmMemory();
+      const memory = getCesiumWasmMemory();
       if (memory === undefined) {
         throw new Error("wasm linear memory unavailable");
       }
-      const buf = memory.buffer;
+      let buf = memory.buffer;
 
       new Float32Array(buf, ptr, count).set(px.subarray(0, count));
       new Float32Array(buf, ptr + arrayBytes, count).set(py.subarray(0, count));
@@ -175,7 +137,7 @@ class WasmPointCloudBridge {
       );
       const outPtr = ptr + arrayBytes * 3;
 
-      _wasmModule.batch_distance_squared(
+      wasm.batch_distance_squared(
         ptr,
         ptr + arrayBytes,
         ptr + arrayBytes * 2,
@@ -185,12 +147,14 @@ class WasmPointCloudBridge {
         count,
         outPtr,
       );
+      buf = getCesiumWasmMemory().buffer;
       out.set(new Float32Array(buf, outPtr, count));
     } catch (e) {
       console.warn(
         "[CesiumJS:WASM:pointcloud] dist failed, using JS fallback:",
         e.message,
       );
+      this._lastWasmUsed = false;
       this._distJS(px, py, pz, cx, cy, cz, count, out);
     }
   }
@@ -215,37 +179,44 @@ class WasmPointCloudBridge {
    * @returns {number} Number of visible points
    */
   lodFilter(distSq, thresholdSq, count, visibility) {
-    if (_wasmReady && count >= this._threshold) {
+    this._processCount++;
+    if (isCesiumWasmReady() && count >= this._threshold) {
+      this._lastWasmUsed = true;
       return this._lodFilterWasm(distSq, thresholdSq, count, visibility);
     }
+    this._lastWasmUsed = false;
     return this._lodFilterJS(distSq, thresholdSq, count, visibility);
   }
 
   /** @private */
   _lodFilterWasm(distSq, thresholdSq, count, visibility) {
-    const inputBytes = count * 4;
-    const outputBytes = count;
+    const wasm = getCesiumWasm();
+    if (!wasm) {
+      this._lastWasmUsed = false;
+      return this._lodFilterJS(distSq, thresholdSq, count, visibility);
+    }
+
+    const inputBytes = align16(count * 4);
+    const outputBytes = align16(count);
     const totalBytes = inputBytes + outputBytes;
 
     try {
-      const ptr = allocFromSlot(
-        _wasmModule,
-        WasmArenaSlot.POINT_CLOUD,
-        totalBytes,
-      );
+      const ptr = allocFromSlot(wasm, WasmArenaSlot.POINT_CLOUD, totalBytes);
       if (ptr === 0) {
+        this._lastWasmUsed = false;
         return this._lodFilterJS(distSq, thresholdSq, count, visibility);
       }
-      const memory = _wasmMemory();
+      const memory = getCesiumWasmMemory();
       if (memory === undefined) {
         throw new Error("wasm linear memory unavailable");
       }
-      const buf = memory.buffer;
+      let buf = memory.buffer;
 
       new Float32Array(buf, ptr, count).set(distSq.subarray(0, count));
       const visPtr = ptr + inputBytes;
 
-      const visCount = _wasmModule.lod_filter(ptr, thresholdSq, count, visPtr);
+      const visCount = wasm.lod_filter(ptr, thresholdSq, count, visPtr);
+      buf = getCesiumWasmMemory().buffer;
       visibility.set(new Uint8Array(buf, visPtr, count));
       return visCount;
     } catch (e) {
@@ -253,6 +224,7 @@ class WasmPointCloudBridge {
         "[CesiumJS:WASM:pointcloud] lodFilter failed, using JS fallback:",
         e.message,
       );
+      this._lastWasmUsed = false;
       return this._lodFilterJS(distSq, thresholdSq, count, visibility);
     }
   }
@@ -277,6 +249,61 @@ class WasmPointCloudBridge {
    * @returns {number} Number of visible indices
    */
   compactVisible(visibility, count, outIndices) {
+    this._processCount++;
+    if (isCesiumWasmReady() && count >= this._threshold) {
+      this._lastWasmUsed = true;
+      return this._compactVisibleWasm(visibility, count, outIndices);
+    }
+    this._lastWasmUsed = false;
+    return this._compactVisibleJS(visibility, count, outIndices);
+  }
+
+  /** @private */
+  _compactVisibleWasm(visibility, count, outIndices) {
+    const wasm = getCesiumWasm();
+    if (!wasm) {
+      this._lastWasmUsed = false;
+      return this._compactVisibleJS(visibility, count, outIndices);
+    }
+
+    const outBytes = align16(count * 4);
+    const visBytes = align16(count);
+    const totalBytes = outBytes + visBytes;
+
+    try {
+      const ptr = allocFromSlot(wasm, WasmArenaSlot.POINT_CLOUD, totalBytes);
+      if (ptr === 0) {
+        this._lastWasmUsed = false;
+        return this._compactVisibleJS(visibility, count, outIndices);
+      }
+      const memory = getCesiumWasmMemory();
+      if (memory === undefined) {
+        throw new Error("wasm linear memory unavailable");
+      }
+      const outPtr = ptr;
+      const visPtr = ptr + outBytes;
+      let buf = memory.buffer;
+
+      new Uint8Array(buf, visPtr, count).set(visibility.subarray(0, count));
+      const writeCount = wasm.compact_visible(visPtr, count, outPtr);
+
+      buf = getCesiumWasmMemory().buffer;
+      if (writeCount > 0) {
+        outIndices.set(new Uint32Array(buf, outPtr, writeCount));
+      }
+      return writeCount;
+    } catch (e) {
+      console.warn(
+        "[CesiumJS:WASM:pointcloud] compactVisible failed, using JS fallback:",
+        e.message,
+      );
+      this._lastWasmUsed = false;
+      return this._compactVisibleJS(visibility, count, outIndices);
+    }
+  }
+
+  /** @private */
+  _compactVisibleJS(visibility, count, outIndices) {
     let writeIdx = 0;
     for (let i = 0; i < count; i++) {
       if (visibility[i]) {
@@ -307,7 +334,9 @@ class WasmPointCloudBridge {
     count,
     visibility,
   ) {
-    if (_wasmReady && count >= this._threshold) {
+    this._processCount++;
+    if (isCesiumWasmReady() && count >= this._threshold) {
+      this._lastWasmUsed = true;
       return this._aabbWasm(
         centerX,
         centerY,
@@ -320,6 +349,7 @@ class WasmPointCloudBridge {
         visibility,
       );
     }
+    this._lastWasmUsed = false;
     return this._aabbJS(
       centerX,
       centerY,
@@ -335,25 +365,28 @@ class WasmPointCloudBridge {
 
   /** @private */
   _aabbWasm(cx, cy, cz, hx, hy, hz, planes, count, vis) {
-    const arrayBytes = count * 4;
-    const planeBytes = 24 * 4;
-    const visBytes = count;
+    const wasm = getCesiumWasm();
+    if (!wasm) {
+      this._lastWasmUsed = false;
+      return this._aabbJS(cx, cy, cz, hx, hy, hz, planes, count, vis);
+    }
+
+    const arrayBytes = align16(count * 4);
+    const planeBytes = align16(24 * 4);
+    const visBytes = align16(count);
     const totalBytes = arrayBytes * 6 + planeBytes + visBytes;
 
     try {
-      const ptr = allocFromSlot(
-        _wasmModule,
-        WasmArenaSlot.POINT_CLOUD,
-        totalBytes,
-      );
+      const ptr = allocFromSlot(wasm, WasmArenaSlot.POINT_CLOUD, totalBytes);
       if (ptr === 0) {
+        this._lastWasmUsed = false;
         return this._aabbJS(cx, cy, cz, hx, hy, hz, planes, count, vis);
       }
-      const memory = _wasmMemory();
+      const memory = getCesiumWasmMemory();
       if (memory === undefined) {
         throw new Error("wasm linear memory unavailable");
       }
-      const buf = memory.buffer;
+      let buf = memory.buffer;
 
       let off = ptr;
       new Float32Array(buf, off, count).set(cx.subarray(0, count));
@@ -372,7 +405,7 @@ class WasmPointCloudBridge {
       off += planeBytes;
 
       const visPtr = off;
-      const visCount = _wasmModule.batch_aabb_frustum_test(
+      const visCount = wasm.batch_aabb_frustum_test(
         ptr,
         ptr + arrayBytes,
         ptr + arrayBytes * 2,
@@ -384,6 +417,7 @@ class WasmPointCloudBridge {
         visPtr,
       );
 
+      buf = getCesiumWasmMemory().buffer;
       vis.set(new Uint8Array(buf, visPtr, count));
       return visCount;
     } catch (e) {
@@ -391,6 +425,7 @@ class WasmPointCloudBridge {
         "[CesiumJS:WASM:pointcloud] aabb test failed, using JS fallback:",
         e.message,
       );
+      this._lastWasmUsed = false;
       return this._aabbJS(cx, cy, cz, hx, hy, hz, planes, count, vis);
     }
   }
@@ -512,14 +547,22 @@ class WasmPointCloudBridge {
    * @returns {number} Number of visible points.
    */
   lodFilterAndSort(distSq, lodThresholdSq, count, outIndices) {
-    // First pass: collect visible indices
-    let visCount = 0;
-    for (let i = 0; i < count; i++) {
-      if (distSq[i] <= lodThresholdSq) {
-        outIndices[visCount++] = i;
+    let visCount;
+    if (isCesiumWasmReady() && count >= this._threshold) {
+      if (!this._scratchVisibility || this._scratchVisibility.length < count) {
+        this._scratchVisibility = new Uint8Array(count);
+      }
+      const vis = this._scratchVisibility;
+      this.lodFilter(distSq, lodThresholdSq, count, vis);
+      visCount = this.compactVisible(vis, count, outIndices);
+    } else {
+      visCount = 0;
+      for (let i = 0; i < count; i++) {
+        if (distSq[i] <= lodThresholdSq) {
+          outIndices[visCount++] = i;
+        }
       }
     }
-    // Second pass: sort visible by distance (back-to-front)
     if (visCount > 1) {
       const sub = outIndices.subarray(0, visCount);
       const arr = Array.from(sub);
@@ -531,8 +574,8 @@ class WasmPointCloudBridge {
 
   getDiagnostics() {
     return {
-      wasmReady: _wasmReady,
-      simdActive: _simdActive,
+      wasmReady: isCesiumWasmReady(),
+      simdActive: isCesiumWasmSimdActive(),
       threshold: this._threshold,
       lastWasmUsed: this._lastWasmUsed,
       processCount: this._processCount,
@@ -540,13 +583,17 @@ class WasmPointCloudBridge {
   }
 
   /**
-   * Releases WASM resources. Call from Viewer.destroy().
+   * Releases WASM arena resources owned by this bridge.
    */
   destroy() {
     if (this._isDestroyed) {
       return;
     }
-    WasmFeatureDetection.freeBuffer(_wasmModule);
+    const wasm = getCesiumWasm();
+    if (wasm) {
+      freeSlot(wasm, WasmArenaSlot.POINT_CLOUD);
+    }
+    this._scratchVisibility = null;
     this._isDestroyed = true;
   }
 }

@@ -1,44 +1,10 @@
 /// <reference types="@webgpu/types" />
 /**
- * WebGPU FFT spectral ocean renderer.
- *
- * A GPU FFT ocean: a per-frame compute chain synthesizes an animated wave
- * displacement + foam map from a JONSWAP or Phillips spectrum, and an RTE-
- * anchored ENU grid patch samples it to render a displaced, Fresnel-shaded
- * ocean surface on the globe.
- *
- * Compute chain (three 256×256 cascades in one array texture):
- *   1. initial-spectrum  h0(k) / conj(h0(-k))       (once / on param change)
- *   2. twiddle-precompute butterfly index+factor LUT (once)
- *   3. time-evolve        h(k,t) → packed Dy+iDx, Dz (per frame)
- *   4. inverse FFT        rows then columns, both fields: two shared-memory
- *                         Stockham dispatches, or 4 * log2(N) ping-pong ones
- *                         under `ifftKernel: "pingpong"`
- *                         (WebGPUOceanComputeChain.ts)
- *   5. merge              → filterable rgba16float (Dx, Dy, Dz, foam)
- *
- * Opt-in and default-off: the entire GPU resource set is allocated lazily on
- * the first `update()` of an enabled `OceanSurfacePrimitive`, so nothing is
- * allocated or dispatched while the feature is off and frames stay
- * byte-identical. WebGL contexts never register this renderer, so an
- * `OceanSurfacePrimitive` renders nothing on WebGL — a documented no-op rather
- * than a fallback.
- *
- * References:
- *   - Jerry Tessendorf, "Simulating Ocean Water" (SIGGRAPH course notes) — the
- *     Phillips spectrum and the dispersion relation, implemented from the
- *     published equations.
- *   - gasgiant/FFT-Ocean (MIT, © 2020 Ivan Pensionerov), Popov72/OceanDemo
- *     (MIT, WGSL port) and BarthPaleologue/WebTide (MIT, © 2024 Barthélemy
- *     Paléologue) — the FFT butterfly and spectrum packing. See the
- *     Third-Party section of `LICENSE.md`. The sign and index conventions used
- *     here were CPU-validated against a brute-force IDFT before porting.
- *
+ * WebGPU FFT spectral ocean renderer (planar + ellipsoidal CDLOD).
+ * References: Tessendorf SIGGRAPH; gasgiant/FFT-Ocean, Popov72/OceanDemo, BarthPaleologue/WebTide (MIT; LICENSE.md).
  * @private
  */
 import { Cartesian3, EncodedCartesian3 } from "@cesium/core";
-import Pass from "../Pass.js";
-import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
 import OceanSurfaceWGSL from "../../Shaders/WebGPU/Ocean/OceanSurface.js";
 import {
   makeBindGroupLayout,
@@ -60,174 +26,67 @@ import {
   recordOceanComputeChain,
   resolveOceanIfftKernel,
   type OceanCache,
+  type OceanDrawState,
 } from "./WebGPUOceanComputeChain.js";
+import {
+  advanceAndWriteOceanMultiRateStep,
+  trackOceanMultiRateMotion,
+  type OceanPrimitiveLike,
+} from "./WebGPUOceanSpdAndMultiRate.js";
 import {
   isSceneFBMrtMode,
   makeSceneFBTargets,
 } from "./WebGPUSceneFBTargetHelpers.js";
 import { getAvailableFrameCommandEncoder } from "./WebGPUFrameCommandEncoder.js";
+import { dispatchOceanSpindriftAndWakes } from "./WebGPUOceanSpindriftAndWakes.js";
 import {
-  createEmptyOceanCache,
-  destroyOceanGpuHandles,
+  getOceanFragmentConstants,
   hasOceanRenderStateChanged,
+  isOceanShaderF16Active,
   rebuildOceanRenderPipelineState,
   reportOceanPipelineFailure,
-  teardownOceanCache,
+  resolveOceanSurfaceShaderSource,
+  shouldUploadVesselWakeBuffer,
+  tryResolveSubmergedRenderPipeline,
   type OceanLogContext,
 } from "./WebGPUOceanLifecycle.js";
+import { resolveSceneDepthStencil } from "./WebGPUDepthConfig.js";
 import {
-  CAMERA_UNIFORM_FLOATS,
-  OCEAN_UNIFORM_FLOATS,
-  packOceanCameraUniforms,
+  initializeOceanDraw,
+  prepareOceanRenderBindGroupAndCamera,
+  preparePlanarOceanDrawCommand,
+  writeOceanAtmoUniformBlock,
+} from "./WebGPUOceanPipelineSetup.js";
+import { dispatchUnderwaterVolumeGodRays } from "./WebGPUUnderwaterVolumePass.js";
+import { dispatchCoastalShallowWaterCompute } from "./WebGPUShallowWaterCompute.js";
+import {
+  createOceanGrid,
   packOceanViewAndRefractionTail,
-  rebuildOceanRenderBindGroup,
-  resolveOceanRefractionDepthView,
-  resolveOceanRenderBindGroup,
+  resolveOceanWindMacroScale,
 } from "./WebGPUOceanDrawUniforms.js";
+import {
+  getOceanViewResources,
+  selectOceanDraw,
+  markOceanEncoderUse,
+  destroyOceanOwner,
+  destroyOceanContextResources,
+  releaseOceanViewResources,
+} from "./WebGPUOceanOwnership.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
-// The simulation clock law. It lives beside the surface it belongs to rather
-// than here, so a node spec can execute it without standing up a device — the
-// same split `computeSeaLevelOffset` and `resolveCelestialReflection` already
-// make, and the same direction of import the globe's camera-UB packer uses for
-// `isUndergroundVisible`.
 import { resolveOceanSimulationSeconds } from "../../Scene/OceanSurfacePrimitive.js";
-import { OCEAN_VESSEL_WAKE_BUFFER_BYTES } from "../../Scene/OceanVesselWakePacker.js";
+import {
+  buildOceanCdlodPipelineDescriptor,
+  ensureOceanCdlodResources,
+  uploadAndConfigureOceanCdlodDraw,
+} from "./WebGPUOceanCdlod.js";
+import { applyOceanTierCoupling } from "./WebGPUOceanTierCoupling.js";
 import type {
   WebGPURenderPipelineCache,
   WebGPURenderPipelineDescriptor,
 } from "./WebGPURenderPipelineCache.js";
 
-interface OceanPrimitiveLike {
-  show?: boolean;
-  _enabled?: boolean;
-  _resolutionN?: number;
-  // spectrum params
-  _patchLength?: number;
-  _patchExtent?: number;
-  _gravity?: number;
-  _windDirX?: number;
-  _windDirZ?: number;
-  _windSpeed?: number;
-  _amplitude?: number;
-  _smallWave?: number;
-  _dirDamp?: number;
-  _choppiness?: number;
-  _heightScale?: number;
-  _foamThreshold?: number;
-  _foamScale?: number;
-  _foamStrength?: number;
-  _detailScale?: number;
-  _timeSpeed?: number;
-  /**
-   * The instant the wave phase counts from, a `JulianDate`. Undefined until
-   * the first frame that carries a scene time, which adopts it; a caller may
-   * pin it to make the surface reproducible across pages. Typed structurally
-   * rather than as the class, so this interface keeps its existing shape of
-   * describing the surface by the fields the renderer touches.
-   */
-  _simulationEpoch?: object;
-  _epochPinned?: boolean;
-  // per-frame anchor state (packed by the primitive)
-  _anchor?: Cartesian3;
-  _east?: Cartesian3;
-  _north?: Cartesian3;
-  _up?: Cartesian3;
-  _uvOffsetX?: number;
-  _uvOffsetY?: number;
-  _sunDirection?: Cartesian3;
-  _celestialEnable?: number;
-  _celestialResolvedRoughness?: number;
-  _celestialResolvedSunIntensity?: number;
-  _celestialSinAngularRadius?: number;
-  _celestialMoonDirection?: { x: number; y: number; z: number };
-  _celestialMoonPhase?: number;
-  _celestialResolvedMoonIntensity?: number;
-  _celestialMoonSinAngularRadius?: number;
-  _invRadius?: number;
-  _deepColor?: { x: number; y: number; z: number };
-  _shallowColor?: { x: number; y: number; z: number };
-  _bathymetryDepthM?: number;
-  _bathymetryJerlovType?: number;
-  _spectrumModel?: string;
-  _cascadeLengths?: ArrayLike<number>;
-  _cascadeUvOffsets?: ArrayLike<number>;
-  _foamDecayTau?: number;
-  _jonswapGamma?: number;
-  _jonswapFetchMeters?: number;
-  _directionalSpreadExponent?: number;
-  _vesselWakeData?: Float32Array;
-  _vesselWakeCount?: number;
-  _vesselWakeIntensity?: number;
-  _paramsDirty?: boolean;
-  /** "stockham" (default) or "pingpong"; see WebGPUOceanComputeChain.ts. */
-  _ifftKernel?: string;
-  _webgpuCache?: unknown;
-}
-
 const scratchAnchorEnc = { high: new Cartesian3(), low: new Cartesian3() };
 
-function createGrid(device: GPUDevice, cache: OceanCache): void {
-  const res = 200; // quads per side
-  const verts = new Float32Array((res + 1) * (res + 1) * 2);
-  let vi = 0;
-  for (let j = 0; j <= res; j++) {
-    const ty = (j / res) * 2.0 - 1.0;
-    const cdlodRadialY = Math.sign(ty) * (0.35 * Math.abs(ty) + 0.65 * ty * ty);
-    for (let i = 0; i <= res; i++) {
-      const tx = (i / res) * 2.0 - 1.0;
-      const cdlodRadialX =
-        Math.sign(tx) * (0.35 * Math.abs(tx) + 0.65 * tx * tx);
-      verts[vi++] = cdlodRadialX; // [-1.0, 1.0] radial CDLOD-graded
-      verts[vi++] = cdlodRadialY;
-    }
-  }
-  const indices = new Uint32Array(res * res * 6);
-  let ii = 0;
-  const stride = res + 1;
-  for (let j = 0; j < res; j++) {
-    for (let i = 0; i < res; i++) {
-      const a = j * stride + i;
-      const b = a + 1;
-      const c = a + stride;
-      const d = c + 1;
-      indices[ii++] = a;
-      indices[ii++] = c;
-      indices[ii++] = b;
-      indices[ii++] = b;
-      indices[ii++] = c;
-      indices[ii++] = d;
-    }
-  }
-  const vb = device.createBuffer({
-    label: "Ocean grid VB",
-    size: verts.byteLength,
-    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-  });
-  device.queue.writeBuffer(vb, 0, verts);
-  const ib = device.createBuffer({
-    label: "Ocean grid IB",
-    size: indices.byteLength,
-    usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-  });
-  device.queue.writeBuffer(ib, 0, indices);
-  cache.gridVertexBuffer = vb;
-  cache.gridIndexBuffer = ib;
-  cache.gridIndexCount = indices.length;
-}
-
-const GRID_VERTEX_LAYOUT: GPUVertexBufferLayout[] = [
-  {
-    arrayStride: 8,
-    stepMode: "vertex",
-    attributes: [{ shaderLocation: 0, offset: 0, format: "float32x2" }],
-  },
-];
-
-/**
- * Create the compute pipelines, asynchronously where the device allows.
- * A rejection logs once and leaves the cache in a terminal failed state; a
- * result from a superseded generation is dropped.
- */
 function requestComputePipelines(
   device: GPUDevice,
   descs: GPUComputePipelineDescriptor[],
@@ -244,6 +103,7 @@ function requestComputePipelines(
     cache.stockhamHPipeline = pipelines[6];
     cache.stockhamVPipeline = pipelines[7];
     cache.foamAdvectPipeline = pipelines[8] ?? null;
+    cache.spdMipPipeline = pipelines[9] ?? null;
     cache.computePipelinesReady = true;
   };
   if (typeof device.createComputePipelineAsync === "function") {
@@ -269,84 +129,15 @@ function requestComputePipelines(
   }
 }
 
-function buildOceanRenderPipelineDescriptor(
-  device: GPUDevice,
-  renderPipelineLayout: GPUPipelineLayout,
-  sceneFormat: GPUTextureFormat,
-  sampleCount: number,
-  logDepthActive: boolean,
-  mrtActive: boolean,
-): {
-  renderModule: GPUShaderModule;
-  renderPipelineDescriptor: WebGPURenderPipelineDescriptor;
-} {
-  const renderModule = getOceanShaderModuleCache(device).getOrCreate(
-    ShaderSourceId.OCEAN_SURFACE,
-    OceanSurfaceWGSL,
-    logDepthActive ? ShaderDefine.LOG_DEPTH : 0,
-    "Ocean surface",
-  );
-  const renderPipelineDescriptor: WebGPURenderPipelineDescriptor = {
-    name: `Ocean pipeline [${sceneFormat}/ms=${sampleCount}/mrt=${mrtActive ? 1 : 0}/ld=${logDepthActive ? 1 : 0}]`,
-    layout: renderPipelineLayout,
-    vertex: {
-      module: renderModule,
-      entryPoint: "vertexMain",
-      buffers: GRID_VERTEX_LAYOUT,
-    },
-    fragment: {
-      module: renderModule,
-      entryPoint: mrtActive ? "fragmentMainMrt" : "fragmentMain",
-      targets: makeSceneFBTargets(sceneFormat, {
-        translucent: true,
-        emitsGBuffer: mrtActive,
-      }),
-    },
-    primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
-      format: "depth24plus-stencil8",
-      depthWriteEnabled: true,
-      depthCompare: "less-equal",
-    },
-    multisample: sampleCount > 1 ? { count: sampleCount } : undefined,
-  };
-  return { renderModule, renderPipelineDescriptor };
-}
+const GRID_VERTEX_LAYOUT: GPUVertexBufferLayout[] = [
+  {
+    arrayStride: 8,
+    stepMode: "vertex",
+    attributes: [{ shaderLocation: 0, offset: 0, format: "float32x2" }],
+  },
+];
 
-function initializeOceanResources(
-  context: CesiumGraphicsContext,
-  device: GPUDevice,
-  cache: OceanCache,
-  sceneFormat: GPUTextureFormat,
-  sampleCount: number,
-  sceneGen: number,
-  logDepthActive: boolean,
-  mrtActive: boolean,
-): void {
-  cache.device = device;
-  cache.computeGeneration += 1;
-  cache.renderPipelineGeneration += 1;
-  cache.computePipelinesReady = false;
-  cache.computePipelinesFailed = false;
-  cache.renderPipeline = null;
-  cache.renderPipelineFailed = false;
-  cache.renderPipelineRequestPending = false;
-  cache.readyFrames = 0;
-  cache.hasValidBake = false;
-  cache.lastDispatchedTime = Number.NaN;
-  cache.activeFoamIndex = 0;
-  cache.command = null;
-
-  const computeDescs = createOceanComputeResources(device, cache);
-
-  requestComputePipelines(
-    device,
-    computeDescs,
-    cache,
-    context as unknown as OceanLogContext,
-  );
-
-  // ── Render pipeline & persistent render bind groups ──
+function createOceanRenderLayouts(device: GPUDevice, cache: OceanCache): void {
   cache.renderBindGroupLayout = makeBindGroupLayout(
     device,
     "Ocean render BGL",
@@ -371,46 +162,144 @@ function initializeOceanResources(
         viewDimension: "2d-array",
       }),
       storageBuffer(8, Stage.VERTEX_FRAGMENT, { readOnly: true }),
+      uniformBuffer(9, Stage.VERTEX_FRAGMENT),
+      textureEntry(10, Stage.VERTEX_FRAGMENT, { sampleType: "float" }),
+      textureEntry(11, Stage.VERTEX_FRAGMENT, { sampleType: "float" }),
+      textureEntry(14, Stage.VERTEX_FRAGMENT, { sampleType: "float" }),
+      textureEntry(15, Stage.VERTEX_FRAGMENT, { sampleType: "float" }),
     ],
   );
   cache.renderPipelineLayout = device.createPipelineLayout({
     bindGroupLayouts: [cache.renderBindGroupLayout],
   });
-  const { renderModule, renderPipelineDescriptor } =
-    buildOceanRenderPipelineDescriptor(
-      device,
-      cache.renderPipelineLayout,
-      sceneFormat,
-      sampleCount,
-      logDepthActive,
-      mrtActive,
-    );
+}
+
+function buildOceanRenderPipelineDescriptor(
+  device: GPUDevice,
+  renderPipelineLayout: GPUPipelineLayout,
+  sceneFormat: GPUTextureFormat,
+  sampleCount: number,
+  logDepthActive: boolean,
+  mrtActive: boolean,
+  useShaderF16 = false,
+): {
+  renderModule: GPUShaderModule;
+  renderPipelineDescriptor: WebGPURenderPipelineDescriptor;
+} {
+  const renderModule = getOceanShaderModuleCache(device).getOrCreate(
+    ShaderSourceId.OCEAN_SURFACE,
+    resolveOceanSurfaceShaderSource(OceanSurfaceWGSL, useShaderF16),
+    logDepthActive ? ShaderDefine.LOG_DEPTH : 0,
+    "Ocean surface",
+    useShaderF16 ? 1 : 0,
+  );
+  const baseDs: GPUDepthStencilState = {
+    format: "depth24plus-stencil8",
+    depthWriteEnabled: true,
+    depthCompare: "less-equal",
+  };
+  const resolvedDs = resolveSceneDepthStencil(device, baseDs);
+  const renderPipelineDescriptor: WebGPURenderPipelineDescriptor = {
+    name: `Ocean pipeline [${sceneFormat}/ms=${sampleCount}/mrt=${mrtActive ? 1 : 0}/ld=${logDepthActive ? 1 : 0}${useShaderF16 ? "/f16=1" : ""}]`,
+    layout: renderPipelineLayout,
+    vertex: {
+      module: renderModule,
+      entryPoint: "vertexMain",
+      buffers: GRID_VERTEX_LAYOUT,
+    },
+    fragment: {
+      module: renderModule,
+      entryPoint: mrtActive ? "fragmentMainMrt" : "fragmentMain",
+      ...(getOceanFragmentConstants(device, logDepthActive)
+        ? { constants: getOceanFragmentConstants(device, logDepthActive) }
+        : {}),
+      targets: makeSceneFBTargets(sceneFormat, {
+        translucent: true,
+        emitsGBuffer: mrtActive,
+      }),
+    },
+    primitive: { topology: "triangle-list", cullMode: "none" },
+    depthStencil:
+      resolvedDs && typeof resolvedDs.format === "string" ? resolvedDs : baseDs,
+    multisample: sampleCount > 1 ? { count: sampleCount } : undefined,
+  };
+  return { renderModule, renderPipelineDescriptor };
+}
+
+function initializeOceanResources(
+  context: CesiumGraphicsContext,
+  device: GPUDevice,
+  cache: OceanCache,
+  sceneFormat: GPUTextureFormat,
+  sampleCount: number,
+  sceneGen: number,
+  logDepthActive: boolean,
+  mrtActive: boolean,
+  wholeEarthCdlod = false,
+  useShaderF16 = false,
+): void {
+  cache.device = device;
+  cache.computeGeneration += 1;
+  cache.renderPipelineGeneration += 1;
+  cache.computePipelinesReady = false;
+  cache.computePipelinesFailed = false;
+  cache.renderPipeline = null;
+  cache.renderPipelineFailed = false;
+  cache.renderPipelineRequestPending = false;
+  cache.submergedRenderPipeline = cache.submergedRenderPipelineDescriptor =
+    null;
+  cache.submergedRenderPipelineRequestPending =
+    cache.submergedRenderPipelineFailed = false;
+  cache.readyFrames = 0;
+  cache.hasValidBake = false;
+  cache.lastDispatchedTime = Number.NaN;
+  cache.activeFoamIndex = 0;
+  cache.command = null;
+
+  const computeDescs = createOceanComputeResources(device, cache);
+
+  requestComputePipelines(
+    device,
+    computeDescs,
+    cache,
+    context as unknown as OceanLogContext,
+  );
+
+  // ── Render pipeline & persistent render bind groups ──
+  createOceanRenderLayouts(device, cache);
+  if (wholeEarthCdlod) {
+    ensureOceanCdlodResources(device, cache);
+  }
+  const { renderModule, renderPipelineDescriptor } = wholeEarthCdlod
+    ? buildOceanCdlodPipelineDescriptor(
+        device,
+        cache.cdlodPipelineLayout!,
+        sceneFormat,
+        sampleCount,
+        logDepthActive,
+        mrtActive,
+        useShaderF16,
+      )
+    : buildOceanRenderPipelineDescriptor(
+        device,
+        cache.renderPipelineLayout,
+        sceneFormat,
+        sampleCount,
+        logDepthActive,
+        mrtActive,
+        useShaderF16,
+      );
   cache.renderShaderModule = renderModule;
   cache.renderPipelineDescriptor = renderPipelineDescriptor;
 
-  createGrid(device, cache);
-  cache.cameraUniformBuffer = device.createBuffer({
-    label: "Ocean camera UB",
-    size: 256,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  });
-  cache.oceanUniformBuffer = device.createBuffer({
-    label: "Ocean UB",
-    size: OCEAN_UNIFORM_FLOATS * 4,
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  });
-  cache.vesselEmitterBuffer = device.createBuffer({
-    label: "Ocean vessel wakes",
-    size: OCEAN_VESSEL_WAKE_BUFFER_BYTES,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  });
-  rebuildOceanRenderBindGroup(device, cache, context as WebGPUContext);
-
+  createOceanGrid(device, cache);
   cache._scenePipelineFormat = sceneFormat;
   cache._msaaSamples = sampleCount;
   cache._pipelineFormatGeneration = sceneGen;
   cache._logDepthEnabled = logDepthActive;
   cache._mrtActive = mrtActive;
+  cache._wholeEarthCdlod = wholeEarthCdlod;
+  cache._useShaderF16 = useShaderF16;
   cache.initialized = true;
   cache.paramsDirty = true;
 }
@@ -418,7 +307,7 @@ function initializeOceanResources(
 function tryResolveRenderPipeline(
   device: GPUDevice,
   pipelineCache: WebGPURenderPipelineCache | null | undefined,
-  cache: OceanCache,
+  cache: OceanDrawState,
   context: OceanLogContext,
 ): boolean {
   if (cache.renderPipeline) {
@@ -431,7 +320,6 @@ function tryResolveRenderPipeline(
   if (!desc) {
     return false;
   }
-  // A result is applied only while this render generation is still current.
   const generation = cache.renderPipelineGeneration;
   const resolved = (p: GPURenderPipeline): void => {
     if (cache.renderPipelineGeneration !== generation) {
@@ -449,16 +337,17 @@ function tryResolveRenderPipeline(
     reportOceanPipelineFailure(context, desc.name ?? "Ocean render", error);
   };
   if (pipelineCache) {
+    if (cache.renderPipelineRequestPending) {
+      return false;
+    }
     const sync = pipelineCache.getPipelineSync(desc);
     if (sync) {
       cache.renderPipeline = sync;
       cache.renderPipelineRequestPending = false;
       return true;
     }
-    if (!cache.renderPipelineRequestPending) {
-      cache.renderPipelineRequestPending = true;
-      pipelineCache.getPipeline(desc).then(resolved).catch(failed);
-    }
+    cache.renderPipelineRequestPending = true;
+    pipelineCache.getPipeline(desc).then(resolved).catch(failed);
     return false;
   }
   const gpuDesc: GPURenderPipelineDescriptor = {
@@ -510,13 +399,36 @@ function updateWebGPUOcean(
     return;
   }
 
-  if (!p._webgpuCache) {
-    p._webgpuCache = createEmptyOceanCache(
-      new Float32Array(CAMERA_UNIFORM_FLOATS),
-      new Float32Array(OCEAN_UNIFORM_FLOATS),
-    );
+  const logicalView = (frameState as CesiumFrameState & { view?: object }).view;
+  const owner = getOceanViewResources(p, context, logicalView);
+  if (!owner) {
+    return;
   }
-  const cache = p._webgpuCache as OceanCache;
+  const elapsedSeconds = resolveOceanSimulationSeconds(p, frameState);
+  const availableEncoder = getAvailableFrameCommandEncoder(context);
+  // Independent GraphicsContexts may submit in either order. Once a device
+  // has multiple context owners, publish its FFT to their common queue before
+  // either reads it. A single context still records directly in the frame.
+  const frameEncoder =
+    owner.simulation.contextUsers.size === 1 ? availableEncoder : null;
+  const drawEncoder =
+    availableEncoder ?? (context as WebGPUContext).currentCommandEncoder;
+  const binding = selectOceanDraw(owner, drawEncoder, (candidate) => {
+    return (
+      elapsedSeconds !== undefined &&
+      !candidate.paramsDirty &&
+      candidate.hasValidBake &&
+      resolveOceanIfftKernel(p._ifftKernel) ===
+        candidate.lastDispatchedKernel &&
+      Math.abs(
+        elapsedSeconds * (p._timeSpeed ?? 1.0) - candidate.lastDispatchedTime,
+      ) <= 1.0e-6
+    );
+  });
+  const { draw, cache } = binding;
+  draw.logicalView = logicalView;
+  p._webgpuCache = cache;
+  cache._advanceMultiRate ??= advanceAndWriteOceanMultiRateStep;
 
   const ctxState = context as unknown as {
     scenePipelineFormat?: GPUTextureFormat;
@@ -534,11 +446,16 @@ function updateWebGPUOcean(
     frameState as unknown as { useLogDepth?: boolean },
   );
   const mrtActive = isSceneFBMrtMode();
+  const wholeEarthCdlod =
+    (p as { _effectiveWholeEarthCdlod?: boolean })._effectiveWholeEarthCdlod ===
+      true || p._wholeEarthCdlod === true;
+  const useShaderF16 = isOceanShaderF16Active(context, device);
+  applyOceanTierCoupling(
+    p as Parameters<typeof applyOceanTierCoupling>[0],
+    frameState,
+  );
 
-  if (!cache.initialized || cache.device !== device) {
-    if (cache.initialized || cache.device !== null) {
-      destroyOceanGpuHandles(cache);
-    }
+  if (!cache.initialized) {
     initializeOceanResources(
       context,
       device,
@@ -548,28 +465,49 @@ function updateWebGPUOcean(
       sceneGen,
       logDepthActive,
       mrtActive,
+      wholeEarthCdlod,
+      useShaderF16,
     );
-  } else if (
+  }
+  if (!draw.cameraUniformBuffer) {
+    initializeOceanDraw(context, device, cache, draw);
+  }
+  if (
     hasOceanRenderStateChanged(
-      cache,
+      draw,
       sceneFormat,
       sampleCount,
       sceneGen,
       logDepthActive,
       mrtActive,
+      wholeEarthCdlod,
+      useShaderF16,
     )
   ) {
-    const { renderModule, renderPipelineDescriptor } =
-      buildOceanRenderPipelineDescriptor(
-        device,
-        cache.renderPipelineLayout!,
-        sceneFormat,
-        sampleCount,
-        logDepthActive,
-        mrtActive,
-      );
+    if (wholeEarthCdlod) {
+      ensureOceanCdlodResources(device, cache);
+    }
+    const { renderModule, renderPipelineDescriptor } = wholeEarthCdlod
+      ? buildOceanCdlodPipelineDescriptor(
+          device,
+          cache.cdlodPipelineLayout!,
+          sceneFormat,
+          sampleCount,
+          logDepthActive,
+          mrtActive,
+          useShaderF16,
+        )
+      : buildOceanRenderPipelineDescriptor(
+          device,
+          cache.renderPipelineLayout!,
+          sceneFormat,
+          sampleCount,
+          logDepthActive,
+          mrtActive,
+          useShaderF16,
+        );
     rebuildOceanRenderPipelineState(
-      cache,
+      draw,
       renderModule,
       renderPipelineDescriptor,
       sceneFormat,
@@ -577,27 +515,43 @@ function updateWebGPUOcean(
       sceneGen,
       logDepthActive,
       mrtActive,
+      wholeEarthCdlod,
+      useShaderF16,
     );
+    cache._wholeEarthCdlod = wholeEarthCdlod;
+    cache._useShaderF16 = useShaderF16;
   }
 
-  if (cache.computePipelinesFailed || cache.renderPipelineFailed) {
+  if (
+    draw !== cache &&
+    !draw.renderPipeline &&
+    cache.renderPipeline &&
+    !hasOceanRenderStateChanged(
+      cache,
+      sceneFormat,
+      sampleCount,
+      sceneGen,
+      logDepthActive,
+      mrtActive,
+      wholeEarthCdlod,
+      useShaderF16,
+    )
+  ) {
+    draw.renderPipeline = cache.renderPipeline;
+  }
+  if (cache.computePipelinesFailed || draw.renderPipelineFailed) {
     // Terminal until a re-initialisation; the one error was already logged.
     return;
   }
   const renderReady = tryResolveRenderPipeline(
     device,
     ctxState.webgpuPipelineCache ?? null,
-    cache,
+    draw,
     context as unknown as OceanLogContext,
   );
   if (!renderReady || !cache.computePipelinesReady) {
     return;
   }
-
-  // The sleep decision (orbit above 15 km, submerged below 80 m) is made once,
-  // in OceanSurfacePrimitive.update, against the height above the sea surface;
-  // the primitive returns before this renderer runs, so there is no second
-  // predicate here.
 
   // ── Resolve 3-cascade domain lengths [250, 42, 7] m & simulation clock ──
   const patchLength = p._patchLength ?? DEFAULT_CASCADE_LENGTHS[0];
@@ -619,13 +573,21 @@ function updateWebGPUOcean(
       : DEFAULT_CASCADE_LENGTHS[2];
   const gravity = p._gravity ?? 9.81;
   const bake = cache.paramsDirty || p._paramsDirty === true;
+  trackOceanMultiRateMotion(
+    cache,
+    p,
+    (
+      context.uniformState as unknown as {
+        cameraPosition?: { x: number; y: number; z: number };
+      }
+    )?.cameraPosition,
+  );
 
   // Wave phase advances with SCENE time (`frameState.time`), not with the
   // render loop. When `frameState.time` is absent on an off-frame or direct
   // update, phase continues from `cache.simulationSeconds` by one nominal 60 Hz
   // step. When `frameState.time` is present and unchanged after a completed
   // bake, the compute pass is skipped completely (`0` passes, `0` dispatches).
-  const elapsedSeconds = resolveOceanSimulationSeconds(p, frameState);
   cache.simulationSeconds =
     elapsedSeconds !== undefined
       ? elapsedSeconds
@@ -639,8 +601,24 @@ function updateWebGPUOcean(
     cache.lastDispatchedKernel === activeKernel &&
     elapsedSeconds !== undefined &&
     Math.abs(time - cache.lastDispatchedTime) <= 1.0e-6;
+  const skipHighOrbitFft =
+    wholeEarthCdlod &&
+    p._fftComputeActive === false &&
+    Boolean(cache.hasValidBake);
 
-  if (!pausedSceneTime) {
+  if (!pausedSceneTime && !skipHighOrbitFft) {
+    let firstLayer = 0;
+    let activeLayers = CASCADE_COUNT;
+    if (cache._advanceMultiRate) {
+      ({ firstLayer, activeLayers } = cache._advanceMultiRate(
+        device,
+        cache,
+        p,
+        activeKernel,
+        bake,
+      ));
+    }
+
     if (bake) {
       const initBuf = new ArrayBuffer(80);
       const iu = new Uint32Array(initBuf);
@@ -657,12 +635,17 @@ function updateWebGPUOcean(
       iff[9] = p._dirDamp ?? 0.15;
       iff[10] = p._bathymetryDepthM ?? 0.0;
       iu[11] = p._spectrumModel === "phillips" ? 0 : 1;
+      if (p._spectrumModel === "hasselmann") {
+        iu[11] = 2;
+      }
       iff[12] = cL0;
       iff[13] = cL1;
       iff[14] = cL2;
       iff[15] = p._jonswapGamma ?? 3.3;
       iff[16] = p._jonswapFetchMeters ?? 100000.0;
       iff[17] = p._directionalSpreadExponent ?? 12.0;
+      iff[18] = Math.max(0.0, Math.min(1.0, p._standingWaveRatio ?? 0.0));
+      iff[19] = p._youngSeaGain ?? 1.0;
       device.queue.writeBuffer(cache.initParamsBuffer!, 0, initBuf);
       device.queue.writeBuffer(
         cache.twiddleParamsBuffer!,
@@ -677,7 +660,7 @@ function updateWebGPUOcean(
     const tf =
       cache.timeParamsF32 ?? (cache.timeParamsF32 = new Float32Array(timeBuf));
     tu[0] = N;
-    tu[1] = CASCADE_COUNT;
+    tu[1] = activeLayers;
     tf[2] = cL0;
     tf[3] = gravity;
     tf[4] = time;
@@ -685,6 +668,7 @@ function updateWebGPUOcean(
     tf[6] = cL0;
     tf[7] = cL1;
     tf[8] = cL2;
+    tu[9] = firstLayer;
     device.queue.writeBuffer(cache.timeParamsBuffer!, 0, timeBuf);
 
     const mergeBuf = cache.mergeParamsScratch!;
@@ -701,10 +685,11 @@ function updateWebGPUOcean(
     mf[4] = p._heightScale ?? 1.0;
     mf[5] = p._foamThreshold ?? 0.6;
     mf[6] = p._foamScale ?? 1.2;
-    mf[7] = CASCADE_COUNT;
+    mf[7] = activeLayers;
     mf[8] = cL0;
     mf[9] = cL1;
     mf[10] = cL2;
+    mu[11] = firstLayer;
     device.queue.writeBuffer(cache.mergeParamsBuffer!, 0, mergeBuf);
 
     const foamBuf = cache.foamAdvectParamsScratch!;
@@ -733,12 +718,30 @@ function updateWebGPUOcean(
     ff[9] = cL1;
     ff[10] = cL2;
     fu[11] = bake ? 1 : 0;
+    if (foamBuf.byteLength >= 64) {
+      fu[12] = firstLayer;
+      const lt = cache.lastLayerFoamTime;
+      for (let l = 0; l < CASCADE_COUNT; l++) {
+        const prevT = lt ? lt[l] : Number.NaN;
+        const fresh = bake || !Number.isFinite(prevT);
+        const upd = fresh || l >= firstLayer;
+        ff[13 + l] = !lt
+          ? advectDt
+          : fresh
+            ? FALLBACK_FRAME_SECONDS
+            : upd
+              ? Math.max(0.0, Math.min(1.0, Math.abs(time - prevT)))
+              : 0.0;
+        if (lt && upd) {
+          lt[l] = time;
+        }
+      }
+    }
     device.queue.writeBuffer(cache.foamAdvectParamsBuffer!, 0, foamBuf);
   }
 
   // ── Compute chain ──
-  if (!pausedSceneTime) {
-    const frameEncoder = getAvailableFrameCommandEncoder(context);
+  if (!pausedSceneTime && !skipHighOrbitFft) {
     const enc =
       frameEncoder ?? device.createCommandEncoder({ label: "Ocean compute" });
     const computePass = enc.beginComputePass(
@@ -760,90 +763,73 @@ function updateWebGPUOcean(
   }
 
   cache.frameNumber++;
-  cache.readyFrames = (cache.readyFrames ?? 0) + 1;
-  const warmupT = Math.min(1.0, cache.readyFrames / 45.0);
+  draw.readyFrames = (draw.readyFrames ?? 0) + 1;
+  const warmupT = Math.min(1.0, draw.readyFrames / 45.0);
   const warmupRamp = warmupT * warmupT * (3.0 - 2.0 * warmupT);
   const effectiveWarmup = p._epochPinned ? 1.0 : warmupRamp;
 
-  if (cache.vesselEmitterBuffer && p._vesselWakeData) {
-    device.queue.writeBuffer(
-      cache.vesselEmitterBuffer,
-      0,
-      p._vesselWakeData as Float32Array<ArrayBuffer>,
-    );
+  if (draw.vesselEmitterBuffer && p._vesselWakeData) {
+    if (
+      draw !== cache ||
+      shouldUploadVesselWakeBuffer(
+        cache,
+        p._vesselWakeData,
+        p._vesselWakeCount,
+        12,
+      )
+    ) {
+      device.queue.writeBuffer(
+        draw.vesselEmitterBuffer,
+        0,
+        p._vesselWakeData as Float32Array<ArrayBuffer>,
+      );
+    }
   }
 
-  // ── Render bind group (rebuilt only when live backdrop/depth views rotate) ──
+  // ── Render bind group (rebuilt only when live backdrop/depth/shadow views rotate) ──
   const wgpuContext = context as WebGPUContext;
-  if (
-    cache._lastRefractionView !== (wgpuContext._refractionSceneView ?? null) ||
-    cache._lastGlobeDepthView !== resolveOceanRefractionDepthView(wgpuContext)
-  ) {
-    cache.renderBindGroup = null;
-    cache.renderBindGroups = [null, null];
-  }
-  const activeFoam: 0 | 1 = cache.activeFoamIndex === 1 ? 1 : 0;
-  cache.renderBindGroup = cache.renderBindGroups[activeFoam];
-  if (!cache.renderBindGroup) {
-    rebuildOceanRenderBindGroup(device, cache, wgpuContext);
-  }
-
-  // ── Camera uniforms (RTE) ──
-  const us = context.uniformState;
-  const cd = cache.cameraUniformData;
-  packOceanCameraUniforms(us, wgpuContext, cd);
-  device.queue.writeBuffer(cache.cameraUniformBuffer!, 0, cd);
-
-  // ── Ocean uniforms ──
-  const od = cache.oceanUniformData;
+  const submergedDepthM = Math.max(0.0, p._cameraSubmergedDepthM ?? 0.0);
+  draw._submergedDepthM = submergedDepthM;
+  cache._submergedDepthM = submergedDepthM;
+  dispatchUnderwaterVolumeGodRays(device, cache, wgpuContext, p);
+  dispatchCoastalShallowWaterCompute(device, cache, wgpuContext, p);
+  dispatchOceanSpindriftAndWakes(device, cache, wgpuContext, p, frameState);
+  draw._atmoSource = p;
+  cache._atmoSource = p;
+  cache.coastalNightGlowIntensity = p._coastalNightGlowIntensity ?? 0.0;
+  prepareOceanRenderBindGroupAndCamera(device, cache, wgpuContext, draw);
+  const od = draw.oceanUniformData;
+  const set4 = (
+    o: number,
+    v: { x: number; y: number; z: number },
+    w: number,
+  ): void => {
+    od[o] = v.x;
+    od[o + 1] = v.y;
+    od[o + 2] = v.z;
+    od[o + 3] = w;
+  };
   EncodedCartesian3.fromCartesian(p._anchor!, scratchAnchorEnc);
-  od[0] = scratchAnchorEnc.high.x;
-  od[1] = scratchAnchorEnc.high.y;
-  od[2] = scratchAnchorEnc.high.z;
-  od[3] = 0;
-  od[4] = scratchAnchorEnc.low.x;
-  od[5] = scratchAnchorEnc.low.y;
-  od[6] = scratchAnchorEnc.low.z;
-  od[7] = 0;
-  const east = p._east!;
-  const north = p._north!;
-  const up = p._up!;
-  const patchExtent = p._patchExtent ?? 3000.0;
-  od[8] = east.x;
-  od[9] = east.y;
-  od[10] = east.z;
-  od[11] = patchExtent;
-  od[12] = north.x;
-  od[13] = north.y;
-  od[14] = north.z;
-  od[15] = p._invRadius ?? 1.0 / 6371000.0;
-  od[16] = up.x;
-  od[17] = up.y;
-  od[18] = up.z;
-  od[19] = patchLength;
-  const sun = p._sunDirection ?? { x: 0, y: 0, z: 1 };
-  od[20] = sun.x;
-  od[21] = sun.y;
-  od[22] = sun.z;
-  od[23] = (p._foamStrength ?? 1.0) * effectiveWarmup;
-  const deep = p._deepColor ?? { x: 0.02, y: 0.08, z: 0.13 };
-  od[24] = deep.x;
-  od[25] = deep.y;
-  od[26] = deep.z;
-  od[27] = 70000.0; // waveFadeNear
-  const shallow = p._shallowColor ?? { x: 0.05, y: 0.22, z: 0.32 };
-  od[28] = shallow.x;
-  od[29] = shallow.y;
-  od[30] = shallow.z;
-  od[31] = 1.0e6; // waveFadeFar
+  const windX = (p._windSpeed ?? 0.0) > 1.0e-4 ? (p._windDirX ?? 0.0) : 0.0;
+  const windZ = (p._windSpeed ?? 0.0) > 1.0e-4 ? (p._windDirZ ?? 0.0) : 0.0;
+  const wLen = Math.hypot(windX, windZ);
+  const wScale = resolveOceanWindMacroScale(p, wLen);
+  set4(0, scratchAnchorEnc.high, wLen > 1.0e-6 ? windX * wScale : 0.0);
+  set4(4, scratchAnchorEnc.low, wLen > 1.0e-6 ? windZ * wScale : 0.0);
+  set4(8, p._east!, p._patchExtent ?? 3000.0);
+  set4(12, p._north!, p._invRadius ?? 1.0 / 6371000.0);
+  set4(16, p._up!, patchLength);
+  set4(
+    20,
+    p._sunDirection ?? { x: 0, y: 0, z: 1 },
+    (p._foamStrength ?? 1.0) * effectiveWarmup,
+  );
+  set4(24, p._deepColor ?? { x: 0.02, y: 0.08, z: 0.13 }, 70000.0);
+  set4(28, p._shallowColor ?? { x: 0.05, y: 0.22, z: 0.32 }, 1.0e6);
   od[32] = p._uvOffsetX ?? 0.0;
   od[33] = p._uvOffsetY ?? 0.0;
-  od[34] = 1.0 / N; // texelSize
+  od[34] = 1.0 / N;
   od[35] = (p._detailScale ?? 1.0) * effectiveWarmup;
-  // Celestial-reflection tail. The primitive resolves these ahead of the
-  // backend branch and publishes all four as exactly 0 while the reflection
-  // is off, which is what the tail held before the feature existed -- so an
-  // off ocean writes byte-identical uniform data.
   od[36] = p._celestialEnable ?? 0.0;
   od[37] = p._celestialResolvedRoughness ?? 0.0;
   od[38] = p._celestialResolvedSunIntensity ?? 0.0;
@@ -857,7 +843,7 @@ function updateWebGPUOcean(
   od[45] = p._celestialMoonSinAngularRadius ?? 0.0;
   od[46] = p._bathymetryDepthM ?? 0.0;
   od[47] = p._bathymetryJerlovType ?? 0.0;
-  packOceanViewAndRefractionTail(us, wgpuContext, od);
+  packOceanViewAndRefractionTail(context.uniformState, wgpuContext, od, cache);
   od[64] = cL0;
   od[65] = cL1;
   od[66] = cL2;
@@ -865,58 +851,80 @@ function updateWebGPUOcean(
   od[68] = p._vesselWakeCount ?? 0.0;
   od[69] = (p._vesselWakeIntensity ?? 0.0) * effectiveWarmup;
   od[70] = cache.simulationSeconds;
-  od[71] = 0.0;
-  // Cascades 1 and 2 sample at their own tile length plus their own carried
-  // phase (east, north each), and the primitive carries the anchor frame to
-  // the new anchor by parallel transport, so the anchor rebase moves none of
-  // them at a fixed sea point at any latitude.
+  od[71] = wholeEarthCdlod ? (p._hullExclusionCount ?? 0.0) : 0.0;
   const cascadeUv = p._cascadeUvOffsets;
   od[72] = cascadeUv?.[0] ?? 0.0;
   od[73] = cascadeUv?.[1] ?? 0.0;
   od[74] = cascadeUv?.[2] ?? 0.0;
   od[75] = cascadeUv?.[3] ?? 0.0;
-  device.queue.writeBuffer(cache.oceanUniformBuffer!, 0, od);
+  device.queue.writeBuffer(draw.oceanUniformBuffer!, 0, od);
+  writeOceanAtmoUniformBlock(device, cache, wgpuContext, draw, p);
 
   // ── Draw command ──
-  if (!cache.command) {
-    cache.command = new WebGPUDrawCommand({
-      pipeline: cache.renderPipeline!,
-      bindGroups: [cache.renderBindGroup!],
-      bindGroupResolvers: [
-        () => resolveOceanRenderBindGroup(device, cache, wgpuContext),
-      ],
-      vertexBuffers: [cache.gridVertexBuffer!],
-      indexBuffer: cache.gridIndexBuffer!,
-      indexFormat: "uint32",
-      indexCount: cache.gridIndexCount,
-      instanceCount: 1,
-      pass: Pass.OPAQUE,
-      _isOceanSurface: true,
-    });
+  const activePipeline =
+    submergedDepthM > 0.05
+      ? (tryResolveSubmergedRenderPipeline(
+          device,
+          ctxState.webgpuPipelineCache ?? null,
+          cache,
+          context as unknown as OceanLogContext,
+          draw,
+        ) ?? draw.renderPipeline!)
+      : draw.renderPipeline!;
+  if (wholeEarthCdlod) {
+    const cdlodCmd = uploadAndConfigureOceanCdlodDraw(
+      device,
+      cache,
+      wgpuContext,
+      p._cdlodNodeData,
+      p._cdlodLeafCount ?? 0,
+      p._hullExclusionData,
+      {
+        gpuIndirectCull: p._gpuIndirectCull === true,
+        frameState,
+        occupancyTexture: p._cdlodOccupancyTexture,
+        renderPipelineOverride: activePipeline,
+        hullExclusionCount: p._hullExclusionCount,
+      },
+      draw,
+    );
+    if (cdlodCmd) {
+      markOceanEncoderUse(
+        binding,
+        context,
+        drawEncoder,
+        !pausedSceneTime && !skipHighOrbitFft && !!frameEncoder,
+      );
+      frameState.oceanFftActive = true;
+      frameState.commandList.push(cdlodCmd);
+    }
+    return;
   }
-  const command = cache.command;
-  command.pipeline = cache.renderPipeline!;
-  command.bindGroups[0] = cache.renderBindGroup!;
-  command.bindGroup = command.bindGroups[0];
-  command.bindGroupResolvers = [
-    () => resolveOceanRenderBindGroup(device, cache, wgpuContext),
-  ];
-  command.boundingVolume = undefined;
-  command.cull = false;
-  command._isOceanSurface = true;
+  const command = preparePlanarOceanDrawCommand(
+    device,
+    cache,
+    wgpuContext,
+    draw,
+    activePipeline,
+  );
+  markOceanEncoderUse(
+    binding,
+    context,
+    drawEncoder,
+    !pausedSceneTime && !skipHighOrbitFft && !!frameEncoder,
+  );
   frameState.oceanFftActive = true;
   frameState.commandList.push(command);
 }
 
 function destroyWebGPUOceanResources(primObj: unknown): void {
-  const p = primObj as OceanPrimitiveLike;
-  const cache = p._webgpuCache as OceanCache | undefined;
-  if (!cache) {
-    return;
-  }
-  teardownOceanCache(cache);
-  p._webgpuCache = undefined;
+  destroyOceanOwner(primObj as OceanPrimitiveLike);
 }
 
-export { updateWebGPUOcean, destroyWebGPUOceanResources };
+export {
+  updateWebGPUOcean,
+  destroyWebGPUOceanResources,
+  destroyOceanContextResources,
+  releaseOceanViewResources,
+};
 export default { updateWebGPUOcean, destroyWebGPUOceanResources };

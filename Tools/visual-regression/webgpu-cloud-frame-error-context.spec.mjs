@@ -75,6 +75,9 @@ export function isPreparedCloudFrameOutcome() {
   return false;
 }
 export function publishResolvedCloudFrameIbl() {}
+export function resolveEnvironmentalFullscreenStages() {
+  return Object.freeze({ fog: false, clouds: true, ssr: false, outlines: false });
+}
 `;
 
 const COMPOSITOR_STUB = `

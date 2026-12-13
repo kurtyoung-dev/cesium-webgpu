@@ -8,13 +8,14 @@ import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
  * over every visible screen-space point and runs a greedy range-query merge —
  * an O(N log N) build plus many range queries that don't scale to tens of
  * thousands of markers. This helper replaces the index-build + neighbour
- * bucketing with a single GPU compute pass (`EntityClusterGridGPU.wgsl`, owned
- * by `WebGPUEntityClusterDispatcher`): every visible point is hashed into a
- * uniform screen-space grid whose cell edge equals the merge radius
- * (pixelRange) and the per-cell occupancy + a per-cell representative point
- * index are accumulated atomically. The (sequential) representative-selection +
- * 3×3-neighbourhood merge then runs here on the CPU, but over the reduced set
- * of non-empty cells rather than every point.
+ * bucketing with a four-stage GPU compute pass (`EntityClusterGridGPU.wgsl`,
+ * owned by `WebGPUEntityClusterDispatcher`): every visible point is hashed into
+ * a uniform screen-space grid whose cell edge equals the merge radius
+ * (`pixelRange`), per-cell occupancy and representative indices are accumulated
+ * atomically, and bounded 3x3 neighborhood union-find + root path compression
+ * aggregate merged cell clusters on the GPU. The compact cell-root and cluster
+ * count arrays are then read back to select cluster representatives and emit
+ * billboards/labels/points on the CPU.
  *
  * Backend agnosticism: this module is consulted from EntityCluster.js only
  * through `context.getFeatureRenderer(ENTITY_CLUSTER_GPU)` — when the renderer
@@ -29,8 +30,9 @@ import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
  * matches the current visible-point count and its `pixelRange` matches — any
  * mismatch falls back to the CPU path for that frame and re-requests.
  *
- * A fully-GPU parallel merge (union-find over the grid, no readback) is a
- * documented follow-up, not yet built.
+ * Fully GPU-resident cluster centroid emission without `mapAsync` readback
+ * remains an optional future extension beyond this hybrid GPU union-find /
+ * CPU billboard-emission split.
  *
  * @private
  * @module EntityClusterGPU
@@ -165,6 +167,8 @@ function requestGrid(entityCluster, points, pixelRange) {
         cellCounts: grid.cellCounts,
         cellRep: grid.cellRep,
         pointCellId: grid.pointCellId,
+        cellClusterRoot: grid.cellClusterRoot,
+        clusterCounts: grid.clusterCounts,
       };
       // The declutter that produced these points already drew; request a
       // re-render so the fresh grid is consumed on the next frame.
@@ -233,7 +237,173 @@ function clusterWithGrid(
   const cellCounts = grid.cellCounts;
   const cellRep = grid.cellRep;
   const pointCellId = grid.pointCellId;
+  const cellClusterRoot = grid.cellClusterRoot;
+  const clusterCounts = grid.clusterCounts;
   const numCells = cellCounts.length;
+
+  // Fast path: when the GPU union-find pass resolved `cellClusterRoot` and
+  // `clusterCounts`, prune isolated sub-threshold roots in O(1) and iteratively
+  // form pixelRange-gated clusters across each active GPU root's merged cells
+  // and 3x3 cell neighborhood.
+  if (
+    defined(cellClusterRoot) &&
+    defined(clusterCounts) &&
+    cellClusterRoot.length === numCells
+  ) {
+    const gpuMembersByCell = new Map();
+    const cellsByRoot = new Map();
+    for (let i = 0; i < points.length; i++) {
+      const cellId = pointCellId[i];
+      if (cellId === EMPTY || cellId >= numCells) {
+        continue;
+      }
+      let cellArr = gpuMembersByCell.get(cellId);
+      if (!defined(cellArr)) {
+        cellArr = [];
+        gpuMembersByCell.set(cellId, cellArr);
+        const root = cellClusterRoot[cellId];
+        const resolvedRoot = root !== EMPTY && root < numCells ? root : cellId;
+        if (clusterCounts[resolvedRoot] >= minimumClusterSize) {
+          let rootCells = cellsByRoot.get(resolvedRoot);
+          if (!defined(rootCells)) {
+            rootCells = [];
+            cellsByRoot.set(resolvedRoot, rootCells);
+          }
+          rootCells.push(cellId);
+        }
+      }
+      cellArr.push(i);
+    }
+
+    const gpuClusters = [];
+    const gpuCentroidScratch = new Cartesian3();
+    const gpuMergeRadius = Math.max(pixelRange, 1.0);
+    const gpuMergeRadiusSq = gpuMergeRadius * gpuMergeRadius;
+    const gpuClaimed = new Uint8Array(points.length);
+    const gpuSeedTried = new Uint8Array(points.length);
+    const sortedRoots = Array.from(cellsByRoot.keys()).sort(function (a, b) {
+      return a - b;
+    });
+
+    for (let r = 0; r < sortedRoots.length; r++) {
+      const rootCell = sortedRoots[r];
+      const ownedCells = cellsByRoot.get(rootCell);
+      if (!defined(ownedCells) || ownedCells.length === 0) {
+        continue;
+      }
+      while (true) {
+        let seedIdx = -1;
+        const rootRep = cellRep[rootCell];
+        if (
+          rootRep !== EMPTY &&
+          rootRep < points.length &&
+          !gpuClaimed[rootRep] &&
+          !gpuSeedTried[rootRep] &&
+          defined(points[rootRep]?.coord)
+        ) {
+          seedIdx = rootRep;
+        } else {
+          for (let oc = 0; oc < ownedCells.length && seedIdx < 0; oc++) {
+            const members = gpuMembersByCell.get(ownedCells[oc]);
+            if (!defined(members)) {
+              continue;
+            }
+            for (let m = 0; m < members.length; m++) {
+              const cand = members[m];
+              if (!gpuClaimed[cand] && !gpuSeedTried[cand]) {
+                seedIdx = cand;
+                break;
+              }
+            }
+          }
+        }
+        if (seedIdx < 0) {
+          break;
+        }
+        gpuSeedTried[seedIdx] = 1;
+
+        const seedCoord = points[seedIdx]?.coord;
+        const seedCell =
+          pointCellId[seedIdx] !== EMPTY && pointCellId[seedIdx] < numCells
+            ? pointCellId[seedIdx]
+            : rootCell;
+        const seedCol = seedCell % gridCols;
+        const seedRow = (seedCell - seedCol) / gridCols;
+        const visitedCells = new Set(ownedCells);
+        for (let dr = -1; dr <= 1; dr++) {
+          const nr = seedRow + dr;
+          if (nr < 0) {
+            continue;
+          }
+          for (let dc = -1; dc <= 1; dc++) {
+            const nc = seedCol + dc;
+            if (nc < 0 || nc >= gridCols) {
+              continue;
+            }
+            const nId = nr * gridCols + nc;
+            if (nId < numCells) {
+              visitedCells.add(nId);
+            }
+          }
+        }
+
+        const accepted = [seedIdx];
+        for (const nId of visitedCells) {
+          const arr = gpuMembersByCell.get(nId);
+          if (!defined(arr)) {
+            continue;
+          }
+          for (let m = 0; m < arr.length; m++) {
+            const mi = arr[m];
+            if (mi === seedIdx || gpuClaimed[mi]) {
+              continue;
+            }
+            if (defined(seedCoord)) {
+              const mc = points[mi]?.coord;
+              if (defined(mc)) {
+                const dx = mc.x - seedCoord.x;
+                const dy = mc.y - seedCoord.y;
+                if (dx * dx + dy * dy > gpuMergeRadiusSq) {
+                  continue;
+                }
+              }
+            }
+            accepted.push(mi);
+          }
+        }
+
+        if (accepted.length < minimumClusterSize) {
+          continue;
+        }
+
+        gpuCentroidScratch.x = 0;
+        gpuCentroidScratch.y = 0;
+        gpuCentroidScratch.z = 0;
+        const ids = [];
+        for (let m = 0; m < accepted.length; m++) {
+          const accIdx = accepted[m];
+          gpuClaimed[accIdx] = 1;
+          const p = points[accIdx];
+          const item = p.collection.get(p.index);
+          Cartesian3.add(item.position, gpuCentroidScratch, gpuCentroidScratch);
+          ids.push(item.id);
+          p.clustered = true;
+        }
+        Cartesian3.multiplyByScalar(
+          gpuCentroidScratch,
+          1.0 / accepted.length,
+          gpuCentroidScratch,
+        );
+        gpuClusters.push({
+          position: Cartesian3.clone(gpuCentroidScratch),
+          ids: ids,
+          numPoints: accepted.length,
+        });
+      }
+    }
+
+    return gpuClusters;
+  }
 
   // Bucket point indices by cell so the merge can read members directly.
   // membersByCell is a sparse map cellId -> number[] (only non-empty cells).

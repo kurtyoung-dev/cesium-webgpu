@@ -27,6 +27,9 @@
 
 /// <reference types="@webgpu/types" />
 
+import { isDeviceReverseZ } from "./WebGPUDeviceInvalidationBus.js";
+import { getTransientAttachmentUsageBit } from "./WebGPUDeviceRuntimeCapabilities.js";
+
 /**
  * Options for creating an HDR render target.
  */
@@ -139,7 +142,7 @@ export class WebGPUHDRRenderTarget {
         GPUTextureUsage.RENDER_ATTACHMENT |
         GPUTextureUsage.TEXTURE_BINDING |
         GPUTextureUsage.COPY_SRC,
-      sampleCount: this._sampleCount > 1 ? 1 : 1, // Resolve target is always 1
+      sampleCount: 1,
       label: `${this._label} Color (${this._format})`,
     });
     this._colorView = this._colorTexture.createView({
@@ -148,10 +151,11 @@ export class WebGPUHDRRenderTarget {
 
     // MSAA texture if needed
     if (this._sampleCount > 1) {
+      const transientBit = getTransientAttachmentUsageBit(this._device);
       this._msaaTexture = this._device.createTexture({
         size: { width: this._width, height: this._height },
         format: this._format,
-        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | transientBit,
         sampleCount: this._sampleCount,
         label: `${this._label} MSAA (${this._sampleCount}x)`,
       });
@@ -211,7 +215,7 @@ export class WebGPUHDRRenderTarget {
           resolveTarget: this._colorView!,
           clearValue: clear,
           loadOp: "clear" as GPULoadOp,
-          storeOp: "store" as GPUStoreOp,
+          storeOp: "discard" as GPUStoreOp,
         }
       : {
           view: this._colorView!,
@@ -226,9 +230,10 @@ export class WebGPUHDRRenderTarget {
     };
 
     if (this._depthView) {
+      const clearDepth = isDeviceReverseZ(this._device) ? 0.0 : 1.0;
       desc.depthStencilAttachment = {
         view: this._depthView,
-        depthClearValue: 1.0,
+        depthClearValue: clearDepth,
         depthLoadOp: "clear",
         depthStoreOp: "store",
         stencilClearValue: 0,
@@ -279,6 +284,14 @@ export class WebGPUHDRRenderTarget {
   /** Height */
   get height(): number {
     return this._height;
+  }
+
+  get sampleCount(): number {
+    return this._sampleCount;
+  }
+
+  get isSingleSample(): boolean {
+    return this._sampleCount <= 1;
   }
 
   /** Whether this target uses the compact rg11b10 format */

@@ -51,7 +51,7 @@ holds.
 > **CLOSED — stamped 2026-08-09, handover audit FIX 31.** The network pass at
 > Batch 965 established mulberry32 as **EXPLICIT CC0**, so **no replacement is
 > needed** and no maintainer answer is outstanding. The "provenance
-> unestablishable offline" framing below is the *pre-closure* state, retained
+> unestablishable offline" framing below is the _pre-closure_ state, retained
 > for the reasoning; it fell to going online, not to a ruling.
 
 **What was found.** Lines 13-22 are a verbatim copy of Tommy Ettinger's
@@ -64,20 +64,20 @@ archive and is therefore out of scope.
 **Source of truth attempted.** No licence text for this snippet exists anywhere
 in the repository: the function carries no notice, no dependency in
 `node_modules` vendors it, and the author's gist is not mirrored here. The
-generator is widely redistributed as public-domain work, but *widely
-redistributed* is not a grant, and this batch does not assert one it has not
+generator is widely redistributed as public-domain work, but _widely
+redistributed_ is not a grant, and this batch does not assert one it has not
 read.
 
 **Determination.** Provenance is recorded in the `# Third-Party Code` section of
 both `LICENSE.md` files under **Mulberry32 pseudo-random generator**, with the
 notice status stated as unresolved. The code is unchanged.
 
-**Exact question for the maintainer.** *Does
+**Exact question for the maintainer.** _Does
 <https://gist.github.com/tommyettinger/46a874533244883189143505d203312c> carry a
 public-domain, CC0 or other explicit grant in its text or its comments? If yes,
 paste that sentence and the entry converts to a normal notice. If no — or if the
 gist is silent, which under GitHub's terms leaves it all-rights-reserved — the
-cheaper closure is to replace the function.*
+cheaper closure is to replace the function._
 
 **Replacement, if that is the answer chosen.** A 32-bit generator written from
 scratch is roughly ten lines and has no external constraint to satisfy beyond
@@ -215,17 +215,17 @@ were read from the upstream `LICENSE` files and are transcribed verbatim in both
 Five shaders under `Shaders/WebGPU/Ocean/` name three projects between them and
 none of the three appeared in `LICENSE.md`:
 
-| Shader | What it takes | From |
-| --- | --- | --- |
-| `OceanTwiddle.wgsl` | precomputed twiddle-and-index kernel | FFT-Ocean, WebTide |
-| `OceanIFFT.wgsl` | inverse-conjugated butterfly stages | FFT-Ocean, WebTide |
+| Shader                   | What it takes                          | From                 |
+| ------------------------ | -------------------------------------- | -------------------- |
+| `OceanTwiddle.wgsl`      | precomputed twiddle-and-index kernel   | FFT-Ocean, WebTide   |
+| `OceanIFFT.wgsl`         | inverse-conjugated butterfly stages    | FFT-Ocean, WebTide   |
 | `OceanTimeSpectrum.wgsl` | two-for-one Hermitian spectrum packing | FFT-Ocean, OceanDemo |
-| `OceanMerge.wgsl` | Jacobian-threshold foam term | FFT-Ocean |
-| `OceanSurface.wgsl` | displacement and normal reassembly | FFT-Ocean, OceanDemo |
+| `OceanMerge.wgsl`        | Jacobian-threshold foam term           | FFT-Ocean            |
+| `OceanSurface.wgsl`      | displacement and normal reassembly     | FFT-Ocean, OceanDemo |
 
 The headers claim independent re-derivation and CPU validation against a
 brute-force inverse discrete Fourier transform, which is credible and is the
-reason the *equations* need no notice. It is not the reason a notice is not
+reason the _equations_ need no notice. It is not the reason a notice is not
 owed: the kernel decomposition — which stage is a separate dispatch, what the
 twiddle texture holds, how the two Hermitian fields share one transform — is the
 reference project's design, and the comment standard classes a shader chunk
@@ -247,7 +247,7 @@ more.
 **What was found.** The two fitted 64×64 lookup tables are base64 payloads
 converted from `selfshadow/ltc_code`, whose licence is BSD-3-Clause-shaped with
 an added paper-citation clause and whose first condition is that
-*redistributions of source code must retain the above copyright notice*.
+_redistributions of source code must retain the above copyright notice_.
 
 The root `LICENSE.md` has carried a full **Linearly Transformed Cosines (LTC)
 area lights** entry all along, so the census flag looked like another false
@@ -267,7 +267,7 @@ shape.
 
 A hand-tuned half-precision mirror of `FXAA.wgsl`, itself FXAA 3.11 by Timothy
 Lottes. **NVIDIA GameWorks FXAA Shader** is present in the root `LICENSE.md`
-*and* already mirrored into `packages/engine/LICENSE.md`. Nothing owed.
+_and_ already mirrored into `packages/engine/LICENSE.md`. Nothing owed.
 
 ### L-18 — `Shaders/WebGPU/Compute/DecoupledLookbackScan.wgsl` · RESOLVED
 
@@ -308,7 +308,7 @@ Found while auditing the generator rather than by the census.
 runtime dependencies of `packages/engine`, and `wasm_splats_bg.wasm` is copied
 into `Source/ThirdParty/` by the `prepare` task, so both ship. Neither had a row
 in `ThirdParty.extra.json`, and since `buildThirdParty` generates
-`ThirdParty.json` *only* from that file, neither appeared in the manifest the
+`ThirdParty.json` _only_ from that file, neither appeared in the manifest the
 root package ships. Rows added; both resolve through npm metadata.
 
 ### L-23 — the WGSL build strips licence banners · ✅ CLOSED (Batch 966, `b446b662f1`, maintainer-directed) — ~~NEEDS-MAINTAINER~~
@@ -327,28 +327,28 @@ in a `.wgsl` file today would be silently deleted from the minified build.
 
 Nothing currently depends on this — every WGSL notice this batch adds lives in
 `LICENSE.md`, deliberately, and no `.wgsl` file carries an `@license` block. It
-is recorded because the *next* person to reach for the obvious mechanism will
+is recorded because the _next_ person to reach for the obvious mechanism will
 find it quietly broken.
 
-**Exact question for the maintainer.** *Should `wgslToJavaScript` mirror
+**Exact question for the maintainer.** _Should `wgslToJavaScript` mirror
 `glslToJavaScript`'s `@license` extraction? It is a ten-line change to
 `scripts/build.js`, but it is a build-script change and therefore outside a
-comment-and-notice batch.*
+comment-and-notice batch._
 
 ### L-24 — Takram `three-geospatial` across five subsystems · RESOLVED
 
-Opened by maintainer directive on 2026-08-08 — *double check any effects or
+Opened by maintainer directive on 2026-08-08 — _double check any effects or
 features inspired by the Takram work is credited to them and their main
-author* — and not by the census, which never flagged it. That is the finding
+author_ — and not by the census, which never flagged it. That is the finding
 worth recording: **the census could not have flagged it.** Its `needs-license-review`
 rule keys on files whose provenance is third-party and unrecorded. Every Takram
-site already carried prose credit, so each one read as *recorded* and passed.
+site already carried prose credit, so each one read as _recorded_ and passed.
 What none of them had was a notice in either `LICENSE.md`.
 
 **What was found.** Twenty-one Takram references across nine files under
 `packages/engine/Source`, in two distinct shapes.
 
-*Shape one — credited, but the licence routed to an internal document.* Five
+_Shape one — credited, but the licence routed to an internal document._ Five
 subsystems from the 2026-06 celestial/atmosphere track name Takram in their
 headers and then send the reader to
 `migration_doc/RESEARCH_TAKRAM_GEOSPATIAL_VISUALS.md` for the terms. That
@@ -357,7 +357,7 @@ archive. This is precisely the L-10 defect — a licence routed to a research
 note rather than to the file a recipient of the code would open — and it had
 been sitting in the atmosphere shaders since Batch 306.
 
-*Shape two — the credit had become a codename.* The cloud-aware god-ray work
+_Shape two — the credit had become a codename._ The cloud-aware god-ray work
 was tracked as `TAKRAM-9` and the marker was carried into the code itself, in
 the god-ray shaders, `WebGPUGodRayEffect.ts` and
 `WebGPUPostProcessStageCollection.ts`. A tracker tag is not attribution: it
@@ -388,18 +388,18 @@ fork's headers already cited.
 **Classification.** Every site is **DERIVED-TECHNIQUE**; none is
 DERIVED-CODE. The evidence for that is positive, not merely an absence:
 
-| Site | Their mechanism | Ours |
-| --- | --- | --- |
-| Cloud march step growth | `stepSize *= perspectiveStepScale`, accumulated per iteration | `fineStep * pow(marchStepGrowth, k)`, a stateless closed form |
-| Cloud occlusion of shafts | shadow-length integral to a separate target | view-ray transmittance product into an `r8unorm` mask |
-| Aerial perspective | `AerialPerspectiveEffect`, three.js post-processing | WGSL fullscreen pass on the fork's log-depth contract |
-| Atmosphere-derived lighting | `SunDirectionalLight` + `SkyLightProbe` | `AtmosphereDerivedLighting.js` against `frameState.light` |
-| Star colour | Planckian-locus fit | same published fit, reimplemented |
+| Site                        | Their mechanism                                               | Ours                                                          |
+| --------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------- |
+| Cloud march step growth     | `stepSize *= perspectiveStepScale`, accumulated per iteration | `fineStep * pow(marchStepGrowth, k)`, a stateless closed form |
+| Cloud occlusion of shafts   | shadow-length integral to a separate target                   | view-ray transmittance product into an `r8unorm` mask         |
+| Aerial perspective          | `AerialPerspectiveEffect`, three.js post-processing           | WGSL fullscreen pass on the fork's log-depth contract         |
+| Atmosphere-derived lighting | `SunDirectionalLight` + `SkyLightProbe`                       | `AtmosphereDerivedLighting.js` against `frameState.light`     |
+| Star colour                 | Planckian-locus fit                                           | same published fit, reimplemented                             |
 
 The shared identifier `maxRayDistance` is the one name in common, and it is an
 ordinary descriptive term for the quantity it holds. The underlying atmosphere
 model is Bruneton & Neyret's published work in both projects, not Takram's, so
-the atmosphere sites owe Takram credit for the *structure* they adopted rather
+the atmosphere sites owe Takram credit for the _structure_ they adopted rather
 than for the physics.
 
 **Determination.** RESOLVED. Under the standard's own tie-breaker — an
@@ -452,12 +452,12 @@ not edit files outside its own subsystem.
 **Shard follow-through, C16-07 (post-process & effects), 2026-08-09.** Four
 more of the eight are post-process scope and are now done, leaving three:
 
-| File | Was | Now |
-| --- | --- | --- |
-| `AerialPerspective.wgsl` | prose credit routed to `migration_doc/RESEARCH_TAKRAM_GEOSPATIAL_VISUALS.md` | `References:` block naming Shota Matsuda, Takram, `three-geospatial`, MIT, the repository URL |
-| `WebGPUAerialPerspectiveEffect.ts` | headline credit routed to the same research note, in the module docblock | `References:` block, plus a Bruneton & Neyret line for the transmittance LUT it samples |
-| `WebGPUGodRayEffect.ts` | `TAKRAM-9` codename at five sites, no citation anywhere | `References:` block in the module docblock (Mitchell for the radial blur, Takram for the cloud-transmittance occlusion), codename gone |
-| `WebGPUPostProcessStageCollection.ts` | `TAKRAM-9` codename at two sites | codename gone; the technique is cited at its implementation site in `WebGPUGodRayEffect.ts`, which this file only drives |
+| File                                  | Was                                                                          | Now                                                                                                                                    |
+| ------------------------------------- | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `AerialPerspective.wgsl`              | prose credit routed to `migration_doc/RESEARCH_TAKRAM_GEOSPATIAL_VISUALS.md` | `References:` block naming Shota Matsuda, Takram, `three-geospatial`, MIT, the repository URL                                          |
+| `WebGPUAerialPerspectiveEffect.ts`    | headline credit routed to the same research note, in the module docblock     | `References:` block, plus a Bruneton & Neyret line for the transmittance LUT it samples                                                |
+| `WebGPUGodRayEffect.ts`               | `TAKRAM-9` codename at five sites, no citation anywhere                      | `References:` block in the module docblock (Mitchell for the radial blur, Takram for the cloud-transmittance occlusion), codename gone |
+| `WebGPUPostProcessStageCollection.ts` | `TAKRAM-9` codename at two sites                                             | codename gone; the technique is cited at its implementation site in `WebGPUGodRayEffect.ts`, which this file only drives               |
 
 The wording follows `ProceduralClouds.wgsl` and `StarField.wgsl`: the project,
 the author, the licence, the URL, the specific mechanism adopted, and the
@@ -488,15 +488,15 @@ project had not read and would not guess. **The 2026-08-10 network pass recorded
 in §7 read all five and transcribed them verbatim into both files, so every row
 below is CLOSED; the table is kept as the record of what closed it.**
 
-| Item | Project | Licence | What closes it |
-| --- | --- | --- | --- |
-| ~~L-11~~ | Orillusion | MIT | ✅ **CLOSED 2026-08-10 (§7)** — `Copyright (c) 2024 Orillusion` transcribed verbatim into both `LICENSE.md` files from `LICENSE` at <https://github.com/Orillusion/orillusion> |
-| ~~L-12~~ | mapbox/webgl-wind | ISC | ✅ **CLOSED 2026-08-10 (§7)** — `Copyright (c) 2016, Mapbox` transcribed verbatim into both `LICENSE.md` files from `LICENSE` at <https://github.com/mapbox/webgl-wind> |
-| ~~L-12~~ | RaymanNg/3D-Wind-Field | MIT | ✅ **CLOSED 2026-08-10 (§7)** — `Copyright (c) 2019 RaymanNg` transcribed verbatim into both `LICENSE.md` files from `LICENSE` at <https://github.com/RaymanNg/3D-Wind-Field> |
-| ~~L-13~~ | Popov72/OceanDemo | MIT | ✅ **CLOSED 2026-08-10 (§7)** — `Copyright (c) 2020 Ivan Pensionerov` transcribed verbatim into both `LICENSE.md` files from `LICENSE.md` (branch `main`) at <https://github.com/Popov72/OceanDemo> |
-| ~~L-18~~ | linebender/vello | Apache-2.0 OR MIT | ✅ **CLOSED 2026-08-10 (§7)** — `Copyright 2020 the Vello Authors` transcribed verbatim into both `LICENSE.md` files from `LICENSE-MIT` at <https://github.com/linebender/vello>; the Apache-2.0 half remains the operative grant |
-| ~~L-01~~ | Mulberry32 | **CC0** | ✅ **CLOSED Batch 965 (`3c1d4c5a47`)** — explicit CC0 established by network pass; no grant to transcribe, no replacement to schedule. *(Stamped 2026-08-09, handover audit FIX 31.)* |
-| ~~L-23~~ | — | — | ✅ **CLOSED Batch 966 (`b446b662f1`, maintainer-directed)** — `wgslToJavaScript` mirrors the `@license` extraction. *(Stamped 2026-08-09, handover audit FIX 31.)* |
+| Item     | Project                | Licence           | What closes it                                                                                                                                                                                                                    |
+| -------- | ---------------------- | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ~~L-11~~ | Orillusion             | MIT               | ✅ **CLOSED 2026-08-10 (§7)** — `Copyright (c) 2024 Orillusion` transcribed verbatim into both `LICENSE.md` files from `LICENSE` at <https://github.com/Orillusion/orillusion>                                                    |
+| ~~L-12~~ | mapbox/webgl-wind      | ISC               | ✅ **CLOSED 2026-08-10 (§7)** — `Copyright (c) 2016, Mapbox` transcribed verbatim into both `LICENSE.md` files from `LICENSE` at <https://github.com/mapbox/webgl-wind>                                                           |
+| ~~L-12~~ | RaymanNg/3D-Wind-Field | MIT               | ✅ **CLOSED 2026-08-10 (§7)** — `Copyright (c) 2019 RaymanNg` transcribed verbatim into both `LICENSE.md` files from `LICENSE` at <https://github.com/RaymanNg/3D-Wind-Field>                                                     |
+| ~~L-13~~ | Popov72/OceanDemo      | MIT               | ✅ **CLOSED 2026-08-10 (§7)** — `Copyright (c) 2020 Ivan Pensionerov` transcribed verbatim into both `LICENSE.md` files from `LICENSE.md` (branch `main`) at <https://github.com/Popov72/OceanDemo>                               |
+| ~~L-18~~ | linebender/vello       | Apache-2.0 OR MIT | ✅ **CLOSED 2026-08-10 (§7)** — `Copyright 2020 the Vello Authors` transcribed verbatim into both `LICENSE.md` files from `LICENSE-MIT` at <https://github.com/linebender/vello>; the Apache-2.0 half remains the operative grant |
+| ~~L-01~~ | Mulberry32             | **CC0**           | ✅ **CLOSED Batch 965 (`3c1d4c5a47`)** — explicit CC0 established by network pass; no grant to transcribe, no replacement to schedule. _(Stamped 2026-08-09, handover audit FIX 31.)_                                             |
+| ~~L-23~~ | —                      | —                 | ✅ **CLOSED Batch 966 (`b446b662f1`, maintainer-directed)** — `wgslToJavaScript` mirrors the `@license` extraction. _(Stamped 2026-08-09, handover audit FIX 31.)_                                                                |
 
 None of these blocks release. Each entry already names the project, the licence
 and what was taken, which is what a redistributor needs in order to comply; the
@@ -507,13 +507,13 @@ then-missing line was an attribution detail, not a permission, and it is now sup
 The audit behind part (c). Three artifacts carry notices, and they carry
 different things:
 
-| Artifact | Carries | Mechanism |
-| --- | --- | --- |
-| `cesium` npm package | root `LICENSE.md`, `ThirdParty.json` | no `files` field, so `.npmignore` governs and both are included |
-| `@cesium/engine` npm package | `packages/engine/LICENSE.md`, `Source/ThirdParty/**` licence files | `files` lists `LICENSE.md` and `Source`; it does **not** list `ThirdParty.json` |
-| `@cesium/widgets` npm package | `packages/widgets/LICENSE.md` | same shape |
-| `Build/**` bundles | the `@license` header from `Source/copyrightHeader.js`, which points at the repository `LICENSE.md` by URL | `scripts/build.js` prepends it |
-| release archive | all three `LICENSE.md` files | `gulpfile.makezip.js` names each explicitly |
+| Artifact                      | Carries                                                                                                    | Mechanism                                                                       |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `cesium` npm package          | root `LICENSE.md`, `ThirdParty.json`                                                                       | no `files` field, so `.npmignore` governs and both are included                 |
+| `@cesium/engine` npm package  | `packages/engine/LICENSE.md`, `Source/ThirdParty/**` licence files                                         | `files` lists `LICENSE.md` and `Source`; it does **not** list `ThirdParty.json` |
+| `@cesium/widgets` npm package | `packages/widgets/LICENSE.md`                                                                              | same shape                                                                      |
+| `Build/**` bundles            | the `@license` header from `Source/copyrightHeader.js`, which points at the repository `LICENSE.md` by URL | `scripts/build.js` prepends it                                                  |
+| release archive               | all three `LICENSE.md` files                                                                               | `gulpfile.makezip.js` names each explicitly                                     |
 
 Two consequences follow, and both are why L-16 was a live defect rather than a
 formality:
@@ -538,31 +538,202 @@ names a row that must be present in the generated `ThirdParty.json`.
 ```json
 {
   "notices": [
-    { "id": "L-01", "heading": "Mulberry32 pseudo-random generator", "files": ["root", "engine"], "status": "RESOLVED" },
-    { "id": "L-02", "heading": "naga", "files": ["root", "engine"], "thirdPartyJson": "naga", "status": "RESOLVED" },
-    { "id": "L-03a", "heading": "gltf-WebGL-PBR", "files": ["root", "engine"], "status": "COVERED" },
-    { "id": "L-03b", "heading": "glTF Sample Renderer (Khronos)", "files": ["root", "engine"], "status": "RESOLVED" },
-    { "id": "L-05", "heading": "Star map cube maps — NASA/GSFC Scientific Visualization Studio", "files": ["root", "engine"], "status": "COVERED" },
-    { "id": "L-06", "heading": "Lunar albedo map — NASA/GSFC Scientific Visualization Studio (CGI Moon Kit)", "files": ["root", "engine"], "status": "COVERED" },
-    { "id": "L-10a", "heading": "three.js", "files": ["root", "engine"], "status": "RESOLVED" },
-    { "id": "L-10b", "heading": "SSRT3", "files": ["root", "engine"], "status": "RESOLVED" },
-    { "id": "L-11", "heading": "Orillusion", "files": ["root", "engine"], "status": "RESOLVED" },
-    { "id": "L-12a", "heading": "webgl-wind", "files": ["root", "engine"], "status": "RESOLVED" },
-    { "id": "L-12b", "heading": "3D-Wind-Field", "files": ["root", "engine"], "status": "RESOLVED" },
-    { "id": "L-13a", "heading": "FFT-Ocean", "files": ["root", "engine"], "status": "RESOLVED" },
-    { "id": "L-13b", "heading": "WebTide", "files": ["root", "engine"], "status": "RESOLVED" },
-    { "id": "L-13c", "heading": "OceanDemo", "files": ["root", "engine"], "status": "RESOLVED" },
-    { "id": "L-16", "heading": "Linearly Transformed Cosines (LTC) area lights", "files": ["root", "engine"], "status": "RESOLVED" },
-    { "id": "L-17", "heading": "NVIDIA GameWorks FXAA Shader", "files": ["root", "engine"], "status": "COVERED" },
-    { "id": "L-18", "heading": "Vello", "files": ["root", "engine"], "status": "RESOLVED" },
-    { "id": "L-21", "heading": "Inland-lake polygon mask — Natural Earth 1:10m Lakes", "files": ["root", "engine"], "status": "RESOLVED" },
-    { "id": "L-26a", "heading": "Global land-polygon coastline mask — Natural Earth 1:10m Land", "files": ["root", "engine"], "status": "RESOLVED" },
-    { "id": "L-26b", "heading": "Global river centerline mask — Natural Earth 1:10m Rivers", "files": ["root", "engine"], "status": "RESOLVED" },
-    { "id": "L-26c", "heading": "Global depth-and-optics prior — derived from Natural Earth and EGM2008", "files": ["root", "engine"], "status": "RESOLVED" },
-    { "id": "L-22a", "heading": null, "files": [], "thirdPartyJson": "@spz-loader/core", "status": "RESOLVED" },
-    { "id": "L-22b", "heading": null, "files": [], "thirdPartyJson": "@cesium/wasm-splats", "status": "RESOLVED" },
-    { "id": "L-24", "heading": "Takram three-geospatial", "files": ["root", "engine"], "status": "RESOLVED" },
-    { "id": "L-25", "heading": "Astronomy Engine", "files": ["root", "engine"], "thirdPartyJson": "astronomy-engine", "status": "RESOLVED" }
+    {
+      "id": "L-01",
+      "heading": "Mulberry32 pseudo-random generator",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-02",
+      "heading": "naga",
+      "files": ["root", "engine"],
+      "thirdPartyJson": "naga",
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-03a",
+      "heading": "gltf-WebGL-PBR",
+      "files": ["root", "engine"],
+      "status": "COVERED"
+    },
+    {
+      "id": "L-03b",
+      "heading": "glTF Sample Renderer (Khronos)",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-05",
+      "heading": "Star map cube maps — NASA/GSFC Scientific Visualization Studio",
+      "files": ["root", "engine"],
+      "status": "COVERED"
+    },
+    {
+      "id": "L-06",
+      "heading": "Lunar albedo map — NASA/GSFC Scientific Visualization Studio (CGI Moon Kit)",
+      "files": ["root", "engine"],
+      "status": "COVERED"
+    },
+    {
+      "id": "L-10a",
+      "heading": "three.js",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-10b",
+      "heading": "SSRT3",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-11",
+      "heading": "Orillusion",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-12a",
+      "heading": "webgl-wind",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-12b",
+      "heading": "3D-Wind-Field",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-13a",
+      "heading": "FFT-Ocean",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-13b",
+      "heading": "WebTide",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-13c",
+      "heading": "OceanDemo",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-16",
+      "heading": "Linearly Transformed Cosines (LTC) area lights",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-17",
+      "heading": "NVIDIA GameWorks FXAA Shader",
+      "files": ["root", "engine"],
+      "status": "COVERED"
+    },
+    {
+      "id": "L-18",
+      "heading": "Vello",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-21",
+      "heading": "Inland-lake polygon mask — Natural Earth 1:10m Lakes",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-26a",
+      "heading": "Global land-polygon coastline mask — Natural Earth 1:10m Land",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-26b",
+      "heading": "Global river centerline mask — Natural Earth 1:10m Rivers",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-26c",
+      "heading": "Global depth-and-optics prior — derived from Natural Earth and EGM2008",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-22a",
+      "heading": null,
+      "files": [],
+      "thirdPartyJson": "@spz-loader/core",
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-22b",
+      "heading": null,
+      "files": [],
+      "thirdPartyJson": "@cesium/wasm-splats",
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-24",
+      "heading": "Takram three-geospatial",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-25",
+      "heading": "Astronomy Engine",
+      "files": ["root", "engine"],
+      "thirdPartyJson": "astronomy-engine",
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-27",
+      "heading": "NeuralSpecOcean",
+      "files": ["root", "engine", "widgets"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-28",
+      "heading": "Troy Sobotka — AgX",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-29",
+      "heading": "Björn Ottosson — Oklab",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-30",
+      "heading": "ponlai",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-31",
+      "heading": "web-ocean-3d",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-32",
+      "heading": "FableFlight",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    },
+    {
+      "id": "L-33",
+      "heading": "AMD FidelityFX Super Resolution 1.0 (FSR)",
+      "files": ["root", "engine"],
+      "status": "RESOLVED"
+    }
   ]
 }
 ```
@@ -582,13 +753,13 @@ work named by either pass.
 CO-38 ran sandboxed; the orchestrator re-ran the six network lookups the
 batch could not. Results, transcribed into both `LICENSE.md` files:
 
-| Item | Finding | Status |
-| --- | --- | --- |
+| Item | Finding                                                                                                                                                                                                                                                  | Status                                              |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
 | L-01 | The gist opens with an explicit CC0 public-domain dedication ("Written in 2017 by Tommy Ettinger ... dedicated all copyright and related and neighboring rights ... to the public domain worldwide", linking creativecommons.org/publicdomain/zero/1.0). | **RESOLVED — public domain; no replacement needed** |
-| L-11 | Orillusion `LICENSE`: "Copyright (c) 2024 Orillusion", MIT. | **RESOLVED** |
-| L-12 | mapbox/webgl-wind `LICENSE`: "Copyright (c) 2016, Mapbox", ISC. RaymanNg/3D-Wind-Field `LICENSE`: "Copyright (c) 2019 RaymanNg", MIT. | **RESOLVED** |
-| L-13 | Popov72/OceanDemo `LICENSE.md` (branch `main`): "Copyright (c) 2020 Ivan Pensionerov" — the port retains the FFT-Ocean author's line; transcribed as found. | **RESOLVED** |
-| L-18 | linebender/vello `LICENSE-MIT`: "Copyright 2020 the Vello Authors". Apache-2.0 half remains the operative grant. | **RESOLVED** |
+| L-11 | Orillusion `LICENSE`: "Copyright (c) 2024 Orillusion", MIT.                                                                                                                                                                                              | **RESOLVED**                                        |
+| L-12 | mapbox/webgl-wind `LICENSE`: "Copyright (c) 2016, Mapbox", ISC. RaymanNg/3D-Wind-Field `LICENSE`: "Copyright (c) 2019 RaymanNg", MIT.                                                                                                                    | **RESOLVED**                                        |
+| L-13 | Popov72/OceanDemo `LICENSE.md` (branch `main`): "Copyright (c) 2020 Ivan Pensionerov" — the port retains the FFT-Ocean author's line; transcribed as found.                                                                                              | **RESOLVED**                                        |
+| L-18 | linebender/vello `LICENSE-MIT`: "Copyright 2020 the Vello Authors". Apache-2.0 half remains the operative grant.                                                                                                                                         | **RESOLVED**                                        |
 
 **L-23 CLOSED — Batch 966 (maintainer-directed):** `wgslToJavaScript` now mirrors `glslToJavaScript`'s `@license` extraction (the docblock is re-emitted above the minified module); pinned by a mirror test in `verify-packaged-notices.spec.mjs` so the asymmetry cannot return. ~~The sole remaining open item is L-23~~ **All 23 determinations are now closed.** (should `wgslToJavaScript` mirror
 `glslToJavaScript`'s `@license` extraction — a build-script decision).
@@ -599,7 +770,7 @@ batch could not. Results, transcribed into both `LICENSE.md` files:
 than by the census, and is RESOLVED. **All 24 determinations are now closed.**
 
 It is worth separating why it exists from what it changed. The census reads a
-file as compliant when its provenance is *recorded somewhere*; every Takram
+file as compliant when its provenance is _recorded somewhere_; every Takram
 site recorded provenance in prose, so none was flagged, and the gap survived
 from Batch 306 to here. A prose credit pointing at a document that ships in no
 artifact is not a notice. The lesson generalises past this entry: **the census
@@ -646,3 +817,58 @@ SHA-256 per file (`Tools/lib/natural-earth-pinned.mjs`), and the coast, lake and
 river builders all reproduce their bundled binaries directly from those pinned
 sources. `globalHydrographyTileArchive.bin` is held out of the shipped set and
 has no entry; if it is kept, it needs one (it is a derivative of the other four).
+
+## 11. Addendum — 2026-11-07, on-demand HydroSHEDS / GEBCO PMTiles attribution contract (R-2026-10-22-5)
+
+### On-demand `Globe#hydroClipmapUrl` PMTiles streaming (`Scene/PMTilesHydroArchive.ts`, `Core/PMTilesHydroCodec.ts`) · UNTRACKED RUNTIME DATA
+
+Wave 6.5 (`vinyamar`) adds opt-in HTTP `Range` streaming of Hilbert-indexed
+PMTiles v3 hydrography and bathymetry archives via `Globe#hydroClipmapUrl`
+(`Scene/Globe.js:1093`, `Scene/PMTilesHydroArchive.ts:196`). **Zero HydroSHEDS
+or GEBCO bytes are vendored, bundled in `@cesium/engine`, or tracked in git**,
+so neither root `LICENSE.md`, `packages/engine/LICENSE.md`, nor `ThirdParty.json`
+gains a static bundled-asset entry (§5 manifest unchanged).
+
+Under maintainer ruling `R-2026-10-22-5`, attribution for externally hosted
+HydroSHEDS (`CC-BY 4.0`, WWF / Lehner et al.) and GEBCO (`CC0 1.0`, GEBCO
+Compilation Group) PMTiles archives is discharged at runtime through
+`CreditDisplay`:
+
+- `DEFAULT_HYDRO_PMTILES_CREDIT_HTML` (`Core/PMTilesHydroCodec.ts:25`) provides
+  the default attribution string `"HydroSHEDS HydroLAKES / HydroRIVERS (CC-BY 4.0); GEBCO Bathymetry (CC0)"`,
+  overridden by `options.credit` or the archive's own `jsonMetadata.attribution`
+  when present.
+- `PMTilesHydroArchive#addCreditsToFrame` (`Scene/PMTilesHydroArchive.ts:196`)
+  calls `frameState.creditDisplay.addCredit(...)` **only** when
+  `this._bytesFetched > 0` (at least one archive header or tile byte has
+  resolved), so scenes that never fetch from a PMTiles endpoint never display
+  false attribution.
+
+## 12. Addendum — 2026-11-08, `NeuralSpecOcean` MIT attribution (`L-27`) and `Nightscape` clean-room firewall
+
+### L-27 — `bgbg108555/NeuralSpecOcean` (`e9a87c6542931463282415c051352d675928a74c`) · RESOLVED
+
+`L-27` records the MIT license notice (`Copyright (c) 2026 bgbg108555 and NeuralSpecOcean Contributors`) for ocean mesh triangulation, circular radial Nyquist spectrum filtering, prime-incommensurate high-cascade rotation and Marangoni capillary damping, wind-aligned anisotropic Smith-GGX with sub-pixel LEAN normal-variance filtering and Ross-Bruneton grazing Fresnel masking, 4-tap cubic B-spline shallow-water reconstruction, cellular bubble-percolation foam with aerated plume emulsion and Lekner-Dorf wet darkening, analytical 3-wavelength chromatic Hessian seabed caustics, and `[5/6]` Padé rational sigmoid / AgX tonemapping adapted at commit `e9a87c6542931463282415c051352d675928a74c`. The full upstream copyright line and MIT permission block are mirrored across root `LICENSE.md`, `packages/engine/LICENSE.md`, and `packages/widgets/LICENSE.md`, and enforced by `L-27` in §5.
+
+### L-28 — Troy Sobotka `AgX` (`sobotka/AgX`, MIT) · RESOLVED
+
+`L-28` records the upstream MIT license notice (`Copyright (c) 2022 Troy Sobotka`, <https://github.com/sobotka/AgX>) for the AgX inset/outset gamut matrices, log2 dynamic-range encoding (`min_ev = -12.47393`, `max_ev = +4.026069`), and display-referred chroma-preserving tonemapping formulation used by `Tonemapper.AGX` across `Tonemapping.wgsl`, `Tonemapping_f16.wgsl`, `csm_tonemapping.wgsl`, and `AgxTonemapping.glsl`. Mirrored in root `LICENSE.md` and `packages/engine/LICENSE.md` and enforced by `L-28` in §5.
+
+### L-29 — Björn Ottosson `Oklab` (`bottosson.github.io`, MIT / Public Domain) · RESOLVED
+
+`L-29` records the upstream MIT / public-domain notice (`Copyright (c) 2020 Björn Ottosson`, <https://bottosson.github.io/posts/oklab/>) for the linear sRGB ↔ LMS ↔ Oklab perceptual color-space forward and inverse matrices used in AgX punchy chroma preservation across `Tonemapping.wgsl`, `Tonemapping_f16.wgsl`, `csm_tonemapping.wgsl`, and `AgxTonemapping.glsl`. Mirrored in root `LICENSE.md` and `packages/engine/LICENSE.md` and enforced by `L-29` in §5.
+
+### Clean-room firewall — `WeebLabs/Nightscape` (`All Rights Reserved`) · EXCLUDED
+
+`WeebLabs/Nightscape` publishes no open-source license (`All Rights Reserved`). Zero source lines, shader expressions, identifiers, or tuned constant tables from `Nightscape` are copied or adapted anywhere in this repository. All nocturnal star airmass extinction, disability-glare washout, atmospheric scintillation, coastal city-light water reflections, and near-vs-far nocturnal horizon airglow separation are implemented strictly clean-room from published primary literature (Kasten and Young 1989; Tatarskii 1961; CIE 135/1:1999 Stiles-Holladay disability glare; Hillaire 2016) and Cesium's own shipped shaders.
+
+## 13. Addendum — 2026-11-23, Wave 7 MIT attributions (`L-30`..`L-33`) and asset firewalls
+
+### L-30, L-31, L-32, L-33 — `HuberyLL/ponlai`, `2600th/web-ocean-3d`, `Rolandjg/fableflight`, and `GPUOpen-Effects/FidelityFX-FSR` · RESOLVED
+
+Wave 7 (`eldacar`) adapts clean-room WGSL/GLSL/TypeScript formulations from four MIT-licensed open-source projects, mirrored identically across root `LICENSE.md` and `packages/engine/LICENSE.md` and enforced in §5:
+
+- **`L-30` (`ponlai`, MIT, `Copyright (c) 2025 HuberyLL`):** Hasselmann wavenumber-dependent directional spreading, opposite-direction coastal standing-wave energy blend, and shoreline Hunt swash + multi-bar surf-zone breaking foam.
+- **`L-31` (`web-ocean-3d`, MIT, `Copyright (c) 2026 2600th`):** 4-channel `rgba16float` temporal ocean foam freshness (`NextFoam.w`) and SSSR sky-depth hit rejection. **Asset firewall:** `web-ocean-3d` ships third-party `.glb` watercraft models under `CC-BY-4.0`; zero `.glb` assets, textures, or geometry from that repository are imported or redistributed.
+- **`L-32` (`FableFlight`, MIT, `Copyright (c) 2025 Rolandjg`):** whole-stop `f64` HDR pre-exposure, mesopic Purkinje rod-cone shift, Oklab constant-hue grading, procedural terrain weathering (snow, Lekner-Dorf wetness, Airy rainbow), and single-deck / direct Reverse-Z volumetric cloud integration. **Binary & GPL firewall:** zero proprietary AMD FSR4 native DLLs and zero GPL-licensed FlightGear (`FGAddon`) aircraft assets are imported or redistributed.
+- **`L-33` (`AMD FidelityFX Super Resolution 1.0 (FSR)`, MIT, `Copyright (c) 2021 Advanced Micro Devices, Inc.`):** pure-WGSL + GLSL 12-tap EASU + 5-tap RCAS spatial upscaler (`FidelityFXUpscale.wgsl`, `FidelityFXUpscale.glsl`, `WebGPUFSRUpscaler.ts`).

@@ -22,6 +22,7 @@ import {
   getElement,
   Property,
   getSynchronousRendererType,
+  resolveViewerReverseZForPreset,
   ScreenSpaceEventType,
   IonGeocoderService,
 } from "@cesium/engine";
@@ -608,13 +609,24 @@ class Viewer {
     container = getElement(container);
     options = options ?? Frozen.EMPTY_OBJECT;
 
+    const presetReverseZ = resolveViewerReverseZForPreset(
+      options.qualityPreset,
+      options.contextOptions?.useReverseZ,
+    );
+    const resolvedContextOptions = defined(presetReverseZ)
+      ? {
+          ...(options.contextOptions ?? Frozen.EMPTY_OBJECT),
+          useReverseZ: presetReverseZ,
+        }
+      : options.contextOptions;
+
     if (
       !defined(options._preInitializedScene) &&
       !defined(options._preInitializedContext)
     ) {
       // Reject asynchronous renderer policies before constructing any Viewer
       // DOM or view-model state.
-      getSynchronousRendererType(options.contextOptions ?? Frozen.EMPTY_OBJECT);
+      getSynchronousRendererType(resolvedContextOptions ?? Frozen.EMPTY_OBJECT);
     }
 
     //>>includeStart('debug', pragmas.debug);
@@ -715,7 +727,7 @@ class Viewer {
           orderIndependentTranslucency: options.orderIndependentTranslucency,
           automaticallyTrackDataSourceClocks:
             options.automaticallyTrackDataSourceClocks,
-          contextOptions: options.contextOptions,
+          contextOptions: resolvedContextOptions,
           useDefaultRenderLoop: options.useDefaultRenderLoop,
           targetFrameRate: options.targetFrameRate,
           showRenderLoopErrors: options.showRenderLoopErrors,
@@ -745,6 +757,9 @@ class Viewer {
       );
 
       const scene = cesiumWidget.scene;
+      if (defined(options.qualityPreset)) {
+        scene.qualityPreset = options.qualityPreset;
+      }
 
       const eventHelper = new EventHelper();
       construction.eventHelper = eventHelper;
@@ -2296,6 +2311,20 @@ class Viewer {
  */
 Viewer.createAsync = async function (container, options, onProgress) {
   options = options ?? {};
+  const presetReverseZ = resolveViewerReverseZForPreset(
+    options.qualityPreset,
+    options.contextOptions?.useReverseZ,
+  );
+  const asyncOptions =
+    presetReverseZ !== undefined
+      ? {
+          ...options,
+          contextOptions: {
+            ...options.contextOptions,
+            useReverseZ: presetReverseZ,
+          },
+        }
+      : options;
   const containerEl = getElement(container);
   let transaction;
   let viewer;
@@ -2303,12 +2332,12 @@ Viewer.createAsync = async function (container, options, onProgress) {
   try {
     transaction = await CesiumWidget._createAsyncContext(
       containerEl,
-      options,
+      asyncOptions,
       onProgress,
     );
 
     viewer = new Viewer(container, {
-      ...options,
+      ...asyncOptions,
       _preInitializedCanvas: transaction.canvas,
       _preInitializedContext: transaction.context,
       _contextCreationDiagnostics: transaction.diagnostics,

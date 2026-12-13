@@ -563,50 +563,60 @@ MetadataComponentType.toComponentDatatype = function (type) {
  * @private
  */
 MetadataComponentType.getDataViewAccessors = function (view, componentType) {
-  const accessors = {
-    [MetadataComponentType.UINT8]: {
-      get: view.getUint8.bind(view),
-      set: view.setUint8.bind(view),
-    },
-    [MetadataComponentType.INT8]: {
-      get: view.getInt8.bind(view),
-      set: view.setInt8.bind(view),
-    },
-    [MetadataComponentType.UINT16]: {
-      get: (offset) => view.getUint16(offset, true),
-      set: (offset, value) => view.setUint16(offset, value, true),
-    },
-    [MetadataComponentType.INT16]: {
-      get: (offset) => view.getInt16(offset, true),
-      set: (offset, value) => view.setInt16(offset, value, true),
-    },
-    [MetadataComponentType.UINT32]: {
-      get: (offset) => view.getUint32(offset, true),
-      set: (offset, value) => view.setUint32(offset, value, true),
-    },
-    [MetadataComponentType.INT32]: {
-      get: (offset) => view.getInt32(offset, true),
-      set: (offset, value) => view.setInt32(offset, value, true),
-    },
-    [MetadataComponentType.FLOAT32]: {
-      get: (offset) => view.getFloat32(offset, true),
-      set: (offset, value) => view.setFloat32(offset, value, true),
-    },
-    [MetadataComponentType.FLOAT64]: {
-      get: (offset) => view.getFloat64(offset, true),
-      set: (offset, value) => view.setFloat64(offset, value, true),
-    },
-    [MetadataComponentType.UINT64]: {
-      get: (offset) => view.getBigUint64(offset, true),
-      set: (offset, value) => view.setBigUint64(offset, BigInt(value), true),
-    },
-    [MetadataComponentType.INT64]: {
-      get: (offset) => view.getBigInt64(offset, true),
-      set: (offset, value) => view.setBigInt64(offset, BigInt(value), true),
-    },
-  };
-
-  return accessors[componentType];
+  switch (componentType) {
+    case MetadataComponentType.UINT8:
+      return {
+        get: view.getUint8.bind(view),
+        set: view.setUint8.bind(view),
+      };
+    case MetadataComponentType.INT8:
+      return {
+        get: view.getInt8.bind(view),
+        set: view.setInt8.bind(view),
+      };
+    case MetadataComponentType.UINT16:
+      return {
+        get: (offset) => view.getUint16(offset, true),
+        set: (offset, value) => view.setUint16(offset, value, true),
+      };
+    case MetadataComponentType.INT16:
+      return {
+        get: (offset) => view.getInt16(offset, true),
+        set: (offset, value) => view.setInt16(offset, value, true),
+      };
+    case MetadataComponentType.UINT32:
+      return {
+        get: (offset) => view.getUint32(offset, true),
+        set: (offset, value) => view.setUint32(offset, value, true),
+      };
+    case MetadataComponentType.INT32:
+      return {
+        get: (offset) => view.getInt32(offset, true),
+        set: (offset, value) => view.setInt32(offset, value, true),
+      };
+    case MetadataComponentType.FLOAT32:
+      return {
+        get: (offset) => view.getFloat32(offset, true),
+        set: (offset, value) => view.setFloat32(offset, value, true),
+      };
+    case MetadataComponentType.FLOAT64:
+      return {
+        get: (offset) => view.getFloat64(offset, true),
+        set: (offset, value) => view.setFloat64(offset, value, true),
+      };
+    case MetadataComponentType.UINT64:
+      return {
+        get: (offset) => view.getBigUint64(offset, true),
+        set: (offset, value) => view.setBigUint64(offset, BigInt(value), true),
+      };
+    case MetadataComponentType.INT64:
+      return {
+        get: (offset) => view.getBigInt64(offset, true),
+        set: (offset, value) => view.setBigInt64(offset, BigInt(value), true),
+      };
+    default:
+      return undefined;
+  }
 };
 
 Object.freeze(MetadataComponentType);

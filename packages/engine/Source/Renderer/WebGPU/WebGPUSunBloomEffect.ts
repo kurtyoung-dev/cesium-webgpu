@@ -191,14 +191,16 @@ export class SunBloomEffect implements PostProcessEffect {
       format,
     );
     this._blurResultView = this._blurResultTex.createView();
-    this._compositeTex = createTexture(
-      device,
-      "SunBloom-Composite",
-      width,
-      height,
-      format,
-    );
-    this._compositeView = this._compositeTex.createView();
+    if (!this.useSharedOutputTarget) {
+      this._compositeTex = createTexture(
+        device,
+        "SunBloom-Composite",
+        width,
+        height,
+        format,
+      );
+      this._compositeView = this._compositeTex.createView();
+    }
 
     this._singleTexLayout = makeBindGroupLayout(
       device,
@@ -307,12 +309,15 @@ export class SunBloomEffect implements PostProcessEffect {
     this.initialize(this._device, width, height, this._format);
   }
 
+  useSharedOutputTarget = false;
+
   execute(
     encoder: GPUCommandEncoder,
     sourceView: GPUTextureView,
     _depthView: GPUTextureView | null,
     sampler_: GPUSampler,
     timestampProvider?: WebGPUPassTimestampProvider,
+    outputTargetView?: GPUTextureView | null,
   ): GPUTextureView {
     // No depth input: the glow is the display's response to supra-white
     // radiance, so it is not occluded by scene geometry. A Sun behind the Earth
@@ -393,16 +398,28 @@ export class SunBloomEffect implements PostProcessEffect {
         { binding: 4, resource: { buffer: this._compositeUniforms! } },
       ],
     );
+    const targetView =
+      outputTargetView ??
+      this._compositeView ??
+      ((this._compositeTex = createTexture(
+        this._device,
+        "SunBloom-Composite",
+        this._width,
+        this._height,
+        this._format,
+      )),
+      (this._compositeView = this._compositeTex.createView()));
+
     executePass(
       encoder,
       "SunBloom-Composite",
       this._compositePipeline!,
       compositeBG,
-      this._compositeView!,
+      targetView,
       timestampProvider,
     );
 
-    return this._compositeView!;
+    return targetView;
   }
 
   private _destroyResources(): void {

@@ -128,7 +128,7 @@ const ZERO_STEP_GATE = "if (!(cloudMarchCost(minimum, inputs) <= budget)) {";
 
 /** Renderer with its refusal made unreachable. */
 const REFUSAL_UNREACHABLE = {
-  basename: "WebGPUProceduralCloudRenderer.ts",
+  basename: "WebGPUCloudFrameUniformPacker.ts",
   label: "refusal unreachable",
   mutate: replaceExactlyOnce(
     REFUSAL_GATE,

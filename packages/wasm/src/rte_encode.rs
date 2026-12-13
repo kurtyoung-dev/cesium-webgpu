@@ -29,6 +29,29 @@ use core::arch::wasm32::*;
 /// - `count`: Number of 3D positions (values array has count*3 elements)
 /// - `out_high`: Output f32 array for high parts (interleaved XYZ, count*3 elements)
 /// - `out_low`: Output f32 array for low parts (interleaved XYZ, count*3 elements)
+#[cfg(target_arch = "wasm32")]
+#[inline]
+unsafe fn encode_f64x4_chunk(src: *const f64, dst_high: *mut f32, dst_low: *mut f32) {
+    let v01 = unsafe { v128_load(src as *const v128) };
+    let v23 = unsafe { v128_load(src.add(2) as *const v128) };
+
+    let h01_lo = f32x4_demote_f64x2_zero(v01);
+    let h23_lo = f32x4_demote_f64x2_zero(v23);
+    let high4 = i32x4_shuffle::<0, 1, 4, 5>(h01_lo, h23_lo);
+
+    let h01_f64 = f64x2_promote_low_f32x4(h01_lo);
+    let h23_f64 = f64x2_promote_low_f32x4(h23_lo);
+
+    let l01_lo = f32x4_demote_f64x2_zero(f64x2_sub(v01, h01_f64));
+    let l23_lo = f32x4_demote_f64x2_zero(f64x2_sub(v23, h23_f64));
+    let low4 = i32x4_shuffle::<0, 1, 4, 5>(l01_lo, l23_lo);
+
+    unsafe {
+        v128_store(dst_high as *mut v128, high4);
+        v128_store(dst_low as *mut v128, low4);
+    }
+}
+
 #[wasm_bindgen]
 pub unsafe fn batch_rte_encode(
     values: *const f64,
@@ -37,16 +60,40 @@ pub unsafe fn batch_rte_encode(
     out_low: *mut f32,
 ) {
     let n = count as usize;
-    let total = n * 3; // XYZ interleaved
+    let total = n * 3;
+    if total == 0 {
+        return;
+    }
 
-    // Process elements. The split is inherently f64→f32 so SIMD
-    // helps with the f32 subtraction and store, not the truncation.
-    for i in 0..total {
-        let val = *values.add(i);
+    let vals = unsafe { core::slice::from_raw_parts(values, total) };
+    let oh = unsafe { core::slice::from_raw_parts_mut(out_high, total) };
+    let ol = unsafe { core::slice::from_raw_parts_mut(out_low, total) };
+
+    #[cfg(target_arch = "wasm32")]
+    let scalar_start = {
+        let chunks = total / 4;
+        for ch in 0..chunks {
+            let base = ch * 4;
+            unsafe {
+                encode_f64x4_chunk(
+                    vals.as_ptr().add(base),
+                    oh.as_mut_ptr().add(base),
+                    ol.as_mut_ptr().add(base),
+                );
+            }
+        }
+        chunks * 4
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let scalar_start = 0usize;
+
+    for i in scalar_start..total {
+        let val = vals[i];
         let high = val as f32;
         let low = (val - high as f64) as f32;
-        *out_high.add(i) = high;
-        *out_low.add(i) = low;
+        oh[i] = high;
+        ol[i] = low;
     }
 }
 
@@ -77,23 +124,65 @@ pub unsafe fn batch_rte_encode_soa(
     out_lz: *mut f32,
 ) {
     let n = count as usize;
+    if n == 0 {
+        return;
+    }
 
-    for i in 0..n {
-        let vx = *x.add(i);
-        let vy = *y.add(i);
-        let vz = *z.add(i);
+    let xs = unsafe { core::slice::from_raw_parts(x, n) };
+    let ys = unsafe { core::slice::from_raw_parts(y, n) };
+    let zs = unsafe { core::slice::from_raw_parts(z, n) };
+    let ohx = unsafe { core::slice::from_raw_parts_mut(out_hx, n) };
+    let ohy = unsafe { core::slice::from_raw_parts_mut(out_hy, n) };
+    let ohz = unsafe { core::slice::from_raw_parts_mut(out_hz, n) };
+    let olx = unsafe { core::slice::from_raw_parts_mut(out_lx, n) };
+    let oly = unsafe { core::slice::from_raw_parts_mut(out_ly, n) };
+    let olz = unsafe { core::slice::from_raw_parts_mut(out_lz, n) };
+
+    #[cfg(target_arch = "wasm32")]
+    let scalar_start = {
+        let chunks = n / 4;
+        for ch in 0..chunks {
+            let base = ch * 4;
+            unsafe {
+                encode_f64x4_chunk(
+                    xs.as_ptr().add(base),
+                    ohx.as_mut_ptr().add(base),
+                    olx.as_mut_ptr().add(base),
+                );
+                encode_f64x4_chunk(
+                    ys.as_ptr().add(base),
+                    ohy.as_mut_ptr().add(base),
+                    oly.as_mut_ptr().add(base),
+                );
+                encode_f64x4_chunk(
+                    zs.as_ptr().add(base),
+                    ohz.as_mut_ptr().add(base),
+                    olz.as_mut_ptr().add(base),
+                );
+            }
+        }
+        chunks * 4
+    };
+
+    #[cfg(not(target_arch = "wasm32"))]
+    let scalar_start = 0usize;
+
+    for i in scalar_start..n {
+        let vx = xs[i];
+        let vy = ys[i];
+        let vz = zs[i];
 
         let hx = vx as f32;
         let hy = vy as f32;
         let hz = vz as f32;
 
-        *out_hx.add(i) = hx;
-        *out_hy.add(i) = hy;
-        *out_hz.add(i) = hz;
+        ohx[i] = hx;
+        ohy[i] = hy;
+        ohz[i] = hz;
 
-        *out_lx.add(i) = (vx - hx as f64) as f32;
-        *out_ly.add(i) = (vy - hy as f64) as f32;
-        *out_lz.add(i) = (vz - hz as f64) as f32;
+        olx[i] = (vx - hx as f64) as f32;
+        oly[i] = (vy - hy as f64) as f32;
+        olz[i] = (vz - hz as f64) as f32;
     }
 }
 
@@ -132,6 +221,19 @@ pub unsafe fn batch_rte_to_eye(
     out_z: *mut f32,
 ) {
     let n = count as usize;
+    if n == 0 {
+        return;
+    }
+
+    let phx_s = unsafe { core::slice::from_raw_parts(pos_hx, n) };
+    let phy_s = unsafe { core::slice::from_raw_parts(pos_hy, n) };
+    let phz_s = unsafe { core::slice::from_raw_parts(pos_hz, n) };
+    let plx_s = unsafe { core::slice::from_raw_parts(pos_lx, n) };
+    let ply_s = unsafe { core::slice::from_raw_parts(pos_ly, n) };
+    let plz_s = unsafe { core::slice::from_raw_parts(pos_lz, n) };
+    let ox_s = unsafe { core::slice::from_raw_parts_mut(out_x, n) };
+    let oy_s = unsafe { core::slice::from_raw_parts_mut(out_y, n) };
+    let oz_s = unsafe { core::slice::from_raw_parts_mut(out_z, n) };
 
     #[cfg(target_arch = "wasm32")]
     {
@@ -147,38 +249,38 @@ pub unsafe fn batch_rte_to_eye(
         for batch in 0..batches {
             let base = batch * 4;
 
-            let phx = v128_load(pos_hx.add(base) as *const v128);
-            let phy = v128_load(pos_hy.add(base) as *const v128);
-            let phz = v128_load(pos_hz.add(base) as *const v128);
-            let plx = v128_load(pos_lx.add(base) as *const v128);
-            let ply = v128_load(pos_ly.add(base) as *const v128);
-            let plz = v128_load(pos_lz.add(base) as *const v128);
+            let phx = unsafe { v128_load(phx_s.as_ptr().add(base) as *const v128) };
+            let phy = unsafe { v128_load(phy_s.as_ptr().add(base) as *const v128) };
+            let phz = unsafe { v128_load(phz_s.as_ptr().add(base) as *const v128) };
+            let plx = unsafe { v128_load(plx_s.as_ptr().add(base) as *const v128) };
+            let ply = unsafe { v128_load(ply_s.as_ptr().add(base) as *const v128) };
+            let plz = unsafe { v128_load(plz_s.as_ptr().add(base) as *const v128) };
 
-            // eye = (posHigh - camHigh) + (posLow - camLow)
             let ex = f32x4_add(f32x4_sub(phx, chx), f32x4_sub(plx, clx));
             let ey = f32x4_add(f32x4_sub(phy, chy), f32x4_sub(ply, cly));
             let ez = f32x4_add(f32x4_sub(phz, chz), f32x4_sub(plz, clz));
 
-            v128_store(out_x.add(base) as *mut v128, ex);
-            v128_store(out_y.add(base) as *mut v128, ey);
-            v128_store(out_z.add(base) as *mut v128, ez);
+            unsafe {
+                v128_store(ox_s.as_mut_ptr().add(base) as *mut v128, ex);
+                v128_store(oy_s.as_mut_ptr().add(base) as *mut v128, ey);
+                v128_store(oz_s.as_mut_ptr().add(base) as *mut v128, ez);
+            }
         }
 
-        // Scalar remainder
         let start = batches * 4;
         for i in start..n {
-            *out_x.add(i) = (*pos_hx.add(i) - cam_hx) + (*pos_lx.add(i) - cam_lx);
-            *out_y.add(i) = (*pos_hy.add(i) - cam_hy) + (*pos_ly.add(i) - cam_ly);
-            *out_z.add(i) = (*pos_hz.add(i) - cam_hz) + (*pos_lz.add(i) - cam_lz);
+            ox_s[i] = (phx_s[i] - cam_hx) + (plx_s[i] - cam_lx);
+            oy_s[i] = (phy_s[i] - cam_hy) + (ply_s[i] - cam_ly);
+            oz_s[i] = (phz_s[i] - cam_hz) + (plz_s[i] - cam_lz);
         }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     {
         for i in 0..n {
-            *out_x.add(i) = (*pos_hx.add(i) - cam_hx) + (*pos_lx.add(i) - cam_lx);
-            *out_y.add(i) = (*pos_hy.add(i) - cam_hy) + (*pos_ly.add(i) - cam_ly);
-            *out_z.add(i) = (*pos_hz.add(i) - cam_hz) + (*pos_lz.add(i) - cam_lz);
+            ox_s[i] = (phx_s[i] - cam_hx) + (plx_s[i] - cam_lx);
+            oy_s[i] = (phy_s[i] - cam_hy) + (ply_s[i] - cam_ly);
+            oz_s[i] = (phz_s[i] - cam_hz) + (plz_s[i] - cam_lz);
         }
     }
 }

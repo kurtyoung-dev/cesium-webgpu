@@ -42,6 +42,25 @@ import {
  */
 
 const SORT_PARAMS_BYTES = 16; // 4 × u32
+const UNIFORM_OFFSET_STRIDE = 256; // WebGPU minUniformBufferOffsetAlignment
+
+function computeMaxSortPasses(capacity: number): number {
+  let log2Cap = 0;
+  let n = Math.max(capacity, 256);
+  while (n > 1) {
+    n >>>= 1;
+    log2Cap++;
+  }
+  if (log2Cap <= 8) {
+    return 1;
+  }
+  // 1 local pass + sum_{m = 9..log2Cap} m global merge passes.
+  let globalPasses = 0;
+  for (let m = 9; m <= log2Cap; m++) {
+    globalPasses += m;
+  }
+  return 1 + globalPasses;
+}
 
 /**
  * GPU resources owned by one PointCloudSort dispatcher. Allocated
@@ -50,9 +69,13 @@ const SORT_PARAMS_BYTES = 16; // 4 × u32
  */
 interface PointCloudSortResources {
   capacity: number; // power-of-two number of elements the buffers hold
+  maxPasses: number;
   paramsBuffer: GPUBuffer;
+  paramsStaging: Uint32Array;
   sortKeysBuffer: GPUBuffer;
   indicesBuffer: GPUBuffer;
+  keysScratch: Uint32Array;
+  indicesScratch: Uint32Array;
   bindGroupLayout: GPUBindGroupLayout;
   bindGroup: GPUBindGroup;
 }
@@ -69,16 +92,18 @@ function nextPow2(n: number): number {
   return p;
 }
 
+const _convBuffer = new ArrayBuffer(4);
+const _convF32 = new Float32Array(_convBuffer);
+const _convU32 = new Uint32Array(_convBuffer);
+
 /**
  * Float-to-sortable-uint, matching the WGSL helper. Flips the sign
  * bit (or all bits for negatives) so IEEE-754 floats sort correctly
  * as unsigned integers.
  */
 function floatToSortableUint(f: number): number {
-  // Use a Float32Array view to get the bit pattern.
-  const view = new DataView(new ArrayBuffer(4));
-  view.setFloat32(0, f, true);
-  let bits = view.getUint32(0, true);
+  _convF32[0] = f;
+  let bits = _convU32[0];
   if ((bits & 0x80000000) !== 0) {
     bits = ~bits >>> 0;
   } else {
@@ -89,15 +114,14 @@ function floatToSortableUint(f: number): number {
 
 /** Inverse of `floatToSortableUint`. Test/diagnostic helper only. */
 function sortableUintToFloat(u: number): number {
-  let bits;
+  let bits: number;
   if ((u & 0x80000000) !== 0) {
     bits = (u ^ 0x80000000) >>> 0;
   } else {
     bits = ~u >>> 0;
   }
-  const view = new DataView(new ArrayBuffer(4));
-  view.setUint32(0, bits, true);
-  return view.getFloat32(0, true);
+  _convU32[0] = bits;
+  return _convF32[0];
 }
 
 class WebGPUPointCloudSortDispatcher {
@@ -128,9 +152,6 @@ class WebGPUPointCloudSortDispatcher {
   private _globalMergePasses = 0;
   private _lastElementCount = 0;
   private _lastCapacity = 0;
-  // Reused scratch arrays for the host-side params upload. Allocated
-  // once to avoid per-frame GC pressure on the dispatch hot path.
-  private _paramsScratch = new Uint32Array(4);
 
   constructor(device: GPUDevice) {
     this._device = device;
@@ -204,8 +225,16 @@ class WebGPUPointCloudSortDispatcher {
     }
     const r = this._ensureResources(count);
     this._uploadInputs(distSq, count, r);
-    this._encodeLocalPhase(encoder, r, count);
-    this._encodeGlobalPhases(encoder, r, count);
+    const totalPasses = this._populateParamsSlots(r);
+    this._device.queue.writeBuffer(
+      r.paramsBuffer,
+      0,
+      r.paramsStaging.buffer,
+      r.paramsStaging.byteOffset,
+      totalPasses * UNIFORM_OFFSET_STRIDE,
+    );
+    this._encodeLocalPhase(encoder, r);
+    this._encodeGlobalPhases(encoder, r);
     this._sortsDispatched++;
     this._lastElementCount = count;
     this._lastCapacity = r.capacity;
@@ -237,14 +266,17 @@ class WebGPUPointCloudSortDispatcher {
     }
     const device = this._device;
     const capacity = requiredCapacity;
+    const maxPasses = computeMaxSortPasses(capacity);
     const elementBytes = 4;
     const bufferBytes = capacity * elementBytes;
+    const paramsBufferBytes = maxPasses * UNIFORM_OFFSET_STRIDE;
 
     const paramsBuffer = device.createBuffer({
       label: "PointCloudSort_Params",
-      size: SORT_PARAMS_BYTES,
+      size: paramsBufferBytes,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
+    const paramsStaging = new Uint32Array(paramsBufferBytes / 4);
     const sortKeysBuffer = device.createBuffer({
       label: "PointCloudSort_Keys",
       size: bufferBytes,
@@ -261,9 +293,14 @@ class WebGPUPointCloudSortDispatcher {
         GPUBufferUsage.COPY_DST |
         GPUBufferUsage.COPY_SRC,
     });
+    const keysScratch = new Uint32Array(capacity);
+    const indicesScratch = new Uint32Array(capacity);
 
     const bindGroupLayout = makeBindGroupLayout(device, "PointCloudSort_BGL", [
-      uniformBuffer(0, Stage.COMPUTE),
+      uniformBuffer(0, Stage.COMPUTE, {
+        hasDynamicOffset: true,
+        minBindingSize: SORT_PARAMS_BYTES,
+      }),
       storageBuffer(1, Stage.COMPUTE),
       storageBuffer(2, Stage.COMPUTE),
     ]);
@@ -272,7 +309,14 @@ class WebGPUPointCloudSortDispatcher {
       label: "PointCloudSort_BG",
       layout: bindGroupLayout,
       entries: [
-        { binding: 0, resource: { buffer: paramsBuffer } },
+        {
+          binding: 0,
+          resource: {
+            buffer: paramsBuffer,
+            offset: 0,
+            size: SORT_PARAMS_BYTES,
+          },
+        },
         { binding: 1, resource: { buffer: sortKeysBuffer } },
         { binding: 2, resource: { buffer: indicesBuffer } },
       ],
@@ -280,9 +324,13 @@ class WebGPUPointCloudSortDispatcher {
 
     this._resources = {
       capacity,
+      maxPasses,
       paramsBuffer,
+      paramsStaging,
       sortKeysBuffer,
       indicesBuffer,
+      keysScratch,
+      indicesScratch,
       bindGroupLayout,
       bindGroup,
     };
@@ -294,17 +342,12 @@ class WebGPUPointCloudSortDispatcher {
     count: number,
     r: PointCloudSortResources,
   ): void {
-    // Build the sortable-uint key array + identity index array. We
-    // pad up to `r.capacity` with sentinel `0xFFFFFFFF` so the bitonic
-    // network has a power-of-two input but the padding sorts to the
-    // back. The consumer trims the result to `count` after readback.
-    const keys = new Uint32Array(r.capacity);
-    const indices = new Uint32Array(r.capacity);
+    const keys = r.keysScratch;
+    const indices = r.indicesScratch;
     for (let i = 0; i < count; i++) {
       keys[i] = floatToSortableUint(distSq[i]);
       indices[i] = i;
     }
-    // Pad — already zero-initialized for indices, but set keys to max.
     for (let i = count; i < r.capacity; i++) {
       keys[i] = 0xffffffff;
       indices[i] = 0xffffffff;
@@ -313,32 +356,33 @@ class WebGPUPointCloudSortDispatcher {
     this._device.queue.writeBuffer(r.indicesBuffer, 0, indices.buffer);
   }
 
-  private _writeParams(
-    r: PointCloudSortResources,
-    elementCount: number,
-    k: number,
-    j: number,
-  ): void {
-    this._paramsScratch[0] = elementCount;
-    this._paramsScratch[1] = k;
-    this._paramsScratch[2] = j;
-    this._paramsScratch[3] = 0;
-    this._device.queue.writeBuffer(
-      r.paramsBuffer,
-      0,
-      this._paramsScratch.buffer,
-    );
+  private _populateParamsSlots(r: PointCloudSortResources): number {
+    const staging = r.paramsStaging;
+    const wordsPerSlot = UNIFORM_OFFSET_STRIDE / 4;
+    const N = r.capacity;
+    // Slot 0: local phase.
+    staging[0] = N;
+    staging[1] = 256;
+    staging[2] = 128;
+    staging[3] = 0;
+    let slot = 1;
+    for (let k = 512; k <= N; k <<= 1) {
+      for (let j = k >> 1; j > 0; j >>= 1) {
+        const base = slot * wordsPerSlot;
+        staging[base + 0] = N;
+        staging[base + 1] = k;
+        staging[base + 2] = j;
+        staging[base + 3] = 0;
+        slot++;
+      }
+    }
+    return slot;
   }
 
   private _encodeLocalPhase(
     encoder: GPUCommandEncoder,
     r: PointCloudSortResources,
-    count: number,
   ): void {
-    // The local phase doesn't actually consume k/j (it does the full
-    // 2..256 network internally), but elementCount is read in the
-    // bounds checks, so we still need to upload params.
-    this._writeParams(r, r.capacity, 256, 128);
     const pipeline = this._getPipeline("localBitonicSort");
     if (!pipeline) return;
     const workgroups = Math.ceil(r.capacity / 256);
@@ -346,7 +390,7 @@ class WebGPUPointCloudSortDispatcher {
       label: "PointCloudSort_LocalPhase",
     });
     pass.setPipeline(pipeline);
-    pass.setBindGroup(0, r.bindGroup);
+    pass.setBindGroup(0, r.bindGroup, [0]);
     pass.dispatchWorkgroups(workgroups, 1, 1);
     pass.end();
     this._localPasses++;
@@ -355,30 +399,27 @@ class WebGPUPointCloudSortDispatcher {
   private _encodeGlobalPhases(
     encoder: GPUCommandEncoder,
     r: PointCloudSortResources,
-    count: number,
   ): void {
     const N = r.capacity;
     if (N <= 256) {
-      // Local phase already produced a fully sorted output.
       return;
     }
     const pipeline = this._getPipeline("globalBitonicMerge");
     if (!pipeline) return;
     const workgroups = Math.ceil(N / 256);
-    // Network: for k = 512, 1024, ..., N
-    //            for j = k/2, k/4, ..., 1
-    //              dispatch one merge step
+    let slot = 1;
     for (let k = 512; k <= N; k <<= 1) {
       for (let j = k >> 1; j > 0; j >>= 1) {
-        this._writeParams(r, N, k, j);
+        const dynamicOffset = slot * UNIFORM_OFFSET_STRIDE;
         const pass = encoder.beginComputePass({
           label: `PointCloudSort_GlobalMerge_k${k}_j${j}`,
         });
         pass.setPipeline(pipeline);
-        pass.setBindGroup(0, r.bindGroup);
+        pass.setBindGroup(0, r.bindGroup, [dynamicOffset]);
         pass.dispatchWorkgroups(workgroups, 1, 1);
         pass.end();
         this._globalMergePasses++;
+        slot++;
       }
     }
   }

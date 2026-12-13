@@ -61,6 +61,18 @@ export interface CloudMarchFeatures {
   vertical?: boolean;
   /** Marches the weather map's independent cloud populations (`CLOUD_WEATHER_POPULATIONS`). */
   populations?: boolean;
+  /** Specializes single-deck full-quality view integration (`CLOUD_SINGLE_DECK_FULL`). */
+  singleDeckFull?: boolean;
+  /** Linearizes non-MSAA Reverse-Z scene depth directly (`CLOUD_REVERSE_Z_DEPTH`). */
+  reverseZDepth?: boolean;
+  /** Overrides synoptic coverage inside a regional sector (`CLOUD_REGIONAL_WEATHER_COVERAGE`). */
+  regionalCoverage?: boolean;
+  /** Samples the 3D regional liquid/ice condensate volume (`CLOUD_REGIONAL_CONDENSATE`). */
+  regionalCondensate?: boolean;
+  /** Applies regional formation-guide tendencies and upper-top relief (`CLOUD_REGIONAL_FORMATION_GUIDE`). */
+  regionalFormationGuide?: boolean;
+  /** Resolves parallel 3D orthographic view rays, noise offsets, and footprints (`CLOUD_ORTHOGRAPHIC_FRUSTUM`). */
+  orthographicFrustum?: boolean;
 }
 
 /**
@@ -81,6 +93,12 @@ export interface CloudMarchResourceState {
   weatherTransitionRequested?: boolean;
   weatherVerticalRequested?: boolean;
   weatherPopulationsRequested?: boolean;
+  singleDeckFullRequested?: boolean;
+  reverseZDepthActive?: boolean;
+  regionalCoverageActive?: boolean;
+  regionalCondensateActive?: boolean;
+  regionalFormationGuideActive?: boolean;
+  orthographicFrustumActive?: boolean;
 }
 
 /**
@@ -91,7 +109,7 @@ export interface CloudMarchResourceState {
 export function cloudMarchActiveFeatures(
   cache: CloudMarchResourceState,
 ): CloudMarchFeatures {
-  return {
+  const result: CloudMarchFeatures = {
     materials: cache.weatherMaterialsRequested ?? false,
     moments: cache.densityMomentsEnabled ?? false,
     spatial: cache.spatialOccupancyActive ?? false,
@@ -105,6 +123,25 @@ export function cloudMarchActiveFeatures(
     vertical: cache.weatherVerticalRequested ?? false,
     populations: cache.weatherPopulationsRequested ?? false,
   };
+  if (cache.singleDeckFullRequested === true) {
+    result.singleDeckFull = true;
+  }
+  if (cache.reverseZDepthActive === true) {
+    result.reverseZDepth = true;
+  }
+  if (cache.regionalCoverageActive === true) {
+    result.regionalCoverage = true;
+  }
+  if (cache.regionalCondensateActive === true) {
+    result.regionalCondensate = true;
+  }
+  if (cache.regionalFormationGuideActive === true) {
+    result.regionalFormationGuide = true;
+  }
+  if (cache.orthographicFrustumActive === true) {
+    result.orthographicFrustum = true;
+  }
+  return result;
 }
 
 /**
@@ -144,6 +181,19 @@ export function cloudMarchFeatureDefinesExt(
       : undefined) ??
     (features.materials && !features.preview
       ? ShaderDefineExt.CLOUD_WEATHER_MATERIAL
-      : 0)
+      : 0) |
+      (features.reverseZDepth ? ShaderDefineExt.CLOUD_REVERSE_Z_DEPTH : 0) |
+      (features.regionalCoverage && !features.preview
+        ? ShaderDefineExt.CLOUD_REGIONAL_WEATHER_COVERAGE
+        : 0) |
+      (features.regionalCondensate && !features.preview
+        ? ShaderDefineExt.CLOUD_REGIONAL_CONDENSATE
+        : 0) |
+      (features.regionalFormationGuide && !features.preview
+        ? ShaderDefineExt.CLOUD_REGIONAL_FORMATION_GUIDE
+        : 0) |
+      (features.orthographicFrustum && !features.preview
+        ? ShaderDefineExt.CLOUD_REGIONAL_WEATHER_COVERAGE
+        : 0)
   );
 }

@@ -1156,16 +1156,18 @@ test("F1 after the release pragma strip the budget still holds raw cloudQuality,
   });
 });
 
-/** Lines of the frame-prepare function, trimmed. */
+import { readCloudRendererFamilySourceSync } from "./lib/cloud-renderer-family-source.mjs";
+
+/** Lines of the frame-prepare uniform packer function, trimmed. */
 function prepareLines(source) {
-  const header = "export function prepareCloudFrameAndEncodeMask(";
+  const header = "export function packAndUploadCloudFrameUniforms";
   const start = source.indexOf(header);
   assert.ok(
     start >= 0,
-    "prepareCloudFrameAndEncodeMask is not in the renderer",
+    "packAndUploadCloudFrameUniforms is not in the renderer",
   );
   const rest = source.slice(start + header.length);
-  const end = rest.search(/\n(?:export )?function /);
+  const end = rest.search(/\n(?:export )?(?:function|interface|type|const) /);
   return (end < 0 ? rest : rest.slice(0, end))
     .split("\n")
     .map((line) => line.trim());
@@ -1274,11 +1276,11 @@ function assertRendererWiring(source) {
 }
 
 test("F2 the renderer hands the resolver the budget's inputs, publishes the report and counts the real intervals", () => {
-  assertRendererWiring(readSource(RENDERER_TS));
+  assertRendererWiring(readCloudRendererFamilySourceSync());
 });
 
 test("F3 each renderer hand-off removed turns F2 red", () => {
-  const renderer = readSource(RENDERER_TS);
+  const renderer = readCloudRendererFamilySourceSync();
   for (const anchor of [
     "    qualityInputs.viewportPixels = canvasW * canvasH;\n",
     "    qualityInputs.bakedNoiseResident = cache.noiseBaked && cache.noise !== null;\n",

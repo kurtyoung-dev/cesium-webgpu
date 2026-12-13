@@ -326,6 +326,7 @@ class Primitive {
     this._offsetInstanceExtend = undefined;
     this._batchTableOffsetAttribute2DIndex = undefined;
     this._batchTableOffsetsUpdated = false;
+    this._batchTableMutated = false;
     this._instanceBoundingSpheres = undefined;
     this._instanceBoundingSpheresCV = undefined;
     this._tempBoundingSpheres = undefined;
@@ -558,9 +559,13 @@ class Primitive {
     const twoPasses = appearance.closed && translucent;
 
     // For alternate renderers, skip WebGL-specific render state and shader program creation
-    const hasAlternateRenderer = !!context.getFeatureRenderer(
+    const primitiveFeatureRenderer = context.getFeatureRenderer(
       FeatureRendererKey.PRIMITIVE,
     );
+    if (defined(primitiveFeatureRenderer)) {
+      this._featureRenderer = primitiveFeatureRenderer;
+    }
+    const hasAlternateRenderer = !!primitiveFeatureRenderer;
 
     if (createRS && !hasAlternateRenderer) {
       const rsFunc = this._createRenderStatesFunction ?? createRenderStates;
@@ -594,12 +599,14 @@ class Primitive {
         createSP ||
         this._colorCommands.length === 0 ||
         renderTargetFormatChanged ||
-        deviceResourcesChanged
+        deviceResourcesChanged ||
+        this._batchTableMutated
       : createRS || createSP;
 
     if (needsCommands) {
       this._renderTargetGeneration = renderTargetGeneration;
       this._resourceGeneration = resourceGeneration;
+      this._batchTableMutated = false;
       const commandFunc = this._createCommandsFunction ?? createCommands;
       commandFunc(
         this,
@@ -749,6 +756,13 @@ class Primitive {
 
     this._batchTable = this._batchTable && this._batchTable.destroy();
 
+    if (
+      defined(this._featureRenderer) &&
+      defined(this._featureRenderer.destroy)
+    ) {
+      this._featureRenderer.destroy(this);
+    }
+
     // These objects may be fairly large and reference other large objects (like Entities).
     // Explicitly set to undefined so memory can be freed even if a reference to the
     // destroyed Primitive has been kept around.
@@ -822,6 +836,9 @@ function createSetFunction(
     if (name === "offset") {
       primitive._recomputeBoundingSpheres = true;
       primitive._batchTableOffsetsUpdated = false;
+      primitive._batchTableMutated = true;
+    } else if (name === "color" || name === "show") {
+      primitive._batchTableMutated = true;
     }
   };
 }

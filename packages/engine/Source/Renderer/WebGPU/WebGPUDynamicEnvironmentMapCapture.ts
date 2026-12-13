@@ -49,6 +49,8 @@
 import {
   Cartesian3,
   Cartographic,
+  ClipSpaceConvention,
+  type ClipSpaceConventionRecord,
   Ellipsoid,
   Matrix4,
   PerspectiveFrustum,
@@ -430,6 +432,8 @@ export function runSceneCapture(
     _webgpuSceneCaptureSources?: SceneCaptureSources | null;
     _webgpuSceneCaptureModels?: SceneCaptureModels | null;
     uniformState?: {
+      clipSpaceConvention?: ClipSpaceConventionRecord;
+      setClipSpaceConvention?: (convention: ClipSpaceConventionRecord) => void;
       updateCamera(camera: unknown): void;
     };
     flushPendingUniformUploads?: () => void;
@@ -523,8 +527,13 @@ export function runSceneCapture(
   // is available; standalone and spec callers fall back to the manager-local
   // target below and keep its lifetime.
   let pooledDepth: PooledDepthTarget | null = null;
+  const savedClipSpaceConvention = uniformState.clipSpaceConvention;
 
   try {
+    // Capture renders into a transient Forward-Z `depth24plus` target (`clear = 1.0`,
+    // `less-equal`), so temporarily pin `uniformState` to Forward-Z `[0, 1]` and
+    // restore the scene's convention before restoring `mainCamera` in `finally`.
+    uniformState.setClipSpaceConvention?.(ClipSpaceConvention.WEBGPU);
     for (let face = 0; face < 6; face++) {
       const faceView = cache.faceViews[face];
       if (!faceView) {
@@ -725,6 +734,9 @@ export function runSceneCapture(
     // recomputes from its own unchanged fov/aspect/near/far. This covers both
     // the previousViewProjection tail and the _logDepthEncodeNearFar stash, and
     // a throw mid-loop must not leak the face camera into the main scene.
+    if (savedClipSpaceConvention !== undefined) {
+      uniformState.setClipSpaceConvention?.(savedClipSpaceConvention);
+    }
     uniformState.updateCamera(mainCamera);
     // Give the borrowed depth target back on every exit, including a throw.
     // Release is not destroy: the pool retains the texture, so the commands

@@ -37,7 +37,15 @@ import { ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
 import type { WebGPURenderPipelineDescriptor } from "./WebGPURenderPipelineCache.js";
 import type WebGPUDrawCommand from "./WebGPUDrawCommand.js";
-import type { OceanSliceSlot } from "./WebGPUOceanDrawUniforms.js";
+import type {
+  OceanAtmosphereSource,
+  OceanSliceSlot,
+} from "./WebGPUOceanDrawUniforms.js";
+import {
+  createOceanSpdMipResources,
+  recordOceanSpdMipDispatches,
+} from "./WebGPUOceanSpdAndMultiRate.js";
+import type { OceanDynamicUploadAndCompositeCache } from "./WebGPUOceanLifecycle.js";
 
 export const N = 256; // cascade resolution (fits WebGPU default 256 workgroup limit)
 export const LOG2N = 8;
@@ -74,7 +82,61 @@ export function getOceanShaderModuleCache(
   return cache;
 }
 
-export interface OceanCache {
+export interface OceanDrawState {
+  /** Logical View captured when this draw was queued. */
+  logicalView?: object;
+  renderPipelineFailed?: boolean;
+  renderPipelineGeneration: number;
+  readyFrames?: number;
+  drawFoamIndex?: 0 | 1;
+  _lastOceanCloudShadowView?: GPUTextureView | null;
+  _lastOceanCloudShadowSampler?: GPUSampler | null;
+  cameraUniformBuffer: GPUBuffer | null;
+  cameraUniformData: Float32Array;
+  oceanUniformBuffer: GPUBuffer | null;
+  oceanUniformData: Float32Array;
+  oceanAtmoData?: Float32Array;
+  _atmoSource?: OceanAtmosphereSource | null;
+  vesselEmitterBuffer: GPUBuffer | null;
+  renderShaderModule: GPUShaderModule | null;
+  renderBindGroup: GPUBindGroup | null;
+  renderBindGroups: (GPUBindGroup | null)[];
+  renderPipeline: GPURenderPipeline | null;
+  renderPipelineDescriptor: WebGPURenderPipelineDescriptor | null;
+  renderPipelineRequestPending: boolean;
+  submergedRenderPipeline?: GPURenderPipeline | null;
+  submergedRenderPipelineDescriptor?: WebGPURenderPipelineDescriptor | null;
+  submergedRenderPipelineRequestPending?: boolean;
+  submergedRenderPipelineFailed?: boolean;
+  _submergedDepthM?: number;
+  command: WebGPUDrawCommand | null;
+  _scenePipelineFormat?: GPUTextureFormat;
+  _msaaSamples?: number;
+  _pipelineFormatGeneration?: number;
+  _logDepthEnabled?: boolean;
+  _mrtActive?: boolean;
+  _wholeEarthCdlod?: boolean;
+  _useShaderF16?: boolean;
+  _lastRefractionView?: GPUTextureView | null;
+  _lastGlobeDepthView?: GPUTextureView | null;
+  _lastCloudShadowView?: GPUTextureView | null;
+  _lastUnderwaterGodRaysView?: GPUTextureView | null;
+  _lastCoastalSweView?: GPUTextureView | null;
+  _lastWakeFieldView?: GPUTextureView | null;
+  sliceSlots?: Map<number, OceanSliceSlot>;
+  cdlodBindGroup?: GPUBindGroup | null;
+  cdlodBindGroups?: (GPUBindGroup | null)[];
+  cdlodSliceSlots?: Map<number, OceanSliceSlot>;
+  _lastCdlodRefractionView?: GPUTextureView | null;
+  _lastCdlodGlobeDepthView?: GPUTextureView | null;
+  _lastCdlodCloudShadowView?: GPUTextureView | null;
+  _lastCdlodUnderwaterGodRaysView?: GPUTextureView | null;
+  _lastCdlodCoastalSweView?: GPUTextureView | null;
+  _lastCdlodWakeFieldView?: GPUTextureView | null;
+}
+
+export interface OceanCache
+  extends OceanDynamicUploadAndCompositeCache, OceanDrawState {
   device: GPUDevice | null;
   initialized: boolean;
   paramsDirty: boolean;
@@ -113,27 +175,19 @@ export interface OceanCache {
   stockhamVPipeline: GPUComputePipeline | null;
   mergePipeline: GPUComputePipeline | null;
   foamAdvectPipeline: GPUComputePipeline | null;
+  spdMipPipeline?: GPUComputePipeline | null;
   computePipelinesReady?: boolean;
   /**
    * Terminal: an async compute pipeline creation was rejected. Set once, after
    * the one permanent error is logged, and cleared only by a re-initialisation.
    */
   computePipelinesFailed?: boolean;
-  /** Terminal, like `computePipelinesFailed`, for the render pipeline. */
-  renderPipelineFailed?: boolean;
   /**
    * Bumped by every full compute resource (re)initialisation or teardown. An
    * async compute pipeline result is ignored when it no longer matches.
    */
   computeGeneration: number;
-  /**
-   * Bumped by every render-state transition (target format, MSAA sample count,
-   * format generation, or log-depth toggle) as well as full initialisation or
-   * teardown. An async render pipeline result is ignored when it no longer
-   * matches, without invalidating in-flight compute pipeline compiles.
-   */
-  renderPipelineGeneration: number;
-  readyFrames?: number;
+  coastalNightGlowIntensity?: number;
   // Compute bind groups
   initBindGroup: GPUBindGroup | null;
   twiddleBindGroup: GPUBindGroup | null;
@@ -145,14 +199,33 @@ export interface OceanCache {
   stockhamVBindGroup: GPUBindGroup | null;
   mergeBindGroup: GPUBindGroup | null;
   mipBindGroups: GPUBindGroup[];
+  spdMipBindGroups?: GPUBindGroup[];
   foamAdvectBindGroups: (GPUBindGroup | null)[];
   ifftBGL: GPUBindGroupLayout | null;
   // Compute uniform buffers
   initParamsBuffer: GPUBuffer | null;
   twiddleParamsBuffer: GPUBuffer | null;
   timeParamsBuffer: GPUBuffer | null;
+  stockhamParamsBuffer?: GPUBuffer | null;
+  stockhamParamsScratch?: Uint32Array<ArrayBuffer>;
   mergeParamsBuffer: GPUBuffer | null;
+  spdMipParamsBuffers?: GPUBuffer[];
+  spdMipParamsScratch?: Uint32Array<ArrayBuffer>;
   foamAdvectParamsBuffer: GPUBuffer | null;
+  multiRateStep?: number;
+  firstCascadeLayer?: number;
+  activeCascadeLayers?: number;
+  _advanceMultiRate?: (
+    device: GPUDevice,
+    cache: OceanCache,
+    p: { _multiRateCascades?: boolean },
+    activeKernel: string,
+    bake: boolean,
+  ) => { firstLayer: number; activeLayers: number };
+  lastLayerFoamTime?: [number, number, number];
+  _multiRateMotionReset?: boolean;
+  _lastMultiRateCamera?: { x: number; y: number; z: number };
+  _lastMultiRateAnchor?: { x: number; y: number; z: number };
   // Reused 48-byte CPU scratch for time parameters.
   timeParamsScratch: ArrayBuffer | null;
   timeParamsU32?: Uint32Array;
@@ -171,28 +244,90 @@ export interface OceanCache {
   gridVertexBuffer: GPUBuffer | null;
   gridIndexBuffer: GPUBuffer | null;
   gridIndexCount: number;
-  cameraUniformBuffer: GPUBuffer | null;
-  cameraUniformData: Float32Array;
-  oceanUniformBuffer: GPUBuffer | null;
-  oceanUniformData: Float32Array;
-  vesselEmitterBuffer: GPUBuffer | null;
-  renderShaderModule: GPUShaderModule | null;
   renderBindGroupLayout: GPUBindGroupLayout | null;
   renderPipelineLayout: GPUPipelineLayout | null;
-  renderBindGroup: GPUBindGroup | null;
-  renderBindGroups: (GPUBindGroup | null)[];
-  renderPipeline: GPURenderPipeline | null;
-  renderPipelineDescriptor: WebGPURenderPipelineDescriptor | null;
-  renderPipelineRequestPending: boolean;
-  command: WebGPUDrawCommand | null;
-  _scenePipelineFormat?: GPUTextureFormat;
-  _msaaSamples?: number;
-  _pipelineFormatGeneration?: number;
-  _logDepthEnabled?: boolean;
-  _mrtActive?: boolean;
-  _lastRefractionView?: GPUTextureView | null;
-  _lastGlobeDepthView?: GPUTextureView | null;
-  sliceSlots?: Map<number, OceanSliceSlot>;
+  underwaterGodRaysView?: GPUTextureView | null;
+  underwaterGodRaysActive?: boolean;
+  underwaterQuarterTexture?: GPUTexture | null;
+  underwaterQuarterSampleView?: GPUTextureView | null;
+  underwaterQuarterStorageView?: GPUTextureView | null;
+  underwaterUpsampledTexture?: GPUTexture | null;
+  underwaterUpsampledSampleView?: GPUTextureView | null;
+  underwaterUpsampledStorageView?: GPUTextureView | null;
+  underwaterQuarterWidth?: number;
+  underwaterQuarterHeight?: number;
+  underwaterFullWidth?: number;
+  underwaterFullHeight?: number;
+  underwaterParamsBuffer?: GPUBuffer | null;
+  underwaterParamsScratch?: ArrayBuffer | null;
+  underwaterParamsU32?: Uint32Array;
+  underwaterParamsF32?: Float32Array;
+  underwaterMarchBGL?: GPUBindGroupLayout | null;
+  underwaterUpsampleBGL?: GPUBindGroupLayout | null;
+  underwaterMarchPipeline?: GPUComputePipeline | null;
+  underwaterUpsamplePipeline?: GPUComputePipeline | null;
+  underwaterPipelinesReady?: boolean;
+  underwaterPipelinesRequested?: boolean;
+  underwaterPipelinesFailed?: boolean;
+  underwaterMarchBindGroup?: GPUBindGroup | null;
+  underwaterUpsampleBindGroup?: GPUBindGroup | null;
+  _lastUnderwaterDepthView?: GPUTextureView | null;
+  _lastUnderwaterSlopeView?: GPUTextureView | null;
+  _underwaterPassInFlight?: boolean;
+  _underwaterReentryLogged?: boolean;
+  _underwaterMissingSlopeLogged?: boolean;
+  coastalSweActive?: boolean;
+  coastalSweHalfExtentM?: number;
+  coastalSweGridSize?: number;
+  coastalSwePingIndex?: 0 | 1;
+  coastalSweStateInitialized?: boolean;
+  coastalSweStateTextures?: [GPUTexture, GPUTexture];
+  coastalSweStateViews?: [GPUTextureView, GPUTextureView];
+  coastalSweBedTexture?: GPUTexture | null;
+  coastalSweBedView?: GPUTextureView | null;
+  coastalSweSurfaceTexture?: GPUTexture | null;
+  coastalSweSurfaceSampleView?: GPUTextureView | null;
+  coastalSweSurfaceStorageView?: GPUTextureView | null;
+  coastalSweSurfaceView?: GPUTextureView | null;
+  coastalSweParamsBuffer?: GPUBuffer | null;
+  coastalSweParamsScratch?: ArrayBuffer | null;
+  coastalSweParamsU32?: Uint32Array;
+  coastalSweParamsF32?: Float32Array;
+  coastalSweInitBGL?: GPUBindGroupLayout | null;
+  coastalSweStepBGL?: GPUBindGroupLayout | null;
+  coastalSwePackBGL?: GPUBindGroupLayout | null;
+  coastalSweInitPipeline?: GPUComputePipeline | null;
+  coastalSweStepPipeline?: GPUComputePipeline | null;
+  coastalSwePackPipeline?: GPUComputePipeline | null;
+  coastalSwePipelinesReady?: boolean;
+  coastalSwePipelinesRequested?: boolean;
+  coastalSwePipelinesFailed?: boolean;
+  coastalSweInitBindGroup?: GPUBindGroup | null;
+  coastalSweStepBindGroups?: [GPUBindGroup, GPUBindGroup];
+  coastalSwePackBindGroups?: [GPUBindGroup, GPUBindGroup];
+  _coastalSweBedVer?: number;
+  _coastalSweResetVer?: number;
+  _coastalSwePassInFlight?: boolean;
+  _coastalSweReentryLogged?: boolean;
+  wakeFieldView?: GPUTextureView | null;
+  cdlodGridVertexBuffer?: GPUBuffer | null;
+  cdlodGridIndexBuffer?: GPUBuffer | null;
+  cdlodGridIndexCount?: number;
+  cdlodNodeBuffer?: GPUBuffer | null;
+  hullExclusionBuffer?: GPUBuffer | null;
+  cdlodBindGroupLayout?: GPUBindGroupLayout | null;
+  cdlodPipelineLayout?: GPUPipelineLayout | null;
+  cdlodCandidateBuffer?: GPUBuffer | null;
+  cdlodIndirectArgsBuffer?: GPUBuffer | null;
+  cdlodCullUniformBuffer?: GPUBuffer | null;
+  cdlodCullUniformScratch?: ArrayBuffer | null;
+  cdlodFallbackOccupancyTex?: GPUTexture | null;
+  cdlodFallbackOccupancyView?: GPUTextureView | null;
+  cdlodIndirectResetPipeline?: GPUComputePipeline | null;
+  cdlodIndirectCullPipeline?: GPUComputePipeline | null;
+  cdlodIndirectBGL?: GPUBindGroupLayout | null;
+  cdlodIndirectBindGroup?: GPUBindGroup | null;
+  _lastCdlodOccupancyView?: GPUTextureView | null;
 }
 
 // Deterministic Box-Muller Gaussian noise across all 3 cascade layers
@@ -358,7 +493,7 @@ export function createOceanComputeResources(
   });
   cache.foamAdvectParamsBuffer = device.createBuffer({
     label: "Ocean foam advect params",
-    size: 48,
+    size: 64,
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
   cache.stepBuffers = [];
@@ -372,22 +507,7 @@ export function createOceanComputeResources(
     cache.stepBuffers.push(buf);
   }
   cache.mipStepBuffers = [];
-  for (let s = 1; s <= LOG2N; s++) {
-    const dstSize = Math.max(1, N >> s);
-    const buf = device.createBuffer({
-      label: `Ocean slope mip ${s}`,
-      size: 48,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    const mipInit = new ArrayBuffer(48);
-    const mipU32 = new Uint32Array(mipInit);
-    const mipF32 = new Float32Array(mipInit);
-    mipU32[0] = dstSize;
-    mipU32[1] = s;
-    mipF32[7] = CASCADE_COUNT;
-    device.queue.writeBuffer(buf, 0, mipInit);
-    cache.mipStepBuffers.push(buf);
-  }
+  const spdMipDesc = createOceanSpdMipResources(device, cache, moduleCache);
 
   // ── Compute pipelines + bind groups ──
   const arrayView = (tex: GPUTexture): GPUTextureView =>
@@ -562,6 +682,7 @@ export function createOceanComputeResources(
     arrayInput(2),
     arrayOutput(3, "rg32float"),
     arrayOutput(4, "rg32float"),
+    uniformBuffer(5, Stage.COMPUTE),
   ]);
   const stockhamLayout = device.createPipelineLayout({
     bindGroupLayouts: [stockhamBGL],
@@ -596,6 +717,7 @@ export function createOceanComputeResources(
         { binding: 2, resource: arrayView(cache.field2[from]) },
         { binding: 3, resource: arrayView(cache.field1[to]) },
         { binding: 4, resource: arrayView(cache.field2[to]) },
+        { binding: 5, resource: { buffer: cache.stockhamParamsBuffer! } },
       ],
     });
   cache.stockhamHBindGroup = stockhamBindGroup("Ocean Stockham H BG", 0, 1);
@@ -634,21 +756,6 @@ export function createOceanComputeResources(
     ],
   });
   cache.mipBindGroups = [];
-  for (let s = 1; s <= LOG2N; s++) {
-    cache.mipBindGroups.push(
-      device.createBindGroup({
-        label: `Ocean slope mip BG ${s}`,
-        layout: mergeBGL,
-        entries: [
-          { binding: 0, resource: mipView(cache.slopeTexture, s - 1) },
-          { binding: 1, resource: mipView(cache.displacementTexture, s - 1) },
-          { binding: 2, resource: mipView(cache.displacementTexture, s) },
-          { binding: 3, resource: { buffer: cache.mipStepBuffers[s - 1] } },
-          { binding: 4, resource: mipView(cache.slopeTexture, s) },
-        ],
-      }),
-    );
-  }
 
   // Ping-pong temporal foam advection (0 -> 1 and 1 -> 0; zero extra copy texture).
   const foamAdvectBGL = makeBindGroupLayout(device, "Ocean foam advect BGL", [
@@ -703,6 +810,7 @@ export function createOceanComputeResources(
     stockhamHDesc,
     stockhamVDesc,
     foamAdvectDesc,
+    spdMipDesc,
   ];
 }
 
@@ -746,27 +854,32 @@ export function recordOceanComputeChain(
     );
   }
 
+  const activeLayers =
+    bake || kernel !== "stockham"
+      ? CASCADE_COUNT
+      : (cache.activeCascadeLayers ?? CASCADE_COUNT);
+
   dispatchStage(
     cache.evolvePipeline!,
     cache.evolveBindGroup!,
     DISPATCH,
     DISPATCH,
-    CASCADE_COUNT,
+    activeLayers,
   );
   if (kernel === "stockham") {
-    // One workgroup per row/column across all 3 layers; result lands in field A.
+    // One workgroup per row/column across active cascade layers; result lands in field A.
     dispatchStage(
       cache.stockhamHPipeline!,
       cache.stockhamHBindGroup!,
       N,
-      CASCADE_COUNT,
+      activeLayers,
       1,
     );
     dispatchStage(
       cache.stockhamVPipeline!,
       cache.stockhamVBindGroup!,
       N,
-      CASCADE_COUNT,
+      activeLayers,
       1,
     );
   } else {
@@ -813,19 +926,9 @@ export function recordOceanComputeChain(
     cache.mergeBindGroup!,
     DISPATCH,
     DISPATCH,
-    CASCADE_COUNT,
+    activeLayers,
   );
-  for (let s = 1; s <= LOG2N; s++) {
-    const mipSize = Math.max(1, N >> s);
-    const mipGroups = Math.max(1, Math.ceil(mipSize / WG));
-    dispatchStage(
-      cache.mergePipeline!,
-      cache.mipBindGroups[s - 1]!,
-      mipGroups,
-      mipGroups,
-      CASCADE_COUNT,
-    );
-  }
+  recordOceanSpdMipDispatches(computePass, cache, activeLayers);
 
   const inFoam = cache.activeFoamIndex ?? 0;
   const foamBG = cache.foamAdvectBindGroups[inFoam];

@@ -62,6 +62,7 @@ import type {
   WebGPURenderPipelineDescriptor,
 } from "./WebGPURenderPipelineCache.js";
 import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
+import { resolveSceneDepthStencil } from "./WebGPUDepthConfig.js";
 
 /** Types of derived command variants */
 export enum DerivedCommandType {
@@ -191,6 +192,7 @@ function deriveVertexStage(
     module: options.vertexModule ?? options.module ?? base.vertex.module,
     entryPoint: options.vertexEntryPoint ?? base.vertex.entryPoint,
     buffers,
+    ...(base.vertex.constants ? { constants: base.vertex.constants } : {}),
   };
 }
 
@@ -198,10 +200,15 @@ function deriveVertexStage(
 function deriveFragmentModuleEntry(
   base: NonNullable<WebGPURenderPipelineDescriptor["fragment"]>,
   options: DeriveVariantOptions,
-): { module: GPUShaderModule; entryPoint: string } {
+): {
+  module: GPUShaderModule;
+  entryPoint: string;
+  constants?: Record<string, GPUPipelineConstantValue>;
+} {
   return {
     module: options.fragmentModule ?? options.module ?? base.module,
     entryPoint: options.fragmentEntryPoint ?? base.entryPoint,
+    ...(base.constants ? { constants: base.constants } : {}),
   };
 }
 
@@ -413,6 +420,7 @@ function deriveDepthOnlyDescriptor(
  * for the direct-create fallback path (no central cache available).
  */
 function variantDescriptorToGPU(
+  device: GPUDevice,
   d: WebGPURenderPipelineDescriptor,
 ): GPURenderPipelineDescriptor {
   const result: GPURenderPipelineDescriptor = {
@@ -422,9 +430,10 @@ function variantDescriptorToGPU(
       module: d.vertex.module,
       entryPoint: d.vertex.entryPoint,
       buffers: d.vertex.buffers,
+      ...(d.vertex.constants ? { constants: d.vertex.constants } : {}),
     },
     primitive: d.primitive,
-    depthStencil: d.depthStencil,
+    depthStencil: resolveSceneDepthStencil(device, d.depthStencil),
     multisample: d.multisample,
   };
   if (d.fragment) {
@@ -432,6 +441,7 @@ function variantDescriptorToGPU(
       module: d.fragment.module,
       entryPoint: d.fragment.entryPoint,
       targets: d.fragment.targets,
+      ...(d.fragment.constants ? { constants: d.fragment.constants } : {}),
     };
   }
   return result;
@@ -518,7 +528,7 @@ export class WebGPUDerivedCommand {
       return null;
     }
     entry.pipeline = device.createRenderPipeline(
-      variantDescriptorToGPU(entry.descriptor),
+      variantDescriptorToGPU(device, entry.descriptor),
     );
     entry.pending = false;
     return entry.pipeline;

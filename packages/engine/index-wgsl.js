@@ -53,3 +53,8 @@ export {
   applyStubVariantToBuilder,
   getCompiledShaderForProgram,
 } from "./Source/Renderer/WebGPU/WebGLCompatibilityStub.js";
+export { WebGPUTwoPhaseOcclusionDispatcher } from "./Source/Renderer/WebGPU/WebGPUTwoPhaseOcclusionDispatcher.js";
+export { WebGPURadixSortDispatcher } from "./Source/Renderer/WebGPU/WebGPURadixSortDispatcher.js";
+export { WebGPUModelDeformDispatcher } from "./Source/Renderer/WebGPU/WebGPUModelDeformDispatcher.js";
+export { WebGPUParticleComputeDispatcher } from "./Source/Renderer/WebGPU/WebGPUParticleComputeDispatcher.js";
+export { WebGPUPointCloudSplatDispatcher } from "./Source/Renderer/WebGPU/WebGPUPointCloudSplatDispatcher.js";

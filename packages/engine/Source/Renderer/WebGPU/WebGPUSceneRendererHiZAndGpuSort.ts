@@ -1,10 +1,4 @@
 /// <reference types="@webgpu/types" />
-/**
- * The Hi-Z occlusion and GPU sort-key dispatches that `WebGPUSceneRenderer`
- * records after the opaque pass for the next frame.
- *
- * @private
- */
 import {
   DEFAULT_COMMAND_MATERIAL_SORT_ID,
   DEFAULT_COMMAND_SORT_LAYER,
@@ -16,15 +10,10 @@ import {
 } from "../../Renderer/CommandOrdering.js";
 import FeatureRendererKey from "../FeatureRendererKey.js";
 import type { WebGPUContext } from "./WebGPUContext.js";
+import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
 import type { GpuSortReadbackTag } from "./WebGPUSceneRendererCommandBatch.js";
 import type { WebGPUSceneRenderer } from "./WebGPUSceneRenderer.js";
 
-/**
- * After the opaque pass has written depth for this frame, dispatch
- * the HiZ pyramid build + occlusion test against the current
- * commands. The visibility result is read back asynchronously and
- * applied next frame via `_filterByHiZVisibility`.
- */
 export function dispatchSceneHiZForNextFrame(
   host: WebGPUSceneRenderer,
   context: WebGPUContext,
@@ -61,6 +50,7 @@ export function dispatchSceneHiZForNextFrame(
             farPlane: number;
             logDepthEnabled?: boolean;
             logDepthFactor?: number;
+            projScaleY?: number;
             mip0IsDepthFormat?: boolean;
           },
           frameId?: number,
@@ -79,8 +69,12 @@ export function dispatchSceneHiZForNextFrame(
     _currentCommandEncoder: GPUCommandEncoder | null;
     depthOnlyTextureView: GPUTextureView | null;
     _msaaSamples?: number;
+    _logDepthWriteEnabled?: boolean;
     uniformState?: {
       viewProjection?: ArrayLike<number>;
+      viewProjectionRelativeToEye?: ArrayLike<number>;
+      cameraPosition?: { x: number; y: number; z: number };
+      projection?: ArrayLike<number>;
       currentFrustumNear?: number;
       currentFrustumFar?: number;
       oneOverLog2FarDepthFromNearPlusOne?: number;
@@ -136,6 +130,14 @@ export function dispatchSceneHiZForNextFrame(
     };
     host._hiZSphereSoA = soa;
   }
+  const us = ctxAny.uniformState;
+  const camPos = us?.cameraPosition;
+  const useRte = Boolean(us?.viewProjectionRelativeToEye && camPos);
+  const vp = useRte ? us?.viewProjectionRelativeToEye : us?.viewProjection;
+  if (!vp) {
+    return;
+  }
+
   let valid = 0;
   for (let i = 0; i < count; i++) {
     const bv = commands[i].boundingVolume as
@@ -149,19 +151,13 @@ export function dispatchSceneHiZForNextFrame(
     if (!c) {
       continue;
     }
-    soa.centerX[valid] = c.x;
-    soa.centerY[valid] = c.y;
-    soa.centerZ[valid] = c.z;
+    soa.centerX[valid] = useRte ? c.x - camPos!.x : c.x;
+    soa.centerY[valid] = useRte ? c.y - camPos!.y : c.y;
+    soa.centerZ[valid] = useRte ? c.z - camPos!.z : c.z;
     soa.radius[valid] = bv?.radius ?? bv?.boundingSphere?.radius ?? 0;
     valid++;
   }
   if (valid === 0) {
-    return;
-  }
-
-  const us = ctxAny.uniformState;
-  const vp = us?.viewProjection;
-  if (!vp) {
     return;
   }
 
@@ -181,26 +177,21 @@ export function dispatchSceneHiZForNextFrame(
   // and produces a zero hit ratio. `nearPlane` must be the frustum
   // near used by the depth write so the log encoding matches; we already
   // forward the per-frustum near above.
-  const logDepthEnabled = us?.frameState?.useLogDepth === true;
+  const logDepthEnabled = isWebGPULogDepthActive(ctxAny, us?.frameState);
   const nearPlane = frustumCommands?.near ?? us?.currentFrustumNear ?? 1.0;
   const farPlane = frustumCommands?.far ?? us?.currentFrustumFar ?? 1e9;
-  // Derive the log-depth factor (czm_oneOverLog2FarDepthFromNearPlusOne)
-  // from THIS frustum's near/far rather than reading the shared
-  // uniformState scalar. `Scene.executeCommands` advances uniformState to
-  // the last frustum after the split loop, so the cached scalar can be
-  // stale relative to `frustumCommands`. `UniformState.updateFrustum`
-  // computes exactly `1 / log2((far - near) + 1)`, so we match it here.
   let logDepthFactor = 0.0;
   if (logDepthEnabled && farPlane > nearPlane) {
     const log2Far = Math.log2(farPlane - nearPlane + 1.0);
     logDepthFactor = log2Far > 0.0 ? 1.0 / log2Far : 0.0;
   }
-  // With MSAA, `depthView` is the resolved `r16float` color view, a
-  // `texture_2d<f32>` rather than a depth
-  // texture. Tell the dispatcher so mip 0 uses the texture_2d pipeline.
   const mip0IsDepthFormat =
     depthView !== host._sceneFramebuffer?.depthSampleableView ||
     (ctxAny._msaaSamples ?? 1) <= 1;
+  const projScaleY =
+    typeof us?.projection?.[5] === "number" && us.projection[5] > 0.0
+      ? Math.abs(us.projection[5])
+      : 1.0;
   const params = {
     viewProjection: vp,
     screenWidth: w,
@@ -209,6 +200,7 @@ export function dispatchSceneHiZForNextFrame(
     farPlane,
     logDepthEnabled,
     logDepthFactor,
+    projScaleY,
     mip0IsDepthFormat,
   };
 

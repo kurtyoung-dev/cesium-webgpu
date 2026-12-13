@@ -14,6 +14,9 @@
  */
 
 import FeatureRendererKey from "../FeatureRendererKey.js";
+import { registerWave12FeatureRenderers } from "./WebGPUWave12FeatureRenderers.js";
+import { registerWave14FeatureRenderers } from "./WebGPUWave14FeatureRenderers.js";
+import { registerWave3FeatureRenderers } from "./WebGPUFeatureRenderersWave3.js";
 
 // ── Collections ──
 import {
@@ -32,6 +35,11 @@ import {
   updateWebGPUCloudCollection,
   destroyWebGPUCloudResources,
 } from "./WebGPUCloudRenderer.js";
+import {
+  updateWebGPUParticleSystem,
+  destroyWebGPUParticleSystemResources,
+  getWebGPUParticleSystemStatistics,
+} from "./WebGPUParticleSystemRenderer.js";
 import {
   updateWebGPULabels,
   destroyWebGPULabelResources,
@@ -66,6 +74,8 @@ import {
   updateWebGPUPickCommandUniforms,
   createWebGPUMaterialCommands,
   updateWebGPUMaterialCommandUniforms,
+  areAllPrimitiveInstancesHidden,
+  destroyWebGPUPrimitiveResources,
 } from "./WebGPUPrimitiveCommands.js";
 
 // ── Environment ──
@@ -75,7 +85,10 @@ import {
   destroyWebGPUMoonResources,
   getWebGPUMoonStatistics,
 } from "./WebGPUEnvironmentRenderer.js";
-import { updateWebGPUSkyAtmosphere } from "./WebGPUSkyAtmosphereRenderer.js";
+import {
+  updateWebGPUSkyAtmosphere,
+  destroyWebGPUSkyAtmosphereResources,
+} from "./WebGPUSkyAtmosphereRenderer.js";
 import {
   updateCubeMapPanorama,
   destroyCubeMapPanorama,
@@ -298,6 +311,12 @@ export function registerWebGPUFeatureRenderers(context: WebGPUContext): void {
     destroy: destroyWebGPUCloudResources,
   });
 
+  context.registerFeatureRenderer(FeatureRendererKey.PARTICLE_SYSTEM, {
+    update: updateWebGPUParticleSystem,
+    destroy: destroyWebGPUParticleSystemResources,
+    getStatistics: getWebGPUParticleSystemStatistics,
+  });
+
   context.registerFeatureRenderer(FeatureRendererKey.LABEL_COLLECTION, {
     update: updateWebGPULabels,
     destroy: destroyWebGPULabelResources,
@@ -383,6 +402,8 @@ export function registerWebGPUFeatureRenderers(context: WebGPUContext): void {
     updateCommandUniforms: updateWebGPUCommandUniforms,
     updateMaterialCommandUniforms: updateWebGPUMaterialCommandUniforms,
     updatePickCommandUniforms: updateWebGPUPickCommandUniforms,
+    areAllInstancesHidden: areAllPrimitiveInstancesHidden,
+    destroy: destroyWebGPUPrimitiveResources,
   });
 
   // ── Environment ──
@@ -402,6 +423,7 @@ export function registerWebGPUFeatureRenderers(context: WebGPUContext): void {
 
   context.registerFeatureRenderer(FeatureRendererKey.SKY_ATMOSPHERE, {
     update: updateWebGPUSkyAtmosphere,
+    destroy: destroyWebGPUSkyAtmosphereResources,
   });
 
   // `FeatureRendererKey.FOG` is intentionally unregistered. Classic
@@ -451,6 +473,7 @@ export function registerWebGPUFeatureRenderers(context: WebGPUContext): void {
     update: updateWebGPUVolumetricFog,
     composite: compositeWebGPUVolumetricFog,
     destroy: destroyWebGPUVolumetricFog,
+    destroyContext: () => destroyWebGPUVolumetricFog(context),
     // Phase 6 debug surface — `getStatistics()` returns the per-context
     // fog instance state. Called by `WebGPUContext.getRendererStatistics`.
     getStatistics: function () {
@@ -818,6 +841,7 @@ export function registerWebGPUFeatureRenderers(context: WebGPUContext): void {
       return {
         execute: mod.executeSSR,
         destroy: mod.destroySSRResources,
+        destroyContext: () => mod.destroySSRResources(context),
       };
     },
   );
@@ -832,6 +856,7 @@ export function registerWebGPUFeatureRenderers(context: WebGPUContext): void {
       return {
         execute: mod.executeNPROutlines,
         destroy: mod.destroyNPROutlineResources,
+        destroyContext: () => mod.destroyNPROutlineResources(context),
       };
     },
   );
@@ -847,6 +872,7 @@ export function registerWebGPUFeatureRenderers(context: WebGPUContext): void {
       return {
         execute: mod.executeContactShadows,
         destroy: mod.destroyContactShadowsResources,
+        destroyContext: () => mod.destroyContactShadowsResources(context),
       };
     },
   );
@@ -864,6 +890,9 @@ export function registerWebGPUFeatureRenderers(context: WebGPUContext): void {
         getParticleBuffer: mod.getWeatherParticleBuffer,
         getMaxParticles: mod.getWeatherMaxParticles,
         destroy: mod.destroyWeatherResources,
+        destroyContext: () => mod.destroyWeatherResources(context),
+        releaseView: (view: object) => mod.releaseWeatherView(context, view),
+        suspendView: (view: object) => mod.suspendWeatherView(context, view),
       };
     },
   );
@@ -916,6 +945,9 @@ export function registerWebGPUFeatureRenderers(context: WebGPUContext): void {
       return {
         update: mod.updateWebGPUOcean,
         destroy: mod.destroyWebGPUOceanResources,
+        destroyContext: () => mod.destroyOceanContextResources(context),
+        releaseView: (view: object) =>
+          mod.releaseOceanViewResources(context, view),
       };
     },
   );
@@ -926,4 +958,13 @@ export function registerWebGPUFeatureRenderers(context: WebGPUContext): void {
     initPrimitiveShaders,
     initCollectionShaders,
   });
+
+  // ── Wave 12 volumetric simulation & probe volumes ──
+  registerWave12FeatureRenderers(context);
+
+  // ── Wave 14 HTML/Canvas2D vector billboard collection ──
+  registerWave14FeatureRenderers(context);
+
+  // ── Wave 3 planetary biome vegetation scatter & auroral curtains ──
+  registerWave3FeatureRenderers(context);
 }

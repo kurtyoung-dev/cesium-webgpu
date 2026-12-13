@@ -120,7 +120,10 @@ async function importSceneRenderer(mutate) {
   const namespace = await bundle({
     path: SCENE_RENDERER_PATH,
     source: SCENE_RENDERER_SOURCE,
-    real: [],
+    real: [
+      "WebGPUSceneRendererGpuCulling.js",
+      "WebGPUSceneRendererFrustumAndOpaquePasses.js",
+    ],
     mutate,
     label: "strip translucent-cull render-pass bracket",
   });

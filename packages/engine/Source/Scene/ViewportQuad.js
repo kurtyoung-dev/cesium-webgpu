@@ -79,6 +79,7 @@ class ViewportQuad {
 
     this._overlayCommand = undefined;
     this._rs = undefined;
+    this._webgpuColorScratch = new Float32Array(4);
   }
 
   /**
@@ -147,18 +148,22 @@ class ViewportQuad {
           // WebGPU path: use WGSL viewport quad shader
           // Material uniforms are resolved per frame via the uniform map
           const mat = this._material;
+          const colorScratch = this._webgpuColorScratch;
           const uniformMap = {
             materialUniforms: () => {
               const u = mat.uniforms;
               if (u?.color) {
-                return new Float32Array([
-                  u.color.red,
-                  u.color.green,
-                  u.color.blue,
-                  u.color.alpha ?? 1.0,
-                ]);
+                colorScratch[0] = u.color.red;
+                colorScratch[1] = u.color.green;
+                colorScratch[2] = u.color.blue;
+                colorScratch[3] = u.color.alpha ?? 1.0;
+              } else {
+                colorScratch[0] = 1.0;
+                colorScratch[1] = 1.0;
+                colorScratch[2] = 1.0;
+                colorScratch[3] = 1.0;
               }
-              return new Float32Array([1.0, 1.0, 1.0, 1.0]);
+              return colorScratch;
             },
           };
           this._overlayCommand = context.createViewportQuadCommand(
@@ -186,7 +191,9 @@ class ViewportQuad {
       this._material.update(context);
 
       this._overlayCommand.renderState = this._rs;
-      this._overlayCommand.uniformMap = this._material._uniforms;
+      if (!context.isWebGPU) {
+        this._overlayCommand.uniformMap = this._material._uniforms;
+      }
       frameState.commandList.push(this._overlayCommand);
     }
   }

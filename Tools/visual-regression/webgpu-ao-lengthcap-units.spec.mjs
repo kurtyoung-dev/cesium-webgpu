@@ -54,6 +54,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { bundle } from "./lib/engine-stub-bundler.mjs";
 import {
   compileFunction,
   evaluate,
@@ -72,7 +73,7 @@ const ROOT = path.resolve(HERE, "..", "..");
 const SHADER_DIR = "packages/engine/Source/Shaders/WebGPU/PostProcess";
 const VARIANT_PATHS = {
   f32: `${SHADER_DIR}/AmbientOcclusionGenerate.wgsl`,
-  f16: `${SHADER_DIR}/AmbientOcclusionGenerate_f16.wgsl`,
+  f16: `${SHADER_DIR}/AmbientOcclusionGenerate.wgsl`,
 };
 
 /**
@@ -387,11 +388,27 @@ function measure(prepared, config) {
   };
 }
 
+const { preprocess, ShaderDefineExt } = await bundle({
+  path: path.join(
+    ROOT,
+    "packages/engine/Source/Renderer/WebGPU/__ao-lengthcap-preproc.ts",
+  ),
+  source: [
+    'export { preprocess } from "./WebGPUShaderPreprocessor.js";',
+    'export { ShaderDefineExt } from "./WebGPUShaderDefines.js";',
+  ].join("\n"),
+  real: ["WebGPUShaderPreprocessor.ts", "WebGPUShaderDefines.ts"],
+});
+
 const VARIANTS = Object.fromEntries(
-  Object.entries(VARIANT_PATHS).map(([label, relative]) => [
-    label,
-    { label, relative, raw: read(relative), prepared: prepare(read(relative)) },
-  ]),
+  Object.entries(VARIANT_PATHS).map(([label, relative]) => {
+    const diskText = read(relative);
+    const defineExt = label === "f16" ? ShaderDefineExt.SHADER_F16 : 0;
+    const raw = diskText.includes("//>>ifdef")
+      ? preprocess(diskText, 0, 0, defineExt)
+      : diskText;
+    return [label, { label, relative, raw, prepared: prepare(raw) }];
+  }),
 );
 
 const BASE = {
@@ -917,6 +934,16 @@ test("both shipped variants still validate under Naga", async () => {
       `${variant.label} no longer validates`,
     );
   }
+  const f16FromUnified = preprocess(
+    read(VARIANT_PATHS.f32),
+    0,
+    0,
+    ShaderDefineExt.SHADER_F16,
+  );
+  assert.doesNotThrow(
+    () => naga.validate_wgsl(f16FromUnified),
+    "SHADER_F16 preprocessed AmbientOcclusionGenerate.wgsl no longer validates",
+  );
 });
 
 test("the conversion is load bearing, and the reader can see it move", async (t) => {

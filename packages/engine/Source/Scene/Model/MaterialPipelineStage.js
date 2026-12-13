@@ -176,6 +176,49 @@ MaterialPipelineStage.process = function (
       disableTextures,
       renderResources,
     );
+    if (
+      defined(material.iridescence) &&
+      ModelUtility.supportedExtensions.KHR_materials_iridescence &&
+      material.iridescence.iridescenceFactor > 0.0
+    ) {
+      processIridescenceUniforms(
+        material.iridescence,
+        uniformMap,
+        shaderBuilder,
+        defaultTexture,
+        disableTextures,
+        frameState.context,
+      );
+    }
+    if (
+      defined(material.sheen) &&
+      ModelUtility.supportedExtensions.KHR_materials_sheen
+    ) {
+      processSheenUniforms(
+        material.sheen,
+        uniformMap,
+        shaderBuilder,
+        defaultTexture,
+        disableTextures,
+        frameState.context,
+      );
+    }
+    if (
+      (defined(material.transmission) &&
+        material.transmission.transmissionFactor > 0.0) ||
+      (defined(material.volume) && material.volume.thicknessFactor > 0.0)
+    ) {
+      processTransmissionAndVolumeUniforms(
+        material.transmission,
+        material.volume,
+        material.ior,
+        uniformMap,
+        shaderBuilder,
+        defaultTexture,
+        disableTextures,
+        frameState.context,
+      );
+    }
   }
 
   // If the primitive does not have normals, fall back to unlit lighting.
@@ -220,8 +263,16 @@ MaterialPipelineStage.process = function (
   const cull = model.backFaceCulling && !material.doubleSided;
   renderResources.renderStateOptions.cull.enabled = cull;
 
+  const hasTransmission =
+    defined(material.transmission) &&
+    material.transmission.transmissionFactor > 0.0 &&
+    ModelUtility.supportedExtensions.KHR_materials_transmission;
+  if (hasTransmission) {
+    renderResources.hasTransmission = true;
+  }
+
   const alphaOptions = renderResources.alphaOptions;
-  if (material.alphaMode === AlphaMode.BLEND) {
+  if (material.alphaMode === AlphaMode.BLEND || hasTransmission) {
     alphaOptions.pass = Pass.TRANSLUCENT;
   } else if (material.alphaMode === AlphaMode.MASK) {
     alphaOptions.alphaCutoff = material.alphaCutoff;
@@ -1385,6 +1436,255 @@ function processMetallicRoughnessUniforms(
       undefined,
       ShaderDestination.FRAGMENT,
     );
+  }
+}
+
+function hasExtensionTextureBudget(shaderBuilder, context) {
+  const maxUnits = context?.maximumTextureImageUnits ?? 16;
+  const budget = Math.max(8, maxUnits - 4);
+  const lines = shaderBuilder._fragmentShaderParts?.uniformLines;
+  let samplerCount = 0;
+  if (Array.isArray(lines)) {
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].includes("sampler")) {
+        samplerCount++;
+      }
+    }
+  }
+  return samplerCount < budget;
+}
+
+const scratchIridescenceParams = new Cartesian4();
+
+function processIridescenceUniforms(
+  iridescence,
+  uniformMap,
+  shaderBuilder,
+  defaultTexture,
+  disableTextures,
+  context,
+) {
+  shaderBuilder.addDefine(
+    "USE_IRIDESCENCE",
+    undefined,
+    ShaderDestination.FRAGMENT,
+  );
+  shaderBuilder.addUniform(
+    "vec4",
+    "u_iridescenceParams",
+    ShaderDestination.FRAGMENT,
+  );
+  uniformMap.u_iridescenceParams = function () {
+    return Cartesian4.fromElements(
+      iridescence.iridescenceFactor ?? 0.0,
+      iridescence.iridescenceIor ?? 1.3,
+      iridescence.iridescenceThicknessMinimum ?? 100.0,
+      iridescence.iridescenceThicknessMaximum ?? 400.0,
+      scratchIridescenceParams,
+    );
+  };
+  if (
+    defined(iridescence.iridescenceTexture) &&
+    !disableTextures &&
+    hasExtensionTextureBudget(shaderBuilder, context)
+  ) {
+    processTexture(
+      shaderBuilder,
+      uniformMap,
+      iridescence.iridescenceTexture,
+      "u_iridescenceTexture",
+      "IRIDESCENCE",
+      defaultTexture,
+    );
+  }
+  if (
+    defined(iridescence.iridescenceThicknessTexture) &&
+    !disableTextures &&
+    hasExtensionTextureBudget(shaderBuilder, context)
+  ) {
+    processTexture(
+      shaderBuilder,
+      uniformMap,
+      iridescence.iridescenceThicknessTexture,
+      "u_iridescenceThicknessTexture",
+      "IRIDESCENCE_THICKNESS",
+      defaultTexture,
+    );
+  }
+}
+
+const scratchSheenFactors = new Cartesian4();
+
+function processSheenUniforms(
+  sheen,
+  uniformMap,
+  shaderBuilder,
+  defaultTexture,
+  disableTextures,
+  context,
+) {
+  const scf = sheen.sheenColorFactor;
+  const r = scf?.[0] ?? scf?.x ?? scf?.red ?? 0.0;
+  const g = scf?.[1] ?? scf?.y ?? scf?.green ?? 0.0;
+  const b = scf?.[2] ?? scf?.z ?? scf?.blue ?? 0.0;
+  if (r <= 0.0 && g <= 0.0 && b <= 0.0 && !defined(sheen.sheenColorTexture)) {
+    return;
+  }
+  shaderBuilder.addDefine("USE_SHEEN", undefined, ShaderDestination.FRAGMENT);
+  shaderBuilder.addUniform(
+    "vec4",
+    "u_sheenFactors",
+    ShaderDestination.FRAGMENT,
+  );
+  uniformMap.u_sheenFactors = function () {
+    return Cartesian4.fromElements(
+      r,
+      g,
+      b,
+      sheen.sheenRoughnessFactor ?? 0.0,
+      scratchSheenFactors,
+    );
+  };
+  if (
+    defined(sheen.sheenColorTexture) &&
+    !disableTextures &&
+    hasExtensionTextureBudget(shaderBuilder, context)
+  ) {
+    processTexture(
+      shaderBuilder,
+      uniformMap,
+      sheen.sheenColorTexture,
+      "u_sheenColorTexture",
+      "SHEEN_COLOR",
+      defaultTexture,
+    );
+  }
+  if (
+    defined(sheen.sheenRoughnessTexture) &&
+    !disableTextures &&
+    hasExtensionTextureBudget(shaderBuilder, context)
+  ) {
+    processTexture(
+      shaderBuilder,
+      uniformMap,
+      sheen.sheenRoughnessTexture,
+      "u_sheenRoughnessTexture",
+      "SHEEN_ROUGHNESS",
+      defaultTexture,
+    );
+  }
+}
+
+const scratchTransmissionParams = new Cartesian4();
+const scratchVolumeParams0 = new Cartesian4();
+const scratchVolumeParams1 = new Cartesian4();
+
+function processTransmissionAndVolumeUniforms(
+  transmission,
+  volume,
+  ior,
+  uniformMap,
+  shaderBuilder,
+  defaultTexture,
+  disableTextures,
+  context,
+) {
+  const hasTransmission =
+    defined(transmission) &&
+    transmission.transmissionFactor > 0.0 &&
+    ModelUtility.supportedExtensions.KHR_materials_transmission;
+  if (hasTransmission) {
+    shaderBuilder.addDefine(
+      "USE_TRANSMISSION",
+      undefined,
+      ShaderDestination.FRAGMENT,
+    );
+    shaderBuilder.addUniform(
+      "vec4",
+      "u_transmissionParams",
+      ShaderDestination.FRAGMENT,
+    );
+    uniformMap.u_transmissionParams = function () {
+      return Cartesian4.fromElements(
+        transmission.transmissionFactor ?? 0.0,
+        ior ?? 1.5,
+        0.0,
+        0.0,
+        scratchTransmissionParams,
+      );
+    };
+    if (
+      defined(transmission.transmissionTexture) &&
+      !disableTextures &&
+      hasExtensionTextureBudget(shaderBuilder, context)
+    ) {
+      processTexture(
+        shaderBuilder,
+        uniformMap,
+        transmission.transmissionTexture,
+        "u_transmissionTexture",
+        "TRANSMISSION",
+        defaultTexture,
+      );
+    }
+  }
+
+  if (
+    defined(volume) &&
+    volume.thicknessFactor > 0.0 &&
+    ModelUtility.supportedExtensions.KHR_materials_volume
+  ) {
+    shaderBuilder.addDefine(
+      "USE_VOLUME",
+      undefined,
+      ShaderDestination.FRAGMENT,
+    );
+    shaderBuilder.addUniform(
+      "vec4",
+      "u_volumeParams0",
+      ShaderDestination.FRAGMENT,
+    );
+    shaderBuilder.addUniform(
+      "vec4",
+      "u_volumeParams1",
+      ShaderDestination.FRAGMENT,
+    );
+    const ac = volume.attenuationColor;
+    const rawDist = volume.attenuationDistance;
+    const finiteDist =
+      Number.isFinite(rawDist) && rawDist > 0.0 ? rawDist : 0.0;
+    uniformMap.u_volumeParams0 = function () {
+      return Cartesian4.fromElements(
+        volume.thicknessFactor ?? 0.0,
+        finiteDist,
+        0.0,
+        0.0,
+        scratchVolumeParams0,
+      );
+    };
+    uniformMap.u_volumeParams1 = function () {
+      return Cartesian4.fromElements(
+        ac?.[0] ?? ac?.x ?? ac?.red ?? 1.0,
+        ac?.[1] ?? ac?.y ?? ac?.green ?? 1.0,
+        ac?.[2] ?? ac?.z ?? ac?.blue ?? 1.0,
+        0.0,
+        scratchVolumeParams1,
+      );
+    };
+    if (
+      defined(volume.thicknessTexture) &&
+      !disableTextures &&
+      hasExtensionTextureBudget(shaderBuilder, context)
+    ) {
+      processTexture(
+        shaderBuilder,
+        uniformMap,
+        volume.thicknessTexture,
+        "u_thicknessTexture",
+        "THICKNESS",
+        defaultTexture,
+      );
+    }
   }
 }
 

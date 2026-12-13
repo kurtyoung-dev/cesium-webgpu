@@ -1,106 +1,93 @@
 /// <reference types="@webgpu/types" />
-import { Cartesian3, EncodedCartesian3 } from "@cesium/core";
+import { BoundingSphere, Cartesian3, EncodedCartesian3 } from "@cesium/core";
 import Pass from "../Pass.js";
+import { resolveSceneDepthStencil } from "./WebGPUDepthConfig.js";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
-import WebGPUCollectionCameraUB from "./WebGPUCollectionCameraUB.js";
-import type {
-  WebGPURenderPipelineCache,
-  WebGPURenderPipelineDescriptor,
-} from "./WebGPURenderPipelineCache.js";
 import {
   validateInstancedDrawBuffer,
   type CollectionRenderCache,
 } from "./WebGPUCollectionRendererBase.js";
-
-export const scratchEncoded = { high: new Cartesian3(), low: new Cartesian3() };
+import type WebGPUCollectionCameraUB from "./WebGPUCollectionCameraUB.js";
+import type {
+  WebGPURenderPipelineCache,
+  WebGPURenderPipelineDescriptor,
+} from "./WebGPURenderPipelineCache.js";
 
 export interface CloudCache extends CollectionRenderCache {
   quadVertexBuffer: GPUBuffer | null;
   instanceBuffer: GPUBuffer | null;
+  compactedInstanceBuffer?: GPUBuffer | null;
   uniformBuffer: GPUBuffer | null;
   pipeline: GPURenderPipeline | null;
   shaderModule: GPUShaderModule | null;
   bindGroup: GPUBindGroup | null;
-  // Group-0 layout, retained so the per-slice resolver can rebuild bind
-  // groups, plus the per-collection per-slice camera-UB pool and resolver
-  // factory.
   bindGroupLayout?: GPUBindGroupLayout | null;
   cameraUB?: WebGPUCollectionCameraUB;
   noiseTexture: GPUTexture | null;
   noiseTextureView: GPUTextureView | null;
   sampler: GPUSampler | null;
   instanceCount: number;
+  activeDrawInstanceCount?: number;
+  activeVertexBuffer?: GPUBuffer | null;
   command: CesiumAnyDrawCommand | null;
   initialized: boolean;
   lastCloudCount: number;
-  // The pipeline arrives asynchronously from
-  // `WebGPURenderPipelineCache.getPipeline()`; this tracks whether a request
-  // is in flight so it is not re-issued every frame.
   pipelineRequestPending: boolean;
   pipelineDescriptor: WebGPURenderPipelineDescriptor | null;
-
-  // Motion-vector slots, on the same lifecycle as the point-cloud renderer:
-  //   - `instanceData` tracks this frame's interleaved Float32Array.
-  //   - `prevInstanceData` is promoted from `instanceData` after the velocity
-  //     dispatch.
-  //   - `prevInstanceBuffer` is the GPU mirror of the previous positions.
-  //   - `velocityPipelineDescriptor` and `velocityPipeline` resolve through
-  //     the central pipeline cache.
-  // Static cloud collections have previous equal to current, so velocity is
-  // zero and the camera-only TAA fallback carries the motion. Collections
-  // whose positions the application updates per frame get real per-cloud
-  // velocity.
   instanceData: Float32Array | null;
   prevInstanceData: Float32Array | null;
+  compactedStagingData?: Float32Array | null;
+  compactedPrevData?: Float32Array | null;
   prevInstanceBuffer: GPUBuffer | null;
   velocityPipeline: GPURenderPipeline | null;
   velocityPipelineDescriptor: WebGPURenderPipelineDescriptor | null;
   velocityPipelineRequestPending: boolean;
-  // Monotonic counter bumped at the single `instanceBuffer` content-write
-  // site, which fires on a cloud count change or on per-cloud property edits
-  // (the rebuild gate reads the collection dirty state). The identity-case
-  // prev buffer re-seeds once via `copyBufferToBuffer` and then skips the
-  // per-frame CPU re-upload.
   instanceDataRevision: number;
-  // The `instanceDataRevision` resident in `prevInstanceBuffer`; `undefined`
-  // means unknown or stale and forces a re-seed. Reset when the prev buffer is
-  // reallocated.
   prevBufferRevision: number | undefined;
+  lastStaticFrame?: boolean;
 }
 
-// Three-channel worley-FBM noise baked into a 3D-to-2D atlas, a CPU port of
-// `CloudNoiseFS.glsl`'s worley plus `CloudCollection.js`'s packing. The cloud
-// fragment shader samples it at `NOISE_DETAIL * cloudPoint` through the WGSL
-// `voxelToUV` and a manual trilinear blend, matching the WebGL path so the
-// erosion grain agrees.
-//
-// A 64-voxel cube at detail 8 reproduces the WebGL 128-voxel/detail-16 grain
-// frequency (cells per tile = slice / detail = 8) and tile period (also 8, in
-// `cloudPoint` space) at an eighth of the generation cost. These packing
-// dimensions have to stay in lock-step with the WGSL constants
-// `NOISE_SLICE`, `NOISE_ROWS`, `NOISE_INV_ROWS` and `NOISE_DETAIL`.
-//
-// The worley cell points depend only on cells wrapped to [0, slice / detail),
-// that is [0, 8) per axis, so the 8³ = 512 unique points are precomputed once
-// and the per-voxel loop runs without trigonometry, which keeps the one-time
-// generation well under a frame-budget hitch even at 1024 by 256.
+interface CloudInstanceLike {
+  show?: boolean;
+  position?: CesiumCartesian3;
+  scale?: CesiumCartesian2;
+  brightness?: number;
+  slice?: number;
+  color?: CesiumColor;
+  maximumSize?: CesiumCartesian3;
+  _prevHighX?: number;
+  _prevHighY?: number;
+  _prevHighZ?: number;
+  _prevLowX?: number;
+  _prevLowY?: number;
+  _prevLowZ?: number;
+  _hasPrevSplit?: boolean;
+  _priorHighX?: number;
+  _priorHighY?: number;
+  _priorHighZ?: number;
+  _priorLowX?: number;
+  _priorLowY?: number;
+  _priorLowZ?: number;
+  _hasPriorSplit?: boolean;
+  _prevCommitFrame?: number;
+}
+
 const NOISE_TEX_SLICE = 64;
-
 const NOISE_TEX_ROWS = 4;
-
 const NOISE_TEX_DETAIL = 8.0;
+const scratchEnc = { high: new Cartesian3(), low: new Cartesian3() };
 
-export function createNoiseTexture(device: GPUDevice): {
+export function createCloudNoiseTexture(device: GPUDevice): {
   texture: GPUTexture;
   view: GPUTextureView;
 } {
   const SLICE = NOISE_TEX_SLICE;
   const ROWS = NOISE_TEX_ROWS;
   const DETAIL = NOISE_TEX_DETAIL;
-  const width = (SLICE * SLICE) / ROWS; // 1024
-  const height = SLICE * ROWS; // 256
+  const width = (SLICE * SLICE) / ROWS;
+  const height = SLICE * ROWS;
   const invRows = 1.0 / ROWS;
-  const wrapRange = SLICE / DETAIL; // 8 — worley cell wrap period (integers)
+  const wrapRange = SLICE / DETAIL;
   const data = new Uint8Array(width * height * 4);
 
   const fract = (x: number): number => x - Math.floor(x);
@@ -113,7 +100,6 @@ export function createNoiseTexture(device: GPUDevice): {
     return glslMod(v, r);
   };
 
-  // Precompute random3(cell) for every wrapped integer cell in [0, wrapRange)³.
   const wr = Math.round(wrapRange);
   const cellPts = new Float32Array(wr * wr * wr * 3);
   for (let cz = 0; cz < wr; cz++) {
@@ -129,8 +115,6 @@ export function createNoiseTexture(device: GPUDevice): {
     }
   }
 
-  // worleyNoise(P, F): shortest distance to a feature point in the 3×3×3
-  // neighborhood, cells wrapped to [0, wrapRange). Mirrors CloudNoiseFS.
   const worley = (px: number, py: number, pz: number, freq: number): number => {
     const Px = px * freq;
     const Py = py * freq;
@@ -162,7 +146,6 @@ export function createNoiseTexture(device: GPUDevice): {
     return shortest;
   };
 
-  // 3-octave FBM at a given outer scale (persistence 0.625).
   const worleyFBM = (
     px: number,
     py: number,
@@ -187,7 +170,6 @@ export function createNoiseTexture(device: GPUDevice): {
     const y = glslMod(py, SLICE);
     const sliceRow = Math.floor(py / SLICE);
     for (let px = 0; px < width; px++) {
-      // pixel → voxel (inverse of voxelToUV / CloudNoiseFS main).
       const x = glslMod(px, SLICE);
       const z = Math.floor(px / SLICE) + sliceRow * invRows * SLICE;
       const posx = x / DETAIL;
@@ -219,7 +201,7 @@ export function createNoiseTexture(device: GPUDevice): {
   return { texture, view: texture.createView() };
 }
 
-export function createQuadVB(device: GPUDevice): GPUBuffer {
+export function createCloudQuadVB(device: GPUDevice): GPUBuffer {
   const v = new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]);
   const buf = device.createBuffer({
     size: v.byteLength,
@@ -229,9 +211,115 @@ export function createQuadVB(device: GPUDevice): GPUBuffer {
   return buf;
 }
 
-export function buildInstanceBuffer(
+function packSingleCloudSlot(
+  cloud: CloudInstanceLike,
+  data: Float32Array,
+  off: number,
+  prevOut?: Float32Array,
+  frameNumber?: number,
+): void {
+  const pos = cloud.position || Cartesian3.ZERO;
+  EncodedCartesian3.fromCartesian(pos, scratchEnc);
+  const hx = scratchEnc.high.x;
+  const hy = scratchEnc.high.y;
+  const hz = scratchEnc.high.z;
+  const lx = scratchEnc.low.x;
+  const ly = scratchEnc.low.y;
+  const lz = scratchEnc.low.z;
+  data[off] = hx;
+  data[off + 1] = hy;
+  data[off + 2] = hz;
+  data[off + 3] = lx;
+  data[off + 4] = ly;
+  data[off + 5] = lz;
+  const sx = cloud.scale?.x ?? 20.0;
+  const sy = cloud.scale?.y ?? 12.0;
+  data[off + 6] = sx;
+  data[off + 7] = sy;
+  data[off + 8] = cloud.brightness ?? 1.0;
+  data[off + 9] = cloud.slice ?? -1.0;
+  const c = cloud.color;
+  data[off + 10] = c?.red ?? 1.0;
+  data[off + 11] = c?.green ?? 1.0;
+  data[off + 12] = c?.blue ?? 1.0;
+  data[off + 13] = c?.alpha ?? 0.8;
+  const ms = cloud.maximumSize;
+  data[off + 14] = ms?.x ?? sx;
+  data[off + 15] = ms?.y ?? sy;
+  data[off + 16] = ms?.z ?? Math.min(sx, sy) / 1.5;
+
+  if (typeof frameNumber === "number") {
+    if (cloud._prevCommitFrame !== frameNumber) {
+      if (cloud._hasPrevSplit) {
+        cloud._priorHighX = cloud._prevHighX!;
+        cloud._priorHighY = cloud._prevHighY!;
+        cloud._priorHighZ = cloud._prevHighZ!;
+        cloud._priorLowX = cloud._prevLowX!;
+        cloud._priorLowY = cloud._prevLowY!;
+        cloud._priorLowZ = cloud._prevLowZ!;
+        cloud._hasPriorSplit = true;
+      } else {
+        cloud._hasPriorSplit = false;
+      }
+      cloud._prevHighX = hx;
+      cloud._prevHighY = hy;
+      cloud._prevHighZ = hz;
+      cloud._prevLowX = lx;
+      cloud._prevLowY = ly;
+      cloud._prevLowZ = lz;
+      cloud._hasPrevSplit = true;
+      cloud._prevCommitFrame = frameNumber;
+    }
+    if (prevOut) {
+      if (cloud._hasPriorSplit) {
+        prevOut[off] = cloud._priorHighX!;
+        prevOut[off + 1] = cloud._priorHighY!;
+        prevOut[off + 2] = cloud._priorHighZ!;
+        prevOut[off + 3] = cloud._priorLowX!;
+        prevOut[off + 4] = cloud._priorLowY!;
+        prevOut[off + 5] = cloud._priorLowZ!;
+      } else {
+        prevOut[off] = hx;
+        prevOut[off + 1] = hy;
+        prevOut[off + 2] = hz;
+        prevOut[off + 3] = lx;
+        prevOut[off + 4] = ly;
+        prevOut[off + 5] = lz;
+      }
+    }
+    return;
+  }
+
+  if (prevOut) {
+    if (cloud._hasPrevSplit) {
+      prevOut[off] = cloud._prevHighX!;
+      prevOut[off + 1] = cloud._prevHighY!;
+      prevOut[off + 2] = cloud._prevHighZ!;
+      prevOut[off + 3] = cloud._prevLowX!;
+      prevOut[off + 4] = cloud._prevLowY!;
+      prevOut[off + 5] = cloud._prevLowZ!;
+    } else {
+      prevOut[off] = hx;
+      prevOut[off + 1] = hy;
+      prevOut[off + 2] = hz;
+      prevOut[off + 3] = lx;
+      prevOut[off + 4] = ly;
+      prevOut[off + 5] = lz;
+    }
+  }
+  cloud._prevHighX = hx;
+  cloud._prevHighY = hy;
+  cloud._prevHighZ = hz;
+  cloud._prevLowX = lx;
+  cloud._prevLowY = ly;
+  cloud._prevLowZ = lz;
+  cloud._hasPrevSplit = true;
+}
+
+export function buildCloudInstanceBuffer(
   device: GPUDevice,
   collection: CesiumObjectWithWebGPUCache,
+  frameNumber?: number,
 ): { buffer: GPUBuffer; count: number; instanceData: Float32Array } {
   const clouds = collection._clouds || [];
   const count = clouds.length || collection.length || 0;
@@ -242,8 +330,6 @@ export function buildInstanceBuffer(
       instanceData: new Float32Array(0),
     };
   }
-  // Per instance: posHigh(12) + posLow(12) + scaleAndBrightness(16) + color(16)
-  //             + maximumSize(12) = 68 bytes.
   const data = new Float32Array(count * 17);
   let visibleCount = 0;
   for (let i = 0; i < count; i++) {
@@ -252,74 +338,162 @@ export function buildInstanceBuffer(
     if (!rawCloud) {
       continue;
     }
-    const cloud = rawCloud as {
-      show?: boolean;
-      position?: CesiumCartesian3;
-      scale?: CesiumCartesian2;
-      brightness?: number;
-      slice?: number;
-      color?: CesiumColor;
-      maximumSize?: CesiumCartesian3;
-    };
-    // Per-cloud show flag, honoured here as it is on the WebGL path.
+    const cloud = rawCloud as CloudInstanceLike;
     if (cloud.show === false) {
       continue;
     }
-    const pos = cloud.position || new Cartesian3();
-    EncodedCartesian3.fromCartesian(pos, scratchEncoded);
-    const off = visibleCount * 17;
-    data[off] = scratchEncoded.high.x;
-    data[off + 1] = scratchEncoded.high.y;
-    data[off + 2] = scratchEncoded.high.z;
-    data[off + 3] = scratchEncoded.low.x;
-    data[off + 4] = scratchEncoded.low.y;
-    data[off + 5] = scratchEncoded.low.z;
-    // Defaults mirror CumulusCloud: scale (20,12), slice -1.0 (no slice plane).
-    const sx = cloud.scale?.x ?? 20.0;
-    const sy = cloud.scale?.y ?? 12.0;
-    data[off + 6] = sx;
-    data[off + 7] = sy;
-    data[off + 8] = cloud.brightness ?? 1.0;
-    data[off + 9] = cloud.slice ?? -1.0;
-    const c = cloud.color;
-    data[off + 10] = c?.red ?? 1.0;
-    data[off + 11] = c?.green ?? 1.0;
-    data[off + 12] = c?.blue ?? 1.0;
-    data[off + 13] = c?.alpha ?? 0.8;
-    // maximumSize (CumulusCloud default = (scale.x, scale.y, min(sx,sy)/1.5)).
-    const ms = cloud.maximumSize;
-    data[off + 14] = ms?.x ?? sx;
-    data[off + 15] = ms?.y ?? sy;
-    data[off + 16] = ms?.z ?? Math.min(sx, sy) / 1.5;
+    packSingleCloudSlot(cloud, data, visibleCount * 17, undefined, frameNumber);
     visibleCount++;
   }
   const buffer = device.createBuffer({
-    // `COPY_SRC` so the velocity prev-buffer identity seed and count-change
-    // seed can `copyBufferToBuffer` from here into `prevInstanceBuffer` on the
-    // GPU, where the identical bytes already reside. Mirrors the splat
-    // renderer.
     size: data.byteLength,
     usage:
       GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
   });
   device.queue.writeBuffer(buffer, 0, data);
-  // The instance count is `visibleCount`, the clouds whose `show` is true,
-  // while the buffer stays sized for the full collection slot count so
-  // toggling `show` does not force a reallocation on the next rewrite. The
-  // interleaved data is handed back so the velocity helper can keep a
-  // CPU-side prev mirror.
   return { buffer, count: visibleCount, instanceData: data };
 }
 
 /**
- * Resolve the cloud pipeline through the central pipeline cache. If the
- * cache is unavailable (no WebGPU context, or device not yet present),
- * falls back to a direct `device.createRenderPipeline()`.
- *
- * Returns synchronously when the pipeline is already cached; otherwise
- * kicks off async creation and returns false so the caller can skip the
- * frame and try again next tick. Mirrors `tryResolveEllipsoidPipelines`.
+ * Updates the active WebGPU cloud vertex buffer and draw count using the
+ * collection's ECEF `CloudOctreeIndex` when octree culling is active, keeping
+ * previous-frame motion-vector slot correspondence exact on both static and
+ * animated frames.
  */
+export function selectActiveCloudInstanceStream(
+  device: GPUDevice,
+  collection: CesiumObjectWithWebGPUCache,
+  frameState: CesiumFrameState,
+  cache: CloudCache,
+  hasDirtyEdits: boolean,
+): {
+  vertexBuffer: GPUBuffer | null;
+  drawCount: number;
+  boundingSphere?: BoundingSphere;
+} {
+  const octree = (
+    collection as unknown as {
+      _octreeIndex?: {
+        isOctreeActive: boolean;
+        boundingSphere?: BoundingSphere;
+        collectVisibleIndices: (
+          clouds: readonly unknown[],
+          cv?: unknown,
+          occ?: unknown,
+        ) => readonly number[];
+      };
+      cull?: boolean;
+    }
+  )._octreeIndex;
+  const cullEnabled =
+    (collection as unknown as { cull?: boolean }).cull !== false;
+  const cullingVolume = (frameState as unknown as { cullingVolume?: unknown })
+    .cullingVolume;
+  const occluder = (frameState as unknown as { occluder?: unknown }).occluder;
+
+  if (!octree || !octree.isOctreeActive || !cullEnabled || !cullingVolume) {
+    cache.activeVertexBuffer = cache.instanceBuffer;
+    cache.activeDrawInstanceCount = cache.instanceCount;
+    cache.lastStaticFrame = !hasDirtyEdits;
+    return {
+      vertexBuffer: cache.instanceBuffer,
+      drawCount: cache.instanceCount,
+      boundingSphere: octree?.boundingSphere,
+    };
+  }
+
+  const clouds = collection._clouds || [];
+  const visibleIndices = octree.collectVisibleIndices(
+    clouds,
+    cullingVolume,
+    occluder,
+  );
+  const visCount = visibleIndices.length;
+  if (visCount === cache.instanceCount) {
+    cache.activeVertexBuffer = cache.instanceBuffer;
+    cache.activeDrawInstanceCount = cache.instanceCount;
+    cache.lastStaticFrame = !hasDirtyEdits;
+    return {
+      vertexBuffer: cache.instanceBuffer,
+      drawCount: cache.instanceCount,
+      boundingSphere: octree.boundingSphere,
+    };
+  }
+  if (visCount === 0) {
+    cache.activeVertexBuffer = cache.instanceBuffer;
+    cache.activeDrawInstanceCount = 0;
+    cache.lastStaticFrame = !hasDirtyEdits;
+    return {
+      vertexBuffer: cache.instanceBuffer,
+      drawCount: 0,
+      boundingSphere: octree.boundingSphere,
+    };
+  }
+
+  const capFloats = Math.max(clouds.length, visCount) * 17;
+  if (
+    !cache.compactedStagingData ||
+    cache.compactedStagingData.length < capFloats
+  ) {
+    cache.compactedStagingData = new Float32Array(capFloats);
+  }
+  if (
+    hasDirtyEdits &&
+    (!cache.compactedPrevData || cache.compactedPrevData.length < capFloats)
+  ) {
+    cache.compactedPrevData = new Float32Array(capFloats);
+  }
+  const capBytes = capFloats * 4;
+  if (
+    !cache.compactedInstanceBuffer ||
+    cache.compactedInstanceBuffer.size < capBytes
+  ) {
+    cache.compactedInstanceBuffer?.destroy();
+    cache.compactedInstanceBuffer = device.createBuffer({
+      label: "Cloud octree compacted instances",
+      size: capBytes,
+      usage:
+        GPUBufferUsage.VERTEX |
+        GPUBufferUsage.COPY_DST |
+        GPUBufferUsage.COPY_SRC,
+    });
+  }
+
+  const staging = cache.compactedStagingData;
+  const prevStaging = hasDirtyEdits ? cache.compactedPrevData : undefined;
+  for (let k = 0; k < visCount; k++) {
+    const cloud = clouds[visibleIndices[k]!] as CloudInstanceLike | undefined;
+    if (!cloud) {
+      continue;
+    }
+    packSingleCloudSlot(
+      cloud,
+      staging,
+      k * 17,
+      prevStaging,
+      frameState.frameNumber,
+    );
+  }
+  device.queue.writeBuffer(
+    cache.compactedInstanceBuffer,
+    0,
+    staging.buffer,
+    staging.byteOffset,
+    visCount * 68,
+  );
+  if (hasDirtyEdits && prevStaging) {
+    cache.prevInstanceData = prevStaging;
+  }
+  cache.activeVertexBuffer = cache.compactedInstanceBuffer;
+  cache.activeDrawInstanceCount = visCount;
+  cache.lastStaticFrame = !hasDirtyEdits;
+  return {
+    vertexBuffer: cache.compactedInstanceBuffer,
+    drawCount: visCount,
+    boundingSphere: octree.boundingSphere,
+  };
+}
+
 export function tryResolveCloudPipeline(
   device: GPUDevice,
   pipelineCache: WebGPURenderPipelineCache | null | undefined,
@@ -332,7 +506,6 @@ export function tryResolveCloudPipeline(
   if (!desc) {
     return false;
   }
-
   if (pipelineCache) {
     const sync = pipelineCache.getPipelineSync(desc);
     if (sync) {
@@ -349,16 +522,44 @@ export function tryResolveCloudPipeline(
           cache.pipelineRequestPending = false;
         })
         .catch(() => {
-          // Errors already logged by the cache; clear the in-flight flag
-          // so the next frame retries.
           cache.pipelineRequestPending = false;
         });
     }
     return false;
   }
-
-  // Fallback for when there is no central cache, such as a WebGL-backed
-  // graphics context: create the pipeline synchronously.
+  if (typeof device.createRenderPipelineAsync === "function") {
+    if (!cache.pipelineRequestPending) {
+      cache.pipelineRequestPending = true;
+      void device
+        .createRenderPipelineAsync({
+          label: desc.name,
+          layout: desc.layout ?? "auto",
+          vertex: {
+            module: desc.vertex.module,
+            entryPoint: desc.vertex.entryPoint,
+            buffers: desc.vertex.buffers,
+          },
+          fragment: desc.fragment
+            ? {
+                module: desc.fragment.module,
+                entryPoint: desc.fragment.entryPoint,
+                targets: desc.fragment.targets,
+              }
+            : undefined,
+          primitive: desc.primitive,
+          depthStencil: resolveSceneDepthStencil(device, desc.depthStencil),
+          multisample: desc.multisample,
+        })
+        .then((p) => {
+          cache.pipeline = p;
+          cache.pipelineRequestPending = false;
+        })
+        .catch(() => {
+          cache.pipelineRequestPending = false;
+        });
+    }
+    return false;
+  }
   cache.pipeline = device.createRenderPipeline({
     label: desc.name,
     layout: desc.layout ?? "auto",
@@ -375,35 +576,12 @@ export function tryResolveCloudPipeline(
         }
       : undefined,
     primitive: desc.primitive,
-    depthStencil: desc.depthStencil,
+    depthStencil: resolveSceneDepthStencil(device, desc.depthStencil),
     multisample: desc.multisample,
   });
   return true;
 }
 
-/**
- * Upload previous positions, build or fetch the velocity pipeline, and attach
- * `velocityCommand` to the cache's color command. The TAA pass walks the
- * command list for `cmd.velocityCommand` and dispatches it into the rg16float
- * velocity texture. Mirrors the point-cloud renderer.
- *
- * Skipped entirely when TAA is off and no prev buffer has been allocated yet,
- * which keeps the off path free.
- *
- * Two cases fall into the GPU self-copy below:
- *   1. The first frame, where `prevInstanceData` is null. Seeding by copying
- *      current onto previous makes this frame emit a velocity of zero; the
- *      promotion at the end of this function then captures this frame's data
- *      as previous, so the next frame has a real delta.
- *   2. A cloud-count change, where the collection added or removed clouds
- *      across frames. The prev buffer carries the old count's data, and the
- *      self-copy emits a velocity of zero for the transition — correct,
- *      because there is no index correspondence between the old and new
- *      clouds at the same slot. Subsequent frames at the new count resume
- *      real delta capture.
- *
- * @private
- */
 export function attachCloudVelocityCommand(
   device: GPUDevice,
   context: CesiumGraphicsContext,
@@ -418,87 +596,83 @@ export function attachCloudVelocityCommand(
     }
     return;
   }
-  if (!cache.instanceBuffer || cache.instanceCount === 0) {
+  const activeVB = cache.activeVertexBuffer ?? cache.instanceBuffer;
+  const activeCount = cache.activeDrawInstanceCount ?? cache.instanceCount;
+  if (!activeVB || activeCount === 0) {
+    if (cache.command) {
+      (cache.command as { velocityCommand?: unknown }).velocityCommand =
+        undefined;
+    }
     return;
   }
 
-  const requiredBytes = cache.instanceCount * 68;
-  if (
-    !cache.prevInstanceBuffer ||
-    cache.prevInstanceBuffer.size < requiredBytes
-  ) {
-    if (cache.prevInstanceBuffer) {
-      cache.prevInstanceBuffer.destroy();
-    }
-    cache.prevInstanceBuffer = device.createBuffer({
-      label: "Cloud prev instances",
-      size: requiredBytes,
-      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-    });
-    // The prev buffer was reallocated, so the resident revision is stale.
-    cache.prevBufferRevision = undefined;
-  }
+  const isCompacted = activeVB === cache.compactedInstanceBuffer;
+  const isStatic = cache.lastStaticFrame === true;
+  let prevSlotBuffer: GPUBuffer;
 
-  // Revision skip plus GPU self-copy.
-  const prevSrc = cache.prevInstanceData;
-  const isIdentity = prevSrc === cache.instanceData; // static: prev IS curr
-  if (
-    isIdentity &&
-    cache.prevInstanceBuffer &&
-    cache.prevInstanceBuffer.size >= requiredBytes
-  ) {
-    // Identity case, meaning static clouds: the bytes already reside in
-    // `instanceBuffer` on the GPU. Seed `prevInstanceBuffer` from it once,
-    // then skip while the data revision is unchanged. Geometry velocity is
-    // zero either way.
-    if (cache.prevBufferRevision !== cache.instanceDataRevision) {
+  if (isStatic && isCompacted) {
+    // Static clouds under dynamic frustum culling: current and previous split
+    // positions are identical for every visible slot, so binding the compacted
+    // buffer directly to slot 2 avoids both GPU copies and slot-order mismatch.
+    prevSlotBuffer = activeVB;
+  } else {
+    const requiredBytes = activeCount * 68;
+    if (
+      !cache.prevInstanceBuffer ||
+      cache.prevInstanceBuffer.size < requiredBytes
+    ) {
+      cache.prevInstanceBuffer?.destroy();
+      cache.prevInstanceBuffer = device.createBuffer({
+        label: "Cloud prev instances",
+        size: requiredBytes,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      cache.prevBufferRevision = undefined;
+    }
+    const prevSrc = cache.prevInstanceData;
+    const isIdentity = prevSrc === cache.instanceData && !isCompacted;
+    if (isIdentity && cache.prevInstanceBuffer.size >= requiredBytes) {
+      if (cache.prevBufferRevision !== cache.instanceDataRevision) {
+        const encoder = device.createCommandEncoder({
+          label: "Cloud prev identity-seed",
+        });
+        encoder.copyBufferToBuffer(
+          activeVB,
+          0,
+          cache.prevInstanceBuffer,
+          0,
+          requiredBytes,
+        );
+        device.queue.submit([encoder.finish()]);
+        cache.prevBufferRevision = cache.instanceDataRevision;
+      }
+    } else if (prevSrc && prevSrc.byteLength >= requiredBytes) {
+      device.queue.writeBuffer(
+        cache.prevInstanceBuffer,
+        0,
+        prevSrc.buffer,
+        prevSrc.byteOffset,
+        requiredBytes,
+      );
+      cache.prevBufferRevision = undefined;
+    } else {
       const encoder = device.createCommandEncoder({
-        label: "Cloud prev identity-seed",
+        label: "Cloud prev seed",
       });
       encoder.copyBufferToBuffer(
-        cache.instanceBuffer,
+        activeVB,
         0,
         cache.prevInstanceBuffer,
         0,
         requiredBytes,
       );
       device.queue.submit([encoder.finish()]);
-      cache.prevBufferRevision = cache.instanceDataRevision;
+      cache.prevBufferRevision = undefined;
     }
-    // Otherwise the content is static and already resident, so nothing is
-    // uploaded; that is where the per-frame saving comes from.
-  } else if (prevSrc && prevSrc.byteLength >= requiredBytes) {
-    // Animated path, where previous and current are distinct arrays.
-    device.queue.writeBuffer(
-      cache.prevInstanceBuffer,
-      0,
-      prevSrc.buffer,
-      prevSrc.byteOffset,
-      requiredBytes,
-    );
-    cache.prevBufferRevision = undefined;
-  } else {
-    // First-frame seed or count mismatch, handled by a GPU copy.
-    const encoder = device.createCommandEncoder({
-      label: "Cloud prev seed",
-    });
-    encoder.copyBufferToBuffer(
-      cache.instanceBuffer,
-      0,
-      cache.prevInstanceBuffer,
-      0,
-      requiredBytes,
-    );
-    device.queue.submit([encoder.finish()]);
-    cache.prevBufferRevision = undefined;
+    prevSlotBuffer = cache.prevInstanceBuffer;
   }
 
-  // Lazy velocity pipeline build. It reuses the color bind-group layout
-  // because the velocity vertex shader reads the same uniform buffer, whose
-  // camera struct carries `prevViewProjection`.
   if (!cache.velocityPipelineDescriptor && cache.shaderModule) {
-    // The velocity pipeline shares the color pipeline's layout (BGL).
-    // Pull it from the existing color descriptor for layout consistency.
     const layout = cache.pipelineDescriptor?.layout;
     if (layout) {
       cache.velocityPipelineDescriptor = {
@@ -551,9 +725,6 @@ export function attachCloudVelocityCommand(
               ],
             },
             {
-              // Prev-position stream (positions only — locs 5/6 of
-              // the same 68-byte stride; color/scale/maximumSize at offset
-              // 24+ are ignored by the velocity VS).
               arrayStride: 68,
               stepMode: "instance" as GPUVertexStepMode,
               attributes: [
@@ -613,7 +784,6 @@ export function attachCloudVelocityCommand(
           });
       }
     } else {
-      // Fallback synchronous creation when no central cache.
       const desc = cache.velocityPipelineDescriptor;
       cache.velocityPipeline = device.createRenderPipeline({
         label: desc.name,
@@ -631,7 +801,7 @@ export function attachCloudVelocityCommand(
             }
           : undefined,
         primitive: desc.primitive,
-        depthStencil: desc.depthStencil,
+        depthStencil: resolveSceneDepthStencil(device, desc.depthStencil),
       });
     }
   }
@@ -639,16 +809,12 @@ export function attachCloudVelocityCommand(
   if (
     cache.command &&
     cache.velocityPipeline &&
-    cache.prevInstanceBuffer &&
+    prevSlotBuffer &&
     cache.quadVertexBuffer
   ) {
-    // Clamp the velocity instanced draw to what the current and previous
-    // instance buffers hold, at 68 bytes per instance. The prev buffer is
-    // grown to `instanceCount * 68` just above, so this is inert on the happy
-    // path.
     const safeVelocityInstanceCount = validateInstancedDrawBuffer(
-      cache.instanceBuffer,
-      cache.instanceCount,
+      activeVB,
+      activeCount,
       68,
       "CloudCollection velocity",
     );
@@ -656,11 +822,7 @@ export function attachCloudVelocityCommand(
       new WebGPUDrawCommand({
         pipeline: cache.velocityPipeline,
         bindGroups: [cache.bindGroup],
-        vertexBuffers: [
-          cache.quadVertexBuffer,
-          cache.instanceBuffer,
-          cache.prevInstanceBuffer,
-        ],
+        vertexBuffers: [cache.quadVertexBuffer, activeVB, prevSlotBuffer],
         vertexCount: 6,
         instanceCount: safeVelocityInstanceCount,
         pass: Pass.TRANSLUCENT,
@@ -670,7 +832,6 @@ export function attachCloudVelocityCommand(
       undefined;
   }
 
-  // Promote `instanceData` → `prevInstanceData` for next frame.
   if (cache.instanceData) {
     cache.prevInstanceData = cache.instanceData;
   }

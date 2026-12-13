@@ -1883,12 +1883,16 @@ const governanceFamilyFiles = probeFiles.filter((name) =>
  * is accounted for rather than silent.
  */
 const GOVERNANCE_SNAPSHOT = Object.freeze({
-  measured: "2026-09-26",
-  family: 52,
+  measured: "2026-11-24",
+  family: 53,
   familyHardDefaulting: 36,
-  familyAdopting: 16,
+  familyAdopting: 17,
   fleetHardDefaultingFloor: 300,
 });
+
+const POST_HARVEST_GOVERNED_ADDITIONS = Object.freeze([
+  "probe-cloud-regional-weather-parity.mjs",
+]);
 
 /**
  * The eight probes family batch 1 routed, by file name.
@@ -2306,11 +2310,20 @@ test("H12: the harvest round's routed probes are governed and off the allowlist;
     assert.equal(Object.hasOwn(PROBE_CONTRACT_ALLOWLIST, name), false, name);
     assert.equal(Object.hasOwn(PROHIBITED_READER_ALLOWLIST, name), false, name);
   }
-  // The family's fall is exactly the archived ten, so the population canary
-  // moved for the reason the snapshot's comment gives and no other.
+  for (const name of POST_HARVEST_GOVERNED_ADDITIONS) {
+    assert.ok(probeFiles.includes(name), `${name} left the fleet`);
+    const analysis = analyzeRuntimeGovernance(readProbe(name));
+    assert.equal(analysis.hardDefaultsOrigin, false, `${name}: origin`);
+    assert.deepEqual(analysis.governedBy, ["runtime"], `${name}: runtime`);
+    assert.equal(Object.hasOwn(PROBE_CONTRACT_ALLOWLIST, name), false, name);
+    assert.deepEqual(analyses.get(name).violations, [], `${name}: violations`);
+  }
+  // The family's fall is the archived ten plus governed post-harvest additions,
+  // so the population canary moved only for named, verified reasons.
   assert.equal(
     governanceFamilyFiles.length + HARVEST_ROUND_1_ARCHIVED.length,
-    PRE_HARVEST_ROUND_1_CENSUS.analyzed,
+    PRE_HARVEST_ROUND_1_CENSUS.analyzed +
+      POST_HARVEST_GOVERNED_ADDITIONS.length,
   );
 });
 

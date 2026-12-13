@@ -1,11 +1,4 @@
 /// <reference types="@webgpu/types" />
-/**
- * The per-frame configuration type, command-variant selection, the back-to-front
- * and front-to-back command sorts, and the batched, indirect, depth-only and
- * translucent command executors of `WebGPUSceneRenderer`.
- *
- * @private
- */
 import { normalizeCommandOrderingList } from "../../Renderer/CommandOrdering.js";
 import {
   backToFront as _commandSorterBackToFront,
@@ -53,6 +46,7 @@ export interface WebGPURenderFrameConfig {
   deferComposite?: boolean;
 }
 
+// --------------- Module-level helpers ---------------
 // A module-level weak map keeps warning state per context without adding
 // ad-hoc properties or `as any` casts to the context itself.
 const _warnedCommandsMap = new WeakMap<WebGPUContext, Set<string>>();
@@ -63,6 +57,23 @@ function _getWarnedCommands(context: WebGPUContext): Set<string> {
     _warnedCommandsMap.set(context, set);
   }
   return set;
+}
+
+function _warnCommandFailure(
+  context: WebGPUContext,
+  cmd: CesiumAnyDrawCommand | undefined,
+  prefix: string,
+  err: unknown,
+): void {
+  const label =
+    cmd?.owner?.constructor?.name ?? cmd?.constructor?.name ?? "unknown";
+  const warned = _getWarnedCommands(context);
+  const msg = (err as Error).message;
+  const key = `${label}:${msg?.substring(0, 60)}`;
+  if (!warned.has(key)) {
+    warned.add(key);
+    context.log?.("warn", `${prefix} (${label}): ${msg}`);
+  }
 }
 
 /**
@@ -218,9 +229,21 @@ function executeWebGPUCommand(
     return;
   }
 
+  // Unwrap abstract RenderCommand instances once through the context builder
+  // before derived variant selection (D5 convergence).
+  const rcLike = command as {
+    isRenderCommand?: boolean;
+    getNativeCommand?: (ctx: WebGPUContext) => unknown;
+  };
+  const resolved =
+    rcLike.isRenderCommand === true &&
+    typeof rcLike.getNativeCommand === "function"
+      ? (rcLike.getNativeCommand(context) as CesiumAnyDrawCommand)
+      : command;
+
   // Run the base command through the derived-command dispatcher so
   // WebGPU inherits WebGL's logDepth/hdr/shadows-receive variant selection.
-  const dispatched = selectCommandVariant(command, scene, false);
+  const dispatched = selectCommandVariant(resolved, scene, false);
 
   // Detect command type via duck-typing:
   // - WebGPU commands have `pipeline` or `_pipeline` -> execute(renderPass, context)
@@ -416,16 +439,7 @@ export function executeBatch(
     } catch (e: unknown) {
       // Log once per command type rather than flooding — the command might
       // fail every frame, but we don't want to stop all rendering.
-      const cmd = commands[i];
-      const label =
-        cmd?.owner?.constructor?.name ?? cmd?.constructor?.name ?? "unknown";
-      const warned = _getWarnedCommands(context);
-      const msg = (e as Error).message;
-      const key = `${label}:${msg?.substring(0, 60)}`;
-      if (!warned.has(key)) {
-        warned.add(key);
-        context.log?.("warn", `Command execution failed (${label}): ${msg}`);
-      }
+      _warnCommandFailure(context, commands[i], "Command execution failed", e);
     }
   }
 }
@@ -450,6 +464,25 @@ export function executeBatch(
  * `true -> always`; an internal `auto` value remains available for threshold
  * characterization. The existing per-command path is the default.
  */
+function _resolveIndirectCommands(
+  commands: CesiumAnyDrawCommand[],
+  count: number,
+  scene: CesiumScene,
+): CesiumAnyDrawCommand[] {
+  let out: CesiumAnyDrawCommand[] | null = null;
+  for (let i = 0; i < count; i++) {
+    const raw = commands[i];
+    const resolved = raw ? selectCommandVariant(raw, scene, false) : raw;
+    if (out) {
+      out[i] = resolved;
+    } else if (resolved !== raw) {
+      out = commands.slice(0, count);
+      out[i] = resolved;
+    }
+  }
+  return out ?? commands;
+}
+
 // The 3D Tiles pass module shares this fast path with the in-file pass runner.
 export function executeBatchIndirect(
   commands: CesiumAnyDrawCommand[],
@@ -460,7 +493,12 @@ export function executeBatchIndirect(
 ): void {
   const renderPass = context.currentRenderPassEncoder;
   const manager = context.indirectDrawManager;
-  if (!renderPass || !manager) {
+  if (
+    !renderPass ||
+    !manager ||
+    !manager.indexed ||
+    manager.strideInBytes !== 20
+  ) {
     executeBatch(commands, count, scene, context, passState);
     return;
   }
@@ -468,10 +506,11 @@ export function executeBatchIndirect(
   // Reset the manager once per pass invocation. The manager owns its
   // staging buffer + GPU indirect buffer, so the cost is a counter reset.
   manager.beginFrame();
+  const resolved = _resolveIndirectCommands(commands, count, scene);
 
   let runStart = 0;
   while (runStart < count) {
-    const head = commands[runStart];
+    const head = resolved[runStart];
     if (
       !head ||
       !head.isWebGPUDrawCommand ||
@@ -480,109 +519,60 @@ export function executeBatchIndirect(
       !(head.pipeline || head._pipeline)
     ) {
       try {
-        executeWebGPUCommand(head, scene, context, passState);
+        executeWebGPUCommand(commands[runStart], scene, context, passState);
       } catch (e: unknown) {
-        const warned = _getWarnedCommands(context);
-        const label =
-          head?.owner?.constructor?.name ??
-          head?.constructor?.name ??
-          "unknown";
-        const msg = (e as Error).message;
-        const key = `${label}:${msg?.substring(0, 60)}`;
-        if (!warned.has(key)) {
-          warned.add(key);
-          context.log?.(
-            "warn",
-            `Indirect path command failed (${label}): ${msg}`,
-          );
-        }
+        _warnCommandFailure(
+          context,
+          commands[runStart],
+          "Indirect path command failed",
+          e,
+        );
       }
       runStart++;
       continue;
     }
 
-    // Greedily extend the run while neighbours share pipeline + bind
-    // groups + index buffer (the three things that drawIndexedIndirect
-    // pulls from the bound state rather than the per-call params).
     const headPipeline = head.pipeline ?? head._pipeline;
     const headBindGroups = head.bindGroups;
     const headDynamicOffsets = head.bindGroupDynamicOffsets;
     const headVertexBuffers = head.vertexBuffers;
     const headIndexBuffer = head.indexBuffer;
     const headIndexFormat = head.indexFormat ?? "uint16";
-
-    let runEnd = runStart + 1;
-    while (runEnd < count) {
-      const next = commands[runEnd];
-      if (!next || !next.isWebGPUDrawCommand) {
-        break;
-      }
-      const nextPipeline = next.pipeline ?? next._pipeline;
-      if (nextPipeline !== headPipeline) {
-        break;
-      }
-      if (next.indexBuffer !== headIndexBuffer) {
-        break;
-      }
-      // Cheap structural check on bind groups: same length, same refs.
-      if (!sameBindGroupArray(next.bindGroups, headBindGroups)) {
-        break;
-      }
-      // Bind-group identity alone is insufficient. Under a
-      // dynamic-offset arena two different models on the same ring page share
-      // one group-0 bind group and differ only in their byte offset, so
-      // merging them into one run would draw the second with the first's
-      // camera block. The offsets are part of the bound state a
-      // `drawIndexedIndirect` inherits, so they must match to merge.
-      if (
-        !sameDynamicOffsetArray(
-          next.bindGroupDynamicOffsets,
-          headDynamicOffsets,
-        )
-      ) {
-        break;
-      }
-      if (!sameVertexBufferArray(next.vertexBuffers, headVertexBuffers)) {
-        break;
-      }
-      if ((next.indexFormat ?? "uint16") !== headIndexFormat) {
-        break;
-      }
-      runEnd++;
-    }
+    const runEnd = _findIndirectRunEnd(
+      resolved,
+      runStart,
+      count,
+      headPipeline,
+      headBindGroups,
+      headDynamicOffsets,
+      headVertexBuffers,
+      headIndexBuffer,
+      headIndexFormat,
+    );
 
     const runLen = runEnd - runStart;
     if (runLen < 2) {
       // No batching benefit — execute as a normal draw and continue.
       try {
-        executeWebGPUCommand(head, scene, context, passState);
+        executeWebGPUCommand(commands[runStart], scene, context, passState);
       } catch (e: unknown) {
         // A run of one still failed to draw, so report it through the same
         // deduped channel as the non-batchable head above. Swallowing it here
         // made an identical throw silent at every log level purely because
         // the command happened not to merge with a neighbour.
-        const warned = _getWarnedCommands(context);
-        const label =
-          head?.owner?.constructor?.name ??
-          head?.constructor?.name ??
-          "unknown";
-        const msg = (e as Error).message;
-        const key = `${label}:${msg?.substring(0, 60)}`;
-        if (!warned.has(key)) {
-          warned.add(key);
-          context.log?.(
-            "warn",
-            `Indirect path command failed (${label}): ${msg}`,
-          );
-        }
+        _warnCommandFailure(
+          context,
+          commands[runStart],
+          "Indirect path command failed",
+          e,
+        );
       }
       runStart = runEnd;
       continue;
     }
 
-    // Submit the homogeneous slice to the indirect manager and execute it.
-    const slice = commands.slice(runStart, runEnd);
-    const firstIndex = manager.submitBatch(slice);
+    // Submit the homogeneous range to the indirect manager without slicing.
+    const firstIndex = manager.submitBatch(resolved, runStart, runEnd);
     if (firstIndex < 0) {
       // Overflow — fall back to per-command for this run only.
       for (let i = runStart; i < runEnd; i++) {
@@ -609,9 +599,10 @@ export function executeBatchIndirect(
     }
     if (headVertexBuffers) {
       for (let v = 0; v < headVertexBuffers.length; v++) {
+        const vb = headVertexBuffers[v] as { buffer?: GPUBuffer } | GPUBuffer;
         renderPass.setVertexBuffer(
           v,
-          (headVertexBuffers[v] as { buffer: GPUBuffer }).buffer,
+          (vb as { buffer?: GPUBuffer }).buffer ?? (vb as GPUBuffer),
         );
       }
     }
@@ -619,13 +610,200 @@ export function executeBatchIndirect(
       (headIndexBuffer as { buffer: GPUBuffer }).buffer,
       headIndexFormat,
     );
-    manager.executeBatchIndexed(renderPass, firstIndex, runLen);
+    const gpuFilteredIndirect = (
+      context as unknown as {
+        _activeGpuFilteredIndirectBuffer?: GPUBuffer | null;
+      }
+    )._activeGpuFilteredIndirectBuffer;
+    if (gpuFilteredIndirect) {
+      const stride = manager.strideInBytes;
+      for (let d = 0; d < runLen; d++) {
+        renderPass.drawIndexedIndirect(
+          gpuFilteredIndirect,
+          (firstIndex + d) * stride,
+        );
+      }
+    } else {
+      manager.executeBatchIndexed(renderPass, firstIndex, runLen);
+    }
 
     runStart = runEnd;
   }
 }
 
-function sameBindGroupArray(
+export interface TwoPhaseIndirectRunRecord {
+  firstIndex: number;
+  runLen: number;
+  headPipeline: GPURenderPipeline;
+  headBindGroups?: ReadonlyArray<GPUBindGroup>;
+  headDynamicOffsets?: ReadonlyArray<Iterable<number> | undefined>;
+  headVertexBuffers?: ReadonlyArray<{ buffer: GPUBuffer }>;
+  headIndexBuffer: { buffer: GPUBuffer };
+  headIndexFormat: GPUIndexFormat;
+}
+
+interface IndirectSphereScratch {
+  centerX: Float32Array;
+  centerY: Float32Array;
+  centerZ: Float32Array;
+  radius: Float32Array;
+  capacity: number;
+}
+
+const _indirectSphereScratch = new WeakMap<
+  WebGPUContext,
+  IndirectSphereScratch
+>();
+
+function _ensureIndirectSphereScratch(
+  context: WebGPUContext,
+  minCapacity: number,
+): IndirectSphereScratch {
+  let scratch = _indirectSphereScratch.get(context);
+  if (!scratch || scratch.capacity < minCapacity) {
+    let capacity = scratch?.capacity ?? 256;
+    while (capacity < minCapacity) {
+      capacity *= 2;
+    }
+    scratch = {
+      centerX: new Float32Array(capacity),
+      centerY: new Float32Array(capacity),
+      centerZ: new Float32Array(capacity),
+      radius: new Float32Array(capacity),
+      capacity,
+    };
+    _indirectSphereScratch.set(context, scratch);
+  }
+  return scratch;
+}
+
+export function prepareBatchIndirectRunsAndSpheres(
+  commands: CesiumAnyDrawCommand[],
+  count: number,
+  scene: CesiumScene,
+  context: WebGPUContext,
+  passState: CesiumPassState,
+  useRte: boolean,
+  camPos?: { x: number; y: number; z: number } | null,
+): {
+  runs: TwoPhaseIndirectRunRecord[];
+  soa: {
+    centerX: Float32Array;
+    centerY: Float32Array;
+    centerZ: Float32Array;
+    radius: Float32Array;
+    count: number;
+  };
+} | null {
+  const manager = context.indirectDrawManager;
+  if (!manager || !manager.indexed || manager.strideInBytes !== 20) {
+    return null;
+  }
+  manager.beginFrame();
+  const resolved = _resolveIndirectCommands(commands, count, scene);
+  const runs: TwoPhaseIndirectRunRecord[] = [];
+  const scratch = _ensureIndirectSphereScratch(context, count);
+  const { centerX, centerY, centerZ, radius } = scratch;
+  let sphereCount = 0;
+
+  let runStart = 0;
+  while (runStart < count) {
+    const head = resolved[runStart];
+    if (
+      !head ||
+      !head.isWebGPUDrawCommand ||
+      !head.indexBuffer ||
+      head.indexCount === undefined ||
+      !(head.pipeline || head._pipeline)
+    ) {
+      executeWebGPUCommand(commands[runStart], scene, context, passState);
+      runStart++;
+      continue;
+    }
+    const headPipeline = (head.pipeline ?? head._pipeline) as GPURenderPipeline;
+    const headBindGroups = head.bindGroups;
+    const headDynamicOffsets = head.bindGroupDynamicOffsets;
+    const headVertexBuffers = head.vertexBuffers as
+      ReadonlyArray<{ buffer: GPUBuffer }> | undefined;
+    const headIndexBuffer = head.indexBuffer as { buffer: GPUBuffer };
+    const headIndexFormat = (head.indexFormat ?? "uint16") as GPUIndexFormat;
+    const runEnd = _findIndirectRunEnd(
+      resolved,
+      runStart,
+      count,
+      headPipeline,
+      headBindGroups,
+      headDynamicOffsets,
+      headVertexBuffers,
+      headIndexBuffer,
+      headIndexFormat,
+    );
+    const runLen = runEnd - runStart;
+    if (runLen < 2) {
+      executeWebGPUCommand(commands[runStart], scene, context, passState);
+      runStart = runEnd;
+      continue;
+    }
+    const firstIndex = manager.submitBatch(resolved, runStart, runEnd);
+    if (firstIndex < 0) {
+      for (let i = runStart; i < runEnd; i++) {
+        executeWebGPUCommand(commands[i], scene, context, passState);
+      }
+      runStart = runEnd;
+      continue;
+    }
+    for (let i = runStart; i < runEnd; i++) {
+      const cmd = resolved[i];
+      const bv = cmd.boundingVolume as
+        | {
+            center?: { x: number; y: number; z: number };
+            radius?: number;
+            boundingSphere?: { radius?: number };
+          }
+        | undefined;
+      const c = bv?.center;
+      if (c && bv && cmd.occlude !== false) {
+        centerX[sphereCount] = useRte && camPos ? c.x - camPos.x : c.x;
+        centerY[sphereCount] = useRte && camPos ? c.y - camPos.y : c.y;
+        centerZ[sphereCount] = useRte && camPos ? c.z - camPos.z : c.z;
+        radius[sphereCount] = bv.radius ?? bv.boundingSphere?.radius ?? 0;
+      } else {
+        // Commands without bounds or with occlude === false use a huge sphere at eye so Hi-Z marks them visible.
+        centerX[sphereCount] = 0;
+        centerY[sphereCount] = 0;
+        centerZ[sphereCount] = 0;
+        radius[sphereCount] = 1.0e12;
+      }
+      sphereCount++;
+    }
+    runs.push({
+      firstIndex,
+      runLen,
+      headPipeline,
+      headBindGroups,
+      headDynamicOffsets,
+      headVertexBuffers,
+      headIndexBuffer,
+      headIndexFormat,
+    });
+    runStart = runEnd;
+  }
+  if (runs.length > 0) {
+    manager.flush();
+  }
+  return {
+    runs,
+    soa: {
+      centerX: centerX.subarray(0, sphereCount),
+      centerY: centerY.subarray(0, sphereCount),
+      centerZ: centerZ.subarray(0, sphereCount),
+      radius: radius.subarray(0, sphereCount),
+      count: sphereCount,
+    },
+  };
+}
+
+function _sameRefArray(
   a: ReadonlyArray<unknown> | undefined,
   b: ReadonlyArray<unknown> | undefined,
 ): boolean {
@@ -641,6 +819,42 @@ function sameBindGroupArray(
     }
   }
   return true;
+}
+
+// Extend a homogeneous indirect run across neighbours sharing bound GPU state
+// (pipeline, bind groups + dynamic offsets, vertex buffers, index buffer/format).
+function _findIndirectRunEnd(
+  commands: CesiumAnyDrawCommand[],
+  runStart: number,
+  count: number,
+  headPipeline: unknown,
+  headBindGroups: ReadonlyArray<unknown> | undefined,
+  headDynamicOffsets: ReadonlyArray<number[] | undefined> | undefined,
+  headVertexBuffers: ReadonlyArray<unknown> | undefined,
+  headIndexBuffer: unknown,
+  headIndexFormat: string,
+): number {
+  let runEnd = runStart + 1;
+  while (runEnd < count) {
+    const next = commands[runEnd];
+    if (
+      !next ||
+      !next.isWebGPUDrawCommand ||
+      (next.pipeline ?? next._pipeline) !== headPipeline ||
+      next.indexBuffer !== headIndexBuffer ||
+      !_sameRefArray(next.bindGroups, headBindGroups) ||
+      !sameDynamicOffsetArray(
+        next.bindGroupDynamicOffsets,
+        headDynamicOffsets,
+      ) ||
+      !_sameRefArray(next.vertexBuffers, headVertexBuffers) ||
+      (next.indexFormat ?? "uint16") !== headIndexFormat
+    ) {
+      break;
+    }
+    runEnd++;
+  }
+  return runEnd;
 }
 
 /**
@@ -677,24 +891,6 @@ function sameDynamicOffsetArray(
       if (ai[j] !== bi[j]) {
         return false;
       }
-    }
-  }
-  return true;
-}
-
-function sameVertexBufferArray(
-  a: ReadonlyArray<unknown> | undefined,
-  b: ReadonlyArray<unknown> | undefined,
-): boolean {
-  if (a === b) {
-    return true;
-  }
-  if (!a || !b || a.length !== b.length) {
-    return false;
-  }
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) {
-      return false;
     }
   }
   return true;

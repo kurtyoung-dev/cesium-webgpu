@@ -5,12 +5,13 @@ import WebGPUDrawCommand, {
   type WebGPUCommandOwner,
 } from "./WebGPUDrawCommand.js";
 import type { CesiumRenderStateLike } from "./RenderStateToPipelineVariant.js";
-import WebGPUShaderModule from "./WebGPUShaderModule.js";
+import { uniformBuffer, Stage } from "./WebGPUBindGroupLayoutHelpers.js";
 import {
-  makeBindGroupLayout,
-  uniformBuffer,
-  Stage,
-} from "./WebGPUBindGroupLayoutHelpers.js";
+  getCachedPrimitiveBGL,
+  getCachedPrimitivePipelineLayout,
+  getCachedPrimitiveRenderPipeline,
+  getCachedPrimitiveShaderModule,
+} from "./WebGPUPrimitivePipelineCache.js";
 import { preprocess as preprocessShaderSource } from "./WebGPUShaderPreprocessor.js";
 import { ShaderDefine } from "./WebGPUShaderDefines.js";
 import { isWebGPUPickLogDepthActive } from "./WebGPULogDepth.js";
@@ -321,20 +322,20 @@ function ensurePolylinePickPipeline(
   cache.pickLogDepthEnabled = pickLogActive;
   cache.pickPipelineFormat = format;
 
-  cache.pickShaderModule = WebGPUShaderModule.create({
-    device: device,
-    code: preprocessShaderSource(
+  cache.pickShaderModule = getCachedPrimitiveShaderModule(
+    device,
+    preprocessShaderSource(
       colorAppearanceSource,
       pickLogActive ? ShaderDefine.LOG_DEPTH : 0,
     ),
-    label: `PolylineColorAppearance Pick Shader${pickLogActive ? " [ld]" : ""}`,
-  });
-  cache.pickCameraBindGroupLayout = makeBindGroupLayout(
+    `PolylineColorAppearance Pick Shader${pickLogActive ? " [ld]" : ""}`,
+  );
+  cache.pickCameraBindGroupLayout = getCachedPrimitiveBGL(
     device,
     "Polyline Pick Camera BGL",
     [uniformBuffer(0, Stage.VERTEX_FRAGMENT)],
   );
-  cache.pickMaterialBindGroupLayout = makeBindGroupLayout(
+  cache.pickMaterialBindGroupLayout = getCachedPrimitiveBGL(
     device,
     "Polyline Pick Material BGL",
     [uniformBuffer(0, Stage.VERTEX_FRAGMENT)],
@@ -351,14 +352,13 @@ function ensurePolylinePickPipeline(
     entries: [{ binding: 0, resource: { buffer: cache.pickMaterialBuffer } }],
   });
 
-  cache.pickPipeline = device.createRenderPipeline({
+  cache.pickPipeline = getCachedPrimitiveRenderPipeline(device, {
     label: `Polyline Pick Pipeline${pickLogActive ? " [ld]" : ""}`,
-    layout: device.createPipelineLayout({
-      bindGroupLayouts: [
-        cache.pickCameraBindGroupLayout,
-        cache.pickMaterialBindGroupLayout,
-      ],
-    }),
+    layout: getCachedPrimitivePipelineLayout(
+      device,
+      [cache.pickCameraBindGroupLayout, cache.pickMaterialBindGroupLayout],
+      "Polyline Pick PL",
+    ),
     vertex: {
       module: cache.pickShaderModule.module,
       entryPoint: "vertexMain",

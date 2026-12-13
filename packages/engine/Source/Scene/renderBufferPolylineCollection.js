@@ -26,6 +26,9 @@ import PolylineCommon from "../Shaders/PolylineCommon.js";
 import BufferPolylineMaterial from "./BufferPolylineMaterial.js";
 import BlendOption from "./BlendOption.js";
 import BufferPrimitiveCollection from "./BufferPrimitiveCollection.js";
+import WasmRTEBridge from "./WasmRTEBridge.js";
+
+const BUFFER_WASM_ENCODE_THRESHOLD = 2000;
 
 /** @import FrameState from "./FrameState.js"; */
 /** @import BufferPolylineCollection from "./BufferPolylineCollection.js"; */
@@ -33,6 +36,12 @@ import BufferPrimitiveCollection from "./BufferPrimitiveCollection.js";
 /** @import {TypedArray} from "@cesium/core"; */
 
 const { DirtyFlags } = BufferPrimitiveCollection;
+
+/**
+ * @typedef {object} BufferPolylineEncodeThresholdOverride
+ * @property {number} [_wasmEncodeThresholdOverride]
+ * @ignore
+ */
 
 /**
  * TODO(PR#13211): Need 'keyof' syntax to avoid duplicating attribute names.
@@ -81,6 +90,11 @@ const BufferPolylineAttributeLocations = {
  * @property {DrawCommand} [command]
  * @property {BufferPolylineCollection} [collection]
  * @property {BufferPrimitiveChangeTracker} [changeTracker]
+ * @property {WasmRTEBridge} [rteBridge]
+ * @property {Float32Array} [rteHighScratch]
+ * @property {Float32Array} [rteLowScratch]
+ * @property {number} [wasmEncodeRepacks]
+ * @property {number} [scalarEncodeRepacks]
  * @property {Function} destroy
  * @ignore
  */
@@ -245,6 +259,56 @@ function renderBufferPolylineCollection(collection, frameState, renderContext) {
 
     const { offset, count, full } = tracker;
 
+    collection.get(offset, polyline);
+    const dirtyStartVertex = polyline.vertexOffset;
+    collection.get(offset + count - 1, polyline);
+    const dirtyVertexCount =
+      polyline.vertexOffset + polyline.vertexCount - dirtyStartVertex;
+
+    const collectionPosView = collection._positionView;
+    const thresholdOverride =
+      /** @type {BufferPolylineEncodeThresholdOverride} */ (collection)
+        ._wasmEncodeThresholdOverride;
+    const threshold =
+      typeof thresholdOverride === "number"
+        ? thresholdOverride
+        : BUFFER_WASM_ENCODE_THRESHOLD;
+    const useBatchPositionEncode =
+      useFloat64 &&
+      dirtyVertexCount >= threshold &&
+      collectionPosView instanceof Float64Array;
+    if (useBatchPositionEncode) {
+      let bridge = renderContext.rteBridge;
+      if (!defined(bridge)) {
+        bridge = new WasmRTEBridge();
+        renderContext.rteBridge = bridge;
+        void bridge.loadWasm();
+      }
+      const scratchLen = dirtyVertexCount * 3;
+      if (
+        !defined(renderContext.rteHighScratch) ||
+        renderContext.rteHighScratch.length < scratchLen
+      ) {
+        renderContext.rteHighScratch = new Float32Array(scratchLen);
+        renderContext.rteLowScratch = new Float32Array(scratchLen);
+      }
+      bridge.batchEncodeRange(
+        collectionPosView,
+        dirtyStartVertex,
+        dirtyVertexCount,
+        renderContext.rteHighScratch,
+        renderContext.rteLowScratch,
+        0,
+      );
+      renderContext.wasmEncodeRepacks =
+        (renderContext.wasmEncodeRepacks ?? 0) + 1;
+    } else if (useFloat64) {
+      renderContext.scalarEncodeRepacks =
+        (renderContext.scalarEncodeRepacks ?? 0) + 1;
+    }
+    const rteHighScratch = renderContext.rteHighScratch;
+    const rteLowScratch = renderContext.rteLowScratch;
+
     for (let i = offset, il = offset + count; i < il; i++) {
       collection.get(i, polyline);
 
@@ -306,12 +370,56 @@ function renderBufferPolylineCollection(collection, frameState, renderContext) {
         }
 
         if (useFloat64) {
-          Cartesian3.fromElements(cx, cy, cz, cartesian);
-          Cartesian3.fromElements(px, py, pz, prevCartesian);
-          Cartesian3.fromElements(nx, ny, nz, nextCartesian);
-          EncodedCartesian3.fromCartesian(cartesian, encodedC);
-          EncodedCartesian3.fromCartesian(prevCartesian, encodedP);
-          EncodedCartesian3.fromCartesian(nextCartesian, encodedN);
+          if (useBatchPositionEncode) {
+            const cOff = (polyline.vertexOffset - dirtyStartVertex + j) * 3;
+            encodedC.high.x = rteHighScratch[cOff];
+            encodedC.high.y = rteHighScratch[cOff + 1];
+            encodedC.high.z = rteHighScratch[cOff + 2];
+            encodedC.low.x = rteLowScratch[cOff];
+            encodedC.low.y = rteLowScratch[cOff + 1];
+            encodedC.low.z = rteLowScratch[cOff + 2];
+
+            if (isFirstSegment) {
+              encodedP.high.x = Math.fround(px);
+              encodedP.high.y = Math.fround(py);
+              encodedP.high.z = Math.fround(pz);
+              encodedP.low.x = Math.fround(px - encodedP.high.x);
+              encodedP.low.y = Math.fround(py - encodedP.high.y);
+              encodedP.low.z = Math.fround(pz - encodedP.high.z);
+            } else {
+              const pOff = cOff - 3;
+              encodedP.high.x = rteHighScratch[pOff];
+              encodedP.high.y = rteHighScratch[pOff + 1];
+              encodedP.high.z = rteHighScratch[pOff + 2];
+              encodedP.low.x = rteLowScratch[pOff];
+              encodedP.low.y = rteLowScratch[pOff + 1];
+              encodedP.low.z = rteLowScratch[pOff + 2];
+            }
+
+            if (isLastSegment) {
+              encodedN.high.x = Math.fround(nx);
+              encodedN.high.y = Math.fround(ny);
+              encodedN.high.z = Math.fround(nz);
+              encodedN.low.x = Math.fround(nx - encodedN.high.x);
+              encodedN.low.y = Math.fround(ny - encodedN.high.y);
+              encodedN.low.z = Math.fround(nz - encodedN.high.z);
+            } else {
+              const nOff = cOff + 3;
+              encodedN.high.x = rteHighScratch[nOff];
+              encodedN.high.y = rteHighScratch[nOff + 1];
+              encodedN.high.z = rteHighScratch[nOff + 2];
+              encodedN.low.x = rteLowScratch[nOff];
+              encodedN.low.y = rteLowScratch[nOff + 1];
+              encodedN.low.z = rteLowScratch[nOff + 2];
+            }
+          } else {
+            Cartesian3.fromElements(cx, cy, cz, cartesian);
+            Cartesian3.fromElements(px, py, pz, prevCartesian);
+            Cartesian3.fromElements(nx, ny, nz, nextCartesian);
+            EncodedCartesian3.fromCartesian(cartesian, encodedC);
+            EncodedCartesian3.fromCartesian(prevCartesian, encodedP);
+            EncodedCartesian3.fromCartesian(nextCartesian, encodedN);
+          }
         }
 
         // Write each vertex twice for the quad.
@@ -667,6 +775,10 @@ function destroyRenderContext() {
 
   if (defined(context.renderState)) {
     RenderState.releaseCache(context.renderState);
+  }
+
+  if (defined(context.rteBridge)) {
+    context.rteBridge.destroy();
   }
 }
 

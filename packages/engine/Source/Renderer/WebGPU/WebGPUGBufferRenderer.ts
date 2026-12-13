@@ -26,6 +26,7 @@ import {
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import { ComputeTaskType } from "./WebGPUPerformanceManager.js";
 import type { ComputeTaskTypeValue } from "./WebGPUPerformanceManager.js";
+import { isDeviceReverseZ } from "./WebGPUDeviceInvalidationBus.js";
 
 // Pipelines use explicit layouts because the automatic layouts created by
 // `host.dispatchCompute` are pipeline-specific and cannot accept the custom
@@ -93,9 +94,10 @@ export function ensureGBufferComputeResources(
 
   // Uniforms layout (16-byte aligned):
   //   inverseProjection (mat4x4)  — 16 floats = 64 bytes
-  //   viewportSize     (vec4)     —  4 floats = 16 bytes
-  //                              total: 20 floats = 80 bytes
-  const uniformsData = new Float32Array(20);
+  //   viewportSize      (vec4)    —  4 floats = 16 bytes
+  //   logDepthParams    (vec4)    —  4 floats = 16 bytes
+  //                              total: 24 floats = 96 bytes
+  const uniformsData = new Float32Array(24);
   const uniformsBuffer = device.createBuffer({
     label: "GBufferCompute_Uniforms",
     size: uniformsData.byteLength,
@@ -131,6 +133,9 @@ export interface GBufferDispatchParams {
   // `texture_depth_multisampled_2d` shader and layout; 1 or `undefined` selects
   // the `texture_depth_2d` path.
   depthSampleCount?: number;
+  logDepthEnabled?: boolean;
+  near?: number;
+  far?: number;
 }
 
 export function dispatchGBufferNormalsFromDepth(
@@ -152,6 +157,14 @@ export function dispatchGBufferNormalsFromDepth(
   f[17] = params.viewportHeight;
   f[18] = 0.0; // .z reserved
   f[19] = 0.0; // .w reserved
+  const near = params.near ?? 0.1;
+  const far = params.far ?? 1.0e8;
+  const logActive = params.logDepthEnabled === true && far > near && near > 0.0;
+  const revZ = !logActive && isDeviceReverseZ(device) === true;
+  f[20] = logActive ? 1.0 : revZ ? 2.0 : 0.0;
+  f[21] = near;
+  f[22] = far;
+  f[23] = logActive ? Math.log2(far - near + 1.0) : 0.0;
   device.queue.writeBuffer(
     res.uniformsBuffer,
     0,

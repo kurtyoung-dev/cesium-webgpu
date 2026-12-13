@@ -1,7 +1,16 @@
-import { Cartesian3, defined } from "@cesium/core";
+import {
+  Cartesian3,
+  Cartographic,
+  defined,
+  VerticalExaggeration,
+} from "@cesium/core";
 import GeoidUndulationGrid from "../Core/GeoidUndulationGrid.js";
 import TideModel from "../Core/TideModel.js";
 import VerticalDatum from "../Core/VerticalDatum.js";
+import {
+  evaluateUnifiedTideMeters,
+  sampleTideAtlasWithCachedPhasors,
+} from "./OceanTideAtlasHelper.js";
 
 /**
  * Half-width, in metres, of the fallback ellipsoidal height band covering the
@@ -36,6 +45,7 @@ export const DIVE_SURFACE_ENTER_BAND_METERS = 15.0;
 export const DIVE_SURFACE_EXIT_BAND_METERS = 25.0;
 
 const scratchDiveCameraCartesian = new Cartesian3();
+const scratchDiveSurfaceCartographic = new Cartographic();
 
 /**
  * Returns true when a 4-bit hydrography type code identifies an inland lake,
@@ -103,15 +113,7 @@ function tileContains(tile, lon, lat) {
  *
  * @param {Globe|object|undefined} globe Owning globe instance or mock.
  * @param {Cartographic|undefined} cameraCarto Camera cartographic position.
- * @returns {{
- *   evaluated: boolean,
- *   hasWater: boolean,
- *   maskValue?: number,
- *   hasHydroRgba?: boolean,
- *   hydroTypeCode?: number,
- *   hasOceanWater?: boolean,
- *   fromProvider?: boolean,
- * }|undefined}
+ * @returns {object|undefined} Sampled tile water classification state, or `undefined` when no rendered tile covers the camera.
  * @private
  */
 export function sampleRenderedTileWaterAtCamera(globe, cameraCarto) {
@@ -312,19 +314,61 @@ function evaluateTideOffsetAtCamera(waterFacade, scene, cameraCarto) {
   if (!defined(time) || !defined(ellipsoid)) {
     return 0.0;
   }
+  scratchDiveSurfaceCartographic.longitude = cameraCarto.longitude;
+  scratchDiveSurfaceCartographic.latitude = cameraCarto.latitude;
+  scratchDiveSurfaceCartographic.height = 0.0;
   const posWC = ellipsoid.cartographicToCartesian(
-    cameraCarto,
+    scratchDiveSurfaceCartographic,
     scratchDiveCameraCartesian,
   );
+  const exag = defined(ocean) ? ocean.tideExaggeration : 1.0;
+  const unified = evaluateUnifiedTideMeters({
+    time,
+    posWC,
+    lonRad: cameraCarto.longitude,
+    latRad: cameraCarto.latitude,
+    ellipsoid,
+    tideEnabled,
+    tideExaggeration: exag,
+    tideCallback: ocean?.tideCallback,
+    harmonicTideModel: ocean?.harmonicTideModel,
+    tideAtlas: ocean?.tideAtlas,
+    creditDisplay: scene.frameState?.creditDisplay,
+  });
+  if (typeof unified === "number" && Number.isFinite(unified)) {
+    return unified;
+  }
   const tideCallback = ocean?.tideCallback;
-  const rawTide =
-    typeof tideCallback === "function"
-      ? Number(tideCallback(posWC, time))
-      : TideModel.equilibriumHeight(time, posWC);
+  const harmonicModel = ocean?.harmonicTideModel;
+  let rawTide;
+  if (typeof tideCallback === "function") {
+    rawTide = Number(tideCallback(posWC, time));
+  } else if (typeof harmonicModel?.evaluateHeight === "function") {
+    rawTide = Number(
+      harmonicModel.evaluateHeight(
+        time,
+        cameraCarto.longitude,
+        cameraCarto.latitude,
+      ),
+    );
+  } else {
+    const atlasHeight = defined(ocean?.tideAtlas)
+      ? sampleTideAtlasWithCachedPhasors(
+          ocean.tideAtlas,
+          time,
+          cameraCarto.longitude,
+          cameraCarto.latitude,
+          scene.frameState?.creditDisplay,
+        )
+      : undefined;
+    rawTide =
+      typeof atlasHeight === "number" && Number.isFinite(atlasHeight)
+        ? atlasHeight
+        : TideModel.equilibriumHeight(time, posWC);
+  }
   if (!Number.isFinite(rawTide)) {
     return 0.0;
   }
-  const exag = defined(ocean) ? ocean.tideExaggeration : 1.0;
   return rawTide * (Number.isFinite(exag) ? exag : 1.0);
 }
 
@@ -351,21 +395,18 @@ function isDiveInProgress(waterFacade, cameraCarto, localSeaLevel) {
 }
 
 /**
- * Evaluates whether `globeHeight` lies within the local sea-level hysteresis
- * band (`geoidN + tide +- band`, the enter band unless a dive is in
- * progress), falling back to `+-110 m` only while a required EGM2008 geoid grid
- * is still loading asynchronously.
+ * Evaluates the resolved local sea-surface elevation (`geoidN + tide + surge`,
+ * composed with `scene.verticalExaggeration`) at `cameraCarto`, or `undefined`
+ * when a required EGM2008 geoid grid is not yet loaded.
  *
  * @param {GlobeWater} waterFacade Owning water facade.
- * @param {number} globeHeight Terrain surface height above ellipsoid (metres).
+ * @param {Scene|undefined} scene Owning scene.
  * @param {Cartographic|undefined} cameraCarto Camera cartographic position.
- * @returns {boolean}
+ * @returns {number|undefined}
  * @private
  */
-function isWithinLocalSeaLevelBand(waterFacade, globeHeight, cameraCarto) {
-  const scene = waterFacade._scene;
+export function evaluateLocalSeaLevelAtCamera(waterFacade, scene, cameraCarto) {
   const globe = waterFacade._globe;
-
   const rawDatum = defined(waterFacade._ocean)
     ? waterFacade._ocean.verticalDatum
     : VerticalDatum.AUTO;
@@ -389,15 +430,75 @@ function isWithinLocalSeaLevelBand(waterFacade, globeHeight, cameraCarto) {
     geoidMeters = 0.0;
   }
 
-  if (defined(geoidMeters)) {
-    const localSeaLevel =
-      geoidMeters + evaluateTideOffsetAtCamera(waterFacade, scene, cameraCarto);
+  if (!defined(geoidMeters)) {
+    return undefined;
+  }
+
+  const baseSeaLevel =
+    geoidMeters + evaluateTideOffsetAtCamera(waterFacade, scene, cameraCarto);
+  const pressure = waterFacade._ocean?.meanSeaLevelPressure;
+  const surgeMeters =
+    typeof pressure === "number" && Number.isFinite(pressure)
+      ? (1013.25 - pressure) * 0.01
+      : 0.0;
+  let localSeaLevel = baseSeaLevel + surgeMeters;
+
+  const rawScale =
+    scene?.verticalExaggeration ?? scene?.frameState?.verticalExaggeration;
+  const rawRelative =
+    scene?.verticalExaggerationRelativeHeight ??
+    scene?.frameState?.verticalExaggerationRelativeHeight;
+  const scale =
+    typeof rawScale === "number" && Number.isFinite(rawScale) ? rawScale : 1.0;
+  const relative =
+    typeof rawRelative === "number" && Number.isFinite(rawRelative)
+      ? rawRelative
+      : 0.0;
+  if (scale !== 1.0) {
+    const exaggerated = VerticalExaggeration.getHeight(
+      localSeaLevel,
+      scale,
+      relative,
+    );
+    if (typeof exaggerated === "number" && Number.isFinite(exaggerated)) {
+      localSeaLevel = exaggerated;
+    }
+  }
+  return localSeaLevel;
+}
+
+/**
+ * Evaluates whether `globeHeight` lies within the local sea-level hysteresis
+ * band (`geoidN + tide +- band`, the enter band unless a dive is in
+ * progress), falling back to `+-110 m` only while a required EGM2008 geoid grid
+ * is still loading asynchronously.
+ *
+ * @param {GlobeWater} waterFacade Owning water facade.
+ * @param {number} globeHeight Terrain surface height above ellipsoid (metres).
+ * @param {Cartographic|undefined} cameraCarto Camera cartographic position.
+ * @returns {boolean}
+ * @private
+ */
+function isWithinLocalSeaLevelBand(waterFacade, globeHeight, cameraCarto) {
+  const scene = waterFacade._scene;
+  const globe = waterFacade._globe;
+
+  const localSeaLevel = evaluateLocalSeaLevelAtCamera(
+    waterFacade,
+    scene,
+    cameraCarto,
+  );
+  if (defined(localSeaLevel)) {
     const band = isDiveInProgress(waterFacade, cameraCarto, localSeaLevel)
       ? DIVE_SURFACE_EXIT_BAND_METERS
       : DIVE_SURFACE_ENTER_BAND_METERS;
     return Math.abs(globeHeight - localSeaLevel) <= band;
   }
 
+  const rawDatum = defined(waterFacade._ocean)
+    ? waterFacade._ocean.verticalDatum
+    : VerticalDatum.AUTO;
+  const resolvedDatum = VerticalDatum.resolve(rawDatum, globe?.terrainProvider);
   if (
     resolvedDatum === VerticalDatum.GEOID &&
     !waterFacade._geoidLoadRequested &&
@@ -499,6 +600,7 @@ const GlobeWaterDiveGate = Object.freeze({
   DIVE_SURFACE_ENTER_BAND_METERS,
   DIVE_SURFACE_EXIT_BAND_METERS,
   sampleRenderedTileWaterAtCamera,
+  evaluateLocalSeaLevelAtCamera,
   evaluateDiveAtSurfaceHeight,
 });
 

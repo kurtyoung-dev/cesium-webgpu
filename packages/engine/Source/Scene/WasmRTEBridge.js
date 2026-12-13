@@ -1,7 +1,12 @@
-import WasmFeatureDetection from "../Core/WasmFeatureDetection.js";
-import { WasmArenaSlot, allocFromSlot } from "./WasmArenaSlots.js";
-import resolveWasmGlueUrl from "./resolveWasmGlueUrl.js";
-// Claim a per-bridge arena slot.
+import { WasmArenaSlot, allocFromSlot, freeSlot } from "./WasmArenaSlots.js";
+import {
+  align16,
+  getCesiumWasm,
+  getCesiumWasmMemory,
+  isCesiumWasmReady,
+  isCesiumWasmSimdActive,
+  loadCesiumWasm,
+} from "./WasmLoader.js";
 
 /**
  * JavaScript bridge for WASM-accelerated batch RTE encoding.
@@ -21,33 +26,6 @@ import resolveWasmGlueUrl from "./resolveWasmGlueUrl.js";
  * @private
  */
 
-let _wasmModule = null;
-// The wasm-bindgen glue (cesium_wasm.js) does not re-export `memory` as a
-// named ESM export — it lives only on the instance's exports object, which
-// `module.default()` (a.k.a. __wbg_init) returns. Capture that so the
-// WASM path can read the shared linear memory; without it
-// `_wasmModule.memory` is undefined and every encode silently falls back
-// to JS.
-let _wasmExports = null;
-let _wasmLoading = null;
-let _wasmReady = false;
-let _simdActive = false;
-
-/**
- * Resolve the WASM linear memory regardless of how the glue surfaces it.
- * Prefers the exports object returned by __wbg_init (has `.memory`), then
- * the wasm-bindgen named memory export, then a re-exported `memory`.
- * @private
- * @returns {WebAssembly.Memory|undefined}
- */
-function _wasmMemory() {
-  return (
-    _wasmExports?.memory ??
-    _wasmModule?.__wbindgen_export_0 ??
-    _wasmModule?.memory
-  );
-}
-
 class WasmRTEBridge {
   constructor() {
     this._threshold = 100;
@@ -63,40 +41,14 @@ class WasmRTEBridge {
     this._threshold = value;
   }
   get wasmReady() {
-    return _wasmReady;
+    return !this._isDestroyed && isCesiumWasmReady();
+  }
+  get simdActive() {
+    return !this._isDestroyed && isCesiumWasmSimdActive();
   }
 
-  async loadWasm() {
-    if (_wasmReady) {
-      return true;
-    }
-    if (_wasmLoading) {
-      return _wasmLoading;
-    }
-    WasmFeatureDetection.checkSIMDSupport();
-    _wasmLoading = (async () => {
-      try {
-        // Resolve the glue URL via the shared buildModuleUrl-backed helper
-        // so the dynamic import lands on the real on-disk glue in every
-        // output format (ESM/IIFE/CJS) instead of 404ing relative to the
-        // emitted bundle. See resolveWasmGlueUrl.js.
-        const module = await import(
-          /* webpackIgnore: true */
-          resolveWasmGlueUrl()
-        );
-        // __wbg_init returns the instance exports (incl. `.memory`).
-        _wasmExports = await module.default();
-        WasmFeatureDetection.checkVersionMatch(module, "rte");
-        _simdActive = WasmFeatureDetection.checkModuleSIMD(module, "rte");
-        _wasmModule = module;
-        _wasmReady = true;
-        return true;
-      } catch (e) {
-        console.warn("[CesiumJS:WASM:rte] Load failed:", e.message);
-        return false;
-      }
-    })();
-    return _wasmLoading;
+  loadWasm() {
+    return loadCesiumWasm("rte");
   }
 
   /**
@@ -109,7 +61,7 @@ class WasmRTEBridge {
    */
   batchEncode(positions, count, outHigh, outLow) {
     this._encodeCount++;
-    if (_wasmReady && count >= this._threshold) {
+    if (isCesiumWasmReady() && count >= this._threshold) {
       this._lastWasmUsed = true;
       this._encodeWasm(positions, count, outHigh, outLow);
       return;
@@ -120,32 +72,41 @@ class WasmRTEBridge {
 
   /** @private */
   _encodeWasm(positions, count, outHigh, outLow) {
+    const wasm = getCesiumWasm();
+    if (!wasm) {
+      this._lastWasmUsed = false;
+      this._encodeJS(positions, count, outHigh, outLow);
+      return;
+    }
+
     const total = count * 3;
-    const inputBytes = total * 8;
-    const outputBytes = total * 4 * 2;
+    const inputBytes = align16(total * 8);
+    const singleOutBytes = align16(total * 4);
 
     try {
       const ptr = allocFromSlot(
-        _wasmModule,
+        wasm,
         WasmArenaSlot.RTE,
-        inputBytes + outputBytes,
+        inputBytes + singleOutBytes * 2,
       );
       if (ptr === 0) {
+        this._lastWasmUsed = false;
         this._encodeJS(positions, count, outHigh, outLow);
         return;
       }
-      const memory = _wasmMemory();
+      const memory = getCesiumWasmMemory();
       if (memory === undefined) {
         throw new Error("wasm linear memory unavailable");
       }
-      const buf = memory.buffer;
+      let buf = memory.buffer;
 
       new Float64Array(buf, ptr, total).set(positions.subarray(0, total));
       const highPtr = ptr + inputBytes;
-      const lowPtr = highPtr + total * 4;
+      const lowPtr = highPtr + singleOutBytes;
 
-      _wasmModule.batch_rte_encode(ptr, count, highPtr, lowPtr);
+      wasm.batch_rte_encode(ptr, count, highPtr, lowPtr);
 
+      buf = getCesiumWasmMemory().buffer;
       outHigh.set(new Float32Array(buf, highPtr, total));
       outLow.set(new Float32Array(buf, lowPtr, total));
     } catch (e) {
@@ -153,6 +114,7 @@ class WasmRTEBridge {
         "[CesiumJS:WASM:rte] encode failed, using JS fallback:",
         e.message,
       );
+      this._lastWasmUsed = false;
       this._encodeJS(positions, count, outHigh, outLow);
     }
   }
@@ -203,7 +165,7 @@ class WasmRTEBridge {
       return;
     }
     this._encodeCount++;
-    if (_wasmReady && count >= this._threshold) {
+    if (isCesiumWasmReady() && count >= this._threshold) {
       this._lastWasmUsed = true;
       this._encodeRangeWasm(
         positions,
@@ -228,19 +190,34 @@ class WasmRTEBridge {
 
   /** @private */
   _encodeRangeWasm(positions, srcOffset, count, outHigh, outLow, dstOffset) {
+    const wasm = getCesiumWasm();
+    if (!wasm) {
+      this._lastWasmUsed = false;
+      this._encodeRangeJS(
+        positions,
+        srcOffset,
+        count,
+        outHigh,
+        outLow,
+        dstOffset,
+      );
+      return;
+    }
+
     const total = count * 3;
-    const inputBytes = total * 8;
-    const outputBytes = total * 4 * 2;
+    const inputBytes = align16(total * 8);
+    const singleOutBytes = align16(total * 4);
     const src3 = srcOffset * 3;
     const dst3 = dstOffset * 3;
 
     try {
       const ptr = allocFromSlot(
-        _wasmModule,
+        wasm,
         WasmArenaSlot.RTE,
-        inputBytes + outputBytes,
+        inputBytes + singleOutBytes * 2,
       );
       if (ptr === 0) {
+        this._lastWasmUsed = false;
         this._encodeRangeJS(
           positions,
           srcOffset,
@@ -251,23 +228,21 @@ class WasmRTEBridge {
         );
         return;
       }
-      const memory = _wasmMemory();
+      const memory = getCesiumWasmMemory();
       if (memory === undefined) {
         throw new Error("wasm linear memory unavailable");
       }
-      const buf = memory.buffer;
+      let buf = memory.buffer;
 
-      // Copy only the dirty slice to the front of the input arena, then encode
-      // from index 0 — the kernel always starts at offset 0 of its pointers.
       new Float64Array(buf, ptr, total).set(
         positions.subarray(src3, src3 + total),
       );
       const highPtr = ptr + inputBytes;
-      const lowPtr = highPtr + total * 4;
+      const lowPtr = highPtr + singleOutBytes;
 
-      _wasmModule.batch_rte_encode(ptr, count, highPtr, lowPtr);
+      wasm.batch_rte_encode(ptr, count, highPtr, lowPtr);
 
-      // Place the encoded slice at the destination window only.
+      buf = getCesiumWasmMemory().buffer;
       outHigh.set(new Float32Array(buf, highPtr, total), dst3);
       outLow.set(new Float32Array(buf, lowPtr, total), dst3);
     } catch (e) {
@@ -275,6 +250,7 @@ class WasmRTEBridge {
         "[CesiumJS:WASM:rte] encodeRange failed, using JS fallback:",
         e.message,
       );
+      this._lastWasmUsed = false;
       this._encodeRangeJS(
         positions,
         srcOffset,
@@ -300,20 +276,171 @@ class WasmRTEBridge {
   }
 
   /**
+   * Batch encode SOA f64 position arrays (`x`, `y`, `z`) into SOA high/low f32 pairs.
+   *
+   * @param {Float64Array} x
+   * @param {Float64Array} y
+   * @param {Float64Array} z
+   * @param {number} count
+   * @param {Float32Array} outHighX
+   * @param {Float32Array} outHighY
+   * @param {Float32Array} outHighZ
+   * @param {Float32Array} outLowX
+   * @param {Float32Array} outLowY
+   * @param {Float32Array} outLowZ
+   */
+  batchEncodeSOA(
+    x,
+    y,
+    z,
+    count,
+    outHighX,
+    outHighY,
+    outHighZ,
+    outLowX,
+    outLowY,
+    outLowZ,
+  ) {
+    if (count <= 0) {
+      return;
+    }
+    this._encodeCount++;
+    if (isCesiumWasmReady() && count >= this._threshold) {
+      this._lastWasmUsed = true;
+      this._encodeSOAWasm(
+        x,
+        y,
+        z,
+        count,
+        outHighX,
+        outHighY,
+        outHighZ,
+        outLowX,
+        outLowY,
+        outLowZ,
+      );
+      return;
+    }
+    this._lastWasmUsed = false;
+    this._encodeSOAJS(
+      x,
+      y,
+      z,
+      count,
+      outHighX,
+      outHighY,
+      outHighZ,
+      outLowX,
+      outLowY,
+      outLowZ,
+    );
+  }
+
+  /** @private */
+  _encodeSOAWasm(x, y, z, count, ohx, ohy, ohz, olx, oly, olz) {
+    const wasm = getCesiumWasm();
+    if (!wasm) {
+      this._lastWasmUsed = false;
+      this._encodeSOAJS(x, y, z, count, ohx, ohy, ohz, olx, oly, olz);
+      return;
+    }
+
+    const f64SliceBytes = align16(count * 8);
+    const f32SliceBytes = align16(count * 4);
+    const totalBytes = f64SliceBytes * 3 + f32SliceBytes * 6;
+
+    try {
+      const ptr = allocFromSlot(wasm, WasmArenaSlot.RTE, totalBytes);
+      if (ptr === 0) {
+        this._lastWasmUsed = false;
+        this._encodeSOAJS(x, y, z, count, ohx, ohy, ohz, olx, oly, olz);
+        return;
+      }
+      const memory = getCesiumWasmMemory();
+      if (memory === undefined) {
+        throw new Error("wasm linear memory unavailable");
+      }
+      let buf = memory.buffer;
+
+      const xPtr = ptr;
+      const yPtr = xPtr + f64SliceBytes;
+      const zPtr = yPtr + f64SliceBytes;
+      new Float64Array(buf, xPtr, count).set(x.subarray(0, count));
+      new Float64Array(buf, yPtr, count).set(y.subarray(0, count));
+      new Float64Array(buf, zPtr, count).set(z.subarray(0, count));
+
+      const hxPtr = zPtr + f64SliceBytes;
+      const hyPtr = hxPtr + f32SliceBytes;
+      const hzPtr = hyPtr + f32SliceBytes;
+      const lxPtr = hzPtr + f32SliceBytes;
+      const lyPtr = lxPtr + f32SliceBytes;
+      const lzPtr = lyPtr + f32SliceBytes;
+
+      wasm.batch_rte_encode_soa(
+        xPtr,
+        yPtr,
+        zPtr,
+        count,
+        hxPtr,
+        hyPtr,
+        hzPtr,
+        lxPtr,
+        lyPtr,
+        lzPtr,
+      );
+
+      buf = getCesiumWasmMemory().buffer;
+      ohx.set(new Float32Array(buf, hxPtr, count));
+      ohy.set(new Float32Array(buf, hyPtr, count));
+      ohz.set(new Float32Array(buf, hzPtr, count));
+      olx.set(new Float32Array(buf, lxPtr, count));
+      oly.set(new Float32Array(buf, lyPtr, count));
+      olz.set(new Float32Array(buf, lzPtr, count));
+    } catch (e) {
+      console.warn(
+        "[CesiumJS:WASM:rte] encodeSOA failed, using JS fallback:",
+        e.message,
+      );
+      this._lastWasmUsed = false;
+      this._encodeSOAJS(x, y, z, count, ohx, ohy, ohz, olx, oly, olz);
+    }
+  }
+
+  /** @private */
+  _encodeSOAJS(x, y, z, count, ohx, ohy, ohz, olx, oly, olz) {
+    for (let i = 0; i < count; i++) {
+      const vx = x[i];
+      const vy = y[i];
+      const vz = z[i];
+      const hx = Math.fround(vx);
+      const hy = Math.fround(vy);
+      const hz = Math.fround(vz);
+      ohx[i] = hx;
+      ohy[i] = hy;
+      ohz[i] = hz;
+      olx[i] = Math.fround(vx - hx);
+      oly[i] = Math.fround(vy - hy);
+      olz[i] = Math.fround(vz - hz);
+    }
+  }
+
+  /**
    * Batch compute eye-space positions from RTE-encoded data and camera.
    *
-   * @param {Float32Array} posHigh - Position high parts (SOA: hx,hy,hz arrays concatenated)
-   * @param {Float32Array} posLow - Position low parts
+   * @param {Float32Array} posHigh - Position high parts (interleaved XYZ)
+   * @param {Float32Array} posLow - Position low parts (interleaved XYZ)
    * @param {object} cameraHigh - {x,y,z} camera high f32
    * @param {object} cameraLow - {x,y,z} camera low f32
    * @param {number} count - Number of positions
    * @param {Float32Array} outEye - Output eye-space positions (count*3 interleaved)
    */
   batchToEye(posHigh, posLow, cameraHigh, cameraLow, count, outEye) {
-    if (_wasmReady && count >= this._threshold) {
+    if (isCesiumWasmReady() && count >= this._threshold) {
+      this._lastWasmUsed = true;
       this._toEyeWasm(posHigh, posLow, cameraHigh, cameraLow, count, outEye);
       return;
     }
+    this._lastWasmUsed = false;
     this._toEyeJS(posHigh, posLow, cameraHigh, cameraLow, count, outEye);
   }
 
@@ -329,22 +456,29 @@ class WasmRTEBridge {
 
   /** @private */
   _toEyeWasm(posHigh, posLow, camHigh, camLow, count, out) {
-    const arrayBytes = count * 4;
+    const wasm = getCesiumWasm();
+    if (!wasm) {
+      this._lastWasmUsed = false;
+      this._toEyeJS(posHigh, posLow, camHigh, camLow, count, out);
+      return;
+    }
+
+    const arrayBytes = align16(count * 4);
     const totalBytes = arrayBytes * 9;
 
     try {
-      const ptr = allocFromSlot(_wasmModule, WasmArenaSlot.RTE, totalBytes);
+      const ptr = allocFromSlot(wasm, WasmArenaSlot.RTE, totalBytes);
       if (ptr === 0) {
+        this._lastWasmUsed = false;
         this._toEyeJS(posHigh, posLow, camHigh, camLow, count, out);
         return;
       }
-      const memory = _wasmMemory();
+      const memory = getCesiumWasmMemory();
       if (memory === undefined) {
         throw new Error("wasm linear memory unavailable");
       }
-      const buf = memory.buffer;
+      let buf = memory.buffer;
 
-      // Deinterleave to SOA for WASM
       const hx = new Float32Array(buf, ptr, count);
       const hy = new Float32Array(buf, ptr + arrayBytes, count);
       const hz = new Float32Array(buf, ptr + arrayBytes * 2, count);
@@ -366,7 +500,7 @@ class WasmRTEBridge {
       const oyPtr = ptr + arrayBytes * 7;
       const ozPtr = ptr + arrayBytes * 8;
 
-      _wasmModule.batch_rte_to_eye(
+      wasm.batch_rte_to_eye(
         ptr,
         ptr + arrayBytes,
         ptr + arrayBytes * 2,
@@ -385,7 +519,7 @@ class WasmRTEBridge {
         ozPtr,
       );
 
-      // Re-interleave output
+      buf = getCesiumWasmMemory().buffer;
       const ox = new Float32Array(buf, oxPtr, count);
       const oy = new Float32Array(buf, oyPtr, count);
       const oz = new Float32Array(buf, ozPtr, count);
@@ -400,14 +534,15 @@ class WasmRTEBridge {
         "[CesiumJS:WASM:rte] toEye failed, using JS fallback:",
         e.message,
       );
+      this._lastWasmUsed = false;
       this._toEyeJS(posHigh, posLow, camHigh, camLow, count, out);
     }
   }
 
   getDiagnostics() {
     return {
-      wasmReady: _wasmReady,
-      simdActive: _simdActive,
+      wasmReady: isCesiumWasmReady(),
+      simdActive: isCesiumWasmSimdActive(),
       threshold: this._threshold,
       lastWasmUsed: this._lastWasmUsed,
       encodeCount: this._encodeCount,
@@ -415,13 +550,16 @@ class WasmRTEBridge {
   }
 
   /**
-   * Releases WASM resources. Call from Viewer.destroy().
+   * Releases WASM arena resources owned by this bridge.
    */
   destroy() {
     if (this._isDestroyed) {
       return;
     }
-    WasmFeatureDetection.freeBuffer(_wasmModule);
+    const wasm = getCesiumWasm();
+    if (wasm) {
+      freeSlot(wasm, WasmArenaSlot.RTE);
+    }
     this._isDestroyed = true;
   }
 }

@@ -289,7 +289,7 @@ test("C1: the redirect branch binds the MRT variant before running the pass", ()
 
 test("C2: the scene-FB fallback branch binds the single-target variant", () => {
   const fallback = DISPATCHER.indexOf(
-    "// to the pre-Batch-44 path; no edge textures are populated.",
+    "// to the plain, non-redirected pass; no edge textures are populated.",
   );
   assert.ok(fallback > 0, "the fallback branch comment moved");
   // The call now carries a typed cast and a comment; the window must reach
@@ -317,7 +317,7 @@ test("C3: both call sites pass the edges-pass command array and its live count",
 // ── Group D — the producer still tags only the redirectable command ─────────
 
 const PRODUCER = fs.readFileSync(
-  path.join(WEBGPU, "WebGPUModelRenderer.ts"),
+  path.join(WEBGPU, "WebGPUModelPrimitiveDerivedAndEdges.ts"),
   "utf8",
 );
 

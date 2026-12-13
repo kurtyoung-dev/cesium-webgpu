@@ -67,6 +67,8 @@ class UniformState {
     /** @type {Texture} */
     this.globeDepthTexture = undefined;
     /** @type {Texture} */
+    this.transmissionTexture = undefined;
+    /** @type {Texture} */
     this.edgeIdTexture = undefined;
     /** @type {Texture} */
     this.edgeColorTexture = undefined;
@@ -803,6 +805,26 @@ class UniformState {
     this._orthographicIn3D =
       this._mode !== SceneMode.SCENE2D &&
       camera.frustum instanceof OrthographicFrustum;
+  }
+
+  get clipSpaceConvention() {
+    return this._clipSpaceConvention;
+  }
+
+  /**
+   * Updates the clip-space depth convention for projection and viewport matrices.
+   *
+   * @param {ClipSpaceConventionRecord} clipSpaceConvention The target convention.
+   * @private
+   */
+  setClipSpaceConvention(clipSpaceConvention) {
+    const normalized = ClipSpaceConvention.normalize(clipSpaceConvention);
+    if (this._clipSpaceConvention !== normalized) {
+      this._clipSpaceConvention = normalized;
+      this._viewportDirty = true;
+      this._viewportOrthographicDirty = true;
+      this._viewportTransformationDirty = true;
+    }
   }
 
   /**

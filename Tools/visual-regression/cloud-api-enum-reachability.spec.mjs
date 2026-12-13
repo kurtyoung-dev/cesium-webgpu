@@ -42,6 +42,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { readCloudRendererFamilySourceSync } from "./lib/cloud-renderer-family-source.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = process.env.CLOUD_API_SOURCE_ROOT
@@ -496,9 +497,7 @@ test("every exotic species / feature / special field the cloud packer reads is d
   // deliberate (the config carrier stays decoupled). What is NOT deliberate is a
   // field the packer reads having no public home at all: that is a dial nobody
   // outside the renderer can discover. cloudSpecialShadeMode was one.
-  const renderer = read(
-    path.join(WEBGPU_DIR, "WebGPUProceduralCloudRenderer.ts"),
-  );
+  const renderer = readCloudRendererFamilySourceSync({ rootDir: WEBGPU_DIR });
   const api = read(API_FILE);
   const wanted = new Set();
   for (const m of renderer.matchAll(
@@ -561,8 +560,8 @@ test("MetarWeatherSource documents the wire format _loadStations actually parses
   const docstring = text.slice(0, docEnd);
 
   const loader = text.slice(
-    text.indexOf("_loadStations"),
-    text.indexOf("_rasterize"),
+    text.indexOf("private async _loadStations("),
+    text.indexOf("private _rasterize("),
   );
   const parsesJson = /res\.json\(\)/.test(loader);
   const readsStations = /data\.stations/.test(loader);

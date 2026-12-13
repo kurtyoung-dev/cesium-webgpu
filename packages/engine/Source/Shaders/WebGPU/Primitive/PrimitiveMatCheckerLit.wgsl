@@ -307,24 +307,25 @@ fn fragmentMain(input: VertexOutput) -> FragOutput {
     let checker = (cx + cy) - 2.0 * floor((cx + cy) / 2.0);
     let baseColor = select(material.lightColor, material.darkColor, checker > 0.5);
 
-    let normal = normalize(input.worldNormal);
+    var normal = normalize(input.worldNormal);
+    if (camera.lightDirection.w > 0.5 && normal.z < 0.0) {
+        normal = -normal;
+    }
     let lightDir = normalize(camera.lightDirection.xyz);
 
     let ambient = 0.5;
-    let NdotL = max(dot(normal, lightDir), 0.0);
-    let diffuse = 0.5 * (max(dot(normal, vec3<f32>(0.0, 0.0, 1.0)), 0.0) + max(dot(normal, vec3<f32>(0.0, 1.0, 0.0)), 0.0));
+    var diffuseRaw = max(dot(normal, vec3<f32>(0.0, 0.0, 1.0)), 0.0)
+                   + max(dot(normal, vec3<f32>(0.0, 1.0, 0.0)), 0.0);
+    if (camera.logDepth.w > 0.5) {
+        diffuseRaw = min(diffuseRaw, 1.0);
+    }
+    let diffuse = 0.5 * diffuseRaw;
 
     let viewDir = normalize(-input.viewPosition);
-    let halfDir = normalize(lightDir + viewDir);
-    let NdotH = max(dot(normal, halfDir), 0.0);
-    let specular = pow(NdotH, 32.0) * 0.15;
 
-    // Modulate direct lighting (diffuse + specular) by
-    // cascaded shadow factor when CSM is active. Ambient stays
-    // unshadowed. `viewDepth = |viewPosition.z|` because viewPosition is
-    // in eye space (front = negative Z).
-    // Point-light cube shadows take precedence over the cascaded shadow map.
-    var direct = diffuse + specular;
+    // Modulate direct lighting by cascaded/point shadow factor when active.
+    // `Checkerboard` has zero specular (`material.specular = 0.0` in WebGL).
+    var direct = diffuse;
     if (effects.pointLightControl.x > 0.5) {
         let shadowFactor = computeShadowFactorPointLight(input.eyePosition);
         direct = direct * shadowFactor;

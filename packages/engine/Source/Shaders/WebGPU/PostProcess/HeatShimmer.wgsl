@@ -41,6 +41,8 @@ struct HeatShimmerUniforms {
   // .x = near, .y = far (for depth linearization)
   // .z = texelW (1/width), .w = texelH (1/height) — converts px → UV offset
   frustum: vec4<f32>,
+  // .x = depthMode (0 = Forward-Z hyperbolic, 1 = Log-Depth, 2 = Reverse-Z)
+  params2: vec4<f32>,
 };
 
 @group(0) @binding(0) var sceneColorTex: texture_2d<f32>;
@@ -61,7 +63,16 @@ fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
 fn linearizeDepth(raw: f32) -> f32 {
   let near = uniforms.frustum.x;
   let far = uniforms.frustum.y;
-  return near * far / (far - raw * (far - near));
+  let mode = uniforms.params2.x;
+  if (mode > 1.5) {
+    let ratio = near / max(far, near + 1.0e-6);
+    return near / max(ratio + raw * (1.0 - ratio), 1.0e-12);
+  }
+  if (mode > 0.5) {
+    let log2Far = log2((far - near) + 1.0);
+    return (exp2(raw * log2Far) - 1.0) + near;
+  }
+  return near * far / max(far - raw * (far - near), 1.0e-12);
 }
 
 // 2D integer hash → [0,1). Cheap, no texture dependency.
@@ -96,6 +107,13 @@ fn fbm(p: vec2<f32>) -> f32 {
     amplitude = amplitude * 0.5;
   }
   return value;
+}
+
+fn loadSceneDepthUv(uv: vec2<f32>) -> f32 {
+  let dims = textureDimensions(sceneDepthTex);
+  let maxCoord = vec2<i32>(max(dims, vec2<u32>(1u))) - vec2<i32>(1);
+  let coord = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), maxCoord);
+  return textureLoad(sceneDepthTex, coord, 0).r;
 }
 
 @fragment
@@ -136,7 +154,7 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   // depth-independent (never garbage on a placeholder depth texture).
   var depthWeight = 1.0;
   if (depthFadeFar > 0.0) {
-    let rawDepth = textureSampleLevel(sceneDepthTex, texSampler, in.uv, 0.0).r;
+    let rawDepth = loadSceneDepthUv(in.uv);
     let linearDepth = linearizeDepth(rawDepth);
     depthWeight = 1.0 - smoothstep(0.0, depthFadeFar, linearDepth);
   }

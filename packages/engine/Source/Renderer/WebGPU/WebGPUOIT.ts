@@ -21,12 +21,23 @@
 
 import { WebGPURenderTarget } from "./WebGPURenderTarget.js";
 import {
+  getSceneNearDepth,
+  isDeviceReverseZ,
+  resolveSceneDepthStencil,
+} from "./WebGPUDepthConfig.js";
+import {
   makeBindGroupLayout,
   texture,
   sampler,
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import type { WebGPUPassTimestampProvider } from "./WebGPUPerformanceManager.js";
+import {
+  buildDualSourceColorTargetState,
+  buildDualSourceOITHeader,
+  supportsDualSourceBlending,
+  supportsImmediatePushConstants,
+} from "./WebGPUDualSourceOIT.js";
 
 // OIT composite shader: combines accumulation + revealage textures with opaque scene
 const OIT_COMPOSITE_WGSL = /* wgsl */ `
@@ -83,11 +94,15 @@ export class WebGPUOIT {
   private _width: number = 0;
   private _height: number = 0;
 
-  // MRT render targets for OIT accumulation pass
+  // MRT render targets for OIT accumulation pass (1x resolved + optional MSAA)
   private _accumulationTexture: GPUTexture | null = null;
   private _revealageTexture: GPUTexture | null = null;
   private _accumulationView: GPUTextureView | null = null;
   private _revealageView: GPUTextureView | null = null;
+  private _accumulationMsaaTexture: GPUTexture | null = null;
+  private _revealageMsaaTexture: GPUTexture | null = null;
+  private _accumulationMsaaView: GPUTextureView | null = null;
+  private _revealageMsaaView: GPUTextureView | null = null;
 
   // Shared depth-stencil (borrowed from opaque pass)
   private _depthStencilView: GPUTextureView | null = null;
@@ -120,6 +135,11 @@ export class WebGPUOIT {
     return this._supported;
   }
 
+  /** Active scene-framebuffer sample count matched by OIT attachments. */
+  get sampleCount(): number {
+    return this._sampleCount;
+  }
+
   /**
    * The MRT render pass descriptor for the OIT accumulation pass.
    * Translucent geometry is rendered using this pass.
@@ -131,21 +151,42 @@ export class WebGPUOIT {
       return null;
     }
 
+    const useMsaa =
+      this._sampleCount > 1 &&
+      this._accumulationMsaaView !== null &&
+      this._revealageMsaaView !== null;
+
     return {
       label: "OIT-Accumulation-Pass",
       colorAttachments: [
-        {
-          view: this._accumulationView,
-          clearValue: { r: 0, g: 0, b: 0, a: 0 },
-          loadOp: "clear" as GPULoadOp,
-          storeOp: "store" as GPUStoreOp,
-        },
-        {
-          view: this._revealageView,
-          clearValue: { r: 1, g: 1, b: 1, a: 1 },
-          loadOp: "clear" as GPULoadOp,
-          storeOp: "store" as GPUStoreOp,
-        },
+        useMsaa
+          ? {
+              view: this._accumulationMsaaView!,
+              resolveTarget: this._accumulationView,
+              clearValue: { r: 0, g: 0, b: 0, a: 0 },
+              loadOp: "clear" as GPULoadOp,
+              storeOp: "discard" as GPUStoreOp,
+            }
+          : {
+              view: this._accumulationView,
+              clearValue: { r: 0, g: 0, b: 0, a: 0 },
+              loadOp: "clear" as GPULoadOp,
+              storeOp: "store" as GPUStoreOp,
+            },
+        useMsaa
+          ? {
+              view: this._revealageMsaaView!,
+              resolveTarget: this._revealageView,
+              clearValue: { r: 1, g: 1, b: 1, a: 1 },
+              loadOp: "clear" as GPULoadOp,
+              storeOp: "discard" as GPUStoreOp,
+            }
+          : {
+              view: this._revealageView,
+              clearValue: { r: 1, g: 1, b: 1, a: 1 },
+              loadOp: "clear" as GPULoadOp,
+              storeOp: "store" as GPUStoreOp,
+            },
       ],
       // The accumulation pass tests translucent fragments against opaque depth
       // without modifying depth or stencil. A combined
@@ -161,10 +202,7 @@ export class WebGPUOIT {
     };
   }
 
-  // Scene-framebuffer sample count used for composite target compatibility.
-  // Accumulation and revealage remain single-sampled. A later frustum can still
-  // resolve over an earlier OIT composite, so matching this count does not make
-  // the multisample path ordering-safe.
+  // Scene-framebuffer sample count matched by accumulation/revealage/composite MSAA targets.
   private _sampleCount: number = 1;
 
   /**
@@ -194,6 +232,12 @@ export class WebGPUOIT {
 
     if (!needsRecreate) return;
 
+    const sampleCountChanged =
+      this._sampleCount !== sampleCount || this._device !== device;
+    if (sampleCountChanged) {
+      this._oitPipelineCache.clear();
+    }
+
     this._device = device;
     this._width = width;
     this._height = height;
@@ -222,6 +266,26 @@ export class WebGPUOIT {
     });
     this._revealageView = this._revealageTexture.createView();
 
+    if (sampleCount > 1) {
+      this._accumulationMsaaTexture = device.createTexture({
+        label: "OIT-Accumulation-MSAA",
+        size: { width, height },
+        sampleCount,
+        format: "rgba16float",
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      this._accumulationMsaaView = this._accumulationMsaaTexture.createView();
+
+      this._revealageMsaaTexture = device.createTexture({
+        label: "OIT-Revealage-MSAA",
+        size: { width, height },
+        sampleCount,
+        format: "r8unorm",
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      this._revealageMsaaView = this._revealageMsaaTexture.createView();
+    }
+
     // Create composite pipeline for the current scene-color format. The actual
     // target format is authoritative at draw time (`executeComposite` rebuilds
     // on mismatch — e.g. HDR toggle), but seed it from the known scene color.
@@ -238,6 +302,8 @@ export class WebGPUOIT {
     encoder: GPUCommandEncoder,
     targetView: GPUTextureView,
     targetFormat: GPUTextureFormat,
+    viewport?: { x: number; y: number; width: number; height: number },
+    scissorRect?: { x: number; y: number; width: number; height: number },
   ): void {
     if (!this._accumulationView || !this._revealageView) {
       return;
@@ -273,6 +339,23 @@ export class WebGPUOIT {
     const pass = encoder.beginRenderPass(
       this._timestampProvider?.withRenderPassTimestamps(passDesc) ?? passDesc,
     );
+    if (viewport && this._width > 0 && this._height > 0) {
+      const vx = Math.max(0, Math.min(this._width, viewport.x));
+      const vy = Math.max(0, Math.min(this._height, viewport.y));
+      const vw = Math.max(0, Math.min(this._width - vx, viewport.width));
+      const vh = Math.max(0, Math.min(this._height - vy, viewport.height));
+      pass.setViewport(vx, vy, vw, vh, 0, 1);
+    }
+    if (scissorRect && this._width > 0 && this._height > 0) {
+      const sx = Math.max(0, Math.min(this._width, scissorRect.x | 0));
+      const sy = Math.max(0, Math.min(this._height, scissorRect.y | 0));
+      const sw = Math.max(0, Math.min(this._width - sx, scissorRect.width | 0));
+      const sh = Math.max(
+        0,
+        Math.min(this._height - sy, scissorRect.height | 0),
+      );
+      pass.setScissorRect(sx, sy, sw, sh);
+    }
     pass.setPipeline(this._compositePipeline);
     pass.setBindGroup(0, this._compositeBindGroup);
     pass.draw(3); // Fullscreen triangle
@@ -347,6 +430,10 @@ export class WebGPUOIT {
     });
   }
 
+  private _compositeBindGroupAccumView: GPUTextureView | null = null;
+  private _compositeBindGroupRevealView: GPUTextureView | null = null;
+  private _compositeBindGroupSampler: GPUSampler | null = null;
+
   private _updateCompositeBindGroup(): void {
     if (
       !this._device ||
@@ -354,6 +441,15 @@ export class WebGPUOIT {
       !this._compositeSampler ||
       !this._accumulationView ||
       !this._revealageView
+    ) {
+      return;
+    }
+
+    if (
+      this._compositeBindGroup &&
+      this._compositeBindGroupAccumView === this._accumulationView &&
+      this._compositeBindGroupRevealView === this._revealageView &&
+      this._compositeBindGroupSampler === this._compositeSampler
     ) {
       return;
     }
@@ -367,9 +463,18 @@ export class WebGPUOIT {
         { binding: 2, resource: this._compositeSampler },
       ],
     });
+    this._compositeBindGroupAccumView = this._accumulationView;
+    this._compositeBindGroupRevealView = this._revealageView;
+    this._compositeBindGroupSampler = this._compositeSampler;
   }
 
   private _destroyTargets(): void {
+    this._accumulationMsaaTexture?.destroy();
+    this._revealageMsaaTexture?.destroy();
+    this._accumulationMsaaTexture = null;
+    this._revealageMsaaTexture = null;
+    this._accumulationMsaaView = null;
+    this._revealageMsaaView = null;
     this._accumulationTexture?.destroy();
     this._revealageTexture?.destroy();
     this._accumulationTexture = null;
@@ -377,6 +482,9 @@ export class WebGPUOIT {
     this._accumulationView = null;
     this._revealageView = null;
     this._compositeBindGroup = null;
+    this._compositeBindGroupAccumView = null;
+    this._compositeBindGroupRevealView = null;
+    this._compositeBindGroupSampler = null;
   }
 
   // Shader modules and pipelines are keyed by shader-code length, fragment
@@ -432,38 +540,35 @@ export class WebGPUOIT {
     baseWGSL: string,
     fragmentEntryPoint: string = "fragmentMain",
   ): string {
-    // OIT helper code to prepend
-    const oitHelpers = `
-// ─── OIT Weighted Blended Output ───
-struct OITFragOutput {
-  @location(0) accumulation: vec4<f32>,
-  @location(1) revealage: vec4<f32>,
-}
-
-fn csm_oitWeight(a: f32, z: f32) -> f32 {
-  return clamp(a * max(1e-2, min(3e3, 10.0 / (1e-5 + pow(z / 5.0, 2.0) + pow(z / 200.0, 6.0)))), 1e-2, 3e2);
-}
-
-fn csm_oitOutput(color: vec4<f32>, clipZ: f32) -> OITFragOutput {
-  let alpha = color.a;
-  let weight = csm_oitWeight(alpha, clipZ);
-  var out: OITFragOutput;
-  out.accumulation = vec4<f32>(color.rgb * alpha * weight, alpha * weight);
-  out.revealage = vec4<f32>(alpha, 0.0, 0.0, 0.0);
-  return out;
-}
-`;
-
-    // A structure-returning entry needs a separate transformation because its
-    // location and builtin attributes are declared on structure members. After
-    // the entry is renamed, those attributes must be removed before the
-    // structure can be returned from a non-entry function. The direct
-    // `@location(0)` branch remains separate so Gaussian-splat and flat
-    // primitive output stays byte-identical.
     const structInfo = WebGPUOIT._analyzeStructFragmentReturn(
       baseWGSL,
       fragmentEntryPoint,
     );
+    const hasFragDepth = Boolean(structInfo?.depthField);
+    const oitHelpers = `
+// ─── OIT Weighted Blended Output ───
+override OVR_OIT_REVERSE_Z: bool = false;
+
+struct OITFragOutput {
+  @location(0) accumulation: vec4<f32>,
+  @location(1) revealage: vec4<f32>,${hasFragDepth ? "\n  @builtin(frag_depth) depth: f32," : ""}
+}
+
+fn csm_oitWeight(a: f32, z: f32) -> f32 {
+  return clamp(a * max(1e-2, min(3e3, 0.03 / (1e-5 + pow(clamp(z, 0.0, 1.0), 4.0)))), 1e-2, 3e3);
+}
+
+fn csm_oitOutput(color: vec4<f32>, clipZ: f32) -> OITFragOutput {
+  let alpha = color.a;
+  let depthZ = select(clipZ, 1.0 - clipZ, OVR_OIT_REVERSE_Z);
+  let weight = csm_oitWeight(alpha, depthZ);
+  var out: OITFragOutput;
+  out.accumulation = vec4<f32>(color.rgb * alpha * weight, alpha * weight);
+  out.revealage = vec4<f32>(alpha, 0.0, 0.0, 0.0);${hasFragDepth ? "\n  out.depth = clipZ;" : ""}
+  return out;
+}
+`;
+
     if (structInfo) {
       return WebGPUOIT._injectOITStructReturn(
         baseWGSL,
@@ -540,6 +645,7 @@ fn ${fragmentEntryPoint}(${paramName}: ${paramType}) -> OITFragOutput {
   ): {
     structName: string;
     colorField: string;
+    depthField: string | null;
     paramName: string;
     paramType: string;
     posField: string;
@@ -569,11 +675,14 @@ fn ${fragmentEntryPoint}(${paramName}: ${paramType}) -> OITFragOutput {
       return null;
     }
     const colorField = colorMatch[1];
+    const depthMatch = structBody.match(
+      /@builtin\(frag_depth\)\s+([A-Za-z_]\w*)\s*:/,
+    );
+    const depthField = depthMatch ? depthMatch[1] : null;
     const paramName = paramDecl.split(":")[0].trim();
     const paramType = paramDecl.split(":").slice(1).join(":").trim();
     // The `@builtin(position)` member of the input struct is the framebuffer
-    // position; its `.z` (NDC depth) feeds csm_oitWeight. Field name varies
-    // (`position` on flat shaders, `clipPosition` on lit) — resolve it.
+    // position; its `.z` (NDC depth) feeds csm_oitWeight when no frag_depth exists.
     let posField = "position";
     const inputBody = WebGPUOIT._extractStructBody(baseWGSL, paramType);
     if (inputBody) {
@@ -584,7 +693,14 @@ fn ${fragmentEntryPoint}(${paramName}: ${paramType}) -> OITFragOutput {
         posField = posMatch[1];
       }
     }
-    return { structName, colorField, paramName, paramType, posField };
+    return {
+      structName,
+      colorField,
+      depthField,
+      paramName,
+      paramType,
+      posField,
+    };
   }
 
   /**
@@ -655,6 +771,7 @@ fn ${fragmentEntryPoint}(${paramName}: ${paramType}) -> OITFragOutput {
     info: {
       structName: string;
       colorField: string;
+      depthField: string | null;
       paramName: string;
       paramType: string;
       posField: string;
@@ -666,11 +783,14 @@ fn ${fragmentEntryPoint}(${paramName}: ${paramType}) -> OITFragOutput {
       `fn _oit_base_${fragmentEntryPoint}`,
     );
     modified = WebGPUOIT._stripStructIOAttributes(modified, info.structName);
+    const depthExpr = info.depthField
+      ? `_oitBase.${info.depthField}`
+      : `${info.paramName}.${info.posField}.z`;
     const oitWrapper = `
 @fragment
 fn ${fragmentEntryPoint}(${info.paramName}: ${info.paramType}) -> OITFragOutput {
   let _oitBase = _oit_base_${fragmentEntryPoint}(${info.paramName});
-  return csm_oitOutput(_oitBase.${info.colorField}, ${info.paramName}.${info.posField}.z);
+  return csm_oitOutput(_oitBase.${info.colorField}, ${depthExpr});
 }
 `;
     return oitHelpers + modified + oitWrapper;
@@ -685,6 +805,43 @@ fn ${fragmentEntryPoint}(${info.paramName}: ${info.paramType}) -> OITFragOutput 
    * @param config Pipeline configuration from the base command
    * @returns The OIT pipeline, or null if creation fails
    */
+  private static _hashStringPair(text: string): string {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text.charCodeAt(i);
+      h1 ^= ch;
+      h1 = Math.imul(h1, 0x01000193) >>> 0;
+      h2 ^= ch + (i & 0xff);
+      h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+    }
+    return `${h1.toString(16)}_${h2.toString(16)}_${text.length}`;
+  }
+
+  private static _serializeVertexBuffers(
+    buffers?: GPUVertexBufferLayout[],
+  ): string {
+    if (!buffers || buffers.length === 0) {
+      return "";
+    }
+    const parts: string[] = [];
+    for (let i = 0; i < buffers.length; i++) {
+      const b = buffers[i];
+      if (!b) {
+        parts.push("null");
+        continue;
+      }
+      const attrs: string[] = [];
+      for (const a of b.attributes) {
+        attrs.push(`${a.shaderLocation}:${a.offset}:${a.format}`);
+      }
+      parts.push(
+        `${b.arrayStride}:${b.stepMode ?? "vertex"}[${attrs.join(",")}]`,
+      );
+    }
+    return parts.join("|");
+  }
+
   createOITPipeline(
     device: GPUDevice,
     shaderCode: string,
@@ -701,32 +858,58 @@ fn ${fragmentEntryPoint}(${info.paramName}: ${info.paramType}) -> OITFragOutput 
   ): GPURenderPipeline | null {
     const fragEntry = config.fragmentEntryPoint ?? "fragmentMain";
     const vertEntry = config.vertexEntryPoint ?? "vertexMain";
-
-    // Check cache
-    const cacheKey = `${shaderCode.length}_${fragEntry}_${config.label ?? ""}`;
+    const shaderDigest = WebGPUOIT._hashStringPair(shaderCode);
+    const shaderKey = `${shaderDigest}_${fragEntry}`;
+    const prim = config.primitive;
+    const ds = config.depthStencil;
+    const ms = config.multisample;
+    const effectiveSampleCount = Math.max(1, this._sampleCount);
+    const revZ = isDeviceReverseZ(device) === true;
+    const stateSignature = [
+      vertEntry,
+      fragEntry,
+      prim?.topology ?? "triangle-list",
+      prim?.cullMode ?? "none",
+      prim?.frontFace ?? "ccw",
+      prim?.stripIndexFormat ?? "",
+      ds?.format ?? "",
+      ds?.depthCompare ?? "",
+      revZ ? 1 : 0,
+      effectiveSampleCount,
+      ms?.alphaToCoverageEnabled ? 1 : 0,
+      WebGPUOIT._serializeVertexBuffers(config.vertexBuffers),
+    ].join("|");
+    const cacheKey = `${shaderDigest}_${stateSignature}`;
     const cached = this._oitPipelineCache.get(cacheKey);
     if (cached) return cached;
 
     try {
-      const oitCode = WebGPUOIT.injectOITOutput(shaderCode, fragEntry);
-
-      // Check shader module cache
-      let shaderModule = this._oitShaderCache.get(cacheKey);
+      let shaderModule = this._oitShaderCache.get(shaderKey);
       if (!shaderModule) {
+        const oitCode = WebGPUOIT.injectOITOutput(shaderCode, fragEntry);
         shaderModule = device.createShaderModule({
           label: `OIT-${config.label ?? "unknown"}`,
           code: oitCode,
         });
-        this._oitShaderCache.set(cacheKey, shaderModule);
+        this._oitShaderCache.set(shaderKey, shaderModule);
       }
 
-      const depthStencil = config.depthStencil
-        ? {
-            ...config.depthStencil,
-            depthWriteEnabled: false, // OIT never writes depth
-          }
-        : undefined;
+      const depthStencil = resolveSceneDepthStencil(
+        device,
+        config.depthStencil
+          ? {
+              ...config.depthStencil,
+              depthWriteEnabled: false, // OIT never writes depth
+            }
+          : undefined,
+      );
 
+      const hasNearDepthOverride =
+        typeof shaderCode === "string" &&
+        shaderCode.includes("OVR_NEAR_DEPTH_NDC");
+      const hasSplatPremultOverride =
+        typeof shaderCode === "string" &&
+        shaderCode.includes("OVR_SPLAT_PREMULTIPLY");
       const pipeline = device.createRenderPipeline({
         label: `OIT-Pipeline-${config.label ?? "unknown"}`,
         layout: config.layout,
@@ -734,15 +917,30 @@ fn ${fragmentEntryPoint}(${info.paramName}: ${info.paramType}) -> OITFragOutput 
           module: shaderModule,
           entryPoint: vertEntry,
           buffers: config.vertexBuffers ?? [],
+          constants: hasNearDepthOverride
+            ? { OVR_NEAR_DEPTH_NDC: getSceneNearDepth(device) }
+            : undefined,
         },
         fragment: {
           module: shaderModule,
           entryPoint: fragEntry,
           targets: WebGPUOIT.OIT_TARGETS,
+          constants: hasSplatPremultOverride
+            ? {
+                OVR_OIT_REVERSE_Z: revZ ? 1 : 0,
+                OVR_SPLAT_PREMULTIPLY: 0,
+              }
+            : { OVR_OIT_REVERSE_Z: revZ ? 1 : 0 },
         },
         primitive: config.primitive ?? { topology: "triangle-list" },
         depthStencil,
-        multisample: config.multisample,
+        multisample:
+          effectiveSampleCount > 1
+            ? {
+                count: effectiveSampleCount,
+                alphaToCoverageEnabled: ms?.alphaToCoverageEnabled,
+              }
+            : undefined,
       });
 
       this._oitPipelineCache.set(cacheKey, pipeline);
@@ -768,5 +966,34 @@ fn ${fragmentEntryPoint}(${info.paramName}: ${info.paramType}) -> OITFragOutput 
 
   get isDestroyed(): boolean {
     return this._isDestroyed;
+  }
+
+  /**
+   * Optional dual-source blending (`@blend_src(0)` / `@blend_src(1)`) fast-path
+   * toggle when `device.features.has("dual-source-blending")` is granted.
+   */
+  useDualSourceOIT: boolean = false;
+
+  get canUseDualSourceBlending(): boolean {
+    return Boolean(
+      this.useDualSourceOIT && supportsDualSourceBlending(this._device),
+    );
+  }
+
+  get canUseImmediatePushConstants(): boolean {
+    return supportsImmediatePushConstants(this._device);
+  }
+
+  getDualSourceOITHeader(): string {
+    return buildDualSourceOITHeader(this.canUseDualSourceBlending);
+  }
+
+  getDualSourceColorTargetState(
+    format?: GPUTextureFormat,
+  ): GPUColorTargetState {
+    return buildDualSourceColorTargetState(
+      format ?? this._compositeFormat,
+      this.canUseDualSourceBlending,
+    );
   }
 }

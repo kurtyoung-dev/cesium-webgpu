@@ -1,68 +1,61 @@
 /**
- * WebGPU Render Pipeline Cache
- *
- * Manages creation and caching of GPURenderPipeline objects with support for:
- * - Pipeline variants (depth, blend, cull states)
- * - Async pipeline creation
- * - Cache statistics and management
- * - Hot-reloading support
+ * Manages async/sync creation, variant caching, stats, and hot-reload of
+ * `GPURenderPipeline` objects.
  *
  * @module WebGPURenderPipelineCache
  */
 
-import type { AsyncResourceMonitor } from "./AsyncResourceMonitor.js";
+import type {
+  AsyncResourceMonitor,
+  AsyncResourcePriority,
+} from "./AsyncResourceMonitor.js";
 import {
   clearDeviceSuspect,
+  isDeviceDestroyed,
   isDeviceFailureSignal,
   isDeviceLost,
   isDeviceSuspect,
   markDeviceSuspect,
 } from "./WebGPUDeviceInvalidationBus.js";
 import {
-  blendStateSignature,
+  PipelineCompileLatencyTracker,
+  WebGPUPipelineLatentWarmupQueue,
+  buildPipelineWarmupStatsSnapshot,
+  warmRenderPipelineAsyncHelper,
+  type WarmAsyncHost,
+  type WarmupStatsProvider,
+} from "./WebGPURenderPipelineAsyncWarmup.js";
+import {
   buildRenderPipelineGpuDescriptor,
-  stencilFaceSignature,
+  generateRenderPipelineCacheKeyParts,
 } from "./WebGPURenderPipelineDescriptorBuilder.js";
 import type {
+  PendingRenderPipeline,
   PipelineCacheEntry,
+  PipelineCacheStats,
   PipelineCacheVariantInfo,
   PipelineVariant,
+  PipelineWarmupStatsSnapshot,
   WebGPURenderPipelineDescriptor,
 } from "./WebGPURenderPipelineTypes.js";
 
 export type {
+  PipelineCacheStats,
   PipelineCacheVariantInfo,
   PipelineVariant,
+  PipelineWarmupStatsSnapshot,
   WebGPURenderPipelineDescriptor,
 };
 
 /**
  * Stable integer identity for GPU objects that participate in pipeline
  * identity but expose no structural introspection API.
- *
- * `GPUShaderModule` has no readable source, no define mask and no comparable
- * primitive form: the ONLY thing a key generator can observe about it is
- * object identity. A `WeakMap` turns that identity into a small integer the
- * key can carry, without retaining the module (entries vanish when the module
- * is collected, which matters because `WebGPUShaderModuleCache` is dropped on
- * device loss).
- *
- * Deliberately module-scoped rather than per-cache instance: multi-context
- * scenes run several caches over several devices, and one shared counter keeps
- * ids globally unique so a key can never mean two different modules. It also
- * means the render and compute caches agree on what "module 7" is.
- *
- * Ids start at 1 so `0` can mean "absent" (no fragment stage, or a JS caller
- * that omitted the module) without colliding with a real module.
  */
 const gpuObjectIdentity = new WeakMap<object, number>();
 let nextGpuObjectId = 1;
 
 /**
  * Resolve (and memoize) the identity integer for a GPU object.
- *
- * Hot path: one `WeakMap.get` — an identity-hash lookup with no allocation.
- * The `set` runs once per object, ever.
  *
  * @param obj the object to identify, or null/undefined for "absent"
  * @returns a stable positive integer, or 0 when the object is absent
@@ -79,81 +72,6 @@ export function webgpuObjectIdentity(obj: object | undefined | null): number {
   return id;
 }
 
-/**
- * Cache statistics
- */
-export interface PipelineCacheStats {
-  /**
-   * Number of cache hits
-   */
-  hits: number;
-
-  /**
-   * Number of cache misses
-   */
-  misses: number;
-
-  /**
-   * Number of pipelines created
-   */
-  created: number;
-
-  /**
-   * Cache hits whose CACHED pipeline was built from a DIFFERENT shader
-   * module than the one the caller is requesting now. Aliasing RAISES the
-   * plain hit rate (the collision is served as a hit), so hits/misses can
-   * never reveal it — this counter is the cache's only self-diagnostic for
-   * key collisions. Any nonzero value is a key-construction defect; see
-   * `WebGPUGlobeSurfacePipelineKey.ts`. Observe-only: the aliased pipeline is
-   * still returned.
-   *
-   * Because `generateCacheKey` folds shader-module identity, a served hit
-   * implies identical modules, so this counter is expected to read 0
-   * permanently. It is retained deliberately: it is the runtime canary that
-   * the fold is still present and still reached. A nonzero reading means the
-   * `sh:` segment has been dropped, bypassed or broken — the structural
-   * guarantee is gone, not merely one producer's name marker.
-   */
-  wrongModuleHits: number;
-
-  /**
-   * Number of async pipelines pending
-   */
-  pending: number;
-
-  /**
-   * Total pipelines in cache
-   */
-  size: number;
-
-  /**
-   * Cache hit rate (0-1)
-   */
-  hitRate: number;
-
-  /**
-   * Number of pipelines evicted by LRU policy since cache creation /
-   * last clear(). High eviction rates with healthy hit rates suggest
-   * the cap is roughly right; high eviction rates with low hit rates
-   * suggest the cap is too small for the working set.
-   */
-  evicted: number;
-
-  /**
-   * Maximum cache size (LRU cap). Pipelines beyond this count are
-   * evicted on insertion in least-recently-used order.
-   */
-  maxSize: number;
-}
-
-/**
- * Default LRU cap. Each entry holds one `GPURenderPipeline` plus light
- * metadata; 1024 is generous for the largest workloads we see today
- * (full glTF + globe + post-process pipelines for a single scene
- * typically lands around 200-400 entries) while still bounding the
- * worst case (a misuse pattern that builds variants in a hot loop).
- * Override per-cache via `setMaxSize()`.
- */
 const DEFAULT_MAX_SIZE = 1024;
 
 /**
@@ -205,22 +123,13 @@ export interface WebGPURenderPipelineCacheOptions {
  *
  * Manages render pipeline creation and caching with support for variants
  */
-export class WebGPURenderPipelineCache {
+export class WebGPURenderPipelineCache implements WarmupStatsProvider {
   private device: GPUDevice;
   private cache: Map<string, PipelineCacheEntry>;
-  private pendingPipelines: Map<string, Promise<GPURenderPipeline>>;
+  private pendingPipelines: Map<string, PendingRenderPipeline>;
   private logPrefix: string;
   private maxSize: number;
-  // Optional reference to the owning context's `AsyncResourceMonitor`. When
-  // set, every async
-  // pipeline creation publishes `begin/resolve/reject` events so the
-  // attached Scene wakes up exactly when the pipeline lands. When
-  // null (e.g., test harnesses that construct the cache standalone),
-  // the cache still works — just without the wakeup signal.
   private monitor: AsyncResourceMonitor | null;
-  // One line per cache is enough to attribute a dead-device refusal. The
-  // scene keeps requesting pipelines every frame for as long as recovery
-  // takes, so an unthrottled report would bury the loss itself.
   private lostDeviceRefusalReported = false;
   // The creation that is compiling a fragment stage right now, by shader
   // module and entry point, as a promise that settles when it does. A browser
@@ -247,6 +156,10 @@ export class WebGPURenderPipelineCache {
   private fragmentStagesEndedCount = 0;
   private fragmentStageWaits = 0;
   private clock: () => number;
+  private generation = 0;
+  private destroyed = false;
+  private readonly latencyTracker = new PipelineCompileLatencyTracker();
+  private readonly latentQueue = new WebGPUPipelineLatentWarmupQueue();
 
   // Statistics
   private stats = {
@@ -333,7 +246,9 @@ export class WebGPURenderPipelineCache {
     const it = this.cache.keys();
     while (this.cache.size > this.maxSize) {
       const next = it.next();
-      if (next.done) break;
+      if (next.done) {
+        break;
+      }
       this.cache.delete(next.value);
       this.stats.evicted++;
     }
@@ -344,11 +259,13 @@ export class WebGPURenderPipelineCache {
    *
    * @param descriptor - Pipeline descriptor
    * @param variant - Pipeline variant configuration (optional)
+   * @param priority - A background request has an already drawable substitute.
    * @returns Render pipeline (sync if cached, async if needs creation)
    */
   async getPipeline(
     descriptor: WebGPURenderPipelineDescriptor,
     variant?: PipelineVariant,
+    priority: AsyncResourcePriority = "foreground",
   ): Promise<GPURenderPipeline> {
     const key = this.generateCacheKey(descriptor, variant);
 
@@ -364,30 +281,57 @@ export class WebGPURenderPipelineCache {
     // Check pending
     const pending = this.pendingPipelines.get(key);
     if (pending) {
-      return pending;
+      if (priority === "foreground") {
+        this.monitor?.promoteToForeground(key);
+      }
+      return this.joinPendingPipeline(pending);
     }
 
-    // Create new pipeline
+    return this.createMissingPipeline(key, descriptor, variant, priority);
+  }
+
+  /** Synchronous reentry joins the reservation before the native promise exists. */
+  private joinPendingPipeline(
+    pending: PendingRenderPipeline,
+  ): Promise<GPURenderPipeline> {
+    pending.promise ??= new Promise<GPURenderPipeline>((resolve) => {
+      pending.attachCreation = resolve;
+    });
+    return pending.promise;
+  }
+
+  /** Own reservation, compilation and publication for demand and speculative requests. */
+  private async createMissingPipeline(
+    key: string,
+    descriptor: WebGPURenderPipelineDescriptor,
+    variant: PipelineVariant | undefined,
+    priority: AsyncResourcePriority,
+    reservation: PendingRenderPipeline = {},
+  ): Promise<GPURenderPipeline> {
+    this.pendingPipelines.set(key, reservation);
     this.stats.misses++;
-    // Set `pendingPipelines` and bump `stats.pending` before calling
-    // `monitor.begin`. `monitor.begin` synchronously fires the
-    // "started" subscriber fanout; if a subscriber re-enters
-    // `cache.getPipeline(sameDescriptor)` (unusual but defensible)
-    // they'll hit the `pendingPipelines.get(key)` path and return the
-    // existing promise instead of double-creating. Without this order
-    // the re-entrant call would miss the cache AND miss the pending
-    // map, kicking off a duplicate `createRenderPipelineAsync`.
-    const pipelinePromise = this.createPipelineAsync(descriptor, variant);
-    this.pendingPipelines.set(key, pipelinePromise);
     this.stats.pending++;
+    const requestGeneration = this.generation;
     const monitorToken = this.monitor?.begin({
       kind: "render-pipeline",
       key,
       label: descriptor.name,
+      priority,
     });
+    const pipelinePromise = this.createPipelineAsync(descriptor, variant);
+    reservation.attachCreation?.(pipelinePromise);
+    reservation.attachCreation = undefined;
+    reservation.promise ??= pipelinePromise;
+    let rejection: unknown;
 
     try {
       const pipeline = await pipelinePromise;
+      if (this.destroyed || requestGeneration !== this.generation) {
+        if (monitorToken) {
+          this.monitor!.resolve(monitorToken);
+        }
+        return pipeline;
+      }
 
       // Cache it
       const now = Date.now();
@@ -401,108 +345,147 @@ export class WebGPURenderPipelineCache {
       this.evictIfNeeded();
 
       this.stats.created++;
-      // Publish "resolved" AFTER the cache write so subscribers that
-      // synchronously call `getPipelineSync(descriptor)` from inside
-      // the wakeup handler hit the cache. The monitor's pendingCount
-      // also decrements here — Scene's `shouldRender` gate sees 0
-      // (or near-0 if other pipelines are still cooking) on the next
-      // frame and re-hibernates naturally once everything lands.
       if (monitorToken) {
         this.monitor!.resolve(monitorToken);
       }
       return pipeline;
     } catch (error) {
-      if (monitorToken) {
-        this.monitor!.reject(monitorToken, error);
-      }
-      throw error;
+      rejection = error;
     } finally {
       this.pendingPipelines.delete(key);
       this.stats.pending--;
     }
+    // A rejection subscriber can immediately retry this key. The old request
+    // has already relinquished its reservation and pending count.
+    if (monitorToken && !this.destroyed) {
+      this.monitor!.reject(monitorToken, rejection);
+    }
+    throw rejection;
+  }
+
+  /** Mark a previously requested pipeline as necessary without starting another creation. */
+  requirePendingPipeline(
+    descriptor: WebGPURenderPipelineDescriptor,
+    variant?: PipelineVariant,
+  ): void {
+    if (!this.monitor || this.pendingPipelines.size === 0) {
+      return;
+    }
+    const key = this.generateCacheKey(descriptor, variant);
+    if (this.pendingPipelines.has(key)) {
+      this.monitor.promoteToForeground(key);
+    }
   }
 
   /**
-   * Speculative pre-cook.
-   * Kicks off async creation if the pipeline isn't already cached or
-   * pending. Registered with the monitor as a `background`-priority
-   * token so the scene hibernates normally while warming completes;
-   * the resolution wake-up still fires so the warmed pipeline is
-   * consumable on the next user-driven frame.
-   *
-   * Returns immediately. Callers don't need to await — the pipeline
-   * lands in the cache when ready and a subsequent `getPipelineSync`
-   * (or normal `getPipeline`) hits.
-   *
-   * Use cases:
-   *   - Camera approaching a log-depth threshold → warm the log-depth variant.
-   *   - Imagery layer added → warm the alpha-blend variants the layer needs.
-   *   - User about to enter a new frustum count → warm the secondary variant.
-   *
-   * Idempotent — calling for an already-cached or already-pending key
-   * is a no-op (the dedup is identical to `getPipeline`).
+   * Speculative pre-cook. Returns the shared pending creation so an optional
+   * consumer can observe its outcome without promoting it. Cached or suppressed
+   * work returns `undefined`.
    */
   warm(
     descriptor: WebGPURenderPipelineDescriptor,
     variant?: PipelineVariant,
-  ): void {
-    // Speculative work is the one thing that can be dropped on a suspicion
-    // rather than a fact: nothing on screen is waiting for it, and the next
-    // frame asks again. A device that is known lost, or that just failed the
-    // way a dying device fails, gets no pre-cooking.
-    if (isDeviceLost(this.device) || isDeviceSuspect(this.device)) {
-      return;
+  ): Promise<GPURenderPipeline> | undefined {
+    if (
+      this.destroyed ||
+      isDeviceLost(this.device) ||
+      isDeviceSuspect(this.device)
+    ) {
+      return undefined;
     }
     const key = this.generateCacheKey(descriptor, variant);
-    if (this.cache.has(key) || this.pendingPipelines.has(key)) {
-      return;
+    if (this.cache.has(key)) {
+      return undefined;
     }
-    // Reuse the central async-creation path so cache state, monitor
-    // events, and stats all stay consistent. The token's priority is
-    // background so Scene's `shouldRender` gate ignores this work.
-    // Same ordering note as `getPipeline` — pendingPipelines.set
-    // BEFORE monitor.begin so a re-entrant subscriber sees consistent
-    // cache state.
-    this.stats.misses++;
-    const pipelinePromise = this.createPipelineAsync(descriptor, variant);
-    this.pendingPipelines.set(key, pipelinePromise);
-    this.stats.pending++;
-    const monitorToken = this.monitor?.begin({
-      kind: "render-pipeline",
+    const pending = this.pendingPipelines.get(key);
+    if (pending) {
+      return this.joinPendingPipeline(pending);
+    }
+    const reservation: PendingRenderPipeline = {};
+    void this.createMissingPipeline(
       key,
-      label: descriptor.name,
-      priority: "background",
+      descriptor,
+      variant,
+      "background",
+      reservation,
+    ).catch(() => {
+      // The monitor has reported the failure. Speculative callers do not await it.
     });
+    return reservation.promise;
+  }
 
-    pipelinePromise
-      .then((pipeline) => {
-        const now = Date.now();
-        this.cache.set(key, {
-          pipeline,
-          descriptor,
-          variant: variant || {},
-          created: now,
-          lastAccessed: now,
-        });
-        this.evictIfNeeded();
-        this.stats.created++;
-        if (monitorToken) this.monitor!.resolve(monitorToken);
-      })
-      .catch((error) => {
-        if (monitorToken) this.monitor!.reject(monitorToken, error);
-      })
-      .finally(() => {
-        this.pendingPipelines.delete(key);
-        this.stats.pending--;
-      });
+  /**
+   * Promise-returning background pre-cook used by `warm()` and the bounded
+   * `latent` warmup scheduler. Resolves `true` when a new pipeline was compiled
+   * and stored, or `false` when already cached, pending, cancelled, or dropped.
+   */
+  warmAsync(
+    descriptor: WebGPURenderPipelineDescriptor,
+    variant?: PipelineVariant,
+  ): Promise<boolean> {
+    return warmRenderPipelineAsyncHelper(
+      this as unknown as WarmAsyncHost,
+      descriptor,
+      variant,
+    );
+  }
+
+  /**
+   * Enqueue a render pipeline onto the bounded `latent` background pre-warm
+   * queue (`maxConcurrent <= 2`, autonomous microtask drain).
+   */
+  enqueueLatentWarmup(
+    descriptor: WebGPURenderPipelineDescriptor,
+    variant?: PipelineVariant,
+    priority: number = 10,
+  ): Promise<boolean> {
+    const key = `render|${this.generateCacheKey(descriptor, variant)}`;
+    return this.latentQueue.enqueue({
+      key,
+      priority,
+      device: this.device,
+      isAlreadyWarm: () => {
+        const currentKey = this.generateCacheKey(descriptor, variant);
+        return (
+          this.cache.has(currentKey) || this.pendingPipelines.has(currentKey)
+        );
+      },
+      executeWarm: () => this.warmAsync(descriptor, variant),
+    });
+  }
+
+  getLatentWarmupQueue(): WebGPUPipelineLatentWarmupQueue {
+    return this.latentQueue;
+  }
+
+  recordSyncFallback(): void {
+    this.latencyTracker.recordSyncFallback();
+  }
+
+  getLatencySummary() {
+    return this.latencyTracker.summarize();
+  }
+
+  getCacheSize(): number {
+    return this.cache.size;
+  }
+
+  getWrongModuleHits(): number {
+    return this.stats.wrongModuleHits;
+  }
+
+  getWarmupStats(
+    computeProvider?: WarmupStatsProvider | null,
+  ): PipelineWarmupStatsSnapshot {
+    return buildPipelineWarmupStatsSnapshot(
+      this.latentQueue,
+      this,
+      computeProvider,
+    );
   }
 
   /**
    * Get a pipeline synchronously (must already be cached)
-   *
-   * @param descriptor - Pipeline descriptor
-   * @param variant - Pipeline variant configuration
-   * @returns Render pipeline or undefined if not cached
    */
   getPipelineSync(
     descriptor: WebGPURenderPipelineDescriptor,
@@ -522,12 +505,18 @@ export class WebGPURenderPipelineCache {
     return undefined;
   }
 
+  /** True while an async compile for this descriptor is already in flight. */
+  isPipelinePending(
+    descriptor: WebGPURenderPipelineDescriptor,
+    variant?: PipelineVariant,
+  ): boolean {
+    return this.pendingPipelines.has(
+      this.generateCacheKey(descriptor, variant),
+    );
+  }
+
   /**
    * Create a pipeline asynchronously
-   *
-   * @param descriptor - Pipeline descriptor
-   * @param variant - Pipeline variant configuration
-   * @returns Promise resolving to render pipeline
    */
   private async createPipelineAsync(
     descriptor: WebGPURenderPipelineDescriptor,
@@ -539,6 +528,8 @@ export class WebGPURenderPipelineCache {
       descriptor,
       variant,
     );
+    const compileStartMs =
+      typeof performance !== "undefined" ? performance.now() : 0;
 
     // Pipelines that differ only in their vertex entry point, blend, depth or
     // cull state share one fragment stage, which is by far the larger compile.
@@ -573,17 +564,16 @@ export class WebGPURenderPipelineCache {
       if (leaderMs !== undefined && fragment) {
         this.judgeFragmentStageReuse(fragment, leaderMs, tookMs);
       }
-      // A completed creation is proof the device is answering, which is the
-      // only evidence that withdraws an earlier suspicion.
+      if (typeof performance !== "undefined") {
+        this.latencyTracker.recordCompileDuration(
+          performance.now() - compileStartMs,
+        );
+      }
       clearDeviceSuspect(this.device);
       return pipeline;
     } catch (error) {
       // A leader that failed compiled nothing for its followers to reuse.
       settleLead?.(undefined);
-      // A validation rejection describes the descriptor or the shader and
-      // would happen on any device. Anything else is the device answering
-      // badly, and on a GPU-process termination it is the first thing the page
-      // sees - well before the lost promise settles.
       if (isDeviceFailureSignal(error)) {
         markDeviceSuspect(this.device);
       }
@@ -609,7 +599,7 @@ export class WebGPURenderPipelineCache {
     if (!isDeviceLost(this.device)) {
       return;
     }
-    if (!this.lostDeviceRefusalReported) {
+    if (!this.lostDeviceRefusalReported && !isDeviceDestroyed(this.device)) {
       this.lostDeviceRefusalReported = true;
       console.error(
         `${this.logPrefix} Device lost - refusing pipeline creation ` +
@@ -767,55 +757,17 @@ export class WebGPURenderPipelineCache {
 
   /**
    * Build GPURenderPipelineDescriptor with variants applied
-   *
-   * @param descriptor - Base pipeline descriptor
-   * @param variant - Variant configuration to apply
-   * @returns Complete GPURenderPipelineDescriptor
    */
   private buildPipelineDescriptor(
     descriptor: WebGPURenderPipelineDescriptor,
     variant?: PipelineVariant,
   ): GPURenderPipelineDescriptor {
-    return buildRenderPipelineGpuDescriptor(descriptor, variant);
+    return buildRenderPipelineGpuDescriptor(this.device, descriptor, variant);
   }
 
   /**
-   * Generate cache key from descriptor and variant
-   *
-   * # Shader identity is folded structurally
-   *
-   * A key built from `descriptor.name` plus structural fields alone, reading
-   * neither `vertex.module`, `fragment.module` nor `entryPoint` nor any define
-   * bitmask, aliases silently on any shader define that changes neither the
-   * descriptor name nor the vertex layout: the producer rebuilds its
-   * descriptor around a correctly recompiled module, looks it up under an
-   * unchanged name, and is handed the pipeline compiled from the previous
-   * module.
-   *
-   * The `sh:` segment closes that class at its root. `WebGPUShaderModuleCache`
-   * returns a distinct `GPUShaderModule` object per
-   * `(sourceId, defines, definesHi, keySalt)`, so folding module identity is
-   * strictly stronger than folding the define mask: it also separates two
-   * producers that compiled different source text under the same mask, and it
-   * works for a producer that calls `device.createShaderModule` directly and
-   * never touches the define registry. A new define bit therefore cannot
-   * alias whether or not its author remembers a name marker.
-   *
-   * The existing per-axis name markers (`, ld=1`, `, imagery4`, `, noCull`,
-   * `defines=0x…`, `[sf=…]`) are retained as defense-in-depth and as
-   * human-readable provenance in `describeCacheKey()` / `listPipelineVariants()`
-   * output — they are now redundant for correctness, not load-bearing.
-   *
-   * # Hit-rate and allocation
-   *
-   * Producers hold their descriptors (and therefore their modules) on
-   * long-lived `resources`/`entry`/`host` objects and rebuild them only on a
-   * real state flip, so identity is stable across frames and genuinely
-   * identical pipelines still share one key. Cost is two `WeakMap.get`s plus
-   * one extra `parts.push` per call — no new allocation beyond the single
-   * segment string. Blend state is hand-serialized with its WebGPU defaults,
-   * avoiding the serializer walk and object-key-order sensitivity of
-   * `JSON.stringify`.
+   * Generate cache key from descriptor and variant, folding `sh:` shader module
+   * identity (`webgpuObjectIdentity`) to prevent silent define aliasing.
    *
    * @param descriptor - Pipeline descriptor
    * @param variant - Variant configuration
@@ -825,160 +777,18 @@ export class WebGPURenderPipelineCache {
     descriptor: WebGPURenderPipelineDescriptor,
     variant?: PipelineVariant,
   ): string {
-    const parts = [descriptor.name];
-
-    if (variant) {
-      if (variant.depthTest !== undefined)
-        parts.push(`dt:${variant.depthTest}`);
-      if (variant.depthWrite !== undefined)
-        parts.push(`dw:${variant.depthWrite}`);
-      if (variant.depthCompare) parts.push(`dc:${variant.depthCompare}`);
-      if (variant.cullMode !== undefined) parts.push(`cm:${variant.cullMode}`);
-      if (variant.frontFace) parts.push(`ff:${variant.frontFace}`);
-      if (variant.topology) parts.push(`tp:${variant.topology}`);
-      if (variant.stencilFront)
-        parts.push(`sf:${JSON.stringify(variant.stencilFront)}`);
-      if (variant.stencilBack)
-        parts.push(`sb:${JSON.stringify(variant.stencilBack)}`);
-      if (variant.stencilReadMask !== undefined)
-        parts.push(`srm:${variant.stencilReadMask}`);
-      if (variant.stencilWriteMask !== undefined)
-        parts.push(`swm:${variant.stencilWriteMask}`);
-      if (variant.depthBias !== undefined)
-        parts.push(`db:${variant.depthBias}`);
-      if (variant.depthBiasSlopeScale !== undefined)
-        parts.push(`dbs:${variant.depthBiasSlopeScale}`);
-      if (variant.depthBiasClamp !== undefined)
-        parts.push(`dbc:${variant.depthBiasClamp}`);
-      // blendConstant intentionally NOT part of the pipeline key — it is
-      // a per-encoder dynamic state applied via setBlendConstant(), so
-      // two draws with different blend constants still share the pipeline.
-    }
-
-    // Descriptor-side fields that affect pipeline identity but are not part
-    // of the variant. Without these, two
-    // pipelines with different MSAA counts / color target formats /
-    // depth formats / vertex layouts would collide on the same cache
-    // key and the first one would incorrectly serve the second.
-
-    // Multisample count — MSAA pipelines are incompatible with the
-    // single-sampled render pass and vice versa.
-    if (descriptor.multisample?.count !== undefined) {
-      parts.push(`ms:${descriptor.multisample.count}`);
-    }
-    // Depth/stencil format — `depth24plus-stencil8` vs `depth32float` vs
-    // none produce different underlying GPURenderPipeline objects.
-    if (descriptor.depthStencil?.format) {
-      parts.push(`df:${descriptor.depthStencil.format}`);
-    }
-    // Per-target color format + effective writeMask + exact normalized blend
-    // state. Two pipelines writing to
-    // `bgra8unorm` vs `rgba16float` must materialize separately; same
-    // for different writeMasks across targets (MRT pick + color writing
-    // to one attachment but not the other). A descriptor target wins over a
-    // variant field, exactly as buildPipelineDescriptor resolves it, so an
-    // ignored compatibility variant neither aliases nor needlessly splits a
-    // cache entry.
-    const targets = descriptor.fragment?.targets;
-    const variantWriteMask =
-      variant?.colorWriteMask === undefined
-        ? undefined
-        : variant.colorWriteMask & 0xf;
-    if (targets && targets.length > 0) {
-      const targetSig = targets
-        .map((t, i) => {
-          if (t === null) {
-            return `${i}:null`;
-          }
-          const fmt = t.format;
-          const wm = t.writeMask ?? variantWriteMask ?? 0xf;
-          const blend = blendStateSignature(t.blend ?? variant?.blend);
-          return `${i}:${fmt}:${wm}:${blend}`;
-        })
-        .join(",");
-      parts.push(`tg:${targetSig}`);
-    }
-    // Vertex buffer layout signature — stride + attribute shape. Two
-    // pipelines fed different vertex buffer arrangements have different
-    // bytecode even if every other field matches (e.g. a position-only
-    // depth-cast variant vs. the full PBR layout).
-    const vtxBuffers = descriptor.vertex?.buffers;
-    if (vtxBuffers && vtxBuffers.length > 0) {
-      const vtxSig = vtxBuffers
-        .map((b, bi) => {
-          if (!b) {
-            return `${bi}:null`;
-          }
-          const stride = b.arrayStride;
-          const step = b.stepMode ?? "vertex";
-          const attrs = (b.attributes ?? [])
-            .map((a) => `${a.shaderLocation}@${a.offset}/${a.format}`)
-            .join(";");
-          return `${bi}:${stride}/${step}/[${attrs}]`;
-        })
-        .join(",");
-      parts.push(`vx:${vtxSig}`);
-    }
-
-    // The remaining descriptor-side fields `buildPipelineDescriptor` feeds to
-    // `createRenderPipeline`. Hashing only `multisample.count`,
-    // `depthStencil.format`, `fragment.targets` and `vertex.buffers` leaves
-    // `primitive.cullMode`, `depthStencil.depthWriteEnabled`, the shader
-    // modules and the pipeline layout reachable only through the `variant`
-    // argument, which no in-tree caller passes — so they are invisible to the
-    // key, and the `noCull` and `ld=` name markers are hand-written stand-ins
-    // for exactly that omission. Hashing a field on both sides can only split
-    // two keys a variant override would have merged, which is the safe
-    // direction and unreachable while no caller passes a variant.
-
-    // Pipeline layout identity. `"auto"` and `undefined` are the same request
-    // ("derive it"), so both are omitted and keep their historical key shape.
-    const layout = descriptor.layout;
-    if (layout !== undefined && layout !== "auto") {
-      parts.push(`pl:${webgpuObjectIdentity(layout)}`);
-    }
-    // Primitive state. Hand-serialized rather than `JSON.stringify`d: five
-    // field reads and one template, no serializer machinery.
-    const primitive = descriptor.primitive;
-    if (primitive) {
-      parts.push(
-        `pr:${primitive.topology ?? ""}/${primitive.cullMode ?? ""}/` +
-          `${primitive.frontFace ?? ""}/${primitive.stripIndexFormat ?? ""}/` +
-          `${primitive.unclippedDepth ? 1 : 0}`,
-      );
-    }
-    // Depth/stencil state beyond the `df:` format already pushed above.
-    const ds = descriptor.depthStencil;
-    if (ds) {
-      parts.push(
-        `dz:${ds.depthWriteEnabled ? 1 : 0}/${ds.depthCompare ?? ""}/` +
-          `${ds.depthBias ?? 0}/${ds.depthBiasSlopeScale ?? 0}/${ds.depthBiasClamp ?? 0}/` +
-          `${ds.stencilReadMask ?? ""}/${ds.stencilWriteMask ?? ""}/` +
-          `${stencilFaceSignature(ds.stencilFront)}/${stencilFaceSignature(ds.stencilBack)}`,
-      );
-    }
-    // Multisample mask + alpha-to-coverage (the `count` is already pushed).
-    const multisample = descriptor.multisample;
-    if (multisample) {
-      parts.push(
-        `mx:${multisample.mask ?? ""}/${multisample.alphaToCoverageEnabled ? 1 : 0}`,
-      );
-    }
-
-    // SHADER IDENTITY. Unconditional and last, so every key ends in the
-    // segment that makes define aliasing structurally impossible (see this
-    // method's docstring). One segment rather than four: the module ids and
-    // entry points are concatenated so the path pays a single allocation.
+    const parts = generateRenderPipelineCacheKeyParts(
+      this.device,
+      descriptor,
+      variant,
+      webgpuObjectIdentity,
+    );
     const vertex = descriptor.vertex;
     const fragment = descriptor.fragment;
     parts.push(
       `sh:${webgpuObjectIdentity(vertex?.module)}.${vertex?.entryPoint ?? ""}` +
         `/${webgpuObjectIdentity(fragment?.module)}.${fragment?.entryPoint ?? ""}`,
     );
-    // Optional producer-declared define mask. Redundant with `sh:` whenever
-    // the modules came from `WebGPUShaderModuleCache`, and emitted only when
-    // supplied, so keys for the (majority) producers that omit it are
-    // byte-identical to what they would be without this field.
     if (
       descriptor.defines !== undefined ||
       descriptor.definesHi !== undefined
@@ -987,9 +797,11 @@ export class WebGPURenderPipelineCache {
         `dfn:${(descriptor.defines ?? 0) >>> 0}.${(descriptor.definesHi ?? 0) >>> 0}`,
       );
     }
-
     if (descriptor.definesExt) {
       parts.push(`dfx:${descriptor.definesExt >>> 0}`);
+    }
+    if (descriptor.definesExt2) {
+      parts.push(`dfx2:${descriptor.definesExt2 >>> 0}`);
     }
     return parts.join("|");
   }
@@ -1084,7 +896,11 @@ export class WebGPURenderPipelineCache {
    * Clear all cached pipelines
    */
   clear(): void {
+    this.generation++;
+    this.latentQueue.cancelPending();
     this.cache.clear();
+    this.pendingPipelines.clear();
+    this.latencyTracker.reset();
     this.stats.hits = 0;
     this.stats.misses = 0;
     this.stats.created = 0;
@@ -1093,10 +909,6 @@ export class WebGPURenderPipelineCache {
 
   /**
    * Remove a specific pipeline from cache
-   *
-   * @param descriptor - Pipeline descriptor
-   * @param variant - Variant configuration
-   * @returns True if pipeline was removed
    */
   remove(
     descriptor: WebGPURenderPipelineDescriptor,
@@ -1110,15 +922,17 @@ export class WebGPURenderPipelineCache {
    * Destroy the cache and release resources
    */
   destroy(): void {
+    this.destroyed = true;
+    this.generation++;
+    this.latentQueue.destroy();
     this.cache.clear();
     this.pendingPipelines.clear();
   }
 
-  /**
-   * Get all cached pipeline names
-   *
-   * @returns Array of pipeline names
-   */
+  isDestroyed(): boolean {
+    return this.destroyed;
+  }
+
   /**
    * Detect a served aliased hit: the cached entry's shader modules differ
    * from the requested descriptor's. Counts only — the collision class this
@@ -1144,19 +958,14 @@ export class WebGPURenderPipelineCache {
     }
   }
 
+  /** Return all cached pipeline names. */
   getCachedPipelineNames(): string[] {
     return Array.from(this.cache.values()).map(
       (entry) => entry.descriptor.name,
     );
   }
 
-  /**
-   * Check if a pipeline is cached
-   *
-   * @param descriptor - Pipeline descriptor
-   * @param variant - Variant configuration
-   * @returns True if pipeline is cached
-   */
+  /** Check if a pipeline is cached. */
   has(
     descriptor: WebGPURenderPipelineDescriptor,
     variant?: PipelineVariant,

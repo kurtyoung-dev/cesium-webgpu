@@ -5,7 +5,13 @@ import type { CloudWeatherOctreeOptions } from "../../Scene/Weather/CloudWeather
 
 type Domain = Pick<
   CloudWeatherOctreeOptions,
-  "equatorialRadius" | "polarRadius" | "bottom" | "top"
+  | "equatorialRadius"
+  | "polarRadius"
+  | "bottom"
+  | "top"
+  | "tightBounds"
+  | "baseHeightStrength"
+  | "layers"
 >;
 export interface CloudWeatherBoundsData {
   data: Float32Array;
@@ -36,6 +42,9 @@ export async function prepareCloudWeatherBounds(
   const columns = Math.min(width, 360),
     rows = Math.min(height, 181);
   const pooled = new Uint8Array(columns * rows * 4);
+  for (let i = 2; i < pooled.length; i += 4) {
+    pooled[i] = 255;
+  }
   await yieldWork();
   for (let y = 0; y < height; y++) {
     if (!current()) {
@@ -43,8 +52,12 @@ export async function prepareCloudWeatherBounds(
     }
     const row = Math.floor((y * rows) / height) * columns;
     for (let x = 0; x < width; x++) {
+      const src = (y * width + x) * 4;
       const target = (row + Math.floor((x * columns) / width)) * 4;
-      pooled[target] = Math.max(pooled[target], weather[(y * width + x) * 4]);
+      pooled[target] = Math.max(pooled[target], weather[src]);
+      pooled[target + 1] = Math.max(pooled[target + 1], weather[src + 1]);
+      pooled[target + 2] = Math.min(pooled[target + 2], weather[src + 2]);
+      pooled[target + 3] = Math.max(pooled[target + 3], weather[src + 3]);
     }
     if ((y + 1) % 16 === 0) {
       await yieldWork();
@@ -58,8 +71,12 @@ export async function prepareCloudWeatherBounds(
   if (!current()) {
     throw new Error("Cloud weather bounds request expired.");
   }
+  const useTightBounds = Boolean(
+    domain.tightBounds === true || (domain.layers && domain.layers.length > 0),
+  );
   const tree = buildCloudWeatherOctree(pooled, columns, rows, {
     ...domain,
+    tightBounds: useTightBounds,
     blockSize: 4,
   });
   if (tree.nodes.length > 16384) {
@@ -145,6 +162,9 @@ export class CloudWeatherBounds {
       this.failed = false;
       return null;
     }
+    const layersKey = domain.layers
+      ? domain.layers.map((d) => `${d[0]}:${d[1]}`).join(",")
+      : "";
     const key = [
       width,
       height,
@@ -153,6 +173,9 @@ export class CloudWeatherBounds {
       domain.polarRadius,
       domain.bottom,
       domain.top,
+      domain.tightBounds === true ? 1 : 0,
+      domain.baseHeightStrength ?? 1,
+      layersKey,
     ].join("/");
     if (
       this.publishedSource === weather &&

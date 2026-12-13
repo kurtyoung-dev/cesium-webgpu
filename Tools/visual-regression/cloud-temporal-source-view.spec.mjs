@@ -63,19 +63,9 @@ const readEngine = (p) =>
 
 const LEAF = "Renderer/WebGPU/WebGPUCloudReconstructionAttachments.ts";
 const leafSource = readEngine(LEAF);
-const cloudRenderer = [
-  "WebGPUProceduralCloudRenderer.ts",
-  // The renderer's moved declarations live in these companions.
-  "WebGPUCloudCacheTypes.ts",
-  "WebGPUCloudBindGroupFactory.ts",
-  "WebGPUCloudDestroyLifecycle.ts",
-  "WebGPUCloudTemporalAndAttachments.ts",
-  "WebGPUCloudRegionalAndWeatherTextures.ts",
-  "WebGPUCloudShadowDispatch.ts",
-  "WebGPUCloudCompositeAndMaskPass.ts",
-]
-  .map((file) => readEngine(`Renderer/WebGPU/${file}`))
-  .join("\n");
+import { readCloudRendererFamilySourceSync } from "./lib/cloud-renderer-family-source.mjs";
+
+const cloudRenderer = readCloudRendererFamilySourceSync();
 
 const toDataUrl = (code) =>
   `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`;

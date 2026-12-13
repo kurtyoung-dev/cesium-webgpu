@@ -28,6 +28,8 @@
 // location 8; three NearFarScalars occupy locations 9/10/11. Gates are read
 // only inside `//>>ifdef` blocks, so disabled variants execute no gate logic.
 
+override OVR_NEAR_DEPTH_NDC: f32 = 0.0;
+
 struct CameraUniforms {
   mvpRelativeToEye: mat4x4<f32>,
   // Inverse of the relative-to-eye model-view matrix; see BillboardCollection.wgsl.
@@ -248,6 +250,7 @@ const QUAD_UVS = array<vec2<f32>, 6>(
 
 @vertex
 fn vertexMain(input: VertexInput) -> VertexOutput {
+  _ = OVR_NEAR_DEPTH_NDC;
   var output: VertexOutput;
 
   let show = input.miscFlags.x;
@@ -361,18 +364,18 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   if (zclipDP >= 0.0 && zclipDP <= 1.0) {
     let disableRawDP = input.perInstanceFlags.x;
     if (disableRawDP < 0.0) {
-      clipPos.z = 0.0;
+      clipPos.z = clipPos.w * OVR_NEAR_DEPTH_NDC;
     } else if (disableRawDP != 0.0) {
       let disableDepthSqDP = disableRawDP * disableRawDP;
       if (camDistSq < disableDepthSqDP) {
-        clipPos.z = 0.0;
+        clipPos.z = clipPos.w * OVR_NEAR_DEPTH_NDC;
       }
     } else if (camera.minimumDisableDepthTestDistance != 0.0) {
       let frameMinSqDP =
         camera.minimumDisableDepthTestDistance *
         camera.minimumDisableDepthTestDistance;
       if (camDistSq < frameMinSqDP) {
-        clipPos.z = 0.0;
+        clipPos.z = clipPos.w * OVR_NEAR_DEPTH_NDC;
       }
     }
   }
@@ -430,7 +433,12 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
     );
     let depth1 = getGlobeNdcDepth(pClip1);
     let labelNdcZ1 = candidateGlobeCompareDepth(pClip1);
-    if (depth1 != 0.0 && labelNdcZ1 > depth1 + ndcBias) {
+    let occluded1 = select(
+      depth1 != 0.0 && (labelNdcZ1 > depth1 + ndcBias),
+      depth1 > 0.0 && (labelNdcZ1 < depth1 * 0.99),
+      (OVR_NEAR_DEPTH_NDC > 0.5),
+    );
+    if (occluded1) {
       let pClip2 = addScreenSpaceOffsetClip(
         anchorClipLabel,
         vec2<f32>(0.0, 1.0),
@@ -442,7 +450,12 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
       );
       let depth2 = getGlobeNdcDepth(pClip2);
       let labelNdcZ2 = candidateGlobeCompareDepth(pClip2);
-      if (depth2 != 0.0 && labelNdcZ2 > depth2 + ndcBias) {
+      let occluded2 = select(
+        depth2 != 0.0 && (labelNdcZ2 > depth2 + ndcBias),
+        depth2 > 0.0 && (labelNdcZ2 < depth2 * 0.99),
+        (OVR_NEAR_DEPTH_NDC > 0.5),
+      );
+      if (occluded2) {
         let pClip3 = addScreenSpaceOffsetClip(
           anchorClipLabel,
           vec2<f32>(1.0, 1.0),
@@ -454,7 +467,12 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
         );
         let depth3 = getGlobeNdcDepth(pClip3);
         let labelNdcZ3 = candidateGlobeCompareDepth(pClip3);
-        if (depth3 != 0.0 && labelNdcZ3 > depth3 + ndcBias) {
+        let occluded3 = select(
+          depth3 != 0.0 && (labelNdcZ3 > depth3 + ndcBias),
+          depth3 > 0.0 && (labelNdcZ3 < depth3 * 0.99),
+          (OVR_NEAR_DEPTH_NDC > 0.5),
+        );
+        if (occluded3) {
           clipPos = vec4<f32>(0.0, 0.0, 0.0, 1.0);
         }
       }
@@ -559,10 +577,11 @@ fn fragmentMain(input: VertexOutput) -> FragOutput {
   let outlineWidth = input.sdfParams.x;
   let sdfEdge = input.sdfParams.y;
 
-  // Smoothing based on screen-space derivatives for resolution-independent AA
+  // Smoothing based on screen-space distance derivatives (matches BillboardCollectionFS.glsl)
   let dx = dpdx(input.texCoord);
   let dy = dpdy(input.texCoord);
-  let smoothing = length(vec2<f32>(length(dx), length(dy))) * 1.4142;
+  let centerDistance = textureSample(atlasTexture, atlasSampler, input.texCoord).r;
+  let smoothing = fwidth(centerDistance);
 
   // 5-tap supersampling: center + 4 diagonal neighbors
   let sampleOffset = 0.354 * (dx + dy);
@@ -631,6 +650,7 @@ struct VelocityVertexOutput {
 
 @vertex
 fn vertexVelocityMain(input: VelocityVertexInput) -> VelocityVertexOutput {
+  _ = OVR_NEAR_DEPTH_NDC;
   var output: VelocityVertexOutput;
 
   let show = input.miscFlags.x;

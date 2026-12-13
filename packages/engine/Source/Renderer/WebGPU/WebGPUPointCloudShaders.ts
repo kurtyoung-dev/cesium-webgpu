@@ -1,4 +1,6 @@
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
+import { preprocess } from "./WebGPUShaderPreprocessor.js";
+import { ShaderDefineExt2 } from "./WebGPUShaderDefines.js";
 
 // Per-device shader module cache so multiple PointClouds on the same
 // `GPUDevice` share one compiled `GPUShaderModule` per source.
@@ -24,19 +26,28 @@ struct VertexInput {
   @location(1) positionHigh: vec3<f32>,
   @location(2) positionLow: vec3<f32>,
   @location(3) colorAndAlpha: vec4<f32>,
+//>>ifdef POINT_CLOUD_HAS_AUX_ATTRS
+  @location(4) normalAndSize: vec4<f32>,
+  @location(5) styleColor: vec4<f32>,
+//>>endif
 };
 
 struct VertexOutput {
   @builtin(position) position: vec4<f32>,
   @location(0) color: vec4<f32>,
   @location(1) pointUV: vec2<f32>,
-  // FEAT-GAP-09 (Batch 103 audit fix) — point-center RTE position
-  // for the aerial-perspective fog block. Per-quad-vertex spread is
-  // tiny (~point size in pixels) relative to fog scale.
+  // Point-center RTE position for aerial-perspective fog. Per-quad-vertex
+  // spread is negligible relative to fog scale.
   @location(2) worldPos: vec3<f32>,
-  // C2-7 — interpolated linear depthFromNearPlusOne (point CENTER) for the
-  // renderer-wide log-depth frag_depth write.
+  // Interpolated linear depthFromNearPlusOne (point center) for the
+  // renderer-wide logarithmic-depth frag_depth write.
   @location(3) vLogDepth: f32,
+  // Eye-space point position for directional/spot shadow map projection.
+  @location(4) positionEC: vec3<f32>,
+//>>ifdef POINT_CLOUD_HAS_AUX_ATTRS
+  @location(5) normalWS: vec3<f32>,
+  @location(6) vHidden: f32,
+//>>endif
 };
 
 struct Uniforms {
@@ -47,37 +58,34 @@ struct Uniforms {
   _pad1: f32,
   viewportSize: vec2<f32>,
   pointSizeMultiplier: f32,
-  // POINT-SPRITE-SHAPE — WebGL attenuation parity. When > 0 this is
-  // geometricError * geometricErrorScale * (drawingBufferHeight /
-  // frustum.sseDenominator); per-point size becomes
-  // min(attenuation / eyeDepth, bakedMaxSize) exactly like the WebGL
-  // derived VS. 0 disables (2D / ortho / attenuation off) — the baked
-  // per-point size is used as-is (formerly _pad2, layout unchanged).
+  // Geometric-error attenuation scale matching WebGL point attenuation. When > 0
+  // this is geometricError * geometricErrorScale * (drawingBufferHeight /
+  // frustum.sseDenominator); 0 disables attenuation (2D / ortho / attenuation off).
   attenuation: f32,
-  // Previous-frame point-cloud RTE snapshot. It is paired with the previous
-  // model-space encoded camera at this struct's tail; no absolute f32 world
-  // position participates in velocity reprojection.
+  // Previous-frame point-cloud RTE snapshot paired with the previous
+  // model-space encoded camera at this struct's tail.
   previousMvpRelativeToEye: mat4x4<f32>,
-  // Current model matrix is retained for current-frame world-direction fog
-  // inputs. Previous-frame velocity never reads it.
+  // Current model matrix for world-direction fog and normal inputs.
   modelMatrix: mat4x4<f32>,
-  // C2-7 NEW-LOG-DEPTH-POINTCLOUD-PRODUCER. x=frustum near, y=frustum far,
-  // z=oneOverLog2FarDepthFromNearPlusOne, w=useLogDepth flag (1.0 active,
-  // 0.0 inert → byte-identical to the prior hyperbolic-z behavior).
+  // Logarithmic depth parameters: x=frustum near, y=frustum far,
+  // z=oneOverLog2FarDepthFromNearPlusOne, w=useLogDepth flag (1.0 active, 0.0 inert).
   logDepth: vec4<f32>,
-  // POINT-CLOUD-COLOR-FORMATS — public PointCloud.color multiplier. Keeping
-  // this dynamic avoids rebuilding the immutable point-data buffer when an
-  // application changes highlight color or alpha.
+  // Public PointCloud.color multiplier applied dynamically so changing highlight
+  // color or alpha does not rebuild the immutable point-data buffer.
   highlightColor: vec4<f32>,
   previousEncodedCameraHigh: vec3<f32>,
   _pad3: f32,
   previousEncodedCameraLow: vec3<f32>,
   _pad4: f32,
+  // World-space directional light vector (.xyz) + normalShading enable flag (.w).
+  lightDirAndNormalShading: vec4<f32>,
+  // Translation-free model-view matrix for eye-space shadow lookup.
+  mvRelativeToEye: mat4x4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
-// C2-7 — renderer-wide log depth (Approach A); mirrors PrimitiveBasicColor.wgsl.
+// Renderer-wide logarithmic depth helpers.
 fn csm_vertexLogDepth(clipPosition: vec4<f32>, near: f32) -> f32 {
   return (clipPosition.w - near) + 1.0;
 }
@@ -90,9 +98,7 @@ fn csm_writeLogDepth(d: f32, factor: f32) -> f32 {
   return log2(d) * factor;
 }
 
-// FEAT-GAP-09 (Batch 103 audit fix; original Batch 102 modified the
-// dead standalone Advanced/PointCloud.wgsl). Same EffectsUniforms
-// truncation pattern as VOXEL_WGSL; aerial-LUT bindings at @group(1).
+// Shared scene effects uniform block, shadow receive, and aerial-perspective LUT bindings at @group(1).
 struct EffectsUniforms {
     shadowMatrix: mat4x4<f32>,
     shadowMapSize: vec2<f32>,
@@ -107,6 +113,8 @@ struct EffectsUniforms {
     atmosphereLutControl: vec4<f32>,
 }
 @group(1) @binding(0) var<uniform> effects: EffectsUniforms;
+@group(1) @binding(1) var shadowMap: texture_depth_2d;
+@group(1) @binding(2) var shadowSampler: sampler_comparison;
 @group(1) @binding(7) var atmosphereTransmittanceLut: texture_2d<f32>;
 @group(1) @binding(8) var atmosphereInscatterLut: texture_2d<f32>;
 @group(1) @binding(9) var atmosphereLutSampler: sampler;
@@ -117,30 +125,44 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   let posRTE = (input.positionHigh - u.encodedCameraHigh)
              + (input.positionLow - u.encodedCameraLow);
   let clipPos = u.mvpRelativeToEye * vec4<f32>(posRTE, 1.0);
-  // POINT-SPRITE-SHAPE — WebGL attenuation parity:
-  // gl_PointSize = min((u_geometricError / depth) * u_depthMultiplier,
-  // u_pointSize). clipPos.w is the positive eye depth for a standard
-  // perspective projection (= -positionEC.z in the WebGL VS).
-  // The packed record's fourth color lane is true alpha. Point size is a
-  // per-cloud value in this renderer, so it lives in the already-dynamic UBO.
+  // WebGL attenuation parity:
+  // gl_PointSize = min((u_geometricError / depth) * u_depthMultiplier, u_pointSize).
+  // clipPos.w is positive eye depth for perspective projection.
   var pointSize = u.pointSizeMultiplier;
   if (u.attenuation > 0.0) {
     pointSize = min(u.attenuation / max(clipPos.w, 1.0e-6), pointSize);
   }
+//>>ifdef POINT_CLOUD_HAS_AUX_ATTRS
+  var hidden = 0.0;
+  if (input.normalAndSize.w < 0.0) {
+    hidden = 1.0;
+    pointSize = 0.0;
+  } else if (input.normalAndSize.w > 0.0) {
+    pointSize = input.normalAndSize.w;
+  }
+//>>endif
   let px = pointSize / u.viewportSize.x * clipPos.w;
   let py = pointSize / u.viewportSize.y * clipPos.w;
   var fp = clipPos;
   fp.x = fp.x + input.quadVertex.x * px;
   fp.y = fp.y + input.quadVertex.y * py;
-  output.position = fp;
+//>>ifdef POINT_CLOUD_HAS_AUX_ATTRS
+  if (hidden > 0.5) {
+    fp = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+  }
+  output.vHidden = hidden;
+  output.normalWS = (u.modelMatrix * vec4<f32>(input.normalAndSize.xyz, 0.0)).xyz;
+  output.color = input.colorAndAlpha * input.styleColor * u.highlightColor;
+//>>else
   output.color = input.colorAndAlpha * u.highlightColor;
+//>>endif
+  output.position = fp;
   output.pointUV = input.quadVertex;
-  // FEAT-GAP-09 (Batch 103) — rotate/scale the model-relative RTE vector
-  // into world space for the fog lookup. w=0 deliberately excludes the
-  // translation already represented by the camera-relative subtraction.
+  // Rotate/scale the model-relative RTE vector into world space for fog lookup.
+  // w=0 excludes the translation already cancelled in posRTE.
   output.worldPos = (u.modelMatrix * vec4<f32>(posRTE, 0.0)).xyz;
-  // C2-7 — log depth from the point CENTER (clipPos, not the spread corner);
-  // clamp the final clip-z so the FS-written log depth isn't pre-empted.
+  output.positionEC = (u.mvRelativeToEye * vec4<f32>(posRTE, 1.0)).xyz;
+  // Logarithmic depth from the point center (clipPos, not the spread corner).
   output.vLogDepth = csm_vertexLogDepth(clipPos, u.logDepth.x);
   if (u.logDepth.w > 0.5) {
     output.position = csm_updatePositionDepth(output.position);
@@ -153,16 +175,106 @@ struct FragOut {
   @builtin(frag_depth) depth: f32,
 }
 
+fn pointCloudClipByPlanes(worldPos: vec3<f32>) -> f32 {
+  let count = min(effects.clippingPlaneCount, 8u);
+  if (count == 0u) {
+    return 1.0;
+  }
+  let isUnion = effects.clippingUnionMode == 1u;
+  var minDistance: f32 = 1.0e30;
+  var clippedCount: u32 = 0u;
+  for (var i: u32 = 0u; i < count; i = i + 1u) {
+    let eq = effects.clipPlaneEqHW[i];
+    let dist = dot(worldPos, eq.xyz) + eq.w;
+    if (dist < minDistance) {
+      minDistance = dist;
+    }
+    if (dist < 0.0) {
+      clippedCount = clippedCount + 1u;
+      if (isUnion) {
+        return -1.0;
+      }
+    }
+  }
+  if (!isUnion && clippedCount == count) {
+    return -1.0;
+  }
+  return minDistance;
+}
+
+fn samplePointCloudShadow(positionEC: vec3<f32>) -> f32 {
+  let shadowPos = effects.shadowMatrix * vec4<f32>(positionEC, 1.0);
+  if (shadowPos.w <= 0.0) {
+    return 1.0;
+  }
+  let coord = shadowPos.xyz / shadowPos.w;
+  let uv = coord.xy;
+  let outOfBounds =
+    uv.x < 0.0 || uv.x > 1.0 ||
+    uv.y < 0.0 || uv.y > 1.0 ||
+    coord.z < 0.0 || coord.z > 1.0;
+  if (effects.shadowSoftShadows <= 0.5) {
+    let visibility = textureSampleCompareLevel(
+      shadowMap,
+      shadowSampler,
+      uv,
+      coord.z,
+    );
+    return select(visibility, 1.0, outOfBounds);
+  }
+  let texelSize = 1.0 / max(effects.shadowMapSize, vec2<f32>(1.0));
+  var visibility = 0.0;
+  for (var x: i32 = -1; x <= 1; x = x + 1) {
+    for (var y: i32 = -1; y <= 1; y = y + 1) {
+      let offset = vec2<f32>(f32(x), f32(y)) * texelSize;
+      visibility = visibility + textureSampleCompareLevel(
+        shadowMap,
+        shadowSampler,
+        uv + offset,
+        coord.z,
+      );
+    }
+  }
+  return select(visibility / 9.0, 1.0, outOfBounds);
+}
+
 @fragment
 fn fragmentMain(input: VertexOutput) -> FragOut {
-  // POINT-SPRITE-SHAPE — WebGL gl_Points rasterize as SOLID SQUARES
-  // (ModelFS.glsl only carves a circle under HAS_POINT_DIAMETER, the
-  // Bentley point-style extension, which this path doesn't implement).
-  // Fill the whole quad opaquely to match; pointUV stays in the
-  // varying contract for a future round/point-style opt-in.
+//>>ifdef POINT_CLOUD_HAS_AUX_ATTRS
+  if (input.vHidden > 0.5) {
+    discard;
+  }
+//>>endif
+  // WebGL gl_Points rasterize as solid squares; fill the quad opaquely to match.
   var finalColor = input.color;
 
-  // FEAT-GAP-09 (Batch 103) — Aerial-perspective fog blend.
+//>>ifdef POINT_CLOUD_HAS_AUX_ATTRS
+  if (u.lightDirAndNormalShading.w > 0.5 && dot(input.normalWS, input.normalWS) > 0.01) {
+    let ndl = max(
+      dot(normalize(input.normalWS), normalize(u.lightDirAndNormalShading.xyz)),
+      0.0,
+    );
+    finalColor = vec4<f32>(finalColor.rgb * (0.3 + 0.7 * ndl), finalColor.a);
+  }
+//>>endif
+
+  let rawShadowVis = samplePointCloudShadow(input.positionEC);
+  if (effects.shadowMapSize.x > 0.5 && effects.shadowDarkness < 1.0) {
+    let vis = mix(effects.shadowDarkness, 1.0, rawShadowVis);
+    finalColor = vec4<f32>(finalColor.rgb * vis, finalColor.a);
+  }
+
+  if (effects.clippingPlaneCount > 0u) {
+    let clipDist = pointCloudClipByPlanes(input.worldPos);
+    if (clipDist < 0.0) {
+      discard;
+    }
+    if (effects.clippingEdgeWidth > 0.0 && clipDist < effects.clippingEdgeWidth) {
+      finalColor = effects.clippingEdgeColor;
+    }
+  }
+
+  // Aerial-perspective fog blend.
   if (effects.atmosphereLutControl.x > 0.5) {
     let innerRadius = effects.atmosphereLutControl.y;
     let thickness = max(1.0, effects.atmosphereLutControl.z);
@@ -200,8 +312,8 @@ fn fragmentMain(input: VertexOutput) -> FragOut {
     }
   }
 
-  // C2-7 — write renderer-wide log depth when active; otherwise reproduce the
-  // rasterizer's interpolated hyperbolic z (byte-identical to before).
+  // Write renderer-wide logarithmic depth when active; otherwise preserve the
+  // rasterizer's interpolated hyperbolic z.
   var fragDepth = input.position.z;
   if (u.logDepth.w > 0.5) {
     fragDepth = csm_writeLogDepth(input.vLogDepth, u.logDepth.z);
@@ -209,11 +321,8 @@ fn fragmentMain(input: VertexOutput) -> FragOut {
   return FragOut(finalColor, fragDepth);
 }
 
-// Batch 168 - B.10 NEW-ADVANCED-MOTION-VECTORS velocity emission for
-// animated point clouds. Mirrors the Batch 148 pattern from
-// PointPrimitiveColor: rasterize the point quad at the CURRENT-frame
-// position so the velocity texture covers the same pixels the color
-// pass touched, then emit per-fragment (currNdc - prevNdc).
+// Per-point motion-vector emission for animated point clouds: rasterizes the
+// point quad at the current-frame position and emits (currNdc - prevNdc).
 struct VelocityVertexInput {
   @location(0) quadVertex: vec2<f32>,
   @location(1) positionHigh: vec3<f32>,
@@ -245,10 +354,8 @@ fn vertexVelocityMain(input: VelocityVertexInput) -> VelocityVertexOutput {
     + (input.prevPositionLow - u.previousEncodedCameraLow);
   let prevCenterClip =
     u.previousMvpRelativeToEye * vec4<f32>(prevPosRTE, 1.0);
-  // Rasterize quad at the current center using the existing pixel-size
-  // expansion so the velocity texture covers the same screen pixels.
-  // POINT-SPRITE-SHAPE — same attenuation clamp as vertexMain so the
-  // velocity quad stays coverage-identical to the color quad.
+  // Rasterize quad at the current center with matching attenuation clamp so
+  // velocity coverage matches the color quad.
   var pointSize = u.pointSizeMultiplier;
   if (u.attenuation > 0.0) {
     pointSize = min(u.attenuation / max(currCenterClip.w, 1.0e-6), pointSize);
@@ -295,15 +402,15 @@ fn fragmentVelocityMain(input: VelocityVertexOutput) -> @location(0) vec2<f32> {
 // index manually at 10 floats per instance. This lets us reuse the
 // exact same GPUBuffer for both paths — `buildInstanceBuffer` only
 // needs to OR in `STORAGE` usage when GPU LOD is potentially on.
+
 export const POINT_CLOUD_LOD_WGSL = `
 struct VertexOutput {
   @builtin(position) position: vec4<f32>,
   @location(0) color: vec4<f32>,
   @location(1) pointUV: vec2<f32>,
-  // FEAT-GAP-09 (Batch 104) — point-center RTE position for the
-  // aerial-perspective fog block.
+  // Point-center RTE position for aerial-perspective fog.
   @location(2) worldPos: vec3<f32>,
-  // C2-7 — interpolated linear depthFromNearPlusOne (point CENTER).
+  // Interpolated linear depthFromNearPlusOne (point center).
   @location(3) vLogDepth: f32,
 };
 
@@ -315,20 +422,20 @@ struct Uniforms {
   _pad1: f32,
   viewportSize: vec2<f32>,
   pointSizeMultiplier: f32,
-  // POINT-SPRITE-SHAPE — attenuation scale; see the default-path
-  // Uniforms comment (formerly _pad2, layout unchanged).
+  // Geometric-error attenuation scale; matches the default-path Uniforms layout.
   attenuation: f32,
   previousMvpRelativeToEye: mat4x4<f32>,
   // Current-frame model matrix, used only for current fog/world directions.
   modelMatrix: mat4x4<f32>,
-  // C2-7 NEW-LOG-DEPTH-POINTCLOUD-PRODUCER — x=near, y=far, z=factor,
-  // w=useLogDepth flag. Matches the default-path UBO layout.
+  // Logarithmic depth parameters: x=near, y=far, z=factor, w=useLogDepth flag.
   logDepth: vec4<f32>,
   highlightColor: vec4<f32>,
   previousEncodedCameraHigh: vec3<f32>,
   _pad3: f32,
   previousEncodedCameraLow: vec3<f32>,
   _pad4: f32,
+  lightDirAndNormalShading: vec4<f32>,
+  mvRelativeToEye: mat4x4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -337,20 +444,13 @@ struct Uniforms {
 // layout that buildInstanceBuffer writes (10 floats per point).
 @group(1) @binding(0) var<storage, read> instanceData: array<f32>;
 @group(1) @binding(1) var<storage, read> visibleIndices: array<u32>;
-// Batch 169 - B.10 NEW-ADVANCED-MOTION-VECTORS LOD variant. Parallel
-// SSBO mirroring instanceData with the PREVIOUS frame's interleaved
-// positions, indexed identically by visibleIndices[iidx]. Same
-// 10-floats-per-point layout; only floats 0-5 (posHigh, posLow) are
-// read by the velocity VS — color/alpha are ignored. Bound at slot 2
-// alongside the regular LOD storage; the color pipeline doesn't
-// declare this binding (WGSL only requires declared bindings, the
-// BGL for both pipelines includes the slot).
+// Parallel storage buffer mirroring instanceData with the previous frame's
+// interleaved positions, indexed identically by visibleIndices[iidx] (10 floats
+// per point; floats 0-5 hold posHigh and posLow for the velocity vertex shader).
 @group(1) @binding(2) var<storage, read> prevInstanceData: array<f32>;
 
-// FEAT-GAP-09 (Batch 104) — effects + aerial-LUT at @group(2) (the
-// LOD pipeline already uses @group(0) for uniforms and @group(1) for
-// storage buffers, so effects appends at slot 2). Same truncated
-// EffectsUniforms shape as the default-path POINT_CLOUD_WGSL.
+// Shared scene effects and aerial-perspective LUT bindings at @group(2) (after
+// @group(0) uniforms and @group(1) LOD storage buffers).
 struct EffectsUniforms {
     shadowMatrix: mat4x4<f32>,
     shadowMapSize: vec2<f32>,
@@ -369,7 +469,7 @@ struct EffectsUniforms {
 @group(2) @binding(8) var atmosphereInscatterLut: texture_2d<f32>;
 @group(2) @binding(9) var atmosphereLutSampler: sampler;
 
-// C2-7 — renderer-wide log depth (Approach A); mirrors PrimitiveBasicColor.wgsl.
+// Renderer-wide logarithmic depth helpers.
 fn csm_vertexLogDepth(clipPosition: vec4<f32>, near: f32) -> f32 {
   return (clipPosition.w - near) + 1.0;
 }
@@ -409,7 +509,7 @@ fn vertexMainLOD(
   let posRTE = (positionHigh - u.encodedCameraHigh)
              + (positionLow - u.encodedCameraLow);
   let clipPos = u.mvpRelativeToEye * vec4<f32>(posRTE, 1.0);
-  // POINT-SPRITE-SHAPE — WebGL attenuation parity (see default path).
+  // WebGL attenuation parity (see default path).
   var pointSize = u.pointSizeMultiplier;
   if (u.attenuation > 0.0) {
     pointSize = min(u.attenuation / max(clipPos.w, 1.0e-6), pointSize);
@@ -422,9 +522,9 @@ fn vertexMainLOD(
   output.position = fp;
   output.color = color * u.highlightColor;
   output.pointUV = quadVertex;
-  // FEAT-GAP-09 (Batch 104) — point-center RTE for fog block.
+  // Point-center RTE position for aerial-perspective fog.
   output.worldPos = (u.modelMatrix * vec4<f32>(posRTE, 0.0)).xyz;
-  // C2-7 — log depth from the point CENTER; clamp the final clip-z when active.
+  // Logarithmic depth from the point center; clamp clip-z when active.
   output.vLogDepth = csm_vertexLogDepth(clipPos, u.logDepth.x);
   if (u.logDepth.w > 0.5) {
     output.position = csm_updatePositionDepth(output.position);
@@ -437,14 +537,49 @@ struct FragOut {
   @builtin(frag_depth) depth: f32,
 }
 
+fn pointCloudLodClipByPlanes(worldPos: vec3<f32>) -> f32 {
+  let count = min(effects.clippingPlaneCount, 8u);
+  if (count == 0u) {
+    return 1.0;
+  }
+  let isUnion = effects.clippingUnionMode == 1u;
+  var minDistance: f32 = 1.0e30;
+  var clippedCount: u32 = 0u;
+  for (var i: u32 = 0u; i < count; i = i + 1u) {
+    let eq = effects.clipPlaneEqHW[i];
+    let dist = dot(worldPos, eq.xyz) + eq.w;
+    if (dist < minDistance) {
+      minDistance = dist;
+    }
+    if (dist < 0.0) {
+      clippedCount = clippedCount + 1u;
+      if (isUnion) {
+        return -1.0;
+      }
+    }
+  }
+  if (!isUnion && clippedCount == count) {
+    return -1.0;
+  }
+  return minDistance;
+}
+
 @fragment
 fn fragmentMainLOD(input: VertexOutput) -> FragOut {
-  // POINT-SPRITE-SHAPE — solid square to match WebGL gl_Points; see
-  // fragmentMain in POINT_CLOUD_WGSL for the parity rationale.
+  // Solid square quad to match WebGL gl_Points.
   var finalColor = input.color;
 
-  // FEAT-GAP-09 (Batch 104) — Aerial-perspective fog blend. Same
-  // body as the default POINT_CLOUD_WGSL::fragmentMain.
+  if (effects.clippingPlaneCount > 0u) {
+    let clipDist = pointCloudLodClipByPlanes(input.worldPos);
+    if (clipDist < 0.0) {
+      discard;
+    }
+    if (effects.clippingEdgeWidth > 0.0 && clipDist < effects.clippingEdgeWidth) {
+      finalColor = effects.clippingEdgeColor;
+    }
+  }
+
+  // Aerial-perspective fog blend matching POINT_CLOUD_WGSL::fragmentMain.
   if (effects.atmosphereLutControl.x > 0.5) {
     let innerRadius = effects.atmosphereLutControl.y;
     let thickness = max(1.0, effects.atmosphereLutControl.z);
@@ -482,7 +617,7 @@ fn fragmentMainLOD(input: VertexOutput) -> FragOut {
     }
   }
 
-  // C2-7 — log depth when active; else the rasterizer's hyperbolic z (no-op).
+  // Write logarithmic depth when active; otherwise preserve hyperbolic z.
   var fragDepth = input.position.z;
   if (u.logDepth.w > 0.5) {
     fragDepth = csm_writeLogDepth(input.vLogDepth, u.logDepth.z);
@@ -490,13 +625,9 @@ fn fragmentMainLOD(input: VertexOutput) -> FragOut {
   return FragOut(finalColor, fragDepth);
 }
 
-// Batch 169 - B.10 NEW-ADVANCED-MOTION-VECTORS LOD velocity emission.
-// Same algorithm as the default-path vertexVelocityMain/
-// fragmentVelocityMain (Batch 168) but reads (curr, prev) positions
-// from the storage buffers instanceData/prevInstanceData indexed
-// by visibleIndices[iidx]. Quad rasterized at the CURRENT-frame
-// position so the velocity texture covers the same screen pixels the
-// LOD color pass touched.
+// GPU LOD motion-vector emission: reads current and previous positions from
+// instanceData and prevInstanceData indexed by visibleIndices[iidx] and
+// rasterizes the quad at the current-frame position.
 struct VelocityVertexOutputLOD {
   @builtin(position) position: vec4<f32>,
   @location(0) currCenterClip: vec4<f32>,
@@ -548,9 +679,7 @@ fn vertexVelocityMainLOD(
   let prevCenterClip =
     u.previousMvpRelativeToEye * vec4<f32>(prevPosRTE, 1.0);
 
-  // Rasterize quad at the current center using the existing pixel-size
-  // expansion so the velocity texture covers the same screen pixels.
-  // POINT-SPRITE-SHAPE — same attenuation clamp as vertexMainLOD.
+  // Rasterize quad at the current center with matching attenuation clamp.
   var pointSize = u.pointSizeMultiplier;
   if (u.attenuation > 0.0) {
     pointSize = min(u.attenuation / max(currCenterClip.w, 1.0e-6), pointSize);
@@ -582,5 +711,153 @@ fn fragmentVelocityMainLOD(input: VelocityVertexOutputLOD) -> @location(0) vec2<
   return curNdc - prevNdc;
 }
 `;
+
+export const POINT_CLOUD_PICK_WGSL = `
+struct VertexInput {
+  @location(0) quadVertex: vec2<f32>,
+  @location(1) positionHigh: vec3<f32>,
+  @location(2) positionLow: vec3<f32>,
+  @location(3) colorAndAlpha: vec4<f32>,
+  @location(4) pickColor: vec4<f32>,
+};
+
+struct VertexOutput {
+  @builtin(position) position: vec4<f32>,
+  @location(0) pickColor: vec4<f32>,
+  @location(1) worldPos: vec3<f32>,
+  @location(2) vLogDepth: f32,
+};
+
+struct Uniforms {
+  mvpRelativeToEye: mat4x4<f32>,
+  encodedCameraHigh: vec3<f32>,
+  _pad0: f32,
+  encodedCameraLow: vec3<f32>,
+  _pad1: f32,
+  viewportSize: vec2<f32>,
+  pointSizeMultiplier: f32,
+  attenuation: f32,
+  previousMvpRelativeToEye: mat4x4<f32>,
+  modelMatrix: mat4x4<f32>,
+  logDepth: vec4<f32>,
+  highlightColor: vec4<f32>,
+  previousEncodedCameraHigh: vec3<f32>,
+  _pad3: f32,
+  previousEncodedCameraLow: vec3<f32>,
+  _pad4: f32,
+  lightDirAndNormalShading: vec4<f32>,
+  mvRelativeToEye: mat4x4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u: Uniforms;
+
+struct EffectsUniforms {
+    shadowMatrix: mat4x4<f32>,
+    shadowMapSize: vec2<f32>,
+    shadowDarkness: f32,
+    shadowSoftShadows: f32,
+    clippingPlaneCount: u32,
+    clippingUnionMode: u32,
+    clippingEdgeWidth: f32,
+    clippingPolygonCount: u32,
+    clippingEdgeColor: vec4<f32>,
+    clipPlaneEqHW: array<vec4<f32>, 8>,
+    atmosphereLutControl: vec4<f32>,
+}
+@group(1) @binding(0) var<uniform> effects: EffectsUniforms;
+
+fn csm_vertexLogDepth(clipPosition: vec4<f32>, near: f32) -> f32 {
+  return (clipPosition.w - near) + 1.0;
+}
+fn csm_updatePositionDepth(clipPosition: vec4<f32>) -> vec4<f32> {
+  var c = clipPosition;
+  c.z = clamp(c.z / c.w, 0.0, 1.0) * c.w;
+  return c;
+}
+fn csm_writeLogDepth(d: f32, factor: f32) -> f32 {
+  return log2(d) * factor;
+}
+
+fn pointCloudPickClipByPlanes(worldPos: vec3<f32>) -> f32 {
+  let count = min(effects.clippingPlaneCount, 8u);
+  if (count == 0u) {
+    return 1.0;
+  }
+  let isUnion = effects.clippingUnionMode == 1u;
+  var minDistance: f32 = 1.0e30;
+  var clippedCount: u32 = 0u;
+  for (var i: u32 = 0u; i < count; i = i + 1u) {
+    let eq = effects.clipPlaneEqHW[i];
+    let dist = dot(worldPos, eq.xyz) + eq.w;
+    if (dist < minDistance) {
+      minDistance = dist;
+    }
+    if (dist < 0.0) {
+      clippedCount = clippedCount + 1u;
+      if (isUnion) {
+        return -1.0;
+      }
+    }
+  }
+  if (!isUnion && clippedCount == count) {
+    return -1.0;
+  }
+  return minDistance;
+}
+
+@vertex
+fn vertexPickMain(input: VertexInput) -> VertexOutput {
+  var output: VertexOutput;
+  let posRTE = (input.positionHigh - u.encodedCameraHigh)
+             + (input.positionLow - u.encodedCameraLow);
+  let clipPos = u.mvpRelativeToEye * vec4<f32>(posRTE, 1.0);
+  var pointSize = u.pointSizeMultiplier;
+  if (u.attenuation > 0.0) {
+    pointSize = min(u.attenuation / max(clipPos.w, 1.0e-6), pointSize);
+  }
+  let px = pointSize / u.viewportSize.x * clipPos.w;
+  let py = pointSize / u.viewportSize.y * clipPos.w;
+  var fp = clipPos;
+  fp.x = fp.x + input.quadVertex.x * px;
+  fp.y = fp.y + input.quadVertex.y * py;
+  output.position = fp;
+  output.pickColor = input.pickColor;
+  output.worldPos = (u.modelMatrix * vec4<f32>(posRTE, 0.0)).xyz;
+  output.vLogDepth = csm_vertexLogDepth(clipPos, u.logDepth.x);
+  if (u.logDepth.w > 0.5) {
+    output.position = csm_updatePositionDepth(output.position);
+  }
+  return output;
+}
+
+struct PickFragOut {
+  @location(0) color: vec4<f32>,
+  @builtin(frag_depth) depth: f32,
+}
+
+@fragment
+fn fragmentPickMain(input: VertexOutput) -> PickFragOut {
+  if (effects.clippingPlaneCount > 0u) {
+    if (pointCloudPickClipByPlanes(input.worldPos) < 0.0) {
+      discard;
+    }
+  }
+  var fragDepth = input.position.z;
+  if (u.logDepth.w > 0.5) {
+    fragDepth = csm_writeLogDepth(input.vLogDepth, u.logDepth.z);
+  }
+  return PickFragOut(input.pickColor, fragDepth);
+}
+`;
+
+export function preprocessPointCloudWGSL(hasAuxAttrs: boolean): string {
+  return preprocess(
+    POINT_CLOUD_WGSL,
+    0 as never,
+    0,
+    0,
+    hasAuxAttrs ? ShaderDefineExt2.POINT_CLOUD_HAS_AUX_ATTRS : 0,
+  );
+}
 
 export { getPointCloudShaderModuleCache };

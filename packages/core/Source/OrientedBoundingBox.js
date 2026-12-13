@@ -132,6 +132,13 @@ class OrientedBoundingBox {
       return result;
     }
 
+    if (
+      typeof OrientedBoundingBox._wasmFromPointsHook === "function" &&
+      OrientedBoundingBox._wasmFromPointsHook(positions, result)
+    ) {
+      return result;
+    }
+
     let i;
     const length = positions.length;
 

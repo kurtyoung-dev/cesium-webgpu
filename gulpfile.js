@@ -156,6 +156,7 @@ export async function build() {
     removePragmas: removePragmas,
     sourcemap: sourcemap,
     node: node,
+    externalWorkers: Boolean(argv["external-workers"] ?? argv.externalWorkers),
     // buildCesium regenerates the GLSL modules in the flavour converted above.
     glslMinify: minify,
   };

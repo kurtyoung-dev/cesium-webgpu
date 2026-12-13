@@ -1816,11 +1816,35 @@ test("scheduler-owned and node-owned generations are never destroyed twice", asy
 });
 
 test("renderer keeps capture publication, fail-closed instancing, context, and shadow ordering", async () => {
-  const rendererPath = resolve(
-    ENGINE_SOURCE,
-    "Renderer/WebGPU/WebGPUModelRenderer.ts",
+  const [
+    frameSetupSource,
+    hostRendererSource,
+    nodeSetupSource,
+    primPrepSource,
+    colorEmitSource,
+    derivedEmitSource,
+  ] = await Promise.all(
+    [
+      "Renderer/WebGPU/WebGPUModelFrameSetup.ts",
+      "Renderer/WebGPU/WebGPUModelRenderer.ts",
+      "Renderer/WebGPU/WebGPUModelNodeSetup.ts",
+      "Renderer/WebGPU/WebGPUModelPrimitiveResourcePrep.ts",
+      "Renderer/WebGPU/WebGPUModelPrimitiveColorAndPick.ts",
+      "Renderer/WebGPU/WebGPUModelPrimitiveDerivedAndEdges.ts",
+    ].map((relPath) => readFile(resolve(ENGINE_SOURCE, relPath), "utf8")),
   );
-  const source = await readFile(rendererPath, "utf8");
+  const primLoopAnchor =
+    "for (let primIdx = 0; primIdx < prims.length; primIdx++)";
+  const primLoopIdx = hostRendererSource.indexOf(primLoopAnchor);
+  const source = [
+    frameSetupSource,
+    hostRendererSource.slice(0, primLoopIdx),
+    nodeSetupSource,
+    hostRendererSource.slice(primLoopIdx),
+    primPrepSource,
+    colorEmitSource,
+    derivedEmitSource,
+  ].join("\n");
 
   function assertRendererContract(candidate) {
     const captureUpsert = candidate.indexOf(

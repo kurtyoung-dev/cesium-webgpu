@@ -32,7 +32,7 @@
 
 **Root cause — two faults in series, both measured.**
 
-*Fault 1 — nothing published.* `Scene.sampleHeightMostDetailed` / `clampToHeightMostDetailed` recover each point from a 1x1 offscreen ray render's depth (`PickingRayHelpers.getRayIntersection`). That render is a PICK pass, and `WebGPUSceneRendererFrustumLoop.ts:640` publishes packed pick depth only when `!picking`, so the offscreen view's `PickDepth` was never handed a texture. All 30 of the demo's `getDepth` calls on the unmodified tree read identically:
+_Fault 1 — nothing published._ `Scene.sampleHeightMostDetailed` / `clampToHeightMostDetailed` recover each point from a 1x1 offscreen ray render's depth (`PickingRayHelpers.getRayIntersection`). That render is a PICK pass, and `WebGPUSceneRendererFrustumLoop.ts:640` publishes packed pick depth only when `!picking`, so the offscreen view's `PickDepth` was never handed a texture. All 30 of the demo's `getDepth` calls on the unmodified tree read identically:
 
     30x { index: 0, offscreenView: true, hasFramebuffer: false,
           hasAsyncTexture: false, updateCount: 0, cacheStamp: -1, depth: undefined }
@@ -40,9 +40,9 @@
 
 `hasAsyncTexture: false` + `updateCount: 0` is `PickDepth.update()` never having run. `Picking.clampToHeightMostDetailed` then writes each unresolved entry back as `undefined` (upstream's documented contract) and the demo's polyline dies in `Cartesian3.pack`. `PolylineGeometry.pack` is the victim, never the cause.
 
-*Why a deterministic mechanism read as probabilistic.* Every WebGPU run lost every point; what varied was whether the demo threw before the gate read. The instrumented run rendered **21 frames in 60 s** (WebGL 275-1036) — 30 synchronous offscreen renders monopolise the main thread — and a 20 s in-page read of that run timed out, which is the sweep's HANG face. A run whose Ion tileset loads slower has not thrown yet when the gate reads, and scores PASS. The 2026-09-04 wave-end bank (`Tools/visual-regression/output/wave-end/2026-09-04/b-sandcastle2/webgpu-stdout.log:294`) records this demo PASSING on WebGPU at **frameNumber 23** (WebGL 96), and a later tip pole recorded a PASS at frameNumber 38. Both are the low-frame, not-yet-thrown shape: **that "certification" was never a working run.** The harness accepted it because it scores the demo's SYMPTOM (did it throw?) rather than the API's result, so a run that adds no entities at all throws nothing and reports green.
+_Why a deterministic mechanism read as probabilistic._ Every WebGPU run lost every point; what varied was whether the demo threw before the gate read. The instrumented run rendered **21 frames in 60 s** (WebGL 275-1036) — 30 synchronous offscreen renders monopolise the main thread — and a 20 s in-page read of that run timed out, which is the sweep's HANG face. A run whose Ion tileset loads slower has not thrown yet when the gate reads, and scores PASS. The 2026-09-04 wave-end bank (`Tools/visual-regression/output/wave-end/2026-09-04/b-sandcastle2/webgpu-stdout.log:294`) records this demo PASSING on WebGPU at **frameNumber 23** (WebGL 96), and a later tip pole recorded a PASS at frameNumber 38. Both are the low-frame, not-yet-thrown shape: **that "certification" was never a working run.** The harness accepted it because it scores the demo's SYMPTOM (did it throw?) rather than the API's result, so a run that adds no entities at all throws nothing and reports green.
 
-*Fault 2 — the wrong frustum, exposed once Fault 1 was fixed.* With a depth published and the readback serialized, all 30 points resolved but to wrong positions: 6 points ~13 m high, 24 points ~3 km out. The `[WebGPU:RayPick]` instrument showed every point reading `depth ~ 1.8e-5` and reconstructing to `distance ~ near` of its slice. Two readings settle why:
+_Fault 2 — the wrong frustum, exposed once Fault 1 was fixed._ With a depth published and the readback serialized, all 30 points resolved but to wrong positions: 6 points ~13 m high, 24 points ~3 km out. The `[WebGPU:RayPick]` instrument showed every point reading `depth ~ 1.8e-5` and reconstructing to `distance ~ near` of its slice. Two readings settle why:
 
 - Only **2 distinct depth values** appeared across 30 points whose true distances span ~20 m; they differ by exactly `1/16581375`, one unit of the RGBA8 pack's blue byte.
 - The page-side census of `UniformState.updateFrustum` during the pick render recorded three calls: `(0.1, 5e8)`, `(0.1, 5e8)`, then the slice `(8986.75, 9110.80)` — and the projection depth row that was actually rasterised, `p10 = -2.0000000004e-9, p14 = -2.0000000004e-10`, inverts to `near 0.1 / far 5e8`, i.e. the CAMERA's frustum, not the slice's.
@@ -143,16 +143,16 @@ wall to whatever they were actually hunting.
 **What happened.** The C12-31 sky-aureole fix was split across two adjacent mainline
 commits, 38 seconds apart, and the split cuts through a call/definition pair:
 
-| commit | batch | carries |
-|---|---|---|
-| `e748181065` | 785 | **Every C12-31 engine edit** — both GLSL **call sites**, the WGSL twin (`SkyAtmosphere.wgsl` `isLegacyOverhead`), the public enum member `DynamicAtmosphereLightingType.LEGACY_OVERHEAD = 3`, `Atmosphere.js`, `SkyAtmosphere.js`, `WebGPUSkyAtmosphereRenderer.js`, `WebGPUAtmosphereUniforms.ts`, `getDynamicAtmosphereLightDirection.glsl`, `Model/AtmosphereStageFS.glsl`. Its subject names only C13-06 / C13-07; its body never mentions C12-31. |
-| `34965a2b21` | 786 | Exactly 4 files: the **builtin definition** `Builtin/Functions/getSkyAtmosphereLightDirection.glsl` (+63), `probe-sky-aureole-anchor.mjs`, `sky-light-direction.spec.mjs`, and the C12 queue doc. Its message describes the WGSL twin and the enum — content that is in its PARENT. |
+| commit       | batch | carries                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------ | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `e748181065` | 785   | **Every C12-31 engine edit** — both GLSL **call sites**, the WGSL twin (`SkyAtmosphere.wgsl` `isLegacyOverhead`), the public enum member `DynamicAtmosphereLightingType.LEGACY_OVERHEAD = 3`, `Atmosphere.js`, `SkyAtmosphere.js`, `WebGPUSkyAtmosphereRenderer.js`, `WebGPUAtmosphereUniforms.ts`, `getDynamicAtmosphereLightDirection.glsl`, `Model/AtmosphereStageFS.glsl`. Its subject names only C13-06 / C13-07; its body never mentions C12-31. |
+| `34965a2b21` | 786   | Exactly 4 files: the **builtin definition** `Builtin/Functions/getSkyAtmosphereLightDirection.glsl` (+63), `probe-sky-aureole-anchor.mjs`, `sky-light-direction.spec.mjs`, and the C12 queue doc. Its message describes the WGSL twin and the enum — content that is in its PARENT.                                                                                                                                                                    |
 
 **The failure at 785, mechanism by mechanism.**
 
 1. `SkyAtmosphereVS.glsl:42` and `SkyAtmosphereFS.glsl:107` call
    `czm_getSkyAtmosphereLightDirection(...)` **unconditionally inside `main()`** —
-   the VS call sits *above* the `#ifndef PER_FRAGMENT_ATMOSPHERE` block, so there is
+   the VS call sits _above_ the `#ifndef PER_FRAGMENT_ATMOSPHERE` block, so there is
    no preprocessor guard on either.
 2. `git grep "vec3 czm_getSkyAtmosphereLightDirection" e748181065 -- .` returns
    **empty**. The definition exists nowhere in that tree, and neither
@@ -174,7 +174,7 @@ commits, 38 seconds apart, and the split cuts through a call/definition pair:
 default Viewer on **WebGL**. `SkyAtmosphere.js` sets `show = true` and the per-vertex
 path is the default whenever a globe is visible, so the sky program compiles on frame
 1 and throws. `git rev-list --first-parent` places 786 and 785 adjacent on mainline,
-so `git bisect` *will* land there.
+so `git bisect` _will_ land there.
 
 **Scope — read this before concluding anything.**
 
@@ -194,13 +194,14 @@ treats a sky-program compile failure at that one commit as untestable. Do **not*
 file a WebGL sky-atmosphere regression against 785.
 
 **Lesson (generalizable).** A commit split must never separate a shader **call site**
-from its **builtin definition**, because the missing half fails *silently at
-injection time* — `ShaderSource` skips unknown `czm_` tokens without a warning — and
+from its **builtin definition**, because the missing half fails _silently at
+injection time_ — `ShaderSource` skips unknown `czm_` tokens without a warning — and
 only surfaces one layer down as an opaque driver compile error. The same shape
 applies to any generated registry populated by a disk glob: checking out an earlier
-commit *removes* the artifact that was masking the gap locally, so the defect is
+commit _removes_ the artifact that was masking the gap locally, so the defect is
 strictly invisible until someone bisects. Split commits along the seams of the
 dependency graph, not along the seams of the review narrative.
+
 ## Batch 867-Bug-1 — NEW-WEBGPU-FOG-MS-STALE-EXTINCTION-COPY: Batch 843 re-derived the ground-fog peak extinction at ONE of its two consumers, so the multi-scattering optical-depth scale conditioned itself against a 16.3x-too-small number (2026-08-07)
 
 **Files.** `packages/engine/Source/Renderer/WebGPU/WebGPUVolumetricFogRenderer.ts`,
@@ -214,7 +215,11 @@ lines further down, kept a private copy of the refuted literal:
 
 ```js
 const msGroundPeak = groundFogActive ? 1.2e-4 * groundFogIntensity : 0.0;
-const msBaseDensity = Math.max(fogMasterOn ? (vf?.density ?? 1.0) : 0.0, msGroundPeak, 1e-4);
+const msBaseDensity = Math.max(
+  fogMasterOn ? (vf?.density ?? 1.0) : 0.0,
+  msGroundPeak,
+  1e-4,
+);
 r.paramsData[122] = 3.0 / msBaseDensity;
 ```
 
@@ -396,10 +401,10 @@ resets it before treating a zero as a finding. And a threshold expressed as an a
 > **Heading corrected 2026-08-07 (docs-reconciliation pass): this section was
 > originally headed "Batch 845", which is wrong.** Every file in the **Files**
 > block below shipped in **Batch 850 (`c178510469`)** — `git log -S "the 10x
-> magnitude gap was a unit error"` attributes this text to that commit, and its
+magnitude gap was a unit error"` attributes this text to that commit, and its
 > name-status carries all six. **Batch 845 (`c5c5be0a4a`) is docs-only — `1 file
-> changed`, `migration_doc/DEFERRED_WORK.md`** — and shipped none of them. The
-> only thing that legitimately belongs to 845 is the *measurement run* that opened
+changed`, `migration_doc/DEFERRED_WORK.md`** — and shipped none of them. The
+> only thing that legitimately belongs to 845 is the _measurement run_ that opened
 > the sibling shadow finding above. A session running `git show` or
 > `git log --grep 'Batch 845'` to recover this rationale would land on a
 > documentation-only commit and conclude the fix was missing or reverted.
@@ -423,7 +428,7 @@ the probe's exact camera and see whether the twin predicts 3.6 or 40.
 
 1. **Unit error in the derivation.** "~40 counts" is `(1 - T) x sceneLuminance`,
    the attenuation half of `scene x T + inScatter` — a magnitude that on its own
-   is a *darkening*. The probe scores the signed composite change,
+   is a _darkening_. The probe scores the signed composite change,
    `(fogLuminance - sceneLuminance) x (1 - T)`. Corrected, the prediction is
    **+34.9 counts**. The two being numerically close is why it survived review.
 2. **The band model's vertical FOV was wrong.** It used 60 deg; Cesium applies
@@ -657,16 +662,16 @@ were painted too but are sub-pixel vertical slivers at this camera.
 
 Three further measurements pin the mechanism with no room left for an alternative:
 
-* **The colour switches at the tile COLUMN boundary.** Streak pixels left of x=560 are RED
+- **The colour switches at the tile COLUMN boundary.** Streak pixels left of x=560 are RED
   (101 px) and right of it BLUE (24 px). x=560 is lon −104.0625, the level-6 column boundary
   separating the tile holding the red meridian (lon −105) from the tile holding the blue one
   (lon −104). Each tile painted its own first segment's material — which is what "the distance
   test collapsed to 0, so the loop's first iteration wins" produces, and nothing else does.
-* **The composite alphas are MSAA coverage, not a partial hit.** The streak pixels decode
+- **The composite alphas are MSAA coverage, not a partial hit.** The streak pixels decode
   exactly as an OPAQUE line colour resolved at 1/4 and 2/4 sample coverage over the terrain
   (base 64,64,64 → 112,48,48 and 159,32,32). The fragments were fully painted; only the thin
   skirt sliver's coverage made them faint.
-* **The artifact is only reachable through the zero-matrix branch.** A determinant that is small
+- **The artifact is only reachable through the zero-matrix branch.** A determinant that is small
   but ≥ 1e-20 makes `invDet` enormous, so the measured distance is enormous and nothing paints.
   The streaks existing at all proves `abs(det) < 1.0e-20` on those fragments.
 
@@ -799,16 +804,16 @@ mentions a datum/tide token). The exaggeration map is applied LAST because lane 
 measured the terrain lid itself moving under it (India −104 m → −313 m at scale 3.0, exactly
 `(h−0)·3`); composing the other way would re-open the plateau at scale > 1.
 
-*New:* `Core/GeoidUndulationGrid.js` (bundled 0.5° EGM2008 grid, 508 KiB int16 cm, lazily fetched),
+_New:_ `Core/GeoidUndulationGrid.js` (bundled 0.5° EGM2008 grid, 508 KiB int16 cm, lazily fetched),
 `Core/VerticalDatum.js` (`AUTO`/`ELLIPSOID`/`GEOID` + the terrain-provider derivation), `Core/TideModel.js`
 (equilibrium tide, ruling T1), `Tools/build-geoid-undulation-grid.mjs` (reproducible bake from the
 NGA 2.5′ public-domain grid).
-*Changed:* `Scene/OceanSurfacePrimitive.js`, `Scene/GlobeWaterOcean.js`, `Scene/GlobeWater.js`.
-*Default-ON.* This is correctness containment, not a feature toggle — anchoring at ellipsoidal 0 over
+_Changed:_ `Scene/OceanSurfacePrimitive.js`, `Scene/GlobeWaterOcean.js`, `Scene/GlobeWater.js`.
+_Default-ON._ This is correctness containment, not a feature toggle — anchoring at ellipsoidal 0 over
 orthometric terrain was wrong, and `oceanVerticalDatum = "ELLIPSOID"` restores the old anchor for
 anyone who needs it. The off-contract is EXACT: with the datum resolved to ELLIPSOID and the tide off,
 the offset is `0`, not "small" (spec-pinned with `===`).
-*Acceptance:* `probe-ocean-tide-datum.mjs` lane (a) re-measures both halves in one run;
+_Acceptance:_ `probe-ocean-tide-datum.mjs` lane (a) re-measures both halves in one run;
 `ocean-tide-datum.spec.mjs` pins the grid, the model, the composition order and the off-contract.
 
 ## C12 moon wave — sky-wash + Lommel-Seeliger + opposition surge (2026-07-24, C12-30 remainder / C12-20 / C12-23)
@@ -821,12 +826,12 @@ stay bright and properly phase-lit. All three items land on BOTH backends in loc
 the C12 exit gate forbids new single-backend default-ON celestial multipliers).
 
 **C12-30 remainder — in-scattering sky-wash.**
-*Cause:* the opaque moon disc draws OVER the sky-atmosphere shell (EnvironmentRenderer.js executes
+_Cause:_ the opaque moon disc draws OVER the sky-atmosphere shell (EnvironmentRenderer.js executes
 moonCommand after skyAtmosphereCommand; same ordering on WebGPU), so disc pixels lose the
 in-scattered sky radiance their neighbors keep. Extinction alone (`disc × T`, NS-MOON-ATMOSPHERE-
 EXTINCTION/C9-06) can only DARKEN the disc — the daytime moon was `T·moon` against a bright sky:
 a dark cutout. The correct radiative-transfer composite is `disc = disc × T + inscatter`.
-*Fix:* new CPU integral `computeAtmosphereInscatter` (+ exact-input cached wrapper) in
+_Fix:_ new CPU integral `computeAtmosphereInscatter` (+ exact-input cached wrapper) in
 `Scene/computeAtmosphereExtinction.js`, beside its multiplicative twin. It ports the sky shader's
 OWN single-scattering model (AtmosphereCommon.glsl `computeScattering`/`computeAtmosphereColor`):
 same 111 km shell, same Rayleigh/Mie coefficients + scale heights from `frameState.atmosphere`,
@@ -844,11 +849,11 @@ EllipsoidFS.glsl) and the WGSL pack (`inscatter` UB member; `mixed.rgb * u.extin
 u.inscatter`). Toggle: `atmosphericConditions.lighting.enableMoonSkyWash` (default ON).
 
 **C12-20 — Lommel-Seeliger reflectance.**
-*Cause:* the moon was a pure Lambert sphere (`specularStrength = 0`), so the full moon rendered as
+_Cause:_ the moon was a pure Lambert sphere (`specularStrength = 0`), so the full moon rendered as
 a limb-darkened ball; the real full moon is famously flat because regolith reflectance follows
 Lommel-Seeliger `I ∝ μ0/(μ0+μ)` (Fairbairn 2005; Hapke, Theory of Reflectance Spectroscopy),
 which is ≈1 across the whole disc at opposition (μ0 ≈ μ).
-*Fix:* per the queue row, `2·μ0/(μ0+μ+1e-4)` (normalized to Lambert's sub-solar peak) replaces the
+_Fix:_ per the queue row, `2·μ0/(μ0+μ+1e-4)` (normalized to Lambert's sub-solar peak) replaces the
 Lambert term when enabled — character-identical formula in `EllipsoidFS.glsl` (`LUNAR_BRDF`
 define, respects ONLY_SUN_LIGHTING) and `Moon.wgsl` (runtime `lunarBRDF` uniform flag — no
 ShaderDefine bit; the lo registry is exhausted and C12 exit criteria mandate runtime uniforms).
@@ -856,11 +861,11 @@ Diffuse-only by design (no specular lobe on regolith). Toggle:
 `atmosphericConditions.lighting.enableLunarBRDF` (default ON).
 
 **C12-23 — opposition surge.**
-*Cause:* disc-integrated lunar brightness rises >40% between phase angles 4° and 0° (Buratti,
+_Cause:_ disc-integrated lunar brightness rises >40% between phase angles 4° and 0° (Buratti,
 Hillier & Wang 1996, Clementine) — beyond Lambert or Lommel-Seeliger. Note LS alone gives a
 full:quarter ratio of only ~2.65:1 (Φ_LS(90°) ≈ 0.377), so the G4 moon gate (">3:1 Lambertian")
 is only exceeded by LS + surge together: 2.65 × 1.6/1.005 ≈ 4.2:1.
-*Fix:* new `Scene/computeLunarOppositionSurge.js` — Hapke (1986) SHOE form
+_Fix:_ new `Scene/computeLunarOppositionSurge.js` — Hapke (1986) SHOE form
 `B(α) = 1 + B0/(1 + tan(α/2)/h)` with B0 = 0.6, h = tan(0.5°) ≈ 0.00873, giving
 B(0)/B(4°) ≈ 1.43 (spec-pinned ≥ 1.4) and <1% effect by α = 90°. Computed once per frame on the
 CPU from the true Sun–Moon–observer angle (α is constant across the distant disc — zero per-pixel
@@ -886,7 +891,8 @@ orchestrator runs Edge). `npx tsc --noEmit` clean; `moon-phase-gate.spec.mjs` st
 `Scene/computeLunarOppositionSurge.js` (new), `Scene/Moon.js`, `Scene/EllipsoidPrimitive.js`,
 `Scene/FrameState.js`, `Scene/AtmosphericConditions.js`, `Shaders/EllipsoidFS.glsl`,
 `Shaders/WebGPU/Environment/Moon.wgsl`, `Renderer/WebGPU/WebGPUEnvironmentRenderer.js`, new probe
-+ spec, `DEBUGGING_GUIDE.md`, `FEATURE_INVENTORY.md`, C12 queue rows.
+
+- spec, `DEBUGGING_GUIDE.md`, `FEATURE_INVENTORY.md`, C12 queue rows.
 
 ---
 
@@ -1211,7 +1217,7 @@ reachable when the gate is flipped, it does NOT change the default.
 
 1. `WebGPUOIT.getAccumulationPassDescriptor` built an INVALID depth attachment — `depthReadOnly:true`
    alongside `depthLoadOp/depthStoreOp` (mutually exclusive) and the stencil aspect of the
-   `depth24plus-stencil8` target unhandled → *"depth stencil attachment must encompass all aspects"*
+   `depth24plus-stencil8` target unhandled → _"depth stencil attachment must encompass all aspects"_
    validation error every frame. Fixed to `depthReadOnly:true` + `stencilReadOnly:true`, no
    loadOp/storeOp.
 2. `WebGPUSceneRendererTranslucentPass.executeTranslucentPass` passed `context._depthStencilView` (the
@@ -1251,7 +1257,7 @@ lands in `Pass.TRANSLUCENT`; no primitive/model/collection produces `_shaderCode
 intersections (OIT genuinely active on WebGL); WebGPU default vs WebGL-off 0.69% (sorted≈sorted);
 `CesiumDebug.webgpuOIT(true)` flips the gate (requested/capable/safetyGate true) with 0
 device/validation errors but reports `active=false` and stays pixel-identical to the WebGPU default
-(parity vs WebGL-OIT-on 10.33% — WebGPU keeps the OIT-*off* look); a synthetic splat with
+(parity vs WebGL-OIT-on 10.33% — WebGPU keeps the OIT-_off_ look); a synthetic splat with
 `_webgpuOITEnabled`+`_splatOITDeferral` armed never sets `_webgpuOITActiveThisFrame`;
 `webgpuOIT(false)` restores within the dither noise floor. PNGs read (WebGL-on desaturated WBOIT
 deep-overlap vs WebGL-off saturated sorted; WebGPU on≡default≡WebGL-off). Perf spot: OIT-on ≈ OIT-off
@@ -1293,20 +1299,21 @@ evidence doc; docs (DEBUGGING_GUIDE, FEATURE_INVENTORY, DEFERRED_WORK, QUEUE C10
 
 ## C10-10-SHADOW-CAST-SINGLE-SWEEP — fold shadow cast-candidate collection into the single PVS walk, killing the second full-`commandList` sweep per shadow map per frame (2026-07-18, Campaign 10 W1 R1)
 
-**Symptom / finding (register S1-2 / deep-dive §1 secondary):** with shadows enabled, the frame builds the per-cascade cast lists with a **second full-`commandList` sweep per shadow map** — `SceneRenderer.insertShadowCastCommands` iterated the *entire* `frameState.commandList`, re-ran `scene.updateDerivedCommands(command)` on every command, allocated a `shadowedPasses = [GLOBE, CESIUM_3D_TILE, OPAQUE, TRANSLUCENT]` literal per call, `.includes`-scanned each command's pass, then light-frustum + per-cascade `isVisible`-culled. This duplicated the walk the PVS pass (`View.createPotentiallyVisibleSet`) already makes over the same list — the PVS loop already visits every command, camera-culls, and (for camera-visible commands) calls `updateDerivedCommands` via `insertIntoBin`. Cost (shadows on, 1 CSM map, N = 3–5k commands): N `updateDerivedCommands` + N `.includes` + N light-frustum tests + (casters × up to 4 cascades) `isVisible` per frame — an O(N × cascades) sweep on scenes already CPU-bound. **PRE evidence** (new `Tools/visual-regression/probe-c10-10-shadow-single-sweep.mjs`, shadowed CSM wall + off-camera box scene): N(commandList)=17–18, K(casters)=2, maps=1, cascades=4, `camInvisCasters=1` (an off-camera caster the camera frustum culls).
+**Symptom / finding (register S1-2 / deep-dive §1 secondary):** with shadows enabled, the frame builds the per-cascade cast lists with a **second full-`commandList` sweep per shadow map** — `SceneRenderer.insertShadowCastCommands` iterated the _entire_ `frameState.commandList`, re-ran `scene.updateDerivedCommands(command)` on every command, allocated a `shadowedPasses = [GLOBE, CESIUM_3D_TILE, OPAQUE, TRANSLUCENT]` literal per call, `.includes`-scanned each command's pass, then light-frustum + per-cascade `isVisible`-culled. This duplicated the walk the PVS pass (`View.createPotentiallyVisibleSet`) already makes over the same list — the PVS loop already visits every command, camera-culls, and (for camera-visible commands) calls `updateDerivedCommands` via `insertIntoBin`. Cost (shadows on, 1 CSM map, N = 3–5k commands): N `updateDerivedCommands` + N `.includes` + N light-frustum tests + (casters × up to 4 cascades) `isVisible` per frame — an O(N × cascades) sweep on scenes already CPU-bound. **PRE evidence** (new `Tools/visual-regression/probe-c10-10-shadow-single-sweep.mjs`, shadowed CSM wall + off-camera box scene): N(commandList)=17–18, K(casters)=2, maps=1, cascades=4, `camInvisCasters=1` (an off-camera caster the camera frustum culls).
 
-**Root cause:** cast-candidate *collection* was a separate pass over the command list rather than folded into the single walk the frame already pays for.
+**Root cause:** cast-candidate _collection_ was a separate pass over the command list rather than folded into the single walk the frame already pays for.
 
 **Fix (backend-agnostic, Scene/View — above the WebGL/WebGPU split; JS-only):** collect a per-frame **caster sublist** during the PVS walk and iterate only that in the cast build.
+
 - `View.js` — module-scope `isShadowedPass[]` lookup (O(1) pass test, replaces the per-call array + `.includes`); persistent `this._shadowCasters` reset by length each PVS (T-5/T-6). In `createPotentiallyVisibleSet`, once `pass` is known: `isCaster = shadowsEnabled && command.castShadows === true && isShadowedPass[pass] === true` (matches the old `!castShadows || !includes` gate exactly — `castShadows` is a strict boolean flag getter). Camera-**INVISIBLE** casters (before the camera-cull `continue`, INV-1) get `scene.updateDerivedCommands(command)` at collection — their ONLY cast-derived-command build site (INV-2 / Trap T-1: `insertIntoBin` never runs for them, so without this the WebGL dispatch reads `derivedCommands.shadows` = undefined → lost/crashed off-screen shadow). Camera-**VISIBLE** and **no-BV** casters push-only (Trap T-2/T-4: `insertIntoBin` builds their derived command — a second call would re-clone every re-dirtied globe caster). Publish `shadowState.casterCommands = shadowCasters` in the `shadowsEnabled` block; `= undefined` when shadows off (Trap T-5).
 - `SceneRenderer.js` — `insertShadowCastCommands(scene, casters, shadowMap)` now iterates the sublist doing ONLY the light-frustum `isVisible` + per-cascade/point-light split (INV-3). Removed: the full-`commandList` scan, per-command `updateDerivedCommands`, the `shadowedPasses` literal, the `.includes`. `executeShadowMapCastCommands` reads `shadowState.casterCommands` with a `!defined` conservative no-op guard.
 - `FrameState.js` — `shadowState.casterCommands` slot + typedef.
 
-**Why order is safe:** `updateShadowMaps` (which bumps `shadowState.lastDirtyTime`) runs BEFORE PVS (`ViewportExecutor.updateAndRenderPrimitives`), so the cast derived commands `insertIntoBin`/collection build *during* PVS see this frame's finalized shadow state — identical to what the old post-PVS `insertShadowCastCommands` built. Output (`passes[].commandList` + each command's `derivedCommands.shadows`) is byte-identical; only *how* the caster set is gathered changed.
+**Why order is safe:** `updateShadowMaps` (which bumps `shadowState.lastDirtyTime`) runs BEFORE PVS (`ViewportExecutor.updateAndRenderPrimitives`), so the cast derived commands `insertIntoBin`/collection build _during_ PVS see this frame's finalized shadow state — identical to what the old post-PVS `insertShadowCastCommands` built. Output (`passes[].commandList` + each command's `derivedCommands.shadows`) is byte-identical; only _how_ the caster set is gathered changed.
 
 **Verification (probe-first, both backends):** **POST** `probe-c10-10-shadow-single-sweep` OVERALL PASS all 3 cells (WebGPU-CSM / WebGPU-single / WebGL): `setEqual = true` (the folded `casterCommands` set === the set the old full-`commandList` scan would produce, compared by **object reference** in-probe — the tightest fold-parity oracle); `camInvisInSublist === camInvisCasters === 1` (INV-1 off-camera caster preserved through the fold); WebGPU-CSM `castDispatches = 292`; umbra byte-identical PRE↔POST (WebGPU-CSM 25,192 / WebGPU-single 876 / WebGL 28,485); **scene-ROI pixel diff PRE↔POST = 0** (sharp raw-decode; the only PRE↔POST delta is the bottom Cesium-credits DOM strip y696–717, which drifts across page loads), PNGs read — the wall casts the same shadow on both backends. 0 device errors. `probe-csm-cast-dispatch` PASS, `probe-csm-soft-shadow` PASS (PCF parity 1.24×). `probe-contact-shadows` is N/A (screen-space `WebGPUContactShadowsEffect`; does not use `insertShadowCastCommands`). Regression: `probe-frustum-count-3d` PASS (WebGPU=WebGL=1 at all altitudes, sky-only fallback intact — **C10-01 preserved byte-for-byte**), capture-and-diff globe-default crossBackend 0.43% (band 0.43–0.77), `probe-camera-track` 9/9 PASS (meanDiff 0.017%, maxDiff 0.08%, 0 errors both backends). Gates: eslint + `tsc --noEmit` + `gulp build` clean.
 
-**Perf (honest — temp in-build on/off/restored A/B oracle, removed before final):** named-stage cast-BUILD CPU (candidate collection, GPU dispatch excluded) on a WebGPU CSM caster-grid, folded (ON) vs pre-fold full-scan (OFF), counterbalanced reps. N=294/K=256: OLD mean 0.143 ms vs NEW 0.145 ms (flat, below the browser 0.1 ms `performance.now()` clamp). N=1194/K=1156: OLD mean 0.573 ms vs NEW 0.560 ms (**2.2% mean**), p95 within one timer quantum. **Banner NOT claimed** — below the ≥5% p95 / >3× noise bar on achievable offline scenes: these grids have K≈N + static casters, so the eliminated redundant `updateDerivedCommands` is a cheap dirty-check early-return; the dramatic win the register describes needs N≫K with globe/tile casters that re-dirty every frame (Trap T-2), which offline scenes here don't carry — exactly the queue's "default benchmark has no casters" caveat. Default no-shadow route is a structural no-op (collection guarded on `shadowsEnabled`) → whole-route CPU-p95 delta = 0 (INV-5). Truthful miss + green mechanics = VALID COMPLETE. **Follow-up (Principle 9):** a truly *revision-maintained* (rebuilt-only-on-change) sublist depends on a retained command list above the split (S1-6, un-owned next-campaign seed) — out of scope; the single-sweep fold is the achievable win.
+**Perf (honest — temp in-build on/off/restored A/B oracle, removed before final):** named-stage cast-BUILD CPU (candidate collection, GPU dispatch excluded) on a WebGPU CSM caster-grid, folded (ON) vs pre-fold full-scan (OFF), counterbalanced reps. N=294/K=256: OLD mean 0.143 ms vs NEW 0.145 ms (flat, below the browser 0.1 ms `performance.now()` clamp). N=1194/K=1156: OLD mean 0.573 ms vs NEW 0.560 ms (**2.2% mean**), p95 within one timer quantum. **Banner NOT claimed** — below the ≥5% p95 / >3× noise bar on achievable offline scenes: these grids have K≈N + static casters, so the eliminated redundant `updateDerivedCommands` is a cheap dirty-check early-return; the dramatic win the register describes needs N≫K with globe/tile casters that re-dirty every frame (Trap T-2), which offline scenes here don't carry — exactly the queue's "default benchmark has no casters" caveat. Default no-shadow route is a structural no-op (collection guarded on `shadowsEnabled`) → whole-route CPU-p95 delta = 0 (INV-5). Truthful miss + green mechanics = VALID COMPLETE. **Follow-up (Principle 9):** a truly _revision-maintained_ (rebuilt-only-on-change) sublist depends on a retained command list above the split (S1-6, un-owned next-campaign seed) — out of scope; the single-sweep fold is the achievable win.
 
 **Files modified:** `packages/engine/Source/Scene/View.js`, `packages/engine/Source/Scene/SceneRenderer.js`, `packages/engine/Source/Scene/FrameState.js`; new `Tools/visual-regression/probe-c10-10-shadow-single-sweep.mjs`.
 
@@ -1320,7 +1327,7 @@ evidence doc; docs (DEBUGGING_GUIDE, FEATURE_INVENTORY, DEFERRED_WORK, QUEUE C10
 
 **Fix (three renderers, JS/TS-only, zero shader/pipeline/RTE/layout change):** revision-skip + GPU self-copy for the identity case. Each cache gains a monotonic `instanceDataRevision` bumped at the single `instanceBuffer`/`splatBuffer` content-write (rebuild) site, and a resident `prevBufferRevision` (= the revision whose bytes reside in the prev buffer). The prev-upload block becomes three-branch: (1) **identity** (`prevData === currData` → static) — if `prevBufferRevision !== instanceDataRevision`, seed once via `copyBufferToBuffer(instanceBuffer → prevBuffer)` (the identical bytes already live on the GPU) and record the revision, else do NOTHING; (2) **animated distinct-array** (`prevData !== currData`, sufficient size) — the existing `writeBuffer(prevSrc)` unchanged, reset resident marker; (3) **first-frame / count-change seed** — the existing GPU copy unchanged, reset marker. On every prev-buffer realloc (grow) the resident marker is reset to `undefined` (T-4). `WebGPUPointCloudRenderer.ts` handles BOTH the default VB path (`attachPointCloudVelocityCommand`) and the LOD storage path (`attachLODPointCloudVelocityCommand`, own `lodPrevBufferRevision`); `instanceBuffer` is written ONLY at the rebuild site (the LOD path uploads positions to the LOD processor's own buffers, so one bump site covers both — T-3). Private mid-frame submit left alone (FAR-200 is a separate concern).
 
-**COPY_SRC enabling flag (necessary, in-scope):** the point-cloud and cloud `instanceBuffer`s were created `VERTEX | COPY_DST` — no `COPY_SRC` — so the *pre-existing* seed `copyBufferToBuffer(instanceBuffer → prev)` was latent-broken (it only ever ran on the first-TAA-frame or a count-change, and TAA defaults off, so it was never exercised). The identity-seed now hits `copyBufferToBuffer` reliably, so `COPY_SRC` was added to both `buildInstanceBuffer` usages (the splat renderer already had it for exactly this reason). Benign flag addition; no content/behavior change.
+**COPY_SRC enabling flag (necessary, in-scope):** the point-cloud and cloud `instanceBuffer`s were created `VERTEX | COPY_DST` — no `COPY_SRC` — so the _pre-existing_ seed `copyBufferToBuffer(instanceBuffer → prev)` was latent-broken (it only ever ran on the first-TAA-frame or a count-change, and TAA defaults off, so it was never exercised). The identity-seed now hits `copyBufferToBuffer` reliably, so `COPY_SRC` was added to both `buildInstanceBuffer` usages (the splat renderer already had it for exactly this reason). Benign flag addition; no content/behavior change.
 
 **INV-3 velocity byte-identical:** for static content geometry velocity = 0 in both PRE and POST by construction — the identity-seed copies the same `instanceBuffer` bytes that `writeBuffer(prevSrc = instanceData)` uploaded, so prev ≡ curr either way; camera-induced velocity (via `previousViewProjection`) is untouched. Rendering unchanged (bright cloud px 174,629 → 174,749; the delta is the mutation-test moving one cloud).
 
@@ -1485,7 +1492,7 @@ empty-scene byte-identity, remain green.
 
 **Files affected:** `packages/engine/Source/Renderer/WebGPU/WebGPUClippingPlaneCollection.ts`, `packages/engine/Source/Scene/Model/Model.js`, `packages/engine/Source/Shaders/WebGPU/Model/ModelPBRComplete.wgsl`.
 
-**Symptom:** `model.clippingPlanes = new ClippingPlaneCollection({ planes: [new ClippingPlane(new Cartesian3(1,0,0), 0)] })` clipped the correct half on WebGL but had **no visible effect on WebGPU** — the full model rendered. (A position-independent plane such as `normal=(0,0,0), distance=-1` *did* clip everything, proving the bind-group wiring + `modelClipByPlanes` discard were live; only the position-dependent test was wrong.)
+**Symptom:** `model.clippingPlanes = new ClippingPlaneCollection({ planes: [new ClippingPlane(new Cartesian3(1,0,0), 0)] })` clipped the correct half on WebGL but had **no visible effect on WebGPU** — the full model rendered. (A position-independent plane such as `normal=(0,0,0), distance=-1` _did_ clip everything, proving the bind-group wiring + `modelClipByPlanes` discard were live; only the position-dependent test was wrong.)
 
 **Root cause:** `updateWebGPUClippingPlanes` bakes the per-plane eye-space equation on the CPU using **only** `uniformState.inverseViewTranspose` (world→eye). That is correct for the **globe** (planes are authored in world/ECEF space) but wrong for a **Model**: a model's clipping planes are authored in **model-local** space and must be taken `model-local → world → eye`. WebGL does exactly that per-fragment via `model._clippingPlanesMatrix = inverseTranspose(view3D · referenceMatrix · clippingPlanes.modelMatrix)` (`Model.updateReferenceMatrices`) fed to `czm_transformPlane`. The WebGPU packer skipped the `referenceMatrix · collection.modelMatrix` factor entirely, so the plane `(1,0,0,0)` in the model's ENU frame was treated as an ECEF plane and clipped nothing in view.
 
@@ -1518,10 +1525,12 @@ empty-scene byte-identity, remain green.
 **Item:** Atmospheric Effects Phase E (wiring slice) — drive `effects.precipitation` into the existing `WebGPUWeatherRenderer`. While wiring it I found the renderer was effectively dormant: the GPU compute simulation ran every frame, but NO particles were ever drawn.
 
 **Root cause (two stacked bugs):**
+
 1. **Control-surface disconnect.** The env-effects dispatch (`WebGPUSceneRendererEnvironmentalEffects.ts`) passed `scene` directly as the 3rd arg to `updateWeatherParticles(context, frameState, weatherConfig)`. The renderer reads its config off that object (`weatherConfig.enabled/type/intensity/…`), but `scene` has NO `.enabled`/`.type`/`.intensity` — only the flat `_enableWeather`/`weatherType`/`weatherIntensity` fields (the `atmosphericConditions.weather` facade writes those). So `weatherConfig.type`/`intensity`/`wind` silently fell back to defaults and `weatherConfig.enabled` was `undefined`.
 2. **Render half never reached + 2-target pipeline.** Env effects run AFTER post-process (Batch 127); the post-frustum chain ENDS the active render pass before the chain runs (the snapshot `copyTextureToTexture` at `WebGPUSceneRendererPostFrustumChain.ts:255` fires whenever any env effect — including weather — is enabled). So `context.currentRenderPassEncoder` was null in the weather block and the render half was skipped (`renderInitialized` stayed false forever). Even once forced to run, the weather render pipeline used `makeSceneFBTargets(...)` which (MRT mode on globally) produced a 2-target `[bgra8unorm, rgba16float]` descriptor — incompatible with the 1-attachment canvas default pass → "Attachment state not compatible" validation error.
 
 **Fix:**
+
 - Dispatch builds a real `CesiumWeatherConfig` from the flat `scene.weather*` fields (`buildWeatherConfig`), mapping the numeric `weatherType` → renderer string. These are the SAME fields the facade writes and the 417a auto-master pushes → one control surface for manual + automatic precip.
 - Weather render half resumes the default canvas pass (`context.resumeDefaultRenderPass()`, loadOp:"load") when no pass is active, and draws the particles on top of the post-processed scene.
 - Weather render pipeline now declares a SINGLE canvas-format alpha-over target (not the scene-FB MRT layout); format keys off `presentationFormat` (canvas) not `scenePipelineFormat` (HDR scene FB).
@@ -1545,7 +1554,7 @@ empty-scene byte-identity, remain green.
 
 **Verification (`probe-cloud-volumetric-parity.mjs`, PNGs READ):** WebGPU filled-px **7746 → 1947 vs WebGL 1797 (4.3× → 1.08×)**, area ratio **2.41× → 0.99×**; the WebGL and WebGPU clouds are now visually near-identical (same ~63 px grainy core, same deterministic specks). Didn't-break: probe-cloud-property-edit PASS; probe-collections-regression cloud gate re-baselined 100→50 (the 3 small clouds now correctly render ~85 green px at the corrected half-size, the anticipated re-baseline), PASS.
 
-**Lessons:** (1) a "more-correct" sub-fix (B365 worley) un-masked a separate residual that a wronger one had been hiding — and the residual turned out to be a *different* one-liner. (2) The backlog-triage workflow pinned this exact `*0.5` from a read-only pass in minutes, where B365's inline investigation had only narrowed it to "non-shader." Parallel read-only triage is the right tool for *finding* the lever; serial build/probe/READ is the right tool for *landing* it. **Completes the cloud trilogy:** B363 shape + B365 grain + B366 size.
+**Lessons:** (1) a "more-correct" sub-fix (B365 worley) un-masked a separate residual that a wronger one had been hiding — and the residual turned out to be a _different_ one-liner. (2) The backlog-triage workflow pinned this exact `*0.5` from a read-only pass in minutes, where B365's inline investigation had only narrowed it to "non-shader." Parallel read-only triage is the right tool for _finding_ the lever; serial build/probe/READ is the right tool for _landing_ it. **Completes the cloud trilogy:** B363 shape + B365 grain + B366 size.
 
 **Files:** `WebGPUCloudRenderer.ts` + the collections-regression cloud-gate re-baseline.
 
@@ -1561,7 +1570,7 @@ empty-scene byte-identity, remain green.
 
 **Verification (`probe-cloud-volumetric-parity.mjs`, PNGs READ):** the WebGPU cloud is now finely speckled, matching WebGL's worley grain (vs B363's smooth blob). Didn't-break: probe-cloud-property-edit PASS, probe-collections-regression PASS (cloud green 316 > 100 gate), 0 errors.
 
-**Lesson + exposed residual:** the now-faithful W erodes LESS than B363's coarse inline worley, which had been OVER-eroding and *coincidentally masking* a pre-existing size gap. With the worley correct, the cloud is now ~1.9x linear vs WebGL (was ~1.6x). Since the raymarch + Gardner + TR + color WGSL are line-by-line ALGORITHMICALLY IDENTICAL to `CloudCollectionFS.glsl` (re-verified) and W now matches exactly, the residual size/density is a NON-shader cause — tracked as **NEW-WEBGPU-CLOUD-SIZE-PARITY** (candidates: clip-space-vs-eye-space quad-offset projection, maxSize delivery, a WebGL quad-projection quirk). A "more correct" sub-fix can EXPOSE a larger residual that a wronger one was hiding — measure against the reference, not against the prior WebGPU build.
+**Lesson + exposed residual:** the now-faithful W erodes LESS than B363's coarse inline worley, which had been OVER-eroding and _coincidentally masking_ a pre-existing size gap. With the worley correct, the cloud is now ~1.9x linear vs WebGL (was ~1.6x). Since the raymarch + Gardner + TR + color WGSL are line-by-line ALGORITHMICALLY IDENTICAL to `CloudCollectionFS.glsl` (re-verified) and W now matches exactly, the residual size/density is a NON-shader cause — tracked as **NEW-WEBGPU-CLOUD-SIZE-PARITY** (candidates: clip-space-vs-eye-space quad-offset projection, maxSize delivery, a WebGL quad-projection quirk). A "more correct" sub-fix can EXPOSE a larger residual that a wronger one was hiding — measure against the reference, not against the prior WebGPU build.
 
 **Files:** `WebGPUCloudRenderer.ts` only. **Probes:** `probe-cloud-volumetric-parity.mjs`, `probe-cloud-property-edit.mjs` + `probe-collections-regression.mjs` (didn't-break).
 
@@ -1610,6 +1619,7 @@ empty-scene byte-identity, remain green.
 **Fix:** mirror WebGL exactly. Compute `resolvedHeight` from the RAW (un-exaggerated) position; `exaggeratedHeight = (resolvedHeight - rel)*exag + rel` (clamped to `-radius`); feed it to `computePlanarPosition` for CV + the morph planar leg; offset the 3D position along the geodetic ellipsoid normal by `(exaggeratedHeight - resolvedHeight)` for SCENE3D + the morph 3D leg — UN-gated from `sceneMode > 2.5` so all modes exaggerate consistently (no morph pop). `verticalExaggeration == 1.0` → byte-identical to the pre-fix path.
 
 **Two verification lessons:**
+
 1. **The "blue water streaks" were a red herring — baseline-isolate before blaming your change.** After the fix, WebGPU CV (and 3D) showed thin bright-blue streaks WebGL lacked. They LOOKED like a skirt/exaggeration artifact. Stashing the one-file `GlobeTerrain.wgsl` change + rebuilding + re-probing 3D exaggeration showed the streaks were ALREADY there pre-fix → a PRE-EXISTING water/lake-color parity gap (NEW-WEBGPU-EXAG-WATER-STREAKS) that exaggeration merely amplifies by deepening valleys. The fix is clean; the streaks are a separate item.
 2. **Changing a working path (the SCENE3D offset, length-based → attribute-based) needs its own didn't-break probe** (`probe-exaggeration-3d.mjs`, NEW) PLUS the exag==1.0 byte-identity check (camera-track meanDiff 1.557% == baseline).
 
@@ -1621,7 +1631,7 @@ empty-scene byte-identity, remain green.
 
 **Item:** DP-H44 (QUEUE Tier-1 #6). Globe surface emitted no pick-ID on WebGPU → terrain invisible to `scene.pick`.
 
-**Investigation correction (critical):** the WebGL globe `DrawCommand` ALSO carries no `pickId` (`GlobeSurfaceTileProviderRendering.js:1771-1782`); `GlobeSurfaceTileProvider.updateForPick` only re-pushes the *color* commands, so WebGL `scene.pick` ALSO returns `undefined` over the globe — the re-push exists purely to populate pick-FBO DEPTH for `scene.pickPosition`. So "return the globe from `scene.pick`" is a deliberate DIVERGENCE from WebGL parity. Surfaced this to the user, who chose to gate it behind a default-`false` `Globe.pickable` flag.
+**Investigation correction (critical):** the WebGL globe `DrawCommand` ALSO carries no `pickId` (`GlobeSurfaceTileProviderRendering.js:1771-1782`); `GlobeSurfaceTileProvider.updateForPick` only re-pushes the _color_ commands, so WebGL `scene.pick` ALSO returns `undefined` over the globe — the re-push exists purely to populate pick-FBO DEPTH for `scene.pickPosition`. So "return the globe from `scene.pick`" is a deliberate DIVERGENCE from WebGL parity. Surfaced this to the user, who chose to gate it behind a default-`false` `Globe.pickable` flag.
 
 **Three non-obvious failure modes hit during bring-up (each cost a debug cycle — documented so the next session skips them):**
 
@@ -1659,7 +1669,7 @@ empty-scene byte-identity, remain green.
 
 **Verified (Principle 8, baseline-isolated):** new `Tools/visual-regression/probe-taa-jitter.mjs` samples `scene.context.uniformState.projection[8/9]` (the clip-space center offset — exactly 0 on a centered frustum, non-zero only when jittered) over 150 frames. **Baseline (fix stashed): WebGPU TAA-on maxJitter = 0** (jitter lost in the recompute — the bug). **With fix: WebGPU TAA-on maxJitter = 0.000828** (≈ the expected ±0.5/800px sub-pixel offset → jitter reaches the GPU). TAA-OFF = 0 in both (safety — no jitter when disabled). 0 device errors; the TAA-on globe render reads clean (no jitter artifacts — the sub-pixel offset is resolved by TAA accumulation). NB the post-frame `uniformState.projection` read only reliably catches the value on WebGPU's frame timing (WebGL reads 0), so the gate compares WebGPU on-vs-off-vs-baseline, which is the relevant signal.
 
-**Cross-ref:** the `applyProjectionJitter` base/re-capture machinery (NEW-CAMERA-JITTER-ACCUMULATION) is unchanged — this fixes the *consumer* side (the per-frustum uniform recompute) that was dropping the jitter the producer side applied. **Files:** `packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts`, `Tools/visual-regression/probe-taa-jitter.mjs` (new). **Follow-up:** a full temporal-AA edge-quality gate is deferred — the scene framebuffer's 4× MSAA already anti-aliases static edges, so isolating TAA's incremental edge contribution in a static capture is confounded; the jitter-reaches-GPU gate proves the broken half is fixed.
+**Cross-ref:** the `applyProjectionJitter` base/re-capture machinery (NEW-CAMERA-JITTER-ACCUMULATION) is unchanged — this fixes the _consumer_ side (the per-frustum uniform recompute) that was dropping the jitter the producer side applied. **Files:** `packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts`, `Tools/visual-regression/probe-taa-jitter.mjs` (new). **Follow-up:** a full temporal-AA edge-quality gate is deferred — the scene framebuffer's 4× MSAA already anti-aliases static edges, so isolating TAA's incremental edge contribution in a static capture is confounded; the jitter-reaches-GPU gate proves the broken half is fixed.
 
 ---
 
@@ -1695,7 +1705,7 @@ empty-scene byte-identity, remain green.
 
 ## Batch 354 — WebGPU diffuse-IBL SH producer: the missing half of model-IBL parity (NEW-WEBGPU-KHR-SPECULAR-IBL-OVERBRIGHT) (2026-06-22)
 
-**Item:** NEW-WEBGPU-KHR-SPECULAR-IBL-OVERBRIGHT — root-caused Batch 347 as a diffuse-IBL prefilter-energy mismatch: WebGL feeds a model's diffuse IBL via 9 atmosphere-derived SH-L2 coefficients (`czm_sphericalHarmonics`), but WebGPU had **no SH producer**, so models fell back to sampling the irradiance cubemap — a ~20-30% different energy reconstruction (worst in blue). The WGSL SH *consumer* (`evalSphericalHarmonics`, `SHUniforms` @binding 36, the `sh.control.w > 0.5` gate) was already byte-identical to WebGL; only the producer was missing.
+**Item:** NEW-WEBGPU-KHR-SPECULAR-IBL-OVERBRIGHT — root-caused Batch 347 as a diffuse-IBL prefilter-energy mismatch: WebGL feeds a model's diffuse IBL via 9 atmosphere-derived SH-L2 coefficients (`czm_sphericalHarmonics`), but WebGPU had **no SH producer**, so models fell back to sampling the irradiance cubemap — a ~20-30% different energy reconstruction (worst in blue). The WGSL SH _consumer_ (`evalSphericalHarmonics`, `SHUniforms` @binding 36, the `sh.control.w > 0.5` gate) was already byte-identical to WebGL; only the producer was missing.
 
 **Root cause (de-risking finding):** the fix is NOT blocked on the dormant `context.computeEngine` (backlog #2). The WebGPU env-manager (`WebGPUDynamicEnvironmentMapManager.ts`) already runs its OWN compute passes via `encoder.beginComputePass()` for the procedural sky fill + IBL prefilter, and the WebGL SH producer (`DynamicEnvironmentMapManager.js:952`) is a fragment render-to-texture + `readPixels` readback, not a compute dispatch — so a self-contained WebGPU SH pass could be added standalone.
 
@@ -1716,7 +1726,7 @@ empty-scene byte-identity, remain green.
 
 **Context:** During the supervised v1.141–1.143 upstream merge, the WebGPU default-CesiumViewer globe appeared BLACK in an ad-hoc `probe-globe-check.mjs`. A long investigation chased it as a merge regression (Matrix4 depth-graft, render-flow, depth-range, clustered-lighting, Hi-Z, log-depth, even a pre-merge worktree bisect — every commit built black).
 
-**Root cause — NOT a real bug (probe artifact):** `CesiumViewer?renderer=webgpu` runs with `scene.requestRenderMode = true` (the CesiumViewer default). In that mode `Scene.render()` is a **no-op unless a render is requested**, so the probe's manual `scene.render()` loop never actually rendered → black canvas. It reproduced at *every* commit (pre-merge HEAD 314, 305, 248, 212, merge) because every probe shared the same flaw. The canonical gate `probe-globe-bindgroup-cache.mjs` sets `scene.requestRenderMode = false` AND waits for the async globe pipelines to materialize (not just `tilesLoaded`) — it **PASSES on the merge** (nonBlack 30.9%, 349 color buckets). With `requestRenderMode=false` + a wait-until-painted loop, the same default-viewer probe renders at nonBlack 23.7% (globe screenshot confirmed). **The merge never broke the globe.**
+**Root cause — NOT a real bug (probe artifact):** `CesiumViewer?renderer=webgpu` runs with `scene.requestRenderMode = true` (the CesiumViewer default). In that mode `Scene.render()` is a **no-op unless a render is requested**, so the probe's manual `scene.render()` loop never actually rendered → black canvas. It reproduced at _every_ commit (pre-merge HEAD 314, 305, 248, 212, merge) because every probe shared the same flaw. The canonical gate `probe-globe-bindgroup-cache.mjs` sets `scene.requestRenderMode = false` AND waits for the async globe pipelines to materialize (not just `tilesLoaded`) — it **PASSES on the merge** (nonBlack 30.9%, 349 color buckets). With `requestRenderMode=false` + a wait-until-painted loop, the same default-viewer probe renders at nonBlack 23.7% (globe screenshot confirmed). **The merge never broke the globe.**
 
 **PROBE RULE (load-bearing):** Any WebGPU globe/scene probe driving `CesiumViewer` MUST set `scene.requestRenderMode = false` before the manual `scene.render()` loop, AND wait for the globe pipelines to materialize (poll non-black, or the `__webgpuGlobeBindGroupCache` request counter) — NOT just `globe.tilesLoaded`, which is vacuously true during async imagery init + pipeline materialization. Validate any new globe probe against `probe-globe-bindgroup-cache.mjs` before trusting a black result.
 
@@ -1819,7 +1829,7 @@ empty-scene byte-identity, remain green.
 
 **Polyline (`WebGPUPolylineRenderer.js`).** Replaced the `_polylineShaderModuleCaches` WeakMap + getter with `makeDeviceShaderModuleCacheAccessor()`. Folded `computeNoDepthTest(frameState)` in place of the inline `frameState.morphTime === 0.0` — byte-identical because settled SCENE3D always reports `morphTime === 1.0` (`SceneMode.getMorphTime`), so the base's extra `&& mode !== SCENE3D` guard never flips the result (verified: 2D coplanar-depth draw-on-top still works in `coll2dcv-2d-webgpu.png`). Added the re-entry sentinel via a thin async `updateWebGPUPolylines` wrapper around `_updateWebGPUPolylinesInner` (the inner is `await`ed inside the wrapper's try, so the depth settles in `finally` only after the inner promise resolves — correct for the async per-material-group build). KEPT: material-type bucketing, the nested `pipelines[materialType] → Map` cache + bespoke `${defines}|${noDepthTest?1:0}` string key (so `pipelineKeyWithDepthFlag`'s bitmask fold does not apply), segment packing, and the per-material velocity gate.
 
-**Dedup.** ~22 lines of duplicated per-renderer shader-module-cache WeakMap+accessor boilerplate collapsed to two shared-import one-liners; the inline noDepthTest derivation is now shared. (The net `git diff` shows +86/−35 because the re-entry-sentinel wrapper + the WHY-comments are additive; the actual *duplicated-scaffolding* removed is the WeakMap+getter blocks + the noDepthTest derivation.)
+**Dedup.** ~22 lines of duplicated per-renderer shader-module-cache WeakMap+accessor boilerplate collapsed to two shared-import one-liners; the inline noDepthTest derivation is now shared. (The net `git diff` shows +86/−35 because the re-entry-sentinel wrapper + the WHY-comments are additive; the actual _duplicated-scaffolding_ removed is the WeakMap+getter blocks + the noDepthTest derivation.)
 
 **Verification (Principle 8 + standing gates).** `probe-polyline-cloud-consume` PASS (queues drained pl=0/cloud=0, modified polyline re-enqueues=1, polyline 3996px). `probe-cloud-property-edit` PASS (edit lands ≤2 frames, settled rebuilds=0, 0 errors). `probe-collections-regression` PASS (settled re-touch 0/0/0/0/0, upload-gate 0/0/0, cloud 1774px + polyline 19992px render; read `collections-regression-after.png` — all five collection types render correctly). `probe-collections-far-camera` PASS. `probe-collections-2dcv-morph` — polyline renders 3D/2D/CV on both backends, errs=0 in all six runs (comparison report, no hard gate). `sandcastle-smoke` 3/3 PASS. `upstream-regression-check` 26/0. `tsc --noEmit` clean; `npx gulp build` green; `index-wgsl.js` stayed clean (Batch-303 fix holds).
 
@@ -1835,9 +1845,9 @@ empty-scene byte-identity, remain green.
 
 **Root cause (two parts).**
 
-1. *Cascade ballooning.* `WebGPUCSMRenderer.computeCascadeVPs` fits a bounding **sphere** around each camera frustum slice. For a low top-down camera the perspective frustum extends to the horizon, so the near cascade's slice fit a ~6 km bounding sphere → ~12 m/texel at 1024², vs WebGL which clamps `sceneCamera.frustum.far` to the visible scene volume (`shadowState.farPlane`) before the per-cascade fit (sub-metre/texel). NOT a bias issue (a bias bump + normal-offset both made it WORSE — verified in the originating spike). Fix: ground-clamp. Added a self-contained FP64 closed-form ray/ellipsoid solve (`_rayEllipsoidEntryDistance`, WGS84 radii constants) and used it two ways: (a) `computeVisibleGroundFar(camera)` returns the farthest along-view distance any frustum-edge ray pierces the globe → passed as a new optional `groundFar` arg to `computeSplits`, which clamps the split distribution to `[near, groundFar*1.1]` so the cascades pack across the *visible ground* instead of `[near, maxShadowDistance]`; (b) `_computeFrustumCornersWorldSpace(..., groundClamp=true)` collapses each cascade's near+far corners onto the globe along their own view rays (clamped into the cascade's own depth band), so the per-cascade bounding sphere hugs the visible ground patch the way WebGL's light-space-AABB fit does. Diagnostic before→after for the probe's 1700 m top-down camera: cascade-0 went from ~12 m/texel (baseline, [near,100000] split) to 0.18 m/texel; the ground-bearing cascade-3 from ~12 to ~2.2 m/texel. This dropped the measured ratio from 50x → ~29x but did NOT pass on its own — see part 2.
+1. _Cascade ballooning._ `WebGPUCSMRenderer.computeCascadeVPs` fits a bounding **sphere** around each camera frustum slice. For a low top-down camera the perspective frustum extends to the horizon, so the near cascade's slice fit a ~6 km bounding sphere → ~12 m/texel at 1024², vs WebGL which clamps `sceneCamera.frustum.far` to the visible scene volume (`shadowState.farPlane`) before the per-cascade fit (sub-metre/texel). NOT a bias issue (a bias bump + normal-offset both made it WORSE — verified in the originating spike). Fix: ground-clamp. Added a self-contained FP64 closed-form ray/ellipsoid solve (`_rayEllipsoidEntryDistance`, WGS84 radii constants) and used it two ways: (a) `computeVisibleGroundFar(camera)` returns the farthest along-view distance any frustum-edge ray pierces the globe → passed as a new optional `groundFar` arg to `computeSplits`, which clamps the split distribution to `[near, groundFar*1.1]` so the cascades pack across the _visible ground_ instead of `[near, maxShadowDistance]`; (b) `_computeFrustumCornersWorldSpace(..., groundClamp=true)` collapses each cascade's near+far corners onto the globe along their own view rays (clamped into the cascade's own depth band), so the per-cascade bounding sphere hugs the visible ground patch the way WebGL's light-space-AABB fit does. Diagnostic before→after for the probe's 1700 m top-down camera: cascade-0 went from ~12 m/texel (baseline, [near,100000] split) to 0.18 m/texel; the ground-bearing cascade-3 from ~12 to ~2.2 m/texel. This dropped the measured ratio from 50x → ~29x but did NOT pass on its own — see part 2.
 
-2. *Probe was measuring the wrong thing.* With the fit fixed, the residual ~29x ratio was traced (luminance-histogram + per-column scan + red-band highlight) to the **wall caster body**, not the shadow edge. The probe's penumbra metric counts ROI pixels whose luminance sits between the umbra and lit cuts. The caster was a `PerInstanceColorAppearance({flat:false})` wall, and a lit PerInstanceColor surface renders its body at a *different luminance on WebGPU vs WebGL* (~92 vs ~154) — a pre-existing diffuse-shading parity gap that is **independent of shadows** (reproduced with shadows fully OFF: WebGPU wall lum=92, WebGL wall lum=154). That gap put the entire WebGPU wall body (~14k px) inside the penumbra band and swamped the genuine cast-shadow edge. Fix: switch the probe's caster to `flat:true` (`FLAT_VERTEX_FORMAT`) so the body renders at its base color on both backends (lit, out of the penumbra band). The ground cast-shadow edge — the thing the sub-check is named for — is then the only penumbra contributor. Isolated ground-only column scan after the fit fix: WebGPU edge ~2 px vs WebGL ~1 px → genuine parity; full-probe ratio 50x → **1.24x** (PASS). The PerInstanceColor diffuse gap is surfaced as a separate follow-up (NEW-PERINSTANCE-DIFFUSE-PARITY) — it is NOT a CSM bug.
+2. _Probe was measuring the wrong thing._ With the fit fixed, the residual ~29x ratio was traced (luminance-histogram + per-column scan + red-band highlight) to the **wall caster body**, not the shadow edge. The probe's penumbra metric counts ROI pixels whose luminance sits between the umbra and lit cuts. The caster was a `PerInstanceColorAppearance({flat:false})` wall, and a lit PerInstanceColor surface renders its body at a _different luminance on WebGPU vs WebGL_ (~92 vs ~154) — a pre-existing diffuse-shading parity gap that is **independent of shadows** (reproduced with shadows fully OFF: WebGPU wall lum=92, WebGL wall lum=154). That gap put the entire WebGPU wall body (~14k px) inside the penumbra band and swamped the genuine cast-shadow edge. Fix: switch the probe's caster to `flat:true` (`FLAT_VERTEX_FORMAT`) so the body renders at its base color on both backends (lit, out of the penumbra band). The ground cast-shadow edge — the thing the sub-check is named for — is then the only penumbra contributor. Isolated ground-only column scan after the fit fix: WebGPU edge ~2 px vs WebGL ~1 px → genuine parity; full-probe ratio 50x → **1.24x** (PASS). The PerInstanceColor diffuse gap is surfaced as a separate follow-up (NEW-PERINSTANCE-DIFFUSE-PARITY) — it is NOT a CSM bug.
 
 **Verification (Principle 8).** `probe-csm-soft-shadow.mjs` now 6/6 PASS (ratio 1.24, 0 device errors); read the B/C PNGs — WebGPU shows a solid umbra with a clean rectangular edge + modest PCF soft band, matching WebGL (no sawtooth, no fuzzy blob). `probe-csm-cast-dispatch.mjs` PASS (584 dispatches, shadow visible). `probe-collections-regression` PASS, `probe-logdepth-zfight` PASS, `sandcastle-smoke` PASS (3 demos), `upstream-regression-check` 26/0. `tsc --noEmit` clean.
 
@@ -1929,10 +1939,12 @@ empty-scene byte-identity, remain green.
 **Symptom.** WebGPU globe-terrain ground does NOT darken where a caster's shadow falls (the wall self-shadows, but its shadow never lands on the ground). `probe-csm-soft-shadow.mjs` FAILs — WebGPU globe ground uniformly bright, WebGL shows the dark cast shadow.
 
 **Files affected.**
+
 - `packages/engine/Source/Renderer/WebGPU/WebGPUCSMRenderer.ts` — `_computeCascadeVPMatrix` eye placement (the fix); 3 debug hooks + `COPY_SRC` on the cascade texture (the trace tooling).
 - `Tools/visual-regression/probe-csm-globe-receive-trace.mjs` — NEW trace probe.
 
 **Trace-then-fix (Principle 8).** Built `probe-csm-globe-receive-trace.mjs`: for a known ground point in the wall's umbra, project it through `cascade.viewProjectionRTE` two ways (globe `eyePos = worldPos − encodedCameraPositionMC` vs cast `eyePos = worldPos − EncodedCartesian3.fromCartesian(cameraPositionWC)`) and read the caster's STORED depth at each projected uv (`debugReadCascadeDepth`). Findings:
+
 - Camera encoding IDENTICAL: `globeVsCastMeters = 0`, `eyeDeltaMeters = 0`, `uvDelta = 0`, `ndcZDelta = 0`. **Ruled out the encoding-path suspect (a).** The globe receiver's projection is bit-for-bit the cast's.
 - Layer scan (`debugScanCascadeLayer`): the cascade depth IS populated (cascade 0 min 0.74, 615 written texels = the wall).
 - BUT ground points in the wall's umbra projected to UVs reading `stored = 1.0` (cleared/lit) — the wall's footprint was ~30 texels away from where the ground points the wall shadows landed. **Spatial XY misalignment, NOT a Z/depth issue.**
@@ -2020,7 +2032,7 @@ sandcastle-smoke (incl. WebGPU Point Light Shadows). `npx tsc --noEmit` 0 errors
 
 **REMAINING — globe-receive projection miss (separate bug, surfaced per Principle 9).**
 The globe-terrain CSM/single-map receiver does NOT darken the ground where the
-caster's shadow falls, even though the cast depth is correct: the caster *self*-
+caster's shadow falls, even though the cast depth is correct: the caster _self_-
 shadows fine, the camera encoding `encodedCameraPositionMC` reconstructs to
 `cameraWC` exactly (verified by readback: `encH+encL == camWC`), and the cascade
 footprint covers the scene (cascade-0 sphereRadius ≈ 6226 m, splitFar ≈ 7502 m).
@@ -2076,10 +2088,11 @@ with the per-tile dynamic offsets BAKED IN at record time, and those offsets
 rotate every frame (ring allocator cycles pages) → a cached bundle replays
 stale offsets. **Measured** (`probe-globe-bundle-cost.mjs`, 55-tile low view,
 toggling `renderBundleThreshold`): bundle path ~0.3-0.4 ms SLOWER at the median
-+ worse p90 (~7.0 ms vs ~4.6 ms build-cost spikes). **Decision: removed the
-inline bundle** — opaque terrain now dispatches straight through `executeBatch`;
-p90 dropped to the no-bundle regime. Removed now-unused imports
-(`isSceneFBMrtMode`, `MRT_NORMAL_ROUGHNESS_FORMAT`, `WebGPUContext` type).
+
+- worse p90 (~7.0 ms vs ~4.6 ms build-cost spikes). **Decision: removed the
+  inline bundle** — opaque terrain now dispatches straight through `executeBatch`;
+  p90 dropped to the no-bundle regime. Removed now-unused imports
+  (`isSceneFBMrtMode`, `MRT_NORMAL_ROUGHNESS_FORMAT`, `WebGPUContext` type).
 
 **Files modified.**
 `WebGPUGlobeSurfaceLayouts.ts` (group-0 BGL → dynamic offset),
@@ -2175,6 +2188,7 @@ failure reproduces with these changes stashed out (unrelated).
 **Root cause:** WebGL's `ImageBasedLightingStageFS.glsl::textureIBL` (the parity reference) does two things the WebGPU port skipped: it looks up `czm_brdfLut` at `(NdotV, roughness)` to get the split-sum scale/bias (`FssEss = singleScatterFresnel * lut.x + lut.y`) and adds the Fdez-Aguera multi-scatter diffuse compensation (`FmsEms`/`dielectricScattering`); and it rotates the diffuse normal + specular reflection into the fixed IBL reference frame via the `model_iblReferenceFrameMatrix` mat3 (`yUpToZUp * transpose(rotation(view3D * referenceMatrix))`, computed every frame in `Model.updateReferenceMatrices`) BEFORE every cubemap sample. The WebGPU path had neither the LUT binding nor the reference-frame uniform.
 
 **Fix:**
+
 - BRDF LUT: added material-bind-group bindings 37 (rg32float LUT, `unfilterable-float`) + 38 (`non-filtering` sampler) in `WebGPUModelPipelineCache` (+ a 1×1 scale=1/bias=0 placeholder so pre-generation frames collapse to `radiance*F0`). `WebGPUModelRenderer.brdfLutEntries` plumbs `frameState.brdfLutGenerator._colorTexture._webgpuTextureView`. `ModelPBRComplete.wgsl` now computes `FssEss = Fr*lut.x + lut.y` and the full Fdez-Aguera diffuse term — a 1:1 port of WebGL `textureIBL`.
 - Reference frame: packed `model._iblReferenceFrameMatrix` (column-major Cesium Matrix3, all backends) into the tail of the per-primitive `LightUniforms` UBO as a WGSL `mat3x3<f32>` (byte 720 / float 180, 3 vec4-padded columns; `LIGHT_UNIFORM_SIZE` 720→768). The FS rotates `N→Nibl` and `R→Ribl` with it before sampling the diffuse + specular cubemaps (the eye-space anisotropy bend on `R` is preserved — it happens before the frame rotation, matching WebGL).
 
@@ -2197,7 +2211,7 @@ failure reproduces with these changes stashed out (unrelated).
 1. Normalize the target to an ellipsoid-surface anchor (Cartographic→surface for sampleHeight; the Cartesian directly for clampToHeight).
 2. Project to window coords via `SceneTransforms.worldToWindowCoordinates`; bail if behind-camera (undefined) or outside the canvas (would read an unrelated edge pixel).
 3. Read the surface beneath that pixel via `Picking.pickPositionWorldCoordinates` (the proven Batch-252 full-frustum log reconstruction).
-sampleHeight returns the surface's height; clampToHeight returns the surface Cartesian3. Branch gated on `!scene.context.supportsSynchronousReadback`; the WebGL ray path is untouched.
+   sampleHeight returns the surface's height; clampToHeight returns the surface Cartesian3. Branch gated on `!scene.context.supportsSynchronousReadback`; the WebGL ray path is untouched.
 
 **Contract:** one-frame-stale sync cache inherited from PickDepth (cold query → undefined + arms the readback → converges 1-2 frames). Returns `number|undefined` (sampleHeight) / `Cartesian3|undefined` (clampToHeight), never a Promise. **Limitation:** resolves only for in-view positions, and the reconstructed point lies on the CAMERA ray through the pixel (not the geodetic-normal ray) — near-nadir matches within metres, oblique drifts.
 
@@ -2220,12 +2234,12 @@ Not a bug fix — the two small Phase-5 follow-ups worth doing now (Phase 5 itse
 
 **Result (all 4 legs PASS):**
 
-| Demo / renderer | bright px A/B | moved px | device armed | errors |
-| --- | --- | --- | --- | --- |
-| Orbital Catalog ?renderer=webgl | 32017 / 32072 | 16281 | 0 | 0 |
-| Orbital Catalog ?renderer=webgpu | 29986 / 29811 | 15783 | 1 | 0 |
-| SGP4 Satellites ?renderer=webgl | 43265 / 43336 | 1893 | 0 | 0 |
-| SGP4 Satellites ?renderer=webgpu | 33774 / 33781 | 3077 | 1 | 0 |
+| Demo / renderer                  | bright px A/B | moved px | device armed | errors |
+| -------------------------------- | ------------- | -------- | ------------ | ------ |
+| Orbital Catalog ?renderer=webgl  | 32017 / 32072 | 16281    | 0            | 0      |
+| Orbital Catalog ?renderer=webgpu | 29986 / 29811 | 15783    | 1            | 0      |
+| SGP4 Satellites ?renderer=webgl  | 43265 / 43336 | 1893     | 0            | 0      |
+| SGP4 Satellites ?renderer=webgpu | 33774 / 33781 | 3077     | 1            | 0      |
 
 Read the captures (Principle 8): the SGP4 WebGL leg shows the real satellite dots (the demo's toolbar reads "180 near-earth drawn, 1 deep-space skipped" on WebGL2 too — the deep-space skip works in the fallback path) over a static globe, shifted between A and B; the orbital leg shows the three dense cyan/yellow/magenta shells.
 
@@ -2243,18 +2257,18 @@ Not a bug fix — the Phase-5 closeout of the campaign roadmap (orbital / comput
 
 **Full gate table (all PASS, from the committed build):**
 
-| Probe | Result |
-| --- | --- |
-| `probe-orbital-catalog.mjs` | 2000 obj render (magenta 14104→14384 px) + move (186.4% mask change) + 0 errors |
-| `probe-compute-instance-generic.mjs` | 400 Lissajous render+move + BV (radius 44e6, cull) + TAA-on velocityCommand/partner + TAA-off detach + 0 errors |
-| `probe-compute-instance-pick.mjs` | 3/3 instances pick own index (0→0,1→1,2→2), empty→undefined, domain-agnostic record, 0 errors |
-| `probe-orbital-j2.mjs` | df64 LEO max **15.00 m** over 30 days vs f32 control 2177 m (**145×** win), 0 validation errors |
-| `probe-orbital-sgp4.mjs` | near-earth GPU SGP4 worst **55.2 m** (NOAA-19 @ 1440 min) vs python-sgp4, deep-space GPS flagged/skipped, demo render+move, 0 errors |
-| `probe-compute-instance-webgl2.mjs` | WebGL CPU-kernel renders+moves (usedFallback=true), WebGL≈WebGPU centroid **0.39 px**, 0 errors both backends |
-| `probe-orbital-1m.mjs` | target 1,000,000 **achieved 1,000,000**, single-binding max 4,194,240, 21,064 cyan px, 0 errors |
-| `probe-collections-regression.mjs` | all 5 collections render + settled re-touch 0 + upload-gate 0 + mutation-lands + 0 errors |
-| `sandcastle-smoke.mjs` | 3/3 demos (Orbital Catalog / Clustered Lighting / Point Light Shadows), 0 fatal |
-| `probe-ellipsoidprim-logdepth.mjs` | **18280 px** green, ON≈OFF ratio 1.000, far-camera intact, 0 errors |
+| Probe                                | Result                                                                                                                               |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `probe-orbital-catalog.mjs`          | 2000 obj render (magenta 14104→14384 px) + move (186.4% mask change) + 0 errors                                                      |
+| `probe-compute-instance-generic.mjs` | 400 Lissajous render+move + BV (radius 44e6, cull) + TAA-on velocityCommand/partner + TAA-off detach + 0 errors                      |
+| `probe-compute-instance-pick.mjs`    | 3/3 instances pick own index (0→0,1→1,2→2), empty→undefined, domain-agnostic record, 0 errors                                        |
+| `probe-orbital-j2.mjs`               | df64 LEO max **15.00 m** over 30 days vs f32 control 2177 m (**145×** win), 0 validation errors                                      |
+| `probe-orbital-sgp4.mjs`             | near-earth GPU SGP4 worst **55.2 m** (NOAA-19 @ 1440 min) vs python-sgp4, deep-space GPS flagged/skipped, demo render+move, 0 errors |
+| `probe-compute-instance-webgl2.mjs`  | WebGL CPU-kernel renders+moves (usedFallback=true), WebGL≈WebGPU centroid **0.39 px**, 0 errors both backends                        |
+| `probe-orbital-1m.mjs`               | target 1,000,000 **achieved 1,000,000**, single-binding max 4,194,240, 21,064 cyan px, 0 errors                                      |
+| `probe-collections-regression.mjs`   | all 5 collections render + settled re-touch 0 + upload-gate 0 + mutation-lands + 0 errors                                            |
+| `sandcastle-smoke.mjs`               | 3/3 demos (Orbital Catalog / Clustered Lighting / Point Light Shadows), 0 fatal                                                      |
+| `probe-ellipsoidprim-logdepth.mjs`   | **18280 px** green, ON≈OFF ratio 1.000, far-camera intact, 0 errors                                                                  |
 
 **BUG-ELLIPSOIDPRIM-WEBGPU-INVISIBLE confirmed RESOLVED (Batch 269).** The probe is a full pixel probe (18280 px), not the old structural shell. A stale Batch-274-era note had wrongly listed it open; no such "open" entry exists in DEFERRED_WORK (the only record is the Batch-269 ✅ RESOLVED block) — nothing to strike, confirmed in this closeout.
 
@@ -2304,7 +2318,7 @@ Added an engine-side GPU pick pass to the feature-agnostic compute-instance syst
 
 **Binding renumber:** `pickColors` claims `@binding(2)`; WGSL forbids two module-scope vars sharing a (group,binding), so the velocity `prevInstances` moved `@binding(2)` → `@binding(3)` and the velocity BGL mirrors the bump (binding 2 intentionally unused in the velocity-only layout). The pick BGL and velocity BGL are separate pipelines, so no single pipeline sees a binding collision.
 
-**The load-bearing bug (worth remembering for any GPU pick-color writer):** the pick FS first forced `out.color = vec4(pickColor.rgb, 1.0)`. Every pick returned undefined even though the pick FBO had the right RGB. Cause: a pick id is `Color.fromRgba(key)` packed LITTLE-ENDIAN across ALL FOUR channels (red=key&0xff, green=(key>>8)&0xff, blue=(key>>16)&0xff, **alpha=(key>>24)&0xff**). The readback decode (`pickObjectsFromPixels` → `Color.bytesToRgba(r,g,b,a)`) reconstructs the uint32 key from all four bytes, so forcing alpha=1.0 packs 0xff into the high key byte → decoded key `0xFF000002` instead of `2` → misses every registered id (all keys < 2^24 have alpha 0). *Fix:* write the pick color VERBATIM (`out.color = input.pickColor`, alpha included) AND store the pick id color's actual alpha in the pick-color buffer (`c.alpha`, not 1.0). The readback's hit test is "RGB ≠ 0" (NOT alpha), so an alpha-0 dot still registers — that's exactly why the decode tolerates the 0 alpha.
+**The load-bearing bug (worth remembering for any GPU pick-color writer):** the pick FS first forced `out.color = vec4(pickColor.rgb, 1.0)`. Every pick returned undefined even though the pick FBO had the right RGB. Cause: a pick id is `Color.fromRgba(key)` packed LITTLE-ENDIAN across ALL FOUR channels (red=key&0xff, green=(key>>8)&0xff, blue=(key>>16)&0xff, **alpha=(key>>24)&0xff**). The readback decode (`pickObjectsFromPixels` → `Color.bytesToRgba(r,g,b,a)`) reconstructs the uint32 key from all four bytes, so forcing alpha=1.0 packs 0xff into the high key byte → decoded key `0xFF000002` instead of `2` → misses every registered id (all keys < 2^24 have alpha 0). _Fix:_ write the pick color VERBATIM (`out.color = input.pickColor`, alpha included) AND store the pick id color's actual alpha in the pick-color buffer (`c.alpha`, not 1.0). The readback's hit test is "RGB ≠ 0" (NOT alpha), so an alpha-0 dot still registers — that's exactly why the decode tolerates the 0 alpha.
 
 **Probe gotcha (NOT an engine bug — verified against PointPrimitiveCollection):** a `cartesianToCanvasCoordinates`-projected pixel fed to `scene.pick` picks the VERTICALLY-MIRRORED instance, because `computePickingDrawingBufferRectangle` flips Y (`drawingBufferHeight − y`) — the convention real mouse events arrive in. The proven `PointPrimitiveCollection` pick path shows the identical mirror, so it is the established WebGPU pick-Y convention, not a compute-instance quirk. The probe mirrors the projected Y (`canvasH − y`) to address the same pixel the pick FBO reads. Also: the sync `scene.pick` returns the PREVIOUS frame's async readback, so the probe uses `scene.pickAsync` (awaits the correct readback) + a warm-up pick (the pick pipeline materializes lazily on the first pick pass — Batch 73 behavior) before the asserted picks (billboard-pick probe pattern).
 
@@ -2320,9 +2334,9 @@ Upgraded the compute-instance orbital demo from circular (f32, RTE low=0, ECI≈
 
 **Two non-obvious precision bugs found while bringing up the probe (both worth remembering for any future GPU orbital/df64 kernel):**
 
-1. **df64 cannot rescue a quantity that was already rounded to f32 *before* the df64 math.** First cut computed the mean-anomaly rate `mDot` inside the shader from f32 inputs, then accumulated `M0 + mDot·t` in df64. Over a 30-day span the f32 quantization of `mDot` (relative ~6e-8) × t (2.6e6 s) → ~1.7e-4 rad → ~1200 m LEO error — df64 made no difference (MEO/GEO ~1100 m, no win). *Fix:* compute `mDot` in JS FP64 and upload it as a df64 lane pair `(mDotHi, mDotLo)`; the kernel then does `csm_df64_mul_f32(mDot_df64, t)`. The df64 win is REAL only when the precision-carrying *input* enters as df64 — df64 accumulation of an f32-rounded rate is pointless.
+1. **df64 cannot rescue a quantity that was already rounded to f32 _before_ the df64 math.** First cut computed the mean-anomaly rate `mDot` inside the shader from f32 inputs, then accumulated `M0 + mDot·t` in df64. Over a 30-day span the f32 quantization of `mDot` (relative ~6e-8) × t (2.6e6 s) → ~1.7e-4 rad → ~1200 m LEO error — df64 made no difference (MEO/GEO ~1100 m, no win). _Fix:_ compute `mDot` in JS FP64 and upload it as a df64 lane pair `(mDotHi, mDotLo)`; the kernel then does `csm_df64_mul_f32(mDot_df64, t)`. The df64 win is REAL only when the precision-carrying _input_ enters as df64 — df64 accumulation of an f32-rounded rate is pointless.
 
-2. **J2 secular rates use the UNPERTURBED mean motion `n = sqrt(GM/a³)`, NOT the J2-corrected `mDot`.** After fix #1, LEO was still ~6 km off in BOTH the df64 and f32 paths — so it was a MODEL error, not a precision error. The kernel was computing the apsidal/nodal `factor = 1.5·J2·(Re/p)²·X` with `X = mDot.x` (the rate I happened to have in a lane) while the FP64 reference used `n`. `mDot = n + correction` differs from `n` by relative ~5.6e-4 at LEO; that biases `argpDot·t` by ~8e-4 rad → **~6085 m/orbit** along-track. *Fix:* compute `n = sqrt(GM/a³)` in the kernel (from the `a` lane) and use it for `factor`; keep the df64 `mDot` pair for the M accumulation only. (Diagnostic that nailed it: a standalone compute shader writing the reduced mean anomaly back to a COPY_SRC buffer showed reduced-M was accurate to 2.4e-8 rad → 0.2 m, proving the error was downstream in the rate-driven slow angles, not the fast-angle accumulation.)
+2. **J2 secular rates use the UNPERTURBED mean motion `n = sqrt(GM/a³)`, NOT the J2-corrected `mDot`.** After fix #1, LEO was still ~6 km off in BOTH the df64 and f32 paths — so it was a MODEL error, not a precision error. The kernel was computing the apsidal/nodal `factor = 1.5·J2·(Re/p)²·X` with `X = mDot.x` (the rate I happened to have in a lane) while the FP64 reference used `n`. `mDot = n + correction` differs from `n` by relative ~5.6e-4 at LEO; that biases `argpDot·t` by ~8e-4 rad → **~6085 m/orbit** along-track. _Fix:_ compute `n = sqrt(GM/a³)` in the kernel (from the `a` lane) and use it for `factor`; keep the df64 `mDot` pair for the M accumulation only. (Diagnostic that nailed it: a standalone compute shader writing the reduced mean anomaly back to a COPY_SRC buffer showed reduced-M was accurate to 2.4e-8 rad → 0.2 m, proving the error was downstream in the rate-driven slow angles, not the fast-angle accumulation.)
 
 **Result after both fixes:** df64 LEO max error **15 m** vs an f32-control's **2177 m** over 30 days — a **145× precision win**, all regimes 5-18 m, 0 validation errors. The probe composes the SHIPPED scaffold WGSL (fetched raw over HTTP) + the demo kernel on a probe-owned device with a COPY_SRC-readable output buffer, so it tests the real helpers, not a copy.
 
@@ -2338,18 +2352,18 @@ Three smaller Phase-4-run cleanup items.
 
 **1. MORPH-TAA-PREVVP — `previousViewProjection` unguarded across the perspective↔orthographic morph flip.**
 
-- *Symptom:* With TAA on (`scene.taaEnabled`), a mid-morph frame reprojects the current depth against the prior frame's view-projection. At the morph flip the projection regime changes (perspective ⇄ orthographic), so the prior VP is incompatible → whole-frame ghosting/smear.
-- *Fix:* `Scene/Scene.js`, in the `scene.taaEnabled` motion-vector block — a history-invalid gate: when `frameState.mode === SceneMode.MORPHING` OR the camera projection type flipped since last frame (new `scene._taaPrevProjectionOrtho` boolean, set inside the TAA block), call `taa.resetHistory()` (next `execute()` passes the source through un-reprojected, prev := current for the flip frame) AND pass `valid=false` to `updateMotionVectorParams` so the shader skips the reproject.
-- *Verified:* `probe-taa-morph-prevvp.mjs` (WebGPU, taaEnabled) — `morphTo2D()`→`morphTo3D()` renders clean through the flip (no NaN-garbage wipeout, 0 validation errors) AND the guard fires (`sawInvalidDuringMorph=true`; the only non-teleport path that sets validity false). Probe gotcha documented: keep the sky enabled or the WebGPU post-process pipeline skips the lazy TAA-effect add.
+- _Symptom:_ With TAA on (`scene.taaEnabled`), a mid-morph frame reprojects the current depth against the prior frame's view-projection. At the morph flip the projection regime changes (perspective ⇄ orthographic), so the prior VP is incompatible → whole-frame ghosting/smear.
+- _Fix:_ `Scene/Scene.js`, in the `scene.taaEnabled` motion-vector block — a history-invalid gate: when `frameState.mode === SceneMode.MORPHING` OR the camera projection type flipped since last frame (new `scene._taaPrevProjectionOrtho` boolean, set inside the TAA block), call `taa.resetHistory()` (next `execute()` passes the source through un-reprojected, prev := current for the flip frame) AND pass `valid=false` to `updateMotionVectorParams` so the shader skips the reproject.
+- _Verified:_ `probe-taa-morph-prevvp.mjs` (WebGPU, taaEnabled) — `morphTo2D()`→`morphTo3D()` renders clean through the flip (no NaN-garbage wipeout, 0 validation errors) AND the guard fires (`sawInvalidDuringMorph=true`; the only non-teleport path that sets validity false). Probe gotcha documented: keep the sky enabled or the WebGPU post-process pipeline skips the lazy TAA-effect add.
 
 **2. NEW-BUFFERPOINT-WEBGL-SINGLE-VERTEX-DROPOUT — reproduction attempt, NOT fixed.** Static analysis cleared the whole count==1 WebGL path (`_makeDirty`, `copyAttributeFromRange`, `_positionCount`, single-point bounding sphere all correct). New `probe-buffer-point-single.mjs` renders + moves a lone WebGL point via the count==1 sub-data path and PASSES in the standard viewer loop — the documented flaky dropout did not reproduce. Per Principle 8 no speculative fix shipped; probe retained as a regression gate. See DEFERRED_WORK for detail.
 
 **3. BUG-ELLIPSOIDPRIM-WEBGPU-TRANSLUCENT-DOUBLE-BLEND — translucent EllipsoidPrimitive blended ~1.5× too opaque.**
 
-- *Symptom:* alpha-0.5 WebGPU ellipsoid measured `0.748·S` green (double-blend `0.75·S`) vs the correct single-blend `0.5·S`.
-- *Root cause (DOMINANT, found via a frustum-count diagnostic):* the command carried NO `boundingVolume` and was not `executeInClosestFrustum`, so it binned into BOTH frustum slices (`frustums: 2` even globe-off) and drew twice → translucent blends twice. The box `cullMode: "none"` (front+far face) was a secondary contributor; cullMode alone did NOT move the ratio.
-- *Fix:* `WebGPUEllipsoidPrimitiveRenderer.ts` — mirror `Scene/EllipsoidPrimitive.js`: set `command.boundingVolume = primitive._boundingSphere`, `executeInClosestFrustum = translucent`, route translucent through `Pass.TRANSLUCENT` (refreshed per frame for alpha-toggle); pick command gets the BV too. Box `cullMode: "none"` → `"back"` (consistent CCW-inward winding verified; one face per pixel, opaque coverage byte-identical). New `.d.ts` fields `_computedModelMatrix`/`_boundingSphere`/`material.isTranslucent()`.
-- *Verified:* `probe-ellipsoidprim-translucent.mjs` ratio `0.748 → 0.499`; also re-verifies the Batch-269 `_computedModelMatrix` hoist on WebGL (renders post-hoist with the globe on — the WebGL ellipsoid needs a depth context, an unrelated pre-existing quirk, NOT a hoist regression). `probe-ellipsoidprim-logdepth.mjs` (opaque) stays green.
+- _Symptom:_ alpha-0.5 WebGPU ellipsoid measured `0.748·S` green (double-blend `0.75·S`) vs the correct single-blend `0.5·S`.
+- _Root cause (DOMINANT, found via a frustum-count diagnostic):_ the command carried NO `boundingVolume` and was not `executeInClosestFrustum`, so it binned into BOTH frustum slices (`frustums: 2` even globe-off) and drew twice → translucent blends twice. The box `cullMode: "none"` (front+far face) was a secondary contributor; cullMode alone did NOT move the ratio.
+- _Fix:_ `WebGPUEllipsoidPrimitiveRenderer.ts` — mirror `Scene/EllipsoidPrimitive.js`: set `command.boundingVolume = primitive._boundingSphere`, `executeInClosestFrustum = translucent`, route translucent through `Pass.TRANSLUCENT` (refreshed per frame for alpha-toggle); pick command gets the BV too. Box `cullMode: "none"` → `"back"` (consistent CCW-inward winding verified; one face per pixel, opaque coverage byte-identical). New `.d.ts` fields `_computedModelMatrix`/`_boundingSphere`/`material.isTranslucent()`.
+- _Verified:_ `probe-ellipsoidprim-translucent.mjs` ratio `0.748 → 0.499`; also re-verifies the Batch-269 `_computedModelMatrix` hoist on WebGL (renders post-hoist with the globe on — the WebGL ellipsoid needs a depth context, an unrelated pre-existing quirk, NOT a hoist regression). `probe-ellipsoidprim-logdepth.mjs` (opaque) stays green.
 
 ---
 
@@ -2379,12 +2393,14 @@ Three smaller Phase-4-run cleanup items.
 **Goal:** Benchmark the BufferPointCollection POSITION repack encode (scalar `EncodedCartesian3` vs the Batch-272 batch path) at 10k/50k/100k on BOTH backends, tune `BUFFER_WASM_ENCODE_THRESHOLD` from real numbers, and prove no visual regression (Principle 8). The stage explicitly required measuring rather than assuming a WASM win — and the bundle can't even load WASM (NEW-WASM-BRIDGE-BUNDLE-LOAD), so a naive in-browser "WASM vs scalar" would compare JS-fallback-to-JS-fallback.
 
 **Two complementary measurement vehicles:**
+
 1. **`Tools/wasm-encode-benchmark.mjs`** (new) — Node CPU-encode micro-benchmark that drives the REAL `batch_rte_encode` kernel via the same loader+fetch-shim harness as `wasm-subrange-encode-check.mjs` (with a trip-wire that fails on any silent JS fallback, so the "WASM" column is provably the kernel). Compares WASM vs scalar fround at each count with warmup + median timing + byte-identity. **Result: WASM ~1.2-1.25x at 10k-50k, ties (~1.0x) at 100k** — the WASM path's per-call arena copy/readback overhead scales with count and erodes the SIMD win. Absolute CPU encode is tiny (0.1-1.2 ms even at 100k/frame).
 2. **`Tools/visual-regression/probe-buffercoll-encode-benchmark.mjs`** (new) — Playwright end-to-end probe (both backends) that nudges EVERY point each frame (full-range repack+upload), times repack+`writeBuffer`/`copyAttributeFromRange` via a debug-pragma timer in both hot paths (`_repackMsLast`/`_repackMsTotal`/`_repackSamples`), and prints batch-strategy vs forced-scalar ms/frame per count per backend, plus a WebGPU-vs-WebGL coverage no-regression assertion + PNGs.
 
 **KEY FINDING (resolved the open risk from the design doc):** neither GPU upload nor WASM SIMD is where the win lives — the dominant repack cost is the **per-primitive `EncodedCartesian3` 65536-grid split inside the loop**. Hoisting the position encode into one contiguous `batchEncodeRange` fround call makes the repack **~25-40% faster end-to-end at ≥1500 points on BOTH backends** even with the WASM kernel dark (JS fround twin running). End-to-end ms/frame (moving-grid worst case): batch ~2/10/20 vs scalar ~3/14/27 at 10k/50k/100k. Forced-batch crossover sweep (500/1000/1500/2000/3000): batch loses below ~750, marginal at ~1000, wins reliably from ~1500; absolute repack < 0.5 ms/frame below 1500 (noise floor). **Threshold lowered to 2000** (both backends, lock-step) — inside the winning region with margin against timer noise. Honest negative on WASM specifically: the SIMD speedup is below browser noise and dormant (bundle load), so NO WASM-specific gating was added; the threshold gates the encode-strategy hoist.
 
 **Files affected:**
+
 - `packages/engine/Source/Renderer/WebGPU/WebGPUBufferPointRenderer.ts` (threshold 5000→2000 + measured rationale comment; debug-pragma repack+upload timer fields on `PointCache` + timer around `repackPointDirty`/`uploadPointBuffers`)
 - `packages/engine/Source/Scene/renderBufferPointCollection.js` (threshold 5000→2000 in lock-step; debug-pragma repack+upload timer around the dirty repack + `copyAttributeFromRange`)
 - `Tools/wasm-encode-benchmark.mjs` (new — Node real-kernel CPU bench)
@@ -2399,6 +2415,7 @@ Three smaller Phase-4-run cleanup items.
 **Feature:** Routed `WasmRTEBridge.batchEncodeRange` (Batch 271) into the BufferPointCollection repack hot paths on BOTH backends, replacing the per-primitive scalar `EncodedCartesian3` loop for the POSITION high/low lanes when the dirty range is large. When `_dirtyCount >= 5000` (`BUFFER_WASM_ENCODE_THRESHOLD`) AND `_positionView instanceof Float64Array`, the whole contiguous dirty slice is encoded in ONE batch call (`batchEncodeRange(_positionView, dirtyOffset, dirtyCount, posHigh, posLow, dirtyOffset)` — points have `vertexOffset == index` so the slice is contiguous and maps 1:1 onto `posHigh[i*3..]`). Color/pick/outline interleave, pick-id creation, and the per-primitive `_dirty` clear stay in the JS loop. Below threshold (or FLOAT positions) the scalar path runs unchanged. The bridge is lazily created on the cache/renderContext with a fire-and-forget `loadWasm()` and destroyed on teardown; a per-collection `_wasmEncodeThresholdOverride` lets the probe force scalar/batch on the SAME collection. Instrumentation counters `wasmEncodeRepacks`/`scalarEncodeRepacks` track which path each repack took.
 
 **Files affected:**
+
 - `packages/engine/Source/Renderer/WebGPU/WebGPUBufferPointRenderer.ts` (threshold const + override resolver, bridge field on `PointCache`, batch-encode branch in `repackPointDirty`, bridge destroy)
 - `packages/engine/Source/Scene/renderBufferPointCollection.js` (parallel WebGL2 wiring + bridge destroy in `destroyRenderContext`)
 - `packages/engine/Source/Renderer/WebGPU/WebGPUBufferPrimitiveRenderer.ts` (added `_positionView` to the collection interface)
@@ -2418,6 +2435,7 @@ Three smaller Phase-4-run cleanup items.
 **Feature:** Added `WasmRTEBridge.batchEncodeRange(positions, srcOffset, count, outHigh, outLow, dstOffset?)` — a sub-range variant of `batchEncode` that encodes only a contiguous `[srcOffset, srcOffset+count)` slice of f64 positions into a `[dstOffset, ..)` window of the high/low f32 output arrays IN PLACE (bytes outside the window untouched), enabling incremental repack to re-encode just its dirty slice. Implemented as JS-side pointer arithmetic over the EXISTING `batch_rte_encode` kernel (slice copied to the front of the RTE arena, encoded from index 0, read back into the dst window) — no new Rust export, no WASM rebuild. The scalar `_encodeRangeJS` fallback uses the same fround split as the kernel, so WASM and JS are byte-identical.
 
 **Files affected:**
+
 - `packages/engine/Source/Scene/WasmRTEBridge.js` (new `batchEncodeRange` + `_encodeRangeWasm`/`_encodeRangeJS`; `_wasmExports` capture + `_wasmMemory()` helper)
 - `Tools/wasm-subrange-encode-check.mjs` (new standalone node unit check, 18 assertions)
 - `Tools/wasm-subrange-loader.mjs` (ESM resolve/load hook so the check drives the real bridge under raw node)
@@ -2435,6 +2453,7 @@ Three smaller Phase-4-run cleanup items.
 **Bug:** Changing a `BufferPoint`'s position via `setPosition()` AFTER it had already rendered did not re-render the point at its new location — the point stayed frozen at its original spot on BOTH backends. Same class of bug for `BufferPolygon`/`BufferPolyline` geometry setters. This is the port of upstream #13465 ("BufferPointCollection: Fix for dynamic geometry", commit `e4e8b3b778`).
 
 **Files affected:**
+
 - `packages/engine/Source/Scene/BufferPoint.js` (setPosition)
 - `packages/engine/Source/Scene/BufferPolyline.js` (setPositions)
 - `packages/engine/Source/Scene/BufferPolygon.js` (setPositions / setHoles / setTriangles — 3 setters)
@@ -2456,12 +2475,14 @@ Three smaller Phase-4-run cleanup items.
 **Bug:** A scene-placed `EllipsoidPrimitive` rendered 0 visible pixels on WebGPU (log ON and OFF). The Batch-266 log-depth slice was therefore only STRUCTURALLY verified (pipeline-builds / flip-rebuild). Probe `probe-ellipsoidprim-logdepth.mjs` was a no-pixel structural probe with its ON≈OFF green assertions scaffolded-but-disabled.
 
 **Files affected:**
+
 - `packages/engine/Source/Renderer/WebGPU/WebGPUEllipsoidPrimitiveRenderer.ts`
 - `packages/engine/Source/Scene/EllipsoidPrimitive.js`
 - `Tools/visual-regression/probe-ellipsoidprim-logdepth.mjs`
 
 **Three stacked root causes (debugged in order — each masked the next):**
-1. **`_computedModelMatrix` never computed for the WebGPU path → crash.** `Scene/EllipsoidPrimitive.js` computed `_computedModelMatrix = modelMatrix * translate(center)` only AFTER the `fr.update()` feature-renderer early-return. The WebGPU renderer read the still-zero-initialized `new Matrix4()` (all zeros). `packCameraUniforms` calls `Matrix4.inverse(modelMatrix)` → threw "matrix is not invertible because its determinate is zero" *inside* the scene main render pass, leaving the pass open → next-frame cascade `_beginDefaultRenderPass() called with an active render pass` (the BUG-118-class encoder-invalidation chain; the original throw was swallowed by `tryAndCatchError` so only the cascade surfaced). Surfaced by capturing `scene.renderError` one frame at a time. **Fix:** Scene Logic Extractor pattern — hoisted the radii / `_computedModelMatrix` / bounding-sphere block ABOVE the FR branch (`_boundingSphereDirty` promoted from a local to an instance field shared by both backends). NB: the OLD code did NOT crash because it read `primitive.modelMatrix ?? IDENTITY` (invertible) — it was just invisible.
+
+1. **`_computedModelMatrix` never computed for the WebGPU path → crash.** `Scene/EllipsoidPrimitive.js` computed `_computedModelMatrix = modelMatrix * translate(center)` only AFTER the `fr.update()` feature-renderer early-return. The WebGPU renderer read the still-zero-initialized `new Matrix4()` (all zeros). `packCameraUniforms` calls `Matrix4.inverse(modelMatrix)` → threw "matrix is not invertible because its determinate is zero" _inside_ the scene main render pass, leaving the pass open → next-frame cascade `_beginDefaultRenderPass() called with an active render pass` (the BUG-118-class encoder-invalidation chain; the original throw was swallowed by `tryAndCatchError` so only the cascade surfaced). Surfaced by capturing `scene.renderError` one frame at a time. **Fix:** Scene Logic Extractor pattern — hoisted the radii / `_computedModelMatrix` / bounding-sphere block ABOVE the FR branch (`_boundingSphereDirty` promoted from a local to an instance field shared by both backends). NB: the OLD code did NOT crash because it read `primitive.modelMatrix ?? IDENTITY` (invertible) — it was just invisible.
 2. **Center dropped.** The renderer read the raw `primitive.modelMatrix` (not `_computedModelMatrix`) and `packEllipsoidUniforms` encoded its translation. **Fix:** read `_computedModelMatrix`; center in the model frame is now the origin, so the UBO `centerHigh/centerLow` slots are zeroed (kept for add-only layout stability).
 3. **Screen-quad ray never matched the camera.** The VS built a FOV-less fake `eyeDirection = (x*aspect, y, -1)` for a 2D full-screen quad, so the ray-ellipsoid intersect discarded every fragment for any real perspective camera. **Fix:** replaced the quad with a radii-scaled **bounding-box geometry** (8 verts / 36 indices, vec3 position, stride 12), matching WebGL `EllipsoidVS.glsl`. The VS scales the unit cube by `radii`, projects via model-space-RTE, and emits the box-surface eye-space position as `v_positionEC`; the FS ray-casts along `normalize(positionEC)`. Same bounding-cube design the Moon ray-marcher adopted (this log, Batch-30 note: "audit the actual WebGL primitive's geometry before assuming the shader-side reference represents the canonical approach").
 
@@ -2479,15 +2500,15 @@ Three smaller Phase-4-run cleanup items.
 
 **Full z-fight gate (the 3 log-depth z-fight probes) — all GREEN from the committed Batch-266 build:**
 
-| Probe | Result | Key numbers |
-| --- | --- | --- |
-| `probe-logdepth-zfight.mjs` (Mat/material-primitive) | PASS | green slab @220km = 39540; ON/OFF ratio 0.988 (≥0.9); below-ground control = 0; magenta log-ref renders only ON |
-| `probe-buffer-logdepth-zfight.mjs` (Buffer*) | PASS | cyan=3112 yellow=9738 red=3221; cyan/magenta coverage 0.505 (≥0.4); flip-rebuild clean |
-| `probe-ellipsoidprim-logdepth.mjs` (Ellipsoid, structural) | PASS | LOG_DEPTH pipeline builds; `_pipelineLogDepth` toggles ON→OFF→ON; 0 validation errors |
+| Probe                                                      | Result | Key numbers                                                                                                     |
+| ---------------------------------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------- |
+| `probe-logdepth-zfight.mjs` (Mat/material-primitive)       | PASS   | green slab @220km = 39540; ON/OFF ratio 0.988 (≥0.9); below-ground control = 0; magenta log-ref renders only ON |
+| `probe-buffer-logdepth-zfight.mjs` (Buffer*)               | PASS   | cyan=3112 yellow=9738 red=3221; cyan/magenta coverage 0.505 (≥0.4); flip-rebuild clean                          |
+| `probe-ellipsoidprim-logdepth.mjs` (Ellipsoid, structural) | PASS   | LOG_DEPTH pipeline builds; `_pipelineLogDepth` toggles ON→OFF→ON; 0 validation errors                           |
 
 **All 11 standing gates — GREEN:** probe-collections-regression, probe-billboard-partial-write, probe-point-label-partial-write, probe-polyline-cloud-consume, probe-orbital-catalog, probe-compute-instance-generic, probe-globe-bindgroup-cache, probe-bloom-parity, probe-pickposition-webgpu, probe-collections-far-camera (after the fix below), sandcastle-smoke (3 demos).
 
-**Residual hyperbolic producers — identified by code audit (NOT a behavioral surprise):** `WebGPUPointCloudRenderer` (PNTS/EDL) + `WebGPUGaussianSplatRenderer` — grep-confirmed 0 occurrences of `frag_depth`/`LOG_DEPTH`/`isWebGPULogDepthActive` in either. Both are distinct non-geometry rendering families, not the shared geometry pipelines this epic converted. Carved out as NEW-LOG-DEPTH-REMAINING-PRODUCERS-POINTCLOUD-SPLAT. Point clouds through the *Model* pipeline already have log depth (Batch 251). Off-by-default depth CONSUMERS (post-process readers, HiZ, GroundPolyline/model recon) carved out as NEW-LOG-DEPTH-REMAINING-CONSUMERS.
+**Residual hyperbolic producers — identified by code audit (NOT a behavioral surprise):** `WebGPUPointCloudRenderer` (PNTS/EDL) + `WebGPUGaussianSplatRenderer` — grep-confirmed 0 occurrences of `frag_depth`/`LOG_DEPTH`/`isWebGPULogDepthActive` in either. Both are distinct non-geometry rendering families, not the shared geometry pipelines this epic converted. Carved out as NEW-LOG-DEPTH-REMAINING-PRODUCERS-POINTCLOUD-SPLAT. Point clouds through the _Model_ pipeline already have log depth (Batch 251). Off-by-default depth CONSUMERS (post-process readers, HiZ, GroundPolyline/model recon) carved out as NEW-LOG-DEPTH-REMAINING-CONSUMERS.
 
 **Moon encode divergence — documented, not changed (P3 judgment).** `Moon.wgsl` fs() writes `log2(1+w)/log2(1+far)` — omits `near` and normalizes by the full `[0,far]` span, diverging from the canonical `csm_writeLogDepth` `((w-near)+1)*(1/log2((far-near)+1))`. SAFE because the VS parks the moon at the far plane (`o.pos.z = o.pos.w` ⇒ NDC z=1.0): its depth is always ≈1.0 and never wins a `less-equal` tie against opaque geometry, so the exact normalization is cosmetically irrelevant. Routing it through the shared chunk would require adding `near`+`factor` UB lanes (its UB carries only `farPlane` today) for zero visible effect. Added a 20-line rationale comment in `Moon.wgsl` rather than re-plumb.
 
@@ -2512,6 +2533,7 @@ Three smaller Phase-4-run cleanup items.
 3. **OIT accumulation path ignored `bindGroupResolvers`.** `executeOITCommand` (`WebGPUSceneRendererTranslucentPass.ts`) hand-rolled `setBindGroup(bi, cmd.bindGroups[bi])`, bypassing the per-slice repacked camera UB delivered only via a resolver. (Defensive — collections don't auto-create OIT pipelines today, but the gap was real.)
 
 **Fixes (5 files, all `packages/engine/Source/`):**
+
 - `Core/OrthographicOffCenterFrustum.js` — track `_depthRangeType` in the `update()` cache check (backend-neutral root fix).
 - `Renderer/WebGPU/WebGPUBillboardRenderer.js`, `WebGPUPointPrimitiveRenderer.js`, `WebGPULabelRenderer.js` — `noDepthTest` pipeline variant (`depthCompare: "always"`, no depth write) keyed at pipeline-cache bit 31, gated on `morphTime === 0 && mode !== SCENE3D`.
 - `Renderer/WebGPU/WebGPUSceneRendererTranslucentPass.ts` — `executeOITCommand` honors `bindGroupResolvers` (mirrors `WebGPUDrawCommand.execute()`).
@@ -2562,18 +2584,18 @@ While `_mrtMode === false` (Phase 1 default), every converted renderer is byte-i
 
 **Files converted (24 of 29 candidates, 10 batches):**
 
-| Batch | Files | Pattern |
-| --- | --- | --- |
-| 105 | `WebGPUPrimitiveCommands.js` (canonical) | local `makeFragmentTarget` removed |
-| 106 | Cloud + Environment + SkyAtmosphere | zero-pick, straight helper swap |
-| 107 | Label + CubeMapPanorama + Weather | zero-pick |
-| 108 | BufferPolygon | canonical pick-aware split (`isPick` gate) |
-| 109 | BufferPoint + BufferPolyline | pick-aware IIFE pattern |
-| 110 | Billboard + PointPrimitive + Polyline | separate-builder color/pick |
-| 111 | Ground{Polyline,Primitive} + Ellipsoid | pick-aware + multiple variants |
-| 112 | Voxel + GaussianSplat + PointCloud (default + LOD) | Advanced trio (FEAT-GAP-09 plumbing already in place) |
-| 113 | Vector3DTile (Polylines + ClampedPolylines + Primitive) | scene-FB color only; pick + depth-only + velocity untouched |
-| 114 | ModelPipelineCache (color + classification) | the file's `presentationFormat` parameter is actually wired to `context.scenePipelineFormat` via `maybeUpdateForSceneFormat()` at line 1526 — naming is misleading but value is correct |
+| Batch | Files                                                   | Pattern                                                                                                                                                                                 |
+| ----- | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 105   | `WebGPUPrimitiveCommands.js` (canonical)                | local `makeFragmentTarget` removed                                                                                                                                                      |
+| 106   | Cloud + Environment + SkyAtmosphere                     | zero-pick, straight helper swap                                                                                                                                                         |
+| 107   | Label + CubeMapPanorama + Weather                       | zero-pick                                                                                                                                                                               |
+| 108   | BufferPolygon                                           | canonical pick-aware split (`isPick` gate)                                                                                                                                              |
+| 109   | BufferPoint + BufferPolyline                            | pick-aware IIFE pattern                                                                                                                                                                 |
+| 110   | Billboard + PointPrimitive + Polyline                   | separate-builder color/pick                                                                                                                                                             |
+| 111   | Ground{Polyline,Primitive} + Ellipsoid                  | pick-aware + multiple variants                                                                                                                                                          |
+| 112   | Voxel + GaussianSplat + PointCloud (default + LOD)      | Advanced trio (FEAT-GAP-09 plumbing already in place)                                                                                                                                   |
+| 113   | Vector3DTile (Polylines + ClampedPolylines + Primitive) | scene-FB color only; pick + depth-only + velocity untouched                                                                                                                             |
+| 114   | ModelPipelineCache (color + classification)             | the file's `presentationFormat` parameter is actually wired to `context.scenePipelineFormat` via `maybeUpdateForSceneFormat()` at line 1526 — naming is misleading but value is correct |
 
 **Audited as no-op:** `WebGPUContext.ts` and `WebGPUModelRenderer.js` have no direct `targets: [` arrays — they only read `scenePipelineFormat` for cache-invalidation tracking. Globe family (`WebGPUGlobeSurfaceRenderer.ts` + `WebGPUGlobeSurfacePipelines.ts` + `WebGPUGlobeSurfaceWireframe.ts`) is Phase 2's target — globe gets `makeSceneFBTargetsMRT` (real slot 1), not null.
 
@@ -2682,13 +2704,13 @@ Error while parsing WGSL: :143:19 error: 'textureSample' must only be called fro
 
 With the probe live, re-applied Sub-C incrementally. Original 5-file set vs my replay:
 
-| File | Original Sub-C | My replay |
-|------|-----------|-----------|
-| `WebGPUSceneFBTargetHelpers.ts` | `_mrtMode = true` | `_mrtMode = true` ✓ |
-| `WebGPUGlobeSurfacePipelines.ts` | slot 1 = `{format: rgba16float, writeMask: 0xf}` | slot 1 = `null` |
-| `WebGPUSceneRendererPassRedirect.ts` | `colorAttachments.push(slot1)` | `colorAttachments = [...arr, slot1]` |
-| `WebGPUPickCommandHelpers.ts` | filter nulls before `.map()` | not changed |
-| `GlobeTerrain.wgsl` | patched FragOutput + 33 returns | not changed |
+| File                                 | Original Sub-C                                   | My replay                            |
+| ------------------------------------ | ------------------------------------------------ | ------------------------------------ |
+| `WebGPUSceneFBTargetHelpers.ts`      | `_mrtMode = true`                                | `_mrtMode = true` ✓                  |
+| `WebGPUGlobeSurfacePipelines.ts`     | slot 1 = `{format: rgba16float, writeMask: 0xf}` | slot 1 = `null`                      |
+| `WebGPUSceneRendererPassRedirect.ts` | `colorAttachments.push(slot1)`                   | `colorAttachments = [...arr, slot1]` |
+| `WebGPUPickCommandHelpers.ts`        | filter nulls before `.map()`                     | not changed                          |
+| `GlobeTerrain.wgsl`                  | patched FragOutput + 33 returns                  | not changed                          |
 
 My minimal replay (helper flip + globe `[scene, null]` + render-pass 2-attachment) produced a clean baseline: all 4 cells healthy, zero device errors. Suggested the problem wasn't in any of these three but in one of the OTHER two changes (or their interaction).
 
@@ -2753,6 +2775,7 @@ Small follow-up to Batches 100-103 closing the PointCloud LOD path. The default 
 WGSL changes mirror the default path (FragOutput-equivalent shape, eye-space position, fog block) but use `@group(2)` for effects since LOD already has uniforms at `@group(0)` and storage buffers at `@group(1)`.
 
 JS changes:
+
 - LOD pipeline layout extended from `[bgl, storageBGL]` to `[bgl, storageBGL, effectsBGL]`
 - LOD velocity pipeline layout similarly extended (placeholder bound at draw time; velocity entry doesn't sample atmosphere)
 - LOD color draw command: 3-BG array with per-frame effects BG refresh via `getOrCreateSharedAdvancedEffectsBG`
@@ -2778,7 +2801,7 @@ Each Advanced renderer was assumed to import its WGSL from a standalone `.wgsl` 
 - `packages/engine/Source/Shaders/WebGPU/Advanced/GaussianSplat.wgsl`
 - `packages/engine/Source/Shaders/WebGPU/Advanced/PointCloud.wgsl`
 
-But the actual renderer source files each contain an INLINE `const … _WGSL = \`...\`` template literal at the top, and pass THAT to `device.createShaderModule({ code: _WGSL })` — bypassing the standalone files entirely:
+But the actual renderer source files each contain an INLINE `const … _WGSL = \`...\``template literal at the top, and pass THAT to`device.createShaderModule({ code: _WGSL })` — bypassing the standalone files entirely:
 
 - `WebGPUVoxelRenderer.ts:91` — `const VOXEL_WGSL = …`
 - `WebGPUGaussianSplatRenderer.ts:93` — `const SPLAT_WGSL = …`
@@ -2958,13 +2981,13 @@ Continuation of the Batch 95 finding. AO was a silent no-op because the post-pro
 
 **Findings.**
 
-| Effect | jsInit (post-Batch 95) | jsEnabled | Visual diff vs noise | Status |
-| --- | --- | --- | --- | --- |
-| AO | true | true | (Batch 95) | ✓ working |
-| Bloom | true | true | 1.527% vs 0.000% (glowOnly, brightness=0) | ✓ working |
-| GodRay | true | true | 0.607% vs 0.000% | ✓ working (no sun-blocker geometry needed to register) |
-| **DoF (pre-fix)** | **false** | **null** | 0.607% (noise) | **✗ BROKEN — cache flag stuck at false** |
-| DoF (post-fix) | true | true | 0.607% vs 0.000% | ✓ working |
+| Effect            | jsInit (post-Batch 95) | jsEnabled | Visual diff vs noise                      | Status                                                 |
+| ----------------- | ---------------------- | --------- | ----------------------------------------- | ------------------------------------------------------ |
+| AO                | true                   | true      | (Batch 95)                                | ✓ working                                              |
+| Bloom             | true                   | true      | 1.527% vs 0.000% (glowOnly, brightness=0) | ✓ working                                              |
+| GodRay            | true                   | true      | 0.607% vs 0.000%                          | ✓ working (no sun-blocker geometry needed to register) |
+| **DoF (pre-fix)** | **false**              | **null**  | 0.607% (noise)                            | **✗ BROKEN — cache flag stuck at false**               |
+| DoF (post-fix)    | true                   | true      | 0.607% vs 0.000%                          | ✓ working                                              |
 
 **Root cause of the DoF bug.** The fork's `updateWebGPUPostProcessStages` read:
 
@@ -3018,11 +3041,11 @@ The patcher is idempotent — it skips files that already declare `atmosphereLut
 
 **Shaders wired this batch.**
 
-| Group | Files | Effects group |
-|---|---|---|
-| No-texture | `PrimitiveMatColorFlat`, `MatCheckerFlat`, `MatDotFlat`, `MatElevContourFlat`, `MatFadeFlat`, `MatGridFlat`, `MatRimLightingFlat`, `MatStripeFlat` | `@group(2)` |
-| Textured | `PrimitiveMatAlphaMapFlat`, `MatAspectRampFlat`, `MatBumpMapFlat`, `MatElevBandFlat`, `MatElevRampFlat`, `MatEmissionMapFlat`, `MatImageFlat`, `MatNormalMapFlat`, `MatSlopeRampFlat`, `MatSpecularMapFlat`, `MatWaterFlat`, `PrimitiveBasicTexturedColor` | `@group(3)` |
-| Skipped | `PrimitivePickMatFlat` (pick path bypasses atmosphere) | — |
+| Group      | Files                                                                                                                                                                                                                                                      | Effects group |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| No-texture | `PrimitiveMatColorFlat`, `MatCheckerFlat`, `MatDotFlat`, `MatElevContourFlat`, `MatFadeFlat`, `MatGridFlat`, `MatRimLightingFlat`, `MatStripeFlat`                                                                                                         | `@group(2)`   |
+| Textured   | `PrimitiveMatAlphaMapFlat`, `MatAspectRampFlat`, `MatBumpMapFlat`, `MatElevBandFlat`, `MatElevRampFlat`, `MatEmissionMapFlat`, `MatImageFlat`, `MatNormalMapFlat`, `MatSlopeRampFlat`, `MatSpecularMapFlat`, `MatWaterFlat`, `PrimitiveBasicTexturedColor` | `@group(3)`   |
+| Skipped    | `PrimitivePickMatFlat` (pick path bypasses atmosphere)                                                                                                                                                                                                     | —             |
 
 **Verification.**
 
@@ -3104,13 +3127,13 @@ diag: { ... primEffectsBG_exists: true,
 
 **The probe (`Tools/visual-regression/probe-slice4-verify.mjs`).** Captures 5 frames over a fixed terrain view (Grand Canyon, 8km altitude, pinned clock):
 
-| Capture | AO | deferredLighting | Purpose |
-| --- | --- | --- | --- |
-| A | OFF | OFF | baseline |
-| A2 | OFF | OFF | noise floor (same settings) |
-| B | OFF | ON | producer leak check |
-| C | ON | OFF | AO with depth-fallback normals |
-| D | ON | ON | AO with G-buffer normals (Slice 4) |
+| Capture | AO  | deferredLighting | Purpose                            |
+| ------- | --- | ---------------- | ---------------------------------- |
+| A       | OFF | OFF              | baseline                           |
+| A2      | OFF | OFF              | noise floor (same settings)        |
+| B       | OFF | ON               | producer leak check                |
+| C       | ON  | OFF              | AO with depth-fallback normals     |
+| D       | ON  | ON               | AO with G-buffer normals (Slice 4) |
 
 Then computes four diffs: noise floor (A vs A2), AO engagement (A vs C), Slice 4 signal (C vs D), deferred leak (A vs B). Every capture also dumps the WebGPU-side wiring state (`_webgpuCache`, `_aoEffect.enabled`, `gBufferFramebuffer.normalRoughnessTexture`, `env.useDeferredLighting`) so we can tell whether a 0% diff means "feature off" or "feature on but invisible."
 
@@ -3169,6 +3192,7 @@ Closes NEW-4-A and NEW-4-D from `DEFERRED_WORK.md`. Edge Visibility + Edge Featu
 ### NEW-4-A: EdgeVisibilityPipelineStage hit `Buffer.getBufferData` on WebGPU
 
 **Symptom:** Both `WebGPU Edge Visibility.html` and `WebGPU Edge Feature ID.html` hard-FAIL at the first frame with "An error occurred while rendering. Rendering has stopped." The console error stack:
+
 ```
 DeveloperError: A WebGL 2 context is required.
     at new DeveloperError (.../index.js:90:17)
@@ -3195,6 +3219,7 @@ The same retention pattern was already in place for the index typed array — `l
 **Architecture choice (b vs a):** Took option (b) — eager retention at upload — over (a) async pipeline-stage refactor. (a) was multi-session work touching every pipeline-stage's contract (the entire `process(renderResources, primitive, frameState)` chain is currently sync; making one stage async cascades through `ModelSceneGraph.buildRenderResources` → `buildDrawCommands` → `Model.update` → render loop, all of which assume sync return). (b) reuses the existing `loadTypedArray` plumbing that already supports the analogous case for indices and adds two narrow edits.
 
 **Verification:** `node Tools/visual-regression/sandcastle-batch-66-final-runner.mjs` after a fresh `node server.js` rebuild:
+
 - Before fix (stale build, baseline): Edge Visibility = FAIL (4 significant errors, 2 "rendering stopped"), Edge Feature ID = FAIL (4 significant errors, 2 "rendering stopped").
 - After fix: Edge Visibility = PASS, Edge Feature ID = PASS. Zero `getBufferData` references in either demo's `errors[]`.
 - Runner total: 3 PASS / 4 FAIL → **5 PASS / 2 FAIL**.
@@ -3210,7 +3235,7 @@ The same retention pattern was already in place for the index typed array — `l
 
 ### Gotcha for future maintainers
 
-The retention is gated **per-primitive** on the presence of `EXT_mesh_primitive_edge_visibility` in the gltfPrimitive's `extensions` object — primitives without the extension keep paying zero CPU-memory cost on WebGPU. If a future contributor wants to call `Buffer.getBufferData` (or `ModelReader.readAttributeAsTypedArray`) on a vertex attribute from a *new* WebGPU pipeline stage, they'll need to extend `loadVertexAttribute`'s retention list with their own gating predicate (the BUG-series pattern is to add a sibling `loadTypedArrayForXxxWebGPU` boolean at the same indent level and OR it into `outputTypedArray`). Don't try to retain typed arrays in the pipeline stage itself — by then `PrimitiveLoadPlan` has already cleared them.
+The retention is gated **per-primitive** on the presence of `EXT_mesh_primitive_edge_visibility` in the gltfPrimitive's `extensions` object — primitives without the extension keep paying zero CPU-memory cost on WebGPU. If a future contributor wants to call `Buffer.getBufferData` (or `ModelReader.readAttributeAsTypedArray`) on a vertex attribute from a _new_ WebGPU pipeline stage, they'll need to extend `loadVertexAttribute`'s retention list with their own gating predicate (the BUG-series pattern is to add a sibling `loadTypedArrayForXxxWebGPU` boolean at the same indent level and OR it into `outputTypedArray`). Don't try to retain typed arrays in the pipeline stage itself — by then `PrimitiveLoadPlan` has already cleared them.
 
 The defensive guard in the pipeline stage is a safety net, not the load-bearing fix. If the loader side regresses (someone removes the WebGPU branch in `loadVertexAttribute`), the stage prints `[CesiumJS:webgpu] EdgeVisibilityPipelineStage: position typed array missing on WebGPU` once per affected primitive and bails — no crash, but edges drawn through the pipeline-stage path silently disappear. Treat any occurrence of that log as an upload-site regression, not a stage bug.
 
@@ -3247,6 +3272,7 @@ Session 37's TRULY FINAL Sandcastle pass landed all three NEW-3-* fixes and surf
 ### NEW-4-B: GlobeDepth depth-copy sampler binding type
 
 **Symptom:** Every demo with a globe + depth pipeline (Many Imagery Layers, Model Pick, Point Light Shadows, Translucent Classification, plus Edge demos as a co-issue) hit per-frame WebGPU validation:
+
 ```
 Texture binding (group:0, binding:0) is TextureSampleType::Depth but used statically with
 a sampler (group:0, binding:1) that's SamplerBindingType::Filtering
@@ -3257,6 +3283,7 @@ a sampler (group:0, binding:1) that's SamplerBindingType::Filtering
 **Root cause:** WebGPU spec requires that a texture binding declared `sampleType: "depth"` be paired with a sampler binding of type `non-filtering` or `comparison`. Our depth-copy bind-group layout left the sampler binding-type implicit, which the WebGPU runtime defaulted to `filtering`. The sampler descriptor itself already uses `magFilter: "nearest"` / `minFilter: "nearest"` — non-filtering matches actual intent.
 
 **Fix:** [WebGPUGlobeDepth.ts:387-393](packages/engine/Source/Renderer/WebGPU/WebGPUGlobeDepth.ts#L387) — added explicit `"non-filtering"` argument to the `sampler()` helper:
+
 ```ts
 this._depthCopyBindGroupLayout = makeBindGroupLayout(
   device,
@@ -3278,6 +3305,7 @@ this._depthCopyBindGroupLayout = makeBindGroupLayout(
 ### NEW-4-C: getLogDepthShaderProgram dereferenced fragmentShaderSource on undefined
 
 **Symptom:** Translucent Classification (and any future demo whose render loop derives a log-depth command for a `WebGPUDrawCommand`) hit:
+
 ```
 TypeError: Cannot read properties of undefined (reading 'fragmentShaderSource')
     at getLogDepthShaderProgram (.../DerivedCommand.js:139)
@@ -3288,6 +3316,7 @@ TypeError: Cannot read properties of undefined (reading 'fragmentShaderSource')
 **Root cause:** `getLogDepthShaderProgram` is the WebGL log-depth derivation: it rewrites the GLSL fragment-shader source to inject `czm_writeLogDepth` calls. WebGPU draw commands carry `GPUShaderModule` pipelines — there's no `shaderProgram.fragmentShaderSource` to rewrite. The Batch 29 dispatcher already routes WebGPU log-depth via `derivedCommands.logDepth.command` with a pre-built WGSL pipeline; the WebGL derivation pass should short-circuit when the source isn't a WebGL `ShaderProgram`.
 
 **Fix:** [DerivedCommand.js:139-149](packages/engine/Source/Scene/DerivedCommand.js#L139) — early-return `shaderProgram` unchanged when `shaderProgram?.fragmentShaderSource?.defines` is missing:
+
 ```js
 function getLogDepthShaderProgram(context, shaderProgram) {
   // NEW-4-C (Batch 66) — WebGPU draw commands carry GPUShaderModule
@@ -3309,12 +3338,14 @@ function getLogDepthShaderProgram(context, shaderProgram) {
 ### NEW-4-F: WebGPUContext device-init missed adapter-supported limit headroom
 
 **Symptom (advisory in Session 37; latent in Session 38):** Many Imagery Layers logged:
+
 ```
 The number of sampled textures (29) in the Fragment stage exceeds the maximum per-stage
 limit (16). This adapter supports a higher maxSampledTexturesPerShaderStage of 48, which
 can be specified in requiredLimits when calling requestDevice().
     - While calling [Device].CreatePipelineLayout([PipelineLayoutDescriptor "Globe terrain pipeline layout"])
 ```
+
 On adapters where 16 IS the hardware ceiling, this would have hard-failed pipeline creation. Even on this Intel adapter (which exposes 48) the warning indicated we were exposed to per-adapter brittleness.
 
 **Root cause:** `WebGPUContext._initializeDevice` requested `requestDevice({ requiredFeatures: ..., requiredLimits: this._options.requiredLimits ?? {} })` — never propagating the adapter's actual ceiling for sampled-texture or per-bind-group-binding limits. The Globe terrain pipeline layout requests 29 sampled-texture bindings (16 imagery layers × ~1.8 average per layer + clipping + atmosphere); the default WebGPU minimum is 16.
@@ -3333,16 +3364,12 @@ if (
     64,
   );
 }
-const adapterMaxBindings =
-  this._adapter.limits?.maxBindingsPerBindGroup ?? 640;
+const adapterMaxBindings = this._adapter.limits?.maxBindingsPerBindGroup ?? 640;
 if (
   requiredLimits.maxBindingsPerBindGroup === undefined &&
   adapterMaxBindings > 640
 ) {
-  requiredLimits.maxBindingsPerBindGroup = Math.min(
-    adapterMaxBindings,
-    1000,
-  );
+  requiredLimits.maxBindingsPerBindGroup = Math.min(adapterMaxBindings, 1000);
 }
 ```
 
@@ -3377,7 +3404,7 @@ if (
 
 ## BUILD-VAR-SCENE-AUDIT — WebGPU-only bundle safety audit (2026-04-19)
 
-Follow-up to the Session 27 build-variant infrastructure. The webgpu-only bundle aliases every GLSL shader string module (`Source/Shaders/*.js`) to an empty `export default ""`. Scene code that statically imports those strings still resolves at module load time (the import evaluates to `""`, no crash), but any site that actually *compiles* the GLSL string at runtime will fail because WebGL rejects an empty shader source.
+Follow-up to the Session 27 build-variant infrastructure. The webgpu-only bundle aliases every GLSL shader string module (`Source/Shaders/*.js`) to an empty `export default ""`. Scene code that statically imports those strings still resolves at module load time (the import evaluates to `""`, no crash), but any site that actually _compiles_ the GLSL string at runtime will fail because WebGL rejects an empty shader source.
 
 The design assumption is: **every WebGL shader-compile site must be gated behind a FeatureRenderer intercept that short-circuits BEFORE the compile call in WebGPU mode.** This audit enumerates the sites in `Source/Scene/**` and categorises them by safety.
 
@@ -3390,29 +3417,29 @@ The design assumption is: **every WebGL shader-compile site must be gated behind
 
 ### Safe — FR intercept gates the WebGL compile path
 
-| File | Gating mechanism |
-| --- | --- |
-| `Globe.js` → `GlobeSurfaceTileProvider` → `GlobeSurfaceTileProviderRendering.js` | `addDrawCommandsForTile` top-level FR check at [GlobeSurfaceTileProviderRendering.js:987](packages/engine/Source/Scene/GlobeSurfaceTileProviderRendering.js#L987). Delegates to WebGPU + returns before any tile compile. |
-| `GlobeSurfaceShaderSet.js` | Called only from WebGL branch of the above — unreachable when FR intercepts. |
-| `Sun.js`, `SkyAtmosphere.js`, `CubeMapPanorama.js`, `CloudCollection.js`, `BillboardCollection.js`, `PolylineCollection.js`, `PointPrimitiveCollection.js`, `EllipsoidPrimitive.js` | Each has its own FR intercept at the top of `update()`. ✓ |
-| `DynamicEnvironmentMapManager.js` | FR check for `DYNAMIC_ENVIRONMENT_MAP`. ✓ |
-| `PointCloud.js` | FR check for `POINT_CLOUD`. ✓ |
-| `PrimitiveCommandHelpers.js`, `ImageryLayerHelpers.js` | Helpers called only from FR-protected parents. ✓ |
-| `renderBufferPoint/Polyline/PolygonCollection.js` | WebGL fallback bodies of `BufferPoint/Polyline/PolygonCollection`, which each have FR intercepts. ✓ |
-| `DebugInspector.js` | Debug-only path, not on production render loop. Acceptable risk. |
+| File                                                                                                                                                                                | Gating mechanism                                                                                                                                                                                                          |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Globe.js` → `GlobeSurfaceTileProvider` → `GlobeSurfaceTileProviderRendering.js`                                                                                                    | `addDrawCommandsForTile` top-level FR check at [GlobeSurfaceTileProviderRendering.js:987](packages/engine/Source/Scene/GlobeSurfaceTileProviderRendering.js#L987). Delegates to WebGPU + returns before any tile compile. |
+| `GlobeSurfaceShaderSet.js`                                                                                                                                                          | Called only from WebGL branch of the above — unreachable when FR intercepts.                                                                                                                                              |
+| `Sun.js`, `SkyAtmosphere.js`, `CubeMapPanorama.js`, `CloudCollection.js`, `BillboardCollection.js`, `PolylineCollection.js`, `PointPrimitiveCollection.js`, `EllipsoidPrimitive.js` | Each has its own FR intercept at the top of `update()`. ✓                                                                                                                                                                 |
+| `DynamicEnvironmentMapManager.js`                                                                                                                                                   | FR check for `DYNAMIC_ENVIRONMENT_MAP`. ✓                                                                                                                                                                                 |
+| `PointCloud.js`                                                                                                                                                                     | FR check for `POINT_CLOUD`. ✓                                                                                                                                                                                             |
+| `PrimitiveCommandHelpers.js`, `ImageryLayerHelpers.js`                                                                                                                              | Helpers called only from FR-protected parents. ✓                                                                                                                                                                          |
+| `renderBufferPoint/Polyline/PolygonCollection.js`                                                                                                                                   | WebGL fallback bodies of `BufferPoint/Polyline/PolygonCollection`, which each have FR intercepts. ✓                                                                                                                       |
+| `DebugInspector.js`                                                                                                                                                                 | Debug-only path, not on production render loop. Acceptable risk.                                                                                                                                                          |
 
 ### Risky — no FR intercept; compile would run in a webgpu-only bundle
 
 These sites will crash at runtime in a webgpu-only build because the WebGL shader-compile call is unconditional:
 
-| File | Compile sites | Impact |
-| --- | --- | --- |
-| `Vector3DTilePrimitive.js` | 5 (`fromCache` @ L492, L510, L540, L555, L578) | 3D Tiles vector content — core feature of `Cesium3DTileset` when serving vector polygons/polylines. Crash on any vector tileset load. |
-| `Vector3DTilePolylines.js` | 1 (`fromCache` @ L582) | Same tileset family — crash on polyline vector tiles. |
-| `Vector3DTileClampedPolylines.js` | 1 (`fromCache` @ L683) | Ground-clamped vector polylines — crash. |
-| `ClassificationPrimitive.js` | 5 (`fromCache`/`replaceCache` @ L859, L880, L917, L931, L948) | Classification primitives (3D Tiles feature classification, polygon classification on terrain) — crash on any ClassificationPrimitive instantiation. |
-| `DepthPlane.js` | 1 (`replaceCache` @ L96) | Used by translucent-globe code path (`GlobeTranslucencyState._useDepthPlane`). Crashes when translucent globe renders in webgpu-only. |
-| `GroundPolylinePrimitive.js` | 1 (`replaceCache` @ L605) | Ground-draped polylines (roads, borders). Crash on any GroundPolylinePrimitive. |
+| File                              | Compile sites                                                 | Impact                                                                                                                                               |
+| --------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Vector3DTilePrimitive.js`        | 5 (`fromCache` @ L492, L510, L540, L555, L578)                | 3D Tiles vector content — core feature of `Cesium3DTileset` when serving vector polygons/polylines. Crash on any vector tileset load.                |
+| `Vector3DTilePolylines.js`        | 1 (`fromCache` @ L582)                                        | Same tileset family — crash on polyline vector tiles.                                                                                                |
+| `Vector3DTileClampedPolylines.js` | 1 (`fromCache` @ L683)                                        | Ground-clamped vector polylines — crash.                                                                                                             |
+| `ClassificationPrimitive.js`      | 5 (`fromCache`/`replaceCache` @ L859, L880, L917, L931, L948) | Classification primitives (3D Tiles feature classification, polygon classification on terrain) — crash on any ClassificationPrimitive instantiation. |
+| `DepthPlane.js`                   | 1 (`replaceCache` @ L96)                                      | Used by translucent-globe code path (`GlobeTranslucencyState._useDepthPlane`). Crashes when translucent globe renders in webgpu-only.                |
+| `GroundPolylinePrimitive.js`      | 1 (`replaceCache` @ L605)                                     | Ground-draped polylines (roads, borders). Crash on any GroundPolylinePrimitive.                                                                      |
 
 ### Remediation options
 
@@ -3776,7 +3803,7 @@ Two deep-dive follow-ons from the CSM Slice 1 audit, landed together because the
 
 **Symptom:** `WebGPUCSMRenderer.renderCastPass` packed `cascade.viewProjection` (a world-space VP) into the per-cascade UBO, but `ShadowMap.wgsl:35-39` (the cast vertex stage) multiplies that matrix by `posRTE = (positionHigh - camHigh) + (positionLow - camLow)` — a camera-relative vector. Multiplying a world-space VP by a camera-relative vector produces light-space coords of a point near the world origin, not the vertex's true light-space position. Cascade 0's depth map should be dense with terrain; in practice it was effectively empty. The masking factor that hid this was our Slice 1 `rte24`-only filter — terrain casts through `quantized12`, which CSM drops. Any future cast-variant unlock would have exposed the bug as totally-broken shadow depth.
 
-**Root cause:** The cast UBO's `lightViewProjection` field is (by convention already in use for single-shadow-map) an *RTE-aware* matrix `VP_world · T(+cameraWC)`. Our CSM renderer forgot the translation compose step and stored the raw world-space VP.
+**Root cause:** The cast UBO's `lightViewProjection` field is (by convention already in use for single-shadow-map) an _RTE-aware_ matrix `VP_world · T(+cameraWC)`. Our CSM renderer forgot the translation compose step and stored the raw world-space VP.
 
 **Fix:** Added `applyCameraTranslationToVP(vp, cx, cy, cz, result)` in [WebGPUCSMRenderer.ts](packages/engine/Source/Renderer/WebGPU/WebGPUCSMRenderer.ts). Every cascade now computes `viewProjectionRTE = VP_world * T(+cameraWC)` in FP64 (JS `number`) before the FP32 down-cast, so the 6.37M-magnitude camera translation cancels into VP's translation column cleanly. Both the cast UBO and the receive-side `CSMParams` UBO carry the RTE form. World-space `viewProjection` is kept only for diagnostics.
 
@@ -3842,7 +3869,7 @@ Two small gotchas surfaced while landing DP-H41-ALL-RENDERERS + DP-H19-SHADER-DE
 
 **Symptom:** Prettier parse error `SyntaxError: ',' expected` on `WebGPUEllipsoidPrimitiveRenderer.ts` line 51, which was inside a WGSL struct comment that referenced `` `UniformState._previousViewProjection` ``.
 
-**Root cause:** `WebGPUEllipsoidPrimitiveRenderer.ts` declares `const ELLIPSOID_WGSL = \`...\`` (tagged template-literal wrapper for inline WGSL). Any backtick inside that string closes the template prematurely. My DP-H41 edit wrote a comment `// \`UniformState._previousViewProjection\` (f32 mat4).` inside the struct, but because it's inside the outer backtick-delimited template literal, the nested backticks got interpreted as template boundaries by Prettier's TS parser. TypeScript's compiler didn't catch it (the rest of the file's structure remained valid), but Prettier rejected the file for malformed template syntax.
+**Root cause:** `WebGPUEllipsoidPrimitiveRenderer.ts` declares `const ELLIPSOID_WGSL = \`...\``(tagged template-literal wrapper for inline WGSL). Any backtick inside that string closes the template prematurely. My DP-H41 edit wrote a comment`// \`UniformState._previousViewProjection\` (f32 mat4).` inside the struct, but because it's inside the outer backtick-delimited template literal, the nested backticks got interpreted as template boundaries by Prettier's TS parser. TypeScript's compiler didn't catch it (the rest of the file's structure remained valid), but Prettier rejected the file for malformed template syntax.
 
 **Fix:** Dropped the backticks from the comment — plain text `// UniformState._previousViewProjection (f32 mat4).`.
 
@@ -3889,7 +3916,7 @@ This claimed `Matrix4` instances are `Float64Array` subclasses. They are not —
 **Root cause:** [destroyObject.js:49](packages/engine/Source/Core/destroyObject.js#L49) implements the standard destroy pattern:
 
 ```js
-object.isDestroyed = returnTrue;  // overwrite the property with a function
+object.isDestroyed = returnTrue; // overwrite the property with a function
 ```
 
 This is how CesiumJS turns a destroyed object into "it will answer `true` to `isDestroyed()`". **A getter cannot be overwritten this way without a TypeError at the assignment site** — the property-descriptor is `{ get, set, configurable: false }` by default.
@@ -4033,14 +4060,14 @@ Wired into: `WebGPUBufferPrimitiveRenderer` (both assertions), `WebGPUGlobeSurfa
 
 **WebGPU vs WebGL HDR parity (as of 2026-04-12):**
 
-| Feature | WebGL | WebGPU |
-|---|---|---|
-| Scene framebuffer HDR | `HALF_FLOAT` | `rgba16float` |
-| Post-process chain HDR | Float FBOs | `rgba16float` ping-pong |
-| Tonemapping (5 modes) | GLSL | WGSL (+ f16 variant) |
-| Auto-Exposure | Multi-pass FB reduction | Compute shader (2-pass, faster) |
-| Bloom / SSAO / DoF / FXAA | ✅ | ✅ |
-| Color Grading | N/A | 12-param stage (WebGPU-only) |
+| Feature                   | WebGL                   | WebGPU                          |
+| ------------------------- | ----------------------- | ------------------------------- |
+| Scene framebuffer HDR     | `HALF_FLOAT`            | `rgba16float`                   |
+| Post-process chain HDR    | Float FBOs              | `rgba16float` ping-pong         |
+| Tonemapping (5 modes)     | GLSL                    | WGSL (+ f16 variant)            |
+| Auto-Exposure             | Multi-pass FB reduction | Compute shader (2-pass, faster) |
+| Bloom / SSAO / DoF / FXAA | ✅                      | ✅                              |
+| Color Grading             | N/A                     | 12-param stage (WebGPU-only)    |
 
 ### OPEN-1: Sky Atmosphere Pipeline Guard
 
@@ -4070,7 +4097,7 @@ The existing fixes (clip-Z clamp `out.position.z = min(out.position.z, out.posit
 
 **Why this section is at the top:** the 2026-04-11 sweep added the
 infrastructure that every future debugging session will use to
-*measure* what's happening. The FPS tools below replace the previous
+_measure_ what's happening. The FPS tools below replace the previous
 "recent average only" FPS counter and unlock per-renderer measurement
 across multiple workers, so any future bug investigation that touches
 performance should reach for these first instead of building ad-hoc
@@ -4078,17 +4105,17 @@ timing.
 
 ### What landed
 
-| Component | File | What it gives you |
-|---|---|---|
-| **Live FPS histogram** | [PerformanceTracker.js](packages/engine/Source/Services/PerformanceTracker.js) | `recordFrame()` is called automatically every Scene render. `getLiveStats()` returns avg fps + 1% lows + 1% highs over a rolling 60s window. `getLiveFrameTimeSnapshot(n)` returns the chronological frame-time tail for graph rendering. Buffer is preallocated (4096 slots), zero per-frame GC. |
-| **Canvas2D HUD overlay** | [FpsOverlay.js](packages/engine/Source/Services/FpsOverlay.js) | Drop-in DOM element with avg fps, 60s graph (red bars for >budget frames), 1% low / 1% high readouts. Polls at 6 Hz. Pluggable data source — works against `scene.performanceTracker` or a `WorkerSceneHost`. Multiple overlays per page. |
-| **Worker host** | [WorkerSceneHost.js](packages/engine/Source/Services/WorkerSceneHost.js) | Main-thread wrapper that owns a `<canvas>` inside a parent `<div>`, transfers the `OffscreenCanvas` to a worker, runs heartbeat ping/pong, drives 3-tier crash recovery, replays shadow state on restart. Implements the same `getLiveStats()` / `getLiveFrameTimeSnapshot()` contract as `PerformanceTracker` so the HUD overlay works against the host without any glue code. |
-| **Renderer worker** | [RendererWorker.js](packages/engine/Source/Workers/RendererWorker.js) | Bundled to `Build/CesiumUnminified/Workers/RendererWorker.js` (~11 KB bootstrap; engine code-split into a 7.9 MB chunk loaded on first message). Constructs an empty `Scene` against the OffscreenCanvas, runs its own render loop, posts FPS stats every 125 ms, echoes heartbeats. |
-| **Protocol** | [WorkerSceneProtocol.js](packages/engine/Source/Services/WorkerSceneProtocol.js) | All message-type strings + heartbeat / restart / burst-window constants in one place. |
-| **Scene/CreditDisplay headless mode** | [Scene.js:198-225](packages/engine/Source/Scene/Scene.js#L198-L225), [CreditDisplay.js:301-348](packages/engine/Source/Scene/CreditDisplay.js#L301-L348) | Detects `typeof document === "undefined"` and short-circuits all DOM construction. Required to construct a Scene inside a worker. Existing main-thread behavior unchanged. |
-| **Cross-browser RAF fallback** | [RendererWorker.js `_startRenderLoop`](packages/engine/Source/Workers/RendererWorker.js) | `requestAnimationFrame` is Chromium-only inside DedicatedWorker; falls back to `setTimeout(tick, 1000/60)` on Firefox/Safari workers. Documented as ~60 Hz approximation, not vsync-locked. |
-| **maxFps runtime cap** | `WorkerSceneHost.setMaxFps(value)` | Five modes: `null` = vsync (default), positive = cap, `0` = uncapped (bypass rAF, bench mode), negative = pause. Survives crash + restart via shadow state. Equivalent to upstream `CesiumWidget.targetFrameRate` for the in-thread case. |
-| **Test page** | [worker-renderers.html](Apps/WebGPUTest/worker-renderers.html) | Multi-pane grid (1-16 panes). Toolbar buttons to spawn WebGL / WebGPU panes, change FPS cap, manually crash a worker to test recovery. Each pane has its own FPS overlay reading from its host. |
+| Component                             | File                                                                                                                                                     | What it gives you                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Live FPS histogram**                | [PerformanceTracker.js](packages/engine/Source/Services/PerformanceTracker.js)                                                                           | `recordFrame()` is called automatically every Scene render. `getLiveStats()` returns avg fps + 1% lows + 1% highs over a rolling 60s window. `getLiveFrameTimeSnapshot(n)` returns the chronological frame-time tail for graph rendering. Buffer is preallocated (4096 slots), zero per-frame GC.                                                                               |
+| **Canvas2D HUD overlay**              | [FpsOverlay.js](packages/engine/Source/Services/FpsOverlay.js)                                                                                           | Drop-in DOM element with avg fps, 60s graph (red bars for >budget frames), 1% low / 1% high readouts. Polls at 6 Hz. Pluggable data source — works against `scene.performanceTracker` or a `WorkerSceneHost`. Multiple overlays per page.                                                                                                                                       |
+| **Worker host**                       | [WorkerSceneHost.js](packages/engine/Source/Services/WorkerSceneHost.js)                                                                                 | Main-thread wrapper that owns a `<canvas>` inside a parent `<div>`, transfers the `OffscreenCanvas` to a worker, runs heartbeat ping/pong, drives 3-tier crash recovery, replays shadow state on restart. Implements the same `getLiveStats()` / `getLiveFrameTimeSnapshot()` contract as `PerformanceTracker` so the HUD overlay works against the host without any glue code. |
+| **Renderer worker**                   | [RendererWorker.js](packages/engine/Source/Workers/RendererWorker.js)                                                                                    | Bundled to `Build/CesiumUnminified/Workers/RendererWorker.js` (~11 KB bootstrap; engine code-split into a 7.9 MB chunk loaded on first message). Constructs an empty `Scene` against the OffscreenCanvas, runs its own render loop, posts FPS stats every 125 ms, echoes heartbeats.                                                                                            |
+| **Protocol**                          | [WorkerSceneProtocol.js](packages/engine/Source/Services/WorkerSceneProtocol.js)                                                                         | All message-type strings + heartbeat / restart / burst-window constants in one place.                                                                                                                                                                                                                                                                                           |
+| **Scene/CreditDisplay headless mode** | [Scene.js:198-225](packages/engine/Source/Scene/Scene.js#L198-L225), [CreditDisplay.js:301-348](packages/engine/Source/Scene/CreditDisplay.js#L301-L348) | Detects `typeof document === "undefined"` and short-circuits all DOM construction. Required to construct a Scene inside a worker. Existing main-thread behavior unchanged.                                                                                                                                                                                                      |
+| **Cross-browser RAF fallback**        | [RendererWorker.js `_startRenderLoop`](packages/engine/Source/Workers/RendererWorker.js)                                                                 | `requestAnimationFrame` is Chromium-only inside DedicatedWorker; falls back to `setTimeout(tick, 1000/60)` on Firefox/Safari workers. Documented as ~60 Hz approximation, not vsync-locked.                                                                                                                                                                                     |
+| **maxFps runtime cap**                | `WorkerSceneHost.setMaxFps(value)`                                                                                                                       | Five modes: `null` = vsync (default), positive = cap, `0` = uncapped (bypass rAF, bench mode), negative = pause. Survives crash + restart via shadow state. Equivalent to upstream `CesiumWidget.targetFrameRate` for the in-thread case.                                                                                                                                       |
+| **Test page**                         | [worker-renderers.html](Apps/WebGPUTest/worker-renderers.html)                                                                                           | Multi-pane grid (1-16 panes). Toolbar buttons to spawn WebGL / WebGPU panes, change FPS cap, manually crash a worker to test recovery. Each pane has its own FPS overlay reading from its host.                                                                                                                                                                                 |
 
 Full design + remaining gaps in [OPTION_B_SCENE_IN_WORKER.md](migration_doc/OPTION_B_SCENE_IN_WORKER.md).
 
@@ -4133,10 +4160,12 @@ already 40 ms."
 import { WorkerSceneHost, FpsOverlay } from "@cesium/engine";
 
 const webglHost = new WorkerSceneHost({
-  parent: leftPane, rendererType: "webgl",
+  parent: leftPane,
+  rendererType: "webgl",
 });
 const webgpuHost = new WorkerSceneHost({
-  parent: rightPane, rendererType: "webgpu",
+  parent: rightPane,
+  rendererType: "webgpu",
 });
 
 new FpsOverlay({ parent: leftPane, dataSource: webglHost, label: "webgl" });
@@ -4155,11 +4184,11 @@ demonstrates this with up to 16 panes.
 #### Pattern 3 — Benchmark mode via uncapped maxFps
 
 ```js
-host.setMaxFps(0);   // bypass rAF, run as fast as possible
+host.setMaxFps(0); // bypass rAF, run as fast as possible
 // ... let it run for 5 seconds ...
 const stats = host.getLiveStats();
 console.log(`peak throughput: ${stats.avgFps.toFixed(1)} fps`);
-host.setMaxFps(null);   // back to vsync
+host.setMaxFps(null); // back to vsync
 ```
 
 The uncapped mode is the answer to "how many frames per second can
@@ -4176,12 +4205,12 @@ When the test page is open, these helpers are exposed on `window` so
 you can drive the panes from dev tools without touching the toolbar:
 
 ```js
-setMaxFps(60)              // cap all panes at 60 fps
-setMaxFps(null)            // back to vsync (default)
-setMaxFps(0)               // uncapped (benchmark mode)
-setMaxFps(-1)              // pause render loop (CPU/GPU idle)
-setPaneMaxFps(0, 120)      // cap pane index 0 only at 120
-listPanes()                // print { id, rendererType, maxFps, avgFps } per pane
+setMaxFps(60); // cap all panes at 60 fps
+setMaxFps(null); // back to vsync (default)
+setMaxFps(0); // uncapped (benchmark mode)
+setMaxFps(-1); // pause render loop (CPU/GPU idle)
+setPaneMaxFps(0, 120); // cap pane index 0 only at 120
+listPanes(); // print { id, rendererType, maxFps, avgFps } per pane
 ```
 
 ### Crash recovery — what to expect when a worker dies
@@ -4219,16 +4248,16 @@ To manually exercise recovery during debugging, the test page has a
 The next heartbeat sees no responses for 3 seconds and triggers the
 hard-restart path.
 
-### Where the FPS counter helps for *bug* investigation
+### Where the FPS counter helps for _bug_ investigation
 
-| Symptom | What to check first |
-|---|---|
-| "WebGPU feels slower than WebGL" | Open the worker test page with both backends side by side. The two FPS overlays update independently — direct apples-to-apples comparison without main-thread JS contention. |
-| "Random stutters but average looks fine" | Enable the FPS overlay on the production Viewer. The 1% low FPS reading exposes the worst-case frames; if `1%-low << avg`, you have spike-y frames that the average is hiding. |
-| "Dev tools profiler is too noisy" | Use `host.setMaxFps(0)` to run uncapped. If the GPU is the bottleneck, peak throughput stops climbing as you raise the cap. If the JS thread is the bottleneck, peak throughput keeps climbing past the display rate. |
-| "Worker is alive but stuck" | Check the host's heartbeat counters. If `_lastPingId - _lastAckedPingId >= 3`, the heartbeat watchdog will restart the worker within ~3 seconds. The worker's last `MSG_LOG` message before the restart is your best clue to what wedged it. |
-| "Scene state corruption after a crash" | Inspect `host._shadowState`. Anything NOT in there is missing from the replay path and is the gap to fix. Today the shadow state covers `lastView`, `requestRenderMode`, `maxFps`. Entity / imagery / terrain shadow recording is Phase 2 (see [OPTION_B_SCENE_IN_WORKER.md](migration_doc/OPTION_B_SCENE_IN_WORKER.md)). |
-| "Need timing for a one-shot operation, not a rolling window" | The existing `Scene.beginPerformanceTrace(label, {frames})` / `endPerformanceTrace()` API is unchanged. The trace API and the live API are independent — you can use both at once. |
+| Symptom                                                      | What to check first                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| "WebGPU feels slower than WebGL"                             | Open the worker test page with both backends side by side. The two FPS overlays update independently — direct apples-to-apples comparison without main-thread JS contention.                                                                                                                                              |
+| "Random stutters but average looks fine"                     | Enable the FPS overlay on the production Viewer. The 1% low FPS reading exposes the worst-case frames; if `1%-low << avg`, you have spike-y frames that the average is hiding.                                                                                                                                            |
+| "Dev tools profiler is too noisy"                            | Use `host.setMaxFps(0)` to run uncapped. If the GPU is the bottleneck, peak throughput stops climbing as you raise the cap. If the JS thread is the bottleneck, peak throughput keeps climbing past the display rate.                                                                                                     |
+| "Worker is alive but stuck"                                  | Check the host's heartbeat counters. If `_lastPingId - _lastAckedPingId >= 3`, the heartbeat watchdog will restart the worker within ~3 seconds. The worker's last `MSG_LOG` message before the restart is your best clue to what wedged it.                                                                              |
+| "Scene state corruption after a crash"                       | Inspect `host._shadowState`. Anything NOT in there is missing from the replay path and is the gap to fix. Today the shadow state covers `lastView`, `requestRenderMode`, `maxFps`. Entity / imagery / terrain shadow recording is Phase 2 (see [OPTION_B_SCENE_IN_WORKER.md](migration_doc/OPTION_B_SCENE_IN_WORKER.md)). |
+| "Need timing for a one-shot operation, not a rolling window" | The existing `Scene.beginPerformanceTrace(label, {frames})` / `endPerformanceTrace()` API is unchanged. The trace API and the live API are independent — you can use both at once.                                                                                                                                        |
 
 ### Known limitations of the worker path (for debug context)
 
@@ -4341,16 +4370,19 @@ CesiumDebug.device              — direct GPUDevice access
    The fix: `WebGPUSceneRenderer.executeCommands()` now ends the default canvas render pass and begins a new one targeting the scene framebuffer's color + depth textures BEFORE the frustum loop. Commands draw into the scene framebuffer. The post-process tonemapping pass reads from it and writes to the canvas.
 
 **Fix applied:**
+
 - `FramebufferOrchestrator.js` — `isWebGPU` override at both `usePostProcess` assignment sites
 - `WebGPUSceneRenderer.ts` — render pass redirect from canvas to scene framebuffer before frustum loop; uses `colorTarget.getColorAttachments()` + `getDepthStencilAttachment()` for proper pass descriptor construction
 
 **Error guards added (prevent future recurrence):**
+
 - CRITICAL error if scene framebuffer has no color attachments (commands draw to nothing)
 - Warning if scene framebuffer has no depth/stencil (depth testing disabled)
 - CRITICAL error if `usePostProcess=true` but no scene framebuffer color target exists (blit overwrites canvas with black)
 - CRITICAL error in `_runPostProcessing` if post-process pipeline is missing when WebGPU context is active
 
 **Files modified:**
+
 - `packages/engine/Source/Scene/FramebufferOrchestrator.js`
 - `packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts`
 - `packages/engine/Source/Scene/Scene.js` — backend-aware `_alternateSceneRenderer` diagnostic
@@ -4447,20 +4479,24 @@ Phase 1.2 of the Celestial work, which closed several latent bugs in the WebGPU 
 ## Session 1: Initial Launch Errors
 
 ### Bug 1.1: Buffer Size NaN Errors
+
 - **Files:** `WebGPUBuffer.ts`, `WebGPUEnvironmentRenderer.js`, `WebGPUSkyAtmosphereRenderer.js`
 - **Root cause:** `createVertexBuffer` and `createIndexBuffer` expected `(device, data, label)` but callers passed `(device, byteLength, flag, label)` — an old API pattern. The number `byteLength` was treated as data, and `number.byteLength` is `undefined` → NaN buffer size.
 - **Fix:** Changed `WebGPUEnvironmentRenderer.js` (Sun quad + Moon sphere vertex buffers) and `WebGPUSkyAtmosphereRenderer.js` (atmosphere vertex + index buffers) to pass the actual typed array data instead of `.byteLength`. Also fixed `createUniformBuffer` in `WebGPUBuffer.ts` to detect when a string label is passed as the `data` parameter (9+ callers had this pattern), treating the string as the label automatically.
 
 ### Bug 1.2: `passEncoder.setPipeline is not a function`
+
 - **Files:** `SceneRenderer.js`, `WebGPUSceneRenderer.ts`
 - **Root cause:** `renderEnvironment()` executed WebGPU draw commands via `command.execute(context, passState)` — but no WebGPU render pass was active yet (it runs before the WebGPU scene renderer starts). The `context` object was passed where a `GPURenderPassEncoder` was expected.
 - **Fix:** Skipped `renderEnvironment()` when the WebGPU alternate scene renderer is active. Added `Pass.ENVIRONMENT` execution to `WebGPUSceneRenderer.ts`'s multi-frustum loop (in the farthest frustum, before the GLOBE pass) so environment commands are properly executed within an active render pass.
 
 ### Bug 1.3: Splitscreen Camera Sync
+
 - **File:** `CesiumViewer.js`
 - **Fix:** Added bidirectional camera synchronization between WebGL and WebGPU viewers using `camera.changed` events with loop prevention. Wired `syncCameras()` into both the `switchRenderer('split')` and the `main()` initial-load split paths.
 
 ### Files Modified (Session 1)
+
 1. `packages/engine/Source/Renderer/WebGPU/WebGPUBuffer.ts`
 2. `packages/engine/Source/Renderer/WebGPU/WebGPUEnvironmentRenderer.js`
 3. `packages/engine/Source/Renderer/WebGPU/WebGPUSkyAtmosphereRenderer.js`
@@ -4473,29 +4509,35 @@ Phase 1.2 of the Celestial work, which closed several latent bugs in the WebGPU 
 ## Session 2: Globe Terrain Rendering Errors
 
 ### Bug 2.1: Bind Group Limit Exceeded (5 → 4 groups)
+
 - **Files:** `GlobeTerrain.wgsl`, `GlobeTerrain.js`, `WebGPUGlobeSurfaceRenderer.ts`
 - **Root cause:** WebGPU has a default maximum of 4 bind groups. The globe terrain shader used 5 bind groups (uniforms, imagery, water mask, ocean normal, effects).
 - **Fix:** Merged water mask (old group 2) and ocean normal map (old group 3) into a single bind group 2 with 4 entries. Effects group moved from group 4 to group 3. Updated shader @group annotations, renderer bind group layouts, pipeline layout, bind group creation, wireframe commands, and cleanup.
 
 ### Bug 2.2: writeBuffer 4-Byte Alignment
+
 - **File:** `WebGPUGlobeSurfaceRenderer.ts`
 - **Root cause:** WebGPU's `writeBuffer` requires 4-byte aligned data. `Uint16Array` index buffers could have non-4-byte-aligned byte lengths.
 - **Fix:** Added padding logic in `_getOrCreateTileBuffers` — when `Uint16Array` index buffers have non-4-byte-aligned byte length, the buffer size is rounded up to the next 4-byte boundary and data is zero-padded before writing.
 
 ### Bug 2.3: GlobeTerrain.wgsl 404
+
 - **File:** `GlobeSurfaceTileProviderRendering.js`
 - **Root cause:** `fetch()`-based shader loading tried multiple relative paths via XHR — all failing with 404 errors.
 - **Fix:** Replaced with a direct ES module `import` of the pre-bundled `GlobeTerrain.js` shader string.
 
 ### Bug 2.4: Buffer Too Small in WebGLStubBuffer
+
 - **File:** `WebGLStubBuffer.ts`
 - **Root cause:** The `bufferData` stub created a default 4096-byte buffer. When incoming data exceeded this, `writeBuffer` failed.
 - **Fix:** Added buffer regrow logic — when incoming data exceeds the buffer's current size, the old buffer is destroyed and a new properly-sized buffer is created.
 
 ### Bug 2.5: "size is zero" Error
+
 - **Root cause:** Addressed implicitly by buffer alignment fixes (buffer sizes are now always at least 4 bytes and properly aligned).
 
 ### Files Modified (Session 2)
+
 1. `packages/engine/Source/Shaders/WebGPU/GlobeTerrain.wgsl`
 2. `packages/engine/Source/Shaders/WebGPU/GlobeTerrain.js`
 3. `packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts`
@@ -4507,6 +4549,7 @@ Phase 1.2 of the Celestial work, which closed several latent bugs in the WebGPU 
 ## Session 3: Index Validation & Pipeline Stride
 
 ### Bug 3.1: "Index extends beyond limit" — Pipeline Stride Mismatch
+
 - **File:** `WebGPUGlobeSurfaceRenderer.ts`
 - **Root cause:** The terrain pipeline's `arrayStride` was hardcoded (24/28 bytes for uncompressed, 12/16 for quantized), but CesiumJS terrain encoding can have variable strides (e.g., 32 bytes when webMercator texcoords are included alongside normals). When the pipeline's stride was smaller than the actual data stride, WebGPU calculated fewer vertices than actually existed.
 - **Fix:**
@@ -4517,6 +4560,7 @@ Phase 1.2 of the Celestial work, which closed several latent bugs in the WebGPU 
   - Removed `_createAllPipelines()` — pipelines are now created lazily on first use
 
 ### Files Modified (Session 3)
+
 1. `packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts`
 
 ---
@@ -4524,21 +4568,25 @@ Phase 1.2 of the Celestial work, which closed several latent bugs in the WebGPU 
 ## Session 4: Black Screen → Blue Globe
 
 ### Bug 4.1: Black Screen — `clear()` Color Override (ROOT CAUSE)
+
 - **File:** `WebGPUContext.ts`
 - **Root cause:** The `clear()` method checked `clearCommand.color !== undefined` to determine whether to clear color. But `WebGPUSceneRenderer._clearDepthStencil()` passed `{ color: false }`, and since `false !== undefined` is `true`, it was inadvertently clearing color to black on every frustum iteration — wiping out all previously rendered content.
 - **Fix:** Added `&& clearCommand.color !== false` guards for all three channels (color, depth, stencil).
 
 ### Bug 4.2: "size is zero" — Buffer Creation Guards
+
 - **File:** `WebGPUContext.ts`
 - **Root cause:** Three buffer creation methods (`getUniformBuffer()`, `getPooledBuffer()`, `createStagingBuffer()`) bypassed `WebGPUBuffer.create()`'s existing size guard and could create zero-size buffers.
 - **Fix:** Added `Math.max(size, 4)` guards to all three methods.
 
 ### Bug 4.3: Depth/Stencil Clear Values — Booleans vs Numbers
+
 - **File:** `WebGPUSceneRenderer.ts`
 - **Root cause:** `_clearDepthStencil` passed `{ depth: true, stencil: true }` (booleans) instead of proper numeric clear values.
 - **Fix:** Changed to `{ depth: 1.0, stencil: 0 }` (proper numeric far-plane and stencil reset values).
 
 ### Files Modified (Session 4)
+
 1. `packages/engine/Source/Renderer/WebGPU/WebGPUContext.ts`
 2. `packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts`
 
@@ -4547,25 +4595,30 @@ Phase 1.2 of the Celestial work, which closed several latent bugs in the WebGPU 
 ## Session 5: Feature Renderer Destroy & Buffer Errors
 
 ### Bug 5.1: Feature Renderer Destroy Crashes
+
 - **File:** `GraphicsContext.ts`
 - **Root cause:** `_destroyFeatureRenderers()` called each renderer's `destroy()` with no arguments, but destroy functions expect their owning scene object (e.g., `destroyBillboardResources(collection)`) — causing `TypeError: can't access property "_webgpuCache"` for 20+ renderers during context shutdown.
 - **Fix:** Removed the destroy() calls entirely. During GPU device destruction, all GPU resources are automatically released. The method now just nulls out array references.
 
 ### Bug 5.2: WebGLStubBuffer Regrow + Zero Guard
+
 - **File:** `WebGLStubBuffer.ts`
 - **Root cause:** The `bufferData` stub's padded branch (non-4-byte-aligned data) did NOT check for buffer regrow. Also missing a guard for zero-length data.
 - **Fix:** Moved regrow logic BEFORE the padded/non-padded branch so it applies to both paths. Added `byteLength === 0` early return.
 
 ### Bug 5.3: Index Validation for Terrain Tiles
+
 - **File:** `WebGPUGlobeSurfaceRenderer.ts`
 - **Root cause:** Some terrain tiles had index buffers referencing vertex indices beyond what the vertex buffer contained.
 - **Fix:** Added index validation in `_getOrCreateTileBuffers()` that computes `vertexCount = floor(bufferSize / strideBytes)`, finds the max index value, and clamps to only valid triangles.
 
 ### Bug 5.4: Splitscreen Initial Sync
+
 - **File:** `CesiumViewer.js`
 - **Fix:** Added initial `copyCamera()` call immediately after setting up camera change listeners, plus an explicit `requestRender()` on the WebGL viewer.
 
 ### Files Modified (Session 5)
+
 1. `packages/engine/Source/Renderer/GraphicsContext.ts`
 2. `packages/engine/Source/Renderer/WebGPU/Stubs/WebGLStubBuffer.ts`
 3. `packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts`
@@ -4576,6 +4629,7 @@ Phase 1.2 of the Celestial work, which closed several latent bugs in the WebGPU 
 ## Session 6: Diagnostic Page — Pipeline Compilation Failures
 
 ### Bug 6.1: GlobeTerrain WGSL Uniform Control Flow
+
 - **File:** `GlobeTerrain.wgsl`
 - **Root cause:** `textureSample` and `textureSampleCompare` require uniform control flow in WGSL, but were called after non-uniform `discard`/`return` (clipping planes). This prevented the **entire globe terrain pipeline** from compiling.
 - **Fix:**
@@ -4583,30 +4637,36 @@ Phase 1.2 of the Celestial work, which closed several latent bugs in the WebGPU 
   - Replaced ALL 5 `textureSample` calls with `textureSampleLevel(..., 0.0)` which doesn't require uniform control flow
 
 ### Bug 6.2: DepthPlane Pipeline Format Mismatch
+
 - **Files:** `WebGPUDepthPlane.ts`, `WebGPUSceneRenderer.ts`
 - **Root cause:** Pipeline used `rgba8unorm` but canvas expects `bgra8unorm`, making the entire command buffer invalid.
 - **Fix:** Pass `context.presentationFormat` as `colorFormat` parameter.
 
 ### Bug 6.3: DepthPlane RTE Encoding Crash
+
 - **File:** `WebGPUDepthPlane.ts`
 - **Root cause:** `encodeQuadToRTE` called `EncodedCartesian3.fromCartesian` with wrong parameter type.
 - **Fix:** Rewrote to use `EncodedCartesian3.encode` per-component + try-catch guard in SceneRenderer.
 
 ### Bug 6.4: Billboard Buffer NaN Size
+
 - **File:** `WebGPUBuffer.ts`
 - **Root cause:** `createBuffer` received non-numeric size → crash every frame.
 - **Fix:** `Math.max(Number(options.size) || 4, 4)` handles NaN/undefined.
 
 ### Bug 6.5: Readback Buffer Zero-Size
+
 - **File:** `WebGPUContext.ts`
 - **Root cause:** `readPixelsToPBO` could create zero-size buffer if canvas not ready.
 - **Fix:** `Math.max(bytesPerRow * height, 4)`.
 
 ### Bug 6.6: Expired Ion Token (Test Page)
+
 - **File:** `webgpu-pipeline-debug.html`
 - **Fix:** Removed explicit token, uses CesiumJS built-in default.
 
 ### Files Modified (Session 6)
+
 1. `packages/engine/Source/Shaders/WebGPU/GlobeTerrain.wgsl`
 2. `packages/engine/Source/Renderer/WebGPU/WebGPUDepthPlane.ts`
 3. `packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts`
@@ -4619,30 +4679,37 @@ Phase 1.2 of the Celestial work, which closed several latent bugs in the WebGPU 
 ## Session 7: Build System Fixes
 
 ### Bug 7.1: TypeScript Version Conflict
+
 - **File:** `package.json`
 - **Fix:** Updated `typescript-eslint` from `^8.30.1` → `^8.58.0` (supports `<6.1.0`) to resolve conflict with `typescript@6.0.2`.
 
 ### Bug 7.2: Build App Asset Path
+
 - **File:** `gulpfile.apps.js`
 - **Fix:** Made `buildCesiumViewer` use `Build/CesiumUnminified/` for dev mode (was hardcoded to `Build/Cesium/`).
 
 ### Bug 7.3: JSDoc Errors (Multiple Files)
+
 - **Files:** `RenderCommand.js`, `Scene.js`, `WebGPUPointPrimitiveRenderer.js`
 - **Fix:** Fixed verbose `@module`, invalid `@returns` types, escaped `@location` WGSL tags.
 
 ### Bug 7.4: WebGPU Type Stubs
+
 - **Files:** `Tools/jsdoc/webgpu-stubs.d.ts` (NEW), `Tools/jsdoc/tsconfig.json`, `Specs/TypeScript/tsconfig.json`
 - **Fix:** Added type stubs for WebGPU types referenced in generated `Cesium.d.ts`.
 
 ### Bug 7.5: `RenderState.releaseCache()` Missing
+
 - **File:** `packages/engine/Source/Renderer/RenderState.js`
 - **Fix:** Added new public static method wrapping the private `removeFromCache()`, used by 3 upstream BufferPrimitive files.
 
 ### Bug 7.6: Imagery Texture Cache Missing Fields
+
 - **File:** `WebGPUGlobeSurfaceRenderer.ts`
 - **Fix:** Added missing `sourceWidth`/`sourceHeight` to imagery texture cache entry.
 
 ### Files Modified (Session 7)
+
 1. `package.json`
 2. `gulpfile.apps.js`
 3. `Tools/jsdoc/tsconfig.json`
@@ -4659,16 +4726,19 @@ Phase 1.2 of the Celestial work, which closed several latent bugs in the WebGPU 
 ## Session 8: Environment Command Injection & Terrain Investigation
 
 ### Bug 8.1: Environment Commands Not Reaching WebGPU Render Pass (ROOT CAUSE — Stars Issue)
+
 - **File:** `SceneRenderer.js`
 - **Root cause:** `renderEnvironment()` was skipped for WebGPU (line 303), but the environment commands (sky, atmosphere, sun, moon) were stored on `environmentState` properties — NOT in the frustum command list. The WebGPU scene renderer looked for them in `frustumCommands.commands[Pass.ENVIRONMENT]` which was always empty.
 - **Fix:** Added environment command injection before handing off to the alternate scene renderer. Commands from `environmentState` (skyBoxCommand, skyAtmosphereCommand, sunDrawCommand, moonCommand, panoramaCommandList) are pushed into the farthest frustum's ENVIRONMENT pass slot. **Only commands with `isWebGPUDrawCommand === true` are injected** — WebGL fallback commands are skipped to prevent TypeErrors.
 
 ### Bug 8.2: `setVertexBuffer` TypeError on Environment Commands
+
 - **File:** `WebGPUSceneRenderer.ts`
 - **Root cause:** Some environment commands had vertex buffers that were not real `GPUBuffer` objects (likely WebGL stub buffers from feature renderers that create WebGL-style resources). When executed in the WebGPU render pass, `renderPass.setVertexBuffer(0, notAGPUBuffer)` threw a TypeError.
 - **Fix:** Added try-catch error handling to `executeBatch()` in `WebGPUSceneRenderer.ts`. Errors are logged once per command type (deduplicated by label + message) and skipped — the rest of the frame continues rendering. This prevents one bad command from crashing the entire frame.
 
 ### Terrain Analysis (In Progress)
+
 - **Code flow verified:** WebGPU terrain commands ARE properly created by `addWebGPUDrawCommandsForTile()` with `pass: Pass.GLOBE`, `boundingVolume`, and `isWebGPUDrawCommand: true`
 - **Frustum binning verified:** View.js `createPotentiallyVisibleSet()` does NOT filter by `shaderProgram`/`renderState` — WebGPU commands pass through correctly
 - **`updateDerivedCommands` safe:** Returns early for WebGPU commands (no `derivedCommands` property)
@@ -4677,17 +4747,21 @@ Phase 1.2 of the Celestial work, which closed several latent bugs in the WebGPU 
 - **Debug logging added:** `console.log` on first frame showing command counts per frustum per pass
 
 ### Remaining Investigation — What "Blue Globe" Means
+
 The "blue globe" seen by the user likely means:
+
 1. Globe terrain tiles ARE rendering (geometry shows a sphere)
 2. The Bing Maps base imagery IS loading (Earth appears blue because 70% is ocean)
 3. What's missing is the STAR MAP behind it (which we now have a fix for)
 4. And possibly detailed terrain ELEVATION data (mesh heights)
 
 ### Files Modified (Session 8)
+
 1. `packages/engine/Source/Scene/SceneRenderer.js` — Environment command injection into farthest frustum
 2. `packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts` — try-catch in executeBatch, debug logging
 
 ### Build Status
+
 - `npx gulp build` — ✅ Passes (19s)
 - `npx tsc --noEmit` — ✅ Zero errors
 - Puppeteer browser testing unavailable (bundled Chromium doesn't support WebGPU)
@@ -4697,16 +4771,19 @@ The "blue globe" seen by the user likely means:
 ## Active Issues
 
 ### Issue A: Star Map / Space Imagery — FIX APPLIED, NEEDS TESTING
+
 **Status:** Fix applied in Session 8. Environment commands are now injected into the farthest frustum's ENVIRONMENT pass slot. Only WebGPU commands are injected. Try-catch prevents crashes.
 
 **Test required:** Open `http://localhost:8080/Apps/CesiumViewer/index.html?renderer=webgpu` in Chrome with WebGPU support and verify stars appear. Check browser console for `[WebGPU] Frustum X: ENVIRONMENT=N` debug messages showing environment commands are present.
 
 ### Issue B: Terrain Not Rendering — ANALYSIS COMPLETE, LIKELY WORKING
+
 **Status:** Code analysis shows terrain commands flow correctly through the entire pipeline. The "blue globe" the user saw is likely the Earth WITH imagery (oceans are blue). The real issue may have been the missing stars background making it look wrong.
 
 **If terrain still doesn't show after stars fix:** Check console for command execution warnings (from the new try-catch logging). Look for `Command execution failed` messages that would indicate specific terrain tile commands are crashing.
 
 **Possible remaining causes:**
+
 - Terrain pipeline compilation failure (check for `[CesiumJS:webgpu:*]` warnings)
 - Imagery tile fetch errors (check network tab for 401/403 errors on tile requests)
 - Vertex buffer type mismatch in `WebGPUGlobeSurfaceRenderer.ts` `_getOrCreateTileBuffers()`
@@ -4718,6 +4795,7 @@ The "blue globe" seen by the user likely means:
 **Date:** April 4, 2026
 
 ### Bug 14.1: UV Stretching — WebMercatorT Not Passed Through Shader
+
 - **Files:** `GlobeTerrain.wgsl`, `WebGPUGlobeSurfaceRenderer.ts`
 - **Root cause:** The WebGL shader passes `webMercatorT` as a varying and uses a per-layer `u_dayTextureUseWebMercatorT` boolean to select between geographic V and Mercator T coordinates. The WGSL shader had NO webMercatorT support — it always used geographic V with Mercator-space `translationAndScale`, causing severe UV distortion for all Web Mercator imagery (Bing Maps).
 - **Fix:** Added full webMercatorT support matching WebGL:
@@ -4729,38 +4807,44 @@ The "blue globe" seen by the user likely means:
   - `TILE_UNIFORM_FLOATS` increased from 88 to 92
 
 ### Bug 14.2: Quantized Terrain WebMercatorT Decompression
+
 - **Files:** `GlobeTerrain.wgsl`, `WebGPUGlobeSurfaceRenderer.ts`
 - **Root cause:** For BITS12 quantized terrain with `hasWebMercatorT=true`, `compressed0.w` stores the COMPRESSED webMercatorT (not the encodedNormal). The shader was treating `.w` as encodedNormal for all quantized tiles, producing wrong normals and wrong webMercatorT=uv.y fallback.
 - **Fix:** Added `vertexMainQuantizedWebMerc` entry point that decompresses webMercatorT from `compressed0.w` via `decompressTextureCoordinates()`. Pipeline selects this entry point when `hasWebMercatorT=true`.
 
 ### Bug 14.3: Back-Face Culling Regression from octDecode(0.0)
+
 - **Files:** `GlobeTerrain.wgsl`
 - **Root cause:** `vertexMainQuantizedWebMerc` passed `0.0` as the encoded normal (since the real normal isn't available without a second attribute). `octDecode(0.0)` produces normal `(0, 0, -1)` — pointing AWAY from the camera. With `cullMode: "back"`, tiles were entirely culled, causing a blank blue globe at orbit view.
 - **Fix:** Changed sentinel normal from `0.0` to `32896.0` (oct-encoded approximately-up vector `(0,0,1)`), preventing back-face culling.
 
 ### Bug 14.4: Vertex Attribute Format Mismatch for WebMercatorT+Normals
+
 - **Files:** `WebGPUGlobeSurfaceRenderer.ts`
 - **Root cause:** When `hasWebMercatorT=true AND hasNormals=true`, the uncompressed vertex data layout is `[u, v, webMercatorT, encodedNormal]` (4 floats at location 1). The pipeline was using `float32x3` which only read 3 floats, treating webMercatorT as the normal and missing the actual normal entirely.
 - **Fix:** Pipeline now uses `float32x4` for this case with `vertexMainWebMercNormals` entry point that reads normal from `.w` and webMercatorT from `.z`.
 
 ### Bug 14.5: 2D Mode SceneMode Check
+
 - **File:** `WebGPUSceneRenderer.ts` line 446
 - **Root cause:** Code checked `scene.mode !== 0` intending to detect SCENE2D, but `SceneMode.SCENE2D = 2` (not 0; 0 is MORPHING).
 - **Fix:** Changed to `scene.mode !== 2`.
 
 ### Bug 14.6: Spammy Per-Tile Diagnostic Logs
+
 - **File:** `GlobeSurfaceTileProviderRendering.js`
 - **Root cause:** Per-tile `_diagLogged` flag was set on each new command object (created every frame), causing continuous log spam.
 - **Fix:** Removed the per-tile exec diagnostic logging entirely.
 
 ### Files Modified
-| File | Changes |
-|---|---|
-| `GlobeTerrain.wgsl` | v_textureCoordinates vec2→vec3, processVertex webMercatorT param, 5 vertex entry points, useWebMercatorTLayer uniform, fragment per-layer UV selection, quantized webMerc entry point |
-| `WebGPUGlobeSurfaceRenderer.ts` | hasWebMercatorT in TileGPUResources, TILE_UNIFORM_FLOATS 88→92, pipeline variant for all encoding combos, useWebMercatorT per-layer uniform writes |
-| `WebGPUSceneRenderer.ts` | SceneMode.SCENE2D check fix (0→2) |
-| `GlobeSurfaceTileProviderRendering.js` | Removed spammy per-tile exec diagnostics |
-| `WebGPUImageryReprojection.ts` | Minor: image dimension fallback (naturalWidth/Height) |
+
+| File                                   | Changes                                                                                                                                                                               |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GlobeTerrain.wgsl`                    | v_textureCoordinates vec2→vec3, processVertex webMercatorT param, 5 vertex entry points, useWebMercatorTLayer uniform, fragment per-layer UV selection, quantized webMerc entry point |
+| `WebGPUGlobeSurfaceRenderer.ts`        | hasWebMercatorT in TileGPUResources, TILE_UNIFORM_FLOATS 88→92, pipeline variant for all encoding combos, useWebMercatorT per-layer uniform writes                                    |
+| `WebGPUSceneRenderer.ts`               | SceneMode.SCENE2D check fix (0→2)                                                                                                                                                     |
+| `GlobeSurfaceTileProviderRendering.js` | Removed spammy per-tile exec diagnostics                                                                                                                                              |
+| `WebGPUImageryReprojection.ts`         | Minor: image dimension fallback (naturalWidth/Height)                                                                                                                                 |
 
 ### Remaining Issues
 
@@ -4777,31 +4861,35 @@ The "blue globe" seen by the user likely means:
 **Date:** April 4, 2026
 
 ### Bug 15.1: Vertical Stripes from Incorrect texCoordsRect UV Clamping
+
 - **Files:** `GlobeTerrain.wgsl`
 - **Root cause:** The WGSL shader clamped texture UV coordinates to `texCoordsRect` (e.g., `clamp(sUV, rect.xy, rect.zw)`). But in the WebGL shader, `texCoordsRect` is used for **alpha masking** (zeroing alpha outside the rect), NOT for UV clamping. When texCoordsRect was `(0, 0.5, 1, 1)` (northern half of level-0 tile), the clamp forced all southern-half fragments to sample from V=0.5 — the same texture row — creating vertical stripes.
 - **Fix:** Removed UV clamping. Added `texCoordsAlpha()` function matching WebGL's `sampleAndBlend` behavior: uses `step()` to zero alpha when tile UV is outside texCoordsRect. The sampler's `clamp-to-edge` handles out-of-range UVs naturally.
 
 ### Bug 15.2: Only LOD 0 Tiles Rendered — tile.renderable Gated on vertexArray
+
 - **File:** `GlobeSurfaceTile.js` line 368
 - **Root cause:** `tile.renderable = defined(surfaceTile.vertexArray)`. In WebGPU mode, WebGL vertex arrays are never created, so `surfaceTile.vertexArray` is always `undefined`. This made ALL tiles non-renderable, preventing the quadtree from subdividing beyond LOD 0. Result: entire globe rendered with just 2 low-resolution level-0 tiles.
 - **Fix:** Added OR condition: `tile.renderable = defined(surfaceTile.vertexArray) || (defined(surfaceTile.mesh) && defined(surfaceTile.mesh.vertices) && defined(surfaceTile.mesh.indices))`. For WebGPU, tiles become renderable when mesh data is available (which the WebGPU renderer reads directly).
 
 ### Bug 15.3: Fill Tile Index Buffer Stride Mismatch
+
 - **File:** `WebGPUGlobeSurfaceRenderer.ts`
 - **Root cause:** Fill tiles (TerrainFillMesh) sometimes have vertex data with a different effective stride than `encoding.stride` reports. The computed vertex count (`vbSize / strideBytes`) is lower than the actual vertex count, causing index buffer out-of-bounds errors ("Index N extends beyond limit M").
 - **Fix:** Added stride inference: when `maxIdx >= vertexCount`, infer the actual stride from `vertices.length / (maxIdx + 1)`. If the inferred stride produces a valid vertex count, use it instead. Also added diagnostic logging for stride mismatches.
 
 ### Bug 15.4: Diagnostic Log Counter Never Stopping
+
 - **File:** `WebGPUGlobeSurfaceRenderer.ts`
 - **Root cause:** `_diagTileCount` was only incremented inside the `if (_diagTileCount < 10)` block. Other code checked `_diagTileCount <= 10` (which was always true since it never exceeded 10), causing perpetual log spam.
 - **Fix:** Moved `_diagTileCount++` outside the conditional block so it increments on every call to `createTileCommands`.
 
 ### Files Modified
 
-| File | Changes |
-|---|---|
-| `GlobeTerrain.wgsl` | Removed texCoordsRect UV clamping, added `texCoordsAlpha()` for alpha masking, UV debug mode |
-| `GlobeSurfaceTile.js` | `tile.renderable` check includes mesh data availability (WebGPU LOD unlock) |
+| File                            | Changes                                                                                                            |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `GlobeTerrain.wgsl`             | Removed texCoordsRect UV clamping, added `texCoordsAlpha()` for alpha masking, UV debug mode                       |
+| `GlobeSurfaceTile.js`           | `tile.renderable` check includes mesh data availability (WebGPU LOD unlock)                                        |
 | `WebGPUGlobeSurfaceRenderer.ts` | Stride inference for fill tiles, enhanced diagnostic logging (transScale, texture dims, vertex UVs), fixed counter |
 
 ### Remaining Issues
@@ -4823,32 +4911,38 @@ The "blue globe" seen by the user likely means:
 Comprehensive codebase audit + bug fixes + architecture cleanup + performance activation. Reviewed all 103 WebGPU renderer files, 238 WGSL shaders, and all Scene files for backend-agnosticism violations.
 
 ### Bug 16.1: panoramaCommandList Never Cleared (Stars/Skybox)
+
 - **File:** `Scene.js`
 - **Root cause:** `updateFrameState()` cleared `commandList` and `shadowMaps` each frame but NOT `panoramaCommandList`. For panoramas using `_returnCommand=false`, commands accumulated every frame (1, 2, 3... N copies rendered per frame).
 - **Fix:** Added `frameState.panoramaCommandList.length = 0` alongside the other list clears.
 - **Note:** The SkyBox path uses `_returnCommand=true` (returns command as `skyBoxCommand`), so this accumulation bug primarily affects standalone CubeMapPanorama instances. Improved diagnostic logging to fire when `skyBoxCommand` transitions from undefined to defined after async cubemap load.
 
 ### Bug 16.2: Camera Jitter from Stale Async Depth (Improved)
+
 - **File:** `SSCCInputHelpers.js`
 - **Root cause:** Async depth readback is always 1 frame behind. During fast camera movement, the stale depth creates a feedback loop (camera zooms in -> old depth pulls it back -> oscillation).
 - **Fix:** Tightened staleness thresholds (100m->50m, direction dot 0.999->0.9995). Added `ASYNC_PICK_DISTANCE_RATIO` (1.5x) check: when both async depth pick and ray pick are valid, reject the depth pick if it disagrees with the ray pick by more than 50%. The ray pick is always current-frame accurate.
 
 ### Bug 16.3: Shadow Cast Command Lists Cleared Before Reading
+
 - **File:** `WebGPUContext.ts`
 - **Root cause:** `executeShadowMapCastCommands()` cleared `passes[j].commandList.length = 0` BEFORE iterating them to collect cast commands. Result: `castCommands` was always empty, shadows never rendered.
 - **Fix:** Moved clear AFTER collection.
 
 ### Bug 16.4: Shadow Map Point Light Guard Logic Error
+
 - **File:** `WebGPUShadowMapRenderer.js`
 - **Root cause:** `!shadowMap._isPointLight === false` evaluates as `(!shadowMap._isPointLight) === false`, which is `true` when `_isPointLight` is `false` -- the exact opposite of the intended guard. Prevented all directional shadow maps from initializing.
 - **Fix:** Changed to `shadowMap._isPointLight` (skip point lights, only handle directional/spot).
 
 ### Bug 16.5: Shadow Map Bias Access Path
+
 - **File:** `WebGPUShadowMapRenderer.js`
 - **Root cause:** `shadowMap._bias?.depthBias` accessed undefined `_bias` property. ShadowMap uses `_primitiveBias`, `_terrainBias`, and `_pointBias` instead.
 - **Fix:** Changed to `shadowMap._primitiveBias || shadowMap._terrainBias || {}`.
 
 ### Architecture Fix 16.6: isWebGPUDrawCommand Removed from All Scene Code
+
 - **Files:** `PrimitiveCommandHelpers.js`, `SceneRenderer.js`, `EnvironmentRenderer.js`, `GlobeSurfaceTileProviderRendering.js`
 - **Root cause:** 8 violations of backend-agnosticism in 5 Scene files. Scene code should NEVER check command backend type.
 - **Fix:**
@@ -4860,38 +4954,42 @@ Comprehensive codebase audit + bug fixes + architecture cleanup + performance ac
   - `WebGPUSceneRenderer.ts`: `executeWebGPUCommand` uses duck-typing (`pipeline`/`_pipeline`) alongside backward-compat `isWebGPUDrawCommand`
 
 ### Performance 16.7: Render Bundles Activated for Terrain
+
 - **File:** `WebGPUSceneRenderer.ts`
 - **Change:** Globe pass now records commands into a `GPURenderBundleEncoder` when 8+ tile commands exist, then executes the bundle. Reduces driver overhead for terrain tile draw calls. Falls back to individual execution if bundle recording fails.
 
 ### Performance 16.8: Ring Buffer Allocator Wired
+
 - **File:** `WebGPUContext.ts`
 - **Change:** `WebGPURingBufferAllocator` initialized (4MB pages, triple-buffered, 256-byte alignment). `beginFrame()` advances to next page, `endFrame()` finalizes. Accessible via `context.uniformAllocator` for renderers to use opportunistically.
 
 ### Performance 16.9: Shadow Cast Pass Added to Scene Renderer
+
 - **File:** `WebGPUSceneRenderer.ts`
 - **Change:** Added `context.executeShadowMapCastCommands(scene)` before multi-frustum loop (non-pick frames only). Shadow depth texture is rendered once per frame from the light's perspective.
 
 ### Testing 16.10: First WebGPU Unit Tests
+
 - **Files:** 5 new spec files in `packages/engine/Specs/Renderer/WebGPU/`
 - **Tests:** WebGPUDrawCommand (15 tests), WebGPUBuffer (10 tests), WebGPUTexture (10 tests), GraphicsContext/FeatureRendererKey (5 tests), ContextFactory (5 tests)
 - **Registered:** All added to `Specs/SpecList.js`
 
 ### Files Modified
 
-| File | Changes |
-|---|---|
-| `Scene.js` | Added `panoramaCommandList.length = 0` in `updateFrameState()` |
-| `SceneRenderer.js` | Duck-typed `maybeInject`, improved skyBox diagnostic logging |
-| `SSCCInputHelpers.js` | Tightened staleness thresholds, added distance ratio check |
-| `PrimitiveCommandHelpers.js` | 3x `isWebGPUDrawCommand` -> `_webgpuShaderType` duck-typing |
-| `EnvironmentRenderer.js` | `isWebGPUDrawCommand` -> `defined(cmd.pipeline)` |
-| `GlobeSurfaceTileProviderRendering.js` | Removed WebGPU shader import, shader from FR, removed `isWebGPUDrawCommand` marker |
-| `WebGPUContext.ts` | Shadow cast command collection fix, ring buffer allocator wiring |
-| `WebGPUSceneRenderer.ts` | Shadow cast pass, render bundles for globe, duck-typed command dispatch |
-| `WebGPUFeatureRenderers.ts` | `getShaderCode` on GLOBE_SURFACE FR, GlobeTerrain shader import |
-| `WebGPUShadowMapRenderer.js` | Point light guard fix, bias path fix, improved command geometry resolution |
-| `SpecList.js` | 5 new WebGPU test imports |
-| 5 new test files | WebGPUDrawCommandSpec, WebGPUBufferSpec, WebGPUTextureSpec, GraphicsContextSpec, ContextFactorySpec |
+| File                                   | Changes                                                                                             |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `Scene.js`                             | Added `panoramaCommandList.length = 0` in `updateFrameState()`                                      |
+| `SceneRenderer.js`                     | Duck-typed `maybeInject`, improved skyBox diagnostic logging                                        |
+| `SSCCInputHelpers.js`                  | Tightened staleness thresholds, added distance ratio check                                          |
+| `PrimitiveCommandHelpers.js`           | 3x `isWebGPUDrawCommand` -> `_webgpuShaderType` duck-typing                                         |
+| `EnvironmentRenderer.js`               | `isWebGPUDrawCommand` -> `defined(cmd.pipeline)`                                                    |
+| `GlobeSurfaceTileProviderRendering.js` | Removed WebGPU shader import, shader from FR, removed `isWebGPUDrawCommand` marker                  |
+| `WebGPUContext.ts`                     | Shadow cast command collection fix, ring buffer allocator wiring                                    |
+| `WebGPUSceneRenderer.ts`               | Shadow cast pass, render bundles for globe, duck-typed command dispatch                             |
+| `WebGPUFeatureRenderers.ts`            | `getShaderCode` on GLOBE_SURFACE FR, GlobeTerrain shader import                                     |
+| `WebGPUShadowMapRenderer.js`           | Point light guard fix, bias path fix, improved command geometry resolution                          |
+| `SpecList.js`                          | 5 new WebGPU test imports                                                                           |
+| 5 new test files                       | WebGPUDrawCommandSpec, WebGPUBufferSpec, WebGPUTextureSpec, GraphicsContextSpec, ContextFactorySpec |
 
 ---
 
@@ -4904,10 +5002,12 @@ Comprehensive codebase audit + bug fixes + architecture cleanup + performance ac
 Wired unwired feature renderers, restored the full GlobeTerrain.wgsl fragment shader (lighting, fog, atmosphere, shadows, ocean, night effects), activated GPU compute culler infrastructure, added pipeline warm-up, and verified post-process pipeline completeness.
 
 ### Feature 17.1: GROUND_ATMOSPHERE Feature Renderer Wired
+
 - **File:** `Globe.js`
 - **Change:** Added `FeatureRendererKey` import and FR call in `beginFrame()` after setting tileProvider properties. The FR creates/updates a GPU uniform buffer (`globe._webgpuAtmosphereBuffer`) with packed atmosphere parameters (inner/outer radius, Rayleigh/Mie coefficients, scale heights, light intensity). Added cleanup in `destroy()`.
 
 ### Feature 17.2: Full GlobeTerrain.wgsl Fragment Shader Restored
+
 - **File:** `Shaders/WebGPU/Globe/GlobeTerrain.wgsl`
 - **Change:** Replaced simplified imagery-only compositing (debug mode) with full shader code:
   - Shadow factor computation (textureSampleCompare from uniform control flow)
@@ -4924,18 +5024,22 @@ Wired unwired feature renderers, restored the full GlobeTerrain.wgsl fragment sh
 - **Safety:** Placeholder effects bind group sets `shadowDarkness=1.0` (shadows no-op) and `clippingPlaneCount=0` (clipping no-op), so the full shader works safely without active shadow/clipping resources.
 
 ### Feature 17.3: GPU Frustum Culler Infrastructure Activated
+
 - **Files:** `WebGPUContext.ts`, `WebGPUSceneRenderer.ts`
 - **Change:** Added lazy-initialized `gpuCuller` singleton to WebGPUContext. Async initialization loads FrustumCull.wgsl compute shader and compiles pipeline. Added `gpuCullCommands()` method to WebGPUSceneRenderer with 256-command threshold gate — only activates GPU culling when command count justifies the overhead. Uses previous-frame async readback results for current-frame filtering (1-frame latency).
 
 ### Feature 17.4: Pipeline Warm-up Added
+
 - **File:** `WebGPUContext.ts`
 - **Change:** Added `_warmUpPipelines()` called during context initialization after shader loading. Proactively instantiates the globe terrain renderer (shader module + pipeline layout compilation) and triggers GPU culler async init. Reduces first-frame stutter by front-loading pipeline compilation.
 
 ### Feature 17.5: Post-Process Pipeline Verified Complete
+
 - **Status:** Tonemapping (5 operators), FXAA 3.11, Bloom, SSAO, DoF are fully wired.
 - **No changes needed** — pipeline was already completely integrated.
 
 ### Feature 17.6: Feature Renderer Audit Results
+
 - **FOG:** Already wired via tile uniform buffer (fogDensity, fogMinimumBrightness at offsets 49-51). FR's `getParameters()` is a utility for other consumers.
 - **PROCEDURAL_CLOUDS, SCREEN_SPACE_REFLECTIONS, WEATHER_PARTICLES:** Already wired in `WebGPUSceneRenderer._executeEnvironmentalEffects()`. Initial audit missed these because it only searched Scene/ files.
 - **GROUND_ATMOSPHERE:** Only truly unwired FR — now wired (17.1).
@@ -4943,12 +5047,12 @@ Wired unwired feature renderers, restored the full GlobeTerrain.wgsl fragment sh
 
 ### Files Modified
 
-| File | Changes |
-|---|---|
-| `Globe.js` | Added FeatureRendererKey import, GROUND_ATMOSPHERE FR call in beginFrame(), cleanup in destroy() |
-| `GlobeTerrain.wgsl` | Full fragment shader restored: lighting, shadows, fog, atmosphere, ocean, night effects, clipping |
-| `WebGPUContext.ts` | GPU culler singleton (lazy async init), pipeline warm-up method, culler cleanup in destroy() |
-| `WebGPUSceneRenderer.ts` | `gpuCullCommands()` method with 256-threshold gate and async readback |
+| File                     | Changes                                                                                           |
+| ------------------------ | ------------------------------------------------------------------------------------------------- |
+| `Globe.js`               | Added FeatureRendererKey import, GROUND_ATMOSPHERE FR call in beginFrame(), cleanup in destroy()  |
+| `GlobeTerrain.wgsl`      | Full fragment shader restored: lighting, shadows, fog, atmosphere, ocean, night effects, clipping |
+| `WebGPUContext.ts`       | GPU culler singleton (lazy async init), pipeline warm-up method, culler cleanup in destroy()      |
+| `WebGPUSceneRenderer.ts` | `gpuCullCommands()` method with 256-threshold gate and async readback                             |
 
 ---
 
@@ -4957,15 +5061,19 @@ Wired unwired feature renderers, restored the full GlobeTerrain.wgsl fragment sh
 **Date:** April 7, 2026
 
 ### Overview
+
 Tier-1/Tier-2 follow-ups: confirmed general ParticleSystem already routes through the WebGPU billboard FR (no separate work needed), wired picking through Buffer Primitive collections via shader-variant pick pipelines, lit up the existing `WebGPUSubgroupUtils` infrastructure with a real production use case in the GPU culler, and added WGF-6 primitive_index support via a chunk + utility class.
 
 ### 20.1 — General ParticleSystem (no-op closure)
+
 `Scene/ParticleSystem.js` already delegates rendering to a `BillboardCollection`, which routes through `FeatureRendererKey.BILLBOARD_COLLECTION` → `WebGPUBillboardRenderer.js`. The Session 18 backlog item was a stale entry — `ParticleSystem.update()` (line 704-706) explicitly comments "WebGPU: ParticleSystem delegates to BillboardCollection which has a dedicated WebGPU rendering path. No guard needed." Closed without code changes.
 
 ### 20.2 — Picking for BufferPrimitive Collections
+
 Session 19 left picking deferred for the new `WebGPUBufferPrimitiveRenderer.ts`. This session completed it.
 
 Approach:
+
 - The 3 Buffer* WGSL shaders all already write `v_pickColor` into VertexOutput (it was being uploaded but never read in fragment).
 - A `PICK_FRAGMENT_SUFFIX` constant in `WebGPUBufferPrimitiveRenderer.ts` appends a `fragmentPickMain` entry point to every preprocessed shader source. The pick variant returns `input.v_pickColor` instead of `input.v_color`, with the same alpha-discard threshold so picks line up with visible pixels.
 - One shader module per collection serves both pipelines: the color pipeline uses `entryPoint: "fragmentMain"`, the pick pipeline uses `"fragmentPickMain"`.
@@ -4976,6 +5084,7 @@ Approach:
 Files: `Renderer/WebGPU/WebGPUBufferPrimitiveRenderer.ts` (extended; ~+200 lines)
 
 ### 20.3 — WGF-1 Subgroups Wired Into GPU Culler
+
 `WebGPUSubgroupUtils.ts` and the `subgroups` device feature were already in place from Sessions 16/17 — but no production shader was actually using them. This session adds the first real use case.
 
 `Shaders/WebGPU/Compute/FrustumCull.wgsl` previously did per-thread `atomicAdd(&visibleCount, 1u)` for mode 2 (compaction counter). On dense scenes with thousands of visible objects this serializes through a single atomic, leaving GPU lanes idle. Added a second entry point `mainSubgroups` that:
@@ -4990,10 +5099,12 @@ Files: `Renderer/WebGPU/WebGPUBufferPrimitiveRenderer.ts` (extended; ~+200 lines
 Expected speedup on dense scenes (mode 2): 2-4× on hardware with native 32/64-lane subgroup support (NVIDIA, Intel, modern AMD/Apple). Same semantics as the scalar path — visibility flags and indirect-draw zeroing are unchanged. Out-of-range threads now participate in the ballot but vote `false`, so subgroup uniformity is preserved.
 
 Files:
+
 - `Shaders/WebGPU/Compute/FrustumCull.wgsl` (added `mainSubgroups` entry point)
 - `Renderer/WebGPU/WebGPUGPUCuller.ts` (entry-point selection + try/catch fallback)
 
 ### 20.4 — WGF-6 `@builtin(primitive_index)`
+
 `primitive_index` is a WGSL fragment-shader builtin that reports the triangle index of the rasterized primitive within the current draw call. WebGL has no equivalent (`gl_PrimitiveID` exists only in geometry shaders, which WebGL doesn't expose) so this is a WebGPU-only capability.
 
 Two new files lay the foundation; consumers can plug them into terrain debug overlays, polygon triangulation visualizers, or per-triangle picking flows without a separate pick pass.
@@ -5012,6 +5123,7 @@ Two new files lay the foundation; consumers can plug them into terrain debug ove
 Both files mirror the existing `WebGPUSubgroupUtils.ts` pattern. Production wiring (e.g., a "Debug → Show Triangulation" toggle on Scene) is left as a follow-up — the infrastructure is in place.
 
 ### Build / Test
+
 - `npx gulp build` clean (TypeScript + WGSL compilation)
 - All four 20.x changes verified to compile against the production build pipeline
 - Subgroup variant requires hardware testing on a device with `subgroups` feature for perf measurement; scalar fallback path is exercised by every other GPU
@@ -5024,20 +5136,23 @@ Both files mirror the existing `WebGPUSubgroupUtils.ts` pattern. Production wiri
 **Date:** April 6, 2026
 
 ### Overview
+
 Tier-1 follow-ups after Session 18 testing handoff: audited all "built-but-untested" renderers, fixed two critical bugs, implemented full WebGPU support for the experimental BufferPrimitive collections (vector tile path), enabled transient render attachments for tile-based mobile GPUs, and tightened UBO sizes.
 
 ### 19.1 — Renderer Verification & Bug Fixes
+
 Audited Cloud, Voxel, GaussianSplat, PointCloud, Ellipsoid, and PointCloudEDL renderers for completeness.
 
-| File | Bug | Fix |
-|---|---|---|
-| `WebGPUEllipsoidPrimitiveRenderer.ts` | `packCameraUniforms()` returned 40 floats but `CameraUniforms` struct ends with `viewportSize: vec2<f32>` at byte offset 160 → shader read garbage for aspect ratio (`viewportSize.x / viewportSize.y` ≈ NaN) | Extended pack to 44 floats, write `drawingBufferWidth/Height` at indices 40-41 |
-| `WebGPUGaussianSplatRenderer.ts` | Focal length approximated as `canvas.width * 0.5` (very coarse) | Derive from projection matrix: `proj[0] * (vw/2)`, `proj[5] * (vh/2)` |
-| `WebGPUPointCloudEyeDomeLighting.ts` | Allocated FBO + pipeline + bind groups but never created or pushed any draw command — pure orphaned setup | Replaced with a clean documented no-op stub. Full EDL post-process port (point-command hijacking into offscreen FBO) deferred — `WebGPUPointCloudRenderer` already draws directly to the main framebuffer |
+| File                                  | Bug                                                                                                                                                                                                           | Fix                                                                                                                                                                                                       |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WebGPUEllipsoidPrimitiveRenderer.ts` | `packCameraUniforms()` returned 40 floats but `CameraUniforms` struct ends with `viewportSize: vec2<f32>` at byte offset 160 → shader read garbage for aspect ratio (`viewportSize.x / viewportSize.y` ≈ NaN) | Extended pack to 44 floats, write `drawingBufferWidth/Height` at indices 40-41                                                                                                                            |
+| `WebGPUGaussianSplatRenderer.ts`      | Focal length approximated as `canvas.width * 0.5` (very coarse)                                                                                                                                               | Derive from projection matrix: `proj[0] * (vw/2)`, `proj[5] * (vh/2)`                                                                                                                                     |
+| `WebGPUPointCloudEyeDomeLighting.ts`  | Allocated FBO + pipeline + bind groups but never created or pushed any draw command — pure orphaned setup                                                                                                     | Replaced with a clean documented no-op stub. Full EDL post-process port (point-command hijacking into offscreen FBO) deferred — `WebGPUPointCloudRenderer` already draws directly to the main framebuffer |
 
 `WebGPUCloudRenderer`, `WebGPUVoxelRenderer`, and `WebGPUPointCloudRenderer` were verified COMPLETE (no bugs, but Voxel still uses placeholder gradient data and Point Cloud silently no-ops if `_parsedContent` missing — both expected and not blocking).
 
 ### 19.2 — Buffer Primitive Collections (Vector Tile Path)
+
 Replaced the no-op stubs at `WebGPUFeatureRenderers.ts` with a full unified renderer.
 
 - **NEW:** `WebGPUBufferPrimitiveRenderer.ts` (~1000 lines) — handles all three subtypes:
@@ -5050,9 +5165,11 @@ Replaced the no-op stubs at `WebGPUFeatureRenderers.ts` with a full unified rend
 - Picking is **not** yet routed through the WebGPU pick framebuffer for these experimental collections — pick data is packed but the pick render path is a follow-up.
 
 **Shader fixes** (3 files):
+
 - `BufferPolygonMaterial.wgsl`, `BufferPolylineMaterial.wgsl`, `BufferPointMaterial.wgsl` referenced `camera.projection` and `camera.viewport` — fields that don't exist on the standard `CameraUniforms` chunk. Renamed to `camera.projectionMatrix` and moved viewport into the per-shader `params` UBO (added `viewport: vec4<f32>` to `BufferPointUniforms` and `BufferPolylineUniforms`). The polygon shader needs no viewport.
 
 Files:
+
 - `Renderer/WebGPU/WebGPUBufferPrimitiveRenderer.ts` (NEW)
 - `Renderer/WebGPU/WebGPUFeatureRenderers.ts` (replaced 3 stubs)
 - `Shaders/WebGPU/Collections/BufferPolygonMaterial.wgsl`
@@ -5060,30 +5177,35 @@ Files:
 - `Shaders/WebGPU/Collections/BufferPointMaterial.wgsl`
 
 ### 19.3 — Transient Render Attachments (Mobile Perf)
+
 WebGPU has no explicit `TRANSIENT_ATTACHMENT` flag (Vulkan does), but tile-based mobile GPUs (Apple Silicon, Mali, Adreno) can keep an attachment in on-chip tile memory only when:
+
 1. The texture has only `RENDER_ATTACHMENT` usage (no `TEXTURE_BINDING` / `COPY_SRC`)
 2. The render pass uses `storeOp: "discard"`
 
 `WebGPUFramebufferManager.ts` already creates MSAA color textures and non-samplable depth textures with minimal usage. The missing piece was the storeOp.
 
 Changes in `WebGPUFramebufferManager.getRenderPassDescriptor()`:
+
 - **MSAA color attachments:** Always force `storeOp: "discard"` on the multisample texture. The `resolveTarget` (single-sample resolve) is what's sampled in subsequent passes — the MSAA texture itself never needs to persist.
 - **Depth attachments:** Default `depthStoreOp` to `"discard"` when `_depthSamplable` is false (caller can still override). When the depth buffer isn't read by a later pass, this lets the driver keep it tile-resident.
 
 Expected impact on mobile: roughly 1× framebuffer-bandwidth reduction per draw frame for the MSAA path, more on multi-pass renders.
 
 ### 19.4 — UBO Size Cleanup
+
 Several inline-WGSL renderers allocated 256-byte UBOs for ~100 bytes of data. Tightened:
 
-| File | UBO | Before | After |
-|---|---|---|---|
-| `WebGPUEllipsoidPrimitiveRenderer.ts` | Camera (now includes viewportSize) | 256 | 176 |
-| `WebGPUEllipsoidPrimitiveRenderer.ts` | Ellipsoid (radii + color + center) | 256 | 96 |
-| `WebGPUGaussianSplatRenderer.ts` | Camera + viewport + focal | 256 | 176 |
+| File                                  | UBO                                | Before | After |
+| ------------------------------------- | ---------------------------------- | ------ | ----- |
+| `WebGPUEllipsoidPrimitiveRenderer.ts` | Camera (now includes viewportSize) | 256    | 176   |
+| `WebGPUEllipsoidPrimitiveRenderer.ts` | Ellipsoid (radii + color + center) | 256    | 96    |
+| `WebGPUGaussianSplatRenderer.ts`      | Camera + viewport + focal          | 256    | 176   |
 
 256-byte alignment is only required for **dynamic** UBO bindings; static UBOs only need 16-byte alignment, so all of these are well within spec.
 
 ### Build / Test
+
 - `npx gulp build` clean (TypeScript + WGSL compilation)
 - All four 19.x changes verified to compile against the production build pipeline
 - Visual verification deferred to user testing — most paths require live scene fixtures (vector tiles, ellipsoid primitives, splat clouds, mobile devices for transient attachment perf measurement)
@@ -5099,6 +5221,7 @@ Several inline-WGSL renderers allocated 256-byte UBOs for ~100 bytes of data. Ti
 Closed four critical parity gaps with WebGL: viewport quad rendering, label/text SDF rendering, weather particle render pass, and 2D/Columbus View mode for the globe terrain. All build cleanly via `npx gulp build`.
 
 ### Feature 18.1: Viewport Quad Rendering — Full Implementation
+
 - **Files:** `WebGPUViewportQuad.ts` (NEW), `WebGPUContext.ts`, `Scene/ViewportQuad.js`, `Shaders/WebGPU/ViewportQuad.wgsl`, `Shaders/WebGPU/ViewportQuadTexture.wgsl` (NEW)
 - **Change:** Replaced stubbed `createViewportQuadCommand()` with a fully functional `WebGPUViewportQuad` utility class providing:
   - Pipeline caching (by shader hash + format + blend/depth/stencil config)
@@ -5111,6 +5234,7 @@ Closed four critical parity gaps with WebGL: viewport quad rendering, label/text
 - **Note:** GlobeDepth, OIT, and PostProcess already have dedicated WebGPU implementations (`WebGPUGlobeDepth.ts`, `WebGPUOIT.ts`, `WebGPUPostProcessPipeline.ts`) so the viewport quad utility is needed only for the remaining callers (TranslucentTileClassification, GlobeTranslucencyFramebuffer, AutoExposure, ViewportQuad primitive, debug visualizations).
 
 ### Feature 18.2: Label/Text Rendering with SDF
+
 - **Files:** `WebGPULabelRenderer.js` (NEW), `Shaders/WebGPU/Collections/BillboardCollectionSDF.wgsl` (NEW), `WebGPUFeatureRenderers.ts`, `WebGPUCollectionShaders.js`, `FeatureRendererKey.js`, `Scene/LabelCollection.js`
 - **Change:**
   - Added `LABEL_COLLECTION = 37` to FeatureRendererKey (COUNT now 38)
@@ -5122,6 +5246,7 @@ Closed four critical parity gaps with WebGL: viewport quad rendering, label/text
 - **Algorithm:** Ports `getSDFColor()` from BillboardCollectionFS.glsl to WGSL — fill color, outline edge clamping, smoothstep alpha based on distance field
 
 ### Feature 18.3: Weather Particle Render Pass
+
 - **Files:** `WebGPUWeatherRenderer.ts`, `Shaders/WebGPU/Compute/WeatherParticleRender.wgsl` (NEW), `WebGPUFeatureRenderers.ts`, `WebGPUSceneRenderer.ts`
 - **Change:** Weather particles previously had compute simulation but no render pass — particles were updated but invisible. Added:
   - WGSL render shader reading the GPU particle storage buffer as instanced vertex data
@@ -5133,6 +5258,7 @@ Closed four critical parity gaps with WebGL: viewport quad rendering, label/text
   - Render pipeline registered as `render` method on the WEATHER_PARTICLES feature renderer
 
 ### Feature 18.4: 2D / Columbus View Mode for Globe Terrain
+
 - **Files:** `Shaders/WebGPU/Globe/GlobeTerrain.wgsl`, `WebGPUGlobeSurfaceRenderer.ts`
 - **Change:** Added scene mode support to the globe terrain shader:
   - Extended CameraUniforms with `tileRectangle` (vec4), `southAndNorthLatitude` (vec2), `southMercatorYAndOneOverHeight` (vec2), `sceneMode` (f32), `morphTime` (f32), `useWebMercator` (f32) — 12 new floats (80 total)
@@ -5147,65 +5273,67 @@ Closed four critical parity gaps with WebGL: viewport quad rendering, label/text
 
 ### Files Modified
 
-| File | Changes |
-|---|---|
-| `WebGPUViewportQuad.ts` | NEW — Pipeline cache, bind group auto-detect, fullscreen triangle utility |
-| `WebGPUContext.ts` | New `_viewportQuad` field, lazy init, `viewportQuad` getter, destroy cleanup |
-| `Scene/ViewportQuad.js` | WebGPU branch using WGSL shader + material color uniform |
-| `WebGPULabelRenderer.js` | NEW — SDF instance buffer build, render command creation |
-| `BillboardCollectionSDF.wgsl` | NEW — SDF text shader with 5-tap supersampling and outlines |
-| `Scene/LabelCollection.js` | LABEL_COLLECTION FR delegation, WebGL fallback |
-| `FeatureRendererKey.js` | Added LABEL_COLLECTION = 37 |
-| `WebGPUCollectionShaders.js` | Registered `billboardSDF` shader |
-| `WebGPUWeatherRenderer.ts` | Render pipeline init + `renderWeatherParticles()`, VERTEX usage flag |
-| `WeatherParticleRender.wgsl` | NEW — Camera-facing instanced quads with per-type fragments |
-| `WebGPUFeatureRenderers.ts` | Registered LABEL_COLLECTION + weather render method |
-| `WebGPUSceneRenderer.ts` | Weather render call after compute update |
-| `GlobeTerrain.wgsl` | Scene mode branching + planar position helpers + new uniforms |
-| `WebGPUGlobeSurfaceRenderer.ts` | Camera uniform buffer extended with 2D/Columbus uniforms |
+| File                            | Changes                                                                      |
+| ------------------------------- | ---------------------------------------------------------------------------- |
+| `WebGPUViewportQuad.ts`         | NEW — Pipeline cache, bind group auto-detect, fullscreen triangle utility    |
+| `WebGPUContext.ts`              | New `_viewportQuad` field, lazy init, `viewportQuad` getter, destroy cleanup |
+| `Scene/ViewportQuad.js`         | WebGPU branch using WGSL shader + material color uniform                     |
+| `WebGPULabelRenderer.js`        | NEW — SDF instance buffer build, render command creation                     |
+| `BillboardCollectionSDF.wgsl`   | NEW — SDF text shader with 5-tap supersampling and outlines                  |
+| `Scene/LabelCollection.js`      | LABEL_COLLECTION FR delegation, WebGL fallback                               |
+| `FeatureRendererKey.js`         | Added LABEL_COLLECTION = 37                                                  |
+| `WebGPUCollectionShaders.js`    | Registered `billboardSDF` shader                                             |
+| `WebGPUWeatherRenderer.ts`      | Render pipeline init + `renderWeatherParticles()`, VERTEX usage flag         |
+| `WeatherParticleRender.wgsl`    | NEW — Camera-facing instanced quads with per-type fragments                  |
+| `WebGPUFeatureRenderers.ts`     | Registered LABEL_COLLECTION + weather render method                          |
+| `WebGPUSceneRenderer.ts`        | Weather render call after compute update                                     |
+| `GlobeTerrain.wgsl`             | Scene mode branching + planar position helpers + new uniforms                |
+| `WebGPUGlobeSurfaceRenderer.ts` | Camera uniform buffer extended with 2D/Columbus uniforms                     |
 
 ---
 
 ## Files Modified Summary (All Sessions)
 
-| File | Sessions | Changes |
-|------|----------|---------|
-| `WebGPUBuffer.ts` | 1, 6 | String-as-label detection, NaN size guard |
-| `WebGPUEnvironmentRenderer.js` | 1 | Sun/Moon vertex buffer fixes |
-| `WebGPUSkyAtmosphereRenderer.js` | 1 | Atmosphere buffer fixes |
-| `SceneRenderer.js` | 1 | Skip renderEnvironment for WebGPU |
-| `WebGPUSceneRenderer.ts` | 1, 3, 4, 6 | ENVIRONMENT pass, stride cache, depth values, depth plane format |
-| `CesiumViewer.js` | 1, 5 | Camera sync for split mode |
-| `GlobeTerrain.wgsl` | 2, 6, 14, 15 | Bind group merge, uniform control flow, webMercatorT, texCoordsAlpha |
-| `GlobeTerrain.js` | 2 | Generated shader wrapper update |
-| `WebGPUGlobeSurfaceRenderer.ts` | 2, 3, 5, 7, 14, 15 | Alignment, stride cache, index validation, imagery fields, webMercatorT, stride inference |
-| `GlobeSurfaceTileProviderRendering.js` | 2, 14 | ES module import for shader, removed spammy diagnostics |
-| `GlobeSurfaceTile.js` | 15 | tile.renderable WebGPU mesh data check |
-| `WebGLStubBuffer.ts` | 2, 5 | Buffer regrow, zero guard |
-| `WebGPUContext.ts` | 4, 6 | Clear guards, buffer size guards, readback guard |
-| `GraphicsContext.ts` | 5 | Simplified feature renderer destroy |
-| `WebGPUDepthPlane.ts` | 6 | Format mismatch, RTE encoding |
-| `package.json` | 7 | typescript-eslint version |
-| `gulpfile.apps.js` | 7 | Dev build asset path |
-| `RenderState.js` | 7 | releaseCache() |
-| `RenderCommand.js` | 7 | JSDoc fix |
-| `Scene.js` | 7 | JSDoc fix |
-| `WebGPUPointPrimitiveRenderer.js` | 7 | JSDoc fix |
-| `webgpu-stubs.d.ts` | 7 | NEW - type stubs |
-| Various tsconfig.json | 7 | Added webgpu stubs |
+| File                                   | Sessions           | Changes                                                                                   |
+| -------------------------------------- | ------------------ | ----------------------------------------------------------------------------------------- |
+| `WebGPUBuffer.ts`                      | 1, 6               | String-as-label detection, NaN size guard                                                 |
+| `WebGPUEnvironmentRenderer.js`         | 1                  | Sun/Moon vertex buffer fixes                                                              |
+| `WebGPUSkyAtmosphereRenderer.js`       | 1                  | Atmosphere buffer fixes                                                                   |
+| `SceneRenderer.js`                     | 1                  | Skip renderEnvironment for WebGPU                                                         |
+| `WebGPUSceneRenderer.ts`               | 1, 3, 4, 6         | ENVIRONMENT pass, stride cache, depth values, depth plane format                          |
+| `CesiumViewer.js`                      | 1, 5               | Camera sync for split mode                                                                |
+| `GlobeTerrain.wgsl`                    | 2, 6, 14, 15       | Bind group merge, uniform control flow, webMercatorT, texCoordsAlpha                      |
+| `GlobeTerrain.js`                      | 2                  | Generated shader wrapper update                                                           |
+| `WebGPUGlobeSurfaceRenderer.ts`        | 2, 3, 5, 7, 14, 15 | Alignment, stride cache, index validation, imagery fields, webMercatorT, stride inference |
+| `GlobeSurfaceTileProviderRendering.js` | 2, 14              | ES module import for shader, removed spammy diagnostics                                   |
+| `GlobeSurfaceTile.js`                  | 15                 | tile.renderable WebGPU mesh data check                                                    |
+| `WebGLStubBuffer.ts`                   | 2, 5               | Buffer regrow, zero guard                                                                 |
+| `WebGPUContext.ts`                     | 4, 6               | Clear guards, buffer size guards, readback guard                                          |
+| `GraphicsContext.ts`                   | 5                  | Simplified feature renderer destroy                                                       |
+| `WebGPUDepthPlane.ts`                  | 6                  | Format mismatch, RTE encoding                                                             |
+| `package.json`                         | 7                  | typescript-eslint version                                                                 |
+| `gulpfile.apps.js`                     | 7                  | Dev build asset path                                                                      |
+| `RenderState.js`                       | 7                  | releaseCache()                                                                            |
+| `RenderCommand.js`                     | 7                  | JSDoc fix                                                                                 |
+| `Scene.js`                             | 7                  | JSDoc fix                                                                                 |
+| `WebGPUPointPrimitiveRenderer.js`      | 7                  | JSDoc fix                                                                                 |
+| `webgpu-stubs.d.ts`                    | 7                  | NEW - type stubs                                                                          |
+| Various tsconfig.json                  | 7                  | Added webgpu stubs                                                                        |
 
 ---
 
 ## Bug Pattern Analysis
 
 ### Most Common Root Causes
+
 1. **API mismatch** (6 bugs): Callers passing wrong parameter types/order to WebGPU buffer/pipeline creation functions
-2. **Silent failures** (5 bugs): Errors swallowed by missing guards, causing cascading downstream failures  
+2. **Silent failures** (5 bugs): Errors swallowed by missing guards, causing cascading downstream failures
 3. **WebGL→WebGPU assumption gaps** (4 bugs): Boolean vs numeric clear values, texture format mismatches, 4-byte alignment
 4. **Buffer sizing** (4 bugs): Zero-size, NaN-size, or undersized buffers from various code paths
 5. **Architecture gaps** (2 bugs): Environment pass command routing, pipeline stride assumptions
 
 ### Most Frequently Modified Files
+
 1. `WebGPUGlobeSurfaceRenderer.ts` — 4 sessions (terrain pipeline is the most complex)
 2. `WebGPUSceneRenderer.ts` — 4 sessions (frame orchestration touches many systems)
 3. `WebGPUContext.ts` — 2 sessions (core context affects everything)
@@ -5216,11 +5344,13 @@ Closed four critical parity gaps with WebGL: viewport quad rendering, label/text
 ## Session 9: Environment Injection Fix (Previous Session)
 
 ### Bug 9.1: Environment Commands Bypassed by WebGPU Branch (ROOT CAUSE — Stars)
+
 - **File:** `Scene.js`
 - **Root cause:** `Scene.executeCommands()` detects the WebGPU alternate renderer and calls it directly, then returns — completely bypassing `ViewportExecutor.executeCommandsInViewport()` where Session 8's injection code lived. The Session 8 fix was dead code.
 - **Fix:** Added `_injectEnvironmentCommandsForWebGPU()` called BEFORE the alternate renderer's `executeCommands()`. Collects environment commands from `environmentState` and injects into the farthest frustum.
 
 ### Bug 9.2: Terrain Imagery Diagnosis
+
 - Terrain geometry IS rendering (blue globe = Earth with 70% ocean). Imagery textures likely need WebGPU-compatible path.
 
 ---
@@ -5228,16 +5358,19 @@ Closed four critical parity gaps with WebGL: viewport quad rendering, label/text
 ## Session 10: Imagery & CubeMapPanorama Fixes (Previous Session)
 
 ### Bug 10.1: Imagery Image Source Released Before WebGPU Use
+
 - **File:** `ImageryLayer.js`
 - **Root cause:** `_createTexture()` set `imagery.image = undefined` after creating a WebGL texture, but WebGPU needs the image source later for GPUTexture creation.
 - **Fix:** Added `if (!context.isWebGPU)` guard to preserve `imagery.image` for WebGPU.
 
 ### Bug 10.2: First Frustum Color Clear Missing
+
 - **File:** `WebGPUSceneRenderer.ts`
 - **Root cause:** Only depth/stencil was cleared between frustums, not color on the first pass.
 - **Fix:** First frustum clears color to background color.
 
 ### Bug 10.3: SkyAtmosphere Shader Import
+
 - **File:** `WebGPUSkyAtmosphereRenderer.js`
 - **Root cause:** Shader loaded via async fetch that could fail.
 - **Fix:** Direct import of pre-bundled shader module + class export fix.
@@ -5247,6 +5380,7 @@ Closed four critical parity gaps with WebGL: viewport quad rendering, label/text
 ## Session 11: Imagery Reprojection Crash & CubeMapPanorama Depth-Stencil (Current Session)
 
 ### Bug 11.1: `_reprojectTexture` Crash — "This object was destroyed" (CRITICAL FIX)
+
 - **File:** `packages/engine/Source/Scene/ImageryLayer.js`
 - **Root cause:** In `_reprojectTexture()`, the WebGPU feature renderer path (`IMAGERY_REPROJECTION`) completed successfully but **did not return** — execution fell through to the WebGL `ComputeCommand` creation code. The `ComputeCommand` tried to use `reprojectToGeographic()` which accesses WebGL-specific APIs (`context._gl`, `ShaderProgram`, `Framebuffer`). On a WebGPU context these don't exist, causing the entire rendering to crash with "This object was destroyed".
 - **Fix:** Two changes:
@@ -5255,40 +5389,45 @@ Closed four critical parity gaps with WebGL: viewport quad rendering, label/text
 - **Architecture note:** The guard uses `if (fr)` (feature renderer existence check) rather than `if (context.isWebGPU)` to maintain backend agnosticism per `.clinerules`. ComputeCommand path only runs when no feature renderer is registered (i.e., WebGL contexts).
 
 ### Bug 11.2: CubeMapPanorama Pipeline Depth-Stencil Mismatch (CRITICAL FIX)
+
 - **File:** `packages/engine/Source/Renderer/WebGPU/WebGPUCubeMapPanoramaRenderer.js`
 - **Error:** `Incompatible depth-stencil attachment format: the RenderPass uses depth24plus-stencil8 but the RenderPipeline uses None`
 - **Root cause:** The render pipeline had `depthStencil: undefined` (line 198), meaning "no depth-stencil", but the render pass it was executed in had a `depth24plus-stencil8` attachment. WebGPU requires these to match.
 - **Fix:** Added depth-stencil configuration to the pipeline: `{ format: "depth24plus-stencil8", depthWriteEnabled: false, depthCompare: "always" }`. `depthWriteEnabled: false` ensures the skybox doesn't write to the depth buffer (it should render behind everything). `depthCompare: "always"` ensures it always passes the depth test.
 
 ### Bug 11.3: `setVertexBuffer` Type Error (NON-BLOCKING)
+
 - **Error:** `GPURenderPassEncoder.setVertexBuffer: Argument 2 does not implement interface GPUBuffer`
 - **Root cause:** Some environment commands have vertex buffers wrapped as `WebGPUBuffer` objects. The `resolveBuffer()` function in `WebGPUDrawCommand.ts` should unwrap these, but edge cases exist where the wrapper doesn't contain a valid `GPUBuffer`.
 - **Status:** Caught by the try-catch in `executeBatch()` (Session 8), logged once per unique error, and skipped. Does not crash rendering. Will be resolved as individual feature renderers are tested.
 
 ### ImageryLayer.js Full Audit
+
 Performed a comprehensive audit of all methods in `ImageryLayer.js` for dual-renderer compatibility:
 
-| Method | Status | Notes |
-|--------|--------|-------|
-| `constructor` | ✅ Compatible | No GPU calls |
-| `_createTileImagerySkeletons` | ✅ Compatible | Pure math/logic |
-| `_createTexture` | ⚠️ Works via stubs | Creates WebGL `Texture` via compatibility stubs on WebGPU; preserves `imagery.image` for later GPUTexture creation |
-| `_createTextureWebGL` | ⚠️ WebGL-specific | Called unconditionally by `_createTexture`; works through stubs but creates unused WebGL texture on WebGPU |
-| `_finalizeReprojectTexture` | ✅ Guarded | Skipped for WebGPU via `!context.isWebGPU` check; WebGL-specific mipmap/sampler operations |
-| `_reprojectTexture` | ✅ **FIXED** | Feature renderer path returns early; ComputeCommand only created when no FR exists |
-| `queueReprojectionCommands` | ✅ Compatible | Pushes commands to commandList (empty in WebGPU since FR handles it) |
-| `_calculateTextureTranslationAndScale` | ✅ Compatible | Pure math |
-| `_requestImagery` | ✅ Compatible | Network request only |
+| Method                                 | Status             | Notes                                                                                                              |
+| -------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `constructor`                          | ✅ Compatible      | No GPU calls                                                                                                       |
+| `_createTileImagerySkeletons`          | ✅ Compatible      | Pure math/logic                                                                                                    |
+| `_createTexture`                       | ⚠️ Works via stubs | Creates WebGL `Texture` via compatibility stubs on WebGPU; preserves `imagery.image` for later GPUTexture creation |
+| `_createTextureWebGL`                  | ⚠️ WebGL-specific  | Called unconditionally by `_createTexture`; works through stubs but creates unused WebGL texture on WebGPU         |
+| `_finalizeReprojectTexture`            | ✅ Guarded         | Skipped for WebGPU via `!context.isWebGPU` check; WebGL-specific mipmap/sampler operations                         |
+| `_reprojectTexture`                    | ✅ **FIXED**       | Feature renderer path returns early; ComputeCommand only created when no FR exists                                 |
+| `queueReprojectionCommands`            | ✅ Compatible      | Pushes commands to commandList (empty in WebGPU since FR handles it)                                               |
+| `_calculateTextureTranslationAndScale` | ✅ Compatible      | Pure math                                                                                                          |
+| `_requestImagery`                      | ✅ Compatible      | Network request only                                                                                               |
 
 **Remaining `context.isWebGPU` checks** (2): Both at renderer boundary, protecting WebGL-specific operations. Ideally would use capability checks but functional as-is.
 
 **GPGPU Reprojection Parity:** WebGPU has full parity — `IMAGERY_REPROJECTION` feature renderer (key 28) performs Mercator→Geographic reprojection via WGSL render-to-texture pass. Result stored in `imagery._webgpuReprojectedTexture`, consumed by `WebGPUGlobeSurfaceRenderer`.
 
 ### Files Modified (Session 11)
+
 1. `packages/engine/Source/Scene/ImageryLayer.js` — Feature renderer early-return + fallback guard
 2. `packages/engine/Source/Renderer/WebGPU/WebGPUCubeMapPanoramaRenderer.js` — Depth-stencil pipeline config
 
 ### Build Status
+
 - `npx gulp build` — ✅ Passes (19s)
 
 ---
@@ -5298,6 +5437,7 @@ Performed a comprehensive audit of all methods in `ImageryLayer.js` for dual-ren
 ## Session 12: Build System Fix & Shader Debug Deep-Dive
 
 ### Bug 12.1: `gulp build` Missing WGSL + TypeScript Compilation (CRITICAL FIX)
+
 - **File:** `gulpfile.js`
 - **Root cause:** The `build()` function only ran `buildEngine()`, `buildWidgets()`, and `buildCesium()` — which are esbuild bundling steps. It did NOT convert WGSL shaders to JS modules or compile TypeScript before bundling. This meant:
   1. Editing `.wgsl` files had NO EFFECT on the build output — stale `.js` modules were bundled
@@ -5313,16 +5453,19 @@ Performed a comprehensive audit of all methods in `ImageryLayer.js` for dual-ren
 - **Impact:** ALL subsequent shader and TypeScript changes now take effect with a single `npx gulp build` command.
 
 ### Bug 12.2: writeBuffer Size Bug — Floats vs Bytes (Session 13 carryover)
+
 - **File:** `WebGPUGlobeSurfaceRenderer.ts`
 - **Root cause:** `device.queue.writeBuffer()` was called with `gpuData(data), 0, TILE_UNIFORM_FLOATS` — the third argument should be **byte count** but `TILE_UNIFORM_FLOATS = 88` was a float count (only 88 bytes written instead of 352).
 - **Fix:** Changed to `data.buffer, data.byteOffset, Math.min(data.byteLength, bufferSize)` — correctly writes all 352 bytes of the uniform buffer.
 
 ### Bug 12.3: Diagnostic Property Typo
+
 - **File:** `WebGPUGlobeSurfaceRenderer.ts`
 - **Root cause:** Code referenced `this._diagFrameCount` and `this._diagMaxFrames` which don't exist on the class.
 - **Fix:** Changed to `this._diagTileCount <= 10` — uses the existing `_diagTileCount` property.
 
 ### Investigation 12.4: Shader Version Mismatch Discovery (CRITICAL FINDING)
+
 - **Files:** `GlobeTerrain.wgsl` (two versions exist)
 - **Discovery:** There are TWO fundamentally different versions of the GlobeTerrain shader:
   1. **Original enhanced version** (748 lines): Uses `CameraUniforms` with `mvpRelativeToEye`, `modifiedModelView`, `center3D`, `sunDirectionEC`, `enableLighting`, `scaleAndBias`, `minMaxHeight`. Has shadow mapping, clipping planes, enhanced ocean rendering, day/night cycle, fog, atmosphere.
@@ -5331,6 +5474,7 @@ Performed a comprehensive audit of all methods in `ImageryLayer.js` for dual-ren
 - **Current state:** The original enhanced version is on disk (748 lines). The JS renderer was built to match this version.
 
 ### Investigation 12.5: Terrain Imagery Debug — layerCount Always 0 in Shader
+
 - **Confirmed facts:**
   1. ✅ JS writes `layerCount=2` at `u32[48]` (byte offset 192) — verified via diagnostic logging
   2. ✅ Buffer size is 352 bytes, `layerCount` at byte 192 is within bounds
@@ -5345,6 +5489,7 @@ Performed a comprehensive audit of all methods in `ImageryLayer.js` for dual-ren
   - The vertex shader IS producing correct geometry
 
 - **dbgCount visualization test:** Added at the very first line of `fragmentMain` (before any uniform reads, texture samples, or shadow/clipping code):
+
   ```wgsl
   let dbgCount = tile.layerCount;
   let dbgR = f32(dbgCount) / 4.0;
@@ -5352,6 +5497,7 @@ Performed a comprehensive audit of all methods in `ImageryLayer.js` for dual-ren
   let dbgB = select(0.0, 1.0, dbgCount >= 2u);
   return vec4<f32>(dbgR, dbgG, dbgB, 1.0);
   ```
+
   Result: Globe is still BLUE/BLACK — meaning `tile.layerCount` is consistently 0 in the shader.
 
 - **Hypothesis:** The bind group is being created with the correct buffer, BUT the `executeWebGPU()` method on the command object sets bind groups via `passEncoder.setBindGroup(g, desc.bindGroups[g])`. If the render pass encoder rejects the bind groups silently (e.g., due to a layout mismatch between the pipeline's implicit layout expectations and the explicit layout), the uniform data would be zero-initialized.
@@ -5363,7 +5509,9 @@ Performed a comprehensive audit of all methods in `ImageryLayer.js` for dual-ren
   4. Try adding `device.pushErrorScope('validation')` / `device.popErrorScope()` around draw calls to capture silent WebGPU validation errors
 
 ### Execution Path Traced (Session 12)
+
 The full globe tile rendering path is:
+
 1. `GlobeSurfaceTileProviderRendering.js::addDrawCommandsForTile()` — creates `cmd` with `executeWebGPU(passEncoder)` method
 2. `cmd` pushed to `frameState.commandList` with `pass: Pass.GLOBE`
 3. `WebGPUSceneRenderer.ts::executeBatch()` calls `context.executeWebGPUDrawCommand(cmd, passState)`
@@ -5371,11 +5519,13 @@ The full globe tile rendering path is:
 5. `command.executeWebGPU(passEncoder)` sets pipeline, bind groups 0-3, vertex/index buffers, draws
 
 ### Files Modified (Session 12)
+
 1. `gulpfile.js` — Added `wgslToJavaScript()` and `await tsc()` to `build()` function
 2. `packages/engine/Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl` — Debug visualization code (temporary)
 3. `packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts` — writeBuffer fix, diagnostic logging, _diagTileCount fix (carryover)
 
 ### Build Status
+
 - `npx gulp build` — ✅ Passes (~54s, includes WGSL + TSC)
 - TypeScript has non-blocking warnings (module resolution, null assignments) but compilation succeeds
 
@@ -5384,27 +5534,32 @@ The full globe tile rendering path is:
 ## Session 13: Imagery Pipeline Fix, Async Sky Fix, WebGL Stub Logging
 
 ### Bug 13.1: Imagery Stuck in TRANSITIONING State — CRITICAL
+
 - **File:** `packages/engine/Source/Scene/Imagery.js`
 - **Root cause:** In `processStateMachine()`, if `_reprojectTexture()` threw an error, the catch block left the imagery in `ImageryState.TRANSITIONING`. The comment said "leave as TRANSITIONING so it can be retried", but NO retry logic existed — the reprojection block is only entered when `state === TEXTURE_LOADED` or `(state === READY && !texture)`, neither of which matches TRANSITIONING. The imagery was permanently stuck.
 - **Impact:** If ANY imagery tile had a reprojection error (e.g., the first time the WebGPU reprojection pipeline was used), that tile's imagery would never reach READY state. Since most tiles share the same imagery layer, this could cause ALL terrain tiles to render without imagery (layerCount=0).
 - **Fix:** Changed the catch block to reset `this.state = ImageryState.TEXTURE_LOADED` so reprojection is retried on the next frame. This allows transient errors (e.g., first-frame pipeline compilation) to self-heal.
 
 ### Bug 13.2: SkyAtmosphere First-Frame Async Miss
+
 - **File:** `packages/engine/Source/Renderer/WebGPU/WebGPUSkyAtmosphereRenderer.js`
 - **Root cause:** `updateWebGPUSkyAtmosphere()` was declared `async` and contained `const shaderCode = await getShaderSource()`. But `getShaderSource()` is synchronous (returns an ES module import). The `await` on a non-Promise value still defers the remainder of the function to a microtask, meaning `commandList.push(cache.command)` runs AFTER the current frame's command list has been processed. On the first frame, the sky atmosphere command is missing.
 - **Fix:** Removed `async` keyword and `await` — function now runs fully synchronously. Pipeline, geometry, uniforms, and command are all created in the same synchronous call.
 
 ### Bug 13.3: ImageryLayer Creating WebGL Textures via Stub on WebGPU
+
 - **File:** `packages/engine/Source/Scene/ImageryLayer.js`
 - **Root cause:** `_createTexture()` unconditionally called `_createTextureWebGL()` which routes through the WebGL compatibility stub on WebGPU contexts. The stub's `gl.texImage2D()` is a no-op, so the texture upload doesn't happen. The WebGL Texture object becomes a useless shell that triggers unnecessary stub fallback warnings. The real GPU upload happens later in the reprojection FR or globe surface renderer.
 - **Fix:** Added a WebGPU early path at the top of `_createTexture()`. When `context.isWebGPU`, creates a lightweight placeholder with `width`/`height` properties (needed by `_reprojectTexture()` for reprojection math) and preserves `imagery.image` for direct GPU upload later. Completely bypasses `_createTextureWebGL()` and all WebGL stub calls.
 
 ### Enhancement 13.4: WebGL Stub Call Logging
+
 - **File:** `packages/engine/Source/Renderer/WebGPU/WebGLCompatibilityStub.ts`
 - **Root cause:** The WebGL compatibility stub had a disabled `logUsage` function, making it impossible to identify which WebGL fallbacks were being used during WebGPU rendering.
 - **Fix:** Enabled `logUsage` with deduplication (logs once per unique method). Each stub call now produces a `[WebGPU:StubFallback]` warning indicating missing WebGPU functionality. These logs will be removed before release.
 
 ### Enhancement 13.5: Environment Command Injection Diagnostics
+
 - **File:** `packages/engine/Source/Scene/SceneRenderer.js`
 - **Enhancement:** Added one-time diagnostic logging to the environment command injection code:
   - Reports how many environment commands were injected into the farthest frustum
@@ -5413,6 +5568,7 @@ The full globe tile rendering path is:
   - Warns when a command is defined but skipped because `isWebGPUDrawCommand` is not true
 
 ### Files Modified (Session 13)
+
 1. `packages/engine/Source/Scene/Imagery.js` — TRANSITIONING → TEXTURE_LOADED retry
 2. `packages/engine/Source/Renderer/WebGPU/WebGPUSkyAtmosphereRenderer.js` — Remove async/await
 3. `packages/engine/Source/Scene/ImageryLayer.js` — WebGPU-native texture path
@@ -5421,14 +5577,17 @@ The full globe tile rendering path is:
 6. `migration_doc/WEBGPU_DEBUGGING_LOG.md` — Session 13 documentation
 
 ### CLAUDE.md Created
+
 - **File:** `CLAUDE.md` (project root)
 - Created Claude Code equivalent of `.clinerules` — automatically loaded into every Claude Code conversation. Contains all project rules, architecture patterns, RTE requirements, file placement rules, and build commands.
 
 ### Build Status
+
 - `npx gulp build` — ✅ Passes (42s)
 - `npx tsc --noEmit` — ✅ Zero errors
 
 ### Testing Required
+
 Open `http://localhost:8080/Apps/CesiumViewer/index.html?renderer=webgpu` in Chrome and check:
 
 1. **Console diagnostics (one-time):**
@@ -5443,12 +5602,14 @@ Open `http://localhost:8080/Apps/CesiumViewer/index.html?renderer=webgpu` in Chr
    - Terrain imagery should start appearing (TRANSITIONING stuck bug fixed + WebGL stub bypassed)
 
 ### Bug 13.4: Placeholder Texture Missing destroy() — CRASH
+
 - **File:** `packages/engine/Source/Scene/ImageryLayer.js`
 - **Error:** `TypeError: this.texture.destroy is not a function` in `Imagery.releaseReference()`
 - **Root cause:** The WebGPU placeholder texture object (created in Bug 13.3 fix) didn't have a `destroy()` method. When CesiumJS trims terrain tiles and frees imagery resources, it calls `imagery.texture.destroy()` which crashed.
 - **Fix:** Added a no-op `destroy()` method to the placeholder. The real GPUTexture is managed by the globe surface renderer's texture cache.
 
 ### Bug 13.5: `layerCount: u32` Not Readable in WGSL — DATA TYPE ISSUE
+
 - **Root cause:** `tile.layerCount` declared as `u32` in WGSL TileUniforms struct always read as 0 in the shader, despite JavaScript correctly writing the value to byte offset 192 (confirmed via hex diagnostic `0x3F800000` = float 1.0). All other tile uniform data (fog, flags, layers) also read as 0 from the shader when `layerCount` was `u32`.
 - **Investigation:** Extensive testing proved:
   1. JS writes correct data to GPU buffer (verified via diagnostic logging)
@@ -5460,27 +5621,33 @@ Open `http://localhost:8080/Apps/CesiumViewer/index.html?renderer=webgpu` in Chr
 - **Fix:** Changed `layerCount` from `u32` to `f32` in both the WGSL struct and the JS writer (`data[48] = layerCount` instead of `u32[48] = layerCount`). All comparisons updated to use `u32(tile.layerCount)` cast.
 
 ### Bug 13.6: `wgslToJavaScript` Not Awaited — CLEAN BUILD FAILURE
+
 - **File:** `gulpfile.js`
 - **Root cause:** `wgslToJavaScript(minify, ...)` was called without `await`. This async function converts `.wgsl` files to `.js` wrapper modules. Without await, TypeScript compilation started before the wrappers were generated. Worked before because cached `.js` files existed; failed after `gulp clean` deleted them all.
 - **Fix:** Added `await` before `wgslToJavaScript(...)` call.
 
 ### Enhancement 13.7: Texture Y-Flip for WebGPU
+
 - **Files:** `WebGPUGlobeSurfaceRenderer.ts`, `WebGPUImageryReprojection.ts`
 - **Root cause:** WebGL `texImage2D` has (0,0) at bottom-left; WebGPU `copyExternalImageToTexture` has (0,0) at top-left. Without correction, imagery textures are vertically flipped.
 - **Fix:** Added `flipY: true` to both `copyExternalImageToTexture` calls.
 
 ### Enhancement 13.8: Build System Improvements
+
 - **`gulpfile.js`:** Enhanced `clean` task to also remove generated WGSL→JS wrappers (`packages/engine/Source/Shaders/WebGPU/**/*.js`) and package-level build outputs (`packages/engine/Build/**`, `packages/widgets/Build/**`)
 - **`package.json`:** Added `npm run restart` script (clean → build → start)
 
 ### Current Status After Session 13
+
 **What now works:**
+
 - Imagery compositing pipeline: layerCount reaches shader as f32, textures upload and sample correctly
 - Satellite imagery, labels, and land masses ARE visible on terrain tiles
 - No GPU validation errors
 - WebGL stub logging identifies fallback usage
 
 **What still needs fixing:**
+
 - Terrain tile geometry distorted at higher LODs (tiles appear as small patches instead of draping on globe)
 - Root cause hypothesis: vertex stride mismatch when `hasWebMercatorT` flag adds an extra float per vertex, shifting attribute offsets
 - Stars/skybox not rendering (environment command injection needs testing)
@@ -5488,19 +5655,22 @@ Open `http://localhost:8080/Apps/CesiumViewer/index.html?renderer=webgpu` in Chr
 - GlobeTerrain.wgsl fragment shader simplified to debug-only mode (full effects commented out, preserved for restoration)
 
 ### Terrain Encoding Analysis (for next session)
+
 CesiumJS terrain vertex data layout varies by encoding:
 
 **Uncompressed (TerrainQuantization.NONE):**
-| Stride variant | Floats | Bytes | Layout |
-|---|---|---|---|
-| Base | 6 | 24 | pos(3) + height(1) + uv(2) |
-| +webMercatorT | 7 | 28 | pos(3) + height(1) + uv(2) + wmT(1) |
-| +normals | 7 | 28 | pos(3) + height(1) + uv(2) + normal(1) |
-| +webMercatorT +normals | 8 | 32 | pos(3) + height(1) + uv(2) + wmT(1) + normal(1) |
+
+| Stride variant         | Floats | Bytes | Layout                                          |
+| ---------------------- | ------ | ----- | ----------------------------------------------- |
+| Base                   | 6      | 24    | pos(3) + height(1) + uv(2)                      |
+| +webMercatorT          | 7      | 28    | pos(3) + height(1) + uv(2) + wmT(1)             |
+| +normals               | 7      | 28    | pos(3) + height(1) + uv(2) + normal(1)          |
+| +webMercatorT +normals | 8      | 32    | pos(3) + height(1) + uv(2) + wmT(1) + normal(1) |
 
 **Key issue:** When `hasWebMercatorT=true`, the encoded normal shifts from float index 6 to 7. Our pipeline reads `textureCoordAndEncodedNormals` as `float32x3` at offset 16 (bytes), expecting `[u, v, normal]`. But with webMercatorT, the data at offset 16 is `[u, v, wmT]` and the normal is at offset 28 — **off by one float**.
 
 ### Files Modified (Session 13)
+
 1. `packages/engine/Source/Scene/Imagery.js` — TRANSITIONING → TEXTURE_LOADED retry
 2. `packages/engine/Source/Renderer/WebGPU/WebGPUSkyAtmosphereRenderer.js` — Remove async/await
 3. `packages/engine/Source/Scene/ImageryLayer.js` — WebGPU-native texture path + placeholder destroy()
@@ -5518,6 +5688,7 @@ CesiumJS terrain vertex data layout varies by encoding:
 15. `migration_doc/WEBGPU_DEBUGGING_LOG.md` — Session 13 documentation
 
 ### Build Status
+
 - `npx gulp build` — Passes (42s)
 - `npx tsc --noEmit` — Zero errors
 - `npm run restart` — Works (clean → build → start)
@@ -5531,12 +5702,12 @@ wired the WGF-6 primitive_index capability into Scene.js.
 
 ### Audit results
 
-- **WGF-3 (`texture_and_sampler_let` cleanup)** — *no work needed*. Survey of
+- **WGF-3 (`texture_and_sampler_let` cleanup)** — _no work needed_. Survey of
   19+ shader files in `packages/engine/Source/Shaders/WebGPU/` (Globe, Primitive,
   PostProcess) found zero workarounds for the old WGSL restriction. Terrain
   imagery sampling already passes texture/sampler as function parameters into
   `sampleImagery()`, which is the recommended pattern.
-- **WGF-7 (enhanced storage texture formats)** — *no work needed*. The 8 compute
+- **WGF-7 (enhanced storage texture formats)** — _no work needed_. The 8 compute
   shaders that write to storage textures (BrdfLutGenerate, HiZPyramid,
   AtmosphereLUT, PolygonSignedDistance, RadiancePrefilter, IrradianceConvolution,
   Sun) all already use the right format for their kernel output. No format
@@ -5545,6 +5716,7 @@ wired the WGF-6 primitive_index capability into Scene.js.
 ### WGF-5 — Texture component swizzle (Bug 21.1)
 
 **Files**:
+
 - `packages/engine/Source/Shaders/WebGPU/Primitive/PrimitiveMatNormalMapLit.wgsl`
 - `packages/engine/Source/Shaders/WebGPU/Primitive/PrimitiveMatNormalMapFlat.wgsl`
 
@@ -5560,7 +5732,8 @@ against out-of-range channel uniforms (defensive — the CPU path already produc
 ### WGF-8 — EXIF/orientation handling for image upload (Bug 21.2)
 
 **Files**:
-- `packages/engine/Source/Renderer/WebGPU/WebGPUImageUpload.ts` — *new* (~210 lines)
+
+- `packages/engine/Source/Renderer/WebGPU/WebGPUImageUpload.ts` — _new_ (~210 lines)
 - `packages/engine/Source/Renderer/WebGPU/WebGPUContext.ts` — added
   `createTextureFromImageAsync()`
 
@@ -5570,6 +5743,7 @@ scanner output) land sideways or mirrored in the resulting texture. The
 synchronous `createTextureFromImage()` had no orientation handling.
 
 **Fix Applied**: New `WebGPUImageUpload` utility module with:
+
 - `decodeWithOrientation(source)` — wraps `createImageBitmap(source, { imageOrientation: "from-image" })`
   for `HTMLImageElement`/`Blob` sources, pass-through for already-decoded surfaces.
 - `uploadImageToTexture(device, source, dest, opts)` — full upload helper with
@@ -5578,7 +5752,7 @@ synchronous `createTextureFromImage()` had no orientation handling.
   via a 1×1 PNG decode, cached result.
 - New `WebGPUContext.createTextureFromImageAsync()` async sibling of
   `createTextureFromImage()` that routes through the helper. Reads decoded
-  width/height *after* the orientation pass since 90°/270° rotations swap them.
+  width/height _after_ the orientation pass since 90°/270° rotations swap them.
 
 The synchronous fast path is preserved (existing call sites unchanged); callers
 that need orientation handling opt in via the async variant.
@@ -5586,6 +5760,7 @@ that need orientation handling opt in via the async variant.
 ### WGF-6 — Primitive index capability wiring (Bug 21.3)
 
 **Files**:
+
 - `packages/engine/Source/Renderer/WebGPU/WebGPUContext.ts` — cache primitive
   index utility module on context init
 - `packages/engine/Source/Scene/Scene.js` — `debugShowTriangulation` flag,
@@ -5610,14 +5785,16 @@ individual feature renderers to a face-color fragment variant is left to
 follow-up work scoped to each renderer.
 
 ### Files Modified
+
 1. `packages/engine/Source/Shaders/WebGPU/Primitive/PrimitiveMatNormalMapLit.wgsl` — collapse swizzle branch
 2. `packages/engine/Source/Shaders/WebGPU/Primitive/PrimitiveMatNormalMapFlat.wgsl` — collapse swizzle branch
-3. `packages/engine/Source/Renderer/WebGPU/WebGPUImageUpload.ts` — *new*, EXIF/orientation upload helper
+3. `packages/engine/Source/Renderer/WebGPU/WebGPUImageUpload.ts` — _new_, EXIF/orientation upload helper
 4. `packages/engine/Source/Renderer/WebGPU/WebGPUContext.ts` — `createTextureFromImageAsync`, primitive_index cache
 5. `packages/engine/Source/Scene/Scene.js` — `debugShowTriangulation`, `triangulationDebugSupported`
 6. `migration_doc/WEBGPU_DEBUGGING_LOG.md` — Session 21 documentation
 
 ### Build Status
+
 - `npx tsc --noEmit` — Zero errors
 - `npx gulp build` — Passes (~41s)
 
@@ -5632,6 +5809,7 @@ Globe surface renderer with a face-color fragment variant.
 ### Bug 22.1 — Unit test coverage gap
 
 **Files** (new):
+
 - `packages/engine/Specs/Renderer/WebGPU/WebGPUPrimitiveIndexUtilsSpec.js`
 - `packages/engine/Specs/Renderer/WebGPU/WebGPUSubgroupUtilsSpec.js`
 - `packages/engine/Specs/Renderer/WebGPU/WebGPUImageUploadSpec.js`
@@ -5672,6 +5850,7 @@ without a complete frame state.
 ### Bug 22.2 — debugShowTriangulation production wiring
 
 **Files**:
+
 - `packages/engine/Source/Scene/Scene.js` — forward `debugShowTriangulation`
   onto frame state in `updateFrameState()`
 - `packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts` —
@@ -5701,7 +5880,7 @@ had no visible effect.
    `_selectDebugTriPipeline()` method live alongside `_selectPipeline()`
    so the production path stays branch-free. The hot loop in
    `createTileCommands()` reads `frameState.debugShowTriangulation` once
-   *outside* the per-pass loop, then a single local-bool branch picks
+   _outside_ the per-pass loop, then a single local-bool branch picks
    between the standard and debug pipeline selectors. When the debug
    selector returns null (driver doesn't support primitive_index), it
    falls back transparently to the production pipeline.
@@ -5712,19 +5891,21 @@ had no visible effect.
    production pipelines — the caches are independent.
 
 The architecture preserves the principle that debug-only features should
-have *zero overhead* on the production hot path. The only added work
+have _zero overhead_ on the production hot path. The only added work
 when the flag is off is one local-bool comparison per pass, which the
 branch predictor handles for free.
 
 ### Files Modified
-1. `packages/engine/Specs/Renderer/WebGPU/WebGPUPrimitiveIndexUtilsSpec.js` — *new*
-2. `packages/engine/Specs/Renderer/WebGPU/WebGPUSubgroupUtilsSpec.js` — *new*
-3. `packages/engine/Specs/Renderer/WebGPU/WebGPUImageUploadSpec.js` — *new*
+
+1. `packages/engine/Specs/Renderer/WebGPU/WebGPUPrimitiveIndexUtilsSpec.js` — _new_
+2. `packages/engine/Specs/Renderer/WebGPU/WebGPUSubgroupUtilsSpec.js` — _new_
+3. `packages/engine/Specs/Renderer/WebGPU/WebGPUImageUploadSpec.js` — _new_
 4. `packages/engine/Source/Scene/Scene.js` — frame state forwarding for debugShowTriangulation
 5. `packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts` — augmented shader module, debug pipeline cache, cold-path selector
 6. `migration_doc/WEBGPU_DEBUGGING_LOG.md` — Session 22 documentation
 
 ### Build Status
+
 - `npx tsc --noEmit` — Zero errors
 - `npx gulp build` — Passes (~48s)
 - Specs follow the existing `WebGPUBufferSpec` pattern; will run via `gulp test --workspace @cesium/engine`
@@ -5741,6 +5922,7 @@ discipline so production performance is unaffected when toggles are off.
 ### Bug 23.1 — Activate orphaned globe wireframe pipeline
 
 **Files**:
+
 - `packages/engine/Source/Scene/Scene.js` — `debugShowGlobeWireframe` flag + frame state forwarding
 - `packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts` — refactored wireframe pipeline cache + cold-path selector + IB swap
 
@@ -5768,7 +5950,7 @@ with a stride mismatch.
 3. **Cold-path selector**: New `_selectWireframePipeline()` method,
    modeled on `_selectDebugTriPipeline`, lives entirely off the
    production hot path. The hot loop in `createTileCommands` reads
-   `frameState.debugShowGlobeWireframe` once *outside* the per-pass loop;
+   `frameState.debugShowGlobeWireframe` once _outside_ the per-pass loop;
    per-pass cost when off is one local-bool comparison.
 4. **IB swap**: When wireframe is active for a tile, the descriptor's
    `indexBuffer`/`indexCount`/`indexFormat` are swapped to the line-list
@@ -5782,6 +5964,7 @@ with a stride mismatch.
 ### Bug 23.2 — SkyAtmosphere scattering bypass
 
 **Files**:
+
 - `packages/engine/Source/Scene/Scene.js` — `debugDisableAtmosphereScattering` flag
 - `packages/engine/Source/Shaders/WebGPU/Environment/SkyAtmosphere.wgsl` — new `debug: vec4<f32>` uniform field + early-out
 - `packages/engine/Source/Renderer/WebGPU/WebGPUSkyAtmosphereRenderer.js` — pack debug field at uniform offset 52
@@ -5808,6 +5991,7 @@ churn next session.
 ### Bug 23.3 — SkyBox cubemap face isolation
 
 **Files**:
+
 - `packages/engine/Source/Scene/Scene.js` — `debugShowCubeMapFace` integer flag
 - `packages/engine/Source/Renderer/WebGPU/WebGPUCubeMapPanoramaRenderer.js` — fragment-shader face discard + signature refactor
 
@@ -5839,7 +6023,7 @@ the texture to an external tool.
 ### Architectural notes (for future debug features)
 
 - **Hot-path discipline**: every Tier 1 toggle reads from frameState
-  *once*, outside any per-tile/per-pass loop. The production path,
+  _once_, outside any per-tile/per-pass loop. The production path,
   when the toggle is off, pays one local-bool comparison — well within
   the noise floor.
 - **Cache parity**: debug pipeline caches use the same key shape as
@@ -5847,13 +6031,14 @@ the texture to an external tool.
   flag doesn't evict production pipelines and the variant granularity
   is automatic.
 - **Shader vec4 reservations**: SkyAtmosphere now reserves a `debug:
-  vec4<f32>` for Tier 3 future additions. New debug fields plug in by
+vec4<f32>` for Tier 3 future additions. New debug fields plug in by
   swizzle (`debug.y`, `debug.z`, `debug.w`) without struct churn.
 - **Forwarding rule**: per-frame debug fields go on `frameState`, not
   on `Scene` properties read directly by renderers. Keeps the
   read-once-per-frame discipline obvious.
 
 ### Files Modified
+
 1. `packages/engine/Source/Scene/Scene.js` — three new debug flags + frame state forwarding
 2. `packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts` — wireframe cache refactor, cold-path selector, IB swap, legacy fixup
 3. `packages/engine/Source/Shaders/WebGPU/Environment/SkyAtmosphere.wgsl` — `debug: vec4<f32>` uniform + bypass
@@ -5862,15 +6047,17 @@ the texture to an external tool.
 6. `migration_doc/WEBGPU_DEBUGGING_LOG.md` — Session 23 documentation
 
 ### Build Status
+
 - `npx tsc --noEmit` — Zero errors
 - `npx gulp build` — Passes (~38s)
 
 ### How to use the new flags
+
 ```javascript
 // In your viewer setup or DevTools console:
-viewer.scene.debugShowGlobeWireframe = true;        // overlay terrain wireframe
+viewer.scene.debugShowGlobeWireframe = true; // overlay terrain wireframe
 viewer.scene.debugDisableAtmosphereScattering = true; // flat magenta atmosphere
-viewer.scene.debugShowCubeMapFace = 1;              // 1=+X, 2=-X, 3=+Y, 4=-Y, 5=+Z, 6=-Z
+viewer.scene.debugShowCubeMapFace = 1; // 1=+X, 2=-X, 3=+Y, 4=-Y, 5=+Z, 6=-Z
 ```
 
 ---
@@ -5884,6 +6071,7 @@ pipeline cache to support N fragment variants without code duplication.
 ### Bug 24.1 — Refactor: unified debug fragment pipeline system
 
 **Files**:
+
 - `packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts`
 
 **Root Cause**: Session 22 added `_debugTriShaderModule`, `_debugTriPipelineCache`,
@@ -5910,7 +6098,7 @@ would scale linearly with each new debug variant.
 
 The hot path in `createTileCommands` now reads the three flags
 (`debugShowTriangulation`, `debugShowTerrainLOD`, `debugShowTerrainNormals`)
-*once* outside the per-pass loop, collapses them into a single
+_once_ outside the per-pass loop, collapses them into a single
 `DebugFragmentMode` integer, and the per-pass branch is one comparison
 against `NONE`. Adding a 4th, 5th, ... debug fragment variant in the
 future is one new entry point, one new enum value, one new switch arm.
@@ -5918,6 +6106,7 @@ future is one new entry point, one new enum value, one new switch arm.
 ### Bug 24.2 — Add `tile.level` and `isolateImageryLayer` to TileUniforms
 
 **Files**:
+
 - `packages/engine/Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl`
 - `packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts`
 
@@ -5940,6 +6129,7 @@ reads + two array writes per tile, sub-noise-floor.
 ### Bug 24.3 — LOD color overlay (`debugShowTerrainLOD`)
 
 **Files**:
+
 - `packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts`
 - `packages/engine/Source/Scene/Scene.js`
 
@@ -5957,6 +6147,7 @@ debug fragment selector — same hot-path discipline as triangulation.
 ### Bug 24.4 — Normal-as-color (`debugShowTerrainNormals`)
 
 **Files**:
+
 - `packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts`
 - `packages/engine/Source/Scene/Scene.js`
 
@@ -5974,6 +6165,7 @@ per primitive; smooth-shaded tiles show gradients. New
 ### Bug 24.5 — Imagery layer isolation (`debugShowImageryLayer`)
 
 **Files**:
+
 - `packages/engine/Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl`
 - `packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts`
 - `packages/engine/Source/Scene/Scene.js`
@@ -5998,7 +6190,7 @@ if-else chain — the existing lighting/shadow/fog math stays untouched.
 Negative `isolate` (default -1) is the production all-layers behavior.
 0..3 selects exactly that layer slot in the current pass.
 
-Note: the index refers to the *per-pass* layer slot, not the absolute
+Note: the index refers to the _per-pass_ layer slot, not the absolute
 imagery layer index in `Globe.imageryLayers`. Tiles with more than 4
 imagery layers split into multiple passes; layer 0 of the second pass
 is the 5th imagery layer overall.
@@ -6009,9 +6201,11 @@ forwarded to `frameState.debugShowImageryLayer`.
 ### Bug 24.6 — Depth-as-color overlay (`debugShowDepthAsColor`)
 
 **Files** (new):
+
 - `packages/engine/Source/Renderer/WebGPU/WebGPUDebugDepthOverlay.ts`
 
 **Files modified**:
+
 - `packages/engine/Source/Renderer/WebGPU/WebGPURenderTarget.ts` — added `depthSamplable` option + `getDepthSampleableView()`
 - `packages/engine/Source/Renderer/WebGPU/WebGPUSceneFramebuffer.ts` — opted into `depthSamplable: true` + new `depthSampleableView` getter
 - `packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts` — `_executeDebugDepthOverlay()` cold path
@@ -6042,7 +6236,7 @@ usage — not sampleable as a texture.
    the production post-process bind group layout.
 
 3. **Cold-path integration.** `WebGPUSceneRenderer._runPostProcessing`
-   now checks `frameState.debugShowDepthAsColor` *before* the early-out,
+   now checks `frameState.debugShowDepthAsColor` _before_ the early-out,
    and swaps in `_executeDebugDepthOverlay()` instead of the production
    post-process chain. The overlay reads camera near/far from
    `scene.camera.frustum` for linearization. When MSAA is on the
@@ -6058,7 +6252,7 @@ balanced by skipping the entire production post-process chain.
 
 - **Cold-path discipline still holds.** The production hot path in
   `createTileCommands` reads the three new fragment debug flags +
-  imagery isolation index *once* outside the per-pass loop. The
+  imagery isolation index _once_ outside the per-pass loop. The
   per-pass branch is one comparison against `NONE`. Adding more
   fragment variants is now one enum value + one shader entry point.
 - **Reserved vec4 pattern continues.** `tile.debugFields` and
@@ -6076,9 +6270,10 @@ balanced by skipping the entire production post-process chain.
   transparently. Same pattern as Session 22's WGF-6 capability probe.
 
 ### Files Modified
+
 1. `packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts` — debug pipeline refactor + LOD + Normal fragments + tile UBO debug fields
 2. `packages/engine/Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl` — `debugFields: vec4` + imagery isolation mask
-3. `packages/engine/Source/Renderer/WebGPU/WebGPUDebugDepthOverlay.ts` — *new*, standalone depth visualization pass
+3. `packages/engine/Source/Renderer/WebGPU/WebGPUDebugDepthOverlay.ts` — _new_, standalone depth visualization pass
 4. `packages/engine/Source/Renderer/WebGPU/WebGPURenderTarget.ts` — `depthSamplable` opt-in
 5. `packages/engine/Source/Renderer/WebGPU/WebGPUSceneFramebuffer.ts` — opt into sampleable depth + new getter
 6. `packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts` — debug depth overlay integration
@@ -6086,19 +6281,22 @@ balanced by skipping the entire production post-process chain.
 8. `migration_doc/WEBGPU_DEBUGGING_LOG.md` — Session 24 documentation
 
 ### Build Status
+
 - `npx tsc --noEmit` — Zero errors
 - `npx gulp build` — Passes (~41s)
 
 ### How to use the new flags
+
 ```javascript
-viewer.scene.debugShowTerrainLOD = true;       // 12-color tile depth overlay
-viewer.scene.debugShowTerrainNormals = true;   // eye-space normal as RGB
-viewer.scene.debugShowImageryLayer = 0;        // -1=all, 0..3=isolate slot
-viewer.scene.debugShowDepthAsColor = true;     // depth visualization (non-MSAA only)
-viewer.scene.debugDepthAsColorMode = 0;        // 0=linearized, 1=raw, 2=combined
+viewer.scene.debugShowTerrainLOD = true; // 12-color tile depth overlay
+viewer.scene.debugShowTerrainNormals = true; // eye-space normal as RGB
+viewer.scene.debugShowImageryLayer = 0; // -1=all, 0..3=isolate slot
+viewer.scene.debugShowDepthAsColor = true; // depth visualization (non-MSAA only)
+viewer.scene.debugDepthAsColorMode = 0; // 0=linearized, 1=raw, 2=combined
 ```
 
 Mutually exclusive groups (only one fires per frame):
+
 - Wireframe wins over fragment debug modes
 - Among fragment debug modes: triangulation > LOD > normals
 - Depth-as-color replaces the entire post-process chain
@@ -6164,21 +6362,21 @@ causes:
 In rough order of likelihood, given the existing diagnostics:
 
 A. **Reprojection produces alpha=0 across the whole texture.** The
-   reprojection render pass clears to `{r:0, g:0, b:0, a:0}`
-   (`WebGPUImageryReprojection.ts:239`). If the full-screen triangle's
-   coverage is correct this is harmless, but if any sample writes alpha=0
-   then `effectiveAlpha = layer.alpha * tex.a * ...` collapses to zero
-   and `mix(color, adj0, 0)` becomes a no-op, hiding the imagery.
-   **Verify**: temporarily change clear alpha to `1.0` and see if any
-   imagery appears.
+reprojection render pass clears to `{r:0, g:0, b:0, a:0}`
+(`WebGPUImageryReprojection.ts:239`). If the full-screen triangle's
+coverage is correct this is harmless, but if any sample writes alpha=0
+then `effectiveAlpha = layer.alpha * tex.a * ...` collapses to zero
+and `mix(color, adj0, 0)` becomes a no-op, hiding the imagery.
+**Verify**: temporarily change clear alpha to `1.0` and see if any
+imagery appears.
 
 B. **`tileImagery.textureCoordinateRectangle` is `(0,0,0,0)` instead of
-   undefined.** If it has been initialized to a zero rect rather than
-   left undefined, the `texCoordsAlpha` mask in the shader returns 0
-   for every fragment (every UV is "outside" a degenerate rect),
-   killing the contribution. **Verify**: existing diag log at line 807
-   already prints `texCoordsRect` — confirm whether it shows
-   `(0.0000, 0.0000, 1.0000, 1.0000)` or `(0.0000, 0.0000, 0.0000, 0.0000)`.
+undefined.** If it has been initialized to a zero rect rather than
+left undefined, the `texCoordsAlpha` mask in the shader returns 0
+for every fragment (every UV is "outside" a degenerate rect),
+killing the contribution. **Verify**: existing diag log at line 807
+already prints `texCoordsRect` — confirm whether it shows
+`(0.0000, 0.0000, 1.0000, 1.0000)` or `(0.0000, 0.0000, 0.0000, 0.0000)`.
 
 C. **Stale view in `_imageryTextureCache`** — see point 6 above.
 
@@ -6237,13 +6435,13 @@ All debugging was done via browser console monkey-patching (Edge/Chromium) since
 ```typescript
 // BEFORE (broken):
 if (this._currentRenderPassEncoder) {
-  this._currentRenderPassEncoder.end();      // ← destroys the pass
-  this._currentRenderPassEncoder = null;     // ← clears the reference
+  this._currentRenderPassEncoder.end(); // ← destroys the pass
+  this._currentRenderPassEncoder = null; // ← clears the reference
 }
 // ... 25 lines later ...
-const activePassLabel = this._currentRenderPassEncoder?.label ?? "";  // ← ALWAYS ""
+const activePassLabel = this._currentRenderPassEncoder?.label ?? ""; // ← ALWAYS ""
 if (activePassLabel.startsWith("Scene Framebuffer")) {
-  return;  // ← NEVER fires
+  return; // ← NEVER fires
 }
 ```
 
@@ -6253,7 +6451,7 @@ if (activePassLabel.startsWith("Scene Framebuffer")) {
 // AFTER (fixed):
 const activePassLabel = this._currentRenderPassEncoder?.label ?? "";
 if (activePassLabel.startsWith("Scene")) {
-  return;  // Now correctly fires when scene pass is active
+  return; // Now correctly fires when scene pass is active
 }
 if (this._currentRenderPassEncoder) {
   this._currentRenderPassEncoder.end();
@@ -6360,6 +6558,7 @@ Index range (first: 0, count: 39, format: IndexFormat::Uint16) does not fit in i
 **Root cause:** Some terrain tiles (likely fill tiles) have an index buffer with only 20 Uint16 indices (40 bytes) but the stored `indexCount` says 39. When WebGPU's render bundle encoder encounters this, it invalidates the ENTIRE command buffer — meaning nothing renders for that frame. At default zoom, these fill tiles are always visible, so every frame's command buffer is rejected. At close zoom, the bad tiles are culled and the command buffer stays valid.
 
 Multiple occurrences observed with different sizes:
+
 - count=39, buffer=40 bytes (20 indices)
 - count=21, buffer=24 bytes (12 indices)
 - count=18, buffer=20 bytes (10 indices)
@@ -6408,26 +6607,31 @@ Also throttled `[WebGPU:GlobePass]` count log in `WebGPUSceneRenderer.ts` to onc
 The debugging session was interleaved with feature work. Full list of Session 26 changes:
 
 **P1 Feature parity:**
+
 - BUG-3 / 2D+Columbus View: Added `modifiedModelViewProjection` mat4 to CameraUniforms struct in GlobeTerrain.wgsl + TS uniform writer. CAMERA_UNIFORM_FLOATS 80→96.
 - SHADOW-LAYOUT: Refactored WebGPUShadowMapRenderer.js to per-vertex-layout pipeline registry with `registerShadowCastVariant()` API.
 - Verified buffer primitive renderers + label/SDF renderer already fully implemented (backlog was stale).
 
 **P2 Quality:**
+
 - Added WebGPURingBufferAllocatorSpec.js (6 specs with mock device)
 - Added WebGPUShadowMapRendererSpec.js (variant registry tests)
 - Created Tools/visual-regression/ scaffold (Playwright + pixel diff, zero deps)
 
 **P3 Performance:**
+
 - WGF-2 Transient attachments: Feature-detect + OR bit into MSAA color + non-samplable depth textures
 - Subgroup variant added to PointCloudLOD.wgsl (subgroupBallot-collapsed compaction)
 - Indirect draw batch API: `submitBatch()` + `executeBatchIndexed()` on WebGPUIndirectDrawManager
 - AtmosphereLUT dispatch path: `ensureAtmosphereLUTResources()` + `dispatchAtmosphereLUT()` on PerformanceManager
 
 **P4 Tech debt:**
+
 - Removed unused DEFERRED_GBUFFER key from FeatureRendererKey.js (COUNT 38→37)
 - WebGL compatibility stubs overhauled: real texture upload via `texImage2D`, format conversion via `webglToWebGPUTextureFormat`, `getParameter` from `device.limits`, `getExtension` stubs for 15 WebGL extensions, stencil state tracking, `generateMipmap` via `WebGPUMipmapGenerator`
 
 **Build infrastructure:**
+
 - Production build baseline: Cesium.js 6.8 MB min / 1.89 MB gzip
 - `setGlobalDefaultRenderer()` API in RendererType.ts
 - `bundleVariantPlugin.js` esbuild plugin for aliasing backend-specific modules to empty stubs
@@ -6436,35 +6640,35 @@ The debugging session was interleaved with feature work. Full list of Session 26
 
 ### Files modified in Session 26
 
-| File | Change |
-|------|--------|
-| `WebGPUContext.ts` | Clear guard ordering fix (BUG-12), stub state fields for stencil/pixelStore/mipmapGenerator |
-| `WebGPUPostProcessPipeline.ts` | Identity blit pipeline (BUG-13/14), both early-return paths fixed |
-| `WebGPUGlobeSurfaceRenderer.ts` | Index overflow clamp (BUG-15), diagnostic throttling, CAMERA_UNIFORM_FLOATS 80→96 |
-| `GlobeTerrain.wgsl` | Added modifiedModelViewProjection mat4, used in 2D/CV/Morphing vertex paths |
-| `WebGPUShadowMapRenderer.js` | Per-layout pipeline registry, `registerShadowCastVariant()` |
-| `WebGPUFramebufferManager.ts` | Transient attachment bit for MSAA + non-samplable depth |
-| `WebGPUIndirectDrawManager.ts` | `submitBatch()` + `executeBatchIndexed()` |
-| `WebGPUPerformanceManager.ts` | AtmosphereLUT resources + dispatch path |
-| `WebGPURingBufferAllocator.ts` | (spec added) |
-| `PointCloudLOD.wgsl` | Subgroup-accelerated `computeMainSubgroups` variant |
-| `FeatureRendererKey.js` | DEFERRED_GBUFFER removed, keys renumbered |
-| `RendererType.ts` | `setGlobalDefaultRenderer()` + `getGlobalDefaultRenderer()` |
-| `WebGLStateConverters.ts` | `webglToWebGPUTextureFormat`, `bytesPerTexel`, filter/wrap/mipmap converters |
-| `WebGLStubTexture.ts` | Full rewrite: real texture allocation, upload, sampler tracking, mipmap dispatch |
-| `WebGLStubShader.ts` | `getParameter` from device.limits, `getExtension` stubs, naga transpile spike |
-| `WebGLStubPipelineState.ts` | Stencil state tracking (func/mask/op + separate variants) |
-| `WebGLStubTypes.ts` | pixelStore, stencil state, mipmapGenerator fields |
-| `WebGLCompatibilityStub.ts` | Pass state to shader stubs |
-| `WebGPUSceneRenderer.ts` | GlobePass log throttling |
-| `scripts/build.js` | Variant-aware `createCesiumJs`/`bundleCesiumJs`, splitting, plugin |
-| `scripts/bundleVariantPlugin.js` | NEW: esbuild alias plugin for variant tree-shaking |
-| `scripts/stubs/emptyShader.js` | NEW: `export default ""` stub for GLSL strings |
-| `scripts/stubs/emptyModule.js` | NEW: Proxy stub for WebGPU modules |
-| `gulpfile.js` | `buildCesiumWebGLOnly`/`buildCesiumWebGPUOnly`/`buildCesiumDual`/`buildAllVariants` |
-| `Tools/visual-regression/*` | NEW: capture-and-diff.mjs, scenes.json, README.md |
-| `Specs/WebGPURingBufferAllocatorSpec.js` | NEW: 6 specs with mock device |
-| `Specs/WebGPUShadowMapRendererSpec.js` | NEW: variant registry tests |
+| File                                     | Change                                                                                      |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `WebGPUContext.ts`                       | Clear guard ordering fix (BUG-12), stub state fields for stencil/pixelStore/mipmapGenerator |
+| `WebGPUPostProcessPipeline.ts`           | Identity blit pipeline (BUG-13/14), both early-return paths fixed                           |
+| `WebGPUGlobeSurfaceRenderer.ts`          | Index overflow clamp (BUG-15), diagnostic throttling, CAMERA_UNIFORM_FLOATS 80→96           |
+| `GlobeTerrain.wgsl`                      | Added modifiedModelViewProjection mat4, used in 2D/CV/Morphing vertex paths                 |
+| `WebGPUShadowMapRenderer.js`             | Per-layout pipeline registry, `registerShadowCastVariant()`                                 |
+| `WebGPUFramebufferManager.ts`            | Transient attachment bit for MSAA + non-samplable depth                                     |
+| `WebGPUIndirectDrawManager.ts`           | `submitBatch()` + `executeBatchIndexed()`                                                   |
+| `WebGPUPerformanceManager.ts`            | AtmosphereLUT resources + dispatch path                                                     |
+| `WebGPURingBufferAllocator.ts`           | (spec added)                                                                                |
+| `PointCloudLOD.wgsl`                     | Subgroup-accelerated `computeMainSubgroups` variant                                         |
+| `FeatureRendererKey.js`                  | DEFERRED_GBUFFER removed, keys renumbered                                                   |
+| `RendererType.ts`                        | `setGlobalDefaultRenderer()` + `getGlobalDefaultRenderer()`                                 |
+| `WebGLStateConverters.ts`                | `webglToWebGPUTextureFormat`, `bytesPerTexel`, filter/wrap/mipmap converters                |
+| `WebGLStubTexture.ts`                    | Full rewrite: real texture allocation, upload, sampler tracking, mipmap dispatch            |
+| `WebGLStubShader.ts`                     | `getParameter` from device.limits, `getExtension` stubs, naga transpile spike               |
+| `WebGLStubPipelineState.ts`              | Stencil state tracking (func/mask/op + separate variants)                                   |
+| `WebGLStubTypes.ts`                      | pixelStore, stencil state, mipmapGenerator fields                                           |
+| `WebGLCompatibilityStub.ts`              | Pass state to shader stubs                                                                  |
+| `WebGPUSceneRenderer.ts`                 | GlobePass log throttling                                                                    |
+| `scripts/build.js`                       | Variant-aware `createCesiumJs`/`bundleCesiumJs`, splitting, plugin                          |
+| `scripts/bundleVariantPlugin.js`         | NEW: esbuild alias plugin for variant tree-shaking                                          |
+| `scripts/stubs/emptyShader.js`           | NEW: `export default ""` stub for GLSL strings                                              |
+| `scripts/stubs/emptyModule.js`           | NEW: Proxy stub for WebGPU modules                                                          |
+| `gulpfile.js`                            | `buildCesiumWebGLOnly`/`buildCesiumWebGPUOnly`/`buildCesiumDual`/`buildAllVariants`         |
+| `Tools/visual-regression/*`              | NEW: capture-and-diff.mjs, scenes.json, README.md                                           |
+| `Specs/WebGPURingBufferAllocatorSpec.js` | NEW: 6 specs with mock device                                                               |
+| `Specs/WebGPUShadowMapRendererSpec.js`   | NEW: variant registry tests                                                                 |
 
 ---
 
@@ -6488,8 +6692,12 @@ The debugging session was interleaved with feature work. Full list of Session 26
 
 ```typescript
 if (validIndexCount * (indexFormat === "uint32" ? 4 : 2) > ibAlignedSize) {
-  console.error(`[WebGPU:GlobeTile] IB SIZE MISMATCH: indexCount=${validIndexCount} ibSize=${ibAlignedSize}`);
-  validIndexCount = Math.floor(ibAlignedSize / (indexFormat === "uint32" ? 4 : 2));
+  console.error(
+    `[WebGPU:GlobeTile] IB SIZE MISMATCH: indexCount=${validIndexCount} ibSize=${ibAlignedSize}`,
+  );
+  validIndexCount = Math.floor(
+    ibAlignedSize / (indexFormat === "uint32" ? 4 : 2),
+  );
 }
 ```
 
@@ -6505,7 +6713,9 @@ if (validIndexCount * (indexFormat === "uint32" ? 4 : 2) > ibAlignedSize) {
 
 ```typescript
 if (!rect) {
-  console.warn(`[WebGPU:GlobeTile] tile=${tileKey} layer=${layerCount} — NO textureCoordinateRectangle`);
+  console.warn(
+    `[WebGPU:GlobeTile] tile=${tileKey} layer=${layerCount} — NO textureCoordinateRectangle`,
+  );
 }
 ```
 
@@ -6548,9 +6758,10 @@ This was the biggest single debugging arc in the project so far. The root user c
 
 **Symptom:** `showDepth` console command logged "Depth buffer visualization ON" but produced a WGSL compile error: `no matching call to 'textureSampleLevel(texture_depth_2d, sampler, vec2<f32>, abstract-float)'`.
 
-**Root cause:** WGSL requires the `level` parameter of `textureSampleLevel` on a **depth** texture to be `i32` / `u32`, not `f32`. Abstract-float literals like `0.0` are rejected. This is *different* from color textures (`texture_2d<f32>`) which accept f32 LODs. Naga silently accepted the literal at parse time but rejected it at validation.
+**Root cause:** WGSL requires the `level` parameter of `textureSampleLevel` on a **depth** texture to be `i32` / `u32`, not `f32`. Abstract-float literals like `0.0` are rejected. This is _different_ from color textures (`texture_2d<f32>`) which accept f32 LODs. Naga silently accepted the literal at parse time but rejected it at validation.
 
 **Fix:** Use `0i` explicitly for depth texture sample LODs.
+
 - [`Source/Shaders/WebGPU/WebGPUDebugDepthOverlay.ts:115`](../packages/engine/Source/Renderer/WebGPU/WebGPUDebugDepthOverlay.ts#L115) (and also in `WebGPUDebugFrustumOverlay.ts`)
 
 #### BUG-31: Debug overlay modes conflicted — stuck in broken state
@@ -6563,20 +6774,22 @@ This was the biggest single debugging arc in the project so far. The root user c
 
 #### BUG-32: `getDepthStencilAttachment()` hard-coded `depthLoadOp: "clear"`
 
-**Symptom:** Multi-frustum depth clears were working, but reopening the scene framebuffer pass from any *other* site (debug overlay, post-process, env effect) was silently wiping depth because every call to `getDepthStencilAttachment()` returned a descriptor with `depthLoadOp: "clear"`.
+**Symptom:** Multi-frustum depth clears were working, but reopening the scene framebuffer pass from any _other_ site (debug overlay, post-process, env effect) was silently wiping depth because every call to `getDepthStencilAttachment()` returned a descriptor with `depthLoadOp: "clear"`.
 
 **Root cause:** The helper in `WebGPURenderTarget.ts` took no load/store op parameters and unconditionally set clear. Any caller that wanted to reopen a pass preserving depth had to manually build the descriptor.
 
 **Fix:** Parameterized the helper with defaulted `depthLoadOp` / `depthStoreOp` / `stencilLoadOp` / `stencilStoreOp` arguments.
+
 - [`Source/Renderer/WebGPU/WebGPURenderTarget.ts:253-295`](../packages/engine/Source/Renderer/WebGPU/WebGPURenderTarget.ts#L253-L295)
 
 #### BUG-33: `showDepth` only saw one frustum's depth
 
 **Symptom:** `showDepth` at orbit showed a fully-cleared (magenta) screen. At close-in tilted views it showed a narrow grey band.
 
-**Root cause:** Cesium splits the view into N frustums and clears depth between them. After rendering completes, the only depth that survives is from the **last** frustum rendered (the nearest). Any geometry that lived in other frustums is invisible to the overlay. At orbit the globe lives in the *far* frustum; the near frustum is empty; the overlay samples cleared depth.
+**Root cause:** Cesium splits the view into N frustums and clears depth between them. After rendering completes, the only depth that survives is from the **last** frustum rendered (the nearest). Any geometry that lived in other frustums is invisible to the overlay. At orbit the globe lives in the _far_ frustum; the near frustum is empty; the overlay samples cleared depth.
 
 **Fix:** Added a bypass — when `debugShowDepthAsColor` is on, skip the inter-frustum depth clear so all frustums accumulate into the same buffer. Depth-test correctness is compromised for that frame (far-frustum tiles may incorrectly occlude near-frustum tiles through stale depth), but the viz is the tool you reach for when something's wrong with depth anyway.
+
 - [`WebGPUSceneRenderer.ts:720-785`](../packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts#L720-L785)
 
 Also switched the shader from linear `(linear - near) / (far - near)` normalization to **log-scale** — Cesium's planetary camera runs `near ≈ 1m, far ≈ 1e10m` (ten decades) and linear normalization turns everything into near-zero grayscale. Log-scale spreads the useful range: 10 km at ~0.4, 100 km at ~0.5, 1000 km at ~0.6.
@@ -6594,17 +6807,20 @@ Also switched the shader from linear `(linear - near) / (far - near)` normalizat
 **Symptom:** User reported "Turning off fog does make the globe usable at other angles." Toggling `scene.fog.enabled = false` in the console fixed the darkening — but `console.log(viewer.scene._frameState.fog)` showed `density: 0, enabled: false` already. So fog was "off" at CPU level but GPU was still applying it.
 
 **Diagnostic chain:**
+
 1. Added per-frame `console.log` of the fog state being packed into the tile uniform: `density`, `rawDensity`, `offset`, `enabled`, `cameraHeight`.
 2. Log showed `density=0.000e+0 enabled=false gated=false cameraHeight=12674km` — fog was genuinely zero when written to the GPU.
 3. Since CPU-side was 0 and GPU shader was getting 0, fog couldn't be the cause. This **ruled out** fog as the black-globe-at-orbit culprit.
 
 **What we fixed anyway:** While tracing this, found that `Fog.update()` early-returns when `this.enabled === false`, leaving `frameState.fog.density` stale from whatever the previous frame set. If the user flipped `enabled` off mid-session after a period at low altitude where density was large, that stale value would persist forever.
 
-**Fix:** Belt-and-suspenders — in [`WebGPUGlobeSurfaceRenderer._createTileUniformBuffer`](../packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts#L1681-L1720), gate density explicitly:
+**Fix:** Belt-and-suspenders — in `createTileUniformBuffer` ([WebGPUGlobeSurfaceTileUB.ts:198-385](../packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTileUB.ts#L198-L385)), gate density explicitly:
+
 ```typescript
 const fogEnabled = frameState.fog.enabled !== false;
 let density = fogEnabled ? (frameState.fog.density ?? 0.0) : 0.0;
 ```
+
 Now disabling fog always produces a 0 density on the GPU, regardless of whether `Fog.update()` refreshed the frameState.
 
 #### BUG-35: Fog path dropped alpha to zero when fog ≥ 0.98
@@ -6612,11 +6828,13 @@ Now disabling fog always produces a 0 density on the GPU, regardless of whether 
 **Symptom:** "Zooming all the way in looks fine until I angle my camera and then fog occludes everything." Tilted close-up views showed the terrain disappearing entirely into the sky color.
 
 **Root cause:** Our `GlobeTerrain.wgsl` fog block had a WGSL-only addition:
+
 ```wgsl
 if (fogAmount > 0.98) {
   alpha = max(1.0 - (fogAmount - 0.98) * 50.0, 0.0);
 }
 ```
+
 This dropped alpha to 0 at heavy fog, making the terrain **transparent** and exposing the black skybox behind it. Upstream WebGL's `czm_fog` does `mix(color, fogColor, fog)` and **never touches alpha**.
 
 **Fix:** Removed the alpha drop entirely at [`GlobeTerrain.wgsl:962`](../packages/engine/Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl#L962). Terrain stays opaque through fog; fog only tints color.
@@ -6626,6 +6844,7 @@ This dropped alpha to 0 at heavy fog, making the terrain **transparent** and exp
 ### 27.3 RTE Completeness Audit
 
 Prompted by the black-globe investigation, did a full audit of every WGSL vertex shader and every JS renderer that packs MVP uniforms. Context: CesiumJS WebGPU runs at planetary scale (positions up to ~6.4 Mm from origin), and naked `mvp * worldPos` loses precision catastrophically in FP32. The correct pattern is **Relative-To-Eye (RTE)**:
+
 - Vertex buffers store positions as `positionHigh` + `positionLow` FP32 pairs (FP64-equivalent precision)
 - Uniform buffers carry `encodedCameraPositionMCHigh/Low` + `mvpRelativeToEye` (MVP with translation column zeroed)
 - Vertex shader does `translateRelativeToEye(posHi, posLo, camHi, camLo) → small eye-relative vec3`, then `mvpRelativeToEye × that`
@@ -6635,24 +6854,26 @@ See CLAUDE.md's RTE section for the full contract.
 #### Audit scope
 
 Scanned all ~80 WGSL vertex shaders under `Source/Shaders/WebGPU/` and all ~20 JS/TS WebGPU renderers. Looked for:
+
 - Single `position: vec3<f32>` vertex inputs (bad — should be `positionHigh` + `positionLow`)
 - Naked `viewProjectionMatrix * worldPos` or `modelViewProjection * vec4(position, 1.0)` in vertex shaders
 - JS renderers packing `viewProjection` instead of `mvpRelativeToEye` into camera uniforms
-- JS renderers zeroing the translation column of `mvp` *after* `proj × mv` (mathematically wrong — wipes P23 depth-mapping term)
+- JS renderers zeroing the translation column of `mvp` _after_ `proj × mv` (mathematically wrong — wipes P23 depth-mapping term)
 
 #### BUG-36: 7 WGSL shaders violated RTE
 
-| File | Fix |
-|---|---|
-| [`PhongLighting.wgsl`](../packages/engine/Source/Shaders/WebGPU/PhongLighting.wgsl) | Full rewrite: split position → hi/lo, added `translateRelativeToEye` helper + `mvpRelativeToEye` uniform. Fragment shader now uses `positionEC` instead of reconstructed world pos for view-vector math. |
-| [`PBRMetallicRoughness.wgsl`](../packages/engine/Source/Shaders/WebGPU/PBRMetallicRoughness.wgsl) | Same pattern. |
-| [`BasicColor.wgsl`](../packages/engine/Source/Shaders/WebGPU/BasicColor.wgsl) | Full rewrite to RTE. |
-| [`BasicTextured.wgsl`](../packages/engine/Source/Shaders/WebGPU/BasicTextured.wgsl) | Same. |
-| [`FlexibleGeometry.wgsl`](../packages/engine/Source/Shaders/WebGPU/FlexibleGeometry.wgsl) | Same. |
-| [`Classification/VectorTile.wgsl`](../packages/engine/Source/Shaders/WebGPU/Classification/VectorTile.wgsl) | Full rewrite to RTE. |
-| [`Classification/ShadowVolumeAppearance.wgsl`](../packages/engine/Source/Shaders/WebGPU/Classification/ShadowVolumeAppearance.wgsl) | Same, with `positionEC` via `modelViewRelativeToEye`. |
+| File                                                                                                                                | Fix                                                                                                                                                                                                      |
+| ----------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`PhongLighting.wgsl`](../packages/engine/Source/Shaders/WebGPU/PhongLighting.wgsl)                                                 | Full rewrite: split position → hi/lo, added `translateRelativeToEye` helper + `mvpRelativeToEye` uniform. Fragment shader now uses `positionEC` instead of reconstructed world pos for view-vector math. |
+| [`PBRMetallicRoughness.wgsl`](../packages/engine/Source/Shaders/WebGPU/PBRMetallicRoughness.wgsl)                                   | Same pattern.                                                                                                                                                                                            |
+| [`BasicColor.wgsl`](../packages/engine/Source/Shaders/WebGPU/BasicColor.wgsl)                                                       | Full rewrite to RTE.                                                                                                                                                                                     |
+| [`BasicTextured.wgsl`](../packages/engine/Source/Shaders/WebGPU/BasicTextured.wgsl)                                                 | Same.                                                                                                                                                                                                    |
+| [`FlexibleGeometry.wgsl`](../packages/engine/Source/Shaders/WebGPU/FlexibleGeometry.wgsl)                                           | Same.                                                                                                                                                                                                    |
+| [`Classification/VectorTile.wgsl`](../packages/engine/Source/Shaders/WebGPU/Classification/VectorTile.wgsl)                         | Full rewrite to RTE.                                                                                                                                                                                     |
+| [`Classification/ShadowVolumeAppearance.wgsl`](../packages/engine/Source/Shaders/WebGPU/Classification/ShadowVolumeAppearance.wgsl) | Same, with `positionEC` via `modelViewRelativeToEye`.                                                                                                                                                    |
 
 **How we found them:** Cross-referenced three greps:
+
 1. WGSL files containing `positionHigh|positionLow|mvpRelativeToEye|translateRelativeToEye` (RTE markers — 77 files)
 2. WGSL files containing `position: vec3<f32>` (single-position = suspect — 12 files)
 3. WGSL files containing naked `viewProjection *` / `modelViewProjection *` (suspect — 3 files)
@@ -6666,15 +6887,17 @@ The intersection of #2 and #3, minus #1, gave the violators.
 **Root cause:** `Compute/WeatherParticles.wgsl` stored each particle's position in full world-space ECEF. At Earth radius (~6.4 Mm) FP32 precision is ~0.6 m/unit — **larger than a raindrop moves in one frame**. Particles would snap to a 0.6 m grid and visibly stutter.
 
 **Fix (three coordinated files):**
+
 1. **Compute shader** ([`WeatherParticles.wgsl`](../packages/engine/Source/Shaders/WebGPU/Compute/WeatherParticles.wgsl)) — Particle positions are now **camera-relative**. Update pass subtracts a frame-to-frame `cameraDelta` so particles stay world-stationary while stored in a small local frame. Spawn: `p.position = offset` (no big-number add). Cull: `length(p.position)` (no subtraction). Ground: `worldGroundAlt - cameraY` precomputed CPU-side.
 2. **Render shader** ([`WeatherParticleRender.wgsl`](../packages/engine/Source/Shaders/WebGPU/Compute/WeatherParticleRender.wgsl)) — Uses `mvpRelativeToEye` instead of raw `viewProjection`. Billboard corners are already eye-relative.
 3. **JS host** ([`WebGPUWeatherRenderer.ts`](../packages/engine/Source/Renderer/WebGPU/WebGPUWeatherRenderer.ts)) — Tracks `prevCameraPosition` on the cache, computes `cameraDelta = curr - prev` in **FP64** on the CPU, and passes the small delta to the compute shader. Teleport guard: if delta > 4× spawn radius in one frame, delta is zeroed so existing particles age out instead of snapping.
 
-#### BUG-38: 6 JS renderers zeroed MVP translation *after* projection multiply
+#### BUG-38: 6 JS renderers zeroed MVP translation _after_ projection multiply
 
 **Symptom:** None immediately visible — this was a latent bug affecting primitives at planetary scale that would have caused incorrect depth values for any 3D Tiles / point clouds / voxels / Gaussian splats / ellipsoids / clouds / buffer polygons.
 
 **Root cause:** A common pattern propagated by a misleading docstring in [`webgpuTypeHelpers.ts`](../packages/engine/Source/Renderer/WebGPU/webgpuTypeHelpers.ts):
+
 ```typescript
 // WRONG — example in the docstring
 const mvp = m4Values(Matrix4.multiply(proj, view, scratch));
@@ -6682,20 +6905,27 @@ mvp[12] = 0; // zero translation for RTE
 ```
 
 This is mathematically incorrect. When you compute `proj × mv`, the projection's **P23** term (the near/far depth-mapping constant) ends up in the **same column-3 slots** as the translation — because the multiply redistributes col3 as:
+
 ```
 (proj × mv)_col3 = [P00*mv03+P02*mv23, P11*mv13+P12*mv23, P22*mv23+P23, -mv23]
 ```
+
 Zeroing `[12,13,14]` wipes P23 along with the translation. The result is an MVP matrix with no depth mapping — every vertex produces incorrect NDC z, and at planetary scale where z is near-1 anyway, all fragments fail the depth test.
 
 **Correct pattern:** Zero the translation on `mv` **before** projecting:
+
 ```typescript
 Matrix4.multiply(view, model, scratchMV);
-scratchMV[12] = 0; scratchMV[13] = 0; scratchMV[14] = 0;
+scratchMV[12] = 0;
+scratchMV[13] = 0;
+scratchMV[14] = 0;
 Matrix4.multiply(proj, scratchMV, scratchMVP);
 ```
+
 Now `(proj × mv_rte)_col3 = proj × [0,0,0,1] = [0, 0, P23, 0]` — depth mapping preserved exactly. This matches `UniformStateComputations.cleanModelViewProjectionRelativeToEye` which has always been correct (and is the path used by auto-uniforms for the globe, which is why the globe was fine).
 
 **Files fixed (all with the same pattern):**
+
 - [`WebGPUBufferPrimitiveRenderer.ts`](../packages/engine/Source/Renderer/WebGPU/WebGPUBufferPrimitiveRenderer.ts#L201)
 - [`WebGPUCloudRenderer.ts`](../packages/engine/Source/Renderer/WebGPU/WebGPUCloudRenderer.ts#L350)
 - [`WebGPUEllipsoidPrimitiveRenderer.ts`](../packages/engine/Source/Renderer/WebGPU/WebGPUEllipsoidPrimitiveRenderer.ts#L237)
@@ -6717,7 +6947,7 @@ Now `(proj × mv_rte)_col3 = proj × [0,0,0,1] = [0, 0, P23, 0]` — depth mappi
 1. **Hypothesis 1: Fog darkening.** Ruled out — added per-frame fog diagnostic, confirmed `density=0 enabled=false` at orbit.
 2. **Hypothesis 2: Lighting night-ambient too dark.** Ruled out — `Globe.enableLighting` defaults to `false`, so the entire lighting block in the shader is skipped.
 3. **Hypothesis 3: `layerCount=0` → dark base color fallback.** Ruled out — added a **diagnostic orange fallback** in the shader for layerCount=0. Rebuild showed all tiles at orbit had `layerCount=2, readyInPass=2`. Imagery was definitely loaded.
-4. **Hypothesis 4: Imagery texture composite producing black.** Added **raw-imagery passthrough** diagnostic that bypassed the composite chain and returned `textureSampleLevel(dayTexture0)` directly. At close range this showed correct terrain color. **At orbit, still black.** This proved the fragment shader wasn't even running at orbit — the fragments were being discarded *before* the fragment stage.
+4. **Hypothesis 4: Imagery texture composite producing black.** Added **raw-imagery passthrough** diagnostic that bypassed the composite chain and returned `textureSampleLevel(dayTexture0)` directly. At close range this showed correct terrain color. **At orbit, still black.** This proved the fragment shader wasn't even running at orbit — the fragments were being discarded _before_ the fragment stage.
 5. **Hypothesis 5: Depth precision discarding fragments.** Replaced the raw-sample diagnostic with **pure red**. If the globe showed red at orbit, the fragment shader was running and something downstream was overwriting; if black, fragments never reached the fragment stage. **Result: black.** Confirmed: fragments were being clipped or depth-tested away before ever running the fragment shader.
 
 **Root cause:** At orbital altitude, the globe surface projects to a clip-space Z extremely close to 1.0. **FP32 precision rounds it to exactly 1.0**, which the WebGPU rasterizer treats as "behind the far plane" and clips. Even surviving fragments would fail `depthCompare: "less"` against the cleared depth buffer (which is also 1.0).
@@ -6729,15 +6959,19 @@ Compounding this: our skybox pipeline was using `depthCompare: "always"` + `dept
 #### BUG-39a: Vertex-shader clip-Z clamp
 
 In `GlobeTerrain.wgsl`'s `processVertex()`, clamp the clip-space Z to never exceed W:
+
 ```wgsl
 out.position.z = min(out.position.z, out.position.w);
 ```
+
 This ensures NDC z ≤ 1 exactly. Rasterizer-clipped fragments become "at the far plane" instead of "behind it". Paired with the depth-compare change below, they now survive.
+
 - [`GlobeTerrain.wgsl:384-395`](../packages/engine/Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl#L384-L395)
 
 #### BUG-39b: Globe pipeline `less` → `less-equal`
 
 First-pass globe pipeline was using `depthCompare: isBlend ? "less-equal" : "less"`. Changed to **always** use `less-equal` so clamped z=1 fragments survive the depth test.
+
 - [`WebGPUGlobeSurfaceRenderer.ts:691`](../packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts#L691)
 
 #### BUG-39c: Skybox + Moon — proper far-plane pattern
@@ -6745,6 +6979,7 @@ First-pass globe pipeline was using `depthCompare: isBlend ? "less-equal" : "les
 The skybox had `depthCompare: "always"` which is the "draw-order-dependent" anti-pattern. Rewrote it to use the standard WebGPU skybox pattern:
 
 **Shader** ([`CubeMapPanorama.wgsl`](../packages/engine/Source/Shaders/WebGPU/CubeMapPanorama.wgsl#L75-L84)):
+
 ```wgsl
 let clipPos = uniforms.projection * vec4<f32>(rotated, 1.0);
 // Force z/w = 1 (far plane)
@@ -6752,6 +6987,7 @@ output.position = vec4<f32>(clipPos.x, clipPos.y, clipPos.w, clipPos.w);
 ```
 
 **Pipeline** ([`WebGPUCubeMapPanoramaRenderer.js:258`](../packages/engine/Source/Renderer/WebGPU/WebGPUCubeMapPanoramaRenderer.js#L258)):
+
 ```js
 depthWriteEnabled: false,
 depthCompare: "less-equal",  // was "always"
@@ -6776,6 +7012,7 @@ During the audit we found that the `less` vs `less-equal` choice was the same la
 - `WebGPUShadowMapRenderer` — CSM cascade far planes have the same issue
 
 Plus framework defaults changed so future code inherits the correct choice:
+
 - [`WebGPUContext._depthCompare`](../packages/engine/Source/Renderer/WebGPU/WebGPUContext.ts#L294) default: `less` → `less-equal`
 - [`WebGPUPipelineDescriptorBuilder.depthStencil()`](../packages/engine/Source/Renderer/WebGPU/WebGPUPipelineDescriptorBuilder.ts#L135) default param: `less` → `less-equal`
 - `WebGPUPipelineDescriptorBuilder._ensureDepthStencil()`
@@ -6801,11 +7038,13 @@ These are the follow-ups that arose once the black-globe root cause was fixed. T
 **Current hypothesis:** The `updateWebGPUSkyAtmosphere` feature renderer is either (a) not being invoked, (b) early-returning on `skyAtmosphere.show === false`, or (c) pushing the command but failing to have it captured by `SkyAtmosphere.update`'s return path.
 
 **Diagnostic in place:** Added three one-shot logs to `WebGPUSkyAtmosphereRenderer.updateWebGPUSkyAtmosphere`:
+
 1. Entry log showing `show`, `mode`, `renderPass`, `hasContext`, `hasDevice`
 2. Past-`show`-check log with pipeline cache state
 3. Post-push log with `indexCount` and command list length
 
 **Next steps:**
+
 1. Rebuild and collect the diagnostic output.
 2. Identify which path the code takes (early return vs full update).
 3. If `skyAtmosphere.show` is false, investigate why (default is `true` from `CesiumWidget.js:385-386`).
@@ -6813,6 +7052,7 @@ These are the follow-ups that arose once the black-globe root cause was fixed. T
 5. If the FR isn't being called at all, verify `FeatureRendererKey.SKY_ATMOSPHERE` registration in `WebGPUFeatureRenderers.ts:287`.
 
 **Expected downstream impact:** Fixing this should also resolve OPEN-2 and OPEN-3 below. Sky atmosphere provides:
+
 - Blue limb glow around the globe silhouette
 - Subtle atmospheric tint that softens the day/night terminator
 - Ground atmosphere color that feeds the fog color computation
@@ -6840,6 +7080,7 @@ Without it, the globe looks "stretched" and "see-through" at certain angles beca
 #### OPEN-4: Level-0 terrain tile center has bogus magnitude (~3 km instead of ~3186 km)
 
 **Symptom (hygiene issue, not actively breaking anything):** Diagnostic log shows:
+
 ```
 center3D tile=0_0_0 meshCtor=TerrainMesh encCtor=TerrainEncoding
   terrainDataCtor=? isFillByRef=false isCachedMesh=true
@@ -6853,6 +7094,7 @@ The level-0 tile has an ECEF center magnitude of **3.06 km** — impossible for 
 **Current hypothesis:** A placeholder `TerrainMesh` is being constructed somewhere during terrain bootstrap with a default-initialized scratch `Cartesian3` as its center. Possibly in `GlobeSurfaceTile` when creating a placeholder mesh for terrain tiles that haven't loaded yet, or in an `EllipsoidTerrainProvider`-style fallback.
 
 **Next steps:**
+
 1. Add `console.trace` inside `new TerrainMesh(...)` construction to catch the caller that passes a bad center.
 2. Check `Cesium3DTilesTerrainData.js:300`, `QuantizedMeshTerrainData.js:344`, `HeightmapTerrainData.js:278`, `TerrainFillMesh.js:1281` for the bootstrap path.
 3. Low priority — fix after visible issues are resolved.
@@ -6864,6 +7106,7 @@ The level-0 tile has an ECEF center magnitude of **3.06 km** — impossible for 
 **Current hypothesis:** The upstream fog formula is correct (`fog = 1 - exp(-(dist * density)²)`) and matches our WGSL. But the density multiplier is unusually high at low altitude tilted views due to `density *= 1 - dot(viewDir, upDir)` in `Fog.update()`. When looking horizontally, dot → 0 and density is at max. Combined with our custom `atmosphereColor * nightFogDimming` fog color, the result may be too saturated.
 
 **Next steps:**
+
 1. Rebuild with the alpha-drop fix and see if the visible symptom is gone.
 2. If still too strong, compare `computeAtmosphereColor` output between WebGL and WebGPU at matching camera states.
 3. Investigate whether `fogMinimumBrightness` (default 0.03) should be lower for WebGPU since our atmosphere color is already darker than WebGL's.
@@ -6879,24 +7122,25 @@ The level-0 tile has an ECEF center magnitude of **3.06 km** — impossible for 
 ### 27.6 Lessons learned
 
 **1. Always bisect diagnostic-by-diagnostic, not hypothesis-by-hypothesis.**
-The black-globe investigation took 5 rounds because each hypothesis was tested by a full rebuild. Better workflow: use the shader to output synthetic data (orange for layerCount=0, pure red for "fragment ran at all", raw texture passthrough for "is the texture black") — each diagnostic *rules out* a category of bugs, even if it doesn't immediately localize the fix. The "pure red still black" result was the breakthrough — it told us fragments weren't reaching the fragment stage, which immediately ruled out everything *inside* the shader and pointed at vertex/depth/clip.
+The black-globe investigation took 5 rounds because each hypothesis was tested by a full rebuild. Better workflow: use the shader to output synthetic data (orange for layerCount=0, pure red for "fragment ran at all", raw texture passthrough for "is the texture black") — each diagnostic _rules out_ a category of bugs, even if it doesn't immediately localize the fix. The "pure red still black" result was the breakthrough — it told us fragments weren't reaching the fragment stage, which immediately ruled out everything _inside_ the shader and pointed at vertex/depth/clip.
 
 **2. Renderer-level defaults matter more than individual pipeline choices.**
-The "less vs less-equal" choice was made by copy-paste from a docstring example at the start of the project. That one docstring propagated to 14 pipeline creation sites across 10+ files. Fixing the symptom required fixing all 14 sites *and* fixing the framework defaults so future code inherits the right answer. We updated the docstring in `webgpuTypeHelpers.ts` as part of the fix to prevent re-propagation.
+The "less vs less-equal" choice was made by copy-paste from a docstring example at the start of the project. That one docstring propagated to 14 pipeline creation sites across 10+ files. Fixing the symptom required fixing all 14 sites _and_ fixing the framework defaults so future code inherits the right answer. We updated the docstring in `webgpuTypeHelpers.ts` as part of the fix to prevent re-propagation.
 
 **3. The skybox `depthCompare: always` anti-pattern is widespread.**
 Googling "webgl skybox depth test" gives a lot of tutorials that recommend `GL_ALWAYS` + strict draw-order ("draw the skybox first"). That's a fragile pattern that breaks the moment anything reorders the env pass. The correct modern pattern is: force clip-space z=w in the vertex shader (so z/w=1 exactly), use `less-equal`, and let draw order be anything. This also works for the moon and anything else that lives "infinitely far away". We applied this pattern consistently during the skybox fix and it's now the project's standard.
 
 **4. FP32 precision at planetary scale manifests as "weird depth bugs", not "wrong positions".**
-The globe positions were visibly correct at close range (wireframe confirmed) but fragments at orbit were being clipped. The root cause was FP32 precision in the *projection multiply*, not in the positions themselves. The `out.position.z = min(out.position.z, out.position.w)` clamp is a surgical fix that ensures NDC z ≤ 1 exactly, surviving the rasterizer's far-plane clip. Without this clamp, even `less-equal` wouldn't save you because the fragment was clipped before depth testing ran.
+The globe positions were visibly correct at close range (wireframe confirmed) but fragments at orbit were being clipped. The root cause was FP32 precision in the _projection multiply_, not in the positions themselves. The `out.position.z = min(out.position.z, out.position.w)` clamp is a surgical fix that ensures NDC z ≤ 1 exactly, surviving the rasterizer's far-plane clip. Without this clamp, even `less-equal` wouldn't save you because the fragment was clipped before depth testing ran.
 
 **5. RTE is layered — shader, uniform, and vertex buffer must all cooperate.**
 Three independent axes must be correct for RTE to work:
+
 - **Shader:** uses `mvpRelativeToEye × translateRelativeToEye(...)` pattern
-- **Uniform:** packs `encodedCameraPositionMCHigh/Low` + MV with translation zeroed *before* projection multiply
+- **Uniform:** packs `encodedCameraPositionMCHigh/Low` + MV with translation zeroed _before_ projection multiply
 - **Vertex buffer:** positions stored as `positionHigh` + `positionLow` split pairs from the CPU (via `EncodedCartesian3.fromCartesian`)
 
-A single wrong axis breaks the whole chain. The audit found shaders that had correct RTE but were fed by JS code that zeroed translation *after* projection (BUG-38) — technically the shader was right, but the uniform was wrong and the math broke. Fix-by-grep isn't enough; you have to verify the end-to-end chain.
+A single wrong axis breaks the whole chain. The audit found shaders that had correct RTE but were fed by JS code that zeroed translation _after_ projection (BUG-38) — technically the shader was right, but the uniform was wrong and the math broke. Fix-by-grep isn't enough; you have to verify the end-to-end chain.
 
 **6. `depthLoadOp: "clear"` is a dangerous default for a helper that reopens passes.**
 `getDepthStencilAttachment()` hard-coded clear because the first caller wanted clear. Every subsequent caller that wanted to preserve depth had to manually build the descriptor and either forgot or didn't realize. BUG-32 is a direct consequence of making "clear" the only behavior of a helper. Lesson: helpers that produce render pass descriptors should always take explicit load/store ops, never default to destructive operations.
@@ -6906,6 +7150,7 @@ A single wrong axis breaks the whole chain. The audit found shaders that had cor
 ### 27.7 Files modified in sessions 27-30
 
 **WGSL shaders (rewrites):**
+
 - `packages/engine/Source/Shaders/WebGPU/PhongLighting.wgsl`
 - `packages/engine/Source/Shaders/WebGPU/PBRMetallicRoughness.wgsl`
 - `packages/engine/Source/Shaders/WebGPU/BasicColor.wgsl`
@@ -6919,11 +7164,13 @@ A single wrong axis breaks the whole chain. The audit found shaders that had cor
 - `packages/engine/Source/Shaders/WebGPU/Environment/Moon.wgsl` (clip z=w)
 
 **WGSL shaders (edits):**
+
 - `packages/engine/Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl` (clip-Z clamp, fog alpha drop removed)
 - `packages/engine/Source/Shaders/WebGPU/WebGPUDebugDepthOverlay.ts` (i32 LOD fix, log-scale norm)
 - `packages/engine/Source/Shaders/WebGPU/WebGPUDebugFrustumOverlay.ts` (i32 LOD fix)
 
 **JS/TS renderers:**
+
 - `packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts` (fog gate, less-equal, diagnostics)
 - `packages/engine/Source/Renderer/WebGPU/WebGPUSceneRenderer.ts` (debug depth bypass, frustum range capture)
 - `packages/engine/Source/Renderer/WebGPU/WebGPUBufferPrimitiveRenderer.ts` (MVP zero order, less-equal x3)
@@ -6962,7 +7209,7 @@ A single wrong axis breaks the whole chain. The audit found shaders that had cor
 ```js
 parsed = new URL(url, "https://placeholder.invalid/"); // relative "Assets/foo" -> "/Assets/foo"
 // ... later ...
-cleanUrl = parsed.pathname;                             // "/Assets/foo" (root-relative!)
+cleanUrl = parsed.pathname; // "/Assets/foo" (root-relative!)
 cleanUrl = getAbsoluteUri(cleanUrl, getAbsoluteUri(baseUrl)); // resolves against "http://host/Build/Cesium/"
 ```
 
@@ -6991,8 +7238,16 @@ For the reconstruction step, the `hadScheme` branch and the new `defined(baseUrl
 **Fix applied:** Short-circuit `data:` and `blob:` URIs and store them verbatim — they don't need origin/pathname reconstruction because they're opaque blobs:
 
 ```js
-if (/^data:/i.test(url)) { this._url = url; this._queryParameters = {}; return; }
-if (/^blob:/i.test(url)) { this._url = url; this._queryParameters = {}; return; }
+if (/^data:/i.test(url)) {
+  this._url = url;
+  this._queryParameters = {};
+  return;
+}
+if (/^blob:/i.test(url)) {
+  this._url = url;
+  this._queryParameters = {};
+  return;
+}
 ```
 
 **Coverage:** Core/Resource spec — 119/119 pass after the fix. Variant smoke test passes all 3 bundles (dual / webgl-only / webgpu-only) with zero console errors across 5 render frames.
@@ -7012,7 +7267,6 @@ if (/^blob:/i.test(url)) { this._url = url; this._queryParameters = {}; return; 
 
 **Takeaway:** Smoke tests, integration tests, or demo pages that want the WebGPU backend **must** go through `Viewer.createAsync()`. The variant-smoke-test harness now branches on renderer type for this reason.
 
-
 ### BUG-36.1 — CSM params UBO: splits / blendBands / biases packed at wrong byte offsets
 
 **Files:** [packages/engine/Source/Renderer/WebGPU/WebGPUCSMRenderer.ts](../packages/engine/Source/Renderer/WebGPU/WebGPUCSMRenderer.ts), [packages/engine/Specs/Renderer/WebGPU/WebGPUEffectsBindGroupCSMLayoutSpec.js](../packages/engine/Specs/Renderer/WebGPU/WebGPUEffectsBindGroupCSMLayoutSpec.js), [packages/engine/Specs/Renderer/WebGPU/WebGPUCSMRendererSpec.js](../packages/engine/Specs/Renderer/WebGPU/WebGPUCSMRendererSpec.js)
@@ -7020,6 +7274,7 @@ if (/^blob:/i.test(url)) { this._url = url; this._queryParameters = {}; return; 
 **Symptom:** CSM had been shipping since Session 32/33 (2026-04-13) but visual output was never validated (handoff Tier-1 item 3 left `STILL PENDING`). Surfaced during re-review of CSM Slice 2d Lit receivers — the shader layout and the JS packer disagreed on where `cascadeSplits` / `blendBands` / `cascadeMinBias` / `cascadeMaxSlopeBias` live inside the `CSMParams` UBO.
 
 **Root cause:** The WGSL struct
+
 ```wgsl
 struct CSMParams {
   cascadeVP0..3: mat4x4<f32>,  // 64 bytes each, natural WGSL layout
@@ -7029,6 +7284,7 @@ struct CSMParams {
   cascadeMaxSlopeBias: vec4<f32>, // natural offset: byte 304 (float 76)
 }
 ```
+
 produces a 320-byte struct. The JS packer wrote VPs correctly at floats 0..63 but then wrote splits/blendBands/biases at floats 256/260/264/268 — a 192-float gap. A stale comment in the renderer (`// 4 × mat4 = 256 floats`) masqueraded as intentional layout, and the layout-spec re-encoded the same wrong offsets, so specs passed even though the runtime data was mislocated.
 
 **Consequence:** The shader read `(0,0,0,0)` for splits, which makes `selectCascade(viewDepth, splits)` fall through all `viewDepth < 0` checks and always return cascade 3. Depth bias also read as zero. CSM silently degraded to single-cascade-at-farthest-coverage with no depth bias — this is why near-camera shadows would have looked coarse and why a "Visual smoke test" was needed to expose it.
@@ -7066,11 +7322,11 @@ produces a 320-byte struct. The JS packer wrote VPs correctly at floats 0..63 bu
 1. **Phantom `color` field** (AlphaMap, EmissionMap, SpecularMap) — WGSL declares `color: vec4<f32>` at byte 0, but the fabric only has `image`/`channel(s)`/`repeat`. The fabric never writes `color`, so byte 0 gets the fabric's first numeric field instead. Net effect: the fabric's `repeat.xy` bytes get interpreted as `color.rg`, and `repeat`+`channel` read as zero. Fragment output is a tinted gradient of the repeat vector, not an alpha-masked image.
 
 2. **Field re-ordering** (BumpMap, NormalMap, ElevationContour, Image, Stripe) — Fabric and WGSL declare the same fields but in a different order. Because the packer uses fabric order and the shader uses struct order, every field reads the wrong value:
-    - BumpMap: fabric writes `[strength, _pad, repeat.x, repeat.y]`; WGSL reads as `[repeat.x, repeat.y, channel, strength]`.
-    - ElevationContour: fabric writes `[spacing, _pad×3, color.rgba, width]`; WGSL reads as `[color.rgba, spacing, width]`. The contour `spacing` leaks into `color.r`.
-    - Image: fabric writes `[repeat.xy, _pad×2, color.rgba]`; WGSL reads as `[color.rgba, repeat.xy]`. Swapped.
-    - NormalMap: fabric writes `[strength, _pad, repeat.x, repeat.y]`; WGSL reads as `[repeat.x, repeat.y, strength, _pad, channels.xyz]` — `strength` goes to `repeat.x`.
-    - Stripe: fabric writes `[horizontal(bool), _pad×3, evenColor, oddColor, offset, repeat]`; WGSL reads `[lightColor, darkColor, repeat, offset, orientation]` — also renames `evenColor`/`oddColor` to `lightColor`/`darkColor`.
+   - BumpMap: fabric writes `[strength, _pad, repeat.x, repeat.y]`; WGSL reads as `[repeat.x, repeat.y, channel, strength]`.
+   - ElevationContour: fabric writes `[spacing, _pad×3, color.rgba, width]`; WGSL reads as `[color.rgba, spacing, width]`. The contour `spacing` leaks into `color.r`.
+   - Image: fabric writes `[repeat.xy, _pad×2, color.rgba]`; WGSL reads as `[color.rgba, repeat.xy]`. Swapped.
+   - NormalMap: fabric writes `[strength, _pad, repeat.x, repeat.y]`; WGSL reads as `[repeat.x, repeat.y, strength, _pad, channels.xyz]` — `strength` goes to `repeat.x`.
+   - Stripe: fabric writes `[horizontal(bool), _pad×3, evenColor, oddColor, offset, repeat]`; WGSL reads `[lightColor, darkColor, repeat, offset, orientation]` — also renames `evenColor`/`oddColor` to `lightColor`/`darkColor`.
 
 3. **Missing-in-WGSL fields** (Fade `fadeDirection`, Fade `time`, Water `time`) — fabric writes fields that WGSL doesn't declare (data is ignored — harmless storage waste) or WGSL declares a field (`time`) that fabric doesn't populate (reads zero; animation freezes).
 
@@ -7088,19 +7344,19 @@ produces a 320-byte struct. The JS packer wrote VPs correctly at floats 0..63 bu
 **Resolution (Session 36 continuation — Option B)** — the audit was followed up in the same session with a full implementation. `MaterialUniformBuffer` was extended to pack fabric channel-shorthand strings as numeric indices (r=0, g=1, b=2, a=3), and every affected shader was rewritten to match fabric declaration order:
 
 - **Packer changes** ([MaterialUniformBuffer.js](../packages/engine/Source/Scene/MaterialUniformBuffer.js)):
-    - `_classifyUniform` recognizes `name === "channel"` + 1-char r/g/b/a string → `channelIndex` (f32, size 1), and `name === "channels"` + 1-4 char swizzle string → `channelsVec3` (size 3) or `channelsVec4` (size 4).
-    - `_writeValue` handles both new types, writing 0/1/2/3 indices per character.
-    - `_readValue` round-trips to the original shorthand string through the facade getter.
-    - Fixed a separate latent packing bug exposed by NormalMap: `_buildLayout` had `offset += 1` after every vec3, which over-padded. WGSL places an f32 into the vec3's 4-byte tail (byte 12 after a vec3 at byte 0), but the packer was putting the f32 at byte 16. Removing the `+1` makes `{ vec3, f32, ... }` layouts match WGSL exactly. All existing vec3-followed-by-vec2/vec3/vec4 cases still produce the same offsets because the next-field alignment computation already handled them.
+  - `_classifyUniform` recognizes `name === "channel"` + 1-char r/g/b/a string → `channelIndex` (f32, size 1), and `name === "channels"` + 1-4 char swizzle string → `channelsVec3` (size 3) or `channelsVec4` (size 4).
+  - `_writeValue` handles both new types, writing 0/1/2/3 indices per character.
+  - `_readValue` round-trips to the original shorthand string through the facade getter.
+  - Fixed a separate latent packing bug exposed by NormalMap: `_buildLayout` had `offset += 1` after every vec3, which over-padded. WGSL places an f32 into the vec3's 4-byte tail (byte 12 after a vec3 at byte 0), but the packer was putting the f32 at byte 16. Removing the `+1` makes `{ vec3, f32, ... }` layouts match WGSL exactly. All existing vec3-followed-by-vec2/vec3/vec4 cases still produce the same offsets because the next-field alignment computation already handled them.
 - **Shader changes** (10 types × 2 variants = 20 files):
-    - AlphaMap, BumpMap, SpecularMap: WGSL now reads `channel: f32` at fabric-declared offset; uses a runtime `extractChannel(tex, idx)` helper.
-    - NormalMap, EmissionMap: WGSL reads `channels: vec3<f32>` and swizzles via `swizzleChannel`.
-    - Image: struct reordered to `{ repeat: vec2, color: vec4 }` to match fabric.
-    - ElevationContour: struct reordered to `{ spacing: f32, color: vec4, width: f32 }`.
-    - Stripe: field names corrected to `evenColor`/`oddColor` and order matched to fabric `{ horizontal: f32, evenColor: vec4, oddColor: vec4, offset: f32, repeat: f32 }`; shader logic brought in line with [StripeMaterial.glsl](../packages/engine/Source/Shaders/Materials/StripeMaterial.glsl).
-    - Fade: restructured to `{ fadeInColor, fadeOutColor, maximumDistance, fadeRepeat, fadeDirection: vec2, time: vec2 }`; shader logic now mirrors `FadeMaterial.glsl` (per-axis time-distance with optional wrap).
-    - Water: dropped the unused `time: f32` field (fabric never provided it). TODO remains to plumb a frame-time uniform through the camera or scene UBO so animation re-enables.
-    - NormalMap Flat fragment had a leftover reference to `normalTexture` that didn't exist as a binding — fixed to `normalMapTexture` in the same pass.
+  - AlphaMap, BumpMap, SpecularMap: WGSL now reads `channel: f32` at fabric-declared offset; uses a runtime `extractChannel(tex, idx)` helper.
+  - NormalMap, EmissionMap: WGSL reads `channels: vec3<f32>` and swizzles via `swizzleChannel`.
+  - Image: struct reordered to `{ repeat: vec2, color: vec4 }` to match fabric.
+  - ElevationContour: struct reordered to `{ spacing: f32, color: vec4, width: f32 }`.
+  - Stripe: field names corrected to `evenColor`/`oddColor` and order matched to fabric `{ horizontal: f32, evenColor: vec4, oddColor: vec4, offset: f32, repeat: f32 }`; shader logic brought in line with [StripeMaterial.glsl](../packages/engine/Source/Shaders/Materials/StripeMaterial.glsl).
+  - Fade: restructured to `{ fadeInColor, fadeOutColor, maximumDistance, fadeRepeat, fadeDirection: vec2, time: vec2 }`; shader logic now mirrors `FadeMaterial.glsl` (per-axis time-distance with optional wrap).
+  - Water: dropped the unused `time: f32` field (fabric never provided it). TODO remains to plumb a frame-time uniform through the camera or scene UBO so animation re-enables.
+  - NormalMap Flat fragment had a leftover reference to `normalTexture` that didn't exist as a binding — fixed to `normalMapTexture` in the same pass.
 - **New spec** — [MaterialUniformBufferSpec.js](../packages/engine/Specs/Scene/MaterialUniformBufferSpec.js) locks in the channel-string packing, the round-trip read, the vec3+f32 tail-slot layout (NormalMap), and the fabric orderings for AlphaMap / BumpMap / Image / Checkerboard / EmissionMap / Fade. Any future fabric or WGSL reshuffle that drifts from these offsets will fail the spec at run time.
 
 **Fix history superseded.** The earlier in-session note ("Fix not yet applied") no longer applies — all 10 material types and the packer bug are closed. Water time animation landed in the same session: the float-23 (Flat) and float-55 (Lit) pad slots in the camera UBO are now packed with `FrameState.frameNumber` via `getFrameTime()` in `WebGPUPrimitiveCommands.js`. Water's local `CameraUniforms` struct renames `_pad1` → `time` and drives the wave phase as `camera.time * material.animationSpeed`, matching upstream `Water.glsl`'s `czm_frameNumber * animationSpeed` semantic. No UBO size change; other shaders still declare `_pad1: f32` at the same slot and ignore the written value.
@@ -7122,11 +7378,22 @@ Recommended plan for the next session: take Option A for the 5 "re-ordering" cas
 **Root cause:** The parent `DynamicGeometryUpdater` had been migrated to an ES6 `class`, but the nine children listed in the `F3` finding still used the legacy ES5 inheritance idiom:
 
 ```javascript
-function DynamicXxxGeometryUpdater(geometryUpdater, primitives, groundPrimitives) {
-  DynamicGeometryUpdater.call(this, geometryUpdater, primitives, groundPrimitives);
+function DynamicXxxGeometryUpdater(
+  geometryUpdater,
+  primitives,
+  groundPrimitives,
+) {
+  DynamicGeometryUpdater.call(
+    this,
+    geometryUpdater,
+    primitives,
+    groundPrimitives,
+  );
 }
 if (defined(Object.create)) {
-  DynamicXxxGeometryUpdater.prototype = Object.create(DynamicGeometryUpdater.prototype);
+  DynamicXxxGeometryUpdater.prototype = Object.create(
+    DynamicGeometryUpdater.prototype,
+  );
   DynamicXxxGeometryUpdater.prototype.constructor = DynamicXxxGeometryUpdater;
 }
 ```
@@ -7144,6 +7411,7 @@ if (defined(Object.create)) {
 - `OpenStreetMapImageryProvider.js` and `TileMapServiceImageryProvider.js` — listed in the verification report but are already ES6 classes per upstream commits (`4b3c0ef68f` and earlier). Load-verified with no changes.
 
 **Files modified:**
+
 - [packages/engine/Source/DataSources/CorridorGeometryUpdater.js](../packages/engine/Source/DataSources/CorridorGeometryUpdater.js)
 - [packages/engine/Source/DataSources/CylinderGeometryUpdater.js](../packages/engine/Source/DataSources/CylinderGeometryUpdater.js)
 - [packages/engine/Source/DataSources/EllipseGeometryUpdater.js](../packages/engine/Source/DataSources/EllipseGeometryUpdater.js)
@@ -7228,25 +7496,28 @@ if (defined(Object.create)) {
 
 **Severity:** High (blocks Edge Visibility + Edge Feature ID; affects any model with edge visibility on WebGPU)
 **Files:**
+
 - `packages/engine/Source/Scene/Model/EdgeVisibilityPipelineStage.js`
 - `packages/engine/Source/Scene/Model/ModelReader.js` — `readAttributeAsRawCompactTypedArray`, `readAttributeAsTypedArray`
 - `packages/engine/Source/Renderer/Buffer.js:189` — `getBufferData` is the WebGL2-only `gl.getBufferSubData` wrapper
-**Symptom:** `DeveloperError: A WebGL 2 context is required.` thrown from `_Buffer.getBufferData` during `EdgeVisibilityPipelineStage.process` → `buildTriangleAdjacency` → `ModelReader.readAttributeAsTypedArray`. Render loop crashes with the rendering-stopped modal.
-**Root cause:** The model edge-visibility pipeline stage performs a CPU-side readback of vertex/index data to compute per-triangle adjacency (used for silhouette + crease edges). The readback path goes through `Buffer.getBufferData` which is the synchronous `gl.getBufferSubData` WebGL2-only wrapper.
-**Fix sketch:** Either (a) cache vertex/index data on the CPU at upload time so the readback isn't needed at all (preferred — also benefits WebGL by avoiding a GPU→CPU stall during model preparation), or (b) add a WebGPU-aware `Buffer.getBufferDataAsync()` that uses `device.queue.readBuffer` / `mapAsync` and refactor `EdgeVisibilityPipelineStage.process` + `buildTriangleAdjacency` to await the async preparation.
-**Status:** Logged for follow-up.
+  **Symptom:** `DeveloperError: A WebGL 2 context is required.` thrown from `_Buffer.getBufferData` during `EdgeVisibilityPipelineStage.process` → `buildTriangleAdjacency` → `ModelReader.readAttributeAsTypedArray`. Render loop crashes with the rendering-stopped modal.
+  **Root cause:** The model edge-visibility pipeline stage performs a CPU-side readback of vertex/index data to compute per-triangle adjacency (used for silhouette + crease edges). The readback path goes through `Buffer.getBufferData` which is the synchronous `gl.getBufferSubData` WebGL2-only wrapper.
+  **Fix sketch:** Either (a) cache vertex/index data on the CPU at upload time so the readback isn't needed at all (preferred — also benefits WebGL by avoiding a GPU→CPU stall during model preparation), or (b) add a WebGPU-aware `Buffer.getBufferDataAsync()` that uses `device.queue.readBuffer` / `mapAsync` and refactor `EdgeVisibilityPipelineStage.process` + `buildTriangleAdjacency` to await the async preparation.
+  **Status:** Logged for follow-up.
 
 ### NEW-4-B — `GlobeDepth-DepthCopy` pipeline rejected: depth-texture sampler binding type mismatch
 
 **Severity:** Critical (blocks 5 of 7 demos: Many Imagery Layers, Model Pick, Point Light Shadows, Translucent Classification, plus latently any demo with picking / DOF / FXAA)
 **File:** `packages/engine/Source/Renderer/WebGPU/WebGPUGlobeDepth.ts:387-388`
 **Symptom:** GPU validation error
+
 ```
 Texture binding (group:0, binding:0) is TextureSampleType::Depth but used statically with
 a sampler (group:0, binding:1) that's SamplerBindingType::Filtering
     - While validating fragment stage ([ShaderModule "GlobeDepth-DepthCopy-Shader"], entryPoint: "fragmentMain")
     - While calling [Device].CreateRenderPipeline([RenderPipelineDescriptor ""GlobeDepth-DepthCopy-Pipeline""])
 ```
+
 The pipeline is invalidated; subsequent `[Invalid RenderPipeline "GlobeDepth-DepthCopy-Pipeline"] is invalid due to a previous error` cascades follow on every frame.
 **Root cause:** The bind group layout declares `texture(0, ..., { sampleType: "depth" })` and `sampler(1, Stage.FRAGMENT)` — the latter defaults to `filtering` binding type. WebGPU spec requires depth-texture bindings to be paired with a `non-filtering` or `comparison` sampler binding type. The actual sampler is created with `magFilter: "nearest" / minFilter: "nearest"` (line 394-395) so the intent is already non-filtering — only the binding-type declaration needs to match.
 **Fix sketch:** Change [`WebGPUGlobeDepth.ts:388`](../packages/engine/Source/Renderer/WebGPU/WebGPUGlobeDepth.ts) from `sampler(1, Stage.FRAGMENT)` to `sampler(1, Stage.FRAGMENT, { type: "non-filtering" })`. If the `sampler` helper doesn't accept a binding-type override, expand to the raw descriptor `{ binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "non-filtering" } }`. Apply the same fix to the MSAA depth-copy pipeline if it has the same shape.
@@ -7259,9 +7530,10 @@ The pipeline is invalidated; subsequent `[Invalid RenderPipeline "GlobeDepth-Dep
 **Symptom:** `TypeError: Cannot read properties of undefined (reading 'fragmentShaderSource')` thrown from `getLogDepthShaderProgram` during `_Scene.updateDerivedCommands` → `insertIntoBin` → `View.createPotentiallyVisibleSet`.
 **Root cause:** `DerivedCommand.createLogDepthCommand` is the WebGL log-depth derivation pass that wraps `command.shaderProgram` to inject the log-z fragment output. Classification primitives enqueue commands through the WebGL command path because no WebGPU classification feature renderer exists yet (see `BUILD-VAR-HAZARD-CLASSIFICATION` in this log). When the source command is a `WebGPUDrawCommand`, `command.shaderProgram` is undefined → the wrap throws.
 **Fix sketch:** Two options:
-  - **Tactical:** Add early-return at the top of `createLogDepthCommand` when `command.shaderProgram` is missing — derived command silently no-ops, matching the "no WebGPU classification renderer" status quo.
-  - **Strategic:** Build a `CLASSIFICATION_PRIMITIVE` feature renderer that intercepts the WebGL classification path entirely (already on backlog as `BUILD-VAR-HAZARD-CLASSIFICATION`).
-**Status:** Logged for follow-up.
+
+- **Tactical:** Add early-return at the top of `createLogDepthCommand` when `command.shaderProgram` is missing — derived command silently no-ops, matching the "no WebGPU classification renderer" status quo.
+- **Strategic:** Build a `CLASSIFICATION_PRIMITIVE` feature renderer that intercepts the WebGL classification path entirely (already on backlog as `BUILD-VAR-HAZARD-CLASSIFICATION`).
+  **Status:** Logged for follow-up.
 
 ### NEW-4-D — `Texture3D` constructor still has WebGL-only guard
 
@@ -7277,12 +7549,14 @@ The pipeline is invalidated; subsequent `[Invalid RenderPipeline "GlobeDepth-Dep
 **Severity:** High (blocks Voxel Pick rendering even after NEW-4-D is fixed)
 **File:** Unknown WGSL source. Pipeline label `"Voxel color pipeline"` indicates the source is somewhere under `packages/engine/Source/Shaders/WebGPU/Voxel*.wgsl` (or assembled by the voxel feature renderer).
 **Symptom:**
+
 ```
 Error while parsing WGSL: :113:1 error: missing return at end of function
 }
 ^
     - While calling [Device].CreateShaderModule([ShaderModuleDescriptor])
 ```
+
 Subsequent `[Invalid ShaderModule (unlabeled)] is invalid due to a previous error - While validating vertex stage ... entryPoint: "vertexMain" - While calling CreateRenderPipeline("Voxel color pipeline")` cascades.
 **Root cause:** Vertex-stage entry function (or a helper) ends without a `return` on at least one code path. WGSL requires every non-void function to end with a `return` on every path.
 **Fix sketch:** Locate the source via `grep "Voxel color pipeline"` in `packages/engine/Source/Renderer/WebGPU/`. Inspect the assembled WGSL around line 113 — likely an `else` branch missing a `return`. Add the missing return with the correct struct/value.
@@ -7293,12 +7567,14 @@ Subsequent `[Invalid ShaderModule (unlabeled)] is invalid due to a previous erro
 **Severity:** Low (advisory — runs anyway on this adapter because 16 is a soft default; would hard-fail on adapters where 16 is the actual hardware limit)
 **File:** `WebGPUContext.ts` device-init (`requestDevice` call) and `Source/Renderer/WebGPU/WebGPUGlobeRenderer*.ts` (or wherever the Globe terrain pipeline layout is assembled)
 **Warning:**
+
 ```
 The number of sampled textures (29) in the Fragment stage exceeds the maximum per-stage
 limit (16). This adapter supports a higher maxSampledTexturesPerShaderStage of 48, which
 can be specified in requiredLimits when calling requestDevice().
     - While calling [Device].CreatePipelineLayout([PipelineLayoutDescriptor ""Globe terrain pipeline layout""])
 ```
+
 **Root cause:** `WebGPUContext._initializeDevice` (or wherever `adapter.requestDevice` runs) doesn't pass `requiredLimits.maxSampledTexturesPerShaderStage = 48`.
 **Fix sketch:** Add `maxSampledTexturesPerShaderStage: Math.min(48, adapter.limits.maxSampledTexturesPerShaderStage)` to the `requiredLimits` object on `requestDevice`. Cap it to the adapter's reported limit so the call doesn't fail on adapters that can't go above 16 — those adapters then need a separate "fewer-sampled-textures" pipeline-layout variant, but that's a downstream concern.
 **Status:** Logged advisory — fold into the next renderer-init sweep.
@@ -7911,7 +8187,6 @@ Sandcastle additions (new — see also FEATURE_INVENTORY §B):
 - `Apps/Sandcastle/gallery/WebGPU Weather Particles.html`
 - `Apps/Sandcastle/gallery/WebGPU Vector Tile Buffer Rendering.html`
 
-
 ## Session 63 (2026-05-09) — Last-mile WebGPU error cluster + missing star map
 
 The cross-backend sweep ended Session 62 with 2 WebGPU-only failures + a visually-obvious "no stars in the sky" parity gap. Investigated and fixed all three.
@@ -7969,7 +8244,6 @@ So the skybox geometry rendered. To verify, the fragment shader was temporarily 
 - `packages/engine/Source/Renderer/WebGPU/WebGPUPickFramebuffer.ts` — readback in-flight gate + width/height validation
 - `packages/engine/Source/Renderer/WebGPU/WebGPUPrimitiveCommands.js` — bump scratchMaterialCameraData to 80 floats
 - `packages/engine/Source/Renderer/WebGPU/WebGPUCubeMapPanoramaRenderer.js` — frameState.morphTime fallback + star-modulation default-off + temeToPseudoFixed fallback transform
-
 
 ## Session 63 cont. (2026-05-09) — Cross-backend sweep cluster: 156 → 7 (only docd warnings)
 
@@ -8070,7 +8344,6 @@ WebGL parity unaffected: the WebGL sync path runs `new Viewer` once, never re-as
 
 Compared to Session 62 entry baseline (156 WebGPU-only failures), this is an effective 100% reduction in WebGPU bugs surfaceable by the sweep. Remaining work focuses on per-feature visual fidelity (the diff% numbers are still high for many demos; "both backends OK" doesn't mean "pixel-identical") rather than rendering correctness.
 
-
 ## Session 63 cont. (2026-05-09) — Visual diff survey turned up two WebGL render-loop crashes
 
 After the WebGPU regression cluster cleared, a side-by-side screenshot survey of WebGL vs WebGPU exposed two bugs in the **WebGL** path that were causing the WebGL run to crash entirely on a handful of demos. Both pre-existed in the fork (not introduced by WebGPU work) and both surface as "An error occurred while rendering. Rendering has stopped." red overlay.
@@ -8111,7 +8384,6 @@ The screenshot survey exposed several feature-parity gaps where both backends re
 - **Camera doesn't engage to demo's intended view** on many demos (Camera, 3D Models, Atmosphere, Shadows). For demos using `Sandcastle.addToolbarMenu` with a header-only first item, `defaultAction` is never set so the camera stays at the default Earth-from-space view; this matches WebGL behavior IF those demos are visited fresh, but the `cesium-hasSeenNavHelp` localStorage from the WebGL run also leaks into the WebGPU run, hiding the help panel — appears as a regression in the side-by-side screenshots even though it's a runner-context artifact, not a Cesium bug.
 
 These are queued for a future session focused on per-feature visual fidelity rather than rendering correctness.
-
 
 ## Session 63 cont. (2026-05-09) — Polyline rendering revival + atmosphere alpha mix + runner CLI
 
@@ -8169,6 +8441,7 @@ The cross-backend runner previously only supported a single `--filter` substring
 **Symptom (user report):** "The colors in WebGPU seem blown out and unsaturated. The starmap sort of shows now but it almost looks like it has inverted colors." Visual diff confirmed: WebGPU `Hello World`, `Star Burst`, `Atmosphere`, etc. showed the BACKGROUND (where black space + dim stars should be) as a uniform gray/concrete-textured field. Bright stars stayed bright, but the dim background was elevated to mid-gray, collapsing star contrast and making the visible portion of the cubemap look "inverted" (dim regions brighter than they should be relative to bright stars).
 
 **Root cause:** [WebGPUCubeMapPanoramaRenderer.js#L131](packages/engine/Source/Renderer/WebGPU/WebGPUCubeMapPanoramaRenderer.js) and the mirror file [Shaders/WebGPU/CubeMapPanorama.wgsl#L120](packages/engine/Source/Shaders/WebGPU/CubeMapPanorama.wgsl) applied `pow(modulated, vec3<f32>(1.0 / 2.2))` UNCONDITIONALLY before returning the fragment. Cubemap PNG data is sRGB-encoded; the cubemap texture format is `rgba8unorm` (no auto-decode); the canvas color space is sRGB. So `textureSample` returns sRGB values as raw floats, and the canvas treats the shader output bytes as sRGB-encoded. The unconditional `pow(x, 1/2.2)` re-encoded sRGB on top of sRGB:
+
 - Black (0.0) → 0.0 (stays black, OK)
 - Dim background (sRGB ~0.05) → `pow(0.05, 0.454) ≈ 0.247` (lifts to mid-gray)
 - Mid (sRGB ~0.5) → `pow(0.5, 0.454) ≈ 0.732` (over-bright)
@@ -8207,6 +8480,7 @@ So we are NOT mistakenly enabling HDR. The cubemap bug and the residual wash-out
 **Root cause:** [ModelPBRComplete.wgsl#L878-L881](packages/engine/Source/Shaders/WebGPU/Model/ModelPBRComplete.wgsl) applied the simple Reinhard operator `color / (color + 1.0)` followed by `pow(., 1/2.2)`. Reinhard compresses the entire [0, +∞) range, so even SDR mid-tones (peak 0.5) get pulled to 0.333 before the gamma encode. The two call sites are the unlit early-out (line 1850) and the final lit composition (line 2536) — every visible pixel of every glTF model went through this curve.
 
 **Compare to WebGL** [LightingStageFS.glsl#L186-L204](packages/engine/Source/Shaders/Model/LightingStageFS.glsl):
+
 ```glsl
 #ifndef HDR
     color = czm_pbrNeutralTonemapping(color);
@@ -8216,6 +8490,7 @@ So we are NOT mistakenly enabling HDR. The cubemap bug and the residual wash-out
     color = czm_linearToSrgb(color);
 #endif
 ```
+
 WebGL uses the **Khronos PBR Neutral** operator ([pbrNeutralTonemapping.glsl](packages/engine/Source/Shaders/Builtin/Functions/pbrNeutralTonemapping.glsl)) which is **identity for inputs ≤ 0.76** — only peaks above that get gently compressed with saturation preservation. SDR mid-tones pass through unchanged, then `czm_linearToSrgb` does the sRGB encode. Both steps are gated on `#ifndef HDR` so HDR builds skip them entirely (post-process tonemap stage handles HDR display mapping).
 
 **Fix:** Replaced Reinhard with an inline port of the Khronos PBR Neutral curve and routed `tonemapAndGamma` through it. The fix is **unconditional in WebGPU for now** because the active WebGPU paths all run with `_hdr === false` — when HDR plumbing reaches the Model shader (it doesn't yet), gate both the tonemap and the gamma encode on the HDR flag to match WebGL's `#ifndef HDR`. The TODO is in the source comment.
@@ -8251,6 +8526,7 @@ All three carry the same Reinhard + unconditional gamma pattern that bit `ModelP
 **Root cause:** [GlobeTerrain.wgsl#L1925-L1929](packages/engine/Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl#L1925-L1929) (pre-fix) computed the fog color from `computeAtmosphereColor()` (HDR-linear output, magnitudes in the 0.05–0.30 range for typical viewing) then mixed it straight into the imagery without any color-space conversion. The imagery is already sRGB-encoded display-space (textures stored as `rgba8unorm`, sampled raw). Mixing linear-HDR fog into sRGB imagery is a category error — it tints the limb dim-blue/cyan instead of the bright sky-blue WebGL produces.
 
 **Compare to WebGL** [GlobeFS.glsl#L519-L533](packages/engine/Source/Shaders/GlobeFS.glsl#L519-L533):
+
 ```glsl
 vec3 fogColor = groundAtmosphereColor.rgb;
 #ifndef HDR
@@ -8259,6 +8535,7 @@ vec3 fogColor = groundAtmosphereColor.rgb;
 #endif
 finalColor = vec4(czm_fog(v_distance, finalColor.rgb, fogColor.rgb, czm_fogVisualDensityScalar), finalColor.a);
 ```
+
 WebGL brings the linear fog into SDR display space with PBR Neutral + sRGB encode FIRST, so the mix is between two display-space values. Both steps gated on `#ifndef HDR` (skipped when HDR is on, since the post-process tonemap stage will handle the conversion downstream).
 
 **Fix:** Added an inline `pbrNeutralTonemapAtmosphere` helper (port of `czm_pbrNeutralTonemapping`) and routed the fog color through it followed by `pow(., 1/2.2)` before the mix. Identity for typical SDR atmosphere magnitudes; the curve only kicks in for the rare bright peak (e.g. when an Atmosphere demo dials `atmosphereLightIntensity` way up).
@@ -8270,12 +8547,14 @@ WebGL brings the linear fog into SDR display space with PBR Neutral + sRGB encod
 **Root cause:** [SkyAtmosphere.wgsl#L364-L365](packages/engine/Source/Shaders/WebGPU/Environment/SkyAtmosphere.wgsl#L364-L365) (pre-fix) used `finalColor = vec3<f32>(1.0) - exp(-finalColor)` — a Hejl-style exposure curve that compresses the entire range (not the gentle Khronos PBR Neutral curve WebGL uses) and skipped the sRGB encode entirely. So the result was both darker AND in the wrong color space for the canvas.
 
 **Compare to WebGL** [SkyAtmosphereFS.glsl#L40-L43](packages/engine/Source/Shaders/SkyAtmosphereFS.glsl#L40-L43):
+
 ```glsl
 #ifndef HDR
     color.rgb = czm_pbrNeutralTonemapping(color.rgb);
     color.rgb = czm_inverseGamma(color.rgb);
 #endif
 ```
+
 Same pattern as the Globe FOG branch — PBR Neutral then sRGB encode, gated on `#ifndef HDR`.
 
 **Fix:** Added `pbrNeutralTonemapSky` helper (same Khronos port) and replaced the exp-tonemap with `pbrNeutralTonemapSky` + `pow(., 1/2.2)`. The alpha derivation stays as-is (Session 63 fix) — its job is to make sure dim-but-real scattered output produces a visible halo even when the geometric opacity is near zero.
@@ -8296,6 +8575,7 @@ The two helpers are duplicated rather than shared because the WGSL preprocessor'
 **Root cause:** A pixel-level `__capturedViewer` probe ([Tools/visual-regression/track-entity-probe.mjs](Tools/visual-regression/track-entity-probe.mjs)) showed `entityCount: 0` on WebGPU at every time point — the demo's `createModel()` (the toolbar's `defaultAction`) **never ran** on WebGPU. Trace logs revealed the call order:
 
 WebGL (sync `new Cesium.Viewer`):
+
 ```
 1. patchSandcastle
 2. addToolbarMenu  ← _hasToolbarMenu = true
@@ -8303,6 +8583,7 @@ WebGL (sync `new Cesium.Viewer`):
 ```
 
 WebGPU (HTML rewritten to `await Cesium.Viewer.createAsync`):
+
 ```
 1. patchSandcastle
 2. finishedLoading ← _hasToolbarMenu == FALSE → falls through to original immediately!
@@ -8333,9 +8614,6 @@ This works for WebGL because the synchronous `new Viewer(...)` constructor lets 
 
 - `Tools/visual-regression/cross-backend-sandcastle-runner.mjs` — replaced `_hasToolbarMenu` gate in `patchSandcastle()` with a `_startupPromise || typeof _startup === "function"` gate
 - `Tools/visual-regression/track-entity-probe.mjs` — new diagnostic: drops the cross-backend runner's HTML-rewrite + Sandcastle-defer shim into a standalone Playwright probe and dumps `viewer.trackedEntity` / `entityCount` / camera state at 2-second intervals for both backends. Useful for future "why doesn't WebGPU XYZ" demos.
-
-
-
 
 ## Session 65 (2026-05-11) — GroundAtmosphere drape missing at orbital altitudes
 
@@ -8488,12 +8766,12 @@ DEFERRED_WORK entry was outdated. Cross-backend sweep 2026-05-11 shows Mars + Ae
 
 Focused sweep on the previously-affected demos:
 
-| Demo                          | Pre  | Post  |
-|-------------------------------|------|-------|
-| Hello World                   | 49.87% | 47.45% |
-| Atmosphere                    | 28.83% | 27.26% |
-| Aerometrex San Francisco      | 94.1%  | 93.89% |
-| 3D Tiles BIM                  | 92.0%  | 91.97% |
+| Demo                     | Pre    | Post   |
+| ------------------------ | ------ | ------ |
+| Hello World              | 49.87% | 47.45% |
+| Atmosphere               | 28.83% | 27.26% |
+| Aerometrex San Francisco | 94.1%  | 93.89% |
+| 3D Tiles BIM             | 92.0%  | 91.97% |
 
 The variant fix's main payoff is unblocking pipelines for primitives that DO hit the 9-slot cap (most demos in our test setup were already compiling because the adapter granted 9). Sweep-wide impact mostly visible on imagery-driven demos via the intensity scaling + HDR fixes.
 
@@ -8538,13 +8816,13 @@ This is the same Sandcastle-state pattern as Aerometrex "Ferry Building" picks t
 
 Before / after diffs (no other change between runs):
 
-| Demo                          | Pre   | Post  |
-|-------------------------------|-------|-------|
-| CZML Box                      | 25.0% | 23.4% |
-| CZML Cones and Cylinders      | 31.0% | 29.7% |
-| CZML Corridor                 | 18.1% | 18.2% |
-| CZML Polygon                  | 18.9% | 18.4% |
-| CZML Rectangle                | 24.0% | 23.4% |
+| Demo                     | Pre   | Post  |
+| ------------------------ | ----- | ----- |
+| CZML Box                 | 25.0% | 23.4% |
+| CZML Cones and Cylinders | 31.0% | 29.7% |
+| CZML Corridor            | 18.1% | 18.2% |
+| CZML Polygon             | 18.9% | 18.4% |
+| CZML Rectangle           | 24.0% | 23.4% |
 
 Modest pixel-diff drops; the main win is qualitative — outline geometry now renders correctly. Demos whose main shapes are missing (Circles, Colors) didn't move because that's a separate camera/zoomTo timing issue.
 
@@ -8763,19 +9041,19 @@ result.indexType =
   idxData instanceof Uint32Array ? "UNSIGNED_INT" : "UNSIGNED_SHORT";
 ```
 
-The `instanceof Uint32Array` test fell through to `"UNSIGNED_SHORT"` for *both* `Uint16Array` AND `Uint8Array` — mislabeling 8-bit indices as 16-bit.
+The `instanceof Uint32Array` test fell through to `"UNSIGNED_SHORT"` for _both_ `Uint16Array` AND `Uint8Array` — mislabeling 8-bit indices as 16-bit.
 
 Downstream in `WebGPUModelRenderer.ensurePrimitiveCache`:
 
 ```javascript
 primCache.indexFormat =
   geometry.indexType === "UNSIGNED_INT" ? "uint32" : "uint16";
-const indexByteLength = geometry.indexData.byteLength;     // 18 (correct for Uint8)
+const indexByteLength = geometry.indexData.byteLength; // 18 (correct for Uint8)
 const alignedIndexByteLength = (indexByteLength + 3) & ~3; // 20
 primCache.indexBuffer = device.createBuffer({
-  size: Math.max(alignedIndexByteLength, 4),               // 20 bytes
+  size: Math.max(alignedIndexByteLength, 4), // 20 bytes
 });
-device.queue.writeBuffer(primCache.indexBuffer, 0, geometry.indexData);  // 18 bytes
+device.queue.writeBuffer(primCache.indexBuffer, 0, geometry.indexData); // 18 bytes
 // primCache.indexCount = geometry.indexCount;             // 18
 // primCache.indexFormat = "uint16";
 ```
@@ -8784,7 +9062,7 @@ The buffer was sized at the source's raw byte length (18 padded to 20), but the 
 
 ### Why this only surfaced on WebGPU
 
-WebGL2's `drawElements(mode, count, type, offset)` accepts `gl.UNSIGNED_BYTE` as a valid type — the driver expands the 8-bit indices internally. WebGPU's `IndexFormat` enum only has `"uint16"` and `"uint32"`; there is **no `"uint8"` value**. Any glTF asset that uses byte indices needs the typed array upcast to Uint16 *before* it lands in a GPU buffer.
+WebGL2's `drawElements(mode, count, type, offset)` accepts `gl.UNSIGNED_BYTE` as a valid type — the driver expands the 8-bit indices internally. WebGPU's `IndexFormat` enum only has `"uint16"` and `"uint32"`; there is **no `"uint8"` value**. Any glTF asset that uses byte indices needs the typed array upcast to Uint16 _before_ it lands in a GPU buffer.
 
 The CZML Model Articulations demo is one of the few production assets in the Sandcastle gallery that ships byte indices (each control-surface hinge has < 256 vertices). Most glTF assets use 16-bit indices, which is why the bug stayed dormant until this demo got attention.
 
@@ -9077,7 +9355,7 @@ The bit-perfect uniformity of `(24,24,24)` across every sample in the lower half
 | Demo                         | Before | After  | WebGL  |
 | ---------------------------- | ------ | ------ | ------ |
 | Bloom.html                   | 35.9 % | 73.8 % | 69.6 % |
-| Particle System.html         |  4.6 % | 68.1 % | 71.2 % |
+| Particle System.html         | 4.6 %  | 68.1 % | 71.2 % |
 | 3D Tiles Photogrammetry.html | 65.6 % | 87.0 % | 86.6 % |
 | Bathymetry.html              | 79.4 % | 90.7 % | 90.7 % |
 
@@ -9136,24 +9414,24 @@ This is the SAME math as WebGL's `czm_computeScattering`, but WebGL switches to 
 
 Added 12 WGSL debug-output modes triggered via JS-side `window._webgpuGlobe*Debug` flags that the tile-UB packer writes into `tile.time` as a sentinel (`6.0e9..16.5e9`). Each debug mode short-circuits `fragmentMain` to return a visualization of one intermediate value:
 
-| Flag | tile.time sentinel | Visualizes |
-| --- | --- | --- |
-| `_webgpuGlobeUVDebug` | 1.2e9 | `(geoUV.x, geoUV.y, webMercatorT, 1)` — vertex UVs |
-| `_webgpuGlobeAlphaDebug` | 2.0e9 | `texCoordsAlpha` mask for layer 0 |
-| `_webgpuGlobeLayerCountDebug` | 3.0e9 | `(layerCount/16, layer0_mask, layer1_mask, 1)` |
-| `_webgpuGlobeSample0Debug` | 4.0e9 | `sampleImagery(dayTexture0).rgb` |
-| `_webgpuGlobeSample1Debug` | 5.0e9 | `sampleImagery(dayTexture1).rgb` |
-| `_webgpuGlobeTexAlphaDebug` | 6.0e9 | `(tex0.a, tex0.a, tex0.a, 1)` |
-| `_webgpuGlobeTexAlpha1Debug` | 7.0e9 | `(tex1.a, tex1.a, tex1.a, 1)` |
-| `_webgpuGlobePostCompositeColorDebug` | 8.0e9 | `(color, 1)` after layer composite |
-| `_webgpuGlobePostCompositeAlphaDebug` | 9.0e9 | `(alpha, alpha, alpha, 1)` after composite |
-| `_webgpuGlobeFadeAmountDebug` | 10.0e9 | drape `fadeAmount` as grayscale |
-| `_webgpuGlobeDrapedDebug` | 11.0e9 | `(draped, 1)` |
-| `_webgpuGlobeAtmoColorDebug` | 12.0e9 | `(groundAtmoColor, 1)` |
-| `_webgpuGlobeTransmittanceDebug` | 13.0e9 | drape `transmittance / 5` as grayscale |
-| `_webgpuGlobeRayleighVDebug` | 14.0e9 | `v_atmosphereRayleighColor` per-fragment |
-| `_webgpuGlobeMieVDebug` | 15.0e9 | `v_atmosphereMieColor` per-fragment |
-| `_webgpuGlobeViewDirDebug` | 16.0e9 | `viewDir * 0.5 + 0.5` |
+| Flag                                  | tile.time sentinel | Visualizes                                         |
+| ------------------------------------- | ------------------ | -------------------------------------------------- |
+| `_webgpuGlobeUVDebug`                 | 1.2e9              | `(geoUV.x, geoUV.y, webMercatorT, 1)` — vertex UVs |
+| `_webgpuGlobeAlphaDebug`              | 2.0e9              | `texCoordsAlpha` mask for layer 0                  |
+| `_webgpuGlobeLayerCountDebug`         | 3.0e9              | `(layerCount/16, layer0_mask, layer1_mask, 1)`     |
+| `_webgpuGlobeSample0Debug`            | 4.0e9              | `sampleImagery(dayTexture0).rgb`                   |
+| `_webgpuGlobeSample1Debug`            | 5.0e9              | `sampleImagery(dayTexture1).rgb`                   |
+| `_webgpuGlobeTexAlphaDebug`           | 6.0e9              | `(tex0.a, tex0.a, tex0.a, 1)`                      |
+| `_webgpuGlobeTexAlpha1Debug`          | 7.0e9              | `(tex1.a, tex1.a, tex1.a, 1)`                      |
+| `_webgpuGlobePostCompositeColorDebug` | 8.0e9              | `(color, 1)` after layer composite                 |
+| `_webgpuGlobePostCompositeAlphaDebug` | 9.0e9              | `(alpha, alpha, alpha, 1)` after composite         |
+| `_webgpuGlobeFadeAmountDebug`         | 10.0e9             | drape `fadeAmount` as grayscale                    |
+| `_webgpuGlobeDrapedDebug`             | 11.0e9             | `(draped, 1)`                                      |
+| `_webgpuGlobeAtmoColorDebug`          | 12.0e9             | `(groundAtmoColor, 1)`                             |
+| `_webgpuGlobeTransmittanceDebug`      | 13.0e9             | drape `transmittance / 5` as grayscale             |
+| `_webgpuGlobeRayleighVDebug`          | 14.0e9             | `v_atmosphereRayleighColor` per-fragment           |
+| `_webgpuGlobeMieVDebug`               | 15.0e9             | `v_atmosphereMieColor` per-fragment                |
+| `_webgpuGlobeViewDirDebug`            | 16.0e9             | `viewDir * 0.5 + 0.5`                              |
 
 Each branch is pragma-stripped from production builds (the tile.time gate is `> 1.0e9` which never fires in normal rendering since `tile.time = secsSinceEpoch % 1_000_000`). The flag-to-sentinel mapping lives in `WebGPUGlobeSurfaceTileUB.ts`. **Future fragment-pipeline bisection should use this same pattern** rather than ad-hoc print-style debug rebuilds.
 
@@ -9192,13 +9470,13 @@ Each branch is pragma-stripped from production builds (the tile.time gate is `> 
 
 `probe-brightness-ratio.mjs` measures per-globe-pixel mean RGB across 5 camera distances on both backends (the per-globe-pixel statistic is robust to globe-size differences in the screenshot, unlike the previous full-region statistic which was confounded by WebGPU rendering the globe ~10% smaller at orbit). Post-fix results:
 
-| Distance | WebGL globe-only RGB | WebGPU globe-only RGB | Ratio |
-| --- | --- | --- | --- |
-| close-1mm | ~91 | ~91 | 1.00 |
-| mid-5mm   | ~98 | ~65 | 1.50 |
-| mid-12mm  | ~103 | ~67 | 1.53 |
-| orbit-20mm | ~83 | ~78 | 1.06 |
-| far-40mm  | ~42 | ~76 | 0.55 |
+| Distance   | WebGL globe-only RGB | WebGPU globe-only RGB | Ratio |
+| ---------- | -------------------- | --------------------- | ----- |
+| close-1mm  | ~91                  | ~91                   | 1.00  |
+| mid-5mm    | ~98                  | ~65                   | 1.50  |
+| mid-12mm   | ~103                 | ~67                   | 1.53  |
+| orbit-20mm | ~83                  | ~78                   | 1.06  |
+| far-40mm   | ~42                  | ~76                   | 0.55  |
 
 Average ratio 1.13× — close to parity. The remaining 1.5× gap at mid-distances (5–12 Mm) is a downstream effect of the drape branch's `1 - exp(-fExposure*x)` tonemap interacting with the `fadeAmount` ramp; chasing that is a future batch (R-7-MID-FADE-BRIGHTNESS in `DEFERRED_WORK.md`).
 
@@ -9237,16 +9515,16 @@ This single change benefits debug-style vertex-colored primitives (frustum visua
 
 The prior audit (referenced in Batch 89 / parity audit response) reported "32 remaining shaders, each ~5-7 lines, purely mechanical." Audit of the actual codebase shows that's only true for shaders that ALREADY HAVE an effects bind group. The remaining 20 Flat/Advanced variants don't:
 
-| Shader | Has effects BG? | Wiring cost |
-|---|---|---|
-| `PrimitiveBasicColor.wgsl` | YES (@group(2)) | Done this batch |
-| `PrimitiveBasicTexturedColor.wgsl` | NO | Needs JS pipeline-layout change |
-| `PrimitiveMatColorFlat.wgsl` | NO | Needs JS pipeline-layout change |
-| `PrimitiveMatImageFlat.wgsl` | NO | Needs JS pipeline-layout change |
-| All 17 other Mat*Flat variants | NO | Needs JS pipeline-layout change |
-| `Advanced/PointCloud.wgsl` | NO | Needs JS pipeline-layout change |
-| `Advanced/VoxelPrimitive.wgsl` | (not checked) | Likely same |
-| `Advanced/GaussianSplat.wgsl` | (not checked) | Likely same |
+| Shader                             | Has effects BG? | Wiring cost                     |
+| ---------------------------------- | --------------- | ------------------------------- |
+| `PrimitiveBasicColor.wgsl`         | YES (@group(2)) | Done this batch                 |
+| `PrimitiveBasicTexturedColor.wgsl` | NO              | Needs JS pipeline-layout change |
+| `PrimitiveMatColorFlat.wgsl`       | NO              | Needs JS pipeline-layout change |
+| `PrimitiveMatImageFlat.wgsl`       | NO              | Needs JS pipeline-layout change |
+| All 17 other Mat*Flat variants     | NO              | Needs JS pipeline-layout change |
+| `Advanced/PointCloud.wgsl`         | NO              | Needs JS pipeline-layout change |
+| `Advanced/VoxelPrimitive.wgsl`     | (not checked)   | Likely same                     |
+| `Advanced/GaussianSplat.wgsl`      | (not checked)   | Likely same                     |
 
 For the Flat / Advanced shaders that have NO effects bind group, wiring requires:
 
@@ -9313,6 +9591,7 @@ textureStore(gBufferOut, pixel, vec4<f32>(normalEye, roughness));
 ```
 
 Thresholds:
+
 - `gradMag <= 0.05 m` → fully smooth (0.1 roughness)
 - `gradMag >= 2.0 m` → fully rough (0.95 roughness)
 - Linear interpolation between via `smoothstep`
@@ -9445,6 +9724,7 @@ Per user request: diff fork features vs upstream Cesium + add Sandcastles for an
 - **Deferred Lighting toggle** — `scene.deferredLighting` (Phase 8a, Batches 80-90) — recently-shipped major arc, needs user-facing demo.
 
 Already-covered (no new demo needed):
+
 - Volumetric Fog + Clouds → covered by existing `Volumetric Effects.html` (combined demo intentionally stacks all three for atmospheric realism).
 - SSR, TAA, God Rays → existing dedicated demos.
 - AtmosphericConditions weather knobs → existing `Atmospheric Conditions.html`.
@@ -9592,6 +9872,7 @@ This bug was invisible pre-Slice-2c because the only consumer (`probe-gbuffer-en
 Cesium's default `scene.msaaSamples = 4`. With MSAA on, `_sceneFramebuffer.depthSampleableView` returns a view over a multisampled texture. The producer's compute shader binds `texture_depth_2d` which expects single-sample. With incompatible binding the texture sample returns 0 → producer hits its sky-sentinel branch for every pixel → G-buffer is all `(0, 0, 0, 1)` → overlay shows pure magenta.
 
 Workarounds for users who want to use deferred lighting today:
+
 - Set `msaaSamples: 1` on the Cesium Viewer constructor options (`new Viewer(... { msaaSamples: 1 })`).
 - After viewer init, set `scene._sceneFramebuffer = null` after `scene._msaaSamples = 1` to force a rebuild — invasive, not recommended.
 
@@ -9807,7 +10088,7 @@ Phase 8a producer half is **actually working now** — flipping `scene.deferredL
 
 ### Open work in this arc
 
-- **Slice 2c (deferred)** — visualization probe that blits the G-buffer to the canvas as a debug overlay (currently we verify the dispatch ran via PerfMgr cache, but we can't *see* the output without a blit helper).
+- **Slice 2c (deferred)** — visualization probe that blits the G-buffer to the canvas as a debug overlay (currently we verify the dispatch ran via PerfMgr cache, but we can't _see_ the output without a blit helper).
 - **Slice 4 (next batch)** — first consumer rewire: SSAO reads the G-buffer normal instead of reconstructing from depth. This is the slice where the work becomes visible — sharper, less-noisy AO.
 - **Slice 5** — additional consumer rewires: SSR + clustered lighting.
 
@@ -10086,7 +10367,7 @@ User-scoped follow-on after this batch: close the Phase 3 lockstep arc (post-pro
 
 **Date:** 2026-05-20
 
-Post-audit follow-up to Batch 78. The parity audit identified three remaining gaps where the WGSL globe diverged from the WebGL globe in ways that were *technically fixable* (vs the polar mismatch which is cross-vendor FP drift). This batch closes all three.
+Post-audit follow-up to Batch 78. The parity audit identified three remaining gaps where the WGSL globe diverged from the WebGL globe in ways that were _technically fixable_ (vs the polar mismatch which is cross-vendor FP drift). This batch closes all three.
 
 ### 1. HIGH — Imagery composite blend math (premultiplied-alpha OVER)
 
@@ -10150,11 +10431,11 @@ The probe:
 
 First-run baseline (2026-05-20):
 
-| View | mismatchPct | meanDelta | signed RGB (WebGPU − WebGL) |
-|---|---|---|---|
-| lut-off-orbit (Earth from 18 Mm) | 6.35% | 16.97 | (−1.52, −1.31, −1.38) |
-| lut-off-mid (3 Mm midlat) | 2.40% | 4.71 | (−0.71, −0.70, −0.86) |
-| lut-off-northlat (60° N, 5 Mm) | 4.90% | 11.00 | (−1.05, −0.86, −0.55) |
+| View                             | mismatchPct | meanDelta | signed RGB (WebGPU − WebGL) |
+| -------------------------------- | ----------- | --------- | --------------------------- |
+| lut-off-orbit (Earth from 18 Mm) | 6.35%       | 16.97     | (−1.52, −1.31, −1.38)       |
+| lut-off-mid (3 Mm midlat)        | 2.40%       | 4.71      | (−0.71, −0.70, −0.86)       |
+| lut-off-northlat (60° N, 5 Mm)   | 4.90%       | 11.00     | (−1.05, −0.86, −0.55)       |
 
 All signed deltas are uniformly small (~1 brightness unit on a 0-255 scale) and consistent in sign — the WGSL inline path produces marginally brighter atmosphere than the GLSL builtin, likely from `1 - exp(-x)` tonemap rounding rather than algorithmic divergence. Numbers are within the cross-vendor numerical drift band documented for polar views, NOT a structural gap.
 
@@ -10169,14 +10450,14 @@ Per the audit:
 
 ### Net post-Batch-79 globe-rendering parity status
 
-| Subsystem | Status |
-|---|---|
-| Imagery composite (Phase 2.1) | **Matched** (Batches 65-67 + 79) |
-| Ground atmosphere + fog (Phase 2.2) | Matched + documented WGSL LUT enhancement (Batches 56-72) + LUT-off baseline (Batch 79) |
-| Water/ocean (Phase 2.3) | **Matched** (Batches 58 + 78 + 79 wave-normal-space) + WGSL-only enhancements |
-| Lighting + shadow receive (Phase 2.4) | Matched + custom uniforms shipped (Batches 74 + 76 + 77) |
-| Vertex shader (Phase 2.6) | Matched via shared `processVertex()` helper (Batch 75) |
-| Sky atmosphere (Phase 3.1) | Documented (Batch 76); LUT divergence is intentional Phase 4 |
+| Subsystem                             | Status                                                                                  |
+| ------------------------------------- | --------------------------------------------------------------------------------------- |
+| Imagery composite (Phase 2.1)         | **Matched** (Batches 65-67 + 79)                                                        |
+| Ground atmosphere + fog (Phase 2.2)   | Matched + documented WGSL LUT enhancement (Batches 56-72) + LUT-off baseline (Batch 79) |
+| Water/ocean (Phase 2.3)               | **Matched** (Batches 58 + 78 + 79 wave-normal-space) + WGSL-only enhancements           |
+| Lighting + shadow receive (Phase 2.4) | Matched + custom uniforms shipped (Batches 74 + 76 + 77)                                |
+| Vertex shader (Phase 2.6)             | Matched via shared `processVertex()` helper (Batch 75)                                  |
+| Sky atmosphere (Phase 3.1)            | Documented (Batch 76); LUT divergence is intentional Phase 4                            |
 
 The only remaining documented divergences on the globe rendering pair are **intentional WGSL-only enhancements** (LUT atmosphere, GGX specular, 3-octave waves, foam, terminator glow, subsurface scaffolding) and the **cross-vendor FP drift at the pole singularity**. No more algorithmic gaps.
 
@@ -10264,14 +10545,14 @@ Files touched:
 
 ### Lockstep status after Batches 76 + 77 + 78
 
-| Subsystem | Status |
-|---|---|
-| Imagery composite (Phase 2.1) | Matched (Batches 65-67) |
-| Ground atmosphere + fog (Phase 2.2) | Matched + documented WGSL LUT enhancement (Batches 56-72) |
-| Water/ocean (Phase 2.3) | **Matched** (Batches 58 + 78); WGSL enhancements documented |
-| Lighting + shadow receive (Phase 2.4) | Matched + custom uniforms shipped (Batches 74 + 76 + 77) |
-| Vertex shader (Phase 2.6) | Matched via shared `processVertex()` helper (Batch 75) |
-| Sky atmosphere (Phase 3.1) | Documented (Batch 76); algorithm divergence is intentional Phase 4 LUT |
+| Subsystem                             | Status                                                                 |
+| ------------------------------------- | ---------------------------------------------------------------------- |
+| Imagery composite (Phase 2.1)         | Matched (Batches 65-67)                                                |
+| Ground atmosphere + fog (Phase 2.2)   | Matched + documented WGSL LUT enhancement (Batches 56-72)              |
+| Water/ocean (Phase 2.3)               | **Matched** (Batches 58 + 78); WGSL enhancements documented            |
+| Lighting + shadow receive (Phase 2.4) | Matched + custom uniforms shipped (Batches 74 + 76 + 77)               |
+| Vertex shader (Phase 2.6)             | Matched via shared `processVertex()` helper (Batch 75)                 |
+| Sky atmosphere (Phase 3.1)            | Documented (Batch 76); algorithm divergence is intentional Phase 4 LUT |
 
 Phase 2 fully closed. Phase 3 next pairs: shadow cast, post-process collection, cube map, particles.
 
@@ -10333,14 +10614,14 @@ WebGL gates with a `#ifdef` at pipeline-compile time. WebGPU's pipeline-creation
 
 ### Lighting parity status after Batches 76 + 77
 
-| WebGL feature | WebGPU status |
-|---|---|
-| `czm_lightColor` (scene light color) | **Shipped** (Batch 76) |
-| `u_lambertDiffuseMultiplier` (tile-provider) | **Shipped** (Batch 77) |
-| `u_vertexShadowDarkness` (tile-provider) | **Shipped** (Batch 77) |
-| `#ifdef ENABLE_VERTEX_LIGHTING` gate | Runtime branch on `camera.lighting.z` |
+| WebGL feature                                        | WebGPU status                                                            |
+| ---------------------------------------------------- | ------------------------------------------------------------------------ |
+| `czm_lightColor` (scene light color)                 | **Shipped** (Batch 76)                                                   |
+| `u_lambertDiffuseMultiplier` (tile-provider)         | **Shipped** (Batch 77)                                                   |
+| `u_vertexShadowDarkness` (tile-provider)             | **Shipped** (Batch 77)                                                   |
+| `#ifdef ENABLE_VERTEX_LIGHTING` gate                 | Runtime branch on `camera.lighting.z`                                    |
 | `#ifdef ENABLE_DAYNIGHT_SHADING` formula exact-match | Deferred (WGSL keeps documented intentional rewrite; `.w` slot reserved) |
-| Terminator glow | WGSL-only enhancement (no GLSL equivalent) |
+| Terminator glow                                      | WGSL-only enhancement (no GLSL equivalent)                               |
 
 ### Next batch (per user direction)
 
@@ -10443,7 +10724,7 @@ Phase 2.6 of [SHADER_PAIRS_LOCKSTEP.md](SHADER_PAIRS_LOCKSTEP.md). Final sub-pha
   - `vertexMainQuantized` (BITS12, no Mercator-T)
   - `vertexMainQuantizedWebMerc` (BITS12 + Mercator-T)
   - `vertexMainQuantizedWebMercNormals` (BITS12 + Mercator-T + normal)
-  
+
   Each decodes its specific vertex layout, then hands off to a shared `processVertex()` helper for the layout-agnostic math (position transform, ellipsoid normal, exaggeration, varying setup). Pipeline picks the entry point based on the actual terrain encoding.
 
 ### Why the split
@@ -10477,14 +10758,14 @@ The FS pair-sections consume these same varyings on both backends. Per-fragment 
 
 Polar-multi baseline unchanged:
 
-| view | post-Batch 74 | post-Batch 75 |
-|---|---|---|
-| equator-mid | 0.03 % | 0.03 % |
-| midlat-mid | 1.09 % | 1.09 % |
-| southpole-close | 2.61 % | 2.61 % |
-| southpole-orbit | 14.59 % | 14.59 % |
-| northpole-close | 14.04 % | 14.04 % |
-| northpole-orbit | 33.97 % | 33.97 % |
+| view            | post-Batch 74 | post-Batch 75 |
+| --------------- | ------------- | ------------- |
+| equator-mid     | 0.03 %        | 0.03 %        |
+| midlat-mid      | 1.09 %        | 1.09 %        |
+| southpole-close | 2.61 %        | 2.61 %        |
+| southpole-orbit | 14.59 %       | 14.59 %       |
+| northpole-close | 14.04 %       | 14.04 %       |
+| northpole-orbit | 33.97 %       | 33.97 %       |
 
 ### Phase 2 closed
 
@@ -10539,14 +10820,14 @@ Phase 2.4 of [SHADER_PAIRS_LOCKSTEP.md](SHADER_PAIRS_LOCKSTEP.md). Pair-section 
 
 Polar-multi baseline unchanged (documentation-only):
 
-| view | post-Batch 73 | post-Batch 74 |
-|---|---|---|
-| equator-mid | 0.03 % | 0.03 % |
-| midlat-mid | 1.09 % | 1.09 % |
-| southpole-close | 2.61 % | 2.61 % |
-| southpole-orbit | 14.59 % | 14.59 % |
-| northpole-close | 14.04 % | 14.04 % |
-| northpole-orbit | 33.97 % | 33.97 % |
+| view            | post-Batch 73 | post-Batch 74 |
+| --------------- | ------------- | ------------- |
+| equator-mid     | 0.03 %        | 0.03 %        |
+| midlat-mid      | 1.09 %        | 1.09 %        |
+| southpole-close | 2.61 %        | 2.61 %        |
+| southpole-orbit | 14.59 %       | 14.59 %       |
+| northpole-close | 14.04 %       | 14.04 %       |
+| northpole-orbit | 33.97 %       | 33.97 %       |
 
 ### Latent feature gap surfaced
 
@@ -10604,14 +10885,14 @@ Documentation only:
 
 The polar-multi probe doesn't exercise this code path — WGS84 ellipsoid terrain has no water mask, so `tile.flags.x = 0` on WGSL and `HAS_WATER_MASK` is undefined on WebGL. Baseline unchanged:
 
-| view | post-Batch 72 | post-Batch 73 |
-|---|---|---|
-| equator-mid | 0.03 % | 0.03 % |
-| midlat-mid | 1.09 % | 1.09 % |
-| southpole-close | 2.61 % | 2.61 % |
-| southpole-orbit | 14.59 % | 14.59 % |
-| northpole-close | 14.04 % | 14.04 % |
-| northpole-orbit | 33.97 % | 33.97 % |
+| view            | post-Batch 72 | post-Batch 73 |
+| --------------- | ------------- | ------------- |
+| equator-mid     | 0.03 %        | 0.03 %        |
+| midlat-mid      | 1.09 %        | 1.09 %        |
+| southpole-close | 2.61 %        | 2.61 %        |
+| southpole-orbit | 14.59 %       | 14.59 %       |
+| northpole-close | 14.04 %       | 14.04 %       |
+| northpole-orbit | 33.97 %       | 33.97 %       |
 
 ### Why documenting the rewrite matters
 
@@ -10659,14 +10940,14 @@ Pre-existing rich comments in both files (referencing each other's line numbers 
 
 Polar-multi baseline unchanged (this batch is documentation-only):
 
-| view | post-Batch 71 | post-Batch 72 |
-|---|---|---|
-| equator-mid | 0.03 % | 0.03 % |
-| midlat-mid | 1.09 % | 1.09 % |
-| southpole-close | 2.61 % | 2.61 % |
-| southpole-orbit | 14.59 % | 14.59 % |
-| northpole-close | 14.04 % | 14.04 % |
-| northpole-orbit | 33.97 % | 33.97 % |
+| view            | post-Batch 71 | post-Batch 72 |
+| --------------- | ------------- | ------------- |
+| equator-mid     | 0.03 %        | 0.03 %        |
+| midlat-mid      | 1.09 %        | 1.09 %        |
+| southpole-close | 2.61 %        | 2.61 %        |
+| southpole-orbit | 14.59 %       | 14.59 %       |
+| northpole-close | 14.04 %       | 14.04 %       |
+| northpole-orbit | 33.97 %       | 33.97 %       |
 
 ### Phase 2 progress
 
@@ -10703,14 +10984,14 @@ So the warmup line was creating a throwaway instance, doing zero GPU work, and b
 
 Type-check clean, build clean. Polar-multi probe baseline unchanged (the warmup didn't affect rendering, so removing it doesn't either):
 
-| view | post-Batch 70 | post-Batch 71 |
-|---|---|---|
-| equator-mid | 0.03 % | 0.03 % |
-| midlat-mid | 1.09 % | 1.09 % |
-| southpole-close | 2.61 % | 2.61 % |
-| southpole-orbit | 14.59 % | 14.59 % |
-| northpole-close | 14.04 % | 14.04 % |
-| northpole-orbit | 33.97 % | 33.97 % |
+| view            | post-Batch 70 | post-Batch 71 |
+| --------------- | ------------- | ------------- |
+| equator-mid     | 0.03 %        | 0.03 %        |
+| midlat-mid      | 1.09 %        | 1.09 %        |
+| southpole-close | 2.61 %        | 2.61 %        |
+| southpole-orbit | 14.59 %       | 14.59 %       |
+| northpole-close | 14.04 %       | 14.04 %       |
+| northpole-orbit | 33.97 %       | 33.97 %       |
 
 ### What's still preserved
 
@@ -10740,10 +11021,10 @@ Five probes now share the same `FIXED_CLOCK_UTC = "2026-05-19T18:00:00Z"` consta
 ```js
 const fixed = C.JulianDate.fromIso8601(clockUTC);
 v.clock.currentTime = fixed.clone();
-v.clock.startTime   = fixed.clone();
-v.clock.stopTime    = fixed.clone();
+v.clock.startTime = fixed.clone();
+v.clock.stopTime = fixed.clone();
 v.clock.shouldAnimate = false;
-v.clock.multiplier    = 0;
+v.clock.multiplier = 0;
 ```
 
 Updated probes:
@@ -10764,14 +11045,14 @@ Choice rationale for `2026-05-19T18:00:00Z`:
 
 Three back-to-back runs after the change produced byte-identical numbers:
 
-| view              | clock-pinned baseline |
-| ----------------- | --------------------- |
-| equator-mid       | 0.03 %                |
-| midlat-mid        | 1.09 %                |
-| southpole-close   | 2.61 %                |
-| southpole-orbit   | 14.59 %               |
-| northpole-close   | 14.04 %               |
-| northpole-orbit   | 33.97 %               |
+| view            | clock-pinned baseline |
+| --------------- | --------------------- |
+| equator-mid     | 0.03 %                |
+| midlat-mid      | 1.09 %                |
+| southpole-close | 2.61 %                |
+| southpole-orbit | 14.59 %               |
+| northpole-close | 14.04 %               |
+| northpole-orbit | 33.97 %               |
 
 These numbers are now load-bearing — they reflect actual rendering divergence between the WebGL and WebGPU pipelines, not probe noise. Any future shader-pair work should be evaluated against this table.
 
@@ -10818,10 +11099,10 @@ Result: **mean delta 0.00, mismatch 0.00 %, 0 divergent pixels out of 603,790 sa
 
 [probe-determinism-check.mjs](../Tools/visual-regression/probe-determinism-check.mjs) — captures midlat-mid 4× per backend back-to-back, compares within-backend and cross-backend:
 
-| Backend | within-backend mismatch (attempt N vs attempt 0) | cross-backend mismatch |
-| ------- | ------------------------------------------------ | ---------------------- |
+| Backend | within-backend mismatch (attempt N vs attempt 0) | cross-backend mismatch                 |
+| ------- | ------------------------------------------------ | -------------------------------------- |
 | WebGL   | 0.00 % across all 3 reattempts                   | (vs WebGPU) **3.02 %** in this session |
-| WebGPU  | 0.00 % across all 3 reattempts                   | (vs WebGL)   **3.02 %** in this session |
+| WebGPU  | 0.00 % across all 3 reattempts                   | (vs WebGL) **3.02 %** in this session  |
 
 **Both backends are individually deterministic within a session.** The cross-backend diff is stable across re-captures of the same session.
 
@@ -10858,17 +11139,17 @@ In particular, the Batch 68 "regression" was not real. The WGSL blend math has b
 
 **Date:** 2026-05-18
 
-Phase 2.1 of the [SHADER_PAIRS_LOCKSTEP.md](SHADER_PAIRS_LOCKSTEP.md) roadmap — bring the globe terrain's **imagery composite function** into pair-section lockstep. WebGL `sampleAndBlend` ([GlobeFS.glsl:429](../packages/engine/Source/Shaders/GlobeFS.glsl#L429)) and WebGPU `applyImageryLayer` ([GlobeTerrain.wgsl](../packages/engine/Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl); the `#L2248` anchor this entry carried was a 2026-05-18 line number that every later edit to the file moved, so the link now names the function and not a line) implement the same per-imagery-layer composite stage: alpha masking, gamma, split, cutout, brightness/contrast/hue/saturation effects, then blend.
+Phase 2.1 of the [SHADER_PAIRS_LOCKSTEP.md](SHADER_PAIRS_LOCKSTEP.md) roadmap — bring the globe terrain's **imagery composite function** into pair-section lockstep. WebGL `sampleAndBlend` ([GlobeFS.glsl:711](../packages/engine/Source/Shaders/GlobeFS.glsl#L711)) and WebGPU `applyImageryLayer` ([GlobeTerrain.wgsl](../packages/engine/Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl); the `#L2248` anchor this entry carried was a 2026-05-18 line number that every later edit to the file moved, so the link now names the function and not a line) implement the same per-imagery-layer composite stage: alpha masking, gamma, split, cutout, brightness/contrast/hue/saturation effects, then blend.
 
 ### Structural divergences inventoried
 
-| Concern | GLSL `sampleAndBlend` | WGSL `applyImageryLayer` | Forced by? |
-|---|---|---|---|
-| **Texture sampling** | `texture(textureToSample, ...)` inline at line 226 | Pre-sampled `texSample: vec4<f32>` parameter | WGSL can't dynamically index a texture array inside a function; the 16 imagery slots must be unrolled at the call site in fragmentMain |
-| **Return type** | `vec4(outColor, outAlpha)` | `LayerComposite { color, alpha, adjustedColor }` struct | WGSL night-lights emission needs the post-effects `adjustedColor` separately; WebGL handles emission in a different code path |
-| **Per-effect gates** | `#ifdef APPLY_BRIGHTNESS` / `#ifdef APPLY_CONTRAST` / etc. emitted by the WebGL pipeline cache | Runtime fast-paths: `if (abs(layer.hue) > 0.0001) {...}` etc. WGSL has no `#ifdef` preprocessor that can do per-layer toggles | Pipeline-cache architecture difference; semantically equivalent |
-| **Cutout handling** | Branch-free ternary at the call site in `computeDayColor` | `applyCutoutMask` here as part of `effectiveAlpha` product | Layout difference; same result |
-| **Final blend math** | Premultiplied-alpha OVER composite | Straight `mix(prevColor, adjusted, effectiveAlpha)` | **Genuine algorithmic divergence** — see below |
+| Concern              | GLSL `sampleAndBlend`                                                                          | WGSL `applyImageryLayer`                                                                                                      | Forced by?                                                                                                                             |
+| -------------------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| **Texture sampling** | `texture(textureToSample, ...)` inline at line 226                                             | Pre-sampled `texSample: vec4<f32>` parameter                                                                                  | WGSL can't dynamically index a texture array inside a function; the 16 imagery slots must be unrolled at the call site in fragmentMain |
+| **Return type**      | `vec4(outColor, outAlpha)`                                                                     | `LayerComposite { color, alpha, adjustedColor }` struct                                                                       | WGSL night-lights emission needs the post-effects `adjustedColor` separately; WebGL handles emission in a different code path          |
+| **Per-effect gates** | `#ifdef APPLY_BRIGHTNESS` / `#ifdef APPLY_CONTRAST` / etc. emitted by the WebGL pipeline cache | Runtime fast-paths: `if (abs(layer.hue) > 0.0001) {...}` etc. WGSL has no `#ifdef` preprocessor that can do per-layer toggles | Pipeline-cache architecture difference; semantically equivalent                                                                        |
+| **Cutout handling**  | Branch-free ternary at the call site in `computeDayColor`                                      | `applyCutoutMask` here as part of `effectiveAlpha` product                                                                    | Layout difference; same result                                                                                                         |
+| **Final blend math** | Premultiplied-alpha OVER composite                                                             | Straight `mix(prevColor, adjusted, effectiveAlpha)`                                                                           | **Genuine algorithmic divergence** — see below                                                                                         |
 
 ### Algorithmic divergence: the blend math
 
@@ -10912,14 +11193,14 @@ Bisection diagnostics deferred to a follow-up batch. The math change was reverte
 
 All polar-multi numbers held flat vs. pre-Batch-68 baseline:
 
-| view              | Batch 67 | Batch 68 |
-| ----------------- | -------- | -------- |
-| equator-mid       | 0.03 %   | 0.03 %   |
-| midlat-mid        | 1.09 %   | 1.09 %   |
-| southpole-close   | 2.61 %   | 2.61 %   |
-| southpole-orbit   | 14.10 %  | 14.05 %  |
-| northpole-close   | 14.04 %  | 14.04 %  |
-| northpole-orbit   | 32.68 %  | 33.64 %  |
+| view            | Batch 67 | Batch 68 |
+| --------------- | -------- | -------- |
+| equator-mid     | 0.03 %   | 0.03 %   |
+| midlat-mid      | 1.09 %   | 1.09 %   |
+| southpole-close | 2.61 %   | 2.61 %   |
+| southpole-orbit | 14.10 %  | 14.05 %  |
+| northpole-close | 14.04 %  | 14.04 %  |
+| northpole-orbit | 32.68 %  | 33.64 %  |
 
 This batch is structural — no algorithmic change. Future shader edits to the imagery composite section will land via the lockstep discipline (PR touches both files, pair-section headers updated, convention ledger amended if a divergence is introduced or resolved).
 
@@ -10967,12 +11248,12 @@ A `git diff` of the inline TS WGSL in `WebGPUImageryReprojection.ts` against the
 
 The two backends both consume the same Cesium pre-flipped ImageBitmap source (`Resource.fetchImage({flipY: true})`) but apply different upload conventions:
 
-| | WebGL | WebGPU |
-|---|---|---|
-| Upload API | `new Texture({source: image})` with default `flipY: true` | `copyExternalImageToTexture` with default `flipY: false` |
+|                                   | WebGL                                                                                                      | WebGPU                                                                                                                                |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Upload API                        | `new Texture({source: image})` with default `flipY: true`                                                  | `copyExternalImageToTexture` with default `flipY: false`                                                                              |
 | Effect on row 0 of source texture | `UNPACK_FLIP_Y_WEBGL=true` flips during upload → double-flip with pre-flipped source → texture v=0 = SOUTH | No flip; ImageBitmap's `imageOrientation:"flipY"` only changes presentation metadata, not the underlying buffer → texture v=0 = NORTH |
-| Reproject FS sample compensation | `srcV = mercatorFraction` (no flip) | `srcV = 1.0 - mercatorFraction` (flip) |
-| Output texture orientation | v=0 = south (consistent) | v=0 = south (consistent) |
+| Reproject FS sample compensation  | `srcV = mercatorFraction` (no flip)                                                                        | `srcV = 1.0 - mercatorFraction` (flip)                                                                                                |
+| Output texture orientation        | v=0 = south (consistent)                                                                                   | v=0 = south (consistent)                                                                                                              |
 
 Both reproject outputs end up with v=0 = south, which is what the downstream globe FS expects. The shaders LOOK different on the single `srcV =` line — and that line is the entire algorithmic divergence between them. Everything else is identical.
 
@@ -10980,14 +11261,14 @@ Both reproject outputs end up with v=0 = south, which is what the downstream glo
 
 [probe-polar-multi-plain.mjs](../Tools/visual-regression/probe-polar-multi-plain.mjs) numbers held flat vs. pre-Batch-67 baseline:
 
-| view              | Batch 66 | Batch 67 |
-| ----------------- | -------- | -------- |
-| equator-mid       | 0.03 %   | 0.03 %   |
-| midlat-mid        | 1.09 %   | 1.09 %   |
-| southpole-close   | 2.61 %   | 2.61 %   |
-| southpole-orbit   | 13.98 %  | 14.10 %  |
-| northpole-close   | 14.04 %  | 14.04 %  |
-| northpole-orbit   | 32.31 %  | 32.68 %  |
+| view            | Batch 66 | Batch 67 |
+| --------------- | -------- | -------- |
+| equator-mid     | 0.03 %   | 0.03 %   |
+| midlat-mid      | 1.09 %   | 1.09 %   |
+| southpole-close | 2.61 %   | 2.61 %   |
+| southpole-orbit | 13.98 %  | 14.10 %  |
+| northpole-close | 14.04 %  | 14.04 %  |
+| northpole-orbit | 32.31 %  | 32.68 %  |
 
 This batch is not aimed at improving these numbers — it's structural. Future shader edits to this pair will be reviewed against the lockstep discipline.
 
@@ -11021,14 +11302,14 @@ A drop-in replacement of the WebGL reproject that moves the Mercator math from p
 
 The original hypothesis was wrong. The probe-polar-multi-plain numbers after Batch 66:
 
-| view              | Batch 64 | Batch 65 | Batch 66 |
-| ----------------- | -------- | -------- | -------- |
-| equator-mid       | 0.03 %   | 0.03 %   | 0.03 %   |
-| midlat-mid        | 1.09 %   | 1.09 %   | 1.09 %   |
-| southpole-close   | 2.61 %   | 2.61 %   | 2.61 %   |
-| southpole-orbit   | 13.46 %  | 11.54 %  | 13.98 %  |
-| northpole-close   | 14.02 %  | 14.04 %  | 14.04 %  |
-| northpole-orbit   | 38.29 %  | 36.42 %  | 32.31 %  |
+| view            | Batch 64 | Batch 65 | Batch 66 |
+| --------------- | -------- | -------- | -------- |
+| equator-mid     | 0.03 %   | 0.03 %   | 0.03 %   |
+| midlat-mid      | 1.09 %   | 1.09 %   | 1.09 %   |
+| southpole-close | 2.61 %   | 2.61 %   | 2.61 %   |
+| southpole-orbit | 13.46 %  | 11.54 %  | 13.98 %  |
+| northpole-close | 14.02 %  | 14.04 %  | 14.04 %  |
+| northpole-orbit | 38.29 %  | 36.42 %  | 32.31 %  |
 
 Mixed deltas on the two orbit views (~4 % gain on northpole-orbit, ~2.5 % loss on southpole-orbit), no movement anywhere else. The piecewise-vs-exact difference at 64-row resolution is ~0.017 pixels of source-V sampling — sub-pixel, can't possibly produce the 200+ RGB delta the pixel-compare probe shows. So the WebGL piecewise approximation **is not the source of the polar mismatch**.
 
@@ -11042,7 +11323,7 @@ The fix landed anyway because it's a strict improvement on its own merits:
 
 ### Next hypothesis for the polar residual: source-texture upload conventions
 
-WebGL uploads via the `Texture` constructor with `UNPACK_FLIP_Y_WEBGL=true` against an `ImageBitmap` produced by `Resource.fetchImage({ flipY: true })` (i.e., already vertically flipped during `createImageBitmap`). WebGPU uses `copyExternalImageToTexture` with no flipY against the same pre-flipped ImageBitmap. The two paths *should* land equivalent texture content, but a cross-vendor implementation difference in how the row data is stored could cause the reprojection to faithfully amplify a source-side divergence. Probe scheduled — dump pixels from `imagery.textureWebMercator` (WebGL) and `imagery._webgpuMercatorTexture` (WebGPU) for the same imagery tile and compare row-by-row.
+WebGL uploads via the `Texture` constructor with `UNPACK_FLIP_Y_WEBGL=true` against an `ImageBitmap` produced by `Resource.fetchImage({ flipY: true })` (i.e., already vertically flipped during `createImageBitmap`). WebGPU uses `copyExternalImageToTexture` with no flipY against the same pre-flipped ImageBitmap. The two paths _should_ land equivalent texture content, but a cross-vendor implementation difference in how the row data is stored could cause the reprojection to faithfully amplify a source-side divergence. Probe scheduled — dump pixels from `imagery.textureWebMercator` (WebGL) and `imagery._webgpuMercatorTexture` (WebGPU) for the same imagery tile and compare row-by-row.
 
 ---
 
@@ -11070,14 +11351,14 @@ The pre-Batch-65 WebGPU stored only `imagery._webgpuReprojectedTexture` (always 
 
 [probe-polar-multi-plain.mjs](../Tools/visual-regression/probe-polar-multi-plain.mjs) — six views × two backends, no DebugTileImageryProvider overlay:
 
-| view              | Batch 64 plain | Batch 65 plain | delta    |
-| ----------------- | -------------- | -------------- | -------- |
-| equator-mid       | 0.03 %         | 0.03 %         | 0.00     |
-| midlat-mid        | 1.09 %         | 1.09 %         | 0.00     |
-| southpole-close   | 2.61 %         | 2.61 %         | 0.00     |
-| southpole-orbit   | 13.46 %        | 11.54 %        | −1.92    |
-| northpole-close   | 14.02 %        | 14.04 %        | +0.02    |
-| northpole-orbit   | 38.29 %        | 36.42 %        | −1.87    |
+| view            | Batch 64 plain | Batch 65 plain | delta |
+| --------------- | -------------- | -------------- | ----- |
+| equator-mid     | 0.03 %         | 0.03 %         | 0.00  |
+| midlat-mid      | 1.09 %         | 1.09 %         | 0.00  |
+| southpole-close | 2.61 %         | 2.61 %         | 0.00  |
+| southpole-orbit | 13.46 %        | 11.54 %        | −1.92 |
+| northpole-close | 14.02 %        | 14.04 %        | +0.02 |
+| northpole-orbit | 38.29 %        | 36.42 %        | −1.87 |
 
 Mid-latitude and equator parity preserved at near-perfect levels. Orbit views improved slightly. Polar-close held the line. The remaining polar/orbit residual is the cross-vendor numerical drift documented in Batch 64 (filtering / mipmap / derivative precision differences between the WebGL and WebGPU driver stacks).
 
@@ -11129,14 +11410,14 @@ It is **not a north-vs-south asymmetry in the renderer.** The asymmetry is in sc
 
 Pixel mean-abs delta is the more honest measurement than `mismatch > 24`:
 
-| view              | mismatch % | mean R/G/B delta |
-| ----------------- | ---------- | ---------------- |
-| equator-mid       | 0.03 %     | 0.0 / 0.0 / 0.0  |
-| midlat-mid        | 1.09 %     | 0.3 / 0.3 / 0.3  |
-| southpole-close   | 3.30 %     | 2.9 / 2.6 / 2.9  |
-| southpole-orbit   | 12.21 %    | 8.1 / 7.9 / 6.9  |
-| northpole-close   | 14.02 %    | 10.5 / 10.2 / 9.8 |
-| northpole-orbit   | 45.91 %    | 19.4 / 15.1 / 12.3 |
+| view            | mismatch % | mean R/G/B delta   |
+| --------------- | ---------- | ------------------ |
+| equator-mid     | 0.03 %     | 0.0 / 0.0 / 0.0    |
+| midlat-mid      | 1.09 %     | 0.3 / 0.3 / 0.3    |
+| southpole-close | 3.30 %     | 2.9 / 2.6 / 2.9    |
+| southpole-orbit | 12.21 %    | 8.1 / 7.9 / 6.9    |
+| northpole-close | 14.02 %    | 10.5 / 10.2 / 9.8  |
+| northpole-orbit | 45.91 %    | 19.4 / 15.1 / 12.3 |
 
 Mean delta grows with **camera obliquity to the tile** (orbit > close, polar > equator), not with hemisphere. That signature points to filtering / mip / derivative-precision drift, not a logic bug.
 
@@ -11168,14 +11449,14 @@ After Batch 62's polar-black-hole fix landed, ran [probe-polar-multi-plain.mjs](
 
 Plain (no-overlay) results vs the with-overlay numbers from `probe-polar-diff-all`:
 
-| view              | with overlay | plain  | gate   |
-| ----------------- | ------------ | ------ | ------ |
-| equator-mid       | 0.08 %       | 0.03 % | PASS   |
-| midlat-mid        | 1.06 %       | 1.09 % | PASS   |
-| southpole-close   | 16.15 %      | 2.61 % | NEAR   |
-| southpole-orbit   | 15.02 %      | 13.46% | open   |
-| northpole-close   | 21.55 %      | 14.02% | open   |
-| northpole-orbit   | 61.69 %      | 38.29% | open   |
+| view            | with overlay | plain  | gate |
+| --------------- | ------------ | ------ | ---- |
+| equator-mid     | 0.08 %       | 0.03 % | PASS |
+| midlat-mid      | 1.06 %       | 1.09 % | PASS |
+| southpole-close | 16.15 %      | 2.61 % | NEAR |
+| southpole-orbit | 15.02 %      | 13.46% | open |
+| northpole-close | 21.55 %      | 14.02% | open |
+| northpole-orbit | 61.69 %      | 38.29% | open |
 
 The polar BLACK HOLE itself is gone (Batch 62). The plain-probe residual at northpole-orbit / southpole-orbit (~38 % / ~13 %) is a SEPARATE issue: at lat=±80°, alt=12 Mm:
 
@@ -11210,14 +11491,14 @@ The hypothesis from Batch 61 (`tile.layerCount = 0` for polar tiles on WebGPU) w
 
 `probe-polar-pixel-sweep.mjs` reads the center pixel of the canvas at each `globeFragmentDebug` mode:
 
-| mode | center pixel (RGBA) | reading |
-| --- | --- | --- |
-| `production` | `(10, 10, 15, 255)` | **near-black — the bug** |
-| `force-red` | `(255, 0, 0, 255)` | FS reaches return ✓ |
-| `alpha` (layer 0 mask) | `(0, 22, 245, 255)` | **mask=0**, geoUV.y=0.086, **rect.y=0.96** |
-| `layer-count` | `(32, 0, 0, 255)` | lc=2, layer0 mask=0, layer1 mask=0 |
-| `sample0` | `(221, 220, 226, 255)` | raw sample reads Antarctic edge-clamp ✓ |
-| `tex0-alpha` | `(255, 255, 255, 255)` | tex.a=1 ✓ |
+| mode                   | center pixel (RGBA)    | reading                                    |
+| ---------------------- | ---------------------- | ------------------------------------------ |
+| `production`           | `(10, 10, 15, 255)`    | **near-black — the bug**                   |
+| `force-red`            | `(255, 0, 0, 255)`     | FS reaches return ✓                        |
+| `alpha` (layer 0 mask) | `(0, 22, 245, 255)`    | **mask=0**, geoUV.y=0.086, **rect.y=0.96** |
+| `layer-count`          | `(32, 0, 0, 255)`      | lc=2, layer0 mask=0, layer1 mask=0         |
+| `sample0`              | `(221, 220, 226, 255)` | raw sample reads Antarctic edge-clamp ✓    |
+| `tex0-alpha`           | `(255, 255, 255, 255)` | tex.a=1 ✓                                  |
 
 The B channel of `alpha` mode (= `tile.layers[0].texCoordsRect.y` = `minV`) was **0.96** for the polar center fragment. With `geoUV.y = 0.086`, the bottom 96 % of the tile sat below `minV` and `texCoordsAlpha` returned 0 → `effectiveAlpha = 0` → `mix(prev, adjusted, 0) = prev` (initial black).
 
@@ -11240,23 +11521,23 @@ Both `translationAndScale` and `texCoordsRectangle` branches now gate on `needsG
 
 Pixel sweep after the fix:
 
-| mode | center pixel (RGBA) |
-| --- | --- |
-| `production` | `(226, 230, 242, 255)` — **Antarctic imagery** ✓ |
-| `layer-count` | `(32, 0, 255, 255)` — lc=2, **layer1 mask=255 (covers the polar center)** ✓ |
-| `post-composite-color` | `(226, 230, 242, 255)` |
-| `post-composite-alpha` | `(255, 255, 255, 255)` |
+| mode                   | center pixel (RGBA)                                                         |
+| ---------------------- | --------------------------------------------------------------------------- |
+| `production`           | `(226, 230, 242, 255)` — **Antarctic imagery** ✓                            |
+| `layer-count`          | `(32, 0, 255, 255)` — lc=2, **layer1 mask=255 (covers the polar center)** ✓ |
+| `post-composite-color` | `(226, 230, 242, 255)`                                                      |
+| `post-composite-alpha` | `(255, 255, 255, 255)`                                                      |
 
 `polar-multi-diff-all` regression:
 
-| view | before Batch 62 | after Batch 62 |
-| --- | --- | --- |
-| equator-mid | 0.08 % | 0.08 % |
-| midlat-mid | 1.06 % | 1.06 % |
-| southpole-close | 34 % | **16.15 %** |
-| southpole-orbit | 17 % | **15.02 %** |
-| northpole-close | 39 % | **21.55 %** |
-| northpole-orbit | 58 % | 61.69 % (camera/atmosphere — separate issue) |
+| view            | before Batch 62 | after Batch 62                               |
+| --------------- | --------------- | -------------------------------------------- |
+| equator-mid     | 0.08 %          | 0.08 %                                       |
+| midlat-mid      | 1.06 %          | 1.06 %                                       |
+| southpole-close | 34 %            | **16.15 %**                                  |
+| southpole-orbit | 17 %            | **15.02 %**                                  |
+| northpole-close | 39 %            | **21.55 %**                                  |
+| northpole-orbit | 58 %            | 61.69 % (camera/atmosphere — separate issue) |
 
 The polar black hole is gone. Remaining diff is dominated by per-tile gridlines from `DebugTileImageryProvider` registering against a slightly-different polar-tile-mesh tessellation and by the northpole-orbit camera-scale anomaly (the WebGPU view at lat=80°, alt=12 Mm shows the Earth filling the frame with bright atmosphere, while WebGL shows a smaller Earth disc surrounded by space — needs its own investigation in Batch 63+).
 
@@ -11275,14 +11556,14 @@ The polar black hole is gone. Remaining diff is dominated by per-tile gridlines 
 
 User reported that at `WGS84 + south-pole-close` and `north-pole-close` views, the central polar area renders as a solid black circle on WebGPU while WebGL renders Antarctic/Arctic imagery normally. A pixel-diff sweep across 6 polar-multi-angle captures revealed:
 
-| view | mismatch% (WGL vs WGPU) |
-| --- | --- |
-| equator-mid | **0.08%** PASS |
-| midlat-mid | **1.06%** PASS |
-| southpole-orbit | 17% |
-| southpole-close | 34% |
-| northpole-close | 39% |
-| northpole-orbit | 58% (worst) |
+| view            | mismatch% (WGL vs WGPU) |
+| --------------- | ----------------------- |
+| equator-mid     | **0.08%** PASS          |
+| midlat-mid      | **1.06%** PASS          |
+| southpole-orbit | 17%                     |
+| southpole-close | 34%                     |
+| northpole-close | 39%                     |
+| northpole-orbit | 58% (worst)             |
 
 Non-polar views are at parity (post Batch 60 flipY fix). All 4 polar views fail the <2% target.
 
@@ -11420,14 +11701,14 @@ Two coordinated changes:
 
 `probe-brightness-ratio.mjs` (per-globe-pixel):
 
-| Distance | Pre-Batch-58 ratio | Post-Batch-58 ratio |
-| --- | --- | --- |
-| close-1mm | 1.001 | 1.001 |
-| mid-5mm | **1.529** | **1.026** |
-| mid-12mm | **1.526** | **1.144** |
-| orbit-20mm | 1.064 | 0.889 |
-| far-40mm | 1.382 | 0.577 |
-| **average** | **1.34** | **0.93** |
+| Distance    | Pre-Batch-58 ratio | Post-Batch-58 ratio |
+| ----------- | ------------------ | ------------------- |
+| close-1mm   | 1.001              | 1.001               |
+| mid-5mm     | **1.529**          | **1.026**           |
+| mid-12mm    | **1.526**          | **1.144**           |
+| orbit-20mm  | 1.064              | 0.889               |
+| far-40mm    | 1.382              | 0.577               |
+| **average** | **1.34**           | **0.93**            |
 
 Mid-distance closed essentially to parity. The orbit/far end's "ratio < 1" means WebGPU is now slightly brighter than WebGL — same direction as before Batch 56 (a separate drape-tonemap question that's out of scope for Batch 58).
 
@@ -11686,7 +11967,7 @@ A `GroundPrimitive` (ground-clamped polygon) on WebGPU in SCENE2D or COLUMBUS_VI
 
 ### Bisection
 
-The visible error is a *cascade*: it fires at the NEXT frame's `beginFrame`, masking the original. The diagnostic probe `probe-classifier-2d-renderpass.mjs` wraps `scene.render()` in try/catch, records the active render-pass label before each render, and dumps page console errors in chronological order. That revealed the true sequence:
+The visible error is a _cascade_: it fires at the NEXT frame's `beginFrame`, masking the original. The diagnostic probe `probe-classifier-2d-renderpass.mjs` wraps `scene.render()` in try/catch, records the active render-pass label before each render, and dumps page console errors in chronological order. That revealed the true sequence:
 
 1. `[warn] GroundPrimitive ... silently skips primitives requiring _needs2DShader (planar/spherical extents) in non-3D scene modes` — the WebGPU FR returns NO commands for the polygon in 2D.
 2. `[error] TypeError: Cannot set properties of undefined (setting 'owner') at updateAndQueueRenderCommand` — the ORIGINAL throw.
@@ -11808,11 +12089,11 @@ No JS-side packing change was needed; `camera.positionWC` was already in the rig
 
 `Tools/visual-regression/probe-classifier-scenemode.mjs` with `ENFORCE_2D = true`:
 
-| Mode          | WebGL red px | WebGPU red px (was)   | WebGPU errs |
-|---------------|--------------|-----------------------|-------------|
-| SCENE3D       | 11 493       | 11 694 (was 11 694)   | 0           |
-| SCENE2D       | 20 787       | **20 781 (was 2)**    | 0           |
-| COLUMBUS_VIEW | 15 484       | **14 574 (was 2)**    | 0           |
+| Mode          | WebGL red px | WebGPU red px (was) | WebGPU errs |
+| ------------- | ------------ | ------------------- | ----------- |
+| SCENE3D       | 11 493       | 11 694 (was 11 694) | 0           |
+| SCENE2D       | 20 787       | **20 781 (was 2)**  | 0           |
+| COLUMBUS_VIEW | 15 484       | **14 574 (was 2)**  | 0           |
 
 PNGs visually confirm the red classification polygon now renders over the imagery globe in both 2D and CV.
 
@@ -11942,6 +12223,7 @@ Land NEW-GROUNDPRIM-CLASSIFIER-FRUSTUM-DISTRIBUTION (the blocker Batch 173 diagn
 ### What landed
 
 `sharedDrawArgs` now sets a mode-appropriate `boundingVolume` + `cull`:
+
 - SCENE3D → `primitive._boundingVolumes[0]` (world-space OrientedBoundingBox from the tile rectangle + terrain min/max).
 - COLUMBUS_VIEW → `primitive._boundingVolumes2D[0]` (projected BoundingSphere, center already swizzled to the 2D `(height, projX, projY)` frame).
 - SCENE2D / MORPHING → undefined (single ortho frustum / transient; preserves the Batch 170 flat-color path).
@@ -11991,6 +12273,7 @@ Ported the verified Batch 170 GroundPrimitive 2D/CV approach to `WebGPUVector3DT
 ### Bug 178.1 — Vector3DTile 2D/CV is UNVERIFIABLE here (honest status, Principle 8)
 
 End-to-end Vector3DTile-CONTENT rendering in 2D/CV could not be Playwright-verified:
+
 - The repo has **no classic `.vctr` sample tileset** — the only producer of `Vector3DTilePrimitive` content.
 - The primitive's internal classes (`Vector3DTilePolygons`, `Cesium3DTileBatchTable`) are **not exported** in the public bundle, so a synthetic probe scene can't be stamped.
 - The modern sample vector tilesets (`Apps/SampleData/vector/sample-us-states.tileset.json` etc.) use the glTF-vector `CESIUM_mesh_vector` format → route through `BufferPolygon`, a DIFFERENT renderer (and currently broken — see 178.2).
@@ -12018,7 +12301,7 @@ Loading a modern glTF-vector tileset on WebGPU fails: `Shader "BufferPolygonMate
 
 ### What changed
 
-Fixed the modern glTF-vector (`CESIUM_mesh_vector`) polygon path on WebGPU end-to-end. The Batch 178 "possible regression" clue was WRONG — the `#import` runtime was never functional for the Buffer* family (see Bug 180.1); Batch 108 had only fixed field-name refs in the WGSL *source*, never actually compiling it through `#import`.
+Fixed the modern glTF-vector (`CESIUM_mesh_vector`) polygon path on WebGPU end-to-end. The Batch 178 "possible regression" clue was WRONG — the `#import` runtime was never functional for the Buffer* family (see Bug 180.1); Batch 108 had only fixed field-name refs in the WGSL _source_, never actually compiling it through `#import`.
 
 ### Bug 180.1 — Buffer* `#import` never resolved (THREE compounding bugs)
 
@@ -12063,31 +12346,32 @@ Bug 174.1 ("textured materials STILL flat: the globe-depth-precision floor") est
 ### The debugging chain (each link was a distinct, separately-verified root cause)
 
 **Link 1 — classifier decoded log depth with the WRONG frustum (~1e12 m reconstruction).**
-WebGL re-renders the globe *per frustum*, so it encodes log depth with each slice's `czm_currentFrustum` and decodes with the same. The WebGPU fork **replays** the globe DrawCommand once (built at scene-update with `uniformState.currentFrustum === camera.frustum`), so the *entire* globe depth texture is log-encoded against ONE near/far: the full camera frustum. The classifier was decoding with a *per-slice* `near/far` (`u.frustum`, packed at an unreliable time) → wrong log base → reconstructed ~1e12 m → planar UV clamps flat.
-*Fix:* capture the full encode frustum (`camera.frustum`) once pre-loop into `context._logDepthEncodeNearFar` (before the per-slice `updateFrustum` mutates `camera.frustum`); deliver it to the classifier via the existing per-slice `fstate` UBO as `encodeFrustum`; `windowToEye` decodes eye distance with `fstate.encodeFrustum`, re-encodes per-slice `windowZ`, unprojects with the per-slice `fstate.invProj`, and applies WebGL's `eye.w = 1/depthFromCamera` **precision override** (ported from `czm_screenToEyeCoordinates`'s `LOG_DEPTH` path) — essential because the per-slice projection's `windowZ` near 1.0 is precision-crushed.
-*Architecture note:* the deep-dive design recommended making the globe encode *per-slice* (true WebGL parity). That was rejected here because WebGPU's `maxBindGroups` is 4 and **the globe already uses all four** (0 camera+tile, 1 day textures, 2 water mask, 3 effects) — there is no free group for a per-slice log-depth UBO, and group 0 is per-tile. Full-frustum-consistent encode/decode is the architecturally-appropriate fit for the *replay* model and gives adequate precision (~0.42 m/quantum at 350 km).
+WebGL re-renders the globe _per frustum_, so it encodes log depth with each slice's `czm_currentFrustum` and decodes with the same. The WebGPU fork **replays** the globe DrawCommand once (built at scene-update with `uniformState.currentFrustum === camera.frustum`), so the _entire_ globe depth texture is log-encoded against ONE near/far: the full camera frustum. The classifier was decoding with a _per-slice_ `near/far` (`u.frustum`, packed at an unreliable time) → wrong log base → reconstructed ~1e12 m → planar UV clamps flat.
+_Fix:_ capture the full encode frustum (`camera.frustum`) once pre-loop into `context._logDepthEncodeNearFar` (before the per-slice `updateFrustum` mutates `camera.frustum`); deliver it to the classifier via the existing per-slice `fstate` UBO as `encodeFrustum`; `windowToEye` decodes eye distance with `fstate.encodeFrustum`, re-encodes per-slice `windowZ`, unprojects with the per-slice `fstate.invProj`, and applies WebGL's `eye.w = 1/depthFromCamera` **precision override** (ported from `czm_screenToEyeCoordinates`'s `LOG_DEPTH` path) — essential because the per-slice projection's `windowZ` near 1.0 is precision-crushed.
+_Architecture note:_ the deep-dive design recommended making the globe encode _per-slice_ (true WebGL parity). That was rejected here because WebGPU's `maxBindGroups` is 4 and **the globe already uses all four** (0 camera+tile, 1 day textures, 2 water mask, 3 effects) — there is no free group for a per-slice log-depth UBO, and group 0 is per-tile. Full-frustum-consistent encode/decode is the architecturally-appropriate fit for the _replay_ model and gives adequate precision (~0.42 m/quantum at 350 km).
 
 **Link 2 — FALSE TRAIL (recorded so we don't repeat it): "the globe writes standard depth."**
-An early ground-truth probe was misread (continuous values crushed by the mandatory post-process tonemap+gamma) and concluded the globe wasn't writing log depth. A globe-side **saturated decision-color** diagnostic (bucket the *written* `frag_depth` into green/orange/blue) proved the opposite: the globe writes ~0.55 (correct log) — the producer (Slice 2a) works. *Lesson: never read continuous diagnostic values through the post-process pipeline; bucket into saturated primaries.*
+An early ground-truth probe was misread (continuous values crushed by the mandatory post-process tonemap+gamma) and concluded the globe wasn't writing log depth. A globe-side **saturated decision-color** diagnostic (bucket the _written_ `frag_depth` into green/orange/blue) proved the opposite: the globe writes ~0.55 (correct log) — the producer (Slice 2a) works. _Lesson: never read continuous diagnostic values through the post-process pipeline; bucket into saturated primaries._
 
 **Link 3 — THE KILLER: the shadow volume wasn't writing log depth → the entire classifier was depth-culled.**
 With the globe now writing log z (~0.55), the depth-sample classifier's shadow-volume `colorVS` still wrote **standard** hyperbolic z (~1.0 at the surface). The pipeline depth-tests `depthCompare: "less-equal"` against the globe depth buffer (the comment calls it "early rejection of fragments beyond the volume's far face", with `cullMode: "none"`). `1.0 <= 0.55` is false → **both** volume faces fail → nothing rasterizes → the classifier vanishes entirely (the globe green showed straight through where the polygon should be). This is the central renderer-wide-log-depth lesson: **anything that depth-tests against the log-depth globe must itself write log depth**, exactly as WebGL applies `czm_writeLogDepth` to ALL geometry including shadow volumes.
-*Fix:* `colorVS` writes **per-vertex log z** into clip space (`o.pos.z = clamp(csm_writeLogDepth(csm_vertexLogDepth(o.pos, encNear), factor), 0, 1) * o.pos.w`). Coarse per-vertex log z (vs the globe's per-fragment `frag_depth`) is well within the terrain-height margin the front-face-pass / back-face-reject test needs, so **no FS `frag_depth` output struct change is needed** — only the VS. After this, the classifier rasterizes again and samples the correct log 0.55 (verified: polygon went from globe-green to the YELLOW "sampled-log" diagnostic bucket). NO regression / 0 device errors with the flag off (WebGPU OFF variance stays 61).
+_Fix:_ `colorVS` writes **per-vertex log z** into clip space (`o.pos.z = clamp(csm_writeLogDepth(csm_vertexLogDepth(o.pos, encNear), factor), 0, 1) * o.pos.w`). Coarse per-vertex log z (vs the globe's per-fragment `frag_depth`) is well within the terrain-height margin the front-face-pass / back-face-reject test needs, so **no FS `frag_depth` output struct change is needed** — only the VS. After this, the classifier rasterizes again and samples the correct log 0.55 (verified: polygon went from globe-green to the YELLOW "sampled-log" diagnostic bucket). NO regression / 0 device errors with the flag off (WebGPU OFF variance stays 61).
 
 **Link 4 — OPEN: the encode frustum isn't reaching the classifier shader → reconstruction still wrong → flat.** With Links 1–3 fixed, the classifier rasterizes and samples log 0.55, but `windowToEye` reconstructs a garbage eye position (magnitude >1e9, UV clamps flat). Localized via probes to: **the decode uses the wrong far** — `fstate.frustum.w` (the encode far) reads the per-slice far (~5e5), not the globe's encode far (~1e10). The investigation surfaced TWO distinct blockers:
 
-  1. **GraphicsContext object-identity (SOLVED in design, not yet landing):** the classifier reads `frameState.context`, which is a **different object** than the renderer's `config.context` that the frustum loop publishes `_currentFrustumInvProj` / `_currentFrustumNearFar` / `_currentFrustumIndex` / `_logDepthEncodeNearFar` to. So the per-slice resolver (`resolveFrustumStateBindGroup`) has been **returning null every frame** (its `context._currentFrustum*` reads null) and falling through to the stale static slot-0 bind group — Batch 173's per-slice projection never actually bound. The ONE provably-shared object is `uniformState` (the loop's per-slice `currentFrustum` DOES reach the classifier through `frameState.context.uniformState`; JS check: `s.context.uniformState === s._frameState.context.uniformState` is `true`, and `uniformState._logDepthEncodeNearFar` reads `[0.1, 1e10]`). Fix in progress: stash the encode frustum + slice index on `uniformState`; rewrite the resolver to read `frameState.context.uniformState` for invProj/near-far/encode/index. The JS-side value is now confirmed correct on the object the classifier reads.
+1. **GraphicsContext object-identity (SOLVED in design, not yet landing):** the classifier reads `frameState.context`, which is a **different object** than the renderer's `config.context` that the frustum loop publishes `_currentFrustumInvProj` / `_currentFrustumNearFar` / `_currentFrustumIndex` / `_logDepthEncodeNearFar` to. So the per-slice resolver (`resolveFrustumStateBindGroup`) has been **returning null every frame** (its `context._currentFrustum*` reads null) and falling through to the stale static slot-0 bind group — Batch 173's per-slice projection never actually bound. The ONE provably-shared object is `uniformState` (the loop's per-slice `currentFrustum` DOES reach the classifier through `frameState.context.uniformState`; JS check: `s.context.uniformState === s._frameState.context.uniformState` is `true`, and `uniformState._logDepthEncodeNearFar` reads `[0.1, 1e10]`). Fix in progress: stash the encode frustum + slice index on `uniformState`; rewrite the resolver to read `frameState.context.uniformState` for invProj/near-far/encode/index. The JS-side value is now confirmed correct on the object the classifier reads.
 
-  2. **SYSTEMIC group-2 uniform `.zw`→`.xy` aliasing (THE ROOT — partially worked around):** an exhaustive sentinel sweep proved the real bug. Hardcoding `writeFrustumState` to write `frustum = (11, 22, 33, 44)` and reading back in the shader: `frustum.x` reads `11` (correct) but **`frustum.z` reads `11` = `frustum.x`'s value** — i.e. the group-2 uniform `vec4` reads as `(x, y, x, y)`; `.zw` mirror `.xy`. This reproduced with the struct field FIRST (bytes 0-15) and SECOND (bytes 64-79), so it is NOT a byte-offset cap — it is specific to how the **group-2 (`fstate`, late-bound via the bind-group resolver) `vec4` uniform** is read. Critically, the globe's **group-0** `camera.logDepth.z` (a `vec4`) reads correctly, so `.zw` aliasing is **not** universal — only group 2. **Workaround that helped:** splitting the encode `vec4` into two `vec2` fields (`perSlice: vec2`, `encode: vec2`) — `vec2` has no `.zw` so the scalar encode now reads correctly. **But the `mat4x4 invProj` is 4 `vec4` columns** — if each column's `.zw` mirrors `.xy`, rows 2–3 alias rows 0–1 → **degenerate `invProj`**. Probe confirms: after the encode is delivered correctly, `windowToEye` still returns a **constant `ec`** across the whole polygon (`fract(ec.x)` uniform, `length(ec)≈4000`) → flat UV. The `invProj` corruption (and/or `perSlice` being the full frustum so `windowZ≈1.0` degenerates) is the live blocker.
+2. **SYSTEMIC group-2 uniform `.zw`→`.xy` aliasing (THE ROOT — partially worked around):** an exhaustive sentinel sweep proved the real bug. Hardcoding `writeFrustumState` to write `frustum = (11, 22, 33, 44)` and reading back in the shader: `frustum.x` reads `11` (correct) but **`frustum.z` reads `11` = `frustum.x`'s value** — i.e. the group-2 uniform `vec4` reads as `(x, y, x, y)`; `.zw` mirror `.xy`. This reproduced with the struct field FIRST (bytes 0-15) and SECOND (bytes 64-79), so it is NOT a byte-offset cap — it is specific to how the **group-2 (`fstate`, late-bound via the bind-group resolver) `vec4` uniform** is read. Critically, the globe's **group-0** `camera.logDepth.z` (a `vec4`) reads correctly, so `.zw` aliasing is **not** universal — only group 2. **Workaround that helped:** splitting the encode `vec4` into two `vec2` fields (`perSlice: vec2`, `encode: vec2`) — `vec2` has no `.zw` so the scalar encode now reads correctly. **But the `mat4x4 invProj` is 4 `vec4` columns** — if each column's `.zw` mirrors `.xy`, rows 2–3 alias rows 0–1 → **degenerate `invProj`**. Probe confirms: after the encode is delivered correctly, `windowToEye` still returns a **constant `ec`** across the whole polygon (`fract(ec.x)` uniform, `length(ec)≈4000`) → flat UV. The `invProj` corruption (and/or `perSlice` being the full frustum so `windowZ≈1.0` degenerates) is the live blocker.
 
-  3. **Encode DELIVERY solved (Link-4a):** the encode now reaches the classifier — `WebGPUGlobeSurfaceCameraUB` stashes `uniformState._logDepthEncodeNearFar = [ldNear, ldFar]` at scene-update (full frustum, before the classifier's command-build), and the classifier's static fallback reads it. Probe shows `fstate.encode.y` ≈ the globe's `currentFrustum.y` (~5e8, ORANGE bucket) — and since the globe ENCODES with that same value, encode==decode now match (math: globe `0.637` with `[0.1, 5e8]` → classifier decodes → 350000 m, correct). The resolver (`bindGroupResolvers[2]`) is **NOT invoked** for the color draw (sentinel proved the static slot 0 is what binds) — so per-slice `invProj`/`perSlice` never bind; only the static fallback's single command-build snapshot does.
+3. **Encode DELIVERY solved (Link-4a):** the encode now reaches the classifier — `WebGPUGlobeSurfaceCameraUB` stashes `uniformState._logDepthEncodeNearFar = [ldNear, ldFar]` at scene-update (full frustum, before the classifier's command-build), and the classifier's static fallback reads it. Probe shows `fstate.encode.y` ≈ the globe's `currentFrustum.y` (~5e8, ORANGE bucket) — and since the globe ENCODES with that same value, encode==decode now match (math: globe `0.637` with `[0.1, 5e8]` → classifier decodes → 350000 m, correct). The resolver (`bindGroupResolvers[2]`) is **NOT invoked** for the color draw (sentinel proved the static slot 0 is what binds) — so per-slice `invProj`/`perSlice` never bind; only the static fallback's single command-build snapshot does.
 
 **Next-session entry points for Link 4:**
-  - **Root-cause the group-2 `.zw`→`.xy` aliasing.** Compare the group-2 bind-group/buffer/BGL setup against a working group-0 `vec4`. Suspects: `WebGPUBuffer.createUniformBuffer` size/usage for the `frustumStateUBOs`, the `makeBindGroupLayout`/`uniformBuffer(0, Stage.VERTEX_FRAGMENT)` (no `minBindingSize`), or the late-bind path. Consider reading actual GPU bytes via `mapAsync` on a COPY of the bound buffer to confirm the buffer content vs the shader read.
-  - **Why is `bindGroupResolvers[2]` not invoked** for the `dsColorFS` color draw (it IS set on `sharedDrawArgs`)? Trace `WebGPUDrawCommand.execute` for the color command specifically.
-  - If the aliasing can't be root-caused quickly, declare `invProj` as a struct of **four `vec2` pairs** (or split rows) to dodge the `.zw` lanes, mirroring the `vec2` encode workaround.
 
-*Current tree state:* all conceptual fixes landed + inert (master switch `_logDepthWriteEnabled` defaults FALSE); WebGPU OFF unchanged (0 device errors); WebGPU ON flat (solid-red, full coverage) pending Link-4 `invProj`/reconstruction. `fstate` struct is now `perSlice: vec2, encode: vec2, invProj: mat4x4`. Globe stashes encode on `uniformState`. All temp diagnostics + sentinels removed; PNGs read (solid red, no stripes — confirmed flat).
+- **Root-cause the group-2 `.zw`→`.xy` aliasing.** Compare the group-2 bind-group/buffer/BGL setup against a working group-0 `vec4`. Suspects: `WebGPUBuffer.createUniformBuffer` size/usage for the `frustumStateUBOs`, the `makeBindGroupLayout`/`uniformBuffer(0, Stage.VERTEX_FRAGMENT)` (no `minBindingSize`), or the late-bind path. Consider reading actual GPU bytes via `mapAsync` on a COPY of the bound buffer to confirm the buffer content vs the shader read.
+- **Why is `bindGroupResolvers[2]` not invoked** for the `dsColorFS` color draw (it IS set on `sharedDrawArgs`)? Trace `WebGPUDrawCommand.execute` for the color command specifically.
+- If the aliasing can't be root-caused quickly, declare `invProj` as a struct of **four `vec2` pairs** (or split rows) to dodge the `.zw` lanes, mirroring the `vec2` encode workaround.
+
+_Current tree state:_ all conceptual fixes landed + inert (master switch `_logDepthWriteEnabled` defaults FALSE); WebGPU OFF unchanged (0 device errors); WebGPU ON flat (solid-red, full coverage) pending Link-4 `invProj`/reconstruction. `fstate` struct is now `perSlice: vec2, encode: vec2, invProj: mat4x4`. Globe stashes encode on `uniformState`. All temp diagnostics + sentinels removed; PNGs read (solid red, no stripes — confirmed flat).
 
 ### Methodology that worked (worth reusing)
 
@@ -12153,6 +12437,7 @@ The U-struct reorder was implemented (struct + `packUniforms` + `packExtents` of
 `u.invProj` = `Matrix4.pack(uniformState.inverseProjection, …)` and `fstate.invProj` = the same `uniformState.inverseProjection` (static fallback) — BOTH degenerate, so `windowToEye` returns a constant `ec` → constant UV → flat, regardless of the encode/decode being correct. This is **pre-existing** (the reorder only moved the offset; the value was always ~zero) and **independent** of the Dawn 512 bug and of log depth.
 
 **So `NEW-GROUNDPRIM-TEXTURED-MATERIALS` is a WIP feature with a CHAIN of distinct defects, now all isolated:**
+
 1. ✅ Dawn 512-byte uniform-vec4 `.zw` bug → corrupts `extentMode`/`invView`/`frustum` (FIXED: U-struct reorder).
 2. ✅ Globe log-depth producer + volume per-vertex log z + encode delivery via the shared `uniformState` (Links 1–4a — done, inert behind the master switch).
 3. ⛔ **NEXT BLOCKER: `uniformState.inverseProjection` is ~zero at the classifier's command-build / FR-update time** → degenerate `invProj` → constant `ec` → flat UV. Next step: instrument WHERE/WHEN the classifier reads `inverseProjection` (is the projection set on `uniformState` when the GroundPrimitive FR packs its UB, or does it run before `updateFrustum`/`setProjection`?), and deliver a valid inverse projection (e.g., capture it on the shared `uniformState` like the encode stash, or pack it at a point where the projection is live).
@@ -12163,9 +12448,10 @@ The U-struct reorder was implemented (struct + `packUniforms` + `packExtents` of
 ### UPDATE 2 — invProj now computed from live projection (stale-cache fix), but `ec` STILL constant
 
 `uniformState.inverseProjection` reads ~0 in the shader at the classifier's FR pack time though its JS post-render value is valid `[0.577, 0.433, 0, 10]` — a stale lazy-cache. Fix applied: `packUniforms` now computes `Matrix4.inverse(uniformState.projection, …)` (projection IS live at pack time — the volume's `mvpRTE` uses it) instead of reading the stale `inverseProjection`. This is a correct defensive fix (keep it). **However `ec` (the reconstructed eye position) is STILL constant across the polygon**, so the flat textured UV persists. With a valid `invProj` and a varying `ndc` (the depth-sample `screenUV` from the same `u.viewport.zw` works), `windowToEye` should produce a varying `ec` — it does not. The remaining constancy is unexplained after extensive probing; candidates for the next session:
-  - Instrument `ndc`, `windowZ`, and `q` separately inside `windowToEye` (sentinel each) — is `ndc` actually varying in the FS, or is `i.pos.xy` / `u.viewport.zw` off?
-  - The infinite-far projection makes `windowZ ≈ 0.9999997` (surface ~at the far plane); verify the WebGPU [0,1]-clip `eye.w` override reconstruction is numerically valid there (it works in WebGL with [-1,1] NDC — the [0,1] port may need the viewport-z remap `czm_screenToEyeCoordinates` does).
-  - Confirm the material path (not the flat-color `matType==0` fast path) is the one producing the on-screen pixels in the SETTLE probe (the variance has been byte-identical across every windowToEye/invProj change — suspicious; verify `u.materialMeta.x` reads `1` post-reorder).
+
+- Instrument `ndc`, `windowZ`, and `q` separately inside `windowToEye` (sentinel each) — is `ndc` actually varying in the FS, or is `i.pos.xy` / `u.viewport.zw` off?
+- The infinite-far projection makes `windowZ ≈ 0.9999997` (surface ~at the far plane); verify the WebGPU [0,1]-clip `eye.w` override reconstruction is numerically valid there (it works in WebGL with [-1,1] NDC — the [0,1] port may need the viewport-z remap `czm_screenToEyeCoordinates` does).
+- Confirm the material path (not the flat-color `matType==0` fast path) is the one producing the on-screen pixels in the SETTLE probe (the variance has been byte-identical across every windowToEye/invProj change — suspicious; verify `u.materialMeta.x` reads `1` post-reorder).
 
 **Net for this marathon:** the Dawn 512-byte uniform-vec4 bug was found, verified (mapAsync + boundary probe), documented, and fixed (U-struct reorder) — a real, permanent correctness fix that unblocks ALL the >512 material fields. The log-depth producer/consumer chain (Links 1–4a) is real, correct, and inert behind the master switch. Two further defects are isolated (stale invProj cache — fixed; constant-`ec` reconstruction — open). The textured-material classifier (`NEW-GROUNDPRIM-TEXTURED-MATERIALS`) remains WIP with the constant-`ec` reconstruction as the live blocker.
 
@@ -12174,7 +12460,7 @@ The U-struct reorder was implemented (struct + `packUniforms` + `packExtents` of
 ### Batch 184 — VERIFIED root cause of the flat textured-material classifier (post-commit, switch OFF)
 
 The prior Batch 184 entry listed the constant-`ec` reconstruction as an
-*unexplained* open blocker. It is now empirically pinned down (probes:
+_unexplained_ open blocker. It is now empirically pinned down (probes:
 `probe-classifier-frustum-count.mjs` + a projection-matrix readback):
 
 - At the textured-probe view (350 km nadir), the scene splits into **2 frustum
@@ -12293,7 +12579,7 @@ C-R9 b3dm investigation: not b3dm-specific, the whole WebGPU pick path was dead.
 end-to-end PICKDIAG instrumentation, since removed):**
 
 1. **No command encoder during pick.** Pick runs `pickBegin → updateAndExecuteCommands
-   → pickEnd`, never `render()→beginFrame()`, so `context._currentCommandEncoder`
+→ pickEnd`, never `render()→beginFrame()`, so `context._currentCommandEncoder`
    was null → `executePickPass` early-returned, rendering nothing. Added
    `WebGPUContext.beginPickFrame()` (creates the off-screen pick encoder +
    uniform-allocator page); `pickEnd→endFrame()` submits it.
@@ -12395,6 +12681,7 @@ edge of the canvas (nonBlackPct ~3.6%). Columbus View (mode 1) and 3D worked.
 `Renderer/WebGPU/WebGPUSceneRendererPassRedirect.ts`.
 
 **Prior diagnoses (both DISPROVEN at runtime — recorded so they aren't re-tried):**
+
 - The multi-agent workflow's "missing 2D bounding volume" theory: attaching the
   WebGL planar BV fixed frustum binning but NOT the blank (WebGL also smears
   tiles across all bands and renders fine). Reverted.
@@ -12420,6 +12707,7 @@ scene-FB pass viewport to the FULL canvas, ignoring the per-half
 `passState.viewport`, so neither half was confined to its sub-rect either.)
 
 **Fix — accumulate both halves into the scene FB, blit once:**
+
 - `executeCommandsInViewport` derives two per-call flags: `_exec2DSceneFbLoad`
   (= `!firstViewport`, true on the 2nd half) and `_exec2DDeferComposite`
   (= split && `firstViewport`, true on the 1st half). `execute2DViewportCommands`
@@ -12590,6 +12878,7 @@ scene mode (3D/2D/CV). WebGL renders them. Full writeup +
 root-cause hypothesis: DEFERRED_WORK.md → "WEBGPU-BILLBOARD-POINT-LABEL-NO-RENDER".
 
 **Investigation (so the next session doesn't re-run it):**
+
 - Reproducers: `Tools/visual-regression/probe-collections-2dcv-morph.mjs` (raw
   primitive collections), `probe-collections-entity.mjs` (Entity API). Both: WebGPU
   billboard/point/label = 0 colored px vs hundreds on WebGL; PNGs read directly.
@@ -12692,7 +12981,7 @@ far-surface-default fails (bug 2, shared).
 After bugs 1+3, labels were STILL 0 even at close camera in 3D (`probe-collections-closeup.mjs`
 → label 0). Root cause: `LabelCollection.update()` delegates glyph rendering to the dedicated
 SDF renderer (`WebGPULabelRenderer`) and **returns before calling `glyphBillboardCollection.update()`**.
-That early return skipped the billboard *shared scene-logic prologue* — which (a) schedules
+That early return skipped the billboard _shared scene-logic prologue_ — which (a) schedules
 the texture-atlas GPU upload via `frameState.afterRender` and (b) runs `updateMode` →
 `_baseVolume`. So the glyph atlas `_webgpuTexture` was never built (the SDF pass sampled the
 1×1 placeholder → `smoothstep` alpha 0 → discard every fragment) AND the glyph draw command
@@ -12716,6 +13005,7 @@ All three visible in the WebGPU PNG (lime X, yellow point, magenta billboard) ma
 WebGL layout.
 
 **Still open (documented):**
+
 - **Bug 2 (far-surface depth)** — at 1.5 Mm, surface markers without `disableDepthTestDistance`
   are occluded by the globe (linear vs log depth). Shared by all three; needs WebGPU log-depth.
 - **Bug 5 (2D / COLUMBUS_VIEW)** — `probe-collections-2dcv-morph.mjs`: all three = 0 px on
@@ -12727,8 +13017,8 @@ WebGL layout.
   instance-quad sizing. Cosmetic; refine after 2D/CV.
 
 **Lesson (extends Batch 218):** a delegating wrapper inherits its delegate's prologue too.
-`LabelCollection` replaced only the billboard *draw* with the SDF renderer but still needed
-the billboard *shared scene logic* (atlas upload + BV) to run for its glyph collection. The
+`LabelCollection` replaced only the billboard _draw_ with the SDF renderer but still needed
+the billboard _shared scene logic_ (atlas upload + BV) to run for its glyph collection. The
 early-return that skipped `glyphCollection.update()` silently dropped both side effects.
 
 ---
@@ -12836,8 +13126,9 @@ feature. Everything orbital (element lane layout, circular-orbit WGSL kernel, LE
 catalog generation) moved wholly into the "WebGPU Orbital Catalog" Sandcastle + the probe.
 
 **What changed:**
+
 - NEW `Scene/ComputeInstanceCollection.js` — generic collection: `{kernel, floatsPerInstance,
-  count?, epoch?, show?}`; flat Float32Array param lanes (layout is the USER's business);
+count?, epoch?, show?}`; flat Float32Array param lanes (layout is the USER's business);
   loud `DeveloperError` (all builds) when the kernel doesn't define `csm_computeInstance`;
   kept the Batch-230 dirty-consume + sim-time-before-FR-branch logic verbatim.
   `OrbitalCatalogCollection.js` DELETED (unpublished; the Sandcastle was the only consumer).
@@ -12866,8 +13157,7 @@ change, 0 errors). `npx tsc --noEmit` clean; engine grep for orbital domain iden
 (raan/meanMotion/semiMajor/inclination + Orbital symbols) returns only rename-history comments
 and pre-existing upstream uses (EllipseGeometry semiMajorAxis, "orbital altitude" prose).
 
-**Files:** +`Scene/ComputeInstanceCollection.js`, +`Renderer/WebGPU/WebGPUComputeInstanceRenderer.ts`,
-+`Shaders/WebGPU/Compute/ComputeInstanceScaffold.wgsl`, +`Compute/ComputeInstanceRender.wgsl`,
+**Files:** +`Scene/ComputeInstanceCollection.js`, +`Renderer/WebGPU/WebGPUComputeInstanceRenderer.ts`, +`Shaders/WebGPU/Compute/ComputeInstanceScaffold.wgsl`, +`Compute/ComputeInstanceRender.wgsl`,
 −`Scene/OrbitalCatalogCollection.js`, −`Renderer/WebGPU/WebGPUOrbitalCatalogRenderer.ts`,
 −`Compute/OrbitalPropagate.wgsl`, −`Compute/OrbitalCatalogRender.wgsl`;
 `FeatureRendererKey.js`, `WebGPUFeatureRenderers.ts`, `WebGPUShaderDefines.ts`,
@@ -12883,16 +13173,17 @@ collection now uploads NOTHING per frame; a sparse point edit uploads only the c
 byte ranges.
 
 **Point half:** the whole-collection pack loop extracted into `packPointInstance(out, off, point)`
-+ `isPointInstance` (= `defined` — hidden points KEEP their slot because `_show` is packed into the
-record (float 15) and the shader collapses hidden quads, so a `show` toggle is a partial write,
-never a slot shift; only holes pending compaction lack slots, and removal always arrives with
-`_createVertexArray`). The manager subsumes the former `needsRebuild` gate. `forceFullRebuild` =
-pre-consume `_createVertexArray` | defines rotation | sceneMode change | MORPHING (no atlas guid —
-points sample no texture). Ordering is load-bearing: dirty list
-(`_pointPrimitivesToUpdate[0.._pointPrimitivesToUpdateIndex)`) is captured + synced BEFORE
-`_consumeDirtyState()` resets the index. The colorCommand is recreated every frame (cheap object)
-so defines/blend-option/visibleCount rotation always lands; the velocity command now reads the
-manager's slot-aligned prev mirror; the pick path is unchanged (full pick build on pick frames).
+
+- `isPointInstance` (= `defined` — hidden points KEEP their slot because `_show` is packed into the
+  record (float 15) and the shader collapses hidden quads, so a `show` toggle is a partial write,
+  never a slot shift; only holes pending compaction lack slots, and removal always arrives with
+  `_createVertexArray`). The manager subsumes the former `needsRebuild` gate. `forceFullRebuild` =
+  pre-consume `_createVertexArray` | defines rotation | sceneMode change | MORPHING (no atlas guid —
+  points sample no texture). Ordering is load-bearing: dirty list
+  (`_pointPrimitivesToUpdate[0.._pointPrimitivesToUpdateIndex)`) is captured + synced BEFORE
+  `_consumeDirtyState()` resets the index. The colorCommand is recreated every frame (cheap object)
+  so defines/blend-option/visibleCount rotation always lands; the velocity command now reads the
+  manager's slot-aligned prev mirror; the pick path is unchanged (full pick build on pick frames).
 
 **Label half — deliberately full-rebuild-on-ANY-dirty:** `buildSDFInstanceData` extracted into
 `packSDFGlyphInstance` + `isGlyphVisible` (`defined && show` — spare glyph billboards parked by
@@ -12956,8 +13247,7 @@ frames after the edit → 0 further rebuilds (instance-buffer identity stable ov
 probe-polyline-cloud-consume.mjs PASS (consume parity intact: 0 re-touch/frame, queues drained,
 polylines render 1730 cyan px, 0 errors). `npx gulp build` + `npx tsc --noEmit` clean.
 
-**Files:** `Renderer/WebGPU/WebGPUCloudRenderer.ts`, `Scene/CloudCollection.js` (JSDoc NOTE only),
-+`Tools/visual-regression/probe-cloud-property-edit.mjs`, DEFERRED_WORK / DEBUGGING_GUIDE docs.
+**Files:** `Renderer/WebGPU/WebGPUCloudRenderer.ts`, `Scene/CloudCollection.js` (JSDoc NOTE only), +`Tools/visual-regression/probe-cloud-property-edit.mjs`, DEFERRED_WORK / DEBUGGING_GUIDE docs.
 
 ## Batch 234 — Canonical `frameState.taaEnabled` activates ALL dormant velocity gates + TAA→MSAA=1 coupling (NEW-COLLECTIONS-TAA-GATE-DORMANT) (2026-06-12)
 
@@ -12972,6 +13262,7 @@ frame state. Found in Batch 229, confirmed by audit: the only `taaEnabled` defin
 SceneRenderer / post-process stage sync.
 
 **Fix (one canonical flag, all gates switched):**
+
 - `Scene.updateFrameState` publishes `frameState.taaEnabled = this.taaEnabled === true` each frame
   (backend-agnostic — WebGL ignores it). Property declared in `FrameState.js` and on
   `CesiumFrameState` (cesium-js-types.d.ts) so the TS renderers read it without casts.
@@ -12993,6 +13284,7 @@ each toggle, restoring the user's MSAA when TAA turns off.
 **Verification (Principle 8):** NEW `probe-taa-velocity-emission.mjs` — 40 moving billboards +
 40 moving points (every primitive repositioned every frame as an exact function of the frame
 counter), command introspection inside `scene.postRender`, full OFF→ON→OFF cycle:
+
 - TAA OFF (25f): billboard + point color commands found, NO `velocityCommand`, scene-FB velocity
   texture unallocated, msaa=4 → OK.
 - TAA ON (60 moving frames): `velocityCommand` attached on BOTH, 2 vertex streams with the
@@ -13002,8 +13294,8 @@ counter), command introspection inside `scene.postRender`, full OFF→ON→OFF c
   pipelines** → OK.
 - TAA OFF (10f): commands detach, velocity texture freed by the msaa-toggle FB recreate, msaa=4
   → OK.
-Regression: probe-billboard-partial-write, probe-point-label-partial-write, probe-orbital-catalog,
-probe-compute-instance-generic all PASS. `npx gulp build` + `npx tsc --noEmit` clean.
+  Regression: probe-billboard-partial-write, probe-point-label-partial-write, probe-orbital-catalog,
+  probe-compute-instance-generic all PASS. `npx gulp build` + `npx tsc --noEmit` clean.
 
 **Surfaced follow-up (tracked, Principle 9):** the TAA RESOLVE stage is still dormant —
 `WebGPUPostProcessPipeline.addTAA()` has ZERO callers, so `_taaEffect` is null,
@@ -13014,8 +13306,7 @@ HIGH) — next concrete step is the lazy `addTAA` + a first-activation probe for
 
 **Files:** `Scene/Scene.js`, `Scene/FrameState.js`, `Renderer/WebGPU/cesium-js-types.d.ts`,
 `Renderer/WebGPU/WebGPUSceneRenderer.ts`, `Renderer/WebGPU/WebGPU{Billboard,Label,PointPrimitive,
-Polyline}Renderer.js`, `Renderer/WebGPU/WebGPU{Cloud,PointCloud,Voxel,GaussianSplat}Renderer.ts`,
-+`Tools/visual-regression/probe-taa-velocity-emission.mjs`, DEFERRED_WORK / FEATURE_INVENTORY /
+Polyline}Renderer.js`, `Renderer/WebGPU/WebGPU{Cloud,PointCloud,Voxel,GaussianSplat}Renderer.ts`, +`Tools/visual-regression/probe-taa-velocity-emission.mjs`, DEFERRED_WORK / FEATURE_INVENTORY /
 DEBUGGING_GUIDE docs.
 
 ## Batch 235 — Compute-instance system: user-contract bounding volume + TAA prev-position ping-pong velocity (2026-06-12)
@@ -13030,7 +13321,7 @@ engine cannot derive a BV — so the bound is a USER contract: new documented
 produce fits in this sphere", cloned on assignment, `undefined` keeps the historical no-cull
 behavior). The renderer refreshes `command.boundingVolume` + `command.cull` from it every frame.
 
-*Measured side effect (expected, an improvement):* the orbital probe's magenta count dropped
+_Measured side effect (expected, an improvement):_ the orbital probe's magenta count dropped
 15286 → 14156 px when the BV landed. Diagnosed with a temp frustum probe: the scene's computed
 frusta are IDENTICAL (`[0.1,1e8],[1e8,1e10]`), but a no-BV command bins into BOTH frusta (drawn
 2×, alpha-blend applied twice at dot edges) while the BV command (max distance 7.9e7 < 1e8) bins
@@ -13054,6 +13345,7 @@ needed), and a collection that never sees TAA never allocates any of it. Count c
 both buffers and restart on the primary.
 
 **Verification (Principle 8):**
+
 - `probe-compute-instance-generic.mjs` extended with three assertions: (D) BV on command —
   `boundingVolume.radius === 4.4e7`, `cull === true`; (E) TAA ON 12f — `velocityCommand`
   attached, instanceCount 400, ping-pong partner allocated; (F) TAA OFF 6f — detached. Full run
@@ -13112,7 +13404,8 @@ DEFERRED_WORK (NEW-COLLECTION-RETOUCH-PROBE ✅ SHIPPED) / DEBUGGING_GUIDE (prob
 ## Batch 237 — Upstream imagery-layers guard + modernization-regression audit closes with a live Resource.parseUrl fix (2026-06-12)
 
 **Scope:** FORK_DRIFT_ANALYSIS_2026-06-11.md fix-forward items 1+2 (NEW-UPSTREAM-IMAGERYLAYERS-EMPTY-GUARD
-+ NEW-FORK-MODERNIZATION-REGRESSIONS). Renderer-agnostic — affects WebGL AND WebGPU identically.
+
+- NEW-FORK-MODERNIZATION-REGRESSIONS). Renderer-agnostic — affects WebGL AND WebGPU identically.
 
 ### BUG-237.0 — empty imageryLayers array wrongly triggered ImageryPipelineStage (upstream port)
 
@@ -13160,8 +13453,7 @@ imports engine source directly), 18 checks across the four items against upstrea
 (14105/14445 magenta px, 186.0% mask change, 0 errors — exercises viewer boot, i.e. the parseUrl
 asset-fetch path end-to-end); probe-compute-instance-generic.mjs PASS (6287/6406 px, BV+TAA OK).
 
-**Files:** `ModelRuntimePrimitive.js`, `Resource.js`, `ModelRuntimePrimitiveSpec.js`, `ResourceSpec.js`,
-+`Tools/upstream-regression-check.mjs`, FORK_DRIFT_ANALYSIS / DEFERRED_WORK docs.
+**Files:** `ModelRuntimePrimitive.js`, `Resource.js`, `ModelRuntimePrimitiveSpec.js`, `ResourceSpec.js`, +`Tools/upstream-regression-check.mjs`, FORK_DRIFT_ANALYSIS / DEFERRED_WORK docs.
 
 ## Batch 238 — Upstream #13433 port: pickModel instance composition + ModelReader.octDecode arg order (2026-06-12)
 
@@ -13229,8 +13521,7 @@ did not adopt).
 **Regression:** `npx tsc --noEmit` clean; `gulp build` green; probe-pickmodel-instanced.mjs PASS (all
 sections); probe-orbital-catalog.mjs + probe-compute-instance-generic.mjs PASS (see commit).
 
-**Files:** `pickModel.js`, `ModelReader.js`, `InstancingPipelineStage.js`,
-+`Tools/visual-regression/probe-pickmodel-instanced.mjs`, `Tools/upstream-regression-check.mjs` [5],
+**Files:** `pickModel.js`, `ModelReader.js`, `InstancingPipelineStage.js`, +`Tools/visual-regression/probe-pickmodel-instanced.mjs`, `Tools/upstream-regression-check.mjs` [5],
 FORK_DRIFT_ANALYSIS / DEFERRED_WORK docs.
 
 ## Batch 239 — Scaffolding disposition: ground-atmosphere renderer DELETED (superseded), WebGPUDerivedCommand KEPT (re-documented as live scaffolding) (2026-06-12)
@@ -13606,6 +13897,7 @@ hosted run is the true test for the browser-suite steps that cannot run on this 
 `gulp buildTs` exit 0 (was 46 jsdoc ERRORs + 15→295→39→1 tsc errors across the layers); `npm run make-zip`
 exit 0; `node -e require("./")` + dev/prod `Specs/test.cjs` pass; variant webgl-only smoke PASS with NO
 pre-running server (CI condition); probe-collections-regression + probe-globe-bindgroup-cache green.
+
 ## Batch 244 — TAA resolve goes live: lazy-add the missing consumer (NEW-TAA-EFFECT-NEVER-ADDED) (2026-06-12)
 
 **Symptom:** `scene.taaEnabled = true` cost the velocity passes (Batch 234/235) and the MSAA=1
@@ -13732,11 +14024,12 @@ never rendered; the dual + webgpu-only variant smokes could not run on hosted CI
 
 **Root cause:** the per-stage sampled-texture limit counts the TOTAL across ALL bind-group layouts
 in the pipeline layout. The globe's fragment stage binds 16 imagery textures (group 1, Batch 58)
-+ 4 in group 2 (water mask, ocean normal, material image, material heights) + 11 in the shared
-effects BGL (shadow depth, clipping, polygon SDF, 2× atmosphere LUT, CSM cascade array, 4× edge/
-globe-depth, point-light cube) = 31. The Batch 58 comment ("minimum-guaranteed ... is 16 so this
-is safe") sized ONLY group 1 against the floor. `WebGPUDevicePool`'s adaptive opt-in (to 64) can
-only raise limits the adapter actually OFFERS — a no-op at exactly-spec-floor adapters.
+
+- 4 in group 2 (water mask, ocean normal, material image, material heights) + 11 in the shared
+  effects BGL (shadow depth, clipping, polygon SDF, 2× atmosphere LUT, CSM cascade array, 4× edge/
+  globe-depth, point-light cube) = 31. The Batch 58 comment ("minimum-guaranteed ... is 16 so this
+  is safe") sized ONLY group 1 against the floor. `WebGPUDevicePool`'s adaptive opt-in (to 64) can
+  only raise limits the adapter actually OFFERS — a no-op at exactly-spec-floor adapters.
 
 **Fix — per-device reduced imagery layout (binary, one define bit):**
 
@@ -13851,6 +14144,7 @@ resolution all delegate to `resolveVariantPipeline`. Cache name changed
 `Billboard pick pipeline [...]` → `Billboard pipeline [...]::pick` (cache-key-only).
 
 **Verification (probe-first):**
+
 - NEW `Tools/visual-regression/probe-billboard-pick.mjs` — pickAsync hit at a
   billboard's center + miss control + repeatability + pipeline-cache name hygiene
   (a `::pick` name exists post-change, ZERO duplicate descriptor names) + 0 errors.
@@ -13948,7 +14242,7 @@ Two bugs caught by running the FULL standing-gate matrix against the post-log-de
 
 ## Batch 255 — FQ-2: pickModelSpec instanced test is meaningless under the WebGL stub (Batch 238 fallout) (2026-06-12)
 
-**Bug 255.1 — `Scene/Model/pickModel` "returns position of intersection with instanced model" fails under `--webgl-stub`** (`Expected (0, 1.5, -1.5000000000000888) to equal epsilon (0, -0.5, 0.5), 1e-12` — drives release-tests failure 57 / coverage 72). This is a **test-environment regression, not a runtime bug**: the source (`pickModel.js`) is correct and stays untouched. The finding (FQ-2) proposed updating the expected value to the CI-reported `(0, 1.5, -1.5)`, but that value is a **WebGL-stub artifact**, not the post-#13433 pick value — adopting it would have flipped the failure onto the *non-stub* `test` job. **Root cause:** `pickModel` reads instance transforms back from the GPU instancing buffer via `Buffer.getBufferData` → `gl.getBufferSubData` (gated on `frameState.context.webgl2`, true on a real Edge WebGL2 context even under the stub). The WebGL stub no-ops `getBufferSubData`, so `transformsTypedArray` stays zero-filled: the per-instance `else` branch (the line Batch 238 / #13433 flipped from `transform * computedModelMatrix` to `computedModelMatrix * transform`) composes against zero matrices and the pick lands on the un-instanced model at a meaningless `(0, 1.5, -1.5)`. Pre-Batch-238, the *old* composition order produced a *different* garbage value under the stub that happened to coincide with the real `(0, -0.5, 0.5)`, so the spec passed under the stub by luck; the #13433 flip broke that coincidence. **Empirically confirmed:** non-stub run prints `PICKMODEL_INSTANCED_ACTUAL=0,-0.5,0.4999…` (PASS against the existing expected); `--webgl-stub` run prints `0,1.5,-1.5000…` (FAIL). Only the instanced test diverges between stub/non-stub — the interleaved test (also a `getBufferData` reader) passes both, because its vertex/index typed arrays are CPU-resident.
+**Bug 255.1 — `Scene/Model/pickModel` "returns position of intersection with instanced model" fails under `--webgl-stub`** (`Expected (0, 1.5, -1.5000000000000888) to equal epsilon (0, -0.5, 0.5), 1e-12` — drives release-tests failure 57 / coverage 72). This is a **test-environment regression, not a runtime bug**: the source (`pickModel.js`) is correct and stays untouched. The finding (FQ-2) proposed updating the expected value to the CI-reported `(0, 1.5, -1.5)`, but that value is a **WebGL-stub artifact**, not the post-#13433 pick value — adopting it would have flipped the failure onto the _non-stub_ `test` job. **Root cause:** `pickModel` reads instance transforms back from the GPU instancing buffer via `Buffer.getBufferData` → `gl.getBufferSubData` (gated on `frameState.context.webgl2`, true on a real Edge WebGL2 context even under the stub). The WebGL stub no-ops `getBufferSubData`, so `transformsTypedArray` stays zero-filled: the per-instance `else` branch (the line Batch 238 / #13433 flipped from `transform * computedModelMatrix` to `computedModelMatrix * transform`) composes against zero matrices and the pick lands on the un-instanced model at a meaningless `(0, 1.5, -1.5)`. Pre-Batch-238, the _old_ composition order produced a _different_ garbage value under the stub that happened to coincide with the real `(0, -0.5, 0.5)`, so the spec passed under the stub by luck; the #13433 flip broke that coincidence. **Empirically confirmed:** non-stub run prints `PICKMODEL_INSTANCED_ACTUAL=0,-0.5,0.4999…` (PASS against the existing expected); `--webgl-stub` run prints `0,1.5,-1.5000…` (FAIL). Only the instanced test diverges between stub/non-stub — the interleaved test (also a `getBufferData` reader) passes both, because its vertex/index typed arrays are CPU-resident.
 
 **Fix (spec-only, mirrors the established repo convention):** gate the instanced test on the WebGL stub — `const webglStub = !!window.webglStub;` at describe scope + `if (webglStub) { return; }` at the top of the test, exactly as `InstancingPipelineStageSpec` ("The WebGL stub doesn't support UNSIGNED_INT index buffers") and `ModelSpec` already do for buffer-readback-dependent cases. The expected value stays the real-WebGL2 `(0, -0.5, 0.5)` (the source flip is the intended #13433 fix, separately verified GREEN by `probe-pickmodel-instanced.mjs`). **`pickModel.js` is NOT touched** — reverting the source order would re-break the rendered-instance pick. The upstream v1.142 spec expects `(0.5, -2, -2)`, which differs from our fork because the fork deliberately did NOT adopt the `ModelReader.forEachPrimitive` refactor half of #13433 (tracked alongside NEW-UPSTREAM-PICKMODEL-13433); that divergence is why the upstream expected value cannot be copied directly and why the stub readback semantics matter here.
 
@@ -14030,9 +14324,9 @@ Two bugs caught by running the FULL standing-gate matrix against the post-log-de
 
 **Fix — the established LOG-DEPTH RECIPE applied across 42 shaders.** Three structural families, each handled by a one-shot codegen pass (`Tools/apply-logdepth-{matlit,flatbasic,pbr}.mjs`):
 
-- **Mat*Lit (19)** — `clipPosition` builtin + `FragOutput` struct return. Byte-identical to the PrimitivePhongColor template: `v_logDepth` varying (@location 7), `logDepth: vec4` on the LIT CameraUniforms tail, inline `csm_vertexLogDepth`/`csm_updatePositionDepth`/`csm_writeLogDepth` + `g_fragLogDepth` private, VS computes the varying + clamps clip-z, `@builtin(frag_depth)` added to `FragOutput`, FS writes it at the lone `return mrtOut;`.
+- **Mat\*Lit (19)** — `clipPosition` builtin + `FragOutput` struct return. Byte-identical to the PrimitivePhongColor template: `v_logDepth` varying (@location 7), `logDepth: vec4` on the LIT CameraUniforms tail, inline `csm_vertexLogDepth`/`csm_updatePositionDepth`/`csm_writeLogDepth` + `g_fragLogDepth` private, VS computes the varying + clamps clip-z, `@builtin(frag_depth)` added to `FragOutput`, FS writes it at the lone `return mrtOut;`.
 - **PBR (2)** — `clipPosition` builtin but a bare `@location(0) vec4` return with many helper-fn returns ABOVE fragmentMain. Same VS treatment; the FS swaps to a `FragOut` struct (color + frag_depth) under `//>>ifdef LOG_DEPTH` and wraps the single fragmentMain `return finalColor;`.
-- **Mat*Flat (19) + Basic (2)** — `position` builtin + bare-vec4 return. Same `FragOut`-swap return treatment (Basic has 2 fragmentMain return sites — the clipping-edge early-out + the final — both wrapped); v_logDepth sourced from `output.position`.
+- **Mat\*Flat (19) + Basic (2)** — `position` builtin + bare-vec4 return. Same `FragOut`-swap return treatment (Basic has 2 fragmentMain return sites — the clipping-edge early-out + the final — both wrapped); v_logDepth sourced from `output.position`.
 
 **Renderer plumbing (`WebGPUPrimitiveCommands.js`).** (1) The FLAT camera UB gained the same 16-byte `logDepth` tail the LIT UB got in Batch 188: `FLAT_CAMERA_BYTES` 160→176, packed unconditionally by `writeRTEUniformsFlat`→`writeLogDepthTail` at floats 40-43 (inert until a shader reads it + the define is set). (2) `LOG_DEPTH` now ORs into BOTH command paths: the Phong/Basic path dropped the `isLit &&` restriction (`logDepthActive = isWebGPULogDepthActive(...)` — Basic uses the now-tailed FLAT UB); the material path threads a new `logDepthActive` arg into `createMaterialPipelineAndCache`, ORs it into `preprocessShaderSource`, and tracks `cache.logDepthEnabled` in the rebuild-invalidation comparison so the master-switch flip rebuilds the Mat pipeline (mirrors the Phong path's `logDepthChanged` guard). The `//>>else` branch keeps the historical hyperbolic path so LOG_DEPTH-off is byte-identical. Pick variants stay hyperbolic (pick FBO is self-consistent; never given the define).
 
@@ -14115,10 +14409,12 @@ Two bugs caught by running the FULL standing-gate matrix against the post-log-de
 **Bug.** `scene.pickMetadata` and `scene.pickVoxel` (→ `Picking.pickMetadata` / `Picking.pickVoxelCoordinate`) read the center pixel of a freshly-rendered metadata/voxel pass via `PickFramebuffer.readCenterPixel`. On WebGPU that method (`WebGPUPickFramebuffer.readCenterPixel`) just did `_lastReadPixels.slice(...)` — but `_lastReadPixels` is only ever populated by the REGULAR `scene.pick()` color path (`end()`/`endAsync()`/`_startReadback`). So it returned a STALE pixel from a different pass, never the metadata/voxel pixel the caller just rendered. It also had NO re-entrancy guard, so a rapid re-pick could slice a half-written buffer.
 
 **Root cause (two coupled issues).**
+
 1. **No synchronized readback.** `readCenterPixel` never copied the current `_colorTexture` content — it depended on the color path having read the same texture, which it hadn't for the metadata/voxel pass.
 2. **Submission order.** `Picking.pickMetadata`/`pickVoxelCoordinate` called `readCenterPixel` BEFORE `context.endFrame()`. On WebGPU `updateAndExecuteCommands` only records into `_currentCommandEncoder`; `endFrame()` submits it. So any readback armed inside `readCenterPixel` would be submitted to the queue ahead of the metadata/voxel render — the exact submission-order hazard `_pickAsyncWithMode` documents for `endAsync`.
 
 **Fix (mirrors `PickDepth.getDepth`'s async-readback contract).**
+
 - `WebGPUPickFramebuffer.readCenterPixel` now arms its OWN 1×1 `copyTextureToBuffer` readback of the current center pixel of `_colorTexture` (absolute coord = `_pickOriginX/Y + halfWidth/Height`), using a fresh per-readback staging buffer destroyed after unmap (never collides with the color-path `_stagingBuffer`). It returns a one-frame-stale cache keyed to `(centerX/Y ±2 px, _updateCount frame stamp ≤4 picks stale)`. Cold query → `[0,0,0,0]` (caller decodes "no metadata / no voxel") + arms readback; a re-pick at the same spot converges 1–2 frames later. `bgra8unorm` byte order normalized to `[R,G,B,A]` so the metadata/voxel decoders see WebGL's `readPixels` layout.
 - New `_centerReadbackInFlight` guard prevents re-reading a half-written buffer (the metadata/voxel analogue of the color path's `_readbackInFlight`); cleared in the `.then()`/`.catch()` and on `destroy()`. `_updateCount` advances once per `begin()`.
 - `Picking.pickMetadata` + `pickVoxelCoordinate` now call `context.endFrame()` BEFORE `readCenterPixel` so the render is submitted ahead of the readback copy. No-op on WebGL (endFrame only unbinds the default FBO; the pick FBO content persists and `readCenterPixel` re-binds it explicitly).
@@ -14134,6 +14430,7 @@ Two bugs caught by running the FULL standing-gate matrix against the post-log-de
 **Gap (not a regression — Phase-6 picking-parity follow-up to Batch 279).** `scene.pick` over a `ComputeInstanceCollection` instance returned `{collection, instanceIndex, primitive}` (Batch 279), but `scene.pickPosition` over the same dot did NOT return the instance's world position. Positions are produced by the user kernel and live ONLY in the GPU storage buffer (WebGPU) or are CPU-computed by the `cpuKernel` (WebGL2) — they're never in a form the ordinary depth-buffer pickPosition can reconstruct: a sub-pixel dot's center rarely coincides with the unprojected scene-depth sample, and on WebGPU the translucent dots don't even write depth.
 
 **Fix — three layers, all routed through the FeatureRenderer seam (no Scene→Renderer/WebGPU import).**
+
 1. **`Scene/Picking.js`** — `pickPositionWorldCoordinates` now object-picks at the cursor FIRST (`_pickComputeInstancePosition`). If the front record is a compute-instance — duck-typed: a `{collection, instanceIndex}` whose `collection` exposes a `getInstanceWorldPosition(index, result)` function (so Picking stays domain-agnostic; no `ComputeInstanceCollection` import) — it returns `collection.getInstanceWorldPosition(instanceIndex)` and caches it; otherwise it falls through to the EXISTING depth path unchanged. **Gated** on `context._pickableComputeInstanceFrame` (frame-stamped by `ComputeInstanceCollection.update` only when a pickable collection renders) so scenes with no compute-instances never run the extra pick pass. This gate is load-bearing: without it, the extra `this.pick` (pick render + `endFrame`) on every `pickPosition` query clobbered the shared depth state the globe's async `getDepth` readback depends on, and `probe-pickposition-webgpu` went all-undefined (caught + fixed during bring-up).
 2. **`Scene/ComputeInstanceCollection.js`** — public `getInstanceWorldPosition(index, result)` delegates to the active backend's FR (new `getInstanceWorldPosition` slot on the `CesiumFeatureRenderer` interface), passing the context cached at the last `update`.
 3. **WebGPU (`WebGPUComputeInstanceRenderer.ts`)** — `getWebGPUInstanceWorldPosition` reads the picked instance's ONE 64-byte `CsmInstanceRecord` slot (offset `index*64`) back from the LIVE ping-pong instance buffer via `copyBufferToBuffer` + `mapAsync`, summing `positionHigh` (f[0..2]) + `positionLow` (f[4..6], vec3 padded to 16 B) to recover the absolute ECEF position. **Same one-frame-stale sync-cache bridge as `PickDepth.getDepth`:** the FIRST query for an index returns undefined (caller falls back to depth — the SAFE pre-feature state) and arms the readback; subsequent queries for the SAME index converge once the map resolves. The cache is trusted only for the index it was armed for and within `POS_READBACK_MAX_STALE_FRAMES` (4) DISPATCHED frames (`posUpdateCount` advances per kernel dispatch, not wall time, so a paused/requestRenderMode scene keeps a valid cache). **The instance buffers gained `GPUBufferUsage.COPY_SRC`** (they were STORAGE-only) so the readback can copy from them — this was the actual bug behind the initial `(0,0,0)` readback (a missing COPY_SRC made the copy a silent no-op into a zero-initialized staging buffer). Staging buffer freed on teardown.
@@ -14185,7 +14482,7 @@ Two bugs caught by running the FULL standing-gate matrix against the post-log-de
 
 **Bug 302.1 (sentinel false-positive caught by probe-first) — async-bracketed re-entry guard false-trips under rapid re-render.** First cut wrapped the billboard `update` as `async function update() { begin(); try { await inner(); } finally { end(); } }`. `probe-collections-far-camera` then reported `Billboard collection update re-entered (depth 2)` and, after the threshold was raised to a "sane limit" of 16, `depth 17`.
 
-- **Root cause:** `_updateWebGPUBillboardsInner` contains NO real `await` — the whole command-list build is synchronous — but bracketing the depth across the wrapper's `await` defers every `endCollectionFrame` to a microtask. The scene calls the collection's `update()` multiple times per frame (per frustum slice / pass) in a tight synchronous loop, so all those `end()` microtasks queue behind the synchronous work and the depth climbs to "calls this frame" before any `finally` runs. The guard was therefore measuring *suspended async overlap*, not synchronous recursion — the wrong signal for an infinite-loop sentinel.
+- **Root cause:** `_updateWebGPUBillboardsInner` contains NO real `await` — the whole command-list build is synchronous — but bracketing the depth across the wrapper's `await` defers every `endCollectionFrame` to a microtask. The scene calls the collection's `update()` multiple times per frame (per frustum slice / pass) in a tight synchronous loop, so all those `end()` microtasks queue behind the synchronous work and the depth climbs to "calls this frame" before any `finally` runs. The guard was therefore measuring _suspended async overlap_, not synchronous recursion — the wrong signal for an infinite-loop sentinel.
 - **Fix:** make the begin/end bracket the SYNCHRONOUS inner build directly — `function update() { begin(); try { inner(); } finally { end(); } return Promise.resolve(); }`. `_updateWebGPUBillboardsInner` is now a plain (non-async) synchronous function; the wrapper still returns a thenable so the feature-renderer `update` contract is unchanged. With synchronous bracketing the legitimate depth is exactly 1; only true stack recursion can exceed the sane limit. (Point's update was already synchronous, so its wrapper needed no special handling.)
 - **Verification (probe-first, Principle 8):** rebuild → `probe-collections-far-camera` 0 console errors (was 2); the sentinel is exercised non-vacuously by a standalone unit test (esbuild-transpile the base, drive forced bad input): re-entry depth 17 logs, null buffer with 5 visible logs + returns skip, a 5-instance payload into a 3-capacity pick buffer clamps to 3 + logs — 10/10 assertions, silent on good input.
 - **Lesson:** a re-entry / infinite-loop sentinel must bracket the SYNCHRONOUS work whose recursion it guards. Do NOT span an `await` (even a no-op one) — that turns the depth counter into a count of in-flight async calls, which is legitimately > 1 and frame-rate-dependent.
@@ -14199,6 +14496,7 @@ Two bugs caught by running the FULL standing-gate matrix against the post-log-de
 **Not a bug fix — an architecture-hygiene + doc-currency batch (Phase 11 of CAMPAIGN_ROADMAP).** Three tracked items.
 
 **1. NEW-CAPABILITY-GETTER-CODIFY (architecture rule sweep).** Grepped `Source/Scene` + non-renderer code for residual `isWebGPU` / `rendererType===` branches in RENDERING logic (CLAUDE.md §2 forbids them — Scene must branch on `context.supportsX` capability getters, never the backend). The 2026-04-30 audit's 15-branch/11-file backlog was already migrated by the 2026-05-02 audit; the only residual that re-appeared after it was in the post-audit orbital/compute-instance work:
+
 - `ComputeInstanceCollection.js:542` — `!context.isWebGPU` → `!context.supportsComputeShaders`. This gate decides whether to lazily register the WebGL CPU-fallback `WebGLComputeInstanceRenderer`. `supportsComputeShaders` is the PRECISE capability (WebGPU true / WebGL false; a future WebGL compute extension flips it and skips the fallback automatically) — strictly better than the backend-name proxy. Behavior is identical today (verified `probe-compute-instance-webgl2`: `usedFallback=true usedWebGPU=false` on WebGL2, `usedWebGPU` on WebGPU).
 - **Sanctioned NON-migrations (documented, not changed):** `ViewportQuad.js:144` divides on shader-SOURCE FORMAT (WGSL `ShaderSource` vs GLSL) which no capability getter can express — BLOCKED on a Materials API per-backend shader-source method (surfaced per Principle 9 as **NEW-MATERIAL-PER-BACKEND-SHADER-SOURCE**, the concrete next step); `isWebGPUDrawCommand` is a COMMAND property (the audit itself classified it non-violation); `CesiumDebug`/`SceneDebug`/`Picking` pragma-warning are legitimate external/debug queries; `Texture3D.js`/`ContextFactory`/`ContextRegistry`/worker host are the resource/factory layer permitted to know the backend.
 
@@ -14216,10 +14514,10 @@ Two bugs caught by running the FULL standing-gate matrix against the post-log-de
 
 **Result (conservative — the WASM SIMD kernel does NOT load in the bundle, NEW-WASM-BRIDGE-BUNDLE-LOAD, so this is the JS-fround-encode ceiling; the SIMD kernel only raises it):**
 
-| metric | WebGPU @60fps | WebGPU @30fps | WebGL @60fps | WebGL @30fps |
-| --- | --- | --- | --- | --- |
-| **OFFLOADABLE encode+upload** (worker-removable) | **~89k** | ~187k | **~77k** | ~154k |
-| end-to-end incl. sim/nudge (NOT worker-removable) | ~19k | ~45k | ~22k | ~46k |
+| metric                                            | WebGPU @60fps | WebGPU @30fps | WebGL @60fps | WebGL @30fps |
+| ------------------------------------------------- | ------------- | ------------- | ------------ | ------------ |
+| **OFFLOADABLE encode+upload** (worker-removable)  | **~89k**      | ~187k         | **~77k**     | ~154k        |
+| end-to-end incl. sim/nudge (NOT worker-removable) | ~19k          | ~45k          | ~22k         | ~46k         |
 
 **Key analysis:** the end-to-end ceiling looks borderline (~19-22k @60fps), but it is **56-65% dominated by the synthetic per-object position MUTATION (the nudge loop)** across all counts/backends — the harness's stand-in for SIMULATION/INTEGRATION work. A worker does NOT eliminate that cost; it RELOCATES it to the worker thread. The cost a worker genuinely removes from the main thread is the encode+upload, whose ceiling (~77-89k @60fps) COMFORTABLY COVERS the "tens of thousands of arbitrary per-frame updates @60fps" target on both backends. And when SIMULATION itself is the bottleneck, the answer is regime 3 (GPU-compute moves both sim and encode to the GPU — already shipped: orbital propagates 1M instances/frame), not a CPU worker.
 
@@ -14251,7 +14549,7 @@ Two bugs caught by running the FULL standing-gate matrix against the post-log-de
 
 **Bug 311.1 — black scene from a transmittance-LUT-ratio extinction (math, caught in the probe before commit).** The first design computed camera→fragment extinction as `T(camera→TOA) / T(fragment→TOA)` sampled from the transmittance LUT (altitude × cosZenith). For a horizontal / downward view ray BOTH endpoints have a near-opaque path to the top of atmosphere, so both LUT values are ~0 and the ratio is a meaningless ~0/0 → clamped to ~0 → the whole scene multiplied to black (probe: ON mean 0.0016, nonBlack 832/786432). **Fix:** drop the LUT ratio; compute extinction directly from the optical depth `exp(−(βR·ODr + βM·ODm))` accumulated along the SAME camera→fragment segment the inscatter march already integrates — physically exact for the segment and self-consistent with the inscatter. The transmittance LUT view stays bound (white 1×1 placeholder) + `sampleTransmittance` kept for the V-A3 sun-radiance follow-on.
 
-**Bug 311.2 — NaN view ray from FP32 cancellation + infinite-far clip-z (the black-scene root cause, found via a per-channel NaN-visualization debug return).** Even with `intensity:0` (pure passthrough → `outColor = sceneColor`) the scene stayed black. A debug fragment return `vec4(rayNaN, transNaN, inscatterNaN, 1)` showed the center-bottom pixel = `(255,0,255)` — rayDir AND inscatter NaN. Two compounding causes: (a) the world view ray was reconstructed as `normalize(pFar − pNear)` where both are Earth-scale (~6.4e6 m) world positions unprojected via `inverseViewProjection` — their FP32 difference suffers catastrophic cancellation → garbage/NaN ray, poisoning every downstream term (and `mix(1, NaN, 0)` does NOT short-circuit → poisons even the intensity-0 path); (b) the unproject used clip-z = 1 (far plane), but the scene projection is near-finite / far-INFINITE (`proj[10]=−1, proj[14]=−0.1`), so clip-z 1 maps to `w ≈ 1e-8` → divide-by-~0 → NaN/Inf. **Fix:** carry `inverseProjection` + `inverseView` separately and build the ray as `normalize(inverseViewRotation × normalize(inverseProjection · NDC_at_near))` — rotate the eye-space *direction* to world (FP32-precise for a unit vector) instead of differencing two huge world positions; use the NEAR plane (clip-z 0, well-conditioned `w≈10`) for the unproject since the eye-ray direction is the same for any z. After the fix the NaN-debug pixel read `(0,0,0)` and the scene renders correctly.
+**Bug 311.2 — NaN view ray from FP32 cancellation + infinite-far clip-z (the black-scene root cause, found via a per-channel NaN-visualization debug return).** Even with `intensity:0` (pure passthrough → `outColor = sceneColor`) the scene stayed black. A debug fragment return `vec4(rayNaN, transNaN, inscatterNaN, 1)` showed the center-bottom pixel = `(255,0,255)` — rayDir AND inscatter NaN. Two compounding causes: (a) the world view ray was reconstructed as `normalize(pFar − pNear)` where both are Earth-scale (~6.4e6 m) world positions unprojected via `inverseViewProjection` — their FP32 difference suffers catastrophic cancellation → garbage/NaN ray, poisoning every downstream term (and `mix(1, NaN, 0)` does NOT short-circuit → poisons even the intensity-0 path); (b) the unproject used clip-z = 1 (far plane), but the scene projection is near-finite / far-INFINITE (`proj[10]=−1, proj[14]=−0.1`), so clip-z 1 maps to `w ≈ 1e-8` → divide-by-~0 → NaN/Inf. **Fix:** carry `inverseProjection` + `inverseView` separately and build the ray as `normalize(inverseViewRotation × normalize(inverseProjection · NDC_at_near))` — rotate the eye-space _direction_ to world (FP32-precise for a unit vector) instead of differencing two huge world positions; use the NEAR plane (clip-z 0, well-conditioned `w≈10`) for the unproject since the eye-ray direction is the same for any z. After the fix the NaN-debug pixel read `(0,0,0)` and the scene renders correctly.
 
 **Composition decision (documented):** the post-process is the SINGLE owner of distance haze when active; the in-globe ground-atmosphere + fog drape is gated OFF via a new `frameState.aerialPerspective` flag Scene publishes (same dormant-gate pattern as `taaEnabled`), read by `WebGPUGlobeSurfaceCameraUB` (atmosphere enable) + `WebGPUGlobeSurfaceTileUB` (ground-atmo control + fog density), so the two never double-apply. Opt-in `scene.aerialPerspective = true` (default OFF; WebGL ignores it).
 
@@ -14301,9 +14599,9 @@ Two bugs caught by running the FULL standing-gate matrix against the post-log-de
 
 ## Batch 396 (C3v2-V0) — SkyAtmosphere LUT auto-layout device error (NEW-WEBGPU-ATMOSPHERE-LUT-BGL-INCOMPAT) (2026-06-25)
 
-**With `skyAtmosphere` ON, every sun-LUT recompute raised an invalid-command-buffer device error** — `"The current pipeline ([ComputePipeline "perfmgr:atmosphereLUT:computeTransmittance_Pipeline"]) was created with a default layout, and is not compatible with the [BindGroup "AtmosphereLUT_BG_Moon"] … [BindGroupLayout "AtmosphereLUT_BGL"] that was not created by the pipeline"` while finishing `[CommandEncoder "SkyAtmosphere LUT dispatch"]`. The cloud probes had been *filtering* `/Atmosphere ?LUT|SkyAtmosphere/` so it never failed a gate — and they disable `skyAtmosphere`, so they never even triggered it. The first cloud-rendering-strategy batch (C3 v2) pulls this to the front (V0) so every later cloud probe asserts **zero** device errors instead of filtering.
+**With `skyAtmosphere` ON, every sun-LUT recompute raised an invalid-command-buffer device error** — `"The current pipeline ([ComputePipeline "perfmgr:atmosphereLUT:computeTransmittance_Pipeline"]) was created with a default layout, and is not compatible with the [BindGroup "AtmosphereLUT_BG_Moon"] … [BindGroupLayout "AtmosphereLUT_BGL"] that was not created by the pipeline"` while finishing `[CommandEncoder "SkyAtmosphere LUT dispatch"]`. The cloud probes had been _filtering_ `/Atmosphere ?LUT|SkyAtmosphere/` so it never failed a gate — and they disable `skyAtmosphere`, so they never even triggered it. The first cloud-rendering-strategy batch (C3 v2) pulls this to the front (V0) so every later cloud probe asserts **zero** device errors instead of filtering.
 
-**Root cause (confirmed by probe):** the atmosphere-LUT compute pipelines were built with `layout:"auto"`. Auto derives a pipeline-owned bind-group layout from the kernel's statically-used bindings; the sun/moon bind groups are created from the *explicit* `AtmosphereLUT_BGL`, which "was not created by the pipeline" → rejected at dispatch. The error fires on the **base** dispatch (`computeTransmittance`/`computeInscatter`, group 0) — NOT just the extended passes the V0 plan had focused on. **The probe-first workflow caught the broader surface:** an extended-only fix still RED'd on `computeTransmittance` + the moon bind group.
+**Root cause (confirmed by probe):** the atmosphere-LUT compute pipelines were built with `layout:"auto"`. Auto derives a pipeline-owned bind-group layout from the kernel's statically-used bindings; the sun/moon bind groups are created from the _explicit_ `AtmosphereLUT_BGL`, which "was not created by the pipeline" → rejected at dispatch. The error fires on the **base** dispatch (`computeTransmittance`/`computeInscatter`, group 0) — NOT just the extended passes the V0 plan had focused on. **The probe-first workflow caught the broader surface:** an extended-only fix still RED'd on `computeTransmittance` + the moon bind group.
 
 **Fix (JS-only, no WGSL regen):** thread an optional `bindGroupLayouts?: GPUBindGroupLayout[]` through `WebGPUPerformanceManager.dispatchCompute` → `computeEngine.getOrCreatePipeline` (which already supported explicit layouts + routes them through the central pipeline cache). `dispatchAtmosphereLUT` (base) now passes `[lut.bindGroupLayout]`; `dispatchAtmosphereExtendedLUT` passes `[emptyGroup0BGL, lut.extendedBindGroupLayout]` (the extended kernels use group 1 only → group 0 is an explicit empty BGL + empty bind group). Cache keys are per-`entryPoint`, so the four kernels cache independently. Also updated the local `PerformanceManagerContext.computeEngine` interface + `AtmosphereLUTHost.dispatchCompute` signature — the build runs `tsc` and a `| tail` in the first probe run had masked a TS2554 arity error (reminder: check build exit codes without pipe-masking).
 
@@ -14444,6 +14742,7 @@ Two bugs caught by running the FULL standing-gate matrix against the post-log-de
 **Symptom.** After the GLOBE-POLAR-STRETCH double-flip fix the far-zoom (25 Mm) WebGL↔WebGPU mismatch still sat at 5.46% (band metrics at parity). User asked for the residual to be driven as close to zero as possible. Two real artifacts hid inside it: (a) WebGPU-only faint dark-blue dashed TILE-SEAM GRID LINES at mid and far zoom (documented 2026-07-02), (b) the zoomed-out ocean sun glint (bright Pacific specular blob WebGL renders at orbit) was MISSING on WebGPU — measured at 63% of the far-zoom mismatch.
 
 **Root causes (bucket decomposition first, fixes second).**
+
 1. **Seam lines** — WGSL `fragmentMain` used the raw interpolated tile UV; rasterizer overshoot at shared tile edges yields UVs epsilon-outside [0,1], which fail the `texCoordsRect` step-mask, zero every imagery layer, and expose the dark-navy `initialColor` (0, 0, 0.5). WebGL never shows it because `GlobeFS.glsl:396` clamps: `computeDayColor(u_initialColor, clamp(v_textureCoordinates, 0.0, 1.0), …)` — upstream's workaround for exactly this. Was 62% of the mid-zoom residual.
 2. **Missing glint** — `computeEnhancedOcean`'s specular was WGSL-divergent in four compounding ways: gated on `camera.enableLighting` (WebGL runs `czm_getSpecular` UNCONDITIONALLY — the default light is the sun), GGX(0.08)×NdotL instead of the Phong lobe `pow(max(dot(reflect(−L,N),V),0),10)`, an extra orbit-altitude smoothstep fade that killed it above ~100 km, and a hardcoded 0.5 instead of `u_zoomedOutOceanSpecularIntensity` (0.4 with ground atmosphere, per `Globe.beginFrame`). Also: WebGL feeds the ANALYTIC sphere normal (`czm_geodeticSurfaceNormal(v_positionMC)`) into the water frame, not the interpolated mesh normal (glint lobe tilted ~10 px limb-ward), and WebGL's `waveIntensity = waveFade(70000, 1e6, dist)` fades wave perturbation to exactly 0 at orbit (WGSL kept a 0.05 floor whose mip-averaged bias tilted the lobe coherently).
 3. **Oblique imagery blur** — WebGPU imagery sampler lacked anisotropic filtering; WebGL's `ImageryLayer.finalizeReprojectTexture` uses `maximumAnisotropy` (typically 16). Showed as a broad "GPU brighter" smear over high-contrast snowy terrain.
@@ -14595,6 +14894,7 @@ Two bugs caught by running the FULL standing-gate matrix against the post-log-de
 **Premise verified first:** `WebGPUSceneRendererClusteredLighting.ts` untouched since Batch 661 (`374f193f8a`); the audit-reported under-claim was accurate — the disabled-path zero-work core and the enabled→disabled single zero-count transition write were already implemented but unproven by direct unit + physical evidence.
 
 **Delivered:**
+
 - `packages/engine/Specs/Renderer/WebGPU/WebGPUSceneRendererClusteredLightingSpec.js` (new, mock-device, 8 cases): disabled zero-work, transition single write, missing-encoder retry, enabled-zero-light stable-buffer publication, enabled-with-light contributing, re-enable, area-light routing, accessor null→handles. 8/8 SUCCESS in Edge.
 - `Tools/visual-regression/probe-clustered-zero-work-route.mjs` (new): patches the real device API, buckets clustered work by label over the shared `GLOBE_CAMERA_TRACK` moving route. At defaults: 0 real dispatcher work labels, 0 clustered compute passes; the only clustered-prefixed labels are the per-device `*placeholder*` effects fallback created exactly once each (bounded, not per-frame). Positive control (enabled + 1 light): 75 work labels + 8 compute passes. 0 device errors. Artifact `campaign9-c9-16-clustered-zero-work-api-r1-2026-07-16.json`.
 
@@ -14699,7 +14999,7 @@ Two bugs caught by running the FULL standing-gate matrix against the post-log-de
 
 **Evidence:** PRE→POST tile-content command counts (probe-c10-02-style-economics; Pass 5=CESIUM_3D_TILE primary, 9=TRANSLUCENT twin): unstyled {total 2, trans 1}→{1,0} (INV-1, count halved), subset {2,1}→{2,1} (INV-2), all-translucent {2,1}→{2,1} (INV-3 PARTIAL), cleared→{1,0} (INV-4). INV-1 pixel-unchanged proven with an in-build `__C10_02_PRE__` toggle A/B (removed before final): WebGPU render pixel-identical PRE↔POST (unstyled nonBlack 8606 vs 8612, RGB [75.1,89.6,97.1] both — sub-pixel AA jitter). Gates: tsc/gulp build clean; probe-model-instance-bg-cache settled green (merged bg creates 0/0); probe-standalone-model-pick PASS both backends (INV-5 no-regression); capture-and-diff globe-default historical 0.01% + crossBackend 0.46%. Perf (synthetic N-overlapping-tileset A/B — canonical moving-altitude globe route has no batch-table tiles, structurally timing-neutral): N=120 command 240→120/trans 120→0, Scene.render median 11.3→9.6 ms (~15%), p95 19% (noise 5.3 ms); N=250 command 500→250, median 22.6→19.9 ms (~12%), p95 3.9% (noise 10.1 ms). Median win consistent; p95 noise-dominated → no banner (structural slice lands on its own oracle).
 
-**Pre-existing gaps surfaced (identical PRE↔POST, NOT this slice — filed in DEFERRED_WORK):** (1) WebGPU per-feature translucent *color* does not visually composite (subset renders grey where WebGL shows red/green); (2) WebGPU b3dm tile-content `scene.pick` returns nothing while WebGL resolves the feature (standalone Model pick works). See `NEW-WEBGPU-TILE-FEATURE-TRANSLUCENT-COLOR-COMPOSITE` and `NEW-WEBGPU-B3DM-TILE-CONTENT-PICK-EMPTY`.
+**Pre-existing gaps surfaced (identical PRE↔POST, NOT this slice — filed in DEFERRED_WORK):** (1) WebGPU per-feature translucent _color_ does not visually composite (subset renders grey where WebGL shows red/green); (2) WebGPU b3dm tile-content `scene.pick` returns nothing while WebGL resolves the feature (standalone Model pick works). See `NEW-WEBGPU-TILE-FEATURE-TRANSLUCENT-COLOR-COMPOSITE` and `NEW-WEBGPU-B3DM-TILE-CONTENT-PICK-EMPTY`.
 
 ## C10-06 — WebGPU boot serial waterfall + never-wired globe prewarm (2026-07-18)
 
@@ -14717,9 +15017,9 @@ Two bugs caught by running the FULL standing-gate matrix against the post-log-de
 
 **Files:** `packages/engine/Source/Renderer/ContextFactory.ts`, `Renderer/WebGPU/WebGPUContext.ts`, `Renderer/WebGPU/WebGPUDevicePool.ts`, `Scene/GlobeSurfaceTileProviderRendering.js`; new `Tools/visual-regression/probe-boot-prewarm-c10-06.mjs`.
 
-**Evidence:** Mechanism (deterministic, `probe-boot-prewarm-c10-06.mjs`): prewarm log at console **seq=3** (init window), first `[WebGPU:TileDraw] PROCEEDING` at **seq=26** (frame 1) → prewarm beats frame 1; globe bind-group-cache global published, imagerySlotCount=16; 0 errors (T-06-c satisfied — prewarm is NOT a silent no-op). Timing (POST, same campaign, -r3): WebGPU `rendererReady→firstFrame` median **176.1 → 166.2 ms (−9.9 ms / −5.6%)**, 0 device errors; **p95/tail NOT improved** (POST [160.2, 166.2, 183.5] overlaps PRE) — the module-compile prewarm moves *some* cost earlier but the residual +150 ms is the lazy `createRenderPipeline` assembly (C.2/C10-07 territory). Byte-identity: `capture-and-diff globe-default` historicalWebgpu 0.01% / crossBackend 0.46% (band 0.43–0.77) — INV-06-3 holds (timing changed, not pixels). Regression net: `probe-frustum-count-3d` PASS (WebGPU=WebGL=1 all altitudes, C10-01 parity preserved), `probe-demand-canvas-pass` ALL PASS both backends (empty-scene byte-identical), viewer boots WebGPU + WebGL 0 errors. Gates: eslint clean on all 4 changed files (776 repo errors are pre-existing `.claude/workflows/*.js` debt, untouched), engine `tsc --noEmit` clean, `gulp build` clean.
+**Evidence:** Mechanism (deterministic, `probe-boot-prewarm-c10-06.mjs`): prewarm log at console **seq=3** (init window), first `[WebGPU:TileDraw] PROCEEDING` at **seq=26** (frame 1) → prewarm beats frame 1; globe bind-group-cache global published, imagerySlotCount=16; 0 errors (T-06-c satisfied — prewarm is NOT a silent no-op). Timing (POST, same campaign, -r3): WebGPU `rendererReady→firstFrame` median **176.1 → 166.2 ms (−9.9 ms / −5.6%)**, 0 device errors; **p95/tail NOT improved** (POST [160.2, 166.2, 183.5] overlaps PRE) — the module-compile prewarm moves _some_ cost earlier but the residual +150 ms is the lazy `createRenderPipeline` assembly (C.2/C10-07 territory). Byte-identity: `capture-and-diff globe-default` historicalWebgpu 0.01% / crossBackend 0.46% (band 0.43–0.77) — INV-06-3 holds (timing changed, not pixels). Regression net: `probe-frustum-count-3d` PASS (WebGPU=WebGL=1 all altitudes, C10-01 parity preserved), `probe-demand-canvas-pass` ALL PASS both backends (empty-scene byte-identical), viewer boots WebGPU + WebGL 0 errors. Gates: eslint clean on all 4 changed files (776 repo errors are pre-existing `.claude/workflows/*.js` debt, untouched), engine `tsc --noEmit` clean, `gulp build` clean.
 
-**Banner: NOT CLAIMED.** −5.6% on the median just grazes the ≥5% bar but the p95 is noise-dominated (3-rep overlapping distributions) and did not improve — the named boot metric does not robustly clear the bar. Steps A + B + C.1 land on green mechanics (dead-await removal, adapter concurrency, and a *proven* globe module-compile prewarm that beats frame 1, all byte-identical) per queue §1 (truthful miss + green mechanics = VALID COMPLETE). The bulk of the +150 ms delta is pipeline-compile, addressed by C10-07 + the deferred C.2.
+**Banner: NOT CLAIMED.** −5.6% on the median just grazes the ≥5% bar but the p95 is noise-dominated (3-rep overlapping distributions) and did not improve — the named boot metric does not robustly clear the bar. Steps A + B + C.1 land on green mechanics (dead-await removal, adapter concurrency, and a _proven_ globe module-compile prewarm that beats frame 1, all byte-identical) per queue §1 (truthful miss + green mechanics = VALID COMPLETE). The bulk of the +150 ms delta is pipeline-compile, addressed by C10-07 + the deferred C.2.
 
 ## C10-07 — model color + PP pipelines fully synchronous (async-schedule conversion) (2026-07-18)
 
@@ -14764,7 +15064,7 @@ Per the governing orchestrator rule ("if it genuinely needs new GLOBAL define bi
 
 **Type:** Phase-0 fleet re-derivation + premise-verification / STOP-AND-BLOCK verdict, Campaign 10 W4 (P0, XL). NOT a code change — a documented honest block (C10-08 / C10-04 / C9-12 precedent). No engine code touched; the tree carries doc edits only.
 
-**Task premise (verified on the live tree at HEAD = Batch 706, not the guide's snapshot).** The pick FBO is uniformly HYPERBOLIC by DESIGN today — confirmed PRE: every native pick producer EXCEPT the already-converted `ComputeInstanceRender` writes standard rasterizer z, and several pick pipelines are *explicitly pinned to the base (non-LOG_DEPTH) module* to keep the pick FBO self-consistent-hyperbolic (`WebGPUGaussianSplatRenderer.ts:710-734` "pick stays hyperbolic … so the pick FBO stays hyperbolic and self-consistent (CLAUDE.md pick rule)"; `WebGPUBufferPointRenderer.ts:297-300` "the pick module … never sees the frag_depth write (pick stays hyperbolic)"). C10-11 REVERSES that fleet-wide design choice so a log-encoded pick depth plane (C10-12) can depth-test coherently.
+**Task premise (verified on the live tree at HEAD = Batch 706, not the guide's snapshot).** The pick FBO is uniformly HYPERBOLIC by DESIGN today — confirmed PRE: every native pick producer EXCEPT the already-converted `ComputeInstanceRender` writes standard rasterizer z, and several pick pipelines are _explicitly pinned to the base (non-LOG_DEPTH) module_ to keep the pick FBO self-consistent-hyperbolic (`WebGPUGaussianSplatRenderer.ts:710-734` "pick stays hyperbolic … so the pick FBO stays hyperbolic and self-consistent (CLAUDE.md pick rule)"; `WebGPUBufferPointRenderer.ts:297-300` "the pick module … never sees the frag_depth write (pick stays hyperbolic)"). C10-11 REVERSES that fleet-wide design choice so a log-encoded pick depth plane (C10-12) can depth-test coherently.
 
 **Corrected fleet (larger + more heterogeneous than the guide's "~14"; ~24 pick entries / ~20 files):** Cohort A shader-only (color module already LOG_DEPTH-compiled) — globe `fragmentPickMain`, model `fragmentPick{Main,HoverMain,MetadataMain}`, ellipsoid `fragmentPickMain`. Cohort A + JS module/define swap (pick pinned base today) — splat, buffer point/polygon/polyline. Cohort B dedicated pick modules (VS varying + FS struct + OR-in LOG_DEPTH at the pick build site; camera-UB log lanes ALREADY packed) — billboard/point/polyline collection pick shaders + the six `PrimitivePick*.wgsl`; ground/vector-tile derived via `WebGPUDerivedCommand` PICK. Reference (already converted) — compute-instance (`ComputeInstanceRender.wgsl` `vertexPickMain` `v_logDepth` + `fragmentPickMain` `csm_writeLogDepth`). Full per-family table with file:line, cohort, PRE, and convert path is in `DEFERRED_WORK.md` `NEW-WEBGPU-PICK-FLEET-LOG-DEPTH` (Phase-0 correction, 2026-07-18).
 
@@ -14872,45 +15172,45 @@ Per the governing orchestrator rule ("if it genuinely needs new GLOBAL define bi
 
 **Two lane-(c) checks FAILED and were both CHECK-DESIGN flaws, not engine defects — the probe was redesigned, no engine code changed.**
 
-*C1 — `legacyBehaviourRestored` asked pixels to show something pixels cannot show.* It required WebGL's binary pop to appear in the luminance metric with the toggle off. But the worked geometry above puts the cull boundary (sun elevation −21.75°) **1.3° BELOW the end of the fade band (−20.42°)** — by the time the cull fires, the Earth's limb already covers the glow annulus, so the metric is ≈0 and the pop cannot register. Measured: WebGL OFF `maxStepDelta` 0.03 (not ≥ 0.5) and WebGPU OFF `lastNorm` 0 (not ≥ 0.5), because geometric occlusion of the billboard by the globe dims BOTH backends smoothly regardless of alpha. That the check is unobservable is itself a restatement of the S1 correctness argument. **Redesign:** prove legacy restoration at STATE level, where it is observable — read `scene.environmentState.isSunVisible` per step (right after the sun-shown render; hiding the sun clears `sunDrawCommand` and forces the flag false for unrelated reasons) and assert (WebGL) the binary cull still FIRES at the deep tail and fires only where `sunVisibleFraction` is already exactly 0, (WebGPU) it never fires and `sunDrawCommand.boundingVolume` is absent at every step. Plus the true regression pin: the ON and OFF sweeps must flip at the SAME step ±1 (`cullBoundaryUnchanged`) — that is what "S1 did not move the cull" actually means.
+_C1 — `legacyBehaviourRestored` asked pixels to show something pixels cannot show._ It required WebGL's binary pop to appear in the luminance metric with the toggle off. But the worked geometry above puts the cull boundary (sun elevation −21.75°) **1.3° BELOW the end of the fade band (−20.42°)** — by the time the cull fires, the Earth's limb already covers the glow annulus, so the metric is ≈0 and the pop cannot register. Measured: WebGL OFF `maxStepDelta` 0.03 (not ≥ 0.5) and WebGPU OFF `lastNorm` 0 (not ≥ 0.5), because geometric occlusion of the billboard by the globe dims BOTH backends smoothly regardless of alpha. That the check is unobservable is itself a restatement of the S1 correctness argument. **Redesign:** prove legacy restoration at STATE level, where it is observable — read `scene.environmentState.isSunVisible` per step (right after the sun-shown render; hiding the sun clears `sunDrawCommand` and forces the flag false for unrelated reasons) and assert (WebGL) the binary cull still FIRES at the deep tail and fires only where `sunVisibleFraction` is already exactly 0, (WebGPU) it never fires and `sunDrawCommand.boundingVolume` is absent at every step. Plus the true regression pin: the ON and OFF sweeps must flip at the SAME step ±1 (`cullBoundaryUnchanged`) — that is what "S1 did not move the cull" actually means.
 
-*C2 — `byteIdenticalWhereUnoccluded` assumed cross-run determinism that does not exist.* It compared canvas hashes across two separate sweep runs, but frame-count-driven animation (`czm_frameNumber` ocean waves, and any other frameNumber term reaching the frame) advances differently between runs, so those hashes can never be stably equal. The bit-identity claim is already carried analytically by `eclipse-state.spec.mjs`' exact-`1.0` pin (`x * 1.0 === x`). **Redesign:** compare the ON vs OFF luminance METRIC per step where `fraction === 1` with `abs(on − off) / max(off, 1) ≤ 0.02` (calibrated — the two Edge runs agreed to ~1% on that machine), which still catches any wrong-alpha bug as a large systematic drop, plus `eclipseVisiblyApplied` (brightness-weighted partial-band ratio < 0.8) for non-vacuity.
+_C2 — `byteIdenticalWhereUnoccluded` assumed cross-run determinism that does not exist._ It compared canvas hashes across two separate sweep runs, but frame-count-driven animation (`czm_frameNumber` ocean waves, and any other frameNumber term reaching the frame) advances differently between runs, so those hashes can never be stably equal. The bit-identity claim is already carried analytically by `eclipse-state.spec.mjs`' exact-`1.0` pin (`x * 1.0 === x`). **Redesign:** compare the ON vs OFF luminance METRIC per step where `fraction === 1` with `abs(on − off) / max(off, 1) ≤ 0.02` (calibrated — the two Edge runs agreed to ~1% on that machine), which still catches any wrong-alpha bug as a large systematic drop, plus `eclipseVisiblyApplied` (brightness-weighted partial-band ratio < 0.8) for non-vacuity.
 
 **Provenance marker fix (same run).** The `EclipseState.js` verbatim slice `(1.0 - earthOcclusion) * (1.0 - moonObscuration)` is not bundle-stable — esbuild normalises float literals (`1.0` → `1`), so it matched the source but never the build and would have failed provenance on a perfectly current build. Replaced with the numeral-free substring `- earthOcclusion) * (1`, with the reason in a comment.
 
 **Adversarial verify-fleet findings, all folded in (2026-07-24).** The fleet independently reproduced the Gauss-Legendre construction, proved the update order (occluder → `uniformState.update` → eclipse publish → `updateEnvironment` → `Sun.update` → factor), confirmed the byte-124 pad reuse is dead, confirmed the off-identity is exact, and scanned the `page.evaluate` callbacks identifier-by-identifier. Five findings, four of them engine changes:
 
-*V1 (MAJOR, confirmed by two independent checkers) — the lunar memo was keyed on `JulianDate` alone, but its VALUE depends on which rotation it used.* `Transforms.computeIcrfToCentralBodyFixedMatrix` silently substitutes the TEME pseudo-fixed rotation while the IAU2006 XYS data is still loading asynchronously, and the two disagree by ~0.3-0.4° in 2026 — **larger than the ~0.53° solar disc**. Under a pinned/paused clock (every fleet probe, and a common user pattern) the memo would permanently retain the TEME moon while `Moon.update` and `UniformState` recompute every frame and switch to true ICRF the instant the data lands: the rendered moon and the fade would disagree by more than a solar diameter (a moon sitting on the sun with no dimming, or dimming with the moon visibly off-sun), and the probe's 2026-08-12 lane would flake on XYS-load timing. **Fix:** the rotation branch is now part of the memo key. New `computeIcrfToFixedBranch(time, result)` calls `Transforms.computeIcrfToFixedMatrix` explicitly and reports `usedIcrf` via a module-level result object (allocation-free); `getMoonPositionWC` re-probes on every hit whose cached value came from the fallback — a cheap `undefined` return until the data lands, then exactly one rebuild — and latches once the value is ICRF-sourced (XYS availability is monotone for a fixed time). Spec test 20 simulates the whole transition by stubbing the `Transforms` seam: memoise under the fallback, assert the memo holds while the branch is unchanged, install a deliberately distinct ICRF rotation and assert the memo rebuilds (position moves > 1e6 m), then assert an ICRF-sourced memo never re-probes.
+_V1 (MAJOR, confirmed by two independent checkers) — the lunar memo was keyed on `JulianDate` alone, but its VALUE depends on which rotation it used._ `Transforms.computeIcrfToCentralBodyFixedMatrix` silently substitutes the TEME pseudo-fixed rotation while the IAU2006 XYS data is still loading asynchronously, and the two disagree by ~0.3-0.4° in 2026 — **larger than the ~0.53° solar disc**. Under a pinned/paused clock (every fleet probe, and a common user pattern) the memo would permanently retain the TEME moon while `Moon.update` and `UniformState` recompute every frame and switch to true ICRF the instant the data lands: the rendered moon and the fade would disagree by more than a solar diameter (a moon sitting on the sun with no dimming, or dimming with the moon visibly off-sun), and the probe's 2026-08-12 lane would flake on XYS-load timing. **Fix:** the rotation branch is now part of the memo key. New `computeIcrfToFixedBranch(time, result)` calls `Transforms.computeIcrfToFixedMatrix` explicitly and reports `usedIcrf` via a module-level result object (allocation-free); `getMoonPositionWC` re-probes on every hit whose cached value came from the fallback — a cheap `undefined` return until the data lands, then exactly one rebuild — and latches once the value is ICRF-sourced (XYS availability is monotone for a fixed time). Spec test 20 simulates the whole transition by stubbing the `Transforms` seam: memoise under the fallback, assert the memo holds while the branch is unchanged, install a deliberately distinct ICRF rotation and assert the memo rebuilds (position moves > 1e6 m), then assert an ICRF-sourced memo never re-probes.
 
-*V2 — 2D/Columbus-view frame mixing.* Outside SCENE3D the camera position is in projected-map coordinates while the sun and moon are ECEF. The Earth term was already inert there (no occluder), but the MOON term kept running on mixed frames — direction errors up to ~1.5°, several solar diameters. **Fix:** new `options.active`, set from `frameState.mode === SceneMode.SCENE3D` in `Scene.js`; false ⇒ full identity (`valid = false`, factor exactly 1.0). Legacy had no sun occlusion in those modes at all, so that is correct by definition rather than a compromise. Spec tests 21-22 pin both the behaviour and the `Scene.js` gate.
+_V2 — 2D/Columbus-view frame mixing._ Outside SCENE3D the camera position is in projected-map coordinates while the sun and moon are ECEF. The Earth term was already inert there (no occluder), but the MOON term kept running on mixed frames — direction errors up to ~1.5°, several solar diameters. **Fix:** new `options.active`, set from `frameState.mode === SceneMode.SCENE3D` in `Scene.js`; false ⇒ full identity (`valid = false`, factor exactly 1.0). Legacy had no sun occlusion in those modes at all, so that is correct by definition rather than a compromise. Spec tests 21-22 pin both the behaviour and the `Scene.js` gate.
 
-*V3 — the per-frame options object literal contradicted the allocation-free claim.* Hoisted to a module-level `scratchEclipseOptions` in `Scene.js`, every field overwritten unconditionally at the call site; spec test 22 asserts the literal form is gone.
+_V3 — the per-frame options object literal contradicted the allocation-free claim._ Hoisted to a module-level `scratchEclipseOptions` in `Scene.js`, every field overwritten unconditionally at the call site; spec test 22 asserts the literal form is gone.
 
-*V4 — the quadrature accuracy comment overclaimed.* Splitting at the coverage kinks removes the kinks but NOT the sqrt-type derivative singularities that sit exactly AT the sub-interval endpoints, so Gauss-Legendre never reaches its spectral rate there and the old "< 1e-9 / exact-to-roundoff" claim was wrong. Measured against a 20,000-point-per-sub-interval midpoint reference over ro/rs ∈ {0.5, 0.7, 0.9, 1.0, 1.05, 1.2, 2.0} × 60 separations: worst absolute error **2.8e-5** in obscuration (worst near ro/rs = 0.7, d/rs = 0.31; the fleet's independent sweep found ~2.0e-5 near ro/rs = 0.9, d/rs = 0.57 — same order). That is ~1e-5 of a magnitude, three orders below 8-bit display quantisation and far below the ±2.5-4% spread of published limb-darkening fits. The comment now states the measured bound and the singularity caveat, and notes that raising the order buys nothing. The EXACT endpoints (0.0 disjoint, 1.0 umbra) are branch results, not quadrature results, and carry no error at all.
+_V4 — the quadrature accuracy comment overclaimed._ Splitting at the coverage kinks removes the kinks but NOT the sqrt-type derivative singularities that sit exactly AT the sub-interval endpoints, so Gauss-Legendre never reaches its spectral rate there and the old "< 1e-9 / exact-to-roundoff" claim was wrong. Measured against a 20,000-point-per-sub-interval midpoint reference over ro/rs ∈ {0.5, 0.7, 0.9, 1.0, 1.05, 1.2, 2.0} × 60 separations: worst absolute error **2.8e-5** in obscuration (worst near ro/rs = 0.7, d/rs = 0.31; the fleet's independent sweep found ~2.0e-5 near ro/rs = 0.9, d/rs = 0.57 — same order). That is ~1e-5 of a magnitude, three orders below 8-bit display quantisation and far below the ±2.5-4% spread of published limb-darkening fits. The comment now states the measured bound and the singularity caveat, and notes that raising the order buys nothing. The EXACT endpoints (0.0 disjoint, 1.0 umbra) are branch results, not quadrature results, and carry no error at all.
 
 **Second Edge run (v3, 2026-07-24): lanes (a) and (b) GREEN on both backends; four more lane-(c) MEASUREMENT bugs, again none of them engine defects.** The engine is landable as it stands.
 
-*F1 — the `isSunVisible` read was an artifact.* Raw steps showed `isSunVisible === false` at EVERY step on WebGL, including steps where lane (a) proves the sun rendered bright. Those two cannot both be engine behaviour: on WebGL the sun is executed by `EnvironmentRenderer` **only** under `if (environmentState.isSunVisible)`, so a bright sun REQUIRES the flag true. The recorded value was therefore contaminated by the sun-hidden render used for the background reference (hiding the sun clears `sunDrawCommand`, which forces the flag false for reasons unrelated to the cull). WebGPU's expectation happened to be `flip === -1`, so the same bug passed there silently. **Fix:** capture the cull state in a `scene.postRender` listener (raised at the end of `Scene.prototype.render`, after `updateEnvironment` has run for that frame — the canonical sampling point) that ignores every frame rendered with the sun hidden.
+_F1 — the `isSunVisible` read was an artifact._ Raw steps showed `isSunVisible === false` at EVERY step on WebGL, including steps where lane (a) proves the sun rendered bright. Those two cannot both be engine behaviour: on WebGL the sun is executed by `EnvironmentRenderer` **only** under `if (environmentState.isSunVisible)`, so a bright sun REQUIRES the flag true. The recorded value was therefore contaminated by the sun-hidden render used for the background reference (hiding the sun clears `sunDrawCommand`, which forces the flag false for reasons unrelated to the cull). WebGPU's expectation happened to be `flip === -1`, so the same bug passed there silently. **Fix:** capture the cull state in a `scene.postRender` listener (raised at the end of `Scene.prototype.render`, after `updateEnvironment` has run for that frame — the canonical sampling point) that ignores every frame rendered with the sun hidden.
 
-*F2/F3 — the two-sweep shape was the real defect.* Identity read 0.027 against a 0.02 tolerance because 60-78 of 121 steps ran on unsettled globe tiles whose limb pixels differ between a cold first sweep and a warm second one; and the 8-bit saturation mask could not be shared across two `page.evaluate` calls, so WebGPU's additive clamp pushed its band ratio to >= 0.8 while WebGL read 0.515 (exactly its expectation). **Fix — collapse the two sweeps into one that measures BOTH toggle positions per step**: four renders per step, `{eclipse off, on}` x `{sun shown, sun hidden}`. That deletes all three cross-run axes at once (same tiles, same frame-number neighbourhood, one shared mask built from the brightest capture) and costs no extra rendering — four renders across one sweep is what two renders across two sweeps already cost. Per-step tile settle raised 6 -> 30 frames, the identity check restricted to steps where the tiles had settled (>= 5 required, 0.05 fallback over all unoccluded steps only if fewer with the reason recorded, structural if none).
+_F2/F3 — the two-sweep shape was the real defect._ Identity read 0.027 against a 0.02 tolerance because 60-78 of 121 steps ran on unsettled globe tiles whose limb pixels differ between a cold first sweep and a warm second one; and the 8-bit saturation mask could not be shared across two `page.evaluate` calls, so WebGPU's additive clamp pushed its band ratio to >= 0.8 while WebGL read 0.515 (exactly its expectation). **Fix — collapse the two sweeps into one that measures BOTH toggle positions per step**: four renders per step, `{eclipse off, on}` x `{sun shown, sun hidden}`. That deletes all three cross-run axes at once (same tiles, same frame-number neighbourhood, one shared mask built from the brightest capture) and costs no extra rendering — four renders across one sweep is what two renders across two sweeps already cost. Per-step tile settle raised 6 -> 30 frames, the identity check restricted to steps where the tiles had settled (>= 5 required, 0.05 fallback over all unoccluded steps only if fewer with the reason recorded, structural if none).
 
-*F4 — initial tile settle raised 180 -> 400 frames* (bounded, expiry recorded, informational).
+_F4 — initial tile settle raised 180 -> 400 frames_ (bounded, expiry recorded, informational).
 
 **A premise corrected while fixing F1.** The v2 lane-(c) check demanded that WebGL's binary cull FIRE somewhere in the sweep. It may not: the sun's glow bounding volume is ~4.2e9 m against a ~6.4e6 m Earth occluder, so `Occluder.isBoundingSphereVisible` takes its rarely-exercised "occludee larger than occluder" branch and may never report full occlusion at 1 AU. Gating on "the cull fires" would have repeated the v1 mistake of asserting an unverified premise. The gate is now the regression-relevant claim that holds either way — **the cull's per-step state is IDENTICAL with the effect on and off** (`cullStateUnchanged`, plus `cullNonVacuous` and the structural `boundingVolumeShape`: WebGL's sun `DrawCommand` carries a bounding volume, WebGPU's `WebGPUDrawCommand` carries none). Whether it fires is reported, not gated.
 
-**Third Edge run (2026-07-24): WebGL FULLY GREEN, one WebGPU measurement bug left.** WebGL: `identityWorstRelDelta` exactly **0**, `bandRatioMeasured` **0.491** == `bandRatioExpected` **0.491**. The legacy cull *does* fire on WebGL (`visibleStepCount` 77, `onFlipStep == offFlipStep == 77`) — so the withdrawn −21.75° estimate was directionally right after all, and the `cullStateUnchanged` invariance gate covers it correctly either way, which is exactly why it was written to not depend on the answer. WebGPU failed only `eclipseVisiblyApplied`, with `bandRatioMeasured` **null**.
+**Third Edge run (2026-07-24): WebGL FULLY GREEN, one WebGPU measurement bug left.** WebGL: `identityWorstRelDelta` exactly **0**, `bandRatioMeasured` **0.491** == `bandRatioExpected` **0.491**. The legacy cull _does_ fire on WebGL (`visibleStepCount` 77, `onFlipStep == offFlipStep == 77`) — so the withdrawn −21.75° estimate was directionally right after all, and the `cullStateUnchanged` invariance gate covers it correctly either way, which is exactly why it was written to not depend on the answer. WebGPU failed only `eclipseVisiblyApplied`, with `bandRatioMeasured` **null**.
 
-*Mechanism.* The band mask keeps unsaturated pixels of the eclipse-OFF (brightest) capture. WebGPU blends the sun ADDITIVELY, so with the effect off the inner glow clamps at 255 and the mask discards precisely the pixels where the sun contributes; what survives inside 6× the limb radius can be only globe pixels the sun never reached, whose ON−OFF difference is exactly 0. Summed over the partial band that gives `sumOff === 0` and a null ratio. Lane (a) is unaffected because at `fraction === 1` the ON and OFF captures are identical and plenty of unsaturated sun-bearing pixels remain.
+_Mechanism._ The band mask keeps unsaturated pixels of the eclipse-OFF (brightest) capture. WebGPU blends the sun ADDITIVELY, so with the effect off the inner glow clamps at 255 and the mask discards precisely the pixels where the sun contributes; what survives inside 6× the limb radius can be only globe pixels the sun never reached, whose ON−OFF difference is exactly 0. Summed over the partial band that gives `sumOff === 0` and a null ratio. Lane (a) is unaffected because at `fraction === 1` the ON and OFF captures are identical and plenty of unsaturated sun-bearing pixels remain.
 
-*Fix — a three-tier band gate, non-vacuous by construction rather than by luck.* Tier 1 `primary-masked`: brightness-weighted ratio over partial-band steps with ≥300 unsaturated px inside 1.5×..6×, ≥5 steps required, gate < 0.8 (WebGL lands here). Tier 2 `wide-masked`: the same gate with the mask sourced from a wider 1.5×..10× annulus — the ROI was widened 6.5× → 10.5× of the limb radius to fit it, and since the glow falls off radially the outer ring still carries unsaturated sun-bearing pixels. Tier 3 `raw-strict`: over the UNMASKED 1.5×..6× annulus, require `glowOnRaw < glowOffRaw` at every partial-band step (≥5); saturation can only understate the dimming (a clamped ON pixel is at most as bright as a clamped OFF pixel), so this one-sided count can never manufacture a pass. **The asymmetry is mask SOURCING only** — within any single step `glowOn` and `glowOff` always sum over the identical pixel set, so every ratio compares like with like; only which set is used varies, and `bandTier` + `bandTierReason` are recorded so a fallback can never pass silently. The PRIMARY annulus is unchanged at 1.5×..6×, so lane (a)'s calibration and the identity check are untouched. New diagnostics make the mechanism visible in the manifest rather than inferable: `partialStepsOverFloor{Primary,Wide}`, `partialMaskedPx{,Wide}{Min,Max}`, `maskedPxFloor`, `bandStrictSteps`/`bandStrictTotal`, and a 4-bin radial saturation profile across 1.5×..10× (`meanSaturationProfile`, `partialSaturationProfile`) showing WHERE the additive blend clamps.
+_Fix — a three-tier band gate, non-vacuous by construction rather than by luck._ Tier 1 `primary-masked`: brightness-weighted ratio over partial-band steps with ≥300 unsaturated px inside 1.5×..6×, ≥5 steps required, gate < 0.8 (WebGL lands here). Tier 2 `wide-masked`: the same gate with the mask sourced from a wider 1.5×..10× annulus — the ROI was widened 6.5× → 10.5× of the limb radius to fit it, and since the glow falls off radially the outer ring still carries unsaturated sun-bearing pixels. Tier 3 `raw-strict`: over the UNMASKED 1.5×..6× annulus, require `glowOnRaw < glowOffRaw` at every partial-band step (≥5); saturation can only understate the dimming (a clamped ON pixel is at most as bright as a clamped OFF pixel), so this one-sided count can never manufacture a pass. **The asymmetry is mask SOURCING only** — within any single step `glowOn` and `glowOff` always sum over the identical pixel set, so every ratio compares like with like; only which set is used varies, and `bandTier` + `bandTierReason` are recorded so a fallback can never pass silently. The PRIMARY annulus is unchanged at 1.5×..6×, so lane (a)'s calibration and the identity check are untouched. New diagnostics make the mechanism visible in the manifest rather than inferable: `partialStepsOverFloor{Primary,Wide}`, `partialMaskedPx{,Wide}{Min,Max}`, `maskedPxFloor`, `bandStrictSteps`/`bandStrictTotal`, and a 4-bin radial saturation profile across 1.5×..10× (`meanSaturationProfile`, `partialSaturationProfile`) showing WHERE the additive blend clamps.
 
 **Fourth Edge run (2026-07-24): WebGL lane (c) ALL EIGHT GREEN** (primary-masked tier, `bandRatioMeasured` 0.491 == `bandRatioExpected` 0.491, 13 steps). WebGPU 7 of 8, and the per-step data settled the last one: `glowOnRaw == glowOffRaw == 0` at **all 15 partial-band steps** (fraction 0.990 down to 0.001), with the effect off AND on.
 
-**This is a pre-existing backend sun-RENDERING divergence, not an S1 defect and not saturation.** The fade band IS the earth-limb crossing. WebGL has a measurable band there only because its ~6 R_sun glow billboard extends ABOVE the limb; the WebGPU sun's glow does not survive the limb at all. So no eclipse effect could be observed in that band on WebGPU no matter how it were implemented — the sun simply is not there to dim. Recorded verbatim for future sessions: *"WebGPU sun glow does not extend above the earth limb (glowOffRaw 0 across the whole fade band at this vantage) — visible earth-limb dimming is unobservable on WebGPU until the C12-15..17 sun-appearance wave lands; the eclipse alpha application on WebGPU is proven by the open-sky moon-eclipse lane instead."* Filed as measured evidence on the `C12-15`, `C12-16` and `C12-17` queue rows (C12-16's terminating `1-smoothstep(0,0.55,r)` glare falloff and C12-17's fixed 256² 8-bit bake are the two co-suspects).
+**This is a pre-existing backend sun-RENDERING divergence, not an S1 defect and not saturation.** The fade band IS the earth-limb crossing. WebGL has a measurable band there only because its ~6 R_sun glow billboard extends ABOVE the limb; the WebGPU sun's glow does not survive the limb at all. So no eclipse effect could be observed in that band on WebGPU no matter how it were implemented — the sun simply is not there to dim. Recorded verbatim for future sessions: _"WebGPU sun glow does not extend above the earth limb (glowOffRaw 0 across the whole fade band at this vantage) — visible earth-limb dimming is unobservable on WebGPU until the C12-15..17 sun-appearance wave lands; the eclipse alpha application on WebGPU is proven by the open-sky moon-eclipse lane instead."_ Filed as measured evidence on the `C12-15`, `C12-16` and `C12-17` queue rows (C12-16's terminating `1-smoothstep(0,0.55,r)` glare falloff and C12-17's fixed 256² 8-bit bake are the two co-suspects).
 
 **Final check shape — backend-aware, with the deferral made explicit rather than silent.** Lane (c)'s `eclipseVisiblyApplied` on WebGL is unchanged (the three band tiers; it lands on tier 1). On WebGPU the probe detects the condition **by measurement**, never by assumption — `partialGlowOffRawMax === 0` over the partial band, recorded in the manifest alongside `partialGlowOnRawMax` — then reports `bandTier: "NA-geometric-limb"` with the full reason string, and makes its PASS **formally require lane (b)'s `alphaIsLinear` AND `partialEclipse`**. Lane (b) is the open-sky 2026-08-12 moon eclipse: the sun is high, nothing occludes the annulus, and the alpha multiply is measured directly and linearly — which is exactly the proof the limb band cannot supply on that backend. `crossToggle.deferredToLaneB` records the two delegated results. Verified by simulation before shipping: lane (b) red ⇒ lane (c) fails; non-zero glow ⇒ the normal `raw-strict` arm; WebGL can never take the NA arm. Lane (b) computation was hoisted above lane (c) so the dependency is a real data dependency in the code, not just in prose.
 
-*V5 — probe provenance robustness.* (a) `FrameState.js` and `WebGPUShaderDefines.ts` joined `SOURCE_FILES`, so the mtime gate now covers every file the spec asserts on — a half-rebuilt tree cannot produce a green run. (b) The token/marker search previously accepted a match in ANY `.js` under `Build/CesiumUnminified`, including content-hashed chunk files left over from older builds, which turned the stale-build guard into a no-op exactly when it mattered; the search is now restricted to files written within a 10-minute window of the newest bundle file, and `Build/CesiumUnminified/index.js` must itself be inside that window (`entryFresh`). Skipped stale files are reported. (c) Globe-tile residency: a bounded 180-frame `globe.tilesLoaded` settle at the start of each sweep and before the eclipse-instant passes, plus a bounded 6-frame per-step settle, so the eclipse-ON and eclipse-OFF sweeps see the same globe. (The per-step metric is a within-step difference, so residency already cancels there; this protects the cross-sweep comparisons. Expiring is recorded, never structural.)
+_V5 — probe provenance robustness._ (a) `FrameState.js` and `WebGPUShaderDefines.ts` joined `SOURCE_FILES`, so the mtime gate now covers every file the spec asserts on — a half-rebuilt tree cannot produce a green run. (b) The token/marker search previously accepted a match in ANY `.js` under `Build/CesiumUnminified`, including content-hashed chunk files left over from older builds, which turned the stale-build guard into a no-op exactly when it mattered; the search is now restricted to files written within a 10-minute window of the newest bundle file, and `Build/CesiumUnminified/index.js` must itself be inside that window (`entryFresh`). Skipped stale files are reported. (c) Globe-tile residency: a bounded 180-frame `globe.tilesLoaded` settle at the start of each sweep and before the eclipse-instant passes, plus a bounded 6-frame per-step settle, so the eclipse-ON and eclipse-OFF sweeps see the same globe. (The per-step metric is a within-step difference, so residency already cancels there; this protects the cross-sweep comparisons. Expiring is recorded, never structural.)
 
 **Files:** new `packages/engine/Source/Scene/EclipseState.js`, new `packages/engine/Source/Scene/computeSolarObscuration.js`; `Scene/Scene.js` (import + `_eclipseState` + the per-frame publish; the `isSunVisible` cull line unchanged), `Scene/Sun.js` (uniform + publish), `Scene/FrameState.js` (2 field declarations), `Scene/AtmosphericConditions.js` (`enableEclipse: true`), `Shaders/SunFS.glsl`, `Renderer/WebGPU/WebGPUEnvironmentRenderer.js` (WGSL UB member + fs multiply + `packSunUniforms` slot 31). New `Tools/visual-regression/probe-eclipse-sun-fade.mjs` + `Tools/visual-regression/eclipse-state.spec.mjs`. Doc: `FEATURE_INVENTORY.md` §B entry, `DEBUGGING_GUIDE.md` probe row, `QUEUE_2026-07-19_CAMPAIGN12.md` C12-29 row, this entry.
 
@@ -14925,19 +15225,19 @@ Per the governing orchestrator rule ("if it genuinely needs new GLOBAL define bi
 
 **The single scalar.** `Scene.render` publishes `frameState.eclipseSceneLightFactor` once per frame from `EclipseState.getEclipseSceneLightFactor(frameState.eclipseState)`. Four consumers read it, and every one of them is a **JS uniform source**, so both backends inherit one change and no shader was edited:
 
-| # | Site | File | Reaches |
-|---|---|---|---|
-| 1 | scene direct light | `Renderer/UniformState.js` — `_lightColorHdr` **and** `_lightColor`, after the LDR clamp, gated on `light instanceof SunLight` | GLSL `czm_lightColor` / `czm_lightColorHdr`; WGSL `csm_lightColor` / `csm_lightColorHdr` + `WebGPUGlobeSurfaceCameraUB`'s `lightColor` slot |
-| 2 | sky-atmosphere shell | `Scene/SkyAtmosphere.js` `_eclipseLightFactor` (set first in `update()`) × the `u_atmosphereLightIntensity` closure; `WebGPUSkyAtmosphereRenderer.js` `uniformData[39]` | `AtmosphereCommon.glsl:184`; `SkyAtmosphere.wgsl`'s `u.intensity` |
-| 3 | ground atmosphere **+ fog** | `Scene/Globe.js` — the one `tileProvider.atmosphereLightIntensity` mirror | WebGL `GlobeSurfaceTileProviderRendering` → `AtmosphereCommon.glsl`'s `computeAtmosphereColor`, whose result **is** `GlobeFS.glsl`'s fog colour; WebGPU `WebGPUGlobeSurfaceCameraUB`/`TileUB` → `GlobeTerrain.wgsl` |
-| 4 | `frameState.skyBrightness` | `Scene/Scene.js` | the cubemap-panorama star modulation — byte-inert at defaults (`enableStarBrightnessModulation` false since C11-176) |
-| 5 | WebGPU **model** direct light + its sky-irradiance ambient | `Renderer/WebGPU/WebGPUModelRenderer.ts` `packLightUniforms` — `data[4..6]` and `data[8..10]`, same `instanceof SunLight` gate | `ModelPBRComplete.wgsl`'s four direct terms (base, anisotropy, clearcoat, sheen) |
+| #   | Site                                                       | File                                                                                                                                                                    | Reaches                                                                                                                                                                                                             |
+| --- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | scene direct light                                         | `Renderer/UniformState.js` — `_lightColorHdr` **and** `_lightColor`, after the LDR clamp, gated on `light instanceof SunLight`                                          | GLSL `czm_lightColor` / `czm_lightColorHdr`; WGSL `csm_lightColor` / `csm_lightColorHdr` + `WebGPUGlobeSurfaceCameraUB`'s `lightColor` slot                                                                         |
+| 2   | sky-atmosphere shell                                       | `Scene/SkyAtmosphere.js` `_eclipseLightFactor` (set first in `update()`) × the `u_atmosphereLightIntensity` closure; `WebGPUSkyAtmosphereRenderer.js` `uniformData[39]` | `AtmosphereCommon.glsl:184`; `SkyAtmosphere.wgsl`'s `u.intensity`                                                                                                                                                   |
+| 3   | ground atmosphere **+ fog**                                | `Scene/Globe.js` — the one `tileProvider.atmosphereLightIntensity` mirror                                                                                               | WebGL `GlobeSurfaceTileProviderRendering` → `AtmosphereCommon.glsl`'s `computeAtmosphereColor`, whose result **is** `GlobeFS.glsl`'s fog colour; WebGPU `WebGPUGlobeSurfaceCameraUB`/`TileUB` → `GlobeTerrain.wgsl` |
+| 4   | `frameState.skyBrightness`                                 | `Scene/Scene.js`                                                                                                                                                        | the cubemap-panorama star modulation — byte-inert at defaults (`enableStarBrightnessModulation` false since C11-176)                                                                                                |
+| 5   | WebGPU **model** direct light + its sky-irradiance ambient | `Renderer/WebGPU/WebGPUModelRenderer.ts` `packLightUniforms` — `data[4..6]` and `data[8..10]`, same `instanceof SunLight` gate                                          | `ModelPBRComplete.wgsl`'s four direct terms (base, anisotropy, clearcoat, sheen)                                                                                                                                    |
 
-**Site 5 is the one that does NOT share a uniform source, and it was an adversarial-fleet find.** WebGL models take their light from `czm_lightColorHdr` (`Model/LightingStageFS.glsl:134`), which site 1 already dims. `ModelPBRComplete.wgsl` reads **no** `csm_lightColor*` at all — its direct term is `light.sunColor * light.sunIntensity * NdotL`, packed raw from `frameState.light`. Without site 5, an eclipse dimmed the WebGL scene and the WebGPU globe + sky while WebGPU glTF and 3D-Tiles models stayed full-bright on top of a darkened world: the cross-backend divergence class the C12 exit gate forbids for a default-ON multiplier. The multiply goes on the **colour** rather than `data[7]`, so the user's own `light.intensity` is untouched and one change covers all four WGSL direct terms; the aerial-perspective derived-light sub-case rides the same branch because `Scene._atmosphereDerivedLight` is itself a `SunLight`. `frameState.atmosphereSkyIrradiance` (the models' ambient) is dimmed too — it is genuinely sun-driven and is computed *before* the eclipse state is published, so this is its only site. The 0.2 neutral fallback is deliberately left alone: it is a non-physical "unlit faces aren't pitch black" floor, and dimming it would drive models to black at totality. The site-1 comment in `UniformState.js` previously overclaimed both-backend coverage and now names this exception explicitly.
+**Site 5 is the one that does NOT share a uniform source, and it was an adversarial-fleet find.** WebGL models take their light from `czm_lightColorHdr` (`Model/LightingStageFS.glsl:134`), which site 1 already dims. `ModelPBRComplete.wgsl` reads **no** `csm_lightColor*` at all — its direct term is `light.sunColor * light.sunIntensity * NdotL`, packed raw from `frameState.light`. Without site 5, an eclipse dimmed the WebGL scene and the WebGPU globe + sky while WebGPU glTF and 3D-Tiles models stayed full-bright on top of a darkened world: the cross-backend divergence class the C12 exit gate forbids for a default-ON multiplier. The multiply goes on the **colour** rather than `data[7]`, so the user's own `light.intensity` is untouched and one change covers all four WGSL direct terms; the aerial-perspective derived-light sub-case rides the same branch because `Scene._atmosphereDerivedLight` is itself a `SunLight`. `frameState.atmosphereSkyIrradiance` (the models' ambient) is dimmed too — it is genuinely sun-driven and is computed _before_ the eclipse state is published, so this is its only site. The 0.2 neutral fallback is deliberately left alone: it is a non-physical "unlit faces aren't pitch black" floor, and dimming it would drive models to black at totality. The site-1 comment in `UniformState.js` previously overclaimed both-backend coverage and now names this exception explicitly.
 
 **The one design decision that matters: S2 does NOT use `sunVisibleFraction`.** The task brief and the research table both name it, and it is wrong here — this is a structural disagreement with the reference, deliberately taken. `sunVisibleFraction` folds in `earthOcclusionFraction`, which is exactly 1 for every night frame and saturates a few degrees into twilight (the occluder is built from `ellipsoid.minimumRadius`, so from a ground camera it subtends ~85-86° and its limb sits several degrees below the true horizon). Multiplying scene light or atmosphere intensity by it would black out **every sunset, all of civil twilight, and the day side of the globe as seen from a night-side orbital camera** — and it would double-count, because the engine already models "the Earth is between me and the sun" per fragment through N·L and the day/night terminator. S1's billboard fade correctly keeps using it (the disc genuinely is behind the Earth from that camera). S2 uses `moonObscuration` alone — the solar eclipse proper. Pinned by the spec's 24-hour Dallas day/night sweep, which walks the Earth term through 0 → partial → 1 and demands the scene factor be **exactly** 1.0 at all 360 samples.
 
-**The curve and the floor.** Linear in the limb-darkened flux fraction — no smoothstep, no easing (Stellarium's documented mistake was darkening by eclipse *magnitude* instead of obscuration; ours is obscuration, and it is applied straight):
+**The curve and the floor.** Linear in the limb-darkened flux fraction — no smoothstep, no easing (Stellarium's documented mistake was darkening by eclipse _magnitude_ instead of obscuration; ours is obscuration, and it is applied straight):
 
 ```
 f     = 1 - moonObscuration
@@ -14948,12 +15248,12 @@ render = flux ^ (1/3)                                  // default (human eye)
 
 `ECLIPSE_RADIOMETRIC_FLOOR = 5 / 100000` is the published totality/full-sun illuminance ratio (AAS; Optica sky-brightness survey). It stands in for the umbral sky lit by multiple scattering from **outside** the umbra, which a camera-anchored scalar cannot compute (the exact treatment is Schneegans' precomputed eclipse-shadow Bruneton extension — a recorded future L-item). The `1/3` is the CIE L* / Stevens brightness exponent. It is there for a concrete reason, not for taste: ruling E2 makes the human-eye impression the DEFAULT, which means no auto-exposure, which means **nothing in the pipeline performs the adaptation the eye performs** between 1e5 lux and 5 lux — so shipping the raw 5e-5 ratio renders a pure-black frame, the one outcome the research explicitly forbids ("totality is civil twilight, not night; a full-moon night is ~10× darker"). Carried through the exponent, the curve reproduces all three documented perceptual anchors and keeps the plunge:
 
-| obscuration | render factor | documented impression |
-|---|---|---|
-| 50% | 0.794 | "no visible change until ~75%" |
-| 75% | 0.630 | a light haze |
-| 99% | 0.216 | "overcast day" |
-| totality | **0.03684** | civil twilight — a ~5.9× collapse from 99% in the last seconds |
+| obscuration | render factor | documented impression                                          |
+| ----------- | ------------- | -------------------------------------------------------------- |
+| 50%         | 0.794         | "no visible change until ~75%"                                 |
+| 75%         | 0.630         | a light haze                                                   |
+| 99%         | 0.216         | "overcast day"                                                 |
+| totality    | **0.03684**   | civil twilight — a ~5.9× collapse from 99% in the last seconds |
 
 `ECLIPSE_TWILIGHT_FLOOR = pow(5/100000, 1/3)` is computed with `Math.pow` rather than `Math.cbrt` so "totality lands exactly on the floor" is an exact assertion, not a fuzzy one.
 
@@ -14970,52 +15270,52 @@ render = flux ^ (1/3)                                  // default (human eye)
 
 **Adversarial-fleet revision round (2026-07-24), five findings, all folded in.** M1 is the engine one and is written up above as injection site 5. The other four were all PROBE-design defects that would have produced false failures on the Edge run — none of them engine defects:
 
-*M2 — floor-gate algebra.* The gate fired at `moonObscuration >= 0.995` demanding `factor == ECLIPSE_TWILIGHT_FLOOR` within 1e-9, but the curve only reaches the floor at obscuration **exactly 1.0**: at 0.995 the correct factor is 0.171563, at 0.9999 it is 0.053132 (both re-derived numerically). The `[0.995, 1)` zone is genuinely reachable — the in-page locator is a uniform disc while the engine is limb-darkened, off-centreline vantages never quite total, and 10-second stepping straddles second contact. Replaced by something strictly stronger than the endpoint check: the published factor is compared against a SECOND implementation of the S2 curve evaluated at the MEASURED obscuration, at every rung and in **both** E2 modes (`curveMatchesPrediction`). `floorRespected` stays as a bound everywhere; `floorExactAtTotality` now triggers only at obscuration 1.0 and is reported-not-required, because whether the ladder's deepest rung is total depends on the vantage rather than on the engine.
+_M2 — floor-gate algebra._ The gate fired at `moonObscuration >= 0.995` demanding `factor == ECLIPSE_TWILIGHT_FLOOR` within 1e-9, but the curve only reaches the floor at obscuration **exactly 1.0**: at 0.995 the correct factor is 0.171563, at 0.9999 it is 0.053132 (both re-derived numerically). The `[0.995, 1)` zone is genuinely reachable — the in-page locator is a uniform disc while the engine is limb-darkened, off-centreline vantages never quite total, and 10-second stepping straddles second contact. Replaced by something strictly stronger than the endpoint check: the published factor is compared against a SECOND implementation of the S2 curve evaluated at the MEASURED obscuration, at every rung and in **both** E2 modes (`curveMatchesPrediction`). `floorRespected` stays as a bound everywhere; `floorExactAtTotality` now triggers only at obscuration 1.0 and is reported-not-required, because whether the ladder's deepest rung is total depends on the vantage rather than on the engine.
 
-*M3 — the sky-band upper bound ignored the display transform.* The bound was `f^(1/2.2)+0.06`, which assumes nothing between scene-linear light and the capture but a gamma. Both backends run the sky (and the globe's atmosphere/fog drape) through **Khronos PBR-Neutral tonemapping followed by an inverse gamma** on the default LDR path (`#ifndef HDR`; the probe does not enable HDR), and that shoulder is compressive — a bright band measures a ratio well ABOVE `f^(1/2.2)`. Worked example, reproduced numerically: scene-linear 2.0 with `f = 0.216` measures **0.666** against a bound of 0.558 — a guaranteed false FAIL at the deep rungs, i.e. exactly where the gate matters. Fixed by deriving the bound THROUGH the shoulder: `predictDim` inverts the gamma, inverts PBR-Neutral by bisection (the transform is monotone; the achromatic path collapses to offset + peak compression, which is the right stand-in for a band MEAN LUMINANCE), scales by the published factor, and pushes the result back out through the same transform. The bracket is then a band around that prediction — ±25%/+15% on sky, wider up on ground because it also carries ambient and base-colour terms the eclipse does not scale. The one honest approximation (a per-pixel nonlinearity applied to a mean) is what those bands absorb, and is documented as such. `sanityFloors` gained an UPPER bound (band mean < 0.99) so a band pinned against white — where the shoulder is flat enough that the prediction degenerates to ~1 for any factor — is rejected as an unusable instrument rather than passed vacuously.
+_M3 — the sky-band upper bound ignored the display transform._ The bound was `f^(1/2.2)+0.06`, which assumes nothing between scene-linear light and the capture but a gamma. Both backends run the sky (and the globe's atmosphere/fog drape) through **Khronos PBR-Neutral tonemapping followed by an inverse gamma** on the default LDR path (`#ifndef HDR`; the probe does not enable HDR), and that shoulder is compressive — a bright band measures a ratio well ABOVE `f^(1/2.2)`. Worked example, reproduced numerically: scene-linear 2.0 with `f = 0.216` measures **0.666** against a bound of 0.558 — a guaranteed false FAIL at the deep rungs, i.e. exactly where the gate matters. Fixed by deriving the bound THROUGH the shoulder: `predictDim` inverts the gamma, inverts PBR-Neutral by bisection (the transform is monotone; the achromatic path collapses to offset + peak compression, which is the right stand-in for a band MEAN LUMINANCE), scales by the published factor, and pushes the result back out through the same transform. The bracket is then a band around that prediction — ±25%/+15% on sky, wider up on ground because it also carries ambient and base-colour terms the eclipse does not scale. The one honest approximation (a per-pixel nonlinearity applied to a mean) is what those bands absorb, and is documented as such. `sanityFloors` gained an UPPER bound (band mean < 0.99) so a band pinned against white — where the shoulder is flat enough that the prediction degenerates to ~1 for any factor — is rejected as an unusable instrument rather than passed vacuously.
 
-*N1 — the rung classes did not partition.* `eclipsed = o > 0.01` and `clear = o <= 1e-6` left `(1e-6, 0.01]` belonging to neither, so a ladder that happened to land there would fail `ladderNonVacuous` on fixture geometry alone. The gap is now detected (`rungsPartition`, with the offending rungs recorded) and escalated to **STRUCTURAL**: a rung that is neither clearly clear nor clearly eclipsed is a broken fixture, not a verdict about the engine.
+_N1 — the rung classes did not partition._ `eclipsed = o > 0.01` and `clear = o <= 1e-6` left `(1e-6, 0.01]` belonging to neither, so a ladder that happened to land there would fail `ladderNonVacuous` on fixture geometry alone. The gap is now detected (`rungsPartition`, with the offending rungs recorded) and escalated to **STRUCTURAL**: a rung that is neither clearly clear nor clearly eclipsed is a broken fixture, not a verdict about the engine.
 
-*N2 — cross-context factor parity could diverge legitimately.* `factorParity < 1e-9` compares two separate browser contexts, and `Transforms` silently substitutes the TEME pseudo-fixed rotation while the IAU2006 XYS data is still loading — the two rotations disagree by ~0.3-0.4° in 2026, **larger than the solar disc**, so the obscuration and hence the factor genuinely differ. The settle loop cannot catch this: it only demands the sun direction STOP MOVING, which a stuck TEME frame satisfies perfectly (the same trap V1 found in S1's lunar memo, one layer out). The probe now records the resolved branch per rung per context (`icrfBranch`), requires the two to match before comparing, and classifies a mismatch as **structural** with a reason string rather than as an engine failure — reference-disagreement doctrine.
+_N2 — cross-context factor parity could diverge legitimately._ `factorParity < 1e-9` compares two separate browser contexts, and `Transforms` silently substitutes the TEME pseudo-fixed rotation while the IAU2006 XYS data is still loading — the two rotations disagree by ~0.3-0.4° in 2026, **larger than the solar disc**, so the obscuration and hence the factor genuinely differ. The settle loop cannot catch this: it only demands the sun direction STOP MOVING, which a stuck TEME frame satisfies perfectly (the same trap V1 found in S1's lunar memo, one layer out). The probe now records the resolved branch per rung per context (`icrfBranch`), requires the two to match before comparing, and classifies a mismatch as **structural** with a reason string rather than as an engine failure — reference-disagreement doctrine.
 
 **Harness round 2 (2026-07-24) — the Edge cycle blocked before any measurement, on a harness defect with no engine component.** Engine evidence was already green (tsc clean, 24/24 + 32/32, build clean); the probe aborted in derivation. The rung-separation predicate was `picks[k].obscuration > picks[k-1].obscuration + 0.1` — STRICT — against targets `[0.0, 0.35, 0.65, 0.9, min(best.o, 1.0)]`. The 2026-08-12 eclipse is TOTAL, so the last target clamps to exactly 1.0, and `0.9 + 0.1` rounds to exactly `1.0` in IEEE double: `1.0 > 1.0` is false, and the perfectly good ladder `0.000 / 0.350 / 0.651 / 0.900 / 1.000` was rejected as "collapsed". Every total or near-total eclipse tripped it **by construction** — i.e. the probe could only ever run against the eclipses it was least interesting on — and the message printed the whole ladder with no indication of which pair failed or what the bar was, so a harness defect read as a data problem.
 
 Fixed with three changes rather than one, because either single change on offer leaves a reachable knife edge: (a) an epsilon-tolerant comparison ALONE cannot help, since the rungs are the instants CLOSEST to each target rather than the targets themselves — on 10-second stepping through the steep part of the curve the 0.9 rung can land at 0.9007, making the top gap 0.0993, short by ~7e-4 and three orders of magnitude beyond any epsilon; (b) dropping the 4th target ALONE just RELOCATES the exact-equality edge, since at 0.85 the identical failure returns for any eclipse whose maximum is exactly 0.95. So the deepest fixed target drops to **0.85** (a 0.15 designed gap against a total eclipse), the enforced separation drops to **0.05** (3× headroom over the jitter, while still rejecting a genuine collapse — a shallow partial peaking at 0.87 gives a 0.02 gap and is still caught), and the comparison becomes `>=` with a 1e-9 epsilon so that an exact tie is never what decides a run.
 
-**The structural lesson, and the reason this is a new module.** The check lived inside the `page.evaluate` derivation callback, where module-scope bindings cannot reach it — so nothing in Node could import it and the only way to exercise it was a full Playwright run. But it is *pure data validation over the returned array*: it needs no Cesium and no page. It now lives in `Tools/visual-regression/eclipse-ladder-rungs.mjs` (`LADDER_TARGETS`, `MIN_RUNG_SEPARATION`, `RUNG_SEPARATION_EPSILON`, `validateLadderSeparation`), is called by the Node driver where a failure can name the offending pair and the predicate, and is pinned by four new spec cases — the total-eclipse ladder (including the raw `0.9 + 0.1 === 1.0` tie), realistic pick jitter, a genuinely collapsed ladder that must STILL be rejected with the right pair reported, and target monotonicity/headroom. A fifth pins that the probe reads its targets from the shared module and that the in-page copy of the predicate is gone, so the two cannot drift.
+**The structural lesson, and the reason this is a new module.** The check lived inside the `page.evaluate` derivation callback, where module-scope bindings cannot reach it — so nothing in Node could import it and the only way to exercise it was a full Playwright run. But it is _pure data validation over the returned array_: it needs no Cesium and no page. It now lives in `Tools/visual-regression/eclipse-ladder-rungs.mjs` (`LADDER_TARGETS`, `MIN_RUNG_SEPARATION`, `RUNG_SEPARATION_EPSILON`, `validateLadderSeparation`), is called by the Node driver where a failure can name the offending pair and the predicate, and is pinned by four new spec cases — the total-eclipse ladder (including the raw `0.9 + 0.1 === 1.0` tie), realistic pick jitter, a genuinely collapsed ladder that must STILL be rejected with the right pair reported, and target monotonicity/headroom. A fifth pins that the probe reads its targets from the shared module and that the in-page copy of the predicate is gone, so the two cannot drift.
 
 **Harness round 3 (2026-07-24) — full Edge cycle ran end to end; the dimming engine is behaving.** GREEN at every rung on both backends: `floorExactAtTotality`, `curveMatchesPrediction`, the AE lanes, monotonicity, identity, and `lightUniformCarriesFactor`. Three reproducible items remained, and **all three were instrument-model defects plus one real physical term** — no engine change:
 
-*I1 — the sky band is not the shell alone.* The sky under-dimmed relative to `predictDim` at depth on BOTH backends, growing with obscuration (deepest rung: WebGL 0.152 measured vs 0.133 bound; WebGPU 0.180 vs 0.128), while the GROUND band tracked everywhere. The signature `L ≈ f·L_shell + c` — a small additive un-dimmed component — fits. Cause: the sky-atmosphere shell composites with ALPHA_BLEND over the skybox/star cubemap and its alpha is **luminance-dependent** (`mix(color.b, 1, heightOpacity)`), so as S2 dims the shell its alpha falls and more of the un-dimmed background shows through. That background is a legitimately non-solar source — starlight does not care about a solar eclipse, and **a starrier totality sky is physically correct** (E3/S6 territory) — so the instrument is what changes, never the stars. Each rung now takes two extra captures with `skyAtmosphere.show = false` (both toggle positions, same pinned state) to measure the fully-revealed background `B`, and the sky prediction becomes a bracket over the unknown revealed fraction: `c = 0` (shell-only) at the low end, `c = B` at the high end, the prediction being monotone in `c`. Deliberately **falsifiable rather than assumed**: `cRecovered` is bisected back out of the measurement and `backgroundRevealExplains` reports whether it fits inside the measured `B` — if it does not, the reveal hypothesis is refuted and something else is adding light, which the report will then say instead of the gate quietly widening. `backgroundIsToggleInvariant` additionally GATES that the background does not move with the eclipse toggle: star modulation is off by default since C11-176, and S2 reaching the star field would be an S6/E3 decision, not S2's to make silently.
+_I1 — the sky band is not the shell alone._ The sky under-dimmed relative to `predictDim` at depth on BOTH backends, growing with obscuration (deepest rung: WebGL 0.152 measured vs 0.133 bound; WebGPU 0.180 vs 0.128), while the GROUND band tracked everywhere. The signature `L ≈ f·L_shell + c` — a small additive un-dimmed component — fits. Cause: the sky-atmosphere shell composites with ALPHA_BLEND over the skybox/star cubemap and its alpha is **luminance-dependent** (`mix(color.b, 1, heightOpacity)`), so as S2 dims the shell its alpha falls and more of the un-dimmed background shows through. That background is a legitimately non-solar source — starlight does not care about a solar eclipse, and **a starrier totality sky is physically correct** (E3/S6 territory) — so the instrument is what changes, never the stars. Each rung now takes two extra captures with `skyAtmosphere.show = false` (both toggle positions, same pinned state) to measure the fully-revealed background `B`, and the sky prediction becomes a bracket over the unknown revealed fraction: `c = 0` (shell-only) at the low end, `c = B` at the high end, the prediction being monotone in `c`. Deliberately **falsifiable rather than assumed**: `cRecovered` is bisected back out of the measurement and `backgroundRevealExplains` reports whether it fits inside the measured `B` — if it does not, the reveal hypothesis is refuted and something else is adding light, which the report will then say instead of the gate quietly widening. `backgroundIsToggleInvariant` additionally GATES that the background does not move with the eclipse toggle: star modulation is off by default since C11-176, and S2 reaching the star field would be an S6/E3 decision, not S2's to make silently.
 
-*I2 — the S1 probe's lane (b) was confounded by S2 by construction.* Executor causal A/B: toggling `eclipseAutoExposure` — which changes ONLY the S2 scene factor and leaves S1's alpha bit-identical — moved the measured glow **4.8×** (A/C ratio 0.208 ≈ alpha·factor = 0.220). The mechanism is that the two backends' blend equations are not the same and only one is `dst`-independent: WebGL's `ALPHA_BLEND` gives `out − dst = a·(src − dst)` while WebGPU's additive gives `out − dst = a·src`. The lane's metric IS that difference image, so once S2 began dimming the sky the sun is composited over, WebGL's ratio started over-reporting for a reason unrelated to the sun's alpha. Corrected with measured quantities only: the four-render pattern already captures the sun-HIDDEN frame in both toggle positions — that is `dst` — so with the sun texture's own alpha `A ∈ [0,1]` the ratio is bracketed by `[f, f·(1 + Σ(dstOff − dstOn)/ΣD_off)]`. The upper bound is applied on **WebGL only**; WebGPU keeps the tight historical band its blend makes valid. `measure()` gained a `bgSum` return and the manifest carries `dstSum{On,Off}`/`dstDelta`/`dstLift`/`linearUpper` so the correction is auditable. **S1's contract never needed correcting** — `alphaEqualsFraction` compares the published alpha with the published fraction bit-for-bit on both backends and was green throughout; only the luminance proxy was confounded.
+_I2 — the S1 probe's lane (b) was confounded by S2 by construction._ Executor causal A/B: toggling `eclipseAutoExposure` — which changes ONLY the S2 scene factor and leaves S1's alpha bit-identical — moved the measured glow **4.8×** (A/C ratio 0.208 ≈ alpha·factor = 0.220). The mechanism is that the two backends' blend equations are not the same and only one is `dst`-independent: WebGL's `ALPHA_BLEND` gives `out − dst = a·(src − dst)` while WebGPU's additive gives `out − dst = a·src`. The lane's metric IS that difference image, so once S2 began dimming the sky the sun is composited over, WebGL's ratio started over-reporting for a reason unrelated to the sun's alpha. Corrected with measured quantities only: the four-render pattern already captures the sun-HIDDEN frame in both toggle positions — that is `dst` — so with the sun texture's own alpha `A ∈ [0,1]` the ratio is bracketed by `[f, f·(1 + Σ(dstOff − dstOn)/ΣD_off)]`. The upper bound is applied on **WebGL only**; WebGPU keeps the tight historical band its blend makes valid. `measure()` gained a `bgSum` return and the manifest carries `dstSum{On,Off}`/`dstDelta`/`dstLift`/`linearUpper` so the correction is auditable. **S1's contract never needed correcting** — `alphaEqualsFraction` compares the published alpha with the published fraction bit-for-bit on both backends and was green throughout; only the luminance proxy was confounded.
 
-*I3 — the visual lane shipped empty.* The PNGs came from `page.locator('canvas').screenshot()` AFTER the evaluate returned, by which point the page had been restored to the live wall clock with no globe — so they captured the default view, and a black frame is what shipped. Fixed per the fleet's same-task rule: the deepest rung's frames are read as canvas data URLs **inside the same task as the render that produced them**, eclipse ON and OFF, both backends, and written from Node (`eclipse-scene-dimming-<renderer>-deepest{On,Off}.png`, listed in the manifest as `shotsWritten`). The post-evaluate screenshot call is gone, and the spec pins its absence.
+_I3 — the visual lane shipped empty._ The PNGs came from `page.locator('canvas').screenshot()` AFTER the evaluate returned, by which point the page had been restored to the live wall clock with no globe — so they captured the default view, and a black frame is what shipped. Fixed per the fleet's same-task rule: the deepest rung's frames are read as canvas data URLs **inside the same task as the render that produced them**, eclipse ON and OFF, both backends, and written from Node (`eclipse-scene-dimming-<renderer>-deepest{On,Off}.png`, listed in the manifest as `shotsWritten`). The post-evaluate screenshot call is gone, and the spec pins its absence.
 
 **Harness round 4 (2026-07-24) — TERMINAL: stop modelling the chain, test the contract.** Round 3's falsifiability machinery did its job and killed its own hypothesis: `backgroundRevealExplains` came back **FALSE on both backends at every rung**, with `cRecovered` 0.05-0.72 against an available background of only 0.015-0.017 — 3.5-42× more un-dimmed light than the skybox can physically supply. The rung-1 signature (factor 0.866 → `dimSky` only 0.986) identifies what is really happening: the shell's response to `atmosphereLightIntensity` is strongly **sub-linear in the bright regime** — saturating scattering stacked on the tonemap. The meta-lesson after three modelling rounds (display gamma → PBR-Neutral shoulder → background reveal, each explaining part of the band and leaking elsewhere) is that ANY physical model of this chain keeps leaking, and every widening of a predictive bound is the gate learning less.
 
-*R1 — the sky/ground gate is now an EQUIVALENCE, not a prediction.* S2's contract is not "the sky dims by f"; it is "S2 applies exactly the factor the injection sites would apply if you set them by hand". Each eclipsed rung takes ONE extra capture with `enableEclipse` **off** and the same factor applied **manually** through the public surfaces — `scene.light` colour × f (site 1), `skyAtmosphere.atmosphereLightIntensity` × f (site 2), `globe.atmosphereLightIntensity` × f (site 3, whose `tileProvider` mirror is then **verified** to carry the same number rather than assumed to follow) — and the two images must agree per band within **2% relative + 0.005 absolute**. Model-free by construction: tonemap, saturation, alpha reveal and sub-linear scattering all apply identically to both paths and cancel exactly.
+_R1 — the sky/ground gate is now an EQUIVALENCE, not a prediction._ S2's contract is not "the sky dims by f"; it is "S2 applies exactly the factor the injection sites would apply if you set them by hand". Each eclipsed rung takes ONE extra capture with `enableEclipse` **off** and the same factor applied **manually** through the public surfaces — `scene.light` colour × f (site 1), `skyAtmosphere.atmosphereLightIntensity` × f (site 2), `globe.atmosphereLightIntensity` × f (site 3, whose `tileProvider` mirror is then **verified** to carry the same number rather than assumed to follow) — and the two images must agree per band within **2% relative + 0.005 absolute**. Model-free by construction: tonemap, saturation, alpha reveal and sub-linear scattering all apply identically to both paths and cancel exactly.
 
-Two preconditions make the manual twin an actual twin, and both are asserted rather than trusted. (1) **Sun intensity is forced to 1.0.** Site 1 dims *after* the LDR clamp; scaling `light.color` by hand dims *before* it, and the clamp then divides the scale straight back out — at the stock intensity 2.0 a manual factor of 0.8 renormalises `_lightColor` to 1.0 (completely undimmed) while the engine path gives 0.8. The paths agree exactly on the branch where `color * intensity <= 1`, so intensity 1.0 puts the whole factor range there. That asymmetry is a real documented property of site 1, not a defect — pre-clamp dimming is precisely what its comment says it must never do. (2) **`scene.aerialPerspective` must be off**, or `Scene.updateFrameState` replaces `frameState.light` with the derived light on WebGPU only, whose colour ignores `scene.light.color` entirely and would make the manual scaling a silent no-op on that backend. Site 4 is excluded (no public setter) — sound only because it is byte-inert at defaults, which the probe asserts via `enableStarBrightnessModulation`; site 5 is N/A (no model in the scene). All manual values are restored before anything else renders. `predictDim`, `cRecovered` and `backgroundRevealExplains` are **kept as reported-only diagnostics** — they are the record of the saturating-shell physics for the next reader, and `backgroundRevealExplainsAll` staying false is now documentation rather than a puzzle.
+Two preconditions make the manual twin an actual twin, and both are asserted rather than trusted. (1) **Sun intensity is forced to 1.0.** Site 1 dims _after_ the LDR clamp; scaling `light.color` by hand dims _before_ it, and the clamp then divides the scale straight back out — at the stock intensity 2.0 a manual factor of 0.8 renormalises `_lightColor` to 1.0 (completely undimmed) while the engine path gives 0.8. The paths agree exactly on the branch where `color * intensity <= 1`, so intensity 1.0 puts the whole factor range there. That asymmetry is a real documented property of site 1, not a defect — pre-clamp dimming is precisely what its comment says it must never do. (2) **`scene.aerialPerspective` must be off**, or `Scene.updateFrameState` replaces `frameState.light` with the derived light on WebGPU only, whose colour ignores `scene.light.color` entirely and would make the manual scaling a silent no-op on that backend. Site 4 is excluded (no public setter) — sound only because it is byte-inert at defaults, which the probe asserts via `enableStarBrightnessModulation`; site 5 is N/A (no model in the scene). All manual values are restored before anything else renders. `predictDim`, `cRecovered` and `backgroundRevealExplains` are **kept as reported-only diagnostics** — they are the record of the saturating-shell physics for the next reader, and `backgroundRevealExplainsAll` staying false is now documentation rather than a puzzle.
 
-*R2 — lane (b) was reading a linear-space law off display-encoded pixels.* Round 2's dst correction fixed the ceiling, but the measured WebGL ratio was undershooting the **floor** (0.209 against 0.257), which no dst term can cause. The captured bytes are display-encoded while the blend is performed in linear space, and `|E(a·src + (1−a)·dst) − E(dst)|` is **compressive** in `a` because E is concave — the classic "fades more than alpha in display space" signature. `measure()` now integrates both `glowSum` (display) and `glowSumLinear` (sRGB EOTF applied per channel before differencing, with `bgSumLinear` so the dst correction is computed in the same space as the ratio it corrects), and the gate runs in whichever space that backend's blend actually operates in. **Which space that is, is determined by measurement, not presumed:** WebGPU is the analytic control — its additive blend has no dst term at all, so the difference is exactly `a·src` in its own blend space, and whichever space reproduces `f` there IS that space. `additiveControlIsExact` **gates**, so if the control ever stops holding the instrument fails loudly instead of silently mis-reporting WebGL. `blendSpace`, `ratioDisplay`, `ratioLinear`, `errDisplay`, `errLinear`, `dstLift` and `dstLiftLinear` are all in the manifest.
+_R2 — lane (b) was reading a linear-space law off display-encoded pixels._ Round 2's dst correction fixed the ceiling, but the measured WebGL ratio was undershooting the **floor** (0.209 against 0.257), which no dst term can cause. The captured bytes are display-encoded while the blend is performed in linear space, and `|E(a·src + (1−a)·dst) − E(dst)|` is **compressive** in `a` because E is concave — the classic "fades more than alpha in display space" signature. `measure()` now integrates both `glowSum` (display) and `glowSumLinear` (sRGB EOTF applied per channel before differencing, with `bgSumLinear` so the dst correction is computed in the same space as the ratio it corrects), and the gate runs in whichever space that backend's blend actually operates in. **Which space that is, is determined by measurement, not presumed:** WebGPU is the analytic control — its additive blend has no dst term at all, so the difference is exactly `a·src` in its own blend space, and whichever space reproduces `f` there IS that space. `additiveControlIsExact` **gates**, so if the control ever stops holding the instrument fails loudly instead of silently mis-reporting WebGL. `blendSpace`, `ratioDisplay`, `ratioLinear`, `errDisplay`, `errLinear`, `dstLift` and `dstLiftLinear` are all in the manifest.
 
 **The dimming itself is visually confirmed on both backends** — the deepest-rung ON frames are dramatically darkened, which is the maintainer's asked-for effect. Two parity observations from those PNGs are filed as C12 queue evidence notes and deliberately NOT chased in S2: (obs-1) at deep dim, WebGL's sky shows the star field through the darkened shell while WebGPU renders no stars at all — a sky-alpha/compositing divergence at low luminance, plausibly the WGSL sky alpha path vs GLSL's `mix(color.b, 1, heightOpacity)`, and directly relevant to S6's star reveal and the E3 default flip; (obs-2) WebGPU's eclipse-OFF ground band is ~3× darker than WebGL's at this vantage (0.113 vs 0.324) — pre-existing, unchanged by the eclipse factor, recorded because it is a clean reproducible handle on a globe-lighting divergence no current row owns.
 
 **Harness round 5 (2026-07-24) — FINAL. The equivalence gate came back GREEN on both backends and the numbers are the headline result:**
 
 | backend | worst relative deviation, engine path vs hand-applied path |
-|---|---|
-| WebGL | **5.876e-7** (sky band, deepest rung) |
-| WebGPU | **0 — bit-identical, 8 of 8 bands** |
+| ------- | ---------------------------------------------------------- |
+| WebGL   | **5.876e-7** (sky band, deepest rung)                      |
+| WebGPU  | **0 — bit-identical, 8 of 8 bands**                        |
 
-That is ~34,000× inside the opening band. WebGPU producing the *same bytes* down both paths is the strong form of S2's contract: the engine applies exactly the factor the injection sites would apply by hand. WebGL's residue is the expected IEEE multiply-order + f32 + 8-bit-quantisation floor. Three closing items:
+That is ~34,000× inside the opening band. WebGPU producing the _same bytes_ down both paths is the strong form of S2's contract: the engine applies exactly the factor the injection sites would apply by hand. WebGL's residue is the expected IEEE multiply-order + f32 + 8-bit-quantisation floor. Three closing items:
 
-*F1 — a stale read, not a divergence.* `mirrorMatches` was failing because `engineMirror` was captured inside the manual block, which sits AFTER the auto-exposure capture: that capture renders with `eclipseAutoExposure = true`, the flag is then reset **without a re-render**, so `Globe.beginFrame` never runs again and the mirror is left holding `base × f_AE` — the camera-mode factor. The executor's live trace proved the mirror is exactly `base × f_ON` immediately after the ON render. Fixed by reading it there. Read-after-render is the invariant; anything that renders in between invalidates it, and the spec now pins the ordering (`engineMirror` read must precede the auto-exposure capture) plus the absence of the old comment.
+_F1 — a stale read, not a divergence._ `mirrorMatches` was failing because `engineMirror` was captured inside the manual block, which sits AFTER the auto-exposure capture: that capture renders with `eclipseAutoExposure = true`, the flag is then reset **without a re-render**, so `Globe.beginFrame` never runs again and the mirror is left holding `base × f_AE` — the camera-mode factor. The executor's live trace proved the mirror is exactly `base × f_ON` immediately after the ON render. Fixed by reading it there. Read-after-render is the invariant; anything that renders in between invalidates it, and the spec now pins the ordering (`engineMirror` read must precede the auto-exposure capture) plus the absence of the old comment.
 
-*F2 — WebGL's sun-glow luminance ratio is reclassified REPORTED-NOT-GATED (orchestrator ruling).* Three independent models were tried against it and all three failed: naive linear, dst-corrected display (round 2), and dst-corrected linear (round 4). The measured 0.2089 sits **below the analytic floor `f` in BOTH spaces** — which no dst term and no encoding can produce. The proxy is confounded by compositing effects none of our models capture, and widening a band around it would only make the gate mean less. **The gated set is now symmetric by PHYSICS rather than by shape:** each backend must carry at least one gated proof that the alpha reaches pixels — WebGL via lane (c)'s primary-masked band ratio (0.491 == expected, green three cycles running), WebGPU via lane (b) linearity (analytic under its additive blend, control exact at 2.4e-5, and its lane (c) is `NA-geometric-limb` already delegating there). `alphaEqualsFraction` — S1's actual contract — stays gated on **both**, always. The requirement is materialised as an `applicationProof` object that names the gating lane, its result and the physics reason, and it is part of `PASS`. **If a future change flips a backend's blend model — C11-115 moving WebGPU to ALPHA_BLEND is the live candidate — the additive control disappears, lane (b) stops being analytic on that backend, and the gating lane must be re-derived;** the spec test is written to fail loudly at that moment rather than let a backend silently end up with no gated pixel proof. While restructuring, the non-boolean diagnostics moved out of `laneB` into `laneBDiagnostics`, because the verdict aggregate is `Object.values(laneB).every(Boolean)` and a numeric field that legitimately measures 0 would have failed the whole lane.
+_F2 — WebGL's sun-glow luminance ratio is reclassified REPORTED-NOT-GATED (orchestrator ruling)._ Three independent models were tried against it and all three failed: naive linear, dst-corrected display (round 2), and dst-corrected linear (round 4). The measured 0.2089 sits **below the analytic floor `f` in BOTH spaces** — which no dst term and no encoding can produce. The proxy is confounded by compositing effects none of our models capture, and widening a band around it would only make the gate mean less. **The gated set is now symmetric by PHYSICS rather than by shape:** each backend must carry at least one gated proof that the alpha reaches pixels — WebGL via lane (c)'s primary-masked band ratio (0.491 == expected, green three cycles running), WebGPU via lane (b) linearity (analytic under its additive blend, control exact at 2.4e-5, and its lane (c) is `NA-geometric-limb` already delegating there). `alphaEqualsFraction` — S1's actual contract — stays gated on **both**, always. The requirement is materialised as an `applicationProof` object that names the gating lane, its result and the physics reason, and it is part of `PASS`. **If a future change flips a backend's blend model — C11-115 moving WebGPU to ALPHA_BLEND is the live candidate — the additive control disappears, lane (b) stops being analytic on that backend, and the gating lane must be re-derived;** the spec test is written to fail loudly at that moment rather than let a backend silently end up with no gated pixel proof. While restructuring, the non-boolean diagnostics moved out of `laneB` into `laneBDiagnostics`, because the verdict aggregate is `Object.values(laneB).every(Boolean)` and a numeric field that legitimately measures 0 would have failed the whole lane.
 
-*F3 — calibration follow-through on the probe's own in-file invitation.* The equivalence band is tightened from relative 2% + absolute 0.005 to **relative 1e-4 + absolute 1e-5** — still >100× headroom over the measured 5.876e-7 worst case, and 200× tighter than the opening estimate. Both measured numbers are recorded in-file beside the constants they justify, and pinned by the spec so they cannot drift away from each other.
+_F3 — calibration follow-through on the probe's own in-file invitation._ The equivalence band is tightened from relative 2% + absolute 0.005 to **relative 1e-4 + absolute 1e-5** — still >100× headroom over the measured 5.876e-7 worst case, and 200× tighter than the opening estimate. Both measured numbers are recorded in-file beside the constants they justify, and pinned by the spec so they cannot drift away from each other.
 
 Also added while in there: an END-TO-END numeric check of injection site 1 on both backends (`lightUniformCarriesFactor`) — `uniformState.lightColorHdr` must equal `light.color * light.intensity * factor` at every rung, which proves the published scalar reached the light uniform instead of merely existing on `frameState`.
 
@@ -15108,14 +15408,14 @@ if (near > far && sawEnvironmentNoBV) {   // View.js:412 (pre-fix)
 
 **Both are arithmetically incapable of producing that zero.** The bake's `radius` coordinate maps to solar radii as `rho = radius * sqrt(2) * (1 + 2*glowLengthTS)`; at the default `glowFactor = 1` the quad half-extent is 11 R_sun, so:
 
-| quantity | value | inside the measured 1.5x..6x annulus? |
-|---|---|---|
-| legacy glare termination (`radius = 0.55`) | **8.556 R_sun** | no — 43% beyond the outer edge |
-| billboard alpha at 1.5 R_sun | **0.689** (8-bit code 176) | yes |
-| billboard alpha at 6.0 R_sun | **0.161** (8-bit code 41) | yes |
-| `rgba8unorm` 1/255 floor crossing | **8.199 R_sun** | no |
-| 8-bit truncation cost | 8.199 → 8.556, **4.2% of the radius** | no |
-| bake oversampling at fov 12°/720 px | quad ~370 px vs 256² texels | not a limit |
+| quantity                                   | value                                 | inside the measured 1.5x..6x annulus? |
+| ------------------------------------------ | ------------------------------------- | ------------------------------------- |
+| legacy glare termination (`radius = 0.55`) | **8.556 R_sun**                       | no — 43% beyond the outer edge        |
+| billboard alpha at 1.5 R_sun               | **0.689** (8-bit code 176)            | yes                                   |
+| billboard alpha at 6.0 R_sun               | **0.161** (8-bit code 41)             | yes                                   |
+| `rgba8unorm` 1/255 floor crossing          | **8.199 R_sun**                       | no                                    |
+| 8-bit truncation cost                      | 8.199 → 8.556, **4.2% of the radius** | no                                    |
+| bake oversampling at fov 12°/720 px        | quad ~370 px vs 256² texels           | not a limit                           |
 
 Reshaping a falloff that already sits at alpha 0.16..0.69 cannot turn a measured zero into a non-zero, and neither can more bits or more texels. **The zero has a different cause.** All of the above is pinned in `Tools/visual-regression/solar-disc-model.spec.mjs` so the refutation cannot be quietly re-asserted, and derived in `Scene/SolarDiscModel.js`'s JSDoc.
 
@@ -15152,15 +15452,15 @@ The WebGL-vs-WebGPU near-limb divergence is reported as **STRUCTURAL, never gate
 
 S4's brief said to probe the existing `Sun.js` extinction integrator first. **Measured (`Tools/visual-regression/sun-orbital-limb-extinction.spec.mjs`, pure Node, no browser), at a 400 km vantage sweeping tangent height:**
 
-| tangent height | red | green | blue | red/blue |
-|---|---|---|---|---|
-| ≥ 111 km | **exactly 1** | **exactly 1** | **exactly 1** | 1.000 |
-| 50 km | 0.977 | 0.946 | 0.886 | 1.103 |
-| 25 km | 0.749 | 0.507 | 0.227 | 3.30 |
-| 15 km | 0.428 | 0.148 | 0.0168 | 25.5 |
-| 10 km | 0.199 | 0.0347 | 9.55e-4 | 209 |
-| 0 km | 1.66e-5 | 1.44e-7 | 8.33e-12 | 2.0e6 |
-| −20 km (through the Earth) | 4.7e-13 | 5.6e-17 | 4.8e-25 | — |
+| tangent height             | red           | green         | blue          | red/blue |
+| -------------------------- | ------------- | ------------- | ------------- | -------- |
+| ≥ 111 km                   | **exactly 1** | **exactly 1** | **exactly 1** | 1.000    |
+| 50 km                      | 0.977         | 0.946         | 0.886         | 1.103    |
+| 25 km                      | 0.749         | 0.507         | 0.227         | 3.30     |
+| 15 km                      | 0.428         | 0.148         | 0.0168        | 25.5     |
+| 10 km                      | 0.199         | 0.0347        | 9.55e-4       | 209      |
+| 0 km                       | 1.66e-5       | 1.44e-7       | 8.33e-12      | 2.0e6    |
+| −20 km (through the Earth) | 4.7e-13       | 5.6e-17       | 4.8e-25       | —        |
 
 That IS the orbital-sunrise reddening ramp: monotone in every channel, ~5 decades in blue, red/blue climbing 1.0 → 2.0e6, and **exactly** identity above the shell (so non-occultation frames stay byte-identical). The gate is `skyAtmosphere.show` with **no altitude term**, so it runs from orbit; both backends already multiply the sun's RGB by it. It was invisible only because the legacy binary cull removed the billboard first — which **C12-29 S1 already replaced with a continuous fade**.
 
@@ -15188,11 +15488,11 @@ Six defects were found against the round-1 changeset. All six are fixed; the two
 
 **B2 — the diagnostic probe had never produced a measurement.** It exited 2 at step 0 on both backends, before any fix-dependent code, on mutually inconsistent constants of its own: viewport 1280x720, fov 12°, maxRsun 12.0 give `limbPx = 27.94`, `maxHalf = floor(0.45*720) = 324`, and the guard `half < maxRsun*limbPx` reduces to `324 < 335.29` — TRUE, deterministically, every run, forever. Generalised: at fov 12 the guard needs `H >= 0.5821*W` (aspect <= 1.718) while 1280x720 is 1.778; the sibling sun-fade probe survives only because it needs `6.5*limbPx = 182 px`, not `12*limbPx`. Worse, even relaxed the ROI reached only **11.60 R_sun**, below this probe's own **11.75** support-gate bound — part of the acceptance band was unmeasurable. FIXED by widening the fov 12° → 20° (a WIDER fov shrinks `limbPx`; narrowing it, the intuitive move, makes it worse) and by two structural guards so the class cannot ship again: a pure `roiFeasibility()` evaluated over the perihelion..aphelion range BEFORE the browser launches, and three new spec tests that extract the constants block and that function VERBATIM from the probe and assert satisfiability, assert that the round-1 set is still rejected, and assert that the in-page expressions still match the pure model. New geometry (measured by the model, which reproduces the executor's `limbPx = 27.94` to 0.01 px):
 
-| distance | limbPx | maxHalf | half | ROI reach | ROI-clamp margin |
-|---|---|---|---|---|---|
-| perihelion 1.471e11 | 17.16 | 324 | 215 | 12.53 R_sun | 1.57x |
-| mean 1.5157e11 | 16.66 | 324 | 209 | 12.55 R_sun | 1.62x |
-| aphelion 1.521e11 | 16.60 | 324 | 208 | 12.53 R_sun | 1.63x |
+| distance            | limbPx | maxHalf | half | ROI reach   | ROI-clamp margin |
+| ------------------- | ------ | ------- | ---- | ----------- | ---------------- |
+| perihelion 1.471e11 | 17.16  | 324     | 215  | 12.53 R_sun | 1.57x            |
+| mean 1.5157e11      | 16.66  | 324     | 209  | 12.55 R_sun | 1.62x            |
+| aphelion 1.521e11   | 16.60  | 324     | 208  | 12.53 R_sun | 1.63x            |
 
 Also fixed: `provenance()` read its source files unconditionally, so the probe exited 2 on any tree lacking them — a PRE baseline was impossible. Missing files now degrade provenance to a reported failure instead of throwing.
 
@@ -15201,23 +15501,25 @@ Also fixed: `provenance()` read its source files unconditionally, so the probe e
 **M2 — H-OCCL and H-ABSENT were not separable either.** `globe.show = false` varies THREE things: the depth writer, the saturator, AND the legacy cull — `SceneUtilities.getOccluder` returns undefined when `!scene.globe?.show`, disabling `Occluder.isBoundingSphereVisible`, which at these elevations (−19.0..−22.6 against a −19.8° horizon) is exactly WebGL's own mechanism. A fully CULLED sun therefore also produces "sunDeltaNoGlobe large when the globe is hidden". FIXED by settling absence at STATE level, never by pixel differencing: per step, in the SAME task right after the sun-SHOWN render (S1 learned that a read after the sun-hidden render is corrupted), the probe records `environmentState.isSunVisible`, whether a sun draw command exists, and whether it carries a bounding volume. The triple confound is documented at the lane itself so no future reader re-derives it.
 
 **Hypothesis set narrowed by two independent source findings, not by measurement:**
+
 - The executor's clean-main run measured **WebGPU open-sky glowOff 1,732,142 vs WebGL 2,241,410** — the WebGPU sun renders at 77% of WebGL there and contributes exactly 0 near the limb. That EXCLUDES H-GEOM / H-FALLOFF / H-QUANT: none can be geometry-selective at the limb. It also corroborates §1's arithmetic refutation of the two banked co-suspects.
 - A concurrent fleet established from source that **the sun is binned AFTER the atmosphere** (`SceneRenderer.js:348-357` carries its own note; the moon is injected by APPEND at :411-413; the star field's binned copy also lands after). Only the skyBox cubemap and an injected star copy sit behind the shell. So the other worker's opaque-shell finding (WebGPU resolving the dynamic-lighting enum from `frameState.atmosphere.dynamicLighting`, which ships NONE = 0, making the shell alpha exactly 1.0) **cannot be hiding the sun's glow**, and "opaque shell OCCLUDES the sun" was deleted from the hypothesis set. The distinction that survives: draw order rules out the shell OCCLUDING the sun, but not the shell (or the globe) SATURATING the destination the additive sun blends onto — draw order in fact enables that. The sky lane was therefore reframed as a SATURATION-ATTRIBUTION lane whose BACKGROUND statistics are clean (the sun is hidden in that capture) while its `sunDeltaNoSky` is confounded (hiding the shell also flips `frameState.skyAtmosphereVisible`, which gates the sun's own extinction — worth up to 1e5x in red by the S4 table) and is reported as `sunDeltaNoSky_DIAGNOSTIC`, never used to select a hypothesis. The resolved enum is still recorded per backend as a cheap reported diagnostic. **No sky or atmosphere file is touched.**
 
 **Final separability table — every live hypothesis settled by a lane that varies ONE thing:**
 
-| hypothesis | settled by | lever | signature |
-|---|---|---|---|
-| H-ABSENT (never built) | STATE read, no pixels | none | `commandBuiltSteps == 0` |
-| H-ABSENT (culled) | STATE read, no pixels | none | `backendHasBV && cullFiredSteps == steps` |
-| H-SAT (any source) | L0 alone, evaluated FIRST | none | `bgSat >= 0.5` or `bgMean > 250` |
-| H-SAT-BY-GLOBE | L0 vs L2 backgrounds | globe | `bgSat` high in L0, `bgSatNoGlobe` low |
-| H-SAT-BY-SKY | L0 vs L1 backgrounds | sky | `bgSat` high in L0, `bgSatNoSky` low |
-| H-OCCL (depth clip) | L0 vs L2, SAT excluded | globe | `bgSat` LOW, `sunDeltaNoGlobe` large, `globeFrac` high |
-| H-GEOM / H-FALLOFF / H-QUANT | open-sky control | none | ALREADY EXCLUDED (77% open-sky measurement) |
-| shell occlusion | source draw order | n/a | ALREADY ELIMINATED (`SceneRenderer.js:348-357`) |
+| hypothesis                   | settled by                | lever | signature                                              |
+| ---------------------------- | ------------------------- | ----- | ------------------------------------------------------ |
+| H-ABSENT (never built)       | STATE read, no pixels     | none  | `commandBuiltSteps == 0`                               |
+| H-ABSENT (culled)            | STATE read, no pixels     | none  | `backendHasBV && cullFiredSteps == steps`              |
+| H-SAT (any source)           | L0 alone, evaluated FIRST | none  | `bgSat >= 0.5` or `bgMean > 250`                       |
+| H-SAT-BY-GLOBE               | L0 vs L2 backgrounds      | globe | `bgSat` high in L0, `bgSatNoGlobe` low                 |
+| H-SAT-BY-SKY                 | L0 vs L1 backgrounds      | sky   | `bgSat` high in L0, `bgSatNoSky` low                   |
+| H-OCCL (depth clip)          | L0 vs L2, SAT excluded    | globe | `bgSat` LOW, `sunDeltaNoGlobe` large, `globeFrac` high |
+| H-GEOM / H-FALLOFF / H-QUANT | open-sky control          | none  | ALREADY EXCLUDED (77% open-sky measurement)            |
+| shell occlusion              | source draw order         | n/a   | ALREADY ELIMINATED (`SceneRenderer.js:348-357`)        |
 
 **Four minors, all fixed:**
+
 1. `WebGPUEnvironmentRenderer.js` — the `appearance === undefined` fallback set `appearanceKey = 3` (both toggles ON) while `createSunTexture`'s own fallbacks bake the key-0 DISABLED position, which would have pinned a legacy bake against a "both ON" cache key permanently. Now 0, with the reasoning in place.
 2. `Sun.js` + the S4 spec quoted the deferred differential extinction as "~5.6x in blue" and cited a table that did not exist. Measured with the shipped integrator across the disc's 21.33 km tangent-height span, the ratio is strongly altitude- AND channel-dependent — red/green/blue: 1.02/1.05/1.12 at 60 km, 1.18/1.47/2.33 at 40 km, 2.27/6.16/4.8e1 at 25 km, 5.03/2.6e1/7.7e2 at 20 km, 5.1e1/7.7e2/2.0e5 at 15 km, 1.7e5/1.4e7/1.2e11 at 10 km, 2.6e9/9.7e11/1.9e17 at 0 km. 5.6x holds only in a ~31.75–34.25 km band, i.e. the old figure UNDERSTATED the deferred limit by many orders of magnitude exactly across 0–15 km where an orbital sunset is visually interesting. Both sites now carry the real table, and a new spec test asserts it (x1.6 bands — the point is the order of magnitude) so the restatement cannot rot.
 3. `SolarDiscModel.js` — the JSDoc row marked "worst inside 6x" was the round-`radius = 0.2000` row, not the extremum. The true minimum is **rho = 3.2313 R_sun (radius 0.2077), delta −0.09805** (600k-sample sweep). The magnitude was right, the location was not, and this table is cited as the arithmetic authority in three other files. Both the row and the prose now carry the located extremum.
@@ -15236,14 +15538,14 @@ Also fixed: `provenance()` read its source files unconditionally, so the probe e
 
 **So the anomaly inverts: WebGL's NON-zero at those same extinction-0 steps is what needs explaining**, and it cannot be billboard radiance. Two candidate mechanisms, and the probe now separates them by SIGN rather than by argument:
 
-- **(A) Blend divergence — the arithmetic, and the leading hypothesis.** WebGL's sun draws with `BlendingState.ALPHA_BLEND` (`Sun.js`), i.e. `out = src.rgb·src.a + dst·(1 − src.a)`. With `src.rgb == 0` that is `out = dst·(1 − a)`: **a black billboard DARKENS the sky by `a·dst`.** It is not a no-op — it paints a black disc and halo. WebGPU blends additively (`src-alpha`/`one`), where `src.rgb == 0` gives `out = dst`, an exact identity. Predicted signature: WebGL's SIGNED delta is strongly NEGATIVE at the extinction-0 steps with magnitude proportional to the background; WebGPU's is exactly 0. This single fact reproduces all four banked observations with no extra mechanism — the residual appears exactly where the billboard is black *because* it is black; it tracks `bgMean` because it *is* `a·bg`; it collapses to 0 at −22.6° because no billboard is drawn there at all; and at the one non-extinguished step it makes WebGPU read **1,176,861 vs WebGL 982,022 (120%)**, since additive measures `a·src` while alpha-blend measures `a·(src − dst)` and `dst > 0`.
+- **(A) Blend divergence — the arithmetic, and the leading hypothesis.** WebGL's sun draws with `BlendingState.ALPHA_BLEND` (`Sun.js`), i.e. `out = src.rgb·src.a + dst·(1 − src.a)`. With `src.rgb == 0` that is `out = dst·(1 − a)`: **a black billboard DARKENS the sky by `a·dst`.** It is not a no-op — it paints a black disc and halo. WebGPU blends additively (`src-alpha`/`one`), where `src.rgb == 0` gives `out = dst`, an exact identity. Predicted signature: WebGL's SIGNED delta is strongly NEGATIVE at the extinction-0 steps with magnitude proportional to the background; WebGPU's is exactly 0. This single fact reproduces all four banked observations with no extra mechanism — the residual appears exactly where the billboard is black _because_ it is black; it tracks `bgMean` because it _is_ `a·bg`; it collapses to 0 at −22.6° because no billboard is drawn there at all; and at the one non-extinguished step it makes WebGPU read **1,176,861 vs WebGL 982,022 (120%)**, since additive measures `a·src` while alpha-blend measures `a·(src − dst)` and `dst > 0`.
 - **(B) The WebGL-only sun bloom** (`EnvironmentRenderer.js:43-58` bright-pass+blur+copy, `FramebufferOrchestrator.js:49-53` framebuffer redirect). Predicted signature: POSITIVE signed delta — bloom ADDS light.
 
 **Prediction recorded in the probe BEFORE the A/B runs: (B) is expected to be FALSIFIED.** Both bloom sites are gated on `scene.sunBloom`, not on `isSunVisible` alone; `Scene.sunBloom` is a plain public field (`Scene.js:564`) with no setter indirection; and **`probe-sun-glow-profile` already set `scene.sunBloom = false` before any render in the round-2 run that produced the residual** — as does `probe-eclipse-sun-fade` ("forced OFF in every lane"). So the bloom pass was already not executing when the residual was measured. The new L3 lane runs the toggle in the OTHER direction (bloom ON) at the near-limb vantage and reports `bloomOnOverOff`; predicted ≈ 1 (within ±20%) with the signed delta NEGATIVE in both positions. **If the residual instead collapses with bloom off, then `sunBloom = false` was not taking effect and THAT is the finding — the probe reports `bloom-CONFIRMED` and the blend explanation must be withdrawn. If the signed delta is POSITIVE, mechanism (A) is wrong regardless of the toggle and the probe says so.** `context.supportsLegacySunBloom` is recorded per backend so the capability is on the record rather than assumed.
 
-**The Batch-760 asymmetry does not reproduce.** "Open-sky WebGPU = 77% of WebGL" was not seen at this geometry: **the two suns agree to 0.06% across every radial bin.** Batch 760 compared WebGPU's extinguished billboard against WebGL's extinguished billboard *plus* whatever else `scene.sun.show` toggles on WebGL.
+**The Batch-760 asymmetry does not reproduce.** "Open-sky WebGPU = 77% of WebGL" was not seen at this geometry: **the two suns agree to 0.06% across every radial bin.** Batch 760 compared WebGPU's extinguished billboard against WebGL's extinguished billboard _plus_ whatever else `scene.sun.show` toggles on WebGL.
 
-**PROBE-DESIGN LESSON (now in `DEBUGGING_GUIDE.md` and pinned by a spec test): `scene.sun.show` IS NOT A SINGLE-VARIABLE LEVER ON WEBGL.** It sets `environmentState.isSunVisible`, which gates a whole-frame bright-pass+blur+copy *and* a framebuffer redirect in addition to the billboard. Any sun measurement that leaves `sunBloom` at its default (TRUE) is toggling a post-process pass along with the disc. Every lane in `probe-sun-glow-profile` pins `sunBloom` explicitly, `gates.bloom_pinned` fails loudly if that ever drifts back, and `solar-disc-model.spec.mjs` asserts the pin, the A/B lane, and the sign-based discriminator.
+**PROBE-DESIGN LESSON (now in `DEBUGGING_GUIDE.md` and pinned by a spec test): `scene.sun.show` IS NOT A SINGLE-VARIABLE LEVER ON WEBGL.** It sets `environmentState.isSunVisible`, which gates a whole-frame bright-pass+blur+copy _and_ a framebuffer redirect in addition to the billboard. Any sun measurement that leaves `sunBloom` at its default (TRUE) is toggling a post-process pass along with the disc. Every lane in `probe-sun-glow-profile` pins `sunBloom` explicitly, `gates.bloom_pinned` fails loudly if that ever drifts back, and `solar-disc-model.spec.mjs` asserts the pin, the A/B lane, and the sign-based discriminator.
 
 **Consequence for the C12 sun wave: this wave was never the blocker for earth-limb sun dimming, and there is nothing for it to unblock — there is no visible sun there to dim, on either backend.** C12-15/16/17 stand on their own merits and were verified green independently (POST run: all 8 gates PASS — support 8.25 → 10.75 R_sun on BOTH backends, geometry lockstep r10 8.723/8.648 delta 0.009, bake 512/512 rgba8unorm, appearance JSON byte-identical across backends, eclipse identity exact 1.0, console 0/0; `npx gulp build` exit 0; regressions green: sun-fade PASS both backends, scene-dimming PASS, env-matrix 22/22).
 
@@ -15254,6 +15556,7 @@ Also fixed: `provenance()` read its source files unconditionally, so the probe e
 2. **`NEW-WEBGPU-NEAR-LIMB-GLOBE-ABSENT`** (obs-2 territory — handed to that owner with data, not an impression). In WebGPU's near-limb ROI the globe does not render at all, and it is **shell-independent**: `globeFrac` is exactly 0 and `bgMeanNoGlobe` (155.254) is bit-for-bit identical to `bgMean` (155.254) — hiding the globe changes nothing — while with the SHELL hidden the same ROI reads **1.701 (black)** against WebGL's **36.94**. **A shell cannot cause an absence that persists after the shell is removed**, so this is NOT shell opacity covering the globe; the 155.254 is the shell's own brightness, i.e. the run measures the shell as BRIGHT. WebGL has 67–84% globe coverage in the same ROI (`globeFrac` 0.7725). Corroborating from the other direction: at 400 km `altitudeOpacity → 0`, so the shell should be TRANSPARENT there — which is exactly why WebGL's globe correctly shows through. This is the largest divergence in the entire measurement. (An earlier reading of this data attributed it to the opaque shell replacing the globe; the shell-hidden lane refutes that and the corrected reading is recorded here so it is not re-derived.)
 
 **Round-3 gates:** `npx gulp build` exit 0. `npx tsc --noEmit` clean. `node --test` green — `solar-disc-model` 13/13 (new: the bloom-lever pin + sign discriminator), `sun-orbital-limb-extinction` 5/5, `eclipse-state` 32/32. eslint + prettier clean; `node --check` clean on both probes. No WGSL touched. No engine behaviour changed in this round — probe, specs and documentation only.
+
 ## C12-29 S6 (SKY HALF) — obs-1 root-caused: the WebGPU sky shell never saw the globe's lighting flags, so it was opaque and the stars were behind it (2026-07-25)
 
 **Type:** Correctness (obs-1) + missing subsystem (the totality sky). The corona is the OTHER half of S6 and is not in this entry; nothing here touches `Sun.js`, `SunFS.glsl` or the WebGPU sun path.
@@ -15305,18 +15608,18 @@ if (defined(globe)) {
 
 `fromGlobeFlags` returns `SCENE_LIGHT` (1) whenever `globe.enableLighting && globe.dynamicAtmosphereLighting` — and `dynamicAtmosphereLighting` defaults true, so **every lit globe scene resolves 1**. The globe-less branch is the only one that ever reads `scene.atmosphere.dynamicLighting`.
 
-WebGPU's `.z` was resolved independently, and only ever from the branch WebGL takes when there is *no globe*:
+WebGPU's `.z` was resolved independently, and only ever from the branch WebGL takes when there is _no globe_:
 
 ```js
 // WebGPUSkyAtmosphereRenderer.js (pre-fix)
-const dynamicLighting = resolveDynamicLighting(frameState);   // frameState.atmosphere?.dynamicLighting ?? 0
+const dynamicLighting = resolveDynamicLighting(frameState); // frameState.atmosphere?.dynamicLighting ?? 0
 ```
 
 `Atmosphere.js:125` ships `dynamicLighting = DynamicAtmosphereLightingType.NONE`, and nothing in Cesium ever writes it from the globe flags. So on any scene with `globe.enableLighting = true` — S2's probe scene, and every lit maintainer scene — WebGL packed **1** and WebGPU packed **0**.
 
 Downstream of a 0: `isDynamic` is false ⇒ `nightAlpha` is pinned at 1.0 ⇒ `opacity = altitudeOpacity`, which for a ground camera is exactly 1.0 ⇒ `alpha = mix(finalColor.b, 1.0, 1.0)` = **exactly 1.0 in every direction**. WebGL with a 1 gets a `nightAlpha` well below 1 and a correspondingly translucent shell, so the background shows through.
 
-**The magnitude, stated properly (corrected after the adversarial pass).** An earlier draft of this entry said WebGL "got `nightAlpha → 0`, `opacity → 0`, `alpha → color.b`". That is the NIGHT limit and it is not what happens here: a total *solar* eclipse has the sun above the horizon by definition, and `nightAlpha = clamp(dot(normalize(skyPoint), lightDirWC))` is dominated by the solar zenith angle at the shell point, not by the look direction. At the 2026-08-12 fixture sites the sun is ~10-25° up, so `nightAlpha ≲ 0.17-0.42`, `opacity = pow(nightAlpha, 0.5) ≈ 0.42-0.65`, and with a dimmed `color.b ≈ 0.05` the shell alpha is **≈ 0.45-0.67**. So the real divergence is **partial (~0.45-0.67) versus EXACTLY 1.0**, not zero versus one — a shell that lets roughly a third to a half of the background through, against one that lets none. That is still decisive for obs-1 (a third of a star field is visible; none of it is not), and it is why lane A's `shellIsTranslucent` floor sits at 0.9 rather than somewhere near 0: it has to separate "partially transparent" from "exactly opaque", not "transparent" from "opaque".
+**The magnitude, stated properly (corrected after the adversarial pass).** An earlier draft of this entry said WebGL "got `nightAlpha → 0`, `opacity → 0`, `alpha → color.b`". That is the NIGHT limit and it is not what happens here: a total _solar_ eclipse has the sun above the horizon by definition, and `nightAlpha = clamp(dot(normalize(skyPoint), lightDirWC))` is dominated by the solar zenith angle at the shell point, not by the look direction. At the 2026-08-12 fixture sites the sun is ~10-25° up, so `nightAlpha ≲ 0.17-0.42`, `opacity = pow(nightAlpha, 0.5) ≈ 0.42-0.65`, and with a dimmed `color.b ≈ 0.05` the shell alpha is **≈ 0.45-0.67**. So the real divergence is **partial (~0.45-0.67) versus EXACTLY 1.0**, not zero versus one — a shell that lets roughly a third to a half of the background through, against one that lets none. That is still decisive for obs-1 (a third of a star field is visible; none of it is not), and it is why lane A's `shellIsTranslucent` floor sits at 0.9 rather than somewhere near 0: it has to separate "partially transparent" from "exactly opaque", not "transparent" from "opaque".
 
 **Blast radius in the pre-S6 two-command architecture, stated precisely (also corrected).** The opaque shell hid exactly the two draws `SceneRenderer` prepended ahead of the binned atmosphere: the **skyBox cubemap** and the **injected star-catalogue copy**. It did NOT hide the moon (`Moon.js` swaps `frameState.commandList` for a scratch array, and `SceneRenderer` injects the moon by APPEND, after the atmosphere), the sun (binned after the atmosphere), or the then-existing binned star copy (also binned after it). An inflated blast radius mis-scopes future regression hunts, so: cubemap and injected sprites only. The final S6 architecture below deletes that second star command.
 
@@ -15342,7 +15645,7 @@ out_white − out_black = (1 − a)
 
 exactly — `a·src` cancels, and with it the tonemap, the gamma, the scattering integral and the sub-linear shell response that cost S2 three modelling rounds. A CONTROL pass with `skyAtmosphere.show = false` measures the same difference with `a = 0` and must read ~1; if it does not, `scene.backgroundColor` is not reaching that backend's clear and the lane is uninstrumented, which the probe classifies **structural (exit 2)**, never a gate failure. Stated prediction, on the record before the run: WebGL recovers a low alpha in the anti-solar sky, WebGPU recovers ~1.0 pre-fix and matches WebGL post-fix (gate: `|Δα| ≤ 0.08`, plus `alphaRecovered < 0.9` on both so the lane cannot pass on a vacuously opaque frame, plus a never-black floor).
 
-The enum itself is also recorded per backend (`scene.skyAtmosphere.dynamicLighting` and `scene.atmosphere.dynamicLighting`), which localises the finding: Scene resolves SCENE_LIGHT on *both* backends — the divergence was always inside the WebGPU renderer.
+The enum itself is also recorded per backend (`scene.skyAtmosphere.dynamicLighting` and `scene.atmosphere.dynamicLighting`), which localises the finding: Scene resolves SCENE_LIGHT on _both_ backends — the divergence was always inside the WebGPU renderer.
 
 ---
 
@@ -15378,23 +15681,23 @@ Deleting the binned command cannot cost the frame its frustum even in a sky-only
 
 **Cross-instrument evidence from the sun-glow worker (clean main, HEAD 765, near-limb orbital vantage at 400 km), and what it does and does not establish.** Banked here because it arrived from a different probe with different lanes that was not looking for any of this:
 
-| measurement | WebGL | WebGPU |
-| --- | --- | --- |
-| `globeFrac` in the annulus ROI | 0.7725 | **0** |
-| `bgNoGlobe` vs `bg` (shell hidden) | — | **bit-for-bit identical** |
-| ROI with shell hidden | 36.94 | **1.70** (black) |
-| ROI with shell shown | — | 155.25 |
-| resolved enum block, both backends | `dynamicLighting=0`, `fromGlobeFlags=0`, `enableLighting=false`, `dynamicAtmosphereLighting=true`, `…FromSun=false`, `skyAtmosphereShow=true` | same |
+| measurement                        | WebGL                                                                                                                                         | WebGPU                    |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| `globeFrac` in the annulus ROI     | 0.7725                                                                                                                                        | **0**                     |
+| `bgNoGlobe` vs `bg` (shell hidden) | —                                                                                                                                             | **bit-for-bit identical** |
+| ROI with shell hidden              | 36.94                                                                                                                                         | **1.70** (black)          |
+| ROI with shell shown               | —                                                                                                                                             | 155.25                    |
+| resolved enum block, both backends | `dynamicLighting=0`, `fromGlobeFlags=0`, `enableLighting=false`, `dynamicAtmosphereLighting=true`, `…FromSun=false`, `skyAtmosphereShow=true` | same                      |
 
-*What it establishes.* The enum block is a direct confirmation of this entry's premise from an independent instrument: at Cesium's shipped defaults both backends resolve **NONE**, so obs-1 does not bite at defaults and the two backends' shells should agree there — which is exactly what lane D's parity gate assumes it can rely on. And WebGL's `globeFrac = 0.7725` at 400 km is a positive data point FOR the alpha model: at that altitude `altitudeOpacity = clamp((T − eyeHeight)/T)` is 0, so `alpha = color.b < 1` and the globe correctly shows through a partially transparent shell.
+_What it establishes._ The enum block is a direct confirmation of this entry's premise from an independent instrument: at Cesium's shipped defaults both backends resolve **NONE**, so obs-1 does not bite at defaults and the two backends' shells should agree there — which is exactly what lane D's parity gate assumes it can rely on. And WebGL's `globeFrac = 0.7725` at 400 km is a positive data point FOR the alpha model: at that altitude `altitudeOpacity = clamp((T − eyeHeight)/T)` is 0, so `alpha = color.b < 1` and the globe correctly shows through a partially transparent shell.
 
-*What it does NOT establish, and this correction matters.* The reading "WebGPU's shell fully replaces the globe" does not follow from these numbers. `bgNoGlobe` is bit-identical to `bg` **with the shell hidden**, and that ROI reads 1.70 — black — with the shell hidden. A shell cannot be the cause of an absence that persists after the shell is removed: the globe simply is not there on WebGPU in that ROI, independently of the shell. That is **obs-2** (the same run's ~20× darker night-side globe), not shell opacity. So `globeFrac = 0` on WebGPU is explained by the dark globe, and the run measures the shell only as "bright" (155.25), not as "opaque". Its vantage is also 400 km, where this entry's model predicts a *transparent* shell — so it is not evidence about the GROUND case at all, which is where the opaque-shell prediction lives.
+_What it does NOT establish, and this correction matters._ The reading "WebGPU's shell fully replaces the globe" does not follow from these numbers. `bgNoGlobe` is bit-identical to `bg` **with the shell hidden**, and that ROI reads 1.70 — black — with the shell hidden. A shell cannot be the cause of an absence that persists after the shell is removed: the globe simply is not there on WebGPU in that ROI, independently of the shell. That is **obs-2** (the same run's ~20× darker night-side globe), not shell opacity. So `globeFrac = 0` on WebGPU is explained by the dark globe, and the run measures the shell only as "bright" (155.25), not as "opaque". Its vantage is also 400 km, where this entry's model predicts a _transparent_ shell — so it is not evidence about the GROUND case at all, which is where the opaque-shell prediction lives.
 
 The practical consequence is a hardening, not a re-plan: **lane D now asserts by `pickEllipsoid` that the globe does not intersect its band**, and treats a hit as STRUCTURAL. Any lane that lets the globe into its ROI inherits the obs-2 confound and can mistake a missing globe for an opaque shell — which is precisely the inference this note declines to make. obs-2 itself is characterised and owned by the sun worker's own row; nothing in this entry depends on it.
 
 **The resolved model, and the contradiction it has to survive.** "Cesium visibly shows stars from the ground at night" is the obvious objection to an opaque ground shell — because the star CUBEMAP is also drawn before the atmosphere, so an opaque shell must hide it too. The model that resolves this, stated so it can be falsified:
 
-At shipped defaults `globe.enableLighting = false`, so `fromGlobeFlags` returns **NONE** on both backends. In the NONE case `lightDirection = normalize(positionWC)` — the shell is lit "from directly above" at every point — so the sky renders as permanent daylight and `nightAlpha` is the constant 1.0 by definition, **there being no night at all** in that configuration (the globe has no terminator either, for the same reason). With `opacity = clamp((outer − cameraHeight)/(outer − inner))` = `(T − eyeHeight)/T` ≈ 1 at ground, the shell alpha is `mix(color.b, 1, 1)` = exactly 1.0. So the prediction is that at shipped defaults, at ground, BOTH the cubemap and the sprites are hidden, on BOTH backends — and the everyday "stars from the ground" experience comes from configurations where the shell is *not* opaque: `enableLighting = true` (`nightAlpha → 0` on the night side), altitude (`altitudeOpacity → 0`), or `skyAtmosphere.show = false`. Lane D measures the cubemap alongside the sprites precisely to test this: both draw before the atmosphere, so an opaque shell must hide **both or neither**, and a disagreement is reported as STRUCTURAL — the model refuted — rather than as an engine verdict. This is the same discipline that corrected the `nightAlpha → 0` magnitude error earlier in this entry.
+At shipped defaults `globe.enableLighting = false`, so `fromGlobeFlags` returns **NONE** on both backends. In the NONE case `lightDirection = normalize(positionWC)` — the shell is lit "from directly above" at every point — so the sky renders as permanent daylight and `nightAlpha` is the constant 1.0 by definition, **there being no night at all** in that configuration (the globe has no terminator either, for the same reason). With `opacity = clamp((outer − cameraHeight)/(outer − inner))` = `(T − eyeHeight)/T` ≈ 1 at ground, the shell alpha is `mix(color.b, 1, 1)` = exactly 1.0. So the prediction is that at shipped defaults, at ground, BOTH the cubemap and the sprites are hidden, on BOTH backends — and the everyday "stars from the ground" experience comes from configurations where the shell is _not_ opaque: `enableLighting = true` (`nightAlpha → 0` on the night side), altitude (`altitudeOpacity → 0`), or `skyAtmosphere.show = false`. Lane D measures the cubemap alongside the sprites precisely to test this: both draw before the atmosphere, so an opaque shell must hide **both or neither**, and a disagreement is reported as STRUCTURAL — the model refuted — rather than as an engine verdict. This is the same discipline that corrected the `nightAlpha → 0` magnitude error earlier in this entry.
 
 **Gated by measurement, not by argument.** Probe lane (b4) is model-free: with `S` the no-shell sprite contribution and `a` the shell alpha recovered by lane A's algebra, a single copy measures `(1 − a)·S` and a double measures `(2 − a)·S`. The probe reports which prediction the measurement is nearer and requires the single-draw one, at a night instant where the two are farthest apart and the sprites are at full strength. The single-command producer, direct Scene assignment, absence of command-list mutation, and Batch 761 frustum-demand predicate are pinned in `eclipse-sky-totality.spec.mjs`.
 
@@ -15404,14 +15707,14 @@ C11-176 turned `enableStarBrightnessModulation` off for two stated reasons. Flip
 
 **(a) There was no WebGL consumer.** C11-176's words: "WebGL's `SkyBoxFS.glsl` is nine lines and applies NO such term, so this was a pure unmatched WebGPU divergence". `SkyBoxFS.glsl` now carries the identical expression — `t = clamp((skyBrightness − inflection)·steepness, 0, 1)`, `factor = 1 − smoothstep(0,1,t)` — fed by `u_starModulation` (inflection, steepness, enableFlag, cloudCover) and `u_skyBrightness` from `CubeMapPanorama.js`, in the same position in the pipeline as the WGSL (modulate → cloud-occlude → gamma; the order matters under HDR, where `k·x^g ≠ (k·x)^g`). The cloud-occlusion term came along for free at `cloudCover = 0`, closing a second pre-existing WebGL gap. The flag is now a both-backend default-path multiplier and satisfies C12 exit-gate item 2.
 
-**(b) The curve zeroed ORBITAL stars.** The measured C11-176 failure was at `skyBrightness = 1.0` "for a camera placed along the sun direction" — an orbital camera on the day side, where the sky really is black and the stars really are there. That is a defect in the ESTIMATOR, not in the flag: `computeSkyBrightness` is a *sky* brightness, produced by sunlight scattering in the air above the observer, and it had no notion of running out of air. `SkyBrightness.computeAtmosphericColumnFactor` now scales the whole estimate by a ramp from 60 km (`exp(−6) ≈ 2.5e−3` of sea-level density at the engine's own 10 km Rayleigh scale height — under 0.3% of the column left) to 111 km (`ATMOSPHERE_THICKNESS`, the shell both sky shaders integrate over; above it they return no inscatter at all, so an estimator reporting a bright sky there would contradict the pixels). The sibling gate `StarFieldMath.computeStarDayFade` has carried a hard 100 km cutoff since it was written, and that step sits inside the ramp. An orbital camera now gets factor 1.0 — byte-identical.
+**(b) The curve zeroed ORBITAL stars.** The measured C11-176 failure was at `skyBrightness = 1.0` "for a camera placed along the sun direction" — an orbital camera on the day side, where the sky really is black and the stars really are there. That is a defect in the ESTIMATOR, not in the flag: `computeSkyBrightness` is a _sky_ brightness, produced by sunlight scattering in the air above the observer, and it had no notion of running out of air. `SkyBrightness.computeAtmosphericColumnFactor` now scales the whole estimate by a ramp from 60 km (`exp(−6) ≈ 2.5e−3` of sea-level density at the engine's own 10 km Rayleigh scale height — under 0.3% of the column left) to 111 km (`ATMOSPHERE_THICKNESS`, the shell both sky shaders integrate over; above it they return no inscatter at all, so an estimator reporting a bright sky there would contradict the pixels). The sibling gate `StarFieldMath.computeStarDayFade` has carried a hard 100 km cutoff since it was written, and that step sits inside the ramp. An orbital camera now gets factor 1.0 — byte-identical.
 
 A third guard was added on top, not because C11-176 asked for it but because it is what the mechanism says: the modulation is additionally gated on `frameState.skyAtmosphereVisible === true`. With `skyAtmosphere.show = false` there is no scattering medium in the scene, so dimming the cubemap would be modelling a medium the renderer is not drawing — and that configuration is precisely where "I added a SkyBox and saw nothing" is most likely. Same guard `StarField` already applies to its extinction integrator.
 
 **The curve defaults are derived, not dialled.** The two parameters have exactly two degrees of freedom and are fixed by two anchors:
 
-1. *The night end is the "countryside" claim.* At `skyBrightness = 0` — astronomical night, no moon — the factor is exactly 1.0 for any non-negative inflection: the full vendored catalogue (MAG_CUTOFF 5.0) and the full star cubemap render undimmed. That is a rural sky, Bortle class 4 / naked-eye limiting magnitude ≈ 6.5, against ≈ 4.5 suburban and ≈ 3 inner-city (Bortle, *Sky & Telescope* 2001; Crumey 2014, MNRAS 442:2600, for the NELM↔sky-brightness relation). Ruling E3 forbids light-pollution modelling and there is none: no additive skyglow term exists anywhere in the path, only the natural sources the estimator already carries.
-2. *The steepness is the totality anchor.* At totality the sky is civil twilight (~5 lux against ~100,000 lux full sun — AAS eclipse basics; Optica sky-brightness survey, AO 10(6):1207) and observers see the bright planets plus roughly first- to third-magnitude stars, **not** a full night sky. Target: 6.5 → ≈3.5, i.e. Δm = 3.0, i.e. a Pogson flux multiplier `k = 10^(−1.2) = 0.063096`. `Scene.render` publishes `skyBrightness = computeSkyBrightness(...) × eclipseSceneLightFactor`, and S2's totality value of that factor is `ECLIPSE_TWILIGHT_FLOOR = (5/100000)^(1/3) = 0.0368403`; the strongest-suppression case is a HIGH-sun totality (2027-08-02 Luxor, sun 82° up) where the estimator is 1.0, so `B_totality = 0.0368403`. Solving `1 − smoothstep(0,1,t*) = k` gives `t* = 0.8469590`, hence `steepness = t*/B = 22.990 → 23.0`, `inflection = 0.0`. At the shipped 23.0 the factor at totality is **0.062810**, i.e. −3.00 mag to five figures. The day end falls out for free: at `skyBrightness = 1` the clamp saturates and the factor is exactly 0.
+1. _The night end is the "countryside" claim._ At `skyBrightness = 0` — astronomical night, no moon — the factor is exactly 1.0 for any non-negative inflection: the full vendored catalogue (MAG_CUTOFF 5.0) and the full star cubemap render undimmed. That is a rural sky, Bortle class 4 / naked-eye limiting magnitude ≈ 6.5, against ≈ 4.5 suburban and ≈ 3 inner-city (Bortle, _Sky & Telescope_ 2001; Crumey 2014, MNRAS 442:2600, for the NELM↔sky-brightness relation). Ruling E3 forbids light-pollution modelling and there is none: no additive skyglow term exists anywhere in the path, only the natural sources the estimator already carries.
+2. _The steepness is the totality anchor._ At totality the sky is civil twilight (~5 lux against ~100,000 lux full sun — AAS eclipse basics; Optica sky-brightness survey, AO 10(6):1207) and observers see the bright planets plus roughly first- to third-magnitude stars, **not** a full night sky. Target: 6.5 → ≈3.5, i.e. Δm = 3.0, i.e. a Pogson flux multiplier `k = 10^(−1.2) = 0.063096`. `Scene.render` publishes `skyBrightness = computeSkyBrightness(...) × eclipseSceneLightFactor`, and S2's totality value of that factor is `ECLIPSE_TWILIGHT_FLOOR = (5/100000)^(1/3) = 0.0368403`; the strongest-suppression case is a HIGH-sun totality (2027-08-02 Luxor, sun 82° up) where the estimator is 1.0, so `B_totality = 0.0368403`. Solving `1 − smoothstep(0,1,t*) = k` gives `t* = 0.8469590`, hence `steepness = t*/B = 22.990 → 23.0`, `inflection = 0.0`. At the shipped 23.0 the factor at totality is **0.062810**, i.e. −3.00 mag to five figures. The day end falls out for free: at `skyBrightness = 1` the clamp saturates and the factor is exactly 0.
 
 Off-anchor consequences are **recorded rather than tuned away**, because two parameters cannot hit four anchors: a full moon overhead (`skyBrightness` 0.0400) lands at 0.01818, i.e. −4.35 mag, NELM ≈ 2.2 against a published full-moon NELM of ≈ 4.5 — the Milky Way correctly vanishes, but the cut is ~2.3 mag deeper than reality; and mid civil twilight (sun −2°, `skyBrightness` 0.0464) lands at exactly 0, where real observers still have Venus and one or two first-magnitude stars. **Both follow from the estimator, not from the curve:** `computeSkyBrightness`'s sun term is `smoothstep(−0.1, +0.4, sin(alt))`, which collapses to exactly 0 once the sun is below −5.74°, so it has no dynamic range across the twilight decade at all and no choice of these two parameters can separate "late civil twilight" from "astronomical night". A log-luminance estimator is the honest upgrade; it is filed on the C12 queue rather than smuggled in here.
 
@@ -15459,14 +15762,14 @@ The add sits in linear scatter space, before the tonemap, in BOTH shaders, and n
 
 ### Byte-identity, stated per item
 
-| item | off position | why it is exact |
-| --- | --- | --- |
-| obs-1 fix | `globe.enableLighting = false` | `fromGlobeFlags` returns NONE, which is what the frameState pull already returned |
-| star modulation | `enableStarBrightnessModulation = false` | both shaders skip the block; `CubeMapPanorama` packs `enableFlag = 0`; `StarField` returns `dayFade` unchanged |
-| star modulation | orbital camera | `computeAtmosphericColumnFactor` → 0 → `skyBrightness` 0 → factor exactly 1.0 |
-| star modulation | `skyAtmosphere.show = false` | enable flag forced 0 on both backends |
-| horizon twilight | `enableEclipseHorizonTwilight = false`, or `enableEclipse = false`, or obscuration < 0.98, or ANY annular geometry (`ro ≤ rs`), or above 111 km | `getEclipseHorizonTwilightFactor` returns exactly `0.0` and both shaders skip the block on `> 0.0` |
-| star double-draw fix | every backend | each feature renderer returns one cached command; no backend mutates or scans the frame command list |
+| item                 | off position                                                                                                                                    | why it is exact                                                                                                |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| obs-1 fix            | `globe.enableLighting = false`                                                                                                                  | `fromGlobeFlags` returns NONE, which is what the frameState pull already returned                              |
+| star modulation      | `enableStarBrightnessModulation = false`                                                                                                        | both shaders skip the block; `CubeMapPanorama` packs `enableFlag = 0`; `StarField` returns `dayFade` unchanged |
+| star modulation      | orbital camera                                                                                                                                  | `computeAtmosphericColumnFactor` → 0 → `skyBrightness` 0 → factor exactly 1.0                                  |
+| star modulation      | `skyAtmosphere.show = false`                                                                                                                    | enable flag forced 0 on both backends                                                                          |
+| horizon twilight     | `enableEclipseHorizonTwilight = false`, or `enableEclipse = false`, or obscuration < 0.98, or ANY annular geometry (`ro ≤ rs`), or above 111 km | `getEclipseHorizonTwilightFactor` returns exactly `0.0` and both shaders skip the block on `> 0.0`             |
+| star double-draw fix | every backend                                                                                                                                   | each feature renderer returns one cached command; no backend mutates or scans the frame command list           |
 
 ### Files
 
@@ -15484,10 +15787,10 @@ The add sits in linear scatter space, before the tonemap, in BOTH shaders, and n
 
 Four cycles of ambiguity closed. Both backends, at the pinned totality instant:
 
-| | starSumOn | starSumOff | starMaxOn | starMaxNoStarsOn |
-| --- | --- | --- | --- | --- |
-| WebGL | 26.635 | 0 | 18.026 | 13.886 |
-| WebGPU | 26.227 | 0 | 18.026 | 13.958 |
+|        | starSumOn | starSumOff | starMaxOn | starMaxNoStarsOn |
+| ------ | --------- | ---------- | --------- | ---------------- |
+| WebGL  | 26.635    | 0          | 18.026    | 13.886           |
+| WebGPU | 26.227    | 0          | 18.026    | 13.958           |
 
 `revealHappens`, `noStarsWithoutTheEclipse` and `revealParity` all true. **The catalogue is submitted and the reveal happens** — not the zero that would have localised it to the draw path. Corroborated from a path sharing no code with the statistic: an independent 5×5 local-maxima census over the top 45% of the sky found **0 peaks in `revealOff` and 14–15 in `revealOn`**, peak luminance 18.0 matching `starMaxOn = 18.026`, with the same stars at the same pixels on both backends — (796,37), (824,158), (336,178).
 
@@ -15495,11 +15798,11 @@ Also green that cycle: `nightLanesAreDark` true (the `recordInstant` fix holds �
 
 ### The E3 default flip tripped S2's own guard — resolved by MODELLING site 4, not by re-justifying it
 
-`probe-eclipse-scene-dimming` exited 2 STRUCTURAL on exactly one of its four guards: *"enableStarBrightnessModulation is on — site 4 is no longer inert and cannot be excluded from the manual equivalence twin"*. That guard was written by S2 with the note "Asserted, so the exclusion cannot outlive its justification", and it did its job: a previous slice's tripwire catching a later slice's default change. It mattered, because `equivalenceWorstRel` was then **absent, not zero** — S2's equivalence property was unverified against this changeset.
+`probe-eclipse-scene-dimming` exited 2 STRUCTURAL on exactly one of its four guards: _"enableStarBrightnessModulation is on — site 4 is no longer inert and cannot be excluded from the manual equivalence twin"_. That guard was written by S2 with the note "Asserted, so the exclusion cannot outlive its justification", and it did its job: a previous slice's tripwire catching a later slice's default change. It mattered, because `equivalenceWorstRel` was then **absent, not zero** — S2's equivalence property was unverified against this changeset.
 
 **Why modelling rather than re-justifying.** The exclusion rested on site 4 being byte-inert at defaults. E3 makes it live: `Scene.render` publishes `skyBrightness = computeSkyBrightness(...) × eclipseSceneLightFactor`, the modulation consumes it, so the engine path dims the star cubemap while an unmodelled manual path would not. It cannot be re-justified on any other ground either — **S2's own round-3 finding is that the sky band is not the shell alone**; the cubemap composites through it, so a dimmed cubemap lands inside the very band the equivalence gate measures. The remaining option, turning the modulation off for the capture, would restore the old justification by testing a configuration the engine no longer ships — the bypass the guard exists to prevent.
 
-**The modelling is exact and uses a public knob.** The engine evaluates the modulation curve at `B × f`; the manual twin evaluates the *same* curve at `B` with its inflection re-solved so the curve returns the identical factor. Both paths hand the cubemap shader one number and it is the same number. The solve is then **verified from the manual frame's own published `skyBrightness`** rather than trusted (`site4.matches`, 1e-6), the inflection is restored before anything else renders (`site4.inflectionRestored`), and both are part of the per-rung `ok`. When the modulation is off, `site4` is `null` and the historical inert-exclusion path is untouched.
+**The modelling is exact and uses a public knob.** The engine evaluates the modulation curve at `B × f`; the manual twin evaluates the _same_ curve at `B` with its inflection re-solved so the curve returns the identical factor. Both paths hand the cubemap shader one number and it is the same number. The solve is then **verified from the manual frame's own published `skyBrightness`** rather than trusted (`site4.matches`, 1e-6), the inflection is restored before anything else renders (`site4.inflectionRestored`), and both are part of the per-rung `ok`. When the modulation is off, `site4` is `null` and the historical inert-exclusion path is untouched.
 
 While in that file, its `engineMirror` pin — a literal `indexOf` carrying an embedded `\n` and a fixed indent, which could not match a CRLF working tree — was converted to a whitespace-tolerant regex. That is the fragile-pin class `lib/provenance-markers.mjs` now rejects mechanically; `eclipse-scene-dimming.spec.mjs` is **31/31** for the first time.
 
@@ -15522,7 +15825,7 @@ Cycle v2 returned zero point sources in all 12 frames on both backends, `revealH
 At the deepest instant the sun is +25.65° up, so `computeSkyBrightness` saturates to 1.0; times the S2 totality factor that is `skyBrightness = 0.036840`, and the modulation factor is `k = 0.06281`. The measured band mean 0.053 puts the census background at 13.5/255, so its bar is `max(bg+12, 1.6·bg) = 25.5`.
 
 1. **The cubemap half is un-censusable by construction.** A cubemap star must have source luminance `25.5 / 0.06281 = 406/255` to clear the bar. Impossible — no 8-bit source can. The census literally cannot see the cubemap reveal at totality, whatever the engine does.
-2. **The sprite half is fixture-dependent.** Sirius (`I = 5.87`) lands at 94/255 unattenuated and 29/255 under plausible atmospheric extinction at that elevation, so sprites *are* detectable — but only if a star that bright happens to occupy the ~30°×18° anti-solar patch the band covers, which nothing in the fixture arranges. `revealOffSources = 0` is meanwhile *correct*: eclipse off, sun up, `k = 0`, no stars. So `revealHappens = onSources > offSources` compared 0 > 0 and failed while the physics was right.
+2. **The sprite half is fixture-dependent.** Sirius (`I = 5.87`) lands at 94/255 unattenuated and 29/255 under plausible atmospheric extinction at that elevation, so sprites _are_ detectable — but only if a star that bright happens to occupy the ~30°×18° anti-solar patch the band covers, which nothing in the fixture arranges. `revealOffSources = 0` is meanwhile _correct_: eclipse off, sun up, `k = 0`, no stars. So `revealHappens = onSources > offSources` compared 0 > 0 and failed while the physics was right.
 3. **`catalogDrawnOnce: false` was a band MEAN applied to point sources.** The catalogue puts on the order of ten stars in that patch, a few pixels each; over ~138k band pixels that dilutes to ~5.7e-5 — genuinely below the 1e-4 non-vacuity floor, which therefore rejected the measurement **correctly**. The floor was right; the statistic was wrong.
 
 Fixed on the instrument side, without touching the feature:
@@ -15530,7 +15833,7 @@ Fixed on the instrument side, without touching the feature:
 - **The reveal is now measured directly, by difference.** `starContribution()` toggles the star field and cubemap off/on at each eclipse state and reports the **sum** over the band (means dilute sparse sources) and the **max** pixel — the statistics a point-source population actually moves. `revealHappens` gates on `starSumOn > starSumOff`, with a new converse arm `noStarsWithoutTheEclipse` (daylight with the eclipse off must contribute essentially nothing, since `k` is exactly 0 there). The m1 census stays, reported, as the human-legible number.
 - **Lane B4 boosts `starField.intensity` to 40**, restored before anything else renders. This is the right lever precisely because **the ratio is invariant to it**: intensity scales `spriteDelta(true)` and `spriteDelta(false)` identically, so `deltaWithShell / deltaNoShell` — the quantity the `1−a` vs `2−a` discriminator gates on — is unchanged while both deltas climb clear of the floor. Widening the floor would have made the gate mean less; this makes the same gate measurable. Precedent and rationale are Batch 761's: `intensity` is public, backend-neutral, and consumed by both feature renderers through the identical `StarField._effectiveIntensityScale`, so the boosted lane exercises the same draw path on both backends and cannot mask a divergence.
 
-**What is still unknown, stated plainly:** whether the catalogue is *submitted* at these instants. The measurements above will answer it next cycle — a non-zero `starSumOn` with `starMaxOn > starMaxNoStarsOn` proves submission and reveal together; a zero one localises it to the draw path with the census no longer able to confound the answer.
+**What is still unknown, stated plainly:** whether the catalogue is _submitted_ at these instants. The measurements above will answer it next cycle — a non-zero `starSumOn` with `starMaxOn > starMaxNoStarsOn` proves submission and reveal together; a zero one localises it to the draw path with the census no longer able to confound the answer.
 
 ### Lane A no longer depends on an engine defect
 
@@ -15540,15 +15843,15 @@ The dependency is **removed**, not worked around: every camera in this probe is 
 
 ### `recordInstant` was order-dependent; the render moved inside it
 
-`B4-exactlyOnce` reported the correct ISO with elevation +25.655 — the *previous* lane's sun. The elevation derives from `uniformState.sunPositionWC`, which reflects the last **rendered** frame, and B4 recorded before rendering at its instant while lane D recorded after four renders and reported the correct −8.096. The render was always at the right instant; the report was stale. Fixing the call site would have left an order-dependent reporter to drift again, so `recordInstant` now renders first: after that line the uniform state cannot disagree with the ISO being recorded, whatever the caller did. **The gate caught this exactly as designed** — a matching ISO with an absurd elevation is what `nightLanesAreDark` exists to reject, and that arm stays.
+`B4-exactlyOnce` reported the correct ISO with elevation +25.655 — the _previous_ lane's sun. The elevation derives from `uniformState.sunPositionWC`, which reflects the last **rendered** frame, and B4 recorded before rendering at its instant while lane D recorded after four renders and reported the correct −8.096. The render was always at the right instant; the report was stale. Fixing the call site would have left an order-dependent reporter to drift again, so `recordInstant` now renders first: after that line the uniform state cannot disagree with the ISO being recorded, whatever the caller did. **The gate caught this exactly as designed** — a matching ISO with an absurd elevation is what `nightLanesAreDark` exists to reject, and that arm stays.
 
 ### Doc authoring — pipes inside code spans still split table cells
 
-The C12-29 queue row had 8 pipes in a 4-column table, so everything past the fourth column was invisible in rendered GFM. Two causes, both fixed: appended prose had been placed *after* the closing `| L (epic…) | research report |` cells (14,815 characters relocated back into the description cell), and three pipes sat inside inline-code spans — `` `|a_rec - a|` `` and `` `tr -cd '\r' | wc -c` `` — which GFM treats as column separators regardless of the code span, now escaped as `\|`. Every table row in the file was then audited against its own table's column count; all are well-formed.
+The C12-29 queue row had 8 pipes in a 4-column table, so everything past the fourth column was invisible in rendered GFM. Two causes, both fixed: appended prose had been placed _after_ the closing `| L (epic…) | research report |` cells (14,815 characters relocated back into the description cell), and three pipes sat inside inline-code spans — `` `|a_rec - a|` `` and `` `tr -cd '\r' | wc -c` `` — which GFM treats as column separators regardless of the code span, now escaped as `\|`. Every table row in the file was then audited against its own table's column count; all are well-formed.
 
 ### The same-task capture defect is a CLASS, and now has a shared enforceable home
 
-It cost two lanes a full executor cycle each, reached from **opposite directions**: C12-29 S6 (this entry) wrote `await frame(); await frame(); readPixels()` from the start; C12-29 S5 (umbra) made its settle helpers `async` to fix tile starvation, which *inserted* yields between render and read. Its symptoms were the same two mechanisms — all-black byte-identical WebGL captures, and a WebGPU sampler reading `0.0000` from a canvas a direct PNG decode showed was 91.4% non-black, with on/off captures byte-identical while the uniforms recorded different state. **A correct probe can acquire this defect by fixing an unrelated bug**, which is what makes it a class rather than a mistake.
+It cost two lanes a full executor cycle each, reached from **opposite directions**: C12-29 S6 (this entry) wrote `await frame(); await frame(); readPixels()` from the start; C12-29 S5 (umbra) made its settle helpers `async` to fix tile starvation, which _inserted_ yields between render and read. Its symptoms were the same two mechanisms — all-black byte-identical WebGL captures, and a WebGPU sampler reading `0.0000` from a canvas a direct PNG decode showed was 91.4% non-black, with on/off captures byte-identical while the uniforms recorded different state. **A correct probe can acquire this defect by fixing an unrelated bug**, which is what makes it a class rather than a mistake.
 
 So it lives in `Tools/visual-regression/lib/same-task-capture.mjs`, not in doctrine — the same treatment the marker-width check got.
 
@@ -15569,10 +15872,10 @@ The first executor cycle to get past fixture selection reported two failures. Th
 
 Every measurement did `await frame(); await frame(); readPixels()` — the read crossed a `requestAnimationFrame` yield. Both backends invalidate the canvas across that boundary, differently:
 
-| backend | mechanism | observed |
-| --- | --- | --- |
-| WebGL | drawing buffer cleared after the compositor swap without `preserveDrawingBuffer` | all four PNGs byte-identical, 20,861 bytes, completely black |
-| WebGPU | swap-chain texture invalidated after presentation; the read returns a previously-presented frame | lane D `controlResponse = 0` — the black/white background renders never reached the read |
+| backend | mechanism                                                                                        | observed                                                                                 |
+| ------- | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| WebGL   | drawing buffer cleared after the compositor swap without `preserveDrawingBuffer`                 | all four PNGs byte-identical, 20,861 bytes, completely black                             |
+| WebGPU  | swap-chain texture invalidated after presentation; the read returns a previously-presented frame | lane D `controlResponse = 0` — the black/white background renders never reached the read |
 
 So "the WebGL lane renders nothing" was not a rendering failure at all: WebGL rendered fine and the probe read an empty buffer. And the background control could not respond on either backend because the reads were not of the renders that set the background. The working reference was in the same directory the whole time — `probe-eclipse-scene-dimming.mjs` does `scene.render(T()); bandStats(...)` with nothing in between.
 
@@ -15612,7 +15915,7 @@ One hazard the conversion introduced and the same spec now pins: a `return out` 
 
 Both spec call sites for `selectEclipseFixture` asserted `chosen === null`; no `ok: true` row existed anywhere in the suite. A selector that always returned null — broken guard, renamed field, changed return shape — passed 30/30 and would only surface after an Edge launch and two `page.evaluate` passes. That is exactly the failure class the extraction was meant to remove. The success path is now asserted on **identity and fields** (which vantage won, and that `deepest`/`clear`/`night`/`peakMinutes` survive selection), plus a pin that the probe still reads those field paths.
 
-Generalises: when a helper is extracted *because* a failure was expensive to find, the extraction is only complete when the non-failing path is pinned too.
+Generalises: when a helper is extracted _because_ a failure was expensive to find, the extraction is only complete when the non-failing path is pinned too.
 
 ### Honest accounting — the constraint architecture did none of the unblocking
 
@@ -15622,7 +15925,7 @@ On the real 18-vantage grid the full rejection tally is `{ totalEclipse: 3 }`. F
 
 The refuted claim was "the relaxation changes nothing any lane measures". Lane A/B4's `nightAlphaRecovered` is measured under the `enableLighting = true` branch, where `nightAlpha` clamps to 0 and `alpha = mix(color.b, 1, 0) = color.b` — the raw scattering integral, unclamped and continuous in solar depression. So `a` genuinely moves with the threshold. **It cannot flip the verdict, and the reason is algebraic:** for a single draw the measured ratio is `(1−a)·S / S = 1−a` and the prediction is `1 − a_recovered` measured at the same instant, so the error is `|a_recovered − a|` — independent of the value of `a` — while the separation between hypotheses is `(2−a) − (1−a) = 1` exactly, also independent of `a`. Both are pinned across `a ∈ [0, 1]` in 0.01 steps, together with the converse (a real double draw must still classify as double).
 
-Even under the pessimistic reading — the whole alpha difference as an *uncancelled* bias — it breaches the 0.25 tolerance only above a linear inscatter of **0.0474** in the anti-solar sky 8° after sunset, which the shell does not produce (linear 0.01 lifts to 0.117 through the gamma; 0.001 to 0.043).
+Even under the pessimistic reading — the whole alpha difference as an _uncancelled_ bias — it breaches the 0.25 tolerance only above a linear inscatter of **0.0474** in the anti-solar sky 8° after sunset, which the shell does not produce (linear 0.01 lifts to 0.117 through the gamma; 0.001 to 0.043).
 
 **The real risk the refuter surfaced is vacuity, not a flip:** as `a → 1` the attenuated delta `(1−a)·S` shrinks toward the 8-bit floor and the ratio is measured on noise. At this band size (~138k px) the quantisation on a band mean is ~1.05e-5, so with `S ≥ 0.004` the lane only degenerates above `a ≈ 0.974`. A `spriteAttenuatedMeasurable` guard now makes that self-reporting instead of assumed. **−8° stands.**
 
@@ -15632,18 +15935,18 @@ One stage past the marker fix, the probe failed again in its own derivation: `no
 
 `DERIVE_TOTALITY` picked ONE vantage by MAXIMUM OBSCURATION, then demanded three instants at it: deepest, clear, and night. Those are jointly unsatisfiable for the vantage that rule picks. The sweep visits all nine Iceland vantages before any Spain vantage and the comparison is strictly-greater, so the FIRST vantage to reach obscuration 1.0 wins and nothing later can displace it — while at 62-66°N in mid-August the sun never gets far below the horizon. Measured over the real grid (this batch's own spec, printed from the engine's ephemeris):
 
-| region | obscuration | min sun elevation in the following 24 h |
-| --- | --- | --- |
-| iceland (9 vantages) | 0.9983 – 1.0000 | **−9.68 to −12.70°** |
-| spain (9 vantages) | 0.8578 – 1.0000 | **−31.52 to −34.52°** |
+| region               | obscuration     | min sun elevation in the following 24 h |
+| -------------------- | --------------- | --------------------------------------- |
+| iceland (9 vantages) | 0.9983 – 1.0000 | **−9.68 to −12.70°**                    |
+| spain (9 vantages)   | 0.8578 – 1.0000 | **−31.52 to −34.52°**                   |
 
 So the headline constraint selected Iceland and the night constraint could only be met in Spain. The probe's own comment explained why night is non-negotiable — `computeStarDayFade` is exactly 0 whenever the sun is up, so a daytime star reference measures 0/0 — but nothing connected that requirement to the selection.
 
 **Two-part fix.**
 
-*(1) The threshold was over-tight, and correcting it is the honest half.* The lanes do not need astronomical night; they need `computeStarDayFade === 1`, which the engine reaches once `sin(elevation) ≤ −0.1`, i.e. at **−5.74°**. `computeSkyBrightness`'s sun term saturates to 0 at the same edge. `FIXTURE_NIGHT_MAX_SUN_ELEV_DEG = −8°` is that edge plus margin, derived from the engine's own constants rather than picked — and at −8° every Iceland vantage qualifies, so the maintainer-facing Iceland showcase stays usable. The fixture is "engine-dark", not "astronomically dark", which is precisely what a test of the engine's own machinery needs.
+_(1) The threshold was over-tight, and correcting it is the honest half._ The lanes do not need astronomical night; they need `computeStarDayFade === 1`, which the engine reaches once `sin(elevation) ≤ −0.1`, i.e. at **−5.74°**. `computeSkyBrightness`'s sun term saturates to 0 at the same edge. `FIXTURE_NIGHT_MAX_SUN_ELEV_DEG = −8°` is that edge plus margin, derived from the engine's own constants rather than picked — and at −8° every Iceland vantage qualifies, so the maintainer-facing Iceland showcase stays usable. The fixture is "engine-dark", not "astronomically dark", which is precisely what a test of the engine's own machinery needs.
 
-*(2) The selector now evaluates ALL constraints per candidate.* `Tools/visual-regression/lib/eclipse-fixture-constraints.mjs` owns an explicit predicate list — `totalEclipse` (obscuration ≥ 0.98), `sunHighAtEclipse` (> 8°), `nightReachable` (≤ −8° within 24 h), plus the instant-level `deepestInstant` / `clearInstant` / `nightInstant` — and the in-page pass now **returns a table and selects nothing**. Selection is pure data validation in the Node driver, the same shape as `eclipse-ladder-rungs.mjs` and for the same reason: a predicate behind the `page.evaluate` boundary cannot be unit-tested, so it only ever fails in front of an executor. The driver prints the full constraint table every run, and a total failure names the constraint that eliminated the field (`no vantage satisfies every lane constraint; dominant failure: nightReachable (9 of 9 candidates) — sun reaches ≤ −8° within 24 h (lanes D + B4 need dayFade === 1)`) rather than a bare symptom.
+_(2) The selector now evaluates ALL constraints per candidate._ `Tools/visual-regression/lib/eclipse-fixture-constraints.mjs` owns an explicit predicate list — `totalEclipse` (obscuration ≥ 0.98), `sunHighAtEclipse` (> 8°), `nightReachable` (≤ −8° within 24 h), plus the instant-level `deepestInstant` / `clearInstant` / `nightInstant` — and the in-page pass now **returns a table and selects nothing**. Selection is pure data validation in the Node driver, the same shape as `eclipse-ladder-rungs.mjs` and for the same reason: a predicate behind the `page.evaluate` boundary cannot be unit-tested, so it only ever fails in front of an executor. The driver prints the full constraint table every run, and a total failure names the constraint that eliminated the field (`no vantage satisfies every lane constraint; dominant failure: nightReachable (9 of 9 candidates) — sun reaches ≤ −8° within 24 h (lanes D + B4 need dayFade === 1)`) rather than a bare symptom.
 
 **Caught by a spec, not by an executor.** Two new cases: one runs the real ephemeris over the real vantage grid and asserts a satisfying vantage exists — the assertion the old selector would have failed — and pins the specific trap (every Spain vantage below −18°, no Iceland vantage below −18°, but the derived −8° threshold reachable at both). The other drives an unsatisfiable synthetic field and asserts the reported failure names `nightReachable` with the right tally, with a positive control so the rejection is not vacuous. Same reasoning as the marker enforcement, and the same reason it has to be a spec: **workers cannot run probes, so anything checkable in pure math belongs in a spec.**
 
@@ -15653,13 +15956,13 @@ This batch contributed the fifth strike, and it blocked an otherwise-green accep
 
 The full history the rule now rests on:
 
-| strike | class | what happened |
-| --- | --- | --- |
-| S1 | numeric literal | esbuild wrote `1.0` as `1` |
-| Batch 765 | prettier-wrapped call | the marker spanned a line break the formatter moved |
-| Batch 766 | whitespace | `function ()` emitted as `function()` (this batch) |
-| Batch 766 | identifier renaming | a local `data` emitted as `data2` |
-| Batch 766 | distinctiveness | `data` passed every structural rule while matching unrelated code |
+| strike    | class                 | what happened                                                     |
+| --------- | --------------------- | ----------------------------------------------------------------- |
+| S1        | numeric literal       | esbuild wrote `1.0` as `1`                                        |
+| Batch 765 | prettier-wrapped call | the marker spanned a line break the formatter moved               |
+| Batch 766 | whitespace            | `function ()` emitted as `function()` (this batch)                |
+| Batch 766 | identifier renaming   | a local `data` emitted as `data2`                                 |
+| Batch 766 | distinctiveness       | `data` passed every structural rule while matching unrelated code |
 
 **ALLOWED:** property names, and identifiers inside GLSL/WGSL sources (their text becomes string CONTENT in the bundle and cannot be renamed at all). **FORBIDDEN:** whitespace-adjacent syntax, local variable names, multi-token statements a formatter can wrap, numeric literals, and anything under 12 characters.
 
@@ -15673,7 +15976,7 @@ This batch's seven slices use markers that satisfy all four properties (`_eclips
 
 This generalises well beyond this batch, so it is recorded as doctrine rather than as a footnote.
 
-A worktree has no `node_modules`, and this repo tracks **no `package-lock.json`**, so `npm ci` is impossible (`EUSAGE: can only install with an existing package-lock.json or npm-shrinkwrap.json`). The obvious workaround — junction the parent repo's `node_modules` into the worktree — makes `npx gulp build` **succeed**, and the success is the trap: npm workspaces resolve `@cesium/engine` through that junction to `/f/Dev/GH/cesium-webgpu/packages/engine`, i.e. **the MAIN tree**. The bundle is therefore built from the main tree's sources and written into the *worktree's* `Build/` with a fresh mtime.
+A worktree has no `node_modules`, and this repo tracks **no `package-lock.json`**, so `npm ci` is impossible (`EUSAGE: can only install with an existing package-lock.json or npm-shrinkwrap.json`). The obvious workaround — junction the parent repo's `node_modules` into the worktree — makes `npx gulp build` **succeed**, and the success is the trap: npm workspaces resolve `@cesium/engine` through that junction to `/f/Dev/GH/cesium-webgpu/packages/engine`, i.e. **the MAIN tree**. The bundle is therefore built from the main tree's sources and written into the _worktree's_ `Build/` with a fresh mtime.
 
 Measured on this batch: the resulting `Build/CesiumUnminified/index.js` still contained `const dynamicLighting = resolveDynamicLighting(frameState)` — the pre-fix line — and **none** of the batch's tokens (`resolveSkyDynamicLighting`, `eclipseHorizonTwilight`, `u_starModulation`, …), while being newer than every source file. Every probe in this fleet gates provenance on "bundle mtime ≥ newest source mtime" plus token/marker presence; the mtime arm would have passed, and any run that reached the marker arm would have failed for a reason that looks like a bad edit rather than a bad build. Worse, a probe with weaker markers would have gone **green against the main tree's code while claiming to test the worktree's**.
 
@@ -15687,12 +15990,12 @@ The specific hazard the fleet raised — a NEW file under `packages/engine/Sourc
 
 **Lane D (shipped defaults, ground, clear night) — the four numbers the single-command change turns on, stated as PREDICTIONS before the run:**
 
-| | `alphaRecovered` | catalogue sprites visible | cubemap visible |
-| --- | --- | --- | --- |
-| WebGL, pre-fix | ≈ 1.0 | **no** | **no** |
-| WebGL, post-fix | ≈ 1.0 (unchanged — WebGL is untouched in this configuration) | **no** | **no** |
-| WebGPU, pre-fix | ≈ 1.0 (both backends resolve NONE here, so obs-1 does not bite at defaults) | **yes** — the binned copy draws after the shell | **no** |
-| WebGPU, post-fix | ≈ 1.0 | **no** | **no** |
+|                  | `alphaRecovered`                                                            | catalogue sprites visible                       | cubemap visible |
+| ---------------- | --------------------------------------------------------------------------- | ----------------------------------------------- | --------------- |
+| WebGL, pre-fix   | ≈ 1.0                                                                       | **no**                                          | **no**          |
+| WebGL, post-fix  | ≈ 1.0 (unchanged — WebGL is untouched in this configuration)                | **no**                                          | **no**          |
+| WebGPU, pre-fix  | ≈ 1.0 (both backends resolve NONE here, so obs-1 does not bite at defaults) | **yes** — the binned copy draws after the shell | **no**          |
+| WebGPU, post-fix | ≈ 1.0                                                                       | **no**                                          | **no**          |
 
 i.e. the predicted delta is WebGPU losing a draw it should never have had, landing on WebGL's behaviour: `defaultsSpriteParity` false pre-fix, true post-fix. **If instead WebGL measures sprites visible at shipped defaults while WebGPU does not, the prediction is refuted and the parity gate fails** — the gate is written so that outcome fails loudly rather than being absorbed. If sprites and cubemap disagree on either backend, the ordering model itself is wrong and the run exits 2.
 
@@ -15710,12 +16013,12 @@ explain why the final gates have their present shape.
 The final rule applies to all three WebGPU environment feature renderers touched
 by the integration:
 
-+ `StarField.update` returns one cached command through
+- `StarField.update` returns one cached command through
   `environmentState.starFieldCommand`.
-+ `SkyAtmosphere.update` returns its cached regular/fullscreen command; it no
+- `SkyAtmosphere.update` returns its cached regular/fullscreen command; it no
   longer also bins that command before Scene has resolved
   `isSkyAtmosphereVisible`.
-+ `Sun.update` returns its cached draw command; it no longer also bins a copy
+- `Sun.update` returns its cached draw command; it no longer also bins a copy
   that bypasses `isSunVisible`.
 
 Scene is therefore the sole visibility and environment-order owner. Batch 761's
@@ -15733,7 +16036,7 @@ because the Sun moved.
 
 ### The probe's final gates supersede the predicted bands above
 
-+ **Lane B4 is command telemetry, not a sparse-image ratio.** After a real
+- **Lane B4 is command telemetry, not a sparse-image ratio.** After a real
   render it requires one returned `starFieldCommand`, zero owner commands in
   `frameState.commandList`, and a total submission count of one. Hiding the
   field must reduce both publication routes to zero; restoring it must schedule
@@ -15741,7 +16044,7 @@ because the Sun moved.
   contain no catalogue star. The `spriteRatio`, `nightAlphaRecovered`,
   `spriteAttenuatedMeasurable`, and `1-a` versus `2-a` discussion above is
   retained only as the discarded instrument's history.
-+ **Lane D is an offline readiness/default-premise gate.** Both derivation and
+- **Lane D is an offline readiness/default-premise gate.** Both derivation and
   measurement boot with ellipsoid terrain (`offline=true`). The lane must have
   a rendered globe tile plus `isReadyForAtmosphere` and
   `isSkyAtmosphereVisible` before it measures. At the shipped NONE enum and
@@ -15749,7 +16052,7 @@ because the Sun moved.
   background layers are hidden. It does not compare sparse sprite visibility
   with cubemap visibility as though the two detectors were equivalent, so a
   disagreement is no longer a structural abort.
-+ Clear-state identity allows `1e-6` readback noise rather than requiring
+- Clear-state identity allows `1e-6` readback noise rather than requiring
   `1e-9`; the shader factor itself must still be exactly zero.
 
 ### "Same task" ends at the immutable snapshot, not at decode
@@ -15835,9 +16138,9 @@ horizon effect, so the equivalence isolation cannot hide a missing S6 feature.
 Fresh both-backend result:
 
 | backend | responsive pixel fraction | mean white/black response | console errors | gate |
-| --- | ---: | ---: | ---: | --- |
-| WebGL | 1.000000 | 0.9857331 | 0 | PASS |
-| WebGPU | 1.000000 | 0.3388469 | 0 | PASS |
+| ------- | ------------------------: | ------------------------: | -------------: | ---- |
+| WebGL   |                  1.000000 |                 0.9857331 |              0 | PASS |
+| WebGPU  |                  1.000000 |                 0.3388469 |              0 | PASS |
 
 Both backends also pass the S2 identity, factor-curve, floor, monotonicity,
 auto-exposure, exact manual-equivalence, and cross-backend parity arms.
@@ -15853,12 +16156,12 @@ execution of the same frustum list. New
 `Scene/EnvironmentCommandList.js::prependUniqueEnvironmentCommands` performs
 that repair in place:
 
-+ if the active prefix is already `skyBox -> starField` and neither identity
+- if the active prefix is already `skyBox -> starField` and neither identity
   appears later, it returns the existing length immediately;
-+ otherwise one stable forward compaction removes every copy, the surviving
+- otherwise one stable forward compaction removes every copy, the surviving
   commands shift once, and each valid background identity is written exactly
   once at the front;
-+ no temporary array, closure, or command allocation occurs.
+- no temporary array, closure, or command allocation occurs.
 
 The companion spec drives a legacy duplicate list and then invokes the helper a
 second time, proving the repeated call is an idempotent fast path. This prevents
@@ -15874,16 +16177,16 @@ The final read-only hot-path/lifecycle review found no reason to delay this
 integration, but it did identify separable work that must not be folded into
 S6:
 
-+ direct-return and retain the Moon command instead of creating and recovering
+- direct-return and retain the Moon command instead of creating and recovering
   it through a scratch command list every visible frame;
-+ attach allocation-free, mode-correct Sun/Moon bounding volumes so Scene can
+- attach allocation-free, mode-correct Sun/Moon bounding volumes so Scene can
   perform the same frustum/occluder rejection for WebGPU;
-+ make panorama source swaps generation-safe and atomically invalidate the
+- make panorama source swaps generation-safe and atomically invalidate the
   texture view, bind group, and command;
-+ deterministically destroy environment resources and include them in device
+- deterministically destroy environment resources and include them in device
   recovery, including async work that completes after destroy/invalidation;
-+ define and test multi-panorama ordering once for both backends;
-+ plumb per-eye viewports before advertising WebGPU stereo.
+- define and test multi-panorama ordering once for both backends;
+- plumb per-eye viewports before advertising WebGPU stereo.
 
 The canonical acceptance contracts and evidence are queued under the
 `S6-PERF-*`, `S6-PANORAMA-*`, `S6-ENV-*`, and
@@ -16316,11 +16619,11 @@ measured route. Four programs complete asynchronously, while four structural
 first-use programs still force `LINK_STATUS`, totaling 435.1 ms. The route has
 four long tasks.
 
-| Policy | Programs / shaders | Actual use | Blocking waits | Async completion | Long tasks |
-| --- | ---: | --- | ---: | ---: | ---: |
-| Lazy baseline | 7 / 14 | 7 demand-created | 7 / 753.9 ms | 0 | 7 |
-| Rejected eager | 28 / 56 | 7 required + 21 unused | same 7 required waits | 21 unused | 7 |
-| Accepted final | 8 / 16 | 7 drawn + 1 unused | 4 / 435.1 ms | 4 | 4 |
+| Policy         | Programs / shaders | Actual use             |        Blocking waits | Async completion | Long tasks |
+| -------------- | -----------------: | ---------------------- | --------------------: | ---------------: | ---------: |
+| Lazy baseline  |             7 / 14 | 7 demand-created       |          7 / 753.9 ms |                0 |          7 |
+| Rejected eager |            28 / 56 | 7 required + 21 unused | same 7 required waits |        21 unused |          7 |
+| Accepted final |             8 / 16 | 7 drawn + 1 unused     |          4 / 435.1 ms |                4 |          4 |
 
 ### Lifecycle, exact executable, and correctness fallback
 
@@ -16712,13 +17015,13 @@ defect existed on the PICK axis (`_pickLogDepthEnabled` mirrored
 mini-frame owns ONE shared depth attachment and INV-2 requires it to be uniformly
 log or uniformly hyperbolic — `WebGPUSceneRendererPickPass`'s header records the
 measured inverse of this exact mixture over-occluding every pick cohort across
-the globe disk (Run-1, 2026-07-16). Under a *pure* orthographic frustum the
+the globe disk (Run-1, 2026-07-16). Under a _pure_ orthographic frustum the
 encode additionally degenerates: clip `.w` is constant, so
 `csm_vertexLogDepth(clip, near) = (clip.w - near) + 1` collapses to a per-draw
 constant and is NaN whenever `near > 2.0`.
 
 Why it survived: `NEW-WEBGPU-PIPELINE-KEY-LOG-DEPTH` (fixed Batch 803) had
-independently made the globe's pipeline *unable to flip at all* through the
+independently made the globe's pipeline _unable to flip at all_ through the
 central cache, which masked the consequences of the wrong gate. Fixing the
 naming defect first is what made this one observable.
 
@@ -16779,11 +17082,11 @@ discriminator).** `probe-classifier-logdepth-flip.mjs` gained the two CV lanes
 exact defect configuration), run via the live-source checkout bisect (no rebuild;
 the viewer executes the checked-out module tree):
 
-+ **Fail-before** (WebGPUGlobeSurfaceRenderer.ts at `ac4a06b65e`): CV WebGPU
+- **Fail-before** (WebGPUGlobeSurfaceRenderer.ts at `ac4a06b65e`): CV WebGPU
   renders **lit=0 / variance=0** against WebGL's 13973 — the encoding mismatch
   didn't merely degrade the reconstruction, it annihilated ALL classification in
   Columbus View (depth-sample check fails everywhere). CV PARITY FAIL.
-+ **Pass-after** (Batch 807 landed): CV WebGPU lit **13973 == WebGL 13973**
+- **Pass-after** (Batch 807 landed): CV WebGPU lit **13973 == WebGL 13973**
   (litRatio 1.00), variance ratio 1.19, 0 device errors both legs. CV PARITY
   PASS.
 
@@ -16933,8 +17236,8 @@ first and recorded this gap in `DEFERRED_WORK.md`.
 A second, independent defect surfaced while building the tier.
 `Snapping.captureSnapView` converts the query's integer drawing-buffer sample
 center to CSS with `sampleCenterX * (client / drawingBuffer)`. `sampleCenterX`
-and `sampleCenterTopY` are pixel *indices*; the point the payload actually
-sampled is that pixel's *center*. Every reconstructed ray and every reported
+and `sampleCenterTopY` are pixel _indices_; the point the payload actually
+sampled is that pixel's _center_. Every reconstructed ray and every reported
 `screenPosition` was therefore biased half a drawing-buffer pixel up-left — at
 DPR 2 that is a quarter CSS pixel, invisible on a surface snap and exactly the
 size of the error that makes an edge snap land on the wrong side of a
@@ -16963,7 +17266,7 @@ silhouette.
    historical raw-string module because the file's only ifdef block is in the
    new entry.
 2. **Pipeline variant.** `ensureEdgeEmitterSnapPipeline(cache, device,
-   pickLogActive)` — a direct `createRenderPipeline` hatch (never the central
+pickLogActive)` — a direct `createRenderPipeline` hatch (never the central
    cache, like the whole model snap family) targeting `SNAP_PAYLOAD_FORMAT`
    imported from the one home, `depth24plus-stencil8` / depth-write /
    `less-equal` matching `createSnapPipeline`, single-sample regardless of scene
@@ -16992,7 +17295,7 @@ silhouette.
    still never visits the edge passes — edge color commands have no pick variant
    and their pipelines target scene/MRT attachments.
 5. **Sub-pixel.** `captureSnapView` now converts `(index + 0.5) * (client /
-   drawingBuffer)`. `snapHitToScreenPosition` offsets from the same
+drawingBuffer)`. `snapHitToScreenPosition` offsets from the same
    `sampleWindowX/Y` origin, so the ray (`getSnapPickRay` to `snapHitToWorld` to
    `position`) and the reported `screenPosition` stay consistent by
    construction. `Snapping.js` is backend-agnostic, so this shifts BOTH backends
@@ -17195,7 +17498,7 @@ Three consequences worth recording:
    offers the bake to the `GLOBE_SURFACE` feature renderer's new
    `prepareVectorTileData` hook before touching `Texture`. WebGL registers no
    `GLOBE_SURFACE` renderer, so it falls through unchanged. `Core/VectorPipeline
-   .js` has no backend test and no `Renderer/WebGPU/` import (Principle 2).
+.js` has no backend test and no `Renderer/WebGPU/` import (Principle 2).
    The realized buffer hangs off `VectorTileData.rendererResources` and is
    released by `freeResources`; `resolveVectorTileBuffer` refuses a buffer
    realized on a different device, so split-screen cannot bind across contexts.
@@ -17255,20 +17558,20 @@ channel over its full period; 41,472 samples of the fog field at the real ECEF
 magnitudes the shadow ray reaches, so the GPU's f32 hash quantisation is inside
 the measurement):
 
-| field | mean | sigma | max |
-| --- | --- | --- | --- |
+| field               | mean   | sigma  | max   |
+| ------------------- | ------ | ------ | ----- |
 | baked shape channel | 0.4307 | 0.0896 | 0.716 |
-| fog cheap field | 0.5000 | 0.1206 | 0.936 |
+| fog cheap field     | 0.5000 | 0.1206 | 0.936 |
 
 The fog field is symmetric about 0.5 by construction (a value fBM of uniform
 hashes) and about 35% wider. Feeding both the same threshold mistracks in BOTH
 directions. Against the post-2026-08-01 visible deck, the fog gate admitted:
 
 | coverage | visible deck | fog gate (historical) |
-| --- | --- | --- |
-| 0.15 | 2.21% | 0.07% |
-| 0.35 | 19.4% | 11.2% |
-| 0.55 | 41.3% | 65.0% |
+| -------- | ------------ | --------------------- |
+| 0.15     | 2.21%        | 0.07%                 |
+| 0.35     | 19.4%        | 11.2%                 |
+| 0.55     | 41.3%        | 65.0%                 |
 
 Worst error 23.9 percentage points. Fair-weather skies cast almost no fog
 shadow under a visibly clouded sky; scattered skies cast a near-overcast one.
@@ -17361,11 +17664,11 @@ was to remove.
 
 **Root cause (measured, per pixel):**
 
-| region | WebGL | WebGPU |
-| --- | --- | --- |
-| orbital lane, no atmosphere (43,600 km) | mean sumRGB 6.5282 | 6.5282 — **bit-identical** |
-| in-column, x < 840 | transmission 0.41–0.43 | 0.41–0.43 — identical to 4 dp |
-| in-column, x >= 850 (anti-solar) | transmission **exactly 1.000** | **0.30–0.50** |
+| region                                  | WebGL                          | WebGPU                        |
+| --------------------------------------- | ------------------------------ | ----------------------------- |
+| orbital lane, no atmosphere (43,600 km) | mean sumRGB 6.5282             | 6.5282 — **bit-identical**    |
+| in-column, x < 840                      | transmission 0.41–0.43         | 0.41–0.43 — identical to 4 dp |
+| in-column, x >= 850 (anti-solar)        | transmission **exactly 1.000** | **0.30–0.50**                 |
 
 The star cube map itself renders identically on both backends (orbital lane,
 bit-identical means, `maxChan` 7 both). With the atmosphere ON the two frames
@@ -17480,14 +17783,14 @@ and backend-neutral.
 
 **Two hypotheses refuted before the third was confirmed:**
 
-1. *Batch 865 changed an obscuration-relevant constant.* REFUTED at source.
+1. _Batch 865 changed an obscuration-relevant constant._ REFUTED at source.
    Batch 865 touched `SolarDiscModel.js` but not `EclipseState.js` or
    `computeSolarObscuration.js`, and the S2 constants are value-identical to the
    probe's embedded twin: `ECLIPSE_FULL_SUN_ILLUMINANCE = 100000.0`,
    `ECLIPSE_TOTALITY_ILLUMINANCE = 5.0`, floor `5.0/100000.0`, exponent
    `1.0/3.0`. The probe's `predictFactor` is line-for-line
    `eclipseSceneLightCurve`.
-2. *The probe's embedded copy had drifted.* REFUTED by evaluation: the probe's
+2. _The probe's embedded copy had drifted._ REFUTED by evaluation: the probe's
    curve and the shipped curve agree exactly at obscuration 0 / 0.35 / 0.65 /
    0.9 / 0.99 / 0.999 / 1 in both exposure modes. (Pinned anyway — see below.)
 
@@ -17547,7 +17850,7 @@ comfortably inside it.
 
 1. **Batch 871's eclipse cloud/IBL response is dimming the scene beyond the
    twin's model.** REFUTED TWICE, independently.
-   *Reachability:* `resolveEclipseCloudFactor` has exactly three consumers —
+   _Reachability:_ `resolveEclipseCloudFactor` has exactly three consumers —
    `WebGPUProceduralCloudRenderer`, `DynamicEnvironmentMapManager` and its
    WebGPU twin. The probe's scene sets `globe.show`, `showGroundAtmosphere`,
    `skyAtmosphere.show`, `sun.show`, an `EllipsoidTerrainProvider` and a flat
@@ -17555,7 +17858,7 @@ comfortably inside it.
    site table already records "site 5 (WebGPU model direct lighting) is N/A
    here: the scene contains no model". Neither consumer can reach the sky or
    ground band.
-   *Measurement:* the equivalence leg compares an engine frame with
+   _Measurement:_ the equivalence leg compares an engine frame with
    `enableEclipse` ON (871 live if it were reachable) against a manual frame
    with `enableEclipse` OFF (871 inert). It came back `equivalenceWorstRel: 0`
    — **bit-identical, both backends, all bands**. A single code value of 871
@@ -17574,12 +17877,12 @@ comfortably inside it.
 **What the brackets ARE measuring, and why they cannot be tight.** Two
 independent reasons, both quantified and now recorded in-file:
 
-* **Sub-effect bias.** `predictDim` models S2 alone, while `s.on` renders the
+- **Sub-effect bias.** `predictDim` models S2 alone, while `s.on` renders the
   shipped stack — S2 **plus** S5's per-fragment umbra **plus** S6's horizon
   glow. The measurement is therefore biased deep, and most at the deep rungs,
   because S5 is keyed to `G(O_fragment)`. This is the same blind spot that made
   the equivalence leg fail before S5 was isolated, one layer out.
-* **Estimator error, which survives that fix.** `predictDim` pushes a band MEAN
+- **Estimator error, which survives that fix.** `predictDim` pushes a band MEAN
   through a per-pixel nonlinearity (inverse gamma → PBR-Neutral inverse → scale
   → forward). The probe's own comment already calls this "an approximation …
   that is what the tolerance bands are for"; the size of it was never written
@@ -17594,15 +17897,15 @@ independent reasons, both quantified and now recorded in-file:
 
 **Fix (instrument only, no engine change, no bracket widened):**
 
-* `GATE_PREDICATES` is now the single frozen list that COMPOSES the verdict:
+- `GATE_PREDICATES` is now the single frozen list that COMPOSES the verdict:
   `PASS` is its fold and `failedPredicates` is its filter, so the gate and its
   explanation cannot drift apart the way a hand-written conjunction and a
   hand-written message can.
-* `REPORTED_ONLY_PREDICATES` names the five non-gating booleans and carries the
+- `REPORTED_ONLY_PREDICATES` names the five non-gating booleans and carries the
   arithmetic above, so "expected false" is stated where it is read.
-* Both sets are published on each backend's verdict, and the run prints
+- Both sets are published on each backend's verdict, and the run prints
   `GATE webgl: …` / `GATE webgpu: …` as its last lines before `EXIT`.
-* `bracketS2Only` re-measures the same brackets against the ISOLATED S2-only
+- `bracketS2Only` re-measures the same brackets against the ISOLATED S2-only
   reference the equivalence gate already renders, and reports
   `subEffectDepthSky` / `subEffectDepthGround` — the number that says whether a
   bracket miss is S5/S6 or the estimator. Null-safe, and still non-gating.
@@ -17630,15 +17933,15 @@ remove light".
 **The premise is half wrong, and that is the finding.** The two sub-effects
 point in OPPOSITE directions:
 
-* **S5** (per-fragment lunar umbra) multiplies the globe surface by a factor in
+- **S5** (per-fragment lunar umbra) multiplies the globe surface by a factor in
   `[floor, 1]` — `GlobeFS.glsl:862` `finalColor.rgb *= eclipseAbsolute;` and its
   WGSL twin. It only REMOVES light, and only from the GROUND band. Switching it
   off can only RAISE the reference ⇒ **positive** delta.
-* **S6** (360-degree horizon twilight) is ADDITIVE — `SkyAtmosphereFS.glsl`:
+- **S6** (360-degree horizon twilight) is ADDITIVE — `SkyAtmosphereFS.glsl`:
   `color.rgb += skyLuminance * ECLIPSE_TWILIGHT_TINT * (u_eclipseHorizonTwilight
-  * band);` — and it is a SkyAtmosphere uniform, so it acts on the SKY band, and
-  it is exactly 0.0 outside the last ~2% of obscuration. Switching it off can
-  only LOWER the reference ⇒ **negative** delta, at the deepest rung only.
+  - band);` — and it is a SkyAtmosphere uniform, so it acts on the SKY band, and
+    it is exactly 0.0 outside the last ~2% of obscuration. Switching it off can
+    only LOWER the reference ⇒ **negative** delta, at the deepest rung only.
 
 `subEffectDepth*` was the SUM of those two terms, so `−0.078` (sky, S6-dominated)
 alongside `+0.008 / +0.046` (ground, S5-dominated) is exactly the expected
@@ -17673,7 +17976,7 @@ for the SKY band. The note at `REPORTED_ONLY_PREDICATES` now says so.
 **Not yet attributable to product or instrument, and deliberately not "fixed".**
 What is established:
 
-* **S5's composition is parity-matched at source** and is therefore NOT the
+- **S5's composition is parity-matched at source** and is therefore NOT the
   cause. Both backends compute `absolute = G(O_fragment)`,
   `relative = absolute × invSceneLightFactor`, and select between them on the
   identical gate `params.x ∈ (1.5, 3.5)` — `GlobeFS.glsl:841-862` vs
@@ -17683,19 +17986,19 @@ What is established:
   SUPERSEDES S2 rather than stacking with it, and both shaders implement that.
   A double-application would have produced `floor² = 1.35e-3` — the right order
   of magnitude for this failure — so ruling it out at source matters.
-* **`notBlackAtDeepest` is the ONLY gating predicate in the probe that reads an
+- **`notBlackAtDeepest` is the ONLY gating predicate in the probe that reads an
   ABSOLUTE band luminance.** Every other one is a ratio (`dim*`,
   `equivalenceOk`), a CPU scalar (`factor`, the curve, the floor) or a
   structural flag. A constant per-backend difference in the globe's ambient
   model CANCELS in all of those and in none of this one — which is exactly why
   this is the single predicate that diverges.
-* **The two globe lighting paths are a DOCUMENTED intentional divergence.**
+- **The two globe lighting paths are a DOCUMENTED intentional divergence.**
   `GlobeTerrain.wgsl`'s no-vertex-normals branch describes itself as an
   "intentional algorithmic rewrite of WebGL's `NdotL × 5 + 0.3` × fade path —
   gentler transition, brighter ambient, separate night ambient", with
   `nightAmbient = 0.025`. The probe uses `EllipsoidTerrainProvider`, which has
   no vertex normals, so this scene takes that branch on WebGPU.
-* **The report could not resolve its own bar.** `v.deepest` rounded the band
+- **The report could not resolve its own bar.** `v.deepest` rounded the band
   means to 3 dp while the bar is 0.004, so 0.0035 (fail) and 0.0044 (pass) both
   printed as `0.004`/`0.003`.
 
@@ -17709,11 +18012,11 @@ product-vs-instrument on the next run.
 **The discriminator, stated in advance.** Read
 `verdicts.<backend>.deepest.survivingFractionGround` (and Sky) on both backends:
 
-* ratio `gpu/gl` within **[0.85, 1.15]** while `offGroundMean` differs ⇒
+- ratio `gpu/gl` within **[0.85, 1.15]** while `offGroundMean` differs ⇒
   **INSTRUMENT**: the absolute bar is interacting with the documented ambient
   difference, and the honest repair is to express "not extinguished" as a
   surviving fraction of that backend's own undimmed frame.
-* ratio `gpu/gl` **outside [0.85, 1.15]** ⇒ **PRODUCT DEFECT**: something dims
+- ratio `gpu/gl` **outside [0.85, 1.15]** ⇒ **PRODUCT DEFECT**: something dims
   the WebGPU globe beyond the published factor, it is not S5's composition, and
   the next suspect is the shell-alpha defect
   `NEW-WEBGPU-SKYATMOSPHERE-SHELL-EXTENT-ALPHA` composing over the ground band.
@@ -17734,11 +18037,11 @@ Batch 878. **No engine defect. No bar widened.**
 
 **The discriminator, pre-registered at Batch 878, resolved on the next run:**
 
-| quantity | WebGL | WebGPU | gpu/gl |
-| --- | --- | --- | --- |
-| `survivingFractionGround` (deepest rung) | 0.03415 | 0.03330 | **0.975** |
-| `survivingFractionSky` (deepest rung) | 0.2217 | 0.2288 | **1.032** |
-| `groundMarginOverFloor` (absolute, bar 0.004) | +7.03e-3 | **−7.8e-5** | — |
+| quantity                                      | WebGL    | WebGPU      | gpu/gl    |
+| --------------------------------------------- | -------- | ----------- | --------- |
+| `survivingFractionGround` (deepest rung)      | 0.03415  | 0.03330     | **0.975** |
+| `survivingFractionSky` (deepest rung)         | 0.2217   | 0.2288      | **1.032** |
+| `groundMarginOverFloor` (absolute, bar 0.004) | +7.03e-3 | **−7.8e-5** | —         |
 
 Both ratios are deep inside the pre-registered `[0.85, 1.15]` band, so by the
 rule stated in advance this is the INSTRUMENT arm. The two backends agree on
@@ -17767,24 +18070,24 @@ in this investigation touches it.
 
 **The repair — a change of FORM, not of tolerance.**
 
-* `notBlackAtDeepest{Sky,Ground}` now test a SURVIVING FRACTION against the
+- `notBlackAtDeepest{Sky,Ground}` now test a SURVIVING FRACTION against the
   band's own undimmed frame. The bar is **DERIVED**, not fitted:
   `NOT_EXTINGUISHED_FRACTION = sqrt(ECLIPSE_RADIOMETRIC_FLOOR) = 7.07107e-3`,
   the GEOMETRIC mean of the two states the shipped model itself defines —
   "at the model's floor" (`R^(1/3)` = 0.0368403) and "the floor applied twice"
   (`R^(2/3)` = 1.35721e-3, the concrete extinguishment failure this codebase
   has had to rule out). The symmetry is exact: `0.0368403 / 7.07107e-3 =
-  5.2100` and `7.07107e-3 / 1.35721e-3 = 5.2100`, i.e. **one full half-decade
+5.2100` and `7.07107e-3 / 1.35721e-3 = 5.2100`, i.e. **one full half-decade
   of margin on each side**. It is a function of the same published illuminance
   ratio the floor is built from, and tonight's measurements clear it by 4.7×
   and 4.8× — if they had landed at the bar, the bar would still be here.
   `0.5 × EXPECTED_TWILIGHT_FLOOR` was considered and rejected: 0.5 is
   arbitrary, and it sits 2.0× below the pass state but 13.6× above the failure.
-* The absolute bar (0.004, ~1.02 code values) is **RETAINED UNCHANGED** as
+- The absolute bar (0.004, ~1.02 code values) is **RETAINED UNCHANGED** as
   `notBlackAtDeepest{Sky,Ground}AbsoluteReportedOnly` — it is still the number
   a human reads off a screen, it is just no longer a gate, because it cannot
   separate a defect from the engine's documented ambient divergence.
-* **NEW GATING cross-backend predicate**, the backend-neutral form of the
+- **NEW GATING cross-backend predicate**, the backend-neutral form of the
   original claim and the one that catches the real defect class ("one backend
   dims beyond its published factor at totality"):
   `survivingFraction{Sky,Ground}Parity`, `gpu/gl` within `[0.85, 1.15]`.
@@ -17902,8 +18205,8 @@ gate; the probe's readiness loop waits on `_numSplats`, the SHARED pipeline's
 signal, which went true at 73 ms. Three settle loops later the pipeline
 resolved, the commit ran, and the scored frame drew 27 splats.
 
-**The transferable shape:** *a readiness loop that waits on signal A and then
-samples signal B has measured nothing about B.* `C15-G2`/Batch 880 was the same
+**The transferable shape:** _a readiness loop that waits on signal A and then
+samples signal B has measured nothing about B._ `C15-G2`/Batch 880 was the same
 family one level down — a shared readiness predicate reading a WebGL object.
 Here the probe read the right object at the wrong time.
 
@@ -17982,7 +18285,7 @@ broken.
 
 **It had not.** Three things were established before any code changed.
 
-*The footprint change can only SHRINK a leak.* The probe counts a pixel green
+_The footprint change can only SHRINK a leak._ The probe counts a pixel green
 at `g > 150`, which after the premultiplied blend requires the splat's alpha
 there to clear `(150/255 - dstG)/(1 - dstG)`. Pre-`C15-G3b` the falloff was
 `a*exp(-0.5 (r/sigma)^2)`; post it is WebGL's `a*exp(-4*dot(corner,corner))` =
@@ -17994,12 +18297,12 @@ the old. The 1,436 px measured would have counted **~5,743 px** before, and
 B647's recorded acceptance was **0 px**. A footprint that strictly shrinks both
 the support and the per-pixel opacity cannot manufacture a pixel.
 
-*The quad expansion never touched depth.* It writes `fp.x`/`fp.y` only; `z` and
+_The quad expansion never touched depth._ It writes `fp.x`/`fp.y` only; `z` and
 `w` are the splat centre's, and the log-depth varying is
 `csm_vertexLogDepth(clipPos, ...)` — the centre, not the corner. Every fragment
 of the quad has always carried the centre's depth.
 
-*1,436 is not a leak at all — it is the whole splat.* From the probe's own
+_1,436 is not a leak at all — it is the whole splat._ From the probe's own
 geometry (600 m isotropic splat, 3 km below the surface, nadir camera at 8 km,
 1024x700, 60-degree fov) the projected sigma is 33.1 px and a **fully
 unoccluded** green splat counts **1,154-1,436 px** across the plausible globe-
@@ -18015,19 +18318,19 @@ NO globe at all, so it predates this work by weeks.
 
 **Why the probe scored a missing globe as a splat defect — the transferable
 part.** Two blind spots, each of which made the real failure mode
-*unrepresentable*:
+_unrepresentable_:
 
 1. `globePixels` was DERIVED as `nonBlack - red - green`. The red splat's own
    sub-threshold halo (bright enough for `isNonBlack`, too dim for `isRed`) and
    every un-hidden viewer-chrome pixel counted as globe, so check 1
    (`globePixels > 20000`) **could not fail for "the globe did not render"**.
 2. Check 3 read the undifferentiated green count. `green < 50` is equally
-   satisfied when the splat never drew; `green >= 50` is *guaranteed* whenever
+   satisfied when the splat never drew; `green >= 50` is _guaranteed_ whenever
    the globe is absent at the splat's pixels. One number, two incompatible
    causes, no way to separate them.
 
-*A check whose failure has two causes, only one of which it names, will
-eventually name the wrong one.* The repair is not a better threshold, it is a
+_A check whose failure has two causes, only one of which it names, will
+eventually name the wrong one._ The repair is not a better threshold, it is a
 per-pixel premise: measure the thing that is supposed to be BEHIND, on its own
 frame, and classify each foreground pixel by what was actually there.
 
@@ -18081,8 +18384,8 @@ The same predicate blindness runs the other way: the globe's own pale-green
 `GridImageryProvider` lines satisfy `isGreen` with no splat present, so an
 unknown share of the 1,460 was never splat either.
 
-*Two absolute colour predicates over a scene whose background changed are not a
-measurement.* Both directions are now executed in `gsplat-harness.spec.mjs`
+_Two absolute colour predicates over a scene whose background changed are not a
+measurement._ Both directions are now executed in `gsplat-harness.spec.mjs`
 against the real premultiplied blend.
 
 **Fix (instrument).** Classify by the DELTA against the globe-only frame — a
@@ -18093,12 +18396,12 @@ globe as a splat. Checks 2/3 and precondition P1 now read `redPainted`,
 the log so the transition is legible.
 
 **Candidates refuted, with evidence rather than argument.**
-*Reversed-Z / compare mismatch:* no such migration exists at HEAD — the WebGPU
+_Reversed-Z / compare mismatch:_ no such migration exists at HEAD — the WebGPU
 renderer census is 51 `less-equal`, 2 `greater`, 1 `less`, 4 `always`, 1
 `equal`, 1 `not-equal`, and every splat pipeline is `less-equal`. A migration
 flips a fleet, not one renderer — and a flipped compare hides the NEAR splat,
 which is not what happened.
-*The `C15-G3b` footprint port:* the expansion writes `fp.x`/`fp.y` only (pinned
+_The `C15-G3b` footprint port:_ the expansion writes `fp.x`/`fp.y` only (pinned
 at `C15-G3c`), and `SPLAT_PACKED_WASM` reaches only the shader module and the
 descriptor name — the colour descriptor's `depthStencil` is byte-identical
 across variants, now asserted by slicing the descriptor and requiring the layout
@@ -18130,7 +18433,7 @@ will name it. `C15-G6` inherits it.
 
 **The reconstruction.** Shared formula `log2((w - near) + 1) * factor`, at the probe's geometry: splat-above (6 km) **0.472277**, globe (8 km) **0.487892**, splat-below (11 km) **0.505179**. Correctly interleaved. Under the `less-equal` compare every splat pipeline declares, that says above passes and below FAILS - the correct behaviour. **The encode is not the defect**, and the two 'contradictory rationales' in the splat renderer's comment block are not even a fork at these values: the stashed full-frustum pair and the live `currentFrustum` are the same numbers.
 
-**The lesson, which is the transferable part.** 'Every fragment of X beats Y' has at least two families of cause - X encodes wrongly, or X never tested against Y - and they are indistinguishable from pixel counts alone. I picked the first because it was the one I could reason about offline, and named it in a DEFERRED_WORK title. *A hypothesis that survives only because it was the one you could check is not evidence.* The filing has been corrected in place rather than deleted: the title is wrong, the observation it recorded is still open.
+**The lesson, which is the transferable part.** 'Every fragment of X beats Y' has at least two families of cause - X encodes wrongly, or X never tested against Y - and they are indistinguishable from pixel counts alone. I picked the first because it was the one I could reason about offline, and named it in a DEFERRED_WORK title. _A hypothesis that survives only because it was the one you could check is not evidence._ The filing has been corrected in place rather than deleted: the title is wrong, the observation it recorded is still open.
 
 **Guard landed so this cannot recur silently.** The splat and the globe each carry an INLINE copy of the log-depth helpers (neither uses the `#import` chunk system) and 'keep them in sync' was only a comment. `gsplat-harness.spec.mjs` now extracts `csm_vertexLogDepth`, `csm_writeLogDepth` and `csm_updatePositionDepth` from the splat WGSL, from `Globe/GlobeTerrain.wgsl` and from the canonical `chunks/functions/*.wgsl`, strips comments and requires all three character-identical - plus an explicit guard that neither grows WebGL's `* 0.5` NDC factor (right for GL's [-1,1], wrong for WebGPU's [0,1], and the classic way this family breaks). Two mutants must be rejected. The CPU lanes are pinned the same way.
 
@@ -18146,15 +18449,15 @@ will name it. `C15-G6` inherits it.
 
 **It is false, and the source settles it without a browser.**
 
-* `_resumeScenePass` (`WebGPUSceneRenderer.ts:2003-2071`) - the resume EVERY intra-frustum end/resume site in the loop uses - spreads `getDepthStencilAttachment()` and then overrides `depthLoadOp: "load"` **and** `stencilLoadOp: "load"`. It cannot clear.
-* `_clearDepthStencil` (`:2139-2220`) IS the clearing re-open, and it clears only because it forwards `getDepthStencilAttachment()` UNMODIFIED - whose default is `depthLoadOp = "clear"` (`WebGPURenderTarget.ts:407-434`). It has exactly two call sites in the frustum loop: `WebGPUSceneRendererFrustumLoop.ts:252` (per-frustum, before ENVIRONMENT/GLOBE) and `:328` (the `clearGlobeDepth` clear, immediately followed by the depth plane). **Both are ABOVE `_executeOpaquePass` at `:417`.** A clear that fires upstream of BOTH producers cannot produce an asymmetry BETWEEN them - so the mechanism is not merely absent, it is the wrong SHAPE for the evidence.
-* Between the opaque dispatch and the splat dispatch the loop touches the pass boundary exactly once: the DP-H45 depth repack (`:459-480`), which is `endCurrentRenderPass()` -> `executeUpdateDepth` -> `_resumeScenePass` - i.e. resumes with load. Its own render pass runs on `_depthCopyTarget`, which is created with **no** `depthStencilFormat` (`WebGPUGlobeDepth.ts:326-332`), so `getLoadPassDescriptor()` carries no depth attachment and it cannot reach scene depth either. The point-cloud EDL block at `:429-439` is inert here (`_pointCloudEDLClouds` is populated only by `WebGPUPointCloudRenderer`).
+- `_resumeScenePass` (`WebGPUSceneRenderer.ts:2003-2071`) - the resume EVERY intra-frustum end/resume site in the loop uses - spreads `getDepthStencilAttachment()` and then overrides `depthLoadOp: "load"` **and** `stencilLoadOp: "load"`. It cannot clear.
+- `_clearDepthStencil` (`:2139-2220`) IS the clearing re-open, and it clears only because it forwards `getDepthStencilAttachment()` UNMODIFIED - whose default is `depthLoadOp = "clear"` (`WebGPURenderTarget.ts:407-434`). It has exactly two call sites in the frustum loop: `WebGPUSceneRendererFrustumLoop.ts:252` (per-frustum, before ENVIRONMENT/GLOBE) and `:328` (the `clearGlobeDepth` clear, immediately followed by the depth plane). **Both are ABOVE `_executeOpaquePass` at `:417`.** A clear that fires upstream of BOTH producers cannot produce an asymmetry BETWEEN them - so the mechanism is not merely absent, it is the wrong SHAPE for the evidence.
+- Between the opaque dispatch and the splat dispatch the loop touches the pass boundary exactly once: the DP-H45 depth repack (`:459-480`), which is `endCurrentRenderPass()` -> `executeUpdateDepth` -> `_resumeScenePass` - i.e. resumes with load. Its own render pass runs on `_depthCopyTarget`, which is created with **no** `depthStencilFormat` (`WebGPUGlobeDepth.ts:326-332`), so `getLoadPassDescriptor()` carries no depth attachment and it cannot reach scene depth either. The point-cloud EDL block at `:429-439` is inert here (`_pointCloudEDLClouds` is populated only by `WebGPUPointCloudRenderer`).
 
-Also eliminated at source in the same pass, so the next round does not re-walk them: a pipeline swap at draw time (`WebGPUDrawCommand.execute` swaps only on `depthForTranslucentClassification`, which no splat command sets); a derived-variant swap (`selectCommandVariant` - the splat command carries no `derivedCommands.logDepth`/`hdr`/`shadows`); and the encode *phase* asymmetry that `C15-G6e` left implicit - **both** producers pack their near/factor at PRIMITIVE-UPDATE time from `uniformState.currentFrustum` (`WebGPUGaussianSplatRenderer.ts:1983-1991` and `WebGPUGlobeSurfaceCameraUB.ts:767-776`, the latter reached through `createTileCommands` from `GlobeSurfaceTileProviderRendering.js:1157`, which runs inside `primitives.update`). They are not merely reading the same FIELDS, they are reading them at the same MOMENT, so no per-slice divergence exists to find. And any common `(near, factor)` is order-preserving anyway, which is the general reason the encode family is dead rather than merely unlucky.
+Also eliminated at source in the same pass, so the next round does not re-walk them: a pipeline swap at draw time (`WebGPUDrawCommand.execute` swaps only on `depthForTranslucentClassification`, which no splat command sets); a derived-variant swap (`selectCommandVariant` - the splat command carries no `derivedCommands.logDepth`/`hdr`/`shadows`); and the encode _phase_ asymmetry that `C15-G6e` left implicit - **both** producers pack their near/factor at PRIMITIVE-UPDATE time from `uniformState.currentFrustum` (`WebGPUGaussianSplatRenderer.ts:1983-1991` and `WebGPUGlobeSurfaceCameraUB.ts:767-776`, the latter reached through `createTileCommands` from `GlobeSurfaceTileProviderRendering.js:1157`, which runs inside `primitives.update`). They are not merely reading the same FIELDS, they are reading them at the same MOMENT, so no per-slice divergence exists to find. And any common `(near, factor)` is order-preserving anyway, which is the general reason the encode family is dead rather than merely unlucky.
 
 **`C15-G6f.1` - the control could not fail for "it never drew".** Check 7 scores `bluePaintedOverGlobe < 50` and reads a low count as "the non-splat control is correctly occluded". Zero is equally what a control produces when it painted nothing at all. This is the third instance of the identical shape in this family - `C15-G3b.1` (a renderer stat sampled before the renderer ran), `C15-G3c.1` (`globePixels` derived by subtraction, so it could not fail for a missing globe) - and it is the most expensive of the three, because check 7's ONLY job is to name the subsystem the next round works in. A vacuous green there does not slow a round down; it sends it into the wrong renderer, which is exactly what `C15-G3d`/`C15-G6e` cost.
 
-*A discriminator with no positive control is not a discriminator; it is a coin flip that always lands the same way.*
+_A discriminator with no positive control is not a discriminator; it is a coin flip that always lands the same way._
 
 **Fix (instrument only).** A new STRUCTURAL precondition **P3**: the same point is shown alone with `disableDepthTestDistance = Number.POSITIVE_INFINITY`, so nothing can hide it, and it MUST paint (`> 500` px, blue-dominant delta against the same globe-only frame, at the same `PAINT_DELTA` check 7 is scored at - a control measured at another threshold certifies nothing about the check it certifies). The depth test is restored immediately afterwards. P3 exits **3**, never 0 and never 1: an instrument that cannot see its own control has not measured the product in either direction. Check 7's text now states that its verdict is unreadable without P3.
 
@@ -18163,7 +18466,6 @@ Also eliminated at source in the same pass, so the next round does not re-walk t
 **Filed, not fixed - `C15-G6f.2`, stale hardcoded `Pass` literals.** Found while establishing that the blue control lands in `Pass.OPAQUE` at all. `WebGPUPointPrimitiveRenderer.js:1236-1239` selects `8 /* Pass.OPAQUE */` or `9 /* Pass.TRANSLUCENT */`, but this fork's `Pass.js:26-27` has `OPAQUE: 9, TRANSLUCENT: 10` - the fork inserted `CESIUM_3D_TILE_EDGES` (4) and `CESIUM_3D_TILE_PLANAR_FILL_ID` (5) after those literals were written, and 8 is now `CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW`. Under the DEFAULT `blendOption` (`OPAQUE_AND_TRANSLUCENT`) the false branch yields 9, which IS `Pass.OPAQUE`, so the control the probe uses is correctly placed **by accident**; `blendOption = BlendOption.OPAQUE` routes the colour command into slot 8 instead. Same literal on the pick commands of Point/Billboard/Polyline. See `NEW-WEBGPU-COLLECTION-PASS-LITERAL-DRIFT` in `DEFERRED_WORK.md`. Not touched here: it is out of this batch's scope and cannot be probe-verified from it, and the acceptance suite for this batch would not see a regression it caused.
 
 **What remains open.** The observation - every splat fragment beats the globe - with the encode, the clear, the attachment, the pass placement, the declared depth state and the draw-time pipeline selection all eliminated at source. The next run is P3 + check 7 together, and it is now decidable in one shot: **P3 red** means the control never drew, check 7's history is void, and the subject is the scene framebuffer; **P3 green with check 7 green** means the asymmetry is real and the remaining ground is what the splat command does that a collection command does not (its own 320-byte UBO, its `depthWriteEnabled:false`, and its `multisample`/format bake) rather than anything about where its pass sits.
-
 
 ---
 
@@ -18197,7 +18499,7 @@ The renderer-wide log-depth fleet is SPLIT on which `(near, factor)` pair to enc
 
 That is a verbatim description of the reported splat defect. Billboard, Label, Polyline, EllipsoidPrimitive and the DepthPlane are all on the same side (census executed in the spec). `WebGPUGaussianSplatRenderer.ts:1976-1991` is the outlier: it reads the live `currentFrustum` and the live factor, and its own comment block argues the OPPOSITE ("using the stashed full-frustum pair ... over-deepens the splat vs the globe's per-pass encode and the splat loses every tie"). These are the two contradictory rationales `DEFERRED_WORK` flagged at `C15-G3d` as "the place to start" - and the fleet has since voted, 6 to 1.
 
-**Why I did not flip it.** The globe - the reference every frag_depth is compared against - is on the LIVE side too (`WebGPUGlobeSurfaceCameraUB.ts:767-776`), and both it and the splat pack during the primitive-update phase (`GlobeSurfaceTileProvider.js:787` -> `addDrawCommandsForTile`, and `primitives.update` respectively). If nothing re-slices the frustum between those two packs the pairs COINCIDE and the flip is a no-op that would look like a fix on a green run. Which of the two rationales is right is a runtime question about VALUES, and this family has now spent three rounds losing to inferences about SOURCE. *Six renderers agreeing is evidence about intent, not about the numbers.* So the flip is withheld and the harness forbids it landing without the probe run - in either direction.
+**Why I did not flip it.** The globe - the reference every frag_depth is compared against - is on the LIVE side too (`WebGPUGlobeSurfaceCameraUB.ts:767-776`), and both it and the splat pack during the primitive-update phase (`GlobeSurfaceTileProvider.js:787` -> `addDrawCommandsForTile`, and `primitives.update` respectively). If nothing re-slices the frustum between those two packs the pairs COINCIDE and the flip is a no-op that would look like a fix on a green run. Which of the two rationales is right is a runtime question about VALUES, and this family has now spent three rounds losing to inferences about SOURCE. _Six renderers agreeing is evidence about intent, not about the numbers._ So the flip is withheld and the harness forbids it landing without the probe run - in either direction.
 
 ### The instrument
 
@@ -18207,7 +18509,6 @@ Every round so far argued from one of two quantities, and **neither decides the 
 
 **Pinned:** `gsplat-harness.spec.mjs` 140 -> 148. The stash-side census is executed over all six producers; the splat's outlier status is pinned as an OBSERVATION with a citation (not a verdict); the three publication sites and the pragma-stripping are pinned; the CPU reconstruction is required to match the WGSL formula, executed. Three mutants rejected, including "the splat silently switches to the stash without a probe run" and "a baked-pair publication is dropped".
 
-
 ---
 
 ## C15-G6h - the splat had no bounding volume, so the frustum splitter gave it every slice (2026-08-07)
@@ -18216,9 +18517,9 @@ Every round so far argued from one of two quantities, and **neither decides the 
 
 **The mechanism, in one paragraph.** `View.createPotentiallyVisibleSet` gives a command with no `boundingVolume` the camera's WORST-CASE near/far (`View.js:382-392`). Under log depth that span is `[0.1, 1e10]`, and the C10-01 note two lines below records what a 1e11 ratio does: it splits into TWO frustum slices. The BV-less command's extent overlaps both, so `insertIntoBin` puts it in both; the globe's tiles carry real bounding volumes and bin into the near slice only. The frustum loop clears depth between slices and deliberately preserves colour (`WebGPUSceneRendererFrustumLoop.ts:238-253`), so the splat's FAR-slice execution rasterizes against a depth buffer that has just been cleared and into which no globe has drawn. Nothing there can occlude it. The blue `PointPrimitive` control at the identical below-surface position carries `collection._boundingVolume`, bins into one slice, and is correctly occluded - which is exactly the asymmetry `C15-G6f`'s check 7 measured and `C15-G6g`'s P3 proved was real.
 
-**How the previous five rounds missed it.** Every one of them was looking for a difference in how the splat's depth was COMPUTED or TESTED, and there is none: `C15-G6g` proved the splat's and the point's pipeline depth states are field-for-field identical, and Batch 888's decider proved all three producers baked the SAME log-depth pair (`[0.1, 1e10, 0.030102999566280455]`), with reconstructed frag_depths that predict the correct visibility - `greenSplat@11km = 0.40414 > globe@8km = 0.39031`, i.e. HIDDEN, against a measured LEAK. The prediction and the measurement disagreeing is what finally excluded the encode *with numbers instead of inference* and left the only remaining difference: not what the splat draws, but WHERE it is scheduled to draw it. **The command was correct in every slice it belonged in, and also ran in one it did not.**
+**How the previous five rounds missed it.** Every one of them was looking for a difference in how the splat's depth was COMPUTED or TESTED, and there is none: `C15-G6g` proved the splat's and the point's pipeline depth states are field-for-field identical, and Batch 888's decider proved all three producers baked the SAME log-depth pair (`[0.1, 1e10, 0.030102999566280455]`), with reconstructed frag_depths that predict the correct visibility - `greenSplat@11km = 0.40414 > globe@8km = 0.39031`, i.e. HIDDEN, against a measured LEAK. The prediction and the measurement disagreeing is what finally excluded the encode _with numbers instead of inference_ and left the only remaining difference: not what the splat draws, but WHERE it is scheduled to draw it. **The command was correct in every slice it belonged in, and also ran in one it did not.**
 
-**Why the comment at the fix site was part of the defect.** The pre-existing note said a missing `boundingVolume` was "null-safe: the sorter short-circuits on missing centers and single-frustum binning is unaffected". The first clause is true. The second inverts the actual behaviour - a BV-less command does not get single-frustum binning, it gets the worst-case span, which is what *creates* the second frustum. A comment that states the safe-looking half of a behaviour and mis-states the dangerous half is worse than no comment; it is why the field sat empty through B647, `C15-G3`, and five diagnostic rounds.
+**Why the comment at the fix site was part of the defect.** The pre-existing note said a missing `boundingVolume` was "null-safe: the sorter short-circuits on missing centers and single-frustum binning is unaffected". The first clause is true. The second inverts the actual behaviour - a BV-less command does not get single-frustum binning, it gets the worst-case span, which is what _creates_ the second frustum. A comment that states the safe-looking half of a behaviour and mis-states the dangerous half is worse than no comment; it is why the field sat empty through B647, `C15-G3`, and five diagnostic rounds.
 
 **Fix.** `boundingVolume` now resolves in three steps, and the order is deliberate:
 
@@ -18264,9 +18565,9 @@ remain authoritative.
   `(GPUDevice, resourceGeneration)` during pre-render preparation, never during
   draw/bind-group resolution. A bounded one-tuple negative cache also keeps
   unchanged WebGL tiles out of the feature-renderer registry after the first
-  miss. Vector ownership/recovery contracts: **31/31**. *[Landed Batch 1073
+  miss. Vector ownership/recovery contracts: **31/31**. _[Landed Batch 1073
   (`59472891b9`), 2026-08-20; no browser lane claimed at landing — the C11-213 row
-  keeps gate F and its compatibility-mode acceptance open.]*
+  keeps gate F and its compatibility-mode acceptance open.]_
 - `WebGPURenderPipelineCache` now keys and applies one normalized effective
   state: exact per-target blend equations/write masks, explicit-target
   precedence, null MRT preservation, input immutability, and correct
@@ -18274,15 +18575,16 @@ remain authoritative.
   attachment, while modifier-only depth variants remain depthless.
   Numbered-pipeline sentinels: **63/63**; the exact three-file
   `globe-pipeline-readiness` + `globe-use-log-depth` +
-  `pipeline-key-aliasing` union: **131/131**. *[Landed Batch 1021
-  (`aaf9cbe00f`), 2026-08-11.]*
+  `pipeline-key-aliasing` union: **131/131**. _[Landed Batch 1021
+  (`aaf9cbe00f`), 2026-08-11.]_
 - `WebGPUModelRenderer` no longer duplicates property texture/table layouts as
   `unknown`; its descriptor types are derived from the resource helpers'
   parameter types. This changes no runtime bytes or allocation behavior and
-  restores the package TypeScript gate. *[Landed Batch 1072 (`9cf9b0019d`),
+  restores the package TypeScript gate. _[Landed Batch 1072 (`9cf9b0019d`),
   2026-08-20 — these cast hunks were interleaved with the C11-196/C11-202 landing
   unit and landed with it; the Batch 1070 build-ts landing note records the
-  deliberate split.]*
+  deliberate split.]_
+
 ### C11-60/C11-194 IBL generation lifetime — Batch 1022
 
 - IBL retains one 40-float SH buffer per live generation. Stable frames perform
@@ -18369,12 +18671,12 @@ remain authoritative.
   remain open.
   Generic bloom correctly remains radiance-driven; solar halo/bloom/lens-flare/
   god-ray paths are the Sun-anchored effects.
-  *[Landing stamp, 2026-08-20: the terminator control landed 2026-08-12 in
+  _[Landing stamp, 2026-08-20: the terminator control landed 2026-08-12 in
   `9c043987a5` (CLT-B3, "Land C13-41 eclipse controls and glow parity"), and the
   C12-31 `SkyAtmosphere` astronomical-Sun default with explicit `LEGACY_OVERHEAD`
   is in-tree at HEAD. The stated remainders stay open: the full C12 acceptance
   sweep, the exact reported-camera reproduction, and CLT-B3's terminator-specific
-  both-backend browser acceptance.]*
+  both-backend browser acceptance.]_
 
 ### Integrated evidence and honest remainder
 
@@ -18410,7 +18712,7 @@ separately pre-registered cloud-morphology visual campaign.
 > use. Fix SOL-6 owns S12.
 
 **Status: LOCAL IMPLEMENTATION + BROWSER GATE GREEN; JASMINE/LANDING OWED —
-NOT COMPLETE.** *(Original wording, superseded by the correction above.)* The exact
+NOT COMPLETE.** _(Original wording, superseded by the correction above.)_ The exact
 maintainer screenshot state remains
 `STRUCTURAL / REPORTED-REPRO-INVALID`: current-source f64 preflight places the
 Moon behind the recorded camera. It is retained as the negative control; the
@@ -19133,7 +19435,7 @@ gate did not catch it.
 
 **Root cause — two independent defects on the same path.**
 
-1. *Classification.* `isTextureUniform` accepted a string, an `HTMLImageElement`/
+1. _Classification._ `isTextureUniform` accepted a string, an `HTMLImageElement`/
    `HTMLCanvasElement`, or an object with `_isPlaceholder`. A Cesium `Renderer/Texture.js`
    instance is none of those — it keeps the backend handle one level deeper, at
    `texture._texture`, and that handle is what carries `_isPlaceholder` and `_webgpuTexture`.
@@ -19143,12 +19445,12 @@ gate did not catch it.
    and `colors` fell through to `inferComponentType`, packed as `f32` struct members, and the
    emitted body read `textureSampleLevel(materialUniforms.heights, ...)` and
    `textureDimensions(materialUniforms.heights)` — neither builtin has a scalar overload.
-2. *Naming, position, and resolve.* `GlobeTerrain.wgsl` declared its two material slots as
+2. _Naming, position, and resolve._ `GlobeTerrain.wgsl` declared its two material slots as
    `image`/`imageSampler` and `heights`/`heightsSampler` — names inherited from the retired
    group-4 layout — while the bind has always been positional: `textureNames[0]` goes to binding
    5 and `textureNames[1]` to binding 7. `ElevationBand`'s `colors` and `colorsSampler` were
    therefore unresolved identifiers, and fixing (1) alone would have made the WGSL `heights` read
-   the *colors* texture. Independently, `resolveMaterialTextureView` looked for
+   the _colors_ texture. Independently, `resolveMaterialTextureView` looked for
    `_webgpuTexture` / `_webgpuReprojectedTexture` / `view` **on the value**, so a `Texture`
    returned `null` and the caller bound the 1×1 placeholder view.
 
@@ -19247,7 +19549,9 @@ any property not listed in `EFFECT_SLOTS`, and that set omitted `ambientOcclusio
 `depthOfFieldEffect` — precisely because those two were the only gates that read the cache latch
 rather than the slot. The stub therefore answered "already present", the add branch never fired and
 the config branch dereferenced a function. Adding the two slots to the set restores `# pass 64 /
+
 # fail 0`. **Any change to a re-add gate in this bridge must be checked against
+
 `test-blend-parity`, not only the lane runner** — the bridge has three spec consumers across two
 runner scripts.
 
@@ -19273,11 +19577,11 @@ which stands: the module-compilation half of the defect is genuinely fixed.
 `probe-globe-elevation-band-material.mjs --renderer both` on a preflight-clean served tree (served
 md5 == disk md5, 0 drifted shaders) and returned:
 
-| clause | WebGL | WebGPU | gate |
-| --- | --- | --- | --- |
-| 1 — no GPU validation error | 0 errors | 0 errors | PASS both |
-| 2 — material visible | 0.367337 | **0.002023** | ≥ 0.02 — WebGPU FAIL |
-| 3 — band moves | 0.028168 | **0** | ≥ 0.002 — WebGPU FAIL |
+| clause                      | WebGL    | WebGPU       | gate                  |
+| --------------------------- | -------- | ------------ | --------------------- |
+| 1 — no GPU validation error | 0 errors | 0 errors     | PASS both             |
+| 2 — material visible        | 0.367337 | **0.002023** | ≥ 0.02 — WebGPU FAIL  |
+| 3 — band moves              | 0.028168 | **0**        | ≥ 0.002 — WebGPU FAIL |
 
 `webgpu-run0-band-7000.png` and `webgpu-run0-band-5200.png` were byte-identical (both 493,624
 bytes, sha256 `87c5475533…`). Read against WebGL's capture: WebGL bands the terrain in blue, green
@@ -19393,7 +19697,7 @@ binding constraint on the row's acceptance was never the decode width.
 
 **Root cause — two of them, in one row.**
 
-*Staging (instrument).* On WebGPU a pick id is not materialised by the pick
+_Staging (instrument)._ On WebGPU a pick id is not materialised by the pick
 RECTANGLE. `WebGPUPointPrimitiveRenderer.js:1371` gates `_pushPickCommand` only
 on `frameState.passes.pick`, and `:1479` -> `buildPickInstanceData` (`:263-303`)
 calls `point.getPickId(context)` on **every** point in the collection, with no
@@ -19404,7 +19708,7 @@ writers, so `:1032` is not the allocation site. The probe therefore lost its ids
 to its own warm pick — and narrowing the warm rectangle, the obvious remedy,
 would **not** have fixed it.
 
-*Recolor (engine).* `FeatureIdResolve.wgsl`'s `fragmentMain` emitted the **low
+_Recolor (engine)._ `FeatureIdResolve.wgsl`'s `fragmentMain` emitted the **low
 three bytes** of `h = id * 2654435761u`. Multiplication mod 2^32 propagates
 carries **only upward**, so the low 24 bits of the product depend solely on the
 low 24 bits of `id`. For **any** decode width: two ids differing only above bit
@@ -19447,7 +19751,7 @@ source-text guard (E5). That draft **passed** under the staging inertness mutant
 Principle 10 predicts of a spec that greps source. The spec was rebuilt to
 compile and execute the probe's own closure; only then did the mutant bite. E5
 survives as a structural guard over the one gap Node genuinely cannot execute
-(the picks and renders *around* the closure, which need `window` and a live
+(the picks and renders _around_ the closure, which need `window` and a live
 `Scene`), and is labelled as text shape rather than behaviour.
 
 **Status.** The engine fix is proven by spec and mutant, but the ROW `AR-751`
@@ -19480,7 +19784,7 @@ but no `window.Cesium` — module scope is not global scope. `CesiumDebug.js:128
 `globalThis.Cesium` for the same reason and warns when it is absent, so the global was already
 known-unreliable on this page.
 
-*Fix:* resolve the namespace in-page from the same module URL the app itself imports —
+_Fix:_ resolve the namespace in-page from the same module URL the app itself imports —
 `CesiumViewer.js` resolves `../../Build/CesiumUnminified/index.js` against `/Apps/CesiumViewer/`
 to `/Build/CesiumUnminified/index.js`. The module map is keyed by URL, so this returns the SAME
 module instance the running viewer was built from and the classes stay identity-equal to the ones
@@ -19588,7 +19892,7 @@ and before the blocks that apply `options.queryParameters` / `options.headers`,
 the parent's origin and the derived url's origin are compared; when both are
 known and differ, `resource.headers` is emptied and `parseUrl` is called a
 second time with `merge` false, so the derived url keeps the query string it
-carries itself and loses the parent's. Because the drop happens *before* the
+carries itself and loses the parent's. Because the drop happens _before_ the
 explicit-option blocks, headers and query parameters passed to the derivation
 call still land — the caller's own intent is preserved, and is the documented
 way to let credentials cross an origin deliberately.
@@ -19608,7 +19912,7 @@ parent: in a browser `getAbsoluteUri` resolves a relative parent against
 `document.baseURI`, so that parent does have an origin and a foreign absolute
 derivation from it does strip; outside a browser it has none and nothing is
 dropped.
-`isCrossOriginUrl` was deliberately not reused: it compares against the *page*,
+`isCrossOriginUrl` was deliberately not reused: it compares against the _page_,
 which is the wrong comparison (it would strip credentials from an app whose API
 is on a different origin from its own page, and forward them between two
 foreign origins), and it is DOM-only, so it would answer differently outside a
@@ -19644,7 +19948,6 @@ host other than the endpoint domain.
 entry: `migration_doc/DEFERRED_WORK.md`,
 `NEW-CORE-RESOURCE-CROSS-ORIGIN-DERIVATION` (2026-09-05).
 
-
 ---
 
 ## Bug 1430.1 — `disableDepthTestDistance` was honoured by the colour pass and refused by the pick pass (AR-001, `MAB-9` / `MAB-7`)
@@ -19659,7 +19962,7 @@ entry: `migration_doc/DEFERRED_WORK.md`,
 
 **Root cause — two independent defects in one block.**
 
-*(1) The pick pass wrote the far plane.* Batch 218/219 fixed `clipPos.z = clipPos.w` to `clipPos.z = 0.0` in
+_(1) The pick pass wrote the far plane._ Batch 218/219 fixed `clipPos.z = clipPos.w` to `clipPos.z = 0.0` in
 the three COLOUR shaders and the ledger recorded Bug 3 FIXED. The two PICK shaders were never touched, and a
 comment was added asserting the divergence was deliberate: "the pick pass uses z = w to pass its far-cleared
 depth target without overriding nearer pick geometry."
@@ -19675,7 +19978,7 @@ therefore loses `less-equal` against terrain, and the primitive is unpickable at
 `disableDepthTestDistance` exists to cover — the default pick path for any billboard, label or point placed on
 the surface.
 
-*(2) No shader carried WebGL's clip guard.* `BillboardCollectionVS.glsl:340-344` computes
+_(2) No shader carried WebGL's clip guard._ `BillboardCollectionVS.glsl:340-344` computes
 `zclip = gl_Position.z / gl_Position.w`, sets `clipped = (zclip < -1.0 || zclip > 1.0)`, and applies the
 override only when `!clipped`. None of the five WGSL shaders had an equivalent, and the override is a WRITE
 rather than a test: `clipPos.z = 0.0` PULLS a vertex whose z was outside `[0, w]` back INSIDE the clip volume,
@@ -20156,12 +20459,12 @@ model matrix, because that mode packs raw ECEF and lets the MVP carry the transf
 
 **Two traps worth logging.**
 
-*A parity bug can hide behind a passing ratio.* The glow defect had been live through every previous
+_A parity bug can hide behind a passing ratio._ The glow defect had been live through every previous
 run of this probe. A lit-pixel ratio of 1.171 clears a [0.75, 1.25] band easily; only a measure of
 the profile's SHAPE — the cross-line FWHM — separated "the right glow" from "the right glow blended
 twice". When a bar is a ratio of counts, ask what the defect does to the shape.
 
-*A missing bounding volume is not merely a missed cull.* This is the second lane in one wave to land
+_A missing bounding volume is not merely a missed cull._ This is the second lane in one wave to land
 on it (`NEW-WEBGPU-CLASSIFICATION-BOUNDING-VOLUME-EVERY-MODE`, lane Rian). The visible symptom is not
 a performance loss — it is wrong colour on translucent geometry, folded as `1 - (1 - a)^N`. If a
 WebGPU renderer's translucent output is systematically too opaque against WebGL's, check
@@ -20474,8 +20777,7 @@ the shared runtime's verdict table prints **FAIL** while the probe's summary pri
 
 No engine file is touched. WebGL and WebGPU engine bytes are unchanged. The velocity probe and its
 emission spec are NOT touched: root cause D below was fixed by Batch 1451 (lane Ulfang round 3), and
-this lane's competing change to those two files was dropped when this work was rebased onto Batch
-1455.
+this lane's competing change to those two files was dropped when this work was rebased onto Batch 1455.
 
 **Where the evidence is.** Éowyn's Edge job 10
 (`Tools/visual-regression/output/wave-p0-2-edge-2026-09-06-job10/`, 2026-09-06 00:36-01:00 EDT) ran
@@ -20505,12 +20807,12 @@ ellipsoid surface at lat 40 is ~6369.35 km, so the probe's subjects at `itemHeig
 sphere pokes back out. That radius is `pixelSize x <the collection's largest on-screen extent>`
 (`BillboardCollection.js:2263-2281`, `PointPrimitiveCollection.js:1357-1365`), about 500 m/px here:
 
-| collection | radius added | clears ~47.4 km | job 10 measured |
-| --- | --- | --- | --- |
-| billboard — one 32 px billboard | ~16 km | NO | 0 px, both backends, all 16 |
-| label — background billboard ~100 px | ~50 km | yes, barely | 247 px (GL) / 441 px (GPU) |
-| point — shares its collection with the CONTROL at +120 km | sphere spans +120..-60 km | yes | 441 px |
-| polyline — 0.7 deg span | ~30 km | NO | **WebGL 0 px in all four cells** |
+| collection                                                | radius added              | clears ~47.4 km | job 10 measured                  |
+| --------------------------------------------------------- | ------------------------- | --------------- | -------------------------------- |
+| billboard — one 32 px billboard                           | ~16 km                    | NO              | 0 px, both backends, all 16      |
+| label — background billboard ~100 px                      | ~50 km                    | yes, barely     | 247 px (GL) / 441 px (GPU)       |
+| point — shares its collection with the CONTROL at +120 km | sphere spans +120..-60 km | yes             | 441 px                           |
+| polyline — 0.7 deg span                                   | ~30 km                    | NO              | **WebGL 0 px in all four cells** |
 
 The polyline row is the corroboration and a second finding: job 10's WebGL polyline anchor was
 silently culled in every cell too, and the WebGPU polyline drew (294 px) only because its command
@@ -20940,7 +21242,6 @@ confirmed by running it; neither was inferred from the spec's failure count alon
 `Tools/verify-landing-compliance.{mjs,spec.mjs}`, left alone because the seat held ~941 uncommitted lines
 in those two files while this lane ran.
 
-
 ## Lane Ulwarth (wave S1 L2, 2026-09-06) — census C-03 + C-04: a metres-wide polyline drew as a pixels-wide one on WebGPU, on BOTH paths
 
 **Bug numbers.** `NEW-WEBGPU-BUFFERPOLYLINE-WIDTHUNITS-METERS` (non-draped, previously untracked
@@ -21040,7 +21341,7 @@ alone succeeds. The reverse load order succeeds. Only newer-then-older fails.
 ships 8.17.3). The first copy loaded registers the libvips GObject property types
 for the whole process. The second copy then looks up `VipsInterpretation` in a type
 table that is not its own, and its enum ordinals no longer line up — hence a `gint`
-value of 32 that is out of range for the *other* build's enumeration. This is a
+value of 32 that is out of range for the _other_ build's enumeration. This is a
 process-global conflict, not a Sharp API misuse.
 
 **Fix applied.** The version-scoped override
@@ -21051,7 +21352,7 @@ the installed tree and from a freshly computed lock, and `npm audit` drops from 
 high to 3 (the vanished node was exactly that nested 0.34.5).
 
 **Premise reversed (Principle 10).** RR-2026-09-08-1 filed the Windows ordering
-failure as the risk that could make the override *unusable*, and maintainer option
+failure as the risk that could make the override _unusable_, and maintainer option
 M1(b) pre-authorised landing without the clause. The measurement says the opposite:
 the failure is what you get **without** the override. M1(b) was not needed.
 
@@ -21089,8 +21390,8 @@ makes the workaround visibly stale rather than silently redundant (Principle 7).
 `Tools/jsdoc/cesium_template/sortDoclets.js`.
 
 **Symptom.** Replacing `taffydb` with `@jsdoc/salty` (required by JSDoc 4.0.5)
-produced documentation whose rendered member *multiset* was unchanged on every page
-but whose *sequence* differed on 123 of 823 pages, and whose
+produced documentation whose rendered member _multiset_ was unchanged on every page
+but whose _sequence_ differed on 123 of 823 pages, and whose
 `Build/Documentation/types.txt` carried the same 4,056 keys in a different order
 with 76 associated arrays reordered.
 
@@ -21171,12 +21472,12 @@ He refuted a second claim the same way. "A probe whose work never settles is sto
 
 **Symptom.** Six 2026-09-09 browser runs of `probe-c13-42-reported-demos.mjs` produced no verdicts. The campaign record said all six refused with `c13-42-served-closure-over-cap` at `MAX_SERVED_RESPONSES = 48`, and maintainer ruling M6 authorised raising that cap for the reported-demo subjects.
 
-**What the artefacts actually say.** Five refused on the cap; the sixth (`c13-20260909-baseline-01`) ERRORED at exit 2 with "procedural cloud renderer did not initialize after 180 moving frames (executeCalls=0)" and zero-sized half-resolution and temporal targets. The worst *attributable* overflow was the OFFLINE subject `O-above-deck` at 58, three times; the only attributable reported subject, `R-atmospheric`, overflowed by 12. The 125 figure carries no `provisionalCell` and predates the current refusal site.
+**What the artefacts actually say.** Five refused on the cap; the sixth (`c13-20260909-baseline-01`) ERRORED at exit 2 with "procedural cloud renderer did not initialize after 180 moving frames (executeCalls=0)" and zero-sized half-resolution and temporal targets. The worst _attributable_ overflow was the OFFLINE subject `O-above-deck` at 58, three times; the only attributable reported subject, `R-atmospheric`, overflowed by 12. The 125 figure carries no `provisionalCell` and predates the current refusal site.
 
 **Root causes, in the order they bind.**
 
 1. **The probe cannot execute at HEAD at all.** It destructures `scope` from what `descriptor.cells(context)` is handed and calls `scope.run` at 17 sites; `runProbe` at HEAD (`lib/probe-runtime.mjs:804`) passes no `scope`, `withProbeLifecycle` exists nowhere in the tree, and no probe at HEAD references `scope.run`. The banked runs used an unlanded +1,078-line runtime rewrite and an 859-line `probe-lifecycle.mjs`; their own stack traces name both files. That rewrite makes `descriptor.workBudgetMs` required, i.e. it is a fleet-wide breaking change, and this wave assigns it to a different lane.
-2. **The receipt validators deadlocked.** `validateReceipt` required the controlled-ray obligation to be literally `"STRUCTURAL"` while `foldReceipt` refused a certification PASS *because* it was STRUCTURAL. No capture could ever fold to PASS. Thresholds were compared by identity, which additionally would have failed **every** receipt the moment M6's non-null freeze landed, since a receipt is JSON and a round-tripped object is never `===`.
+2. **The receipt validators deadlocked.** `validateReceipt` required the controlled-ray obligation to be literally `"STRUCTURAL"` while `foldReceipt` refused a certification PASS _because_ it was STRUCTURAL. No capture could ever fold to PASS. Thresholds were compared by identity, which additionally would have failed **every** receipt the moment M6's non-null freeze landed, since a receipt is JSON and a round-tripped object is never `===`.
 3. **The cap is real but third in line**, and the refusal site that fires is `:1388` (`responseOverflow > 0`), not the cited `:696` — which is provably unreachable, because `appendC13_42ServedResponse` never lets `responses` exceed the cap and `drainServedResponses` only de-duplicates that array.
 4. **The scoping M6 chose does not cover the observed failures.** The evidence's worst case is an offline subject, which a reported-only raise leaves refusing.
 
@@ -21190,19 +21491,19 @@ He refuted a second claim the same way. "A probe whose work never settles is sto
 
 **Instrument.** `c13-42-characterization-contract.spec.mjs`, 19 tests in 1.5 s, homed in `test-visual-probe-contracts`. It pins the four banked additive multipliers (0.8398099970 / 1.2094327733 / 1.4437137912 / 1.4978879085 at N = 16/32/64/128) against a **derived** f32 accumulation bound — Wilkinson gamma(2N+2) at unit roundoff 2^-24 — and separately asserts that bound stays two orders of magnitude below the step between consecutive N, so the tolerance cannot be hiding the count-dependence it exists to measure. Four inertness mutants (each making a fix unreachable rather than deleting it) each turn it RED.
 
-## Bug C13-46 — the cloud-aware god ray consumed the *previous* frame's transmittance mask (adopted 2026-09-10, wave A lane C2 / Harding)
+## Bug C13-46 — the cloud-aware god ray consumed the _previous_ frame's transmittance mask (adopted 2026-09-10, wave A lane C2 / Harding)
 
 **Files:** `packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererPostFrustumChain.ts`, `WebGPUProceduralCloudRenderer.ts`, `WebGPUSceneRendererEnvironmentalEffects.ts`, `WebGPUSceneRenderer.ts`, `WebGPUFeatureRenderers.ts`, `WebGPUPostProcessStageCollection.ts`.
 
 **Symptom.** With `scene.godRayCloudAware` on, the crepuscular shafts lag the clouds by one frame: shafts persist through cloud that has already closed over the sun and are absent through cloud that has just opened. On a cold first frame there is no mask at all, and on a culled frame the effect keeps binding the last mask that happened to be produced.
 
-**Root cause — an ordering fact, not a maths fact.** The mask was produced by the cloud pass, and the cloud pass ran in the environmental-effects stage, which runs **after** post-processing. The god-ray generate pass is *inside* post-processing. The only place that published a mask to the effect was `configureWebGPUPostProcessPipeline`, through `setCloudTransmittanceCapture` / `getCloudTransmittanceView` — a pair of accessors called during frame configuration, i.e. before this frame's cloud pass had run. Whatever the read returned was therefore last frame's texture, or null.
+**Root cause — an ordering fact, not a maths fact.** The mask was produced by the cloud pass, and the cloud pass ran in the environmental-effects stage, which runs **after** post-processing. The god-ray generate pass is _inside_ post-processing. The only place that published a mask to the effect was `configureWebGPUPostProcessPipeline`, through `setCloudTransmittanceCapture` / `getCloudTransmittanceView` — a pair of accessors called during frame configuration, i.e. before this frame's cloud pass had run. Whatever the read returned was therefore last frame's texture, or null.
 
-**Fix applied (adopted from Astra's C13 work).** The single `executeProceduralClouds` call is split into an eight-function prepared-frame lifecycle — `invalidateCloudFrameMask`, `beginCloudFrameAttempt`, `prepareCloudFrameAndEncodeMask`, `isPreparedCloudFrame`, `completePreparedCloudMask`, `executePreparedCloudFrame`, `cancelPreparedCloudFrame`, `finishNegativeCloudFrameAttempt` — and the post-frustum chain drives it. The chain now, in order: clears the published view and invalidates the frame mask (so a skipped, cold, failed or culled attempt cannot expose a stale one), resolves a frozen per-frame `ResolvedCloudFramePlan`, begins the attempt, encodes the transmittance mask, publishes **that** view to the god-ray effect, *then* runs post-processing, then completes the mask, copies the post-processed canvas into the environmental snapshot, and finally executes the prepared cloud frame for the visible composite. The god ray consumes the current frame's mask; a frame with no prepared mask gets the effect's white 1×1 fallback rather than a neighbour's.
+**Fix applied (adopted from Astra's C13 work).** The single `executeProceduralClouds` call is split into an eight-function prepared-frame lifecycle — `invalidateCloudFrameMask`, `beginCloudFrameAttempt`, `prepareCloudFrameAndEncodeMask`, `isPreparedCloudFrame`, `completePreparedCloudMask`, `executePreparedCloudFrame`, `cancelPreparedCloudFrame`, `finishNegativeCloudFrameAttempt` — and the post-frustum chain drives it. The chain now, in order: clears the published view and invalidates the frame mask (so a skipped, cold, failed or culled attempt cannot expose a stale one), resolves a frozen per-frame `ResolvedCloudFramePlan`, begins the attempt, encodes the transmittance mask, publishes **that** view to the god-ray effect, _then_ runs post-processing, then completes the mask, copies the post-processed canvas into the environmental snapshot, and finally executes the prepared cloud frame for the visible composite. The god ray consumes the current frame's mask; a frame with no prepared mask gets the effect's white 1×1 fallback rather than a neighbour's.
 
 **Accessor pair left in place, with a recorded disposition.** `setCloudTransmittanceCapture` and `getCloudTransmittanceView` survive with no production caller. That is deliberate for this batch and it is **REMOVE-LATER**, not KEEP — see `NEW-WEBGPU-CLOUD-TRANSMITTANCE-CAPTURE-ACCESSORS-CALLER-LESS` in `DEFERRED_WORK.md`.
 
-**Instrument.** `Tools/visual-regression/webgpu-cloud-godray-current-mask-order.spec.mjs`, 24 tests, bundling the real chain over a receipt-recording fake device. Its inertness was re-established in the adopting tree rather than inherited: making the same-frame publication unreachable (`if (false && cloudPlan.captureRequested && …)`) turns 5 of the 24 red, headed by *"cold capture binds the same-frame early mask before late visible cloud composition"*.
+**Instrument.** `Tools/visual-regression/webgpu-cloud-godray-current-mask-order.spec.mjs`, 24 tests, bundling the real chain over a receipt-recording fake device. Its inertness was re-established in the adopting tree rather than inherited: making the same-frame publication unreachable (`if (false && cloudPlan.captureRequested && …)`) turns 5 of the 24 red, headed by _"cold capture binds the same-frame early mask before late visible cloud composition"_.
 
 ## Bug C13-43 — four ray-math defects in `ProceduralClouds.wgsl` (adopted 2026-09-10, wave A lane C2 / Harding)
 
@@ -21213,7 +21514,7 @@ He refuted a second claim the same way. "A probe whose work never settles is sto
 3. **Inside the deck, a downward ray marched straight through the inner boundary** to the outer far intersection, sampling density below the deck bottom. Now `select(tOuter.y, min(tOuter.y, tInner.x), tInner.x > 0.0)`; a ray that misses the inner shell (looking up, or grazing) keeps the full outer chord.
 4. **The depth clamp compared an eye-axis distance against a ray parameter.** `logDepthToEyeDistance` returns distance along the camera's forward axis; `tEnd` is measured along `rayDir`. Off-axis pixels therefore clamped short, cutting cloud in front of terrain toward the frame edges. Now divided by `max(dot(rayDir, cameraForward), 1e-6)` with `cameraForward = normalize(-cloud.inverseView[2].xyz)`.
 
-**Two premises the seat's audit carried as UNVERIFIED are settled here by source algebra, not by capture.** (a) `cloud.inverseView` is `uniformState.inverseView` packed verbatim (`WebGPUProceduralCloudRenderer.ts:3410`), a column-major camera-to-world matrix, so column 2 is the camera's world-space +Z and `-inverseView[2].xyz` is its forward axis. (b) The two `tEnd` selects are correct in the grazing cases *because* the intersector signals a miss as `vec2(-1)`: the `> tStart` and `> 0.0` predicates are exactly the tests that distinguish a miss from a forward hit. **Name the right function.** `raySphereIntersect` (`:1660`) is the obvious candidate and the conclusion does hold for it, but it has **zero callers in this shader** — `marchDeck` intersects the oblate shells through `rayEllipsoidIntersect` / `rayEllipsoidIntersectRTE` (`:2246-2250`). The conclusion survives the correction because all three return the same `vec2(-1)` miss sentinel; the citation did not. Re-read at the adopting tree 2026-09-11 (lane C2 fix round, Borin).
+**Two premises the seat's audit carried as UNVERIFIED are settled here by source algebra, not by capture.** (a) `cloud.inverseView` is `uniformState.inverseView` packed verbatim (`WebGPUProceduralCloudRenderer.ts:3410`), a column-major camera-to-world matrix, so column 2 is the camera's world-space +Z and `-inverseView[2].xyz` is its forward axis. (b) The two `tEnd` selects are correct in the grazing cases _because_ the intersector signals a miss as `vec2(-1)`: the `> tStart` and `> 0.0` predicates are exactly the tests that distinguish a miss from a forward hit. **Name the right function.** `raySphereIntersect` (`:1660`) is the obvious candidate and the conclusion does hold for it, but it has **zero callers in this shader** — `marchDeck` intersects the oblate shells through `rayEllipsoidIntersect` / `rayEllipsoidIntersectRTE` (`:2246-2250`). The conclusion survives the correction because all three return the same `vec2(-1)` miss sentinel; the citation did not. Re-read at the adopting tree 2026-09-11 (lane C2 fix round, Borin).
 
 **Visual acceptance is OWED, not held.** These four repairs are already baked into the seat's built bytes (`Build/CesiumUnminified/Cesium.js`, 2026-09-09), so no BEFORE leg exists on a served tree and C13-43 **cannot show a pixel delta as things stand**. What this batch carries instead is the algebraic proof above plus `Tools/visual-regression/cloud-primary-ray.spec.mjs`, which extracts the NDC expression from the generated shader module and carries its own in-memory inertness mutant. A BEFORE leg needs Batch 1450 served on a separate port; that is a seat action, not this lane's.
 
@@ -21478,7 +21779,7 @@ census's "≈11" figure exactly.
    `ClippingPolygonCollection.setOwner(undefined, this, "_clippingPolygons")`.
 3. `BufferPrimitiveCollection` gained a `_featureRenderer` field and a release call in `destroy()`
    (`if (defined(this._featureRenderer) && defined(this._featureRenderer.destroy)) {
-   this._featureRenderer.destroy(this); this._featureRenderer = undefined; }`) before the WebGL
+this._featureRenderer.destroy(this); this._featureRenderer = undefined; }`) before the WebGL
    teardown; each subclass's `update()` now caches `this._featureRenderer = fr;` where it already
    resolves the renderer for its own dispatch.
 
@@ -21587,11 +21888,13 @@ comment-only with no runtime effect on either backend.
 ## Incidents 2026-09-10/11 — Cleanup script clone deletion via keep-regex, and shared-root temp directory removal
 
 **Incident 1: Keep-regex clone deletion (Thursday 2026-09-10 ~23:40 EDT).**
+
 - **Mechanism:** A keep-regex deletion script ran after a failed edit and removed in-flight clones (all five active Campaign 13 wave A worker clones).
 - **Recovery:** Restored from the 23:35 EDT harvest; verified file-by-file against each lane's own freeze (Dernhelm 68 exact / 14 CRLF-only / 0 content-diff; Horn 9/4/0; Harding 18/7/1 with normalized mixed line endings and byte-identical diff hunks; Eothain 26/0/0). Zero content lost. Positive-list scripts since.
 - **Rule:** Destructive cleanup scripts must take an explicit positive delete list generated via a read-only planning pass (`--plan`) rather than executing negative/keep-regex matching at delete time (`Tools/temp-hygiene.mjs`, WORKER_ISOLATION §8i).
 
 **Incident 2: Shared-root `<tmpdir>/cesium-lane` removal (Friday 2026-09-11, C2 confirm round).**
+
 - **Mechanism:** A C2 confirm reviewer's cleanup targeted the shared `<tmpdir>/cesium-lane` root instead of its own directory.
 - **Consequence:** Disclosed; nothing lost because concurrent agents held the directory open (`borthand2`, `radagast2`, `seat` intact).
 - **Rule:** Cleanup names the lane's own directory (`<tmpdir>/cesium-lane/<lane>`, never the namespace root; WORKER_ISOLATION §8i). `Tools/lib/lane-tmp.mjs:101-115` (Batch 1464) explicitly refuses the namespace root (asserted in `Tools/lib/lane-tmp.spec.mjs:222-234` test C4).
@@ -21600,13 +21903,13 @@ comment-only with no runtime effect on either backend.
 
 **This is an addendum, not a second entry.** The bug, its two root causes, the fix and the measured
 result are recorded in full by the lane that fixed them: **`## Batch 1482-Bug-1 — NEW-PICK-RAY-ASYNC (MostDetailed)`**, near the top of this file, landed in **Batch 1483** (`ea651de6d8`, 2026-09-13
-13:28:13 −0400). Read that entry for the mechanism. Three things happened *around* the diagnosis
+13:28:13 −0400). Read that entry for the mechanism. Three things happened _around_ the diagnosis
 that belong in the chronology and are not in it.
 
 **1. A bisect was opened, run, and abandoned on measurement — and seven of its verdicts are VOID.**
 The failure presented as probabilistic (WebGPU 6 of 7 runs failing, WebGL 1 of 8), so the seat
 opened a bisect on 2026-09-12. It was stopped by ruling: the known-BAD tip itself passed on the
-third WebGPU attempt, so two-pole certification failed, and bisection cannot discriminate a *rate*
+third WebGPU attempt, so two-pole certification failed, and bisection cannot discriminate a _rate_
 at honest cost (~10 runs per commit, ~10 h) — at best it would date a rate change, not find a
 defect. **Seven earlier verdicts were separately VOIDED** because the bisect clone failed the demo
 on **WebGL** too: Sandcastle2 had been built once at the tip and `gulp buildTs` was never run, so
@@ -21635,7 +21938,7 @@ above. Evidence: `Tools/visual-regression/output/sample-height-webgpu/verify-for
 (the `runs/` leg table).
 
 **Lesson, stated because two separate sessions reached the same wrong conclusion from it:** a
-failure whose *rate* varies is not thereby a *probabilistic* defect. Here the mechanism was
+failure whose _rate_ varies is not thereby a _probabilistic_ defect. Here the mechanism was
 deterministic and total — 30 of 30 points undefined, every run — and the rate belonged to the
 harness deciding when to look. **Instrument the mechanism before bisecting the symptom.**
 
@@ -21647,8 +21950,7 @@ the fixed tree (job 13c, executor Bandobras, on a fresh built clone of `ea651de6
 ## Lane W0-CIGREEN (Bolger, 2026-09-17) — the pre-commit comment guard never ran on engine sources: a per-package lint-staged config silently reduced its glob to zero files
 
 **Bug:** the `guards` CI step (`.github/workflows/dev.yml:79`, `npm run lint-comment-markers`) was RED
-at `91a7a8c9ff` with **53 clean-list regressions in 8 files**, 37 of them added by Batches 1493 and
-1494. Both batches passed their pre-commit hook. The hook runs the same guard, on the same clean list,
+at `91a7a8c9ff` with **53 clean-list regressions in 8 files**, 37 of them added by Batches 1493 and 1494. Both batches passed their pre-commit hook. The hook runs the same guard, on the same clean list,
 through `lint-staged` — so the question was not why CI failed but why the hook had not.
 
 **Root cause:** `packages/engine/lint-staged.config.js`, a file dated 2026-04-14 whose entire body is
@@ -21680,11 +21982,11 @@ healthy. Only a path-anchored glob is affected, and the guard is the only path-a
 **Measurement** (both legs run in a clone at `91a7a8c9ff`, over the Batch 1493→1494 range, which is
 the range that introduced the markers):
 
-| | `packages/engine/lint-staged.config.js — n files` | guard glob | exit |
-| :-- | :-- | :-- | :-- |
-| before the fix | 2 files | **0 files** (skipped) | 0 |
-| after the fix | *(config gone)* | **2 files**, guard runs | 0 — those two files are clean in this batch |
-| after the fix, files reverted to HEAD | *(config gone)* | **2 files**, guard runs | **1, with 33 errors** |
+|                                       | `packages/engine/lint-staged.config.js — n files` | guard glob              | exit                                        |
+| :------------------------------------ | :------------------------------------------------ | :---------------------- | :------------------------------------------ |
+| before the fix                        | 2 files                                           | **0 files** (skipped)   | 0                                           |
+| after the fix                         | _(config gone)_                                   | **2 files**, guard runs | 0 — those two files are clean in this batch |
+| after the fix, files reverted to HEAD | _(config gone)_                                   | **2 files**, guard runs | **1, with 33 errors**                       |
 
 The third row is the load-bearing one: it is the commit that Batch 1493 would have been refused.
 
@@ -21700,9 +22002,9 @@ removes the trap class rather than this one instance.
 by name, and it now states the rule positively ("there is deliberately no per-package lint-staged
 config") with the mechanism, so the file is not recreated by someone reading only that hook.
 
-**Pinned by:** a new subtest in `Tools/c16/comment-marker-guard.spec.mjs`, *"no per-package lint-staged
-config shadows the root one"*, which walks `packages/*` for any `lint-staged.config.*`. It sits directly
-after the existing *"lint-staged routes engine and widgets source through the guard"* test, because the
+**Pinned by:** a new subtest in `Tools/c16/comment-marker-guard.spec.mjs`, _"no per-package lint-staged
+config shadows the root one"_, which walks `packages/*` for any `lint-staged.config.*`. It sits directly
+after the existing _"lint-staged routes engine and widgets source through the guard"_ test, because the
 two assert different properties: the older one proves the glob **names** the right files, the new one
 proves the glob is **reached**. Inertness-checked — recreating the nested file turns it red.
 
@@ -21903,7 +22205,7 @@ availability tile whose earlier request was rejected".
   debug code. Use an assert text that sits inside a pragma block as the canary.
 - **Why it was invisible:** the minifier strips the `//>>includeStart('debug')` comment markers from
   the output, so grepping a shipped worker for the marker returns nothing whether or not the plugin
-  ran. Only the surviving assertion *string* distinguishes the two.
+  ran. Only the surviving assertion _string_ distinguishes the two.
 - **Fix applied:** the `removePragmas → stripPragmaPlugin` decision is hoisted above the `iife` split
   and the IIFE branch `unshift`s its stub plugin so the stub keeps resolving before the pragma
   plugin (esbuild takes the first `onLoad` result; the pragma filter matches every `.js`/`.ts`).
@@ -21925,7 +22227,7 @@ availability tile whose earlier request was rejected".
   names the worker path and the event's `message` / `filename`, removed together with the message
   listener; `worker.onerror` / `worker.onmessageerror` added to the web-assembly init promise.
 - **Second mechanism, found by the Edge leg and fixed in the same entry — the listeners were correct
-  and attached too late.** The first round attached them *after*
+  and attached too late.** The first round attached them _after_
   `await Promise.resolve(canTransferArrayBuffer())`. The worker is constructed synchronously by
   `scheduleTask`, its `error` event is **one-shot** and is not replayed, and on first use that probe
   is uncached: it builds a second worker (`Workers/transferTypedArrayTest.js`), posts to it and waits
@@ -21951,7 +22253,7 @@ availability tile whose earlier request was rejected".
 - **Fourth mechanism — the handled failure was also an unhandled one.** A worker `error` event that
   is listened to but not cancelled still performs its default action: the browser reports it to the
   page as an uncaught error. Under karma that surfaced as `browser_error: An error was thrown in
-  afterAll — Uncaught Error: This worker throws while loading` and **aborted the run**, skipping about
+afterAll — Uncaught Error: This worker throws while loading` and **aborted the run**, skipping about
   5,000 of 18,406 specs, even though both target cases had passed in 26 ms and 15 ms. Measured by the
   executor on the same page: a plain listener leaves 1 page-level error, a listener calling
   `event.preventDefault()` leaves 0, and the worker `error` — and the rejection — still fire.
@@ -22029,7 +22331,7 @@ clustering falls to the CPU path and never returns.
 
 Two premises from the audit did **not** reproduce and are recorded so they are not re-derived. (a) The
 stated trigger, "destroy a readback buffer while a readback is in flight", is blocked by the code:
-`computeGrid` returns early on `_readbackInFlight` at `:254-256` *before* `_ensureResources`, and
+`computeGrid` returns early on `_readbackInFlight` at `:254-256` _before_ `_ensureResources`, and
 `_destroyResources` nulls `_resources` outright, so a teardown leaves nothing reusable to wedge. The
 surviving non-teardown trigger is an allocation failure inside the three `new Uint32Array(...).slice()`
 copies, or any rejection that settles one map while its siblings resolve. (b) The "eight sites"
@@ -22131,13 +22433,13 @@ Two errors compound, and the second is much the larger:
 1024x768, 60 degree vertical field of view, the real projection and view matrices, every operation
 rounded to f32:
 
-| camera distance | before, off-axis | before, centred | after |
-| :-- | --: | --: | --: |
-| 100 m | 3.060e-3 NDC (1.567 px) | 4.377e-5 NDC | **exactly 0** |
-| 150 m | 2.066e-3 NDC (1.057 px) | 3.238e-5 NDC | **exactly 0** |
-| 300 m | 1.031e-3 NDC (0.528 px) | 1.353e-5 NDC | **exactly 0** |
-| 1 km | 3.081e-4 NDC (0.158 px) | 6.000e-6 NDC | **exactly 0** |
-| 10 km | 3.076e-5 NDC (0.016 px) | 1.381e-7 NDC | **exactly 0** |
+| camera distance |        before, off-axis | before, centred |         after |
+| :-------------- | ----------------------: | --------------: | ------------: |
+| 100 m           | 3.060e-3 NDC (1.567 px) |    4.377e-5 NDC | **exactly 0** |
+| 150 m           | 2.066e-3 NDC (1.057 px) |    3.238e-5 NDC | **exactly 0** |
+| 300 m           | 1.031e-3 NDC (0.528 px) |    1.353e-5 NDC | **exactly 0** |
+| 1 km            | 3.081e-4 NDC (0.158 px) |    6.000e-6 NDC | **exactly 0** |
+| 10 km           | 3.076e-5 NDC (0.016 px) |    1.381e-7 NDC | **exactly 0** |
 
 against a velocity noise floor of 1.0e-4 NDC. Past about 3 km the defect is under the floor, which is
 why it survived: at the ranges most captures use it is unmeasurable, and three sites carried an
@@ -22288,12 +22590,12 @@ case.
 **Root cause, established by construction rather than by reading the diff.** Four evaluator variants
 were run against the two specs, everything else at the tip:
 
-| evaluator | cloud-primary-ray 1 | cloud-primary-ray 2 | mini-eval "injected vec4" |
-| --- | --- | --- | --- |
-| pre-wave `1a2baeaa4a` (blob `6321db36e0`) | pass | pass | pass |
-| pre-wave + 1507 only (blob `ea6dd87be4`) | **RED** | **RED** | **RED** |
-| pre-wave + 1508's hunks only (constructed) | pass | pass | pass |
-| both, i.e. HEAD (blob `df3d1de0d1`) | **RED** | **RED** | **RED** |
+| evaluator                                  | cloud-primary-ray 1 | cloud-primary-ray 2 | mini-eval "injected vec4" |
+| ------------------------------------------ | ------------------- | ------------------- | ------------------------- |
+| pre-wave `1a2baeaa4a` (blob `6321db36e0`)  | pass                | pass                | pass                      |
+| pre-wave + 1507 only (blob `ea6dd87be4`)   | **RED**             | **RED**             | **RED**                   |
+| pre-wave + 1508's hunks only (constructed) | pass                | pass                | pass                      |
+| both, i.e. HEAD (blob `df3d1de0d1`)        | **RED**             | **RED**             | **RED**                   |
 
 So this was **not** an interaction: Batch 1507 alone breaks all three, and Batch 1508
 (`5fa97a5773`, lane Heathertoes) is innocent of them. What the two batches share is the reason
@@ -22364,7 +22666,7 @@ Two of those interacted with what the draft ADDED, in opposite directions:
 
 - `normalize(vec2<f32>(…))` answered a 2-vector with a 3-vector. Harmless while a `vec2` and a
   `vec3` were the same shape; once mixing arities threw, `normalize(vec2<f32>(1.0, 0.0)) *
-  vec2<f32>(2.0, 3.0)` — which evaluates at the pre-wave base `1a2baeaa4a` and at the tip
+vec2<f32>(2.0, 3.0)` — which evaluates at the pre-wave base `1a2baeaa4a` and at the tip
   `5d6be1f686`, and which is the shape of shipped text at
   `Shaders/WebGPU/Ocean/OceanInitialSpectrum.wgsl:45` — threw `mixed vec3 and vec2 operands`. A
   refusal of legal WGSL, and a regression against both the base and the tip.
@@ -22407,7 +22709,7 @@ runner or its quarantine".
 
 **Root cause — two correct edits composing into a silent loss.** Batch 1519 (`df92ce5d5b`, lane
 S5-RUNNERS) ADDED a `test-s5` key. Batch 1521 (`4a1a85b3a1`, lane C12-31) ADDED a `test-s5` key
-from a patch cut against a base that had no such key. Neither patch *modified* the other's line, so
+from a patch cut against a base that had no such key. Neither patch _modified_ the other's line, so
 there was no overlapping hunk: `git apply --3way` had nothing to report and took both additions.
 The result is valid JSON. `JSON.parse` then applies the rule the specification gives it and keeps
 the LAST duplicate, discarding the first without a warning, an error, or any residue. Every reader
@@ -22416,11 +22718,11 @@ which line 211 never existed.
 
 **Why no gate saw it.** Three layers each had a reason to be silent, and they lined up:
 
-1. *The merge layer* resolves textual conflicts. Two ADDs of one key are not a textual conflict.
-2. *The parse layer* is every gate in the toolchain, and each one starts with `JSON.parse`. By the
+1. _The merge layer_ resolves textual conflicts. Two ADDs of one key are not a textual conflict.
+2. _The parse layer_ is every gate in the toolchain, and each one starts with `JSON.parse`. By the
    time a gate holds an object the duplicate is gone; nothing in the toolchain read the manifest as
    text, so nothing could see the first key at all.
-3. *The gate that existed for precisely this failure* — `s5-runner-home.spec.mjs`, whose job is to
+3. _The gate that existed for precisely this failure_ — `s5-runner-home.spec.mjs`, whose job is to
    catch an unhomed S5 spec — was red in the tree and unreachable at landing, because the runner it
    is homed in **was the shadowed key**. Under `R-2026-09-13-2`(D), which runs the runners a
    batch's files are homed in, Batch 1521 ran `test-s5` and `test-s5` ran the aureole spec.
@@ -22439,8 +22741,8 @@ threatened it.
 
 **The two guards.** The seat's landing wrapper now refuses a commit whose manifest carries a
 duplicate key — that covers landings through the wrapper. The tracked half lives here:
-`Tools/lib/json-duplicate-keys.mjs` reads a JSON document as text and answers *which keys repeat,
-and where*, tracking keys per open object so the same key in two sibling objects is not a finding,
+`Tools/lib/json-duplicate-keys.mjs` reads a JSON document as text and answers _which keys repeat,
+and where_, tracking keys per open object so the same key in two sibling objects is not a finding,
 consuming string bodies as opaque units so a value's quotes, commas and braces never reach the
 scanner, decoding escapes so `"test-s5"` collides with `"test-s5"` the way `JSON.parse`
 collides them, and ending the scan on an unterminated string instead of spinning on it.
@@ -22526,7 +22828,7 @@ to `git ls-files` would stop the guard seeing a newly added, untracked source fi
 **Reproduced before the fix, in an isolated copy** (2,211 in-scope files plus the real `Tools/c16`): a
 planter mirroring `withSourceFixtures` with the hold widened to 300 ms, run beside the real
 `comment-only-diff.spec.mjs` — **ENOENT in 2 of 3** parallel runs, landing on `:589` in one and on
-`:799` *and* `:829` in another, **0 of 10** serialised. Then `npm run test-c16` five consecutive times in
+`:799` _and_ `:829` in another, **0 of 10** serialised. Then `npm run test-c16` five consecutive times in
 the lane clone: `# tests 80 / # pass 80 / # fail 0` each time. Cost on that box: parallel 41/52/40 s,
 serialised 64/63/47/70 s; in CI the whole step was 3.8 s and should land near 6 s.
 
@@ -22605,7 +22907,7 @@ there.
 **Root cause.** Both defects entered in one commit, `febe065f36` (2026-03-29,
 "3/29-Material&Decompose-Updates", "Major ES6/ES2022 file updates"), which converted the two
 classes from prototype to ES6 class. Upstream returns the lines as one expression —
-`` [].concat(`struct ${this.name}`, "{", fields, "};") `` and
+``[].concat(`struct ${this.name}`, "{", fields, "};")`` and
 `[].concat(this.signature, "{", this.body, "}")`. The conversion rewrote each as a sequence of
 `lines.push(…)` calls and appended a `lines.push("")` that upstream has no counterpart for, and in
 the same hunk deleted the debug-pragma type check at the head of `addLines`. Nothing anywhere
@@ -22815,10 +23117,10 @@ assertions read.
 
 ## Bug ci-l10-01 — a comment was load-bearing, and the minified build deleted it, so 31 shipped WGSL modules called functions nothing declared (lane CI2-L10 / Rosamunda, 2026-09-19)
 
-*Placed by record round 7 (lane RR-2, Milo) from the lane's packet §9.2, with the one sentence its
+_Placed by record round 7 (lane RR-2, Milo) from the lane's packet §9.2, with the one sentence its
 §11.7 appends (`cesium-webgpu-worker-archive/lanes-2026-09-19/ci-wave2-tranche1/rosamunda/LANDING_PACKET_ROSAMUNDA.md`).
 The fix landed as Batch 1534 (`69c79cf5c7`). Ledger rows: `DEFERRED_WORK.md` `### CI-W2-L10` and its
-lettered siblings.*
+lettered siblings._
 
 **Files affected.** `scripts/build.js` (`:845` `stripWgslComments`, `:857-860` the whitelist, `:1125-1131`
 `wgslModuleContents`, `:1222` the call site — read-only evidence, unchanged);
@@ -22843,7 +23145,7 @@ so `@chunk` was never in its scope. Minified and unminified builds therefore dis
 shader compiles, while every source file on disk stayed correct.
 
 **Fix.** Re-spell the marker line as `//>> @chunk …` in the 31 carriers, so the existing whitelist carries
-it. Both marker regexes match any comment line *containing* the marker, so no regex, no injector and no
+it. Both marker regexes match any comment line _containing_ the marker, so no regex, no injector and no
 build code changed. `WebGPUShaderPreprocessor`'s `DIRECTIVE_PATTERN` does not match the line, so it passes
 through untouched rather than throwing — verified over 248 real preprocessor invocations (31 carriers, raw
 and chunk-injected, at masks 0, `LOG_DEPTH`, `COMPRESSED_VERTICES` and both).
@@ -22866,10 +23168,10 @@ regex sees in the two build flavours rather than looking for one marker.
 
 ## Bug ci-l12-01 — the fork routed an upstream WebGL stage through a nullable extractor, so a skin with no joints killed the whole model's draw commands (lane W2-L12 / Bregil, 2026-09-19)
 
-*Placed by record round 7 (lane RR-2, Milo) from the lane's packet §7 row 3
+_Placed by record round 7 (lane RR-2, Milo) from the lane's packet §7 row 3
 (`cesium-webgpu-worker-archive/lanes-2026-09-19/ci-wave2-tranche1/bregil/LANDING_PACKET_BREGIL.md`);
 reviewer Ebor. The fix landed as Batch 1536 (`a76d42b3f8`). Ledger row: `DEFERRED_WORK.md`
-`### CI2-L12-SKIN-NULL-DEREF`.*
+`### CI2-L12-SKIN-NULL-DEREF`._
 
 **Symptom.** `Scene/Model/SkinningPipelineStage :: processes skin with two joints` and `:: processes skin
 with many joints` failed in both karma jobs and in both Edge flavours with
@@ -22903,108 +23205,108 @@ mocks gained the runtime skin they had never needed before the routing change.
 
 ## Lane W2-L11 (Angrim, rounds 1-5; Arod, round 6) — the urijs → native `URL` sweep returned different urls than it was given, and two credential checks read text where the request reads a parse (2026-09-19 → 2026-09-26)
 
-*Placed by record round 8 (lead Arahad) from Angrim's v5 packet §7 (the three bug entries), §13.7 (the
+_Placed by record round 8 (lead Arahad) from Angrim's v5 packet §7 (the three bug entries), §13.7 (the
 `getAbsoluteUri` entry, moved here from `DEFERRED_WORK.md` by the lane's v3) and §14.8 (the appended sentence) —
 copied, with the lane's own `Bug W2-L11.n` numbering — and from round 6's packet R6.2 for the last entry. The v5
 packet: `cesium-webgpu-worker-archive/lanes-2026-09-19/ci-wave2-tranche1/angrim-v5/LANDING_PACKET_ANGRIM.md`; round 6:
 `cesium-webgpu-worker-archive/lanes-2026-09-26/w2-l11-r6/arod/LANDING_PACKET_AROD.md`. Every fix below landed as
 Batch 1542 (`fa1b363853`) on 2026-09-26; the 2026-09-19 dates are the lane's. Ledger rows: `DEFERRED_WORK.md`, record
-round 8, "Lane W2-L11".*
+round 8, "Lane W2-L11"._
 
 **Bug W2-L11.1 — `Resource` returned a different url than it was given.**
-*Files:* `packages/engine/Source/Core/Resource.js`.
-*Root cause:* the urijs → native `URL` sweep rebuilt every scheme-carrying url from
+_Files:_ `packages/engine/Source/Core/Resource.js`.
+_Root cause:_ the urijs → native `URL` sweep rebuilt every scheme-carrying url from
 `URL.origin + URL.pathname`. `URL.origin` is `"null"` for non-special schemes, lower-cases the
 authority of special ones, and omits userinfo; `URL` also resolves dot segments that upstream's
 `uri.toString()` left alone, and does not collapse the `//` that `absoluteTo`'s `normalizePath`
 collapsed. Six karma specs were the visible tip; 15 of 31 measured url shapes disagreed with
 upstream.
-*Fix:* an absolute url returns the caller's text minus query and fragment (plus the root path urijs
+_Fix:_ an absolute url returns the caller's text minus query and fragment (plus the root path urijs
 gave an authority-only url); a base-resolved url takes its scheme and authority from the text that
 supplied them and collapses separator runs in the merged path exactly where `absoluteTo` did. The
 no-base branch is unchanged.
-*Files modified:* `Resource.js`, `Specs/Core/ResourceSpec.js`,
+_Files modified:_ `Resource.js`, `Specs/Core/ResourceSpec.js`,
 `Specs/Core/ResourceUrlRoundTripSpec.mjs`.
 
 **Bug W2-L11.2 — `IonResource` threw on a relative endpoint url.**
-*Files:* `packages/engine/Source/Core/IonResource.js`.
-*Root cause:* `new URL(url).host` at the constructor and at `_makeRequest` where upstream had
+_Files:_ `packages/engine/Source/Core/IonResource.js`.
+_Root cause:_ `new URL(url).host` at the constructor and at `_makeRequest` where upstream had
 `new Uri(url).authority()`; `new URL` throws on a relative url, urijs returned `""`.
-*Fix:* a module-local `getAuthority` that reads the authority component out of the url text and
+_Fix:_ a module-local `getAuthority` that reads the authority component out of the url text and
 returns `""` when there is none, used at both sites.
-*Files modified:* `IonResource.js`, `Specs/Core/IonResourceSpec.js`,
+_Files modified:_ `IonResource.js`, `Specs/Core/IonResourceSpec.js`,
 `Specs/Core/ResourceUrlRoundTripSpec.mjs`.
 
 **Bug W2-L11.3 — a KMZ's relative entries never resolved from the archive.**
-*Files:* `packages/engine/Source/DataSources/KmlDataSource.js`.
-*Root cause:* `embedDataUris` keyed on a `URL.pathname` (always leading-slashed) against zip entry
+_Files:_ `packages/engine/Source/DataSources/KmlDataSource.js`.
+_Root cause:_ `embedDataUris` keyed on a `URL.pathname` (always leading-slashed) against zip entry
 names (never leading-slashed); `resolveHref` resolved a nested href against a base that is relative
 whenever the KMZ was loaded by a relative url, which `new URL` rejects.
-*Fix:* one `resolveKmzEntryName(value, baseUrl)` used by both, resolving inside a synthetic archive
+_Fix:_ one `resolveKmzEntryName(value, baseUrl)` used by both, resolving inside a synthetic archive
 root and reporting the name relative to it, leaving an absolute href absolute and leaving anything
 that walks above the root exactly as written.
-*Files modified:* `KmlDataSource.js`, `Specs/DataSources/KmzEntryResolutionSpec.mjs`.
+_Files modified:_ `KmlDataSource.js`, `Specs/DataSources/KmzEntryResolutionSpec.mjs`.
 
 **`BUG-GET-ABSOLUTE-URI-REWRITES-EVERY-URL-IN-A-BROWSER` (FIXED, 2026-09-19).**
-*Files:* `packages/engine/Source/Core/getAbsoluteUri.js`,
+_Files:_ `packages/engine/Source/Core/getAbsoluteUri.js`,
 `packages/engine/Specs/Core/getAbsoluteUriSpec.js`,
 `packages/engine/Specs/Core/GetAbsoluteUriRoundTripSpec.mjs`,
 `packages/engine/Specs/browserDocumentPreload.mjs`.
-*Root cause:* the urijs → native `URL` sweep (`39f5341e64`, 2026-04-13) replaced
+_Root cause:_ the urijs → native `URL` sweep (`39f5341e64`, 2026-04-13) replaced
 `new Uri(relative).toString()` / `.absoluteTo(base).toString()` with
 `new URL(relative, base).href`. Native `URL` lower-cases the scheme, the host and an IPv6
 literal, resolves dot segments the caller left alone, and throws outright on a base that is
 itself relative — where the catch returned the relative and the base vanished. None of it is
 visible outside a browser: with no explicit base and no `document`, the function returns its
 argument untouched, so every Node-side measurement of every caller was blind to it.
-*Fix:* a uri that carries its own scheme comes back as written (plus the root path an
+_Fix:_ a uri that carries its own scheme comes back as written (plus the root path an
 authority-only uri serialises with); everything else has its scheme and `//authority` spliced
 back on from the text that supplied them, with the two path halves merged inside a placeholder
 origin so a relative or protocol-relative base merges instead of throwing. Measured against
 upstream's own implementation over the real urijs, 81 shapes, both environments: 27 (bare) and 40
 (document) disagreements before, 4 and 7 after, all seven deliberate and pinned.
-*Also fixed:* `IonResource`'s token-domain check now compares authorities case-insensitively
+_Also fixed:_ `IonResource`'s token-domain check now compares authorities case-insensitively
 (RFC 3986 §3.2.2), so one host spelled two ways cannot silently drop the `Authorization` header.
-*Found by:* reviewer Aranwe (HOLD) and adversarial verifier Beldis (REFUTED) on v1 of W2-L11,
+_Found by:_ reviewer Aranwe (HOLD) and adversarial verifier Beldis (REFUTED) on v1 of W2-L11,
 both by re-running the lane's measurements with a `document` present.
 
-*Also (lane v4, appended as the lane asked):* *the same sweep's `IonResource` and `getDerivedResource` credential checks were both reading a url's
+_Also (lane v4, appended as the lane asked):_ _the same sweep's `IonResource` and `getDerivedResource` credential checks were both reading a url's
 text where the request reads a parse; both now read the parse, and the two leaks that opened when
 the urls were repaired (the ion token to a slash-run host, a parent's `Authorization` to an opaque
-scheme that names one) are closed with an attack table and thirteen mutants.*
+scheme that names one) are closed with an attack table and thirteen mutants._
 
 **Bug W2-L11.4 — v5's two red karma rows were Chromium serialisation, not logic (round 6).**
-*Files:* `packages/engine/Source/Core/Resource.js`, `packages/engine/Source/Core/IonResource.js`.
-*Root cause:* measured in Edge 154 on v5, where both rows failed. (1) Chromium serialises
+_Files:_ `packages/engine/Source/Core/Resource.js`, `packages/engine/Source/Core/IonResource.js`.
+_Root cause:_ measured in Edge 154 on v5, where both rows failed. (1) Chromium serialises
 `new URL("file://any.host/x").origin` as `"file://"` where Node gives `"null"`; v5's `getUrlOrigin` returned `origin`
 whenever it was not `"null"`, so in Chromium two UNC shares compared equal (and the same serialisation made v5 drop
 `file:///C:/a → https://evil` in Chromium while Node forwarded it). (2) Chromium on Windows resolves a leading `\\` as
 a UNC `file:` url against every base, so all three v5 destination probes agreed on the endpoint's host and the
 host-only comparison attached the ion token; it also reads `file:host/x` as UNC host `host` where Node reads a
 hostless path.
-*Fix:* the parent-credential key is `protocol` + `host` (the scheme alone when no server is named, an unfetchable key
+_Fix:_ the parent-credential key is `protocol` + `host` (the scheme alone when no server is named, an unfetchable key
 when the parser rejects the url), parsed against the document's base when there is one; the ion destination carries
 the scheme, and page-relative answers are read on the document.
-*Files modified:* `Resource.js`, `IonResource.js`, `Specs/Core/ResourceSpec.js`, `Specs/Core/IonResourceSpec.js`,
+_Files modified:_ `Resource.js`, `IonResource.js`, `Specs/Core/ResourceSpec.js`, `Specs/Core/IonResourceSpec.js`,
 `Specs/Core/CredentialDestinationSpec.mjs`, `Specs/Core/ResourceUrlRoundTripSpec.mjs`.
-*Measured:* E1, `Tools/visual-regression/output/wave-end/ci-wave2-l11-r6-20260926/E1/README.md` (both rows pass in
+_Measured:_ E1, `Tools/visual-regression/output/wave-end/ci-wave2-l11-r6-20260926/E1/README.md` (both rows pass in
 DEBUG and RELEASE; 0 leaks in either engine).
 
 ## Probe-kit harvest, polar family — the conclusions of the fourteen retired polar probes, and the rule behind each polar parity figure (lane Edoras)
 
-**Context.** The probe-kit harvest (`DX-108`; `R-2026-09-26-23`; retirement rule `R-2026-09-17-11`) moved fourteen of the fifteen `probe-polar-*` probes to `Tools/visual-regression/archive/` with `@status ARCHIVED-CANDIDATE` (moved, not deleted: each still runs from its new path) and moved `probe-polar-multi-plain.mjs` onto the shared runtime. Every scene the family captured or measured is now a rig (`Tools/visual-regression/rigs/polar-*.mjs`, 27 rigs, tag `polar`), and `probe-polar-multi-plain.mjs --rigs <id>` captures any of them. This entry banks each retired probe's conclusion under the probe's own name. Figures marked *measured here* were taken by the harvest in Node over frames the probes banked under `Tools/visual-regression/output/` (gitignored); nothing was rendered for this entry.
+**Context.** The probe-kit harvest (`DX-108`; `R-2026-09-26-23`; retirement rule `R-2026-09-17-11`) moved fourteen of the fifteen `probe-polar-*` probes to `Tools/visual-regression/archive/` with `@status ARCHIVED-CANDIDATE` (moved, not deleted: each still runs from its new path) and moved `probe-polar-multi-plain.mjs` onto the shared runtime. Every scene the family captured or measured is now a rig (`Tools/visual-regression/rigs/polar-*.mjs`, 27 rigs, tag `polar`), and `probe-polar-multi-plain.mjs --rigs <id>` captures any of them. This entry banks each retired probe's conclusion under the probe's own name. Figures marked _measured here_ were taken by the harvest in Node over frames the probes banked under `Tools/visual-regression/output/` (gitignored); nothing was rendered for this entry.
 
 **The rule behind each polar parity figure (measured here).** Two rules produced the polar figures on record, and they do not give the same number. Both are now `Tools/visual-regression/lib/metrics/polar-parity.mjs`:
 
 - `centre80-sum24` is `probe-polar-diff-all.mjs`'s in-page rule: the central 80% of the frame, a pixel counted when |dR| + |dG| + |dB| > 24. Over the six `polar-multi-*` pairs that probe last diffed, the module reproduces its banked `polar-multi-diff-report.json` (2026-05-19T18:54:58Z) exactly: every mismatch count, mean summed delta and brightness ratio.
 - `frame-sum30` is the rule behind the post-fix figures in the GLOBE-POLAR-STRETCH entry (2026-07-02) and in `IMAGERY_PROJECTION.md`: the whole frame, > 30. Over the six `polar-plain-*` pairs banked that day it gives 2.39 / 6.35 / 2.72 / 5.36 / 1.18 / 1.47% (northpole-close, northpole-orbit, southpole-close, southpole-orbit, equator-mid, midlat-mid), the figures on record to two decimals.
 
-| frames (banked) | rule | n-close | n-orbit | s-close | s-orbit | equator | midlat |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `polar-multi-*` (2026-05-19, last diffed by `probe-polar-diff-all`) | `centre80-sum24` | 14.04 | 33.97 | 2.61 | 14.59 | 0.03 | 1.09 |
-| `polar-multi-*` (2026-05-19) | `frame-sum30` | 11.42 | 24.82 | 3.82 | 11.34 | 1.08 | 2.49 |
-| `polar-plain-*` (2026-07-02) | `centre80-sum24` | 2.19 | 6.05 | 1.74 | 4.57 | 0.07 | 0.20 |
-| `polar-plain-*` (2026-07-02) | `frame-sum30` | 2.39 | 6.35 | 2.72 | 5.36 | 1.18 | 1.47 |
+| frames (banked)                                                     | rule             | n-close | n-orbit | s-close | s-orbit | equator | midlat |
+| ------------------------------------------------------------------- | ---------------- | ------- | ------- | ------- | ------- | ------- | ------ |
+| `polar-multi-*` (2026-05-19, last diffed by `probe-polar-diff-all`) | `centre80-sum24` | 14.04   | 33.97   | 2.61    | 14.59   | 0.03    | 1.09   |
+| `polar-multi-*` (2026-05-19)                                        | `frame-sum30`    | 11.42   | 24.82   | 3.82    | 11.34   | 1.08    | 2.49   |
+| `polar-plain-*` (2026-07-02)                                        | `centre80-sum24` | 2.19    | 6.05    | 1.74    | 4.57    | 0.07    | 0.20   |
+| `polar-plain-*` (2026-07-02)                                        | `frame-sum30`    | 2.39    | 6.35    | 2.72    | 5.36    | 1.18    | 1.47   |
 
 So the "12–46% → 2.4–6.4%" comparison in the GLOBE-POLAR-STRETCH entry sets a `centre80-sum24` range against a `frame-sum30` range, and the "equator-mid 1.18% / midlat-mid 1.47% unchanged" beside it is a `frame-sum30` figure set against the `centre80-sum24` 0.03% / 1.09%. Over these page screenshots `frame-sum30` also counts the fork's renderer-selector toolbar, whose highlighted button differs between the two legs: a 279 × 45 pixel box over that toolbar holds 2,536 to 2,598 counted pixels (about 0.28% of the 1280 × 720 frame) on nine of the twelve pairs, and 2,957 to 6,760 on the other three. The migrated probe captures the scene canvas with the viewer widgets removed, so its figures carry neither, and it reports both rules.
 
@@ -23016,10 +23318,10 @@ So the "12–46% → 2.4–6.4%" comparison in the GLOBE-POLAR-STRETCH entry set
 - [`probe-polar-imagery-state.mjs`](../Tools/visual-regression/archive/probe-polar-imagery-state.mjs) (Batch 62): polar tiles carried the same imagery state on both backends (two skeletons, two ready, `imageryLayer` defined, reprojected texture present), so the Batch 61 `layerCount = 0` hypothesis was wrong. Its banked output is `polar-imagery-state.log`. Scenes: rigs `polar-tile-state-southpole-close` and `-northpole-close`.
 - [`probe-polar-fs-stages.mjs`](../Tools/visual-regression/archive/probe-polar-fs-stages.mjs) and [`probe-polar-alpha-debug.mjs`](../Tools/visual-regression/archive/probe-polar-alpha-debug.mjs) (Batches 61, 62): one WebGPU frame per globe fragment-debug mode at south pole close (banked as `polar-stage-*` and `polar-<mode>-webgpu.png`). They located the drop to black in the layer masks rather than the samples. Scene: rig `polar-southpole-close-alpha`.
 - [`probe-polar-pixel-sweep.mjs`](../Tools/visual-regression/archive/probe-polar-pixel-sweep.mjs) (Batch 62): the centre-pixel table per mode. Its `alpha` reading (mask 0, `rect.y` 0.96) was the root cause: the Batch 49 recalc clobbered the base layer's `minV = 0` fixup. Scene: rig `polar-southpole-close-alpha`.
-- [`probe-polar-forcered.mjs`](../Tools/visual-regression/archive/probe-polar-forcered.mjs) (Batches 61, 62): `force-red` showed that the polar fragments rasterize. *Measured here:* a 200 × 200 box on the centre of its banked frame (file time 2026-05-17T23:46Z) is 100% pure red. Scene: rig `polar-southpole-close-force-red`.
-- [`probe-polar-wireframe.mjs`](../Tools/visual-regression/archive/probe-polar-wireframe.mjs) (Batch 61, step 1): *measured here,* over the same centre box of its banked frames (2026-05-17, before the Batch 62 fix), the near-black share (R + G + B < 60) is 0% on WebGL and 100% on WebGPU at south pole close, and 57.6% on WebGL and 100% on WebGPU at north pole close. Scenes: rigs `polar-wireframe-southpole-close` and `-northpole-close`.
-- [`probe-polar-noculling.mjs`](../Tools/visual-regression/archive/probe-polar-noculling.mjs) (not previously banked by name): with globe back-face culling disabled, the hole stayed. *Measured here,* over the same centre box of its banked frames (file times 2026-05-17T23:38Z, before the Batch 62 fix), the near-black share is 0% on WebGL and 100% on WebGPU. Batch 62 then located the cause in the layer-0 mask. Scene: rig `polar-noculling-southpole-close`.
-- [`probe-polar-settle.mjs`](../Tools/visual-regression/archive/probe-polar-settle.mjs) (Batch 59): the 14 Mm view gave the same output at 120, 600 and 2,400 settle frames. *Measured here* on its three banked WebGPU frames: `centre80-sum24` mismatch 0.0017% (120 vs 600), 0.030% (600 vs 2,400) and 0.069% (120 vs 2,400), mean summed delta 0.38 / 0.77 / 1.00. The frames are not byte-identical: 174,541, 253,552 and 285,448 of 921,600 pixels differ in at least one channel. Scenes: rigs `polar-settle-14mm-120f`, `-600f`, `-2400f`.
+- [`probe-polar-forcered.mjs`](../Tools/visual-regression/archive/probe-polar-forcered.mjs) (Batches 61, 62): `force-red` showed that the polar fragments rasterize. _Measured here:_ a 200 × 200 box on the centre of its banked frame (file time 2026-05-17T23:46Z) is 100% pure red. Scene: rig `polar-southpole-close-force-red`.
+- [`probe-polar-wireframe.mjs`](../Tools/visual-regression/archive/probe-polar-wireframe.mjs) (Batch 61, step 1): _measured here,_ over the same centre box of its banked frames (2026-05-17, before the Batch 62 fix), the near-black share (R + G + B < 60) is 0% on WebGL and 100% on WebGPU at south pole close, and 57.6% on WebGL and 100% on WebGPU at north pole close. Scenes: rigs `polar-wireframe-southpole-close` and `-northpole-close`.
+- [`probe-polar-noculling.mjs`](../Tools/visual-regression/archive/probe-polar-noculling.mjs) (not previously banked by name): with globe back-face culling disabled, the hole stayed. _Measured here,_ over the same centre box of its banked frames (file times 2026-05-17T23:38Z, before the Batch 62 fix), the near-black share is 0% on WebGL and 100% on WebGPU. Batch 62 then located the cause in the layer-0 mask. Scene: rig `polar-noculling-southpole-close`.
+- [`probe-polar-settle.mjs`](../Tools/visual-regression/archive/probe-polar-settle.mjs) (Batch 59): the 14 Mm view gave the same output at 120, 600 and 2,400 settle frames. _Measured here_ on its three banked WebGPU frames: `centre80-sum24` mismatch 0.0017% (120 vs 600), 0.030% (600 vs 2,400) and 0.069% (120 vs 2,400), mean summed delta 0.38 / 0.77 / 1.00. The frames are not byte-identical: 174,541, 253,552 and 285,448 of 921,600 pixels differ in at least one channel. Scenes: rigs `polar-settle-14mm-120f`, `-600f`, `-2400f`.
 - [`probe-polar-stretch-diag.mjs`](../Tools/visual-regression/archive/probe-polar-stretch-diag.mjs) and [`probe-polar-bisect.mjs`](../Tools/visual-regression/archive/probe-polar-bisect.mjs) (Batch 59): the user's 14 Mm North America view, plain, with the overlay and on WebGL, and every fragment-debug stage on WebGPU; every stage was clean, and the streaking was attributed to the ocean shader that Batch 58 had already rewritten. Scenes: rigs `polar-orbit-14mm-northamerica` and `-overlay`.
 - [`probe-polar-mesh-compare.mjs`](../Tools/visual-regression/archive/probe-polar-mesh-compare.mjs): no measured conclusion exists. It prints a polar-tile mesh and RTE camera comparison to stdout and writes no file; no output under `Tools/visual-regression/output/` and no entry in this log carries a result of it. It was added in the Batches 65–95 commit, after Batch 64 listed "polar tessellation regularization" as a lead; the GLOBE-POLAR-STRETCH entry (2026-07-02) later located the polar residual in `ReprojectWebMercator.wgsl`'s double vertical flip. Scene: rig `polar-mesh-orbit-80n`.
 
@@ -23098,8 +23400,7 @@ where `probe-wgs84` orbit went from 12 %+ to 5.28 %). The view is rig `wgs84-pol
 itself were fixed in the move: (1) the flags above; (2) its tile-state dump compared
 `readyImagery.state` against 8, which is no `ImageryState` value (READY is 4,
 `Scene/ImageryState.js`), so `sampleTileImagery.readyImageryReady` and the `riReady` bucket key
-read false for every tile it dumped, while the dump's own `readyIsActuallyReady` field (against
-4) was right. A picker with no WGS84 entry now refuses instead of capturing the default terrain
+read false for every tile it dumped, while the dump's own `readyIsActuallyReady` field (against 4) was right. A picker with no WGS84 entry now refuses instead of capturing the default terrain
 under a WGS84 label. Its frames are element captures of the scene canvas, taken right after the
 viewer chrome is stripped (after the settle); a cell refuses (`capture-chrome-over-canvas`) when
 the strip reports anything still stacked over the canvas, or reports nothing. No browser run has
@@ -23113,25 +23414,26 @@ canvas is unmeasured.
 **C11-209 — conclusion banked, probe archived.** `probe-c11-209-effects-placeholder-startup.mjs`, now `Tools/visual-regression/archive/probe-c11-209-effects-placeholder-startup.mjs` (`@status ARCHIVED-CANDIDATE`), was the real Edge/WebGPU startup acceptance for row `C11-209` (COMPLETE, landed Batch 1026). Its final schema-2 pass is `Tools/visual-regression/output/performance/c11-209-effects-placeholder-startup.json`: run `81b6febc-f488-4a0b-b975-71c1d058ff4d`, `generatedAt=2026-08-12T02:09:15.528Z`, SHA-256 `E370643CEEEEA318585EF00D1B3865A9CFA4258DACE6C6E063EE416CFFB6BA02`, 17/17 checks, exit 0, first browser invocation green. It recorded the initial vector 3 textures / 13 views / 1 encoder / 11 depth-only passes / 1 finish / 1 command buffer / 1 submit, a zero delta on all seven fields over 24 steady frames, and a visible frame (20.9036 % non-black, 384 quantized colours, luma standard deviation 52.7167). Those three figures were read from an element capture of the CesiumViewer canvas taken with the viewer's widgets in place, so they describe the canvas plus the chrome over it. The section "C11-209 — one effects-placeholder initialization submission" above carries the full record. The one-encoder / one-submit / eleven-pass shape per realization is also pinned by the focused Karma `WebGPUEffectsDeviceCache` suite (5/5). The archived probe still runs from `archive/` (imports rewritten, `node --check` clean). Its provenance policy `lib/c11-209-effects-placeholder-provenance.mjs` and spec `c11-209-effects-placeholder-provenance.spec.mjs` (7/7) now point at the archived path. Its frame-visibility arithmetic is the kit's `lib/metrics/c11-frame-nonvacuity.mjs`, and its visibility capture now removes the viewer's widgets first (`lib/strip-viewer-widgets.mjs`) and refuses (exit 3, `REFUSED`, no first-red) if anything is left over the canvas, recording `visible.chromeRemoved`. That change has not been run in a browser.
 
 **Metrics moved into the kit.** Each is proven equal to the inline code it replaced, by verbatim reference bodies over seeded frames (`metrics-c11.spec.mjs`, 10 tests) and by inertness mutants (ten on the four metric modules, at least one per function, plus one on the C11-13 harness's opt-in; all red, all restored byte-exact). The C11-13 and C11-90 harnesses now call them. A size mismatch between two frames throws by default in `compareFootprints` and `frameDifference`; the two harnesses opt in to the `comparable: false` record they have always written (`onSizeMismatch: "not-comparable"`), which their own verdicts fail.
+
 - `lib/metrics/c11-footprint.mjs`: the C11-13 non-black footprint and the cross-backend IoU / ratio / mean-colour comparison.
 - `lib/metrics/c11-component-shape.mjs`: the C11-90 achromatic mask and its significant-component shape terms, labelled by the kit's `metrics/connected-components.mjs` instead of a private flood fill.
 - `lib/metrics/c11-frame-difference.mjs`: the C11-90 strips-versus-fans changed-pixel count, now counted by `lib/image-diff.mjs`.
 - `lib/metrics/c11-frame-nonvacuity.mjs`: the C11-209 visibility check.
 
-*Measured against the banked receipts:* the lane decoded every banked frame of C11-13 run `c5375fec-75a0-4204-b16d-4059d9dd4516` (14 PNGs) and C11-90 run `4d1851b2-ef65-4633-b5c8-3565437d0bfe` (4 PNGs) and recomputed each recorded metric through the kit modules. All 41 values compare equal to the receipts as JSON text: 14 footprints, 14 reference-body footprints, 7 cross-backend comparisons, 4 component records and 2 topology differences.
+_Measured against the banked receipts:_ the lane decoded every banked frame of C11-13 run `c5375fec-75a0-4204-b16d-4059d9dd4516` (14 PNGs) and C11-90 run `4d1851b2-ef65-4633-b5c8-3565437d0bfe` (4 PNGs) and recomputed each recorded metric through the kit modules. All 41 values compare equal to the receipts as JSON text: 14 footprints, 14 reference-body footprints, 7 cross-backend comparisons, 4 component records and 2 topology differences.
 
 **Measured on the same banked C11-13 frames, offered for the open audit S17 note on that probe's loose closure band** (measurement only, no cause claimed). Between the WebGL and WebGPU frames of each waypoint, the receipt's footprint IoU and mean-colour L1 sit at 0.9939–1.0000 and 0.0000–0.0028. The kit's diff and SSIM separate the two "near" waypoints from the rest:
 
-| waypoint | pixels with a channel delta ≥ 12 | mismatch % at tolerance 16 | SSIM |
-| --- | --: | --: | --: |
-| `inside-positive-near` | 3,902 | 0.5645 | 0.9588 |
-| `inside-negative-near` | 4,192 | 0.6065 | 0.9567 |
-| `outside-*` (three) | 435–447 | 0.0629–0.0647 | 0.9968–0.9971 |
-| `inside-*-deep` (two) | 0 | 0.0000 | 1.0000 |
+| waypoint               | pixels with a channel delta ≥ 12 | mismatch % at tolerance 16 |          SSIM |
+| ---------------------- | -------------------------------: | -------------------------: | ------------: |
+| `inside-positive-near` |                            3,902 |                     0.5645 |        0.9588 |
+| `inside-negative-near` |                            4,192 |                     0.6065 |        0.9567 |
+| `outside-*` (three)    |                          435–447 |              0.0629–0.0647 | 0.9968–0.9971 |
+| `inside-*-deep` (two)  |                                0 |                     0.0000 |        1.0000 |
 
 **Also found and fixed:** test 15 of `cpu-primitive-breakdown-policy.spec.mjs` (the spec of `probe-c11-169-primitive-breakdown.mjs`) had been red since `3cbb82885f` (2026-08-14). That commit removed `const scratchEyeTranslation` from `ViewportExecutor.js`, the anchor where the test's slice of `updateAndRenderPrimitives` ended, so the slice end read -1. The slice now ends at the next top-level function. The spec had no runner, so nothing reported it; it is 17/17 again.
 
-*Files modified:* the eleven-probe family under `Tools/visual-regression/` (one probe moved to `archive/`); two harness libs re-pointed at the kit (`lib/c11-13-voxel-inside-camera-probe.mjs`, `lib/c11-90-primitive-restart-probe.mjs`) and `lib/c11-209-effects-placeholder-provenance.mjs`, whose probe path now names `archive/`; `lib/rig-registry.mjs` (the `c11` rig tag); five specs edited: the C11-90 harness spec (its bounds anchor, and a drift alarm on the options its kit calls pass), the C11-13 probe spec (the same drift alarm), the C11-209 provenance spec (the probe path), the C11-169 policy spec (the slice end) and `rig-registry.spec.mjs` (the census, 41 to 48 with `c11: 7`); four new `lib/metrics/c11-*.mjs`, seven `rigs/c11-*.mjs`, `metrics-c11.spec.mjs`, `c11-rigs.spec.mjs`, `fixtures/metrics-c11-references.mjs`, `DEBUGGING_GUIDE.md`, `archive/README.md`.
+_Files modified:_ the eleven-probe family under `Tools/visual-regression/` (one probe moved to `archive/`); two harness libs re-pointed at the kit (`lib/c11-13-voxel-inside-camera-probe.mjs`, `lib/c11-90-primitive-restart-probe.mjs`) and `lib/c11-209-effects-placeholder-provenance.mjs`, whose probe path now names `archive/`; `lib/rig-registry.mjs` (the `c11` rig tag); five specs edited: the C11-90 harness spec (its bounds anchor, and a drift alarm on the options its kit calls pass), the C11-13 probe spec (the same drift alarm), the C11-209 provenance spec (the probe path), the C11-169 policy spec (the slice end) and `rig-registry.spec.mjs` (the census, 41 to 48 with `c11: 7`); four new `lib/metrics/c11-*.mjs`, seven `rigs/c11-*.mjs`, `metrics-c11.spec.mjs`, `c11-rigs.spec.mjs`, `fixtures/metrics-c11-references.mjs`, `DEBUGGING_GUIDE.md`, `archive/README.md`.
 
 ## 2026-10-09 - SSR pass: half-viewport coverage, unproject/project Y frame, one-sided refinement
 
@@ -23182,9 +23484,9 @@ the same three defects at its own lines and is not changed here; it is filed for
 
 ## Bug NEW-GA-P0-003 — a TextureAtlas that grows in an after-render callback loses its earlier images on WebGPU (lane FW-02 / Harnen, 2026-10-09)
 
-*Source: the Gemini audit P0 triage, section 2.1 (adjudication P34.C-235). Status: root cause measured,
+_Source: the Gemini audit P0 triage, section 2.1 (adjudication P34.C-235). Status: root cause measured,
 NOT fixed. Half of the fix is in lane FW-02's patch; the other half is outside the lane's files and is
-re-owned by the seat.*
+re-owned by the seat._
 
 **Symptom (observed).** Edge job 1 (BEFORE, base `9457bc6bd4`, rig `texture-atlas-label-growth`): the
 label atlas grew from 256x128 to 512x256 at frame 32 on both renderers. WebGL drew both glyph rows. WebGPU
@@ -23193,10 +23495,10 @@ lane's first fix build) measured the same: 0.00138.
 
 **What the instrumented probe measured** (lane build, debug-build stub receipt and WebGPU call counters):
 
-- *First barrier: the copy runs with no frame encoder.* At the growth, `TextureAtlas._copyFromTexture`
+- _First barrier: the copy runs with no frame encoder._ At the growth, `TextureAtlas._copyFromTexture`
   calls `copyTexSubImage2D` on the stub 10 times. Every call ran with no frame encoder (`inFrame: false`),
   and the base stub returns on that (`Stubs/WebGLStubTexture.ts:1379-1380` at the base).
-- *Second barrier: the stub has no source to copy from.* The lane build copies outside a frame
+- _Second barrier: the stub has no source to copy from._ The lane build copies outside a frame
   (`Stubs/WebGLStubFramebufferCopy.ts`), yet all 10 calls still copied nothing. A read framebuffer was
   bound, but it had no recorded color attachment (`copyTexSubImage2D.noSource` 10 of 10, and no
   `GLStub_OffFrameTextureCopy` copy or submit). The compatibility stub defines no `COLOR_ATTACHMENT0`
@@ -23242,9 +23544,9 @@ turns on three paths that are dormant today:
 
 ## Bug NEW-GA-P0-031 — a video material is blank on WebGPU (lane FW-02 / Harnen, 2026-10-09)
 
-*Source: the Gemini audit P0 triage, section 2.2 (P52.C-403). Status: root cause measured, NOT fixed. The
+_Source: the Gemini audit P0 triage, section 2.2 (P52.C-403). Status: root cause measured, NOT fixed. The
 cause is outside lane FW-02's files and is re-owned by the seat. The stub sizing defect the audit named was
-real and is fixed in the lane's patch, but it is not what blanks the surface.*
+real and is fixed in the lane's patch, but it is not what blanks the surface._
 
 **Symptom (observed).** Edge job 1 (BEFORE, base `9457bc6bd4`, Sandcastle2 demo `video`). The `<video>`
 has no width attribute (`width` 0, `videoWidth x videoHeight` 640x360, playing). WebGL draws the video on
@@ -23253,14 +23555,14 @@ the ellipsoid. WebGPU draws a plain white ellipsoid: in the central box, `lumaSt
 
 **What the instrumented probe measured** (lane build):
 
-- *The stub path the audit named now runs correctly.* `texImage2D` with the video allocated a 640x360
+- _The stub path the audit named now runs correctly._ `texImage2D` with the video allocated a 640x360
   texture (the element's width read 0). Then about one `Texture.copyFrom` call per scene frame per cell (the count
   tracks the run's frame count: the lane counted 425-445, the seat's independent run 365 in 389 scene
   frames), each uploaded a 640x360 video frame into that texture, with no zero-size refusals.
-- *The surface stays white anyway.* No draw samples that texture. The WebGPU primitive material path binds
+- _The surface stays white anyway._ No draw samples that texture. The WebGPU primitive material path binds
   `material._imageSources[slot]` through `createTextureFromImage`, keyed on the source's identity
   (`WebGPUPrimitiveCommands.ts:4182`, `:4284`).
-- *The video never reaches that slot.* `Material.js:481` fills `_imageSources` only from loaded images. A
+- _The video never reaches that slot._ `Material.js:481` fills `_imageSources` only from loaded images. A
   video uniform takes `MaterialHelpers.js:338-367` instead, which keeps a per-frame-updated texture in
   `material._textures`. The receipt read `material._imageSources.image` as empty, so the WebGPU draw binds
   the 1x1 white placeholder.
@@ -23374,7 +23676,7 @@ atlas growth found no source: Edge measured `copyTexSubImage2D.noSource` 10 of 1
 
 **Retirement: `probe-weather-time.mjs` — PROMOTED, then moved to `Tools/visual-regression/archive/`
 as `ARCHIVED-CANDIDATE`.**
-*Conclusion banked:* the weather TIME MODEL is provider logic over packed bytes and a version
+_Conclusion banked:_ the weather TIME MODEL is provider logic over packed bytes and a version
 counter, not a render. The probe launched Edge only to `import()` the built bundle; it never
 rendered, read a pixel or touched `window.viewer` (the `C13-WEATHER-PROBE-FLEET-NETWORK-GLOBE`
 classification recorded that as a proof). Its nine checks — the time-model API exists;
@@ -23384,10 +23686,10 @@ packed field; a one-minute tick inside the same hour slice leaves `version` unch
 +6 h slice is an immediate LRU hit with the same bytes; that scrub bumps `version`; a provider with
 no time mode reports `getTimeMode() === null` and still serves data — now run on the engine's own
 TypeScript in `Tools/visual-regression/weather-provider-time-model.spec.mjs` (9/9).
-*Measured (Node, the probe's own constants — a 256x128 pack, t0 = 2026-01-01T00:00Z, the sparse
-hash over every 137th byte):* hashes t0 503390960, +6 h 1425326569, −9 h 893017444, +18 h
+_Measured (Node, the probe's own constants — a 256x128 pack, t0 = 2026-01-01T00:00Z, the sparse
+hash over every 137th byte):_ hashes t0 503390960, +6 h 1425326569, −9 h 893017444, +18 h
 3599110951, scrub-back 1425326569; `version` 1 → 2 (+6 h) → 2 (+6 h 1 min) → 8 (scrub-back).
-*Given up by the promotion:* the probe's check that the built bundle EXPORTS the four weather
+_Given up by the promotion:_ the probe's check that the built bundle EXPORTS the four weather
 names; `probe-weather-ingest.mjs` gate 1 still asserts `WeatherProvider`, `EdrWeatherSource`,
 `SyntheticWeatherSource` and `packWeatherField` are exported.
 
@@ -23404,13 +23706,13 @@ navigation-help panel, timeline, credits) with `lib/strip-viewer-widgets.mjs`, r
 removed in its report, and refuses (exit 3) if anything is still over the canvas.
 `probe-weather-regional-tails.mjs` stays standalone: its canonical embedded same-task capture
 cannot pass the runtime's capture-seam rule (I2), whose owed list may not grow.
-*Measured (Node, over banked evidence PNGs):* `lib/metrics/bright-fraction.mjs`, decoding ten
+_Measured (Node, over banked evidence PNGs):_ `lib/metrics/bright-fraction.mjs`, decoding ten
 banked evidence frames of the channels, edr-mock, wcs and metar legs with `Tools/lib/png-decode.mjs`,
 reproduced every banked `frac` and `meanMax` exactly (10 of 10). On the old map probe's banked
 full-page shots of the same page and viewport (`output/weather-map-wide-{on,off}.png`), the
 navigation-help panel covers 774 of the bright-fraction window's 31,724 samples (2.44%), which is
 what the widget strip keeps out of the scored frame.
-*Not changed by the harvest, and recorded here:* the Weather Inspector preset and control probes
+_Not changed by the harvest, and recorded here:_ the Weather Inspector preset and control probes
 score element captures that include the viewer's widgets and the demo's `#weatherPanel`, as they
 did before. On their banked frames (`output/weather-inspector-{default,coverage-hi,ovc-st}.png`),
 whitish pixels (Rec. 601 luma > 140, chroma < 45) inside the chrome rectangles that are whitish in
@@ -23424,7 +23726,7 @@ on chrome alone; the presets wedge misses every chrome rectangle, but its two wh
 
 ## Probe-kit harvest, cloud family round 1 (lane Rivendell) — ten retired cloud probes' conclusions, banked before the move, and two probe defects the harvest found
 
-*Ruling:* `R-2026-09-17-11` (ARCHIVE means MOVED, never deleted in the same landing) under `R-2026-09-26-23`.
+_Ruling:_ `R-2026-09-17-11` (ARCHIVE means MOVED, never deleted in the same landing) under `R-2026-09-26-23`.
 Each probe below was moved with `git mv` from `Tools/visual-regression/` to `Tools/visual-regression/archive/`,
 flipped to `@status ARCHIVED-CANDIDATE`, and its allowlist rows deleted. Every one of them was an INVESTIGATION
 probe whose conclusion lived only in its landing batch's record; the conclusion is copied here, with its own
@@ -23435,69 +23737,69 @@ under `Tools/visual-regression/rigs/`, and nine of the ten ran the same protocol
 dials (it does not yet; the harvest returns that defect for the kit's capture stager). Until then, a re-run is the
 archived file itself, run from its new path.
 
-**`probe-cloud-depth-occlusion.mjs`** (Batch 409, rig `cloud-depth-occlusion-thick-shell`). *Question:* does the
+**`probe-cloud-depth-occlusion.mjs`** (Batch 409, rig `cloud-depth-occlusion-thick-shell`). _Question:_ does the
 cloud march stop at scene geometry, so far-side clouds of an 80-400 km test shell no longer composite over the globe
-disc? *Root cause it verified:* the march sampled `sceneDepth` but never used it; the fix reverses the log depth to
-an along-ray eye distance and clamps `tEnd` at the scene hit. *Measurement:* a git-stash A/B (`TAG=withfix` /
+disc? _Root cause it verified:_ the march sampled `sceneDepth` but never used it; the fix reverses the log depth to
+an along-ray eye distance and clamps `tEnd` at the scene hit. _Measurement:_ a git-stash A/B (`TAG=withfix` /
 `TAG=nofix`) of the 20,000 km nadir view, read as PNGs (`depth-occ-*.png`), showed the globe-disc rendering change;
 the single-run gate was a smoke test only (clouds render over the lit globe, 0 device errors), and its own comment
-says so. The sky-view side of the same fix is `probe-cloud-diagonal.mjs`, which stays live. *Caveat:*
+says so. The sky-view side of the same fix is `probe-cloud-diagonal.mjs`, which stays live. _Caveat:_
 `DEFERRED_WORK.md` §5 (`C13-WEATHER-PROBE-FLEET-SHAPE-SWEEP`) lists this probe among the gates whose page it classes
 as network-fed, so the smoke fraction is not determinism-grade evidence until triaged.
 
-**`probe-cloud-halfres-parity.mjs`** (Batch 432, rig `cloud-cinematic-default-1200m`). *Question:* does the
-half-resolution march leave the full-resolution default (cinematic) tier untouched? *Measurement:* byte-identical
+**`probe-cloud-halfres-parity.mjs`** (Batch 432, rig `cloud-cinematic-default-1200m`). _Question:_ does the
+half-resolution march leave the full-resolution default (cinematic) tier untouched? _Measurement:_ byte-identical
 to the stash baseline — PNGs byte-equal, decoded diff 0 of 3,145,728 channels, maximum delta 0. The half-resolution
 tier's own look is `probe-cloud-halfres.mjs`, which stays live.
 
-**`probe-cloud-lighting.mjs`** (Batch 401, rig `cloud-underside-noon-cov060`). *Question:* does folding the
+**`probe-cloud-lighting.mjs`** (Batch 401, rig `cloud-underside-noon-cov060`). _Question:_ does folding the
 dual-lobe phase per multi-scatter octave (eccentricity decay c = 0.85) soften interiors without breaking the W1/W2
-lighting floors? *Measurement:* A/B against the pre-V5 baked build at tier 3: mean delta 0.0005, interior p50 delta
+lighting floors? _Measurement:_ A/B against the pre-V5 baked build at tier 3: mean delta 0.0005, interior p50 delta
 0.0009, W1 tonal range 0.283 and W2 shadow floor 0.382 preserved, baked core active, 0 device errors; the PNG read
-showed the silver lining intact and interiors soft grey. *Caveat:* `DEFERRED_WORK.md` §5
+showed the silver lining intact and interiors soft grey. _Caveat:_ `DEFERRED_WORK.md` §5
 (`C13-WEATHER-PROBE-FLEET-SHAPE-SWEEP`) lists this probe among the gates whose page it classes as network-fed (no
 `offline=true`, no neutralizer), so these non-zero figures are not determinism-grade evidence until triaged.
 
-**`probe-cloud-lut-parity.mjs`** (Batch 434, rig `cloud-cinematic-legacy-lut-modes-1200m`). *Question:* does
+**`probe-cloud-lut-parity.mjs`** (Batch 434, rig `cloud-cinematic-legacy-lut-modes-1200m`). _Question:_ does
 coupling the clouds to the atmosphere LUTs leave the default heuristic-aerial, constant-ambient path untouched?
-*Measurement:* byte-identical to the stash baseline, identical MD5 `899959ee`, twice. Since 2026-09-16 the aerial
+_Measurement:_ byte-identical to the stash baseline, identical MD5 `899959ee`, twice. Since 2026-09-16 the aerial
 mode's default is `"auto"`, not `"heuristic"`, so the rig names the legacy values explicitly.
 
-**`probe-cloud-noisebake.mjs`** (Batch 398, rig `cloud-underside-noon-cov055`). *Question:* does baking the 3D
-Perlin-Worley textures and binding them, unsampled, leave every pixel unchanged? *Measurement:* against the pre-V2
+**`probe-cloud-noisebake.mjs`** (Batch 398, rig `cloud-underside-noon-cov055`). _Question:_ does baking the 3D
+Perlin-Worley textures and binding them, unsampled, leave every pixel unchanged? _Measurement:_ against the pre-V2
 build, mean absolute luma 0.0000 and maximum 0 over 351,350 cloud pixels; `noiseBaked === true`; 0 device errors.
 `DEFERRED_WORK.md` §5 lists this probe too; a zero-difference identity is unaffected by that section's caveat.
 
 **`probe-cloud-remap.mjs`** (Batch 400, rigs `cloud-underside-noon-cov040` and `cloud-underside-noon-cov085`).
-*Question:* does the mean-preserving erosion remap keep low-coverage silhouettes and stop punching holes through a
-dense deck? *Measurement:* against the literal-erosion V3 build, the coverage-0.40 cloud-pixel ratio was 1.04 and
+_Question:_ does the mean-preserving erosion remap keep low-coverage silhouettes and stop punching holes through a
+dense deck? _Measurement:_ against the literal-erosion V3 build, the coverage-0.40 cloud-pixel ratio was 1.04 and
 the coverage-0.85 ratio 0.99, mean luma delta 0.003, 0 device errors; the coverage-0.85 deck was already solid
-before, so the batch recorded the remap's benefit as robustness and the new dial, not a visible fill. *Caveat:*
+before, so the batch recorded the remap's benefit as robustness and the new dial, not a visible fill. _Caveat:_
 `DEFERRED_WORK.md` §5 (`C13-WEATHER-PROBE-FLEET-SHAPE-SWEEP`) lists this probe among the gates whose page it classes
 as network-fed (no `offline=true`, no neutralizer), so these non-zero ratios are not determinism-grade evidence
 until triaged.
 
 **`probe-cloud-shadows-parity.mjs`** (Batch 437, rigs `cloud-shadows-parity-terrain`, `-aerial` and `-fog`).
-*Question:* with cloud shadows off (the default), do the three consumers that learned to read the shadow map —
-lit terrain, aerial perspective, volumetric fog — render exactly as before? *Measurement:* byte-identical on all
+_Question:_ with cloud shadows off (the default), do the three consumers that learned to read the shadow map —
+lit terrain, aerial perspective, volumetric fog — render exactly as before? _Measurement:_ byte-identical on all
 three paths against the stash baseline, each 0 of 745,472 pixels changed, mean and maximum delta 0, re-confirmed on
 the final all-consumers build.
 
-**`probe-cloud-tier-resolver.mjs`** (Batch 397, rig `cloud-underside-noon-cov055`). *Question:* does the
+**`probe-cloud-tier-resolver.mjs`** (Batch 397, rig `cloud-underside-noon-cov055`). _Question:_ does the
 tier-preset scaffold and the unread `qualityFlags` lane move any pixel (including by shifting a later uniform lane)?
-*Measurement:* against the pre-V1 build, mean absolute luma 0.0000 and maximum 0 over 351,350 cloud pixels, 0
+_Measurement:_ against the pre-V1 build, mean absolute luma 0.0000 and maximum 0 over 351,350 cloud pixels, 0
 device errors — every pixel identical, which also excludes a packer lane shift. `DEFERRED_WORK.md` §5 lists this
 probe too; a zero-difference identity is unaffected by that section's caveat.
 
-**`probe-cloud-u1-scaffold.mjs`** (Batch 617, rig `cloud-billboard-u1-scaffold`). *Question:* does the
+**`probe-cloud-u1-scaffold.mjs`** (Batch 617, rig `cloud-billboard-u1-scaffold`). _Question:_ does the
 cloud-unification API scaffold (`CloudVolumetrics`, `CloudRenderMode`, the collection's `renderMode` /
 `volumetric` / `cloudType`, `CumulusCloud.cloudType`, the backend-neutral request seam) exist, and, unused, leave the
-billboard render byte-identical on both backends? *Measurement:* the batch records the acceptance probe green on
+billboard render byte-identical on both backends? _Measurement:_ the batch records the acceptance probe green on
 both backends with the PNGs read; it banked no numbers.
 
-**`probe-cloud-u2-config.mjs`** (Batch 618, rig `cloud-u2-config-deterministic`). *Question:* does passing a
+**`probe-cloud-u2-config.mjs`** (Batch 618, rig `cloud-u2-config-deterministic`). _Question:_ does passing a
 structurally typed `CloudVolumetricsConfig` instead of the globe to the WebGPU cloud renderer change any pixel?
-*Measurement:* byte-identical before and after on WebGPU, ON and OFF cloud paths (FNV-1a canvas hashes equal);
+_Measurement:_ byte-identical before and after on WebGPU, ON and OFF cloud paths (FNV-1a canvas hashes equal);
 WebGL untouched.
 
 ### Two probe defects the harvest found (both in probe code; neither is a renderer defect)
@@ -23510,18 +23812,18 @@ WebGL untouched.
 run of those probes since Batch 622 used the collection's default coverage, density and weather map. The ten
 conclusions above were measured BEFORE Batch 622 (Batches 397-437 in June 2026, 617-618 earlier on the day 622
 landed), the six guarded ones with the guards still true, so they stand; a re-run of a guarded archived copy today
-would not reproduce its scene. *Fixed* in the four W-series gates the harvest moved onto the
+would not reproduce its scene. _Fixed_ in the four W-series gates the harvest moved onto the
 runtime (`probe-cloud-phase`, `-ambient`, `-tod`, `-aerial`): their dials now come from their rigs and go through
 `__cloudProbe.configure`, which throws on a key `CloudVolumetrics` lacks and on a value that did not round-trip.
-*Still present* in `probe-cloud-clockbind`, `-config`, `-godray`, `-lut-flagon`, `-morphology` and
+_Still present_ in `probe-cloud-clockbind`, `-config`, `-godray`, `-lut-flagon`, `-morphology` and
 `-noisecore`, filed for the next round.
 
 **H-2 — toggles written to the globe.** Five Weather-Inspector demo probes set their feature toggles through a
 `set()` helper that assigns `viewer.scene.globe[k] = value`. The keys (`cloudFeature*`, `cloudSpecial*`,
 `cloudSpecies*`, `cloudMammatus*`, `cloudPuffSize`, `cloudExposure`, `cloudMsDecay*`) are declared on
 `CloudVolumetrics.js` and on none of `Globe.js`, so each ON leg's assignment lands on an object no cloud dial has
-been read from since Batch 622. *Fixed* in the two the harvest moved (`probe-cloud-special`, `-features`), which now
-set every toggle through the harness. *Still present* in `probe-cloud-dials`, `-mammatus` and `-species`, three of
+been read from since Batch 622. _Fixed_ in the two the harvest moved (`probe-cloud-special`, `-features`), which now
+set every toggle through the harness. _Still present_ in `probe-cloud-dials`, `-mammatus` and `-species`, three of
 the eight family-batch-1 probes whose Edge equivalence leg (`C13-N01`) is owed; the fix is filed against that leg
 rather than made under it, so the leg still compares like with like.
 
@@ -23592,7 +23894,7 @@ cover "the globe draws at all":
 
 Scene: rig `globe-rasterizes-default`.
 
-*Files modified:* the four probes (moved, status flipped; the relative imports of farzoom and
+_Files modified:_ the four probes (moved, status flipped; the relative imports of farzoom and
 rasterizes, farzoom's output directory and three `Usage:` lines re-based to `archive/`),
 `Tools/visual-regression/lib/probe-fleet-contract-allowlist.mjs`,
 `Tools/visual-regression/lib/prohibited-reader-allowlist.mjs`, `migration_doc/DEBUGGING_GUIDE.md`
@@ -23601,7 +23903,7 @@ this log.
 
 ## Bug water-01 - the composite water classification wrote region texels into the array it was handed, so one region corrupted the coastline provider's tile cache and the terrain provider's mask (water landing review finding D-01; fix item DE-01, 2026-10-22)
 
-*Source: the water landing review, `review-derndingle.md` D-01 (BLOCKING), re-read by the lead against `WaterClassificationProvider.ts` before the fix list was cut. Status: fixed in the water landing.*
+_Source: the water landing review, `review-derndingle.md` D-01 (BLOCKING), re-read by the lead against `WaterClassificationProvider.ts` before the fix list was cut. Status: fixed in the water landing._
 
 **Symptom (measured by the review).** With any `water.regions` entry overlapping a tile, `CompositeWaterClassificationProvider._applyBathymetryAndRegionMetadata` painted the region (texel value 255, plus `_rgbaHydroData`) in place. In `generateWaterMask` the array it was handed was the coastline provider's own cached tile: the cached mask changed in 25,764 of 65,536 texels and the very same object came back (`cm === coastMask`). A fresh composite built with no regions then still returned the painted mask, with stale hydro data (25,764 texels differing from the pristine mask). In `augmentWaterMask` the array was the terrain provider's `terrainData.waterMask`: 32,768 texels were written into the caller's array. Removing a region never restored the water.
 
@@ -23613,7 +23915,7 @@ this log.
 
 ## Bug water-02 - a tile whose water mask came from an ancestor re-ran the water block, including the ancestor search, on every frame (water landing review finding D-05; fix item DE-03, 2026-10-22)
 
-*Source: the water landing review, `review-derndingle.md` D-05 (MAJOR). Status: fixed in the water landing.*
+_Source: the water landing review, `review-derndingle.md` D-05 (MAJOR). Status: fixed in the water landing._
 
 **Symptom.** With `lakeWaterMask` or `riverWaterMask` on and no other provider (the lake and river providers define only `intersectsRectangle`, not `generateWaterMask`), every tile that did not intersect water stayed in the water-mask upgrade state for good: `processTerrainStateMachine` and `_findAncestorTileWithTerrainData` ran for the tile on every frame. The river provider's `intersectsRectangle` also returns false for any tile spanning more than 0.12 rad, which widens the set. With `globalWaterMask`, or two or more providers, the composite defines `generateWaterMask` and the case does not arise.
 
@@ -23625,7 +23927,7 @@ this log.
 
 ## Bug water-03 - the 600 ms enhanced-ocean fade never ran when enhanced ocean was switched on at run time, and a late pipeline resolution could start it for the wrong pipelines (water landing review finding H-01; fix item HO-01, 2026-10-22)
 
-*Source: the water landing review, `review-hoarwell.md` H-01 (MAJOR). Status: fixed in the water landing.*
+_Source: the water landing review, `review-hoarwell.md` H-01 (MAJOR). Status: fixed in the water landing._
 
 **Symptom.** Turning `enableEnhancedOcean` on after the globe had already rendered classic frames swapped the classic fallback for the enhanced pipeline with a hard cut, with no fade and no pending-compile state. Only "enhanced from the first frame" faded. The spec that existed read source text, so it could not see this.
 
@@ -23637,7 +23939,7 @@ this log.
 
 ## Bug water-04 - the bootstrap fallback created a globe pipeline synchronously on the render path and then warmed the same descriptor a second time (water landing review finding H-03; fix item HO-02, 2026-10-22)
 
-*Source: the water landing review, `review-hoarwell.md` H-03 (MAJOR). Status: fixed in the water landing.*
+_Source: the water landing review, `review-hoarwell.md` H-03 (MAJOR). Status: fixed in the water landing._
 
 **Symptom.** With enhanced ocean on, a first request for an uncached pipeline key (quantized x normals x web-Mercator x stride x clip distances) stalled the main thread while the roughly 6,600-line globe shader compiled, and the GPU held a duplicate pipeline: the synchronous one was never registered in the central cache, and `pipelineCache.warm(...)` then started a second, asynchronous build of the same descriptor. There was no error scope around the synchronous call. The codebase restricts synchronous creation to the scene-capture path and says why.
 
@@ -23649,7 +23951,7 @@ this log.
 
 ## Bug water-05 - the wind heading from an environmental tensor was written to a property that did not exist, so it never reached the ocean spectrum (water landing review finding W-05; fix item GL-04, 2026-10-22)
 
-*Source: the water landing review, `review-glanduin.md` W-05 (MAJOR). Status: fixed in the water landing.*
+_Source: the water landing review, `review-glanduin.md` W-05 (MAJOR). Status: fixed in the water landing._
 
 **Symptom.** `applyEnvironmentalTensor` on `OceanSurfacePrimitive` and `GlobeWaterOcean` set wind speed and heading from a weather tensor. Speed worked through the facade; heading did nothing, and calling the method on the primitive directly changed neither.
 
@@ -23661,7 +23963,7 @@ this log.
 
 ## Bug water-06 - the water commits changed the default (classic) WebGPU ocean, and the GLSL twin still used the old law (water landing review finding W-B2 and W-M1; fix items WL-01 and WL-02, 2026-10-22)
 
-*Source: the water landing review, `review-wellinghall.md` W-B2 (BLOCKING) and W-M1 (MAJOR); `review-emyn.md` E-05. Status: fixed in the water landing. The Edge legs that confirm it are the lead's (fix item L-08) and are not claimed here.*
+_Source: the water landing review, `review-wellinghall.md` W-B2 (BLOCKING) and W-M1 (MAJOR); `review-emyn.md` E-05. Status: fixed in the water landing. The Edge legs that confirm it are the lead's (fix item L-08) and are not claimed here._
 
 **Symptom.** With `enableEnhancedOcean` false (the default, `definesHi = 0`), the globe's wave perturbation and the near-specular term `mix(camera.lighting.w, 0.5, waveIntensity)` reached their orbit values by about 68 km instead of 1,000 km, and at 100 km the wave strength fell from about 0.66 to 0. The default path also carried a new coast feather and a 0.22 floor, a tide-driven coast threshold shift, a time-animated swash and wet-sand fringe, a sea-level "bay" gate, and a changed degenerate-footprint guard, none with a GLSL twin, under comments that still said "byte-identical" and "the 0.2 floor".
 
@@ -23673,7 +23975,7 @@ this log.
 
 ## Bug water-07 - `globe.lakeWaterMask` alone painted reflective lakes over terrain without a water mask, against its own documentation (water landing review pass 2, finding B1; 2026-10-22)
 
-*Source: `REVIEW_ORODRUIN_P2.md` B1 (BLOCKING), re-read by the lead against `a999954e2b` and the round-2 tree. Status: fixed in the water landing.*
+_Source: `REVIEW_ORODRUIN_P2.md` B1 (BLOCKING), re-read by the lead against `a999954e2b` and the round-2 tree. Status: fixed in the water landing._
 
 **Symptom (measured by the review).** On a globe whose terrain provider has `hasWaterMask: false` (the default ellipsoid, or any terrain requested without `requestWaterMask`), turning on only `lakeWaterMask` set `tileProvider.hasWaterMask` to true at the round-2 tree and false at base. Tiles then built lake masks and the reflective water shading switched on, on WebGL and WebGPU alike. The flag's JSDoc, unchanged from base, says it takes effect only when the terrain supplies a water mask.
 
@@ -23685,7 +23987,7 @@ this log.
 
 ## Bug water-08 - `globe.lakeWaterMask` over a terrain water mask dropped the terrain's sea on every upsampled tile that touches a lake (water landing review pass 3, finding B1; 2026-10-23)
 
-*Source: `REVIEW_ORODRUIN_P3.md` B1 (BLOCKING), re-derived by the lead on the round-3 tree. Status: fixed in the water landing (round 4, seat decision: fix (c)).*
+_Source: `REVIEW_ORODRUIN_P3.md` B1 (BLOCKING), re-derived by the lead on the round-3 tree. Status: fixed in the water landing (round 4, seat decision: fix (c))._
 
 **Symptom (measured by the review).** With `lakeWaterMask` on over a terrain that supplies a water mask, a tile made by `upsample` (its terrain data has no `waterMask`) that intersects any lake skipped the ancestor-mask adoption and received a lakes-only mask: the lake painted, the terrain's sea water in that tile gone (no reflective ocean, no waves), on WebGL and WebGPU alike. Base adopted the ancestor's mask texture there (sea kept, no lakes).
 
@@ -23699,7 +24001,7 @@ The same round restores base's all-land path (review N1): a one-byte all-land ma
 
 ## Bug water-09 - the lake and coast shores were serrated on both renderers, and the WebGPU default coast band was 2.5 times WebGL's (Edge water cell great-lakes, FND-1; 2026-10-23)
 
-*Source: the seat's Edge round 2 (`wave-end/water-landing-r2/`, `VERIFY_CALENHAD.md` B1). Status: fixed in the water landing (round 5; the WGSL band re-cut opt-in in round 6, Bug water-13).*
+_Source: the seat's Edge round 2 (`wave-end/water-landing-r2/`, `VERIFY_CALENHAD.md` B1). Status: fixed in the water landing (round 5; the WGSL band re-cut opt-in in round 6, Bug water-13)._
 
 **Symptom (measured on Edge).** `lakeWaterMask` plus `globalWaterMask` over the Great Lakes at 900 km: every lake shore ran a dark, jagged fringe into the land on both renderers, wider and softer on WebGPU; WebGL against WebGPU 4.99 % against a 1 % band, effect areas 32.2 % and 36.4 %. The dark colour is the Natural Earth imagery's own blurred lake, which reaches past the vector shore; the jag and the width were the defects.
 
@@ -23711,7 +24013,7 @@ The same round restores base's all-land path (review N1): a one-byte all-land ma
 
 ## Bug water-10 - the default WebGPU ocean drew no wave texture at a 50 km camera where WebGL draws it (Edge water cell coast-50km, FND-2; 2026-10-23)
 
-*Source: the seat's Edge round 2 (`VERIFY_CALENHAD.md` B2). Status: fixed in the water landing for the provider-fed ocean (round 5; re-cut opt-in in round 6, Bug water-13).*
+_Source: the seat's Edge round 2 (`VERIFY_CALENHAD.md` B2). Status: fixed in the water landing for the provider-fed ocean (round 5; re-cut opt-in in round 6, Bug water-13)._
 
 **Symptom (measured on Edge).** `globalWaterMask` on, enhanced ocean off, 50 km over San Francisco: WebGL water carries the classic wave and specular speckle, WebGPU water is a smooth gradient (2a 14.6 % against 10.7 %); the WebGL repeat moved 18.2 % between runs, the WebGPU one 1 pixel.
 
@@ -23723,7 +24025,7 @@ The same round restores base's all-land path (review N1): a one-byte all-land ma
 
 ## Bug water-11 - with enhanced ocean on from the first frame, WebGPU drew nothing until the enhanced pipelines compiled (Edge E-T, FND-4; 2026-10-23)
 
-*Source: the seat's Edge round 2 (`VERIFY_CALENHAD.md` B3). Status: fixed in the water landing (round 5).*
+_Source: the seat's Edge round 2 (`VERIFY_CALENHAD.md` B3). Status: fixed in the water landing (round 5)._
 
 **Symptom (measured on Edge).** The E-T water rig (enhanced HIGH, MSAA 4, `globalWaterMask`): AFTER WebGPU captured uniform black on both runs at frame 158, no error, no device loss, 5 pipelines pending, 210 pipeline-cache misses (BEFORE navy, 87).
 
@@ -23735,7 +24037,7 @@ The same round restores base's all-land path (review N1): a one-byte all-land ma
 
 ## Bug water-12 - the device census could not see the water masks it was asked to keep alive (Edge E-T, FND-7; 2026-10-23)
 
-*Source: the seat's Edge round 2 (`VERIFY_CALENHAD.md` B5). Status: fixed in the water landing (round 5).*
+_Source: the seat's Edge round 2 (`VERIFY_CALENHAD.md` B5). Status: fixed in the water landing (round 5)._
 
 **Symptom (measured on Edge).** On the AFTER WebGPU pages no water owner was seen, including `prefix:Globe wm_`, a texture label the census does wrap.
 
@@ -23747,7 +24049,7 @@ The same round restores base's all-land path (review N1): a one-byte all-land ma
 
 ## Bug water-13 - the round-5 parity ocean was a default move without its proof, popped at every tile-clock wrap and blurred above 64 degrees (review pass 5 B1, N1; 2026-10-23)
 
-*Source: water review pass 5 (Orodruin, REFUTED on B1); seat ruling R-2026-10-23-S8 (option 2). Status: fixed in the water landing (round 6).*
+_Source: water review pass 5 (Orodruin, REFUTED on B1); seat ruling R-2026-10-23-S8 (option 2). Status: fixed in the water landing (round 6)._
 
 **Symptom (from the code; no Edge rig could see the second and third).** (1) Round 5 put GlobeFS.glsl's classic waves and `fwidth(mask)` coast band in the default WebGPU variant, so the default ocean moved on every masked terrain (Cesium World Terrain included) without R-2026-10-22-3's three cells and performance leg (fetches per wave-shaded fragment: normal map 3 -> 8, water mask 1 -> 3). (2) The classic waves ran on `tile.time`, which wraps every 1777.8 s at a period their tap rates are not commensurate with, so the whole sea popped every 29.6 minutes of scene time (30 s at a 60x clock); every rig pins the wave epoch at 0 s. (3) Above about 64 degrees GLSL blends the texture coordinates to the flipped parameterisation, but the WGSL call site passed the unflipped derivatives (5.8x too large at 80 degrees), so the waves faded and blurred early there.
 
@@ -23757,7 +24059,7 @@ The same round restores base's all-land path (review N1): a one-byte all-land ma
 
 ## Bug water-14 - the opt-in parity ocean read blurred mip levels of the wave texture where WebGL reads level 0 (Edge water cell coast-50km 2a, FND-2; 2026-10-23)
 
-*Source: the seat's Edge round 4 on the round-6 tree (`water-landing-r4/AFTER/water-cells/coast-50km`), verifier Calenhad B3. Status: fixed in the water landing (round 7); the pixel effect is Edge round 5's cell 2a to measure.*
+_Source: the seat's Edge round 4 on the round-6 tree (`water-landing-r4/AFTER/water-cells/coast-50km`), verifier Calenhad B3. Status: fixed in the water landing (round 7); the pixel effect is Edge round 5's cell 2a to measure._
 
 **Symptom.** Cell 2a (WebGL against WebGPU, flags on, 50 km over San Francisco) read 2.2477 % at tolerance 16 against the pre-registered 1.0 %; BEFORE reads 0 %. The two ON PNGs are byte-identical to round 3's. Read from them: 20,714 of the 20,715 differing pixels lie inside the water (13,707 more than 32 px from the coast, 76 within 2 px of it), the mean channel difference is -1.4 / -1.8 / -2.2 (no bias), the water's luma mean and spread agree (180.97 / 19.49 WebGL, 180.67 / 19.43 WebGPU) and the two waters correlate at 0.94 per pixel: the same waves, sampled differently. The CPU twin (`globe-classic-ocean-default-parity.spec.mjs` I1) was green because its map is a continuous function read at the tap's coordinate.
 
@@ -23769,7 +24071,7 @@ The same round restores base's all-land path (review N1): a one-byte all-land ma
 
 ## Bug water-15 - every scene built the water facade and mirrored it per frame, read or not (Edge PF-3 E-D WebGL, FND-5; 2026-10-23)
 
-*Source: the seat's Edge round 4 (PF-3 E-D WebGL startup median 2293.6 -> 2528.5 ms at five interleaved runs, +10.2 %), verifier Calenhad B1. Status: the default-path work removed in the water landing (round 7), with the enhanced-ocean contract restored in round 8 (review pass 7); the startup re-measure is Edge round 5's.*
+_Source: the seat's Edge round 4 (PF-3 E-D WebGL startup median 2293.6 -> 2528.5 ms at five interleaved runs, +10.2 %), verifier Calenhad B1. Status: the default-path work removed in the water landing (round 7), with the enhanced-ocean contract restored in round 8 (review pass 7); the startup re-measure is Edge round 5's._
 
 **Symptom.** The default viewer's WebGL startup read slower on the water tree; WebGPU's did not (1653.4 -> 1650.4 ms).
 
@@ -23781,7 +24083,7 @@ The same round restores base's all-land path (review N1): a one-byte all-land ma
 
 ## Bug cloud-w2-9 - the march's sample phase moved the cloud's air-light range, and the orbital anchor needed its guard proved (W2 round 9, unit 3450; 2026-10-31)
 
-*Source: `NEW-CLOUD-W2-3450-ORBITAL-SEAM`, `NEW-CLOUD-W2-3450-SKY-HATCHING`, `NEW-CLOUD-W2-AERIAL-ORBITAL-ANCHOR` (ruling R-2026-10-30-M2, D1 physical); the round-8 review (Himling P7: B1, line 119, N1, N3, H1, N5). Status: seam closed on the physical anchor; hatching narrowed, still open.*
+_Source: `NEW-CLOUD-W2-3450-ORBITAL-SEAM`, `NEW-CLOUD-W2-3450-SKY-HATCHING`, `NEW-CLOUD-W2-AERIAL-ORBITAL-ANCHOR` (ruling R-2026-10-30-M2, D1 physical); the round-8 review (Himling P7: B1, line 119, N1, N3, H1, N5). Status: seam closed on the physical anchor; hatching narrowed, still open._
 
 **Premise correction.** The round-9 brief described main as carrying unit 3450 as cut; W3 had since replaced 3450's sky-view-LUT air light with Batch 1613's finite spectral air light (`CloudAirLight.wgsl`). Round 8's flat tint, swapped mix and half-texel horizon clamp have no subject on this tree.
 
@@ -23795,11 +24097,12 @@ The same round restores base's all-land path (review N1): a one-byte all-land ma
 
 ## Bug water-16 - a WebGPU globe material wrote hyperbolic depth into the log-depth frame, so tile skirts painted seams over their neighbours (Edge E-M-water; 2026-10-31)
 
-*Source: the seat's salvage-night Edge job (executor Eowyn), cell 2. Lane Almiel measured the mechanism in Node and fixed it. Row: `NEW-WATER-GLOBE-MATERIAL-WATER-MASK-TILE-EDGE-SEAMS`. Status: fixed. Edge acceptance PASSED 2026-10-31: E-M-water 1,573 -> 0 px more than 8 levels; receipt `F:/Dev/GH/cesium-webgpu-worker-archive/lanes-2026-10-30/watermask-seams/EDGE_RECEIPT_EOWYN_SEAMS.md`.*
+_Source: the seat's salvage-night Edge job (executor Eowyn), cell 2. Lane Almiel measured the mechanism in Node and fixed it. Row: `NEW-WATER-GLOBE-MATERIAL-WATER-MASK-TILE-EDGE-SEAMS`. Status: fixed. Edge acceptance PASSED 2026-10-31: E-M-water 1,573 -> 0 px more than 8 levels; receipt `F:/Dev/GH/cesium-webgpu-worker-archive/lanes-2026-10-30/watermask-seams/EDGE_RECEIPT_EOWYN_SEAMS.md`._
 
 **Symptom.** With the built-in `WaterMask` globe material (rig `globe-material-water-mask`, 50 km above San Francisco's coast, pitch -1.2), the WebGPU coast steps or breaks at horizontal and vertical tile edges, and WebGL is continuous. 1,573 px are more than 8 levels off (max 127), and the two runs are identical.
 
 **What the pixels say.** Node passes over the banked PNGs, by the lane and independently by reviewer Ailinel, found about 1,460 of the 1,573 off pixels in strips beside the tile edges.
+
 - The horizontal strip (rows 270-278) is 9 px tall.
 - The vertical strips (x about 182-196, 497-505, 832-835 and 847-852) are 2-15 px wide, wider farther from the screen centre as the projected vertical leans.
 - The other ~110 px are 1-2 px lines and specks.
@@ -23809,6 +24112,7 @@ Inside a strip the colour is constant along the direction a vertical line projec
 **Root cause.** `_getOrCreateMaterialPipeline` compiled one module per material type under `MATERIAL_APPLY | GLOBE_IMAGERY_REDUCED` and put it in both stages of the production descriptor, so the module lacked LOG_DEPTH (and GEODETIC_NORMAL). Run against HEAD's text, the production module for the same draw is compiled with defines 0x8000 (LOG_DEPTH), and the material module has no `@builtin(frag_depth)`. With the renderer-wide log depth on, the globe projection is the log-depth camera's near 0.1 m / far 1e10 m. The material globe therefore wrote hyperbolic z, in which a whole 1,000 m skirt sits within one f32 depth step of the neighbouring surface at 50-60 km. The skirt ties under `less-equal` and the later draw wins. In log depth the same gap is more than 1,000 steps. This is the z-tie that `NEW-COLLECTIONS-LOG-DEPTH` measured for billboards at 220 km. It is not a mask-sampling defect. Batch 1621 made it visible: the mask is the first globe-material content that changes sharply at a tile edge.
 
 **Fix.** The material pipelines are keyed by the production colour pipeline's define set (GEODETIC_NORMAL, LOG_DEPTH, GLOBE_IMAGERY_REDUCED). The material module is compiled from the production descriptor's own `defines` plus `MATERIAL_APPLY`, under the same ocean hi word, and cached per lo mask on the entry (`getMaterialShaderModule`, `WebGPUGlobeSurfaceShaders.ts`). A globe without a material is untouched. Spec: `globe-material-log-depth-module.spec.mjs` has four groups:
+
 - In 24 cells, the material module equals the production defines plus MATERIAL_APPLY and writes log depth when the production module does.
 - A log-depth flip rebuilds the pipeline.
 - naga validates the modules.
@@ -23817,6 +24121,7 @@ Inside a strip the colour is constant along the direction a vertical line projec
 Its four executed mutants are the fix made unreachable, the key without LOG_DEPTH, a module map that ignores the defines, and a module without the hi word.
 
 **Verified (Edge, 2026-10-31).** The seat's executor ran `probe-landing-cells.mjs --cells E-M-water --runs 2 --wait-pipelines` on the frozen patch.
+
 - WebGPU against WebGL, more than 8 levels: BEFORE (Batch 1623 engine) 1,573 px in 28 regions, max 127. AFTER 0 px, max 6, with only 11 isolated single pixels more than 2 levels off.
 - The five strip windows, BEFORE -> AFTER: 790 / 341 / 118 / 85 / 150 px -> 0 each. AFTER max deltas are 1 / 5 / 5 / 1 / 6.
 - 0 px run-to-run on both renderers and both arms.
@@ -23833,8 +24138,7 @@ Receipt: `F:/Dev/GH/cesium-webgpu-worker-archive/lanes-2026-10-30/watermask-seam
 
 **Symptom.** On the pinned whole-map rigs `default-2d-pinned` and `default-columbus-pinned` (CesiumViewer offline, clock pinned
 2026-06-21T18:00:00Z) WebGPU drew a rounded square of concentric rings at the map centre and a brighter base colour (day blue
-137 in 2D and 161 in Columbus View against 127), where WebGL draws a flat navy map: 87.230 % of pixels differ in 2D (max channel
-48) and 87.643 % in Columbus View (max 173). Deterministic run to run. Ledger row `NEW-2D-WEBGPU-CONCENTRIC-BANDING`.
+137 in 2D and 161 in Columbus View against 127), where WebGL draws a flat navy map: 87.230 % of pixels differ in 2D (max channel 48) and 87.643 % in Columbus View (max 173). Deterministic run to run. Ledger row `NEW-2D-WEBGPU-CONCENTRIC-BANDING`.
 
 **Diagnosis (probe-first).** The landing stage gained a `globeFragmentDebug` dial and the cells `E-2D-stages` / `E-CV-stages`
 (Batch 1634), which capture six WebGPU globe fragment terms against the plain WebGL frame. With `bypass-drape` WebGPU collapses
@@ -23864,10 +24168,9 @@ the same fade (`NEW-2D-WEBGPU-OCEAN-HIGHLIGHT-FADE`). Receipts:
 **Files modified.** `packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceTileUB.ts`, `WebGPUGlobeSurfaceCameraUB.ts`,
 `Tools/visual-regression/globe-ground-atmosphere-scene-mode-gate.spec.mjs`.
 
-
 ## Bug cloud-zero-coverage-1 - at zero cloud coverage the coverage gate ran `smoothstep` with both edges at 1.0, which WGSL leaves undefined (a source audit of the coverage gates against the WGSL `smoothstep` definition; 2026-11-13)
 
-*Status: fixed in source and pinned in Node. No render was captured, so the visible effect of the undefined result on a device is not measured here.*
+_Status: fixed in source and pinned in Node. No render was captured, so the visible effect of the undefined result on a device is not measured here._
 
 **Symptom.** With cloud coverage at zero (or negative, or small enough that the f32 threshold rounds to 1.0) the coverage threshold `1.0 - cloudEffectiveCoverage(coverage)` is exactly 1.0. Every coverage gate was `smoothstep(threshold, 1.0, noise)`, so both edges were equal. The WGSL specification leaves `smoothstep` with equal edges indeterminate ([WGSL §17.5.57](https://www.w3.org/TR/2026/CRD-WGSL-20261106/#smoothstep-builtin)), so the gate could return any value and a clear sky was not guaranteed to be empty. The moments bake already used a guarded helper; the render-time gates did not. The cheap fog cloud field in `VolumetricFog.wgsl` was not affected: `sampleCloudShadow` returns 1.0 for coverage at or below 1e-3, and above that the threshold is at most about 0.886, so its gate never had equal edges; it calls the helper so that every coverage gate reads the same.
 
@@ -23883,7 +24186,7 @@ the same fade (`NEW-2D-WEBGPU-OCEAN-HIGHLIGHT-FADE`). Receipts:
 
 ## Bug cloud-emit-family-1 - with cloud reconstruction on, the depth-emitting march was compiled from the active resources instead of the variant the fallback ladder drew with, so it could disagree with the cloud mask and shadow (a source audit of the emitting march request against the fallback ladder; 2026-11-13)
 
-*Status: fixed in source and pinned in Node. No render was captured, so the visible effect of the mismatch and of the fix on a device is not measured here; the browser cells for the reconstruction-on path are still owed.*
+_Status: fixed in source and pinned in Node. No render was captured, so the visible effect of the mismatch and of the fix on a device is not measured here; the browser cells for the reconstruction-on path are still owed._
 
 **Symptom.** Cloud reconstruction is opt-in (`setCloudReconstruction`). With it on, the half-resolution pass also writes a per-pixel cloud depth, and that needs its own march variant (the emitting variant, `CLOUD_MARCH_EMIT_RECONSTRUCTION`). Cloud march variants compile in the background, and `selectCloudMarchPipeline` draws the ordinary march with the best variant that is ready, falling down a ladder of simpler recipes, and publishes that recipe's module for the cloud mask and shadow pipelines. The emitting variant was requested separately, with the full feature set read from the active resources. A full-quality emitting variant that became ready before the full-quality ordinary variant therefore drew the visible half-resolution pass with a different recipe from the one the mask and shadow used, and could read weather-transition data that had not been prepared for that frame.
 
@@ -23899,7 +24202,7 @@ the same fade (`NEW-2D-WEBGPU-OCEAN-HIGHLIGHT-FADE`). Receipts:
 
 ## Bug water-17 - with the logarithmic depth buffer off, the FFT ocean wrote and decoded depth on its frustum slice's range while the globe wrote the camera's, so the surface vanished over near seabed tiles and the refraction read the seabed in front of the water (Edge E-FFT-column, 40 m; 2026-11-14)
 
-*Source: the seat's Edge water legs of 2026-11-13 (diagnosis `DIAG_DAGORLAD.md`); repaired by the water-ab lane's round 4. Status: repaired in the engine and pinned in Node; Edge acceptance owed.*
+_Source: the seat's Edge water legs of 2026-11-13 (diagnosis `DIAG_DAGORLAD.md`); repaired by the water-ab lane's round 4. Status: repaired in the engine and pinned in Node; Edge acceptance owed._
 
 **Symptom.** Cell `E-FFT-column` at 40 m with log depth off: with `depthTestAgainstTerrain` rows 268-719 lost the ocean and the
 seabed tiles showed; on the default page the refraction read the seabed in front of the water (translucent fallback). After the
@@ -23933,7 +24236,7 @@ ocean its early depth rejection.
 
 ## Bug water-18 - the FFT ocean's refraction stage took the globe's own sea surface for a seabed wherever the globe keeps its sea (Edge probe-fft-ocean, nadir; 2026-11-14)
 
-*Source: the seat's Edge water legs of 2026-11-13 (diagnosis `DIAG_SARNGEBIR.md`); repaired by the water-ab lane's round 4. Status: repaired in the engine and pinned in Node; Edge acceptance owed.*
+_Source: the seat's Edge water legs of 2026-11-13 (diagnosis `DIAG_SARNGEBIR.md`); repaired by the water-ab lane's round 4. Status: repaired in the engine and pinned in Node; Edge acceptance owed._
 
 **Symptom.** On `probe-fft-ocean` at nadir, 600 m, classic globe: crests showed the globe through a near-clear column and troughs
 the translucent fallback, with hard edges on the h = 0 contour (46.58 % of the frame in the light class). The globe-hidden frame
@@ -24033,7 +24336,7 @@ browser is not measured.
 
 ## Bug water-19 - the dive gate read the water mask only from the tiles drawn this frame, so under a camera pitched forward it found no tile and answered by the 110 m band (Edge E-DG-bluff-idle and E-DG-bluff-diving, rows L10 and L11; 2026-11-14)
 
-*Source: the seat's third Edge water sitting of 2026-11-14 (diagnosis `DIAG_EMYNMUIL.md` D6); repaired by the water-ab lane's round 4b, and the tile it reads made the height's own by round 4d (review pass 7b, B1). Status: repaired in the engine and pinned in Node; Edge acceptance owed.*
+_Source: the seat's third Edge water sitting of 2026-11-14 (diagnosis `DIAG_EMYNMUIL.md` D6); repaired by the water-ab lane's round 4b, and the tile it reads made the height's own by round 4d (review pass 7b, B1). Status: repaired in the engine and pinned in Node; Edge acceptance owed._
 
 **Symptom.** Over a plateau 34 m above the geoid sea, global water mask on, FFT ocean off, the dive gate allowed what the batch's
 sea-level band refuses, on WebGL and WebGPU alike: bluff-idle allowed the dive over the plateau and read [allow, allow] on its
@@ -24130,7 +24433,7 @@ globe hidden the gate still reads its tiles while `Scene.getHeight` skips it.
 
 ## Bug cloud-b3-warmup-normals - the globe warm-up stopped pre-compiling the 32-byte normals layout for a terrain provider that reports no vertex normals (review of the cloud integration batch; 2026-11-14)
 
-*Status: fixed in source and pinned in Node. No browser run here; the first-frame readiness cell is owed.*
+_Status: fixed in source and pinned in Node. No browser run here; the first-frame readiness cell is owed._
 
 **Root cause.** `warmDefaultGlobePipelines` skipped every normals variant when the scene's `terrainProvider.hasVertexNormals` was false (the default `EllipsoidTerrainProvider` included), but `TerrainFillMesh` builds the normals encoding for the fill tiles of every provider from level 4 down, so a zoomed-in first view or a fly-in compiled that pipeline on demand and held `renderReady` false.
 
@@ -24142,7 +24445,7 @@ globe hidden the gate still reads its tiles while `Scene.getHeight` skips it.
 
 ## Bug cloud-b3-weather-slice-cost - with default dials a weather slice change packed typed material and compared the whole plane per element on the main thread (review of the cloud integration batch; 2026-11-14)
 
-*Status: fixed in source and pinned in Node. The slice-change Edge cell is owed (no kit reader exists for it).*
+_Status: fixed in source and pinned in Node. The slice-change Edge cell is owed (no kit reader exists for it)._
 
 **Root cause.** The packer ran the typed-material pass for every field that carries a cloud type, and `WeatherProvider` searched its slices for equal content with `Uint8Array.every` over the whole plane, keeping the old content version on a match. The review measured 61-86 ms per slice change against 13.5-27 ms at the base, and no upload or temporal reset on an equal slice.
 
@@ -24154,7 +24457,7 @@ globe hidden the gate still reads its tiles while `Scene.getHeight` skips it.
 
 ## Bug cloud-b3-binding31-budget - a capped pooled-device budget left the cloud material binding 31 null (review of the cloud integration batch; 2026-11-14)
 
-*Status: fixed in source and pinned in Node; the two-context Edge cell is owed.*
+_Status: fixed in source and pinned in Node; the two-context Edge cell is owed._
 
 **Root cause.** The 160-byte neutral material buffer that binding 31 always holds was reserved through the refusable producer budget; when a budget owner had filled the cap the reservation was refused, the buffer stayed null and the renderer bound null at 31 for the cache's life, although every dial of that context was default.
 
@@ -24166,7 +24469,7 @@ globe hidden the gate still reads its tiles while `Scene.getHeight` skips it.
 
 ## Bug cloud-b3-formed-route-inputs - the formed spatial-proxy route kept its input copies charged after a refusal (review of the cloud integration batch; 2026-11-14)
 
-*Status: fixed in source and pinned in Node. Default-off library (part c).*
+_Status: fixed in source and pinned in Node. Default-off library (part c)._
 
 **Root cause.** `CloudSpatialProxyRootAdapter.prepareCurrent` acquired the proxy input copies (and enabled the device work budget) before the formed refusals, and `deactivateCurrent` returned early when no frame had been selected and no reader remained, skipping `inputs.deactivate()`. A formed request the plan could not serve drew nothing while its inputs stayed charged. Separately, the renderer's static import of the density moments evaluated the formed owner and its chain in every WebGPU session.
 
@@ -24178,8 +24481,8 @@ globe hidden the gate still reads its tiles while `Scene.getHeight` skips it.
 
 ## Bug terrain-debug-1 - no terrain debug view ever drew in a Chromium browser: the debug module used `@builtin(primitive_index)` without its extension, and the device was never asked for the feature (the kit's Edge debug-view leg; 2026-11-15)
 
-*Source: the kit lane's first Edge run of the frame-by-frame leg under the terrain debug views (this machine, NVIDIA Pascal, on
-main's build and on the water batch's). Status: repaired in the engine and pinned in Node; Edge acceptance owed.*
+_Source: the kit lane's first Edge run of the frame-by-frame leg under the terrain debug views (this machine, NVIDIA Pascal, on
+main's build and on the water batch's). Status: repaired in the engine and pinned in Node; Edge acceptance owed._
 
 **Symptom.** With `scene.debugShowTerrainLOD`, `debugShowTriangulation` or `debugShowTerrainNormals` on, a land frame equalled the
 frame with the view off, and the console carried `Shader "GlobeTerrain shader (debug variants, defines=0x8000, hi=0x42)"
@@ -24189,6 +24492,7 @@ pipeline was in the cache, and `scene.triangulationDebugSupported` read true.
 **Root cause.** `@builtin(primitive_index)` belongs to the optional WebGPU feature `primitive-index` (WGSL enable-extension
 `primitive_index`): a module may use it only on a device created with the feature and only after `enable primitive_index;`, which
 like every directive precedes all declarations. Chromium shipped it so in Chrome 142. The engine treated it as core WGSL:
+
 1. `WebGPUGlobeSurfaceShaders.ts` `getDebugFragmentShaderModule` built ONE module hosting all three debug entry points, with
    `fragmentDebugTri` reading the builtin and no directive, so the module failed to compile on every Chromium device and took the
    LOD and normal views down with it; the pipeline selector then fell back to the production pipeline.
@@ -24257,7 +24561,7 @@ the feature, rejected by the cache, compiling, drawing, switched off while the f
 turns translucent, drawing while the tile gains imagery overdraw passes and switched off), every frame against the same globe's
 frames without a view (the commands, the deferred-pass count and the null return among them), plus a table of every effect a
 debug pipeline could leave behind (the stamp, the resolved and failed notes, the lid mark and record, its fallback and pending
-fields, failure memos, frame requests, shared keys), asserted in one loop. Mutants R3-*, T-* and R4-NULL.
+fields, failure memos, frame requests, shared keys), asserted in one loop. Mutants R3-_, T-_ and R4-NULL.
 
 **What it leaves.** Whether this adapter reports `primitive-index` decides the triangulation view on Edge; the LOD and normal views
 do not depend on it. The WebGL backend has none of the three views. `WebGPUContext.hasFeature()` and the flags derived from it are

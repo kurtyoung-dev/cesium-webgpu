@@ -444,6 +444,14 @@ function updateAndQueueCommands(
     const castShadows = ShadowMode.castShadows(primitive.shadows);
     const receiveShadows = ShadowMode.receiveShadows(primitive.shadows);
     const colorLength = colorCommands.length;
+    if (colorLength > 0 && defined(colorCommands[0]?._webgpuShaderType)) {
+      const pfr = frameState.context.getFeatureRenderer(
+        FeatureRendererKey.PRIMITIVE,
+      );
+      if (pfr?.areAllInstancesHidden?.(primitive)) {
+        return;
+      }
+    }
 
     let factor = twoPasses ? 2 : 1;
     factor *= defined(primitive._depthFailAppearance) ? 2 : 1;

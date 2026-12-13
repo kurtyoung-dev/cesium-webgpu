@@ -6,6 +6,8 @@
 //   outlineColor:  vec4<f32>  — border outline color
 //   outlineWidth:  f32        — outline width in pixels on each side
 
+override OVR_NEAR_DEPTH_NDC: f32 = 0.0;
+
 struct CameraUniforms {
     mvpRelativeToEye: mat4x4<f32>,
     encodedCameraHigh: vec3<f32>,
@@ -118,6 +120,7 @@ fn fromScreenSpace(screen: vec2<f32>, depth: f32, w: f32,
 
 @vertex
 fn vertexMain(input: VertexInput) -> VertexOutput {
+  _ = OVR_NEAR_DEPTH_NDC;
   var output: VertexOutput;
 
   let lineWidth = input.startPosHighAndWidth.w;
@@ -197,18 +200,18 @@ fn vertexMain(input: VertexInput) -> VertexOutput {
   // sentinel remains distinguishable.
   let disableRawDP = input.perInstanceFlags.x;
   if (disableRawDP < 0.0) {
-    finalPos.z = finalPos.w;
+    finalPos.z = finalPos.w * OVR_NEAR_DEPTH_NDC;
   } else if (disableRawDP != 0.0) {
     let disableDepthSqDP = disableRawDP * disableRawDP;
     if (camDistSq < disableDepthSqDP) {
-      finalPos.z = finalPos.w;
+      finalPos.z = finalPos.w * OVR_NEAR_DEPTH_NDC;
     }
   } else if (camera.minimumDisableDepthTestDistance != 0.0) {
     let frameMinSqDP =
       camera.minimumDisableDepthTestDistance *
       camera.minimumDisableDepthTestDistance;
     if (camDistSq < frameMinSqDP) {
-      finalPos.z = finalPos.w;
+      finalPos.z = finalPos.w * OVR_NEAR_DEPTH_NDC;
     }
   }
   //>>endif

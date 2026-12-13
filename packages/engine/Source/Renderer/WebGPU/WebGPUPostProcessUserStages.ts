@@ -15,6 +15,8 @@ import {
   getLibraryStageKey,
   type LibraryStageFrameContext,
 } from "./WebGPULibraryPostProcessStage.js";
+import { requestCachedPostProcessGlslTranspile } from "./WebGPUGlslTranspileAdapter.js";
+import { resolveStageSelectionState } from "./WebGPUPostProcessSelectedPass.js";
 import type { PostProcessCache } from "./WebGPUPostProcessCache.js";
 
 // True when the live user-stage list differs element-wise, by identity, from
@@ -95,7 +97,9 @@ export function syncUserPostProcessStages(
         | { name?: string; uniforms?: Record<string, unknown> }
         | null
         | undefined;
-      if (!stage) continue;
+      if (!stage) {
+        continue;
+      }
       // Skip the upstream DoF composite: it is intercepted and routed through
       // `pipeline.addDepthOfField` above. Counting it as a GLSL-only stage
       // would fire a misleading warning and suggest the user supply a WGSL
@@ -142,7 +146,9 @@ export function syncUserPostProcessStages(
         ]);
         const userUniforms: Record<string, number | number[]> = {};
         for (const k in u) {
-          if (reservedKeys.has(k)) continue;
+          if (reservedKeys.has(k)) {
+            continue;
+          }
           const v = u[k];
           if (typeof v === "number") {
             userUniforms[k] = v;
@@ -164,7 +170,80 @@ export function syncUserPostProcessStages(
           numberOfPasses,
         );
       } else {
-        glslOnlyCount++;
+        const u = (stage.uniforms ?? {}) as Record<string, unknown>;
+        const rawGlsl =
+          (stage as { _fragmentShader?: string; fragmentShader?: string })
+            ._fragmentShader ??
+          (stage as { fragmentShader?: string }).fragmentShader;
+        const optIn =
+          u.webgpuAutoTranspile === true ||
+          (scene as { _webgpuAutoTranspileGlsl?: boolean })
+            ?._webgpuAutoTranspileGlsl === true;
+        if (optIn && typeof rawGlsl === "string" && rawGlsl.length > 0) {
+          const packedUniforms: Record<string, number | number[]> = {};
+          for (const k of Object.keys(u)) {
+            if (k === "webgpuAutoTranspile") {
+              continue;
+            }
+            const v = u[k];
+            if (typeof v === "number") {
+              packedUniforms[k] = v;
+            } else if (
+              Array.isArray(v) &&
+              v.every((x) => typeof x === "number")
+            ) {
+              packedUniforms[k] = v as number[];
+            } else if (v && typeof v === "object") {
+              const o = v as Record<string, unknown>;
+              if (
+                typeof o.red === "number" &&
+                typeof o.green === "number" &&
+                typeof o.blue === "number"
+              ) {
+                packedUniforms[k] = [
+                  o.red,
+                  o.green,
+                  o.blue,
+                  typeof o.alpha === "number" ? o.alpha : 1.0,
+                ];
+              } else if (typeof o.x === "number" && typeof o.y === "number") {
+                if (typeof o.z === "number") {
+                  packedUniforms[k] =
+                    typeof o.w === "number"
+                      ? [o.x, o.y, o.z, o.w]
+                      : [o.x, o.y, o.z];
+                } else {
+                  packedUniforms[k] = [o.x, o.y];
+                }
+              }
+            }
+          }
+          const transpile = requestCachedPostProcessGlslTranspile(
+            rawGlsl,
+            Object.keys(packedUniforms),
+            () => {
+              cache._userStagesBuilt = false;
+            },
+          );
+          if (transpile.status === "ready" && transpile.wgsl) {
+            const schema =
+              Object.keys(transpile.uniformSchema).length > 0
+                ? transpile.uniformSchema
+                : undefined;
+            pipeline.addUserWGSLStage(
+              device,
+              canvasFormat,
+              stage.name ?? "user-glsl-transpiled",
+              transpile.wgsl,
+              packedUniforms,
+              schema,
+            );
+          } else if (transpile.status === "failed") {
+            glslOnlyCount++;
+          }
+        } else {
+          glslOnlyCount++;
+        }
       }
     }
     cache._userStagesBuilt = true;
@@ -242,7 +321,9 @@ function resolveSilhouetteEdgeUniforms(
   node: unknown,
 ): Record<string, unknown> | null {
   const stage = node as StageNodeLike | null | undefined;
-  if (!stage || typeof stage !== "object") return null;
+  if (!stage || typeof stage !== "object") {
+    return null;
+  }
   const u = stage.uniforms;
   if (
     u &&
@@ -255,7 +336,9 @@ function resolveSilhouetteEdgeUniforms(
   if (Array.isArray(children)) {
     for (const child of children) {
       const found = resolveSilhouetteEdgeUniforms(child);
-      if (found !== null) return found;
+      if (found !== null) {
+        return found;
+      }
     }
   }
   return null;
@@ -276,7 +359,9 @@ function syncInterceptedLibraryStages(
   userStages: unknown[] | undefined,
   scene?: CesiumScene,
 ): void {
-  if (!Array.isArray(userStages) || userStages.length === 0) return;
+  if (!Array.isArray(userStages) || userStages.length === 0) {
+    return;
+  }
   const fs = (
     scene as unknown as {
       frameState?: { frameNumber?: number; pixelRatio?: number };
@@ -292,9 +377,13 @@ function syncInterceptedLibraryStages(
       | { name?: string; enabled?: boolean; uniforms?: Record<string, unknown> }
       | null
       | undefined;
-    if (!stage || typeof stage.name !== "string") continue;
+    if (!stage || typeof stage.name !== "string") {
+      continue;
+    }
     const key = getLibraryStageKey(stage.name);
-    if (key === null) continue;
+    if (key === null) {
+      continue;
+    }
     if (key === "lensFlare" && !lensFlareComputed) {
       // Compute the czm_* sun/earth screen state the WebGL LensFlare
       // shader reads from built-in uniforms. Once per frame is enough
@@ -318,11 +407,21 @@ function syncInterceptedLibraryStages(
         uniforms = resolved;
       }
     }
+    let stageFrame = frame;
+    if (key === "edgeDetection" || key === "silhouette") {
+      const sel = resolveStageSelectionState(s as never);
+      stageFrame = {
+        ...frame,
+        selectionMode: sel.mode,
+        selectedCount: sel.count,
+        selectedPickColors: sel.pickColors,
+      };
+    }
     pipeline.syncLibraryStage(
       stage.name,
       stage.enabled !== false,
       uniforms,
-      frame,
+      stageFrame,
     );
   }
 }
@@ -367,7 +466,9 @@ function computeLensFlareFrameContext(
         cameraPosition?: { x: number; y: number; z: number };
       }
     | undefined;
-  if (!us?.viewProjection || !us.view || !us.projection) return;
+  if (!us?.viewProjection || !us.view || !us.projection) {
+    return;
+  }
   const vp = us.viewProjection;
   const view = us.view;
   const proj = us.projection;

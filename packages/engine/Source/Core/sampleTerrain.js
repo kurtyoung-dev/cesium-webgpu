@@ -223,6 +223,52 @@ function interpolateAndAssignHeight(position, terrainData, rectangle) {
   return true;
 }
 
+function interpolatePositions(
+  tilePositions,
+  terrainData,
+  rectangle,
+  assignEvenIfIncomplete,
+) {
+  const count = tilePositions.length;
+  if (
+    count >= 16 &&
+    typeof terrainData.interpolateHeightsBatch === "function"
+  ) {
+    const lons = new Float64Array(count);
+    const lats = new Float64Array(count);
+    for (let i = 0; i < count; ++i) {
+      lons[i] = tilePositions[i].longitude;
+      lats[i] = tilePositions[i].latitude;
+    }
+    const heights = terrainData.interpolateHeightsBatch(rectangle, lons, lats);
+    let allFinite = true;
+    for (let i = 0; i < count; ++i) {
+      const h = heights[i];
+      if (Number.isFinite(h)) {
+        tilePositions[i].height = h;
+      } else {
+        allFinite = false;
+        if (!assignEvenIfIncomplete) {
+          break;
+        }
+      }
+    }
+    return allFinite;
+  }
+
+  for (let i = 0; i < count; ++i) {
+    const isHeightAssigned = interpolateAndAssignHeight(
+      tilePositions[i],
+      terrainData,
+      rectangle,
+    );
+    if (!isHeightAssigned && !assignEvenIfIncomplete) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function createInterpolateFunction(tileRequest) {
   const tilePositions = tileRequest.positions;
   const rectangle = tileRequest.tilingScheme.tileXYToRectangle(
@@ -231,24 +277,14 @@ function createInterpolateFunction(tileRequest) {
     tileRequest.level,
   );
   return function (terrainData) {
-    let isMeshRequired = false;
-    for (let i = 0; i < tilePositions.length; ++i) {
-      const position = tilePositions[i];
-      const isHeightAssigned = interpolateAndAssignHeight(
-        position,
-        terrainData,
-        rectangle,
-      );
-      // we've found a position which returned undefined - hinting to us
-      //  that we probably need to create a mesh for this terrain data.
-      // so break out of this loop and create the mesh - then we'll interpolate all the heights again
-      if (!isHeightAssigned) {
-        isMeshRequired = true;
-        break;
-      }
-    }
+    const allAssigned = interpolatePositions(
+      tilePositions,
+      terrainData,
+      rectangle,
+      false,
+    );
 
-    if (!isMeshRequired) {
+    if (allAssigned) {
       // all position heights were interpolated - we don't need the mesh
       return Promise.resolve();
     }
@@ -268,11 +304,7 @@ function createInterpolateFunction(tileRequest) {
       .then(function () {
         // mesh has been created - so go through every position (maybe again)
         //  and re-interpolate the heights - presumably using the mesh this time
-        for (let i = 0; i < tilePositions.length; ++i) {
-          const position = tilePositions[i];
-          // if it doesn't work this time - that's fine, we tried.
-          interpolateAndAssignHeight(position, terrainData, rectangle);
-        }
+        interpolatePositions(tilePositions, terrainData, rectangle, true);
       });
   };
 }

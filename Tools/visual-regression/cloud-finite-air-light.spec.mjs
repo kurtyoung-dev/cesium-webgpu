@@ -411,6 +411,8 @@ test("R-12 contract: the selected march hands the physical composite the visible
   );
 });
 
+import { readCloudRendererFamilySourceSync } from "./lib/cloud-renderer-family-source.mjs";
+
 test("the published LUT parameters are read through the manager's public accessor, never its private record", () => {
   const params = new Float32Array(24);
   // A manager that exposes only the private resource record publishes nothing.
@@ -433,13 +435,7 @@ test("the published LUT parameters are read through the manager's public accesso
   ]) {
     assert.equal(readPublishedAtmosphereParams(context), undefined);
   }
-  const renderer = fs.readFileSync(
-    path.join(
-      root,
-      "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
-    ),
-    "utf8",
-  );
+  const renderer = readCloudRendererFamilySourceSync();
   assert.doesNotMatch(renderer, /_atmosphereLutResources/);
   assert.match(renderer, /readPublishedAtmosphereParams\(context\)/);
 });

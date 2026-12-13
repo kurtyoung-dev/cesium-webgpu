@@ -356,6 +356,8 @@ class WebGPUDrawCommand {
   visibilityMask: number;
   /** Whether this is transmissive geometry (glass, water). Default false. */
   isTransmissive: boolean;
+  /** See WebGPUDrawCommandOptions.isTransmissive; silhouette commands drawn after owner surfaces. */
+  _drawsAfterOwnerSurfaces?: boolean;
   /** See WebGPUDrawCommandOptions.pipelineWritesDepth. */
   pipelineWritesDepth?: boolean;
   owner?: WebGPUCommandOwner;
@@ -770,6 +772,8 @@ class WebGPUDrawCommand {
       firstVertex: this.firstVertex,
       firstIndex: this.firstIndex,
       firstInstance: this.firstInstance,
+      drawIndirectBuffer: this.drawIndirectBuffer,
+      drawIndirectOffset: this.drawIndirectOffset,
       pass: this.pass,
       owner: this.owner,
       boundingVolume: this.boundingVolume,
@@ -790,6 +794,8 @@ class WebGPUDrawCommand {
       isTransmissive: this.isTransmissive,
       pipelineWritesDepth: this.pipelineWritesDepth,
       renderState: this.renderState,
+      depthForTranslucentClassification: this.depthForTranslucentClassification,
+      classificationDepthPipeline: this.classificationDepthPipeline,
       _isOceanSurface: this._isOceanSurface,
     });
   }

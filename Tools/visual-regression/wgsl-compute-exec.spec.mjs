@@ -330,3 +330,76 @@ test("MUTANT: an entry-point subset that is never applied goes red", async () =>
   ]);
   assert.throws(() => checkExtended(exec), /unsupported module var/);
 });
+
+const STORAGE_ATOMIC_WGSL = `
+struct Counter {
+  count: atomic<u32>,
+};
+struct Item {
+  value: f32,
+  tag: u32,
+  _pad0: u32,
+  _pad1: u32,
+};
+struct ItemList {
+  items: array<Item>,
+};
+@group(0) @binding(0) var<storage, read> src: ItemList;
+@group(0) @binding(1) var<storage, read_write> counter: Counter;
+@group(0) @binding(2) var<storage, read_write> dst: ItemList;
+@group(0) @binding(3) var outTex: texture_storage_2d<rgba8unorm, write>;
+
+@compute @workgroup_size(4)
+fn compact(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let item = src.items[gid.x];
+  if (item.value > 0.0) {
+    let slot = atomicAdd(&counter.count, 1u);
+    dst.items[slot] = item;
+  }
+  if (gid.x == 0u) {
+    textureStore(outTex, vec2<i32>(0, 0), vec4<f32>(0.25, 0.5, 1.0, 2.0));
+  }
+}
+`;
+
+test("storage buffers, atomicAdd compaction, rgba8unorm clamping, and fail-closed non-atomic address-of", () => {
+  const srcBytes = new ArrayBuffer(4 * 16);
+  const srcDv = new DataView(srcBytes);
+  for (let i = 0; i < 4; i++) {
+    srcDv.setFloat32(i * 16, i % 2 === 0 ? i + 1.5 : -1.0, true);
+    srcDv.setUint32(i * 16 + 4, 100 + i, true);
+  }
+  const cntBytes = new Uint8Array(4);
+  const dstBytes = new Uint8Array(4 * 16);
+  const outTex = { width: 1, height: 1, format: "rgba8unorm", data: null };
+  REAL.compileComputeModule(STORAGE_ATOMIC_WGSL).dispatch(
+    "compact",
+    {
+      0: { bytes: new Uint8Array(srcBytes) },
+      1: { bytes: cntBytes },
+      2: { bytes: dstBytes },
+      3: outTex,
+    },
+    [1, 1, 1],
+  );
+  assert.equal(new Uint32Array(cntBytes.buffer)[0], 2);
+  const dstDv = new DataView(dstBytes.buffer);
+  assert.equal(dstDv.getUint32(4, true), 100);
+  assert.equal(dstDv.getUint32(20, true), 102);
+  assert.deepEqual(
+    [...outTex.data.map((v) => Math.round(v * 255))],
+    [64, 128, 255, 255],
+  );
+
+  assert.throws(
+    () =>
+      REAL.compileComputeModule(`
+        @compute @workgroup_size(1)
+        fn bad(@builtin(global_invocation_id) gid: vec3<u32>) {
+          var x: u32 = gid.x;
+          let p = &x;
+        }
+      `),
+    /pointers are unsupported/,
+  );
+});

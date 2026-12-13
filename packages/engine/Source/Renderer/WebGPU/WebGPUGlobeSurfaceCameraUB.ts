@@ -30,12 +30,11 @@
  * @module WebGPUGlobeSurfaceCameraUB
  */
 
-// The celestial-reflection control law, shared with the FFT ocean. Same
-// direction of import as `isUndergroundVisible` above, and for the same
-// reason: the law is backend-neutral and belongs where both oceans can reach
-// it, not duplicated into the packer.
-import { Cartographic } from "@cesium/core";
+// The celestial-reflection control law, shared with the FFT ocean. The law is
+// backend-neutral and belongs where both oceans can reach it, not duplicated
+// into the packer.
 import { resolveCelestialWaterTail } from "../../Scene/CelestialWaterReflection.js";
+import { resolveGlobeSurfaceWeathering } from "../../Scene/GlobeSurfaceWeathering.js";
 import { m4Values } from "./webgpuTypeHelpers.js";
 import { assertCameraRTERoundTrip } from "./WebGPURTEAssertions.js";
 import { recordLogDepthEncoder } from "./WebGPULogDepth.js";
@@ -56,22 +55,6 @@ import {
   type WaterCameraControlSource,
   type WaterCameraLanes,
 } from "./WebGPUGlobeSurfaceWaterUB.js";
-// Explicit re-exports rather than `export { ... } from` so line-anchored import
-// scanners in Node bundler harnesses resolve every binding cleanly.
-export {
-  OCEAN_GROUP_REPEATS,
-  resolveWaterCameraControls,
-  resolveWaterCameraLanes,
-  shouldRetainSubmergedOceanSkirts,
-  WATER_CAMERA_TAIL_FLOATS,
-  writeWaterCameraTail,
-};
-export type { WaterCameraControls, WaterCameraControlSource, WaterCameraLanes };
-// The shared cloud-shadow RTE frame owner.
-import {
-  type CloudShadowFrame,
-  writeCloudShadowViewProjectionRelativeToEye,
-} from "./WebGPUCloudShadowFrame.js";
 import {
   computeModifiedModelView,
   logDebugTileCenter3D,
@@ -80,29 +63,30 @@ import {
   packMeshScaleAndBias,
   packTileRectangleAndPlanarMode,
   packUndergroundTranslucencyAndHdr,
+  preparePlanarAndModifiedView,
   resolveGlobeEllipsoid,
   splitCenter3DFloat64,
   stashGlobeLogDepthEncode,
   writeUniformSlice,
 } from "./WebGPUGlobeSurfaceCameraBlocksUB.js";
-export { computeModifiedModelView, writeUniformSlice };
-
-// Scratch state for the SCENE2D / COLUMBUS_VIEW / MORPHING projected
-// tile-rectangle math. Mirrors the WebGL packer's scratch instances in
-// `GlobeSurfaceTileProviderRendering.js:1139-1164`. The packer is single-
-// threaded per-frame, so reusing module-level scratch is safe and avoids
-// per-tile allocations.
-const swCarto = new Cartographic();
-const neCarto = new Cartographic();
-const swProj = { x: 0, y: 0, z: 0 } as { x: number; y: number; z: number };
-const neProj = { x: 0, y: 0, z: 0 } as { x: number; y: number; z: number };
-const projectedTileRect = { x: 0, y: 0, z: 0, w: 0 } as {
-  x: number;
-  y: number;
-  z: number;
-  w: number;
+// Explicit re-exports rather than `export { ... } from` so line-anchored import
+// scanners in Node bundler harnesses resolve every binding cleanly.
+export {
+  computeModifiedModelView,
+  OCEAN_GROUP_REPEATS,
+  resolveWaterCameraControls,
+  resolveWaterCameraLanes,
+  shouldRetainSubmergedOceanSkirts,
+  WATER_CAMERA_TAIL_FLOATS,
+  writeUniformSlice,
+  writeWaterCameraTail,
 };
-const rtc2D = { x: 0, y: 0, z: 0 } as { x: number; y: number; z: number };
+export type { WaterCameraControls, WaterCameraControlSource, WaterCameraLanes };
+// The shared cloud-shadow RTE frame owner.
+import {
+  type CloudShadowFrame,
+  writeCloudShadowViewProjectionRelativeToEye,
+} from "./WebGPUCloudShadowFrame.js";
 
 /**
  * Width of the celestial-water tail, in floats: three vec4 lanes.
@@ -214,6 +198,20 @@ export function writeEyeCartographicTail(
 export interface CameraUBHost {
   readonly _cameraUniformData: Float32Array;
   readonly _cameraMvpScratch: Float64Array;
+  readonly _tileUniformSlotPool?: {
+    readonly generation?: number;
+    writeCameraSlot?(
+      slotKey: string,
+      data: Float32Array,
+      byteSize: number,
+    ): { buffer: GPUBuffer; offset: number; size: number };
+    writeTileSlot?(
+      slotKey: string,
+      data: Float32Array,
+      byteSize: number,
+    ): { buffer: GPUBuffer; offset: number; size: number };
+    flush?(): void;
+  } | null;
   _diagShouldLog(): boolean;
   _getOceanTransitionDeficit?(): number;
 }
@@ -227,6 +225,7 @@ export function createCameraUniformBuffer(
   mesh: CesiumTerrainMesh,
   frameState?: CesiumFrameState,
   tile?: { level: number; x: number; y: number; rectangle: CesiumRectangle },
+  slotKey?: string,
 ): { buffer: GPUBuffer; offset: number; size: number } {
   const data = host._cameraUniformData;
   let offset = 0;
@@ -239,116 +238,20 @@ export function createCameraUniformBuffer(
   const waterControls = waterLanes.controls;
   const { ellipsoid, ellipsoidInverseRadii } =
     resolveGlobeEllipsoid(tileProvider);
-
-  // Projected-rectangle setup for SCENE2D / COLUMBUS_VIEW / MORPHING. Mirrors
-  // upstream WebGL's `GlobeSurfaceTileProviderRendering.js:1139-1164`. Outside
-  // SCENE3D the planar vertex path operates on projected meters, not raw
-  // radians, so both the `tileRectangle` uniform and the `rtc` used by
-  // `modifiedModelView` have to be in projected space. Otherwise the vertex
-  // shader's
-  //   `lon = mix(west, east, st.x); lat = mix(south, north, yFrac);`
-  // produces radians in [-π, π] where the projection × modelView matrix
-  // expects meters (millions of units), every planar vertex collapses to ~0 in
-  // clip space, and the globe disappears.
-  //
-  // SceneMode constants: MORPHING=0, COLUMBUS_VIEW=1, SCENE2D=2, SCENE3D=3.
   const sceneMode = frameState?.mode ?? 3;
-  const isPlanarMode = sceneMode !== 3; // true for MORPHING / CV / 2D
-  const useRTCShift = sceneMode === 1 || sceneMode === 2; // CV or 2D
-  const mapProjection = frameState?.mapProjection as
-    | {
-        project: (
-          c: Cartographic,
-          result?: { x: number; y: number; z: number },
-        ) => { x: number; y: number; z: number };
-      }
-    | undefined;
-  const tileRect = tile?.rectangle;
-  let usePlanarMv = false; // whether modifiedView should use rtc2D instead of ECEF center
-  if (isPlanarMode && mapProjection && tileRect) {
-    swCarto.longitude = tileRect.west;
-    swCarto.latitude = tileRect.south;
-    swCarto.height = 0;
-    neCarto.longitude = tileRect.east;
-    neCarto.latitude = tileRect.north;
-    neCarto.height = 0;
-    mapProjection.project(swCarto, swProj);
-    mapProjection.project(neCarto, neProj);
-
-    projectedTileRect.x = swProj.x;
-    projectedTileRect.y = swProj.y;
-    projectedTileRect.z = neProj.x;
-    projectedTileRect.w = neProj.y;
-
-    if (useRTCShift) {
-      // rtc.x = 0 (height axis is X in planar earth convention).
-      // rtc.y/z = projected tile center, then shift rect to be relative.
-      rtc2D.x = 0;
-      rtc2D.y = (projectedTileRect.z + projectedTileRect.x) * 0.5;
-      rtc2D.z = (projectedTileRect.w + projectedTileRect.y) * 0.5;
-      projectedTileRect.x -= rtc2D.y;
-      projectedTileRect.y -= rtc2D.z;
-      projectedTileRect.z -= rtc2D.y;
-      projectedTileRect.w -= rtc2D.z;
-      usePlanarMv = true;
-    }
-  }
+  const planarState = preparePlanarAndModifiedView(
+    uniformState,
+    mesh,
+    frameState,
+    tile,
+  );
+  const modifiedView = planarState.modifiedView;
 
   // mvpRelativeToEye (mat4x4, 16 floats)
   const mvpRTE = m4Values(uniformState.modelViewProjectionRelativeToEye);
   for (let i = 0; i < 16; i++) data[offset++] = mvpRTE[i];
 
-  // modifiedModelView (mat4x4, 16 floats).
-  //
-  // The centre source must be a mesh, never a `GlobeSurfaceTile`: WebGL's
-  // `GlobeSurfaceTileProviderRendering.js:1120` reads `rtc = mesh.center` and
-  // feeds that to `u_modifiedModelView`, and `GlobeSurfaceTile` has no
-  // `center` property at all, so passing one makes
-  // `computeModifiedModelView` fall back to the plain view matrix. With a
-  // plain view, `view × position_tile_local` yields a huge camera-relative
-  // position — the tile-local position is at most a few hundred meters while
-  // the translation column of `view` is the negative camera position in world
-  // coordinates (~6.4 Mm for Earth-surface views). The resulting
-  // `v_positionEC` magnitude crosses 100 km on every fragment, `v_distance`
-  // goes huge, and `computeFog(v_distance, density, mod)` saturates to 1.0 at
-  // every pixel, wiping imagery to a uniform fog color below the horizon.
-  //
-  // SCENE2D / COLUMBUS_VIEW override: substitute the projected tile-center
-  // rtc for `mesh.center`. The ECEF center is meaningless in planar modes —
-  // it sits on the WGS84 ellipsoid in 3D space, ~6.4 Mm from the projected
-  // origin — so feeding it to `setTranslation(view, view×rtc)` translates the
-  // view to an impossible eye-space point and the planar geometry never
-  // reaches clip space. Mirrors the `rtc` assignment at
-  // `GlobeSurfaceTileProviderRendering.js:1156-1163`.
-  //
-  // MORPHING override (mode 0): use a plain view with no center baked, so the
-  // morph branch's `modifiedModelView(Projection)` equals WebGL's plain
-  // `czm_modelView` / `czm_projection`. The WGSL MORPHING branch feeds these
-  // matrices a world-space position (`position3DWC = exaggeratedPosition +
-  // center3D`, plus an absolute-projected planar position), so baking
-  // `view × mesh.center` adds the tile center a second time — a ~6.4 Mm
-  // per-tile eye-space offset that splays the globe apart through every
-  // transition. WebGL's `getPositionMorphingMode` (GlobeVS.glsl:172-182) uses
-  // `czm_modelView`, which is the plain view because the globe command has an
-  // identity modelMatrix, and not the center-baked `u_modifiedModelView`,
-  // which it uses only for the 3D/CV/2D planar `getPositionPlanarEarth` path
-  // with tile-local positions. `computeModifiedModelView` returns the plain
-  // view when handed a source with no `center`.
-  const rtcSource = usePlanarMv
-    ? { center: rtc2D }
-    : sceneMode === 0 /* MORPHING */
-      ? { center: undefined }
-      : // SCENE3D RTC: modifiedModelViewProjection bakes view×center, and the
-        // SCENE3D vertex branch multiplies it by the tile-local position with
-        // encoding.center pre-subtracted. For out.position to land at the true
-        // world position the baked center has to equal the vertex encoding
-        // center — the same center the center3D split below uses.
-        // `mesh.center` normally equals it but diverges for TerrainFillMesh,
-        // upsampled, and cloned encodings, so the authoritative encode
-        // reference `encoding.center` is used instead and divergent tiles do
-        // not render offset.
-        { center: mesh.encoding?.center ?? mesh.center };
-  const modifiedView = computeModifiedModelView(uniformState, rtcSource);
+  // modifiedModelView (mat4x4, 16 floats)
   const mv = m4Values(modifiedView);
   for (let i = 0; i < 16; i++) data[offset++] = mv[i];
 
@@ -413,7 +316,7 @@ export function createCameraUniformBuffer(
   const meshCenter = mesh.center;
   const center = encodingCenter || meshCenter || { x: 0, y: 0, z: 0 };
   //>>includeStart('debug', pragmas.debug);
-  logDebugTileCenter3D(host, surfaceTile, mesh, center, tile);
+  logDebugTileCenter3D(host._diagShouldLog(), surfaceTile, mesh, center, tile);
   //>>includeEnd('debug');
   const { cxHigh, cyHigh, czHigh, cxLow, cyLow, czLow } =
     splitCenter3DFloat64(center);
@@ -460,10 +363,6 @@ export function createCameraUniformBuffer(
   offset = packMeshScaleAndBias(data, offset, encoding);
 
   // minMaxHeight (vec2) + ellipsoidRadius (f32) + vesselWakeGate (f32)
-  // ellipsoidRadius carries the tile provider's ellipsoid maximum radius
-  // so the shader's altitude calculations work for non-WGS84 ellipsoids
-  // (Mars, Moon, custom). Falls through to 0 when unavailable; the shader
-  // detects a zero and substitutes the WGS84 fallback constant.
   data[offset++] = encoding?.minimumHeight ?? 0.0;
   data[offset++] = encoding?.maximumHeight ?? 0.0;
   data[offset++] = ellipsoid?.maximumRadius ?? 0.0;
@@ -472,10 +371,9 @@ export function createCameraUniformBuffer(
   offset = packTileRectangleAndPlanarMode(
     data,
     offset,
-    tile,
-    isPlanarMode,
-    mapProjection,
-    projectedTileRect,
+    tile?.rectangle,
+    planarState.useProjectedRect,
+    planarState.projectedRect,
     frameState,
   );
   data[offset++] = host._getOceanTransitionDeficit
@@ -514,13 +412,34 @@ export function createCameraUniformBuffer(
     data[offset++] = 1;
   }
 
+  // Ground-atmosphere parameters and Lambert lighting (24 floats, offsets 116-139).
+  const tp = tileProvider as unknown as {
+    dynamicAtmosphereLighting?: boolean;
+    showGroundAtmosphere?: boolean;
+    enableLighting?: boolean;
+  };
+  const fs = frameState as
+    | (CesiumFrameState & {
+        fog?: { enabled?: boolean };
+      })
+    | undefined;
+  const aerialPerspectiveActive =
+    (frameState as { aerialPerspective?: boolean })?.aerialPerspective === true;
+  const fogEnabled = !aerialPerspectiveActive && fs?.fog?.enabled !== false;
+  const groundAtmoEnabled =
+    sceneMode === 3 /* SCENE3D */ &&
+    !aerialPerspectiveActive &&
+    tp.showGroundAtmosphere !== false;
+  const atmoEnabled = fogEnabled || groundAtmoEnabled;
+  const dynamicLightingActive =
+    !!tp.dynamicAtmosphereLighting && !!tp.enableLighting;
   offset = packGroundAtmosphereAndLighting(
     data,
     offset,
     tileProvider,
     uniformState,
-    frameState,
-    sceneMode,
+    atmoEnabled,
+    dynamicLightingActive,
   );
 
   // Log-depth tail (vec4: near, far, factor, reserved), read by
@@ -546,7 +465,11 @@ export function createCameraUniformBuffer(
   data[offset++] = ldNear;
   data[offset++] = ldFar;
   data[offset++] = ldFactor;
-  data[offset++] = 0.0; // reserved
+  // `logDepth.w` (float 143) carries `terrainPbrWetShoreWidth`.
+  const wetShoreWidth = (
+    tileProvider as unknown as { terrainPbrWetShoreWidth?: number }
+  ).terrainPbrWetShoreWidth;
+  data[offset++] = typeof wetShoreWidth === "number" ? wetShoreWidth : 0.18;
   //>>includeStart('debug', pragmas.debug);
   // Publish the pair this tile's camera UB actually baked. The globe is the
   // reference every other producer's frag_depth is compared against, so its
@@ -557,6 +480,7 @@ export function createCameraUniformBuffer(
   recordLogDepthEncoder(uniformState, "globe", ldNear, ldFar, ldFactor);
   //>>includeEnd('debug');
 
+  // Globe pick color tail (vec4, offsets 144-147)
   offset = packGlobePickColor(data, offset, tileProvider);
 
   // Sun-view beer shadow map tail:
@@ -680,6 +604,7 @@ export function createCameraUniformBuffer(
     data[offset++] = 0.0;
   }
 
+  // Underground tint (168-179), translucent-globe alpha (180-191), and hdrControl (192-195).
   offset = packUndergroundTranslucencyAndHdr(
     data,
     offset,
@@ -687,7 +612,7 @@ export function createCameraUniformBuffer(
     uniformState,
     frameState,
     sceneMode,
-    waterControls,
+    waterControls.detailBias,
   );
 
   // Cloud-shadow cascade tail (196-231): cloudShadowVP1 (mat4) +
@@ -698,6 +623,18 @@ export function createCameraUniformBuffer(
   // at floats 264-267). The matrices and the atlas count are all-zero unless
   // the opt-in cascade tier rendered the atlas this frame, so the FS single-map
   // branch stays byte-identical.
+  const resolvedSurfaceWeather = resolveGlobeSurfaceWeathering(
+    tileProvider as Parameters<typeof resolveGlobeSurfaceWeathering>[0],
+    frameState as Parameters<typeof resolveGlobeSurfaceWeathering>[1],
+  );
+  const surfaceWetness =
+    typeof resolvedSurfaceWeather?.wetness === "number"
+      ? resolvedSurfaceWeather.wetness
+      : 0.0;
+  const rainbowStrength =
+    typeof resolvedSurfaceWeather?.rainbowStrength === "number"
+      ? resolvedSurfaceWeather.rainbowStrength
+      : 0.0;
   if (cascadeReady) {
     for (let ci = 1; ci < 3; ci++) {
       const cascadeFrame = cloudShadowCascadeFrames?.[ci];
@@ -721,14 +658,14 @@ export function createCameraUniformBuffer(
     // that it must project `v_positionRTE` rather than the full-ECEF
     // `v_positionMC`.
     data[offset++] = cloudShadowRelativeToEye ? 1.0 : 0.0;
-    data[offset++] = 0.0; // z = reserved
-    data[offset++] = 0.0; // w = reserved
+    data[offset++] = surfaceWetness; // z = surface wetness (0.0 at default)
+    data[offset++] = rainbowStrength; // w = rainbow strength (0.0 at default)
   } else {
     for (let i = 0; i < 32; i++) data[offset++] = 0.0;
     data[offset++] = 0.0; // x = tile count (single-map branch)
     data[offset++] = cloudShadowRelativeToEye ? 1.0 : 0.0; // y = eye-relative VP
-    data[offset++] = 0.0; // z = reserved
-    data[offset++] = 0.0; // w = reserved
+    data[offset++] = surfaceWetness; // z = surface wetness (0.0 at default)
+    data[offset++] = rainbowStrength; // w = rainbow strength (0.0 at default)
   }
 
   // Celestial water reflection (232-243). Off is exact: every one of the
@@ -781,6 +718,17 @@ export function createCameraUniformBuffer(
   stashGlobeLogDepthEncode(uniformState, ldNear, ldFar, ldFactor);
 
   const bufferSize = Math.max(CAMERA_UNIFORM_BYTES, 256);
+  const slotWriter = host._tileUniformSlotPool?.writeCameraSlot;
+  if (slotKey && typeof slotWriter === "function") {
+    const slice = host._tileUniformSlotPool!.writeCameraSlot!(
+      slotKey,
+      data,
+      bufferSize,
+    );
+    if (slice && slice.buffer) {
+      return slice;
+    }
+  }
   return writeUniformSlice(
     device,
     frameState,

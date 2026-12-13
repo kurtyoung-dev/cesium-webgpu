@@ -125,7 +125,9 @@ test("infrastructure imports close without cloud renderers or generated shaders"
     [
       "WebGPUDeviceInvalidationBus.ts",
       // The render-pipeline cache's descriptor builder, split out of the cache.
+      "WebGPURenderPipelineAsyncWarmup.ts",
       "WebGPURenderPipelineDescriptorBuilder.ts",
+      "WebGPUWgslIncludeChunks.ts",
       ...frozen.keys(),
     ].sort(),
   );

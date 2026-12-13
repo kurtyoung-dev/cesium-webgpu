@@ -1,14 +1,19 @@
 import {
+  Cartesian3,
   Cartographic,
   defined,
   DeveloperError,
   Math as CesiumMath,
   RuntimeError,
+  VerticalExaggeration,
 } from "@cesium/core";
 import Credit from "../Core/Credit.js";
+import GeoidUndulationGrid from "../Core/GeoidUndulationGrid.js";
 import HarmonicTideModel from "../Core/HarmonicTideModel.js";
 import Resource from "../Core/Resource.js";
 import TideConstituentGrid from "../Core/TideConstituentGrid.js";
+import TideModel from "../Core/TideModel.js";
+import VerticalDatum from "../Core/VerticalDatum.js";
 
 /**
  * Shared option normalization and harmonic tide atlas helpers for
@@ -39,6 +44,7 @@ export const EOT20_TIDE_CREDIT_HTML =
   "EOT20 Global Ocean Tide Model (Hart-Davis et al., 2021, DGFI-TUM, CC-BY 4.0)";
 
 const scratchCartographic = new Cartographic();
+const scratchCartesian3 = new Cartesian3();
 const scratchHarmonicResult = {
   heightM: 0.0,
   semidiurnalM: 0.0,
@@ -47,6 +53,7 @@ const scratchHarmonicResult = {
   overtideM: 0.0,
   valid: false,
 };
+const cachedAtlasPhasors = new WeakMap();
 let sharedEot20Credit;
 
 function getEot20Credit() {
@@ -57,7 +64,9 @@ function getEot20Credit() {
 }
 
 export function normalizeOceanSpectrumModel(value) {
-  return value === "jonswap" || value === "phillips" ? value : undefined;
+  return value === "jonswap" || value === "phillips" || value === "hasselmann"
+    ? value
+    : undefined;
 }
 
 export function normalizeOceanCascadeLengths(value) {
@@ -162,6 +171,140 @@ export function loadOceanTideAtlas(urlOrResource, options) {
     });
 }
 
+function ensureAtlasPhasorEntry(atlas, time) {
+  const constituents = atlas._constituents ?? atlas.constituents;
+  if (!Array.isArray(constituents) || constituents.length === 0) {
+    return undefined;
+  }
+  let entry = cachedAtlasPhasors.get(atlas);
+  if (!defined(entry) || entry.cosPhasors.length !== constituents.length) {
+    entry = {
+      dayNumber: NaN,
+      secondsOfDay: NaN,
+      constituents,
+      cosPhasors: new Float64Array(constituents.length),
+      sinPhasors: new Float64Array(constituents.length),
+      phasorResult: {
+        valid: false,
+        cosPhasors: undefined,
+        sinPhasors: undefined,
+        m2NodalFactor: 1.0,
+        meanSubLunarLongitude: 0.0,
+      },
+      sampleResult: {
+        valid: false,
+        coverage: 0.0,
+        heightM: 0.0,
+      },
+      station:
+        typeof atlas.createStation === "function"
+          ? atlas.createStation()
+          : undefined,
+    };
+    cachedAtlasPhasors.set(atlas, entry);
+  }
+  const dayNumber = time.dayNumber;
+  const secondsOfDay = time.secondsOfDay;
+  if (
+    entry.dayNumber !== dayNumber ||
+    entry.secondsOfDay !== secondsOfDay ||
+    entry.phasorResult.valid !== true
+  ) {
+    HarmonicTideModel.computePhasors(
+      time,
+      entry.constituents,
+      entry.cosPhasors,
+      entry.sinPhasors,
+      undefined,
+      entry.phasorResult,
+    );
+    entry.dayNumber = dayNumber;
+    entry.secondsOfDay = secondsOfDay;
+  }
+  return entry;
+}
+
+export function sampleTideAtlasWithCachedPhasors(
+  atlas,
+  time,
+  lonRad,
+  latRad,
+  creditDisplay,
+) {
+  if (
+    !defined(atlas) ||
+    !defined(time) ||
+    !Number.isFinite(lonRad) ||
+    !Number.isFinite(latRad)
+  ) {
+    return undefined;
+  }
+  const lonDegrees = CesiumMath.toDegrees(lonRad);
+  const latDegrees = CesiumMath.toDegrees(latRad);
+  if (typeof atlas.sampleHeightWithPhasors === "function") {
+    const entry = ensureAtlasPhasorEntry(atlas, time);
+    if (defined(entry) && entry.phasorResult.valid === true) {
+      const sampled = atlas.sampleHeightWithPhasors(
+        lonDegrees,
+        latDegrees,
+        entry.cosPhasors,
+        entry.sinPhasors,
+        entry.sampleResult,
+      );
+      if (sampled.valid === true && Number.isFinite(sampled.heightM)) {
+        if (
+          defined(creditDisplay) &&
+          typeof creditDisplay.addCreditToNextFrame === "function"
+        ) {
+          creditDisplay.addCreditToNextFrame(getEot20Credit());
+        }
+        return sampled.heightM;
+      }
+      return undefined;
+    }
+  }
+  if (typeof atlas.sampleInto === "function") {
+    let entry = cachedAtlasPhasors.get(atlas);
+    if (!defined(entry)) {
+      entry = {
+        dayNumber: NaN,
+        secondsOfDay: NaN,
+        constituents: undefined,
+        cosPhasors: new Float64Array(0),
+        sinPhasors: new Float64Array(0),
+        phasorResult: { valid: false },
+        sampleResult: { valid: false, coverage: 0.0, heightM: 0.0 },
+        station:
+          typeof atlas.createStation === "function"
+            ? atlas.createStation()
+            : undefined,
+      };
+      cachedAtlasPhasors.set(atlas, entry);
+    }
+    const station = entry.station;
+    if (defined(station)) {
+      atlas.sampleInto(lonDegrees, latDegrees, station);
+      if (station.valid === true) {
+        const predicted = HarmonicTideModel.predict(
+          time,
+          station,
+          scratchHarmonicResult,
+        );
+        if (predicted.valid === true && Number.isFinite(predicted.heightM)) {
+          if (
+            defined(creditDisplay) &&
+            typeof creditDisplay.addCreditToNextFrame === "function"
+          ) {
+            creditDisplay.addCreditToNextFrame(getEot20Credit());
+          }
+          return predicted.heightM;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
 export function sampleOceanTideAtlasHeight(
   primitive,
   anchor,
@@ -179,32 +322,199 @@ export function sampleOceanTideAtlasHeight(
   ) {
     frameState.creditDisplay.addCreditToNextFrame(getEot20Credit());
   }
-  if (
-    !defined(primitive._tideStation) ||
-    primitive._tideStationAtlas !== atlas
-  ) {
-    primitive._tideStation = atlas.createStation();
-    primitive._tideStationAtlas = atlas;
-  }
   const carto = ellipsoid.cartesianToCartographic(anchor, scratchCartographic);
   if (!defined(carto)) {
     return undefined;
   }
-  const lonDegrees = CesiumMath.toDegrees(carto.longitude);
-  const latDegrees = CesiumMath.toDegrees(carto.latitude);
-  atlas.sampleInto(lonDegrees, latDegrees, primitive._tideStation);
-  if (primitive._tideStation.valid !== true) {
-    return undefined;
-  }
-  const predicted = HarmonicTideModel.predict(
+  return sampleTideAtlasWithCachedPhasors(
+    atlas,
     time,
-    primitive._tideStation,
-    scratchHarmonicResult,
+    carto.longitude,
+    carto.latitude,
+    undefined,
   );
-  if (predicted.valid !== true || !Number.isFinite(predicted.heightM)) {
-    return undefined;
+}
+
+export function evaluateUnifiedTideMeters(options) {
+  if (!defined(options) || options.tideEnabled === false) {
+    return 0.0;
   }
-  return predicted.heightM;
+  const time = options.time;
+  if (!defined(time)) {
+    return 0.0;
+  }
+  const ellipsoid = options.ellipsoid;
+  let lonRad = options.lonRad;
+  let latRad = options.latRad;
+  let posWC = options.posWC;
+  if (
+    (!Number.isFinite(lonRad) || !Number.isFinite(latRad)) &&
+    defined(posWC) &&
+    defined(ellipsoid) &&
+    typeof ellipsoid.cartesianToCartographic === "function"
+  ) {
+    const carto = ellipsoid.cartesianToCartographic(posWC, scratchCartographic);
+    if (defined(carto)) {
+      lonRad = carto.longitude;
+      latRad = carto.latitude;
+    }
+  }
+  if (
+    !defined(posWC) &&
+    Number.isFinite(lonRad) &&
+    Number.isFinite(latRad) &&
+    defined(ellipsoid) &&
+    typeof ellipsoid.cartographicToCartesian === "function"
+  ) {
+    scratchCartographic.longitude = lonRad;
+    scratchCartographic.latitude = latRad;
+    scratchCartographic.height = 0.0;
+    posWC = ellipsoid.cartographicToCartesian(
+      scratchCartographic,
+      scratchCartesian3,
+    );
+  }
+
+  let raw;
+  const tideCallback = options.tideCallback;
+  const harmonicTideModel = options.harmonicTideModel;
+  const tideAtlas = options.tideAtlas;
+  if (typeof tideCallback === "function") {
+    raw = defined(posWC) ? tideCallback(posWC, time) : 0.0;
+  } else if (
+    typeof harmonicTideModel?.evaluateHeight === "function" &&
+    Number.isFinite(lonRad) &&
+    Number.isFinite(latRad)
+  ) {
+    raw = harmonicTideModel.evaluateHeight(time, lonRad, latRad);
+  } else if (
+    typeof harmonicTideModel?.equilibriumHeight === "function" &&
+    Number.isFinite(lonRad) &&
+    Number.isFinite(latRad)
+  ) {
+    const gcLat = Math.atan(0.9933056200098587 * Math.tan(latRad));
+    raw = harmonicTideModel.equilibriumHeight(time, lonRad, gcLat);
+  } else {
+    let atlasHeight;
+    if (
+      defined(tideAtlas) &&
+      Number.isFinite(lonRad) &&
+      Number.isFinite(latRad)
+    ) {
+      atlasHeight = sampleTideAtlasWithCachedPhasors(
+        tideAtlas,
+        time,
+        lonRad,
+        latRad,
+        options.creditDisplay,
+      );
+    }
+    raw =
+      typeof atlasHeight === "number" && Number.isFinite(atlasHeight)
+        ? atlasHeight
+        : defined(posWC)
+          ? TideModel.equilibriumHeight(time, posWC)
+          : 0.0;
+  }
+  if (typeof raw !== "number" || !Number.isFinite(raw)) {
+    raw = 0.0;
+  }
+  const exag = options.tideExaggeration;
+  const scale = typeof exag === "number" && Number.isFinite(exag) ? exag : 1.0;
+  const scaled = raw * scale;
+  return scaled === 0 ? 0.0 : scaled;
+}
+
+export function evaluateUnifiedSeaLevelMeters(options) {
+  if (!defined(options)) {
+    return 0.0;
+  }
+  const ellipsoid = options.ellipsoid;
+  let lonRad = options.lonRad;
+  let latRad = options.latRad;
+  const posWC = options.posWC;
+  if (
+    (!Number.isFinite(lonRad) || !Number.isFinite(latRad)) &&
+    defined(posWC) &&
+    defined(ellipsoid) &&
+    typeof ellipsoid.cartesianToCartographic === "function"
+  ) {
+    const carto = ellipsoid.cartesianToCartographic(posWC, scratchCartographic);
+    if (defined(carto)) {
+      lonRad = carto.longitude;
+      latRad = carto.latitude;
+    }
+  }
+
+  let datumM = 0.0;
+  if (
+    typeof options.seaLevelOffset === "number" &&
+    Number.isFinite(options.seaLevelOffset)
+  ) {
+    datumM = options.seaLevelOffset;
+  } else {
+    const datum =
+      options.resolvedDatum ??
+      VerticalDatum.resolve(
+        options.rawDatum ?? VerticalDatum.AUTO,
+        options.terrainProvider,
+      );
+    if (datum === VerticalDatum.GEOID) {
+      const grid =
+        GeoidUndulationGrid.getEgm2008?.() ??
+        GeoidUndulationGrid.getLoadedEgm2008?.();
+      if (defined(grid) && Number.isFinite(lonRad) && Number.isFinite(latRad)) {
+        const sampled =
+          typeof grid.sample === "function"
+            ? grid.sample(lonRad, latRad)
+            : grid.sampleRadians?.(lonRad, latRad);
+        if (typeof sampled === "number" && Number.isFinite(sampled)) {
+          datumM = sampled;
+        }
+      } else if (
+        options.requestGeoidLoad === true &&
+        typeof GeoidUndulationGrid.loadEgm2008Async === "function"
+      ) {
+        GeoidUndulationGrid.loadEgm2008Async();
+      }
+    }
+  }
+
+  const tideM = evaluateUnifiedTideMeters({
+    time: options.time,
+    posWC,
+    lonRad,
+    latRad,
+    ellipsoid,
+    tideEnabled: options.tideEnabled,
+    tideExaggeration: options.tideExaggeration,
+    tideCallback: options.tideCallback,
+    harmonicTideModel: options.harmonicTideModel,
+    tideAtlas: options.tideAtlas,
+    creditDisplay: options.creditDisplay,
+  });
+
+  const pressure = options.meanSeaLevelPressure;
+  const surgeM =
+    typeof pressure === "number" && Number.isFinite(pressure)
+      ? (1013.25 - pressure) * 0.01
+      : 0.0;
+
+  let height = datumM + tideM + surgeM;
+  const scale =
+    typeof options.verticalExaggeration === "number" &&
+    Number.isFinite(options.verticalExaggeration)
+      ? options.verticalExaggeration
+      : 1.0;
+  const relative =
+    typeof options.verticalExaggerationRelativeHeight === "number" &&
+    Number.isFinite(options.verticalExaggerationRelativeHeight)
+      ? options.verticalExaggerationRelativeHeight
+      : 0.0;
+  if (scale !== 1.0) {
+    height = VerticalExaggeration.getHeight(height, scale, relative);
+  }
+  return Number.isFinite(height) ? height : 0.0;
 }
 
 /**
@@ -219,7 +529,10 @@ const OceanTideAtlasHelper = Object.freeze({
   coerceOceanTideAtlas,
   verifyArrayBufferSha256,
   loadOceanTideAtlas,
+  sampleTideAtlasWithCachedPhasors,
   sampleOceanTideAtlasHeight,
+  evaluateUnifiedTideMeters,
+  evaluateUnifiedSeaLevelMeters,
 });
 
 export default OceanTideAtlasHelper;

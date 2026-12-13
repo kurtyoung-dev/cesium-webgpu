@@ -369,6 +369,7 @@ export function buildPickPipelineDescriptor(
   const pickFragment = {
     module: colorFragment.module,
     entryPoint: pickFragmentEntry,
+    ...(colorFragment.constants ? { constants: colorFragment.constants } : {}),
     targets: pickTargets,
   };
 
@@ -389,6 +390,9 @@ export function buildPickPipelineDescriptor(
       module: colorDescriptor.vertex.module,
       entryPoint: colorDescriptor.vertex.entryPoint,
       buffers: colorDescriptor.vertex.buffers,
+      ...(colorDescriptor.vertex.constants
+        ? { constants: colorDescriptor.vertex.constants }
+        : {}),
     },
     fragment: pickFragment,
     primitive: colorDescriptor.primitive,

@@ -69,11 +69,11 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..");
 const readEngine = (relative) =>
   fs.readFileSync(path.join(root, "packages/engine/Source", relative), "utf8");
+import { readCloudRendererFamilySourceSync } from "./lib/cloud-renderer-family-source.mjs";
+
 const gridSource = readEngine("Scene/Weather/WeatherFieldGrid.ts");
 const seamSource = readEngine("Scene/Weather/WeatherMapSeam.ts");
-const rendererSource = readEngine(
-  "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
-);
+const rendererSource = readCloudRendererFamilySourceSync();
 
 // The ONE definition of the weather-texture size, imported rather than
 // hand-copied — this file used to carry its own `256`/`128` pair, which is a

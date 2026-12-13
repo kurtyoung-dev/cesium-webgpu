@@ -63,8 +63,14 @@ import {
   clearDeviceSuspect,
   isDeviceFailureSignal,
   isDeviceLost,
+  isDeviceSuspect,
   markDeviceSuspect,
 } from "./WebGPUDeviceInvalidationBus.js";
+import {
+  PipelineCompileLatencyTracker,
+  WebGPUPipelineLatentWarmupQueue,
+  type WarmupStatsProvider,
+} from "./WebGPURenderPipelineAsyncWarmup.js";
 import { webgpuObjectIdentity } from "./WebGPURenderPipelineCache.js";
 
 /**
@@ -128,7 +134,7 @@ interface ComputePipelineCacheEntry {
  * `WebGPUContext.webgpuComputePipelineCache` (lazy-instantiated, dropped
  * on device loss).
  */
-export class WebGPUComputePipelineCache {
+export class WebGPUComputePipelineCache implements WarmupStatsProvider {
   private device: GPUDevice;
   private cache: Map<string, ComputePipelineCacheEntry>;
   private pendingPipelines: Map<string, Promise<GPUComputePipeline>>;
@@ -137,6 +143,11 @@ export class WebGPUComputePipelineCache {
   private monitor: AsyncResourceMonitor | null;
   // Throttle to one report per cache; see the render-pipeline cache.
   private lostDeviceRefusalReported = false;
+  private generation = 0;
+  private destroyed = false;
+  private readonly latencyTracker = new PipelineCompileLatencyTracker();
+  private latentQueue: WebGPUPipelineLatentWarmupQueue;
+  private ownsLatentQueue = true;
 
   // Layout-identity table: maps a `GPUPipelineLayout` (or the literal
   // string "auto") to a stable integer the cache key can include. Built
@@ -152,6 +163,7 @@ export class WebGPUComputePipelineCache {
     misses: 0,
     created: 0,
     pending: 0,
+    syncFallbacks: 0,
   };
 
   /**
@@ -161,11 +173,13 @@ export class WebGPUComputePipelineCache {
    * @param contextId Owning context's id for multi-context error
    *   attribution. Optional — defaults to a generic prefix.
    * @param monitor Optional async resource monitor for wakeup signaling.
+   * @param sharedLatentQueue Optional shared latent warmup queue.
    */
   constructor(
     device: GPUDevice,
     contextId?: string,
     monitor?: AsyncResourceMonitor | null,
+    sharedLatentQueue?: WebGPUPipelineLatentWarmupQueue | null,
   ) {
     this.device = device;
     this.cache = new Map();
@@ -174,6 +188,13 @@ export class WebGPUComputePipelineCache {
       ? `[CesiumJS:webgpu:${contextId}:compute-pipeline-cache]`
       : `[CesiumJS:webgpu:compute-pipeline-cache]`;
     this.monitor = monitor ?? null;
+    if (sharedLatentQueue) {
+      this.latentQueue = sharedLatentQueue;
+      this.ownsLatentQueue = false;
+    } else {
+      this.latentQueue = new WebGPUPipelineLatentWarmupQueue();
+      this.ownsLatentQueue = true;
+    }
   }
 
   /** Phase 2 helper — see `WebGPURenderPipelineCache.setAsyncResourceMonitor`. */
@@ -209,12 +230,7 @@ export class WebGPUComputePipelineCache {
 
     // Create new pipeline
     this.stats.misses++;
-    // See the render-pipeline cache for the ordering rationale:
-    // `pendingPipelines` is set before `monitor.begin` so a re-entrant
-    // subscriber sees consistent cache state. Compute pipelines use a
-    // `compute|` key
-    // prefix so they don't collide with render-pipeline keys in
-    // monitor diagnostics if both share a base name.
+    const requestGeneration = this.generation;
     const pipelinePromise = this.createPipelineAsync(descriptor);
     this.pendingPipelines.set(key, pipelinePromise);
     this.stats.pending++;
@@ -226,20 +242,27 @@ export class WebGPUComputePipelineCache {
 
     try {
       const pipeline = await pipelinePromise;
+      if (this.destroyed || requestGeneration !== this.generation) {
+        if (monitorToken && !this.destroyed) {
+          this.monitor!.resolve(monitorToken);
+        }
+        return pipeline;
+      }
 
-      this.cache.set(key, {
-        pipeline,
-        descriptor,
-        created: Date.now(),
-      });
-
-      this.stats.created++;
+      if (!this.cache.has(key)) {
+        this.cache.set(key, {
+          pipeline,
+          descriptor,
+          created: Date.now(),
+        });
+        this.stats.created++;
+      }
       if (monitorToken) {
         this.monitor!.resolve(monitorToken);
       }
       return pipeline;
     } catch (error) {
-      if (monitorToken) {
+      if (monitorToken && !this.destroyed) {
         this.monitor!.reject(monitorToken, error);
       }
       throw error;
@@ -250,10 +273,120 @@ export class WebGPUComputePipelineCache {
   }
 
   /**
+   * Speculative background compute pipeline pre-cook.
+   */
+  warm(descriptor: WebGPUComputePipelineDescriptor): void {
+    void this.warmAsync(descriptor);
+  }
+
+  /**
+   * Promise-returning background compute pipeline pre-cook. Guards against
+   * overwriting an entry materialized synchronously via `getOrCreateSync`
+   * while async compilation was in flight.
+   */
+  warmAsync(descriptor: WebGPUComputePipelineDescriptor): Promise<boolean> {
+    if (
+      this.destroyed ||
+      isDeviceLost(this.device) ||
+      isDeviceSuspect(this.device)
+    ) {
+      return Promise.resolve(false);
+    }
+    const key = this.generateCacheKey(descriptor);
+    if (this.cache.has(key) || this.pendingPipelines.has(key)) {
+      return Promise.resolve(false);
+    }
+    const requestGeneration = this.generation;
+    this.stats.misses++;
+    const pipelinePromise = this.createPipelineAsync(descriptor);
+    this.pendingPipelines.set(key, pipelinePromise);
+    this.stats.pending++;
+    const monitorToken = this.monitor?.begin({
+      kind: "compute-pipeline",
+      key: `compute|${key}`,
+      label: descriptor.name,
+      priority: "background",
+    });
+
+    return pipelinePromise
+      .then((pipeline) => {
+        if (this.destroyed || requestGeneration !== this.generation) {
+          if (monitorToken && !this.destroyed) {
+            this.monitor!.resolve(monitorToken);
+          }
+          return false;
+        }
+        if (this.cache.has(key)) {
+          if (monitorToken) {
+            this.monitor!.resolve(monitorToken);
+          }
+          return false;
+        }
+        this.cache.set(key, {
+          pipeline,
+          descriptor,
+          created: Date.now(),
+        });
+        this.stats.created++;
+        if (monitorToken) {
+          this.monitor!.resolve(monitorToken);
+        }
+        return true;
+      })
+      .catch((error) => {
+        if (monitorToken && !this.destroyed) {
+          this.monitor!.reject(monitorToken, error);
+        }
+        return false;
+      })
+      .finally(() => {
+        this.pendingPipelines.delete(key);
+        this.stats.pending--;
+      });
+  }
+
+  /**
+   * Enqueue a compute pipeline onto the bounded `latent` background pre-warm
+   * queue (`maxConcurrent <= 2`, autonomous microtask drain).
+   */
+  enqueueLatentWarmup(
+    descriptor: WebGPUComputePipelineDescriptor,
+    priority: number = 20,
+  ): Promise<boolean> {
+    const key = `compute|${this.generateCacheKey(descriptor)}`;
+    return this.latentQueue.enqueue({
+      key,
+      priority,
+      device: this.device,
+      isAlreadyWarm: () => {
+        const currentKey = this.generateCacheKey(descriptor);
+        return (
+          this.cache.has(currentKey) || this.pendingPipelines.has(currentKey)
+        );
+      },
+      executeWarm: () => this.warmAsync(descriptor),
+    });
+  }
+
+  getLatencySummary() {
+    return this.latencyTracker.summarize();
+  }
+
+  getCacheSize(): number {
+    return this.cache.size;
+  }
+
+  getSyncFallbackCount(): number {
+    return this.stats.syncFallbacks;
+  }
+
+  isDestroyed(): boolean {
+    return this.destroyed;
+  }
+
+  /**
    * Get a pipeline synchronously. Returns the existing pipeline if
-   * cached, undefined otherwise. Callers that hit `undefined` should
-   * follow up with `getPipeline()` to kick off async creation, OR
-   * use `getOrCreateSync` to create-and-register in one call.
+   * cached, undefined otherwise.
    */
   getPipelineSync(
     descriptor: WebGPUComputePipelineDescriptor,
@@ -272,18 +405,8 @@ export class WebGPUComputePipelineCache {
 
   /**
    * Synchronous get-or-create. Returns the cached pipeline if hit;
-   * otherwise creates one synchronously via `device.createComputePipeline()`
-   * and registers it for future dedup.
-   *
-   * Trade-off vs `getPipeline()`: loses async-compile parallelism (the
-   * driver compiles on the calling thread), but preserves sync API
-   * surfaces. Use this when migrating an existing sync compute-pipeline
-   * call site that you don't want to push toward async — the cache
-   * still benefits cross-instance dedup, just without the parallelism
-   * win.
-   *
-   * Still tracked in `stats.created` so dashboards correctly show how
-   * many pipelines were actually compiled vs cache-hit.
+   * otherwise creates one synchronously via `device.createComputePipeline()`,
+   * records a `syncFallbacks` event, and registers it for future dedup.
    */
   getOrCreateSync(
     descriptor: WebGPUComputePipelineDescriptor,
@@ -296,6 +419,8 @@ export class WebGPUComputePipelineCache {
     }
 
     this.stats.misses++;
+    this.stats.syncFallbacks++;
+    this.latencyTracker.recordSyncFallback();
     const gpuDesc: GPUComputePipelineDescriptor = {
       label: descriptor.name,
       layout: descriptor.layout,
@@ -305,7 +430,14 @@ export class WebGPUComputePipelineCache {
         constants: descriptor.compute.constants,
       },
     };
+    const compileStartMs =
+      typeof performance !== "undefined" ? performance.now() : 0;
     const pipeline = this.device.createComputePipeline(gpuDesc);
+    if (typeof performance !== "undefined") {
+      this.latencyTracker.recordCompileDuration(
+        performance.now() - compileStartMs,
+      );
+    }
     this.cache.set(key, {
       pipeline,
       descriptor,
@@ -316,22 +448,11 @@ export class WebGPUComputePipelineCache {
   }
 
   /**
-   * Build the underlying GPU descriptor and create the pipeline. Logs
-   * + rethrows on validation failure so callers can `.catch()` and
-   * decide whether to retry.
+   * Build the underlying GPU descriptor and create the pipeline.
    */
   private async createPipelineAsync(
     descriptor: WebGPUComputePipelineDescriptor,
   ): Promise<GPUComputePipeline> {
-    // A lost device rejects every creation it is handed, one per request, for
-    // as long as consumers keep asking. Refuse before the call so the loss
-    // costs one rejection per request rather than a round trip to a wire whose
-    // backing process is gone.
-    //
-    // `getOrCreateSync` deliberately keeps no such guard: its signature has no
-    // failure channel, and throwing from a synchronous call site mid-frame
-    // would turn a degraded frame into a broken one. It creates at most one
-    // pipeline per key, and the cache is dropped on recovery.
     if (isDeviceLost(this.device)) {
       if (!this.lostDeviceRefusalReported) {
         this.lostDeviceRefusalReported = true;
@@ -355,14 +476,19 @@ export class WebGPUComputePipelineCache {
         constants: descriptor.compute.constants,
       },
     };
+    const compileStartMs =
+      typeof performance !== "undefined" ? performance.now() : 0;
 
     try {
       const pipeline = await this.device.createComputePipelineAsync(gpuDesc);
+      if (typeof performance !== "undefined") {
+        this.latencyTracker.recordCompileDuration(
+          performance.now() - compileStartMs,
+        );
+      }
       clearDeviceSuspect(this.device);
       return pipeline;
     } catch (error) {
-      // Same reading as the render cache: a validation rejection is about the
-      // shader, anything else is about the device.
       if (isDeviceFailureSignal(error)) {
         markDeviceSuspect(this.device);
       }
@@ -411,9 +537,15 @@ export class WebGPUComputePipelineCache {
   ): string {
     const layoutId = this.layoutIdentityFor(descriptor.layout);
     const moduleId = webgpuObjectIdentity(descriptor.compute?.module);
-    const constantsKey = descriptor.compute.constants
-      ? `|c:${JSON.stringify(descriptor.compute.constants)}`
-      : "";
+    let constantsKey = "";
+    const constants = descriptor.compute.constants;
+    if (constants) {
+      const keys = Object.keys(constants);
+      if (keys.length > 0) {
+        keys.sort();
+        constantsKey = `|c:${keys.map((k) => `${k}=${constants[k]}`).join(",")}`;
+      }
+    }
     return `${descriptor.name}|l:${layoutId}|m:${moduleId}|e:${descriptor.compute.entryPoint}${constantsKey}`;
   }
 
@@ -440,18 +572,30 @@ export class WebGPUComputePipelineCache {
    * call will see a cache miss and create fresh).
    */
   clear(): void {
+    this.generation++;
+    if (this.ownsLatentQueue) {
+      this.latentQueue.cancelPending();
+    }
     this.cache.clear();
+    this.pendingPipelines.clear();
     this.layoutIdentityMap.clear();
     this.layoutIdentityCounter = 0;
+    this.latencyTracker.reset();
     this.stats.hits = 0;
     this.stats.misses = 0;
     this.stats.created = 0;
+    this.stats.syncFallbacks = 0;
   }
 
   /**
    * Destroy the cache and release resources. Called on device loss.
    */
   destroy(): void {
+    this.destroyed = true;
+    this.generation++;
+    if (this.ownsLatentQueue) {
+      this.latentQueue.destroy();
+    }
     this.cache.clear();
     this.pendingPipelines.clear();
     this.layoutIdentityMap.clear();

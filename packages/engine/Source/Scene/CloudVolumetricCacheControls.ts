@@ -1,6 +1,7 @@
 import { Check } from "@cesium/core";
 
 export function createCloudVolumetricCacheDescriptors(): PropertyDescriptorMap {
+  let sampledShape = false;
   let spatialOccupancy = false;
   let spatialOccupancyRefreshPages = 2;
   let weatherVolumeBounds = false;
@@ -17,6 +18,25 @@ export function createCloudVolumetricCacheDescriptors(): PropertyDescriptorMap {
   let deepShadowNearDistance = 128;
   let deepShadowWindTolerance = 32;
   return {
+    /**
+     * When <code>true</code>, packs the red channel of the baked 3D shape
+     * texture into a shared <code>r8unorm</code> volume for visible cloud marches.
+     * @type {boolean}
+     * @default false
+     * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
+     */
+    cloudSampledShape: {
+      enumerable: true,
+      get: function () {
+        return sampledShape;
+      },
+      set: function (value: boolean) {
+        //>>includeStart('debug', pragmas.debug);
+        Check.typeOf.bool("experimental.cloudSampledShape", value);
+        //>>includeEnd('debug');
+        sampledShape = value;
+      },
+    },
     /**
      * When <code>true</code>, the march skips empty space with a camera-centred
      * occupancy grid of the formed density, and samples detail directly outside

@@ -17,10 +17,10 @@ class AssociativeArray {
      */
     this._array = [];
     /**
-     * @type {Object<string|number, T>}
+     * @type {Map<string, T>}
      * @private
      */
-    this._hash = {};
+    this._hash = new Map();
   }
 
   /**
@@ -55,7 +55,7 @@ class AssociativeArray {
       throw new DeveloperError("key is required to be a string or number.");
     }
     //>>includeEnd('debug');
-    return defined(this._hash[key]);
+    return defined(this._hash.get(String(key)));
   }
 
   /**
@@ -72,10 +72,11 @@ class AssociativeArray {
     }
     //>>includeEnd('debug');
 
-    const oldValue = this._hash[key];
+    const k = String(key);
+    const oldValue = this._hash.get(k);
     if (value !== oldValue) {
-      this.remove(key);
-      this._hash[key] = value;
+      this.remove(k);
+      this._hash.set(k, value);
       this._array.push(value);
     }
   }
@@ -92,7 +93,7 @@ class AssociativeArray {
       throw new DeveloperError("key is required to be a string or number.");
     }
     //>>includeEnd('debug');
-    return this._hash[key];
+    return this._hash.get(String(key));
   }
 
   /**
@@ -108,12 +109,16 @@ class AssociativeArray {
     }
     //>>includeEnd('debug');
 
-    const value = this._hash[key];
+    if (!defined(key)) {
+      return false;
+    }
+    const k = String(key);
+    const value = this._hash.get(k);
     const hasValue = defined(value);
     if (hasValue) {
       const array = this._array;
       array.splice(array.indexOf(value), 1);
-      delete this._hash[key];
+      this._hash.delete(k);
     }
     return hasValue;
   }
@@ -124,7 +129,7 @@ class AssociativeArray {
   removeAll() {
     const array = this._array;
     if (array.length > 0) {
-      this._hash = {};
+      this._hash.clear();
       array.length = 0;
     }
   }

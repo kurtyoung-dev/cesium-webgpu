@@ -1192,6 +1192,21 @@ GeometryPipeline.computeNormal = function (geometry) {
   const vertices = attributes.position.values;
   const numVertices = attributes.position.values.length / 3;
   const numIndices = indices.length;
+
+  const normalValues = new Float32Array(numVertices * 3);
+  if (
+    numVertices >= 1024 &&
+    typeof GeometryPipeline._wasmComputeNormals === "function" &&
+    GeometryPipeline._wasmComputeNormals(vertices, indices, normalValues)
+  ) {
+    geometry.attributes.normal = new GeometryAttribute({
+      componentDatatype: ComponentDatatype.FLOAT,
+      componentsPerAttribute: 3,
+      values: normalValues,
+    });
+    return geometry;
+  }
+
   const normalsPerVertex = new Array(numVertices);
   const normalsPerTriangle = new Array(numIndices / 3);
   const normalIndices = new Array(numIndices);
@@ -1260,7 +1275,6 @@ GeometryPipeline.computeNormal = function (geometry) {
     j++;
   }
 
-  const normalValues = new Float32Array(numVertices * 3);
   for (i = 0; i < numVertices; i++) {
     const i3 = i * 3;
     vertexNormalData = normalsPerVertex[i];
@@ -1584,8 +1598,13 @@ GeometryPipeline.compressVertices = function (geometry) {
   numVertices = length / numComponents;
 
   let compressedLength = numVertices;
-  let numCompressedComponents = hasSt && hasNormal ? 2.0 : 1.0;
-  numCompressedComponents += hasTangent || hasBitangent ? 1.0 : 0.0;
+  const numCompressedComponents =
+    hasNormal && hasTangent && hasBitangent
+      ? (hasSt ? 1 : 0) + 2
+      : (hasSt ? 1 : 0) +
+        (hasNormal ? 1 : 0) +
+        (hasTangent ? 1 : 0) +
+        (hasBitangent ? 1 : 0);
   compressedLength *= numCompressedComponents;
 
   const compressedAttributes = new Float32Array(compressedLength);

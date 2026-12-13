@@ -270,6 +270,7 @@ function cleanViewport(uniformState) {
       0.0,
       1.0,
       uniformState._viewportTransformation,
+      uniformState._clipSpaceConvention,
     );
     uniformState._viewportDirty = false;
   }

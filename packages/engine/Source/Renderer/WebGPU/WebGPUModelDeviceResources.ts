@@ -10,6 +10,11 @@ import {
   MODEL_CAMERA_UNIFORM_BYTES,
   MODEL_LIGHT_UNIFORM_BYTES,
 } from "./WebGPUModelCameraArena.js";
+import { getDeviceRuntimeCapabilities } from "./WebGPUDeviceRuntimeCapabilities.js";
+import {
+  DEFAULT_PACKED_NORMAL_SNORM10_10_10_2,
+  DEFAULT_PACKED_TANGENT_SNORM10_10_10_2,
+} from "./WebGPUModelVertexPacking.js";
 
 export interface WebGPUModelDeviceResources {
   /**
@@ -63,6 +68,8 @@ export interface WebGPUModelDeviceResources {
   readonly defaultMorphDeltaBuffer: GPUBuffer;
   readonly defaultMorphWeightBuffer: GPUBuffer;
   readonly defaultInstancingBuffer: GPUBuffer;
+  readonly defaultVectorDataBuffer: GPUBuffer;
+  readonly defaultOutlineBuffer: GPUBuffer;
   readonly defaultInstanceBG: GPUBindGroup;
   readonly defaultFeatureUniformBuffer: GPUBuffer;
 }
@@ -159,6 +166,9 @@ function createResources(device: GPUDevice): WebGPUModelDeviceResources {
       storageBuffer(4, Stage.VERTEX, { readOnly: true }),
       uniformBuffer(5, Stage.VERTEX),
       storageBuffer(6, Stage.VERTEX, { readOnly: true }),
+      storageBuffer(7, Stage.FRAGMENT, { readOnly: true }),
+      storageBuffer(8, Stage.FRAGMENT, { readOnly: true }),
+      storageBuffer(9, Stage.VERTEX, { readOnly: true }),
     ]);
 
     const defaultWhiteTexture = createDefaultTexture(
@@ -263,15 +273,21 @@ function createResources(device: GPUDevice): WebGPUModelDeviceResources {
       addressModeV: "clamp-to-edge",
     });
 
+    const packNormalsTangents =
+      getDeviceRuntimeCapabilities(device).snorm1010102;
     const defaultNormalBuffer = createDefaultVertexBuffer(
       device,
-      new Float32Array([0, 1, 0]),
+      packNormalsTangents
+        ? DEFAULT_PACKED_NORMAL_SNORM10_10_10_2
+        : new Float32Array([0, 1, 0]),
       "default-normal-vb",
       own,
     );
     const defaultTangentBuffer = createDefaultVertexBuffer(
       device,
-      new Float32Array([1, 0, 0, 1]),
+      packNormalsTangents
+        ? DEFAULT_PACKED_TANGENT_SNORM10_10_10_2
+        : new Float32Array([0, 0, 0, 0]),
       "default-tangent-vb",
       own,
     );
@@ -350,6 +366,24 @@ function createResources(device: GPUDevice): WebGPUModelDeviceResources {
     );
     device.queue.writeBuffer(defaultInstancingBuffer, 0, instanceIdentityData);
 
+    const defaultVectorDataBuffer = own(
+      device.createBuffer({
+        label: "default-model-vector-and-clip-data",
+        size: 56,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      }),
+    );
+    device.queue.writeBuffer(defaultVectorDataBuffer, 0, new Uint32Array(14));
+
+    const defaultOutlineBuffer = own(
+      device.createBuffer({
+        label: "default-model-outline-coords",
+        size: 16,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      }),
+    );
+    device.queue.writeBuffer(defaultOutlineBuffer, 0, new Float32Array(4));
+
     const defaultInstanceBG = device.createBindGroup({
       layout: instanceBGL,
       entries: [
@@ -360,6 +394,9 @@ function createResources(device: GPUDevice): WebGPUModelDeviceResources {
         { binding: 4, resource: { buffer: defaultJointBuffer } },
         { binding: 5, resource: { buffer: defaultMorphWeightBuffer } },
         { binding: 6, resource: { buffer: defaultInstancingBuffer } },
+        { binding: 7, resource: { buffer: defaultVectorDataBuffer } },
+        { binding: 8, resource: { buffer: defaultVectorDataBuffer } },
+        { binding: 9, resource: { buffer: defaultOutlineBuffer } },
       ],
     });
 
@@ -410,6 +447,8 @@ function createResources(device: GPUDevice): WebGPUModelDeviceResources {
       defaultMorphDeltaBuffer,
       defaultMorphWeightBuffer,
       defaultInstancingBuffer,
+      defaultVectorDataBuffer,
+      defaultOutlineBuffer,
       defaultInstanceBG,
       defaultFeatureUniformBuffer,
     };
@@ -519,6 +558,8 @@ export function releaseWebGPUModelDeviceResources(
   destroyBestEffort(() => resources.defaultMorphDeltaBuffer.destroy());
   destroyBestEffort(() => resources.defaultMorphWeightBuffer.destroy());
   destroyBestEffort(() => resources.defaultInstancingBuffer.destroy());
+  destroyBestEffort(() => resources.defaultVectorDataBuffer.destroy());
+  destroyBestEffort(() => resources.defaultOutlineBuffer.destroy());
   destroyBestEffort(() => resources.defaultFeatureUniformBuffer.destroy());
   resources.samplerCache.clear();
   resources.materialBGLCache.clear();

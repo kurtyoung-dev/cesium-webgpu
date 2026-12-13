@@ -21,6 +21,7 @@
  */
 
 import ClusterBoundsShader from "../../Shaders/WebGPU/Compute/ClusterBounds.js";
+import { isDeviceReverseZ } from "./WebGPUDeviceInvalidationBus.js";
 
 // Grid constants must match `ClusterBounds.wgsl`. The assignment renderer uses
 // the exported total to size its per-cluster output buffers.
@@ -120,6 +121,7 @@ export class WebGPUClusterBoundsRenderer {
   private _cachedViewportH: number = -1;
   private _cachedNear: number = -1;
   private _cachedFar: number = -1;
+  private _cachedReverseZ: number = -1;
   // Keep the column-major projection cache as f64 `number[]` values. A
   // `Float32Array` would round the input, so strict comparison against the
   // caller's f64 values would report a change on every frame.
@@ -179,12 +181,14 @@ export class WebGPUClusterBoundsRenderer {
   ): boolean {
     // Compare against cached inputs. The inverseProjection is a 16-
     // float column-major matrix; compare element-wise.
+    const reverseZ = isDeviceReverseZ(this._device) === true ? 1 : 0;
     if (
       this._firstDispatchDone &&
       viewportWidth === this._cachedViewportW &&
       viewportHeight === this._cachedViewportH &&
       near === this._cachedNear &&
-      far === this._cachedFar
+      far === this._cachedFar &&
+      reverseZ === this._cachedReverseZ
     ) {
       let projectionMatches = true;
       for (let i = 0; i < 16; i++) {
@@ -203,6 +207,7 @@ export class WebGPUClusterBoundsRenderer {
     this._cachedViewportH = viewportHeight;
     this._cachedNear = near;
     this._cachedFar = far;
+    this._cachedReverseZ = reverseZ;
     for (let i = 0; i < 16; i++) {
       this._cachedProjection[i] = inverseProjection[i];
     }
@@ -214,11 +219,11 @@ export class WebGPUClusterBoundsRenderer {
     data[1] = viewportHeight;
     data[2] = near;
     data[3] = far;
-    // gridDims (vec4): tileCountX, tileCountY, sliceCountZ, _
+    // gridDims (vec4): tileCountX, tileCountY, sliceCountZ, reverseZ
     data[4] = CLUSTER_TILE_COUNT_X;
     data[5] = CLUSTER_TILE_COUNT_Y;
     data[6] = CLUSTER_SLICE_COUNT_Z;
-    data[7] = 0;
+    data[7] = reverseZ;
     // inverseProjection (mat4x4): column-major copy
     for (let i = 0; i < 16; i++) {
       data[8 + i] = inverseProjection[i];

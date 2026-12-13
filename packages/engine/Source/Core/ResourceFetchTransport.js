@@ -148,12 +148,37 @@ function loadWithFetchTransport(
   explicitPriority,
 ) {
   const controller = new AbortController();
-  let aborted = false;
+  const externalSignal = request?.abortSignal;
+  let aborted = Boolean(externalSignal?.aborted);
+  if (aborted) {
+    controller.abort(externalSignal.reason);
+  }
+  let removeExternalListener;
+  let fetchSignal = controller.signal;
+  if (defined(externalSignal)) {
+    if (
+      typeof AbortSignal !== "undefined" &&
+      typeof AbortSignal.any === "function"
+    ) {
+      fetchSignal = AbortSignal.any([controller.signal, externalSignal]);
+    } else if (
+      !aborted &&
+      typeof externalSignal.addEventListener === "function"
+    ) {
+      const onExternalAbort = () => {
+        controller.abort(externalSignal.reason);
+      };
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      removeExternalListener = () => {
+        externalSignal.removeEventListener?.("abort", onExternalAbort);
+      };
+    }
+  }
 
   const upperMethod = (method ?? "GET").toUpperCase();
   const init = {
     method: upperMethod,
-    signal: controller.signal,
+    signal: fetchSignal,
     credentials: TrustedServers.contains(url) ? "include" : "same-origin",
   };
 
@@ -177,85 +202,90 @@ function loadWithFetchTransport(
 
   transportTelemetry.fetchRequests++;
 
-  fetch(url, init).then(
-    async (response) => {
-      if (aborted || controller.signal.aborted) {
-        return;
-      }
-
-      if (response.status < 200 || response.status >= 300) {
-        const responseHeaders = collectFetchResponseHeaders(response.headers);
-        const errorBody = await extractErrorPayload(response, responseType);
-        deferred.reject(
-          new RequestErrorEvent(response.status, errorBody, responseHeaders),
-        );
-        return;
-      }
-
-      if (upperMethod === "HEAD" || upperMethod === "OPTIONS") {
-        deferred.resolve(collectFetchResponseHeaders(response.headers));
-        return;
-      }
-
-      if (response.status === 204) {
-        deferred.resolve(undefined);
-        return;
-      }
-
-      try {
-        switch (responseType) {
-          case "arraybuffer": {
-            const ab = await response.arrayBuffer();
-            deferred.resolve(ab);
-            break;
-          }
-          case "blob": {
-            const blob = await response.blob();
-            deferred.resolve(blob);
-            break;
-          }
-          case "json": {
-            const parsed = await response.json();
-            deferred.resolve(parsed);
-            break;
-          }
-          case "":
-          case "text":
-          case undefined: {
-            const txt = await response.text();
-            deferred.resolve(txt);
-            break;
-          }
-          default: {
-            const fallbackBuffer = await response.arrayBuffer();
-            deferred.resolve(fallbackBuffer);
-            break;
-          }
-        }
-      } catch (parseErr) {
-        if (aborted || controller.signal.aborted) {
+  fetch(url, init)
+    .then(
+      async (response) => {
+        if (aborted || fetchSignal.aborted) {
           return;
         }
-        deferred.reject(parseErr);
-      }
-    },
-    () => {
-      if (aborted || controller.signal.aborted) {
-        return;
-      }
-      deferred.reject(new RequestErrorEvent());
-    },
-  );
+
+        if (response.status < 200 || response.status >= 300) {
+          const responseHeaders = collectFetchResponseHeaders(response.headers);
+          const errorBody = await extractErrorPayload(response, responseType);
+          deferred.reject(
+            new RequestErrorEvent(response.status, errorBody, responseHeaders),
+          );
+          return;
+        }
+
+        if (upperMethod === "HEAD" || upperMethod === "OPTIONS") {
+          deferred.resolve(collectFetchResponseHeaders(response.headers));
+          return;
+        }
+
+        if (response.status === 204) {
+          deferred.resolve(undefined);
+          return;
+        }
+
+        try {
+          switch (responseType) {
+            case "arraybuffer": {
+              const ab = await response.arrayBuffer();
+              deferred.resolve(ab);
+              break;
+            }
+            case "blob": {
+              const blob = await response.blob();
+              deferred.resolve(blob);
+              break;
+            }
+            case "json": {
+              const parsed = await response.json();
+              deferred.resolve(parsed);
+              break;
+            }
+            case "":
+            case "text":
+            case undefined: {
+              const txt = await response.text();
+              deferred.resolve(txt);
+              break;
+            }
+            default: {
+              const fallbackBuffer = await response.arrayBuffer();
+              deferred.resolve(fallbackBuffer);
+              break;
+            }
+          }
+        } catch (parseErr) {
+          if (aborted || fetchSignal.aborted) {
+            return;
+          }
+          deferred.reject(parseErr);
+        }
+      },
+      () => {
+        if (aborted || fetchSignal.aborted) {
+          return;
+        }
+        deferred.reject(new RequestErrorEvent());
+      },
+    )
+    .finally(() => {
+      removeExternalListener?.();
+    });
 
   return {
     abort() {
       if (!aborted) {
         aborted = true;
         transportTelemetry.abortedFetchRequests++;
+        removeExternalListener?.();
         controller.abort();
       }
     },
-    signal: controller.signal,
+    signal: fetchSignal,
     isFetchTransport: true,
   };
 }

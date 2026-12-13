@@ -381,7 +381,7 @@ async function runClusterGrid(options = {}) {
 
 test("B1 the happy path decodes all three aggregates", async () => {
   const { readbacks, result } = await runClusterGrid();
-  assert.equal(readbacks.length, 3, "three persistent readback buffers");
+  assert.equal(readbacks.length, 5, "five persistent readback buffers");
   assert.ok(result, "a successful readback returns a grid");
   assert.equal(result.cellCounts.length, 4);
   assert.equal(result.cellRep.length, 4);
@@ -418,7 +418,7 @@ test("B2 one rejected map leaves no cluster buffer mapped, and the next dispatch
     0,
     0,
   );
-  assert.equal(device.copies.length, before + 3);
+  assert.equal(device.copies.length, before + 5);
   assert.ok(second, "the dispatcher recovers on the next frame");
 });
 

@@ -451,3 +451,30 @@ test("E1 removing the CesiumWidget rows makes the widget cases fail", async () =
   );
   assert.match(viewerBody, /await Cesium\.Viewer\.createAsync\(/);
 });
+
+test("C5 globalThis.Cesium is exposed before top-level await and __sandcastleFinished flips after completion", async () => {
+  const code = `import * as Cesium from "cesium";
+const viewer = new Cesium.Viewer("cesiumContainer");
+globalThis.__midRunProbe = {
+  hasCesium: typeof globalThis.Cesium === "object" && typeof globalThis.Cesium.Viewer === "function",
+  finishedMidRun: globalThis.__sandcastleFinished,
+};
+await Promise.resolve();
+`;
+  for (const renderer of ["webgl", "webgpu"]) {
+    globalThis.Cesium = undefined;
+    globalThis.__sandcastleFinished = undefined;
+    globalThis.__midRunProbe = undefined;
+    await runEmbedded(code, renderer);
+    assert.deepEqual(
+      globalThis.__midRunProbe,
+      { hasCesium: true, finishedMidRun: false },
+      `${renderer}: globalThis.Cesium must be defined before top-level await and __sandcastleFinished must be false mid-run`,
+    );
+    assert.equal(
+      globalThis.__sandcastleFinished,
+      true,
+      `${renderer}: __sandcastleFinished must flip to true after completion`,
+    );
+  }
+});

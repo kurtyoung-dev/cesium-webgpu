@@ -121,14 +121,14 @@ const BufferUsage: { readonly UNIFORM: number; readonly COPY_DST: number } =
  * with the `Camera` struct in the model WGSL and with `packCameraUniforms`
  * in `WebGPUModelRenderer.ts`, which is the only writer.
  */
-export const MODEL_CAMERA_UNIFORM_BYTES = 416;
+export const MODEL_CAMERA_UNIFORM_BYTES = 512;
 
 /**
  * Byte width of the model group-0 light uniform block (binding 1). Must stay
  * in lockstep with the `LightUniforms` struct in the model WGSL and with
  * `packLightUniforms` in `WebGPUModelRenderer.ts`, which is the only writer.
  */
-export const MODEL_LIGHT_UNIFORM_BYTES = 864;
+export const MODEL_LIGHT_UNIFORM_BYTES = 928;
 
 /**
  * WebGPU requires every dynamic uniform offset to be a multiple of

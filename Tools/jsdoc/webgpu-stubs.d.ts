@@ -38,6 +38,21 @@ declare class RenderScheduler {
   beginFrame(): void;
 }
 
+declare class ToroidalHydroClipmap {
+  readonly ready: boolean;
+  isDestroyed(): boolean;
+  destroy(): void;
+}
+
+declare class WaterRegionCollection {
+  add(region: Record<string, unknown>): Record<string, unknown>;
+  remove(idOrRegion: unknown): boolean;
+  removeAll(): void;
+  markDirty(): void;
+  readonly length: number;
+  readonly version: number;
+}
+
 // Upstream missing member stub — ImageryLayer is inside the "cesium" module
 // in the generated Cesium.d.ts, so we augment the module declaration.
 declare module "cesium" {

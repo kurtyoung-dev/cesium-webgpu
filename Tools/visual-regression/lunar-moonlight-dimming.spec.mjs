@@ -57,13 +57,15 @@ async function load(relativePath) {
 }
 
 const uniformState = read("packages/engine/Source/Renderer/UniformState.js");
-// The model renderer's light pack lives in its material-and-light companion and
-// the frame-state shape it reads in the shadow-and-capture companion.
 const modelRenderer = [
-  "WebGPUModelMaterialAndLightPack.ts",
-  "WebGPUModelShadowAndCaptureHelpers.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelTypes.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelStageTypesAndConstants.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelShadowAndCaptureHelpers.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelLightUniformPack.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUModelMaterialAndLightPack.ts",
 ]
-  .map((name) => read(`packages/engine/Source/Renderer/WebGPU/${name}`))
+  .map(read)
   .join("\n");
 const eclipseStateSource = read("packages/engine/Source/Scene/EclipseState.js");
 

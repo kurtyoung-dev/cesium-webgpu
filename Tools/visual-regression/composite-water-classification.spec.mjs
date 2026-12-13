@@ -683,15 +683,14 @@ test("16. DE-09/DE-10 the bathymetry prior is labelled procedural and the uncons
     path.join(SCENE_DIR, "BathymetryTensorMap.ts"),
     "utf8",
   );
-  // The water classification provider is a host file plus companion files
-  // (one per streaming provider); the labels are read from all of them.
-  const wcpSrc = [
-    "WaterClassificationProvider.ts",
-    "PMTilesWaterAndBathymetryProvider.ts",
-    "CloudTiledWaterAndBathymetryProvider.ts",
-  ]
-    .map((name) => fs.readFileSync(path.join(SCENE_DIR, name), "utf8"))
-    .join("\n");
+  const pmtilesSrc = fs.readFileSync(
+    path.join(SCENE_DIR, "PMTilesWaterAndBathymetryProvider.ts"),
+    "utf8",
+  );
+  const cloudSrc = fs.readFileSync(
+    path.join(SCENE_DIR, "CloudTiledWaterAndBathymetryProvider.ts"),
+    "utf8",
+  );
   // Text tripwires (the labels are documentation, not behaviour).
   assert.equal(/authoritative/i.test(bathySrc), false);
   assert.match(bathySrc, /PROCEDURAL depth and optics prior, not survey data/);
@@ -704,14 +703,50 @@ test("16. DE-09/DE-10 the bathymetry prior is labelled procedural and the uncons
   );
   assert.match(catalogDoc, /SYNTHETIC/);
   assert.match(catalogDoc, /@experimental/);
-  for (const name of [
-    "PMTilesWaterAndBathymetryProvider",
-    "CloudTiledWaterAndBathymetryProvider",
-  ]) {
-    const at = wcpSrc.indexOf(`export class ${name}`);
-    const doc = wcpSrc.slice(wcpSrc.lastIndexOf("/**", at), at);
-    assert.match(doc, /@experimental/, `${name} must be @experimental`);
-    assert.match(doc, /No runtime consumer/, `${name} must name the gap`);
+  {
+    const pmtilesAt = pmtilesSrc.indexOf(
+      "export class PMTilesWaterAndBathymetryProvider",
+    );
+    assert.ok(pmtilesAt >= 0);
+    const pmtilesDoc = pmtilesSrc.slice(
+      pmtilesSrc.lastIndexOf("/**", pmtilesAt),
+      pmtilesAt,
+    );
+    assert.match(
+      pmtilesDoc,
+      /@experimental/,
+      "PMTilesWaterAndBathymetryProvider must remain @experimental",
+    );
+    assert.match(
+      pmtilesDoc,
+      /PMTilesHydroArchive/,
+      "PMTilesWaterAndBathymetryProvider must name its runtime archive consumer",
+    );
+    assert.doesNotMatch(
+      pmtilesDoc,
+      /No runtime consumer/,
+      "PMTilesWaterAndBathymetryProvider is now wired at runtime via Globe.hydroClipmapUrl",
+    );
+  }
+  {
+    const cloudAt = cloudSrc.indexOf(
+      "export class CloudTiledWaterAndBathymetryProvider",
+    );
+    assert.ok(cloudAt >= 0);
+    const cloudDoc = cloudSrc.slice(
+      cloudSrc.lastIndexOf("/**", cloudAt),
+      cloudAt,
+    );
+    assert.match(
+      cloudDoc,
+      /@experimental/,
+      "CloudTiledWaterAndBathymetryProvider must be @experimental",
+    );
+    assert.match(
+      cloudDoc,
+      /No runtime consumer/,
+      "CloudTiledWaterAndBathymetryProvider must name the gap",
+    );
   }
   assert.ok(GLOBAL_WMTS_BATHYMETRY_SURVEYS.length > 0);
 });

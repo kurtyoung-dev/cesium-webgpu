@@ -78,6 +78,13 @@ import {
 import { ShaderDefine, ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
+import { descriptorToGPU } from "./WebGPUPipelineDescriptorUtils.js";
+import {
+  ensureVectorTileBatchColorStorage,
+  ensureVectorTileIndexBuffer,
+  ensureVectorTilePickColorStorage,
+  uploadVectorTilePickColors,
+} from "./WebGPUVector3DTileCommon.js";
 
 // Cache compiled shader modules per device.
 const _clampedPolylineShaderCaches = new WeakMap();
@@ -100,14 +107,8 @@ const INITIAL_BATCH_BUFFER_FEATURES = 64;
 const VERTEX_STRIDE_FLOATS = 24;
 const VERTEX_STRIDE_BYTES = VERTEX_STRIDE_FLOATS * 4;
 
-// Preserve the renderer's current numeric pass slots with enum members that
-// state their actual values. The semantic 3D Tiles target is
-// `Pass.CESIUM_3D_TILE_CLASSIFICATION`, but an enum insertion shifted that
-// value while this renderer retained `Pass.CESIUM_3D_TILE`. Changing the slot
-// requires runtime 3D Tiles classification coverage because it changes
-// dispatch behavior.
 const PASS_TERRAIN_CLASSIFICATION = Pass.TERRAIN_CLASSIFICATION;
-const PASS_CESIUM_3D_TILE_CLASSIFICATION_DRIFTED = Pass.CESIUM_3D_TILE;
+const PASS_CESIUM_3D_TILE_CLASSIFICATION = Pass.CESIUM_3D_TILE_CLASSIFICATION;
 const CLASSIFICATION_TYPE_TERRAIN = 0;
 const CLASSIFICATION_TYPE_3DTILE = 1;
 const CLASSIFICATION_TYPE_BOTH = 2;
@@ -639,28 +640,6 @@ fn fsVelocity(i: VelocityVOut) -> @location(0) vec2<f32> {
   };
 }
 
-function descriptorToGPU(d) {
-  return {
-    label: d.name,
-    layout: d.layout ?? "auto",
-    vertex: {
-      module: d.vertex.module,
-      entryPoint: d.vertex.entryPoint,
-      buffers: d.vertex.buffers,
-    },
-    fragment: d.fragment
-      ? {
-          module: d.fragment.module,
-          entryPoint: d.fragment.entryPoint,
-          targets: d.fragment.targets,
-        }
-      : undefined,
-    primitive: d.primitive,
-    depthStencil: d.depthStencil,
-    multisample: d.multisample,
-  };
-}
-
 function tryResolvePipelines(device, pipelineCache, resources, cache) {
   if (cache.colorPipeline && cache.pickPipeline && cache.stencilPipeline) {
     return true;
@@ -744,23 +723,23 @@ function tryResolvePipelines(device, pipelineCache, resources, cache) {
   }
   if (!cache.colorPipeline) {
     cache.colorPipeline = device.createRenderPipeline(
-      descriptorToGPU(resources.colorDescriptor),
+      descriptorToGPU(resources.colorDescriptor, device),
     );
   }
   if (!cache.pickPipeline) {
     cache.pickPipeline = device.createRenderPipeline(
-      descriptorToGPU(resources.pickDescriptor),
+      descriptorToGPU(resources.pickDescriptor, device),
     );
   }
   if (!cache.stencilPipeline) {
     cache.stencilPipeline = device.createRenderPipeline(
-      descriptorToGPU(resources.stencilDescriptor),
+      descriptorToGPU(resources.stencilDescriptor, device),
     );
   }
   // Create velocity directly when no central pipeline cache is available.
   if (!cache.velocityPipeline) {
     cache.velocityPipeline = device.createRenderPipeline(
-      descriptorToGPU(resources.velocityDescriptor),
+      descriptorToGPU(resources.velocityDescriptor, device),
     );
   }
   return true;
@@ -952,53 +931,23 @@ function ensureVertexBuffer(cache, primitive, device) {
 }
 
 function ensureIndexBuffer(cache, primitive, device) {
-  if (defined(cache.indexGPUBuffer)) {
-    return;
-  }
-  const indices = primitive._indices;
-  if (!defined(indices)) {
-    return;
-  }
-
-  const needsU32 = indices.BYTES_PER_ELEMENT === 4;
-  const typed = needsU32 ? new Uint32Array(indices) : new Uint16Array(indices);
-  cache.indexFormat = needsU32 ? "uint32" : "uint16";
-  cache.indexGPUBuffer = device.createBuffer({
-    label: "Vector3DTileClampedPolylines IB",
-    size: typed.byteLength,
-    usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-  });
-  device.queue.writeBuffer(cache.indexGPUBuffer, 0, typed);
-  cache.indexCount = indices.length;
+  ensureVectorTileIndexBuffer(
+    cache,
+    primitive,
+    device,
+    "Vector3DTileClampedPolylines IB",
+  );
 }
 
 function ensureBatchColorStorage(cache, primitive, device) {
-  const featuresLength =
-    primitive._batchTable?.featuresLength ??
-    primitive._batchIds?.length ??
-    INITIAL_BATCH_BUFFER_FEATURES;
-  const requiredBytes = Math.max(
-    featuresLength * BYTES_PER_BATCH_COLOR,
-    INITIAL_BATCH_BUFFER_FEATURES * BYTES_PER_BATCH_COLOR,
+  ensureVectorTileBatchColorStorage(
+    cache,
+    primitive,
+    device,
+    "Vector3DTileClampedPolylines batch colors",
+    INITIAL_BATCH_BUFFER_FEATURES,
+    BYTES_PER_BATCH_COLOR,
   );
-
-  if (
-    defined(cache.batchColorBuffer) &&
-    cache.batchColorBufferCapacity >= requiredBytes
-  ) {
-    return;
-  }
-  if (defined(cache.batchColorBuffer)) {
-    cache.batchColorBuffer.destroy();
-  }
-  cache.batchColorBuffer = device.createBuffer({
-    label: "Vector3DTileClampedPolylines batch colors",
-    size: requiredBytes,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  });
-  cache.batchColorBufferCapacity = requiredBytes;
-  cache.batchColorScratch = new Float32Array(requiredBytes / 4);
-  cache._sharedBindGroupDirty = true;
 }
 
 function uploadBatchColors(cache, primitive, device) {
@@ -1048,71 +997,18 @@ function uploadBatchColors(cache, primitive, device) {
 }
 
 function ensurePickColorStorage(cache, primitive, device) {
-  // Mirror of `ensureBatchColorStorage`. Required at @group(0) @binding(2)
-  // even when the pick pipeline isn't running this frame — WebGPU forbids
-  // partial bind groups.
-  const featuresLength =
-    primitive._batchTable?.featuresLength ??
-    primitive._batchIds?.length ??
-    INITIAL_BATCH_BUFFER_FEATURES;
-  const requiredBytes = Math.max(
-    featuresLength * BYTES_PER_BATCH_COLOR,
-    INITIAL_BATCH_BUFFER_FEATURES * BYTES_PER_BATCH_COLOR,
+  ensureVectorTilePickColorStorage(
+    cache,
+    primitive,
+    device,
+    "Vector3DTileClampedPolylines pick colors",
+    INITIAL_BATCH_BUFFER_FEATURES,
+    BYTES_PER_BATCH_COLOR,
   );
-
-  if (
-    defined(cache.pickColorBuffer) &&
-    cache.pickColorBufferCapacity >= requiredBytes
-  ) {
-    return;
-  }
-  if (defined(cache.pickColorBuffer)) {
-    cache.pickColorBuffer.destroy();
-  }
-  cache.pickColorBuffer = device.createBuffer({
-    label: "Vector3DTileClampedPolylines pick colors",
-    size: requiredBytes,
-    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-  });
-  cache.pickColorBufferCapacity = requiredBytes;
-  cache.pickColorScratch = new Float32Array(requiredBytes / 4);
-  cache._sharedBindGroupDirty = true;
-  cache._pickColorsUploaded = false;
 }
 
 function uploadPickColors(cache, primitive, device) {
-  const scratch = cache.pickColorScratch;
-  if (!defined(scratch)) {
-    return;
-  }
-  scratch.fill(0);
-
-  const batchTable = primitive._batchTable;
-  if (defined(batchTable) && typeof batchTable.getPickColor === "function") {
-    const length = batchTable.featuresLength ?? 0;
-    for (let i = 0; i < length; i++) {
-      const pickId = batchTable.getPickColor(i);
-      const color = pickId?.color;
-      if (!defined(color)) {
-        continue;
-      }
-      const slot = i * 4;
-      if (slot + 3 < scratch.length) {
-        scratch[slot] = color.red;
-        scratch[slot + 1] = color.green;
-        scratch[slot + 2] = color.blue;
-        scratch[slot + 3] = color.alpha;
-      }
-    }
-  }
-
-  device.queue.writeBuffer(
-    cache.pickColorBuffer,
-    0,
-    scratch.buffer,
-    scratch.byteOffset,
-    cache.pickColorBufferCapacity,
-  );
+  uploadVectorTilePickColors(cache, primitive, device);
 }
 
 function createWebGPUVector3DTileClampedPolylineCommands(
@@ -1336,7 +1232,7 @@ function createWebGPUVector3DTileClampedPolylineCommands(
     classType === CLASSIFICATION_TYPE_3DTILE ||
     classType === CLASSIFICATION_TYPE_BOTH
   ) {
-    passes.push(PASS_CESIUM_3D_TILE_CLASSIFICATION_DRIFTED);
+    passes.push(PASS_CESIUM_3D_TILE_CLASSIFICATION);
   }
   // Emit ignore-show stencil writes only for primitives that classify 3D
   // Tiles; terrain-only classification does not participate in inversion. A
@@ -1382,12 +1278,7 @@ function createWebGPUVector3DTileClampedPolylineCommands(
       new WebGPUDrawCommand({
         ...sharedDrawArgs,
         pipeline: cache.stencilPipeline,
-        // This enum member preserves the renderer's current numeric pass slot.
-        // The semantic target is
-        // `Pass.CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW`, but an enum
-        // insertion shifted that value; changing the slot requires runtime 3D
-        // Tiles classification coverage because it changes dispatch behavior.
-        pass: Pass.CESIUM_3D_TILE_CLASSIFICATION,
+        pass: Pass.CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW,
         renderState: { stencilTest: { reference: 0xff } },
       }),
     );

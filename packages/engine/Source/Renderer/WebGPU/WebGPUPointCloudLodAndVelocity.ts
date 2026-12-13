@@ -338,6 +338,7 @@ function _runGPULODPath(
   modelMatrix: Matrix4 | CesiumMatrix4,
   canvasFormat: GPUTextureFormat,
   boundingVolume: CesiumBoundingSphere | undefined,
+  effectsBGOverride?: GPUBindGroup,
 ): boolean {
   // Build the LOD pipeline + storage BGL lazily. Both are per-device not
   // per-instance, but storing them on the cache is simpler than a device-keyed
@@ -489,6 +490,7 @@ function _runGPULODPath(
   // default instanced draw. Per-frame effects BG refresh for LOD color command.
   // Same helper as the default path; cached per frame so this is cheap.
   const lodEffectsBG =
+    effectsBGOverride ??
     getOrCreateSharedAdvancedEffectsBG(frameState) ??
     getPlaceholderEffects(device).bindGroup;
   if (!cache.lodCommand) {

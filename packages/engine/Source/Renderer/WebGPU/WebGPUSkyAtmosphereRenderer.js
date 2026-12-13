@@ -21,6 +21,10 @@ import { shouldRebuildForDevice } from "./WebGPUDeviceInvalidationBus.js";
 // Scene-framebuffer target helper.
 import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
 import {
+  getSceneFarDepth,
+  resolveSceneDepthStencil,
+} from "./WebGPUDepthConfig.js";
+import {
   makeBindGroupLayout,
   sampler,
   texture,
@@ -210,17 +214,17 @@ function createPipeline(
     bindGroupLayouts: [bindGroupLayout, lutBindGroupLayout],
   });
 
-  const pipeline = device.createRenderPipeline({
+  const descriptor = {
     label: fullscreen
       ? "SkyAtmosphere fullscreen pipeline"
       : "SkyAtmosphere pipeline",
     layout: pipelineLayout,
     vertex: {
       module: shaderModule,
-      // Fullscreen path drives a 3-vert oversized triangle from
-      // @builtin(vertex_index) — no vertex buffers; the shell path reads
-      // posHigh/posLow from the ellipsoid mesh.
       entryPoint: fullscreen ? "vertexMainFullscreen" : "vertexMain",
+      ...(fullscreen
+        ? { constants: { OVR_FAR_DEPTH_NDC: getSceneFarDepth(device) } }
+        : {}),
       buffers: fullscreen
         ? []
         : [
@@ -258,14 +262,24 @@ function createPipeline(
       // Fullscreen: no cull (a single screen-covering triangle).
       cullMode: fullscreen ? "none" : "front",
     },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: depthFormat,
       depthWriteEnabled: false,
       depthCompare: "less-equal",
-    },
+    }),
     // Match the scene framebuffer sample count for attachment compatibility.
     multisample: sampleCount > 1 ? { count: sampleCount } : undefined,
-  });
+  };
+
+  if (typeof device.createRenderPipelineAsync === "function") {
+    return {
+      pipeline: null,
+      pipelinePromise: device.createRenderPipelineAsync(descriptor),
+      bindGroupLayout,
+      lutBindGroupLayout,
+    };
+  }
+  const pipeline = device.createRenderPipeline(descriptor);
 
   return { pipeline, bindGroupLayout, lutBindGroupLayout };
 }
@@ -586,15 +600,48 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
     const mieScale = 0.5 + humidity;
     const rayleighScale = airQuality > 0.001 ? 1.0 / airQuality : 1000.0;
 
+    const rayleighCoefSrc =
+      skyAtmosphere.atmosphereRayleighCoefficient ??
+      DEFAULT_RAYLEIGH_COEFFICIENT;
+    const mieCoefSrc =
+      skyAtmosphere.atmosphereMieCoefficient ?? DEFAULT_MIE_COEFFICIENT;
+    const rayleighScaleHeight =
+      skyAtmosphere.atmosphereRayleighScaleHeight ??
+      DEFAULT_RAYLEIGH_SCALE_HEIGHT;
+    const mieScaleHeight =
+      skyAtmosphere.atmosphereMieScaleHeight ?? DEFAULT_MIE_SCALE_HEIGHT;
+    const mieAnisotropy =
+      skyAtmosphere.atmosphereMieAnisotropy ?? DEFAULT_MIE_ANISOTROPY;
+
+    const camHeight =
+      frameState.camera?.positionCartographic?.height ??
+      (defined(camPos)
+        ? Math.max(0.0, Cartesian3.magnitude(camPos) - innerRadius)
+        : 0.0);
+    const observerAltitude =
+      skyAtmosphere.altitudeAwareSkyView === true
+        ? Math.max(0.0, camHeight)
+        : 0.0;
+    const groundAlbedo =
+      typeof skyAtmosphere.groundAlbedo === "number"
+        ? skyAtmosphere.groundAlbedo
+        : 0.3;
+    const improvedMiePhase = skyAtmosphere.improvedMiePhase === true;
+    const sphericalMultiScatter = skyAtmosphere.multipleScattering === true;
+    const rayleighDepolarization =
+      typeof skyAtmosphere.rayleighDepolarization === "number"
+        ? skyAtmosphere.rayleighDepolarization
+        : 0.0;
+
     const rayleighCoefficient = [
-      DEFAULT_RAYLEIGH_COEFFICIENT.x * rayleighScale,
-      DEFAULT_RAYLEIGH_COEFFICIENT.y * rayleighScale,
-      DEFAULT_RAYLEIGH_COEFFICIENT.z * rayleighScale,
+      rayleighCoefSrc.x * rayleighScale,
+      rayleighCoefSrc.y * rayleighScale,
+      rayleighCoefSrc.z * rayleighScale,
     ];
     const mieCoefficient = [
-      DEFAULT_MIE_COEFFICIENT.x * mieScale,
-      DEFAULT_MIE_COEFFICIENT.y * mieScale,
-      DEFAULT_MIE_COEFFICIENT.z * mieScale,
+      mieCoefSrc.x * mieScale,
+      mieCoefSrc.y * mieScale,
+      mieCoefSrc.z * mieScale,
     ];
     // Bake ozone into every table so sky view, aerial perspective, and fog
     // receive the same extinction as the inline march. A disabled gate supplies
@@ -611,6 +658,7 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
     });
 
     let sunOk = true;
+    let extOk = true;
     if (sunDirty) {
       sunOk = perfMgr.dispatchAtmosphereLUT(
         encoder,
@@ -618,9 +666,9 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
         {
           innerRadius,
           outerRadius,
-          rayleighScaleHeight: DEFAULT_RAYLEIGH_SCALE_HEIGHT,
-          mieScaleHeight: DEFAULT_MIE_SCALE_HEIGHT,
-          mieAnisotropy: DEFAULT_MIE_ANISOTROPY,
+          rayleighScaleHeight,
+          mieScaleHeight,
+          mieAnisotropy,
           intensity,
           rayleighCoefficient,
           mieCoefficient,
@@ -630,6 +678,11 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
           sunCosZenith,
           // Ozone extinction baked into the LUTs.
           ozoneCoefficient,
+          observerAltitude,
+          groundAlbedo,
+          improvedMiePhase,
+          sphericalMultiScatter,
+          rayleighDepolarization,
         },
         "sun",
       );
@@ -641,7 +694,10 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
         sunOk &&
         typeof perfMgr.dispatchAtmosphereExtendedLUT === "function"
       ) {
-        perfMgr.dispatchAtmosphereExtendedLUT(encoder, device);
+        extOk = perfMgr.dispatchAtmosphereExtendedLUT(encoder, device);
+      }
+      if (!sunOk || !extOk) {
+        perfMgr.invalidateAtmosphereLUT?.();
       }
     }
 
@@ -651,31 +707,40 @@ function ensureLutBindGroup(cache, context, device, frameState, skyAtmosphere) {
       // differs. Rayleigh / Mie / scale heights stay identical because
       // the scattering medium is the same atmosphere — only the source
       // light direction changes.
-      perfMgr.dispatchAtmosphereLUT(
+      const moonOk = perfMgr.dispatchAtmosphereLUT(
         encoder,
         device,
         {
           innerRadius,
           outerRadius,
-          rayleighScaleHeight: DEFAULT_RAYLEIGH_SCALE_HEIGHT,
-          mieScaleHeight: DEFAULT_MIE_SCALE_HEIGHT,
-          mieAnisotropy: DEFAULT_MIE_ANISOTROPY,
+          rayleighScaleHeight,
+          mieScaleHeight,
+          mieAnisotropy,
           intensity,
           rayleighCoefficient,
           mieCoefficient,
           sunDirection: [moonDir.x, moonDir.y, moonDir.z],
           // Use the same ozone extinction for the moon LUT.
           ozoneCoefficient,
+          observerAltitude,
+          groundAlbedo,
+          improvedMiePhase,
+          sphericalMultiScatter,
+          rayleighDepolarization,
         },
         "moon",
       );
+      if (!moonOk) {
+        perfMgr.invalidateMoonAtmosphereLUT?.();
+      }
     }
 
+    const sunComplete = sunOk && extOk;
     device.queue.submit([encoder.finish()]);
     // With clouds active only a successful sun bake publishes the sky view, and
     // it records the observer elevation it was baked for; a moon-only bake
     // leaves an unpublished sun bake to retry.
-    if (cloudsActive ? sunDirty && sunOk : sunOk) {
+    if (cloudsActive ? sunDirty && sunComplete : sunComplete) {
       cache.lutReady = true;
       if (cloudsActive) {
         cache.lastSkyViewSunCosZenith = sunCosZenith;
@@ -762,22 +827,56 @@ function packUniforms(
   // mvpRelativeToEye (16 floats at offset 0)
   Matrix4.pack(scratchMVPRTE, uniformData, 0);
 
-  // encodedCameraHigh/Low
+  const sdrDitherStrength =
+    typeof skyAtmosphere.ditherStrength === "number" &&
+    skyAtmosphere.ditherStrength > 0.0
+      ? skyAtmosphere.ditherStrength
+      : frameState.ditherEnabled === true
+        ? 1.0
+        : 0.0;
+  const rayMarchJitterStrength =
+    typeof skyAtmosphere.rayMarchJitterStrength === "number"
+      ? skyAtmosphere.rayMarchJitterStrength
+      : 0.0;
+  const refractionEnabled =
+    skyAtmosphere.horizonRefraction === true ? 1.0 : 0.0;
+  const earthShadowTwilightStrength =
+    typeof skyAtmosphere.earthShadowTwilightStrength === "number"
+      ? skyAtmosphere.earthShadowTwilightStrength
+      : 0.0;
+  const airglowIntensity =
+    typeof skyAtmosphere.airglowIntensity === "number"
+      ? skyAtmosphere.airglowIntensity
+      : 0.0;
+  const zodiacalIntensity =
+    typeof skyAtmosphere.zodiacalIntensity === "number"
+      ? skyAtmosphere.zodiacalIntensity
+      : 0.0;
+  const aerosolNoiseStrength =
+    typeof skyAtmosphere.aerosolNoiseStrength === "number"
+      ? skyAtmosphere.aerosolNoiseStrength
+      : 0.0;
+  const rayleighDepolarization =
+    typeof skyAtmosphere.rayleighDepolarization === "number"
+      ? skyAtmosphere.rayleighDepolarization
+      : 0.0;
+
+  // encodedCameraHigh/Low + sdrDitherStrength / rayMarchJitterStrength
   EncodedCartesian3.fromCartesian(camera.positionWC, scratchEncodedCamera);
   uniformData[16] = scratchEncodedCamera.high.x;
   uniformData[17] = scratchEncodedCamera.high.y;
   uniformData[18] = scratchEncodedCamera.high.z;
-  uniformData[19] = 0.0;
+  uniformData[19] = sdrDitherStrength;
   uniformData[20] = scratchEncodedCamera.low.x;
   uniformData[21] = scratchEncodedCamera.low.y;
   uniformData[22] = scratchEncodedCamera.low.z;
-  uniformData[23] = 0.0;
+  uniformData[23] = rayMarchJitterStrength;
 
-  // cameraPositionWC
+  // cameraPositionWC + horizon refraction enable flag
   uniformData[24] = camera.positionWC.x;
   uniformData[25] = camera.positionWC.y;
   uniformData[26] = camera.positionWC.z;
-  uniformData[27] = 0.0;
+  uniformData[27] = refractionEnabled;
 
   // Resolve the dynamic-lighting enum from the `SkyAtmosphere` instance, where
   // `Scene.updateEnvironment` stores the value selected from scene and globe
@@ -797,7 +896,7 @@ function packUniforms(
   uniformData[28] = sunDir.x;
   uniformData[29] = sunDir.y;
   uniformData[30] = sunDir.z;
-  uniformData[31] = 0.0;
+  uniformData[31] = earthShadowTwilightStrength;
 
   // Pack WebGL's scattering-shell geometry and the dynamic-lighting enum:
   //
@@ -883,13 +982,13 @@ function packUniforms(
   uniformData[44] = rayleighCoefRT.x * rayleighScaleRT;
   uniformData[45] = rayleighCoefRT.y * rayleighScaleRT;
   uniformData[46] = rayleighCoefRT.z * rayleighScaleRT;
-  uniformData[47] = 0.0;
+  uniformData[47] = airglowIntensity;
 
   // mieCoefficient (humidity-scaled — see comment above).
   uniformData[48] = mieCoefRT.x * mieScaleRT;
   uniformData[49] = mieCoefRT.y * mieScaleRT;
   uniformData[50] = mieCoefRT.z * mieScaleRT;
-  uniformData[51] = 0.0;
+  uniformData[51] = zodiacalIntensity;
 
   // Debug controls. Read from frame state so a scene property can toggle the
   // diagnostic. Layout matches `SkyAtmosphere.wgsl`:
@@ -897,11 +996,14 @@ function packUniforms(
   //   y: multipleScatteringEnabled — add the precomputed higher-order term.
   //      The renderer sets it only when requested and the LUT is ready.
   //   z: useSkyViewLut — select the separate sun-relative table.
-  //   w: reserved
+  //   w: temporalJitterPhase (only non-zero when rayMarchJitterStrength > 0)
   uniformData[52] = frameState.debugDisableAtmosphereScattering ? 1.0 : 0.0;
   uniformData[53] = multipleScatteringEnabled ? 1.0 : 0.0;
   uniformData[54] = useSkyViewLut ? 1.0 : 0.0;
-  uniformData[55] = 0.0;
+  uniformData[55] =
+    rayMarchJitterStrength > 0.0 && typeof frameState.frameNumber === "number"
+      ? frameState.frameNumber % 64
+      : 0.0;
 
   // Dual-light atmosphere inputs. `moonDirectionWC` occupies offsets 56-59.
   // Use positive z before a moon update so the shader never reads
@@ -912,7 +1014,7 @@ function packUniforms(
   uniformData[56] = moonDir.x;
   uniformData[57] = moonDir.y;
   uniformData[58] = moonDir.z;
-  uniformData[59] = 0.0;
+  uniformData[59] = aerosolNoiseStrength;
 
   // `dualLightControl` packs enablement, moon phase, and intensity scale. Scene
   // lighting owns the parity-off default; the LUT branch also requires a moon
@@ -931,7 +1033,11 @@ function packUniforms(
   uniformData[60] = enableDual ? 1.0 : 0.0;
   uniformData[61] = frameState.moonPhaseFraction ?? 1.0;
   uniformData[62] = acLighting?.moonIntensity ?? 0.05;
-  uniformData[63] = 0.0;
+  uniformData[63] =
+    skyAtmosphere.linearHdrOutput === true ||
+    frameState.unifiedLinearHdr === true
+      ? 1.0
+      : 0.0;
 
   // Pack world-space wind direction and metres-per-second speed from
   // atmospheric weather. This shader reserves but does not consume the
@@ -985,7 +1091,7 @@ function packUniforms(
   uniformData[104] = ozoneCoef.x;
   uniformData[105] = ozoneCoef.y;
   uniformData[106] = ozoneCoef.z;
-  uniformData[107] = 0.0;
+  uniformData[107] = rayleighDepolarization;
 
   // moonLightDirWC @108 (+ pad @111). The moon direction for the inline
   // dual-light march. Reuse the same frameState.moonDirectionWC the LUT
@@ -996,7 +1102,10 @@ function packUniforms(
   uniformData[108] = moonDirInline.x;
   uniformData[109] = moonDirInline.y;
   uniformData[110] = moonDirInline.z;
-  uniformData[111] = 0.0;
+  uniformData[111] =
+    typeof skyAtmosphere.milkyWayIntensity === "number"
+      ? skyAtmosphere.milkyWayIntensity
+      : 0.0;
 
   // `moonControl` at offset 112 packs phase fraction, intensity scale, and two
   // reserved values. The inline gate ignores it when disabled. Since the moon
@@ -1115,6 +1224,7 @@ function updateWebGPUSkyAtmosphere(skyAtmosphere, frameState) {
   ) {
     cache.pipeline = undefined;
     cache.fullscreenPipeline = undefined;
+    cache._pipelinePending = false;
     cache._pipelineFailed = false;
     // Commands hold direct pipeline references and must rebuild with it.
     cache.command = undefined;
@@ -1126,8 +1236,14 @@ function updateWebGPUSkyAtmosphere(skyAtmosphere, frameState) {
     cache.lutBindGroupLayout = undefined;
   }
 
-  // Create pipeline once (getShaderSource is synchronous — no await needed)
-  if (!defined(cache.pipeline)) {
+  // Create pipeline once (asynchronously when supported by the GPUDevice)
+  if (!defined(cache.pipeline) || !defined(cache.fullscreenPipeline)) {
+    if (cache._pipelineFailed) {
+      return;
+    }
+    if (cache._pipelinePending) {
+      return;
+    }
     try {
       const shaderCode = getShaderSource();
       const format = context.scenePipelineFormat || "bgra8unorm";
@@ -1140,12 +1256,8 @@ function updateWebGPUSkyAtmosphere(skyAtmosphere, frameState) {
         depthFmt,
         sampleCount,
       );
-      cache.pipeline = result.pipeline;
       cache.bindGroupLayout = result.bindGroupLayout;
       cache.lutBindGroupLayout = result.lutBindGroupLayout;
-      // The fullscreen pipeline reuses the shader module and bind-group layouts
-      // so shell bind groups remain compatible. Only entry points, vertex
-      // buffers, and face culling differ.
       const resultFs = createPipeline(
         device,
         shaderCode,
@@ -1153,11 +1265,42 @@ function updateWebGPUSkyAtmosphere(skyAtmosphere, frameState) {
         depthFmt,
         sampleCount,
         true,
-        result.bindGroupLayout, // reuse so the shell's bind groups bind here
+        result.bindGroupLayout,
         result.lutBindGroupLayout,
       );
-      cache.fullscreenPipeline = resultFs.pipeline;
       cache._pipelineFormatGeneration = currentGen;
+      if (result.pipelinePromise && resultFs.pipelinePromise) {
+        cache._pipelinePending = true;
+        const kickGen = currentGen;
+        const kickDevice = device;
+        Promise.all([result.pipelinePromise, resultFs.pipelinePromise])
+          .then(([shellPipe, fsPipe]) => {
+            if (
+              cache.device === kickDevice &&
+              cache._pipelineFormatGeneration === kickGen
+            ) {
+              cache.pipeline = shellPipe;
+              cache.fullscreenPipeline = fsPipe;
+              cache._pipelinePending = false;
+            }
+          })
+          .catch((e) => {
+            if (
+              cache.device === kickDevice &&
+              cache._pipelineFormatGeneration === kickGen
+            ) {
+              console.error(
+                `[WebGPU:SkyAtmosphere] pipeline creation failed: ${e?.message ?? e}. ` +
+                  `Sky atmosphere will not render. Check shader compile errors above.`,
+              );
+              cache._pipelinePending = false;
+              cache._pipelineFailed = true;
+            }
+          });
+        return;
+      }
+      cache.pipeline = result.pipeline;
+      cache.fullscreenPipeline = resultFs.pipeline;
     } catch (e) {
       console.error(
         `[WebGPU:SkyAtmosphere] pipeline creation failed: ${e?.message ?? e}. ` +
@@ -1256,8 +1399,15 @@ function updateWebGPUSkyAtmosphere(skyAtmosphere, frameState) {
   // The view-independent option draws a fullscreen triangle and reconstructs
   // each ray in the shader. It covers the sky at every altitude without the
   // shell mesh's ground-view gap and shares the shell's uniforms and LUT group.
+  const upperGlowActive =
+    (typeof skyAtmosphere.airglowIntensity === "number" &&
+      skyAtmosphere.airglowIntensity > 0) ||
+    (typeof skyAtmosphere.zodiacalIntensity === "number" &&
+      skyAtmosphere.zodiacalIntensity > 0) ||
+    (typeof skyAtmosphere.milkyWayIntensity === "number" &&
+      skyAtmosphere.milkyWayIntensity > 0);
   if (
-    skyAtmosphere._webgpuFullscreen === true &&
+    (skyAtmosphere._webgpuFullscreen === true || upperGlowActive) &&
     defined(cache.fullscreenPipeline)
   ) {
     if (!defined(cache.fullscreenCommand)) {

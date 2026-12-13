@@ -185,6 +185,9 @@ export class AsyncResourceTelemetry {
   }
 
   private _onEvent(event: AsyncResourceEvent): void {
+    if (event.kind === "promoted") {
+      return; // The same resource remains inflight with its original start time.
+    }
     const bucket = this._byKind.get(event.token.kind);
     if (!bucket) return;
 

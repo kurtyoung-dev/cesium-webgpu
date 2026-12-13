@@ -1,19 +1,61 @@
 import { Check, Frozen, RuntimeError, defined } from "@cesium/core";
+import FeatureDetection from "../Core/FeatureDetection.js";
+import TaskProcessor from "../Core/TaskProcessor.js";
 import ResourceLoader from "./ResourceLoader.js";
 import ResourceLoaderState from "./ResourceLoaderState.js";
 
 // Lazy-loaded `loadSpz` from `@spz-loader/core`. The SPZ loader package
 // is ~270 KB minified and only used by Gaussian Splat point cloud data.
 // Static-importing it forced every Cesium consumer to ship the loader
-// even when they never touch a splat tile. We import it dynamically the
-// first time `GltfSpzLoader` actually decodes a buffer; the resulting
-// chunk is split off by esbuild and downloaded on demand.
+// even when they never touch a splat tile. In browser environments with Web
+// Workers enabled, SPZ payloads are decoded off the main thread via the
+// `decodeSpz` worker pool; the main-thread dynamic import remains as the
+// fallback when Web Workers are unavailable (e.g. Node unit tests).
 let _loadSpzPromise = null;
 function getLoadSpz() {
   if (!_loadSpzPromise) {
     _loadSpzPromise = import("@spz-loader/core").then((mod) => mod.loadSpz);
   }
   return _loadSpzPromise;
+}
+
+const SPZ_MAX_DECODE_CONCURRENCY = Math.max(
+  Math.min(FeatureDetection.hardwareConcurrency - 1, 4),
+  1,
+);
+let _spzTaskProcessor;
+let _spzWorkerDisabled = false;
+
+function getSpzTaskProcessor() {
+  if (_spzWorkerDisabled || typeof Worker === "undefined") {
+    return undefined;
+  }
+  if (!defined(_spzTaskProcessor)) {
+    _spzTaskProcessor = new TaskProcessor(
+      "decodeSpz",
+      SPZ_MAX_DECODE_CONCURRENCY,
+    );
+  }
+  return _spzTaskProcessor;
+}
+
+function scheduleSpzWorkerDecode(typedArray) {
+  const processor = getSpzTaskProcessor();
+  if (!defined(processor)) {
+    return null;
+  }
+
+  // Copy slice bytes so transferring to the worker never detaches a shared GLB
+  // ArrayBuffer or invalidates `this._bufferViewTypedArray` if the task is retried.
+  const payloadBytes = typedArray.slice();
+  const transferList = [payloadBytes.buffer];
+
+  try {
+    return processor.scheduleTask({ spzBuffer: payloadBytes }, transferList);
+  } catch {
+    _spzWorkerDisabled = true;
+    return null;
+  }
 }
 
 // Cumulative number of SH coefficient floats per splat per channel for each
@@ -279,20 +321,40 @@ class GltfSpzLoader extends ResourceLoader {
       }
     }
 
-    // Resolve the lazy SPZ loader, then kick off the decode. The first
-    // call pays the ~270 KB chunk download + WASM init cost; subsequent
-    // calls reuse the cached promise.
-    const decodePromise = getLoadSpz().then((loadSpz) =>
-      loadSpz(this._bufferViewTypedArray, {
-        unpackOptions: { coordinateSystem: "UNSPECIFIED" },
-      }),
-    );
+    // Dispatch SPZ decompression + Math.exp attribute unpacking to the worker
+    // pool when Web Workers are available, falling back to main-thread WASM
+    // decode when Workers are unavailable or fail to initialize.
+    let decodePromise = scheduleSpzWorkerDecode(this._bufferViewTypedArray);
+    if (decodePromise === undefined) {
+      // Worker pool is at capacity this frame; retry next frame.
+      return false;
+    }
+
+    if (decodePromise === null) {
+      decodePromise = getLoadSpz().then((loadSpz) =>
+        loadSpz(this._bufferViewTypedArray, {
+          unpackOptions: { coordinateSystem: "UNSPECIFIED" },
+        }),
+      );
+    } else {
+      decodePromise = decodePromise.catch((workerError) => {
+        if (this.isDestroyed()) {
+          throw workerError;
+        }
+        return getLoadSpz().then((loadSpz) =>
+          loadSpz(this._bufferViewTypedArray, {
+            unpackOptions: { coordinateSystem: "UNSPECIFIED" },
+          }),
+        );
+      });
+    }
 
     if (!defined(decodePromise)) {
       return false;
     }
 
     this._decodePromise = processDecode(this, decodePromise);
+    return false;
   }
 
   /**

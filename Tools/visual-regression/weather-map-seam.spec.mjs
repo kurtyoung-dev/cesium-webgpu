@@ -62,28 +62,12 @@ const wgslSource = fs.readFileSync(
   ),
   "utf8",
 );
-const rendererSource = [
-  "WebGPUProceduralCloudRenderer.ts",
-  // The renderer's moved declarations live in these companions.
-  "WebGPUCloudCacheTypes.ts",
-  "WebGPUCloudBindGroupFactory.ts",
-  "WebGPUCloudDestroyLifecycle.ts",
-  "WebGPUCloudTemporalAndAttachments.ts",
-  "WebGPUCloudRegionalAndWeatherTextures.ts",
-  "WebGPUCloudShadowDispatch.ts",
-  "WebGPUCloudCompositeAndMaskPass.ts",
-]
-  .map((file) =>
-    fs
-      .readFileSync(
-        path.join(root, "packages/engine/Source/Renderer/WebGPU", file),
-        "utf8",
-      )
-      // A companion exports what the host imports; the slices below cut
-      // declaration to declaration, so the keyword is read as main has it.
-      .replace(/^export (?=function )/gm, ""),
-  )
-  .join("\n");
+import { readCloudRendererFamilySourceSync } from "./lib/cloud-renderer-family-source.mjs";
+
+const rendererSource = readCloudRendererFamilySourceSync().replace(
+  /^export (?=(?:function|const|interface|type)\b)/gm,
+  "",
+);
 
 // The ONE definition of the weather-texture size, imported rather than
 // hand-copied. The renderer's `WEATHER_TEX_W` / `WEATHER_TEX_H` literals are a
@@ -1062,7 +1046,11 @@ test("float 64 reads 1 only on a frame that binds a real weather map, never the 
   const { transform } = await import("esbuild");
   const { runInNewContext } = await import("node:vm");
   const begin = rendererSource.indexOf("function cloudWeatherMapBound(");
-  const end = rendererSource.indexOf("function ensureCloudLutViews(", begin);
+  const rawEnd = rendererSource.indexOf("function ensureCloudLutViews(", begin);
+  const end =
+    rendererSource.slice(rawEnd - 7, rawEnd) === "export "
+      ? rawEnd - 7
+      : rawEnd;
   assert.ok(
     begin > 0 && end > begin,
     "the predicate precedes ensureWeatherView",

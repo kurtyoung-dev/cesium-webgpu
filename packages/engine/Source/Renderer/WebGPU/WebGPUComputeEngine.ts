@@ -24,6 +24,8 @@ interface CachedComputePipeline {
 class WebGPUComputeEngine {
   private _device: GPUDevice;
   private _pipelineCache: Map<string, CachedComputePipeline>;
+  private _pendingPipelines: Map<string, Promise<unknown>>;
+  private _shaderModuleCache: Map<string, GPUShaderModule>;
   // Optional cache shared by compute-engine instances on the same device.
   // Pipeline creation with an explicit layout routes through this cache.
   private _centralCache:
@@ -55,6 +57,8 @@ class WebGPUComputeEngine {
 
     this._device = device;
     this._pipelineCache = new Map();
+    this._pendingPipelines = new Map();
+    this._shaderModuleCache = new Map();
     this._centralCache = centralCache ?? null;
     this._isDestroyed = false;
     this._pipelineKeyObjectIds = new WeakMap();
@@ -411,6 +415,22 @@ class WebGPUComputeEngine {
     );
   }
 
+  private _getOrCreateShaderModule(
+    shaderSource: string,
+    label: string,
+  ): GPUShaderModule {
+    const cached = this._shaderModuleCache.get(shaderSource);
+    if (cached) {
+      return cached;
+    }
+    const mod = this._device.createShaderModule({
+      code: shaderSource,
+      label: `${label}_ShaderModule`,
+    });
+    this._shaderModuleCache.set(shaderSource, mod);
+    return mod;
+  }
+
   /**
    * Creates a compute pipeline from WGSL shader source.
    *
@@ -426,10 +446,10 @@ class WebGPUComputeEngine {
     bindGroupLayouts?: GPUBindGroupLayout[],
     label?: string,
   ): GPUComputePipeline {
-    const shaderModule = this._device.createShaderModule({
-      code: shaderSource,
-      label: `${label ?? "Compute"}_ShaderModule`,
-    });
+    const shaderModule = this._getOrCreateShaderModule(
+      shaderSource,
+      label ?? "Compute",
+    );
 
     const pipelineLayout = bindGroupLayouts
       ? this._device.createPipelineLayout({
@@ -468,10 +488,10 @@ class WebGPUComputeEngine {
     bindGroupLayouts?: GPUBindGroupLayout[],
     label?: string,
   ): Promise<GPUComputePipeline> {
-    const shaderModule = this._device.createShaderModule({
-      code: shaderSource,
-      label: `${label ?? "Compute"}_ShaderModule`,
-    });
+    const shaderModule = this._getOrCreateShaderModule(
+      shaderSource,
+      label ?? "Compute",
+    );
 
     const pipelineLayout = bindGroupLayouts
       ? this._device.createPipelineLayout({
@@ -493,6 +513,63 @@ class WebGPUComputeEngine {
       },
       label ?? "ComputeEngine-freeform",
     );
+  }
+
+  /**
+   * Gets or asynchronously creates and caches a compute pipeline from source.
+   */
+  async getOrCreatePipelineAsync(
+    cacheKey: string,
+    shaderSource: string,
+    entryPoint: string = "computeMain",
+    bindGroupLayouts?: GPUBindGroupLayout[],
+  ): Promise<GPUComputePipeline> {
+    const resolvedCacheKey = this._createPipelineCacheKey(
+      cacheKey,
+      shaderSource,
+      undefined,
+      entryPoint,
+      bindGroupLayouts,
+    );
+    const cached = this._pipelineCache.get(resolvedCacheKey);
+    if (cached) {
+      return cached.pipeline;
+    }
+
+    const shaderModule = this._getOrCreateShaderModule(shaderSource, cacheKey);
+    const pipelineLayout = bindGroupLayouts
+      ? this._device.createPipelineLayout({
+          bindGroupLayouts,
+          label: `${cacheKey}_PipelineLayout`,
+        })
+      : "auto";
+
+    let pipeline: GPUComputePipeline;
+    if (this._centralCache && pipelineLayout !== "auto") {
+      pipeline = await this._centralCache.getPipeline({
+        name: cacheKey,
+        layout: pipelineLayout,
+        compute: { module: shaderModule, entryPoint },
+      });
+    } else {
+      pipeline = await trackComputePipelineCreation(
+        this._monitor,
+        this._device,
+        {
+          layout: pipelineLayout,
+          compute: { module: shaderModule, entryPoint },
+          label: `${cacheKey}_Pipeline`,
+        },
+        cacheKey,
+      );
+    }
+
+    this._pipelineCache.set(resolvedCacheKey, {
+      pipeline,
+      shaderModule,
+      label: cacheKey,
+    });
+    return pipeline;
   }
 
   /**
@@ -522,10 +599,7 @@ class WebGPUComputeEngine {
       return cached.pipeline;
     }
 
-    const shaderModule = this._device.createShaderModule({
-      code: shaderSource,
-      label: `${cacheKey}_ShaderModule`,
-    });
+    const shaderModule = this._getOrCreateShaderModule(shaderSource, cacheKey);
 
     const pipelineLayout = bindGroupLayouts
       ? this._device.createPipelineLayout({
@@ -560,6 +634,89 @@ class WebGPUComputeEngine {
     });
 
     return pipeline;
+  }
+
+  /**
+   * Returns a cached compute pipeline if ready, or kicks off non-blocking
+   * async compilation via `getOrCreatePipelineAsync` and returns `null`.
+   */
+  getOrWarmPipeline(
+    cacheKey: string,
+    shaderSource: string,
+    entryPoint: string = "computeMain",
+    bindGroupLayouts?: GPUBindGroupLayout[],
+  ): GPUComputePipeline | null {
+    const resolvedCacheKey = this._createPipelineCacheKey(
+      cacheKey,
+      shaderSource,
+      undefined,
+      entryPoint,
+      bindGroupLayouts,
+    );
+    const cached = this._pipelineCache.get(resolvedCacheKey);
+    if (cached) {
+      return cached.pipeline;
+    }
+    if (!this._centralCache || !bindGroupLayouts) {
+      return this.getOrCreatePipeline(
+        cacheKey,
+        shaderSource,
+        entryPoint,
+        bindGroupLayouts,
+      );
+    }
+    if (!this._pendingPipelines.has(resolvedCacheKey)) {
+      const pending = this.getOrCreatePipelineAsync(
+        cacheKey,
+        shaderSource,
+        entryPoint,
+        bindGroupLayouts,
+      )
+        .catch((): undefined => undefined)
+        .finally(() => {
+          this._pendingPipelines.delete(resolvedCacheKey);
+        });
+      this._pendingPipelines.set(resolvedCacheKey, pending);
+    }
+    return null;
+  }
+
+  /**
+   * Dispatches a compute pass only when its pipeline is already compiled,
+   * otherwise starts async warmup and returns `false` without sync stalls.
+   */
+  dispatchComputeIfReady(
+    encoder: GPUCommandEncoder,
+    cacheKey: string,
+    shaderSource: string,
+    bindGroups: { index: number; bindGroup: GPUBindGroup }[],
+    workgroupsX: number,
+    workgroupsY: number = 1,
+    workgroupsZ: number = 1,
+    entryPoint: string = "computeMain",
+    bindGroupLayouts?: GPUBindGroupLayout[],
+    timestampWrites?: GPUComputePassTimestampWrites,
+  ): boolean {
+    const pipeline = this.getOrWarmPipeline(
+      cacheKey,
+      shaderSource,
+      entryPoint,
+      bindGroupLayouts,
+    );
+    if (!pipeline) {
+      return false;
+    }
+    const computePass = encoder.beginComputePass({
+      label: `ComputePass_${cacheKey}`,
+      ...(timestampWrites ? { timestampWrites } : {}),
+    });
+    computePass.setPipeline(pipeline);
+    for (const bg of bindGroups) {
+      computePass.setBindGroup(bg.index, bg.bindGroup);
+    }
+    computePass.dispatchWorkgroups(workgroupsX, workgroupsY, workgroupsZ);
+    computePass.end();
+    return true;
   }
 
   /**
@@ -661,6 +818,8 @@ class WebGPUComputeEngine {
    */
   clearCache(): void {
     this._pipelineCache.clear();
+    this._pendingPipelines.clear();
+    this._shaderModuleCache.clear();
   }
 
   /**
@@ -676,6 +835,8 @@ class WebGPUComputeEngine {
   destroy(): void {
     if (this._isDestroyed) return;
     this._pipelineCache.clear();
+    this._pendingPipelines.clear();
+    this._shaderModuleCache.clear();
     this._isDestroyed = true;
   }
 }

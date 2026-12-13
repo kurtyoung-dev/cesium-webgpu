@@ -98,7 +98,10 @@ const engineSource = resolve(repoRoot, "packages/engine/Source");
 const engineWebGPU = resolve(engineSource, "Renderer/WebGPU");
 const shadersDir = resolve(engineSource, "Shaders") + sep;
 
-const MODEL_RENDERER_PATH = resolve(engineWebGPU, "WebGPUModelRenderer.ts");
+const MODEL_RENDERER_PATH = resolve(
+  engineWebGPU,
+  "WebGPUModelPrimitiveColorAndPick.ts",
+);
 const PIPELINE_CACHE_PATH = resolve(
   engineWebGPU,
   "WebGPUModelPipelineCache.ts",

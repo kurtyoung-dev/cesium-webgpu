@@ -1313,6 +1313,200 @@ http://medialize.github.io/URI.js/
 > OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 > THE SOFTWARE.
 
+### NeuralSpecOcean
+
+https://github.com/bgbg108555/NeuralSpecOcean
+
+Isotropic checkerboard ocean grid triangulation, circular radial Nyquist spectrum rolloff, prime-incommensurate high-cascade rotation and Marangoni capillary damping, wind-aligned anisotropic Smith-GGX with sub-pixel LEAN variance filtering and Ross-Bruneton grazing Fresnel masking, 4-tap hardware-bilinear cubic B-spline shallow-water reconstruction, cellular bubble-percolation foam with aerated plume emulsion and Lekner-Dorf wet darkening, analytical 3-wavelength chromatic Hessian seabed caustics, and `[5/6]` Padé rational sigmoid / AgX tonemapping adapted at commit `e9a87c6542931463282415c051352d675928a74c` across `Source/Renderer/WebGPU/WebGPUOceanDrawUniforms.ts`, `Source/Shaders/WebGPU/Ocean/OceanInitialSpectrum.wgsl`, `Source/Shaders/WebGPU/Ocean/OceanSurface.wgsl`, `Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl`, `Source/Shaders/GlobeFS.glsl`, `Source/Shaders/WebGPU/PostProcess/Tonemapping.wgsl`, `Source/Shaders/WebGPU/PostProcess/Tonemapping_f16.wgsl`, `Source/Shaders/WebGPU/chunks/functions/csm_tonemapping.wgsl`, and `Source/Shaders/PostProcessStages/AgxTonemapping.glsl`.
+
+> MIT License
+>
+> Copyright (c) 2026 bgbg108555 and NeuralSpecOcean Contributors
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+### Troy Sobotka — AgX
+
+https://github.com/sobotka/AgX
+
+AgX inset/outset gamut matrices, log2 dynamic-range encoding (`min_ev = -12.47393`, `max_ev = +4.026069`), and display-referred chroma-preserving tonemapping formulation adapted across `Source/Shaders/WebGPU/PostProcess/Tonemapping.wgsl`, `Source/Shaders/WebGPU/PostProcess/Tonemapping_f16.wgsl`, `Source/Shaders/WebGPU/chunks/functions/csm_tonemapping.wgsl`, and `Source/Shaders/PostProcessStages/AgxTonemapping.glsl`.
+
+> MIT License
+>
+> Copyright (c) 2022 Troy Sobotka
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+### Björn Ottosson — Oklab
+
+https://bottosson.github.io/posts/oklab/
+
+Linear sRGB ↔ LMS ↔ Oklab perceptual color-space forward and inverse matrices used in AgX punchy chroma preservation across `Source/Shaders/WebGPU/PostProcess/Tonemapping.wgsl`, `Source/Shaders/WebGPU/PostProcess/Tonemapping_f16.wgsl`, `Source/Shaders/WebGPU/chunks/functions/csm_tonemapping.wgsl`, and `Source/Shaders/PostProcessStages/AgxTonemapping.glsl`.
+
+> Copyright (c) 2020 Björn Ottosson
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy of
+> this software and associated documentation files (the "Software"), to deal in
+> the Software without restriction, including without limitation the rights to
+> use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+> of the Software, and to permit persons to whom the Software is furnished to do
+> so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+### ponlai
+
+https://github.com/HuberyLL/ponlai
+
+Hasselmann wavenumber-dependent directional spreading (`s(omega/omega_p)`), opposite-direction coastal standing-wave energy blend, and shoreline Hunt swash + multi-bar surf-zone breaking foam formulation adapted across `Source/Shaders/WebGPU/Ocean/OceanInitialSpectrum.wgsl`, `Source/Shaders/WebGPU/Ocean/OceanSurface.wgsl`, `Source/Scene/OceanSpectrumProperties.js`, and `Source/Scene/OceanSpectrumFacadeApi.js`.
+
+> MIT License
+>
+> Copyright (c) 2025 HuberyLL
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+### web-ocean-3d
+
+https://github.com/2600th/web-ocean-3d
+
+Four-channel `rgba16float` temporal ocean foam freshness tracking (`NextFoam.w` separating newly broken whitecaps from decaying foam streaks) and screen-space reflection sky-depth hit rejection adapted across `Source/Shaders/WebGPU/Ocean/OceanFoamAdvect.wgsl`, `Source/Shaders/WebGPU/Ocean/OceanSurface.wgsl`, `Source/Shaders/WebGPU/PostProcess/ScreenSpaceReflections.wgsl`, and `Source/Shaders/WebGPU/PostProcess/ScreenSpaceReflections_f16.wgsl`. Zero bundled `.glb` 3D model assets (`CC-BY-4.0`) from that repository are imported or redistributed.
+
+> MIT License
+>
+> Copyright (c) 2026 2600th
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+### FableFlight
+
+https://github.com/Rolandjg/fableflight
+
+Whole-stop `f64` HDR pre-exposure (`2^round(log2(E_target))`), mesopic CIE scotopic/photopic Purkinje rod-cone luminance adaptation, Oklab constant-hue brightness/contrast/saturation grading, procedural surface weathering (snow accumulation with cliff rejection and crystal glints, Lekner-Dorf wet darkening with puddle meniscus and slope runnels, and cosine-space Airy primary/secondary rainbow scattering), and single-deck / direct Reverse-Z volumetric cloud integration techniques adapted across `Source/Scene/ScenePreExposure.ts`, `Source/Scene/GlobeSurfaceWeathering.ts`, `Source/Shaders/WebGPU/Globe/GlobeTerrain.wgsl`, `Source/Shaders/GlobeFS.glsl`, `Source/Shaders/WebGPU/PostProcess/Tonemapping.wgsl`, `Source/Shaders/WebGPU/PostProcess/ColorGrading.wgsl`, and `Source/Shaders/WebGPU/Environment/CloudViewIntegration.wgsl`. Zero proprietary FSR4 native binaries or GPL-licensed FlightGear (`FGAddon`) aircraft assets are imported or redistributed.
+
+> MIT License
+>
+> Copyright (c) 2025 Rolandjg
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+### AMD FidelityFX Super Resolution 1.0 (FSR)
+
+https://github.com/GPUOpen-Effects/FidelityFX-FSR
+
+Edge-Adaptive Spatial Upsampling (EASU, 12-tap gradient-rotated Lanczos2 kernel with local `[min4, max4]` deringing clamp) and Robust Contrast-Adaptive Sharpening (RCAS, 5-tap cross filter) adapted in clean WGSL and GLSL across `Source/Shaders/WebGPU/PostProcess/FidelityFXUpscale.wgsl`, `Source/Shaders/PostProcessStages/FidelityFXUpscale.glsl`, and `Source/Renderer/WebGPU/WebGPUFSRUpscaler.ts`.
+
+> MIT License
+>
+> Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
 # Bundled Engine Assets
 
 > **Why this section is here.** `package.json` ships `Source` and this

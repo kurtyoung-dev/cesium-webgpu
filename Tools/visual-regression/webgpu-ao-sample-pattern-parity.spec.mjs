@@ -13,17 +13,23 @@ const REPO_ROOT = path.resolve(
   "..",
 );
 
+import { preprocess, shaderDefines } from "./lib/wgsl-variant.mjs";
+
 function read(relative) {
   return fs
     .readFileSync(path.join(REPO_ROOT, relative), "utf8")
     .replace(/\r\n/g, "\n");
 }
 
-const WGSL_F32 = read(
+const WGSL_RAW = read(
   "packages/engine/Source/Shaders/WebGPU/PostProcess/AmbientOcclusionGenerate.wgsl",
 );
-const WGSL_F16 = read(
-  "packages/engine/Source/Shaders/WebGPU/PostProcess/AmbientOcclusionGenerate_f16.wgsl",
+const WGSL_F32 = preprocess(WGSL_RAW, 0, 0, 0);
+const WGSL_F16 = preprocess(
+  WGSL_RAW,
+  0,
+  0,
+  shaderDefines.ShaderDefineExt.SHADER_F16,
 );
 const GLSL = read(
   "packages/engine/Source/Shaders/PostProcessStages/AmbientOcclusionGenerate.glsl",

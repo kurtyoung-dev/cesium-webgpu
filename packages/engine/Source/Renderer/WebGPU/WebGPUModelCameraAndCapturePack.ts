@@ -37,7 +37,7 @@ const scratchModelView = new Matrix4();
 const scratchMVRTE = new Matrix4();
 const scratchMVPRTE = new Matrix4();
 const scratchNormal = new Matrix4();
-export const scratchInverseModel = new Matrix4();
+const scratchInverseModel = new Matrix4();
 export const scratchCameraMC = new Cartesian3();
 export const scratchEncodedCamera = new EncodedCartesian3();
 // Previous-frame twins of the four above, for the previous relative-to-eye
@@ -539,13 +539,51 @@ export function packCameraUniforms(
     data[99] = 1;
   }
 
-  // HDR gate at float 100 (camera.hdrControl.x), the camera UB's last lane.
-  // Mirrors WebGL's `#ifdef HDR` in
-  // LightingStageFS: when `scene.highDynamicRange` is on
-  // (`frameState.useHDR`) the model shader's `tonemapAndGamma` skips the
-  // inline tonemap and gamma encode so the post-process Tonemap stage does it
-  // once. Zero on the default SDR path, which leaves that path byte-identical.
+  // HDR gate at float 100 (camera.hdrControl.x). Mirrors WebGL's `#ifdef HDR` in
+  // LightingStageFS: when `scene.highDynamicRange` is on (`frameState.useHDR`)
+  // the model shader's `tonemapAndGamma` skips the inline tonemap and gamma
+  // encode so the post-process Tonemap stage does it once. Zero on the default
+  // SDR path, which leaves that path byte-identical.
   data[100] = frameState.useHDR === true ? 1.0 : 0.0;
+  data[101] = 0.0;
+  data[102] = 0.0;
+  data[103] = 0.0;
+
+  // Eye cartographic frame (floats 104-123) + vertical exaggeration (124-127).
+  // Kept inline and dependency-free on `uniformState` so CPU-extracted
+  // packer harnesses execute verbatim.
+  const eyeCarto = uniformState.eyeCartographic;
+  const eyeCurvature = uniformState.eyeEllipsoidCurvature;
+  const eyeToEnu = uniformState.eyeToEnu;
+  const eyeEnuLive =
+    eyeCarto !== undefined &&
+    eyeCurvature !== undefined &&
+    eyeToEnu !== undefined &&
+    eyeCarto.z === uniformState.eyeHeight;
+  data[104] = eyeEnuLive ? eyeCarto.x : 0.0;
+  data[105] = eyeEnuLive ? eyeCarto.y : 0.0;
+  data[106] = eyeEnuLive ? eyeCarto.z : 0.0;
+  data[107] = 0.0;
+  data[108] = eyeEnuLive ? eyeToEnu[0] : 1.0;
+  data[109] = eyeEnuLive ? eyeToEnu[1] : 0.0;
+  data[110] = eyeEnuLive ? eyeToEnu[2] : 0.0;
+  data[111] = 0.0;
+  data[112] = eyeEnuLive ? eyeToEnu[3] : 0.0;
+  data[113] = eyeEnuLive ? eyeToEnu[4] : 1.0;
+  data[114] = eyeEnuLive ? eyeToEnu[5] : 0.0;
+  data[115] = 0.0;
+  data[116] = eyeEnuLive ? eyeToEnu[6] : 0.0;
+  data[117] = eyeEnuLive ? eyeToEnu[7] : 0.0;
+  data[118] = eyeEnuLive ? eyeToEnu[8] : 1.0;
+  data[119] = 0.0;
+  data[120] = eyeEnuLive ? eyeCurvature.x : 0.0;
+  data[121] = eyeEnuLive ? eyeCurvature.y : 0.0;
+  data[122] = 0.0;
+  data[123] = 0.0;
+  data[124] = frameState.verticalExaggeration ?? 1.0;
+  data[125] = frameState.verticalExaggerationRelativeHeight ?? 0.0;
+  data[126] = 0.0;
+  data[127] = 0.0;
 }
 
 // Overrides the normal matrix (slots 32-47) with the 3D normal matrix for the

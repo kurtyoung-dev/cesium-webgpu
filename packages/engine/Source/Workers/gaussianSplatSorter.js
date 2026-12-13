@@ -6,8 +6,9 @@ import { initSync, radix_sort_gaussians_indexes } from "@cesium/wasm-splats";
 async function initWorker(parameters, transferableObjects) {
   // Require and compile WebAssembly module, or use fallback if not supported
   const wasmConfig = parameters.webAssemblyConfig;
-  if (defined(wasmConfig) && defined(wasmConfig.wasmBinary)) {
-    initSync({ module: wasmConfig.wasmBinary });
+  const wasmSource = wasmConfig?.wasmModule ?? wasmConfig?.wasmBinary;
+  if (defined(wasmSource)) {
+    initSync({ module: wasmSource });
     return true;
   }
 }
@@ -22,11 +23,20 @@ function generateGaussianSortWorker(parameters, transferableObjects) {
   const { primitive, sortType } = parameters;
 
   if (sortType === "Index") {
-    return radix_sort_gaussians_indexes(
+    const sorted = radix_sort_gaussians_indexes(
       primitive.positions,
       primitive.modelView,
       primitive.count,
     );
+    if (
+      ArrayBuffer.isView(sorted) &&
+      sorted.buffer instanceof ArrayBuffer &&
+      sorted.byteOffset === 0 &&
+      sorted.byteLength === sorted.buffer.byteLength
+    ) {
+      transferableObjects.push(sorted.buffer);
+    }
+    return sorted;
   }
 }
 

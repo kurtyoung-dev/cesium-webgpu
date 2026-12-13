@@ -8,6 +8,7 @@ export interface CloudShadowBindGroupCacheEntry {
   shapeView: GPUTextureView;
   detailView: GPUTextureView;
   noiseSampler: GPUSampler;
+  lutSampler?: GPUSampler;
   shadowUniformBuffer: GPUBuffer;
   shadowUniformOffset: number;
   shadowUniformSize: number;
@@ -18,6 +19,7 @@ export interface CloudShadowBindGroupCacheEntry {
   occupancyUniformBuffer?: GPUBuffer;
   densityCacheView?: GPUTextureView;
   densityCacheUniform?: GPUBuffer;
+  densityCacheUniformSize: number;
   deepShadowView?: GPUTextureView;
   deepShadowUniform?: GPUBuffer;
   bindGroup: GPUBindGroup;
@@ -57,6 +59,8 @@ export function getOrCreateCloudShadowBindGroup(
   deepShadowUniform: GPUBuffer | undefined,
   weatherTransition: CloudWeatherTransitionBindings | undefined,
   weatherMaterialBuffer: GPUBuffer,
+  densityCacheUniformSize: number = 48,
+  lutSampler: GPUSampler | undefined = undefined,
 ): GPUBindGroup {
   // Binding 31 is mandatory in the CloudShadow layout; a group without it is invalid.
   if (!weatherMaterialBuffer) {
@@ -73,6 +77,7 @@ export function getOrCreateCloudShadowBindGroup(
     entry.shapeView === shapeView &&
     entry.detailView === detailView &&
     entry.noiseSampler === noiseSampler &&
+    entry.lutSampler === lutSampler &&
     entry.shadowUniformBuffer === shadowUniformBuffer &&
     entry.shadowUniformOffset === shadowUniformOffset &&
     entry.shadowUniformSize === shadowUniformSize &&
@@ -83,6 +88,7 @@ export function getOrCreateCloudShadowBindGroup(
     entry.occupancyUniformBuffer === occupancyUniformBuffer &&
     entry.densityCacheView === densityCacheView &&
     entry.densityCacheUniform === densityCacheUniform &&
+    entry.densityCacheUniformSize === densityCacheUniformSize &&
     entry.deepShadowView === deepShadowView &&
     entry.deepShadowUniform === deepShadowUniform
   ) {
@@ -98,6 +104,7 @@ export function getOrCreateCloudShadowBindGroup(
       { binding: 6, resource: shapeView },
       { binding: 7, resource: detailView },
       { binding: 8, resource: noiseSampler },
+      ...(lutSampler ? [{ binding: 12, resource: lutSampler }] : []),
       { binding: 31, resource: { buffer: weatherMaterialBuffer } },
       ...(materialFlowBuffer
         ? [
@@ -129,7 +136,10 @@ export function getOrCreateCloudShadowBindGroup(
             { binding: 20, resource: densityCacheView },
             {
               binding: 21,
-              resource: { buffer: densityCacheUniform, size: 48 },
+              resource: {
+                buffer: densityCacheUniform,
+                size: densityCacheUniformSize,
+              },
             },
           ]
         : []),
@@ -157,6 +167,7 @@ export function getOrCreateCloudShadowBindGroup(
     shapeView,
     detailView,
     noiseSampler,
+    lutSampler,
     shadowUniformBuffer,
     shadowUniformOffset,
     shadowUniformSize,
@@ -167,6 +178,7 @@ export function getOrCreateCloudShadowBindGroup(
     occupancyUniformBuffer,
     densityCacheView,
     densityCacheUniform,
+    densityCacheUniformSize,
     deepShadowView,
     deepShadowUniform,
     bindGroup,

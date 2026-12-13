@@ -1,41 +1,6 @@
-// GPU Weather Particle System — WebGPU Compute
-//
-// Simulates weather effects (rain, snow, fog droplets) entirely on the GPU.
-// Particles are emitted, updated, and compacted in compute shaders.
-// A separate vertex/fragment pass renders them as camera-facing quads.
-//
-// Architecture:
-//   Pass 1: Update — advance positions, apply gravity/wind, check lifetime
-//   Pass 2: Emit — fill dead particle slots with new particles
-//   Pass 3 (optional): Compact — remove dead particles (prefix sum)
-//   Render: Instanced quads from particle buffer
-//
-// RTE precision contract — particle.position is CAMERA-RELATIVE.
-// Storing world-space ECEF positions would lose ~0.6 m/unit to FP32
-// rounding at Earth radius (6.4e6 m), which is larger than a raindrop
-// moves in one frame — rain would appear frozen. Instead we keep
-// particles in a small local frame anchored at the camera:
-//   - Emit: p.position = small offset (never involves the big ECEF add)
-//   - Update: subtract the frame-to-frame camera delta so particles
-//     stay fixed in world-space while the camera moves through them.
-//     The delta is computed FP64 on the CPU (`WebGPUWeatherRenderer`)
-//     and passed in as a small vec3.
-//   - Cull: `length(p.position) > fadeDistance` — no subtraction.
-// The render pass projects with `mvpRelativeToEye` so the camera-
-// relative position goes to clip space without ever materializing
-// a world-space absolute position on the GPU.
-//
-// Particle layout (32 bytes per particle):
-//   position: vec3<f32>  (CAMERA-RELATIVE — see note above)
-//   lifetime: f32        (seconds remaining, <=0 = dead)
-//   velocity: vec3<f32>  (meters/sec, world orientation)
-//   size: f32            (screen-space size factor)
-//
-// Weather types:
-//   0 = Rain:  fast fall, streaks, splash on ground
-//   1 = Snow:  slow fall, drift, tumble
-//   2 = Fog:   slow drift, large particles, fade
-//   3 = Hail:  fast fall, bounce, larger than rain
+// Particle positions stay relative to the camera in world orientation. The CPU
+// subtracts successive camera positions in FP64. East, north and geodetic up
+// orient spawning, gravity, turbulence and ground tests within this small frame.
 
 struct Particle {
   position: vec3<f32>,
@@ -45,244 +10,138 @@ struct Particle {
 };
 
 struct WeatherParams {
-  // Camera delta since the previous frame (currentCam - prevCam),
-  // computed FP64 on the CPU and passed in as a small vec3. Used to
-  // drift particles against camera motion so they stay stationary in
-  // world-space while stored in a camera-relative frame.
   cameraDelta: vec3<f32>,
-  deltaTime: f32,
-  // Wind direction and strength: xyz=direction, w=speed (m/s)
-  wind: vec4<f32>,
-  // Gravity: xyz=direction (typically 0,-1,0), w=magnitude (m/s²)
-  gravity: vec4<f32>,
-  // Spawn volume: xyz=half-extents, w=maxParticles
-  spawnVolume: vec4<f32>,
-  // Type params: x=weatherType (0-3), y=intensity (0-1), z=particleLifetime, w=particleSize
-  typeParams: vec4<f32>,
-  // Ground params: x=relativeGroundAltitude (camera-relative Y of ground
-  // plane; computed CPU-side as `worldGroundAlt - cameraPosition.y`),
-  // y=turbulence, z=fadeDistance, w=time
-  groundParams: vec4<f32>,
+  deltaTime: f32,           // Fixed simulation step, in seconds.
+  wind: vec4<f32>,          // World direction and speed in m/s.
+  gravity: vec4<f32>,       // Geodetic down and acceleration in m/s².
+  spawnVolume: vec4<f32>,   // Half extents (east, up, north) and slot count.
+  typeParams: vec4<f32>,    // Type, emission intensity, lifetime and size.
+  groundParams: vec4<f32>,  // Ground height relative to eye, turbulence, range, tick.
+  eastAndSteps: vec4<f32>,  // East and tick count. A negative count reseeds.
 };
 
 @group(0) @binding(0) var<storage, read_write> particles: array<Particle>;
 @group(0) @binding(1) var<uniform> params: WeatherParams;
-@group(0) @binding(2) var<storage, read_write> counters: array<atomic<u32>>;
-// counters[0] = aliveCount
-// counters[1] = emitCount (particles to emit this frame)
-// counters[2] = nextDeadSlot (for emission)
 
-// ─── Pseudo-random number generator (PCG hash) ───
+const TICK_MASK = 0x00ffffffu;
+
 fn pcgHash(input: u32) -> u32 {
-  var state = input * 747796405u + 2891336453u;
+  let state = input * 747796405u + 2891336453u;
   let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
   return (word >> 22u) ^ word;
 }
 
 fn randomFloat(seed: u32) -> f32 {
-  return f32(pcgHash(seed)) / 4294967295.0;
+  return f32(pcgHash(seed) >> 8u) * (1.0 / 16777216.0);
 }
 
-fn randomFloat2(seed: u32) -> vec2<f32> {
-  return vec2<f32>(
-    randomFloat(seed),
-    randomFloat(seed + 1u)
-  );
+// The slot and tick identify emission independently of dispatch or frame rate.
+fn emissionSeed(slot: u32, tick: u32) -> u32 {
+  return pcgHash(slot) ^ pcgHash(tick + 0x9e3779b9u);
 }
 
-fn randomFloat3(seed: u32) -> vec3<f32> {
-  return vec3<f32>(
-    randomFloat(seed),
-    randomFloat(seed + 1u),
-    randomFloat(seed + 2u)
-  );
+fn outsideVolume(position: vec3<f32>, up: vec3<f32>) -> bool {
+  let range = params.groundParams.z;
+  return dot(position, up) < params.groundParams.x || dot(position, position) > range * range;
 }
 
-// ─── Simplex-like noise for turbulence ───
-fn turbulenceNoise(pos: vec3<f32>, time: f32) -> vec3<f32> {
-  let t = time * 0.5;
-  let s = sin(pos * 0.01 + t) * cos(pos.zxy * 0.013 + t * 1.3);
-  return s * params.groundParams.y; // turbulence strength
+fn spawnParticle(seed: u32, up: vec3<f32>, east: vec3<f32>, north: vec3<f32>) -> Particle {
+  var p: Particle;
+  let extents = params.spawnVolume.xyz;
+  let floor = max(-extents.y, params.groundParams.x);
+  if (floor >= extents.y) { return p; }
+
+  // Distribute births through the visible column. Falling only from its top
+  // can exhaust short particle lifetimes before they reach the viewer.
+  let eastOffset = (2.0 * randomFloat(seed + 1u) - 1.0) * extents.x;
+  let upOffset = mix(floor, extents.y, randomFloat(seed + 2u));
+  let northOffset = (2.0 * randomFloat(seed + 3u) - 1.0) * extents.z;
+  p.position = east * eastOffset + up * upOffset + north * northOffset;
+  let speed = randomFloat(seed + 4u);
+  let lateral = east * (speed - 0.5) + north * (randomFloat(seed + 5u) - 0.5);
+  let size = params.typeParams.w;
+  switch (u32(params.typeParams.x)) {
+    case 0u: {  // Rain
+      p.velocity = lateral * 2.0 - up * (8.0 + 12.0 * speed);
+      p.size = size * (0.8 + 0.4 * speed);
+    }
+    case 1u: {  // Snow
+      p.velocity = lateral * 3.0 - up * (0.5 + 1.5 * speed);
+      p.size = size * (0.5 + speed);
+    }
+    case 2u: {  // Fog
+      p.velocity = lateral * 0.5 + up * (randomFloat(seed + 6u) - 0.5) * 0.1;
+      p.size = size * (2.0 + speed * 4.0);
+    }
+    default: {  // Hail
+      p.velocity = lateral * 1.5 - up * (10.0 + 15.0 * speed);
+      p.size = size * (1.2 + speed * 0.8);
+    }
+  }
+  p.lifetime = params.typeParams.z * (0.5 + speed);
+  return p;
 }
 
-// ═══════════════════════════════════════════════════════════════════════
-// Pass 1: Update existing particles
-// ═══════════════════════════════════════════════════════════════════════
+fn advanceParticle(particle: Particle, tick: u32, up: vec3<f32>, east: vec3<f32>, north: vec3<f32>) -> Particle {
+  var p = particle;
+  let dt = params.deltaTime;
+  let local = vec3<f32>(dot(p.position, east), dot(p.position, up), dot(p.position, north));
+  let phase = f32(tick) * dt * 0.5;
+  let noise = sin(local * 0.01 + phase) * cos(local.zxy * 0.013 + phase * 1.3) * params.groundParams.y;
+  let turbulence = east * noise.x + up * noise.y + north * noise.z;
+  let wind = params.wind.xyz * params.wind.w;
+  p.velocity += (params.gravity.xyz * params.gravity.w + wind * 0.1) * dt;
+  switch (u32(params.typeParams.x)) {
+    case 0u: { p.velocity += turbulence * 0.5 * dt; }
+    case 1u: { p.velocity = (p.velocity + turbulence * 3.0 * dt) * (1.0 - 2.0 * dt); }
+    case 2u: {
+      let drift = turbulence * 0.5 + wind;
+      p.velocity = drift - up * dot(drift, up) * 0.9;
+    }
+    default: { p.velocity += turbulence * 0.3 * dt; }
+  }
+  p.position += p.velocity * dt;
+  p.lifetime -= dt;
+  if (outsideVolume(p.position, up)) { p.lifetime = 0.0; }
+  return p;
+}
+
 @compute @workgroup_size(256)
 fn updateParticles(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let idx = gid.x;
-  let maxParticles = u32(params.spawnVolume.w);
-  if (idx >= maxParticles) { return; }
+  let slot = gid.x;
+  if (slot >= u32(params.spawnVolume.w)) { return; }
+  let up = -params.gravity.xyz;
+  let east = params.eastAndSteps.xyz;
+  let north = cross(up, east);
+  let lastTick = u32(params.groundParams.w);
+  let intensity = params.typeParams.y;
+  var p: Particle;
 
-  var p = particles[idx];
-
-  // Skip dead particles
-  if (p.lifetime <= 0.0) { return; }
-
-  // RTE: shift particle against camera motion so its world-space
-  // position remains fixed while stored in a camera-relative frame.
-  // `cameraDelta` is computed FP64 on the CPU and is always a small
-  // vec3 regardless of absolute camera position.
-  p.position -= params.cameraDelta;
-
-  let dt = params.deltaTime;
-  let weatherType = u32(params.typeParams.x);
-
-  // Apply gravity
-  p.velocity += params.gravity.xyz * params.gravity.w * dt;
-
-  // Apply wind
-  p.velocity += params.wind.xyz * params.wind.w * dt * 0.1;
-
-  // Type-specific behavior
-  switch (weatherType) {
-    case 0u: {
-      // Rain: fast fall, slight random lateral movement
-      let noise = turbulenceNoise(p.position, params.groundParams.w);
-      p.velocity += noise * 0.5 * dt;
+  if (params.eastAndSteps.w < 0.0) {
+    // A seek or teleport starts a deterministic spatial population at the
+    // target tick. Spread ages so the whole column does not fade in together.
+    let seed = emissionSeed(slot, lastTick);
+    if (randomFloat(seed) < intensity) {
+      p = spawnParticle(seed, up, east, north);
+      p.lifetime *= randomFloat(seed + 7u);
     }
-    case 1u: {
-      // Snow: strong turbulence, slow drift, tumble
-      let noise = turbulenceNoise(p.position, params.groundParams.w);
-      p.velocity += noise * 3.0 * dt;
-      // Damping for snow (air resistance)
-      p.velocity *= (1.0 - 2.0 * dt);
+  } else {
+    p = particles[slot];
+    if (p.lifetime > 0.0) {
+      // Translate once per camera move, including when the clock is paused.
+      p.position -= params.cameraDelta;
+      if (outsideVolume(p.position, up)) { p.lifetime = 0.0; }
     }
-    case 2u: {
-      // Fog: very slow drift, mostly horizontal
-      let noise = turbulenceNoise(p.position, params.groundParams.w);
-      p.velocity = noise * 0.5;
-      p.velocity.y *= 0.1; // minimal vertical movement
+    let count = u32(min(params.eastAndSteps.w, 30.0));
+    let probability = intensity * params.deltaTime * 10.0;
+    for (var i = 0u; i < count; i++) {
+      let tick = (lastTick + 1u - count + i) & TICK_MASK;
+      if (p.lifetime > 0.0) { p = advanceParticle(p, tick, up, east, north); }
+      if (p.lifetime <= 0.0) {
+        let seed = emissionSeed(slot, tick);
+        if (randomFloat(seed) < probability) { p = spawnParticle(seed, up, east, north); }
+      }
     }
-    case 3u: {
-      // Hail: fast fall, slight turbulence
-      let noise = turbulenceNoise(p.position, params.groundParams.w);
-      p.velocity += noise * 0.3 * dt;
-    }
-    default: {}
   }
-
-  // Update position
-  p.position += p.velocity * dt;
-
-  // Decrease lifetime
-  p.lifetime -= dt;
-
-  // Ground collision: kill particle at (camera-relative) ground altitude.
-  // `groundParams.x` is now `worldGroundAlt - cameraPosition.y`, already
-  // in the same camera-relative Y frame as `p.position.y`.
-  let relativeGroundAlt = params.groundParams.x;
-  if (p.position.y < relativeGroundAlt) {
-    p.lifetime = 0.0;
-  }
-
-  // Fade distance: kill particles too far from camera. With camera-
-  // relative positions, the distance from camera is just the length
-  // of the position vector — no big-number subtraction needed.
-  let distFromCamera = length(p.position);
-  let fadeDistance = params.groundParams.z;
-  if (distFromCamera > fadeDistance) {
-    p.lifetime = 0.0;
-  }
-
-  particles[idx] = p;
-
-  // Count alive particles
-  if (p.lifetime > 0.0) {
-    atomicAdd(&counters[0], 1u);
-  }
-}
-
-// ═══════════════════════════════════════════════════════════════════════
-// Pass 2: Emit new particles into dead slots
-// ═══════════════════════════════════════════════════════════════════════
-@compute @workgroup_size(256)
-fn emitParticles(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let idx = gid.x;
-  let maxParticles = u32(params.spawnVolume.w);
-  if (idx >= maxParticles) { return; }
-
-  var p = particles[idx];
-
-  // Only emit into dead slots
-  if (p.lifetime > 0.0) { return; }
-
-  // Check if we should emit (based on intensity)
-  let emitProbability = params.typeParams.y * params.deltaTime * 10.0;
-  let rng = randomFloat(idx * 7u + u32(params.groundParams.w * 1000.0));
-  if (rng > emitProbability) { return; }
-
-  // Random position within spawn volume. Camera-relative frame: the
-  // spawn volume is already centered on (0,0,0) because that's where
-  // the camera sits in this frame. No big-number add needed.
-  let halfExtents = params.spawnVolume.xyz;
-  let rndPos = randomFloat3(idx * 13u + u32(params.groundParams.w * 1000.0));
-  let offset = (rndPos * 2.0 - 1.0) * halfExtents;
-
-  p.position = offset;
-
-  // Move spawn above camera for falling particles. Since the camera is
-  // at (0,0,0) in this frame, "above" is just `+halfExtents.y`.
-  let weatherType = u32(params.typeParams.x);
-  if (weatherType != 2u) { // Not fog
-    p.position.y = halfExtents.y;
-  }
-
-  // Initial velocity based on weather type
-  let baseSpeed = randomFloat(idx * 17u + u32(params.groundParams.w * 500.0));
-  switch (weatherType) {
-    case 0u: {
-      // Rain: fast downward
-      p.velocity = vec3<f32>(
-        (baseSpeed - 0.5) * 2.0,
-        -8.0 - baseSpeed * 12.0,
-        (randomFloat(idx * 19u) - 0.5) * 2.0
-      );
-      p.size = params.typeParams.w * (0.8 + baseSpeed * 0.4);
-    }
-    case 1u: {
-      // Snow: slow, random lateral drift
-      p.velocity = vec3<f32>(
-        (baseSpeed - 0.5) * 3.0,
-        -0.5 - baseSpeed * 1.5,
-        (randomFloat(idx * 19u) - 0.5) * 3.0
-      );
-      p.size = params.typeParams.w * (0.5 + baseSpeed * 1.0);
-    }
-    case 2u: {
-      // Fog: very slow drift
-      p.velocity = vec3<f32>(
-        (baseSpeed - 0.5) * 0.5,
-        (randomFloat(idx * 19u) - 0.5) * 0.1,
-        (randomFloat(idx * 23u) - 0.5) * 0.5
-      );
-      p.size = params.typeParams.w * (2.0 + baseSpeed * 4.0);
-    }
-    case 3u: {
-      // Hail: fast downward, larger
-      p.velocity = vec3<f32>(
-        (baseSpeed - 0.5) * 1.5,
-        -10.0 - baseSpeed * 15.0,
-        (randomFloat(idx * 19u) - 0.5) * 1.5
-      );
-      p.size = params.typeParams.w * (1.2 + baseSpeed * 0.8);
-    }
-    default: {}
-  }
-
-  // Set lifetime with some variation
-  let lifetimeBase = params.typeParams.z;
-  p.lifetime = lifetimeBase * (0.5 + baseSpeed);
-
-  particles[idx] = p;
-}
-
-// ═══════════════════════════════════════════════════════════════════════
-// Counter reset (run before update pass each frame)
-// ═══════════════════════════════════════════════════════════════════════
-@compute @workgroup_size(1)
-fn resetCounters() {
-  atomicStore(&counters[0], 0u);
-  atomicStore(&counters[1], 0u);
-  atomicStore(&counters[2], 0u);
+  particles[slot] = p;
 }

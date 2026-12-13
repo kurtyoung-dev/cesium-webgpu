@@ -6,7 +6,7 @@
  * @module WebGPUPipelineDescriptorBuilder
  */
 
-import { WebGPURenderPipelineDescriptor } from "./WebGPURenderPipelineCache.js";
+import type { WebGPURenderPipelineDescriptor } from "./WebGPURenderPipelineCache.js";
 
 /**
  * Builder for creating WebGPU render pipeline descriptors
@@ -175,8 +175,10 @@ export class WebGPUPipelineDescriptorBuilder {
     }
     // Upgrade depth-only format to depth+stencil if needed
     const fmt = this.descriptor.depthStencil.format;
-    if (fmt === "depth24plus" || fmt === "depth32float") {
+    if (fmt === "depth24plus") {
       this.descriptor.depthStencil.format = "depth24plus-stencil8";
+    } else if (fmt === "depth32float") {
+      this.descriptor.depthStencil.format = "depth32float-stencil8";
     }
   }
 

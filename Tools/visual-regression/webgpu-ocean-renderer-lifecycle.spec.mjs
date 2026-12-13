@@ -202,12 +202,12 @@ async function verifyShaderModuleDeduplication(api) {
     }),
   );
   await flushAsync();
-  // 7 compute shaders (init, twiddle, evolve, ping-pong IFFT, Stockham IFFT, merge, foamAdvect)
-  // + 1 surface render shader (defines = 0) = 8 unique shader modules.
+  // 8 compute shaders (init, twiddle, evolve, ping-pong IFFT, Stockham IFFT, merge, foamAdvect, spdMip)
+  // + 1 surface render shader (defines = 0) = 9 unique shader modules (OCEAN_CDLOD_INDIRECT stays lazy until gpuIndirectCull = true).
   assert.equal(
     dev1.shaderModules.length,
-    8,
-    "cold initialisation on a device must compile 7 compute + 1 surface shader modules",
+    9,
+    "cold initialisation on a device must compile 8 compute + 1 surface shader modules",
   );
 
   api.updateWebGPUOcean(
@@ -220,11 +220,11 @@ async function verifyShaderModuleDeduplication(api) {
   await flushAsync();
   assert.equal(
     dev1.shaderModules.length,
-    8,
-    "a second ocean primitive on the same device must reuse all 8 cached shader modules",
+    9,
+    "a second ocean primitive on the same device must reuse all 9 cached shader modules",
   );
 
-  // Flipping useLogDepth compiles only the LOG_DEPTH variant of OCEAN_SURFACE (+1 = 9).
+  // Flipping useLogDepth compiles only the LOG_DEPTH variant of OCEAN_SURFACE (+1 = 10).
   api.updateWebGPUOcean(
     primA,
     makeToggledFrameState(dev1.device, {
@@ -235,7 +235,7 @@ async function verifyShaderModuleDeduplication(api) {
   await flushAsync();
   assert.equal(
     dev1.shaderModules.length,
-    9,
+    10,
     "enabling log depth must compile only the LOG_DEPTH surface variant (+1 module)",
   );
 
@@ -264,7 +264,7 @@ async function verifyShaderModuleDeduplication(api) {
   await flushAsync();
   assert.equal(
     dev1.shaderModules.length,
-    9,
+    10,
     "subsequent log-depth round-trips across primitives on the same device must hit the module cache",
   );
 
@@ -278,8 +278,8 @@ async function verifyShaderModuleDeduplication(api) {
   await flushAsync();
   assert.equal(
     dev2.shaderModules.length,
-    8,
-    "a distinct GPUDevice must compile its own 8 shader modules",
+    9,
+    "a distinct GPUDevice must compile its own 9 shader modules",
   );
 
   api.destroyWebGPUOceanResources(primA);
@@ -314,8 +314,8 @@ async function verifyRenderStateTransitionsAndAsyncGuards(api) {
   });
   api.updateWebGPUOcean(prim, fs0);
   assert.equal(h.log.liveTextures().length, 11, "11 live simulation textures");
-  assert.equal(h.log.liveBuffers().length, 26, "26 live GPU buffers");
-  assert.equal(h.pendingCompute.length, 9, "9 compute pipelines requested");
+  assert.equal(h.log.liveBuffers().length, 21, "21 live GPU buffers");
+  assert.equal(h.pendingCompute.length, 10, "10 compute pipelines requested");
   assert.equal(h.pendingRender.length, 1, "initial render pipeline requested");
   assert.equal(fs0.commandList.length, 0, "no draw before pipelines resolve");
 
@@ -358,6 +358,11 @@ async function verifyRenderStateTransitionsAndAsyncGuards(api) {
     useLogDepth: false,
   });
   api.updateWebGPUOcean(prim, fs2);
+  assert.equal(
+    h.log.textures.length,
+    11,
+    "MSAA toggle must reuse its FFT textures",
+  );
   assert.equal(
     fs2.commandList.length,
     0,
@@ -438,7 +443,7 @@ async function verifyRenderStateTransitionsAndAsyncGuards(api) {
     "drawn pipeline shader module must include LOG_DEPTH code when useLogDepth is true",
   );
   assert.equal(h.log.textures.length, 11, "zero texture churn across toggles");
-  assert.equal(h.log.buffers.length, 26, "zero buffer churn across toggles");
+  assert.equal(h.log.buffers.length, 21, "zero buffer churn across toggles");
   api.destroyWebGPUOceanResources(prim);
 
   // Now verify 20 rapid toggles WHILE initial compute pipelines are still in-flight:
@@ -462,9 +467,12 @@ async function verifyRenderStateTransitionsAndAsyncGuards(api) {
   const baseBuffers = hInFlight.log.buffers.length;
   const baseBindGroups = hInFlight.log.bindGroups.length;
   const baseLayouts = hInFlight.pipelineLayouts.length;
+  const coldRenderGeneration =
+    primInFlight._webgpuCache.renderPipelineGeneration;
+  assert.equal(hInFlight.pendingRender.length, 1);
   assert.equal(baseTextures, 11);
-  assert.equal(baseBuffers, 26);
-  assert.equal(baseBindGroups, 34);
+  assert.equal(baseBuffers, 21);
+  assert.equal(baseBindGroups, 30);
 
   for (let i = 1; i <= 20; i++) {
     api.updateWebGPUOcean(
@@ -496,8 +504,8 @@ async function verifyRenderStateTransitionsAndAsyncGuards(api) {
   );
   assert.equal(
     hInFlight.log.liveBuffers().length,
-    26,
-    "all 26 GPUBuffers remain live across 20 toggles",
+    21,
+    "all 21 GPUBuffers remain live across 20 toggles",
   );
   assert.equal(
     hInFlight.log.bindGroups.length,
@@ -511,13 +519,21 @@ async function verifyRenderStateTransitionsAndAsyncGuards(api) {
   );
   assert.equal(
     hInFlight.pendingCompute.length,
-    9,
+    10,
     "20 render-state toggles must not re-request compute pipelines",
   );
   assert.equal(primInFlight._webgpuCache.computeGeneration, 1);
-  assert.equal(primInFlight._webgpuCache.renderPipelineGeneration, 21);
+  assert.equal(
+    primInFlight._webgpuCache.renderPipelineGeneration,
+    coldRenderGeneration + 20,
+  );
+  assert.equal(
+    hInFlight.pendingRender.length,
+    21,
+    "one initial request and one per toggle",
+  );
 
-  // Resolve the original 8 compute promises and the final render promise: ocean draws!
+  // Resolve the original 9 compute promises and the final render promise: ocean draws!
   for (const req of hInFlight.pendingCompute) {
     req.resolve();
   }
@@ -583,6 +599,11 @@ async function verifySteadyStateZeroChurn(api) {
     const fs = makeToggledFrameState(h.device, { frameNumber: f });
     api.updateWebGPUOcean(prim, fs);
     assert.equal(fs.commandList.length, 1);
+    assert.equal(
+      fs.commandList[0],
+      fsWarm.commandList[0],
+      "one live View reuses its draw command",
+    );
     assert.ok(
       persistentRenderBGs.includes(fs.commandList[0].bindGroups[0]),
       `steady-state frame ${f} must reuse the pre-built ping-pong renderBindGroups`,
@@ -617,12 +638,31 @@ async function verifySteadyStateZeroChurn(api) {
     10,
     "cameraUniformBuffer must be updated via queue.writeBuffer once per steady-state frame",
   );
+  const resolved = fsWarm.commandList[0].bindGroupResolvers[0]();
+  assert.ok(persistentRenderBGs.includes(resolved));
+  assert.equal(
+    h.log.bindGroups.length,
+    bgBefore,
+    "resolving the active draw must reuse its persistent group",
+  );
+  assert.deepEqual(
+    h.log.bindGroups
+      .filter((group) => group.label.startsWith("Ocean render BG"))
+      .map((group) => group.label),
+    ["Ocean render BG [0]", "Ocean render BG [1]"],
+  );
+  assert.equal(
+    resolved.resolvedEntries.find((entry) => entry.binding === 0).buffer,
+    cameraUB,
+  );
+  assert.equal(cameraUB.destroyed, false);
 
   api.destroyWebGPUOceanResources(prim);
+  assert.equal(cameraUB.destroyed, true);
 }
 
 /**
- * Verify device-swap (`cache.device !== device`) and `destroyWebGPUOceanResources`
+ * Verify replacing the device on one persistent context and destroying its primitive
  * destroy all 11 `GPUTexture`s and 26 `GPUBuffer`s even when `.destroy()` throws on
  * a lost device.
  *
@@ -632,25 +672,27 @@ async function verifyDeviceSwapAndTeardown(api) {
   const dev1 = createControllableOceanDevice({ throwOnDestroy: true });
   const dev2 = createControllableOceanDevice({ throwOnDestroy: true });
   const prim = makeOceanPrimitive();
-
-  api.updateWebGPUOcean(
-    prim,
-    makeToggledFrameState(dev1.device, { frameNumber: 0 }),
-  );
+  const fs0 = makeToggledFrameState(dev1.device);
+  const context = fs0.context;
+  const view = {};
+  fs0.view = view;
+  const frame = (frameNumber) => {
+    const next = makeToggledFrameState(context.device, { frameNumber });
+    next.context = context;
+    next.view = view;
+    return next;
+  };
+  api.updateWebGPUOcean(prim, fs0);
   await flushAsync();
-  const fs1 = makeToggledFrameState(dev1.device, { frameNumber: 1 });
+  const fs1 = frame(1);
   api.updateWebGPUOcean(prim, fs1);
   assert.equal(fs1.commandList.length, 1);
   assert.equal(dev1.log.liveTextures().length, 11);
-  assert.equal(dev1.log.liveBuffers().length, 26);
+  assert.equal(dev1.log.liveBuffers().length, 21);
 
-  // Swap the primitive to a replacement GPUDevice while dev1 handles throw on .destroy().
+  context.device = dev2.device;
   assert.doesNotThrow(
-    () =>
-      api.updateWebGPUOcean(
-        prim,
-        makeToggledFrameState(dev2.device, { frameNumber: 2 }),
-      ),
+    () => api.updateWebGPUOcean(prim, frame(2)),
     "device-swap re-initialisation must swallow lost-device .destroy() exceptions",
   );
   assert.equal(
@@ -661,13 +703,13 @@ async function verifyDeviceSwapAndTeardown(api) {
   assert.equal(
     dev1.log.liveBuffers().length,
     0,
-    "device swap must destroy all 26 GPUBuffers on the retired device before reallocating",
+    "device swap must destroy all 21 GPUBuffers on the retired device before reallocating",
   );
   assert.equal(dev2.log.liveTextures().length, 11);
-  assert.equal(dev2.log.liveBuffers().length, 26);
+  assert.equal(dev2.log.liveBuffers().length, 21);
 
   await flushAsync();
-  const fs2 = makeToggledFrameState(dev2.device, { frameNumber: 3 });
+  const fs2 = frame(3);
   api.updateWebGPUOcean(prim, fs2);
   assert.equal(
     fs2.commandList.length,
@@ -719,14 +761,67 @@ test("3. steady-state frames allocate zero textures/buffers/bind-groups and upda
   await verifySteadyStateZeroChurn(api);
 });
 
-test("4. device swap and destroyWebGPUOceanResources release all 8 textures and 16 buffers even when .destroy() throws", async () => {
+test("4. device replacement on one context and primitive teardown release 11 textures and 26 buffers even when destroy throws", async () => {
   const api = await loadOceanRenderer();
   await verifyDeviceSwapAndTeardown(api);
+});
+
+test("replacing one context's device preserves the peer View's original surface and draw bindings", async () => {
+  const api = await loadOceanRenderer();
+  const old = createControllableOceanDevice({ throwOnDestroy: true });
+  const next = createControllableOceanDevice();
+  const prim = makeOceanPrimitive();
+  const migrant = makeToggledFrameState(old.device);
+  const peer = makeToggledFrameState(old.device);
+  migrant.view = {};
+  peer.view = {};
+  function update(frame) {
+    frame.commandList.length = 0;
+    api.updateWebGPUOcean(prim, frame);
+    return frame.commandList[0];
+  }
+  update(migrant);
+  await flushAsync();
+  const migrantDraw = update(migrant);
+  const peerDraw = update(peer);
+  const peerGroup = peerDraw.bindGroups[0];
+  const get = (group, index) =>
+    group.resolvedEntries.find((entry) => entry.binding === index);
+  const params = get(peerGroup, 0).buffer;
+  const surface = get(peerGroup, 2).texture;
+  const retired = get(migrantDraw.bindGroups[0], 0).buffer;
+  assert.notEqual(params, retired);
+  assert.equal(get(migrantDraw.bindGroups[0], 2).texture, surface);
+  assert.equal(old.log.liveBuffers().length, 24);
+
+  migrant.context.device = next.device;
+  update(migrant);
+  assert.equal(retired.destroyed, true);
+  assert.equal(params.destroyed, false);
+  assert.equal(surface.destroyed, false);
+  assert.equal(old.log.liveTextures().length, 11);
+  assert.equal(old.log.liveBuffers().length, 21);
+  assert.equal(update(peer), peerDraw);
+  assert.equal(peerDraw.bindGroupResolvers[0](), peerGroup);
+
+  await flushAsync();
+  const replacement = update(migrant);
+  assert.notEqual(get(replacement.bindGroups[0], 2).texture, surface);
+  assert.equal(next.log.liveTextures().length, 11);
+  api.releaseOceanViewResources(peer.context, peer.view);
+  assert.equal(old.log.liveTextures().length + old.log.liveBuffers().length, 0);
+  assert.equal(update(migrant), replacement);
+  api.destroyWebGPUOceanResources(prim);
+  assert.equal(
+    next.log.liveTextures().length + next.log.liveBuffers().length,
+    0,
+  );
 });
 
 // ───────────────────── Behavioural Mutant Suite (ERR_ASSERTION) ─────────────────────
 
 const RENDERER = "Renderer/WebGPU/WebGPUOceanRenderer.ts";
+const OWNERSHIP = "Renderer/WebGPU/WebGPUOceanOwnership.ts";
 const CHAIN = "Renderer/WebGPU/WebGPUOceanComputeChain.ts";
 const LIFECYCLE = "Renderer/WebGPU/WebGPUOceanLifecycle.ts";
 
@@ -737,8 +832,15 @@ const LIFECYCLE = "Renderer/WebGPU/WebGPUOceanLifecycle.ts";
  *
  * @param {string} label Mutant identifier.
  * @param {Function} transform `mutation(...)` transform.
+ * @param {Function} [verify] Contract that exercises the mutation.
+ * @param {RegExp} [expectedFailure] Expected behavioural failure.
  */
-async function assertMutantFailsWithAssertionError(label, transform) {
+async function assertMutantFailsWithAssertionError(
+  label,
+  transform,
+  verify = verifyFullLifecycleContract,
+  expectedFailure,
+) {
   const mutatedApi = await loadOceanRenderer({ transform });
   assert.equal(
     transform.applied(),
@@ -746,13 +848,16 @@ async function assertMutantFailsWithAssertionError(label, transform) {
     `${label}: mutation anchor must apply once`,
   );
   await assert.rejects(
-    () => verifyFullLifecycleContract(mutatedApi),
+    () => verify(mutatedApi),
     (err) => {
       assert.ok(
         err instanceof assert.AssertionError,
         `${label} must fail with AssertionError, got ${err?.constructor?.name}: ${err?.message}`,
       );
       assert.equal(err.code, "ERR_ASSERTION");
+      if (expectedFailure) {
+        assert.match(err.message, expectedFailure);
+      }
       return true;
     },
   );
@@ -780,14 +885,16 @@ test("MUTANT MB: guarding tryResolveRenderPipeline on computeGeneration instead 
   );
 });
 
-test("MUTANT MD: omitting destroyOceanGpuHandles on device-swap re-init leaks GPU handles and fails with AssertionError", async () => {
+test("MUTANT MD: omitting the outgoing context release on device replacement leaks its textures", async () => {
   await assertMutantFailsWithAssertionError(
     "MD (device-swap leak)",
     mutation(
-      RENDERER,
-      "    if (cache.initialized || cache.device !== null) {\n      destroyOceanGpuHandles(cache);\n    }",
-      "    if (false && (cache.initialized || cache.device !== null)) {\n      destroyOceanGpuHandles(cache);\n    }",
+      OWNERSHIP,
+      "    destroyOceanContextResources(context);\n    contextState = undefined;",
+      "    contextState = undefined;",
     ),
+    verifyDeviceSwapAndTeardown,
+    /device swap must destroy all 11 GPUTextures/,
   );
 });
 
@@ -796,9 +903,11 @@ test("MUTANT MF2a: disabling same-device render-only transition branch fails wit
     "MF2a (inert render-state transition)",
     mutation(
       RENDERER,
-      "  } else if (\n    hasOceanRenderStateChanged(",
-      "  } else if (\n    false &&\n    hasOceanRenderStateChanged(",
+      "  if (\n    hasOceanRenderStateChanged(\n      draw,",
+      "  if (\n    !draw.renderPipelineDescriptor && hasOceanRenderStateChanged(\n      draw,",
     ),
+    verifyRenderStateTransitionsAndAsyncGuards,
+    /pre-toggle resolved render pipeline must NOT be drawn/,
   );
 });
 
@@ -807,9 +916,11 @@ test("MUTANT MF2b: reverting render-state toggle to full initializeOceanResource
     "MF2b (full re-init on render-state toggle)",
     mutation(
       RENDERER,
-      "  if (!cache.initialized || cache.device !== device) {",
-      "  if (!cache.initialized || cache.device !== device || hasOceanRenderStateChanged(cache, sceneFormat, sampleCount, sceneGen, logDepthActive)) {",
+      "    rebuildOceanRenderPipelineState(\n      draw,",
+      "    if (draw.renderPipelineDescriptor) initializeOceanResources(context, device, cache);\n    rebuildOceanRenderPipelineState(\n      draw,",
     ),
+    verifyRenderStateTransitionsAndAsyncGuards,
+    /MSAA toggle must reuse its FFT textures/,
   );
 });
 
@@ -861,10 +972,12 @@ test("MUTANT M-churn: re-creating renderBindGroup per steady-state frame fails w
   await assertMutantFailsWithAssertionError(
     "M-churn (per-frame createBindGroup)",
     mutation(
-      RENDERER,
-      "  if (!cache.renderBindGroup) {",
-      "  if (true || !cache.renderBindGroup) {",
+      "Renderer/WebGPU/WebGPUOceanPipelineSetup.ts",
+      "  if (!draw.renderBindGroup) {",
+      "  if (true || !draw.renderBindGroup) {",
     ),
+    verifySteadyStateZeroChurn,
+    /must reuse the pre-built ping-pong renderBindGroups/,
   );
 });
 

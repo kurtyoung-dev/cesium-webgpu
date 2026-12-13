@@ -51,6 +51,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { analyze } from "./lib/wgsl-derivative-uniformity.mjs";
+import { preprocess } from "./lib/wgsl-variant.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../..");
@@ -342,15 +343,18 @@ test("C3: the shipped shader still hoists BEFORE the clipping preamble", () => {
 // ── Group D — GTAO, the other instance the analyzer found ───────────────────
 
 test("D1: GTAOGenerate reads depth and noise with explicit LOD", () => {
-  const source = fs.readFileSync(
-    path.join(WGSL_ROOT, "PostProcess/GTAOGenerate.wgsl"),
-    "utf8",
+  const source = preprocess(
+    fs.readFileSync(
+      path.join(WGSL_ROOT, "PostProcess/GTAOGenerate.wgsl"),
+      "utf8",
+    ),
+    0,
   );
   assert.ok(
     !/(^|[^A-Za-z])textureSample\s*\(/m.test(blankComments(source).join("\n")),
     "GTAOGenerate must not use implicit-derivative sampling",
   );
-  assert.match(source, /textureSampleLevel\(depthTexture/);
+  assert.match(source, /textureLoad\(depthTexture/);
   assert.match(source, /textureSampleLevel\(randomTexture/);
 });
 

@@ -35,8 +35,6 @@ export const HOMELESS_SPEC_ALLOWLIST = Object.freeze({
     "red at HEAD (unbuilt tree): Scene and backend source seams preserve exact collection ownership; row DX-HOMELESS-SPECS-RED-AT-HEAD",
   "Tools/visual-regression/globe-night-imagery-magnification-fade.spec.mjs":
     "red at HEAD (unbuilt tree): H6: INERTNESS — a retirement that can never fire is REJECTED; row DX-HOMELESS-SPECS-RED-AT-HEAD",
-  "Tools/visual-regression/globe-ocean-wave-clock.spec.mjs":
-    "red at HEAD: C4, E8; row NEW-GLOBE-OCEAN-WAVE-CLOCK-C4-E8",
   "Tools/visual-regression/globe-use-log-depth.spec.mjs":
     "red at HEAD (unbuilt tree): WRITERS — the globe has exactly two _logDepthEnabled writers and they ; MUTATION — restoring the raw master-switch read makes the WRITERS chec; row DX-HOMELESS-SPECS-RED-AT-HEAD",
   "Tools/visual-regression/gsplat-harness.spec.mjs":

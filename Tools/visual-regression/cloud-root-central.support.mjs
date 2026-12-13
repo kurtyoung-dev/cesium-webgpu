@@ -44,19 +44,18 @@ export async function loadCentral(mutate = (text) => text) {
           }));
           api.onLoad(
             {
-              // The renderer's companions hold code that moved out of it, so
-              // a mutant reaches them as it reaches the renderer.
-              filter:
-                /WebGPUProceduralCloudRenderer\.ts$|WebGPUCloudMainLayout\.ts$|WebGPUCloud(?:BindGroupFactory|CacheTypes|CompositeAndMaskPass|DestroyLifecycle|RegionalAndWeatherTextures|ShadowDispatch|TemporalAndAttachments)\.ts$/,
+              filter: /WebGPUProceduralCloudRenderer\.ts$|WebGPUCloud.*\.ts$/,
             },
             (args) => {
               const name = path.basename(args.path),
                 override =
-                  name === "WebGPUProceduralCloudRenderer.ts"
-                    ? process.env.CLOUD_ROOT_CENTRAL_TEST_RENDERER
-                    : name === "WebGPUCloudMainLayout.ts"
-                      ? process.env.CLOUD_ROOT_CENTRAL_TEST_LAYOUT
-                      : undefined;
+                  process.env[
+                    name === "WebGPUProceduralCloudRenderer.ts"
+                      ? "CLOUD_ROOT_CENTRAL_TEST_RENDERER"
+                      : name === "WebGPUCloudMainLayout.ts"
+                        ? "CLOUD_ROOT_CENTRAL_TEST_LAYOUT"
+                        : ""
+                  ];
               return {
                 contents: mutate(
                   fs

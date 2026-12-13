@@ -37,32 +37,58 @@ Error.stackTraceLimit = 0;
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ENGINE_SOURCE = resolve(HERE, "../../packages/engine/Source");
-const TYPED_SHADER_SOURCES = Object.fromEntries(
-  [
-    ...readFileSync(
-      resolve(
-        ENGINE_SOURCE,
-        "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
-      ),
-      "utf8",
-    ).matchAll(
-      /^import \w+ from "(\.\.\/\.\.\/Shaders\/WebGPU\/Environment\/\w+\.js)";/gm,
-    ),
-  ].map(([, specifier]) => [
-    specifier,
-    "export default " +
-      JSON.stringify(
-        readFileSync(
-          resolve(
-            ENGINE_SOURCE,
-            specifier.replace("../../", "").replace(/\.js$/, ".wgsl"),
-          ),
-          "utf8",
+const TYPED_SHADER_SOURCES = {
+  ...Object.fromEntries(
+    [
+      ...readFileSync(
+        resolve(
+          ENGINE_SOURCE,
+          "Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
         ),
-      ) +
-      ";",
-  ]),
-);
+        "utf8",
+      ).matchAll(
+        /^import \w+ from "(\.\.\/\.\.\/Shaders\/WebGPU\/Environment\/\w+\.js)";/gm,
+      ),
+    ].map(([, specifier]) => [
+      specifier,
+      "export default " +
+        JSON.stringify(
+          readFileSync(
+            resolve(
+              ENGINE_SOURCE,
+              specifier.replace("../../", "").replace(/\.js$/, ".wgsl"),
+            ),
+            "utf8",
+          ),
+        ) +
+        ";",
+    ]),
+  ),
+  "../../Shaders/WebGPU/Environment/CloudScalarZeroMacro.js":
+    "export default " +
+    JSON.stringify(
+      readFileSync(
+        resolve(
+          ENGINE_SOURCE,
+          "Shaders/WebGPU/Environment/CloudScalarZeroMacro.wgsl",
+        ),
+        "utf8",
+      ),
+    ) +
+    ";",
+  "../../Shaders/WebGPU/Environment/CloudScalarZeroDetail.js":
+    "export default " +
+    JSON.stringify(
+      readFileSync(
+        resolve(
+          ENGINE_SOURCE,
+          "Shaders/WebGPU/Environment/CloudScalarZeroDetail.wgsl",
+        ),
+        "utf8",
+      ),
+    ) +
+    ";",
+};
 const missingGeneratedShaders = ["CloudDensityDomain.js", "ProceduralClouds.js"]
   .map((name) => resolve(ENGINE_SOURCE, "Shaders/WebGPU/Environment", name))
   .filter((shader) => !existsSync(shader));
@@ -131,12 +157,18 @@ const REAL_MASK_PATHS = [
   "WebGPUSceneRendererEnvironmentalEffects.ts",
   "WebGPUEnvironmentalEffectsCompositor.ts",
   "WebGPUProceduralCloudRenderer.ts",
-  // The renderer's moved declarations live in these companions.
+  "WebGPUCloudSampledShape.ts",
   "WebGPUCloudCacheTypes.ts",
-  "WebGPUCloudBindGroupFactory.ts",
   "WebGPUCloudDestroyLifecycle.ts",
-  "WebGPUCloudTemporalAndAttachments.ts",
+  "WebGPUCloudBindGroupFactory.ts",
+  "WebGPUCloudPreviewContinuity.ts",
+  "WebGPUCloudScalarZeroMarch.ts",
+  "ViewFeatureResources.js",
+  "FeatureRendererKey.js",
   "WebGPUCloudRegionalAndWeatherTextures.ts",
+  "WebGPUCloudRegionalResources.ts",
+  "WebGPUCloudTemporalAndAttachments.ts",
+  "WebGPUCloudFrameUniformPacker.ts",
   "WebGPUCloudShadowDispatch.ts",
   "WebGPUCloudCompositeAndMaskPass.ts",
   "WebGPUGodRayEffect.ts",
@@ -246,6 +278,8 @@ const REAL_MASK_PATHS = [
 const REAL_INTEGRATION_PATHS = [
   ...REAL_MASK_PATHS,
   "WebGPUSceneRenderer.ts",
+  "WebGPUSceneRendererExecuteCommands.ts",
+  "WebGPUSceneRendererPostAndDebugPasses.ts",
   "WebGPUPostProcessPipeline.ts",
   // The pipeline's split modules: the frame chain among them.
   "WebGPUPostProcessTonemapStage.ts",
@@ -253,6 +287,7 @@ const REAL_INTEGRATION_PATHS = [
   "WebGPUPostProcessEffectRegistration.ts",
   "WebGPUPostProcessFrameChain.ts",
   "WebGPUPostProcessLifecycle.ts",
+  "WebGPUPostProcessFrameGraph.ts",
   "WebGPUContext.ts",
   "GraphicsContext.ts",
   "CloudCollection.js",
@@ -716,6 +751,8 @@ const SCENE_FRAME_STUB_SOURCES = {
   "./WebGPUSceneRendererEnvironmentDemand.js": [
     "export function shouldExecuteWebGPUSceneFrame() { return true; }",
     "export function hasEnvironmentalEffectDemand() { return true; }",
+    "export function consumeActiveWeatherView() { return undefined; }",
+    "export function markWeatherViewActive() {}",
   ].join("\n"),
   "./WebGPUSceneRendererPassRedirect.js": [
     "export function setupSceneFramebufferRenderPass() { globalThis.__maskSceneFrameTrace?.push('setup'); }",
@@ -2488,7 +2525,7 @@ test("the 88-90 pad check fails when the renderer writes a time-of-day colour th
   const engine = await loadHarness({
     overrides: [
       {
-        basename: "WebGPUProceduralCloudRenderer.ts",
+        basename: "WebGPUCloudFrameUniformPacker.ts",
         mutate: (source) =>
           replaceExactlyOnce(
             source,
@@ -2794,8 +2831,8 @@ test("copy fallback, duplicate mask, early retirement, and fabricated dispositio
         mutate: (source) =>
           replaceExactlyOnce(
             source,
-            '          reportCloudLifecycleError(\n            context,\n            "Environmental snapshot copy failed.",\n            error,\n          );',
-            '          reportCloudLifecycleError(\n            context,\n            "Environmental snapshot copy failed.",\n            error,\n          );\n          copiedSnapshotView = context._sceneColorView;',
+            '            reportCloudLifecycleError(\n              context,\n              "Environmental snapshot copy failed.",\n              error,\n            );',
+            '            reportCloudLifecycleError(\n              context,\n              "Environmental snapshot copy failed.",\n              error,\n            );\n            copiedSnapshotView = context._sceneColorView;',
             "feed raw color after snapshot copy failure",
           ),
         label: "feed raw color after snapshot copy failure",
@@ -2810,7 +2847,7 @@ test("copy fallback, duplicate mask, early retirement, and fabricated dispositio
   const duplicateMask = await loadIntegrationHarness({
     overrides: [
       {
-        basename: "WebGPUProceduralCloudRenderer.ts",
+        basename: "WebGPUCloudCompositeAndMaskPass.ts",
         mutate: (source) =>
           replaceExactlyOnce(
             source,
@@ -2835,7 +2872,6 @@ test("copy fallback, duplicate mask, early retirement, and fabricated dispositio
   const earlyRetirement = await loadIntegrationHarness({
     overrides: [
       {
-        // The lease retirement lives in the renderer's lifecycle companion.
         basename: "WebGPUCloudDestroyLifecycle.ts",
         mutate: (source) =>
           replaceExactlyOnce(
@@ -2881,14 +2917,12 @@ test("copy fallback, duplicate mask, early retirement, and fabricated dispositio
   const omittedFutureCancellation = await loadIntegrationHarness({
     overrides: [
       {
-        // The lease cancellation lives in the renderer's lifecycle companion,
-        // where its exported signature wraps.
         basename: "WebGPUCloudDestroyLifecycle.ts",
         mutate: (source) =>
           replaceExactlyOnce(
             source,
-            "): void {\n  lease.godRayFutureOpen = false;\n  lease.lateVisibleFutureOpen = false;",
-            "): void {",
+            "export function cancelCloudPreparationLease(\n  lease: CloudPreparationLease,\n): void {\n  lease.godRayFutureOpen = false;\n  lease.lateVisibleFutureOpen = false;",
+            "export function cancelCloudPreparationLease(\n  lease: CloudPreparationLease,\n): void {",
             "omit cancellation of unused cloud futures",
           ),
         label: "omit unused cloud future cancellation",
@@ -2903,7 +2937,6 @@ test("copy fallback, duplicate mask, early retirement, and fabricated dispositio
   const lateUniformRewrite = await loadIntegrationHarness({
     overrides: [
       {
-        // The late execution lives in the renderer's mask-pass companion.
         basename: "WebGPUCloudCompositeAndMaskPass.ts",
         mutate: (source) =>
           replaceExactlyOnce(
@@ -3204,7 +3237,7 @@ async function assertFamilyDial(family) {
     extraReal: family.extraReal ?? [],
     overrides: [
       {
-        basename: "WebGPUProceduralCloudRenderer.ts",
+        basename: "WebGPUCloudShadowDispatch.ts",
         mutate: (source) =>
           replaceExactlyOnce(source, anchor, replacement, family.name),
         label: `${family.name} eligibility made unreachable`,
@@ -3831,7 +3864,7 @@ test("same cloud-pass pipeline predicate must fail under unique-anchor in-memory
   const engine = await loadHarness({
     overrides: [
       {
-        basename: "WebGPUProceduralCloudRenderer.ts",
+        basename: "WebGPUCloudCompositeAndMaskPass.ts",
         mutate: (source) =>
           replaceExactlyOnce(
             source,
@@ -3854,7 +3887,7 @@ test("same cloud-pass pipeline predicate must fail under unique-anchor in-memory
   const overridingEngine = await loadHarness({
     overrides: [
       {
-        basename: "WebGPUProceduralCloudRenderer.ts",
+        basename: "WebGPUCloudCompositeAndMaskPass.ts",
         mutate: (source) =>
           replaceExactlyOnce(
             source,
@@ -4155,7 +4188,6 @@ test("binding 11 of the cloud march bind group is the exact transmittance view t
   const mutant = await loadIntegrationHarness({
     overrides: [
       {
-        // The march bind group is built in the renderer's bind-group companion.
         basename: "WebGPUCloudBindGroupFactory.ts",
         mutate: (source) =>
           replaceExactlyOnce(
@@ -4724,7 +4756,7 @@ test("public duration proof rejects an ignored renderer duration argument", asyn
   const mutant = await loadIntegrationHarness({
     overrides: [
       {
-        basename: "WebGPUProceduralCloudRenderer.ts",
+        basename: "WebGPUCloudFrameUniformPacker.ts",
         label: "ignore the public transition duration",
         mutate: (source) =>
           replaceExactlyOnce(
@@ -4968,11 +5000,15 @@ const SHELL_POPULATION_WRITE = [
   "if (false && cache.weatherPopulationsRequested) {\n      for (let population = 0; population < 3; population++) {",
 ];
 
-async function loadShellMutant([anchor, replacement], label) {
+async function loadShellMutant(
+  [anchor, replacement],
+  label,
+  basename = "WebGPUCloudFrameUniformPacker.ts",
+) {
   return loadIntegrationHarness({
     overrides: [
       {
-        basename: "WebGPUProceduralCloudRenderer.ts",
+        basename,
         mutate: (source) =>
           replaceExactlyOnce(source, anchor, replacement, label),
         label,
@@ -5063,6 +5099,7 @@ test("the population cull check fails when the shell radius falls back to the la
       "config.cloudIndependentWeatherLayers === true ? 0.0 : 0.0,",
     ],
     "population shell cull radius dropped",
+    "WebGPUProceduralCloudRenderer.ts",
   );
   await assert.rejects(
     assertPopulationShellCull(mutant),

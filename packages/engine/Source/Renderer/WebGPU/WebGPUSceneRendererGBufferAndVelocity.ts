@@ -1,14 +1,14 @@
 /// <reference types="@webgpu/types" />
-/**
- * The G-buffer producer, the invert-classification composite, the refraction
- * capture, clustered lighting and the velocity pass of `WebGPUSceneRenderer`.
- *
- * @private
- */
 import {
   dispatchGBufferNormalsFromDepth,
   type GBufferComputeHost,
 } from "./WebGPUGBufferRenderer.js";
+import {
+  dispatchClusteredLighting,
+  getClusteredLightingBuffers,
+  type ClusteredLightingBuffers,
+} from "./WebGPUSceneRendererClusteredLighting.js";
+import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
 import {
   isInvertClassificationReady,
   executeInvertClassificationComposite,
@@ -80,24 +80,22 @@ export function executeSceneGBufferProducer(
   const encoder = context._currentCommandEncoder;
   const device = context.device;
   // Read the depth attachment the scene pass wrote, through its depth-only
-  // aspect view at the attachment's own sample count; the dispatcher picks
-  // the `texture_depth_2d` or `texture_depth_multisampled_2d` pipeline from
-  // that count. The framebuffer's `depthSampleableView` is not used: under
-  // MSAA it is the single-sample `r16float` conversion, which neither
-  // pipeline binds. `context.depthOnlyTextureView` belongs to a separate
-  // attachment; binding it here produces zero-depth samples, degenerate
-  // unprojected positions, and an all-sentinel G-buffer.
+  // aspect view at the attachment's own sample count (`texture_depth_2d` for 1x
+  // or `texture_depth_multisampled_2d` under MSAA). Falls back to
+  // `rawDepthOnlyView` when present, never to the resolved r16float color view.
   const depthTarget = host._sceneFramebuffer?.colorTarget ?? null;
-  const depthView = depthTarget?.getDepthAspectView() ?? null;
+  const depthView =
+    depthTarget?.getDepthAspectView?.() ??
+    host._sceneFramebuffer?.rawDepthOnlyView ??
+    null;
   if (!encoder || !device || !depthTarget || !depthView) {
-    // Surface a missing command encoder, device, or sampleable scene-depth
-    // view instead of silently omitting the G-buffer producer.
+    // Surface a missing command encoder, device, or scene-depth view instead
+    // of silently omitting the G-buffer producer.
     if (!host._gbufferProducerWarnedNoDepth) {
       host._gbufferProducerWarnedNoDepth = true;
       //>>includeStart('debug', pragmas.debug);
       console.warn(
-        "[Phase8a] G-buffer producer skipped: no command encoder, device or " +
-          "sampleable scene depth.",
+        "[Phase8a] G-buffer producer skipped: no command encoder, device or sampleable scene depth.",
       );
       //>>includeEnd('debug');
     }
@@ -146,6 +144,15 @@ export function executeSceneGBufferProducer(
   // builds a 4-sample attachment, and temporal anti-aliasing builds a
   // single-sample one.
   const depthSampleCount = depthTarget.getSampleCount();
+  const sceneWithFrame = config.scene as unknown as {
+    camera?: { frustum?: { near?: number; far?: number } };
+    frameState?: { useLogDepth?: boolean };
+  };
+  const camFrustum = sceneWithFrame.camera?.frustum;
+  const logDepthEnabled = isWebGPULogDepthActive(
+    config.context as unknown as { _logDepthWriteEnabled?: boolean },
+    sceneWithFrame.frameState,
+  );
   dispatchGBufferNormalsFromDepth(perfMgr, encoder, device, {
     inverseProjection: invProjArr,
     viewportWidth: w,
@@ -153,6 +160,9 @@ export function executeSceneGBufferProducer(
     depthView,
     outputView,
     depthSampleCount,
+    logDepthEnabled,
+    near: camFrustum?.near,
+    far: camFrustum?.far,
   });
   // Resume the scene render pass for downstream stages (invert
   // classification composite, velocity pass, post-process). Matches
@@ -337,6 +347,82 @@ export function captureSceneRefraction(
     context._refractionSceneView = host._sceneFramebuffer.refractionView;
   }
   host._resumeScenePass(context);
+}
+
+// --- TAA velocity pass ---
+
+/**
+ * Writes per-pixel motion vectors for models.
+ *
+ * Walks the frustum command lists, collects every command carrying a
+ * `velocityCommand` slot (attached by `WebGPUModelRenderer` when
+ * `frameState.taaEnabled === true` and the primitive is opaque/mask),
+ * and dispatches them into a dedicated `rg16float` render pass that
+ * shares the scene framebuffer's depth attachment in read-only mode. The
+ * resulting velocity texture is consumed by the TAA effect at
+ * `@binding(5) motionTex`; TAA prefers per-pixel velocity
+ * over depth reprojection when the sample is non-zero, falling back
+ * to depth reprojection for static pixels (sky, terrain).
+ *
+ * Architecture rationale: a separate pass instead of single-pass MRT
+ * because the main scene pass is shared by globe / primitive /
+ * billboard / model pipelines, all of which would need a 2nd color
+ * target slot just to satisfy WebGPU's pipeline-vs-renderpass
+ * attachment-count parity rule. Routing velocity through a
+ * model-only secondary pass keeps the cross-cutting cost zero.
+ *
+ * Translucent (BLEND) primitives are excluded by the model renderer:
+ * they don't write scene depth in the color pass, so the velocity
+ * pass's read-only depth attachment can't establish their visibility
+ * Translucent velocity therefore requires a separate OIT-style accumulation
+ * path that is not currently implemented.
+ *
+ * Free for static scenes: when no command carries a velocityCommand
+ * (TAA off, or no models in view), the function early-exits before
+ * any GPU work is queued.
+ */
+// Public because the post-frustum chain delegates this pass through the renderer.
+/**
+ * Per-frame hook for Forward+ clustered lighting. Walks scene lights, then
+ * hands the collected list and the current view and projection matrices to
+ * the clustered-lighting dispatcher. Per-model glTF lights stay excluded
+ * until their model transforms can be applied before packing.
+ * The dispatcher packs the WGSL light layout and records both compute passes
+ * into the active command encoder.
+ *
+ * Called early in executeCommands (after _ensureResources, before
+ * any consumer draw) so the storage buffers are ready when Model
+ * PBR and lit-material consumers read them.
+ *
+ * Inert when scene.clusteredLightingEnabled === false OR zero
+ * lights are configured — the dispatcher returns activeLightCount=0
+ * and consumer FS chunks gate on that value to skip the cluster
+ * read entirely.
+ *
+ * @private
+ */
+export function dispatchSceneClusteredLighting(
+  host: WebGPUSceneRenderer,
+  config: WebGPURenderFrameConfig,
+): void {
+  // The helper needs only the dispatcher and viewport dimensions exposed by
+  // the minimal `ClusteredLightingHost` surface.
+  dispatchClusteredLighting(host, config);
+}
+
+/**
+ * Public accessor for the clustered-lighting dispatcher's GPU buffers.
+ * Model PBR and lit-material pipelines use these handles in their bind
+ * groups.
+ *
+ * Returns null when the dispatcher hasn't been constructed yet
+ * (first frame before any executeCommands call) — caller should
+ * use placeholder buffers in that case.
+ */
+export function getSceneClusteredLightingBuffers(
+  host: WebGPUSceneRenderer,
+): ClusteredLightingBuffers | null {
+  return getClusteredLightingBuffers(host);
 }
 
 export function runSceneVelocityPass(

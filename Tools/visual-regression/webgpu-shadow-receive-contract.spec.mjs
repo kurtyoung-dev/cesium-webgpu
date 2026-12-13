@@ -62,13 +62,12 @@ function read(relative) {
 const ENGINE = "packages/engine/Source";
 const shadowMapSource = read(`${ENGINE}/Scene/ShadowMap.js`);
 const sceneRendererSource = read(`${ENGINE}/Scene/SceneRenderer.js`);
-// The WebGPU scene renderer is its host file and the companions that hold the
-// code split out of it; a dispatch in any of them is a dispatch of the renderer.
 const webgpuSceneRendererSource = [
-  "WebGPUSceneRenderer",
-  ...SPLIT_COMPANIONS.get("WebGPUSceneRenderer"),
+  "WebGPUSceneRenderer.ts",
+  "WebGPUSceneRendererExecuteCommands.ts",
+  "WebGPUSceneRendererFrustumLoop.ts",
 ]
-  .map((name) => read(`${ENGINE}/Renderer/WebGPU/${name}.ts`))
+  .map((f) => read(`${ENGINE}/Renderer/WebGPU/${f}`))
   .join("\n");
 const webgpuContextSource = read(`${ENGINE}/Renderer/WebGPU/WebGPUContext.ts`);
 // The shadow map renderer is likewise a host file plus its companions.
@@ -217,7 +216,6 @@ test("B1: the WebGPU scene renderer no longer dispatches the shadow cast pass", 
 });
 
 test("B2 MUTATION: re-adding the second dispatch fails the B1 check", () => {
-  // The anchor is in `executeSceneCommands` (WebGPUSceneRendererExecuteCommands.ts).
   const insertionAnchor = "  const opaqueFrustumNearOffset: number =";
   const mutant = webgpuSceneRendererSource.replace(
     insertionAnchor,

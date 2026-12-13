@@ -571,11 +571,11 @@ function replaceDefines(expression, defines) {
     return expression;
   }
   for (const key in defines) {
-    if (defines.hasOwnProperty(key)) {
-      const definePlaceholder = new RegExp(`\\$\\{${key}\\}`, "g");
+    if (Object.hasOwn(defines, key)) {
       const defineReplace = `(${defines[key]})`;
-      if (defined(defineReplace)) {
-        expression = expression.replace(definePlaceholder, defineReplace);
+      const token = `\${${key}}`;
+      if (expression.includes(token)) {
+        expression = expression.split(token).join(defineReplace);
       }
     }
   }

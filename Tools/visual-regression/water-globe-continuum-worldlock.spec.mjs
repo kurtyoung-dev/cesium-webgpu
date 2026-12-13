@@ -53,9 +53,11 @@ const ub = await bundle({
   ].join("\n"),
   real: [
     "WebGPUGlobeSurfaceTileUB.ts",
+    "WebGPUGlobeSurfaceTileBlocksUB.ts",
     "WebGPUGlobeSurfaceTypes.ts",
     "WebGPUGlobeSurfaceWaterUB.ts",
     "WebGPUGlobeSurfaceCameraUB.ts",
+    "WebGPUGlobeSurfaceCameraBlocksUB.ts",
     "WebGPUGlobeTunables.ts",
     "WebGPUVectorTileResources.ts",
     "WebGPUGlobeLightingFade.ts",
@@ -67,7 +69,9 @@ const ub = await bundle({
   realDir: path.join(engine, "Core"),
   preseed: [
     path.join(webgpu, "WebGPUGlobeSurfaceTileUB.ts"),
+    path.join(webgpu, "WebGPUGlobeSurfaceTileBlocksUB.ts"),
     path.join(webgpu, "WebGPUGlobeSurfaceCameraUB.ts"),
+    path.join(webgpu, "WebGPUGlobeSurfaceCameraBlocksUB.ts"),
     path.join(webgpu, "WebGPUGlobeSurfaceWaterUB.ts"),
   ],
   stubSources: {

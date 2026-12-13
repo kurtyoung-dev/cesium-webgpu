@@ -110,7 +110,10 @@ const STRIPPED = [
 // Real-error paths. These report a fault that produces broken output, and the
 // user needs them to diagnose a release build.
 const MUST_SURVIVE = [
-  { file: "Cesium3DTileset.js", marker: "A 3D tile failed to load" },
+  {
+    file: "Cesium3DTilesetRequestAndProcess.js",
+    marker: "A 3D tile failed to load",
+  },
   { file: "Multiple3DTileContent.js", marker: "A content failed to load" },
   { file: "TimeDynamicPointCloud.js", marker: "A frame failed to load" },
 ];

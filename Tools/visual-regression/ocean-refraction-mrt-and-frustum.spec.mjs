@@ -466,11 +466,11 @@ async function assertMrtTargetsAndEntryPoints(transform) {
     let out = transform ? transform(file, text) : text;
     if (file.endsWith("WebGPUSceneFBTargetHelpers.ts")) {
       const normalized = out.replace(/\r\n/g, "\n");
-      assert.ok(normalized.includes("let _mrtMode = true;"));
+      assert.ok(normalized.includes("let _mrtMode = false;"));
       hooked += 1;
       out = normalized.replace(
-        "let _mrtMode = true;",
-        "let _mrtMode = true; (globalThis as unknown as { __setOceanTestMrt?: (v: boolean) => void }).__setOceanTestMrt = (v: boolean) => { _mrtMode = v; };",
+        "let _mrtMode = false;",
+        "let _mrtMode = false; (globalThis as unknown as { __setOceanTestMrt?: (v: boolean) => void }).__setOceanTestMrt = (v: boolean) => { _mrtMode = v; };",
       );
     }
     return out;
@@ -569,6 +569,7 @@ const GLOBE_RENDERER_EXPORT =
 const GLOBE_RENDERER_REAL = [
   "WebGPUGlobeSurfaceRenderer.ts",
   "WebGPUGlobeSurfaceTypes.ts",
+  "WebGPUGlobeWaterAndMaterialBindGroups.ts",
 ];
 const GLOBE_RENDERER_STUBS = {
   "../../Scene/GlobeSurfaceTileProviderRendering.js":
@@ -799,6 +800,7 @@ async function runFrustumLoopScenario(
       `,
         "./WebGPUSceneFBTargetHelpers.js": `
         export const isSceneFBMrtMode = () => false;
+        export const makeSceneFBTargets = (format) => [{ format }];
       `,
         "./WebGPUSceneRendererFrustumState.js": `
         export function publishLogDepthEncodeNearFar() {}
@@ -1245,8 +1247,8 @@ test("6. BEHAVIOURAL MUTANTS: M-D1, MY-1, MY-3, MY-11, MY-12, MY-15a, and MY-15b
     WGSL_SURFACE,
     (s) =>
       s.replace(
-        "let refractionActive = ocean.viewRow2.w > 0.5;",
-        "let refractionActive = false && ocean.viewRow2.w > 0.5;",
+        "if (ocean.viewRow2.w <= 0.5 || ocean.refractionParams.x <= 0.5)",
+        "if (true || ocean.viewRow2.w <= 0.5 || ocean.refractionParams.x <= 0.5)",
       ),
     "MY-1 disable refraction",
   );
@@ -3152,9 +3154,9 @@ function replaceOnce(text, from, to) {
 // `createWireframeTileCommands`' ocean tick and its record of the overlay's
 // pipeline, and each made unreachable.
 const OVERLAY_TICK =
-  "    // draws the new tier's pipeline once that has compiled.\n    this._tickOceanTier(tileProvider, frameState, uniformState);\n";
+  "    // Sync ocean tier so `enableEnhancedOcean` toggles invalidate wireframe overlay pipelines.\n    this._tickOceanTier(tileProvider, frameState, uniformState);\n";
 const OVERLAY_TICK_UNREACHABLE =
-  "    // draws the new tier's pipeline once that has compiled.\n    if (false) this._tickOceanTier(tileProvider, frameState, uniformState);\n";
+  "    // Sync ocean tier so `enableEnhancedOcean` toggles invalidate wireframe overlay pipelines.\n    if (false) this._tickOceanTier(tileProvider, frameState, uniformState);\n";
 const OVERLAY_NOTE =
   "    if (tileProvider.enableEnhancedOcean === true) {\n      noteGlobeDepthPipeline(frameState, pipeline);\n";
 const OVERLAY_NOTE_UNREACHABLE =
@@ -3176,24 +3178,24 @@ const RECORD_MUTANTS = {
   ),
   // The depth-only front-face pre-pass dropped from the record.
   P1: engineMutant(
-    "WebGPUGlobeSurfaceRenderer.ts",
+    "WebGPUGlobeWaterAndMaterialBindGroups.ts",
     "P1 the front-face pre-pass note unreachable",
     (text) =>
       replaceOnce(
         text,
-        "          if (this._enhancedOceanEnabled) {\n            noteGlobeDepthPipeline(frameState, depthOnlyFrontPipeline);\n",
-        "          if (false && this._enhancedOceanEnabled) {\n            noteGlobeDepthPipeline(frameState, depthOnlyFrontPipeline);\n",
+        "      if (host._enhancedOceanEnabled) {\n        noteGlobeDepthPipeline(frameState, depthOnlyFrontPipeline);\n",
+        "      if (false && host._enhancedOceanEnabled) {\n        noteGlobeDepthPipeline(frameState, depthOnlyFrontPipeline);\n",
       ),
   ),
   // The depth-only back-face pre-pass dropped from the record.
   P2: engineMutant(
-    "WebGPUGlobeSurfaceRenderer.ts",
+    "WebGPUGlobeWaterAndMaterialBindGroups.ts",
     "P2 the back-face pre-pass note unreachable",
     (text) =>
       replaceOnce(
         text,
-        "          if (this._enhancedOceanEnabled) {\n            noteGlobeDepthPipeline(frameState, depthOnlyPipeline);\n",
-        "          if (false && this._enhancedOceanEnabled) {\n            noteGlobeDepthPipeline(frameState, depthOnlyPipeline);\n",
+        "      if (host._enhancedOceanEnabled) {\n        noteGlobeDepthPipeline(frameState, depthOnlyPipeline);\n",
+        "      if (false && host._enhancedOceanEnabled) {\n        noteGlobeDepthPipeline(frameState, depthOnlyPipeline);\n",
       ),
   ),
   // The exclusion the first-pass record once carried: a translucent globe's
@@ -3205,7 +3207,7 @@ const RECORD_MUTANTS = {
       replaceOnce(
         text,
         "      if (!isSubsequentPass && this._enhancedOceanEnabled) {\n        noteGlobeDepthPipeline(frameState, pipeline);\n",
-        "      if (\n        !isSubsequentPass &&\n        this._enhancedOceanEnabled &&\n        !(\n          globeTranslucent &&\n          !debugWireframe &&\n          debugFragmentMode === DebugFragmentMode.NONE\n        )\n      ) {\n        noteGlobeDepthPipeline(frameState, pipeline);\n",
+        "      if (\n        !isSubsequentPass &&\n        this._enhancedOceanEnabled &&\n        !(\n          flags.globeTranslucent &&\n          !debugWireframe &&\n          flags.debugFragmentMode === DebugFragmentMode.NONE\n        )\n      ) {\n        noteGlobeDepthPipeline(frameState, pipeline);\n",
       ),
   ),
   // The reviewer's S5, on the first-pass record as it now reads: a terrain
@@ -3217,7 +3219,7 @@ const RECORD_MUTANTS = {
       replaceOnce(
         text,
         "      if (!isSubsequentPass && this._enhancedOceanEnabled) {\n        noteGlobeDepthPipeline(frameState, pipeline);\n      }\n",
-        "      if (!isSubsequentPass && this._enhancedOceanEnabled) {\n        if (globeTranslucent && debugFragmentMode !== DebugFragmentMode.NONE) {} else\n        noteGlobeDepthPipeline(frameState, pipeline);\n      }\n",
+        "      if (!isSubsequentPass && this._enhancedOceanEnabled) {\n        if (flags.globeTranslucent && flags.debugFragmentMode !== DebugFragmentMode.NONE) {} else\n        noteGlobeDepthPipeline(frameState, pipeline);\n      }\n",
       ),
   ),
   // The reviewer's S4: the mark's allow-list turned into a deny-list of the
@@ -3279,8 +3281,8 @@ const RECORD_MUTANTS = {
     (text) =>
       replaceOnce(
         text,
-        "      // Under the enhanced ocean the globe's sea stays out of the depth only\n",
-        "      if (isSubsequentPass && this._enhancedOceanEnabled) {\n        noteGlobeDepthPipeline(frameState, pipeline);\n      }\n      // Under the enhanced ocean the globe's sea stays out of the depth only\n",
+        "      // Record every primary depth-writing pipeline so sea-lid tracking knows whether fallback/debug drew.\n",
+        "      if (isSubsequentPass && this._enhancedOceanEnabled) {\n        noteGlobeDepthPipeline(frameState, pipeline);\n      }\n      // Record every primary depth-writing pipeline so sea-lid tracking knows whether fallback/debug drew.\n",
       ),
   ),
   // The reviewer's O3: the record block moved after the material override,
@@ -3290,7 +3292,7 @@ const RECORD_MUTANTS = {
     "O3 the record after the material override",
     (text) => {
       const start =
-        "      // Under the enhanced ocean the globe's sea stays out of the depth only\n";
+        "      // Record every primary depth-writing pipeline so sea-lid tracking knows whether fallback/debug drew.\n";
       const end =
         "        noteGlobeDepthPipeline(frameState, pipeline);\n      }\n";
       const anchor = "        materialEntry = matResult.entry;\n      }\n";

@@ -55,6 +55,8 @@ import type {
   AsyncResourceTelemetry,
   AsyncResourceTelemetrySnapshot,
 } from "./AsyncResourceTelemetry.js";
+import { preprocess } from "./WebGPUShaderPreprocessor.js";
+import type { ShaderDefineLoMask } from "./WebGPUShaderDefines.js";
 
 /**
  * Local interface for the context fields accessed by the performance manager.
@@ -76,14 +78,32 @@ interface PerformanceManagerContext {
       entryPoint: string,
       bindGroupLayouts?: GPUBindGroupLayout[],
     ): GPUComputePipeline | null;
-    [key: string]: ((...args: unknown[]) => unknown) | null | string;
+    dispatchComputeIfReady?(
+      encoder: GPUCommandEncoder,
+      cacheKey: string,
+      source: string,
+      bindGroups: { index: number; bindGroup: GPUBindGroup }[],
+      workgroupsX: number,
+      workgroupsY?: number,
+      workgroupsZ?: number,
+      entryPoint?: string,
+      bindGroupLayouts?: GPUBindGroupLayout[],
+      timestampWrites?: GPUComputePassTimestampWrites,
+    ): boolean;
   } | null;
   renderBundleManager: {
     invalidate(key: string): void;
     invalidateByPrefix(prefix: string): void;
-    beginFrame(): void;
+    beginFrame(frameId?: number): void;
     statistics?: { cacheSize: number; hitRate: number };
   } | null;
+  peekRenderBundleManager?(): {
+    invalidate(key: string): void;
+    invalidateByPrefix(prefix: string): void;
+    beginFrame(frameId?: number): void;
+    statistics?: { cacheSize: number; hitRate: number };
+  } | null;
+  _frameCount?: number;
   indirectDrawManager: {
     drawCount: number;
     appendDraw(params: {
@@ -410,11 +430,15 @@ export class WebGPUPerformanceManager {
     this._bundleManagerActive = false;
     this._indirectDrawActive = false;
 
-    // Render bundle manager: begin frame tick for stale eviction
+    // Render bundle manager: begin frame tick for stale eviction without
+    // forcing lazy allocation before any caller actually creates a bundle.
     if (this._config.renderBundles) {
-      const bundleMgr = this._context.renderBundleManager;
+      const bundleMgr =
+        typeof this._context.peekRenderBundleManager === "function"
+          ? this._context.peekRenderBundleManager()
+          : this._context.renderBundleManager;
       if (bundleMgr) {
-        bundleMgr.beginFrame();
+        bundleMgr.beginFrame(this._context._frameCount);
         this._bundleManagerActive = true;
       }
     }
@@ -750,7 +774,7 @@ export class WebGPUPerformanceManager {
   getComputeShaderSource(taskType: number): string | null {
     switch (taskType) {
       case ComputeTaskType.ATMOSPHERE_LUT:
-        return AtmosphereLUTSource;
+        return preprocess(AtmosphereLUTSource, 0 as ShaderDefineLoMask);
       case ComputeTaskType.POINT_CLOUD_SORT:
         return PointCloudSortSource;
       case ComputeTaskType.POINT_CLOUD_LOD:
@@ -903,7 +927,9 @@ export class WebGPUPerformanceManager {
     skyViewView: GPUTextureView;
   } | null {
     const lut = this._atmosphereLutResources;
-    if (!lut) return null;
+    if (!lut) {
+      return null;
+    }
     return {
       multipleScatterView: lut.multipleScatterView,
       irradianceView: lut.irradianceView,
@@ -971,6 +997,11 @@ export class WebGPUPerformanceManager {
       // Ozone Chappuis-band absorption coefficient
       // (per-metre RGB) baked into the LUT extinction. Optional; default [0,0,0].
       ozoneCoefficient?: [number, number, number];
+      observerAltitude?: number;
+      groundAlbedo?: number;
+      improvedMiePhase?: boolean;
+      sphericalMultiScatter?: boolean;
+      rayleighDepolarization?: number;
     },
     target: "sun" | "moon" = "sun",
   ): boolean {
@@ -1050,10 +1081,16 @@ export class WebGPUPerformanceManager {
     bindGroup: GPUBindGroup,
     workgroupCount: number,
   ): boolean {
-    if (!this._context.supportsComputeShaders) return false;
+    if (!this._context.supportsComputeShaders) {
+      return false;
+    }
     const computeEngine = this._context.computeEngine;
-    if (!computeEngine) return false;
-    if (workgroupCount <= 0) return false;
+    if (!computeEngine) {
+      return false;
+    }
+    if (workgroupCount <= 0) {
+      return false;
+    }
 
     const prepared = this.preparePointCloudLODSource(device);
 
@@ -1066,7 +1103,9 @@ export class WebGPUPerformanceManager {
       prepared.source,
       prepared.entryPoint,
     );
-    if (!pipeline) return false;
+    if (!pipeline) {
+      return false;
+    }
 
     const label = this._getTaskLabel(ComputeTaskType.POINT_CLOUD_LOD);
     const timestampWrites = this.getComputePassTimestampWrites(label);
@@ -1090,7 +1129,9 @@ export class WebGPUPerformanceManager {
    * Calling this lazily prepares the cached source if needed.
    */
   pointCloudLODUsesSubgroups(device: GPUDevice): boolean {
-    if (!this._context.supportsComputeShaders) return false;
+    if (!this._context.supportsComputeShaders) {
+      return false;
+    }
     return this.preparePointCloudLODSource(device).useSubgroups;
   }
 
@@ -1154,13 +1195,21 @@ export class WebGPUPerformanceManager {
     outputWidth: number,
     outputHeight: number,
   ): boolean {
-    if (!this._context.supportsComputeShaders) return false;
-    if (outputWidth <= 0 || outputHeight <= 0) return false;
+    if (!this._context.supportsComputeShaders) {
+      return false;
+    }
+    if (outputWidth <= 0 || outputHeight <= 0) {
+      return false;
+    }
     const computeEngine = this._context.computeEngine;
-    if (!computeEngine) return false;
+    if (!computeEngine) {
+      return false;
+    }
 
     const source = this.getComputeShaderSource(ComputeTaskType.HI_Z_PYRAMID);
-    if (!source) return false;
+    if (!source) {
+      return false;
+    }
 
     // Hi-Z has a single entry point and the shader source never
     // changes per device, so the cache key can be flat.
@@ -1170,7 +1219,9 @@ export class WebGPUPerformanceManager {
       source,
       "computeMain",
     );
-    if (!pipeline) return false;
+    if (!pipeline) {
+      return false;
+    }
 
     const label = this._getTaskLabel(ComputeTaskType.HI_Z_PYRAMID);
     const timestampWrites = this.getComputePassTimestampWrites(label);
@@ -1261,15 +1312,23 @@ export class WebGPUPerformanceManager {
     elementCount: number,
     entryPoint: string,
   ): boolean {
-    if (!this._context.supportsComputeShaders) return false;
-    if (elementCount <= 0) return false;
+    if (!this._context.supportsComputeShaders) {
+      return false;
+    }
+    if (elementCount <= 0) {
+      return false;
+    }
     const computeEngine = this._context.computeEngine;
-    if (!computeEngine) return false;
+    if (!computeEngine) {
+      return false;
+    }
 
     const source = this.getComputeShaderSource(
       ComputeTaskType.POINT_CLOUD_SORT,
     );
-    if (!source) return false;
+    if (!source) {
+      return false;
+    }
 
     const cacheKey = `perfmgr:pointCloudSort:${entryPoint}`;
     const pipeline = computeEngine.getOrCreatePipeline(
@@ -1277,7 +1336,9 @@ export class WebGPUPerformanceManager {
       source,
       entryPoint,
     );
-    if (!pipeline) return false;
+    if (!pipeline) {
+      return false;
+    }
 
     const label = this._getTaskLabel(ComputeTaskType.POINT_CLOUD_SORT);
     const timestampWrites = this.getComputePassTimestampWrites(label);
@@ -1318,13 +1379,21 @@ export class WebGPUPerformanceManager {
     bindGroup: GPUBindGroup,
     commandCount: number,
   ): boolean {
-    if (!this._context.supportsComputeShaders) return false;
-    if (commandCount <= 0) return false;
+    if (!this._context.supportsComputeShaders) {
+      return false;
+    }
+    if (commandCount <= 0) {
+      return false;
+    }
     const computeEngine = this._context.computeEngine;
-    if (!computeEngine) return false;
+    if (!computeEngine) {
+      return false;
+    }
 
     const source = this.getComputeShaderSource(ComputeTaskType.GPU_SORT_KEYS);
-    if (!source) return false;
+    if (!source) {
+      return false;
+    }
 
     const cacheKey = "perfmgr:gpuSortKeys:computeMain";
     const pipeline = computeEngine.getOrCreatePipeline(
@@ -1332,7 +1401,9 @@ export class WebGPUPerformanceManager {
       source,
       "computeMain",
     );
-    if (!pipeline) return false;
+    if (!pipeline) {
+      return false;
+    }
 
     const label = this._getTaskLabel(ComputeTaskType.GPU_SORT_KEYS);
     const timestampWrites = this.getComputePassTimestampWrites(label);
@@ -1385,13 +1456,21 @@ export class WebGPUPerformanceManager {
     bindGroup: GPUBindGroup,
     commandCount: number,
   ): boolean {
-    if (!this._context.supportsComputeShaders) return false;
-    if (commandCount <= 0) return false;
+    if (!this._context.supportsComputeShaders) {
+      return false;
+    }
+    if (commandCount <= 0) {
+      return false;
+    }
     const computeEngine = this._context.computeEngine;
-    if (!computeEngine) return false;
+    if (!computeEngine) {
+      return false;
+    }
 
     const source = this.getComputeShaderSource(ComputeTaskType.OCCLUSION_TEST);
-    if (!source) return false;
+    if (!source) {
+      return false;
+    }
 
     const cacheKey = "perfmgr:occlusionTest:computeMain";
     const pipeline = computeEngine.getOrCreatePipeline(
@@ -1399,7 +1478,9 @@ export class WebGPUPerformanceManager {
       source,
       "computeMain",
     );
-    if (!pipeline) return false;
+    if (!pipeline) {
+      return false;
+    }
 
     const label = this._getTaskLabel(ComputeTaskType.OCCLUSION_TEST);
     const timestampWrites = this.getComputePassTimestampWrites(label);
@@ -1443,10 +1524,14 @@ export class WebGPUPerformanceManager {
     bindGroupLayouts?: GPUBindGroupLayout[],
   ): void {
     const computeEngine = this._context.computeEngine;
-    if (!computeEngine) return;
+    if (!computeEngine) {
+      return;
+    }
 
     const source = this.getComputeShaderSource(taskType);
-    if (!source) return;
+    if (!source) {
+      return;
+    }
 
     const label = this._getTaskLabel(taskType);
     const timestampWrites = this.getComputePassTimestampWrites(label);
@@ -1485,6 +1570,65 @@ export class WebGPUPerformanceManager {
   }
 
   /**
+   * Dispatches a compute task only once its pipeline has finished async
+   * warmup; returns false without synchronous creation while still compiling.
+   */
+  dispatchComputeIfReady(
+    encoder: GPUCommandEncoder,
+    taskType: number,
+    bindGroups: { index: number; bindGroup: GPUBindGroup }[],
+    workgroupsX: number,
+    workgroupsY: number = 1,
+    workgroupsZ: number = 1,
+    entryPoint: string = "computeMain",
+    bindGroupLayouts?: GPUBindGroupLayout[],
+  ): boolean {
+    const computeEngine = this._context.computeEngine;
+    if (!computeEngine) {
+      return false;
+    }
+
+    const source = this.getComputeShaderSource(taskType);
+    if (!source) {
+      return false;
+    }
+
+    const label = this._getTaskLabel(taskType);
+    const cacheKey = `perfmgr:${label}:${entryPoint}`;
+    if (typeof computeEngine.dispatchComputeIfReady !== "function") {
+      this.dispatchCompute(
+        encoder,
+        taskType,
+        bindGroups,
+        workgroupsX,
+        workgroupsY,
+        workgroupsZ,
+        entryPoint,
+        bindGroupLayouts,
+      );
+      return true;
+    }
+
+    const timestampWrites = this.getComputePassTimestampWrites(label);
+    const dispatched = computeEngine.dispatchComputeIfReady(
+      encoder,
+      cacheKey,
+      source,
+      bindGroups,
+      workgroupsX,
+      workgroupsY,
+      workgroupsZ,
+      entryPoint,
+      bindGroupLayouts,
+      timestampWrites ?? undefined,
+    );
+    if (dispatched) {
+      this._computeDispatches++;
+    }
+    return dispatched;
+  }
+
+  /**
    * Returns the recommended compute approach for a given task and data size.
    * Implements the GPU Compute vs WASM decision matrix from .clinerules.
    *
@@ -1498,8 +1642,12 @@ export class WebGPUPerformanceManager {
 
     switch (taskType) {
       case ComputeTaskType.FRUSTUM_CULL:
-        if (hasCompute && elementCount >= 50000) return "gpu";
-        if (elementCount >= 100) return "wasm";
+        if (hasCompute && elementCount >= 50000) {
+          return "gpu";
+        }
+        if (elementCount >= 100) {
+          return "wasm";
+        }
         return "js";
 
       case ComputeTaskType.ATMOSPHERE_LUT:
@@ -1508,13 +1656,21 @@ export class WebGPUPerformanceManager {
 
       case ComputeTaskType.POINT_CLOUD_SORT:
       case ComputeTaskType.POINT_CLOUD_LOD:
-        if (hasCompute && elementCount >= 50000) return "gpu";
-        if (elementCount >= 1000) return "wasm";
+        if (hasCompute && elementCount >= 50000) {
+          return "gpu";
+        }
+        if (elementCount >= 1000) {
+          return "wasm";
+        }
         return "js";
 
       case ComputeTaskType.GPU_SORT_KEYS:
-        if (hasCompute && elementCount >= 50000) return "gpu";
-        if (elementCount >= 5000) return "wasm";
+        if (hasCompute && elementCount >= 50000) {
+          return "gpu";
+        }
+        if (elementCount >= 5000) {
+          return "wasm";
+        }
         return "js";
 
       case ComputeTaskType.HI_Z_PYRAMID:
@@ -1610,7 +1766,10 @@ export class WebGPUPerformanceManager {
    */
   getDiagnostics(): string {
     const cfg = this._config;
-    const bundleMgr = this._context.renderBundleManager;
+    const bundleMgr =
+      typeof this._context.peekRenderBundleManager === "function"
+        ? this._context.peekRenderBundleManager()
+        : this._context.renderBundleManager;
     const bundleStats = bundleMgr?.statistics ?? { cacheSize: 0, hitRate: 0 };
     const profiler = this._context.timestampProfiler;
 

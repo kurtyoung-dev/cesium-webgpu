@@ -234,7 +234,7 @@ export function getOrCreateInstanceManager<T extends ResidentInstanceItem>(
   device: GPUDevice,
   label: string,
 ): WebGPUResidentInstanceBuffer<T> {
-  let mgr = cache.instanceManager as
+  let mgr = cache.instanceManager as unknown as
     WebGPUResidentInstanceBuffer<T> | undefined;
   if (mgr === undefined) {
     mgr = new WebGPUResidentInstanceBuffer<T>(device, label);

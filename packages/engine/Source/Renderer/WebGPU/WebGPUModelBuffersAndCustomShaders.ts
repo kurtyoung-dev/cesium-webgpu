@@ -10,8 +10,6 @@ import {
   createPrimitiveGeometryView,
   resetPrimitiveGeometryView,
 } from "../../Scene/Model/ModelPrimitiveGeometry.js";
-// Native-WGSL customShader codegen, uniform packing, and the shared binding
-// numbers both sides agree on.
 import {
   generateCustomShaderWGSL,
   packUniformBuffer,
@@ -20,15 +18,14 @@ import {
   CUSTOM_SHADER_SAMPLER_BINDING,
   MAX_CUSTOM_TEXTURES,
 } from "../../Scene/Model/CustomShaderWGSLPipelineStage.js";
-// The CustomShader translucency knob that WebGL's CustomShaderPipelineStage
-// applies via alphaOptions.pass. Values: INHERIT (0) / OPAQUE (1) /
-// TRANSLUCENT (2).
 import CustomShaderTranslucencyMode from "../../Scene/Model/CustomShaderTranslucencyMode.js";
 import { WebGPUMipmapGenerator } from "./WebGPUMipmapGenerator.js";
+import { requestModelCustomShaderTranspile } from "./WebGPUModelCustomShaderTranspiler.js";
 import { ShaderDefine } from "./WebGPUShaderDefines.js";
 import type { StubTextureWrapper } from "./Stubs/WebGLStubTypes.js";
 import type {
   CancelMipFn,
+  CustomShaderLike,
   EnqueueMipFn,
   MaterialInfo,
   ModelLike,
@@ -501,19 +498,111 @@ export function hasMaterialGenerationChanged(
   );
 }
 
+function invalidatePrimitiveCustomShaderBindGroups(
+  cache: ModelWebGPUCache,
+): void {
+  for (const key in cache.primitives) {
+    if (!Object.prototype.hasOwnProperty.call(cache.primitives, key)) {
+      continue;
+    }
+    const prim = cache.primitives[key];
+    if (!defined(prim)) {
+      continue;
+    }
+    prim.textureEntries = null;
+    prim._mergedMaterialBindGroupCache = undefined;
+    prim._mergedMaterialBindGroupCacheSilhouette = undefined;
+    prim._mergedMaterialBindGroupCacheTranslucent = undefined;
+  }
+}
+
+function syncPrimitivesCustomShaderState(cache: ModelWebGPUCache): void {
+  const cs = cache._customShader;
+  const customMask =
+    ShaderDefine.MODEL_HAS_WGSL_CUSTOM_SHADER |
+    ShaderDefine.MODEL_HAS_WGSL_CUSTOM_VERTEX;
+  for (const key in cache.primitives) {
+    if (!Object.prototype.hasOwnProperty.call(cache.primitives, key)) {
+      continue;
+    }
+    const prim = cache.primitives[key];
+    if (!defined(prim)) {
+      continue;
+    }
+    const nextDefines = defined(cs)
+      ? ((prim.materialDefines | 0) & ~customMask) | cs.defines
+      : (prim.materialDefines | 0) & ~customMask;
+    const nextWgsl = defined(cs) ? cs.chunk : null;
+    const nextHash = defined(cs) ? cs.classHash | 0 : 0;
+    if (
+      prim.materialDefines !== nextDefines ||
+      prim._customShaderWGSL !== nextWgsl ||
+      (prim._customShaderClassHash | 0) !== nextHash
+    ) {
+      prim.materialDefines = nextDefines;
+      prim._customShaderWGSL = nextWgsl;
+      prim._customShaderClassHash = nextHash;
+      prim._pipelineNeedsRefetch = true;
+      prim.textureEntries = null;
+      prim.depthWritePipeline = null;
+      prim.pickPipeline = null;
+      prim.snapPipeline = null;
+      prim.pickHoverPipeline = null;
+      prim.pickPrecisePass1Pipeline = null;
+      prim.pickPrecisePass2Pipeline = null;
+      prim.silhouettePipeline = null;
+      prim.silhouetteColorPipeline = null;
+      prim.translucentPipeline = null;
+      prim.velocityPipeline = null;
+      prim._mergedMaterialBindGroupCache = undefined;
+      prim._mergedMaterialBindGroupCacheSilhouette = undefined;
+      prim._mergedMaterialBindGroupCacheTranslucent = undefined;
+    }
+  }
+}
+
 export function ensureModelCustomShaderResources(
   device: GPUDevice,
   model: ModelLike,
   cache: ModelWebGPUCache,
-  pipelineCache: PipelineCacheLike,
-) {
+  _pipelineCache?: PipelineCacheLike,
+): "ready" | "pending" | "failed" | "none" {
+  void _pipelineCache;
   const customShader = model.customShader;
-  const hasWgsl =
+  let effectiveCustomShader: CustomShaderLike | null | undefined = customShader;
+  let transpileStatus: "ready" | "pending" | "failed" | "none" = "none";
+  let hasWgsl =
     defined(customShader) &&
     (defined(customShader.wgslFragmentShaderText) ||
       defined(customShader.wgslVertexShaderText));
+  if (
+    !hasWgsl &&
+    defined(customShader) &&
+    typeof customShader.fragmentShaderText === "string"
+  ) {
+    const transpileEntry = requestModelCustomShaderTranspile(
+      customShader,
+      () => {
+        if (cache._customShader?.customShader !== customShader) {
+          cache._customShader = null;
+        }
+      },
+    );
+    transpileStatus = transpileEntry.status;
+    if (
+      transpileEntry.status === "ready" &&
+      defined(transpileEntry.wgslFragment)
+    ) {
+      effectiveCustomShader = Object.assign(
+        Object.create(Object.getPrototypeOf(customShader)),
+        customShader,
+        { wgslFragmentShaderText: transpileEntry.wgslFragment },
+      ) as CustomShaderLike;
+      hasWgsl = true;
+    }
+  }
   if (!hasWgsl) {
-    // Release any prior resources (customShader removed / swapped to GLSL-only).
+    // Release any prior resources (customShader removed / swapped to pending or unsupported GLSL).
     if (defined(cache._customShader?.uboBuffer)) {
       cache._customShader.uboBuffer.destroy();
     }
@@ -522,15 +611,20 @@ export function ensureModelCustomShaderResources(
     // a live native resource was actually retired.
     if (defined(cache._customShader)) {
       cache._customShader = null;
+      syncPrimitivesCustomShaderState(cache);
     }
-    return;
+    return defined(customShader) && transpileStatus !== "pending"
+      ? "failed"
+      : transpileStatus;
   }
 
   let cs = cache._customShader;
   // Rebuild the generated chunk when the customShader reference changes.
   if (!defined(cs) || cs.customShader !== customShader) {
     const generated = generateCustomShaderWGSL(
-      customShader as unknown as Parameters<typeof generateCustomShaderWGSL>[0],
+      effectiveCustomShader as unknown as Parameters<
+        typeof generateCustomShaderWGSL
+      >[0],
     );
     if (!defined(generated)) {
       // Native-WGSL vertex-only without a fragment body isn't supported by the
@@ -539,7 +633,8 @@ export function ensureModelCustomShaderResources(
         cs.uboBuffer.destroy();
       }
       cache._customShader = null;
-      return;
+      syncPrimitivesCustomShaderState(cache);
+      return "failed";
     }
     if (defined(cs?.uboBuffer)) {
       cs.uboBuffer.destroy();
@@ -549,7 +644,7 @@ export function ensureModelCustomShaderResources(
       defines |= ShaderDefine.MODEL_HAS_WGSL_CUSTOM_VERTEX;
     }
     cs = {
-      customShader,
+      customShader: customShader!,
       chunk: generated.wgsl,
       classHash: generated.classHash | 0,
       defines,
@@ -559,6 +654,7 @@ export function ensureModelCustomShaderResources(
       uboByteLength: 0,
     };
     cache._customShader = cs;
+    syncPrimitivesCustomShaderState(cache);
   }
 
   // (Re)pack + upload the uniforms UBO from the live uniform values every frame.
@@ -578,6 +674,38 @@ export function ensureModelCustomShaderResources(
     cs.uboByteLength = packed.byteLength;
   }
   device.queue.writeBuffer(cs.uboBuffer, 0, packed);
+
+  // Refresh per-primitive custom texture entries when async URL/video
+  // TextureUniforms resolve or swap backing GPUTextureViews.
+  const textureFields = cs.textureFields ?? [];
+  if (textureFields.length > 0) {
+    const resolvedViews: Array<GPUTextureView | null> = new Array(
+      textureFields.length,
+    );
+    let viewsChanged =
+      !defined(cs._boundTextureViews) ||
+      cs._boundTextureViews.length !== textureFields.length;
+    for (let k = 0; k < textureFields.length; k++) {
+      const tex = cs.customShader?._textureManager?.getTexture(
+        textureFields[k].uniformName,
+      );
+      const stubTexture = getWebGPUTextureForDevice(
+        tex?._texture ?? (tex as unknown as StubTextureWrapper),
+        cache.device,
+        cache.resourceGeneration,
+      );
+      const view = stubTexture?.view ?? null;
+      resolvedViews[k] = view;
+      if (!viewsChanged && cs._boundTextureViews![k] !== view) {
+        viewsChanged = true;
+      }
+    }
+    if (viewsChanged) {
+      cs._boundTextureViews = resolvedViews;
+      invalidatePrimitiveCustomShaderBindGroups(cache);
+    }
+  }
+  return "ready";
 }
 
 /**
@@ -596,7 +724,8 @@ export function shouldPrepareModelCustomShaderResources(
   return (
     defined(cache._customShader) ||
     defined(customShader?.wgslFragmentShaderText) ||
-    defined(customShader?.wgslVertexShaderText)
+    defined(customShader?.wgslVertexShaderText) ||
+    typeof customShader?.fragmentShaderText === "string"
   );
 }
 

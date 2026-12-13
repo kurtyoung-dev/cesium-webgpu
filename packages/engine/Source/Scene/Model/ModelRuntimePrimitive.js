@@ -281,7 +281,7 @@ class ModelRuntimePrimitive {
 
     pipelineStages.push(GeometryPipelineStage);
 
-    if (generateWireframeIndices) {
+    if (generateWireframeIndices && !nativeRendererOnly) {
       pipelineStages.push(WireframePipelineStage);
     }
 
@@ -289,23 +289,23 @@ class ModelRuntimePrimitive {
       pipelineStages.push(ClassificationPipelineStage);
     }
 
-    if (hasMorphTargets) {
+    if (hasMorphTargets && !nativeRendererOnly) {
       pipelineStages.push(MorphTargetsPipelineStage);
     }
 
-    if (hasSkinning) {
+    if (hasSkinning && !nativeRendererOnly) {
       pipelineStages.push(SkinningPipelineStage);
     }
 
-    if (hasPointCloudStyle) {
+    if (hasPointCloudStyle && !nativeRendererOnly) {
       pipelineStages.push(PointCloudStylingPipelineStage);
     }
 
-    if (hasQuantization) {
+    if (hasQuantization && !nativeRendererOnly) {
       pipelineStages.push(DequantizationPipelineStage);
     }
 
-    if (hasImageryLayers) {
+    if (hasImageryLayers && !nativeRendererOnly) {
       if (hasOutlines) {
         oneTimeWarning(
           "outlines-and-draping",
@@ -320,11 +320,13 @@ class ModelRuntimePrimitive {
       pipelineStages.push(MaterialPipelineStage);
     }
 
-    // These stages are always run to ensure structs
-    // are declared to avoid compilation errors.
-    pipelineStages.push(FeatureIdPipelineStage);
-    pipelineStages.push(MetadataPipelineStage);
-    pipelineStages.push(MetadataPickingPipelineStage);
+    if (!nativeRendererOnly) {
+      // These stages are always run to ensure structs
+      // are declared to avoid compilation errors in WebGL GLSL.
+      pipelineStages.push(FeatureIdPipelineStage);
+      pipelineStages.push(MetadataPipelineStage);
+      pipelineStages.push(MetadataPickingPipelineStage);
+    }
 
     if (featureIdFlags.hasPropertyTable) {
       pipelineStages.push(SelectedFeatureIdPipelineStage);
@@ -332,7 +334,7 @@ class ModelRuntimePrimitive {
       pipelineStages.push(CPUStylingPipelineStage);
     }
 
-    if (hasVerticalExaggeration) {
+    if (hasVerticalExaggeration && !nativeRendererOnly) {
       pipelineStages.push(VerticalExaggerationPipelineStage);
     }
 
@@ -340,13 +342,15 @@ class ModelRuntimePrimitive {
       pipelineStages.push(CustomShaderPipelineStage);
     }
 
-    pipelineStages.push(LightingPipelineStage);
+    if (!nativeRendererOnly) {
+      pipelineStages.push(LightingPipelineStage);
+    }
 
     if (model.allowPicking && !nativeRendererOnly) {
       pipelineStages.push(PickingPipelineStage);
     }
 
-    if (hasOutlines) {
+    if (hasOutlines && !nativeRendererOnly) {
       pipelineStages.push(PrimitiveOutlinePipelineStage);
     }
 

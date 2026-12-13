@@ -142,8 +142,10 @@ const USERS = {
     packShadowCastMatrix: "imported by WebGPUShadowMapRenderer.js",
     packShadowCastUniforms: "imported by WebGPUShadowMapRenderer.js",
     resolveShadowCastCameraPosition: "imported by WebGPUShadowMapRenderer.js",
+    warmShadowCastPipelineAsync: "imported by WebGPUShadowMapRenderer.js",
   },
   WebGPUPrimitiveVertexLayouts: {
+    buildMaterialVertexLayout: "imported by WebGPUPrimitiveShaders.js",
     default: null,
     getMaterialUniformSize: "imported by WebGPUPrimitiveShaders.js",
     getPickUniformSize: "imported by WebGPUPrimitiveShaders.js",
@@ -162,15 +164,21 @@ const USERS = {
   WebGLStubTextureUploadHelpers: {
     buildSampler: "imported by WebGLStubTexture.ts",
     compressedBlockBytes: null,
-    compressedCopyLayout: "imported by WebGLStubTexture.ts",
-    compressedTextureFeature: "imported by WebGLStubTexture.ts",
+    compressedCopyLayout: null,
+    compressedTextureFeature: null,
     createPendingSamplerDesc: "imported by WebGLStubTexture.ts",
     cubeFaceLayerForTarget: "imported by WebGLStubTexture.ts",
+    executeCompressedTexImage2D: "imported by WebGLStubTexture.ts",
+    executeCompressedTexSubImage2D: "imported by WebGLStubTexture.ts",
+    executeGenerateMipmap: "imported by WebGLStubTexture.ts",
+    executeTexSubImage2D: "imported by WebGLStubTexture.ts",
     flipYBuffer: "imported by WebGLStubTexture.ts",
-    getCompressedTextureFormat: "imported by WebGLStubTexture.ts",
+    getCompressedTextureFormat: null,
     isCompressedTextureFormat: "imported by WebGLStubTexture.ts",
     isExternalImageSource: "imported by WebGLStubTexture.ts",
     mipLevelsFor: "imported by WebGLStubTexture.ts",
+    srgbViewFormatFor: "imported by WebGLStubTexture.ts",
+    uploadTexImage2DImmediate: "imported by WebGLStubTexture.ts",
   },
   WebGPUTAAMath: {
     _invertMatrix4: "imported by WebGPUTAAEffect.ts",
@@ -200,7 +208,8 @@ const USERS = {
     MAGIC_NE1R: null,
     RiverWaterClassificationProvider:
       "imported by CloudTiledWaterAndBathymetryProvider.ts; imported by WaterClassificationProvider.ts",
-    SpatialBoundingGridIndex: "imported by LakeWaterClassificationProvider.ts",
+    SpatialBoundingGridIndex:
+      "imported by LakeWaterClassificationProvider.ts; imported by WaterClassificationProvider.ts",
     default: null,
     rasterizeRiverPolyline: null,
   },
@@ -230,9 +239,17 @@ const USERS = {
       "imported by GlobalCoastlineWaterClassificationProvider.ts",
     coastalSdfPadTexels:
       "imported by GlobalCoastlineWaterClassificationProvider.ts",
+    computeCoastalEuclideanDistanceTransform:
+      "imported by GlobalCoastlineWaterClassificationProvider.ts",
+    computeDirectionalHeadlandShelter:
+      "re-exported by GlobalCoastlineWaterClassificationProvider.ts",
     default: null,
+    evaluateProviderHeadlandShelter:
+      "imported by GlobalCoastlineWaterClassificationProvider.ts",
     getCoastalSdfScratchSize:
       "imported by GlobalCoastlineWaterClassificationProvider.ts",
+    sampleCoastalShelterAtUv:
+      "re-exported by GlobalCoastlineWaterClassificationProvider.ts",
   },
   CesiumDebugSubsystems: {
     createCesiumDebugSubsystemCommands: "imported by CesiumDebug.js",
@@ -269,6 +286,12 @@ const REASONS = {
   WebGLStubTextureUploadHelpers: {
     compressedBlockBytes:
       "called inside this module only (by compressedCopyLayout); main's host did not export it",
+    compressedCopyLayout:
+      "called inside this module only by executeCompressedTexImage2D / executeCompressedTexSubImage2D after moving execution helpers out of WebGLStubTexture.ts",
+    compressedTextureFeature:
+      "called inside this module only by WebGLStubTextureUploadHelpers upload paths",
+    getCompressedTextureFormat:
+      "called inside this module only by executeCompressedTexImage2D / executeCompressedTexSubImage2D",
   },
   WebGPUTAAMath: {
     default:

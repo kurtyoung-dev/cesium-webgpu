@@ -125,6 +125,7 @@ import {
   getVertexLayoutForShader,
   getPolylineAppearanceVertexLayout,
   getPolylineMaterialVertexLayout,
+  buildMaterialVertexLayout,
   getUniformSizeForShader,
   getMaterialUniformSize,
   getPickUniformSize,
@@ -136,6 +137,12 @@ import {
   setCompressedVertexDecodeEnabled,
   isCompressedVertexDecodeEnabled,
 } from "./WebGPUPrimitiveVertexLayouts.js";
+import {
+  selectMaterialShaderFromTable,
+  isMaterialTexturedShaderFromTable,
+  resolveUnifiedPrimitiveMaterialWgsl,
+} from "./WebGPUPrimitiveShaderTemplates.js";
+import { expandIncludes } from "./WebGPUShaderPreprocessor.js";
 
 // Splice chunks into a shader source if it carries the corresponding
 // marker comment. WGSL doesn't have an `@include` directive of its own;
@@ -162,6 +169,13 @@ function injectChunks(src) {
   }
   if (POLYLINE_COMMON_MARKER_REGEX.test(out)) {
     out = `${csm_polylineCommon}\n${out}`;
+  }
+  // Preserve `//>>ifdef` / `//>>else` / `//>>endif` directives so pipeline
+  // builders can preprocess per-pipeline defines (notably `ShaderDefine.LOG_DEPTH`).
+  // Calling `preprocess(out, 0)` here stripped every `//>>ifdef LOG_DEPTH`
+  // block before `WebGPUPrimitiveCommands` ever saw it.
+  if (out.includes("//>>include") && typeof expandIncludes === "function") {
+    out = expandIncludes(out);
   }
   return out;
 }
@@ -392,10 +406,6 @@ function selectPolylineMaterialShader(material, context) {
       needsTexture: false,
     };
   }
-  // Image samples a texture along the line using `st` and has
-  // `{ repeat: vec2, color: vec4 }` plus its image texture. DiffuseMap has a
-  // different uniform layout, so routing it through this shader would read
-  // incompatible bytes; it falls through to the supported color material.
   if (materialType === "Image") {
     return {
       type: "polylineMatImage",
@@ -414,16 +424,6 @@ function selectPolylineMaterialShader(material, context) {
   };
 }
 
-// =========================================================================
-// Pick Shader Selection
-// =========================================================================
-
-/**
- * Returns the WGSL pick shader code for a given color shader type.
- * @param {string} shaderType - Color shader type
- * @returns {string} WGSL pick shader source
- * @private
- */
 function getPickShaderForType(shaderType) {
   if (shaderType === "phongTextured") {
     return getShaderSource("pickPhongTextured");
@@ -437,12 +437,6 @@ function getPickShaderForType(shaderType) {
   return getShaderSource("pickBasic");
 }
 
-/**
- * Returns the WGSL pick shader code for a material shader type.
- * @param {string} shaderType - Material shader type
- * @returns {string} WGSL pick shader source
- * @private
- */
 function getMaterialPickShaderForType(shaderType) {
   if (isMaterialLitShader(shaderType) || isPBRShader(shaderType)) {
     return getShaderSource("pickMatLit");
@@ -453,6 +447,29 @@ function getMaterialPickShaderForType(shaderType) {
 // =========================================================================
 // Material Shader Selection
 // =========================================================================
+
+const SUPPORTED_MATERIAL_TYPES = new Set([
+  "Color",
+  "Image",
+  "DiffuseMap",
+  "Checkerboard",
+  "Grid",
+  "Stripe",
+  "Dot",
+  "Fade",
+  "RimLighting",
+  "AlphaMap",
+  "EmissionMap",
+  "SpecularMap",
+  "BumpMap",
+  "NormalMap",
+  "Water",
+  "ElevationContour",
+  "ElevationRamp",
+  "SlopeRamp",
+  "AspectRamp",
+  "ElevationBand",
+]);
 
 /**
  * Determines which WGSL material shader to use based on material type and geometry attributes.
@@ -467,429 +484,55 @@ function getMaterialPickShaderForType(shaderType) {
  * @private
  */
 function selectMaterialShader(material, isFlat, hasNormals, hasST, context) {
-  const materialType = defined(material) ? material.type : "Color";
-  const useLighting = hasNormals && !isFlat;
-
-  if (materialType === "Image") {
-    if (useLighting && hasST) {
-      return {
-        type: "matImageLit",
-        code: getShaderSource("matImageLit"),
-        needsTexture: true,
-      };
-    }
-    return {
-      type: "matImageFlat",
-      code: getShaderSource("matImageFlat"),
-      needsTexture: true,
-    };
-  }
-
-  // DiffuseMap needs its own shader pair because its fabric is
-  // { channels:vec3, repeat:vec2 }, which does not match the Image shader's
-  // { repeat:vec2, color:vec4 } MaterialUniforms struct. Sharing the Image
-  // shader silently corrupted the UBO read (repeat read channels, color read
-  // repeat+pad). See PrimitiveMatDiffuseMap{Flat,Lit}.wgsl.
-  if (materialType === "DiffuseMap") {
-    if (useLighting && hasST) {
-      return {
-        type: "matDiffuseMapLit",
-        code: getShaderSource("matDiffuseMapLit"),
-        needsTexture: true,
-      };
-    }
-    return {
-      type: "matDiffuseMapFlat",
-      code: getShaderSource("matDiffuseMapFlat"),
-      needsTexture: true,
-    };
-  }
-
-  if (materialType === "Checkerboard") {
-    if (useLighting && hasST) {
-      return {
-        type: "matCheckerLit",
-        code: getShaderSource("matCheckerLit"),
-        needsTexture: false,
-      };
-    }
-    return {
-      type: "matCheckerFlat",
-      code: getShaderSource("matCheckerFlat"),
-      needsTexture: false,
-    };
-  }
-
-  if (materialType === "Grid") {
-    if (useLighting && hasST) {
-      return {
-        type: "matGridLit",
-        code: getShaderSource("matGridLit"),
-        needsTexture: false,
-      };
-    }
-    return {
-      type: "matGridFlat",
-      code: getShaderSource("matGridFlat"),
-      needsTexture: false,
-    };
-  }
-
-  if (materialType === "Stripe") {
-    if (useLighting && hasST) {
-      return {
-        type: "matStripeLit",
-        code: getShaderSource("matStripeLit"),
-        needsTexture: false,
-      };
-    }
-    return {
-      type: "matStripeFlat",
-      code: getShaderSource("matStripeFlat"),
-      needsTexture: false,
-    };
-  }
-
-  if (materialType === "Dot") {
-    if (useLighting && hasST) {
-      return {
-        type: "matDotLit",
-        code: getShaderSource("matDotLit"),
-        needsTexture: false,
-      };
-    }
-    return {
-      type: "matDotFlat",
-      code: getShaderSource("matDotFlat"),
-      needsTexture: false,
-    };
-  }
-
-  if (materialType === "Fade") {
-    if (useLighting && hasST) {
-      return {
-        type: "matFadeLit",
-        code: getShaderSource("matFadeLit"),
-        needsTexture: false,
-      };
-    }
-    return {
-      type: "matFadeFlat",
-      code: getShaderSource("matFadeFlat"),
-      needsTexture: false,
-    };
-  }
-
-  if (materialType === "RimLighting") {
-    if (useLighting && hasST) {
-      return {
-        type: "matRimLightingLit",
-        code: getShaderSource("matRimLightingLit"),
-        needsTexture: false,
-      };
-    }
-    return {
-      type: "matRimLightingFlat",
-      code: getShaderSource("matRimLightingFlat"),
-      needsTexture: false,
-    };
-  }
-
-  if (materialType === "AlphaMap") {
-    if (useLighting && hasST) {
-      return {
-        type: "matAlphaMapLit",
-        code: getShaderSource("matAlphaMapLit"),
-        needsTexture: true,
-      };
-    }
-    return {
-      type: "matAlphaMapFlat",
-      code: getShaderSource("matAlphaMapFlat"),
-      needsTexture: true,
-    };
-  }
-
-  if (materialType === "EmissionMap") {
-    if (useLighting && hasST) {
-      return {
-        type: "matEmissionMapLit",
-        code: getShaderSource("matEmissionMapLit"),
-        needsTexture: true,
-      };
-    }
-    return {
-      type: "matEmissionMapFlat",
-      code: getShaderSource("matEmissionMapFlat"),
-      needsTexture: true,
-    };
-  }
-
-  if (materialType === "SpecularMap") {
-    if (useLighting && hasST) {
-      return {
-        type: "matSpecularMapLit",
-        code: getShaderSource("matSpecularMapLit"),
-        needsTexture: true,
-      };
-    }
-    return {
-      type: "matSpecularMapFlat",
-      code: getShaderSource("matSpecularMapFlat"),
-      needsTexture: true,
-    };
-  }
-
-  if (materialType === "BumpMap") {
-    if (useLighting && hasST) {
-      return {
-        type: "matBumpMapLit",
-        code: getShaderSource("matBumpMapLit"),
-        needsTexture: true,
-      };
-    }
-    return {
-      type: "matBumpMapFlat",
-      code: getShaderSource("matBumpMapFlat"),
-      needsTexture: true,
-    };
-  }
-
-  if (materialType === "NormalMap") {
-    if (useLighting && hasST) {
-      return {
-        type: "matNormalMapLit",
-        code: getShaderSource("matNormalMapLit"),
-        needsTexture: true,
-      };
-    }
-    return {
-      type: "matNormalMapFlat",
-      code: getShaderSource("matNormalMapFlat"),
-      needsTexture: true,
-    };
-  }
-
-  if (materialType === "Water") {
-    if (useLighting && hasST) {
-      return {
-        type: "matWaterLit",
-        code: getShaderSource("matWaterLit"),
-        needsTexture: true,
-      };
-    }
-    return {
-      type: "matWaterFlat",
-      code: getShaderSource("matWaterFlat"),
-      needsTexture: true,
-    };
-  }
-
-  if (materialType === "ElevationContour") {
-    if (useLighting && hasST) {
-      return {
-        type: "matElevContourLit",
-        code: getShaderSource("matElevContourLit"),
-        needsTexture: false,
-      };
-    }
-    return {
-      type: "matElevContourFlat",
-      code: getShaderSource("matElevContourFlat"),
-      needsTexture: false,
-    };
-  }
-
-  if (materialType === "ElevationRamp") {
-    if (useLighting && hasST) {
-      return {
-        type: "matElevRampLit",
-        code: getShaderSource("matElevRampLit"),
-        needsTexture: true,
-      };
-    }
-    return {
-      type: "matElevRampFlat",
-      code: getShaderSource("matElevRampFlat"),
-      needsTexture: true,
-    };
-  }
-
-  if (materialType === "SlopeRamp") {
-    if (useLighting && hasST) {
-      return {
-        type: "matSlopeRampLit",
-        code: getShaderSource("matSlopeRampLit"),
-        needsTexture: true,
-      };
-    }
-    return {
-      type: "matSlopeRampFlat",
-      code: getShaderSource("matSlopeRampFlat"),
-      needsTexture: true,
-    };
-  }
-
-  if (materialType === "AspectRamp") {
-    if (useLighting && hasST) {
-      return {
-        type: "matAspectRampLit",
-        code: getShaderSource("matAspectRampLit"),
-        needsTexture: true,
-      };
-    }
-    return {
-      type: "matAspectRampFlat",
-      code: getShaderSource("matAspectRampFlat"),
-      needsTexture: true,
-    };
-  }
-
-  // ElevationBand uses dedicated WGSL shaders that perform a 16-step binary
-  // search over a heights texture and color
-  // ramp (see PrimitiveMatElevBandFlat.wgsl / PrimitiveMatElevBandLit.wgsl).
-  // Its material texture bind group provides the two texture slots through
-  // `_imageSources.heights` and `_imageSources.colors`.
-  if (materialType === "ElevationBand") {
-    if (useLighting && hasST) {
-      return {
-        type: "matElevBandLit",
-        code: getShaderSource("matElevBandLit"),
-        needsTexture: true,
-      };
-    }
-    return {
-      type: "matElevBandFlat",
-      code: getShaderSource("matElevBandFlat"),
-      needsTexture: true,
-    };
-  }
-
-  // Every other type falls through to the Color material, which keeps the
-  // primitive's shape visible but loses the material's styling. That covers
-  // Polyline* materials, whose WGSL needs the polyline vertex layout, and any
-  // custom Fabric material, whose GLSL source has no WGSL counterpart here.
-  // Both are reported once per context and type.
-  if (materialType !== "Color") {
+  const materialType =
+    defined(material) && typeof material.type === "string"
+      ? material.type
+      : "Color";
+  if (materialType !== "Color" && !SUPPORTED_MATERIAL_TYPES.has(materialType)) {
     warnPrimitiveMaterialFallback(context, materialType);
   }
-
-  // Color material (default)
-  if (useLighting && hasST) {
-    return {
-      type: "matColorLit",
-      code: getShaderSource("matColorLit"),
-      needsTexture: false,
-    };
-  }
-  return {
-    type: "matColorFlat",
-    code: getShaderSource("matColorFlat"),
-    needsTexture: false,
-  };
-}
-
-/**
- * Returns the vertex buffer layout for material shaders (no per-vertex color).
- * @param {string} shaderType - Material shader type
- * @returns {{ floatsPerVertex: number, stride: number, layout: GPUVertexBufferLayout }}
- * @private
- */
-function getMaterialVertexLayout(shaderType) {
-  // RTE: All layouts include positionHigh(3) + positionLow(3) at locations 0-1
-  if (isMaterialLitShader(shaderType) || isPBRShader(shaderType)) {
-    // posHigh(3) + posLow(3) + normal(3) + st(2) = 11 floats = 44 bytes
-    return {
-      floatsPerVertex: 11,
-      stride: 44,
-      layout: {
-        arrayStride: 44,
-        attributes: [
-          { shaderLocation: 0, offset: 0, format: "float32x3" }, // positionHigh
-          { shaderLocation: 1, offset: 12, format: "float32x3" }, // positionLow
-          { shaderLocation: 2, offset: 24, format: "float32x3" }, // normal
-          { shaderLocation: 3, offset: 36, format: "float32x2" }, // texCoord
-        ],
-      },
-    };
-  }
-
-  // Flat variants: posHigh(3) + posLow(3) + st(2) = 8 floats = 32 bytes
-  return {
-    floatsPerVertex: 8,
-    stride: 32,
-    layout: {
-      arrayStride: 32,
-      attributes: [
-        { shaderLocation: 0, offset: 0, format: "float32x3" }, // positionHigh
-        { shaderLocation: 1, offset: 12, format: "float32x3" }, // positionLow
-        { shaderLocation: 2, offset: 24, format: "float32x2" }, // texCoord
-      ],
-    },
-  };
-}
-
-/**
- * Returns true if a material shader type uses Phong lighting.
- * @param {string} shaderType
- * @returns {boolean}
- * @private
- */
-function isMaterialLitShader(shaderType) {
-  return defined(shaderType) && shaderType.endsWith("Lit");
-}
-
-/**
- * Returns true if a shader type is a material shader (starts with "mat").
- * @param {string} shaderType
- * @returns {boolean}
- * @private
- */
-function isMaterialShader(shaderType) {
-  return defined(shaderType) && shaderType.startsWith("mat");
-}
-
-/**
- * Returns true if a material shader needs a texture bind group (group 1).
- * @param {string} shaderType
- * @returns {boolean}
- * @private
- */
-function isMaterialTexturedShader(shaderType) {
-  return (
-    shaderType === "matImageFlat" ||
-    shaderType === "matImageLit" ||
-    shaderType === "matAlphaMapFlat" ||
-    shaderType === "matAlphaMapLit" ||
-    shaderType === "matEmissionMapFlat" ||
-    shaderType === "matEmissionMapLit" ||
-    shaderType === "matDiffuseMapFlat" ||
-    shaderType === "matDiffuseMapLit" ||
-    shaderType === "matSpecularMapFlat" ||
-    shaderType === "matSpecularMapLit" ||
-    shaderType === "matBumpMapFlat" ||
-    shaderType === "matBumpMapLit" ||
-    shaderType === "matNormalMapFlat" ||
-    shaderType === "matNormalMapLit" ||
-    shaderType === "matWaterFlat" ||
-    shaderType === "matWaterLit" ||
-    shaderType === "matElevBandFlat" ||
-    shaderType === "matElevBandLit" ||
-    shaderType === "matElevRampFlat" ||
-    shaderType === "matElevRampLit" ||
-    shaderType === "matSlopeRampFlat" ||
-    shaderType === "matSlopeRampLit" ||
-    shaderType === "matAspectRampFlat" ||
-    shaderType === "matAspectRampLit"
+  return selectMaterialShaderFromTable(
+    material,
+    isFlat,
+    hasNormals,
+    hasST,
+    getShaderSource,
+    () => {},
   );
 }
 
 /**
- * Selects the appropriate PBR shader.
- * @param {boolean} hasBaseColorTexture - Whether a base color texture is available
- * @returns {{ type: string, code: string, needsTexture: boolean }}
+ * Returns the vertex buffer layout for material shaders (no per-vertex color).
+ * @param {string} shaderType
+ * @returns {{ floatsPerVertex: number, stride: number, layout: GPUVertexBufferLayout }}
  * @private
  */
+function getMaterialVertexLayout(shaderType) {
+  return buildMaterialVertexLayout(
+    isMaterialLitShader(shaderType) || isPBRShader(shaderType),
+  );
+}
+
+function isMaterialLitShader(shaderType) {
+  return defined(shaderType) && shaderType.endsWith("Lit");
+}
+
+function isMaterialShader(shaderType) {
+  return defined(shaderType) && shaderType.startsWith("mat");
+}
+
+function isMaterialTexturedShader(shaderType) {
+  return isMaterialTexturedShaderFromTable(shaderType);
+}
+
+function getUnifiedColorMaterialSource(litShading, definesLo = 0) {
+  return resolveUnifiedPrimitiveMaterialWgsl(
+    PrimitiveMatColorFlat,
+    Boolean(litShading),
+    definesLo,
+  );
+}
+
 function selectPBRShader(hasBaseColorTexture) {
   if (hasBaseColorTexture) {
     return {
@@ -937,6 +580,7 @@ const WebGPUPrimitiveShaders = {
   isMaterialLitShader,
   isMaterialShader,
   isMaterialTexturedShader,
+  getUnifiedColorMaterialSource,
   // PBR
   isPBRShader,
   isPBRTexturedShader,
@@ -968,6 +612,7 @@ export {
   isMaterialLitShader,
   isMaterialShader,
   isMaterialTexturedShader,
+  getUnifiedColorMaterialSource,
   isPBRShader,
   isPBRTexturedShader,
   selectPBRShader,

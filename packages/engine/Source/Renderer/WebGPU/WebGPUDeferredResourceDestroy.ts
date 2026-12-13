@@ -39,7 +39,8 @@ class CloudResourceDestroyRequest {
   }
 }
 
-export type DeferredDestroyEntry = GPUTexture | CloudResourceDestroyRequest;
+export type DeferredDestroyEntry =
+  DeferredDestroyResource | CloudResourceDestroyRequest;
 
 export function scheduleCloudResourceDestroy(
   pending: DeferredDestroyEntry[],
@@ -129,5 +130,51 @@ export function destroyDeferredResources(
       continue;
     }
     cleanup(() => entry.destroy());
+  }
+}
+
+/**
+ * Defer destroying a GPU resource (texture, buffer, or render target) until
+ * in-flight GPU work has completed. When `pending` (such as
+ * `context._pendingTextureDestroys`) is supplied, queues the resource on the
+ * frame flush list; otherwise waits for `device.queue.onSubmittedWorkDone()`.
+ */
+export function deferResourceDestroy(
+  device: GPUDevice | null | undefined,
+  resource: DeferredDestroyResource | null | undefined,
+  pending?: DeferredDestroyEntry[],
+): void {
+  if (!resource) {
+    return;
+  }
+  if (pending) {
+    pending.push(resource);
+    return;
+  }
+  const queue = device?.queue;
+  if (typeof queue?.onSubmittedWorkDone === "function") {
+    try {
+      const workDone = queue.onSubmittedWorkDone();
+      workDone.then(
+        () => {
+          try {
+            resource.destroy();
+          } catch {
+            // Destruction after submit is best effort.
+          }
+        },
+        () => {
+          // Queue rejected (likely device lost); teardown reclaims the resource.
+        },
+      );
+      return;
+    } catch {
+      // Fall through to immediate best-effort cleanup.
+    }
+  }
+  try {
+    resource.destroy();
+  } catch {
+    // Destruction is best effort.
   }
 }

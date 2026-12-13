@@ -439,16 +439,18 @@ for (const mutant of MUTANTS) {
   });
 }
 
-test("the shipped router and the Batch-914 router actually disagree on the default row", () => {
+test("the shipped router and the Batch-914 router actually disagree on the default row, and PointPrimitive splits OPAQUE_AND_TRANSLUCENT across OPAQUE + TRANSLUCENT", () => {
   // The single arithmetic statement this whole batch rests on. If these two
   // agree, the regression story is wrong and the fix is a no-op.
-  const shipped = compileRouter(
-    extractPassExpression(
-      readNormalized(`${WEBGPU_RENDERER_DIR}/WebGPUPointPrimitiveRenderer.js`),
-      "pointPass",
-    ),
+  const ptSource = readNormalized(
+    `${WEBGPU_RENDERER_DIR}/WebGPUPointPrimitiveRenderer.js`,
   );
+  const shipped = compileRouter(extractPassExpression(ptSource, "pointPass"));
   const b914 = compileRouter("b === 0 ? Pass.OPAQUE : Pass.TRANSLUCENT");
   assert.equal(shipped(BLEND.OPAQUE_AND_TRANSLUCENT), PASS.OPAQUE);
   assert.equal(b914(BLEND.OPAQUE_AND_TRANSLUCENT), PASS.TRANSLUCENT);
+  assert.match(ptSource, /POINT_PRIMITIVE_OPAQUE_PASS/);
+  assert.match(ptSource, /POINT_PRIMITIVE_TRANSLUCENT_PASS/);
+  assert.match(ptSource, /translucentColorCommand\s*=\s*tc/);
+  assert.match(ptSource, /pass:\s*Pass\.TRANSLUCENT/);
 });

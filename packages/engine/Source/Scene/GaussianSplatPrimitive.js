@@ -523,8 +523,22 @@ function trimAggregateScratchBuffer(buffer, length) {
  * @throws {DeveloperError} If the snapshot is not READY.
  * @private
  */
+function shouldUseWebGPUGpuRadixSort(primitive, frameState, count) {
+  return (
+    defined(primitive._featureRenderer) &&
+    primitive.enableGpuRadixSort !== false &&
+    !primitive._webgpuCache?.gpuSortFailed &&
+    !primitive.gpuSortFailed &&
+    typeof frameState?.context?.device?.createComputePipeline === "function" &&
+    (primitive.forceGpuRadixSort === true || count >= 1024)
+  );
+}
+
 function commitSnapshot(primitive, snapshot, frameState) {
-  if (!defined(snapshot.indexes) || snapshot.state !== SnapshotState.READY) {
+  if (
+    (!defined(snapshot.indexes) && snapshot.gpuManagedSort !== true) ||
+    snapshot.state !== SnapshotState.READY
+  ) {
     throw new DeveloperError("Committing snapshot before it is READY.");
   }
 
@@ -569,6 +583,7 @@ function commitSnapshot(primitive, snapshot, frameState) {
   primitive._splatFeatureIdTexture = snapshot.featureIdTexture;
   primitive._shData = snapshot.shData;
   primitive._sphericalHarmonicsDegree = snapshot.sphericalHarmonicsDegree;
+  primitive._antialiased = Boolean(snapshot.antialiased);
   primitive._numSplats = snapshot.numSplats;
   // The commit is the ATOMIC data swap, so it assigns directly rather than
   // through `publishSortedIndexes`: refusing here would leave `_indexes`
@@ -2019,6 +2034,9 @@ class GaussianSplatPrimitive {
             ? tiles[0].content.sphericalHarmonicsCoefficientCount
             : 0;
         const shData = aggregateShData();
+        const antialiased = tiles.some((tile) =>
+          Boolean(tile.content.antialiased),
+        );
 
         this._pendingSnapshot = {
           generation: this._splatDataGeneration,
@@ -2032,6 +2050,7 @@ class GaussianSplatPrimitive {
           shData: shData,
           sphericalHarmonicsDegree: sphericalHarmonicsDegree,
           shCoefficientCount: shCoefficientCount,
+          antialiased: antialiased,
           numSplats: totalElements,
           indexes: undefined,
           gaussianSplatTexture: undefined,
@@ -2092,6 +2111,18 @@ class GaussianSplatPrimitive {
           pending.state === SnapshotState.TEXTURE_READY &&
           !defined(this._pendingSortPromise)
         ) {
+          if (
+            shouldUseWebGPUGpuRadixSort(this, frameState, pending.numSplats)
+          ) {
+            pending.gpuManagedSort = true;
+            pending.indexes = undefined;
+            pending.indexesSortSequence = ++this._sortRequestId;
+            pending.indexesDataGeneration = this._splatDataGeneration;
+            pending.state = SnapshotState.READY;
+            commitSnapshot(this, pending, frameState);
+            this._pendingSnapshot = undefined;
+            return;
+          }
           const requestId = ++this._sortRequestId;
           const dataGeneration = this._splatDataGeneration;
           this._pendingSort = {
@@ -2148,6 +2179,9 @@ class GaussianSplatPrimitive {
 
       if (!defined(this._sorterPromise)) {
         if (!shouldStartSteadySort(this, frameState)) {
+          return;
+        }
+        if (shouldUseWebGPUGpuRadixSort(this, frameState, this._numSplats)) {
           return;
         }
         const requestId = ++this._sortRequestId;
@@ -2652,6 +2686,7 @@ GaussianSplatPrimitive.buildGSplatDrawCommand = function (
   );
 
   shaderBuilder.addUniform("float", "u_splatScale", ShaderDestination.VERTEX);
+  shaderBuilder.addUniform("float", "u_antialiased", ShaderDestination.VERTEX);
 
   shaderBuilder.addUniform(
     "vec3",
@@ -2721,6 +2756,9 @@ GaussianSplatPrimitive.buildGSplatDrawCommand = function (
 
   uniformMap.u_splitDirection = function () {
     return primitive.splitDirection;
+  };
+  uniformMap.u_antialiased = function () {
+    return primitive._antialiased ? 1.0 : 0.0;
   };
 
   // Feature ID support: declare varyings, texture uniform, and defines for

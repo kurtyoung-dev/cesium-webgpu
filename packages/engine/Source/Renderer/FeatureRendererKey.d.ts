@@ -1,0 +1,71 @@
+/**
+ * Type declarations for FeatureRendererKey.js.
+ */
+type FeatureRendererKey = number;
+declare const FeatureRendererKey: Readonly<{
+  readonly BILLBOARD_COLLECTION: 0;
+  readonly POINT_PRIMITIVE_COLLECTION: 1;
+  readonly POLYLINE_COLLECTION: 2;
+  readonly CLOUD_COLLECTION: 3;
+  readonly PRIMITIVE: 4;
+  readonly SUN: 5;
+  readonly MOON: 6;
+  readonly SKY_ATMOSPHERE: 7;
+  readonly FOG: 8;
+  readonly CUBE_MAP_PANORAMA: 9;
+  readonly SHADOW_MAP: 10;
+  readonly GROUND_PRIMITIVE: 11;
+  readonly GLOBE_SURFACE: 12;
+  readonly GLOBE_TRANSLUCENCY: 13;
+  readonly MODEL: 14;
+  readonly ELLIPSOID_PRIMITIVE: 15;
+  readonly GAUSSIAN_SPLAT: 16;
+  readonly POINT_CLOUD: 17;
+  readonly POINT_CLOUD_EDL: 18;
+  readonly VOXEL_PRIMITIVE: 19;
+  readonly INVERT_CLASSIFICATION: 20;
+  readonly BRDF_LUT: 21;
+  readonly IMAGE_BASED_LIGHTING: 22;
+  readonly DYNAMIC_ENVIRONMENT_MAP: 23;
+  readonly CLIPPING_PLANES: 24;
+  readonly CLIPPING_POLYGONS: 25;
+  readonly POST_PROCESS_COLLECTION: 26;
+  readonly SCENE_RENDERER: 27;
+  readonly IMAGERY_REPROJECTION: 28;
+  readonly GROUND_ATMOSPHERE: 29;
+  readonly SCREEN_SPACE_REFLECTIONS: 30;
+  readonly WEATHER_PARTICLES: 31;
+  readonly PROCEDURAL_CLOUDS: 32;
+  readonly BUFFER_POINT_COLLECTION: 33;
+  readonly BUFFER_POLYLINE_COLLECTION: 34;
+  readonly BUFFER_POLYGON_COLLECTION: 35;
+  readonly LABEL_COLLECTION: 36;
+  readonly VOLUMETRIC_FOG: 37;
+  readonly HI_Z_OCCLUSION: 38;
+  readonly GPU_SORT_KEYS: 39;
+  readonly POINT_CLOUD_SORT: 40;
+  readonly GROUND_POLYLINE: 41;
+  readonly VECTOR_3DTILE_PRIMITIVE: 42;
+  readonly VECTOR_3DTILE_POLYLINE: 43;
+  readonly VECTOR_3DTILE_CLAMPED_POLYLINE: 44;
+  readonly DEPTH_PLANE: 45;
+  readonly CLASSIFICATION_PRIMITIVE: 46;
+  readonly NPR_OUTLINES: 47;
+  readonly CONTACT_SHADOWS: 48;
+  readonly COMPUTE_INSTANCE_COLLECTION: 49;
+  readonly ENTITY_CLUSTER_GPU: 50;
+  readonly STAR_FIELD: 51;
+  readonly FLOW_FIELD: 52;
+  readonly FFT_OCEAN: 53;
+  readonly PARTICLE_SYSTEM: 54;
+  readonly VOLUMETRIC_PLUME: 55;
+  readonly AMBIENT_PROBE_VOLUME: 56;
+  readonly HTML_BILLBOARD_COLLECTION: 57;
+  readonly VEGETATION_SCATTER: 58;
+  readonly AURORA: 59;
+  readonly COUNT: 60;
+}>;
+
+export type FeatureRendererKeyId =
+  (typeof FeatureRendererKey)[keyof typeof FeatureRendererKey];
+export default FeatureRendererKey;

@@ -447,18 +447,24 @@ fn fragmentMain(input: VertexOutput) -> FragOutput {
     );
     let baseColor = texColor * input.color;
 
-    let normal = normalize(input.worldNormal);
+    var normal = normalize(input.worldNormal);
+    if (camera.lightDirection.w > 0.5 && normal.z < 0.0) {
+        normal = -normal;
+    }
     // `lightDir` is consumed by CSM slope bias and cascade sampling, not by the
     // diffuse term.
     let lightDir = normalize(camera.lightDirection.xyz);
     let viewDir = normalize(-input.viewPosition);
 
     // Match `czm_phong` for lit color and material appearances. Diffuse uses
-    // fixed eye-space +Z and +Y light directions and folds in a 0.5 ambient
-    // term: `out = color * 0.5 * (1 + diffuse)`. These materials have zero
-    // specular contribution.
-    let diffuse = max(dot(normal, vec3<f32>(0.0, 0.0, 1.0)), 0.0)
+    // fixed eye-space +Z and +Y light directions (clamped <= 1.0 when
+    // translucent) and folds in a 0.5 ambient term:
+    // `out = color * 0.5 * (1 + diffuse)`. These materials have zero specular.
+    var diffuse = max(dot(normal, vec3<f32>(0.0, 0.0, 1.0)), 0.0)
                 + max(dot(normal, vec3<f32>(0.0, 1.0, 0.0)), 0.0);
+    if (camera.logDepth.w > 0.5) {
+        diffuse = min(diffuse, 1.0);
+    }
 
     // The cascaded path uses the absolute eye-space z coordinate for view
     // depth and feeds the RTE-precise camera-relative position directly to

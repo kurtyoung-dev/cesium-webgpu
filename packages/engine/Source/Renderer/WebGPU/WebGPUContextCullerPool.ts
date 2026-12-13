@@ -75,6 +75,9 @@ export interface CullerPoolHost {
   _gpuCullerTranslucent: GPUCullerInstance | null;
   _gpuCullerTranslucentInitializing: boolean;
   _gpuCullerTranslucentLastUsed: number;
+  _gpuCullerTranslucentByFrustum: Map<number, GPUCullerInstance>;
+  _gpuCullerTranslucentByFrustumInitializing: Set<number>;
+  _gpuCullerTranslucentByFrustumLastUsed: Map<number, number>;
   _gpuCullerByFrustum: Map<number, GPUCullerInstance>;
   _gpuCullerByFrustumInitializing: Set<number>;
   _gpuCullerByFrustumLastUsed: Map<number, number>;
@@ -139,6 +142,69 @@ export function getGpuCuller(host: CullerPoolHost): GPUCullerInstance | null {
 }
 
 /**
+ * Shared lazy-initializer for per-frustum auxiliary GPU cullers (opaque 1..N
+ * and translucent 1..N). Eliminates duplicated async load/registration logic.
+ */
+function getOrCreateIndexedFrustumCuller(
+  host: CullerPoolHost,
+  idx: number,
+  cullers: Map<number, GPUCullerInstance>,
+  initializing: Set<number>,
+  lastUsed: Map<number, number>,
+  labelPrefix: string,
+): GPUCullerInstance | null {
+  if (!host._device || host._isDestroyed) {
+    return null;
+  }
+  if (host._gpuCullingHint === "never") {
+    return null;
+  }
+  if (idx <= 0 || idx >= MAX_AUX_CULLER_INDEX) {
+    return null;
+  }
+  lastUsed.set(idx, host._internalFrameId);
+  if (cullers.has(idx)) {
+    return cullers.get(idx) ?? null;
+  }
+  if (initializing.has(idx)) {
+    return null;
+  }
+  initializing.add(idx);
+  import("./WebGPUGPUCuller.js").then(({ WebGPUGPUCuller }) => {
+    const culler = new WebGPUGPUCuller(host._device!, {
+      maxObjects: 65536,
+      label: `ctx-${host._id}-${labelPrefix}-${idx}`,
+      asyncResourceMonitor: host.asyncResources,
+    });
+    import("../../Shaders/WebGPU/Compute/FrustumCull.js")
+      .then((mod: { default?: string | object }) => {
+        const code = mod.default || mod;
+        return culler.initialize(typeof code === "string" ? code : "");
+      })
+      .then(() => {
+        cullers.set(idx, culler);
+        initializing.delete(idx);
+        // Re-touch LastUsed on resolve so a post-init reaper iteration sees
+        // the slot.
+        lastUsed.set(idx, host._internalFrameId);
+        host.onDeviceInvalidated(() => {
+          cullers.delete(idx);
+        });
+      })
+      .catch((e: unknown) => {
+        //>>includeStart('debug', pragmas.debug);
+        console.warn(
+          `[CesiumJS:webgpu:ctx-${host._id}] GPU culler ${labelPrefix}-${idx} init failed:`,
+          e,
+        );
+        //>>includeEnd('debug');
+        initializing.delete(idx);
+      });
+  });
+  return null;
+}
+
+/**
  * Return the GPU culler instance for opaque-pass frustum `idx`. Frustum 0
  * reuses the original `gpuCuller` so
  * single-frustum scenes don't pay extra VRAM; frustums 1..N get their own
@@ -151,57 +217,39 @@ export function getGpuCullerForOpaqueFrustum(
   host: CullerPoolHost,
   idx: number,
 ): GPUCullerInstance | null {
-  if (idx === 0) return getGpuCuller(host);
-  if (!host._device || host._isDestroyed) return null;
-  // Refuse allocation when the hint forbids it.
-  if (host._gpuCullingHint === "never") return null;
-  // Defensive cap. Real Cesium scenes top out around six frustums, driven by
-  // `Scene.farToNearRatio` — typically one to four with log depth, up to six
-  // without. Refusing allocation beyond a sane maximum keeps a runaway value
-  // from burning unbounded VRAM.
-  if (idx >= MAX_AUX_CULLER_INDEX) return null;
-  // Touch the usage timestamp for the idle-decay reaper.
-  host._gpuCullerByFrustumLastUsed.set(idx, host._internalFrameId);
-  if (host._gpuCullerByFrustum.has(idx)) {
-    return host._gpuCullerByFrustum.get(idx) ?? null;
+  if (idx === 0) {
+    return getGpuCuller(host);
   }
-  if (host._gpuCullerByFrustumInitializing.has(idx)) return null;
-  host._gpuCullerByFrustumInitializing.add(idx);
-  import("./WebGPUGPUCuller.js").then(({ WebGPUGPUCuller }) => {
-    const culler = new WebGPUGPUCuller(host._device!, {
-      maxObjects: 65536,
-      label: `ctx-${host._id}-frustum-${idx}`,
-      asyncResourceMonitor: host.asyncResources,
-    });
-    import("../../Shaders/WebGPU/Compute/FrustumCull.js")
-      .then((mod: { default?: string | object }) => {
-        const code = mod.default || mod;
-        return culler.initialize(typeof code === "string" ? code : "");
-      })
-      .then(() => {
-        host._gpuCullerByFrustum.set(idx, culler);
-        host._gpuCullerByFrustumInitializing.delete(idx);
-        // Re-touch LastUsed on resolve so a post-init reaper iteration sees
-        // the slot. The first `set` happens at invoke time, and a reaper that
-        // fires between invoke and resolve deletes that entry, leaving the
-        // freshly installed instance orphaned in the reap walk.
-        host._gpuCullerByFrustumLastUsed.set(idx, host._internalFrameId);
-        // Clear on device loss.
-        host.onDeviceInvalidated(() => {
-          host._gpuCullerByFrustum.delete(idx);
-        });
-      })
-      .catch((e: unknown) => {
-        //>>includeStart('debug', pragmas.debug);
-        console.warn(
-          `[CesiumJS:webgpu:ctx-${host._id}] GPU culler frustum-${idx} init failed:`,
-          e,
-        );
-        //>>includeEnd('debug');
-        host._gpuCullerByFrustumInitializing.delete(idx);
-      });
-  });
-  return null;
+  return getOrCreateIndexedFrustumCuller(
+    host,
+    idx,
+    host._gpuCullerByFrustum,
+    host._gpuCullerByFrustumInitializing,
+    host._gpuCullerByFrustumLastUsed,
+    "frustum",
+  );
+}
+
+/**
+ * Return the GPU culler instance for translucent-pass frustum `idx`. Frustum 0
+ * reuses `gpuCullerTranslucent`; frustums 1..N get isolated instances so
+ * multi-frustum translucent passes never clobber staging buffers or readbacks.
+ */
+export function getGpuCullerForTranslucentFrustum(
+  host: CullerPoolHost,
+  idx: number,
+): GPUCullerInstance | null {
+  if (idx <= 0) {
+    return getGpuCullerTranslucent(host);
+  }
+  return getOrCreateIndexedFrustumCuller(
+    host,
+    idx,
+    host._gpuCullerTranslucentByFrustum,
+    host._gpuCullerTranslucentByFrustumInitializing,
+    host._gpuCullerTranslucentByFrustumLastUsed,
+    "translucent-frustum",
+  );
 }
 
 /**
@@ -218,19 +266,27 @@ export function getGpuCullerForCascade(
   host: CullerPoolHost,
   idx: number,
 ): GPUCullerInstance | null {
-  if (!host._device || host._isDestroyed) return null;
+  if (!host._device || host._isDestroyed) {
+    return null;
+  }
   // Refuse allocation when the hint forbids it.
-  if (host._gpuCullingHint === "never") return null;
+  if (host._gpuCullingHint === "never") {
+    return null;
+  }
   // Defensive cap. CSM cascades top out at four in stock Cesium; the cap
   // matches the frustum cap for simplicity. See
   // `getGpuCullerForOpaqueFrustum`.
-  if (idx < 0 || idx >= MAX_AUX_CULLER_INDEX) return null;
+  if (idx < 0 || idx >= MAX_AUX_CULLER_INDEX) {
+    return null;
+  }
   // Touch the usage timestamp for the idle-decay reaper.
   host._gpuCullerByCascadeLastUsed.set(idx, host._internalFrameId);
   if (host._gpuCullerByCascade.has(idx)) {
     return host._gpuCullerByCascade.get(idx) ?? null;
   }
-  if (host._gpuCullerByCascadeInitializing.has(idx)) return null;
+  if (host._gpuCullerByCascadeInitializing.has(idx)) {
+    return null;
+  }
   host._gpuCullerByCascadeInitializing.add(idx);
   import("./WebGPUGPUCuller.js").then(({ WebGPUGPUCuller }) => {
     const culler = new WebGPUGPUCuller(host._device!, {
@@ -338,7 +394,7 @@ export function reapIdleAuxCullers(host: CullerPoolHost): void {
       if (culler) {
         try {
           culler.destroy();
-        } catch (_) {
+        } catch {
           /* defensive */
         }
         host._gpuCullerByFrustum.delete(idx);
@@ -354,7 +410,7 @@ export function reapIdleAuxCullers(host: CullerPoolHost): void {
       if (culler) {
         try {
           culler.destroy();
-        } catch (_) {
+        } catch {
           /* defensive */
         }
         host._gpuCullerByCascade.delete(idx);
@@ -370,10 +426,25 @@ export function reapIdleAuxCullers(host: CullerPoolHost): void {
   ) {
     try {
       host._gpuCullerTranslucent.destroy();
-    } catch (_) {
+    } catch {
       /* defensive */
     }
     host._gpuCullerTranslucent = null;
+  }
+
+  for (const [idx, lastUsed] of host._gpuCullerTranslucentByFrustumLastUsed) {
+    if (now - lastUsed >= threshold) {
+      const culler = host._gpuCullerTranslucentByFrustum.get(idx);
+      if (culler) {
+        try {
+          culler.destroy();
+        } catch {
+          /* defensive */
+        }
+        host._gpuCullerTranslucentByFrustum.delete(idx);
+      }
+      host._gpuCullerTranslucentByFrustumLastUsed.delete(idx);
+    }
   }
 
   // Main opaque culler (frustum 0). Only reap if EVERY auxiliary
@@ -384,11 +455,12 @@ export function reapIdleAuxCullers(host: CullerPoolHost): void {
     now - host._gpuCullerLastUsed >= threshold &&
     host._gpuCullerByFrustum.size === 0 &&
     host._gpuCullerByCascade.size === 0 &&
+    host._gpuCullerTranslucentByFrustum.size === 0 &&
     !host._gpuCullerTranslucent
   ) {
     try {
       host._gpuCuller.destroy();
-    } catch (_) {
+    } catch {
       /* defensive */
     }
     host._gpuCuller = null;
@@ -404,7 +476,7 @@ export function reapAllAuxCullers(host: CullerPoolHost): void {
   for (const culler of host._gpuCullerByFrustum.values()) {
     try {
       culler.destroy();
-    } catch (_) {
+    } catch {
       /* defensive */
     }
   }
@@ -413,7 +485,7 @@ export function reapAllAuxCullers(host: CullerPoolHost): void {
   for (const culler of host._gpuCullerByCascade.values()) {
     try {
       culler.destroy();
-    } catch (_) {
+    } catch {
       /* defensive */
     }
   }
@@ -422,15 +494,24 @@ export function reapAllAuxCullers(host: CullerPoolHost): void {
   if (host._gpuCullerTranslucent) {
     try {
       host._gpuCullerTranslucent.destroy();
-    } catch (_) {
+    } catch {
       /* defensive */
     }
     host._gpuCullerTranslucent = null;
   }
+  for (const culler of host._gpuCullerTranslucentByFrustum.values()) {
+    try {
+      culler.destroy();
+    } catch {
+      /* defensive */
+    }
+  }
+  host._gpuCullerTranslucentByFrustum.clear();
+  host._gpuCullerTranslucentByFrustumLastUsed.clear();
   if (host._gpuCuller) {
     try {
       host._gpuCuller.destroy();
-    } catch (_) {
+    } catch {
       /* defensive */
     }
     host._gpuCuller = null;

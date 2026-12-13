@@ -169,7 +169,9 @@ function resolveMipBindings(dispatch, mipMap) {
     const mip = e.view?.baseMipLevel ?? 0;
     if (!e.texture || mip === 0) {
       if (e.texture || e.buffer) {
-        out[e.binding] = e.texture ?? e.buffer;
+        out[e.binding] =
+          e.texture ??
+          (e.snapshotBytes ? { bytes: e.snapshotBytes } : e.buffer);
       }
       continue;
     }
@@ -279,7 +281,8 @@ export async function replayThreeCascadeStockham(opts = {}) {
     const wg = d.entryPoint.endsWith("Stockham")
       ? [d.workgroups[0], layers, d.workgroups[2]]
       : d.workgroups;
-    const withPrelude = d.entryPoint === "merge";
+    const withPrelude =
+      d.entryPoint === "merge" || d.entryPoint === "spdDownsample4Mips";
     getComputeKernel(d.code.replace(/\r\n/g, "\n"), { withPrelude }).dispatch(
       d.entryPoint,
       bindings,

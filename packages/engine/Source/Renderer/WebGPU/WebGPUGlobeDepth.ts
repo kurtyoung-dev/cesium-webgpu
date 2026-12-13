@@ -19,6 +19,12 @@
 
 import { WebGPURenderTarget } from "./WebGPURenderTarget.js";
 import {
+  getPackedGlobeDepthFormat,
+  getSceneDepthFormat,
+  getSceneFarDepth,
+  isDeviceReverseZ,
+} from "./WebGPUDepthConfig.js";
+import {
   makeBindGroupLayout,
   texture,
   sampler,
@@ -29,6 +35,9 @@ import type { WebGPUPassTimestampProvider } from "./WebGPUPerformanceManager.js"
 // Depth copy shader (single-sample): reads depth and writes to a color
 // texture as packed RGBA.
 const DEPTH_COPY_WGSL = /* wgsl */ `
+override OVR_REVERSE_Z_FLOAT: bool = false;
+override OVR_REVERSE_Z_PACKED: bool = false;
+
 @group(0) @binding(0) var depthTex: texture_depth_2d;
 @group(0) @binding(1) var depthSampler: sampler;
 
@@ -59,14 +68,17 @@ fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
 @fragment
 fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   let depth = textureSample(depthTex, depthSampler, in.uv);
-  // No-surface sentinel (C7-GROUNDPRIM-TEXTURED-CLASSIFY-ZERO) — WebGL's
-  // czm_packDepth is fract-based, so packing the cleared/far depth 1.0
-  // yields exactly (0,0,0,0); every ported consumer (classification sky
-  // discard, billboard clamp, model edge background gate) tests
-  // "unpack == 0.0" for "no globe here". The floor-based pack below maps
-  // 1.0 to 1.0 instead, so that sentinel never fired on WebGPU —
-  // classification volumes rasterized over sky where WebGL discards.
-  if (depth >= 1.0) {
+  if (OVR_REVERSE_Z_FLOAT) {
+    if (depth <= 0.0) {
+      return vec4<f32>(0.0);
+    }
+    return vec4<f32>(depth, 0.0, 0.0, 0.0);
+  }
+  if (OVR_REVERSE_Z_PACKED) {
+    if (depth <= 0.0) {
+      return vec4<f32>(0.0);
+    }
+  } else if (depth >= 1.0) {
     return vec4<f32>(0.0);
   }
   // Pack float depth into RGBA8 for compatibility with existing globe depth texture consumers
@@ -149,6 +161,9 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
 // accurate but introduces a packed-format rounding question and dominates the
 // cost.
 const DEPTH_COPY_MSAA_WGSL = /* wgsl */ `
+override OVR_REVERSE_Z_FLOAT: bool = false;
+override OVR_REVERSE_Z_PACKED: bool = false;
+
 @group(0) @binding(0) var depthTex: texture_depth_multisampled_2d;
 
 struct VertexOutput {
@@ -171,9 +186,17 @@ fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
 fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   let coord = vec2<i32>(i32(in.position.x), i32(in.position.y));
   let depth = textureLoad(depthTex, coord, 0);
-  // No-surface sentinel — matches czm_packDepth(1.0) == (0,0,0,0). See
-  // the single-sample variant above.
-  if (depth >= 1.0) {
+  if (OVR_REVERSE_Z_FLOAT) {
+    if (depth <= 0.0) {
+      return vec4<f32>(0.0);
+    }
+    return vec4<f32>(depth, 0.0, 0.0, 0.0);
+  }
+  if (OVR_REVERSE_Z_PACKED) {
+    if (depth <= 0.0) {
+      return vec4<f32>(0.0);
+    }
+  } else if (depth >= 1.0) {
     return vec4<f32>(0.0);
   }
   let d = depth;
@@ -200,18 +223,16 @@ export class WebGPUGlobeDepth {
   private _width: number = 0;
   private _height: number = 0;
   private _numSamples: number = 1;
+  private _canvasFormat: GPUTextureFormat = "bgra8unorm";
 
-  // Main color+depth render target (supports MSAA)
+  // Main color+depth render target (supports MSAA, allocated lazily on demand)
   private _outputTarget: WebGPURenderTarget | null = null;
 
-  // Pick-mode render target (no MSAA)
+  // Pick-mode render target (no MSAA, allocated lazily on demand)
   private _pickTarget: WebGPURenderTarget | null = null;
 
   // Depth copy target: stores packed depth as RGBA color texture
   private _depthCopyTarget: WebGPURenderTarget | null = null;
-
-  // Temp depth copy target for the 2-step stencil-masked update
-  private _tempDepthCopyTarget: WebGPURenderTarget | null = null;
 
   // Depth copy pipeline resources (single-sample path)
   private _depthCopyPipeline: GPURenderPipeline | null = null;
@@ -249,11 +270,48 @@ export class WebGPUGlobeDepth {
   }
 
   /**
-   * The render target for globe color+depth rendering.
-   * Returns pick target when in pick mode.
+   * The render target for globe color+depth rendering (allocated lazily on
+   * explicit demand so normal scene-framebuffer rendering does not retain an
+   * unused offscreen MSAA + depth render target).
    */
   get colorFramebufferTarget(): WebGPURenderTarget | null {
-    return this._isPicking ? this._pickTarget : this._outputTarget;
+    if (this._isPicking) {
+      if (
+        !this._pickTarget &&
+        this._device &&
+        this._width > 0 &&
+        this._height > 0
+      ) {
+        this._pickTarget = new WebGPURenderTarget(this._device, {
+          name: "GlobeDepth-Pick",
+          width: this._width,
+          height: this._height,
+          colorFormats: ["rgba8unorm"],
+          depthStencilFormat: getSceneDepthFormat(this._device),
+          sampleCount: 1,
+        });
+      }
+      return this._pickTarget;
+    }
+    if (
+      !this._outputTarget &&
+      this._device &&
+      this._width > 0 &&
+      this._height > 0
+    ) {
+      const colorFormat = this._useHdr
+        ? ("rgba16float" as GPUTextureFormat)
+        : this._canvasFormat;
+      this._outputTarget = new WebGPURenderTarget(this._device, {
+        name: "GlobeDepth-Output",
+        width: this._width,
+        height: this._height,
+        colorFormats: [colorFormat],
+        depthStencilFormat: getSceneDepthFormat(this._device),
+        sampleCount: this._numSamples,
+      });
+    }
+    return this._outputTarget;
   }
 
   /**
@@ -337,6 +395,7 @@ export class WebGPUGlobeDepth {
     this._height = height;
     this._numSamples = numSamples;
     this._useHdr = hdr;
+    this._canvasFormat = canvasFormat;
 
     this._destroyTargets();
     if (deviceChanged) {
@@ -350,45 +409,14 @@ export class WebGPUGlobeDepth {
       this._depthCopyMSAABindGroupLayout = null;
     }
 
-    const colorFormat = hdr
-      ? ("rgba16float" as GPUTextureFormat)
-      : canvasFormat;
+    const packedDepthFormat = getPackedGlobeDepthFormat(device);
 
-    // Main output target with MSAA + depth-stencil
-    this._outputTarget = new WebGPURenderTarget(device, {
-      name: "GlobeDepth-Output",
-      width,
-      height,
-      colorFormats: [colorFormat],
-      depthStencilFormat: "depth24plus-stencil8",
-      sampleCount: numSamples,
-    });
-
-    // Pick target (no MSAA)
-    this._pickTarget = new WebGPURenderTarget(device, {
-      name: "GlobeDepth-Pick",
-      width,
-      height,
-      colorFormats: ["rgba8unorm"],
-      depthStencilFormat: "depth24plus-stencil8",
-      sampleCount: 1,
-    });
-
-    // Depth copy target: stores packed depth as RGBA
+    // Depth copy target: stores packed depth (or 32-bit float Reverse-Z depth)
     this._depthCopyTarget = new WebGPURenderTarget(device, {
       name: "GlobeDepth-DepthCopy",
       width,
       height,
-      colorFormats: ["rgba8unorm"],
-      sampleCount: 1,
-    });
-
-    // Temp copy for stencil-masked update
-    this._tempDepthCopyTarget = new WebGPURenderTarget(device, {
-      name: "GlobeDepth-TempDepthCopy",
-      width,
-      height,
-      colorFormats: ["rgba8unorm"],
+      colorFormats: [packedDepthFormat],
       sampleCount: 1,
     });
 
@@ -438,11 +466,23 @@ export class WebGPUGlobeDepth {
   executeCopyDepth(
     encoder: GPUCommandEncoder,
     depthTextureOverride?: GPUTexture,
+    visibilityTarget?: WebGPURenderTarget,
+    frustumOptions?: {
+      reverseZ?: boolean;
+      packedFormat?: "rgba8unorm" | "rgba32float";
+      sliceNear?: number;
+      sliceFar?: number;
+      camNear?: number;
+      camFar?: number;
+      isOrthographic?: boolean;
+    },
   ): void {
     if (
       !this._depthCopyTarget ||
       !this._depthCopyPipeline ||
-      !this._outputTarget
+      (!depthTextureOverride &&
+        !this._outputTarget &&
+        !this.colorFramebufferTarget)
     ) {
       return;
     }
@@ -459,17 +499,31 @@ export class WebGPUGlobeDepth {
     const pipeline = useMSAA
       ? this._depthCopyMSAAPipeline
       : this._depthCopyPipeline;
-    if (!bindGroup || !pipeline) return;
+    if (!bindGroup || !pipeline) {
+      return;
+    }
 
-    const desc = this._depthCopyTarget.getLoadPassDescriptor();
-    if (!desc) return;
+    const desc = this._depthCopyTarget.getClearPassDescriptor({
+      red: 0,
+      green: 0,
+      blue: 0,
+      alpha: 0,
+    });
+    if (!desc) {
+      return;
+    }
 
-    const pass = encoder.beginRenderPass(
+    const timedPass =
       this._timestampProvider?.withRenderPassTimestamps(
         desc,
         "GlobeDepth-DepthCopy-Pass",
-      ) ?? desc,
-    );
+      ) ?? desc;
+    if (
+      visibilityTarget?.preserveCloudDepth(encoder, timedPass, frustumOptions)
+    ) {
+      return;
+    }
+    const pass = encoder.beginRenderPass(timedPass);
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, bindGroup);
     pass.draw(3); // Fullscreen triangle
@@ -487,7 +541,7 @@ export class WebGPUGlobeDepth {
     depthTexture: GPUTexture,
     scissor?: { x: number; y: number; width: number; height: number },
   ): void {
-    if (!this._depthCopyPipeline || !this._outputTarget) {
+    if (!this._depthCopyPipeline) {
       return;
     }
     const useMSAA = this._updateDepthCopyBindGroup(depthTexture);
@@ -590,10 +644,11 @@ export class WebGPUGlobeDepth {
       colorAttachments: [
         {
           view: destinationView,
-          // Cleared to the far plane so a scissored-out or undrawn texel reads
-          // as "no surface" under the reader's `depth >= 1.0` rejection,
-          // rather than as a hit at the near plane.
-          clearValue: { r: 1, g: 0, b: 0, a: 1 },
+          // Cleared to the active far plane (1.0 Forward-Z, 0.0 Reverse-Z) so a
+          // scissored-out or undrawn texel reads as "no surface" under the
+          // reader's `depth <= 0.0 || depth >= 1.0` rejection, rather than as a
+          // hit at the near plane.
+          clearValue: { r: getSceneFarDepth(device), g: 0, b: 0, a: 1 },
           loadOp: "clear",
           storeOp: "store",
         },
@@ -685,6 +740,10 @@ export class WebGPUGlobeDepth {
       bindGroupLayouts: [this._depthCopyBindGroupLayout],
     });
 
+    const packedDepthFormat = getPackedGlobeDepthFormat(device);
+    const revZ = isDeviceReverseZ(device);
+    const isFloatDepth = packedDepthFormat === "rgba32float";
+
     this._depthCopyPipeline = device.createRenderPipeline({
       label: "GlobeDepth-DepthCopy-Pipeline",
       layout: pipelineLayout,
@@ -695,7 +754,11 @@ export class WebGPUGlobeDepth {
       fragment: {
         module: shaderModule,
         entryPoint: "fragmentMain",
-        targets: [{ format: "rgba8unorm" }],
+        targets: [{ format: packedDepthFormat }],
+        constants: {
+          OVR_REVERSE_Z_FLOAT: isFloatDepth ? 1 : 0,
+          OVR_REVERSE_Z_PACKED: revZ && !isFloatDepth ? 1 : 0,
+        },
       },
       primitive: {
         topology: "triangle-list",
@@ -741,6 +804,10 @@ export class WebGPUGlobeDepth {
       bindGroupLayouts: [this._depthCopyMSAABindGroupLayout],
     });
 
+    const packedDepthFormat = getPackedGlobeDepthFormat(device);
+    const revZ = isDeviceReverseZ(device);
+    const isFloatDepth = packedDepthFormat === "rgba32float";
+
     this._depthCopyMSAAPipeline = device.createRenderPipeline({
       label: "GlobeDepth-DepthCopy-MSAA-Pipeline",
       layout: pipelineLayout,
@@ -748,7 +815,11 @@ export class WebGPUGlobeDepth {
       fragment: {
         module: shaderModule,
         entryPoint: "fragmentMain",
-        targets: [{ format: "rgba8unorm" }],
+        targets: [{ format: packedDepthFormat }],
+        constants: {
+          OVR_REVERSE_Z_FLOAT: isFloatDepth ? 1 : 0,
+          OVR_REVERSE_Z_PACKED: revZ && !isFloatDepth ? 1 : 0,
+        },
       },
       primitive: { topology: "triangle-list" },
     });
@@ -856,11 +927,9 @@ export class WebGPUGlobeDepth {
     this._outputTarget?.destroy();
     this._pickTarget?.destroy();
     this._depthCopyTarget?.destroy();
-    this._tempDepthCopyTarget?.destroy();
     this._outputTarget = null;
     this._pickTarget = null;
     this._depthCopyTarget = null;
-    this._tempDepthCopyTarget = null;
     this._depthCopyBindGroup = null;
     this._depthCopyMSAABindGroup = null;
     this._depthCopyBindings = new WeakMap();

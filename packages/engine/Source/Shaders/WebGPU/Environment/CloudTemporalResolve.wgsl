@@ -1,3 +1,5 @@
+override regionalCloudHistory: bool = false;
+
 // Cloud Temporal Reprojection + Accumulation — WebGPU
 //
 // Third pass of the cloud reconstruction stack, between the half-resolution
@@ -390,6 +392,19 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
     vec2<f32>(1.0)
   );
 //>>endif
+  if (regionalCloudHistory) {
+    // Linear history filtering is valid only when both previous texel rows were populated.
+    let historySize = textureDimensions(historyTex);
+    let packed = u32(u.historyDiagnostics.w);
+    let previousRow = clamp(previousUv.y * f32(historySize.y) - 0.5, 0.0, f32(historySize.y - 1u));
+    let fine = all(historySize == vec2<u32>(960u, 540u)) || all(historySize == vec2<u32>(640u, 360u)) || all(historySize == vec2<u32>(512u, 288u));
+    let compact = all(historySize == vec2<u32>(240u, 135u)) || all(historySize == vec2<u32>(160u, 90u)) || all(historySize == vec2<u32>(128u, 72u));
+    if ((!fine && !compact) ||
+        (fine && u32(ceil(previousRow)) >= (packed >> 8u)) ||
+        (compact && u32(floor(previousRow)) < (packed & 255u))) {
+      return current;
+    }
+  }
   let texel = vec2<f32>(1.0) / resolution;
   var neighborhoodMin = current;
   var neighborhoodMax = current;

@@ -51,11 +51,45 @@ const {
   MODEL_CAMERA_DYNAMIC_OFFSET_ALIGNMENT,
 } = await import(moduleUrl);
 
-const readSource = async (relative) =>
-  (await readFile(resolve(engineRoot, relative), "utf8")).replace(
-    /\r\n/g,
-    "\n",
+const MODEL_RENDERER_FAMILY = [
+  "Renderer/WebGPU/WebGPUModelTypes.ts",
+  "Renderer/WebGPU/WebGPUModelStageTypesAndConstants.ts",
+  "Renderer/WebGPU/WebGPUModelCacheCleanup.ts",
+  "Renderer/WebGPU/WebGPUModelShadowAndCaptureHelpers.ts",
+  "Renderer/WebGPU/WebGPUModelCameraAndCapturePack.ts",
+  "Renderer/WebGPU/WebGPUModelLightUniformPack.ts",
+  "Renderer/WebGPU/WebGPUModelMaterialAndLightPack.ts",
+  "Renderer/WebGPU/WebGPUModelBuffersAndCustomShaders.ts",
+  "Renderer/WebGPU/WebGPUModelPrimitiveCacheBuilder.ts",
+  "Renderer/WebGPU/WebGPUModelIBLAndInstanceBindGroups.ts",
+  "Renderer/WebGPU/WebGPUModelMaterialTextures.ts",
+  "Renderer/WebGPU/WebGPUModelFrameSetup.ts",
+  "Renderer/WebGPU/WebGPUModelNodeSetup.ts",
+  "Renderer/WebGPU/WebGPUModelPrimitiveResourcePrep.ts",
+  "Renderer/WebGPU/WebGPUModelPrimitiveColorAndPick.ts",
+  "Renderer/WebGPU/WebGPUModelPrimitiveDerivedAndEdges.ts",
+  "Renderer/WebGPU/WebGPUModelRenderer.ts",
+];
+const MODEL_PIPELINE_CACHE_FAMILY = [
+  "Renderer/WebGPU/WebGPUModelMaterialBGLAndSamplers.ts",
+  "Renderer/WebGPU/WebGPUModelVertexAndColorBuilders.ts",
+  "Renderer/WebGPU/WebGPUModelDerivedPipelineBuilders.ts",
+  "Renderer/WebGPU/WebGPUModelShaderComposition.ts",
+  "Renderer/WebGPU/WebGPUModelVariantStateAndGetters.ts",
+  "Renderer/WebGPU/WebGPUModelPipelineCache.ts",
+];
+const readSource = async (relative) => {
+  const list =
+    relative === "Renderer/WebGPU/WebGPUModelRenderer.ts"
+      ? MODEL_RENDERER_FAMILY
+      : relative === "Renderer/WebGPU/WebGPUModelPipelineCache.ts"
+        ? MODEL_PIPELINE_CACHE_FAMILY
+        : [relative];
+  const parts = await Promise.all(
+    list.map((p) => readFile(resolve(engineRoot, p), "utf8")),
   );
+  return parts.join("\n").replace(/\r\n/g, "\n");
+};
 
 // The model renderer and the model pipeline cache are each a host file plus
 // companion files, read here as one text each. The order keeps the region
@@ -214,7 +248,7 @@ function makeMisalignedAllocator() {
   return {
     page,
     allocateAndWrite() {
-      return { buffer: page, offset: 864 }; // 864 % 256 !== 0
+      return { buffer: page, offset: 928 }; // 928 % 256 !== 0
     },
     allocationEpoch: 11,
   };
@@ -260,8 +294,9 @@ function acquireCamera(arena, device, allocator, seed, light, label = "cam") {
 
 test("the light block width matches the packed LightUniforms struct", () => {
   // 64 (sun/ambient/IBL) + 16 (punctual header) + 640 (8 x 20 floats)
-  // + 48 (iblReferenceFrameMatrix) + 96 (ENV-PARALLAX proxy) = 864.
-  assert.equal(MODEL_LIGHT_UNIFORM_BYTES, 864);
+  // + 48 (iblReferenceFrameMatrix) + 96 (ENV-PARALLAX proxy)
+  // + 64 (clipping/vector/outline tail) = 928.
+  assert.equal(MODEL_LIGHT_UNIFORM_BYTES, 928);
   assert.equal(MODEL_LIGHT_UNIFORM_BYTES % 16, 0);
 });
 
@@ -552,7 +587,7 @@ test("no allocator degrades the light to a private buffer at offset 0", () => {
   const light = acquireLight(arena, device, null, 1, "fallback light");
   assert.equal(light.offset, 0);
   assert.equal(device.created.buffers.length, 1);
-  assert.equal(device.created.buffers[0].descriptor.size, 864);
+  assert.equal(device.created.buffers[0].descriptor.size, 928);
   assert.equal(device.created.writes.length, 1);
 
   const binding = acquireCamera(arena, device, null, 1, light);
@@ -702,7 +737,9 @@ test("every group-0 acquisition pairs a camera block with the light slice", () =
   assert.equal(acquisitions.length, 5, "1 definition + 4 call sites");
   // Root, per-node, and IDL duplicate all pass the model slice; capture passes
   // its own face slice. A site that forgot would bind the zero placeholder.
-  const modelSlicePairings = rendererSource.match(/\n\s+modelLightSlice,\n/g);
+  const modelSlicePairings = rendererSource.match(
+    /acquireModelCameraBinding\(\s*device,[\s\S]{0,200}?\n\s+(?:frame\.)?modelLightSlice,\n/g,
+  );
   assert.equal(modelSlicePairings.length, 3);
   assert.match(rendererSource, /\n\s+captureLightSlice,\n/);
 });

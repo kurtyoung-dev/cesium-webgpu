@@ -138,6 +138,28 @@ vec4 calcCovVectors(vec3 viewPos, mat3 Vrk) {
     );
 }
 
+float calcSplatAaComp(vec3 viewPos, mat3 Vrk) {
+    if (u_antialiased <= 0.5) {
+        return 1.0;
+    }
+    vec4 t = vec4(viewPos, 1.0);
+    vec2 focal = vec2(czm_projection[0][0] * czm_viewport.z, czm_projection[1][1] * czm_viewport.w);
+    vec2 J1 = focal / t.z;
+    vec2 J2 = -focal * vec2(t.x, t.y) / (t.z * t.z);
+    mat3 J = mat3(
+        J1.x, 0.0, J2.x,
+        0.0, J1.y, J2.y,
+        0.0, 0.0, 0.0
+    );
+    mat3 R = mat3(czm_modelView);
+    mat3 Vrk_view = R * Vrk * transpose(R);
+    mat3 cov = transpose(J) * Vrk_view * J;
+    float offDiagonal = cov[0][1];
+    float detOrig = max(cov[0][0] * cov[1][1] - offDiagonal * offDiagonal, 0.0);
+    float detBlur = max((cov[0][0] + .3) * (cov[1][1] + .3) - offDiagonal * offDiagonal, 1e-12);
+    return sqrt(clamp(detOrig / detBlur, 0.0, 1.0));
+}
+
 highp vec4 discardVec = vec4(0.0, 0.0, 2.0, 1.0);
 
 void main() {
@@ -186,6 +208,7 @@ void main() {
 
     v_vertPos = corner ;
     v_splatColor = vec4(covariance.w & 0xffu, (covariance.w >> 8) & 0xffu, (covariance.w >> 16) & 0xffu, (covariance.w >> 24) & 0xffu) / 255.0;
+    v_splatColor.a *= calcSplatAaComp(splatViewPos.xyz, Vrk);
 #if defined(HAS_SPHERICAL_HARMONICS)
     vec4 splatWC = czm_inverseView * splatViewPos;
     vec3 viewDirModel = normalize(u_inverseModelRotation * (splatWC.xyz - u_cameraPositionWC.xyz));

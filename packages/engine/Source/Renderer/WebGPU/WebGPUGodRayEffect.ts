@@ -20,9 +20,7 @@
 
 import GodRayCompositeWGSL from "../../Shaders/WebGPU/PostProcess/GodRayComposite.js";
 import GodRayGenerateWGSL from "../../Shaders/WebGPU/PostProcess/GodRayGenerate.js";
-// The f16 variants, selected when `useShaderF16` is set.
-import GodRayCompositeF16WGSL from "../../Shaders/WebGPU/PostProcess/GodRayComposite_f16.js";
-import GodRayGenerateF16WGSL from "../../Shaders/WebGPU/PostProcess/GodRayGenerate_f16.js";
+import { resolvePostProcessF16Source } from "./WebGPUPostProcessF16Templates.js";
 import {
   makeBindGroupLayout,
   sampler,
@@ -32,7 +30,7 @@ import {
 } from "./WebGPUBindGroupLayoutHelpers.js";
 import WebGPUBindGroupCache from "./WebGPUBindGroupCache.js";
 import {
-  createFullscreenPipeline,
+  createFullscreenPipelineAsync,
   createTexture,
   createUniformBuffer,
   executePass,
@@ -256,6 +254,7 @@ export class GodRayEffect implements PostProcessEffect {
 
   private _generatePipeline: GPURenderPipeline | null = null;
   private _compositePipeline: GPURenderPipeline | null = null;
+  private _pipelineEpoch = 0;
   private _generateLayout: GPUBindGroupLayout | null = null;
   private _compositeLayout: GPUBindGroupLayout | null = null;
 
@@ -394,11 +393,14 @@ export class GodRayEffect implements PostProcessEffect {
    * `logActive` flag is packed into `frustum.z`; when omitted, the previous value
    * is retained so existing callers stay byte-identical.
    */
-  setFrustum(near: number, far: number, logActive?: boolean): void {
-    if (typeof logActive === "boolean") {
-      this._logActive = logActive ? 1.0 : 0.0;
+  setFrustum(near: number, far: number, logActive?: boolean | number): void {
+    if (logActive !== undefined) {
+      this._logActive =
+        typeof logActive === "number" ? logActive : logActive ? 1.0 : 0.0;
     }
-    if (!this._device || !this._generateUniforms) return;
+    if (!this._device || !this._generateUniforms) {
+      return;
+    }
     const range = GOD_RAY_UNIFORM_RANGES.frustum;
     const data = this._buildUniformData(near, far);
     this._device.queue.writeBuffer(
@@ -427,20 +429,24 @@ export class GodRayEffect implements PostProcessEffect {
     const hw = Math.max(1, Math.floor(width / 2));
     const hh = Math.max(1, Math.floor(height / 2));
 
-    this._rayTex = createTexture(device, "GodRay-Ray", hw, hh, format);
-    this._rayView = this._rayTex.createView();
-    this._outputTex = createTexture(
-      device,
-      "GodRay-Output",
-      width,
-      height,
-      format,
-    );
-    this._outputView = this._outputTex.createView();
+    if (!this.useSharedHalfResScratch) {
+      this._rayTex = createTexture(device, "GodRay-Ray", hw, hh, format);
+      this._rayView = this._rayTex.createView();
+    }
+    if (!this.useSharedOutputTarget) {
+      this._outputTex = createTexture(
+        device,
+        "GodRay-Output",
+        width,
+        height,
+        format,
+      );
+      this._outputView = this._outputTex.createView();
+    }
 
     this._generateLayout = makeBindGroupLayout(device, "GodRay-Gen-BGL", [
       texture(0, Stage.FRAGMENT),
-      texture(1, Stage.FRAGMENT),
+      texture(1, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
       sampler(2, Stage.FRAGMENT),
       uniformBuffer(3, Stage.FRAGMENT),
       // Cloud transmittance, bound to the white fallback when cloud-aware god
@@ -475,21 +481,34 @@ export class GodRayEffect implements PostProcessEffect {
     );
 
     const f16 = this.useShaderF16;
-    const generateSrc = f16 ? GodRayGenerateF16WGSL : GodRayGenerateWGSL;
-    const compositeSrc = f16 ? GodRayCompositeF16WGSL : GodRayCompositeWGSL;
-    this._generatePipeline = createFullscreenPipeline(
+    const generateSrc = resolvePostProcessF16Source(GodRayGenerateWGSL, f16);
+    const compositeSrc = resolvePostProcessF16Source(GodRayCompositeWGSL, f16);
+    const epoch = ++this._pipelineEpoch;
+    this._generatePipeline = null;
+    this._compositePipeline = null;
+    createFullscreenPipelineAsync(
       device,
       "GodRay-Generate",
       generateSrc,
       format,
       this._generateLayout,
+      (p) => {
+        if (this._pipelineEpoch === epoch) {
+          this._generatePipeline = p;
+        }
+      },
     );
-    this._compositePipeline = createFullscreenPipeline(
+    createFullscreenPipelineAsync(
       device,
       "GodRay-Composite",
       compositeSrc,
       format,
       this._compositeLayout,
+      (p) => {
+        if (this._pipelineEpoch === epoch) {
+          this._compositePipeline = p;
+        }
+      },
     );
 
     this._generateUniforms = createUniformBuffer(
@@ -500,8 +519,9 @@ export class GodRayEffect implements PostProcessEffect {
   }
 
   resize(width: number, height: number): void {
-    if (!this._device || (width === this._width && height === this._height))
+    if (!this._device || (width === this._width && height === this._height)) {
       return;
+    }
     this._rayTex?.destroy();
     this._outputTex?.destroy();
     this._rayTex = null;
@@ -513,14 +533,24 @@ export class GodRayEffect implements PostProcessEffect {
     this.initialize(this._device, width, height, this._format);
   }
 
+  useSharedOutputTarget = false;
+  useSharedHalfResScratch = false;
+
   execute(
     encoder: GPUCommandEncoder,
     sourceView: GPUTextureView,
     depthView: GPUTextureView | null,
     sampler: GPUSampler,
+    outputTargetView?: GPUTextureView | null,
+    halfResScratchView?: GPUTextureView | null,
   ): GPUTextureView {
-    if (!this._device || !depthView) {
-      // No depth texture → can't gate the rays, fall back to passthrough.
+    if (
+      !this._device ||
+      !depthView ||
+      !this._generatePipeline ||
+      !this._compositePipeline
+    ) {
+      // No depth texture or pipelines still compiling → fall back to passthrough.
       return sourceView;
     }
 
@@ -541,12 +571,37 @@ export class GodRayEffect implements PostProcessEffect {
         },
       ],
     );
+    const hw = Math.max(1, Math.floor(this._width / 2));
+    const hh = Math.max(1, Math.floor(this._height / 2));
+    const rayView =
+      halfResScratchView ??
+      this._rayView ??
+      ((this._rayTex = createTexture(
+        this._device,
+        "GodRay-Ray",
+        hw,
+        hh,
+        this._format,
+      )),
+      (this._rayView = this._rayTex.createView()));
+    const targetView =
+      outputTargetView ??
+      this._outputView ??
+      ((this._outputTex = createTexture(
+        this._device,
+        "GodRay-Output",
+        this._width,
+        this._height,
+        this._format,
+      )),
+      (this._outputView = this._outputTex.createView()));
+
     executePass(
       encoder,
       "GodRay-Generate",
       this._generatePipeline!,
       genBG,
-      this._rayView!,
+      rayView,
     );
 
     // Pass 2: additive composite scene + rays → full-res output.
@@ -556,7 +611,7 @@ export class GodRayEffect implements PostProcessEffect {
       this._compositeLayout!,
       [
         { binding: 0, resource: sourceView },
-        { binding: 1, resource: this._rayView! },
+        { binding: 1, resource: rayView },
         { binding: 2, resource: sampler },
       ],
     );
@@ -565,13 +620,14 @@ export class GodRayEffect implements PostProcessEffect {
       "GodRay-Composite",
       this._compositePipeline!,
       compBG,
-      this._outputView!,
+      targetView,
     );
 
-    return this._outputView!;
+    return targetView;
   }
 
   destroy(): void {
+    this._pipelineEpoch++;
     this._rayTex?.destroy();
     this._outputTex?.destroy();
     this._generateUniforms?.destroy();
@@ -580,6 +636,8 @@ export class GodRayEffect implements PostProcessEffect {
     this._outputTex = null;
     this._rayView = null;
     this._outputView = null;
+    this._generatePipeline = null;
+    this._compositePipeline = null;
     this._whiteFallbackTex = null;
     this._whiteFallbackView = null;
     this._cloudTransView = null;

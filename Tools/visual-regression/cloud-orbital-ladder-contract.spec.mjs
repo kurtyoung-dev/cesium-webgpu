@@ -46,6 +46,7 @@ import { fileURLToPath } from "node:url";
 // section D rather than retyped.
 import CloudRenderMode from "../../packages/engine/Source/Scene/CloudRenderMode.js";
 import { encodeRgbaPng } from "../lib/png-rgba.mjs";
+import { readCloudRendererFamilySourceSync } from "./lib/cloud-renderer-family-source.mjs";
 import {
   ALTITUDE_LADDER_METRES,
   ORBITAL_BARS,
@@ -2543,19 +2544,7 @@ test("D11. every engine member the page-side code drives EXISTS in the engine", 
 
   // (e) THE CACHE FIELD NAMES. `observability` is the published surface; the
   // probe used to read `counters`, which is the per-attempt local.
-  const cloudRenderer = [
-    "WebGPUProceduralCloudRenderer.ts",
-    // The renderer's moved declarations live in these companions.
-    "WebGPUCloudCacheTypes.ts",
-    "WebGPUCloudBindGroupFactory.ts",
-    "WebGPUCloudDestroyLifecycle.ts",
-    "WebGPUCloudTemporalAndAttachments.ts",
-    "WebGPUCloudRegionalAndWeatherTextures.ts",
-    "WebGPUCloudShadowDispatch.ts",
-    "WebGPUCloudCompositeAndMaskPass.ts",
-  ]
-    .map((file) => engineSource(`Renderer/WebGPU/${file}`))
-    .join("\n");
+  const cloudRenderer = readCloudRendererFamilySourceSync();
   assert.match(
     cloudRenderer,
     /\n {2}observability: CloudFrameCounters;\n/,

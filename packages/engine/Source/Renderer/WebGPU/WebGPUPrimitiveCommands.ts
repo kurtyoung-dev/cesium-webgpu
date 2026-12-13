@@ -35,15 +35,21 @@ import ShadowMode from "../../Scene/ShadowMode.js";
 import WebGPUBuffer from "./WebGPUBuffer.js";
 import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
 import type { WebGPUCommandOwner } from "./WebGPUDrawCommand.js";
-import WebGPUShaderModule from "./WebGPUShaderModule.js";
+import { resolveSceneDepthStencil } from "./WebGPUDepthConfig.js";
 import {
-  makeBindGroupLayout,
   sampler,
   texture,
   uniformBuffer,
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
+import {
+  getCachedPrimitiveBGL,
+  getCachedPrimitivePipelineLayout,
+  getCachedPrimitiveRenderPipeline,
+  getCachedPrimitiveShaderModule,
+} from "./WebGPUPrimitivePipelineCache.js";
 import { WebGPUTexture } from "./WebGPUTexture.js";
+import type { AtmosphereLUTViews, ColorLike } from "./WebGPUSharedTypes.js";
 import {
   selectWebGPUShader,
   getVertexLayoutForShader,
@@ -264,13 +270,6 @@ interface AppearanceVertexFormatLike {
   [key: string]: boolean | undefined;
 }
 
-interface ColorLike {
-  red: number;
-  green: number;
-  blue: number;
-  alpha: number;
-}
-
 // Per-instance BatchTable attribute values are either a Color (red/green/
 // blue/alpha) or a packed Cartesian (x/y/z/w) depending on the source; the
 // reader sniffs which shape it got.
@@ -296,6 +295,7 @@ interface BatchTableLike {
 interface AppearanceLike {
   flat?: boolean;
   closed?: boolean;
+  faceForward?: boolean;
   renderState?: CesiumRenderStateLike;
   vertexFormat?: AppearanceVertexFormatLike;
   material?: MaterialLike;
@@ -314,6 +314,8 @@ interface PrimitiveLike {
   _batchTableAttributeIndices?: {
     color?: number;
     depthFailColor?: number;
+    offset?: number;
+    show?: number;
   };
   _depthFailAppearance?: AppearanceLike;
   _depthFailMaterial?: MaterialLike;
@@ -328,6 +330,9 @@ interface PrimitiveLike {
 // ensureMaterialTextureBindGroup (which cast at the member-access sites).
 interface CacheLike extends PrimitiveShadowCastHost {
   shaderType?: string;
+  materialImageTexture?: WebGPUTexture;
+  fallbackTexture?: WebGPUTexture;
+  fallbackMaterialTexture?: WebGPUTexture;
   shaderModule?: ShaderModuleLike;
   pipeline?: GPURenderPipeline;
   pipelineFrontCull?: GPURenderPipeline;
@@ -337,8 +342,10 @@ interface CacheLike extends PrimitiveShadowCastHost {
   // Pass.TRANSLUCENT color command via `_shaderCode` + `_pipelineConfig` so
   // `executeTranslucentPass` auto-builds the MRT accumulation variant when the
   // OIT switch is enabled. These fields are deliberately dormant when OIT is
-  // disabled. `oitShaderCode` omits log-depth output because accumulation uses
-  // read-only depth. `oitPipelineLayout` is the shared base layout, keeping
+  // disabled. `oitShaderCode` retains `LOG_DEPTH` when active so accumulation
+  // depth-tests logarithmically against the opaque scene depth buffer
+  // (`WebGPUOIT.injectOITOutput` preserves `@builtin(frag_depth)` in
+  // `OITFragOutput`). `oitPipelineLayout` is the shared base layout, keeping
   // existing bind groups compatible.
   oitPipelineLayout?: GPUPipelineLayout;
   oitShaderCode?: string;
@@ -418,6 +425,8 @@ interface CacheLike extends PrimitiveShadowCastHost {
   dfTextureBindGroup?: GPUBindGroup;
   dfTextureBindGroupLayout?: GPUBindGroupLayout;
   dfVertexBuffers?: BufferLike[];
+  _vbDataSignature?: string;
+  _matVbDataSignature?: string;
   [key: string]: unknown;
 }
 
@@ -425,6 +434,7 @@ interface CacheLike extends PrimitiveShadowCastHost {
 type PrimitiveDrawCommand = WebGPUDrawCommand & {
   _webgpuCameraBuffer?: GPUBuffer;
   _webgpuShaderType?: string;
+  _webgpuFaceForward?: boolean;
   _isPolylineAppearance?: boolean;
   _label?: string;
   vertexStride?: number;
@@ -455,13 +465,8 @@ interface CsmRendererLike {
   pcfRadius?: number;
 }
 
-interface AtmosphereLUTResources {
-  transmittanceView?: GPUTextureView;
-  inscatterView?: GPUTextureView;
-}
-
 interface PerformanceManagerLike {
-  ensureAtmosphereLUTResources?(device: GPUDevice): AtmosphereLUTResources;
+  ensureAtmosphereLUTResources?(device: GPUDevice): AtmosphereLUTViews | null;
 }
 
 interface CreatedTextureLike {
@@ -497,7 +502,8 @@ declare global {
     createTextureFromImage?(
       source: unknown,
       format: GPUTextureFormat,
-      flipY: boolean,
+      generateMipmaps?: boolean,
+      flipY?: boolean,
     ): CreatedTextureLike | undefined | null;
   }
 }
@@ -516,6 +522,106 @@ const scratchModelMatrix3 = new Matrix3();
 const scratchEncodedCameraWorld = new EncodedCartesian3();
 // Scratch for encoding a single vertex position
 const scratchEncodedPosition = new EncodedCartesian3();
+
+interface ResolvedInstanceOffsets {
+  offsets: Float64Array;
+  count: number;
+  hasNonZero: boolean;
+  signature: string;
+}
+
+const scratchOffsetCartesian = new Cartesian3();
+const scratchOffsetEncoded = new EncodedCartesian3();
+
+function resolveInstanceOffsets(
+  primitive: PrimitiveLike,
+): ResolvedInstanceOffsets | null {
+  const batchTable = primitive._batchTable;
+  const offsetIndex = primitive._batchTableAttributeIndices?.offset;
+  const count = primitive._numberOfInstances || 0;
+  if (!defined(batchTable) || !defined(offsetIndex) || count <= 0) {
+    return null;
+  }
+  const offsets = new Float64Array(count * 3);
+  let hasNonZero = false;
+  const sigParts: string[] = [];
+  for (let k = 0; k < count; k++) {
+    let ox = 0.0;
+    let oy = 0.0;
+    let oz = 0.0;
+    try {
+      const val = batchTable.getBatchedAttribute(k, offsetIndex) as unknown;
+      if (defined(val)) {
+        if (typeof (val as { x?: unknown }).x === "number") {
+          ox = (val as { x: number }).x;
+          oy = (val as { y?: number }).y ?? 0.0;
+          oz = (val as { z?: number }).z ?? 0.0;
+        } else if (typeof (val as ArrayLike<number>)[0] === "number") {
+          ox = (val as ArrayLike<number>)[0];
+          oy = (val as ArrayLike<number>)[1] ?? 0.0;
+          oz = (val as ArrayLike<number>)[2] ?? 0.0;
+        }
+      }
+    } catch {
+      // keep zero offset
+    }
+    const base = k * 3;
+    offsets[base] = ox;
+    offsets[base + 1] = oy;
+    offsets[base + 2] = oz;
+    if (ox !== 0.0 || oy !== 0.0 || oz !== 0.0) {
+      hasNonZero = true;
+    }
+    sigParts.push(`${ox},${oy},${oz}`);
+  }
+  return {
+    offsets,
+    count,
+    hasNonZero,
+    signature: hasNonZero ? sigParts.join(";") : "",
+  };
+}
+
+function resolveOffsetVertexPosition(
+  posHighValues: NumArray,
+  posLowValues: NumArray,
+  posOff: number,
+  applyOffsetValues: NumArray | null,
+  rawBatchIds: NumArray | null,
+  vertexIndex: number,
+  geometryIndex: number,
+  offsetInfo: ResolvedInstanceOffsets | null,
+  resultEncoded: EncodedCartesian3,
+): boolean {
+  if (!offsetInfo || !offsetInfo.hasNonZero) {
+    return false;
+  }
+  const weight =
+    applyOffsetValues !== null ? applyOffsetValues[vertexIndex] : 1.0;
+  if (weight === 0.0) {
+    return false;
+  }
+  const batchIdx =
+    rawBatchIds !== null ? rawBatchIds[vertexIndex] | 0 : geometryIndex;
+  if (batchIdx < 0 || batchIdx >= offsetInfo.count) {
+    return false;
+  }
+  const base = batchIdx * 3;
+  const ox = offsetInfo.offsets[base];
+  const oy = offsetInfo.offsets[base + 1];
+  const oz = offsetInfo.offsets[base + 2];
+  if (ox === 0.0 && oy === 0.0 && oz === 0.0) {
+    return false;
+  }
+  scratchOffsetCartesian.x =
+    posHighValues[posOff] + posLowValues[posOff] + ox * weight;
+  scratchOffsetCartesian.y =
+    posHighValues[posOff + 1] + posLowValues[posOff + 1] + oy * weight;
+  scratchOffsetCartesian.z =
+    posHighValues[posOff + 2] + posLowValues[posOff + 2] + oz * weight;
+  EncodedCartesian3.fromCartesian(scratchOffsetCartesian, resultEncoded);
+  return true;
+}
 
 // Camera-only UBO sizes, without material fields. Every layout carries a
 // previous-view-projection matrix for motion-vector reprojection. The flat
@@ -1388,6 +1494,8 @@ function writeRTEUniformsLit(
   ud: Float32Array,
   rte: RTEMatrices,
   uniformState: CesiumUniformState,
+  faceForward: boolean = false,
+  translucent: boolean = false,
 ) {
   assertUniformDataCapacity(ud, LIT_CAMERA_BYTES, "writeRTEUniformsLit");
   Matrix4.pack(rte.mvpRTE, ud, 0);
@@ -1418,7 +1526,7 @@ function writeRTEUniformsLit(
     ud[57] = 0.7;
     ud[58] = 0.5;
   }
-  ud[59] = 0.0;
+  ud[59] = faceForward ? 1.0 : 0.0;
   writePreviousViewProjection(
     ud,
     LIT_PREVIOUS_VIEW_PROJECTION_OFFSET,
@@ -1432,6 +1540,9 @@ function writeRTEUniformsLit(
   // The log-depth tail occupies floats 80-83.
   // Inert until the LOG_DEPTH define is set on the lit pipeline.
   writeLogDepthTail(ud, LIT_LOG_DEPTH_OFFSET, uniformState);
+  // Float 83 (logDepth.w) is reserved; repurpose it for the translucent
+  // diffuse-clamp flag (`czm_translucentPhong` clamps diffuse <= 1.0).
+  ud[LIT_LOG_DEPTH_OFFSET + 3] = translucent ? 1.0 : 0.0;
   writeEllipsoidOneOverRadiiTail(
     ud,
     LIT_ELLIPSOID_ONE_OVER_RADII_OFFSET,
@@ -1946,7 +2057,13 @@ function updateWebGPUCommandUniforms(
   const ud = scratchRTEUniformData;
 
   if (isPhongShader(command._webgpuShaderType)) {
-    writeRTEUniformsLit(ud, rte, context.uniformState);
+    writeRTEUniformsLit(
+      ud,
+      rte,
+      context.uniformState,
+      Boolean(command._webgpuFaceForward),
+      command.pass === Pass.TRANSLUCENT,
+    );
     device.queue.writeBuffer(
       command._webgpuCameraBuffer,
       0,
@@ -2089,10 +2206,10 @@ function createPolylineAppearancePipeline(
   vertexLayout: VertexLayoutLike,
   translucent: boolean,
 ) {
-  const cameraBGL = makeBindGroupLayout(device, "Polyline Camera BGL", [
-    uniformBuffer(0, GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT),
+  const cameraBGL = getCachedPrimitiveBGL(device, "Polyline Camera BGL", [
+    uniformBuffer(0, Stage.VERTEX_FRAGMENT),
   ]);
-  const materialBGL = makeBindGroupLayout(device, "Polyline Material BGL", [
+  const materialBGL = getCachedPrimitiveBGL(device, "Polyline Material BGL", [
     uniformBuffer(0, Stage.VERTEX_FRAGMENT),
   ]);
   const effectsBGL = getEffectsBindGroupLayout(device);
@@ -2103,11 +2220,13 @@ function createPolylineAppearancePipeline(
   const canvasFormat =
     context.scenePipelineFormat || navigator.gpu.getPreferredCanvasFormat();
 
-  return device.createRenderPipeline({
+  return getCachedPrimitiveRenderPipeline(device, {
     label: "Polyline appearance pipeline",
-    layout: device.createPipelineLayout({
-      bindGroupLayouts: [cameraBGL, materialBGL, effectsBGL],
-    }),
+    layout: getCachedPrimitivePipelineLayout(
+      device,
+      [cameraBGL, materialBGL, effectsBGL],
+      "Polyline Appearance PL",
+    ),
     vertex: {
       module: shaderModule.module,
       entryPoint: "vertexMain",
@@ -2126,11 +2245,11 @@ function createPolylineAppearancePipeline(
       cullMode: "none",
       frontFace: "ccw",
     },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: "depth24plus-stencil8",
       depthWriteEnabled: !translucent,
       depthCompare: "less-equal",
-    },
+    }),
     multisample:
       (context._msaaSamples ?? 1) > 1
         ? { count: context._msaaSamples }
@@ -2210,11 +2329,11 @@ function createPolylineAppearanceCommands(
       getShaderSource("polylineColor"),
       logDepthActive ? ShaderDefine.LOG_DEPTH : 0,
     );
-    cache.shaderModule = WebGPUShaderModule.create({
-      device: device,
-      code: code,
-      label: "PolylineColorAppearance Shader",
-    });
+    cache.shaderModule = getCachedPrimitiveShaderModule(
+      device,
+      code,
+      "PolylineColorAppearance Shader",
+    );
 
     cache.pipeline = createPolylineAppearancePipeline(
       device,
@@ -2274,6 +2393,9 @@ function createPolylineAppearanceCommands(
     );
   }
 
+  const { hasInstanceShow, instanceShows, hasAnyHiddenInstance } =
+    resolveInstanceVisibility(primitive);
+
   for (let i = 0; i < geometries.length; i++) {
     const geometry = geometries[i];
     const attrs = geometry.attributes;
@@ -2323,6 +2445,19 @@ function createPolylineAppearanceCommands(
     // `batchId` resolves no color; undefined uses the per-vertex `color`
     // attribute (or white) instead.
     const batchIds = getVertexBatchIds(attrs, numVertices);
+    const { skip, filteredIndices, clipHiddenVertices } =
+      preparePolylineVisibility(
+        geometry,
+        batchIds,
+        numVertices,
+        hasInstanceShow,
+        instanceShows,
+        hasAnyHiddenInstance,
+        i,
+      );
+    if (skip) {
+      continue;
+    }
     const geometryColor =
       defined(instanceColors) && i < instanceColors.length
         ? instanceColors[i]
@@ -2354,8 +2489,19 @@ function createPolylineAppearanceCommands(
       vertexData[vOff + 16] = nextLowVals[p3 + 1];
       vertexData[vOff + 17] = nextLowVals[p3 + 2];
       const ewOff = v * ewCPA;
-      vertexData[vOff + 18] = ewVals[ewOff];
-      vertexData[vOff + 19] = ewVals[ewOff + 1];
+      if (clipHiddenVertices && batchIds !== null) {
+        const batchIdx = batchIds[v] | 0;
+        if (batchIdx < instanceShows.length && !instanceShows[batchIdx]) {
+          vertexData[vOff + 18] = 0.0;
+          vertexData[vOff + 19] = 0.0;
+        } else {
+          vertexData[vOff + 18] = ewVals[ewOff];
+          vertexData[vOff + 19] = ewVals[ewOff + 1];
+        }
+      } else {
+        vertexData[vOff + 18] = ewVals[ewOff];
+        vertexData[vOff + 19] = ewVals[ewOff + 1];
+      }
       const instanceColor =
         defined(instanceColors) && defined(batchIds)
           ? (instanceColors[batchIds[v] | 0] ?? geometryColor)
@@ -2395,7 +2541,7 @@ function createPolylineAppearanceCommands(
       `Polyline VB ${i}`,
     );
 
-    ensureIndexBuffer(device, geometry, cache, i);
+    uploadPolylineIndexBuffer(device, geometry, filteredIndices, cache, i);
     cache.vertexCounts[i] = numVertices;
 
     if (!defined(cache.cameraBuffers[i])) {
@@ -2562,12 +2708,14 @@ function createPolylineMaterialPipeline(
   needsTexture: boolean,
   blend: GPUBlendState | undefined,
 ) {
-  const cameraBGL = makeBindGroupLayout(device, "Polyline Mat Camera BGL", [
-    uniformBuffer(0, GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT),
-  ]);
-  const materialBGL = makeBindGroupLayout(device, "Polyline Mat Material BGL", [
+  const cameraBGL = getCachedPrimitiveBGL(device, "Polyline Mat Camera BGL", [
     uniformBuffer(0, Stage.VERTEX_FRAGMENT),
   ]);
+  const materialBGL = getCachedPrimitiveBGL(
+    device,
+    "Polyline Mat Material BGL",
+    [uniformBuffer(0, Stage.VERTEX_FRAGMENT)],
+  );
   cache.cameraBindGroupLayout = cameraBGL;
   cache.materialBindGroupLayout = materialBGL;
 
@@ -2578,7 +2726,7 @@ function createPolylineMaterialPipeline(
   // keep the effects placeholder at slot 2 as before.
   let bindGroupLayouts;
   if (needsTexture === true) {
-    cache.textureBindGroupLayout = makeBindGroupLayout(
+    cache.textureBindGroupLayout = getCachedPrimitiveBGL(
       device,
       "Polyline Mat Texture BGL",
       [
@@ -2598,11 +2746,13 @@ function createPolylineMaterialPipeline(
   const canvasFormat =
     context.scenePipelineFormat || navigator.gpu.getPreferredCanvasFormat();
 
-  return device.createRenderPipeline({
+  return getCachedPrimitiveRenderPipeline(device, {
     label: "Polyline material appearance pipeline",
-    layout: device.createPipelineLayout({
-      bindGroupLayouts: bindGroupLayouts,
-    }),
+    layout: getCachedPrimitivePipelineLayout(
+      device,
+      bindGroupLayouts,
+      "Polyline Mat PL",
+    ),
     vertex: {
       module: shaderModule.module,
       entryPoint: "vertexMain",
@@ -2622,11 +2772,11 @@ function createPolylineMaterialPipeline(
       cullMode: "none",
       frontFace: "ccw",
     },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: "depth24plus-stencil8",
       depthWriteEnabled: !translucent,
       depthCompare: "less-equal",
-    },
+    }),
     multisample:
       (context._msaaSamples ?? 1) > 1
         ? { count: context._msaaSamples }
@@ -2731,11 +2881,11 @@ function createPolylineMaterialAppearanceCommands(
       shaderInfo.code,
       logDepthActive ? ShaderDefine.LOG_DEPTH : 0,
     );
-    cache.shaderModule = WebGPUShaderModule.create({
-      device: device,
-      code: code,
-      label: `${shaderInfo.type} Shader`,
-    });
+    cache.shaderModule = getCachedPrimitiveShaderModule(
+      device,
+      code,
+      `${shaderInfo.type} Shader`,
+    );
 
     cache.pipeline = createPolylineMaterialPipeline(
       device,
@@ -2844,6 +2994,9 @@ function createPolylineMaterialAppearanceCommands(
     );
   }
 
+  const { hasInstanceShow, instanceShows, hasAnyHiddenInstance } =
+    resolveInstanceVisibility(primitive);
+
   for (let i = 0; i < geometries.length; i++) {
     const geometry = geometries[i];
     // `Primitive` runs GeometryPipeline.compressVertices() by default, which
@@ -2900,6 +3053,20 @@ function createPolylineMaterialAppearanceCommands(
 
     const numVertices =
       posHighVals.length / (posHigh.componentsPerAttribute || 3);
+    const batchIds = getVertexBatchIds(attrs, numVertices);
+    const { skip, filteredIndices, clipHiddenVertices } =
+      preparePolylineVisibility(
+        geometry,
+        batchIds,
+        numVertices,
+        hasInstanceShow,
+        instanceShows,
+        hasAnyHiddenInstance,
+        i,
+      );
+    if (skip) {
+      continue;
+    }
 
     // 40 floats/vertex: posHigh(3) posLow(3) prevHigh(3) prevLow(3)
     // nextHigh(3) nextLow(3) expandAndWidth(2) st(2) + 2D positions(18)
@@ -2926,8 +3093,19 @@ function createPolylineMaterialAppearanceCommands(
       vertexData[vOff + 16] = nextLowVals[p3 + 1];
       vertexData[vOff + 17] = nextLowVals[p3 + 2];
       const ewOff = v * ewCPA;
-      vertexData[vOff + 18] = ewVals[ewOff];
-      vertexData[vOff + 19] = ewVals[ewOff + 1];
+      if (clipHiddenVertices && batchIds !== null) {
+        const batchIdx = batchIds[v] | 0;
+        if (batchIdx < instanceShows.length && !instanceShows[batchIdx]) {
+          vertexData[vOff + 18] = 0.0;
+          vertexData[vOff + 19] = 0.0;
+        } else {
+          vertexData[vOff + 18] = ewVals[ewOff];
+          vertexData[vOff + 19] = ewVals[ewOff + 1];
+        }
+      } else {
+        vertexData[vOff + 18] = ewVals[ewOff];
+        vertexData[vOff + 19] = ewVals[ewOff + 1];
+      }
       if (stVals !== null) {
         const stOff = v * stCPA;
         vertexData[vOff + 20] = stVals[stOff];
@@ -2959,7 +3137,7 @@ function createPolylineMaterialAppearanceCommands(
       `Polyline Mat VB ${i}`,
     );
 
-    ensureIndexBuffer(device, geometry, cache, i);
+    uploadPolylineIndexBuffer(device, geometry, filteredIndices, cache, i);
     cache.vertexCounts[i] = numVertices;
 
     if (!defined(cache.cameraBuffers[i])) {
@@ -3015,6 +3193,7 @@ function createPolylineMaterialAppearanceCommands(
     });
     cmd._webgpuCameraBuffer = cache.cameraBuffers[i];
     cmd._webgpuShaderType = shaderInfo.type;
+    cmd._webgpuFaceForward = Boolean(appearance?.faceForward);
     cmd._isPolylineAppearance = true;
     // For the textured Image variant, slot 2 is the texture rather than an effects
     // placeholder. Flag so _refreshPrimitiveEffectsSlot doesn't clobber it,
@@ -3050,7 +3229,7 @@ function createPolylineMaterialAppearanceCommands(
             fpv,
             getProjectedPositionOffset(vertexLayout),
             numVertices,
-            getVertexBatchIds(attrs, numVertices),
+            batchIds,
             primitive._pickIds ?? [],
             i,
           ),
@@ -3117,6 +3296,20 @@ function createWebGPUCommands(
   const batchTable = primitive._batchTable;
   const colorIndex = primitive._batchTableAttributeIndices?.color;
   const hasInstanceColors = defined(batchTable) && defined(colorIndex);
+  const showIndex = primitive._batchTableAttributeIndices?.show;
+  const hasInstanceShow = defined(batchTable) && defined(showIndex);
+  const instanceShows: boolean[] = [];
+  let hasAnyHiddenInstance = false;
+  if (hasInstanceShow) {
+    const n = primitive._numberOfInstances || 0;
+    for (let k = 0; k < n; k++) {
+      const visible = !isBatchInstanceHidden(batchTable, showIndex, k);
+      instanceShows[k] = visible;
+      if (!visible) {
+        hasAnyHiddenInstance = true;
+      }
+    }
+  }
 
   // When `depthFailAppearance` is set, each color command gains a greater,
   // no-depth-write twin that shades the per-instance depthFail color where the
@@ -3132,6 +3325,7 @@ function createWebGPUCommands(
   const allowPicking = primitive._allowPicking;
   const pickIds = primitive._pickIds;
   const hasPickIds = allowPicking && defined(pickIds) && pickIds.length > 0;
+  const offsetInfo = resolveInstanceOffsets(primitive);
 
   // ── Initialize GPU object cache ──
   if (!defined(primitive._webgpuCache)) {
@@ -3287,22 +3481,22 @@ function createWebGPUCommands(
       )}\n${phongCode}`;
     }
     const processedCode = preprocessShaderSource(phongCode, shaderDefines);
-    cache.shaderModule = WebGPUShaderModule.create({
-      device: device,
-      code: processedCode,
-      label: `${shaderInfo.type} Shader`,
-    });
+    cache.shaderModule = getCachedPrimitiveShaderModule(
+      device,
+      processedCode,
+      `${shaderInfo.type} Shader`,
+    );
 
     // Camera BGL — group(0): camera uniforms.
     //
     // Camera data is visible to both stages because flat fragment shaders use it
     // for aerial fog. Uniform visibility avoids a fragile shader-type allowlist.
-    cache.cameraBindGroupLayout = makeBindGroupLayout(device, "Camera BGL", [
-      uniformBuffer(0, GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT),
+    cache.cameraBindGroupLayout = getCachedPrimitiveBGL(device, "Camera BGL", [
+      uniformBuffer(0, Stage.VERTEX_FRAGMENT),
     ]);
 
     // Material BGL — group(1): placeholder material uniforms
-    cache.materialBindGroupLayout = makeBindGroupLayout(
+    cache.materialBindGroupLayout = getCachedPrimitiveBGL(
       device,
       "Material BGL",
       [uniformBuffer(0, Stage.VERTEX_FRAGMENT)],
@@ -3316,7 +3510,7 @@ function createWebGPUCommands(
     if (needsTexture) {
       // The texture layout carries one sampler and two texture slots.
       // Single-texture shaders ignore the placeholder secondary slot.
-      cache.textureBindGroupLayout = makeBindGroupLayout(
+      cache.textureBindGroupLayout = getCachedPrimitiveBGL(
         device,
         "Texture BGL",
         [
@@ -3341,16 +3535,17 @@ function createWebGPUCommands(
       context.scenePipelineFormat || navigator.gpu.getPreferredCanvasFormat();
     // Cull and OIT variants share one immutable pipeline layout. OIT must use
     // the exact layout that created the prebuilt bind groups.
-    const primitivePipelineLayout = device.createPipelineLayout({
-      label: `Primitive PL ${shaderInfo.type}`,
-      bindGroupLayouts: bindGroupLayouts,
-    });
+    const primitivePipelineLayout = getCachedPrimitivePipelineLayout(
+      device,
+      bindGroupLayouts,
+      `Primitive PL ${shaderInfo.type}`,
+    );
     // Build the primitive render pipeline for a given cull mode. Kept
     // as a closure so the `twoPasses` path below can create two extra
     // variants (cullMode: "front" for pass 1, cullMode: "back" for
     // pass 2) without duplicating the full descriptor.
     const makePipeline = (cullMode: GPUCullMode, label: string) =>
-      device.createRenderPipeline({
+      getCachedPrimitiveRenderPipeline(device, {
         label,
         layout: primitivePipelineLayout,
         vertex: {
@@ -3378,11 +3573,11 @@ function createWebGPUCommands(
           cullMode: primitiveTopology.startsWith("line") ? "none" : cullMode,
           frontFace: "ccw",
         },
-        depthStencil: {
+        depthStencil: resolveSceneDepthStencil(device, {
           format: "depth24plus-stencil8",
           depthWriteEnabled: !translucent,
           depthCompare: "less-equal",
-        },
+        }),
         // Pipeline sample count must match the active scene framebuffer; a
         // single-sample pipeline is incompatible with a multisampled pass.
         multisample:
@@ -3408,15 +3603,13 @@ function createWebGPUCommands(
     );
 
     // Cache inputs for the optional OIT accumulation variant. They are
-    // deliberately unused while OIT is disabled. The source omits log depth
-    // because accumulation is depth-read-
-    // only, so log frag_depth is meaningless there); when the master log switch
-    // is off this equals `processedCode`. WebGPUOIT.injectOITOutput transforms
-    // both the flat single-`@location(0)` shape and the lit `FragOutput` struct.
+    // deliberately unused while OIT is disabled. Retain `processedCode` as-is
+    // (including `LOG_DEPTH` when active) so translucent primitives depth-test
+    // logarithmically against the opaque scene depth buffer instead of falling
+    // back to hyperbolic depth; `WebGPUOIT.injectOITOutput` preserves
+    // `@builtin(frag_depth)` in `OITFragOutput` alongside accumulation/revealage.
     cache.oitPipelineLayout = primitivePipelineLayout;
-    cache.oitShaderCode = logDepthActive
-      ? preprocessShaderSource(phongCode, 0)
-      : processedCode;
+    cache.oitShaderCode = processedCode;
     cache.oitDefaultCullMode = defaultCullMode;
 
     // The depth-fail twin always uses a flat shader with camera, material, and
@@ -3426,25 +3619,25 @@ function createWebGPUCommands(
     // color command's vertex buffer); differs only in the fragment module (returns
     // the uniform depthFail color) + depthStencil (greater compare, no write).
     if (hasDepthFail) {
-      cache.depthFailShaderModule = WebGPUShaderModule.create({
-        device: device,
-        code: preprocessShaderSource(
-          PrimitiveDepthFailColorSource,
-          shaderDefines,
-        ),
-        label: "PrimitiveDepthFailColor Shader",
-      });
+      cache.depthFailShaderModule = getCachedPrimitiveShaderModule(
+        device,
+        preprocessShaderSource(PrimitiveDepthFailColorSource, shaderDefines),
+        "PrimitiveDepthFailColor Shader",
+      );
       const depthFailLayouts = [
         cache.cameraBindGroupLayout,
         cache.materialBindGroupLayout,
         cache.effectsBGL,
       ];
+      const depthFailPipelineLayout = getCachedPrimitivePipelineLayout(
+        device,
+        depthFailLayouts,
+        "Primitive DepthFail PL",
+      );
       const makeDepthFailPipeline = (cullMode: GPUCullMode, label: string) =>
-        device.createRenderPipeline({
+        getCachedPrimitiveRenderPipeline(device, {
           label,
-          layout: device.createPipelineLayout({
-            bindGroupLayouts: depthFailLayouts,
-          }),
+          layout: depthFailPipelineLayout,
           vertex: {
             module: cache.depthFailShaderModule.module,
             entryPoint: "vertexMain",
@@ -3463,12 +3656,12 @@ function createWebGPUCommands(
             cullMode: primitiveTopology.startsWith("line") ? "none" : cullMode,
             frontFace: "ccw",
           },
-          depthStencil: {
+          depthStencil: resolveSceneDepthStencil(device, {
             format: "depth24plus-stencil8",
             // Shade only fragments behind existing depth and never overwrite it.
             depthWriteEnabled: false,
             depthCompare: "greater",
-          },
+          }),
           multisample:
             (context._msaaSamples ?? 1) > 1
               ? { count: context._msaaSamples }
@@ -3569,39 +3762,38 @@ function createWebGPUCommands(
       const pickShaderCode = getPickShaderForType(shaderInfo.type);
       // Compile the pick module with log depth only while the pick fleet uses
       // it; otherwise preprocessing retains the hyperbolic path.
-      cache.pickShaderModule = WebGPUShaderModule.create({
-        device: device,
-        code: preprocessShaderSource(
+      cache.pickShaderModule = getCachedPrimitiveShaderModule(
+        device,
+        preprocessShaderSource(
           pickShaderCode,
           pickLogActive ? ShaderDefine.LOG_DEPTH : 0,
         ),
-        label: `${shaderInfo.type} Pick Shader${pickLogActive ? " [ld]" : ""}`,
-      });
+        `${shaderInfo.type} Pick Shader${pickLogActive ? " [ld]" : ""}`,
+      );
 
       // Pick camera data is visible to both stages because the log-depth
       // fragment path reads the camera factor.
-      cache.pickCameraBindGroupLayout = makeBindGroupLayout(
+      cache.pickCameraBindGroupLayout = getCachedPrimitiveBGL(
         device,
         "Pick Camera BGL",
         [uniformBuffer(0, Stage.VERTEX_FRAGMENT)],
       );
 
       // Pick material BGL — group(1): pickColor
-      cache.pickMaterialBindGroupLayout = makeBindGroupLayout(
+      cache.pickMaterialBindGroupLayout = getCachedPrimitiveBGL(
         device,
         "Pick Material BGL",
         [uniformBuffer(0, Stage.FRAGMENT)],
       );
 
-      cache.pickPipeline = device.createRenderPipeline({
+      cache.pickPipeline = getCachedPrimitiveRenderPipeline(device, {
         // Append `[ld]` to log-depth pick labels for diagnostics.
         label: `${shaderInfo.type} Pick Pipeline${pickLogActive ? " [ld]" : ""}`,
-        layout: device.createPipelineLayout({
-          bindGroupLayouts: [
-            cache.pickCameraBindGroupLayout,
-            cache.pickMaterialBindGroupLayout,
-          ],
-        }),
+        layout: getCachedPrimitivePipelineLayout(
+          device,
+          [cache.pickCameraBindGroupLayout, cache.pickMaterialBindGroupLayout],
+          "Primitive Pick PL",
+        ),
         vertex: {
           module: cache.pickShaderModule.module,
           entryPoint: "vertexMain",
@@ -3623,13 +3815,13 @@ function createWebGPUCommands(
         // Pick topology matches visual topology so outline picking covers the
         // same line fragments.
         primitive: { topology: primitiveTopology, cullMode: "none" },
-        depthStencil: {
+        depthStencil: resolveSceneDepthStencil(device, {
           format: "depth24plus-stencil8",
           // The shared pick framebuffer keeps depth writes enabled. Without a
           // fragment-depth output, hardware hyperbolic depth is unchanged.
           depthWriteEnabled: true,
           depthCompare: "less-equal",
-        },
+        }),
       });
     }
   }
@@ -3642,6 +3834,13 @@ function createWebGPUCommands(
     frameState.camera,
     primitive.modelMatrix,
   );
+  const showSig = hasInstanceShow
+    ? instanceShows.map((v) => (v ? "1" : "0")).join("")
+    : "";
+  const vbSignature = `${offsetInfo?.signature ?? ""}|s:${showSig}`;
+  const vbDataChanged =
+    defined(cache._vbDataSignature) && cache._vbDataSignature !== vbSignature;
+  cache._vbDataSignature = vbSignature;
 
   for (let i = 0; i < geometries.length; i++) {
     const geometry = geometries[i];
@@ -3656,6 +3855,70 @@ function createWebGPUCommands(
       continue;
     }
     const { posHighValues, posLowValues, numVertices } = posData;
+
+    const rawBatchIdAttr = geometry.attributes.batchId;
+    const rawBatchIds =
+      defined(rawBatchIdAttr) &&
+      defined(rawBatchIdAttr.values) &&
+      rawBatchIdAttr.values.length >= numVertices
+        ? rawBatchIdAttr.values
+        : null;
+
+    if (
+      hasInstanceShow &&
+      rawBatchIds === null &&
+      i < instanceShows.length &&
+      !instanceShows[i]
+    ) {
+      continue;
+    }
+
+    let filteredIndices: Uint16Array | Uint32Array | null = null;
+    let clipHiddenVertices = false;
+    if (hasInstanceShow && rawBatchIds !== null && hasAnyHiddenInstance) {
+      if (defined(geometry.indices)) {
+        const rawIdx = geometry.indices;
+        const stride =
+          primitiveTopology === "line-list"
+            ? 2
+            : primitiveTopology === "point-list"
+              ? 1
+              : 3;
+        const kept: number[] = [];
+        let maxIdx = 0;
+        for (let idx = 0; idx + stride - 1 < rawIdx.length; idx += stride) {
+          const batchIdx = rawBatchIds[rawIdx[idx]] | 0;
+          if (batchIdx < instanceShows.length && !instanceShows[batchIdx]) {
+            continue;
+          }
+          for (let k = 0; k < stride; k++) {
+            const vi = rawIdx[idx + k];
+            if (vi > maxIdx) {
+              maxIdx = vi;
+            }
+            kept.push(vi);
+          }
+        }
+        if (kept.length === 0) {
+          continue;
+        }
+        filteredIndices =
+          maxIdx > 65535 ? new Uint32Array(kept) : new Uint16Array(kept);
+      } else {
+        let anyVisible = false;
+        for (let v = 0; v < numVertices; v++) {
+          const batchIdx = rawBatchIds[v] | 0;
+          if (batchIdx >= instanceShows.length || instanceShows[batchIdx]) {
+            anyVisible = true;
+            break;
+          }
+        }
+        if (!anyVisible) {
+          continue;
+        }
+        clipHiddenVertices = true;
+      }
+    }
 
     // ── Extract normals ──
     const normalAttr = geometry.attributes.normal;
@@ -3783,19 +4046,80 @@ function createWebGPUCommands(
     // ── Build RTE vertex data: posHigh(3) + posLow(3) + other attributes ──
     const fpv = vertexLayout.floatsPerVertex;
     const vertexData = new Float32Array(numVertices * fpv);
+    const applyOffsetAttr = geometry.attributes.applyOffset;
+    const applyOffsetValues =
+      defined(applyOffsetAttr) && defined(applyOffsetAttr.values)
+        ? applyOffsetAttr.values
+        : null;
 
     for (let v = 0; v < numVertices; v++) {
       const posOff = v * 3;
       const vOff = v * fpv;
 
-      // positionHigh (3 floats)
-      vertexData[vOff] = posHighValues[posOff];
-      vertexData[vOff + 1] = posHighValues[posOff + 1];
-      vertexData[vOff + 2] = posHighValues[posOff + 2];
-      // positionLow (3 floats)
-      vertexData[vOff + 3] = posLowValues[posOff];
-      vertexData[vOff + 4] = posLowValues[posOff + 1];
-      vertexData[vOff + 5] = posLowValues[posOff + 2];
+      // positionHigh (3 floats) + positionLow (3 floats)
+      if (clipHiddenVertices && rawBatchIds !== null) {
+        const batchIdx = rawBatchIds[v] | 0;
+        if (batchIdx < instanceShows.length && !instanceShows[batchIdx]) {
+          vertexData[vOff] = Number.NaN;
+          vertexData[vOff + 1] = Number.NaN;
+          vertexData[vOff + 2] = Number.NaN;
+          vertexData[vOff + 3] = posLowValues[posOff];
+          vertexData[vOff + 4] = posLowValues[posOff + 1];
+          vertexData[vOff + 5] = posLowValues[posOff + 2];
+        } else if (
+          resolveOffsetVertexPosition(
+            posHighValues,
+            posLowValues,
+            posOff,
+            applyOffsetValues,
+            rawBatchIds,
+            v,
+            i,
+            offsetInfo,
+            scratchOffsetEncoded,
+          )
+        ) {
+          vertexData[vOff] = scratchOffsetEncoded.high.x;
+          vertexData[vOff + 1] = scratchOffsetEncoded.high.y;
+          vertexData[vOff + 2] = scratchOffsetEncoded.high.z;
+          vertexData[vOff + 3] = scratchOffsetEncoded.low.x;
+          vertexData[vOff + 4] = scratchOffsetEncoded.low.y;
+          vertexData[vOff + 5] = scratchOffsetEncoded.low.z;
+        } else {
+          vertexData[vOff] = posHighValues[posOff];
+          vertexData[vOff + 1] = posHighValues[posOff + 1];
+          vertexData[vOff + 2] = posHighValues[posOff + 2];
+          vertexData[vOff + 3] = posLowValues[posOff];
+          vertexData[vOff + 4] = posLowValues[posOff + 1];
+          vertexData[vOff + 5] = posLowValues[posOff + 2];
+        }
+      } else if (
+        resolveOffsetVertexPosition(
+          posHighValues,
+          posLowValues,
+          posOff,
+          applyOffsetValues,
+          rawBatchIds,
+          v,
+          i,
+          offsetInfo,
+          scratchOffsetEncoded,
+        )
+      ) {
+        vertexData[vOff] = scratchOffsetEncoded.high.x;
+        vertexData[vOff + 1] = scratchOffsetEncoded.high.y;
+        vertexData[vOff + 2] = scratchOffsetEncoded.high.z;
+        vertexData[vOff + 3] = scratchOffsetEncoded.low.x;
+        vertexData[vOff + 4] = scratchOffsetEncoded.low.y;
+        vertexData[vOff + 5] = scratchOffsetEncoded.low.z;
+      } else {
+        vertexData[vOff] = posHighValues[posOff];
+        vertexData[vOff + 1] = posHighValues[posOff + 1];
+        vertexData[vOff + 2] = posHighValues[posOff + 2];
+        vertexData[vOff + 3] = posLowValues[posOff];
+        vertexData[vOff + 4] = posLowValues[posOff + 1];
+        vertexData[vOff + 5] = posLowValues[posOff + 2];
+      }
 
       // Resolve this vertex's color: batch-table color selected by per-vertex
       // batchId (combined per-instance colors) first, then a per-vertex color
@@ -3887,7 +4211,7 @@ function createWebGPUCommands(
     }
 
     // ── Vertex buffer ──
-    if (!defined(cache.vertexBuffers[i]) || shaderChanged) {
+    if (!defined(cache.vertexBuffers[i]) || shaderChanged || vbDataChanged) {
       if (defined(cache.vertexBuffers[i])) {
         cache.vertexBuffers[i].destroy();
       }
@@ -3899,7 +4223,21 @@ function createWebGPUCommands(
     }
 
     // ── Index buffer ──
-    ensureIndexBuffer(device, geometry, cache, i);
+    if (filteredIndices !== null) {
+      if (defined(cache.indexBuffers[i])) {
+        cache.indexBuffers[i].destroy();
+      }
+      cache.indexCounts[i] = filteredIndices.length;
+      cache.indexFormats[i] =
+        filteredIndices instanceof Uint32Array ? "uint32" : "uint16";
+      cache.indexBuffers[i] = WebGPUBuffer.createIndexBuffer(
+        device,
+        filteredIndices,
+        `IB ${i}`,
+      );
+    } else {
+      ensureIndexBuffer(device, geometry, cache, i);
+    }
     cache.vertexCounts[i] = numVertices;
 
     // ── Camera uniform buffer (RTE layout) ──
@@ -3914,7 +4252,13 @@ function createWebGPUCommands(
     // Write initial camera RTE uniform data
     const cameraData = new Float32Array(cameraBufferSize / 4);
     if (isLit) {
-      writeRTEUniformsLit(cameraData, rte, context.uniformState);
+      writeRTEUniformsLit(
+        cameraData,
+        rte,
+        context.uniformState,
+        Boolean(appearance?.faceForward),
+        Boolean(translucent),
+      );
     } else {
       writeRTEUniformsFlat(cameraData, rte, context.uniformState);
     }
@@ -4018,6 +4362,7 @@ function createWebGPUCommands(
       });
       cmd._webgpuCameraBuffer = cache.cameraBuffers[i];
       cmd._webgpuShaderType = shaderInfo.type;
+      cmd._webgpuFaceForward = Boolean(appearance?.faceForward);
       cmd._label = label;
       // The interleaved buffer begins with positionHigh + positionLow, but
       // those values are in Primitive/model coordinates. The transform-aware
@@ -4048,11 +4393,11 @@ function createWebGPUCommands(
             cullMode: oitCull,
             frontFace: "ccw",
           },
-          depthStencil: {
+          depthStencil: resolveSceneDepthStencil(device, {
             format: "depth24plus-stencil8",
             depthWriteEnabled: false,
             depthCompare: "less-equal",
-          },
+          }),
           multisample: undefined,
         };
       }
@@ -4106,6 +4451,7 @@ function createWebGPUCommands(
       });
       dfCmd._webgpuCameraBuffer = cache.cameraBuffers[i];
       dfCmd._webgpuShaderType = "primitiveDepthFailColor";
+      dfCmd._webgpuFaceForward = Boolean(depthFailAppearance?.faceForward);
       dfCmd._label = "depth-fail pass";
       configurePrimitiveShadowCastCommand(dfCmd, cache, fpv * 4);
       validCommands.push(dfCmd);
@@ -4342,16 +4688,16 @@ function ensureMaterialTextureBindGroup(
   if (defined(repeat)) {
     const rx = repeat.x;
     const ry = repeat.y;
-    // Numeric shape: > 1 means tile. === 1 means clamp. < 1 is exotic
-    // under-sampling; the shader handles it through fract, so sub-1 also means
-    // no tiling at the sampler level.
+    // Numeric shape: values outside [0, 1] (multipliers > 1 or negative
+    // flips like EquirectangularPanorama's repeat=(-1, 1)) wrap across UV
+    // boundaries and require `"repeat"` wrap mode rather than clamping to 0/1.
     if (typeof rx === "number") {
-      wantsRepeatU = rx > 1;
+      wantsRepeatU = rx > 1 || rx < 0;
     } else if (typeof rx === "boolean") {
       wantsRepeatU = rx;
     }
     if (typeof ry === "number") {
-      wantsRepeatV = ry > 1;
+      wantsRepeatV = ry > 1 || ry < 0;
     } else if (typeof ry === "boolean") {
       wantsRepeatV = ry;
     }
@@ -4416,6 +4762,7 @@ function ensureMaterialTextureBindGroup(
       primarySource,
       "rgba8unorm",
       true,
+      true,
     );
     if (defined(gpuTex)) {
       if (defined(cache[k.gpuTexturePrimary])) {
@@ -4443,6 +4790,7 @@ function ensureMaterialTextureBindGroup(
     const gpuTex2 = context.createTextureFromImage(
       secondarySource,
       "rgba8unorm",
+      true,
       true,
     );
     if (defined(gpuTex2)) {
@@ -4679,21 +5027,23 @@ function createMaterialPipelineAndCache(
   // Lit Mat shaders read the tail from the LIT UB (floats 80-83); Flat Mat and
   // PBR read from the FLAT/LIT UB tail respectively — both packed unconditionally.
   const shaderDefines = logDepth ? ShaderDefine.LOG_DEPTH : 0;
-  cache.shaderModule = WebGPUShaderModule.create({
-    device: device,
-    code: preprocessShaderSource(materialCode, shaderDefines),
-    label: `${shaderInfo.type} Material Shader`,
-  });
+  cache.shaderModule = getCachedPrimitiveShaderModule(
+    device,
+    preprocessShaderSource(materialCode, shaderDefines),
+    `${shaderInfo.type} Material Shader`,
+  );
 
   // Camera data is visible to both stages because flat material
   // fragments read encoded camera position for aerial fog. Uniform
   // visibility avoids a shader-type allowlist.
-  cache.cameraBindGroupLayout = makeBindGroupLayout(device, "Mat Camera BGL", [
-    uniformBuffer(0, Stage.VERTEX_FRAGMENT),
-  ]);
+  cache.cameraBindGroupLayout = getCachedPrimitiveBGL(
+    device,
+    "Mat Camera BGL",
+    [uniformBuffer(0, Stage.VERTEX_FRAGMENT)],
+  );
 
   // Material BGL — group(1): material uniforms from MaterialUniformBuffer
-  cache.materialBindGroupLayout = makeBindGroupLayout(
+  cache.materialBindGroupLayout = getCachedPrimitiveBGL(
     device,
     "Mat Material BGL",
     [uniformBuffer(0, Stage.VERTEX_FRAGMENT)],
@@ -4706,7 +5056,7 @@ function createMaterialPipelineAndCache(
 
   if (shaderInfo.needsTexture) {
     // Material textures use a sampler plus primary and secondary slots.
-    cache.textureBindGroupLayout = makeBindGroupLayout(
+    cache.textureBindGroupLayout = getCachedPrimitiveBGL(
       device,
       "Material Texture BGL",
       [
@@ -4731,8 +5081,13 @@ function createMaterialPipelineAndCache(
   // The color pipeline targets the scene framebuffer and uses its format.
   const canvasFormat =
     context.scenePipelineFormat || navigator.gpu.getPreferredCanvasFormat();
-  cache.pipeline = device.createRenderPipeline({
-    layout: device.createPipelineLayout({ bindGroupLayouts }),
+  cache.pipeline = getCachedPrimitiveRenderPipeline(device, {
+    label: `${shaderInfo.type} Material Pipeline`,
+    layout: getCachedPrimitivePipelineLayout(
+      device,
+      bindGroupLayouts,
+      `Material PL ${shaderInfo.type}`,
+    ),
     vertex: {
       module: cache.shaderModule.module,
       entryPoint: "vertexMain",
@@ -4759,11 +5114,11 @@ function createMaterialPipelineAndCache(
           : "none",
       frontFace: "ccw",
     },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: "depth24plus-stencil8",
       depthWriteEnabled: !translucent,
       depthCompare: "less-equal",
-    },
+    }),
     // Material pipeline sample count must match the scene
     // framebuffer's active MSAA count.
     multisample:
@@ -4852,18 +5207,18 @@ function createMaterialDepthFailPipeline(
     materialCode = `${clChunk}\n${materialCode}`;
   }
   const shaderDefines = logDepth ? ShaderDefine.LOG_DEPTH : 0;
-  cache.dfShaderModule = WebGPUShaderModule.create({
-    device: device,
-    code: preprocessShaderSource(materialCode, shaderDefines),
-    label: `${shaderInfo.type} DepthFail Material Shader`,
-  });
+  cache.dfShaderModule = getCachedPrimitiveShaderModule(
+    device,
+    preprocessShaderSource(materialCode, shaderDefines),
+    `${shaderInfo.type} DepthFail Material Shader`,
+  );
 
-  cache.dfCameraBindGroupLayout = makeBindGroupLayout(
+  cache.dfCameraBindGroupLayout = getCachedPrimitiveBGL(
     device,
     "MatDepthFail Camera BGL",
     [uniformBuffer(0, Stage.VERTEX_FRAGMENT)],
   );
-  cache.dfMaterialBindGroupLayout = makeBindGroupLayout(
+  cache.dfMaterialBindGroupLayout = getCachedPrimitiveBGL(
     device,
     "MatDepthFail Material BGL",
     [uniformBuffer(0, Stage.VERTEX_FRAGMENT)],
@@ -4875,7 +5230,7 @@ function createMaterialDepthFailPipeline(
   ];
 
   if (shaderInfo.needsTexture) {
-    cache.dfTextureBindGroupLayout = makeBindGroupLayout(
+    cache.dfTextureBindGroupLayout = getCachedPrimitiveBGL(
       device,
       "MatDepthFail Texture BGL",
       [
@@ -4897,9 +5252,13 @@ function createMaterialDepthFailPipeline(
 
   const canvasFormat =
     context.scenePipelineFormat || navigator.gpu.getPreferredCanvasFormat();
-  cache.dfPipeline = device.createRenderPipeline({
+  cache.dfPipeline = getCachedPrimitiveRenderPipeline(device, {
     label: `${shaderInfo.type} DepthFail pipeline (cull=${cullMode})`,
-    layout: device.createPipelineLayout({ bindGroupLayouts }),
+    layout: getCachedPrimitivePipelineLayout(
+      device,
+      bindGroupLayouts,
+      `Material DepthFail PL ${shaderInfo.type}`,
+    ),
     vertex: {
       module: cache.dfShaderModule.module,
       entryPoint: "vertexMain",
@@ -4923,12 +5282,12 @@ function createMaterialDepthFailPipeline(
       cullMode,
       frontFace: "ccw",
     },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: "depth24plus-stencil8",
       // Shade only fragments behind existing depth and never overwrite it.
       depthWriteEnabled: false,
       depthCompare: "greater",
-    },
+    }),
     multisample:
       (context._msaaSamples ?? 1) > 1
         ? { count: context._msaaSamples }
@@ -4957,6 +5316,10 @@ function buildMaterialVertexData(
   isLit: boolean,
   normalCPA: number,
   stCPA: number,
+  applyOffsetValues?: NumArray | null,
+  rawBatchIds?: NumArray | null,
+  geometryIndex: number = 0,
+  offsetInfo: ResolvedInstanceOffsets | null = null,
 ) {
   const fpv = isLit ? 11 : 8;
   const vertexData = new Float32Array(numVertices * fpv);
@@ -4965,14 +5328,36 @@ function buildMaterialVertexData(
     const posOff = v * 3;
     const vOff = v * fpv;
 
-    // positionHigh (3 floats)
-    vertexData[vOff] = posHighValues[posOff];
-    vertexData[vOff + 1] = posHighValues[posOff + 1];
-    vertexData[vOff + 2] = posHighValues[posOff + 2];
-    // positionLow (3 floats)
-    vertexData[vOff + 3] = posLowValues[posOff];
-    vertexData[vOff + 4] = posLowValues[posOff + 1];
-    vertexData[vOff + 5] = posLowValues[posOff + 2];
+    if (
+      offsetInfo?.hasNonZero &&
+      resolveOffsetVertexPosition(
+        posHighValues,
+        posLowValues,
+        posOff,
+        applyOffsetValues ?? null,
+        rawBatchIds ?? null,
+        v,
+        geometryIndex,
+        offsetInfo,
+        scratchOffsetEncoded,
+      )
+    ) {
+      vertexData[vOff] = scratchOffsetEncoded.high.x;
+      vertexData[vOff + 1] = scratchOffsetEncoded.high.y;
+      vertexData[vOff + 2] = scratchOffsetEncoded.high.z;
+      vertexData[vOff + 3] = scratchOffsetEncoded.low.x;
+      vertexData[vOff + 4] = scratchOffsetEncoded.low.y;
+      vertexData[vOff + 5] = scratchOffsetEncoded.low.z;
+    } else {
+      // positionHigh (3 floats)
+      vertexData[vOff] = posHighValues[posOff];
+      vertexData[vOff + 1] = posHighValues[posOff + 1];
+      vertexData[vOff + 2] = posHighValues[posOff + 2];
+      // positionLow (3 floats)
+      vertexData[vOff + 3] = posLowValues[posOff];
+      vertexData[vOff + 4] = posLowValues[posOff + 1];
+      vertexData[vOff + 5] = posLowValues[posOff + 2];
+    }
 
     if (isLit) {
       // Normal (3 floats) at offset 6
@@ -5380,25 +5765,25 @@ function createWebGPUMaterialCommands(
     const pickCode = getMaterialPickShaderForType(shaderInfo.type);
     // Compile with log depth only while the pick fleet uses it; zero defines
     // selects hyperbolic depth.
-    cache.pickShaderModule = WebGPUShaderModule.create({
+    cache.pickShaderModule = getCachedPrimitiveShaderModule(
       device,
-      code: preprocessShaderSource(
+      preprocessShaderSource(
         pickCode,
         pickLogActive ? ShaderDefine.LOG_DEPTH : 0,
       ),
-      label: `${shaderInfo.type} MatPick${pickLogActive ? " [ld]" : ""}`,
-    });
+      `${shaderInfo.type} MatPick${pickLogActive ? " [ld]" : ""}`,
+    );
 
     // Keep pick camera data visible to both stages so material variants
     // share a compatible layout.
-    cache.pickCameraBindGroupLayout = makeBindGroupLayout(
+    cache.pickCameraBindGroupLayout = getCachedPrimitiveBGL(
       device,
       "MatPick Camera BGL",
       [uniformBuffer(0, Stage.VERTEX_FRAGMENT)],
     );
 
     // Pick material BGL — group(1): pickColor
-    cache.pickMaterialBindGroupLayout = makeBindGroupLayout(
+    cache.pickMaterialBindGroupLayout = getCachedPrimitiveBGL(
       device,
       "MatPick Material BGL",
       [uniformBuffer(0, Stage.FRAGMENT)],
@@ -5409,15 +5794,14 @@ function createWebGPUMaterialCommands(
     const fmt =
       context.pickPipelineFormat ??
       (navigator.gpu.getPreferredCanvasFormat() as GPUTextureFormat);
-    cache.pickPipeline = device.createRenderPipeline({
+    cache.pickPipeline = getCachedPrimitiveRenderPipeline(device, {
       // Append `[ld]` to the log-depth material-pick label.
       label: `${shaderInfo.type} MatPick Pipeline${pickLogActive ? " [ld]" : ""}`,
-      layout: device.createPipelineLayout({
-        bindGroupLayouts: [
-          cache.pickCameraBindGroupLayout,
-          cache.pickMaterialBindGroupLayout,
-        ],
-      }),
+      layout: getCachedPrimitivePipelineLayout(
+        device,
+        [cache.pickCameraBindGroupLayout, cache.pickMaterialBindGroupLayout],
+        "Material Pick PL",
+      ),
       vertex: {
         module: cache.pickShaderModule.module,
         entryPoint: "vertexMain",
@@ -5430,13 +5814,13 @@ function createWebGPUMaterialCommands(
       },
       // Material-pick topology matches visual topology so outlines remain pickable.
       primitive: { topology: matPrimitiveTopology, cullMode: "none" },
-      depthStencil: {
+      depthStencil: resolveSceneDepthStencil(device, {
         format: "depth24plus-stencil8",
         // The shared pick framebuffer keeps depth writes enabled. Without a
         // fragment-depth output, hardware hyperbolic depth is unchanged.
         depthWriteEnabled: true,
         depthCompare: "less-equal",
-      },
+      }),
     });
   }
 
@@ -5503,6 +5887,12 @@ function createWebGPUMaterialCommands(
 
   const validCommands = [];
   const validPickCommands = [];
+  const offsetInfo = resolveInstanceOffsets(primitive);
+  const matVbSignature = offsetInfo?.signature ?? "";
+  const matVbDataChanged =
+    defined(cache._matVbDataSignature) &&
+    cache._matVbDataSignature !== matVbSignature;
+  cache._matVbDataSignature = matVbSignature;
 
   for (let i = 0; i < geometries.length; i++) {
     const geometry = geometries[i];
@@ -5512,6 +5902,18 @@ function createWebGPUMaterialCommands(
     }
 
     const { posHighValues, posLowValues, numVertices } = posData;
+    const applyOffsetAttr = geometry.attributes.applyOffset;
+    const applyOffsetValues =
+      defined(applyOffsetAttr) && defined(applyOffsetAttr.values)
+        ? applyOffsetAttr.values
+        : null;
+    const rawBatchIdAttr = geometry.attributes.batchId;
+    const rawBatchIds =
+      defined(rawBatchIdAttr) &&
+      defined(rawBatchIdAttr.values) &&
+      rawBatchIdAttr.values.length >= numVertices
+        ? rawBatchIdAttr.values
+        : null;
     const normalAttr = geometry.attributes.normal;
     const stAttr = geometry.attributes.st;
     const normals =
@@ -5533,8 +5935,12 @@ function createWebGPUMaterialCommands(
       isLit,
       nCPA,
       sCPA,
+      applyOffsetValues,
+      rawBatchIds,
+      i,
+      offsetInfo,
     );
-    if (!defined(cache.vertexBuffers[i]) || shaderChanged) {
+    if (!defined(cache.vertexBuffers[i]) || shaderChanged || matVbDataChanged) {
       if (defined(cache.vertexBuffers[i])) {
         cache.vertexBuffers[i].destroy();
       }
@@ -5560,7 +5966,13 @@ function createWebGPUMaterialCommands(
     // Write camera RTE data
     const cameraData = new Float32Array(cameraBufferSize / 4);
     if (isLit) {
-      writeRTEUniformsLit(cameraData, rte, context.uniformState);
+      writeRTEUniformsLit(
+        cameraData,
+        rte,
+        context.uniformState,
+        Boolean(appearance?.faceForward),
+        Boolean(translucent),
+      );
     } else {
       writeRTEUniformsFlat(cameraData, rte, context.uniformState);
     }
@@ -5605,6 +6017,7 @@ function createWebGPUMaterialCommands(
     });
     cmd._webgpuCameraBuffer = cache.cameraBuffers[i];
     cmd._webgpuShaderType = shaderInfo.type;
+    cmd._webgpuFaceForward = Boolean(appearance?.faceForward);
     // Reference the shared material buffer and wrapper so dirty, time-varying
     // materials are re-uploaded each frame as needed.
     cmd._webgpuMaterialBuffer = cache.materialBuffer;
@@ -5635,8 +6048,16 @@ function createWebGPUMaterialCommands(
         dfIsLit,
         nCPA,
         sCPA,
+        applyOffsetValues,
+        rawBatchIds,
+        i,
+        offsetInfo,
       );
-      if (!defined(cache.dfVertexBuffers[i]) || shaderChanged) {
+      if (
+        !defined(cache.dfVertexBuffers[i]) ||
+        shaderChanged ||
+        matVbDataChanged
+      ) {
         if (defined(cache.dfVertexBuffers[i])) {
           cache.dfVertexBuffers[i].destroy();
         }
@@ -5656,7 +6077,13 @@ function createWebGPUMaterialCommands(
       }
       const dfCameraData = new Float32Array(dfCameraBufferSize / 4);
       if (dfIsLit) {
-        writeRTEUniformsLit(dfCameraData, rte, context.uniformState);
+        writeRTEUniformsLit(
+          dfCameraData,
+          rte,
+          context.uniformState,
+          Boolean(depthFailAppearance?.faceForward),
+          Boolean(translucent),
+        );
       } else {
         writeRTEUniformsFlat(dfCameraData, rte, context.uniformState);
       }
@@ -5696,6 +6123,7 @@ function createWebGPUMaterialCommands(
       dfCmd._webgpuCameraBuffer = cache.dfCameraBuffers[i];
       // Real `mat*`/`pbr*` type → per-frame update dispatch + material re-upload.
       dfCmd._webgpuShaderType = dfShaderInfo.type;
+      dfCmd._webgpuFaceForward = Boolean(depthFailAppearance?.faceForward);
       dfCmd._webgpuMaterialBuffer = cache.dfMaterialBuffer;
       dfCmd._webgpuMaterialUB = depthFailMaterial._uniformBuffer;
       dfCmd._webgpuMaterialUploadState = cache.dfMaterialUploadState;
@@ -5853,7 +6281,13 @@ function updateWebGPUMaterialCommandUniforms(
   const ud = scratchMaterialCameraData;
 
   if (isLit2) {
-    writeRTEUniformsLit(ud, rte, context.uniformState);
+    writeRTEUniformsLit(
+      ud,
+      rte,
+      context.uniformState,
+      Boolean(command._webgpuFaceForward),
+      command.pass === Pass.TRANSLUCENT,
+    );
     device.queue.writeBuffer(
       command._webgpuCameraBuffer,
       0,
@@ -5899,12 +6333,217 @@ function updateWebGPUMaterialCommandUniforms(
   _refreshPrimitiveEffectsSlot(command, frameState);
 }
 
+function destroyBufferArray(
+  buffers: Array<BufferLike | undefined> | undefined,
+): void {
+  if (!Array.isArray(buffers)) {
+    return;
+  }
+  for (let i = 0; i < buffers.length; i++) {
+    const entry = buffers[i] as { destroy?: () => void } | undefined;
+    entry?.destroy?.();
+  }
+}
+
+function destroyPrimitiveCacheBag(cache: CacheLike | undefined): void {
+  if (!defined(cache)) {
+    return;
+  }
+  cache.materialBuffer?.destroy?.();
+  cache.dfMaterialBuffer?.destroy?.();
+  cache.defaultTexture?.destroy?.();
+  cache.materialImageTexture?.destroy?.();
+  cache.fallbackTexture?.destroy?.();
+  cache.fallbackMaterialTexture?.destroy?.();
+  destroyBufferArray(cache.vertexBuffers);
+  destroyBufferArray(cache.indexBuffers);
+  destroyBufferArray(cache.cameraBuffers);
+  destroyBufferArray(cache.pickCameraBuffers);
+  destroyBufferArray(cache.pickMaterialBuffers);
+  destroyBufferArray(cache.depthFailMaterialBuffers);
+  destroyBufferArray(cache.dfCameraBuffers);
+  destroyBufferArray(cache.dfVertexBuffers);
+}
+
+/**
+ * Release all cached WebGPU GPU buffers and textures owned by a Primitive.
+ *
+ * @param primitive - Scene Primitive whose WebGPU caches are torn down.
+ */
+function destroyWebGPUPrimitiveResources(
+  primitive: PrimitiveLike | null | undefined,
+): void {
+  if (!defined(primitive)) {
+    return;
+  }
+  destroyPrimitiveCacheBag(primitive._webgpuCache);
+  destroyPrimitiveCacheBag(primitive._webgpuPolylineCache);
+  destroyPrimitiveCacheBag(primitive._webgpuPolylineMatCache);
+  primitive._webgpuCache = undefined;
+  primitive._webgpuPolylineCache = undefined;
+  primitive._webgpuPolylineMatCache = undefined;
+}
+
+function resolveInstanceVisibility(primitive: PrimitiveLike): {
+  hasInstanceShow: boolean;
+  instanceShows: boolean[];
+  hasAnyHiddenInstance: boolean;
+} {
+  const batchTable = primitive._batchTable;
+  const showIndex = primitive._batchTableAttributeIndices?.show;
+  const hasInstanceShow = defined(batchTable) && defined(showIndex);
+  const instanceShows: boolean[] = [];
+  let hasAnyHiddenInstance = false;
+  if (hasInstanceShow) {
+    const n = primitive._numberOfInstances || 0;
+    for (let k = 0; k < n; k++) {
+      const visible = !isBatchInstanceHidden(batchTable, showIndex, k);
+      instanceShows[k] = visible;
+      if (!visible) {
+        hasAnyHiddenInstance = true;
+      }
+    }
+  }
+  return { hasInstanceShow, instanceShows, hasAnyHiddenInstance };
+}
+
+function preparePolylineVisibility(
+  geometry: GeometryLike,
+  batchIds: ArrayLike<number> | null,
+  numVertices: number,
+  hasInstanceShow: boolean,
+  instanceShows: boolean[],
+  hasAnyHiddenInstance: boolean,
+  geometryIndex: number,
+): {
+  skip: boolean;
+  filteredIndices: Uint16Array | Uint32Array | null;
+  clipHiddenVertices: boolean;
+} {
+  if (
+    hasInstanceShow &&
+    !defined(batchIds) &&
+    geometryIndex < instanceShows.length &&
+    !instanceShows[geometryIndex]
+  ) {
+    return { skip: true, filteredIndices: null, clipHiddenVertices: false };
+  }
+  if (!hasInstanceShow || !defined(batchIds) || !hasAnyHiddenInstance) {
+    return { skip: false, filteredIndices: null, clipHiddenVertices: false };
+  }
+  if (defined(geometry.indices)) {
+    const rawIdx = geometry.indices;
+    const kept: number[] = [];
+    let maxIdx = 0;
+    for (let idx = 0; idx + 2 < rawIdx.length; idx += 3) {
+      const batchIdx = batchIds[rawIdx[idx]] | 0;
+      if (batchIdx < instanceShows.length && !instanceShows[batchIdx]) {
+        continue;
+      }
+      for (let k = 0; k < 3; k++) {
+        const vi = rawIdx[idx + k];
+        if (vi > maxIdx) {
+          maxIdx = vi;
+        }
+        kept.push(vi);
+      }
+    }
+    if (kept.length === 0) {
+      return { skip: true, filteredIndices: null, clipHiddenVertices: false };
+    }
+    return {
+      skip: false,
+      filteredIndices:
+        maxIdx > 65535 ? new Uint32Array(kept) : new Uint16Array(kept),
+      clipHiddenVertices: false,
+    };
+  }
+  for (let v = 0; v < numVertices; v++) {
+    const batchIdx = batchIds[v] | 0;
+    if (batchIdx >= instanceShows.length || instanceShows[batchIdx]) {
+      return { skip: false, filteredIndices: null, clipHiddenVertices: true };
+    }
+  }
+  return { skip: true, filteredIndices: null, clipHiddenVertices: false };
+}
+
+function uploadPolylineIndexBuffer(
+  device: GPUDevice,
+  geometry: GeometryLike,
+  filteredIndices: Uint16Array | Uint32Array | null,
+  cache: CacheLike,
+  i: number,
+) {
+  if (filteredIndices !== null) {
+    if (defined(cache.indexBuffers[i])) {
+      cache.indexBuffers[i].destroy();
+      cache.indexBuffers[i] = undefined;
+    }
+    cache.indexCounts[i] = filteredIndices.length;
+    cache.indexFormats[i] =
+      filteredIndices instanceof Uint32Array ? "uint32" : "uint16";
+    cache.indexBuffers[i] = WebGPUBuffer.createIndexBuffer(
+      device,
+      filteredIndices,
+      `IB ${i}`,
+    );
+    return;
+  }
+  ensureIndexBuffer(device, geometry, cache, i);
+}
+
+/**
+ * Returns true when a single batch-table instance has `show === 0`.
+ * @private
+ */
+function isBatchInstanceHidden(
+  batchTable: BatchTableLike,
+  showIndex: number,
+  index: number,
+): boolean {
+  try {
+    const val = batchTable.getBatchedAttribute(index, showIndex) as unknown;
+    return (
+      val === 0 ||
+      (typeof val === "object" &&
+        val !== null &&
+        ((val as { x?: unknown }).x === 0 ||
+          (val as ArrayLike<unknown>)[0] === 0))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns true when a primitive carries a per-instance `show` batch-table
+ * attribute and every instance currently evaluates to hidden (`0`).
+ * @private
+ */
+function areAllPrimitiveInstancesHidden(primitive: PrimitiveLike): boolean {
+  const batchTable = primitive?._batchTable;
+  const showIndex = primitive?._batchTableAttributeIndices?.show;
+  const count = primitive?._numberOfInstances ?? 0;
+  if (!defined(batchTable) || !defined(showIndex) || count <= 0) {
+    return false;
+  }
+  for (let i = 0; i < count; i++) {
+    if (!isBatchInstanceHidden(batchTable, showIndex, i)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 const WebGPUPrimitiveCommands = {
   createWebGPUCommands,
   createWebGPUMaterialCommands,
   updateWebGPUCommandUniforms,
   updateWebGPUMaterialCommandUniforms,
   updateWebGPUPickCommandUniforms,
+  areAllPrimitiveInstancesHidden,
+  destroy: destroyWebGPUPrimitiveResources,
+  resolveInstanceOffsets,
 };
 
 export default WebGPUPrimitiveCommands;
@@ -5914,6 +6553,9 @@ export {
   updateWebGPUCommandUniforms,
   updateWebGPUMaterialCommandUniforms,
   updateWebGPUPickCommandUniforms,
+  areAllPrimitiveInstancesHidden,
+  destroyWebGPUPrimitiveResources,
+  resolveInstanceOffsets,
   writeRTEUniformsFlat,
   writeRTEUniformsLit,
   FLAT_CAMERA_BYTES,

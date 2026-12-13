@@ -15,10 +15,7 @@
 // Debug modes via params.x: 0 = composite, 1 = AO only, 2 = GI only,
 // 3 = raw scene passthrough. Off-gate: only compiled when algorithm == "ssgi".
 
-struct VertexOutput {
-  @builtin(position) position: vec4<f32>,
-  @location(0) uv: vec2<f32>,
-};
+//>>include "chunks/functions/csm_fullscreenQuadVS"
 
 struct CompositeUniforms {
   // x = debugMode (0 composite / 1 aoOnly / 2 giOnly), y = aoWeight, z/w unused
@@ -29,16 +26,6 @@ struct CompositeUniforms {
 @group(0) @binding(1) var giaoTexture: texture_2d<f32>;
 @group(0) @binding(2) var texSampler: sampler;
 @group(0) @binding(3) var<uniform> uniforms: CompositeUniforms;
-
-@vertex
-fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
-  var output: VertexOutput;
-  let x = f32(i32(vertexIndex & 1u) * 4 - 1);
-  let y = f32(i32(vertexIndex >> 1u) * 4 - 1);
-  output.position = vec4<f32>(x, y, 0.0, 1.0);
-  output.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
-  return output;
-}
 
 @fragment
 fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {

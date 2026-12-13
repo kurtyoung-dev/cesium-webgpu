@@ -25,12 +25,15 @@ Types.fromString = function (s) {
   }
 };
 
-function decodeGoogleEarthEnterprisePacket(parameters, transferableObjects) {
+async function decodeGoogleEarthEnterprisePacket(
+  parameters,
+  transferableObjects,
+) {
   const type = Types.fromString(parameters.type);
   let buffer = parameters.buffer;
   decodeGoogleEarthEnterpriseData(parameters.key, buffer);
 
-  const uncompressedTerrain = uncompressPacket(buffer);
+  const uncompressedTerrain = await uncompressPacket(buffer);
   buffer = uncompressedTerrain.buffer;
   const length = uncompressedTerrain.length;
 
@@ -237,7 +240,7 @@ function processTerrain(buffer, totalSize, transferableObjects) {
 const compressedMagic = 0x7468dead;
 const compressedMagicSwap = 0xadde6874;
 
-function uncompressPacket(data) {
+async function uncompressPacket(data) {
   // The layout of this decoded data is
   // Magic Uint32
   // Size Uint32
@@ -257,7 +260,32 @@ function uncompressPacket(data) {
   offset += sizeOfUint32;
 
   const compressedPacket = new Uint8Array(data, offset);
-  const uncompressedPacket = inflate(compressedPacket);
+  let uncompressedPacket;
+  if (
+    typeof DecompressionStream !== "undefined" &&
+    compressedPacket.byteLength >= 2
+  ) {
+    const b0 = compressedPacket[0];
+    const b1 = compressedPacket[1];
+    const format =
+      b0 === 0x1f && b1 === 0x8b ? "gzip" : b0 === 0x78 ? "deflate" : undefined;
+    if (format !== undefined) {
+      try {
+        const copy = new Uint8Array(compressedPacket.byteLength);
+        copy.set(compressedPacket);
+        const stream = new Blob([copy])
+          .stream()
+          .pipeThrough(new DecompressionStream(format));
+        const ab = await new Response(stream).arrayBuffer();
+        uncompressedPacket = new Uint8Array(ab);
+      } catch {
+        uncompressedPacket = undefined;
+      }
+    }
+  }
+  if (uncompressedPacket === undefined) {
+    uncompressedPacket = inflate(compressedPacket);
+  }
 
   if (uncompressedPacket.length !== size) {
     throw new RuntimeError("Size of packet doesn't match header");

@@ -87,12 +87,15 @@ function installCesiumDebug(viewer) {
 ║  CesiumDebug.highDensityCull() — gpuCuller/HiZ/sort-keys stats ║
 ║  CesiumDebug.globeBindGroups() — globe bind-group cache stats ║
 ║  CesiumDebug.cacheStats()      — pipeline + bind-group cache counters ║
+║  CesiumDebug.pipelineWarmupStats() — async pipeline pre-warm + p95 ms ║
+║  CesiumDebug.vramBudgetReport()    — estimated resident/pool VRAM MB  ║
 ║  CesiumDebug.pick(reset?)      — pick readback served/cold/decline counters ║
 ║  CesiumDebug.cloudStats(t/f)   — cloud observability + CPU stage timing ║
 ║  CesiumDebug.cloudReconstructionAttachments(t/f) — C13-09 attachment set ║
 ║  CesiumDebug.cloudReconstruction(t/f) — C13-10 march-emitted depth + consumer ║
 ║  CesiumDebug.webgpuOIT(t/f)    — WebGPU OIT containment gate (FAR-003) ║
 ║  CesiumDebug.attachmentDemand(t/f) — scene-FB attachment demand record ║
+║  CesiumDebug.waterStatus()      — whole-Earth water + ocean telemetry ║
 ║  CesiumDebug.globeFragmentDebug(name) — visualize FS stages ║
 ║  CesiumDebug.globeFragmentDebug()        — list available modes ║
 ╚══════════════════════════════════════════════════════╝

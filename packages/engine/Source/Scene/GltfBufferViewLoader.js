@@ -1,23 +1,40 @@
 import { Check, Frozen, defined } from "@cesium/core";
+import FeatureDetection from "../Core/FeatureDetection.js";
 import findMeshoptExtension from "./findMeshoptExtension.js";
 import ResourceLoader from "./ResourceLoader.js";
 import ResourceLoaderState from "./ResourceLoaderState.js";
 
-// Lazy-loaded `MeshoptDecoder` from `meshoptimizer`. The package is
-// ~110 KB minified across three files (decoder + simplifier + clusterizer)
-// and is only needed when a glTF buffer view uses the EXT_meshopt_compression
-// extension. Static-importing it shipped the cost to every consumer; the
-// dynamic import below splits it into its own chunk that's only fetched
-// when a meshopt-compressed buffer view is actually decoded.
+// Lazy-loaded WASM SIMD `MeshoptDecoder` from `meshoptimizer/decoder`. The
+// decoder module auto-selects embedded WASM SIMD when supported and exposes an
+// internal Web Worker pool for asynchronous glTF buffer view decompression.
 let _meshoptDecoderPromise = null;
+let _meshoptWorkersEnabled = false;
 function getMeshoptDecoder() {
   if (!_meshoptDecoderPromise) {
-    // decodeGltfBuffer synchronously dereferences the WASM instance, which
-    // only exists after `MeshoptDecoder.ready` resolves. The static-import
-    // path upstream wins that race by accident (module loads at app start);
-    // the lazy path here must await it explicitly.
-    _meshoptDecoderPromise = import("meshoptimizer").then((mod) =>
-      Promise.resolve(mod.MeshoptDecoder.ready).then(() => mod.MeshoptDecoder),
+    _meshoptDecoderPromise = import("meshoptimizer/decoder").then((mod) =>
+      Promise.resolve(mod.MeshoptDecoder.ready).then(() => {
+        const decoder = mod.MeshoptDecoder;
+        if (
+          typeof decoder.useWorkers === "function" &&
+          typeof decoder.decodeGltfBufferAsync === "function" &&
+          typeof Worker !== "undefined" &&
+          typeof Blob !== "undefined" &&
+          typeof URL !== "undefined" &&
+          typeof URL.createObjectURL === "function"
+        ) {
+          try {
+            const workerCount = Math.min(
+              Math.max((FeatureDetection.hardwareConcurrency ?? 4) - 1, 1),
+              4,
+            );
+            decoder.useWorkers(workerCount);
+            _meshoptWorkersEnabled = true;
+          } catch {
+            _meshoptWorkersEnabled = false;
+          }
+        }
+        return decoder;
+      }),
     );
   }
   return _meshoptDecoderPromise;
@@ -189,20 +206,32 @@ async function loadResources(loader) {
     if (loader._hasMeshopt) {
       const count = loader._meshoptCount;
       const byteStride = loader._meshoptByteStride;
-      const result = new Uint8Array(count * byteStride);
-      // Resolve the lazy MeshoptDecoder. First call downloads the chunk
-      // (~110 KB) and initialises the WASM-free JS decoder; subsequent
-      // decodes reuse the cached singleton.
       const MeshoptDecoder = await getMeshoptDecoder();
-      MeshoptDecoder.decodeGltfBuffer(
-        result,
-        count,
-        byteStride,
-        loader._typedArray,
-        loader._meshoptMode,
-        loader._meshoptFilter,
-      );
-      loader._typedArray = result;
+      if (_meshoptWorkersEnabled) {
+        const sourceBytes = new Uint8Array(loader._typedArray);
+        const result = await MeshoptDecoder.decodeGltfBufferAsync(
+          count,
+          byteStride,
+          sourceBytes,
+          loader._meshoptMode,
+          loader._meshoptFilter,
+        );
+        if (loader.isDestroyed()) {
+          return;
+        }
+        loader._typedArray = result;
+      } else {
+        const result = new Uint8Array(count * byteStride);
+        MeshoptDecoder.decodeGltfBuffer(
+          result,
+          count,
+          byteStride,
+          loader._typedArray,
+          loader._meshoptMode,
+          loader._meshoptFilter,
+        );
+        loader._typedArray = result;
+      }
     }
 
     loader._state = ResourceLoaderState.READY;

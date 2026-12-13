@@ -1,0 +1,149 @@
+{
+  "version": 1,
+  "cacheDir": "_lane-out/gis-showcase-cache",
+  "maxTrackedFixtureBytes": 2097152,
+  "permissiveLicenses": [
+    "Public Domain",
+    "CC0-1.0",
+    "CC-BY-4.0",
+    "CDLA-Permissive-2.0",
+    "BSD-3-Clause",
+    "MIT"
+  ],
+  "forbiddenLicenses": [
+    "ODbL",
+    "GPL",
+    "AGPL",
+    "Proprietary"
+  ],
+  "packs": [
+    {
+      "id": "alpine-dawn-alps",
+      "rigId": "msfs-alpine-dawn-terrain-pbr",
+      "region": "Matterhorn / Pennine Alps",
+      "bbox": [7.55, 45.90, 7.80, 46.08],
+      "cacheSubdir": "alpine-dawn-alps",
+      "sources": [
+        {
+          "name": "Copernicus GLO-30 DEM",
+          "role": "elevation",
+          "license": "CC-BY-4.0",
+          "resolutionMeters": 30,
+          "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N45_00_E007_00_DEM/Copernicus_DSM_COG_10_N45_00_E007_00_DEM.tif",
+          "offlineSyntheticSpec": {
+            "gridWidth": 256,
+            "gridHeight": 256,
+            "minElevationMeters": 1600,
+            "maxElevationMeters": 4478,
+            "ridgeAzimuthDeg": 38
+          }
+        },
+        {
+          "name": "ESA WorldCover 10m v200",
+          "role": "landcover",
+          "license": "CC-BY-4.0",
+          "resolutionMeters": 10,
+          "url": "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_N45E006_Map.tif",
+          "offlineSyntheticSpec": {
+            "dominantClasses": [10, 30, 60, 70]
+          }
+        }
+      ]
+    },
+    {
+      "id": "coastal-surf-kauai",
+      "rigId": "msfs-coastal-surf-reef",
+      "region": "Kauai North Shore Shelf",
+      "bbox": [-159.60, 22.14, -159.38, 22.28],
+      "cacheSubdir": "coastal-surf-kauai",
+      "sources": [
+        {
+          "name": "GEBCO Bathymetric Grid",
+          "role": "bathymetry",
+          "license": "Public Domain",
+          "resolutionMeters": 450,
+          "url": "https://www.gebco.net/data_and_products/gridded_bathymetry_data/",
+          "offlineSyntheticSpec": {
+            "minDepthMeters": -3200,
+            "shelfDepthMeters": -18,
+            "reefBreakMeters": -2.5
+          }
+        },
+        {
+          "name": "Overture Maps Water & Coastline",
+          "role": "coastline-sdf",
+          "license": "CDLA-Permissive-2.0",
+          "resolutionMeters": 5,
+          "url": "https://overturemaps.org/download/",
+          "offlineSyntheticSpec": {
+            "coastlineBlendMeters": 120
+          }
+        },
+        {
+          "name": "NOAA GFS / WaveWatch III",
+          "role": "wind-swell",
+          "license": "Public Domain",
+          "resolutionMeters": 25000,
+          "url": "https://nomads.ncep.noaa.gov/",
+          "offlineSyntheticSpec": {
+            "windSpeedMps": 9.5,
+            "windDirectionDeg": 62,
+            "swellPeriodSeconds": 12.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "urban-twilight-sf",
+      "rigId": "msfs-urban-twilight-night",
+      "region": "San Francisco Bay Metro",
+      "bbox": [-122.52, 37.70, -122.34, 37.84],
+      "cacheSubdir": "urban-twilight-sf",
+      "sources": [
+        {
+          "name": "Overture Maps Buildings & Transportation",
+          "role": "urban-vectors",
+          "license": "CDLA-Permissive-2.0",
+          "resolutionMeters": 1,
+          "url": "https://overturemaps.org/download/",
+          "offlineSyntheticSpec": {
+            "buildingDensityClass": 50,
+            "roadHierarchy": ["motorway", "primary", "secondary"]
+          }
+        },
+        {
+          "name": "NASA VIIRS Black Marble Nighttime Lights",
+          "role": "night-radiance",
+          "license": "Public Domain",
+          "resolutionMeters": 500,
+          "url": "https://blackmarble.gsfc.nasa.gov/",
+          "offlineSyntheticSpec": {
+            "peakRadianceNwCm2Sr": 140.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "global-cloud-front-atlantic",
+      "rigId": "msfs-global-cloud-front-orbit",
+      "region": "North Atlantic Frontal Cyclone",
+      "bbox": [-45.0, 38.0, -15.0, 58.0],
+      "cacheSubdir": "global-cloud-front-atlantic",
+      "sources": [
+        {
+          "name": "NOAA GFS Atmospheric Cloud & Wind Grid",
+          "role": "weather-field",
+          "license": "Public Domain",
+          "resolutionMeters": 27000,
+          "url": "https://nomads.ncep.noaa.gov/",
+          "offlineSyntheticSpec": {
+            "gridWidth": 256,
+            "gridHeight": 128,
+            "cloudCoverFraction": 0.72,
+            "jetStreamSpeedMps": 34.0
+          }
+        }
+      ]
+    }
+  ]
+}

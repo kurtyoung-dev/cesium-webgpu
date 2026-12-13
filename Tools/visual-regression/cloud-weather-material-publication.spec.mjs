@@ -270,7 +270,7 @@ test("publication predicates reject ignoring aggregate or per-deck physical byte
     ["sameWeatherMaterial(x.materials?.[index], y.materials?.[index])", true],
   ]) {
     const mutant = await publicationApi([
-      { file: "WeatherProvider.ts", before, after: "true" },
+      { file: "WeatherPackedContent.ts", before, after: "true" },
     ]);
     await assert.rejects(
       () => assertPhysicalPublication(mutant, changeDeck),
@@ -335,6 +335,12 @@ test("same-key mode and source races cannot publish a superseded typed field", a
 
 test("the same-key mode race predicate rejects an unreachable production mode guard", async () => {
   const mutant = await publicationApi([
+    {
+      file: "WeatherProvider.ts",
+      before:
+        '    this._resetFields();\n    if (mode === "scene" || this._timeMode === "scene") {',
+      after: '    if (mode === "scene" || this._timeMode === "scene") {',
+    },
     {
       file: "WeatherProvider.ts",
       before: "this._timeMode !== mode ||",

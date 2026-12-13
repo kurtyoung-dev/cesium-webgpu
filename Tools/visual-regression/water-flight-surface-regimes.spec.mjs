@@ -84,8 +84,8 @@ describe("Phase 3 — In-Flight & Sea-Level Regimes: Handover, Surf Swash, Toksv
 
     assert.match(
       oceanWgsl,
-      /let crestElevation = clamp\(max\(dispCenter\.y,\s*0\.0\) \* 0\.35,\s*0\.0,\s*1\.5\);/,
-      "OceanSurface.wgsl must amplify subsurface scattering in elevated wave crests",
+      /let crestElevation = clamp\(max\(dispCenter\.y,\s*0\.0\) \* 0\.35,\s*0\.0,\s*1\.5\) \* \(0\.35 \+ 0\.65 \* cloudTransmittance\);/,
+      "OceanSurface.wgsl must amplify cloud-shadow-modulated subsurface scattering in elevated wave crests",
     );
     assert.match(
       oceanWgsl,

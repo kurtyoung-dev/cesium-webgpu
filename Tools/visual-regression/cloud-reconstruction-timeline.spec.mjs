@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { attachPageDiagnostics } from "../lib/attach-page-diagnostics.mjs";
 import { mkLaneTmp, removeLaneTmp } from "../lib/lane-tmp.mjs";
 import { landingRunners } from "./fixtures/probe-landing-cells-support.mjs";
+import { readCloudRendererFamilySourceSync } from "./lib/cloud-renderer-family-source.mjs";
 import * as timeline from "./lib/cloud-reconstruction-timeline.mjs";
 import { importMutated } from "./lib/import-mutated.mjs";
 import { makeFakeBrowser } from "./lib/landing-fake-browser.mjs";
@@ -528,27 +529,17 @@ test("4.7-10: the row cap stops recording and counts what it dropped", async () 
 });
 
 test("4.7-9: the constants and cache fields the page reads are the engine's, and the page's restated constants equal the module's", async () => {
-  const cloud = [
-    "WebGPUProceduralCloudRenderer.ts",
-    // The renderer's moved declarations live in these companions.
-    "WebGPUCloudCacheTypes.ts",
-    "WebGPUCloudBindGroupFactory.ts",
-    "WebGPUCloudDestroyLifecycle.ts",
-    "WebGPUCloudTemporalAndAttachments.ts",
-    "WebGPUCloudRegionalAndWeatherTextures.ts",
-    "WebGPUCloudShadowDispatch.ts",
-    "WebGPUCloudCompositeAndMaskPass.ts",
-  ]
-    .map((file) => fs.readFileSync(path.join(ENGINE, file), "utf8"))
-    .join("\n");
+  const cloud = readCloudRendererFamilySourceSync();
   const defines = fs.readFileSync(
     path.join(ENGINE, "WebGPUShaderDefines.ts"),
     "utf8",
   );
-  const pipelineCache = fs.readFileSync(
-    path.join(ENGINE, "WebGPURenderPipelineCache.ts"),
-    "utf8",
-  );
+  const pipelineCache = [
+    "WebGPURenderPipelineCache.ts",
+    "WebGPURenderPipelineDescriptorBuilder.ts",
+  ]
+    .map((f) => fs.readFileSync(path.join(ENGINE, f), "utf8"))
+    .join("\n");
   assert.match(defines, /CLOUD_MARCH_EMIT_RECONSTRUCTION: hiDefineBit\(4\)/);
   assert.match(defines, /CLOUD_PRIMARY_REUSE: hiDefineBit\(11\)/);
   assert.equal(

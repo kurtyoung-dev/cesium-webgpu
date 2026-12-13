@@ -3,12 +3,15 @@ import {
   type WaterClassificationProvider,
 } from "./WaterClassificationProvider.js";
 import { antimeridianWrapPasses } from "./GlobalCoastlineAntimeridian.js";
+import WasmHydroBridge from "./WasmHydroBridge.ts";
 import {
   COASTAL_SDF_SMOOTHING_RADIUS_TEXELS,
   DEFAULT_COASTAL_SDF_RADIUS_TEXELS,
   coastalSdfPadTexels,
   applyCoastalSignedDistanceField,
   getCoastalSdfScratchSize,
+  computeCoastalEuclideanDistanceTransform,
+  evaluateProviderHeadlandShelter,
 } from "./GlobalCoastlineEdtShelter.js";
 import {
   buildRingSubBoxes,
@@ -24,7 +27,12 @@ export {
   coastalSdfPadTexels,
   applyCoastalSignedDistanceField,
   getCoastalSdfScratchSize,
+  computeCoastalEuclideanDistanceTransform,
 };
+export {
+  computeDirectionalHeadlandShelter,
+  sampleCoastalShelterAtUv,
+} from "./GlobalCoastlineEdtShelter.js";
 
 const MAGIC_LWM1 = 0x314d574c;
 const MAGIC_LWM2 = 0x324d574c;
@@ -88,6 +96,19 @@ export class GlobalCoastlineWaterClassificationProvider implements WaterClassifi
   private _currentStamp = 0;
   private _tileCache = new Map<string, Uint8Array>();
   private _tileCacheBytes = 0;
+  private _wasmBridge?: WasmHydroBridge;
+
+  get wasmBridge(): WasmHydroBridge {
+    if (!this._wasmBridge) {
+      this._wasmBridge = new WasmHydroBridge();
+    }
+    return this._wasmBridge;
+  }
+
+  loadWasm(glueUrl?: string): Promise<boolean> {
+    return this.wasmBridge.loadWasm(glueUrl);
+  }
+
   /**
    * @param buffer The fetched `ne50mCoastlines.bin` payload.
    * @throws Error when the buffer is not a valid LWM1 asset.
@@ -518,7 +539,12 @@ export class GlobalCoastlineWaterClassificationProvider implements WaterClassifi
       return this._cacheSet(cacheKey, new Uint8Array([0]));
     }
 
-    applyCoastalSignedDistanceField(paddedOut, paddedSize, sdfRadius);
+    applyCoastalSignedDistanceField(
+      paddedOut,
+      paddedSize,
+      sdfRadius,
+      this._wasmBridge,
+    );
     if (pad === 0) {
       return this._cacheSet(cacheKey, paddedOut);
     }
@@ -633,7 +659,12 @@ export class GlobalCoastlineWaterClassificationProvider implements WaterClassifi
     if (!changed) {
       return undefined;
     }
-    applyCoastalSignedDistanceField(padded, paddedSize, sdfRadius);
+    applyCoastalSignedDistanceField(
+      padded,
+      paddedSize,
+      sdfRadius,
+      this._wasmBridge,
+    );
     if (pad === 0) {
       return padded;
     }
@@ -643,6 +674,24 @@ export class GlobalCoastlineWaterClassificationProvider implements WaterClassifi
       out.set(padded.subarray(srcRow, srcRow + size), r * size);
     }
     return out;
+  }
+
+  sampleDirectionalHeadlandShelter(
+    longitudeRad: number,
+    latitudeRad: number,
+    windDirEast: number,
+    windDirNorth: number,
+    spanRad: number = 0.015,
+  ): number {
+    return evaluateProviderHeadlandShelter(
+      this._ready,
+      this,
+      longitudeRad,
+      latitudeRad,
+      windDirEast,
+      windDirNorth,
+      spanRad,
+    );
   }
 }
 

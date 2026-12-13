@@ -642,7 +642,7 @@ test("GL-05g the per-frame path stops on a terminal failure, and the dead flag i
   assert.ok(!lifecycleTs.includes("pipelineGeneration"));
   const update = extractTsFunction(rendererTs, "updateWebGPUOcean");
   const guardRe =
-    /if \(cache\.computePipelinesFailed \|\| cache\.renderPipelineFailed\) \{\s*(?:\/\/[^\n]*\n\s*)*return;\s*\}/;
+    /if \(cache\.computePipelinesFailed \|\| draw\.renderPipelineFailed\) \{\s*(?:\/\/[^\n]*\n\s*)*return;\s*\}/;
   const guard = update.search(guardRe);
   const resolve = update.indexOf("tryResolveRenderPipeline(");
   assert.ok(guard > 0 && guard < resolve, "the guard must precede the request");

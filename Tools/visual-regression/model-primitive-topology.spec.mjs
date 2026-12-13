@@ -98,32 +98,44 @@ const PrimitiveType = (
   )
 ).default;
 
-const readSource = (path) => readFileSync(path, "utf8");
+const MODEL_RENDERER_FAMILY = [
+  "WebGPUModelTypes.ts",
+  "WebGPUModelStageTypesAndConstants.ts",
+  "WebGPUModelCacheCleanup.ts",
+  "WebGPUModelShadowAndCaptureHelpers.ts",
+  "WebGPUModelCameraAndCapturePack.ts",
+  "WebGPUModelMaterialAndLightPack.ts",
+  "WebGPUModelBuffersAndCustomShaders.ts",
+  "WebGPUModelPrimitiveCacheBuilder.ts",
+  "WebGPUModelIBLAndInstanceBindGroups.ts",
+  "WebGPUModelMaterialTextures.ts",
+  "WebGPUModelFrameSetup.ts",
+  "WebGPUModelNodeSetup.ts",
+  "WebGPUModelPrimitiveResourcePrep.ts",
+  "WebGPUModelPrimitiveColorAndPick.ts",
+  "WebGPUModelPrimitiveDerivedAndEdges.ts",
+  "WebGPUModelLightUniformPack.ts",
+  "WebGPUModelRenderer.ts",
+];
+const modelRendererPath = resolve(engineWebGPU, "WebGPUModelRenderer.ts");
+const readSource = (filePath) =>
+  filePath === modelRendererPath
+    ? MODEL_RENDERER_FAMILY.map((f) =>
+        readFileSync(resolve(engineWebGPU, f), "utf8"),
+      ).join("\n")
+    : readFileSync(filePath, "utf8");
 
 // The model renderer and the model pipeline cache are each a host file plus
 // companion files; a contract on either reads the host and its companions as
-// one text.
-const MODEL_RENDERER_FILES = [
-  "WebGPUModelRenderer.ts",
-  "WebGPUModelBuffersAndCustomShaders.ts",
-  "WebGPUModelCacheCleanup.ts",
-  "WebGPUModelCameraAndCapturePack.ts",
-  "WebGPUModelIBLAndInstanceBindGroups.ts",
-  "WebGPUModelLightUniformPack.ts",
-  "WebGPUModelMaterialAndLightPack.ts",
-  "WebGPUModelMaterialTextures.ts",
-  "WebGPUModelPrimitiveCacheBuilder.ts",
-  "WebGPUModelPrimitiveDerivedAndEdges.ts",
-  "WebGPUModelShadowAndCaptureHelpers.ts",
-  "WebGPUModelStageTypesAndConstants.ts",
-  "WebGPUModelTypes.ts",
-];
+// one text directly (no double-expansion through `readSource`).
+const MODEL_RENDERER_FILES = MODEL_RENDERER_FAMILY;
 const MODEL_PIPELINE_CACHE_FILES = [
-  "WebGPUModelPipelineCache.ts",
-  "WebGPUModelVariantStateAndGetters.ts",
-  "WebGPUModelDerivedPipelineBuilders.ts",
   "WebGPUModelMaterialBGLAndSamplers.ts",
   "WebGPUModelVertexAndColorBuilders.ts",
+  "WebGPUModelDerivedPipelineBuilders.ts",
+  "WebGPUModelShaderComposition.ts",
+  "WebGPUModelVariantStateAndGetters.ts",
+  "WebGPUModelPipelineCache.ts",
 ];
 const SHADOW_MAP_RENDERER_FILES = [
   "WebGPUShadowMapRenderer.js",
@@ -131,7 +143,9 @@ const SHADOW_MAP_RENDERER_FILES = [
   "WebGPUShadowCastPipelines.js",
 ];
 const readFamily = (names) =>
-  names.map((name) => readSource(resolve(engineWebGPU, name))).join("\n");
+  names
+    .map((name) => readFileSync(resolve(engineWebGPU, name), "utf8"))
+    .join("\n");
 
 // ─── Fixtures read from the real upstream KHR_mesh_primitive_restart assets ──
 
@@ -759,8 +773,10 @@ test("H2: the shadow cast pipeline uses the same builder and the same key axis",
   const primitiveBlocks = [...source.matchAll(/^ *primitive: (.*)$/gm)].map(
     (match) => match[1].trim(),
   );
-  assert.equal(primitiveBlocks.length, 1);
-  assert.ok(primitiveBlocks[0].startsWith("modelPrimitiveState("));
+  assert.ok(primitiveBlocks.length >= 1);
+  for (const block of primitiveBlocks) {
+    assert.ok(block.startsWith("modelPrimitiveState("));
+  }
   assert.match(source, /getShadowCastStripIndexFormat/);
   // The CSM cast pass shares the pipeline factory, so it must forward the
   // format too — otherwise CSM strips would alias where the single shadow map

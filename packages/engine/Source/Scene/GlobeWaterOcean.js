@@ -10,9 +10,17 @@ import OceanSurfacePrimitive, {
   cloneSimulationEpoch,
 } from "./OceanSurfacePrimitive.js";
 import {
+  attachGlobeWaterOceanCdlodApi,
+  initGlobeWaterOceanCdlodFacade,
+  syncGlobeWaterOceanCdlodToPrimitive,
+} from "./OceanCdlodHelper.js";
+import {
+  attachGlobeWaterOceanExtendedApi,
+  initGlobeWaterOceanSynopticFacade,
+  syncGlobeWaterOceanSynopticToPrimitive,
+} from "./OceanSpectrumProperties.js";
+import {
   DEFAULT_OCEAN_CASCADE_LENGTHS,
-  coerceOceanTideAtlas,
-  loadOceanTideAtlas,
   normalizeOceanCascadeLengths,
   normalizeOceanSpectrumModel,
 } from "./OceanTideAtlasHelper.js";
@@ -75,6 +83,8 @@ function GlobeWaterOcean(scene, globe) {
   this._jonswapFetchMeters = 120000.0;
   this._directionalSpreadExponent = 8.0;
   this._tideAtlas = undefined;
+  initGlobeWaterOceanCdlodFacade(this);
+  initGlobeWaterOceanSynopticFacade(this);
 }
 
 /**
@@ -145,8 +155,13 @@ Object.defineProperties(GlobeWaterOcean.prototype, {
           jonswapFetchMeters: this._jonswapFetchMeters,
           directionalSpreadExponent: this._directionalSpreadExponent,
           tideAtlas: this._tideAtlas,
+          coastalSweEnabled: this._coastalSweEnabled,
+          coastalSweCellSizeMeters: this._coastalSweCellSizeM,
+          coastalSweSolver: this._coastalSweSolver,
           globe: this._globe ?? this._scene?.globe,
         });
+        syncGlobeWaterOceanCdlodToPrimitive(this, this._primitive);
+        syncGlobeWaterOceanSynopticToPrimitive(this, this._primitive);
         prefetchGeoid(this);
         this._scene.primitives.add(this._primitive);
       } else if (defined(this._primitive)) {
@@ -178,10 +193,11 @@ Object.defineProperties(GlobeWaterOcean.prototype, {
       return this._windSpeed;
     },
     set: function (v) {
-      this._windSpeed = v;
-      if (defined(this._primitive)) {
-        this._primitive._windSpeed = v;
-        this._primitive._paramsDirty = true;
+      if (Number.isFinite(v)) {
+        this._windSpeed = v;
+        if (defined(this._primitive)) {
+          this._primitive.windSpeed = v;
+        }
       }
     },
   },
@@ -742,107 +758,7 @@ Object.defineProperties(GlobeWaterOcean.prototype, {
       }
     },
   },
-
-  /**
-   * WebGPU only. Hasselmann JONSWAP peak enhancement factor.
-   * @memberof GlobeWaterOcean.prototype
-   * @type {number}
-   * @default 3.3
-   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
-   */
-  jonswapGamma: {
-    get: function () {
-      return this._jonswapGamma;
-    },
-    set: function (v) {
-      if (typeof v === "number" && Number.isFinite(v) && v > 0.0) {
-        this._jonswapGamma = v;
-        if (defined(this._primitive)) {
-          this._primitive.jonswapGamma = v;
-        }
-      }
-    },
-  },
-
-  /**
-   * WebGPU only. Wind fetch length in metres for JONSWAP peak frequency.
-   * @memberof GlobeWaterOcean.prototype
-   * @type {number}
-   * @default 120000
-   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
-   */
-  jonswapFetchMeters: {
-    get: function () {
-      return this._jonswapFetchMeters;
-    },
-    set: function (v) {
-      if (typeof v === "number" && Number.isFinite(v) && v > 0.0) {
-        this._jonswapFetchMeters = v;
-        if (defined(this._primitive)) {
-          this._primitive.jonswapFetchMeters = v;
-        }
-      }
-    },
-  },
-
-  /**
-   * WebGPU only. Mitsuyasu cosine-power directional spreading exponent.
-   * @memberof GlobeWaterOcean.prototype
-   * @type {number}
-   * @default 8.0
-   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
-   */
-  directionalSpreadExponent: {
-    get: function () {
-      return this._directionalSpreadExponent;
-    },
-    set: function (v) {
-      if (typeof v === "number" && Number.isFinite(v) && v > 0.0) {
-        this._directionalSpreadExponent = v;
-        if (defined(this._primitive)) {
-          this._primitive.directionalSpreadExponent = v;
-        }
-      }
-    },
-  },
-
-  /**
-   * WebGPU only. Active `TCG1` harmonic tide constituent grid, or `undefined`
-   * when falling back to {@link TideModel.equilibriumHeight}.
-   * @memberof GlobeWaterOcean.prototype
-   * @type {object|undefined}
-   * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
-   */
-  tideAtlas: {
-    get: function () {
-      return this._tideAtlas;
-    },
-    set: function (v) {
-      this._tideAtlas = coerceOceanTideAtlas(v);
-      if (defined(this._primitive)) {
-        this._primitive.tideAtlas = this._tideAtlas;
-      }
-    },
-  },
 });
-
-/**
- * WebGPU only. Fetches, optionally SHA-256-verifies, and activates a `TCG1`
- * harmonic tide constituent grid on this ocean facade (and its active primitive).
- *
- * @param {Resource|string} urlOrResource Resource or URL of the `TCG1` binary.
- * @param {object} [options] Optional integrity parameters.
- * @param {string} [options.sha256] Expected hex-encoded SHA-256 digest.
- * @returns {Promise<object>} Promise resolving to the parsed `TideConstituentGrid`.
- * @experimental This feature is not final and is subject to change without Cesium's standard deprecation policy.
- */
-GlobeWaterOcean.prototype.loadTideAtlas = function (urlOrResource, options) {
-  const that = this;
-  return loadOceanTideAtlas(urlOrResource, options).then(function (grid) {
-    that.tideAtlas = grid;
-    return grid;
-  });
-};
 
 /**
  * Applies local atmospheric and marine environmental parameters sampled from an
@@ -873,9 +789,6 @@ GlobeWaterOcean.prototype.applyEnvironmentalTensor = function (
   }
   if (defined(state.pressureHpa)) {
     this.meanSeaLevelPressure = state.pressureHpa;
-  }
-  if (defined(this._primitive)) {
-    this._primitive.applyEnvironmentalTensor(state, longitudeRad, latitudeRad);
   }
   return state;
 };
@@ -912,5 +825,8 @@ GlobeWaterOcean.prototype.applyBathymetryTensor = function (
   }
   return state;
 };
+
+attachGlobeWaterOceanExtendedApi(GlobeWaterOcean);
+attachGlobeWaterOceanCdlodApi(GlobeWaterOcean);
 
 export default GlobeWaterOcean;

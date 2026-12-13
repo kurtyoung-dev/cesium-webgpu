@@ -375,13 +375,15 @@ function writeFamilyRuns(
 
   for (let i = 0; i < run.entryCount; i++) {
     const raw = run.primitiveIndexTexels[i];
-    // -1 is the fill value; anything out of range would read another
-    // primitive's material, so clamp instead of trusting the bake.
+    // -1 is the fill value. When primitiveCount > 0 (vector layers with material
+    // records), clamp to primitiveCount - 1; for clipping-only polygon bakes
+    // (primitiveCount === 0), preserve distinct non-negative primitive indices so
+    // overlapping polygons union instead of collapsing to 0xFFFFFFFF / XOR.
     const index = Number.isFinite(raw) ? Math.trunc(raw) : 0;
-    words[primitiveIndexBase + i] = Math.min(
-      Math.max(index, 0),
-      primitiveCount - 1,
-    );
+    words[primitiveIndexBase + i] =
+      primitiveCount > 0
+        ? Math.min(Math.max(index, 0), primitiveCount - 1)
+        : Math.max(index, 0);
   }
 
   return primitiveIndexBase + run.entryCount;
@@ -391,22 +393,18 @@ function writeFamilyRuns(
  * Pack a baked `VectorTileData` into the flat word array the WGSL reads.
  *
  * Both geometry families are optional and independent: a polylines-only bake, a
- * polygons-only bake and a mixed bake each produce a buffer carrying exactly
- * the families the bake holds. Only a bake with NEITHER family — no grid, an
- * empty grid, zero packed entries on both sides, or no primitives at all —
- * returns `null`, and the caller then binds the placeholder buffer.
+ * polygons-only bake, or a mixed bake each produce a buffer carrying the
+ * present runs; only a bake with NEITHER family — or with `primitiveCount === 0`
+ * (no materials to composite) — returns `null`.
  *
  * Pure: no device, no allocation beyond the returned array, deterministic for
  * a given input.
  */
-export function packVectorTileWords(
+function packVectorTileWordsInternal(
   data: VectorTileCpuData | null | undefined,
+  allowZeroPrimitiveCount: boolean,
 ): Uint32Array | null {
   const primitiveCount = Math.max(0, Math.trunc(data?.primitiveCount ?? 0));
-  if (primitiveCount === 0) {
-    return null;
-  }
-
   const polylines = measureFamilyRun(
     data?.polylineGridCellIndices,
     data?.polylineSegmentTexels,
@@ -417,7 +415,10 @@ export function packVectorTileWords(
     data?.polygonEdgeTexels,
     data?.polygonEdgePrimitiveIndicesTexels,
   );
-  if (!polylines && !polygons) {
+  if (
+    (!polylines && !polygons) ||
+    (primitiveCount === 0 && (!allowZeroPrimitiveCount || !polygons))
+  ) {
     return null;
   }
 
@@ -505,6 +506,23 @@ export function packVectorTileWords(
   }
 
   return words;
+}
+
+export function packVectorTileWords(
+  data: VectorTileCpuData | null | undefined,
+): Uint32Array | null {
+  return packVectorTileWordsInternal(data, false);
+}
+
+/**
+ * Packs a polygon-only `ClippingPolygonCollection` CPU bake into the flat
+ * `VectorTileData` storage-buffer layout, allowing `primitiveCount === 0` when
+ * polygon rings/edges carry clipping geometry without material primitives.
+ */
+export function packClippingPolygonWords(
+  data: VectorTileCpuData | null | undefined,
+): Uint32Array | null {
+  return packVectorTileWordsInternal(data, true);
 }
 
 /**

@@ -1,5 +1,6 @@
 /// <reference types="@webgpu/types" />
 import { defined } from "@cesium/core";
+import { srgbViewFormatFor } from "./Stubs/WebGLStubTextureUploadHelpers.js";
 import {
   createGPUTextureFromReader,
   isTextureOwnedByCompatibilityStub,
@@ -21,6 +22,57 @@ import type {
  * Creates GPU textures for a material, falling back to defaults.
  * @private
  */
+/**
+ * Creates a slot texture view, selecting an sRGB view format when the slot is
+ * sRGB and the backing texture carries an UNORM sibling format (for example,
+ * WebGLStubTexture allocations with `viewFormats: [rgba8unorm-srgb]`).
+ */
+export function createSrgbAwareTextureView(
+  tex: GPUTexture,
+  colorSpace: string,
+): GPUTextureView {
+  if (colorSpace === "srgb") {
+    const srgbFmt = srgbViewFormatFor(tex.format);
+    if (defined(srgbFmt)) {
+      try {
+        return tex.createView({ format: srgbFmt });
+      } catch {
+        // Fallback when an external/mock texture omitted `viewFormats`.
+      }
+    }
+  }
+  return tex.createView();
+}
+
+/**
+ * Resolves a model material texture view, reusing pipeline-cache fallback views
+ * and requesting an sRGB view for sRGB slots.
+ */
+export function createModelSlotTextureView(
+  pipelineCache: PipelineCacheLike,
+  tex: GPUTexture,
+  colorSpace: string,
+): GPUTextureView {
+  if (
+    tex === pipelineCache.defaultWhiteTexture ||
+    tex === pipelineCache.defaultBlackTexture ||
+    tex === pipelineCache.defaultNormalTexture
+  ) {
+    return pipelineCache.getDefaultTextureView(tex);
+  }
+  if (colorSpace === "srgb") {
+    const srgbFmt = srgbViewFormatFor(tex.format);
+    if (defined(srgbFmt)) {
+      try {
+        return tex.createView({ format: srgbFmt });
+      } catch {
+        // Fallback when the backing texture did not declare `viewFormats`.
+      }
+    }
+  }
+  return pipelineCache.getDefaultTextureView(tex);
+}
+
 export function destroyOwnedModelTextureBestEffort(
   texture: GPUTexture,
   cancelMip?: CancelMipFn,
@@ -397,7 +449,7 @@ export function refreshDeferredModelTextures(
       // The view is part of publication. Do not append an owned texture or
       // retire its placeholder until this succeeds: createView can throw on a
       // lost device or invalid descriptor after the upload/mip job exists.
-      view = tex.createView();
+      view = createSrgbAwareTextureView(tex, schema.colorSpace);
     } catch (error) {
       if (!reusedFromStub) {
         destroyOwnedModelTextureBestEffort(tex, cancelMip);

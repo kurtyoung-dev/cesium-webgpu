@@ -103,6 +103,7 @@ function importRenderer(overrides = []) {
 
 const TILE_UB_REAL = [
   "WebGPUGlobeSurfaceTileUB.ts",
+  "WebGPUGlobeSurfaceTileBlocksUB.ts",
   "WebGPUGlobeSurfaceTypes.ts",
   "WebGPUGlobeTunables.ts",
   "WebGPUVectorTileResources.ts",
@@ -124,7 +125,10 @@ function importTileUb(overrides = []) {
     ].join("\n"),
     real: TILE_UB_REAL,
     realDir: path.join(engine, "Core"),
-    preseed: [path.join(webgpu, "WebGPUGlobeSurfaceTileUB.ts")],
+    preseed: [
+      path.join(webgpu, "WebGPUGlobeSurfaceTileUB.ts"),
+      path.join(webgpu, "WebGPUGlobeSurfaceTileBlocksUB.ts"),
+    ],
     stubSources: {
       "../../Core/TideModel.js":
         "export default { equilibriumHeight() { globalThis.__tideModelCalls = (globalThis.__tideModelCalls ?? 0) + 1; return 0.5; } };",

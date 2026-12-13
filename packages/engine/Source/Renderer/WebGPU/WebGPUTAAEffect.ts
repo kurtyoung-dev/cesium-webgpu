@@ -15,10 +15,14 @@
  * @module WebGPUTAAEffect
  */
 
-import type { PostProcessEffect } from "./WebGPUPostProcessEffects.js";
+import {
+  createRenderPipelinePreferAsync,
+  type PostProcessEffect,
+} from "./WebGPUPostProcessEffects.js";
 import type { DebugStatsObject } from "../GraphicsContext.js";
 
 import TAASource from "../../Shaders/WebGPU/PostProcess/TAA.js";
+import { isDeviceReverseZ } from "./WebGPUDeviceInvalidationBus.js";
 import {
   makeBindGroupLayout,
   uniformBuffer,
@@ -36,6 +40,7 @@ import {
   ignJitter,
   applyProjectionJitterToScratch,
 } from "./WebGPUTAAMath.js";
+import { WebGPUTSRCompute } from "./WebGPUTSRCompute.js";
 
 export { _invertMatrix4, halton, ignJitter, applyProjectionJitterToScratch };
 
@@ -50,7 +55,7 @@ export { _invertMatrix4, halton, ignJitter, applyProjectionJitterToScratch };
 //   offset  96: previousVpRte      mat4x4<f32> (64B)  — reprojects previous eye-relative → previous NDC
 //   offset 160: inverseCurrentVpRte mat4x4<f32>(64B)  — CPU-precomputed once/frame so the shader skips per-pixel inverse
 //   offset 224: cameraDelta        vec3<f32>   (12B)  — currentCameraWC - previousCameraWC, FP64 on CPU
-//   offset 236: _pad1              f32         (4B)
+//   offset 236: reactiveStrength   f32         (4B)   — specular / translucency / contrast reactive mask weight
 // Padded to 256 for UBO minimum binding alignment.
 const TAA_PARAMS_BYTES = 256;
 const TAA_PARAMS_FLOATS = TAA_PARAMS_BYTES / 4;
@@ -58,9 +63,14 @@ const TAA_PARAMS_FLOATS = TAA_PARAMS_BYTES / 4;
 export class WebGPUTAAEffect implements PostProcessEffect {
   readonly name = "TAA";
   enabled = false;
+  tsrEnabled = false;
+  sharpness = 0.25;
+  reactiveStrength = 0.35;
 
   private _device: GPUDevice | null = null;
+  private _tsrCompute: WebGPUTSRCompute | null = null;
   private _pipeline: GPURenderPipeline | null = null;
+  private _pipelineEpoch = 0;
   private _bindGroupLayout: GPUBindGroupLayout | null = null;
   // A 1×1 zero-RG placeholder for the motion texture binding, used when no
   // per-pixel velocity is available because the model velocity pass is
@@ -105,6 +115,10 @@ export class WebGPUTAAEffect implements PostProcessEffect {
   private _inverseCurrentVpRte = new Float64Array(16);
   private _cameraDelta: [number, number, number] = [0, 0, 0];
   private _motionVectorsValid = false;
+  private _logDepthEnabled = false;
+  private _depthModeOverride: number | null = null;
+  private _frustumNear = 0.1;
+  private _frustumFar = 1.0e8;
 
   // History ping-pong. Phase tracking is delegated to WebGPUParityManager,
   // which owns the "current read / current write" decision for every history
@@ -204,7 +218,7 @@ export class WebGPUTAAEffect implements PostProcessEffect {
     this._bindGroupLayout = makeBindGroupLayout(device, "TAA_BGL", [
       texture(0, Stage.FRAGMENT),
       texture(1, Stage.FRAGMENT),
-      texture(2, Stage.FRAGMENT, { sampleType: "depth" }),
+      texture(2, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
       sampler(3, Stage.FRAGMENT),
       uniformBuffer(4, Stage.FRAGMENT),
       texture(5, Stage.FRAGMENT),
@@ -223,22 +237,32 @@ export class WebGPUTAAEffect implements PostProcessEffect {
       code: TAASource,
     });
 
-    this._pipeline = device.createRenderPipeline({
-      label: "TAA_Pipeline",
-      layout: device.createPipelineLayout({
-        bindGroupLayouts: [this._bindGroupLayout],
-      }),
-      vertex: {
-        module: shaderModule,
-        entryPoint: "vertexMain",
+    const epoch = ++this._pipelineEpoch;
+    this._pipeline = null;
+    createRenderPipelinePreferAsync(
+      device,
+      {
+        label: "TAA_Pipeline",
+        layout: device.createPipelineLayout({
+          bindGroupLayouts: [this._bindGroupLayout],
+        }),
+        vertex: {
+          module: shaderModule,
+          entryPoint: "vertexMain",
+        },
+        fragment: {
+          module: shaderModule,
+          entryPoint: "fragmentMain",
+          targets: [{ format }],
+        },
+        primitive: { topology: "triangle-list" },
       },
-      fragment: {
-        module: shaderModule,
-        entryPoint: "fragmentMain",
-        targets: [{ format }],
+      (p) => {
+        if (this._pipelineEpoch === epoch) {
+          this._pipeline = p;
+        }
       },
-      primitive: { topology: "triangle-list" },
-    });
+    );
 
     this._allocateHistoryTextures(width, height, format);
 
@@ -283,6 +307,10 @@ export class WebGPUTAAEffect implements PostProcessEffect {
     this._gBufferPlaceholderView = gBufferPlaceholderTex.createView();
   }
 
+  get tsrCompute(): WebGPUTSRCompute | null {
+    return this._tsrCompute;
+  }
+
   resize(width: number, height: number): void {
     if (width === this._width && height === this._height) {
       return;
@@ -292,6 +320,9 @@ export class WebGPUTAAEffect implements PostProcessEffect {
     // `_allocateHistoryTextures` also sets `_skipNextBlend = true` so the
     // next execute() returns the source view without blending stale history.
     this._allocateHistoryTextures(width, height, this._format);
+    if (this._tsrCompute && this._device) {
+      this._tsrCompute.initialize(this._device, width, height);
+    }
   }
 
   /**
@@ -304,6 +335,7 @@ export class WebGPUTAAEffect implements PostProcessEffect {
    */
   resetHistory(): void {
     this._skipNextBlend = true;
+    this._tsrCompute?.resetHistory();
   }
 
   execute(
@@ -364,17 +396,37 @@ export class WebGPUTAAEffect implements PostProcessEffect {
     u32View[6] = this._motionVectorsValid ? 1 : 0;
     u32View[7] = 0;
     // currentVpRte (offset 32, floats 8..23).
-    for (let i = 0; i < 16; i++) p[8 + i] = this._currentVpRte[i];
+    for (let i = 0; i < 16; i++) {
+      p[8 + i] = this._currentVpRte[i];
+    }
     // previousVpRte (offset 96, floats 24..39).
-    for (let i = 0; i < 16; i++) p[24 + i] = this._previousVpRte[i];
+    for (let i = 0; i < 16; i++) {
+      p[24 + i] = this._previousVpRte[i];
+    }
     // inverseCurrentVpRte (offset 160, floats 40..55).
-    for (let i = 0; i < 16; i++) p[40 + i] = this._inverseCurrentVpRte[i];
+    for (let i = 0; i < 16; i++) {
+      p[40 + i] = this._inverseCurrentVpRte[i];
+    }
     // cameraDelta (offset 224, floats 56..58 + pad at 59).
     p[56] = this._cameraDelta[0];
     p[57] = this._cameraDelta[1];
     p[58] = this._cameraDelta[2];
-    p[59] = 0;
-    // Remaining slots up to TAA_PARAMS_FLOATS are padding — leave zeroed.
+    p[59] = this.reactiveStrength;
+    // logDepthParams (offset 240, floats 60..63).
+    const logActive =
+      this._logDepthEnabled &&
+      this._frustumFar > this._frustumNear &&
+      this._frustumNear > 0;
+    const depthMode =
+      this._depthModeOverride ??
+      (logActive ? 1.0 : isDeviceReverseZ(this._device) === true ? 2.0 : 0.0);
+    p[60] = depthMode;
+    p[61] = this._frustumNear;
+    p[62] = this._frustumFar;
+    p[63] =
+      depthMode > 0.5 && depthMode < 1.5
+        ? Math.log2(this._frustumFar - this._frustumNear + 1.0)
+        : 0.0;
     this._device.queue.writeBuffer(this._paramsBuffer, 0, p);
 
     // Use a dummy depth view if none provided.
@@ -383,6 +435,49 @@ export class WebGPUTAAEffect implements PostProcessEffect {
     if (!depthView) {
       // Can't run without depth — pass through. Parity already advanced.
       return sourceView;
+    }
+
+    if (this.tsrEnabled === true) {
+      if (!this._tsrCompute) {
+        this._tsrCompute = new WebGPUTSRCompute();
+      }
+      if (
+        !this._tsrCompute.isReady ||
+        this._tsrCompute.width !== this._width ||
+        this._tsrCompute.height !== this._height
+      ) {
+        this._tsrCompute.initialize(this._device, this._width, this._height);
+      }
+      const writeSlot = this._parityManager.frameIndex & 1;
+      const tsrOut = this._tsrCompute.execute(
+        encoder,
+        sourceView,
+        historyReadView,
+        depthView,
+        motionView,
+        {
+          blendWeight: this.blendWeight,
+          historyValid: this._motionVectorsValid,
+          jitterUvX: this.resolveJitterUvX,
+          jitterUvY: this.resolveJitterUvY,
+          sharpness: this.sharpness,
+          reactiveStrength: this.reactiveStrength,
+          depthMode,
+          near: this._frustumNear,
+          far: this._frustumFar,
+          cameraDelta: this._cameraDelta,
+          previousVpRte: this._previousVpRte,
+          inverseCurrentVpRte: this._inverseCurrentVpRte,
+          historyWriteTexture: this._historyTextures[writeSlot],
+          historyFormat: this._format,
+        },
+      );
+      if (tsrOut !== null) {
+        //>>includeStart('debug', pragmas.debug);
+        this._resolveCount++;
+        //>>includeEnd('debug');
+        return tsrOut;
+      }
     }
 
     // Build bind group. Binding 5 is the per-pixel motion-vector texture,
@@ -499,6 +594,29 @@ export class WebGPUTAAEffect implements PostProcessEffect {
   }
 
   /**
+   * Supply the overall camera frustum bracket and renderer-wide logarithmic
+   * depth state so depth-based reprojection reverses logarithmic depth before
+   * multiplying by `inverseCurrentVpRte`.
+   */
+  setLogDepth(
+    logDepthEnabled: boolean | number,
+    near: number,
+    far: number,
+  ): void {
+    if (typeof logDepthEnabled === "number") {
+      this._depthModeOverride = logDepthEnabled;
+      this._logDepthEnabled = logDepthEnabled > 0.5 && logDepthEnabled < 1.5;
+    } else {
+      this._depthModeOverride = null;
+      this._logDepthEnabled = logDepthEnabled;
+    }
+    if (Number.isFinite(near) && Number.isFinite(far) && far > near) {
+      this._frustumNear = near;
+      this._frustumFar = far;
+    }
+  }
+
+  /**
    * Compute jitter offset for the current frame.
    *
    * Uses interleaved gradient noise rather than Halton 2/3, for the temporal
@@ -569,6 +687,9 @@ export class WebGPUTAAEffect implements PostProcessEffect {
   }
 
   destroy(): void {
+    this._pipelineEpoch++;
+    this._tsrCompute?.destroy();
+    this._tsrCompute = null;
     for (let i = 0; i < 2; i++) {
       if (this._historyTextures[i]) {
         this._historyTextures[i]!.destroy();
@@ -592,7 +713,9 @@ export class WebGPUTAAEffect implements PostProcessEffect {
     height: number,
     format: GPUTextureFormat,
   ): void {
-    if (!this._device) return;
+    if (!this._device) {
+      return;
+    }
     for (let i = 0; i < 2; i++) {
       if (this._historyTextures[i]) {
         this._historyTextures[i]!.destroy();
@@ -602,7 +725,9 @@ export class WebGPUTAAEffect implements PostProcessEffect {
         size: { width, height },
         format,
         usage:
-          GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+          GPUTextureUsage.RENDER_ATTACHMENT |
+          GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.COPY_DST,
       });
       this._historyViews[i] = this._historyTextures[i]!.createView({
         label: `TAA_History_${i}_View`,

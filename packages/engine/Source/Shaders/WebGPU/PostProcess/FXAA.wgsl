@@ -13,6 +13,10 @@
 // hdrMode == 0 (the default) the math is bit-for-bit the historical
 // SDR path.
 
+//>>ifdef SHADER_F16
+enable f16;
+//>>endif
+
 struct VertexOutput {
   @builtin(position) position: vec4<f32>,
   @location(0) uv: vec2<f32>,
@@ -45,6 +49,73 @@ fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
   return output;
 }
 
+//>>ifdef SHADER_F16
+fn luminance16(color: vec3<f16>) -> f16 {
+  var c = color;
+  if (params.hdrMode > 0.5) {
+    let cf = max(vec3<f32>(color), vec3<f32>(0.0));
+    c = vec3<f16>(cf / (1.0 + cf));
+  }
+  return dot(c, vec3<f16>(0.299h, 0.587h, 0.114h));
+}
+
+@fragment
+fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
+  let uv = input.uv;
+  let ts = params.texelSize;
+
+  let rgbNW = vec3<f16>(textureSample(inputTexture, inputSampler, uv + vec2<f32>(-ts.x, -ts.y)).rgb);
+  let rgbNE = vec3<f16>(textureSample(inputTexture, inputSampler, uv + vec2<f32>( ts.x, -ts.y)).rgb);
+  let rgbSW = vec3<f16>(textureSample(inputTexture, inputSampler, uv + vec2<f32>(-ts.x,  ts.y)).rgb);
+  let rgbSE = vec3<f16>(textureSample(inputTexture, inputSampler, uv + vec2<f32>( ts.x,  ts.y)).rgb);
+  let rgbM  = vec3<f16>(textureSample(inputTexture, inputSampler, uv).rgb);
+
+  let lumNW = luminance16(rgbNW);
+  let lumNE = luminance16(rgbNE);
+  let lumSW = luminance16(rgbSW);
+  let lumSE = luminance16(rgbSE);
+  let lumM  = luminance16(rgbM);
+
+  let lumMin = min(lumM, min(min(lumNW, lumNE), min(lumSW, lumSE)));
+  let lumMax = max(lumM, max(max(lumNW, lumNE), max(lumSW, lumSE)));
+
+  let lNW = f32(lumNW);
+  let lNE = f32(lumNE);
+  let lSW = f32(lumSW);
+  let lSE = f32(lumSE);
+
+  var dir: vec2<f32>;
+  dir.x = -((lNW + lNE) - (lSW + lSE));
+  dir.y =  ((lNW + lSW) - (lNE + lSE));
+
+  let dirReduce = max(
+    (lNW + lNE + lSW + lSE) * 0.25 * FXAA_REDUCE_MUL,
+    FXAA_REDUCE_MIN
+  );
+  let rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+  dir = clamp(dir * rcpDirMin, vec2<f32>(-FXAA_SPAN_MAX), vec2<f32>(FXAA_SPAN_MAX)) * ts;
+
+  let rgbA = 0.5h * (
+    vec3<f16>(textureSample(inputTexture, inputSampler, uv + dir * (1.0 / 3.0 - 0.5)).rgb) +
+    vec3<f16>(textureSample(inputTexture, inputSampler, uv + dir * (2.0 / 3.0 - 0.5)).rgb)
+  );
+  let rgbB = rgbA * 0.5h + 0.25h * (
+    vec3<f16>(textureSample(inputTexture, inputSampler, uv + dir * -0.5).rgb) +
+    vec3<f16>(textureSample(inputTexture, inputSampler, uv + dir *  0.5).rgb)
+  );
+
+  let lumB = luminance16(rgbB);
+
+  var finalColor: vec3<f16>;
+  if (lumB < lumMin || lumB > lumMax) {
+    finalColor = rgbA;
+  } else {
+    finalColor = rgbB;
+  }
+
+  return vec4<f32>(vec3<f32>(finalColor), 1.0);
+}
+//>>else
 // Edge-detection luminance. In HDR mode the color is Reinhard-compressed
 // first so the SDR-tuned thresholds below see a bounded [0, 1) signal;
 // in SDR mode (hdrMode == 0) this is the historical plain luma dot.
@@ -112,3 +183,4 @@ fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
 
   return vec4<f32>(finalColor, 1.0);
 }
+//>>endif

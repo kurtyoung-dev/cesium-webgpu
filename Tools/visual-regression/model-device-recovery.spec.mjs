@@ -26,11 +26,45 @@ const featureIdPath = resolve(
   "Renderer/WebGPU/WebGPUModelFeatureId.js",
 );
 
-const readSource = async (relative) =>
-  (await readFile(resolve(engineRoot, relative), "utf8")).replace(
-    /\r\n/g,
-    "\n",
+const MODEL_RENDERER_FAMILY = [
+  "Renderer/WebGPU/WebGPUModelTypes.ts",
+  "Renderer/WebGPU/WebGPUModelStageTypesAndConstants.ts",
+  "Renderer/WebGPU/WebGPUModelCacheCleanup.ts",
+  "Renderer/WebGPU/WebGPUModelShadowAndCaptureHelpers.ts",
+  "Renderer/WebGPU/WebGPUModelCameraAndCapturePack.ts",
+  "Renderer/WebGPU/WebGPUModelLightUniformPack.ts",
+  "Renderer/WebGPU/WebGPUModelMaterialAndLightPack.ts",
+  "Renderer/WebGPU/WebGPUModelBuffersAndCustomShaders.ts",
+  "Renderer/WebGPU/WebGPUModelPrimitiveCacheBuilder.ts",
+  "Renderer/WebGPU/WebGPUModelIBLAndInstanceBindGroups.ts",
+  "Renderer/WebGPU/WebGPUModelMaterialTextures.ts",
+  "Renderer/WebGPU/WebGPUModelFrameSetup.ts",
+  "Renderer/WebGPU/WebGPUModelNodeSetup.ts",
+  "Renderer/WebGPU/WebGPUModelPrimitiveResourcePrep.ts",
+  "Renderer/WebGPU/WebGPUModelPrimitiveColorAndPick.ts",
+  "Renderer/WebGPU/WebGPUModelPrimitiveDerivedAndEdges.ts",
+  "Renderer/WebGPU/WebGPUModelRenderer.ts",
+];
+const MODEL_PIPELINE_CACHE_FAMILY = [
+  "Renderer/WebGPU/WebGPUModelMaterialBGLAndSamplers.ts",
+  "Renderer/WebGPU/WebGPUModelVertexAndColorBuilders.ts",
+  "Renderer/WebGPU/WebGPUModelDerivedPipelineBuilders.ts",
+  "Renderer/WebGPU/WebGPUModelShaderComposition.ts",
+  "Renderer/WebGPU/WebGPUModelVariantStateAndGetters.ts",
+  "Renderer/WebGPU/WebGPUModelPipelineCache.ts",
+];
+const readSource = async (relative) => {
+  const list =
+    relative === "Renderer/WebGPU/WebGPUModelRenderer.ts"
+      ? MODEL_RENDERER_FAMILY
+      : relative === "Renderer/WebGPU/WebGPUModelPipelineCache.ts"
+        ? MODEL_PIPELINE_CACHE_FAMILY
+        : [relative];
+  const parts = await Promise.all(
+    list.map((p) => readFile(resolve(engineRoot, p), "utf8")),
   );
+  return parts.join("\n").replace(/\r\n/g, "\n");
+};
 
 // The model renderer and the model pipeline cache are each a host file plus
 // companion files, read here as one text each.
@@ -412,7 +446,10 @@ test("pipeline teardown detaches its lease even when the drain throws", () => {
 });
 
 test("ordinary update validates ownership only after admission", () => {
-  const update = functionSlice(rendererSource, "updateWebGPUModel");
+  const update =
+    functionSlice(rendererSource, "updateWebGPUModel") +
+    "\n" +
+    functionSlice(rendererSource, "setupWebGPUModelFrame");
   const rejection = update.indexOf(
     "preparationDecision.demand === WebGPUModelPreparationDemand.REJECTED",
   );
@@ -454,7 +491,10 @@ test("tile and standalone preparation retain their distinct admission paths", ()
 
   // Tile-owned models skip standalone prewarm, then reach the same ownership
   // check through their normal visible update path.
-  const update = functionSlice(rendererSource, "updateWebGPUModel");
+  const update =
+    functionSlice(rendererSource, "updateWebGPUModel") +
+    "\n" +
+    functionSlice(rendererSource, "setupWebGPUModelFrame");
   assert.match(
     update,
     /disposeStaleWebGPUModelCache\(model, device, resourceGeneration\)/,

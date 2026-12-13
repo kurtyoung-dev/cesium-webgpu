@@ -232,7 +232,8 @@ const TONEMAPPER_TO_MODE = Object.freeze([
   ["FILMIC", 2],
   ["MODIFIED_REINHARD", 3],
   ["PBR_NEUTRAL", 4],
-  ["AGX", 4],
+  ["AGX", 5],
+  ["UNKNOWN_OP", 4],
   ["reinhard", 4],
   [undefined, 4],
 ]);

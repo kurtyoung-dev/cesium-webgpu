@@ -1636,7 +1636,22 @@ async function initWorker(parameters, transferableObjects) {
   // Require and compile WebAssembly module, or use fallback if not supported
   const wasmConfig = parameters.webAssemblyConfig;
   if (defined(wasmConfig) && defined(wasmConfig.wasmBinaryFile)) {
-    draco = await dracoModule(wasmConfig);
+    if (defined(wasmConfig.wasmModule)) {
+      const moduleConfig = {
+        ...wasmConfig,
+        instantiateWasm(imports, successCallback) {
+          WebAssembly.instantiate(wasmConfig.wasmModule, imports).then(
+            function (instance) {
+              successCallback(instance, wasmConfig.wasmModule);
+            },
+          );
+          return {};
+        },
+      };
+      draco = await dracoModule(moduleConfig);
+    } else {
+      draco = await dracoModule(wasmConfig);
+    }
   } else {
     draco = await dracoModule();
   }

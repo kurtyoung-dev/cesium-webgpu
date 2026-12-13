@@ -58,6 +58,10 @@ import {
 import { ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
+import {
+  getSceneFarDepth,
+  resolveSceneDepthStencil,
+} from "./WebGPUDepthConfig.js";
 
 // Per-device shader module cache so two Sun / Moon instances on the same
 // `GPUDevice` share one compiled `GPUShaderModule`.
@@ -77,6 +81,8 @@ function getEnvShaderModuleCache(device) {
 // The sun's WGSL lives at module scope rather than inside the per-update
 // block so the module cache can dedupe it by source id across instances.
 const SUN_SHADER_WGSL = `
+override OVR_FAR_DEPTH_NDC: f32 = 1.0;
+
 struct Uniforms {
   mvpRTE: mat4x4<f32>,
   encodedCameraHigh: vec3<f32>, _p0: f32,
@@ -126,7 +132,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
   // Setting clip-z = clip-w maps to NDC z = 1.0, i.e. the far plane, so the
   // "less-equal" depth compare still allows the sun to render against any
   // previously-cleared depth value.
-  o.pos = vec4f(cp.x, cp.y, cp.w, cp.w);
+  o.pos = vec4f(cp.x, cp.y, cp.w * OVR_FAR_DEPTH_NDC, cp.w);
   o.uv = dir * 0.5 + 0.5; return o;
 }
 
@@ -175,7 +181,7 @@ struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
  * shape for the fallback path (no central cache available).
  * @private
  */
-function _envDescriptorToGPU(d) {
+function _envDescriptorToGPU(d, device) {
   return {
     label: d.name,
     layout: d.layout ?? "auto",
@@ -183,16 +189,18 @@ function _envDescriptorToGPU(d) {
       module: d.vertex.module,
       entryPoint: d.vertex.entryPoint,
       buffers: d.vertex.buffers,
+      ...(d.vertex.constants ? { constants: d.vertex.constants } : {}),
     },
     fragment: d.fragment
       ? {
           module: d.fragment.module,
           entryPoint: d.fragment.entryPoint,
           targets: d.fragment.targets,
+          ...(d.fragment.constants ? { constants: d.fragment.constants } : {}),
         }
       : undefined,
     primitive: d.primitive,
-    depthStencil: d.depthStencil,
+    depthStencil: resolveSceneDepthStencil(device, d.depthStencil),
     multisample: d.multisample,
   };
 }
@@ -231,8 +239,25 @@ function tryResolveEnvPipeline(device, pipelineCache, entry) {
     }
     return null;
   }
+  if (typeof device.createRenderPipelineAsync === "function") {
+    if (!entry.pending) {
+      entry.pending = true;
+      device
+        .createRenderPipelineAsync(
+          _envDescriptorToGPU(entry.descriptor, device),
+        )
+        .then((p) => {
+          entry.pipeline = p;
+          entry.pending = false;
+        })
+        .catch(() => {
+          entry.pending = false;
+        });
+    }
+    return null;
+  }
   entry.pipeline = device.createRenderPipeline(
-    _envDescriptorToGPU(entry.descriptor),
+    _envDescriptorToGPU(entry.descriptor, device),
   );
   entry.pending = false;
   return entry.pipeline;
@@ -293,9 +318,27 @@ function tryResolvePhysicalMoonPipeline(device, pipelineCache, entry) {
     return null;
   }
 
+  if (typeof device.createRenderPipelineAsync === "function") {
+    if (!entry.pending) {
+      entry.pending = true;
+      device
+        .createRenderPipelineAsync(
+          _envDescriptorToGPU(entry.descriptor, device),
+        )
+        .then((pipeline) => {
+          if (entry.failed !== true) {
+            entry.pipeline = pipeline;
+            entry.pending = false;
+          }
+        })
+        .catch(fail);
+    }
+    return null;
+  }
+
   try {
     entry.pipeline = device.createRenderPipeline(
-      _envDescriptorToGPU(entry.descriptor),
+      _envDescriptorToGPU(entry.descriptor, device),
     );
     entry.pending = false;
     return entry.pipeline;
@@ -832,6 +875,9 @@ function updateWebGPUSun(sun, frameState) {
       vertex: {
         module: shaderModule,
         entryPoint: "vs",
+        constants: {
+          OVR_FAR_DEPTH_NDC: getSceneFarDepth(device),
+        },
         buffers: [
           {
             arrayStride: 8,
@@ -992,12 +1038,16 @@ function buildMoonPipelineResources(device, format, depthFormat, sampleCount) {
   // tangent-space normal map.
   const bgl = createEllipsoidBindGroupLayout(device, { normalTexture: true });
 
+  const farDepthNdc = getSceneFarDepth(device);
   const descriptor = {
     name: `Moon pipeline [${format}/${depthFormat}]`,
     layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
     vertex: {
       module: mod,
       entryPoint: "vs",
+      constants: {
+        OVR_FAR_DEPTH_NDC: farDepthNdc,
+      },
       // Bounding cube vertex layout: 12 bytes per vertex, 8 vertices,
       // 36 indices.
       buffers: [
@@ -1012,6 +1062,9 @@ function buildMoonPipelineResources(device, format, depthFormat, sampleCount) {
     fragment: {
       module: mod,
       entryPoint: "fs",
+      constants: {
+        OVR_FAR_DEPTH_NDC: farDepthNdc,
+      },
       // Scene-framebuffer target, with an overwrite blend
       // (1 x src + 0 x dst) for the bounding-cube ray-march pass.
       targets: makeSceneFBTargets(format, {
@@ -1095,6 +1148,9 @@ function buildPhysicalMoonPipelineResources(
     fragment: {
       module: mod,
       entryPoint: "fsPhysical",
+      constants: {
+        OVR_FAR_DEPTH_NDC: getSceneFarDepth(device),
+      },
       targets: makeSceneFBTargets(format),
     },
     // Analytic intersection discards miss lanes. Disabling face culling also

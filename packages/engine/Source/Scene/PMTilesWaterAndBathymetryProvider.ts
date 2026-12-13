@@ -1,6 +1,6 @@
 /**
  * On-demand quadtree streaming provider (`Z8-Z14`) for hydrography and
- * bathymetry tiles.
+ * bathymetry tiles backed by `PMTilesHydroArchive` or a custom tile fetcher.
  *
  * @module Scene/PMTilesWaterAndBathymetryProvider
  */
@@ -8,6 +8,11 @@
 import { wmtsCoordAtLonLat, wmtsTileRectangle } from "./BathymetryTensorMap.js";
 import { LakeWaterClassificationProvider } from "./LakeWaterClassificationProvider.js";
 import { DEFAULT_EXPANDED_SIZE } from "./RiverWaterClassificationProvider.js";
+import {
+  PMTilesHydroArchive,
+  type PMTilesHydroArchiveOptions,
+} from "./PMTilesHydroArchive.js";
+import WasmHydroBridge from "./WasmHydroBridge.js";
 import type {
   GeographicRectangle,
   WaterClassificationProvider,
@@ -30,9 +35,11 @@ export interface PMTilesHydrographyTileEntry {
  * and bathymetry tiles (`.pmtiles` / HTTP Range / tile URL templates), with bounded
  * LRU caching, asynchronous tile prefetching, and automatic parent-tile CLOD upsampling.
  *
- * @experimental No runtime consumer yet: `Globe` never constructs it, and no
- * hosted PMTiles hydrography archive exists. Only specs exercise it. It is
- * scaffolding; the API may change or move out of the barrel.
+ * Wired at runtime through {@link PMTilesHydroArchive} when `Globe.hydroClipmapUrl`
+ * is configured, feeding {@link ToroidalHydroClipmap} and tile water-mask
+ * augmentation.
+ *
+ * @experimental The streaming archive schema and options may evolve.
  */
 export class PMTilesWaterAndBathymetryProvider implements WaterClassificationProvider {
   private _tileSize: number;
@@ -40,6 +47,8 @@ export class PMTilesWaterAndBathymetryProvider implements WaterClassificationPro
   private _minStreamingLevel: number;
   private _maxStreamingLevel: number;
   private _tileCache = new Map<string, PMTilesHydrographyTileEntry>();
+  private _archive?: PMTilesHydroArchive;
+  private _onTileLoaded?: (entry: PMTilesHydrographyTileEntry) => void;
   private _tileFetcher?: (
     level: number,
     x: number,
@@ -59,6 +68,8 @@ export class PMTilesWaterAndBathymetryProvider implements WaterClassificationPro
     maxCachedTiles?: number;
     minStreamingLevel?: number;
     maxStreamingLevel?: number;
+    archive?: PMTilesHydroArchive;
+    onTileLoaded?: (entry: PMTilesHydrographyTileEntry) => void;
     fallbackProvider?: WaterClassificationProvider;
     tileFetcher?: (
       level: number,
@@ -75,8 +86,87 @@ export class PMTilesWaterAndBathymetryProvider implements WaterClassificationPro
     this._maxCachedTiles = Math.max(8, options?.maxCachedTiles ?? 128);
     this._minStreamingLevel = options?.minStreamingLevel ?? 8;
     this._maxStreamingLevel = options?.maxStreamingLevel ?? 14;
+    this._archive = options?.archive;
+    this._onTileLoaded = options?.onTileLoaded;
     this._fallbackProvider = options?.fallbackProvider;
-    this._tileFetcher = options?.tileFetcher;
+    this._tileFetcher =
+      options?.tileFetcher ??
+      (options?.archive
+        ? (level: number, x: number, y: number) => {
+            const archive = options.archive!;
+            const squareLimit = Math.pow(2, level);
+            const primary =
+              x < squareLimit
+                ? archive.getTileZxy(level, x, y)
+                : Promise.resolve(null);
+            return primary.then((bytes) => {
+              if (bytes) {
+                return bytes;
+              }
+              return archive
+                .getTileZxy(level + 1, x, y)
+                .then((alt) => alt ?? undefined);
+            });
+          }
+        : undefined);
+  }
+
+  static fromArchive(
+    archive: PMTilesHydroArchive,
+    options?: {
+      tileSize?: number;
+      maxCachedTiles?: number;
+      minStreamingLevel?: number;
+      maxStreamingLevel?: number;
+      onTileLoaded?: (entry: PMTilesHydrographyTileEntry) => void;
+      fallbackProvider?: WaterClassificationProvider;
+    },
+  ): PMTilesWaterAndBathymetryProvider {
+    return new PMTilesWaterAndBathymetryProvider({
+      ...options,
+      archive,
+    });
+  }
+
+  static fromUrl(
+    url: string,
+    options?: PMTilesHydroArchiveOptions & {
+      tileSize?: number;
+      maxCachedTiles?: number;
+      minStreamingLevel?: number;
+      maxStreamingLevel?: number;
+      onTileLoaded?: (entry: PMTilesHydrographyTileEntry) => void;
+      fallbackProvider?: WaterClassificationProvider;
+    },
+  ): PMTilesWaterAndBathymetryProvider {
+    const archive = new PMTilesHydroArchive({
+      ...options,
+      url,
+    });
+    return PMTilesWaterAndBathymetryProvider.fromArchive(archive, options);
+  }
+
+  get archive(): PMTilesHydroArchive | undefined {
+    return this._archive;
+  }
+
+  get wasmBridge(): WasmHydroBridge {
+    let bridge = (this as { _wasmBridge?: WasmHydroBridge })._wasmBridge;
+    if (!bridge) {
+      bridge = new WasmHydroBridge();
+      (this as { _wasmBridge?: WasmHydroBridge })._wasmBridge = bridge;
+    }
+    return bridge;
+  }
+
+  loadWasm(glueUrl?: string): Promise<boolean> {
+    return this.wasmBridge.loadWasm(glueUrl);
+  }
+
+  setOnTileLoaded(
+    listener: ((entry: PMTilesHydrographyTileEntry) => void) | undefined,
+  ): void {
+    this._onTileLoaded = listener;
   }
 
   get ready(): boolean {
@@ -168,6 +258,7 @@ export class PMTilesWaterAndBathymetryProvider implements WaterClassificationPro
       rgbaHydroData,
       upsampledFromParent: false,
     };
+    this._onTileLoaded?.(entry);
     this._epoch++;
     return this._cacheSet(`L${level}_X${x}_Y${y}`, entry);
   }
@@ -175,7 +266,7 @@ export class PMTilesWaterAndBathymetryProvider implements WaterClassificationPro
   /**
    * Asynchronously prefetches a quadtree tile `(level, x, y)` into the LRU cache.
    */
-  async prefetchTile(
+  prefetchTile(
     x: number,
     y: number,
     level: number,
@@ -185,17 +276,23 @@ export class PMTilesWaterAndBathymetryProvider implements WaterClassificationPro
     if (hit !== undefined) {
       this._tileCache.delete(key);
       this._tileCache.set(key, hit);
-      return hit;
+      return Promise.resolve(hit);
     }
-    if (!this._tileFetcher) {
-      return undefined;
+    const tileFetcher = this._tileFetcher;
+    if (!tileFetcher) {
+      return Promise.resolve(undefined);
     }
     const rect = wmtsTileRectangle(x, y, level);
-    const payload = await this._tileFetcher(level, x, y, rect);
-    if (!payload) {
-      return undefined;
+    try {
+      return Promise.resolve(tileFetcher(level, x, y, rect)).then((payload) => {
+        if (!payload) {
+          return undefined;
+        }
+        return this.putTile(level, x, y, payload);
+      });
+    } catch (error) {
+      return Promise.reject(error);
     }
-    return this.putTile(level, x, y, payload);
   }
 
   /**
@@ -352,6 +449,77 @@ export class PMTilesWaterAndBathymetryProvider implements WaterClassificationPro
       rectangle,
       expandedSize,
     );
+  }
+
+  /**
+   * Computes quantized bathymetric depth + central-difference slope + shallow
+   * hazard RGBA8 pixels, using the WASM SIMD `bathymetry_central_diff_slope`
+   * kernel when ready and falling back to an identical scalar JS pass.
+   */
+  computeBathymetrySlopeRgba(
+    depthsMeters: Float32Array,
+    width: number,
+    height: number,
+    sxMeters: number,
+    latMeters: number,
+  ): Uint8Array {
+    const nPx = width * height;
+    if (width <= 0 || height <= 0 || depthsMeters.length < nPx) {
+      return new Uint8Array(Math.max(0, nPx) * 4);
+    }
+    const clampedSx = Math.max(1.0, sxMeters);
+    const clampedLat = Math.max(1.0, latMeters);
+    if (this.wasmBridge.wasmReady) {
+      const wasmOut = this.wasmBridge.computeBathymetrySlope(
+        depthsMeters,
+        width,
+        height,
+        clampedSx,
+        clampedLat,
+      );
+      if (wasmOut) {
+        return wasmOut;
+      }
+    }
+    const out = new Uint8Array(nPx * 4);
+    const lastX = width - 1;
+    const lastY = height - 1;
+    for (let y = 0; y < height; y++) {
+      const yp = y > 0 ? y - 1 : 0;
+      const yn = y < lastY ? y + 1 : lastY;
+      const denomY = Math.max(clampedLat, (yn - yp) * clampedLat);
+      const rowOff = y * width;
+      for (let x = 0; x < width; x++) {
+        const xp = x > 0 ? x - 1 : 0;
+        const xn = x < lastX ? x + 1 : lastX;
+        const idx = rowOff + x;
+        const d = depthsMeters[idx];
+        const q = Math.max(0, Math.min(65535, Math.round(d * 5.0)));
+        const denomX = Math.max(clampedSx, (xn - xp) * clampedSx);
+        const gx =
+          (depthsMeters[rowOff + xn] - depthsMeters[rowOff + xp]) / denomX;
+        const gy =
+          (depthsMeters[yn * width + x] - depthsMeters[yp * width + x]) /
+          denomY;
+        const slp = Math.min(1.0, Math.hypot(gx, gy));
+        const haz =
+          d > 0.05 && d < 15.0
+            ? Math.max(
+                0,
+                Math.min(
+                  255,
+                  Math.round(((1.0 - d / 15.0) * 0.8 + slp * 0.35) * 255.0),
+                ),
+              )
+            : 0;
+        const o = idx * 4;
+        out[o] = (q >> 8) & 255;
+        out[o + 1] = q & 255;
+        out[o + 2] = Math.max(0, Math.min(255, Math.round(slp * 255.0)));
+        out[o + 3] = haz;
+      }
+    }
+    return out;
   }
 }
 

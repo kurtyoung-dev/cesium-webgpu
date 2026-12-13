@@ -46,6 +46,7 @@ import { chromium } from "playwright";
 import { mkdirSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { decodePng } from "../lib/png-decode.mjs";
 
 const BASE = process.env.PROBE_BASE || "http://localhost:8080";
 const OUT_DIR = join(
@@ -164,11 +165,6 @@ async function runPass(enableF16) {
           const cx = off.getContext("2d");
           cx.drawImage(c, 0, 0);
           resolve({
-            data: Array.from(
-              new Uint8Array(
-                cx.getImageData(0, 0, c.width, c.height).data.buffer,
-              ),
-            ),
             png: off.toDataURL("image/png"),
             w: c.width,
             h: c.height,
@@ -182,7 +178,8 @@ async function runPass(enableF16) {
     for (let i = 0; i < 600 && stable < 5; i++) {
       if (v.imageryLayers.length > 0) v.imageryLayers.removeAll();
       await oncePostRender();
-      stable = scene.globe.tilesLoaded ? stable + 1 : 0;
+      stable =
+        scene.globe.tilesLoaded && scene.renderReady !== false ? stable + 1 : 0;
     }
     await renderFrames(30); // let auto-exposure converge
 
@@ -226,6 +223,11 @@ async function runPass(enableF16) {
   }, enableF16);
 
   await page.close();
+  for (const key of Object.keys(out.captures)) {
+    const cap = out.captures[key];
+    const pngBytes = Buffer.from(cap.png.split(",")[1], "base64");
+    cap.data = decodePng(pngBytes).data;
+  }
   return { ...out, consoleErrors: errors };
 }
 

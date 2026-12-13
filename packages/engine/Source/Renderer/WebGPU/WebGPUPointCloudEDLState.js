@@ -1,3 +1,5 @@
+import { resolveSceneDepthStencil } from "./WebGPUDeviceDepthRegistry.js";
+
 /** WebGL's StencilConstants.CESIUM_3D_TILE_MASK. */
 const POINT_CLOUD_EDL_TILE_STENCIL_MASK = 0x80;
 
@@ -228,7 +230,7 @@ function shouldReleaseWebGPUPointCloudEDLTargets(cache, frameNumber) {
  *
  * @template T
  * @param {function(): T} attempt
- * @param {Object} handlers Callbacks: `report(error)` records the failure and
+ * @param {object} handlers Callbacks: `report(error)` records the failure and
  *   `restore(error)` re-enables the original point draw.
  * @returns {T | false}
  */
@@ -253,14 +255,14 @@ function withWebGPUPointCloudEDLFailOpen(attempt, handlers) {
  *
  * @returns {GPUDepthStencilState}
  */
-function createWebGPUPointCloudEDLCompositeDepthStencilState() {
+function createWebGPUPointCloudEDLCompositeDepthStencilState(device) {
   const stencilFace = {
     compare: "always",
     failOp: "keep",
     depthFailOp: "keep",
     passOp: "replace",
   };
-  return {
+  return resolveSceneDepthStencil(device, {
     format: "depth24plus-stencil8",
     depthWriteEnabled: true,
     depthCompare: "less-equal",
@@ -268,7 +270,7 @@ function createWebGPUPointCloudEDLCompositeDepthStencilState() {
     stencilBack: stencilFace,
     stencilReadMask: POINT_CLOUD_EDL_TILE_STENCIL_MASK,
     stencilWriteMask: POINT_CLOUD_EDL_TILE_STENCIL_MASK,
-  };
+  });
 }
 
 export {

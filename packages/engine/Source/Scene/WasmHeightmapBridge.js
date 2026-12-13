@@ -1,7 +1,13 @@
-import WasmFeatureDetection from "../Core/WasmFeatureDetection.js";
-import { WasmArenaSlot, allocFromSlot } from "./WasmArenaSlots.js";
-import resolveWasmGlueUrl from "./resolveWasmGlueUrl.js";
-// AUDIT_2026_05_02 B.19 / FORK-45 — claim per-bridge arena slot.
+import HeightmapTessellator from "../Core/HeightmapTessellator.js";
+import { WasmArenaSlot, allocFromSlot, freeSlot } from "./WasmArenaSlots.js";
+import {
+  align16,
+  getCesiumWasm,
+  getCesiumWasmMemory,
+  isCesiumWasmReady,
+  isCesiumWasmSimdActive,
+  loadCesiumWasm,
+} from "./WasmLoader.js";
 
 /**
  * JavaScript bridge for WASM-accelerated heightmap tessellation.
@@ -15,29 +21,6 @@ import resolveWasmGlueUrl from "./resolveWasmGlueUrl.js";
  *
  * @private
  */
-
-let _wasmModule = null;
-// __wbg_init's return value (the instance exports object) is the ONLY place the
-// shared WASM linear memory is reachable — the glue does NOT re-export `memory`
-// as a named ESM export, so `_wasmModule.memory` is undefined. (FORK /
-// NEW-WASM-BRIDGE-BUNDLE-LOAD memory-export consistency fix, Batch 274.)
-let _wasmExports = null;
-let _wasmLoading = null;
-let _wasmReady = false;
-let _simdActive = false;
-
-/**
- * Resolve the WASM linear memory regardless of how the glue surfaces it.
- * @private
- * @returns {WebAssembly.Memory|undefined}
- */
-function _wasmMemory() {
-  return (
-    _wasmExports?.memory ??
-    _wasmModule?.__wbindgen_export_0 ??
-    _wasmModule?.memory
-  );
-}
 
 class WasmHeightmapBridge {
   constructor() {
@@ -65,7 +48,7 @@ class WasmHeightmapBridge {
    * @type {boolean}
    */
   get wasmReady() {
-    return _wasmReady;
+    return !this._isDestroyed && isCesiumWasmReady();
   }
 
   /**
@@ -73,48 +56,15 @@ class WasmHeightmapBridge {
    * @type {boolean}
    */
   get simdActive() {
-    return _simdActive;
+    return !this._isDestroyed && isCesiumWasmSimdActive();
   }
 
   /**
    * Load the WASM module asynchronously. Safe to call multiple times.
    * @returns {Promise<boolean>} true if WASM loaded successfully
    */
-  async loadWasm() {
-    if (_wasmReady) {
-      return true;
-    }
-    if (_wasmLoading) {
-      return _wasmLoading;
-    }
-
-    // Check browser SIMD support before loading
-    WasmFeatureDetection.checkSIMDSupport();
-
-    _wasmLoading = (async () => {
-      try {
-        const module = await import(
-          /* webpackIgnore: true */
-          resolveWasmGlueUrl()
-        );
-        // __wbg_init returns the instance exports (incl. `.memory`).
-        _wasmExports = await module.default();
-        WasmFeatureDetection.checkVersionMatch(module, "heightmap");
-        _simdActive = WasmFeatureDetection.checkModuleSIMD(module, "heightmap");
-        _wasmModule = module;
-        _wasmReady = true;
-        return true;
-      } catch (e) {
-        console.warn(
-          "[CesiumJS:WASM:heightmap] WASM load failed, using JS fallback:",
-          e.message,
-        );
-        _wasmReady = false;
-        return false;
-      }
-    })();
-
-    return _wasmLoading;
+  loadWasm(glueUrlOverride) {
+    return loadCesiumWasm("heightmap", glueUrlOverride);
   }
 
   /**
@@ -139,7 +89,7 @@ class WasmHeightmapBridge {
     const sampleCount = rawBytes.byteLength / bytesPerElement;
     this._decodeCount++;
 
-    if (_wasmReady && sampleCount >= this._threshold) {
+    if (isCesiumWasmReady() && sampleCount >= this._threshold) {
       this._lastWasmUsed = true;
       return this._decodeWasm(
         rawBytes,
@@ -164,29 +114,34 @@ class WasmHeightmapBridge {
 
   /** @private */
   _decodeWasm(rawBytes, bpe, bigEndian, scale, offset, out) {
+    const wasm = getCesiumWasm();
+    if (!wasm) {
+      this._lastWasmUsed = false;
+      return this._decodeJS(rawBytes, bpe, bigEndian, scale, offset, out);
+    }
+
     const byteCount = rawBytes.byteLength;
     const sampleCount = byteCount / bpe;
-    const totalBytes = byteCount + sampleCount * 4;
+    const alignedInputBytes = align16(byteCount);
+    const alignedOutputBytes = align16(sampleCount * 4);
+    const totalBytes = alignedInputBytes + alignedOutputBytes;
 
     try {
-      const ptr = allocFromSlot(
-        _wasmModule,
-        WasmArenaSlot.HEIGHTMAP,
-        totalBytes,
-      );
+      const ptr = allocFromSlot(wasm, WasmArenaSlot.HEIGHTMAP, totalBytes);
       if (ptr === 0) {
+        this._lastWasmUsed = false;
         return this._decodeJS(rawBytes, bpe, bigEndian, scale, offset, out);
       }
-      const memory = _wasmMemory();
+      const memory = getCesiumWasmMemory();
       if (memory === undefined) {
         throw new Error("wasm linear memory unavailable");
       }
-      const memBuf = memory.buffer;
 
+      let memBuf = memory.buffer;
       new Uint8Array(memBuf, ptr, byteCount).set(rawBytes);
-      const outPtr = ptr + byteCount;
+      const outPtr = ptr + alignedInputBytes;
 
-      _wasmModule.decode_heightmap(
+      wasm.decode_heightmap(
         ptr,
         byteCount,
         bpe,
@@ -196,6 +151,7 @@ class WasmHeightmapBridge {
         outPtr,
       );
 
+      memBuf = getCesiumWasmMemory().buffer;
       out.set(new Float32Array(memBuf, outPtr, sampleCount));
       return sampleCount;
     } catch (e) {
@@ -203,6 +159,7 @@ class WasmHeightmapBridge {
         "[CesiumJS:WASM:heightmap] decode failed, using JS fallback:",
         e.message,
       );
+      this._lastWasmUsed = false;
       return this._decodeJS(rawBytes, bpe, bigEndian, scale, offset, out);
     }
   }
@@ -236,28 +193,228 @@ class WasmHeightmapBridge {
   }
 
   /**
+   * Compute RTE-safe tile-relative (`ECEF - center`) `Float32Array` XYZ
+   * positions from decoded `f32` height samples, subtracting `center` in `f64`
+   * before narrowing to `f32`.
+   *
+   * @param {Float32Array} heights - Row-major `width * height` height samples
+   * @param {number} width - Grid width
+   * @param {number} height - Grid height
+   * @param {object} rectangle - `{ west, south, east, north }` in radians
+   * @param {object} ellipsoid - `{ radii: { x, y, z } }`
+   * @param {object} center - `{ x, y, z }` tile RTC center in `f64` ECEF
+   * @param {Float32Array} outX - Output RTC X coordinates
+   * @param {Float32Array} outY - Output RTC Y coordinates
+   * @param {Float32Array} outZ - Output RTC Z coordinates
+   * @returns {{ count: number, minimumHeight: number, maximumHeight: number }}
+   */
+  computePositionsRTC(
+    heights,
+    width,
+    height,
+    rectangle,
+    ellipsoid,
+    center,
+    outX,
+    outY,
+    outZ,
+  ) {
+    const count = width * height;
+    this._tessellateCount++;
+    if (count === 0) {
+      this._lastWasmUsed = false;
+      return { count: 0, minimumHeight: 0.0, maximumHeight: 0.0 };
+    }
+
+    const wasm = getCesiumWasm();
+    if (
+      isCesiumWasmReady() &&
+      count >= this._threshold &&
+      wasm &&
+      typeof wasm.heightmap_to_rtc === "function"
+    ) {
+      const f32Bytes = align16(count * 4);
+      const minMaxBytes = 16;
+      const totalBytes = f32Bytes * 4 + minMaxBytes;
+      try {
+        const ptr = allocFromSlot(wasm, WasmArenaSlot.HEIGHTMAP, totalBytes);
+        const memory = getCesiumWasmMemory();
+        if (ptr !== 0 && memory !== undefined) {
+          let buf = memory.buffer;
+          const hPtr = ptr;
+          const oxPtr = hPtr + f32Bytes;
+          const oyPtr = oxPtr + f32Bytes;
+          const ozPtr = oyPtr + f32Bytes;
+          const minPtr = ozPtr + f32Bytes;
+          const maxPtr = minPtr + 4;
+          new Float32Array(buf, hPtr, count).set(heights.subarray(0, count));
+
+          const radii = ellipsoid?.radii ?? {
+            x: 6378137.0,
+            y: 6378137.0,
+            z: 6356752.3142451793,
+          };
+          wasm.heightmap_to_rtc(
+            hPtr,
+            width,
+            height,
+            rectangle.west,
+            rectangle.south,
+            rectangle.east,
+            rectangle.north,
+            radii.x,
+            radii.y,
+            radii.z,
+            center.x,
+            center.y,
+            center.z,
+            oxPtr,
+            oyPtr,
+            ozPtr,
+            minPtr,
+            maxPtr,
+          );
+
+          buf = getCesiumWasmMemory().buffer;
+          outX.set(new Float32Array(buf, oxPtr, count));
+          outY.set(new Float32Array(buf, oyPtr, count));
+          outZ.set(new Float32Array(buf, ozPtr, count));
+          const minMax = new Float32Array(buf, minPtr, 2);
+          this._lastWasmUsed = true;
+          return {
+            count,
+            minimumHeight: minMax[0],
+            maximumHeight: minMax[1],
+          };
+        }
+      } catch (e) {
+        console.warn(
+          "[CesiumJS:WASM:heightmap] heightmap_to_rtc failed, using JS fallback:",
+          e.message,
+        );
+      }
+    }
+
+    this._lastWasmUsed = false;
+    return this._computePositionsRTCJS(
+      heights,
+      width,
+      height,
+      rectangle,
+      ellipsoid,
+      center,
+      outX,
+      outY,
+      outZ,
+    );
+  }
+
+  /** @private */
+  _computePositionsRTCJS(
+    heights,
+    width,
+    height,
+    rectangle,
+    ellipsoid,
+    center,
+    outX,
+    outY,
+    outZ,
+  ) {
+    const radii = ellipsoid?.radii ?? {
+      x: 6378137.0,
+      y: 6378137.0,
+      z: 6356752.3142451793,
+    };
+    const rxSq = radii.x * radii.x;
+    const rySq = radii.y * radii.y;
+    const rzSq = radii.z * radii.z;
+    const lonStep =
+      width > 1 ? (rectangle.east - rectangle.west) / (width - 1) : 0.0;
+    const latStep =
+      height > 1 ? (rectangle.north - rectangle.south) / (height - 1) : 0.0;
+    let minH = Number.POSITIVE_INFINITY;
+    let maxH = Number.NEGATIVE_INFINITY;
+
+    for (let row = 0; row < height; row++) {
+      const lat = rectangle.south + row * latStep;
+      const cosLat = Math.cos(lat);
+      const nz = Math.sin(lat);
+      const kz = rzSq * nz;
+      for (let col = 0; col < width; col++) {
+        const idx = row * width + col;
+        const ht = Math.fround(heights[idx]);
+        if (ht < minH) {
+          minH = ht;
+        }
+        if (ht > maxH) {
+          maxH = ht;
+        }
+        const lon = rectangle.west + col * lonStep;
+        const nx = cosLat * Math.cos(lon);
+        const ny = cosLat * Math.sin(lon);
+        const kx = rxSq * nx;
+        const ky = rySq * ny;
+        const invGamma = 1.0 / Math.sqrt(kx * nx + ky * ny + kz * nz);
+        outX[idx] = Math.fround(kx * invGamma + nx * ht - center.x);
+        outY[idx] = Math.fround(ky * invGamma + ny * ht - center.y);
+        outZ[idx] = Math.fround(kz * invGamma + nz * ht - center.z);
+      }
+    }
+
+    return {
+      count: width * height,
+      minimumHeight: Math.fround(minH),
+      maximumHeight: Math.fround(maxH),
+    };
+  }
+
+  /**
    * Get diagnostic info for debugging.
    * @returns {object}
    */
   getDiagnostics() {
     return {
-      wasmReady: _wasmReady,
+      wasmReady: isCesiumWasmReady(),
+      simdActive: isCesiumWasmSimdActive(),
       threshold: this._threshold,
       lastWasmUsed: this._lastWasmUsed,
       decodeCount: this._decodeCount,
       tessellateCount: this._tessellateCount,
     };
   }
+
   /**
-   * Releases WASM resources. Call from Viewer.destroy().
+   * Releases WASM arena resources owned by this bridge.
    */
   destroy() {
     if (this._isDestroyed) {
       return;
     }
-    WasmFeatureDetection.freeBuffer(_wasmModule);
+    const wasm = getCesiumWasm();
+    if (wasm) {
+      freeSlot(wasm, WasmArenaSlot.HEIGHTMAP);
+    }
     this._isDestroyed = true;
   }
 }
+
+let _heightmapBridgeInstance;
+
+/**
+ * Ensures the singleton WASM heightmap bridge is instantiated and registered
+ * with Core's HeightmapTessellator without relying on side-effect imports.
+ *
+ * @returns {WasmHeightmapBridge}
+ */
+export function ensureWasmHeightmapBridgeRegistered() {
+  if (!_heightmapBridgeInstance || _heightmapBridgeInstance._isDestroyed) {
+    _heightmapBridgeInstance = new WasmHeightmapBridge();
+    HeightmapTessellator.registerWasmHeightmapBridge(_heightmapBridgeInstance);
+  }
+  return _heightmapBridgeInstance;
+}
+
+ensureWasmHeightmapBridgeRegistered();
 
 export default WasmHeightmapBridge;

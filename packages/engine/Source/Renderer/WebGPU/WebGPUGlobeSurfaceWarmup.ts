@@ -3,6 +3,9 @@ import type {
   buildPipelineDescriptor,
 } from "./WebGPUGlobeSurfacePipelines.js";
 import type { WebGPURenderPipelineCache } from "./WebGPURenderPipelineCache.js";
+import type { GlobeExpectedSceneTarget } from "../../Scene/GlobeSurfacePipelineWarmup.js";
+
+export type { GlobeExpectedSceneTarget };
 
 /**
  * The pieces of the context's scene-target state the globe pipeline prewarm
@@ -56,22 +59,7 @@ export function adoptGlobePipelineWarmup(
   return cache;
 }
 
-/**
- * What a scene asks its target for, read off the scene itself before its
- * first frame has written any of it onto the context.
- */
-export interface GlobeExpectedSceneTarget {
-  /** The scene's requested MSAA sample count. */
-  readonly msaaSamples?: number;
-  /** Whether the scene has temporal anti-aliasing on. */
-  readonly taaEnabled?: boolean;
-  /** Whether the scene asks for a high-dynamic-range target. */
-  readonly highDynamicRange?: boolean;
-  /** Whether the scene's first frame will use logarithmic depth. */
-  readonly useLogDepth?: boolean;
-  /** Whether the globe has the enhanced ocean on. */
-  readonly enhancedOcean?: boolean;
-}
+// Canonical target interface imported and re-exported from Scene/GlobeSurfacePipelineWarmup.
 
 /** The context state a warm at globe attach reads. */
 export interface GlobeExpectedContext {

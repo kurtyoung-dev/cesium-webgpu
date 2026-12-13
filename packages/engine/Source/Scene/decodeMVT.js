@@ -1,6 +1,21 @@
 // @ts-check
-
 import { RuntimeError } from "@cesium/core";
+import WasmMvtBridge from "./WasmMvtBridge.js";
+
+/** @type {WasmMvtBridge|null} */
+let _sharedMvtBridge = null;
+
+/**
+ * Return the shared WASM MVT acceleration bridge.
+ * @returns {WasmMvtBridge}
+ * @ignore
+ */
+function getSharedWasmMvtBridge() {
+  if (_sharedMvtBridge === null || _sharedMvtBridge.isDestroyed()) {
+    _sharedMvtBridge = new WasmMvtBridge();
+  }
+  return _sharedMvtBridge;
+}
 // Mapbox Vector Tile specification:
 // https://github.com/mapbox/vector-tile-spec/tree/master/2.1
 
@@ -225,8 +240,11 @@ function decodeLayer(bytes, start, end) {
 function decodeFeature(bytes, start, end, keys, values) {
   let pos = start;
   let geomType = GeomType.UNKNOWN;
-  const tags = [];
-  const geometryCommands = [];
+  const mvtBridge = getSharedWasmMvtBridge();
+  /** @type {number[]|Uint32Array} */
+  let tags = [];
+  /** @type {number[]|Uint32Array} */
+  let geometryCommands = [];
 
   while (pos < end) {
     const tag = readTag(bytes, pos, end);
@@ -244,6 +262,17 @@ function decodeFeature(bytes, start, end, keys, values) {
       const length = readVarintLength(bytes, pos, end);
       pos = length.newPos;
       const tagEnd = advanceByLength(pos, length.value, end, "feature tags");
+      if (tags.length === 0 && tagEnd - pos >= mvtBridge.threshold) {
+        const fastTags = mvtBridge.decodePackedVarints32(bytes, pos, tagEnd);
+        if (fastTags !== undefined) {
+          tags = fastTags;
+          pos = tagEnd;
+          continue;
+        }
+      }
+      if (tags instanceof Uint32Array) {
+        tags = Array.from(tags);
+      }
       while (pos < tagEnd) {
         const value = readVarint32(bytes, pos, tagEnd);
         tags.push(value.value);
@@ -259,6 +288,24 @@ function decodeFeature(bytes, start, end, keys, values) {
         end,
         "feature geometry",
       );
+      if (
+        geometryCommands.length === 0 &&
+        geometryEnd - pos >= mvtBridge.threshold
+      ) {
+        const fastCmds = mvtBridge.decodePackedVarints32(
+          bytes,
+          pos,
+          geometryEnd,
+        );
+        if (fastCmds !== undefined) {
+          geometryCommands = fastCmds;
+          pos = geometryEnd;
+          continue;
+        }
+      }
+      if (geometryCommands instanceof Uint32Array) {
+        geometryCommands = Array.from(geometryCommands);
+      }
       while (pos < geometryEnd) {
         const value = readVarint32(bytes, pos, geometryEnd);
         geometryCommands.push(value.value);
@@ -281,7 +328,12 @@ function decodeFeature(bytes, start, end, keys, values) {
     properties[key] = value;
   }
 
-  const geometry = decodeGeometry(geomType, geometryCommands);
+  const geometry =
+    geomType >= GeomType.POINT &&
+    geomType <= GeomType.POLYGON &&
+    geometryCommands.length >= mvtBridge.threshold
+      ? mvtBridge.decodeGeometryCommands(geomType, geometryCommands)
+      : decodeGeometry(geomType, geometryCommands);
 
   return {
     type: /** @type {"Point"|"LineString"|"Polygon"|"Unknown"} */ (
@@ -295,7 +347,7 @@ function decodeFeature(bytes, start, end, keys, values) {
 /**
  * Decode MVT geometry commands into coordinate arrays.
  * @param {number} geomType
- * @param {number[]} cmds
+ * @param {number[]|Uint32Array} cmds
  * @returns {*}
  * @ignore
  */
@@ -631,4 +683,5 @@ function toSafeNumber(value) {
   return value;
 }
 
+export { decodeMVT, getSharedWasmMvtBridge };
 export default decodeMVT;

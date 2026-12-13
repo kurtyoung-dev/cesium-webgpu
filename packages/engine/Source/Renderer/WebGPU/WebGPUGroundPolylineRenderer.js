@@ -100,6 +100,7 @@ import { selectClassificationBoundingVolume } from "./WebGPUClassificationBoundi
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
 import { ShaderSourceId } from "./WebGPUShaderDefines.js";
 import { WebGPUShaderModuleCache } from "./WebGPUShaderModuleCache.js";
+import { descriptorToGPU } from "./WebGPUPipelineDescriptorUtils.js";
 // Color pipelines use the scene-framebuffer target helper so auxiliary scene
 // attachments remain in lockstep. Pick, depth-only, and velocity pipelines stay
 // single-target because their dedicated render passes expose no auxiliary
@@ -680,18 +681,23 @@ fn applyMaterial(
   }
 
   if (materialType == 2u) {
-    // PolylineGlow. Parameters:
-    //   color     (vec4)
-    //   glowPower (float)  — falls off from segment center to edge
-    //   taperPower(float)  — falls off from segment start/end
+    // PolylineGlow. Mirrors PolylineGlowMaterial.glsl:
+    //   color      (materialColor when present, else instance baseColor)
+    //   glowPower  (materialParam0.x)
+    //   taperPower (materialParam0.y)
+    let glowColor = select(baseColor, u.materialColor, u.materialColor.a > 0.0);
     let glowPower = u.materialParam0.x;
     let taperPower = u.materialParam0.y;
-    // Distance from segment centerline (t = 0.5 is center, 0/1 are edges).
-    let edgeT = abs(t * 2.0 - 1.0);
-    let glow = pow(1.0 - edgeT, glowPower);
-    let taper = pow(min(s, 1.0 - s) * 2.0, max(taperPower, 0.001));
-    let alpha = glow * taper * baseColor.a;
-    return vec4<f32>(baseColor.rgb, alpha);
+    var glow = glowPower / max(abs(t - 0.5), 1e-4) - (glowPower / 0.5);
+    if (taperPower <= 0.99999) {
+      glow *= min(
+        1.0,
+        taperPower / max(0.5 - s * 0.5, 1e-4) - (taperPower / 0.5),
+      );
+    }
+    let rgb = max(vec3<f32>(glow - 1.0) + glowColor.rgb, glowColor.rgb);
+    let alpha = clamp(glow, 0.0, 1.0) * glowColor.a;
+    return vec4<f32>(rgb, alpha);
   }
 
   if (materialType == 3u) {
@@ -1467,28 +1473,6 @@ function buildPolylinePipelineResources(
   };
 }
 
-function descriptorToGPU(d) {
-  return {
-    label: d.name,
-    layout: d.layout ?? "auto",
-    vertex: {
-      module: d.vertex.module,
-      entryPoint: d.vertex.entryPoint,
-      buffers: d.vertex.buffers,
-    },
-    fragment: d.fragment
-      ? {
-          module: d.fragment.module,
-          entryPoint: d.fragment.entryPoint,
-          targets: d.fragment.targets,
-        }
-      : undefined,
-    primitive: d.primitive,
-    depthStencil: d.depthStencil,
-    multisample: d.multisample,
-  };
-}
-
 function tryResolvePolylinePipelines(device, pipelineCache, resources, cache) {
   if (
     cache.colorPipeline &&
@@ -1561,23 +1545,23 @@ function tryResolvePolylinePipelines(device, pipelineCache, resources, cache) {
   }
 
   cache.colorPipeline = device.createRenderPipeline(
-    descriptorToGPU(resources.colorDescriptor),
+    descriptorToGPU(resources.colorDescriptor, device),
   );
   cache.pickPipeline = device.createRenderPipeline(
-    descriptorToGPU(resources.pickDescriptor),
+    descriptorToGPU(resources.pickDescriptor, device),
   );
   cache.stencilPipeline = device.createRenderPipeline(
-    descriptorToGPU(resources.stencilDescriptor),
+    descriptorToGPU(resources.stencilDescriptor, device),
   );
   cache.morphColorPipeline = device.createRenderPipeline(
-    descriptorToGPU(resources.morphColorDescriptor),
+    descriptorToGPU(resources.morphColorDescriptor, device),
   );
   cache.morphPickPipeline = device.createRenderPipeline(
-    descriptorToGPU(resources.morphPickDescriptor),
+    descriptorToGPU(resources.morphPickDescriptor, device),
   );
   // Create the velocity pipeline directly when no central cache is available.
   cache.velocityPipeline = device.createRenderPipeline(
-    descriptorToGPU(resources.velocityDescriptor),
+    descriptorToGPU(resources.velocityDescriptor, device),
   );
   return true;
 }
@@ -2460,6 +2444,7 @@ function ensureBatchTableSnapshot(primitive, cache) {
 
     const colorIndex = attrIndices.color;
     const widthIndex = attrIndices.width;
+    const showIndex = attrIndices.show;
     const scratch = {};
 
     // BatchTable's `getBatchedAttribute` returns a `Cartesian4` for
@@ -2518,6 +2503,18 @@ function ensureBatchTableSnapshot(primitive, cache) {
       }
       misc[i * 4 + 0] = widthPixels ?? 1.0;
       // misc.y/z/w reserved (show, distance display, ...).
+      if (defined(showIndex)) {
+        const showVal = batchTable.getBatchedAttribute(i, showIndex, scratch);
+        const isHidden =
+          showVal === 0 ||
+          (typeof showVal === "object" &&
+            showVal !== null &&
+            (showVal.x === 0 || showVal[0] === 0));
+        if (isHidden) {
+          colors[i * 4 + 3] = 0.0;
+          misc[i * 4 + 0] = 0.0;
+        }
+      }
     }
 
     cache._batchSnapshotTaken = true;
@@ -2566,6 +2563,11 @@ function ensureBatchTableSnapshot(primitive, cache) {
       (defined(widthAttr) && defined(widthAttr.value)
         ? widthAttr.value[0]
         : inst?.geometry?.width) ?? 1.0;
+    const showAttr = attrs.show;
+    if (defined(showAttr?.value) && showAttr.value[0] === 0) {
+      colors[i * 4 + 3] = 0.0;
+      misc[i * 4 + 0] = 0.0;
+    }
   }
 
   cache._batchSnapshotTaken = true;
@@ -3018,11 +3020,7 @@ function createWebGPUGroundPolylineCommands(primitive, frameState) {
     groundPasses.push(Pass.TERRAIN_CLASSIFICATION);
   }
   if (classType === 1 /* CESIUM_3D_TILE */ || classType === 2 /* BOTH */) {
-    // `Pass.CESIUM_3D_TILE` preserves this renderer's current numeric pass
-    // slot. The semantic target is `Pass.CESIUM_3D_TILE_CLASSIFICATION`, but an
-    // enum insertion shifted that value; changing the slot requires runtime 3D
-    // Tiles classification coverage because it changes dispatch behavior.
-    groundPasses.push(Pass.CESIUM_3D_TILE);
+    groundPasses.push(Pass.CESIUM_3D_TILE_CLASSIFICATION);
   }
 
   // Depth source — prefer packed-translucent-depth, fall back to
@@ -3131,25 +3129,35 @@ function createWebGPUGroundPolylineCommands(primitive, frameState) {
     sceneMode,
   );
 
-  // Emit one color command and optional pick command per relevant pass. Draw
-  // arguments are shared; only the pass enum differs. BOTH therefore emits
-  // terrain and 3D Tiles color commands for each primitive.
-  const sharedDrawArgs = {
-    bindGroups: [
-      cache.bindGroup,
-      cache.depthSampleBindGroup,
-      cache.materialBindGroup,
-    ],
-    bindGroupResolvers: [undefined, resolveDepthSampleBindGroup, undefined],
-    vertexBuffers: [cache.vertexGPUBuffer],
-    indexBuffer: cache.indexGPUBuffer || undefined,
-    indexCount: cache.indexCount || 0,
-    indexFormat: cache.indexFormat || "uint16",
-    vertexCount: cache.vertexCount || 0,
-    owner: primitive,
-    boundingVolume: classifyBoundingVolume,
-    cull: defined(classifyBoundingVolume),
-  };
+  const sharedBindGroups = [
+    cache.bindGroup,
+    cache.depthSampleBindGroup,
+    cache.materialBindGroup,
+  ];
+  const sharedResolvers = [undefined, resolveDepthSampleBindGroup, undefined];
+  const sharedVertexBuffers = [cache.vertexGPUBuffer];
+  const sharedIndexBuffer = cache.indexGPUBuffer || undefined;
+  const sharedIndexCount = cache.indexCount || 0;
+  const sharedIndexFormat = cache.indexFormat || "uint16";
+  const sharedVertexCount = cache.vertexCount || 0;
+  const shouldCull = defined(classifyBoundingVolume);
+  const makePolylineDrawCommand = (pipeline, pass, pickOnly, renderState) =>
+    new WebGPUDrawCommand({
+      bindGroups: sharedBindGroups,
+      bindGroupResolvers: sharedResolvers,
+      vertexBuffers: sharedVertexBuffers,
+      indexBuffer: sharedIndexBuffer,
+      indexCount: sharedIndexCount,
+      indexFormat: sharedIndexFormat,
+      vertexCount: sharedVertexCount,
+      owner: primitive,
+      boundingVolume: classifyBoundingVolume,
+      cull: shouldCull,
+      pipeline,
+      pass,
+      pickOnly,
+      renderState,
+    });
   // Attach velocity to the first color command when TAA is enabled and the
   // scene is not morphing. The velocity vertex stage uses the non-morph
   // single-stream layout, so morphing would require another variant. One
@@ -3162,25 +3170,19 @@ function createWebGPUGroundPolylineCommands(primitive, frameState) {
   const pickCommands = [];
   for (let p = 0; p < groundPasses.length; p++) {
     const passEnum = groundPasses[p];
-    const colorCmd = new WebGPUDrawCommand({
-      ...sharedDrawArgs,
-      pipeline: activeColorPipeline,
-      pass: passEnum,
-    });
+    const colorCmd = makePolylineDrawCommand(activeColorPipeline, passEnum);
     if (emitVelocity && p === 0) {
-      colorCmd.velocityCommand = new WebGPUDrawCommand({
-        ...sharedDrawArgs,
-        pipeline: cache.velocityPipeline,
-        pass: passEnum,
-      });
+      colorCmd.velocityCommand = makePolylineDrawCommand(
+        cache.velocityPipeline,
+        passEnum,
+      );
     }
     if (defined(pickColor)) {
-      const pickCmd = new WebGPUDrawCommand({
-        ...sharedDrawArgs,
-        pipeline: activePickPipeline,
-        pass: passEnum,
-        pickOnly: true,
-      });
+      const pickCmd = makePolylineDrawCommand(
+        activePickPipeline,
+        passEnum,
+        true,
+      );
       attachPickToColorCommand(colorCmd, pickCmd);
       pickCommands.push(pickCmd);
     }
@@ -3195,21 +3197,16 @@ function createWebGPUGroundPolylineCommands(primitive, frameState) {
   // non-morph classifier.
   let ignoreShowCommand = null;
   if (
-    groundPasses.includes(6) &&
+    groundPasses.includes(Pass.CESIUM_3D_TILE_CLASSIFICATION) &&
     !isMorphing &&
     defined(cache.stencilPipeline)
   ) {
-    ignoreShowCommand = new WebGPUDrawCommand({
-      ...sharedDrawArgs,
-      pipeline: cache.stencilPipeline,
-      // `Pass.CESIUM_3D_TILE_CLASSIFICATION` preserves this renderer's current
-      // numeric pass slot. The semantic target is
-      // `Pass.CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW`, but an enum insertion
-      // shifted that value; changing the slot requires runtime 3D Tiles
-      // classification coverage because it changes dispatch behavior.
-      pass: Pass.CESIUM_3D_TILE_CLASSIFICATION,
-      renderState: { stencilTest: { reference: 0xff } },
-    });
+    ignoreShowCommand = makePolylineDrawCommand(
+      cache.stencilPipeline,
+      Pass.CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW,
+      undefined,
+      { stencilTest: { reference: 0xff } },
+    );
   }
 
   return {

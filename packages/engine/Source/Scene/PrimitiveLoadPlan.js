@@ -184,7 +184,7 @@ class PrimitiveLoadPlan {
     // also generates a new attribute for the outline coordinates. These steps
     // are synchronous.
     if (this.needsOutlines) {
-      generateOutlines(this);
+      generateOutlines(this, context);
       generateBuffers(this, context);
     }
 
@@ -194,7 +194,7 @@ class PrimitiveLoadPlan {
   }
 }
 
-function generateOutlines(loadPlan) {
+function generateOutlines(loadPlan, context) {
   const primitive = loadPlan.primitive;
   const indices = primitive.indices;
 
@@ -226,7 +226,7 @@ function generateOutlines(loadPlan) {
   );
   const outlineCoordinatesPlan = new AttributeLoadPlan(outlineCoordinates);
   outlineCoordinatesPlan.loadBuffer = true;
-  outlineCoordinatesPlan.loadTypedArray = false;
+  outlineCoordinatesPlan.loadTypedArray = !context?.webgl;
   loadPlan.attributePlans.push(outlineCoordinatesPlan);
   primitive.outlineCoordinates = outlineCoordinatesPlan.attribute;
   // Stamp the geometry revision on each mutated source object so the WebGPU

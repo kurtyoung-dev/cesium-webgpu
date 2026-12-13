@@ -67,12 +67,43 @@ function cursorDist(hit) {
   return Math.sqrt(hit.x * hit.x + hit.y * hit.y);
 }
 
-function selectBestHit(hits) {
+function selectBestHit(
+  hits,
+  apertureWidth,
+  apertureHeight,
+  centerOffsetX = 0.0,
+  centerOffsetY = 0.0,
+) {
+  let candidates = hits;
+  if (defined(apertureWidth) && defined(apertureHeight)) {
+    const halfW = Math.floor(apertureWidth * 0.5);
+    const halfH = Math.floor(apertureHeight * 0.5);
+    const minX = centerOffsetX - halfW;
+    const maxX = centerOffsetX + (apertureWidth - halfW - 1);
+    const minY = centerOffsetY - halfH;
+    const maxY = centerOffsetY + (apertureHeight - halfH - 1);
+    candidates = hits.filter(
+      (hit) => hit.x >= minX && hit.x <= maxX && hit.y >= minY && hit.y <= maxY,
+    );
+    if (candidates.length === 0) {
+      return undefined;
+    }
+  }
+
+  const distFromCenter =
+    centerOffsetX === 0.0 && centerOffsetY === 0.0
+      ? cursorDist
+      : (hit) => {
+          const dx = hit.x - centerOffsetX;
+          const dy = hit.y - centerOffsetY;
+          return Math.sqrt(dx * dx + dy * dy);
+        };
+
   // Depth of the nearest surface under the crosshair; edges well behind it are
   // occluded by the object the cursor is on and must not win.
   let occluderDepth = Number.POSITIVE_INFINITY;
-  for (const hit of hits) {
-    if (!hit.isEdge && cursorDist(hit) <= SNAP_OCCLUDER_RADIUS_PIXELS) {
+  for (const hit of candidates) {
+    if (!hit.isEdge && distFromCenter(hit) <= SNAP_OCCLUDER_RADIUS_PIXELS) {
       occluderDepth = Math.min(occluderDepth, hit.depth);
     }
   }
@@ -81,13 +112,13 @@ function selectBestHit(hits) {
   // Edges outrank surfaces, but only edges in front of (or at) the occluder;
   // otherwise fall back to the closest surface. Within the chosen group the
   // hit closest to the crosshair wins.
-  const visible = hits.filter(
+  const visible = candidates.filter(
     (hit) => !hit.isEdge || hit.depth <= maxEdgeDepth,
   );
   const wantEdge = visible.some((hit) => hit.isEdge);
   const group = visible.filter((hit) => hit.isEdge === wantEdge);
   return group.reduce((best, hit) =>
-    cursorDist(hit) < cursorDist(best) ? hit : best,
+    distFromCenter(hit) < distFromCenter(best) ? hit : best,
   );
 }
 
@@ -419,15 +450,31 @@ Snapping.snap = function (scene, windowPosition, options) {
   }
   const snapFramebuffer = defaultView.snapFramebuffer;
 
+  // Pad the internal capture/readback rectangle by half the surface search
+  // width on every side so an edge hit near the border of the caller's
+  // requested `width x height` window (or when width < 9) still sees its full
+  // edge-centered 9x9 surface neighborhood in one readback, while `selectBestHit`
+  // stays strictly bounded to `width x height`.
+  const surfacePad = Math.floor(SNAP_SURFACE_REGION_WIDTH * 0.5);
+  const paddedWidth = width + surfacePad * 2;
+  const paddedHeight = height + surfacePad * 2;
+
   const drawingBufferRectangle = scratchRectangle;
   let readback;
   let snapError;
   let hasSnapError = false;
   try {
-    pickBegin(scene, windowPosition, drawingBufferRectangle, width, height, {
-      framebuffer: snapFramebuffer,
-      snap: true,
-    });
+    pickBegin(
+      scene,
+      windowPosition,
+      drawingBufferRectangle,
+      paddedWidth,
+      paddedHeight,
+      {
+        framebuffer: snapFramebuffer,
+        snap: true,
+      },
+    );
     const currentView = captureSnapView(
       scene,
       windowPosition,
@@ -463,7 +510,7 @@ Snapping.snap = function (scene, windowPosition, options) {
     return undefined;
   }
 
-  const best = selectBestHit(hits);
+  const best = selectBestHit(hits, width, height);
   if (!defined(best)) {
     return undefined;
   }

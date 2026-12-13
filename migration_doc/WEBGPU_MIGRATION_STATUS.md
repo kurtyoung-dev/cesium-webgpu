@@ -6,7 +6,7 @@
 
 **Prior Update:** May 13, 2026 (Session 65 Batches 37-43 — Camera/rasterization root causes fixed: VR2-3c disk-extent drift (Viewer.createAsync `display: none` → wrong frustum.aspectRatio), VR2-1 low-alt terrain load (`surfaceTile.center` → `mesh.center` parameter bug + fog night-dim WebGL parity), ground-atmosphere proper integration (FS viewDir bug, retired Batches 30-31 cap×scale workaround), Moon bundle MSAA bridge, Phase 4 atmospheric conditions closure with wind UBO scaffolding, Phase 6 `enableVolumetric` toggle wiring. Bloom / Particle System / 3D Tiles Photogrammetry / Bathymetry now within 1-5 % of WebGL pixel parity. 0 GPU validation errors across regression sweep.)
 **Repository:** Fork of [CesiumGS/cesium](https://github.com/CesiumGS/cesium) -> [kurtyoung-dev/cesium-webgpu](https://github.com/kurtyoung-dev/cesium-webgpu)
-**Overall Progress:** ~93% of full WebGL **feature parity** — and this figure measures *feature presence/coverage* (how many of the ~290 inherited + fork-added features have a working WebGPU code path), NOT pixel-level *visual parity*. The two are distinct axes and should not be conflated: feature-coverage is ~93%, while pixel-level *visual* parity varies by subsystem — the globe surface + imagery render at parity, but the atmosphere/sky limb band and some model/primitive shading deltas remain open (tracked per-feature via the `Tools/visual-regression` probes + DEFERRED_WORK), so there is no single honest visual-parity percentage to quote. The older "~60%" figure (now only in `archive/MIGRATION_STATUS_ARCHIVE.md`) is a stale feature-coverage reading from an earlier session — superseded by this ~93%, not a competing visual-parity number. Held steady as the Batch 179-185 work closed two architectural roadblocks (BufferPolygon vector-tile render + flat textured-material GroundPrimitive classification) that had blocked the modern vector-tile and ground-classification paths. CSM Slice 1 (cascaded shadow maps) + TAA Slice 1 (temporal AA with RTE motion vectors) both shipped in Sessions 33-34 — globe terrain + phong primitives now sample cascaded shadows with RTE-precise cascade VPs and per-cascade slope-scaled depth bias, and TAA accumulates history via depth-based motion vectors that work correctly at orbital altitudes. CSM Slice 2a (cast-variant unlock, 2026-04-18) followed: all seven shadow cast variants now work under CSM, so models (skinned/instanced/static) and quantized-mesh terrain all cast cascaded shadows alongside RTE primitives. Globe terrain renders in production with imagery, shadows, fog, atmosphere, ocean, day/night, clipping; 52 feature renderers registered (`WebGPUFeatureRenderers.ts` has 41 eager `registerFeatureRenderer()` calls plus 11 lazy `registerFeatureRendererLoader()` calls; `FeatureRendererKey.js` declares 54 numeric keys 0–53 + a `COUNT` sentinel, with `FOG` and `GROUND_ATMOSPHERE` deliberately unregistered); 14 of the 15 `Pass` slots have a WebGPU dispatch site (`CESIUM_3D_TILE_PLANAR_FILL_ID` does not — see §6); 10+ Jasmine spec files; debug visualization stack complete. WebGPU shader module cache (`(sourceId, defines)` keyed), `//>>ifdef` preprocessor, and `ShaderDefine` bitmask registry now central infrastructure. Principal-engineer review remediation: ~95% of 2026-04-16 finding set addressed through Batch 27.
+**Overall Progress:** ~93% of full WebGL **feature parity** — and this figure measures _feature presence/coverage_ (how many of the ~290 inherited + fork-added features have a working WebGPU code path), NOT pixel-level _visual parity_. The two are distinct axes and should not be conflated: feature-coverage is ~93%, while pixel-level _visual_ parity varies by subsystem — the globe surface + imagery render at parity, but the atmosphere/sky limb band and some model/primitive shading deltas remain open (tracked per-feature via the `Tools/visual-regression` probes + DEFERRED_WORK), so there is no single honest visual-parity percentage to quote. The older "~60%" figure (now only in `archive/MIGRATION_STATUS_ARCHIVE.md`) is a stale feature-coverage reading from an earlier session — superseded by this ~93%, not a competing visual-parity number. Held steady as the Batch 179-185 work closed two architectural roadblocks (BufferPolygon vector-tile render + flat textured-material GroundPrimitive classification) that had blocked the modern vector-tile and ground-classification paths. CSM Slice 1 (cascaded shadow maps) + TAA Slice 1 (temporal AA with RTE motion vectors) both shipped in Sessions 33-34 — globe terrain + phong primitives now sample cascaded shadows with RTE-precise cascade VPs and per-cascade slope-scaled depth bias, and TAA accumulates history via depth-based motion vectors that work correctly at orbital altitudes. CSM Slice 2a (cast-variant unlock, 2026-04-18) followed: all seven shadow cast variants now work under CSM, so models (skinned/instanced/static) and quantized-mesh terrain all cast cascaded shadows alongside RTE primitives. Globe terrain renders in production with imagery, shadows, fog, atmosphere, ocean, day/night, clipping; 52 feature renderers registered (`WebGPUFeatureRenderers.ts` has 41 eager `registerFeatureRenderer()` calls plus 11 lazy `registerFeatureRendererLoader()` calls; `FeatureRendererKey.js` declares 54 numeric keys 0–53 + a `COUNT` sentinel, with `FOG` and `GROUND_ATMOSPHERE` deliberately unregistered); 14 of the 15 `Pass` slots have a WebGPU dispatch site (`CESIUM_3D_TILE_PLANAR_FILL_ID` does not — see §6); 10+ Jasmine spec files; debug visualization stack complete. WebGPU shader module cache (`(sourceId, defines)` keyed), `//>>ifdef` preprocessor, and `ShaderDefine` bitmask registry now central infrastructure. Principal-engineer review remediation: ~95% of 2026-04-16 finding set addressed through Batch 27.
 
 **Typing state (Session 30 end):** Renderer/WebGPU is at the principled typing floor — every remaining `any`/`unknown`/`object`/`Record<string, unknown>` is a documented intentional boundary. Full shared-type surface: `DebugStatsValue`, `PickTarget`/`PickKind`/`PickResult`, `Renderable`, `ViewportQuadCommandOptionsBase`, `SceneGlobalCache`, and 15 co-located `.d.ts` files for JS interop. BGL helper adoption: 86 of 88 call sites (46 files). Non-breaking discriminated picking API (`getPickResult(color) → { target, kind }`) lets consumers replace `instanceof` chains with exhaustive `switch (kind)`.
 
@@ -33,20 +33,20 @@ identity job (executor Nimrais, verifier Calenhad, HOLDS on the last two). Their
 `lanes-2026-10-21/w2-cloud/landing-logs-20261029/` (the landing logs), and `wave-end/w2-f2-repair/` and
 `wave-end/w2-r7-identity/` (the Edge receipts).
 
-| batch | hash (tree) | what is now true | lane lead | reviewer | bank |
-| --- | --- | --- | --- | --- | --- |
-| 1596 | `7f92e7bcb6` (`9ac3dcad`) | W2 1/9, unit 3446: the cloud march steps on one near-to-far interval lattice and lights each sample by the sun it can see; the density-LOD footprint is clamped to the fine interval (round 7). | Mirrormere (W2) | Himling; Edge Nimrais / Calenhad | W2 (above) |
-| 1597 | `d3d81d2825` (`dbe7b2b1`) | W2 2/9, unit 3447: the march requests cached pipelines asynchronously per realised noise and morphology settings, with a request guard. | Mirrormere (W2) | as 1596 | W2 |
-| 1598 | `511f076494` (`cf9eda89`) | W2 3/9, unit 3448: the visible pass and the god-ray mask integrate the view ray through one shared deck march, decks ordered by shell-entry distance. | Mirrormere (W2) | as 1596 | W2 |
-| 1599 | `b6a18cc088` (`795c6702`) | W2 4/9, unit 3450: the march hazes the cloud that contributes to the pixel; the orbital seam and the sky hatching it brings are recorded, not fixed (S14). | Mirrormere (W2) | as 1596 | W2; `wave-end/w2-r7-identity/diag-3450/` |
-| 1600 | `9ae7d79cd6` (`b022501d`) | W2 5/9, unit 3452: the procedural weather map prepares across cancellable row yields, and the weather gate opens only when a real map is bound. | Mirrormere (W2) | as 1596 | W2 |
-| 1601 | `147d794a26` (`1a19b06d`) | W2 6/9, unit 3453: an opt-in progressive startup draws preview lighting before the final march pipeline is ready (`cloudProgressiveStartup` default false). | Mirrormere (W2; round 6 the default flip) | as 1596 | W2 |
-| 1602 | `1edb654a84` (`910c6031`) | W2 7/9, unit 3454: cloud coverage and the environmental fields come from one seeded synoptic weather pattern. | Mirrormere (W2) | as 1596 | W2 |
-| 1603 | `8f73df1d23` (`b601f71d`) | The day-night alpha-gate spec asks its child runner for the TAP reporter it asserts on (Node 23+ default). | seat | Ringlo (HOLDS, with three corrections) | `lanes-2026-10-29/seat-repairs/` |
-| 1604 | `e8046e5ae1` (`8e7dfd5d`) | W2 8/9, unit 3456: a separate full-precision scene-depth view reaches the cloud passes; MSAA 1 with clouds no longer fails at E-O. | Mirrormere (W2) | as 1596 | W2 |
-| 1605 | `6b3b80f644` (`3e35b966`) | W2 9/9, unit 3457 (docs): the cloud debugging guide traces orbital clipping rings through scene-depth precision. | Mirrormere (W2) | as 1596 | W2 |
-| 1606 | `2da9f329de` (`516747f8`) | GWIP 1/3: the context spine lands (a local, gitignored SQLite index, a CLI, an MCP server and a guide), audited and repaired; its RTE hazard rule is retuned and its output is a scoping lead, never a gate (S13). | Noakes (lane GWIP) | Nora (pass 3 HOLDS on round 3; pass 4 HOLDS on round 4) | `F:/Dev/GH/cesium-lane-gemini-wip-20261029/_lane-out/` (lane clone); `lanes-2026-10-29/gwip-cut-r3-landing/`; harvest `lanes-2026-10-29/gemini-wip-seat-transplant/` (S15) |
-| 1607 | `a46ed8feeb` (`8a2680a6`) | GWIP 2/3 (round 4): the probe kit gains a CDP startup-profile step and a windowed self-time delta metric, five water rigs, an imagery "none" landing dial and three shader-infrastructure specs; the kit guide is regenerated. | Noakes (lane GWIP) | Nora (pass 4, HOLDS) | as 1606 |
+| batch | hash (tree)               | what is now true                                                                                                                                                                                                               | lane lead                                 | reviewer                                                | bank                                                                                                                                                                       |
+| ----- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1596  | `7f92e7bcb6` (`9ac3dcad`) | W2 1/9, unit 3446: the cloud march steps on one near-to-far interval lattice and lights each sample by the sun it can see; the density-LOD footprint is clamped to the fine interval (round 7).                                | Mirrormere (W2)                           | Himling; Edge Nimrais / Calenhad                        | W2 (above)                                                                                                                                                                 |
+| 1597  | `d3d81d2825` (`dbe7b2b1`) | W2 2/9, unit 3447: the march requests cached pipelines asynchronously per realised noise and morphology settings, with a request guard.                                                                                        | Mirrormere (W2)                           | as 1596                                                 | W2                                                                                                                                                                         |
+| 1598  | `511f076494` (`cf9eda89`) | W2 3/9, unit 3448: the visible pass and the god-ray mask integrate the view ray through one shared deck march, decks ordered by shell-entry distance.                                                                          | Mirrormere (W2)                           | as 1596                                                 | W2                                                                                                                                                                         |
+| 1599  | `b6a18cc088` (`795c6702`) | W2 4/9, unit 3450: the march hazes the cloud that contributes to the pixel; the orbital seam and the sky hatching it brings are recorded, not fixed (S14).                                                                     | Mirrormere (W2)                           | as 1596                                                 | W2; `wave-end/w2-r7-identity/diag-3450/`                                                                                                                                   |
+| 1600  | `9ae7d79cd6` (`b022501d`) | W2 5/9, unit 3452: the procedural weather map prepares across cancellable row yields, and the weather gate opens only when a real map is bound.                                                                                | Mirrormere (W2)                           | as 1596                                                 | W2                                                                                                                                                                         |
+| 1601  | `147d794a26` (`1a19b06d`) | W2 6/9, unit 3453: an opt-in progressive startup draws preview lighting before the final march pipeline is ready (`cloudProgressiveStartup` default false).                                                                    | Mirrormere (W2; round 6 the default flip) | as 1596                                                 | W2                                                                                                                                                                         |
+| 1602  | `1edb654a84` (`910c6031`) | W2 7/9, unit 3454: cloud coverage and the environmental fields come from one seeded synoptic weather pattern.                                                                                                                  | Mirrormere (W2)                           | as 1596                                                 | W2                                                                                                                                                                         |
+| 1603  | `8f73df1d23` (`b601f71d`) | The day-night alpha-gate spec asks its child runner for the TAP reporter it asserts on (Node 23+ default).                                                                                                                     | seat                                      | Ringlo (HOLDS, with three corrections)                  | `lanes-2026-10-29/seat-repairs/`                                                                                                                                           |
+| 1604  | `e8046e5ae1` (`8e7dfd5d`) | W2 8/9, unit 3456: a separate full-precision scene-depth view reaches the cloud passes; MSAA 1 with clouds no longer fails at E-O.                                                                                             | Mirrormere (W2)                           | as 1596                                                 | W2                                                                                                                                                                         |
+| 1605  | `6b3b80f644` (`3e35b966`) | W2 9/9, unit 3457 (docs): the cloud debugging guide traces orbital clipping rings through scene-depth precision.                                                                                                               | Mirrormere (W2)                           | as 1596                                                 | W2                                                                                                                                                                         |
+| 1606  | `2da9f329de` (`516747f8`) | GWIP 1/3: the context spine lands (a local, gitignored SQLite index, a CLI, an MCP server and a guide), audited and repaired; its RTE hazard rule is retuned and its output is a scoping lead, never a gate (S13).             | Noakes (lane GWIP)                        | Nora (pass 3 HOLDS on round 3; pass 4 HOLDS on round 4) | `F:/Dev/GH/cesium-lane-gemini-wip-20261029/_lane-out/` (lane clone); `lanes-2026-10-29/gwip-cut-r3-landing/`; harvest `lanes-2026-10-29/gemini-wip-seat-transplant/` (S15) |
+| 1607  | `a46ed8feeb` (`8a2680a6`) | GWIP 2/3 (round 4): the probe kit gains a CDP startup-profile step and a windowed self-time delta metric, five water rigs, an imagery "none" landing dial and three shader-infrastructure specs; the kit guide is regenerated. | Noakes (lane GWIP)                        | Nora (pass 4, HOLDS)                                    | as 1606                                                                                                                                                                    |
 
 GWIP's third batch (the governance text for `CLAUDE.md`, `AGENTS.md` and `GEMINI.md`) was held for the maintainer;
 `R-2026-10-30-M2` folded it into the rules consolidation, which landed as Batch 1625 (`95cfcdc24a`; records round 4). W3
@@ -70,29 +70,29 @@ Kheled, 2026-10-30 09:05-09:07 EDT, the Amrothos N-1 receipt). Bank: `lanes-2026
 (the Edge and Karma receipts). The salvage rows took the parts of the Antigravity water waves that the seat's read-only
 reviews held (S17); each lane's packet and reviews are under `lanes-2026-10-30/salvage-night/<lead>/`.
 
-| batch | hash (tree) | what is now true | lane lead | reviewer | bank |
-| --- | --- | --- | --- | --- | --- |
-| 1608 | `b6ba377c52` (`826f5ecc`) | W3 1/8, unit 3458: an optional, default-off distant density moments path (`experimental.cloudDistantDensityMoments`) in the new CloudVolumetrics experimental namespace. | Erchirion (W3) | Amrothos (P4 HOLDS); Edge Tarondor / Calimehtar; Karma Kheled | W3 (above) |
-| 1609 | `4f5fb9e4b7` (`069e3594`) | W3 2/8, unit 3459: a WebGPU volumetric cloud deck follows the scene clock and a `cloudWeatherSeed`; WebGL keeps its base behaviour. | Erchirion (W3) | as 1608 | W3 |
-| 1610 | `53c3a5ddc5` (`602acc7d`) | W3 3/8, unit 3460: `cloudGeographicWind` (default off) carries cloud material with the weather provider's wind; the cloud uniform block's slots are named by a layout module. | Erchirion (W3) | as 1608 | W3 |
-| 1611 | `fab0c4dbb4` (`b3d39706`) | W3 4/8, unit 3461: the cloud march applies a deck's opacity once (the straight radiance is tone-mapped). | Erchirion (W3) | as 1608 | W3 |
-| 1612 | `6face1ede7` (`2b35e27b`) | W3 5/8, unit 3462: cloud aerial perspective integrates a finite curved air column and the observer's sky-view frame; the sky LUT re-bakes on observer motion only while volumetric clouds are active. | Erchirion (W3) | as 1608 | W3 |
-| 1613 | `86fee24dd2` (`7b2b59e4`) | W3 6/8, unit 3463: the physical aerial path composes the cloud with a finite spectral air light in HDR before one tone map (uniform floats 180-195; the `enableSunLight` route, S16). | Erchirion (W3) | as 1608 | W3 |
-| 1614 | `909d36d77d` (`79eb5b3c`) | W3 7/8, unit 3464: a frame that needs a god-ray mask can draw the visible cloud and the mask from one primary march (`experimental.cloudReusePrimaryIntegral`, default off). | Erchirion (W3) | as 1608 | W3 |
-| 1615 | `8fd1fa2673` (`a07ad2c0`) | W3 8/8, unit 3465: with the reuse dial and reconstruction both on, the shared primary draw also writes the reconstruction depth (four passes instead of five). | Erchirion (W3) | as 1608 | W3 |
-| 1616 | `c17e4af13b` (`cbbfa8bd`) | The bathymetry tensor builder reads the bundled geoid grid through the engine's parser (the 32-byte header is no longer read as samples), and the shipped tensor is rebaked. | Nisimaldar (lane C, pseudo-lane 1; from Antigravity w2a) | Westfold (HOLDS) | `salvage-night/nisimaldar/` |
-| 1617 | `06aed69cfb` (`85f59bbb`) | The global coastline water mask is continuous across the antimeridian. | Nisimaldar (lane C, 2; from w2b) | Westfold (HOLDS) | `salvage-night/nisimaldar/` |
-| 1618 | `5e0b30b08f` (`8b022f1d`) | The weather polar low-pass filters the packed wind pair as a vector in the pole-plane frame. | Nisimaldar (lane C, 3; from w2c) | Westfold (HOLDS) | `salvage-night/nisimaldar/` |
-| 1619 | `2f3160261f` (`b51cb057`) | The probe kit gains the FFT-ocean landing dial, globe-show and SSR scene dials and seventeen water and SSR rigs; the FFT-ocean and SSR water probes run on the shared runtime. Landed on the fourth attempt (the seat's landing-kit fixes `DX-LANDING-TVRN-GATE-BLIND` and `DX-LANDING-CATALOG-BEFORE-GUIDE`; S18 applied: `test-visual-regression-node` minus `metrics-cloud-extraction.spec.mjs`). | Andustar (lane A; from w5) | Hyarnustar (P2 HOLDS) | `salvage-night/andustar/` |
-| 1620 | `ce8b170c93` (`4aa75c2a`) | The cloud-extraction metrics spec runs under a pinned pure-arithmetic sine and cosine; the standing red is gone (`NEW-METRICS-CLOUD-EXTRACTION-ULP-RED`). | Westemnet (fix lane) | Eastemnet (HOLDS) | `salvage-night/westemnet/` |
-| 1621 | `d4610a4ff3` (`2517f943`) | A WebGPU globe material receives the tile water mask through a new TileUniforms lane; the kit gains the globe-material dial, rig and cell `E-M-water` (Edge acceptance owed). | Mering (lane D; from w4b) | Firien (P2 HOLDS) | `salvage-night/mering/` |
-| 1622 | `9ac404eb46` (`03a71f92`) | The opt-in FFT ocean's inverse FFT runs as two shared-memory Stockham dispatches by default, behind `ifftKernel` (Edge readback owed). | Hornburg (lane E; from w6a) | Dolbaran (P4 HOLDS) | `salvage-night/hornburg/` |
-| 1623 | `c2d6e501fd` (`ff4583cf`) | Every Tools spec gets a runner home or a named reason in a shrink-only allowlist, the GlobeTerrain readers go through one kit reader, the water hygiene scan widens to 34 specs, two water-path specs skip their build-dependent tests on an unbuilt tree, and the probe runtime's output no longer follows cwd; lane B's vr-node homes sit in the new key `test-visual-regression-node-b` (`DX-RUNNER-LIST-FILES`). S18 applied to four spec files with pre-existing reds (`landing-logs/baseline-runners-tip-9ac404eb46.log`): `test-build-infra` minus `verify-package-smoke.spec.mjs`, and `test-cloud-c13-quarantine` minus `cloud-observability-counters`, `cloud-reconstruction-attachments` and `cloud-shadow-rte` (rows `DX-VERIFY-PACKAGE-SMOKE-RED-AT-SEAT`, `NEW-W3-QUARANTINE-PINS-STALE`). Round 3 added a brace-counting D4 check, a tracked-files-only census and five shader-reader allowlist rows. | Emerie (lane B, DX sweep) | Nindamos (P2, P3 and P3b HOLDS) | `salvage-night/emerie/` |
+| batch | hash (tree)               | what is now true                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | lane lead                                                | reviewer                                                      | bank                        |
+| ----- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------- | --------------------------- |
+| 1608  | `b6ba377c52` (`826f5ecc`) | W3 1/8, unit 3458: an optional, default-off distant density moments path (`experimental.cloudDistantDensityMoments`) in the new CloudVolumetrics experimental namespace.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Erchirion (W3)                                           | Amrothos (P4 HOLDS); Edge Tarondor / Calimehtar; Karma Kheled | W3 (above)                  |
+| 1609  | `4f5fb9e4b7` (`069e3594`) | W3 2/8, unit 3459: a WebGPU volumetric cloud deck follows the scene clock and a `cloudWeatherSeed`; WebGL keeps its base behaviour.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Erchirion (W3)                                           | as 1608                                                       | W3                          |
+| 1610  | `53c3a5ddc5` (`602acc7d`) | W3 3/8, unit 3460: `cloudGeographicWind` (default off) carries cloud material with the weather provider's wind; the cloud uniform block's slots are named by a layout module.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Erchirion (W3)                                           | as 1608                                                       | W3                          |
+| 1611  | `fab0c4dbb4` (`b3d39706`) | W3 4/8, unit 3461: the cloud march applies a deck's opacity once (the straight radiance is tone-mapped).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Erchirion (W3)                                           | as 1608                                                       | W3                          |
+| 1612  | `6face1ede7` (`2b35e27b`) | W3 5/8, unit 3462: cloud aerial perspective integrates a finite curved air column and the observer's sky-view frame; the sky LUT re-bakes on observer motion only while volumetric clouds are active.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Erchirion (W3)                                           | as 1608                                                       | W3                          |
+| 1613  | `86fee24dd2` (`7b2b59e4`) | W3 6/8, unit 3463: the physical aerial path composes the cloud with a finite spectral air light in HDR before one tone map (uniform floats 180-195; the `enableSunLight` route, S16).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Erchirion (W3)                                           | as 1608                                                       | W3                          |
+| 1614  | `909d36d77d` (`79eb5b3c`) | W3 7/8, unit 3464: a frame that needs a god-ray mask can draw the visible cloud and the mask from one primary march (`experimental.cloudReusePrimaryIntegral`, default off).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Erchirion (W3)                                           | as 1608                                                       | W3                          |
+| 1615  | `8fd1fa2673` (`a07ad2c0`) | W3 8/8, unit 3465: with the reuse dial and reconstruction both on, the shared primary draw also writes the reconstruction depth (four passes instead of five).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Erchirion (W3)                                           | as 1608                                                       | W3                          |
+| 1616  | `c17e4af13b` (`cbbfa8bd`) | The bathymetry tensor builder reads the bundled geoid grid through the engine's parser (the 32-byte header is no longer read as samples), and the shipped tensor is rebaked.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Nisimaldar (lane C, pseudo-lane 1; from Antigravity w2a) | Westfold (HOLDS)                                              | `salvage-night/nisimaldar/` |
+| 1617  | `06aed69cfb` (`85f59bbb`) | The global coastline water mask is continuous across the antimeridian.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Nisimaldar (lane C, 2; from w2b)                         | Westfold (HOLDS)                                              | `salvage-night/nisimaldar/` |
+| 1618  | `5e0b30b08f` (`8b022f1d`) | The weather polar low-pass filters the packed wind pair as a vector in the pole-plane frame.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Nisimaldar (lane C, 3; from w2c)                         | Westfold (HOLDS)                                              | `salvage-night/nisimaldar/` |
+| 1619  | `2f3160261f` (`b51cb057`) | The probe kit gains the FFT-ocean landing dial, globe-show and SSR scene dials and seventeen water and SSR rigs; the FFT-ocean and SSR water probes run on the shared runtime. Landed on the fourth attempt (the seat's landing-kit fixes `DX-LANDING-TVRN-GATE-BLIND` and `DX-LANDING-CATALOG-BEFORE-GUIDE`; S18 applied: `test-visual-regression-node` minus `metrics-cloud-extraction.spec.mjs`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Andustar (lane A; from w5)                               | Hyarnustar (P2 HOLDS)                                         | `salvage-night/andustar/`   |
+| 1620  | `ce8b170c93` (`4aa75c2a`) | The cloud-extraction metrics spec runs under a pinned pure-arithmetic sine and cosine; the standing red is gone (`NEW-METRICS-CLOUD-EXTRACTION-ULP-RED`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Westemnet (fix lane)                                     | Eastemnet (HOLDS)                                             | `salvage-night/westemnet/`  |
+| 1621  | `d4610a4ff3` (`2517f943`) | A WebGPU globe material receives the tile water mask through a new TileUniforms lane; the kit gains the globe-material dial, rig and cell `E-M-water` (Edge acceptance owed).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Mering (lane D; from w4b)                                | Firien (P2 HOLDS)                                             | `salvage-night/mering/`     |
+| 1622  | `9ac404eb46` (`03a71f92`) | The opt-in FFT ocean's inverse FFT runs as two shared-memory Stockham dispatches by default, behind `ifftKernel` (Edge readback owed).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Hornburg (lane E; from w6a)                              | Dolbaran (P4 HOLDS)                                           | `salvage-night/hornburg/`   |
+| 1623  | `c2d6e501fd` (`ff4583cf`) | Every Tools spec gets a runner home or a named reason in a shrink-only allowlist, the GlobeTerrain readers go through one kit reader, the water hygiene scan widens to 34 specs, two water-path specs skip their build-dependent tests on an unbuilt tree, and the probe runtime's output no longer follows cwd; lane B's vr-node homes sit in the new key `test-visual-regression-node-b` (`DX-RUNNER-LIST-FILES`). S18 applied to four spec files with pre-existing reds (`landing-logs/baseline-runners-tip-9ac404eb46.log`): `test-build-infra` minus `verify-package-smoke.spec.mjs`, and `test-cloud-c13-quarantine` minus `cloud-observability-counters`, `cloud-reconstruction-attachments` and `cloud-shadow-rte` (rows `DX-VERIFY-PACKAGE-SMOKE-RED-AT-SEAT`, `NEW-W3-QUARANTINE-PINS-STALE`). Round 3 added a brace-counting D4 check, a tracked-files-only census and five shader-reader allowlist rows. | Emerie (lane B, DX sweep)                                | Nindamos (P2, P3 and P3b HOLDS)                               | `salvage-night/emerie/`     |
 
 Next: the seat's Edge acceptance job (the FFT ocean through the new dial, cell `E-M-water`, the Stockham readback and the
 antimeridian rig), then the W4 regeneration from the post-plan audit, pending the maintainer's decisions (C1-C5 and the
 open B items). Open after these landings: the rows of `DEFERRED_WORK.md` section "2026-10-30 — records batch 3, round 2".
-*[Records round 4:]* that Edge job ran on Batch 1623 (`lanes-2026-10-30/salvage-night/edge/EDGE_RECEIPT_EOWYN.md`); its
+_[Records round 4:]_ that Edge job ran on Batch 1623 (`lanes-2026-10-30/salvage-night/edge/EDGE_RECEIPT_EOWYN.md`); its
 findings and the cells it could not run were answered by Batches 1627 and 1628 (the table below), and the maintainer
 accepted C1-C5 as the seat recommended (`R-2026-10-30-M2`).
 
@@ -104,18 +104,18 @@ in `DEFERRED_WORK.md` section "2026-10-31 — records round 4", which also carri
 `cesium-webgpu-worker-archive/lanes-2026-10-30/`. The three Edge legs (executor Eowyn) captured the frozen patches on Batch 1625;
 for 1626 and 1627 the landed round changed no engine byte, and 1628 landed the measured patch (that section names the freeze files).
 
-| batch | hash (tree) | what is now true | lane lead | reviewer | bank |
-| --- | --- | --- | --- | --- | --- |
-| 1624 | `fd3f08ebd7` (`12832565`) | The records carry W3 and the salvage night (Batches 1608-1623) with their ledger rows and inventory moves, seat rulings S17 and S18, and the maintainer's rulings `R-2026-10-30-M1` … `-M4` verbatim. | Gwathlo (records batch 3, rounds 1-3) | Glanduin (P1 REFUTED, text only; P2 and P2b HOLDS) | `salvage-night/records/round3/` |
-| 1625 | `95cfcdc24a` (`20bfcf91`) | `CLAUDE.md` is the one rules file for every agent (section "Rules Files and Routing", `R-2026-10-30-M2` and `-M3`); `AGENTS.md`, `GEMINI.md` and `.clinerules` are pointers that carry only their agent's specifics; Principle 13 (the context spine: scope with it, verify at HEAD) lands once, folding GWIP's held governance batch (decision E1). The first attempt refused on the excluded path `AGENTS.md`; the second ran with governance paths allowed under M2. | Lindorie (rules consolidation) | Nolimon (P1 HOLDS, two REQUIRED edits applied in round 2) | `rules-consolidation/round2/` |
-| 1626 | `7b5bfbce2d` (`322e7030`) | W2 round 9: the cloud march takes its air-light range from each contributing sample's interval midpoint, and `cloud-air-light-anchor.spec.mjs` pins the physical orbital air light against an independent single-scatter integral and the night-limb guard (`R-2026-10-30-M2`, D1). The orbital seam is closed and pinned; the sky hatching stays open. Edge: E-O 67.483, E-F 146.889, E-G 62.299 and E-G-night 23.401 -> 23.400 across the round (means unchanged, hatching unchanged); both arms show moire rings on the orbital disc. | Mirrormere (W2, rounds 9 and 9b) | Himling (P8 HOLDS-WITH-FIXES, applied in 9b); Edge Eowyn | `w2-r9/` (`EDGE_RECEIPT_EOWYN_W2R9.md`) |
-| 1627 | `6b1b2d0ebe` (`31812942`) | A WebGPU globe material's shader module compiles under the production module's define set plus `MATERIAL_APPLY`, so it writes the renderer-wide log depth and tile skirts no longer paint seams over their neighbours: E-M-water 1,573 -> 0 px more than 8 levels from WebGL, and Batch 1621's material water mask is accepted. | Almiel (water-mask seams) | Ailinel (P1 HOLDS-WITH-FIXES, applied in round 2); Edge Eowyn | `watermask-seams/` (`EDGE_RECEIPT_EOWYN_SEAMS.md`) |
-| 1628 | `5e684450f1` (`536cebeb`) | The probe kit gains the acceptance cells the salvage night left NOT RUN: the FFT ocean's displacement readback per inverse-FFT kernel (`E-FFT-ifft`, Stockham equals ping-pong at wave time 0), the Chukotka cross-renderer diff (`E-C-chukotka`), pinned 2D and Columbus View identity cells (`E-ID-2d`, `E-ID-cv`), the `window.onmessage` sentinel in every identity cell, the pending-pipeline wait as a per-cell default, `--no-cell-perf`, and the water probe's globe cells without Sandcastle 2. Edge: all six cells ran. | Lindisse (workers Zimrahin, Nuneth, Abrazan) | Tar-Palantir (P1 HOLDS-WITH-FIXES, applied in round 2); Edge Eowyn | `kit-pieces/` (`EDGE_RECEIPT_EOWYN_KIT.md`) |
+| batch | hash (tree)               | what is now true                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | lane lead                                    | reviewer                                                           | bank                                               |
+| ----- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------- |
+| 1624  | `fd3f08ebd7` (`12832565`) | The records carry W3 and the salvage night (Batches 1608-1623) with their ledger rows and inventory moves, seat rulings S17 and S18, and the maintainer's rulings `R-2026-10-30-M1` … `-M4` verbatim.                                                                                                                                                                                                                                                                                                                                    | Gwathlo (records batch 3, rounds 1-3)        | Glanduin (P1 REFUTED, text only; P2 and P2b HOLDS)                 | `salvage-night/records/round3/`                    |
+| 1625  | `95cfcdc24a` (`20bfcf91`) | `CLAUDE.md` is the one rules file for every agent (section "Rules Files and Routing", `R-2026-10-30-M2` and `-M3`); `AGENTS.md`, `GEMINI.md` and `.clinerules` are pointers that carry only their agent's specifics; Principle 13 (the context spine: scope with it, verify at HEAD) lands once, folding GWIP's held governance batch (decision E1). The first attempt refused on the excluded path `AGENTS.md`; the second ran with governance paths allowed under M2.                                                                  | Lindorie (rules consolidation)               | Nolimon (P1 HOLDS, two REQUIRED edits applied in round 2)          | `rules-consolidation/round2/`                      |
+| 1626  | `7b5bfbce2d` (`322e7030`) | W2 round 9: the cloud march takes its air-light range from each contributing sample's interval midpoint, and `cloud-air-light-anchor.spec.mjs` pins the physical orbital air light against an independent single-scatter integral and the night-limb guard (`R-2026-10-30-M2`, D1). The orbital seam is closed and pinned; the sky hatching stays open. Edge: E-O 67.483, E-F 146.889, E-G 62.299 and E-G-night 23.401 -> 23.400 across the round (means unchanged, hatching unchanged); both arms show moire rings on the orbital disc. | Mirrormere (W2, rounds 9 and 9b)             | Himling (P8 HOLDS-WITH-FIXES, applied in 9b); Edge Eowyn           | `w2-r9/` (`EDGE_RECEIPT_EOWYN_W2R9.md`)            |
+| 1627  | `6b1b2d0ebe` (`31812942`) | A WebGPU globe material's shader module compiles under the production module's define set plus `MATERIAL_APPLY`, so it writes the renderer-wide log depth and tile skirts no longer paint seams over their neighbours: E-M-water 1,573 -> 0 px more than 8 levels from WebGL, and Batch 1621's material water mask is accepted.                                                                                                                                                                                                          | Almiel (water-mask seams)                    | Ailinel (P1 HOLDS-WITH-FIXES, applied in round 2); Edge Eowyn      | `watermask-seams/` (`EDGE_RECEIPT_EOWYN_SEAMS.md`) |
+| 1628  | `5e684450f1` (`536cebeb`) | The probe kit gains the acceptance cells the salvage night left NOT RUN: the FFT ocean's displacement readback per inverse-FFT kernel (`E-FFT-ifft`, Stockham equals ping-pong at wave time 0), the Chukotka cross-renderer diff (`E-C-chukotka`), pinned 2D and Columbus View identity cells (`E-ID-2d`, `E-ID-cv`), the `window.onmessage` sentinel in every identity cell, the pending-pipeline wait as a per-cell default, `--no-cell-perf`, and the water probe's globe cells without Sandcastle 2. Edge: all six cells ran.        | Lindisse (workers Zimrahin, Nuneth, Abrazan) | Tar-Palantir (P1 HOLDS-WITH-FIXES, applied in round 2); Edge Eowyn | `kit-pieces/` (`EDGE_RECEIPT_EOWYN_KIT.md`)        |
 
 Next: the Antigravity water program's re-delivery against the base clone `F:/Dev/GH/cesium-gemini-base-20261031`
 (`5e684450f1`) and its landing (`R-2026-10-30-M1`), then the W4 regeneration. Open after these landings: the rows of
 `DEFERRED_WORK.md` section "2026-10-31 — records round 4".
-*[Records round 5:]* Batch 1629 recorded this table, and the probe-kit program's round 2 followed as Batches 1630-1631 (the
+_[Records round 5:]_ Batch 1629 recorded this table, and the probe-kit program's round 2 followed as Batches 1630-1631 (the
 table below); no Antigravity water batch has landed by Batch 1631 (`git log`).
 
 ## Landing record (2026-10-31 — Batches 1629-1631: records round 4 and the probe-kit round 2)
@@ -128,16 +128,16 @@ round 5", which also names the byte check. The PF leg ran on Batch 1629 itself (
 kit2 leg (executor Eowyn) captured patch A on Batch 1629, and 1630 landed that patch byte-identical; 1631 is a Tools-only move
 with no Edge leg.
 
-| batch | hash (tree) | what is now true | lane lead | reviewer | bank |
-| --- | --- | --- | --- | --- | --- |
-| 1629 | `566ad99447` (`6114a4ae`) | The records carry Batches 1624-1628 with the three Edge legs that accepted them and the salvage-night Edge job before them: the landing table above, 18 new ledger ids (among them the orbital-disc moire rings, the Chukotka base-colour step and the 2D WebGPU banding), seat ruling proposal S19, and the probe-kit follow-ups. | Gildis (records round 4, rounds 4 and 4b) | Hirwen (P1 HOLDS-WITH-FIXES, applied in 4b) | `salvage-night/records/round4b/` |
-| 1630 | `fd732657b7` (`39b36a79`) | The FFT ocean's compute chain carries a GPU timestamp slot when the pass profiler is armed (inert otherwise) and the landing probe requires PF-2 to list it; `E-FFT-ifft` reads both kernels again at the rig clock + 30 s; the 2D and Columbus View identity rigs pin a whole-map camera; `--sentinel-positive-control`; every landing run writes the capture manifest `contact-sheet.mjs` reads. Edge: the ocean pass 0.131 / 0.134 ms (Stockham) against 0.331 / 0.330 ms (ping-pong), identity PASS at t = 0 and t0 + 30 s, whole-map 2D/CV frames at 0 px across arms, the control live, four sheets rendered; two findings (the WebGL PF-3 ceiling, the 2D banding widened to Columbus View). | Tar-Aldarion (patch A; workers Hathaldir, Adanel, Belen, Beor) | Arthad (P1 HOLDS-WITH-FIXES: the message's line count, applied by the seat, patch bytes unchanged); Edge Eowyn | `kit-pieces/round2-tar-aldarion/` (`kit-pieces/EDGE_RECEIPT_EOWYN_KIT2.md`) |
-| 1631 | `81dba26320` (`d317e179`) | `lib/probe-runtime.mjs` (1,340 -> 893 lines) and `probe-water-cells.mjs` (1,459 -> 681) are split by responsibility into companion pieces, every export kept and pinned by export-parity specs; no behaviour change. | Tar-Aldarion (patch B; worker Marach) | Arthad (P1 HOLDS) | `kit-pieces/round2-tar-aldarion/` |
+| batch | hash (tree)               | what is now true                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | lane lead                                                      | reviewer                                                                                                       | bank                                                                        |
+| ----- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| 1629  | `566ad99447` (`6114a4ae`) | The records carry Batches 1624-1628 with the three Edge legs that accepted them and the salvage-night Edge job before them: the landing table above, 18 new ledger ids (among them the orbital-disc moire rings, the Chukotka base-colour step and the 2D WebGPU banding), seat ruling proposal S19, and the probe-kit follow-ups.                                                                                                                                                                                                                                                                                                                                                                  | Gildis (records round 4, rounds 4 and 4b)                      | Hirwen (P1 HOLDS-WITH-FIXES, applied in 4b)                                                                    | `salvage-night/records/round4b/`                                            |
+| 1630  | `fd732657b7` (`39b36a79`) | The FFT ocean's compute chain carries a GPU timestamp slot when the pass profiler is armed (inert otherwise) and the landing probe requires PF-2 to list it; `E-FFT-ifft` reads both kernels again at the rig clock + 30 s; the 2D and Columbus View identity rigs pin a whole-map camera; `--sentinel-positive-control`; every landing run writes the capture manifest `contact-sheet.mjs` reads. Edge: the ocean pass 0.131 / 0.134 ms (Stockham) against 0.331 / 0.330 ms (ping-pong), identity PASS at t = 0 and t0 + 30 s, whole-map 2D/CV frames at 0 px across arms, the control live, four sheets rendered; two findings (the WebGL PF-3 ceiling, the 2D banding widened to Columbus View). | Tar-Aldarion (patch A; workers Hathaldir, Adanel, Belen, Beor) | Arthad (P1 HOLDS-WITH-FIXES: the message's line count, applied by the seat, patch bytes unchanged); Edge Eowyn | `kit-pieces/round2-tar-aldarion/` (`kit-pieces/EDGE_RECEIPT_EOWYN_KIT2.md`) |
+| 1631  | `81dba26320` (`d317e179`) | `lib/probe-runtime.mjs` (1,340 -> 893 lines) and `probe-water-cells.mjs` (1,459 -> 681) are split by responsibility into companion pieces, every export kept and pinned by export-parity specs; no behaviour change.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Tar-Aldarion (patch B; worker Marach)                          | Arthad (P1 HOLDS)                                                                                              | `kit-pieces/round2-tar-aldarion/`                                           |
 
 Next: the 2D/CV WebGPU banding as the next parity lane, probe-first on the pinned cells (`NEW-2D-WEBGPU-CONCENTRIC-BANDING`);
 the Antigravity water program's re-delivery against the base clone (`R-2026-10-30-M1`) and the W4 regeneration stand as in the
 table above. Open after these landings: the rows of `DEFERRED_WORK.md` section "2026-10-31 — records round 5".
-*[Records round 6:]* Batch 1632 recorded this table; the probe-kit round 3 and the 2D / Columbus View banding fix followed as
+_[Records round 6:]_ Batch 1632 recorded this table; the probe-kit round 3 and the 2D / Columbus View banding fix followed as
 Batches 1633-1636 (the table below); no Antigravity water batch has landed by Batch 1636 (`git log`).
 
 ## Landing record (2026-10-31 — Batches 1632-1636: records round 5, the probe-kit round 3 and the 2D / Columbus View ground-atmosphere gate)
@@ -150,20 +150,20 @@ also names the byte check (each banked lane patch of 1633-1636 reproduces its la
 the regenerated probe-kit guide). The two Edge legs (executor Eowyn) ran on 8a07cf972f plus lane Irimon's patches, which
 landed as 1634 and 1636; 1633 and 1635 are measured in Node only.
 
-| batch | hash (tree) | what is now true | lane lead | reviewer | bank |
-| --- | --- | --- | --- | --- | --- |
-| 1632 | `8a07cf972f` (`35bab3b7`) | The records carry Batches 1629-1631 with the PF and kit2 Edge legs: the inverse-FFT cost measured, six kit rows closed, the 2D WebGPU banding widened to Columbus View, the kit's owed follow-ups filed. | Boron (records round 5) | Radhruin (P1 HOLDS) | `lanes-2026-10-30/salvage-night/records/round5/` |
-| 1633 | `b8026741dd` (`266c1f2e`) | `lib/capture.mjs` (2,265 -> 629 lines) is split by responsibility into seven `lib/capture-*.mjs` pieces, every export kept and pinned by `capture-exports.spec.mjs`; no behaviour change. | Aghan (a Sonnet worker) | Findis (P1 HOLDS-WITH-FIXES: the message's subject, applied by the seat) | `aghan/` |
-| 1634 | `b39fc32b74` (`6ea794c2`) | The landing stage has a `globeFragmentDebug` dial and the variant cells `E-2D-stages` / `E-CV-stages` (six WebGPU globe fragment terms against the plain WebGL frame). Edge (diagnostic leg): `bypass-drape` collapses the 2D / Columbus View WebGPU frame from 87 % to 2 px, so the rings are the ground-atmosphere drape. | Irimon (kit patch; worker Ibal) | Irime (P1 HOLDS-WITH-FIXES: the message's subject, applied by the seat); Edge Eowyn | `irimon/` (`edge/EDGE_RECEIPT_EOWYN_P2D_DIAG.md`) |
-| 1635 | `4bed633005` (`c6aeac71`) | PF-3 reads a 2,500 ms ceiling, a 0.10 startup band floor and `base-over-ceiling-banded`; the weather probes take `--clock`; the capture manifest reads a BEFORE without sha256 as UNMEASURED and names the BEFORE origin's case; the runtime exports `reportFileNameFor`; the onmessage sentinel is read twice; the three water probes write `capture-manifest.json`. No Edge leg yet (four owed). | Manwendil (workers Indor, Atanalcar, Entwade, Minrimmon, Amondin) | Hundor (P1 HOLDS-WITH-FIXES: the packet's row heads, text only) | `manwendil/` |
-| 1636 | `6f328f950d` (`26233306`) | The WebGPU tile and camera packers gate the ground-atmosphere drape on SCENE3D as WebGL does, so the 2D, Columbus View and morphing globe no longer drapes; no WGSL change. Edge (acceptance leg): WebGPU against WebGL 2 px in 2D (max 1) and 2 px in Columbus View (max 32, column x=1274), the rings and the base-colour lift gone, 3D `E-D` WebGPU 0 px; `NEW-2D-WEBGPU-CONCENTRIC-BANDING` closed. | Irimon (engine patch) | Tindomiel (P1 HOLDS-WITH-FIXES: the ocean-taper consumer named in the message; P2 HOLDS on the receipts); Edge Eowyn | `irimon/` (`edge/EDGE_RECEIPT_EOWYN_P2D_ACCEPT.md`) |
+| batch | hash (tree)               | what is now true                                                                                                                                                                                                                                                                                                                                                                                        | lane lead                                                         | reviewer                                                                                                             | bank                                                |
+| ----- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| 1632  | `8a07cf972f` (`35bab3b7`) | The records carry Batches 1629-1631 with the PF and kit2 Edge legs: the inverse-FFT cost measured, six kit rows closed, the 2D WebGPU banding widened to Columbus View, the kit's owed follow-ups filed.                                                                                                                                                                                                | Boron (records round 5)                                           | Radhruin (P1 HOLDS)                                                                                                  | `lanes-2026-10-30/salvage-night/records/round5/`    |
+| 1633  | `b8026741dd` (`266c1f2e`) | `lib/capture.mjs` (2,265 -> 629 lines) is split by responsibility into seven `lib/capture-*.mjs` pieces, every export kept and pinned by `capture-exports.spec.mjs`; no behaviour change.                                                                                                                                                                                                               | Aghan (a Sonnet worker)                                           | Findis (P1 HOLDS-WITH-FIXES: the message's subject, applied by the seat)                                             | `aghan/`                                            |
+| 1634  | `b39fc32b74` (`6ea794c2`) | The landing stage has a `globeFragmentDebug` dial and the variant cells `E-2D-stages` / `E-CV-stages` (six WebGPU globe fragment terms against the plain WebGL frame). Edge (diagnostic leg): `bypass-drape` collapses the 2D / Columbus View WebGPU frame from 87 % to 2 px, so the rings are the ground-atmosphere drape.                                                                             | Irimon (kit patch; worker Ibal)                                   | Irime (P1 HOLDS-WITH-FIXES: the message's subject, applied by the seat); Edge Eowyn                                  | `irimon/` (`edge/EDGE_RECEIPT_EOWYN_P2D_DIAG.md`)   |
+| 1635  | `4bed633005` (`c6aeac71`) | PF-3 reads a 2,500 ms ceiling, a 0.10 startup band floor and `base-over-ceiling-banded`; the weather probes take `--clock`; the capture manifest reads a BEFORE without sha256 as UNMEASURED and names the BEFORE origin's case; the runtime exports `reportFileNameFor`; the onmessage sentinel is read twice; the three water probes write `capture-manifest.json`. No Edge leg yet (four owed).      | Manwendil (workers Indor, Atanalcar, Entwade, Minrimmon, Amondin) | Hundor (P1 HOLDS-WITH-FIXES: the packet's row heads, text only)                                                      | `manwendil/`                                        |
+| 1636  | `6f328f950d` (`26233306`) | The WebGPU tile and camera packers gate the ground-atmosphere drape on SCENE3D as WebGL does, so the 2D, Columbus View and morphing globe no longer drapes; no WGSL change. Edge (acceptance leg): WebGPU against WebGL 2 px in 2D (max 1) and 2 px in Columbus View (max 32, column x=1274), the rings and the base-colour lift gone, 3D `E-D` WebGPU 0 px; `NEW-2D-WEBGPU-CONCENTRIC-BANDING` closed. | Irimon (engine patch)                                             | Tindomiel (P1 HOLDS-WITH-FIXES: the ocean-taper consumer named in the message; P2 HOLDS on the receipts); Edge Eowyn | `irimon/` (`edge/EDGE_RECEIPT_EOWYN_P2D_ACCEPT.md`) |
 
 Next: the four Edge legs Batch 1635 owes (the weather daylight leg with `--clock 2026-06-21T18:00:00Z`, a water run sheeted
 through the new manifests, the second sentinel read on an identity cell, PF-3 on a quiet machine) and
 `NEW-2D-WEBGPU-OCEAN-HIGHLIGHT-FADE`; the Antigravity water program's re-delivery against the base clone (`R-2026-10-30-M1`)
 and the W4 regeneration stand as above. Open after these landings: the rows of `DEFERRED_WORK.md` section "2026-10-31 —
 records round 6".
-*[Records round 7:]* Batch 1637 recorded this table; the probe-kit round 4, the spine's landing hook and the rules-file diet
+_[Records round 7:]_ Batch 1637 recorded this table; the probe-kit round 4, the spine's landing hook and the rules-file diet
 followed as Batches 1638-1640 (the table below), and two Edge legs (KIT3, W3-DAYLIGHT) measured the owed legs; no Antigravity
 water batch has landed by Batch 1640 (`git log`).
 
@@ -178,19 +178,19 @@ and the seat's runner homes). Two Edge legs (executor Eowyn) measured the round:
 3's owed legs) and W3-DAYLIGHT on BEFORE `6b3b80f644` plus the Batch 1638 kit and on Batch 1638 itself; 1639 and 1640 have no
 visual acceptance.
 
-| batch | hash (tree) | what is now true | lane lead | reviewer | bank |
-| --- | --- | --- | --- | --- | --- |
-| 1637 | `f4851a0a3d` (`3221dc66`) | The records carry records round 5 and Batches 1633-1636 with the two p2d Edge legs: the 2D / Columbus View WebGPU banding closed with its mechanism, fix and band, eight kit rows closed (four for the kit, their Edge legs owed), the round's follow-ups filed. | Lalwen (records round 6) | Amarie (P1 HOLDS-WITH-FIXES: R1-R4, text, applied by the seat in a re-freeze) | `round3/records6/` |
-| 1638 | `b4bf6307cf` (`17c6515f`) | The cloud probes' readiness waits on the pipeline cache before counting frames and budgets frames by the measured period; the close deadline is 90 s and a complete run survives a lingering browser close with its receipt; a PF `unmeasured-contended` or a water 2g NOT RUN at one run is recorded as UNMEASURED and no longer exits 1; PF-3 subtracts the recorded pipeline wait and reads a 15 % WebGL startup floor; the E-ID 2D / Columbus View cross-renderer band is registered; identity cells default to two runs; `--clock` is an `iso-instant` flag; one throw-safe manifest writer; uncapped console-error counts; opt-in water bookmark capture cells; two over-size specs split. Edge (W3-DAYLIGHT): `probe-weather-ingest` reaches its verdicts on both arms; five Edge items owed. | Aerandir (workers Celebrindal, Ingwion, Iminye, Tatie, Enelye) | Nurwe (P1 HOLDS-WITH-FIXES: RQ-1, a count in the message, applied by the seat); Edge Eowyn | `round3/aerandir/` (`round3/edge/EDGE_RECEIPT_EOWYN_W3_DAYLIGHT.md`) |
-| 1639 | `76d8fd43b8` (`c43ebd12`) | A tracked post-landing hook refreshes the context spine after every landing and imports Graphify incrementally when the engine or the spine changed; a provisioned clone's seeded DB is brought to its HEAD before a capsule is written; a full build refuses by name while the MCP server holds the DB; `context-graphify` is the incremental import. | Lenwe (workers Nerwen, Artanis) | Serinde (P1 HOLDS) | `context-diet/lenwe/` |
-| 1640 | `12d9bea471` (`ad0c1ae0`) | `CLAUDE.md` keeps every rule in a 43 KB core (from 77 KB): six task sections are on-demand skills under `.claude/skills/`, stories are pointers into `RULES_FILE_NOTES.md`, Principles 10-13 sit under Core Principles, and `Tools/rules-file-diet-check.mjs` checks the placement (97 units, 0 lost). Landed with the governance flag. | Istarnie | Indilzar (P1 HOLDS-WITH-FIXES: R1, the build skill's type-check line, and the adopted N4 `.gitignore` form, applied by the seat) | `context-diet/istarnie/` |
+| batch | hash (tree)               | what is now true                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | lane lead                                                      | reviewer                                                                                                                         | bank                                                                 |
+| ----- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| 1637  | `f4851a0a3d` (`3221dc66`) | The records carry records round 5 and Batches 1633-1636 with the two p2d Edge legs: the 2D / Columbus View WebGPU banding closed with its mechanism, fix and band, eight kit rows closed (four for the kit, their Edge legs owed), the round's follow-ups filed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Lalwen (records round 6)                                       | Amarie (P1 HOLDS-WITH-FIXES: R1-R4, text, applied by the seat in a re-freeze)                                                    | `round3/records6/`                                                   |
+| 1638  | `b4bf6307cf` (`17c6515f`) | The cloud probes' readiness waits on the pipeline cache before counting frames and budgets frames by the measured period; the close deadline is 90 s and a complete run survives a lingering browser close with its receipt; a PF `unmeasured-contended` or a water 2g NOT RUN at one run is recorded as UNMEASURED and no longer exits 1; PF-3 subtracts the recorded pipeline wait and reads a 15 % WebGL startup floor; the E-ID 2D / Columbus View cross-renderer band is registered; identity cells default to two runs; `--clock` is an `iso-instant` flag; one throw-safe manifest writer; uncapped console-error counts; opt-in water bookmark capture cells; two over-size specs split. Edge (W3-DAYLIGHT): `probe-weather-ingest` reaches its verdicts on both arms; five Edge items owed. | Aerandir (workers Celebrindal, Ingwion, Iminye, Tatie, Enelye) | Nurwe (P1 HOLDS-WITH-FIXES: RQ-1, a count in the message, applied by the seat); Edge Eowyn                                       | `round3/aerandir/` (`round3/edge/EDGE_RECEIPT_EOWYN_W3_DAYLIGHT.md`) |
+| 1639  | `76d8fd43b8` (`c43ebd12`) | A tracked post-landing hook refreshes the context spine after every landing and imports Graphify incrementally when the engine or the spine changed; a provisioned clone's seeded DB is brought to its HEAD before a capsule is written; a full build refuses by name while the MCP server holds the DB; `context-graphify` is the incremental import.                                                                                                                                                                                                                                                                                                                                                                                                                                               | Lenwe (workers Nerwen, Artanis)                                | Serinde (P1 HOLDS)                                                                                                               | `context-diet/lenwe/`                                                |
+| 1640  | `12d9bea471` (`ad0c1ae0`) | `CLAUDE.md` keeps every rule in a 43 KB core (from 77 KB): six task sections are on-demand skills under `.claude/skills/`, stories are pointers into `RULES_FILE_NOTES.md`, Principles 10-13 sit under Core Principles, and `Tools/rules-file-diet-check.mjs` checks the placement (97 units, 0 lost). Landed with the governance flag.                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Istarnie                                                       | Indilzar (P1 HOLDS-WITH-FIXES: R1, the build skill's type-check line, and the adopted N4 `.gitignore` form, applied by the seat) | `context-diet/istarnie/`                                             |
 
 Next: the Edge legs Batch 1638 owes (the six other readiness-budgeted cloud probes, the live E-ID band, the PF-3 recipe again, a
 loaded-machine landing run, the water 2g read and bookmark sheets); the weather-map OFF-deck pins and first-frame wait
 (`NEW-CLOUD-W3-WEATHER-MAP-OFF-INSTABILITY`, `DX-KIT-WEATHER-MAP-FIRST-FRAME-BLACK`); `DX-KIT-PF3-CEILING-ON-MEDIAN`; the
 maintainer's decision on `DX-RULES-DIET-2`; `NEW-2D-WEBGPU-OCEAN-HIGHLIGHT-FADE`; the Antigravity water program and the W4
 regeneration stand as above. Open after these landings: the rows of `DEFERRED_WORK.md` section "2026-10-31 — records round 7".
-*[Records round 8:]* Batch 1641 (`c80efaa927`) recorded this table; the probe-kit round 5 and the engine-code-standards move
+_[Records round 8:]_ Batch 1641 (`c80efaa927`) recorded this table; the probe-kit round 5 and the engine-code-standards move
 followed as Batches 1642-1643 (the table below), the KIT5 Edge leg's Phase 1 measured the weather-map pins, the first-frame
 guard and the E-W cells, and the maintainer decided `DX-RULES-DIET-2` ("Yes Middle Path.", `R-2026-10-31-M2`); no Antigravity
 water batch has landed by Batch 1643 (`git log`).
@@ -205,10 +205,10 @@ reproduces its landed tree except the tooling catalog and, for 1642, the seat's 
 measured the round: the KIT5 leg's Phase 1 on Batch 1642's tree (13:05-13:40 EDT; `round3/edge/EDGE_RECEIPT_EOWYN_KIT5.phase1.md`);
 its Phase 2, the two performance cells on a quiet machine, has not run. 1643 has no visual acceptance.
 
-| batch | hash (tree) | what is now true | lane lead | reviewer | bank |
-| --- | --- | --- | --- | --- | --- |
-| 1642 | `82b8f29e26` (`afddf007`) | The weather-map probe waits for pipelines and refuses a black first frame instead of scoring it, and can pin wind, quality and an offline globe with read-back; the four W3 E-W weather-state cells are tracked kit cells (rigs `w3-ew-*`); PF-3's ceiling reads the tip median; a complete capture survives a lingering browser close through one shared exemption piece; the dive-gate step piece exists (no call site yet); `landing-cell-stage.spec.mjs` and `context-spine.spec.mjs` are split with every test kept; the provisioner is 589 lines with a flag table; the spine refusal names "another process"; a RUNNERS file may declare `SCRIPT:` lines; nine doc references point at the skill files. Tools-only, 58 paths; measured on Edge by KIT5 Phase 1 (no black first frame on 9 of 9 runs, `nonBlackPct` 100 on eight and 99.99987 on one; the OFF deck byte-identical across runs with all three pins; E-W WebGL 0 px on 32 of 32 pairs, 16 of 16 weather-state verdicts pass). | Findekano (workers Maitimo, Makalaure, Tyelkormo, Carnistir, Atarinke) | Findarato (P1 HOLDS-WITH-FIXES: TF1-TF5, text in the packet and the records rows; patch unchanged `f5f11b4c`) | `round3/findekano/` |
-| 1643 | `7399ee05ad` (`1e859aae`) | `CLAUDE.md` is a 34 KB core (33,682 B in git, 34,104 B CRLF; from 43 KB): its seven engine-code sections are the on-demand skill `.claude/skills/engine-code-standards/SKILL.md`, moved verbatim; the core keeps a five-line summary (RTE, placement, language, comments, size) and routes any change under `packages/**` to the skill; Principle 13's Clones bullet names the landing hook; nine live migration docs point at the skill. `rules-file-diet-check` places 76 of 76 units, lost 0. Landed with the governance flag under the seat's lease. | Curufinwe | Nolofinwe (P1 HOLDS-WITH-FIXES: R1-R3, three summary lines corrected to their source rules, applied by the seat in a re-freeze `41389ac3` -> `35c4876b`) | `context-diet/curufinwe/` |
+| batch | hash (tree)               | what is now true                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | lane lead                                                              | reviewer                                                                                                                                                 | bank                      |
+| ----- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| 1642  | `82b8f29e26` (`afddf007`) | The weather-map probe waits for pipelines and refuses a black first frame instead of scoring it, and can pin wind, quality and an offline globe with read-back; the four W3 E-W weather-state cells are tracked kit cells (rigs `w3-ew-*`); PF-3's ceiling reads the tip median; a complete capture survives a lingering browser close through one shared exemption piece; the dive-gate step piece exists (no call site yet); `landing-cell-stage.spec.mjs` and `context-spine.spec.mjs` are split with every test kept; the provisioner is 589 lines with a flag table; the spine refusal names "another process"; a RUNNERS file may declare `SCRIPT:` lines; nine doc references point at the skill files. Tools-only, 58 paths; measured on Edge by KIT5 Phase 1 (no black first frame on 9 of 9 runs, `nonBlackPct` 100 on eight and 99.99987 on one; the OFF deck byte-identical across runs with all three pins; E-W WebGL 0 px on 32 of 32 pairs, 16 of 16 weather-state verdicts pass). | Findekano (workers Maitimo, Makalaure, Tyelkormo, Carnistir, Atarinke) | Findarato (P1 HOLDS-WITH-FIXES: TF1-TF5, text in the packet and the records rows; patch unchanged `f5f11b4c`)                                            | `round3/findekano/`       |
+| 1643  | `7399ee05ad` (`1e859aae`) | `CLAUDE.md` is a 34 KB core (33,682 B in git, 34,104 B CRLF; from 43 KB): its seven engine-code sections are the on-demand skill `.claude/skills/engine-code-standards/SKILL.md`, moved verbatim; the core keeps a five-line summary (RTE, placement, language, comments, size) and routes any change under `packages/**` to the skill; Principle 13's Clones bullet names the landing hook; nine live migration docs point at the skill. `rules-file-diet-check` places 76 of 76 units, lost 0. Landed with the governance flag under the seat's lease.                                                                                                                                                                                                                                                                                                                                                                                                                                          | Curufinwe                                                              | Nolofinwe (P1 HOLDS-WITH-FIXES: R1-R3, three summary lines corrected to their source rules, applied by the seat in a re-freeze `41389ac3` -> `35c4876b`) | `context-diet/curufinwe/` |
 
 Next: the KIT5 leg's Phase 2 (PF-3 on the median, item 4, the acceptance of `DX-KIT-PF3-STARTUP-CEILING-WEBGL`; the E-W
 `E-W-ground|webgpu` PF-3 red re-measured, item 6; that red is a `compileTotalMs` red, not a first-cloud-frame one, records round 9); the two measured weather-map reds Phase 1 found
@@ -217,13 +217,13 @@ Next: the KIT5 leg's Phase 2 (PF-3 on the median, item 4, the acceptance of `DX-
 evidence curation `R-2026-10-31-M1` rules, after every landing is in; `NEW-2D-WEBGPU-OCEAN-HIGHLIGHT-FADE`; the Antigravity
 water program and the W4 regeneration stand as above. Open after these landings: the rows of `DEFERRED_WORK.md` section
 "2026-10-31 — records round 8".
-*[Records round 9:]* no batch landed after Batch 1644 (`77b56fecf1`, records round 8). The KIT5 leg's Phase 2 ran in the
+_[Records round 9:]_ no batch landed after Batch 1644 (`77b56fecf1`, records round 8). The KIT5 leg's Phase 2 ran in the
 seat's quiet window (14:34-14:43 EDT, Batch 1642's tree) and completes the leg: PF-3 within on both renderers under the median
 ceiling (`DX-KIT-PF3-STARTUP-CEILING-WEBGL` closed, measured); the E-W red re-measured within at the tip on two arms and
 relabelled `compileTotalMs`; one new measured red, unattributed (`NEW-CLOUD-EW-HDR-COMPILE-SAME-BUILD-RED`), and two kit rows
 (`DX-KIT-COMPILE-TOTAL-BAND-SAME-BUILD-SPREAD`, `DX-KIT-PF3-WEBGL-FLOOR-INERT-IN-PROBE`); rows in `DEFERRED_WORK.md` section
 "2026-10-31 — records round 9".
-*[Records round 10:]* Batch 1645 (`32f2593fe9`) recorded the KIT5 leg's Phase 2; the probe-kit round 6 followed as Batch 1646
+_[Records round 10:]_ Batch 1645 (`32f2593fe9`) recorded the KIT5 leg's Phase 2; the probe-kit round 6 followed as Batch 1646
 (the table below), and the KIT6 Edge leg measured it in both phases; no Antigravity water batch has landed by Batch 1646
 (`git log`).
 
@@ -237,9 +237,9 @@ reproduces the landed tree except the tooling catalog and the seat's runner home
 batch: KIT6 on Batch 1646's tree, Phase 1 19:08-19:36 EDT and Phase 2 19:38-19:45 EDT in the seat's quiet window
 (`round3/edge/EDGE_RECEIPT_EOWYN_KIT6.md`).
 
-| batch | hash (tree) | what is now true | lane lead | reviewer | bank |
-| --- | --- | --- | --- | --- | --- |
-| 1646 | `b680648f1b` (`19c73e07`) | PF-3's 15 % WebGL startup floor applies in the landing probe and each startup record names its floor's origin; `compileTotalMs` bands at max(registered, a flagged provisional 0.60 floor); `probe-weather-map --runs N` keeps every run's files under `-run<N>` names with a capture manifest; landing reports store report-relative frames and a missing base frame reads `base-frames-missing`; water cell 1f captures both renderers at 1280x720 with the chrome stripped and every water demo page records its console messages; the provisioner copies `.claude/skills`. Tools-only, 24 lane paths (26 with the catalog and the runner homes); kit pieces 200 -> 202. Measured on Edge by KIT6 (WebGL `startupFloor {0.15, floor}`; 66 of 66 weather-map files, a 66-rig manifest, sha256 66 of 66; base-report pixels measured at 0 px on 2 of 2 arms and the `base-frames-missing` control; 1f `paritySizes` 1280x720 on both renderers, `parityPct` 0.10384 / 0.10417, no chrome left; the compile flag present, not applied on the two HDR arms). | Arakano (workers Aikanaro, Itarille, Laurefinde, Ambarto, Umbarto) | Angarato (P1 REFUTED: R1 console messages, R2 the floor flag; P2 REFUTED: R3 a load-dependent spec assertion; P3 HOLDS; freezes `981d99c8` -> `4a102a47` -> `116844fe`); Edge Eowyn | `round3/arakano/` (`round3/edge/EDGE_RECEIPT_EOWYN_KIT6.md`) |
+| batch | hash (tree)               | what is now true                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | lane lead                                                          | reviewer                                                                                                                                                                            | bank                                                         |
+| ----- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| 1646  | `b680648f1b` (`19c73e07`) | PF-3's 15 % WebGL startup floor applies in the landing probe and each startup record names its floor's origin; `compileTotalMs` bands at max(registered, a flagged provisional 0.60 floor); `probe-weather-map --runs N` keeps every run's files under `-run<N>` names with a capture manifest; landing reports store report-relative frames and a missing base frame reads `base-frames-missing`; water cell 1f captures both renderers at 1280x720 with the chrome stripped and every water demo page records its console messages; the provisioner copies `.claude/skills`. Tools-only, 24 lane paths (26 with the catalog and the runner homes); kit pieces 200 -> 202. Measured on Edge by KIT6 (WebGL `startupFloor {0.15, floor}`; 66 of 66 weather-map files, a 66-rig manifest, sha256 66 of 66; base-report pixels measured at 0 px on 2 of 2 arms and the `base-frames-missing` control; 1f `paritySizes` 1280x720 on both renderers, `parityPct` 0.10384 / 0.10417, no chrome left; the compile flag present, not applied on the two HDR arms). | Arakano (workers Aikanaro, Itarille, Laurefinde, Ambarto, Umbarto) | Angarato (P1 REFUTED: R1 console messages, R2 the floor flag; P2 REFUTED: R3 a load-dependent spec assertion; P3 HOLDS; freezes `981d99c8` -> `4a102a47` -> `116844fe`); Edge Eowyn | `round3/arakano/` (`round3/edge/EDGE_RECEIPT_EOWYN_KIT6.md`) |
 
 Next: the compile-floor calibration leg (`DX-KIT-COMPILE-FLOOR-CALIBRATION-LEG`); the seat's re-run of the contended
 `E-ID-cv|webgpu` PF arm (`DX-KIT-FIRST-PF-ARM-AFTER-SERVER-START`); the measured reds KIT6 filed or re-measured
@@ -248,7 +248,7 @@ Next: the compile-floor calibration leg (`DX-KIT-COMPILE-FLOOR-CALIBRATION-LEG`)
 and the dive cells (`DX-KIT-DIVE-GATE-CELLS`); the evidence curation `R-2026-10-31-M1` rules, after every landing is in;
 `NEW-2D-WEBGPU-OCEAN-HIGHLIGHT-FADE`; the Antigravity water program and the W4 regeneration stand as above. Open after this
 landing: the rows of `DEFERRED_WORK.md` section "2026-10-31 — records round 10".
-*[Records round 11:]* Batch 1647 (`54ee091b62`) recorded the KIT6 leg; the probe-kit round 7 followed as Batch 1648 (the table
+_[Records round 11:]_ Batch 1647 (`54ee091b62`) recorded the KIT6 leg; the probe-kit round 7 followed as Batch 1648 (the table
 below), and the KIT7 Edge leg measured it in both phases; no Antigravity water batch has landed by Batch 1648 (`git log`).
 
 ## Landing record (2026-10-31 — Batch 1648: the probe-kit round 7)
@@ -261,9 +261,9 @@ reproduces the landed tree except the tooling catalog and the seat's runner home
 batch: KIT7 on Batch 1648's tree, Phase 1 23:46-00:02 EDT and Phase 2 00:03-00:21 EDT on 2026-11-01 in the seat's quiet window
 (`round3/edge/EDGE_RECEIPT_EOWYN_KIT7.md`).
 
-| batch | hash (tree) | what is now true | lane lead | reviewer | bank |
-| --- | --- | --- | --- | --- | --- |
-| 1648 | `e39af3c0ac` (`5e8dee69`) | A landing PF run waits for the machine's CPU to settle under the contention guard's threshold before its first page and records how the wait ended; the landing-cells summary marks a provisional floor, a contended or not-run line and a substituted base frame; PF-4 reads a flagged 40,000 B residency floor; five dive-gate cells run from rigs on the landing probe; the water-cells spec is nine parts with no test changed; a banked report's gone absolute frames are read from the same-named files beside it; the provisioner copies only tracked skill files. Tools-only, 41 lane paths (43 with the catalog and the runner homes); kit pieces 202 -> 204, rigs 267 -> 272; `test-visual-regression-node` 7,949 characters. Measured on Edge by KIT7 (warm-up `released`, sampler `live`, on every PF arm, the first arm after a server start still `contended`; marks printed, a residual on contended PF-3 lines; PF-4 `PASS*` under the floor with a same-build range up to 61,900 B; sibling-fallback pixels on 8 of 8 arms; the dive-gate cells NOT RUN on 20 of 20 pages, `globe-height-undefined`). | Hador (workers Firiel, Arahael, Dirhael, Dervorin, Aratan) | Narmacil (P1 REFUTED: R1 a live-CPU warm-up inside every fake-browser spec, R2 a dive-gate acceptance passable on the gate alone; P2 HOLDS; freezes `194185f1` -> `a89c7cf9`); Edge Eowyn | `round3/hador/` (`round3/edge/EDGE_RECEIPT_EOWYN_KIT7.md`) |
+| batch | hash (tree)               | what is now true                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | lane lead                                                  | reviewer                                                                                                                                                                                  | bank                                                       |
+| ----- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| 1648  | `e39af3c0ac` (`5e8dee69`) | A landing PF run waits for the machine's CPU to settle under the contention guard's threshold before its first page and records how the wait ended; the landing-cells summary marks a provisional floor, a contended or not-run line and a substituted base frame; PF-4 reads a flagged 40,000 B residency floor; five dive-gate cells run from rigs on the landing probe; the water-cells spec is nine parts with no test changed; a banked report's gone absolute frames are read from the same-named files beside it; the provisioner copies only tracked skill files. Tools-only, 41 lane paths (43 with the catalog and the runner homes); kit pieces 202 -> 204, rigs 267 -> 272; `test-visual-regression-node` 7,949 characters. Measured on Edge by KIT7 (warm-up `released`, sampler `live`, on every PF arm, the first arm after a server start still `contended`; marks printed, a residual on contended PF-3 lines; PF-4 `PASS*` under the floor with a same-build range up to 61,900 B; sibling-fallback pixels on 8 of 8 arms; the dive-gate cells NOT RUN on 20 of 20 pages, `globe-height-undefined`). | Hador (workers Firiel, Arahael, Dirhael, Dervorin, Aratan) | Narmacil (P1 REFUTED: R1 a live-CPU warm-up inside every fake-browser spec, R2 a dive-gate acceptance passable on the gate alone; P2 HOLDS; freezes `194185f1` -> `a89c7cf9`); Edge Eowyn | `round3/hador/` (`round3/edge/EDGE_RECEIPT_EOWYN_KIT7.md`) |
 
 Next: the dive-gate repair (`DX-KIT-DIVE-GATE-NEEDS-INITIALIZE-FRAME`, with a daylight clock on the five rigs) and its Edge leg;
 the maintainer's decision on the compile and residency floors from the calibration numbers
@@ -273,7 +273,7 @@ the maintainer's decision on the compile and residency floors from the calibrati
 `NEW-CLOUD-W3-WEATHER-MAP-ON-CARVES-DAYLIGHT`, `NEW-CLOUD-W3-WEATHER-MAP-OFF-INSTABILITY`); the evidence curation
 `R-2026-10-31-M1` rules, after every landing is in; the Antigravity water program and the W4 regeneration stand as above. Open
 after this landing: the rows of `DEFERRED_WORK.md` section "2026-11-01 — records round 11".
-*[Records round 12:]* Batch 1649 (`8d0503c969`) recorded the KIT7 leg; the probe-kit round 8 followed as Batch 1650 (the table
+_[Records round 12:]_ Batch 1649 (`8d0503c969`) recorded the KIT7 leg; the probe-kit round 8 followed as Batch 1650 (the table
 below), and the KIT8 Edge leg measured it in both phases; no Antigravity water batch has landed by Batch 1650 (`git log`).
 
 ## Landing record (2026-11-01 — Batch 1650: the probe-kit round 8)
@@ -286,9 +286,9 @@ the rows are in `DEFERRED_WORK.md` section "2026-11-01 — records round 12", wh
 measured the batch: KIT8 on Batch 1650's tree, Phase 1 01:57-02:10 EST and Phase 2 02:12-02:16 EST on 2026-11-01 in the seat's
 quiet window (`round3/edge/EDGE_RECEIPT_EOWYN_KIT8.md`).
 
-| batch | hash (tree) | what is now true | lane lead | reviewer | bank |
-| --- | --- | --- | --- | --- | --- |
-| 1650 | `62eea22f49` (`60881b97`) | The landing probe's settle frames and its dive placement, driven with the render loop stopped, are each a widget frame (`initializeFrame` then `render`) that refreshes the globe height and lets a wheel notch reach the camera; the dive-gate receipt and verdict carry the camera height series and read `wheel-unread` when the camera never moved; the five dive-gate rigs pin a daylight instant read back as `clockHeld`; an unmeasured PF row gets its own contended or not-run Marks line with the CPU figures and a floor that decides nothing on it; a PF run primes its first page once, unmeasured, and records the base arm's CPU the contention guard holds the tip to; a lane can declare a new runner key (`SCRIPT NEW:`), and the landing family's 47 specs move to `test-visual-regression-node-c`; the fleet's source scanner follows template substitutions. Tools-only, 30 lane paths with `package.json` (31 with the catalog); kit pieces 204 -> 206, rigs 272; `test-visual-regression-node` 7,949 -> 5,211 characters, `test-visual-regression-node-c` 3,029. Three landing attempts by the seat's account (a no-newline fixture hunk, then the new key absent for the homes step, then clean). Measured on Edge by KIT8 (20 of 20 `:dive-gate` PASS, globe heights in window, `clockHeld` 20 of 20, daylight; identity frames 0 px against their banks; both PF arms primed, the WebGPU arm `clear`, the WebGL arm `contended` on a hot first measured page; Marks with contended lines and no star; same-build WebGPU PF-1 and PF-2 `over`, recorded unattributed). | Hyarmendacil (workers Goldwine, Frealaf, Brytta, Folcwine, Thengel) | Aldamir (HOLDS-WITH-FIXES: R1 the prime's premise re-read on the KIT7 page series, R2 the subject's widget-frame scope, R3 the identity check's scope, R4 a bucket count; freezes `697e2d62` -> `943c1a99`); Edge Eowyn | `round3/hyarmendacil/` (`round3/edge/EDGE_RECEIPT_EOWYN_KIT8.md`) |
+| batch | hash (tree)               | what is now true                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | lane lead                                                           | reviewer                                                                                                                                                                                                                | bank                                                              |
+| ----- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| 1650  | `62eea22f49` (`60881b97`) | The landing probe's settle frames and its dive placement, driven with the render loop stopped, are each a widget frame (`initializeFrame` then `render`) that refreshes the globe height and lets a wheel notch reach the camera; the dive-gate receipt and verdict carry the camera height series and read `wheel-unread` when the camera never moved; the five dive-gate rigs pin a daylight instant read back as `clockHeld`; an unmeasured PF row gets its own contended or not-run Marks line with the CPU figures and a floor that decides nothing on it; a PF run primes its first page once, unmeasured, and records the base arm's CPU the contention guard holds the tip to; a lane can declare a new runner key (`SCRIPT NEW:`), and the landing family's 47 specs move to `test-visual-regression-node-c`; the fleet's source scanner follows template substitutions. Tools-only, 30 lane paths with `package.json` (31 with the catalog); kit pieces 204 -> 206, rigs 272; `test-visual-regression-node` 7,949 -> 5,211 characters, `test-visual-regression-node-c` 3,029. Three landing attempts by the seat's account (a no-newline fixture hunk, then the new key absent for the homes step, then clean). Measured on Edge by KIT8 (20 of 20 `:dive-gate` PASS, globe heights in window, `clockHeld` 20 of 20, daylight; identity frames 0 px against their banks; both PF arms primed, the WebGPU arm `clear`, the WebGL arm `contended` on a hot first measured page; Marks with contended lines and no star; same-build WebGPU PF-1 and PF-2 `over`, recorded unattributed). | Hyarmendacil (workers Goldwine, Frealaf, Brytta, Folcwine, Thengel) | Aldamir (HOLDS-WITH-FIXES: R1 the prime's premise re-read on the KIT7 page series, R2 the subject's widget-frame scope, R3 the identity check's scope, R4 a bucket count; freezes `697e2d62` -> `943c1a99`); Edge Eowyn | `round3/hyarmendacil/` (`round3/edge/EDGE_RECEIPT_EOWYN_KIT8.md`) |
 
 Next: the prime's repair shape, priming until the CPU settles under the guard (`DX-KIT-WARM-UP-THRESHOLD`,
 `DX-KIT-FIRST-PF-ARM-AFTER-SERVER-START`); the PF-2 statistic's two modes (`DX-KIT-PF2-BIMODAL-STATISTIC`) and the same-build
@@ -300,7 +300,7 @@ stopped-loop audit (`DX-KIT-STOPPED-LOOP-WIDGET-FRAME-AUDIT`); the small kit row
 residency floors (`DX-KIT-COMPILE-FLOOR-CALIBRATION-LEG`); the evidence curation `R-2026-10-31-M1` rules, after every landing is
 in; the Antigravity water program and the W4 regeneration stand as above. Open after this landing: the rows of `DEFERRED_WORK.md`
 section "2026-11-01 — records round 12".
-*[Records round 13:]* Batch 1651 (`d25f743128`) recorded the KIT8 leg; the probe-kit round 9 followed as Batch 1652 (the table
+_[Records round 13:]_ Batch 1651 (`d25f743128`) recorded the KIT8 leg; the probe-kit round 9 followed as Batch 1652 (the table
 below), and the KIT9 Edge leg measured it in both phases; no Antigravity water batch has landed by Batch 1652 (`git log`).
 
 ## Landing record (2026-11-01 — Batch 1652: the probe-kit round 9)
@@ -313,9 +313,9 @@ the rows are in `DEFERRED_WORK.md` section "2026-11-01 — records round 13", wh
 the landing notes. One Edge leg (executor Eowyn) measured the batch: KIT9 on Batch 1652's tree, Phase 1 05:22-05:26 EST and Phase 2
 05:28-05:31 EST on 2026-11-01 in the seat's quiet window, on a freshly started server (`round3/edge/EDGE_RECEIPT_EOWYN_KIT9.md`).
 
-| batch | hash (tree) | what is now true | lane lead | reviewer | bank |
-| --- | --- | --- | --- | --- | --- |
-| 1652 | `f52ff6bef5` (`396c8cf1`) | A landing PF run loads its unmeasured prime page again, at most four pages, until the page's CPU, three samples after it and the base arm's recorded CPU all read quiet, and records every page and why it stopped; a PF-2 statistic whose repeats fall into two modes (new metric piece `lib/metrics/two-mode-split.mjs`) names both modes and which arm drew which on the record, the verdict entry and the summary, keeps the band's `over` when only the tip drew the slow mode, and reads `unmeasured-bimodal` only when the base arm drew the slow mode too or the band read within; a probe asked for `--help` prints its option table and exits 2 before any page or receipt, and an unknown flag prints one line and exits 2; the summary prints machine-CPU figures and long float noise at two decimals; the ellipsoid dive cell is declared gate-only, so its frame compares read not-comparable; a provisional floor under an unmeasured verdict reads undecided in the nested record as on the entry; 25 node-b specs move to node-c. Tools-only, 34 patch paths with `package.json` (35 with the catalog); kit pieces 206, metrics 51 -> 52, rigs 272; `test-visual-regression-node` 5,211 characters unchanged, `-node-b` 7,372 -> 5,898, `-node-c` 3,029 -> 4,907. One clean landing. Measured on Edge by KIT9 (both first arms `clear` after a fresh server start, arm A's prime three pages, the first two above 60 %, then `quiet`; the PF-2 split read `unmeasured-bimodal` on a fast tip page with the base in the slow mode; `--help` and `--bogus` exit 2 with nothing written; the gate-only mark on 4 of 4 ellipsoid entries; the same-build E-ID-cv WebGPU PF-1 red of KIT8 re-measured within; identity 0 px). | Herubrand (workers Guthlaf, Rumil, Daeron, Romendacil) | Fastred (P1 REFUTED: R1 under Charter 1.1, the first freeze's split turned a slow mode only the tip drew, the KIT8 ledger red among them, into `unmeasured-bimodal` with exit 0, R2 the arm wording unpinned; P2 HOLDS; freezes `3d96c1ad` -> `0ec5d3f2` -> `24751e54`, the last with the lane's `SCRIPT:` lines folded into `package.json` by the seat); Edge Eowyn | `round3/herubrand/` (`round3/edge/EDGE_RECEIPT_EOWYN_KIT9.md`) |
+| batch | hash (tree)               | what is now true                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | lane lead                                              | reviewer                                                                                                                                                                                                                                                                                                                                                             | bank                                                           |
+| ----- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| 1652  | `f52ff6bef5` (`396c8cf1`) | A landing PF run loads its unmeasured prime page again, at most four pages, until the page's CPU, three samples after it and the base arm's recorded CPU all read quiet, and records every page and why it stopped; a PF-2 statistic whose repeats fall into two modes (new metric piece `lib/metrics/two-mode-split.mjs`) names both modes and which arm drew which on the record, the verdict entry and the summary, keeps the band's `over` when only the tip drew the slow mode, and reads `unmeasured-bimodal` only when the base arm drew the slow mode too or the band read within; a probe asked for `--help` prints its option table and exits 2 before any page or receipt, and an unknown flag prints one line and exits 2; the summary prints machine-CPU figures and long float noise at two decimals; the ellipsoid dive cell is declared gate-only, so its frame compares read not-comparable; a provisional floor under an unmeasured verdict reads undecided in the nested record as on the entry; 25 node-b specs move to node-c. Tools-only, 34 patch paths with `package.json` (35 with the catalog); kit pieces 206, metrics 51 -> 52, rigs 272; `test-visual-regression-node` 5,211 characters unchanged, `-node-b` 7,372 -> 5,898, `-node-c` 3,029 -> 4,907. One clean landing. Measured on Edge by KIT9 (both first arms `clear` after a fresh server start, arm A's prime three pages, the first two above 60 %, then `quiet`; the PF-2 split read `unmeasured-bimodal` on a fast tip page with the base in the slow mode; `--help` and `--bogus` exit 2 with nothing written; the gate-only mark on 4 of 4 ellipsoid entries; the same-build E-ID-cv WebGPU PF-1 red of KIT8 re-measured within; identity 0 px). | Herubrand (workers Guthlaf, Rumil, Daeron, Romendacil) | Fastred (P1 REFUTED: R1 under Charter 1.1, the first freeze's split turned a slow mode only the tip drew, the KIT8 ledger red among them, into `unmeasured-bimodal` with exit 0, R2 the arm wording unpinned; P2 HOLDS; freezes `3d96c1ad` -> `0ec5d3f2` -> `24751e54`, the last with the lane's `SCRIPT:` lines folded into `package.json` by the seat); Edge Eowyn | `round3/herubrand/` (`round3/edge/EDGE_RECEIPT_EOWYN_KIT9.md`) |
 
 Next: the maintainer's ruling on the PF-2 split whose slow mode only the tip drew (`DX-KIT-PF2-BIMODAL-ARM-SEPARATED`, a ruling
 request; until ruled it fails); the small kit rows Batch 1652 left (`DX-KIT-REFERENCE-IMAGERY-DIAL`,
@@ -326,7 +326,7 @@ decision on the compile and residency floors (`DX-KIT-COMPILE-FLOOR-CALIBRATION-
 and globe owners (`NEW-WATER-DIVE-ONTARIO-WEBGPU-SEAM`, `NEW-WATER-DIVE-UPSAMPLED-FRAME-ARTEFACTS`); the evidence curation
 `R-2026-10-31-M1` rules, after every landing is in; the Antigravity water program and the W4 regeneration stand as above. Open
 after this landing: the rows of `DEFERRED_WORK.md` section "2026-11-01 — records round 13".
-*[Records round 14:]* Batch 1653 (`85bcb89ff2`) recorded the KIT9 leg; the W4 cloud wave followed as Batches 1654-1664 (the
+_[Records round 14:]_ Batch 1653 (`85bcb89ff2`) recorded the KIT9 leg; the W4 cloud wave followed as Batches 1654-1664 (the
 table below), measured by the W4 identity job's Phase 1; no Antigravity water batch has landed by Batch 1664 (`git log`).
 
 ## Landing record (2026-11-02 — Batches 1654-1664: the W4 cloud wave)
@@ -344,22 +344,21 @@ against TIP(11)) and the seat's F3 bisection (`lanes-2026-11-01/w4-cloud/edge/w4
 px on every standard and E-W cell, WebGL inside its same-build floor; its Phase 2 (the dials on) is owed. Unit 3652 left the cut
 as a default move (`NEW-CLOUD-W4-3652-DEFERRED-DEFAULT-MOVE`); 3470 and 3473 were not regenerated (the accepted group map).
 
-| batch | hash (tree) | what is now true | unit | parity | bank |
-| --- | --- | --- | --- | --- | --- |
-| 1654 | `63d2534d56` (`8f3626e2`) | The WebGPU cloud march requests its pipeline variant with one features object; each optional cache feature names its own define in one place, the fallback ladder drops features by name, and every request compiles the variant the positional arguments compiled before (an equivalence spec of 31,680 cases against the base's own function; per-flag and per-rung tests after review P1). | H-feat (seat rework) | WebGPU-only infrastructure | `cut/batch-1-H-feat.patch`, `msg-w4b1.txt` |
-| 1655 | `8140ffb92d` (`536c2057`) | The march's ray / ellipsoid kernels live in `CloudRayEllipsoid.wgsl`, joined into the march template, and a spec composes every cloud source a pipeline compiles (both compute producers included) and holds each WGSL function to one definition. | 3513a | WebGPU-only infrastructure | `cut/batch-2-3513a.patch` |
-| 1656 | `937d4fc67b` (`665a9ae7`) | The march can skip empty space with a camera-centred occupancy grid of the formed density, behind the experimental, default-off `cloudSpatialOccupancy` dial (registry hi 12). | 3466 | WebGPU only (compute producer; no WebGL twin) | `cut/batch-3-3466.patch` |
-| 1657 | `5058a28565` (`e633a040`) | With occupancy on, the march also rejects intervals the weather map leaves empty, from a regional octree of coverage upper bounds, behind the experimental, default-off `cloudWeatherVolumeBounds` dial (hi 20). | 3467 | WebGPU only | `cut/batch-4-3467.patch` |
-| 1658 | `82f80d6b65` (`b8a9ed22`) | Light rays and shadow density can read a bounded, incrementally refreshed cache of the filtered formed density near the camera, behind the experimental, default-off `cloudDensityCache` dial (hi 13). | 3468 | WebGPU only | `cut/batch-5-3468.patch` |
-| 1659 | `8256692646` (`9dcdf63f`) | Optional finite directional lighting with a cumulative deep-shadow cache, and an optional primary-march reuse of the density cache beyond a near-detail distance, behind experimental, default-off dials (hi 16, 17, 14); the legacy light march moves into `CloudLightMarch.wgsl` unchanged. | 3469 + 3471 | WebGPU only | `cut/batch-6-3469-3471.patch` |
-| 1660 | `98d7ed5f64` (`48755425`) | Cloud samples can spend light-march steps in proportion to their estimated contribution, thin and bright samples protected, behind the experimental, default-off `cloudContributionLighting` dial (hi 19). | 3472 | WebGPU only | `cut/batch-7-3472.patch` |
-| 1661 | `3edc7b88bc` (`8e3b225d`) | A weather fetch started under one time mode is dropped when the mode changes before it lands, so `setTime` with a legacy fetch in flight never publishes the latest field for a historical date. | 3782g | backend-agnostic Scene code (both) | `cut/batch-8-3782g.patch` |
-| 1662 | `01d8441c08` (`f9b0775e`) | A probe that opts in with `lifecycleDiagnostics` records a bounded diagnostic of its first drain reason, pending operations and closure states, and the cloud rig stage's capture metadata no longer serialises the PNG buffer it banks. | 3592 + 3774 | tools | `cut/batch-9-3592-3774.patch` |
-| 1663 | `da59c79602` (`842b9671`) | The synoptic weather pattern and the flow-field wind layer draw from one seeded mulberry32 generator (`Scene/Weather/SeededRandom.ts`), each seed giving the stream it gave before. | R-W2-a (seat rework) | backend-agnostic Scene code (both) | `cut/batch-10-R-W2-a.patch` |
-| 1664 | `db4c369527` (`92e75859`) | Cloud uniform floats 88-90 are written zero as the pad they are (no march variant reads them since the sun colour became per sample); the time-of-day factor still drives the horizon haze tint. | R-W2-b (seat rework) | WebGPU only | `cut/batch-11-R-W2-b.patch` |
+| batch | hash (tree)               | what is now true                                                                                                                                                                                                                                                                                                                                                                              | unit                 | parity                                        | bank                                       |
+| ----- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- | --------------------------------------------- | ------------------------------------------ |
+| 1654  | `63d2534d56` (`8f3626e2`) | The WebGPU cloud march requests its pipeline variant with one features object; each optional cache feature names its own define in one place, the fallback ladder drops features by name, and every request compiles the variant the positional arguments compiled before (an equivalence spec of 31,680 cases against the base's own function; per-flag and per-rung tests after review P1). | H-feat (seat rework) | WebGPU-only infrastructure                    | `cut/batch-1-H-feat.patch`, `msg-w4b1.txt` |
+| 1655  | `8140ffb92d` (`536c2057`) | The march's ray / ellipsoid kernels live in `CloudRayEllipsoid.wgsl`, joined into the march template, and a spec composes every cloud source a pipeline compiles (both compute producers included) and holds each WGSL function to one definition.                                                                                                                                            | 3513a                | WebGPU-only infrastructure                    | `cut/batch-2-3513a.patch`                  |
+| 1656  | `937d4fc67b` (`665a9ae7`) | The march can skip empty space with a camera-centred occupancy grid of the formed density, behind the experimental, default-off `cloudSpatialOccupancy` dial (registry hi 12).                                                                                                                                                                                                                | 3466                 | WebGPU only (compute producer; no WebGL twin) | `cut/batch-3-3466.patch`                   |
+| 1657  | `5058a28565` (`e633a040`) | With occupancy on, the march also rejects intervals the weather map leaves empty, from a regional octree of coverage upper bounds, behind the experimental, default-off `cloudWeatherVolumeBounds` dial (hi 20).                                                                                                                                                                              | 3467                 | WebGPU only                                   | `cut/batch-4-3467.patch`                   |
+| 1658  | `82f80d6b65` (`b8a9ed22`) | Light rays and shadow density can read a bounded, incrementally refreshed cache of the filtered formed density near the camera, behind the experimental, default-off `cloudDensityCache` dial (hi 13).                                                                                                                                                                                        | 3468                 | WebGPU only                                   | `cut/batch-5-3468.patch`                   |
+| 1659  | `8256692646` (`9dcdf63f`) | Optional finite directional lighting with a cumulative deep-shadow cache, and an optional primary-march reuse of the density cache beyond a near-detail distance, behind experimental, default-off dials (hi 16, 17, 14); the legacy light march moves into `CloudLightMarch.wgsl` unchanged.                                                                                                 | 3469 + 3471          | WebGPU only                                   | `cut/batch-6-3469-3471.patch`              |
+| 1660  | `98d7ed5f64` (`48755425`) | Cloud samples can spend light-march steps in proportion to their estimated contribution, thin and bright samples protected, behind the experimental, default-off `cloudContributionLighting` dial (hi 19).                                                                                                                                                                                    | 3472                 | WebGPU only                                   | `cut/batch-7-3472.patch`                   |
+| 1661  | `3edc7b88bc` (`8e3b225d`) | A weather fetch started under one time mode is dropped when the mode changes before it lands, so `setTime` with a legacy fetch in flight never publishes the latest field for a historical date.                                                                                                                                                                                              | 3782g                | backend-agnostic Scene code (both)            | `cut/batch-8-3782g.patch`                  |
+| 1662  | `01d8441c08` (`f9b0775e`) | A probe that opts in with `lifecycleDiagnostics` records a bounded diagnostic of its first drain reason, pending operations and closure states, and the cloud rig stage's capture metadata no longer serialises the PNG buffer it banks.                                                                                                                                                      | 3592 + 3774          | tools                                         | `cut/batch-9-3592-3774.patch`              |
+| 1663  | `da59c79602` (`842b9671`) | The synoptic weather pattern and the flow-field wind layer draw from one seeded mulberry32 generator (`Scene/Weather/SeededRandom.ts`), each seed giving the stream it gave before.                                                                                                                                                                                                           | R-W2-a (seat rework) | backend-agnostic Scene code (both)            | `cut/batch-10-R-W2-a.patch`                |
+| 1664  | `db4c369527` (`92e75859`) | Cloud uniform floats 88-90 are written zero as the pad they are (no march variant reads them since the sun colour became per sample); the time-of-day factor still drives the horizon haze tint.                                                                                                                                                                                              | R-W2-b (seat rework) | WebGPU only                                   | `cut/batch-11-R-W2-b.patch`                |
 
-Next: the nine W4 runner homes (`DX-LANDING-RUNNER-HOMES-NOT-APPLIED`, a measured red in `spec-runner-homes.spec.mjs` at Batch
-1664) and the guide regeneration (`DX-LANDING-GUIDE-HUNK-STRIPPED-NOT-REGENERATED`, carried by probe-kit round 10); the kit's
+Next: the nine W4 runner homes (`DX-LANDING-RUNNER-HOMES-NOT-APPLIED`, a measured red in `spec-runner-homes.spec.mjs` at Batch 1664) and the guide regeneration (`DX-LANDING-GUIDE-HUNK-STRIPPED-NOT-REGENERATED`, carried by probe-kit round 10); the kit's
 experimental dial and the W4 E-ON / dials-on E-T cells (`DX-KIT-CLOUD-EXPERIMENTAL-DIAL`, `NEW-CLOUD-W4-E-ON-CELLS-OWED`, the four
 F2 cell rows); the bind-group key specs (`NEW-CLOUD-W4-BINDGROUP-KEYS-UNGUARDED`, a seat tools batch); the W4 PF debt
 (`NEW-CLOUD-W4-PF-DEBT`, the whole-product campaign); 3652's own batch with its measured E-D cell; the weather-map ON-frame states
@@ -367,7 +366,7 @@ F2 cell rows); the bind-group key specs (`NEW-CLOUD-W4-BINDGROUP-KEYS-UNGUARDED`
 W5 + W6 (lane Annatar), which now holds the cloud critical path; the maintainer's pending decisions (`CAMPAIGN_STATE.md`). Open
 after this landing: the rows of `DEFERRED_WORK.md` section "2026-11-02 — records round 14".
 
-*[Records round 15:]* the nine runner homes landed as Batch 1665 and the guide is regenerated at the tip by the landing script since
+_[Records round 15:]_ the nine runner homes landed as Batch 1665 and the guide is regenerated at the tip by the landing script since
 Batch 1666 (both rows closed); the next landings are the table below.
 
 ---
@@ -382,14 +381,14 @@ committed on 2026-11-02 (02:54 EST); Batches 1666 and 1667 by the seat's queue o
 15"). The W4 identity job's Phase 2 measured Batch 1666's kit (its tree equals Batch 1666 but for `package.json` and the catalog: the
 post-image blob check in that section). The rows are in `DEFERRED_WORK.md` section "2026-11-06 — records round 15".
 
-| batch | hash (tree) | what is now true | lane | parity | bank |
-| --- | --- | --- | --- | --- | --- |
-| 1665 | `d255a80d09` (`2bed51a6`) | The nine specs the W4 wave added have runner homes (eight in `test-cloud-c13`, `seeded-random` in `test-engine-node`), so the proofs its review demanded run on every landing and in CI; `spec-runner-homes.spec.mjs` reads 16 of 16. | the seat | tools | (the commit) |
-| 1666 | `6c2ed96b54` (`fef3aa9a`) | A cloud rig may declare an `experimental` block that both stages carry to the page and read back on `CloudVolumetrics#experimental`; the kit gains the E-ON cells per W4 cache family, E-T-on with every family on, E-O-msaa1, E-T-orbital, the live bind-group-layout census E-BGL and the default-limits device dial E-LL. | Chrysophylax (probe-kit round 10); reviewer Psamathos P1 HOLDS-WITH-FIXES | tools (kit) | `lanes-2026-11-06/kit10-chrysophylax/_lane-out/` |
-| 1667 | `c0409afd19` (`1bf66bd7`) | The records carry the W4 cloud wave, its identity job's Phase 1 with the F3 bisection, the clone closeout and the evidence curation. | Artaxerxes (records round 14) | docs | `lanes-2026-11-06/records14-artaxerxes/_lane-out/` |
-| 1668 | `35cf12ef8c` (`927be162`) | The always-loaded `CLAUDE.md` (19,446 B as git stores it, from 33,682 B) carries what binds every agent plus routing, with a load-by-role table; role and task rules live in on-demand skills, three of them new (`seat-duties`, `worker-rules`, `probe-kit`); two lean agent types ship as scaffolding; the diet guard fails a core over 19,456 B and checks every agent type's shape; `R-2026-11-05-M1` is in the rulings file. | Cunctator; reviewer Herendil P1 HOLDS-WITH-FIXES | docs and tools | `lanes-2026-11-06/context-load/cunctator-lane-out/` |
-| 1669 | `b142b73c19` (`5ce7aee1`) | Procedural cloud weather can run on a shared Web Worker, fade between snapshots, follow regional cloud-top heights and carry three independent populations, each behind a WebGPU-only dial that defaults off (`cloudWeatherWorkers`, `cloudWeatherInterpolation` with `cloudWeatherTransitionSeconds` 1-300 default 30, `cloudVerticalWeather`, experimental `cloudIndependentWeatherLayers`); seeded weather forms continuous synoptic structures, a weather texture is reused while its content is unchanged and a cloud-top plane is published (three default moves, PF debt recorded); `cloudResolveDeck` joins every march program. The 69 lane paths equal the frozen patch's post-images (blob check); plus the nine runner homes, the guide and the catalog. | Annatar (W5 + W6, Codex group G2a, one batch); reviewer Mairon P1 and P2 REFUTED, P3 HOLDS-WITH-FIXES | WebGPU only (no WebGL consumer; the WebGL fallback 3490b banked, a recorded parity gap) | `lanes-2026-11-06/w5w6-cloud/annatar-lane-out-landed-1669/` |
-| 1670 | `49cd09660d` (`49d50d86`) | The shader source-id count guard pins all 45 ids (`OCEAN_STOCKHAM_IFFT` at 69), and the cloud main bind-group Karma spec gives its fake cache a material-flow buffer and keys every resource but the weather-transition pair, the W4 exact bindings included. The two spec blobs equal the frozen karma patch's post-images. | Faramir (B-K); reviewer Arwen P1 HOLDS-WITH-FIXES | specs (WebGPU) | lane Faramir's `_lane-out/`; `lanes-2026-11-06/landing-logs/land-faramir-karma-1.log` |
+| batch | hash (tree)               | what is now true                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | lane                                                                                                  | parity                                                                                  | bank                                                                                  |
+| ----- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| 1665  | `d255a80d09` (`2bed51a6`) | The nine specs the W4 wave added have runner homes (eight in `test-cloud-c13`, `seeded-random` in `test-engine-node`), so the proofs its review demanded run on every landing and in CI; `spec-runner-homes.spec.mjs` reads 16 of 16.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | the seat                                                                                              | tools                                                                                   | (the commit)                                                                          |
+| 1666  | `6c2ed96b54` (`fef3aa9a`) | A cloud rig may declare an `experimental` block that both stages carry to the page and read back on `CloudVolumetrics#experimental`; the kit gains the E-ON cells per W4 cache family, E-T-on with every family on, E-O-msaa1, E-T-orbital, the live bind-group-layout census E-BGL and the default-limits device dial E-LL.                                                                                                                                                                                                                                                                                                                                                                                                                                         | Chrysophylax (probe-kit round 10); reviewer Psamathos P1 HOLDS-WITH-FIXES                             | tools (kit)                                                                             | `lanes-2026-11-06/kit10-chrysophylax/_lane-out/`                                      |
+| 1667  | `c0409afd19` (`1bf66bd7`) | The records carry the W4 cloud wave, its identity job's Phase 1 with the F3 bisection, the clone closeout and the evidence curation.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Artaxerxes (records round 14)                                                                         | docs                                                                                    | `lanes-2026-11-06/records14-artaxerxes/_lane-out/`                                    |
+| 1668  | `35cf12ef8c` (`927be162`) | The always-loaded `CLAUDE.md` (19,446 B as git stores it, from 33,682 B) carries what binds every agent plus routing, with a load-by-role table; role and task rules live in on-demand skills, three of them new (`seat-duties`, `worker-rules`, `probe-kit`); two lean agent types ship as scaffolding; the diet guard fails a core over 19,456 B and checks every agent type's shape; `R-2026-11-05-M1` is in the rulings file.                                                                                                                                                                                                                                                                                                                                    | Cunctator; reviewer Herendil P1 HOLDS-WITH-FIXES                                                      | docs and tools                                                                          | `lanes-2026-11-06/context-load/cunctator-lane-out/`                                   |
+| 1669  | `b142b73c19` (`5ce7aee1`) | Procedural cloud weather can run on a shared Web Worker, fade between snapshots, follow regional cloud-top heights and carry three independent populations, each behind a WebGPU-only dial that defaults off (`cloudWeatherWorkers`, `cloudWeatherInterpolation` with `cloudWeatherTransitionSeconds` 1-300 default 30, `cloudVerticalWeather`, experimental `cloudIndependentWeatherLayers`); seeded weather forms continuous synoptic structures, a weather texture is reused while its content is unchanged and a cloud-top plane is published (three default moves, PF debt recorded); `cloudResolveDeck` joins every march program. The 69 lane paths equal the frozen patch's post-images (blob check); plus the nine runner homes, the guide and the catalog. | Annatar (W5 + W6, Codex group G2a, one batch); reviewer Mairon P1 and P2 REFUTED, P3 HOLDS-WITH-FIXES | WebGPU only (no WebGL consumer; the WebGL fallback 3490b banked, a recorded parity gap) | `lanes-2026-11-06/w5w6-cloud/annatar-lane-out-landed-1669/`                           |
+| 1670  | `49cd09660d` (`49d50d86`) | The shader source-id count guard pins all 45 ids (`OCEAN_STOCKHAM_IFFT` at 69), and the cloud main bind-group Karma spec gives its fake cache a material-flow buffer and keys every resource but the weather-transition pair, the W4 exact bindings included. The two spec blobs equal the frozen karma patch's post-images.                                                                                                                                                                                                                                                                                                                                                                                                                                         | Faramir (B-K); reviewer Arwen P1 HOLDS-WITH-FIXES                                                     | specs (WebGPU)                                                                          | lane Faramir's `_lane-out/`; `lanes-2026-11-06/landing-logs/land-faramir-karma-1.log` |
 
 Next: the integration program of `R-2026-11-06-M1` (`DEFERRED_WORK.md` `NEW-INTEGRATION-PROGRAM-2026-11-06`): the W5 + W6 cloud wave
 (batch B1, landed as Batch 1669; its records are in the round-15 section), lane Faramir's two fix batches (B-K landed as Batch 1670; B-M landed as Batch 1671, `3f5f55c556`, after this table was cut), the
@@ -408,18 +407,18 @@ named in the lane's last review file in its bank. "Bank" paths under `lanes-2026
 `cesium-webgpu-worker-archive`; `wave-end/` is `Tools/visual-regression/output/wave-end/` (gitignored). Governing rulings:
 `MAINTAINER_RULINGS_2026-10-22.md`, including its 2026-10-23/24 section (R-2026-10-23-M1..M4, seat rulings S1-S11).
 
-| batch | hash (tree) | what is now true | lane lead | reviewer | bank |
-| --- | --- | --- | --- | --- | --- |
-| 1585 | `16e093aef6` (`1b57bfbc`) | Water layer 1: the CI lint stage and the C16 shader-text reader table pass again; the landing verifier ships with its spec. | Taniquetil | Orodruin (pass 9, HOLDS) | as 1586 |
-| 1586 | `156509c929` (`9e6bcfb7`) | Water layer 2: global water lands opt-in with the default globe unchanged; the round-9 cut, certified by Edge round 5. | Taniquetil (round 9) | Orodruin (pass 9, HOLDS); Edge rounds 4/5 executor Nimrais, verifier Calenhad | `lanes-2026-10-21/water-review/`; `wave-end/water-landing-r4/`, `wave-end/water-landing-r5/`; `cesium-webgpu-visual-evidence/runs/water-landing-r4-20261023`, `runs/water-landing-r5-20261023` |
-| 1587 | `90b98d9132` (`57d872a2`) | W0 CI repair: cluster toggling after load, the Firefox `file:` credential case, the package ESM smoke test and two Node specs. | Thangorodrim | Angmar (pass 2, HOLDS) | `lanes-2026-10-21/w0-ci-repair/` |
-| 1588 | `7a776deb03` (`0a221d5b`) | KT round 5: the landing program's Edge cells run from rigs on the shared probe runtime (stage, census, step pieces, PF-1..PF-4 metrics, `probe-landing-cells.mjs`). | Celos | Ettenmoors (pass 5, HOLDS) | `lanes-2026-10-21/kt-kit-pieces/` |
-| 1589 | `82860101c7` (`3be4ff78`) | KT-2 round 3: the water leg-2 rigs and cell 1f run from the kit (`lib/sandcastle2-demo-capture.mjs`, `probe-water-cells.mjs`). | Aldburg | Ravenhill (pass 4, HOLDS) | `lanes-2026-10-21/kt2-water-rigs/` |
-| 1590 | `e4698f0767` (`b782855e`) | F-4: `Viewer` and `CreditDisplay` teardown completes after DOM detachment (Node-pinned; the Edge acceptance is still owed, `DEFERRED_WORK.md` `BUG-VIEWER-DESTROY-THROWS-REMOVECHILD-PROBE-PAGE`). | Halifirien | Argonath (pass 2, HOLDS) | `lanes-2026-10-21/f4-teardown/` |
-| 1591 | `b509a1aaf2` (`1264719e`) | LEDGER-2: ledger intake 2 (defects, DX friction and candidate rows from the water Edge rounds and lane reviews). | Chetwood | Midgewater (pass 4, HOLDS) | `lanes-2026-10-21/ledger-intake-2/` |
-| 1592 | `c755320ad4` (`dffffd31`) | Catalog A1: the tooling catalog keeps structural drift alongside freshness changes. | Pelennor | Trollshaws (pass 1, HOLDS) | `lanes-2026-10-21/catalog-a1/` |
-| 1593 | `3f67b258c4` (`a3d4e2fd`) | W1 cloud core: the shader infrastructure core and the three-word define registry with its allocation ledger and layout spec. | Greyflood | Araman (pass 2, HOLDS) | `lanes-2026-10-21/w1-core/` |
-| 1594 | `b7d4af5889` (`c36cfe2e`) | The layout spec no longer pins a live ledger entry as reserved (seat batch, R-2026-10-24-S11). | seat | verified by Mirrormere (W2 lead) and Himling (W2 round-2 review, pass 1) | `lanes-2026-10-21/w2-cloud/` |
+| batch | hash (tree)               | what is now true                                                                                                                                                                                   | lane lead            | reviewer                                                                      | bank                                                                                                                                                                                           |
+| ----- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1585  | `16e093aef6` (`1b57bfbc`) | Water layer 1: the CI lint stage and the C16 shader-text reader table pass again; the landing verifier ships with its spec.                                                                        | Taniquetil           | Orodruin (pass 9, HOLDS)                                                      | as 1586                                                                                                                                                                                        |
+| 1586  | `156509c929` (`9e6bcfb7`) | Water layer 2: global water lands opt-in with the default globe unchanged; the round-9 cut, certified by Edge round 5.                                                                             | Taniquetil (round 9) | Orodruin (pass 9, HOLDS); Edge rounds 4/5 executor Nimrais, verifier Calenhad | `lanes-2026-10-21/water-review/`; `wave-end/water-landing-r4/`, `wave-end/water-landing-r5/`; `cesium-webgpu-visual-evidence/runs/water-landing-r4-20261023`, `runs/water-landing-r5-20261023` |
+| 1587  | `90b98d9132` (`57d872a2`) | W0 CI repair: cluster toggling after load, the Firefox `file:` credential case, the package ESM smoke test and two Node specs.                                                                     | Thangorodrim         | Angmar (pass 2, HOLDS)                                                        | `lanes-2026-10-21/w0-ci-repair/`                                                                                                                                                               |
+| 1588  | `7a776deb03` (`0a221d5b`) | KT round 5: the landing program's Edge cells run from rigs on the shared probe runtime (stage, census, step pieces, PF-1..PF-4 metrics, `probe-landing-cells.mjs`).                                | Celos                | Ettenmoors (pass 5, HOLDS)                                                    | `lanes-2026-10-21/kt-kit-pieces/`                                                                                                                                                              |
+| 1589  | `82860101c7` (`3be4ff78`) | KT-2 round 3: the water leg-2 rigs and cell 1f run from the kit (`lib/sandcastle2-demo-capture.mjs`, `probe-water-cells.mjs`).                                                                     | Aldburg              | Ravenhill (pass 4, HOLDS)                                                     | `lanes-2026-10-21/kt2-water-rigs/`                                                                                                                                                             |
+| 1590  | `e4698f0767` (`b782855e`) | F-4: `Viewer` and `CreditDisplay` teardown completes after DOM detachment (Node-pinned; the Edge acceptance is still owed, `DEFERRED_WORK.md` `BUG-VIEWER-DESTROY-THROWS-REMOVECHILD-PROBE-PAGE`). | Halifirien           | Argonath (pass 2, HOLDS)                                                      | `lanes-2026-10-21/f4-teardown/`                                                                                                                                                                |
+| 1591  | `b509a1aaf2` (`1264719e`) | LEDGER-2: ledger intake 2 (defects, DX friction and candidate rows from the water Edge rounds and lane reviews).                                                                                   | Chetwood             | Midgewater (pass 4, HOLDS)                                                    | `lanes-2026-10-21/ledger-intake-2/`                                                                                                                                                            |
+| 1592  | `c755320ad4` (`dffffd31`) | Catalog A1: the tooling catalog keeps structural drift alongside freshness changes.                                                                                                                | Pelennor             | Trollshaws (pass 1, HOLDS)                                                    | `lanes-2026-10-21/catalog-a1/`                                                                                                                                                                 |
+| 1593  | `3f67b258c4` (`a3d4e2fd`) | W1 cloud core: the shader infrastructure core and the three-word define registry with its allocation ledger and layout spec.                                                                       | Greyflood            | Araman (pass 2, HOLDS)                                                        | `lanes-2026-10-21/w1-core/`                                                                                                                                                                    |
+| 1594  | `b7d4af5889` (`c36cfe2e`) | The layout spec no longer pins a live ledger entry as reserved (seat batch, R-2026-10-24-S11).                                                                                                     | seat                 | verified by Mirrormere (W2 lead) and Himling (W2 round-2 review, pass 1)      | `lanes-2026-10-21/w2-cloud/`                                                                                                                                                                   |
 
 Open after these landings: `NEW-WATER-STARTUP-COST` (follow-up prepared), `NEW-WATER-COAST-PARITY-RESIDUAL`,
 `NEW-WATER-GREAT-LAKES-BLACK-FRAME` and the W1 follow-ups, all in `DEFERRED_WORK.md` section "2026-10-24 — records batch".
@@ -478,13 +477,13 @@ to COMPLETE.
   - ⛔ **CORRECTION 2026-08-07 — "the bundle SHRINKS 4.355 MB → 0.362 MB" is
     wrong twice, and it is the number a future bundle-size regression check
     would be anchored against.** (a) **It is a RUNTIME-FETCH comparison, not a
-    bundle comparison.** It contrasts the *default variant's* six faces before
+    bundle comparison.** It contrasts the _default variant's_ six faces before
     and after; the un-blurred t5 set was **deliberately retained and is
     asserted-bundled** — `skybox-manifest.json` keeps it under
     `unblurredReversalArtifact` ("Retained + bundled so DR-01's reversal plan
     needs no re-bake; selectable as `SkyBox.Variant.TYCHO_T5`"),
-    `skybox-diffuse-seam.spec.mjs:168` is literally *"the un-blurred reversal
-    artifact and the historical t3 set stay bundled"*, and `LICENSE.md:1038`
+    `skybox-diffuse-seam.spec.mjs:168` is literally _"the un-blurred reversal
+    artifact and the historical t3 set stay bundled"_, and `LICENSE.md:1038`
     states "All three are bundled offline". `scripts/build.js::copyEngineAssets`
     globs `packages/engine/Source/**` minus only `*.js/*.ts/*.glsl/*.css/*.md`,
     so **every face is copied into `Build/Cesium*/Assets/`** and into the
@@ -496,10 +495,10 @@ to COMPLETE.
     867,538 B (0.827 MiB); **total bundled star map 5,814,419 B = 5.545 MiB**,
     of which a default runtime fetches **six faces / 0.362 MiB**. These match
     the per-variant "Bundled bytes" column already recorded correctly at
-    `LICENSE.md:1032-1036`, which needs no correction. *(Related: the
+    `LICENSE.md:1032-1036`, which needs no correction. _(Related: the
     `Tools/skybox-bake/README.md` quotes two different sizes for the same t5
     set — "4.16 MB" at :170 and "4.355 MB" at :262. Not corrected here; out of
-    this pass's touch surface.)*
+    this pass's touch surface.)_
 - **Batch 834 — the draping streaks, root-caused.** `vectorInverse2x2` answered a
   **singular** UV Jacobian with the **ZERO matrix**, which collapses
   `length(screenFromUv * offsetUv) < lineWidth` to always-true for the cell's first
@@ -519,7 +518,7 @@ to COMPLETE.
 - **Batch 836 — cirrus probe repaired; `C13-16` acceptance STILL ENTIRELY OWED.**
   `probe-cloud-genus-morphology.mjs` defined a `configure()` helper and never called it,
   and an UNCONFIGURED volumetric renderer reports `executeCalls=0 / initialized=false /
-  pipelineReady=false` — a convincing impersonation of a broken renderer. With that
+pipelineReady=false` — a convincing impersonation of a broken renderer. With that
   fixed the probe exceeds its 420 s watchdog at `cloudQuality: 96`; that is a tuning
   problem, not a product finding. **Nothing in this run is evidence for or against the
   cirrus morphology.**
@@ -910,6 +909,7 @@ Five batches: Batch 194 fixes Batch 192's HIGH-severity stencil-reference defect
 `WebGPUTAAEffect.ts` now uses the same Jorge Jimenez Interleaved Gradient Noise formula as Batch 192's `csm_stochasticDither` chunk + the voxel ray-march dither (Batch 196). The new `ignJitter(frameIndex, axis)` exported helper replaces `halton(index, base)` calls in `computeJitter`. Halton retained as exported function for backwards compatibility.
 
 **Why blue-noise over Halton 2/3 for TAA jitter:**
+
 - Halton 2/3 is low-discrepancy (well-distributed) but **temporally-correlated** — adjacent frames' jitter offsets land near each other in the unit square; TAA accumulation sees structured residual error that shows up as mild ghosting on edges.
 - IGN is high-frequency / blue-noise-spectrum: adjacent samples (across frames at the same pixel) are nearly uncorrelated. Accumulation under temporal averaging converges faster with less residual error — cleaner edges, less perceptible ghosting.
 
@@ -934,21 +934,25 @@ Second downstream consumer of `csm_stochasticDither`.
 `Scene.postProcessStages.add(...)` user stages now execute on the WebGPU backend when they carry a `wgslFragmentShader: string` uniform.
 
 **Producer side (`WebGPUUserPostProcessStage.ts`, new file):**
+
 - Compiles user FS source concatenated with a framework-provided fullscreen-triangle VS into one shader module.
 - Single bind group: source texture (binding 0) + sampler (binding 1) + 64-byte uniform buffer (binding 2).
 - Renders fullscreen into its own intermediate texture.
 - Implements the `PostProcessEffect` interface so it slots into the existing chain via `execute(encoder, source, depth, sampler) → newView`.
 
 **Pipeline integration (`WebGPUPostProcessPipeline.ts`):**
+
 - New `addUserWGSLStage` / `clearUserWGSLStages` API.
 - User stages execute in the chain AFTER built-in stages (Bloom, AO, DoF, GodRay) but BEFORE auto-exposure + tonemap — same insertion point the WebGL backend uses for user stages, so HDR-space user effects work correctly.
 - `hasActiveStages` getter includes user-stage check so the post-process pipeline correctly fires when only user stages are enabled.
 
 **Consumer side (`WebGPUPostProcessStageCollection.ts`):**
+
 - The Batch 133 `oneTimeWarning` for user stages is replaced with: stages with `wgslFragmentShader` are compiled + chained; stages without (GLSL custom shaders) still warn but with a clearer call-to-action ("supply a `wgslFragmentShader` uniform").
 - Numeric uniforms from the stage's `.uniforms` map (excluding `wgslFragmentShader` itself) are packed into the 64-byte UBO in iteration order.
 
 **Convention for user shaders:**
+
 ```wgsl
 @group(0) @binding(0) var sourceTexture: texture_2d<f32>;
 @group(0) @binding(1) var sourceSampler: sampler;
@@ -993,6 +997,7 @@ Initially scoped as A-buffer per-pixel atomics, but the architectural deep-dive 
 **`Scene.pickPreciseAsync` (Option C — stencil-coordinated 2-pass):** Pass 1 writes depth + stencil with `colorWriteMask: 0`. Pass 2 writes pickColor with `depthCompare: equal` + `stencilCompare: equal`. Both passes share one render-pass setup so depth/stencil persist between them. Per-primitive 2-draw emission; pass 2 fires immediately after pass 1 within the same render pass.
 
 **Mitigations baked in:**
+
 - **Coalesce:** at most one hover + one precise pick in flight per scene; pile-up dropped (hover) or queued (precise).
 - **Defer:** if last frame's GPU work exceeded ~12ms, `pickPreciseAsync` defers to the next frame via `frameState.afterRender`. ~16ms latency instead of stutter.
 - **Pick-rect cull tightening (mitigation E):** already shipped via `getPickCullingVolume`. The frustum partition already excludes commands whose bounding spheres don't intersect the 3×3 pick rect — drops typical scene's pick-time render cost by 90-95%.
@@ -1001,15 +1006,16 @@ Initially scoped as A-buffer per-pixel atomics, but the architectural deep-dive 
 
 **Cost summary:**
 
-| Scenario | Per-frame cost |
-|---|---|
-| Idle (no pick this frame) | 0ms |
-| Hover only (D) | 0.3-1ms typical, 1-2ms heavy |
-| Click only (C) | 0.6-2ms typical, 2-4ms heavy (after cull tightening) |
+| Scenario                     | Per-frame cost                                        |
+| ---------------------------- | ----------------------------------------------------- |
+| Idle (no pick this frame)    | 0ms                                                   |
+| Hover only (D)               | 0.3-1ms typical, 1-2ms heavy                          |
+| Click only (C)               | 0.6-2ms typical, 2-4ms heavy (after cull tightening)  |
 | Worst case (both same frame) | 1.5-3ms heavy — coalesce drops hover when click fires |
-| Persistent VRAM | 0 (no allocations beyond existing pick FBO) |
+| Persistent VRAM              | 0 (no allocations beyond existing pick FBO)           |
 
 **Downstream feature hooks** opened by this batch (each its own future work item):
+
 - `csm_stochasticDither.wgsl` chunk available for foliage / particle alpha-test rendering, translucent shadow casts, voxel ray-march early-termination.
 - TAA jitter via blue-noise (replace Halton 2/3) — hook + comment in `WebGPUTAAEffect.ts`.
 - New `ShaderDefine` bits `STOCHASTIC_DITHER_ALPHA` and `STENCIL_PICK_WINNER` reserved.
@@ -1243,48 +1249,48 @@ The three biggest TypeScript files in `Renderer/WebGPU/` were carved into focuse
 
 **Source**: 4427 → 4119 LOC (−308). 7 helper modules carved out.
 
-| Batch | Module | What |
-| --- | --- | --- |
-| 127 | `WebGPUContextLimitsInit.ts` | Device-limits initialization (104 LOC) |
-| 129 | `WebGPUContextWebGLStubInit.ts` | WebGL-compatibility stub builder (353 LOC) |
-| 130 | `WebGPUDeviceInvalidationBus.ts` | Device-loss subscription bus (87 LOC) |
-| 131 | `WebGPUResourceCacheRegistry.ts` | Cache-clear registry with try/catch (100 LOC) |
-| 132 | `WebGPUFeatureFlags.ts` | Device feature gates (142 LOC) |
-| 143 | `WebGPUContextDeviceLoss.ts` | Device-loss host adapter (115 LOC) |
-| 144 | `WebGPUFrameStatistics.ts` | Per-frame counters (83 LOC) |
+| Batch | Module                           | What                                          |
+| ----- | -------------------------------- | --------------------------------------------- |
+| 127   | `WebGPUContextLimitsInit.ts`     | Device-limits initialization (104 LOC)        |
+| 129   | `WebGPUContextWebGLStubInit.ts`  | WebGL-compatibility stub builder (353 LOC)    |
+| 130   | `WebGPUDeviceInvalidationBus.ts` | Device-loss subscription bus (87 LOC)         |
+| 131   | `WebGPUResourceCacheRegistry.ts` | Cache-clear registry with try/catch (100 LOC) |
+| 132   | `WebGPUFeatureFlags.ts`          | Device feature gates (142 LOC)                |
+| 143   | `WebGPUContextDeviceLoss.ts`     | Device-loss host adapter (115 LOC)            |
+| 144   | `WebGPUFrameStatistics.ts`       | Per-frame counters (83 LOC)                   |
 
 ### Arc 2: `WebGPUSceneRenderer.ts` decomposition (Batches 133-142)
 
 **Source**: 3626 → 2111 LOC (−1515). 10 helper modules carved out — biggest decomposition arc.
 
-| Batch | Module | What |
-| --- | --- | --- |
-| 133 | `WebGPUSceneRendererPickPass.ts` | Pick-pass orchestration (280 LOC) |
-| 134 | `WebGPUSceneRendererEnvironmentalEffects.ts` | Sky/atmosphere/ground (186 LOC, pure) |
-| 135 | `WebGPUSceneRendererGlobePass.ts` | Globe-pass dispatch (126 LOC) |
-| 136 | `WebGPUSceneRendererTranslucentPass.ts` | OIT + alpha-blend fallback (212 LOC) |
-| 137 | `WebGPUSceneRenderer3DTilePasses.ts` | 3D-tile chain with FBO redirects (374 LOC) |
-| 138 | `WebGPUSceneRendererPassRedirect.ts` | Scene-FB render-pass redirect (164 LOC) |
-| 139 | `WebGPUSceneRendererFrameReset.ts` | Per-frame state reset (92 LOC) |
-| 140 | `WebGPUSceneRendererFrustumLoop.ts` | Multi-frustum dispatch loop (500 LOC) |
-| 141 | `WebGPUSceneRendererPostFrustumChain.ts` | Overlay + composite + post-process tail (161 LOC) |
-| 142 | `WebGPUSceneRendererEnsureResources.ts` | Per-frame resource allocation (359 LOC) |
+| Batch | Module                                       | What                                              |
+| ----- | -------------------------------------------- | ------------------------------------------------- |
+| 133   | `WebGPUSceneRendererPickPass.ts`             | Pick-pass orchestration (280 LOC)                 |
+| 134   | `WebGPUSceneRendererEnvironmentalEffects.ts` | Sky/atmosphere/ground (186 LOC, pure)             |
+| 135   | `WebGPUSceneRendererGlobePass.ts`            | Globe-pass dispatch (126 LOC)                     |
+| 136   | `WebGPUSceneRendererTranslucentPass.ts`      | OIT + alpha-blend fallback (212 LOC)              |
+| 137   | `WebGPUSceneRenderer3DTilePasses.ts`         | 3D-tile chain with FBO redirects (374 LOC)        |
+| 138   | `WebGPUSceneRendererPassRedirect.ts`         | Scene-FB render-pass redirect (164 LOC)           |
+| 139   | `WebGPUSceneRendererFrameReset.ts`           | Per-frame state reset (92 LOC)                    |
+| 140   | `WebGPUSceneRendererFrustumLoop.ts`          | Multi-frustum dispatch loop (500 LOC)             |
+| 141   | `WebGPUSceneRendererPostFrustumChain.ts`     | Overlay + composite + post-process tail (161 LOC) |
+| 142   | `WebGPUSceneRendererEnsureResources.ts`      | Per-frame resource allocation (359 LOC)           |
 
 ### Arc 3: `WebGPUGlobeSurfaceRenderer.ts` decomposition (Batches 145-153)
 
 **Source**: 3933 → 1310 LOC (**−2623, −67%**). 9 helper modules carved out — biggest single-file reduction in the migration.
 
-| Batch | Module | What | LOC |
-| --- | --- | --- | --- |
-| 145 | `WebGPUGlobeSurfaceTypes.ts` | Layout constants + interfaces + free helpers | 316 |
-| 146 | `WebGPUGlobeSurfaceShaders.ts` | Shader-module factory (production + debug + clip-distances) | 402 |
-| 147 | `WebGPUGlobeSurfaceLayouts.ts` | Bind-group + pipeline-layout + samplers + placeholder texture | 193 |
-| 148 | `WebGPUGlobeSurfaceTextures.ts` | Imagery / water-mask / image-source upload cache | 217 |
-| 149 | `WebGPUGlobeSurfaceWireframe.ts` | Wireframe pipeline + index-buffer cache | 322 |
-| 150 | `WebGPUGlobeSurfacePipelines.ts` | Pipeline construction + central-cache resolver | 531 |
-| 151 | `WebGPUGlobeSurfaceTileBuffers.ts` | Per-tile VB/IB + shadow-cast UB + eviction | 391 |
-| 152 | `WebGPUGlobeSurfaceCameraUB.ts` | 116-float camera-UB packer (RTE + center3D split) | 428 |
-| 153 | `WebGPUGlobeSurfaceTileUB.ts` | 472-float tile-UB packer (16-layer imagery + fog + ocean) | 600 |
+| Batch | Module                             | What                                                          | LOC |
+| ----- | ---------------------------------- | ------------------------------------------------------------- | --- |
+| 145   | `WebGPUGlobeSurfaceTypes.ts`       | Layout constants + interfaces + free helpers                  | 316 |
+| 146   | `WebGPUGlobeSurfaceShaders.ts`     | Shader-module factory (production + debug + clip-distances)   | 402 |
+| 147   | `WebGPUGlobeSurfaceLayouts.ts`     | Bind-group + pipeline-layout + samplers + placeholder texture | 193 |
+| 148   | `WebGPUGlobeSurfaceTextures.ts`    | Imagery / water-mask / image-source upload cache              | 217 |
+| 149   | `WebGPUGlobeSurfaceWireframe.ts`   | Wireframe pipeline + index-buffer cache                       | 322 |
+| 150   | `WebGPUGlobeSurfacePipelines.ts`   | Pipeline construction + central-cache resolver                | 531 |
+| 151   | `WebGPUGlobeSurfaceTileBuffers.ts` | Per-tile VB/IB + shadow-cast UB + eviction                    | 391 |
+| 152   | `WebGPUGlobeSurfaceCameraUB.ts`    | 116-float camera-UB packer (RTE + center3D split)             | 428 |
+| 153   | `WebGPUGlobeSurfaceTileUB.ts`      | 472-float tile-UB packer (16-layer imagery + fog + ocean)     | 600 |
 
 **Pattern established across all three arcs**: host-interface dependency injection. Each helper module declares an `XxxHost` interface naming the renderer fields/methods it needs; the renderer satisfies the interface via the underscore-public convention (`public _foo` with a comment marking it as helper-shared). Helpers compose via interface inheritance (e.g., `WireframeHost extends PipelineHost extends ShaderFactoryHost`). Public API surface preserved via thin delegators where the public method name is part of the contract (`evictStaleResources`, `removeImageryTexture`).
 
@@ -1404,14 +1410,14 @@ glTF models now receive cascaded shadows. This closes the largest remaining gap 
 
 ### Pipeline layout extension (7 → 8 bind groups)
 
-[WebGPUModelPipelineCache.ts:567-570](../packages/engine/Source/Renderer/WebGPU/WebGPUModelPipelineCache.ts#L567-L570) and [:841-849](../packages/engine/Source/Renderer/WebGPU/WebGPUModelPipelineCache.ts#L841-L849):
+[WebGPUModelPipelineCache.ts:404-425](../packages/engine/Source/Renderer/WebGPU/WebGPUModelPipelineCache.ts#L404-L425):
 
 - Added `this._effectsBGL = getEffectsBindGroupLayout(device)` alongside the six existing BGLs (camera, material, texture, skinning, morph, instancing, featureId). Same factory every CSM-aware path uses, so the 272-byte EffectsUniforms layout stays in lockstep across every consumer.
 - Extended `createPipelineLayout`'s bindGroupLayouts array to 8 slots with effects at index 7. Backward-safe: no other model-rendering code references group 7, so the addition doesn't break cached pipelines or DrawCommand bind-group indexing.
 
 ### Per-frame effects bind group
 
-[WebGPUModelRenderer.ts:784-893](../packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts#L784-L893):
+[WebGPUModelFrameSetup.ts:768-822](../packages/engine/Source/Renderer/WebGPU/WebGPUModelFrameSetup.ts#L768-L822):
 
 - `updateWebGPUModel` now calls `createEffectsBindGroup(device, frameState, { shadowMap, csm, cameraInPlaneSpace })` per model per frame. Mirrors the globe renderer's pattern. CSM binding resolved by reading `frameState.context.csmRenderer` and gating on `.enabled === true` plus valid `cascadeParamsBuffer` + `cascadeArrayView`.
 - Result stored on `cache.effectsBG` and pushed into each primitive's `WebGPUDrawCommand.bindGroups[]` at index 7.
@@ -1474,7 +1480,7 @@ Three follow-on tasks landed after Sessions 33 + 34 to lock in the Slice 1 contr
 
 Originally called out as BLOCKING-before-Slice-2 in the post-Session-34 handoff. The naive approach (render a single cube into the cast pass → read back cascade texture via `copyTextureToBuffer` + `mapAsync`) would need GPU-readback infrastructure that no Cesium spec currently uses — disproportionate for one verification point. Instead:
 
-- New exported `computeCastClipPosition(pHigh, pLow, camHigh, camLow, lightVpRte, depthBias, result)` helper in [WebGPUCSMRenderer.ts](../packages/engine/Source/Renderer/WebGPU/WebGPUCSMRenderer.ts). CPU reference for the `rte24` cast VS math. This is the contract every Slice 2 variant must preserve — variant-specific decompression happens *before* this step.
+- New exported `computeCastClipPosition(pHigh, pLow, camHigh, camLow, lightVpRte, depthBias, result)` helper in [WebGPUCSMRenderer.ts](../packages/engine/Source/Renderer/WebGPU/WebGPUCSMRenderer.ts). CPU reference for the `rte24` cast VS math. This is the contract every Slice 2 variant must preserve — variant-specific decompression happens _before_ this step.
 - New [WebGPUCSMCastUBOLayoutSpec.js](../packages/engine/Specs/Renderer/WebGPU/WebGPUCSMCastUBOLayoutSpec.js) locks the 128-byte cast UBO layout: `lightVP_RTE` @ float 0..15, `camHigh` @ 16, `camLow` @ 20, `depthBias` @ 24, `normalBias` @ 25. Also re-exports + locks `BASE_MIN_BIAS = 5e-5` / `BASE_MAX_SLOPE_BIAS = 5e-4`.
 - Extended [WebGPUCSMRendererSpec.js](../packages/engine/Specs/Renderer/WebGPU/WebGPUCSMRendererSpec.js) with 4 Earth-scale identity specs: identity-at-origin, Earth-scale RTE subtract, `VP_RTE · rte ≡ VP_world · worldPos` at Earth scale, bias-only-touches-clip-z.
 
@@ -1693,11 +1699,11 @@ Full elimination of all TypeScript build errors from `packages/engine/tsconfig.j
 
 ### Build Status
 
-| Check | Result |
-|-------|--------|
-| `npx tsc --noEmit` | 0 errors |
-| `npx tsc --project packages/engine/tsconfig.json --noEmit` | 0 errors |
-| `npx gulp build` | Clean (35s) |
+| Check                                                      | Result      |
+| ---------------------------------------------------------- | ----------- |
+| `npx tsc --noEmit`                                         | 0 errors    |
+| `npx tsc --project packages/engine/tsconfig.json --noEmit` | 0 errors    |
+| `npx gulp build`                                           | Clean (35s) |
 
 ---
 
@@ -1770,11 +1776,11 @@ The tree-shaking build variant system is now wired end-to-end for all three outp
 
 Three WGF items implemented with independent review + review-driven fixes:
 
-| WGF | Feature | Scope | Activation |
-| --- | --- | --- | --- |
-| WGF-4 | Camera UBO RTE assertions | `WebGPURTEAssertions.ts` — round-trip + MV-zeroed checks in 3 packers | Always on in debug builds (pragma-guarded) |
-| WGF-1 | Hardware clip distances | Globe terrain pipeline variant via source injection + `WebGPUClipDistancePrecompute.ts` | `context.useHardwareClipDistances = true` (SCENE3D + union mode only) |
-| WGF-3 | shader-f16 tonemapping | `Tonemapping_f16.wgsl` — all 5 operators in half precision | `context.useShaderF16 = true` |
+| WGF   | Feature                   | Scope                                                                                   | Activation                                                            |
+| ----- | ------------------------- | --------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| WGF-4 | Camera UBO RTE assertions | `WebGPURTEAssertions.ts` — round-trip + MV-zeroed checks in 3 packers                   | Always on in debug builds (pragma-guarded)                            |
+| WGF-1 | Hardware clip distances   | Globe terrain pipeline variant via source injection + `WebGPUClipDistancePrecompute.ts` | `context.useHardwareClipDistances = true` (SCENE3D + union mode only) |
+| WGF-3 | shader-f16 tonemapping    | `Tonemapping_f16.wgsl` — all 5 operators in half precision                              | `context.useShaderF16 = true`                                         |
 
 Supporting changes: EffectsUniforms extended to 240 bytes (all 5 inline definitions synced), effects BGL binding 0 now VERTEX\|FRAGMENT visible, worker feature flag replication via `MSG_SET_FEATURE_FLAGS`.
 
@@ -1810,10 +1816,10 @@ new files in `Source/Services/`:
   (called every frame from `Scene.render()`, ~50 ns hot-path cost on
   a preallocated 4096-slot Float32 circular buffer, zero per-frame
   GC), `getLiveStats(windowSeconds = 60)` returning average + 1% low
-  + 1% high FPS over the rolling window, `getLiveFrameTimeSnapshot(n)`
-  for graph rendering, and `resetLiveStats()` for operator forget. The
-  existing trace API (`beginTrace` / `endTrace`) is unchanged and
-  independent — both can run at once.
+  - 1% high FPS over the rolling window, `getLiveFrameTimeSnapshot(n)`
+    for graph rendering, and `resetLiveStats()` for operator forget. The
+    existing trace API (`beginTrace` / `endTrace`) is unchanged and
+    independent — both can run at once.
 
 - **`FpsOverlay.js` (new)** — Canvas2D HUD that draws an
   absolutely-positioned panel inside any DOM container. Header shows
@@ -1855,11 +1861,11 @@ Three new files in `Source/Services/` and one in `Source/Workers/`:
 The worker host detects three classes of failure and recovers
 automatically:
 
-| Tier | Trigger | Action | Recovery time |
-|---|---|---|---|
-| **1 — in-thread** | GPU device lost | `WebGPUDeviceLossRecovery` callback fires; recovery happens inside the worker; host posts `MSG_DEVICE_LOST` then `MSG_DEVICE_RESTORED` so the application can flash a UI indicator | ~100-500 ms |
-| **2 — soft reset** | Reserved (no host trigger today; `MSG_RESET` constants in place for future use) | Worker tears down its Scene and asks the host to replay shadow state | N/A |
-| **3 — hard restart** | `worker.error` event, `messageerror`, or 3 missed heartbeat pongs (~3 seconds) | Host terminates the worker, destroys the dead `<canvas>` (because `transferControlToOffscreen` is one-time), creates a fresh `<canvas>` inside the parent, spawns a new worker, replays shadow state (camera setView, requestRenderMode, maxFps) | ~1-2 s |
+| Tier                 | Trigger                                                                         | Action                                                                                                                                                                                                                                           | Recovery time |
+| -------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------- |
+| **1 — in-thread**    | GPU device lost                                                                 | `WebGPUDeviceLossRecovery` callback fires; recovery happens inside the worker; host posts `MSG_DEVICE_LOST` then `MSG_DEVICE_RESTORED` so the application can flash a UI indicator                                                               | ~100-500 ms   |
+| **2 — soft reset**   | Reserved (no host trigger today; `MSG_RESET` constants in place for future use) | Worker tears down its Scene and asks the host to replay shadow state                                                                                                                                                                             | N/A           |
+| **3 — hard restart** | `worker.error` event, `messageerror`, or 3 missed heartbeat pongs (~3 seconds)  | Host terminates the worker, destroys the dead `<canvas>` (because `transferControlToOffscreen` is one-time), creates a fresh `<canvas>` inside the parent, spawns a new worker, replays shadow state (camera setView, requestRenderMode, maxFps) | ~1-2 s        |
 
 **Circuit breaker**: more than 3 crashes within 60 seconds opens the
 breaker — the host stops auto-restarting and fires `onFailure`. The
@@ -1912,13 +1918,13 @@ distinct modes. Equivalent to upstream `CesiumWidget.targetFrameRate`
 for the in-thread case, with two extra modes the upstream API
 doesn't support:
 
-| Value | Behavior | Use case |
-|---|---|---|
-| `null` / `undefined` (default) | rAF in Chromium → display refresh rate (60/120/144/240). setTimeout fallback at 60 in Firefox/Safari. | Normal operation. Same as `targetFrameRate = undefined` upstream. |
-| Positive number (e.g. `30`, `60`, `120`) | rAF if available, but skips callbacks that arrive less than `1000/value` ms after the previous render. setTimeout fallback uses `1000/value` directly. Effective rate = `min(displayHz, value)`. | Power saving, mobile battery, matching app frame rate to a video. |
-| `0` (uncapped) | Bypasses `requestAnimationFrame` entirely; uses `setTimeout(tick, 0)`. Workers don't have the 4 ms hidden-tab clamp. | Benchmarking the renderer's pure throughput without vsync ceiling. |
-| Negative number (e.g. `-1`) | Render loop pauses; the next non-negative `setMaxFps` resumes it. Loop handle is released so no CPU is spent while paused. | Power-saving idle, snapshot mode integration, freezing GPU state for debug snapshots. |
-| Anything else (`NaN`, strings, objects) | Coerced to `null` with a warning. | Defensive — mistyped console commands can't wedge the loop. |
+| Value                                    | Behavior                                                                                                                                                                                         | Use case                                                                              |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+| `null` / `undefined` (default)           | rAF in Chromium → display refresh rate (60/120/144/240). setTimeout fallback at 60 in Firefox/Safari.                                                                                            | Normal operation. Same as `targetFrameRate = undefined` upstream.                     |
+| Positive number (e.g. `30`, `60`, `120`) | rAF if available, but skips callbacks that arrive less than `1000/value` ms after the previous render. setTimeout fallback uses `1000/value` directly. Effective rate = `min(displayHz, value)`. | Power saving, mobile battery, matching app frame rate to a video.                     |
+| `0` (uncapped)                           | Bypasses `requestAnimationFrame` entirely; uses `setTimeout(tick, 0)`. Workers don't have the 4 ms hidden-tab clamp.                                                                             | Benchmarking the renderer's pure throughput without vsync ceiling.                    |
+| Negative number (e.g. `-1`)              | Render loop pauses; the next non-negative `setMaxFps` resumes it. Loop handle is released so no CPU is spent while paused.                                                                       | Power-saving idle, snapshot mode integration, freezing GPU state for debug snapshots. |
+| Anything else (`NaN`, strings, objects)  | Coerced to `null` with a warning.                                                                                                                                                                | Defensive — mistyped console commands can't wedge the loop.                           |
 
 The cap is recorded in the host's shadow state and replayed after
 every worker restart, so the new worker's first frame already runs at
@@ -2095,9 +2101,9 @@ Closes the carry-over follow-up "EllipsoidPrimitive feature renderer consolidati
 Opens the celestial atmosphere design's heaviest remaining piece (`CELESTIAL_ATMOSPHERE_DESIGN.md` §4.8) — the Frostbite-style three-pass volumetric fog renderer. **Phase 5a ships infrastructure only with zero visual change**: the compute kernels are placeholders that clear their outputs, the integrated 3D volume defaults to `(0, 0, 0, 1)` (no scatter, full transmittance), and the composite pass applies `out = sceneColor × 1 + 0 = sceneColor`. Phase 5b/5c/5d fill in the density / scattering / occlusion math without touching this scaffolding.
 
 - **NEW** `Renderer/WebGPU/WebGPUVolumetricFogRenderer.ts` (~570 lines) — main coordinator. Holds three rgba16float 3D textures (density, scattering, integrated), one params UBO, the compute pipelines for the three passes, and the full-screen composite pipeline. Allocates lazily on first frame and rebuilds when the quality preset changes. Exposes `update(context, frameState, scene)` for the compute path and `composite(context, frameState, colorView, depthView, outputView, format)` for the final blit. Quality bands per the design doc:
-  - **low**:    80 ×  45 ×  64  (~230K froxels, ~11 MB)
-  - **medium**: 160 ×  90 × 128  (~1.8M froxels, ~84 MB)
-  - **high**:   240 × 135 × 192  (~6.2M froxels, ~300 MB)
+  - **low**: 80 × 45 × 64 (~230K froxels, ~11 MB)
+  - **medium**: 160 × 90 × 128 (~1.8M froxels, ~84 MB)
+  - **high**: 240 × 135 × 192 (~6.2M froxels, ~300 MB)
   - **auto** maps to **low** until the VPT init benchmark wires through (Phase 5a defers the auto-tune since there's nothing to measure with placeholder kernels).
 - **NEW** `Shaders/WebGPU/Compute/VolumetricFog.wgsl` — single compute shader with three entry points (`densityInjection`, `lightScattering`, `integrate`) all `@workgroup_size(8, 8, 1)`. Phase 5a kernels clear their outputs to zero (or `(0,0,0,1)` for the integrated volume so transmittance reads as 1). Phase 5b/5c populate with real density / sun + moon scattering / front-to-back integration.
 - **NEW** `Shaders/WebGPU/PostProcess/VolumetricFogComposite.wgsl` — full-screen triangle vertex shader (no vertex buffer needed) + fragment shader that samples the integrated 3D volume in screen UV + linearized depth and applies the standard alpha-over composite `out = sceneColor × transmittance + scatteredLight`. Bind group layout: `(uniform, sampler, sceneColor, sceneDepth, fogVolume)`.
@@ -2109,6 +2115,7 @@ Opens the celestial atmosphere design's heaviest remaining piece (`CELESTIAL_ATM
 **Behavior change:** zero. Default `enabled = false` per B18; even with `enabled = true` the placeholder kernels produce a visually identical scene because the integrated volume reads as (0, 0, 0, 1). The win is that **Phase 5b/5c/5d become "fill in the kernels" instead of "build the infrastructure AND fill in the kernels"** — the hardest scaffolding (3D texture allocation, bind group layouts, pipeline creation, scene composite wiring, frame state plumbing) is done. `tsc --noEmit` clean throughout.
 
 **What's NOT in Phase 5a (deferred to 5b/5c/5d):**
+
 - Real density injection (height fog + atmospheric conditions wire-in)
 - Sun + moon scattering with Henyey-Greenstein phase function
 - Front-to-back depth integration
@@ -2154,6 +2161,7 @@ Wires the existing sun shadow map into the scattering kernel via `texture_depth_
 **Behavior change:** when `enableVolumetricFog = true` AND `enableScatteringOcclusion = true` AND a sun shadow map is active, terrain casts visible shadow shafts through the height fog. The ambient term keeps shadowed regions soft instead of hard black. Default both off per B18/B20.
 
 **Deferred to Phase 5e (future):**
+
 - Real LUT-sampled ambient term — needs the SkyAtmosphere inscatter LUT views routed through to the volumetric fog renderer (currently lives in WebGPUPerformanceManager; cross-renderer plumbing is the only blocker).
 - Moon shadow map — moon is dim enough that shadow precision isn't visible in practice; deferred indefinitely.
 - PCF shadow filtering — single-tap comparison is currently used; the existing terrain shadow path's PCF can be cribbed if banding becomes visible.
@@ -2180,6 +2188,7 @@ Modulates the height-fog density via a 3D fbm noise field so scenes can express 
 Closes the spike memo (`SNAPSHOT_MODE_SPIKE_2026-04-09.md`). The Phase 0.7 skeleton already shipped the registration + version reconciliation; this batch fills in the actual freeze logic, the camera-delta auto-thaw, the markDirty hooks, and the spec coverage. With Phase 5's volumetric fog and Phase 1.x's celestial bundles in production, snapshot mode now has multiple real consumers to validate against — the moon was wired in 1.2c v2 as the first test case.
 
 **Phase A — Bundle manager freeze flag + self-registration**
+
 - **MODIFIED** `WebGPURenderBundleManager.ts`:
   - Added `_isFrozen` flag plus `freeze()` / `thaw()` / `isFrozen` / `asFreezable()` public methods.
   - `beginFrame()` skips eviction entirely while frozen.
@@ -2190,6 +2199,7 @@ Closes the spike memo (`SNAPSHOT_MODE_SPIKE_2026-04-09.md`). The Phase 0.7 skele
   - Skipped on WebGL contexts (the bundle manager only exists on WebGPU).
 
 **Phase B — Camera-delta auto-thaw**
+
 - **MODIFIED** `Services/SnapshotModeService.js`:
   - `enter()` now also captures `camera.positionWC` / `directionWC` / `upWC` (defensively cloned because Cesium mutates these in-place each frame).
   - New `tickCamera(scene)` method runs every frame and auto-thaws when:
@@ -2201,12 +2211,14 @@ Closes the spike memo (`SNAPSHOT_MODE_SPIKE_2026-04-09.md`). The Phase 0.7 skele
 - **MODIFIED** `Scene/Scene.js`: `Scene.render()` calls `_snapshotMode.tickCamera(this)` immediately after `_snapshotMode.tick(this)`.
 
 **Phase C — markSnapshotDirty + HDR/depth hooks**
+
 - **MODIFIED** `Services/SnapshotModeService.js` — new `markDirty(reason)` method. Thaws + bumps `manualThawCount` + records the reason in `lastThawReason`. Idempotent / no-op when not frozen.
 - **MODIFIED** `Scene/Scene.js`:
   - New public `Scene.prototype.markSnapshotDirty(reason)` API. Documents the contract for user `postUpdate` listeners that mutate entity state silently.
   - HDR + log-depth dirty-flag detection in `Scene.render()` now calls `_snapshotMode.markDirty()` BEFORE the flags get cleared, so cached bundles encoded against the old swap-chain attachments don't survive into the new format.
 
 **Phase D — Spec coverage**
+
 - **NEW** `Specs/Services/SnapshotModeServiceSpec.js` (~250 lines, 18 specs across 7 describe blocks):
   - `enabled` flag toggle + auto-thaw on disable
   - Freezable registry: register / unregister / late-arrival joins active snapshot
@@ -2238,7 +2250,7 @@ Audit + tightening pass to make sure the three rendering services compose cleanl
     ```js
     scene.requestRenderMode = true;
     scene.snapshotMode.enabled = true;
-    scene.snapshotMode.autoEnterIdleFrames = 120;  // ~2s at 60fps
+    scene.snapshotMode.autoEnterIdleFrames = 120; // ~2s at 60fps
     ```
   - **New `autoEnterCount` + `lastAutoEnterReason`** diagnostics in `getStatistics()`.
   - `_thawAll()` now resets `_consecutiveIdleFrames` so a thaw doesn't immediately re-enter on the next idle frame.
@@ -2261,6 +2273,7 @@ Audit + tightening pass to make sure the three rendering services compose cleanl
 **Behavior change:** zero by default. `autoEnterIdleFrames` defaults to 0, so the existing manual `enter()` workflow is unchanged. Users opt into auto-entry by setting it to a positive value alongside `requestRenderMode = true`. The `Scene.requestRender()` → `markDirty` wire is invisible when snapshot mode is off (the markDirty call is a no-op). `tsc --noEmit` clean throughout.
 
 **What's NOT a duplication:**
+
 - `requestRenderMode` skips the entire frame; snapshot mode makes the frame that DOES render cheap. Different layers, different optimizations.
 - `Scene._renderRequested` (Cesium core flag) and `_snapshotMode.markDirty()` (snapshot reason) are different concerns: the first asks "should I render?", the second asks "is my cached bundle valid?". Both can fire independently and they often do.
 - VPT's `_snapshotMode` flag and SnapshotModeService's `_isFrozen` flag mirror each other one-way (Scene pushes the value into VPT each frame). This isn't duplication — it's a deliberate decoupling so VPT doesn't import the snapshot service and vice versa.
@@ -2448,7 +2461,7 @@ Closes Phase 3 dormant compute shader activation, lands Phase 4's cheapest visua
   - This is the source of truth for "can I wire feature X on this adapter today?" — visible from `Scene.getDebugSnapshot().renderer.capabilities`. The migration plan in `PHASE_5_MODERN_WEBGPU_DESIGN.md` assumes the operator has verified the snapshot before opting into a feature.
 - **HiZ occlusion + GPU sort keys statistics** ✅ added to `getRendererStatistics()` so the central debug surface now reports both Phase 3 dispatchers' counters alongside the existing fog / bundle / timestamp blocks.
 - **Phase 5 design doc** ✅ **Written.** New `migration_doc/PHASE_5_MODERN_WEBGPU_DESIGN.md` covers all five modern WebGPU features:
-  - **WGF-4 Standard Layout UBOs** — clarifies that this is *not* a device feature but a WGSL packing rule, enumerates the migration order (camera UBO first → tile UBO → effect UBOs → compute UBOs), per-UBO acceptance criteria, runtime assertion mitigation for off-by-one bugs. ~3-5 days total.
+  - **WGF-4 Standard Layout UBOs** — clarifies that this is _not_ a device feature but a WGSL packing rule, enumerates the migration order (camera UBO first → tile UBO → effect UBOs → compute UBOs), per-UBO acceptance criteria, runtime assertion mitigation for off-by-one bugs. ~3-5 days total.
   - **WGF-1 `clip-distances`** — replaces stencil-based clipping with hardware clip distances, ~10-15% fragment cost saving on heavily-clipped scenes, ~1-2 days.
   - **WGF-2 `dual-source-blending`** — single-pass weighted-blended OIT, ~30-50% OIT cost reduction, ~2-3 days.
   - **WGF-3 `shader-f16`** — half-precision math in selected post-process effects (color grading, tonemap, bloom, FXAA), ~20-40% fragment ALU saving on targeted passes, ~2-3 days.
@@ -2562,10 +2575,16 @@ FrameState
 ```
 
 **Feature Renderer Pattern** (Phase D -- 48 keys registered):
+
 ```javascript
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
-const fr = context.getFeatureRenderer(FeatureRendererKey.POINT_PRIMITIVE_COLLECTION);
-if (fr) { fr.update(this, frameState); return; }
+const fr = context.getFeatureRenderer(
+  FeatureRendererKey.POINT_PRIMITIVE_COLLECTION,
+);
+if (fr) {
+  fr.update(this, frameState);
+  return;
+}
 // WebGL code follows as default fallback
 ```
 
@@ -2681,115 +2700,116 @@ migration_doc/                             <- This documentation
 
 ### Architectural Improvements to Upstream Files
 
-| File Modified | Change | Why |
-|--------------|--------|-----|
-| `Context.js` | ES6 class + `extends GraphicsContext` | Enables shared abstract base |
-| `View.js` | Optional `graphicsContext` param, `effectiveContext` getter | Per-view backend selection |
-| `Scene.js` | `graphicsContext`/`contextRegistry` getters, `createView()`, per-view context updating, **decomposed into 8 modules**, debug visualization flags forwarded to frameState | Backend-agnostic facade |
-| `FrameState.js` | `graphicsContext` alias for `context` | Backend-agnostic access |
-| `Matrix4.js` | `setDepthRangeType('webgpu')` | 0-1 NDC depth |
-| `Viewer.js` | `_preInitializedScene` forwarded to CesiumWidget | Async WebGPU init path |
-| `CesiumWidget.js` | `_preInitializedScene` consumer | Skip sync Scene creation when async-built |
-| `InfoBox.js` | DOMPurify sanitization for entity description innerHTML | XSS security fix — entity descriptions from external data sources (KML, GeoJSON, CZML) were injected raw |
-| `Material.js` | `MaterialUniformBuffer` allocation via `MaterialHelpers.js initializeMaterial()` | Float32Array-backed uniform storage for WebGPU zero-copy upload path |
-| 424 JS files | ES6 class conversion via jscodeshift codemod | Eliminates prototype-based inheritance patterns; consistent with upstream v1.139 ES6 direction |
-| All `.indexOf()` comparisons | Replaced with `.includes()` (~90 patterns) | Modernization; clearer intent, same semantics |
-| 12 files using urijs | Migrated to native `URL` API | Removed third-party dep; native API has equivalent functionality |
+| File Modified                | Change                                                                                                                                                                   | Why                                                                                                      |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `Context.js`                 | ES6 class + `extends GraphicsContext`                                                                                                                                    | Enables shared abstract base                                                                             |
+| `View.js`                    | Optional `graphicsContext` param, `effectiveContext` getter                                                                                                              | Per-view backend selection                                                                               |
+| `Scene.js`                   | `graphicsContext`/`contextRegistry` getters, `createView()`, per-view context updating, **decomposed into 8 modules**, debug visualization flags forwarded to frameState | Backend-agnostic facade                                                                                  |
+| `FrameState.js`              | `graphicsContext` alias for `context`                                                                                                                                    | Backend-agnostic access                                                                                  |
+| `Matrix4.js`                 | `setDepthRangeType('webgpu')`                                                                                                                                            | 0-1 NDC depth                                                                                            |
+| `Viewer.js`                  | `_preInitializedScene` forwarded to CesiumWidget                                                                                                                         | Async WebGPU init path                                                                                   |
+| `CesiumWidget.js`            | `_preInitializedScene` consumer                                                                                                                                          | Skip sync Scene creation when async-built                                                                |
+| `InfoBox.js`                 | DOMPurify sanitization for entity description innerHTML                                                                                                                  | XSS security fix — entity descriptions from external data sources (KML, GeoJSON, CZML) were injected raw |
+| `Material.js`                | `MaterialUniformBuffer` allocation via `MaterialHelpers.js initializeMaterial()`                                                                                         | Float32Array-backed uniform storage for WebGPU zero-copy upload path                                     |
+| 424 JS files                 | ES6 class conversion via jscodeshift codemod                                                                                                                             | Eliminates prototype-based inheritance patterns; consistent with upstream v1.139 ES6 direction           |
+| All `.indexOf()` comparisons | Replaced with `.includes()` (~90 patterns)                                                                                                                               | Modernization; clearer intent, same semantics                                                            |
+| 12 files using urijs         | Migrated to native `URL` API                                                                                                                                             | Removed third-party dep; native API has equivalent functionality                                         |
 
 ### Infrastructure Layer (105+ files, ~46,000 LOC)
 
-| Category | Key Components |
-|----------|----------------|
-| **Core Context** (7) | `WebGPUContext.ts`, `GraphicsContext.ts`, `ContextRegistry.ts`, `ContextFactory.ts`, `SharedResourcePool.ts`, `OffscreenContextSupport.ts`, `WebGPUDevicePool.ts` |
-| **Resources** (11) | Buffer, Texture, Texture3D, CubeMap, CubeMapFace, TextureAtlas, Sampler, RenderTarget, MipmapGenerator, TextureArray, TextureUtilities |
-| **Pipeline & Shaders** (8) | RenderPipelineCache, ShaderModule, ShaderCache, PipelineDescriptorBuilder, WGSLShaderPreprocessor, WGSLBuiltins, AutoUniforms, **NagaTranspiler** |
-| **Commands & Rendering** (5) | DrawCommand, ComputeCommand, ComputeEngine, SceneRenderer, PassState |
-| **Framebuffers** (8) | FramebufferManager, SceneFramebuffer, MultisampleFramebuffer, GlobeDepth, DepthPlane, PickFramebuffer, etc. (transient attachments wired via `TRANSIENT_ATTACHMENT` feature detection) |
-| **Feature Renderers** (15+) | Globe, Primitive, Billboard, Point, Polyline, Cloud, Model, SkyAtmosphere, Sun, Moon, Label (SDF), BufferPrimitive (polygon/polyline/point), Voxel, GaussianSplat, GroundAtmosphere, etc. |
-| **Post-Processing** (7) | PostProcessPipeline, PostProcessEffects (Bloom, SSAO, DoF), Tonemapping, FXAA, Edge, Silhouette |
-| **Performance** (7) | PerformanceManager, RenderBundleManager, IndirectDrawManager, GPUCuller, TimestampProfiler, BufferMapper, UniformGroupManager |
-| **Stubs/Compat** (7) | WebGLStubBuffer, WebGLStubTexture (**Proton-style rewrite** — real texImage2D/texParameteri/pixelStorei/generateMipmap translation), WebGLStubFramebuffer, WebGLStubPipelineState (**full stencil state tracking**), WebGLStubShader (real device.limits values + 15-extension stubs + naga-wasm hookup), WebGLStubTypes, **WebGLStateConverters** (shared WebGL→WebGPU constant mapping functions) |
-| **Material Uniforms** (1) | `MaterialUniformBuffer.js` — Float32Array-backed uniform storage, auto-layout, dirty tracking, scratch-based zero-alloc reads, backward-compatible facade. ~56% memory reduction per material; ~93% CPU reduction for static scenes (zero JS work when no property changed). |
-| **Type Declarations** (1) | `cesium-js-types.d.ts` — ambient declarations for 20+ CesiumJS JS classes with opaque branded GPU resource types; eliminated 34 `as any` casts across WebGPU renderer files. |
-| **Model** (4) | ModelRenderer, ModelPipelineCache, ModelInstancing, ModelFeatureId |
-| **IBL/Lighting** (4) | IBLPipeline, ImageBasedLighting, GroundAtmosphere, EffectsBindGroup |
-| **Debug Overlays** (3) | DebugDepthOverlay, PrimitiveIndexUtils, augmented globe debug fragment pipeline cache |
+| Category                     | Key Components                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Core Context** (7)         | `WebGPUContext.ts`, `GraphicsContext.ts`, `ContextRegistry.ts`, `ContextFactory.ts`, `SharedResourcePool.ts`, `OffscreenContextSupport.ts`, `WebGPUDevicePool.ts`                                                                                                                                                                                                                                                   |
+| **Resources** (11)           | Buffer, Texture, Texture3D, CubeMap, CubeMapFace, TextureAtlas, Sampler, RenderTarget, MipmapGenerator, TextureArray, TextureUtilities                                                                                                                                                                                                                                                                              |
+| **Pipeline & Shaders** (8)   | RenderPipelineCache, ShaderModule, ShaderCache, PipelineDescriptorBuilder, WGSLShaderPreprocessor, WGSLBuiltins, AutoUniforms, **NagaTranspiler**                                                                                                                                                                                                                                                                   |
+| **Commands & Rendering** (5) | DrawCommand, ComputeCommand, ComputeEngine, SceneRenderer, PassState                                                                                                                                                                                                                                                                                                                                                |
+| **Framebuffers** (8)         | FramebufferManager, SceneFramebuffer, MultisampleFramebuffer, GlobeDepth, DepthPlane, PickFramebuffer, etc. (transient attachments wired via `TRANSIENT_ATTACHMENT` feature detection)                                                                                                                                                                                                                              |
+| **Feature Renderers** (15+)  | Globe, Primitive, Billboard, Point, Polyline, Cloud, Model, SkyAtmosphere, Sun, Moon, Label (SDF), BufferPrimitive (polygon/polyline/point), Voxel, GaussianSplat, GroundAtmosphere, etc.                                                                                                                                                                                                                           |
+| **Post-Processing** (7)      | PostProcessPipeline, PostProcessEffects (Bloom, SSAO, DoF), Tonemapping, FXAA, Edge, Silhouette                                                                                                                                                                                                                                                                                                                     |
+| **Performance** (7)          | PerformanceManager, RenderBundleManager, IndirectDrawManager, GPUCuller, TimestampProfiler, BufferMapper, UniformGroupManager                                                                                                                                                                                                                                                                                       |
+| **Stubs/Compat** (7)         | WebGLStubBuffer, WebGLStubTexture (**Proton-style rewrite** — real texImage2D/texParameteri/pixelStorei/generateMipmap translation), WebGLStubFramebuffer, WebGLStubPipelineState (**full stencil state tracking**), WebGLStubShader (real device.limits values + 15-extension stubs + naga-wasm hookup), WebGLStubTypes, **WebGLStateConverters** (shared WebGL→WebGPU constant mapping functions)                 |
+| **Material Uniforms** (1)    | `MaterialUniformBuffer.js` — Float32Array-backed uniform storage, auto-layout, dirty tracking, scratch-based zero-alloc reads, backward-compatible facade. ~56% memory reduction per material; ~93% CPU reduction for static scenes (zero JS work when no property changed).                                                                                                                                        |
+| **Type Declarations** (1)    | `cesium-js-types.d.ts` — ambient declarations for 20+ CesiumJS JS classes with opaque branded GPU resource types; eliminated 34 `as any` casts across WebGPU renderer files.                                                                                                                                                                                                                                        |
+| **Model** (4)                | ModelRenderer, ModelPipelineCache, ModelInstancing, ModelFeatureId                                                                                                                                                                                                                                                                                                                                                  |
+| **IBL/Lighting** (4)         | IBLPipeline, ImageBasedLighting, GroundAtmosphere, EffectsBindGroup                                                                                                                                                                                                                                                                                                                                                 |
+| **Debug Overlays** (3)       | DebugDepthOverlay, PrimitiveIndexUtils, augmented globe debug fragment pipeline cache                                                                                                                                                                                                                                                                                                                               |
 | **Services / Threading** (5) | `PerformanceTracker.js` (extended with live histogram + percentiles), `FpsOverlay.js` (Canvas2D HUD with rolling 60s graph), `WorkerSceneHost.js` (main-thread worker wrapper with 3-tier crash recovery + shadow state replay + maxFps), `WorkerSceneProtocol.js` (shared message-type constants), `Source/Workers/RendererWorker.js` (worker-thread Scene host, ~11 KB bootstrap + dynamic-imported engine chunk) |
-| **Headless Scene** (2) | Scene.js + CreditDisplay.js detect `typeof document === "undefined"` and skip all DOM construction. Existing main-thread behavior unchanged. Unlocks Phase 1 of [OPTION_B_SCENE_IN_WORKER.md](OPTION_B_SCENE_IN_WORKER.md). |
+| **Headless Scene** (2)       | Scene.js + CreditDisplay.js detect `typeof document === "undefined"` and skip all DOM construction. Existing main-thread behavior unchanged. Unlocks Phase 1 of [OPTION_B_SCENE_IN_WORKER.md](OPTION_B_SCENE_IN_WORKER.md).                                                                                                                                                                                         |
 
 ### WGSL Shader Library (238+ files)
 
-| Category | Count | Details |
-|----------|-------|---------|
-| Primitive shaders | 28 | PerInstanceColor (flat/lit/pick/ID), Material variants, PBR |
-| Collection shaders | 8 | Point, Billboard, Polyline, Cloud, BillboardCollectionSDF (NEW S18), BufferPolygon/Polyline/Point material |
-| Environment | 3 | SkyAtmosphere (with `useLut` fast path + `debug` vec4), Sun, Moon |
-| Globe/Terrain | 1 | GlobeTerrain.wgsl (full-featured: imagery layers, day/night, ocean, fog, shadows, clipping, 2D/Columbus View, scene-mode branching, debug fields) |
-| Struct/Function chunks | 97 | 91 functions + 6 structs (CsmBuiltins.js); includes new `csm_primitiveIndex.wgsl` |
-| PostProcess | 12 | Tonemapping (5 modes), FXAA, SSAO, Bloom, DoF, Edge, Silhouette, OIT |
-| Compute | 12 | FrustumCull (with `mainSubgroups` variant), HiZ, OcclusionTest, PolygonSDF, AtmosphereLUT (dispatch wired), PointCloudSort/LOD (LOD has `computeMainSubgroups` variant), GPUSortKeys, IBL (3), WeatherParticles, WeatherParticleRender |
-| Model | 1 | ModelPBRComplete.wgsl (7 bind groups, 19 material flag bits) |
-| Advanced | 10+ | PointCloud, Voxel, GaussianSplat, InvertClassification, GroundAtmosphere, SSR, ProceduralClouds, WeatherParticles, DeferredGBuffer/Lighting, ViewportQuad/ViewportQuadTexture |
+| Category               | Count | Details                                                                                                                                                                                                                                |
+| ---------------------- | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Primitive shaders      | 28    | PerInstanceColor (flat/lit/pick/ID), Material variants, PBR                                                                                                                                                                            |
+| Collection shaders     | 8     | Point, Billboard, Polyline, Cloud, BillboardCollectionSDF (NEW S18), BufferPolygon/Polyline/Point material                                                                                                                             |
+| Environment            | 3     | SkyAtmosphere (with `useLut` fast path + `debug` vec4), Sun, Moon                                                                                                                                                                      |
+| Globe/Terrain          | 1     | GlobeTerrain.wgsl (full-featured: imagery layers, day/night, ocean, fog, shadows, clipping, 2D/Columbus View, scene-mode branching, debug fields)                                                                                      |
+| Struct/Function chunks | 97    | 91 functions + 6 structs (CsmBuiltins.js); includes new `csm_primitiveIndex.wgsl`                                                                                                                                                      |
+| PostProcess            | 12    | Tonemapping (5 modes), FXAA, SSAO, Bloom, DoF, Edge, Silhouette, OIT                                                                                                                                                                   |
+| Compute                | 12    | FrustumCull (with `mainSubgroups` variant), HiZ, OcclusionTest, PolygonSDF, AtmosphereLUT (dispatch wired), PointCloudSort/LOD (LOD has `computeMainSubgroups` variant), GPUSortKeys, IBL (3), WeatherParticles, WeatherParticleRender |
+| Model                  | 1     | ModelPBRComplete.wgsl (7 bind groups, 19 material flag bits)                                                                                                                                                                           |
+| Advanced               | 10+   | PointCloud, Voxel, GaussianSplat, InvertClassification, GroundAtmosphere, SSR, ProceduralClouds, WeatherParticles, DeferredGBuffer/Lighting, ViewportQuad/ViewportQuadTexture                                                          |
 
 ### Scene Features -- What Renders
 
-| Feature | Status | Key Details |
-|---------|--------|-------------|
-| **Globe/Terrain** | **Verified Working** | Uncompressed + quantized terrain (BITS12), unlimited imagery layers, **full shader (Session 17)**: Lambert diffuse lighting, day/night alpha blending with night lights emission, terminator glow, fog with atmosphere-colored blending, shadow receive (PCF), clipping planes with edge highlights, cartographic limit clipping, enhanced ocean (Fresnel, deep water, foam, wave normals, GGX specular, subsurface scattering, sky reflection), water mask. texCoordsRect alpha masking (S15). Multi-LOD rendering (S15). 2D/Columbus View modes (S18). Debug overlays: triangulation, LOD, normals, imagery isolation, depth-as-color, wireframe (S22-24). |
-| **Primitive** (flat/lit/pick) | Built | 20 shader variants, RTE, geometry data preservation |
-| **PointPrimitive** | Built | Instanced quads, RTE |
-| **Billboard** | Built | Instanced quads, atlas textures, RTE |
-| **Label** | **Built (S18)** | `WebGPULabelRenderer` registered as `LABEL_COLLECTION` FR (key 36) — SDF text with 5-tap supersampling, outlines, screen-space derivative AA. WebGL fallback preserved. |
-| **Polyline** | Built | Screen-space thick lines, per-segment quads, AA |
-| **SkyAtmosphere** | **Working + LUT consumer (S26)** | Nishita scattering with Rayleigh + Mie, HSB correction, debug bypass (`debugDisableAtmosphereScattering`). New `useLut` fast path samples precomputed inscatter LUT instead of per-pixel ray march when `WebGPUPerformanceManager.dispatchAtmosphereLUT` has run; falls back to ray march when compute unavailable. |
-| **GroundAtmosphere** | **Working (in-globe-FS)** | Shaded inside `GlobeTerrain.wgsl` (`csm_computeGroundAtmosphereScattering` + `WebGPUAtmosphereLUT`), params via globe camera/tile UBs — WebGL-parity integration (Session 65 Batch 9). The Session-17 separate-pass FR (`WebGPUGroundAtmosphereRenderer`, key 29) packed a UB nothing ever bound; deleted Batch 239 (reference at `05b6da60d1`). |
-| **Sun** | Built | Procedural texture, billboard quad |
-| **Moon** | Built | UV sphere mesh, textured diffuse lighting, full RTE |
-| **Fog** | **Working** | Parameters wired via tile uniform buffer + full shader fog blending (Session 17) |
-| **SkyBox/CubeMapPanorama** | Fixed (Session 16) | Cubemap loads and renders. `panoramaCommandList` accumulation bug fixed. Per-face debug isolation (`debugShowCubeMapFace`) added S23. |
-| **Model/glTF** | Built | PBR, morph targets, skinning, GPU instancing, feature ID textures, batch table styling |
-| **3D Tiles** | Built | Works via Model chain. Zero 3D Tiles code changes needed. Optional indirect-draw fast path added S26 (`context.useIndirectDrawForTiles` flag, `executeBatchIndirect` groups homogeneous runs through `WebGPUIndirectDrawManager.submitBatch`). |
-| **Materials System** | Built | All 25 built-in materials mapped to WGSL |
-| **Pick System** | **Working** | Async depth readback with staleness validation + distance ratio rejection. Camera jitter significantly reduced (S16). All 3 collection renderers + globe surface support pick. Buffer Primitive picking landed S20 via shader-variant pick pipelines. |
-| **Particles (weather)** | **Built (S18)** | GPU compute particle simulation + render pass. 4 weather types (rain/snow/fog/hail). Camera-facing instanced quads. |
-| **Particles (general)** | Auto-supported | Delegates to BillboardCollection (confirmed S20) |
-| **Viewport Quad** | **Built (S18)** | `WebGPUViewportQuad` utility integrated into `WebGPUContext.createViewportQuadCommand`. Pipeline + bind group caching, 3-vertex fullscreen triangle pattern, blend/depth/stencil configurable. |
-| **Buffer Primitives (vector tile)** | **Built (S19)** | `WebGPUBufferPrimitiveRenderer.ts` (~1465 lines) implements polygon (indexed triangle-list), polyline (indexed miter-quad expansion), point (instanced quads). Picking added S20. |
-| **2D / Columbus View** | **Built (S18)** | Globe terrain shader branches on `camera.sceneMode` (MORPHING/COLUMBUS_VIEW/SCENE2D/SCENE3D). Camera UBO extended with `tileRectangle`, `southAndNorthLatitude`, `southMercatorYAndOneOverHeight`, `sceneMode`, `morphTime`, `useWebMercator`. Helper functions: `latitudeToWebMercatorFraction`, `get2DYPositionFraction`, `computePlanarPosition`. |
-| **WebGPU Compatibility mode** | Built (S17) | `renderer: "webgpu-compat"` with `featureLevel: "compatibility"` |
+| Feature                             | Status                           | Key Details                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ----------------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Globe/Terrain**                   | **Verified Working**             | Uncompressed + quantized terrain (BITS12), unlimited imagery layers, **full shader (Session 17)**: Lambert diffuse lighting, day/night alpha blending with night lights emission, terminator glow, fog with atmosphere-colored blending, shadow receive (PCF), clipping planes with edge highlights, cartographic limit clipping, enhanced ocean (Fresnel, deep water, foam, wave normals, GGX specular, subsurface scattering, sky reflection), water mask. texCoordsRect alpha masking (S15). Multi-LOD rendering (S15). 2D/Columbus View modes (S18). Debug overlays: triangulation, LOD, normals, imagery isolation, depth-as-color, wireframe (S22-24). |
+| **Primitive** (flat/lit/pick)       | Built                            | 20 shader variants, RTE, geometry data preservation                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| **PointPrimitive**                  | Built                            | Instanced quads, RTE                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| **Billboard**                       | Built                            | Instanced quads, atlas textures, RTE                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| **Label**                           | **Built (S18)**                  | `WebGPULabelRenderer` registered as `LABEL_COLLECTION` FR (key 36) — SDF text with 5-tap supersampling, outlines, screen-space derivative AA. WebGL fallback preserved.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| **Polyline**                        | Built                            | Screen-space thick lines, per-segment quads, AA                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| **SkyAtmosphere**                   | **Working + LUT consumer (S26)** | Nishita scattering with Rayleigh + Mie, HSB correction, debug bypass (`debugDisableAtmosphereScattering`). New `useLut` fast path samples precomputed inscatter LUT instead of per-pixel ray march when `WebGPUPerformanceManager.dispatchAtmosphereLUT` has run; falls back to ray march when compute unavailable.                                                                                                                                                                                                                                                                                                                                          |
+| **GroundAtmosphere**                | **Working (in-globe-FS)**        | Shaded inside `GlobeTerrain.wgsl` (`csm_computeGroundAtmosphereScattering` + `WebGPUAtmosphereLUT`), params via globe camera/tile UBs — WebGL-parity integration (Session 65 Batch 9). The Session-17 separate-pass FR (`WebGPUGroundAtmosphereRenderer`, key 29) packed a UB nothing ever bound; deleted Batch 239 (reference at `05b6da60d1`).                                                                                                                                                                                                                                                                                                             |
+| **Sun**                             | Built                            | Procedural texture, billboard quad                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| **Moon**                            | Built                            | UV sphere mesh, textured diffuse lighting, full RTE                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| **Fog**                             | **Working**                      | Parameters wired via tile uniform buffer + full shader fog blending (Session 17)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| **SkyBox/CubeMapPanorama**          | Fixed (Session 16)               | Cubemap loads and renders. `panoramaCommandList` accumulation bug fixed. Per-face debug isolation (`debugShowCubeMapFace`) added S23.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| **Model/glTF**                      | Built                            | PBR, morph targets, skinning, GPU instancing, feature ID textures, batch table styling                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| **3D Tiles**                        | Built                            | Works via Model chain. Zero 3D Tiles code changes needed. Optional indirect-draw fast path added S26 (`context.useIndirectDrawForTiles` flag, `executeBatchIndirect` groups homogeneous runs through `WebGPUIndirectDrawManager.submitBatch`).                                                                                                                                                                                                                                                                                                                                                                                                               |
+| **Materials System**                | Built                            | All 25 built-in materials mapped to WGSL                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| **Pick System**                     | **Working**                      | Async depth readback with staleness validation + distance ratio rejection. Camera jitter significantly reduced (S16). All 3 collection renderers + globe surface support pick. Buffer Primitive picking landed S20 via shader-variant pick pipelines.                                                                                                                                                                                                                                                                                                                                                                                                        |
+| **Particles (weather)**             | **Built (S18)**                  | GPU compute particle simulation + render pass. 4 weather types (rain/snow/fog/hail). Camera-facing instanced quads.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| **Particles (general)**             | Auto-supported                   | Delegates to BillboardCollection (confirmed S20)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| **Viewport Quad**                   | **Built (S18)**                  | `WebGPUViewportQuad` utility integrated into `WebGPUContext.createViewportQuadCommand`. Pipeline + bind group caching, 3-vertex fullscreen triangle pattern, blend/depth/stencil configurable.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| **Buffer Primitives (vector tile)** | **Built (S19)**                  | `WebGPUBufferPrimitiveRenderer.ts` (~1465 lines) implements polygon (indexed triangle-list), polyline (indexed miter-quad expansion), point (instanced quads). Picking added S20.                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| **2D / Columbus View**              | **Built (S18)**                  | Globe terrain shader branches on `camera.sceneMode` (MORPHING/COLUMBUS_VIEW/SCENE2D/SCENE3D). Camera UBO extended with `tileRectangle`, `southAndNorthLatitude`, `southMercatorYAndOneOverHeight`, `sceneMode`, `morphTime`, `useWebMercator`. Helper functions: `latitudeToWebMercatorFraction`, `get2DYPositionFraction`, `computePlanarPosition`.                                                                                                                                                                                                                                                                                                         |
+| **WebGPU Compatibility mode**       | Built (S17)                      | `renderer: "webgpu-compat"` with `featureLevel: "compatibility"`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 ### Feature Renderer Registration (48 registered)
 
 `WebGPUFeatureRenderers.ts` makes **48** `context.registerFeatureRenderer()` calls (verified at HEAD `88b111e49c`); `FeatureRendererKey.js` declares **49** numeric keys (`BILLBOARD_COLLECTION:0` … `CONTACT_SHADOWS:48`) plus a `COUNT:49` sentinel. The feature surface has grown well past the Session-17/18/19 snapshot below (which counted 36); the table rows are kept as historical milestones, but the authoritative current count is 48 registered.
 
-| Status | Count | Details |
-|--------|-------|---------|
-| Registered + Scene-wired (Phase D) | 31 | Fully functional FR pattern |
-| Registered + Scene-wired (Session 17) | +5 | FOG (via tile UB), GROUND_ATMOSPHERE (Globe.js beginFrame), SSR/WEATHER_PARTICLES/PROCEDURAL_CLOUDS (WebGPUSceneRenderer._executeEnvironmentalEffects) |
-| Registered (Session 18) | LABEL_COLLECTION (key 36) | `WebGPULabelRenderer` with SDF text path |
-| Registered (Session 19) | BufferPolygon/Polyline/Point | Replace v1.140 vector tile no-op stubs |
-| Registered (later batches, keys 37–48) | +12 to reach 48 | VOLUMETRIC_FOG, HI_Z_OCCLUSION, GPU_SORT_KEYS, POINT_CLOUD_SORT, GROUND_POLYLINE, VECTOR_3DTILE_PRIMITIVE/POLYLINE/CLAMPED_POLYLINE, DEPTH_PLANE, CLASSIFICATION_PRIMITIVE, NPR_OUTLINES, CONTACT_SHADOWS |
-| Lazy-loaded via `registerFeatureRendererLoader` (subset of the 48) | 9 | GAUSSIAN_SPLAT, POINT_CLOUD, POINT_CLOUD_EDL, VOXEL_PRIMITIVE, SCREEN_SPACE_REFLECTIONS, WEATHER_PARTICLES, PROCEDURAL_CLOUDS, NPR_OUTLINES, CONTACT_SHADOWS — the loader callback's `registerFeatureRenderer` is one of the 48 calls; dynamic import on first frame, ~290 KB shaved from default bundle |
+| Status                                                             | Count                        | Details                                                                                                                                                                                                                                                                                                  |
+| ------------------------------------------------------------------ | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Registered + Scene-wired (Phase D)                                 | 31                           | Fully functional FR pattern                                                                                                                                                                                                                                                                              |
+| Registered + Scene-wired (Session 17)                              | +5                           | FOG (via tile UB), GROUND_ATMOSPHERE (Globe.js beginFrame), SSR/WEATHER_PARTICLES/PROCEDURAL_CLOUDS (WebGPUSceneRenderer._executeEnvironmentalEffects)                                                                                                                                                   |
+| Registered (Session 18)                                            | LABEL_COLLECTION (key 36)    | `WebGPULabelRenderer` with SDF text path                                                                                                                                                                                                                                                                 |
+| Registered (Session 19)                                            | BufferPolygon/Polyline/Point | Replace v1.140 vector tile no-op stubs                                                                                                                                                                                                                                                                   |
+| Registered (later batches, keys 37–48)                             | +12 to reach 48              | VOLUMETRIC_FOG, HI_Z_OCCLUSION, GPU_SORT_KEYS, POINT_CLOUD_SORT, GROUND_POLYLINE, VECTOR_3DTILE_PRIMITIVE/POLYLINE/CLAMPED_POLYLINE, DEPTH_PLANE, CLASSIFICATION_PRIMITIVE, NPR_OUTLINES, CONTACT_SHADOWS                                                                                                |
+| Lazy-loaded via `registerFeatureRendererLoader` (subset of the 48) | 9                            | GAUSSIAN_SPLAT, POINT_CLOUD, POINT_CLOUD_EDL, VOXEL_PRIMITIVE, SCREEN_SPACE_REFLECTIONS, WEATHER_PARTICLES, PROCEDURAL_CLOUDS, NPR_OUTLINES, CONTACT_SHADOWS — the loader callback's `registerFeatureRenderer` is one of the 48 calls; dynamic import on first frame, ~290 KB shaved from default bundle |
 
 ### Sorting System (11 phases, 30+ files)
 
-| Component | Status |
-|-----------|--------|
-| Foundation types (SortMode, RenderLayer, RenderLayerCollection) | Complete |
-| Structured sort properties on DrawCommand/WebGPUDrawCommand | Complete |
-| MaterialSortIdAllocator | Complete |
-| Scene.js multi-level comparators | Complete |
-| RenderScheduler orchestrator + full layer execution (SORT-FULL) | Complete |
-| Entity `renderPriority` -> Visualizer -> Collection -> DrawCommand wiring | Complete |
-| Geometry batch priority grouping | Complete |
-| SceneOctree + OctreeNode (spatial acceleration) | Built, opt-in via `scheduler.octree.enabled = true` |
-| OcclusionCulling wiring | Built, opt-in (WebGPU-only, conservative fallback) |
-| WASM culling/sorting bridges (JS fallback + Rust crate) | Built (17.2 KB binary) |
-| Hi-Z occlusion culling shaders + manager | Built (WebGPU only, not yet wired into ViewportExecutor) |
+| Component                                                                 | Status                                                   |
+| ------------------------------------------------------------------------- | -------------------------------------------------------- |
+| Foundation types (SortMode, RenderLayer, RenderLayerCollection)           | Complete                                                 |
+| Structured sort properties on DrawCommand/WebGPUDrawCommand               | Complete                                                 |
+| MaterialSortIdAllocator                                                   | Complete                                                 |
+| Scene.js multi-level comparators                                          | Complete                                                 |
+| RenderScheduler orchestrator + full layer execution (SORT-FULL)           | Complete                                                 |
+| Entity `renderPriority` -> Visualizer -> Collection -> DrawCommand wiring | Complete                                                 |
+| Geometry batch priority grouping                                          | Complete                                                 |
+| SceneOctree + OctreeNode (spatial acceleration)                           | Built, opt-in via `scheduler.octree.enabled = true`      |
+| OcclusionCulling wiring                                                   | Built, opt-in (WebGPU-only, conservative fallback)       |
+| WASM culling/sorting bridges (JS fallback + Rust crate)                   | Built (17.2 KB binary)                                   |
+| Hi-Z occlusion culling shaders + manager                                  | Built (WebGPU only, not yet wired into ViewportExecutor) |
 
 ### Picking System
 
 **What works end-to-end:**
+
 - `WebGPUPickFramebuffer.ts` -- full implementation with async readback
 - `WebGPUSceneRenderer._executePickPass()` -- renders GLOBE/3D_TILE/OPAQUE/TRANSLUCENT passes
 - All 3 collection renderers (Billboard, Point, Polyline) support pick
@@ -2803,15 +2823,15 @@ migration_doc/                             <- This documentation
 
 All 7 bridges (`WasmCullBridge`, `WasmSortBridge`, `WasmHeightmapBridge`, `WasmQuantizedMeshBridge`, `WasmRTEBridge`, `WasmMatrixBridge`, `WasmPointCloudBridge`) implement every `.clinerules` mandate:
 
-| Requirement | Status | Implementation |
-|---|---|---|
-| `destroy()` method | Complete | All bridges expose destroy + `_isDestroyed` guard |
-| `free_buffer()` | Complete | Called in destroy |
-| Version check | Complete | `WasmFeatureDetection.checkVersionMatch()` (Rust returns `version() = 2`) |
-| SIMD detection | Complete | `WasmFeatureDetection.checkSIMDSupport()` + `checkModuleSIMD()` shared utility |
-| JS fallback | Complete | Every bridge has full JS implementation; bridges fall back on WASM init failure |
-| Error handling | Complete | try/catch in WASM dispatch methods with automatic JS fallback |
-| OOM handling | Complete | Rust `lib.rs` uses `try_reserve()` + null pointer (0) on OOM (FORK-46) |
+| Requirement        | Status   | Implementation                                                                  |
+| ------------------ | -------- | ------------------------------------------------------------------------------- |
+| `destroy()` method | Complete | All bridges expose destroy + `_isDestroyed` guard                               |
+| `free_buffer()`    | Complete | Called in destroy                                                               |
+| Version check      | Complete | `WasmFeatureDetection.checkVersionMatch()` (Rust returns `version() = 2`)       |
+| SIMD detection     | Complete | `WasmFeatureDetection.checkSIMDSupport()` + `checkModuleSIMD()` shared utility  |
+| JS fallback        | Complete | Every bridge has full JS implementation; bridges fall back on WASM init failure |
+| Error handling     | Complete | try/catch in WASM dispatch methods with automatic JS fallback                   |
+| OOM handling       | Complete | Rust `lib.rs` uses `try_reserve()` + null pointer (0) on OOM (FORK-46)          |
 
 ### Compute Shader Engine
 
@@ -2819,53 +2839,53 @@ All 7 bridges (`WasmCullBridge`, `WasmSortBridge`, `WasmHeightmapBridge`, `WasmQ
 
 ### Performance Infrastructure (All Wired)
 
-| Feature | File | Benefit | Status |
-|---------|------|---------|--------|
-| Render bundles | `WebGPURenderBundleManager.ts` | 50-80% CPU for static terrain | **Activated** (Session 16) -- Globe pass uses bundle encoder for 8+ tiles |
-| Indirect drawing | `WebGPUIndirectDrawManager.ts` | GPU-driven 3D Tiles | **Wired** + `submitBatch`/`executeBatchIndexed` API. Opt-in fast path in scene renderer (S26) via `context.useIndirectDrawForTiles` flag |
-| Storage buffers | `WebGPUStorageBufferPool.ts` | Large point cloud data | Wired |
-| GPU frustum culling | `WebGPUGPUCuller.ts` + `FrustumCull.wgsl` | GPU-side visibility | **Activated** (Session 17) -- Lazy-init via `context.gpuCuller`, 256-command threshold, async readback. Subgroup variant added S20 (`mainSubgroups` entry point with try/catch fallback). |
-| Timestamp queries | `WebGPUTimestampProfiler.ts` | GPU profiling | Wired |
-| Buffer mapping | `WebGPUBufferMapper.ts` | Async CPU<->GPU access | Wired |
-| Uniform grouping | `WebGPUUniformGroupManager.ts` | Per-frame/material/object bind groups | Wired |
-| Ring buffer allocator | `WebGPURingBufferAllocator` | Reduce per-frame buffer creation | **Activated** (Session 16) -- 4MB pages, triple-buffered, 256-byte alignment |
-| Pipeline warm-up | `_warmUpPipelines()` in WebGPUContext | No first-frame stutter | **Activated** (Session 17) -- Globe renderer + GPU culler pre-initialized at context creation |
+| Feature               | File                                      | Benefit                               | Status                                                                                                                                                                                    |
+| --------------------- | ----------------------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Render bundles        | `WebGPURenderBundleManager.ts`            | 50-80% CPU for static terrain         | **Activated** (Session 16) -- Globe pass uses bundle encoder for 8+ tiles                                                                                                                 |
+| Indirect drawing      | `WebGPUIndirectDrawManager.ts`            | GPU-driven 3D Tiles                   | **Wired** + `submitBatch`/`executeBatchIndexed` API. Opt-in fast path in scene renderer (S26) via `context.useIndirectDrawForTiles` flag                                                  |
+| Storage buffers       | `WebGPUStorageBufferPool.ts`              | Large point cloud data                | Wired                                                                                                                                                                                     |
+| GPU frustum culling   | `WebGPUGPUCuller.ts` + `FrustumCull.wgsl` | GPU-side visibility                   | **Activated** (Session 17) -- Lazy-init via `context.gpuCuller`, 256-command threshold, async readback. Subgroup variant added S20 (`mainSubgroups` entry point with try/catch fallback). |
+| Timestamp queries     | `WebGPUTimestampProfiler.ts`              | GPU profiling                         | Wired                                                                                                                                                                                     |
+| Buffer mapping        | `WebGPUBufferMapper.ts`                   | Async CPU<->GPU access                | Wired                                                                                                                                                                                     |
+| Uniform grouping      | `WebGPUUniformGroupManager.ts`            | Per-frame/material/object bind groups | Wired                                                                                                                                                                                     |
+| Ring buffer allocator | `WebGPURingBufferAllocator`               | Reduce per-frame buffer creation      | **Activated** (Session 16) -- 4MB pages, triple-buffered, 256-byte alignment                                                                                                              |
+| Pipeline warm-up      | `_warmUpPipelines()` in WebGPUContext     | No first-frame stutter                | **Activated** (Session 17) -- Globe renderer + GPU culler pre-initialized at context creation                                                                                             |
 
 ### Compute Shader Activation Status
 
-| Shader | Status | Activation Trigger |
-|--------|--------|-------------------|
-| PolygonSignedDistance.wgsl | **Active** | ClippingPolygonCollection |
-| BrdfLutGenerate.wgsl | **Active** | IBL pipeline init |
-| IrradianceConvolution.wgsl | **Active** | Env map change |
-| RadiancePrefilter.wgsl | **Active** | Env map change |
-| AtmosphereLUT.wgsl | **Dispatch + consumer wired (S26)** | `WebGPUPerformanceManager.dispatchAtmosphereLUT()` runs on transient encoder when sun direction changes (>0.0001 cos delta); SkyAtmosphere fragment shader samples LUT on `useLut > 0.5` |
-| FrustumCull.wgsl | **Activated** (S17, subgroup variant S20) | GPU culler 256-command threshold, picks `mainSubgroups` entry point on capable devices |
-| PointCloudLOD.wgsl | **Variant + dispatcher ready (S26)** | `computeMainSubgroups` variant wired through `WebGPUPerformanceManager.dispatchPointCloudLOD()` with lazy source preprocessing (prepend `enable subgroups;` or strip sentinel block) and entry-point selection per device capability |
-| HiZPyramid.wgsl | Dormant | Wire into ViewportExecutor with Hi-Z (3-4 days) |
-| OcclusionTest.wgsl | Dormant | Same as HiZ |
-| PointCloudSort.wgsl | Dormant | Wire when point cloud visible |
-| GPUSortKeys.wgsl | Dormant | Wire when >50K commands |
-| WeatherParticles.wgsl | **Active (S18)** | Compute simulation + render pass via `WEATHER_PARTICLES` FR; activated by `scene._enableWeather = true` |
+| Shader                     | Status                                    | Activation Trigger                                                                                                                                                                                                                   |
+| -------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| PolygonSignedDistance.wgsl | **Active**                                | ClippingPolygonCollection                                                                                                                                                                                                            |
+| BrdfLutGenerate.wgsl       | **Active**                                | IBL pipeline init                                                                                                                                                                                                                    |
+| IrradianceConvolution.wgsl | **Active**                                | Env map change                                                                                                                                                                                                                       |
+| RadiancePrefilter.wgsl     | **Active**                                | Env map change                                                                                                                                                                                                                       |
+| AtmosphereLUT.wgsl         | **Dispatch + consumer wired (S26)**       | `WebGPUPerformanceManager.dispatchAtmosphereLUT()` runs on transient encoder when sun direction changes (>0.0001 cos delta); SkyAtmosphere fragment shader samples LUT on `useLut > 0.5`                                             |
+| FrustumCull.wgsl           | **Activated** (S17, subgroup variant S20) | GPU culler 256-command threshold, picks `mainSubgroups` entry point on capable devices                                                                                                                                               |
+| PointCloudLOD.wgsl         | **Variant + dispatcher ready (S26)**      | `computeMainSubgroups` variant wired through `WebGPUPerformanceManager.dispatchPointCloudLOD()` with lazy source preprocessing (prepend `enable subgroups;` or strip sentinel block) and entry-point selection per device capability |
+| HiZPyramid.wgsl            | Dormant                                   | Wire into ViewportExecutor with Hi-Z (3-4 days)                                                                                                                                                                                      |
+| OcclusionTest.wgsl         | Dormant                                   | Same as HiZ                                                                                                                                                                                                                          |
+| PointCloudSort.wgsl        | Dormant                                   | Wire when point cloud visible                                                                                                                                                                                                        |
+| GPUSortKeys.wgsl           | Dormant                                   | Wire when >50K commands                                                                                                                                                                                                              |
+| WeatherParticles.wgsl      | **Active (S18)**                          | Compute simulation + render pass via `WEATHER_PARTICLES` FR; activated by `scene._enableWeather = true`                                                                                                                              |
 
 ### Build & Tooling
 
-| Component | Status |
-|-----------|--------|
-| WGSL build integration | `wgslToJavaScript()` (now `await`-correct, S13) in build.js, gulpfile watches .wgsl |
-| WASM build pipeline | `npm run build-wasm` (+ debug/check/clean variants) |
-| Split-screen comparison | `Apps/WebGPUTest/split-screen-comparison.html` |
-| WebGPU feature auto-detection | `_buildFeatureList()` probes adapter; supports `subgroups`, `timestamp-query`, `shader-f16`, `dual-source-blending`, `clip-distances`, `float32-filterable`, `rg11b10ufloat-renderable`, BC/ETC2/ASTC compression |
-| Context-aware logging | `[CesiumJS:type:shortId]` prefix on all renderer messages |
-| TypeScript | `tsc --noEmit` -- 0 errors |
-| Build | `npx gulp build` -- passes (~38-48s) |
-| `npm run restart` | clean -> build -> start (S13) |
-| **Build variants** | **Tree-shaken WebGL-only / WebGPU-only / dual builds** via `bundleVariantPlugin.js` (synthetic-path resolve, decision cache). `RendererType.ts` `setGlobalDefaultRenderer` / `getGlobalDefaultRenderer` added. New gulp tasks: `buildCesiumDual`, `buildCesiumWebGPUOnly`, `buildCesiumWebGLOnly`, `buildAllVariants`. `createCesiumJs` / `bundleCesiumJs` in `scripts/build.js` accept `variant` param. |
-| **Bundle analyzer** | `scripts/analyzeBuild.js` parses esbuild metafile, reports top-N folders/modules, supports `--treemap` |
-| **Removed deps** | `urijs` removed (12 files migrated to native `URL` API); `karma-ie-launcher` removed (dead IE-targeting dev dep) |
-| **Lazy-loaded deps** | meshoptimizer (~110 KB), @spz-loader/core (~270 KB) split into separate chunks via dynamic `import()`. Per-feature renderers code-split. Dual ESM index.js shrunk 4.23 MB → 3.9 MB (1.18 MB → 1.05 MB gzipped, -11%). |
-| Tests | 10 Jasmine spec files: Buffer, DrawCommand, ImageUpload, PrimitiveIndexUtils, RingBufferAllocator, ShadowMapRenderer, SubgroupUtils, Texture, ContextFactory, GraphicsContext, NagaTranspiler. ~15K green, ~30 pre-existing failures (not from our changes). |
-| **Visual regression** | `Tools/visual-regression/capture-and-diff.mjs` — Playwright-driven WebGL↔WebGPU pixel diff (Edge, zero deps, PNG encode built-in) |
+| Component                     | Status                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| WGSL build integration        | `wgslToJavaScript()` (now `await`-correct, S13) in build.js, gulpfile watches .wgsl                                                                                                                                                                                                                                                                                                                      |
+| WASM build pipeline           | `npm run build-wasm` (+ debug/check/clean variants)                                                                                                                                                                                                                                                                                                                                                      |
+| Split-screen comparison       | `Apps/WebGPUTest/split-screen-comparison.html`                                                                                                                                                                                                                                                                                                                                                           |
+| WebGPU feature auto-detection | `_buildFeatureList()` probes adapter; supports `subgroups`, `timestamp-query`, `shader-f16`, `dual-source-blending`, `clip-distances`, `float32-filterable`, `rg11b10ufloat-renderable`, BC/ETC2/ASTC compression                                                                                                                                                                                        |
+| Context-aware logging         | `[CesiumJS:type:shortId]` prefix on all renderer messages                                                                                                                                                                                                                                                                                                                                                |
+| TypeScript                    | `tsc --noEmit` -- 0 errors                                                                                                                                                                                                                                                                                                                                                                               |
+| Build                         | `npx gulp build` -- passes (~38-48s)                                                                                                                                                                                                                                                                                                                                                                     |
+| `npm run restart`             | clean -> build -> start (S13)                                                                                                                                                                                                                                                                                                                                                                            |
+| **Build variants**            | **Tree-shaken WebGL-only / WebGPU-only / dual builds** via `bundleVariantPlugin.js` (synthetic-path resolve, decision cache). `RendererType.ts` `setGlobalDefaultRenderer` / `getGlobalDefaultRenderer` added. New gulp tasks: `buildCesiumDual`, `buildCesiumWebGPUOnly`, `buildCesiumWebGLOnly`, `buildAllVariants`. `createCesiumJs` / `bundleCesiumJs` in `scripts/build.js` accept `variant` param. |
+| **Bundle analyzer**           | `scripts/analyzeBuild.js` parses esbuild metafile, reports top-N folders/modules, supports `--treemap`                                                                                                                                                                                                                                                                                                   |
+| **Removed deps**              | `urijs` removed (12 files migrated to native `URL` API); `karma-ie-launcher` removed (dead IE-targeting dev dep)                                                                                                                                                                                                                                                                                         |
+| **Lazy-loaded deps**          | meshoptimizer (~110 KB), @spz-loader/core (~270 KB) split into separate chunks via dynamic `import()`. Per-feature renderers code-split. Dual ESM index.js shrunk 4.23 MB → 3.9 MB (1.18 MB → 1.05 MB gzipped, -11%).                                                                                                                                                                                    |
+| Tests                         | 10 Jasmine spec files: Buffer, DrawCommand, ImageUpload, PrimitiveIndexUtils, RingBufferAllocator, ShadowMapRenderer, SubgroupUtils, Texture, ContextFactory, GraphicsContext, NagaTranspiler. ~15K green, ~30 pre-existing failures (not from our changes).                                                                                                                                             |
+| **Visual regression**         | `Tools/visual-regression/capture-and-diff.mjs` — Playwright-driven WebGL↔WebGPU pixel diff (Edge, zero deps, PNG encode built-in)                                                                                                                                                                                                                                                                        |
 
 #### Build & Debug Command Reference
 
@@ -2917,26 +2937,26 @@ CesiumDebug.device              # Direct GPUDevice access
 
 #### Build Variant Output Directories
 
-| Variant | Minified | Unminified | Notes |
-|---------|----------|------------|-------|
-| dual (default) | `Build/Cesium/` | `Build/CesiumUnminified/` | Backwards-compatible, ESM code-split |
-| webgpu-only | `Build/CesiumWebGPU/` | `Build/CesiumWebGPUUnminified/` | GLSL shaders aliased to empty stubs |
-| webgl-only | `Build/CesiumWebGL/` | `Build/CesiumWebGLUnminified/` | WebGPU renderer aliased to empty stubs |
+| Variant        | Minified              | Unminified                      | Notes                                  |
+| -------------- | --------------------- | ------------------------------- | -------------------------------------- |
+| dual (default) | `Build/Cesium/`       | `Build/CesiumUnminified/`       | Backwards-compatible, ESM code-split   |
+| webgpu-only    | `Build/CesiumWebGPU/` | `Build/CesiumWebGPUUnminified/` | GLSL shaders aliased to empty stubs    |
+| webgl-only     | `Build/CesiumWebGL/`  | `Build/CesiumWebGLUnminified/`  | WebGPU renderer aliased to empty stubs |
 
 ### Debug Visualization Stack (Sessions 22-24)
 
 All toggles read from `frameState` once outside hot loops; production cost is one bool comparison per pass. Fragment debug pipelines use a unified `DebugFragmentMode` enum + augmented shader module (vertex stages reused, fragment entry points appended).
 
-| Toggle | Effect | Implementation |
-|--------|--------|----------------|
-| `scene.debugShowGlobeWireframe` | Line-list overlay over terrain tiles | `_wireframePipelineCache` keyed by stride, IB swap to wireframe indices, full vertex layout parity |
-| `scene.debugShowTriangulation` | Per-triangle rainbow color via primitive_index | `fragmentDebugTri` entry point + `csm_primitiveIndex.wgsl` chunk |
-| `scene.debugShowTerrainLOD` | 12-color tile depth overlay | `fragmentDebugLod` reads `tile.debugFields.x` (LOD level) |
-| `scene.debugShowTerrainNormals` | Eye-space normal as RGB | `fragmentDebugNormal` reads + remaps `v_normalEC` |
-| `scene.debugShowImageryLayer` | Isolate layer 0..3 (or -1 for all) | Multiplicative mask in production fragmentMain, reads `tile.debugFields.y` |
-| `scene.debugShowDepthAsColor` | Linearized/raw/combined depth | `WebGPUDebugDepthOverlay.ts` standalone fullscreen pass; sampleable depth opt-in via `WebGPURenderTarget.depthSamplable` (non-MSAA only) |
-| `scene.debugDisableAtmosphereScattering` | Flat magenta sky | Early-out in SkyAtmosphere fragment, reads `u.debug.x` |
-| `scene.debugShowCubeMapFace` | Per-face cubemap isolation (1=+X..6=-Z) | Fragment-shader face discard via dominant axis test |
+| Toggle                                   | Effect                                         | Implementation                                                                                                                           |
+| ---------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `scene.debugShowGlobeWireframe`          | Line-list overlay over terrain tiles           | `_wireframePipelineCache` keyed by stride, IB swap to wireframe indices, full vertex layout parity                                       |
+| `scene.debugShowTriangulation`           | Per-triangle rainbow color via primitive_index | `fragmentDebugTri` entry point + `csm_primitiveIndex.wgsl` chunk                                                                         |
+| `scene.debugShowTerrainLOD`              | 12-color tile depth overlay                    | `fragmentDebugLod` reads `tile.debugFields.x` (LOD level)                                                                                |
+| `scene.debugShowTerrainNormals`          | Eye-space normal as RGB                        | `fragmentDebugNormal` reads + remaps `v_normalEC`                                                                                        |
+| `scene.debugShowImageryLayer`            | Isolate layer 0..3 (or -1 for all)             | Multiplicative mask in production fragmentMain, reads `tile.debugFields.y`                                                               |
+| `scene.debugShowDepthAsColor`            | Linearized/raw/combined depth                  | `WebGPUDebugDepthOverlay.ts` standalone fullscreen pass; sampleable depth opt-in via `WebGPURenderTarget.depthSamplable` (non-MSAA only) |
+| `scene.debugDisableAtmosphereScattering` | Flat magenta sky                               | Early-out in SkyAtmosphere fragment, reads `u.debug.x`                                                                                   |
+| `scene.debugShowCubeMapFace`             | Per-face cubemap isolation (1=+X..6=-Z)        | Fragment-shader face discard via dominant axis test                                                                                      |
 
 ---
 
@@ -2944,18 +2964,18 @@ All toggles read from `frameState` once outside hot loops; production cost is on
 
 These features have been verified working in the split-screen WebGPU viewer through manual testing:
 
-| Feature | Verified Date | Notes |
-|---------|---------------|-------|
-| Globe terrain geometry | April 4, 2026 | Renders sphere with correct shape |
-| Bing Maps imagery | April 4, 2026 | Satellite imagery loads and displays |
-| Multi-LOD terrain subdivision | April 4, 2026 | Quadtree subdivides as camera zooms |
-| texCoordsRect alpha masking | April 4, 2026 | No more vertical stripes between tile imagery |
-| Fill tile rendering | April 5, 2026 | Tiles with no UV data correctly skipped (no black lines) |
-| WebMercator texture coordinates | April 4, 2026 | Bing Maps imagery correctly projected |
-| SkyAtmosphere glow | April 5, 2026 | Atmosphere haze visible at horizon |
-| Async init via Viewer.createAsync | April 2, 2026 | WebGPU context initializes through full Viewer path |
-| Split-screen WebGL/WebGPU | April 3, 2026 | Both renderers run simultaneously |
-| Context+device init (smoke test) | April 2, 2026 | `scene-webgpu-init-test.html`: adapter, device, canvas, beginFrame/endFrame all green |
+| Feature                           | Verified Date | Notes                                                                                 |
+| --------------------------------- | ------------- | ------------------------------------------------------------------------------------- |
+| Globe terrain geometry            | April 4, 2026 | Renders sphere with correct shape                                                     |
+| Bing Maps imagery                 | April 4, 2026 | Satellite imagery loads and displays                                                  |
+| Multi-LOD terrain subdivision     | April 4, 2026 | Quadtree subdivides as camera zooms                                                   |
+| texCoordsRect alpha masking       | April 4, 2026 | No more vertical stripes between tile imagery                                         |
+| Fill tile rendering               | April 5, 2026 | Tiles with no UV data correctly skipped (no black lines)                              |
+| WebMercator texture coordinates   | April 4, 2026 | Bing Maps imagery correctly projected                                                 |
+| SkyAtmosphere glow                | April 5, 2026 | Atmosphere haze visible at horizon                                                    |
+| Async init via Viewer.createAsync | April 2, 2026 | WebGPU context initializes through full Viewer path                                   |
+| Split-screen WebGL/WebGPU         | April 3, 2026 | Both renderers run simultaneously                                                     |
+| Context+device init (smoke test)  | April 2, 2026 | `scene-webgpu-init-test.html`: adapter, device, canvas, beginFrame/endFrame all green |
 
 ---
 
@@ -2964,31 +2984,37 @@ These features have been verified working in the split-screen WebGPU viewer thro
 This is a consolidated index of every bug fix from `WEBGPU_DEBUGGING_LOG.md`. Each entry references the file(s) touched and the root cause; consult the debugging log for full diffs and reproduction steps.
 
 ### Session 1 — Initial Launch Errors
+
 - **1.1 Buffer Size NaN**: `createVertexBuffer`/`createIndexBuffer` callers passing `byteLength` where data was expected. Fixed in `WebGPUEnvironmentRenderer.js`, `WebGPUSkyAtmosphereRenderer.js`. `createUniformBuffer` now auto-detects string-as-label.
 - **1.2 `passEncoder.setPipeline is not a function`**: Environment commands tried to execute outside any active render pass. Fixed by skipping `renderEnvironment()` in WebGPU mode and adding `Pass.ENVIRONMENT` execution to `WebGPUSceneRenderer.ts` multi-frustum loop.
 - **1.3 Splitscreen Camera Sync**: Bidirectional camera sync added in `CesiumViewer.js` with loop-prevention guards.
 
 ### Session 2 — Globe Terrain Rendering
+
 - **2.1 Bind Group Limit (5 → 4)**: WebGPU caps at 4 bind groups. Merged water mask + ocean normal map into single group 2.
 - **2.2 writeBuffer 4-Byte Alignment**: `Uint16Array` index buffers padded to 4-byte boundaries before upload.
 - **2.3 GlobeTerrain.wgsl 404**: Replaced fetch-based shader loading with ES module import.
 - **2.4 WebGLStubBuffer Too Small**: Added regrow logic when incoming data exceeds default 4096-byte buffer.
 
 ### Session 3 — Pipeline Stride
+
 - **3.1 Index extends beyond limit**: Hard-coded stride assumptions broke when terrain encoding included webMercator + normals. Fixed by switching `_pipelines` to `Map<string, GPURenderPipeline>` keyed by `(isQuantized, hasNormals, isBlend, strideBytes)` with lazy creation.
 
 ### Session 4 — Black Screen Root Cause
+
 - **4.1 `clear()` Color Override**: `clearCommand.color !== undefined` was true even when color was `false`. Fixed with explicit `!== false` guards on color/depth/stencil channels.
 - **4.2 "size is zero"**: Three buffer creation methods bypassed `WebGPUBuffer.create()`'s size guard. Added `Math.max(size, 4)`.
 - **4.3 Depth/Stencil Boolean Clear**: Passed booleans where `1.0`/`0` numerics were expected.
 
 ### Session 5 — Feature Renderer Destroy
+
 - **5.1 Destroy Crashes**: `_destroyFeatureRenderers()` called destroy with no args; FRs needed their owning scene object. Removed the destroy() calls — GPU resources freed automatically on device destruction.
 - **5.2 WebGLStubBuffer Regrow**: Padded branch wasn't checking regrow. Moved logic before branch.
 - **5.3 Index Validation**: Some terrain tiles had indices beyond vertex buffer size. Added clamp-to-valid-triangles.
 - **5.4 Splitscreen Initial Sync**: Added explicit initial `copyCamera()` after listeners.
 
 ### Session 6 — Pipeline Compilation
+
 - **6.1 Uniform Control Flow**: `textureSample`/`textureSampleCompare` required uniform control flow. Moved shadow check to top of fragment, replaced `textureSample` with `textureSampleLevel(..., 0.0)`.
 - **6.2 DepthPlane Format Mismatch**: rgba8unorm vs bgra8unorm. Pass `presentationFormat` as `colorFormat`.
 - **6.3 DepthPlane RTE Encoding**: `EncodedCartesian3.fromCartesian` parameter type mismatch. Rewrote with `encode` per-component.
@@ -2997,6 +3023,7 @@ This is a consolidated index of every bug fix from `WEBGPU_DEBUGGING_LOG.md`. Ea
 - **6.6 Expired Ion Token**: Removed from test page.
 
 ### Session 7 — Build System
+
 - **7.1 typescript-eslint version**: Bumped to ^8.58.0.
 - **7.2 Asset Path**: `buildCesiumViewer` uses `Build/CesiumUnminified/` for dev mode.
 - **7.3 JSDoc Errors**: Multiple files (`RenderCommand.js`, `Scene.js`, `WebGPUPointPrimitiveRenderer.js`).
@@ -3005,23 +3032,28 @@ This is a consolidated index of every bug fix from `WEBGPU_DEBUGGING_LOG.md`. Ea
 - **7.6 Imagery Texture Cache Fields**: Added `sourceWidth`/`sourceHeight`.
 
 ### Session 8 — Environment Command Injection
+
 - **8.1 Environment Commands Not Reaching WebGPU**: Commands stored on `environmentState`, not in frustum command list. Added injection into farthest frustum's ENVIRONMENT pass slot.
 - **8.2 setVertexBuffer TypeError**: Some env commands had wrapped buffer objects. Added try-catch in `executeBatch()` with one-shot per-error logging.
 
 ### Session 9 — Environment Injection Fix (Take 2)
+
 - **9.1 Bypass Discovery**: Session 8 injection lived in `ViewportExecutor` but Scene bypassed it for WebGPU. Moved injection into `Scene._injectEnvironmentCommandsForWebGPU()` before alternate renderer call.
 
 ### Session 10 — Imagery & Cubemap
+
 - **10.1 imagery.image Released Too Early**: `_createTexture()` set `imagery.image = undefined` after WebGL upload. Added `if (!context.isWebGPU)` guard.
 - **10.2 First Frustum Color Clear**: First frustum now clears color to background color.
 - **10.3 SkyAtmosphere Async Fetch**: Switched to direct ES module import.
 
 ### Session 11 — Imagery Reprojection Crash + CubeMap Depth-Stencil
-- **11.1 _reprojectTexture Crash**: WebGPU FR path didn't return — fell through to WebGL `ComputeCommand` creation. Added early return + backend-agnostic fallback (FR existence check, not isWebGPU).
+
+- **11.1 \_reprojectTexture Crash**: WebGPU FR path didn't return — fell through to WebGL `ComputeCommand` creation. Added early return + backend-agnostic fallback (FR existence check, not isWebGPU).
 - **11.2 CubeMapPanorama Depth-Stencil Mismatch**: Pipeline had `depthStencil: undefined` but render pass had `depth24plus-stencil8`. Added depth-stencil with `depthWriteEnabled: false, depthCompare: "always"`.
 - **11.3 setVertexBuffer Edge Cases**: Caught by try-catch from S8.
 
 ### Session 12 — Build System + Shader Debug
+
 - **12.1 gulp build Missing WGSL/TSC**: `build()` only ran esbuild bundling. Added `wgslToJavaScript()` and `await tsc()` at top.
 - **12.2 writeBuffer Floats vs Bytes**: Third arg should be bytes, was passing float count. Fixed to `data.byteLength`.
 - **12.3 Diagnostic Property Typo**: `_diagFrameCount` didn't exist; changed to `_diagTileCount`.
@@ -3029,6 +3061,7 @@ This is a consolidated index of every bug fix from `WEBGPU_DEBUGGING_LOG.md`. Ea
 - **12.5 layerCount Always 0 Investigation**: Bind group + writeBuffer + pipeline all verified correct, but `tile.layerCount` read as 0. Resolved in S13 (Bug 13.5).
 
 ### Session 13 — Imagery Pipeline + WebGL Stub Logging
+
 - **13.1 Imagery Stuck in TRANSITIONING**: Catch block left state in TRANSITIONING with no retry. Reset to TEXTURE_LOADED on error.
 - **13.2 SkyAtmosphere First-Frame Async Miss**: `await getShaderSource()` deferred to microtask. Removed async/await.
 - **13.3 ImageryLayer Creating WebGL Textures via Stub**: Added WebGPU early path with placeholder + image preservation.
@@ -3039,6 +3072,7 @@ This is a consolidated index of every bug fix from `WEBGPU_DEBUGGING_LOG.md`. Ea
 - **13.8 Build System Improvements**: `gulp clean` now removes WGSL→JS wrappers + package builds; `npm run restart`.
 
 ### Session 14 — webMercatorT Shader Support + UV Stretching
+
 - **14.1 webMercatorT Not Passed Through Shader**: WGSL had no webMercatorT support. Added 5 vertex entry points + per-layer `useWebMercatorTLayer: vec4<f32>` + fragment `select()` for V coordinate.
 - **14.2 Quantized Terrain webMercT Decompression**: `compressed0.w` is webMercT (not encodedNormal) for quantized BITS12. New `vertexMainQuantizedWebMerc` entry point.
 - **14.3 Back-Face Culling Regression**: `octDecode(0.0)` produced normal `(0,0,-1)`. Sentinel changed to 32896.0 (≈+Z).
@@ -3047,12 +3081,14 @@ This is a consolidated index of every bug fix from `WEBGPU_DEBUGGING_LOG.md`. Ea
 - **14.6 Spammy Per-Tile Logs**: Removed dead `_diagLogged` flag.
 
 ### Session 15 — LOD Unlock + texCoordsRect Alpha
+
 - **15.1 Vertical Stripes from texCoordsRect Clamping**: WebGL uses texCoordsRect for alpha masking, not UV clamping. Removed clamp, added `texCoordsAlpha()` `step()`-based mask.
 - **15.2 Only LOD 0 Tiles Rendered**: `tile.renderable = defined(surfaceTile.vertexArray)` was false for WebGPU. Added `|| (mesh && mesh.vertices && mesh.indices)` OR.
 - **15.3 Fill Tile Stride Mismatch**: Added stride inference: `vertices.length / (maxIdx + 1)`.
 - **15.4 Diagnostic Counter Never Stopping**: `_diagTileCount++` was inside its own check.
 
 ### Session 16 — Architecture Cleanup, Shadow Casting, Performance
+
 - **16.1 panoramaCommandList Never Cleared**: `updateFrameState()` cleared other lists but not panorama. Added clear.
 - **16.2 Camera Jitter (Improved)**: Tightened staleness thresholds (100m→50m, 0.999→0.9995), added `ASYNC_PICK_DISTANCE_RATIO = 1.5x` rejection vs ray pick.
 - **16.3 Shadow Cast Lists Cleared Before Reading**: Move clear after collection.
@@ -3065,6 +3101,7 @@ This is a consolidated index of every bug fix from `WEBGPU_DEBUGGING_LOG.md`. Ea
 - **16.10 First WebGPU Unit Tests**: 5 spec files, ~45 tests.
 
 ### Session 17 — Feature Wiring + Full Shader + Performance
+
 - **17.1 GROUND_ATMOSPHERE Wired**: `Globe.js beginFrame()` calls FR.
 - **17.2 Full GlobeTerrain.wgsl Restored**: Lighting, fog, atmosphere, shadows, ocean, night effects, clipping. Used `selectLayerUV()` per layer.
 - **17.3 GPU Frustum Culler Activated**: Lazy-init singleton, async readback.
@@ -3073,24 +3110,28 @@ This is a consolidated index of every bug fix from `WEBGPU_DEBUGGING_LOG.md`. Ea
 - **17.6 FR Audit**: FOG, PROCEDURAL_CLOUDS, SSR, WEATHER_PARTICLES already wired in `_executeEnvironmentalEffects()`. Only GROUND_ATMOSPHERE was truly unwired.
 
 ### Session 18 — Parity Closure
+
 - **18.1 Viewport Quad**: `WebGPUViewportQuad.ts` (NEW) — pipeline cache, bind group auto-detect, fullscreen triangle. Integrated into `WebGPUContext.createViewportQuadCommand`.
 - **18.2 Labels with SDF**: `WebGPULabelRenderer.js` (NEW) + `BillboardCollectionSDF.wgsl` (NEW). 5-tap supersampling, outlines, screen-space derivative AA. Added `LABEL_COLLECTION = 36`.
 - **18.3 Weather Particle Render Pass**: `WeatherParticleRender.wgsl` (NEW) — camera-facing instanced quads, per-type fragments.
 - **18.4 2D / Columbus View Mode**: Globe terrain shader scene-mode branching (MORPHING/COLUMBUS_VIEW/SCENE2D/SCENE3D), planar position helpers, extended CameraUniforms.
 
 ### Session 19 — Renderer Verification, BufferPrimitives, Mobile Perf, UBO Cleanup
+
 - **19.1 Renderer Bug Audits**: `WebGPUEllipsoidPrimitiveRenderer` viewport size pack (40→44 floats); `WebGPUGaussianSplatRenderer` focal length from projection matrix; `WebGPUPointCloudEyeDomeLighting` reduced to documented no-op stub.
 - **19.2 Buffer Primitive Collections**: NEW `WebGPUBufferPrimitiveRenderer.ts` (~1000 lines) handles polygon/polyline/point. Camera UBO matches standard 368-byte struct. Shader fixes: `camera.projection`/`camera.viewport` → `camera.projectionMatrix` + per-shader viewport.
 - **19.3 Transient Render Attachments**: `WebGPUFramebufferManager.getRenderPassDescriptor()` forces `storeOp: "discard"` on MSAA color + non-samplable depth so tile-based mobile GPUs keep them on-chip.
 - **19.4 UBO Size Cleanup**: Tightened 256-byte UBOs to 96-176 bytes for static bindings.
 
 ### Session 20 — ParticleSystem, BufferPrimitive Picking, WGF-1, WGF-6
+
 - **20.1 General ParticleSystem (no-op closure)**: Already routes through `WebGPUBillboardRenderer` via `BillboardCollection`.
 - **20.2 Buffer Primitive Picking**: `PICK_FRAGMENT_SUFFIX` appends `fragmentPickMain` to each preprocessed shader. Per-collection pick pipelines + pick ID allocation via `context.createPickId`.
 - **20.3 WGF-1 Subgroups Wired Into GPU Culler**: `FrustumCull.wgsl` `mainSubgroups` entry point uses `subgroupBallot` to collapse per-thread atomicAdd into one per subgroup. `WebGPUGPUCuller.initialize()` picks entry point with try/catch fallback.
 - **20.4 WGF-6 `@builtin(primitive_index)`**: NEW `csm_primitiveIndex.wgsl` chunk + `WebGPUPrimitiveIndexUtils.ts` (capability probe via pushErrorScope, face color WGSL, primitive pick WGSL, RGBA decoder).
 
 ### Session 21 — Tier-2 Cleanup (WGF-3, WGF-5, WGF-6, WGF-7, WGF-8)
+
 - **21.1 WGF-5 Texture Component Swizzle**: `swizzleChannel()` if-else replaced with dynamic vector subscript `texColor[clamp(i32(idx), 0, 3)]`.
 - **21.2 WGF-8 EXIF/orientation**: NEW `WebGPUImageUpload.ts` (~210 lines) + `WebGPUContext.createTextureFromImageAsync()`. Uses `createImageBitmap(source, { imageOrientation: "from-image" })`. Sync fast path preserved.
 - **21.3 WGF-6 Wiring**: WebGPUContext caches `WebGPUPrimitiveIndexUtils` after device creation; Scene gets `triangulationDebugSupported` getter.
@@ -3098,15 +3139,18 @@ This is a consolidated index of every bug fix from `WEBGPU_DEBUGGING_LOG.md`. Ea
 - **WGF-7 audit**: No work needed — formats already optimal for current compute kernels.
 
 ### Session 22 — Unit Tests + debugShowTriangulation Wiring
+
 - **22.1 Unit Test Coverage**: NEW `WebGPUPrimitiveIndexUtilsSpec.js`, `WebGPUSubgroupUtilsSpec.js`, `WebGPUImageUploadSpec.js`. GPU-gated paths use `pending()` fallback.
 - **22.2 debugShowTriangulation Production Wiring**: Scene flag forwarded to frameState; `WebGPUGlobeSurfaceRenderer` augmented shader module (vertex stages reused, `fragmentDebugTri` appended), cold-path `_selectDebugTriPipeline()` separate from production cache.
 
 ### Session 23 — Tier 1 Render Debug Features
+
 - **23.1 Globe Wireframe**: Refactored orphaned `_wireframePipelines[4]` array into `_wireframePipelineCache: Map<string, GPURenderPipeline>` keyed by stride. Cold-path selector + IB swap to line-list indices.
 - **23.2 SkyAtmosphere Scattering Bypass**: NEW `debug: vec4<f32>` uniform field. `debug.x > 0.5` returns flat magenta. Reserved offsets 53-55 for Tier 3.
 - **23.3 SkyBox Cubemap Face Isolation**: Per-face fragment discard via dominant axis test. Encoding 0=all, 1=+X..6=-Z.
 
 ### Session 24 — Tier 2 Debug Features + Refactor
+
 - **24.1 Unified Debug Fragment Pipeline**: Replaced per-feature `_debugTri*` cluster with `DebugFragmentMode` enum (NONE/TRIANGULATION/LOD/NORMAL), single `_debugFragmentShaderModule`, single `_debugFragmentPipelineCache` + `_selectDebugFragmentPipeline()`. Adding new variants is now one entry point + one enum value.
 - **24.2 tile.debugFields vec4**: `.x = tileLevel`, `.y = isolateImageryLayer`, .z/.w reserved. `TILE_UNIFORM_FLOATS` 92→96.
 - **24.3 LOD Color Overlay**: `fragmentDebugLod` 12-color palette via WGSL `switch`.
@@ -3115,11 +3159,13 @@ This is a consolidated index of every bug fix from `WEBGPU_DEBUGGING_LOG.md`. Ea
 - **24.6 Depth-as-Color Overlay**: NEW `WebGPUDebugDepthOverlay.ts` (~230 lines). Sampleable depth opt-in via `WebGPURenderTarget.depthSamplable`. Cold-path integration in `_runPostProcessing` swaps in overlay for production post-process chain. Non-MSAA only.
 
 ### Session 25 — Architecture Audit + Stale Backlog Cleanup
+
 - **BUG-4 Fix**: Split-screen camera sync `syncingCamera` guard reset deferred to next animation frame.
 - **BUG-7 / SHADOW-LAYOUT**: Discovered that shadow cast pipeline assumes single fixed vertex layout (stride 24, two `float32x3` for RTE positionHigh/positionLow). Added stride filter as safety net; per-layout cache deferred.
 - **NEW-1 Resolved**: `DynamicEnvironmentMapManager` sync `readPixels` was already on a WebGL-only branch — non-issue.
 
 ### Session 26 — Backlog Audit, AtmosphereLUT Consumer, PointCloudLOD Subgroup Dispatcher, 3D Tiles Indirect Draw, BUG-11 Audit, Naga-wasm Spike
+
 - **Backlog audit**: Pruned 9 stale entries (FORK-19 specs exist, FORK-17 mipmaps wired, FORK-34 already done, Labels rendering done S18, Viewport quad done S18, Buffer primitives done S19, WGF-1 subgroups done S20, WGF-2 transient attachments done S19, AtmosphereLUT dispatch done S17). Added SUBGROUP-DISPATCH and ATMOS-LUT-CONSUMER (now both also resolved this session).
 - **AtmosphereLUT consumer**: `SkyAtmosphere.wgsl` extended with `useLut` flag in Uniforms struct + `@group(1)` LUT bindings (sampler + transmittance + inscatter views) + `sampleScatteringLut()` fast path. `WebGPUSkyAtmosphereRenderer.js` builds the LUT bind group, dispatches compute on a transient encoder when sun direction changes (>0.0001 cos delta), falls back to a 1×1 placeholder + ray march path when compute is unavailable. `useLut` uniform field set based on dispatch success.
 - **PointCloudLOD subgroup dispatcher**: New `WebGPUPerformanceManager.dispatchPointCloudLOD()` lazily preprocesses the WGSL source (prepends `enable subgroups;` on capable devices, strips `__SUBGROUP_BLOCK_*__` sentinels otherwise) and selects `computeMainSubgroups`/`computeMain` accordingly. Cached per device. Plus `pointCloudLODUsesSubgroups()` diagnostic.
@@ -3143,6 +3189,7 @@ No new rendering bugs introduced. This session was a quality/architecture sweep:
 - **DEP-REMOVE-1**: `urijs` import caused bundle bloat and an unmaintained third-party dep. Removed; replaced with native `URL` API across 12 files.
 
 ### Bug Pattern Analysis (cumulative across all sessions)
+
 1. **API mismatch** (6+): Callers passing wrong parameter types/order to WebGPU buffer/pipeline creation
 2. **Silent failures** (5+): Errors swallowed by missing guards
 3. **WebGL→WebGPU assumption gaps** (4+): Boolean vs numeric clear values, texture format mismatches, 4-byte alignment, top-left vs bottom-left UV
@@ -3151,6 +3198,7 @@ No new rendering bugs introduced. This session was a quality/architecture sweep:
 6. **Async/event ordering** (3+): SkyAtmosphere first-frame microtask, splitscreen guard reset, async depth feedback loops
 
 ### Most Frequently Modified Files
+
 1. `WebGPUGlobeSurfaceRenderer.ts` — terrain pipeline is the most complex (Sessions 2, 3, 5, 7, 14, 15, 17, 19, 22, 23, 24)
 2. `WebGPUSceneRenderer.ts` — frame orchestration touches many systems (Sessions 1, 3, 4, 6, 16, 17, 18, 24, 26)
 3. `WebGPUContext.ts` — core context affects everything (Sessions 4, 6, 16, 17, 18, 19, 21)
@@ -3162,57 +3210,58 @@ No new rendering bugs introduced. This session was a quality/architecture sweep:
 
 ### WASM Bridge Compliance Matrix (All Complete — April 2026)
 
-| Bridge | destroy() | free_buffer() | Version Check | SIMD Detection | JS Fallback | Error Handling |
-|--------|-----------|---------------|---------------|----------------|-------------|----------------|
-| WasmCullBridge | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| WasmSortBridge | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| WasmHeightmapBridge | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| WasmQuantizedMeshBridge | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| WasmRTEBridge | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| WasmMatrixBridge | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| WasmPointCloudBridge | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Bridge                  | destroy() | free_buffer() | Version Check | SIMD Detection | JS Fallback | Error Handling |
+| ----------------------- | --------- | ------------- | ------------- | -------------- | ----------- | -------------- |
+| WasmCullBridge          | ✅        | ✅            | ✅            | ✅             | ✅          | ✅             |
+| WasmSortBridge          | ✅        | ✅            | ✅            | ✅             | ✅          | ✅             |
+| WasmHeightmapBridge     | ✅        | ✅            | ✅            | ✅             | ✅          | ✅             |
+| WasmQuantizedMeshBridge | ✅        | ✅            | ✅            | ✅             | ✅          | ✅             |
+| WasmRTEBridge           | ✅        | ✅            | ✅            | ✅             | ✅          | ✅             |
+| WasmMatrixBridge        | ✅        | ✅            | ✅            | ✅             | ✅          | ✅             |
+| WasmPointCloudBridge    | ✅        | ✅            | ✅            | ✅             | ✅          | ✅             |
 
 `WasmFeatureDetection.js` provides shared `checkSIMDSupport`, `checkModuleSIMD`, `checkVersionMatch`, `freeBuffer`. All bridges have `_isDestroyed` guard + try/catch with automatic JS fallback. Rust `lib.rs` uses `try_reserve()` for OOM-safe allocation.
 
 ### GPU Compute vs WASM Decision Matrix
 
-| Task | Best Approach | Shader / Bridge |
-|------|--------------|------------------|
-| Terrain tessellation | WASM | WasmHeightmapBridge / WasmQuantizedMeshBridge |
-| Frustum culling (>50K) | GPU Compute | `FrustumCull.wgsl` (active, with subgroup variant) |
-| Frustum culling (<50K) | WASM SIMD | `WasmCullBridge.js` |
-| Atmosphere LUT | GPU Compute | `AtmosphereLUT.wgsl` (active, with shader consumer) |
-| Point cloud sort | GPU Compute (>50K) / WASM | `PointCloudSort.wgsl` (dispatch wired, host integration pending) / `WasmPointCloudBridge.sortByDistance()` |
-| Point cloud LOD | GPU Compute (>50K) / WASM | `PointCloudLOD.wgsl` (subgroup variant + dispatcher) / `WasmPointCloudBridge.lodFilterAndSort()` |
-| Sort keys (>50K) | GPU Compute | `GPUSortKeys.wgsl` (dormant — JS comparators always active) |
-| Sort keys (5K-50K) | WASM radix sort | `WasmSortBridge.js` |
-| Hi-Z occlusion | GPU Compute | `HiZPyramid.wgsl` + `OcclusionTest.wgsl` (dormant) |
-| Polygon SDF | GPU Compute | `PolygonSignedDistance.wgsl` (active) |
-| IBL (BRDF LUT, irradiance, radiance) | GPU Compute | `BrdfLutGenerate.wgsl`, `IrradianceConvolution.wgsl`, `RadiancePrefilter.wgsl` (all active) |
+| Task                                 | Best Approach             | Shader / Bridge                                                                                            |
+| ------------------------------------ | ------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Terrain tessellation                 | WASM                      | WasmHeightmapBridge / WasmQuantizedMeshBridge                                                              |
+| Frustum culling (>50K)               | GPU Compute               | `FrustumCull.wgsl` (active, with subgroup variant)                                                         |
+| Frustum culling (<50K)               | WASM SIMD                 | `WasmCullBridge.js`                                                                                        |
+| Atmosphere LUT                       | GPU Compute               | `AtmosphereLUT.wgsl` (active, with shader consumer)                                                        |
+| Point cloud sort                     | GPU Compute (>50K) / WASM | `PointCloudSort.wgsl` (dispatch wired, host integration pending) / `WasmPointCloudBridge.sortByDistance()` |
+| Point cloud LOD                      | GPU Compute (>50K) / WASM | `PointCloudLOD.wgsl` (subgroup variant + dispatcher) / `WasmPointCloudBridge.lodFilterAndSort()`           |
+| Sort keys (>50K)                     | GPU Compute               | `GPUSortKeys.wgsl` (dormant — JS comparators always active)                                                |
+| Sort keys (5K-50K)                   | WASM radix sort           | `WasmSortBridge.js`                                                                                        |
+| Hi-Z occlusion                       | GPU Compute               | `HiZPyramid.wgsl` + `OcclusionTest.wgsl` (dormant)                                                         |
+| Polygon SDF                          | GPU Compute               | `PolygonSignedDistance.wgsl` (active)                                                                      |
+| IBL (BRDF LUT, irradiance, radiance) | GPU Compute               | `BrdfLutGenerate.wgsl`, `IrradianceConvolution.wgsl`, `RadiancePrefilter.wgsl` (all active)                |
 
 ### GLSL Backport Analysis (April 2026) — No Backports Needed
 
 All WGSL shaders fall into three categories:
 
-| Category | Count | Details |
-|----------|-------|---------|
-| **Ports of existing GLSL** | 12+ | Tonemapping (5 modes), Atmosphere, SSAO, Bloom, DoF, Edge, Silhouette, IBL (3), FXAA, GroundAtmosphere |
-| **Compute-only (impossible in WebGL)** | 8 | FrustumCull, HiZ, OcclusionTest, AtmosphereLUT, PointCloudSort/LOD, GPUSortKeys, WeatherParticles |
-| **WebGPU-only enhancements** | 7+ | SSR, ProceduralClouds, DeferredGBuffer/Lighting, enhanced ocean (Fresnel/GGX/foam/SSS), enhanced night (terminator glow, city lights emission), terminator glow |
+| Category                               | Count | Details                                                                                                                                                         |
+| -------------------------------------- | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Ports of existing GLSL**             | 12+   | Tonemapping (5 modes), Atmosphere, SSAO, Bloom, DoF, Edge, Silhouette, IBL (3), FXAA, GroundAtmosphere                                                          |
+| **Compute-only (impossible in WebGL)** | 8     | FrustumCull, HiZ, OcclusionTest, AtmosphereLUT, PointCloudSort/LOD, GPUSortKeys, WeatherParticles                                                               |
+| **WebGPU-only enhancements**           | 7+    | SSR, ProceduralClouds, DeferredGBuffer/Lighting, enhanced ocean (Fresnel/GGX/foam/SSS), enhanced night (terminator glow, city lights emission), terminator glow |
 
 ### IBL Pipeline (Complete)
 
-| Shader | Purpose | Dispatch Site |
-|--------|---------|---------------|
-| BrdfLutGenerate.wgsl | BRDF integration LUT (split-sum IBL) | `WebGPUIBLPipeline.ts` (one-time, init) |
-| IrradianceConvolution.wgsl | Diffuse irradiance cubemap convolution | `WebGPUIBLPipeline.ts` (env map change) |
-| RadiancePrefilter.wgsl | Specular pre-filtered mipchain | `WebGPUIBLPipeline.ts` (env map change) |
-| ImageBasedLighting (TS) | SH coefficients + specular orchestration | `WebGPUImageBasedLighting.ts` |
-| ModelPBRComplete.wgsl | IBL-aware ambient (split-sum) | Per-frame model fragments |
+| Shader                     | Purpose                                  | Dispatch Site                           |
+| -------------------------- | ---------------------------------------- | --------------------------------------- |
+| BrdfLutGenerate.wgsl       | BRDF integration LUT (split-sum IBL)     | `WebGPUIBLPipeline.ts` (one-time, init) |
+| IrradianceConvolution.wgsl | Diffuse irradiance cubemap convolution   | `WebGPUIBLPipeline.ts` (env map change) |
+| RadiancePrefilter.wgsl     | Specular pre-filtered mipchain           | `WebGPUIBLPipeline.ts` (env map change) |
+| ImageBasedLighting (TS)    | SH coefficients + specular orchestration | `WebGPUImageBasedLighting.ts`           |
+| ModelPBRComplete.wgsl      | IBL-aware ambient (split-sum)            | Per-frame model fragments               |
 
 ### Night & Ocean Rendering Enhancements (April 2026)
 
 **Night side**:
+
 - Terminator: `NdotL * 5.0 + 0.5` sharp boundary (matches GLSL)
 - Night-side darkness: 0.025 moonlight ambient + 0.04 base color
 - City lights emission: additive boost when `nightAlpha > dayAlpha`, luminance-weighted
@@ -3221,6 +3270,7 @@ All WGSL shaders fall into three categories:
 - Night-side fog: dimmed to 5% on dark side
 
 **Ocean/Water**:
+
 - 3-octave wave normals (400×, 200×, 800× UV) with weighted blend
 - Distance-scaled wave strength: `mix(0.25, 0.05, smoothstep(10K, 500K, dist))`
 - GGX/Trowbridge-Reitz specular (roughness 0.08) for sun glints
@@ -3254,25 +3304,26 @@ live in `WebGPUSceneRendererFrustumLoop.ts`, the tile sub-chain in
 `WebGPUSceneRendererPostFrustumChain.ts`. See `ARCHITECTURE.md` §4a for the full
 ordering and the per-leg anchors.
 
-| Pass | ID | WebGPU dispatch site | Status |
-|------|----|---------|--------|
-| ENVIRONMENT | 0 | `FrustumLoop:232-245` — `_executePassCommands(Pass.ENVIRONMENT)`, farthest frustum only (`i === 0`); commands injected by `SceneRenderer.js:435+` | ✅ |
-| COMPUTE | 1 | Individual compute dispatches outside `executeCommands`; `WebGPUComputeCommand.ts:142` stamps the slot | ✅ |
-| GLOBE | 2 | `FrustumLoop:249` → `_executeGlobePass()` (render bundle when ≥8 tiles) | ✅ |
-| TERRAIN_CLASSIFICATION | 3 | `FrustumLoop:286-292` — `_executePassCommands(Pass.TERRAIN_CLASSIFICATION)` | ✅ |
-| CESIUM_3D_TILE_EDGES | 4 | `3DTilePasses:371` (edge-MRT redirect) / `:399` (scene framebuffer) | ✅ |
-| CESIUM_3D_TILE_PLANAR_FILL_ID | 5 | **None.** The only dispatcher is WebGL's `performPlanarFillIdPass` (`SceneRenderer.js:351-366`, called at `:718`); `ModelDrawCommand.js:952` still bins commands here, so on WebGPU they are silently never drawn | ❌ |
-| CESIUM_3D_TILE | 6 | `3DTilePasses:313` (`runSceneTileMain`), or the invert-classification redirect at `:260-263` | ✅ |
-| CESIUM_3D_TILE_CLASSIFICATION | 7 | `3DTilePasses:607` / `:623-625` / `:634-636` | ✅ |
-| CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW | 8 | `3DTilePasses:576` (invert FBO) / `:623-625` / `:634-636` | ✅ |
-| OPAQUE | 9 | `FrustumLoop:405` → `_executeOpaquePass()` | ✅ |
-| TRANSLUCENT | 10 | `FrustumLoop:559` → `_executeTranslucentPass()` (OIT MRT path; the OIT composite runs here, `TranslucentPass:280-296`) | ✅ |
-| VOXELS | 11 | `FrustumLoop:355-376` — back-to-front sort then `_executePassCommands(Pass.VOXELS)`; deliberately **before** OPAQUE | ✅ |
-| GAUSSIAN_SPLATS | 12 | `FrustumLoop:487-522` — staged onto `_deferredOITSplats` or sorted back-to-front and drawn inline | ✅ |
-| CESIUM_3D_TILE_EDGES_DIRECT | 13 | `FrustumLoop:469-475` — after OPAQUE, single-target pipeline on the live scene pass | ✅ |
-| OVERLAY | 14 | `PostFrustumChain:80` → `_executeOverlayPass()`, once per frame, nearest frustum only | ✅ |
+| Pass                                      | ID  | WebGPU dispatch site                                                                                                                                                                                              | Status |
+| ----------------------------------------- | --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| ENVIRONMENT                               | 0   | `FrustumLoop:232-245` — `_executePassCommands(Pass.ENVIRONMENT)`, farthest frustum only (`i === 0`); commands injected by `SceneRenderer.js:435+`                                                                 | ✅     |
+| COMPUTE                                   | 1   | Individual compute dispatches outside `executeCommands`; `WebGPUComputeCommand.ts:142` stamps the slot                                                                                                            | ✅     |
+| GLOBE                                     | 2   | `FrustumLoop:249` → `_executeGlobePass()` (render bundle when ≥8 tiles)                                                                                                                                           | ✅     |
+| TERRAIN_CLASSIFICATION                    | 3   | `FrustumLoop:286-292` — `_executePassCommands(Pass.TERRAIN_CLASSIFICATION)`                                                                                                                                       | ✅     |
+| CESIUM_3D_TILE_EDGES                      | 4   | `3DTilePasses:371` (edge-MRT redirect) / `:399` (scene framebuffer)                                                                                                                                               | ✅     |
+| CESIUM_3D_TILE_PLANAR_FILL_ID             | 5   | **None.** The only dispatcher is WebGL's `performPlanarFillIdPass` (`SceneRenderer.js:351-366`, called at `:718`); `ModelDrawCommand.js:952` still bins commands here, so on WebGPU they are silently never drawn | ❌     |
+| CESIUM_3D_TILE                            | 6   | `3DTilePasses:313` (`runSceneTileMain`), or the invert-classification redirect at `:260-263`                                                                                                                      | ✅     |
+| CESIUM_3D_TILE_CLASSIFICATION             | 7   | `3DTilePasses:607` / `:623-625` / `:634-636`                                                                                                                                                                      | ✅     |
+| CESIUM_3D_TILE_CLASSIFICATION_IGNORE_SHOW | 8   | `3DTilePasses:576` (invert FBO) / `:623-625` / `:634-636`                                                                                                                                                         | ✅     |
+| OPAQUE                                    | 9   | `FrustumLoop:405` → `_executeOpaquePass()`                                                                                                                                                                        | ✅     |
+| TRANSLUCENT                               | 10  | `FrustumLoop:559` → `_executeTranslucentPass()` (OIT MRT path; the OIT composite runs here, `TranslucentPass:280-296`)                                                                                            | ✅     |
+| VOXELS                                    | 11  | `FrustumLoop:355-376` — back-to-front sort then `_executePassCommands(Pass.VOXELS)`; deliberately **before** OPAQUE                                                                                               | ✅     |
+| GAUSSIAN_SPLATS                           | 12  | `FrustumLoop:487-522` — staged onto `_deferredOITSplats` or sorted back-to-front and drawn inline                                                                                                                 | ✅     |
+| CESIUM_3D_TILE_EDGES_DIRECT               | 13  | `FrustumLoop:469-475` — after OPAQUE, single-target pipeline on the live scene pass                                                                                                                               | ✅     |
+| OVERLAY                                   | 14  | `PostFrustumChain:80` → `_executeOverlayPass()`, once per frame, nearest frustum only                                                                                                                             | ✅     |
 
 Additional WebGPU-specific passes:
+
 - **Pick pass** — `_executePickPass()` (GLOBE, 3D_TILE, OPAQUE, TRANSLUCENT)
 - **Shadow cast pass** — `executeShadowMapCastCommands()` before multi-frustum loop (Session 16)
 - **Environmental effects** — `_executeEnvironmentalEffects()` (SSR, Weather, Clouds, Weather render)
@@ -3306,37 +3357,37 @@ Viewer.createAsync(container, { contextOptions: { renderer: 'webgpu' } })
 
 ## 7. Industry Comparison
 
-| Engine | Architecture | Shader Strategy | Our Comparison |
-|--------|-------------|----------------|----------------|
-| **Babylon.js** | `ThinEngine` abstract -> `Engine`/`WebGPUEngine`. Zero `if(isWebGPU)` in scene code. | GLSL -> SPIRV -> WGSL transpilation | We have `GraphicsContext` abstract + Feature Renderer pattern. 48 keys registered. |
-| **Three.js** | `WebGPURenderer` drop-in for `WebGLRenderer`. Node-based TSL generates both GLSL/WGSL. | TSL node graph -> both backends | We use hand-written WGSL (higher quality) + optional Slang + new naga-wasm spike. |
-| **PlayCanvas** | `GraphicsDevice` base. GPU-driven rendering with indirect draws. Ring-buffer uniforms. | GLSL + WGSL | Similar abstract base. GPU-driven infrastructure built and selectively activated. |
+| Engine         | Architecture                                                                           | Shader Strategy                     | Our Comparison                                                                     |
+| -------------- | -------------------------------------------------------------------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------- |
+| **Babylon.js** | `ThinEngine` abstract -> `Engine`/`WebGPUEngine`. Zero `if(isWebGPU)` in scene code.   | GLSL -> SPIRV -> WGSL transpilation | We have `GraphicsContext` abstract + Feature Renderer pattern. 48 keys registered. |
+| **Three.js**   | `WebGPURenderer` drop-in for `WebGLRenderer`. Node-based TSL generates both GLSL/WGSL. | TSL node graph -> both backends     | We use hand-written WGSL (higher quality) + optional Slang + new naga-wasm spike.  |
+| **PlayCanvas** | `GraphicsDevice` base. GPU-driven rendering with indirect draws. Ring-buffer uniforms. | GLSL + WGSL                         | Similar abstract base. GPU-driven infrastructure built and selectively activated.  |
 
 ### Feature Comparison Matrix
 
-| Feature | CesiumJS WebGPU | Babylon.js 7 | Three.js r170 | PlayCanvas 2 | Filament | Bevy 0.15 |
-|---------|----------------|--------------|---------------|--------------|----------|-----------|
-| **PBR (metallic-roughness)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **IBL (full pipeline)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **SSAO** | ✅ | ✅ SSAO2 | ✅ | ✅ | ✅ | ✅ |
-| **SSR** | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ |
-| **Bloom** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **DoF** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **TAA** | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Motion Blur** | ❌ | ✅ | ✅ | ✅ | ❌ | ✅ |
-| **Shadow Casting** | ⚠️ stride-24 only | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **CSM** | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **GPU Particles** | ⚠️ Weather only | ✅ | ✅ | ✅ | ❌ | ✅ |
-| **Volumetric Fog** | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Render Bundles** | ✅ Activated | ✅ | ⚠️ Partial | ✅ | N/A | ✅ |
-| **Indirect Draw** | ✅ Wired (opt-in) | ✅ | ⚠️ Partial | ✅ | ✅ | ✅ |
-| **Compute Shaders** | ✅ 6 active / 4 ready / 2 dormant | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **f16 Shaders** | ⚠️ Detected unused | ⚠️ Partial | ✅ | ❌ | ✅ | ❌ |
-| **Subgroups** | ✅ Wired (FrustumCull, PointCloudLOD) | ❌ | ❌ | ❌ | N/A | ❌ |
-| **64-bit Precision (RTE)** | ✅ Unique | ❌ | ❌ | ❌ | ❌ | ❌ |
-| **Multi-Frustum** | ✅ Unique | ❌ | ❌ | ❌ | ❌ | ❌ |
-| **Globe Terrain** | ✅ Unique | ❌ | ❌ | ❌ | ❌ | ❌ |
-| **GIS Picking** | ✅ Unique | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Feature                      | CesiumJS WebGPU                       | Babylon.js 7 | Three.js r170 | PlayCanvas 2 | Filament | Bevy 0.15 |
+| ---------------------------- | ------------------------------------- | ------------ | ------------- | ------------ | -------- | --------- |
+| **PBR (metallic-roughness)** | ✅                                    | ✅           | ✅            | ✅           | ✅       | ✅        |
+| **IBL (full pipeline)**      | ✅                                    | ✅           | ✅            | ✅           | ✅       | ✅        |
+| **SSAO**                     | ✅                                    | ✅ SSAO2     | ✅            | ✅           | ✅       | ✅        |
+| **SSR**                      | ✅                                    | ✅           | ✅            | ✅           | ❌       | ✅        |
+| **Bloom**                    | ✅                                    | ✅           | ✅            | ✅           | ✅       | ✅        |
+| **DoF**                      | ✅                                    | ✅           | ✅            | ✅           | ✅       | ✅        |
+| **TAA**                      | ❌                                    | ✅           | ✅            | ✅           | ✅       | ✅        |
+| **Motion Blur**              | ❌                                    | ✅           | ✅            | ✅           | ❌       | ✅        |
+| **Shadow Casting**           | ⚠️ stride-24 only                     | ✅           | ✅            | ✅           | ✅       | ✅        |
+| **CSM**                      | ❌                                    | ✅           | ✅            | ✅           | ✅       | ✅        |
+| **GPU Particles**            | ⚠️ Weather only                       | ✅           | ✅            | ✅           | ❌       | ✅        |
+| **Volumetric Fog**           | ❌                                    | ✅           | ✅            | ✅           | ✅       | ✅        |
+| **Render Bundles**           | ✅ Activated                          | ✅           | ⚠️ Partial    | ✅           | N/A      | ✅        |
+| **Indirect Draw**            | ✅ Wired (opt-in)                     | ✅           | ⚠️ Partial    | ✅           | ✅       | ✅        |
+| **Compute Shaders**          | ✅ 6 active / 4 ready / 2 dormant     | ✅           | ✅            | ✅           | ✅       | ✅        |
+| **f16 Shaders**              | ⚠️ Detected unused                    | ⚠️ Partial   | ✅            | ❌           | ✅       | ❌        |
+| **Subgroups**                | ✅ Wired (FrustumCull, PointCloudLOD) | ❌           | ❌            | ❌           | N/A      | ❌        |
+| **64-bit Precision (RTE)**   | ✅ Unique                             | ❌           | ❌            | ❌           | ❌       | ❌        |
+| **Multi-Frustum**            | ✅ Unique                             | ❌           | ❌            | ❌           | ❌       | ❌        |
+| **Globe Terrain**            | ✅ Unique                             | ❌           | ❌            | ❌           | ❌       | ❌        |
+| **GIS Picking**              | ✅ Unique                             | ❌           | ❌            | ❌           | ❌       | ❌        |
 
 ### Our Unique Strengths
 
@@ -3374,46 +3425,51 @@ Viewer.createAsync(container, { contextOptions: { renderer: 'webgpu' } })
 ### Upstream Sync Status
 
 #### Second Sync (April 2, 2026): PR #13121 (Constant LOD) — 45 commits, ZERO conflicts
+
 - **0 commits behind** upstream after sync
 - **27 commits ahead** (26 WebGPU additions + 1 merge commit)
 - Two-parent merge commit verified
 - Build passes (exit code 0)
 
 **New upstream feature (Constant LOD):**
+
 - `computeTextureTransform.glsl` — new `czm_computeTextureTransform()` builtin function for `KHR_texture_transform`
 - `ConstantLodStageFS.glsl` + `ConstantLodStageVS.glsl` — distance-based constant LOD texture lookup
 - `MaterialPipelineStage.js` — new `processConstantLod()` function
 
 **Our modifications preserved through merge:**
+
 - `InstancingPipelineStage.js` line 77: `|| frameState.context.isWebGPU` (keepTypedArray for WebGPU)
 - `SkinningPipelineStage.js` line 5: `extractSkinData` from `ModelSkinData.js`
 - `LightingStageFS.glsl`: Full multi-light system
 
 **WGSL equivalent now landed:**
+
 - `csm_computeTextureTransform.wgsl` — built
 
 #### First Sync (March 2026): v1.135–v1.140 — 507 commits, 12 conflicts resolved
 
-| Version | Notable Changes |
-|---------|----------------|
+| Version    | Notable Changes                                                                                                              |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | **v1.140** | BufferPrimitive collections (vector tile APIs), Billboards WebGL2 requirement, Gaussian splat perf, ClippingPolygon GPU perf |
-| **v1.139** | **Cartesian2/3/4 ES6 classes** (aligned with our modernization), CubeMapPanorama, metadata in custom shaders |
-| **v1.138** | Intel Arc GPU jitter fix, Megatexture→Texture3D for voxels, 2D/CV pick fixes |
-| **v1.137** | BENTLEY point/line style extensions, edge visibility quad rendering, pickAsync |
-| **v1.136** | pickAsync, terrain picking quadtrees |
-| **v1.135** | 3D Tiles terrain provider, EXT_mesh_primitive_edge_visibility |
+| **v1.139** | **Cartesian2/3/4 ES6 classes** (aligned with our modernization), CubeMapPanorama, metadata in custom shaders                 |
+| **v1.138** | Intel Arc GPU jitter fix, Megatexture→Texture3D for voxels, 2D/CV pick fixes                                                 |
+| **v1.137** | BENTLEY point/line style extensions, edge visibility quad rendering, pickAsync                                               |
+| **v1.136** | pickAsync, terrain picking quadtrees                                                                                         |
+| **v1.135** | 3D Tiles terrain provider, EXT_mesh_primitive_edge_visibility                                                                |
 
 **Conflict Resolution Summary**:
-| File | Strategy |
-|------|----------|
-| `package.json` (4) | Accept upstream versions, keep our additions |
-| `Context.js` | Keep ours (ES6 class) |
-| `VertexArray.js` | Keep ours + add new methods |
-| `SkyBox.js` | Keep ours + apply fix |
-| `SSCCModeHandlers.js` | Apply upstream zoom fix |
-| `Material.js`, `RenderState.js` | Keep ours |
-| `CubeMapPanorama.js` | Keep ours |
-| `StaticGeometry*Batch.js` | Keep ours |
+
+| File                            | Strategy                                     |
+| ------------------------------- | -------------------------------------------- |
+| `package.json` (4)              | Accept upstream versions, keep our additions |
+| `Context.js`                    | Keep ours (ES6 class)                        |
+| `VertexArray.js`                | Keep ours + add new methods                  |
+| `SkyBox.js`                     | Keep ours + apply fix                        |
+| `SSCCModeHandlers.js`           | Apply upstream zoom fix                      |
+| `Material.js`, `RenderState.js` | Keep ours                                    |
+| `CubeMapPanorama.js`            | Keep ours                                    |
+| `StaticGeometry*Batch.js`       | Keep ours                                    |
 
 ---
 
@@ -3421,38 +3477,38 @@ Viewer.createAsync(container, { contextOptions: { renderer: 'webgpu' } })
 
 ### Summary Statistics
 
-| Metric | Count |
-|--------|-------|
-| WebGL shader files (GLSL) | ~319 |
-| WebGPU shader files (WGSL) | 238+ |
-| Compute shaders | 12 (6 active, 4 dispatch-ready, 2 dormant) |
-| Shader coverage (file count) | ~75% |
-| Shader coverage (functional) | ~95% |
-| Builtin function chunks | 91+ WGSL (of 90 GLSL — 101% coverage) |
-| CsmBuiltins.js entries | 97 (91 functions + 6 structs) |
-| WebGPU renderer files | 108+ |
-| WebGPU renderer LOC | ~47,000 |
-| Feature renderer keys | 55 (54 numeric keys 0–53 + COUNT sentinel; `FeatureRendererKey.js`) |
-| Feature renderers registered | 52 of the 54 keys, in `WebGPUFeatureRenderers.ts`: 41 eager `registerFeatureRenderer()` calls + 11 lazy `registerFeatureRendererLoader()` calls. `FOG` (8) and `GROUND_ATMOSPHERE` (29) are deliberately unregistered — both carry an explanatory comment at the point they would sit (`:407`, `:802`) |
-| Lazy-loaded feature renderers | 11 (Gaussian splat, point cloud, point cloud EDL, voxel, SSR, NPR outlines, contact shadows, weather particles, procedural clouds, flow field, FFT ocean) — registered through `registerFeatureRendererLoader()`, a **separate** API from the 41 eager calls, not a subset of them |
-| Scene features with WebGPU | 30+ of 33+ (~92%) |
-| Rendering passes functional | 14 of the 15 `Pass` slots; `CESIUM_3D_TILE_PLANAR_FILL_ID` (5) has no WebGPU dispatch site (§6) |
-| Test pages | 29 |
-| Jasmine unit tests | 10 spec files (Buffer, DrawCommand, ImageUpload, PrimitiveIndexUtils, RingBufferAllocator, ShadowMapRenderer, SubgroupUtils, Texture, ContextFactory, GraphicsContext, NagaTranspiler) |
-| ES6 modernized files | ~499 (424 via codemod + ~75 prior manual) |
-| TypeScript `as any` casts | 32 (down from 66; -34 this session) |
-| TypeScript `: any` parameter annotations | ~20 remaining (down from ~75; -55 this session) |
-| Verified working features | 10 (see Section 3) |
-| Active bugs (rendering) | 4 (BUG-3 partially S18, BUG-5/6 edge cases, BUG-11 imagery audit) |
-| Active bugs (architecture) | 0 (Session 16 cleanup) |
-| WASM bridges | 7 of 7 fully compliant |
-| Compute shader fallbacks | All have JS or WASM fallback |
-| Backend-agnostic Scene code | Zero `isWebGPUDrawCommand` checks |
-| Build variants | 3 (WebGL-only, WebGPU-only, dual) |
-| Bundle size (dual ESM index.js) | 3.9 MB / 1.05 MB gzipped (-11% from pre-lazy-load baseline) |
-| Debug visualization toggles | 8 (wireframe, triangulation, terrainLOD, terrainNormals, imageryLayer isolation, depthAsColor, atmosphereScattering bypass, cubemap face) |
-| Removed third-party deps | 2 (`urijs`, `karma-ie-launcher`) |
-| Security fixes | 1 (InfoBox.js XSS — DOMPurify sanitization for entity description innerHTML) |
+| Metric                                   | Count                                                                                                                                                                                                                                                                                                  |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| WebGL shader files (GLSL)                | ~319                                                                                                                                                                                                                                                                                                   |
+| WebGPU shader files (WGSL)               | 238+                                                                                                                                                                                                                                                                                                   |
+| Compute shaders                          | 12 (6 active, 4 dispatch-ready, 2 dormant)                                                                                                                                                                                                                                                             |
+| Shader coverage (file count)             | ~75%                                                                                                                                                                                                                                                                                                   |
+| Shader coverage (functional)             | ~95%                                                                                                                                                                                                                                                                                                   |
+| Builtin function chunks                  | 91+ WGSL (of 90 GLSL — 101% coverage)                                                                                                                                                                                                                                                                  |
+| CsmBuiltins.js entries                   | 97 (91 functions + 6 structs)                                                                                                                                                                                                                                                                          |
+| WebGPU renderer files                    | 108+                                                                                                                                                                                                                                                                                                   |
+| WebGPU renderer LOC                      | ~47,000                                                                                                                                                                                                                                                                                                |
+| Feature renderer keys                    | 55 (54 numeric keys 0–53 + COUNT sentinel; `FeatureRendererKey.js`)                                                                                                                                                                                                                                    |
+| Feature renderers registered             | 52 of the 54 keys, in `WebGPUFeatureRenderers.ts`: 41 eager `registerFeatureRenderer()` calls + 11 lazy `registerFeatureRendererLoader()` calls. `FOG` (8) and `GROUND_ATMOSPHERE` (29) are deliberately unregistered — both carry an explanatory comment at the point they would sit (`:407`, `:802`) |
+| Lazy-loaded feature renderers            | 11 (Gaussian splat, point cloud, point cloud EDL, voxel, SSR, NPR outlines, contact shadows, weather particles, procedural clouds, flow field, FFT ocean) — registered through `registerFeatureRendererLoader()`, a **separate** API from the 41 eager calls, not a subset of them                     |
+| Scene features with WebGPU               | 30+ of 33+ (~92%)                                                                                                                                                                                                                                                                                      |
+| Rendering passes functional              | 14 of the 15 `Pass` slots; `CESIUM_3D_TILE_PLANAR_FILL_ID` (5) has no WebGPU dispatch site (§6)                                                                                                                                                                                                        |
+| Test pages                               | 29                                                                                                                                                                                                                                                                                                     |
+| Jasmine unit tests                       | 10 spec files (Buffer, DrawCommand, ImageUpload, PrimitiveIndexUtils, RingBufferAllocator, ShadowMapRenderer, SubgroupUtils, Texture, ContextFactory, GraphicsContext, NagaTranspiler)                                                                                                                 |
+| ES6 modernized files                     | ~499 (424 via codemod + ~75 prior manual)                                                                                                                                                                                                                                                              |
+| TypeScript `as any` casts                | 32 (down from 66; -34 this session)                                                                                                                                                                                                                                                                    |
+| TypeScript `: any` parameter annotations | ~20 remaining (down from ~75; -55 this session)                                                                                                                                                                                                                                                        |
+| Verified working features                | 10 (see Section 3)                                                                                                                                                                                                                                                                                     |
+| Active bugs (rendering)                  | 4 (BUG-3 partially S18, BUG-5/6 edge cases, BUG-11 imagery audit)                                                                                                                                                                                                                                      |
+| Active bugs (architecture)               | 0 (Session 16 cleanup)                                                                                                                                                                                                                                                                                 |
+| WASM bridges                             | 7 of 7 fully compliant                                                                                                                                                                                                                                                                                 |
+| Compute shader fallbacks                 | All have JS or WASM fallback                                                                                                                                                                                                                                                                           |
+| Backend-agnostic Scene code              | Zero `isWebGPUDrawCommand` checks                                                                                                                                                                                                                                                                      |
+| Build variants                           | 3 (WebGL-only, WebGPU-only, dual)                                                                                                                                                                                                                                                                      |
+| Bundle size (dual ESM index.js)          | 3.9 MB / 1.05 MB gzipped (-11% from pre-lazy-load baseline)                                                                                                                                                                                                                                            |
+| Debug visualization toggles              | 8 (wireframe, triangulation, terrainLOD, terrainNormals, imageryLayer isolation, depthAsColor, atmosphereScattering bypass, cubemap face)                                                                                                                                                              |
+| Removed third-party deps                 | 2 (`urijs`, `karma-ie-launcher`)                                                                                                                                                                                                                                                                       |
+| Security fixes                           | 1 (InfoBox.js XSS — DOMPurify sanitization for entity description innerHTML)                                                                                                                                                                                                                           |
 
 ### WebGPU Spec Features Enabled
 
@@ -3494,5 +3550,5 @@ node scripts/analyzeBuild.js --build --treemap  # Bundle analyzer
 
 ---
 
-*For the full backlog of remaining work items, see `WEBGPU_MIGRATION_BACKLOG.md`.*
-*For per-session bug fix details, see `WEBGPU_DEBUGGING_LOG.md` (preserved for historical reference; new findings should land here in Section 4 going forward).*
+_For the full backlog of remaining work items, see `WEBGPU_MIGRATION_BACKLOG.md`._
+_For per-session bug fix details, see `WEBGPU_DEBUGGING_LOG.md` (preserved for historical reference; new findings should land here in Section 4 going forward)._

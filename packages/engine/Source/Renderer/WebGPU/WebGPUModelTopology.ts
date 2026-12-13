@@ -572,15 +572,16 @@ export function modelTopologyRealizationFrom(
 export function modelPrimitiveState(
   realization: ModelTopologyRealization,
   cullMode: GPUCullMode,
+  frontFace?: GPUFrontFace,
 ): GPUPrimitiveState {
-  if (realization.stripIndexFormat === undefined) {
-    return { topology: realization.topology, cullMode };
+  const state: GPUPrimitiveState = { topology: realization.topology, cullMode };
+  if (frontFace === "cw") {
+    state.frontFace = "cw";
   }
-  return {
-    topology: realization.topology,
-    cullMode,
-    stripIndexFormat: realization.stripIndexFormat,
-  };
+  if (realization.stripIndexFormat !== undefined) {
+    state.stripIndexFormat = realization.stripIndexFormat;
+  }
+  return state;
 }
 
 /** Closed set of topology tokens a variant key may carry. */

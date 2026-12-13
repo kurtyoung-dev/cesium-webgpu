@@ -917,6 +917,29 @@ Material._materialCache.addMaterial(Material.BumpMapType, {
       repeat: new Cartesian2(1.0, 1.0),
     },
     source: BumpMapMaterial,
+    wgsl: {
+      source:
+        "fn czm_getMaterial(materialInput: czm_MaterialInput) -> czm_Material {\n" +
+        "  var material: czm_Material = czm_getDefaultMaterial(materialInput);\n" +
+        "  let st = materialInput.st;\n" +
+        "  let imgDims = max(vec2<f32>(textureDimensions(image)), vec2<f32>(1.0));\n" +
+        "  let centerPixel = fract(repeat * st);\n" +
+        "  let centerBump = textureSample(image, imageSampler, centerPixel).channel;\n" +
+        "  let rightPixel = fract(repeat * (st + vec2<f32>(1.0 / imgDims.x, 0.0)));\n" +
+        "  let rightBump = textureSample(image, imageSampler, rightPixel).channel;\n" +
+        "  let topPixel = fract(repeat * (st + vec2<f32>(0.0, 1.0 / imgDims.y)));\n" +
+        "  let topBump = textureSample(image, imageSampler, topPixel).channel;\n" +
+        "  let normalTangentSpace = normalize(vec3<f32>(\n" +
+        "    centerBump - rightBump,\n" +
+        "    centerBump - topBump,\n" +
+        "    clamp(1.0 - strength, 0.1, 1.0),\n" +
+        "  ));\n" +
+        "  let normalEC = normalize(materialInput.tangentToEyeMatrix * normalTangentSpace);\n" +
+        "  material.normal = normalEC;\n" +
+        "  material.diffuse = vec3<f32>(0.01);\n" +
+        "  return material;\n" +
+        "}\n",
+    },
   },
   translucent: false,
 });
@@ -937,6 +960,22 @@ Material._materialCache.addMaterial(Material.NormalMapType, {
       repeat: new Cartesian2(1.0, 1.0),
     },
     source: NormalMapMaterial,
+    wgsl: {
+      source:
+        "fn czm_getMaterial(materialInput: czm_MaterialInput) -> czm_Material {\n" +
+        "  var material: czm_Material = czm_getDefaultMaterial(materialInput);\n" +
+        "  let textureValue = textureSample(image, imageSampler, fract(repeat * materialInput.st));\n" +
+        "  let ch = textureValue.channels;\n" +
+        "  let normalTangentSpace = normalize(vec3<f32>(\n" +
+        "    ch.x * 2.0 - 1.0,\n" +
+        "    ch.y * 2.0 - 1.0,\n" +
+        "    clamp(1.0 - strength, 0.1, 1.0),\n" +
+        "  ));\n" +
+        "  let normalEC = normalize(materialInput.tangentToEyeMatrix * normalTangentSpace);\n" +
+        "  material.normal = normalEC;\n" +
+        "  return material;\n" +
+        "}\n",
+    },
   },
   translucent: false,
 });
@@ -958,6 +997,35 @@ Material._materialCache.addMaterial(Material.GridType, {
       lineOffset: new Cartesian2(0.0, 0.0),
     },
     source: GridMaterial,
+    wgsl: {
+      source:
+        "fn czm_getMaterial(materialInput: czm_MaterialInput) -> czm_Material {\n" +
+        "  var material: czm_Material = czm_getDefaultMaterial(materialInput);\n" +
+        "  let st = materialInput.st;\n" +
+        "  let sWrap = fract(lineCount.x * st.x - lineOffset.x);\n" +
+        "  let scaledWidth = abs(sWrap - floor(sWrap + 0.5));\n" +
+        "  let tWrap = fract(lineCount.y * st.y - lineOffset.y);\n" +
+        "  let scaledHeight = abs(tWrap - floor(tWrap + 0.5));\n" +
+        "  let fuzz = 1.2;\n" +
+        "  let thickness = (lineThickness * czm_pixelRatio()) - vec2<f32>(1.0);\n" +
+        "  let dx = abs(dpdx(st));\n" +
+        "  let dy = abs(dpdy(st));\n" +
+        "  let dF = max(vec2<f32>(1.0e-5), vec2<f32>(max(dx.x, dy.x), max(dx.y, dy.y)) * lineCount);\n" +
+        "  var value = min(\n" +
+        "    smoothstep(dF.x * thickness.x, dF.x * (fuzz + thickness.x), scaledWidth),\n" +
+        "    smoothstep(dF.y * thickness.y, dF.y * (fuzz + thickness.y), scaledHeight),\n" +
+        "  );\n" +
+        "  let dRim = 1.0 - abs(dot(materialInput.normalEC, normalize(materialInput.positionToEyeEC)));\n" +
+        "  let sRim = smoothstep(0.8, 1.0, dRim);\n" +
+        "  value = value * (1.0 - sRim);\n" +
+        "  var halfColor = vec4<f32>(color.rgb * 0.5, color.a * (1.0 - ((1.0 - cellAlpha) * value)));\n" +
+        "  halfColor = czm_gammaCorrect4(halfColor);\n" +
+        "  material.diffuse = halfColor.rgb;\n" +
+        "  material.emission = halfColor.rgb;\n" +
+        "  material.alpha = halfColor.a;\n" +
+        "  return material;\n" +
+        "}\n",
+    },
   },
   translucent: function (material) {
     const uniforms = material.uniforms;
@@ -982,6 +1050,21 @@ Material._materialCache.addMaterial(Material.StripeType, {
       repeat: 5.0,
     },
     source: StripeMaterial,
+    wgsl: {
+      source:
+        "fn czm_getMaterial(materialInput: czm_MaterialInput) -> czm_Material {\n" +
+        "  var material: czm_Material = czm_getDefaultMaterial(materialInput);\n" +
+        "  let coord = mix(materialInput.st.x, materialInput.st.y, select(0.0, 1.0, horizontal > 0.5));\n" +
+        "  let value = fract((coord - offset) * (repeat * 0.5));\n" +
+        "  let dist = min(value, min(abs(value - 0.5), 1.0 - value));\n" +
+        "  let currentColor = mix(evenColor, oddColor, step(0.5, value));\n" +
+        "  var col = czm_antialias(evenColor, oddColor, currentColor, dist, 0.1);\n" +
+        "  col = czm_gammaCorrect4(col);\n" +
+        "  material.diffuse = col.rgb;\n" +
+        "  material.alpha = col.a;\n" +
+        "  return material;\n" +
+        "}\n",
+    },
   },
   translucent: function (material) {
     const uniforms = material.uniforms;
@@ -1004,6 +1087,26 @@ Material._materialCache.addMaterial(Material.CheckerboardType, {
       repeat: new Cartesian2(5.0, 5.0),
     },
     source: CheckerboardMaterial,
+    wgsl: {
+      source:
+        "fn czm_getMaterial(materialInput: czm_MaterialInput) -> czm_Material {\n" +
+        "  var material: czm_Material = czm_getDefaultMaterial(materialInput);\n" +
+        "  let st = materialInput.st;\n" +
+        "  let sSum = floor(repeat.x * st.x) + floor(repeat.y * st.y);\n" +
+        "  let b = sSum - 2.0 * floor(sSum * 0.5);\n" +
+        "  let sw = fract(repeat.x * st.x);\n" +
+        "  let scaledWidth = abs(sw - floor(sw + 0.5));\n" +
+        "  let sh = fract(repeat.y * st.y);\n" +
+        "  let scaledHeight = abs(sh - floor(sh + 0.5));\n" +
+        "  let value = min(scaledWidth, scaledHeight);\n" +
+        "  let currentColor = mix(lightColor, darkColor, b);\n" +
+        "  var col = czm_antialias(lightColor, darkColor, currentColor, value, 0.03);\n" +
+        "  col = czm_gammaCorrect4(col);\n" +
+        "  material.diffuse = col.rgb;\n" +
+        "  material.alpha = col.a;\n" +
+        "  return material;\n" +
+        "}\n",
+    },
   },
   translucent: function (material) {
     const uniforms = material.uniforms;
@@ -1026,6 +1129,18 @@ Material._materialCache.addMaterial(Material.DotType, {
       repeat: new Cartesian2(5.0, 5.0),
     },
     source: DotMaterial,
+    wgsl: {
+      source:
+        "fn czm_getMaterial(materialInput: czm_MaterialInput) -> czm_Material {\n" +
+        "  var material: czm_Material = czm_getDefaultMaterial(materialInput);\n" +
+        "  let b = smoothstep(0.3, 0.32, length(fract(repeat * materialInput.st) - vec2<f32>(0.5)));\n" +
+        "  var col = mix(lightColor, darkColor, b);\n" +
+        "  col = czm_gammaCorrect4(col);\n" +
+        "  material.diffuse = col.rgb;\n" +
+        "  material.alpha = col.a;\n" +
+        "  return material;\n" +
+        "}\n",
+    },
   },
   translucent: function (material) {
     const uniforms = material.uniforms;
@@ -1054,6 +1169,27 @@ Material._materialCache.addMaterial(Material.WaterType, {
       fadeFactor: 1.0,
     },
     source: WaterMaterial,
+    wgsl: {
+      source:
+        "fn czm_getMaterial(materialInput: czm_MaterialInput) -> czm_Material {\n" +
+        "  var material: czm_Material = czm_getDefaultMaterial(materialInput);\n" +
+        "  let time = czm_frameNumber * animationSpeed;\n" +
+        "  let fade = max(1.0, (length(materialInput.positionToEyeEC) / 10000000000.0) * frequency * fadeFactor);\n" +
+        "  let specularMapValue = textureSample(specularMap, specularMapSampler, materialInput.st).r;\n" +
+        "  let noise = czm_getWaterNoise(normalMap, normalMapSampler, materialInput.st * frequency, time, 0.0);\n" +
+        "  var normalTangentSpace = noise.xyz * vec3<f32>(1.0, 1.0, 1.0 / max(amplitude, 1.0e-5));\n" +
+        "  normalTangentSpace = vec3<f32>(normalTangentSpace.xy / fade, normalTangentSpace.z);\n" +
+        "  normalTangentSpace = mix(vec3<f32>(0.0, 0.0, 50.0), normalTangentSpace, specularMapValue);\n" +
+        "  normalTangentSpace = normalize(normalTangentSpace);\n" +
+        "  let tsPerturbationRatio = clamp(dot(normalTangentSpace, vec3<f32>(0.0, 0.0, 1.0)), 0.0, 1.0);\n" +
+        "  material.alpha = mix(blendColor.a, baseWaterColor.a, specularMapValue) * specularMapValue;\n" +
+        "  material.diffuse = mix(blendColor.rgb, baseWaterColor.rgb, specularMapValue) + vec3<f32>(0.1 * tsPerturbationRatio);\n" +
+        "  material.normal = normalize(materialInput.tangentToEyeMatrix * normalTangentSpace);\n" +
+        "  material.specular = specularIntensity;\n" +
+        "  material.shininess = 10.0;\n" +
+        "  return material;\n" +
+        "}\n",
+    },
   },
   translucent: function (material) {
     const uniforms = material.uniforms;
@@ -1078,6 +1214,20 @@ Material._materialCache.addMaterial(Material.RimLightingType, {
       width: 0.3,
     },
     source: RimLightingMaterial,
+    wgsl: {
+      source:
+        "fn czm_getMaterial(materialInput: czm_MaterialInput) -> czm_Material {\n" +
+        "  var material: czm_Material = czm_getDefaultMaterial(materialInput);\n" +
+        "  let d = 1.0 - dot(materialInput.normalEC, normalize(materialInput.positionToEyeEC));\n" +
+        "  let s = smoothstep(1.0 - max(width, 1.0e-4), 1.0, d);\n" +
+        "  let outColor = czm_gammaCorrect4(color);\n" +
+        "  let outRimColor = czm_gammaCorrect4(rimColor);\n" +
+        "  material.diffuse = outColor.rgb;\n" +
+        "  material.emission = outRimColor.rgb * s;\n" +
+        "  material.alpha = mix(outColor.a, outRimColor.a, s);\n" +
+        "  return material;\n" +
+        "}\n",
+    },
   },
   translucent: function (material) {
     const uniforms = material.uniforms;
@@ -1106,6 +1256,31 @@ Material._materialCache.addMaterial(Material.FadeType, {
       time: new Cartesian2(0.5, 0.5),
     },
     source: FadeMaterial,
+    wgsl: {
+      source:
+        "fn czm_getTime(t: f32, coord: f32, maxDist: f32, isRepeat: f32) -> f32 {\n" +
+        "  let scalar = 1.0 / max(maxDist, 1.0e-5);\n" +
+        "  var q = abs(t - coord) * scalar;\n" +
+        "  if (isRepeat > 0.5) {\n" +
+        "    let r = abs(t - (coord + 1.0)) * scalar;\n" +
+        "    let s = abs(t - (coord - 1.0)) * scalar;\n" +
+        "    q = min(min(r, s), q);\n" +
+        "  }\n" +
+        "  return clamp(q, 0.0, 1.0);\n" +
+        "}\n" +
+        "fn czm_getMaterial(materialInput: czm_MaterialInput) -> czm_Material {\n" +
+        "  var material: czm_Material = czm_getDefaultMaterial(materialInput);\n" +
+        "  let st = materialInput.st;\n" +
+        "  let s = czm_getTime(time.x, st.x, maximumDistance, repeat) * fadeDirection.x;\n" +
+        "  let t = czm_getTime(time.y, st.y, maximumDistance, repeat) * fadeDirection.y;\n" +
+        "  let u = length(vec2<f32>(s, t));\n" +
+        "  var col = mix(fadeInColor, fadeOutColor, u);\n" +
+        "  col = czm_gammaCorrect4(col);\n" +
+        "  material.emission = col.rgb;\n" +
+        "  material.alpha = col.a;\n" +
+        "  return material;\n" +
+        "}\n",
+    },
   },
   translucent: function (material) {
     const uniforms = material.uniforms;

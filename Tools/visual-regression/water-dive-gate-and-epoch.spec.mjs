@@ -93,6 +93,8 @@ function loadDiveBundle({ mutate, overrides = [], label = "live" } = {}) {
     source: `${source}\nexport { GlobeWater };\nexport * from "./GlobeWaterDiveGate.js";\n`,
     real: [
       "GlobeWater",
+      "WaterRegionCollection",
+      "OctreeNode",
       "GlobeWaterDiveGate",
       "GlobeWaterOcean",
       "CelestialWaterReflection",
@@ -1166,6 +1168,10 @@ function loadWcpBundle(overrides = []) {
       'export * from "./WaterClassificationProvider.js"; export { default as LakeWaterClassificationProvider } from "./WaterClassificationProvider.js";',
     real: [
       "WaterClassificationProvider.ts",
+      "LakeWaterClassificationProvider.ts",
+      "RiverWaterClassificationProvider.ts",
+      "PMTilesWaterAndBathymetryProvider.ts",
+      "CloudTiledWaterAndBathymetryProvider.ts",
       "GlobalCoastlineWaterClassificationProvider.ts",
       "GlobalCoastlineAntimeridian.ts",
       "BathymetryTensorMap.ts",
@@ -1173,6 +1179,10 @@ function loadWcpBundle(overrides = []) {
     ],
     preseed: [
       path.join(SCENE_DIR, "WaterClassificationProvider.ts"),
+      path.join(SCENE_DIR, "LakeWaterClassificationProvider.ts"),
+      path.join(SCENE_DIR, "RiverWaterClassificationProvider.ts"),
+      path.join(SCENE_DIR, "PMTilesWaterAndBathymetryProvider.ts"),
+      path.join(SCENE_DIR, "CloudTiledWaterAndBathymetryProvider.ts"),
       path.join(SCENE_DIR, "BathymetryTensorMap.ts"),
       path.join(SCENE_DIR, "Weather/WeatherMapSeam.ts"),
     ],

@@ -356,11 +356,18 @@ export class CloudSpatialProxyRootBridge {
   private pipelinePending = false;
   error: unknown;
   cleanupError: unknown;
+  private readonly context: CloudSpatialProxyBridgeContext;
+  private readonly retire: CloudResourceRetire;
+  private readonly loader: () => Promise<Modules>;
   constructor(
-    private readonly context: CloudSpatialProxyBridgeContext,
-    private readonly retire: CloudResourceRetire,
-    private readonly loader: () => Promise<Modules> = loadModules,
-  ) {}
+    context: CloudSpatialProxyBridgeContext,
+    retire: CloudResourceRetire,
+    loader: () => Promise<Modules> = loadModules,
+  ) {
+    this.context = context;
+    this.retire = retire;
+    this.loader = loader;
+  }
   get needsFrame(): boolean {
     return (
       !this.disposed &&

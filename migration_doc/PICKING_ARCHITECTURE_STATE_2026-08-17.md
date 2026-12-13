@@ -45,15 +45,15 @@ available validity policy is bit-exact identity.
 
 ### 2.1 Public API surface
 
-| API | Sync/async | WebGL | WebGPU | Product consumers |
-|---|---|---|---|---|
-| `Scene.pick` | sync | renders an offscreen mini-frame, blocking `gl.readPixels` | serves from cached readback only if provenance matches exactly; else `undefined` | `Viewer.js:238` (click selection) |
-| `Scene.pickAsync` | async | wraps sync | own staging buffer + own `mapAsync`; exact by construction | **none** |
-| `Scene.pickHoverAsync` | async | wraps | + prewarm-on-intent, two-slot latest-wins coalescer (`Picking.js:136-175`) | **none** |
-| `Scene.pickPreciseAsync` | async | wraps | geometrically-closest translucent semantics | **none** |
-| `Scene.drillPick` / `drillPickAsync` | both | supported | `Picking.js:919` carries a Scene-layer `isWebGPU` branch emitting a stale-results warning | inspectors |
-| `Scene.pickPosition` | sync | depth read | `PickDepth` serves ±4 px / ≤4 frames stale | measurement, camera |
-| `pickFromRay` / `sampleHeight` / `clampToHeight` | both | offscreen render + readback | same; **not** CPU-side | terrain following, clamping |
+| API                                              | Sync/async | WebGL                                                     | WebGPU                                                                                    | Product consumers                 |
+| ------------------------------------------------ | ---------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------- | --------------------------------- |
+| `Scene.pick`                                     | sync       | renders an offscreen mini-frame, blocking `gl.readPixels` | serves from cached readback only if provenance matches exactly; else `undefined`          | `Viewer.js:238` (click selection) |
+| `Scene.pickAsync`                                | async      | wraps sync                                                | own staging buffer + own `mapAsync`; exact by construction                                | **none**                          |
+| `Scene.pickHoverAsync`                           | async      | wraps                                                     | + prewarm-on-intent, two-slot latest-wins coalescer (`Picking.js:136-175`)                | **none**                          |
+| `Scene.pickPreciseAsync`                         | async      | wraps                                                     | geometrically-closest translucent semantics                                               | **none**                          |
+| `Scene.drillPick` / `drillPickAsync`             | both       | supported                                                 | `Picking.js:919` carries a Scene-layer `isWebGPU` branch emitting a stale-results warning | inspectors                        |
+| `Scene.pickPosition`                             | sync       | depth read                                                | `PickDepth` serves ±4 px / ≤4 frames stale                                                | measurement, camera               |
+| `pickFromRay` / `sampleHeight` / `clampToHeight` | both       | offscreen render + readback                               | same; **not** CPU-side                                                                    | terrain following, clamping       |
 
 **Four public async pick APIs are shipped and have zero product consumers.**
 [`Viewer.js:238`](../packages/widgets/Source/Viewer/Viewer.js#L238) still calls synchronous
@@ -70,25 +70,25 @@ A joined string supports only `===`. **A string has no neighbourhood**, so no to
 staleness measure of any kind is expressible on the current type. This is why the gate is
 all-or-nothing rather than merely strict.
 
-There **is** a working warm path: with provenance equal, a cursor that moved *within* the previous
+There **is** a working warm path: with provenance equal, a cursor that moved _within_ the previous
 readback's region still decodes. Same-view-different-pixel is served synchronously today.
 
 ### 2.3 The gate is simultaneously over-strict and under-strict
 
 The ordinary object-pick call site passes **no owner**
-([`Picking.js:1411`](../packages/engine/Source/Scene/Picking.js#L1411)). A primitive that *moves*
-under a *static* camera therefore mints identical provenance and **is served stale bytes**.
+([`Picking.js:1411`](../packages/engine/Source/Scene/Picking.js#L1411)). A primitive that _moves_
+under a _static_ camera therefore mints identical provenance and **is served stale bytes**.
 
 That is a wrong-pick class the strict gate does not close, while it refuses the benign
 camera-motion case. This is a live correctness defect, not a UX gap.
 
 ### 2.4 Three subsystems, three incompatible staleness policies
 
-| Subsystem | Policy | Source |
-|---|---|---|
-| Object pick | exact provenance identity | `WebGPUPickFramebuffer.ts:629` |
-| Pick depth | ±4 px, ≤4 rendered frames | `PickDepth.js:23,29,205-231` |
-| Snapping | 8 queries, 8 scene frames, 2 px | `WebGPUSnapFramebuffer.ts:160-166` |
+| Subsystem   | Policy                          | Source                             |
+| ----------- | ------------------------------- | ---------------------------------- |
+| Object pick | exact provenance identity       | `WebGPUPickFramebuffer.ts:629`     |
+| Pick depth  | ±4 px, ≤4 rendered frames       | `PickDepth.js:23,29,205-231`       |
+| Snapping    | 8 queries, 8 scene frames, 2 px | `WebGPUSnapFramebuffer.ts:160-166` |
 
 Consequence: during motion `scene.pickPosition` returns a depth from an unrecorded camera pose while
 `scene.pick` at the **same pixel in the same frame** returns nothing. The looser API is the one whose
@@ -111,8 +111,8 @@ done until something asserts it. See `PICK_DURING_MOTION_INVESTIGATION_2026-08-1
 the ordinary path.
 
 **P-4 · Pick is hostage to colour-pipeline compile (HIGH — the dominant cost).**
-[`WebGPUGlobeSurfaceRenderer.ts:1518`](../packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts#L1518)
-and [`WebGPUModelRenderer.ts:2121-2129`](../packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts#L2121-L2129)
+[`WebGPUGlobeSurfaceRenderer.ts:588`](../packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts#L588)
+and [`WebGPUModelPrimitiveColorAndPick.ts:257-263`](../packages/engine/Source/Renderer/WebGPU/WebGPUModelPrimitiveColorAndPick.ts#L257-L263)
 both `continue` on a null **colour** pipeline, deleting the **pick** command alongside it (as of this snapshot: since Batch 1338, `73f85cde46`, the model gate keeps a demanded pick). Pick then
 inherits a `createRenderPipelineAsync` compile measured at **2674 ms / 44 frames** cold
 (`DEFERRED_WORK.md:12675`) versus WebGL's 771 ms / 13 frames — even though **every pick pipeline in
@@ -140,7 +140,7 @@ code, which `CLAUDE.md` §2 forbids outside `Renderer/`.
 `c12-29-s5-custom-ellipsoid-gate.mjs:123` sets `maximumPickWarmupAttempts: 8` with up to
 `maximumPickPumpFrames: 60` per attempt — **a budget of up to 480 rendered frames to answer one
 pick** — and accepts `resultKind === "undefined"` for the first seven (`:3559-3565`). It bought that
-loop by *deleting* the instrumentation proving the pick routed through the terrain provider's pick
+loop by _deleting_ the instrumentation proving the pick routed through the terrain provider's pick
 seam (commit `034c7f74d0`, ledgered at `SOL_WEEK_AUDIT_2026-08-14.md:69`). A second retry loop of the
 same shape exists at `probe-depth-plane-horizon-oracle.mjs:430` (120 attempts).
 
@@ -191,7 +191,7 @@ These were believed during this session's investigation and are **wrong**:
    camera along the ray and reads it back
    ([`PickingRayIntersection.js:373-470`](../packages/engine/Source/Scene/PickingRayIntersection.js#L373-L470)).
    It carries the identical WebGPU readback constraint. It is **not** a synchronous escape hatch. A
-   true CPU picker would have to be *built* (CPU-resident geometry + BVH), not exposed.
+   true CPU picker would have to be _built_ (CPU-resident geometry + BVH), not exposed.
 2. **Lazy pick demand is not why a first pick fails.** The C11-196 artifact shows the **first**
    `pickAsync` returning `Cesium3DTileFeature` 28 with 1 generic + 30 dense IDs + 1 lookup texture +
    1 pick pipeline all realized inside that same call.
@@ -209,7 +209,7 @@ These were believed during this session's investigation and are **wrong**:
    (`PickFramebuffer.js:57`). WebGPU cannot reproduce render-then-read-in-one-task —
    `WebGPUContext.readPixels` is a `null`-returning shim that says so (`WebGPUContext.ts:4090-4101`).
 6. **Priming the readback cache is already-ruled harmful.** `DEFERRED_WORK.md:4759` records that
-   priming at init makes the first user pick return *the primed location's* object rather than the
+   priming at init makes the first user pick return _the primed location's_ object rather than the
    clicked location's — a wrong answer, worse than `undefined`.
 
 ---
@@ -236,16 +236,16 @@ callers to paper over invalidation bugs instead of reporting them.
 
 ### 7.2 Proposed API surface
 
-| Addition | Home | WebGL | WebGPU |
-|---|---|---|---|
-| `getPickReadiness(): PickReadiness` | `GraphicsContext` (abstract base) | `{kind:"ready"}` always | `preparing` while pick pipelines are inflight, the globe pick ID is unminted, or no render frame has selected tiles |
-| `preparePick(): Promise<PickReadiness>` | `GraphicsContext`, mirroring `getFeatureRendererAsync` | resolves immediately | kicks `WebGPURenderPipelineCache.warm()` at background priority; prewarms **capability only** |
-| `Scene.pickReady` + `pickReadyEvent` | `Scene`, delegating — the shape of `Scene.pickPositionSupported` | `true`; event fires once | fires when capability is realized |
-| `Scene.lastPickInfo` | `Scene`, **sidecar** so `pick()` stays byte-identical | always `{source:"fresh", ageFrames:0}` | `cached` / `declined` + reason / `cold`; `pickAsync` always `fresh` |
-| `PickViewProvenance` (flat struct) | replaces the joined string in `Picking.js` | constructed and ignored | enables a computable pose delta and reprojection error |
-| `PickCacheValidity` shared module | one home under `Renderer/` | not consulted | the six-condition serve rule |
-| `FeatureRendererKey.PICK` + `AsyncResourceKind "pick-pipeline"` | both add-only registries | `unsupported` | separates "is pick cooking" from "is anything cooking" |
-| Widened sync capture aperture (3×3 → 33×33) | internal to `WebGPUPickFramebuffer` | no change | ~4 KB `copyTextureToBuffer` instead of 36 bytes |
+| Addition                                                        | Home                                                             | WebGL                                  | WebGPU                                                                                                              |
+| --------------------------------------------------------------- | ---------------------------------------------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `getPickReadiness(): PickReadiness`                             | `GraphicsContext` (abstract base)                                | `{kind:"ready"}` always                | `preparing` while pick pipelines are inflight, the globe pick ID is unminted, or no render frame has selected tiles |
+| `preparePick(): Promise<PickReadiness>`                         | `GraphicsContext`, mirroring `getFeatureRendererAsync`           | resolves immediately                   | kicks `WebGPURenderPipelineCache.warm()` at background priority; prewarms **capability only**                       |
+| `Scene.pickReady` + `pickReadyEvent`                            | `Scene`, delegating — the shape of `Scene.pickPositionSupported` | `true`; event fires once               | fires when capability is realized                                                                                   |
+| `Scene.lastPickInfo`                                            | `Scene`, **sidecar** so `pick()` stays byte-identical            | always `{source:"fresh", ageFrames:0}` | `cached` / `declined` + reason / `cold`; `pickAsync` always `fresh`                                                 |
+| `PickViewProvenance` (flat struct)                              | replaces the joined string in `Picking.js`                       | constructed and ignored                | enables a computable pose delta and reprojection error                                                              |
+| `PickCacheValidity` shared module                               | one home under `Renderer/`                                       | not consulted                          | the six-condition serve rule                                                                                        |
+| `FeatureRendererKey.PICK` + `AsyncResourceKind "pick-pipeline"` | both add-only registries                                         | `unsupported`                          | separates "is pick cooking" from "is anything cooking"                                                              |
+| Widened sync capture aperture (3×3 → 33×33)                     | internal to `WebGPUPickFramebuffer`                              | no change                              | ~4 KB `copyTextureToBuffer` instead of 36 bytes                                                                     |
 
 **`Scene.pick()` keeps its exact contract forever**, implemented as a zero-staleness-budget
 projection of the richer call. One code path, no drift, and stale data is only ever delivered to a
@@ -289,11 +289,11 @@ that is what happened.
 The picking APIs gain **one parameter with three options** — a cache-control policy, in the same
 shape HTTP settled on (`must-revalidate` / `only-if-cached` / default):
 
-| Request | Meaning | WebGPU | WebGL |
-|---|---|---|---|
-| `latest` | force a fresh pick; create or refresh the cache | **inherently async** — `mapAsync` cannot resolve in the same task | already synchronous and exact |
-| `available` | return whatever exists now, however stale | synchronous; may return cached *N* frames old, or report cold | always fresh by construction |
-| `auto` | the engine chooses the best strategy | serve if the plateau proof holds, else issue a fresh pick, else report cold | always fresh |
+| Request     | Meaning                                         | WebGPU                                                                      | WebGL                         |
+| ----------- | ----------------------------------------------- | --------------------------------------------------------------------------- | ----------------------------- |
+| `latest`    | force a fresh pick; create or refresh the cache | **inherently async** — `mapAsync` cannot resolve in the same task           | already synchronous and exact |
+| `available` | return whatever exists now, however stale       | synchronous; may return cached _N_ frames old, or report cold               | always fresh by construction  |
+| `auto`      | the engine chooses the best strategy            | serve if the plateau proof holds, else issue a fresh pick, else report cold | always fresh                  |
 
 **Request and response vocabularies are deliberately different** — what you asked for versus what you
 got:
@@ -311,13 +311,13 @@ boundary that amendment draws:
 
 > **Proof required when the ENGINE decides. Disclosure required when the CALLER decides.**
 
-FAR-107 forbids *substitution* — the engine silently handing back stale data as though it were
+FAR-107 forbids _substitution_ — the engine silently handing back stale data as though it were
 current. A caller that explicitly requests `available` and receives
 `{ object, freshness: "cached", ageFrames: 7 }` is not being substituted to: it asked, and it was
 told exactly what it got. That is the "documented, feature-detectable" shape FAR-107 itself demands.
 
 Consequently **`available` does not require the plateau proof.** The plateau is what licenses `auto`
-to serve *without being asked*. `available` is licensed by disclosure instead.
+to serve _without being asked_. `available` is licensed by disclosure instead.
 
 #### The one impossible combination
 
@@ -349,7 +349,7 @@ freshness contract for GPU-readback paths.
 callers get a proof-carrying result during camera motion where they previously got `undefined`, with
 no code change on their part — which is the fix for LD-01 and LD-02, the flagship-widget defects in
 §9.1. Because the plateau proof guarantees the served answer is identical to what a fresh pick would
-return, no caller can observe a *wrong* result; they observe *fewer* `undefined`s.
+return, no caller can observe a _wrong_ result; they observe _fewer_ `undefined`s.
 
 The residual risk, stated rather than hidden: a caller that today treats `undefined`-during-motion as
 a signal ("the user is dragging, ignore this pick") would see a behaviour change. That pattern is
@@ -363,16 +363,16 @@ the old strictness ask for it explicitly.
 Each stage is independently landable and **names the assertion that guards it** — the pick tolerance
 was silently repealed precisely because nothing failed when it was removed.
 
-| Stage | Work | Effort | Guard |
-|---|---|---|---|
-| **S0** Instrument first | counters on `WebGPUPickFramebuffer` (it has none), a `pick` section in `getDebugSnapshot()`, `CesiumDebug.pick()`, correct the false `DEBUGGING_GUIDE.md:2106` claim | S | spec asserts the counters move |
-| **S1** Consume shipped async APIs | repoint `Viewer.js:238` to `pickAsync` with a request sequence; inspectors' hover to `pickHoverAsync` | S | spec asserts latest-wins ordering |
-| **S2** Readiness capability | `getPickReadiness`/`preparePick` on `GraphicsContext`; `Scene.pickReady`/`pickReadyEvent`; add-only registry entries; hoist the `Globe.beginFrame` pick-ID block | M | spec asserts WebGL answers `ready` and WebGPU transitions |
-| **S3** Decouple pick from colour | restructure the two `continue`s (P-4) | M | spec asserts a pick command exists while the colour pipeline is inflight |
-| **S4** Structured provenance + aperture | flat `PickViewProvenance`, owner term on the ordinary path, widened capture; **no policy change** | M | A/B: served results byte-identical |
-| **S5** The validity predicate | six conditions; populate `lastPickInfo` on both backends | L | negative control: a mutated predicate must serve a wrong ID and the test must catch it |
-| **S6** Reconcile the three policies | one shared `PickCacheValidity` | M | spec asserts `pick` and `pickPosition` agree on answerability |
-| **S7** Retire the retry loop | attempts 8 → 1 behind `await preparePickAsync()`; **restore the deleted `updateForPick` route proof** | S | the gate goes green on both backends at attempts=1 |
+| Stage                                   | Work                                                                                                                                                                 | Effort | Guard                                                                                  |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | -------------------------------------------------------------------------------------- |
+| **S0** Instrument first                 | counters on `WebGPUPickFramebuffer` (it has none), a `pick` section in `getDebugSnapshot()`, `CesiumDebug.pick()`, correct the false `DEBUGGING_GUIDE.md:2106` claim | S      | spec asserts the counters move                                                         |
+| **S1** Consume shipped async APIs       | repoint `Viewer.js:238` to `pickAsync` with a request sequence; inspectors' hover to `pickHoverAsync`                                                                | S      | spec asserts latest-wins ordering                                                      |
+| **S2** Readiness capability             | `getPickReadiness`/`preparePick` on `GraphicsContext`; `Scene.pickReady`/`pickReadyEvent`; add-only registry entries; hoist the `Globe.beginFrame` pick-ID block     | M      | spec asserts WebGL answers `ready` and WebGPU transitions                              |
+| **S3** Decouple pick from colour        | restructure the two `continue`s (P-4)                                                                                                                                | M      | spec asserts a pick command exists while the colour pipeline is inflight               |
+| **S4** Structured provenance + aperture | flat `PickViewProvenance`, owner term on the ordinary path, widened capture; **no policy change**                                                                    | M      | A/B: served results byte-identical                                                     |
+| **S5** The validity predicate           | six conditions; populate `lastPickInfo` on both backends                                                                                                             | L      | negative control: a mutated predicate must serve a wrong ID and the test must catch it |
+| **S6** Reconcile the three policies     | one shared `PickCacheValidity`                                                                                                                                       | M      | spec asserts `pick` and `pickPosition` agree on answerability                          |
+| **S7** Retire the retry loop            | attempts 8 → 1 behind `await preparePickAsync()`; **restore the deleted `updateForPick` route proof**                                                                | S      | the gate goes green on both backends at attempts=1                                     |
 
 **S1 and S3 are the high-value early moves.** S1 fixes the user-visible symptom — a click during
 camera inertia selecting nothing — at effort S with zero engine-semantics risk. S3 removes the
@@ -390,43 +390,43 @@ worktree (~138 uncommitted paths), not the last landed commit.
 
 **The framing that matters most.** The empty-during-motion decline is a **ratified fail-closed
 design** with a unit guard spec (`webgpu-pick-center-identity.spec.mjs:402-478`: bytes rendered under
-a different provenance must not leak). *The defect is never the decline. It is every consumer that
-reads the decline as absence.* Any fix must preserve the gate — and consequently **most of what
+a different provenance must not leak). _The defect is never the decline. It is every consumer that
+reads the decline as absence._ Any fix must preserve the gate — and consequently **most of what
 follows is fixable today, without the new readiness API.**
 
 ### 9.1 Live defects
 
-| ID | Severity | Site | Defect | Blocked on new API? |
-|---|---|---|---|---|
-| LD-01 | **CRITICAL** | `Viewer.js:1164` | Sync pick assigned straight to `selectedEntity`. A click during post-drag inertia, a `flyTo`, or while tracking **silently deselects** — SelectionIndicator plays its depart animation and the InfoBox closes on an entity the user never clicked away from. | no |
-| LD-02 | **CRITICAL** | `Viewer.js:1158-1160` | Double-click clears `trackedEntity` on an unanswered pick. **Tracking guarantees camera motion**, which guarantees the decline — so double-clicking the entity you are tracking *stops tracking*. The failure is the feature's default condition, not an edge case. | no |
-| LD-03 | **CRITICAL** | `Picking.js:1326`, `:1287` | `clampToHeightMostDetailed`/`sampleHeightMostDetailed` are structurally 100% broken on WebGPU (offscreen `PickDepth` never receives `update()`), the promise **resolves successfully** so no catch fires, and `Picking` writes `undefined` back **into the caller's own array**. | no |
-| LD-04 | **CRITICAL** | `PickingRayHelpers.js:230` | `pickFramebuffer.begin` called with two arguments, so provenance is `undefined` for **every** ray; the offscreen viewport is a fixed 1×1, so all rays mint byte-identical regions and the exact-match fast path can return **the previous ray's object**. The one place a WebGPU pick returns a confidently *wrong* answer. | no |
-| LD-05 | **CRITICAL** | `Scene.js:5596-5599` | The published `clampToHeight` `@example` is `entity.position = viewer.scene.clampToHeight(position);` — unguarded. **This ships in the public API docs** and is the most-copied usage in existence. | no |
-| LD-06 | HIGH | `Scene.js:1893`, `:1914`; `PickingRayHelpers.js:203-213` | Both the capability JSDoc and the engine's own runtime warning steer developers onto the `*MostDetailed` variants that LD-03 shows are 100% broken. The two places a developer looks both point at the broken path. | no |
-| LD-07 | HIGH | `Picking.js:679-685` | `_pickPositionCache` uses `Object.hasOwn`, so a stored `undefined` is a cache **hit**, and nothing on the path calls `requestRender`. Under `requestRenderMode` a pixel that goes cold once is **latched forever**. | no |
-| LD-08 | HIGH | `Picking.js:1180-1252` | `_reconstructHeightSurfaceWebGPU` substitutes a **camera-ray** sample for the documented **geodetic-normal** sample. They coincide only at nadir; error grows as `h·tan(obliquity)` — ~1 km at 45° over 1 km relief. `clampToHeight` returns a point at a *different lon/lat* than requested. No JSDoc caveat. | no |
-| LD-09 | HIGH | `Picking.js:918-929` | The "drillPick unreliable on WebGPU" warning is **pragma-stripped from release builds** *and* branches on `isWebGPU` rather than a capability — the only backend-identity branch in the Scene pick path, violating Core Principle 2. Production apps get duplicates or an empty array with no signal. | no |
-| LD-10 | HIGH | `3d-tiles-feature-picking/main.js:129` **+8 clones** | The canonical hover template clears the highlight *before* picking and returns on `undefined`, so "could not determine" executes as "nothing is there". The highlight strobes during exactly the interaction users perform most. | no |
-| LD-12 | HIGH | `Scene.js:1881` | `pickPositionSupported` returns true on WebGPU in **2D, Columbus View and orthographic**, where `useLogDepth` is false and the reconstruction returns `undefined` **permanently**. Every consumer following the documented `if (scene.pickPositionSupported)` idiom reads "nothing there" at every pixel, silently. | no |
-| LD-13 | HIGH | `CameraHelpers.js:246-262` | Orthographic frustum width falls back to `camera.positionCartographic.height` when depth is unanswerable — substituting an answer, and a wrong one. Zoom feels wrong-scaled on WebGPU, permanently, in globe-less ortho scenes. | partial |
-| LD-14 | HIGH | `ImageryLayerCollection.js:378-390` | Falls back to `pickFromRay` and reads a missing position as "the ray does not intersect" — which on WebGPU is structurally always true. Globe-less WebGPU scenes silently return "no features" for every GetFeatureInfo click, and the Viewer routes every unresolved click here. | no |
-| LD-15 | HIGH | `client-side-snapping-dev/main.js:105-143` | A **measurement** tool whose cascade ends at `camera.pickEllipsoid`, which always succeeds with a **sea-level** point, plus `position ?? Cartesian3.ZERO`. A building-height measurement silently reports against the ellipsoid; the ZERO branch plants a point at the centre of the Earth. | partial |
-| LD-16 | HIGH | `Picking.js:1666` | The ordinary object pick passes **no owner** and `_readbackRegionsEqual` carries **no frame-age term** — simultaneously the strictest path on view and the loosest on age. A primitive moving under a static camera is served arbitrarily stale bytes. The metadata path 200 lines away already has both. | no |
-| LD-17 | MEDIUM | `PickDepth.js:210-227` | Sync depth cache is ±4 px / ≤4 frames with **no view provenance**, then reconstructed against the *current* frustum. Zoom anchor and tilt pivot drift against the cursor during fast motion. Separately, one shared instance means N height queries in a frame arm exactly **one** readback. | no |
-| LD-18 | MEDIUM | `clamp-to-3d-model/main.js:55-66` | `sampleHeight` inside a per-frame `CallbackProperty` under `trackedEntity` (continuous motion), with `cartographic.height = 0.0` on failure — converting "undetermined" into a measurement of exactly zero. | no |
-| LD-19 | MEDIUM | `Cesium3DTilesInspectorViewModel.js:403-434` | Default-on hover pick clears Feature/Tile panels on an unresolved result; both inspectors clear their one-shot pick mode **unconditionally**, so "Pick Tileset" pops back out with nothing selected. | no |
-| LD-20 | MEDIUM | `SSCCModeHandlers.js:776-821` | Three gesture consumers latch on an unanswered pick: `spin3D` sets `_looking=true` for the **whole drag**; `translateCV` re-picks a moving drag-plane origin so pan gain varies with drag speed; and the four new controllers' JSDoc examples tell users to override `pickWorldPosition` with `scene.pickPosition`, freezing orbit/tilt mid-drag. | no |
+| ID    | Severity     | Site                                                     | Defect                                                                                                                                                                                                                                                                                                                                            | Blocked on new API? |
+| ----- | ------------ | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| LD-01 | **CRITICAL** | `Viewer.js:1164`                                         | Sync pick assigned straight to `selectedEntity`. A click during post-drag inertia, a `flyTo`, or while tracking **silently deselects** — SelectionIndicator plays its depart animation and the InfoBox closes on an entity the user never clicked away from.                                                                                      | no                  |
+| LD-02 | **CRITICAL** | `Viewer.js:1158-1160`                                    | Double-click clears `trackedEntity` on an unanswered pick. **Tracking guarantees camera motion**, which guarantees the decline — so double-clicking the entity you are tracking _stops tracking_. The failure is the feature's default condition, not an edge case.                                                                               | no                  |
+| LD-03 | **CRITICAL** | `Picking.js:1326`, `:1287`                               | `clampToHeightMostDetailed`/`sampleHeightMostDetailed` are structurally 100% broken on WebGPU (offscreen `PickDepth` never receives `update()`), the promise **resolves successfully** so no catch fires, and `Picking` writes `undefined` back **into the caller's own array**.                                                                  | no                  |
+| LD-04 | **CRITICAL** | `PickingRayHelpers.js:230`                               | `pickFramebuffer.begin` called with two arguments, so provenance is `undefined` for **every** ray; the offscreen viewport is a fixed 1×1, so all rays mint byte-identical regions and the exact-match fast path can return **the previous ray's object**. The one place a WebGPU pick returns a confidently _wrong_ answer.                       | no                  |
+| LD-05 | **CRITICAL** | `Scene.js:5596-5599`                                     | The published `clampToHeight` `@example` is `entity.position = viewer.scene.clampToHeight(position);` — unguarded. **This ships in the public API docs** and is the most-copied usage in existence.                                                                                                                                               | no                  |
+| LD-06 | HIGH         | `Scene.js:1893`, `:1914`; `PickingRayHelpers.js:203-213` | Both the capability JSDoc and the engine's own runtime warning steer developers onto the `*MostDetailed` variants that LD-03 shows are 100% broken. The two places a developer looks both point at the broken path.                                                                                                                               | no                  |
+| LD-07 | HIGH         | `Picking.js:679-685`                                     | `_pickPositionCache` uses `Object.hasOwn`, so a stored `undefined` is a cache **hit**, and nothing on the path calls `requestRender`. Under `requestRenderMode` a pixel that goes cold once is **latched forever**.                                                                                                                               | no                  |
+| LD-08 | HIGH         | `Picking.js:1180-1252`                                   | `_reconstructHeightSurfaceWebGPU` substitutes a **camera-ray** sample for the documented **geodetic-normal** sample. They coincide only at nadir; error grows as `h·tan(obliquity)` — ~1 km at 45° over 1 km relief. `clampToHeight` returns a point at a _different lon/lat_ than requested. No JSDoc caveat.                                    | no                  |
+| LD-09 | HIGH         | `Picking.js:918-929`                                     | The "drillPick unreliable on WebGPU" warning is **pragma-stripped from release builds** _and_ branches on `isWebGPU` rather than a capability — the only backend-identity branch in the Scene pick path, violating Core Principle 2. Production apps get duplicates or an empty array with no signal.                                             | no                  |
+| LD-10 | HIGH         | `3d-tiles-feature-picking/main.js:129` **+8 clones**     | The canonical hover template clears the highlight _before_ picking and returns on `undefined`, so "could not determine" executes as "nothing is there". The highlight strobes during exactly the interaction users perform most.                                                                                                                  | no                  |
+| LD-12 | HIGH         | `Scene.js:1881`                                          | `pickPositionSupported` returns true on WebGPU in **2D, Columbus View and orthographic**, where `useLogDepth` is false and the reconstruction returns `undefined` **permanently**. Every consumer following the documented `if (scene.pickPositionSupported)` idiom reads "nothing there" at every pixel, silently.                               | no                  |
+| LD-13 | HIGH         | `CameraHelpers.js:246-262`                               | Orthographic frustum width falls back to `camera.positionCartographic.height` when depth is unanswerable — substituting an answer, and a wrong one. Zoom feels wrong-scaled on WebGPU, permanently, in globe-less ortho scenes.                                                                                                                   | partial             |
+| LD-14 | HIGH         | `ImageryLayerCollection.js:378-390`                      | Falls back to `pickFromRay` and reads a missing position as "the ray does not intersect" — which on WebGPU is structurally always true. Globe-less WebGPU scenes silently return "no features" for every GetFeatureInfo click, and the Viewer routes every unresolved click here.                                                                 | no                  |
+| LD-15 | HIGH         | `client-side-snapping-dev/main.js:105-143`               | A **measurement** tool whose cascade ends at `camera.pickEllipsoid`, which always succeeds with a **sea-level** point, plus `position ?? Cartesian3.ZERO`. A building-height measurement silently reports against the ellipsoid; the ZERO branch plants a point at the centre of the Earth.                                                       | partial             |
+| LD-16 | HIGH         | `Picking.js:1666`                                        | The ordinary object pick passes **no owner** and `_readbackRegionsEqual` carries **no frame-age term** — simultaneously the strictest path on view and the loosest on age. A primitive moving under a static camera is served arbitrarily stale bytes. The metadata path 200 lines away already has both.                                         | no                  |
+| LD-17 | MEDIUM       | `PickDepth.js:210-227`                                   | Sync depth cache is ±4 px / ≤4 frames with **no view provenance**, then reconstructed against the _current_ frustum. Zoom anchor and tilt pivot drift against the cursor during fast motion. Separately, one shared instance means N height queries in a frame arm exactly **one** readback.                                                      | no                  |
+| LD-18 | MEDIUM       | `clamp-to-3d-model/main.js:55-66`                        | `sampleHeight` inside a per-frame `CallbackProperty` under `trackedEntity` (continuous motion), with `cartographic.height = 0.0` on failure — converting "undetermined" into a measurement of exactly zero.                                                                                                                                       | no                  |
+| LD-19 | MEDIUM       | `Cesium3DTilesInspectorViewModel.js:403-434`             | Default-on hover pick clears Feature/Tile panels on an unresolved result; both inspectors clear their one-shot pick mode **unconditionally**, so "Pick Tileset" pops back out with nothing selected.                                                                                                                                              | no                  |
+| LD-20 | MEDIUM       | `SSCCModeHandlers.js:776-821`                            | Three gesture consumers latch on an unanswered pick: `spin3D` sets `_looking=true` for the **whole drag**; `translateCV` re-picks a moving drag-plane origin so pan gain varies with drag speed; and the four new controllers' JSDoc examples tell users to override `pickWorldPosition` with `scene.pickPosition`, freezing orbit/tilt mid-drag. | no                  |
 
 ### 9.2 Evidence at risk
 
 **The most alarming finding is not in the code.**
 [`DEFERRED_WORK.md:4759`](DEFERRED_WORK.md) — `NEW-WEBGPU-PICK-COLD-SYNC-STALENESS` — is marked
-**RESOLVED** on the premise that *"the common hover-then-click pattern is already warm by click
-time."* The repo's own banked artifacts falsify it: the moving-pick campaign records WebGL
+**RESOLVED** on the premise that _"the common hover-then-click pattern is already warm by click
+time."_ The repo's own banked artifacts falsify it: the moving-pick campaign records WebGL
 `hitCalls` 9 versus WebGPU `hitCalls` **0** across ~1,108 picks in one leg, 9 versus 5 in another —
 and `telemetryValid` (`performance-campaign-utils.mjs:334-343`) validates eight fields and **never
-checks `hitCalls` at all**. The gate is provenance identity with no age term, so *any* camera motion
+checks `hitCalls` at all**. The gate is provenance identity with no age term, so _any_ camera motion
 invalidates it and hover cannot prime a click during motion.
 
 That closed entry is **the standing licence the probe fleet cites for skipping WebGPU pick
@@ -434,7 +434,7 @@ assertions** (`:4753` waives the bulk billboard/label pick check by name).
 
 Further void or blind evidence:
 
-- `probe-point-pick-webgpu.mjs:179-190` — the *named gate* cited by that RESOLVED entry. Its miss
+- `probe-point-pick-webgpu.mjs:179-190` — the _named gate_ cited by that RESOLVED entry. Its miss
   control samples a different pixel from the warmed one, so an uncovered region is indistinguishable
   from a genuine miss. **The leg that proves the probe is not trivially passing is itself void**, and
   every leg is stationary — precisely the regime the closure rationale assumed.
@@ -446,20 +446,20 @@ Further void or blind evidence:
   fail on it; its only hard assertion is "does not throw".
 - `probe-scheduler-octree-demand.mjs:288-304` — `pickOk: picked !== "ERR"` while the catch sets
   `picked = "ERR:" + message`. **`pickOk` is unconditionally true**; a thrown pick passes silently.
-- `probe-c10-11-ddtd-hitrate.mjs:53-89` — the headline metric *is* a hit rate, and `pickStable()`
+- `probe-c10-11-ddtd-hitrate.mjs:53-89` — the headline metric _is_ a hit rate, and `pickStable()`
   retries 8× then returns the last `undefined`, scored identically to a wrong-primitive pick.
 - **The S5 gate family carries four mutually inconsistent readiness budgets** for the same operation
   (1 attempt / 8 / 6 / 60-non-throwing), and `probe-c12-29-s5-terrain-selection.mjs:4890` records
   `pickResultKind` which its gate lib never reads — so that gate can pass with the pick returning
   `undefined`.
 - `c12-29-s5-multiview-gate.mjs:1443-1449` **cements the LD-04 defect as a pass criterion**
-  (`known-webgpu-no-position-globe` *requires* `position === null`). Fixing pickFromRay turns this
+  (`known-webgpu-no-position-globe` _requires_ `position === null`). Fixing pickFromRay turns this
   gate red, and it will read as a multiview regression rather than policy drift.
 
 ### 9.3 Good patterns — the templates to propagate
 
-1. **`PickDepth.js:107-146` is *the* template**, right for three separate reasons: it branches on
-   `supportsSynchronousReadback` (never `isWebGPU`) and records *why* the `defined()` proxy was wrong;
+1. **`PickDepth.js:107-146` is _the_ template**, right for three separate reasons: it branches on
+   `supportsSynchronousReadback` (never `isWebGPU`) and records _why_ the `defined()` proxy was wrong;
    it **preserves the synchronous return type** across backends (`number|undefined`, "NEVER a
    Promise") so consumers degrade rather than break; and its staleness bound is measured in
    **rendered frames**, so `requestRenderMode` scenes keep a valid cache indefinitely.
@@ -470,14 +470,14 @@ Further void or blind evidence:
 3. **`pickMetadata` and `pickVoxel`** get the sentinel exactly right: metadata refuses to read a cold
    readback as four zero bytes "because zero is a valid encoded value"; voxel puts a **CPU ray-vs-OBB
    gate in front of the GPU pick** and uses an impossible all-255 packing as its no-fragment sentinel.
-4. **`SSCCInputHelpers.js:58-160`** — always computes a CPU globe-ray oracle *alongside* the depth
+4. **`SSCCInputHelpers.js:58-160`** — always computes a CPU globe-ray oracle _alongside_ the depth
    answer and rejects a depth answer that disagrees. **An oracle that does not depend on the readback
    is why zoom-to-cursor still works on WebGPU.**
 5. **`pickHoverAsync`'s two-slot coalescer (`Picking.js:137-268`)** is a complete, spec-asserted
    solution to the out-of-order hazard a naive repoint would create — which is why LD-01/LD-02/LD-10
    are low-risk work rather than an architecture project.
 6. **CPU-resolvable queries are a different family.** `globe.pick`, `camera.pickEllipsoid` and
-   `IntersectionTests` are pure geometry with no readback, so *their* `undefined` genuinely means
+   `IntersectionTests` are pure geometry with no readback, so _their_ `undefined` genuinely means
    absence on both backends. **The new API should formalise this split**: keep the plain `undefined`
    contract for CPU-resolvable queries; reserve the freshness contract for GPU-readback paths.
 
@@ -515,7 +515,7 @@ that stop the fork actively teaching a broken pattern in its published documenta
    "may return only an already-complete result whose entire query/generation identity matches" and
    orders "Delete stale prior-frame/location/property/pass substitution." It has been
    BLOCKED-ON-MAINTAINER since the G1-G10 sweep. The identity-plateau predicate is a
-   *reconciliation* — it keeps "identity must match" by proving the identity is **invariant over the
+   _reconciliation_ — it keeps "identity must match" by proving the identity is **invariant over the
    reprojection uncertainty** rather than by comparing poses. **Does that satisfy FAR-107, or must
    FAR-107 be amended?** This is the single ruling that unblocks the architecture.
 
@@ -533,6 +533,7 @@ that stop the fork actively teaching a broken pattern in its published documenta
    marker; the obligation rests on those two.) The drafted diff therefore lands only after an
    independent non-author reviewer returns GO. Until it lands, **§8/§9 stay unbuilt** and
    `R-2026-08-21-21` continues to hold the eleven amendments provisional until B1-B5 have run.
+
 2. **How wide should the synchronous capture aperture be, and who pays?** 33×33 costs ~4 KB per sync
    pick instead of 36 bytes. Acceptable on a continuous-hover path, or opt-in via a scene option?
 
@@ -542,6 +543,7 @@ that stop the fork actively teaching a broken pattern in its published documenta
    capability: the scene option defaults to `false`, its cost is documented at the option, both
    backends expose the same option, and a backend that cannot honour it says so through the
    readiness union rather than silently narrowing.
+
 3. **What is the hard frame-age cap?** Proposed 2 — tighter than `PickDepth`'s 4 and Snap's 8,
    because pick returns an identity rather than an interpolable scalar. Fixed or tunable? Should S6
    pull `PickDepth` down to match?
@@ -553,6 +555,7 @@ that stop the fork actively teaching a broken pattern in its published documenta
    application's motion profile, which the engine cannot know. `PickDepth`'s window of 4 predates
    this analysis and is not defended by it — bringing it to the same cap is S6's work and is
    **ordered**, not merely permitted.
+
 4. **Imperative or declarative prewarm?** Upstream's idiom is a boolean option
    (`preloadWhenHidden`) plus an Event. Should `Scene.preparePickAsync()` be public, or should the
    public surface be `contextOptions.prewarmPicking: true` + `pickReadyEvent`?
@@ -561,8 +564,9 @@ that stop the fork actively teaching a broken pattern in its published documenta
    `contextOptions.prewarmPicking` plus `pickReadyEvent`. It matches the upstream idiom this item
    itself names, which is the fork's standing tie-breaker on public API shape; a declarative option
    also states an intent the engine may satisfy however it likes, whereas a public
-   `preparePickAsync()` freezes a scheduling decision into the API surface. Whether an *internal*
+   `preparePickAsync()` freezes a scheduling decision into the API surface. Whether an _internal_
    `preparePickAsync` exists is an implementation matter this ruling does not govern.
+
 5. **Globe pick parity.** `Globe.pickable` is honored by WebGPU only (`Globe.js:114-117`), and the
    S5 gate encodes the divergence: `expectedPickKind = renderer === "webgpu" ? "globe" : "undefined"`
    (gate `lib:3526`). Should this work also mint globe pick IDs on WebGL so the backends agree, or is
@@ -578,6 +582,7 @@ that stop the fork actively teaching a broken pattern in its published documenta
    The S5 gate's `expectedPickKind = renderer === "webgpu" ? "globe" : "undefined"` divergence is
    to be retired **when that lands** — until then the gate stays exactly as written, because a gate
    that encodes a divergence must not be edited ahead of the behaviour it encodes.
+
 6. **Does the predicate govern `drillPick`?** Retiring the `isWebGPU` branch at `Picking.js:919`
    (P-7) means drillPick must either adopt the predicate or declare `unsupported` through the
    readiness union.

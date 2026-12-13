@@ -134,9 +134,7 @@ const BUILD_SOURCE_FILES = Object.freeze([
   "packages/engine/Source/Shaders/WebGPU/Environment/CloudTemporalResolve.js",
   "packages/engine/Source/Shaders/WebGPU/Environment/CloudUpscale.js",
   "packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayGenerate.js",
-  "packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayGenerate_f16.js",
   "packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayComposite.js",
-  "packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayComposite_f16.js",
 ]);
 
 const EVIDENCE_FILES = Object.freeze({
@@ -177,14 +175,6 @@ const EVIDENCE_FILES = Object.freeze({
     "packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayComposite.wgsl",
   godRayCompositeGenerated:
     "packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayComposite.js",
-  godRayGenerateF16Source:
-    "packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayGenerate_f16.wgsl",
-  godRayGenerateF16Generated:
-    "packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayGenerate_f16.js",
-  godRayCompositeF16Source:
-    "packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayComposite_f16.wgsl",
-  godRayCompositeF16Generated:
-    "packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayComposite_f16.js",
   cloudDensitySource:
     "packages/engine/Source/Shaders/WebGPU/Environment/CloudDensityDomain.wgsl",
   cloudDensityGenerated:

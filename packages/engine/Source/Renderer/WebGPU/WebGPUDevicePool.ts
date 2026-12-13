@@ -82,7 +82,10 @@
  * @module WebGPUDevicePool
  */
 
-import { markDeviceLost } from "./WebGPUDeviceInvalidationBus.js";
+import {
+  markDeviceDestroyed,
+  markDeviceLost,
+} from "./WebGPUDeviceInvalidationBus.js";
 import { WebGPUFeatureFlags, DESIRED_FEATURES } from "./WebGPUFeatureFlags.js";
 import { RendererInitializationError } from "../RendererType.js";
 
@@ -120,6 +123,13 @@ const ADAPTIVE_LIMIT_CAPS: Readonly<Record<string, number>> = Object.freeze({
   // ceiling costs nothing (it's a cap, not an allocation); the negotiator
   // still requests `min(adapter.maxBufferSize, cap)`.
   maxBufferSize: 2147483648,
+  // Large compute storage bindings (GPU culling, Gaussian splat sorting,
+  // dense point clouds, skinning/morph buffers) exceed the 128 MiB spec
+  // default; scale up to 1 GiB when the adapter supports it.
+  maxStorageBufferBindingSize: 1073741824,
+  // Root/push-constant immediate data (`var<immediate>` + `setImmediates`)
+  // eliminates per-pass uniform-buffer uploads on hot compute/blit loops.
+  maxImmediateSize: 64,
 });
 
 /**
@@ -138,6 +148,8 @@ const SPEC_DEFAULT_LIMITS: Readonly<Record<string, number>> = Object.freeze({
   maxVertexBuffers: 8,
   maxVertexAttributes: 16,
   maxBufferSize: 268435456,
+  maxStorageBufferBindingSize: 134217728,
+  maxImmediateSize: 0,
 });
 
 /**
@@ -227,6 +239,19 @@ export interface DeviceAcquisitionOptions {
   requiredFeatures?: readonly GPUFeatureName[];
 
   /**
+   * Extra opt-in features requested if supported by the adapter (e.g.
+   * `depth32float-stencil8` when `useReverseZ: true`).
+   */
+  extraDesiredFeatures?: readonly GPUFeatureName[];
+
+  /**
+   * Depth polarity requested by the acquiring context (`useReverseZ`).
+   * Partitioned so a forward-Z context and a reverse-Z context never share
+   * a GPUDevice and clobber each other's device-wide depth state.
+   */
+  reverseZ?: boolean;
+
+  /**
    * User-supplied required limits. Merged with the pool's adaptive
    * negotiation: any limit not present here is auto-scaled when the
    * adapter exposes more than the WebGPU spec default. User-supplied
@@ -300,6 +325,10 @@ interface PooledDevice {
    * incorrect feature/limit assumptions in the requester.
    */
   featureLevel: "core" | "compatibility";
+  /**
+   * Whether the device was acquired for reverse-Z depth (`useReverseZ === true`).
+   */
+  reverseZ: boolean;
   /**
    * The full options used to create this device. Stored so the recovery
    * path can re-acquire with the same negotiation parameters when the
@@ -508,6 +537,8 @@ export class WebGPUDevicePool {
     if (this._primaryDevice && !this._primaryDevice.isLost) {
       const featureLevelMatches =
         this._primaryDevice.featureLevel === requestedFeatureLevel;
+      const reverseZMatches =
+        this._primaryDevice.reverseZ === (opts.reverseZ === true);
       const supportsAllFeatures = requiredFeatures.every((f) =>
         this._primaryDevice!.features.has(f),
       );
@@ -516,7 +547,12 @@ export class WebGPUDevicePool {
         this._primaryDevice.enabledLimits,
       );
 
-      if (featureLevelMatches && supportsAllFeatures && supportsAllLimits) {
+      if (
+        featureLevelMatches &&
+        reverseZMatches &&
+        supportsAllFeatures &&
+        supportsAllLimits
+      ) {
         this._primaryDevice.refCount++;
         return {
           device: this._primaryDevice.device,
@@ -614,6 +650,7 @@ export class WebGPUDevicePool {
         // double-destroy throws on some implementations.
         if (!this._primaryDevice.isLost) {
           this._primaryDevice.isIntentionallyDestroyed = true;
+          markDeviceDestroyed(this._primaryDevice.device);
           this._primaryDevice.device.destroy();
         }
         this._primaryDevice = null;
@@ -628,6 +665,7 @@ export class WebGPUDevicePool {
       if (this._additionalDevices[idx].refCount <= 0) {
         if (!this._additionalDevices[idx].isLost) {
           this._additionalDevices[idx].isIntentionallyDestroyed = true;
+          markDeviceDestroyed(this._additionalDevices[idx].device);
           this._additionalDevices[idx].device.destroy();
         }
         this._additionalDevices.splice(idx, 1);
@@ -714,6 +752,7 @@ export class WebGPUDevicePool {
     const requiredFeatures = this._negotiatorFlags.buildRequestList(
       adapter,
       userOpts.requiredFeatures,
+      userOpts.extraDesiredFeatures,
     );
 
     // Limits: start from user-supplied (never lowered), scale up the
@@ -838,6 +877,7 @@ export class WebGPUDevicePool {
       features: device.features,
       enabledLimits,
       featureLevel,
+      reverseZ: opts.reverseZ === true,
       // Snapshot the originating options so recovery can re-negotiate
       // with the same parameters. `prefetchedAdapter` is stripped: an adapter
       // is single-use, so device-loss recovery must issue a fresh
@@ -862,7 +902,11 @@ export class WebGPUDevicePool {
       // producers that never see a `PooledDevice` also need. A pooled device
       // that reaches loss through the pool alone - no context recovering on it
       // - is published here rather than only in the recovery handler.
-      markDeviceLost(device);
+      if (info.reason === "destroyed") {
+        markDeviceDestroyed(device);
+      } else {
+        markDeviceLost(device);
+      }
       pooled.isLost = true;
       pooled.lostReason = info.message;
       if (!pooled.isIntentionallyDestroyed) {
@@ -901,6 +945,7 @@ export class WebGPUDevicePool {
     if (this._primaryDevice) {
       if (!this._primaryDevice.isLost) {
         this._primaryDevice.isIntentionallyDestroyed = true;
+        markDeviceDestroyed(this._primaryDevice.device);
         this._primaryDevice.device.destroy();
       }
       this._primaryDevice = null;
@@ -908,6 +953,7 @@ export class WebGPUDevicePool {
     for (const d of this._additionalDevices) {
       if (!d.isLost) {
         d.isIntentionallyDestroyed = true;
+        markDeviceDestroyed(d.device);
         d.device.destroy();
       }
     }

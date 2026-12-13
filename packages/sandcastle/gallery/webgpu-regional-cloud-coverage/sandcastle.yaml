@@ -1,0 +1,7 @@
+title: WebGPU Regional Cloud Coverage & Linear-HDR
+description: "Dated regional cloud coverage adapter (WeatherProvider.getRegionalCoverage -> adaptRegionalCoverageToBracket) combined with pre-tonemap Linear-HDR cloud composition (CLOUD_LINEAR_HDR) and QualityPreset switching."
+labels:
+  - WebGPU
+  - Showcases
+  - Atmosphere
+  - Visuals

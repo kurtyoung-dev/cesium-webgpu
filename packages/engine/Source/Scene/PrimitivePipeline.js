@@ -2,18 +2,109 @@ import {
   BoundingSphere,
   ComponentDatatype,
   DeveloperError,
-  Ellipsoid,
-  GeographicProjection,
-  Geometry,
   GeometryAttribute,
-  GeometryAttributes,
   GeometryPipeline,
-  IndexDatatype,
   Matrix4,
-  WebMercatorProjection,
   defined,
 } from "@cesium/core";
-import OffsetGeometryInstanceAttribute from "../Core/OffsetGeometryInstanceAttribute.js";
+import {
+  packCombineGeometryParameters,
+  packCombineGeometryResults,
+  packCreateGeometryResults,
+  unpackCombineGeometryParameters,
+  unpackCombineGeometryResults,
+  unpackCreateGeometryResults,
+} from "./PrimitivePipelinePacking.js";
+import WasmGeometryPipelineBridge from "./WasmGeometryPipelineBridge.js";
+import WasmRTEBridge from "./WasmRTEBridge.js";
+
+let _rteBridge;
+let _geometryPipelineBridge;
+
+function getRTEBridge() {
+  if (!defined(_rteBridge)) {
+    _rteBridge = new WasmRTEBridge();
+  }
+  return _rteBridge;
+}
+
+function getGeometryPipelineBridge() {
+  if (
+    !defined(_geometryPipelineBridge) ||
+    _geometryPipelineBridge.isDestroyed()
+  ) {
+    _geometryPipelineBridge = new WasmGeometryPipelineBridge();
+  }
+  return _geometryPipelineBridge;
+}
+
+function encodeGeometryAttributeBatch(
+  geometry,
+  attributeName,
+  highName,
+  lowName,
+) {
+  const attribute = geometry.attributes[attributeName];
+  if (
+    defined(attribute) &&
+    attribute.componentDatatype === ComponentDatatype.DOUBLE &&
+    attribute.componentsPerAttribute === 3 &&
+    attribute.values instanceof Float64Array
+  ) {
+    const values = attribute.values;
+    const vertexCount = Math.floor(values.length / 3);
+    const rteBridge = getRTEBridge();
+    if (vertexCount >= rteBridge.threshold) {
+      if (!rteBridge.wasmReady) {
+        void rteBridge.loadWasm();
+      } else {
+        const componentLength = vertexCount * 3;
+        const highValues = new Float32Array(componentLength);
+        const lowValues = new Float32Array(componentLength);
+        rteBridge.batchEncode(values, vertexCount, highValues, lowValues);
+        geometry.attributes[highName] = new GeometryAttribute({
+          componentDatatype: ComponentDatatype.FLOAT,
+          componentsPerAttribute: 3,
+          values: highValues,
+        });
+        geometry.attributes[lowName] = new GeometryAttribute({
+          componentDatatype: ComponentDatatype.FLOAT,
+          componentsPerAttribute: 3,
+          values: lowValues,
+        });
+        delete geometry.attributes[attributeName];
+        return;
+      }
+    }
+  }
+
+  GeometryPipeline.encodeAttribute(geometry, attributeName, highName, lowName);
+}
+
+function transformInstanceToWorldCoordinates(instance) {
+  const geometry = instance.geometry;
+  if (!defined(geometry)) {
+    return;
+  }
+
+  const modelMatrix = instance.modelMatrix;
+  if (Matrix4.equals(modelMatrix, Matrix4.IDENTITY)) {
+    return;
+  }
+
+  const attributes = geometry.attributes;
+  const positionAttr = attributes.position;
+  if (
+    defined(positionAttr) &&
+    positionAttr.componentDatatype === ComponentDatatype.FLOAT &&
+    positionAttr.values instanceof Float32Array
+  ) {
+    positionAttr.values = new Float64Array(positionAttr.values);
+    positionAttr.componentDatatype = ComponentDatatype.DOUBLE;
+  }
+
+  GeometryPipeline.transformToWorldCoordinates(instance);
+}
 
 function transformToWorldCoordinates(
   instances,
@@ -38,7 +129,7 @@ function transformToWorldCoordinates(
   if (toWorld) {
     for (i = 0; i < length; ++i) {
       if (defined(instances[i].geometry)) {
-        GeometryPipeline.transformToWorldCoordinates(instances[i]);
+        transformInstanceToWorldCoordinates(instances[i]);
       }
     }
   } else {
@@ -136,28 +227,21 @@ function geometryPipeline(parameters) {
 
   // Optimize for vertex shader caches
   if (vertexCacheOptimize) {
+    const geomBridge = getGeometryPipelineBridge();
     for (i = 0; i < length; ++i) {
       const instance = instances[i];
       if (defined(instance.geometry)) {
-        GeometryPipeline.reorderForPostVertexCache(instance.geometry);
-        GeometryPipeline.reorderForPreVertexCache(instance.geometry);
+        geomBridge.reorderForPostVertexCache(instance.geometry);
+        geomBridge.reorderForPreVertexCache(instance.geometry);
       } else if (
         defined(instance.westHemisphereGeometry) &&
         defined(instance.eastHemisphereGeometry)
       ) {
-        GeometryPipeline.reorderForPostVertexCache(
-          instance.westHemisphereGeometry,
-        );
-        GeometryPipeline.reorderForPreVertexCache(
-          instance.westHemisphereGeometry,
-        );
+        geomBridge.reorderForPostVertexCache(instance.westHemisphereGeometry);
+        geomBridge.reorderForPreVertexCache(instance.westHemisphereGeometry);
 
-        GeometryPipeline.reorderForPostVertexCache(
-          instance.eastHemisphereGeometry,
-        );
-        GeometryPipeline.reorderForPreVertexCache(
-          instance.eastHemisphereGeometry,
-        );
+        geomBridge.reorderForPostVertexCache(instance.eastHemisphereGeometry);
+        geomBridge.reorderForPreVertexCache(instance.eastHemisphereGeometry);
       }
     }
   }
@@ -194,13 +278,13 @@ function geometryPipeline(parameters) {
             );
           }
 
-          GeometryPipeline.encodeAttribute(
+          encodeGeometryAttributeBatch(
             geometry,
             name3D,
             `${name3D}High`,
             `${name3D}Low`,
           );
-          GeometryPipeline.encodeAttribute(
+          encodeGeometryAttributeBatch(
             geometry,
             name2D,
             `${name2D}High`,
@@ -214,7 +298,7 @@ function geometryPipeline(parameters) {
           attributes.hasOwnProperty(name) &&
           attributes[name].componentDatatype === ComponentDatatype.DOUBLE
         ) {
-          GeometryPipeline.encodeAttribute(
+          encodeGeometryAttributeBatch(
             geometry,
             name,
             `${name}3DHigh`,
@@ -226,7 +310,7 @@ function geometryPipeline(parameters) {
 
     // oct encode and pack normals, compress texture coordinates
     if (compressVertices) {
-      GeometryPipeline.compressVertices(geometry);
+      getGeometryPipelineBridge().compressVertices(geometry);
     }
   }
 
@@ -390,467 +474,13 @@ PrimitivePipeline.combineGeometry = function (parameters) {
   };
 };
 
-function transferGeometry(geometry, transferableObjects) {
-  const attributes = geometry.attributes;
-  for (const name in attributes) {
-    if (attributes.hasOwnProperty(name)) {
-      const attribute = attributes[name];
+PrimitivePipeline.packCreateGeometryResults = packCreateGeometryResults;
+PrimitivePipeline.unpackCreateGeometryResults = unpackCreateGeometryResults;
+PrimitivePipeline.packCombineGeometryParameters = packCombineGeometryParameters;
+PrimitivePipeline.unpackCombineGeometryParameters =
+  unpackCombineGeometryParameters;
+PrimitivePipeline.packCombineGeometryResults = packCombineGeometryResults;
+PrimitivePipeline.unpackCombineGeometryResults = unpackCombineGeometryResults;
+PrimitivePipeline._getGeometryPipelineBridge = getGeometryPipelineBridge;
 
-      if (defined(attribute) && defined(attribute.values)) {
-        transferableObjects.push(attribute.values.buffer);
-      }
-    }
-  }
-
-  if (defined(geometry.indices)) {
-    transferableObjects.push(geometry.indices.buffer);
-  }
-}
-
-function transferGeometries(geometries, transferableObjects) {
-  const length = geometries.length;
-  for (let i = 0; i < length; ++i) {
-    transferGeometry(geometries[i], transferableObjects);
-  }
-}
-
-// This function was created by simplifying packCreateGeometryResults into a count-only operation.
-function countCreateGeometryResults(items) {
-  let count = 1;
-  const length = items.length;
-  for (let i = 0; i < length; i++) {
-    const geometry = items[i];
-    ++count;
-
-    if (!defined(geometry)) {
-      continue;
-    }
-
-    const attributes = geometry.attributes;
-
-    count +=
-      7 +
-      2 * BoundingSphere.packedLength +
-      (defined(geometry.indices) ? geometry.indices.length : 0);
-
-    for (const property in attributes) {
-      if (
-        attributes.hasOwnProperty(property) &&
-        defined(attributes[property])
-      ) {
-        const attribute = attributes[property];
-        count += 5 + attribute.values.length;
-      }
-    }
-  }
-
-  return count;
-}
-
-/**
- * @private
- */
-PrimitivePipeline.packCreateGeometryResults = function (
-  items,
-  transferableObjects,
-) {
-  const packedData = new Float64Array(countCreateGeometryResults(items));
-  const stringTable = [];
-  const stringHash = {};
-
-  const length = items.length;
-  let count = 0;
-  packedData[count++] = length;
-  for (let i = 0; i < length; i++) {
-    const geometry = items[i];
-
-    const validGeometry = defined(geometry);
-    packedData[count++] = validGeometry ? 1.0 : 0.0;
-
-    if (!validGeometry) {
-      continue;
-    }
-
-    packedData[count++] = geometry.primitiveType;
-    packedData[count++] = geometry.geometryType;
-    packedData[count++] = geometry.offsetAttribute ?? -1;
-
-    const validBoundingSphere = defined(geometry.boundingSphere) ? 1.0 : 0.0;
-    packedData[count++] = validBoundingSphere;
-    if (validBoundingSphere) {
-      BoundingSphere.pack(geometry.boundingSphere, packedData, count);
-    }
-
-    count += BoundingSphere.packedLength;
-
-    const validBoundingSphereCV = defined(geometry.boundingSphereCV)
-      ? 1.0
-      : 0.0;
-    packedData[count++] = validBoundingSphereCV;
-    if (validBoundingSphereCV) {
-      BoundingSphere.pack(geometry.boundingSphereCV, packedData, count);
-    }
-
-    count += BoundingSphere.packedLength;
-
-    const attributes = geometry.attributes;
-    const attributesToWrite = [];
-    for (const property in attributes) {
-      if (
-        attributes.hasOwnProperty(property) &&
-        defined(attributes[property])
-      ) {
-        attributesToWrite.push(property);
-        if (!defined(stringHash[property])) {
-          stringHash[property] = stringTable.length;
-          stringTable.push(property);
-        }
-      }
-    }
-
-    packedData[count++] = attributesToWrite.length;
-    for (let q = 0; q < attributesToWrite.length; q++) {
-      const name = attributesToWrite[q];
-      const attribute = attributes[name];
-      packedData[count++] = stringHash[name];
-      packedData[count++] = attribute.componentDatatype;
-      packedData[count++] = attribute.componentsPerAttribute;
-      packedData[count++] = attribute.normalize ? 1 : 0;
-      packedData[count++] = attribute.values.length;
-      packedData.set(attribute.values, count);
-      count += attribute.values.length;
-    }
-
-    const indicesLength = defined(geometry.indices)
-      ? geometry.indices.length
-      : 0;
-    packedData[count++] = indicesLength;
-
-    if (indicesLength > 0) {
-      packedData.set(geometry.indices, count);
-      count += indicesLength;
-    }
-  }
-
-  transferableObjects.push(packedData.buffer);
-
-  return {
-    stringTable: stringTable,
-    packedData: packedData,
-  };
-};
-
-/**
- * @private
- */
-PrimitivePipeline.unpackCreateGeometryResults = function (
-  createGeometryResult,
-) {
-  const stringTable = createGeometryResult.stringTable;
-  const packedGeometry = createGeometryResult.packedData;
-
-  let i;
-  const result = new Array(packedGeometry[0]);
-  let resultIndex = 0;
-
-  let packedGeometryIndex = 1;
-  while (packedGeometryIndex < packedGeometry.length) {
-    const valid = packedGeometry[packedGeometryIndex++] === 1.0;
-    if (!valid) {
-      result[resultIndex++] = undefined;
-      continue;
-    }
-
-    const primitiveType = packedGeometry[packedGeometryIndex++];
-    const geometryType = packedGeometry[packedGeometryIndex++];
-    let offsetAttribute = packedGeometry[packedGeometryIndex++];
-    if (offsetAttribute === -1) {
-      offsetAttribute = undefined;
-    }
-
-    let boundingSphere;
-    let boundingSphereCV;
-
-    const validBoundingSphere = packedGeometry[packedGeometryIndex++] === 1.0;
-    if (validBoundingSphere) {
-      boundingSphere = BoundingSphere.unpack(
-        packedGeometry,
-        packedGeometryIndex,
-      );
-    }
-
-    packedGeometryIndex += BoundingSphere.packedLength;
-
-    const validBoundingSphereCV = packedGeometry[packedGeometryIndex++] === 1.0;
-    if (validBoundingSphereCV) {
-      boundingSphereCV = BoundingSphere.unpack(
-        packedGeometry,
-        packedGeometryIndex,
-      );
-    }
-
-    packedGeometryIndex += BoundingSphere.packedLength;
-
-    let length;
-    let values;
-    let componentsPerAttribute;
-    const attributes = new GeometryAttributes();
-    const numAttributes = packedGeometry[packedGeometryIndex++];
-    for (i = 0; i < numAttributes; i++) {
-      const name = stringTable[packedGeometry[packedGeometryIndex++]];
-      const componentDatatype = packedGeometry[packedGeometryIndex++];
-      componentsPerAttribute = packedGeometry[packedGeometryIndex++];
-      const normalize = packedGeometry[packedGeometryIndex++] !== 0;
-
-      length = packedGeometry[packedGeometryIndex++];
-      values = ComponentDatatype.createTypedArray(componentDatatype, length);
-      for (let valuesIndex = 0; valuesIndex < length; valuesIndex++) {
-        values[valuesIndex] = packedGeometry[packedGeometryIndex++];
-      }
-
-      attributes[name] = new GeometryAttribute({
-        componentDatatype: componentDatatype,
-        componentsPerAttribute: componentsPerAttribute,
-        normalize: normalize,
-        values: values,
-      });
-    }
-
-    let indices;
-    length = packedGeometry[packedGeometryIndex++];
-
-    if (length > 0) {
-      const numberOfVertices = values.length / componentsPerAttribute;
-      indices = IndexDatatype.createTypedArray(numberOfVertices, length);
-      for (i = 0; i < length; i++) {
-        indices[i] = packedGeometry[packedGeometryIndex++];
-      }
-    }
-
-    result[resultIndex++] = new Geometry({
-      primitiveType: primitiveType,
-      geometryType: geometryType,
-      boundingSphere: boundingSphere,
-      boundingSphereCV: boundingSphereCV,
-      indices: indices,
-      attributes: attributes,
-      offsetAttribute: offsetAttribute,
-    });
-  }
-
-  return result;
-};
-
-function packInstancesForCombine(instances, transferableObjects) {
-  const length = instances.length;
-  const packedData = new Float64Array(1 + length * 19);
-  let count = 0;
-  packedData[count++] = length;
-  for (let i = 0; i < length; i++) {
-    const instance = instances[i];
-    Matrix4.pack(instance.modelMatrix, packedData, count);
-    count += Matrix4.packedLength;
-    if (defined(instance.attributes) && defined(instance.attributes.offset)) {
-      const values = instance.attributes.offset.value;
-      packedData[count] = values[0];
-      packedData[count + 1] = values[1];
-      packedData[count + 2] = values[2];
-    }
-    count += 3;
-  }
-  transferableObjects.push(packedData.buffer);
-
-  return packedData;
-}
-
-function unpackInstancesForCombine(data) {
-  const packedInstances = data;
-  const result = new Array(packedInstances[0]);
-  let count = 0;
-
-  let i = 1;
-  while (i < packedInstances.length) {
-    const modelMatrix = Matrix4.unpack(packedInstances, i);
-    let attributes;
-    i += Matrix4.packedLength;
-    if (defined(packedInstances[i])) {
-      attributes = {
-        offset: new OffsetGeometryInstanceAttribute(
-          packedInstances[i],
-          packedInstances[i + 1],
-          packedInstances[i + 2],
-        ),
-      };
-    }
-    i += 3;
-
-    result[count++] = {
-      modelMatrix: modelMatrix,
-      attributes: attributes,
-    };
-  }
-
-  return result;
-}
-
-/**
- * @private
- */
-PrimitivePipeline.packCombineGeometryParameters = function (
-  parameters,
-  transferableObjects,
-) {
-  const createGeometryResults = parameters.createGeometryResults;
-  const length = createGeometryResults.length;
-
-  for (let i = 0; i < length; i++) {
-    transferableObjects.push(createGeometryResults[i].packedData.buffer);
-  }
-
-  return {
-    createGeometryResults: parameters.createGeometryResults,
-    packedInstances: packInstancesForCombine(
-      parameters.instances,
-      transferableObjects,
-    ),
-    ellipsoid: parameters.ellipsoid,
-    isGeographic: parameters.projection instanceof GeographicProjection,
-    elementIndexUintSupported: parameters.elementIndexUintSupported,
-    scene3DOnly: parameters.scene3DOnly,
-    vertexCacheOptimize: parameters.vertexCacheOptimize,
-    compressVertices: parameters.compressVertices,
-    modelMatrix: parameters.modelMatrix,
-    createPickOffsets: parameters.createPickOffsets,
-  };
-};
-
-/**
- * @private
- */
-PrimitivePipeline.unpackCombineGeometryParameters = function (
-  packedParameters,
-) {
-  const instances = unpackInstancesForCombine(packedParameters.packedInstances);
-  const createGeometryResults = packedParameters.createGeometryResults;
-  const length = createGeometryResults.length;
-  let instanceIndex = 0;
-
-  for (let resultIndex = 0; resultIndex < length; resultIndex++) {
-    const geometries = PrimitivePipeline.unpackCreateGeometryResults(
-      createGeometryResults[resultIndex],
-    );
-    const geometriesLength = geometries.length;
-    for (
-      let geometryIndex = 0;
-      geometryIndex < geometriesLength;
-      geometryIndex++
-    ) {
-      const geometry = geometries[geometryIndex];
-      const instance = instances[instanceIndex];
-      instance.geometry = geometry;
-      ++instanceIndex;
-    }
-  }
-
-  const ellipsoid = Ellipsoid.clone(packedParameters.ellipsoid);
-  const projection = packedParameters.isGeographic
-    ? new GeographicProjection(ellipsoid)
-    : new WebMercatorProjection(ellipsoid);
-
-  return {
-    instances: instances,
-    ellipsoid: ellipsoid,
-    projection: projection,
-    elementIndexUintSupported: packedParameters.elementIndexUintSupported,
-    scene3DOnly: packedParameters.scene3DOnly,
-    vertexCacheOptimize: packedParameters.vertexCacheOptimize,
-    compressVertices: packedParameters.compressVertices,
-    modelMatrix: Matrix4.clone(packedParameters.modelMatrix),
-    createPickOffsets: packedParameters.createPickOffsets,
-  };
-};
-
-function packBoundingSpheres(boundingSpheres) {
-  const length = boundingSpheres.length;
-  const bufferLength = 1 + (BoundingSphere.packedLength + 1) * length;
-  const buffer = new Float32Array(bufferLength);
-
-  let bufferIndex = 0;
-  buffer[bufferIndex++] = length;
-
-  for (let i = 0; i < length; ++i) {
-    const bs = boundingSpheres[i];
-    if (!defined(bs)) {
-      buffer[bufferIndex++] = 0.0;
-    } else {
-      buffer[bufferIndex++] = 1.0;
-      BoundingSphere.pack(boundingSpheres[i], buffer, bufferIndex);
-    }
-    bufferIndex += BoundingSphere.packedLength;
-  }
-
-  return buffer;
-}
-
-function unpackBoundingSpheres(buffer) {
-  const result = new Array(buffer[0]);
-  let count = 0;
-
-  let i = 1;
-  while (i < buffer.length) {
-    if (buffer[i++] === 1.0) {
-      result[count] = BoundingSphere.unpack(buffer, i);
-    }
-    ++count;
-    i += BoundingSphere.packedLength;
-  }
-
-  return result;
-}
-
-/**
- * @private
- */
-PrimitivePipeline.packCombineGeometryResults = function (
-  results,
-  transferableObjects,
-) {
-  if (defined(results.geometries)) {
-    transferGeometries(results.geometries, transferableObjects);
-  }
-
-  const packedBoundingSpheres = packBoundingSpheres(results.boundingSpheres);
-  const packedBoundingSpheresCV = packBoundingSpheres(
-    results.boundingSpheresCV,
-  );
-  transferableObjects.push(
-    packedBoundingSpheres.buffer,
-    packedBoundingSpheresCV.buffer,
-  );
-
-  return {
-    geometries: results.geometries,
-    attributeLocations: results.attributeLocations,
-    modelMatrix: results.modelMatrix,
-    pickOffsets: results.pickOffsets,
-    offsetInstanceExtend: results.offsetInstanceExtend,
-    boundingSpheres: packedBoundingSpheres,
-    boundingSpheresCV: packedBoundingSpheresCV,
-  };
-};
-
-/**
- * @private
- */
-PrimitivePipeline.unpackCombineGeometryResults = function (packedResult) {
-  return {
-    geometries: packedResult.geometries,
-    attributeLocations: packedResult.attributeLocations,
-    modelMatrix: packedResult.modelMatrix,
-    pickOffsets: packedResult.pickOffsets,
-    offsetInstanceExtend: packedResult.offsetInstanceExtend,
-    boundingSpheres: unpackBoundingSpheres(packedResult.boundingSpheres),
-    boundingSpheresCV: unpackBoundingSpheres(packedResult.boundingSpheresCV),
-  };
-};
 export default PrimitivePipeline;

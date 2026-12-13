@@ -1,4 +1,5 @@
 import {
+  AttributeCompression,
   AxisAlignedBoundingBox,
   Cartesian2,
   Cartesian3,
@@ -15,6 +16,7 @@ import {
 } from "@cesium/core";
 import TerrainEncoding from "../Core/TerrainEncoding.js";
 import TerrainProvider from "../Core/TerrainProvider.js";
+import WasmQuantizedMeshBridge from "../Scene/WasmQuantizedMeshBridge.js";
 import createTaskProcessorWorker from "./createTaskProcessorWorker.js";
 
 const maxShort = 32767;
@@ -25,7 +27,9 @@ const scratchMaximum = new Cartesian3();
 const cartographicScratch = new Cartographic();
 const toPack = new Cartesian2();
 
-function createVerticesFromQuantizedTerrainMesh(
+const _workerQuantizedMeshBridge = new WasmQuantizedMeshBridge();
+
+function createVerticesFromQuantizedTerrainMeshJS(
   parameters,
   transferableObjects,
 ) {
@@ -82,6 +86,21 @@ function createVerticesFromQuantizedTerrainMesh(
     quantizedVertexCount * 2,
     3 * quantizedVertexCount,
   );
+  if (parameters.rawQuantizedVertices) {
+    AttributeCompression.zigZagDeltaDecode(uBuffer, vBuffer, heightBuffer);
+  }
+  if (parameters.rawHwmIndices) {
+    const indices = parameters.indices;
+    let highest = 0;
+    const len = indices.length;
+    for (let i = 0; i < len; ++i) {
+      const code = indices[i];
+      indices[i] = highest - code;
+      if (code === 0) {
+        ++highest;
+      }
+    }
+  }
   const hasVertexNormals = defined(octEncodedNormals);
 
   const uvs = new Array(quantizedVertexCount);
@@ -549,6 +568,66 @@ function copyAndSort(typedArray, comparator) {
 
   return copy;
 }
+
+function createVerticesFromQuantizedTerrainMesh(
+  parameters,
+  transferableObjects,
+) {
+  const vertexCount = parameters.quantizedVertices.length / 3;
+  const threshold =
+    parameters._wasmThresholdOverride ?? _workerQuantizedMeshBridge.threshold;
+
+  if (!parameters._forceJSFallback && vertexCount >= threshold) {
+    if (_workerQuantizedMeshBridge.wasmReady) {
+      const wasmRes = _workerQuantizedMeshBridge.tessellateMesh(
+        parameters,
+        transferableObjects,
+      );
+      if (wasmRes !== null) {
+        return wasmRes;
+      }
+      return createVerticesFromQuantizedTerrainMeshJS(
+        parameters,
+        transferableObjects,
+      );
+    }
+
+    return _workerQuantizedMeshBridge
+      .loadWasm(parameters.wasmGlueUrl)
+      .then((loaded) => {
+        if (loaded) {
+          const wasmRes = _workerQuantizedMeshBridge.tessellateMesh(
+            parameters,
+            transferableObjects,
+          );
+          if (wasmRes !== null) {
+            return wasmRes;
+          }
+        }
+        return createVerticesFromQuantizedTerrainMeshJS(
+          parameters,
+          transferableObjects,
+        );
+      })
+      .catch(() =>
+        createVerticesFromQuantizedTerrainMeshJS(
+          parameters,
+          transferableObjects,
+        ),
+      );
+  }
+
+  return createVerticesFromQuantizedTerrainMeshJS(
+    parameters,
+    transferableObjects,
+  );
+}
+
+export {
+  createVerticesFromQuantizedTerrainMesh,
+  createVerticesFromQuantizedTerrainMeshJS,
+  _workerQuantizedMeshBridge,
+};
 export default createTaskProcessorWorker(
   createVerticesFromQuantizedTerrainMesh,
 );

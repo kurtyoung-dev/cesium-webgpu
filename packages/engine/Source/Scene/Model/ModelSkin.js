@@ -1,4 +1,31 @@
 import { Check, Frozen, Matrix4 } from "@cesium/core";
+import WasmMatrixBridge from "../WasmMatrixBridge.js";
+
+let _skinMatrixBridge;
+let _skinMatrixCapacity = 0;
+let _skinAScratch = new Float32Array(0);
+let _skinBScratch = new Float32Array(0);
+let _skinOutScratch = new Float32Array(0);
+const _skinJointWorldScratch = new Matrix4();
+
+function getSkinMatrixBridge() {
+  if (!_skinMatrixBridge) {
+    _skinMatrixBridge = new WasmMatrixBridge();
+    _skinMatrixBridge._threshold = 16;
+  }
+  return _skinMatrixBridge;
+}
+
+function ensureSkinMatrixScratch(count) {
+  if (_skinMatrixCapacity >= count) {
+    return;
+  }
+  _skinMatrixCapacity = count;
+  const floats = count * 16;
+  _skinAScratch = new Float32Array(floats);
+  _skinBScratch = new Float32Array(floats);
+  _skinOutScratch = new Float32Array(floats);
+}
 
 /**
  * An in-memory representation of a skin that affects nodes in the {@link ModelSceneGraph}.
@@ -42,6 +69,43 @@ class ModelSkin {
   updateJointMatrices() {
     const jointMatrices = this._jointMatrices;
     const length = jointMatrices.length;
+    const bridge = getSkinMatrixBridge();
+    if (length >= 16 && bridge.wasmReady) {
+      ensureSkinMatrixScratch(length);
+      const joints = this.joints;
+      const inverseBindMatrices = this.inverseBindMatrices;
+      for (let i = 0; i < length; i++) {
+        const joint = joints[i];
+        const worldTransform = Matrix4.multiplyTransformation(
+          joint.transformToRoot,
+          joint.transform,
+          _skinJointWorldScratch,
+        );
+        const invBind = inverseBindMatrices[i];
+        const base = i * 16;
+        for (let k = 0; k < 16; k++) {
+          _skinAScratch[base + k] = worldTransform[k];
+          _skinBScratch[base + k] = invBind[k];
+        }
+      }
+      bridge.batchMultiplyMatrixPairs(
+        _skinAScratch,
+        _skinBScratch,
+        length,
+        _skinOutScratch,
+      );
+      if (bridge._lastWasmUsed) {
+        for (let i = 0; i < length; i++) {
+          const outMat = jointMatrices[i];
+          const base = i * 16;
+          for (let k = 0; k < 16; k++) {
+            outMat[k] = _skinOutScratch[base + k];
+          }
+        }
+        return;
+      }
+    }
+
     for (let i = 0; i < length; i++) {
       const joint = this.joints[i];
       const inverseBindMatrix = this.inverseBindMatrices[i];

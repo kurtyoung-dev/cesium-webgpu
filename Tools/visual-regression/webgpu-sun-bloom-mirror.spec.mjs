@@ -459,7 +459,14 @@ test("the glow is torn down and resized on every path the halo is", () => {
     (LIFECYCLE.match(/host\._sunBloomEffect = null;/g) ?? []).length,
     (LIFECYCLE.match(/host\._sunHaloEffect = null;/g) ?? []).length,
   );
-  assert.match(LIFECYCLE, /host\._sunBloomEffect\?\.resize\(width, height\);/);
+  assert.equal(
+    (
+      LIFECYCLE.match(/host\._sunBloomEffect\?\.resize\(width, height\);/g) ??
+      []
+    ).length,
+    (LIFECYCLE.match(/host\._sunHaloEffect\?\.resize\(width, height\);/g) ?? [])
+      .length,
+  );
   assert.match(
     COLLECTION,
     /cache\.sunBloomEnabled && !pipeline\.sunBloomEffect/,

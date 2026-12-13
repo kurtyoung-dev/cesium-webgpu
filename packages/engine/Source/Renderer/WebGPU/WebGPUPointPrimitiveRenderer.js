@@ -39,13 +39,26 @@ import { getCollectionShaderSource } from "./WebGPUCollectionShaders.js";
 import { preprocess as preprocessShaderSource } from "./WebGPUShaderPreprocessor.js";
 // Build color targets from the scene framebuffer configuration.
 import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
-import { ShaderDefine, ShaderSourceId } from "./WebGPUShaderDefines.js";
+import {
+  ShaderDefine,
+  ShaderDefineExt2,
+  ShaderSourceId,
+} from "./WebGPUShaderDefines.js";
 import {
   isWebGPULogDepthActive,
   isWebGPUPickLogDepthActive,
   recordLogDepthEncoder,
 } from "./WebGPULogDepth.js";
+import {
+  getSceneNearDepth,
+  resolveSceneDepthStencil,
+} from "./WebGPUDepthConfig.js";
 import SceneMode from "../../Scene/SceneMode.js";
+import {
+  encodeDisableDepthTestDistance,
+  packNearFarScalar,
+} from "./WebGPUCollectionPackHelpers.js";
+import { descriptorToGPU } from "./WebGPUPipelineDescriptorUtils.js";
 // The shared collection base owns the resident-instance manager, pipeline
 // format invalidation, the 2D/CV coplanar-depth flag, pick-buffer management,
 // and the permanent collection sentinels. Points retain their specialized
@@ -101,48 +114,6 @@ const scratchPrevEncodedCamera = new EncodedCartesian3();
 // =========================================================================
 
 /**
- * Mirrors `WebGPUBillboardRenderer.encodeDisableDepthTestDistance`.
- * Maps `Number.POSITIVE_INFINITY` to `-1.0` so the WGSL `<0` always-
- * disable sentinel fires (matching WebGL
- * `PointPrimitiveCollection.js:1102` Infinity → -1 substitution).
- * Collapsing Infinity to 0.0 would make the WGSL sentinel branch dead.
- */
-function encodeDisableDepthTestDistance(value) {
-  if (typeof value !== "number") {
-    return 0.0;
-  }
-  if (value === Number.POSITIVE_INFINITY) {
-    return -1.0;
-  }
-  if (isFinite(value) && value > 0.0) {
-    return value;
-  }
-  return 0.0;
-}
-
-/**
- * Packs a CesiumJS NearFarScalar (near, nearValue, far, farValue) into four
- * contiguous floats. An identity scalar is written when `scalar` is undefined
- * so points without a distance ramp retain their baseline value.
- * Mirrors `WebGPUBillboardRenderer.packNearFarScalar`.
- */
-function packNearFarScalar(out, offset, scalar, identity) {
-  if (scalar) {
-    out[offset + 0] = typeof scalar.near === "number" ? scalar.near : 0.0;
-    out[offset + 1] =
-      typeof scalar.nearValue === "number" ? scalar.nearValue : identity;
-    out[offset + 2] = typeof scalar.far === "number" ? scalar.far : 1.0e8;
-    out[offset + 3] =
-      typeof scalar.farValue === "number" ? scalar.farValue : identity;
-  } else {
-    out[offset + 0] = 0.0;
-    out[offset + 1] = identity;
-    out[offset + 2] = 1.0e8;
-    out[offset + 3] = identity;
-  }
-}
-
-/**
  * Slot-presence predicate shared by the resident-instance manager and the
  * pick builder. Points (unlike billboards) keep hidden primitives IN the
  * packed stream — `_show` is packed into the instance record (slot 15)
@@ -190,12 +161,12 @@ function packPointInstance(out, offset, point) {
   out[offset + 10] = color.blue;
   out[offset + 11] = color.alpha;
 
-  // outColorAndShow: outlineColor.rgb, show
+  // outColorAndShow: outlineColor.rgb, show (suppressed when folded into an EntityCluster)
   const outlineColor = point._outlineColor;
   out[offset + 12] = outlineColor.red;
   out[offset + 13] = outlineColor.green;
   out[offset + 14] = outlineColor.blue;
-  out[offset + 15] = point._show ? 1.0 : 0.0;
+  out[offset + 15] = point._show && point._clusterShow !== false ? 1.0 : 0.0;
 
   // Depth-test, split, and distance-display flags.
   //   x: disableDepthTestDistance (raw meters; squared in shader)
@@ -307,8 +278,9 @@ function buildPickInstanceData(collection, context) {
     instanceData[offset + 10] = pc.blue;
     instanceData[offset + 11] = pc.alpha;
 
-    // show flag
-    instanceData[offset + 12] = point._show ? 1.0 : 0.0;
+    // show flag (matching color path's clusterShow suppression)
+    instanceData[offset + 12] =
+      point._show && point._clusterShow !== false ? 1.0 : 0.0;
     instanceData[offset + 13] = 0.0;
     instanceData[offset + 14] = 0.0;
     instanceData[offset + 15] = 0.0;
@@ -420,6 +392,22 @@ function createPointBindGroupLayout(device) {
  * The central cache owns pipeline materialization and reuse.
  * @private
  */
+const _pointDeviceLayouts = new WeakMap();
+
+function getPointDeviceLayouts(device) {
+  let cached = _pointDeviceLayouts.get(device);
+  if (!cached) {
+    const bindGroupLayout = createPointBindGroupLayout(device);
+    const pipelineLayout = device.createPipelineLayout({
+      label: "PointPrimitive pipeline layout",
+      bindGroupLayouts: [bindGroupLayout],
+    });
+    cached = { bindGroupLayout, pipelineLayout };
+    _pointDeviceLayouts.set(device, cached);
+  }
+  return cached;
+}
+
 function buildPointColorDescriptor(
   device,
   shaderModule,
@@ -430,11 +418,16 @@ function buildPointColorDescriptor(
   defines,
   sampleCount,
   noDepthTest,
+  definesExt2 = 0,
 ) {
-  const pipelineLayout = device.createPipelineLayout({
-    label: "PointPrimitive pipeline layout",
-    bindGroupLayouts: [bindGroupLayout],
-  });
+  const shared = _pointDeviceLayouts.get(device);
+  const pipelineLayout =
+    shared && shared.bindGroupLayout === bindGroupLayout
+      ? shared.pipelineLayout
+      : device.createPipelineLayout({
+          label: "PointPrimitive pipeline layout",
+          bindGroupLayouts: [bindGroupLayout],
+        });
 
   const blendState = translucent
     ? {
@@ -452,12 +445,13 @@ function buildPointColorDescriptor(
     : undefined;
 
   return {
-    name: `PointPrimitive ${translucent ? "translucent" : "opaque"} [${format}/${depthFormat}/defines=0x${defines.toString(16)}/ms=${sampleCount ?? 1}${noDepthTest ? "/noDepth" : ""}]`,
+    name: `PointPrimitive ${translucent ? "translucent" : "opaque"} [${format}/${depthFormat}/defines=0x${defines.toString(16)}${definesExt2 ? `/ext2=0x${definesExt2.toString(16)}` : ""}/ms=${sampleCount ?? 1}${noDepthTest ? "/noDepth" : ""}]`,
     layout: pipelineLayout,
     vertex: {
       module: shaderModule,
       entryPoint: "vertexMain",
       buffers: [INSTANCE_BUFFER_LAYOUT],
+      constants: { OVR_NEAR_DEPTH_NDC: getSceneNearDepth(device) },
     },
     fragment: {
       module: shaderModule,
@@ -471,7 +465,7 @@ function buildPointColorDescriptor(
       topology: "triangle-list",
       cullMode: "none",
     },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: depthFormat,
       // Disable depth writes and tests in settled 2D/CV so coplanar
       // map-surface points draw on top of the flat
@@ -480,7 +474,7 @@ function buildPointColorDescriptor(
       // PolylineCollection implementation. 3D and mid-morph are unchanged.
       depthWriteEnabled: noDepthTest ? false : !translucent,
       depthCompare: noDepthTest ? "always" : "less-equal",
-    },
+    }),
     // Match the scene framebuffer's MSAA sample count; see the billboard renderer.
     multisample: sampleCount > 1 ? { count: sampleCount } : undefined,
   };
@@ -503,10 +497,14 @@ function buildPointVelocityDescriptor(
   bindGroupLayout,
   defines,
 ) {
-  const pipelineLayout = device.createPipelineLayout({
-    label: "PointPrimitive velocity pipeline layout",
-    bindGroupLayouts: [bindGroupLayout],
-  });
+  const shared = _pointDeviceLayouts.get(device);
+  const pipelineLayout =
+    shared && shared.bindGroupLayout === bindGroupLayout
+      ? shared.pipelineLayout
+      : device.createPipelineLayout({
+          label: "PointPrimitive velocity pipeline layout",
+          bindGroupLayouts: [bindGroupLayout],
+        });
   return {
     name: `PointPrimitive velocity [${depthFormat}/defines=0x${defines.toString(16)}]`,
     layout: pipelineLayout,
@@ -514,6 +512,7 @@ function buildPointVelocityDescriptor(
       module: shaderModule,
       entryPoint: "vertexVelocityMain",
       buffers: [INSTANCE_BUFFER_LAYOUT, VELOCITY_PREV_INSTANCE_BUFFER_LAYOUT],
+      constants: { OVR_NEAR_DEPTH_NDC: getSceneNearDepth(device) },
     },
     fragment: {
       module: shaderModule,
@@ -521,11 +520,11 @@ function buildPointVelocityDescriptor(
       targets: [{ format: "rg16float" }],
     },
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: depthFormat,
       depthWriteEnabled: false,
       depthCompare: "less-equal",
-    },
+    }),
   };
 }
 
@@ -543,10 +542,14 @@ function buildPointPickDescriptor(
   bindGroupLayout,
   defines,
 ) {
-  const pipelineLayout = device.createPipelineLayout({
-    label: "PointPrimitive pick pipeline layout",
-    bindGroupLayouts: [bindGroupLayout],
-  });
+  const shared = _pointDeviceLayouts.get(device);
+  const pipelineLayout =
+    shared && shared.bindGroupLayout === bindGroupLayout
+      ? shared.pipelineLayout
+      : device.createPipelineLayout({
+          label: "PointPrimitive pick pipeline layout",
+          bindGroupLayouts: [bindGroupLayout],
+        });
   // Shader-module identity and the defines mask distinguish the LOG_DEPTH
   // variant structurally. Keep the explicit `[ld]` suffix as defense in depth
   // and so cache descriptions and diagnostics distinguish logarithmic from
@@ -559,6 +562,7 @@ function buildPointPickDescriptor(
       module: shaderModule,
       entryPoint: "vertexMain",
       buffers: [INSTANCE_BUFFER_LAYOUT],
+      constants: { OVR_NEAR_DEPTH_NDC: getSceneNearDepth(device) },
     },
     fragment: {
       module: shaderModule,
@@ -566,41 +570,14 @@ function buildPointPickDescriptor(
       targets: [{ format }],
     },
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: depthFormat,
       // Nearer pick producers back-clip farther ones in the shared pick FBO,
       // so log-depth fragment output composes with the other producers while
       // retaining the existing write and compare behavior.
       depthWriteEnabled: true,
       depthCompare: "less-equal",
-    },
-  };
-}
-
-/**
- * Convert a `WebGPURenderPipelineDescriptor` to a raw WebGPU descriptor
- * for the synchronous fallback path (no central cache available).
- * @private
- */
-function descriptorToGPU(d) {
-  return {
-    label: d.name,
-    layout: d.layout ?? "auto",
-    vertex: {
-      module: d.vertex.module,
-      entryPoint: d.vertex.entryPoint,
-      buffers: d.vertex.buffers,
-    },
-    fragment: d.fragment
-      ? {
-          module: d.fragment.module,
-          entryPoint: d.fragment.entryPoint,
-          targets: d.fragment.targets,
-        }
-      : undefined,
-    primitive: d.primitive,
-    depthStencil: d.depthStencil,
-    multisample: d.multisample,
+    }),
   };
 }
 
@@ -1060,7 +1037,7 @@ function _updateWebGPUPointPrimitivesInner(
 
   // Shared bind-group layout; pipelines vary per defines + shader module.
   if (!defined(cache.bindGroupLayout)) {
-    cache.bindGroupLayout = createPointBindGroupLayout(device);
+    cache.bindGroupLayout = getPointDeviceLayouts(device).bindGroupLayout;
   }
 
   // Select the pipeline matching this frame's point state.
@@ -1090,51 +1067,78 @@ function _updateWebGPUPointPrimitivesInner(
   // rather than consuming a shader-define bit, so 3D keeps its
   // `less-equal` variant byte-identical. (Shared base helpers.)
   const noDepthTest = computeNoDepthTest(frameState);
-  const pipelineKey = pipelineKeyWithDepthFlag(defines, noDepthTest);
-  let pipelineEntry = cache.pipelines.get(pipelineKey);
-  if (!defined(pipelineEntry)) {
-    const format = context.scenePipelineFormat || "bgra8unorm";
-    const depthFmt = context.depthFormat || "depth24plus-stencil8";
-    const moduleCache = getPointShaderModuleCache(device);
-    const shaderModule = moduleCache.getOrCreate(
-      ShaderSourceId.POINT_PRIMITIVE_COLOR,
-      colorShaderCode,
-      defines,
-      "PointPrimitive color shader",
-    );
-    const sampleCount = context._msaaSamples ?? 1;
-    pipelineEntry = {
-      descriptor: buildPointColorDescriptor(
-        device,
-        shaderModule,
-        format,
-        depthFmt,
-        true,
-        cache.bindGroupLayout,
-        defines,
-        sampleCount,
-        noDepthTest,
-      ),
-      pipeline: null,
-      pending: false,
-      // Preprocess a non-LOG_DEPTH source for the OIT
-      // accumulation variant (depth-read-only pass; frag_depth stripped).
-      // Attached to the translucent color command; read ONLY under the
-      // OIT path and otherwise remains inert.
-      oitShaderCode: preprocessShaderSource(
+  const basePipelineKey = pipelineKeyWithDepthFlag(defines, noDepthTest);
+  const resolvePointColorVariant = (isTranslucent, definesExt2) => {
+    const key = `${basePipelineKey}|tr=${isTranslucent ? 1 : 0}|ext2=${definesExt2}`;
+    let entry = cache.pipelines.get(key);
+    if (!defined(entry)) {
+      const format = context.scenePipelineFormat || "bgra8unorm";
+      const depthFmt = context.depthFormat || "depth24plus-stencil8";
+      const moduleCache = getPointShaderModuleCache(device);
+      const shaderModule = moduleCache.getOrCreate(
+        ShaderSourceId.POINT_PRIMITIVE_COLOR,
         colorShaderCode,
-        defines & ~ShaderDefine.LOG_DEPTH,
-      ),
-    };
-    cache.pipelines.set(pipelineKey, pipelineEntry);
-  }
-  const pipeline = tryResolvePointPipeline(
-    device,
-    context.webgpuPipelineCache ?? null,
-    pipelineEntry.descriptor,
-    pipelineEntry,
+        defines,
+        "PointPrimitive color shader",
+        0,
+        0,
+        0,
+        definesExt2,
+      );
+      const sampleCount = context._msaaSamples ?? 1;
+      entry = {
+        descriptor: buildPointColorDescriptor(
+          device,
+          shaderModule,
+          format,
+          depthFmt,
+          isTranslucent,
+          cache.bindGroupLayout,
+          defines,
+          sampleCount,
+          noDepthTest,
+          definesExt2,
+        ),
+        pipeline: null,
+        pending: false,
+        oitShaderCode: isTranslucent
+          ? preprocessShaderSource(colorShaderCode, defines, 0, 0, definesExt2)
+          : undefined,
+      };
+      cache.pipelines.set(key, entry);
+    }
+    const resolved = tryResolvePointPipeline(
+      device,
+      context.webgpuPipelineCache ?? null,
+      entry.descriptor,
+      entry,
+    );
+    return { entry, pipeline: resolved };
+  };
+
+  const isSplitBlend =
+    collection._blendOption === BlendOption.OPAQUE_AND_TRANSLUCENT;
+  const primaryTranslucent = isSplitBlend
+    ? false
+    : collection._blendOption !== BlendOption.OPAQUE;
+  const primaryExt2 = isSplitBlend
+    ? ShaderDefineExt2.POINT_PRIMITIVE_OPAQUE_PASS
+    : 0;
+  const { entry: pipelineEntry, pipeline } = resolvePointColorVariant(
+    primaryTranslucent,
+    primaryExt2,
   );
-  if (!defined(pipeline)) {
+  let translucentEntry;
+  let translucentPipeline = null;
+  if (isSplitBlend) {
+    const res = resolvePointColorVariant(
+      true,
+      ShaderDefineExt2.POINT_PRIMITIVE_TRANSLUCENT_PASS,
+    );
+    translucentEntry = res.entry;
+    translucentPipeline = res.pipeline;
+  }
+  if (!defined(pipeline) || (isSplitBlend && !defined(translucentPipeline))) {
     // Pipeline still materializing. Skip this frame's draw — the next
     // frame picks it up synchronously via `getPipelineSync`.
     return;
@@ -1263,6 +1267,7 @@ function _updateWebGPUPointPrimitivesInner(
   const visibleCount = syncResult.visibleCount;
   if (!validateInstanceSyncResult(syncResult, "PointPrimitive")) {
     cache.colorCommand = undefined;
+    cache.translucentColorCommand = undefined;
     return;
   }
   cache.instanceBuffer = syncResult.buffer;
@@ -1291,13 +1296,13 @@ function _updateWebGPUPointPrimitivesInner(
   // collapse, not a simplification. Blend-mode-dependent choices below key
   // off the BLEND OPTION, never off this bin. Pinned by
   // Tools/visual-regression/collection-pass-routing.spec.mjs.
+  // For `BlendOption.OPAQUE_AND_TRANSLUCENT`, emit the WebGL-faithful 2-command
+  // pair: an opaque depth-writing Pass.OPAQUE draw (alpha >= 0.995) plus a
+  // blended Pass.TRANSLUCENT draw (alpha < 0.995) carrying OIT metadata.
   const pointPass = Pass.OPAQUE;
   cache.colorCommand = new WebGPUDrawCommand({
     pipeline: cache.pipeline,
     bindGroups: [cache.bindGroup],
-    // Resolve the camera uniform buffer per frustum slice. The resolver
-    // returns null on a single-frustum or first frame and
-    // falls back to the static bind group, preserving prior behaviour.
     bindGroupResolvers: [cache.cameraResolver],
     vertexBuffers: [cache.instanceBuffer],
     vertexCount: VERTICES_PER_QUAD,
@@ -1310,14 +1315,8 @@ function _updateWebGPUPointPrimitivesInner(
     sortPriority: collection._commandOrdering.sortPriority,
     materialSortId: collection._commandOrdering.materialSortId,
     cull: true,
-    // Forward the render state matching the collection's blend option
-    // (`_rsOpaque` or `_rsTranslucent`) so
-    // `applyPerEncoderState` drives the dynamic WebGPU pass state from
-    // the same values the WebGL path uses.
-    // Key this choice on the blend option, not the pass bin, because the
-    // collapsed command always occupies Pass.OPAQUE.
     renderState:
-      collection._blendOption === BlendOption.OPAQUE
+      isSplitBlend || collection._blendOption === BlendOption.OPAQUE
         ? collection._rsOpaque
         : collection._rsTranslucent,
     // The pipeline's own depth write; the forwarded render state can claim
@@ -1326,31 +1325,56 @@ function _updateWebGPUPointPrimitivesInner(
       pipelineEntry.descriptor.depthStencil.depthWriteEnabled,
   });
 
-  // Attach OIT inputs for non-opaque point collections. The variant reuses
-  // the base color pipeline's shared layout and vertex, primitive, and depth
-  // state, while remaining single-sampled for the accumulation targets. It is
-  // inert while OIT is disabled. The point fragment shader returns a
-  // `FragOutput` struct (@location(0) color) — injectOITOutput struct branch.
-  // Attach it whenever the collection is blended. It remains dormant while
-  // the command sits in Pass.OPAQUE because the
-  // OIT auto-build loop only walks `frustumCommands.commands[Pass.TRANSLUCENT]`.
-  // Keep these inputs available for a two-command split that restores
-  // WebGL's opaque/translucent pair.
-  if (
-    collection._blendOption !== BlendOption.OPAQUE &&
-    defined(pipelineEntry.oitShaderCode)
-  ) {
-    cache.colorCommand._shaderCode = pipelineEntry.oitShaderCode;
-    cache.colorCommand._pipelineConfig = {
-      label: "OIT PointPrimitive",
-      layout: pipelineEntry.descriptor.layout,
-      vertexBuffers: pipelineEntry.descriptor.vertex.buffers,
-      vertexEntryPoint: "vertexMain",
-      fragmentEntryPoint: "fragmentMain",
-      primitive: pipelineEntry.descriptor.primitive,
-      depthStencil: pipelineEntry.descriptor.depthStencil,
-      multisample: undefined,
-    };
+  if (isSplitBlend && defined(translucentPipeline)) {
+    const tc = new WebGPUDrawCommand({
+      pipeline: translucentPipeline,
+      bindGroups: [cache.bindGroup],
+      bindGroupResolvers: [cache.cameraResolver],
+      vertexBuffers: [cache.instanceBuffer],
+      vertexCount: VERTICES_PER_QUAD,
+      instanceCount: visibleCount,
+      pass: Pass.TRANSLUCENT,
+      owner: collection,
+      boundingVolume: collection._boundingVolume,
+      modelMatrix: modelMatrix,
+      sortLayer: collection._commandOrdering.sortLayer,
+      sortPriority: collection._commandOrdering.sortPriority,
+      materialSortId: collection._commandOrdering.materialSortId,
+      cull: true,
+      renderState: collection._rsTranslucent,
+    });
+    if (defined(translucentEntry?.oitShaderCode)) {
+      tc._shaderCode = translucentEntry.oitShaderCode;
+      tc._pipelineConfig = {
+        label: "OIT PointPrimitive",
+        layout: translucentEntry.descriptor.layout,
+        vertexBuffers: translucentEntry.descriptor.vertex.buffers,
+        vertexEntryPoint: "vertexMain",
+        fragmentEntryPoint: "fragmentMain",
+        primitive: translucentEntry.descriptor.primitive,
+        depthStencil: translucentEntry.descriptor.depthStencil,
+        multisample: undefined,
+      };
+    }
+    cache.translucentColorCommand = tc;
+  } else {
+    cache.translucentColorCommand = undefined;
+    if (
+      collection._blendOption !== BlendOption.OPAQUE &&
+      defined(pipelineEntry.oitShaderCode)
+    ) {
+      cache.colorCommand._shaderCode = pipelineEntry.oitShaderCode;
+      cache.colorCommand._pipelineConfig = {
+        label: "OIT PointPrimitive",
+        layout: pipelineEntry.descriptor.layout,
+        vertexBuffers: pipelineEntry.descriptor.vertex.buffers,
+        vertexEntryPoint: "vertexMain",
+        fragmentEntryPoint: "fragmentMain",
+        primitive: pipelineEntry.descriptor.primitive,
+        depthStencil: pipelineEntry.descriptor.depthStencil,
+        multisample: undefined,
+      };
+    }
   }
 
   // Attach the velocity command. The TAA pass walks the command list for
@@ -1394,6 +1418,7 @@ function _updateWebGPUPointPrimitivesInner(
       cache.colorCommand.velocityCommand = new WebGPUDrawCommand({
         pipeline: velocityPipeline,
         bindGroups: [cache.bindGroup],
+        bindGroupResolvers: [cache.cameraResolver],
         vertexBuffers: [cache.instanceBuffer, syncResult.prevBuffer],
         vertexCount: VERTICES_PER_QUAD,
         instanceCount: visibleCount,
@@ -1426,9 +1451,14 @@ function _updateWebGPUPointPrimitivesInner(
     );
   }
 
-  // Push color draw command for render passes
-  if (frameState.passes.render && defined(cache.colorCommand)) {
-    commandList.push(cache.colorCommand);
+  // Push color draw command(s) for render passes
+  if (frameState.passes.render) {
+    if (defined(cache.colorCommand)) {
+      commandList.push(cache.colorCommand);
+    }
+    if (defined(cache.translucentColorCommand)) {
+      commandList.push(cache.translucentColorCommand);
+    }
   }
 }
 
@@ -1484,7 +1514,7 @@ function _pushPickCommand(
       "PointPrimitive pick shader",
     );
     if (!defined(cache.pickBindGroupLayout)) {
-      cache.pickBindGroupLayout = createPointBindGroupLayout(device);
+      cache.pickBindGroupLayout = getPointDeviceLayouts(device).bindGroupLayout;
     }
     pickEntry = {
       descriptor: buildPointPickDescriptor(
@@ -1597,6 +1627,7 @@ function destroyWebGPUPointResources(collection) {
   if (defined(cache.uniformBuffer)) {
     cache.uniformBuffer.destroy();
   }
+  cache.cameraUB?.destroy?.();
 
   collection._webgpuCache = undefined;
 }

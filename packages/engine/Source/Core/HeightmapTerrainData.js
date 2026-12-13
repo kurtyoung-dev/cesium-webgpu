@@ -10,6 +10,7 @@ import {
   Rectangle,
   defined,
 } from "@cesium/core";
+import buildModuleUrl from "./buildModuleUrl.js";
 import HeightmapEncoding from "./HeightmapEncoding.js";
 import HeightmapTessellator from "./HeightmapTessellator.js";
 import TaskProcessor from "./TaskProcessor.js";
@@ -216,6 +217,7 @@ class HeightmapTerrainData {
       exaggeration: exaggeration,
       exaggerationRelativeHeight: exaggerationRelativeHeight,
       encoding: this._encoding,
+      wasmGlueUrl: buildModuleUrl("ThirdParty/Workers/cesium_wasm.js"),
     });
 
     if (!defined(verticesPromise)) {

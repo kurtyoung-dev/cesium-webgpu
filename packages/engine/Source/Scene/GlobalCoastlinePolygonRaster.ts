@@ -9,6 +9,7 @@ import { type GeographicRectangle } from "./WaterClassificationProvider.js";
 
 const SUBBOX_CHUNK = 32;
 
+/** @internal */
 export interface CoastlinePolygon {
   west: number;
   south: number;
@@ -18,6 +19,7 @@ export interface CoastlinePolygon {
   ringSubBoxes?: (Float64Array | undefined)[];
 }
 
+/** @internal */
 export function buildRingSubBoxes(
   ring: Float64Array,
 ): Float64Array | undefined {
@@ -75,6 +77,7 @@ export function buildRingSubBoxes(
   return rBoxes;
 }
 
+/** @internal */
 export function getCoastRingSubBoxes(
   poly: CoastlinePolygon,
   rIdx: number,
@@ -82,15 +85,6 @@ export function getCoastRingSubBoxes(
   return poly.ringSubBoxes?.[rIdx];
 }
 
-/**
- * Point-in-polygon test for a single ring using the ray casting algorithm.
- *
- * @param x Longitude in radians.
- * @param y Latitude in radians.
- * @param ring Interleaved [lon, lat] coordinates in radians.
- * @param ringBoxes Optional 32-vertex bounding boxes [bW, bS, bE, bN].
- * @returns True if the point is inside the ring.
- */
 function pointInRing(
   x: number,
   y: number,
@@ -142,9 +136,7 @@ function pointInRing(
   return inside;
 }
 
-/**
- * Point-in-polygon test across exterior and interior (hole) rings using even-odd parity.
- */
+/** @internal */
 export function pointInPolygon(
   x: number,
   y: number,
@@ -161,11 +153,10 @@ export function pointInPolygon(
 }
 
 const _scratchCoastRows: number[][] = [];
-// Grown on first coastal use (never at import); 292 = 256 + 2 * (15 + 1 + 2),
-// the largest tile padded by the largest field radius and the smoothing radius.
 const PADDED_COAST_SCRATCH_MAX = 292 * 292;
 let _scratchPaddedCoastMask = new Uint8Array(0);
 
+/** @internal */
 export function getPaddedCoastScratch(length: number): Uint8Array | undefined {
   if (length > PADDED_COAST_SCRATCH_MAX) {
     return undefined;
@@ -189,11 +180,7 @@ function getCoastRowList(r: number): number[] {
  * Scanline even-odd rasterization of land polygons into a 256x256 water mask.
  * Water is 255; land is 0.
  *
- * @param polygon Land polygon to rasterize.
- * @param rectangle Geographic tile bounds in radians.
- * @param size Mask dimension (width and height).
- * @param out Output Uint8Array of size * size.
- * @returns True if any texel was modified.
+ * @internal
  */
 export function rasterizeLandPolygon(
   polygon: CoastlinePolygon,
@@ -251,7 +238,6 @@ export function rasterizeLandPolygon(
           const y0 = ring[i * 2 + 1];
           const x1 = ring[j * 2];
           const y1 = ring[j * 2 + 1];
-
           const yMin = y0 < y1 ? y0 : y1;
           const yMax = y0 > y1 ? y0 : y1;
           if (yMax <= south || yMin >= north) {
@@ -262,19 +248,16 @@ export function rasterizeLandPolygon(
           if (r0 === r1) {
             continue;
           }
-
           const rStart = r0 + 1 < 0 ? 0 : r0 + 1;
           const rEnd = r1 >= size ? size - 1 : r1;
           if (rStart > rEnd) {
             continue;
           }
           const invSlope = (x1 - x0) / (y1 - y0);
-
           for (let r = rStart; r <= rEnd; r++) {
             const yRow = north - (r + 0.5) * dLat;
             if (yRow >= yMin && yRow < yMax) {
-              const xIntersect = x0 + invSlope * (yRow - y0);
-              getCoastRowList(r).push(xIntersect);
+              getCoastRowList(r).push(x0 + invSlope * (yRow - y0));
               if (r < minRowTouched) {
                 minRowTouched = r;
               }
@@ -293,7 +276,6 @@ export function rasterizeLandPolygon(
         const y0 = ring[i * 2 + 1];
         const x1 = ring[j * 2];
         const y1 = ring[j * 2 + 1];
-
         const yMin = y0 < y1 ? y0 : y1;
         const yMax = y0 > y1 ? y0 : y1;
         if (yMax <= south || yMin >= north) {
@@ -304,19 +286,16 @@ export function rasterizeLandPolygon(
         if (r0 === r1) {
           continue;
         }
-
         const rStart = r0 + 1 < 0 ? 0 : r0 + 1;
         const rEnd = r1 >= size ? size - 1 : r1;
         if (rStart > rEnd) {
           continue;
         }
         const invSlope = (x1 - x0) / (y1 - y0);
-
         for (let r = rStart; r <= rEnd; r++) {
           const yRow = north - (r + 0.5) * dLat;
           if (yRow >= yMin && yRow < yMax) {
-            const xIntersect = x0 + invSlope * (yRow - y0);
-            getCoastRowList(r).push(xIntersect);
+            getCoastRowList(r).push(x0 + invSlope * (yRow - y0));
             if (r < minRowTouched) {
               minRowTouched = r;
             }

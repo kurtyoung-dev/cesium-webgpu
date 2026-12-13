@@ -20,6 +20,7 @@ import {
   generateContextCapsule,
   openOrBuildSpine,
   queryContracts,
+  queryDuplicationAudit,
   queryLedger,
   querySeams,
   querySpatialValidation,
@@ -490,6 +491,100 @@ describe("Cesium Context Spine (SQLite FTS5 + R-Tree + Seams + Contracts + MCP)"
         assert.equal(absent.resolved, false);
         assert.match(formatImpactPackMarkdown(absent), /TARGET NOT FOUND/);
         assert.doesNotMatch(formatImpactPackMarkdown(pack), /TARGET NOT FOUND/);
+      } finally {
+        db.close();
+      }
+    }));
+
+  it("indexes ShaderDefineExt2 flags and audits WGSL duplicates, *_f16 pairs, and zero-import modules", () =>
+    withLaneTmp("context-spine-ext2-dupes-", async (dir) => {
+      createHermeticFixtureRepo(dir);
+      const defsAbs = path.join(
+        dir,
+        "packages/engine/Source/Renderer/WebGPU/WebGPUShaderDefines.ts",
+      );
+      fs.appendFileSync(
+        defsAbs,
+        "\nexport const ShaderDefineExt2 = {\n  EXT2_UNIT_PROBE: ext2DefineBit(0),\n} as const;\n",
+        "utf8",
+      );
+      const modelAbs = path.join(
+        dir,
+        "packages/engine/Source/Renderer/WebGPU/WebGPUModelRenderer.ts",
+      );
+      fs.appendFileSync(
+        modelAbs,
+        "\nexport const ext2Probe = ShaderDefineExt2.EXT2_UNIT_PROBE;\n",
+        "utf8",
+      );
+
+      for (const sName of ["ShaderA.wgsl", "ShaderB.wgsl", "ShaderC.wgsl"]) {
+        const p = path.join(
+          dir,
+          "packages/engine/Source/Shaders/WebGPU/PostProcess",
+          sName,
+        );
+        fs.mkdirSync(path.dirname(p), { recursive: true });
+        fs.writeFileSync(
+          p,
+          "fn sharedDupeHelper(x: f32) -> f32 { return x; }\n",
+          "utf8",
+        );
+      }
+      fs.writeFileSync(
+        path.join(
+          dir,
+          "packages/engine/Source/Shaders/WebGPU/PostProcess/ShaderA_f16.wgsl",
+        ),
+        "fn sharedDupeHelper(x: f16) -> f16 { return x; }\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(
+          dir,
+          "packages/engine/Source/Renderer/WebGPU/UnreferencedHelper.ts",
+        ),
+        "export function helperUnused() { return 1; }\n",
+        "utf8",
+      );
+
+      const dbRel = ".cache/context-spine/test.sqlite";
+      await buildContextSpine({ repoRoot: dir, dbPath: dbRel });
+      const db = await openOrBuildSpine(dir, {
+        dbPath: dbRel,
+        autoBuild: false,
+      });
+      try {
+        const ext2Seams = querySeams(db, "ShaderDefineExt2.EXT2_UNIT_PROBE");
+        assert.equal(ext2Seams.defineDetails.length, 1);
+        assert.equal(ext2Seams.defineDetails[0].kind, "shader-define-ext2");
+        assert.ok(
+          ext2Seams.seamEdges.some(
+            (e) =>
+              e.relation === "reads_shader_define" &&
+              e.src_id.endsWith("WebGPUModelRenderer.ts"),
+          ),
+        );
+
+        const dupes = queryDuplicationAudit(db, {
+          minFiles: 3,
+          minLines: 1,
+        });
+        assert.ok(
+          dupes.duplicatedWgslFunctions.some(
+            (w) => w.name === "sharedDupeHelper" && w.fileCount >= 3,
+          ),
+        );
+        assert.ok(
+          dupes.pairedF16Shaders.some((p) =>
+            p.f16Path.endsWith("ShaderA_f16.wgsl"),
+          ),
+        );
+        assert.ok(
+          dupes.zeroIncomingImportFiles.some((f) =>
+            f.path.endsWith("UnreferencedHelper.ts"),
+          ),
+        );
       } finally {
         db.close();
       }

@@ -5,8 +5,10 @@ import {
   samplePackedWeatherVertical,
   type PackedWeatherVertical,
 } from "../../Scene/Weather/WeatherVerticalField.js";
+import type { WebGPUPassTimestampProvider } from "./WebGPUPerformanceManager.js";
 
 type Triple = [number, number, number];
+type TimingContext = Partial<WebGPUPassTimestampProvider>;
 export interface CloudDensityCacheInputs {
   weather: GPUTextureView;
   weatherSampler: GPUSampler;
@@ -33,11 +35,6 @@ export interface CloudDensitySamplingSnapshot {
   uniform: GPUBuffer;
   size: number;
   publication: number;
-}
-interface TimingContext {
-  withComputePassTimestamps?(
-    descriptor: GPUComputePassDescriptor,
-  ): GPUComputePassDescriptor;
 }
 interface Snapshot {
   key: string;

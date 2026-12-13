@@ -37,6 +37,7 @@ import {
   sampler,
   Stage,
 } from "./WebGPUBindGroupLayoutHelpers.js";
+import { createRenderPipelinePreferAsync } from "./WebGPUPostProcessEffects.js";
 
 const NPR_UNIFORM_FLOATS = 12; // params(4) + edgeColor(4) + texelSize(4)
 const NPR_UNIFORM_BYTES = NPR_UNIFORM_FLOATS * 4;
@@ -49,7 +50,10 @@ interface NPRBindGroupEntry {
 }
 
 export interface NPROutlineCache {
+  device: GPUDevice | null;
   pipeline: GPURenderPipeline | null;
+  pipelineEpoch: number;
+  pipelineFormat?: GPUTextureFormat;
   uniformBuffer: GPUBuffer | null;
   bindGroupLayout: GPUBindGroupLayout | null;
   sampler: GPUSampler | null;
@@ -65,7 +69,9 @@ function ensureCache(context: CesiumGraphicsContext): NPROutlineCache {
   };
   if (!ctx._nprOutlineCache) {
     ctx._nprOutlineCache = {
+      device: null,
       pipeline: null,
+      pipelineEpoch: 0,
       uniformBuffer: null,
       bindGroupLayout: null,
       sampler: null,
@@ -83,57 +89,71 @@ function initializePipeline(
   cache: NPROutlineCache,
   canvasFormat: GPUTextureFormat,
 ): void {
-  if (cache.initialized) return;
+  if (cache.initialized && cache.pipelineFormat === canvasFormat) {
+    return;
+  }
 
   const shaderModule = device.createShaderModule({
     label: "NPR outline shader",
     code: NPROutlinesWGSL,
   });
 
-  cache.bindGroupLayout = makeBindGroupLayout(device, "NPR outline BGL", [
-    texture(0, Stage.FRAGMENT),
-    // The depth slot is a default `texture_2d<f32>`, filterable-float. The
-    // MSAA resolve pass outputs r16float at `@location(0)`, and the
-    // single-sample path exposes the depth-only aspect view of the depth
-    // texture, which is also bindable as `texture_2d<f32>` with the matching
-    // sample type. The shader reads `.r` for the depth value.
-    texture(1, Stage.FRAGMENT),
-    texture(2, Stage.FRAGMENT),
-    // A filtering sampler, which works because the depth slot above is
-    // filterable-float rather than a depth texture.
-    sampler(3, Stage.FRAGMENT),
-    uniformBuffer(4, Stage.FRAGMENT),
-  ]);
+  if (!cache.bindGroupLayout) {
+    cache.bindGroupLayout = makeBindGroupLayout(device, "NPR outline BGL", [
+      texture(0, Stage.FRAGMENT),
+      // Scene depth (`unfilterable-float` across single-sample depth-only views
+      // and MSAA `r32float` resolves), read via `textureLoad`.
+      texture(1, Stage.FRAGMENT, { sampleType: "unfilterable-float" }),
+      texture(2, Stage.FRAGMENT),
+      sampler(3, Stage.FRAGMENT),
+      uniformBuffer(4, Stage.FRAGMENT),
+    ]);
+  }
 
   const pipelineLayout = device.createPipelineLayout({
     label: "NPR outline pipeline layout",
     bindGroupLayouts: [cache.bindGroupLayout],
   });
 
-  cache.pipeline = device.createRenderPipeline({
-    label: "NPR outline pipeline",
-    layout: pipelineLayout,
-    vertex: { module: shaderModule, entryPoint: "vertexMain" },
-    fragment: {
-      module: shaderModule,
-      entryPoint: "fragmentMain",
-      targets: [{ format: canvasFormat }],
+  const epoch = ++cache.pipelineEpoch;
+  cache.pipeline = null;
+  cache.pipelineFormat = canvasFormat;
+  createRenderPipelinePreferAsync(
+    device,
+    {
+      label: "NPR outline pipeline",
+      layout: pipelineLayout,
+      vertex: { module: shaderModule, entryPoint: "vertexMain" },
+      fragment: {
+        module: shaderModule,
+        entryPoint: "fragmentMain",
+        targets: [{ format: canvasFormat }],
+      },
+      primitive: { topology: "triangle-list" },
     },
-    primitive: { topology: "triangle-list" },
-  });
+    (p) => {
+      if (cache.pipelineEpoch === epoch) {
+        cache.pipeline = p;
+      }
+    },
+  );
 
-  cache.sampler = device.createSampler({
-    magFilter: "nearest",
-    minFilter: "nearest",
-    addressModeU: "clamp-to-edge",
-    addressModeV: "clamp-to-edge",
-  });
+  if (!cache.sampler) {
+    cache.sampler = device.createSampler({
+      magFilter: "nearest",
+      minFilter: "nearest",
+      addressModeU: "clamp-to-edge",
+      addressModeV: "clamp-to-edge",
+    });
+  }
 
-  cache.uniformBuffer = device.createBuffer({
-    label: "NPR outline UB",
-    size: Math.max(NPR_UNIFORM_BYTES, 256),
-    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-  });
+  if (!cache.uniformBuffer) {
+    cache.uniformBuffer = device.createBuffer({
+      label: "NPR outline UB",
+      size: Math.max(NPR_UNIFORM_BYTES, 256),
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+  }
 
   cache.initialized = true;
 }
@@ -153,16 +173,29 @@ export function executeNPROutlines(
   normalTextureView: GPUTextureView,
   outputView: GPUTextureView,
   scene: CesiumScene,
+  outputFormat?: GPUTextureFormat,
 ): boolean {
   void frameState;
   const device = (context as unknown as { _device?: GPUDevice })._device;
-  if (!device) return false;
+  if (!device) {
+    return false;
+  }
 
-  const cache = ensureCache(context);
-  const canvasFormat =
-    (context as unknown as { _canvasFormat?: GPUTextureFormat })
-      ._canvasFormat || "bgra8unorm";
-  initializePipeline(device, cache, canvasFormat);
+  let cache = ensureCache(context);
+  if (cache.device && cache.device !== device) {
+    destroyNPROutlineResources(context);
+    cache = ensureCache(context);
+  }
+  cache.device = device;
+  const targetFormat =
+    outputFormat ??
+    ((context as unknown as { _canvasFormat?: GPUTextureFormat })
+      ._canvasFormat ||
+      "bgra8unorm");
+  initializePipeline(device, cache, targetFormat);
+  if (!cache.pipeline) {
+    return false;
+  }
 
   const canvas = (context as unknown as { _canvas?: HTMLCanvasElement })
     ._canvas;
@@ -291,7 +324,9 @@ export function destroyNPROutlineResources(
   };
   const cache = ctx._nprOutlineCache;
   if (cache) {
+    cache.pipelineEpoch++;
     cache.uniformBuffer?.destroy();
+    cache.device = null;
     cache.pipeline = null;
     cache.uniformBuffer = null;
     cache.bindGroupLayout = null;

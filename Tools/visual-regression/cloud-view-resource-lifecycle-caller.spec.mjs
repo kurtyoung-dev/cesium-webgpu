@@ -105,7 +105,7 @@ test("actual central caller refuses stale plan owners after context swap or dest
 
 test("captured View predicate rejects restoring camera-based reader identity", async () => {
   const mutant = await loadCentral((text, name) => {
-    if (name !== "WebGPUProceduralCloudRenderer.ts") return text;
+    if (name !== "WebGPUCloudRegionalAndWeatherTextures.ts") return text;
     const anchor = "viewKey: attempt.view!,";
     assert.equal(text.split(anchor).length, 2);
     return text.replace(anchor, "viewKey: frameState.camera ?? frameState,");

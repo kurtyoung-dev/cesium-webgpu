@@ -46,16 +46,16 @@ describe("Scene/WasmArenaSlots", function () {
       }
     });
 
-    it("fits within NUM_SLOTS=8 from the Rust side", function () {
-      // The Rust crate hard-codes NUM_SLOTS = 8. If this enum grows
+    it("fits within NUM_SLOTS=16 from the Rust side", function () {
+      // The Rust crate hard-codes NUM_SLOTS = 16. If this enum grows
       // past that, lib.rs needs a matching bump and a WASM rebuild.
       const max = Math.max(...Object.values(WasmArenaSlot));
       expect(max)
         .withContext("Add NUM_SLOTS bump to packages/wasm/src/lib.rs first")
-        .toBeLessThan(8);
+        .toBeLessThan(16);
     });
 
-    it("declares all 7 known bridge slots", function () {
+    it("declares all 15 known bridge slots", function () {
       // Spot-check the named slots so a careless rename of one of
       // these constants fails the spec instead of silently routing
       // a bridge to the wrong arena.
@@ -66,6 +66,14 @@ describe("Scene/WasmArenaSlots", function () {
       expect(typeof WasmArenaSlot.RTE).toBe("number");
       expect(typeof WasmArenaSlot.MATRIX).toBe("number");
       expect(typeof WasmArenaSlot.POINT_CLOUD).toBe("number");
+      expect(WasmArenaSlot.HYDRO).toBe(8);
+      expect(WasmArenaSlot.OCEAN_CDLOD).toBe(9);
+      expect(WasmArenaSlot.MVT).toBe(10);
+      expect(WasmArenaSlot.ZSTD).toBe(11);
+      expect(WasmArenaSlot.GEOMETRY_PIPELINE).toBe(12);
+      expect(WasmArenaSlot.IMPLICIT_TILES).toBe(13);
+      expect(WasmArenaSlot.TERRAIN_HEIGHT_GRID).toBe(14);
+      expect(WasmArenaSlot.TILESET_OBB_CULL).toBe(15);
     });
   });
 
@@ -83,15 +91,15 @@ describe("Scene/WasmArenaSlots", function () {
       expect(hasArenaSlots(legacyMod)).toBe(false);
     });
 
-    it("returns true for a v3 WASM module with alloc_buffer_slot", function () {
-      const v3Mod = {
+    it("returns true for a v3+ WASM module with alloc_buffer_slot", function () {
+      const v4Mod = {
         alloc_buffer: () => 0,
         free_buffer: () => {},
         alloc_buffer_slot: () => 0,
         free_buffer_slot: () => {},
-        num_arena_slots: () => 8,
+        num_arena_slots: () => 16,
       };
-      expect(hasArenaSlots(v3Mod)).toBe(true);
+      expect(hasArenaSlots(v4Mod)).toBe(true);
     });
   });
 

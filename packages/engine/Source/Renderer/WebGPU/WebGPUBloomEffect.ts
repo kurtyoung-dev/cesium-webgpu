@@ -13,12 +13,8 @@
 import BloomCompositeWGSL from "../../Shaders/WebGPU/PostProcess/BloomComposite.js";
 import BrightPassWGSL from "../../Shaders/WebGPU/PostProcess/BrightPass.js";
 import GaussianBlur1DWGSL from "../../Shaders/WebGPU/PostProcess/GaussianBlur1D.js";
-// Hand-tuned f16 variants, selected when the
-// effect's `useShaderF16` flag is set by the pipeline (opt-in + device
-// `shader-f16`). Default false → the f32 shaders above are used unchanged.
-import BloomCompositeF16WGSL from "../../Shaders/WebGPU/PostProcess/BloomComposite_f16.js";
-import BrightPassF16WGSL from "../../Shaders/WebGPU/PostProcess/BrightPass_f16.js";
-import GaussianBlur1DF16WGSL from "../../Shaders/WebGPU/PostProcess/GaussianBlur1D_f16.js";
+import { resolvePostProcessF16Source } from "./WebGPUPostProcessF16Templates.js";
+import { WebGPUBloomPyramidCompute } from "./WebGPUBloomPyramidCompute.js";
 import {
   makeBindGroupLayout,
   sampler,
@@ -29,7 +25,7 @@ import {
 import WebGPUBindGroupCache from "./WebGPUBindGroupCache.js";
 import type { BindGroupCacheStats } from "./WebGPUBindGroupCache.js";
 import {
-  createFullscreenPipeline,
+  createFullscreenPipelineAsync,
   createTexture,
   createUniformBuffer,
   executePass,
@@ -76,6 +72,10 @@ export interface BloomConfig {
   // orbit; 1.0 is equivalent to `enableAltitudeGate: false`. The default 0.15
   // leaves a subtle residual halo mirroring real-camera limb scattering.
   altitudeGateOrbitFloor?: number;
+  // Opt-in 6-mip Dual-Kawase + Karis anti-firefly compute downsample and 9-tap
+  // tent upsample pyramid (`WebGPUBloomPyramidCompute`). Defaults to false to
+  // preserve half-resolution 1D Gaussian parity with WebGL2 baselines.
+  useComputePyramid?: boolean;
 
   // The bright pass runs a single contrast and brightness curve over the
   // composite scene colour. Real bloom is lens light bleed proportional to
@@ -121,6 +121,7 @@ export class BloomEffect implements PostProcessEffect {
   private _blurHPipeline: GPURenderPipeline | null = null;
   private _blurVPipeline: GPURenderPipeline | null = null;
   private _compositePipeline: GPURenderPipeline | null = null;
+  private _pipelineEpoch = 0;
 
   // Bind group layouts
   private _singleTexLayout: GPUBindGroupLayout | null = null;
@@ -137,6 +138,7 @@ export class BloomEffect implements PostProcessEffect {
   // bind group while the source view, samplers and intermediate views are
   // unchanged. Invalidated on resize, because texture views go stale.
   private _bgCache = new WebGPUBindGroupCache();
+  private _computePyramid: WebGPUBloomPyramidCompute | null = null;
 
   private _config: Required<BloomConfig>;
 
@@ -163,6 +165,7 @@ export class BloomEffect implements PostProcessEffect {
       altitudeGateMinMeters: config.altitudeGateMinMeters ?? 100_000.0,
       altitudeGateMaxMeters: config.altitudeGateMaxMeters ?? 6_378_137.0,
       altitudeGateOrbitFloor: config.altitudeGateOrbitFloor ?? 0.15,
+      useComputePyramid: config.useComputePyramid ?? false,
     };
     this._baseIntensity = this._config.intensity;
   }
@@ -187,7 +190,9 @@ export class BloomEffect implements PostProcessEffect {
    *   ellipsoid in meters (`frameState.camera.positionCartographic.height`).
    */
   applyAltitudeGate(cameraHeightMeters: number): void {
-    if (!this._device || !this._compositeUniforms) return;
+    if (!this._device || !this._compositeUniforms) {
+      return;
+    }
     let gated = this._baseIntensity;
     if (this._config.enableAltitudeGate) {
       const min = this._config.altitudeGateMinMeters;
@@ -208,7 +213,9 @@ export class BloomEffect implements PostProcessEffect {
       gated = this._baseIntensity * altitudeMultiplier;
     }
     // Avoid redundant uploads when the gated value hasn't moved.
-    if (Math.abs(gated - this._lastGatedIntensity) < 1e-4) return;
+    if (Math.abs(gated - this._lastGatedIntensity) < 1e-4) {
+      return;
+    }
     this._lastGatedIntensity = gated;
     this._config.intensity = gated;
     this._device.queue.writeBuffer(
@@ -240,11 +247,16 @@ export class BloomEffect implements PostProcessEffect {
     this._createTextures(device, hw, hh, format);
     this._createPipelines(device, format, hw, hh);
     this._createUniforms(device, hw, hh);
+    if (this._config.useComputePyramid) {
+      this._computePyramid ??= new WebGPUBloomPyramidCompute();
+      this._computePyramid.initialize(device, width, height);
+    }
   }
 
   resize(width: number, height: number): void {
-    if (!this._device || (width === this._width && height === this._height))
+    if (!this._device || (width === this._width && height === this._height)) {
       return;
+    }
     this._destroyTextures();
     // Texture views change on resize, so the cached bind groups reference
     // stale views. Drop the cache and let the next `execute()` rebuild
@@ -253,14 +265,84 @@ export class BloomEffect implements PostProcessEffect {
     this.initialize(this._device, width, height, this._format);
   }
 
+  useSharedOutputTarget = false;
+  useSharedHalfResScratch = false;
+
   execute(
     encoder: GPUCommandEncoder,
     sourceView: GPUTextureView,
     _depthView: GPUTextureView | null,
     sampler: GPUSampler,
     timestampProvider?: WebGPUPassTimestampProvider,
+    outputTargetView?: GPUTextureView | null,
+    halfResScratchView?: GPUTextureView | null,
   ): GPUTextureView {
-    if (!this._device) return sourceView;
+    if (!this._device || !this._compositePipeline) {
+      return sourceView;
+    }
+    const targetView =
+      outputTargetView ??
+      this._compositeView ??
+      ((this._compositeTex = createTexture(
+        this._device,
+        "Bloom-Composite",
+        this._width,
+        this._height,
+        this._format,
+      )),
+      (this._compositeView = this._compositeTex.createView()));
+
+    if (this._config.useComputePyramid) {
+      if (!this._computePyramid || !this._computePyramid.isReady) {
+        this._computePyramid ??= new WebGPUBloomPyramidCompute();
+        this._computePyramid.initialize(
+          this._device,
+          this._width,
+          this._height,
+        );
+      }
+      const pyramidBloomView = this._computePyramid.execute(
+        encoder,
+        sourceView,
+        sampler,
+        this._width,
+        this._height,
+        this._config.contrast,
+        this._config.brightness,
+        this._config.stepSize,
+        timestampProvider,
+      );
+      if (pyramidBloomView) {
+        const compositeBG = this._bgCache.getOrCreate(
+          this._device,
+          "Bloom-Composite-BG",
+          this._compositeLayout!,
+          [
+            { binding: 0, resource: sourceView },
+            { binding: 1, resource: pyramidBloomView },
+            { binding: 2, resource: sampler },
+            { binding: 3, resource: { buffer: this._compositeUniforms! } },
+          ],
+        );
+        executePass(
+          encoder,
+          "Bloom-Composite",
+          this._compositePipeline,
+          compositeBG,
+          targetView,
+          timestampProvider,
+        );
+        return targetView;
+      }
+    }
+
+    if (
+      !this._brightPassPipeline ||
+      !this._blurHPipeline ||
+      !this._blurVPipeline
+    ) {
+      return sourceView;
+    }
 
     // All four bind groups route through the cache. While the source view,
     // sampler and uniform buffers are stable, which is the typical case after
@@ -307,6 +389,20 @@ export class BloomEffect implements PostProcessEffect {
       timestampProvider,
     );
 
+    const hw = Math.max(1, Math.floor(this._width / 2));
+    const hh = Math.max(1, Math.floor(this._height / 2));
+    const blurResultView =
+      halfResScratchView ??
+      this._blurResultView ??
+      ((this._blurResultTex = createTexture(
+        this._device,
+        "Bloom-BlurResult",
+        hw,
+        hh,
+        this._format,
+      )),
+      (this._blurResultView = this._blurResultTex.createView()));
+
     // Pass 3: Vertical Gaussian blur
     const blurVBG = this._bgCache.getOrCreate(
       this._device,
@@ -323,7 +419,7 @@ export class BloomEffect implements PostProcessEffect {
       "Bloom-BlurV",
       this._blurVPipeline!,
       blurVBG,
-      this._blurResultView!,
+      blurResultView,
       timestampProvider,
     );
 
@@ -334,7 +430,7 @@ export class BloomEffect implements PostProcessEffect {
       this._compositeLayout!,
       [
         { binding: 0, resource: sourceView },
-        { binding: 1, resource: this._blurResultView! },
+        { binding: 1, resource: blurResultView },
         { binding: 2, resource: sampler },
         { binding: 3, resource: { buffer: this._compositeUniforms! } },
       ],
@@ -344,11 +440,11 @@ export class BloomEffect implements PostProcessEffect {
       "Bloom-Composite",
       this._compositePipeline!,
       compositeBG,
-      this._compositeView!,
+      targetView,
       timestampProvider,
     );
 
-    return this._compositeView!;
+    return targetView;
   }
 
   private _createTextures(
@@ -361,22 +457,26 @@ export class BloomEffect implements PostProcessEffect {
     this._brightView = this._brightTex.createView();
     this._blurTempTex = createTexture(device, "Bloom-BlurTemp", hw, hh, format);
     this._blurTempView = this._blurTempTex.createView();
-    this._blurResultTex = createTexture(
-      device,
-      "Bloom-BlurResult",
-      hw,
-      hh,
-      format,
-    );
-    this._blurResultView = this._blurResultTex.createView();
-    this._compositeTex = createTexture(
-      device,
-      "Bloom-Composite",
-      this._width,
-      this._height,
-      format,
-    );
-    this._compositeView = this._compositeTex.createView();
+    if (!this.useSharedHalfResScratch) {
+      this._blurResultTex = createTexture(
+        device,
+        "Bloom-BlurResult",
+        hw,
+        hh,
+        format,
+      );
+      this._blurResultView = this._blurResultTex.createView();
+    }
+    if (!this.useSharedOutputTarget) {
+      this._compositeTex = createTexture(
+        device,
+        "Bloom-Composite",
+        this._width,
+        this._height,
+        format,
+      );
+      this._compositeView = this._compositeTex.createView();
+    }
   }
 
   private _createPipelines(
@@ -401,36 +501,61 @@ export class BloomEffect implements PostProcessEffect {
     ]);
 
     const f16 = this.useShaderF16;
-    const brightSrc = f16 ? BrightPassF16WGSL : BrightPassWGSL;
-    const blurSrc = f16 ? GaussianBlur1DF16WGSL : GaussianBlur1DWGSL;
-    const compositeSrc = f16 ? BloomCompositeF16WGSL : BloomCompositeWGSL;
-    this._brightPassPipeline = createFullscreenPipeline(
+    const brightSrc = resolvePostProcessF16Source(BrightPassWGSL, f16);
+    const blurSrc = resolvePostProcessF16Source(GaussianBlur1DWGSL, f16);
+    const compositeSrc = resolvePostProcessF16Source(BloomCompositeWGSL, f16);
+    const epoch = ++this._pipelineEpoch;
+    this._brightPassPipeline = null;
+    this._blurHPipeline = null;
+    this._blurVPipeline = null;
+    this._compositePipeline = null;
+    createFullscreenPipelineAsync(
       device,
       "Bloom-BrightPass",
       brightSrc,
       format,
       this._singleTexLayout,
+      (p) => {
+        if (this._pipelineEpoch === epoch) {
+          this._brightPassPipeline = p;
+        }
+      },
     );
-    this._blurHPipeline = createFullscreenPipeline(
+    createFullscreenPipelineAsync(
       device,
       "Bloom-BlurH",
       blurSrc,
       format,
       this._singleTexLayout,
+      (p) => {
+        if (this._pipelineEpoch === epoch) {
+          this._blurHPipeline = p;
+        }
+      },
     );
-    this._blurVPipeline = createFullscreenPipeline(
+    createFullscreenPipelineAsync(
       device,
       "Bloom-BlurV",
       blurSrc,
       format,
       this._singleTexLayout,
+      (p) => {
+        if (this._pipelineEpoch === epoch) {
+          this._blurVPipeline = p;
+        }
+      },
     );
-    this._compositePipeline = createFullscreenPipeline(
+    createFullscreenPipelineAsync(
       device,
       "Bloom-Composite",
       compositeSrc,
       format,
       this._compositeLayout,
+      (p) => {
+        if (this._pipelineEpoch === epoch) {
+          this._compositePipeline = p;
+        }
+      },
     );
   }
 
@@ -493,12 +618,22 @@ export class BloomEffect implements PostProcessEffect {
 
   /** Update bloom parameters at runtime. */
   updateConfig(config: Partial<BloomConfig>): void {
-    if (!this._device) return;
+    if (!this._device) {
+      return;
+    }
     const cfg = this._config;
-    if (config.contrast !== undefined) cfg.contrast = config.contrast;
-    if (config.brightness !== undefined) cfg.brightness = config.brightness;
-    if (config.delta !== undefined) cfg.delta = config.delta;
-    if (config.stepSize !== undefined) cfg.stepSize = config.stepSize;
+    if (config.contrast !== undefined) {
+      cfg.contrast = config.contrast;
+    }
+    if (config.brightness !== undefined) {
+      cfg.brightness = config.brightness;
+    }
+    if (config.delta !== undefined) {
+      cfg.delta = config.delta;
+    }
+    if (config.stepSize !== undefined) {
+      cfg.stepSize = config.stepSize;
+    }
     if (config.intensity !== undefined) {
       cfg.intensity = config.intensity;
       // Captured as the new base intensity, so the altitude gate's per-frame
@@ -506,8 +641,12 @@ export class BloomEffect implements PostProcessEffect {
       this._baseIntensity = config.intensity;
       this._lastGatedIntensity = -1.0; // force next applyAltitudeGate to write
     }
-    if (config.sigma !== undefined) cfg.sigma = config.sigma;
-    if (config.glowOnly !== undefined) cfg.glowOnly = config.glowOnly;
+    if (config.sigma !== undefined) {
+      cfg.sigma = config.sigma;
+    }
+    if (config.glowOnly !== undefined) {
+      cfg.glowOnly = config.glowOnly;
+    }
     if (config.enableAltitudeGate !== undefined) {
       cfg.enableAltitudeGate = config.enableAltitudeGate;
       this._lastGatedIntensity = -1.0;
@@ -523,6 +662,14 @@ export class BloomEffect implements PostProcessEffect {
     if (config.altitudeGateOrbitFloor !== undefined) {
       cfg.altitudeGateOrbitFloor = config.altitudeGateOrbitFloor;
       this._lastGatedIntensity = -1.0;
+    }
+    if (config.useComputePyramid !== undefined) {
+      cfg.useComputePyramid = config.useComputePyramid;
+      if (!cfg.useComputePyramid && this._computePyramid) {
+        this._computePyramid.destroy();
+        this._computePyramid = null;
+        this._bgCache.invalidateAll();
+      }
     }
 
     if (this._brightUniforms) {
@@ -590,11 +737,18 @@ export class BloomEffect implements PostProcessEffect {
   }
 
   destroy(): void {
+    this._pipelineEpoch++;
     this._destroyTextures();
+    this._computePyramid?.destroy();
+    this._computePyramid = null;
     this._brightUniforms?.destroy();
     this._blurHUniforms?.destroy();
     this._blurVUniforms?.destroy();
     this._compositeUniforms?.destroy();
+    this._brightPassPipeline = null;
+    this._blurHPipeline = null;
+    this._blurVPipeline = null;
+    this._compositePipeline = null;
     this._device = null;
   }
 }

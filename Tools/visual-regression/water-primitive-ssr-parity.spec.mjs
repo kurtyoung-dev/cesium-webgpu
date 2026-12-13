@@ -251,8 +251,11 @@ function bundleWithShaders(options) {
 const SSR_REAL = [
   "WebGPUBindGroupLayoutHelpers",
   "WebGPULogDepth",
+  "WebGPUPostProcessF16Templates",
+  "WebGPUShaderPreprocessor",
+  "WebGPUShaderDefines",
+  "WebGPUWgslIncludeChunks",
   "ScreenSpaceReflections",
-  "ScreenSpaceReflections_f16",
 ];
 
 const ClusteredLightingChunk = readEngineShader(
@@ -686,6 +689,8 @@ const COMMANDS_REAL = [
   "defined",
   "WebGPUBindGroupLayoutHelpers",
   "WebGPUPrimitiveShaders",
+  "WebGPUPrimitiveVertexLayouts",
+  "WebGPUPrimitiveShaderTemplates",
   "WebGPUSceneFBTargetHelpers",
   "WebGPUPrimitiveWaterMrt",
   "WebGPUShaderPreprocessor",

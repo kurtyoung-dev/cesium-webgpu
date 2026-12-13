@@ -75,11 +75,13 @@ fn sampleNormal(uv: vec2<f32>) -> vec3<f32> {
 }
 
 // Helper: sample raw depth at uv. Returns z in [0, 1] post-perspective
-// (NDC depth, NOT linear eye-space). The depth texture is bound as
-// texture_2d<f32> (r16float in MSAA, depth-aspect view in single-
-// sample) so we sample with f32 level and read .r.
+// (NDC depth, NOT linear eye-space). Uses `textureLoad` so the `unfilterable-float`
+// depth view stays decoupled from the shared `texSampler`.
 fn sampleDepth(uv: vec2<f32>) -> f32 {
-  return textureSampleLevel(depthTex, texSampler, uv, 0.0).r;
+  let dims = textureDimensions(depthTex);
+  let maxCoord = vec2<i32>(max(dims, vec2<u32>(1u))) - vec2<i32>(1);
+  let coord = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), maxCoord);
+  return textureLoad(depthTex, coord, 0).r;
 }
 
 @fragment
@@ -135,7 +137,7 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   // Scale so the threshold is a fraction of the center depth value.
   // Depth in [0,1] near→1, far→1−ε, so dividing makes the test
   // distance-invariant.
-  let depthGradScaled = maxDepthGrad / max(centerDepth, 1e-6);
+  let depthGradScaled = maxDepthGrad / max(centerDepth, 1.0e-12);
 
   let normalEdge = step(uniforms.params.x, maxNormalDiv);
   let depthEdge = step(uniforms.params.y, depthGradScaled);

@@ -84,6 +84,9 @@ class GlobeSurfaceShader {
  * @property {boolean} [applyNightDarkness]
  * @property {boolean} [applyNightLights]
  * @property {boolean} [applyCelestialWater]
+ * @property {boolean} [applySurfaceWeathering]
+ * @property {boolean} [applyTerrainPbrSynthesis]
+ * @property {boolean} [applyEnhancedOcean]
  * @property {boolean} [applySplit]
  * @property {boolean} [hasWaterMask]
  * @property {boolean} [showReflectiveOcean]
@@ -221,6 +224,9 @@ class GlobeSurfaceShaderSet {
     const applyNightDarkness = options.applyNightDarkness;
     const applyNightLights = options.applyNightLights;
     const applyCelestialWater = options.applyCelestialWater;
+    const applySurfaceWeathering = options.applySurfaceWeathering;
+    const applyTerrainPbrSynthesis = options.applyTerrainPbrSynthesis;
+    const applyEnhancedOcean = options.applyEnhancedOcean;
     const applySplit = options.applySplit;
     const hasWaterMask = options.hasWaterMask;
     const showReflectiveOcean = options.showReflectiveOcean;
@@ -338,7 +344,10 @@ class GlobeSurfaceShaderSet {
       (enableEclipseGlobeShadow ? 0x8000000000 : 0) + // bit 39, fork
       (applyNightDarkness ? 0x10000000000 : 0) + // bit 40, fork
       (applyNightLights ? 0x20000000000 : 0) + // bit 41, fork
-      (applyCelestialWater ? 0x40000000000 : 0); // bit 42, fork
+      (applyCelestialWater ? 0x40000000000 : 0) + // bit 42, fork
+      (applySurfaceWeathering ? 0x80000000000 : 0) + // bit 43, fork
+      (applyTerrainPbrSynthesis ? 0x100000000000 : 0) + // bit 44, fork
+      (applyEnhancedOcean ? 0x200000000000 : 0); // bit 45, fork
 
     let currentClippingShaderState = 0;
     if (defined(clippingPlanes) && clippingPlanes.length > 0) {
@@ -443,6 +452,16 @@ class GlobeSurfaceShaderSet {
       }
       if (applyCelestialWater) {
         fs.defines.push("APPLY_CELESTIAL_WATER");
+      }
+      if (applySurfaceWeathering) {
+        fs.defines.push("APPLY_SURFACE_WEATHERING");
+      }
+      if (applyTerrainPbrSynthesis) {
+        vs.defines.push("APPLY_TERRAIN_PBR_SYNTHESIS");
+        fs.defines.push("APPLY_TERRAIN_PBR_SYNTHESIS");
+      }
+      if (applyEnhancedOcean) {
+        fs.defines.push("APPLY_ENHANCED_OCEAN");
       }
       if (hasWaterMask) {
         fs.defines.push("HAS_WATER_MASK");

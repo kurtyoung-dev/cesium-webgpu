@@ -9,9 +9,8 @@ import {
 } from "@cesium/core";
 
 /**
- * The SECOND {@link ComputeInstanceCollection} kernel family
- * (NEW-SAMPLED-POSITION-KERNEL; the orbital secular-J2 propagator was the
- * first). Where the orbital kernel DERIVES each object's position from a
+ * Keyframed position kernel family for {@link ComputeInstanceCollection}.
+ * Where the orbital kernel DERIVES each object's position from a
  * closed-form analytic model (six mean elements + secular rates), this kernel
  * handles the complementary, non-derivable regime: a dense catalog of
  * time-dynamic objects whose positions are given as KEYFRAMES — discrete
@@ -47,16 +46,10 @@ import {
  *
  * <h4>Interpolation</h4>
  *
- * LINEAR between the two bracketing keyframes (the default and most common
- * {@link SampledPositionProperty} mode — {@link LinearApproximation} of
- * degree 1). Before the first / after the last keyframe the position CLAMPS
- * to the endpoint (HOLD extrapolation), matching
- * {@link ExtrapolationType.HOLD}, which is Cesium's default backward
- * extrapolation. Higher-degree (Hermite / Lagrange) interpolation to match a
- * non-linear {@link SampledPositionProperty} is a documented follow-up
- * (NEW-SAMPLED-POSITION-KERNEL-HERMITE) — linear is exact for the dense
- * regime this targets (closely-spaced samples) and is the regime CZML
- * <code>position</code> tracks ship in by default.
+ * Supports <code>"linear"</code> (default), cubic Catmull-Rom <code>"hermite"</code>,
+ * and 4-point <code>"lagrange"</code> interpolation over an <code>O(log K)</code>
+ * binary-searched keyframe bracket, with HOLD extrapolation outside the sample
+ * span.
  *
  * Both backends share ONE element layout by this factory's contract: the WGSL
  * kernel runs on WebGPU (compute), the JS <code>cpuKernel</code> runs on the
@@ -104,100 +97,129 @@ const MAX_KEYFRAMES_LIMIT = 64;
  * @returns {string}
  * @private
  */
-function buildWgslKernel(maxKeyframes, color, pixelSize) {
-  // The lane stride and keyframe budget are compile-time constants in the
-  // kernel — FLOATS_PER_INSTANCE is already injected by the engine prologue,
-  // but inlining MAX_KEYFRAMES as a literal lets the search loop bound be a
-  // const (WGSL requires a constant loop bound for unrollable loops).
+function buildWgslKernel(maxKeyframes, color, pixelSize, mode = "linear") {
   const r = color.red.toFixed(6);
   const g = color.green.toFixed(6);
   const b = color.blue.toFixed(6);
   const a = color.alpha.toFixed(6);
   const ps = pixelSize.toFixed(6);
+  const modeId = mode === "hermite" ? 1 : mode === "lagrange" ? 2 : 0;
   return `
 const SPK_MAX_KEYFRAMES: u32 = ${maxKeyframes >>> 0}u;
+const SPK_MODE: u32 = ${modeId}u;
+
+fn spkReadPos(kf0: u32, idx: u32) -> vec3<f32> {
+  let off = kf0 + idx * 4u;
+  return vec3<f32>(params[off + 1u], params[off + 2u], params[off + 3u]);
+}
 
 fn csm_computeInstance(index: u32, time: f32) -> ComputeInstanceOut {
   let base = index * FLOATS_PER_INSTANCE;
-  let countF = params[base + 0u];
-  // Defensive clamp: count in [1, SPK_MAX_KEYFRAMES]. A zero-keyframe
-  // instance (count <= 0) collapses to a single read of the first slot.
-  var count: u32 = u32(max(countF, 1.0));
+  var count: u32 = u32(max(params[base + 0u], 1.0));
   if (count > SPK_MAX_KEYFRAMES) {
     count = SPK_MAX_KEYFRAMES;
   }
 
-  // Each keyframe is 4 lanes (t, x, y, z) starting at lane 1.
   let kf0 = base + 1u;
-
-  // First keyframe (clamp BEFORE the first sample — HOLD extrapolation).
   let t0 = params[kf0 + 0u];
   if (time <= t0 || count == 1u) {
     var outHead: ComputeInstanceOut;
-    outHead.position = vec3<f32>(
-      params[kf0 + 1u], params[kf0 + 2u], params[kf0 + 3u]
-    );
+    outHead.position = spkReadPos(kf0, 0u);
     outHead.color = vec4<f32>(${r}, ${g}, ${b}, ${a});
     outHead.pixelSize = ${ps};
     return outHead;
   }
 
-  // Walk segments [k, k+1) to find the bracket containing 'time'. count is
-  // <= SPK_MAX_KEYFRAMES (a const) so the loop has a constant upper bound.
-  var px = params[kf0 + 1u];
-  var py = params[kf0 + 2u];
-  var pz = params[kf0 + 3u];
-  var found = false;
-  for (var k: u32 = 0u; k < SPK_MAX_KEYFRAMES - 1u; k = k + 1u) {
-    if (k + 1u >= count) {
+  let lastIdx = count - 1u;
+  let tLast = params[kf0 + lastIdx * 4u];
+  if (time >= tLast) {
+    var outTail: ComputeInstanceOut;
+    outTail.position = spkReadPos(kf0, lastIdx);
+    outTail.color = vec4<f32>(${r}, ${g}, ${b}, ${a});
+    outTail.pixelSize = ${ps};
+    return outTail;
+  }
+
+  // O(log K) binary search for bracket [lo, lo + 1] with t[lo] <= time <= t[lo + 1].
+  var lo: u32 = 0u;
+  var hi: u32 = lastIdx;
+  for (var step: u32 = 0u; step < 8u; step = step + 1u) {
+    if (lo + 1u >= hi) {
       break;
     }
-    let a0 = kf0 + k * 4u;
-    let a1 = kf0 + (k + 1u) * 4u;
-    let ta = params[a0 + 0u];
-    let tb = params[a1 + 0u];
-    if (time >= ta && time <= tb) {
-      let span = tb - ta;
-      // Degenerate (duplicate-time) segment -> snap to the later sample.
-      let s = select(0.0, clamp((time - ta) / span, 0.0, 1.0), span > 0.0);
-      px = mix(params[a0 + 1u], params[a1 + 1u], s);
-      py = mix(params[a0 + 2u], params[a1 + 2u], s);
-      pz = mix(params[a0 + 3u], params[a1 + 3u], s);
-      found = true;
-      break;
+    let mid = (lo + hi) >> 1u;
+    let tm = params[kf0 + mid * 4u];
+    if (tm <= time) {
+      lo = mid;
+    } else {
+      hi = mid;
     }
   }
 
-  if (!found) {
-    // Past the last keyframe -> HOLD the last sample.
-    let last = kf0 + (count - 1u) * 4u;
-    px = params[last + 1u];
-    py = params[last + 2u];
-    pz = params[last + 3u];
+  let i1 = lo;
+  let i2 = min(lo + 1u, lastIdx);
+  let t1 = params[kf0 + i1 * 4u];
+  let t2 = params[kf0 + i2 * 4u];
+  let span = t2 - t1;
+  let s = select(0.0, clamp((time - t1) / span, 0.0, 1.0), span > 0.0);
+  let p1 = spkReadPos(kf0, i1);
+  let p2 = spkReadPos(kf0, i2);
+  var pos = mix(p1, p2, s);
+
+  if (SPK_MODE == 1u && count >= 2u && span > 0.0) {
+    let i0 = select(0u, i1 - 1u, i1 > 0u);
+    let i3 = min(i2 + 1u, lastIdx);
+    let p0 = spkReadPos(kf0, i0);
+    let p3 = spkReadPos(kf0, i3);
+    let s2 = s * s;
+    let s3 = s2 * s;
+    let m1 = 0.5 * (p2 - p0);
+    let m2 = 0.5 * (p3 - p1);
+    pos =
+      (2.0 * s3 - 3.0 * s2 + 1.0) * p1 +
+      (s3 - 2.0 * s2 + s) * m1 +
+      (-2.0 * s3 + 3.0 * s2) * p2 +
+      (s3 - s2) * m2;
+  } else if (SPK_MODE == 2u && count >= 3u) {
+    var wStart = select(0u, i1 - 1u, (i1 > 0u));
+    if (count >= 4u && wStart > lastIdx - 3u) {
+      wStart = lastIdx - 3u;
+    }
+    let wEnd = min(wStart + 3u, lastIdx);
+    var acc = vec3<f32>(0.0);
+    for (var i: u32 = wStart; i <= wEnd; i = i + 1u) {
+      let ti = params[kf0 + i * 4u];
+      var basis: f32 = 1.0;
+      for (var j: u32 = wStart; j <= wEnd; j = j + 1u) {
+        if (i != j) {
+          let tj = params[kf0 + j * 4u];
+          let denom = ti - tj;
+          if (abs(denom) > 1e-6) {
+            basis = basis * ((time - tj) / denom);
+          }
+        }
+      }
+      acc = acc + spkReadPos(kf0, i) * basis;
+    }
+    pos = acc;
   }
 
   var out: ComputeInstanceOut;
-  out.position = vec3<f32>(px, py, pz);
+  out.position = pos;
   out.color = vec4<f32>(${r}, ${g}, ${b}, ${a});
   out.pixelSize = ${ps};
   return out;
 }`;
 }
 
-/**
- * Pure-JS linear-interpolation reference over a packed instance's lanes,
- * shared by the cpuKernel (WebGL2 backend) and {@link SampledPositionKernel.sample}
- * (the probe's parity reference). Writes the interpolated position into
- * <code>result</code> ({x,y,z}).
- *
- * @param {Float32Array|number[]} params The full collection params array.
- * @param {number} base The instance's first lane (<code>index * stride</code>).
- * @param {number} maxKeyframes The baked keyframe budget.
- * @param {number} timeSeconds Seconds since epoch.
- * @param {{x:number,y:number,z:number}} result
- * @private
- */
-function interpolateFromLanes(params, base, maxKeyframes, timeSeconds, result) {
+function interpolateFromLanes(
+  params,
+  base,
+  maxKeyframes,
+  timeSeconds,
+  result,
+  mode = "linear",
+) {
   let count = Math.floor(Math.max(params[base + 0], 1));
   if (count > maxKeyframes) {
     count = maxKeyframes;
@@ -212,27 +234,102 @@ function interpolateFromLanes(params, base, maxKeyframes, timeSeconds, result) {
     return;
   }
 
-  for (let k = 0; k < count - 1; k++) {
-    const a0 = kf0 + k * 4;
-    const a1 = kf0 + (k + 1) * 4;
-    const ta = params[a0 + 0];
-    const tb = params[a1 + 0];
-    if (timeSeconds >= ta && timeSeconds <= tb) {
-      const span = tb - ta;
-      const s =
-        span > 0 ? Math.min(Math.max((timeSeconds - ta) / span, 0), 1) : 0;
-      result.x = params[a0 + 1] + (params[a1 + 1] - params[a0 + 1]) * s;
-      result.y = params[a0 + 2] + (params[a1 + 2] - params[a0 + 2]) * s;
-      result.z = params[a0 + 3] + (params[a1 + 3] - params[a0 + 3]) * s;
-      return;
+  const lastIdx = count - 1;
+  const tLast = params[kf0 + lastIdx * 4];
+  if (timeSeconds >= tLast) {
+    const last = kf0 + lastIdx * 4;
+    result.x = params[last + 1];
+    result.y = params[last + 2];
+    result.z = params[last + 3];
+    return;
+  }
+
+  // O(log K) binary search for [lo, lo + 1].
+  let lo = 0;
+  let hi = lastIdx;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (params[kf0 + mid * 4] <= timeSeconds) {
+      lo = mid;
+    } else {
+      hi = mid;
     }
   }
 
-  // Past the last keyframe -> HOLD the last sample.
-  const last = kf0 + (count - 1) * 4;
-  result.x = params[last + 1];
-  result.y = params[last + 2];
-  result.z = params[last + 3];
+  const i1 = lo;
+  const i2 = Math.min(lo + 1, lastIdx);
+  const a1 = kf0 + i1 * 4;
+  const a2 = kf0 + i2 * 4;
+  const t1 = params[a1];
+  const t2 = params[a2];
+  const span = t2 - t1;
+  const s = span > 0 ? Math.min(Math.max((timeSeconds - t1) / span, 0), 1) : 0;
+
+  if (mode === "hermite" && count >= 2 && span > 0) {
+    const i0 = i1 > 0 ? i1 - 1 : 0;
+    const i3 = Math.min(i2 + 1, lastIdx);
+    const a0 = kf0 + i0 * 4;
+    const a3 = kf0 + i3 * 4;
+    const s2 = s * s;
+    const s3 = s2 * s;
+    const h00 = 2 * s3 - 3 * s2 + 1;
+    const h10 = s3 - 2 * s2 + s;
+    const h01 = -2 * s3 + 3 * s2;
+    const h11 = s3 - s2;
+    for (let c = 1; c <= 3; c++) {
+      const p0 = params[a0 + c];
+      const p1 = params[a1 + c];
+      const p2 = params[a2 + c];
+      const p3 = params[a3 + c];
+      const m1 = 0.5 * (p2 - p0);
+      const m2 = 0.5 * (p3 - p1);
+      const val = h00 * p1 + h10 * m1 + h01 * p2 + h11 * m2;
+      if (c === 1) {
+        result.x = val;
+      } else if (c === 2) {
+        result.y = val;
+      } else {
+        result.z = val;
+      }
+    }
+    return;
+  }
+
+  if (mode === "lagrange" && count >= 3) {
+    let wStart = i1 > 0 ? i1 - 1 : 0;
+    if (count >= 4 && wStart > lastIdx - 3) {
+      wStart = lastIdx - 3;
+    }
+    const wEnd = Math.min(wStart + 3, lastIdx);
+    let rx = 0;
+    let ry = 0;
+    let rz = 0;
+    for (let i = wStart; i <= wEnd; i++) {
+      const ti = params[kf0 + i * 4];
+      let basis = 1;
+      for (let j = wStart; j <= wEnd; j++) {
+        if (i !== j) {
+          const tj = params[kf0 + j * 4];
+          const denom = ti - tj;
+          if (Math.abs(denom) > 1e-6) {
+            basis *= (timeSeconds - tj) / denom;
+          }
+        }
+      }
+      const off = kf0 + i * 4;
+      rx += params[off + 1] * basis;
+      ry += params[off + 2] * basis;
+      rz += params[off + 3] * basis;
+    }
+    result.x = rx;
+    result.y = ry;
+    result.z = rz;
+    return;
+  }
+
+  result.x = params[a1 + 1] + (params[a2 + 1] - params[a1 + 1]) * s;
+  result.y = params[a1 + 2] + (params[a2 + 2] - params[a1 + 2]) * s;
+  result.z = params[a1 + 3] + (params[a2 + 3] - params[a1 + 3]) * s;
 }
 
 /**
@@ -270,9 +367,10 @@ SampledPositionKernel.create = function (options) {
     ? Color.clone(options.color)
     : Color.clone(Color.WHITE);
   const pixelSize = options.pixelSize ?? 6.0;
+  const interpolation = options.interpolation ?? "linear";
 
   const floatsPerInstance = 1 + 4 * maxKeyframes;
-  const kernel = buildWgslKernel(maxKeyframes, color, pixelSize);
+  const kernel = buildWgslKernel(maxKeyframes, color, pixelSize, interpolation);
 
   // Scratch reused across the per-frame cpuKernel sweep (no per-instance
   // allocation). The WebGL renderer calls cpuKernel once per instance per
@@ -284,7 +382,14 @@ SampledPositionKernel.create = function (options) {
    */
   const cpuKernel = function (out, index, timeSeconds, params) {
     const base = index * floatsPerInstance;
-    interpolateFromLanes(params, base, maxKeyframes, timeSeconds, scratchPos);
+    interpolateFromLanes(
+      params,
+      base,
+      maxKeyframes,
+      timeSeconds,
+      scratchPos,
+      interpolation,
+    );
     out.position.x = scratchPos.x;
     out.position.y = scratchPos.y;
     out.position.z = scratchPos.z;
@@ -372,7 +477,14 @@ SampledPositionKernel.create = function (options) {
     if (!defined(result)) {
       result = new Cartesian3();
     }
-    interpolateFromLanes(lanes, 0, maxKeyframes, timeSeconds, result);
+    interpolateFromLanes(
+      lanes,
+      0,
+      maxKeyframes,
+      timeSeconds,
+      result,
+      interpolation,
+    );
     return result;
   };
 
@@ -381,6 +493,7 @@ SampledPositionKernel.create = function (options) {
     cpuKernel,
     floatsPerInstance,
     maxKeyframes,
+    interpolation,
     packInstance,
     sample,
   };

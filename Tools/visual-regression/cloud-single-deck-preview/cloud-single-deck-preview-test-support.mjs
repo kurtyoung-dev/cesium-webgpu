@@ -11,6 +11,8 @@ import { transformSync } from "esbuild";
 export const VIEW =
   "packages/engine/Source/Shaders/WebGPU/Environment/CloudViewIntegration.wgsl";
 const DEFINES = "packages/engine/Source/Renderer/WebGPU/WebGPUShaderDefines.ts";
+const INCLUDE_CHUNKS =
+  "packages/engine/Source/Renderer/WebGPU/WebGPUWgslIncludeChunks.ts";
 const PREPROCESSOR =
   "packages/engine/Source/Renderer/WebGPU/WebGPUShaderPreprocessor.ts";
 const CLOUD =
@@ -83,12 +85,13 @@ function executeTs(source, filename, require) {
   return module.exports;
 }
 
-export function undoSingleDeckSpecialization(source) {
-  assert.equal(typeof source, "string", "historical shader source is text");
-  const lines = source.replace(/\r\n/g, "\n").split("\n");
+function stripOneSingleDeckBlock(lines, directive, requirePresent = true) {
   const starts = lines.flatMap((line, index) =>
-    line.trim() === "//>>ifdef CLOUD_SINGLE_DECK_PREVIEW" ? [index] : [],
+    line.trim() === directive ? [index] : [],
   );
+  if (!requirePresent && starts.length === 0) {
+    return lines;
+  }
   assert.equal(
     starts.length,
     1,
@@ -116,11 +119,27 @@ export function undoSingleDeckSpecialization(source) {
     otherwise > start && end > otherwise,
     "balanced specialization with preserved generic fallback",
   );
-  const historical = [
+  return [
     ...lines.slice(0, start),
     ...lines.slice(otherwise + 1, end),
     ...lines.slice(end + 1),
-  ].join("\n");
+  ];
+}
+
+export function undoSingleDeckSpecialization(source) {
+  assert.equal(typeof source, "string", "historical shader source is text");
+  let lines = source.replace(/\r\n/g, "\n").split("\n");
+  lines = stripOneSingleDeckBlock(
+    lines,
+    "//>>ifdef CLOUD_SINGLE_DECK_PREVIEW",
+    true,
+  );
+  lines = stripOneSingleDeckBlock(
+    lines,
+    "//>>ifdef CLOUD_SINGLE_DECK_FULL",
+    false,
+  );
+  const historical = lines.join("\n");
   const pin = JSON.parse(
     fs.readFileSync(
       new URL(
@@ -144,12 +163,18 @@ export async function loadSubject(options = {}) {
     throw new Error("unexpected shader test dependency " + name);
   };
   const registry = executeTs(reader.read(DEFINES), DEFINES, rejectImport);
+  const includeChunks = executeTs(
+    reader.read(INCLUDE_CHUNKS),
+    INCLUDE_CHUNKS,
+    rejectImport,
+  );
   const preprocessor = executeTs(
     reader.read(PREPROCESSOR),
     PREPROCESSOR,
     (name) => {
-      if (name !== "./WebGPUShaderDefines.js") return rejectImport(name);
-      return registry;
+      if (name === "./WebGPUShaderDefines.js") return registry;
+      if (name === "./WebGPUWgslIncludeChunks.js") return includeChunks;
+      return rejectImport(name);
     },
   );
   const shiftDeclaration = reader

@@ -85,6 +85,10 @@
 import { BoundingRectangle } from "@cesium/core";
 import { getWebGPUPickColorFormat } from "./WebGPUPickFramebuffer.js";
 import {
+  getSceneClearDepth,
+  getSceneDepthFormat,
+} from "./WebGPUDepthConfig.js";
+import {
   alignedSnapBytesPerRow,
   decodeSnapHits,
   SNAP_CHANNELS,
@@ -173,6 +177,8 @@ const MAX_PRIOR_CURSOR_DELTA_PIXELS = 2;
 // exact query viewport/scissor before invoking it, so the draw costs only the
 // aperture (25x25 pixels by default), not the full attachment.
 const SNAP_PAYLOAD_COVERAGE_RESET_WGSL = /* wgsl */ `
+override OVR_CLEAR_DEPTH: f32 = 1.0;
+
 struct VertexOutput {
   @builtin(position) position: vec4<f32>,
 };
@@ -185,7 +191,7 @@ fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
     vec2<f32>(-1.0, 3.0),
   );
   var output: VertexOutput;
-  output.position = vec4<f32>(positions[vertexIndex], 1.0, 1.0);
+  output.position = vec4<f32>(positions[vertexIndex], OVR_CLEAR_DEPTH, 1.0);
   return output;
 }
 
@@ -421,7 +427,7 @@ export class WebGPUSnapFramebuffer {
       this._depthTexture = device.createTexture({
         label: "Snap depth texture",
         size: [width, height],
-        format: "depth24plus-stencil8",
+        format: getSceneDepthFormat(device),
         usage: GPUTextureUsage.RENDER_ATTACHMENT,
       });
 
@@ -493,6 +499,7 @@ export class WebGPUSnapFramebuffer {
         vertex: {
           module,
           entryPoint: "vertexMain",
+          constants: { OVR_CLEAR_DEPTH: getSceneClearDepth(device) },
         },
         fragment: {
           module,
@@ -501,7 +508,7 @@ export class WebGPUSnapFramebuffer {
         },
         primitive: { topology: "triangle-list" },
         depthStencil: {
-          format: "depth24plus-stencil8",
+          format: getSceneDepthFormat(device),
           depthWriteEnabled: false,
           depthCompare: "not-equal",
         },

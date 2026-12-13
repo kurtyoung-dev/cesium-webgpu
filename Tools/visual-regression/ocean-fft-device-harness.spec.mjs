@@ -218,7 +218,7 @@ test("queue writes: writeBuffer lands at the offset, writeTexture lands in textu
   assert.equal(subView.mipLevelCount, 1);
 });
 
-test("the real renderer: three frames, a steady frame of thirteen dispatches, and destroy leaves nothing live", async () => {
+test("the real renderer: three frames, a steady frame of nine dispatches, and destroy leaves nothing live", async () => {
   const api = await harness.loadOceanRenderer();
   const { device, log } = harness.createRecordingDevice();
   const prim = harness.makeOceanPrimitive();
@@ -230,7 +230,7 @@ test("the real renderer: three frames, a steady frame of thirteen dispatches, an
   const steady = frames[2];
   assert.equal(
     steady.length,
-    13,
+    9,
     `the steady frame dispatches ${steady.map((x) => x.entryPoint)}`,
   );
   assert.deepEqual(
@@ -240,20 +240,16 @@ test("the real renderer: three frames, a steady frame of thirteen dispatches, an
       "horizontalStockham",
       "verticalStockham",
       "merge",
-      "merge",
-      "merge",
-      "merge",
-      "merge",
-      "merge",
-      "merge",
-      "merge",
-      "merge",
+      "spdDownsample4Mips",
+      "spdDownsample4Mips",
+      "spdDownsample4Mips",
+      "spdDownsample4Mips",
       "advectFoam",
     ],
   );
   assert.deepEqual(
     steady.map((x) => x.workgroups[0]),
-    [32, 256, 256, 32, 16, 8, 4, 2, 1, 1, 1, 1, 32],
+    [32, 256, 256, 32, 8, 1, 8, 1, 32],
   );
   for (const d of steady) {
     assert.equal(d.frame, 2);

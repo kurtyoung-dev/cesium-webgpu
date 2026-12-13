@@ -3,6 +3,12 @@ import {
   EFFECTS_UNIFORM_SIZE,
   ATMOSPHERE_LUT_CONTROL_OFFSET,
   CSM_CONTROL_OFFSET,
+  SCENE_WATER_OPTICS_OFFSET,
+  SCENE_WATER_SURFACE_OFFSET,
+  GLOBE_WATER_STYLE2_OFFSET,
+  GLOBE_VESSEL_WAKE_HEADER_OFFSET,
+  GLOBE_VESSEL_WAKE_EMITTERS_OFFSET,
+  MAX_GLOBE_VESSEL_WAKE_EMITTERS,
   CSM_PARAMS_PLACEHOLDER_BYTES,
   refreshShadowReceiveUniformPrefix,
 } from "../../../Source/Renderer/WebGPU/WebGPUEffectsBindGroup.js";
@@ -15,14 +21,24 @@ import {
 // mismatched buffers at pipeline creation.
 
 describe("Renderer/WebGPU/WebGPUEffectsBindGroup CSM layout", function () {
-  it("exports EFFECTS_UNIFORM_SIZE = 480 after the model-clipping-polygon tail", function () {
-    // Grown 272 → 480 across later batches: the CSM control vec4 tail put
-    // it at 272, then edge-inline (304), point-light-receive (336), and
-    // finally the Batch 160 model-clipping-polygon control + per-extent UV
-    // remap block (336 → 480). See WebGPUEffectsBindGroup.js:198 and the
-    // size-history comment at lines 104-197; CSM_DESIGN.md:99 also records
-    // 480B at HEAD.
-    expect(EFFECTS_UNIFORM_SIZE).toBe(480);
+  it("exports EFFECTS_UNIFORM_SIZE = 800 after the water-volume and vessel-wake tail", function () {
+    // Grown 272 → 480 → 800: CSM control (272), edge-inline (304),
+    // point-light-receive (336), model-clipping-polygon control + extents
+    // (480), and scene water-volume optics + Kelvin vessel-wake emitters (800).
+    expect(EFFECTS_UNIFORM_SIZE).toBe(800);
+  });
+
+  it("places scene water-volume and vessel-wake blocks at float offsets 120..199 (bytes 480..800)", function () {
+    expect(SCENE_WATER_OPTICS_OFFSET).toBe(120);
+    expect(SCENE_WATER_SURFACE_OFFSET).toBe(124);
+    expect(GLOBE_WATER_STYLE2_OFFSET).toBe(128);
+    expect(GLOBE_VESSEL_WAKE_HEADER_OFFSET).toBe(132);
+    expect(GLOBE_VESSEL_WAKE_EMITTERS_OFFSET).toBe(136);
+    expect(MAX_GLOBE_VESSEL_WAKE_EMITTERS).toBe(8);
+    expect(
+      (GLOBE_VESSEL_WAKE_EMITTERS_OFFSET + MAX_GLOBE_VESSEL_WAKE_EMITTERS * 8) *
+        4,
+    ).toBe(EFFECTS_UNIFORM_SIZE);
   });
 
   it("places atmosphereLutControl at float offset 60 (byte 240)", function () {

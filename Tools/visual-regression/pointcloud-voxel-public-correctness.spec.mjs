@@ -54,6 +54,7 @@ const SPLIT_SOURCES = {
     "packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudShaders.ts",
     "packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudPipelinesAndBuffers.ts",
     "packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudLodAndVelocity.ts",
+    "packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudPickAndStyle.ts",
   ],
 };
 const readOne = (relativePath) =>
@@ -326,10 +327,13 @@ test("WebGPU point-cloud alpha owns the fourth record lane and controls depth/pa
   );
 });
 
-test("unsupported style color does not silently change the WebGPU pass", () => {
+test("style color, show, pointSize, normals, and pick are realized on the WebGPU point-cloud path", () => {
   const pointCloud = read("packages/engine/Source/Scene/PointCloud.js");
   const renderer = read(
     "packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudRenderer.ts",
+  );
+  const pickAndStyle = read(
+    "packages/engine/Source/Renderer/WebGPU/WebGPUPointCloudPickAndStyle.ts",
   );
 
   assert.match(pointCloud, /const activeStyle = this\.style;/);
@@ -339,8 +343,8 @@ test("unsupported style color does not silently change the WebGPU pass", () => {
   );
   assert.match(
     pointCloud,
-    /if \(this\._style !== activeStyle \|\| this\.styleDirty\) \{[\s\S]*?this\._style = activeStyle;[\s\S]*?this\.styleDirty = false;/,
-    "style assignment/clearing must still advance the public lifecycle",
+    /if \(this\._style !== activeStyle \|\| this\.styleDirty\) \{[\s\S]*?this\._style = activeStyle;[\s\S]*?this\.styleDirty = false;[\s\S]*?this\._webgpuStyleRevision/,
+    "style assignment/clearing must advance the public lifecycle and WebGPU style revision",
   );
   assert.equal(
     (pointCloud.match(/activeStyle\.pointSize\.evaluate/g) ?? []).length,
@@ -351,12 +355,13 @@ test("unsupported style color does not silently change the WebGPU pass", () => {
     pointCloud,
     /this\._webgpuStylePointSize = stylePointSize;[\s\S]*?this\._webgpuStylePointSizeActive = defined\(stylePointSize\)/,
   );
-  assert.doesNotMatch(pointCloud, /function updateWebGPUStyleTranslucency/);
-  assert.doesNotMatch(
+  assert.match(
     renderer,
-    /_styleTranslucent/,
-    "a style color this renderer does not realize must not alter pass/depth",
+    /POINT_CLOUD_HAS_AUX_ATTRS/,
+    "optional style/normal aux attribute stream must gate behind POINT_CLOUD_HAS_AUX_ATTRS",
   );
+  assert.match(pickAndStyle, /export function evaluatePointCloudAuxAttributes/);
+  assert.match(pickAndStyle, /export function ensurePointCloudPickCommand/);
 });
 
 test("point-cloud velocity uses frame-safe previous RTE snapshots at Earth scale", () => {
@@ -401,7 +406,7 @@ test("point-cloud velocity uses frame-safe previous RTE snapshots at Earth scale
     "negative mutants must not reconstruct absolute f32 world positions or use the current model",
   );
   assert.match(source, /updatePointCloudRteHistory\(/);
-  assert.match(source, /size: 304/);
+  assert.match(source, /size: 384/);
 
   const projection = Matrix4.computePerspectiveFieldOfView(
     Math.PI / 3,
@@ -1382,7 +1387,10 @@ test("WebGPU EDL composites at pass-local hooks and remains fail-open", () => {
     "renderWebGPUPointCloudEDLCommands",
     opaqueDraw,
   );
-  const depthRepack = frustum.indexOf("DP-H45", opaqueComposite);
+  const depthRepack = frustum.indexOf(
+    "host._globeDepth.executeUpdateDepth(",
+    opaqueComposite,
+  );
   assert.ok(opaqueStart < opaqueDraw && opaqueDraw < opaqueComposite);
   assert.ok(opaqueComposite < depthRepack);
 
@@ -1956,7 +1964,7 @@ test("TAA-off point clouds retain resources but perform no velocity GPU work", (
     1,
   );
   assert.equal((lodAttach.match(/new WebGPUDrawCommand\(/g) ?? []).length, 1);
-  assert.match(source, /uniformScratch: new Float32Array\(76\)/);
+  assert.match(source, /uniformScratch: new Float32Array\(96\)/);
 });
 
 test("VoxelPrimitive publishes ready only from renderer-owned usable state", () => {

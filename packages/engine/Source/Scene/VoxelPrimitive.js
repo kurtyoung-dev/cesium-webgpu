@@ -12,6 +12,7 @@ import {
   Matrix3,
   Matrix4,
 } from "@cesium/core";
+import buildVoxelCustomShader from "./buildVoxelCustomShader.js";
 import buildVoxelDrawCommands from "./buildVoxelDrawCommands.js";
 import Cesium3DTilesetStatistics from "./Cesium3DTilesetStatistics.js";
 import ClippingPlaneCollection from "./ClippingPlaneCollection.js";
@@ -96,7 +97,9 @@ class VoxelPrimitive {
     this._modelMatrix = Matrix4.clone(options.modelMatrix ?? Matrix4.IDENTITY);
     this._modelMatrixOld = Matrix4.clone(this._modelMatrix);
     this._customShader =
-      options.customShader ?? VoxelPrimitive.DefaultCustomShader;
+      options.customShader ??
+      buildVoxelCustomShader(this._provider) ??
+      VoxelPrimitive.DefaultCustomShader;
     this._customShaderCompilationEvent = new Event();
     this._shaderDirty = true;
     this._drawCommand = undefined;
@@ -436,7 +439,9 @@ class VoxelPrimitive {
       }
 
       if (!defined(customShader)) {
-        this._customShader = VoxelPrimitive.DefaultCustomShader;
+        this._customShader =
+          buildVoxelCustomShader(this._provider) ??
+          VoxelPrimitive.DefaultCustomShader;
       } else {
         this._customShader = customShader;
       }

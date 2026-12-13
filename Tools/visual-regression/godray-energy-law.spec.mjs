@@ -85,6 +85,7 @@ import {
   readConstants,
   stripComments,
 } from "./lib/wgsl-mini-eval.mjs";
+import { preprocess, shaderDefines } from "./lib/wgsl-variant.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..", "..");
@@ -92,10 +93,6 @@ const ROOT = path.resolve(HERE, "..", "..");
 const GENERATE_WGSL_PATH = path.join(
   ROOT,
   "packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayGenerate.wgsl",
-);
-const GENERATE_F16_WGSL_PATH = path.join(
-  ROOT,
-  "packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayGenerate_f16.wgsl",
 );
 const EFFECT_TS_PATH = path.join(
   ROOT,
@@ -142,8 +139,14 @@ function lawFrom(text) {
   return { constants, fns };
 }
 
-const generateWgsl = read(GENERATE_WGSL_PATH);
-const generateF16Wgsl = read(GENERATE_F16_WGSL_PATH);
+const generateRaw = read(GENERATE_WGSL_PATH);
+const generateWgsl = preprocess(generateRaw, 0, 0, 0);
+const generateF16Wgsl = preprocess(
+  generateRaw,
+  0,
+  0,
+  shaderDefines.ShaderDefineExt.SHADER_F16,
+);
 const effectTs = read(EFFECT_TS_PATH);
 const pipelineTs = read(PIPELINE_TS_PATH);
 
@@ -1145,7 +1148,7 @@ test("F7 CONTROL — a comment-only change must NOT flip the verdict", () => {
 test("F8 the mutants never touched the tree", () => {
   assert.equal(
     read(GENERATE_WGSL_PATH),
-    generateWgsl,
+    generateRaw,
     "GodRayGenerate.wgsl was modified on disk; mutants must substitute in memory",
   );
 });
@@ -1429,5 +1432,5 @@ test("F15 the ceiling mutants never touched the tree either", () => {
     nearCeilingSource,
     "godray-near-ceiling.mjs was modified on disk; mutants must substitute in memory",
   );
-  assert.equal(read(GENERATE_F16_WGSL_PATH), generateF16Wgsl);
+  assert.equal(read(GENERATE_WGSL_PATH), generateRaw);
 });

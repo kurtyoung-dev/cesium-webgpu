@@ -16,6 +16,28 @@ import {
 } from "@cesium/core";
 import TerrainEncoding from "./TerrainEncoding.js";
 
+const IS_HOST_LITTLE_ENDIAN =
+  new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+
+let _heightmapBridge;
+let _decodedHeightmapScratch;
+let _rtcXScratch;
+let _rtcYScratch;
+let _rtcZScratch;
+const _rtcRectangleScratch = {
+  west: 0.0,
+  south: 0.0,
+  east: 0.0,
+  north: 0.0,
+};
+const _positionPool = [];
+const _uvPool = [];
+const MAX_HEIGHTMAP_POOL_VERTICES = 68000;
+
+function getHeightmapBridge() {
+  return _heightmapBridge;
+}
+
 /**
  * Contains functions to create a mesh from a heightmap image.
  *
@@ -264,6 +286,85 @@ HeightmapTessellator.computeVertices = function (options) {
   const edgeVertexCount = skirtHeight > 0.0 ? width * 2 + height * 2 : 0;
   const vertexCount = gridVertexCount + edgeVertexCount;
 
+  let predecodedHeights;
+  const hmBridge = getHeightmapBridge();
+  const hmThreshold = defined(hmBridge)
+    ? (options._wasmThresholdOverride ?? hmBridge.threshold)
+    : Number.POSITIVE_INFINITY;
+  if (
+    defined(hmBridge) &&
+    IS_HOST_LITTLE_ENDIAN &&
+    elementsPerHeight === 1 &&
+    stride === 1 &&
+    gridVertexCount >= hmThreshold &&
+    (heightmap instanceof Uint8Array ||
+      heightmap instanceof Uint16Array ||
+      heightmap instanceof Float32Array) &&
+    heightmap.length >= gridVertexCount &&
+    Math.fround(heightScale) === heightScale &&
+    Math.fround(heightOffset) === heightOffset
+  ) {
+    if (!hmBridge.wasmReady) {
+      void hmBridge.loadWasm();
+    } else {
+      if (
+        !defined(_decodedHeightmapScratch) ||
+        _decodedHeightmapScratch.length < gridVertexCount
+      ) {
+        _decodedHeightmapScratch = new Float32Array(gridVertexCount);
+      }
+      const rawBytes = new Uint8Array(
+        heightmap.buffer,
+        heightmap.byteOffset,
+        gridVertexCount * heightmap.BYTES_PER_ELEMENT,
+      );
+      hmBridge.decodeHeightmap(
+        rawBytes,
+        heightmap.BYTES_PER_ELEMENT,
+        false,
+        heightScale,
+        heightOffset,
+        _decodedHeightmapScratch,
+      );
+      if (hmBridge._lastWasmUsed) {
+        predecodedHeights = _decodedHeightmapScratch;
+      }
+    }
+  }
+
+  let useWasmRtcPositions = false;
+  if (
+    defined(predecodedHeights) &&
+    isGeographic &&
+    hasRelativeToCenter &&
+    !includeGeodeticSurfaceNormals &&
+    width >= 2 &&
+    height >= 2 &&
+    hmBridge.wasmReady
+  ) {
+    if (!defined(_rtcXScratch) || _rtcXScratch.length < gridVertexCount) {
+      _rtcXScratch = new Float32Array(gridVertexCount);
+      _rtcYScratch = new Float32Array(gridVertexCount);
+      _rtcZScratch = new Float32Array(gridVertexCount);
+    }
+    // HeightmapTessellator iterates row 0 at north down to south; heightmap_to_rtc steps south -> north.
+    _rtcRectangleScratch.west = toRadians(nativeRectangle.west);
+    _rtcRectangleScratch.east = toRadians(nativeRectangle.east);
+    _rtcRectangleScratch.south = toRadians(nativeRectangle.north);
+    _rtcRectangleScratch.north = toRadians(nativeRectangle.south);
+    useWasmRtcPositions = hmBridge.computePositionsRTC(
+      predecodedHeights,
+      width,
+      height,
+      _rtcRectangleScratch,
+      ellipsoid,
+      relativeToCenter,
+      _rtcXScratch,
+      _rtcYScratch,
+      _rtcZScratch,
+    );
+  }
+
   const positions = new Array(vertexCount);
   const heights = new Array(vertexCount);
   const uvs = new Array(vertexCount);
@@ -338,39 +439,42 @@ HeightmapTessellator.computeVertices = function (options) {
         col = width - 1;
       }
 
-      const terrainOffset = row * (width * stride) + col * stride;
-
       let heightSample;
-      if (elementsPerHeight === 1) {
-        heightSample = heightmap[terrainOffset];
+      if (defined(predecodedHeights)) {
+        heightSample = predecodedHeights[row * width + col];
       } else {
-        heightSample = 0;
-
-        let elementOffset;
-        if (isBigEndian) {
-          for (
-            elementOffset = 0;
-            elementOffset < elementsPerHeight;
-            ++elementOffset
-          ) {
-            heightSample =
-              heightSample * elementMultiplier +
-              heightmap[terrainOffset + elementOffset];
-          }
+        const terrainOffset = row * (width * stride) + col * stride;
+        if (elementsPerHeight === 1) {
+          heightSample = heightmap[terrainOffset];
         } else {
-          for (
-            elementOffset = elementsPerHeight - 1;
-            elementOffset >= 0;
-            --elementOffset
-          ) {
-            heightSample =
-              heightSample * elementMultiplier +
-              heightmap[terrainOffset + elementOffset];
+          heightSample = 0;
+
+          let elementOffset;
+          if (isBigEndian) {
+            for (
+              elementOffset = 0;
+              elementOffset < elementsPerHeight;
+              ++elementOffset
+            ) {
+              heightSample =
+                heightSample * elementMultiplier +
+                heightmap[terrainOffset + elementOffset];
+            }
+          } else {
+            for (
+              elementOffset = elementsPerHeight - 1;
+              elementOffset >= 0;
+              --elementOffset
+            ) {
+              heightSample =
+                heightSample * elementMultiplier +
+                heightmap[terrainOffset + elementOffset];
+            }
           }
         }
-      }
 
-      heightSample = heightSample * heightScale + heightOffset;
+        heightSample = heightSample * heightScale + heightOffset;
+      }
 
       maximumHeight = Math.max(maximumHeight, heightSample);
       minimumHeight = Math.min(minimumHeight, heightSample);
@@ -418,23 +522,37 @@ HeightmapTessellator.computeVertices = function (options) {
         }
       }
 
-      const nX = cosLatitude * cos(longitude);
-      const nY = cosLatitude * sin(longitude);
+      let position =
+        index < _positionPool.length ? _positionPool[index] : undefined;
+      if (!defined(position)) {
+        position = new Cartesian3();
+        if (index < MAX_HEIGHTMAP_POOL_VERTICES) {
+          _positionPool[index] = position;
+        }
+      }
 
-      const kX = radiiSquaredX * nX;
-      const kY = radiiSquaredY * nY;
+      if (useWasmRtcPositions && index < gridVertexCount) {
+        position.x = relativeToCenter.x + _rtcXScratch[index];
+        position.y = relativeToCenter.y + _rtcYScratch[index];
+        position.z = relativeToCenter.z + _rtcZScratch[index];
+      } else {
+        const nX = cosLatitude * cos(longitude);
+        const nY = cosLatitude * sin(longitude);
 
-      const gamma = sqrt(kX * nX + kY * nY + kZ * nZ);
-      const oneOverGamma = 1.0 / gamma;
+        const kX = radiiSquaredX * nX;
+        const kY = radiiSquaredY * nY;
 
-      const rSurfaceX = kX * oneOverGamma;
-      const rSurfaceY = kY * oneOverGamma;
-      const rSurfaceZ = kZ * oneOverGamma;
+        const gamma = sqrt(kX * nX + kY * nY + kZ * nZ);
+        const oneOverGamma = 1.0 / gamma;
 
-      const position = new Cartesian3();
-      position.x = rSurfaceX + nX * heightSample;
-      position.y = rSurfaceY + nY * heightSample;
-      position.z = rSurfaceZ + nZ * heightSample;
+        const rSurfaceX = kX * oneOverGamma;
+        const rSurfaceY = kY * oneOverGamma;
+        const rSurfaceZ = kZ * oneOverGamma;
+
+        position.x = rSurfaceX + nX * heightSample;
+        position.y = rSurfaceY + nY * heightSample;
+        position.z = rSurfaceZ + nZ * heightSample;
+      }
 
       Matrix4.multiplyByPoint(toENU, position, cartesian3Scratch);
       Cartesian3.minimumByComponent(cartesian3Scratch, minimum, minimum);
@@ -442,7 +560,17 @@ HeightmapTessellator.computeVertices = function (options) {
       hMin = Math.min(hMin, heightSample);
 
       positions[index] = position;
-      uvs[index] = new Cartesian2(u, v);
+      let uv = index < _uvPool.length ? _uvPool[index] : undefined;
+      if (!defined(uv)) {
+        uv = new Cartesian2(u, v);
+        if (index < MAX_HEIGHTMAP_POOL_VERTICES) {
+          _uvPool[index] = uv;
+        }
+      } else {
+        uv.x = u;
+        uv.y = v;
+      }
+      uvs[index] = uv;
       heights[index] = heightSample;
 
       if (includeWebMercatorT) {
@@ -516,5 +644,15 @@ HeightmapTessellator.computeVertices = function (options) {
     orientedBoundingBox: orientedBoundingBox,
     occludeePointInScaledSpace: occludeePointInScaledSpace,
   };
+};
+
+/**
+ * Registers the optional Scene WASM heightmap bridge without introducing a
+ * Core-to-Scene import edge.
+ * @param {object|undefined} bridge
+ * @private
+ */
+HeightmapTessellator.registerWasmHeightmapBridge = function (bridge) {
+  _heightmapBridge = bridge;
 };
 export default HeightmapTessellator;

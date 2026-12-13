@@ -4379,19 +4379,7 @@ test("F3 the probe establishes the deck ISOLATION and the lane-B shadow geometry
     probe,
     /aimCamera\(julian, cfg\.groundPitchDegrees, cfg\.groundCameraHeight\)/,
   );
-  const engineCloud = [
-    "WebGPUProceduralCloudRenderer.ts",
-    // The renderer's moved declarations live in these companions.
-    "WebGPUCloudCacheTypes.ts",
-    "WebGPUCloudBindGroupFactory.ts",
-    "WebGPUCloudDestroyLifecycle.ts",
-    "WebGPUCloudTemporalAndAttachments.ts",
-    "WebGPUCloudRegionalAndWeatherTextures.ts",
-    "WebGPUCloudShadowDispatch.ts",
-    "WebGPUCloudCompositeAndMaskPass.ts",
-  ]
-    .map((file) => readEngine(`Renderer/WebGPU/${file}`))
-    .join("\n");
+  const engineCloud = readEngine("Renderer/WebGPU/WebGPUCloudCacheTypes.ts");
   assert.match(engineCloud, /const CLOUD_SHADOW_SIZE = 512;/);
   assert.match(engineCloud, /const CLOUD_SHADOW_FOOTPRINT_M = 60000\.0;/);
 
@@ -4480,7 +4468,7 @@ test("F5 lane B publishes the producer / consumer / footprint telemetry", () => 
   // the fix's result.
   assert.match(probe, /marker: "dimAerialTint"/);
   assert.match(
-    readEngine("Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts"),
+    readEngine("Renderer/WebGPU/WebGPUCloudFrameUniformPacker.ts"),
     /const dimAerialTint = /,
   );
   assert.match(probe, /const cloudCacheTelemetry = \(\) => \{/);
@@ -4530,7 +4518,7 @@ test("F6 the probe runs both CO-19 subjects with the deck-free leg isolated", ()
   assert.match(probe, /A\$\{index\}-aerial0-eclipseOn-cloudsOn/);
   assert.match(probe, /deckAerialZero: aerialZero,/);
   assert.match(
-    readEngine("Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts"),
+    readEngine("Renderer/WebGPU/WebGPUCloudFrameUniformPacker.ts"),
     /config\.cloudAerialStrength \?\? 1\.0; \/\/ 91 aerialStrength/,
   );
   assert.match(

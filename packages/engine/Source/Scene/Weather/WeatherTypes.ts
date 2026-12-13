@@ -72,7 +72,7 @@ export interface WeatherField {
    * Optional present-weather code per cell, WMO Table 4677 `ww` (00..99). Drives
    * the data-driven precipitation path: the cell's `ww` code maps to a
    * {@link PrecipitationType} and an intensity. A NaN or undefined cell means no
-   * observation, which is treated as no precipitation. Optional, so a
+   * observation, which leaves the view’s manual or automatic precipitation in effect. Optional, so a
    * coverage-only field is unaffected when a source does not carry it.
    */
   ww?: Float32Array;
@@ -80,17 +80,15 @@ export interface WeatherField {
    * Optional aggregate horizontal visibility of the field, in kilometres.
    * Couples to particle density and fog in the data-driven precipitation path,
    * where lower visibility means denser particles. It is a field-level scalar
-   * rather than per-cell because the precipitation override is an aggregate
-   * present-weather read; sources without it leave it undefined and the
-   * visibility coupling becomes a multiplier of 1.
+   * shared by the observed cells. A source without visibility leaves the
+   * particle-density multiplier at 1.
    */
   visibilityKm?: number;
   /**
    * Optional aggregate present-weather code (WMO `ww`, 00..99) for the whole
-   * field. The data-driven precipitation override reads this single dominant
-   * scalar rather than re-sampling the per-cell `ww` grid at the camera, because
-   * the particle system carries one global type and intensity. A source that
-   * fills the per-cell `ww` grid should also set this to the dominant code.
+   * field. The aggregate accessor exposes this dominant code. Camera-local
+   * precipitation reads the categorical grid, or this code across the dated
+   * field footprint when the source supplies no grid.
    */
   representativeWw?: number;
   bounds: WeatherBounds;
@@ -156,16 +154,12 @@ export interface WeatherFieldRequest {
 }
 
 /**
- * Aggregate present-weather read the {@link WeatherProvider} exposes for the
- * data-driven precipitation path. A single dominant `ww` code and an aggregate
- * visibility describe the field's precipitation as one global type and
- * intensity, because the particle system is not per-cell. An undefined `ww`
- * means the active field carries no present weather, so the data-driven
- * override does nothing and the manual or automatic precipitation selection
- * stands.
+ * Present weather exposed by {@link WeatherProvider}. Its aggregate accessor reports the field's
+ * representative code, while a camera-local sample reports one observed cell.
+ * A missing category leaves the current manual or automatic selection in effect.
  */
 export interface WeatherPresentWeather {
-  /** Dominant WMO Table 4677 `ww` code (00..99), or undefined if not carried. */
+  /** WMO Table 4677 `ww` category (00..99), or undefined if not carried. */
   ww?: number;
   /** Aggregate horizontal visibility in kilometres, or undefined if not carried. */
   visibilityKm?: number;

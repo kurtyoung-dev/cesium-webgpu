@@ -111,6 +111,15 @@ class FrameState {
     this.commandsDeferred = 0;
 
     /**
+     * Set to <code>true</code> when any visible draw command in the frame
+     * uses <code>KHR_materials_transmission</code> and requires a pre-translucent
+     * opaque backdrop snapshot. Reset at the top of every frame.
+     *
+     * @type {boolean}
+     */
+    this.sceneHasTransmission = false;
+
+    /**
      * An array of shadow maps.
      * @type {ShadowMap[]}
      */

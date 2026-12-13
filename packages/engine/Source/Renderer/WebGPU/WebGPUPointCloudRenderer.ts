@@ -14,11 +14,18 @@ import WebGPUDrawCommand from "./WebGPUDrawCommand.js";
 import { gpuData } from "./webgpuTypeHelpers.js";
 import type { WebGPUPointCloudLODProcessorInstance } from "./WebGPUPointCloudLODProcessor.js";
 import {
+  createEffectsBindGroup,
   getEffectsBindGroupLayout,
   getPlaceholderEffects,
 } from "./WebGPUEffectsBindGroup.js";
 import { getOrCreateSharedAdvancedEffectsBG } from "./WebGPUPrimitiveCommands.js";
+import {
+  deferResourceDestroy,
+  type DeferredDestroyEntry,
+} from "./WebGPUDeferredResourceDestroy.js";
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
+import { getAvailableFrameCommandEncoder } from "./WebGPUFrameCommandEncoder.js";
+import { WebGPUPointCloudSplatDispatcher } from "./WebGPUPointCloudSplatDispatcher.js";
 import type { WebGPURenderPipelineCache } from "./WebGPURenderPipelineCache.js";
 import {
   createPointCloudRteHistory,
@@ -44,7 +51,121 @@ import {
   attachPointCloudVelocityCommand,
   ensurePointCloudLodOwnerStream,
 } from "./WebGPUPointCloudLodAndVelocity.js";
+import {
+  destroyPointCloudPickAndStyleResources,
+  ensurePointCloudPickCommand,
+  syncPointCloudAuxBuffer,
+} from "./WebGPUPointCloudPickAndStyle.js";
 export type { PointCloudEDLSource };
+
+const _cpScratchM = new Matrix4();
+const _cpScratchInvT = new Matrix4();
+
+function resolvePointCloudEffectsBG(
+  device: GPUDevice,
+  context: CesiumGraphicsContext,
+  frameState: CesiumFrameState,
+  pointCloud: PointCloudLike,
+): GPUBindGroup {
+  const cp = pointCloud.clippingPlanes as
+    | {
+        enabled?: boolean;
+        length?: number;
+        unionClippingRegions?: boolean;
+        edgeWidth?: number;
+        edgeColor?: {
+          red?: number;
+          green?: number;
+          blue?: number;
+          alpha?: number;
+        };
+        modelMatrix?: Matrix4;
+        get(i: number): {
+          normal: { x: number; y: number; z: number };
+          distance: number;
+        };
+      }
+    | undefined;
+  if (!cp || !cp.enabled || !cp.length) {
+    return (
+      getOrCreateSharedAdvancedEffectsBG(frameState) ??
+      getPlaceholderEffects(device).bindGroup
+    );
+  }
+  const ownerMat =
+    (pointCloud.clippingPlanesOriginMatrix as Matrix4 | undefined) ??
+    (pointCloud.modelMatrix as Matrix4 | undefined) ??
+    Matrix4.IDENTITY;
+  const colMat = cp.modelMatrix ?? Matrix4.IDENTITY;
+  Matrix4.multiply(ownerMat, colMat, _cpScratchM);
+  const invT = Matrix4.inverseTranspose(_cpScratchM, _cpScratchInvT);
+  const planeCount = Math.min(cp.length, 8);
+  const worldPlanes: Array<{
+    normal: { x: number; y: number; z: number };
+    distance: number;
+  }> = [];
+  for (let i = 0; i < planeCount; i++) {
+    const p = cp.get(i);
+    const nx =
+      invT[0] * p.normal.x +
+      invT[4] * p.normal.y +
+      invT[8] * p.normal.z +
+      invT[12] * p.distance;
+    const ny =
+      invT[1] * p.normal.x +
+      invT[5] * p.normal.y +
+      invT[9] * p.normal.z +
+      invT[13] * p.distance;
+    const nz =
+      invT[2] * p.normal.x +
+      invT[6] * p.normal.y +
+      invT[10] * p.normal.z +
+      invT[14] * p.distance;
+    const nw =
+      invT[3] * p.normal.x +
+      invT[7] * p.normal.y +
+      invT[11] * p.normal.z +
+      invT[15] * p.distance;
+    const len = Math.hypot(nx, ny, nz) || 1.0;
+    worldPlanes.push({
+      normal: { x: nx / len, y: ny / len, z: nz / len },
+      distance: nw / len,
+    });
+  }
+  const adapter = {
+    length: planeCount,
+    unionClippingRegions: Boolean(cp.unionClippingRegions),
+    edgeWidth: cp.edgeWidth ?? 0.0,
+    edgeColor: cp.edgeColor,
+    get: (i: number) => worldPlanes[i],
+  };
+  const shadowState = frameState.shadowState;
+  const receiveShadowMap =
+    shadowState?.lightShadowsEnabled && shadowState?.lightShadowMaps?.[0]
+      ? shadowState.lightShadowMaps[0]
+      : undefined;
+  const perfMgr = (
+    context as unknown as {
+      performanceManager?: {
+        ensureAtmosphereLUTResources?: (dev: GPUDevice) => {
+          transmittanceView?: GPUTextureView;
+          inscatterView?: GPUTextureView;
+        };
+      };
+    }
+  ).performanceManager;
+  const lutRes = perfMgr?.ensureAtmosphereLUTResources?.(device);
+  const fx = createEffectsBindGroup(device, frameState, {
+    owner: pointCloud,
+    shadowMap: receiveShadowMap,
+    clippingPlanes: adapter,
+    cameraInPlaneSpace:
+      frameState.camera?.positionWC ?? context.uniformState?.cameraPosition,
+    atmosphereLutTransmittanceView: lutRes?.transmittanceView,
+    atmosphereLutInscatterView: lutRes?.inscatterView,
+  });
+  return fx.bindGroup;
+}
 
 function updateWebGPUPointCloud(
   pointCloud: PointCloudLike,
@@ -83,7 +204,7 @@ function updateWebGPUPointCloud(
       resourceGeneration,
       sharedLayouts,
       rteHistory: createPointCloudRteHistory(),
-      uniformScratch: new Float32Array(76),
+      uniformScratch: new Float32Array(96),
       uniformBuffer: null,
       pipeline: null,
       shaderModule: null,
@@ -136,7 +257,22 @@ function updateWebGPUPointCloud(
 
   const cache = pointCloud._webgpuCache as PointCloudCache;
   throwUnreportedPointCloudPipelineError(cache);
-  const translucent = isPointCloudTranslucent(pointCloud);
+  const countForAux = pointCloud._pointsLength ?? 0;
+  if (countForAux > 0) {
+    cache.instanceCount = countForAux;
+    syncPointCloudAuxBuffer(
+      device,
+      context,
+      cache,
+      pointCloud,
+      frameState.pixelRatio ?? 1.0,
+    );
+  }
+  const hasAuxAttrs = cache.hasAuxAttrs === true;
+  const translucent = isPointCloudTranslucent(
+    pointCloud,
+    cache.styleTranslucent === true,
+  );
   const cull = pointCloud._cull !== false;
   // Point cloud draws into scene FB; use scenePipelineFormat.
   const canvasFormat: GPUTextureFormat =
@@ -154,7 +290,9 @@ function updateWebGPUPointCloud(
     cache.initialized &&
     ((cache as unknown as { _pipelineFormatGeneration?: number })
       ._pipelineFormatGeneration !== sceneGen ||
-      cache.translucent !== translucent)
+      cache.translucent !== translucent ||
+      Boolean((cache as { _pipelineAuxAttrs?: boolean })._pipelineAuxAttrs) !==
+        hasAuxAttrs)
   ) {
     cache.initialized = false;
     cache.pipelineEntry = null;
@@ -191,7 +329,7 @@ function updateWebGPUPointCloud(
     // transition). The previous path reallocated both on every invalidation.
     if (!cache.uniformBuffer) {
       cache.uniformBuffer = device.createBuffer({
-        size: 304,
+        size: 384,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
     }
@@ -204,6 +342,7 @@ function updateWebGPUPointCloud(
       (context as unknown as { _msaaSamples?: number })._msaaSamples ?? 1,
       translucent,
       cache.sharedLayouts,
+      hasAuxAttrs,
     );
     cache.pipelineEntry = {
       descriptor: built.descriptor,
@@ -211,7 +350,9 @@ function updateWebGPUPointCloud(
       pending: false,
     };
     cache.shaderModule = built.shaderModule;
+    cache.shaderCode = built.shaderCode;
     cache.defaultBgl = built.bgl;
+    (cache as { _pipelineAuxAttrs?: boolean })._pipelineAuxAttrs = hasAuxAttrs;
 
     cache.bindGroup = device.createBindGroup({
       layout: built.bgl,
@@ -297,9 +438,15 @@ function updateWebGPUPointCloud(
     !cache.instanceBuffer ||
     needsStorageUpgrade
   ) {
-    if (cache.instanceBuffer) {
-      cache.instanceBuffer.destroy();
-    }
+    deferResourceDestroy(
+      device,
+      cache.instanceBuffer,
+      (
+        context as unknown as {
+          _pendingTextureDestroys?: DeferredDestroyEntry[];
+        }
+      )._pendingTextureDestroys,
+    );
     const result = buildInstanceBuffer(device, pointCloud, lodEligible);
     cache.instanceBuffer = result.buffer;
     cache.instanceAllowsStorage = lodEligible;
@@ -338,6 +485,13 @@ function updateWebGPUPointCloud(
     // helper resizes it (the byteLength comparison in the prev-upload step then
     // emits velocity = 0 for the seed/revision-change frame).
     cache.lodVelocityBindGroup = null;
+    syncPointCloudAuxBuffer(
+      device,
+      context,
+      cache,
+      pointCloud,
+      frameState.pixelRatio ?? 1.0,
+    );
   }
 
   if (cache.instanceCount === 0) {
@@ -403,8 +557,149 @@ function updateWebGPUPointCloud(
       alpha: 1.0,
     },
     cache.uniformScratch,
+    (pointCloud as { _webgpuNormalShading?: boolean })._webgpuNormalShading ===
+      true,
   );
   device.queue.writeBuffer(cache.uniformBuffer!, 0, gpuData(uniforms));
+
+  if (
+    pointCloud.enableAtomicSplatting === true &&
+    cache.instanceData &&
+    typeof device.createComputePipeline === "function"
+  ) {
+    if (!cache.atomicSplatDispatcher) {
+      const ctxCache =
+        (
+          context as unknown as {
+            webgpuComputePipelineCache?:
+              | import("./WebGPUComputePipelineCache.js").WebGPUComputePipelineCache
+              | null;
+          }
+        ).webgpuComputePipelineCache ?? null;
+      cache.atomicSplatDispatcher = new WebGPUPointCloudSplatDispatcher(
+        device,
+        {
+          computePipelineCache: ctxCache,
+        },
+      );
+    }
+    const hl = pointCloud._highlightColor ?? {
+      red: 1.0,
+      green: 1.0,
+      blue: 1.0,
+      alpha: 1.0,
+    };
+    const hlKey = `${hl.red},${hl.green},${hl.blue},${hl.alpha}`;
+    if (
+      cache.atomicSplatRevision !== cache.instanceDataRevision ||
+      cache.atomicSplatHighlightKey !== hlKey
+    ) {
+      const n = cache.instanceCount;
+      const src = cache.instanceData;
+      const posH = new Float32Array(n * 3);
+      const posL = new Float32Array(n * 3);
+      const cols = new Uint32Array(n);
+      for (let i = 0; i < n; i++) {
+        const sOff = i * 10;
+        const pOff = i * 3;
+        posH[pOff] = src[sOff];
+        posH[pOff + 1] = src[sOff + 1];
+        posH[pOff + 2] = src[sOff + 2];
+        posL[pOff] = src[sOff + 3];
+        posL[pOff + 1] = src[sOff + 4];
+        posL[pOff + 2] = src[sOff + 5];
+        const r =
+          Math.min(
+            255,
+            Math.max(0, Math.round(src[sOff + 6] * hl.red * 255)),
+          ) >>> 0;
+        const g =
+          Math.min(
+            255,
+            Math.max(0, Math.round(src[sOff + 7] * hl.green * 255)),
+          ) >>> 0;
+        const b =
+          Math.min(
+            255,
+            Math.max(0, Math.round(src[sOff + 8] * hl.blue * 255)),
+          ) >>> 0;
+        const a =
+          Math.min(
+            255,
+            Math.max(0, Math.round(src[sOff + 9] * hl.alpha * 255)),
+          ) >>> 0;
+        cols[i] = (r | (g << 8) | (b << 16) | (a << 24)) >>> 0;
+      }
+      cache.atomicSplatPosHigh = posH;
+      cache.atomicSplatPosLow = posL;
+      cache.atomicSplatPackedColors = cols;
+      cache.atomicSplatRevision = cache.instanceDataRevision;
+      cache.atomicSplatHighlightKey = hlKey;
+    }
+    const frameEncoder = getAvailableFrameCommandEncoder(context);
+    const splatEncoder =
+      frameEncoder ??
+      device.createCommandEncoder({ label: "PointCloud_AtomicSplat" });
+    const nearP = uniforms[60] > 0 ? uniforms[60] : 0.1;
+    const farP = uniforms[61] > nearP ? uniforms[61] : 1e8;
+    const logFactor = uniforms[62] > 0 ? uniforms[62] : 0.0;
+    const splatOut = cache.atomicSplatDispatcher.dispatch(splatEncoder, {
+      positionsHigh: cache.atomicSplatPosHigh!,
+      positionsLow: cache.atomicSplatPosLow!,
+      packedColors: cache.atomicSplatPackedColors!,
+      pointCount: cache.instanceCount,
+      width: Math.max(1, context.drawingBufferWidth || 1),
+      height: Math.max(1, context.drawingBufferHeight || 1),
+      mvpRelativeToEye: uniforms.subarray(0, 16),
+      encodedCameraHigh: {
+        x: uniforms[16],
+        y: uniforms[17],
+        z: uniforms[18],
+      },
+      encodedCameraLow: {
+        x: uniforms[20],
+        y: uniforms[21],
+        z: uniforms[22],
+      },
+      nearPlane: nearP,
+      farPlane: farP,
+      logDepthFactor: logFactor,
+      logDepthActive: logActive,
+    });
+    if (!frameEncoder) {
+      device.queue.submit([splatEncoder.finish()]);
+    }
+    if (splatOut) {
+      cache.atomicSplatOutput = splatOut;
+      cache.atomicSplatDispatches = (cache.atomicSplatDispatches ?? 0) + 1;
+      const compositeCmd = cache.atomicSplatDispatcher.buildCompositeCommand(
+        splatOut,
+        {
+          colorFormat: canvasFormat,
+          depthFormat: context.depthFormat,
+          msaaSamples: context._msaaSamples ?? 1,
+          pass: translucent
+            ? Pass.TRANSLUCENT
+            : (pointCloud._opaquePass ?? Pass.OPAQUE),
+          translucent,
+          boundingVolume,
+          cull,
+        },
+      );
+      if (compositeCmd) {
+        cache.atomicSplatCompositeCommand = compositeCmd;
+        commandList.push(compositeCmd);
+        return;
+      }
+    }
+  }
+
+  const effectsBG = resolvePointCloudEffectsBG(
+    device,
+    context,
+    frameState,
+    pointCloud,
+  );
 
   // ── Fast path: opt-in + above threshold + processor ready ──
   if (
@@ -425,6 +720,7 @@ function updateWebGPUPointCloud(
       modelMatrix,
       canvasFormat,
       boundingVolume,
+      effectsBG,
     );
     if (enqueuedLod) {
       return;
@@ -437,16 +733,19 @@ function updateWebGPUPointCloud(
   if (!cache.pipeline) {
     return;
   }
-  // Per-frame effects BG refresh. Shared helper caches per-frame and returns
-  // the placeholder when none of (shadow, csm, atmosphereLut) is active.
-  const effectsBG =
-    getOrCreateSharedAdvancedEffectsBG(frameState) ??
-    getPlaceholderEffects(device).bindGroup;
+  const activeVertexBuffers: GPUBuffer[] =
+    cache.hasAuxAttrs && cache.auxInstanceBuffer
+      ? [
+          cache.quadVertexBuffer!,
+          cache.instanceBuffer!,
+          cache.auxInstanceBuffer,
+        ]
+      : [cache.quadVertexBuffer!, cache.instanceBuffer!];
   if (!cache.command) {
     cache.command = new WebGPUDrawCommand({
       pipeline: cache.pipeline,
       bindGroups: [cache.bindGroup, effectsBG],
-      vertexBuffers: [cache.quadVertexBuffer, cache.instanceBuffer],
+      vertexBuffers: activeVertexBuffers,
       vertexCount: 6,
       instanceCount: cache.instanceCount,
       pass: translucent
@@ -462,9 +761,22 @@ function updateWebGPUPointCloud(
       bindGroups[0] = cache.bindGroup!;
       bindGroups[1] = effectsBG;
     }
+    cache.command.vertexBuffers = activeVertexBuffers;
     cache.command.boundingVolume = boundingVolume;
     cache.command.cull = cull;
   }
+  if (translucent && cache.shaderCode) {
+    (cache.command as { _shaderCode?: string })._shaderCode = cache.shaderCode;
+  }
+  ensurePointCloudPickCommand(
+    device,
+    context,
+    cache,
+    pointCloud,
+    boundingVolume,
+    cull,
+    effectsBG,
+  );
 
   // Maintain a one-frame-lagged mirror of the instance buffer so the velocity
   // VS can read (current, previous) position pairs. Only allocates the GPU
@@ -528,6 +840,11 @@ function destroyWebGPUPointCloudResources(pointCloud: PointCloudLike): void {
   cache.prevInstanceBuffer?.destroy();
   cache.lodPrevInstanceBuffer?.destroy();
   cache.lodIndirectBuffer?.destroy();
+  cache.atomicSplatDispatcher?.destroy();
+  cache.atomicSplatDispatcher = null;
+  cache.atomicSplatOutput = null;
+  cache.atomicSplatCompositeCommand = null;
+  destroyPointCloudPickAndStyleResources(cache);
   // Pipelines / bind groups / layouts are GC'd when references drop. The
   // context template remains shared; only this owner's mutable LOD stream was
   // destroyed above.
@@ -557,7 +874,8 @@ function isWebGPUPointCloudReady(pointCloud: PointCloudLike): boolean {
   return (
     cache.instanceCount === 0 ||
     cache.command !== null ||
-    cache.lodCommand !== null
+    cache.lodCommand !== null ||
+    Boolean(cache.atomicSplatCompositeCommand)
   );
 }
 

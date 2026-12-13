@@ -36,15 +36,24 @@
  */
 
 import type { WebGPUContext } from "./WebGPUContext.js";
+import {
+  computeAttachmentDemand,
+  type AttachmentDemandSceneLike,
+} from "./WebGPUAttachmentDemandRegistry.js";
+import {
+  isSceneFBMrtMode,
+  setSceneFBMrtMode,
+} from "./WebGPUSceneFBTargetHelpers.js";
 import { WebGPUSceneFramebuffer } from "./WebGPUSceneFramebuffer.js";
 import { WebGPUEdgeFramebuffer } from "./WebGPUEdgeFramebuffer.js";
 import { WebGPUTranslucentTileClassification } from "./WebGPUTranslucentTileClassification.js";
-import { WebGPUOIT } from "./WebGPUOIT.js";
+import type { WebGPUOIT } from "./WebGPUOIT.js";
 import { WebGPUGlobeDepth } from "./WebGPUGlobeDepth.js";
 import { WebGPUDepthPlane } from "./WebGPUDepthPlane.js";
 import { getWebGPUPickColorFormat } from "./WebGPUPickFramebuffer.js";
 import { isWebGPULogDepthActive } from "./WebGPULogDepth.js";
 import { WebGPUPostProcessPipeline } from "./WebGPUPostProcessPipeline.js";
+import { resolveAutoShaderF16 } from "./WebGPUPostProcessF16Templates.js";
 import { configureWebGPUPostProcessPipeline } from "./WebGPUPostProcessStageCollection.js";
 import type { WebGPUDebugDepthOverlay } from "./WebGPUDebugDepthOverlay.js";
 import type { WebGPUDebugFrustumOverlay } from "./WebGPUDebugFrustumOverlay.js";
@@ -94,6 +103,114 @@ export interface EnsureDepthPlaneHost {
 }
 
 /**
+ * Synchronizes `setSceneFBMrtMode` with the scene's active G-buffer demand
+ * during `prepareFrame` before format-generation and depth-plane checks.
+ * Returns `true` when MRT mode flipped so callers can bump
+ * `_scenePipelineFormatGeneration` and invalidate stale render bundles.
+ */
+export function syncSceneAttachmentDemandForFrame(
+  scene: unknown,
+  context: WebGPUContext,
+): boolean {
+  const demand = computeAttachmentDemand(scene as AttachmentDemandSceneLike, {
+    forceSceneMRT: Boolean(context.forceSceneMRT),
+  });
+  const prevMrt = isSceneFBMrtMode();
+  const nextMrt = demand.gbufferDemanded;
+  setSceneFBMrtMode(nextMrt);
+  return prevMrt !== nextMrt;
+}
+
+/**
+ * Lazily allocates or resizes `context._postProcessSnapshotTexture` only when an
+ * active fullscreen environmental stage (clouds / volumetric fog / weather)
+ * actually requests a canvas snapshot copy.
+ */
+export function ensurePostProcessSnapshotTexture(
+  context: WebGPUContext,
+  device?: GPUDevice | null,
+): void {
+  if (!device) {
+    return;
+  }
+  const snapshotOwner = context as unknown as {
+    _postProcessSnapshotDevice?: GPUDevice | null;
+    _postProcessSnapshotFormat?: GPUTextureFormat | null;
+  };
+  if (
+    context._postProcessSnapshotTexture &&
+    !snapshotOwner._postProcessSnapshotDevice
+  ) {
+    return;
+  }
+  const canvasW = (context._canvas?.width ?? 1) | 0;
+  const canvasH = (context._canvas?.height ?? 1) | 0;
+  const ppFormat = context.presentationFormat ?? "bgra8unorm";
+  const needsSnapshotRealloc =
+    !context._postProcessSnapshotTexture ||
+    snapshotOwner._postProcessSnapshotDevice !== device ||
+    snapshotOwner._postProcessSnapshotFormat !== ppFormat ||
+    context._postProcessSnapshotWidth !== canvasW ||
+    context._postProcessSnapshotHeight !== canvasH;
+  if (needsSnapshotRealloc && canvasW > 0 && canvasH > 0) {
+    context._postProcessSnapshotTexture?.destroy();
+    context._postProcessSnapshotTexture = device.createTexture({
+      label: "PostProcessSnapshot",
+      size: { width: canvasW, height: canvasH, depthOrArrayLayers: 1 },
+      format: ppFormat,
+      usage:
+        GPUTextureUsage.COPY_DST |
+        GPUTextureUsage.TEXTURE_BINDING |
+        GPUTextureUsage.RENDER_ATTACHMENT,
+      sampleCount: 1,
+    });
+    context._postProcessSnapshotView =
+      context._postProcessSnapshotTexture.createView({
+        label: "PostProcessSnapshot view",
+      });
+    context._postProcessSnapshotWidth = canvasW;
+    context._postProcessSnapshotHeight = canvasH;
+    snapshotOwner._postProcessSnapshotDevice = device;
+    snapshotOwner._postProcessSnapshotFormat = ppFormat;
+  }
+}
+
+/**
+ * Lazily allocates and updates `_translucentTileClassification` on first
+ * translucent 3D Tile classification demand.
+ */
+export function ensureTranslucentTileClassification(
+  host: Pick<
+    EnsureResourcesHost,
+    "_translucentTileClassification" | "_sceneFramebuffer"
+  >,
+  config: WebGPURenderFrameConfig,
+): WebGPUTranslucentTileClassification | null {
+  const { context } = config;
+  const device: GPUDevice | undefined = context._device;
+  if (!device) {
+    return host._translucentTileClassification;
+  }
+  if (!host._translucentTileClassification) {
+    host._translucentTileClassification =
+      new WebGPUTranslucentTileClassification();
+  }
+  const width = context._canvas?.width ?? 1;
+  const height = context._canvas?.height ?? 1;
+  const sceneColorFormat: GPUTextureFormat =
+    host._sceneFramebuffer?.colorFormat ??
+    context._sceneColorFormat ??
+    "bgra8unorm";
+  host._translucentTileClassification.update(
+    device,
+    width,
+    height,
+    sceneColorFormat,
+  );
+  return host._translucentTileClassification;
+}
+
+/**
  * Ensure only the depth-plane resource family. The pick mini-frame uses this
  * path after device recovery so it never has to invoke the full scene-FBO and
  * post-process allocator merely to obtain an attachment-compatible plane.
@@ -127,7 +244,8 @@ export function ensureDepthPlane(
       current._depthFormat !== desiredDepthFormat ||
       current._sampleCount !== desiredSampleCount ||
       current._pickColorFormat !== desiredPickFormat ||
-      current._logDepth !== desiredLogDepth)
+      current._logDepth !== desiredLogDepth ||
+      current._mrtMode !== isSceneFBMrtMode())
   ) {
     current.destroy();
     host._depthPlane = null;
@@ -202,6 +320,15 @@ export function ensureResources(
       host._debugDepthOverlay = null;
       host._debugFrustumOverlay = null;
       host._initialized = false;
+      const snapshotOwner = context as unknown as {
+        _postProcessSnapshotDevice?: GPUDevice | null;
+        _postProcessSnapshotFormat?: GPUTextureFormat | null;
+        _postProcessSnapshotView?: GPUTextureView | null;
+      };
+      context._postProcessSnapshotTexture = null;
+      snapshotOwner._postProcessSnapshotView = null;
+      snapshotOwner._postProcessSnapshotDevice = null;
+      snapshotOwner._postProcessSnapshotFormat = null;
 
       // Allocation epochs are separate from the resource slots above: they are
       // plain booleans and size records, so nulling a framebuffer does not
@@ -306,46 +433,6 @@ export function ensureResources(
   _ctxWithDepth._depthStencilView =
     host._sceneFramebuffer.depthSampleableView ?? null;
 
-  // Allocate the post-process snapshot at canvas size and format. It holds a
-  // copy of the post-processed canvas content for environmental effects to
-  // sample during reflection and compositing, keeping `copyTextureToTexture`
-  // layout-compatible.
-  const canvasW = (context._canvas?.width ?? 1) | 0;
-  const canvasH = (context._canvas?.height ?? 1) | 0;
-  const ppFormat = context.presentationFormat ?? "bgra8unorm";
-  const snapshotOwner = context as unknown as {
-    _postProcessSnapshotDevice?: GPUDevice | null;
-  };
-  const needsSnapshotRealloc =
-    !context._postProcessSnapshotTexture ||
-    snapshotOwner._postProcessSnapshotDevice !== device ||
-    context._postProcessSnapshotWidth !== canvasW ||
-    context._postProcessSnapshotHeight !== canvasH;
-  if (needsSnapshotRealloc && canvasW > 0 && canvasH > 0) {
-    context._postProcessSnapshotTexture?.destroy();
-    context._postProcessSnapshotTexture = device.createTexture({
-      label: "PostProcessSnapshot",
-      size: { width: canvasW, height: canvasH, depthOrArrayLayers: 1 },
-      format: ppFormat,
-      // This texture is side A of the environmental-effects ping-pong graph. It
-      // is copied from the canvas first and can become the target of the second
-      // or fourth full-screen effect. The compositor always renders into the
-      // side opposite the sampled texture.
-      usage:
-        GPUTextureUsage.COPY_DST |
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.RENDER_ATTACHMENT,
-      sampleCount: 1,
-    });
-    context._postProcessSnapshotView =
-      context._postProcessSnapshotTexture.createView({
-        label: "PostProcessSnapshot view",
-      });
-    context._postProcessSnapshotWidth = canvasW;
-    context._postProcessSnapshotHeight = canvasH;
-    snapshotOwner._postProcessSnapshotDevice = device;
-  }
-
   // Increment the scene-pipeline format generation whenever the scene color
   // format changes. Renderers use the generation to rebuild cached
   // scene-target pipelines; retaining them across an HDR toggle would produce
@@ -362,21 +449,15 @@ export function ensureResources(
   }
 
   // Preserve the public Scene OIT request while independently gating native
-  // WebGPU MRT allocation. The translucent pass retains a complete alpha
-  // fallback when this gate is disabled.
+  // WebGPU MRT allocation. `WebGPUOIT` itself is constructed lazily in
+  // `executeTranslucentPass` only when translucent OIT commands execute so
+  // zero-translucent frames pay 0 bytes; existing instances still sync here.
   host._lastOITRequested = config.useOIT === true;
   const useContainedWebGPUOIT = shouldAllocateWebGPUOIT(
     host._lastOITRequested,
     host._webgpuOITEnabled,
   );
-  if (useContainedWebGPUOIT && !host._oit) {
-    host._oit = new WebGPUOIT(context);
-  }
   if (useContainedWebGPUOIT && host._oit) {
-    // Pass the current sample count so the OIT composite pipeline matches the
-    // scene framebuffer whenever OIT is enabled. This runs every frame because
-    // `prepareFrame` may already have consumed renderer-level drift, while
-    // `WebGPUOIT.update` is allocation-idempotent for an unchanged tuple.
     host._oit.update(device, width, height, numSamples);
   }
 
@@ -401,14 +482,8 @@ export function ensureResources(
     );
   }
 
-  // Allocate the translucent-classification framebuffer on first resource
-  // initialization. Its depth, packed-depth, and color targets are
-  // single-sampled; per-frame work remains gated on `hasTranslucentDepth`, so
-  // inactive scenes pay only the allocation cost.
-  if (!host._translucentTileClassification) {
-    host._translucentTileClassification =
-      new WebGPUTranslucentTileClassification();
-  }
+  // Update translucent tile classification only once lazily allocated on demand
+  // by a scene that renders translucent 3D Tile classification passes.
   if (host._translucentTileClassification) {
     host._translucentTileClassification.update(
       device,
@@ -431,6 +506,14 @@ export function ensureResources(
       numSamples,
       canvasFormat,
     );
+    const liveGlobeDepthTexture = host._globeDepth.globeDepthTexture ?? null;
+    if (
+      context._globeDepthTexture !== null &&
+      context._globeDepthTexture !== liveGlobeDepthTexture
+    ) {
+      context._globeDepthTexture = null;
+      context._globeDepthView = null;
+    }
   }
 
   // Keep this after scene framebuffer update: that step publishes the exact
@@ -471,10 +554,15 @@ export function ensureResources(
     // present. Gating on the opt-in alone would defer the unsupported-device
     // fallback to asynchronous compilation; this gate selects f32 before
     // compilation.
-    const useShaderF16 = !!(
+    const explicitF16 =
+      (context as { autoShaderF16?: boolean } | null | undefined)
+        ?.autoShaderF16 === true
+        ? undefined
+        : Boolean(context && context.useShaderF16);
+    const useShaderF16 = Boolean(
       context &&
-      context.useShaderF16 &&
-      context.hasFeature("shader-f16")
+      context.hasFeature("shader-f16") &&
+      resolveAutoShaderF16(device, explicitF16),
     );
     // Tonemap stage selects the hand-tuned half-precision variant when
     // opted in. Default mode/exposure/gamma are unchanged.
@@ -501,7 +589,13 @@ export function ensureResources(
     // pipeline creations.
     host._postProcess.addAutoExposure(
       device,
-      undefined,
+      {
+        enabled:
+          (
+            config.scene?.postProcessStages as
+              { _autoExposureEnabled?: boolean } | undefined
+          )?._autoExposureEnabled === true,
+      },
       context?.webgpuComputePipelineCache ?? null,
     );
   }

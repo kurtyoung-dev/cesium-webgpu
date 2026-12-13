@@ -116,15 +116,21 @@ function inferComponentType(
   if (typeof value === "boolean") return "bool";
   const v = value as {
     red?: number;
-    x?: number;
-    y?: number;
+    x?: number | boolean;
+    y?: number | boolean;
     z?: number;
     w?: number;
   };
   if (v && typeof v.red === "number") return "vec4"; // Color
   if (v && typeof v.w === "number") return "vec4"; // Cartesian4
   if (v && typeof v.z === "number") return "vec3"; // Cartesian3
-  if (v && typeof v.y === "number") return "vec2"; // Cartesian2
+  if (
+    v &&
+    (typeof v.y === "number" ||
+      (typeof v.x === "boolean" && typeof v.y === "boolean"))
+  ) {
+    return "vec2"; // Cartesian2 or boolean { x, y }
+  }
   return "f32"; // fallback
 }
 
@@ -292,6 +298,38 @@ export function aggregateCompositeUniforms(
  * Returns `null` if the material has no useful uniforms, in which case
  * the caller should skip the material pipeline path.
  */
+export function collectCompositeTextureUniformKeys(
+  material: CesiumMaterial,
+  out: Set<string> = new Set(),
+): Set<string> {
+  const m = material as unknown as {
+    _textures?: Record<string, unknown>;
+    _template?: { uniforms?: Record<string, unknown> };
+    materials?: Record<string, CesiumMaterial>;
+  };
+  if (m._textures && typeof m._textures === "object") {
+    for (const k of Object.keys(m._textures)) {
+      out.add(k);
+    }
+  }
+  const tplUniforms = m._template?.uniforms;
+  if (tplUniforms && typeof tplUniforms === "object") {
+    for (const [k, v] of Object.entries(tplUniforms)) {
+      if (isTextureUniform(k, v)) {
+        out.add(k);
+      }
+    }
+  }
+  if (m.materials && typeof m.materials === "object") {
+    for (const sub of Object.values(m.materials)) {
+      if (sub && typeof sub === "object") {
+        collectCompositeTextureUniformKeys(sub, out);
+      }
+    }
+  }
+  return out;
+}
+
 export function buildMaterialPrelude(material: CesiumMaterial): {
   prelude: string;
   uboLayout: Map<string, MaterialUniformSlot>;
@@ -299,6 +337,7 @@ export function buildMaterialPrelude(material: CesiumMaterial): {
   textureNames: string[];
 } | null {
   const uniforms = aggregateCompositeUniforms(material);
+  const knownTextureKeys = collectCompositeTextureUniformKeys(material);
 
   const layout = new Map<string, MaterialUniformSlot>();
   const textureNames: string[] = [];
@@ -306,13 +345,14 @@ export function buildMaterialPrelude(material: CesiumMaterial): {
     [];
 
   for (const [name, value] of Object.entries(uniforms)) {
-    if (isTextureUniform(name, value)) {
-      textureNames.push(name);
-      continue;
-    }
     if (isStringTokenUniform(value)) {
       // Channel selectors (`"rgb"`, `"a"`) live as compile-time strings
-      // in the fabric expressions. Not packable.
+      // in the fabric expressions. Not packable. Must run before
+      // isTextureUniform (which classifies generic strings as textures).
+      continue;
+    }
+    if (knownTextureKeys.has(name) || isTextureUniform(name, value)) {
+      textureNames.push(name);
       continue;
     }
     const t = inferComponentType(value);
@@ -356,7 +396,38 @@ export function buildMaterialPrelude(material: CesiumMaterial): {
   // water/ocean/material group to stay within WebGPU's `maxBindGroups: 4`
   // spec floor (some implementations report exactly 4).
   prelude +=
-    "@group(2) @binding(4) var<uniform> materialUniforms: MaterialUniforms;\n";
+    "@group(2) @binding(4) var<uniform> materialUniforms: MaterialUniforms;\n" +
+    "fn czm_antialias(c1: vec4<f32>, c2: vec4<f32>, currentColor: vec4<f32>, dist: f32, fuzzFactor: f32) -> vec4<f32> {\n" +
+    "  let fuzz = max(fuzzFactor, 1.0e-5);\n" +
+    "  var val1 = clamp(dist / fuzz, 0.0, 1.0);\n" +
+    "  let val2 = clamp((dist - 0.5) / fuzz, 0.0, 1.0);\n" +
+    "  val1 = val1 * (1.0 - val2);\n" +
+    "  val1 = val1 * val1 * (3.0 - (2.0 * val1));\n" +
+    "  val1 = sqrt(max(val1, 0.0));\n" +
+    "  let midColor = (c1 + c2) * 0.5;\n" +
+    "  return mix(midColor, currentColor, val1);\n" +
+    "}\n" +
+    "fn czm_getWaterNoise(normalMapTex: texture_2d<f32>, normalMapSamp: sampler, uv: vec2<f32>, time: f32, angleInRadians: f32) -> vec4<f32> {\n" +
+    "  let cosAngle = cos(angleInRadians);\n" +
+    "  let sinAngle = sin(angleInRadians);\n" +
+    "  let r0 = vec2<f32>(1.0 / 17.0, 0.0);\n" +
+    "  let r1 = vec2<f32>(-1.0 / 29.0, 0.0);\n" +
+    "  let r2 = vec2<f32>(1.0 / 101.0, 1.0 / 59.0);\n" +
+    "  let r3 = vec2<f32>(-1.0 / 109.0, -1.0 / 57.0);\n" +
+    "  let s0 = vec2<f32>(cosAngle * r0.x - sinAngle * r0.y, sinAngle * r0.x + cosAngle * r0.y);\n" +
+    "  let s1 = vec2<f32>(cosAngle * r1.x - sinAngle * r1.y, sinAngle * r1.x + cosAngle * r1.y);\n" +
+    "  let s2 = vec2<f32>(cosAngle * r2.x - sinAngle * r2.y, sinAngle * r2.x + cosAngle * r2.y);\n" +
+    "  let s3 = vec2<f32>(cosAngle * r3.x - sinAngle * r3.y, sinAngle * r3.x + cosAngle * r3.y);\n" +
+    "  let uv0 = fract((uv / 103.0) + (time * s0));\n" +
+    "  let uv1 = fract((uv / 107.0) + (time * s1) + vec2<f32>(0.23));\n" +
+    "  let uv2 = fract((uv / vec2<f32>(897.0, 983.0)) + (time * s2) + vec2<f32>(0.51));\n" +
+    "  let uv3 = fract((uv / vec2<f32>(991.0, 877.0)) + (time * s3) + vec2<f32>(0.71));\n" +
+    "  let noise = textureSample(normalMapTex, normalMapSamp, uv0) +\n" +
+    "              textureSample(normalMapTex, normalMapSamp, uv1) +\n" +
+    "              textureSample(normalMapTex, normalMapSamp, uv2) +\n" +
+    "              textureSample(normalMapTex, normalMapSamp, uv3);\n" +
+    "  return ((noise * 0.25) - vec4<f32>(0.5)) * 2.0;\n" +
+    "}\n";
 
   return { prelude, uboLayout: layout, uboSize, textureNames };
 }
@@ -410,6 +481,7 @@ export function rewriteMaterialBody(
   for (const name of uboLayout.keys()) {
     replacements.set(name, `materialUniforms.${name}`);
   }
+  replacements.set("czm_frameNumber", "(tile.time * 60.0)");
   // Texture and sampler slot aliases take precedence over any same-named UBO
   // field: a name that classified as a texture is never packed into the UBO.
   textureNames.forEach((name, index) => {
@@ -592,6 +664,9 @@ export function packMaterialUBO(
         if (typeof c.y === "number") f32[baseFloat + 1] = c.y;
         if (typeof c.z === "number") f32[baseFloat + 2] = c.z;
         if (typeof c.w === "number") f32[baseFloat + 3] = c.w;
+      } else if (typeof c.x === "boolean") {
+        f32[baseFloat] = c.x ? 1.0 : 0.0;
+        if (typeof c.y === "boolean") f32[baseFloat + 1] = c.y ? 1.0 : 0.0;
       }
     }
   }

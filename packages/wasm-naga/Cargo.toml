@@ -1,7 +1,7 @@
 [package]
 name = "cesium-naga-wasm"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 description = "WASM wrapper around gfx-rs/naga for runtime + offline shader translation in CesiumJS. Produces a lazy-loaded GLSL/SPIR-V/WGSL → WGSL translator for the WebGPU backend, plus an optional tooling build with MSL/HLSL/SPIR-V outputs for the asset pipeline."
 license = "Apache-2.0"
 publish = false
@@ -75,14 +75,20 @@ strip = true
 panic = "abort"
 
 [package.metadata.wasm-pack.profile.release]
-# Mirror the `packages/wasm` flag set so binaryen doesn't reject
-# features rustc emits. Comments there explain each flag.
+# Enable the full WebAssembly 3.0 / modern browser target-feature set in
+# binaryen so wasm-opt accepts every instruction emitted by rustc.
 wasm-opt = [
     "-Oz",
     "--enable-simd",
+    "--enable-relaxed-simd",
     "--enable-bulk-memory",
     "--enable-nontrapping-float-to-int",
     "--enable-sign-ext",
+    "--enable-mutable-globals",
+    "--enable-multivalue",
+    "--enable-reference-types",
+    "--enable-tail-call",
+    "--enable-extended-const",
 ]
 
 [package.metadata.wasm-pack.profile.dev]

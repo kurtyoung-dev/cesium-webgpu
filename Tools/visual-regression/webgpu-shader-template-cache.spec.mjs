@@ -16,9 +16,9 @@ async function compiler(source, inspect = false) {
     stdin: {
       contents:
         source +
-        '\nexport {ShaderDefine,ShaderDefineHi,ShaderDefineExt} from "./WebGPUShaderDefines.js";' +
+        '\nexport {ShaderDefine,ShaderDefineHi,ShaderDefineExt,ShaderDefineExt2} from "./WebGPUShaderDefines.js";' +
         (inspect
-          ? "\nexport {getParsedTemplate as inspectTemplate,_templateCache as inspectCache};"
+          ? "\nexport {getParsedTemplate as inspectTemplate,_templateCache as inspectCache,MAX_TEMPLATE_CACHE_ENTRIES as maxCacheEntries};"
           : ""),
       resolveDir: path.join(root, gpu),
       loader: "ts",
@@ -36,7 +36,7 @@ async function compiler(source, inspect = false) {
 const current = {},
   legacy = {},
   main = {};
-let L, H, E, words;
+let L, H, E, E2, words;
 before(async () => {
   Object.assign(
     current,
@@ -61,6 +61,7 @@ before(async () => {
   L = current.ShaderDefine;
   H = current.ShaderDefineHi;
   E = current.ShaderDefineExt;
+  E2 = current.ShaderDefineExt2;
   words = maskWords();
 });
 function same(actual, expected, label) {
@@ -92,22 +93,31 @@ function message(run) {
 }
 function maskWords() {
   return [
-    [0, 0, 0],
-    [0x7fffffff, 0, 0],
-    [0, 0x7fffffff, 0],
-    [0, 0, 31],
-    [0x7fffffff, 0x7fffffff, 31],
-    [L.GEODETIC_NORMAL, H.UNDERWATER_OPTICS, E.CLOUD_WEATHER_MATERIAL],
-    [0, H.CLOUD_WEATHER_VERTICAL | H.CLOUD_WEATHER_POPULATIONS, 16],
-    [L.GEODETIC_NORMAL, H.CLOUD_GEOGRAPHIC_WIND | H.CLOUD_SINGLE_LEVEL_WIND, 7],
-    [0x55555555, 0x2aaaaaaa, 21],
-    [0x2aaaaaaa, 0x55555555, 10],
+    [0, 0, 0, 0],
+    [0x7fffffff, 0, 0, 0],
+    [0, 0x7fffffff, 0, 0],
+    [0, 0, 31, 0],
+    [0x7fffffff, 0x7fffffff, 31, 0],
+    [L.GEODETIC_NORMAL, H.UNDERWATER_OPTICS, E.CLOUD_WEATHER_MATERIAL, 0],
+    [0, H.CLOUD_WEATHER_VERTICAL | H.CLOUD_WEATHER_POPULATIONS, 16, 0],
+    [
+      L.GEODETIC_NORMAL,
+      H.CLOUD_GEOGRAPHIC_WIND | H.CLOUD_SINGLE_LEVEL_WIND,
+      7,
+      0,
+    ],
+    [0x55555555, 0x2aaaaaaa, 21, 0],
+    [0x2aaaaaaa, 0x55555555, 10, 0],
     [
       0,
       H.CLOUD_SPATIAL_PROXY | H.CLOUD_MATERIAL_REPROJECTION,
       E.CLOUD_SPATIAL_PROXY_PAGES,
+      0,
     ],
-    [0x7fffffff, H.CLOUD_PRIMARY_REUSE | H.CLOUD_WEATHER_TRANSITION, 0],
+    [0x7fffffff, H.CLOUD_PRIMARY_REUSE | H.CLOUD_WEATHER_TRANSITION, 0, 0],
+    [0, 0, 0, E2.POINT_PRIMITIVE_OPAQUE_PASS],
+    [0, 0, 0, E2.GLOBE_VECTOR_CLIP],
+    [0x7fffffff, 0x7fffffff, 31, 0x7fffffff],
   ];
 }
 test("nested branches, blank lines, Unicode and EOF remain byte-identical to the line-oriented implementation", () => {
@@ -146,7 +156,7 @@ test("nested branches, blank lines, Unicode and EOF remain byte-identical to the
           comparisons++;
         }
       }
-  assert.equal(comparisons, 216);
+  assert.equal(comparisons, 18 * words.length);
 });
 test("the merged processor preserves main lo/hi template behavior and the published underwater slot", () => {
   const source =
@@ -221,9 +231,9 @@ test("template identity depends on source, bounded eviction never changes select
   }
   const changed = source.replace("column", "other");
   assert.notEqual(current.inspectTemplate(changed), first);
-  for (let i = 0; i < 20; i++)
+  for (let i = 0; i < current.maxCacheEntries + 4; i++)
     current.preprocess("// source " + i + "\n" + source, 0, 0, i % 2 ? 16 : 0);
-  assert.equal(current.inspectCache.size, 16);
+  assert.equal(current.inspectCache.size, current.maxCacheEntries);
   assert(!current.inspectCache.has(source));
   same(
     current.preprocess(source, 0, 0, 16),
@@ -231,7 +241,7 @@ test("template identity depends on source, bounded eviction never changes select
     "evicted",
   );
   assert.notEqual(current.inspectTemplate(source), first);
-  assert.equal(current.inspectCache.size, 16);
+  assert.equal(current.inspectCache.size, current.maxCacheEntries);
 });
 function shaderFiles(directory) {
   return fs.readdirSync(directory, { withFileTypes: true }).flatMap((item) => {
@@ -247,38 +257,58 @@ test("real WGSL corpus retains exact emitted bytes and zero-ext water behavior",
   const files = shaderFiles(
     path.join(root, "packages/engine/Source/Shaders/WebGPU"),
   );
-  const extDefines = E;
+  const extNames = new Set(Object.keys(E));
+  const ext2Names = new Set(Object.keys(E2));
+  const firstExtendedWord = (src) => {
+    for (const m of src.matchAll(
+      /^\s*\/\/>>\s*ifdef\s+([A-Z_][A-Z0-9_]*)\s*$/gm,
+    )) {
+      if (extNames.has(m[1])) return "EXT";
+      if (ext2Names.has(m[1])) return "EXT2";
+    }
+    return null;
+  };
   let comparisons = 0,
     extBearing = 0;
   for (const file of files) {
     const source = fs.readFileSync(file, "utf8");
-    // The main implementation predates the ext word and refuses ext-word names,
-    // so a source with an ext-word directive is compared against the line-oriented
-    // implementation at zero ext, and main must still refuse it.
-    const usesExt = [...source.matchAll(/^\s*\/\/>>ifdef\s+(\w+)/gm)].some(
-      (match) => Object.hasOwn(extDefines, match[1]),
-    );
-    if (usesExt) extBearing++;
+    const extKind = firstExtendedWord(source);
+    const hasInclude = source.includes("//>>include");
+    if (extKind !== null) extBearing++;
     for (const flags of words) {
       same(
         current.preprocess(source, ...flags),
         legacy.preprocess(source, ...flags),
         path.relative(root, file),
       );
-      if (usesExt) {
+      if (extKind !== null) {
         same(
-          current.preprocess(source, flags[0], flags[1], 0),
-          legacy.preprocess(source, flags[0], flags[1], 0),
-          path.relative(root, file) + " zero-ext path",
+          current.preprocess(source, flags[0], flags[1], 0, 0),
+          legacy.preprocess(source, flags[0], flags[1], 0, 0),
+          path.relative(root, file) + " water default path (ext=0)",
         );
-        assert.match(
-          message(() => main.preprocess(source, flags[0], flags[1])),
-          /EXT-word define/,
-          path.relative(root, file) + " pre-ext main refuses ext-word names",
+        same(
+          current.preprocess(source, flags[0], flags[1]),
+          legacy.preprocess(source, flags[0], flags[1], 0, 0),
+          path.relative(root, file) + " water default path (omitted ext)",
+        );
+        if (!hasInclude) {
+          assert.match(
+            message(() => main.preprocess(source, flags[0], flags[1])) ?? "",
+            extKind === "EXT"
+              ? /is an EXT-word define \(ShaderDefineExt\)/
+              : /is an EXT2-word define \(ShaderDefineExt2\)/,
+          );
+        }
+      } else if (hasInclude) {
+        same(
+          current.preprocess(source, flags[0], flags[1], 0, 0),
+          legacy.preprocess(source, flags[0], flags[1], 0, 0),
+          path.relative(root, file) + " include path",
         );
       } else {
         same(
-          current.preprocess(source, flags[0], flags[1], 0),
+          current.preprocess(source, flags[0], flags[1], 0, 0),
           main.preprocess(source, flags[0], flags[1]),
           path.relative(root, file) + " water default path",
         );

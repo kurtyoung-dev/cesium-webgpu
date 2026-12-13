@@ -774,7 +774,7 @@ function parseJsTsFile(relPath, lines, knownFiles, out) {
         });
       }
       if (
-        /(?:definesHi\s*(?:\||&|\|=)\s*ShaderDefine(?:Ext)?\.|defines\s*(?:\||&|\|=)\s*ShaderDefine(?:Hi|Ext)\.|definesExt\s*(?:\||&|\|=)\s*ShaderDefine(?:Hi)?\.)/.test(
+        /(?:definesHi\s*(?:\||&|\|=)\s*ShaderDefine(?:Ext2|Ext)?\.|defines\s*(?:\||&|\|=)\s*ShaderDefine(?:Hi|Ext2|Ext)\.|definesExt2\s*(?:\||&|\|=)\s*ShaderDefine(?:Hi|Ext)?\.|definesExt\s*(?:\||&|\|=)\s*ShaderDefine(?:Hi|Ext2)?\.)/.test(
           line,
         )
       ) {
@@ -785,7 +785,7 @@ function parseJsTsFile(relPath, lines, knownFiles, out) {
           contractType: "CROSS_WORD_DEFINE_BIT_ALIAS",
           severity: "hazard",
           detail:
-            "Mixes define bitmasks from different 32-bit words (ShaderDefine vs ShaderDefineHi vs ShaderDefineExt)",
+            "Mixes define bitmasks from different 32-bit words (ShaderDefine vs ShaderDefineHi vs ShaderDefineExt vs ShaderDefineExt2)",
         });
       }
     }
@@ -1218,7 +1218,7 @@ function extractCesiumSeams(repoRoot, fileContentsMap, out) {
     }
   }
 
-  // 2. ShaderDefine, ShaderDefineHi, ShaderDefineExt, ShaderSourceId
+  // 2. ShaderDefine, ShaderDefineHi, ShaderDefineExt, ShaderDefineExt2, ShaderSourceId
   const definesPath =
     "packages/engine/Source/Renderer/WebGPU/WebGPUShaderDefines.ts";
   const definesText = fileContentsMap.get(definesPath);
@@ -1251,6 +1251,8 @@ function extractCesiumSeams(repoRoot, fileContentsMap, out) {
         currentBlock = "hi";
       else if (line.includes("export const ShaderDefineExt ="))
         currentBlock = "ext";
+      else if (line.includes("export const ShaderDefineExt2 ="))
+        currentBlock = "ext2";
       else if (line.includes("export const ShaderSourceId =")) {
         currentBlock = "sourceId";
       } else if (currentBlock && /^\s*\}\s*(?:as const)?\s*\)?;/.test(line)) {
@@ -1260,10 +1262,11 @@ function extractCesiumSeams(repoRoot, fileContentsMap, out) {
       if (
         currentBlock === "lo" ||
         currentBlock === "hi" ||
-        currentBlock === "ext"
+        currentBlock === "ext" ||
+        currentBlock === "ext2"
       ) {
         const dm = line.match(
-          /^\s*([A-Z][A-Z0-9_]*)\s*:\s*(?:1\s*<<\s*(\d+)|(?:hi|ext)DefineBit\(\s*(\d+)\s*\))/,
+          /^\s*([A-Z][A-Z0-9_]*)\s*:\s*(?:1\s*<<\s*(\d+)|(?:hi|ext2|ext)DefineBit\(\s*(\d+)\s*\))/,
         );
         if (dm) {
           const flagName = dm[1];
@@ -1329,7 +1332,7 @@ function extractCesiumSeams(repoRoot, fileContentsMap, out) {
 
       if (line.includes("ShaderDefine")) {
         for (const m of line.matchAll(
-          /ShaderDefine(?:Hi|Ext)?\.([A-Z0-9_]+)/g,
+          /ShaderDefine(?:Hi|Ext2|Ext)?\.([A-Z0-9_]+)/g,
         )) {
           out.edges.push({
             src: `file:${relPath}`,
@@ -1547,7 +1550,7 @@ export function indexCodeAndSeams(db, repoRoot, options = {}) {
               });
             }
             for (const m of line.matchAll(
-              /ShaderDefine(?:Hi|Ext)?\.([A-Z0-9_]+)/g,
+              /ShaderDefine(?:Hi|Ext2|Ext)?\.([A-Z0-9_]+)/g,
             )) {
               deltaOut.edges.push({
                 src: `file:${relPath}`,

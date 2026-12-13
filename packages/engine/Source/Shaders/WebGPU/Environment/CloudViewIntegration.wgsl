@@ -10,8 +10,14 @@ fn cloudToneMappedRadiance(
 ) -> vec3<f32> {
   let exposed = weightedRadiance * exposure;
   let visible = opacity > 0.0;
+//>>ifdef CLOUD_LINEAR_HDR
+  let denom = max(opacity, 1.0e-6);
+  let linearRaw = max(exposed / denom, vec3<f32>(0.0));
+  return select(vec3<f32>(0.0), linearRaw * 0.28, visible);
+//>>else
   let denominator = select(vec3<f32>(1.0), exposed + vec3<f32>(opacity), visible);
   return select(vec3<f32>(0.0), exposed / denominator, visible);
+//>>endif
 }
 
 struct CloudViewResult {

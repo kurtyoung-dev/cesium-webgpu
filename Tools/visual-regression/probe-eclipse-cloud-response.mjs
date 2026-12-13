@@ -278,14 +278,8 @@ const SOURCE_FILES = [
   "packages/engine/Source/Scene/EclipseState.js",
   "packages/engine/Source/Scene/DynamicEnvironmentMapManager.js",
   "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
-  // The cloud renderer's moved declarations live in these companions.
-  "packages/engine/Source/Renderer/WebGPU/WebGPUCloudCacheTypes.ts",
-  "packages/engine/Source/Renderer/WebGPU/WebGPUCloudBindGroupFactory.ts",
-  "packages/engine/Source/Renderer/WebGPU/WebGPUCloudDestroyLifecycle.ts",
-  "packages/engine/Source/Renderer/WebGPU/WebGPUCloudTemporalAndAttachments.ts",
+  "packages/engine/Source/Renderer/WebGPU/WebGPUCloudFrameUniformPacker.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUCloudRegionalAndWeatherTextures.ts",
-  "packages/engine/Source/Renderer/WebGPU/WebGPUCloudShadowDispatch.ts",
-  "packages/engine/Source/Renderer/WebGPU/WebGPUCloudCompositeAndMaskPass.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUDynamicEnvironmentMapManager.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUEnvironmentRefreshScheduler.ts",
   "packages/engine/Source/Renderer/WebGPU/WebGPUContext.ts",
@@ -401,7 +395,7 @@ const VERBATIM_SLICES = [
     // `C13-41-CLOUD-AERIAL-TINT-UNDIMMED` (CO-11). The deck's fourth eclipse
     // site. Without this slice the probe would happily re-measure the deck
     // ratio against a build that predates the fix and report the SAME 0.894.
-    file: "packages/engine/Source/Renderer/WebGPU/WebGPUProceduralCloudRenderer.ts",
+    file: "packages/engine/Source/Renderer/WebGPU/WebGPUCloudFrameUniformPacker.ts",
     marker: "dimAerialTint",
   },
   {

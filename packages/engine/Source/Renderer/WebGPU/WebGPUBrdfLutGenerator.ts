@@ -214,6 +214,60 @@ interface BrdfLutCache {
   generated: boolean;
 }
 
+interface BrdfLutComputeSetup {
+  computeModule: GPUShaderModule;
+  bindGroupLayout: GPUBindGroupLayout;
+  pipelineLayout: GPUPipelineLayout;
+}
+
+const _brdfLutComputeSetupCache = new WeakMap<GPUDevice, BrdfLutComputeSetup>();
+
+function getOrCreateBrdfLutComputeSetup(
+  device: GPUDevice,
+): BrdfLutComputeSetup {
+  const existing = _brdfLutComputeSetupCache.get(device);
+  if (existing) {
+    return existing;
+  }
+  const computeModule = device.createShaderModule({ code: BRDF_LUT_WGSL });
+  const bindGroupLayout = makeBindGroupLayout(device, "BrdfLut-BGL", [
+    storageTexture(0, Stage.COMPUTE, "rg32float"),
+  ]);
+  const pipelineLayout = device.createPipelineLayout({
+    bindGroupLayouts: [bindGroupLayout],
+  });
+  const created = { computeModule, bindGroupLayout, pipelineLayout };
+  _brdfLutComputeSetupCache.set(device, created);
+  return created;
+}
+
+/**
+ * Background async pre-warm of the BRDF LUT compute pipeline in the shared
+ * `WebGPUComputePipelineCache` so first PBR integration hits cache immediately.
+ */
+export async function warmBrdfLutPipelineAsync(
+  device: GPUDevice,
+  computePipelineCache:
+    import("./WebGPUComputePipelineCache.js").WebGPUComputePipelineCache | null,
+): Promise<boolean> {
+  if (
+    !computePipelineCache ||
+    typeof device.createComputePipelineAsync !== "function"
+  ) {
+    return false;
+  }
+  const { computeModule, pipelineLayout } =
+    getOrCreateBrdfLutComputeSetup(device);
+  return computePipelineCache.warmAsync({
+    name: "BrdfLut compute",
+    layout: pipelineLayout,
+    compute: {
+      module: computeModule,
+      entryPoint: "main",
+    },
+  });
+}
+
 /**
  * Update (generate) the BRDF LUT texture for WebGPU.
  * Called from BrdfLutGenerator.update() when context.isWebGPU is true.
@@ -267,15 +321,8 @@ function updateWebGPUBrdfLut(
   // Try compute shader path first (requires storage texture write)
   let useCompute = true;
   try {
-    const computeModule = device.createShaderModule({ code: BRDF_LUT_WGSL });
-
-    const bindGroupLayout = makeBindGroupLayout(device, "BrdfLut-BGL", [
-      storageTexture(0, Stage.COMPUTE, "rg32float"),
-    ]);
-
-    const pipelineLayout = device.createPipelineLayout({
-      bindGroupLayouts: [bindGroupLayout],
-    });
+    const { computeModule, bindGroupLayout, pipelineLayout } =
+      getOrCreateBrdfLutComputeSetup(device);
 
     // Routed through the central cache: BrdfLut runs once per device, but
     // multiple viewers sharing that device share the one pipeline.

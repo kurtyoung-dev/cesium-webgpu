@@ -617,7 +617,7 @@ const mutants = [
   {
     name: "a per-element compare over the plane",
     mutation: {
-      file: "WeatherProvider.ts",
+      file: "WeatherPackedContent.ts",
       before: "  let start = 0;\n",
       after:
         "  if (left.every((value, index) => value === right[index])) {\n    return true;\n  }\n  let start = 0;\n",
@@ -661,8 +661,8 @@ const mutants = [
     name: "the dial ignored by the state",
     mutation: {
       file: "CloudWeatherState.js",
-      before: "provider.typedMaterials = true;",
-      after: "provider.typedMaterials = false;",
+      before: "const release = retainProviderMaterials(provider);",
+      after: "const release = undefined;",
     },
     run: (api) => assertDialReachesProvider(api),
     message: /the dial reaches the owned provider/,

@@ -1,4 +1,10 @@
-import { BoundingSphere, Cartesian3, defined, Intersect } from "@cesium/core";
+import {
+  BoundingSphere,
+  Cartesian3,
+  CullingVolume,
+  Intersect,
+  defined,
+} from "@cesium/core";
 
 /**
  * A node in a loose octree for spatial acceleration of command sorting and
@@ -294,7 +300,10 @@ class OctreeNode {
       planeMask,
     );
 
-    if (visibility === Intersect.OUTSIDE) {
+    if (
+      visibility === CullingVolume.MASK_OUTSIDE ||
+      visibility === Intersect.OUTSIDE
+    ) {
       return 0; // Entire subtree is outside frustum
     }
 
@@ -314,12 +323,13 @@ class OctreeNode {
       added++;
     }
 
-    // Recurse into children with updated plane mask
-    // If visibility === INSIDE, children don't need frustum testing (mask = 0)
+    // Recurse into children with updated plane mask.
+    // CullingVolume returns a bitmask (MASK_INSIDE === 0, intersecting > 0);
+    // synthetic Intersect-based culling volumes return Intersect.INSIDE (1).
     const childMask =
-      visibility === Intersect.INSIDE
-        ? 0 // All children are fully inside — no plane tests needed
-        : visibility; // Pass the intersecting plane mask
+      !defined(cullingVolume.planes) && visibility === Intersect.INSIDE
+        ? 0
+        : visibility;
 
     if (!this.isLeaf && this.children !== null) {
       for (let i = 0; i < 8; i++) {

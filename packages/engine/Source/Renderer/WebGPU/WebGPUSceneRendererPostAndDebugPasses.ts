@@ -1,11 +1,4 @@
 /// <reference types="@webgpu/types" />
-/**
- * Post-processing, the depth, G-buffer and frustum debug overlays, the
- * bounding-volume debug pass and per-pass command execution of
- * `WebGPUSceneRenderer`.
- *
- * @private
- */
 import type { WebGPUContext } from "./WebGPUContext.js";
 import { WebGPUDebugDepthOverlay } from "./WebGPUDebugDepthOverlay.js";
 import { WebGPUDebugGBufferOverlay } from "./WebGPUDebugGBufferOverlay.js";
@@ -16,6 +9,10 @@ import {
   type WebGPURenderFrameConfig,
 } from "./WebGPUSceneRendererCommandBatch.js";
 import type { WebGPUSceneRenderer } from "./WebGPUSceneRenderer.js";
+import {
+  applySelectedIdViewToLibraryStages,
+  executePostProcessSelectedIdPass,
+} from "./WebGPUPostProcessSelectedPass.js";
 
 // --- Post-processing ---
 
@@ -23,6 +20,8 @@ import type { WebGPUSceneRenderer } from "./WebGPUSceneRenderer.js";
 export function runScenePostProcessing(
   host: WebGPUSceneRenderer,
   config: WebGPURenderFrameConfig,
+  overrideSourceView?: GPUTextureView,
+  overrideSourceTexture?: GPUTexture | null,
 ): void {
   const { context, scene } = config;
   const frameState = scene?._frameState;
@@ -92,7 +91,7 @@ export function runScenePostProcessing(
   const encoder: GPUCommandEncoder | undefined = context._currentCommandEncoder;
   const colorTarget = host._sceneFramebuffer?.colorTarget;
   const sourceView: GPUTextureView | undefined =
-    colorTarget?.getColorTextureView?.(0);
+    overrideSourceView ?? colorTarget?.getColorTextureView?.(0);
   const targetView: GPUTextureView | undefined = context.currentTextureView;
 
   // Get depth texture view for depth-dependent effects (AO, DoF)
@@ -100,7 +99,10 @@ export function runScenePostProcessing(
 
   if (encoder && sourceView && targetView) {
     // Pass the scene color texture for auto-exposure compute dispatch.
-    const sceneColorTexture = colorTarget?.getColorTexture?.(0) ?? null;
+    const sceneColorTexture =
+      overrideSourceTexture !== undefined
+        ? overrideSourceTexture
+        : (colorTarget?.getColorTexture?.(0) ?? null);
     // Forward the velocity texture populated by the model velocity pass.
     // When no command produced velocity, the TAA effect binds its 1×1 zero
     // placeholder and falls back to depth reprojection.
@@ -154,9 +156,22 @@ export function runScenePostProcessing(
     const useDeferred =
       (config.scene.frameState as { useDeferredLighting?: boolean })
         .useDeferredLighting === true;
-    const gBufferNormalView = useDeferred
-      ? (view?.gBufferFramebuffer?.normalRoughnessTexture ?? null)
-      : null;
+    const gbufferDemanded =
+      (
+        config.context as unknown as {
+          _attachmentDemand?: { gbufferDemanded?: boolean };
+        }
+      )?._attachmentDemand?.gbufferDemanded === true;
+    const gBufferNormalView =
+      useDeferred || gbufferDemanded
+        ? (view?.gBufferFramebuffer?.normalRoughnessTexture ?? null)
+        : null;
+    const selectedIdView = executePostProcessSelectedIdPass(
+      host,
+      config,
+      encoder,
+    );
+    applySelectedIdViewToLibraryStages(host._postProcess, selectedIdView);
     host._postProcess.execute(
       encoder,
       sourceView,
@@ -205,9 +220,8 @@ export function executeSceneDebugDepthOverlay(
 
   const encoder: GPUCommandEncoder | undefined = context._currentCommandEncoder;
   const targetView: GPUTextureView | undefined = context.currentTextureView;
-  // This overlay binds `texture_depth_2d`, so it can use only the direct
-  // single-sample depth view. An MSAA framebuffer exposes converted depth as
-  // `r16float`, which requires a different shader binding contract.
+  // Reads the unified single-sample `unfilterable-float` `texture_2d<f32>`
+  // depth view (depth-only aspect at 1x, `r32float` resolve under MSAA).
   const depthView: GPUTextureView | undefined =
     host._sceneFramebuffer?.depthSampleableView;
 
@@ -215,7 +229,7 @@ export function executeSceneDebugDepthOverlay(
     if (!host._depthOverlayWarningLogged) {
       context.log?.(
         "warn",
-        "[WebGPU:DepthOverlay] depth-as-color requires a single-sample (non-MSAA) scene framebuffer; overlay skipped",
+        "[WebGPU:DepthOverlay] depth-as-color requires a scene framebuffer with sampleable depth; overlay skipped",
       );
       host._depthOverlayWarningLogged = true;
     }
@@ -347,12 +361,9 @@ export function executeSceneDebugGBufferOverlay(
 /**
  * Tier 2 debug — runs the {@link WebGPUDebugFrustumOverlay} in place of
  * the production post-process chain. Samples the scene framebuffer's
- * color + sampleable depth view, tints per pixel by frustum membership
+ * color + sampleable depth view (`unfilterable-float` `texture_2d<f32>` in
+ * both single-sample and MSAA modes), tints per pixel by frustum membership
  * (mode 0) or depth-banded palette (mode 1), and blits to the canvas.
- *
- * Its shader binds `texture_depth_2d`, so it requires the direct
- * single-sample depth view. The `r16float` conversion used for MSAA requires
- * a different binding contract.
  */
 export function executeSceneDebugFrustumOverlay(
   host: WebGPUSceneRenderer,
@@ -379,8 +390,8 @@ export function executeSceneDebugFrustumOverlay(
     if (!host._depthOverlayWarningLogged) {
       context.log?.(
         "warn",
-        "[WebGPU:FrustumOverlay] requires a single-sample (non-MSAA) " +
-          "scene framebuffer with depthSampleableView; overlay skipped",
+        "[WebGPU:FrustumOverlay] requires a scene framebuffer with " +
+          "depthSampleableView; overlay skipped",
       );
       host._depthOverlayWarningLogged = true;
     }

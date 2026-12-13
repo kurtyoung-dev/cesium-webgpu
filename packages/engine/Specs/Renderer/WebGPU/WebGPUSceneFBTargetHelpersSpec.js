@@ -32,11 +32,8 @@ describe("Renderer/WebGPU/WebGPUSceneFBTargetHelpers", function () {
   });
 
   describe("setSceneFBMrtMode / isSceneFBMrtMode", function () {
-    it("defaults to true as written in the source (SUB-C DEBUG flip)", function () {
-      // The module ships with `_mrtMode = true` (the Slice 5c-B SUB-C
-      // investigation flip). This guards against an accidental revert
-      // to false without the matching globe 2-target wiring.
-      expect(SOURCE_DEFAULT_MRT_MODE).toBe(true);
+    it("defaults to false, matching demand-driven single-target scene pass", function () {
+      expect(SOURCE_DEFAULT_MRT_MODE).toBe(false);
     });
 
     it("reflects the value set by setSceneFBMrtMode", function () {

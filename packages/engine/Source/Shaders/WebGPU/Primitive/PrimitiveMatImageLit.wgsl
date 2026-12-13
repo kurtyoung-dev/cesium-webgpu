@@ -307,21 +307,25 @@ fn fragmentMain(input: VertexOutput) -> FragOutput {
     let texColor = textureSample(colorTexture, textureSampler, uv);
     let baseColor = texColor * material.color;
 
-    let normal = normalize(input.worldNormal);
+    var normal = normalize(input.worldNormal);
+    if (camera.lightDirection.w > 0.5 && normal.z < 0.0) {
+        normal = -normal;
+    }
     let lightDir = normalize(camera.lightDirection.xyz);
 
     let ambient = 0.5;
-    let NdotL = max(dot(normal, lightDir), 0.0);
-    let diffuse = 0.5 * (max(dot(normal, vec3<f32>(0.0, 0.0, 1.0)), 0.0) + max(dot(normal, vec3<f32>(0.0, 1.0, 0.0)), 0.0));
+    var diffuseRaw = max(dot(normal, vec3<f32>(0.0, 0.0, 1.0)), 0.0)
+                   + max(dot(normal, vec3<f32>(0.0, 1.0, 0.0)), 0.0);
+    if (camera.logDepth.w > 0.5) {
+        diffuseRaw = min(diffuseRaw, 1.0);
+    }
+    let diffuse = 0.5 * diffuseRaw;
 
     let viewDir = normalize(-input.viewPosition);
-    let halfDir = normalize(lightDir + viewDir);
-    let NdotH = max(dot(normal, halfDir), 0.0);
-    let specular = pow(NdotH, 32.0) * 0.15;
 
     // Point-light cube shadows take precedence over the cascaded shadow map.
-    // Ambient stays unshadowed.
-    var direct = diffuse + specular;
+    // Ambient stays unshadowed. `Image` has zero specular (`material.specular = 0.0` in WebGL).
+    var direct = diffuse;
     if (effects.pointLightControl.x > 0.5) {
         let shadowFactor = computeShadowFactorPointLight(input.eyePosition);
         direct = direct * shadowFactor;

@@ -27,22 +27,15 @@ import {
   traceF32Ray,
 } from "./lib/c13-42-godray-fixture.mjs";
 import { computeC13_42CellMetrics } from "./lib/c13-42-reproduction-contract.mjs";
+import { preprocess, shaderDefines } from "./lib/wgsl-variant.mjs";
 import { buildGodRayGeometry } from "./probe-c13-42-reported-demos.mjs";
 
 const generateUrl = new URL(
   "../../packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayGenerate.wgsl",
   import.meta.url,
 );
-const generateF16Url = new URL(
-  "../../packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayGenerate_f16.wgsl",
-  import.meta.url,
-);
 const compositeUrl = new URL(
   "../../packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayComposite.wgsl",
-  import.meta.url,
-);
-const compositeF16Url = new URL(
-  "../../packages/engine/Source/Shaders/WebGPU/PostProcess/GodRayComposite_f16.wgsl",
   import.meta.url,
 );
 
@@ -168,12 +161,15 @@ function nextDown(value) {
 // the depth gate, the sample-then-step order, and the composite's additive
 // topology.
 test("production GodRay WGSL keeps f32 step, depth-gate, and additive topology", async () => {
-  const [generate, generateF16, composite, compositeF16] = await Promise.all([
+  const [generateRaw, compositeRaw] = await Promise.all([
     readFile(generateUrl, "utf8"),
-    readFile(generateF16Url, "utf8"),
     readFile(compositeUrl, "utf8"),
-    readFile(compositeF16Url, "utf8"),
   ]);
+  const f16Ext = shaderDefines.ShaderDefineExt.SHADER_F16;
+  const generate = preprocess(generateRaw, 0, 0, 0);
+  const generateF16 = preprocess(generateRaw, 0, 0, f16Ext);
+  const composite = preprocess(compositeRaw, 0, 0, 0);
+  const compositeF16 = preprocess(compositeRaw, 0, 0, f16Ext);
 
   for (const source of [generate, generateF16]) {
     // `density * invN`, where `invN = 1.0 / f32(sampleCount)`, is arithmetically

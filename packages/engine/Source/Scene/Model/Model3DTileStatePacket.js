@@ -50,7 +50,9 @@ function packetMatchesTileset(packet, tileset) {
     sameScalar(packet.edgeDisplayMode, tileset.edgeDisplayMode) &&
     sameScalar(packet.showOutline, tileset.showOutline) &&
     packet.outlineColor === tileset.outlineColor &&
-    packet.pointCloudShading === tileset.pointCloudShading
+    packet.pointCloudShading === tileset.pointCloudShading &&
+    sameScalar(packet.delightPhotogrammetry, tileset.delightPhotogrammetry) &&
+    sameScalar(packet.nightCityEmission, tileset.nightCityEmission)
   );
 }
 
@@ -77,6 +79,8 @@ function createPacket(tileset, version) {
     // in-place edit keeps propagating; replacing the object bumps the packet.
     outlineColor: tileset.outlineColor,
     pointCloudShading: tileset.pointCloudShading,
+    delightPhotogrammetry: tileset.delightPhotogrammetry,
+    nightCityEmission: tileset.nightCityEmission,
   });
 }
 
@@ -127,6 +131,8 @@ function applyModel3DTileStatePacket(model, packet) {
   model.showOutline = packet.showOutline;
   model.outlineColor = packet.outlineColor;
   model.pointCloudShading = packet.pointCloudShading;
+  model.delightPhotogrammetry = packet.delightPhotogrammetry;
+  model.nightCityEmission = packet.nightCityEmission;
 }
 
 const Model3DTileStatePacket = Object.freeze({

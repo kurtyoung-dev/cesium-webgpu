@@ -51,7 +51,7 @@
  */
 import { defined } from "@cesium/core";
 import MetadataComponentType from "../MetadataComponentType.js";
-import { resolveMetadataAttributeData } from "../../Renderer/WebGPU/WebGPUModelMetadata.js";
+import { resolvePropertyAttributeVec4 as resolveMetadataAttributeData } from "./ModelPropertyAttributeData.js";
 import {
   applyValueTransform,
   hashStringFNV1a,
@@ -488,6 +488,58 @@ function generateMetadataWGSL(model, primitive, runtimeNode, resolved) {
   lines.push("}");
   lines.push("");
 
+  // 6. Declarative 3D Tiles style WGSL codegen: emit TileStyleUniforms and
+  //    applyMetadataTileStyle so ModelPBRComplete.wgsl evaluates compiled
+  //    declarative show/color rules directly in the fragment shader.
+  lines.push("struct TileStyleUniforms {");
+  lines.push("  params: array<vec4<f32>, 4>,");
+  lines.push("};");
+  lines.push("");
+  let wgslStyleSchemaKey = "";
+  for (let i = 0; i < allClassFields.length; i++) {
+    const p = allClassFields[i];
+    wgslStyleSchemaKey += `${p.propertyId}:${p.fieldName}:${p.wgslType}|`;
+  }
+  const styleEngine =
+    model?._content?._tileset?._styleEngine ?? model?._styleEngine;
+  const compiledStyle =
+    defined(styleEngine) &&
+    typeof styleEngine.getCompiledWgslStyle === "function"
+      ? styleEngine.getCompiledWgslStyle(allClassFields)
+      : undefined;
+  if (defined(compiledStyle) && compiledStyle.compilable === true) {
+    const nonTableFields = attributeFields.concat(textureFields);
+    compiledStyle.usesNonTableMetadata = nonTableFields.some((f) =>
+      compiledStyle.wgslCode.includes(`metadata.${f.fieldName}`),
+    );
+    const bodyWithoutStruct = compiledStyle.wgslCode.replace(
+      /struct\s+TileStyleUniforms\s*\{[\s\S]*?\};\s*/,
+      "",
+    );
+    lines.push("// GENERATED declarative tile-style evaluators.");
+    lines.push(bodyWithoutStruct);
+    lines.push("");
+    lines.push(
+      "fn applyMetadataTileStyle(metadata: Metadata, baseColor: vec4<f32>, uStyle: TileStyleUniforms) -> vec4<f32> {",
+    );
+    lines.push("  if (!evaluateTileStyleShow(metadata, uStyle)) {");
+    lines.push("    return vec4<f32>(0.0, 0.0, 0.0, -1.0);");
+    lines.push("  }");
+    lines.push("  let sc = evaluateTileStyleColor(metadata, uStyle);");
+    lines.push(
+      "  return vec4<f32>(baseColor.rgb * sc.rgb, baseColor.a * sc.a);",
+    );
+    lines.push("}");
+    lines.push("");
+  } else {
+    lines.push(
+      "fn applyMetadataTileStyle(_metadata: Metadata, baseColor: vec4<f32>, _uStyle: TileStyleUniforms) -> vec4<f32> {",
+    );
+    lines.push("  return baseColor;");
+    lines.push("}");
+    lines.push("");
+  }
+
   const wgsl = lines.join("\n");
 
   // The cache-key hash keys the equivalence class of generated modules. The
@@ -509,6 +561,7 @@ function generateMetadataWGSL(model, primitive, runtimeNode, resolved) {
     // `MODEL_METADATA_MAT_TRANSPORT` preprocess bit, and the `:m34` pipeline
     // keys.
     matTransport,
+    wgslStyleSchemaKey,
   };
 }
 

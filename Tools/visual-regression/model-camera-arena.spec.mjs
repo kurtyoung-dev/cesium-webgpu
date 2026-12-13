@@ -59,11 +59,43 @@ const {
   MODEL_CAMERA_DYNAMIC_OFFSET_ALIGNMENT,
 } = await import(moduleUrl);
 
-const readSource = async (relative) =>
-  (await readFile(resolve(engineRoot, relative), "utf8")).replace(
-    /\r\n/g,
-    "\n",
+const MODEL_RENDERER_FAMILY = [
+  "Renderer/WebGPU/WebGPUModelRenderer.ts",
+  "Renderer/WebGPU/WebGPUModelTypes.ts",
+  "Renderer/WebGPU/WebGPUModelStageTypesAndConstants.ts",
+  "Renderer/WebGPU/WebGPUModelCacheCleanup.ts",
+  "Renderer/WebGPU/WebGPUModelShadowAndCaptureHelpers.ts",
+  "Renderer/WebGPU/WebGPUModelCameraAndCapturePack.ts",
+  "Renderer/WebGPU/WebGPUModelLightUniformPack.ts",
+  "Renderer/WebGPU/WebGPUModelMaterialAndLightPack.ts",
+  "Renderer/WebGPU/WebGPUModelBuffersAndCustomShaders.ts",
+  "Renderer/WebGPU/WebGPUModelPrimitiveCacheBuilder.ts",
+  "Renderer/WebGPU/WebGPUModelIBLAndInstanceBindGroups.ts",
+  "Renderer/WebGPU/WebGPUModelMaterialTextures.ts",
+  "Renderer/WebGPU/WebGPUModelFrameSetup.ts",
+  "Renderer/WebGPU/WebGPUModelNodeSetup.ts",
+  "Renderer/WebGPU/WebGPUModelPrimitiveResourcePrep.ts",
+  "Renderer/WebGPU/WebGPUModelPrimitiveColorAndPick.ts",
+  "Renderer/WebGPU/WebGPUModelPrimitiveDerivedAndEdges.ts",
+];
+const SCENE_RENDERER_FAMILY = [
+  "Renderer/WebGPU/WebGPUSceneRenderer.ts",
+  "Renderer/WebGPU/WebGPUSceneRendererCommandBatch.ts",
+  "Renderer/WebGPU/WebGPUSceneRendererExecuteCommands.ts",
+  "Renderer/WebGPU/WebGPUSceneRendererFrustumAndOpaquePasses.ts",
+];
+const readSource = async (relative) => {
+  const list =
+    relative === "Renderer/WebGPU/WebGPUModelRenderer.ts"
+      ? MODEL_RENDERER_FAMILY
+      : relative === "Renderer/WebGPU/WebGPUSceneRenderer.ts"
+        ? SCENE_RENDERER_FAMILY
+        : [relative];
+  const parts = await Promise.all(
+    list.map((p) => readFile(resolve(engineRoot, p), "utf8")),
   );
+  return parts.join("\n").replace(/\r\n/g, "\n");
+};
 
 // ── Renderer bundle (dead-device posture) ───────────────────────────────────
 //
@@ -93,30 +125,6 @@ const shaderStubPlugin = {
     );
   },
 };
-const exposeResolverPlugin = {
-  name: "expose-model-camera-arena-resolver",
-  setup(pluginBuild) {
-    pluginBuild.onLoad(
-      { filter: /WebGPUModelCameraAndCapturePack\.ts$/ },
-      async (args) => {
-        const text = await readFile(args.path, "utf8");
-        // The companion exports the resolver itself; append the re-export
-        // only when it does not.
-        const exported =
-          /\nexport function resolveModelCameraArenaOwner\(/.test(text);
-        return {
-          contents: exported
-            ? text
-            : `${text}
-export { resolveModelCameraArenaOwner };
-`,
-          loader: "ts",
-          resolveDir: dirname(args.path),
-        };
-      },
-    );
-  },
-};
 const rendererBundle = await build({
   entryPoints: [rendererTsPath],
   bundle: true,
@@ -124,7 +132,7 @@ const rendererBundle = await build({
   target: "es2022",
   write: false,
   logLevel: "silent",
-  plugins: [shaderStubPlugin, exposeResolverPlugin],
+  plugins: [shaderStubPlugin],
 });
 const { resolveModelCameraArenaOwner } = await import(
   `data:text/javascript;base64,${Buffer.from(
@@ -305,8 +313,8 @@ function acquire(arena, device, allocator, data, label = "cam", light) {
 test("the camera block width matches the RTE CameraUniforms doctrine", () => {
   // mat4 mvpRTE + mat4 mvRTE + mat4 normal + 3 padded vec3 + mat4
   // previousMvpRTE + 2 padded vec3 + mat4 previousViewProjection (DP-H41
-  // tail) + vec4 hdrControl = 416 bytes.
-  assert.equal(MODEL_CAMERA_UNIFORM_BYTES, 416);
+  // tail) + vec4 hdrControl + eye cartographic frame + verticalExaggeration = 512 bytes.
+  assert.equal(MODEL_CAMERA_UNIFORM_BYTES, 512);
   assert.equal(MODEL_CAMERA_UNIFORM_BYTES % 16, 0);
   // The layout binds the full struct, so the struct must fit an aligned slot.
   assert.ok(
@@ -539,8 +547,8 @@ test("no allocator degrades to a private buffer bound at offset 0", () => {
   // One private buffer per group-0 block: the light (allocated first) and the
   // camera.
   assert.equal(device.created.buffers.length, 2);
-  assert.equal(device.created.buffers[0].descriptor.size, 864);
-  assert.equal(device.created.buffers[1].descriptor.size, 416);
+  assert.equal(device.created.buffers[0].descriptor.size, 928);
+  assert.equal(device.created.buffers[1].descriptor.size, 512);
   assert.equal(device.created.writes.length, 2);
   // Dynamic offset 0 is always alignment-legal, so the degraded path is still
   // valid against the `hasDynamicOffset` layout.
@@ -1189,11 +1197,7 @@ test("the indirect-merge run cannot span two different camera offsets", () => {
     sceneRendererSource.indexOf("function sameDynamicOffsetArray("),
     sceneRendererSource.indexOf("function sameVertexBufferArray("),
   );
-  // The element test returns false on the first differing offset, braced or not.
-  assert.match(
-    comparator,
-    /if \(ai\[j\] !== bi\[j\]\) (?:\{\s*)?return false;/,
-  );
+  assert.match(comparator, /if \(ai\[j\] !== bi\[j\]\)\s*\{?\s*return false;/);
 });
 
 test("the OIT accumulation pass forwards dynamic offsets", () => {

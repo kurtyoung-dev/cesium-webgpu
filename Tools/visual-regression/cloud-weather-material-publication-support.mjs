@@ -54,7 +54,7 @@ export async function publicationApi(mutations = []) {
           b.onLoad(
             {
               filter:
-                /(?:WeatherTexPacker|WeatherProvider|WeatherCloudLayers|CloudWeatherState|createCloudWeather)\.(?:ts|js)$/,
+                /(?:WeatherTexPacker|WeatherProvider|WeatherPackedContent|WeatherCloudLayers|CloudWeatherState|createCloudWeather)\.(?:ts|js)$/,
             },
             (args) => {
               let contents = fs

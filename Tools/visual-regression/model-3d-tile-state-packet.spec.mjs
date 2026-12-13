@@ -118,13 +118,12 @@ test("content uses packet identity while tileset preserves tileVisible mutation 
     ),
     "utf8",
   );
-  const tilesetSource = readFileSync(
-    new URL(
-      "../../packages/engine/Source/Scene/Cesium3DTileset.js",
-      import.meta.url,
-    ),
-    "utf8",
-  );
+  const tilesetSource = [
+    "../../packages/engine/Source/Scene/Cesium3DTilesetRequestAndProcess.js",
+    "../../packages/engine/Source/Scene/Cesium3DTilesetFrameUpdate.js",
+  ]
+    .map((p) => readFileSync(new URL(p, import.meta.url), "utf8"))
+    .join("\n");
 
   assert.match(
     contentSource,

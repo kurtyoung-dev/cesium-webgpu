@@ -70,6 +70,10 @@
 //   radiance in that buffer's units. Nothing here reorders those passes; the
 //   reviewed ordering and colour-space contract is a separate row.
 
+//>>ifdef SHADER_F16
+enable f16;
+//>>endif
+
 struct VertexOutput {
   @builtin(position) position: vec4<f32>,
   @location(0) uv: vec2<f32>,
@@ -149,19 +153,17 @@ fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
   return out;
 }
 
-// Reverse a logarithmic depth sample to hyperbolic
-// window depth [0,1]. Byte-compatible with WebGL czm_reverseLogDepth.
-fn logDepthReverse(logZ: f32, near: f32, far: f32) -> f32 {
-  if (far <= near) { return logZ; }
-  let log2FarDepthFromNearPlusOne = log2((far - near) + 1.0);
-  let depthFromNear = exp2(logZ * log2FarDepthFromNearPlusOne) - 1.0;
-  let depthFromCamera = depthFromNear + near;
-  return far * (1.0 - near / depthFromCamera) / (far - near);
-}
+//>>include "chunks/functions/csm_postDepth"
 
 fn linearizeDepth(raw: f32) -> f32 {
   let near = uniforms.frustum.x;
   let far = uniforms.frustum.y;
+  if (uniforms.frustum.z > 1.5) {
+    if (raw <= 0.0) {
+      return far;
+    }
+    return (near * far) / max(near + raw * (far - near), 1e-12);
+  }
   // Reverse log depth before linearizing when active.
   var d = raw;
   if (uniforms.frustum.z > 0.5) {
@@ -226,6 +228,13 @@ fn godRayResolve(
   return godRayGain(weight, exposure, decay) * glow * transmittance;
 }
 
+fn loadSceneDepthUv(uv: vec2<f32>) -> f32 {
+  let dims = textureDimensions(sceneDepthTex);
+  let maxCoord = vec2<i32>(max(dims, vec2<u32>(1u))) - vec2<i32>(1);
+  let coord = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), maxCoord);
+  return textureLoad(sceneDepthTex, coord, 0).r;
+}
+
 @fragment
 fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   let sunUV = uniforms.params0.xy;
@@ -272,9 +281,7 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   // chord is open there, 0 when geometry blocks it, partial through cloud —
   // never its colour.
   for (var i = 0; i < sampleCount; i = i + 1) {
-    let rawDepth = textureSampleLevel(
-      sceneDepthTex, texSampler, stepUV, 0.0,
-    ).r;
+    let rawDepth = loadSceneDepthUv(stepUV);
     let linearDepth = linearizeDepth(rawDepth);
     let isSky = step(far * occlusionCutoff, linearDepth);
     // Cloud transmittance gate — 1.0 (white fallback) leaves the shaft
@@ -299,5 +306,12 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
     exposure,
     decay,
   );
+//>>ifdef SHADER_F16
+  let radiance = clamp(
+    sunRadiance * amplitude, vec3<f32>(0.0), vec3<f32>(65000.0),
+  );
+  return vec4<f32>(vec3<f32>(vec3<f16>(radiance)), 1.0);
+//>>else
   return vec4<f32>(sunRadiance * amplitude, 1.0);
+//>>endif
 }

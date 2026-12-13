@@ -1,111 +1,114 @@
 /**
- * Descriptor, variant and cache-entry types of `WebGPURenderPipelineCache`.
+ * Type definitions for WebGPU render pipeline descriptors, variants, cache
+ * telemetry, and background async pipeline warmup diagnostics.
  *
  * @module WebGPURenderPipelineTypes
  */
 
 /**
- * Pipeline descriptor for creating render pipelines
+ * Pipeline descriptor for creating render pipelines.
  */
 export interface WebGPURenderPipelineDescriptor {
   /**
-   * Unique name/identifier for this pipeline
+   * Unique name/identifier for this pipeline.
    */
   name: string;
 
   /**
-   * Vertex shader module and entry point
+   * Vertex shader module and entry point.
    */
   vertex: {
     module: GPUShaderModule;
     entryPoint: string;
     buffers?: GPUVertexBufferLayout[];
+    constants?: Record<string, GPUPipelineConstantValue>;
   };
 
   /**
-   * Fragment shader module and entry point (optional for depth-only passes)
+   * Fragment shader module and entry point (optional for depth-only passes).
    */
   fragment?: {
     module: GPUShaderModule;
     entryPoint: string;
     targets: Array<GPUColorTargetState | null>;
+    constants?: Record<string, GPUPipelineConstantValue>;
   };
 
   /**
-   * Pipeline layout (bind group layouts)
+   * Pipeline layout (bind group layouts).
    */
   layout?: GPUPipelineLayout | "auto";
 
   /**
-   * Primitive topology and culling
+   * Primitive topology and culling.
    */
   primitive?: GPUPrimitiveState;
 
   /**
-   * Depth and stencil state
+   * Depth and stencil state.
    */
   depthStencil?: GPUDepthStencilState;
 
   /**
-   * Multisample state
+   * Multisample state.
    */
   multisample?: GPUMultisampleState;
 
   /**
    * Optional explicit `ShaderDefine` bitmask (lo word) the shader modules were
-   * compiled with.
-   *
-   * Folding it into the cache key is defence in depth, not the primary
-   * mechanism: `generateCacheKey` already folds shader-module identity, and
-   * `WebGPUShaderModuleCache` hands out a distinct `GPUShaderModule` per
-   * `(sourceId, defines, definesHi, keySalt)`, so a define flip moves the key
-   * with or without this field.
-   *
-   * Set it when the producer has the mask to hand and wants the key to say so,
-   * as the globe does: it makes the axis legible in `describeCacheKey()`
-   * output and in `listPipelineVariants()` rows, and it keeps the key honest
-   * for a producer that composes a module from define-dependent source text
-   * outside the module cache, where two logically different variants could in
-   * principle be handed to one `createShaderModule` call.
+   * compiled with. Retained as defense-in-depth alongside module identity in
+   * cache keys and diagnostic variant listings.
    */
   defines?: number;
 
   /**
-   * Companion hi word for {@link WebGPURenderPipelineDescriptor.defines}
-   * (`ShaderDefineHi`). Same optional, defence-in-depth status.
+   * Companion hi word (`ShaderDefineHi`) for {@link WebGPURenderPipelineDescriptor.defines}.
    */
   definesHi?: number;
+
+  /**
+   * Companion ext word (`ShaderDefineExt`) for {@link WebGPURenderPipelineDescriptor.defines}.
+   */
   definesExt?: number;
+
+  /**
+   * Companion 4th word (`ShaderDefineExt2`) for {@link WebGPURenderPipelineDescriptor.defines}.
+   */
+  definesExt2?: number;
+}
+
+export interface PendingRenderPipeline {
+  promise?: Promise<GPURenderPipeline>;
+  attachCreation?: (creation: Promise<GPURenderPipeline>) => void;
 }
 
 /**
- * Pipeline variant configuration
+ * Pipeline variant configuration.
  */
 export interface PipelineVariant {
   /**
-   * Depth test enabled. `false` removes depth state unless effective stencil
-   * operations require the attachment; that stencil-only form forces
-   * `depthCompare = "always"` and disables depth writes.
+   * Depth test enabled. `false` forces `depthCompare = "always"` and disables
+   * depth writes while preserving any attachment state required by the pass.
    */
   depthTest?: boolean;
 
   /**
-   * Depth write enabled
+   * Depth write enabled.
    */
   depthWrite?: boolean;
 
   /**
-   * Depth compare function
+   * Depth compare function.
    */
   depthCompare?: GPUCompareFunction;
 
   /**
-   * Cull mode
+   * Cull mode.
    */
   cullMode?: GPUCullMode;
 
   /**
-   * Front face winding
+   * Front face winding.
    */
   frontFace?: GPUFrontFace;
 
@@ -116,100 +119,103 @@ export interface PipelineVariant {
   blend?: GPUBlendState;
 
   /**
-   * Topology
+   * Topology.
    */
   topology?: GPUPrimitiveTopology;
 
   /**
-   * Stencil front face operations
+   * Stencil front face operations.
    */
   stencilFront?: GPUStencilFaceState;
 
   /**
-   * Stencil back face operations
+   * Stencil back face operations.
    */
   stencilBack?: GPUStencilFaceState;
 
   /**
-   * Stencil read mask (0-255)
+   * Stencil read mask (0-255).
    */
   stencilReadMask?: number;
 
   /**
-   * Stencil write mask (0-255)
+   * Stencil write mask (0-255).
    */
   stencilWriteMask?: number;
 
   /**
-   * Color write mask applied to every color target in the descriptor's
-   * `fragment.targets`. WebGPU places `writeMask` on each
-   * `GPUColorTargetState` (not on the overall pipeline), but most
-   * callers want the same mask across all targets — the WebGL
-   * `gl.colorMask(r,g,b,a)` convention that the Proton-style stub
-   * tracks. The cache applies this override at pipeline build time
-   * via `Object.assign` onto each target.
-   *
-   * Valid values are 0 (no writes) through 0xF (RGBA all on). Matches
-   * `GPUColorWriteFlags` (RED=0x1, GREEN=0x2, BLUE=0x4, ALPHA=0x8).
+   * Color write mask applied to fragment targets omitting `writeMask`.
    */
   colorWriteMask?: GPUColorWriteFlags;
 
   /**
-   * Polygon-offset / depth-bias state. WebGL sets this via
-   * `gl.polygonOffset(factor, units)`; WebGPU bakes it into the
-   * pipeline's `depthStencil` descriptor as
-   * `depthBias`, `depthBiasSlopeScale`, `depthBiasClamp`. When a
-   * variant needs different depthBias (e.g. decals vs. shadow cast),
-   * the cache must materialize a separate pipeline — WebGPU has no
-   * per-draw override. Missing values default to 0 (no bias).
-   *
-   * Corresponds to WebGL `renderState.polygonOffset.{factor, units}`.
+   * Polygon-offset / depth-bias state baked into `depthStencil`.
    */
   depthBias?: number;
   depthBiasSlopeScale?: number;
   depthBiasClamp?: number;
 
   /**
-   * Constant blend color used with `src/dst-factor = constant` or
-   * `constant-alpha`. WebGPU exposes this as a per-encoder
-   * `setBlendConstant()` call; the pipeline itself doesn't bake the
-   * value. This field lives on the variant only so callers can carry
-   * the intended value from `command.renderState.blendConstant` through
-   * to `WebGPUDrawCommand.execute()` where the per-encoder call fires.
-   * Not used by `buildPipeline()`.
+   * Per-encoder dynamic blend constant forwarded to `setBlendConstant()`.
    */
   blendConstant?: GPUColor;
 }
 
 /**
- * One row of {@link WebGPURenderPipelineCache.listPipelineVariants}.
+ * Cache statistics.
+ */
+export interface PipelineCacheStats {
+  hits: number;
+  misses: number;
+  created: number;
+  wrongModuleHits: number;
+  pending: number;
+  size: number;
+  hitRate: number;
+  evicted: number;
+  maxSize: number;
+}
+
+/**
+ * One row of `WebGPURenderPipelineCache.listPipelineVariants()`.
  */
 export interface PipelineCacheVariantInfo {
-  /** The full cache key, as produced by the cache's own key generator. */
   key: string;
-  /**
-   * `descriptor.name` — the leading segment of `key`. Two rows sharing a
-   * `name` are distinguished by the descriptor and variant markers that follow
-   * it, and by the trailing `sh:<vsId>.<vsEntry>/<fsId>.<fsEntry>`
-   * shader-identity segment. Two rows with the same name and different `sh:`
-   * ids are the normal, correct shape for a shader-variant pair whose producer
-   * did not spell the axis into its name.
-   */
   name: string;
   pipeline: GPURenderPipeline;
-  /** Creation timestamp (`Date.now()`). */
   created: number;
-  /** Most recent hit (`Date.now()`). */
   lastAccessed: number;
 }
 
 /**
- * Pipeline cache entry
+ * Internal render-pipeline cache entry.
  */
 export interface PipelineCacheEntry {
   pipeline: GPURenderPipeline;
   descriptor: WebGPURenderPipelineDescriptor;
   variant: PipelineVariant;
-  created: number; // creation timestamp (Date.now())
-  lastAccessed: number; // most recent get / has hit (Date.now())
+  created: number;
+  lastAccessed: number;
+}
+
+/**
+ * Combined background pipeline pre-warm and compilation latency diagnostics.
+ */
+export interface PipelineWarmupStatsSnapshot {
+  backend: "webgpu" | "webgl2";
+  queued: number;
+  inFlight: number;
+  completed: number;
+  skippedAlreadyWarm: number;
+  cancelled: number;
+  failed: number;
+  maxConcurrent: number;
+  syncFallbacks: number;
+  compileCount: number;
+  compileMsP50: number;
+  compileMsP95: number;
+  compileMsMax: number;
+  wrongModuleHits: number;
+  renderCacheSize: number;
+  computeCacheSize: number;
 }

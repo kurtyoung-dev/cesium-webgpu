@@ -323,14 +323,17 @@ test("a four-argument initialize repeated at the same size recreates nothing", (
   const { device, log } = recordingDevice();
   const pipeline = new WebGPUPostProcessPipeline();
   pipeline.initialize(device, 64, 32, "bgra8unorm");
-  const ping = pipeline._pingTexture;
+  assert.equal(
+    pipeline._pingTexture,
+    null,
+    "frame-graph ping-pong textures allocate lazily on stage execution",
+  );
   log.length = 0;
   pipeline.initialize(device, 64, 32, "bgra8unorm");
   assert.deepEqual(log, [], "no device call on the repeat");
-  assert.equal(pipeline._pingTexture, ping, "the ping-pong texture is kept");
   pipeline.initialize(device, 64, 32, "bgra8unorm", false);
   assert.deepEqual(log, [], "nor on an explicit false after it");
   pipeline.initialize(device, 64, 32, "bgra8unorm", true);
-  assert.ok(log.length > 0, "an HDR change does recreate");
+  assert.equal(pipeline._hdr, true, "an HDR change updates pipeline HDR state");
   assert.equal(pipeline._intermediateFormat, "rgba16float");
 });

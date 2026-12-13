@@ -130,6 +130,8 @@ export class WebGPURingBufferAllocator {
   private _frameCount: number = 0;
   private _maxPageCount: number;
   private _autoTrimEveryFrames: number;
+  private _framesWithoutOverflow: number = 0;
+  private _overflowedThisFrame: boolean = false;
   private _hasWarnedOverflow: boolean = false;
 
   private _isDestroyed: boolean = false;
@@ -142,14 +144,14 @@ export class WebGPURingBufferAllocator {
    */
   constructor(device: GPUDevice, options: RingBufferAllocatorOptions = {}) {
     this._device = device;
-    this._pageSize = options.pageSize ?? 4 * 1024 * 1024; // 4MB default
-    this._pageCount = options.pageCount ?? 3;
+    this._pageSize = options.pageSize ?? 2 * 1024 * 1024; // 2MB default
+    this._pageCount = options.pageCount ?? 2;
     this._usage =
       options.usage ?? GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST;
     this._minAlignment = options.minAlignment ?? 256; // UBO alignment
     this._label = options.label ?? "RingBuffer";
     this._maxPageCount = options.maxPageCount ?? 32;
-    this._autoTrimEveryFrames = options.autoTrimEveryFrames ?? 60;
+    this._autoTrimEveryFrames = options.autoTrimEveryFrames ?? 180;
 
     // Pre-create all pages
     for (let i = 0; i < this._pageCount; i++) {
@@ -197,23 +199,31 @@ export class WebGPURingBufferAllocator {
     this._currentOffset = 0;
     this._frameAllocations = 0;
     this._isInFrame = true;
+    this._overflowedThisFrame = false;
     this._allocationEpoch++;
   }
 
   /**
    * End the current frame. Finalizes allocations and reclaims memory from
-   * any temporary overflow pages on a fixed cadence so the allocator
-   * does not silently drift into arena-allocator territory.
+   * temporary overflow pages once at least `_autoTrimEveryFrames` consecutive
+   * non-overflow frames have elapsed so sudden spikes aren't thrashed.
    */
   endFrame(): void {
     this._isInFrame = false;
     this._frameCount++;
+    if (this._overflowedThisFrame) {
+      this._framesWithoutOverflow = 0;
+    } else {
+      this._framesWithoutOverflow++;
+    }
+    this._overflowedThisFrame = false;
     if (
       this._autoTrimEveryFrames > 0 &&
       this._pages.length > this._pageCount &&
-      this._frameCount % this._autoTrimEveryFrames === 0
+      this._framesWithoutOverflow >= this._autoTrimEveryFrames
     ) {
       this.trimOverflowPages();
+      this._framesWithoutOverflow = 0;
     }
   }
 
@@ -244,6 +254,8 @@ export class WebGPURingBufferAllocator {
         );
       }
       this._overflowCount++;
+      this._overflowedThisFrame = true;
+      this._framesWithoutOverflow = 0;
       if (!this._hasWarnedOverflow) {
         this._hasWarnedOverflow = true;
         //>>includeStart('debug', pragmas.debug);

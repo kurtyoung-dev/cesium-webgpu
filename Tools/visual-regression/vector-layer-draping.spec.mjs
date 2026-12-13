@@ -120,6 +120,10 @@ const rendererPath = path.join(
   root,
   "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts",
 );
+const rendererBindGroupsPath = path.join(
+  root,
+  "packages/engine/Source/Renderer/WebGPU/WebGPUGlobeWaterAndMaterialBindGroups.ts",
+);
 const featureRenderersPath = path.join(
   root,
   "packages/engine/Source/Renderer/WebGPU/WebGPUFeatureRenderers.ts",
@@ -139,7 +143,10 @@ const wgsl = readEngineShader("Shaders/WebGPU/Globe/GlobeTerrain.wgsl", {
 const glslCommon = fs.readFileSync(glslCommonPath, "utf8");
 const glslGlobe = fs.readFileSync(glslGlobePath, "utf8");
 const layoutsTs = fs.readFileSync(layoutsPath, "utf8");
-const rendererTs = fs.readFileSync(rendererPath, "utf8");
+const rendererTs =
+  fs.readFileSync(rendererPath, "utf8") +
+  "\n" +
+  fs.readFileSync(rendererBindGroupsPath, "utf8");
 const featureRenderersTs = fs.readFileSync(featureRenderersPath, "utf8");
 const vectorPipelineJs = fs.readFileSync(vectorPipelinePath, "utf8");
 const vectorProviderJs = fs.readFileSync(vectorProviderPath, "utf8");

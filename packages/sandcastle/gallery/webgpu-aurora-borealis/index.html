@@ -1,0 +1,106 @@
+<style>
+  @import url(../templates/bucket.css);
+
+  #auroraPanel {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    width: 290px;
+    padding: 10px 12px;
+    background: rgba(16, 20, 28, 0.9);
+    border: 1px solid rgba(120, 240, 180, 0.25);
+    border-radius: 8px;
+    color: #e6f4ea;
+    font-family:
+      -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 12px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.6);
+    z-index: 1000;
+  }
+  #auroraPanel h2 {
+    margin: 0 0 8px;
+    font-size: 14px;
+    color: #5eead4;
+  }
+  #auroraPanel .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 5px 0;
+  }
+  #auroraPanel .btns {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+  }
+  #auroraPanel button {
+    flex: 1 0 auto;
+    padding: 5px 8px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 4px;
+    background: #1f2937;
+    color: #e5e7eb;
+    cursor: pointer;
+    font-size: 11px;
+  }
+  #auroraPanel button:hover {
+    background: #2563eb;
+  }
+  #auroraPanel select,
+  #auroraPanel input[type="range"] {
+    width: 125px;
+  }
+  #auroraStatus {
+    margin-top: 8px;
+    padding: 6px;
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.06);
+    font-family: monospace;
+    font-size: 11px;
+    color: #a7f3d0;
+  }
+</style>
+<div id="cesiumContainer" class="fullSize"></div>
+<div id="loadingOverlay"><h1>Loading WebGPU Aurora...</h1></div>
+<div id="auroraPanel">
+  <h2>Aurora Borealis / Australis</h2>
+  <div class="row">
+    <label for="enableAurora">Enable Aurora</label>
+    <input id="enableAurora" type="checkbox" checked />
+  </div>
+  <div class="row">
+    <label for="modeSelect">Field Mode</label>
+    <select id="modeSelect">
+      <option value="analytic">Analytic Oval</option>
+      <option value="ovation">360x181 OVATION Grid</option>
+    </select>
+  </div>
+  <div class="row">
+    <label for="kpSlider">Kp Activity (<span id="kpVal">6</span>)</label>
+    <input id="kpSlider" type="range" min="0" max="9" step="0.5" value="6" />
+  </div>
+  <div class="row">
+    <label for="intensitySlider"
+      >Intensity (<span id="intVal">1.8</span>)</label
+    >
+    <input
+      id="intensitySlider"
+      type="range"
+      min="0.2"
+      max="4.0"
+      step="0.1"
+      value="1.8"
+    />
+  </div>
+  <div class="row">
+    <label for="hdrToggle">Linear HDR</label>
+    <input id="hdrToggle" type="checkbox" checked />
+  </div>
+  <div class="btns">
+    <button id="viewOrbitBtn" type="button">Arctic Orbit</button>
+    <button id="viewTromsoBtn" type="button">Tromsø Ground</button>
+    <button id="viewAustralisBtn" type="button">Antarctic Orbit</button>
+  </div>
+  <div id="auroraStatus">Initializing...</div>
+</div>

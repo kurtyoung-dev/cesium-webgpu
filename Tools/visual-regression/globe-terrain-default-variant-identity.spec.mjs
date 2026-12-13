@@ -211,6 +211,79 @@ function restoreMaterialBase(variant) {
   };
 }
 
+/**
+ * Exact pipeline-specialization override hunks (`OVR_REVERSE_Z` far-plane Z
+ * clamp and `OVR_GLOBE_ALLOW_DISCARD` Early-Z discard gates). Every default and
+ * parity variant must carry each hunk at its exact count; restoring the base
+ * text lets the digest table stay anchored directly to `BASE_COMMIT`.
+ */
+const PIPELINE_OVERRIDE_HUNKS = [
+  {
+    count: 1,
+    current: [
+      "  return (rayleigh + mie) * camera.atmosphereLightDirectionAndIntensity.w;",
+      "}",
+      "",
+      "// Pipeline-overridable specialization flags:",
+      "// - `OVR_REVERSE_Z`: selects Reverse-Z (`z = 0` far plane) vs Forward-Z (`z = w`",
+      "//   far plane) for the orbital far-plane clip clamp in `processVertex`.",
+      "// - `OVR_GLOBE_ALLOW_DISCARD`: specializes out fragment `discard` paths when",
+      "//   no clipping planes, clipping polygons, cartographic limit rectangle, or",
+      "//   enhanced-ocean sea-level lid cutout is active, preserving hardware Early-Z.",
+      "override OVR_REVERSE_Z: bool = false;",
+      "override OVR_GLOBE_ALLOW_DISCARD: bool = true;",
+      "",
+      "fn processVertex(position: vec3<f32>, textureCoordinates: vec2<f32>,",
+    ].join("\n"),
+    base: [
+      "  return (rayleigh + mie) * camera.atmosphereLightDirectionAndIntensity.w;",
+      "}",
+      "",
+      "fn processVertex(position: vec3<f32>, textureCoordinates: vec2<f32>,",
+    ].join("\n"),
+  },
+  {
+    count: 1,
+    current: [
+      "  out.position.z = select(",
+      "    min(out.position.z, out.position.w),",
+      "    max(out.position.z, 0.0),",
+      "    OVR_REVERSE_Z,",
+      "  );",
+    ].join("\n"),
+    base: "  out.position.z = min(out.position.z, out.position.w);",
+  },
+  {
+    count: 2,
+    current:
+      "  if (OVR_GLOBE_ALLOW_DISCARD && globeClipByPlanes(input.v_positionEC)) { discard; }",
+    base: "  if (globeClipByPlanes(input.v_positionEC)) { discard; }",
+  },
+  {
+    count: 1,
+    current:
+      "  if (OVR_GLOBE_ALLOW_DISCARD && effects.clippingPolygonCount > 0u) {",
+    base: "  if (effects.clippingPolygonCount > 0u) {",
+  },
+  {
+    count: 1,
+    current: "  if (OVR_GLOBE_ALLOW_DISCARD && tile.flags.y > 0.5) {",
+    base: "  if (tile.flags.y > 0.5) {",
+  },
+];
+
+function restorePipelineOverrideBase(variant) {
+  let out = variant;
+  for (const { count, current, base } of PIPELINE_OVERRIDE_HUNKS) {
+    const parts = out.split(current);
+    if (parts.length - 1 !== count) {
+      return { text: variant, restored: false };
+    }
+    out = parts.join(base);
+  }
+  return { text: out, restored: true };
+}
+
 const PARITY_MARK = "// water-parity-r5";
 const PARITY_INSERTIONS = ["classic-wave-helper"];
 const PARITY_REPLACEMENTS = [
@@ -278,14 +351,16 @@ const sha256 = (text) =>
 function variantDigests(
   source,
   definesHi,
-  { cut = false, marked = true } = {},
+  { cut = false, marked = true, isBaseCommit = false } = {},
 ) {
   return Array.from(
     { length: 1 << LO_FLAGS.length },
     (ignored, combination) => {
-      const variant = restoreMaterialBase(
-        preprocess(source, loMask(combination), definesHi),
-      ).text;
+      const preprocessed = preprocess(source, loMask(combination), definesHi);
+      const afterOverrides = isBaseCommit
+        ? preprocessed
+        : restorePipelineOverrideBase(preprocessed).text;
+      const variant = restoreMaterialBase(afterOverrides).text;
       return sha256(
         normaliseStructs(cut ? cutParityRegions(variant, marked) : variant),
       );
@@ -413,9 +488,12 @@ test("3: the table is the base commit's own variants (skipped when the base comm
     return;
   }
   const base = shown.stdout.replace(/\r\n/g, "\n");
-  assert.deepEqual(variantDigests(base, 0), BASE_VARIANT_SHA256);
   assert.deepEqual(
-    variantDigests(base, 0, { cut: true, marked: false }),
+    variantDigests(base, 0, { isBaseCommit: true }),
+    BASE_VARIANT_SHA256,
+  );
+  assert.deepEqual(
+    variantDigests(base, 0, { cut: true, marked: false, isBaseCommit: true }),
     BASE_PARITY_CUT_SHA256,
   );
 });
@@ -611,4 +689,20 @@ test("18 (mutant): a camera tail member of another type is DETECTED", () => {
   assert.equal(terrain.split(retyped).length - 1, 1, "mutation anchor");
   const mutant = terrain.replace(retyped, "  emergenceWetness: vec2<f32>,\n");
   assert.equal(mismatches(mutant, 0).length, 32);
+});
+
+test("19 (mutant): tampering with either pipeline override hunk is DETECTED across all 32 default variants", () => {
+  const zClamp = "    max(out.position.z, 0.0),\n";
+  assert.equal(terrain.split(zClamp).length - 1, 1, "mutation anchor");
+  const mutantZ = terrain.replace(zClamp, "    max(out.position.z, 0.5),\n");
+  assert.equal(mismatches(mutantZ, 0).length, 32);
+
+  const discardGate =
+    "  if (OVR_GLOBE_ALLOW_DISCARD && tile.flags.y > 0.5) {\n";
+  assert.equal(terrain.split(discardGate).length - 1, 1, "mutation anchor");
+  const mutantDiscard = terrain.replace(
+    discardGate,
+    "  if (tile.flags.y > 0.5) {\n",
+  );
+  assert.equal(mismatches(mutantDiscard, 0).length, 32);
 });

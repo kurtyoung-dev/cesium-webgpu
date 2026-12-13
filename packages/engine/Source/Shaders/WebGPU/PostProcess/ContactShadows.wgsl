@@ -72,16 +72,7 @@ fn vertexMain(@builtin(vertex_index) vertexIndex: u32) -> VertexOutput {
   return output;
 }
 
-// Inline `csm_reverseLogDepth`, byte-compatible with
-// `chunks/functions/csm_reverseLogDepth.wgsl`. Maps a [0,1] log-depth value
-// back to the hyperbolic [0,1] window-space NDC z.
-fn logDepthReverse(logZ: f32, near: f32, far: f32) -> f32 {
-  if (far <= near) { return logZ; }
-  let log2FarDepthFromNearPlusOne = log2((far - near) + 1.0);
-  let depthFromNear = exp2(logZ * log2FarDepthFromNearPlusOne) - 1.0;
-  let depthFromCamera = depthFromNear + near;
-  return far * (1.0 - near / depthFromCamera) / (far - near);
-}
+//>>include "chunks/functions/csm_postDepth"
 
 // Unproject a UV + depth into eye-space position. UV is in [0,1] with
 // Y growing downward (texture coord). Depth is NDC z in [0,1].
@@ -90,7 +81,7 @@ fn unprojectUV(uv: vec2<f32>, depth: f32) -> vec3<f32> {
   // hyperbolic NDC z before unprojecting. sunDirEC.w<0.5 (log inactive or
   // not wired) keeps the byte-identical pre-Slice-C path.
   var z = depth;
-  if (uniforms.sunDirEC.w > 0.5) {
+  if (uniforms.sunDirEC.w > 0.5 && uniforms.sunDirEC.w < 1.5) {
     z = logDepthReverse(depth, uniforms.texelSize.z, uniforms.texelSize.w);
   }
   // Flip Y for NDC (which is Y-up in WebGPU's clip space, [-1, +1]).
@@ -111,6 +102,13 @@ fn projectToUV(posEC: vec3<f32>) -> vec3<f32> {
   );
 }
 
+fn loadDepthUv(uv: vec2<f32>) -> f32 {
+  let dims = textureDimensions(depthTex);
+  let maxCoord = vec2<i32>(max(dims, vec2<u32>(1u))) - vec2<i32>(1);
+  let coord = clamp(vec2<i32>(uv * vec2<f32>(dims)), vec2<i32>(0), maxCoord);
+  return textureLoad(depthTex, coord, 0).r;
+}
+
 @fragment
 fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   let baseColor = textureSampleLevel(colorTex, texSampler, in.uv, 0.0);
@@ -122,10 +120,9 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
   }
   let normalEC = normalize(normalSample);
 
-  let depth = textureSampleLevel(depthTex, texSampler, in.uv, 0.0).r;
-  if (depth >= 0.99999) {
-    // Sky pixel by depth (the sentinel check above also catches this
-    // when the producer wrote sentinel — belt-and-suspenders).
+  let isReverseZ = uniforms.sunDirEC.w > 1.5;
+  let depth = loadDepthUv(in.uv);
+  if (select(depth >= 0.99999, depth <= 0.0, isReverseZ)) {
     return baseColor;
   }
 
@@ -166,25 +163,23 @@ fn fragmentMain(in: VertexOutput) -> @location(0) vec4<f32> {
         sampleUV.y < 0.0 || sampleUV.y > 1.0) {
       break;
     }
-    let sampleDepth = textureSampleLevel(depthTex, texSampler, sampleUV, 0.0).r;
-    if (sampleDepth >= 0.99999) {
+    let sampleDepth = loadDepthUv(sampleUV);
+    if (select(sampleDepth >= 0.99999, sampleDepth <= 0.0, isReverseZ)) {
       continue; // sky neighbor — no occluder here
     }
     // Unproject the sampled depth at the sampled UV to get the actual
     // eye-space position of whatever surface is there.
     let sampledEyePos = unprojectUV(sampleUV, sampleDepth);
     // We are shadowed iff the sampled surface is IN FRONT of our
-    // marched position (in Cesium WebGPU eye-space, Z grows positive
-    // forward; same convention as SSR's `depthDiff > 0` check) AND
-    // within the thickness band.
+    // marched position along the camera-forward ray (in Cesium WebGPU
+    // right-handed eye-space, -Z is forward, so a closer occluder has a
+    // less-negative / larger z than samplePos.z) AND within the thickness band.
     //
     // The minFrontDelta gate is set to `stepSize * 2` so that the
-    // natural depth increase along the sun direction over one step
+    // natural depth change along the sun direction over one step
     // doesn't false-positive as occlusion when the marched ray is
-    // glancing along the surface. Without this, the very first
-    // march step always finds the same surface at a "deeper"
-    // sample-position depth and triggers shadow=progress[1]=tiny.
-    let frontDelta = samplePos.z - sampledEyePos.z;
+    // glancing along the surface.
+    let frontDelta = sampledEyePos.z - samplePos.z;
     let minFrontDelta = stepSize * 2.0;
     let scaledThickness = thickness * depthMagnitude;
     if (frontDelta > minFrontDelta && frontDelta < scaledThickness) {

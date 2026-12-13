@@ -325,6 +325,90 @@ const scratchStation = HarmonicTideModel.createStation();
 const scratchResult = HarmonicTideModel.createResult();
 
 /**
+ * Computes frame-once astronomical harmonic phasors
+ * `(f_c * cos(V_c + u_c), f_c * sin(V_c + u_c))` for `constituents` at `time`,
+ * allowing spatial samplers to evaluate `C_c * re_c + S_c * im_c` without
+ * per-sample `sqrt`, `atan2`, `cos`, or nodal recomputation.
+ *
+ * @param {JulianDate} time The scene time.
+ * @param {object[]} [constituents=TidalConstituents.PRIMARY] Ordered constituent definitions.
+ * @param {Float64Array|Float32Array|number[]} [outCos] Output array for `f_c * cos(V_c + u_c)`.
+ * @param {Float64Array|Float32Array|number[]} [outSin] Output array for `f_c * sin(V_c + u_c)`.
+ * @param {number} [ut1MinusUtcSeconds=0.0] DUT1; see {@link TidalArguments.compute}.
+ * @param {object} [result] Optional reusable result object.
+ * @returns {object} `{ valid, cosPhasors, sinPhasors, m2NodalFactor, meanSubLunarLongitude }`.
+ */
+HarmonicTideModel.computePhasors = function (
+  time,
+  constituents,
+  outCos,
+  outSin,
+  ut1MinusUtcSeconds,
+  result,
+) {
+  const list = constituents ?? TidalConstituents.PRIMARY;
+  const count = Array.isArray(list) ? list.length : 0;
+  const cosOut = outCos ?? new Float64Array(count);
+  const sinOut = outSin ?? new Float64Array(count);
+  const out = result ?? {
+    valid: false,
+    cosPhasors: cosOut,
+    sinPhasors: sinOut,
+    m2NodalFactor: 1.0,
+    meanSubLunarLongitude: 0.0,
+  };
+  out.valid = false;
+  out.cosPhasors = cosOut;
+  out.sinPhasors = sinOut;
+  out.m2NodalFactor = 1.0;
+  out.meanSubLunarLongitude = 0.0;
+
+  if (
+    !defined(time) ||
+    count === 0 ||
+    cosOut.length < count ||
+    sinOut.length < count
+  ) {
+    for (let i = 0; i < Math.min(count, cosOut.length); i++) {
+      cosOut[i] = 0.0;
+    }
+    for (let i = 0; i < Math.min(count, sinOut.length); i++) {
+      sinOut[i] = 0.0;
+    }
+    return out;
+  }
+
+  const args = TidalArguments.compute(time, scratchArgs, ut1MinusUtcSeconds);
+  if (args.valid !== true) {
+    for (let i = 0; i < count; i++) {
+      cosOut[i] = 0.0;
+      sinOut[i] = 0.0;
+    }
+    return out;
+  }
+
+  for (let i = 0; i < count; i++) {
+    const c = list[i];
+    if (!defined(c)) {
+      cosOut[i] = 0.0;
+      sinOut[i] = 0.0;
+      continue;
+    }
+    const nodal = TidalConstituents.nodalCorrection(c, args.node, scratchNodal);
+    const phase = TidalConstituents.astronomicalArgument(c, args) + nodal.u;
+    cosOut[i] = nodal.f * Math.cos(phase);
+    sinOut[i] = nodal.f * Math.sin(phase);
+    if (c === TidalConstituents.M2) {
+      out.m2NodalFactor = nodal.f;
+    }
+  }
+
+  out.meanSubLunarLongitude = TidalArguments.meanSubLunarLongitude(args);
+  out.valid = true;
+  return out;
+};
+
+/**
  * The dataset-free harmonic equilibrium tide at a location, in metres of water
  * level relative to the crust (the same tide-gauge quantity
  * {@link TideModel.equilibriumHeight} returns, and excluding the permanent tide

@@ -33,6 +33,7 @@ import { gpuData, jsModule, numericArray } from "./webgpuTypeHelpers.js";
 import BufferPolygon from "../../Scene/BufferPolygon.js";
 import BufferPolygonMaterial from "../../Scene/BufferPolygonMaterial.js";
 import BufferPolygonMaterialWGSL from "../../Shaders/WebGPU/Collections/BufferPolygonMaterial.js";
+import WasmRTEBridge from "../../Scene/WasmRTEBridge.js";
 // Color pipelines use scene-framebuffer targets; the
 // separate pick pass stays single-target.
 import { makeSceneFBTargets } from "./WebGPUSceneFBTargetHelpers.js";
@@ -58,6 +59,7 @@ import {
   scratchEnc,
 } from "./WebGPUBufferPrimitiveRenderer.js";
 import { ShaderSourceId, ShaderDefine } from "./WebGPUShaderDefines.js";
+import { resolveSceneDepthStencil } from "./WebGPUDepthConfig.js";
 import {
   isWebGPULogDepthActive,
   isWebGPUPickLogDepthActive,
@@ -74,9 +76,26 @@ import type {
 // ─── Polygon-specific scratch ────────────────────────────────────────────────
 const scratchPolygon = new BufferPolygon();
 const scratchPolygonMat = new BufferPolygonMaterial();
+const BUFFER_POLYGON_WASM_ENCODE_THRESHOLD = 2000;
+
+import type { WasmRTEBridgeInstance } from "./WebGPUSharedTypes.js";
+
+function effectivePolygonEncodeThreshold(
+  collection: BufferPrimitiveCollection,
+): number {
+  const override = (
+    collection as unknown as { _wasmEncodeThresholdOverride?: number }
+  )._wasmEncodeThresholdOverride;
+  return typeof override === "number"
+    ? override
+    : BUFFER_POLYGON_WASM_ENCODE_THRESHOLD;
+}
 
 // ─── PolygonCache type ───────────────────────────────────────────────────────
 export interface PolygonCache extends SharedCache {
+  rteBridge?: WasmRTEBridgeInstance;
+  wasmEncodeRepacks?: number;
+  scalarEncodeRepacks?: number;
   positionHigh: GPUBuffer;
   positionLow: GPUBuffer;
   pickColor: GPUBuffer;
@@ -214,7 +233,7 @@ function buildPolygonPipeline(
       targets,
     },
     primitive: { topology: "triangle-list", cullMode: "none" },
-    depthStencil: {
+    depthStencil: resolveSceneDepthStencil(device, {
       format: "depth24plus-stencil8",
       // Pick path always writes depth so per-pixel pick IDs are
       // deterministic. OPAQUE color path writes depth too (correct
@@ -230,7 +249,7 @@ function buildPolygonPipeline(
       // precision collapses near z=1. In settled 2D/CV the coplanar fill
       // uses "always" so it draws over the flat map without z-fighting.
       depthCompare: noDepthTest ? "always" : "less-equal",
-    },
+    }),
   });
 }
 
@@ -378,6 +397,39 @@ function repackPolygonDirty(
   // This divisor is zero unless the collection stores
   // normalized integer positions.
   const normDivisor = bufferPositionNormalizeDivisor(collection);
+  collection.get(dirtyOffset, scratchPolygon);
+  const dirtyStartVertex = scratchPolygon.vertexOffset;
+  collection.get(dirtyOffset + dirtyCount - 1, scratchPolygon);
+  const dirtyVertexCount =
+    scratchPolygon.vertexOffset + scratchPolygon.vertexCount - dirtyStartVertex;
+  const positionView = collection._positionView;
+  const useBatchPositionEncode =
+    !reproject &&
+    normDivisor === 0 &&
+    dirtyVertexCount >= effectivePolygonEncodeThreshold(collection) &&
+    positionView instanceof Float64Array;
+  if (useBatchPositionEncode) {
+    let bridge = cache.rteBridge;
+    if (!bridge) {
+      bridge = new (
+        WasmRTEBridge as unknown as new () => WasmRTEBridgeInstance
+      )();
+      cache.rteBridge = bridge;
+      void bridge.loadWasm();
+    }
+    bridge.batchEncodeRange(
+      positionView,
+      dirtyStartVertex,
+      dirtyVertexCount,
+      cache.positionHighArr,
+      cache.positionLowArr,
+      dirtyStartVertex,
+    );
+    cache.wasmEncodeRepacks = (cache.wasmEncodeRepacks ?? 0) + 1;
+  } else {
+    cache.scalarEncodeRepacks = (cache.scalarEncodeRepacks ?? 0) + 1;
+  }
+
   for (let i = dirtyOffset; i < dirtyOffset + dirtyCount; i++) {
     collection.get(i, scratchPolygon);
     if (!scratchPolygon._dirty && !tracker.full && !force) {
@@ -409,7 +461,9 @@ function repackPolygonDirty(
       tOffset++;
     }
 
-    const positions = scratchPolygon.getPositions();
+    const positions = useBatchPositionEncode
+      ? null
+      : scratchPolygon.getPositions();
     scratchPolygon.getMaterial(scratchPolygonMat);
     const encodedColor = AttributeCompression.encodeRGB8(
       scratchPolygonMat.color,
@@ -422,28 +476,30 @@ function repackPolygonDirty(
     const show = scratchPolygon.show;
 
     for (let j = 0, jl = scratchPolygon.vertexCount; j < jl; j++) {
-      Cartesian3.fromArray(numericArray(positions), j * 3, scratchCart);
-      if (normDivisor !== 0) {
-        normalizeBufferPositionInPlace(scratchCart, normDivisor);
-      }
-      if (reproject) {
-        projectBufferPositionForMode(
-          scratchCart,
-          frameState,
-          modelMatrix,
-          scratchCart,
-        );
-      }
-      EncodedCartesian3.fromCartesian(scratchCart, scratchEnc);
       const v3 = vOffset * 3;
       const v4 = vOffset * 4;
       const vsc = vOffset * 3; // showAndColor stride is 3 floats per vertex
-      cache.positionHighArr[v3] = scratchEnc.high.x;
-      cache.positionHighArr[v3 + 1] = scratchEnc.high.y;
-      cache.positionHighArr[v3 + 2] = scratchEnc.high.z;
-      cache.positionLowArr[v3] = scratchEnc.low.x;
-      cache.positionLowArr[v3 + 1] = scratchEnc.low.y;
-      cache.positionLowArr[v3 + 2] = scratchEnc.low.z;
+      if (!useBatchPositionEncode && positions !== null) {
+        Cartesian3.fromArray(numericArray(positions), j * 3, scratchCart);
+        if (normDivisor !== 0) {
+          normalizeBufferPositionInPlace(scratchCart, normDivisor);
+        }
+        if (reproject) {
+          projectBufferPositionForMode(
+            scratchCart,
+            frameState,
+            modelMatrix,
+            scratchCart,
+          );
+        }
+        EncodedCartesian3.fromCartesian(scratchCart, scratchEnc);
+        cache.positionHighArr[v3] = scratchEnc.high.x;
+        cache.positionHighArr[v3 + 1] = scratchEnc.high.y;
+        cache.positionHighArr[v3 + 2] = scratchEnc.high.z;
+        cache.positionLowArr[v3] = scratchEnc.low.x;
+        cache.positionLowArr[v3 + 1] = scratchEnc.low.y;
+        cache.positionLowArr[v3 + 2] = scratchEnc.low.z;
+      }
       cache.pickColorArr[v4] = Color.floatToByte(scratchColor.red);
       cache.pickColorArr[v4 + 1] = Color.floatToByte(scratchColor.green);
       cache.pickColorArr[v4 + 2] = Color.floatToByte(scratchColor.blue);
@@ -720,6 +776,7 @@ export function destroyWebGPUBufferPolygonCollection(
     cache.changeTracker = undefined;
   }
   destroyPickIds(cache);
+  cache.rteBridge?.destroy();
   cache.cameraUBO.destroy();
   cache.positionHigh.destroy();
   cache.positionLow.destroy();
