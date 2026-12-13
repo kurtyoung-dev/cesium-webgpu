@@ -51,6 +51,12 @@ upstream-sync commits skip the message rules). It has no bypass flag;
 from before the Batch-977 attestation are not precedent. Rules and specs:
 `Tools/landing-rules.mjs`, `npm run test-landing-rules`, charter §6.
 
+A period for which the maintainer lifts quiet hours by a ruling is one row of
+`QUIET_HOURS_LIFTS` in `Tools/landing-rules.mjs`: the ruling's id and both ends
+as fixed instants. The guard reads the table, so no hook is skipped during a
+lift, and the window is in force again by itself when the row ends. In force
+now: R-2026-12-13-M3, until Monday 2027-01-11 07:00 US Eastern.
+
 An optional second, adversarial Opus verifier (R-2026-09-11-1, `ORCHESTRATION_HANDBOOK.md` §7) may be added by the seat for
 batches flagged as important; it is briefed to refute the packet, and a REFUTED verdict returns the lane before landing.
 

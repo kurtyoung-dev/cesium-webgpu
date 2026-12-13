@@ -29,6 +29,7 @@ import test from "node:test";
 import {
   AGENT_AUTHOR_NAME,
   QUIET_HOURS_END_HOUR,
+  QUIET_HOURS_LIFTS,
   QUIET_HOURS_START_HOUR,
   checkBatchMonotonic,
   checkBatchPrefix,
@@ -47,6 +48,7 @@ import {
   isProtectedRef,
   isQuietHours,
   parseCommitRecords,
+  quietHoursLiftAt,
   splitTrailers,
 } from "./landing-rules.mjs";
 
@@ -540,6 +542,97 @@ test("(d) a committer date inside the window fails even when authored outside", 
   );
   assert.equal(verdict.status, "fail");
   assert.match(verdict.detail, /committer date/);
+});
+
+// A dated lift (a maintainer ruling that names a period) switches the weekday
+// window off for that period only. The instants below are fixed: Tuesday
+// 2026-12-15 12:00 Eastern is inside the ruled lift of R-2026-12-13-M3, and
+// Monday 2027-01-11 07:00 Eastern is the first instant after it.
+const LIFTED_WEEKDAY_NOON = "2026-12-15T17:00:00Z";
+const LIFT_END = "2027-01-11T12:00:00Z";
+
+test("(d) every lift row names its ruling and a bounded period", () => {
+  assert.ok(Object.isFrozen(QUIET_HOURS_LIFTS));
+  for (const lift of QUIET_HOURS_LIFTS) {
+    assert.ok(Object.isFrozen(lift));
+    assert.match(lift.ruling, /^R-\d{4}-\d{2}-\d{2}-M?\d+$/);
+    const from = Date.parse(lift.from);
+    const until = Date.parse(lift.until);
+    assert.ok(Number.isFinite(from) && Number.isFinite(until), lift.ruling);
+    assert.ok(from < until, `${lift.ruling} ends after it starts`);
+    // A lift is a period a ruling names, not a way to switch the rule off.
+    assert.ok(
+      until - from <= 45 * 24 * 60 * 60 * 1000,
+      `${lift.ruling} is no longer than 45 days`,
+    );
+    assert.match(lift.from, /Z$/);
+    assert.match(lift.until, /Z$/);
+  }
+});
+
+test("(d) a weekday instant inside a ruled lift is not quiet hours", () => {
+  const instant = new Date(LIFTED_WEEKDAY_NOON);
+  const clock = easternWallClock(instant);
+  assert.equal(clock.weekday, "Tue");
+  assert.equal(clock.hour, 12);
+  assert.equal(quietHoursLiftAt(instant)?.ruling, "R-2026-12-13-M3");
+  assert.equal(isQuietHours(instant), false);
+  const verdict = checkQuietHours(instant);
+  assert.equal(verdict.status, "pass");
+  assert.match(
+    verdict.detail,
+    /R-2026-12-13-M3 lifts until 2027-01-11T12:00:00Z/,
+  );
+  // Mutant: with no lift row the same instant is quiet hours again, so the
+  // pass above comes from the row and from nothing else.
+  assert.equal(isQuietHours(instant, []), true);
+});
+
+test("(d) the lift ends by itself at its last instant", () => {
+  const lastLifted = new Date(Date.parse(LIFT_END) - 1000);
+  const firstAfter = new Date(LIFT_END);
+  // Monday 06:59:59 Eastern is outside the window with or without a lift, so
+  // the pair that discriminates is Friday noon before the end against the
+  // first Monday morning after it.
+  assert.equal(
+    easternWallClock(lastLifted).label.slice(0, 23),
+    "Mon 2027-01-11 06:59:59",
+  );
+  const fridayBeforeEnd = new Date("2027-01-08T17:00:00Z");
+  assert.equal(easternWallClock(fridayBeforeEnd).weekday, "Fri");
+  assert.equal(isQuietHours(fridayBeforeEnd), false);
+  assert.equal(quietHoursLiftAt(firstAfter), null);
+  assert.equal(
+    easternWallClock(firstAfter).label.slice(0, 23),
+    "Mon 2027-01-11 07:00:00",
+  );
+  assert.equal(isQuietHours(firstAfter), true);
+  assert.equal(checkQuietHours(firstAfter).status, "fail");
+  assert.equal(isQuietHours(new Date("2027-01-12T17:00:00Z")), true);
+});
+
+test("(d) the lift does not reach back before its ruling", () => {
+  // Friday 2026-12-11 12:00 Eastern, two days before the ruling.
+  const before = new Date("2026-12-11T17:00:00Z");
+  assert.equal(quietHoursLiftAt(before), null);
+  assert.equal(isQuietHours(before), true);
+});
+
+test("(d) a commit dated inside a ruled lift passes, and fails once the lift is over", () => {
+  const lifted = checkCommitQuietHours(
+    commit({
+      authorDate: "2026-12-15T12:00:00-05:00",
+      commitDate: "2026-12-15T12:05:00-05:00",
+    }),
+  );
+  assert.equal(lifted.status, "pass");
+  const after = checkCommitQuietHours(
+    commit({
+      authorDate: "2027-01-11T12:00:00-05:00",
+      commitDate: "2027-01-11T12:05:00-05:00",
+    }),
+  );
+  assert.equal(after.status, "fail");
 });
 
 test("(d) easternWallClock refuses a non-Date", () => {

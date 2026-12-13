@@ -1239,3 +1239,53 @@ The seat's reading (not the maintainer's words):
    (the managed default clouds, the default ocean) is a default change and keeps the full bar. The tracked
    principle text is updated in a records batch (governance; `CLAUDE.md` has about 3 bytes of headroom, so the
    wording goes to `/engine-code-standards`' parity checklist with a pointer).
+
+## Maintainer rulings of 2026-12-13 (R-2026-12-13-M1 … -M3)
+
+Typed by the maintainer in the seat session on Sunday 2026-12-13; the times are the machine clock (`date`), US
+Eastern. The ids are the seat's. Each quotation is verbatim; "the seat's reading" is not the maintainer's words. The
+maintainer's directions of 2026-12-05 and 2026-12-06 are not yet in this file; a records batch owes them.
+
+### R-2026-12-13-M1 (maintainer, 2026-12-13 about 12:50 EST, quoted): the nine lane clones are retired; then land first and validate after
+
+"Double check all of the branches are safe to retire. Then lets bank a diff of all of the changes in those branches
+before we retire them just so we have a backup copy. Then retire them." and, on the landing: "lets land the changes we
+already have planned to land, then lets review and validate. After we will need to look at the latest work from Neon
+and Astra but lets start with the easy stuff."
+
+The seat's reading (not the maintainer's words):
+
+1. The nine lane clones of 2026-12-05 were retired after a re-derived check of each against its banked harvest and a
+   banked diff. The word covered those nine clones and no other.
+2. The handed-over tree landed as Batch 1717 (the CesiumJS 1.148.1 merge) and Batch 1718 (the tree itself, squashed).
+   Validation and the seat's repairs follow as their own batches; a red measured after the landing is repaired or
+   carried with a row, never de-scored (Charter §1.1).
+
+### R-2026-12-13-M2 (maintainer, 2026-12-13 14:39 EST, quoted): the landings are pushed, and the seat keeps pushing
+
+The seat had asked whether to push Batch 1717 and Batch 1718, which it held under the word of 2026-12-06 "Locally only
+for now". The maintainer's answer, verbatim: "Yes lets push. Then you have permission to keep pushing - I am on PTO all
+week."
+
+The seat's reading (not the maintainer's words):
+
+1. "Locally only for now" has ended. The seat pushes each landed batch to `origin main` without asking again.
+2. It is a permission to push landings. It is not a permission to push another ref, to force, to switch the account,
+   or to skip a hook: the push guard runs on every push.
+
+### R-2026-12-13-M3 (maintainer, 2026-12-13 14:39 EST, quoted): quiet hours are lifted until Monday 2027-01-11 07:00 US Eastern
+
+Verbatim, from the same message: "Actually I am PTO from Dec 14th to January 10th 2027 so quiet hours are officially
+lifted until January 11th 7 AM".
+
+The seat's reading (not the maintainer's words):
+
+1. From the ruling's own instant until Monday 2027-01-11 07:00 US Eastern, a commit or a push on a weekday between
+   07:00 and 19:00 US Eastern is allowed. At that instant the rule of `CLAUDE.md` ("GitHub Quiet Hours") is in force
+   again by itself; nobody has to restore it.
+2. The lift is encoded, with this ruling's id and both ends as fixed instants, as one row of `QUIET_HOURS_LIFTS` in
+   `Tools/landing-rules.mjs`. The push guard and the after-the-fact detector read that table, so no hook is skipped
+   during the lift (compare R-2026-11-30-M3, where the hook had no lift switch). A row is added only on a maintainer
+   ruling that names the period, and a row never outlives its end.
+3. The maintainer is away for the whole period. The seat makes its own calls and records them; it keeps for the
+   maintainer what only the maintainer decides (a clone's deletion, a default that flips after review, the account).

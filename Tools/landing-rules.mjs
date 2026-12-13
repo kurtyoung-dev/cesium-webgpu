@@ -29,6 +29,25 @@ export const QUIET_HOURS_START_HOUR = 7;
 /** First hour (exclusive end) after the prohibited window, Eastern local. */
 export const QUIET_HOURS_END_HOUR = 19;
 
+/**
+ * Dated lifts of the weekday window. Each row is one maintainer ruling that
+ * names a period: `from` is inclusive, `until` is exclusive, both are fixed
+ * UTC instants, and the window is in force again by itself at `until`. A row
+ * is added only on such a ruling and is never widened; an expired row may be
+ * removed in any later change.
+ *
+ * R-2026-12-13-M3 (migration_doc/MAINTAINER_RULINGS_2026-10-22.md): lifted
+ * from the ruling's instant until Monday 2027-01-11 07:00 US Eastern, which is
+ * 12:00 UTC on that day (standard time, UTC-05:00).
+ */
+export const QUIET_HOURS_LIFTS = Object.freeze([
+  Object.freeze({
+    ruling: "R-2026-12-13-M3",
+    from: "2026-12-13T19:39:00Z",
+    until: "2027-01-11T12:00:00Z",
+  }),
+]);
+
 /** Author name whose commits the landing rules govern. */
 export const AGENT_AUTHOR_NAME = "cesium-webgpu-agent";
 
@@ -164,17 +183,47 @@ export function easternWallClock(instant) {
 }
 
 /**
- * Whether an instant falls inside the prohibited window.
+ * The lift that covers an instant, if any.
+ *
+ * @param {Date} instant The instant to test.
+ * @param {ReadonlyArray<{ruling: string, from: string, until: string}>} [lifts] Lift rows; the ruled table by default.
+ * @returns {{ruling: string, from: string, until: string}|null} The covering row, or null.
+ */
+export function quietHoursLiftAt(instant, lifts = QUIET_HOURS_LIFTS) {
+  const at = instant.getTime();
+  for (const lift of lifts) {
+    if (at >= Date.parse(lift.from) && at < Date.parse(lift.until)) {
+      return lift;
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether an instant falls inside the weekday window, lifted or not.
  *
  * @param {Date} instant The instant to test.
  * @returns {boolean} True when weekday and 07:00 <= Eastern local < 19:00.
  */
-export function isQuietHours(instant) {
+function isInWeekdayWindow(instant) {
   const clock = easternWallClock(instant);
   return (
     clock.isWeekday &&
     clock.minutesOfDay >= QUIET_HOURS_START_HOUR * 60 &&
     clock.minutesOfDay < QUIET_HOURS_END_HOUR * 60
+  );
+}
+
+/**
+ * Whether an instant falls inside the prohibited window.
+ *
+ * @param {Date} instant The instant to test.
+ * @param {ReadonlyArray<{ruling: string, from: string, until: string}>} [lifts] Lift rows; the ruled table by default.
+ * @returns {boolean} True when weekday and 07:00 <= Eastern local < 19:00, and no lift covers the instant.
+ */
+export function isQuietHours(instant, lifts = QUIET_HOURS_LIFTS) {
+  return (
+    isInWeekdayWindow(instant) && quietHoursLiftAt(instant, lifts) === null
   );
 }
 
@@ -200,14 +249,17 @@ export function checkQuietHours(instant) {
   const clock = easternWallClock(instant);
   const inside = isQuietHours(instant);
   const window = `weekdays ${String(QUIET_HOURS_START_HOUR).padStart(2, "0")}:00-${QUIET_HOURS_END_HOUR}:00 US Eastern (${QUIET_HOURS_ZONE})`;
+  const lift = inside ? null : quietHoursLiftAt(instant);
+  let detail;
+  if (inside) {
+    detail = `inside the prohibited window: ${window}; now = ${clock.label}`;
+  } else if (lift !== null && isInWeekdayWindow(instant)) {
+    detail = `inside the weekday window (${window}), which ${lift.ruling} lifts until ${lift.until}; now = ${clock.label}`;
+  } else {
+    detail = `outside the prohibited window (${window}); now = ${clock.label}`;
+  }
   return {
-    ...verdict(
-      "quiet-hours",
-      inside ? "fail" : "pass",
-      inside
-        ? `inside the prohibited window: ${window}; now = ${clock.label}`
-        : `outside the prohibited window (${window}); now = ${clock.label}`,
-    ),
+    ...verdict("quiet-hours", inside ? "fail" : "pass", detail),
     clock,
   };
 }
