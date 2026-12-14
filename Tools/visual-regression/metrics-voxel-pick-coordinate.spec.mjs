@@ -1,12 +1,16 @@
 // metrics-voxel-pick-coordinate.spec.mjs — behaviour spec for
 // `lib/metrics/voxel-pick-coordinate.mjs`. Pure Node: no browser, no GPU.
-// @purpose Behaviour spec for the voxel pick-readback decoder: hand-derived sample indices for the probes' own targets, the 255-base byte layout, atlas-slot inversion, and a differential leg against the retired probe copies.
+// @purpose Behaviour spec for the voxel pick-readback decoder: hand-derived sample indices for the probes' own targets, the big-endian 32-bit pick-id byte layout, atlas-slot inversion, and a differential leg against the retired probe copies.
 // @status ACTIVE
 //
 // Every expected sample index below is derived in its comment from the
 // formula `x + dimsX * (z + dimsZ * (dimsY - 1 - y))` for the probe's own
-// staircase targets, not read back from the module. The differential cases
-// run the four retired probe copies (transcribed below) beside the extraction.
+// staircase targets, not read back from the module, and every expected byte
+// from `tile * samplesPerTile + sample + 1` written most significant byte
+// first. The differential cases run the four retired probe copies
+// (transcribed below) beside the extraction; the retired decode read two
+// base-255 pairs, so it is compared on what a readback MEANS (tile, sample,
+// cell), each side through its own byte layout.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -18,8 +22,10 @@ import {
   levelOneOctantFromSlot,
   levelThreeTileFromSlot,
   pickBytesEqual,
-  pickSampleBytesEqual,
+  pickSamplesEqual,
   pickedColourMatches,
+  voxelPickBytes,
+  voxelPickId,
 } from "./lib/metrics/voxel-pick-coordinate.mjs";
 
 // ---------------------------------------------------------------------------
@@ -42,7 +48,17 @@ function legacyRefinedSampleIndex(cell) {
   return cell.x + TILE * (cell.z + TILE * (TILE - 1 - cell.y));
 }
 
-/** `probe-voxel-cell-pick.mjs` `decode`. */
+/** The retired readback layout: tile and sample as two base-255 byte pairs. */
+function legacyBytes(tile, sample) {
+  return [
+    Math.floor(tile / 255),
+    tile % 255,
+    Math.floor(sample / 255),
+    sample % 255,
+  ];
+}
+
+/** `probe-voxel-cell-pick.mjs` `decode`, over the retired layout. */
 function legacyDecode(bytes, dims) {
   if (!bytes) {
     return null;
@@ -111,19 +127,57 @@ test("expectedVoxelSampleIndex for the staircase probes' own targets", () => {
   assert.equal(expectedVoxelSampleIndex({ x: 3, y: 3, z: 3 }, tile), 15);
 });
 
-test("decodeVoxelPickBytes reads 255-base tile and sample bytes and inverts the Y-up order", () => {
-  // tile = 255*0 + 0 = 0; sample = 255*0 + 19 = 19 -> the (1,0,0) cell above.
-  assert.deepEqual(decodeVoxelPickBytes([0, 0, 0, 19], STAIRCASE), {
+test("decodeVoxelPickBytes reads one big-endian pick id and inverts the Y-up order", () => {
+  // The staircase tile holds 2 * 4 * 3 = 24 samples.
+  // id = 0*24 + 19 + 1 = 20 -> tile 0, sample 19 -> the (1,0,0) cell above.
+  assert.deepEqual(decodeVoxelPickBytes([0, 0, 0, 20], STAIRCASE), {
     tile: 0,
     sample: 19,
     cell: { x: 1, y: 0, z: 0 },
   });
-  // Base 255, not 256: [1, 2] -> 257, not 258.
-  assert.equal(decodeVoxelPickBytes([1, 2, 0, 0], STAIRCASE).tile, 257);
+  // id 1 is the root tile's sample 0: input (0,0,0) -> Z-up (0, 4-1-0, 0).
+  assert.deepEqual(decodeVoxelPickBytes([0, 0, 0, 1], STAIRCASE), {
+    tile: 0,
+    sample: 0,
+    cell: { x: 0, y: 3, z: 0 },
+  });
+  // id 0 is "no voxel sample rendered", never tile 0 / sample 0.
+  assert.equal(decodeVoxelPickBytes([0, 0, 0, 0], STAIRCASE), null);
   assert.equal(decodeVoxelPickBytes(null, STAIRCASE), null);
+  // The tile is the quotient by the tile's sample count:
+  // id = 3*24 + 19 + 1 = 92 -> tile 3, sample 19.
+  const refined = decodeVoxelPickBytes([0, 0, 0, 92], STAIRCASE);
+  assert.equal(refined.tile, 3);
+  assert.equal(refined.sample, 19);
+  // Base 256, most significant byte first: [0, 0, 1, 2] is id 258, and over
+  // a 4^3 = 64-sample tile 257 = 4*64 + 1 -> tile 4, sample 1.
+  assert.equal(voxelPickId([0, 0, 1, 2]), 258);
+  const tile4 = { x: 4, y: 4, z: 4 };
+  assert.equal(decodeVoxelPickBytes([0, 0, 1, 2], tile4).tile, 4);
+  assert.equal(decodeVoxelPickBytes([0, 0, 1, 2], tile4).sample, 1);
+  assert.equal(voxelPickId([1, 0, 0, 0]), 16777216);
 });
 
-test("cleared, byte and sample-byte equality", () => {
+test("a tile above 65,280 samples decodes, and voxelPickBytes is the inverse", () => {
+  // A 64^3 tile holds 262,144 samples, more than two base-255 bytes can carry.
+  const big = { x: 64, y: 64, z: 64 };
+  // Root tile, last sample: id = 262143 + 1 = 262144 = 0x00040000.
+  assert.deepEqual(voxelPickBytes(0, 262143, big), [0, 4, 0, 0]);
+  assert.equal(decodeVoxelPickBytes([0, 4, 0, 0], big).tile, 0);
+  assert.equal(decodeVoxelPickBytes([0, 4, 0, 0], big).sample, 262143);
+  // Tile 1, sample 0: id = 262144 + 0 + 1 = 0x00040001.
+  assert.deepEqual(voxelPickBytes(1, 0, big), [0, 4, 0, 1]);
+  assert.equal(decodeVoxelPickBytes([0, 4, 0, 1], big).tile, 1);
+  assert.equal(decodeVoxelPickBytes([0, 4, 0, 1], big).sample, 0);
+  // Tile 1000, last sample: id = 1001 * 262144 = 0x0FA40000.
+  assert.deepEqual(voxelPickBytes(1000, 262143, big), [15, 164, 0, 0]);
+  assert.equal(decodeVoxelPickBytes([15, 164, 0, 0], big).tile, 1000);
+  assert.equal(decodeVoxelPickBytes([15, 164, 0, 0], big).sample, 262143);
+  // The root tile's sample 0 is id 1, so no sample encodes to the cleared pixel.
+  assert.deepEqual(voxelPickBytes(0, 0, big), [0, 0, 0, 1]);
+});
+
+test("cleared, byte and decoded-sample equality", () => {
   assert.equal(isClearedPick([0, 0, 0, 0]), true);
   assert.equal(isClearedPick([0, 0, 0, 1]), false);
   assert.equal(isClearedPick([0, 0, 0]), false);
@@ -131,8 +185,16 @@ test("cleared, byte and sample-byte equality", () => {
   assert.equal(pickBytesEqual([1, 2, 3, 4], [1, 2, 3, 4]), true);
   assert.equal(pickBytesEqual([1, 2, 3, 4], [1, 2, 3, 5]), false);
   assert.equal(pickBytesEqual(null, [1, 2, 3, 4]), false);
-  assert.equal(pickSampleBytesEqual([9, 9, 3, 4], [1, 1, 3, 4]), true); // tile bytes ignored
-  assert.equal(pickSampleBytesEqual([9, 9, 3, 4], [9, 9, 3, 5]), false);
+  // Over a 64-sample tile: tile 9 sample 5 is id 582 = [0,0,2,70], tile 2
+  // sample 5 is id 134, tile 9 sample 6 is id 583. The tile index is ignored.
+  const tile4 = { x: 4, y: 4, z: 4 };
+  assert.equal(pickSamplesEqual([0, 0, 2, 70], [0, 0, 0, 134], tile4), true);
+  assert.equal(pickSamplesEqual([0, 0, 2, 70], [0, 0, 2, 71], tile4), false);
+  // A cleared readback has no sample: it matches nothing, itself included.
+  assert.equal(pickSamplesEqual([0, 0, 0, 0], [0, 0, 0, 0], tile4), false);
+  assert.equal(pickSamplesEqual([0, 0, 2, 70], [0, 0, 0, 0], tile4), false);
+  assert.equal(pickSamplesEqual(null, [0, 0, 2, 70], tile4), false);
+  assert.equal(pickSamplesEqual([0, 0, 2], [0, 0, 2, 70], tile4), false);
 });
 
 test("levelOneOctantFromSlot maps slots 1..8 by x + 2y + 4z and nothing else", () => {
@@ -173,7 +235,7 @@ test("pickedColourMatches is component-wise within epsilon, inclusive", () => {
 // Differential cases
 // ---------------------------------------------------------------------------
 
-test("DIFFERENTIAL: decode and sample index equal the retired copies over every cell and byte", () => {
+test("DIFFERENTIAL: decode and sample index equal the retired copies over every cell and tile", () => {
   for (const dims of [STAIRCASE, { x: 4, y: 4, z: 4 }, { x: 2, y: 2, z: 2 }]) {
     for (let x = 0; x < dims.x; x++) {
       for (let y = 0; y < dims.y; y++) {
@@ -184,20 +246,22 @@ test("DIFFERENTIAL: decode and sample index equal the retired copies over every 
           if (dims.x === 4) {
             assert.equal(sample, legacyRefinedSampleIndex(cell));
           }
-          // The index round-trips through the readback encoding.
-          const bytes = [0, 3, Math.floor(sample / 255), sample % 255];
-          assert.deepEqual(decodeVoxelPickBytes(bytes, dims).cell, cell);
+          // The index round-trips through the readback encoding, and the
+          // decode of this layout's bytes is what the retired decode read
+          // from its own layout's bytes: the same tile, sample and cell.
+          for (const tile of [0, 3, 73, 584]) {
+            const decoded = decodeVoxelPickBytes(
+              voxelPickBytes(tile, sample, dims),
+              dims,
+            );
+            assert.deepEqual(decoded.cell, cell);
+            assert.deepEqual(
+              decoded,
+              legacyDecode(legacyBytes(tile, sample), dims),
+            );
+          }
         }
       }
-    }
-  }
-  for (let hi = 0; hi < 256; hi += 17) {
-    for (let lo = 0; lo < 256; lo += 13) {
-      const bytes = [hi, lo, lo, hi];
-      assert.deepEqual(
-        decodeVoxelPickBytes(bytes, STAIRCASE),
-        legacyDecode(bytes, STAIRCASE),
-      );
     }
   }
 });

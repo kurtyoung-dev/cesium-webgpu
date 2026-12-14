@@ -44,6 +44,13 @@ class FakeBuffer {
     this.events = events;
     this.bytes = new Uint8Array(256);
     this.destroyed = false;
+    this.armMap();
+  }
+
+  // One completion per mapping: a buffer that is unmapped and mapped again
+  // (the persistent synchronous-pick staging buffer is) waits for its own
+  // resolve() and never replays the completion of an earlier copy.
+  armMap() {
     this.promise = new Promise((resolve, reject) => {
       this.resolveMap = resolve;
       this.rejectMap = reject;
@@ -64,7 +71,9 @@ class FakeBuffer {
     return this.bytes.buffer;
   }
 
-  unmap() {}
+  unmap() {
+    this.armMap();
+  }
 
   destroy() {
     this.destroyed = true;
@@ -112,8 +121,11 @@ class FakeDevice {
   createCommandEncoder(descriptor = {}) {
     const label = descriptor.label ?? "unlabelled";
     return {
-      copyTextureToBuffer: () => {
+      copyTextureToBuffer: (_source, destination) => {
         this.events.push(`copy:${label}`);
+        // The buffer a readback's completion belongs to is the one its copy
+        // targeted, which need not be the most recently created buffer.
+        this.lastCopyBuffer = destination?.buffer;
       },
       beginRenderPass: (renderPassDescriptor) => {
         this.renderPassDescriptors.push(renderPassDescriptor);
@@ -241,20 +253,117 @@ async function flushCompletions() {
   await new Promise((resolve) => setImmediate(resolve));
 }
 
-test("voxel pass owns an impossible no-fragment clear and cold is invalid", async () => {
+function extractBalancedBody(source, fromIndex) {
+  const openIndex = source.indexOf("{", fromIndex);
+  let depth = 0;
+  for (let index = openIndex; index < source.length; index++) {
+    if (source[index] === "{") {
+      depth++;
+    } else if (source[index] === "}") {
+      depth--;
+      if (depth === 0) {
+        return source.slice(openIndex + 1, index);
+      }
+    }
+  }
+  throw new Error("unbalanced body");
+}
+
+// The decode Scene.pickVoxel applies to the four readback bytes, taken from
+// the live source and run: the statements between the pick-id sum and the
+// VoxelCell construction. It returns undefined where pickVoxel returns
+// nothing, and the tile and sample otherwise. Every tile resolves here, so
+// "nothing" is decided by the id alone and never by a missing tile.
+function compileScenePickVoxelDecode() {
+  const sceneSource = readFileSync(SCENE_PATH, "utf8").replace(/\r\n/gu, "\n");
+  const methodIndex = sceneSource.indexOf(
+    "\n  pickVoxel(windowPosition, width, height) {",
+  );
+  assert.notEqual(methodIndex, -1, "missing Scene.pickVoxel");
+  const method = extractBalancedBody(sceneSource, methodIndex);
+  const start = method.indexOf("const pickId =");
+  const end = method.indexOf("return VoxelCell.fromKeyframeNode(");
+  assert.ok(start !== -1 && end > start, "missing the pick-id decode");
+  // eslint-disable-next-line no-new-func
+  const execute = new Function(
+    "voxelCoordinate",
+    "voxelPrimitive",
+    "defined",
+    `"use strict";\n${method.slice(start, end)}\nreturn { tileIndex, sampleIndex };`,
+  );
+  return (bytes, inputDimensions = { x: 2, y: 3, z: 4 }) =>
+    execute(
+      bytes,
+      { inputDimensions, _getPickKeyframeNode: () => ({}) },
+      (value) => value !== undefined && value !== null,
+    );
+}
+
+// The bytes a voxel pick pass leaves when no voxel fragment is written: the
+// clear the real framebuffer hands the pass, applied by the real pick pass to
+// an attachment that held another pick's bytes.
+async function voxelPassNoFragmentBytes() {
+  const { WebGPUPickFramebuffer } = await modulePromise;
+  const { executePickPass } = await pickPassModulePromise;
+  const voxelPassState = new WebGPUPickFramebuffer(
+    createHarness().context,
+  ).begin(rectangle, viewport, "voxel");
+  const { context } = createHarness();
+  const colorTexture = { bytes: new Uint8Array([21, 22, 23, 24]) };
+  const passes = { pick: false, pickVoxel: true };
+  const frameState = { passes };
+  executePickPass(
+    {},
+    {
+      scene: {
+        _view: { frustumCommandsList: [] },
+        frameState,
+        _frameState: frameState,
+      },
+      context,
+      passState: {
+        framebuffer: {
+          _isWebGPUPickFBO: true,
+          colorView: { texture: colorTexture },
+          depthView: {},
+          width: viewport.width,
+          height: viewport.height,
+          pickScissor: { x: 20, y: 20, width: 1, height: 1 },
+          pickClearValue: voxelPassState.framebuffer.pickClearValue,
+        },
+        viewport,
+        scissorTest: {
+          enabled: true,
+          rectangle: { x: 20, y: 20, width: 1, height: 1 },
+        },
+      },
+    },
+  );
+  context.endFrame();
+  return Array.from(colorTexture.bytes);
+}
+
+test("voxel pass owns a no-fragment clear that decodes as nothing and cold is invalid", async () => {
   const { WebGPUPickFramebuffer } = await modulePromise;
   const { context, device } = createHarness();
   const framebuffer = new WebGPUPickFramebuffer(context);
   const lifecycle = createPickLifecycle(context);
   const owner = {};
+  const decode = compileScenePickVoxelDecode();
 
   const passState = framebuffer.begin(rectangle, viewport, "voxel");
   assert.deepEqual(passState.framebuffer.pickClearValue, {
-    r: 1,
-    g: 1,
-    b: 1,
-    a: 1,
+    r: 0,
+    g: 0,
+    b: 0,
+    a: 0,
   });
+  const clearedBytes = await voxelPassNoFragmentBytes();
+  assert.equal(
+    decode(clearedBytes),
+    undefined,
+    "a voxel pass that writes no fragment must read back as nothing picked",
+  );
   assert.equal(
     framebuffer.readCenterPixel(
       rectangle,
@@ -267,39 +376,42 @@ test("voxel pass owns an impossible no-fragment clear and cold is invalid", asyn
     "a cold read must not fabricate the valid root/sample-zero bytes",
   );
 
-  // A no-command/no-fragment pass resolves to the framebuffer's all-255 clear.
-  device.buffers.at(-1).resolve([255, 255, 255, 255]);
+  // A no-command/no-fragment pass resolves to the framebuffer's clear. It is
+  // served as its own bytes, and the decode reads them as nothing picked.
+  device.buffers.at(-1).resolve(clearedBytes);
   await flushCompletions();
   framebuffer.begin(rectangle, viewport, "voxel");
-  assert.deepEqual(
-    Array.from(
-      framebuffer.readCenterPixel(
-        rectangle,
-        "voxel",
-        owner,
-        lifecycle,
-        lifecycle.atlasReuseEpoch,
-      ),
+  const servedClear = Array.from(
+    framebuffer.readCenterPixel(
+      rectangle,
+      "voxel",
+      owner,
+      lifecycle,
+      lifecycle.atlasReuseEpoch,
     ),
-    [255, 255, 255, 255],
   );
+  assert.deepEqual(servedClear, clearedBytes);
+  assert.equal(decode(servedClear), undefined);
 
-  // Zero is not a sentinel. It round-trips as a valid root/sample-zero hit.
-  device.buffers.at(-1).resolve([0, 0, 0, 0]);
+  // The clear is not the root tile's sample zero, whose id is 1. Those bytes
+  // round-trip as a valid root/sample-zero hit.
+  device.buffers.at(-1).resolve([0, 0, 0, 1]);
   await flushCompletions();
   framebuffer.begin(rectangle, viewport, "voxel");
-  assert.deepEqual(
-    Array.from(
-      framebuffer.readCenterPixel(
-        rectangle,
-        "voxel",
-        owner,
-        lifecycle,
-        lifecycle.atlasReuseEpoch,
-      ),
+  const servedRootSampleZero = Array.from(
+    framebuffer.readCenterPixel(
+      rectangle,
+      "voxel",
+      owner,
+      lifecycle,
+      lifecycle.atlasReuseEpoch,
     ),
-    [0, 0, 0, 0],
   );
+  assert.deepEqual(servedRootSampleZero, [0, 0, 0, 1]);
+  assert.deepEqual(decode(servedRootSampleZero), {
+    tileIndex: 0,
+    sampleIndex: 0,
+  });
 
   framebuffer.begin(rectangle, viewport, "metadata");
   assert.equal(passState.framebuffer.pickClearValue, undefined);
@@ -308,11 +420,6 @@ test("voxel pass owns an impossible no-fragment clear and cold is invalid", asyn
   assert.match(
     pickPassSource,
     /clearValue: pickFBO\.pickClearValue \?\? DEFAULT_PICK_CLEAR_VALUE/,
-  );
-  const sceneSource = readFileSync(SCENE_PATH, "utf8");
-  assert.match(
-    sceneSource,
-    /voxelCoordinate\[0\] === 255[\s\S]*?voxelCoordinate\[3\] === 255/,
   );
 });
 
@@ -725,15 +832,27 @@ test("zero-frustum object and voxel passes clear stale attachment bytes", async 
   );
   context.endFrame();
 
+  // The voxel pass clears to what the real framebuffer hands it. Stale bytes
+  // of another pick must not survive, and what is left must be the id the
+  // live decode reads as nothing picked, never a cell.
+  const { WebGPUPickFramebuffer } = await modulePromise;
+  const voxelPassState = new WebGPUPickFramebuffer(
+    createHarness().context,
+  ).begin(rectangle, viewport, "voxel");
   colorTexture.bytes.set([21, 22, 23, 24]);
   passes.pick = false;
   passes.pickVoxel = true;
-  pickFramebuffer.pickClearValue = { r: 1, g: 1, b: 1, a: 1 };
+  pickFramebuffer.pickClearValue = voxelPassState.framebuffer.pickClearValue;
   executePickPass({}, { scene, context, passState });
   assert.deepEqual(
     Array.from(colorTexture.bytes),
-    [255, 255, 255, 255],
-    "an empty voxel-coordinate pass must publish only its impossible sentinel",
+    [0, 0, 0, 0],
+    "an empty voxel-coordinate pass must publish only its no-sample id",
+  );
+  assert.equal(
+    compileScenePickVoxelDecode()(Array.from(colorTexture.bytes)),
+    undefined,
+    "an empty voxel-coordinate pass must decode as nothing picked",
   );
   context.endFrame();
 });
@@ -755,23 +874,30 @@ test("camera motion cannot reuse voxel A as the selected owner for voxel B", asy
   const requestA = device.buffers.at(-1);
   context.endFrame();
 
-  // Move to the view where B is visible before A's submitted copy maps. The
-  // in-flight A request prevents an overlapping B copy, but it must still be
-  // rejected rather than published under B's provenance.
+  // Move to the view where B is visible before A's submitted copy maps. A's
+  // staging buffer is still mapping, so this pick copies to a buffer of its
+  // own; A's bytes must still be rejected rather than published under B's
+  // provenance.
   framebuffer.begin(onePixel, viewport, undefined, "camera-b");
   assert.deepEqual(
     framebuffer.end(onePixel),
     [],
     "a moved view must fail closed instead of selecting stale voxel A",
   );
+  assert.notEqual(
+    device.lastCopyBuffer,
+    requestA,
+    "a pick issued while A's copy is mapping must not copy onto A's buffer",
+  );
   context.endFrame();
   requestA.resolve([1, 0, 0, 0]);
   await flushCompletions();
 
-  // With A drained, arm and complete B's own exact draw+copy submission.
+  // With A drained, arm and complete B's own exact draw+copy submission: the
+  // completion belongs to the buffer this pick's copy targeted.
   framebuffer.begin(onePixel, viewport, undefined, "camera-b");
   assert.deepEqual(framebuffer.end(onePixel), []);
-  const requestB = device.buffers.at(-1);
+  const requestB = device.lastCopyBuffer;
   context.endFrame();
   requestB.resolve([2, 0, 0, 0]);
   await flushCompletions();
@@ -825,20 +951,41 @@ test("ordinary sync pick copies and maps only with the submitted pick frame", as
   await flushCompletions();
 });
 
-test("the actual WGSL base-255 pack cannot produce the all-255 sentinel", () => {
-  const rendererSource = readFileSync(VOXEL_RENDERER_PATH, "utf8");
-  assert.match(
-    rendererSource,
-    /fn packVoxelIntToVec2\(value: f32\)[\s\S]*?let shifted = value \/ 255\.0;[\s\S]*?vec2<f32>\(floor\(shifted\) \/ 255\.0, fract\(shifted\)\)/,
-  );
+test("the voxel pass's clear is the one id the live decode reads as nothing", async () => {
+  const decode = compileScenePickVoxelDecode();
+  const clearedBytes = await voxelPassNoFragmentBytes();
+  const toBytes = (id) => [
+    Math.floor(id / 16777216) % 256,
+    Math.floor(id / 65536) % 256,
+    Math.floor(id / 256) % 256,
+    id % 256,
+  ];
 
-  // Exhaust the exact supported base-255 integer domain used by the shader.
-  for (let value = 0; value < 255 * 255; value++) {
-    const shifted = Math.fround(value / 255);
-    const high = Math.round(Math.fround(Math.floor(shifted) / 255) * 255);
-    const low = Math.round((shifted - Math.floor(shifted)) * 255);
-    assert.ok(high >= 0 && high <= 254);
-    assert.ok(low >= 0 && low <= 254);
-    assert.notDeepEqual([high, low, high, low], [255, 255, 255, 255]);
+  // The sentinel is outside the domain of samples: every other id decodes to
+  // the tile and sample it was built from, so no written sample can be taken
+  // for the clear and the clear can be taken for no sample. That the shader
+  // never writes the clear's bytes is voxel-pick-id-roundtrip.spec.mjs, which
+  // runs the live WGSL pack function.
+  for (const dims of [
+    { x: 2, y: 3, z: 4 },
+    { x: 64, y: 64, z: 64 },
+  ]) {
+    const samplesPerTile = dims.x * dims.y * dims.z;
+    assert.equal(decode(clearedBytes, dims), undefined);
+    const ids = [4294967295, 2147483648, 16777216, 262145, 262144];
+    for (let id = 1; id <= 70000; id++) {
+      ids.push(id);
+    }
+    for (const id of ids) {
+      const bytes = toBytes(id);
+      assert.notDeepEqual(bytes, clearedBytes);
+      const decoded = decode(bytes, dims);
+      if (
+        decoded === undefined ||
+        decoded.tileIndex * samplesPerTile + decoded.sampleIndex + 1 !== id
+      ) {
+        assert.fail(`id ${id} decoded as ${JSON.stringify(decoded)}`);
+      }
+    }
   }
 });

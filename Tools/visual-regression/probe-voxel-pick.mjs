@@ -19,12 +19,13 @@
 //     input-orientation sample index, identical cross-backend.
 // Off-box pixels (ray misses the volume) return `undefined` on BOTH backends
 // (NS-VOXEL-PICK-FOOTPRINT-SPURIOUS-ROOT — Scene.pickVoxel's ray-vs-OBB gate).
-// In-box EMPTY columns (ray crosses the box but hits no filled voxel) still
-// return `undefined` on WebGL but a spurious root cell on WebGPU: WebGPU's
-// object-pick footprint over-reports and the cleared readback [0,0,0,0] is
-// byte-indistinguishable from a genuine tile-0/sample-0 hit (which the
-// PickingSpec requires to keep returning a cell), so it cannot be gated in the
-// cell path. That residual tracks WebGPU object-pick occupancy accuracy.
+// In-box EMPTY columns (ray crosses the box but hits no filled voxel) return
+// `undefined` on BOTH backends. On WebGL the object pick finds nothing there.
+// WebGPU's object-pick footprint over-reports there, and the cell pass then
+// writes no fragment: the cleared readback [0,0,0,0] is pick id 0, which
+// Scene.pickVoxel decodes as no sample rendered (the root tile's sample 0 is
+// id 1), so the cell path does not turn that footprint into a root cell. The
+// footprint itself tracks WebGPU object-pick occupancy accuracy.
 //
 // WebGPU note: the per-cell pick readback is armed-async
 // (NEW-PICK-METADATA-READBACK), and the public API first performs its own
@@ -306,18 +307,18 @@ const COLOUR_EPSILON = 1e-4;
 /**
  * The clauses over one run's cell: per target, a cell on both backends with
  * the analytic tile, sample and stored colour and a cross-backend match; the
- * empty column's no-throw plus WebGL no-cell; the off-box no-cell on both
- * backends; and zero console or device errors. The reasoning behind the
- * empty-column and off-box clauses is the pre-migration probe's:
+ * empty column's no-throw plus no cell on both backends; the off-box no-cell
+ * on both backends; and zero console or device errors. The reasoning behind
+ * the empty-column and off-box clauses:
  *
  * Empty column: `scene.pickVoxel` first calls `scene.pick`, and the result
  * hinges on whether the OBJECT pick returns the voxel primitive there. On
  * WebGL it does not (empty column = background), so pickVoxel returns no cell.
  * On WebGPU the object-pick footprint currently covers the whole box (a
- * SEPARATE, pre-existing object-pick gap — a cleared readback [0,0,0,0] is
- * indistinguishable from a real tile-0/sample-0 hit on BOTH backends, so this
- * cannot be disambiguated in the cell-pick path). The cell-pick-tail guarantee
- * is only "no throw"; the WebGL result is additionally asserted.
+ * SEPARATE object-pick gap). The cell pass writes no fragment there, and its
+ * cleared readback [0,0,0,0] is pick id 0, which `Scene.pickVoxel` decodes as
+ * no sample rendered, never as the root tile's sample 0 (id 1). So the clause
+ * holds both backends to no cell: a cell from either one fails it.
  *
  * Off-box (NS-VOXEL-PICK-FOOTPRINT-SPURIOUS-ROOT): the pick ray misses the
  * volume entirely. `Scene.pickVoxel` casts the pick ray against the
@@ -379,10 +380,11 @@ export function evaluateVoxelPick(cells) {
         });
       } else {
         const glNone = !glc || !glc.isVoxelCell;
+        const gpNone = !gpc || !gpc.isVoxelCell;
         verdicts.push({
           id: `target/${t.label}/${suffix}`,
-          claim: `[${t.label}] no throw, and WebGL returns no cell (object-pick footprint residual)`,
-          pass: glNone,
+          claim: `[${t.label}] no throw, and BOTH backends return no cell (no sample is drawn in the column)`,
+          pass: glNone && gpNone,
           detail: { webgl: glc, webgpu: gpc },
         });
       }

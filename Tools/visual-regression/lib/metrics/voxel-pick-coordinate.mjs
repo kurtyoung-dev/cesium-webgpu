@@ -10,11 +10,15 @@
  * (`expectedSampleIndex` specialised to a 4 x 4 x 4 tile, and `colorsEq`).
  *
  * THE BYTE LAYOUT. `Picking.pickVoxelCoordinate` reads one pixel of the voxel
- * pick framebuffer: bytes 0-1 carry the tile (megatexture) index and bytes 2-3
- * the sample index, each as `255 * high + low` — the base the probes decoded
- * with, kept exactly. A cleared pixel `[0, 0, 0, 0]` is byte-indistinguishable
- * from tile 0 / sample 0, which is why the probes treat "cleared" as its own
- * predicate rather than decoding it.
+ * pick framebuffer: one 32-bit id, most significant byte first, equal to
+ * `tile * samplesPerTile + sample + 1`, where `samplesPerTile` is the product
+ * of the tile's input dimensions — the arithmetic of `Scene.pickVoxel`. Id 0,
+ * the cleared pixel `[0, 0, 0, 0]`, means no voxel sample was rendered there;
+ * the root tile's sample 0 is id 1. The id cannot be split without the tile's
+ * sample count, so every decode takes the picked tile's own dimensions. The
+ * tile index is the megatexture index on WebGL and the atlas slot on WebGPU:
+ * two backends that pick the same sample of a refined tile agree on the
+ * decoded sample, not on the bytes.
  *
  * THE CELL FRAME. The sample index addresses the metadata in its INPUT
  * orientation (glTF Y-up for these assets): a Z-up shape-frame cell
@@ -25,7 +29,38 @@
  */
 
 /**
- * Whether a readback is the cleared pixel `[0, 0, 0, 0]`.
+ * The 32-bit pick id of a readback: its four bytes, most significant first.
+ *
+ * @param {number[]} bytes The four readback bytes.
+ * @returns {number}
+ */
+export function voxelPickId(bytes) {
+  return bytes[0] * 16777216 + bytes[1] * 65536 + bytes[2] * 256 + bytes[3];
+}
+
+/**
+ * The four readback bytes of a tile's sample: the big-endian bytes of
+ * `tile * samplesPerTile + sample + 1`. The inverse of
+ * `decodeVoxelPickBytes`, for fixtures and specs.
+ *
+ * @param {number} tile Tile index (megatexture index or atlas slot).
+ * @param {number} sample Sample index within the tile.
+ * @param {{x: number, y: number, z: number}} dims Cell dimensions of the tile.
+ * @returns {number[]}
+ */
+export function voxelPickBytes(tile, sample, dims) {
+  const id = tile * (dims.x * dims.y * dims.z) + sample + 1;
+  return [
+    Math.floor(id / 16777216) % 256,
+    Math.floor(id / 65536) % 256,
+    Math.floor(id / 256) % 256,
+    id % 256,
+  ];
+}
+
+/**
+ * Whether a readback is the cleared pixel `[0, 0, 0, 0]`: pick id 0, no voxel
+ * sample rendered.
  *
  * @param {unknown} bytes
  * @returns {boolean}
@@ -56,21 +91,32 @@ export function pickBytesEqual(a, b) {
 }
 
 /**
- * Whether two readbacks carry the same SAMPLE bytes (2 and 3), regardless of
- * their tile bytes.
+ * Whether two readbacks are both real hits that decode to the same SAMPLE of
+ * a tile with these dimensions, regardless of which tile index each carries.
+ * A cleared readback has no sample and never matches.
  *
  * @param {unknown} a
  * @param {unknown} b
+ * @param {{x: number, y: number, z: number}} dims Z-up cell dimensions of the tile.
  * @returns {boolean}
  */
-export function pickSampleBytesEqual(a, b) {
+export function pickSamplesEqual(a, b, dims) {
+  if (
+    !Array.isArray(a) ||
+    !Array.isArray(b) ||
+    a.length !== 4 ||
+    b.length !== 4
+  ) {
+    return false;
+  }
+  const [decodedA, decodedB] = [
+    decodeVoxelPickBytes(a, dims),
+    decodeVoxelPickBytes(b, dims),
+  ];
   return (
-    Array.isArray(a) &&
-    Array.isArray(b) &&
-    a.length === 4 &&
-    b.length === 4 &&
-    a[2] === b[2] &&
-    a[3] === b[3]
+    decodedA !== null &&
+    decodedB !== null &&
+    decodedA.sample === decodedB.sample
   );
 }
 
@@ -87,7 +133,9 @@ export function expectedVoxelSampleIndex(cell, dims) {
 
 /**
  * Decode a readback into its tile index, sample index and Z-up cell, or
- * `null` when there are no bytes.
+ * `null` when there are no bytes or the id is 0 (no voxel sample rendered).
+ * `dims` must be the picked tile's own dimensions: their product is the
+ * sample count that splits the id into tile and sample.
  *
  * @param {number[]|null|undefined} bytes The four readback bytes.
  * @param {{x: number, y: number, z: number}} dims Z-up cell dimensions of the tile.
@@ -97,8 +145,13 @@ export function decodeVoxelPickBytes(bytes, dims) {
   if (!bytes) {
     return null;
   }
-  const tile = 255 * bytes[0] + bytes[1];
-  const sample = 255 * bytes[2] + bytes[3];
+  const id = voxelPickId(bytes);
+  if (id === 0) {
+    return null;
+  }
+  const samplesPerTile = dims.x * dims.y * dims.z;
+  const tile = Math.floor((id - 1) / samplesPerTile);
+  const sample = (id - 1) % samplesPerTile;
   const inputX = dims.x;
   const inputY = dims.z;
   const ix = sample % inputX;

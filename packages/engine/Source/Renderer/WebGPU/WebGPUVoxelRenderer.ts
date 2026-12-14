@@ -1139,22 +1139,35 @@ fn fragmentPickMain(input: VertexOutput) -> VoxelPickFragOutput {
   return out;
 }
 
-// C-R9-VOXEL-CELL-PICK — WebGL VoxelFS.glsl packIntToVec2: base-255 split
-// with the high byte in .x. Scene.pickVoxel decodes the readback bytes as
-// \`255 * high + low\`, so the round-trip recovers the integer exactly for
-// values < 255*255.
-fn packVoxelIntToVec2(value: f32) -> vec2<f32> {
-  let shifted = value / 255.0;
-  return vec2<f32>(floor(shifted) / 255.0, fract(shifted));
+// Packs tileIndex * samplesPerTile + sampleIndex + 1 into four bytes, most
+// significant first, as VoxelFS.glsl packVoxelPickId does. sampleIndex is
+// cell.x + dimensions.x * (cell.y + dimensions.y * cell.z), as VoxelFS.glsl
+// getSampleIndex computes it. 0 is left for "nothing picked"; Scene.pickVoxel
+// decodes the id. The tile index and the cell's components arrive as
+// whole-number floats; every product and sum is taken in unsigned 32-bit
+// integers, as WebGL takes them in int, so the id is exact while it fits 32
+// bits (a 32-bit float would round a sample index above 2^24).
+fn packVoxelPickId(tileIndex: f32, cellX: f32, cellY: f32, cellZ: f32) -> vec4<f32> {
+  let dimX = u32(u.inputDimensions.x);
+  let dimY = u32(u.inputDimensions.y);
+  let dimZ = u32(u.inputDimensions.z);
+  let sampleIndex = u32(cellX) + dimX * (u32(cellY) + dimY * u32(cellZ));
+  let pickId = u32(tileIndex) * (dimX * dimY * dimZ) + sampleIndex + 1u;
+  return vec4<f32>(
+    f32((pickId >> 24u) & 255u),
+    f32((pickId >> 16u) & 255u),
+    f32((pickId >> 8u) & 255u),
+    f32(pickId & 255u),
+  ) / 255.0;
 }
 
-// C-R9-VOXEL-CELL-PICK — per-cell pick entry point (passes.pickVoxel).
+// Per-cell pick entry point (passes.pickVoxel).
 //
 // Mirrors WebGL's Shaders/Voxels/VoxelFS.glsl PICKING_VOXEL branch: march
 // the volume, and at the first sample whose accumulated alpha saturates
-// ALPHA_ACCUM_MAX emit \`vec4(packIntToVec2(megatextureIndex),
-// packIntToVec2(getSampleIndex(...)))\` so Scene.pickVoxel's \`255*R+G\` /
-// \`255*B+A\` decode recovers {tileIndex, sampleIndex} unchanged. Under the
+// ALPHA_ACCUM_MAX emit \`packVoxelPickId(megatextureIndex,
+// getSampleIndex(...))\` so Scene.pickVoxel recovers {tileIndex, sampleIndex}
+// from the one 32-bit id, exact while it fits 32 bits. Under the
 // WebGPU parity march model (default customShader: a sample is opaque when
 // \`s.a > densityThreshold\`, else empty — see the VOXEL_CUSTOM_SHADER_COLOR
 // branch of fragmentMain), the saturating sample is the FIRST density hit.
@@ -1322,12 +1335,7 @@ fn fragmentPickVoxelMain(input: VertexOutput) -> VoxelPickFragOutput {
         vec3<f32>(0.0),
         u.inputDimensions - vec3<f32>(0.5),
       ));
-      let sampleIndex =
-        cell.x + u.inputDimensions.x * (cell.y + u.inputDimensions.y * cell.z);
-      let megatextureId = packVoxelIntToVec2(tileSlot);
-      let sampleId = packVoxelIntToVec2(sampleIndex);
-      out.color =
-        vec4<f32>(megatextureId.x, megatextureId.y, sampleId.x, sampleId.y);
+      out.color = packVoxelPickId(tileSlot, cell.x, cell.y, cell.z);
       return out;
     }
 //>>endif
@@ -1339,12 +1347,7 @@ fn fragmentPickVoxelMain(input: VertexOutput) -> VoxelPickFragOutput {
       vec3<f32>(0.0),
       u.inputDimensions - vec3<f32>(0.5),
     ));
-    let sampleIndex =
-      cell.x + u.inputDimensions.x * (cell.y + u.inputDimensions.y * cell.z);
-    let megatextureId = packVoxelIntToVec2(winnerTileSlot);
-    let sampleId = packVoxelIntToVec2(sampleIndex);
-    out.color =
-      vec4<f32>(megatextureId.x, megatextureId.y, sampleId.x, sampleId.y);
+    out.color = packVoxelPickId(winnerTileSlot, cell.x, cell.y, cell.z);
     return out;
   }
 //>>endif
@@ -3166,9 +3169,9 @@ function updateWebGPUVoxelPrimitive(
     // The per-cell pick descriptor uses the same layout and vertex
     // stage / depth behaviour / single-sample target as the object-pick
     // descriptor above; the fragment entry packs {megatextureIndex,
-    // sampleIndex} per WebGL's VoxelFS.glsl PICKING_VOXEL branch instead of
-    // emitting u.pickColor. With no blending, the packed bytes reach the
-    // pick FBO exactly for Scene.pickVoxel's 255*R+G / 255*B+A decode.
+    // sampleIndex} into one 32-bit id per WebGL's VoxelFS.glsl PICKING_VOXEL
+    // branch instead of emitting u.pickColor. With no blending, the four id
+    // bytes reach the pick FBO exactly for Scene.pickVoxel to decode.
     // This is a plain descriptor object; the pipeline is resolved lazily
     // and only on the real-data path (see attachVoxelCellPickCommand).
     cache.pickVoxelDescriptor = {
@@ -4118,8 +4121,7 @@ function destroyWebGPUVoxelResources(
 
 /**
  * The minimal provider fields that {@link VoxelCell.fromKeyframeNode} reads
- * through the primitive, but that the WebGPU feature-renderer path never copies
- * onto the primitive (initFromProvider is WebGL-only).
+ * through the primitive.
  */
 interface VoxelPickProviderLike {
   dimensions?: Cartesian3;
@@ -4129,10 +4131,10 @@ interface VoxelPickProviderLike {
 
 /**
  * Copies the provider-derived fields VoxelCell reads (`dimensions`,
- * `_paddingBefore`, `_paddingAfter`) onto the primitive. On the
- * WebGL path these are set by `initFromProvider`; the WebGPU feature-renderer
- * path skips it, leaving them at their zero-Cartesian constructor defaults.
- * Idempotent — mirrors `initFromProvider`'s provider-field copy exactly.
+ * `_paddingBefore`, `_paddingAfter`) onto the primitive. VoxelPrimitive.update
+ * sets them, and the input dimensions, before this renderer runs; this copy
+ * keeps a resolve that arrives without that update reading the provider's
+ * values. Idempotent.
  */
 function ensureVoxelPickPrimitiveFields(
   primitive: CesiumObjectWithWebGPUCache,

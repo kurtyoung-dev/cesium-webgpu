@@ -514,8 +514,8 @@ export function executePickPass(
 
   // An empty/cull-only pick still owns a result: no hit. The attachment is
   // persistent, so returning without a render pass would leave the previous
-  // object's ID in place; for pickVoxel it would also bypass the all-255
-  // no-fragment sentinel and reinterpret those stale bytes as a cell. Clear
+  // object's ID in place; for pickVoxel it would also bypass the voxel pass's
+  // clear to zero, the "no sample" id, and read those stale bytes as a cell. Clear
   // once even when PVS produced no frustum, on the same mini-frame encoder
   // that the readback copies after this function returns.
   if (numFrustums === 0) {

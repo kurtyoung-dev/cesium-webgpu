@@ -405,6 +405,15 @@ Counted on the landing tree against Batch 1716 with `wc -l`: of the source files
 | `Scene/CloudCollection.js` | 1,023 → 851 | yes |
 | `Renderer/WebGPU/WebGPUAmbientOcclusionEffect.ts` | 1,003 → 976 | yes |
 
+### 7.4 Oversize files changed functionally without a decomposition (seat calls, for the maintainer's review)
+
+The rule above says a functional change to an oversize file should decompose it. Each row here is a batch that did not, with the reason; the decomposition stays owed.
+
+| File | Lines, before → after | Batch | Why it was not decomposed there |
+|---|---|---|---|
+| `Renderer/WebGPU/WebGPUVoxelRenderer.ts` | 4,363 → 4,365 | 1723 | A regression repair of the voxel pick id: one WGSL function and its two call sites. The renderer's decomposition is a lane of its own. |
+| `Renderer/WebGPU/WebGPUPickFramebuffer.ts` | 2,379 → 2,381 | 1723 | The same repair: the value of one clear constant and its comment. |
+
 ## Cloud march recipe composition
 
 The cloud renderer delegates its shader-word composition (morphology, baked noise, preview lighting, geographic wind, regional weather overrides, and the exact primary-reuse and selected recipes in both define words) to `cloudMarchDefines` and `cloudMarchDefinesExt` in `WebGPUCloudMarchRecipe.ts` (226 lines, 286 after Wave 10); `WebGPUCloudMarchFeatures.ts` keeps the feature fields and their define bits (115 lines at `b2e774dd7b`, 149 before Wave 7D, 202 after Wave 10). The renderer retains resource preparation, pipeline publication and draw ownership.

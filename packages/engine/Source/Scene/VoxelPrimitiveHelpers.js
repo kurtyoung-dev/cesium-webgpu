@@ -112,6 +112,46 @@ export function initializeShape(primitive, provider) {
 }
 
 /**
+ * Set the primitive's dimensions, paddings and input dimensions from the voxel
+ * provider. The input dimensions are the padded dimensions in the order of the
+ * provider's metadata, so y and z are exchanged when that order is Y-up. Voxel
+ * picking divides a pick id by their product to find the tile and the sample.
+ * @param {VoxelPrimitive} primitive
+ * @param {VoxelProvider} provider
+ * @private
+ */
+export function setProviderDimensions(primitive, provider) {
+  primitive._dimensions = Cartesian3.clone(
+    provider.dimensions,
+    primitive._dimensions,
+  );
+  primitive._paddingBefore = Cartesian3.clone(
+    provider.paddingBefore ?? Cartesian3.ZERO,
+    primitive._paddingBefore,
+  );
+  primitive._paddingAfter = Cartesian3.clone(
+    provider.paddingAfter ?? Cartesian3.ZERO,
+    primitive._paddingAfter,
+  );
+  primitive._inputDimensions = Cartesian3.add(
+    primitive._dimensions,
+    primitive._paddingBefore,
+    primitive._inputDimensions,
+  );
+  primitive._inputDimensions = Cartesian3.add(
+    primitive._inputDimensions,
+    primitive._paddingAfter,
+    primitive._inputDimensions,
+  );
+
+  if (provider.metadataOrder === VoxelMetadataOrder.Y_UP) {
+    const inputDimensionsY = primitive._inputDimensions.y;
+    primitive._inputDimensions.y = primitive._inputDimensions.z;
+    primitive._inputDimensions.z = inputDimensionsY;
+  }
+}
+
+/**
  * Initialize primitive properties that are derived from the voxel provider.
  * @param {VoxelPrimitive} primitive
  * @param {VoxelProvider} provider
@@ -148,46 +188,19 @@ export function initFromProvider(primitive, provider, context) {
   }
 
   // Set uniforms that come from the provider
-  primitive._dimensions = Cartesian3.clone(
-    provider.dimensions,
-    primitive._dimensions,
-  );
+  setProviderDimensions(primitive, provider);
   uniforms.dimensions = Cartesian3.clone(
     primitive._dimensions,
     uniforms.dimensions,
-  );
-  primitive._paddingBefore = Cartesian3.clone(
-    provider.paddingBefore ?? Cartesian3.ZERO,
-    primitive._paddingBefore,
   );
   uniforms.paddingBefore = Cartesian3.clone(
     primitive._paddingBefore,
     uniforms.paddingBefore,
   );
-  primitive._paddingAfter = Cartesian3.clone(
-    provider.paddingAfter ?? Cartesian3.ZERO,
-    primitive._paddingAfter,
-  );
   uniforms.paddingAfter = Cartesian3.clone(
     primitive._paddingAfter,
     uniforms.paddingAfter,
   );
-  primitive._inputDimensions = Cartesian3.add(
-    primitive._dimensions,
-    primitive._paddingBefore,
-    primitive._inputDimensions,
-  );
-  primitive._inputDimensions = Cartesian3.add(
-    primitive._inputDimensions,
-    primitive._paddingAfter,
-    primitive._inputDimensions,
-  );
-
-  if (provider.metadataOrder === VoxelMetadataOrder.Y_UP) {
-    const inputDimensionsY = primitive._inputDimensions.y;
-    primitive._inputDimensions.y = primitive._inputDimensions.z;
-    primitive._inputDimensions.z = inputDimensionsY;
-  }
   uniforms.inputDimensions = Cartesian3.clone(
     primitive._inputDimensions,
     uniforms.inputDimensions,

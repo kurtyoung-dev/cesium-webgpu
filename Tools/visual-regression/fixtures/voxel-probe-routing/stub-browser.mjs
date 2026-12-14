@@ -23,7 +23,10 @@ import {
 } from "../../../lib/lane-tmp.mjs";
 import { encodeRgbaPng } from "../../../lib/png-rgba.mjs";
 import { expectedC1113VoxelPickPipelineName } from "../../lib/c11-13-voxel-pick-pipeline-name.mjs";
-import { expectedVoxelSampleIndex } from "../../lib/metrics/voxel-pick-coordinate.mjs";
+import {
+  expectedVoxelSampleIndex,
+  voxelPickBytes,
+} from "../../lib/metrics/voxel-pick-coordinate.mjs";
 import { runProbe } from "../../lib/probe-runtime.mjs";
 import { descriptor as cellPick } from "../../probe-voxel-cell-pick.mjs";
 import { descriptor as cylinder } from "../../probe-voxel-cylinder.mjs";
@@ -36,6 +39,7 @@ import { descriptor as pickLogDepth } from "../../probe-voxel-pick-logdepth.mjs"
 import { descriptor as pick } from "../../probe-voxel-pick.mjs";
 import { descriptor as refinedPick } from "../../probe-voxel-refined-pick.mjs";
 import { descriptor as userCustomShader } from "../../probe-voxel-user-customshader.mjs";
+import { TILE as L4_TILE } from "../voxel-octree-l4.mjs";
 
 const R = 6378137.0;
 const W = 256;
@@ -110,13 +114,11 @@ const BLACK = frame();
 // Pick fixtures
 // ---------------------------------------------------------------------------
 
-const readback = (tile, sample) => [
-  Math.floor(tile / 255),
-  tile % 255,
-  Math.floor(sample / 255),
-  sample % 255,
-];
+// A readback is one big-endian pick id, tile * samplesPerTile + sample + 1,
+// so each fixture is built from the dimensions of the tile it is picked in.
+const readback = voxelPickBytes;
 const CLEARED = [0, 0, 0, 0];
+const L4_TILE_DIMS = { x: L4_TILE, y: L4_TILE, z: L4_TILE };
 
 function staircaseColour(cell) {
   return [0.35 + 0.65 * cell.x, 0.15 + 0.28 * cell.y, 0.2 + 0.4 * cell.z, 1];
@@ -202,7 +204,7 @@ function cellPickAnswer(arg, page, state) {
       ...base,
       picks: targets.map((t) => ({
         bytes: t.cell
-          ? readback(0, expectedVoxelSampleIndex(t.cell, arg.dims))
+          ? readback(0, expectedVoxelSampleIndex(t.cell, arg.dims), arg.dims)
           : CLEARED,
       })),
     };
@@ -224,7 +226,7 @@ function cellPickAnswer(arg, page, state) {
         }
         const slot = 1 + t.expOctant.x + 2 * t.expOctant.y + 4 * t.expOctant.z;
         const sample = expectedVoxelSampleIndex(t.localCell, tile4);
-        return { bytes: readback(webgpu ? slot : 40, sample) };
+        return { bytes: readback(webgpu ? slot : 40, sample, tile4) };
       }),
     };
   }
@@ -234,7 +236,7 @@ function cellPickAnswer(arg, page, state) {
     const index = t.expTile.x + 8 * t.expTile.y + 64 * t.expTile.z;
     const slot = state.corruptL3Slot ? 10 : 73 + index;
     l3Slots[index] = 73 + index;
-    return { bytes: readback(webgpu ? slot : 200, 3) };
+    return { bytes: readback(webgpu ? slot : 200, 3, L4_TILE_DIMS) };
   });
   return {
     ...base,

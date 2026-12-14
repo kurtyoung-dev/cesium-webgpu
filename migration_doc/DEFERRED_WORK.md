@@ -41412,7 +41412,7 @@ sitting has compared its picture with WebGL's.
 - **Closes when:** the comments give the constant's value, the helper passes the view's offset and length, and the
   extractor's comment names the format the builder gives.
 
-### UPSTREAM-1148-VOXEL-PICK-ID — on WebGPU `Scene.pickVoxel` decodes the voxel renderer's pick bytes with a formula the renderer does not write, so it returns a neighbouring cell, another tile's cell, or nothing — **OPEN** (engine, WebGPU voxel renderer; a regression since the 1.148.1 merge; read from source, not yet run)
+### UPSTREAM-1148-VOXEL-PICK-ID — on WebGPU `Scene.pickVoxel` decodes the voxel renderer's pick bytes with a formula the renderer does not write, so it returns a neighbouring cell, another tile's cell, or nothing — **CLOSED (Batch 1723; two cases of its condition are met in Node only, row `VOXEL-PICK-ID-RIG-COVERAGE`)** (engine, WebGPU voxel renderer; a regression since the 1.148.1 merge)
 
 - WebGL writes one 32-bit id, `tileIndex * samplesPerTile + sampleIndex + 1`, most significant byte first, with 0
   for "nothing": `Shaders/Voxels/VoxelFS.glsl:91-99` and `:264`.
@@ -41430,6 +41430,77 @@ sitting has compared its picture with WebGL's.
 - **Closes when:** on WebGPU `Scene.pickVoxel` returns the cell under the cursor, the same cell as WebGL, for the
   root tile's first sample, for a sample index above 65,280 and for a refined tile, and returns `undefined` where no
   voxel sample is drawn; the cell-pick probe holds byte equality with WebGL again.
+
+- **Closed by Batch 1723.** The WebGPU pick entry writes the one id WebGL writes (`packVoxelPickId` in
+  `Renderer/WebGPU/WebGPUVoxelRenderer.ts`, which builds the sample index and the id in unsigned 32-bit integers, as
+  WebGL builds them in `int`), its pass clears to zero, the id that means no sample (`WebGPUPickFramebuffer.ts`), and
+  the primitive carries the provider's padded dimensions on the feature-renderer path before the decoder divides by
+  them (`setProviderDimensions` in `Scene/VoxelPrimitiveHelpers.js`, called from `VoxelPrimitive.update`); without
+  the last of these `Scene.pickVoxel` returned `undefined` at every WebGPU target.
+- **Measured on Edge, 2026-12-13, on index tree `0605afac5d`** (this batch's engine, Tools and spec bytes; the landed
+  tree differs from it in `migration_doc/` files only). Three probes, one run each, each `PROBE VERDICT: PASS`,
+  exit 0; reports under the worker archive, `landing-1213/edge-1723/voxel-b/`:
+  - `probe-voxel-cell-pick.mjs`: at the ROOT tile the four readback bytes equal WebGL's and decode to the analytic
+    cell (Part A, four targets: samples 19, 15, 11, 2; Part C, the custom-shader variant, four targets: samples 18,
+    14, 23, 3). On a level-1 octree (Part B, four targets) and a level-3 octree (Part D, four targets) the DECODED
+    sample is equal on both renderers and both tiles resolve to the same spatial tile. The bytes themselves are equal
+    at two of the level-1 targets and differ at the other two and at all four level-3 targets, because the tile
+    index is not the same number on the two renderers there (row `VOXEL-CELL-TILE-INDEX-BY-RENDERER`). Empty and
+    off-box targets read cleared on both renderers.
+  - `probe-voxel-pick.mjs`: `Scene.pickVoxel` returns the analytic cell, tile 0, the same sample and the same stored
+    colour on both renderers at four filled targets, and no cell on either renderer in an empty column of the box
+    and off the box.
+  - `probe-voxel-refined-pick.mjs`: at four targets on a refined tile both renderers return the same octant, local
+    cell, sample and stored colour; the `tileIndex` they report is 2 on both at two targets, and 4 on WebGL and 8 on
+    WebGPU at the other two (same row as above).
+- **Measured in Node only, not drawn in a browser:** the root tile's sample 0, sample indices either side of 65,280,
+  and sample indices above 16,777,216 (`Tools/visual-regression/voxel-pick-id-roundtrip.spec.mjs` executes the
+  shipped pack function against the shipped decoder). No rig draws those cases: row `VOXEL-PICK-ID-RIG-COVERAGE`.
+- **How the condition above is met:** "the same cell as WebGL" for a refined tile and for root samples other than
+  0, and `undefined` where no sample is drawn: on Edge. The root tile's first sample and a sample index above
+  65,280: in Node only. "Byte equality with WebGL again": at the root tile, which is where the cell-pick probe
+  asserts bytes; on a refined tile the probe asserts decoded samples, and byte equality did not hold there before
+  the defect either.
+
+### VOXEL-PICK-DIMENSIONS-TWO-COMPUTATIONS — the WebGPU voxel pick multiplies by input dimensions the upload computes and divides by input dimensions the primitive computes — **OPEN** (engine, WebGPU voxel renderer; found in the review of Batch 1723)
+
+- The pick fragment packs `tileIndex * samplesPerTile + sampleIndex + 1` with the uniform the renderer fills from
+  the upload's sample convention, built once at the root upload as `max(1, floor(dimensions + paddingBefore +
+  paddingAfter))` with the Y-up exchange: `Renderer/WebGPU/WebGPUVoxelDataUpload.ts:672-691`.
+- `Scene.pickVoxel` splits the id by the primitive's `inputDimensions`, the plain sum with the same exchange, set
+  again on every update: `setProviderDimensions` in `Scene/VoxelPrimitiveHelpers.js`, read at `Scene/Scene.js:5077`.
+- For whole-number dimensions of at least 1, which is what a provider gives, the two agree, and
+  `Tools/visual-regression/voxel-pick-id-roundtrip.spec.mjs` executes both and requires them equal (every padding
+  term, the Y-up exchange, a one-cell tile). They differ for a fractional dimension, for a zero dimension, and on
+  WebGPU alone when a provider's dimensions change after the root upload: the primitive follows, the uniform does
+  not.
+- **Closes when:** one computation feeds both sides on WebGPU (the upload's convention reads the primitive's input
+  dimensions, or the reverse), and a spec changes a provider's dimensions after the first upload and requires a pick
+  to decode to the cell that was drawn.
+
+### VOXEL-CELL-TILE-INDEX-BY-RENDERER — `VoxelCell.tileIndex` of a refined tile can be a different number on WebGL and on WebGPU — **OPEN** (engine, parity; predates Batch 1723, measured in it)
+
+- `VoxelCell.tileIndex` is a public, read-only value. On WebGL it is the tile's index in the megatexture; on WebGPU
+  it is the tile's slot in the renderer's atlas. Both are 0 for the root tile.
+- Measured on Edge, 2026-12-13 (`landing-1213/edge-1723/voxel-b/`): `probe-voxel-refined-pick.mjs` reports
+  `tileIndex` 2 on both renderers at two targets, and 4 on WebGL and 8 on WebGPU at the other two; the cell-pick
+  probe's readback bytes differ at two of four level-1 targets and at all four level-3 targets for the same reason
+  (the tile is folded into the one id). The cell each renderer returns is the same spatial tile, sample and values.
+- **Closes when:** either the two renderers report the same index for the same spatial tile, or the property's
+  documentation says the index is renderer-specific and names what identifies a tile across renderers.
+
+### VOXEL-PICK-ID-RIG-COVERAGE — no voxel rig draws the root tile's sample 0, a tile with more than 65,280 samples, or one with more than 16,777,216 — **OPEN** (probe kit; from the review of Batch 1723)
+
+- The three voxel pick probes measure root samples 19, 15, 11, 2 (and 18, 14, 23, 3 inverted) and refined samples
+  51 and 15 at level 1 and 3 and 5 at level 3. The cases the pick-id repair is about at the edges of the layout are
+  executed in Node only (`voxel-pick-id-roundtrip.spec.mjs`): sample 0, which the old layout decoded as nothing;
+  indices past 65,280, the most a base-255 pair carried; indices past 2^24, which a 32-bit float cannot hold.
+- The probes' reports carry `gpuAdapters: adapter null, reason "not read"`: the adapter that wrote the WebGPU bytes
+  is not recorded, and each probe ran once.
+- **Closes when:** a rig (data, `rigs/*.mjs`) holds a tile whose first-hit cell at one target is sample 0 and a tile
+  with more than 65,280 samples, the probes read them on both renderers in more than one run, and the report records
+  the adapter. A tile with more than 16,777,216 samples is not asked of a rig (seat call): the smallest such tile
+  here, 512 x 512 x 128, is 33.5 million samples, and that case stays the Node spec's.
 
 ### UPSTREAM-1148-DRAPED-VECTOR-WIDTH-AND-OVER — draped vector lines and fills on WebGPU keep the previous width rule and the previous composite, on the globe and on models — **OPEN** (engine, WGSL; read from source at the merge tip, not run)
 
@@ -41674,12 +41745,12 @@ sitting has compared its picture with WebGL's.
 - **Closes when:** the key finds its base by itself (the newest upstream merge's first parent) or says that it has
   nothing to check and exits 0.
 
-### GLOBE-DEFAULT-VARIANT-MOVED-IN-1718 — Batch 1718 edited the default variants of the globe's WGSL, so the digest pins that hold them to an earlier commit are red — **OPEN** (engine shader and its spec; the pins were not moved)
+### GLOBE-DEFAULT-VARIANT-MOVED-IN-1718 — Batch 1718 edited the default variants of the globe's WGSL, so the digest pins that held them to an earlier commit were red — **CLOSED** (Batch 1723: every difference is attributed to Batch 1718, and the pins are frozen again at Batch 1722; the freeze is a seat call that waits for the maintainer's review)
 
-- `Tools/visual-regression/globe-terrain-default-variant-identity.spec.mjs` holds the sha256 of each of the 32
+- `Tools/visual-regression/globe-terrain-default-variant-identity.spec.mjs` held the sha256 of each of the 32
   default variants of `Shaders/WebGPU/Globe/GlobeTerrain.wgsl` as commit `a999954e2b` preprocessed them
-  (`BASE_COMMIT` at `:88`, `BASE_VARIANT_SHA256` at `:397`, `BASE_PARITY_CUT_SHA256` at `:434`), under an allow-list
-  of named hunks. Its tests 1, 2, 10 and 13 are red: all 32 variants differ from the tables.
+  (`BASE_COMMIT`, `BASE_VARIANT_SHA256`, `BASE_PARITY_CUT_SHA256`), under an allow-list of named hunks. On Batch 1722
+  its tests 1, 2, 10 and 13 were red: all 32 variants differed from the tables.
 - The edits each bring the WGSL to what `Shaders/GlobeFS.glsl` does. Ground atmosphere is marched per vertex while
   the tile is inside fog (`GlobeTerrain.wgsl:1938`, read at `:10641`), which is WebGL's path when
   `PER_FRAGMENT_GROUND_ATMOSPHERE` is unset (`GlobeFS.glsl:1575`). The draped ground-atmosphere colour is saturated
@@ -41692,16 +41763,22 @@ sitting has compared its picture with WebGL's.
   ground differ: `E-G` 333 pixels, `E-G-night` 391, `E-ID-fog` control 402 and `E-H` 2,517 (0.2 % of its frame); at
   most 47 of them by more than two levels and at most 15 by more than eight, those on the horizon's rows. `E-H` has
   both renderers: against WebGL the two trees are equally far (a mean 0.267 levels a channel each).
-- Not attributed: the same cells read 0 pixels in the sitting of 2026-12-06, on the tree before the 1.148.1 merge,
-  so the differences are these edits or the merge. `LANDED-PIXELS-1721-AGAINST-1716` carries the sitting that
-  separates them.
+- Attributed on 2026-12-13 by one sitting each of Batch 1717 and Batch 1718, read beside Batch 1716 and Batch 1721.
+  Batch 1717, the 1.148.1 merge, draws all 20 WebGPU images of the landing cells pixel-identical to Batch 1716, so
+  every difference above arrives with Batch 1718. Batch 1721 draws `E-H` and the `E-ID-fog` control exactly as Batch
+  1718 does (0 pixels); in `E-G` and `E-G-night` it differs from Batch 1718 by one patch of 677 pixels that Batch
+  1718 alone drew brighter.
+- The source agrees: the preprocessed default variant moved in Batch 1718 only (25 hunks; 43 code lines removed, 85
+  added). From Batch 1718 to Batch 1721 its comments changed and no code line; from Batch 1721 to Batch 1722,
+  nothing.
+- Batch 1723 froze both tables again at `cfdba88562` (Batch 1722) and recorded the reason in the spec's header; the
+  spec's test 3 derives both tables from that commit. The spec's 19 tests pass. The edits stay without a switch.
 
-- **Closes when:** the ground cells' differences are attributed, and then either the tables are frozen again at a
-  named commit with the reason recorded beside `BASE_COMMIT` (the spec's test 3 derives the tables from that commit
-  again), or the edits sit behind a switch that is off. A new freeze moves a pin: it is recorded as the seat's call
-  for the maintainer's review.
+- **Closed by:** the attribution and the new freeze. The freeze moved a pin without a ruling: it is the seat's call
+  and is listed for the maintainer's review. Evidence: the worker archive, `landing-1213/edge-1721/attrib-1717` and
+  `attrib-1718` (`attribution.txt` in each).
 
-### LANDED-PIXELS-1721-AGAINST-1716 — what Batch 1721 draws differently from Batch 1716 on the kit's landing cells, and which differences have no cause named yet — **OPEN** (measured in Edge 2026-12-13, 34 arms, two runs a tree; no regression found)
+### LANDED-PIXELS-1721-AGAINST-1716 — what Batch 1721 draws differently from Batch 1716 on the kit's landing cells, and which differences have no cause named yet — **OPEN** (measured in Edge 2026-12-13, 34 arms, two runs a tree; no regression found; each difference now has its batch and the `E-D-HDR` change its line; the base tree's WebGL pages stay open)
 
 - WebGPU, identical (0 pixels): `E-D`, `E-O`, `E-ID-2d`, `E-ID-cv`, the control page of `E-ID-cumulus`.
 - WebGPU, corrections toward WebGL. `E-D-HDR`: 187,837 pixels, the globe's disc; Batch 1716's frame is a mean 3.37
@@ -41709,14 +41786,16 @@ sitting has compared its picture with WebGL's.
   subject, 28,805 pixels, and `E-ID-cumulus` subject, 17,966, are the two colour corrections the sitting of
   2026-12-06 measured (28,726 and 17,966 then); on the cumulus page the newer frame is the closer to WebGL on 14,184
   of the changed pixels.
-- WebGPU, small and unattributed: the ground cells of `GLOBE-DEFAULT-VARIANT-MOVED-IN-1718`, `E-ID-fog` subject 914
-  pixels and `E-ID-model` control 103, nearly all by one level; and by one or two levels only, `E-F` 8 pixels,
-  `E-M-water` 10, and the same 8 pixels on the four pages of `E-ID-tileset` and `E-ID-classification`.
+- WebGPU, small: the ground cells of `GLOBE-DEFAULT-VARIANT-MOVED-IN-1718`, `E-ID-fog` subject 914 pixels and
+  `E-ID-model` control 103, nearly all by one level; and by one or two levels only, `E-F` 8 pixels, `E-M-water` 10,
+  and the same 8 pixels on the four pages of `E-ID-tileset` and `E-ID-classification`. None of them is the merge's:
+  Batch 1717 draws all 20 WebGPU images pixel-identical to Batch 1716.
 - WebGL, read against the Batch 1716 captures banked on 2026-12-06 (the WebGPU captures of that day equal this
   sitting's on every repeatable cell): seven arms identical, `E-D` and `E-H` inside their run-to-run floors, and
   the tileset of `E-ID-tileset` and `E-ID-classification` moved by a mean 1.6 levels (at most 11) over 39,084 to
   39,278 pixels, toward the WebGPU frame: the pixels more than eight levels from it fell from 36,436 to 818. The WebGL
-  change came with the 1.148.1 merge; which upstream change it is was not looked up.
+  change came with the 1.148.1 merge, measured: Batch 1717 beside the 2026-12-06 captures shows all of it, and Batch
+  1717 beside Batch 1721 shows nothing outside the run-to-run floor. Which upstream change it is was not looked up.
 - `E-OWNMASK-id` is not repeatable on either tree or renderer and carries no verdict.
 - One of the five WebGL captures of `E-D` on Batch 1721 differs from the other four by one level over 8,300 pixels;
   the other four agree with each other and with Batch 1716 inside 510.
@@ -41724,29 +41803,51 @@ sitting has compared its picture with WebGL's.
   no root `Source/` output, its pages load no widget stylesheet, and the WebGL canvas of every cell is 300 by 150
   there. The kit reports the 13 WebGL arms as a size mismatch and fails the request census of every page for the
   requests the base never makes. Every start-up time was read under load and is unjudged.
-- The cause of the `E-D-HDR` change is not located: the tone-map shader and the post-process chain changed in
-  Batch 1718 and in Batch 1721, and the default tone mapper is the same on both trees.
+- The `E-D-HDR` change has its line. Batch 1718 saturates the draped ground-atmosphere colour by 1.6 under HDR
+  (`GlobeTerrain.wgsl:10843`), as `GlobeFS.glsl:1649` does. With that one line put back to Batch 1716's on the tip,
+  `E-D-HDR` is pixel-identical to Batch 1716 (0 pixels) and 187,837 pixels from Batch 1721, and `E-D` does not move.
+- By batch, from one sitting each of Batch 1717 and Batch 1718 (2026-12-13). The merge changed no WebGPU pixel.
+  Batch 1718 made the `E-D-HDR`, ground-cell, fog-control and model differences, and two more that Batch 1721 took
+  back: the `E-ID-fog` subject over 586,478 pixels and a 677-pixel patch in `E-G` and `E-G-night`. Batch 1721 itself
+  moved the `E-ID-model` subject by about one level over 23,153 pixels and `E-D-HDR` by one level over 687. The
+  cumulus subject, `E-F`, `E-M-water` and the 8 tileset pixels arrive between Batch 1717 and Batch 1721 and were not
+  split further.
 
-- **Closes when:** one sitting of Batch 1717 alone, beside Batch 1716 and Batch 1721, says for each difference
-  above whether the merge or the later batches made it, the `E-D-HDR` change has its line named, and the base tree
-  of a landing sitting is built so that its WebGL pages lay out (`KIT-OLD-BUILDS-DRAW-NO-ION-PAGE`).
+- **Closes when:** the base tree of a landing sitting is built so that its WebGL pages lay out
+  (`KIT-OLD-BUILDS-DRAW-NO-ION-PAGE`), and the upstream change behind the WebGL tileset shift is named. Done on
+  2026-12-13: the sitting of Batch 1717 alone, the batch of each difference and the line of the `E-D-HDR` change
+  (the worker archive, `landing-1213/edge-1721/attrib-1717`, `attrib-1718` and `mutant-hdr-saturation`).
 
-### KARMA-SNAP-MULTIFRUSTUM-LOG-DEPTH-RED — the browser suite's log-depth snap test reads one frustum where it expects more than one — **OPEN** (tests, WebGL snap; red on Batch 1721 in the plain run and in the `--webgpu` run; its first red batch is not established)
+### KARMA-SNAP-MULTIFRUSTUM-LOG-DEPTH-RED — the browser suite's log-depth snap test reads one frustum where it expects more than one — **OPEN** (tests, WebGL snap; red on Batch 1717, the 1.148.1 merge, and on every batch since; the frustum count is what the engine's formula gives; what made the test green before is not established)
 
 - `packages/engine/Specs/Scene/WebGLSnapMultifrustumSpec.js:188-226`, "prepares the selected log-depth tree after
   log depth is enabled", puts a snappable box at 50 km and a hidden occluder at 50 m, snaps once, turns
   `scene.logarithmicDepthBuffer` on, renders, shows the occluder and snaps again.
 - The snap is refused by the occluder as the test expects (`:224` passes). The test fails on its last line,
   `expect(scene.numberOfFrustums).toBeGreaterThan(1)` at `:225`: `Expected 1 to be greater than 1`.
-- The two frustum-ratio defaults are the ones Batch 1716 had (`Scene/Scene.js:712`, `:725`). The 1.148.1 merge
-  changed only the imports of `Scene/View.js` and of the spec; the batches after it added a reverse-Z branch to the
-  frustum split in `Scene/View.js`. Which of them changed the count was not read through.
+- Dated, 2026-12-13: the suite alone on Batch 1717 fails the same way (`Executed 3 of 19138 (1 FAILED)`), so the
+  batches after the merge, and the reverse-Z branch they added to the frustum split in `Scene/View.js`, are cleared.
+  The test passed in the full runs of 2026-09-26. No reading between the two exists: a tree from before the merge
+  does not build its specs with the module tree the merge installed (`draco3d` 1.5.9 asks for `node:fs`), and every
+  module tree on the machine is that one.
+- Measured on Batch 1722 with the inputs of the frustum split recorded: in the snap pass after log depth is turned
+  on, log depth is on, the near plane is 32.68 m, the far plane 67,993.7 m and the ratio
+  `scene.logarithmicDepthFarToNearRatio`, 1e9. `ceil(log(far / near) / log(ratio))` is then 1. With the linear ratio,
+  1000, the same planes give 2, which is what the suite's first test reads.
+- The formula and both ratio defaults are the ones Batch 819 landed the test with (`Scene/View.js:579-606` there,
+  `:590-617` at Batch 1716, `:608-646` at Batch 1722). The merge changed no line under `Scene/` or `Renderer/` that
+  names log depth, frag depth or a frustum ratio; its changes to `Scene/View.js`, `Scene/Snapping.js` and the spec
+  are imports. So the last expectation can hold only if the snap pass runs without log depth, or if the test's body
+  is skipped by its `colorBufferFloat` guard (`:189`). Which of the two the green runs were is not established.
 - The eight `Scene/Pick` failures and the `Model` debugWireframe failure that the same runs report have their own
   rows (`NEW-KARMA-SCENE-PICK-EIGHT-RED-ON-MAIN`, `NEW-KARMA-SCENE-MODEL-TWO-SPECS-RED-ON-MAIN`).
 
-- **Closes when:** a run of the suite on Batch 1717 alone says whether the merge or a later batch made it red, the
-  line that changed the frustum count is named, and the test is green by a repair of that line or by an expectation
-  that follows the engine with the reason recorded.
+- **Closes when:** a run of the suite on Batch 1716 with that batch's own module tree (`npm ci` from its lock file,
+  in a tree the seat owns) says whether the test was green just before the merge; if it was, the change that put the
+  snap pass under log depth is named; and the test is green by a repair of that change or by a scene that needs two
+  frustums under log depth (a smaller `logarithmicDepthFarToNearRatio` in the test), with the reason recorded. The
+  expectation is not relaxed before the first of these is read. Evidence: the worker archive,
+  `landing-1213/edge-1721/karma-at-snap` and `snap-print-b`.
 
 ### KIT-SWITCH-PAIRS-TWO-SHOW-NOTHING — two of the kit's switch pairs draw the same picture off and on, because their page gives the switch nothing to act on — **OPEN** (tools, probe kit; measured in Edge 2026-12-13 on Batch 1721)
 

@@ -24,6 +24,7 @@ import { resolveFeatureRendererReadiness } from "../Renderer/GraphicsContext.js"
 import {
   initializeShape,
   initFromProvider,
+  setProviderDimensions,
   checkTransformAndBounds,
   updateVerticalExaggeration,
   updateShapeAndTransforms,
@@ -485,6 +486,9 @@ class VoxelPrimitive {
     const fr = readiness.kind === "ready" ? readiness.renderer : undefined;
     if (fr) {
       this._featureRenderer = fr;
+      // Picking and VoxelCell read the provider's dimensions from the
+      // primitive, so they are set before the renderer runs.
+      setProviderDimensions(this, this._provider);
       fr.update(this, frameState);
       // Renderer-module readiness and primitive readiness are different: the
       // lazy module can be loaded while this primitive is still decoding its

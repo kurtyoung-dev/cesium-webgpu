@@ -68,6 +68,7 @@ import { VOXEL_PAGE_OPEN_BUDGET_MS } from "./lib/voxel-probe-page.mjs";
 import { descriptor as megatexture } from "./probe-voxel-megatexture.mjs";
 import { descriptor as octreeL3plus } from "./probe-voxel-octree-l3plus.mjs";
 import { descriptor as octree } from "./probe-voxel-octree.mjs";
+import { evaluateVoxelPick } from "./probe-voxel-pick.mjs";
 
 // ===========================================================================
 
@@ -447,4 +448,39 @@ test("A12: a page with anything left over the canvas after the widget strip refu
       }
     }
   }
+});
+
+test("A13: the pick probe holds BOTH backends to no cell where a column draws no sample: a root cell from either one turns the clause red", () => {
+  const none = { cell: null, threw: null, stable: false, attempts: 14 };
+  // What a cleared readback decoded as the root tile's first sample would be.
+  const rootCell = {
+    cell: {
+      isVoxelCell: true,
+      tileIndex: 0,
+      sampleIndex: 0,
+      color: [0, 0, 0, 0],
+    },
+    threw: null,
+    stable: true,
+    attempts: 3,
+  };
+  // Every target of the backend answers with the same pick; only the empty
+  // column's clause is read.
+  const backend = (pick) => ({
+    renderer: "stub",
+    picks: new Array(16).fill(pick),
+    offPick: none,
+    consoleErrors: [],
+    deviceErrors: [],
+  });
+  const emptyColumnClause = (webglPick, webgpuPick) => {
+    const verdicts = evaluateVoxelPick([
+      { run: 0, webgl: backend(webglPick), webgpu: backend(webgpuPick) },
+    ]).filter((verdict) => /^target\/.*-empty\/run0$/u.test(verdict.id));
+    assert.equal(verdicts.length, 1, "one empty-column clause");
+    return verdicts[0].pass;
+  };
+  assert.equal(emptyColumnClause(none, none), true, "no cell on either");
+  assert.equal(emptyColumnClause(none, rootCell), false, "a WebGPU root cell");
+  assert.equal(emptyColumnClause(rootCell, none), false, "a WebGL root cell");
 });

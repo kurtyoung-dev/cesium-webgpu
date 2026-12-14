@@ -20,14 +20,14 @@
 //   * Two-level provider (availableLevels=2, per-tile 4×4×4, fine 8×8×8 thin
 //     diagonal fy==fz) at the probe-voxel-octree CLOSE camera so BOTH
 //     backends refine (WebGPU atlasInfo.y >= 1). At on-diagonal fine targets
-//     the SAMPLE bytes are byte-equal WebGL and both backends' decode chains
+//     the decoded SAMPLE equals WebGL's and both backends' decode chains
 //     identify the SAME level-1 SPATIAL TILE + child-local cell.
-//     NOTE on the tile bytes: WebGL's megatextureIndex is assigned in
+//     NOTE on the tile index: WebGL's megatextureIndex is assigned in
 //     priority-queue LOAD order (camera/timing dependent — see
 //     VoxelTraversal.updateKeyframeNodes), and Scene.pickVoxel resolves it
 //     through the primitive's OWN traversal (findKeyframeNode). It is an
-//     opaque backend-internal handle, so cross-backend byte-equality of the
-//     tile bytes is only well-defined for the root/single-tile case (tile 0,
+//     opaque backend-internal handle folded into all four bytes of the pick
+//     id, so cross-backend byte-equality is only well-defined for tile 0 (root,
 //     Parts A/C). Part B therefore resolves WebGL's tile through
 //     `_traversal.findKeyframeNode(tileIndex).spatialNode` (the exact
 //     Scene.pickVoxel decode) and WebGPU's tile through its deterministic
@@ -51,7 +51,7 @@
 //     descend the SAME shared octreeDescend walk the color march uses ALL THE
 //     WAY to level 3: the WebGPU pick tile is an L3 atlas slot (>= 73) whose
 //     l3Slots inverse maps to the SAME level-3 spatial tile WebGL's own
-//     traversal (findKeyframeNode) resolves, with byte-equal SAMPLE bytes
+//     traversal (findKeyframeNode) resolves, with the same decoded SAMPLE
 //     (same child-local cell). This locks the "reach color-march L3" bullet:
 //     the pick is not root-biased and not clamped to L1/L2. Off-diagonal
 //     columns return cleared on both backends.
@@ -66,7 +66,7 @@
 // opens the viewer (its WebGPU gate's device errors replace the in-page
 // `onuncapturederror` hook, same clause); `lib/metrics/voxel-pick-coordinate.mjs`
 // decodes the readbacks. Run: `node server.js --port 8094 --serve-built`.
-import { createVoxelOctreeL4Provider } from "./fixtures/voxel-octree-l4.mjs";
+import * as l4 from "./fixtures/voxel-octree-l4.mjs";
 import {
   exactC1113VoxelPickPipelineName,
   expectedC1113VoxelPickPipelineName,
@@ -78,7 +78,7 @@ import {
   levelOneOctantFromSlot,
   levelThreeTileFromSlot,
   pickBytesEqual as bytesEq,
-  pickSampleBytesEqual,
+  pickSamplesEqual,
 } from "./lib/metrics/voxel-pick-coordinate.mjs";
 import {
   ProbeRefusal,
@@ -178,6 +178,7 @@ const TARGETS_B = partBTargets();
 // (gx=15) lands in the level-3 tile floor(15/2)=7, floor(k/2), floor(k/2). The
 // pick must descend all the way to that level-3 tile.
 const L3_FINE = 16;
+const L4_TILE_DIMS = { x: l4.TILE, y: l4.TILE, z: l4.TILE };
 function partDTargets() {
   const targets = [];
   for (const k of [4, 6, 8, 10]) {
@@ -231,6 +232,7 @@ async function capturePart({
       targetsB,
       targetsD,
       tile,
+      tileSamples,
       fine,
       l3Fine,
       l4Src,
@@ -516,7 +518,8 @@ async function capturePart({
           if (!b || b.length !== 4 || b.every((x) => x === 0)) {
             return null;
           }
-          const tileIndex = 255 * b[0] + b[1];
+          const pickId = b[0] * 16777216 + b[1] * 65536 + b[2] * 256 + b[3];
+          const tileIndex = Math.floor((pickId - 1) / tileSamples);
           try {
             const kn = prim._traversal.findKeyframeNode(tileIndex);
             const sn = kn && kn.spatialNode;
@@ -584,9 +587,11 @@ async function capturePart({
       targetsB: TARGETS_B,
       targetsD: TARGETS_D,
       tile: TILE,
+      // Samples in one tile of this part's provider: splits a pick id in-page.
+      tileSamples: (part === "D" ? l4.TILE : TILE) ** 3,
       fine: FINE,
       l3Fine: L3_FINE,
-      l4Src: createVoxelOctreeL4Provider.toString(),
+      l4Src: l4.createVoxelOctreeL4Provider.toString(),
     },
   );
 
@@ -732,9 +737,9 @@ function partBVerdicts(webgl, webgpu, s) {
     }
     const [glDec, gpDec] = [decode(gl, tileDims), decode(gp, tileDims)];
     const exp = expectedSampleIndex(t.localCell, tileDims);
-    // SAMPLE bytes must be byte-equal AND analytic.
+    // The decoded SAMPLE must be equal cross-backend AND analytic.
     const sampleOk =
-      pickSampleBytesEqual(gl, gp) &&
+      pickSamplesEqual(gl, gp, tileDims) &&
       glDec?.sample === exp &&
       gpDec?.sample === exp;
     // WebGL tile: resolved through the primitive's own traversal (the
@@ -746,7 +751,7 @@ function partBVerdicts(webgl, webgpu, s) {
     out.push(
       verdict(
         `B/${t.label}/${s}`,
-        `[B ${t.label}] octant(${t.expOctant.x},${t.expOctant.y},${t.expOctant.z}) sample=${exp}: sample bytes equal, both tiles resolve to the octant`,
+        `[B ${t.label}] octant(${t.expOctant.x},${t.expOctant.y},${t.expOctant.z}) sample=${exp}: decoded samples equal, both tiles resolve to the octant`,
         sampleOk &&
           tileIs(glTile, 1, t.expOctant) &&
           tileIs(gpOctant, null, t.expOctant),
@@ -823,21 +828,21 @@ function partDVerdicts(webgl, webgpu, s) {
       );
       return;
     }
-    // SAMPLE bytes (child-local cell within the 2×2×2 L3 tile) must be
-    // byte-equal cross-backend AND non-cleared (a real hit).
-    const sampleOk = pickSampleBytesEqual(gl, gp) && !isCleared(gl);
+    // The decoded SAMPLE (child-local cell within the 2×2×2 L3 tile) must be
+    // equal cross-backend AND a real hit: a cleared readback has no sample.
+    const sampleOk = pickSamplesEqual(gl, gp, L4_TILE_DIMS) && !isCleared(gl);
     // WebGL tile resolved through the primitive's own traversal → must be
     // the expected LEVEL-3 spatial tile.
     const glTile = webgl.tileResolves ? webgl.tileResolves[i] : null;
     // WebGPU tile: an L3 atlas slot (>= 73) that inverts to the SAME
     // level-3 spatial tile — proves the pick descended the shared
     // octreeDescend all the way to level 3, not root/L1/L2.
-    const gpSlot = gp ? 255 * gp[0] + gp[1] : -1;
+    const gpSlot = decode(gp, L4_TILE_DIMS)?.tile ?? -1;
     const gpTile = levelThreeTileFromSlot(gpSlot, webgpu.l3Slots);
     out.push(
       verdict(
         `D/${t.label}/${s}`,
-        `[D ${t.label}] L3 tile(${t.expTile.x},${t.expTile.y},${t.expTile.z}): sample bytes equal and real, both tiles resolve to it`,
+        `[D ${t.label}] L3 tile(${t.expTile.x},${t.expTile.y},${t.expTile.z}): decoded samples equal and real, both tiles resolve to it`,
         sampleOk &&
           tileIs(glTile, 3, t.expTile) &&
           gpSlot >= 73 &&

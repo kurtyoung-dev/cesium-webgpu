@@ -1475,6 +1475,10 @@ top voxel follow-up):**
   packVoxelIntToVec2(0.0)` (~line 708). Whenever the frame refines to level
   1, pick returns a root-cell index for a leaf the user actually sees. Fix =
   add the child traversal + child-tile megatextureId to the pick march.
+  **Resolved:** the pick march descends the octree since Batch 509, and since
+  Batch 1723 it writes the one 32-bit pick id WebGL writes (`packVoxelPickId`:
+  `tileIndex * samplesPerTile + sampleIndex + 1`, 0 for "nothing"), which
+  `Scene.pickVoxel` decodes on both renderers; `packVoxelIntToVec2` is gone.
 - **Pick ↔ user customShader (MEDIUM).** The pick march selects its winning
   sample with the *default-shader* gate `s.a > densityThreshold` (~697),
   while the user-shader color march accumulates `voxelMaterial.alpha`

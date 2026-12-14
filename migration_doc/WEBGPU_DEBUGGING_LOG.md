@@ -24579,3 +24579,50 @@ production colour pipeline, so it can start or abandon production's fade as the 
 `packages/engine/Source/Shaders/WebGPU/chunks/functions/csm_primitiveIndex.wgsl` (comment),
 `packages/engine/Specs/Renderer/WebGPU/WebGPUPrimitiveIndexUtilsSpec.js`, `packages/engine/Specs/Renderer/WebGPU/WebGPUFeatureFlagsSpec.js`,
 `Tools/visual-regression/globe-terrain-debug-views.spec.mjs` (new).
+
+## Bug upstream-1148-voxel-pick-id - on WebGPU `Scene.pickVoxel` returned nothing, or would have returned the wrong cell: the voxel renderer wrote two base-255 pairs where the decoder upstream changed in 1.148 reads one 32-bit id (found by reading after the 1.148.1 merge; 2026-12-13)
+
+**Root cause.** Three defects in one path. (1) Upstream 1.148 changed the voxel pick id on WebGL and in the shared decoder
+(`Scene.pickVoxel`) from two base-255 pairs to one id, `tileIndex * samplesPerTile + sampleIndex + 1`, most significant byte
+first, with 0 for nothing picked; the WebGPU pick entry still wrote the pairs. (2) The WebGPU voxel pick pass cleared to all
+ones, a sentinel of the old layout, which the new decoder reads as a very large id. (3) The decoder divides by the primitive's
+`inputDimensions`, which only `initFromProvider` set, and `VoxelPrimitive.update` returns on the feature-renderer branch before
+that call: the product was zero on WebGPU, so every pick returned `undefined` and hid the first two.
+
+**Fix.** The WGSL pick entry packs the id as WebGL does (`packVoxelPickId`): it takes the tile index and the cell's three
+components, which arrive as whole-number floats, and builds the sample index and the id in unsigned 32-bit integers, as WebGL
+builds them in `int`. The voxel pick pass clears to zero. The statements that set the primitive's dimensions, paddings and input
+dimensions from the provider moved out of `initFromProvider` into `setProviderDimensions`, which the WebGL initialisation and the
+feature-renderer branch of `VoxelPrimitive.update` both call; scene code tests no backend.
+
+**Proof.** Three kit probes on Edge, one run each, each PASS (reports: worker archive, `landing-1213/edge-1723/voxel-b/`).
+`probe-voxel-cell-pick.mjs`: at the root tile, for a single tile and for the custom-shader variant, the four readback bytes
+equal WebGL's and decode to the analytic cell; on a level-1 and a level-3 octree the decoded sample and the spatial tile are
+equal on both renderers, and the bytes differ at six of those eight targets because the tile index is a different number on
+each renderer (row `VOXEL-CELL-TILE-INDEX-BY-RENDERER`). `probe-voxel-pick.mjs`: `Scene.pickVoxel` returns the same cell on
+both renderers at four filled targets, and no cell on either renderer in an empty column of the box and off the box.
+`probe-voxel-refined-pick.mjs`: the same octant, local cell, sample and stored colour on both renderers at four targets of a
+refined tile. `voxel-pick-id-roundtrip.spec.mjs` executes the shipped pack function against the shipped decoder in Node:
+sample 0, sample indices either side of 65,280 and above 2^24, every padding term, and the Y-up exchange. Mutants run at
+review, on copies and not part of the spec, each turned it red: the index built in floats (in a binding of its own, and
+inside one `u32()` conversion), a dimension dropped from the product or the index, an emit site swapped or made inert, a
+padding term dropped from the upload's size, the size clamped; one survives, `ceil` for `floor` in the upload's size,
+which whole-number dimensions cannot tell apart. No rig draws the edge cases in a browser (row
+`VOXEL-PICK-ID-RIG-COVERAGE`).
+
+**What it leaves.** The renderer's upload still computes the padded dimensions itself (`WebGPUVoxelDataUpload.ts`), once, and
+the decoder divides by the primitive's; the spec requires the two computations equal for whole-number dimensions, and row
+`VOXEL-PICK-DIMENSIONS-TWO-COMPUTATIONS` holds the cases where they part. The id is exact while it fits 32 bits. On a refined
+tile `VoxelCell.tileIndex` can be a different number on each renderer; that predates this repair. Where a probe hands the
+primitive a custom shader written in GLSL only, WebGPU draws the cells in the default grey and WebGL in their stored colours:
+the WebGPU voxel renderer does not run a GLSL custom shader (row `VOXEL-USER-CUSTOMSHADER-RESIDUALS`). In these probes the
+pick does not depend on it, because that shader keeps the stored colour's alpha and so hides no cell.
+
+**Files modified.** `packages/engine/Source/Renderer/WebGPU/WebGPUVoxelRenderer.ts`,
+`packages/engine/Source/Renderer/WebGPU/WebGPUPickFramebuffer.ts`,
+`packages/engine/Source/Renderer/WebGPU/WebGPUSceneRendererPickPass.ts` (comment),
+`packages/engine/Source/Scene/VoxelPrimitive.js`, `packages/engine/Source/Scene/VoxelPrimitiveHelpers.js`,
+`Tools/visual-regression/voxel-pick-id-roundtrip.spec.mjs` (new), `Tools/visual-regression/webgpu-pick-center-identity.spec.mjs`,
+`Tools/visual-regression/lib/metrics/voxel-pick-coordinate.mjs` and its spec, `Tools/visual-regression/probe-voxel-cell-pick.mjs`,
+`Tools/visual-regression/probe-voxel-pick.mjs`, `Tools/visual-regression/voxel-probe-routing.spec.mjs`,
+`Tools/visual-regression/fixtures/voxel-probe-routing/stub-browser.mjs`.

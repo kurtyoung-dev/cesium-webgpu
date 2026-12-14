@@ -40,11 +40,13 @@ const CENTER_PIXEL_CACHE_CAPACITY = 8;
 const CENTER_PIXEL_PENDING_CAPACITY = 16;
 // 256-byte minimum mapping alignment for a 1x1 RGBA8 copy.
 const CENTER_STAGING_BUFFER_SIZE = 256;
+// The voxel pick id keeps zero for "no sample", so the voxel pass clears to
+// zero: a pass that writes no fragment reads back as nothing picked.
 const VOXEL_CENTER_PIXEL_CLEAR_VALUE: GPUColorDict = Object.freeze({
-  r: 1.0,
-  g: 1.0,
-  b: 1.0,
-  a: 1.0,
+  r: 0.0,
+  g: 0.0,
+  b: 0.0,
+  a: 0.0,
 });
 
 type CenterPixelPassDomain = "metadata" | "voxel";
@@ -1012,9 +1014,9 @@ export class WebGPUPickFramebuffer {
         width: this._copyWidth,
         height: this._copyHeight,
       },
-      // Voxel coordinate zero is valid. Clear its dedicated pass to a value
-      // outside base-255's representable low-byte domain so a no-command or
-      // no-fragment pass cannot masquerade as root tile / sample zero.
+      // The voxel pass states its own clear: the id that means "no sample",
+      // which the root tile's sample zero never encodes to, so a no-command
+      // or no-fragment pass cannot be decoded as a cell.
       pickClearValue:
         centerPixelDomain === "voxel"
           ? VOXEL_CENTER_PIXEL_CLEAR_VALUE
