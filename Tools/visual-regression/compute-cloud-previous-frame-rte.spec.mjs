@@ -45,7 +45,7 @@ const root = path.resolve(here, "..", "..");
 const coreUrl = (name) =>
   new URL(
     `file:///${path
-      .resolve(root, "packages/engine/Source/Core", name)
+      .resolve(root, "packages/core/Source", name)
       .replace(/\\/g, "/")}`,
   ).href;
 

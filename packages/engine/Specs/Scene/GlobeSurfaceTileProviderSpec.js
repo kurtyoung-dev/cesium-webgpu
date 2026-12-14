@@ -16,7 +16,6 @@ import {
   BufferPolyline,
   BufferPolylineCollection,
   CesiumTerrainProvider,
-  ContextLimits,
   Credit,
   CreditDisplay,
   EllipsoidTerrainProvider,
@@ -969,7 +968,7 @@ describe(
       const provider = await SingleTileImageryProvider.fromUrl(
         "Data/Images/Red16x16.png",
       );
-      for (let i = 0; i < ContextLimits.maximumTextureImageUnits; ++i) {
+      for (let i = 0; i < scene.context.limits.maximumTextureImageUnits; ++i) {
         scene.imageryLayers.addImageryProvider(provider);
       }
 
@@ -1016,7 +1015,7 @@ describe(
         );
         expect(
           command.uniformMap.u_dayTextures().length + vectorTextureCount,
-        ).toBeLessThanOrEqual(ContextLimits.maximumTextureImageUnits);
+        ).toBeLessThanOrEqual(scene.context.limits.maximumTextureImageUnits);
         if (!commandsByTile.has(command.owner)) {
           commandsByTile.set(command.owner, []);
         }
@@ -1080,7 +1079,7 @@ describe(
       const transparent = await SingleTileImageryProvider.fromUrl(
         canvas.toDataURL(),
       );
-      for (let i = 0; i < ContextLimits.maximumTextureImageUnits; ++i) {
+      for (let i = 0; i < scene.context.limits.maximumTextureImageUnits; ++i) {
         scene.imageryLayers.addImageryProvider(transparent);
       }
       await updateUntilDone(scene.globe);

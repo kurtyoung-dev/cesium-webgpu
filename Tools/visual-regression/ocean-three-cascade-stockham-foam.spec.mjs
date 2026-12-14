@@ -19,10 +19,6 @@ import TideConstituentGrid from "../../packages/engine/Source/Core/TideConstitue
 import TideModel from "../../packages/engine/Source/Core/TideModel.js";
 import VerticalDatum from "../../packages/engine/Source/Core/VerticalDatum.js";
 import FeatureRendererKey from "../../packages/engine/Source/Renderer/FeatureRendererKey.js";
-import GlobeWaterOcean from "../../packages/engine/Source/Scene/GlobeWaterOcean.js";
-import OceanSurfacePrimitive, {
-  computeSeaLevelOffset,
-} from "../../packages/engine/Source/Scene/OceanSurfacePrimitive.js";
 import { EOT20_TIDE_CREDIT_HTML } from "../../packages/engine/Source/Scene/OceanTideAtlasHelper.js";
 import { EOT20_17 } from "../build-eot20-constituent-grid.mjs";
 import {
@@ -54,8 +50,18 @@ import {
   vec2,
   vec4,
 } from "./lib/wgsl-mini-eval.mjs";
+import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
 import { preprocess } from "./lib/wgsl-variant.mjs";
 import { assertBehavioralMutantTurnsRed } from "./water-spec-mutants.mjs";
+
+// OceanSpectrumProperties.js names its TypeScript sibling with the build
+// convention's `.js` specifier, so the engine import goes through the kit's
+// resolver (lib/engine-ts-resolver.mjs).
+enableEngineTsResolution();
+const { default: GlobeWaterOcean } =
+  await import("../../packages/engine/Source/Scene/GlobeWaterOcean.js");
+const { default: OceanSurfacePrimitive, computeSeaLevelOffset } =
+  await import("../../packages/engine/Source/Scene/OceanSurfacePrimitive.js");
 
 const SHADER_PATHS = Object.freeze({
   init: () =>

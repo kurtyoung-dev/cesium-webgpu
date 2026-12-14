@@ -508,7 +508,7 @@ test("N10 SOURCE ANCHOR — both dialects still carry the floor ahead of their l
     "color = color * diffuse * camera.lightColor.rgb;",
   );
   const wgslGlow = wgsl.indexOf(
-    "computeTerminatorGlow(dayNightNormalEC, sunDir) *",
+    "computeTerminatorGlow(dayNightNormal, dayNightSunDir) *",
   );
   // The anchor must exist exactly once: a `> 0` test went false-green when the
   // shader text moved under it, so absence and duplication are both rejected.

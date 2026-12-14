@@ -770,6 +770,16 @@ nodeTest(
         anchorHead,
         label,
       );
+    // The water-provider-parity and underwater flips invalidate through
+    // `_invalidatePipelines()`, which stashes and then clears; the mutant keeps
+    // every clear of that call and drops only its stash.
+    const invalidationSkipsStash = (anchorHead, label) =>
+      swap(
+        "WebGPUGlobeSurfaceRenderer.ts",
+        `${anchorHead}    this._invalidatePipelines();\n`,
+        `${anchorHead}    this._pipelineCache.clear();\n    this._oceanTier.invalidate();\n    clearGlobeSecondaryPipelineCaches(this);\n`,
+        label,
+      );
     const passFallbackDead = (tail, label) =>
       swap(
         "WebGPUGlobeSurfacePipelines.ts",
@@ -804,14 +814,14 @@ nodeTest(
         scenario: translucency,
       },
       {
-        mutant: stashSkipped(
+        mutant: invalidationSkipsStash(
           "    if (this._enhancedOceanEnabled) {\n      return;\n    }\n",
           "wpp-flip-skips-stash",
         ),
         scenario: translucency,
       },
       {
-        mutant: stashSkipped(
+        mutant: invalidationSkipsStash(
           "    this._underwaterOpticsEnabled = effective;\n",
           "underwater-flip-skips-stash",
         ),

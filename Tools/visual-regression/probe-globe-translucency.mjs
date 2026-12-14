@@ -114,6 +114,12 @@ const TERRAIN_CAMERA = `
   });
 `;
 
+// The shared pinned clock is 04:00 local at the terrain camera, and the
+// globe's night side is drawn dark with night lights by default, so the
+// terrain scene pins local solar noon at its longitude instead: the frame
+// has to show lit terrain for a blend difference to be measurable.
+const TERRAIN_CLOCK_ISO = "2026-06-21T17:00:00Z";
+
 const SCENARIOS = [
   {
     name: "off-default",
@@ -136,6 +142,7 @@ const SCENARIOS = [
   {
     name: "translucent-terrain",
     dampSky: true,
+    iso: TERRAIN_CLOCK_ISO,
     setup: `
       ${ENABLE_TRANSLUCENCY}
       ${TERRAIN_CAMERA}
@@ -222,7 +229,7 @@ async function captureInContext(
     {
       setup: scenario.setup,
       det: DET_BROWSER_SETUP,
-      iso: DETERMINISTIC_CLOCK_ISO,
+      iso: scenario.iso ?? DETERMINISTIC_CLOCK_ISO,
       dampSky: scenario.dampSky !== false,
     },
   );

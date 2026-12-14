@@ -483,6 +483,9 @@ const READINGS = {
     getDepthWriteModelPipeline: {
       main: "function | WebGPUModelPipelineCache.ts",
     },
+    getOrCreateSharedModelDerivedPipeline: {
+      main: "function | WebGPUModelPipelineCache.ts",
+    },
     getPickHoverVariantPipeline: {
       main: "function | WebGPUModelPipelineCache.ts",
     },

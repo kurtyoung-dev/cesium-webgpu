@@ -58,8 +58,15 @@ import {
   tokenize,
   vec,
 } from "./lib/wgsl-mini-eval.mjs";
-import { resolveCelestialReflection } from "../../packages/engine/Source/Scene/OceanSurfacePrimitive.js";
+import { enableEngineTsResolution } from "./lib/engine-ts-resolver.mjs";
 import { readEngineShader } from "./lib/engine-shader-source.mjs";
+
+// OceanSpectrumProperties.js names its TypeScript sibling with the build
+// convention's `.js` specifier, so the engine import goes through the kit's
+// resolver (lib/engine-ts-resolver.mjs).
+enableEngineTsResolution();
+const { resolveCelestialReflection } =
+  await import("../../packages/engine/Source/Scene/OceanSurfacePrimitive.js");
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..", "..");

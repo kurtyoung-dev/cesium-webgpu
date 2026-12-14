@@ -41411,3 +41411,385 @@ sitting has compared its picture with WebGL's.
 
 - **Closes when:** the comments give the constant's value, the helper passes the view's offset and length, and the
   extractor's comment names the format the builder gives.
+
+### UPSTREAM-1148-VOXEL-PICK-ID — on WebGPU `Scene.pickVoxel` decodes the voxel renderer's pick bytes with a formula the renderer does not write, so it returns a neighbouring cell, another tile's cell, or nothing — **OPEN** (engine, WebGPU voxel renderer; a regression since the 1.148.1 merge; read from source, not yet run)
+
+- WebGL writes one 32-bit id, `tileIndex * samplesPerTile + sampleIndex + 1`, most significant byte first, with 0
+  for "nothing": `Shaders/Voxels/VoxelFS.glsl:91-99` and `:264`.
+- The decoder both renderers share reads that id: `Scene/Scene.js:5067-5089` (`pickId === 0` returns at `:5074`).
+  Before the merge it read two base-255 pairs.
+- WebGPU still writes the two base-255 pairs, tile then sample: `Renderer/WebGPU/WebGPUVoxelRenderer.ts:1146-1149`
+  (`packVoxelIntToVec2`), written out at `:1327-1330` and `:1344-1347`; its comments at `:1142-1145` and
+  `:3170-3171` describe the retired `255 * high + low` decode. Nothing between the readback
+  (`Renderer/WebGPU/WebGPUPickFramebuffer.ts:1453-1524`) and the decoder converts the bytes.
+- By the two formulas: the root tile's sample 0 decodes to "nothing", samples 1 to 254 to the cell one index lower,
+  larger samples drift further, and any refined tile decodes to a tile index far from its own.
+- Rig that should show it as it stands: `Tools/visual-regression/probe-voxel-cell-pick.mjs`, whose Part A requires
+  the four readback bytes to equal WebGL's.
+
+- **Closes when:** on WebGPU `Scene.pickVoxel` returns the cell under the cursor, the same cell as WebGL, for the
+  root tile's first sample, for a sample index above 65,280 and for a refined tile, and returns `undefined` where no
+  voxel sample is drawn; the cell-pick probe holds byte equality with WebGL again.
+
+### UPSTREAM-1148-DRAPED-VECTOR-WIDTH-AND-OVER — draped vector lines and fills on WebGPU keep the previous width rule and the previous composite, on the globe and on models — **OPEN** (engine, WGSL; read from source at the merge tip, not run)
+
+- WebGL sizes every draped line on the ground from `czm_metersPerPixel` at the fragment's depth:
+  `Shaders/VectorCommon.glsl:95-100` and `:132-140`; callers `Shaders/GlobeFS.glsl:1684` and
+  `Shaders/Model/ModelVectorLookupStageFS.glsl:5` pass the eye position.
+- WebGL composites lines and polygon fills with a straight-alpha "over" that honours a translucent base:
+  `Shaders/VectorCommon.glsl:79-89`, used at `:173` and `:193`.
+- WebGPU globe: width from the inverse UV Jacobian and a derivative-based metres per pixel,
+  `Shaders/WebGPU/Globe/GlobeTerrain.wgsl:7955-7960`, `:8026-8033`, `:8057-8069`, `:8122-8126`; composite
+  `:8166-8167` (lines) and `:8247-8248` (fills); call site `:10950-10959`.
+- WebGPU models: `Shaders/WebGPU/Model/ModelPBRComplete.wgsl:3009-3019`, `:3060-3063` (width), `:2909-2910` and
+  `:3085-3086` (composite).
+- Comments in `GlobeTerrain.wgsl` at `:7900-7901`, `:8035` and `:8118` point at lines and a constant that
+  `VectorCommon.glsl` no longer has.
+- Seen as: under a tilted camera a line with a width in pixels is drawn wider on WebGPU than on WebGL; over a
+  translucent surface a translucent line or fill takes on surface colour that WebGL discounts. Whether the WebGPU
+  globe ever passes a translucent base to that call was not settled.
+
+- **Closes when:** for the same draped line, the on-screen thickness measured at nadir and under a tilted camera
+  agrees between the renderers within the probe's tolerance, for a width in pixels and a width in metres, on the
+  globe and on a model; and a translucent line and a translucent fill over a translucent base give the same pixel on
+  both renderers (`Tools/visual-regression/probe-vector-draping.mjs` gains the two lanes).
+
+### UPSTREAM-1148-PROPERTY-TABLE-WRAP — on WebGPU a property table with more features than the maximum texture size is uploaded wrapped and read unwrapped, so its metadata values are wrong — **OPEN** (engine, generated WGSL; read from source at the merge tip, not run)
+
+- The loader now packs the table linearly and wraps it at the maximum texture size:
+  `Scene/parseStructuralMetadata.js:179-183`; the retained copy WebGPU uploads carries the wrapped size, `:229-233`.
+- WebGL reads by linear index: `Scene/Model/MetadataPipelineStage.js:930-936`.
+- WebGPU reads by column and row: `Scene/Model/MetadataWGSLPipelineStage.js:360`
+  (`vec2<i32>(metadataTableCol, <propertyInfoIndex>)`), column from `:350` or `:356`; the upload is
+  `Renderer/WebGPU/WebGPUModelMetadata.js:342-372`.
+- Comments that still say rows are properties: `Renderer/WebGPU/WebGPUModelMetadata.js:32-35` and `:94-95`,
+  `Renderer/WebGPU/WebGPUShaderDefines.ts:515-525`, `Scene/parseStructuralMetadata.js:225-227`.
+- A table no wider than the maximum texture size has the same layout as before and reads correctly on both
+  renderers. Before the merge a wider table had no texture on either renderer.
+
+- **Closes when:** a model whose property table has more features than the context's maximum texture size, and at
+  least two GPU-compatible properties, paints the same property-table values on WebGPU as on WebGL for a feature
+  below the width, a feature above it, and the second property.
+
+### UPSTREAM-1148-SPLAT-CUSTOM-SHADER — a `CustomShader` on a Gaussian-splat tileset, its per-splat feature IDs included, has no effect on WebGPU — **OPEN** (engine, WebGPU splat renderer; read from source, not run)
+
+- WebGL compiles the shader's fragment text into the splat shader: `Scene/GaussianSplatRenderResources.js:96-110`;
+  the primitive follows `tileset.customShader` at `Scene/GaussianSplatPrimitive.js:1762-1770`.
+- WebGL builds and binds the feature-ID texture: `Scene/GaussianSplatPrimitive.js:1147` (`createFeatureIdTexture`),
+  `:871-879`, `:2823-2851`; read in `Shaders/PrimitiveGaussianSplatVS.glsl:227-236`, handed to the shader in
+  `Shaders/PrimitiveGaussianSplatFS.glsl:31-39`.
+- WebGPU leaves before both: `Scene/GaussianSplatPrimitive.js:854-863` returns ahead of the feature-ID texture, and
+  `:1772-1780` builds the draw command, where the custom shader is compiled in, only without a feature renderer.
+- No file `Renderer/WebGPU/WebGPUGaussianSplat*` contains `customShader` or `featureId` in any letter case.
+
+- **Closes when:** a `CustomShader` that writes a constant colour, and one that colours by `featureId_0`, change a
+  Gaussian-splat tileset's pixels on WebGPU as they do on WebGL, or WebGPU logs once that the shader is not applied
+  and the feature inventory says so.
+
+### UPSTREAM-1148-ICRF-HOOK-TWO-OBJECTS — replacing `computeIcrfToCentralBodyFixedMatrix` where its documentation says changes entity positions and not the sun and moon — **OPEN** (engine, both renderers; read from source at the merge tip, not run)
+
+- The documentation replaces it on `CelestialFrameTransforms`: `Core/CelestialFrameTransforms.js:47` and `:359`;
+  the function is defined at `:53`.
+- `Transforms` is a copy made at load: `Core/Transforms.js:29-32`; its default is pinned from the copy at
+  `:38-44`.
+- Reads `CelestialFrameTransforms`: `DataSources/PositionProperty.js:118`.
+- Read `Transforms`: `Scene/Scene.js:4083-4090` (the per-frame decision whether an override is active) and
+  `Renderer/UniformStateComputations.js:193-196` (the sun and moon directions when no ephemeris sample is
+  published).
+- The specs replace it on `Transforms`: `packages/engine/Specs/Scene/CelestialEphemerisIntegrationSpec.js:225`,
+  `:239`, `:294`.
+
+- **Closes when:** assigning the function on `CelestialFrameTransforms`, as the documentation shows, changes the sun
+  direction the uniform state publishes and the inertial-frame position conversion together, and a spec asserts
+  both from that one assignment.
+
+### UPSTREAM-1148-EMISSIVE-STRENGTH — `KHR_materials_emissive_strength` scales a model's emissive colour on WebGL and is not read on WebGPU — **OPEN** (engine, WebGPU model material; read from source at the merge tip, not run)
+
+- New upstream in 1.147. WebGL at the tip: the loader keeps the strength apart from the factor,
+  `Scene/GltfLoader.js:2183`; `Scene/Model/MaterialPipelineStage.js:162-166` and `:1301-1326` add
+  `HAS_EMISSIVE_STRENGTH` and `u_emissiveStrength`; `Shaders/Model/MaterialStageFS.glsl:604-605` applies
+  `material.emissive *= u_emissiveStrength;`.
+- WebGPU at the tip: `Renderer/WebGPU/WebGPUModelMaterialAndLightPack.ts:115-116` packs `matInfo.emissiveFactor`
+  alone, and no file under `Renderer/WebGPU` or `Shaders/WebGPU` contains `emissiveStrength` or
+  `emissive_strength` in any letter case.
+- Seen as: a model whose material sets an emissive strength other than 1 glows at strength 1 on WebGPU.
+
+- **Closes when:** a model with `KHR_materials_emissive_strength` set to a value other than 1 shows the same
+  emissive pixel on WebGPU as on WebGL, and differs from the same model with the extension removed.
+
+### UPSTREAM-1148-NATIVE-EDGE-REQUEST-PER-BUILD — a WebGPU model asks for the edge target once a pipeline build and for every edge mode, where upstream now asks each frame and only for the edge pass — **OPEN** (engine, model edges; read from source, not run)
+
+- Upstream 1.148 moved `frameState.edgeVisibilityRequested = true` into the draw command, raised each frame and
+  only for the `CESIUM_3D_TILE_EDGES` pass: `Scene/Model/ModelDrawCommand.js:298-301`. The flag is reset each frame
+  at `Scene/ViewportExecutor.js:359` and read at `:386-390`.
+- A model drawn by the native renderer builds no `ModelDrawCommand`, so the request is raised for it in
+  `configurePipeline` (`Scene/Model/ModelRuntimePrimitive.js`, the `nativeRendererOnly` arm of the edge block), as
+  it was before the merge: once a pipeline build, and also for a model in `EDGES_ONLY` or with only snapping edges.
+- The place that knows the pass on WebGPU is `Renderer/WebGPU/WebGPUModelPrimitiveDerivedAndEdges.ts:861-894`.
+
+- **Closes when:** the WebGPU model renderer raises the request in the frames in which it submits an edge-pass draw
+  and in no other, and a spec shows a native `EDGES_ONLY` model does not request the edge target.
+
+### UPSTREAM-1148-PARITY-REVIEW-OWED — the WebGPU side of the rendering entries of CesiumJS 1.146 to 1.148.1 has been read for seven of them only — **OPEN** (engine and docs; the post-merge duty of `/upstream-sync`)
+
+- The 1.148.1 merge (`CAMPAIGN_STATE.md`, "Upstream sync") carried upstream's WebGL changes. A scout read
+  `CHANGES.md` for 1.146 to 1.148.1 and followed seven leads to both renderers; six are the `UPSTREAM-1148-` rows
+  above and one (`DrawCommand.snapId`) is no gap: the WebGPU snap path (`Renderer/WebGPU/WebGPUSnapFramebuffer.ts`,
+  entry `fragmentSnapMain`) answers the same pass without the property, and the property is older than the merge.
+- Not yet read on the WebGPU side: region-bounded vector tilesets and 3D Tiles 2.0 loading (#13916, #14136);
+  `VectorStyle` and `CircleSymbolizer` (#14058); feature layers (#13921, #14055); the experimental `VectorPrimitive`
+  and `CircleVectorPrimitive` (#13932, #13942), which draw through a GLSL program and a `DrawCommand`
+  (`Scene/renderBufferPointCollection.js:524`, `:538`) with no feature-renderer hop; `vectorGeoJson` (#14007);
+  `CESIUM_primitive_outline` loading (#12084); `metadataClass` and `metadataStatistics` only when read (#14008);
+  depth-fail polyline materials (#13952); picking of clamped vector tilesets (#13917, carried in part:
+  `GlobeTerrain.wgsl:8196`, `ModelPBRComplete.wgsl:3117`); the globe with clamped vectors and many imagery layers
+  (#13922); `BufferPrimitiveCollection` after `destroy()` (#13895); `PathMode.PORTIONS` (#14067, #14109); voxel
+  metadata schema errors (#13559); ETC2 detection (#14075); the new pass constants (#13657); dynamic environment
+  lighting near the surface (#13988); `pointCloudShading.backFaceCulling` (#13989); `vectorBlendOption` and
+  `blendOption` after construction (#13764); the buffer collections' `pickObject` and batch `setPositions` (#13811,
+  #13590); the edge-visibility fixes (#13721, #13765), where WebGPU has its own emitter
+  (`Renderer/WebGPU/WebGPUEdgeVisibilityEmitter.ts`); clipped geometry casting shadows (#13768); clamped billboards
+  and labels in 2D and Columbus view (#5042, #12531).
+- `migration_doc/WEBGPU_MIGRATION_STATUS.md` does not yet record these releases' features and their WebGPU status.
+
+- **Closes when:** each entry above is marked carried, not applicable or a gap with its own row, and
+  `WEBGPU_MIGRATION_STATUS.md` records the 1.146 to 1.148.1 features with their WebGPU status.
+
+### PICK-ID-EXHAUSTION-NO-THROW — when a context's pick ids run out, `createPickId` wraps to the null id and re-issues live ids where upstream throws — **OPEN** (engine, both renderers; older than the 1.148.1 merge; read from source, not run)
+
+- Upstream throws `RuntimeError("Out of unique Pick IDs.")` when the counter wraps (`Renderer/Context.js:1697-1700`
+  at upstream 1.148.1; it did so at 1.145 too).
+- The fork's one implementation has no test: `Renderer/GraphicsContext.ts:1669-1682` ("Increment with overflow
+  wrapping"), inherited by the WebGL context (`Renderer/Context.js:1581-1582`) and the WebGPU context
+  (`Renderer/WebGPU/WebGPUContext.ts:4600`). The null id is `Renderer/PickId.js:92`.
+- The lookup has no null-key guard: `Renderer/GraphicsContext.ts:1723-1730`.
+- Whether any workload makes 4,294,967,295 allocations in one context was not established.
+
+- **Closes when:** the allocation after key 4,294,967,295 throws `RuntimeError("Out of unique Pick IDs.")` on both
+  renderers and registers nothing, and a Node spec that presets the counter asserts it.
+
+### TRANSLUCENT-GLOBE-DEPTH-PREPASS-REMOVED — Batch 1718 stopped drawing the translucent globe's depth-only pre-pass on WebGPU; the colour still matches WebGL, what its depth readers get has not been measured, and three tests are red — **OPEN** (engine, WebGPU globe; `globe.translucency` is off by default)
+
+- Before Batch 1718 a translucent globe drew a depth-only pre-pass on WebGPU (the front face for an opaque back
+  face, the back face for a translucent one), because its colour draw blends with depth write off; the comment there
+  named the readers that need it: the sky pass, the depth plane and `pickPosition`.
+- At the tip `emitGlobePrimaryAndTranslucentPassCommands`
+  (`Renderer/WebGPU/WebGPUGlobeWaterAndMaterialBindGroups.ts:816`) draws a translucent back face or an opaque back
+  face and then the blended front face, and no pre-pass. The pipeline rules are unchanged
+  (`Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts:254-286`): a blended face writes no depth, an opaque back face
+  does. The two selectors are still there with no caller
+  (`Renderer/WebGPU/WebGPUGlobeFrameEffectsBindGroups.ts:606`, `:622`).
+- The omission is pinned by the batch's own test, `WebGPUWave2ParityAndReuseSpec.mjs:661`.
+- Red since then: `Tools/visual-regression/ocean-refraction-mrt-and-frustum.spec.mjs` tests 30 and 35, and test B1
+  of `Tools/visual-regression/globe-terrain-debug-views.spec.mjs`.
+- Measured on Batch 1721 with `Tools/visual-regression/probe-globe-translucency.mjs`, three runs, WebGL against
+  WebGPU: translucency off 0.07 % of pixels differ, a half-alpha globe from space 0.20 % (limit 10 %), and the two
+  frames look alike. The terrain scene was not scored: its pinned clock put the camera on the night side and the
+  frame was under the probe's blank-frame floor on both renderers (the scene now pins local noon). A build older
+  than the 1.148.1 merge cannot draw the probe's page at all (`KIT-OLD-BUILDS-DRAW-NO-ION-PAGE`), so there is no
+  reading from before the removal.
+- Not measured: `scene.pickPosition`, the depth plane and the enhanced ocean's refraction over a translucent globe.
+  By the pipeline rules the smooth front face leaves no depth behind on WebGPU, where WebGL's pre-pass does.
+
+- **Closes when:** over a translucent globe, with an opaque and with a translucent back face, `scene.pickPosition`
+  at the globe's centre returns the same surface point on WebGPU as on WebGL, the terrain scene of the translucency
+  probe is scored in daylight and passes, and the three tests are green, by a restored pre-pass or by pins that name
+  what replaced it.
+
+### LANDING-1722-REDS-CARRIED — the Node specs that stay red after Batch 1722's repairs, each with its cause — **OPEN** (tests and tooling; each read at its line)
+
+- `WebGPUWave1PerfVramAndVisualBridgesSpec.mjs:385-394` and `WebGPUWave9DecompAndFrameGraphSpec.mjs:349-356`
+  require `Renderer/WebGPU/WebGPUGlobeSurfacePipelines.ts` to stay under 1,000 lines; it is 1,053 (1,047 since Batch
+  1718). The file is owed a decomposition; no ceiling was raised.
+- `Tools/visual-regression/cloud-shadow-rte.spec.mjs:940` pins `maskPass.setBindGroup(0, bindGroup)`; since the
+  regional spatial proxy (off by default) the mask binds `spatialFamily ? spatialEarlyDraw!.bindGroup :
+  earlyMaskGroup` (`Renderer/WebGPU/WebGPUCloudCompositeAndMaskPass.ts:510-513`). Whether the mask and the visible
+  march still share one uniform frame rests on the bind-group cache's key, which was not read through.
+- `Tools/visual-regression/cloud-reconstruction-attachments.spec.mjs:993` and `:999` pin
+  `Shaders/WebGPU/Environment/ProceduralClouds.wgsl` at 3,383 lines and its default variant at 1,845 code lines; the
+  file is 3,690 lines and the default variant 1,611. Both were red before Batch 1721. Clouds are opt-in, so a page
+  that sets nothing builds no cloud pipeline. The spec's own note (`:983-986`) asks for a recorded reason at a
+  re-freeze.
+- `Tools/lib/sharp-runtime-smoke.spec.mjs` test 2: the root `sharp` (0.35.6) and the override's 0.35.4
+  (`package.json:270-275`) are both installed, two libvips in one process
+  (the state the override of `NEW-DEPENDENCY-SHARP-TWO-LIBVIPS-IN-ONE-PROCESS` was made to prevent).
+- `Tools/visual-regression/performance-workloads.spec.mjs` tests 6 and 7:
+  `Tools/visual-regression/lib/performance-workload-manifest.mjs:4-40` imports an undeclared `ajv` with AJV 6
+  options, and the hoisted `ajv` is 8.18.0, whose strict mode refuses `"format": "uri"`
+  (`performance-workloads.schema.json:12`).
+- `WebGPUHorizon3Pillar4And5Spec.mjs:426-433` is red only in a clone that reached Batch 1721 by a reset: the four
+  files `.gitattributes:110-113` pins to LF keep their CRLF working copies until they are checked out again. A fresh
+  clone is green.
+- The digest pins of `Tools/visual-regression/globe-terrain-default-variant-identity.spec.mjs` have their own row,
+  `GLOBE-DEFAULT-VARIANT-MOVED-IN-1718`.
+
+- **Closes when:** each of the six is green by a repair of its cause (a decomposition, a pin that names the new
+  binding, a recorded re-freeze, one reviewed install that aligns `sharp`, the helper ported to AJV 8 or `ajv`
+  declared, and nothing for the checkout state) and none by a widened ceiling or a removed assertion.
+
+### MERGE-1148-READ-FINDINGS — small things read while the 1.148.1 merge's losses were repaired, left as they are — **OPEN** (engine, comments and helpers; read from source)
+
+- `GaussianSplatPrimitive.destroy()` (`Scene/GaussianSplatPrimitive.js:1615-1640`) holds a copy of upstream's
+  constructor hunk, four field resets with their JSDoc, which the merge applied in the wrong place. It is inert on
+  a destroyed object.
+- `Scene/BufferPolygonCollection.js:23` and `:138` begin a comment with a tracker id, against the fork comment
+  standard.
+- The point collection's batch position encode (`Scene/renderBufferPointCollection.js`) does not test
+  `isCesiumWasmAccelerationEnabled()`, which its polygon and polyline twins do
+  (`Scene/renderBufferPolygonCollection.js:208`, `Scene/renderBufferPolylineCollection.js:278`).
+- `BufferPrimitiveCollection._allocatePositionBuffer(datatype)` (`Scene/BufferPrimitiveCollection.js:380`) ignores
+  its parameter and reads `this._positionDatatype`.
+- A comment at `Shaders/WebGPU/Globe/GlobeTerrain.wgsl:10216` names `computeTerminatorGlow(dayNightNormalEC,
+  sunDir)`; the code at `:10439` passes `dayNightNormal, dayNightSunDir`.
+- In 2D and Columbus view the WebGPU day and night term uses the surface normal with the atmosphere light direction
+  (`Shaders/WebGPU/Globe/GlobeTerrain.wgsl:8913-8922`), where WebGL takes the scene light in the eye frame. The two
+  agree while the atmosphere light is the scene light; a scene with another `scene.light` was not followed.
+
+- **Closes when:** the destroy hunk is removed, the two comments say what the code does, the point path tests the
+  switch or a comment says why it need not, the parameter is used or dropped, the shader comment names the operands
+  the code passes, and the 2D case is shown equal to WebGL's under a light that is not the sun, or repaired.
+
+### KIT-OLD-BUILDS-DRAW-NO-ION-PAGE — a build older than the 1.148.1 merge draws no globe on the viewer page, so a probe that compares a tip with such a base has no base — **OPEN** (tools, probe kit and landing procedure; measured 2026-12-13)
+
+- The default ion access token changed with the merge, and a build that carries the older one has its requests
+  refused (HTTP 401); `Apps/CesiumViewer/index.html` then draws no globe: on a Batch 1716 build `probe-globe-translucency.mjs` read
+  0.003 % non-black pixels on both renderers in all three scenes. The same probe's banked reports show the page
+  blank in its runs of 2026-11-16 as well.
+- The probe reports this as NOT RUN, exit 1, which a chain that expects a red from the subject can take for the
+  measurement.
+- A base tree made by exporting a revision and copying a build into it also lacks the root `Source/` output the
+  viewer page's stylesheets come from.
+
+- **Closes when:** the landing procedure for a base-against-tip sitting says how a base older than the merge is
+  given a working token (or uses cells that need none, as the landing cells do), and a viewer-page probe that finds
+  its page blank says which request was refused.
+
+### GATE-ES6-SHAPE-NEEDS-A-BASE — `npm run verify-es6-shape` exits 2 outside a merge because it is given no base — **OPEN** (tools, a gate key; an observation)
+
+- The key runs `Tools/upstream-shape-guard.mjs` with no `--base`; outside an upstream merge in progress the tool
+  has nothing to compare with and exits 2, a usage exit that a gate comparison reads as a red.
+- Run by hand as `node Tools/upstream-shape-guard.mjs --base=<the revision before the merge>` on Batch 1721 it
+  exits 0: 938 files in scope, none turned from an ES6 class back into a prototype.
+
+- **Closes when:** the key finds its base by itself (the newest upstream merge's first parent) or says that it has
+  nothing to check and exits 0.
+
+### GLOBE-DEFAULT-VARIANT-MOVED-IN-1718 — Batch 1718 edited the default variants of the globe's WGSL, so the digest pins that hold them to an earlier commit are red — **OPEN** (engine shader and its spec; the pins were not moved)
+
+- `Tools/visual-regression/globe-terrain-default-variant-identity.spec.mjs` holds the sha256 of each of the 32
+  default variants of `Shaders/WebGPU/Globe/GlobeTerrain.wgsl` as commit `a999954e2b` preprocessed them
+  (`BASE_COMMIT` at `:88`, `BASE_VARIANT_SHA256` at `:397`, `BASE_PARITY_CUT_SHA256` at `:434`), under an allow-list
+  of named hunks. Its tests 1, 2, 10 and 13 are red: all 32 variants differ from the tables.
+- The edits each bring the WGSL to what `Shaders/GlobeFS.glsl` does. Ground atmosphere is marched per vertex while
+  the tile is inside fog (`GlobeTerrain.wgsl:1938`, read at `:10641`), which is WebGL's path when
+  `PER_FRAGMENT_GROUND_ATMOSPHERE` is unset (`GlobeFS.glsl:1575`). The draped ground-atmosphere colour is saturated
+  by 1.6 (`GlobeTerrain.wgsl:10843`, `GlobeFS.glsl:1649`). Fog and ground atmosphere are applied on front faces only
+  (`GlobeTerrain.wgsl:10579`). Smaller ones: the height varying, the normal under terrain exaggeration, the
+  luminance weights of the saturation step and the day and night select in 2D and Columbus view.
+- No switch covers them: a page that sets nothing compiles the edited shader.
+- Measured in Edge, Batch 1721 beside Batch 1716 on the kit's landing cells: the default page from orbit and the 2D
+  and Columbus pages are pixel-identical on WebGPU (`E-D`, `E-ID-2d`, `E-ID-cv`: 0 pixels). The cells near the
+  ground differ: `E-G` 333 pixels, `E-G-night` 391, `E-ID-fog` control 402 and `E-H` 2,517 (0.2 % of its frame); at
+  most 47 of them by more than two levels and at most 15 by more than eight, those on the horizon's rows. `E-H` has
+  both renderers: against WebGL the two trees are equally far (a mean 0.267 levels a channel each).
+- Not attributed: the same cells read 0 pixels in the sitting of 2026-12-06, on the tree before the 1.148.1 merge,
+  so the differences are these edits or the merge. `LANDED-PIXELS-1721-AGAINST-1716` carries the sitting that
+  separates them.
+
+- **Closes when:** the ground cells' differences are attributed, and then either the tables are frozen again at a
+  named commit with the reason recorded beside `BASE_COMMIT` (the spec's test 3 derives the tables from that commit
+  again), or the edits sit behind a switch that is off. A new freeze moves a pin: it is recorded as the seat's call
+  for the maintainer's review.
+
+### LANDED-PIXELS-1721-AGAINST-1716 — what Batch 1721 draws differently from Batch 1716 on the kit's landing cells, and which differences have no cause named yet — **OPEN** (measured in Edge 2026-12-13, 34 arms, two runs a tree; no regression found)
+
+- WebGPU, identical (0 pixels): `E-D`, `E-O`, `E-ID-2d`, `E-ID-cv`, the control page of `E-ID-cumulus`.
+- WebGPU, corrections toward WebGL. `E-D-HDR`: 187,837 pixels, the globe's disc; Batch 1716's frame is a mean 3.37
+  levels a channel from the WebGL frame, Batch 1721's 0.44, and the WebGL frame itself did not move. `E-ID-model`
+  subject, 28,805 pixels, and `E-ID-cumulus` subject, 17,966, are the two colour corrections the sitting of
+  2026-12-06 measured (28,726 and 17,966 then); on the cumulus page the newer frame is the closer to WebGL on 14,184
+  of the changed pixels.
+- WebGPU, small and unattributed: the ground cells of `GLOBE-DEFAULT-VARIANT-MOVED-IN-1718`, `E-ID-fog` subject 914
+  pixels and `E-ID-model` control 103, nearly all by one level; and by one or two levels only, `E-F` 8 pixels,
+  `E-M-water` 10, and the same 8 pixels on the four pages of `E-ID-tileset` and `E-ID-classification`.
+- WebGL, read against the Batch 1716 captures banked on 2026-12-06 (the WebGPU captures of that day equal this
+  sitting's on every repeatable cell): seven arms identical, `E-D` and `E-H` inside their run-to-run floors, and
+  the tileset of `E-ID-tileset` and `E-ID-classification` moved by a mean 1.6 levels (at most 11) over 39,084 to
+  39,278 pixels, toward the WebGPU frame: the pixels more than eight levels from it fell from 36,436 to 818. The WebGL
+  change came with the 1.148.1 merge; which upstream change it is was not looked up.
+- `E-OWNMASK-id` is not repeatable on either tree or renderer and carries no verdict.
+- One of the five WebGL captures of `E-D` on Batch 1721 differs from the other four by one level over 8,300 pixels;
+  the other four agree with each other and with Batch 1716 inside 510.
+- What the sitting could not judge by itself. The base was an export of Batch 1716 with a build copied in; it has
+  no root `Source/` output, its pages load no widget stylesheet, and the WebGL canvas of every cell is 300 by 150
+  there. The kit reports the 13 WebGL arms as a size mismatch and fails the request census of every page for the
+  requests the base never makes. Every start-up time was read under load and is unjudged.
+- The cause of the `E-D-HDR` change is not located: the tone-map shader and the post-process chain changed in
+  Batch 1718 and in Batch 1721, and the default tone mapper is the same on both trees.
+
+- **Closes when:** one sitting of Batch 1717 alone, beside Batch 1716 and Batch 1721, says for each difference
+  above whether the merge or the later batches made it, the `E-D-HDR` change has its line named, and the base tree
+  of a landing sitting is built so that its WebGL pages lay out (`KIT-OLD-BUILDS-DRAW-NO-ION-PAGE`).
+
+### KARMA-SNAP-MULTIFRUSTUM-LOG-DEPTH-RED — the browser suite's log-depth snap test reads one frustum where it expects more than one — **OPEN** (tests, WebGL snap; red on Batch 1721 in the plain run and in the `--webgpu` run; its first red batch is not established)
+
+- `packages/engine/Specs/Scene/WebGLSnapMultifrustumSpec.js:188-226`, "prepares the selected log-depth tree after
+  log depth is enabled", puts a snappable box at 50 km and a hidden occluder at 50 m, snaps once, turns
+  `scene.logarithmicDepthBuffer` on, renders, shows the occluder and snaps again.
+- The snap is refused by the occluder as the test expects (`:224` passes). The test fails on its last line,
+  `expect(scene.numberOfFrustums).toBeGreaterThan(1)` at `:225`: `Expected 1 to be greater than 1`.
+- The two frustum-ratio defaults are the ones Batch 1716 had (`Scene/Scene.js:712`, `:725`). The 1.148.1 merge
+  changed only the imports of `Scene/View.js` and of the spec; the batches after it added a reverse-Z branch to the
+  frustum split in `Scene/View.js`. Which of them changed the count was not read through.
+- The eight `Scene/Pick` failures and the `Model` debugWireframe failure that the same runs report have their own
+  rows (`NEW-KARMA-SCENE-PICK-EIGHT-RED-ON-MAIN`, `NEW-KARMA-SCENE-MODEL-TWO-SPECS-RED-ON-MAIN`).
+
+- **Closes when:** a run of the suite on Batch 1717 alone says whether the merge or a later batch made it red, the
+  line that changed the frustum count is named, and the test is green by a repair of that line or by an expectation
+  that follows the engine with the reason recorded.
+
+### KIT-SWITCH-PAIRS-TWO-SHOW-NOTHING — two of the kit's switch pairs draw the same picture off and on, because their page gives the switch nothing to act on — **OPEN** (tools, probe kit; measured in Edge 2026-12-13 on Batch 1721)
+
+- `Tools/visual-regression/lib/landing-switch-cells.mjs:60-83` pairs each switch with a rig. Off against on, run 0:
+  render bundles, multiple render targets and WebAssembly differ by 0 pixels (6 on WebGL for WebAssembly, the
+  page's own run-to-run count), which is what those switches should do; underwater god rays change every pixel by
+  up to 11 levels and the shore detail 55,861 pixels by up to 3.
+- `E-SW-webgpu-oit` on the rig `cumulus-billboards-pinned` differs by 0 pixels: its four clouds do not overlap, so
+  the order the translucent fragments are composited in cannot show.
+- `E-SW-globe-material-lighting` on the rig `globe-material-grid` differs by 0 pixels: the Grid material carries a
+  diffuse colour and alpha only, and `Globe#enableMaterialLighting` adds the material's normal, emission and
+  specular. No grid line is in the frame either.
+- Seven switch groups have no pair at all; the same file says what each would need (`:92-106`).
+
+- **Closes when:** the two pairs run on pages where off and on must differ (overlapping translucent geometry; a
+  globe material with a normal or an emission), each with the count it reads, and a pair that reads 0 pixels on a
+  switch that should show is reported by the probe and not passed.
+
+### MERGE-1148-RESTORED-LINES-WITHOUT-A-TEST — three of the engine lines restored after the 1.148.1 merge have no test that fails without them — **OPEN** (engine, shared code; each read against upstream 1.148.1)
+
+- The setter of `Cesium3DTileset#maximumScreenSpaceError` clears `_memoryAdjustedScreenSpaceErrorHeld`
+  (`Scene/Cesium3DTilesetAccessors.js:391`). Upstream's tests cover the two cache setters (`:432`, `:463`) and not
+  this one.
+- `destroySubtree` reads `tile._children` (`Scene/Cesium3DTilesetFrameUpdate.js:195`), so destroying a subtree does
+  not run the lazy implicit-children callback.
+- `createFeatureIdTexture` reads the context's own texture limit (`Scene/GaussianSplatPrimitive.js:1149`). Upstream
+  reads a process-wide table there, which the fork does not fill.
+- The other restored lines are held by upstream's own browser tests, which were red without them and are green with
+  them. No line was run as a mutant of its own.
+
+- **Closes when:** each of the three has a test that goes red when the line is removed.
+
+### BUILD-TS-DECLARATIONS-NAME-UNDECLARED-TYPES — `npm run build-ts` fails: the generated engine declarations name 13 types they do not declare — **OPEN** (build, type declarations; 17 errors on Batch 1718, on Batch 1721 and on Batch 1722)
+
+- `npm run build-ts` (`package.json:137`) type-checks the engine declaration file it generates (`index.d.ts` in the engine package, not tracked) and exits 1 with 17
+  errors. The names it cannot find: `WebGPUBuffer` (twice), `WebGPUDrawCommand`, `Cesium3DTilesetStatistics`,
+  `FrameState` (four times), `WasmMvtBridge`, `ToroidalHydroClipmap`, `WaterRegionCollection`,
+  `ImageryLayer.WorldImageryConstructorOptions`, `LightCollection`, `GraphicsContext`, `ContextRegistry`,
+  `RenderScheduler` and `WasmHeightmapBridge`.
+- Each is a type that public documentation of the engine names and the declaration generator does not emit. Which
+  documentation lines, and which batch made the count 17, were not read.
+- The seat's landing checks run the key and report its count without counting its exit. `tsc-engine` is green.
+- The release packaging runs the same step (`NEW-CI-BUILDTS-GREEN`).
+
+- **Closes when:** `npm run build-ts` exits 0 with each name declared, or with the documentation naming a declared
+  type, and the landing checks count the key's exit.

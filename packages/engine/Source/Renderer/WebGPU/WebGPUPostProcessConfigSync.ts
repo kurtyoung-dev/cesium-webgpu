@@ -193,7 +193,7 @@ export function readAmbientOcclusionConfigInto(
  * Reads the depth-of-field composite stage's uniforms into `out`.
  *
  * Upstream's DoF composite names its blur width `delta` and its blur sigma
- * `sigma`; the WebGPU effect calls them `focalRange` and `blurSigma`.
+ * `sigma`; the WebGPU effect calls them `blurDelta` and `blurSigma`.
  *
  * @param {object} [stage] The depth-of-field composite stage.
  * @param {object} out The record to fill.

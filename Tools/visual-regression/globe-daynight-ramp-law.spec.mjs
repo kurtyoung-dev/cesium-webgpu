@@ -187,6 +187,22 @@ export function diffuseExpressionsAgree(wgslSource, glslSource) {
 }
 
 /**
+ * The operand pair every day/night consumer takes. In SCENE3D (`sceneMode` 3)
+ * `select` yields the eye-space analytic normal `dayNightNormalEC` and
+ * `sunDir`; in 2D and Columbus view it yields the world-space pair, ECEF
+ * normal with the world light direction. N·L is frame-invariant, and WebGL
+ * takes both operands in the 3D eye frame in every mode (`czm_normal3D`,
+ * `viewRotation3D`), so either pair feeds the law the same N·L.
+ */
+const DAYNIGHT_OPERANDS_RE =
+  /let dayNightNormal = select\(\s*dayNightNormalEC,\s*normalize\(input\.v_positionMC\),\s*camera\.sceneMode < 2\.5,?\s*\);\s*let dayNightSunDir = select\(\s*sunDir,\s*normalize\(camera\.atmosphereLightDirectionAndIntensity\.xyz\),\s*camera\.sceneMode < 2\.5,?\s*\);/;
+
+/** The consumers' operands are the eye-space pair in 3D. */
+export function operandsAreTheDayNightPair(wgslSource) {
+  return DAYNIGHT_OPERANDS_RE.test(stripLineComments(wgslSource));
+}
+
+/**
  * The two WGSL consumers take DIFFERENT functions.
  *
  * This is the single-function-reuse pin: the imagery alpha takes
@@ -195,13 +211,18 @@ export function diffuseExpressionsAgree(wgslSource, glslSource) {
  */
 export function consumersAreDistinct(wgslSource) {
   const code = stripLineComments(wgslSource);
+  if (!operandsAreTheDayNightPair(wgslSource)) {
+    return false;
+  }
   if (
-    !/dayFade = computeDayNightFade\(dayNightNormalEC, sunDir\);/.test(code)
+    !/dayFade = computeDayNightFade\(dayNightNormal, dayNightSunDir\);/.test(
+      code,
+    )
   ) {
     return false;
   }
   if (
-    !/let dayNightDiffuse = computeDayNightDiffuse\(dayNightNormalEC, sunDir\);/.test(
+    !/let dayNightDiffuse = computeDayNightDiffuse\(dayNightNormal, dayNightSunDir\);/.test(
       code,
     )
   ) {
@@ -229,7 +250,8 @@ export function diffuseIsConsumed(wgslSource) {
   const calls = code.match(/(?<!fn )\bcomputeDayNightDiffuse\([^)]*\)/g) ?? [];
   return (
     calls.length === 1 &&
-    /let dayNightDiffuse = computeDayNightDiffuse\(dayNightNormalEC, sunDir\);/.test(
+    operandsAreTheDayNightPair(wgslSource) &&
+    /let dayNightDiffuse = computeDayNightDiffuse\(dayNightNormal, dayNightSunDir\);/.test(
       code,
     )
   );
@@ -335,8 +357,9 @@ test("A7: the alpha ramp and the diffuse are DISTINCT expressions on both backen
 test("B1: the imagery alpha + night-lights gate take the alpha ramp", () => {
   assert.match(
     wgslCode,
-    /dayFade = computeDayNightFade\(dayNightNormalEC, sunDir\);/,
+    /dayFade = computeDayNightFade\(dayNightNormal, dayNightSunDir\);/,
   );
+  assert.equal(operandsAreTheDayNightPair(wgsl), true);
   assert.match(
     wgslCode,
     /nightBlend = 1\.0 - dayFade;/,
@@ -692,8 +715,8 @@ test("D1: the pre-CO-18 `+ 0.5` alpha ramp is REJECTED", () => {
 test("D2: single-function reuse (lighting driven by the alpha ramp) is REJECTED", () => {
   const mutant = mutate(
     wgsl,
-    "let dayNightDiffuse = computeDayNightDiffuse(dayNightNormalEC, sunDir);",
-    "let dayNightDiffuse = computeDayNightFade(dayNightNormalEC, sunDir);",
+    "let dayNightDiffuse = computeDayNightDiffuse(dayNightNormal, dayNightSunDir);",
+    "let dayNightDiffuse = computeDayNightFade(dayNightNormal, dayNightSunDir);",
   );
   assert.equal(
     consumersAreDistinct(mutant),
@@ -750,10 +773,10 @@ test("D5: a GLSL-SIDE mutation is REJECTED — this spec reads BOTH files", () =
 test("D6: restoring the pre-CO-18 WGSL diffuse is REJECTED", () => {
   const mutant = mutate(
     wgsl,
-    `      let dayNightDiffuse = computeDayNightDiffuse(dayNightNormalEC, sunDir);
+    `      let dayNightDiffuse = computeDayNightDiffuse(dayNightNormal, dayNightSunDir);
       diffuse = mix(1.0, dayNightDiffuse, clamp(tile.lightingFade, 0.0, 1.0));`,
     `      let ambient = 0.12;
-      let dayDiffuse = max(dot(dayNightNormalEC, sunDir), 0.0) * 0.88 + ambient;
+      let dayDiffuse = max(dot(dayNightNormal, dayNightSunDir), 0.0) * 0.88 + ambient;
       let nightAmbient = 0.025;
       diffuse = mix(nightAmbient, dayDiffuse, dayFade);`,
   );
@@ -893,7 +916,9 @@ const EDITED_MARKERS = Object.freeze([
   "fn computeDayNightFade(normalEC: vec3<f32>, sunDirEC: vec3<f32>) -> f32 {",
   "fn computeDayNightDiffuse(normalEC: vec3<f32>, sunDirEC: vec3<f32>) -> f32 {",
   "  lightingFade: f32,",
-  "let dayNightDiffuse = computeDayNightDiffuse(dayNightNormalEC, sunDir);",
+  "let dayNightNormal = select(",
+  "let dayNightSunDir = select(",
+  "let dayNightDiffuse = computeDayNightDiffuse(dayNightNormal, dayNightSunDir);",
   "diffuse = mix(1.0, dayNightDiffuse, clamp(tile.lightingFade, 0.0, 1.0));",
 ]);
 
@@ -1061,8 +1086,9 @@ test("G2: GLSL and WGSL carry the same glow law", () => {
 test("G3: zero branches before exp and enabled paths use analytic normal plus absolute eclipse", () => {
   assert.match(
     wgslCode,
-    /if \(terminatorGlowStrength > 0\.0\) \{[\s\S]*?computeTerminatorGlow\(dayNightNormalEC, sunDir\)[\s\S]*?terminatorGlowStrength[\s\S]*?eclipseAbsolute/,
+    /if \(terminatorGlowStrength > 0\.0\) \{[\s\S]*?computeTerminatorGlow\(dayNightNormal, dayNightSunDir\)[\s\S]*?terminatorGlowStrength[\s\S]*?eclipseAbsolute/,
   );
+  assert.equal(operandsAreTheDayNightPair(wgsl), true);
   assert.match(
     glslCode,
     /if \(terminatorGlowStrength > 0\.0\)[\s\S]*?czm_geodeticSurfaceNormal\([\s\S]*?computeTerminatorGlow\(terminatorNormalEC, czm_lightDirectionEC\)[\s\S]*?terminatorGlowStrength[\s\S]*?terminatorGlowEclipse/,

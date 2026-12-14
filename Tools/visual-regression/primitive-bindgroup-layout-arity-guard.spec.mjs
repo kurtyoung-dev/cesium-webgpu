@@ -115,7 +115,12 @@ export function scanBindGroups(source) {
     layouts.get(field).push(record);
   };
 
-  for (const match of source.matchAll(/makeBindGroupLayout\s*\(/g)) {
+  // `getCachedPrimitiveBGL(device, label, entries)` (WebGPUPrimitivePipelineCache.ts)
+  // returns `makeBindGroupLayout(device, label, entries)`, shared per device by its
+  // entries, so it declares the same binding set and is read the same way.
+  for (const match of source.matchAll(
+    /\b(?:makeBindGroupLayout|getCachedPrimitiveBGL)\s*\(/g,
+  )) {
     const open = match.index + match[0].length - 1;
     const args = callArguments(source, open);
     const record = {
@@ -308,11 +313,11 @@ test("B4 NEGATIVE CONTROL — a widened layout with an unwidened bind group is c
   // The Batch-25 shape of the defect: a layout gains a slot and a sibling
   // bind group does not follow.
   const anchor =
-    'makeBindGroupLayout(device, "Camera BGL", [\n' +
-    "      uniformBuffer(0, GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT),\n";
+    'getCachedPrimitiveBGL(device, "Camera BGL", [\n' +
+    "      uniformBuffer(0, Stage.VERTEX_FRAGMENT),\n";
   const widened = source.replace(
     anchor,
-    `${anchor}      uniformBuffer(1, GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT),\n`,
+    `${anchor}      uniformBuffer(1, Stage.VERTEX_FRAGMENT),\n`,
   );
   assert.notEqual(widened, source, "the B4 anchor has moved");
   assert.throws(() => assertBindGroupArity(widened), /Camera BGL/);

@@ -176,7 +176,8 @@ describe("Scene/Model/ModelRuntimePrimitive", function () {
         edgeVisibility: {},
       },
       node: mockNode,
-      model: mockModel,
+      // Edge geometry is built only while the model needs it.
+      model: { ...mockModel, _edgeGeometryNeeded: true },
     });
 
     primitive.configurePipeline(frameState, true);
@@ -197,7 +198,8 @@ describe("Scene/Model/ModelRuntimePrimitive", function () {
         edgeVisibility: {},
       },
       node: mockNode,
-      model: mockModel,
+      // Edge geometry is built only while the model needs it.
+      model: { ...mockModel, _edgeGeometryNeeded: true },
     });
 
     primitive.configurePipeline(frameState);
@@ -205,7 +207,9 @@ describe("Scene/Model/ModelRuntimePrimitive", function () {
     expect(primitive.pipelineStages).toContain(PickingPipelineStage);
     expect(primitive.pipelineStages).toContain(EdgeVisibilityPipelineStage);
     expect(primitive.pipelineStages).toContain(EdgeDetectionPipelineStage);
-    expect(frameState.edgeVisibilityRequested).toBe(true);
+    // The draw command asks for the edge target, in the frames that draw the
+    // edge pass; building the pipeline does not.
+    expect(frameState.edgeVisibilityRequested).toBe(false);
   });
 
   it("does not add ImageryPipelineStage for an empty imagery layers array", function () {

@@ -319,9 +319,11 @@ const FRAME_STUB_REASONS = {
     "Billboard vertex/command helpers are outside the weather update-count assertion.",
   "Scene/CloudOctreeIndex.js":
     "Billboard spatial octree index is skipped on volumetric decks.",
-  "Scene/PMTilesHydroArchive.ts":
+  // Keyed, as every row here, by the `.js` specifier the importer names; the
+  // module itself is TypeScript.
+  "Scene/PMTilesHydroArchive.js":
     "Optional hydrography archive streaming is unrelated to cloud weather ticks.",
-  "Scene/ToroidalHydroClipmap.ts":
+  "Scene/ToroidalHydroClipmap.js":
     "Optional toroidal hydrography clipmap is unrelated to cloud weather ticks.",
   "Scene/AtmosphericEffects.js":
     "Optional regional weather column coupling is off by default and does not tick WeatherProvider.",

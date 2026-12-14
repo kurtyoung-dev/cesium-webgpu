@@ -693,6 +693,11 @@ const COMMANDS_REAL = [
   "WebGPUPrimitiveShaderTemplates",
   "WebGPUSceneFBTargetHelpers",
   "WebGPUPrimitiveWaterMrt",
+  // Shader modules, layouts and pipelines are built through the per-device
+  // primitive pipeline cache, which calls the device on a miss; its key reads
+  // the depth-stencil state, which the scene depth configuration resolves.
+  "WebGPUPrimitivePipelineCache",
+  "WebGPUDepthConfig",
   "WebGPUShaderPreprocessor",
   "WebGPUShaderDefines",
   "WebGPUShaderModule",

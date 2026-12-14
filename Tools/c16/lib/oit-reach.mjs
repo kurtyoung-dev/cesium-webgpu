@@ -22,7 +22,8 @@
 // The census finds every such site under the engine source (comments are
 // skipped, strings are not) and each must be classified in `OIT_REACH_TABLE`.
 // The targets are the WGSL files in the forward static-import closure
-// (relative static imports, re-exports and dynamic `import()`) of every file
+// (relative static imports, re-exports and dynamic `import()`, read with
+// comments skipped, so a JSDoc `import("...")` type is no edge) of every file
 // that holds a site classified as an input or as the transform, with a
 // `Shaders/**/X.js` module that has an `X.wgsl` beside it read as `X.wgsl`
 // whether or not the build has written `X.js`, so a built and an unbuilt tree
@@ -443,6 +444,31 @@ function resolveImport(files, from, specifier) {
  * @param {string[]} roots Root files, relative to the tree.
  * @returns {string[]} Repo-relative paths of the WGSL files, sorted.
  */
+const codeCache = new Map();
+
+/**
+ * A module's text with its comments blanked, so a JSDoc type such as
+ * `{import("../Scene/Model/Model.js").default}` is not read as an import: it
+ * names a type and loads nothing.
+ *
+ * @param {{read: (file: string) => string}} tree The source tree.
+ * @param {string} file Path under the source root.
+ * @returns {string} The text, comments replaced by spaces.
+ */
+function moduleCode(tree, file) {
+  const source = tree.read(file);
+  if (!codeCache.has(source)) {
+    const text = source.replace(/\r\n?/g, "\n");
+    let code = "";
+    for (const segment of tokenize(text, "js")) {
+      const part = text.slice(segment.start, segment.end);
+      code += segment.kind === "comment" ? part.replace(/[^\n]/g, " ") : part;
+    }
+    codeCache.set(source, code);
+  }
+  return codeCache.get(source);
+}
+
 function wgslImportClosure(tree, roots) {
   const seen = new Set();
   const wgsl = new Set();
@@ -460,7 +486,7 @@ function wgslImportClosure(tree, roots) {
     if (!/\.(?:[cm]?js|ts)$/.test(file) || !tree.files.has(file)) {
       continue;
     }
-    for (const match of tree.read(file).matchAll(IMPORT_SPECIFIER)) {
+    for (const match of moduleCode(tree, file).matchAll(IMPORT_SPECIFIER)) {
       const target = resolveImport(
         tree.files,
         file,

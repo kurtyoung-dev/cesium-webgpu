@@ -19,6 +19,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(here, "../..");
 const ENGINE_SRC = path.join(ROOT, "packages/engine/Source");
 const CORE_DIR = path.join(ENGINE_SRC, "Core");
+// The modules @cesium/core owns (Ellipsoid among them) live in its own package.
+const CORE_PACKAGE_SRC = path.join(ROOT, "packages/core/Source");
 const SCENE_DIR = path.join(ENGINE_SRC, "Scene");
 const RAD = Math.PI / 180.0;
 
@@ -965,7 +967,9 @@ async function checkDiveGateOnTheRealGeoidGrid(gate) {
         _renderedSurfaceTiles: [],
         terrainProvider: { hasWaterMask: true },
         ellipsoid: (
-          await import(pathToFileURL(path.join(CORE_DIR, "Ellipsoid.js")).href)
+          await import(
+            pathToFileURL(path.join(CORE_PACKAGE_SRC, "Ellipsoid.js")).href
+          )
         ).default.WGS84,
       },
       _ocean: { _enabled: true, verticalDatum: "GEOID", tideEnabled: false },

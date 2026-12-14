@@ -627,6 +627,7 @@ test("WebGPUModelPipelineCache skips eager shader module compiles on init", asyn
         export const getCaptureVariantPipeline = () => ({});
         export const getClassificationVariantPipeline = () => ({});
         export const getDepthWriteModelPipeline = () => ({});
+        export const getOrCreateSharedModelDerivedPipeline = () => ({});
         export const getPickHoverVariantPipeline = () => ({});
         export const getPickMetadataVariantPipeline = () => ({});
         export const getPickPrecisePass1VariantPipeline = () => ({});

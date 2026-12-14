@@ -418,7 +418,7 @@ test("B1: WGSL applies it ahead of the lighting branch and the glow ADD", () => 
   );
   const lighting = lambertBranches[0].index;
   const glow = wgslCode.indexOf(
-    "computeTerminatorGlow(dayNightNormalEC, sunDir)",
+    "computeTerminatorGlow(dayNightNormal, dayNightSunDir)",
   );
   assert.ok(term > 0 && lighting > 0 && glow > 0);
   assert.ok(term < lighting, "the term must precede the lighting branch");

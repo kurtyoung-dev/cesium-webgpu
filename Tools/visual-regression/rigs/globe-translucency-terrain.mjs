@@ -9,7 +9,7 @@ export default Object.freeze({
   page: "Apps/CesiumViewer/index.html",
   renderers: ["webgl", "webgpu"],
   description:
-    "Globe translucency at front-face alpha 0.5 seen from 60 km above terrain near Philadelphia at an oblique pitch, near terrain compositing at half alpha over the far side of the globe; sky damped.",
+    "Globe translucency at front-face alpha 0.5 seen from 60 km above terrain near Philadelphia at an oblique pitch, near terrain compositing at half alpha over the far side of the globe; local solar noon, sky damped.",
   camera: {
     lon: -75.60032002513455,
     lat: 40.0383881265671,
@@ -18,7 +18,7 @@ export default Object.freeze({
     pitch: -0.9,
     roll: 0,
   },
-  clock: "2026-06-21T08:00:00Z",
+  clock: "2026-06-21T17:00:00Z",
   dials: {
     dampSky: true,
     translucencyEnabled: true,

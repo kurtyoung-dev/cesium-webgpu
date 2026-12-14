@@ -4,7 +4,6 @@ import path from "node:path";
 import test, { before } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { withExt2Word } from "./lib/line-oriented-preprocessor-oracle.mjs";
 
 const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -34,8 +33,6 @@ async function compiler(source, inspect = false) {
       Buffer.from(result.outputFiles[0].text).toString("base64")
   );
 }
-// The frozen line-oriented oracle, given the fourth define word the corpus
-// now branches on (lib/line-oriented-preprocessor-oracle.mjs).
 
 const current = {},
   legacy = {},
@@ -49,10 +46,8 @@ before(async () => {
   Object.assign(
     legacy,
     await compiler(
-      withExt2Word(
-        read(
-          "Tools/visual-regression/fixtures/shader-preprocessor/line-oriented.ts.txt",
-        ),
+      read(
+        "Tools/visual-regression/fixtures/shader-preprocessor/line-oriented.ts.txt",
       ),
     ),
   );

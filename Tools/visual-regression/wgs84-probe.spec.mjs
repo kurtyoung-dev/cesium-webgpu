@@ -252,8 +252,10 @@ test("the cameras and dwells are the archived probes' own", () => {
 
 test("every legacy flag names the registry mode with its own sentinel", () => {
   const log = read(join(REPO, "migration_doc", "WEBGPU_DEBUGGING_LOG.md"));
+  // A table cell may be padded to align its column (the log's tables were
+  // re-aligned when it was staged under Prettier).
   const flagSentinels = new Map(
-    [...log.matchAll(/^\| `(_webgpuGlobe\w+Debug)` \| ([0-9.]+e9) \|/gm)].map(
+    [...log.matchAll(/^\| `(_webgpuGlobe\w+Debug)` +\| ([0-9.]+e9) +\|/gm)].map(
       (match) => [match[1], Number(match[2])],
     ),
   );

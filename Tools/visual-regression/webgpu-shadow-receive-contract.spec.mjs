@@ -83,9 +83,14 @@ const csmCastPassSource = read(
 const effectsBindGroupSource = read(
   `${ENGINE}/Renderer/WebGPU/WebGPUEffectsBindGroup.js`,
 );
-const globeSurfaceRendererSource = read(
-  `${ENGINE}/Renderer/WebGPU/WebGPUGlobeSurfaceRenderer.ts`,
-);
+// The globe surface renderer is a host file plus its companions; the frame
+// effects bind group, with its shadow receive gate, lives in one of them.
+const globeSurfaceRendererSource = [
+  "WebGPUGlobeSurfaceRenderer",
+  ...SPLIT_COMPANIONS.get("WebGPUGlobeSurfaceRenderer"),
+]
+  .map((name) => read(`${ENGINE}/Renderer/WebGPU/${name}.ts`))
+  .join("\n");
 
 const RECEIVER_SHADERS = {
   "Globe/GlobeTerrain.wgsl": readEngineShader(

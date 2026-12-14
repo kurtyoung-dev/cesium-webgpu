@@ -355,7 +355,12 @@ class ModelRuntimePrimitive {
     }
 
     if (hasEdgeVisibility) {
-      if (!nativeRendererOnly) {
+      if (nativeRendererOnly) {
+        // On WebGL, ModelDrawCommand renews the edge MRT request each frame.
+        // A native renderer builds no ModelDrawCommand, so the request is
+        // raised here, and Scene keeps the edge MRT enabled once it is set.
+        frameState.edgeVisibilityRequested = true;
+      } else {
         pipelineStages.push(EdgeVisibilityPipelineStage);
         pipelineStages.push(EdgeDetectionPipelineStage);
       }

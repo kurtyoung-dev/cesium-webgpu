@@ -136,6 +136,7 @@ const INJECTED = {
   EncodedCartesian3,
   HeightReference,
   Matrix4,
+  SDFSettings,
   VerticalOrigin,
   SDF_EDGE: 1.0 - SDFSettings.CUTOFF,
   encodeDisableDepthTestDistance,

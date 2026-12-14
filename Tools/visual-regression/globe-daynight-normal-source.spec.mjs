@@ -127,7 +127,7 @@ export function derivesAnalyticNormal(source) {
 const DAYNIGHT_CONSUMERS = Object.freeze([
   {
     name: "imagery day/night alpha + night-lights gate",
-    pattern: /dayFade = computeDayNightFade\(dayNightNormalEC, sunDir\);/,
+    pattern: /dayFade = computeDayNightFade\(dayNightNormal, dayNightSunDir\);/,
   },
   {
     // CLT-B4 (CO-18) rewrote this consumer: the DAYNIGHT diffuse is no longer
@@ -137,18 +137,30 @@ const DAYNIGHT_CONSUMERS = Object.freeze([
     // normal is still what the term reads — so the pin follows the expression.
     name: "DAYNIGHT_SHADING diffuse",
     pattern:
-      /let dayNightDiffuse = computeDayNightDiffuse\(dayNightNormalEC, sunDir\);/,
+      /let dayNightDiffuse = computeDayNightDiffuse\(dayNightNormal, dayNightSunDir\);/,
   },
   {
     name: "terminator glow",
     pattern:
-      /computeTerminatorGlow\(dayNightNormalEC, sunDir\)\s*\*\s*terminatorGlowStrength\s*\*\s*eclipseAbsolute;/,
+      /computeTerminatorGlow\(dayNightNormal, dayNightSunDir\)\s*\*\s*terminatorGlowStrength\s*\*\s*eclipseAbsolute;/,
   },
 ]);
 
+/**
+ * The consumers' operands. In SCENE3D (`sceneMode` 3) `select` yields
+ * `dayNightNormalEC` with the eye-space `sunDir`; in 2D and Columbus view the
+ * ECEF normal with the world light direction. Each normal is paired with a
+ * light in its own frame, so N·L never mixes frames.
+ */
+const DAYNIGHT_OPERANDS_RE =
+  /let dayNightNormal = select\(\s*dayNightNormalEC,\s*normalize\(input\.v_positionMC\),\s*camera\.sceneMode < 2\.5,?\s*\);\s*let dayNightSunDir = select\(\s*sunDir,\s*normalize\(camera\.atmosphereLightDirectionAndIntensity\.xyz\),\s*camera\.sceneMode < 2\.5,?\s*\);/;
+
 export function consumersTakeAnalyticNormal(source) {
   const code = stripWgslComments(source);
-  return DAYNIGHT_CONSUMERS.every((c) => c.pattern.test(code));
+  return (
+    DAYNIGHT_OPERANDS_RE.test(code) &&
+    DAYNIGHT_CONSUMERS.every((c) => c.pattern.test(code))
+  );
 }
 
 /**
@@ -202,7 +214,7 @@ test("A1: the analytic geocentric normal is derived once, per fragment", () => {
 
 test("A2: every day/night-family consumer takes it", () => {
   for (const { name, pattern } of DAYNIGHT_CONSUMERS) {
-    assert.match(wgslCode, pattern, `${name} does not take dayNightNormalEC`);
+    assert.match(wgslCode, pattern, `${name} does not take dayNightNormal`);
   }
   assert.equal(consumersTakeAnalyticNormal(wgsl), true);
 });
@@ -494,7 +506,7 @@ function mutate(source, from, to) {
 test("D1: reinstating v_normalEC for the day/night fade is REJECTED", () => {
   const mutant = mutate(
     wgsl,
-    "dayFade = computeDayNightFade(dayNightNormalEC, sunDir);",
+    "dayFade = computeDayNightFade(dayNightNormal, dayNightSunDir);",
     "dayFade = computeDayNightFade(normal, sunDir);",
   );
   assert.equal(
@@ -512,7 +524,7 @@ test("D1: reinstating v_normalEC for the day/night fade is REJECTED", () => {
 test("D2: reinstating it for the terminator glow alone is REJECTED", () => {
   const mutant = mutate(
     wgsl,
-    "        computeTerminatorGlow(dayNightNormalEC, sunDir) *",
+    "        computeTerminatorGlow(dayNightNormal, dayNightSunDir) *",
     "        computeTerminatorGlow(normal, sunDir) *",
   );
   assert.equal(consumersTakeAnalyticNormal(mutant), false);
@@ -522,7 +534,7 @@ test("D2: reinstating it for the terminator glow alone is REJECTED", () => {
 test("D3: reinstating it for the DAYNIGHT diffuse alone is REJECTED", () => {
   const mutant = mutate(
     wgsl,
-    "let dayNightDiffuse = computeDayNightDiffuse(dayNightNormalEC, sunDir);",
+    "let dayNightDiffuse = computeDayNightDiffuse(dayNightNormal, dayNightSunDir);",
     "let dayNightDiffuse = computeDayNightDiffuse(normal, sunDir);",
   );
   assert.equal(
@@ -544,15 +556,15 @@ test("D4: deriving the normal but never consuming it is REJECTED", () => {
   let mutant = wgsl;
   for (const [from, to] of [
     [
-      "dayFade = computeDayNightFade(dayNightNormalEC, sunDir);",
+      "dayFade = computeDayNightFade(dayNightNormal, dayNightSunDir);",
       "dayFade = computeDayNightFade(normal, sunDir);",
     ],
     [
-      "let dayNightDiffuse = computeDayNightDiffuse(dayNightNormalEC, sunDir);",
+      "let dayNightDiffuse = computeDayNightDiffuse(dayNightNormal, dayNightSunDir);",
       "let dayNightDiffuse = computeDayNightDiffuse(normal, sunDir);",
     ],
     [
-      "        computeTerminatorGlow(dayNightNormalEC, sunDir) *",
+      "        computeTerminatorGlow(dayNightNormal, dayNightSunDir) *",
       "        computeTerminatorGlow(normal, sunDir) *",
     ],
   ]) {
@@ -727,9 +739,11 @@ const FLAGS = Object.freeze([
 /** Lines this row edited — the ones every define set must be shown to carry. */
 const EDITED_MARKERS = Object.freeze([
   "let dayNightNormalEC = normalize(",
-  "dayFade = computeDayNightFade(dayNightNormalEC, sunDir);",
-  "let dayNightDiffuse = computeDayNightDiffuse(dayNightNormalEC, sunDir);",
-  "computeTerminatorGlow(dayNightNormalEC, sunDir) *",
+  "let dayNightNormal = select(",
+  "let dayNightSunDir = select(",
+  "dayFade = computeDayNightFade(dayNightNormal, dayNightSunDir);",
+  "let dayNightDiffuse = computeDayNightDiffuse(dayNightNormal, dayNightSunDir);",
+  "computeTerminatorGlow(dayNightNormal, dayNightSunDir) *",
 ]);
 
 test("F1: the flag list is complete — no directive uses a flag not listed", () => {

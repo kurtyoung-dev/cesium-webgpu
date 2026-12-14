@@ -90,7 +90,33 @@ const PIPELINE_CACHE_FLIPS = [
   ["_applyToroidalClipmapState", "drop"],
 ];
 
-/** The body of one renderer `_apply...State(enabled: boolean)` method. */
+/**
+ * `_invalidatePipelines(stashFallback = true)`, read from the renderer: the
+ * stash arm and the drop arm, each followed by the clear both arms share.
+ */
+function invalidateArms() {
+  const start = globeRendererLf.search(
+    /\b_invalidatePipelines\(stashFallback = true\): void \{/,
+  );
+  assert.ok(
+    start >= 0,
+    "_invalidatePipelines is a method of the globe renderer",
+  );
+  const end = globeRendererLf.indexOf("\n  }\n", start);
+  assert.ok(end > start, "_invalidatePipelines has a closed body");
+  const arms =
+    /if \(stashFallback\) \{([\s\S]*?)\} else \{([\s\S]*?)\}\n([\s\S]*)$/.exec(
+      globeRendererLf.slice(start, end),
+    );
+  assert.ok(arms, "_invalidatePipelines stashes or drops, then clears");
+  return { stash: arms[1] + arms[3], drop: arms[2] + arms[3] };
+}
+
+/**
+ * The body of one renderer `_apply...State(enabled: boolean)` method, with a
+ * call of `_invalidatePipelines` replaced by the arm it runs (no argument: the
+ * stash arm; `false`: the drop arm), so a flip is read for what it does.
+ */
 function flipBody(name) {
   const start = globeRendererLf.search(
     new RegExp(`\\b${name}\\(enabled: boolean\\): void \\{`),
@@ -98,7 +124,11 @@ function flipBody(name) {
   assert.ok(start >= 0, `${name} is a method of the globe renderer`);
   const end = globeRendererLf.indexOf("\n  }\n", start);
   assert.ok(end > start, `${name} has a closed body`);
-  return globeRendererLf.slice(start, end);
+  const arms = invalidateArms();
+  return globeRendererLf
+    .slice(start, end)
+    .replaceAll("this._invalidatePipelines();", arms.stash)
+    .replaceAll("this._invalidatePipelines(false);", arms.drop);
 }
 
 /** The flips in PIPELINE_CACHE_FLIPS are exactly the renderer's flips that clear `_pipelineCache`. */
@@ -186,13 +216,26 @@ test("2. WebGPUGlobeSurfaceRenderer preserves prior pipelines on _applyEnhancedO
       );
     }
   }
+  // A stash runs inline or through `_invalidatePipelines()`, whose own stash
+  // site is one of the renderer's; every call of the helper counts as a stash.
+  assert.equal(
+    (
+      invalidateArms().stash.match(
+        /stashResolvedPipelinesAsFallback\(\s*this\._pipelineCache,/g,
+      ) ?? []
+    ).length,
+    1,
+    "_invalidatePipelines stashes once in its stash arm",
+  );
   assert.equal(
     PIPELINE_CACHE_FLIPS.filter(([, kind]) => kind === "stash").length,
     (
       globeRendererSrc.match(
         /stashResolvedPipelinesAsFallback\(\s*this\._pipelineCache,/g,
       ) ?? []
-    ).length,
+    ).length -
+      1 +
+      (globeRendererSrc.match(/this\._invalidatePipelines\(\);/g) ?? []).length,
     "every stash of _pipelineCache in the renderer is a classified flip",
   );
   // And the stash itself, run on the real function: a resolved pipeline, or a pending

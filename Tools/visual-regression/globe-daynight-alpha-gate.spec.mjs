@@ -305,7 +305,7 @@ test("B5: the lighting arms themselves are untouched", () => {
 test("C1: the WGSL gate opens on lighting OR the per-tile alpha flag", () => {
   assert.match(
     wgslCode,
-    /if \(camera\.enableLighting > 0\.5 \|\| tile\.tileControls\.w > 0\.5 \|\| tile\.hsbShift\.w < 1\.0\) \{\n\s*dayFade = computeDayNightFade\(dayNightNormalEC, sunDir\);\n\s*nightBlend = 1\.0 - dayFade;\n\s*\} else \{\n\s*dayFade = 1\.0;\n\s*nightBlend = 0\.0;\n\s*\}/,
+    /if \(camera\.enableLighting > 0\.5 \|\| tile\.tileControls\.w > 0\.5 \|\| tile\.hsbShift\.w < 1\.0\) \{\n\s*dayFade = computeDayNightFade\(dayNightNormal, dayNightSunDir\);\n\s*nightBlend = 1\.0 - dayFade;\n\s*\} else \{\n\s*dayFade = 1\.0;\n\s*nightBlend = 0\.0;\n\s*\}/,
     "the shut arm must still pin dayFade at 1.0 — that is the byte-identity " +
       "guarantee for a globe with neither lighting, a day/night layer, nor " +
       "the procedural fallback",

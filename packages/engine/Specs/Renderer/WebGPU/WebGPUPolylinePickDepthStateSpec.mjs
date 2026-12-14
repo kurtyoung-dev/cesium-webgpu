@@ -40,6 +40,9 @@ const WEBGPU_DIR = resolve(ENGINE_SOURCE, "Renderer/WebGPU");
 const REAL = [
   "defined",
   "WebGPUPrimitivePolylinePick",
+  // The pick pipeline, its layouts and its shader module are built through the
+  // per-device primitive pipeline cache, which calls the device on a miss.
+  "WebGPUPrimitivePipelineCache",
   "WebGPUDepthConfig",
   "WebGPUDeviceInvalidationBus",
   "WebGPUBindGroupLayoutHelpers",

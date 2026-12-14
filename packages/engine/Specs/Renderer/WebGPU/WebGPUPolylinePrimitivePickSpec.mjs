@@ -50,6 +50,11 @@ const REAL = [
   "WebGPUBindGroupLayoutHelpers",
   "WebGPUPrimitiveShaders",
   "WebGPUPrimitivePolylinePick",
+  // Shader modules, layouts and pipelines are built through the per-device
+  // primitive pipeline cache, which calls the device on a miss; its key reads
+  // each colour target, so the scene-framebuffer target builder is real too.
+  "WebGPUPrimitivePipelineCache",
+  "WebGPUSceneFBTargetHelpers",
   "WebGPULogDepth",
   "WebGPUShaderDefines",
   "WebGPUDepthConfig",

@@ -842,6 +842,17 @@ const PROVIDER_FILE = new URL(
 );
 
 /**
+ * A `data:` module cannot resolve the bare `@cesium/core` the engine imports
+ * since the 1.148.1 merge, so it is pointed at the package index, as the kit's
+ * `lib/import-mutated.mjs` does; Node resolves the original's import to the
+ * same file, so both share one module instance.
+ */
+const CORE_INDEX_HREF = new URL("../../packages/core/index.js", import.meta.url)
+  .href;
+const withCoreIndex = (js) =>
+  js.replaceAll('from "@cesium/core"', `from "${CORE_INDEX_HREF}"`);
+
+/**
  * Import WeatherProvider.ts from a mutated copy of its source. The shared
  * importMutated loader reads plain JavaScript, so this strips the types first
  * and points the relative imports back at the original engine files.
@@ -871,7 +882,8 @@ async function importMutatedProvider(replacements) {
     },
   );
   return import(
-    "data:text/javascript;base64," + Buffer.from(js).toString("base64")
+    "data:text/javascript;base64," +
+      Buffer.from(withCoreIndex(js)).toString("base64")
   );
 }
 
@@ -909,7 +921,8 @@ async function importMutatedTransition(replacements) {
     },
   );
   return import(
-    "data:text/javascript;base64," + Buffer.from(js).toString("base64")
+    "data:text/javascript;base64," +
+      Buffer.from(withCoreIndex(js)).toString("base64")
   );
 }
 

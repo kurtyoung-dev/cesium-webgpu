@@ -208,7 +208,7 @@ registerExportCompleteness({
         _getWarnedCommands:
           "WebGPUSceneRendererCommandBatch._warnCommandFailure, WebGPUSceneRendererGBufferAndVelocity.runSceneVelocityPass",
         executeBatch:
-          "WebGPUSceneRenderer3DTilePasses.execute3DTilePasses, WebGPUSceneRendererCommandBatch.executeBatchIndirect, WebGPUSceneRendererFrustumAndOpaquePasses.executeSceneOpaquePass, WebGPUSceneRendererFrustumAndOpaquePasses.executeSceneOverlayPass, WebGPUSceneRendererFrustumLoop.executeFrustumLoop, WebGPUSceneRendererGlobePass.executeGlobeDispatch, WebGPUSceneRendererPostAndDebugPasses.executeScenePassCommands, WebGPUSceneRendererTranslucentPass.executeTranslucentPass",
+          "WebGPUSceneRenderer3DTilePasses.execute3DTilePasses, WebGPUSceneRendererCommandBatch.executeBatchIndirect, WebGPUSceneRendererFrustumAndOpaquePasses.executeSceneOpaquePass, WebGPUSceneRendererFrustumAndOpaquePasses.executeSceneOverlayPass, WebGPUSceneRendererFrustumLoop.executeFrustumLoop, WebGPUSceneRendererGlobePass.executeGlobeDispatch, WebGPUSceneRendererPostAndDebugPasses.executeScenePassCommands, WebGPUSceneRendererTranslucentPass.executeOrderedTranslucentCommands, WebGPUSceneRendererTranslucentPass.executeTranslucentPass",
         executeBatchIndirect:
           "WebGPUSceneRenderer3DTilePasses.execute3DTilePasses",
         executeBatchTranslucent:
@@ -217,8 +217,11 @@ registerExportCompleteness({
           "WebGPUSceneRendererGpuCulling.executeTwoPhaseTileBatchIndirect",
         selectCommandVariant:
           "WebGPUSceneRendererCommandBatch._resolveIndirectCommands, WebGPUSceneRendererCommandBatch.executeWebGPUCommand, WebGPUSceneRendererPickPass.executePickBatch, WebGPUSceneRendererPickPass.executeSnapPayloadBatch",
+        // The translucent pass sorts and draws through its ordered helper,
+        // which keeps a translucent globe's back and front faces ahead of the
+        // distance-sorted rest.
         sortCommandsBackToFront:
-          "WebGPUSceneRendererFrustumLoop.executeFrustumLoop, WebGPUSceneRendererPickPass.executePickPass, WebGPUSceneRendererTranslucentPass.executeTranslucentPass",
+          "WebGPUSceneRendererFrustumLoop.executeFrustumLoop, WebGPUSceneRendererPickPass.executePickPass, WebGPUSceneRendererTranslucentPass.executeOrderedTranslucentCommands",
         sortCommandsFrontToBack: "WebGPUSceneRendererPickPass.executePickPass",
         sortGaussianSplatsBackToFront:
           "WebGPUSceneRendererFrustumLoop.executeFrustumLoop, WebGPUSceneRendererPickPass.executePickPass, WebGPUSceneRendererTranslucentPass.executeTranslucentPass",
@@ -457,8 +460,9 @@ const BODY_DIFFERENCES = {
   },
   "WebGPUSceneRenderer._executeGlobePass": {
     reason:
-      "main's body destructures `scene` and `passState` from the config and never reads them; the moved body drops the unused locals",
+      "main's body destructures `scene` and `passState` from the config and never reads them; the moved body drops the unused locals, and its diagnostic line is written with console.log where main's used console.warn",
     dropped: [["scene"], ["passState"]],
+    replaced: [{ from: ["console", ".", "warn"], to: ["console", ".", "log"] }],
   },
   "WebGPUSceneRenderer._executeGBufferProducer": {
     reason:

@@ -80,7 +80,9 @@ const importCore = async (name) =>
 
 const TaskProcessor = await importCore("TaskProcessor");
 const FeatureDetection = await importCore("FeatureDetection");
-const RuntimeError = await importCore("RuntimeError");
+// RuntimeError lives in @cesium/core since the 1.148.1 merge; TaskProcessor.js
+// takes it from there, so the spec takes the same class.
+const { RuntimeError } = await import("@cesium/core");
 const Resource = await importCore("Resource");
 
 // Answer the transferable-array feature probe so no worker is spawned for it.

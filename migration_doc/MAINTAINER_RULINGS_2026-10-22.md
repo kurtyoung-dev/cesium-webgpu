@@ -1240,11 +1240,364 @@ The seat's reading (not the maintainer's words):
    principle text is updated in a records batch (governance; `CLAUDE.md` has about 3 bytes of headroom, so the
    wording goes to `/engine-code-standards`' parity checklist with a pointer).
 
-## Maintainer rulings of 2026-12-13 (R-2026-12-13-M1 … -M3)
+## Maintainer rulings of 2026-12-04 to 2026-12-06 (R-2026-12-04-M1 … -M3, R-2026-12-05-M1 … -M7, R-2026-12-06-M1 … -M12)
+
+Copied word for word from the seat's decisions file `MAINTAINER_DECISIONS_2026-11-26.md` under
+`cesium-webgpu-worker-archive/lanes-2026-11-13/` (lines 718-962), where the ids were the seat's proposals; this record
+enters them. Each `###` heading is this record's. Every quotation is verbatim, spelling included; "the seat's reading"
+is not the maintainer's words. Where one message answered several questions, the source's question, the whole message
+and the whole reading are copied under the first id, and each later id carries its own line of the answer and its
+part of the reading, copied from the same lines. Entered on 2026-12-13, after the landing these rulings governed
+(Batches 1717 to 1721); where a later ruling changed one of them, the heading says so.
+
+### R-2026-12-04-M1 (maintainer, 2026-12-04 08:56 EST, quoted): the seven landed clones are retired after a double check
+
+Asked in the seat's overnight report; answered in two messages (this one and R-2026-12-04-M2).
+
+"Yes - Retire the 7 landed clones (17.1 GB) after we double check they are fully landed". The seven, and no other:
+cesium-lane-bungo-20261203, cesium-lane-isengar-20261203, cesium-lane-falco-20261203, cesium-lane-salvia-20261203,
+cesium-lane-blanco-20261201, cesium-lane-erling-20261201, cesium-lane-cotman-20261201. The double check is the 12-01
+procedure: integration audit, harvest, bank byte check, closure check of every round's owed rows, then the retire
+tool on the positive list.
+
+### R-2026-12-04-M2 (maintainer, 2026-12-04 08:56 EST, quoted): loose temp images are banked, then cleared
+
+"Yes - Bank the loose temp images, then clear them?". The offer it answers: the temp cleanup banks loose image files
+in the Temp root, as it already banks image folders, before it deletes them.
+
+### R-2026-12-04-M3 (maintainer, 2026-12-04 11:40 EST, quoted): R-2026-10-22-14 is amended: with clouds off, the atmosphere tables re-bake when the camera travels
+
+Asked as a ruling request in the seat's reports; explained with two charts (`rebake-ruling-AB.png`,
+`rebake-steps.png`, in the seat's wrap-up folder of that day).
+
+"Okay sounds fair, sorry for not immediate understanding B but you finally gave a good explanation after my
+questions. Yes B is the answer". The question: with volumetric clouds off, should the atmosphere's inscatter tables
+re-bake when the camera moves? A = keep R-2026-10-22-14 as is (clouds off, observer motion bakes nothing; file the
+staleness as an open row). B = amend it.
+
+The seat's reading. R-2026-10-22-14 is AMENDED: with clouds off, the observer re-bake runs as it does with clouds on.
+The trigger is the existing per-frame check, the sun's cosine zenith at the camera moving more than 0.002 since the
+last bake (`WebGPUSkyAtmosphereRenderer.js` `observerCosZenith`, `observerZenithMoved`); the change removes the
+clouds-active gate around it. The rest of R-14 stands: no other clouds-only invalidation applies with clouds off. The
+contract `cloud-curved-air-transport.spec.mjs` "clouds off: observer motion bakes nothing" is re-pinned to the amended
+behaviour in the same unit. No rate cap or coarser tolerance until the bake's cost is measured, and a timing run waits
+for the maintainer's word. Owner: lane atmo-inscatter-sun (Elphir), round 2.
+
+### R-2026-12-05-M1 (maintainer, 2026-12-05 13:10 EST, quoted): a proposal to land Neon's whole tree in one go
+
+Typed at the start of the session.
+
+"Hey Fable, we are back. Both Codex and Antigravity did a ton of work in addtion to everything we've already been
+trying to land. Neon in Antigravity went out of its way to try and prep everything in its latest branch full rebased
+with the best work from Astra cherry picked into the branch. This should actually be pretty easy to land in main."
+"Lets audit and review everything first so we get a solid baseline of where we are at. Then lets look at building the
+tests, audit scripts, and review procedures for landing Neon's entire branch in one go. I know this sounds risky but
+we might actually get better return on time spent doing a one go landing and then spending time post landing reviewing
+and testing everything." "Push back if this doesn't make sense or if you want to go about this a different way."
+
+The seat's reading. A proposal with an invitation to push back, not yet an order to land. "Neon's latest branch" is
+the uncommitted tree of Antigravity's clone `cesium-lane-voronwe-20261205` on `a16e672608`. It lifts "no voronwe
+intake" (R-2026-12-03-M3) for that clone: the seat may copy its delta into a clone of its own and measure it. It does
+not lift quiet hours, the off-by-default rule (R-2026-11-30-M1) or Charter 1.1. The seat's answer and the two
+decisions it put back are in the seat's one-go procedure, section 5.
+
+### R-2026-12-05-M2 (maintainer, 2026-12-05 about 13:33 EST, quoted): train 4 lands first, then Neon's tree in one go
+
+The seat had asked: (1) "Order": train 4 first (recommended) or Neon first; (2) "Default-on switches": the seat turns
+every new one off before landing (recommended), or Neon's defaults stay wherever pixels and the census match main.
+
+"1. Yup go with the recommended 2. Lets start with off but as we A/B test provide me images of features on and off,
+plus create a doc with the images for me to review. If the state of a feature really is that good and that much of an
+improvement there is a chance we default it on"
+
+The seat's reading.
+
+- **M2: train 4 lands first** (Batch 1716, as reviewed); the seat then merges Neon's tree onto it (44 shared paths)
+  and train 4's specs check the merge. The one-go landing of Neon's tree goes ahead under the seat's one-go
+  procedure.
+- **M3: every new default-on switch is turned OFF before the landing.** Each feature that is A/B tested gets captures
+  with the feature ON and OFF, and the captures go into ONE REVIEW DOCUMENT WITH THE IMAGES for the maintainer.
+  Whether a feature becomes a default is the maintainer's decision, feature by feature, after seeing them ("there is
+  a chance", not a promise). The seat's own browser review (R-2026-11-30-M1) still comes first; the document is how
+  its result reaches the maintainer.
+- Not changed: quiet hours, the proof bar when a default flips, Charter 1.1.
+
+### R-2026-12-05-M3 (maintainer, 2026-12-05 about 13:33 EST, quoted): every new default-on switch starts OFF; ON and OFF images go into one review document
+
+The answer's second item, from the message copied under R-2026-12-05-M2: "2. Lets start with off but as we A/B test
+provide me images of features on and off, plus create a doc with the images for me to review. If the state of a
+feature really is that good and that much of an improvement there is a chance we default it on"
+
+The seat's reading: every new default-on switch is turned OFF before the landing. Each feature that is A/B tested
+gets captures with the feature ON and OFF, and the captures go into ONE REVIEW DOCUMENT WITH THE IMAGES for the
+maintainer. Whether a feature becomes a default is the maintainer's decision, feature by feature, after seeing them
+("there is a chance", not a promise). The seat's own browser review (R-2026-11-30-M1) still comes first; the document
+is how its result reaches the maintainer.
+
+### R-2026-12-05-M4 (maintainer, 2026-12-05, read at 14:52 EST, quoted): the seat repairs Neon's tree
+
+The seat had put three items: (1) who repairs before the landing, `seat` (in progress) or `neon`; (2) the default ion
+token, main's or Neon's newer one (default: main's); (3) two carve-outs from the one-go landing: the `knip` and
+`jscpd` dev dependencies with their audit scripts, and Neon's edit to `GEMINI.md`.
+
+"1. Seat aka you Fable, make the fixes that you see as needed and queue the validation for them 2. We should get the
+newest one from upstream. We honestly need to pull or rebase from upstream after we finish landing all of our branched
+tech. 3. We can run all of these after and evaluate them individually. I do like knip & jscpd because the provide a
+free offline way or finding issues and reducing duplication and bloat"
+
+The seat's reading.
+
+- **M4: the seat repairs.** The seat's agents make the fixes the seat judges needed in Neon's tree (the merge, the
+  neutral groups, the red tests) and the seat queues their validation. No work list goes to Neon for a second cut.
+  "Queue the validation" is read as: the fixes go in now, their checks (gates, browser sittings, reviews) are lined up
+  and run in order; it is not read as leave to land an unvalidated fix.
+- **M5: the default ion token is the NEWEST ONE FROM UPSTREAM** (CesiumGS `main`), not main's old one and not Neon's
+  as such. The seat reads upstream's `Ion.js` and puts that value in the landing tree; the token text goes into no
+  other file. **AN UPSTREAM PULL OR REBASE FOLLOWS** once all the branched work (Neon's tree, Codex's remainder, the
+  trains) has landed: to be planned under `/upstream-sync`, after the landing, not before.
+- **M6: the carve-outs stay out of the one-go landing and are each evaluated afterwards, one by one.** The maintainer
+  wants `knip` and `jscpd` (offline, free, they find defects, duplication and bloat): they come in as their own small
+  reviewed lane after the landing (dependencies reconciled in one batch), not dropped. The `GEMINI.md` edit is
+  evaluated the same way.
+- Not changed: quiet hours, the off-by-default rule and R-2026-12-05-M3, Charter 1.1.
+
+### R-2026-12-05-M5 (maintainer, 2026-12-05, read at 14:52 EST, quoted): the default ion token is upstream's newest; an upstream sync follows the landings
+
+The answer's second item, from the message copied under R-2026-12-05-M4: "2. We should get the newest one from
+upstream. We honestly need to pull or rebase from upstream after we finish landing all of our branched tech."
+
+The seat's reading: the default ion token is the NEWEST ONE FROM UPSTREAM (CesiumGS `main`), not main's old one and
+not Neon's as such. The seat reads upstream's `Ion.js` and puts that value in the landing tree; the token text goes
+into no other file. AN UPSTREAM PULL OR REBASE FOLLOWS once all the branched work (Neon's tree, Codex's remainder, the
+trains) has landed: to be planned under `/upstream-sync`, after the landing, not before.
+
+### R-2026-12-05-M6 (maintainer, 2026-12-05, read at 14:52 EST, quoted): `knip`, `jscpd` and the `GEMINI.md` edit are evaluated after the landing, one by one (lifted for five paths by R-2026-12-06-M12)
+
+The answer's third item, from the message copied under R-2026-12-05-M4: "3. We can run all of these after and
+evaluate them individually. I do like knip & jscpd because the provide a free offline way or finding issues and
+reducing duplication and bloat"
+
+The seat's reading: the carve-outs stay out of the one-go landing and are each evaluated afterwards, one by one. The
+maintainer wants `knip` and `jscpd` (offline, free, they find defects, duplication and bloat): they come in as their
+own small reviewed lane after the landing (dependencies reconciled in one batch), not dropped. The `GEMINI.md` edit is
+evaluated the same way.
+
+### R-2026-12-05-M7 (maintainer, 2026-12-05 about 16:37 EST, quoted): we make our own AgX tone mapper and tuning
+
+In answer to the seat's AgX question (options `replace`, `replace-full`, `honest`, `hold`, with A/B charts sent
+16:09). Verbatim:
+
+> Does upstream have AGX? Either way lets just make our own awesome AGX toneamapper & tuning
+
+The seat's reading. (1) Upstream has none: CesiumGS `main`'s `Tonemapper.js` lists REINHARD, MODIFIED_REINHARD,
+FILMIC, ACES and PBR_NEUTRAL (read live at 16:38, and in the local `upstream/main` `95021cbc66` of 2026-11-13). (2)
+The four options are replaced by one direction: an AgX-family operator that is ours throughout, with no constant
+copied from another implementation, derived by our own generator from public colorimetry and parameters we choose,
+tunable by a page, and judged by the maintainer on image pairs. (3) It stays opt-in; the default tone mapper is not
+changed by this direction. (4) The licence-clean operator belongs to the one-go landing; tuning that is not ready does
+not hold the landing.
+
+### R-2026-12-06-M1 (maintainer, 2026-12-06 about 03:24 EST, quoted): one allowlist row for the context-spine fixture
+
+The seat had four decisions open and, at the maintainer's request ("Prompt me with ... an explanation, good decisions,
+and the recommendation"), put them as four questions with options. The answers, verbatim:
+
+1. **The fixture** (the shader-read hygiene scan flags `Tools/context-spine/context-spine.spec.mjs`, which writes a
+   fake shader path into a throwaway repo and reads nothing; the scan's allowlist is shrink-only):
+   > Allow the fixture (Recommended)
+2. **Disk space** (five finished clones of the one-go landing, araglas, aranuir, marhari, mallor, brand, hold about
+   3.4 GB of build output; F: had 5.8 GB free):
+   > Double check we have everything banked first then free
+3. **The ocean** (Neon's rework of the enhanced-ocean shader; already opt-in on main through
+   `globe.enableEnhancedOcean`; a page that turns it on gets Neon's version with no extra switch):
+   > As delivered (Recommended)
+4. **The model colour** (Neon's tree makes WebGPU decode glTF colour textures as sRGB as WebGL does; measured 13.3
+   levels a channel from WebGL on main, 5.3 with the fix):
+   > Keep the fix but queue and investigation pass as to why it draws them washed out. If we need to pad and update
+   > the bit profile of the data in a shader before it renders then lets do that as the fix but I want to know why
+   > we need to do that and if it is really a WebGPU specific reason core to WebGPU and not our project.
+   >
+   > So keep the fix, find out why, make them both render the same via a shader fix so they use the same data
+
+The seat's reading (the seat's words, not the maintainer's).
+
+- **M1.** ONE row for that one spec file may be added to `Tools/visual-regression/lib/shader-reader-allowlist.mjs`,
+  with its reason. The allowlist stays shrink-only for everything else; this is not a general permission to add rows.
+  A scanner rule that tells a written fixture from a read goes to the post-landing plan.
+- **M2.** A conditional yes. First the double check, per clone: the lane's work is in a banked frozen patch whose md5
+  matches, its reports and evidence are in the archive, nothing unique lives in the three build folders, and nothing
+  is being served from them. Only then remove `Build/`, `packages/engine/Build/` and `packages/widgets/Build/` in
+  those five clones, and nothing else. A clone that fails the check keeps its builds and is reported. The clones
+  themselves stay; retiring them is a separate yes.
+- **M3.** The seat's ruling stands: no second switch for the enhanced ocean; the main-against-Neon pair goes into the
+  review document.
+- **M4.** The fix stays in the landing. Owed: (a) an investigation that answers WHY main's WebGPU drew the colours
+  washed out, and whether the cause is a property of WebGPU itself or of this project's code; (b) the direction for
+  the lasting fix: both renderers are given THE SAME texture data and decode it THE SAME way in the shader, so they
+  render the same; if that needs the data's bit layout padded or converted before it is drawn, that is acceptable,
+  once the reason is known. The seat reads "queue" as: the investigation is queued now (read-only, it holds nothing
+  up); the shader change that follows it is its own reviewed change with the full bar, not slipped into the one-go
+  landing. The seat reports the mechanism to the maintainer before any such change is written.
+
+### R-2026-12-06-M2 (maintainer, 2026-12-06 about 03:24 EST, quoted): the five clones' build folders are freed after a double check of the bank
+
+The second answer of the message copied under R-2026-12-06-M1: "Double check we have everything banked first then
+free".
+
+The seat's reading: a conditional yes. First the double check, per clone: the lane's work is in a banked frozen patch
+whose md5 matches, its reports and evidence are in the archive, nothing unique lives in the three build folders, and
+nothing is being served from them. Only then remove `Build/`, `packages/engine/Build/` and `packages/widgets/Build/`
+in those five clones, and nothing else. A clone that fails the check keeps its builds and is reported. The clones
+themselves stay; retiring them is a separate yes.
+
+### R-2026-12-06-M3 (maintainer, 2026-12-06 about 03:24 EST, quoted): the enhanced ocean lands as delivered, with no second switch
+
+The third answer of the message copied under R-2026-12-06-M1: "As delivered (Recommended)".
+
+The seat's reading: the seat's ruling stands: no second switch for the enhanced ocean; the main-against-Neon pair goes
+into the review document.
+
+### R-2026-12-06-M4 (maintainer, 2026-12-06 about 03:24 EST, quoted): the model-colour fix stays; find out why WebGPU drew washed out, then one shader fix so both renderers use the same data
+
+The fourth answer of the message copied under R-2026-12-06-M1: "Keep the fix but queue and investigation pass as to
+why it draws them washed out. If we need to pad and update the bit profile of the data in a shader before it renders
+then lets do that as the fix but I want to know why we need to do that and if it is really a WebGPU specific reason
+core to WebGPU and not our project." "So keep the fix, find out why, make them both render the same via a shader fix
+so they use the same data"
+
+The seat's reading: the fix stays in the landing. Owed: (a) an investigation that answers WHY main's WebGPU drew the
+colours washed out, and whether the cause is a property of WebGPU itself or of this project's code; (b) the direction
+for the lasting fix: both renderers are given THE SAME texture data and decode it THE SAME way in the shader, so they
+render the same; if that needs the data's bit layout padded or converted before it is drawn, that is acceptable, once
+the reason is known. The seat reads "queue" as: the investigation is queued now (read-only, it holds nothing up); the
+shader change that follows it is its own reviewed change with the full bar, not slipped into the one-go landing. The
+seat reports the mechanism to the maintainer before any such change is written.
+
+The seat's note of 2026-12-06 05:03 EST on its own reading (the seat's words; no new answer from the maintainer). The
+reading above says two things the seat then did differently, and this note corrects the record instead of erasing it.
+
+- It says "The seat reports the mechanism to the maintainer before any such change is written." At 04:54 the seat
+  dispatched the shader change into a clone (lane `onego-model-colour`, owner Lagduf) BEFORE that report had been
+  sent. The reason: the investigation (scout Ufthak) found that the fix already in the landing tree declares an sRGB
+  view format on EVERY texture the WebGL-compat stub allocates, which is valid only on a device with
+  `core-features-and-limits`; so the landing itself would carry a likely defect on a compatibility-only device (not
+  measured), and the change the maintainer ordered removes that line. Writing it in a clone lands nothing.
+- What stands unchanged: the mechanism is reported in the seat's next message and in the review document; nothing
+  lands before the maintainer has seen that document; the shader change carries the full bar (a behaviour spec on the
+  real paths, inertness mutants, a separate verifier, the seat's own Edge measurement of WebGL against WebGPU).
+- It says the change is "not slipped into the one-go landing". That stands: the change lands as ITS OWN COMMIT on top
+  of the one-go commit, in the same push if it is sound by then, later if not. The suites and the pixel sitting run on
+  the tip a page gets.
+
+### R-2026-12-06-M5 (maintainer, 2026-12-06 04:06 EST, quoted): fourteen banked clones are retired now; the nine one-go lane clones after the landing
+
+Context: the maintainer's message of 03:26 ("We have very little room on F: ... we must have a lot more clones that
+need banked & retired"). The seat banked fifteen more finished seat-owned clones (harvest, replay equal, byte check),
+re-checked Saturday's bank of the eight 12-04 clones, removed the build folders of five clones under M2 (3,349 MB),
+and asked two questions in one dialog.
+
+**Question 1 (verbatim).** "F: is at 7.7 GB free (3.3 GB of build folders already removed). 23 finished lane clones
+that I own are now banked in the archive and byte-checked (each bank replays to the clone's exact tree): 9 one-go lane
+clones of 12-05 (20.3 GB), the 8 clones of 12-04 (21.5 GB), and 6 older ones: gandalf-1117, shagrat-1117,
+tauremornalome-1128, nenuial-1128, prisca-1203, togo-1203 (15.4 GB). Not on the list: the two live clones (jessamine,
+caliondo) and Codex's and Antigravity's clones. Which of the 23 may I delete?"
+
+**The maintainer's answer (verbatim, the option they chose):** "14 now, 9 after landing". The option's own text:
+"Frees about 37 GB now: the 8 of 12-04 and the 6 older ones. The 9 one-go lane clones of 12-05 (20 GB) stay until
+Neon's tree has landed, in case a frozen patch needs rework in its own clone."
+
+The seat's reading: the yes covers exactly fourteen named clones that existed and were finished when it was given:
+`borlad`, `dunhere`, `eldun`, `elphir`, `grimbold`, `hirluin`, `hurin`, `labadal` (all `-20261204`),
+`gandalf-20261117`, `shagrat-20261117`, `tauremornalome-20261128`, `nenuial-20261128`, `prisca-20261203`,
+`togo-20261203`. The basis is BANKED, not "fully landed": six of them hold lanes that never landed (train 5 material
+and `pfix-c`), and their work lives on as the banked patches. The nine one-go lane clones of 12-05 are NOT covered:
+they need the maintainer's word again after Neon's tree has landed (the answer names the condition, it is not a
+standing yes). That word came as R-2026-12-13-M1.
+
+### R-2026-12-06-M6 (maintainer, 2026-12-06 04:06 EST, quoted): the archive and the evidence stay on F:; Codex's clones are handled through Codex
+
+**Question 2 (verbatim).** "The biggest space on F: is not in my clones. Codex's three clones hold 61.8 GB
+(cesium-astra-20261120 alone is 29.7 GB, of which 27.7 GB is lane output; it landed as Batch 1698), and my own archive
+(35 GB) plus old probe evidence in the main repo (24 GB) hold 59 GB. C: has 251 GB free. Shall I move the archive to
+C: and leave a junction at the old path, so every tool keeps working and nothing is deleted?"
+
+**The maintainer's answer (verbatim, the option they chose):** "Leave everything on F:". The option's own text: "No
+move. I only retire clones. You handle Codex's clones through Codex."
+
+The seat's reading: the archive and the probe evidence stay on F:. Codex's and Antigravity's clones are theirs to
+retire, through the maintainer; the seat touches none.
+
+### R-2026-12-06-M7 (maintainer, 2026-12-06 about 10:00 EST, quoted): the Cline session holds the seat and picks the order; a progress document is kept
+
+Five answers to the seat in Cline (R-2026-12-06-M7 to -M11), written by the seat (Fable, in Cline: the seat's Claude
+Code session reached its usage cap at about 09:45). Each answer is verbatim; the reading under it is the seat's. The
+clock is that of the seat's progress document of that day, which holds the question each answer replies to.
+
+"Yup you get the seat and you pick the order fable, lets rock and roll. Just make sure we keep a progress doc that we
+update every 5 or so minutes". Reading: the Cline session holds the seat for the one-go landing and what follows it;
+the order is the seat's (Batch 1717, Batch 1718, then the WebGL against WebGPU sweep, then upstream); the progress
+document is kept as the work goes.
+
+### R-2026-12-06-M8 (maintainer, 2026-12-06 about 10:40 EST, quoted): the Karma repair delta is reviewed by the seat as an adversary, then by the maintainer
+
+"Lets review, personally and adversarially review the change and then present it to me as well so I can give a final
+review". Reading: Cline has no second agent, so the seat reviews its own delta as an adversary and the maintainer's
+review is the final one. It is not an independent review and no record calls it one.
+
+### R-2026-12-06-M9 (maintainer, 2026-12-06 about 12:25 EST, quoted): a GLSL custom shader on WebGPU needs no switch
+
+"A switch is fine but is there a reason we'd want a user to toggle the switch to run the conversion of the GLSL
+customshader to WGSL? It seems like if they try to use a custom shader then that is enough of indication of desire to
+use as any. Or was your description of the issue to vague?" Reading: a question with a stated leaning, and the seat's
+decision under it: NO switch. A model's `CustomShader` with GLSL fragment text being translated and applied on WebGPU
+is a correction (WebGPU catching up with WebGL), listed in FEATURE_INVENTORY.md B.12 and CHANGES.md. The seat read the
+translator first: pending or failed, the model draws without the shader, as on Batch 1716.
+
+### R-2026-12-06-M10 (maintainer, 2026-12-06 about 12:25 EST, quoted): no push for now (ended by R-2026-12-13-M2)
+
+"Locally only for now". Reading: Batches 1717 and 1718 are committed on local main and not pushed until the
+maintainer says so. The seat's landing scripts push, so they are not run as they are.
+
+### R-2026-12-06-M11 (maintainer, 2026-12-06 about 12:25 EST, quoted): the tree may be frozen again with the Karma repair delta
+
+"Yeah refreeze is fine so we can continue, if everything is committed and banked locally then we can keep going".
+Reading: the Karma repair delta is accepted; the tree is frozen again with it, the gates and the three sittings run
+again on the new tree, then the commits.
+
+### R-2026-12-06-M12 (maintainer, 2026-12-06 between 14:32 and 14:44 EST, the option chosen): the carve-outs of R-2026-12-05-M6 that are in the frozen tree land with it
+
+(No clock was read when the answer arrived; the seat's clock reads on either side of the question are 14:32:14 and
+14:44:11.) Written by the seat (Fable, in Cline). The question and its five options were the seat's words; the
+maintainer chose one option, so the "verbatim" below is the text of the option chosen, not a sentence the maintainer
+typed.
+
+The seat had found that tree `367df09abed8` (and both earlier frozen trees) still holds what M6 as recorded keeps out
+of the one-go landing: the `knip` and `jscpd` devDependencies and four `audit:*` scripts in `package.json`,
+`knip.json`, `migration_doc/DEAD_CODE_AND_CLONE_AUDIT_2026-12-04.md` with its README row, and the edit to `GEMINI.md`.
+Options put: take them out and re-run the checks that read them; take them out and re-run everything; leave them in;
+keep the tools and take out the `GEMINI.md` edit; hold the commit for the census attribution and the atmosphere-table
+finding. **The option chosen, verbatim:** "Leave them in: land 1717 as frozen, M6 is lifted for these paths".
+
+- **The seat's reading.** Batch 1717 commits tree `367df09abed8` unchanged. M6 no longer keeps these five paths out.
+  Still true and to be said in the commit message: neither package is installed (the manifest declares them, no
+  install was run or captured), and `GEMINI.md` points at `.claude/skills/context-spine-graphify/SKILL.md`, a file in
+  neither tree.
+- **Read as following from the choice, and NOT said by it:** the maintainer passed over the option to hold the commit
+  for the census attribution and the atmosphere-table finding, so the LOCAL commit does not wait for either. Both stay
+  open, are named in the commit message, and are settled before any push (the seat's plan of 12:56). If that reading
+  is wrong, the commit is local and is taken back.
+- Not changed: no push (M10), quiet hours, the seat's bar for the four logs of the second sittings.
+
+The seat's note of 2026-12-13 (not the maintainer's words): the landing that followed differs from this plan, as
+recorded under R-2026-12-13-M1. The work was put onto the CesiumJS 1.148.1 line first, so on main Batch 1717 is the
+upstream merge, Batch 1718 the handed-over tree and Batch 1721 the seat's own delta; tree `367df09abed8` is banked
+with its clone's retirement record, not a commit on main.
+
+## Maintainer rulings of 2026-12-13 (R-2026-12-13-M1 … -M4)
 
 Typed by the maintainer in the seat session on Sunday 2026-12-13; the times are the machine clock (`date`), US
 Eastern. The ids are the seat's. Each quotation is verbatim; "the seat's reading" is not the maintainer's words. The
-maintainer's directions of 2026-12-05 and 2026-12-06 are not yet in this file; a records batch owes them.
+maintainer's directions of 2026-12-04 to 2026-12-06 are in the section before this one.
 
 ### R-2026-12-13-M1 (maintainer, 2026-12-13 about 12:50 EST, quoted): the nine lane clones are retired; then land first and validate after
 
@@ -1289,3 +1642,18 @@ The seat's reading (not the maintainer's words):
    ruling that names the period, and a row never outlives its end.
 3. The maintainer is away for the whole period. The seat makes its own calls and records them; it keeps for the
    maintainer what only the maintainer decides (a clone's deletion, a default that flips after review, the account).
+
+### R-2026-12-13-M4 (maintainer, 2026-12-13 about 16:57 EST, quoted): clones that are ready are retired once nothing is left to harvest
+
+"double check any clones that are ready for retirement and if there is nothing left to harvest run the retirement"
+
+The seat's reading (not the maintainer's words):
+
+1. "Ready" was read as the seat's own three finished clones of the one-go landing
+   (`cesium-lane-gandalf-20261206`, `cesium-lane-jessamine-20261205`, `cesium-lane-caliondo-20261205`), whose work
+   landed as Batch 1721. Each was harvested whole (its tree as a patch against its head, replay equal), checked byte
+   for byte against the bank and re-derived, and then retired at 17:25 EST. The record is
+   `lanes-2026-11-13/clone-retirement-1213/THREE_DIFF_BANK.md` in the worker archive.
+2. Not ready, and kept: the seat's landing clone and port clone of 2026-12-13, which were in use.
+3. Not covered: the clones of the other agents. They stay theirs to retire (R-2026-11-28-M2, R-2026-12-06-M6); the
+   seat reported their sizes and asked about the two largest by name.

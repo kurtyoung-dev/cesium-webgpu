@@ -549,7 +549,15 @@ test("WebGPU AO runtime configuration reaches the effect", async (t) => {
       harness.configure();
       const composite = harness.payload("DoF-Composite-UB");
       assert.equal(composite[0], 120.0, "focalDistance after the write");
-      assert.equal(composite[1], 35.0, "focalRange after the write");
+      // The stage's `delta` is the Gaussian blur's delta, as on WebGL: it
+      // reaches the blur passes, and the composite's focal range keeps the
+      // 0.0 that selects WebGL's depth-blur curve.
+      assert.equal(
+        harness.payload("DoF-BlurH-UB")[0],
+        35.0,
+        "blurDelta after the write",
+      );
+      assert.equal(composite[1], 0.0, "focalRange stays WebGL's curve");
       assert.equal(
         harness.payload("DoF-BlurH-UB")[1],
         6.0,

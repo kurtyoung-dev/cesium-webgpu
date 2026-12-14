@@ -582,7 +582,7 @@ const GLOBE_RENDERER_STUBS = {
     "export const getTileKey = (t) => `${t.level}_${t.x}_${t.y}`;\nexport const getOrCreateTileBuffers = () => ({ vertexBuffer: {}, indexBuffer: { size: 4800 }, indexCount: 1200, indexFormat: 'uint16', strideFloats: 6, strideBytes: 24, isQuantized: false, hasNormals: true, hasWebMercatorT: false, hasGeodeticSurfaceNormals: false, shadowCastUB: {} });\nexport const evictStaleResources = () => {};\nexport const removeImageryTexture = () => {};",
   "./WebGPUGlobeSurfacePipelines.js": [
     `export const selectPipeline = () => globalThis.${GLOBE_PIPELINE_HOOK} ?? null;`,
-    ..."selectPickPipeline selectWireframePipeline selectDebugFragmentPipeline selectDepthOnlyBackFacePipeline selectTranslucentBackFacePipeline selectDepthOnlyFrontFacePipeline selectCapturePipeline buildPipelineDescriptor descriptorToGPU warmDefaultPipelines scheduleUnderwaterTier2Warm"
+    ..."selectPickPipeline selectWireframePipeline selectDebugFragmentPipeline selectDepthOnlyBackFacePipeline selectTranslucentBackFacePipeline selectOpaqueBackFacePipeline selectDepthOnlyFrontFacePipeline selectCapturePipeline buildPipelineDescriptor descriptorToGPU warmDefaultPipelines scheduleUnderwaterTier2Warm"
       .split(" ")
       .map((k) => `export const ${k} = () => null;`),
   ].join("\n"),
@@ -765,6 +765,14 @@ async function runFrustumLoopScenario(
         (globePipelines ? GLOBE_PIPELINES_EXPORT : ""),
       real: [
         "Pass.js",
+        // The loop's depth hand-off to the ocean (the no-surface target, the
+        // frame's accumulation, whether a frustum copies the globe depth)
+        // lives in this companion.
+        "WebGPUSceneRendererFrustumDepthHelpers.ts",
+        // The loop's opt-in cloud visibility-depth retention: real, so its
+        // predicate answers as a page that sets nothing gets it, not as a
+        // truthy stub.
+        "WebGPUSceneVisibilityDepth.ts",
         "WebGPUOceanDrawUniforms.ts",
         "WebGPUGlobeSurfaceOceanTiers.ts",
         "WebGPUSceneRendererTransmissivePass.ts",
@@ -1633,10 +1641,11 @@ test("11. With globe depth cleared after the globe pass (the default depthTestAg
 // Far frustum (loop step 0): its globe pass draws the seabed tiles. Near
 // frustum (loop step 1): its globe pass draws nearer tiles only, so the band's
 // texel is empty there.
-async function assertFrameCumulativeRefractionDepth(mutate) {
+async function assertFrameCumulativeRefractionDepth(mutate, overrides = []) {
   for (const clearGlobeDepth of [true, false]) {
     const mode = clearGlobeDepth ? "cleared" : "kept";
     const r = await runFrustumLoopScenario(mutate, {
+      overrides,
       oceanFrusta: [0, 1],
       clearGlobeDepth,
       useDepthPlane: clearGlobeDepth,
@@ -1677,13 +1686,18 @@ test("11b. Frame-cumulative refraction depth: water drawn in the near frustum ov
 
 test("11c. INERTNESS MUTANTS: a whole copy in every ocean frustum, the kept-frame accumulation made unreachable, and the write flag made unreachable each fail with AssertionError on their own case", async () => {
   // Every ocean frustum restarts the accumulation: the band texel is empty.
+  // The accumulation the loop calls lives in its depth-helper companion.
   await assert.rejects(
-    assertFrameCumulativeRefractionDepth(
-      exactlyOnceInLoop(
-        "    encoder,\n    firstOfFrame,\n  );",
-        "    encoder,\n    true,\n  );",
-      ),
-    ),
+    assertFrameCumulativeRefractionDepth(undefined, [
+      {
+        basename: "WebGPUSceneRendererFrustumDepthHelpers.ts",
+        label: "accumulation restarted in every ocean frustum",
+        mutate: exactlyOnceInLoop(
+          "    encoder,\n    firstOfFrame,\n  );",
+          "    encoder,\n    true,\n  );",
+        ),
+      },
+    ]),
     {
       code: "ERR_ASSERTION",
       message:

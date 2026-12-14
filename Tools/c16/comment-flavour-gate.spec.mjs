@@ -1445,7 +1445,14 @@ test("the vendored WGSL preprocessor comment strip equals the engine's as trimme
 });
 
 test("the release pragma view mirrors the build's plugin", async () => {
-  const build = await readLf("scripts/build.js");
+  // The 1.148.1 merge moved the plugin from scripts/build.js into
+  // scripts/build-utilities.js; build.js imports it from there.
+  assert.match(
+    await readLf("scripts/build.js"),
+    /\bstripPragmaPlugin,\n\} from "\.\/build-utilities\.js";/,
+    "scripts/build.js no longer takes the release pragma plugin from build-utilities.js",
+  );
+  const build = await readLf("scripts/build-utilities.js");
   assert.ok(
     build.includes(`build.onLoad({ filter: ${RELEASE_PRAGMA_FILTER} }`),
     "the release pragma plugin's file filter changed",

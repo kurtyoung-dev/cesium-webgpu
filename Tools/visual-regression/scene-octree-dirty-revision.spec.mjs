@@ -1,16 +1,27 @@
 // @purpose Proves SceneOctree revision reuse, mutation rebuilds, and disabled/restored PVS behavior.
 // @status ACTIVE
 
-import { BoundingSphere, Cartesian3, defined, Intersect } from "@cesium/core";
+import {
+  BoundingSphere,
+  Cartesian3,
+  Math as CesiumMath,
+  defined,
+  Intersect,
+  mergeSort,
+} from "@cesium/core";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
 import SceneMode from "../../packages/engine/Source/Scene/SceneMode.js";
+import * as CommandOrdering from "../../packages/engine/Source/Renderer/CommandOrdering.js";
 import Pass from "../../packages/engine/Source/Renderer/Pass.js";
 import OctreeNode from "../../packages/engine/Source/Scene/OctreeNode.js";
 import SceneOctree from "../../packages/engine/Source/Scene/SceneOctree.js";
+import WasmCullBridge from "../../packages/engine/Source/Scene/WasmCullBridge.js";
+import { isCesiumWasmAccelerationEnabled } from "../../packages/engine/Source/Scene/WasmLoader.js";
+import WasmSortBridge from "../../packages/engine/Source/Scene/WasmSortBridge.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 const sceneOctreePath = path.join(
@@ -70,13 +81,19 @@ function instantiate(sourceText, returnExpression, dependencies = {}) {
 
 function compileSceneOctree(source) {
   const executable = source
-    .replace(/^import .*;\n/gm, "")
+    .replace(/^import\s[^;]*;\n/gm, "")
     .replace(/export default SceneOctree;\s*$/, "");
   return instantiate(executable, "SceneOctree", {
     Cartesian3,
+    CesiumMath,
+    CommandOrdering,
     defined,
+    isCesiumWasmAccelerationEnabled,
+    mergeSort,
     OctreeNode,
     Pass,
+    WasmCullBridge,
+    WasmSortBridge,
   });
 }
 

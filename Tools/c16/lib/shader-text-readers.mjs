@@ -396,20 +396,6 @@ const READER_TABLE = [
     "a module URL scheme",
   ],
   [
-    "Renderer/WebGPU/WebGPUCloudMarchPipelines.ts",
-    "u32(cloud.qualityFlags)",
-    "rewrites",
-    "raw",
-    "wgsl",
-  ],
-  [
-    "Renderer/WebGPU/WebGPUCloudScalarZeroMarch.ts",
-    "u32(cloud.qualityFlags)",
-    "rewrites",
-    "raw",
-    "wgsl",
-  ],
-  [
     "Renderer/WebGPU/WebGPUGlslTranspileAdapter.ts",
     /\b(?:texture2D|texture)\s*\(\s*colorTexture\s*,/g,
     "rewrites",
@@ -1130,13 +1116,6 @@ const READER_TABLE = [
   [
     "Renderer/WebGPU/WebGPUGlslTranspileAdapter.ts",
     /^[ \t]*uniform[ \t]+(float|vec2|vec3|vec4)[ \t]+([A-Za-z_]\w*)[ \t]*;[ \t]*\r?\n?/gm,
-    "decides",
-    "raw",
-    "glsl",
-  ],
-  [
-    "Renderer/WebGPU/WebGPUGlslTranspileAdapter.ts",
-    /\buniform\s+[A-Za-z_]\w*\s+[A-Za-z_]\w*/,
     "decides",
     "raw",
     "glsl",

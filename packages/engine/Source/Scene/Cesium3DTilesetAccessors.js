@@ -388,6 +388,7 @@ class Cesium3DTilesetAccessorDonor {
 
     this._maximumScreenSpaceError = value;
     this._memoryAdjustedScreenSpaceError = value;
+    this._memoryAdjustedScreenSpaceErrorHeld = false;
   }
 
   /**
@@ -428,6 +429,7 @@ class Cesium3DTilesetAccessorDonor {
     //>>includeEnd('debug');
 
     this._cacheBytes = value;
+    this._memoryAdjustedScreenSpaceErrorHeld = false;
   }
 
   /**
@@ -458,6 +460,7 @@ class Cesium3DTilesetAccessorDonor {
     //>>includeEnd('debug');
 
     this._maximumCacheOverflowBytes = value;
+    this._memoryAdjustedScreenSpaceErrorHeld = false;
   }
 
   /**

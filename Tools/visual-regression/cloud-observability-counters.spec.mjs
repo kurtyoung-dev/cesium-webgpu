@@ -735,13 +735,19 @@ test("D8 the raymarch record reads the SAME resolved values the uniforms are pac
   );
   pinWithMutant(
     cloudRenderer,
-    /counters\.maxSteps = qualityResolved\.maxSteps;/,
+    /counters\.maxSteps = qualityBlock\.maxSteps;/,
     (s) =>
       s.replace(
-        "counters.maxSteps = qualityResolved.maxSteps;",
+        "counters.maxSteps = qualityBlock.maxSteps;",
         "counters.maxSteps = 64;",
       ),
     "the recorded step budget is the RESOLVED one",
+  );
+  // The block is built from the budget-resolved preset, and the uniform pack
+  // reads the same field.
+  assert.match(
+    cloudRenderer,
+    /data\[offset\+\+\] = qualityBlock\.maxSteps; \/\/ 44 maxSteps/,
   );
 });
 

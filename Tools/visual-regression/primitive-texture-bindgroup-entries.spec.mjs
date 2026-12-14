@@ -88,6 +88,13 @@ const REAL = [
   "WebGPUPrimitiveVertexLayouts",
   "WebGPUPrimitiveShaderTemplates",
   "WebGPUTexture",
+  // Layouts, pipeline layouts and pipelines are built through the per-device
+  // primitive pipeline cache, which calls the device on a miss; its pipeline
+  // key reads the colour targets and the depth-stencil state, so their
+  // builders are real too.
+  "WebGPUPrimitivePipelineCache",
+  "WebGPUSceneFBTargetHelpers",
+  "WebGPUDepthConfig",
   "Pass",
   "SceneMode",
   "ShadowMode",

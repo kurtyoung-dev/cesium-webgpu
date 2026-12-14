@@ -40,7 +40,6 @@ import Axis from "./Axis.js";
 import SplitDirection from "./SplitDirection.js";
 import FeatureRendererKey from "../Renderer/FeatureRendererKey.js";
 import { resolveFeatureRendererReadiness } from "../Renderer/GraphicsContext.js";
-import ContextLimits from "../Renderer/ContextLimits.js";
 import CustomShader from "./Model/CustomShader.js";
 import CustomShaderTranslucencyMode from "./Model/CustomShaderTranslucencyMode.js";
 const scratchMatrix4A = new Matrix4();
@@ -1147,7 +1146,7 @@ function createGaussianSplatTexture(context, splatTextureData) {
  */
 function createFeatureIdTexture(context, allFeatureIds, numSplats) {
   const featureIdCount = allFeatureIds.length;
-  const maxTex = ContextLimits.maximumTextureSize;
+  const maxTex = context.limits.maximumTextureSize;
   // Use maximumTextureSize as width to match the splat attribute texture
   // convention. The VS derives the width from the same row-addressing
   // uniforms (u_splatRowMask + 1) << 1, and reads one texel per splat.

@@ -7446,7 +7446,7 @@ test("K11 baseColor, fade, and exact light classes are read back on every fresh 
   );
   assert.match(
     globeTerrain,
-    /if \(terminatorGlowStrength > 0\.0\) \{[\s\S]*?computeTerminatorGlow\(dayNightNormalEC, sunDir\) \*[\s\S]*?terminatorGlowStrength \*[\s\S]*?eclipseAbsolute;/,
+    /if \(terminatorGlowStrength > 0\.0\) \{[\s\S]*?computeTerminatorGlow\(dayNightNormal, dayNightSunDir\) \*[\s\S]*?terminatorGlowStrength \*[\s\S]*?eclipseAbsolute;/,
   );
   const globeSource = readEngine("Scene/Globe.js");
   assert.match(globeSource, /this\.terminatorGlowStrength = 0\.0;/);

@@ -8,7 +8,6 @@ import path from "node:path";
 import test, { before } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { withExt2Word } from "./lib/line-oriented-preprocessor-oracle.mjs";
 
 const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -114,9 +113,7 @@ let referenceApi;
 let wgslCorpus;
 
 before(async () => {
-  // The frozen reference, given the fourth define word the corpus now
-  // branches on (lib/line-oriented-preprocessor-oracle.mjs).
-  const refSource = withExt2Word(fs.readFileSync(referencePath, "utf8"));
+  const refSource = fs.readFileSync(referencePath, "utf8");
   [currentApi, referenceApi] = await Promise.all([
     bundlePreprocessor(null),
     bundlePreprocessor(refSource),

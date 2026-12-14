@@ -4,8 +4,8 @@
 
 Read this file with a Read limit of 45 lines: this section orients every reader, and the body (§1-§3) is for the records lead
 and for a reader sent to one block. It names no tip, batch number or lane: those are in `git log` and in the W-waves block's
-critical-path paragraph (line 984), which the records rounds keep current. It is rewritten in the same commit as any
-campaign-level change ("How to update", line 1081).
+critical-path paragraph (line 995), which the records rounds keep current. It is rewritten in the same commit as any
+campaign-level change ("How to update", line 1092).
 
 **Precedence** (line 56): a campaign's queue row is the row-level authority, this file the campaign-level one, and a dispatch
 board only a sequencing view; a maintainer ruling in `MAINTAINER_RULINGS_*.md` outranks all of them (newest file wins, newest
@@ -24,22 +24,22 @@ ruling within it: `CLAUDE.md` "Rules Files and Routing").
 | Wave DX (not numbered) | maintainer-directed wave in the research dispatch queue | the probe-kit harvest DX-108 runs as the probe-kit rounds of the W-waves block | R-2026-09-26-23 | lines 539, 568 |
 | Gemini-audit fix plan | launched 2026-09-17, waves 0-6 | its own critical path | R-2026-09-17-1 … -8 | line 570 |
 | Research dispatch queue | a dispatch order, not a status authority | meshlet track MS-00..26 held by gate M6 | queue §"Authority" | line 598 |
-| Upstream sync, CesiumJS 1.145 | landed | legs 1b and 2 owed | — | line 757 |
-| Cloud + water re-landing (W-waves) | launched 2026-10-21; the block's critical-path paragraph (line 984) is as of 2026-11-06 | landed since (`git log`): the water program, Codex's cloud weather playback, and the first batches of the handed-over Antigravity body (moves and off-by-default options) from 2026-11-29, in landing trains since 2026-12-01; the current order is the seat's git-ignored `_lane-out/seat/POST_LANDING_PLAN.md`; per-change PF legs deferred to a whole-product campaign | R-2026-10-22-1 … -15, R-2026-10-23-M1 … -M4, R-2026-10-24-M5, R-2026-11-06-M1, R-2026-11-30-M1 | lines 797, 984, 998 |
-| Antigravity water program | its Wave 6.5 water landed on 2026-11-16; Antigravity has since handed over its remaining work, which the seat lands in off-by-default batches | the handed-over body's landing program | R-2026-10-30-M1, R-2026-11-06-M1, R-2026-11-30-M1; R-2026-11-28-M5 … -M7 | line 1013 |
+| Upstream sync, CesiumJS 1.148.1 | landed 2026-12-13 (1.145 on 2026-09-04) | of the 1.145 sync, legs 1b and 2; of the 1.148.1 sync, the WebGPU counterparts recorded as `UPSTREAM-1148-*` in `DEFERRED_WORK.md` | R-2026-12-05-M5 | line 757 |
+| Cloud + water re-landing (W-waves) | launched 2026-10-21; the block's critical-path paragraph (line 995) is as of 2026-11-06 | landed since (`git log`): the water program, Codex's cloud weather playback, and the first batches of the handed-over Antigravity body (moves and off-by-default options) from 2026-11-29, in landing trains since 2026-12-01, and the rest of that body in one go on 2026-12-13 with every new feature off (`FEATURE_INVENTORY.md` B.12); the current order is the seat's git-ignored `_lane-out/seat/POST_LANDING_PLAN.md`; per-change PF legs deferred to a whole-product campaign | R-2026-10-22-1 … -15, R-2026-10-23-M1 … -M4, R-2026-10-24-M5, R-2026-11-06-M1, R-2026-11-30-M1, R-2026-12-05-M1 … -M4 | lines 808, 995, 1009 |
+| Antigravity water program | its Wave 6.5 water landed on 2026-11-16; Antigravity has since handed over its remaining work, which landed in off-by-default batches and, on 2026-12-13, in one go with every new feature off | the seat's own browser review of a feature before its default flips; Antigravity's later work is under the seat's review | R-2026-10-30-M1, R-2026-11-06-M1, R-2026-11-30-M1; R-2026-11-28-M5 … -M7; R-2026-12-05-M1 … -M4 | line 1024 |
 
-**Holds that bind every lane:** quiet hours and branch transparency (`CLAUDE.md`; §2, §3 here). The doc archival hold of 2026-06-30 is
+**Holds that bind every lane:** quiet hours and branch transparency (`CLAUDE.md`; §2, §3 here). Quiet hours are lifted until Monday 2027-01-11 07:00 US Eastern (R-2026-12-13-M3), and landings may be pushed to `main` on a standing permission (R-2026-12-13-M2). The doc archival hold of 2026-06-30 is
 LIFTED for phase 1 only by R-2026-12-03-M2 (a later phase goes back to the maintainer), archive means a move under `archive/`, never a delete, and the rulings files and live queues stay in the root. Also binding: the housekeeping ASK list (R-2026-10-30-M4, lifted for
-the seat's evidence output folder only by R-2026-10-31-M1); the standing principles that block work (line 1071: no performance win by removing, default-disabling, bypassing or degrading a feature, `SR-1`; no idle-soak FPS under request-render mode, `SR-9`).
+the seat's evidence output folder only by R-2026-10-31-M1); the standing principles that block work (line 1082: no performance win by removing, default-disabling, bypassing or degrading a feature, `SR-1`; no idle-soak FPS under request-render mode, `SR-9`).
 
-**Open maintainer decisions:** the parked list of 2026-11-02 (line 1049): the old Gemini clone, the compile-floor calibration, the
+**Open maintainer decisions:** the parked list of 2026-11-02 (line 1060): the old Gemini clone, the compile-floor calibration, the
 PF-2 split (a ruling request; until ruled it fails), the PF-4 residency floor, the stopped-loop widget-frame audit, the account-synced plugins and the curation's hold set;
-the integration plan's M-1 … M-6, a commit-subject cap and the proposed Principle 14 (same list); and the open asks of §3a (line 1147, "Still OPEN"): the 2026-08-02 stash decision and ask R-d.
-Live branch, worktree and clone state: `git branch -a`, `git worktree list` and the clones `F:/Dev/GH/cesium-lane-*` (`/seat-duties` "Branch transparency"); `branches/ACTIVE_WORKFLOW_WAVE_2026-08-29.md` (§3a, line 1135) is the inventory as of 2026-09-02.
+the integration plan's M-1 … M-6, a commit-subject cap and the proposed Principle 14 (same list); and the open asks of §3a (line 1158, "Still OPEN"): the 2026-08-02 stash decision and ask R-d.
+Live branch, worktree and clone state: `git branch -a`, `git worktree list` and the clones `F:/Dev/GH/cesium-lane-*` (`/seat-duties` "Branch transparency"); `branches/ACTIVE_WORKFLOW_WAVE_2026-08-29.md` (§3a, line 1146) is the inventory as of 2026-09-02.
 
-**Where next:** the seat reads this section and the W-waves block (lines 797-1070); a lane briefed on one campaign reads its block;
-the records lead reads the whole file. Sections: §1 campaign status, lines 77-1088; corrections appendix, lines 1089-1117;
-§2 quiet hours, lines 1118-1127; §3 branch transparency, lines 1128-1153.
+**Where next:** the seat reads this section and the W-waves block (lines 808-1081); a lane briefed on one campaign reads its block;
+the records lead reads the whole file. Sections: §1 campaign status, lines 77-1099; corrections appendix, lines 1100-1128;
+§2 quiet hours, lines 1129-1138; §3 branch transparency, lines 1139-1164.
 
 ---
 
@@ -754,7 +754,7 @@ deleted (R7). In-flight lanes at the return: sync-parity wave **S1** (lead Hunda
 (arrow-head profile parity repair, status landing), and **Amdir round 3** (matrix pick/visibility
 instrument revision).
 
-### Upstream sync — CesiumJS 1.145 (not a numbered campaign)
+### Upstream sync — CesiumJS 1.145 and 1.148.1 (not a numbered campaign)
 
 **LANDED.** The fork is synced to CesiumJS 1.145 at merge commit `33398505e6`, **Batch 1408**
 (parents `e7360fa234` fork / `488b114e16` `upstream/main`, merge-base `6d5d8b1f07`), landed
@@ -793,6 +793,17 @@ re-landed values. The old→new map (25 rows) is banked at
 forward:** a document that cites a landed commit's hash may only be written/edited after that
 commit is pushed — a hash cited before the push is exactly the kind of citation a future redate
 invalidates.
+
+**1.148.1 LANDED (2026-12-13).** The fork is synced to CesiumJS 1.148.1 at merge commit `559b0e6a67`, **Batch 1717**
+(parents `17823b9f79` fork / `3a48f70a49` upstream, merge-base `488b114e16`; 201 conflicted files, and 445 more that
+both sides changed and git merged on its own). The resolution is the one Antigravity made in its own clone on
+2026-12-07; the seat ran the merge again from the tip, met the same conflicts and set the result to that resolution's
+tree. `Tools/upstream-shape-guard.mjs` found no file that was an ES6 class before the merge prototype-based after it.
+What releases 1.146 to 1.148.1 bring (the `@cesium/core` and `@cesium/gltf` workspaces, the ES2022 build target, the
+experimental vector primitives), and that a tree at this commit needs `npm install`, is in the commit's message.
+**Owed:** the WebGPU counterparts recorded as `UPSTREAM-1148-*` in `DEFERRED_WORK.md`; a Sandcastle2 sweep and the
+wave-end gate on the merged tree. No plan document was written for this sync: the conflict census and the parity
+checklist stayed in Antigravity's clone.
 
 ### Cloud + water re-landing (W-waves) (not a numbered campaign)
 
