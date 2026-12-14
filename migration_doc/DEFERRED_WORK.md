@@ -42306,3 +42306,89 @@ Banked hunks live in `cesium-webgpu-worker-archive/landing-1213/edge-1724/propos
 - **What is and is not established.** Established: the error text above, in three processes of one hook run; and that the same checks run one at a time on the same 417 staged files were clean (eslint with `SEATBELT_FROZEN=1` 0 failing chunks, Prettier `--check` 0, the comment guard 0, `eslint.seatbelt.tsv` unchanged). Not established: which process held the file, and whether a run that is not frozen rewrites it when nothing changed. `lint-staged.config.js` caps one tool invocation at 150 paths, and lint-staged also splits a long staged list itself and runs those parts concurrently; that is where the parallel processes come from.
 - **What the seat did.** It committed with `SEATBELT_FROZEN=1` in the environment, the form `ORCHESTRATION_HANDBOOK.md` §1 gives for a worker's eslint run: every hook ran (lint-staged, both type checks) and passed on the first try. One pass does not prove that the frozen mode removes the collision.
 - **Closes when:** a wide commit cannot collide on the file. Either the hook's eslint task runs with the seatbelt file read-only (a ratchet is then always the seat's own deliberate commit, which the handbook already asks for), or the eslint commands of one commit run one at a time. The choice is pinned in `tooling-coverage.spec.mjs`, the spec that already pins the hook's globs.
+
+### NEON-INTAKE-SWITCHES, addendum of 2026-12-14 — fifteen of the intake's switches drawn OFF and ON in Edge on the landed build (Batch 1725)
+
+- Sitting `review-2-sw` (worker archive, `landing-1213/edge-1724/review-2-sw`; contact sheet `sheet/2026-12-14/switch-pairs-1725/index.html`, table `switch-table.md`): the fifteen `E-SW-*` cells added to `Tools/visual-regression/lib/landing-switch-cells.mjs` with this addendum, two runs a page, 288 verdicts, 288 pass. Every dial read back `true` on the ON page and `false` on the OFF page.
+- Changed pixels ON against OFF, run 0 and run 1, with the OFF page's own same-build band in brackets where it is not 0:
+  - no change: `frameUploadRing` 0, 0; `singleFrameSubmit` 0, 0; `globe.autoHydroClipmap` 0, 0 (the page is 18 m under water); `skyAtmosphere.lutRebakePacing` 0, 0; `cloudShadowScheduling` 0, 0; `scene.skipSettledCollectionScans` WebGPU 0, 0 and WebGL 21, 33 [35]; `DracoLoader.waitForFreeDecoder` WebGPU 0, 0 and WebGL 57, 1 [49]; `skyCloudReflectionProbe` 4,379, 4,785 [4,702]; `throttleSpectrumRebake` 4,197, 4,097 [4,466];
+  - a small change: `volumetricFog.leanTemporalResolve` 33, 33, by at most 1 level;
+  - a different picture, as the switch intends: `globe.flowAdvectionEnabled` on WebGPU 407,073 (at most 5 levels); `cloudToroidalClipmap` 582,739; `cloudSynopticEvolution` 815,564; `scene.ssrTemporalDenoise` 50,725 (at most 37 levels);
+  - `globe.flowAdvectionEnabled` on WebGL 4,637, 4,637 (at most 1 level): see the addendum of `NEON-INTAKE-WEBGL-GLSL-UNCOMPILED` below;
+  - `DracoLoader.dequantizeInWorker` 20,116, 20,116: see `NEON-INTAKE-FOLLOWUP-DRACO-DEQUANTIZE-VISIBLE` below.
+- What the sitting is and is not: one page and one camera a switch. It shows that each switch reaches the engine and what it does to that page. It is not the review at orbit, flight and ground that the `NEON-INTAKE-*-SWITCHES-OFF` rows close on, and a switch with no changed pixel is shown by its read-back only: that its ON path did any different work is not shown.
+- No switch is promoted by this addendum.
+
+### NEON-INTAKE-WEBGL-GLSL-UNCOMPILED, addendum of 2026-12-14 — the WebGL globe shader compiled and drew with flow advection on; moving waves are not shown yet
+
+- Cell `E-SW-flow-advection` on the rig `water-bookmark-kauai-reef`, WebGL, sitting `review-2-sw` on the landed build: the ON page compiled the globe tile shader with `HYDRO_FLOW_ADVECTION` pushed and drew its frame; no shader error, every verdict of the page passes, the dial read back `true`. ON against OFF: 4,637 changed pixels, by at most 1 level, in both runs (the page's same-build band is 0).
+- Still open: the page has no flow archive, so the clipmap carries no current and the waves do not visibly move; the row's "a flow-advection page moving its waves" is not shown. The rig has a water mask; a page without one was not drawn.
+- The row stays OPEN on those two points.
+
+### NEON-INTAKE-FOLLOWUP-DRACO-DEQUANTIZE-VISIBLE — with `DracoLoader.dequantizeInWorker` on, a Draco model draws 20,116 pixels differently on WebGPU, by up to 99 levels — **OPEN** (engine, scene models; switch on; measured in Edge on Batch 1725)
+
+- Cell `E-SW-draco-dequantize-in-worker` (rig `draco-truck-label-pinned`, WebGPU), sitting `review-2-sw`: ON against OFF 20,116 changed pixels in both runs, same-build band 0; the largest change is 99 levels, the mean over the changed pixels 7.0, and 3,400 pixels change by more than 16 levels, across the truck's body. Crop: `review-2-sw/crops/draco-dequantize-off-over-on.png` of the worker archive.
+- The switch's own text says the two paths "round differently, so vertex values are close but not bit-identical" (`Scene/DracoLoader.js:140-143`). The seat's reading: a change of this size over the body is more than rounding of positions accounts for. Not traced: which attribute differs (the switch is read at `Scene/GltfDracoLoader.js:172-176`).
+- Turned on by: `DracoLoader.dequantizeInWorker = true` on a WebGPU page that loads a Draco model. Off by default; WebGL never takes the path.
+- **Closes when:** the attribute that differs is named, and either the worker path draws this page within a few pixels of the shader path or the difference is explained and the maintainer accepts it. The switch stays off until then.
+
+### KIT-SWITCH-DIAL-GAPS — 23 of the intake's switches have no ON/OFF cell, most of them because the kit has no dial of the shape they need — **OPEN** (tools, probe kit)
+
+- `SWITCH_GROUPS_WITHOUT_CELL` in `Tools/visual-regression/lib/landing-switch-cells.mjs` gives each switch's reason (30 entries: 7 from earlier landings and these 23). The kit pieces that are missing:
+  - a construction-time dial for a context option or a Viewer option (`computeMipGeneration`, `batchedImageryUploads`, `resizeOnObserver`);
+  - a decision on an options-bag dial without a witness, for the per-frame context options that leave no property to witness (`pruneFrustumSliceWork`, `pruneUnreadGlobeDepthCopy`, the two visibility-depth options, the four model options): on a tree without the switch such a dial would read back "applied";
+  - a dial for a switch that is not a boolean (`cloudVolumetricQuality = "interactive"`, `tileset.processingTimeBudget`, `scene.ssrFresnelPower`) and one that assigns a configuration object (`scene.nightCityLights`);
+  - a dial root that reaches a subject's own primitive (a model's or tileset's environment-map manager for `sunRefreshPacing`; `processingTimeBudget`; `delightPhotogrammetryThrottle`);
+  - rigs: fog and clouds both on (`cloudGodRays`), `useScatteringLut` with `multipleScattering` (`hillaireLut`), a half-resolution temporal cloud march (`cloudCheckerboardMarch`), a model drawn with edges (`modelEdgeLogDepth`), a photogrammetry tileset (the de-lighter) and a vegetation collection (`globalStreaming`).
+- `stormLook` stays blocked on `NEON-INTAKE-STORMLOOK-UNDECLARED`.
+- **Closes when:** each of the 23 has a cell, or a recorded reason that is not a missing kit piece.
+
+### PROBE-E-ON-SPATIAL-CONSUMER-COUNT-UNSTABLE — the `spatial-path-built` verdict of `E-ON-spatial` counts the consumer pipelines created by capture time, and that count varies from run to run on one build — **OPEN** (instrument; pre-existing; not an intake regression)
+
+- The rule: `Tools/visual-regression/lib/cloud-lifecycle-verdicts.mjs:407-426` sums `created` over the pipeline rows labelled `Cloud spatial consumer` and fails when the sum is 0. A pipeline that is still compiling is not created.
+- Measured, consumer pipelines created on the hlod page and on the impostor page (rows of the worker archive under `landing-1213/edge-1724/`): the batch before the intake 1, 2 and the landed build 0 (FAIL), 1 (`on-review-1`); the landed build with `--wait-pipelines` 1, 0 (FAIL) (`review-3-sp`); a build that predates the intakes, with `--wait-pipelines`, three runs: 2, 1 then 0 (FAIL), 1 then 2, 2 (`review-4-sp-base`); the landed build with `--wait-pipelines`, run beside `E-W-ground`, three runs: 1, 1 each time, 120 of 120 verdicts pass (`review-4-sp-land`).
+- Read as: the verdict fails on a build without the intake as well, so the red in the review's first leg is the instrument's. `--wait-pipelines` does not settle it. The intake did lengthen the compile this races (`NEON-INTAKE-FOLLOWUP-CLOUD-MARCH-COMPILE-GROWTH`).
+- **Closes when:** the cell waits, bounded, until no consumer pipeline row is pending before it judges, and five consecutive sittings on one build agree.
+
+### NEON-INTAKE-FOLLOWUP-CLOUD-MARCH-COMPILE-GROWTH — the cloud march compiles its orbital step and ridge code on every cloud page, and cloud pages start later — **OPEN** (engine, WGSL clouds; reaches every cloud page with no new switch; a scout's finding, its two source sites re-read by the seat)
+
+- The orbital fast path (`Shaders/WebGPU/Environment/ProceduralClouds.wgsl:1952-1960`) and the once-per-ray orbital ridge block (`:2072` on) are selected at run time by camera height (`orbitalBlend`), with no define, so a page on the ground compiles them. The scout measured the live WGSL of the march key `ProceduralClouds bgra8unorm:768` at 70.0 kB before the intake and 93.0 kB after it (comments stripped); `marchDeck` grew from 9.1 to 20.6 kB.
+- Compile span of a cloud page (first pipeline create to last settle) from the census of one sitting a build (`on-review-1`: the batch before the intake, then the landed build), in ms: `E-ON-full` 3,141 to 4,426; density 3,535 to 6,461; shadow 2,850 to 4,927; `E-W-ground` 3,219 to 4,658; `E-W-30km` 3,301 to 4,880; `E-O` 3,252 to 4,663. On both builds the first cloud frame lands 8 to 25 ms after the last pipeline settles, so start-up is bound by the compile.
+- Not established: how much of each difference is the source growth and how much is compiler contention (there is no per-pipeline timing); one sitting a build.
+- Smallest repair: the orbital block behind a define that is set only while the camera is in the 30 to 80 km band, so the ground variant compiles a source of the earlier size.
+- **Closes when:** the compile time of that key is measured per pipeline on both builds, and the ground variant's start-up is back in the band of the batch before the intake or the maintainer accepts the cost.
+
+### NEON-INTAKE-FOLLOWUP-CLOUD-DETAIL-NOISE-64 — the cloud detail noise is baked at 64 cubed where it was 32 cubed, on every cloud page — **OPEN** (engine, WebGPU clouds; unconditional; a look change and eight times the texture)
+
+- `Renderer/WebGPU/WebGPUCloudNoisePreparation.ts:105-108` builds the noise resources with a detail size of 64; before Batch 1724 the same call passed 32. In the census of the review's first leg `CloudNoise_Detail` is 1,198,372 bytes where it was 149,796, the only resource of a cloud page whose size changed.
+- It is a retune of every cloud page and sits behind no switch; its images belong with `NEON-INTAKE-CLOUD-UNNAMED-CHANGES`. The GPU time of the larger bake was not measured.
+- **Closes when:** the maintainer accepts the 64-cubed detail with its images, or it goes behind a switch that is off by default.
+
+### NEON-INTAKE-FOLLOWUP-FROXEL-BAKE-REWRITE — the aerial-perspective froxel bake was rewritten under an opt-in that already existed, so a page that had it on draws differently — **OPEN** (engine, WebGPU atmosphere; existing opt-in, no new switch)
+
+- `Shaders/WebGPU/Compute/AerialPerspectiveFroxel.wgsl:186` (`@workgroup_size(8, 8, 1)`) now marches each column front to back, where the bake before Batch 1724 marched every froxel on its own; the dispatch is `Renderer/WebGPU/WebGPUAerialPerspectiveEffect.ts:898-900`. It runs whenever `scene.aerialPerspectiveFroxel` is on, with or without the new `hillaireLut`.
+- Measured: cell `E-H3-atmo-aerial` on WebGPU, the landed build against the batch before it, 117,040 changed pixels by 1 to 8 levels over the whole frame. Part of that is not the rewrite: the sky's ray-march jitter is seeded by the frame number and the two captures were at frames 115 and 120 (`PROBE-SKY-JITTER-FRAME-SEED`).
+- **Closes when:** the two builds are compared at an equal frame seed, and the maintainer accepts the new bake's picture or the earlier bake is kept unless a new switch is set.
+
+### NEON-INTAKE-FOLLOWUP-FOG-ONE-LEVEL-STRIPES — a volumetric-fog page changes 6,956 pixels by exactly one level between the batch before the intake and the landed build, and the hunk is not found — **OPEN** (engine, WebGPU; an opt-in page; unattributed)
+
+- Cell `E-A8-fog` (rig `cloud-shadows-parity-fog`: volumetric fog and globe lighting on, clouds off), WebGPU, sitting `on-review-1`: 6,956 changed pixels, each by 1 level, in contour stripes over the lower half of the frame that thicken toward the camera; the sky and the far fog do not change.
+- The scout read every fog hunk of the intake as gated off or inert on this page and could not name the cause. Candidates: the lit-terrain hunks of `GlobeTerrain.wgsl` that compile into the default variant (`GLOBE-DEFAULT-VARIANT-MOVED-IN-1724`) and the globe uniform packer. Not checked: whether two runs of one build differ in the same way.
+- **Closes when:** two runs of one build are shown to agree on this page and the hunk is named by bisecting the hunk families, or the stripes are shown to be run-to-run variation.
+
+### PROBE-SKY-JITTER-FRAME-SEED — a page with the sky's ray-march jitter on is captured at whatever frame the stage settles on, and the jitter is seeded by the frame number, so two captures differ with no build difference — **OPEN** (instrument; both renderers)
+
+- The seed is `frameNumber % 64` when `rayMarchJitterStrength` is above 0: `Scene/SkyAtmosphere.js:651-653` on WebGL, `Renderer/WebGPU/WebGPUSkyAtmosphereRenderer.js:1169-1172` on WebGPU.
+- Measured: `E-H3-atmo-aerial` on WebGL, the landed build against the batch before it (`on-review-1`): 143,316 changed pixels in rows 0 to 173 only (the sky), mean change 0.00, largest 15, with no WebGL sky source changed by the intake; the captures were at frames 90 and 87. The twilight page of the same cell sets no jitter and changes 0 pixels.
+- **Closes when:** the stage captures such a page at a fixed `frameNumber % 64`, or the cell carries a same-build repeat band.
+
+### PROBE-E-LL-WX-VARIANT-SETS — the two arms of `E-LL-wx` drew different cloud-march variants in the review's first leg — **OPEN** (instrument or engine start-up order; not established)
+
+- In sitting `on-review-1` the arm of the batch before the intake captured while the final march variant was still compiling: it drew ladder variants and built the deep-shadow, density-cache and occupancy producers. The landed arm built the final variant only and none of those producers. The two pictures therefore do not compare one variant with itself. A scout's reading of the census; not repeated.
+- **Closes when:** the cell is run on both builds with `--wait-pipelines` and the variant sets agree, or the difference is traced to the order in which the weather is published against the first march request.
+
+### DX-POST-LANDING-SPINE-READS-ONE-COMMIT — `post-landing-spine.mjs` decides whether Graphify is due from the tip commit alone, so a push of two commits skipped the import that the first one owed — **OPEN** (DX row, tooling; owner the seat)
+
+- **What happened.** Batches 1724 and 1725 were pushed together on 2026-12-14. Batch 1724 changed 417 files, most of them under `packages/engine/Source`; Batch 1725 changed one spec and two documents. The hook, run once after the push with its default `--commit HEAD`, printed `commit ae8dde0f50 touched 3 path(s); graphify not due (no engine or spine path touched)`, refreshed the spine and skipped the Graphify import. The seat ran `npm run context-graphify` by hand within two minutes (`executed: true`, 28,319 Graphify nodes), so the engine graph in the DB was stale only between those two runs.
+- **Why.** `touchedPaths` (`Tools/landing/post-landing-spine.mjs:123`) lists the paths of one commit: its header says "a landing is a squash commit with one parent". The hook already reads the DB's `head_sha` before it refreshes (the `before:` line it prints), which is the commit the DB was last built at.
+- **Closes when:** the hook lists the paths changed between the DB's previous `head_sha` and the commit it is run for (falling back to the one commit when that sha is unknown or is not an ancestor), with a case in `post-landing-spine.spec.mjs` for a two-commit landing whose first commit touches the engine and whose tip does not.

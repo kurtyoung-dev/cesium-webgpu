@@ -59,7 +59,8 @@ const REGISTRY_CENSUS = {
   // One more: the Wave 15 perf and 9-biome visual gauntlet rig (rigs/wave15-perf-visual-gauntlet.mjs), tagged globe, weather, water, and cloud.
   // Four more: permissive-license real-GIS MSFS showcase rigs (msfs-alpine-dawn-terrain-pbr, msfs-coastal-surf-reef, msfs-urban-twilight-night, msfs-global-cloud-front-orbit).
   // One more: the globe-material-lighting switch cell's Grid globe material rig (rigs/globe-material-grid.mjs), tagged globe.
-  total: 336,
+  // One more: the Draco truck and label of the Draco loader and settled-scan switch cells (rigs/draco-truck-label-pinned.mjs), tagged billboard.
+  total: 337,
   byTag: {
     "wave-end": 10,
     // The seeded set DX-101 names had 15 cloud rigs. The cloud count reached 17
@@ -193,7 +194,9 @@ const REGISTRY_CENSUS = {
     water: 51,
     // The TAA cells' rig, six green bars over the sky box, and the control's own copy of it (lib/landing-taa-cells.mjs).
     taa: 2,
-    billboard: 1,
+    // The placement grid, and the Draco truck with its label of the switch
+    // cells (rigs/draco-truck-label-pinned.mjs).
+    billboard: 2,
     // The transmission cell's rig, a glass cube over a flat ground (lib/landing-transmission-cells.mjs).
     transmission: 1,
   },

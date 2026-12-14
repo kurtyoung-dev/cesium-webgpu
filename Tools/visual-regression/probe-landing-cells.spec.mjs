@@ -185,8 +185,11 @@ test("P1: planLandingCells plans the full table to one page per renderer a rig d
   // E-H3-atmo-aerial, E-H3-water-swe, E-H3-perf-fusion) add two pages each:
   // ten. The seven switch-pair cells (lib/landing-switch-cells.mjs) add an off
   // and an on page on each renderer their switch concerns: sixteen
-  // (E-SW-wasm on both renderers, the other six on one).
-  assert.equal(plan.length, 392);
+  // (E-SW-wasm on both renderers, the other six on one). The fifteen switch
+  // cells of the second contributor's opt-in switches add 36 more
+  // (E-SW-flow-advection, E-SW-draco-wait-for-decoder and
+  // E-SW-skip-settled-scans on both renderers, the other twelve on WebGPU).
+  assert.equal(plan.length, 428);
 });
 
 // Each single-deck specialisation cell, the cell whose scene it repeats and

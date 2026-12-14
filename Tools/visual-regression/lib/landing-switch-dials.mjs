@@ -45,6 +45,9 @@ const dial = (fields) =>
     ...fields,
     path: Object.freeze([...fields.path]),
     renderers: Object.freeze([...fields.renderers]),
+    ...(fields.witness === undefined
+      ? {}
+      : { witness: Object.freeze([...fields.witness]) }),
   });
 
 /**
@@ -52,6 +55,15 @@ const dial = (fields) =>
  * `cesium` (the Cesium namespace); `path` leads from it to the property;
  * `setter`, when present, is the method on the property's owner that sets it.
  * `on` is the value a switch cell's `on` page sets, `off` the engine default.
+ *
+ * AN OPTIONS-BAG SWITCH. A context option lives in the options object the
+ * context keeps (`context._options`), which holds only the keys the page
+ * passed, and the engine reads it as `_options?.<key> === true`. Such a dial
+ * carries `absentReadsAs` (the value the engine reads for an absent key, equal
+ * to `off`) and `witness`, a path from the same root to a property that exists
+ * only in a tree with the switch. The dial is present when the witness is,
+ * whether or not the key is; a tree without the witness reads `present: false`
+ * and the page is NOT RUN, as for any other dial.
  */
 export const SWITCH_DIALS = Object.freeze({
   // Scene.js `useGlobeRenderBundles`, read each frame by the WebGPU opaque
@@ -130,6 +142,196 @@ export const SWITCH_DIALS = Object.freeze({
     off: false,
     renderers: ["webgpu"],
   }),
+  // WebGPU context option `frameUploadRing`, read from the context's options
+  // when each frame begins (the ring is made at the first frame that reads
+  // it ON); the ring field is the witness.
+  switchFrameUploadRing: dial({
+    group: "frame-upload-ring",
+    phase: SWITCH_DIAL_PHASES.BEFORE_FIRST_FRAME,
+    root: "scene",
+    path: ["context", "_options", "frameUploadRing"],
+    witness: ["context", "_frameUploadRing"],
+    absentReadsAs: false,
+    on: true,
+    off: false,
+    renderers: ["webgpu"],
+  }),
+  // WebGPU context option `singleFrameSubmit`, read from the context's options
+  // at each frame's submit and by the pre-frame queue; that queue's method is
+  // the witness.
+  switchSingleFrameSubmit: dial({
+    group: "single-frame-submit",
+    phase: SWITCH_DIAL_PHASES.BEFORE_FIRST_FRAME,
+    root: "scene",
+    path: ["context", "_options", "singleFrameSubmit"],
+    witness: ["context", "enqueuePreFrameCommandBuffer"],
+    absentReadsAs: false,
+    on: true,
+    off: false,
+    renderers: ["webgpu"],
+  }),
+  // Globe `autoHydroClipmap`, read each frame by the globe while the FFT
+  // ocean is on.
+  switchAutoHydroClipmap: dial({
+    group: "auto-hydro-clipmap",
+    phase: SWITCH_DIAL_PHASES.AFTER_STAGE,
+    root: "scene",
+    path: ["globe", "autoHydroClipmap"],
+    on: true,
+    off: false,
+    renderers: ["webgpu"],
+  }),
+  // Globe `flowAdvectionEnabled`: the setter makes the flow clipmap, and the
+  // globe copies the switch to the tile provider each frame, where the WebGL
+  // tile shader takes HYDRO_FLOW_ADVECTION and WebGPU binds the flow buffer.
+  switchFlowAdvection: dial({
+    group: "flow-advection",
+    phase: SWITCH_DIAL_PHASES.AFTER_STAGE,
+    root: "scene",
+    path: ["globe", "flowAdvectionEnabled"],
+    on: true,
+    off: false,
+    renderers: ["webgl", "webgpu"],
+  }),
+  // SkyAtmosphere `lutRebakePacing`, read each frame by the WebGPU sky table
+  // bake.
+  switchSkyLutRebakePacing: dial({
+    group: "sky-rebake-pacing",
+    phase: SWITCH_DIAL_PHASES.AFTER_STAGE,
+    root: "scene",
+    path: ["skyAtmosphere", "lutRebakePacing"],
+    on: true,
+    off: false,
+    renderers: ["webgpu"],
+  }),
+  // The globe fog block's `leanTemporalResolve`, read each frame by the
+  // WebGPU volumetric-fog update through frameState.atmosphericConditions.
+  switchFogLeanTemporalResolve: dial({
+    group: "fog-lean-resolve",
+    phase: SWITCH_DIAL_PHASES.AFTER_STAGE,
+    root: "scene",
+    path: [
+      "globe",
+      "atmosphericConditions",
+      "volumetricFog",
+      "leanTemporalResolve",
+    ],
+    on: true,
+    off: false,
+    renderers: ["webgpu"],
+  }),
+  // The default cloud collection's experimental dials, flattened into the
+  // volumetric configuration the collection resolves each frame.
+  switchCloudToroidalClipmap: dial({
+    group: "cloud-toroidal-clipmap",
+    phase: SWITCH_DIAL_PHASES.AFTER_STAGE,
+    root: "scene",
+    path: [
+      "globe",
+      "defaultCloudCollection",
+      "volumetric",
+      "experimental",
+      "cloudToroidalClipmap",
+    ],
+    on: true,
+    off: false,
+    renderers: ["webgpu"],
+  }),
+  switchCloudShadowScheduling: dial({
+    group: "cloud-shadow-scheduling",
+    phase: SWITCH_DIAL_PHASES.AFTER_STAGE,
+    root: "scene",
+    path: [
+      "globe",
+      "defaultCloudCollection",
+      "volumetric",
+      "experimental",
+      "cloudShadowScheduling",
+    ],
+    on: true,
+    off: false,
+    renderers: ["webgpu"],
+  }),
+  switchCloudSynopticEvolution: dial({
+    group: "cloud-synoptic-evolution",
+    phase: SWITCH_DIAL_PHASES.AFTER_STAGE,
+    root: "scene",
+    path: [
+      "globe",
+      "defaultCloudCollection",
+      "volumetric",
+      "experimental",
+      "cloudSynopticEvolution",
+    ],
+    on: true,
+    off: false,
+    renderers: ["webgpu"],
+  }),
+  // GlobeWaterOcean `skyCloudReflectionProbe`, forwarded to the ocean
+  // primitive and read on each ocean update.
+  switchOceanSkyCloudProbe: dial({
+    group: "ocean-sky-probe",
+    phase: SWITCH_DIAL_PHASES.AFTER_STAGE,
+    root: "scene",
+    path: ["globe", "water", "ocean", "skyCloudReflectionProbe"],
+    on: true,
+    off: false,
+    renderers: ["webgpu"],
+  }),
+  // OceanSurfacePrimitive `throttleSpectrumRebake` on the globe ocean's
+  // primitive, read on each ocean update.
+  switchOceanSpectrumRebakeThrottle: dial({
+    group: "ocean-rebake-throttle",
+    phase: SWITCH_DIAL_PHASES.AFTER_STAGE,
+    root: "scene",
+    path: ["globe", "water", "ocean", "primitive", "throttleSpectrumRebake"],
+    on: true,
+    off: false,
+    renderers: ["webgpu"],
+  }),
+  // DracoLoader `waitForFreeDecoder`, read when a Draco primitive offers its
+  // decode, each frame until it is scheduled.
+  switchDracoWaitForFreeDecoder: dial({
+    group: "draco-wait-for-decoder",
+    phase: SWITCH_DIAL_PHASES.BEFORE_FIRST_FRAME,
+    root: "cesium",
+    path: ["DracoLoader", "waitForFreeDecoder"],
+    on: true,
+    off: false,
+    renderers: ["webgl", "webgpu"],
+  }),
+  // DracoLoader `dequantizeInWorker`, read when a Draco primitive is decoded
+  // on a context that keeps vertex arrays on the CPU (WebGPU).
+  switchDracoDequantizeInWorker: dial({
+    group: "draco-dequantize-in-worker",
+    phase: SWITCH_DIAL_PHASES.BEFORE_FIRST_FRAME,
+    root: "cesium",
+    path: ["DracoLoader", "dequantizeInWorker"],
+    on: true,
+    off: false,
+    renderers: ["webgpu"],
+  }),
+  // Scene `skipSettledCollectionScans`, copied to the frame state each frame
+  // and read by billboard (label) and point collections on update.
+  switchSkipSettledScans: dial({
+    group: "skip-settled-scans",
+    phase: SWITCH_DIAL_PHASES.AFTER_STAGE,
+    root: "scene",
+    path: ["skipSettledCollectionScans"],
+    on: true,
+    off: false,
+    renderers: ["webgl", "webgpu"],
+  }),
+  // Scene `ssrTemporalDenoise`, read each frame by the WebGPU SSR effect.
+  switchSSRTemporalDenoise: dial({
+    group: "ssr-denoise",
+    phase: SWITCH_DIAL_PHASES.AFTER_STAGE,
+    root: "scene",
+    path: ["ssrTemporalDenoise"],
+    on: true,
+    off: false,
+    renderers: ["webgpu"],
+  }),
 });
 
 /** The dial names, in table order. */
@@ -170,6 +372,10 @@ function pageDial(name, value) {
     root: spec.root,
     path: [...spec.path],
     ...(spec.setter === undefined ? {} : { setter: spec.setter }),
+    ...(spec.witness === undefined ? {} : { witness: [...spec.witness] }),
+    ...(spec.absentReadsAs === undefined
+      ? {}
+      : { absentReadsAs: spec.absentReadsAs }),
     value,
   };
 }
@@ -253,7 +459,17 @@ export function installSwitchDialsInit(arg) {
           missing = `${step} is not a property here`;
         }
       }
-      if (!missing && !(leaf in owner)) {
+      if (!missing && d.witness) {
+        let at = d.root === "cesium" ? ns : scene;
+        for (const step of d.witness.slice(0, -1)) {
+          at = at === null || at === undefined ? at : at[step];
+        }
+        const mark = d.witness[d.witness.length - 1];
+        if (at === null || at === undefined || !(mark in Object(at))) {
+          missing = `${d.witness.join(".")} is not a property here`;
+        }
+      }
+      if (!missing && !(leaf in owner) && d.absentReadsAs === undefined) {
         missing = `${leaf} is not a property here`;
       }
       if (missing) {
@@ -364,7 +580,17 @@ export async function pageApplySwitchDials(arg) {
         missing = `${step} is not a property here`;
       }
     }
-    if (!missing && !(leaf in owner)) {
+    if (!missing && d.witness) {
+      let at = d.root === "cesium" ? ns : scene;
+      for (const step of d.witness.slice(0, -1)) {
+        at = at === null || at === undefined ? at : at[step];
+      }
+      const mark = d.witness[d.witness.length - 1];
+      if (at === null || at === undefined || !(mark in Object(at))) {
+        missing = `${d.witness.join(".")} is not a property here`;
+      }
+    }
+    if (!missing && !(leaf in owner) && d.absentReadsAs === undefined) {
       missing = `${leaf} is not a property here`;
     }
     const row = { requested: d.value, phase: d.phase };
@@ -402,7 +628,7 @@ export async function pageApplySwitchDials(arg) {
         reason = `assignment threw: ${String(error && error.message ? error.message : error)}`;
       }
     }
-    const observed = owner[leaf];
+    const observed = leaf in owner ? owner[leaf] : d.absentReadsAs;
     const applied = reason === null && Object.is(observed, d.value);
     out[d.name] = { ...row, observed, present: true, applied };
     if (reason !== null) {
@@ -449,12 +675,25 @@ export async function pageReadSwitchDials(arg) {
         missing = `${step} is not a property here`;
       }
     }
-    if (!missing && !(leaf in owner)) {
+    if (!missing && d.witness) {
+      let at = d.root === "cesium" ? ns : scene;
+      for (const step of d.witness.slice(0, -1)) {
+        at = at === null || at === undefined ? at : at[step];
+      }
+      const mark = d.witness[d.witness.length - 1];
+      if (at === null || at === undefined || !(mark in Object(at))) {
+        missing = `${d.witness.join(".")} is not a property here`;
+      }
+    }
+    if (!missing && !(leaf in owner) && d.absentReadsAs === undefined) {
       missing = `${leaf} is not a property here`;
     }
     out[d.name] = missing
       ? { observed: undefined, present: false, reason: missing }
-      : { observed: owner[leaf], present: true };
+      : {
+          observed: leaf in owner ? owner[leaf] : d.absentReadsAs,
+          present: true,
+        };
   }
   return out;
 }

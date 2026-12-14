@@ -35,6 +35,7 @@ import {
 import {
   SWITCH_DIALS,
   SWITCH_DIAL_PHASES,
+  switchDialPayload,
 } from "./lib/landing-switch-dials.mjs";
 import {
   SWITCH_PAIR_IMAGE_DIR,
@@ -63,7 +64,8 @@ const rigsById = new Map(rigs.map((rig) => [rig.id, rig]));
  * The engine objects a page holds for `dials` (name -> tree): `with` holds
  * the switch at its default and takes what is set; `without` lacks the
  * property; `stuck` holds the default and ignores what is set; `not-default`
- * starts at the ON value.
+ * starts at the ON value. An options-bag switch on `with` holds its witness
+ * and no key; on `without` it lacks the witness.
  */
 function engineWorld(dials) {
   const scene = { frameState: { frameNumber: 0 } };
@@ -77,6 +79,19 @@ function engineWorld(dials) {
     }
     if (tree === "without") {
       continue;
+    }
+    if (spec.witness) {
+      // An options-bag switch: the witness marks the tree; the key itself is
+      // absent until a page sets it, as in the options the context keeps.
+      let at = spec.root === "cesium" ? namespace : scene;
+      for (const step of spec.witness.slice(0, -1)) {
+        at[step] = at[step] ?? {};
+        at = at[step];
+      }
+      at[spec.witness.at(-1)] = null;
+      if (tree === "with") {
+        continue;
+      }
     }
     let value = tree === "not-default" ? spec.on : spec.off;
     const take = (next) => {
@@ -505,6 +520,45 @@ test("every switch group of the two tables has a cell or a stated reason, never 
     "json-ingest",
     "meshopt-workers",
     "globe-material-lighting",
+    // The opt-in switches of FEATURE_INVENTORY.md B.13, one group a switch.
+    "frame-upload-ring",
+    "single-frame-submit",
+    "compute-mips",
+    "batched-imagery-uploads",
+    "frustum-slice-pruning",
+    "globe-depth-copy-pruning",
+    "cloud-visibility-depth",
+    "canonical-visibility-depth",
+    "model-effects-sharing",
+    "featureless-model-fast-path",
+    "model-light-block-reuse",
+    "model-edge-log-depth",
+    "auto-hydro-clipmap",
+    "flow-advection",
+    "sky-rebake-pacing",
+    "sky-hillaire-lut",
+    "fog-lean-resolve",
+    "fog-cloud-god-rays",
+    "env-map-sun-pacing",
+    "resize-on-observer",
+    "tileset-processing-budget",
+    "skip-settled-scans",
+    "draco-wait-for-decoder",
+    "draco-dequantize-in-worker",
+    "delighter-throttle",
+    "cloud-toroidal-clipmap",
+    "cloud-checkerboard",
+    "cloud-shadow-scheduling",
+    "cloud-synoptic-evolution",
+    "cloud-interactive-tier",
+    "storm-look",
+    "ocean-sky-probe",
+    "ocean-rebake-throttle",
+    "ssr-denoise",
+    "ssr-half-resolution",
+    "ssr-fresnel-power",
+    "vegetation-global-streaming",
+    "viirs-night-cities",
   ];
   const withCell = SWITCH_CELL_NAMES.map(
     (cell) => SWITCH_CELLS[cell].switchGroup,
@@ -532,6 +586,61 @@ test("every switch dial has a switch cell or a stated reason, and every switch c
       cellDials.has(name) ||
         Object.hasOwn(SWITCH_GROUPS_WITHOUT_CELL, spec.group),
       `${name} (group ${spec.group}) has a switch cell or a stated reason`,
+    );
+  }
+});
+
+// The seven switch cells that existed before the opt-in switches of the
+// second contributor's tree, at that base: each one's dial row, cell entry,
+// the switch payload its on and off pages carry and its off page's read.
+const BASE_SWITCH_CELLS = [
+  "E-SW-globe-bundles",
+  "E-SW-scene-mrt",
+  "E-SW-wasm",
+  "E-SW-webgpu-oit",
+  "E-SW-water-godrays",
+  "E-SW-webgl-ocean",
+  "E-SW-globe-material-lighting",
+];
+const BASE_SWITCH_CELLS_FINGERPRINT =
+  "c0786a61d0b2e2e87a63da21115ad65f51ed9de77c4c700a720cbcb9f5d5bd29";
+
+test("the switch cells taken before are unchanged: dial row, cell, on and off payloads", () => {
+  const rows = {};
+  for (const cell of BASE_SWITCH_CELLS) {
+    const entry = SWITCH_CELLS[cell];
+    const name = entry.switchDial;
+    rows[cell] = {
+      row: stableStringify(SWITCH_DIALS[name]),
+      cell: stableStringify(entry),
+      onPayload: JSON.stringify(switchDialPayload(entry.variants.on)),
+      offPayload: JSON.stringify(switchDialPayload(entry.variants.off)),
+      offReadPayload: JSON.stringify(
+        switchDialPayload({ [name]: SWITCH_DIALS[name].off }),
+      ),
+    };
+  }
+  const digest = createHash("sha256")
+    .update(stableStringify(rows))
+    .digest("hex");
+  assert.equal(digest, BASE_SWITCH_CELLS_FINGERPRINT);
+});
+
+test("an options-bag switch dial carries a witness, reads an absent key as its default and is set before the first frame", () => {
+  const bags = Object.entries(SWITCH_DIALS).filter(
+    ([, spec]) => spec.absentReadsAs !== undefined || spec.witness,
+  );
+  assert.ok(bags.length > 0, "the table has an options-bag dial");
+  for (const [name, spec] of bags) {
+    assert.ok(
+      Array.isArray(spec.witness) && spec.witness.length > 0,
+      `${name}: witness`,
+    );
+    assert.equal(spec.absentReadsAs, spec.off, `${name}: absent reads as off`);
+    assert.equal(
+      spec.phase,
+      SWITCH_DIAL_PHASES.BEFORE_FIRST_FRAME,
+      `${name}: phase`,
     );
   }
 });
